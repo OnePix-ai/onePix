@@ -6,7 +6,7 @@
 
 **Architecture:** Electron Main owns windows, security policy, safeStorage, dialogs, protocols, IPC validation, and Utility supervision. A sandboxed React Renderer can reach only a method-level Preload API defined by `@onepix/contracts`; the Utility Process owns long-running work and reports health over a structured message protocol. All Electron imports remain in the desktop app, leaving shared contracts framework-neutral.
 
-**Tech Stack:** Electron 43.1.0, electron-vite 5.0.0, React 19.2.7, TypeScript 7.0.2 strict mode, Zod 4.4.3, Vitest 4.1.10, Playwright 1.61.1, electron-builder 26.15.3, Testing Library React 16.3.2, happy-dom 20.10.6, lucide-react 1.24.0, pnpm 11.7.0.
+**Tech Stack:** Electron 43.1.0, electron-vite 5.0.0, Vite 7.3.6, React 19.2.7, TypeScript 7.0.2 strict mode, Zod 4.4.3, Vitest 4.1.10, Playwright 1.61.1, electron-builder 26.15.3, Testing Library React 16.3.2, happy-dom 20.10.6, lucide-react 1.24.0, pnpm 11.7.0.
 
 ## Global Constraints
 
@@ -37,7 +37,7 @@
 - Consumes: root pnpm workspace and TypeScript strict configuration.
 - Produces: `@onepix/desktop` scripts `dev`, `build`, `preview`, and `package`; electron-vite entries for `src/main/index.ts`, `src/preload/index.ts`, `src/utility/index.ts`, and `src/renderer/index.html`.
 
-- [ ] **Step 1: Write the failing toolchain configuration test**
+- [x] **Step 1: Write the failing toolchain configuration test**
 
 Assert that the desktop package is private, declares `main: out/main/index.js`, pins React runtime dependencies, and exposes all four build entries. Parse JSON and import `electron.vite.config.ts`; do not assert configuration by text search.
 
@@ -47,19 +47,19 @@ expect(Object.keys(config.main.build.rollupOptions.input)).toEqual(["index"]);
 expect(Object.keys(config.preload.build.rollupOptions.input)).toEqual(["index"]);
 ```
 
-- [ ] **Step 2: Run the test and prove the desktop workspace is absent**
+- [x] **Step 2: Run the test and prove the desktop workspace is absent**
 
 Run: `pnpm vitest run tests/unit/toolchain-config.test.ts`
 
 Expected: FAIL because `apps/desktop/package.json` and the electron-vite configuration do not exist.
 
-- [ ] **Step 3: Install exact dependencies and add the four-entry configuration**
+- [x] **Step 3: Install exact dependencies and add the four-entry configuration**
 
 Run:
 
 ```bash
-pnpm add -Dw electron@43.1.0 electron-vite@5.0.0 @vitejs/plugin-react@6.0.3 \
-  @playwright/test@1.61.1 electron-builder@26.15.3 vite@8.1.4 \
+pnpm add -Dw electron@43.1.0 electron-vite@5.0.0 @vitejs/plugin-react@5.2.0 \
+  @playwright/test@1.61.1 electron-builder@26.15.3 vite@7.3.6 \
   @types/react@19.2.17 @types/react-dom@19.2.3 \
   @testing-library/react@16.3.2 @testing-library/user-event@14.6.1 \
   happy-dom@20.10.6 yaml@2.9.0
@@ -69,13 +69,13 @@ pnpm --filter @onepix/desktop add react@19.2.7 react-dom@19.2.7 lucide-react@1.2
 
 Configure `main`, `preload`, and `renderer` with separate electron-vite blocks. Configure Utility as a second Main Rollup input so its Node entry is emitted to `out/main/utility.js` without Renderer polyfills.
 
-- [ ] **Step 4: Verify strict compilation and configuration tests**
+- [x] **Step 4: Verify strict compilation and configuration tests**
 
 Run: `pnpm typecheck && pnpm vitest run tests/unit/toolchain-config.test.ts`
 
 Expected: PASS with no TypeScript diagnostic and one passing configuration test file.
 
-- [ ] **Step 5: Commit Task 1**
+- [x] **Step 5: Commit Task 1**
 
 ```bash
 git add package.json pnpm-lock.yaml apps/desktop tests/unit/toolchain-config.test.ts
