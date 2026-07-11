@@ -82,6 +82,49 @@ def _canonical(value: object) -> str:
     return json.dumps(value, ensure_ascii=True, sort_keys=True, separators=(",", ":"))
 
 
+def _frame_scope(value: object) -> str | None:
+    if not isinstance(value, dict):
+        return None
+    for field in ("frame", "frame_index"):
+        if field in value and type(value[field]) in (int, str):
+            return str(value[field])
+    args = value.get("args")
+    if isinstance(args, dict):
+        for field in ("frame_index", "frame_current"):
+            if field in args and type(args[field]) in (int, str):
+                return str(args[field])
+    return None
+
+
+def _without_global_sequence(value: object) -> object:
+    if not isinstance(value, dict) or "sequence" not in value:
+        return value
+    return {key: item for key, item in value.items() if key != "sequence"}
+
+
+def _frame_scoped_segments(values: list[object]) -> tuple[list[object], bool]:
+    segments: list[object] = []
+    frames: dict[str, list[object]] = {}
+    found_frame = False
+
+    def flush_frames() -> None:
+        nonlocal frames
+        if frames:
+            segments.append({"concurrent_frames": frames})
+            frames = {}
+
+    for value in values:
+        frame = _frame_scope(value)
+        if frame is None:
+            flush_frames()
+            segments.append({"global": value})
+            continue
+        found_frame = True
+        frames.setdefault(frame, []).append(_without_global_sequence(value))
+    flush_frames()
+    return segments, found_frame
+
+
 def compare_value(
     pointer: str,
     reference: object,
@@ -119,6 +162,15 @@ def compare_value(
         reference_items = reference
         candidate_items = candidate
         if pointer in rules.unordered_paths:
+            reference_segments, reference_is_frame_scoped = _frame_scoped_segments(reference)
+            candidate_segments, candidate_is_frame_scoped = _frame_scoped_segments(candidate)
+            if reference_is_frame_scoped or candidate_is_frame_scoped:
+                return compare_value(
+                    f"{pointer}/@segments",
+                    reference_segments,
+                    candidate_segments,
+                    rules,
+                )
             reference_items = sorted(reference, key=_canonical)
             candidate_items = sorted(candidate, key=_canonical)
         if len(reference_items) != len(candidate_items):

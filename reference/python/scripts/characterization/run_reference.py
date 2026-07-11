@@ -5,6 +5,7 @@ import argparse
 import asyncio
 import hashlib
 import json
+import math
 import os
 import random
 import re
@@ -15,6 +16,7 @@ from dataclasses import asdict
 from datetime import datetime
 from pathlib import Path
 from unittest.mock import patch
+from urllib.parse import parse_qsl, urlsplit
 
 REFERENCE_ROOT = Path(__file__).resolve().parents[2]
 if str(REFERENCE_ROOT) not in sys.path:
@@ -70,6 +72,43 @@ REQUIRED_FIELDS = (
 )
 SHA256 = re.compile(r"^[0-9a-f]{64}$")
 WINDOWS_ABSOLUTE = re.compile(r"^[A-Za-z]:[/\\]")
+WINDOWS_EMBEDDED_ABSOLUTE = re.compile(r"(?i)(?<![A-Za-z0-9_])[A-Za-z]:[\\/](?:[^\\/\s]+[\\/])+[^\s]*")
+URL_PATTERN = re.compile(r"https?://[^\s<>'\"]+")
+POSIX_EMBEDDED_ABSOLUTE = re.compile(r"(?<![\w:$])/(?![/\$])[^\s,;)}\]]+")
+SECRET_ASSIGNMENT = re.compile(
+    r"(?i)\b(?:api[_-]?key|api[_-]?token|access[_-]?token|refresh[_-]?token|"
+    r"proxy[_-]?password|password|secret(?:[_-]?key)?|token)\s*[=:]\s*\S+"
+)
+SECRET_KEYS = frozenset(
+    {
+        "access-key",
+        "access-token",
+        "api-key",
+        "api-token",
+        "authorization",
+        "password",
+        "proxy-password",
+        "refresh-token",
+        "secret",
+        "secret-key",
+        "signature",
+        "token",
+        "x-goog-credential",
+        "x-goog-signature",
+    }
+)
+PROBE_FORMAT_FIELDS = frozenset({"duration", "format_name"})
+PROBE_STREAM_FIELDS = frozenset(
+    {
+        "channels",
+        "codec_name",
+        "codec_type",
+        "height",
+        "r_frame_rate",
+        "sample_rate",
+        "width",
+    }
+)
 
 
 def _validate_normalized_path(value: object, field: str) -> None:
@@ -81,7 +120,67 @@ def _validate_normalized_path(value: object, field: str) -> None:
         raise ValueError(f"{field} must be a normalized path")
 
 
+def _validate_json_value(value: object, pointer: str = "") -> None:
+    if value is None or isinstance(value, (bool, int, str)):
+        return
+    if isinstance(value, float):
+        if not math.isfinite(value):
+            raise ValueError(f"manifest values must be finite: {pointer or '/'}")
+        return
+    if isinstance(value, list):
+        for index, item in enumerate(value):
+            _validate_json_value(item, f"{pointer}/{index}")
+        return
+    if isinstance(value, dict):
+        for key, item in value.items():
+            if not isinstance(key, str):
+                raise ValueError(f"manifest object keys must be strings: {pointer or '/'}")
+            _validate_json_value(item, f"{pointer}/{key}")
+        return
+    raise ValueError(f"manifest contains a non-JSON value at {pointer or '/'}")
+
+
+def _validate_probe(probe: object, field: str) -> None:
+    if not isinstance(probe, dict):
+        raise ValueError(f"{field} must be an object")
+    if set(probe) != {"format", "streams"}:
+        raise ValueError(f"{field} must contain only format and streams")
+    format_data = probe["format"]
+    if not isinstance(format_data, dict) or set(format_data) != PROBE_FORMAT_FIELDS:
+        raise ValueError(f"{field}.format must contain duration and format_name")
+    duration = format_data["duration"]
+    if type(duration) not in (int, float) or not math.isfinite(float(duration)):
+        raise ValueError(f"{field}.format.duration must be finite")
+    if duration < 0:
+        raise ValueError(f"{field}.format.duration must be non-negative")
+    if not isinstance(format_data["format_name"], str) or not format_data["format_name"]:
+        raise ValueError(f"{field}.format.format_name must be a non-empty string")
+
+    streams = probe["streams"]
+    if not isinstance(streams, list):
+        raise ValueError(f"{field}.streams must be a list")
+    for index, stream in enumerate(streams):
+        stream_field = f"{field}.streams[{index}]"
+        if not isinstance(stream, dict):
+            raise ValueError(f"{stream_field} must be an object")
+        unknown = set(stream) - PROBE_STREAM_FIELDS
+        if unknown:
+            raise ValueError(f"{stream_field} has unknown fields: {sorted(unknown)}")
+        for numeric_field in ("width", "height", "channels"):
+            if numeric_field in stream and (
+                type(stream[numeric_field]) is not int or stream[numeric_field] <= 0
+            ):
+                raise ValueError(f"{stream_field}.{numeric_field} must be a positive integer")
+        for string_field in ("codec_type", "codec_name", "r_frame_rate", "sample_rate"):
+            if string_field in stream and (
+                not isinstance(stream[string_field], str) or not stream[string_field]
+            ):
+                raise ValueError(f"{stream_field}.{string_field} must be a non-empty string")
+        for required_field in ("codec_type", "codec_name"):
+            if required_field not in stream:
+                raise ValueError(f"{stream_field}.{required_field} is required")
 def validate_manifest(value: object) -> dict[str, JsonValue]:
+    _validate_json_value(value)
     if not isinstance(value, dict):
         raise ValueError("manifest must be an object")
     for field in REQUIRED_FIELDS:
@@ -108,7 +207,7 @@ def validate_manifest(value: object) -> dict[str, JsonValue]:
         _validate_normalized_path(artifact["path"], f"artifacts[{index}].path")
         if not isinstance(artifact["kind"], str) or not artifact["kind"]:
             raise ValueError(f"artifacts[{index}].kind must be a string")
-        if not isinstance(artifact["size"], int) or artifact["size"] < 0:
+        if type(artifact["size"]) is not int or artifact["size"] < 0:
             raise ValueError(f"artifacts[{index}].size must be non-negative")
         if not isinstance(artifact["sha256"], str) or not SHA256.fullmatch(artifact["sha256"]):
             raise ValueError(f"artifacts[{index}].sha256 must be lowercase SHA-256")
@@ -119,11 +218,7 @@ def validate_manifest(value: object) -> dict[str, JsonValue]:
             if field not in media_probe:
                 raise ValueError(f"media_probes[{index}].{field} is required")
         _validate_normalized_path(media_probe["path"], f"media_probes[{index}].path")
-        probe = media_probe["probe"]
-        if not isinstance(probe, dict) or not isinstance(probe.get("format"), dict):
-            raise ValueError(f"media_probes[{index}].probe must contain format")
-        if not isinstance(probe.get("streams"), list):
-            raise ValueError(f"media_probes[{index}].probe.streams must be a list")
+        _validate_probe(media_probe["probe"], f"media_probes[{index}].probe")
     return value
 
 
@@ -440,11 +535,18 @@ async def _build_manifest(
 
 
 def _assert_safe_manifest(manifest: dict[str, JsonValue]) -> None:
+    def is_secret_key(key: str) -> bool:
+        normalized = key.strip().lower().replace("_", "-")
+        return (
+            normalized in SECRET_KEYS
+            or normalized.startswith("x-amz-")
+            or normalized.endswith(("-password", "-secret", "-token"))
+        )
+
     def visit(value: JsonValue, pointer: str = "") -> None:
         if isinstance(value, dict):
             for key, child in value.items():
-                lowered = key.lower()
-                if any(secret in lowered for secret in ("authorization", "api_key", "password")):
+                if is_secret_key(key):
                     raise ValueError(f"manifest contains forbidden secret field: {pointer}/{key}")
                 visit(child, f"{pointer}/{key}")
         elif isinstance(value, list):
@@ -456,7 +558,21 @@ def _assert_safe_manifest(manifest: dict[str, JsonValue]) -> None:
                 raise ValueError(f"manifest contains forbidden bearer token: {pointer}")
             if value.startswith(("/", "\\")) or WINDOWS_ABSOLUTE.match(value):
                 raise ValueError(f"manifest contains absolute path: {pointer}")
+            for url in URL_PATTERN.findall(value):
+                parsed = urlsplit(url)
+                if parsed.username is not None or parsed.password is not None:
+                    raise ValueError(f"manifest contains URL credentials: {pointer}")
+                if any(is_secret_key(key) for key, _ in parse_qsl(parsed.query, keep_blank_values=True)):
+                    raise ValueError(f"manifest contains forbidden secret URL query: {pointer}")
+            without_urls = URL_PATTERN.sub("", value)
+            if POSIX_EMBEDDED_ABSOLUTE.search(without_urls) or WINDOWS_EMBEDDED_ABSOLUTE.search(
+                without_urls
+            ):
+                raise ValueError(f"manifest contains embedded absolute path: {pointer}")
+            if SECRET_ASSIGNMENT.search(without_urls):
+                raise ValueError(f"manifest contains forbidden embedded secret: {pointer}")
 
+    _validate_json_value(manifest)
     visit(manifest)
 
 
@@ -466,6 +582,7 @@ def run_scenario(scenario_id: str, output_dir: Path, seed: int) -> Path:
         raise KeyError(scenario_id)
     if scenario_id not in REPRESENTATIVE_SCENARIOS:
         raise ValueError(f"scenario is not enabled for the M0 reference runner: {scenario_id}")
+    output_dir = output_dir.expanduser().resolve()
     output_dir.mkdir(parents=True, exist_ok=True)
     manifest = asyncio.run(_build_manifest(scenario_id, scenarios[scenario_id], output_dir, seed))
     _assert_safe_manifest(manifest)

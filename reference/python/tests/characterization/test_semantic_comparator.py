@@ -31,13 +31,19 @@ def test_comparator_applies_only_path_specific_float_tolerance():
     reference["media_probes"] = [
         {
             "path": "tests/fixtures/media/input.mp4",
-            "probe": {"format": {"duration": 1.0}, "streams": []},
+            "probe": {
+                "format": {"duration": 1.0, "format_name": "mov,mp4"},
+                "streams": [],
+            },
         }
     ]
     candidate["media_probes"] = [
         {
             "path": "tests/fixtures/media/input.mp4",
-            "probe": {"format": {"duration": 1.15}, "streams": []},
+            "probe": {
+                "format": {"duration": 1.15, "format_name": "mov,mp4"},
+                "streams": [],
+            },
         }
     ]
     rules = ComparisonRules(
@@ -96,6 +102,43 @@ def test_comparator_can_ignore_only_declared_concurrent_collection_order():
     differences = compare_manifests(reference, candidate, rules)
     assert differences
     assert differences[0].pointer.endswith("/events/0/name")
+
+
+def test_flat_trace_unordered_rule_is_frame_scoped_and_preserves_global_order():
+    reference = valid_manifest()
+    candidate = valid_manifest()
+    reference["trace"] = [
+        {"kind": "boundary", "name": "setup", "args": {}},
+        {"kind": "service", "name": "start", "args": {"frame_index": 0}},
+        {"kind": "service", "name": "start", "args": {"frame_index": 1}},
+        {"kind": "service", "name": "complete", "args": {"frame_index": 1}},
+        {"kind": "service", "name": "complete", "args": {"frame_index": 0}},
+        {"kind": "boundary", "name": "concat", "args": {}},
+    ]
+    candidate["trace"] = [
+        {"kind": "boundary", "name": "setup", "args": {}},
+        {"kind": "service", "name": "start", "args": {"frame_index": 1}},
+        {"kind": "service", "name": "start", "args": {"frame_index": 0}},
+        {"kind": "service", "name": "complete", "args": {"frame_index": 0}},
+        {"kind": "service", "name": "complete", "args": {"frame_index": 1}},
+        {"kind": "boundary", "name": "concat", "args": {}},
+    ]
+    rules = ComparisonRules(
+        float_tolerances={},
+        unordered_paths=frozenset({"/trace"}),
+        allowlist_paths=frozenset(),
+    )
+
+    assert compare_manifests(reference, candidate, rules) == []
+
+    candidate["trace"][1], candidate["trace"][3] = (
+        candidate["trace"][3],
+        candidate["trace"][1],
+    )
+    assert compare_manifests(reference, candidate, rules)
+
+    candidate["trace"] = [candidate["trace"][-1], *candidate["trace"][:-1]]
+    assert compare_manifests(reference, candidate, rules)
 
 
 def test_comparator_reports_json_pointer_reference_candidate_and_reason():

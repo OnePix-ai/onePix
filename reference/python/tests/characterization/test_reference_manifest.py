@@ -1,11 +1,14 @@
 import hashlib
 import json
+import math
 from pathlib import Path
 
 import pytest
+import scripts.characterization.run_reference as reference_runner
 from scripts.characterization.compare_reference import ComparisonRules, compare_manifests
 from scripts.characterization.run_reference import (
     REPRESENTATIVE_SCENARIOS,
+    _assert_safe_manifest,
     run_scenario,
     validate_manifest,
 )
@@ -100,6 +103,41 @@ def test_validate_manifest_requires_normalized_media_probe_contract():
         validate_manifest(manifest)
 
 
+@pytest.mark.parametrize(
+    ("mutation", "message"),
+    [
+        (lambda probe: probe["format"].update(duration=math.nan), "finite"),
+        (lambda probe: probe["format"].update(duration=-1.0), "duration"),
+        (lambda probe: probe["format"].update(format_name=1), "format_name"),
+        (lambda probe: probe.update(streams=["not-an-object"]), "streams"),
+        (lambda probe: probe.update(streams=[{"codec_type": "video", "width": True}]), "width"),
+        (lambda probe: probe.update(streams=[{"codec_type": 1}]), "codec_type"),
+    ],
+)
+def test_validate_manifest_rejects_malformed_probe_fields(mutation, message: str):
+    manifest = valid_manifest()
+    probe = {
+        "format": {"duration": 1.0, "format_name": "mov,mp4"},
+        "streams": [{"codec_type": "video", "codec_name": "h264", "width": 640}],
+    }
+    manifest["media_probes"] = [
+        {"path": "tests/fixtures/media/input.mp4", "probe": probe}
+    ]
+    mutation(probe)
+
+    with pytest.raises(ValueError, match=message):
+        validate_manifest(manifest)
+
+
+@pytest.mark.parametrize("value", [math.nan, math.inf, -math.inf])
+def test_validate_manifest_rejects_non_finite_values_anywhere(value: float):
+    manifest = valid_manifest()
+    manifest["metadata"] = {"value": value}
+
+    with pytest.raises(ValueError, match="finite"):
+        validate_manifest(manifest)
+
+
 def test_run_scenario_rejects_unknown_scenario(tmp_path: Path):
     with pytest.raises(KeyError, match="unknown.scenario"):
         run_scenario("unknown.scenario", tmp_path, seed=1)
@@ -116,6 +154,82 @@ def test_run_scenario_writes_atomic_normalized_manifest(tmp_path: Path):
     assert "authorization" not in serialized
     assert "api_key" not in serialized
     assert not list(tmp_path.glob("*.tmp"))
+
+
+def test_run_scenario_canonicalizes_symlinked_output_root(tmp_path: Path):
+    alias = tmp_path / "alias"
+    real = tmp_path / "real"
+    real.mkdir()
+    alias.symlink_to(real, target_is_directory=True)
+
+    path = run_scenario("standard.fixed.line", alias, seed=1)
+
+    assert path.parent == real.resolve()
+    payload = path.read_text(encoding="utf-8")
+    assert str(alias) not in payload
+    assert str(real.resolve()) not in payload
+
+
+@pytest.mark.parametrize(
+    "unsafe",
+    [
+        {"api_token": "fixture-secret"},
+        {"secret": "fixture-secret"},
+        {"nested": {"refresh-token": "fixture-secret"}},
+        {"value": "https://user:password@fixture.invalid/path"},
+        {"value": "https://fixture.invalid/path?proxy_password=fixture-secret"},
+        {"value": "https://fixture.invalid/path?X-Amz-Signature=fixture-secret"},
+        {"value": "request failed at /private/tmp/onepix/output.json"},
+        {"value": "request failed at /tmp"},
+        {"value": r"request failed at C:\Users\fixture\output.json"},
+        {"value": "api_token=fixture-secret"},
+    ],
+)
+def test_safe_manifest_rejects_structured_and_embedded_runtime_leaks(unsafe: dict):
+    manifest = valid_manifest()
+    manifest["metadata"] = unsafe
+
+    with pytest.raises(ValueError, match="forbidden|absolute|credential|secret"):
+        _assert_safe_manifest(manifest)
+
+
+def test_safe_manifest_accepts_normalized_placeholders_and_unsigned_urls():
+    manifest = valid_manifest()
+    manifest["metadata"] = {
+        "path": "$ROOT/$TASK/final.mp4",
+        "created_at": "$DATETIME",
+        "url": "https://fixture.invalid/path?safe=1",
+    }
+
+    _assert_safe_manifest(manifest)
+
+
+def test_runner_cli_returns_two_when_generated_manifest_leaks_secret(
+    monkeypatch,
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+):
+    async def leaked_manifest(*args, **kwargs):
+        manifest = valid_manifest()
+        manifest["metadata"] = {"api_token": "fixture-secret"}
+        return manifest
+
+    monkeypatch.setattr(reference_runner, "_build_manifest", leaked_manifest)
+
+    assert (
+        reference_runner.main(
+            [
+                "--scenario",
+                "standard.fixed.line",
+                "--output",
+                str(tmp_path),
+                "--seed",
+                "1",
+            ]
+        )
+        == 2
+    )
+    assert "forbidden secret" in capsys.readouterr().err
 
 
 @pytest.mark.parametrize("scenario_id", REPRESENTATIVE_SCENARIOS)
