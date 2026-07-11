@@ -15,7 +15,12 @@ import {
 class FakeChild implements UtilityChild {
   readonly messages: UtilityCommand[] = [];
   exitOnPostMessage = false;
+  exitDuringRegistration = false;
   killed = 0;
+  throwOnExitDisposal: Error | undefined;
+  throwOnExitRegistration: Error | undefined;
+  throwOnKill: Error | undefined;
+  throwOnPostMessage: Error | undefined;
   private readonly exitListeners = new Set<(code: number | null) => void>();
 
   exit(code: number | null): void {
@@ -30,17 +35,34 @@ class FakeChild implements UtilityChild {
 
   kill(): void {
     this.killed += 1;
+    if (this.throwOnKill !== undefined) {
+      throw this.throwOnKill;
+    }
   }
 
   onExit(listener: (code: number | null) => void): () => void {
     this.exitListeners.add(listener);
-    return () => this.exitListeners.delete(listener);
+    if (this.exitDuringRegistration) {
+      listener(1);
+    }
+    if (this.throwOnExitRegistration !== undefined) {
+      throw this.throwOnExitRegistration;
+    }
+    return () => {
+      if (this.throwOnExitDisposal !== undefined) {
+        throw this.throwOnExitDisposal;
+      }
+      this.exitListeners.delete(listener);
+    };
   }
 
   postMessage(message: UtilityCommand): void {
     this.messages.push(message);
     if (this.exitOnPostMessage) {
       this.exit(1);
+    }
+    if (this.throwOnPostMessage !== undefined) {
+      throw this.throwOnPostMessage;
     }
   }
 }
@@ -52,6 +74,7 @@ class FakeTimer implements SupervisorTimer {
     delayMs: number;
     id: number;
   }> = [];
+  throwOnSetTimeout: Error | undefined;
   private nextId = 1;
 
   clearTimeout(handle: unknown): void {
@@ -71,6 +94,9 @@ class FakeTimer implements SupervisorTimer {
   }
 
   setTimeout(callback: () => void, delayMs: number): unknown {
+    if (this.throwOnSetTimeout !== undefined) {
+      throw this.throwOnSetTimeout;
+    }
     const id = this.nextId++;
     this.scheduled.push({ callback, cancelled: false, delayMs, id });
     return id;
@@ -85,6 +111,24 @@ const startCommand = (requestId: string, taskId: string): UtilityCommand =>
     task_id: taskId,
     timestamp: "2026-07-11T12:00:00.000Z",
     type: "task.start",
+  });
+
+const resumeCommand = (requestId: string, taskId: string): UtilityCommand =>
+  utilityCommandSchema.parse({
+    request_id: requestId,
+    schema_version: 1,
+    task_id: taskId,
+    timestamp: "2026-07-11T12:00:00.000Z",
+    type: "task.resume",
+  });
+
+const cancelCommand = (requestId: string, taskId: string): UtilityCommand =>
+  utilityCommandSchema.parse({
+    request_id: requestId,
+    schema_version: 1,
+    task_id: taskId,
+    timestamp: "2026-07-11T12:00:00.000Z",
+    type: "task.cancel",
   });
 
 function createHarness() {
@@ -116,7 +160,6 @@ describe("UtilitySupervisor", () => {
     const { children, supervisor, timer } = createHarness();
     const events: UtilityEvent[] = [];
     const unsubscribe = supervisor.subscribe((event) => events.push(event));
-    let mainWindowOpen = true;
 
     supervisor.start();
     supervisor.request(startCommand("request_a", "task_a"));
@@ -144,7 +187,6 @@ describe("UtilitySupervisor", () => {
     expect(events.every((event) => utilityEventSchema.safeParse(event).success)).toBe(true);
     expect(timer.scheduled.map(({ delayMs }) => delayMs)).toEqual([0]);
     expect(children[0]?.listenerCount()).toBe(0);
-    expect(mainWindowOpen).toBe(true);
 
     unsubscribe();
   });
@@ -172,15 +214,17 @@ describe("UtilitySupervisor", () => {
     expect(supervisor.state).toBe("running");
   });
 
-  it("enters failed after five crashes in 60 seconds until explicit start", () => {
-    const { children, supervisor, timer } = createHarness();
+  it("counts a crash exactly 60 seconds old in the rolling failure window", () => {
+    const { advance, children, supervisor, timer } = createHarness();
     supervisor.start();
 
-    for (let crash = 0; crash < 4; crash += 1) {
+    for (let crash = 0; crash < 5; crash += 1) {
       children.at(-1)?.exit(1);
-      timer.runNext();
+      if (crash < 4) {
+        timer.runNext();
+        advance(15_000);
+      }
     }
-    children.at(-1)?.exit(1);
 
     expect(supervisor.state).toBe("failed");
     expect(timer.scheduled.filter(({ cancelled }) => !cancelled)).toHaveLength(0);
@@ -189,6 +233,86 @@ describe("UtilitySupervisor", () => {
     supervisor.start();
     expect(supervisor.state).toBe("running");
     expect(children).toHaveLength(6);
+  });
+
+  it("isolates throwing subscribers while snapshotting subscription mutation per interruption", () => {
+    const { children, supervisor, timer } = createHarness();
+    const deliveries: string[] = [];
+    const throwingAttempts: string[] = [];
+    let unsubscribeMutating: () => void = () => undefined;
+
+    unsubscribeMutating = supervisor.subscribe((event) => {
+      deliveries.push(`mutating:${event.request_id}`);
+      unsubscribeMutating();
+      supervisor.subscribe((nextEvent) => {
+        deliveries.push(`added:${nextEvent.request_id}`);
+      });
+    });
+    supervisor.subscribe((event) => {
+      throwingAttempts.push(event.request_id);
+      throw new Error("subscriber failed");
+    });
+    supervisor.subscribe((event) => {
+      deliveries.push(`stable:${event.request_id}`);
+    });
+
+    supervisor.start();
+    supervisor.request(startCommand("request_a", "task_a"));
+    supervisor.request(startCommand("request_b", "task_b"));
+
+    expect(() => children[0]?.exit(1)).not.toThrow();
+    expect(throwingAttempts).toEqual(["request_a", "request_b"]);
+    expect(deliveries).toEqual([
+      "mutating:request_a",
+      "stable:request_a",
+      "stable:request_b",
+      "added:request_b",
+    ]);
+    expect(supervisor.state).toBe("crashed");
+    expect(timer.scheduled.map(({ delayMs }) => delayMs)).toEqual([0]);
+  });
+
+  it("rolls back failed sends and tracks resume, cancellation, and duplicate request IDs", () => {
+    const { children, supervisor } = createHarness();
+    const events: UtilityEvent[] = [];
+    supervisor.subscribe((event) => events.push(event));
+    supervisor.start();
+    const child = children[0];
+    if (child === undefined) {
+      throw new Error("Expected an initial utility child");
+    }
+
+    child.throwOnPostMessage = new Error("transport failed");
+    expect(() => supervisor.request(startCommand("request_failed", "task_failed"))).toThrow(
+      "transport failed",
+    );
+
+    child.throwOnPostMessage = undefined;
+    supervisor.request(startCommand("request_duplicate", "task_original"));
+    child.throwOnPostMessage = new Error("resume transport failed");
+    expect(() =>
+      supervisor.request(resumeCommand("request_duplicate", "task_should_roll_back")),
+    ).toThrow("resume transport failed");
+
+    child.throwOnPostMessage = undefined;
+    supervisor.request(resumeCommand("request_duplicate", "task_resumed"));
+    supervisor.request(startCommand("request_cancel", "task_cancel"));
+    child.throwOnPostMessage = new Error("cancel transport failed");
+    expect(() => supervisor.request(cancelCommand("request_cancel", "task_cancel"))).toThrow(
+      "cancel transport failed",
+    );
+
+    child.throwOnPostMessage = undefined;
+    supervisor.request(cancelCommand("request_cancel", "task_cancel"));
+    child.exit(1);
+
+    expect(events).toEqual([
+      expect.objectContaining({
+        request_id: "request_duplicate",
+        task_id: "task_resumed",
+        type: "task.interrupted",
+      }),
+    ]);
   });
 
   it("validates requests and cancels pending restarts during shutdown", () => {
@@ -233,6 +357,247 @@ describe("UtilitySupervisor", () => {
       task_id: "task_sync",
       type: "task.interrupted",
     });
+  });
+
+  it("treats a child exit during onExit registration as a crash", () => {
+    const children: FakeChild[] = [];
+    const timer = new FakeTimer();
+    const supervisor = new UtilitySupervisor({
+      clock: { now: () => new Date("2026-07-11T12:34:56.000Z") },
+      createChild: () => {
+        const child = new FakeChild();
+        if (children.length === 0) {
+          child.exitDuringRegistration = true;
+        }
+        children.push(child);
+        return child;
+      },
+      timer,
+    });
+
+    expect(() => supervisor.start()).not.toThrow();
+    expect(supervisor.state).toBe("crashed");
+    expect(timer.scheduled.map(({ delayMs }) => delayMs)).toEqual([0]);
+
+    timer.runNext();
+    expect(supervisor.state).toBe("running");
+    expect(children).toHaveLength(2);
+  });
+
+  it("contains an initial createChild failure until an explicit retry succeeds", () => {
+    const timer = new FakeTimer();
+    const child = new FakeChild();
+    let createAttempts = 0;
+    const supervisor = new UtilitySupervisor({
+      clock: { now: () => new Date("2026-07-11T12:34:56.000Z") },
+      createChild: () => {
+        createAttempts += 1;
+        if (createAttempts === 1) {
+          throw new Error("create failed");
+        }
+        return child;
+      },
+      timer,
+    });
+
+    expect(() => supervisor.start()).not.toThrow();
+    expect(supervisor.state).toBe("failed");
+    expect(timer.scheduled).toHaveLength(0);
+
+    supervisor.start();
+    expect(supervisor.state).toBe("running");
+    expect(createAttempts).toBe(2);
+  });
+
+  it("kills a partially initialized child after onExit registration fails", () => {
+    const children: FakeChild[] = [];
+    const timer = new FakeTimer();
+    const supervisor = new UtilitySupervisor({
+      clock: { now: () => new Date("2026-07-11T12:34:56.000Z") },
+      createChild: () => {
+        const child = new FakeChild();
+        if (children.length === 0) {
+          child.throwOnExitRegistration = new Error("listener registration failed");
+        }
+        children.push(child);
+        return child;
+      },
+      timer,
+    });
+
+    expect(() => supervisor.start()).not.toThrow();
+    expect(supervisor.state).toBe("failed");
+    expect(children[0]?.killed).toBe(1);
+    expect(timer.scheduled).toHaveLength(0);
+
+    supervisor.start();
+    expect(supervisor.state).toBe("running");
+    expect(children).toHaveLength(2);
+  });
+
+  it("retains a partially initialized child when its cleanup kill must be retried", () => {
+    const children: FakeChild[] = [];
+    const timer = new FakeTimer();
+    const supervisor = new UtilitySupervisor({
+      clock: { now: () => new Date("2026-07-11T12:34:56.000Z") },
+      createChild: () => {
+        const child = new FakeChild();
+        if (children.length === 0) {
+          child.throwOnExitRegistration = new Error("listener registration failed");
+          child.throwOnKill = new Error("partial cleanup failed");
+        }
+        children.push(child);
+        return child;
+      },
+      timer,
+    });
+
+    expect(() => supervisor.start()).not.toThrow();
+    expect(supervisor.state).toBe("failed");
+    expect(children[0]?.killed).toBe(1);
+
+    const partialChild = children[0];
+    if (partialChild === undefined) {
+      throw new Error("Expected a partially initialized utility child");
+    }
+    partialChild.throwOnKill = undefined;
+    supervisor.start();
+
+    expect(partialChild.killed).toBe(2);
+    expect(supervisor.state).toBe("running");
+    expect(children).toHaveLength(2);
+  });
+
+  it("fails recovery when an exit disposer cannot detach, then retries cleanup on start", () => {
+    const { children, supervisor, timer } = createHarness();
+    supervisor.start();
+    const firstChild = children[0];
+    if (firstChild === undefined) {
+      throw new Error("Expected an initial utility child");
+    }
+    firstChild.throwOnExitDisposal = new Error("listener disposal failed");
+
+    expect(() => firstChild.exit(1)).not.toThrow();
+    expect(supervisor.state).toBe("failed");
+    expect(timer.scheduled).toHaveLength(0);
+
+    firstChild.throwOnExitDisposal = undefined;
+    supervisor.start();
+    expect(supervisor.state).toBe("running");
+    expect(children).toHaveLength(2);
+  });
+
+  it("fails recovery when scheduling a restart throws and allows an explicit retry", () => {
+    const { children, supervisor, timer } = createHarness();
+    supervisor.start();
+    timer.throwOnSetTimeout = new Error("timer failed");
+
+    expect(() => children[0]?.exit(1)).not.toThrow();
+    expect(supervisor.state).toBe("failed");
+    expect(timer.scheduled).toHaveLength(0);
+
+    timer.throwOnSetTimeout = undefined;
+    supervisor.start();
+    expect(supervisor.state).toBe("running");
+    expect(children).toHaveLength(2);
+  });
+
+  it("fails a restart callback when child creation fails and only retries explicitly", () => {
+    const children: FakeChild[] = [];
+    const timer = new FakeTimer();
+    let createAttempts = 0;
+    const supervisor = new UtilitySupervisor({
+      clock: { now: () => new Date("2026-07-11T12:34:56.000Z") },
+      createChild: () => {
+        createAttempts += 1;
+        if (createAttempts === 2) {
+          throw new Error("restart create failed");
+        }
+        const child = new FakeChild();
+        children.push(child);
+        return child;
+      },
+      timer,
+    });
+    supervisor.start();
+
+    children[0]?.exit(1);
+    expect(() => timer.runNext()).not.toThrow();
+    expect(supervisor.state).toBe("failed");
+    expect(children).toHaveLength(1);
+
+    supervisor.start();
+    expect(supervisor.state).toBe("running");
+    expect(children).toHaveLength(2);
+  });
+
+  it("kills a partially initialized child after restart listener registration fails", () => {
+    const children: FakeChild[] = [];
+    const timer = new FakeTimer();
+    let createAttempts = 0;
+    const supervisor = new UtilitySupervisor({
+      clock: { now: () => new Date("2026-07-11T12:34:56.000Z") },
+      createChild: () => {
+        createAttempts += 1;
+        const child = new FakeChild();
+        if (createAttempts === 2) {
+          child.throwOnExitRegistration = new Error("restart listener failed");
+        }
+        children.push(child);
+        return child;
+      },
+      timer,
+    });
+    supervisor.start();
+
+    children[0]?.exit(1);
+    expect(() => timer.runNext()).not.toThrow();
+    expect(supervisor.state).toBe("failed");
+    expect(children[1]?.killed).toBe(1);
+
+    supervisor.start();
+    expect(supervisor.state).toBe("running");
+    expect(children).toHaveLength(3);
+  });
+
+  it("preserves a child for a later shutdown retry when kill throws", () => {
+    const { children, supervisor } = createHarness();
+    supervisor.start();
+    const child = children[0];
+    if (child === undefined) {
+      throw new Error("Expected an initial utility child");
+    }
+    child.throwOnKill = new Error("kill failed");
+
+    expect(() => supervisor.shutdown()).not.toThrow();
+    expect(supervisor.state).toBe("stopped");
+    expect(child.killed).toBe(1);
+
+    child.throwOnKill = undefined;
+    supervisor.shutdown();
+    expect(child.killed).toBe(2);
+  });
+
+  it("ignores repeated restart callbacks and stale child exits", () => {
+    const { children, supervisor, timer } = createHarness();
+    const events: UtilityEvent[] = [];
+    supervisor.subscribe((event) => events.push(event));
+    supervisor.start();
+    supervisor.request(startCommand("request_stale", "task_stale"));
+    const firstChild = children[0];
+    if (firstChild === undefined) {
+      throw new Error("Expected an initial utility child");
+    }
+
+    firstChild.exit(1);
+    const firstRestart = timer.scheduled[0];
+    firstRestart?.callback();
+    firstRestart?.callback();
+    firstChild.exit(1);
+
+    expect(children).toHaveLength(2);
+    expect(events).toHaveLength(1);
+    expect(supervisor.state).toBe("running");
   });
 
   it("kills a live child and removes listeners on shutdown", () => {

@@ -35,6 +35,12 @@ class FakeUtilityPort implements UtilityPort {
 
 describe("createUtilityRuntime", () => {
   const clock = { now: () => new Date("2026-07-11T12:34:56.000Z") };
+  const shutdownCommand = {
+    request_id: "request_shutdown",
+    schema_version: 1 as const,
+    timestamp: "2026-07-11T12:00:00.000Z",
+    type: "utility.shutdown" as const,
+  };
 
   it("announces readiness and answers health.check with a strict health.pong", () => {
     const port = new FakeUtilityPort();
@@ -104,5 +110,74 @@ describe("createUtilityRuntime", () => {
     runtime.dispose();
     runtime.dispose();
     expect(port.listenerCount()).toBe(0);
+  });
+
+  it("disposes once and skips readiness when shutdown arrives during registration", () => {
+    const posted: UtilityEvent[] = [];
+    let disposerCalls = 0;
+    const port: UtilityPort = {
+      onMessage(listener) {
+        listener(shutdownCommand);
+        return () => {
+          disposerCalls += 1;
+        };
+      },
+      postMessage(message) {
+        posted.push(message);
+      },
+    };
+
+    const runtime = createUtilityRuntime(port, clock);
+    runtime.dispose();
+    runtime.dispose();
+
+    expect(disposerCalls).toBe(1);
+    expect(posted).toEqual([]);
+  });
+
+  it("detaches its listener before propagating an initial readiness failure", () => {
+    let listenerAttached = false;
+    let disposerCalls = 0;
+    const port: UtilityPort = {
+      onMessage() {
+        listenerAttached = true;
+        return () => {
+          disposerCalls += 1;
+          listenerAttached = false;
+        };
+      },
+      postMessage() {
+        throw new Error("ready transport failed");
+      },
+    };
+
+    expect(() => createUtilityRuntime(port, clock)).toThrow("ready transport failed");
+    expect(listenerAttached).toBe(false);
+    expect(disposerCalls).toBe(1);
+  });
+
+  it("never posts after disposal even when an adapter retains the listener", () => {
+    const posted: UtilityEvent[] = [];
+    let retainedListener: ((value: unknown) => void) | undefined;
+    const port: UtilityPort = {
+      onMessage(listener) {
+        retainedListener = listener;
+        return () => undefined;
+      },
+      postMessage(message) {
+        posted.push(message);
+      },
+    };
+    const runtime = createUtilityRuntime(port, clock);
+
+    runtime.dispose();
+    retainedListener?.({
+      request_id: "request_health_after_dispose",
+      schema_version: 1,
+      timestamp: "2026-07-11T12:00:00.000Z",
+      type: "health.check",
+    });
+
+    expect(posted.map(({ type }) => type)).toEqual(["health.ready"]);
   });
 });

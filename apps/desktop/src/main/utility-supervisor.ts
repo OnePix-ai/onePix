@@ -38,10 +38,11 @@ const FIRST_DELAYED_RESTART_MS = 1_000;
 export class UtilitySupervisor {
   readonly #activeRequests = new Map<string, string>();
   readonly #crashTimes: number[] = [];
+  readonly #deferredExitDisposers = new Set<() => void>();
   readonly #dependencies: UtilitySupervisorDependencies;
   readonly #listeners = new Set<UtilityEventListener>();
   #child: UtilityChild | undefined;
-  #removeExitListener: (() => void) | undefined;
+  #currentExitDisposer: (() => void) | undefined;
   #restartAttempt = 0;
   #restartHandle: unknown;
   #restartToken: object | undefined;
@@ -61,14 +62,20 @@ export class UtilitySupervisor {
     }
 
     this.#cancelRestart();
+    this.#activeRequests.clear();
     this.#crashTimes.length = 0;
     this.#restartAttempt = 0;
+    if (!this.#cleanupResources()) {
+      this.#state = "failed";
+      return;
+    }
     this.#spawnChild();
   }
 
   request(command: UtilityCommand): void {
     const parsed = utilityCommandSchema.parse(command);
-    if (this.#state !== "running" || this.#child === undefined) {
+    const child = this.#child;
+    if (this.#state !== "running" || child === undefined) {
       throw new Error("Utility process is not running");
     }
 
@@ -80,9 +87,13 @@ export class UtilitySupervisor {
     }
 
     try {
-      this.#child.postMessage(parsed);
+      child.postMessage(parsed);
     } catch (error) {
-      if (tracksActiveRequest) {
+      if (
+        tracksActiveRequest &&
+        this.#state === "running" &&
+        this.#child === child
+      ) {
         if (previousTaskId === undefined) {
           this.#activeRequests.delete(parsed.request_id);
         } else {
@@ -110,18 +121,10 @@ export class UtilitySupervisor {
   }
 
   shutdown(): void {
-    if (this.#state === "stopped") {
-      return;
-    }
-
     this.#cancelRestart();
     this.#state = "stopped";
     this.#activeRequests.clear();
-
-    const child = this.#child;
-    this.#child = undefined;
-    this.#detachExitListener();
-    child?.kill();
+    this.#cleanupResources();
   }
 
   subscribe(listener: UtilityEventListener): () => void {
@@ -130,10 +133,28 @@ export class UtilitySupervisor {
   }
 
   #spawnChild(): void {
-    const child = this.#dependencies.createChild();
+    let child: UtilityChild;
+    try {
+      child = this.#dependencies.createChild();
+    } catch {
+      this.#failRecovery();
+      return;
+    }
+
     this.#child = child;
-    this.#removeExitListener = child.onExit(() => this.#handleUnexpectedExit(child));
     this.#state = "running";
+    try {
+      const disposer = child.onExit(() => this.#handleUnexpectedExit(child));
+      if (this.#state === "running" && this.#child === child) {
+        this.#currentExitDisposer = disposer;
+        return;
+      }
+      if (!this.#disposeExitListener(disposer)) {
+        this.#failRecovery();
+      }
+    } catch {
+      this.#failInitialization();
+    }
   }
 
   #handleUnexpectedExit(child: UtilityChild): void {
@@ -141,9 +162,9 @@ export class UtilitySupervisor {
       return;
     }
 
-    this.#child = undefined;
-    this.#detachExitListener();
     this.#state = "crashed";
+    this.#child = undefined;
+    const listenerDetached = this.#detachCurrentExitListener();
     this.#interruptActiveRequests();
 
     const now = this.#dependencies.clock.now().getTime();
@@ -154,8 +175,12 @@ export class UtilitySupervisor {
     this.#crashTimes.push(now);
 
     if (this.#crashTimes.length >= CRASH_LIMIT) {
-      this.#state = "failed";
-      this.#cancelRestart();
+      this.#failRecovery();
+      return;
+    }
+
+    if (!listenerDetached) {
+      this.#failRecovery();
       return;
     }
 
@@ -181,7 +206,11 @@ export class UtilitySupervisor {
   #publish(value: unknown): void {
     const event = utilityEventSchema.parse(value);
     for (const listener of [...this.#listeners]) {
-      listener(event);
+      try {
+        listener(event);
+      } catch {
+        // Subscriber failures must not block crash accounting or other listeners.
+      }
     }
   }
 
@@ -197,30 +226,98 @@ export class UtilitySupervisor {
 
     const token = {};
     this.#restartToken = token;
-    const handle = this.#dependencies.timer.setTimeout(() => {
-      if (this.#restartToken !== token || this.#state !== "crashed") {
-        return;
-      }
-      this.#restartToken = undefined;
-      this.#restartHandle = undefined;
-      this.#spawnChild();
-    }, delayMs);
+    try {
+      const handle = this.#dependencies.timer.setTimeout(() => {
+        if (this.#restartToken !== token || this.#state !== "crashed") {
+          return;
+        }
+        this.#restartToken = undefined;
+        this.#restartHandle = undefined;
+        this.#spawnChild();
+      }, delayMs);
 
-    if (this.#restartToken === token) {
-      this.#restartHandle = handle;
+      if (this.#restartToken === token) {
+        this.#restartHandle = handle;
+      }
+    } catch {
+      if (this.#restartToken === token) {
+        this.#failRecovery();
+      }
     }
   }
 
   #cancelRestart(): void {
+    const handle = this.#restartHandle;
     this.#restartToken = undefined;
-    if (this.#restartHandle !== undefined) {
-      this.#dependencies.timer.clearTimeout(this.#restartHandle);
-      this.#restartHandle = undefined;
+    this.#restartHandle = undefined;
+    if (handle !== undefined) {
+      try {
+        this.#dependencies.timer.clearTimeout(handle);
+      } catch {
+        // A stale callback is rejected by its invalidated restart token.
+      }
     }
   }
 
-  #detachExitListener(): void {
-    this.#removeExitListener?.();
-    this.#removeExitListener = undefined;
+  #cleanupResources(): boolean {
+    this.#detachCurrentExitListener();
+    this.#retryDeferredExitDisposers();
+
+    const child = this.#child;
+    if (child !== undefined) {
+      try {
+        child.kill();
+        this.#child = undefined;
+      } catch {
+        // Keep the child reference so shutdown or an explicit start can retry cleanup.
+      }
+    }
+
+    return (
+      this.#child === undefined &&
+      this.#currentExitDisposer === undefined &&
+      this.#deferredExitDisposers.size === 0
+    );
+  }
+
+  #detachCurrentExitListener(): boolean {
+    const disposer = this.#currentExitDisposer;
+    if (disposer === undefined) {
+      return true;
+    }
+    this.#currentExitDisposer = undefined;
+    return this.#disposeExitListener(disposer);
+  }
+
+  #disposeExitListener(disposer: () => void): boolean {
+    try {
+      disposer();
+      return true;
+    } catch {
+      this.#deferredExitDisposers.add(disposer);
+      return false;
+    }
+  }
+
+  #retryDeferredExitDisposers(): void {
+    for (const disposer of [...this.#deferredExitDisposers]) {
+      try {
+        disposer();
+        this.#deferredExitDisposers.delete(disposer);
+      } catch {
+        // Keep failed disposers for a later explicit cleanup retry.
+      }
+    }
+  }
+
+  #failInitialization(): void {
+    this.#failRecovery();
+    this.#cleanupResources();
+  }
+
+  #failRecovery(): void {
+    this.#cancelRestart();
+    this.#state = "failed";
+    this.#activeRequests.clear();
   }
 }

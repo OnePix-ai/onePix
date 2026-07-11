@@ -27,21 +27,24 @@ export interface Logger {
 export type LogSink = (record: string) => void;
 
 const REDACTED = "[REDACTED]";
-const CIRCULAR = "[Circular]";
-const SENSITIVE_SUFFIXES = [
-  "apikey",
-  "authorization",
-  "credential",
-  "credentials",
-  "password",
-  "secret",
-  "token",
-] as const;
+const ACCESSOR = "[ACCESSOR]";
+const BIGINT = "[BIGINT]";
+const CIRCULAR = "[CIRCULAR]";
+const FUNCTION = "[FUNCTION]";
+const INVALID_DATE = "[INVALID_DATE]";
+const SYMBOL = "[SYMBOL]";
+const UNDEFINED = "[UNDEFINED]";
+const UNSERIALIZABLE = "[UNSERIALIZABLE]";
+const MAX_ARRAY_LENGTH = 10_000;
+const SECRET_QUERY_PARAMETER =
+  /([?&](?:x-amz-(?:credential|security-token|signature)|(?:set-)?cookie|access[_-]?token|authorization|credential|security[_-]?token|signature|token)=)([^&#\s]*)/giu;
+const BEARER_VALUE = /\bBearer\s+[^\s,;]+/giu;
+const COOKIE_HEADER_VALUE = /\b((?:set-)?cookie\s*:\s*)[^\r\n]*/giu;
 
 export function createLogger(sink: LogSink, context: LoggerContext): Logger {
   const write = (level: LogLevel, event: string, data: unknown = {}): void => {
     const record: LogRecord = {
-      data: redact(data, new WeakSet<object>()),
+      data: sanitize(data, new WeakSet<object>()),
       event,
       level,
       process: context.process,
@@ -58,36 +61,121 @@ export function createLogger(sink: LogSink, context: LoggerContext): Logger {
   };
 }
 
-function redact(value: unknown, seen: WeakSet<object>): unknown {
-  if (typeof value === "bigint") {
-    return value.toString();
+function sanitize(value: unknown, seen: WeakSet<object>): unknown {
+  try {
+    return sanitizeInspectable(value, seen);
+  } catch {
+    return UNSERIALIZABLE;
   }
-  if (typeof value !== "object" || value === null) {
-    return value;
+}
+
+function sanitizeInspectable(value: unknown, seen: WeakSet<object>): unknown {
+  switch (typeof value) {
+    case "bigint":
+      return BIGINT;
+    case "function":
+      return FUNCTION;
+    case "symbol":
+      return SYMBOL;
+    case "undefined":
+      return UNDEFINED;
+    case "string":
+      return sanitizeString(value);
+    case "boolean":
+    case "number":
+      return value;
+    case "object":
+      break;
+  }
+
+  if (value === null) {
+    return null;
   }
   if (value instanceof Date) {
-    return value.toISOString();
+    const time = Date.prototype.getTime.call(value);
+    return Number.isFinite(time) ? new Date(time).toISOString() : INVALID_DATE;
   }
   if (seen.has(value)) {
     return CIRCULAR;
   }
 
   seen.add(value);
-  if (Array.isArray(value)) {
-    const redacted = value.map((item) => redact(item, seen));
+  try {
+    const descriptors = Object.getOwnPropertyDescriptors(value);
+    if (Array.isArray(value)) {
+      return sanitizeArray(descriptors, seen);
+    }
+    return sanitizeObject(descriptors, seen);
+  } finally {
     seen.delete(value);
-    return redacted;
+  }
+}
+
+function sanitizeArray(
+  descriptors: Record<string, PropertyDescriptor>,
+  seen: WeakSet<object>,
+): unknown {
+  const length = descriptors.length?.value;
+  if (
+    typeof length !== "number" ||
+    !Number.isSafeInteger(length) ||
+    length < 0 ||
+    length > MAX_ARRAY_LENGTH
+  ) {
+    return UNSERIALIZABLE;
   }
 
-  const redacted: Record<string, unknown> = {};
-  for (const [key, item] of Object.entries(value)) {
-    redacted[key] = isSensitiveKey(key) ? REDACTED : redact(item, seen);
+  return Array.from({ length }, (_, index) => {
+    const descriptor = descriptors[String(index)];
+    return descriptor === undefined ? UNDEFINED : sanitizeDescriptor(descriptor, seen);
+  });
+}
+
+function sanitizeObject(
+  descriptors: Record<string, PropertyDescriptor>,
+  seen: WeakSet<object>,
+): Record<string, unknown> {
+  const sanitized: Record<string, unknown> = Object.create(null) as Record<
+    string,
+    unknown
+  >;
+  for (const [key, descriptor] of Object.entries(descriptors)) {
+    if (descriptor.enumerable !== true) {
+      continue;
+    }
+    sanitized[key] = isSensitiveKey(key)
+      ? REDACTED
+      : sanitizeDescriptor(descriptor, seen);
   }
-  seen.delete(value);
-  return redacted;
+  return sanitized;
+}
+
+function sanitizeDescriptor(
+  descriptor: PropertyDescriptor,
+  seen: WeakSet<object>,
+): unknown {
+  return "value" in descriptor ? sanitize(descriptor.value, seen) : ACCESSOR;
+}
+
+function sanitizeString(value: string): string {
+  return value
+    .replace(SECRET_QUERY_PARAMETER, (_match, prefix: string) => `${prefix}${REDACTED}`)
+    .replace(BEARER_VALUE, `Bearer ${REDACTED}`)
+    .replace(COOKIE_HEADER_VALUE, (_match, prefix: string) => `${prefix}${REDACTED}`);
 }
 
 function isSensitiveKey(key: string): boolean {
   const normalized = key.toLowerCase().replaceAll(/[^a-z0-9]/g, "");
-  return SENSITIVE_SUFFIXES.some((suffix) => normalized.endsWith(suffix));
+  return (
+    normalized === "authorization" ||
+    normalized === "bearer" ||
+    normalized === "cookie" ||
+    normalized === "setcookie" ||
+    normalized.endsWith("apikey") ||
+    normalized.includes("credential") ||
+    normalized.includes("password") ||
+    normalized.includes("privatekey") ||
+    normalized.includes("secret") ||
+    normalized.includes("token")
+  );
 }

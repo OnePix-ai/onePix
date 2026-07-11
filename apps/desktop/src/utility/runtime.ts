@@ -25,21 +25,22 @@ export function createUtilityRuntime(
   clock: UtilityClock,
 ): UtilityRuntime {
   let disposed = false;
-  let removeMessageListener = (): void => undefined;
+  let listenerRemoved = false;
+  let removeMessageListener: (() => void) | undefined;
 
   const post = (event: unknown): void => {
     port.postMessage(utilityEventSchema.parse(event));
   };
 
   const dispose = (): void => {
-    if (disposed) {
-      return;
-    }
     disposed = true;
-    removeMessageListener();
+    if (removeMessageListener !== undefined && !listenerRemoved) {
+      listenerRemoved = true;
+      removeMessageListener();
+    }
   };
 
-  removeMessageListener = port.onMessage((value) => {
+  const registeredDisposer = port.onMessage((value) => {
     if (disposed) {
       return;
     }
@@ -77,13 +78,27 @@ export function createUtilityRuntime(
         return;
     }
   });
+  removeMessageListener = registeredDisposer;
 
-  post({
-    request_id: STARTUP_REQUEST_ID,
-    schema_version: 1,
-    timestamp: clock.now().toISOString(),
-    type: "health.ready",
-  });
+  if (disposed) {
+    dispose();
+  } else {
+    try {
+      post({
+        request_id: STARTUP_REQUEST_ID,
+        schema_version: 1,
+        timestamp: clock.now().toISOString(),
+        type: "health.ready",
+      });
+    } catch (error) {
+      try {
+        dispose();
+      } catch {
+        // The readiness failure remains the primary setup error.
+      }
+      throw error;
+    }
+  }
 
   return { dispose };
 }
