@@ -226,7 +226,7 @@ git commit -m "feat: supervise the desktop utility process"
 - Consumes: fixed IPC contract descriptors and Electron adapters.
 - Produces: `secureWebPreferences`, `installSessionPolicy(session)`, `isTrustedSender(frame, appOrigin)`, `CredentialService`, `DialogService`, and `registerIpcHandlers(dependencies)`.
 
-- [ ] **Step 1: Write failing security and platform-service tests**
+- [x] **Step 1: Write failing security and platform-service tests**
 
 Assert exactly:
 
@@ -241,13 +241,13 @@ expect(secureWebPreferences).toMatchObject({
 
 Reject `file:`, non-onePix navigation, popups, untrusted permission requests, wrong sender process/frame, path traversal, and calls before Utility health. Credential tests use injected `safeStorage` and atomic-file adapters; plaintext must never reach persisted bytes or logs. Dialog tests return only canonical paths selected by Electron.
 
-- [ ] **Step 2: Run tests and confirm security modules are absent**
+- [x] **Step 2: Run tests and confirm security modules are absent**
 
 Run: `pnpm vitest run apps/desktop/test/security-policy.test.ts apps/desktop/test/sender-policy.test.ts apps/desktop/test/credential-service.test.ts`
 
 Expected: FAIL on missing modules.
 
-- [ ] **Step 3: Implement deny-by-default policies and validated handlers**
+- [x] **Step 3: Implement deny-by-default policies and validated handlers**
 
 Use CSP:
 
@@ -259,13 +259,13 @@ connect-src 'none'; object-src 'none'; frame-src 'none'; base-uri 'none'
 
 IPC registration iterates `ipcContract`, validates request before dispatch, verifies sender, validates the response before returning, and maps exceptions to versioned error codes without leaking secrets or paths.
 
-- [ ] **Step 4: Verify security tests and all IPC contracts**
+- [x] **Step 4: Verify security tests and all IPC contracts**
 
 Run: `pnpm typecheck && pnpm vitest run apps/desktop/test tests/contract/ipc.contract.test.ts`
 
 Expected: PASS with no Electron object exposed by a returned service value.
 
-- [ ] **Step 5: Commit Task 4**
+- [x] **Step 5: Commit Task 4**
 
 ```bash
 git add apps/desktop/src/main apps/desktop/test
