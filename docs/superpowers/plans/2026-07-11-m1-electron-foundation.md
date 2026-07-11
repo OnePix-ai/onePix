@@ -97,7 +97,7 @@ git commit -m "build: add Electron desktop toolchain"
 - Consumes: Zod and the existing Python-compatible `ProgressEvent` schema.
 - Produces: `ipcChannels`, `ipcContract`, `IpcRequest<C>`, `IpcResponse<C>`, `UtilityCommand`, `UtilityEvent`, `utilityCommandSchema`, and `utilityEventSchema`.
 
-- [ ] **Step 1: Write failing strict-schema and channel-closure tests**
+- [x] **Step 1: Write failing strict-schema and channel-closure tests**
 
 Cover these fixed channels:
 
@@ -116,13 +116,13 @@ export const ipcChannels = {
 
 Assert unknown request keys fail, responses are discriminated as `{ ok: true, value } | { ok: false, error }`, task IDs are lower-case onePix IDs, and no contract key accepts an arbitrary channel string.
 
-- [ ] **Step 2: Run tests and confirm imports fail**
+- [x] **Step 2: Run tests and confirm imports fail**
 
 Run: `pnpm vitest run packages/contracts/test/ipc.test.ts tests/contract/ipc.contract.test.ts`
 
 Expected: FAIL because IPC and Utility schemas are absent.
 
-- [ ] **Step 3: Implement schemas and inferred TypeScript types once**
+- [x] **Step 3: Implement schemas and inferred TypeScript types once**
 
 Use a contract descriptor with `request`, `response`, and optional `event` schemas. Minimum task start input is a versioned envelope whose payload remains opaque until M2:
 
@@ -135,13 +135,13 @@ const taskStartRequestSchema = z.object({
 
 Utility commands are `health.check`, `task.cancel`, `task.resume`, `task.start`, and `utility.shutdown`. Utility events are `health.ready`, `health.pong`, `task.event`, `task.interrupted`, and `utility.error`; every message has `schema_version: 1`, `request_id`, and an ISO timestamp.
 
-- [ ] **Step 4: Verify contract tests and package exports**
+- [x] **Step 4: Verify contract tests and package exports**
 
 Run: `pnpm typecheck && pnpm vitest run packages/contracts/test/ipc.test.ts tests/contract/ipc.contract.test.ts`
 
 Expected: PASS; malformed schemas and unknown channels remain rejected.
 
-- [ ] **Step 5: Commit Task 2**
+- [x] **Step 5: Commit Task 2**
 
 ```bash
 git add packages/contracts tests/contract/ipc.contract.test.ts
