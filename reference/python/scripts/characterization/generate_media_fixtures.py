@@ -6,7 +6,10 @@ import json
 import subprocess
 from pathlib import Path
 
-from .probe_media import probe_media
+if __package__:
+    from .probe_media import probe_media
+else:
+    from probe_media import probe_media
 
 MEDIA_FILES = ("input.mp4", "segment-1.mp4", "segment-2.mp4", "bgm.wav")
 
