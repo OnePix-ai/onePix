@@ -4,6 +4,7 @@ import re
 from collections.abc import Mapping
 from dataclasses import dataclass
 from datetime import date, datetime
+from math import isfinite
 from pathlib import Path
 from typing import TypeAlias
 
@@ -26,6 +27,8 @@ def normalize_value(value: object, context: NormalizationContext) -> JsonValue:
     if value is None or isinstance(value, (bool, int)):
         return value
     if isinstance(value, float):
+        if not isfinite(value):
+            raise TypeError("Golden floats must be finite")
         return round(value, context.float_digits)
     if isinstance(value, (datetime, date)):
         return "$DATETIME"
@@ -65,8 +68,13 @@ def _normalize_string(
         return "$DATETIME"
 
     normalized = value.replace("\\", "/") if path_like else value
-    for task_id in sorted(context.task_ids, key=len, reverse=True):
-        normalized = normalized.replace(task_id, "$TASK")
+    if normalized in context.task_ids:
+        return "$TASK"
+    if path_like:
+        normalized = "/".join(
+            "$TASK" if segment in context.task_ids else segment
+            for segment in normalized.split("/")
+        )
 
     root = context.root.resolve().as_posix().rstrip("/")
     if normalized == root:
