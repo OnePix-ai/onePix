@@ -1,0 +1,384 @@
+{
+  "artifacts": [
+    {
+      "kind": "fixture-output",
+      "path": "$ROOT/$TASK/final.mp4",
+      "sha256": "4231c77522244103b1f887aae4c6eb7a8fcb777f9be572c30d89bfb665c28bdd",
+      "size": 23
+    }
+  ],
+  "implementation": "python-0.2.0",
+  "input": {
+    "expected_capabilities": [
+      "speech",
+      "image",
+      "video-compose"
+    ],
+    "input": "First line.\nSecond line.",
+    "mode": "fixed",
+    "params": {
+      "split_mode": "line"
+    },
+    "pipeline": "standard",
+    "tags": [
+      "standard",
+      "fixed"
+    ]
+  },
+  "media_probes": [
+    {
+      "path": "tests/fixtures/media/input.mp4",
+      "probe": {
+        "format": {
+          "duration": 1.0,
+          "format_name": "mov,mp4,m4a,3gp,3g2,mj2"
+        },
+        "streams": [
+          {
+            "channels": 1,
+            "codec_name": "aac",
+            "codec_type": "audio",
+            "r_frame_rate": "0/0",
+            "sample_rate": "48000"
+          },
+          {
+            "codec_name": "h264",
+            "codec_type": "video",
+            "height": 360,
+            "r_frame_rate": "30/1",
+            "width": 640
+          }
+        ]
+      }
+    }
+  ],
+  "metadata": {
+    "duration": 3.0,
+    "file_size": 23,
+    "mode": "fixed",
+    "n_frames": 2,
+    "pipeline": "standard",
+    "seed": 1,
+    "status": "completed"
+  },
+  "progress_events": [
+    {
+      "action": null,
+      "event_type": "splitting_script",
+      "extra_info": null,
+      "frame_current": null,
+      "frame_total": null,
+      "progress": 0.05,
+      "sequence": 2,
+      "step": null
+    },
+    {
+      "action": null,
+      "event_type": "generating_title",
+      "extra_info": null,
+      "frame_current": null,
+      "frame_total": null,
+      "progress": 0.01,
+      "sequence": 4,
+      "step": null
+    },
+    {
+      "action": null,
+      "event_type": "generating_image_prompts",
+      "extra_info": null,
+      "frame_current": null,
+      "frame_total": null,
+      "progress": 0.15,
+      "sequence": 6,
+      "step": null
+    },
+    {
+      "action": null,
+      "event_type": "generating_image_prompts",
+      "extra_info": "done",
+      "frame_current": null,
+      "frame_total": null,
+      "progress": 0.3,
+      "sequence": 8,
+      "step": null
+    },
+    {
+      "action": null,
+      "event_type": "processing_frame",
+      "extra_info": null,
+      "frame_current": 1,
+      "frame_total": 2,
+      "progress": 0.2,
+      "sequence": 9,
+      "step": null
+    },
+    {
+      "action": "video",
+      "event_type": "frame_step",
+      "extra_info": null,
+      "frame_current": 1,
+      "frame_total": 2,
+      "progress": 0.425,
+      "sequence": 11,
+      "step": 4
+    },
+    {
+      "action": null,
+      "event_type": "processing_frame",
+      "extra_info": null,
+      "frame_current": 2,
+      "frame_total": 2,
+      "progress": 0.5,
+      "sequence": 13,
+      "step": null
+    },
+    {
+      "action": "video",
+      "event_type": "frame_step",
+      "extra_info": null,
+      "frame_current": 2,
+      "frame_total": 2,
+      "progress": 0.725,
+      "sequence": 15,
+      "step": 4
+    },
+    {
+      "action": null,
+      "event_type": "concatenating",
+      "extra_info": null,
+      "frame_current": null,
+      "frame_total": null,
+      "progress": 0.85,
+      "sequence": 17,
+      "step": null
+    },
+    {
+      "action": null,
+      "event_type": "completed",
+      "extra_info": null,
+      "frame_current": null,
+      "frame_total": null,
+      "progress": 1.0,
+      "sequence": 19,
+      "step": null
+    }
+  ],
+  "scenario_id": "standard.fixed.line",
+  "schema_version": 1,
+  "storyboard": {
+    "completed_at": "$DATETIME",
+    "config": {
+      "api_video_params": null,
+      "frame_template": "1080x1920/image_default.html",
+      "max_image_prompt_words": 60,
+      "max_narration_words": 20,
+      "media_height": 1920,
+      "media_width": 1080,
+      "media_workflow": "selfhost/image_fixture.json",
+      "min_image_prompt_words": 30,
+      "min_narration_words": 5,
+      "n_storyboard": 2,
+      "ref_audio": null,
+      "task_id": "$TASK",
+      "template_params": null,
+      "tts_inference_mode": "local",
+      "tts_speed": 1.2,
+      "tts_workflow": null,
+      "video_fps": 30,
+      "voice_id": "zh-CN-YunjianNeural"
+    },
+    "content_metadata": null,
+    "created_at": "$DATETIME",
+    "final_video_path": "$ROOT/$TASK/final.mp4",
+    "frames": [
+      {
+        "audio_path": null,
+        "composed_image_path": null,
+        "created_at": "$DATETIME",
+        "duration": 0.0,
+        "image_path": null,
+        "image_prompt": "Fixture visual 1",
+        "index": 0,
+        "media_type": null,
+        "narration": "First line.",
+        "video_path": null,
+        "video_segment_path": null
+      },
+      {
+        "audio_path": null,
+        "composed_image_path": null,
+        "created_at": "$DATETIME",
+        "duration": 0.0,
+        "image_path": null,
+        "image_prompt": "Fixture visual 2",
+        "index": 1,
+        "media_type": null,
+        "narration": "Second line.",
+        "video_path": null,
+        "video_segment_path": null
+      }
+    ],
+    "title": "Fixture title",
+    "total_duration": 3.0
+  },
+  "trace": [
+    {
+      "args": {},
+      "error": null,
+      "kind": "boundary",
+      "name": "create_task_output_dir",
+      "result": {
+        "task_dir": "$ROOT/$TASK",
+        "task_id": "$TASK"
+      },
+      "sequence": 0
+    },
+    {
+      "args": {
+        "task_id": "$TASK"
+      },
+      "error": null,
+      "kind": "boundary",
+      "name": "get_task_final_video_path",
+      "result": "$ROOT/$TASK/final.mp4",
+      "sequence": 1
+    },
+    {
+      "args": {
+        "split_mode": "line",
+        "text": "First line.\nSecond line."
+      },
+      "error": null,
+      "kind": "content",
+      "name": "split_script",
+      "result": [
+        "First line.",
+        "Second line."
+      ],
+      "sequence": 3
+    },
+    {
+      "args": {
+        "strategy": "llm",
+        "text": "First line.\nSecond line."
+      },
+      "error": null,
+      "kind": "content",
+      "name": "generate_title",
+      "result": "Fixture title",
+      "sequence": 5
+    },
+    {
+      "args": {
+        "max_words": 60,
+        "min_words": 30,
+        "narrations": [
+          "First line.",
+          "Second line."
+        ]
+      },
+      "error": null,
+      "kind": "content",
+      "name": "generate_image_prompts",
+      "result": [
+        "Fixture visual 1",
+        "Fixture visual 2"
+      ],
+      "sequence": 7
+    },
+    {
+      "args": {
+        "frame_index": 0,
+        "total_frames": 2
+      },
+      "error": null,
+      "kind": "service",
+      "name": "frame_processor.start",
+      "result": null,
+      "sequence": 10
+    },
+    {
+      "args": {
+        "frame_index": 0
+      },
+      "error": null,
+      "kind": "service",
+      "name": "frame_processor.complete",
+      "result": {
+        "duration": 1.0,
+        "frame_index": 0
+      },
+      "sequence": 12
+    },
+    {
+      "args": {
+        "frame_index": 1,
+        "total_frames": 2
+      },
+      "error": null,
+      "kind": "service",
+      "name": "frame_processor.start",
+      "result": null,
+      "sequence": 14
+    },
+    {
+      "args": {
+        "frame_index": 1
+      },
+      "error": null,
+      "kind": "service",
+      "name": "frame_processor.complete",
+      "result": {
+        "duration": 2.0,
+        "frame_index": 1
+      },
+      "sequence": 16
+    },
+    {
+      "args": {
+        "bgm_mode": "loop",
+        "bgm_path": null,
+        "bgm_volume": 0.2,
+        "output": "$ROOT/$TASK/final.mp4",
+        "videos": [
+          null,
+          null
+        ]
+      },
+      "error": null,
+      "kind": "service",
+      "name": "video.concat_videos",
+      "result": "$ROOT/$TASK/final.mp4",
+      "sequence": 18
+    },
+    {
+      "args": {
+        "n_frames": 2,
+        "status": "completed",
+        "task_id": "$TASK",
+        "video_path": "$ROOT/$TASK/final.mp4"
+      },
+      "error": null,
+      "kind": "persistence",
+      "name": "save_task_metadata",
+      "result": null,
+      "sequence": 20
+    },
+    {
+      "args": {
+        "final_video_path": "$ROOT/$TASK/final.mp4",
+        "frame_indices": [
+          0,
+          1
+        ],
+        "task_id": "$TASK",
+        "title": "Fixture title"
+      },
+      "error": null,
+      "kind": "persistence",
+      "name": "save_storyboard",
+      "result": null,
+      "sequence": 21
+    }
+  ]
+}

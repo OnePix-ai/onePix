@@ -1,0 +1,497 @@
+# ruff: noqa: E402
+from __future__ import annotations
+
+import argparse
+import asyncio
+import hashlib
+import json
+import os
+import random
+import re
+import shutil
+import sys
+from contextlib import ExitStack
+from dataclasses import asdict
+from datetime import datetime
+from pathlib import Path
+from unittest.mock import patch
+
+REFERENCE_ROOT = Path(__file__).resolve().parents[2]
+if str(REFERENCE_ROOT) not in sys.path:
+    sys.path.insert(0, str(REFERENCE_ROOT))
+
+# Direct CLI execution needs the reference tests package before support imports.
+from tests.characterization.support.fakes import (
+    FakeContentGenerators,
+    FakeCore,
+    FakeFrameProcessor,
+    FakePersistenceService,
+    FakeVideoService,
+)
+from tests.characterization.support.normalize import (
+    JsonValue,
+    NormalizationContext,
+    normalize_value,
+)
+from tests.characterization.support.trace import TraceRecorder
+
+from pixelle_video.models.progress import ProgressEvent
+from pixelle_video.pipelines.standard import StandardPipeline
+from pixelle_video.services.persistence import PersistenceService
+from pixelle_video.utils.content_generators import split_narration_script
+from pixelle_video.utils.os_util import get_resource_path
+
+SCENARIO_CATALOG = REFERENCE_ROOT / "tests" / "fixtures" / "scenarios.json"
+MEDIA_FIXTURE_MANIFEST = REFERENCE_ROOT / "tests" / "fixtures" / "media" / "manifest.json"
+LEGACY_FIXTURE = REFERENCE_ROOT / "tests" / "fixtures" / "legacy-history" / "v1"
+TASK_ID = "20260711_120000_ab12"
+LEGACY_TASK_ID = "20250102_030405_abcd"
+REPRESENTATIVE_SCENARIOS = (
+    "standard.generate.single",
+    "standard.fixed.paragraph",
+    "standard.fixed.line",
+    "standard.fixed.sentence",
+    "template.static.portrait",
+    "resource.custom-override",
+    "history.legacy-v1",
+    "error.cancel",
+)
+REQUIRED_FIELDS = (
+    "schema_version",
+    "implementation",
+    "scenario_id",
+    "input",
+    "trace",
+    "progress_events",
+    "storyboard",
+    "metadata",
+    "artifacts",
+    "media_probes",
+)
+SHA256 = re.compile(r"^[0-9a-f]{64}$")
+WINDOWS_ABSOLUTE = re.compile(r"^[A-Za-z]:[/\\]")
+
+
+def _validate_normalized_path(value: object, field: str) -> None:
+    if not isinstance(value, str) or not value:
+        raise ValueError(f"{field} must be a string")
+    if value.startswith(("/", "\\")) or WINDOWS_ABSOLUTE.match(value):
+        raise ValueError(f"{field} must be a normalized path")
+    if "\\" in value or ".." in Path(value).parts:
+        raise ValueError(f"{field} must be a normalized path")
+
+
+def validate_manifest(value: object) -> dict[str, JsonValue]:
+    if not isinstance(value, dict):
+        raise ValueError("manifest must be an object")
+    for field in REQUIRED_FIELDS:
+        if field not in value:
+            raise ValueError(f"manifest field is required: {field}")
+    if value["schema_version"] != 1:
+        raise ValueError("schema_version must be 1")
+    if not isinstance(value["implementation"], str) or not value["implementation"]:
+        raise ValueError("implementation must be a non-empty string")
+    if not isinstance(value["scenario_id"], str) or not value["scenario_id"]:
+        raise ValueError("scenario_id must be a non-empty string")
+    for field in ("trace", "progress_events", "artifacts", "media_probes"):
+        if not isinstance(value[field], list):
+            raise ValueError(f"{field} must be a list")
+    for field in ("input", "storyboard", "metadata"):
+        if not isinstance(value[field], dict):
+            raise ValueError(f"{field} must be an object")
+    for index, artifact in enumerate(value["artifacts"]):
+        if not isinstance(artifact, dict):
+            raise ValueError(f"artifacts[{index}] must be an object")
+        for field in ("path", "kind", "size", "sha256"):
+            if field not in artifact:
+                raise ValueError(f"artifacts[{index}].{field} is required")
+        _validate_normalized_path(artifact["path"], f"artifacts[{index}].path")
+        if not isinstance(artifact["kind"], str) or not artifact["kind"]:
+            raise ValueError(f"artifacts[{index}].kind must be a string")
+        if not isinstance(artifact["size"], int) or artifact["size"] < 0:
+            raise ValueError(f"artifacts[{index}].size must be non-negative")
+        if not isinstance(artifact["sha256"], str) or not SHA256.fullmatch(artifact["sha256"]):
+            raise ValueError(f"artifacts[{index}].sha256 must be lowercase SHA-256")
+    for index, media_probe in enumerate(value["media_probes"]):
+        if not isinstance(media_probe, dict):
+            raise ValueError(f"media_probes[{index}] must be an object")
+        for field in ("path", "probe"):
+            if field not in media_probe:
+                raise ValueError(f"media_probes[{index}].{field} is required")
+        _validate_normalized_path(media_probe["path"], f"media_probes[{index}].path")
+        probe = media_probe["probe"]
+        if not isinstance(probe, dict) or not isinstance(probe.get("format"), dict):
+            raise ValueError(f"media_probes[{index}].probe must contain format")
+        if not isinstance(probe.get("streams"), list):
+            raise ValueError(f"media_probes[{index}].probe.streams must be a list")
+    return value
+
+
+def _load_scenarios() -> dict[str, dict[str, JsonValue]]:
+    catalog = json.loads(SCENARIO_CATALOG.read_text(encoding="utf-8"))
+    if catalog.get("schema_version") != 1 or not isinstance(catalog.get("scenarios"), dict):
+        raise ValueError("scenario catalog schema_version 1 is required")
+    return catalog["scenarios"]
+
+
+def _sha256(path: Path) -> str:
+    digest = hashlib.sha256()
+    with path.open("rb") as stream:
+        for chunk in iter(lambda: stream.read(1024 * 1024), b""):
+            digest.update(chunk)
+    return digest.hexdigest()
+
+
+def _progress_callback(recorder: TraceRecorder):
+    def callback(event: ProgressEvent) -> None:
+        recorder.record(
+            kind="progress",
+            name=event.event_type,
+            args={
+                "action": event.action,
+                "extra_info": event.extra_info,
+                "frame_current": event.frame_current,
+                "frame_total": event.frame_total,
+                "progress": event.progress,
+                "step": event.step,
+            },
+        )
+
+    return callback
+
+
+class _FrozenDatetime:
+    @classmethod
+    def now(cls) -> datetime:
+        return datetime(2026, 7, 11, 12, 0, 0)
+
+
+class _CancellingFrameProcessor(FakeFrameProcessor):
+    async def __call__(self, **kwargs):
+        frame = kwargs["frame"]
+        error = asyncio.CancelledError("fixture cancellation")
+        self.recorder.record(
+            kind="service",
+            name="frame_processor.cancel",
+            args={"frame_index": frame.index},
+            error=error,
+        )
+        raise error
+
+
+async def _run_standard(
+    scenario_id: str,
+    scenario: dict[str, JsonValue],
+    output_dir: Path,
+    seed: int,
+) -> tuple[list[dict], list[dict], dict, dict, list[dict], list[dict]]:
+    recorder = TraceRecorder.for_root(output_dir, task_ids=frozenset({TASK_ID}))
+    if scenario["mode"] == "fixed":
+        narrations = await split_narration_script(
+            str(scenario["input"]),
+            split_mode=str(scenario["params"].get("split_mode", "paragraph")),
+        )
+    else:
+        narrations = ["Fixture generated narration"]
+    prompts = [f"Fixture visual {index + 1}" for index in range(len(narrations))]
+    content = FakeContentGenerators(
+        recorder,
+        narrations=narrations,
+        title="Fixture title",
+        image_prompts=prompts,
+    )
+    processor_type = _CancellingFrameProcessor if scenario_id == "error.cancel" else FakeFrameProcessor
+    processor = processor_type(
+        recorder,
+        durations={index: float(index + 1) for index in range(len(narrations))},
+    )
+    persistence = FakePersistenceService(recorder)
+    core = FakeCore(recorder, frame_processor=processor, persistence=persistence)
+    pipeline = StandardPipeline(core)
+    video = FakeVideoService(recorder, output_bytes=b"onepix-reference-video\n")
+    task_dir = output_dir / TASK_ID
+    final_path = task_dir / "final.mp4"
+
+    def create_task_output_dir() -> tuple[str, str]:
+        task_dir.mkdir(parents=True, exist_ok=True)
+        recorder.record(
+            kind="boundary",
+            name="create_task_output_dir",
+            args={},
+            result={"task_dir": task_dir, "task_id": TASK_ID},
+        )
+        return str(task_dir), TASK_ID
+
+    def get_task_final_video_path(task_id: str) -> str:
+        recorder.record(
+            kind="boundary",
+            name="get_task_final_video_path",
+            args={"task_id": task_id},
+            result=final_path,
+        )
+        return str(final_path)
+
+    params = dict(scenario["params"])
+    params.update(
+        {
+            "mode": scenario["mode"],
+            "media_width": 1080,
+            "media_height": 1920,
+            "media_workflow": "selfhost/image_fixture.json",
+            "frame_template": params.get(
+                "frame_template",
+                "1080x1920/image_default.html",
+            ),
+        }
+    )
+    status = "completed"
+    result = None
+    with ExitStack() as stack:
+        stack.enter_context(
+            patch("pixelle_video.pipelines.standard.create_task_output_dir", create_task_output_dir)
+        )
+        stack.enter_context(
+            patch(
+                "pixelle_video.pipelines.standard.get_task_final_video_path",
+                get_task_final_video_path,
+            )
+        )
+        stack.enter_context(
+            patch(
+                "pixelle_video.pipelines.standard.generate_narrations_from_topic",
+                content.narrations_from_topic,
+            )
+        )
+        stack.enter_context(
+            patch("pixelle_video.pipelines.standard.split_narration_script", content.split_script)
+        )
+        stack.enter_context(patch("pixelle_video.pipelines.standard.generate_title", content.title))
+        stack.enter_context(
+            patch(
+                "pixelle_video.pipelines.standard.generate_image_prompts",
+                content.image_prompts,
+            )
+        )
+        stack.enter_context(patch("pixelle_video.pipelines.standard.VideoService", lambda: video))
+        stack.enter_context(patch("pixelle_video.pipelines.standard.datetime", _FrozenDatetime))
+        try:
+            result = await pipeline(
+                str(scenario["input"]),
+                progress_callback=_progress_callback(recorder),
+                **params,
+            )
+        except asyncio.CancelledError:
+            status = "cancelled"
+
+    trace = [asdict(record) for record in recorder.records if record.kind != "progress"]
+    progress = [
+        {"sequence": record.sequence, "event_type": record.name, **record.args}
+        for record in recorder.records
+        if record.kind == "progress"
+    ]
+    if result is None:
+        storyboard: dict = {}
+        metadata = {"status": status, "pipeline": "standard", "mode": scenario["mode"], "seed": seed}
+        artifacts: list[dict] = []
+    else:
+        storyboard = asdict(result.storyboard)
+        metadata = {
+            "status": status,
+            "pipeline": "standard",
+            "mode": scenario["mode"],
+            "seed": seed,
+            "duration": result.duration,
+            "file_size": result.file_size,
+            "n_frames": len(result.storyboard.frames),
+        }
+        artifacts = [
+            {
+                "path": str(final_path),
+                "kind": "fixture-output",
+                "size": final_path.stat().st_size,
+                "sha256": _sha256(final_path),
+            }
+        ]
+
+    media_manifest = json.loads(MEDIA_FIXTURE_MANIFEST.read_text(encoding="utf-8"))
+    media = next(record for record in media_manifest["files"] if record["path"] == "input.mp4")
+    media_probes = [
+        {
+            "path": "tests/fixtures/media/input.mp4",
+            "probe": media["probe"],
+        }
+    ]
+    return trace, progress, storyboard, metadata, artifacts, media_probes
+
+
+def _run_resource(
+    scenario: dict[str, JsonValue],
+    output_dir: Path,
+    seed: int,
+) -> tuple[list[dict], list[dict], dict, dict, list[dict], list[dict]]:
+    recorder = TraceRecorder.for_root(output_dir)
+    root = output_dir / "resource-root"
+    default = root / "templates" / "1080x1920" / "image_default.html"
+    custom = root / "data" / "templates" / "1080x1920" / "image_default.html"
+    default.parent.mkdir(parents=True, exist_ok=True)
+    custom.parent.mkdir(parents=True, exist_ok=True)
+    default.write_text("default fixture", encoding="utf-8")
+    custom.write_text("custom fixture", encoding="utf-8")
+    previous_cwd = Path.cwd()
+    try:
+        os.chdir(root)
+        with patch.dict(os.environ, {"PIXELLE_VIDEO_ROOT": str(root)}):
+            resolved = Path(get_resource_path("templates", "1080x1920", "image_default.html"))
+    finally:
+        os.chdir(previous_cwd)
+    recorder.record(
+        kind="resource",
+        name="get_resource_path",
+        args={"path": scenario["input"], "custom_root": scenario["params"]["custom_root"]},
+        result=resolved,
+    )
+    return (
+        [asdict(record) for record in recorder.records],
+        [],
+        {},
+        {"status": "completed", "pipeline": "resource", "seed": seed, "resolved_source": "custom"},
+        [
+            {
+                "path": str(resolved),
+                "kind": "template",
+                "size": resolved.stat().st_size,
+                "sha256": _sha256(resolved),
+            }
+        ],
+        [],
+    )
+
+
+async def _run_history(
+    output_dir: Path,
+    seed: int,
+) -> tuple[list[dict], list[dict], dict, dict, list[dict], list[dict]]:
+    recorder = TraceRecorder.for_root(output_dir, task_ids=frozenset({LEGACY_TASK_ID}))
+    history_root = output_dir / "history"
+    shutil.copytree(LEGACY_FIXTURE, history_root / LEGACY_TASK_ID, dirs_exist_ok=True)
+    service = PersistenceService(str(history_root))
+    metadata = await service.load_task_metadata(LEGACY_TASK_ID)
+    recorder.record(
+        kind="persistence",
+        name="load_task_metadata",
+        args={"task_id": LEGACY_TASK_ID},
+        result=metadata,
+    )
+    storyboard = await service.load_storyboard(LEGACY_TASK_ID)
+    recorder.record(
+        kind="persistence",
+        name="load_storyboard",
+        args={"task_id": LEGACY_TASK_ID},
+        result=storyboard and asdict(storyboard),
+    )
+    if metadata is None or storyboard is None:
+        raise ValueError("legacy fixture did not load")
+    return (
+        [asdict(record) for record in recorder.records],
+        [],
+        asdict(storyboard),
+        {"status": "completed", "pipeline": "history", "seed": seed, "task": metadata},
+        [],
+        [],
+    )
+
+
+async def _build_manifest(
+    scenario_id: str,
+    scenario: dict[str, JsonValue],
+    output_dir: Path,
+    seed: int,
+) -> dict[str, JsonValue]:
+    random.seed(seed)
+    if scenario_id == "resource.custom-override":
+        values = _run_resource(scenario, output_dir, seed)
+    elif scenario_id == "history.legacy-v1":
+        values = await _run_history(output_dir, seed)
+    else:
+        values = await _run_standard(scenario_id, scenario, output_dir, seed)
+    trace, progress, storyboard, metadata, artifacts, media_probes = values
+    context = NormalizationContext(
+        root=output_dir,
+        task_ids=frozenset({TASK_ID, LEGACY_TASK_ID}),
+    )
+    normalized = normalize_value(
+        {
+            "schema_version": 1,
+            "implementation": "python-0.2.0",
+            "scenario_id": scenario_id,
+            "input": scenario,
+            "trace": trace,
+            "progress_events": progress,
+            "storyboard": storyboard,
+            "metadata": metadata,
+            "artifacts": artifacts,
+            "media_probes": media_probes,
+        },
+        context,
+    )
+    if not isinstance(normalized, dict):
+        raise TypeError("normalized manifest must be an object")
+    return validate_manifest(normalized)
+
+
+def _assert_safe_manifest(manifest: dict[str, JsonValue]) -> None:
+    def visit(value: JsonValue, pointer: str = "") -> None:
+        if isinstance(value, dict):
+            for key, child in value.items():
+                lowered = key.lower()
+                if any(secret in lowered for secret in ("authorization", "api_key", "password")):
+                    raise ValueError(f"manifest contains forbidden secret field: {pointer}/{key}")
+                visit(child, f"{pointer}/{key}")
+        elif isinstance(value, list):
+            for index, child in enumerate(value):
+                visit(child, f"{pointer}/{index}")
+        elif isinstance(value, str):
+            lowered = value.lower()
+            if "bearer " in lowered:
+                raise ValueError(f"manifest contains forbidden bearer token: {pointer}")
+            if value.startswith(("/", "\\")) or WINDOWS_ABSOLUTE.match(value):
+                raise ValueError(f"manifest contains absolute path: {pointer}")
+
+    visit(manifest)
+
+
+def run_scenario(scenario_id: str, output_dir: Path, seed: int) -> Path:
+    scenarios = _load_scenarios()
+    if scenario_id not in scenarios:
+        raise KeyError(scenario_id)
+    if scenario_id not in REPRESENTATIVE_SCENARIOS:
+        raise ValueError(f"scenario is not enabled for the M0 reference runner: {scenario_id}")
+    output_dir.mkdir(parents=True, exist_ok=True)
+    manifest = asyncio.run(_build_manifest(scenario_id, scenarios[scenario_id], output_dir, seed))
+    _assert_safe_manifest(manifest)
+    target = output_dir / f"{scenario_id}.json"
+    temporary = target.with_suffix(target.suffix + ".tmp")
+    payload = json.dumps(manifest, ensure_ascii=True, indent=2, sort_keys=True) + "\n"
+    temporary.write_text(payload, encoding="utf-8")
+    temporary.replace(target)
+    return target
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(description="Run an offline Python reference scenario")
+    parser.add_argument("--scenario", required=True)
+    parser.add_argument("--output", type=Path, required=True)
+    parser.add_argument("--seed", type=int, default=1)
+    args = parser.parse_args(argv)
+    try:
+        path = run_scenario(args.scenario, args.output, args.seed)
+    except (KeyError, TypeError, ValueError) as error:
+        print(f"invalid input: {error}", file=sys.stderr)
+        return 2
+    digest = hashlib.sha256(path.read_bytes()).hexdigest()
+    print(json.dumps({"path": str(path), "sha256": digest}, sort_keys=True))
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

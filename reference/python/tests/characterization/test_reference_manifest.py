@@ -1,0 +1,171 @@
+import hashlib
+import json
+from pathlib import Path
+
+import pytest
+from scripts.characterization.compare_reference import ComparisonRules, compare_manifests
+from scripts.characterization.run_reference import (
+    REPRESENTATIVE_SCENARIOS,
+    run_scenario,
+    validate_manifest,
+)
+
+REFERENCE_ROOT = Path(__file__).resolve().parents[2]
+GOLDEN_ROOT = REFERENCE_ROOT / "tests" / "golden" / "reference"
+
+
+def valid_manifest() -> dict:
+    return {
+        "schema_version": 1,
+        "implementation": "python-0.2.0",
+        "scenario_id": "standard.fixed.line",
+        "input": {},
+        "trace": [],
+        "progress_events": [],
+        "storyboard": {},
+        "metadata": {},
+        "artifacts": [
+            {
+                "path": "$ROOT/output/$TASK/final.mp4",
+                "kind": "video",
+                "size": 1024,
+                "sha256": "a" * 64,
+            }
+        ],
+        "media_probes": [],
+    }
+
+
+def test_validate_manifest_accepts_version_one_contract():
+    manifest = valid_manifest()
+
+    assert validate_manifest(manifest) == manifest
+
+
+@pytest.mark.parametrize(
+    "field",
+    [
+        "schema_version",
+        "implementation",
+        "scenario_id",
+        "input",
+        "trace",
+        "progress_events",
+        "storyboard",
+        "metadata",
+        "artifacts",
+        "media_probes",
+    ],
+)
+def test_validate_manifest_rejects_missing_required_field(field: str):
+    manifest = valid_manifest()
+    del manifest[field]
+
+    with pytest.raises(ValueError, match=field):
+        validate_manifest(manifest)
+
+
+def test_validate_manifest_rejects_unknown_version_and_invalid_artifact():
+    manifest = valid_manifest()
+    manifest["schema_version"] = 2
+    with pytest.raises(ValueError, match="schema_version"):
+        validate_manifest(manifest)
+
+    manifest = valid_manifest()
+    manifest["artifacts"][0]["sha256"] = "not-a-hash"
+    with pytest.raises(ValueError, match="sha256"):
+        validate_manifest(manifest)
+
+    manifest = valid_manifest()
+    manifest["artifacts"][0]["path"] = "/tmp/leaked.mp4"
+    with pytest.raises(ValueError, match="normalized"):
+        validate_manifest(manifest)
+
+
+def test_validate_manifest_requires_normalized_media_probe_contract():
+    manifest = valid_manifest()
+    manifest["media_probes"] = [
+        {
+            "path": "tests/fixtures/media/input.mp4",
+            "probe": {
+                "format": {"duration": 1.0, "format_name": "mov,mp4"},
+                "streams": [],
+            },
+        }
+    ]
+    assert validate_manifest(manifest) == manifest
+
+    del manifest["media_probes"][0]["probe"]
+    with pytest.raises(ValueError, match="media_probes.*probe"):
+        validate_manifest(manifest)
+
+
+def test_run_scenario_rejects_unknown_scenario(tmp_path: Path):
+    with pytest.raises(KeyError, match="unknown.scenario"):
+        run_scenario("unknown.scenario", tmp_path, seed=1)
+
+
+def test_run_scenario_writes_atomic_normalized_manifest(tmp_path: Path):
+    path = run_scenario("standard.fixed.line", tmp_path, seed=1)
+    manifest = json.loads(path.read_text(encoding="utf-8"))
+
+    assert path == tmp_path / "standard.fixed.line.json"
+    assert validate_manifest(manifest) == manifest
+    serialized = path.read_text(encoding="utf-8").lower()
+    assert "/users/" not in serialized
+    assert "authorization" not in serialized
+    assert "api_key" not in serialized
+    assert not list(tmp_path.glob("*.tmp"))
+
+
+@pytest.mark.parametrize("scenario_id", REPRESENTATIVE_SCENARIOS)
+def test_representative_scenarios_are_deterministic_and_semantically_valid(
+    scenario_id: str,
+    tmp_path: Path,
+):
+    first = run_scenario(scenario_id, tmp_path / "first", seed=7)
+    second = run_scenario(scenario_id, tmp_path / "second", seed=7)
+
+    first_manifest = json.loads(first.read_text(encoding="utf-8"))
+    second_manifest = json.loads(second.read_text(encoding="utf-8"))
+    assert compare_manifests(first_manifest, second_manifest, ComparisonRules.empty()) == []
+    assert first.read_bytes() == second.read_bytes()
+    assert first_manifest["scenario_id"] == scenario_id
+    assert first_manifest["trace"]
+    assert str(tmp_path) not in first.read_text(encoding="utf-8")
+
+
+def test_reference_runner_uses_real_characterized_boundaries(tmp_path: Path):
+    standard = json.loads(
+        run_scenario("standard.fixed.line", tmp_path / "standard", seed=1).read_text()
+    )
+    resource = json.loads(
+        run_scenario("resource.custom-override", tmp_path / "resource", seed=1).read_text()
+    )
+    history = json.loads(
+        run_scenario("history.legacy-v1", tmp_path / "history", seed=1).read_text()
+    )
+    cancelled = json.loads(
+        run_scenario("error.cancel", tmp_path / "cancel", seed=1).read_text()
+    )
+
+    assert "create_task_output_dir" in [record["name"] for record in standard["trace"]]
+    assert "split_script" in [record["name"] for record in standard["trace"]]
+    assert "get_resource_path" in [record["name"] for record in resource["trace"]]
+    assert resource["metadata"]["resolved_source"] == "custom"
+    assert "load_storyboard" in [record["name"] for record in history["trace"]]
+    assert history["storyboard"]["frames"][0]["image_prompt"] is None
+    assert cancelled["metadata"]["status"] == "cancelled"
+    assert cancelled["trace"][-1]["error"] == "CancelledError: fixture cancellation"
+
+
+def test_committed_golden_index_covers_and_hashes_all_representative_scenarios():
+    index = json.loads((GOLDEN_ROOT / "manifest.json").read_text(encoding="utf-8"))
+
+    assert index["schema_version"] == 1
+    assert list(index["scenarios"]) == list(REPRESENTATIVE_SCENARIOS)
+    for scenario_id, record in index["scenarios"].items():
+        path = GOLDEN_ROOT / record["path"]
+        assert path.name == f"{scenario_id}.json"
+        assert hashlib.sha256(path.read_bytes()).hexdigest() == record["sha256"]
+        assert validate_manifest(json.loads(path.read_text(encoding="utf-8")))

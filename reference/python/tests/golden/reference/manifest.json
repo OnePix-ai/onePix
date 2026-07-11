@@ -1,0 +1,37 @@
+{
+  "schema_version": 1,
+  "scenarios": {
+    "standard.generate.single": {
+      "path": "standard.generate.single.json",
+      "sha256": "7429c24332aea0fba913d9ee755851655ca17b500f0ed9d93644a3c560d31312"
+    },
+    "standard.fixed.paragraph": {
+      "path": "standard.fixed.paragraph.json",
+      "sha256": "38ec5e7a5c671d27762a99505e2531b505f04e08a18e73a65cb139f2ea6c5eb4"
+    },
+    "standard.fixed.line": {
+      "path": "standard.fixed.line.json",
+      "sha256": "62b42e71c3f9b3569817e5c484b18f81622d518796f229d2b0da25c7a4ef3dcd"
+    },
+    "standard.fixed.sentence": {
+      "path": "standard.fixed.sentence.json",
+      "sha256": "85f06306b28d5ebbb5e63c982283bc9d2eb653f9a7bb386e384c4835d614912c"
+    },
+    "template.static.portrait": {
+      "path": "template.static.portrait.json",
+      "sha256": "1c0b35a75785c33805a38393551dbd358f2a949947d43085e2477adc0abf8f0a"
+    },
+    "resource.custom-override": {
+      "path": "resource.custom-override.json",
+      "sha256": "7cac9086d5ce1f4d74bab2ab32ae31ced6985349682bf445b230f9c1a9dc3651"
+    },
+    "history.legacy-v1": {
+      "path": "history.legacy-v1.json",
+      "sha256": "56724003606cba73e2053476fabe7e48df8315b652ba6f480423ddff32a52334"
+    },
+    "error.cancel": {
+      "path": "error.cancel.json",
+      "sha256": "8093bc836c58b6246292d30be092484f57603ff06afaf066694cab5a49542f7d"
+    }
+  }
+}

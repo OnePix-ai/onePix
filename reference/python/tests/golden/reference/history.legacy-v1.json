@@ -1,0 +1,212 @@
+{
+  "artifacts": [],
+  "implementation": "python-0.2.0",
+  "input": {
+    "expected_capabilities": [
+      "persistence"
+    ],
+    "input": "fixtures/legacy-history/v1",
+    "mode": "import",
+    "params": {},
+    "pipeline": "history",
+    "tags": [
+      "history",
+      "legacy"
+    ]
+  },
+  "media_probes": [],
+  "metadata": {
+    "pipeline": "history",
+    "seed": 1,
+    "status": "completed",
+    "task": {
+      "completed_at": "$DATETIME",
+      "config": {
+        "mode": "fixed"
+      },
+      "created_at": "$DATETIME",
+      "input": {
+        "text": "Legacy fixture narration",
+        "title": "Legacy fixture"
+      },
+      "result": {
+        "duration": 2.5,
+        "file_size": 4096,
+        "n_frames": 2,
+        "video_path": "$TASK/final.mp4"
+      },
+      "status": "completed",
+      "task_id": "$TASK"
+    }
+  },
+  "progress_events": [],
+  "scenario_id": "history.legacy-v1",
+  "schema_version": 1,
+  "storyboard": {
+    "completed_at": "$DATETIME",
+    "config": {
+      "api_video_params": null,
+      "frame_template": "1080x1920/image_default.html",
+      "max_image_prompt_words": 60,
+      "max_narration_words": 20,
+      "media_height": 1920,
+      "media_width": 1080,
+      "media_workflow": "selfhost/image_flux.json",
+      "min_image_prompt_words": 30,
+      "min_narration_words": 5,
+      "n_storyboard": 2,
+      "ref_audio": null,
+      "task_id": "$TASK",
+      "template_params": null,
+      "tts_inference_mode": "local",
+      "tts_speed": null,
+      "tts_workflow": null,
+      "video_fps": 30,
+      "voice_id": null
+    },
+    "content_metadata": {
+      "author": "Fixture author",
+      "cover_url": null,
+      "genre": "fixture",
+      "publication_year": "2025",
+      "subtitle": null,
+      "summary": "Legacy compatibility data",
+      "title": "Legacy fixture"
+    },
+    "created_at": "$DATETIME",
+    "final_video_path": "$TASK/final.mp4",
+    "frames": [
+      {
+        "audio_path": "frames/01_audio.mp3",
+        "composed_image_path": "frames/01_composed.png",
+        "created_at": "$DATETIME",
+        "duration": 1.25,
+        "image_path": "frames/01_image.png",
+        "image_prompt": null,
+        "index": 0,
+        "media_type": "image",
+        "narration": "First legacy frame",
+        "video_path": null,
+        "video_segment_path": "frames/01.mp4"
+      },
+      {
+        "audio_path": "frames/02_audio.mp3",
+        "composed_image_path": null,
+        "created_at": "$DATETIME",
+        "duration": 1.25,
+        "image_path": null,
+        "image_prompt": "second prompt",
+        "index": 1,
+        "media_type": "video",
+        "narration": "Second legacy frame",
+        "video_path": "frames/02_source.mp4",
+        "video_segment_path": "frames/02.mp4"
+      }
+    ],
+    "title": "Legacy fixture",
+    "total_duration": 2.5
+  },
+  "trace": [
+    {
+      "args": {
+        "task_id": "$TASK"
+      },
+      "error": null,
+      "kind": "persistence",
+      "name": "load_task_metadata",
+      "result": {
+        "completed_at": "$DATETIME",
+        "config": {
+          "mode": "fixed"
+        },
+        "created_at": "$DATETIME",
+        "input": {
+          "text": "Legacy fixture narration",
+          "title": "Legacy fixture"
+        },
+        "result": {
+          "duration": 2.5,
+          "file_size": 4096,
+          "n_frames": 2,
+          "video_path": "$TASK/final.mp4"
+        },
+        "status": "completed",
+        "task_id": "$TASK"
+      },
+      "sequence": 0
+    },
+    {
+      "args": {
+        "task_id": "$TASK"
+      },
+      "error": null,
+      "kind": "persistence",
+      "name": "load_storyboard",
+      "result": {
+        "completed_at": "$DATETIME",
+        "config": {
+          "api_video_params": null,
+          "frame_template": "1080x1920/image_default.html",
+          "max_image_prompt_words": 60,
+          "max_narration_words": 20,
+          "media_height": 1920,
+          "media_width": 1080,
+          "media_workflow": "selfhost/image_flux.json",
+          "min_image_prompt_words": 30,
+          "min_narration_words": 5,
+          "n_storyboard": 2,
+          "ref_audio": null,
+          "task_id": "$TASK",
+          "template_params": null,
+          "tts_inference_mode": "local",
+          "tts_speed": null,
+          "tts_workflow": null,
+          "video_fps": 30,
+          "voice_id": null
+        },
+        "content_metadata": {
+          "author": "Fixture author",
+          "cover_url": null,
+          "genre": "fixture",
+          "publication_year": "2025",
+          "subtitle": null,
+          "summary": "Legacy compatibility data",
+          "title": "Legacy fixture"
+        },
+        "created_at": "$DATETIME",
+        "final_video_path": "$TASK/final.mp4",
+        "frames": [
+          {
+            "audio_path": "frames/01_audio.mp3",
+            "composed_image_path": "frames/01_composed.png",
+            "created_at": "$DATETIME",
+            "duration": 1.25,
+            "image_path": "frames/01_image.png",
+            "image_prompt": null,
+            "index": 0,
+            "media_type": "image",
+            "narration": "First legacy frame",
+            "video_path": null,
+            "video_segment_path": "frames/01.mp4"
+          },
+          {
+            "audio_path": "frames/02_audio.mp3",
+            "composed_image_path": null,
+            "created_at": "$DATETIME",
+            "duration": 1.25,
+            "image_path": null,
+            "image_prompt": "second prompt",
+            "index": 1,
+            "media_type": "video",
+            "narration": "Second legacy frame",
+            "video_path": "frames/02_source.mp4",
+            "video_segment_path": "frames/02.mp4"
+          }
+        ],
+        "title": "Legacy fixture",
+        "total_duration": 2.5
+      },
+      "sequence": 1
+    }
+  ]
+}
