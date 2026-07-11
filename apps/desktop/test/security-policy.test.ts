@@ -376,6 +376,50 @@ describe("createMainWindow", () => {
     expect(harness.session.beforeRequest).toBeUndefined();
   });
 
+  it("retains close-callback cleanup and blocks new construction until it succeeds", async () => {
+    const owner = createWindowHarness();
+    await createMainWindow(owner.dependencies);
+    owner.session.cleanupFailures.set("beforeRequest", 3);
+
+    owner.emitClosed();
+    expect(owner.session.beforeRequest).toBeDefined();
+
+    for (let attempt = 0; attempt < 2; attempt += 1) {
+      const blocked = createWindowHarness();
+      await expect(async () => createMainWindow(blocked.dependencies)).rejects.toThrow(
+        "Main window cleanup failed",
+      );
+      expect(blocked.created).toBe(0);
+      expect(blocked.session.installOrder).toEqual([]);
+    }
+
+    const recovered = createWindowHarness();
+    const controller = await createMainWindow(recovered.dependencies);
+    expect(owner.session.beforeRequest).toBeUndefined();
+    expect(recovered.created).toBe(1);
+    controller.dispose();
+  });
+
+  it("retains controller disposal cleanup in the construction barrier", async () => {
+    const owner = createWindowHarness();
+    const ownerController = await createMainWindow(owner.dependencies);
+    owner.session.cleanupFailures.set("beforeRequest", 2);
+
+    expect(ownerController.dispose).toThrow("Main window cleanup failed");
+    const blocked = createWindowHarness();
+    await expect(async () => createMainWindow(blocked.dependencies)).rejects.toThrow(
+      "Main window cleanup failed",
+    );
+    expect(blocked.created).toBe(0);
+    expect(blocked.session.installOrder).toEqual([]);
+
+    const recovered = createWindowHarness();
+    const controller = await createMainWindow(recovered.dependencies);
+    expect(owner.session.beforeRequest).toBeUndefined();
+    expect(recovered.created).toBe(1);
+    controller.dispose();
+  });
+
   it("retains and retries transient cleanup failures while construction unwinds", async () => {
     const windowFailure = createWindowHarness({ destroyFailures: 1, failAt: "load-reject" });
     await expect(async () => createMainWindow(windowFailure.dependencies)).rejects.toThrow(

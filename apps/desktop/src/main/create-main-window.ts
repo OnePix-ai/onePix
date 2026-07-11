@@ -73,14 +73,23 @@ class WindowCleanup {
 
 const pendingConstructionCleanup = new Set<WindowCleanup>();
 
+function runOrEnrollCleanup(cleanup: WindowCleanup): void {
+  try {
+    cleanup.run();
+  } catch {
+    if (cleanup.hasPending) {
+      pendingConstructionCleanup.add(cleanup);
+    }
+    throw new Error("Main window cleanup failed");
+  }
+  pendingConstructionCleanup.delete(cleanup);
+}
+
 function retryPendingConstructionCleanup(): void {
   let failed = false;
   for (const cleanup of [...pendingConstructionCleanup]) {
     try {
-      cleanup.run();
-      if (!cleanup.hasPending) {
-        pendingConstructionCleanup.delete(cleanup);
-      }
+      runOrEnrollCleanup(cleanup);
     } catch {
       failed = true;
     }
@@ -130,9 +139,9 @@ export async function createMainWindow(
       window.on("closed", () => {
         closed = true;
         try {
-          cleanup.run();
+          runOrEnrollCleanup(cleanup);
         } catch {
-          // The controller retains failed cleanup actions for an explicit retry.
+          // The construction barrier retains failed ownership before suppression.
         }
       }),
     );
@@ -146,14 +155,10 @@ export async function createMainWindow(
     }
   } catch (error) {
     try {
-      cleanup.run();
+      runOrEnrollCleanup(cleanup);
     } catch {
-      pendingConstructionCleanup.add(cleanup);
       try {
-        cleanup.run();
-        if (!cleanup.hasPending) {
-          pendingConstructionCleanup.delete(cleanup);
-        }
+        runOrEnrollCleanup(cleanup);
       } catch {
         // A later create attempt retries any cleanup that still cannot complete.
       }
@@ -161,5 +166,5 @@ export async function createMainWindow(
     throw error;
   }
 
-  return { dispose: () => cleanup.run() };
+  return { dispose: () => runOrEnrollCleanup(cleanup) };
 }

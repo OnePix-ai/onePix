@@ -2,6 +2,7 @@ import { trustedAppOrigin } from "./security-policy.js";
 
 export interface ResolvedFrame {
   readonly detached: boolean;
+  readonly frameToken: string;
   isDestroyed(): boolean;
   readonly origin: string;
   readonly parent: ResolvedFrame | null;
@@ -12,18 +13,18 @@ export interface ResolvedFrame {
 }
 
 export interface CurrentFrameResolver {
-  fromId(processId: number, routingId: number): ResolvedFrame | undefined;
-}
-
-interface InputSnapshot {
-  frame: object;
-  processId: number;
-  routingId: number;
+  /**
+   * Production must accept only Electron-branded WebFrameMain event frames and resolve
+   * their current frame through frameToken/current lookup (for example,
+   * WebFrameMain.fromFrameToken). Structural properties on `frame` are never trusted.
+   */
+  resolveCurrent(frame: unknown): ResolvedFrame | undefined;
 }
 
 interface ResolvedSnapshot {
   destroyed: boolean;
   detached: boolean;
+  frameToken: string;
   origin: string;
   parent: ResolvedFrame | null;
   processId: number;
@@ -33,33 +34,14 @@ interface ResolvedSnapshot {
 }
 
 export interface TrustedSenderSnapshot {
-  readonly frame: ResolvedFrame;
+  readonly frame: unknown;
+  readonly frameToken: string;
   readonly processId: number;
   readonly routingId: number;
 }
 
-function isRecord(value: unknown): value is Record<PropertyKey, unknown> {
-  return typeof value === "object" && value !== null;
-}
-
 function isPositiveSafeInteger(value: unknown): value is number {
   return typeof value === "number" && Number.isSafeInteger(value) && value > 0;
-}
-
-function snapshotInput(value: unknown): InputSnapshot | undefined {
-  if (!isRecord(value)) {
-    return undefined;
-  }
-  try {
-    const processId = value.processId;
-    const routingId = value.routingId;
-    if (!isPositiveSafeInteger(processId) || !isPositiveSafeInteger(routingId)) {
-      return undefined;
-    }
-    return { frame: value, processId, routingId };
-  } catch {
-    return undefined;
-  }
 }
 
 function snapshotResolved(frame: ResolvedFrame): ResolvedSnapshot | undefined {
@@ -68,9 +50,10 @@ function snapshotResolved(frame: ResolvedFrame): ResolvedSnapshot | undefined {
     if (typeof isDestroyed !== "function") {
       return undefined;
     }
-    return {
+    const snapshot = {
       destroyed: isDestroyed.call(frame),
       detached: frame.detached,
+      frameToken: frame.frameToken,
       origin: frame.origin,
       parent: frame.parent,
       processId: frame.processId,
@@ -78,6 +61,12 @@ function snapshotResolved(frame: ResolvedFrame): ResolvedSnapshot | undefined {
       top: frame.top,
       url: frame.url,
     };
+    return typeof snapshot.frameToken === "string" &&
+      snapshot.frameToken.length > 0 &&
+      isPositiveSafeInteger(snapshot.processId) &&
+      isPositiveSafeInteger(snapshot.routingId)
+        ? snapshot
+        : undefined;
   } catch {
     return undefined;
   }
@@ -98,6 +87,16 @@ function hasTrustedUrlOrigin(value: string): boolean {
   }
 }
 
+function isTrustedFrameSnapshot(snapshot: ResolvedSnapshot): boolean {
+  return (
+    snapshot.detached === false &&
+    snapshot.destroyed === false &&
+    snapshot.origin === trustedAppOrigin &&
+    snapshot.parent === null &&
+    hasTrustedUrlOrigin(snapshot.url)
+  );
+}
+
 export function resolveTrustedSender(
   frame: unknown,
   appOrigin: string,
@@ -107,41 +106,43 @@ export function resolveTrustedSender(
     return undefined;
   }
 
-  const input = snapshotInput(frame);
-  if (input === undefined) {
-    return undefined;
-  }
-
   let resolved: ResolvedFrame | undefined;
   try {
-    resolved = resolver.fromId(input.processId, input.routingId);
+    resolved = resolver.resolveCurrent(frame);
   } catch {
     return undefined;
   }
-  if (resolved === undefined || resolved !== input.frame) {
+  if (resolved === undefined) {
     return undefined;
   }
 
   const current = snapshotResolved(resolved);
-  const trusted =
-    current !== undefined &&
-    current.detached === false &&
-    current.destroyed === false &&
-    current.origin === trustedAppOrigin &&
-    current.parent === null &&
-    current.top === resolved &&
-    current.processId === input.processId &&
-    current.routingId === input.routingId &&
-    hasTrustedUrlOrigin(current.url);
-  return trusted
-    ? { frame: resolved, processId: current.processId, routingId: current.routingId }
-    : undefined;
+  if (current === undefined || current.top === null || !isTrustedFrameSnapshot(current)) {
+    return undefined;
+  }
+  const top = snapshotResolved(current.top);
+  if (
+    top === undefined ||
+    !isTrustedFrameSnapshot(top) ||
+    top.frameToken !== current.frameToken ||
+    top.processId !== current.processId ||
+    top.routingId !== current.routingId
+  ) {
+    return undefined;
+  }
+
+  return {
+    frame,
+    frameToken: current.frameToken,
+    processId: current.processId,
+    routingId: current.routingId,
+  };
 }
 
 export function isTrustedSender(
   frame: unknown,
   appOrigin: string,
   resolver: CurrentFrameResolver | undefined,
-): frame is ResolvedFrame {
+): boolean {
   return resolveTrustedSender(frame, appOrigin, resolver) !== undefined;
 }

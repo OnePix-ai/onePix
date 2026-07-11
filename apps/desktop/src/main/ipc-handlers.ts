@@ -27,6 +27,11 @@ export interface IpcInvokeEvent {
 export type IpcHandler = (event: IpcInvokeEvent, request: unknown) => Promise<unknown>;
 
 export interface IpcMainAdapter {
+  /**
+   * Atomically exchanges one logical route. Production implements this over one stable
+   * ipcMain router and an adapter-owned logical-handler map. A true result is the exact
+   * expected-to-replacement swap; false or throw guarantees no logical route mutation.
+   */
   exchangeHandler(
     channel: string,
     expected: IpcHandler | undefined,
@@ -85,7 +90,34 @@ class IpcFailure extends Error {
 }
 
 const registrations = new WeakMap<IpcMainAdapter, HandlerRegistration>();
+const pendingCleanup = new WeakMap<IpcMainAdapter, Set<Dispose>>();
 const channels = Object.keys(ipcContract) as IpcChannel[];
+
+function retainCleanup(ipcMain: IpcMainAdapter, action: Dispose): void {
+  const actions = pendingCleanup.get(ipcMain) ?? new Set<Dispose>();
+  actions.add(action);
+  pendingCleanup.set(ipcMain, actions);
+}
+
+function retryPendingCleanup(ipcMain: IpcMainAdapter): void {
+  const actions = pendingCleanup.get(ipcMain);
+  if (actions === undefined) {
+    return;
+  }
+  for (const action of [...actions]) {
+    try {
+      action();
+      actions.delete(action);
+    } catch {
+      // Ownership remains in the adapter barrier for the next registration attempt.
+    }
+  }
+  if (actions.size === 0) {
+    pendingCleanup.delete(ipcMain);
+    return;
+  }
+  throw new Error("IPC cleanup pending");
+}
 
 function failure(channel: IpcChannel, code: string, message: string): unknown {
   return ipcContract[channel].response.parse({ error: { code, message }, ok: false });
@@ -132,6 +164,13 @@ class HandlerRegistration implements Registration {
   readonly #routes = new Map<IpcChannel, IpcHandler>();
   #active = false;
   readonly #ownedRoutes = new Set<IpcChannel>();
+  readonly #pendingCleanup = () => {
+    this.#releaseOwnedRoutes();
+    this.#retryDeferredCleanup();
+    if (this.#ownedRoutes.size > 0 || this.#deferredCleanup.size > 0) {
+      throw new Error("IPC cleanup pending");
+    }
+  };
   #utilityUnsubscribe: Dispose | undefined;
 
   constructor(dependencies: IpcHandlerDependencies) {
@@ -160,28 +199,19 @@ class HandlerRegistration implements Registration {
 
   dispose(): void {
     this.#deactivate();
-    for (const channel of [...this.#ownedRoutes]) {
-      const handler = this.#routes.get(channel);
-      if (handler === undefined) {
-        this.#ownedRoutes.delete(channel);
-        continue;
-      }
-      try {
-        this.#dependencies.ipcMain.exchangeHandler(channel, handler, undefined);
-        this.#ownedRoutes.delete(channel);
-      } catch {
-        // Retain ownership so a later idempotent dispose retries the release.
-      }
-    }
+    this.#releaseOwnedRoutes();
     if (registrations.get(this.#dependencies.ipcMain) === this) {
       registrations.delete(this.#dependencies.ipcMain);
     }
     this.#retryDeferredCleanup();
+    this.#retainPendingCleanup();
   }
 
   retireAfterReplacement(): void {
     this.#ownedRoutes.clear();
     this.#deactivate();
+    this.#retryDeferredCleanup();
+    this.#retainPendingCleanup();
   }
 
   #addSubscription(
@@ -190,7 +220,7 @@ class HandlerRegistration implements Registration {
     send: (channel: string, value: unknown) => void,
     taskId: string,
   ): void {
-    if (!this.#active || this.#dependencies.senderLifecycle.isDestroyed(sender)) {
+    if (!this.#active || this.#isSenderDestroyed(sender)) {
       throw new IpcFailure("M1_IPC_UNAVAILABLE", "Service unavailable");
     }
 
@@ -198,7 +228,7 @@ class HandlerRegistration implements Registration {
     if (
       current !== undefined &&
       current.active &&
-      current.frame.frame === frame.frame &&
+      current.frame.frameToken === frame.frameToken &&
       current.frame.processId === frame.processId &&
       current.frame.routingId === frame.routingId
     ) {
@@ -239,7 +269,7 @@ class HandlerRegistration implements Registration {
       this.#invalidateEntry(entry);
       throw failure;
     }
-    if (!entry.active || !this.#active || this.#dependencies.senderLifecycle.isDestroyed(sender)) {
+    if (!entry.active || !this.#active || this.#isSenderDestroyed(sender)) {
       this.#invalidateEntry(entry);
       throw new IpcFailure("M1_IPC_UNAVAILABLE", "Service unavailable");
     }
@@ -432,6 +462,7 @@ class HandlerRegistration implements Registration {
           );
       if (
         current === undefined ||
+        current.frameToken !== entry.frame.frameToken ||
         current.processId !== entry.frame.processId ||
         current.routingId !== entry.frame.routingId
       ) {
@@ -443,6 +474,14 @@ class HandlerRegistration implements Registration {
       } catch {
         this.#invalidateEntry(entry);
       }
+    }
+  }
+
+  #isSenderDestroyed(sender: IpcSender): boolean {
+    try {
+      return this.#dependencies.senderLifecycle.isDestroyed(sender);
+    } catch {
+      return true;
     }
   }
 
@@ -458,6 +497,28 @@ class HandlerRegistration implements Registration {
       throw new IpcFailure("M1_UTILITY_NOT_READY", "Service unavailable");
     }
     this.#requireActive();
+  }
+
+  #releaseOwnedRoutes(): void {
+    for (const channel of [...this.#ownedRoutes]) {
+      const handler = this.#routes.get(channel);
+      if (handler === undefined) {
+        this.#ownedRoutes.delete(channel);
+        continue;
+      }
+      try {
+        this.#dependencies.ipcMain.exchangeHandler(channel, handler, undefined);
+        this.#ownedRoutes.delete(channel);
+      } catch {
+        // The strong adapter CAS contract keeps the route unchanged and retryable.
+      }
+    }
+  }
+
+  #retainPendingCleanup(): void {
+    if (this.#ownedRoutes.size > 0 || this.#deferredCleanup.size > 0) {
+      retainCleanup(this.#dependencies.ipcMain, this.#pendingCleanup);
+    }
   }
 
   #retryDeferredCleanup(): void {
@@ -481,13 +542,10 @@ class HandlerRegistration implements Registration {
 }
 
 export function registerIpcHandlers(dependencies: IpcHandlerDependencies): Registration {
+  retryPendingCleanup(dependencies.ipcMain);
   const previous = registrations.get(dependencies.ipcMain);
   const registration = new HandlerRegistration(dependencies);
-  const exchanged: Array<{
-    channel: IpcChannel;
-    expected: IpcHandler | undefined;
-    replacement: IpcHandler;
-  }> = [];
+  const rollback = new Set<Dispose>();
 
   try {
     registration.attachUtilityIngress();
@@ -500,15 +558,17 @@ export function registerIpcHandlers(dependencies: IpcHandlerDependencies): Regis
       ) {
         throw new Error("route exchange failed");
       }
-      exchanged.push({ channel, expected, replacement });
+      rollback.add(() => {
+        dependencies.ipcMain.exchangeHandler(channel, replacement, expected);
+      });
     }
   } catch {
     registration.dispose();
-    for (const { channel, expected, replacement } of exchanged.reverse()) {
+    for (const action of [...rollback].reverse()) {
       try {
-        dependencies.ipcMain.exchangeHandler(channel, replacement, expected);
+        action();
       } catch {
-        // Ownership mismatch never authorizes deleting a foreign replacement.
+        retainCleanup(dependencies.ipcMain, action);
       }
     }
     throw new Error("IPC handler registration failed");
