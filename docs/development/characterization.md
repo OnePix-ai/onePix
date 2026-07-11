@@ -179,7 +179,7 @@ The deterministic pipeline kernel remains authoritative. Agent planning, memory,
 
 The M0 gate was executed on 2026-07-11 with the sibling Python referee at Pixelle-Video 0.2.0:
 
-- Complete characterization suite: 180 tests passed.
+- Complete characterization suite: 182 tests passed.
 - Python Ruff gate: all reference tests and characterization scripts passed.
 - Stability gate: the 24-test pipeline, trace, and persistence subset passed 20 consecutive runs (480 test executions).
 - Reference determinism: two `/tmp` runs produced SHA-256 `62b42e71c3f9b3569817e5c484b18f81622d518796f229d2b0da25c7a4ef3dcd`; semantic comparison exited 0.

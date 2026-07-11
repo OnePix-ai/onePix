@@ -18,11 +18,13 @@ def snapshot_runtime_paths(root: Path) -> dict[str, str | None]:
     snapshot: dict[str, str | None] = {}
     for relative in RUNTIME_PATHS:
         path = root / relative
-        if not path.exists():
+        if not path.exists() and not path.is_symlink():
             snapshot[relative] = None
             continue
         digest = hashlib.sha256()
-        items = sorted(path.rglob("*")) if path.is_dir() else [path]
+        items = [path]
+        if path.is_dir():
+            items.extend(sorted(path.rglob("*")))
         for item in items:
             digest.update(item.relative_to(root).as_posix().encode())
             if item.is_symlink():
@@ -47,6 +49,33 @@ def install_network_guard(monkeypatch) -> None:
     for method in ("connect", "connect_ex", "sendto", "sendmsg"):
         if hasattr(socket.socket, method):
             monkeypatch.setattr(socket.socket, method, reject_connection)
+
+
+def test_snapshot_distinguishes_absent_path_from_dangling_symlink(tmp_path: Path):
+    root = tmp_path / "repo"
+    root.mkdir()
+    before = snapshot_runtime_paths(root)
+
+    (root / "output").symlink_to("missing-output", target_is_directory=True)
+
+    assert snapshot_runtime_paths(root)["output"] != before["output"]
+
+
+def test_snapshot_records_runtime_root_symlink_target(tmp_path: Path):
+    root = tmp_path / "repo"
+    root.mkdir()
+    for target_name in ("output-a", "output-b"):
+        target = tmp_path / target_name
+        target.mkdir()
+        (target / "result.txt").write_text("same contents")
+
+    output = root / "output"
+    output.symlink_to(tmp_path / "output-a", target_is_directory=True)
+    before = snapshot_runtime_paths(root)
+    output.unlink()
+    output.symlink_to(tmp_path / "output-b", target_is_directory=True)
+
+    assert snapshot_runtime_paths(root)["output"] != before["output"]
 
 
 def test_network_guard_rejects_stream_and_datagram_egress(monkeypatch):
