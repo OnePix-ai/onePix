@@ -19,12 +19,14 @@ Stable technical identifiers:
 npm workspace root: onepix
 npm package scope: @onepix/*
 Electron appId: ai.onepix.desktop
-custom protocol: onepix://
-task data directory: onePix
+public protocol: onepix://
+internal media protocol: onepix-media://
+internal resource protocol: onepix-resource://
+task data directory: onepix
 ```
 
 ## Plan Interpretation
 
-The copied migration specification and program plan remain authoritative for behavior, architecture, security, and quality gates. Paths in the original M0 plan that refer to Python production modules resolve against `../Pixelle-Video`; new fixtures, traces, and comparators are owned by this repository under `reference/python/`.
+The copied migration specification and program plan remain authoritative for behavior, architecture, security, and quality gates. `../Pixelle-Video` is the behavior referee: unqualified Python production paths in copied documents resolve there and must not be modified. New TypeScript code, root `tests/**/*.ts`, and migration-owned fixtures, traces, comparators, and Python characterization assets resolve in this repository; the M0 plan's dual-repository mapping explicitly overrides every original M0 path and command.
 
 The released application must not contain Python or depend on a self-hosted business server.

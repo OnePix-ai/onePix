@@ -5,7 +5,11 @@ export default defineConfig({
     coverage: {
       enabled: false,
     },
-    include: ["packages/*/test/**/*.test.ts", "apps/*/test/**/*.test.ts"],
+    include: [
+      "packages/*/test/**/*.test.ts",
+      "apps/*/test/**/*.test.ts",
+      "tests/**/*.ts",
+    ],
     passWithNoTests: false,
   },
 });

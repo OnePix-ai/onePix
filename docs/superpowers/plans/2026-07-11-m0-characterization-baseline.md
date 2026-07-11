@@ -19,6 +19,28 @@
 - 每个任务遵循 Red-Green-Refactor：先写失败测试并确认失败原因，再做最小测试支持实现，再运行目标测试和 Ruff。
 - 每个任务独立提交；提交只包含该任务列出的文件。
 
+## onePix Dual-Repository Path Mapping
+
+本计划最初在 Pixelle-Video 仓库内编写。迁移目标现已确定为同级独立仓库 onePix，因此执行时使用以下路径映射；测试语义、任务顺序和门禁数值不变。**本节覆盖下文每一处原始路径、文件清单、命令参数和 `git add` 示例；下文原始文本不得按字面执行。**
+
+| 原计划路径 | onePix 执行路径 |
+|---|---|
+| `tests/fixtures/**` | `reference/python/tests/fixtures/**` |
+| `tests/characterization/**` | `reference/python/tests/characterization/**` |
+| `tests/golden/**` | `reference/python/tests/golden/**` |
+| `scripts/characterization/**` | `reference/python/scripts/characterization/**` |
+| Python pytest markers in root `pyproject.toml` | `reference/python/pytest.ini` |
+| Python production modules such as `pixelle_video/**` and `web/**` | `/Users/wangyl/Code/Pixelle-Video/**` (read and execute only) |
+
+将 `<target>` 解释为 `/Users/wangyl/Code/onePix`，将 `<reference>` 解释为 `/Users/wangyl/Code/Pixelle-Video`。所有 Python `uv` 命令均从 `<reference>` 运行，以保留旧实现的相对资源解析；其测试、脚本、fixture 和 Golden 参数必须替换为 `<target>/reference/python/...` 的绝对路径。所有文件编辑、根 TypeScript `tests/**/*.ts`、以及 `git add`/`git commit` 命令均从 `<target>` 运行，并使用映射后的目标路径。`<reference>` 只提供行为，不接收测试或生产代码修改。例如：
+
+```bash
+cd /Users/wangyl/Code/Pixelle-Video
+uv run pytest -c /Users/wangyl/Code/onePix/reference/python/pytest.ini /Users/wangyl/Code/onePix/reference/python/tests/characterization -q
+```
+
+不得为了运行 Characterization 而修改 Pixelle-Video 业务源码、模板、工作流、配置或输出目录。
+
 ---
 
 ## Task 1: Test Bootstrap and Deterministic Normalizer

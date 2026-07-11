@@ -9,6 +9,12 @@
 - 目标形态：无自建服务器的 Electron 桌面客户端
 - 最终技术栈：React + TypeScript + Electron，不随正式安装包分发 Python
 
+## 0. 仓库与技术标识解释
+
+本副本的迁移目标是 `/Users/wangyl/Code/onePix`。同级 `/Users/wangyl/Code/Pixelle-Video` 仅作为 Python 行为裁判：下文未限定的 Python 生产源码路径均相对于该参考仓库，且迁移工作不得修改该仓库。所有新的 TypeScript、Electron、根 `tests/**/*.ts` 和迁移拥有的测试资产均属于 onePix；M0 Characterization 的路径和命令以其 dual-repository mapping 为准，并覆盖该计划中的原始文本。
+
+产品拼写始终为 `onePix`。机器标识和任务数据目录均为小写 `onepix`；公开协议为 `onepix://`；内部资源协议仅为 `onepix-media://` 和 `onepix-resource://`。
+
 ## 1. 背景
 
 Pixelle-Video 当前以 Python 为核心运行时，Streamlit 提供 Web UI，FastAPI 提供可选 API，Playwright Chromium 渲染 HTML 模板，FFmpeg 完成媒体合成。核心服务由 `PixelleVideoCore` 统一协调，线性视频 Pipeline 使用八阶段模板方法。
@@ -548,7 +554,7 @@ type ErrorCode =
 
 1. Renderer 使用 `contextIsolation: true`、`sandbox: true`、`nodeIntegration: false`。
 2. 所有 IPC 请求、返回和事件使用 Zod 校验，并验证 Sender。
-3. 使用 `pixelle-media://` 和 `pixelle-resource://`，不向 UI 暴露任意 `file://`。
+3. 使用 `onepix-media://` 和 `onepix-resource://`，不向 UI 暴露任意 `file://`。
 4. RenderWindow 无 Node、无 Preload、限制导航和网络。
 5. 自定义模板允许 HTML/CSS 和受限脚本，但禁止网络、弹窗、文件和 Electron API。
 6. FFmpeg 使用参数数组执行，不拼接 Shell 命令。

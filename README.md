@@ -6,7 +6,7 @@ onePix is the Electron + React + TypeScript successor to Pixelle-Video. It prese
 
 ## Status
 
-Migration is in progress. The existing `../Pixelle-Video` repository remains the Python reference implementation until the compatibility gates in `docs/superpowers/specs/electron-typescript-migration-design.md` are satisfied.
+Migration is in progress. The existing `../Pixelle-Video` repository remains the Python reference implementation until the compatibility gates in `docs/superpowers/specs/2026-07-11-electron-typescript-migration-design.md` are satisfied.
 
 ## Product Naming
 

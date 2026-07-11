@@ -3,10 +3,10 @@ import { z } from "zod";
 export const progressEventSchema = z
   .object({
     action: z.string().optional(),
-    eventType: z.string(),
-    extraInfo: z.string().optional(),
-    frameCurrent: z.number().optional(),
-    frameTotal: z.number().optional(),
+    event_type: z.string(),
+    extra_info: z.string().optional(),
+    frame_current: z.number().optional(),
+    frame_total: z.number().optional(),
     progress: z.number().min(0).max(1),
     step: z.number().optional(),
   })
