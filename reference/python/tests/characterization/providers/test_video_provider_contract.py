@@ -7,9 +7,14 @@ import requests
 from pixelle_video.services.api_services import video_seedance
 from pixelle_video.services.api_services.video_seedance import SeedanceVideoClient
 
-from ..support.provider_trace import redact_provider_value
+from ..support.provider_trace import ProviderTraceCapture, provider_trace_entries
+from ..support.trace import TraceRecorder
 
 FIXTURES = Path(__file__).parents[2] / "fixtures" / "providers"
+
+
+def load_fixture(name: str) -> dict:
+    return json.loads((FIXTURES / name).read_text(encoding="utf-8"))
 
 
 class FakeResponse:
@@ -27,18 +32,114 @@ class FakeResponse:
             raise requests.HTTPError(f"fixture HTTP {self.status_code}")
 
 
-def test_seedance_submit_maps_exact_http_request(monkeypatch):
-    calls: list[dict] = []
+def make_capture(tmp_path, operation: str) -> tuple[TraceRecorder, ProviderTraceCapture]:
+    recorder = TraceRecorder.for_root(tmp_path)
+    return recorder, ProviderTraceCapture(
+        recorder,
+        capability="video",
+        provider="seedance",
+        operation=operation,
+    )
+
+
+def test_seedance_public_generate_video_records_submit_poll_download_boundaries(
+    monkeypatch,
+    tmp_path,
+):
+    fixture = load_fixture("video-success.json")
+    recorder, capture = make_capture(tmp_path, "generate_video")
+    client = SeedanceVideoClient(
+        api_key="fixture-secret",
+        base_url="https://fixture.invalid/api/v3",
+    )
+    save_path = tmp_path / "video" / "result.mp4"
+
+    def fake_submit(prompt, image_path, model, duration, **kwargs):
+        capture.request["submit"] = {
+            "prompt": prompt,
+            "image_path": image_path,
+            "model": model,
+            "duration": duration,
+            "options": kwargs,
+            "response": fixture["submit"],
+        }
+        return fixture["submit"]["id"]
+
+    def fake_poll(task_id):
+        capture.polling.extend(
+            {"task_id": task_id, **payload} for payload in fixture["poll"]
+        )
+        return fixture["poll"][-1]["content"]["video_url"]
+
+    def fake_download(url, path):
+        capture.request["download"] = {"url": url, "save_path": path}
+        Path(path).parent.mkdir(parents=True, exist_ok=True)
+        Path(path).write_bytes(b"fixture-video")
+
+    monkeypatch.setattr(client, "_submit_task", fake_submit)
+    monkeypatch.setattr(client, "_poll_until_done", fake_poll)
+    monkeypatch.setattr(client, "_download_video", fake_download)
+
+    result = client.generate_video(
+        prompt="Fixture motion",
+        image_path=None,
+        save_path=str(save_path),
+        model="fixture-video-model",
+        duration=7,
+        ratio="16:9",
+    )
+    capture.succeed({"local_path": str(save_path), "remote_url": result})
+
+    assert result == "https://fixture.invalid/video.mp4"
+    assert save_path.read_bytes() == b"fixture-video"
+    assert provider_trace_entries(recorder) == [
+        {
+            "capability": "video",
+            "provider": "seedance",
+            "operation": "generate_video",
+            "request": {
+                "download": {
+                    "url": "https://fixture.invalid/video.mp4",
+                    "save_path": "$ROOT/video/result.mp4",
+                },
+                "submit": {
+                    "prompt": "Fixture motion",
+                    "image_path": None,
+                    "model": "fixture-video-model",
+                    "duration": 7,
+                    "options": {"ratio": "16:9"},
+                    "response": {"id": "task-fixture"},
+                },
+            },
+            "polling": [
+                {"task_id": "task-fixture", "status": "processing"},
+                {
+                    "task_id": "task-fixture",
+                    "status": "succeeded",
+                    "content": {"video_url": "https://fixture.invalid/video.mp4"},
+                },
+            ],
+            "result": {
+                "local_path": "$ROOT/video/result.mp4",
+                "remote_url": "https://fixture.invalid/video.mp4",
+            },
+        }
+    ]
+
+
+def test_seedance_submit_consumes_fixture_and_records_exact_http_request(monkeypatch, tmp_path):
+    fixture = load_fixture("video-success.json")
+    recorder, capture = make_capture(tmp_path, "submit")
 
     def fake_post(url, **kwargs):
-        calls.append({"url": url, **kwargs})
-        return FakeResponse({"id": "task-fixture"})
+        capture.request.update({"method": "POST", "url": url, **kwargs})
+        return FakeResponse(fixture["submit"])
 
     monkeypatch.setattr(video_seedance.requests, "post", fake_post)
     client = SeedanceVideoClient(
         api_key="fixture-secret",
         base_url="https://fixture.invalid/api/v3",
-        local_proxy="http://fixture-proxy.invalid:8080",
+        local_proxy="http://proxy-user:proxy-pass@fixture-proxy.invalid:8080",
         timeout=45,
     )
 
@@ -53,86 +154,242 @@ def test_seedance_submit_maps_exact_http_request(monkeypatch):
         watermark=False,
         generate_audio=True,
     )
+    capture.succeed(task_id)
 
-    assert task_id == "task-fixture"
-    assert redact_provider_value(calls) == [
+    assert provider_trace_entries(recorder) == [
         {
-            "url": "https://fixture.invalid/api/v3/contents/generations/tasks",
-            "headers": {
-                "Authorization": "$REDACTED",
-                "Content-Type": "application/json",
+            "capability": "video",
+            "provider": "seedance",
+            "operation": "submit",
+            "request": {
+                "method": "POST",
+                "url": "https://fixture.invalid/api/v3/contents/generations/tasks",
+                "headers": {
+                    "Authorization": "$REDACTED",
+                    "Content-Type": "application/json",
+                },
+                "json": {
+                    "model": "fixture-video-model",
+                    "content": [{"type": "text", "text": "Fixture motion"}],
+                    "duration": 7,
+                    "ratio": "16:9",
+                    "resolution": "1080p",
+                    "seed": 42,
+                    "watermark": False,
+                    "generate_audio": True,
+                },
+                "timeout": 45,
+                "proxies": {
+                    "http": "http://$REDACTED@fixture-proxy.invalid:8080",
+                    "https": "http://$REDACTED@fixture-proxy.invalid:8080",
+                },
             },
-            "json": {
-                "model": "fixture-video-model",
-                "content": [{"type": "text", "text": "Fixture motion"}],
-                "duration": 7,
-                "ratio": "16:9",
-                "resolution": "1080p",
-                "seed": 42,
-                "watermark": False,
-                "generate_audio": True,
-            },
-            "timeout": 45,
-            "proxies": {
-                "http": "http://fixture-proxy.invalid:8080",
-                "https": "http://fixture-proxy.invalid:8080",
-            },
+            "polling": [],
+            "result": "task-fixture",
         }
     ]
 
 
 @pytest.mark.parametrize("status_code", [401, 429, 500])
-def test_seedance_submit_propagates_http_errors(status_code, monkeypatch):
-    monkeypatch.setattr(
-        video_seedance.requests,
-        "post",
-        lambda *args, **kwargs: FakeResponse({"message": "fixture error"}, status_code),
-    )
+def test_seedance_submit_records_auth_rate_limit_and_server_errors(
+    status_code,
+    monkeypatch,
+    tmp_path,
+):
+    recorder, capture = make_capture(tmp_path, "submit")
+
+    def fake_post(url, **kwargs):
+        capture.request.update({"method": "POST", "url": url, **kwargs})
+        return FakeResponse({"message": "fixture error"}, status_code)
+
+    monkeypatch.setattr(video_seedance.requests, "post", fake_post)
     client = SeedanceVideoClient(api_key="fixture-secret", base_url="https://fixture.invalid")
 
-    with pytest.raises(requests.HTTPError, match=f"fixture HTTP {status_code}"):
+    with pytest.raises(requests.HTTPError, match=f"fixture HTTP {status_code}") as raised:
         client._submit_task("Fixture", None, "fixture-model", 5)
+    capture.fail(raised.value)
+
+    entry = provider_trace_entries(recorder)[0]
+    assert entry["request"]["headers"]["Authorization"] == "$REDACTED"
+    assert entry["error"] == f"HTTPError: fixture HTTP {status_code}"
 
 
-def test_seedance_poll_records_processing_then_success(monkeypatch):
-    fixture = json.loads((FIXTURES / "video-success.json").read_text(encoding="utf-8"))
-    responses = iter(FakeResponse(payload) for payload in fixture["poll"])
-    calls: list[str] = []
+def test_seedance_submit_records_timeout_identity(monkeypatch, tmp_path):
+    recorder, capture = make_capture(tmp_path, "submit")
+    timeout = requests.Timeout("fixture submit timeout")
+
+    def fake_post(url, **kwargs):
+        capture.request.update({"method": "POST", "url": url, **kwargs})
+        raise timeout
+
+    monkeypatch.setattr(video_seedance.requests, "post", fake_post)
+    client = SeedanceVideoClient(api_key="fixture-secret", base_url="https://fixture.invalid")
+
+    with pytest.raises(requests.Timeout) as raised:
+        client._submit_task("Fixture", None, "fixture-model", 5)
+    capture.fail(raised.value)
+
+    assert raised.value is timeout
+    assert provider_trace_entries(recorder)[0]["error"] == "Timeout: fixture submit timeout"
+
+
+def test_seedance_submit_records_malformed_payload_without_task_id(monkeypatch, tmp_path):
+    recorder, capture = make_capture(tmp_path, "submit")
+
+    def fake_post(url, **kwargs):
+        capture.request.update({"method": "POST", "url": url, **kwargs})
+        return FakeResponse({"unexpected": "payload"})
+
+    monkeypatch.setattr(video_seedance.requests, "post", fake_post)
+    client = SeedanceVideoClient(api_key="fixture-secret", base_url="https://fixture.invalid")
+
+    with pytest.raises(RuntimeError, match="未返回任务 ID") as raised:
+        client._submit_task("Fixture", None, "fixture-model", 5)
+    capture.fail(raised.value)
+
+    assert "未返回任务 ID" in provider_trace_entries(recorder)[0]["error"]
+
+
+def run_poll(
+    monkeypatch,
+    tmp_path,
+    payloads: list[dict],
+    *,
+    max_polls: int,
+    interval: int,
+) -> tuple[TraceRecorder, ProviderTraceCapture, SeedanceVideoClient]:
+    recorder, capture = make_capture(tmp_path, "poll")
+    responses = iter(payloads)
 
     def fake_get(url, **kwargs):
-        calls.append(url)
-        return next(responses)
+        payload = next(responses)
+        capture.polling.append(
+            {"request": {"method": "GET", "url": url, **kwargs}, "response": payload}
+        )
+        return FakeResponse(payload)
+
+    def fake_sleep(seconds):
+        capture.polling[-1]["sleep"] = seconds
 
     monkeypatch.setattr(video_seedance.requests, "get", fake_get)
-    monkeypatch.setattr(video_seedance.time, "sleep", lambda seconds: None)
-    client = SeedanceVideoClient(api_key="fixture-secret", base_url="https://fixture.invalid")
+    monkeypatch.setattr(video_seedance.time, "sleep", fake_sleep)
+    client = SeedanceVideoClient(
+        api_key="fixture-secret",
+        base_url="https://fixture.invalid/api/v3",
+        local_proxy="http://proxy-user:proxy-pass@fixture-proxy.invalid:8080",
+    )
+    capture.request.update(
+        {"task_id": "task-fixture", "max_polls": max_polls, "interval": interval}
+    )
+    return recorder, capture, client
 
-    result = client._poll_until_done("task-fixture", max_polls=2, interval=0)
 
+def test_seedance_poll_records_headers_timeout_proxies_and_sleep_sequence(monkeypatch, tmp_path):
+    fixture = load_fixture("video-success.json")
+    recorder, capture, client = run_poll(
+        monkeypatch,
+        tmp_path,
+        fixture["poll"],
+        max_polls=2,
+        interval=3,
+    )
+
+    result = client._poll_until_done("task-fixture", max_polls=2, interval=3)
+    capture.succeed(result)
+
+    entry = provider_trace_entries(recorder)[0]
     assert result == "https://fixture.invalid/video.mp4"
-    assert calls == [
-        "https://fixture.invalid/contents/generations/tasks/task-fixture",
-        "https://fixture.invalid/contents/generations/tasks/task-fixture",
-    ]
+    assert [poll.get("sleep") for poll in entry["polling"]] == [3, None]
+    assert entry["polling"][0]["request"] == {
+        "method": "GET",
+        "url": "https://fixture.invalid/api/v3/contents/generations/tasks/task-fixture",
+        "headers": {
+            "Authorization": "$REDACTED",
+            "Content-Type": "application/json",
+        },
+        "timeout": 30,
+        "proxies": {
+            "http": "http://$REDACTED@fixture-proxy.invalid:8080",
+            "https": "http://$REDACTED@fixture-proxy.invalid:8080",
+        },
+    }
 
 
-def test_seedance_poll_maps_failed_and_timeout_states(monkeypatch):
-    client = SeedanceVideoClient(api_key="fixture-secret", base_url="https://fixture.invalid")
-    monkeypatch.setattr(video_seedance.time, "sleep", lambda seconds: None)
-    monkeypatch.setattr(
-        video_seedance.requests,
-        "get",
-        lambda *args, **kwargs: FakeResponse(
-            {"status": "failed", "error": {"message": "fixture rejected"}}
-        ),
+@pytest.mark.parametrize("status", ["failed", "expired"])
+def test_seedance_poll_records_terminal_failures(status, monkeypatch, tmp_path):
+    recorder, capture, client = run_poll(
+        monkeypatch,
+        tmp_path,
+        [{"status": status, "error": {"message": "fixture rejected"}}],
+        max_polls=1,
+        interval=0,
     )
-    with pytest.raises(RuntimeError, match="fixture rejected"):
+
+    with pytest.raises(RuntimeError, match="fixture rejected") as raised:
         client._poll_until_done("task-fixture", max_polls=1, interval=0)
+    capture.fail(raised.value)
 
-    monkeypatch.setattr(
-        video_seedance.requests,
-        "get",
-        lambda *args, **kwargs: FakeResponse({"status": "processing"}),
+    assert status in provider_trace_entries(recorder)[0]["error"]
+
+
+def test_seedance_poll_records_malformed_success_without_video_url(monkeypatch, tmp_path):
+    recorder, capture, client = run_poll(
+        monkeypatch,
+        tmp_path,
+        [{"status": "succeeded", "content": {}}],
+        max_polls=1,
+        interval=0,
     )
-    with pytest.raises(TimeoutError, match="task-fixture"):
-        client._poll_until_done("task-fixture", max_polls=2, interval=0)
+
+    with pytest.raises(RuntimeError, match="未返回视频 URL") as raised:
+        client._poll_until_done("task-fixture", max_polls=1, interval=0)
+    capture.fail(raised.value)
+
+    assert "未返回视频 URL" in provider_trace_entries(recorder)[0]["error"]
+
+
+def test_seedance_processing_reaches_timeout_after_repeated_polling(monkeypatch, tmp_path):
+    recorder, capture, client = run_poll(
+        monkeypatch,
+        tmp_path,
+        [{"status": "processing"}, {"status": "processing"}],
+        max_polls=2,
+        interval=2,
+    )
+
+    with pytest.raises(TimeoutError, match="task-fixture") as raised:
+        client._poll_until_done("task-fixture", max_polls=2, interval=2)
+    capture.fail(raised.value)
+
+    entry = provider_trace_entries(recorder)[0]
+    assert [poll["response"]["status"] for poll in entry["polling"]] == [
+        "processing",
+        "processing",
+    ]
+    assert [poll["sleep"] for poll in entry["polling"]] == [2, 2]
+    assert entry["error"].startswith("TimeoutError:")
+
+
+def test_seedance_cancelled_is_repolled_then_times_out_not_immediately_cancelled(
+    monkeypatch,
+    tmp_path,
+):
+    recorder, capture, client = run_poll(
+        monkeypatch,
+        tmp_path,
+        [{"status": "cancelled"}, {"status": "cancelled"}],
+        max_polls=2,
+        interval=4,
+    )
+
+    with pytest.raises(TimeoutError, match="task-fixture") as raised:
+        client._poll_until_done("task-fixture", max_polls=2, interval=4)
+    capture.fail(raised.value)
+
+    entry = provider_trace_entries(recorder)[0]
+    assert [poll["response"]["status"] for poll in entry["polling"]] == [
+        "cancelled",
+        "cancelled",
+    ]
+    assert [poll["sleep"] for poll in entry["polling"]] == [4, 4]
+    assert entry["error"].startswith("TimeoutError:")
