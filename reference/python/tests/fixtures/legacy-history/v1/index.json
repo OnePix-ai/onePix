@@ -1,0 +1,17 @@
+{
+  "version": "1.0",
+  "tasks": [
+    {
+      "task_id": "20250102_030405_abcd",
+      "created_at": "2025-01-02T03:04:05",
+      "completed_at": "2025-01-02T03:05:06",
+      "status": "completed",
+      "title": "Legacy fixture",
+      "duration": 2.5,
+      "n_frames": 2,
+      "file_size": 4096,
+      "video_path": "20250102_030405_abcd/final.mp4"
+    }
+  ],
+  "last_updated": "2025-01-02T03:05:06"
+}

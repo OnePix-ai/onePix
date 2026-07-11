@@ -1,0 +1,52 @@
+{
+  "title": "Legacy fixture",
+  "config": {
+    "task_id": "20250102_030405_abcd",
+    "n_storyboard": 2,
+    "image_width": 1080,
+    "image_height": 1920,
+    "image_workflow": "selfhost/image_flux.json",
+    "frame_template": "1080x1920/image_default.html"
+  },
+  "frames": [
+    {
+      "index": 0,
+      "narration": "First legacy frame",
+      "image_prompt": null,
+      "audio_path": "frames/01_audio.mp3",
+      "media_type": "image",
+      "image_path": "frames/01_image.png",
+      "video_path": null,
+      "composed_image_path": "frames/01_composed.png",
+      "video_segment_path": "frames/01.mp4",
+      "duration": 1.25,
+      "created_at": "2025-01-02T03:04:10"
+    },
+    {
+      "index": 1,
+      "narration": "Second legacy frame",
+      "image_prompt": "second prompt",
+      "audio_path": "frames/02_audio.mp3",
+      "media_type": "video",
+      "image_path": null,
+      "video_path": "frames/02_source.mp4",
+      "composed_image_path": null,
+      "video_segment_path": "frames/02.mp4",
+      "duration": 1.25,
+      "created_at": "2025-01-02T03:04:20"
+    }
+  ],
+  "content_metadata": {
+    "title": "Legacy fixture",
+    "author": "Fixture author",
+    "subtitle": null,
+    "genre": "fixture",
+    "summary": "Legacy compatibility data",
+    "publication_year": "2025",
+    "cover_url": null
+  },
+  "final_video_path": "20250102_030405_abcd/final.mp4",
+  "total_duration": 2.5,
+  "created_at": "2025-01-02T03:04:05",
+  "completed_at": "2025-01-02T03:05:06"
+}
