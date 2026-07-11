@@ -5,7 +5,7 @@ import {
   ipcContract,
   utilityCommandSchema,
   utilityEventSchema,
-} from "../../packages/contracts/src/index.js";
+} from "@onepix/contracts";
 
 describe("desktop IPC contract exports", () => {
   it("exports descriptors for every fixed IPC channel", () => {

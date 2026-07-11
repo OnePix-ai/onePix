@@ -1,8 +1,10 @@
 import { describe, expect, expectTypeOf, it } from "vitest";
 
 import {
+  ipcErrorSchema,
   ipcChannels,
   ipcContract,
+  progressEventSchema,
   type IpcRequest,
   type IpcResponse,
   utilityCommandSchema,
@@ -24,19 +26,33 @@ describe("ipcContract", () => {
     expect(Object.keys(ipcContract)).toEqual(Object.values(ipcChannels));
   });
 
-  it("rejects unknown task-start request keys while keeping its input opaque", () => {
+  it("keeps the task-start input opaque", () => {
     expect(
       ipcContract[ipcChannels.taskStart].request.safeParse({
         input: { source: "clip.mov", steps: ["trim", "export"] },
         schema_version: 1,
       }).success,
     ).toBe(true);
+  });
+
+  it.each([
+    { channel: ipcChannels.dialogSelectFiles, request: {} },
+    { channel: ipcChannels.healthGet, request: {} },
+    { channel: ipcChannels.settingsGet, request: {} },
+    {
+      channel: ipcChannels.settingsUpdate,
+      request: { settings: { theme: "dark" } },
+    },
+    { channel: ipcChannels.taskCancel, request: { task_id: "task_7f3e" } },
+    { channel: ipcChannels.taskResume, request: { task_id: "task_7f3e" } },
+    {
+      channel: ipcChannels.taskStart,
+      request: { input: { source: "clip.mov" }, schema_version: 1 },
+    },
+    { channel: ipcChannels.taskSubscribe, request: { task_id: "task_7f3e" } },
+  ])("rejects unknown keys on $channel requests", ({ channel, request }) => {
     expect(
-      ipcContract[ipcChannels.taskStart].request.safeParse({
-        input: {},
-        schema_version: 1,
-        unexpected: true,
-      }).success,
+      ipcContract[channel].request.safeParse({ ...request, unexpected: true }).success,
     ).toBe(false);
   });
 
@@ -97,6 +113,62 @@ describe("ipcContract", () => {
   });
 });
 
+describe("nested contract payloads", () => {
+  const error = { code: "TASK_REJECTED", message: "Task cannot start" };
+  const progressEvent = { event_type: "frame_step", progress: 0.25 };
+
+  it.each([
+    {
+      name: "unknown ipcErrorSchema key",
+      schema: ipcContract[ipcChannels.taskStart].response,
+      value: { error: { ...error, unexpected: true }, ok: false },
+    },
+    {
+      name: "missing ipcErrorSchema message",
+      schema: utilityEventSchema,
+      value: {
+        error: { code: error.code },
+        request_id: "request_7f3e",
+        schema_version: 1,
+        timestamp: "2026-07-11T12:34:56.000Z",
+        type: "utility.error",
+      },
+    },
+    {
+      name: "non-string ipcErrorSchema code",
+      schema: ipcErrorSchema,
+      value: { ...error, code: 500 },
+    },
+    {
+      name: "unknown progressEventSchema key",
+      schema: ipcContract[ipcChannels.taskSubscribe].event,
+      value: {
+        event: { ...progressEvent, unexpected: true },
+        task_id: "task_7f3e",
+      },
+    },
+    {
+      name: "missing progressEventSchema event_type",
+      schema: utilityEventSchema,
+      value: {
+        event: { progress: progressEvent.progress },
+        request_id: "request_7f3e",
+        schema_version: 1,
+        task_id: "task_7f3e",
+        timestamp: "2026-07-11T12:34:56.000Z",
+        type: "task.event",
+      },
+    },
+    {
+      name: "non-number progressEventSchema progress",
+      schema: progressEventSchema,
+      value: { ...progressEvent, progress: "0.25" },
+    },
+  ])("rejects $name", ({ schema, value }) => {
+    expect(schema.safeParse(value).success).toBe(false);
+  });
+});
+
 describe("utility schemas", () => {
   const envelope = {
     request_id: "request_7f3e",
@@ -138,27 +210,103 @@ describe("utility schemas", () => {
     expect(utilityEventSchema.safeParse(event).success).toBe(true);
   });
 
-  it("rejects malformed, unversioned, and extended utility messages", () => {
-    expect(
-      utilityCommandSchema.safeParse({
-        ...envelope,
-        extra: true,
+  it.each([
+    {
+      name: "an unknown command type",
+      schema: utilityCommandSchema,
+      value: { ...envelope, type: "task.unknown" },
+    },
+    {
+      name: "an unknown event type",
+      schema: utilityEventSchema,
+      value: { ...envelope, type: "task.unknown" },
+    },
+    {
+      name: "a command missing request_id",
+      schema: utilityCommandSchema,
+      value: {
+        schema_version: envelope.schema_version,
+        timestamp: envelope.timestamp,
         type: "health.check",
-      }).success,
-    ).toBe(false);
-    expect(
-      utilityEventSchema.safeParse({
-        ...envelope,
-        timestamp: "not-a-timestamp",
+      },
+    },
+    {
+      name: "an event missing request_id",
+      schema: utilityEventSchema,
+      value: {
+        schema_version: envelope.schema_version,
+        timestamp: envelope.timestamp,
         type: "health.ready",
-      }).success,
-    ).toBe(false);
-    expect(
-      utilityEventSchema.safeParse({
-        ...envelope,
-        schema_version: 2,
+      },
+    },
+    {
+      name: "a command missing timestamp",
+      schema: utilityCommandSchema,
+      value: {
+        request_id: envelope.request_id,
+        schema_version: envelope.schema_version,
+        type: "health.check",
+      },
+    },
+    {
+      name: "an event missing timestamp",
+      schema: utilityEventSchema,
+      value: {
+        request_id: envelope.request_id,
+        schema_version: envelope.schema_version,
         type: "health.ready",
-      }).success,
-    ).toBe(false);
+      },
+    },
+    {
+      name: "task.cancel without task_id",
+      schema: utilityCommandSchema,
+      value: { ...envelope, type: "task.cancel" },
+    },
+    {
+      name: "task.resume without task_id",
+      schema: utilityCommandSchema,
+      value: { ...envelope, type: "task.resume" },
+    },
+    {
+      name: "task.start without task_id",
+      schema: utilityCommandSchema,
+      value: { ...envelope, input: {}, type: "task.start" },
+    },
+    {
+      name: "task.start without input",
+      schema: utilityCommandSchema,
+      value: { ...envelope, task_id: "task_7f3e", type: "task.start" },
+    },
+    {
+      name: "task.event without task_id",
+      schema: utilityEventSchema,
+      value: {
+        ...envelope,
+        event: { event_type: "frame_step", progress: 0.25 },
+        type: "task.event",
+      },
+    },
+    {
+      name: "task.interrupted without task_id",
+      schema: utilityEventSchema,
+      value: { ...envelope, type: "task.interrupted" },
+    },
+    {
+      name: "a command with an unknown key",
+      schema: utilityCommandSchema,
+      value: { ...envelope, extra: true, type: "health.check" },
+    },
+    {
+      name: "an invalid ISO timestamp",
+      schema: utilityEventSchema,
+      value: { ...envelope, timestamp: "not-a-timestamp", type: "health.ready" },
+    },
+    {
+      name: "a schema version other than 1",
+      schema: utilityEventSchema,
+      value: { ...envelope, schema_version: 2, type: "health.ready" },
+    },
+  ])("rejects $name", ({ schema, value }) => {
+    expect(schema.safeParse(value).success).toBe(false);
   });
 });
