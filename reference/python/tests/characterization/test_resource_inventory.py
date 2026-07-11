@@ -2,7 +2,10 @@ import hashlib
 import json
 import os
 import re
+import shutil
 from pathlib import Path
+
+import pytest
 
 from pixelle_video.utils.os_util import (
     get_resource_path,
@@ -54,8 +57,7 @@ def test_reference_root_defaults_to_sibling_and_honors_environment_override(
     assert reference_root() == tmp_path.resolve()
 
 
-def test_template_and_workflow_inventory_matches_reviewed_hashes(monkeypatch):
-    monkeypatch.setenv("PIXELLE_REFERENCE_ROOT", str(DEFAULT_REFERENCE_ROOT))
+def assert_template_and_workflow_inventory_matches_reviewed_hashes():
     source_root = reference_root()
 
     for kind, expected_count in (
@@ -77,6 +79,22 @@ def test_template_and_workflow_inventory_matches_reviewed_hashes(monkeypatch):
             assert re.fullmatch(r"^[0-9a-f]{64}$", record["sha256"]), record["path"]
             source_path = source_root / record["path"]
             assert sha256_file(source_path) == record["sha256"], record["path"]
+
+
+def test_template_and_workflow_inventory_matches_reviewed_hashes():
+    assert_template_and_workflow_inventory_matches_reviewed_hashes()
+
+
+def test_inventory_contract_uses_configured_reference_root(tmp_path: Path, monkeypatch):
+    configured_root = tmp_path / "reference"
+    shutil.copytree(DEFAULT_REFERENCE_ROOT / "templates", configured_root / "templates")
+    shutil.copytree(DEFAULT_REFERENCE_ROOT / "workflows", configured_root / "workflows")
+    changed_template = configured_root / "templates" / "1080x1920" / "image_default.html"
+    changed_template.write_text("changed", encoding="utf-8")
+    monkeypatch.setenv("PIXELLE_REFERENCE_ROOT", str(configured_root))
+
+    with pytest.raises(AssertionError, match="templates/1080x1920/image_default.html"):
+        assert_template_and_workflow_inventory_matches_reviewed_hashes()
 
 
 def test_custom_resource_overrides_default_and_listing_is_deduplicated(

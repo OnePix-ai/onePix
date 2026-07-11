@@ -1,5 +1,6 @@
 import ast
 import os
+import shutil
 from pathlib import Path
 
 import pytest
@@ -102,12 +103,43 @@ def test_get_template_type_uses_prefix_and_image_fallback(name: str, expected: s
     assert get_template_type(name) == expected
 
 
-def test_asset_default_is_image_fallback_but_is_excluded_by_production_ui_filter(monkeypatch):
-    monkeypatch.setenv("PIXELLE_REFERENCE_ROOT", str(DEFAULT_REFERENCE_ROOT))
+def assert_asset_default_is_image_fallback_but_is_excluded_by_production_ui_filter():
     name = "asset_default.html"
 
     assert get_template_type(name) == "image"
     assert not is_visible_in_production_ui(production_ui_template_filter(), name)
+
+
+def test_asset_default_is_image_fallback_but_is_excluded_by_production_ui_filter():
+    assert_asset_default_is_image_fallback_but_is_excluded_by_production_ui_filter()
+
+
+def test_production_ui_visibility_contract_uses_configured_reference_root(
+    tmp_path: Path,
+    monkeypatch,
+):
+    configured_root = tmp_path / "reference"
+    style_config = configured_root / "web" / "components" / "style_config.py"
+    style_config.parent.mkdir(parents=True)
+    shutil.copy2(
+        DEFAULT_REFERENCE_ROOT / "web" / "components" / "style_config.py",
+        style_config,
+    )
+    style_config.write_text(
+        style_config.read_text(encoding="utf-8").replace(
+            "valid_templates.append(template)",
+            "ignored_templates.append(template)",
+            1,
+        ),
+        encoding="utf-8",
+    )
+    monkeypatch.setenv("PIXELLE_REFERENCE_ROOT", str(configured_root))
+
+    with pytest.raises(
+        AssertionError,
+        match="Could not find the production UI template visibility filter",
+    ):
+        assert_asset_default_is_image_fallback_but_is_excluded_by_production_ui_filter()
 
 
 def test_template_parameter_dsl_preserves_types_defaults_and_preset_exclusion(tmp_path: Path):
