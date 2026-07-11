@@ -92,14 +92,54 @@ Comparator exit codes are `0` for equal, `1` for a semantic mismatch, and `2` fo
 
 Golden and inventory changes are intentional review events, not automatic test updates.
 
-1. Generate all affected scenarios or media fixtures into two new temporary directories with the same seed.
-2. Compare both generated sets and confirm byte-identical normalized JSON.
-3. Review every semantic difference against current Python behavior and the migration specification.
-4. Replace only approved golden JSON or fixture files.
-5. Recompute SHA-256 entries and verify every index points to an existing reviewed file.
-6. Run the complete M0 gate and inspect `git diff` before committing.
+Generate and compare all eight scenario manifests from Pixelle-Video:
 
-For media, compare normalized ffprobe summaries and service behavior rather than MP4 container bytes. Duration tolerances must be path-specific and no wider than the observed encoder variance.
+```bash
+SCENARIOS=(standard.generate.single standard.fixed.paragraph standard.fixed.line standard.fixed.sentence template.static.portrait resource.custom-override history.legacy-v1 error.cancel)
+GOLDEN_A=/tmp/onepix-golden-review-a
+GOLDEN_B=/tmp/onepix-golden-review-b
+for SCENARIO in "${SCENARIOS[@]}"; do
+  uv run python ../onePix/reference/python/scripts/characterization/run_reference.py \
+    --scenario "$SCENARIO" --output "$GOLDEN_A" --seed 1
+  uv run python ../onePix/reference/python/scripts/characterization/run_reference.py \
+    --scenario "$SCENARIO" --output "$GOLDEN_B" --seed 1
+  uv run python ../onePix/reference/python/scripts/characterization/compare_reference.py \
+    "$GOLDEN_A/$SCENARIO.json" "$GOLDEN_B/$SCENARIO.json"
+  cmp "$GOLDEN_A/$SCENARIO.json" "$GOLDEN_B/$SCENARIO.json"
+done
+```
+
+After semantic review, replace the approved JSON files and rebuild the index deterministically:
+
+```bash
+GOLDEN_ROOT=../onePix/reference/python/tests/golden/reference
+for SCENARIO in "${SCENARIOS[@]}"; do
+  cp "$GOLDEN_A/$SCENARIO.json" "$GOLDEN_ROOT/$SCENARIO.json"
+done
+uv run python -c 'import hashlib,json,pathlib; root=pathlib.Path("../onePix/reference/python/tests/golden/reference"); ids="standard.generate.single standard.fixed.paragraph standard.fixed.line standard.fixed.sentence template.static.portrait resource.custom-override history.legacy-v1 error.cancel".split(); value={"schema_version":1,"scenarios":{item:{"path":f"{item}.json","sha256":hashlib.sha256((root/f"{item}.json").read_bytes()).hexdigest()} for item in ids}}; (root/"manifest.json").write_text(json.dumps(value,indent=2)+"\n",encoding="utf-8")'
+uv run pytest -c ../onePix/reference/python/pytest.ini \
+  ../onePix/reference/python/tests/characterization/test_reference_manifest.py -q
+```
+
+Generate two complete media sets, compare their normalized manifests, and inspect every reviewed hash/probe before replacement:
+
+```bash
+MEDIA_A=/tmp/onepix-media-review-a
+MEDIA_B=/tmp/onepix-media-review-b
+uv run python ../onePix/reference/python/scripts/characterization/generate_media_fixtures.py \
+  --output "$MEDIA_A" --force
+uv run python ../onePix/reference/python/scripts/characterization/generate_media_fixtures.py \
+  --output "$MEDIA_B" --force
+cmp "$MEDIA_A/manifest.json" "$MEDIA_B/manifest.json"
+shasum -a 256 "$MEDIA_A/input.mp4" "$MEDIA_A/segment-1.mp4" \
+  "$MEDIA_A/segment-2.mp4" "$MEDIA_A/bgm.wav"
+uv run python ../onePix/reference/python/scripts/characterization/probe_media.py \
+  "$MEDIA_A/input.mp4"
+```
+
+Only after review, replace `reference/python/tests/fixtures/media/{input.mp4,segment-1.mp4,segment-2.mp4,bgm.wav,manifest.json}` with the files from `$MEDIA_A`. Then run the full gate and inspect `git diff --stat` plus every JSON diff before committing.
+
+For media, compare normalized ffprobe summaries and service behavior rather than MP4 container bytes. M0 service assertions allow an absolute duration difference of at most `0.2` seconds. The committed manifest comparator currently has no float tolerance; any future tolerance must name an exact JSON Pointer and be no wider than observed encoder variance.
 
 Resource inventory changes require path, count, and content-hash review. A new comparator Allowlist entry requires a named compatibility reason, an exact JSON Pointer, a regression test proving other paths still fail, and reviewer approval. Broad subtree Allowlists are not accepted.
 
@@ -111,11 +151,35 @@ The first TypeScript Reference Runner must emit schema version 1 and compare cle
 
 The deterministic pipeline kernel remains authoritative. Agent planning, memory, retrieval, tools, and skills may propose work, but they cannot bypass provider policy, persistence, media validation, or pipeline execution contracts.
 
+### Frozen compatibility facts
+
+- `PersistenceService._config_to_dict` omits `api_video_params` when saving a storyboard. This is an explicitly frozen defect, not permission to silently discard the field in a future schema. Preserve it for legacy-v1 comparison and fix it only through a versioned migration.
+- Fixed mode ignores `n_scenes`; static templates skip image-prompt and media generation; concurrent frame results are restored to original frame-index order.
+- A successful final video remains successful when metadata persistence fails and reports a persistence warning.
+- Seedance `cancelled` polling currently continues until timeout rather than becoming an immediate cancellation result.
+- The M0 comparator CLI uses `ComparisonRules.empty()`: no committed Allowlist paths, unordered paths, or float tolerances. Test-only rules prove the mechanism fails closed but are not migration exceptions.
+
+### Stable M1 inputs
+
+- `run_scenario(scenario_id: str, output_dir: Path, seed: int) -> Path`
+- `validate_manifest(value: object) -> dict[str, JsonValue]`
+- `compare_value(pointer, reference, candidate, rules) -> list[Difference]`
+- `compare_manifests(reference, candidate, rules) -> list[Difference]`
+- `TraceRecorder`, provider trace/redaction helpers, offline pipeline fakes, `probe_media`, and deterministic media generation under `reference/python/`.
+- Repository topology is `apps/desktop` plus `packages/contracts` for M1, with Python referee assets isolated under `reference/python` and never included in Electron packages.
+
+### Platform observations
+
+- The reviewed M0 host is macOS x64 with FFmpeg/ffprobe 8.0.1.
+- macOS resolves `/tmp` to `/private/tmp`; both Reference and media runners canonicalize output roots before normalization, and regression tests require byte-identical manifests through either spelling and through symlinks.
+- M0 established no cross-platform font or template-rendering baseline. M3 must use packaged fonts, fixed Chromium/DPR, and per-platform visual evidence rather than treating the macOS baseline as proof for Windows or Apple Silicon.
+- Windows x64 and macOS arm64 package/runtime observations remain M1 gates; they were not inferred from this macOS x64 run.
+
 ## M0 Verification
 
 The M0 gate was executed on 2026-07-11 with the sibling Python referee at Pixelle-Video 0.2.0:
 
-- Complete characterization suite: 173 tests passed.
+- Complete characterization suite: 180 tests passed.
 - Python Ruff gate: all reference tests and characterization scripts passed.
 - Stability gate: the 24-test pipeline, trace, and persistence subset passed 20 consecutive runs (480 test executions).
 - Reference determinism: two `/tmp` runs produced SHA-256 `62b42e71c3f9b3569817e5c484b18f81622d518796f229d2b0da25c7a4ef3dcd`; semantic comparison exited 0.

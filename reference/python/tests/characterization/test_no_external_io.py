@@ -3,10 +3,14 @@ import os
 import socket
 from pathlib import Path
 
-from scripts.characterization.run_reference import REPRESENTATIVE_SCENARIOS, run_scenario
+import pytest
+from scripts.characterization.run_reference import (
+    REPRESENTATIVE_SCENARIOS,
+    run_scenario,
+)
 
-REFERENCE_ROOT = Path(__file__).resolve().parents[2]
-DEFAULT_SOURCE_ROOT = REFERENCE_ROOT.parents[2] / "Pixelle-Video"
+ONEPIX_ROOT = Path(__file__).resolve().parents[4]
+DEFAULT_SOURCE_ROOT = ONEPIX_ROOT.parent / "Pixelle-Video"
 RUNTIME_PATHS = ("output", "data", "config.yaml")
 
 
@@ -38,16 +42,34 @@ def reject_connection(*args, **kwargs):
     raise AssertionError(f"external connection attempted: {target}")
 
 
+def install_network_guard(monkeypatch) -> None:
+    monkeypatch.setattr(socket, "create_connection", reject_connection)
+    for method in ("connect", "connect_ex", "sendto", "sendmsg"):
+        if hasattr(socket.socket, method):
+            monkeypatch.setattr(socket.socket, method, reject_connection)
+
+
+def test_network_guard_rejects_stream_and_datagram_egress(monkeypatch):
+    install_network_guard(monkeypatch)
+
+    with pytest.raises(AssertionError, match="external connection attempted"):
+        socket.create_connection(("fixture.invalid", 443))
+    with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as datagram:
+        with pytest.raises(AssertionError, match="external connection attempted"):
+            datagram.sendto(b"fixture", ("fixture.invalid", 443))
+        if hasattr(datagram, "sendmsg"):
+            with pytest.raises(AssertionError, match="external connection attempted"):
+                datagram.sendmsg([b"fixture"], [], 0, ("fixture.invalid", 443))
+
+
 def test_reference_scenarios_do_not_use_network_or_user_state(monkeypatch, tmp_path: Path):
     source_root = Path(os.environ.get("PIXELLE_REFERENCE_ROOT", DEFAULT_SOURCE_ROOT)).resolve()
-    roots = (REFERENCE_ROOT, source_root)
+    roots = (ONEPIX_ROOT, source_root)
     before = {str(root): snapshot_runtime_paths(root) for root in roots}
     home = tmp_path / "home"
     home.mkdir()
     monkeypatch.setenv("HOME", str(home))
-    monkeypatch.setattr(socket, "create_connection", reject_connection)
-    monkeypatch.setattr(socket.socket, "connect", reject_connection)
-    monkeypatch.setattr(socket.socket, "connect_ex", reject_connection)
+    install_network_guard(monkeypatch)
 
     for scenario_id in REPRESENTATIVE_SCENARIOS:
         run_scenario(scenario_id, tmp_path / "runs" / scenario_id, seed=1)
