@@ -11,6 +11,12 @@ test-results/
 .env.*
 !.env.example
 
+# Python reference test caches
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.ruff_cache/
+
 # Local migration and agent scratch data
 .superpowers/
 .codex/

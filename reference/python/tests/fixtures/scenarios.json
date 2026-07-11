@@ -1,0 +1,29 @@
+{
+  "schema_version": 1,
+  "scenarios": [
+    {"id":"standard.generate.single","pipeline":"standard","mode":"generate","input":"A quiet morning by the sea","params":{"n_scenes":1},"expected_capabilities":["llm","speech","image","video-compose"],"tags":["standard","offline-fixture"]},
+    {"id":"standard.fixed.paragraph","pipeline":"standard","mode":"fixed","input":"First paragraph.\n\nSecond paragraph.","params":{"split_mode":"paragraph"},"expected_capabilities":["speech","image","video-compose"],"tags":["standard","fixed"]},
+    {"id":"standard.fixed.line","pipeline":"standard","mode":"fixed","input":"First line.\nSecond line.","params":{"split_mode":"line"},"expected_capabilities":["speech","image","video-compose"],"tags":["standard","fixed"]},
+    {"id":"standard.fixed.sentence","pipeline":"standard","mode":"fixed","input":"First sentence. Second sentence.","params":{"split_mode":"sentence"},"expected_capabilities":["speech","image","video-compose"],"tags":["standard","fixed"]},
+    {"id":"standard.fixed.empty","pipeline":"standard","mode":"fixed","input":"","params":{"split_mode":"line"},"expected_capabilities":[],"tags":["standard","edge-case"]},
+    {"id":"template.static.portrait","pipeline":"standard","mode":"fixed","input":"Static frame","params":{"frame_template":"1080x1920/static_default.html"},"expected_capabilities":["speech","video-compose"],"tags":["template","static","portrait"]},
+    {"id":"template.image.landscape","pipeline":"standard","mode":"fixed","input":"Landscape frame","params":{"frame_template":"1920x1080/image_full.html"},"expected_capabilities":["speech","image","video-compose"],"tags":["template","image","landscape"]},
+    {"id":"template.video.square","pipeline":"standard","mode":"fixed","input":"Square video frame","params":{"frame_template":"1080x1080/video_fixture.html"},"expected_capabilities":["speech","video","video-compose"],"tags":["template","video","square"]},
+    {"id":"asset.image","pipeline":"asset_based","mode":"image","input":"fixtures/assets/image.png","params":{"target_duration":5},"expected_capabilities":["vision","speech","video-compose"],"tags":["asset","image"]},
+    {"id":"asset.video","pipeline":"asset_based","mode":"video","input":"fixtures/assets/video.mp4","params":{"target_duration":5},"expected_capabilities":["vision","speech","video-compose"],"tags":["asset","video"]},
+    {"id":"asset.mixed","pipeline":"asset_based","mode":"mixed","input":["fixtures/assets/image.png","fixtures/assets/video.mp4"],"params":{"target_duration":10},"expected_capabilities":["vision","speech","video-compose"],"tags":["asset","mixed"]},
+    {"id":"digital-human.character","pipeline":"digital_human","mode":"character","input":"fixtures/assets/character.png","params":{"script":"Character fixture script"},"expected_capabilities":["speech","image","video"],"tags":["digital-human","character"]},
+    {"id":"digital-human.product","pipeline":"digital_human","mode":"product","input":"fixtures/assets/product.png","params":{"topic":"Product fixture"},"expected_capabilities":["llm","vision","speech","image","video"],"tags":["digital-human","product"]},
+    {"id":"digital-human.custom","pipeline":"digital_human","mode":"custom","input":"fixtures/assets/character.png","params":{"script":"Custom fixture script"},"expected_capabilities":["speech","image","video"],"tags":["digital-human","custom"]},
+    {"id":"i2v.first-image-only","pipeline":"image_to_video","mode":"default","input":["fixtures/assets/first.png","fixtures/assets/ignored.png"],"params":{"prompt":"Fixture motion"},"expected_capabilities":["video"],"tags":["i2v","compatibility"]},
+    {"id":"action-transfer.duration-limit","pipeline":"action_transfer","mode":"default","input":"fixtures/assets/reference.mp4","params":{"character":"fixtures/assets/character.png","duration":30.9},"expected_capabilities":["video"],"tags":["action-transfer","compatibility"]},
+    {"id":"batch.continue-after-failure","pipeline":"standard","mode":"batch","input":["first","fixture failure","third"],"params":{"max_items":100},"expected_capabilities":["llm","speech","image","video-compose"],"tags":["batch","error"]},
+    {"id":"history.legacy-v1","pipeline":"history","mode":"import","input":"fixtures/legacy-history/v1","params":{},"expected_capabilities":["persistence"],"tags":["history","legacy"]},
+    {"id":"error.auth","pipeline":"standard","mode":"generate","input":"Authentication fixture","params":{"fixture_response":"auth"},"expected_capabilities":["llm"],"tags":["error","auth"]},
+    {"id":"error.rate-limit","pipeline":"standard","mode":"generate","input":"Rate-limit fixture","params":{"fixture_response":"rate-limit"},"expected_capabilities":["llm"],"tags":["error","rate-limit"]},
+    {"id":"error.timeout","pipeline":"standard","mode":"generate","input":"Timeout fixture","params":{"fixture_response":"timeout"},"expected_capabilities":["llm"],"tags":["error","timeout"]},
+    {"id":"error.cancel","pipeline":"standard","mode":"generate","input":"Cancellation fixture","params":{"cancel_at":"produce_assets"},"expected_capabilities":["llm","speech","image"],"tags":["error","cancel"]},
+    {"id":"error.disk","pipeline":"standard","mode":"fixed","input":"Disk fixture","params":{"fixture_response":"disk-full"},"expected_capabilities":["persistence"],"tags":["error","disk"]},
+    {"id":"resource.custom-override","pipeline":"resource","mode":"resolve","input":"templates/1080x1920/image_default.html","params":{"custom_root":"fixtures/custom-data"},"expected_capabilities":["resource-resolution"],"tags":["resource","override"]}
+  ]
+}
