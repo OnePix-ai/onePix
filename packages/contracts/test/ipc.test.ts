@@ -258,6 +258,24 @@ describe("utility schemas", () => {
       },
     },
     {
+      name: "a command missing schema_version",
+      schema: utilityCommandSchema,
+      value: {
+        request_id: envelope.request_id,
+        timestamp: envelope.timestamp,
+        type: "health.check",
+      },
+    },
+    {
+      name: "an event missing schema_version",
+      schema: utilityEventSchema,
+      value: {
+        request_id: envelope.request_id,
+        timestamp: envelope.timestamp,
+        type: "health.ready",
+      },
+    },
+    {
       name: "task.cancel without task_id",
       schema: utilityCommandSchema,
       value: { ...envelope, type: "task.cancel" },
