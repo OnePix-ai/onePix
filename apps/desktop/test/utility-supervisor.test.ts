@@ -155,6 +155,12 @@ function createHarness() {
   };
 }
 
+function activeRestartDelays(timer: FakeTimer): number[] {
+  return timer.scheduled
+    .filter(({ cancelled }) => !cancelled)
+    .map(({ delayMs }) => delayMs);
+}
+
 describe("UtilitySupervisor", () => {
   it("interrupts each active request exactly once and schedules one immediate restart", () => {
     const { children, supervisor, timer } = createHarness();
@@ -270,6 +276,112 @@ describe("UtilitySupervisor", () => {
     ]);
     expect(supervisor.state).toBe("crashed");
     expect(timer.scheduled.map(({ delayMs }) => delayMs)).toEqual([0]);
+  });
+
+  it("abandons a crash transition when a subscriber shuts down", () => {
+    const { children, supervisor, timer } = createHarness();
+    const deliveries: string[] = [];
+    let claimedLifecycle = false;
+    supervisor.subscribe((event) => {
+      deliveries.push(`owner:${event.request_id}`);
+      if (!claimedLifecycle) {
+        claimedLifecycle = true;
+        supervisor.shutdown();
+      }
+    });
+    supervisor.subscribe((event) => {
+      deliveries.push(`stable:${event.request_id}`);
+    });
+    supervisor.start();
+    supervisor.request(startCommand("request_a", "task_a"));
+    supervisor.request(startCommand("request_b", "task_b"));
+
+    children[0]?.exit(1);
+
+    expect(deliveries).toEqual([
+      "owner:request_a",
+      "stable:request_a",
+      "owner:request_b",
+      "stable:request_b",
+    ]);
+    expect(supervisor.state).toBe("stopped");
+    expect(activeRestartDelays(timer)).toEqual([]);
+    for (const scheduled of timer.scheduled) {
+      scheduled.callback();
+    }
+    expect(children).toHaveLength(1);
+    expect(supervisor.state).toBe("stopped");
+  });
+
+  it("keeps subscriber shutdown ownership at the fifth-crash boundary", () => {
+    const { children, supervisor, timer } = createHarness();
+    supervisor.start();
+    for (let crash = 0; crash < 4; crash += 1) {
+      children.at(-1)?.exit(1);
+      timer.runNext();
+    }
+
+    supervisor.subscribe(() => supervisor.shutdown());
+    supervisor.request(startCommand("request_boundary", "task_boundary"));
+    children.at(-1)?.exit(1);
+
+    expect(supervisor.state).toBe("stopped");
+    expect(activeRestartDelays(timer)).toEqual([]);
+    for (const scheduled of timer.scheduled) {
+      scheduled.callback();
+    }
+    expect(children).toHaveLength(5);
+    expect(supervisor.state).toBe("stopped");
+  });
+
+  it("gives subscriber start ownership and resets the next crash delay", () => {
+    const { children, supervisor, timer } = createHarness();
+    let claimedLifecycle = false;
+    supervisor.subscribe(() => {
+      if (!claimedLifecycle) {
+        claimedLifecycle = true;
+        supervisor.start();
+      }
+    });
+    supervisor.start();
+    supervisor.request(startCommand("request_first", "task_first"));
+
+    children[0]?.exit(1);
+
+    expect(supervisor.state).toBe("running");
+    expect(children).toHaveLength(2);
+    expect(activeRestartDelays(timer)).toEqual([]);
+
+    supervisor.request(startCommand("request_second", "task_second"));
+    children[1]?.exit(1);
+
+    expect(supervisor.state).toBe("crashed");
+    expect(activeRestartDelays(timer)).toEqual([0]);
+    timer.runNext();
+    expect(supervisor.state).toBe("running");
+    expect(children).toHaveLength(3);
+  });
+
+  it("does not let an old disposer failure override a reentrant start", () => {
+    const { children, supervisor, timer } = createHarness();
+    supervisor.start();
+    const firstChild = children[0];
+    if (firstChild === undefined) {
+      throw new Error("Expected an initial utility child");
+    }
+    firstChild.throwOnExitDisposal = new Error("one-shot listener disposal failed");
+    supervisor.subscribe(() => {
+      firstChild.throwOnExitDisposal = undefined;
+      supervisor.start();
+    });
+    supervisor.request(startCommand("request_disposer", "task_disposer"));
+
+    firstChild.exit(1);
+
+    expect(firstChild.listenerCount()).toBe(0);
+    expect(supervisor.state).toBe("running");
+    expect(children).toHaveLength(2);
+    expect(activeRestartDelays(timer)).toEqual([]);
   });
 
   it("rolls back failed sends and tracks resume, cancellation, and duplicate request IDs", () => {

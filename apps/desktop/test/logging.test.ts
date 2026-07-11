@@ -143,6 +143,59 @@ describe("createLogger", () => {
     expect(record.data.setCookieMessage).toBe("Set-Cookie: [REDACTED]");
   });
 
+  it("redacts Azure, Google, and URL API credentials at nested depths", () => {
+    const lines: string[] = [];
+    const logger = createLogger((line) => lines.push(line), {
+      clock: { now: () => new Date("2026-07-11T12:34:56.000Z") },
+      process: "utility",
+    });
+
+    logger.info("provider.signed-urls", {
+      providers: [
+        {
+          azure: {
+            url: "https://account.blob.core.windows.net/container/clip.mov?sv=2024-11-04&SIG=azure-secret&sp=r",
+          },
+        },
+        {
+          google: [
+            "https://storage.googleapis.com/bucket/clip.mov?X-Goog-Algorithm=GOOG4-RSA-SHA256&X-Goog-Credential=google-credential&x-goog-signature=google-signature&X-Goog-Security-Token=google-token",
+          ],
+        },
+        {
+          provider: {
+            url: "https://provider.invalid/resource?api_key=underscore-secret&API-KEY=hyphen-secret&keep=yes",
+          },
+        },
+      ],
+    });
+
+    const serialized = lines[0] ?? "";
+    expect(serialized).not.toMatch(
+      /azure-secret|google-credential|google-signature|google-token|underscore-secret|hyphen-secret/,
+    );
+    const record = JSON.parse(serialized) as {
+      data: { providers: Array<Record<string, unknown>> };
+    };
+    expect(record.data.providers).toEqual([
+      {
+        azure: {
+          url: "https://account.blob.core.windows.net/container/clip.mov?sv=2024-11-04&SIG=[REDACTED]&sp=r",
+        },
+      },
+      {
+        google: [
+          "https://storage.googleapis.com/bucket/clip.mov?X-Goog-Algorithm=GOOG4-RSA-SHA256&X-Goog-Credential=[REDACTED]&x-goog-signature=[REDACTED]&X-Goog-Security-Token=[REDACTED]",
+        ],
+      },
+      {
+        provider: {
+          url: "https://provider.invalid/resource?api_key=[REDACTED]&API-KEY=[REDACTED]&keep=yes",
+        },
+      },
+    ]);
+  });
+
   it("does not execute accessors or serialization hooks in hostile payloads", () => {
     const lines: string[] = [];
     const logger = createLogger((line) => lines.push(line), {

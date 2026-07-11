@@ -37,7 +37,7 @@ const UNDEFINED = "[UNDEFINED]";
 const UNSERIALIZABLE = "[UNSERIALIZABLE]";
 const MAX_ARRAY_LENGTH = 10_000;
 const SECRET_QUERY_PARAMETER =
-  /([?&](?:x-amz-(?:credential|security-token|signature)|(?:set-)?cookie|access[_-]?token|authorization|credential|security[_-]?token|signature|token)=)([^&#\s]*)/giu;
+  /([?&](?:x-(?:amz|goog)-(?:credential|security-token|signature)|(?:set-)?cookie|api[_-]key|access[_-]?token|authorization|credential|security[_-]?token|sig|signature|token)=)([^&#\s]*)/giu;
 const BEARER_VALUE = /\bBearer\s+[^\s,;]+/giu;
 const COOKIE_HEADER_VALUE = /\b((?:set-)?cookie\s*:\s*)[^\r\n]*/giu;
 

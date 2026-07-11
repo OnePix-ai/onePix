@@ -43,6 +43,7 @@ export class UtilitySupervisor {
   readonly #listeners = new Set<UtilityEventListener>();
   #child: UtilityChild | undefined;
   #currentExitDisposer: (() => void) | undefined;
+  #lifecycleGeneration = 0;
   #restartAttempt = 0;
   #restartHandle: unknown;
   #restartToken: object | undefined;
@@ -61,6 +62,7 @@ export class UtilitySupervisor {
       return;
     }
 
+    this.#lifecycleGeneration += 1;
     this.#cancelRestart();
     this.#activeRequests.clear();
     this.#crashTimes.length = 0;
@@ -121,6 +123,7 @@ export class UtilitySupervisor {
   }
 
   shutdown(): void {
+    this.#lifecycleGeneration += 1;
     this.#cancelRestart();
     this.#state = "stopped";
     this.#activeRequests.clear();
@@ -162,10 +165,14 @@ export class UtilitySupervisor {
       return;
     }
 
+    const lifecycleGeneration = this.#lifecycleGeneration;
     this.#state = "crashed";
     this.#child = undefined;
     const listenerDetached = this.#detachCurrentExitListener();
     this.#interruptActiveRequests();
+    if (this.#lifecycleGeneration !== lifecycleGeneration) {
+      return;
+    }
 
     const now = this.#dependencies.clock.now().getTime();
     const windowStart = now - CRASH_WINDOW_MS;
