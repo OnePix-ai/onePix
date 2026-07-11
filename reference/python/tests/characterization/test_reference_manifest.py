@@ -129,6 +129,25 @@ def test_validate_manifest_rejects_malformed_probe_fields(mutation, message: str
         validate_manifest(manifest)
 
 
+def test_validate_manifest_rejects_non_normalized_probe_stream_order():
+    manifest = valid_manifest()
+    manifest["media_probes"] = [
+        {
+            "path": "tests/fixtures/media/input.mp4",
+            "probe": {
+                "format": {"duration": 1.0, "format_name": "mov,mp4"},
+                "streams": [
+                    {"codec_type": "video", "codec_name": "h264"},
+                    {"codec_type": "audio", "codec_name": "aac"},
+                ],
+            },
+        }
+    ]
+
+    with pytest.raises(ValueError, match="stream order"):
+        validate_manifest(manifest)
+
+
 @pytest.mark.parametrize("value", [math.nan, math.inf, -math.inf])
 def test_validate_manifest_rejects_non_finite_values_anywhere(value: float):
     manifest = valid_manifest()
@@ -174,12 +193,17 @@ def test_run_scenario_canonicalizes_symlinked_output_root(tmp_path: Path):
     "unsafe",
     [
         {"api_token": "fixture-secret"},
+        {"openai_api_key": "fixture-secret"},
+        {"apiKey": "fixture-secret"},
         {"secret": "fixture-secret"},
         {"nested": {"refresh-token": "fixture-secret"}},
         {"value": "https://user:password@fixture.invalid/path"},
         {"value": "https://fixture.invalid/path?proxy_password=fixture-secret"},
+        {"value": "https://fixture.invalid/path?openai_api_key=fixture-secret"},
         {"value": "https://fixture.invalid/path?X-Amz-Signature=fixture-secret"},
+        {"value": "https://fixture.invalid/path#apiKey=fixture-secret"},
         {"value": "request failed at /private/tmp/onepix/output.json"},
+        {"value": "path:/Users/fixture/onePix/output.json"},
         {"value": "request failed at /tmp"},
         {"value": r"request failed at C:\Users\fixture\output.json"},
         {"value": "api_token=fixture-secret"},
@@ -211,7 +235,7 @@ def test_runner_cli_returns_two_when_generated_manifest_leaks_secret(
 ):
     async def leaked_manifest(*args, **kwargs):
         manifest = valid_manifest()
-        manifest["metadata"] = {"api_token": "fixture-secret"}
+        manifest["metadata"] = {"openai_api_key": "fixture-secret"}
         return manifest
 
     monkeypatch.setattr(reference_runner, "_build_manifest", leaked_manifest)
@@ -230,6 +254,7 @@ def test_runner_cli_returns_two_when_generated_manifest_leaks_secret(
         == 2
     )
     assert "forbidden secret" in capsys.readouterr().err
+    assert not (tmp_path / "standard.fixed.line.json").exists()
 
 
 @pytest.mark.parametrize("scenario_id", REPRESENTATIVE_SCENARIOS)

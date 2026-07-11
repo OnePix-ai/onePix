@@ -74,7 +74,7 @@ SHA256 = re.compile(r"^[0-9a-f]{64}$")
 WINDOWS_ABSOLUTE = re.compile(r"^[A-Za-z]:[/\\]")
 WINDOWS_EMBEDDED_ABSOLUTE = re.compile(r"(?i)(?<![A-Za-z0-9_])[A-Za-z]:[\\/](?:[^\\/\s]+[\\/])+[^\s]*")
 URL_PATTERN = re.compile(r"https?://[^\s<>'\"]+")
-POSIX_EMBEDDED_ABSOLUTE = re.compile(r"(?<![\w:$])/(?![/\$])[^\s,;)}\]]+")
+POSIX_EMBEDDED_ABSOLUTE = re.compile(r"(?<![\w$])/(?![/\$])[^\s,;)}\]]+")
 SECRET_ASSIGNMENT = re.compile(
     r"(?i)\b(?:api[_-]?key|api[_-]?token|access[_-]?token|refresh[_-]?token|"
     r"proxy[_-]?password|password|secret(?:[_-]?key)?|token)\s*[=:]\s*\S+"
@@ -179,6 +179,9 @@ def _validate_probe(probe: object, field: str) -> None:
         for required_field in ("codec_type", "codec_name"):
             if required_field not in stream:
                 raise ValueError(f"{stream_field}.{required_field} is required")
+    codec_types = [stream["codec_type"] for stream in streams]
+    if codec_types != sorted(codec_types):
+        raise ValueError(f"{field}.stream order must be normalized by codec_type")
 def validate_manifest(value: object) -> dict[str, JsonValue]:
     _validate_json_value(value)
     if not isinstance(value, dict):
@@ -536,11 +539,27 @@ async def _build_manifest(
 
 def _assert_safe_manifest(manifest: dict[str, JsonValue]) -> None:
     def is_secret_key(key: str) -> bool:
-        normalized = key.strip().lower().replace("_", "-")
+        camel_split = re.sub(r"([a-z0-9])([A-Z])", r"\1-\2", key.strip())
+        normalized = re.sub(r"[^a-z0-9]+", "-", camel_split.lower()).strip("-")
+        compact = normalized.replace("-", "")
         return (
             normalized in SECRET_KEYS
             or normalized.startswith("x-amz-")
             or normalized.endswith(("-password", "-secret", "-token"))
+            or any(
+                marker in compact
+                for marker in (
+                    "accesstoken",
+                    "apikey",
+                    "apitoken",
+                    "authorization",
+                    "credential",
+                    "proxypassword",
+                    "refreshtoken",
+                    "secretkey",
+                    "signature",
+                )
+            )
         )
 
     def visit(value: JsonValue, pointer: str = "") -> None:
@@ -564,6 +583,11 @@ def _assert_safe_manifest(manifest: dict[str, JsonValue]) -> None:
                     raise ValueError(f"manifest contains URL credentials: {pointer}")
                 if any(is_secret_key(key) for key, _ in parse_qsl(parsed.query, keep_blank_values=True)):
                     raise ValueError(f"manifest contains forbidden secret URL query: {pointer}")
+                fragment_pairs = parse_qsl(parsed.fragment, keep_blank_values=True)
+                if any(is_secret_key(key) for key, _ in fragment_pairs) or SECRET_ASSIGNMENT.search(
+                    parsed.fragment
+                ):
+                    raise ValueError(f"manifest contains forbidden secret URL fragment: {pointer}")
             without_urls = URL_PATTERN.sub("", value)
             if POSIX_EMBEDDED_ABSOLUTE.search(without_urls) or WINDOWS_EMBEDDED_ABSOLUTE.search(
                 without_urls
