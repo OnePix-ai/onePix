@@ -30,11 +30,19 @@ export class CredentialService {
 
   async load(): Promise<string | undefined> {
     this.#assertEncryptionAvailable();
+    let ciphertext: Uint8Array | undefined;
     try {
-      const ciphertext = await this.#file.readAtomic();
-      if (ciphertext === undefined) {
-        return undefined;
-      }
+      ciphertext = await this.#file.readAtomic();
+    } catch {
+      throw new CredentialServiceError(
+        "CREDENTIAL_PERSISTENCE_FAILED",
+        "Credential persistence failed",
+      );
+    }
+    if (ciphertext === undefined) {
+      return undefined;
+    }
+    try {
       return this.#safeStorage.decryptString(new Uint8Array(ciphertext));
     } catch {
       return undefined;
@@ -62,7 +70,13 @@ export class CredentialService {
   }
 
   #assertEncryptionAvailable(): void {
-    if (!this.#safeStorage.isEncryptionAvailable()) {
+    let available = false;
+    try {
+      available = this.#safeStorage.isEncryptionAvailable();
+    } catch {
+      // Availability adapter errors are indistinguishable from unavailable encryption.
+    }
+    if (!available) {
       throw new CredentialServiceError(
         "CREDENTIAL_ENCRYPTION_UNAVAILABLE",
         "Credential encryption is unavailable",

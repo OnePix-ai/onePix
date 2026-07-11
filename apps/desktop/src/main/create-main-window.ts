@@ -1,24 +1,30 @@
-import { basename, dirname, isAbsolute, normalize, sep } from "node:path";
+import { isAbsolute, join, normalize } from "node:path";
 
 import {
   installSessionPolicy,
   secureWebPreferences,
+  trustedAppUrl,
   type SessionPolicyAdapter,
 } from "./security-policy.js";
+
+type Dispose = () => void;
 
 export interface BrowserWindowOptions {
   webPreferences: typeof secureWebPreferences & { preload: string };
 }
 
 export interface MainWindowAdapter {
+  destroy(): void;
+  isDestroyed(): boolean;
   loadURL(url: string): Promise<void>;
-  on(event: "closed", listener: () => void): void;
+  on(event: "closed", listener: () => void): Dispose;
   readonly webContents: {
     setWindowOpenHandler(handler: () => { action: "deny" }): void;
   };
 }
 
 export interface CreateMainWindowDependencies {
+  appRoot: string;
   appUrl: string;
   createBrowserWindow(options: BrowserWindowOptions): MainWindowAdapter;
   preloadPath: string;
@@ -29,49 +35,131 @@ export interface MainWindowController {
   dispose(): void;
 }
 
-function assertPreloadEntry(preloadPath: string): void {
-  const normalized = normalize(preloadPath);
-  const parts = preloadPath.split(/[\\/]+/u);
-  if (
-    !isAbsolute(preloadPath) ||
-    normalized !== preloadPath ||
-    parts.includes(".") ||
-    parts.includes("..") ||
-    basename(preloadPath) !== "index.mjs" ||
-    basename(dirname(preloadPath)) !== "preload" ||
-    preloadPath.includes(`..${sep}`)
-  ) {
+class WindowCleanup {
+  #actions: Dispose[] = [];
+  #running = false;
+
+  get hasPending(): boolean {
+    return this.#actions.length > 0;
+  }
+
+  add(action: Dispose): void {
+    this.#actions.unshift(action);
+  }
+
+  run(): void {
+    if (this.#running || this.#actions.length === 0) {
+      return;
+    }
+    this.#running = true;
+    const failed: Dispose[] = [];
+    try {
+      for (const action of this.#actions) {
+        try {
+          action();
+        } catch {
+          failed.push(action);
+        }
+      }
+      this.#actions = failed;
+    } finally {
+      this.#running = false;
+    }
+    if (failed.length > 0) {
+      throw new Error("Main window cleanup failed");
+    }
+  }
+}
+
+const pendingConstructionCleanup = new Set<WindowCleanup>();
+
+function retryPendingConstructionCleanup(): void {
+  let failed = false;
+  for (const cleanup of [...pendingConstructionCleanup]) {
+    try {
+      cleanup.run();
+      if (!cleanup.hasPending) {
+        pendingConstructionCleanup.delete(cleanup);
+      }
+    } catch {
+      failed = true;
+    }
+  }
+  if (failed) {
+    throw new Error("Main window cleanup failed");
+  }
+}
+
+function validateStartup(dependencies: CreateMainWindowDependencies): void {
+  if (dependencies.appUrl !== trustedAppUrl) {
+    throw new Error("Invalid application URL");
+  }
+  if (!isAbsolute(dependencies.appRoot) || normalize(dependencies.appRoot) !== dependencies.appRoot) {
+    throw new Error("Invalid application root");
+  }
+  const expectedPreload = join(dependencies.appRoot, "out", "preload", "index.mjs");
+  if (dependencies.preloadPath !== expectedPreload) {
     throw new Error("Invalid preload entry");
   }
 }
 
-export function createMainWindow(dependencies: CreateMainWindowDependencies): MainWindowController {
-  assertPreloadEntry(dependencies.preloadPath);
-  const policy = installSessionPolicy(dependencies.session);
-  let window: MainWindowAdapter;
+export async function createMainWindow(
+  dependencies: CreateMainWindowDependencies,
+): Promise<MainWindowController> {
+  retryPendingConstructionCleanup();
+  validateStartup(dependencies);
+  const cleanup = new WindowCleanup();
+  let window: MainWindowAdapter | undefined;
+  let closed = false;
+
   try {
+    cleanup.add(installSessionPolicy(dependencies.session));
     window = dependencies.createBrowserWindow({
       webPreferences: {
         ...secureWebPreferences,
         preload: dependencies.preloadPath,
       },
     });
+    const ownedWindow = window;
+    cleanup.add(() => {
+      if (!ownedWindow.isDestroyed()) {
+        ownedWindow.destroy();
+      }
+    });
+    cleanup.add(
+      window.on("closed", () => {
+        closed = true;
+        try {
+          cleanup.run();
+        } catch {
+          // The controller retains failed cleanup actions for an explicit retry.
+        }
+      }),
+    );
+    if (closed || window.isDestroyed()) {
+      throw new Error("Main window closed during creation");
+    }
+    window.webContents.setWindowOpenHandler(() => ({ action: "deny" }));
+    await window.loadURL(dependencies.appUrl);
+    if (closed || window.isDestroyed()) {
+      throw new Error("Main window closed during creation");
+    }
   } catch (error) {
-    policy();
+    try {
+      cleanup.run();
+    } catch {
+      pendingConstructionCleanup.add(cleanup);
+      try {
+        cleanup.run();
+        if (!cleanup.hasPending) {
+          pendingConstructionCleanup.delete(cleanup);
+        }
+      } catch {
+        // A later create attempt retries any cleanup that still cannot complete.
+      }
+    }
     throw error;
   }
-  window.webContents.setWindowOpenHandler(() => ({ action: "deny" }));
-  void window.loadURL(dependencies.appUrl).catch(() => undefined);
 
-  let disposed = false;
-  const dispose = (): void => {
-    if (disposed) {
-      return;
-    }
-    disposed = true;
-    policy();
-  };
-  window.on("closed", dispose);
-
-  return { dispose };
+  return { dispose: () => cleanup.run() };
 }

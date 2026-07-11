@@ -1,19 +1,44 @@
-export interface SenderFrame {
-  isMainFrame?: true;
-  origin?: string;
-  parent?: null;
+import { trustedAppOrigin } from "./security-policy.js";
+
+export interface ResolvedFrame {
+  readonly detached: boolean;
+  isDestroyed(): boolean;
+  readonly origin: string;
+  readonly parent: ResolvedFrame | null;
+  readonly processId: number;
+  readonly routingId: number;
+  readonly top: ResolvedFrame | null;
+  readonly url: string;
+}
+
+export interface CurrentFrameResolver {
+  fromId(processId: number, routingId: number): ResolvedFrame | undefined;
+}
+
+interface InputSnapshot {
+  frame: object;
   processId: number;
   routingId: number;
-  top: {
-    origin?: string;
-    processId: number;
-    routingId: number;
-    url: string;
-  };
+}
+
+interface ResolvedSnapshot {
+  destroyed: boolean;
+  detached: boolean;
+  origin: string;
+  parent: ResolvedFrame | null;
+  processId: number;
+  routingId: number;
+  top: ResolvedFrame | null;
   url: string;
 }
 
-function isRecord(value: unknown): value is Record<string, unknown> {
+export interface TrustedSenderSnapshot {
+  readonly frame: ResolvedFrame;
+  readonly processId: number;
+  readonly routingId: number;
+}
+
+function isRecord(value: unknown): value is Record<PropertyKey, unknown> {
   return typeof value === "object" && value !== null;
 }
 
@@ -21,55 +46,102 @@ function isPositiveSafeInteger(value: unknown): value is number {
   return typeof value === "number" && Number.isSafeInteger(value) && value > 0;
 }
 
-function originFor(value: string): string | undefined {
+function snapshotInput(value: unknown): InputSnapshot | undefined {
+  if (!isRecord(value)) {
+    return undefined;
+  }
   try {
-    const url = new URL(value);
-    if (
-      url.protocol !== "onepix:" ||
-      url.hostname.length === 0 ||
-      url.username.length > 0 ||
-      url.password.length > 0
-    ) {
+    const processId = value.processId;
+    const routingId = value.routingId;
+    if (!isPositiveSafeInteger(processId) || !isPositiveSafeInteger(routingId)) {
       return undefined;
     }
-    return `${url.protocol}//${url.host}`;
+    return { frame: value, processId, routingId };
   } catch {
     return undefined;
   }
 }
 
-export function isTrustedSender(frame: unknown, appOrigin: string): frame is SenderFrame {
+function snapshotResolved(frame: ResolvedFrame): ResolvedSnapshot | undefined {
   try {
-    if (!isRecord(frame) || !isRecord(frame.top)) {
-      return false;
+    const isDestroyed = frame.isDestroyed;
+    if (typeof isDestroyed !== "function") {
+      return undefined;
     }
-    const declaresElectronMainFrame = "parent" in frame && frame.parent === null;
-    const declaresAdapterMainFrame = !("parent" in frame) && frame.isMainFrame === true;
-    if (!declaresElectronMainFrame && !declaresAdapterMainFrame) {
-      return false;
-    }
-    if (
-      typeof frame.url !== "string" ||
-      typeof frame.top.url !== "string" ||
-      !isPositiveSafeInteger(frame.processId) ||
-      !isPositiveSafeInteger(frame.routingId) ||
-      !isPositiveSafeInteger(frame.top.processId) ||
-      !isPositiveSafeInteger(frame.top.routingId)
-    ) {
-      return false;
-    }
+    return {
+      destroyed: isDestroyed.call(frame),
+      detached: frame.detached,
+      origin: frame.origin,
+      parent: frame.parent,
+      processId: frame.processId,
+      routingId: frame.routingId,
+      top: frame.top,
+      url: frame.url,
+    };
+  } catch {
+    return undefined;
+  }
+}
 
-    const expectedOrigin = originFor(appOrigin);
+function hasTrustedUrlOrigin(value: string): boolean {
+  try {
+    const url = new URL(value);
     return (
-      expectedOrigin !== undefined &&
-      (!("origin" in frame) || frame.origin === expectedOrigin) &&
-      (!("origin" in frame.top) || frame.top.origin === expectedOrigin) &&
-      originFor(frame.url) === expectedOrigin &&
-      originFor(frame.top.url) === expectedOrigin &&
-      frame.processId === frame.top.processId &&
-      frame.routingId === frame.top.routingId
+      url.protocol === "onepix:" &&
+      url.hostname === "app" &&
+      url.port === "" &&
+      url.username === "" &&
+      url.password === ""
     );
   } catch {
     return false;
   }
+}
+
+export function resolveTrustedSender(
+  frame: unknown,
+  appOrigin: string,
+  resolver: CurrentFrameResolver | undefined,
+): TrustedSenderSnapshot | undefined {
+  if (resolver === undefined || appOrigin !== trustedAppOrigin) {
+    return undefined;
+  }
+
+  const input = snapshotInput(frame);
+  if (input === undefined) {
+    return undefined;
+  }
+
+  let resolved: ResolvedFrame | undefined;
+  try {
+    resolved = resolver.fromId(input.processId, input.routingId);
+  } catch {
+    return undefined;
+  }
+  if (resolved === undefined || resolved !== input.frame) {
+    return undefined;
+  }
+
+  const current = snapshotResolved(resolved);
+  const trusted =
+    current !== undefined &&
+    current.detached === false &&
+    current.destroyed === false &&
+    current.origin === trustedAppOrigin &&
+    current.parent === null &&
+    current.top === resolved &&
+    current.processId === input.processId &&
+    current.routingId === input.routingId &&
+    hasTrustedUrlOrigin(current.url);
+  return trusted
+    ? { frame: resolved, processId: current.processId, routingId: current.routingId }
+    : undefined;
+}
+
+export function isTrustedSender(
+  frame: unknown,
+  appOrigin: string,
+  resolver: CurrentFrameResolver | undefined,
+): frame is ResolvedFrame {
+  return resolveTrustedSender(frame, appOrigin, resolver) !== undefined;
 }

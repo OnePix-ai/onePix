@@ -1,197 +1,472 @@
-import { ipcChannels, ipcContract, type UtilityCommand, type UtilityEvent } from "@onepix/contracts";
+import {
+  ipcChannels,
+  ipcContract,
+  utilityCommandSchema,
+  type UtilityCommand,
+} from "@onepix/contracts";
 import { describe, expect, it } from "vitest";
 
 import {
   registerIpcHandlers,
   type IpcHandler,
+  type IpcHandlerDependencies,
   type IpcMainAdapter,
+  type IpcSender,
+  type SenderLifecycleAdapter,
 } from "../src/main/ipc-handlers.js";
+import type { CurrentFrameResolver, ResolvedFrame } from "../src/main/sender-policy.js";
+
+class FakeFrame implements ResolvedFrame {
+  detached = false;
+  destroyed = false;
+  origin = "onepix://app";
+  parent: ResolvedFrame | null = null;
+  processId = 42;
+  routingId = 7;
+  top: ResolvedFrame | null = this;
+  url = "onepix://app/index.html";
+
+  isDestroyed(): boolean {
+    return this.destroyed;
+  }
+}
+
+class FakeSender implements IpcSender {
+  readonly sent: Array<{ channel: string; value: unknown }> = [];
+
+  send(channel: string, value: unknown): void {
+    this.sent.push({ channel, value });
+  }
+}
+
+class FakeSenderLifecycle implements SenderLifecycleAdapter {
+  readonly destroyed = new Set<IpcSender>();
+  readonly destroyListeners = new Map<IpcSender, Set<() => void>>();
+  readonly navigationListeners = new Map<IpcSender, Set<() => void>>();
+  onDispose: (() => void) | undefined;
+  invalidateDuringDestroyedRegistration = false;
+
+  emitDestroyed(sender: IpcSender): void {
+    this.destroyed.add(sender);
+    for (const listener of [...(this.destroyListeners.get(sender) ?? [])]) {
+      listener();
+    }
+  }
+
+  emitNavigation(sender: IpcSender): void {
+    for (const listener of [...(this.navigationListeners.get(sender) ?? [])]) {
+      listener();
+    }
+  }
+
+  isDestroyed(sender: IpcSender): boolean {
+    return this.destroyed.has(sender);
+  }
+
+  onDestroyed(sender: IpcSender, listener: () => void): () => void {
+    const dispose = this.add(this.destroyListeners, sender, listener);
+    if (this.invalidateDuringDestroyedRegistration) {
+      listener();
+    }
+    return dispose;
+  }
+
+  onNavigated(sender: IpcSender, listener: () => void): () => void {
+    return this.add(this.navigationListeners, sender, listener);
+  }
+
+  listenerCount(sender: IpcSender): number {
+    return (
+      (this.destroyListeners.get(sender)?.size ?? 0) +
+      (this.navigationListeners.get(sender)?.size ?? 0)
+    );
+  }
+
+  private add(
+    map: Map<IpcSender, Set<() => void>>,
+    sender: IpcSender,
+    listener: () => void,
+  ): () => void {
+    const listeners = map.get(sender) ?? new Set<() => void>();
+    listeners.add(listener);
+    map.set(sender, listeners);
+    return () => {
+      listeners.delete(listener);
+      this.onDispose?.();
+    };
+  }
+}
 
 class FakeIpcMain implements IpcMainAdapter {
   readonly handlers = new Map<string, IpcHandler>();
-  readonly removed: string[] = [];
-  throwOnHandle: string | undefined;
+  failExchangeAt: string | undefined;
+  throwReleaseAt: string | undefined;
 
-  handle(channel: string, listener: IpcHandler): void {
-    if (channel === this.throwOnHandle) {
-      throw new Error("registration failed");
+  exchangeHandler(
+    channel: string,
+    expected: IpcHandler | undefined,
+    replacement: IpcHandler | undefined,
+  ): boolean {
+    if (replacement === undefined && channel === this.throwReleaseAt) {
+      this.throwReleaseAt = undefined;
+      throw new Error("release failed");
     }
-    this.handlers.set(channel, listener);
-  }
-
-  removeHandler(channel: string): void {
-    this.handlers.delete(channel);
-    this.removed.push(channel);
+    if (replacement !== undefined && channel === this.failExchangeAt) {
+      return false;
+    }
+    if (this.handlers.get(channel) !== expected) {
+      return false;
+    }
+    if (replacement === undefined) {
+      this.handlers.delete(channel);
+    } else {
+      this.handlers.set(channel, replacement);
+    }
+    return true;
   }
 }
 
-function trustedEvent() {
-  const sent: Array<{ channel: string; value: unknown }> = [];
-  return {
-    sender: {
-      send: (channel: string, value: unknown) => sent.push({ channel, value }),
-    },
-    senderFrame: {
-      isMainFrame: true,
-      processId: 42,
-      routingId: 7,
-      top: { processId: 42, routingId: 7, url: "onepix://app/index.html" },
-      url: "onepix://app/index.html",
-    },
-    sent,
-  };
-}
+class FakeUtility {
+  readonly commands: UtilityCommand[] = [];
+  readonly listeners = new Set<(event: unknown) => void>();
+  emitOnUnsubscribe: unknown;
+  subscribeCalls = 0;
 
-function createDependencies(overrides: Partial<Parameters<typeof registerIpcHandlers>[0]> = {}) {
-  const events = new Set<(event: UtilityEvent) => void>();
-  const commands: UtilityCommand[] = [];
-  const ipcMain = new FakeIpcMain();
-  return {
-    commands,
-    dependencies: {
-      appOrigin: "onepix://app",
-      clock: { now: () => new Date("2026-07-12T00:00:00.000Z") },
-      dialogService: { selectFiles: async () => ["/media/clip.mov"] },
-      ipcMain,
-      nextRequestId: () => "request_1",
-      nextTaskId: () => "task_1",
-      settingsService: {
-        get: async () => ({ theme: "dark" }),
-        update: async (settings: Record<string, unknown>) => settings,
-      },
-      utility: {
-        request: (command: UtilityCommand) => commands.push(command),
-        subscribe: (listener: (event: UtilityEvent) => void) => {
-          events.add(listener);
-          return () => events.delete(listener);
-        },
-      },
-      utilityHealth: { isReady: () => false },
-      ...overrides,
-    },
-    emit: (event: UtilityEvent) => {
-      for (const listener of [...events]) {
-        listener(event);
+  emit(value: unknown): void {
+    for (const listener of [...this.listeners]) {
+      listener(value);
+    }
+  }
+
+  request(command: UtilityCommand): void {
+    this.commands.push(command);
+  }
+
+  subscribe(listener: (event: unknown) => void): () => void {
+    this.subscribeCalls += 1;
+    this.listeners.add(listener);
+    return () => {
+      if (this.emitOnUnsubscribe !== undefined) {
+        listener(this.emitOnUnsubscribe);
       }
-    },
-    ipcMain,
+      this.listeners.delete(listener);
+    };
+  }
+}
+
+const validTaskEvent = {
+  event: { event_type: "progress", progress: 0.5 },
+  request_id: "request_1",
+  schema_version: 1 as const,
+  task_id: "task_1",
+  timestamp: "2026-07-12T00:00:00.000Z",
+  type: "task.event" as const,
+};
+
+function createHarness(options: { ready?: boolean } = {}) {
+  const frame = new FakeFrame();
+  const sender = new FakeSender();
+  const senderLifecycle = new FakeSenderLifecycle();
+  const utility = new FakeUtility();
+  const ipcMain = new FakeIpcMain();
+  const effects = { dialog: 0, settingsGet: 0, settingsUpdate: 0 };
+  const resolver: CurrentFrameResolver = {
+    fromId: (processId, routingId) =>
+      processId === frame.processId && routingId === frame.routingId ? frame : undefined,
   };
+  const dependencies: IpcHandlerDependencies = {
+    appOrigin: "onepix://app",
+    clock: { now: () => new Date("2026-07-12T00:00:00.000Z") },
+    dialogService: {
+      selectFiles: async () => {
+        effects.dialog += 1;
+        return ["/media/clip.mov"];
+      },
+    },
+    frameResolver: resolver,
+    ipcMain,
+    nextRequestId: () => "request_1",
+    nextTaskId: () => "task_1",
+    senderLifecycle,
+    settingsService: {
+      get: async () => {
+        effects.settingsGet += 1;
+        return { theme: "dark" };
+      },
+      update: async (settings: unknown) => {
+        effects.settingsUpdate += 1;
+        return settings;
+      },
+    },
+    utility,
+    utilityHealth: { isReady: () => options.ready ?? false },
+  };
+
+  return {
+    dependencies,
+    effects,
+    event: { sender, senderFrame: frame },
+    frame,
+    ipcMain,
+    sender,
+    senderLifecycle,
+    utility,
+  };
+}
+
+function handlerFor(harness: ReturnType<typeof createHarness>, channel: string): IpcHandler {
+  const handler = harness.ipcMain.handlers.get(channel);
+  if (handler === undefined) {
+    throw new Error(`handler missing: ${channel}`);
+  }
+  return handler;
 }
 
 describe("registerIpcHandlers", () => {
-  it("registers every contract channel exactly once and unregisters idempotently", () => {
-    const { dependencies, ipcMain } = createDependencies();
-    const first = registerIpcHandlers(dependencies);
-    const second = registerIpcHandlers(dependencies);
+  it("derives routes from ipcContract and disposes only handlers it owns", () => {
+    const harness = createHarness();
+    const registration = registerIpcHandlers(harness.dependencies);
+    const owned = new Map(harness.ipcMain.handlers);
 
-    expect([...ipcMain.handlers.keys()].sort()).toEqual(Object.keys(ipcContract).sort());
-    expect(ipcMain.removed).toHaveLength(Object.keys(ipcContract).length);
+    expect([...owned.keys()].sort()).toEqual(Object.keys(ipcContract).sort());
+    registration.dispose();
+    registration.dispose();
+    expect(harness.ipcMain.handlers).toEqual(new Map());
+
+    const foreign = async () => ({ ok: true, value: {} });
+    harness.ipcMain.handlers.set(ipcChannels.healthGet, foreign);
+    expect(() => registerIpcHandlers(harness.dependencies)).toThrow("IPC handler registration failed");
+    expect(harness.ipcMain.handlers.get(ipcChannels.healthGet)).toBe(foreign);
+    expect(harness.ipcMain.handlers.size).toBe(1);
+  });
+
+  it("keeps the active registration when replacement fails without duplicate Utility ingress", async () => {
+    const harness = createHarness();
+    registerIpcHandlers(harness.dependencies);
+    const original = new Map(harness.ipcMain.handlers);
+    harness.ipcMain.failExchangeAt = ipcChannels.taskStart;
+
+    expect(() => registerIpcHandlers(harness.dependencies)).toThrow("IPC handler registration failed");
+    expect(harness.ipcMain.handlers).toEqual(original);
+    expect(harness.utility.listeners.size).toBe(1);
+    expect(await handlerFor(harness, ipcChannels.healthGet)(harness.event, {})).toEqual({
+      ok: true,
+      value: {},
+    });
+  });
+
+  it("makes replaced and disposed captured handlers unavailable before side effects", async () => {
+    const harness = createHarness();
+    const first = registerIpcHandlers(harness.dependencies);
+    const stale = handlerFor(harness, ipcChannels.settingsGet);
+    const second = registerIpcHandlers(harness.dependencies);
+
+    expect(await stale(harness.event, {})).toEqual({
+      error: { code: "M1_IPC_UNAVAILABLE", message: "Service unavailable" },
+      ok: false,
+    });
+    expect(harness.effects.settingsGet).toBe(0);
     first.dispose();
+    expect(await handlerFor(harness, ipcChannels.settingsGet)(harness.event, {})).toEqual({
+      ok: true,
+      value: { settings: { theme: "dark" } },
+    });
+
+    const captured = handlerFor(harness, ipcChannels.settingsGet);
     second.dispose();
-    second.dispose();
-    expect(ipcMain.handlers).toEqual(new Map());
+    expect(await captured(harness.event, {})).toEqual({
+      error: { code: "M1_IPC_UNAVAILABLE", message: "Service unavailable" },
+      ok: false,
+    });
+    expect(harness.effects.settingsGet).toBe(1);
   });
 
-  it("rolls back partially registered handlers when an adapter rejects registration", () => {
-    const { dependencies, ipcMain } = createDependencies();
-    ipcMain.throwOnHandle = ipcChannels.taskStart;
+  it("retains owned route cleanup after an adapter release failure", async () => {
+    const harness = createHarness();
+    const registration = registerIpcHandlers(harness.dependencies);
+    const captured = handlerFor(harness, ipcChannels.settingsGet);
+    harness.ipcMain.throwReleaseAt = ipcChannels.settingsGet;
 
-    expect(() => registerIpcHandlers(dependencies)).toThrow("registration failed");
-    expect(ipcMain.handlers).toEqual(new Map());
-    expect(ipcMain.removed.sort()).toEqual(Object.keys(ipcContract).sort());
-  });
-
-  it("rejects untrusted senders and malformed requests with strict sanitized failures", async () => {
-    const { dependencies, ipcMain } = createDependencies();
-    registerIpcHandlers(dependencies);
-    const handler = ipcMain.handlers.get(ipcChannels.settingsGet);
-    if (handler === undefined) {
-      throw new Error("settings handler was not registered");
-    }
-
-    const untrusted = await handler({ senderFrame: { url: "file:///tmp/app.html" } }, {});
-    expect(untrusted).toEqual({
-      error: { code: "M1_IPC_UNTRUSTED_SENDER", message: "Untrusted sender" },
+    registration.dispose();
+    expect(harness.ipcMain.handlers.get(ipcChannels.settingsGet)).toBe(captured);
+    expect(await captured(harness.event, {})).toMatchObject({
+      error: { code: "M1_IPC_UNAVAILABLE" },
       ok: false,
     });
 
-    const malformed = await handler(trustedEvent(), { provider_secret: "must-not-leak" });
-    expect(malformed).toEqual({
-      error: { code: "M1_IPC_INVALID_REQUEST", message: "Invalid request" },
-      ok: false,
-    });
-    expect(JSON.stringify(malformed)).not.toContain("must-not-leak");
+    registration.dispose();
+    expect(harness.ipcMain.handlers.has(ipcChannels.settingsGet)).toBe(false);
   });
 
-  it("gates utility task calls until health is ready", async () => {
-    const { commands, dependencies, ipcMain } = createDependencies();
-    registerIpcHandlers(dependencies);
-    const handler = ipcMain.handlers.get(ipcChannels.taskStart);
-    if (handler === undefined) {
-      throw new Error("task start handler was not registered");
-    }
+  it("gates sender, request, and Utility health before service or Utility side effects", async () => {
+    const harness = createHarness();
+    registerIpcHandlers(harness.dependencies);
 
-    const response = await handler(trustedEvent(), { input: {}, schema_version: 1 });
-    expect(response).toEqual({
+    const dialog = handlerFor(harness, ipcChannels.dialogSelectFiles);
+    expect(await dialog({ sender: harness.sender, senderFrame: {} }, {})).toMatchObject({
+      error: { code: "M1_IPC_UNTRUSTED_SENDER" },
+      ok: false,
+    });
+    expect(harness.effects.dialog).toBe(0);
+    const hostileEvent = Object.defineProperty(
+      { sender: harness.sender },
+      "senderFrame",
+      {
+        get() {
+          throw new Error("hostile sender frame getter");
+        },
+      },
+    );
+    await expect(dialog(hostileEvent, {})).resolves.toMatchObject({
+      error: { code: "M1_IPC_UNTRUSTED_SENDER" },
+      ok: false,
+    });
+    expect(harness.effects.dialog).toBe(0);
+
+    const settings = handlerFor(harness, ipcChannels.settingsUpdate);
+    expect(await settings(harness.event, { settings: {}, unexpected: "secret" })).toMatchObject({
+      error: { code: "M1_IPC_INVALID_REQUEST" },
+      ok: false,
+    });
+    expect(harness.effects.settingsUpdate).toBe(0);
+
+    const start = handlerFor(harness, ipcChannels.taskStart);
+    expect(await start(harness.event, { input: {}, schema_version: 1 })).toEqual({
       error: { code: "M1_UTILITY_NOT_READY", message: "Service unavailable" },
       ok: false,
     });
-    expect(commands).toEqual([]);
+    expect(harness.utility.commands).toEqual([]);
   });
 
-  it("validates responses and event delivery without exposing errors", async () => {
-    const { dependencies, emit, ipcMain } = createDependencies({
-      settingsService: {
-        get: async () => ({ unsupported: new Date("2026-07-12T00:00:00.000Z") }),
-        update: async () => {
-          throw new Error("/private/secret provider-secret");
-        },
-      },
-      utilityHealth: { isReady: () => true },
+  it("validates constructed Utility commands before the request side effect", async () => {
+    const harness = createHarness({ ready: true });
+    registerIpcHandlers(harness.dependencies);
+    const start = handlerFor(harness, ipcChannels.taskStart);
+
+    expect(await start(harness.event, { input: { source: "clip.mov" }, schema_version: 1 }))
+      .toEqual({ ok: true, value: { task_id: "task_1" } });
+    expect(harness.utility.commands).toHaveLength(1);
+    expect(utilityCommandSchema.safeParse(harness.utility.commands[0]).success).toBe(true);
+
+    const invalid = createHarness({ ready: true });
+    invalid.dependencies.nextTaskId = () => "INVALID TASK";
+    registerIpcHandlers(invalid.dependencies);
+    expect(
+      await handlerFor(invalid, ipcChannels.taskStart)(invalid.event, {
+        input: {},
+        schema_version: 1,
+      }),
+    ).toEqual({
+      error: { code: "M1_IPC_INVALID_COMMAND", message: "Request failed" },
+      ok: false,
     });
-    registerIpcHandlers(dependencies);
+    expect(invalid.utility.commands).toEqual([]);
+  });
 
-    const settingsGet = ipcMain.handlers.get(ipcChannels.settingsGet);
-    const settingsUpdate = ipcMain.handlers.get(ipcChannels.settingsUpdate);
-    const subscribe = ipcMain.handlers.get(ipcChannels.taskSubscribe);
-    if (settingsGet === undefined || settingsUpdate === undefined || subscribe === undefined) {
-      throw new Error("required handlers were not registered");
-    }
+  it("validates success responses and sanitizes service failures", async () => {
+    const harness = createHarness();
+    harness.dependencies.settingsService.get = async () => ({ unsupported: new Date() });
+    harness.dependencies.settingsService.update = async () => {
+      throw new Error("/private/settings provider-secret");
+    };
+    registerIpcHandlers(harness.dependencies);
 
-    expect(await settingsGet(trustedEvent(), {})).toEqual({
+    expect(await handlerFor(harness, ipcChannels.settingsGet)(harness.event, {})).toEqual({
       error: { code: "M1_IPC_INVALID_RESPONSE", message: "Request failed" },
       ok: false,
     });
-    const exception = await settingsUpdate(trustedEvent(), { settings: { theme: "dark" } });
-    expect(exception).toEqual({
+    const failureResponse = await handlerFor(harness, ipcChannels.settingsUpdate)(
+      harness.event,
+      { settings: { theme: "dark" } },
+    );
+    expect(failureResponse).toEqual({
       error: { code: "M1_IPC_INTERNAL", message: "Request failed" },
       ok: false,
     });
-    expect(JSON.stringify(exception)).not.toMatch(/private|provider-secret/);
+    expect(JSON.stringify(failureResponse)).not.toMatch(/private|provider-secret/);
+  });
 
-    const event = trustedEvent();
-    expect(await subscribe(event, { task_id: "task_1" })).toEqual({
-      ok: true,
-      value: { task_id: "task_1" },
-    });
-    emit({
-      event: { event_type: "progress", progress: 0.5 },
-      request_id: "request_1",
-      schema_version: 1,
-      task_id: "task_1",
-      timestamp: "2026-07-12T00:00:00.000Z",
-      type: "task.event",
-    });
-    expect(event.sent).toEqual([
+  it("uses one contained Utility ingress and only parsed event data", async () => {
+    const harness = createHarness({ ready: true });
+    registerIpcHandlers(harness.dependencies);
+    await handlerFor(harness, ipcChannels.taskSubscribe)(harness.event, { task_id: "task_1" });
+
+    expect(harness.utility.subscribeCalls).toBe(1);
+    expect(() =>
+      harness.utility.emit(
+        Object.defineProperty({}, "type", {
+          get() {
+            throw new Error("hostile event getter");
+          },
+        }),
+      ),
+    ).not.toThrow();
+    harness.utility.emit({ ...validTaskEvent, unexpected: "secret" });
+    expect(harness.sender.sent).toEqual([]);
+
+    harness.utility.emit(validTaskEvent);
+    expect(harness.sender.sent).toEqual([
       {
         channel: ipcChannels.taskSubscribe,
-        value: {
-          event: { event_type: "progress", progress: 0.5 },
-          task_id: "task_1",
-        },
+        value: { event: validTaskEvent.event, task_id: "task_1" },
       },
     ]);
-    expect(ipcContract[ipcChannels.taskSubscribe].event?.safeParse(event.sent[0]?.value).success)
-      .toBe(true);
+  });
+
+  it("deduplicates sender-frame-task entries and removes them on navigation or destruction", async () => {
+    const harness = createHarness({ ready: true });
+    const registration = registerIpcHandlers(harness.dependencies);
+    const subscribe = handlerFor(harness, ipcChannels.taskSubscribe);
+
+    await subscribe(harness.event, { task_id: "task_1" });
+    await subscribe(harness.event, { task_id: "task_1" });
+    expect(harness.senderLifecycle.listenerCount(harness.sender)).toBe(2);
+    harness.utility.emit(validTaskEvent);
+    expect(harness.sender.sent).toHaveLength(1);
+
+    harness.senderLifecycle.emitNavigation(harness.sender);
+    expect(harness.senderLifecycle.listenerCount(harness.sender)).toBe(0);
+    harness.utility.emit(validTaskEvent);
+    expect(harness.sender.sent).toHaveLength(1);
+
+    await subscribe(harness.event, { task_id: "task_1" });
+    harness.senderLifecycle.emitDestroyed(harness.sender);
+    harness.utility.emit(validTaskEvent);
+    expect(harness.sender.sent).toHaveLength(1);
+
+    registration.dispose();
+    expect(harness.utility.listeners.size).toBe(0);
+  });
+
+  it("rolls back lifecycle listeners when invalidated during watcher installation", async () => {
+    const harness = createHarness({ ready: true });
+    harness.senderLifecycle.invalidateDuringDestroyedRegistration = true;
+    registerIpcHandlers(harness.dependencies);
+
+    expect(
+      await handlerFor(harness, ipcChannels.taskSubscribe)(harness.event, {
+        task_id: "task_1",
+      }),
+    ).toMatchObject({
+      error: { code: "M1_IPC_UNAVAILABLE" },
+      ok: false,
+    });
+    expect(harness.senderLifecycle.listenerCount(harness.sender)).toBe(0);
+    harness.utility.emit(validTaskEvent);
+    expect(harness.sender.sent).toEqual([]);
+  });
+
+  it("invalidates callbacks before lifecycle and Utility unsubscribe cleanup", async () => {
+    const harness = createHarness({ ready: true });
+    const registration = registerIpcHandlers(harness.dependencies);
+    await handlerFor(harness, ipcChannels.taskSubscribe)(harness.event, { task_id: "task_1" });
+    harness.senderLifecycle.onDispose = () => harness.utility.emit(validTaskEvent);
+    harness.utility.emitOnUnsubscribe = validTaskEvent;
+
+    registration.dispose();
+
+    expect(harness.sender.sent).toEqual([]);
+    expect(harness.senderLifecycle.listenerCount(harness.sender)).toBe(0);
+    expect(harness.utility.listeners.size).toBe(0);
   });
 });

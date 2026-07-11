@@ -8,7 +8,16 @@ export const secureWebPreferences = Object.freeze({
 export const contentSecurityPolicy =
   "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' onepix-media: onepix-resource: data:; media-src 'self' onepix-media:; connect-src 'none'; object-src 'none'; frame-src 'none'; base-uri 'none'";
 
+export const trustedAppOrigin = "onepix://app";
+export const trustedAppUrl = "onepix://app/index.html";
+
 type Dispose = () => void;
+type PermissionCheckHandler = (...args: unknown[]) => boolean;
+type PermissionRequestHandler = (
+  webContents: unknown,
+  permission: string,
+  callback: (allowed: boolean) => void,
+) => void;
 
 export interface SessionPolicyAdapter {
   readonly webRequest: {
@@ -21,18 +30,58 @@ export interface SessionPolicyAdapter {
       },
     ): Dispose;
   };
-  setPermissionRequestHandler(
-    handler:
-      | ((webContents: unknown, permission: string, callback: (allowed: boolean) => void) => void)
-      | undefined,
-  ): void;
-  setWindowOpenHandler?(handler: ((details: unknown) => { action: "deny" }) | undefined): void;
+  setPermissionCheckHandler(handler: PermissionCheckHandler | null): void;
+  setPermissionRequestHandler(handler: PermissionRequestHandler | null): void;
 }
 
-function isOnePixUrl(value: string): boolean {
+class RetryableCleanup {
+  #actions: Dispose[];
+  #running = false;
+
+  constructor(actions: Dispose[]) {
+    this.#actions = actions;
+  }
+
+  get hasPending(): boolean {
+    return this.#actions.length > 0;
+  }
+
+  run(): void {
+    if (this.#running || this.#actions.length === 0) {
+      return;
+    }
+    this.#running = true;
+    const failed: Dispose[] = [];
+    try {
+      for (const action of this.#actions) {
+        try {
+          action();
+        } catch {
+          failed.push(action);
+        }
+      }
+      this.#actions = failed;
+    } finally {
+      this.#running = false;
+    }
+    if (failed.length > 0) {
+      throw new Error("Security policy cleanup failed");
+    }
+  }
+}
+
+const pendingInstallCleanup = new WeakMap<SessionPolicyAdapter, RetryableCleanup>();
+
+function isTrustedNavigationUrl(value: string): boolean {
   try {
     const url = new URL(value);
-    return url.protocol === "onepix:" && url.hostname.length > 0;
+    return (
+      url.protocol === "onepix:" &&
+      url.hostname === "app" &&
+      url.port === "" &&
+      url.username === "" &&
+      url.password === ""
+    );
   } catch {
     return false;
   }
@@ -49,41 +98,49 @@ function withContentSecurityPolicy(responseHeaders: Record<string, string[]>): R
   return headers;
 }
 
-export function installSessionPolicy(session: SessionPolicyAdapter): Dispose {
-  const disposeBeforeRequest = session.webRequest.onBeforeRequest(({ resourceType, url }) => ({
-    cancel: resourceType.toLowerCase() === "mainframe" && !isOnePixUrl(url),
-  }));
-  const disposeHeaders = session.webRequest.onHeadersReceived(({ responseHeaders }) => ({
-    responseHeaders: withContentSecurityPolicy(responseHeaders),
-  }));
-  session.setPermissionRequestHandler((_webContents, _permission, callback) => callback(false));
-  session.setWindowOpenHandler?.(() => ({ action: "deny" }));
+function retryFailedInstallCleanup(session: SessionPolicyAdapter): void {
+  const pending = pendingInstallCleanup.get(session);
+  if (pending === undefined) {
+    return;
+  }
+  pending.run();
+  if (!pending.hasPending) {
+    pendingInstallCleanup.delete(session);
+  }
+}
 
-  let disposed = false;
-  return () => {
-    if (disposed) {
-      return;
-    }
-    disposed = true;
+export function installSessionPolicy(session: SessionPolicyAdapter): Dispose {
+  retryFailedInstallCleanup(session);
+  const cleanupActions: Dispose[] = [];
+
+  try {
+    const disposeBeforeRequest = session.webRequest.onBeforeRequest(({ resourceType, url }) => {
+      const normalizedType = resourceType.toLowerCase();
+      const isFrame = normalizedType === "mainframe" || normalizedType === "subframe";
+      return { cancel: isFrame && !isTrustedNavigationUrl(url) };
+    });
+    cleanupActions.unshift(disposeBeforeRequest);
+
+    const disposeHeaders = session.webRequest.onHeadersReceived(({ responseHeaders }) => ({
+      responseHeaders: withContentSecurityPolicy(responseHeaders),
+    }));
+    cleanupActions.unshift(disposeHeaders);
+
+    session.setPermissionCheckHandler(() => false);
+    cleanupActions.unshift(() => session.setPermissionCheckHandler(null));
+
+    session.setPermissionRequestHandler((_webContents, _permission, callback) => callback(false));
+    cleanupActions.unshift(() => session.setPermissionRequestHandler(null));
+  } catch {
+    const rollback = new RetryableCleanup(cleanupActions);
     try {
-      disposeBeforeRequest();
+      rollback.run();
     } catch {
-      // A stale network listener remains deny-by-default through its installed callback.
+      pendingInstallCleanup.set(session, rollback);
     }
-    try {
-      disposeHeaders();
-    } catch {
-      // See the before-request cleanup note above.
-    }
-    try {
-      session.setPermissionRequestHandler(undefined);
-    } catch {
-      // Electron adapters may not support replacing a handler during teardown.
-    }
-    try {
-      session.setWindowOpenHandler?.(undefined);
-    } catch {
-      // Electron adapters may not support replacing a handler during teardown.
-    }
-  };
+    throw new Error("Security policy installation failed");
+  }
+
+  const cleanup = new RetryableCleanup(cleanupActions);
+  return () => cleanup.run();
 }

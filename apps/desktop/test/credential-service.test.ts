@@ -8,6 +8,7 @@ import {
 
 class FakeSafeStorage implements SafeStorageAdapter {
   available = true;
+  availabilityError: Error | undefined;
   private readonly plaintextByCiphertext = new Map<string, string>();
   private nextCiphertext = 1;
 
@@ -27,16 +28,23 @@ class FakeSafeStorage implements SafeStorageAdapter {
   }
 
   isEncryptionAvailable(): boolean {
+    if (this.availabilityError !== undefined) {
+      throw this.availabilityError;
+    }
     return this.available;
   }
 }
 
 class FakeAtomicFile implements AtomicFileAdapter {
   readonly writes: Uint8Array[] = [];
+  readError: Error | undefined;
   value: Uint8Array | undefined;
   writeGate: Promise<void> | undefined;
 
   async readAtomic(): Promise<Uint8Array | undefined> {
+    if (this.readError !== undefined) {
+      throw this.readError;
+    }
     return this.value;
   }
 
@@ -61,6 +69,21 @@ describe("CredentialService", () => {
     expect(file.writes).toEqual([]);
   });
 
+  it("sanitizes encryption availability adapter failures", async () => {
+    const storage = new FakeSafeStorage();
+    storage.availabilityError = new Error("/private/keychain provider-secret");
+    const service = new CredentialService(storage, new FakeAtomicFile());
+
+    await expect(service.load()).rejects.toMatchObject({
+      code: "CREDENTIAL_ENCRYPTION_UNAVAILABLE",
+      message: "Credential encryption is unavailable",
+    });
+    await expect(service.save("provider-secret")).rejects.toMatchObject({
+      code: "CREDENTIAL_ENCRYPTION_UNAVAILABLE",
+      message: "Credential encryption is unavailable",
+    });
+  });
+
   it("persists only ciphertext and reads it through injected adapters", async () => {
     const file = new FakeAtomicFile();
     const service = new CredentialService(new FakeSafeStorage(), file);
@@ -77,6 +100,18 @@ describe("CredentialService", () => {
     const service = new CredentialService(new FakeSafeStorage(), file);
 
     await expect(service.load()).resolves.toBeUndefined();
+  });
+
+  it("distinguishes atomic read failures from corrupt ciphertext", async () => {
+    const file = new FakeAtomicFile();
+    file.readError = new Error("/private/credentials.bin provider-secret");
+    const service = new CredentialService(new FakeSafeStorage(), file);
+
+    await expect(service.load()).rejects.toMatchObject({
+      code: "CREDENTIAL_PERSISTENCE_FAILED",
+      message: "Credential persistence failed",
+    });
+    await expect(service.load()).rejects.not.toThrow(/private|provider-secret/);
   });
 
   it("serializes concurrent atomic writes", async () => {
