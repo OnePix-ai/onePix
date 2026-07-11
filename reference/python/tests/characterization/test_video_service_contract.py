@@ -285,8 +285,49 @@ def test_generate_media_fixtures_supports_direct_script_invocation(tmp_path: Pat
         timeout=90,
     )
 
-    assert json.loads(completed.stdout)["schema_version"] == 1
+    manifest = json.loads(completed.stdout)
+    assert manifest["schema_version"] == 1
+    assert [command[-1] for command in manifest["commands"]] == [
+        "$OUTPUT/input.mp4",
+        "$OUTPUT/segment-1.mp4",
+        "$OUTPUT/segment-2.mp4",
+        "$OUTPUT/bgm.wav",
+    ]
+    assert output_dir.as_posix() not in completed.stdout
+    assert output_dir.resolve().as_posix() not in completed.stdout
     assert (output_dir / "manifest.json").is_file()
+
+
+def test_generate_media_fixtures_is_deterministic_across_symlinked_output_roots(
+    tmp_path: Path,
+):
+    output_dirs = []
+    for suffix in ("a", "b"):
+        real_parent = tmp_path / f"real-{suffix}"
+        real_parent.mkdir()
+        alias_parent = tmp_path / f"alias-{suffix}"
+        alias_parent.symlink_to(real_parent, target_is_directory=True)
+        output_dirs.append(alias_parent / "media")
+
+    manifests = [
+        generate_media_fixtures(output_dir, force=True)
+        for output_dir in output_dirs
+    ]
+
+    assert manifests[0] == manifests[1]
+    assert (output_dirs[0] / "manifest.json").read_bytes() == (
+        output_dirs[1] / "manifest.json"
+    ).read_bytes()
+    for output_dir, manifest in zip(output_dirs, manifests, strict=True):
+        serialized = json.dumps(manifest, sort_keys=True)
+        assert [command[-1] for command in manifest["commands"]] == [
+            "$OUTPUT/input.mp4",
+            "$OUTPUT/segment-1.mp4",
+            "$OUTPUT/segment-2.mp4",
+            "$OUTPUT/bgm.wav",
+        ]
+        assert output_dir.as_posix() not in serialized
+        assert output_dir.resolve().as_posix() not in serialized
 
 
 def test_committed_media_fixtures_match_versioned_manifest():

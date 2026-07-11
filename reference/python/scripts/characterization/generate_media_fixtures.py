@@ -76,6 +76,7 @@ def generate_media_fixtures(
     ffprobe: str = "ffprobe",
     force: bool = False,
 ) -> dict[str, object]:
+    output_dir = output_dir.resolve()
     output_dir.mkdir(parents=True, exist_ok=True)
     existing = [name for name in (*MEDIA_FILES, "manifest.json") if (output_dir / name).exists()]
     if existing and not force:
@@ -124,7 +125,7 @@ def generate_media_fixtures(
                 "probe": probe_media(path, ffprobe=ffprobe),
             }
         )
-    root = output_dir.resolve().as_posix()
+    root = output_dir.as_posix()
     manifest: dict[str, object] = {
         "schema_version": 1,
         "ffmpeg_version": version,
