@@ -26,3 +26,7 @@ React Renderer
 ```
 
 Agent planning, memory, retrieval, tools, and skills sit above the deterministic pipeline kernel and cannot bypass it.
+
+## Development
+
+- [Python characterization and migration referee](docs/development/characterization.md)
