@@ -165,17 +165,17 @@ git commit -m "feat: define typed desktop IPC contracts"
 - Consumes: `UtilityCommand` and `UtilityEvent` schemas.
 - Produces: `createLogger(sink, context)`, `createUtilityRuntime(port, clock)`, and `UtilitySupervisor` with `start()`, `request()`, `shutdown()`, `state`, and `subscribe()`.
 
-- [ ] **Step 1: Write failing runtime and supervision tests with fakes**
+- [x] **Step 1: Write failing runtime and supervision tests with fakes**
 
 Test JSON log records with `timestamp`, `level`, `process`, `event`, and redacted `data`. Test `health.check -> health.pong`. Test that malformed parent messages produce `utility.error`. Use a fake child process to prove an unexpected exit sets state `crashed`, publishes one `task.interrupted` event per active request, schedules a bounded restart, and never calls a window-close callback.
 
-- [ ] **Step 2: Run tests and observe missing implementations**
+- [x] **Step 2: Run tests and observe missing implementations**
 
 Run: `pnpm vitest run apps/desktop/test/logging.test.ts apps/desktop/test/utility-runtime.test.ts apps/desktop/test/utility-supervisor.test.ts`
 
 Expected: FAIL on missing modules.
 
-- [ ] **Step 3: Implement transport-neutral runtime and injected supervisor adapters**
+- [x] **Step 3: Implement transport-neutral runtime and injected supervisor adapters**
 
 Define narrow adapters so tests do not start Electron:
 
@@ -194,13 +194,13 @@ export interface UtilityChild {
 
 Supervisor restart policy is one immediate restart followed by exponential delays capped at 30 seconds; five crashes in 60 seconds enter `failed` until an explicit `start()`.
 
-- [ ] **Step 4: Run tests and strict typecheck**
+- [x] **Step 4: Run tests and strict typecheck**
 
 Run: `pnpm typecheck && pnpm vitest run apps/desktop/test/logging.test.ts apps/desktop/test/utility-runtime.test.ts apps/desktop/test/utility-supervisor.test.ts`
 
 Expected: PASS; fake crash leaves the synthetic main window alive.
 
-- [ ] **Step 5: Commit Task 3**
+- [x] **Step 5: Commit Task 3**
 
 ```bash
 git add apps/desktop/src/shared apps/desktop/src/utility apps/desktop/src/main/utility-supervisor.ts apps/desktop/test
