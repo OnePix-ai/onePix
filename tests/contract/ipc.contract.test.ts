@@ -1,11 +1,14 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, expectTypeOf, it } from "vitest";
 
 import {
   ipcChannels,
   ipcContract,
   utilityCommandSchema,
   utilityEventSchema,
+  type IpcRequest,
+  type IpcResponse,
 } from "@onepix/contracts";
+import type { OnePixApi, TaskEvent } from "../../apps/desktop/src/preload/api.js";
 
 describe("desktop IPC contract exports", () => {
   it("exports descriptors for every fixed IPC channel", () => {
@@ -41,5 +44,34 @@ describe("desktop IPC contract exports", () => {
         type: "health.pong",
       }).success,
     ).toBe(true);
+  });
+
+  it("keeps the public preload surface closed and tied to frozen contract values", () => {
+    type TaskStartValue = Extract<
+      IpcResponse<typeof ipcChannels.taskStart>,
+      { ok: true }
+    >["value"];
+    type SettingsValue = IpcRequest<typeof ipcChannels.settingsUpdate>["settings"];
+    type Subscription = Awaited<ReturnType<OnePixApi["task"]["subscribe"]>>;
+
+    expectTypeOf<keyof OnePixApi>().toEqualTypeOf<"health" | "task" | "settings" | "dialog">();
+    expectTypeOf<keyof OnePixApi["health"]>().toEqualTypeOf<"get">();
+    expectTypeOf<keyof OnePixApi["task"]>().toEqualTypeOf<
+      "start" | "cancel" | "resume" | "subscribe"
+    >();
+    expectTypeOf<keyof OnePixApi["settings"]>().toEqualTypeOf<"get" | "update">();
+    expectTypeOf<keyof OnePixApi["dialog"]>().toEqualTypeOf<"selectFiles">();
+    expectTypeOf<Parameters<OnePixApi["task"]["start"]>[0]>().toEqualTypeOf<
+      IpcRequest<typeof ipcChannels.taskStart>["input"]
+    >();
+    expectTypeOf<Awaited<ReturnType<OnePixApi["task"]["start"]>>>().toEqualTypeOf<
+      TaskStartValue
+    >();
+    expectTypeOf<Parameters<OnePixApi["settings"]["update"]>[0]>().toEqualTypeOf<SettingsValue>();
+    expectTypeOf<Parameters<OnePixApi["task"]["subscribe"]>[1]>().toEqualTypeOf<
+      (event: TaskEvent) => void
+    >();
+    expectTypeOf<Subscription>().toEqualTypeOf<() => void>();
+    expectTypeOf<Window["onePix"]>().toEqualTypeOf<OnePixApi>();
   });
 });
