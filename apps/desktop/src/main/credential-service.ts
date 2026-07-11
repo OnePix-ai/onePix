@@ -1,0 +1,72 @@
+export interface SafeStorageAdapter {
+  decryptString(ciphertext: Uint8Array): string;
+  encryptString(plaintext: string): Uint8Array;
+  isEncryptionAvailable(): boolean;
+}
+
+export interface AtomicFileAdapter {
+  readAtomic(): Promise<Uint8Array | undefined>;
+  writeAtomic(value: Uint8Array): Promise<void>;
+}
+
+export class CredentialServiceError extends Error {
+  readonly code: string;
+
+  constructor(code: string, message: string) {
+    super(message);
+    this.code = code;
+  }
+}
+
+export class CredentialService {
+  readonly #file: AtomicFileAdapter;
+  readonly #safeStorage: SafeStorageAdapter;
+  #writes: Promise<void> = Promise.resolve();
+
+  constructor(safeStorage: SafeStorageAdapter, file: AtomicFileAdapter) {
+    this.#safeStorage = safeStorage;
+    this.#file = file;
+  }
+
+  async load(): Promise<string | undefined> {
+    this.#assertEncryptionAvailable();
+    try {
+      const ciphertext = await this.#file.readAtomic();
+      if (ciphertext === undefined) {
+        return undefined;
+      }
+      return this.#safeStorage.decryptString(new Uint8Array(ciphertext));
+    } catch {
+      return undefined;
+    }
+  }
+
+  save(plaintext: string): Promise<void> {
+    const write = this.#writes.then(async () => {
+      this.#assertEncryptionAvailable();
+      try {
+        const ciphertext = this.#safeStorage.encryptString(plaintext);
+        await this.#file.writeAtomic(new Uint8Array(ciphertext));
+      } catch (error) {
+        if (error instanceof CredentialServiceError) {
+          throw error;
+        }
+        throw new CredentialServiceError(
+          "CREDENTIAL_PERSISTENCE_FAILED",
+          "Credential persistence failed",
+        );
+      }
+    });
+    this.#writes = write.catch(() => undefined);
+    return write;
+  }
+
+  #assertEncryptionAvailable(): void {
+    if (!this.#safeStorage.isEncryptionAvailable()) {
+      throw new CredentialServiceError(
+        "CREDENTIAL_ENCRYPTION_UNAVAILABLE",
+        "Credential encryption is unavailable",
+      );
+    }
+  }
+}
