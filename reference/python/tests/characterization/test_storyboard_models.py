@@ -1,4 +1,8 @@
+import json
 from datetime import datetime
+from pathlib import Path
+
+import pytest
 
 from pixelle_video.models.storyboard import (
     ContentMetadata,
@@ -6,6 +10,7 @@ from pixelle_video.models.storyboard import (
     StoryboardConfig,
     StoryboardFrame,
 )
+from pixelle_video.services.persistence import PersistenceService
 
 
 def make_config() -> StoryboardConfig:
@@ -79,13 +84,38 @@ def test_frame_runtime_accepts_none_image_prompt_for_static_media():
     assert frame.image_prompt is None
 
 
-def test_content_metadata_preserves_optional_fields():
-    metadata = ContentMetadata(title="Title")
+@pytest.mark.asyncio
+async def test_save_storyboard_keeps_none_image_prompt_key(tmp_path: Path):
+    task_id = "null-image-prompt"
+    service = PersistenceService(str(tmp_path / "output"))
+    storyboard = Storyboard(
+        title="Fixed storyboard",
+        config=make_config(),
+        frames=[StoryboardFrame(index=0, narration="line", image_prompt=None)],
+    )
+
+    await service.save_storyboard(task_id, storyboard)
+    payload = json.loads(service.get_storyboard_path(task_id).read_text(encoding="utf-8"))
+
+    assert "image_prompt" in payload["frames"][0]
+    assert payload["frames"][0]["image_prompt"] is None
+
+
+def test_content_metadata_preserves_supplied_optional_fields():
+    metadata = ContentMetadata(
+        title="Title",
+        author="Author",
+        subtitle="Subtitle",
+        genre="Genre",
+        summary="Summary",
+        publication_year="2026",
+        cover_url="covers/title.png",
+    )
 
     assert metadata.title == "Title"
-    assert metadata.author is None
-    assert metadata.subtitle is None
-    assert metadata.genre is None
-    assert metadata.summary is None
-    assert metadata.publication_year is None
-    assert metadata.cover_url is None
+    assert metadata.author == "Author"
+    assert metadata.subtitle == "Subtitle"
+    assert metadata.genre == "Genre"
+    assert metadata.summary == "Summary"
+    assert metadata.publication_year == "2026"
+    assert metadata.cover_url == "covers/title.png"
