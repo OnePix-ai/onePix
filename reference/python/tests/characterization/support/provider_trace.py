@@ -51,7 +51,7 @@ def _is_secret_key(key: str) -> bool:
 
 def _is_signed_query_key(key: str) -> bool:
     normalized = _normalized_key(key)
-    return normalized in SIGNED_QUERY_KEYS or normalized.startswith("x-amz-")
+    return _is_secret_key(key) or normalized in SIGNED_QUERY_KEYS
 
 
 def redact_provider_value(value: object) -> object:

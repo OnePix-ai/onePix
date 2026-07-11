@@ -129,6 +129,69 @@ def test_dashscope_public_generate_records_sdk_limitations_and_exact_local_outpu
     ]
 
 
+def test_dashscope_public_generate_returns_actual_remote_urls_without_save_dir(
+    monkeypatch,
+    tmp_path,
+):
+    recorder = TraceRecorder.for_root(tmp_path)
+    capture = ProviderTraceCapture(
+        recorder,
+        capability="image",
+        provider="dashscope",
+        operation="generate_image",
+    )
+    fixture = load_fixture("image-success.json")
+    install_image_generation(monkeypatch, capture, fixture)
+    client = DashScopeClient(
+        api_key="fixture-secret",
+        base_url="https://fixture.invalid/api",
+    )
+    monkeypatch.setattr(
+        client.image_processor,
+        "download_image",
+        lambda *args, **kwargs: pytest.fail("remote URL branch must not download"),
+    )
+
+    result = client.generate_image(
+        prompt="Fixture remote image",
+        model="fixture-image-model",
+        size="1024*1024",
+    )
+    capture.succeed(result)
+
+    assert result == ["https://fixture.invalid/image.png"]
+    assert provider_trace_entries(recorder) == [
+        {
+            "capability": "image",
+            "provider": "dashscope",
+            "operation": "generate_image",
+            "request": {
+                "sdk_call": {
+                    "api_key": "$REDACTED",
+                    "messages": [
+                        {
+                            "role": "user",
+                            "content": [{"text": "Fixture remote image"}],
+                        }
+                    ],
+                    "model": "fixture-image-model",
+                    "n": 1,
+                    "size": "1024*1024",
+                    "watermark": False,
+                },
+                "sdk_seam": {
+                    "base_url_global": "https://fixture.invalid/api",
+                    "base_url_explicit": False,
+                    "headers_explicit": False,
+                    "timeout_explicit": False,
+                },
+            },
+            "polling": [],
+            "result": ["https://fixture.invalid/image.png"],
+        }
+    ]
+
+
 @pytest.mark.parametrize(
     ("fixture_name", "status_code"),
     [("error-auth.json", 401), ("error-rate-limit.json", 429), ("error-server.json", 500)],

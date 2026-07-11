@@ -194,6 +194,11 @@ def test_provider_trace_recursively_redacts_credentials_urls_and_query_variants(
                 "https://fixture.invalid/path?access_key=secret",
                 "https://fixture.invalid/path?signature=secret",
                 "https://fixture.invalid/path?token=secret",
+                "https://fixture.invalid/path?secret=alpha&safe=1",
+                "https://fixture.invalid/path?proxy_password=beta&safe=1",
+                "https://fixture.invalid/path?Proxy-Password=gamma",
+                "https://fixture.invalid/path?SECRET_KEY=delta",
+                "https://fixture.invalid/path?safe=1&mode=fixture",
             ],
         }
     )
@@ -213,6 +218,11 @@ def test_provider_trace_recursively_redacts_credentials_urls_and_query_variants(
             "https://fixture.invalid/path?$REDACTED",
             "https://fixture.invalid/path?$REDACTED",
             "https://fixture.invalid/path?$REDACTED",
+            "https://fixture.invalid/path?$REDACTED",
+            "https://fixture.invalid/path?$REDACTED",
+            "https://fixture.invalid/path?$REDACTED",
+            "https://fixture.invalid/path?$REDACTED",
+            "https://fixture.invalid/path?safe=1&mode=fixture",
         ],
         "proxy_credentials": "$REDACTED",
         "proxy_username": "$REDACTED",

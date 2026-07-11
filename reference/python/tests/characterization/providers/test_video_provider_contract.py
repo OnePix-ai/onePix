@@ -18,11 +18,19 @@ def load_fixture(name: str) -> dict:
 
 
 class FakeResponse:
-    def __init__(self, payload: dict, status_code: int = 200) -> None:
+    def __init__(
+        self,
+        payload: dict,
+        status_code: int = 200,
+        *,
+        chunks: tuple[bytes, ...] = (),
+    ) -> None:
         self.payload = payload
         self.status_code = status_code
         self.ok = 200 <= status_code < 300
         self.text = json.dumps(payload)
+        self.chunks = chunks
+        self.iter_content_chunk_size = None
 
     def json(self):
         return self.payload
@@ -30,6 +38,10 @@ class FakeResponse:
     def raise_for_status(self):
         if not self.ok:
             raise requests.HTTPError(f"fixture HTTP {self.status_code}")
+
+    def iter_content(self, chunk_size: int):
+        self.iter_content_chunk_size = chunk_size
+        yield from self.chunks
 
 
 def make_capture(tmp_path, operation: str) -> tuple[TraceRecorder, ProviderTraceCapture]:
@@ -51,8 +63,10 @@ def test_seedance_public_generate_video_records_submit_poll_download_boundaries(
     client = SeedanceVideoClient(
         api_key="fixture-secret",
         base_url="https://fixture.invalid/api/v3",
+        local_proxy="http://proxy-user:proxy-pass@fixture-proxy.invalid:8080",
     )
     save_path = tmp_path / "video" / "result.mp4"
+    download_response = FakeResponse({}, chunks=(b"fixture-", b"", b"video"))
 
     def fake_submit(prompt, image_path, model, duration, **kwargs):
         capture.request["submit"] = {
@@ -71,14 +85,13 @@ def test_seedance_public_generate_video_records_submit_poll_download_boundaries(
         )
         return fixture["poll"][-1]["content"]["video_url"]
 
-    def fake_download(url, path):
-        capture.request["download"] = {"url": url, "save_path": path}
-        Path(path).parent.mkdir(parents=True, exist_ok=True)
-        Path(path).write_bytes(b"fixture-video")
+    def fake_get(url, **kwargs):
+        capture.request["download"] = {"method": "GET", "url": url, **kwargs}
+        return download_response
 
     monkeypatch.setattr(client, "_submit_task", fake_submit)
     monkeypatch.setattr(client, "_poll_until_done", fake_poll)
-    monkeypatch.setattr(client, "_download_video", fake_download)
+    monkeypatch.setattr(video_seedance.requests, "get", fake_get)
 
     result = client.generate_video(
         prompt="Fixture motion",
@@ -88,9 +101,13 @@ def test_seedance_public_generate_video_records_submit_poll_download_boundaries(
         duration=7,
         ratio="16:9",
     )
+    capture.request["download"]["iter_content_chunk_size"] = (
+        download_response.iter_content_chunk_size
+    )
     capture.succeed({"local_path": str(save_path), "remote_url": result})
 
     assert result == "https://fixture.invalid/video.mp4"
+    assert download_response.iter_content_chunk_size == 8192
     assert save_path.read_bytes() == b"fixture-video"
     assert provider_trace_entries(recorder) == [
         {
@@ -99,8 +116,15 @@ def test_seedance_public_generate_video_records_submit_poll_download_boundaries(
             "operation": "generate_video",
             "request": {
                 "download": {
+                    "method": "GET",
                     "url": "https://fixture.invalid/video.mp4",
-                    "save_path": "$ROOT/video/result.mp4",
+                    "stream": True,
+                    "timeout": 120,
+                    "proxies": {
+                        "http": "http://$REDACTED@fixture-proxy.invalid:8080",
+                        "https": "http://$REDACTED@fixture-proxy.invalid:8080",
+                    },
+                    "iter_content_chunk_size": 8192,
                 },
                 "submit": {
                     "prompt": "Fixture motion",
@@ -123,6 +147,51 @@ def test_seedance_public_generate_video_records_submit_poll_download_boundaries(
                 "local_path": "$ROOT/video/result.mp4",
                 "remote_url": "https://fixture.invalid/video.mp4",
             },
+        }
+    ]
+
+
+def test_seedance_download_records_http_error_and_does_not_write_output(monkeypatch, tmp_path):
+    recorder, capture = make_capture(tmp_path, "download")
+    save_path = tmp_path / "video" / "failed.mp4"
+
+    def fake_get(url, **kwargs):
+        capture.request.update(
+            {
+                "method": "GET",
+                "url": url,
+                "save_path": str(save_path),
+                **kwargs,
+            }
+        )
+        return FakeResponse({"message": "fixture download error"}, status_code=500)
+
+    monkeypatch.setattr(video_seedance.requests, "get", fake_get)
+    client = SeedanceVideoClient(
+        api_key="fixture-secret",
+        base_url="https://fixture.invalid/api/v3",
+    )
+
+    with pytest.raises(requests.HTTPError, match="fixture HTTP 500") as raised:
+        client._download_video("https://fixture.invalid/video.mp4", str(save_path))
+    capture.fail(raised.value)
+
+    assert not save_path.exists()
+    assert provider_trace_entries(recorder) == [
+        {
+            "capability": "video",
+            "provider": "seedance",
+            "operation": "download",
+            "request": {
+                "method": "GET",
+                "url": "https://fixture.invalid/video.mp4",
+                "save_path": "$ROOT/video/failed.mp4",
+                "stream": True,
+                "timeout": 120,
+                "proxies": None,
+            },
+            "polling": [],
+            "error": "HTTPError: fixture HTTP 500",
         }
     ]
 
