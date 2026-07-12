@@ -1,17 +1,27 @@
 import { existsSync } from "node:fs";
+import { mkdtemp, rm } from "node:fs/promises";
+import type { ChildProcess } from "node:child_process";
+import { createRequire } from "node:module";
+import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
+import { setTimeout as delay } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
 
-import { chromium, type Browser } from "@playwright/test";
+import { _electron, type ElectronApplication, type Page } from "@playwright/test";
 import react from "@vitejs/plugin-react";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { createServer, type ViteDevServer } from "vite";
 
+const projectRequire = createRequire(import.meta.url);
+const electronExecutable = projectRequire("electron") as string;
 const testDirectory = dirname(fileURLToPath(import.meta.url));
 const desktopRoot = join(testDirectory, "..");
+const electronMain = join(testDirectory, "fixtures", "renderer-layout-electron-main.cjs");
 const longPath = `/canonical/${"unbroken-path-segment-".repeat(24)}clip.mov`;
-const longUrl = `https://${"long-host-segment".repeat(20)}.onepix.invalid`;
 const longAction = `Rendering ${"long-status-".repeat(30)}frames`;
+const taskEventChannel = "onepix-test:layout-task-event";
+const electronLaunchTimeout = 10_000;
+const electronCloseTimeout = 2_000;
 const viewports = [
   { height: 844, layout: "compact", width: 320 },
   { height: 844, layout: "compact", width: 390 },
@@ -19,112 +29,164 @@ const viewports = [
   { height: 1200, layout: "wide", width: 3840 },
 ] as const;
 
-let browser: Browser;
-let origin: string;
-let server: ViteDevServer;
+interface LayoutRuntime {
+  readonly application: ElectronApplication;
+  readonly page: Page;
+  readonly userDataDirectory: string;
+}
 
-function chromiumExecutable(): string {
-  const configured = process.env.PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH;
-  const candidates = [
-    configured,
-    chromium.executablePath(),
-    "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome",
-    "/Applications/Microsoft Edge.app/Contents/MacOS/Microsoft Edge",
-    "C:\\Program Files\\Google\\Chrome\\Application\\chrome.exe",
-    "C:\\Program Files (x86)\\Microsoft\\Edge\\Application\\msedge.exe",
-    "/usr/bin/google-chrome",
-    "/usr/bin/chromium",
-    "/usr/bin/chromium-browser",
-  ];
-  const executable = candidates.find((candidate): candidate is string =>
-    candidate !== undefined && existsSync(candidate));
-  if (executable === undefined) {
-    throw new Error(
-      "A Playwright Chromium, Chrome, Edge, or PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH is required",
-    );
+let origin: string;
+let server: ViteDevServer | undefined;
+
+function childExited(child: ChildProcess): boolean {
+  return child.exitCode !== null || child.signalCode !== null;
+}
+
+async function waitForChildExit(child: ChildProcess, timeout: number): Promise<boolean> {
+  if (childExited(child)) return true;
+  const exited = new Promise<boolean>((resolve) => child.once("exit", () => resolve(true)));
+  if (childExited(child)) return true;
+  return Promise.race([exited, delay(timeout, false)]);
+}
+
+async function closeApplication(
+  application: ElectronApplication,
+  userDataDirectory: string,
+): Promise<void> {
+  const child = application.process();
+  const gracefulClose = application.close().catch(() => undefined);
+  await Promise.race([gracefulClose, delay(electronCloseTimeout)]);
+  if (!childExited(child)) {
+    child.kill("SIGTERM");
+    await waitForChildExit(child, electronCloseTimeout);
   }
-  return executable;
+  if (!childExited(child)) {
+    child.kill("SIGKILL");
+    await waitForChildExit(child, electronCloseTimeout);
+  }
+  await rm(userDataDirectory, {
+    force: true,
+    maxRetries: 3,
+    recursive: true,
+    retryDelay: 50,
+  });
+  if (!childExited(child)) {
+    throw new Error("Renderer layout Electron process did not exit");
+  }
+}
+
+async function closeRuntime(runtime: LayoutRuntime | undefined): Promise<void> {
+  if (runtime !== undefined) {
+    await closeApplication(runtime.application, runtime.userDataDirectory);
+  }
+}
+
+async function launchRuntime(width: number, height: number): Promise<LayoutRuntime> {
+  const userDataDirectory = await mkdtemp(join(tmpdir(), "onepix-renderer-layout-"));
+  let application: ElectronApplication | undefined;
+  try {
+    application = await _electron.launch({
+      args: [electronMain, origin, userDataDirectory, String(width), String(height)],
+      chromiumSandbox: true,
+      cwd: desktopRoot,
+      executablePath: electronExecutable,
+      timeout: electronLaunchTimeout,
+    });
+    const page = await application.firstWindow({ timeout: electronLaunchTimeout });
+    await page.waitForLoadState("domcontentloaded");
+    return { application, page, userDataDirectory };
+  } catch (error) {
+    if (application !== undefined) {
+      await closeApplication(application, userDataDirectory);
+    } else {
+      await rm(userDataDirectory, { force: true, recursive: true });
+    }
+    throw error;
+  }
 }
 
 beforeAll(async () => {
-  server = await createServer({
+  const candidate = await createServer({
     configFile: false,
     logLevel: "silent",
     plugins: [react()],
     root: desktopRoot,
     server: { host: "127.0.0.1", port: 0, strictPort: false },
   });
-  await server.listen();
-  const address = server.httpServer?.address();
-  if (address === null || address === undefined || typeof address === "string") {
-    throw new Error("Renderer layout server has no TCP address");
+  try {
+    await candidate.listen();
+    const address = candidate.httpServer?.address();
+    if (address === null || address === undefined || typeof address === "string") {
+      throw new Error("Renderer layout server has no TCP address");
+    }
+    origin = `http://127.0.0.1:${address.port}`;
+    server = candidate;
+  } catch (error) {
+    await candidate.close();
+    throw error;
   }
-  origin = `http://127.0.0.1:${address.port}`;
-  browser = await chromium.launch({ executablePath: chromiumExecutable(), headless: true });
 }, 30_000);
 
 afterAll(async () => {
-  await browser?.close();
   await server?.close();
 }, 30_000);
 
-describe("onePix renderer browser layout", () => {
+describe("onePix renderer Electron layout fixture", () => {
+  it("fully tears down Electron and its isolated profile", async () => {
+    const runtime = await launchRuntime(320, 844);
+    const child = runtime.application.process();
+    try {
+      await closeRuntime(runtime);
+
+      expect(childExited(child)).toBe(true);
+      expect(runtime.page.isClosed()).toBe(true);
+      expect(existsSync(runtime.userDataDirectory)).toBe(false);
+    } finally {
+      if (!childExited(child)) {
+        const exited = new Promise<void>((resolve) => child.once("exit", () => resolve()));
+        child.kill("SIGTERM");
+        await Promise.race([
+          exited,
+          new Promise<void>((resolve) => setTimeout(resolve, 2_000)),
+        ]);
+      }
+      await rm(runtime.userDataDirectory, { force: true, recursive: true });
+    }
+  }, 20_000);
+
   it.each(viewports)(
     "renders nonblank contained geometry at $width px",
     async ({ height, layout, width }) => {
-      const page = await browser.newPage({ viewport: { height, width } });
+      let runtime: LayoutRuntime | undefined;
       try {
-        await page.addInitScript(
-          ({ filePath, providerUrl }) => {
-            let listener: ((event: { action: string; event_type: string; progress: number }) => void) | undefined;
-            Object.defineProperty(window, "onePix", {
-              configurable: true,
-              value: {
-                dialog: { selectFiles: async () => [filePath] },
-                health: { get: async () => ({}) },
-                settings: {
-                  get: async () => ({ provider_url: providerUrl }),
-                  update: async (settings: Record<string, unknown>) => settings,
-                },
-                task: {
-                  cancel: async (taskId: string) => ({ task_id: taskId }),
-                  resume: async (taskId: string) => ({ task_id: taskId }),
-                  start: async () => ({ task_id: "layout_task" }),
-                  subscribe: (
-                    _taskId: string,
-                    next: (event: { action: string; event_type: string; progress: number }) => void,
-                  ) => {
-                    listener = next;
-                    return () => {
-                      listener = undefined;
-                    };
-                  },
-                },
-              },
-            });
-            Object.defineProperty(window, "emitLayoutTask", {
-              configurable: true,
-              value: (event: { action: string; event_type: string; progress: number }) => listener?.(event),
-            });
-          },
-          { filePath: longPath, providerUrl: longUrl },
-        );
-        await page.goto(`${origin}/test/fixtures/renderer-layout.html`, {
-          waitUntil: "domcontentloaded",
-        });
+        runtime = await launchRuntime(width, height);
+        const { application, page } = runtime;
         await page.getByText("Utility ready").waitFor();
         await page.getByRole("button", { name: "Select files" }).click();
         await page.getByText(longPath).waitFor();
         await page.getByRole("button", { name: "Start task" }).click();
         await page.getByRole("heading", { name: "Task started" }).waitFor();
-        await page.evaluate((action) => {
-          const emit = Reflect.get(window, "emitLayoutTask") as
-            | ((event: { action: string; event_type: string; progress: number }) => void)
-            | undefined;
-          emit?.({ action, event_type: "progress", progress: 0.42 });
-        }, longAction);
+        await application.evaluate(({ BrowserWindow }, { action, channel }) => {
+          BrowserWindow.getAllWindows()[0]?.webContents.send(channel, {
+            action,
+            event_type: "progress",
+            progress: 0.42,
+          });
+        }, { action: longAction, channel: taskEventChannel });
         await page.getByText(longAction, { exact: true }).waitFor();
 
+        const security = await application.evaluate(() => {
+          const preferences = Reflect.get(globalThis, "__onePixLayoutWebPreferences") as {
+            contextIsolation: boolean;
+            nodeIntegration: boolean;
+            sandbox: boolean;
+          };
+          return {
+            contextIsolation: preferences.contextIsolation,
+            nodeIntegration: preferences.nodeIntegration,
+            sandbox: preferences.sandbox,
+          };
+        });
         const geometry = await page.evaluate(({ expectedLayout, viewportWidth }) => {
           type Box = { bottom: number; height: number; left: number; right: number; top: number; width: number };
           const box = (element: Element | null): Box | undefined => {
@@ -186,12 +248,15 @@ describe("onePix renderer browser layout", () => {
           );
           const headerBox = box(headerContent);
           return {
+            apiKeys: Object.keys(window.onePix).sort(),
             bodyWidth: document.body.clientWidth,
             bodyText: document.body.innerText,
             clipped,
             contentWidth: headerBox?.width ?? 0,
             documentWidth: document.documentElement.clientWidth,
             expectedContentWidth,
+            hasProcess: Reflect.has(window, "process"),
+            hasRequire: Reflect.has(window, "require"),
             layout: main?.getAttribute("data-layout"),
             main: mainBox,
             outOfViewport,
@@ -202,6 +267,10 @@ describe("onePix renderer browser layout", () => {
           };
         }, { expectedLayout: layout, viewportWidth: width });
 
+        expect(security).toEqual({ contextIsolation: true, nodeIntegration: false, sandbox: true });
+        expect(geometry.apiKeys).toEqual(["dialog", "health", "settings", "task"]);
+        expect(geometry.hasProcess).toBe(false);
+        expect(geometry.hasRequire).toBe(false);
         expect(geometry.layout).toBe(layout);
         expect(geometry.expectedLayout).toBe(layout);
         expect(geometry.documentWidth).toBe(width);
@@ -223,7 +292,7 @@ describe("onePix renderer browser layout", () => {
         const screenshot = await page.locator("main").screenshot();
         expect(screenshot.byteLength).toBeGreaterThan(5_000);
       } finally {
-        await page.close();
+        await closeRuntime(runtime);
       }
     },
     30_000,
