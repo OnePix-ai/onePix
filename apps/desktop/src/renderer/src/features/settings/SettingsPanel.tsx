@@ -8,10 +8,41 @@ interface SettingsPanelProps {
   api: Api;
 }
 
-function removeCredentials(settings: SettingsRecord): SettingsRecord {
-  return Object.fromEntries(
-    Object.entries(settings).filter(([key]) => !/(api[_-]?key|credential|secret|token|password)/i.test(key)),
-  );
+const sensitiveKeyParts = [
+  "authorization",
+  "bearer",
+  "cookie",
+  "setcookie",
+  "apikey",
+  "accesskey",
+  "privatekey",
+  "credential",
+  "password",
+  "secret",
+  "token",
+] as const;
+
+function isSensitiveKey(key: string): boolean {
+  const normalized = key.toLowerCase().replace(/[^a-z0-9]/g, "");
+  return sensitiveKeyParts.some((part) => normalized.includes(part));
+}
+
+function sanitizeJson(value: unknown): unknown {
+  if (Array.isArray(value)) {
+    return value.map(sanitizeJson);
+  }
+  if (value !== null && typeof value === "object") {
+    return Object.fromEntries(
+      Object.entries(value)
+        .filter(([key]) => !isSensitiveKey(key))
+        .map(([key, nested]) => [key, sanitizeJson(nested)]),
+    );
+  }
+  return value;
+}
+
+function sanitizeSettings(settings: SettingsRecord): SettingsRecord {
+  return sanitizeJson(settings) as SettingsRecord;
 }
 
 function providerUrl(settings: SettingsRecord): string {
@@ -19,63 +50,91 @@ function providerUrl(settings: SettingsRecord): string {
 }
 
 export function SettingsPanel({ api }: SettingsPanelProps): React.JSX.Element {
-  const [baseline, setBaseline] = useState<SettingsRecord>({});
   const [apiKey, setApiKey] = useState("");
   const [error, setError] = useState<string | undefined>();
   const [loading, setLoading] = useState(true);
   const [url, setUrl] = useState("");
   const [saving, setSaving] = useState(false);
   const [saved, setSaved] = useState(false);
-  const disposed = useRef(false);
+  const apiKeyRef = useRef("");
+  const baselineRef = useRef<SettingsRecord>({});
+  const loadGeneration = useRef(0);
+  const mounted = useRef(false);
+  const saveGeneration = useRef(0);
+  const saveInFlight = useRef(false);
+  const urlRef = useRef("");
 
   useEffect(() => {
-    disposed.current = false;
+    let active = true;
+    const generation = ++loadGeneration.current;
+    mounted.current = true;
     void (async () => {
       try {
         const settings = await api.settings.get();
-        if (!disposed.current) {
-          const safeSettings = removeCredentials(settings);
-          setBaseline(safeSettings);
-          setUrl(providerUrl(safeSettings));
+        if (active && mounted.current && generation === loadGeneration.current) {
+          const safeSettings = sanitizeSettings(settings);
+          const nextUrl = providerUrl(safeSettings);
+          baselineRef.current = safeSettings;
+          urlRef.current = nextUrl;
+          setUrl(nextUrl);
         }
       } catch {
-        if (!disposed.current) {
+        if (active && mounted.current && generation === loadGeneration.current) {
           setError("Settings could not be loaded.");
         }
       } finally {
-        if (!disposed.current) {
+        if (active && mounted.current && generation === loadGeneration.current) {
           setLoading(false);
         }
       }
     })();
     return () => {
-      disposed.current = true;
+      active = false;
+      mounted.current = false;
+      loadGeneration.current += 1;
+      saveGeneration.current += 1;
+      saveInFlight.current = false;
     };
   }, [api]);
 
   const saveSettings = async (): Promise<void> => {
+    if (loading || saveInFlight.current) {
+      return;
+    }
+    saveInFlight.current = true;
+    const generation = ++saveGeneration.current;
+    const capturedApiKey = apiKeyRef.current;
+    const capturedUrl = urlRef.current;
     setError(undefined);
     setSaved(false);
     setSaving(true);
-    const next: SettingsRecord = { ...baseline, provider_url: url };
-    if (apiKey.length > 0) {
-      next.api_key = apiKey;
+    const next: SettingsRecord = { ...baselineRef.current, provider_url: capturedUrl };
+    if (capturedApiKey.length > 0) {
+      next.api_key = capturedApiKey;
     }
     try {
       const updated = await api.settings.update(next);
-      if (!disposed.current) {
-        const safeSettings = removeCredentials(updated);
-        setBaseline(safeSettings);
-        setUrl(providerUrl(safeSettings));
-        setApiKey("");
+      if (mounted.current && generation === saveGeneration.current) {
+        const safeSettings = sanitizeSettings(updated);
+        baselineRef.current = safeSettings;
+        if (urlRef.current === capturedUrl) {
+          const nextUrl = providerUrl(safeSettings) || capturedUrl;
+          urlRef.current = nextUrl;
+          setUrl(nextUrl);
+        }
+        if (apiKeyRef.current === capturedApiKey) {
+          apiKeyRef.current = "";
+          setApiKey("");
+        }
         setSaved(true);
       }
     } catch {
-      if (!disposed.current) {
+      if (mounted.current && generation === saveGeneration.current) {
         setError("Settings could not be saved.");
       }
     } finally {
-      if (!disposed.current) {
+      if (mounted.current && generation === saveGeneration.current) {
+        saveInFlight.current = false;
         setSaving(false);
       }
     }
@@ -104,7 +163,10 @@ export function SettingsPanel({ api }: SettingsPanelProps): React.JSX.Element {
               <input
                 disabled={loading}
                 name="provider_url"
-                onChange={(event) => setUrl(event.target.value)}
+                onChange={(event) => {
+                  urlRef.current = event.target.value;
+                  setUrl(event.target.value);
+                }}
                 type="url"
                 value={url}
               />
@@ -117,7 +179,10 @@ export function SettingsPanel({ api }: SettingsPanelProps): React.JSX.Element {
                   autoComplete="new-password"
                   disabled={loading}
                   name="api_key"
-                  onChange={(event) => setApiKey(event.target.value)}
+                  onChange={(event) => {
+                    apiKeyRef.current = event.target.value;
+                    setApiKey(event.target.value);
+                  }}
                   type="password"
                   value={apiKey}
                 />

@@ -13,6 +13,13 @@ interface ActiveTask {
   progress: number;
 }
 
+interface SubscriptionOwner {
+  dispose: (() => void) | undefined;
+  disposeRequested: boolean;
+  disposed: boolean;
+  readonly id: string;
+}
+
 interface TaskWorkspaceProps {
   api: Api;
   utilityReady: boolean;
@@ -41,139 +48,289 @@ function taskAction(event: TaskEvent): string {
   return event.action?.trim() || event.event_type || "Task update";
 }
 
-function isTerminal(phase: TaskPhase): boolean {
-  return phase === "cancelled" || phase === "completed" || phase === "failed";
+function isFinalPhase(phase: TaskPhase): boolean {
+  return phase === "cancelled" || phase === "completed";
+}
+
+function acceptsEvent(current: TaskPhase, incoming: TaskPhase): boolean {
+  if (isFinalPhase(current)) {
+    return false;
+  }
+  if (incoming === "completed" || incoming === "cancelled") {
+    return true;
+  }
+  if (current === "cancelling" && incoming === "running") {
+    return false;
+  }
+  if ((current === "failed" || current === "interrupted") && incoming === "running") {
+    return false;
+  }
+  return true;
 }
 
 export function TaskWorkspace({ api, utilityReady }: TaskWorkspaceProps): React.JSX.Element {
   const [files, setFiles] = useState<string[]>([]);
   const [fileError, setFileError] = useState<string | undefined>();
+  const [selectingFiles, setSelectingFiles] = useState(false);
   const [task, setTask] = useState<ActiveTask | undefined>();
-  const activeTaskId = useRef<string | undefined>(undefined);
-  const disposed = useRef(false);
-  const subscription = useRef<(() => void) | undefined>(undefined);
+  const controlGeneration = useRef(0);
+  const controlInFlight = useRef(false);
+  const filesRef = useRef<string[]>([]);
+  const mounted = useRef(false);
+  const selectionGeneration = useRef(0);
+  const startGeneration = useRef(0);
+  const startInFlight = useRef(false);
+  const taskOwner = useRef<SubscriptionOwner | undefined>(undefined);
+  const taskRef = useRef<ActiveTask | undefined>(undefined);
 
-  const disposeSubscription = useCallback(() => {
-    const dispose = subscription.current;
-    subscription.current = undefined;
-    activeTaskId.current = undefined;
-    if (dispose !== undefined) {
-      try {
-        dispose();
-      } catch {
-        // Renderer disposal remains best effort after a task has been detached.
-      }
+  const replaceTask = useCallback((next: ActiveTask | undefined) => {
+    taskRef.current = next;
+    setTask(next);
+  }, []);
+
+  const tryDisposeOwner = useCallback((owner: SubscriptionOwner) => {
+    if (!owner.disposeRequested || owner.disposed || owner.dispose === undefined) {
+      return;
+    }
+    owner.disposed = true;
+    const dispose = owner.dispose;
+    owner.dispose = undefined;
+    try {
+      dispose();
+    } catch {
+      // Ownership is already detached, so a hostile disposer cannot reactivate it.
     }
   }, []);
 
+  const releaseOwner = useCallback((owner: SubscriptionOwner | undefined = taskOwner.current) => {
+    if (owner === undefined) {
+      return;
+    }
+    if (taskOwner.current === owner) {
+      taskOwner.current = undefined;
+    }
+    owner.disposeRequested = true;
+    tryDisposeOwner(owner);
+  }, [tryDisposeOwner]);
+
+  const invalidateControl = useCallback(() => {
+    controlGeneration.current += 1;
+    controlInFlight.current = false;
+  }, []);
+
   useEffect(() => {
-    disposed.current = false;
+    mounted.current = true;
     return () => {
-      disposed.current = true;
-      disposeSubscription();
+      mounted.current = false;
+      selectionGeneration.current += 1;
+      startGeneration.current += 1;
+      startInFlight.current = false;
+      invalidateControl();
+      releaseOwner();
     };
-  }, [disposeSubscription]);
+  }, [invalidateControl, releaseOwner]);
 
   const selectFiles = async (): Promise<void> => {
+    const generation = ++selectionGeneration.current;
     setFileError(undefined);
+    setSelectingFiles(true);
     try {
       const selected = await api.dialog.selectFiles();
-      if (!disposed.current) {
+      if (
+        mounted.current &&
+        generation === selectionGeneration.current &&
+        !startInFlight.current &&
+        taskOwner.current === undefined
+      ) {
+        filesRef.current = selected;
         setFiles(selected);
       }
     } catch {
-      if (!disposed.current) {
+      if (mounted.current && generation === selectionGeneration.current) {
         setFileError("File selection could not be completed.");
+      }
+    } finally {
+      if (mounted.current && generation === selectionGeneration.current) {
+        setSelectingFiles(false);
       }
     }
   };
 
-  const receiveTaskEvent = useCallback((event: TaskEvent) => {
-    const taskId = activeTaskId.current;
-    if (disposed.current || taskId === undefined) {
+  const receiveTaskEvent = useCallback((owner: SubscriptionOwner, event: TaskEvent) => {
+    const current = taskRef.current;
+    if (
+      !mounted.current ||
+      owner.disposed ||
+      owner.disposeRequested ||
+      taskOwner.current !== owner ||
+      current === undefined ||
+      current.id !== owner.id
+    ) {
       return;
     }
-    setTask((current) => {
-      if (current === undefined || current.id !== taskId) {
-        return current;
-      }
-      return {
-        action: taskAction(event),
-        id: current.id,
-        phase: phaseFor(event.event_type),
-        progress: Math.round(event.progress * 100),
-      };
+    const incoming = phaseFor(event.event_type);
+    if (!acceptsEvent(current.phase, incoming)) {
+      return;
+    }
+    invalidateControl();
+    replaceTask({
+      action: taskAction(event),
+      id: owner.id,
+      phase: incoming,
+      progress: Math.round(event.progress * 100),
     });
-  }, []);
+    if (isFinalPhase(incoming)) {
+      releaseOwner(owner);
+    }
+  }, [invalidateControl, releaseOwner, replaceTask]);
+
+  const cancelAbandonedTask = useCallback((taskId: string) => {
+    void api.task.cancel(taskId).catch(() => undefined);
+  }, [api]);
 
   const startTask = async (): Promise<void> => {
-    if (!utilityReady || files.length === 0 || (task !== undefined && !isTerminal(task.phase))) {
+    const current = taskRef.current;
+    const owner = taskOwner.current;
+    const ownedTaskBlocksStart =
+      owner !== undefined && current !== undefined && current.id === owner.id && !isFinalPhase(current.phase);
+    if (
+      !utilityReady ||
+      filesRef.current.length === 0 ||
+      startInFlight.current ||
+      ownedTaskBlocksStart
+    ) {
       return;
     }
-    disposeSubscription();
-    setTask({ action: "Starting task", id: task?.id ?? "pending", phase: "starting", progress: 0 });
+
+    startInFlight.current = true;
+    const generation = ++startGeneration.current;
+    selectionGeneration.current += 1;
+    setSelectingFiles(false);
+    invalidateControl();
+    releaseOwner();
+    const capturedFiles = [...filesRef.current];
+    replaceTask({ action: "Starting task", id: current?.id ?? "pending", phase: "starting", progress: 0 });
+
     try {
-      const result = await api.task.start({ files });
-      if (disposed.current) {
+      const result = await api.task.start({ files: capturedFiles });
+      if (!mounted.current || generation !== startGeneration.current) {
+        cancelAbandonedTask(result.task_id);
         return;
       }
-      activeTaskId.current = result.task_id;
-      setTask({ action: "Task started", id: result.task_id, phase: "running", progress: 0 });
-      subscription.current = api.task.subscribe(result.task_id, receiveTaskEvent);
+      startInFlight.current = false;
+      const nextOwner: SubscriptionOwner = {
+        dispose: undefined,
+        disposeRequested: false,
+        disposed: false,
+        id: result.task_id,
+      };
+      taskOwner.current = nextOwner;
+      replaceTask({ action: "Task started", id: result.task_id, phase: "running", progress: 0 });
+      try {
+        nextOwner.dispose = api.task.subscribe(result.task_id, (event) => receiveTaskEvent(nextOwner, event));
+        tryDisposeOwner(nextOwner);
+      } catch {
+        releaseOwner(nextOwner);
+        cancelAbandonedTask(result.task_id);
+        replaceTask({
+          action: "Task could not be started",
+          id: result.task_id,
+          phase: "failed",
+          progress: 0,
+        });
+      }
     } catch {
-      if (!disposed.current) {
-        setTask((current) => ({
+      if (mounted.current && generation === startGeneration.current) {
+        startInFlight.current = false;
+        replaceTask({
           action: "Task could not be started",
           id: current?.id ?? "unavailable",
           phase: "failed",
           progress: current?.progress ?? 0,
-        }));
+        });
       }
     }
   };
 
   const cancelTask = async (): Promise<void> => {
-    if (task === undefined || !activeTaskId.current) {
+    const owner = taskOwner.current;
+    const current = taskRef.current;
+    if (
+      owner === undefined ||
+      current === undefined ||
+      current.id !== owner.id ||
+      isFinalPhase(current.phase) ||
+      controlInFlight.current
+    ) {
       return;
     }
-    setTask({ ...task, action: "Cancelling task", phase: "cancelling" });
+    controlInFlight.current = true;
+    const generation = ++controlGeneration.current;
+    replaceTask({ ...current, action: "Cancelling task", phase: "cancelling" });
     try {
-      await api.task.cancel(activeTaskId.current);
+      await api.task.cancel(owner.id);
     } catch {
-      if (!disposed.current) {
-        setTask((current) =>
-          current === undefined ? current : { ...current, action: "Task control failed", phase: "failed" },
-        );
+      if (
+        mounted.current &&
+        generation === controlGeneration.current &&
+        taskOwner.current === owner &&
+        taskRef.current?.id === owner.id &&
+        !isFinalPhase(taskRef.current.phase)
+      ) {
+        replaceTask({ ...taskRef.current, action: "Task control failed", phase: "failed" });
+      }
+    } finally {
+      if (generation === controlGeneration.current) {
+        controlInFlight.current = false;
       }
     }
   };
 
   const resumeTask = async (): Promise<void> => {
-    if (task === undefined || !activeTaskId.current) {
+    const owner = taskOwner.current;
+    const current = taskRef.current;
+    if (
+      owner === undefined ||
+      current === undefined ||
+      current.id !== owner.id ||
+      (current.phase !== "failed" && current.phase !== "interrupted") ||
+      controlInFlight.current
+    ) {
       return;
     }
-    setTask({ ...task, action: "Resuming task", phase: "running" });
+    controlInFlight.current = true;
+    const generation = ++controlGeneration.current;
+    const recoveryPhase = current.phase;
+    replaceTask({ ...current, action: "Resuming task", phase: "running" });
     try {
-      await api.task.resume(activeTaskId.current);
+      await api.task.resume(owner.id);
     } catch {
-      if (!disposed.current) {
-        setTask((current) =>
-          current === undefined
-            ? current
-            : {
-                ...current,
-                action: "Task control failed",
-                phase: task.phase === "failed" ? "failed" : "interrupted",
-              },
-        );
+      if (
+        mounted.current &&
+        generation === controlGeneration.current &&
+        taskOwner.current === owner &&
+        taskRef.current?.id === owner.id &&
+        !isFinalPhase(taskRef.current.phase)
+      ) {
+        replaceTask({ ...taskRef.current, action: "Task control failed", phase: recoveryPhase });
+      }
+    } finally {
+      if (generation === controlGeneration.current) {
+        controlInFlight.current = false;
       }
     }
   };
 
+  const ownsRenderedTask = task !== undefined && taskOwner.current?.id === task.id;
   const startDisabled =
-    !utilityReady || files.length === 0 || (task !== undefined && !isTerminal(task.phase));
-  const showCancel = task !== undefined && !isTerminal(task.phase) && task.phase !== "interrupted";
-  const showResume = task?.phase === "failed" || task?.phase === "interrupted";
+    !utilityReady ||
+    files.length === 0 ||
+    startInFlight.current ||
+    task?.phase === "starting" ||
+    (ownsRenderedTask && !isFinalPhase(task.phase));
+  const selectDisabled = startInFlight.current || (ownsRenderedTask && !isFinalPhase(task.phase));
+  const showCancel = ownsRenderedTask && (task.phase === "running" || task.phase === "cancelling");
+  const showResume = ownsRenderedTask && (task.phase === "failed" || task.phase === "interrupted");
   const resumeLabel = task?.phase === "failed" ? "Retry task" : "Resume task";
 
   return (
@@ -198,20 +355,26 @@ export function TaskWorkspace({ api, utilityReady }: TaskWorkspaceProps): React.
         <div className="task-grid">
           <div className="file-control">
             <div className="control-label-row">
-              <label htmlFor="selected-files">Selected files</label>
-              <button className="secondary-button" onClick={() => void selectFiles()} type="button">
+              <p className="control-title" id="selected-files-heading">Selected files</p>
+              <button
+                aria-busy={selectingFiles}
+                className="secondary-button"
+                disabled={selectDisabled}
+                onClick={() => void selectFiles()}
+                type="button"
+              >
                 <FolderOpen aria-hidden="true" size={17} />
                 <span>Select files</span>
               </button>
             </div>
             {files.length > 0 ? (
-              <ul aria-label="Selected files" className="file-list" id="selected-files">
+              <ul aria-labelledby="selected-files-heading" className="file-list">
                 {files.map((file) => (
                   <li key={file}>{file}</li>
                 ))}
               </ul>
             ) : (
-              <p className="quiet-text" id="selected-files">No files selected</p>
+              <p aria-labelledby="selected-files-heading" className="quiet-text">No files selected</p>
             )}
             {fileError !== undefined ? <p className="error-text" role="alert">{fileError}</p> : null}
           </div>
@@ -220,6 +383,9 @@ export function TaskWorkspace({ api, utilityReady }: TaskWorkspaceProps): React.
             <p className="quiet-text task-empty">No active task</p>
           ) : (
             <article className={`task-card task-card--${task.phase}`} aria-label="Task activity">
+              <p aria-atomic="true" aria-live="polite" className="visually-hidden">
+                {task.phase}: {task.action}
+              </p>
               <div className="task-card-header">
                 <div>
                   <p className="task-status">{task.phase}</p>
@@ -249,16 +415,12 @@ export function TaskWorkspace({ api, utilityReady }: TaskWorkspaceProps): React.
                   </button>
                 ) : null}
               </div>
-              <div
+              <progress
                 aria-label="Task progress"
-                aria-valuemax={100}
-                aria-valuemin={0}
-                aria-valuenow={task.progress}
-                className="progress-track"
-                role="progressbar"
-              >
-                <span style={{ width: `${task.progress}%` }} />
-              </div>
+                className="task-progress"
+                max={100}
+                value={task.progress}
+              />
               {(task.phase === "failed" || task.phase === "interrupted") ? (
                 <p className="task-warning">
                   <TriangleAlert aria-hidden="true" size={15} />

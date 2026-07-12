@@ -1,5 +1,5 @@
 import { Grid2X2, ListTodo, Settings } from "lucide-react";
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 
 import { SettingsPanel } from "./features/settings/SettingsPanel.js";
 import { SystemStatus, type HealthState } from "./features/system/SystemStatus.js";
@@ -13,35 +13,34 @@ export default function App(): React.JSX.Element {
   const api = window.onePix;
   const [health, setHealth] = useState<HealthState>("loading");
   const [layout, setLayout] = useState(() => layoutFor(window.innerWidth));
+  const healthGeneration = useRef(0);
+  const mounted = useRef(false);
 
   const refreshHealth = useCallback(async () => {
-    setHealth("loading");
+    const generation = ++healthGeneration.current;
+    if (mounted.current) {
+      setHealth("loading");
+    }
     try {
       await api.health.get();
-      setHealth("ready");
+      if (mounted.current && generation === healthGeneration.current) {
+        setHealth("ready");
+      }
     } catch {
-      setHealth("failed");
+      if (mounted.current && generation === healthGeneration.current) {
+        setHealth("failed");
+      }
     }
   }, [api]);
 
   useEffect(() => {
-    let active = true;
-    void api.health.get().then(
-      () => {
-        if (active) {
-          setHealth("ready");
-        }
-      },
-      () => {
-        if (active) {
-          setHealth("failed");
-        }
-      },
-    );
+    mounted.current = true;
+    void refreshHealth();
     return () => {
-      active = false;
+      mounted.current = false;
+      healthGeneration.current += 1;
     };
-  }, [api]);
+  }, [refreshHealth]);
 
   useEffect(() => {
     const updateLayout = (): void => setLayout(layoutFor(window.innerWidth));
@@ -52,18 +51,20 @@ export default function App(): React.JSX.Element {
   return (
     <main aria-label="onePix workbench" className="app-shell" data-layout={layout}>
       <header className="app-header">
-        <a className="brand" href="#tasks">
-          <Grid2X2 aria-hidden="true" size={19} />
-          <h1>onePix / 一素</h1>
-        </a>
-        <nav aria-label="Workbench navigation" className="app-nav">
-          <a aria-label="Tasks" href="#tasks" title="Tasks">
-            <ListTodo aria-hidden="true" size={18} />
+        <div className="header-content">
+          <a className="brand" href="#tasks">
+            <Grid2X2 aria-hidden="true" size={19} />
+            <h1>onePix / 一素</h1>
           </a>
-          <a aria-label="Settings" href="#settings" title="Settings">
-            <Settings aria-hidden="true" size={18} />
-          </a>
-        </nav>
+          <nav aria-label="Workbench navigation" className="app-nav">
+            <a aria-label="Tasks" href="#tasks" title="Tasks">
+              <ListTodo aria-hidden="true" size={18} />
+            </a>
+            <a aria-label="Settings" href="#settings" title="Settings">
+              <Settings aria-hidden="true" size={18} />
+            </a>
+          </nav>
+        </div>
       </header>
       <SystemStatus onRetry={() => void refreshHealth()} state={health} />
       <TaskWorkspace api={api} utilityReady={health === "ready"} />

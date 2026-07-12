@@ -1,4 +1,6 @@
 :root {
+  --workspace-gutter-total: 40px;
+  --workspace-max: 1160px;
   color: #20282d;
   font-family: Inter, ui-sans-serif, system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
   font-synthesis: none;
@@ -45,17 +47,24 @@ button:disabled {
 .app-shell {
   background: #f5f6f6;
   min-height: 100vh;
-  overflow-x: clip;
 }
 
 .app-header {
-  align-items: center;
   background: #ffffff;
   border-bottom: 1px solid #d8dddf;
+}
+
+.header-content,
+.band-content {
+  margin: 0 auto;
+  width: min(calc(100% - var(--workspace-gutter-total)), var(--workspace-max));
+}
+
+.header-content {
+  align-items: center;
   display: flex;
   justify-content: space-between;
   min-height: 58px;
-  padding: 10px max(20px, calc((100% - 1160px) / 2));
 }
 
 .brand,
@@ -111,9 +120,7 @@ button:disabled {
 }
 
 .band-content {
-  margin: 0 auto;
-  max-width: 1160px;
-  padding: 20px max(20px, calc((100% - 1160px) / 2));
+  padding: 20px 0;
 }
 
 .system-content,
@@ -269,11 +276,15 @@ h3 {
   min-width: 0;
 }
 
-.control-label-row label,
+.control-title,
 .field-label > span {
   color: #3e4a50;
   font-size: 13px;
   font-weight: 700;
+}
+
+.control-title {
+  margin: 0;
 }
 
 .file-list {
@@ -339,20 +350,29 @@ h3 {
   color: #b42318;
 }
 
-.progress-track {
-  background: #e0e5e6;
+.task-progress {
+  appearance: none;
+  background: transparent;
+  border: 0;
   border-radius: 4px;
+  display: block;
   height: 8px;
   margin-top: 14px;
   overflow: hidden;
+  width: 100%;
 }
 
-.progress-track span {
+.task-progress::-webkit-progress-bar {
+  background: #e0e5e6;
+}
+
+.task-progress::-webkit-progress-value {
   background: #1769aa;
-  display: block;
-  height: 100%;
-  max-width: 100%;
   transition: width 160ms ease-out;
+}
+
+.task-progress::-moz-progress-bar {
+  background: #1769aa;
 }
 
 .task-warning {
@@ -434,10 +454,23 @@ h3 {
   margin: 0;
 }
 
+.visually-hidden {
+  clip: rect(0 0 0 0);
+  clip-path: inset(50%);
+  height: 1px;
+  overflow: hidden;
+  position: absolute;
+  white-space: nowrap;
+  width: 1px;
+}
+
 @media (max-width: 639px) {
-  .app-header {
+  :root {
+    --workspace-gutter-total: 32px;
+  }
+
+  .header-content {
     min-height: 54px;
-    padding: 8px 16px;
   }
 
   .brand h1 {
@@ -445,7 +478,7 @@ h3 {
   }
 
   .band-content {
-    padding: 18px 16px;
+    padding: 18px 0;
   }
 
   .system-content {
