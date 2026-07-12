@@ -1,9 +1,9 @@
-import { existsSync } from "node:fs";
+import { existsSync, realpathSync } from "node:fs";
 import { mkdtemp, rm } from "node:fs/promises";
 import type { ChildProcess } from "node:child_process";
 import { createRequire } from "node:module";
 import { tmpdir } from "node:os";
-import { dirname, join } from "node:path";
+import { dirname, isAbsolute, join, relative, sep } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
 
@@ -13,7 +13,26 @@ import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { createServer, type ViteDevServer } from "vite";
 
 const projectRequire = createRequire(import.meta.url);
-const electronExecutable = projectRequire("electron") as string;
+const electronPackageManifest = projectRequire.resolve("electron/package.json");
+const electronPackageRoot = dirname(electronPackageManifest);
+const electronDistRoot = realpathSync(join(electronPackageRoot, "dist"));
+const electronExecutable = realpathSync(projectRequire("electron") as string);
+const executableWithinDist = relative(electronDistRoot, electronExecutable);
+const electronPackageVersion = (
+  projectRequire(electronPackageManifest) as { version?: unknown }
+).version;
+
+if (
+  executableWithinDist === "" ||
+  executableWithinDist === ".." ||
+  executableWithinDist.startsWith(`..${sep}`) ||
+  isAbsolute(executableWithinDist)
+) {
+  throw new Error("Renderer layout Electron executable is outside the package dist directory");
+}
+if (electronPackageVersion !== "43.1.0") {
+  throw new Error("Renderer layout Electron package version is not pinned to 43.1.0");
+}
 const testDirectory = dirname(fileURLToPath(import.meta.url));
 const desktopRoot = join(testDirectory, "..");
 const electronMain = join(testDirectory, "fixtures", "renderer-layout-electron-main.cjs");
@@ -187,6 +206,10 @@ describe("onePix renderer Electron layout fixture", () => {
             sandbox: preferences.sandbox,
           };
         });
+        const runtimeIdentity = await application.evaluate(() => ({
+          electronVersion: process.versions.electron,
+          executablePath: process.execPath,
+        }));
         const geometry = await page.evaluate(({ expectedLayout, viewportWidth }) => {
           type Box = { bottom: number; height: number; left: number; right: number; top: number; width: number };
           const box = (element: Element | null): Box | undefined => {
@@ -268,6 +291,8 @@ describe("onePix renderer Electron layout fixture", () => {
         }, { expectedLayout: layout, viewportWidth: width });
 
         expect(security).toEqual({ contextIsolation: true, nodeIntegration: false, sandbox: true });
+        expect(runtimeIdentity.electronVersion).toBe(electronPackageVersion);
+        expect(realpathSync(runtimeIdentity.executablePath)).toBe(electronExecutable);
         expect(geometry.apiKeys).toEqual(["dialog", "health", "settings", "task"]);
         expect(geometry.hasProcess).toBe(false);
         expect(geometry.hasRequire).toBe(false);

@@ -15,6 +15,7 @@
     "check": "pnpm typecheck && pnpm test",
     "dev": "pnpm --filter @onepix/desktop dev",
     "test": "vitest run",
+    "test:renderer-layout": "vitest run --config vitest.renderer-layout.config.ts",
     "test:watch": "vitest",
     "typecheck": "tsc -p tsconfig.json --noEmit --pretty false"
   },
