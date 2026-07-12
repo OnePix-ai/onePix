@@ -1,11 +1,11 @@
+import { statSync } from "node:fs";
 import { access, mkdtemp, readdir, readFile, rm, stat } from "node:fs/promises";
-import { createServer } from "node:net";
 import { tmpdir } from "node:os";
 import { basename, join, relative, resolve, sep } from "node:path";
 import { spawn } from "node:child_process";
 import { fileURLToPath } from "node:url";
 
-import { extractFile, listPackage } from "@electron/asar";
+import { extractFile, getRawHeader, listPackage } from "@electron/asar";
 
 const REQUIRED_ASAR_ENTRIES = [
   "package.json",
@@ -23,8 +23,15 @@ const ALLOWED_ASAR_DIRECTORIES = new Set([
   "out/renderer/assets",
 ]);
 const ALLOWED_ASAR_FILE = /^(?:package\.json|out\/main\/(?:index|utility)\.js|out\/main\/chunks\/[A-Za-z0-9_-]+\.js|out\/preload\/index\.mjs|out\/renderer\/index\.html|out\/renderer\/assets\/[A-Za-z0-9_.-]+\.(?:css|js))$/u;
-const PYTHON_PATH = /(^|\/)(?:__pycache__\/|python(?:[._/-]|$)|[^/]+\.py(?:[co])?$)/iu;
-const PYTHON_REFERENCE = /\bpython(?:3(?:\.exe)?)?\b/iu;
+const PYTHON_SOURCE_NAME = /\.py(?:c|o)?$/iu;
+const PYTHON_RUNTIME_NAME = /^(?:(?:lib)?python(?:w)?(?:\d+(?:[._]?\d+)*)?(?:\.exe|\.dll|\.dylib|\.so(?:\.\d+)*|\.zip)?|py(?:\.exe)?|pyvenv\.cfg)$/iu;
+const PYTHON_RUNTIME_DIRECTORY = /^(?:__pycache__|dist-packages|site-packages)$/iu;
+const PYTHON_REFERENCE = /(?:\bpythonw?(?:\d+(?:\.\d+)*)?(?:\.exe)?\b|\bpy\.exe\b|(["'`])py\1)/iu;
+const EXPECTED_APP_METADATA = Object.freeze({
+  main: "out/main/index.js",
+  name: "@onepix/desktop",
+  version: "0.1.0",
+});
 const TEXT_EXTENSIONS = new Set([
   ".cjs",
   ".css",
@@ -61,13 +68,19 @@ async function main() {
   await verifyPackage(resolve(command));
 }
 
-async function verifyPackage(packageRoot) {
+async function verifyPackage(packageRoot, expectedArchive) {
   const failures = [];
   const archives = await findFiles(packageRoot, (path) => basename(path) === "app.asar");
 
   await inspectFilesystem(packageRoot, packageRoot, failures, false);
-  if (archives.length === 0) {
-    failures.push("missing app.asar");
+  if (archives.length !== 1) {
+    failures.push(`expected exactly one app.asar, found ${archives.length}`);
+  }
+  if (
+    expectedArchive !== undefined &&
+    !archives.some((archivePath) => resolve(archivePath) === resolve(expectedArchive))
+  ) {
+    failures.push(`smoked executable is not associated with ${expectedArchive}`);
   }
   for (const archivePath of archives) {
     inspectAsar(archivePath, packageRoot, failures);
@@ -82,10 +95,35 @@ async function verifyPackage(packageRoot) {
 
 function inspectAsar(archivePath, packageRoot, failures) {
   const archiveLabel = relative(packageRoot, archivePath) || basename(archivePath);
+  const rawHeader = getRawHeader(archivePath);
+  const expectedArchiveSize = 8 + rawHeader.headerSize + packedExtent(rawHeader.header);
+  const actualArchiveSize = statSync(archivePath).size;
+  if (actualArchiveSize < expectedArchiveSize) {
+    failures.push(
+      `${archiveLabel}: archive is truncated (${actualArchiveSize} < ${expectedArchiveSize})`,
+    );
+  }
+  for (const linkPath of asarLinkPaths(rawHeader.header)) {
+    failures.push(`${archiveLabel}: ${linkPath}: forbidden symbolic link`);
+  }
   const entries = listPackage(archivePath, { isPack: false }).map(normalizeArchiveEntry);
   for (const requiredEntry of REQUIRED_ASAR_ENTRIES) {
     if (!entries.includes(requiredEntry)) {
       failures.push(`${archiveLabel}: missing required entry ${requiredEntry}`);
+      continue;
+    }
+    try {
+      const contents = extractFile(archivePath, requiredEntry);
+      if (contents.length === 0) {
+        failures.push(`${archiveLabel}: required entry is empty ${requiredEntry}`);
+      }
+      if (requiredEntry === "package.json") {
+        validatePackagedMetadata(contents, archiveLabel);
+      }
+    } catch (error) {
+      failures.push(
+        `${archiveLabel}: unable to extract required entry ${requiredEntry}: ${errorMessage(error)}`,
+      );
     }
   }
   for (const entry of entries) {
@@ -97,8 +135,61 @@ function inspectAsar(archivePath, packageRoot, failures) {
       failures.push(`${archiveLabel}: forbidden Python artifact ${entry}`);
       continue;
     }
-    if (isTextPath(entry) && archiveEntryContainsPython(archivePath, entry)) {
-      failures.push(`${archiveLabel}: forbidden Python invocation ${entry}`);
+    if (isTextPath(entry)) {
+      try {
+        if (archiveEntryContainsPython(archivePath, entry)) {
+          failures.push(`${archiveLabel}: forbidden Python invocation ${entry}`);
+        }
+      } catch (error) {
+        failures.push(
+          `${archiveLabel}: unable to inspect app.asar entry ${entry}: ${errorMessage(error)}`,
+        );
+      }
+    }
+  }
+}
+
+function packedExtent(entry) {
+  if (entry !== null && typeof entry === "object" && "files" in entry) {
+    return Math.max(0, ...Object.values(entry.files).map(packedExtent));
+  }
+  if (
+    entry !== null &&
+    typeof entry === "object" &&
+    entry.unpacked !== true &&
+    typeof entry.offset === "string" &&
+    typeof entry.size === "number"
+  ) {
+    const offset = Number.parseInt(entry.offset, 10);
+    return Number.isSafeInteger(offset) && offset >= 0 ? offset + entry.size : 0;
+  }
+  return 0;
+}
+
+function asarLinkPaths(entry, prefix = "") {
+  if (entry !== null && typeof entry === "object" && typeof entry.link === "string") {
+    return [prefix];
+  }
+  if (entry !== null && typeof entry === "object" && "files" in entry) {
+    return Object.entries(entry.files).flatMap(([name, child]) =>
+      asarLinkPaths(child, prefix === "" ? name : `${prefix}/${name}`),
+    );
+  }
+  return [];
+}
+
+function validatePackagedMetadata(contents, archiveLabel) {
+  let metadata;
+  try {
+    metadata = JSON.parse(contents.toString("utf8"));
+  } catch (error) {
+    throw new Error(`${archiveLabel}: package.json metadata is invalid: ${errorMessage(error)}`);
+  }
+  for (const [key, expectedValue] of Object.entries(EXPECTED_APP_METADATA)) {
+    if (metadata?.[key] !== expectedValue) {
+      throw new Error(
+        `${archiveLabel}: package.json metadata ${key} must be ${expectedValue}`,
+      );
     }
   }
 }
@@ -118,11 +209,22 @@ async function inspectAsarUnpacked(archivePath, packageRoot, failures) {
 }
 
 async function inspectFilesystem(root, packageRoot, failures, inspectText) {
-  for (const filePath of await findFiles(root, () => true)) {
+  for (const entry of await findFilesystemEntries(root)) {
+    const filePath = entry.path;
     if (basename(filePath) === "app.asar") {
       continue;
     }
     const label = relative(packageRoot, filePath) || basename(filePath);
+    if (entry.type === "symlink") {
+      if (inspectText || isForbiddenPythonPath(label)) {
+        failures.push(`${label}: forbidden symbolic link`);
+      }
+      continue;
+    }
+    if (entry.type === "special") {
+      failures.push(`${label}: unsupported filesystem entry`);
+      continue;
+    }
     if (isForbiddenPythonPath(label)) {
       failures.push(`${label}: forbidden Python artifact`);
       continue;
@@ -131,6 +233,29 @@ async function inspectFilesystem(root, packageRoot, failures, inspectText) {
       failures.push(`${label}: forbidden Python invocation`);
     }
   }
+}
+
+async function findFilesystemEntries(root) {
+  const results = [];
+  let entries;
+  try {
+    entries = await readdir(root, { withFileTypes: true });
+  } catch (error) {
+    throw new Error(`Unable to inspect package root ${root}: ${errorMessage(error)}`);
+  }
+  for (const entry of entries) {
+    const entryPath = join(root, entry.name);
+    if (entry.isDirectory()) {
+      results.push(...await findFilesystemEntries(entryPath));
+    } else if (entry.isFile()) {
+      results.push({ path: entryPath, type: "file" });
+    } else if (entry.isSymbolicLink()) {
+      results.push({ path: entryPath, type: "symlink" });
+    } else {
+      results.push({ path: entryPath, type: "special" });
+    }
+  }
+  return results;
 }
 
 async function findFiles(root, predicate) {
@@ -158,7 +283,15 @@ function normalizeArchiveEntry(entry) {
 }
 
 function isForbiddenPythonPath(path) {
-  return PYTHON_PATH.test(normalizeArchiveEntry(path));
+  return normalizeArchiveEntry(path)
+    .split("/")
+    .filter(Boolean)
+    .some(
+      (segment) =>
+        PYTHON_SOURCE_NAME.test(segment) ||
+        PYTHON_RUNTIME_NAME.test(segment) ||
+        PYTHON_RUNTIME_DIRECTORY.test(segment),
+    );
 }
 
 function isTextPath(path) {
@@ -167,32 +300,29 @@ function isTextPath(path) {
 }
 
 function archiveEntryContainsPython(archivePath, entry) {
-  try {
-    return PYTHON_REFERENCE.test(extractFile(archivePath, entry).toString("utf8"));
-  } catch {
-    return false;
-  }
+  return PYTHON_REFERENCE.test(extractFile(archivePath, entry).toString("utf8"));
 }
 
 async function fileContainsPython(path) {
-  try {
-    const contents = await readFile(path, "utf8");
-    return PYTHON_REFERENCE.test(contents);
-  } catch {
-    return false;
-  }
+  const contents = await readFile(path, "utf8");
+  return PYTHON_REFERENCE.test(contents);
+}
+
+function errorMessage(error) {
+  return error instanceof Error ? error.message : String(error);
 }
 
 async function smokeUnpackedApplication(packageRoot) {
   const executable = await findUnpackedExecutable(packageRoot);
-  const remoteDebuggingPort = await reserveTcpPort();
+  await verifyPackage(packageRoot, archiveForExecutable(executable));
   const profilePath = await mkdtemp(join(tmpdir(), "onepix-package-smoke-"));
   const output = [];
   let child;
+  let smokeFailure;
   try {
     child = spawn(
       executable,
-      [`--remote-debugging-port=${remoteDebuggingPort}`, `--user-data-dir=${profilePath}`],
+      ["--remote-debugging-port=0", `--user-data-dir=${profilePath}`],
       {
         detached: process.platform !== "win32",
         env: { ...process.env, ELECTRON_ENABLE_LOGGING: "1" },
@@ -202,7 +332,12 @@ async function smokeUnpackedApplication(packageRoot) {
     child.stdout.on("data", (chunk) => output.push(chunk.toString("utf8")));
     child.stderr.on("data", (chunk) => output.push(chunk.toString("utf8")));
 
-    await waitForRendererHealth(remoteDebuggingPort, child, output);
+    const spawnFailure = new Promise((_, reject) => {
+      child.once("error", (error) =>
+        reject(new Error(`Unable to launch unpacked app: ${errorMessage(error)}`)),
+      );
+    });
+    await Promise.race([waitForRendererHealth(child, output), spawnFailure]);
     if (child.exitCode !== null || child.signalCode !== null) {
       throw new Error("Unpacked app exited before the smoke window completed");
     }
@@ -210,16 +345,48 @@ async function smokeUnpackedApplication(packageRoot) {
     if (child.exitCode !== null || child.signalCode !== null) {
       throw new Error("Unpacked app did not remain alive during the smoke window");
     }
-    console.log(`Native unpacked-app smoke passed for ${executable}.`);
-  } finally {
-    if (child !== undefined) {
+  } catch (error) {
+    smokeFailure = error;
+  }
+
+  let cleanupFailure;
+  if (child !== undefined) {
+    try {
       await terminateProcessTree(child);
-    }
-    await rm(profilePath, { force: true, recursive: true });
-    if (output.length > 0) {
-      process.stderr.write(output.join(""));
+    } catch (error) {
+      cleanupFailure = error;
     }
   }
+  if (cleanupFailure === undefined) {
+    await rm(profilePath, { force: true, recursive: true });
+  }
+  if (
+    output.length > 0 &&
+    (smokeFailure !== undefined || cleanupFailure !== undefined)
+  ) {
+    process.stderr.write(output.join(""));
+  }
+  if (smokeFailure !== undefined && cleanupFailure !== undefined) {
+    throw new AggregateError(
+      [smokeFailure, cleanupFailure],
+      `Unpacked smoke and cleanup failed; profile retained at ${profilePath}`,
+    );
+  }
+  if (cleanupFailure !== undefined) {
+    throw new Error(
+      `Unpacked smoke cleanup failed; profile retained at ${profilePath}: ${errorMessage(cleanupFailure)}`,
+    );
+  }
+  if (smokeFailure !== undefined) {
+    throw smokeFailure;
+  }
+  console.log(`Native unpacked-app smoke passed for ${executable}.`);
+}
+
+function archiveForExecutable(executable) {
+  return process.platform === "win32"
+    ? resolve(executable, "..", "resources", "app.asar")
+    : resolve(executable, "..", "..", "Resources", "app.asar");
 }
 
 async function findUnpackedExecutable(packageRoot) {
@@ -239,28 +406,18 @@ async function findUnpackedExecutable(packageRoot) {
   return executable;
 }
 
-async function reserveTcpPort() {
-  const server = createServer();
-  await new Promise((resolve, reject) => {
-    server.once("error", reject);
-    server.listen(0, "127.0.0.1", resolve);
-  });
-  const address = server.address();
-  await new Promise((resolve, reject) => server.close((error) => error ? reject(error) : resolve()));
-  if (typeof address !== "object" || address === null) {
-    throw new Error("Unable to reserve a local DevTools port");
-  }
-  return address.port;
-}
-
-async function waitForRendererHealth(port, child, output) {
+async function waitForRendererHealth(child, output) {
   const deadline = Date.now() + SMOKE_TIMEOUT_MS;
-  let lastProbeError = "Renderer target has not appeared";
+  let lastProbeError = "DevTools endpoint has not appeared";
   while (Date.now() < deadline) {
     if (child.exitCode !== null || child.signalCode !== null) {
       throw new Error(`Unpacked app exited before renderer health: ${output.join("")}`);
     }
     try {
+      const port = parseDevToolsPort(output.join(""));
+      if (port === undefined) {
+        throw new Error("DevTools endpoint has not appeared");
+      }
       const response = await fetch(`http://127.0.0.1:${port}/json/list`, {
         signal: AbortSignal.timeout(1_000),
       });
@@ -292,6 +449,17 @@ async function waitForRendererHealth(port, child, output) {
   );
 }
 
+export function parseDevToolsPort(output) {
+  const match = output.match(
+    /DevTools listening on ws:\/\/127\.0\.0\.1:(\d+)\/devtools\/browser\//u,
+  );
+  if (match === null) {
+    return undefined;
+  }
+  const port = Number.parseInt(match[1], 10);
+  return Number.isSafeInteger(port) && port >= 1 && port <= 65_535 ? port : undefined;
+}
+
 async function evaluateRendererProbe(webSocketDebuggerUrl) {
   if (typeof globalThis.WebSocket !== "function") {
     throw new Error("This Node runtime does not provide WebSocket for the CDP smoke probe");
@@ -313,7 +481,11 @@ async function evaluateRendererProbe(webSocketDebuggerUrl) {
         ipcRenderer: typeof candidate.ipcRenderer,
         process: typeof candidate.process,
         require: typeof candidate.require,
+        title: candidate.document.title,
         url: candidate.location.href,
+        workbenchReady:
+          candidate.document.querySelector('main[aria-label="onePix workbench"]')
+            ?.textContent?.trim().length > 0,
       };
     })()
   `;
@@ -392,6 +564,12 @@ export function validateRendererProbe(probe) {
   if (probe.health?.ok !== true) {
     throw new Error("Renderer smoke probe could not reach healthy Utility IPC");
   }
+  if (probe.title !== "onePix / 一素") {
+    throw new Error(`Renderer smoke probe found an unexpected title: ${String(probe.title)}`);
+  }
+  if (probe.workbenchReady !== true) {
+    throw new Error("Renderer smoke probe did not find the mounted onePix workbench");
+  }
   for (const globalName of ["electron", "ipcRenderer", "process", "require"]) {
     if (probe[globalName] !== "undefined") {
       throw new Error(`Renderer smoke probe exposed forbidden global ${globalName}`);
@@ -400,37 +578,101 @@ export function validateRendererProbe(probe) {
 }
 
 async function terminateProcessTree(child) {
-  if (child.exitCode !== null || child.signalCode !== null || child.pid === undefined) {
+  if (child.pid === undefined) {
     return;
   }
+  const pid = child.pid;
   if (process.platform === "win32") {
-    await new Promise((resolve) => {
-      const taskkill = spawn("taskkill", ["/pid", String(child.pid), "/T", "/F"], { stdio: "ignore" });
-      taskkill.once("close", resolve);
-      taskkill.once("error", resolve);
-    });
-  } else {
-    try {
-      process.kill(-child.pid, "SIGTERM");
-    } catch {
-      child.kill("SIGTERM");
+    if (child.exitCode === null && child.signalCode === null) {
+      await runTaskkill(pid);
+    }
+    if (!(await waitForProcessTreeExit(child, pid, PROCESS_EXIT_TIMEOUT_MS))) {
+      throw new Error(`Windows process tree ${pid} did not exit after taskkill`);
+    }
+    return;
+  }
+
+  signalProcessGroup(child, pid, "SIGTERM");
+  if (await waitForProcessTreeExit(child, pid, PROCESS_EXIT_TIMEOUT_MS)) {
+    return;
+  }
+  signalProcessGroup(child, pid, "SIGKILL");
+  if (!(await waitForProcessTreeExit(child, pid, PROCESS_EXIT_TIMEOUT_MS))) {
+    throw new Error(`POSIX process group ${pid} did not exit after SIGKILL`);
+  }
+}
+
+async function runTaskkill(pid) {
+  const taskkill = spawn("taskkill", ["/pid", String(pid), "/T", "/F"], {
+    stdio: "ignore",
+  });
+  const result = await waitForChildClose(taskkill, PROCESS_EXIT_TIMEOUT_MS);
+  if (result === undefined) {
+    taskkill.kill();
+    await waitForChildClose(taskkill, PROCESS_EXIT_TIMEOUT_MS);
+    throw new Error(`taskkill timed out for process tree ${pid}`);
+  }
+  if (result !== 0) {
+    throw new Error(`taskkill exited with code ${result} for process tree ${pid}`);
+  }
+}
+
+function signalProcessGroup(child, pid, signal) {
+  try {
+    process.kill(-pid, signal);
+  } catch (error) {
+    if (error?.code !== "ESRCH" && !child.kill(signal)) {
+      throw new Error(`Unable to send ${signal} to process group ${pid}`);
     }
   }
-  await Promise.race([
-    new Promise((resolve) => child.once("close", resolve)),
-    delay(PROCESS_EXIT_TIMEOUT_MS),
-  ]);
-  if (child.exitCode === null && child.signalCode === null) {
-    if (process.platform === "win32") {
-      child.kill();
-    } else {
-      try {
-        process.kill(-child.pid, "SIGKILL");
-      } catch {
-        child.kill("SIGKILL");
-      }
+}
+
+async function waitForProcessTreeExit(child, pid, timeoutMs) {
+  const deadline = Date.now() + timeoutMs;
+  while (Date.now() < deadline) {
+    if (
+      child.exitCode !== null &&
+      !posixProcessGroupExists(pid)
+    ) {
+      return true;
     }
+    if (child.signalCode !== null && !posixProcessGroupExists(pid)) {
+      return true;
+    }
+    await delay(50);
   }
+  return false;
+}
+
+function posixProcessGroupExists(pid) {
+  if (process.platform === "win32") {
+    return false;
+  }
+  try {
+    process.kill(-pid, 0);
+    return true;
+  } catch (error) {
+    return error?.code !== "ESRCH";
+  }
+}
+
+async function waitForChildClose(child, timeoutMs) {
+  if (child.exitCode !== null) {
+    return child.exitCode;
+  }
+  return new Promise((resolveClose) => {
+    const finish = (value) => {
+      clearTimeout(timeout);
+      child.removeListener("close", onClose);
+      child.removeListener("error", onError);
+      resolveClose(value);
+    };
+    const onClose = (code) => finish(code ?? 0);
+    const onError = () => finish(-1);
+    const timeout = setTimeout(() => finish(undefined), timeoutMs);
+    child.once("close", onClose);
+    child.once("error", onError);
+  });
 }
 
 function delay(milliseconds) {

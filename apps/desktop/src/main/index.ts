@@ -50,6 +50,7 @@ import {
   registerProtocolHandlers,
   type ProtocolRegistration,
 } from "./protocols.js";
+import { resolveRendererRoot } from "./renderer-root.js";
 import {
   installSessionPolicy,
   trustedAppOrigin,
@@ -139,7 +140,7 @@ async function bootstrap(): Promise<void> {
 
   const appRoot = normalize(app.getAppPath());
   const rendererRoot = await canonicalizeProtocolRoot(
-    join(appRoot, "out", "renderer"),
+    resolveRendererRoot(appRoot, app.isPackaged),
   );
   ownership.protocols = registerProtocolHandlers({
     protocol: {
