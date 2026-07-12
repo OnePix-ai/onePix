@@ -6,6 +6,8 @@ import {
   type IpcResponse,
 } from "@onepix/contracts";
 
+import { sanitizeSettingsForRenderer } from "../shared/settings-sanitizer.js";
+
 type IpcSuccessValue<Channel extends IpcChannel> = Extract<
   IpcResponse<Channel>,
   { ok: true }
@@ -363,9 +365,14 @@ export function createOnePixApi(port: IpcRendererPort): OnePixApi {
       subscribe,
     },
     settings: {
-      get: async () => (await invoke(ipcChannels.settingsGet, {})).settings,
+      get: async () =>
+        sanitizeSettingsForRenderer(
+          (await invoke(ipcChannels.settingsGet, {})).settings,
+        ) as IpcSuccessValue<typeof ipcChannels.settingsGet>["settings"],
       update: async (settings) =>
-        (await invoke(ipcChannels.settingsUpdate, { settings })).settings,
+        sanitizeSettingsForRenderer(
+          (await invoke(ipcChannels.settingsUpdate, { settings })).settings,
+        ) as IpcSuccessValue<typeof ipcChannels.settingsUpdate>["settings"],
     },
     dialog: {
       selectFiles: async () => (await invoke(ipcChannels.dialogSelectFiles, {})).paths,

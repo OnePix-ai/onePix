@@ -3,6 +3,8 @@ import { z } from "zod";
 import { ipcErrorSchema, taskIdSchema } from "./ipc.js";
 import { progressEventSchema } from "./progress-event.js";
 
+export const utilityStartupRequestId = "utility_startup";
+
 const utilityEnvelope = {
   request_id: z.string().min(1),
   schema_version: z.literal(1),

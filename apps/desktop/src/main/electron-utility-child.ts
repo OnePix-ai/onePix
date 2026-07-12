@@ -6,11 +6,17 @@ import type { UtilityChild } from "./utility-supervisor.js";
 
 type ProcessListener = (...args: never[]) => void;
 
+interface DrainableStream {
+  resume(): unknown;
+}
+
 export interface ElectronUtilityProcess {
   kill(): boolean;
   off(event: "exit" | "message", listener: ProcessListener): unknown;
   on(event: "exit" | "message", listener: ProcessListener): unknown;
   postMessage(message: unknown): void;
+  readonly stderr?: DrainableStream | null;
+  readonly stdout?: DrainableStream | null;
 }
 
 export interface UtilityProcessForkAdapter {
@@ -40,10 +46,12 @@ export function forkElectronUtilityChild(
       stdio: "pipe",
     },
   );
+  process.stdout?.resume();
+  process.stderr?.resume();
 
   return {
-    kill(): void {
-      process.kill();
+    kill(): boolean {
+      return process.kill();
     },
     onExit(listener): () => void {
       const receive = ((code: number) => listener(code)) as ProcessListener;

@@ -1,4 +1,5 @@
-import { mkdir, writeFile } from "node:fs/promises";
+import { mkdir, readFile, readdir, writeFile } from "node:fs/promises";
+import type { Dirent } from "node:fs";
 import { createRequire } from "node:module";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -22,6 +23,18 @@ interface ElectronFixtures {
   electronApp: ElectronApplication;
   inputFilePath: string;
   page: Page;
+  profilePath: string;
+  runtimeLog: string[];
+}
+
+interface MainDiagnosticsSnapshot {
+  activeSenders: number;
+  activeTaskSubscriptions: number;
+  blockedNavigationUrls: string[];
+  restoreFailures: number;
+  trustedDocumentGeneration: number;
+  webContentsId: number | undefined;
+  windowId: number | undefined;
 }
 
 const test = base.extend<ElectronFixtures>({
@@ -31,9 +44,15 @@ const test = base.extend<ElectronFixtures>({
     await writeFile(inputFilePath, "onepix e2e fixture");
     await use(inputFilePath);
   },
-  electronApp: async ({}, use, testInfo) => {
+  profilePath: async ({}, use, testInfo) => {
     const profilePath = testInfo.outputPath("profile");
     await mkdir(profilePath, { recursive: true });
+    await use(profilePath);
+  },
+  runtimeLog: async ({}, use) => {
+    await use([]);
+  },
+  electronApp: async ({ profilePath, runtimeLog }, use) => {
     const electronApp = await electron.launch({
       args: [desktopRoot, `--user-data-dir=${profilePath}`],
       cwd: repositoryRoot,
@@ -43,10 +62,16 @@ const test = base.extend<ElectronFixtures>({
         ONEPIX_E2E_TEST_MODE: "1",
       },
     });
+    const stderr = electronApp.process().stderr;
+    const captureStderr = (value: Buffer): void => {
+      runtimeLog.push(value.toString("utf8"));
+    };
+    stderr?.on("data", captureStderr);
     try {
       await use(electronApp);
     } finally {
       await electronApp.close().catch(() => undefined);
+      stderr?.off("data", captureStderr);
     }
   },
   page: async ({ electronApp }, use) => {
@@ -160,6 +185,55 @@ async function currentWindowId(
   });
 }
 
+async function mainDiagnostics(
+  electronApp: ElectronApplication,
+): Promise<MainDiagnosticsSnapshot> {
+  return electronApp.evaluate(({ app }) => {
+    const diagnostics = (
+      app as typeof app & Record<symbol, unknown>
+    )[Symbol.for("onepix.e2e.desktop-diagnostics.v1")];
+    if (
+      diagnostics === null ||
+      typeof diagnostics !== "object" ||
+      !("snapshot" in diagnostics) ||
+      typeof diagnostics.snapshot !== "function"
+    ) {
+      throw new Error("Desktop diagnostics hook is unavailable");
+    }
+    return diagnostics.snapshot() as MainDiagnosticsSnapshot;
+  });
+}
+
+async function filesContaining(
+  root: string,
+  needle: string,
+  relative = "",
+): Promise<string[]> {
+  const matches: string[] = [];
+  let entries: Dirent<string>[];
+  try {
+    entries = await readdir(join(root, relative), { withFileTypes: true });
+  } catch {
+    return matches;
+  }
+  for (const entry of entries) {
+    const child = join(relative, entry.name);
+    if (entry.isDirectory()) {
+      matches.push(...await filesContaining(root, needle, child));
+    } else if (entry.isFile()) {
+      try {
+        const bytes = await readFile(join(root, child));
+        if (bytes.includes(Buffer.from(needle, "utf8"))) {
+          matches.push(child);
+        }
+      } catch {
+        // Files removed by Chromium during shutdown do not contain durable app state.
+      }
+    }
+  }
+  return matches;
+}
+
 async function expectContainedWorkbench(page: Page): Promise<void> {
   const geometry = await page.evaluate(() => {
     const box = (selector: string): DOMRect | undefined =>
@@ -199,21 +273,139 @@ async function expectContainedWorkbench(page: Page): Promise<void> {
   expect(geometry.textLength).toBeGreaterThan(50);
 }
 
-test("blocks external main-frame navigation", async ({ electronApp, page }) => {
+test("blocks hostile navigation and restores a later trusted document", async ({
+  electronApp,
+  page,
+}) => {
   await expectSecureLaunch(electronApp, page);
-  const windowId = await currentWindowId(electronApp);
-  expect(windowId).toBeGreaterThan(0);
+  const initial = await mainDiagnostics(electronApp);
+  expect(initial.windowId).toBeGreaterThan(0);
+  expect(initial.webContentsId).toBeGreaterThan(0);
 
-  await page.evaluate(() => {
-    window.location.assign("https://fixture.invalid/navigation-probe");
-  });
-  await expect.poll(() => page.url()).toBe(trustedAppUrl);
-  await expect(page.getByRole("main", { name: "onePix workbench" })).toBeVisible();
+  for (const hostileUrl of [
+    "https://fixture.invalid/navigation-probe",
+    "onepix://app/not-the-entry.html",
+    "onepix://app/index.html?debug=1",
+  ]) {
+    await page.evaluate(() => {
+      const dispose = window.onePix.task.subscribe(
+        "task_navigation_probe",
+        () => undefined,
+      );
+      Object.defineProperty(window, "__onePixNavigationSubscription", {
+        configurable: true,
+        value: dispose,
+      });
+    });
+    await expect.poll(async () =>
+      (await mainDiagnostics(electronApp)).activeTaskSubscriptions,
+    ).toBe(1);
+    const before = await mainDiagnostics(electronApp);
+    const priorObservations = before.blockedNavigationUrls.filter(
+      (url) => url === hostileUrl,
+    ).length;
+
+    await page.evaluate((url) => {
+      window.location.assign(url);
+    }, hostileUrl);
+
+    await expect.poll(async () => {
+      const snapshot = await mainDiagnostics(electronApp);
+      return {
+        observed: snapshot.blockedNavigationUrls.filter(
+          (url) => url === hostileUrl,
+        ).length > priorObservations,
+        trustedDocumentAdvanced:
+          snapshot.trustedDocumentGeneration > before.trustedDocumentGeneration,
+      };
+    }).toEqual({ observed: true, trustedDocumentAdvanced: true });
+    await expect.poll(async () =>
+      (await mainDiagnostics(electronApp)).activeTaskSubscriptions,
+    ).toBe(0);
+
+    const restored = await mainDiagnostics(electronApp);
+    expect(restored.windowId).toBe(initial.windowId);
+    expect(restored.webContentsId).toBe(initial.webContentsId);
+    expect(restored.restoreFailures).toBe(0);
+    expect(page.url()).toBe(trustedAppUrl);
+    await expect(page.getByRole("main", { name: "onePix workbench" })).toBeVisible();
+  }
+
   expect(page.isClosed()).toBe(false);
   expect(
     await electronApp.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows().length),
   ).toBe(1);
-  expect(await currentWindowId(electronApp)).toBe(windowId);
+});
+
+test("persists settings and encrypted credentials without echo", async ({
+  electronApp,
+  page,
+  profilePath,
+  runtimeLog,
+}) => {
+  await expectSecureLaunch(electronApp, page);
+  const providerUrl = "https://persisted.onepix.invalid/v1";
+  const secret = "onepix-e2e-provider-secret-7f93c2";
+
+  const directUpdate = await page.evaluate(
+    async ({ providerUrl: url, secret: apiKey }) =>
+      window.onePix.settings.update({ api_key: apiKey, provider_url: url }),
+    { providerUrl, secret },
+  );
+  expect(directUpdate).toEqual({
+    api_key_configured: true,
+    provider_url: providerUrl,
+  });
+  expect(JSON.stringify(directUpdate)).not.toContain(secret);
+
+  await page.getByLabel("Provider URL").fill(providerUrl);
+  await page.getByLabel("API key").fill(secret);
+  await page.getByRole("button", { name: "Save settings" }).click();
+  await expect(page.getByText("Settings saved")).toBeVisible();
+  await expect(page.getByLabel("API key")).toHaveValue("");
+  expect(await page.locator("body").textContent()).not.toContain(secret);
+  const loaded = await page.evaluate(() => window.onePix.settings.get());
+  expect(loaded).toEqual({
+    api_key_configured: true,
+    provider_url: providerUrl,
+  });
+  expect(JSON.stringify(loaded)).not.toContain(secret);
+
+  await electronApp.close();
+  expect(runtimeLog.join("\n")).not.toContain(secret);
+  expect(await filesContaining(profilePath, secret)).toEqual([]);
+
+  const relaunchLog: string[] = [];
+  const relaunched = await electron.launch({
+    args: [desktopRoot, `--user-data-dir=${profilePath}`],
+    cwd: repositoryRoot,
+    executablePath: electronExecutablePath,
+    env: {
+      ...process.env,
+      ONEPIX_E2E_TEST_MODE: "1",
+    },
+  });
+  const stderr = relaunched.process().stderr;
+  const captureStderr = (value: Buffer): void => {
+    relaunchLog.push(value.toString("utf8"));
+  };
+  stderr?.on("data", captureStderr);
+  try {
+    const relaunchedPage = await relaunched.firstWindow({ timeout: 10_000 });
+    await expectSecureLaunch(relaunched, relaunchedPage);
+    await expect.poll(() =>
+      relaunchedPage.evaluate(() => window.onePix.settings.get()),
+    ).toEqual({
+      api_key_configured: true,
+      provider_url: providerUrl,
+    });
+    expect(await relaunchedPage.locator("body").textContent()).not.toContain(secret);
+  } finally {
+    await relaunched.close().catch(() => undefined);
+    stderr?.off("data", captureStderr);
+  }
+  expect(relaunchLog.join("\n")).not.toContain(secret);
+  expect(await filesContaining(profilePath, secret)).toEqual([]);
 });
 
 test("survives a Utility crash in the same main window", async ({

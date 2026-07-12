@@ -268,6 +268,57 @@ describe("createOnePixApi", () => {
     });
   });
 
+  it("does not expose provider secrets from schema-valid settings responses", async () => {
+    const port = new FakeIpcRendererPort();
+    const api = createOnePixApi(port);
+    port.invokePlans.push(
+      {
+        ok: true,
+        value: {
+          settings: {
+            api_key: "loaded-api-secret",
+            api_key_configured: true,
+            nested: {
+              label: "ordinary",
+              refresh_token: "loaded-refresh-secret",
+            },
+            provider_url: "https://api.onepix.invalid",
+          },
+        },
+      },
+      {
+        ok: true,
+        value: {
+          settings: {
+            Authorization: "Bearer returned-secret",
+            api_key: "returned-api-secret",
+            api_key_configured: true,
+            provider_url: "https://updated.onepix.invalid",
+          },
+        },
+      },
+    );
+
+    const loaded = await api.settings.get();
+    const updated = await api.settings.update({
+      api_key: "submitted-secret",
+      provider_url: "https://updated.onepix.invalid",
+    });
+
+    expect(loaded).toEqual({
+      api_key_configured: true,
+      nested: { label: "ordinary" },
+      provider_url: "https://api.onepix.invalid",
+    });
+    expect(updated).toEqual({
+      api_key_configured: true,
+      provider_url: "https://updated.onepix.invalid",
+    });
+    expect(JSON.stringify({ loaded, updated })).not.toMatch(
+      /loaded-api-secret|loaded-refresh-secret|returned-secret|returned-api-secret|submitted-secret/,
+    );
+  });
+
   it("delivers only validated matching task events without envelope or Electron metadata", async () => {
     const port = new FakeIpcRendererPort();
     const callback = vi.fn();

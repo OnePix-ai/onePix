@@ -1,6 +1,7 @@
 import {
   utilityCommandSchema,
   utilityEventSchema,
+  utilityStartupRequestId,
   type UtilityEvent,
 } from "@onepix/contracts";
 
@@ -22,7 +23,6 @@ export interface UtilityRuntimeOptions {
 }
 
 const INVALID_REQUEST_ID = "invalid_command";
-const STARTUP_REQUEST_ID = "utility_startup";
 
 export function createUtilityRuntime(
   port: UtilityPort,
@@ -91,7 +91,7 @@ export function createUtilityRuntime(
   } else {
     try {
       post({
-        request_id: STARTUP_REQUEST_ID,
+        request_id: utilityStartupRequestId,
         schema_version: 1,
         timestamp: clock.now().toISOString(),
         type: "health.ready",

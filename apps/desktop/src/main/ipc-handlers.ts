@@ -12,6 +12,7 @@ import {
   type CurrentFrameResolver,
   type TrustedSenderSnapshot,
 } from "./sender-policy.js";
+import { sanitizeSettingsForRenderer } from "../shared/settings-sanitizer.js";
 
 type Dispose = () => void;
 
@@ -67,6 +68,10 @@ export interface IpcHandlerDependencies {
 
 interface Registration {
   readonly routes: ReadonlyMap<IpcChannel, IpcHandler>;
+  debugSnapshot(): {
+    activeSenders: number;
+    activeTaskSubscriptions: number;
+  };
   dispose(): void;
   retireAfterReplacement(): void;
 }
@@ -182,6 +187,19 @@ class HandlerRegistration implements Registration {
 
   get routes(): ReadonlyMap<IpcChannel, IpcHandler> {
     return this.#routes;
+  }
+
+  debugSnapshot(): { activeSenders: number; activeTaskSubscriptions: number } {
+    let activeTaskSubscriptions = 0;
+    for (const entry of this.#entries.values()) {
+      if (entry.active) {
+        activeTaskSubscriptions += entry.tasks.size;
+      }
+    }
+    return {
+      activeSenders: [...this.#entries.values()].filter((entry) => entry.active).length,
+      activeTaskSubscriptions,
+    };
   }
 
   activate(): void {
@@ -314,12 +332,18 @@ class HandlerRegistration implements Registration {
         return {};
       case ipcChannels.settingsGet:
         this.#requireActive();
-        return { settings: await this.#dependencies.settingsService.get() };
+        return {
+          settings: sanitizeSettingsForRenderer(
+            await this.#dependencies.settingsService.get(),
+          ),
+        };
       case ipcChannels.settingsUpdate:
         this.#requireActive();
         return {
-          settings: await this.#dependencies.settingsService.update(
-            (request as { settings: unknown }).settings,
+          settings: sanitizeSettingsForRenderer(
+            await this.#dependencies.settingsService.update(
+              (request as { settings: unknown }).settings,
+            ),
           ),
         };
       case ipcChannels.taskStart: {

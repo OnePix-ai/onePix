@@ -12,14 +12,14 @@ import {
   app,
   dialog,
   ipcMain,
-  net,
   protocol,
+  safeStorage,
   session,
   utilityProcess,
   webFrameMain,
-  type Session,
 } from "electron";
 
+import { createAtomicFileAdapter } from "./atomic-file-adapter.js";
 import {
   createMainWindow,
   type BrowserWindowOptions,
@@ -27,6 +27,7 @@ import {
   type MainWindowController,
 } from "./create-main-window.js";
 import { DialogService } from "./dialog-service.js";
+import { CredentialService } from "./credential-service.js";
 import {
   ElectronIpcMainAdapter,
   createElectronCurrentFrameResolver,
@@ -37,6 +38,10 @@ import {
   type UtilityProcessForkAdapter,
 } from "./electron-utility-child.js";
 import {
+  createElectronSessionPolicyAdapter,
+  type ElectronSessionLike,
+} from "./electron-session-policy.js";
+import {
   registerIpcHandlers,
   type IpcHandlerDependencies,
 } from "./ipc-handlers.js";
@@ -46,15 +51,24 @@ import {
   type ProtocolRegistration,
 } from "./protocols.js";
 import {
+  installSessionPolicy,
   trustedAppOrigin,
   trustedAppUrl,
-  type SessionPolicyAdapter,
 } from "./security-policy.js";
+import { PersistentSettingsService } from "./settings-service.js";
 import { UtilitySupervisor } from "./utility-supervisor.js";
+import { createNavigationRestoreController } from "./navigation-restore.js";
 import { createLogger } from "../shared/logging.js";
 
 const e2eMode = process.env.ONEPIX_E2E_TEST_MODE === "1";
 const utilityCrashKey = Symbol.for("onepix.e2e.crash-utility.v1");
+const desktopDiagnosticsKey = Symbol.for("onepix.e2e.desktop-diagnostics.v1");
+
+const e2eNavigationState = {
+  blockedNavigationUrls: [] as string[],
+  restoreFailures: 0,
+  trustedDocumentGeneration: 0,
+};
 
 protocol.registerSchemesAsPrivileged([
   {
@@ -82,6 +96,7 @@ const logger = createLogger(
 interface DesktopOwnership {
   ipc: ReturnType<typeof registerIpcHandlers> | undefined;
   protocols: ProtocolRegistration | undefined;
+  sessionPolicy: (() => void) | undefined;
   supervisor: UtilitySupervisor | undefined;
   window: MainWindowController | undefined;
 }
@@ -89,6 +104,7 @@ interface DesktopOwnership {
 const ownership: DesktopOwnership = {
   ipc: undefined,
   protocols: undefined,
+  sessionPolicy: undefined,
   supervisor: undefined,
   window: undefined,
 };
@@ -115,15 +131,26 @@ void bootstrap().catch(() => {
 async function bootstrap(): Promise<void> {
   await app.whenReady();
 
+  ownership.sessionPolicy = installSessionPolicy(
+    createElectronSessionPolicyAdapter(
+      session.defaultSession as unknown as ElectronSessionLike,
+    ),
+  );
+
   const appRoot = normalize(app.getAppPath());
   const rendererRoot = await canonicalizeProtocolRoot(
     join(appRoot, "out", "renderer"),
   );
   ownership.protocols = registerProtocolHandlers({
-    fetchFile: (url) => net.fetch(url),
     protocol: {
       handle: (scheme, handler) => {
-        protocol.handle(scheme, (request) => handler({ url: request.url }));
+        protocol.handle(scheme, (request) =>
+          handler({
+            headers: request.headers,
+            method: request.method,
+            url: request.url,
+          }),
+        );
       },
       unhandle: (scheme) => protocol.unhandle(scheme),
     },
@@ -162,6 +189,17 @@ async function bootstrap(): Promise<void> {
   }
 
   const ipcAdapter = new ElectronIpcMainAdapter(ipcMain);
+  const userDataRoot = normalize(app.getPath("userData"));
+  const credentialService = new CredentialService(
+    {
+      decryptString: (ciphertext) =>
+        safeStorage.decryptString(Buffer.from(ciphertext)),
+      encryptString: (plaintext) =>
+        new Uint8Array(safeStorage.encryptString(plaintext)),
+      isEncryptionAvailable: () => safeStorage.isEncryptionAvailable(),
+    },
+    createAtomicFileAdapter(userDataRoot, "credentials.bin"),
+  );
   const ipcDependencies: IpcHandlerDependencies = {
     appOrigin: trustedAppOrigin,
     clock: { now: () => new Date() },
@@ -180,18 +218,26 @@ async function bootstrap(): Promise<void> {
     nextRequestId,
     nextTaskId,
     senderLifecycle: createElectronSenderLifecycleAdapter(),
-    settingsService: createMemorySettingsService(),
+    settingsService: new PersistentSettingsService(
+      createAtomicFileAdapter(userDataRoot, "settings.json"),
+      credentialService,
+    ),
     utility: supervisor,
     utilityHealth: { isReady: () => supervisor.isReady() },
   };
   ownership.ipc = registerIpcHandlers(ipcDependencies);
+  if (e2eMode) {
+    Object.defineProperty(app, desktopDiagnosticsKey, {
+      configurable: true,
+      value: Object.freeze({ snapshot: snapshotDesktopDiagnostics }),
+    });
+  }
 
   ownership.window = await createMainWindow({
     appRoot,
     appUrl: trustedAppUrl,
     createBrowserWindow: createElectronBrowserWindow,
     preloadPath: join(appRoot, "out", "preload", "index.mjs"),
-    session: createElectronSessionAdapter(session.defaultSession),
   });
 }
 
@@ -213,6 +259,7 @@ function beginShutdownAndQuit(): void {
 
 async function shutdownDesktop(): Promise<void> {
   Reflect.deleteProperty(app, utilityCrashKey);
+  Reflect.deleteProperty(app, desktopDiagnosticsKey);
 
   const ipc = ownership.ipc;
   ownership.ipc = undefined;
@@ -248,6 +295,14 @@ async function shutdownDesktop(): Promise<void> {
   } catch {
     logger.error("desktop.window_cleanup_failed");
   }
+
+  const sessionPolicy = ownership.sessionPolicy;
+  ownership.sessionPolicy = undefined;
+  try {
+    sessionPolicy?.();
+  } catch {
+    logger.error("desktop.session_policy_cleanup_failed");
+  }
 }
 
 function waitForUtilityReady(
@@ -270,7 +325,10 @@ function waitForUtilityReady(
       finish(() => reject(new Error("Utility readiness timed out")));
     }, timeoutMs);
     unsubscribe = supervisor.subscribe((event) => {
-      if (event.type === "health.ready" || event.type === "health.pong") {
+      if (
+        (event.type === "health.ready" || event.type === "health.pong") &&
+        supervisor.isReady()
+      ) {
         finish(resolve);
       }
     });
@@ -283,7 +341,6 @@ function waitForUtilityReady(
 function createElectronBrowserWindow(
   options: BrowserWindowOptions,
 ): MainWindowAdapter {
-  let navigationRestorePending = false;
   const window = new BrowserWindow({
     autoHideMenuBar: true,
     backgroundColor: "#f5f7f8",
@@ -293,6 +350,22 @@ function createElectronBrowserWindow(
     title: "onePix / 一素",
     webPreferences: options.webPreferences,
     width: 1280,
+  });
+  const navigationRestore = createNavigationRestoreController({
+    destroyWindow: () => window.destroy(),
+    isWindowDestroyed: () => window.isDestroyed(),
+    loadTrustedUrl: () => window.loadURL(trustedAppUrl),
+    onRestoreFailed: () => {
+      if (e2eMode) {
+        e2eNavigationState.restoreFailures += 1;
+      }
+      logger.error("desktop.navigation_restore_failed");
+    },
+    onRestored: () => undefined,
+    schedule: (callback) => {
+      const handle = setImmediate(callback);
+      return createEventDisposer(() => clearImmediate(handle));
+    },
   });
 
   return {
@@ -307,35 +380,33 @@ function createElectronBrowserWindow(
     },
     webContents: {
       onWillNavigate: (handler) => {
+        const didFinishLoad = (): void => {
+          if (e2eMode && window.webContents.getURL() === trustedAppUrl) {
+            e2eNavigationState.trustedDocumentGeneration += 1;
+          }
+        };
         const listener = (
           event: Electron.Event<Electron.WebContentsWillFrameNavigateEventParams>,
         ): void => {
           if (event.isMainFrame && !handler(event.url)) {
-            event.preventDefault();
-            if (!navigationRestorePending) {
-              navigationRestorePending = true;
-              setImmediate(() => {
-                if (window.isDestroyed()) {
-                  navigationRestorePending = false;
-                  return;
-                }
-                void window.loadURL(trustedAppUrl).then(
-                  () => {
-                    navigationRestorePending = false;
-                  },
-                  () => {
-                    navigationRestorePending = false;
-                    logger.error("desktop.navigation_restore_failed");
-                  },
-                );
-              });
+            if (e2eMode) {
+              e2eNavigationState.blockedNavigationUrls.push(event.url);
+              if (e2eNavigationState.blockedNavigationUrls.length > 32) {
+                e2eNavigationState.blockedNavigationUrls.shift();
+              }
             }
+            event.preventDefault();
+            window.webContents.stop();
+            navigationRestore.requestRestore();
           }
         };
         window.webContents.on("will-frame-navigate", listener);
-        return createEventDisposer(() =>
-          window.webContents.removeListener("will-frame-navigate", listener),
-        );
+        window.webContents.on("did-finish-load", didFinishLoad);
+        return createEventDisposer(() => {
+          navigationRestore.dispose();
+          window.webContents.removeListener("will-frame-navigate", listener);
+          window.webContents.removeListener("did-finish-load", didFinishLoad);
+        });
       },
       setWindowOpenHandler: (handler) => {
         window.webContents.setWindowOpenHandler(handler);
@@ -344,62 +415,27 @@ function createElectronBrowserWindow(
   };
 }
 
-function createElectronSessionAdapter(electronSession: Session): SessionPolicyAdapter {
-  return {
-    setPermissionCheckHandler(handler): void {
-      electronSession.setPermissionCheckHandler(
-        handler === null ? null : (...args) => handler(...args),
-      );
-    },
-    setPermissionRequestHandler(handler): void {
-      electronSession.setPermissionRequestHandler(
-        handler === null
-          ? null
-          : (webContents, permission, callback) =>
-              handler(webContents, permission, callback),
-      );
-    },
-    webRequest: {
-      onBeforeRequest(listener) {
-        electronSession.webRequest.onBeforeRequest((details, callback) => {
-          callback(
-            listener({
-              resourceType: details.resourceType,
-              url: details.url,
-            }),
-          );
-        });
-        return createEventDisposer(() => {
-          electronSession.webRequest.onBeforeRequest(null);
-        });
-      },
-      onHeadersReceived(listener) {
-        electronSession.webRequest.onHeadersReceived((details, callback) => {
-          callback(
-            listener({
-              responseHeaders: details.responseHeaders ?? {},
-            }),
-          );
-        });
-        return createEventDisposer(() => {
-          electronSession.webRequest.onHeadersReceived(null);
-        });
-      },
-    },
+function snapshotDesktopDiagnostics(): {
+  activeSenders: number;
+  activeTaskSubscriptions: number;
+  blockedNavigationUrls: string[];
+  restoreFailures: number;
+  trustedDocumentGeneration: number;
+  webContentsId: number | undefined;
+  windowId: number | undefined;
+} {
+  const [window] = BrowserWindow.getAllWindows();
+  const ipc = ownership.ipc?.debugSnapshot() ?? {
+    activeSenders: 0,
+    activeTaskSubscriptions: 0,
   };
-}
-
-function createMemorySettingsService(): IpcHandlerDependencies["settingsService"] {
-  let settings: Record<string, unknown> = {};
   return {
-    get: async () => structuredClone(settings),
-    update: async (value) => {
-      if (typeof value !== "object" || value === null || Array.isArray(value)) {
-        throw new Error("Invalid settings");
-      }
-      settings = structuredClone(value as Record<string, unknown>);
-      return structuredClone(settings);
-    },
+    ...ipc,
+    blockedNavigationUrls: [...e2eNavigationState.blockedNavigationUrls],
+    restoreFailures: e2eNavigationState.restoreFailures,
+    trustedDocumentGeneration: e2eNavigationState.trustedDocumentGeneration,
+    webContentsId: window?.webContents.id,
+    windowId: window?.id,
   };
 }
 

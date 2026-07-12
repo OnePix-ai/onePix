@@ -256,6 +256,29 @@ function handlerFor(harness: ReturnType<typeof createHarness>, channel: string):
 }
 
 describe("registerIpcHandlers", () => {
+  it("reports Main-only subscription ownership across sender navigation", async () => {
+    const harness = createHarness({ ready: true });
+    const registration = registerIpcHandlers(harness.dependencies);
+
+    expect(registration.debugSnapshot()).toEqual({
+      activeSenders: 0,
+      activeTaskSubscriptions: 0,
+    });
+    await handlerFor(harness, ipcChannels.taskSubscribe)(harness.event, {
+      task_id: "task_1",
+    });
+    expect(registration.debugSnapshot()).toEqual({
+      activeSenders: 1,
+      activeTaskSubscriptions: 1,
+    });
+
+    harness.senderLifecycle.emitNavigation(harness.sender);
+    expect(registration.debugSnapshot()).toEqual({
+      activeSenders: 0,
+      activeTaskSubscriptions: 0,
+    });
+  });
+
   it("derives routes from ipcContract and disposes only handlers it owns", () => {
     const harness = createHarness();
     const registration = registerIpcHandlers(harness.dependencies);
@@ -484,6 +507,55 @@ describe("registerIpcHandlers", () => {
       ok: false,
     });
     expect(JSON.stringify(failureResponse)).not.toMatch(/private|provider-secret/);
+  });
+
+  it("never returns provider secrets from settings handlers", async () => {
+    const harness = createHarness();
+    harness.dependencies.settingsService.get = async () => ({
+      api_key: "get-api-secret",
+      api_key_configured: true,
+      nested: {
+        label: "ordinary",
+        refresh_token: "get-refresh-secret",
+      },
+      provider_url: "https://api.onepix.invalid",
+    });
+    harness.dependencies.settingsService.update = async () => ({
+      Authorization: "Bearer update-secret",
+      api_key: "update-api-secret",
+      api_key_configured: true,
+      provider_url: "https://updated.onepix.invalid",
+    });
+    registerIpcHandlers(harness.dependencies);
+
+    const loaded = await handlerFor(harness, ipcChannels.settingsGet)(harness.event, {});
+    const updated = await handlerFor(harness, ipcChannels.settingsUpdate)(
+      harness.event,
+      { settings: { api_key: "submitted-secret" } },
+    );
+
+    expect(loaded).toEqual({
+      ok: true,
+      value: {
+        settings: {
+          api_key_configured: true,
+          nested: { label: "ordinary" },
+          provider_url: "https://api.onepix.invalid",
+        },
+      },
+    });
+    expect(updated).toEqual({
+      ok: true,
+      value: {
+        settings: {
+          api_key_configured: true,
+          provider_url: "https://updated.onepix.invalid",
+        },
+      },
+    });
+    expect(JSON.stringify({ loaded, updated })).not.toMatch(
+      /get-api-secret|get-refresh-secret|update-secret|update-api-secret|submitted-secret/,
+    );
   });
 
   it("uses one contained Utility ingress and only parsed event data", async () => {

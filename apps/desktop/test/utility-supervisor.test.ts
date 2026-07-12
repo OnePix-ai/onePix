@@ -17,6 +17,7 @@ class FakeChild implements UtilityChild {
   exitOnPostMessage = false;
   exitDuringRegistration = false;
   exitOnKill = false;
+  killResult = true;
   killed = 0;
   throwOnExitDisposal: Error | undefined;
   throwOnExitRegistration: Error | undefined;
@@ -47,7 +48,7 @@ class FakeChild implements UtilityChild {
     }
   }
 
-  kill(): void {
+  kill(): boolean {
     this.killed += 1;
     if (this.exitOnKill) {
       this.exit(9);
@@ -55,6 +56,7 @@ class FakeChild implements UtilityChild {
     if (this.throwOnKill !== undefined) {
       throw this.throwOnKill;
     }
+    return this.killResult;
   }
 
   onExit(listener: (code: number | null) => void): () => void {
@@ -249,6 +251,29 @@ describe("UtilitySupervisor", () => {
     expect(activeRestartDelays(timer)).toEqual([0]);
   });
 
+  it("retains a live child when Electron reports that crash termination failed", () => {
+    const { children, supervisor, timer } = createHarness();
+    supervisor.start();
+    const child = children[0];
+    if (child === undefined) {
+      throw new Error("Expected an initial utility child");
+    }
+    child.killResult = false;
+
+    expect(supervisor.crashCurrentChild()).toBe(false);
+    expect(supervisor.state).toBe("running");
+    expect(child.listenerCount()).toBe(1);
+    expect(child.messageListenerCount()).toBe(1);
+
+    supervisor.start();
+    expect(children).toHaveLength(1);
+    child.exit(9);
+    expect(supervisor.state).toBe("crashed");
+    expect(activeRestartDelays(timer)).toEqual([0]);
+    timer.runNext();
+    expect(children).toHaveLength(2);
+  });
+
   it("accepts only strict current-child events and derives readiness from health ingress", () => {
     const invalidMessages: string[] = [];
     const children: FakeChild[] = [];
@@ -292,6 +317,28 @@ describe("UtilitySupervisor", () => {
     expect(events.map(({ type }) => type)).toEqual(["health.ready"]);
   });
 
+  it("accepts startup readiness only with the fixed startup correlation ID", () => {
+    const { children, supervisor } = createHarness();
+    supervisor.start();
+    const child = children[0];
+
+    child?.emitMessage({
+      request_id: "wrong_startup_generation",
+      schema_version: 1,
+      timestamp: "2026-07-11T12:34:56.000Z",
+      type: "health.ready",
+    });
+    expect(supervisor.isReady()).toBe(false);
+
+    child?.emitMessage({
+      request_id: "utility_startup",
+      schema_version: 1,
+      timestamp: "2026-07-11T12:34:56.000Z",
+      type: "health.ready",
+    });
+    expect(supervisor.isReady()).toBe(true);
+  });
+
   it("clears readiness on crash and requires health from the restarted current child", () => {
     const { children, supervisor, timer } = createHarness();
     supervisor.start();
@@ -320,6 +367,13 @@ describe("UtilitySupervisor", () => {
     expect(supervisor.isReady()).toBe(false);
     restartedChild?.emitMessage({
       request_id: "health_probe",
+      schema_version: 1,
+      timestamp: "2026-07-11T12:34:56.000Z",
+      type: "health.pong",
+    });
+    expect(supervisor.isReady()).toBe(false);
+    restartedChild?.emitMessage({
+      request_id: "utility_health_1_1",
       schema_version: 1,
       timestamp: "2026-07-11T12:34:56.000Z",
       type: "health.pong",
@@ -360,7 +414,7 @@ describe("UtilitySupervisor", () => {
     expect(child?.killed).toBe(0);
   });
 
-  it("kills after the graceful timeout and remains bounded without an exit event", async () => {
+  it("remains bounded after kill while retaining ownership until a late exit", async () => {
     const { children, supervisor, timer } = createHarness();
     supervisor.start();
     const child = children[0];
@@ -377,9 +431,54 @@ describe("UtilitySupervisor", () => {
     timer.runNext();
     await shutdown;
 
+    expect(child?.listenerCount()).toBe(1);
+    expect(child?.messageListenerCount()).toBe(1);
+    expect(supervisor.state).toBe("stopped");
+
+    supervisor.start();
+    expect(children).toHaveLength(1);
+    expect(supervisor.state).toBe("failed");
+
+    child?.exit(0);
     expect(child?.listenerCount()).toBe(0);
     expect(child?.messageListenerCount()).toBe(0);
-    expect(supervisor.state).toBe("stopped");
+    supervisor.start();
+    expect(children).toHaveLength(2);
+  });
+
+  it("retains shutdown ownership after kill false until late exit or final abandonment", async () => {
+    const { children, supervisor, timer } = createHarness();
+    supervisor.start();
+    const child = children[0];
+    if (child === undefined) {
+      throw new Error("Expected an initial utility child");
+    }
+    child.killResult = false;
+
+    const shutdown = supervisor.shutdownGracefully({
+      request_id: "shutdown_false",
+      schema_version: 1,
+      timestamp: "2026-07-11T12:34:56.000Z",
+      type: "utility.shutdown",
+    });
+    timer.runNext();
+    await flushMicrotasks();
+    expect(child.killed).toBe(1);
+    timer.runNext();
+    await shutdown;
+
+    expect(child.listenerCount()).toBe(1);
+    supervisor.start();
+    expect(children).toHaveLength(1);
+
+    child.exit(0);
+    expect(child.listenerCount()).toBe(0);
+    supervisor.start();
+    expect(children).toHaveLength(2);
+
+    children[1]!.killResult = false;
+    supervisor.shutdown();
+    expect(children[1]?.listenerCount()).toBe(0);
   });
 
   it("interrupts each active request exactly once and schedules one immediate restart", () => {
@@ -762,6 +861,8 @@ describe("UtilitySupervisor", () => {
     expect(children[0]?.killed).toBe(1);
     expect(timer.scheduled).toHaveLength(0);
 
+    children[0]!.throwOnExitRegistration = undefined;
+    children[0]!.exitOnKill = true;
     supervisor.start();
     expect(supervisor.state).toBe("running");
     expect(children).toHaveLength(2);
@@ -793,6 +894,8 @@ describe("UtilitySupervisor", () => {
       throw new Error("Expected a partially initialized utility child");
     }
     partialChild.throwOnKill = undefined;
+    partialChild.throwOnExitRegistration = undefined;
+    partialChild.exitOnKill = true;
     supervisor.start();
 
     expect(partialChild.killed).toBe(2);
@@ -887,6 +990,8 @@ describe("UtilitySupervisor", () => {
     expect(supervisor.state).toBe("failed");
     expect(children[1]?.killed).toBe(1);
 
+    children[1]!.throwOnExitRegistration = undefined;
+    children[1]!.exitOnKill = true;
     supervisor.start();
     expect(supervisor.state).toBe("running");
     expect(children).toHaveLength(3);

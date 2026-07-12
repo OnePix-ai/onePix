@@ -12,6 +12,7 @@ export { progressEventSchema, type ProgressEvent } from "./progress-event.js";
 export {
   utilityCommandSchema,
   utilityEventSchema,
+  utilityStartupRequestId,
   type UtilityCommand,
   type UtilityEvent,
 } from "./utility.js";
