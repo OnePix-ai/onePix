@@ -1,0 +1,71 @@
+name: Desktop package evidence
+
+on:
+  pull_request:
+  push:
+    branches:
+      - main
+
+permissions:
+  contents: read
+
+jobs:
+  package:
+    name: ${{ matrix.name }}
+    runs-on: ${{ matrix.runner }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: macOS x64
+            runner: macos-15-intel
+            package-script: package:mac:x64
+          - name: macOS arm64
+            runner: macos-15
+            package-script: package:mac:arm64
+          - name: Windows x64
+            runner: windows-2025
+            package-script: package:win:x64
+
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "24"
+      - name: Enable pnpm
+        run: corepack enable
+      - name: Install dependencies
+        run: pnpm install --frozen-lockfile
+      - name: Check
+        run: pnpm check
+      - name: Build
+        run: pnpm build
+      - name: Package
+        run: pnpm run ${{ matrix.package-script }}
+      - name: Verify package
+        if: runner.os != 'Windows'
+        shell: bash
+        run: |
+          set -o pipefail
+          node scripts/verify-package.mjs release 2>&1 | tee release/package-verifier.log
+      - name: Smoke unpacked package
+        if: runner.os != 'Windows'
+        shell: bash
+        run: |
+          set -o pipefail
+          node scripts/verify-package.mjs --smoke release 2>&1 | tee release/package-smoke.log
+      - name: Verify package and smoke unpacked app
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          node scripts/verify-package.mjs release 2>&1 | Tee-Object -FilePath release/package-verifier.log
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          node scripts/verify-package.mjs --smoke release 2>&1 | Tee-Object -FilePath release/package-smoke.log
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - name: Upload package evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: onepix-${{ matrix.runner }}
+          path: release/
+          if-no-files-found: error

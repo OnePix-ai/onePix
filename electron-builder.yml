@@ -1,0 +1,27 @@
+appId: ai.onepix.desktop
+productName: onePix
+asar: true
+publish: never
+electronDist: ../../node_modules/electron/dist
+
+directories:
+  output: ../../release
+
+files:
+  - out/**
+  - package.json
+  - "!node_modules/**"
+
+mac:
+  identity: null
+  target:
+    - target: dmg
+      arch:
+        - x64
+        - arm64
+
+win:
+  target:
+    - target: nsis
+      arch:
+        - x64

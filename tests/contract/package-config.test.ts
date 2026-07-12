@@ -1,0 +1,319 @@
+import { existsSync } from "node:fs";
+import { mkdtemp, mkdir, readFile, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { dirname, join, resolve } from "node:path";
+import { execFile } from "node:child_process";
+import { promisify } from "node:util";
+import { fileURLToPath, pathToFileURL } from "node:url";
+
+import { createPackage } from "@electron/asar";
+import { parse } from "yaml";
+import { describe, expect, it } from "vitest";
+
+const execFileAsync = promisify(execFile);
+const repositoryRoot = resolve(dirname(fileURLToPath(import.meta.url)), "../..");
+const builderConfigPath = join(repositoryRoot, "electron-builder.yml");
+const workflowPath = join(repositoryRoot, ".github", "workflows", "desktop-build.yml");
+const rootPackagePath = join(repositoryRoot, "package.json");
+const verifierPath = join(repositoryRoot, "scripts", "verify-package.mjs");
+
+interface BuilderConfig {
+  appId: string;
+  asar: boolean;
+  electronDist: string;
+  files: string[];
+  mac: { identity: null; target: Array<{ arch: string[]; target: string }> };
+  productName: string;
+  publish: "never";
+  win: { target: Array<{ arch: string[]; target: string }> };
+}
+
+interface RootPackage {
+  devDependencies: Record<string, string>;
+  scripts: Record<string, string>;
+}
+
+interface WorkflowStep {
+  if?: string;
+  name?: string;
+  run?: string;
+  uses?: string;
+  with?: Record<string, unknown>;
+}
+
+interface WorkflowConfig {
+  jobs: {
+    package: {
+      "runs-on": string;
+      steps: WorkflowStep[];
+      strategy: {
+        matrix: {
+          include: Array<Record<string, string>>;
+        };
+      };
+    };
+  };
+  permissions: { contents: "read" };
+}
+
+interface RendererProbe {
+  apiKeys: string[];
+  electron: string;
+  health: { ok: boolean };
+  ipcRenderer: string;
+  process: string;
+  require: string;
+  url: string;
+}
+
+describe("desktop package configuration", () => {
+  it("declares the sealed onePix package identity and native targets", async () => {
+    expect(existsSync(builderConfigPath)).toBe(true);
+
+    const config = parse(await readFile(builderConfigPath, "utf8")) as BuilderConfig;
+    expect(config).toMatchObject({
+      appId: "ai.onepix.desktop",
+      asar: true,
+      productName: "onePix",
+      publish: "never",
+    });
+    expect(config.mac.identity).toBeNull();
+    expect(config.electronDist).toBe("../../node_modules/electron/dist");
+    expect(
+      existsSync(resolve(repositoryRoot, "apps", "desktop", config.electronDist)),
+    ).toBe(true);
+    expect(config.mac.target).toEqual([{ arch: ["x64", "arm64"], target: "dmg" }]);
+    expect(config.win.target).toEqual([{ arch: ["x64"], target: "nsis" }]);
+    expect(config.files).toEqual(["out/**", "package.json", "!node_modules/**"]);
+    expect(config.files.join("\n")).not.toMatch(/python|\.py/i);
+
+    const rootPackage = JSON.parse(await readFile(rootPackagePath, "utf8")) as RootPackage;
+    expect(rootPackage.devDependencies["@electron/asar"]).toBe("3.4.1");
+    expect(rootPackage.scripts).toMatchObject({
+      "package:current": "pnpm --filter @onepix/desktop package --dir",
+      "package:mac:arm64": "pnpm --filter @onepix/desktop package --mac --arm64",
+      "package:mac:x64": "pnpm --filter @onepix/desktop package --mac --x64",
+      "package:win:x64": "pnpm --filter @onepix/desktop package --win --x64",
+    });
+  });
+
+  it("runs every package target on its matching native GitHub runner", async () => {
+    const workflow = parse(await readFile(workflowPath, "utf8")) as WorkflowConfig;
+    expect(workflow.permissions).toEqual({ contents: "read" });
+    expect(workflow.jobs.package["runs-on"]).toBe("${{ matrix.runner }}");
+    expect(workflow.jobs.package.strategy.matrix.include).toEqual([
+      {
+        name: "macOS x64",
+        "package-script": "package:mac:x64",
+        runner: "macos-15-intel",
+      },
+      {
+        name: "macOS arm64",
+        "package-script": "package:mac:arm64",
+        runner: "macos-15",
+      },
+      {
+        name: "Windows x64",
+        "package-script": "package:win:x64",
+        runner: "windows-2025",
+      },
+    ]);
+    expect(JSON.stringify(workflow)).not.toMatch(/(?:macos|windows)-latest/iu);
+
+    const steps = workflow.jobs.package.steps;
+    expect(steps.find((step) => step.uses?.startsWith("actions/setup-node@"))?.with).toEqual({
+      "node-version": "24",
+    });
+    expect(steps.find((step) => step.name === "Enable pnpm")?.run).toContain(
+      "corepack enable",
+    );
+    expect(steps.find((step) => step.name === "Install dependencies")?.run).toBe(
+      "pnpm install --frozen-lockfile",
+    );
+    expect(steps.find((step) => step.name === "Check")?.run).toBe("pnpm check");
+    expect(steps.find((step) => step.name === "Build")?.run).toBe("pnpm build");
+    expect(steps.find((step) => step.name === "Package")?.run).toBe(
+      "pnpm run ${{ matrix.package-script }}",
+    );
+    expect(steps.some((step) => step.run?.includes("verify-package.mjs release"))).toBe(
+      true,
+    );
+    expect(steps.some((step) => step.run?.includes("verify-package.mjs --smoke release"))).toBe(
+      true,
+    );
+    for (const stepName of ["Verify package", "Smoke unpacked package"]) {
+      const step = steps.find((candidate) => candidate.name === stepName);
+      expect(step?.if).toBe("runner.os != 'Windows'");
+      expect(step?.run).toContain("set -o pipefail");
+    }
+    const upload = steps.find((step) => step.uses?.startsWith("actions/upload-artifact@"));
+    expect(upload?.if).toBe("always()");
+    expect(upload?.with).toMatchObject({ "if-no-files-found": "error", path: "release/" });
+  });
+
+  it("accepts smoke only after the closed Preload API reports healthy isolation", async () => {
+    const verifier = (await import(
+      `${pathToFileURL(verifierPath).href}?contract=${Date.now()}`
+    )) as {
+      validateRendererProbe(probe: RendererProbe): void;
+    };
+    const healthyProbe: RendererProbe = {
+      apiKeys: ["dialog", "health", "settings", "task"],
+      electron: "undefined",
+      health: { ok: true },
+      ipcRenderer: "undefined",
+      process: "undefined",
+      require: "undefined",
+      url: "onepix://app/index.html",
+    };
+
+    expect(() => verifier.validateRendererProbe(healthyProbe)).not.toThrow();
+    for (const invalidProbe of [
+      { ...healthyProbe, health: { ok: false } },
+      { ...healthyProbe, process: "object" },
+      { ...healthyProbe, require: "function" },
+      { ...healthyProbe, electron: "object" },
+      { ...healthyProbe, ipcRenderer: "object" },
+      { ...healthyProbe, apiKeys: ["health"] },
+      { ...healthyProbe, url: "https://fixture.invalid/" },
+    ]) {
+      expect(() => verifier.validateRendererProbe(invalidProbe)).toThrow();
+    }
+  });
+
+  it("rejects Python from a package fixture", async () => {
+    const fixtureRoot = await mkdtemp(join(tmpdir(), "onepix-package-contract-"));
+    const forbiddenFile = join(fixtureRoot, "resources", "app", "forbidden.py");
+    await mkdir(dirname(forbiddenFile), { recursive: true });
+    await writeFile(forbiddenFile, "print('not allowed')\n", "utf8");
+
+    try {
+      await expect(
+        execFileAsync(process.execPath, [verifierPath, fixtureRoot], {
+          cwd: repositoryRoot,
+        }),
+      ).rejects.toMatchObject({
+        stderr: expect.stringMatching(/forbidden\.py|Python/i),
+      });
+    } finally {
+      await rm(fixtureRoot, { force: true, recursive: true });
+    }
+  });
+
+  it("inspects Python archived inside app.asar", async () => {
+    const fixtureRoot = await mkdtemp(join(tmpdir(), "onepix-package-contract-"));
+    const archiveSource = await mkdtemp(join(tmpdir(), "onepix-asar-contract-"));
+    const archivePath = join(fixtureRoot, "resources", "app.asar");
+    await Promise.all([
+      mkdir(join(archiveSource, "out", "main"), { recursive: true }),
+      mkdir(join(archiveSource, "out", "preload"), { recursive: true }),
+      mkdir(join(archiveSource, "out", "renderer"), { recursive: true }),
+      mkdir(dirname(archivePath), { recursive: true }),
+    ]);
+    await Promise.all([
+      writeFile(join(archiveSource, "package.json"), "{}", "utf8"),
+      writeFile(join(archiveSource, "out", "main", "index.js"), "export {};", "utf8"),
+      writeFile(join(archiveSource, "out", "main", "utility.js"), "export {};", "utf8"),
+      writeFile(join(archiveSource, "out", "preload", "index.mjs"), "export {};", "utf8"),
+      writeFile(join(archiveSource, "out", "renderer", "index.html"), "<main />", "utf8"),
+      writeFile(join(archiveSource, "out", "renderer", "embedded.py"), "print('not allowed')\n", "utf8"),
+    ]);
+    await createPackage(archiveSource, archivePath);
+
+    try {
+      await expect(
+        execFileAsync(process.execPath, [verifierPath, fixtureRoot], {
+          cwd: repositoryRoot,
+        }),
+      ).rejects.toMatchObject({
+        stderr: expect.stringMatching(/embedded\.py|Python/i),
+      });
+    } finally {
+      await Promise.all([
+        rm(fixtureRoot, { force: true, recursive: true }),
+        rm(archiveSource, { force: true, recursive: true }),
+      ]);
+    }
+  });
+
+  it("does not treat third-party license prose as a Python invocation", async () => {
+    const fixtureRoot = await mkdtemp(join(tmpdir(), "onepix-package-contract-"));
+    const archiveSource = await mkdtemp(join(tmpdir(), "onepix-asar-contract-"));
+    const archivePath = join(fixtureRoot, "resources", "app.asar");
+    await Promise.all([
+      mkdir(join(archiveSource, "out", "main"), { recursive: true }),
+      mkdir(join(archiveSource, "out", "preload"), { recursive: true }),
+      mkdir(join(archiveSource, "out", "renderer"), { recursive: true }),
+      mkdir(dirname(archivePath), { recursive: true }),
+    ]);
+    await Promise.all([
+      writeFile(join(archiveSource, "package.json"), "{}", "utf8"),
+      writeFile(join(archiveSource, "out", "main", "index.js"), "export {};", "utf8"),
+      writeFile(join(archiveSource, "out", "main", "utility.js"), "export {};", "utf8"),
+      writeFile(join(archiveSource, "out", "preload", "index.mjs"), "export {};", "utf8"),
+      writeFile(join(archiveSource, "out", "renderer", "index.html"), "<main />", "utf8"),
+      writeFile(
+        join(fixtureRoot, "LICENSES.chromium.html"),
+        "Includes software maintained by the Python Software Foundation.",
+        "utf8",
+      ),
+    ]);
+    await createPackage(archiveSource, archivePath);
+
+    try {
+      await expect(
+        execFileAsync(process.execPath, [verifierPath, fixtureRoot], {
+          cwd: repositoryRoot,
+        }),
+      ).resolves.toMatchObject({
+        stdout: expect.stringContaining("Verified 1 app.asar archive"),
+      });
+    } finally {
+      await Promise.all([
+        rm(fixtureRoot, { force: true, recursive: true }),
+        rm(archiveSource, { force: true, recursive: true }),
+      ]);
+    }
+  });
+
+  it("rejects application files outside the sealed ASAR allowlist", async () => {
+    const fixtureRoot = await mkdtemp(join(tmpdir(), "onepix-package-contract-"));
+    const archiveSource = await mkdtemp(join(tmpdir(), "onepix-asar-contract-"));
+    const archivePath = join(fixtureRoot, "resources", "app.asar");
+    await Promise.all([
+      mkdir(join(archiveSource, "out", "main"), { recursive: true }),
+      mkdir(join(archiveSource, "out", "preload"), { recursive: true }),
+      mkdir(join(archiveSource, "out", "renderer"), { recursive: true }),
+      mkdir(join(archiveSource, "node_modules", "unused"), { recursive: true }),
+      mkdir(dirname(archivePath), { recursive: true }),
+    ]);
+    await Promise.all([
+      writeFile(join(archiveSource, "package.json"), "{}", "utf8"),
+      writeFile(join(archiveSource, "out", "main", "index.js"), "export {};", "utf8"),
+      writeFile(join(archiveSource, "out", "main", "utility.js"), "export {};", "utf8"),
+      writeFile(join(archiveSource, "out", "preload", "index.mjs"), "export {};", "utf8"),
+      writeFile(join(archiveSource, "out", "renderer", "index.html"), "<main />", "utf8"),
+      writeFile(
+        join(archiveSource, "node_modules", "unused", "index.js"),
+        "export const unused = true;",
+        "utf8",
+      ),
+    ]);
+    await createPackage(archiveSource, archivePath);
+
+    try {
+      await expect(
+        execFileAsync(process.execPath, [verifierPath, fixtureRoot], {
+          cwd: repositoryRoot,
+        }),
+      ).rejects.toMatchObject({
+        stderr: expect.stringMatching(/unexpected app\.asar entry.*node_modules/iu),
+      });
+    } finally {
+      await Promise.all([
+        rm(fixtureRoot, { force: true, recursive: true }),
+        rm(archiveSource, { force: true, recursive: true }),
+      ]);
+    }
+  });
+});

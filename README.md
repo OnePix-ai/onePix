@@ -30,3 +30,15 @@ Agent planning, memory, retrieval, tools, and skills sit above the deterministic
 ## Development
 
 - [Python characterization and migration referee](docs/development/characterization.md)
+
+## Packaging
+
+Unsigned M1 desktop packages are built from the Electron output only. The current-host
+package gate uses the native architecture; macOS x64, macOS arm64, and Windows x64
+packages are also produced and launch-smoked natively in CI.
+
+```bash
+pnpm package:current
+node scripts/verify-package.mjs release
+node scripts/verify-package.mjs --smoke release
+```
