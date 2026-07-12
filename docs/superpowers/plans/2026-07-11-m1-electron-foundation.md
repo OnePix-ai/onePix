@@ -381,21 +381,21 @@ git commit -m "feat: add the onePix desktop workbench"
 - Consumes: Main security/services, Preload bundle, Renderer bundle, Utility runtime, and Electron's `utilityProcess.fork`.
 - Produces: a launchable onePix desktop app and an E2E fixture that returns `ElectronApplication` plus the primary `Page`.
 
-- [ ] **Step 1: Write failing launch, sandbox, and crash-survival E2E tests**
+- [x] **Step 1: Write failing launch, sandbox, and crash-survival E2E tests**
 
 Launch built Electron with an isolated user-data directory. Assert title and product identity, `window.onePix` exists, `process` and `require` are undefined, CSP is present, Utility reaches healthy, navigation to `https://fixture.invalid` is blocked, and a test-mode Utility crash changes status to interrupted/restarting while the same main window remains open.
 
-- [ ] **Step 2: Build and run E2E to prove entries are not wired**
+- [x] **Step 2: Build and run E2E to prove entries are not wired**
 
 Run: `pnpm build && pnpm playwright test tests/e2e/app-launch.electron.spec.ts`
 
 Expected: FAIL because the Electron main entry does not exist.
 
-- [ ] **Step 3: Wire lifecycle, custom protocols, and Utility fork**
+- [x] **Step 3: Wire lifecycle, custom protocols, and Utility fork**
 
 Register privileged `onepix-media` and `onepix-resource` schemes before app ready. Restrict protocol resolution to injected canonical roots and reject traversal. Start Utility after `app.whenReady()`, wait for `health.ready`, then register IPC and show the window. On `before-quit`, unsubscribe handlers and request graceful Utility shutdown before a bounded kill timeout.
 
-- [ ] **Step 4: Run E2E, contract tests, and canvas-free visual screenshots**
+- [x] **Step 4: Run E2E, contract tests, and canvas-free visual screenshots**
 
 Run:
 
@@ -407,7 +407,7 @@ pnpm vitest run tests/contract/ipc.contract.test.ts apps/desktop/test
 
 Expected: PASS; screenshots at 1280x800 and 390x844 show no overlap, clipping, or blank workbench.
 
-- [ ] **Step 5: Commit Task 7**
+- [x] **Step 5: Commit Task 7**
 
 ```bash
 git add apps/desktop/src/main playwright.config.ts tests/e2e package.json apps/desktop/package.json
