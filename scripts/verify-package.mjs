@@ -1,5 +1,5 @@
 import { statSync } from "node:fs";
-import { access, mkdtemp, readdir, readFile, rm, stat } from "node:fs/promises";
+import { lstat, mkdtemp, readdir, readFile, rm, stat } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { basename, join, relative, resolve, sep } from "node:path";
 import { spawn } from "node:child_process";
@@ -23,10 +23,11 @@ const ALLOWED_ASAR_DIRECTORIES = new Set([
   "out/renderer/assets",
 ]);
 const ALLOWED_ASAR_FILE = /^(?:package\.json|out\/main\/(?:index|utility)\.js|out\/main\/chunks\/[A-Za-z0-9_-]+\.js|out\/preload\/index\.mjs|out\/renderer\/index\.html|out\/renderer\/assets\/[A-Za-z0-9_.-]+\.(?:css|js))$/u;
-const PYTHON_SOURCE_NAME = /\.py(?:c|o)?$/iu;
+const ALLOWED_UNPACKED_FILE = /^out\/renderer\/(?:index\.html|assets\/[A-Za-z0-9_.-]+\.(?:css|js))$/u;
+const PYTHON_SOURCE_NAME = /\.(?:py|pyc|pyd|pyo|pyw)$/iu;
 const PYTHON_RUNTIME_NAME = /^(?:(?:lib)?python(?:w)?(?:\d+(?:[._]?\d+)*)?(?:\.exe|\.dll|\.dylib|\.so(?:\.\d+)*|\.zip)?|py(?:\.exe)?|pyvenv\.cfg)$/iu;
 const PYTHON_RUNTIME_DIRECTORY = /^(?:__pycache__|dist-packages|site-packages)$/iu;
-const PYTHON_REFERENCE = /(?:\bpythonw?(?:\d+(?:\.\d+)*)?(?:\.exe)?\b|\bpy\.exe\b|(["'`])py\1)/iu;
+const PYTHON_REFERENCE = /(?:\bpythonw?(?:\d+(?:\.\d+)*)?(?:\.exe)?\b|\bpy\.exe\b|(["'`])py(?=\1|\s)|\bpy(?=\s+-[A-Za-z0-9]))/iu;
 const EXPECTED_APP_METADATA = Object.freeze({
   main: "out/main/index.js",
   name: "@onepix/desktop",
@@ -49,6 +50,7 @@ const TEXT_EXTENSIONS = new Set([
 const SMOKE_TIMEOUT_MS = 20_000;
 const CDP_TIMEOUT_MS = 3_000;
 const PROCESS_EXIT_TIMEOUT_MS = 5_000;
+const WINDOWS_CLEANUP_TIMEOUT_MS = 20_000;
 const TRUSTED_APP_URL = "onepix://app/index.html";
 const EXPECTED_API_KEYS = ["dialog", "health", "settings", "task"];
 const scriptPath = fileURLToPath(import.meta.url);
@@ -83,8 +85,8 @@ async function verifyPackage(packageRoot, expectedArchive) {
     failures.push(`smoked executable is not associated with ${expectedArchive}`);
   }
   for (const archivePath of archives) {
-    inspectAsar(archivePath, packageRoot, failures);
-    await inspectAsarUnpacked(archivePath, packageRoot, failures);
+    const unpackedFiles = inspectAsar(archivePath, packageRoot, failures);
+    await inspectAsarUnpacked(archivePath, packageRoot, failures, unpackedFiles);
   }
 
   if (failures.length > 0) {
@@ -105,6 +107,12 @@ function inspectAsar(archivePath, packageRoot, failures) {
   }
   for (const linkPath of asarLinkPaths(rawHeader.header)) {
     failures.push(`${archiveLabel}: ${linkPath}: forbidden symbolic link`);
+  }
+  const unpackedFiles = new Set(asarUnpackedFilePaths(rawHeader.header));
+  for (const unpackedFile of unpackedFiles) {
+    if (!ALLOWED_UNPACKED_FILE.test(unpackedFile)) {
+      failures.push(`${archiveLabel}: unexpected unpacked header entry ${unpackedFile}`);
+    }
   }
   const entries = listPackage(archivePath, { isPack: false }).map(normalizeArchiveEntry);
   for (const requiredEntry of REQUIRED_ASAR_ENTRIES) {
@@ -147,6 +155,7 @@ function inspectAsar(archivePath, packageRoot, failures) {
       }
     }
   }
+  return unpackedFiles;
 }
 
 function packedExtent(entry) {
@@ -178,6 +187,23 @@ function asarLinkPaths(entry, prefix = "") {
   return [];
 }
 
+function asarUnpackedFilePaths(entry, prefix = "") {
+  if (entry !== null && typeof entry === "object" && "files" in entry) {
+    return Object.entries(entry.files).flatMap(([name, child]) =>
+      asarUnpackedFilePaths(child, prefix === "" ? name : `${prefix}/${name}`),
+    );
+  }
+  if (
+    entry !== null &&
+    typeof entry === "object" &&
+    entry.unpacked === true &&
+    typeof entry.size === "number"
+  ) {
+    return [prefix];
+  }
+  return [];
+}
+
 function validatePackagedMetadata(contents, archiveLabel) {
   let metadata;
   try {
@@ -198,14 +224,62 @@ function isAllowedAsarEntry(entry) {
   return ALLOWED_ASAR_DIRECTORIES.has(entry) || ALLOWED_ASAR_FILE.test(entry);
 }
 
-async function inspectAsarUnpacked(archivePath, packageRoot, failures) {
+async function inspectAsarUnpacked(
+  archivePath,
+  packageRoot,
+  failures,
+  expectedFiles,
+) {
   const unpackedRoot = `${archivePath}.unpacked`;
+  let rootMetadata;
   try {
-    await access(unpackedRoot);
-  } catch {
+    rootMetadata = await lstat(unpackedRoot);
+  } catch (error) {
+    if (error?.code === "ENOENT" && expectedFiles.size === 0) {
+      return;
+    }
+    failures.push(`${relative(packageRoot, unpackedRoot)}: missing unpacked sidecar`);
     return;
   }
-  await inspectFilesystem(unpackedRoot, packageRoot, failures, true);
+  if (!rootMetadata.isDirectory() || rootMetadata.isSymbolicLink()) {
+    failures.push(`${relative(packageRoot, unpackedRoot)}: invalid unpacked sidecar`);
+    return;
+  }
+
+  const actualFiles = new Set();
+  for (const entry of await findFilesystemEntries(unpackedRoot)) {
+    const unpackedPath = normalizeArchiveEntry(relative(unpackedRoot, entry.path));
+    const label = relative(packageRoot, entry.path) || basename(entry.path);
+    if (entry.type === "symlink") {
+      failures.push(`${label}: forbidden symbolic link`);
+      continue;
+    }
+    if (entry.type === "special") {
+      failures.push(`${label}: unsupported filesystem entry`);
+      continue;
+    }
+    actualFiles.add(unpackedPath);
+    if (!expectedFiles.has(unpackedPath)) {
+      failures.push(`${unpackedPath}: unexpected unpacked entry`);
+      continue;
+    }
+    if (!ALLOWED_UNPACKED_FILE.test(unpackedPath)) {
+      failures.push(`${unpackedPath}: unpacked entry is outside Renderer allowlist`);
+      continue;
+    }
+    if (isForbiddenPythonPath(unpackedPath)) {
+      failures.push(`${label}: forbidden Python artifact`);
+      continue;
+    }
+    if (isTextPath(unpackedPath) && await fileContainsPython(entry.path)) {
+      failures.push(`${label}: forbidden Python invocation`);
+    }
+  }
+  for (const expectedFile of expectedFiles) {
+    if (!actualFiles.has(expectedFile)) {
+      failures.push(`${expectedFile}: missing unpacked entry`);
+    }
+  }
 }
 
 async function inspectFilesystem(root, packageRoot, failures, inspectText) {
@@ -583,38 +657,75 @@ async function terminateProcessTree(child) {
   }
   const pid = child.pid;
   if (process.platform === "win32") {
-    if (child.exitCode === null && child.signalCode === null) {
-      await runTaskkill(pid);
-    }
-    if (!(await waitForProcessTreeExit(child, pid, PROCESS_EXIT_TIMEOUT_MS))) {
-      throw new Error(`Windows process tree ${pid} did not exit after taskkill`);
+    await runWindowsProcessTreeCleanup(pid);
+    if ((await waitForChildClose(child, PROCESS_EXIT_TIMEOUT_MS)) === undefined) {
+      throw new Error(`Windows Electron parent ${pid} did not report exit after cleanup`);
     }
     return;
   }
 
   signalProcessGroup(child, pid, "SIGTERM");
-  if (await waitForProcessTreeExit(child, pid, PROCESS_EXIT_TIMEOUT_MS)) {
+  if (await waitForPosixProcessTreeExit(child, pid, PROCESS_EXIT_TIMEOUT_MS)) {
     return;
   }
   signalProcessGroup(child, pid, "SIGKILL");
-  if (!(await waitForProcessTreeExit(child, pid, PROCESS_EXIT_TIMEOUT_MS))) {
+  if (!(await waitForPosixProcessTreeExit(child, pid, PROCESS_EXIT_TIMEOUT_MS))) {
     throw new Error(`POSIX process group ${pid} did not exit after SIGKILL`);
   }
 }
 
-async function runTaskkill(pid) {
-  const taskkill = spawn("taskkill", ["/pid", String(pid), "/T", "/F"], {
-    stdio: "ignore",
-  });
-  const result = await waitForChildClose(taskkill, PROCESS_EXIT_TIMEOUT_MS);
+async function runWindowsProcessTreeCleanup(pid) {
+  const cleanup = spawn(
+    "pwsh",
+    [
+      "-NoLogo",
+      "-NoProfile",
+      "-NonInteractive",
+      "-Command",
+      createWindowsCleanupScript(pid),
+    ],
+    { stdio: "ignore" },
+  );
+  const result = await waitForChildClose(cleanup, WINDOWS_CLEANUP_TIMEOUT_MS);
   if (result === undefined) {
-    taskkill.kill();
-    await waitForChildClose(taskkill, PROCESS_EXIT_TIMEOUT_MS);
-    throw new Error(`taskkill timed out for process tree ${pid}`);
+    cleanup.kill();
+    await waitForChildClose(cleanup, PROCESS_EXIT_TIMEOUT_MS);
+    throw new Error(`Windows process-tree cleanup timed out for root ${pid}`);
   }
   if (result !== 0) {
-    throw new Error(`taskkill exited with code ${result} for process tree ${pid}`);
+    throw new Error(
+      `Windows process-tree cleanup exited with code ${result} for root ${pid}`,
+    );
   }
+}
+
+export function createWindowsCleanupScript(rootPid) {
+  if (!Number.isSafeInteger(rootPid) || rootPid <= 0) {
+    throw new Error("Invalid Windows process-tree root PID");
+  }
+  return `
+$ErrorActionPreference = 'Stop'
+$owned = [System.Collections.Generic.HashSet[uint32]]::new()
+[void]$owned.Add([uint32]${rootPid})
+for ($round = 0; $round -lt 8; $round++) {
+  $processes = @(Get-CimInstance Win32_Process)
+  do {
+    $changed = $false
+    foreach ($candidate in $processes) {
+      if ($owned.Contains([uint32]$candidate.ParentProcessId)) {
+        if ($owned.Add([uint32]$candidate.ProcessId)) { $changed = $true }
+      }
+    }
+  } while ($changed)
+  foreach ($target in @($processes | Where-Object { $owned.Contains([uint32]$_.ProcessId) })) {
+    Stop-Process -Id $target.ProcessId -Force -ErrorAction SilentlyContinue
+  }
+  Start-Sleep -Milliseconds 100
+}
+$remaining = @(Get-CimInstance Win32_Process | Where-Object { $owned.Contains([uint32]$_.ProcessId) })
+if ($remaining.Count -gt 0) { exit 1 }
+exit 0
+`.trim();
 }
 
 function signalProcessGroup(child, pid, signal) {
@@ -627,7 +738,7 @@ function signalProcessGroup(child, pid, signal) {
   }
 }
 
-async function waitForProcessTreeExit(child, pid, timeoutMs) {
+async function waitForPosixProcessTreeExit(child, pid, timeoutMs) {
   const deadline = Date.now() + timeoutMs;
   while (Date.now() < deadline) {
     if (
@@ -659,6 +770,9 @@ function posixProcessGroupExists(pid) {
 async function waitForChildClose(child, timeoutMs) {
   if (child.exitCode !== null) {
     return child.exitCode;
+  }
+  if (child.signalCode !== null) {
+    return 0;
   }
   return new Promise((resolveClose) => {
     const finish = (value) => {

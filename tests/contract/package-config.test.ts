@@ -232,6 +232,7 @@ describe("desktop package configuration", () => {
     const verifier = (await import(
       `${pathToFileURL(verifierPath).href}?contract=${Date.now()}`
     )) as {
+      createWindowsCleanupScript(rootPid: number): string;
       parseDevToolsPort(output: string): number | undefined;
       validateRendererProbe(probe: RendererProbe): void;
     };
@@ -253,6 +254,12 @@ describe("desktop package configuration", () => {
       ),
     ).toBe(45_123);
     expect(verifier.parseDevToolsPort("not ready")).toBeUndefined();
+    const windowsCleanup = verifier.createWindowsCleanupScript(42_424);
+    expect(windowsCleanup).toContain("42424");
+    expect(windowsCleanup).toContain("Get-CimInstance Win32_Process");
+    expect(windowsCleanup).toContain("ParentProcessId");
+    expect(windowsCleanup).toContain("Stop-Process");
+    expect(windowsCleanup).toMatch(/remaining[\s\S]*exit 1/iu);
 
     expect(() => verifier.validateRendererProbe(healthyProbe)).not.toThrow();
     for (const invalidProbe of [
@@ -303,7 +310,7 @@ describe("desktop package configuration", () => {
       writeFile(join(archiveSource, "package.json"), validAppPackageJson, "utf8"),
       writeFile(
         join(archiveSource, "out", "main", "index.js"),
-        "spawn('pythonw.exe'); execFile('py');",
+        "exec('py -3 worker.py');",
         "utf8",
       ),
       writeFile(join(archiveSource, "out", "main", "utility.js"), "export {};", "utf8"),
@@ -426,10 +433,17 @@ describe("desktop package configuration", () => {
     }
   });
 
-  it("rejects standard Python runtime filenames from app.asar.unpacked", async () => {
-    for (const runtimeName of ["python311.dll", "python311.zip", "libpython3.11.so"]) {
+  it("rejects standard Python runtime filenames from the package tree", async () => {
+    for (const runtimeName of [
+      "python311.dll",
+      "python311.zip",
+      "libpython3.11.so",
+      "pythonw.exe",
+      "tool.pyw",
+      "module.pyd",
+    ]) {
       const fixture = await createArchiveFixture();
-      const runtimePath = join(`${fixture.archivePath}.unpacked`, "runtime", runtimeName);
+      const runtimePath = join(fixture.fixtureRoot, "runtime", runtimeName);
       await mkdir(dirname(runtimePath), { recursive: true });
       await writeFile(runtimePath, "runtime", "utf8");
       try {
@@ -443,6 +457,28 @@ describe("desktop package configuration", () => {
       } finally {
         await removeArchiveFixture(fixture);
       }
+    }
+  });
+
+  it("rejects sidecar files not declared unpacked in the ASAR header", async () => {
+    const fixture = await createArchiveFixture();
+    const unexpectedPath = join(
+      `${fixture.archivePath}.unpacked`,
+      "runtime",
+      "helper.bin",
+    );
+    await mkdir(dirname(unexpectedPath), { recursive: true });
+    await writeFile(unexpectedPath, "not declared by ASAR", "utf8");
+    try {
+      await expect(
+        execFileAsync(process.execPath, [verifierPath, fixture.fixtureRoot], {
+          cwd: repositoryRoot,
+        }),
+      ).rejects.toMatchObject({
+        stderr: expect.stringMatching(/runtime\/helper\.bin.*unexpected unpacked/iu),
+      });
+    } finally {
+      await removeArchiveFixture(fixture);
     }
   });
 
