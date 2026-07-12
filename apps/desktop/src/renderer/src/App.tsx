@@ -1,0 +1,73 @@
+import { Grid2X2, ListTodo, Settings } from "lucide-react";
+import { useCallback, useEffect, useState } from "react";
+
+import { SettingsPanel } from "./features/settings/SettingsPanel.js";
+import { SystemStatus, type HealthState } from "./features/system/SystemStatus.js";
+import { TaskWorkspace } from "./features/tasks/TaskWorkspace.js";
+
+function layoutFor(width: number): "compact" | "wide" {
+  return width < 640 ? "compact" : "wide";
+}
+
+export default function App(): React.JSX.Element {
+  const api = window.onePix;
+  const [health, setHealth] = useState<HealthState>("loading");
+  const [layout, setLayout] = useState(() => layoutFor(window.innerWidth));
+
+  const refreshHealth = useCallback(async () => {
+    setHealth("loading");
+    try {
+      await api.health.get();
+      setHealth("ready");
+    } catch {
+      setHealth("failed");
+    }
+  }, [api]);
+
+  useEffect(() => {
+    let active = true;
+    void api.health.get().then(
+      () => {
+        if (active) {
+          setHealth("ready");
+        }
+      },
+      () => {
+        if (active) {
+          setHealth("failed");
+        }
+      },
+    );
+    return () => {
+      active = false;
+    };
+  }, [api]);
+
+  useEffect(() => {
+    const updateLayout = (): void => setLayout(layoutFor(window.innerWidth));
+    window.addEventListener("resize", updateLayout);
+    return () => window.removeEventListener("resize", updateLayout);
+  }, []);
+
+  return (
+    <main aria-label="onePix workbench" className="app-shell" data-layout={layout}>
+      <header className="app-header">
+        <a className="brand" href="#tasks">
+          <Grid2X2 aria-hidden="true" size={19} />
+          <h1>onePix / 一素</h1>
+        </a>
+        <nav aria-label="Workbench navigation" className="app-nav">
+          <a aria-label="Tasks" href="#tasks" title="Tasks">
+            <ListTodo aria-hidden="true" size={18} />
+          </a>
+          <a aria-label="Settings" href="#settings" title="Settings">
+            <Settings aria-hidden="true" size={18} />
+          </a>
+        </nav>
+      </header>
+      <SystemStatus onRetry={() => void refreshHealth()} state={health} />
+      <TaskWorkspace api={api} utilityReady={health === "ready"} />
+      <SettingsPanel api={api} />
+    </main>
+  );
+}
