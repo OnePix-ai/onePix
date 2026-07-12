@@ -337,27 +337,27 @@ git commit -m "feat: expose the onePix preload API"
 - Consumes: `window.onePix` only.
 - Produces: the first-screen onePix workbench with Utility status, task activity, file selection, and credential/settings controls.
 
-- [ ] **Step 1: Write failing Renderer behavior tests**
+- [x] **Step 1: Write failing Renderer behavior tests**
 
 Test loading/ready/failed Utility states, start/cancel button enablement, task-event rendering, settings save errors, selected-file display, and removal of subscriptions on unmount. Fail the test if `globalThis.process`, `require`, or Electron APIs are read.
 
-- [ ] **Step 2: Run tests and confirm React workbench is absent**
+- [x] **Step 2: Run tests and confirm React workbench is absent**
 
 Run: `pnpm vitest run apps/desktop/test/renderer-app.test.tsx`
 
 Expected: FAIL on missing Renderer entry and components.
 
-- [ ] **Step 3: Implement the compact operational UI**
+- [x] **Step 3: Implement the compact operational UI**
 
 Use a restrained neutral palette with distinct green health, blue action, amber warning, and red error states. Use lucide icons for navigation, settings, file selection, cancel, retry, and status; icon-only controls have tooltips. Use full-width unframed workspace bands, cards only for repeated tasks, maximum 8px radius, stable control dimensions, no gradients, no decorative blobs, no marketing hero, and no feature-instruction copy.
 
-- [ ] **Step 4: Verify Renderer tests, responsive layout, and text containment**
+- [x] **Step 4: Verify Renderer tests, responsive layout, and text containment**
 
 Run: `pnpm typecheck && pnpm vitest run apps/desktop/test/renderer-app.test.tsx`
 
 Expected: PASS at compact and wide test viewports with no overflow assertions.
 
-- [ ] **Step 5: Commit Task 6**
+- [x] **Step 5: Commit Task 6**
 
 ```bash
 git add apps/desktop/src/renderer apps/desktop/test/renderer-app.test.tsx
