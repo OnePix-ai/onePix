@@ -9,39 +9,62 @@ import {
 
 type PortListener = (value: unknown) => void;
 
+interface Deferred<Value> {
+  promise: Promise<Value>;
+  reject(reason: unknown): void;
+  resolve(value: Value): void;
+}
+
+function deferred<Value>(): Deferred<Value> {
+  let reject!: (reason: unknown) => void;
+  let resolve!: (value: Value) => void;
+  const promise = new Promise<Value>((resolvePromise, rejectPromise) => {
+    reject = rejectPromise;
+    resolve = resolvePromise;
+  });
+  return { promise, reject, resolve };
+}
+
 class FakeIpcRendererPort implements IpcRendererPort {
   readonly invocations: Array<{ channel: IpcChannel; request: unknown }> = [];
+  readonly invokePlans: Array<Promise<unknown> | unknown> = [];
   readonly listeners = new Set<PortListener>();
   beforeInvoke: ((channel: IpcChannel, request: unknown) => void) | undefined;
   disposeAttempts = 0;
-  failSubscribe: Error | undefined;
+  emitDuringSubscribe: unknown | undefined;
   failUnsubscribe: Error | undefined;
-  invalidDisposer = false;
   invokeFailure: Error | undefined;
   nextResponse: unknown | undefined;
   onDispose: (() => void) | undefined;
+  registrationFailure: "nonfunction" | "throw" | undefined;
 
-  async invoke(channel: IpcChannel, request: unknown): Promise<unknown> {
+  invoke(channel: IpcChannel, request: unknown): Promise<unknown> {
     this.invocations.push({ channel, request });
     this.beforeInvoke?.(channel, request);
     if (this.invokeFailure !== undefined) {
-      throw this.invokeFailure;
+      return Promise.reject(this.invokeFailure);
+    }
+    if (this.invokePlans.length > 0) {
+      return Promise.resolve(this.invokePlans.shift());
     }
     if (this.nextResponse !== undefined) {
-      return this.nextResponse;
+      return Promise.resolve(this.nextResponse);
     }
-    return responseFor(channel, request);
+    return Promise.resolve(responseFor(channel, request));
   }
 
   subscribe(channel: typeof ipcChannels.taskSubscribe, listener: PortListener): () => void {
     expect(channel).toBe(ipcChannels.taskSubscribe);
-    if (this.failSubscribe !== undefined) {
-      throw this.failSubscribe;
+    this.listeners.add(listener);
+    if (this.emitDuringSubscribe !== undefined) {
+      listener(this.emitDuringSubscribe);
     }
-    if (this.invalidDisposer) {
+    if (this.registrationFailure === "throw") {
+      throw new Error("Electron /private/provider-secret");
+    }
+    if (this.registrationFailure === "nonfunction") {
       return undefined as unknown as () => void;
     }
-    this.listeners.add(listener);
     return () => {
       this.disposeAttempts += 1;
       this.listeners.delete(listener);
@@ -92,6 +115,24 @@ function expectFailure(
   }
 }
 
+function expectSyncFailure(action: () => void, code: string, message: string): void {
+  let thrown: unknown;
+  try {
+    action();
+  } catch (error) {
+    thrown = error;
+  }
+  expectFailure(thrown, code, message, ["Electron", "/private", "provider-secret"]);
+}
+
+async function settleBackground(): Promise<void> {
+  await new Promise<void>((resolve) => setImmediate(resolve));
+}
+
+function taskEvent(action: string, progress = 0.5): unknown {
+  return { event: { action, event_type: "progress", progress }, task_id: "task_1" };
+}
+
 describe("createOnePixApi", () => {
   it("exposes only the fixed method groups and no raw IPC or filesystem capability", () => {
     const api = createOnePixApi(new FakeIpcRendererPort());
@@ -110,8 +151,9 @@ describe("createOnePixApi", () => {
   it("maps every public operation to exactly one fixed channel with ergonomic values", async () => {
     const port = new FakeIpcRendererPort();
     const api = createOnePixApi(port);
-    const unsubscribe = await api.task.subscribe("task_1", () => undefined);
+    const unsubscribe = api.task.subscribe("task_1", () => undefined);
 
+    expect(unsubscribe).toBeTypeOf("function");
     await expect(api.health.get()).resolves.toEqual({});
     await expect(api.task.start({ source: "clip.mov" })).resolves.toEqual({ task_id: "task_1" });
     await expect(api.task.cancel("task_1")).resolves.toEqual({ task_id: "task_1" });
@@ -159,10 +201,16 @@ describe("createOnePixApi", () => {
       ]);
       return true;
     });
-    await expect(api.task.subscribe("Task_1", () => undefined)).rejects.toSatisfy((error: unknown) => {
-      expectFailure(error, "M1_PRELOAD_INVALID_REQUEST", "Invalid request");
-      return true;
-    });
+    expectSyncFailure(
+      () => api.task.subscribe("Task_1", () => undefined),
+      "M1_PRELOAD_INVALID_REQUEST",
+      "Invalid request",
+    );
+    expectSyncFailure(
+      () => api.task.subscribe("task_1", undefined as never),
+      "M1_PRELOAD_INVALID_REQUEST",
+      "Invalid request",
+    );
 
     expect(port.invocations).toEqual([]);
     expect(port.listeners).toEqual(new Set());
@@ -223,7 +271,7 @@ describe("createOnePixApi", () => {
   it("delivers only validated matching task events without envelope or Electron metadata", async () => {
     const port = new FakeIpcRendererPort();
     const callback = vi.fn();
-    const unsubscribe = await createOnePixApi(port).task.subscribe("task_1", callback);
+    const unsubscribe = createOnePixApi(port).task.subscribe("task_1", callback);
     const event = { event_type: "frame_step", progress: 0.5 };
 
     expect(() =>
@@ -238,6 +286,7 @@ describe("createOnePixApi", () => {
     port.emit({ event, task_id: "task_2" });
     port.emit({ event: { ...event, secret: "provider-secret" }, task_id: "task_1" });
     port.emit({ event, task_id: "task_1" });
+    await settleBackground();
 
     expect(callback).toHaveBeenCalledTimes(1);
     expect(callback).toHaveBeenCalledWith(event);
@@ -245,74 +294,186 @@ describe("createOnePixApi", () => {
     unsubscribe();
   });
 
-  it("registers before invoking, buffers matching handshake events, and removes failed registrations", async () => {
+  it("disposes immediately while registration is pending, late-settling, or never-settling", async () => {
     const port = new FakeIpcRendererPort();
+    const handshake = deferred<unknown>();
+    port.invokePlans.push(handshake.promise);
     const callback = vi.fn();
-    port.beforeInvoke = (channel) => {
-      if (channel === ipcChannels.taskSubscribe) {
-        port.emit({ event: { event_type: "progress", progress: 0.25 }, task_id: "task_1" });
-      }
-    };
+    const unsubscribe = createOnePixApi(port).task.subscribe("task_1", callback);
 
-    const unsubscribe = await createOnePixApi(port).task.subscribe("task_1", callback);
-    expect(callback).toHaveBeenCalledWith({ event_type: "progress", progress: 0.25 });
+    port.emit(taskEvent("queued"));
     unsubscribe();
+    unsubscribe();
+    expect(port.listeners).toEqual(new Set());
+    expect(port.disposeAttempts).toBe(1);
+    port.emit(taskEvent("after-dispose"));
+    handshake.resolve({ ok: true, value: { task_id: "task_1" } });
+    await settleBackground();
+    expect(callback).not.toHaveBeenCalled();
 
-    const failedPort = new FakeIpcRendererPort();
-    const failedCallback = vi.fn();
-    failedPort.beforeInvoke = () => {
-      failedPort.emit({ event: { event_type: "progress", progress: 0.25 }, task_id: "task_1" });
-    };
-    failedPort.invokeFailure = new Error("registration /private/provider-secret");
-
-    await expect(createOnePixApi(failedPort).task.subscribe("task_1", failedCallback)).rejects.toSatisfy(
-      (error: unknown) => {
-        expectFailure(error, "M1_PRELOAD_UNAVAILABLE", "Service unavailable");
-        return true;
-      },
-    );
-    expect(failedCallback).not.toHaveBeenCalled();
-    expect(failedPort.listeners).toEqual(new Set());
-    expect(failedPort.disposeAttempts).toBe(1);
+    const neverPort = new FakeIpcRendererPort();
+    neverPort.invokePlans.push(new Promise<unknown>(() => undefined));
+    const neverCallback = vi.fn();
+    const disposeNever = createOnePixApi(neverPort).task.subscribe("task_1", neverCallback);
+    neverPort.emit(taskEvent("queued-forever"));
+    disposeNever();
+    neverPort.emit(taskEvent("after-never-dispose"));
+    expect(neverPort.listeners).toEqual(new Set());
+    expect(neverCallback).not.toHaveBeenCalled();
   });
 
-  it("contains registration and callback failures without duplicate listeners", async () => {
-    const failingPort = new FakeIpcRendererPort();
-    failingPort.failSubscribe = new Error("Electron registration failed");
-
-    await expect(createOnePixApi(failingPort).task.subscribe("task_1", () => undefined)).rejects.toSatisfy(
-      (error: unknown) => {
-        expectFailure(error, "M1_PRELOAD_UNAVAILABLE", "Service unavailable", ["Electron"]);
-        return true;
-      },
-    );
-    expect(failingPort.invocations).toEqual([]);
-    expect(failingPort.listeners).toEqual(new Set());
-
-    const invalidDisposerPort = new FakeIpcRendererPort();
-    invalidDisposerPort.invalidDisposer = true;
-    await expect(
-      createOnePixApi(invalidDisposerPort).task.subscribe("task_1", () => undefined),
-    ).rejects.toSatisfy((error: unknown) => {
-      expectFailure(error, "M1_PRELOAD_UNAVAILABLE", "Service unavailable");
-      return true;
-    });
-    expect(invalidDisposerPort.invocations).toEqual([]);
-    expect(invalidDisposerPort.listeners).toEqual(new Set());
-
+  it("contains background registration rejection and permits a clean later resubscribe", async () => {
     const port = new FakeIpcRendererPort();
-    const callback = vi.fn(() => {
+    const failedHandshake = deferred<unknown>();
+    port.invokePlans.push(failedHandshake.promise);
+    const callback = vi.fn();
+    const api = createOnePixApi(port);
+    const staleDispose = api.task.subscribe("task_1", callback);
+    port.emit(taskEvent("discard-me"));
+    const unhandled: unknown[] = [];
+    const captureUnhandled = (reason: unknown): void => {
+      unhandled.push(reason);
+    };
+    process.on("unhandledRejection", captureUnhandled);
+    try {
+      failedHandshake.reject(new Error("Electron /private/provider-secret"));
+      await settleBackground();
+    } finally {
+      process.off("unhandledRejection", captureUnhandled);
+    }
+
+    expect(unhandled).toEqual([]);
+    expect(callback).not.toHaveBeenCalled();
+    expect(port.listeners).toEqual(new Set());
+    expect(port.disposeAttempts).toBe(1);
+
+    const currentDispose = api.task.subscribe("task_1", callback);
+    await settleBackground();
+    expect(port.invocations).toHaveLength(2);
+    expect(port.listeners).toHaveLength(1);
+    staleDispose();
+    expect(port.listeners).toHaveLength(1);
+    port.emit(taskEvent("current"));
+    expect(callback).toHaveBeenCalledTimes(1);
+    currentDispose();
+  });
+
+  it("preserves FIFO arrival order across handshake flushing and callback reentrancy", async () => {
+    const port = new FakeIpcRendererPort();
+    const handshake = deferred<unknown>();
+    port.invokePlans.push(handshake.promise);
+    const received: string[] = [];
+    const unsubscribe = createOnePixApi(port).task.subscribe("task_1", (event) => {
+      received.push(event.action ?? "");
+      if (event.action === "A") {
+        port.emit(taskEvent("C"));
+      }
+    });
+
+    port.emit(taskEvent("A"));
+    port.emit(taskEvent("B"));
+    handshake.resolve({ ok: true, value: { task_id: "task_1" } });
+    await settleBackground();
+
+    expect(received).toEqual(["A", "B", "C"]);
+    unsubscribe();
+  });
+
+  it("isolates synchronous, async, and hostile-thenable callback failures", async () => {
+    const port = new FakeIpcRendererPort();
+    const asyncCallback = vi.fn(async () => {
+      throw new Error("renderer /private/provider-secret");
+    });
+    const disposeAsync = createOnePixApi(port).task.subscribe("task_1", asyncCallback);
+    await settleBackground();
+    const unhandled: unknown[] = [];
+    const captureUnhandled = (reason: unknown): void => {
+      unhandled.push(reason);
+    };
+    process.on("unhandledRejection", captureUnhandled);
+    try {
+      expect(() => port.emit(taskEvent("async"))).not.toThrow();
+      await settleBackground();
+    } finally {
+      process.off("unhandledRejection", captureUnhandled);
+      disposeAsync();
+    }
+    expect(unhandled).toEqual([]);
+
+    const thenCall = vi.fn((_resolve: unknown, reject: (reason: unknown) => void) => {
+      reject(new Error("renderer /private/provider-secret"));
+      throw new Error("hostile then call");
+    });
+    const thenable = Object.defineProperty({}, "then", {
+      get() {
+        return thenCall;
+      },
+    });
+    const hostileCallback = vi.fn(() => thenable as never);
+    const disposeHostile = createOnePixApi(port).task.subscribe("task_1", hostileCallback);
+    await settleBackground();
+    expect(() => port.emit(taskEvent("thenable"))).not.toThrow();
+    expect(thenCall).toHaveBeenCalledTimes(1);
+    disposeHostile();
+
+    const syncCallback = vi.fn(() => {
       throw new Error("renderer callback failed");
     });
-    const unsubscribe = await createOnePixApi(port).task.subscribe("task_1", callback);
-    expect(() => port.emit({ event: { event_type: "progress", progress: 0.5 }, task_id: "task_1" })).not.toThrow();
-    unsubscribe();
-    const nextUnsubscribe = await createOnePixApi(port).task.subscribe("task_1", () => undefined);
-    expect(port.listeners).toHaveLength(1);
-    nextUnsubscribe();
+    const disposeSync = createOnePixApi(port).task.subscribe("task_1", syncCallback);
+    await settleBackground();
+    expect(() => port.emit(taskEvent("sync"))).not.toThrow();
+    disposeSync();
   });
 
-  it("contains hostile port access without leaking port details", async () => {
+  it("deduplicates identical subscriptions with independent refcounted disposers", async () => {
+    const port = new FakeIpcRendererPort();
+    const callback = vi.fn();
+    const api = createOnePixApi(port);
+    const disposeFirst = api.task.subscribe("task_1", callback);
+    const disposeSecond = api.task.subscribe("task_1", callback);
+
+    expect(port.listeners).toHaveLength(1);
+    expect(port.invocations).toHaveLength(1);
+    await settleBackground();
+    port.emit(taskEvent("first"));
+    expect(callback).toHaveBeenCalledTimes(1);
+
+    disposeFirst();
+    disposeFirst();
+    expect(port.listeners).toHaveLength(1);
+    expect(port.disposeAttempts).toBe(0);
+    port.emit(taskEvent("second"));
+    expect(callback).toHaveBeenCalledTimes(2);
+
+    disposeSecond();
+    disposeSecond();
+    expect(port.listeners).toEqual(new Set());
+    expect(port.disposeAttempts).toBe(1);
+  });
+
+  it.each(["throw", "nonfunction"] as const)(
+    "permanently gates a side-effecting hostile registration that returns %s",
+    (failure) => {
+      const port = new FakeIpcRendererPort();
+      port.registrationFailure = failure;
+      port.emitDuringSubscribe = taskEvent("during-failure");
+      const callback = vi.fn();
+      const api = createOnePixApi(port);
+
+      expectSyncFailure(
+        () => api.task.subscribe("task_1", callback),
+        "M1_PRELOAD_UNAVAILABLE",
+        "Service unavailable",
+      );
+      expect(port.invocations).toEqual([]);
+      expect(port.listeners).toHaveLength(1);
+      expect(port.disposeAttempts).toBe(0);
+      port.emit(taskEvent("after-failure"));
+      expect(callback).not.toHaveBeenCalled();
+    },
+  );
+
+  it("contains hostile port property access without leaking port details", async () => {
     const port = Object.defineProperties(
       {},
       {
@@ -338,25 +499,21 @@ describe("createOnePixApi", () => {
       ]);
       return true;
     });
-    await expect(api.task.subscribe("task_1", () => undefined)).rejects.toSatisfy(
-      (error: unknown) => {
-        expectFailure(error, "M1_PRELOAD_UNAVAILABLE", "Service unavailable", [
-          "Electron",
-          "/private",
-          "provider-secret",
-        ]);
-        return true;
-      },
+    expectSyncFailure(
+      () => api.task.subscribe("task_1", () => undefined),
+      "M1_PRELOAD_UNAVAILABLE",
+      "Service unavailable",
     );
   });
 
-  it("provides idempotent cleanup despite disposer throws and reentrancy", async () => {
+  it("keeps cleanup idempotent despite disposer throws and reentrancy", async () => {
     const port = new FakeIpcRendererPort();
     const callback = vi.fn();
-    const unsubscribe = await createOnePixApi(port).task.subscribe("task_1", callback);
+    const unsubscribe = createOnePixApi(port).task.subscribe("task_1", callback);
+    await settleBackground();
     port.failUnsubscribe = new Error("Electron disposer /private/provider-secret");
     port.onDispose = () => {
-      port.emit({ event: { event_type: "progress", progress: 0.5 }, task_id: "task_1" });
+      port.emit(taskEvent("during-dispose"));
       unsubscribe();
     };
 

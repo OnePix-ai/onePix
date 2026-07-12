@@ -52,7 +52,7 @@ describe("desktop IPC contract exports", () => {
       { ok: true }
     >["value"];
     type SettingsValue = IpcRequest<typeof ipcChannels.settingsUpdate>["settings"];
-    type Subscription = Awaited<ReturnType<OnePixApi["task"]["subscribe"]>>;
+    type Subscription = ReturnType<OnePixApi["task"]["subscribe"]>;
 
     expectTypeOf<keyof OnePixApi>().toEqualTypeOf<"health" | "task" | "settings" | "dialog">();
     expectTypeOf<keyof OnePixApi["health"]>().toEqualTypeOf<"get">();

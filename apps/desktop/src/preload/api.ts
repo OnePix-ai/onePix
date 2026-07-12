@@ -17,6 +17,19 @@ type TaskEventEnvelope = ReturnType<
 
 export type TaskEvent = TaskEventEnvelope["event"];
 
+type TaskListener = (event: TaskEvent) => void;
+
+interface TaskSubscription {
+  active: boolean;
+  disposePortListener: (() => void) | undefined;
+  flushing: boolean;
+  readonly listener: TaskListener;
+  owners: number;
+  readonly queue: TaskEvent[];
+  ready: boolean;
+  readonly taskId: string;
+}
+
 export interface IpcRendererPort {
   invoke(channel: IpcChannel, request: unknown): Promise<unknown>;
   subscribe(
@@ -42,7 +55,7 @@ export interface OnePixApi {
     subscribe(
       taskId: IpcRequest<typeof ipcChannels.taskSubscribe>["task_id"],
       listener: (event: TaskEvent) => void,
-    ): Promise<() => void>;
+    ): () => void;
   };
   settings: {
     get(): Promise<IpcSuccessValue<typeof ipcChannels.settingsGet>["settings"]>;
@@ -137,7 +150,38 @@ function parseTaskEvent(value: unknown): TaskEventEnvelope | undefined {
   }
 }
 
+function notifyTaskListener(listener: TaskListener, event: TaskEvent): void {
+  let result: unknown;
+  try {
+    result = (listener as (event: TaskEvent) => unknown)(event);
+  } catch {
+    return;
+  }
+  if (
+    result === null ||
+    (typeof result !== "object" && typeof result !== "function")
+  ) {
+    return;
+  }
+
+  let then: unknown;
+  try {
+    then = Reflect.get(result, "then");
+  } catch {
+    return;
+  }
+  if (typeof then !== "function") {
+    return;
+  }
+  try {
+    Reflect.apply(then, result, [undefined, () => undefined]);
+  } catch {
+    // Callback thenables cannot escape into the Electron event bridge.
+  }
+}
+
 export function createOnePixApi(port: IpcRendererPort): OnePixApi {
+  const taskSubscriptions = new Map<string, Map<TaskListener, TaskSubscription>>();
   const invoke = async <Channel extends IpcChannel>(
     channel: Channel,
     request: unknown,
@@ -164,84 +208,141 @@ export function createOnePixApi(port: IpcRendererPort): OnePixApi {
     return parsedResponse.value as IpcSuccessValue<Channel>;
   };
 
-  const subscribe = async (
+  const forgetSubscription = (subscription: TaskSubscription): void => {
+    const listeners = taskSubscriptions.get(subscription.taskId);
+    if (listeners?.get(subscription.listener) !== subscription) {
+      return;
+    }
+    listeners.delete(subscription.listener);
+    if (listeners.size === 0) {
+      taskSubscriptions.delete(subscription.taskId);
+    }
+  };
+
+  const deactivateSubscription = (subscription: TaskSubscription): void => {
+    if (!subscription.active) {
+      return;
+    }
+    subscription.active = false;
+    subscription.ready = false;
+    subscription.owners = 0;
+    subscription.queue.length = 0;
+    forgetSubscription(subscription);
+    const disposePortListener = subscription.disposePortListener;
+    subscription.disposePortListener = undefined;
+    if (disposePortListener !== undefined) {
+      try {
+        disposePortListener();
+      } catch {
+        // The receiver is already inactive, so cleanup remains idempotent.
+      }
+    }
+  };
+
+  const flushSubscription = (subscription: TaskSubscription): void => {
+    if (
+      !subscription.active ||
+      !subscription.ready ||
+      subscription.flushing
+    ) {
+      return;
+    }
+    subscription.flushing = true;
+    try {
+      while (subscription.active && subscription.queue.length > 0) {
+        const event = subscription.queue.shift();
+        if (event !== undefined) {
+          notifyTaskListener(subscription.listener, event);
+        }
+      }
+    } finally {
+      subscription.flushing = false;
+    }
+  };
+
+  const createOwnerDisposer = (subscription: TaskSubscription): (() => void) => {
+    let owned = true;
+    return () => {
+      if (!owned) {
+        return;
+      }
+      owned = false;
+      if (!subscription.active) {
+        return;
+      }
+      subscription.owners -= 1;
+      if (subscription.owners === 0) {
+        deactivateSubscription(subscription);
+      }
+    };
+  };
+
+  const subscribe = (
     taskId: IpcRequest<typeof ipcChannels.taskSubscribe>["task_id"],
-    listener: (event: TaskEvent) => void,
-  ): Promise<() => void> => {
+    listener: TaskListener,
+  ): (() => void) => {
     const request = validateRequest(ipcChannels.taskSubscribe, { task_id: taskId });
     if (typeof listener !== "function") {
       throw invalidRequest();
     }
 
-    let active = true;
-    let ready = false;
-    let disposePortListener: (() => void) | undefined;
-    const pendingEvents: TaskEvent[] = [];
-    const notify = (event: TaskEvent): void => {
-      try {
-        listener(event);
-      } catch {
-        // Renderer callbacks are isolated from the Electron event bridge.
-      }
-    };
-    const dispose = (): void => {
-      if (!active) {
-        return;
-      }
-      active = false;
-      pendingEvents.length = 0;
-      const ownedDisposer = disposePortListener;
-      disposePortListener = undefined;
-      if (ownedDisposer !== undefined) {
-        try {
-          ownedDisposer();
-        } catch {
-          // Cleanup is terminal and idempotent even when Electron disposal fails.
-        }
-      }
+    const existing = taskSubscriptions.get(request.task_id)?.get(listener);
+    if (existing !== undefined && existing.active) {
+      existing.owners += 1;
+      return createOwnerDisposer(existing);
+    }
+
+    const subscription: TaskSubscription = {
+      active: true,
+      disposePortListener: undefined,
+      flushing: false,
+      listener,
+      owners: 1,
+      queue: [],
+      ready: false,
+      taskId: request.task_id,
     };
     const receive = (value: unknown): void => {
-      if (!active) {
+      if (!subscription.active) {
         return;
       }
       const event = parseTaskEvent(value);
       if (event === undefined || event.task_id !== request.task_id) {
         return;
       }
-      if (!ready) {
-        pendingEvents.push(event.event);
-        return;
-      }
-      notify(event.event);
+      subscription.queue.push(event.event);
+      flushSubscription(subscription);
     };
 
     try {
       const disposer = port.subscribe(ipcChannels.taskSubscribe, receive);
       if (typeof disposer !== "function") {
-        active = false;
+        deactivateSubscription(subscription);
         throw unavailable();
       }
-      disposePortListener = disposer;
+      subscription.disposePortListener = disposer;
     } catch {
-      active = false;
+      deactivateSubscription(subscription);
       throw unavailable();
     }
 
-    try {
-      await invokeValidated(ipcChannels.taskSubscribe, request);
-    } catch (error) {
-      dispose();
-      throw error;
-    }
+    const listeners = taskSubscriptions.get(request.task_id) ?? new Map();
+    listeners.set(listener, subscription);
+    taskSubscriptions.set(request.task_id, listeners);
 
-    ready = true;
-    for (const event of pendingEvents.splice(0)) {
-      if (!active) {
-        break;
-      }
-      notify(event);
-    }
-    return dispose;
+    void invokeValidated(ipcChannels.taskSubscribe, request).then(
+      () => {
+        if (!subscription.active) {
+          return;
+        }
+        subscription.ready = true;
+        flushSubscription(subscription);
+      },
+      () => {
+        deactivateSubscription(subscription);
+      },
+    );
+    return createOwnerDisposer(subscription);
   };
 
   return {
