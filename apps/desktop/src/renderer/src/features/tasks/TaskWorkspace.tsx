@@ -4,7 +4,15 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import type { TaskEvent } from "../../../../preload/api.js";
 
 type Api = Window["onePix"];
-type TaskPhase = "cancelling" | "cancelled" | "completed" | "failed" | "interrupted" | "running" | "starting";
+type TaskPhase =
+  | "cancelling"
+  | "cancelled"
+  | "completed"
+  | "failed"
+  | "interrupted"
+  | "resuming"
+  | "running"
+  | "starting";
 
 interface ActiveTask {
   action: string;
@@ -301,9 +309,18 @@ export function TaskWorkspace({ api, utilityReady }: TaskWorkspaceProps): React.
     controlInFlight.current = true;
     const generation = ++controlGeneration.current;
     const recoveryPhase = current.phase;
-    replaceTask({ ...current, action: "Resuming task", phase: "running" });
+    replaceTask({ ...current, action: "Resuming task", phase: "resuming" });
     try {
       await api.task.resume(owner.id);
+      if (
+        mounted.current &&
+        generation === controlGeneration.current &&
+        taskOwner.current === owner &&
+        taskRef.current?.id === owner.id &&
+        taskRef.current.phase === "resuming"
+      ) {
+        replaceTask({ ...taskRef.current, action: "Task resumed", phase: "running" });
+      }
     } catch {
       if (
         mounted.current &&

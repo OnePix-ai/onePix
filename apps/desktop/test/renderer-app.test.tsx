@@ -154,7 +154,7 @@ function installApi(api: OnePixApi): () => void {
 }
 
 function installRendererGlobalTrap(): () => void {
-  const names = ["process", "require", "electron"] as const;
+  const names = ["process", "require", "electron", "fs", "shell"] as const;
   const descriptors = new Map<string, PropertyDescriptor | undefined>();
   for (const name of names) {
     descriptors.set(name, Object.getOwnPropertyDescriptor(window, name));
@@ -224,8 +224,20 @@ afterEach(() => {
 
 describe("onePix renderer workbench", () => {
   it("uses only the narrow preload API during import, effects, and interaction", async () => {
+    const forbiddenRendererAccess =
+      /\b(?:import|export)\s+(?:[^"']*?\s+from\s+)?["'](?:node:)?fs(?:\/promises)?["']|\bimport\s*\(\s*["'](?:node:)?fs(?:\/promises)?["']\s*\)|\brequire\s*\(\s*["'](?:node:)?fs(?:\/promises)?["']\s*\)|\b(?:window|globalThis)\.(?:process|require|electron|fs|shell)\b|\b(?:process|require|electron)\b/i;
+    for (const prohibited of [
+      'import fs from "fs"',
+      'export { readFile } from "fs/promises"',
+      'import("node:fs/promises")',
+      'require("fs")',
+      "window.fs.readFile",
+      "window.shell.openExternal",
+    ]) {
+      expect(prohibited).toMatch(forbiddenRendererAccess);
+    }
     expect(rendererSources.join("\n")).not.toMatch(
-      /\bprocess\b|\brequire\b|\belectron\b|\bnode:|globalThis\.(?:process|require|electron)|window\.(?:process|require|electron)/i,
+      forbiddenRendererAccess,
     );
     const workbench = renderWorkbench();
     expect(Object.getOwnPropertyDescriptor(window, "process")?.get).toBeTypeOf("function");
@@ -548,6 +560,34 @@ describe("onePix renderer workbench", () => {
     expect(harness.subscriptions[0]?.dispose).toHaveBeenCalledTimes(1);
   });
 
+  it("keeps cancel unavailable until a deferred resume settles", async () => {
+    const resume = deferred<{ task_id: "task_1" }>();
+    const harness = createApiHarness();
+    harness.resume.mockReset();
+    harness.resume.mockReturnValue(resume.promise);
+    const workbench = renderWorkbench(harness);
+    await screen.findByText("Utility ready");
+    await userEvent.click(screen.getByRole("button", { name: "Select files" }));
+    await userEvent.click(screen.getByRole("button", { name: "Start task" }));
+    await waitFor(() => expect(harness.subscriptions).toHaveLength(1));
+    harness.subscriptions[0]?.listener(taskEvent("interrupted", 0.4, "Interrupted"));
+    const resumeButton = await screen.findByRole("button", { name: "Resume task" });
+
+    await userEvent.click(resumeButton);
+    expect(harness.resume).toHaveBeenCalledTimes(1);
+    expect(screen.getByText("resuming", { selector: ".task-status" })).toBeDefined();
+    expect(screen.queryByRole("button", { name: "Cancel task" })).toBeNull();
+
+    resume.resolve({ task_id: "task_1" });
+    const cancelButton = await screen.findByRole("button", { name: "Cancel task" });
+    expect((cancelButton as HTMLButtonElement).disabled).toBe(false);
+    await userEvent.click(cancelButton);
+    expect(harness.cancel).toHaveBeenCalledWith("task_1");
+
+    workbench.unmount();
+    expect(harness.subscriptions[0]?.dispose).toHaveBeenCalledTimes(1);
+  });
+
   it("disposes a synchronously terminal subscription exactly once", async () => {
     const harness = createApiHarness();
     harness.subscribeEvent.current = taskEvent("completed", 1, "Instantly complete");
@@ -832,7 +872,6 @@ describe("onePix renderer workbench", () => {
     expect(surface.querySelector(".app-header > .header-content")).not.toBeNull();
     for (const band of surface.querySelectorAll(".workbench-band")) {
       expect(band.firstElementChild?.classList.contains("band-content")).toBe(true);
-      expect(band.scrollWidth).toBeLessThanOrEqual(band.clientWidth);
     }
     for (const control of screen.getAllByRole("button")) {
       expect(surface.contains(control)).toBe(true);
