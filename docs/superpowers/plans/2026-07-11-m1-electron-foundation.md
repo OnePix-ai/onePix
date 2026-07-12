@@ -287,17 +287,17 @@ git commit -m "feat: enforce Electron main security policy"
 - Consumes: `ipcChannels`, request/response types, and an injected `IpcRendererPort`.
 - Produces: `createOnePixApi(port): OnePixApi` and `window.onePix` containing only `health`, `task`, `settings`, and `dialog` method groups.
 
-- [ ] **Step 1: Write failing API-shape and unsubscribe tests**
+- [x] **Step 1: Write failing API-shape and unsubscribe tests**
 
 Assert exact top-level keys, exact method-to-channel mapping, schema validation before invoke, response validation after invoke, and subscription cleanup. Assert `window.onePix` has no `invoke`, `send`, `on`, `ipcRenderer`, `fs`, `shell`, or generic path method.
 
-- [ ] **Step 2: Run tests and confirm Preload is absent**
+- [x] **Step 2: Run tests and confirm Preload is absent**
 
 Run: `pnpm vitest run apps/desktop/test/preload-api.test.ts tests/contract/ipc.contract.test.ts`
 
 Expected: FAIL on missing Preload module.
 
-- [ ] **Step 3: Implement API factory and contextBridge entry**
+- [x] **Step 3: Implement API factory and contextBridge entry**
 
 `index.ts` performs only:
 
@@ -307,13 +307,13 @@ contextBridge.exposeInMainWorld("onePix", createOnePixApi(electronIpcPort));
 
 The adapter wraps `ipcRenderer.invoke` and event listeners privately. Subscription methods return an idempotent `() => void` and never expose Electron events to Renderer callbacks.
 
-- [ ] **Step 4: Run tests and strict typecheck**
+- [x] **Step 4: Run tests and strict typecheck**
 
 Run: `pnpm typecheck && pnpm vitest run apps/desktop/test/preload-api.test.ts tests/contract/ipc.contract.test.ts`
 
 Expected: PASS; global declaration matches the API factory return type.
 
-- [ ] **Step 5: Commit Task 5**
+- [x] **Step 5: Commit Task 5**
 
 ```bash
 git add apps/desktop/src/preload apps/desktop/test/preload-api.test.ts tests/contract/ipc.contract.test.ts
