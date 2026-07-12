@@ -2,6 +2,7 @@ import { isAbsolute, join, normalize } from "node:path";
 
 import {
   installSessionPolicy,
+  isTrustedNavigationUrl,
   secureWebPreferences,
   trustedAppUrl,
   type SessionPolicyAdapter,
@@ -19,6 +20,7 @@ export interface MainWindowAdapter {
   loadURL(url: string): Promise<void>;
   on(event: "closed", listener: () => void): Dispose;
   readonly webContents: {
+    onWillNavigate(handler: (url: string) => boolean): Dispose;
     setWindowOpenHandler(handler: () => { action: "deny" }): void;
   };
 }
@@ -149,6 +151,9 @@ export async function createMainWindow(
       throw new Error("Main window closed during creation");
     }
     window.webContents.setWindowOpenHandler(() => ({ action: "deny" }));
+    cleanup.add(
+      window.webContents.onWillNavigate((url) => isTrustedNavigationUrl(url)),
+    );
     await window.loadURL(dependencies.appUrl);
     if (closed || window.isDestroyed()) {
       throw new Error("Main window closed during creation");

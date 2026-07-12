@@ -310,6 +310,7 @@ class HandlerRegistration implements Registration {
         this.#requireActive();
         return { paths: await this.#dependencies.dialogService.selectFiles() };
       case ipcChannels.healthGet:
+        this.#requireUtilityReady();
         return {};
       case ipcChannels.settingsGet:
         this.#requireActive();
@@ -434,10 +435,23 @@ class HandlerRegistration implements Registration {
     } catch {
       return;
     }
-    if (!parsed.success || parsed.data.type !== "task.event") {
+    if (
+      !parsed.success ||
+      (parsed.data.type !== "task.event" && parsed.data.type !== "task.interrupted")
+    ) {
       return;
     }
-    const eventValue = { event: parsed.data.event, task_id: parsed.data.task_id };
+    const eventValue = {
+      event:
+        parsed.data.type === "task.event"
+          ? parsed.data.event
+          : {
+              action: "Utility restarting",
+              event_type: "interrupted",
+              progress: 0,
+            },
+      task_id: parsed.data.task_id,
+    };
     const eventSchema = ipcContract[ipcChannels.taskSubscribe].event;
     if (eventSchema === undefined || !eventSchema.safeParse(eventValue).success) {
       return;

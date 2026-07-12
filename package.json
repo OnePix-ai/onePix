@@ -14,6 +14,8 @@
     "build": "pnpm --filter @onepix/desktop build",
     "check": "pnpm typecheck && pnpm test",
     "dev": "pnpm --filter @onepix/desktop dev",
+    "playwright": "playwright",
+    "test:e2e": "playwright test",
     "test": "vitest run",
     "test:renderer-layout": "vitest run --config vitest.renderer-layout.config.ts",
     "test:watch": "vitest",

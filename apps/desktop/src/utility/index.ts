@@ -31,4 +31,6 @@ const utilityPort: UtilityPort = {
   },
 };
 
-createUtilityRuntime(utilityPort, { now: () => new Date() });
+createUtilityRuntime(utilityPort, { now: () => new Date() }, {
+  onShutdown: () => process.exit(0),
+});

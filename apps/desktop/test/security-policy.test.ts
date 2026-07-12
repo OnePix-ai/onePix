@@ -104,6 +104,7 @@ interface WindowHarnessOptions {
     | "listener"
     | "load-reject"
     | "load-sync"
+    | "navigation"
     | "popup";
 }
 
@@ -115,8 +116,10 @@ function createWindowHarness(options: WindowHarnessOptions = {}) {
   let destroyCalls = 0;
   let destroyFailures = options.destroyFailures ?? 0;
   let listenerDisposals = 0;
+  let navigationListenerDisposals = 0;
   let created = 0;
   const loaded: string[] = [];
+  let willNavigateHandler: ((url: string) => boolean) | undefined;
   let windowOpenHandler: (() => { action: "deny" }) | undefined;
 
   const dependencies = {
@@ -166,6 +169,16 @@ function createWindowHarness(options: WindowHarnessOptions = {}) {
           };
         },
         webContents: {
+          onWillNavigate: (handler: (url: string) => boolean) => {
+            if (options.failAt === "navigation") {
+              throw new Error("navigation handler failed");
+            }
+            willNavigateHandler = handler;
+            return () => {
+              navigationListenerDisposals += 1;
+              willNavigateHandler = undefined;
+            };
+          },
           setWindowOpenHandler: (handler: () => { action: "deny" }) => {
             if (options.failAt === "popup") {
               throw new Error("popup handler failed");
@@ -202,9 +215,15 @@ function createWindowHarness(options: WindowHarnessOptions = {}) {
       return listenerDisposals;
     },
     loaded,
+    get navigationListenerDisposals() {
+      return navigationListenerDisposals;
+    },
     session,
     get windowOpenHandler() {
       return windowOpenHandler;
+    },
+    get willNavigateHandler() {
+      return willNavigateHandler;
     },
   };
 }
@@ -344,12 +363,33 @@ describe("createMainWindow", () => {
     expect(harness.session.beforeRequest).toBeUndefined();
   });
 
+  it("blocks untrusted top-level navigation before the current document unloads", async () => {
+    const harness = createWindowHarness();
+    const controller = await createMainWindow(harness.dependencies);
+
+    expect(harness.willNavigateHandler?.("onepix://app/index.html")).toBe(true);
+    expect(harness.willNavigateHandler?.("onepix://app/index.html#settings")).toBe(true);
+    for (const url of [
+      "https://fixture.invalid/navigation-probe",
+      "onepix://other/index.html",
+      "onepix://app.evil/index.html",
+      "file:///tmp/index.html",
+    ]) {
+      expect(harness.willNavigateHandler?.(url)).toBe(false);
+    }
+
+    controller.dispose();
+    expect(harness.willNavigateHandler).toBeUndefined();
+    expect(harness.navigationListenerDisposals).toBe(1);
+  });
+
   it("cleans policy and window ownership at every construction boundary", async () => {
     for (const failAt of [
       "factory",
       "listener",
       "close-during-listener",
       "popup",
+      "navigation",
       "load-sync",
       "load-reject",
       "close-during-load",

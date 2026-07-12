@@ -8,6 +8,7 @@ import {
 export interface UtilityChild {
   postMessage(message: UtilityCommand): void;
   onExit(listener: (code: number | null) => void): () => void;
+  onMessage(listener: (value: unknown) => void): () => void;
   kill(): void;
 }
 
@@ -25,6 +26,7 @@ export type UtilitySupervisorState = "crashed" | "failed" | "running" | "stopped
 export interface UtilitySupervisorDependencies {
   clock: SupervisorClock;
   createChild(): UtilityChild;
+  onInvalidMessage?(): void;
   timer: SupervisorTimer;
 }
 
@@ -34,19 +36,33 @@ const CRASH_LIMIT = 5;
 const CRASH_WINDOW_MS = 60_000;
 const MAX_RESTART_DELAY_MS = 30_000;
 const FIRST_DELAYED_RESTART_MS = 1_000;
+const GRACEFUL_SHUTDOWN_TIMEOUT_MS = 1_500;
+const KILL_EXIT_TIMEOUT_MS = 500;
+
+interface ShutdownWaiter {
+  readonly child: UtilityChild;
+  readonly promise: Promise<void>;
+  resolve(): void;
+  settled: boolean;
+}
 
 export class UtilitySupervisor {
   readonly #activeRequests = new Map<string, string>();
   readonly #crashTimes: number[] = [];
   readonly #deferredExitDisposers = new Set<() => void>();
+  readonly #deferredMessageDisposers = new Set<() => void>();
   readonly #dependencies: UtilitySupervisorDependencies;
   readonly #listeners = new Set<UtilityEventListener>();
   #child: UtilityChild | undefined;
   #currentExitDisposer: (() => void) | undefined;
+  #currentMessageDisposer: (() => void) | undefined;
+  #gracefulShutdown: Promise<void> | undefined;
   #lifecycleGeneration = 0;
+  #ready = false;
   #restartAttempt = 0;
   #restartHandle: unknown;
   #restartToken: object | undefined;
+  #shutdownWaiter: ShutdownWaiter | undefined;
   #state: UtilitySupervisorState = "stopped";
 
   constructor(dependencies: UtilitySupervisorDependencies) {
@@ -57,13 +73,31 @@ export class UtilitySupervisor {
     return this.#state;
   }
 
+  isReady(): boolean {
+    return this.#state === "running" && this.#ready;
+  }
+
+  crashCurrentChild(): boolean {
+    const child = this.#child;
+    if (this.#state !== "running" || child === undefined) {
+      return false;
+    }
+    try {
+      child.kill();
+      return true;
+    } catch {
+      return false;
+    }
+  }
+
   start(): void {
-    if (this.#state === "running") {
+    if (this.#state === "running" || this.#gracefulShutdown !== undefined) {
       return;
     }
 
     this.#lifecycleGeneration += 1;
     this.#cancelRestart();
+    this.#ready = false;
     this.#activeRequests.clear();
     this.#crashTimes.length = 0;
     this.#restartAttempt = 0;
@@ -125,9 +159,30 @@ export class UtilitySupervisor {
   shutdown(): void {
     this.#lifecycleGeneration += 1;
     this.#cancelRestart();
+    this.#ready = false;
     this.#state = "stopped";
     this.#activeRequests.clear();
     this.#cleanupResources();
+    this.#settleShutdownWaiter();
+  }
+
+  shutdownGracefully(command: UtilityCommand): Promise<void> {
+    const parsed = utilityCommandSchema.parse(command);
+    if (parsed.type !== "utility.shutdown") {
+      throw new Error("Expected utility.shutdown command");
+    }
+    if (this.#gracefulShutdown !== undefined) {
+      return this.#gracefulShutdown;
+    }
+
+    const operation = this.#runGracefulShutdown(parsed);
+    this.#gracefulShutdown = operation;
+    void operation.finally(() => {
+      if (this.#gracefulShutdown === operation) {
+        this.#gracefulShutdown = undefined;
+      }
+    });
+    return operation;
   }
 
   subscribe(listener: UtilityEventListener): () => void {
@@ -145,30 +200,61 @@ export class UtilitySupervisor {
     }
 
     this.#child = child;
+    this.#ready = false;
     this.#state = "running";
     try {
-      const disposer = child.onExit(() => this.#handleUnexpectedExit(child));
+      const disposer = child.onExit(() => this.#handleChildExit(child));
       if (this.#state === "running" && this.#child === child) {
         this.#currentExitDisposer = disposer;
+      } else {
+        if (!this.#disposeExitListener(disposer)) {
+          this.#failRecovery();
+        }
         return;
       }
-      if (!this.#disposeExitListener(disposer)) {
-        this.#failRecovery();
+
+      const messageDisposer = child.onMessage((value) => {
+        this.#handleChildMessage(child, value);
+      });
+      if (this.#state === "running" && this.#child === child) {
+        this.#currentMessageDisposer = messageDisposer;
+      } else {
+        if (!this.#disposeMessageListener(messageDisposer)) {
+          this.#failRecovery();
+        }
+        return;
       }
+      this.#sendHealthProbe(child);
     } catch {
       this.#failInitialization();
     }
   }
 
-  #handleUnexpectedExit(child: UtilityChild): void {
+  #sendHealthProbe(child: UtilityChild): void {
+    const command = utilityCommandSchema.parse({
+      request_id: `utility_health_${this.#lifecycleGeneration}_${this.#restartAttempt}`,
+      schema_version: 1,
+      timestamp: this.#dependencies.clock.now().toISOString(),
+      type: "health.check",
+    });
+    child.postMessage(command);
+  }
+
+  #handleChildExit(child: UtilityChild): void {
+    if (this.#shutdownWaiter?.child === child) {
+      this.#finalizeStoppedChild(child);
+      return;
+    }
     if (this.#state !== "running" || child !== this.#child) {
       return;
     }
 
     const lifecycleGeneration = this.#lifecycleGeneration;
     this.#state = "crashed";
+    this.#ready = false;
     this.#child = undefined;
-    const listenerDetached = this.#detachCurrentExitListener();
+    const exitListenerDetached = this.#detachCurrentExitListener();
+    const messageListenerDetached = this.#detachCurrentMessageListener();
     this.#interruptActiveRequests();
     if (this.#lifecycleGeneration !== lifecycleGeneration) {
       return;
@@ -186,7 +272,7 @@ export class UtilitySupervisor {
       return;
     }
 
-    if (!listenerDetached) {
+    if (!exitListenerDetached || !messageListenerDetached) {
       this.#failRecovery();
       return;
     }
@@ -218,6 +304,37 @@ export class UtilitySupervisor {
       } catch {
         // Subscriber failures must not block crash accounting or other listeners.
       }
+    }
+  }
+
+  #handleChildMessage(child: UtilityChild, value: unknown): void {
+    if (this.#state !== "running" || child !== this.#child) {
+      return;
+    }
+
+    let parsed: ReturnType<typeof utilityEventSchema.safeParse>;
+    try {
+      parsed = utilityEventSchema.safeParse(value);
+    } catch {
+      this.#reportInvalidMessage();
+      return;
+    }
+    if (!parsed.success) {
+      this.#reportInvalidMessage();
+      return;
+    }
+
+    if (parsed.data.type === "health.ready" || parsed.data.type === "health.pong") {
+      this.#ready = true;
+    }
+    this.#publish(parsed.data);
+  }
+
+  #reportInvalidMessage(): void {
+    try {
+      this.#dependencies.onInvalidMessage?.();
+    } catch {
+      // Logging failures never make untrusted child data observable or disrupt recovery.
     }
   }
 
@@ -268,7 +385,9 @@ export class UtilitySupervisor {
 
   #cleanupResources(): boolean {
     this.#detachCurrentExitListener();
+    this.#detachCurrentMessageListener();
     this.#retryDeferredExitDisposers();
+    this.#retryDeferredMessageDisposers();
 
     const child = this.#child;
     if (child !== undefined) {
@@ -283,7 +402,9 @@ export class UtilitySupervisor {
     return (
       this.#child === undefined &&
       this.#currentExitDisposer === undefined &&
-      this.#deferredExitDisposers.size === 0
+      this.#currentMessageDisposer === undefined &&
+      this.#deferredExitDisposers.size === 0 &&
+      this.#deferredMessageDisposers.size === 0
     );
   }
 
@@ -306,6 +427,25 @@ export class UtilitySupervisor {
     }
   }
 
+  #detachCurrentMessageListener(): boolean {
+    const disposer = this.#currentMessageDisposer;
+    if (disposer === undefined) {
+      return true;
+    }
+    this.#currentMessageDisposer = undefined;
+    return this.#disposeMessageListener(disposer);
+  }
+
+  #disposeMessageListener(disposer: () => void): boolean {
+    try {
+      disposer();
+      return true;
+    } catch {
+      this.#deferredMessageDisposers.add(disposer);
+      return false;
+    }
+  }
+
   #retryDeferredExitDisposers(): void {
     for (const disposer of [...this.#deferredExitDisposers]) {
       try {
@@ -317,6 +457,119 @@ export class UtilitySupervisor {
     }
   }
 
+  #retryDeferredMessageDisposers(): void {
+    for (const disposer of [...this.#deferredMessageDisposers]) {
+      try {
+        disposer();
+        this.#deferredMessageDisposers.delete(disposer);
+      } catch {
+        // Keep failed disposers for a later explicit cleanup retry.
+      }
+    }
+  }
+
+  async #runGracefulShutdown(command: UtilityCommand): Promise<void> {
+    this.#lifecycleGeneration += 1;
+    this.#cancelRestart();
+    this.#ready = false;
+    this.#state = "stopped";
+    this.#activeRequests.clear();
+
+    const child = this.#child;
+    if (child === undefined) {
+      this.#cleanupResources();
+      return;
+    }
+
+    const waiter = this.#createShutdownWaiter(child);
+    try {
+      child.postMessage(command);
+    } catch {
+      // A failed graceful request falls through to the bounded kill path.
+    }
+
+    if (await this.#waitForExit(waiter, GRACEFUL_SHUTDOWN_TIMEOUT_MS)) {
+      return;
+    }
+
+    if (this.#child === child) {
+      try {
+        child.kill();
+      } catch {
+        // The bounded exit wait still releases local listener ownership.
+      }
+    }
+    if (await this.#waitForExit(waiter, KILL_EXIT_TIMEOUT_MS)) {
+      return;
+    }
+    this.#finalizeStoppedChild(child);
+  }
+
+  #createShutdownWaiter(child: UtilityChild): ShutdownWaiter {
+    let resolvePromise = (): void => undefined;
+    const promise = new Promise<void>((resolve) => {
+      resolvePromise = resolve;
+    });
+    const waiter: ShutdownWaiter = {
+      child,
+      promise,
+      resolve: resolvePromise,
+      settled: false,
+    };
+    this.#shutdownWaiter = waiter;
+    return waiter;
+  }
+
+  async #waitForExit(waiter: ShutdownWaiter, timeoutMs: number): Promise<boolean> {
+    if (waiter.settled) {
+      return true;
+    }
+
+    let timeoutHandle: unknown;
+    let timeoutScheduled = false;
+    try {
+      const timeout = new Promise<false>((resolve) => {
+        timeoutHandle = this.#dependencies.timer.setTimeout(() => resolve(false), timeoutMs);
+        timeoutScheduled = true;
+      });
+      return await Promise.race([waiter.promise.then(() => true), timeout]);
+    } catch {
+      return false;
+    } finally {
+      if (timeoutScheduled) {
+        try {
+          this.#dependencies.timer.clearTimeout(timeoutHandle);
+        } catch {
+          // A settled timeout cannot regain shutdown ownership.
+        }
+      }
+    }
+  }
+
+  #finalizeStoppedChild(child: UtilityChild): void {
+    this.#ready = false;
+    if (this.#child === child) {
+      this.#child = undefined;
+    }
+    this.#detachCurrentMessageListener();
+    this.#detachCurrentExitListener();
+    this.#retryDeferredMessageDisposers();
+    this.#retryDeferredExitDisposers();
+    this.#settleShutdownWaiter(child);
+  }
+
+  #settleShutdownWaiter(child?: UtilityChild): void {
+    const waiter = this.#shutdownWaiter;
+    if (waiter === undefined || (child !== undefined && waiter.child !== child)) {
+      return;
+    }
+    this.#shutdownWaiter = undefined;
+    if (!waiter.settled) {
+      waiter.settled = true;
+      waiter.resolve();
+    }
+  }
+
   #failInitialization(): void {
     this.#failRecovery();
     this.#cleanupResources();
@@ -324,6 +577,7 @@ export class UtilitySupervisor {
 
   #failRecovery(): void {
     this.#cancelRestart();
+    this.#ready = false;
     this.#state = "failed";
     this.#activeRequests.clear();
   }

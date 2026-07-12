@@ -10,6 +10,9 @@ function desktopPath(relativePath: string): string {
 export default defineConfig({
   main: {
     build: {
+      externalizeDeps: {
+        exclude: ["@onepix/contracts"],
+      },
       outDir: desktopPath("out/main"),
       rollupOptions: {
         input: {
@@ -21,10 +24,17 @@ export default defineConfig({
   },
   preload: {
     build: {
+      externalizeDeps: {
+        exclude: ["@onepix/contracts"],
+      },
       outDir: desktopPath("out/preload"),
       rollupOptions: {
         input: {
           index: desktopPath("src/preload/index.ts"),
+        },
+        output: {
+          entryFileNames: "[name].mjs",
+          format: "cjs",
         },
       },
     },

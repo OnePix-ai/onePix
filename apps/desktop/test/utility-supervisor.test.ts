@@ -16,12 +16,16 @@ class FakeChild implements UtilityChild {
   readonly messages: UtilityCommand[] = [];
   exitOnPostMessage = false;
   exitDuringRegistration = false;
+  exitOnKill = false;
   killed = 0;
   throwOnExitDisposal: Error | undefined;
   throwOnExitRegistration: Error | undefined;
   throwOnKill: Error | undefined;
+  throwOnMessageDisposal: Error | undefined;
+  throwOnMessageRegistration: Error | undefined;
   throwOnPostMessage: Error | undefined;
   private readonly exitListeners = new Set<(code: number | null) => void>();
+  private readonly messageListeners = new Set<(value: unknown) => void>();
 
   exit(code: number | null): void {
     for (const listener of [...this.exitListeners]) {
@@ -33,8 +37,21 @@ class FakeChild implements UtilityChild {
     return this.exitListeners.size;
   }
 
+  messageListenerCount(): number {
+    return this.messageListeners.size;
+  }
+
+  emitMessage(value: unknown): void {
+    for (const listener of [...this.messageListeners]) {
+      listener(value);
+    }
+  }
+
   kill(): void {
     this.killed += 1;
+    if (this.exitOnKill) {
+      this.exit(9);
+    }
     if (this.throwOnKill !== undefined) {
       throw this.throwOnKill;
     }
@@ -53,6 +70,19 @@ class FakeChild implements UtilityChild {
         throw this.throwOnExitDisposal;
       }
       this.exitListeners.delete(listener);
+    };
+  }
+
+  onMessage(listener: (value: unknown) => void): () => void {
+    this.messageListeners.add(listener);
+    if (this.throwOnMessageRegistration !== undefined) {
+      throw this.throwOnMessageRegistration;
+    }
+    return () => {
+      if (this.throwOnMessageDisposal !== undefined) {
+        throw this.throwOnMessageDisposal;
+      }
+      this.messageListeners.delete(listener);
     };
   }
 
@@ -161,7 +191,197 @@ function activeRestartDelays(timer: FakeTimer): number[] {
     .map(({ delayMs }) => delayMs);
 }
 
+async function flushMicrotasks(): Promise<void> {
+  for (let turn = 0; turn < 6; turn += 1) {
+    await Promise.resolve();
+  }
+}
+
 describe("UtilitySupervisor", () => {
+  it("sends a strict health probe after listeners attach for every child generation", () => {
+    const { children, supervisor, timer } = createHarness();
+
+    supervisor.start();
+    expect(children[0]?.listenerCount()).toBe(1);
+    expect(children[0]?.messageListenerCount()).toBe(1);
+    expect(children[0]?.messages).toEqual([
+      {
+        request_id: "utility_health_1_0",
+        schema_version: 1,
+        timestamp: "2026-07-11T12:34:56.000Z",
+        type: "health.check",
+      },
+    ]);
+
+    children[0]?.exit(1);
+    timer.runNext();
+    expect(children[1]?.messages).toEqual([
+      {
+        request_id: "utility_health_1_1",
+        schema_version: 1,
+        timestamp: "2026-07-11T12:34:56.000Z",
+        type: "health.check",
+      },
+    ]);
+  });
+
+  it("offers one fixed-purpose crash of only the live child", () => {
+    const { children, supervisor, timer } = createHarness();
+    const events: UtilityEvent[] = [];
+    supervisor.subscribe((event) => events.push(event));
+    supervisor.start();
+    supervisor.request(startCommand("request_crash", "task_crash"));
+    const child = children[0];
+    if (child !== undefined) {
+      child.exitOnKill = true;
+    }
+
+    expect(supervisor.crashCurrentChild()).toBe(true);
+    expect(supervisor.crashCurrentChild()).toBe(false);
+    expect(child?.killed).toBe(1);
+    expect(events).toEqual([
+      expect.objectContaining({
+        request_id: "request_crash",
+        task_id: "task_crash",
+        type: "task.interrupted",
+      }),
+    ]);
+    expect(activeRestartDelays(timer)).toEqual([0]);
+  });
+
+  it("accepts only strict current-child events and derives readiness from health ingress", () => {
+    const invalidMessages: string[] = [];
+    const children: FakeChild[] = [];
+    const timer = new FakeTimer();
+    const supervisor = new UtilitySupervisor({
+      clock: { now: () => new Date("2026-07-11T12:34:56.000Z") },
+      createChild: () => {
+        const child = new FakeChild();
+        children.push(child);
+        return child;
+      },
+      onInvalidMessage: () => invalidMessages.push("invalid"),
+      timer,
+    });
+    const events: UtilityEvent[] = [];
+    supervisor.subscribe((event) => events.push(event));
+
+    supervisor.start();
+    const child = children[0];
+    expect(supervisor.isReady()).toBe(false);
+    expect(child?.messageListenerCount()).toBe(1);
+
+    child?.emitMessage({
+      request_id: "health_bad",
+      schema_version: 1,
+      secret: "must-not-be-forwarded",
+      timestamp: "2026-07-11T12:34:56.000Z",
+      type: "health.ready",
+    });
+    expect(invalidMessages).toEqual(["invalid"]);
+    expect(events).toEqual([]);
+    expect(supervisor.isReady()).toBe(false);
+
+    child?.emitMessage({
+      request_id: "utility_startup",
+      schema_version: 1,
+      timestamp: "2026-07-11T12:34:56.000Z",
+      type: "health.ready",
+    });
+    expect(supervisor.isReady()).toBe(true);
+    expect(events.map(({ type }) => type)).toEqual(["health.ready"]);
+  });
+
+  it("clears readiness on crash and requires health from the restarted current child", () => {
+    const { children, supervisor, timer } = createHarness();
+    supervisor.start();
+    const firstChild = children[0];
+    firstChild?.emitMessage({
+      request_id: "utility_startup",
+      schema_version: 1,
+      timestamp: "2026-07-11T12:34:56.000Z",
+      type: "health.ready",
+    });
+    expect(supervisor.isReady()).toBe(true);
+
+    firstChild?.exit(1);
+    expect(supervisor.isReady()).toBe(false);
+    expect(firstChild?.messageListenerCount()).toBe(0);
+    timer.runNext();
+    const restartedChild = children[1];
+    expect(supervisor.isReady()).toBe(false);
+
+    firstChild?.emitMessage({
+      request_id: "stale_health",
+      schema_version: 1,
+      timestamp: "2026-07-11T12:34:56.000Z",
+      type: "health.pong",
+    });
+    expect(supervisor.isReady()).toBe(false);
+    restartedChild?.emitMessage({
+      request_id: "health_probe",
+      schema_version: 1,
+      timestamp: "2026-07-11T12:34:56.000Z",
+      type: "health.pong",
+    });
+    expect(supervisor.isReady()).toBe(true);
+  });
+
+  it("requests graceful shutdown and resolves on child exit without killing", async () => {
+    const { children, supervisor } = createHarness();
+    supervisor.start();
+    const child = children[0];
+    child?.emitMessage({
+      request_id: "utility_startup",
+      schema_version: 1,
+      timestamp: "2026-07-11T12:34:56.000Z",
+      type: "health.ready",
+    });
+
+    const shutdown = supervisor.shutdownGracefully({
+      request_id: "shutdown_request",
+      schema_version: 1,
+      timestamp: "2026-07-11T12:34:56.000Z",
+      type: "utility.shutdown",
+    });
+
+    expect(supervisor.state).toBe("stopped");
+    expect(supervisor.isReady()).toBe(false);
+    expect(child?.messages.at(-1)?.type).toBe("utility.shutdown");
+    expect(child?.killed).toBe(0);
+    expect(() => supervisor.request(startCommand("request_late", "task_late"))).toThrow(
+      "Utility process is not running",
+    );
+
+    child?.exit(0);
+    await shutdown;
+    expect(child?.listenerCount()).toBe(0);
+    expect(child?.messageListenerCount()).toBe(0);
+    expect(child?.killed).toBe(0);
+  });
+
+  it("kills after the graceful timeout and remains bounded without an exit event", async () => {
+    const { children, supervisor, timer } = createHarness();
+    supervisor.start();
+    const child = children[0];
+
+    const shutdown = supervisor.shutdownGracefully({
+      request_id: "shutdown_timeout",
+      schema_version: 1,
+      timestamp: "2026-07-11T12:34:56.000Z",
+      type: "utility.shutdown",
+    });
+    timer.runNext();
+    await flushMicrotasks();
+    expect(child?.killed).toBe(1);
+    timer.runNext();
+    await shutdown;
+
+    expect(child?.listenerCount()).toBe(0);
+    expect(child?.messageListenerCount()).toBe(0);
+    expect(supervisor.state).toBe("stopped");
+  });
+
   it("interrupts each active request exactly once and schedules one immediate restart", () => {
     const { children, supervisor, timer } = createHarness();
     const events: UtilityEvent[] = [];
@@ -440,7 +660,7 @@ describe("UtilitySupervisor", () => {
         unexpected: true,
       } as unknown as UtilityCommand),
     ).toThrow();
-    expect(children[0]?.messages).toHaveLength(0);
+    expect(children[0]?.messages.map(({ type }) => type)).toEqual(["health.check"]);
 
     children[0]?.exit(1);
     supervisor.shutdown();

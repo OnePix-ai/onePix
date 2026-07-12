@@ -72,7 +72,7 @@ class RetryableCleanup {
 
 const pendingInstallCleanup = new WeakMap<SessionPolicyAdapter, RetryableCleanup>();
 
-function isTrustedNavigationUrl(value: string): boolean {
+export function isTrustedNavigationUrl(value: string): boolean {
   try {
     const url = new URL(value);
     return (

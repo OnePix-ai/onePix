@@ -112,6 +112,20 @@ describe("createUtilityRuntime", () => {
     expect(port.listenerCount()).toBe(0);
   });
 
+  it("disposes transport ownership before invoking shutdown exactly once", () => {
+    const port = new FakeUtilityPort();
+    const observations: number[] = [];
+    createUtilityRuntime(port, clock, {
+      onShutdown: () => observations.push(port.listenerCount()),
+    });
+
+    port.emit(shutdownCommand);
+    port.emit(shutdownCommand);
+
+    expect(observations).toEqual([0]);
+    expect(port.listenerCount()).toBe(0);
+  });
+
   it("disposes once and skips readiness when shutdown arrives during registration", () => {
     const posted: UtilityEvent[] = [];
     let disposerCalls = 0;

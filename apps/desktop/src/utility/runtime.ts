@@ -17,12 +17,17 @@ export interface UtilityRuntime {
   dispose(): void;
 }
 
+export interface UtilityRuntimeOptions {
+  onShutdown?(): void;
+}
+
 const INVALID_REQUEST_ID = "invalid_command";
 const STARTUP_REQUEST_ID = "utility_startup";
 
 export function createUtilityRuntime(
   port: UtilityPort,
   clock: UtilityClock,
+  options: UtilityRuntimeOptions = {},
 ): UtilityRuntime {
   let disposed = false;
   let listenerRemoved = false;
@@ -71,6 +76,7 @@ export function createUtilityRuntime(
         return;
       case "utility.shutdown":
         dispose();
+        options.onShutdown?.();
         return;
       case "task.cancel":
       case "task.resume":

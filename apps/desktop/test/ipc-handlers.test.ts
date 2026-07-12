@@ -274,7 +274,7 @@ describe("registerIpcHandlers", () => {
   });
 
   it("keeps the active registration when replacement fails without duplicate Utility ingress", async () => {
-    const harness = createHarness();
+    const harness = createHarness({ ready: true });
     registerIpcHandlers(harness.dependencies);
     const original = new Map(harness.ipcMain.handlers);
     harness.ipcMain.failExchangeAt = ipcChannels.taskStart;
@@ -431,6 +431,11 @@ describe("registerIpcHandlers", () => {
       ok: false,
     });
     expect(harness.utility.commands).toEqual([]);
+
+    expect(await handlerFor(harness, ipcChannels.healthGet)(harness.event, {})).toEqual({
+      error: { code: "M1_UTILITY_NOT_READY", message: "Service unavailable" },
+      ok: false,
+    });
   });
 
   it("validates constructed Utility commands before the request side effect", async () => {
@@ -504,6 +509,36 @@ describe("registerIpcHandlers", () => {
       {
         channel: ipcChannels.taskSubscribe,
         value: { event: validTaskEvent.event, task_id: "task_1" },
+      },
+    ]);
+  });
+
+  it("maps a strict Utility interruption into the existing task event contract", async () => {
+    const harness = createHarness({ ready: true });
+    registerIpcHandlers(harness.dependencies);
+    await handlerFor(harness, ipcChannels.taskSubscribe)(harness.event, {
+      task_id: "task_1",
+    });
+
+    harness.utility.emit({
+      request_id: "request_1",
+      schema_version: 1,
+      task_id: "task_1",
+      timestamp: "2026-07-12T00:00:00.000Z",
+      type: "task.interrupted",
+    });
+
+    expect(harness.sender.sent).toEqual([
+      {
+        channel: ipcChannels.taskSubscribe,
+        value: {
+          event: {
+            action: "Utility restarting",
+            event_type: "interrupted",
+            progress: 0,
+          },
+          task_id: "task_1",
+        },
       },
     ]);
   });
