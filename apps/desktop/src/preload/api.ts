@@ -150,6 +150,32 @@ function parseTaskEvent(value: unknown): TaskEventEnvelope | undefined {
   }
 }
 
+const ignoreThenSettlement = (): void => undefined;
+
+function observeThenableOnce(value: unknown): unknown {
+  if (
+    value === null ||
+    (typeof value !== "object" && typeof value !== "function")
+  ) {
+    return undefined;
+  }
+
+  let then: unknown;
+  try {
+    then = Reflect.get(value, "then");
+  } catch {
+    return undefined;
+  }
+  if (typeof then !== "function") {
+    return undefined;
+  }
+  try {
+    return Reflect.apply(then, value, [ignoreThenSettlement, ignoreThenSettlement]);
+  } catch {
+    return undefined;
+  }
+}
+
 function notifyTaskListener(listener: TaskListener, event: TaskEvent): void {
   let result: unknown;
   try {
@@ -157,27 +183,8 @@ function notifyTaskListener(listener: TaskListener, event: TaskEvent): void {
   } catch {
     return;
   }
-  if (
-    result === null ||
-    (typeof result !== "object" && typeof result !== "function")
-  ) {
-    return;
-  }
-
-  let then: unknown;
-  try {
-    then = Reflect.get(result, "then");
-  } catch {
-    return;
-  }
-  if (typeof then !== "function") {
-    return;
-  }
-  try {
-    Reflect.apply(then, result, [undefined, () => undefined]);
-  } catch {
-    // Callback thenables cannot escape into the Electron event bridge.
-  }
+  const directThenReturn = observeThenableOnce(result);
+  observeThenableOnce(directThenReturn);
 }
 
 export function createOnePixApi(port: IpcRendererPort): OnePixApi {

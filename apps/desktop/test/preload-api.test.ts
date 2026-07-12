@@ -425,6 +425,77 @@ describe("createOnePixApi", () => {
     disposeSync();
   });
 
+  it("supplies a safe fulfillment callback to an asynchronously-settling hostile thenable", async () => {
+    const port = new FakeIpcRendererPort();
+    const asyncErrors: unknown[] = [];
+    const thenCall = vi.fn((fulfill: unknown, _reject: unknown) => {
+      setImmediate(() => {
+        try {
+          (fulfill as (value: unknown) => void)("/private/provider-secret");
+        } catch (error) {
+          asyncErrors.push(error);
+        }
+      });
+    });
+    const callback = vi.fn(() => ({ then: thenCall }) as never);
+    const dispose = createOnePixApi(port).task.subscribe("task_1", callback);
+    await settleBackground();
+
+    port.emit(taskEvent("async-fulfill"));
+    await settleBackground();
+
+    expect(thenCall).toHaveBeenCalledTimes(1);
+    expect(thenCall.mock.calls[0]?.[0]).toBeTypeOf("function");
+    expect(thenCall.mock.calls[0]?.[1]).toBeTypeOf("function");
+    expect(asyncErrors).toEqual([]);
+    dispose();
+  });
+
+  it("contains a rejected promise returned directly by a hostile then method", async () => {
+    const port = new FakeIpcRendererPort();
+    let returnedPromise: Promise<never> | undefined;
+    const returnedThenCalls: unknown[][] = [];
+    let thenCallCount = 0;
+    const thenCall = () => {
+      thenCallCount += 1;
+      const rejected = Promise.reject<never>(
+        new Error("renderer /private/provider-secret"),
+      );
+      const trackedThen = (...handlers: unknown[]): unknown => {
+        returnedThenCalls.push(handlers);
+        return Reflect.apply(Promise.prototype.then, rejected, handlers);
+      };
+      Object.defineProperty(rejected, "then", { value: trackedThen });
+      returnedPromise = rejected;
+      return rejected;
+    };
+    const callback = vi.fn(() => ({ then: thenCall }) as never);
+    const dispose = createOnePixApi(port).task.subscribe("task_1", callback);
+    await settleBackground();
+    const unhandled: unknown[] = [];
+    const captureUnhandled = (reason: unknown): void => {
+      unhandled.push(reason);
+    };
+    process.on("unhandledRejection", captureUnhandled);
+    try {
+      port.emit(taskEvent("returned-rejection"));
+      expect(returnedThenCalls).toHaveLength(1);
+      await settleBackground();
+      expect(unhandled).toEqual([]);
+    } finally {
+      if (returnedPromise !== undefined) {
+        Reflect.apply(Promise.prototype.then, returnedPromise, [
+          undefined,
+          () => undefined,
+        ]);
+      }
+      process.off("unhandledRejection", captureUnhandled);
+      dispose();
+    }
+
+    expect(thenCallCount).toBe(1);
+  });
+
   it("deduplicates identical subscriptions with independent refcounted disposers", async () => {
     const port = new FakeIpcRendererPort();
     const callback = vi.fn();
