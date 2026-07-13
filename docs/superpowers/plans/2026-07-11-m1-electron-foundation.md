@@ -430,21 +430,21 @@ git commit -m "feat: launch the supervised Electron desktop"
 - Consumes: built desktop outputs and exact product identity.
 - Produces: unsigned macOS x64, macOS arm64, and Windows x64 package scripts; CI artifacts; package inspection and launch-smoke evidence.
 
-- [ ] **Step 1: Write failing package identity and target tests**
+- [x] **Step 1: Write failing package identity and target tests**
 
 Parse `electron-builder.yml` and assert app ID, product name, `asar: true`, no Python paths, explicit mac `x64/arm64`, explicit Windows `x64`, and inclusion of only Electron build output plus required resources. Test `verify-package.mjs` against a fixture tree containing a forbidden `.py` file and expect failure.
 
-- [ ] **Step 2: Run tests and confirm packaging configuration is absent**
+- [x] **Step 2: Run tests and confirm packaging configuration is absent**
 
 Run: `pnpm vitest run tests/contract/package-config.test.ts`
 
 Expected: FAIL because builder config and verifier do not exist.
 
-- [ ] **Step 3: Implement builder configuration, package verifier, and CI matrix**
+- [x] **Step 3: Implement builder configuration, package verifier, and CI matrix**
 
 Before choosing GitHub runner labels, verify current labels against official GitHub-hosted runner documentation. The matrix must execute native launch smoke for macOS x64, macOS arm64, and Windows x64 rather than treating cross-packaging alone as startup evidence. Each job installs with `pnpm install --frozen-lockfile`, runs `pnpm check`, builds, packages one target, runs the package verifier, launches the unpacked app, and uploads logs plus artifacts.
 
-- [ ] **Step 4: Run the locally available M1 gate**
+- [x] **Step 4: Run the locally available M1 gate**
 
 Run:
 
@@ -459,7 +459,7 @@ git status --short
 
 Expected: all commands exit 0; the current-architecture app launches, Renderer has no Node global, Utility crash does not close the window, IPC contracts pass, package contains no Python, and no runtime output is untracked.
 
-- [ ] **Step 5: Commit Task 8**
+- [x] **Step 5: Commit Task 8**
 
 ```bash
 git add electron-builder.yml scripts/verify-package.mjs .github/workflows/desktop-build.yml tests/contract/package-config.test.ts package.json README.md
@@ -470,13 +470,13 @@ git commit -m "build: package the onePix desktop foundation"
 
 ## M1 Completion Audit
 
-- [ ] Main, Preload, Renderer, and Utility entries build and start.
-- [ ] `contextIsolation`, sandboxing, Node isolation, CSP, navigation, permission, sender, protocol, and path policies have unit and E2E evidence.
-- [ ] All IPC and Utility messages use strict versioned schemas and fixed channels.
-- [ ] `safeStorage` persists no plaintext credential.
-- [ ] Utility crash supervision keeps the primary window alive and emits interrupted state.
-- [ ] Structured logs contain process context and no secrets.
-- [ ] Current-architecture package passes local launch smoke.
+- [x] Main, Preload, Renderer, and Utility entries build and start.
+- [x] `contextIsolation`, sandboxing, Node isolation, CSP, navigation, permission, sender, protocol, and path policies have unit and E2E evidence.
+- [x] All IPC and Utility messages use strict versioned schemas and fixed channels.
+- [x] `safeStorage` persists no plaintext credential.
+- [x] Utility crash supervision keeps the primary window alive and emits interrupted state.
+- [x] Structured logs contain process context and no secrets.
+- [x] Current-architecture package passes local launch smoke.
 - [ ] CI provides native launch and package evidence for macOS x64, macOS arm64, and Windows x64.
 - [ ] Packaged artifacts contain no Python runtime, source, or invocation.
 - [ ] `pnpm check`, Electron E2E, package contract tests, and package verifier pass from a clean checkout.
