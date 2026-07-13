@@ -14,6 +14,7 @@
     "build": "pnpm --filter @onepix/desktop build",
     "check": "pnpm typecheck && pnpm test",
     "dev": "pnpm --filter @onepix/desktop dev",
+    "electron:install": "install-electron --no",
     "package:current": "pnpm --filter @onepix/desktop package --dir",
     "package:mac:arm64": "pnpm --filter @onepix/desktop package --mac --arm64",
     "package:mac:x64": "pnpm --filter @onepix/desktop package --mac --x64",

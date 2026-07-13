@@ -36,6 +36,8 @@ jobs:
         run: corepack enable
       - name: Install dependencies
         run: pnpm install --frozen-lockfile
+      - name: Install Electron binary
+        run: pnpm electron:install
       - name: Check
         run: pnpm check
       - name: Build

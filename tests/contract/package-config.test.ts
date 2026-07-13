@@ -155,6 +155,7 @@ describe("desktop package configuration", () => {
     const rootPackage = JSON.parse(await readFile(rootPackagePath, "utf8")) as RootPackage;
     expect(rootPackage.devDependencies["@electron/asar"]).toBe("3.4.1");
     expect(rootPackage.scripts).toMatchObject({
+      "electron:install": "install-electron --no",
       "package:current": "pnpm --filter @onepix/desktop package --dir",
       "package:mac:arm64": "pnpm --filter @onepix/desktop package --mac --arm64",
       "package:mac:x64": "pnpm --filter @onepix/desktop package --mac --x64",
@@ -195,6 +196,14 @@ describe("desktop package configuration", () => {
     expect(steps.find((step) => step.name === "Install dependencies")?.run).toBe(
       "pnpm install --frozen-lockfile",
     );
+    const installIndex = steps.findIndex(
+      (step) => step.name === "Install dependencies",
+    );
+    const electronInstallIndex = steps.findIndex(
+      (step) => step.name === "Install Electron binary",
+    );
+    expect(electronInstallIndex).toBe(installIndex + 1);
+    expect(steps[electronInstallIndex]?.run).toBe("pnpm electron:install");
     expect(steps.find((step) => step.name === "Check")?.run).toBe("pnpm check");
     expect(steps.find((step) => step.name === "Build")?.run).toBe("pnpm build");
     expect(steps.find((step) => step.name === "Package")?.run).toBe(

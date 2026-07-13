@@ -31,6 +31,16 @@ Agent planning, memory, retrieval, tools, and skills sit above the deterministic
 
 - [Python characterization and migration referee](docs/development/characterization.md)
 
+Electron 43 installs its native binary explicitly rather than from a dependency
+`postinstall` hook. Provision a clean checkout before running the gates:
+
+```bash
+pnpm install --frozen-lockfile
+pnpm electron:install
+pnpm check
+pnpm build
+```
+
 ## Packaging
 
 Unsigned M1 desktop packages are built from the Electron output only. The current-host
