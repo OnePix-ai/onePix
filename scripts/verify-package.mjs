@@ -707,8 +707,8 @@ export function createWindowsCleanupScript(rootPid) {
 $ErrorActionPreference = 'Stop'
 $owned = [System.Collections.Generic.HashSet[uint32]]::new()
 [void]$owned.Add([uint32]${rootPid})
-for ($round = 0; $round -lt 8; $round++) {
-  $processes = @(Get-CimInstance Win32_Process)
+
+function Expand-OwnedProcesses($processes, $owned) {
   do {
     $changed = $false
     foreach ($candidate in $processes) {
@@ -717,13 +717,24 @@ for ($round = 0; $round -lt 8; $round++) {
       }
     }
   } while ($changed)
+}
+
+for ($round = 0; $round -lt 8; $round++) {
+  $processes = @(Get-CimInstance Win32_Process)
+  Expand-OwnedProcesses $processes $owned
   foreach ($target in @($processes | Where-Object { $owned.Contains([uint32]$_.ProcessId) })) {
     Stop-Process -Id $target.ProcessId -Force -ErrorAction SilentlyContinue
   }
   Start-Sleep -Milliseconds 100
 }
-$remaining = @(Get-CimInstance Win32_Process | Where-Object { $owned.Contains([uint32]$_.ProcessId) })
-if ($remaining.Count -gt 0) { exit 1 }
+$finalProcesses = @(Get-CimInstance Win32_Process)
+$ownedCountBeforeFinal = $owned.Count
+Expand-OwnedProcesses $finalProcesses $owned
+$remaining = @($finalProcesses | Where-Object { $owned.Contains([uint32]$_.ProcessId) })
+foreach ($target in $remaining) {
+  Stop-Process -Id $target.ProcessId -Force -ErrorAction SilentlyContinue
+}
+if (($owned.Count -ne $ownedCountBeforeFinal) -or ($remaining.Count -gt 0)) { exit 1 }
 exit 0
 `.trim();
 }

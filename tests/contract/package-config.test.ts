@@ -232,7 +232,6 @@ describe("desktop package configuration", () => {
     const verifier = (await import(
       `${pathToFileURL(verifierPath).href}?contract=${Date.now()}`
     )) as {
-      createWindowsCleanupScript(rootPid: number): string;
       parseDevToolsPort(output: string): number | undefined;
       validateRendererProbe(probe: RendererProbe): void;
     };
@@ -254,12 +253,6 @@ describe("desktop package configuration", () => {
       ),
     ).toBe(45_123);
     expect(verifier.parseDevToolsPort("not ready")).toBeUndefined();
-    const windowsCleanup = verifier.createWindowsCleanupScript(42_424);
-    expect(windowsCleanup).toContain("42424");
-    expect(windowsCleanup).toContain("Get-CimInstance Win32_Process");
-    expect(windowsCleanup).toContain("ParentProcessId");
-    expect(windowsCleanup).toContain("Stop-Process");
-    expect(windowsCleanup).toMatch(/remaining[\s\S]*exit 1/iu);
 
     expect(() => verifier.validateRendererProbe(healthyProbe)).not.toThrow();
     for (const invalidProbe of [
@@ -276,6 +269,65 @@ describe("desktop package configuration", () => {
       expect(() => verifier.validateRendererProbe(invalidProbe)).toThrow();
     }
   });
+
+  it("fails Windows cleanup when the final snapshot discovers a late descendant", async () => {
+    const verifier = (await import(
+      `${pathToFileURL(verifierPath).href}?windows-cleanup=${Date.now()}`
+    )) as {
+      createWindowsCleanupScript(rootPid: number): string;
+    };
+    const script = verifier.createWindowsCleanupScript(42_424);
+    const finalSnapshotIndex = script.indexOf(
+      "$finalProcesses = @(Get-CimInstance Win32_Process)",
+    );
+    const finalExpansionIndex = script.indexOf(
+      "Expand-OwnedProcesses $finalProcesses $owned",
+    );
+    const lateDescendantFailureIndex = script.indexOf(
+      "$owned.Count -ne $ownedCountBeforeFinal",
+    );
+
+    expect(script).toContain("42424");
+    expect(script).toContain("function Expand-OwnedProcesses");
+    expect(script).toContain("ParentProcessId");
+    expect(script).toContain("Stop-Process");
+    expect(finalSnapshotIndex).toBeGreaterThan(-1);
+    expect(finalExpansionIndex).toBeGreaterThan(finalSnapshotIndex);
+    expect(lateDescendantFailureIndex).toBeGreaterThan(finalExpansionIndex);
+    expect(script.slice(lateDescendantFailureIndex)).toMatch(/exit 1/iu);
+  });
+
+  it.runIf(process.platform === "win32")(
+    "executes Windows cleanup fail-closed when a descendant appears in the final snapshot",
+    async () => {
+      const verifier = (await import(
+        `${pathToFileURL(verifierPath).href}?windows-runtime=${Date.now()}`
+      )) as {
+        createWindowsCleanupScript(rootPid: number): string;
+      };
+      const cleanupScript = verifier.createWindowsCleanupScript(42_424);
+      const harness = `
+$global:snapshotCount = 0
+function Get-CimInstance($className) {
+  $global:snapshotCount++
+  if ($global:snapshotCount -eq 9) {
+    [pscustomobject]@{ ProcessId = 52525; ParentProcessId = 42424 }
+  }
+}
+function Stop-Process($Id, [switch]$Force, $ErrorAction) {}
+function Start-Sleep($Milliseconds) {}
+${cleanupScript}
+`.trim();
+
+      await expect(
+        execFileAsync(
+          "pwsh",
+          ["-NoLogo", "-NoProfile", "-NonInteractive", "-Command", harness],
+          { cwd: repositoryRoot },
+        ),
+      ).rejects.toMatchObject({ code: 1 });
+    },
+  );
 
   it("rejects Python from a package fixture", async () => {
     const fixtureRoot = await mkdtemp(join(tmpdir(), "onepix-package-contract-"));
