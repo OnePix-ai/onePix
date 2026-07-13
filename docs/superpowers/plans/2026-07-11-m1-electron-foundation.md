@@ -479,4 +479,4 @@ git commit -m "build: package the onePix desktop foundation"
 - [x] Current-architecture package passes local launch smoke.
 - [ ] CI provides native launch and package evidence for macOS x64, macOS arm64, and Windows x64.
 - [ ] Packaged artifacts contain no Python runtime, source, or invocation.
-- [ ] `pnpm check`, Electron E2E, package contract tests, and package verifier pass from a clean checkout.
+- [x] `pnpm check`, Electron E2E, package contract tests, and package verifier pass from a clean checkout.
