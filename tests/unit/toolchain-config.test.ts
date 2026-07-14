@@ -1,5 +1,5 @@
 import { existsSync, readFileSync } from "node:fs";
-import { relative } from "node:path";
+import { relative, sep } from "node:path";
 
 import { describe, expect, it } from "vitest";
 
@@ -31,7 +31,7 @@ describe("desktop toolchain", () => {
     expect(desktopPackage.scripts).toMatchObject({
       build: "electron-vite build",
       dev: "electron-vite dev",
-      package: "electron-builder --config ../../electron-builder.yml",
+      package: "electron-builder --config ../../electron-builder.yml --publish never",
       preview: "electron-vite preview",
     });
   });
@@ -69,6 +69,9 @@ function inputEntries(input: unknown): Array<[string, string]> {
 
 function normalizeInputs(input: unknown): Record<string, string> {
   return Object.fromEntries(
-    inputEntries(input).map(([name, path]) => [name, relative(process.cwd(), path)]),
+    inputEntries(input).map(([name, path]) => [
+      name,
+      relative(process.cwd(), path).split(sep).join("/"),
+    ]),
   );
 }

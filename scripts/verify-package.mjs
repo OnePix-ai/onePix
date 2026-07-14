@@ -114,14 +114,28 @@ function inspectAsar(archivePath, packageRoot, failures) {
       failures.push(`${archiveLabel}: unexpected unpacked header entry ${unpackedFile}`);
     }
   }
-  const entries = listPackage(archivePath, { isPack: false }).map(normalizeArchiveEntry);
+  const entries = listPackage(archivePath, { isPack: false }).map((lookupPath) => ({
+    canonicalPath: normalizeArchiveEntry(lookupPath),
+    lookupPath: archiveLookupPath(lookupPath),
+  }));
+  const lookupPaths = new Map();
+  for (const entry of entries) {
+    if (lookupPaths.has(entry.canonicalPath)) {
+      failures.push(
+        `${archiveLabel}: duplicate canonical app.asar entry ${entry.canonicalPath}`,
+      );
+      continue;
+    }
+    lookupPaths.set(entry.canonicalPath, entry.lookupPath);
+  }
   for (const requiredEntry of REQUIRED_ASAR_ENTRIES) {
-    if (!entries.includes(requiredEntry)) {
+    const lookupPath = lookupPaths.get(requiredEntry);
+    if (lookupPath === undefined) {
       failures.push(`${archiveLabel}: missing required entry ${requiredEntry}`);
       continue;
     }
     try {
-      const contents = extractFile(archivePath, requiredEntry);
+      const contents = extractFile(archivePath, lookupPath);
       if (contents.length === 0) {
         failures.push(`${archiveLabel}: required entry is empty ${requiredEntry}`);
       }
@@ -134,7 +148,7 @@ function inspectAsar(archivePath, packageRoot, failures) {
       );
     }
   }
-  for (const entry of entries) {
+  for (const { canonicalPath: entry, lookupPath } of entries) {
     if (!isAllowedAsarEntry(entry)) {
       failures.push(`${archiveLabel}: unexpected app.asar entry ${entry}`);
       continue;
@@ -145,7 +159,7 @@ function inspectAsar(archivePath, packageRoot, failures) {
     }
     if (isTextPath(entry)) {
       try {
-        if (archiveEntryContainsPython(archivePath, entry)) {
+        if (archiveEntryContainsPython(archivePath, lookupPath)) {
           failures.push(`${archiveLabel}: forbidden Python invocation ${entry}`);
         }
       } catch (error) {
@@ -354,6 +368,10 @@ async function findFiles(root, predicate) {
 
 function normalizeArchiveEntry(entry) {
   return entry.replaceAll("\\", "/").replace(/^\/+/, "");
+}
+
+function archiveLookupPath(entry) {
+  return entry.replace(/^[/\\]+/, "");
 }
 
 function isForbiddenPythonPath(path) {

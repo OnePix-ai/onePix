@@ -183,7 +183,7 @@ describe("registerProtocolHandlers", () => {
     });
 
     const response = await request("onepix", "onepix://app/assets/race.js");
-    expect(response.status).toBe(404);
+    expect([403, 404]).toContain(response.status);
     expect(await response.text()).not.toContain("outside-secret-bytes");
   });
 

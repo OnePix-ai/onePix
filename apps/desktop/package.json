@@ -9,7 +9,7 @@
   "scripts": {
     "build": "electron-vite build",
     "dev": "electron-vite dev",
-    "package": "electron-builder --config ../../electron-builder.yml",
+    "package": "electron-builder --config ../../electron-builder.yml --publish never",
     "preview": "electron-vite preview"
   },
   "dependencies": {

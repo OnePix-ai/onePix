@@ -1,6 +1,7 @@
 import { chmod, mkdir, mkdtemp, readFile, readdir, rm, stat, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import process from "node:process";
 
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 
@@ -28,7 +29,9 @@ describe("createAtomicFileAdapter", () => {
     expect(new TextDecoder().decode(await readFile(join(root, "settings.json")))).toBe(
       '{"theme":"light"}',
     );
-    expect((await stat(join(root, "settings.json"))).mode & 0o077).toBe(0);
+    if (process.platform !== "win32") {
+      expect((await stat(join(root, "settings.json"))).mode & 0o077).toBe(0);
+    }
     expect((await readdir(root)).sort()).toEqual(["settings.json"]);
   });
 

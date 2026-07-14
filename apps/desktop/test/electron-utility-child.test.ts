@@ -1,4 +1,4 @@
-import { join } from "node:path";
+import { join, resolve } from "node:path";
 
 import { describe, expect, it } from "vitest";
 
@@ -51,6 +51,8 @@ class FakeUtilityProcess implements ElectronUtilityProcess {
 }
 
 describe("forkElectronUtilityChild", () => {
+  const appRoot = resolve("fixtures", "onepix-app");
+
   it("forks the built Utility entry with fixed Electron options", () => {
     const process = new FakeUtilityProcess();
     const calls: Parameters<UtilityProcessForkAdapter["fork"]>[] = [];
@@ -61,11 +63,11 @@ describe("forkElectronUtilityChild", () => {
       },
     };
 
-    const child = forkElectronUtilityChild("/Applications/onePix", utilityProcess);
+    const child = forkElectronUtilityChild(appRoot, utilityProcess);
 
     expect(calls).toEqual([
       [
-        join("/Applications/onePix", "out", "main", "utility.js"),
+        join(appRoot, "out", "main", "utility.js"),
         [],
         { serviceName: "onepix-utility", stdio: "pipe" },
       ],
@@ -86,7 +88,7 @@ describe("forkElectronUtilityChild", () => {
   it("preserves a failed Electron kill result", () => {
     const process = new FakeUtilityProcess();
     process.killResult = false;
-    const child = forkElectronUtilityChild("/Applications/onePix", {
+    const child = forkElectronUtilityChild(appRoot, {
       fork: () => process,
     });
 
@@ -99,7 +101,7 @@ describe("forkElectronUtilityChild", () => {
     const utilityProcess: UtilityProcessForkAdapter = {
       fork: () => process,
     };
-    const child = forkElectronUtilityChild("/Applications/onePix", utilityProcess);
+    const child = forkElectronUtilityChild(appRoot, utilityProcess);
     const messages: unknown[] = [];
     const exits: Array<number | null> = [];
 

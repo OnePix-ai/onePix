@@ -22,6 +22,7 @@ import { describe, expect, it } from "vitest";
 const execFileAsync = promisify(execFile);
 const repositoryRoot = resolve(dirname(fileURLToPath(import.meta.url)), "../..");
 const builderConfigPath = join(repositoryRoot, "electron-builder.yml");
+const desktopPackagePath = join(repositoryRoot, "apps", "desktop", "package.json");
 const workflowPath = join(repositoryRoot, ".github", "workflows", "desktop-build.yml");
 const rootPackagePath = join(repositoryRoot, "package.json");
 const verifierPath = join(repositoryRoot, "scripts", "verify-package.mjs");
@@ -46,7 +47,7 @@ interface BuilderConfig {
   files: string[];
   mac: { identity: null; target: Array<{ arch: string[]; target: string }> };
   productName: string;
-  publish: "never";
+  publish?: unknown;
   win: { target: Array<{ arch: string[]; target: string }> };
 }
 
@@ -137,8 +138,8 @@ describe("desktop package configuration", () => {
       asar: true,
       asarUnpack: ["out/renderer/**"],
       productName: "onePix",
-      publish: "never",
     });
+    expect(config.publish).toBeUndefined();
     expect(config.mac.identity).toBeNull();
     expect(config.electronDist).toBe("../../node_modules/electron/dist");
     expect(
@@ -153,7 +154,13 @@ describe("desktop package configuration", () => {
     expect(config.files.join("\n")).not.toMatch(/python|\.py/i);
 
     const rootPackage = JSON.parse(await readFile(rootPackagePath, "utf8")) as RootPackage;
+    const desktopPackage = JSON.parse(
+      await readFile(desktopPackagePath, "utf8"),
+    ) as RootPackage;
     expect(rootPackage.devDependencies["@electron/asar"]).toBe("3.4.1");
+    expect(desktopPackage.scripts.package).toBe(
+      "electron-builder --config ../../electron-builder.yml --publish never",
+    );
     expect(rootPackage.scripts).toMatchObject({
       "electron:install": "install-electron --no",
       "package:current": "pnpm --filter @onepix/desktop package --dir",
@@ -161,6 +168,44 @@ describe("desktop package configuration", () => {
       "package:mac:x64": "pnpm --filter @onepix/desktop package --mac --x64",
       "package:win:x64": "pnpm --filter @onepix/desktop package --win --x64",
     });
+  });
+
+  it("extracts canonical entries from archives with Windows lookup separators", async () => {
+    const fixtureRoot = await mkdtemp(join(tmpdir(), "onepix-package-contract-"));
+    const archiveSource = await mkdtemp(join(tmpdir(), "onepix-asar-contract-"));
+    const archivePath = join(fixtureRoot, "resources", "app.asar");
+    const entries = [
+      ["out", "main", "index.js", "export {};"],
+      ["out", "main", "utility.js", "export {};"],
+      ["out", "preload", "index.mjs", "export {};"],
+      ["out", "renderer", "index.html", "<main />"],
+    ] as const;
+
+    try {
+      await mkdir(dirname(archivePath), { recursive: true });
+      await writeFile(join(archiveSource, "package.json"), validAppPackageJson, "utf8");
+      for (const [first, second, name, contents] of entries) {
+        const entryPath = process.platform === "win32"
+          ? join(archiveSource, first, second, name)
+          : join(archiveSource, `${first}\\${second}\\${name}`);
+        await mkdir(dirname(entryPath), { recursive: true });
+        await writeFile(entryPath, contents, "utf8");
+      }
+      await createPackage(archiveSource, archivePath);
+
+      await expect(
+        execFileAsync(process.execPath, [verifierPath, fixtureRoot], {
+          cwd: repositoryRoot,
+        }),
+      ).resolves.toMatchObject({
+        stdout: expect.stringContaining("Verified 1 app.asar archive"),
+      });
+    } finally {
+      await Promise.all([
+        rm(fixtureRoot, { force: true, recursive: true }),
+        rm(archiveSource, { force: true, recursive: true }),
+      ]);
+    }
   });
 
   it("runs every package target on its matching native GitHub runner", async () => {

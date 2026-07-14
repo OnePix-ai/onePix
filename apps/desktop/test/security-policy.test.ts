@@ -1,4 +1,4 @@
-import { join } from "node:path";
+import { join, resolve } from "node:path";
 
 import { describe, expect, it } from "vitest";
 
@@ -110,7 +110,7 @@ interface WindowHarnessOptions {
 }
 
 function createWindowHarness(options: WindowHarnessOptions = {}) {
-  const appRoot = "/opt/onePix";
+  const appRoot = resolve("fixtures", "onepix-app");
   const session = new FakeSession();
   let closeListener: (() => void) | undefined;
   let destroyed = false;

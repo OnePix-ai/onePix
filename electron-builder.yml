@@ -3,7 +3,6 @@ productName: onePix
 asar: true
 asarUnpack:
   - out/renderer/**
-publish: never
 electronDist: ../../node_modules/electron/dist
 
 directories:
