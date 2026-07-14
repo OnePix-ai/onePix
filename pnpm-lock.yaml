@@ -14,6 +14,9 @@ importers:
       '@onepix/contracts':
         specifier: workspace:*
         version: link:packages/contracts
+      '@onepix/domain':
+        specifier: workspace:*
+        version: link:packages/domain
       '@playwright/test':
         specifier: 1.61.1
         version: 1.61.1
@@ -76,6 +79,15 @@ importers:
         version: 19.2.7(react@19.2.7)
 
   packages/contracts:
+    dependencies:
+      '@onepix/domain':
+        specifier: workspace:*
+        version: link:../domain
+      zod:
+        specifier: 4.4.3
+        version: 4.4.3
+
+  packages/domain:
     dependencies:
       zod:
         specifier: 4.4.3

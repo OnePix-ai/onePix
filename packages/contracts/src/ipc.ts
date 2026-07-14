@@ -1,6 +1,9 @@
 import { z } from "zod";
+import { taskIdSchema } from "@onepix/domain";
 
 import { progressEventSchema } from "./progress-event.js";
+
+export { taskIdSchema } from "@onepix/domain";
 
 export const ipcChannels = {
   dialogSelectFiles: "dialog:select-files",
@@ -14,8 +17,6 @@ export const ipcChannels = {
 } as const;
 
 export type IpcChannel = (typeof ipcChannels)[keyof typeof ipcChannels];
-
-export const taskIdSchema = z.string().regex(/^[a-z][a-z0-9_-]*$/);
 
 export const ipcErrorSchema = z
   .object({

@@ -3,11 +3,11 @@ export {
   ipcChannels,
   ipcContract,
   ipcErrorSchema,
-  taskIdSchema,
   type IpcChannel,
   type IpcRequest,
   type IpcResponse,
 } from "./ipc.js";
+export { taskIdSchema, type TaskId } from "@onepix/domain";
 export { progressEventSchema, type ProgressEvent } from "./progress-event.js";
 export {
   utilityCommandSchema,
