@@ -7,6 +7,9 @@ export type {
   PipelineRuntime,
   PipelineServices,
   PipelineStep,
+  RequestHasher,
   RetryPolicy,
+  Sleeper,
   TraceSink,
 } from "./ports.js";
+export { sanitizeJsonObject, sanitizeJsonValue } from "./sanitize.js";

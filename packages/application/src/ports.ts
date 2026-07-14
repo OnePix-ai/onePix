@@ -2,6 +2,7 @@ import type {
   ContractVersion,
   OnePixErrorRecord,
   PipelineEventV1,
+  PipelineRequestV1,
   PipelineStage,
   TaskId,
   TraceEventV1,
@@ -16,6 +17,14 @@ export type PipelineServices = object;
 
 export interface Clock {
   now(): Date;
+}
+
+export interface RequestHasher {
+  hash(request: PipelineRequestV1): Promise<string>;
+}
+
+export interface Sleeper {
+  sleep(delayMs: number, signal: AbortSignal): Promise<void>;
 }
 
 export interface PipelineEventSink {

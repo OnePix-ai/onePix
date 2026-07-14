@@ -73,8 +73,15 @@ function createDefinition(): FixtureDefinition {
 
 function createRunner(events: PipelineEventV1[] = []): PipelineRunner {
   return new PipelineRunner({
+    checkpointStore: {
+      load: async () => undefined,
+      remove: async () => undefined,
+      save: async () => undefined,
+    },
     clock: { now: () => new Date("2026-07-15T12:00:00.000Z") },
     pipelineEventSink: { emit: async (event) => void events.push(event) },
+    requestHasher: { hash: async () => "a".repeat(64) },
+    sleeper: { sleep: async () => undefined },
     traceSink: { emit: async () => undefined },
   });
 }
