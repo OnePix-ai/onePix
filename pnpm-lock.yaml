@@ -20,6 +20,9 @@ importers:
       '@onepix/domain':
         specifier: workspace:*
         version: link:packages/domain
+      '@onepix/persistence':
+        specifier: workspace:*
+        version: link:packages/persistence
       '@onepix/pipelines':
         specifier: workspace:*
         version: link:packages/pipelines
@@ -107,6 +110,15 @@ importers:
       zod:
         specifier: 4.4.3
         version: 4.4.3
+
+  packages/persistence:
+    dependencies:
+      '@onepix/application':
+        specifier: workspace:*
+        version: link:../application
+      '@onepix/domain':
+        specifier: workspace:*
+        version: link:../domain
 
   packages/pipelines:
     dependencies:

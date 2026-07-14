@@ -3,6 +3,8 @@ import { readFile } from "node:fs/promises";
 import { describe, expect, it } from "vitest";
 
 import {
+  configSnapshotSchema,
+  historyJsonValueSchema,
   isoDateTimeSchema,
   onePixErrorRecordSchema,
   pipelineEventSchema,
@@ -169,6 +171,32 @@ describe("Domain schemas", () => {
         unreviewed: true,
       }),
     ).toThrow();
+  });
+
+  it("defines a strict versioned configuration snapshot envelope", () => {
+    const config = storyboardConfigSchema.parse({
+      api_video_params: { duration: 5 },
+      media_height: 1920,
+      media_width: 1080,
+      task_id: "task_fixture",
+    });
+    const snapshot = {
+      config,
+      schema_version: 1,
+      task_id: "task_fixture",
+    };
+
+    expect(configSnapshotSchema.parse(snapshot)).toEqual(snapshot);
+    expect(() => configSnapshotSchema.parse({ ...snapshot, unreviewed: true })).toThrow();
+
+    const unsafe = configSnapshotSchema.parse({
+      ...snapshot,
+      config: {
+        ...config,
+        template_params: { raw_model_response: { body: "provider-secret" } },
+      },
+    });
+    expect(() => historyJsonValueSchema.parse(unsafe)).toThrow();
   });
 
   it("allows safe relative artifact paths including spaces", () => {

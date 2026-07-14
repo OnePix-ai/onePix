@@ -1,5 +1,6 @@
 export type {
   Clock,
+  EventJournalPort,
   JsonObject,
   JsonValue,
   PipelineDefinition,
@@ -10,6 +11,7 @@ export type {
   RequestHasher,
   RetryPolicy,
   Sleeper,
+  TaskStore,
   TraceSink,
 } from "./ports.js";
 export { sanitizeJsonObject, sanitizeJsonValue } from "./sanitize.js";

@@ -86,6 +86,14 @@ export const storyboardConfigSchema = storyboardConfigInputSchema.transform((val
   voice_id: value.voice_id,
 }));
 
+export const configSnapshotSchema = z
+  .object({
+    schema_version: z.literal(1),
+    task_id: taskIdSchema,
+    config: storyboardConfigSchema,
+  })
+  .strict();
+
 export const storyboardFrameSchema = z
   .object({
     audio_path: nullablePathSchema,
@@ -128,6 +136,7 @@ export const storyboardSchema = z
   .strict();
 
 export type StoryboardConfig = z.infer<typeof storyboardConfigSchema>;
+export type ConfigSnapshotV1 = z.infer<typeof configSnapshotSchema>;
 export type StoryboardFrame = z.infer<typeof storyboardFrameSchema>;
 export type ContentMetadata = z.infer<typeof contentMetadataSchema>;
 export type Storyboard = z.infer<typeof storyboardSchema>;

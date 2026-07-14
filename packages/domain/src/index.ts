@@ -39,10 +39,12 @@ export {
 } from "./pipeline.js";
 export { progressEventSchema, type ProgressEvent } from "./progress.js";
 export {
+  configSnapshotSchema,
   contentMetadataSchema,
   storyboardConfigSchema,
   storyboardFrameSchema,
   storyboardSchema,
+  type ConfigSnapshotV1,
   type ContentMetadata,
   type Storyboard,
   type StoryboardConfig,

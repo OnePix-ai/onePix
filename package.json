@@ -31,6 +31,7 @@
     "@onepix/application": "workspace:*",
     "@onepix/contracts": "workspace:*",
     "@onepix/domain": "workspace:*",
+    "@onepix/persistence": "workspace:*",
     "@onepix/pipelines": "workspace:*",
     "@playwright/test": "1.61.1",
     "@testing-library/react": "16.3.2",

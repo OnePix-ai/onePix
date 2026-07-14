@@ -4,7 +4,13 @@ import type {
   PipelineEventV1,
   PipelineRequestV1,
   PipelineStage,
+  Storyboard,
+  StoryboardConfig,
+  TaskEventPayloadV1,
+  TaskEventRecordV1,
   TaskId,
+  TaskMetadata,
+  TaskRunV1,
   TraceEventV1,
 } from "@onepix/domain";
 import type { ZodType } from "zod";
@@ -33,6 +39,22 @@ export interface PipelineEventSink {
 
 export interface TraceSink {
   emit(event: TraceEventV1): Promise<void>;
+}
+
+export interface TaskStore {
+  loadMetadata(taskId: TaskId): Promise<TaskMetadata | undefined>;
+  loadRun(taskId: TaskId): Promise<TaskRunV1 | undefined>;
+  loadStoryboard(taskId: TaskId): Promise<Storyboard | undefined>;
+  saveMetadata(taskId: TaskId, value: TaskMetadata): Promise<void>;
+  saveRun(value: TaskRunV1): Promise<void>;
+  saveStoryboard(taskId: TaskId, value: Storyboard): Promise<void>;
+  saveConfigSnapshot(taskId: TaskId, value: StoryboardConfig): Promise<void>;
+  markUnfinishedInterrupted(at: string): Promise<readonly TaskId[]>;
+}
+
+export interface EventJournalPort {
+  append(taskId: TaskId, payload: TaskEventPayloadV1): Promise<TaskEventRecordV1>;
+  read(taskId: TaskId): Promise<readonly TaskEventRecordV1[]>;
 }
 
 export interface PipelineRuntime {
