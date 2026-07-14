@@ -45,10 +45,10 @@ interface BuilderConfig {
   asarUnpack: string[];
   electronDist: string;
   files: string[];
-  mac: { identity: null; target: Array<{ arch: string[]; target: string }> };
+  mac: { identity: null; target: Array<{ target: string }> };
   productName: string;
   publish?: unknown;
-  win: { target: Array<{ arch: string[]; target: string }> };
+  win: { target: Array<{ target: string }> };
 }
 
 interface RootPackage {
@@ -148,8 +148,8 @@ describe("desktop package configuration", () => {
     expect((await readFile(installedElectronVersionPath, "utf8")).trim()).toBe(
       "43.1.0",
     );
-    expect(config.mac.target).toEqual([{ arch: ["x64", "arm64"], target: "dmg" }]);
-    expect(config.win.target).toEqual([{ arch: ["x64"], target: "nsis" }]);
+    expect(config.mac.target).toEqual([{ target: "dmg" }]);
+    expect(config.win.target).toEqual([{ target: "nsis" }]);
     expect(config.files).toEqual(["out/**", "package.json", "!node_modules/**"]);
     expect(config.files.join("\n")).not.toMatch(/python|\.py/i);
 

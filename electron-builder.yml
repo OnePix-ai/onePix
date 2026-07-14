@@ -17,12 +17,7 @@ mac:
   identity: null
   target:
     - target: dmg
-      arch:
-        - x64
-        - arm64
 
 win:
   target:
     - target: nsis
-      arch:
-        - x64
