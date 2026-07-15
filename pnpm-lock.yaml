@@ -29,6 +29,9 @@ importers:
       '@onepix/pipelines':
         specifier: workspace:*
         version: link:packages/pipelines
+      '@onepix/tools':
+        specifier: workspace:*
+        version: link:packages/tools
       '@playwright/test':
         specifier: 1.61.1
         version: 1.61.1
@@ -134,6 +137,21 @@ importers:
 
   packages/pipelines:
     dependencies:
+      '@onepix/application':
+        specifier: workspace:*
+        version: link:../application
+      '@onepix/domain':
+        specifier: workspace:*
+        version: link:../domain
+      zod:
+        specifier: 4.4.3
+        version: 4.4.3
+
+  packages/tools:
+    dependencies:
+      '@onepix/agent-contracts':
+        specifier: workspace:*
+        version: link:../agent-contracts
       '@onepix/application':
         specifier: workspace:*
         version: link:../application
