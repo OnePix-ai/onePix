@@ -211,6 +211,51 @@ export function noFollowFlag(): number {
   return typeof constants.O_NOFOLLOW === "number" ? constants.O_NOFOLLOW : 0;
 }
 
+export async function readFileHandleBounded(
+  handle: FileHandle,
+  maxBytes: number,
+): Promise<Buffer> {
+  if (!Number.isSafeInteger(maxBytes) || maxBytes < 0) {
+    throw new StorageFailure();
+  }
+
+  const initial = await handle.stat();
+  if (
+    !Number.isSafeInteger(initial.size) ||
+    initial.size < 0 ||
+    initial.size > maxBytes
+  ) {
+    throw new StorageFailure();
+  }
+
+  const value = Buffer.allocUnsafe(initial.size);
+  let position = 0;
+  while (position < initial.size) {
+    const { bytesRead } = await handle.read(
+      value,
+      position,
+      initial.size - position,
+      position,
+    );
+    if (bytesRead === 0) {
+      break;
+    }
+    position += bytesRead;
+  }
+
+  const probe = Buffer.allocUnsafe(1);
+  const { bytesRead: probeBytes } = await handle.read(probe, 0, 1, initial.size);
+  const final = await handle.stat();
+  if (
+    probeBytes !== 0 ||
+    !Number.isSafeInteger(final.size) ||
+    final.size !== position
+  ) {
+    throw new StorageFailure();
+  }
+  return value.subarray(0, position);
+}
+
 export function validateTasksRoot(tasksRoot: string): string {
   const validatedRoot = assertTasksRootPath(tasksRoot);
 
@@ -378,7 +423,25 @@ export async function readAtomicJson<T>(
   parse: (value: unknown) => T,
   expectedDirectory?: DirectoryIdentityToken,
 ): Promise<T | undefined> {
-  assertFileName(fileName);
+  return readAtomicJsonFile(directory, fileName, parse, expectedDirectory, false);
+}
+
+export async function readAtomicRootIndexJson<T>(
+  directory: string,
+  parse: (value: unknown) => T,
+  expectedDirectory?: DirectoryIdentityToken,
+): Promise<T | undefined> {
+  return readAtomicJsonFile(directory, ".index.json", parse, expectedDirectory, true);
+}
+
+async function readAtomicJsonFile<T>(
+  directory: string,
+  fileName: string,
+  parse: (value: unknown) => T,
+  expectedDirectory: DirectoryIdentityToken | undefined,
+  allowRootIndex: boolean,
+): Promise<T | undefined> {
+  assertFileName(fileName, allowRootIndex);
   const target = join(directory, fileName);
   let handle: FileHandle | undefined;
   try {
@@ -402,12 +465,9 @@ export async function readAtomicJson<T>(
         throw new StorageFailure();
       }
       await guard.assertStable();
-      const bytes = await handle.readFile();
+      const bytes = await readFileHandleBounded(handle, MAX_JSON_BYTES);
       await guard.assertStable();
       await assertOpenRegularFile(target, handle, before);
-      if (bytes.byteLength > MAX_JSON_BYTES) {
-        throw new StorageFailure();
-      }
       const decoded = UTF8_DECODER.decode(bytes);
       const parsed = parse(JSON.parse(decoded));
       await handle.close();
@@ -426,7 +486,25 @@ export async function writeAtomicJson(
   value: unknown,
   expectedDirectory?: DirectoryIdentityToken,
 ): Promise<void> {
-  assertFileName(fileName);
+  return writeAtomicJsonFile(directory, fileName, value, expectedDirectory, false);
+}
+
+export async function writeAtomicRootIndexJson(
+  directory: string,
+  value: unknown,
+  expectedDirectory?: DirectoryIdentityToken,
+): Promise<void> {
+  return writeAtomicJsonFile(directory, ".index.json", value, expectedDirectory, true);
+}
+
+async function writeAtomicJsonFile(
+  directory: string,
+  fileName: string,
+  value: unknown,
+  expectedDirectory: DirectoryIdentityToken | undefined,
+  allowRootIndex: boolean,
+): Promise<void> {
+  assertFileName(fileName, allowRootIndex);
   const target = join(directory, fileName);
   const temporary = join(directory, `.${fileName}.${randomUUID()}.tmp`);
   let handle: FileHandle | undefined;
@@ -624,8 +702,8 @@ async function closeDirectoryGuards(
   }
 }
 
-function assertFileName(fileName: string): void {
-  if (!SAFE_FILE_NAME.test(fileName)) {
+function assertFileName(fileName: string, allowRootIndex = false): void {
+  if (!(allowRootIndex && fileName === ".index.json") && !SAFE_FILE_NAME.test(fileName)) {
     throw new StorageFailure();
   }
 }

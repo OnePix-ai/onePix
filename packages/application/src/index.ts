@@ -1,4 +1,7 @@
 export type {
+  ArtifactPutRequest,
+  ArtifactStore,
+  CheckpointStore,
   Clock,
   EventJournalPort,
   JsonObject,
@@ -8,10 +11,20 @@ export type {
   PipelineRuntime,
   PipelineServices,
   PipelineStep,
+  PipelineCheckpointV1,
   RequestHasher,
+  ResourceResolution,
+  ResourceResolver,
   RetryPolicy,
   Sleeper,
+  TaskIndex,
+  TaskIndexListQuery,
   TaskStore,
   TraceSink,
+} from "./ports.js";
+export {
+  parseCheckpoint,
+  pipelineCheckpointSchema,
+  requestSha256Schema,
 } from "./ports.js";
 export { sanitizeJsonObject, sanitizeJsonValue } from "./sanitize.js";
