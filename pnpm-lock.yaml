@@ -11,6 +11,9 @@ importers:
       '@electron/asar':
         specifier: 3.4.1
         version: 3.4.1
+      '@onepix/agent-contracts':
+        specifier: workspace:*
+        version: link:packages/agent-contracts
       '@onepix/application':
         specifier: workspace:*
         version: link:packages/application
@@ -86,6 +89,15 @@ importers:
       react-dom:
         specifier: 19.2.7
         version: 19.2.7(react@19.2.7)
+
+  packages/agent-contracts:
+    dependencies:
+      '@onepix/domain':
+        specifier: workspace:*
+        version: link:../domain
+      zod:
+        specifier: 4.4.3
+        version: 4.4.3
 
   packages/application:
     dependencies:

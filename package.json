@@ -29,6 +29,7 @@
   "devDependencies": {
     "@electron/asar": "3.4.1",
     "@onepix/application": "workspace:*",
+    "@onepix/agent-contracts": "workspace:*",
     "@onepix/contracts": "workspace:*",
     "@onepix/domain": "workspace:*",
     "@onepix/persistence": "workspace:*",
