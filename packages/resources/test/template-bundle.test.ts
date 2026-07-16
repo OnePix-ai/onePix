@@ -1,4 +1,4 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 
 import {
   computeTemplateBundleDigest,
@@ -72,6 +72,36 @@ describe("Template Bundle manifests", () => {
     expect(() => parseTemplateManifest({ ...manifest, files: manifest.files.slice(1) })).toThrow();
   });
 
+  it("uses locale-independent NFC case folding for ASCII and Unicode collisions", () => {
+    const manifest = minimalBundleManifest();
+    const localeUpper = vi.spyOn(String.prototype, "toLocaleUpperCase");
+    const localeLower = vi.spyOn(String.prototype, "toLocaleLowerCase");
+
+    try {
+      expect(() =>
+        parseTemplateManifest({
+          ...manifest,
+          files: [...manifest.files, { ...manifest.files[0], path: "ASSETS/COVER.PNG" }],
+        }),
+      ).toThrow(/case-folded/u);
+      expect(() =>
+        parseTemplateManifest({
+          ...manifest,
+          files: [
+            ...manifest.files,
+            { ...manifest.files[0], path: "assets/\u00c9.png" },
+            { ...manifest.files[0], path: "assets/\u00e9.png" },
+          ],
+        }),
+      ).toThrow(/case-folded/u);
+      expect(localeUpper).not.toHaveBeenCalled();
+      expect(localeLower).not.toHaveBeenCalled();
+    } finally {
+      localeUpper.mockRestore();
+      localeLower.mockRestore();
+    }
+  });
+
   it("requires local asset/font references to point at compatible declared records", () => {
     const manifest = minimalBundleManifest();
     expect(() =>
@@ -83,6 +113,96 @@ describe("Template Bundle manifests", () => {
         fonts: [{ ...manifest.fonts[0], path: "assets/cover.png" }],
       }),
     ).toThrow();
+  });
+
+  it("requires exact-case entry, asset, and font references", () => {
+    const manifest = minimalBundleManifest();
+
+    expect(() => parseTemplateManifest({ ...manifest, entry: "INDEX.HTML" })).toThrow();
+    expect(() =>
+      parseTemplateManifest({
+        ...manifest,
+        assets: [{ ...manifest.assets[0], path: "ASSETS/COVER.PNG" }],
+      }),
+    ).toThrow();
+    expect(() =>
+      parseTemplateManifest({
+        ...manifest,
+        fonts: [{ ...manifest.fonts[0], path: "FONTS/NOTOSANSSC.WOFF2" }],
+      }),
+    ).toThrow();
+  });
+
+  it("rejects duplicate assets and contradictory roles without limiting distinct decorations", () => {
+    const manifest = minimalBundleManifest();
+    const secondDecoration = {
+      ...manifest.files[0],
+      path: "assets/frame.png",
+      sha256: "e".repeat(64),
+    };
+
+    expect(() =>
+      parseTemplateManifest({
+        ...manifest,
+        assets: [manifest.assets[0], { ...manifest.assets[0] }],
+      }),
+    ).toThrow(/duplicate asset/iu);
+    expect(() =>
+      parseTemplateManifest({
+        ...manifest,
+        assets: [manifest.assets[0], { ...manifest.assets[0], role: "input" }],
+      }),
+    ).toThrow(/contradictory asset roles/iu);
+    expect(() =>
+      parseTemplateManifest({
+        ...manifest,
+        assets: [...manifest.assets, { path: secondDecoration.path, role: "decoration" }],
+        files: [...manifest.files, secondDecoration],
+      }),
+    ).not.toThrow();
+  });
+
+  it("rejects duplicate font descriptors while allowing distinct variable-font descriptors", () => {
+    const manifest = minimalBundleManifest();
+
+    expect(() =>
+      parseTemplateManifest({
+        ...manifest,
+        fonts: [manifest.fonts[0], { ...manifest.fonts[0] }],
+      }),
+    ).toThrow(/duplicate font/iu);
+    expect(() =>
+      parseTemplateManifest({
+        ...manifest,
+        fonts: [...manifest.fonts, { ...manifest.fonts[0], weight: 700 }],
+      }),
+    ).not.toThrow();
+  });
+
+  it.each([
+    ["capability inputs", { capabilities: { ...minimalBundleManifest().capabilities, inputs: ["image", "image"] } }],
+    ["capability media", { capabilities: { ...minimalBundleManifest().capabilities, media: ["image", "image"] } }],
+    [
+      "compatible inputs",
+      {
+        agentMetadata: {
+          ...minimalBundleManifest().agentMetadata,
+          compatibleInputs: ["image", "image"],
+        },
+      },
+    ],
+    ["tags", { agentMetadata: { ...minimalBundleManifest().agentMetadata, tags: ["portrait", "portrait"] } }],
+    [
+      "visual traits",
+      {
+        agentMetadata: {
+          ...minimalBundleManifest().agentMetadata,
+          visualTraits: ["clean", "clean"],
+        },
+      },
+    ],
+  ])("rejects duplicate %s", (_label, override) => {
+    expect(() => parseTemplateManifest(minimalBundleManifest(override))).toThrow(/duplicate/iu);
   });
 
   it("accepts only the supported parameter-schema subset and validates defaults", () => {
@@ -165,5 +285,74 @@ describe("Template Bundle manifests", () => {
         Object.defineProperty({}, "value", { get: () => "getter", enumerable: true }),
       ),
     ).rejects.toThrow();
+  });
+
+  it("rejects custom array prototypes before inherited map or iteration can run", async () => {
+    const manifest = minimalBundleManifest();
+    let sideEffects = 0;
+    const mapPrototype = Object.create(Array.prototype, {
+      map: {
+        get() {
+          sideEffects += 1;
+          return Array.prototype.map;
+        },
+      },
+    });
+    const iteratorPrototype = Object.create(Array.prototype, {
+      [Symbol.iterator]: {
+        get() {
+          sideEffects += 1;
+          return Array.prototype[Symbol.iterator];
+        },
+      },
+    });
+    const customAssets = manifest.assets.slice();
+    const customFiles = manifest.files.slice();
+    Object.setPrototypeOf(customAssets, mapPrototype);
+    Object.setPrototypeOf(customFiles, iteratorPrototype);
+
+    await expect(computeTemplateBundleDigest({ ...manifest, assets: customAssets })).rejects.toThrow();
+    await expect(computeTemplateBundleDigest({ ...manifest, files: customFiles })).rejects.toThrow();
+    expect(sideEffects).toBe(0);
+  });
+
+  it("rejects array symbols and own iterator getters before side effects", async () => {
+    const manifest = minimalBundleManifest();
+    let sideEffects = 0;
+    const filesWithIterator = manifest.files.slice();
+    const assetsWithSymbol = manifest.assets.slice();
+    Object.defineProperty(filesWithIterator, Symbol.iterator, {
+      get() {
+        sideEffects += 1;
+        return Array.prototype[Symbol.iterator];
+      },
+    });
+    Object.defineProperty(assetsWithSymbol, Symbol("metadata"), { value: true });
+
+    await expect(computeTemplateBundleDigest({ ...manifest, files: filesWithIterator })).rejects.toThrow();
+    await expect(computeTemplateBundleDigest({ ...manifest, assets: assetsWithSymbol })).rejects.toThrow();
+    expect(sideEffects).toBe(0);
+  });
+
+  it("rejects accessor, non-index, sparse, and cyclic arrays without invoking getters", async () => {
+    const manifest = minimalBundleManifest();
+    let sideEffects = 0;
+    const accessor = Object.defineProperty([], "0", {
+      enumerable: true,
+      get() {
+        sideEffects += 1;
+        return "unsafe";
+      },
+    });
+    const nonIndex: unknown[] = [];
+    Object.defineProperty(nonIndex, "4294967295", { value: "unsafe" });
+    const sparse = new Array(1);
+    const cyclic: unknown[] = [];
+    cyclic.push(cyclic);
+
+    for (const payload of [accessor, nonIndex, sparse, cyclic]) {
+      await expect(computeTemplateBundleDigest({ ...manifest, payload })).rejects.toThrow();
+    }
+    expect(sideEffects).toBe(0);
   });
 });

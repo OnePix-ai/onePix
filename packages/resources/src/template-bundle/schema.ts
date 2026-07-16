@@ -1,6 +1,10 @@
 import { z } from "zod";
 
-import { parseLogicalPath, type LogicalPath } from "../resource-policy/path.js";
+import {
+  foldLogicalPathCase,
+  parseLogicalPath,
+  type LogicalPath,
+} from "../resource-policy/path.js";
 import {
   assertTemplateData,
   type TemplateParameterSchema,
@@ -38,6 +42,19 @@ const supportedMediaTypes = z.enum([
   "video/mp4",
   "video/webm",
 ]);
+
+function uniqueArray<T>(itemSchema: z.ZodType<T>) {
+  return z.array(itemSchema).superRefine((values, context) => {
+    const seen = new Set<T>();
+    for (let index = 0; index < values.length; index += 1) {
+      const value = values[index]!;
+      if (seen.has(value)) {
+        context.addIssue({ code: "custom", message: "Duplicate array value", path: [index] });
+      }
+      seen.add(value);
+    }
+  });
+}
 
 const parameterSchema = z
   .object({
@@ -104,17 +121,17 @@ export const templateBundleManifestV1Schema = z
   .object({
     agentMetadata: z
       .object({
-        compatibleInputs: z.array(z.enum(["image", "video"])),
+        compatibleInputs: uniqueArray(z.enum(["image", "video"])),
         summary: z.string().min(1),
-        tags: z.array(z.string().min(1)),
-        visualTraits: z.array(z.string().min(1)),
+        tags: uniqueArray(z.string().min(1)),
+        visualTraits: uniqueArray(z.string().min(1)),
       })
       .strict(),
     assets: z.array(assetSchema),
     capabilities: z
       .object({
-        inputs: z.array(z.enum(["image", "video"])),
-        media: z.array(z.enum(["image", "video"])),
+        inputs: uniqueArray(z.enum(["image", "video"])),
+        media: uniqueArray(z.enum(["image", "video"])),
       })
       .strict(),
     canvas: z.object({ dpr: z.literal(1), height: z.number().int().positive(), width: z.number().int().positive() }).strict(),
@@ -130,7 +147,41 @@ export const templateBundleManifestV1Schema = z
     schemaVersion: z.literal(1),
     version: semanticVersion,
   })
-  .strict();
+  .strict()
+  .superRefine((manifest, context) => {
+    const assetRoles = new Map<LogicalPath, "decoration" | "input">();
+    for (let index = 0; index < manifest.assets.length; index += 1) {
+      const asset = manifest.assets[index]!;
+      const previousRole = assetRoles.get(asset.path);
+      if (previousRole === asset.role) {
+        context.addIssue({ code: "custom", message: "Duplicate asset descriptor", path: ["assets", index] });
+      } else if (previousRole !== undefined) {
+        context.addIssue({
+          code: "custom",
+          message: "Contradictory asset roles for one path",
+          path: ["assets", index],
+        });
+      } else {
+        assetRoles.set(asset.path, asset.role);
+      }
+    }
+
+    for (let index = 0; index < manifest.fonts.length; index += 1) {
+      const font = manifest.fonts[index]!;
+      for (let priorIndex = 0; priorIndex < index; priorIndex += 1) {
+        const prior = manifest.fonts[priorIndex]!;
+        if (
+          prior.family === font.family &&
+          prior.path === font.path &&
+          prior.style === font.style &&
+          prior.weight === font.weight
+        ) {
+          context.addIssue({ code: "custom", message: "Duplicate font descriptor", path: ["fonts", index] });
+          break;
+        }
+      }
+    }
+  });
 
 export interface TemplateFileRecord {
   readonly license: string;
@@ -185,29 +236,31 @@ function deepFreeze<T>(value: T, seen = new Set<object>()): T {
 }
 
 function validateReferences(manifest: z.infer<typeof templateBundleManifestV1Schema>): void {
-  const paths = new Map<string, z.infer<typeof fileRecordSchema>>();
+  const exactPaths = new Map<string, z.infer<typeof fileRecordSchema>>();
+  const foldedPaths = new Map<string, LogicalPath>();
   for (const [index, file] of manifest.files.entries()) {
-    const folded = file.path.toLocaleUpperCase("und").toLocaleLowerCase("und");
-    if (paths.has(folded)) {
+    const folded = foldLogicalPathCase(file.path);
+    if (foldedPaths.has(folded)) {
       throw new TypeError(`Duplicate case-folded file path: ${file.path}`);
     }
-    paths.set(folded, file);
+    foldedPaths.set(folded, file.path);
+    exactPaths.set(file.path, file);
     if (file.path !== parseLogicalPath(file.path)) {
       throw new TypeError(`Invalid file path at ${index}`);
     }
   }
-  const entry = paths.get(manifest.entry.toLocaleUpperCase("und").toLocaleLowerCase("und"));
-  if (entry === undefined || entry.path !== manifest.entry || entry.mediaType !== "text/html") {
+  const entry = exactPaths.get(manifest.entry);
+  if (entry === undefined || entry.mediaType !== "text/html") {
     throw new TypeError("Entry must reference a declared HTML file");
   }
   for (const asset of manifest.assets) {
-    if (!paths.has(asset.path.toLocaleUpperCase("und").toLocaleLowerCase("und"))) {
+    if (!exactPaths.has(asset.path)) {
       throw new TypeError(`Asset path is not declared: ${asset.path}`);
     }
   }
   for (const font of manifest.fonts) {
-    const file = paths.get(font.path.toLocaleUpperCase("und").toLocaleLowerCase("und"));
-    if (file === undefined || file.path !== font.path || !file.mediaType.startsWith("font/")) {
+    const file = exactPaths.get(font.path);
+    if (file === undefined || !file.mediaType.startsWith("font/")) {
       throw new TypeError(`Font path must reference a declared local font: ${font.path}`);
     }
   }

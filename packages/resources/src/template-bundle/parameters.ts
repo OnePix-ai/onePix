@@ -10,6 +10,13 @@ export interface TemplateParameterSchema {
 
 type ParameterValues = Readonly<Record<string, unknown>>;
 
+const maximumArrayIndex = 2 ** 32 - 2;
+
+function isArrayIndex(key: string): boolean {
+  const index = Number(key);
+  return Number.isInteger(index) && index >= 0 && index <= maximumArrayIndex && String(index) === key;
+}
+
 function assertPlainData(value: unknown, seen = new Set<object>()): void {
   if (value === null || typeof value !== "object") {
     return;
@@ -20,21 +27,42 @@ function assertPlainData(value: unknown, seen = new Set<object>()): void {
   seen.add(value);
 
   if (Array.isArray(value)) {
-    for (const key of Object.getOwnPropertyNames(value)) {
+    if (Object.getPrototypeOf(value) !== Array.prototype) {
+      throw new TypeError("Arrays must use Array.prototype exactly");
+    }
+    if (Object.getOwnPropertySymbols(value).length > 0) {
+      throw new TypeError("Symbol properties are not supported");
+    }
+
+    const descriptors = Object.getOwnPropertyDescriptors(value);
+    const lengthDescriptor = Object.getOwnPropertyDescriptor(value, "length");
+    if (lengthDescriptor === undefined || !("value" in lengthDescriptor)) {
+      throw new TypeError("Arrays must have a data length property");
+    }
+    let indexedProperties = 0;
+    for (const key of Object.getOwnPropertyNames(descriptors)) {
       if (key === "length") {
         continue;
       }
-      if (!/^(?:0|[1-9][0-9]*)$/u.test(key)) {
+      if (!isArrayIndex(key)) {
         throw new TypeError("Arrays may only contain indexed data properties");
       }
-      const descriptor = Object.getOwnPropertyDescriptor(value, key);
+      const descriptor = descriptors[key];
+      if (descriptor === undefined || !("value" in descriptor) || !descriptor.enumerable) {
+        throw new TypeError("Arrays require enumerable indexed data properties");
+      }
+      indexedProperties += 1;
+    }
+    const length = lengthDescriptor.value as number;
+    if (indexedProperties !== length) {
+      throw new TypeError("Sparse arrays are not supported");
+    }
+    for (let index = 0; index < length; index += 1) {
+      const descriptor = descriptors[String(index)];
       if (descriptor === undefined || !("value" in descriptor)) {
-        throw new TypeError("Accessors are not supported");
+        throw new TypeError("Sparse arrays are not supported");
       }
       assertPlainData(descriptor.value, seen);
-    }
-    if (Object.keys(value).length !== value.length) {
-      throw new TypeError("Sparse arrays are not supported");
     }
     return;
   }
@@ -46,9 +74,16 @@ function assertPlainData(value: unknown, seen = new Set<object>()): void {
   if (Object.getOwnPropertySymbols(value).length > 0) {
     throw new TypeError("Symbol properties are not supported");
   }
-  for (const key of Object.getOwnPropertyNames(value)) {
-    const descriptor = Object.getOwnPropertyDescriptor(value, key);
+  const descriptors = Object.getOwnPropertyDescriptors(value);
+  for (const key of Object.getOwnPropertyNames(descriptors)) {
+    const descriptor = descriptors[key];
     if (descriptor === undefined || !("value" in descriptor)) {
+      throw new TypeError("Accessors are not supported");
+    }
+  }
+  for (const key of Object.getOwnPropertyNames(descriptors)) {
+    const descriptor = descriptors[key]!;
+    if (!("value" in descriptor)) {
       throw new TypeError("Accessors are not supported");
     }
     assertPlainData(descriptor.value, seen);

@@ -25,6 +25,15 @@ export function parseLogicalPath(value: unknown): LogicalPath {
   return value as LogicalPath;
 }
 
+/**
+ * Collision-only fold for NFC logical paths. The supported Node 24-25 and
+ * Electron 43 runtimes use ECMAScript's locale-independent Unicode default
+ * upper/lower mappings; the final NFC pass makes expansion output canonical.
+ */
+export function foldLogicalPathCase(value: LogicalPath): string {
+  return value.normalize("NFC").toUpperCase().toLowerCase().normalize("NFC");
+}
+
 export function compareUtf8Path(left: string, right: string): number {
   const encoder = new TextEncoder();
   const leftBytes = encoder.encode(left);

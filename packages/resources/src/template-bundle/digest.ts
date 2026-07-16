@@ -23,6 +23,45 @@ function compareUtf8(left: string, right: string): number {
   return compareUtf8Path(left, right);
 }
 
+function sortByUtf8(values: string[]): string[] {
+  for (let index = 1; index < values.length; index += 1) {
+    const value = values[index]!;
+    let insertionIndex = index;
+    while (insertionIndex > 0 && compareUtf8(values[insertionIndex - 1]!, value) > 0) {
+      values[insertionIndex] = values[insertionIndex - 1]!;
+      insertionIndex -= 1;
+    }
+    values[insertionIndex] = value;
+  }
+  return values;
+}
+
+function filePath(file: unknown): string {
+  if (file === null || typeof file !== "object" || Array.isArray(file)) {
+    throw new TypeError("File records must be objects");
+  }
+  const path = (file as Record<string, unknown>).path;
+  if (typeof path !== "string") {
+    throw new TypeError("File records must have paths");
+  }
+  return path;
+}
+
+function sortedFiles(files: readonly unknown[]): unknown[] {
+  const sorted: unknown[] = [];
+  for (let index = 0; index < files.length; index += 1) {
+    const file = files[index];
+    const path = filePath(file);
+    let insertionIndex = sorted.length;
+    while (insertionIndex > 0 && compareUtf8Path(filePath(sorted[insertionIndex - 1]), path) > 0) {
+      sorted[insertionIndex] = sorted[insertionIndex - 1];
+      insertionIndex -= 1;
+    }
+    sorted[insertionIndex] = file;
+  }
+  return sorted;
+}
+
 export function canonicalJson(value: unknown): string {
   assertTemplateData(value);
   if (value === null) {
@@ -40,12 +79,27 @@ export function canonicalJson(value: unknown): string {
       return JSON.stringify(value);
     case "object":
       if (Array.isArray(value)) {
-        return `[${value.map((item) => canonicalJson(item)).join(",")}]`;
+        let result = "[";
+        for (let index = 0; index < value.length; index += 1) {
+          if (index > 0) {
+            result += ",";
+          }
+          result += canonicalJson(value[index]);
+        }
+        return `${result}]`;
       }
-      return `{${Object.keys(value)
-        .sort(compareUtf8)
-        .map((key) => `${JSON.stringify(key)}:${canonicalJson((value as Record<string, unknown>)[key])}`)
-        .join(",")}}`;
+      {
+        const keys = sortByUtf8(Object.keys(value));
+        let result = "{";
+        for (let index = 0; index < keys.length; index += 1) {
+          const key = keys[index]!;
+          if (index > 0) {
+            result += ",";
+          }
+          result += `${JSON.stringify(key)}:${canonicalJson((value as Record<string, unknown>)[key])}`;
+        }
+        return `${result}}`;
+      }
     default:
       throw new TypeError("Canonical JSON does not support this value");
   }
@@ -61,17 +115,7 @@ function withoutDigest(manifest: Record<string, unknown>): Record<string, unknow
   }
   const files = copy.files;
   if (Array.isArray(files)) {
-    copy.files = [...files].sort((left, right) => {
-      if (left === null || typeof left !== "object" || right === null || typeof right !== "object") {
-        throw new TypeError("File records must be objects");
-      }
-      const leftPath = (left as Record<string, unknown>).path;
-      const rightPath = (right as Record<string, unknown>).path;
-      if (typeof leftPath !== "string" || typeof rightPath !== "string") {
-        throw new TypeError("File records must have paths");
-      }
-      return compareUtf8Path(leftPath, rightPath);
-    });
+    copy.files = sortedFiles(files);
   }
   return copy;
 }
@@ -85,17 +129,7 @@ export async function computeTemplateBundleDigest(manifest: unknown): Promise<st
   if (!Array.isArray(input.files)) {
     throw new TypeError("Template bundle digest requires file records");
   }
-  const files = [...input.files].sort((left, right) => {
-    if (left === null || typeof left !== "object" || right === null || typeof right !== "object") {
-      throw new TypeError("File records must be objects");
-    }
-    const leftPath = (left as Record<string, unknown>).path;
-    const rightPath = (right as Record<string, unknown>).path;
-    if (typeof leftPath !== "string" || typeof rightPath !== "string") {
-      throw new TypeError("File records must have paths");
-    }
-    return compareUtf8Path(leftPath, rightPath);
-  });
+  const files = sortedFiles(input.files);
   const chunks = [
     utf8("onepix-template-bundle-v1"),
     Uint8Array.of(0),
