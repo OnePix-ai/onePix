@@ -414,7 +414,10 @@ function isWoff2(bytes: Uint8Array): boolean {
     }
     if (transformed) {
       const transformedLength = readBase128(bytes, offset);
-      if (transformedLength === undefined || (semanticTag === "loca" && transformedLength.value !== 0)) return false;
+      if (transformedLength === undefined ||
+        (semanticTag === "glyf" && transformedLength.value < 36) ||
+        (semanticTag === "hmtx" && transformedLength.value < 1) ||
+        (semanticTag === "loca" && transformedLength.value !== 0)) return false;
       offset = transformedLength.next;
     }
     if (semanticTag === "glyf") {
@@ -427,9 +430,12 @@ function isWoff2(bytes: Uint8Array): boolean {
     }
   }
   if (hasTransformedHmtx && !hasGlyf) return false;
-  if (!isCollection && glyfTransformStates.size > 0 && locaTransformStates.size > 0 &&
-    (glyfTransformStates.size !== 1 || locaTransformStates.size !== 1 ||
-      glyfTransformStates.values().next().value !== locaTransformStates.values().next().value)) return false;
+  if (!isCollection) {
+    if (glyfTransformStates.has(true) !== locaTransformStates.has(true)) return false;
+    if (glyfTransformStates.size > 0 && locaTransformStates.size > 0 &&
+      (glyfTransformStates.size !== 1 || locaTransformStates.size !== 1 ||
+        glyfTransformStates.values().next().value !== locaTransformStates.values().next().value)) return false;
+  }
   if (isCollection) {
     const collectionEnd = readWoff2CollectionDirectory(bytes, offset, numTables);
     if (collectionEnd === undefined) return false;

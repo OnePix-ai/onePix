@@ -1161,7 +1161,7 @@ describe("immutable template bundle loading", () => {
 
   it.each([
     ["known transformed glyf/loca", woff2Fixture([
-      { tagIndex: 10, transformLength: 1 },
+      { tagIndex: 10, transformLength: 36 },
       { tagIndex: 11, transformLength: 0 },
     ])],
     ["known null glyf/loca", woff2Fixture([
@@ -1174,7 +1174,7 @@ describe("immutable template bundle loading", () => {
       { tagIndex: 3, transformLength: 1, transformVersion: 1 },
     ])],
     ["explicit transformed glyf/loca", woff2Fixture([
-      { explicitTag: "glyf", tagIndex: 63, transformLength: 1 },
+      { explicitTag: "glyf", tagIndex: 63, transformLength: 36 },
       { explicitTag: "loca", tagIndex: 63, transformLength: 0 },
     ])],
     ["explicit null glyf/loca", woff2Fixture([
@@ -1215,6 +1215,24 @@ describe("immutable template bundle loading", () => {
     ["explicit ordinary transform version 1", woff2Fixture([
       { explicitTag: "head", tagIndex: 63, transformLength: 1, transformVersion: 1 },
     ])],
+    ["transformed glyf without loca", woff2Fixture([
+      { tagIndex: 10, transformLength: 36 },
+    ])],
+    ["transformed loca without glyf", woff2Fixture([
+      { tagIndex: 11, transformLength: 0 },
+    ])],
+    ["a zero transformed glyf length", woff2Fixture([
+      { tagIndex: 10, transformLength: 0 },
+      { tagIndex: 11, transformLength: 0 },
+    ])],
+    ["a too-short transformed glyf length", woff2Fixture([
+      { tagIndex: 10, transformLength: 35 },
+      { tagIndex: 11, transformLength: 0 },
+    ])],
+    ["a zero transformed hmtx length", woff2Fixture([
+      { tagIndex: 10, transformVersion: 3 },
+      { tagIndex: 3, transformLength: 0, transformVersion: 1 },
+    ])],
     ["a nonzero transformed loca length", woff2Fixture([{ tagIndex: 11, transformLength: 1 }])],
     ["transformed hmtx without glyf", woff2Fixture([
       { tagIndex: 3, transformLength: 1, transformVersion: 1 },
@@ -1223,7 +1241,7 @@ describe("immutable template bundle loading", () => {
       { explicitTag: "hmtx", tagIndex: 63, transformLength: 1, transformVersion: 1 },
     ])],
     ["transformed glyf with null loca", woff2Fixture([
-      { tagIndex: 10, transformLength: 1 },
+      { tagIndex: 10, transformLength: 36 },
       { tagIndex: 11, transformVersion: 3 },
     ])],
     ["null glyf with transformed loca", woff2Fixture([
@@ -1231,12 +1249,12 @@ describe("immutable template bundle loading", () => {
       { tagIndex: 11, transformLength: 0 },
     ])],
     ["a malformed transform length", (() => {
-      const bytes = Buffer.from(woff2Fixture([{ tagIndex: 10, transformLength: 1 }]));
+      const bytes = Buffer.from(woff2Fixture([{ tagIndex: 10, transformLength: 36 }]));
       bytes[50] = 0x80;
       return bytes;
     })()],
     ["a missing transform length", (() => {
-      const valid = woff2Fixture([{ tagIndex: 10, transformLength: 1 }]);
+      const valid = woff2Fixture([{ tagIndex: 10, transformLength: 36 }]);
       const bytes = Buffer.concat([valid.subarray(0, 50), valid.subarray(51)]);
       bytes.writeUInt32BE(bytes.byteLength, 8);
       return bytes;
@@ -1257,7 +1275,7 @@ describe("immutable template bundle loading", () => {
     ["collection with mixed transformed and null glyf/loca pairs", minimalWoff2Collection({
       fontEntries: [{ indices: [0, 1] }, { indices: [2, 3] }],
       tableEntries: [
-        { tagIndex: 10, transformLength: 1 },
+        { tagIndex: 10, transformLength: 36 },
         { tagIndex: 11, transformLength: 0 },
         { tagIndex: 10, transformVersion: 3 },
         { tagIndex: 11, transformVersion: 3 },
