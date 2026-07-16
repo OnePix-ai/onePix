@@ -21,6 +21,7 @@ import {
   taskEventRecordSchema,
   taskIdSchema,
   taskMetadataSchema,
+  templateBundleRefSchema,
   traceEventSchema,
 } from "@onepix/domain";
 
@@ -128,6 +129,36 @@ describe("Domain schemas", () => {
         task_id,
       }),
     ).toMatchObject({ task_id });
+  });
+
+  it("accepts the approved stable onePix template bundle ref", () => {
+    const bundle = {
+      digest: "c".repeat(64),
+      id: "onepix.1080x1920.image-default",
+      version: "1.0.0",
+    };
+
+    expect(templateBundleRefSchema.parse(bundle)).toEqual(bundle);
+  });
+
+  it.each([
+    "https://example.invalid/template",
+    "/templates/1080x1920/image-default",
+    "../onepix.1080x1920.image-default",
+    "onepix.1080x1920/image-default",
+    " onepix.1080x1920.image-default",
+    "onepix.1080x1920.image default",
+    "onepix..image-default",
+    "onepix.1080x1920.image_default",
+    "OnePix.1080x1920.image-default",
+  ])("rejects unsafe or malformed template bundle ID %j", (id) => {
+    expect(() =>
+      templateBundleRefSchema.parse({
+        digest: "c".repeat(64),
+        id,
+        version: "1.0.0",
+      }),
+    ).toThrow();
   });
 
   it("defines the canonical pipeline stage order", () => {

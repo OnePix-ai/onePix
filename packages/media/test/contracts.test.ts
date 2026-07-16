@@ -14,7 +14,7 @@ function renderRequest() {
   return {
     bundle: {
       digest,
-      id: "bundle_01j00000000000000000000000",
+      id: "onepix.1080x1920.image-default",
       version: "1.0.0",
     },
     correlation_id: "correlation_01j00000000000000000000000",
@@ -34,6 +34,29 @@ function renderRequest() {
     schema_version: 1,
     task_id,
     timeout_ms: m3Limits.renderTimeoutMs,
+  };
+}
+
+function renderResult() {
+  return {
+    correlation_id: "correlation_01j00000000000000000000000",
+    diagnostics: [
+      {
+        code: "RENDER_TIMEOUT",
+        correlation_id: "correlation_01j00000000000000000000000",
+        detail: "render window did not become ready",
+        retryable: false,
+        stage: "render",
+      },
+    ],
+    has_alpha: true,
+    height: 1920,
+    png: new ArrayBuffer(8),
+    png_sha256: digest,
+    render_duration_ms: 12,
+    schema_version: 1,
+    task_id,
+    width: 1080,
   };
 }
 
@@ -61,6 +84,14 @@ describe("M3 media contracts", () => {
     ).toThrow();
   });
 
+  test.each([
+    { created_at: new Date("2026-07-17T00:00:00.000Z") },
+    { missing: undefined },
+    { transform: () => "not JSON" },
+  ])("rejects non-JSON render parameters", (parameters) => {
+    expect(() => renderRequestSchema.parse({ ...renderRequest(), parameters })).toThrow();
+  });
+
   test("rejects unreviewed render fields and URL bundle identities", () => {
     expect(() => renderRequestSchema.parse({ ...renderRequest(), path: "/private/render" })).toThrow();
     expect(() =>
@@ -71,30 +102,54 @@ describe("M3 media contracts", () => {
     ).toThrow();
   });
 
-  test("returns transfer-ready PNG data with stable diagnostics", () => {
-    const png = new ArrayBuffer(8);
-    expect(
-      renderResultSchema.parse({
-        correlation_id: "correlation_01j00000000000000000000000",
-        diagnostics: [
-          {
-            code: "RENDER_TIMEOUT",
-            correlation_id: "correlation_01j00000000000000000000000",
-            detail: "render window did not become ready",
-            retryable: false,
-            stage: "render",
-          },
-        ],
-        has_alpha: true,
-        height: 1920,
-        png,
-        png_sha256: digest,
-        render_duration_ms: 12,
-        schema_version: 1,
-        task_id,
-        width: 1080,
-      }),
-    ).toMatchObject({ has_alpha: true, png, task_id });
+  test("accepts bounded transfer claims while Utility verifies PNG semantics downstream", () => {
+    const result = renderResult();
+    expect(renderResultSchema.parse(result)).toMatchObject({
+      has_alpha: true,
+      png: result.png,
+      task_id,
+    });
     expect(m3DiagnosticCodeSchema.options).toContain("MEDIA_BINARY_MISSING");
   });
+
+  test("rejects a diagnostic with a different correlation ID", () => {
+    const result = renderResult();
+    result.diagnostics[0]!.correlation_id = "correlation_02j00000000000000000000000";
+
+    expect(() => renderResultSchema.parse(result)).toThrow();
+  });
+
+  test.each(["artifact_ref", "resource_ref"] as const)(
+    "rejects a diagnostic %s owned by another task",
+    (refField) => {
+      const result = renderResult();
+      const crossTaskRef =
+        refField === "artifact_ref"
+          ? {
+              digest,
+              id: "art_01j00000000000000000000000",
+              kind: "image",
+              schema_version: 1,
+              task_id: "task_02j00000000000000000000000",
+            }
+          : {
+              digest,
+              id: "res_01j00000000000000000000000",
+              schema_version: 1,
+              task_id: "task_02j00000000000000000000000",
+            };
+      result.diagnostics = [{ ...result.diagnostics[0]!, [refField]: crossTaskRef }];
+
+      expect(() => renderResultSchema.parse(result)).toThrow();
+    },
+  );
+
+  test.each([0, m3Limits.maxPngBytes + 1])(
+    "rejects a structurally invalid PNG transfer size of %i bytes",
+    (byteLength) => {
+      expect(() =>
+        renderResultSchema.parse({ ...renderResult(), png: new ArrayBuffer(byteLength) }),
+      ).toThrow();
+    },
+  );
 });

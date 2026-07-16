@@ -1,10 +1,10 @@
 import { z } from "zod";
 
 import {
-  contractVersionSchema,
   resourceRefSchema,
   sha256Schema,
   taskIdSchema,
+  templateBundleRefSchema,
 } from "@onepix/domain";
 
 import { m3DiagnosticSchema } from "./diagnostic.js";
@@ -15,13 +15,7 @@ const opaqueIdentifier = (prefix: string) =>
   z.string().regex(new RegExp(`^${prefix}_[a-z0-9]{26}$`, "u"));
 const positiveInteger = z.number().int().positive();
 
-export const renderBundleIdentitySchema = z
-  .object({
-    digest: sha256Schema,
-    id: opaqueIdentifier("bundle"),
-    version: contractVersionSchema,
-  })
-  .strict();
+export const renderBundleIdentitySchema = templateBundleRefSchema;
 
 export const renderCanvasSchema = z
   .object({
@@ -94,6 +88,32 @@ export const renderResultSchema = z
         message: "Rendered PNG exceeds the M3 byte limit",
         path: ["png"],
       });
+    }
+    if (result.png.byteLength === 0) {
+      context.addIssue({
+        code: z.ZodIssueCode.custom,
+        message: "Rendered PNG transfer must not be empty",
+        path: ["png"],
+      });
+    }
+    for (const [index, diagnostic] of result.diagnostics.entries()) {
+      if (diagnostic.correlation_id !== result.correlation_id) {
+        context.addIssue({
+          code: z.ZodIssueCode.custom,
+          message: "Diagnostic correlation must match the render result",
+          path: ["diagnostics", index, "correlation_id"],
+        });
+      }
+      for (const refField of ["artifact_ref", "resource_ref"] as const) {
+        const ref = diagnostic[refField];
+        if (ref !== undefined && ref.task_id !== result.task_id) {
+          context.addIssue({
+            code: z.ZodIssueCode.custom,
+            message: "Diagnostic reference must be owned by the render task",
+            path: ["diagnostics", index, refField, "task_id"],
+          });
+        }
+      }
     }
   });
 

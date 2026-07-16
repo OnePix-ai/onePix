@@ -29,9 +29,11 @@ export {
   previewRefSchema,
   resourceRefSchema,
   sha256Schema,
+  templateBundleRefSchema,
   type ArtifactRef,
   type PreviewRef,
   type ResourceRef,
+  type TemplateBundleRef,
 } from "./media-ref.js";
 export {
   pipelineEventSchema,
