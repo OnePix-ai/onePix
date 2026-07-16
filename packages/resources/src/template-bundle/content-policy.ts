@@ -48,9 +48,11 @@ const allowedAtRules = new Set([
 const forbiddenCssFunctions = new Set([
   "element",
   "expression",
+  "image",
   "image-set",
   "local",
   "paint",
+  "src",
   "-webkit-image-set",
 ]);
 const cssAtRuleNames = Object.freeze([...allowedAtRules, "import"].sort((left, right) => right.length - left.length));

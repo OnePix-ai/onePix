@@ -181,6 +181,31 @@ describe("scriptless template content policy", () => {
   });
 
   it.each([
+    ["remote HTTPS string", `.x { background: image("https://example.test/x.png") }`],
+    ["file URL string", `.x { background: image("file:///tmp/x.png") }`],
+    ["undeclared relative string", `.x { background: image("../images/missing.png") }`],
+    ["mixed-case spelling", `.x { background: ImAgE("../images/cover.png") }`],
+    ["escaped spelling", String.raw`.x { background: im\61 ge("../images/cover.png") }`],
+    ["nested function", `.x { background: var(--fallback, image("../images/cover.png")) }`],
+  ])("rejects CSS image() string URL bypass: %s", (_label, css) => {
+    expect(() => validateTemplateCss(css, files, "styles/base.css")).toThrow(/image/iu);
+  });
+
+  it.each([
+    ["style block", `<style>.x { background: image("https://example.test/x.png") }</style>`],
+    ["inline style", `<div style="background: image('file:///tmp/x.png')"></div>`],
+  ])("rejects CSS image() in HTML: %s", (_label, html) => {
+    expect(() => validateTemplateHtml(html, files, "index.html")).toThrow(/image/iu);
+  });
+
+  it.each([
+    ["remote string", `.x { background: src("https://example.test/x.png") }`],
+    ["escaped nested spelling", String.raw`.x { background: var(--fallback, s\72 c("../images/missing.png")) }`],
+  ])("rejects CSS src() string URL bypass: %s", (_label, css) => {
+    expect(() => validateTemplateCss(css, files, "styles/base.css")).toThrow(/src/iu);
+  });
+
+  it.each([
     ["hex-escaped import", String.raw`@\69 mport url('../images/cover.png');`],
     ["simple-escaped import", String.raw`@\import url('../images/cover.png');`],
     ["hex-escaped behavior", String.raw`.x { beha\76 ior: url(../images/cover.png) }`],
