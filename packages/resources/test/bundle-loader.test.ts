@@ -489,7 +489,7 @@ function minimalMp3(): Uint8Array {
   return bytes;
 }
 
-function oggPage(packet: Uint8Array, headerType = 0x02, sequence = 0, serial = 1): Uint8Array {
+function oggPage(packet: Uint8Array, headerType = 0x06, sequence = 0, serial = 1): Uint8Array {
   const lacing: number[] = [];
   for (let remaining = packet.byteLength; remaining >= 255; remaining -= 255) lacing.push(255);
   lacing.push(packet.byteLength % 255);
@@ -1168,6 +1168,12 @@ describe("immutable template bundle loading", () => {
       { tagIndex: 10, transformVersion: 3 },
       { tagIndex: 11, transformVersion: 3 },
     ])],
+    ["known transformed glyf/loca with an intervening table", woff2Fixture([
+      { tagIndex: 10, transformLength: 36 },
+      { tagIndex: 1 },
+      { tagIndex: 11, transformLength: 0 },
+    ])],
+    ["a lone null glyf", woff2Fixture([{ tagIndex: 10, transformVersion: 3 }])],
     ["known null hmtx", woff2Fixture([{ tagIndex: 3 }])],
     ["known transformed hmtx with glyf", woff2Fixture([
       { tagIndex: 10, transformVersion: 3 },
@@ -1248,6 +1254,10 @@ describe("immutable template bundle loading", () => {
       { tagIndex: 10, transformVersion: 3 },
       { tagIndex: 11, transformLength: 0 },
     ])],
+    ["loca before glyf", woff2Fixture([
+      { tagIndex: 11, transformVersion: 3 },
+      { tagIndex: 10, transformVersion: 3 },
+    ])],
     ["a malformed transform length", (() => {
       const bytes = Buffer.from(woff2Fixture([{ tagIndex: 10, transformLength: 36 }]));
       bytes[50] = 0x80;
@@ -1277,8 +1287,16 @@ describe("immutable template bundle loading", () => {
       tableEntries: [
         { tagIndex: 10, transformLength: 36 },
         { tagIndex: 11, transformLength: 0 },
+        { explicitTag: "glyf", tagIndex: 63, transformVersion: 3 },
+        { explicitTag: "loca", tagIndex: 63, transformVersion: 3 },
+      ],
+    })],
+    ["collection with transformed hmtx selected alongside glyf", minimalWoff2Collection({
+      fontEntries: [{ indices: [0, 1, 2] }],
+      tableEntries: [
         { tagIndex: 10, transformVersion: 3 },
         { tagIndex: 11, transformVersion: 3 },
+        { tagIndex: 3, transformLength: 1, transformVersion: 1 },
       ],
     })],
     ["all 255UInt16 encodings", minimalWoff2Collection({
@@ -1315,6 +1333,48 @@ describe("immutable template bundle loading", () => {
     ["out-of-range table index", minimalWoff2Collection({ fontEntries: [{ indices: [0, 2] }] })],
     ["duplicate table index", minimalWoff2Collection({ fontEntries: [{ indices: [0, 0] }] })],
     ["impossible font count", minimalWoff2Collection({ fontEntries: [], numFonts: 65_535 })],
+    ["an orphan transformed global glyf", minimalWoff2Collection({
+      fontEntries: [{ indices: [0] }],
+      tableEntries: [{ tagIndex: 10, transformLength: 36 }],
+    })],
+    ["a font missing its transformed loca counterpart", minimalWoff2Collection({
+      fontEntries: [{ indices: [0] }],
+      tableEntries: [
+        { tagIndex: 10, transformLength: 36 },
+        { tagIndex: 11, transformLength: 0 },
+      ],
+    })],
+    ["a font cross-pairing glyf and loca", minimalWoff2Collection({
+      fontEntries: [{ indices: [0, 3] }],
+      tableEntries: [
+        { tagIndex: 10, transformLength: 36 },
+        { tagIndex: 11, transformLength: 0 },
+        { tagIndex: 10, transformVersion: 3 },
+        { tagIndex: 11, transformVersion: 3 },
+      ],
+    })],
+    ["a null/transformed global glyf/loca mismatch", minimalWoff2Collection({
+      tableEntries: [
+        { tagIndex: 10, transformLength: 36 },
+        { tagIndex: 11, transformVersion: 3 },
+      ],
+    })],
+    ["malformed global glyf/loca order", minimalWoff2Collection({
+      fontEntries: [{ indices: [0, 2] }],
+      tableEntries: [
+        { tagIndex: 10, transformLength: 36 },
+        { tagIndex: 1 },
+        { tagIndex: 11, transformLength: 0 },
+      ],
+    })],
+    ["transformed hmtx selected without glyf", minimalWoff2Collection({
+      fontEntries: [{ indices: [2] }],
+      tableEntries: [
+        { tagIndex: 10, transformVersion: 3 },
+        { tagIndex: 11, transformVersion: 3 },
+        { tagIndex: 3, transformLength: 1, transformVersion: 1 },
+      ],
+    })],
   ])("rejects WOFF2 with %s", async (_label, bytes) => {
     const digest = await writeMediaBundle(root, "media/sample.woff2", "font/woff2", bytes);
 
@@ -1444,17 +1504,17 @@ describe("immutable template bundle loading", () => {
       root,
       "media/sample.ogg",
       "audio/ogg",
-      oggPage(opusIdentification(), 0x02, 0, 0),
+      oggPage(opusIdentification(), 0x06, 0, 0),
     );
 
     await expect(new ImmutableTemplateBundleLoader(root).load(BUNDLE_ID, VERSION, digest)).resolves.toBeDefined();
     expectAllOpenedHandlesClosed();
   });
 
-  it("accepts consecutive pages from one Ogg logical stream without requiring EOS", async () => {
+  it("accepts consecutive pages from one complete Ogg logical stream", async () => {
     const bytes = Buffer.concat([
-      oggPage(opusIdentification()),
-      oggPageWithLacing(Buffer.from([0]), [1], 0, 1),
+      oggPage(opusIdentification(), 0x02),
+      oggPageWithLacing(Buffer.from([0]), [1], 0x04, 1),
     ]);
     const digest = await writeMediaBundle(root, "media/sample.ogg", "audio/ogg", bytes);
 
@@ -1470,7 +1530,7 @@ describe("immutable template bundle loading", () => {
         0x02,
         0,
       ),
-      oggPageWithLacing(Buffer.from([0]), [1], 0x01, 1),
+      oggPageWithLacing(Buffer.from([0]), [1], 0x05, 1),
     ]);
     const digest = await writeMediaBundle(root, "media/sample.ogg", "audio/ogg", bytes);
 
@@ -1482,24 +1542,24 @@ describe("immutable template bundle loading", () => {
     ["extra packet data on the Opus BOS page", oggPageWithLacing(
       Buffer.concat([opusIdentification(), Buffer.from([0])]),
       [opusIdentification().byteLength, 1],
-      0x02,
+      0x06,
       0,
     )],
     ["a changed stream serial number", Buffer.concat([
-      oggPage(opusIdentification()),
-      oggPageWithLacing(Buffer.from([0]), [1], 0, 1, 2),
+      oggPage(opusIdentification(), 0x02),
+      oggPageWithLacing(Buffer.from([0]), [1], 0x04, 1, 2),
     ])],
     ["a nonconsecutive page sequence", Buffer.concat([
-      oggPage(opusIdentification()),
-      oggPageWithLacing(Buffer.from([0]), [1], 0, 2),
+      oggPage(opusIdentification(), 0x02),
+      oggPageWithLacing(Buffer.from([0]), [1], 0x04, 2),
     ])],
     ["BOS on a later page", Buffer.concat([
-      oggPage(opusIdentification()),
-      oggPageWithLacing(Buffer.from([0]), [1], 0x02, 1),
+      oggPage(opusIdentification(), 0x02),
+      oggPageWithLacing(Buffer.from([0]), [1], 0x06, 1),
     ])],
     ["an unexpected continuation flag", Buffer.concat([
-      oggPage(opusIdentification()),
-      oggPageWithLacing(Buffer.from([0]), [1], 0x01, 1),
+      oggPage(opusIdentification(), 0x02),
+      oggPageWithLacing(Buffer.from([0]), [1], 0x05, 1),
     ])],
     ["a missing continuation flag", Buffer.concat([
       oggPageWithLacing(
@@ -1508,11 +1568,27 @@ describe("immutable template bundle loading", () => {
         0x02,
         0,
       ),
-      oggPageWithLacing(Buffer.from([0]), [1], 0, 1),
+      oggPageWithLacing(Buffer.from([0]), [1], 0x04, 1),
     ])],
     ["a page after EOS", Buffer.concat([
       oggPage(opusIdentification(), 0x06),
-      oggPageWithLacing(Buffer.from([0]), [1], 0, 1),
+      oggPageWithLacing(Buffer.from([0]), [1], 0x04, 1),
+    ])],
+    ["missing EOS", oggPage(opusIdentification(), 0x02)],
+    ["EOS with a dangling final packet", oggPageWithLacing(
+      Buffer.concat([vorbisIdentification(), Buffer.alloc(255)]),
+      [vorbisIdentification().byteLength, 255],
+      0x06,
+      0,
+    )],
+    ["an empty continuation final page", Buffer.concat([
+      oggPageWithLacing(
+        Buffer.concat([vorbisIdentification(), Buffer.alloc(255)]),
+        [vorbisIdentification().byteLength, 255],
+        0x02,
+        0,
+      ),
+      oggPageWithLacing(Buffer.alloc(0), [], 0x05, 1),
     ])],
   ])("rejects Ogg audio with %s", async (_label, bytes) => {
     const digest = await writeMediaBundle(root, "media/sample.ogg", "audio/ogg", bytes);

@@ -302,6 +302,15 @@ interface Base128Result { readonly next: number; readonly value: number }
 
 interface Uint255Result { readonly next: number; readonly value: number }
 
+type Woff2SemanticTag = "glyf" | "hmtx" | "loca" | "other";
+
+interface Woff2TableDescriptor {
+  readonly directoryIndex: number;
+  readonly semanticTag: Woff2SemanticTag;
+  readonly transformed: boolean;
+  readonly transformVersion: number;
+}
+
 function readBase128(bytes: Uint8Array, offset: number): Base128Result | undefined {
   let value = 0;
   for (let count = 0; count < 5; count += 1) {
@@ -331,7 +340,26 @@ function read255Uint16(bytes: Uint8Array, offset: number): Uint255Result | undef
   return { next: offset + 1, value: code };
 }
 
-function readWoff2CollectionDirectory(bytes: Uint8Array, offset: number, globalNumTables: number): number | undefined {
+function hasValidWoff2CollectionPairs(tables: readonly Woff2TableDescriptor[]): boolean {
+  for (const table of tables) {
+    if (table.semanticTag === "glyf") {
+      const loca = tables[table.directoryIndex + 1];
+      if (loca?.semanticTag !== "loca" || loca.transformed !== table.transformed) return false;
+    } else if (table.semanticTag === "loca") {
+      const glyf = tables[table.directoryIndex - 1];
+      if (glyf?.semanticTag !== "glyf" || glyf.transformed !== table.transformed) return false;
+    }
+  }
+  return true;
+}
+
+function readWoff2CollectionDirectory(
+  bytes: Uint8Array,
+  offset: number,
+  globalTables: readonly Woff2TableDescriptor[],
+): number | undefined {
+  if (!hasValidWoff2CollectionPairs(globalTables)) return undefined;
+  const globalNumTables = globalTables.length;
   const version = readUint32BigEndian(bytes, offset);
   if (version !== 0x0001_0000 && version !== 0x0002_0000) return undefined;
   const numFonts = read255Uint16(bytes, offset + 4);
@@ -352,6 +380,20 @@ function readWoff2CollectionDirectory(bytes: Uint8Array, offset: number, globalN
       indices.add(index.value);
       cursor = index.next;
     }
+    let hasGlyf = false;
+    let hasTransformedHmtx = false;
+    for (const index of indices) {
+      const table = globalTables[index]!;
+      if (table.semanticTag === "glyf") {
+        if (!indices.has(table.directoryIndex + 1)) return undefined;
+        hasGlyf = true;
+      } else if (table.semanticTag === "loca") {
+        if (!indices.has(table.directoryIndex - 1)) return undefined;
+      } else if (table.semanticTag === "hmtx" && table.transformed) {
+        hasTransformedHmtx = true;
+      }
+    }
+    if (hasTransformedHmtx && !hasGlyf) return undefined;
   }
   return cursor;
 }
@@ -378,15 +420,12 @@ function isWoff2(bytes: Uint8Array): boolean {
     totalSfntSize === undefined || totalSfntSize < 12 + numTables * 16 || compressedSize === undefined || compressedSize === 0) return false;
   const isCollection = hasAscii(bytes, 4, "ttcf");
   let offset = 48;
-  const glyfTransformStates = new Set<boolean>();
-  const locaTransformStates = new Set<boolean>();
-  let hasGlyf = false;
-  let hasTransformedHmtx = false;
+  const tables: Woff2TableDescriptor[] = [];
   for (let index = 0; index < numTables; index += 1) {
     const flags = bytes[offset++];
     if (flags === undefined) return false;
     const tagIndex = flags & 0x3f;
-    let semanticTag: "glyf" | "hmtx" | "loca" | "other";
+    let semanticTag: Woff2SemanticTag;
     if (tagIndex === 0x3f) {
       const explicitTagEnd = boundedEnd(offset, 4, bytes.byteLength);
       if (explicitTagEnd === undefined) return false;
@@ -420,24 +459,31 @@ function isWoff2(bytes: Uint8Array): boolean {
         (semanticTag === "loca" && transformedLength.value !== 0)) return false;
       offset = transformedLength.next;
     }
-    if (semanticTag === "glyf") {
-      hasGlyf = true;
-      glyfTransformStates.add(transformed);
-    } else if (semanticTag === "loca") {
-      locaTransformStates.add(transformed);
-    } else if (semanticTag === "hmtx" && transformed) {
-      hasTransformedHmtx = true;
-    }
+    tables.push({ directoryIndex: index, semanticTag, transformed, transformVersion });
   }
-  if (hasTransformedHmtx && !hasGlyf) return false;
   if (!isCollection) {
-    if (glyfTransformStates.has(true) !== locaTransformStates.has(true)) return false;
-    if (glyfTransformStates.size > 0 && locaTransformStates.size > 0 &&
-      (glyfTransformStates.size !== 1 || locaTransformStates.size !== 1 ||
-        glyfTransformStates.values().next().value !== locaTransformStates.values().next().value)) return false;
+    let glyf: Woff2TableDescriptor | undefined;
+    let loca: Woff2TableDescriptor | undefined;
+    let hasTransformedHmtx = false;
+    for (const table of tables) {
+      if (table.semanticTag === "glyf") {
+        if (glyf !== undefined) return false;
+        glyf = table;
+      } else if (table.semanticTag === "loca") {
+        if (loca !== undefined) return false;
+        loca = table;
+      } else if (table.semanticTag === "hmtx" && table.transformed) {
+        hasTransformedHmtx = true;
+      }
+    }
+    if (hasTransformedHmtx && glyf === undefined) return false;
+    if (glyf !== undefined && loca !== undefined &&
+      (glyf.directoryIndex >= loca.directoryIndex || glyf.transformed !== loca.transformed)) return false;
+    if (glyf?.transformed === true && loca?.transformed !== true) return false;
+    if (loca?.transformed === true && glyf?.transformed !== true) return false;
   }
   if (isCollection) {
-    const collectionEnd = readWoff2CollectionDirectory(bytes, offset, numTables);
+    const collectionEnd = readWoff2CollectionDirectory(bytes, offset, tables);
     if (collectionEnd === undefined) return false;
     offset = collectionEnd;
   }
@@ -735,6 +781,7 @@ function isOgg(bytes: Uint8Array): boolean {
       return false;
     }
     const segmentCount = bytes[offset + 26]!;
+    if (continued && segmentCount === 0) return false;
     const bodyOffset = offset + 27 + segmentCount;
     if (bodyOffset > bytes.byteLength) return false;
     let bodyLength = 0;
@@ -761,10 +808,11 @@ function isOgg(bytes: Uint8Array): boolean {
     if (pages === 0 && !firstPacketComplete) return false;
     priorPageContinues = segmentCount > 0 && bytes[offset + 26 + segmentCount] === 255;
     sawEos = (headerType & 0x04) !== 0;
+    if (sawEos && priorPageContinues) return false;
     offset = pageEnd;
     pages += 1;
   }
-  return pages > 0 && firstPacketComplete;
+  return pages > 0 && firstPacketComplete && sawEos;
 }
 
 function isWav(bytes: Uint8Array): boolean {
