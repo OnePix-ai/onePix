@@ -1,0 +1,12 @@
+export const m3Limits = Object.freeze({
+  downloadBytes: 512 * 1024 * 1024,
+  downloadRedirects: 4,
+  ffmpegLogBytes: 256 * 1024,
+  maxCanvasPixels: 1920 * 1920,
+  maxPngBytes: 24 * 1024 * 1024,
+  maxRenderConcurrency: 2,
+  renderTimeoutMs: 15_000,
+  speechCharacters: 20_000,
+  templateAssetBytes: 32 * 1024 * 1024,
+  templateBundleBytes: 96 * 1024 * 1024,
+});

@@ -25,6 +25,15 @@ export {
   type TaskId,
 } from "./ids.js";
 export {
+  artifactRefSchema,
+  previewRefSchema,
+  resourceRefSchema,
+  sha256Schema,
+  type ArtifactRef,
+  type PreviewRef,
+  type ResourceRef,
+} from "./media-ref.js";
+export {
   pipelineEventSchema,
   pipelineReferenceSchema,
   pipelineRequestSchema,

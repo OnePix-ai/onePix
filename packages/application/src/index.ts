@@ -29,6 +29,14 @@ export {
   requestSha256Schema,
 } from "./ports.js";
 export { sanitizeJsonObject, sanitizeJsonValue } from "./sanitize.js";
+export type {
+  MediaUseCasePort,
+  MediaUseCaseRequest,
+  RenderUseCasePort,
+  RenderUseCaseRequest,
+  SpeechUseCasePort,
+  SpeechUseCaseRequest,
+} from "./media-ports.js";
 export {
   DefaultTaskCoordinator,
   type PipelineExecutionObserver,

@@ -3,6 +3,7 @@ import { readFile } from "node:fs/promises";
 import { describe, expect, it } from "vitest";
 
 import {
+  artifactRefSchema,
   configSnapshotSchema,
   historyJsonValueSchema,
   isoDateTimeSchema,
@@ -11,6 +12,9 @@ import {
   pipelineRequestSchema,
   pipelineStages,
   relativeArtifactPathSchema,
+  previewRefSchema,
+  resourceRefSchema,
+  sha256Schema,
   storyboardConfigSchema,
   storyboardSchema,
   taskEventPayloadSchema,
@@ -82,6 +86,50 @@ function taskEventRecord(event: unknown, kind: "pipeline" | "trace" = "pipeline"
 }
 
 describe("Domain schemas", () => {
+  it("defines strict opaque media refs without paths or URLs", () => {
+    const digest = "a".repeat(64);
+    const resource = {
+      digest,
+      id: "res_01j00000000000000000000000",
+      schema_version: 1,
+      task_id: "task_01j00000000000000000000000",
+    };
+
+    expect(resourceRefSchema.parse(resource)).toEqual(resource);
+    expect(() =>
+      resourceRefSchema.parse({
+        ...resource,
+        path: "/private/input.png",
+      }),
+    ).toThrow();
+    expect(() => resourceRefSchema.parse({ ...resource, id: "https://example.invalid/input.png" })).toThrow();
+    expect(() => sha256Schema.parse("A".repeat(64))).toThrow();
+  });
+
+  it("uses distinct strict shapes for artifact and preview refs", () => {
+    const digest = "b".repeat(64);
+    const task_id = "task_01j00000000000000000000000";
+
+    expect(
+      artifactRefSchema.parse({
+        digest,
+        id: "art_01j00000000000000000000000",
+        kind: "image",
+        schema_version: 1,
+        task_id,
+      }),
+    ).toMatchObject({ kind: "image", task_id });
+    expect(
+      previewRefSchema.parse({
+        digest,
+        expires_at: "2026-07-17T12:00:00.000Z",
+        id: "preview_01j00000000000000000000000",
+        schema_version: 1,
+        task_id,
+      }),
+    ).toMatchObject({ task_id });
+  });
+
   it("defines the canonical pipeline stage order", () => {
     expect(pipelineStages).toEqual([
       "setup_environment",
