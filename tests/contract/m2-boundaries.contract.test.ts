@@ -16,6 +16,7 @@ interface PackageBoundary {
 interface PackageManifest {
   readonly dependencies?: Readonly<Record<string, string>>;
   readonly devDependencies?: Readonly<Record<string, string>>;
+  readonly exports?: Readonly<Record<string, string>>;
   readonly peerDependencies?: Readonly<Record<string, string>>;
 }
 
@@ -27,7 +28,7 @@ const electron = /(?:^|[/@-])electron(?:$|[/@-])/iu;
 const react = /(?:^|[/@-])react(?:$|[/@-])/iu;
 const persistence =
   /(?:^|[/@-])(?:better-sqlite3|drizzle|level|persistence|prisma|redis|sequelize|sqlite|typeorm)(?:$|[/@-])/iu;
-const fileSystemOrProcess = /^(?:node:)?(?:child_process|fs)(?:\/|$)/u;
+const fileSystemOrProcess = /^(?:node:)?(?:child_process|fs|process)(?:\/|$)/u;
 
 const boundaries: readonly PackageBoundary[] = [
   {
@@ -211,10 +212,10 @@ function importsFromSource(source: string): readonly string[] {
 
 async function importedModules(
   directory: string,
+  packageRoot: string,
   excludedDirectories?: ReadonlySet<string>,
 ): Promise<readonly string[]> {
   const imports = new Set<string>();
-  const packageRoot = resolve(directory, "..");
   for (const path of await sourceFiles(directory, excludedDirectories)) {
     for (const specifier of importsFromSource(await readFile(path, "utf8"))) {
       if (specifier.startsWith(".")) {
@@ -254,6 +255,7 @@ describe.each(boundaries)("$path dependency boundaries", (boundary) => {
   it("accepts only permitted source imports, including type-only and dynamic imports", async () => {
     const imports = await importedModules(
       new URL(`${boundary.sourcePath ?? `${boundary.path}/src`}/`, root).pathname,
+      new URL(`${boundary.path}/`, root).pathname,
       boundary.excludedSourceDirectories,
     );
 
@@ -268,6 +270,7 @@ describe.each(boundaries)("$path dependency boundaries", (boundary) => {
   it("declares source dependencies and contains no forbidden manifest dependency", async () => {
     const imports = await importedModules(
       new URL(`${boundary.sourcePath ?? `${boundary.path}/src`}/`, root).pathname,
+      new URL(`${boundary.path}/`, root).pathname,
       boundary.excludedSourceDirectories,
     );
     const manifest = await loadManifest(boundary.path);
@@ -320,6 +323,46 @@ describe("M2 import scanner", () => {
     expect(forbiddenPackages.filter((name) => !providerOrAgentFramework.test(name))).toEqual([]);
   });
 
+  it("classifies process modules as browser-root forbidden imports", () => {
+    expect(
+      ["process", "node:process", "fs", "node:fs/promises", "child_process"].filter(
+        (name) => !fileSystemOrProcess.test(name),
+      ),
+    ).toEqual([]);
+  });
+
+  it("excludes Node adapters from browser-root scanning and scans them separately", async () => {
+    const temporaryRoot = await mkdtemp(join(tmpdir(), "onepix-boundary-"));
+    const packageRoot = join(temporaryRoot, "package");
+    const sourceRoot = join(packageRoot, "src");
+    const nodeRoot = join(sourceRoot, "node");
+    await mkdir(nodeRoot, { recursive: true });
+    await writeFile(join(sourceRoot, "index.ts"), "export const browserEntry = true;\n", "utf8");
+    await writeFile(join(nodeRoot, "adapter.ts"), 'import "node:fs/promises";\n', "utf8");
+
+    try {
+      await expect(importedModules(sourceRoot, packageRoot, new Set(["node"]))).resolves.toEqual([]);
+      await expect(importedModules(nodeRoot, packageRoot)).resolves.toEqual(["node:fs/promises"]);
+    } finally {
+      await rm(temporaryRoot, { force: true, recursive: true });
+    }
+  });
+
+  it("accepts Node-subpath relative imports within the package boundary", async () => {
+    const temporaryRoot = await mkdtemp(join(tmpdir(), "onepix-boundary-"));
+    const packageRoot = join(temporaryRoot, "package");
+    const nodeRoot = join(packageRoot, "src", "node");
+    await mkdir(nodeRoot, { recursive: true });
+    await writeFile(join(packageRoot, "shared.ts"), "export const shared = true;\n", "utf8");
+    await writeFile(join(nodeRoot, "adapter.ts"), 'import "../../shared.js";\n', "utf8");
+
+    try {
+      await expect(importedModules(nodeRoot, packageRoot)).resolves.toEqual([]);
+    } finally {
+      await rm(temporaryRoot, { force: true, recursive: true });
+    }
+  });
+
   it("rejects a relative import that escapes its package", async () => {
     const temporaryRoot = await mkdtemp(join(tmpdir(), "onepix-boundary-"));
     const packageRoot = join(temporaryRoot, "package");
@@ -329,11 +372,38 @@ describe("M2 import scanner", () => {
     await writeFile(join(nestedRoot, "escape.ts"), 'import "../../../outside.js";\n', "utf8");
 
     try {
-      await expect(importedModules(sourceRoot)).rejects.toThrow(
+      await expect(importedModules(sourceRoot, packageRoot)).rejects.toThrow(
         "Relative import escapes package boundary",
       );
     } finally {
       await rm(temporaryRoot, { force: true, recursive: true });
     }
+  });
+
+  it("exposes only the approved M3 package entries and dependencies", async () => {
+    const media = await loadManifest("packages/media");
+    const resources = await loadManifest("packages/resources");
+    const modelPorts = await loadManifest("packages/model-ports");
+
+    expect(media.dependencies).toEqual({
+      "@onepix/application": "workspace:*",
+      "@onepix/domain": "workspace:*",
+      pngjs: "7.0.0",
+      zod: "4.4.3",
+    });
+    expect(media.exports).toEqual({ ".": "./src/index.ts", "./node": "./src/node/index.ts" });
+    expect(resources.dependencies).toEqual({
+      "@onepix/application": "workspace:*",
+      parse5: "8.0.0",
+      postcss: "8.5.6",
+      "postcss-value-parser": "4.2.0",
+      zod: "4.4.3",
+    });
+    expect(resources.exports).toEqual({
+      ".": "./src/index.ts",
+      "./node": "./src/node/index.ts",
+    });
+    expect(modelPorts.dependencies).toEqual({ "@onepix/application": "workspace:*", zod: "4.4.3" });
+    expect(modelPorts.exports).toEqual({ ".": "./src/index.ts" });
   });
 });
