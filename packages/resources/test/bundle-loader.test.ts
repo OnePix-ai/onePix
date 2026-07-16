@@ -140,9 +140,9 @@ async function writeBundle(root: string, overrides: Record<string, unknown> = {}
       ),
     ],
     ["styles/base.css", Buffer.from("@font-face{font-family:Local;src:url(../fonts/local.woff2)}")],
-    ["assets/cover.png", Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a])],
-    ["fonts/local.woff2", Buffer.from("wOF2fixture")],
-    ["unused.webp", Buffer.from("RIFFxxxxWEBP")],
+    ["assets/cover.png", minimalPng()],
+    ["fonts/local.woff2", minimalWoff2()],
+    ["unused.webp", minimalWebp()],
   ]);
   const mediaTypes = new Map<string, "font/woff2" | "image/png" | "image/webp" | "text/css" | "text/html">([
     ["index.html", "text/html"],
@@ -189,15 +189,140 @@ function expectAllOpenedHandlesClosed(): void {
   expect(closes).toBe(opens);
 }
 
-function minimalIsoBmff(majorBrand: string): Uint8Array {
+function uint32BigEndian(value: number): Buffer {
+  const bytes = Buffer.alloc(4);
+  bytes.writeUInt32BE(value);
+  return bytes;
+}
+
+function uint32LittleEndian(value: number): Buffer {
+  const bytes = Buffer.alloc(4);
+  bytes.writeUInt32LE(value);
+  return bytes;
+}
+
+function isoBmffBox(type: string, payload = Buffer.alloc(0)): Buffer {
+  return Buffer.concat([uint32BigEndian(payload.byteLength + 8), Buffer.from(type), payload]);
+}
+
+function minimalIsoBmff(majorBrand: string, mediaBox: "mdat" | "meta"): Uint8Array {
   return Buffer.concat([
-    Buffer.from([0x00, 0x00, 0x00, 0x14]),
-    Buffer.from("ftyp"),
-    Buffer.from(majorBrand),
-    Buffer.alloc(4),
-    Buffer.from(majorBrand),
+    isoBmffBox("ftyp", Buffer.concat([Buffer.from(majorBrand), Buffer.alloc(4), Buffer.from(majorBrand)])),
+    isoBmffBox(mediaBox),
   ]);
 }
+
+function minimalPng(): Uint8Array {
+  const chunk = (type: string, payload: Uint8Array) => Buffer.concat([
+    uint32BigEndian(payload.byteLength),
+    Buffer.from(type),
+    payload,
+    Buffer.alloc(4),
+  ]);
+  return Buffer.concat([
+    Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]),
+    chunk("IHDR", Buffer.from([0, 0, 0, 1, 0, 0, 0, 1, 8, 2, 0, 0, 0])),
+    chunk("IEND", Buffer.alloc(0)),
+  ]);
+}
+
+function minimalJpeg(): Uint8Array {
+  return Buffer.from([
+    0xff, 0xd8,
+    0xff, 0xc0, 0x00, 0x0b, 0x08, 0x00, 0x01, 0x00, 0x01, 0x01, 0x01, 0x11, 0x00,
+    0xff, 0xd9,
+  ]);
+}
+
+function minimalWebp(): Uint8Array {
+  const payload = Buffer.from([0x10, 0, 0, 0x9d, 0x01, 0x2a, 0x01, 0, 0x01, 0]);
+  return Buffer.concat([
+    Buffer.from("RIFF"),
+    uint32LittleEndian(4 + 8 + payload.byteLength),
+    Buffer.from("WEBPVP8 "),
+    uint32LittleEndian(payload.byteLength),
+    payload,
+  ]);
+}
+
+function minimalWoff(): Uint8Array {
+  const bytes = Buffer.alloc(68);
+  bytes.write("wOFF", 0);
+  bytes.writeUInt32BE(0x0001_0000, 4);
+  bytes.writeUInt32BE(bytes.byteLength, 8);
+  bytes.writeUInt16BE(1, 12);
+  bytes.writeUInt32BE(32, 16);
+  bytes.write("head", 44);
+  bytes.writeUInt32BE(64, 48);
+  bytes.writeUInt32BE(4, 52);
+  bytes.writeUInt32BE(4, 56);
+  return bytes;
+}
+
+function minimalWoff2(): Uint8Array {
+  const bytes = Buffer.alloc(51);
+  bytes.write("wOF2", 0);
+  bytes.writeUInt32BE(0x0001_0000, 4);
+  bytes.writeUInt32BE(bytes.byteLength, 8);
+  bytes.writeUInt16BE(1, 12);
+  bytes.writeUInt32BE(32, 16);
+  bytes.writeUInt32BE(1, 20);
+  bytes[48] = 0x01;
+  bytes[49] = 0x01;
+  bytes[50] = 0x00;
+  return bytes;
+}
+
+function minimalWebm(): Uint8Array {
+  return Buffer.from([0x1a, 0x45, 0xdf, 0xa3, 0x80, 0x18, 0x53, 0x80, 0x67, 0x80]);
+}
+
+function minimalMp3(): Uint8Array {
+  const bytes = Buffer.alloc(417);
+  bytes.set([0xff, 0xfb, 0x90, 0x00]);
+  return bytes;
+}
+
+function minimalOgg(): Uint8Array {
+  const bytes = Buffer.alloc(29);
+  bytes.write("OggS", 0);
+  bytes[26] = 1;
+  bytes[27] = 1;
+  return bytes;
+}
+
+function minimalWav(): Uint8Array {
+  const fmt = Buffer.alloc(16);
+  fmt.writeUInt16LE(1, 0);
+  fmt.writeUInt16LE(1, 2);
+  fmt.writeUInt32LE(8_000, 4);
+  fmt.writeUInt32LE(8_000, 8);
+  fmt.writeUInt16LE(1, 12);
+  fmt.writeUInt16LE(8, 14);
+  const body = Buffer.concat([
+    Buffer.from("WAVEfmt "),
+    uint32LittleEndian(fmt.byteLength),
+    fmt,
+    Buffer.from("data"),
+    uint32LittleEndian(1),
+    Buffer.from([0, 0]),
+  ]);
+  return Buffer.concat([Buffer.from("RIFF"), uint32LittleEndian(body.byteLength), body]);
+}
+
+const structuralMediaVectors = [
+  ["PNG", "media/sample.png", "image/png", minimalPng(), Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a])],
+  ["JPEG", "media/sample.jpg", "image/jpeg", minimalJpeg(), Buffer.from([0xff, 0xd8, 0xff])],
+  ["WebP", "media/sample.webp", "image/webp", minimalWebp(), Buffer.from("RIFFxxxxWEBP")],
+  ["WOFF", "media/sample.woff", "font/woff", minimalWoff(), Buffer.from("wOFF")],
+  ["WOFF2", "media/sample.woff2", "font/woff2", minimalWoff2(), Buffer.from("wOF2")],
+  ["AVIF", "media/sample.avif", "image/avif", minimalIsoBmff("avif", "meta"), minimalIsoBmff("avif", "meta").slice(0, 20)],
+  ["MP4", "media/sample.mp4", "video/mp4", minimalIsoBmff("isom", "mdat"), minimalIsoBmff("isom", "mdat").slice(0, 20)],
+  ["WebM", "media/sample.webm", "video/webm", minimalWebm(), Buffer.from([0x1a, 0x45, 0xdf, 0xa3])],
+  ["MP3", "media/sample.mp3", "audio/mpeg", minimalMp3(), Buffer.from([0x49, 0x44, 0x33, 0x04, 0, 0, 0, 0, 0, 0])],
+  ["Ogg", "media/sample.ogg", "audio/ogg", minimalOgg(), Buffer.from([0x4f, 0x67, 0x67, 0x53, 0])],
+  ["WAV", "media/sample.wav", "audio/wav", minimalWav(), Buffer.from([0x52, 0x49, 0x46, 0x46, 0x04, 0, 0, 0, 0x57, 0x41, 0x56, 0x45])],
+] as const;
 
 async function writeMediaBundle(
   root: string,
@@ -480,29 +605,47 @@ describe("immutable template bundle loading", () => {
     expectAllOpenedHandlesClosed();
   });
 
-  it.each([
-    ["AVIF", "media/sample.avif", "image/avif", minimalIsoBmff("avif")],
-    ["MP4", "media/sample.mp4", "video/mp4", minimalIsoBmff("isom")],
-    ["WebM", "media/sample.webm", "video/webm", Buffer.from([0x1a, 0x45, 0xdf, 0xa3])],
-    ["MP3 ID3", "media/sample.mp3", "audio/mpeg", Buffer.from([0x49, 0x44, 0x33, 0x04, 0x00, 0x00, 0, 0, 0, 0])],
-    ["Ogg", "media/sample.ogg", "audio/ogg", Buffer.from([0x4f, 0x67, 0x67, 0x53, 0x00])],
-    ["WAV", "media/sample.wav", "audio/wav", Buffer.from([0x52, 0x49, 0x46, 0x46, 0x04, 0, 0, 0, 0x57, 0x41, 0x56, 0x45])],
-  ] as const)("accepts a bounded minimal %s signature", async (_label, path, mediaType, bytes) => {
+  it.each(structuralMediaVectors)("accepts a structurally minimal %s container", async (_label, path, mediaType, bytes) => {
     const digest = await writeMediaBundle(root, path, mediaType, bytes);
 
     await expect(new ImmutableTemplateBundleLoader(root).load(BUNDLE_ID, VERSION, digest)).resolves.toBeDefined();
     expectAllOpenedHandlesClosed();
   });
 
-  it.each([
-    ["AVIF", "media/sample.avif", "image/avif"],
-    ["MP4", "media/sample.mp4", "video/mp4"],
-    ["WebM", "media/sample.webm", "video/webm"],
-    ["MP3", "media/sample.mp3", "audio/mpeg"],
-    ["Ogg", "media/sample.ogg", "audio/ogg"],
-    ["WAV", "media/sample.wav", "audio/wav"],
-  ] as const)("rejects arbitrary bytes mislabeled as %s", async (label, path, mediaType) => {
-    const digest = await writeMediaBundle(root, path, mediaType, Buffer.from(`not a ${label} file`));
+  it.each(structuralMediaVectors)("rejects a truncated %s header/container", async (_label, path, mediaType, _valid, truncated) => {
+    const digest = await writeMediaBundle(root, path, mediaType, truncated);
+
+    await expect(new ImmutableTemplateBundleLoader(root).load(BUNDLE_ID, VERSION, digest)).rejects.toThrow();
+    expectAllOpenedHandlesClosed();
+  });
+
+  it.each(structuralMediaVectors.map(([label, path, mediaType], index) => [
+    label,
+    path,
+    mediaType,
+    structuralMediaVectors[(index + 1) % structuralMediaVectors.length]![3],
+  ] as const))("rejects cross-format bytes mislabeled as %s", async (_label, path, mediaType, bytes) => {
+    const digest = await writeMediaBundle(root, path, mediaType, bytes);
+
+    await expect(new ImmutableTemplateBundleLoader(root).load(BUNDLE_ID, VERSION, digest)).rejects.toThrow();
+    expectAllOpenedHandlesClosed();
+  });
+
+  it("rejects an AVIF-branded BMFF container mislabeled as MP4", async () => {
+    const bytes = Buffer.concat([
+      minimalIsoBmff("avif", "meta"),
+      isoBmffBox("mdat"),
+    ]);
+    const digest = await writeMediaBundle(root, "media/sample.mp4", "video/mp4", bytes);
+
+    await expect(new ImmutableTemplateBundleLoader(root).load(BUNDLE_ID, VERSION, digest)).rejects.toThrow();
+    expectAllOpenedHandlesClosed();
+  });
+
+  it("rejects PNG dimensions above the structural IHDR limit", async () => {
+    const bytes = Buffer.from(minimalPng());
+    bytes.writeUInt32BE(0x8000_0000, 16);
+    const digest = await writeMediaBundle(root, "media/sample.png", "image/png", bytes);
 
     await expect(new ImmutableTemplateBundleLoader(root).load(BUNDLE_ID, VERSION, digest)).rejects.toThrow();
     expectAllOpenedHandlesClosed();

@@ -114,49 +114,413 @@ function readUint32LittleEndian(bytes: Uint8Array, offset: number): number | und
   return bytes[offset]! + bytes[offset + 1]! * 0x100 + bytes[offset + 2]! * 0x10000 + bytes[offset + 3]! * 0x1000000;
 }
 
-function isoBmffFileTypeBoxSize(bytes: Uint8Array): number | undefined {
-  const size = readUint32BigEndian(bytes, 0);
-  if (size === undefined || size < 16 || size > bytes.byteLength || (size - 16) % 4 !== 0 || !hasAscii(bytes, 4, "ftyp")) {
-    return undefined;
-  }
-  return size;
+function readUint16BigEndian(bytes: Uint8Array, offset: number): number | undefined {
+  if (offset < 0 || offset + 2 > bytes.byteLength) return undefined;
+  return bytes[offset]! * 0x100 + bytes[offset + 1]!;
 }
 
-function isAvif(bytes: Uint8Array): boolean {
-  const boxSize = isoBmffFileTypeBoxSize(bytes);
-  if (boxSize === undefined) {
-    return false;
+function readUint16LittleEndian(bytes: Uint8Array, offset: number): number | undefined {
+  if (offset < 0 || offset + 2 > bytes.byteLength) return undefined;
+  return bytes[offset]! + bytes[offset + 1]! * 0x100;
+}
+
+function boundedEnd(start: number, length: number, limit: number): number | undefined {
+  if (!Number.isSafeInteger(start) || !Number.isSafeInteger(length) || start < 0 || length < 0 || start > limit || length > limit - start) {
+    return undefined;
   }
-  for (let offset = 8; offset + 4 <= boxSize; offset += offset === 8 ? 8 : 4) {
-    if (hasAscii(bytes, offset, "avif") || hasAscii(bytes, offset, "avis")) {
-      return true;
+  return start + length;
+}
+
+function isPng(bytes: Uint8Array): boolean {
+  if (!startsWith(bytes, [0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a])) return false;
+  let offset = 8;
+  let firstChunk = true;
+  while (offset < bytes.byteLength) {
+    const length = readUint32BigEndian(bytes, offset);
+    if (length === undefined || offset + 8 > bytes.byteLength) return false;
+    const dataOffset = offset + 8;
+    const dataEnd = boundedEnd(dataOffset, length, bytes.byteLength);
+    const chunkEnd = dataEnd === undefined ? undefined : boundedEnd(dataEnd, 4, bytes.byteLength);
+    if (chunkEnd === undefined) return false;
+    if (firstChunk) {
+      if (length !== 13 || !hasAscii(bytes, offset + 4, "IHDR")) return false;
+      const width = readUint32BigEndian(bytes, dataOffset);
+      const height = readUint32BigEndian(bytes, dataOffset + 4);
+      const bitDepth = bytes[dataOffset + 8]!;
+      const colorType = bytes[dataOffset + 9]!;
+      const allowedDepths: Record<number, readonly number[]> = {
+        0: [1, 2, 4, 8, 16],
+        2: [8, 16],
+        3: [1, 2, 4, 8],
+        4: [8, 16],
+        6: [8, 16],
+      };
+      if (
+        width === undefined || width === 0 || width > 0x7fff_ffff ||
+        height === undefined || height === 0 || height > 0x7fff_ffff ||
+        allowedDepths[colorType]?.includes(bitDepth) !== true ||
+        bytes[dataOffset + 10] !== 0 || bytes[dataOffset + 11] !== 0 ||
+        (bytes[dataOffset + 12] !== 0 && bytes[dataOffset + 12] !== 1)
+      ) return false;
+      firstChunk = false;
+    } else if (hasAscii(bytes, offset + 4, "IHDR")) {
+      return false;
     }
+    if (hasAscii(bytes, offset + 4, "IEND")) {
+      return length === 0 && chunkEnd === bytes.byteLength;
+    }
+    offset = chunkEnd;
   }
   return false;
 }
 
-function isMp3(bytes: Uint8Array): boolean {
-  if (hasAscii(bytes, 0, "ID3")) {
-    if (
-      bytes.byteLength < 10 ||
-      bytes[3]! < 2 ||
-      bytes[3]! > 4 ||
-      bytes[4] === 0xff ||
-      bytes.slice(6, 10).some((byte) => (byte & 0x80) !== 0)
-    ) {
-      return false;
+function isJpegStartOfFrame(marker: number): boolean {
+  return (marker >= 0xc0 && marker <= 0xcf && ![0xc4, 0xc8, 0xcc].includes(marker));
+}
+
+function isJpeg(bytes: Uint8Array): boolean {
+  if (!startsWith(bytes, [0xff, 0xd8])) return false;
+  let offset = 2;
+  let inEntropyData = false;
+  let sawFrame = false;
+  while (offset < bytes.byteLength) {
+    let marker: number;
+    if (inEntropyData) {
+      while (offset < bytes.byteLength && bytes[offset] !== 0xff) offset += 1;
+      if (offset === bytes.byteLength) return false;
+      while (offset < bytes.byteLength && bytes[offset] === 0xff) offset += 1;
+      if (offset === bytes.byteLength) return false;
+      marker = bytes[offset++]!;
+      if (marker === 0x00 || (marker >= 0xd0 && marker <= 0xd7)) continue;
+      inEntropyData = false;
+    } else {
+      if (bytes[offset++] !== 0xff) return false;
+      while (offset < bytes.byteLength && bytes[offset] === 0xff) offset += 1;
+      if (offset === bytes.byteLength) return false;
+      marker = bytes[offset++]!;
+      if (marker === 0x00) return false;
     }
-    const tagSize = (bytes[6]! << 21) | (bytes[7]! << 14) | (bytes[8]! << 7) | bytes[9]!;
-    return tagSize <= bytes.byteLength - 10;
+    if (marker === 0xd9) return sawFrame && offset === bytes.byteLength;
+    if (marker === 0xd8) return false;
+    if (marker === 0x01 || (marker >= 0xd0 && marker <= 0xd7)) continue;
+    const segmentLength = readUint16BigEndian(bytes, offset);
+    if (segmentLength === undefined || segmentLength < 2) return false;
+    const segmentEnd = boundedEnd(offset, segmentLength, bytes.byteLength);
+    if (segmentEnd === undefined) return false;
+    if (isJpegStartOfFrame(marker)) {
+      const height = readUint16BigEndian(bytes, offset + 3);
+      const width = readUint16BigEndian(bytes, offset + 5);
+      const components = bytes[offset + 7];
+      if (
+        bytes[offset + 2] === 0 || height === undefined || height === 0 ||
+        width === undefined || width === 0 || components === undefined || components === 0 ||
+        segmentLength !== 8 + components * 3
+      ) return false;
+      sawFrame = true;
+    }
+    offset = segmentEnd;
+    if (marker === 0xda) inEntropyData = true;
   }
-  if (bytes.byteLength < 4 || bytes[0] !== 0xff || (bytes[1]! & 0xe0) !== 0xe0) {
-    return false;
+  return false;
+}
+
+function isWebpPayload(bytes: Uint8Array, typeOffset: number, dataOffset: number, length: number): boolean {
+  if (hasAscii(bytes, typeOffset, "VP8 ")) {
+    const width = readUint16LittleEndian(bytes, dataOffset + 6);
+    const height = readUint16LittleEndian(bytes, dataOffset + 8);
+    return length >= 10 && (bytes[dataOffset]! & 1) === 0 && hasAscii(bytes, dataOffset + 3, "\u009d\u0001*") &&
+      width !== undefined && (width & 0x3fff) > 0 && height !== undefined && (height & 0x3fff) > 0;
   }
-  const version = (bytes[1]! >> 3) & 0x03;
-  const layer = (bytes[1]! >> 1) & 0x03;
-  const bitrate = (bytes[2]! >> 4) & 0x0f;
-  const sampleRate = (bytes[2]! >> 2) & 0x03;
-  return version !== 0x01 && layer !== 0x00 && bitrate !== 0x00 && bitrate !== 0x0f && sampleRate !== 0x03;
+  if (hasAscii(bytes, typeOffset, "VP8L")) {
+    return length >= 5 && bytes[dataOffset] === 0x2f && (bytes[dataOffset + 4]! & 0xe0) === 0;
+  }
+  if (hasAscii(bytes, typeOffset, "VP8X")) {
+    return length === 10 && (bytes[dataOffset]! & 0xc1) === 0 && bytes[dataOffset + 1] === 0 &&
+      bytes[dataOffset + 2] === 0 && bytes[dataOffset + 3] === 0;
+  }
+  return false;
+}
+
+function isWebp(bytes: Uint8Array): boolean {
+  const riffSize = readUint32LittleEndian(bytes, 4);
+  if (!hasAscii(bytes, 0, "RIFF") || !hasAscii(bytes, 8, "WEBP") || riffSize !== bytes.byteLength - 8) return false;
+  let offset = 12;
+  let sawImage = false;
+  while (offset < bytes.byteLength) {
+    const length = readUint32LittleEndian(bytes, offset + 4);
+    if (length === undefined) return false;
+    const dataOffset = offset + 8;
+    const dataEnd = boundedEnd(dataOffset, length, bytes.byteLength);
+    const chunkEnd = dataEnd === undefined ? undefined : boundedEnd(dataEnd, length % 2, bytes.byteLength);
+    if (chunkEnd === undefined) return false;
+    if (isWebpPayload(bytes, offset, dataOffset, length)) sawImage = true;
+    offset = chunkEnd;
+  }
+  return offset === bytes.byteLength && sawImage;
+}
+
+function hasBoundedOptionalBlock(bytes: Uint8Array, offset: number, length: number, minimumOffset: number): boolean {
+  return offset === 0 ? length === 0 : offset >= minimumOffset && length > 0 && boundedEnd(offset, length, bytes.byteLength) !== undefined;
+}
+
+function isWoff(bytes: Uint8Array): boolean {
+  const declaredLength = readUint32BigEndian(bytes, 8);
+  const numTables = readUint16BigEndian(bytes, 12);
+  const totalSfntSize = readUint32BigEndian(bytes, 16);
+  if (!hasAscii(bytes, 0, "wOFF") || bytes.byteLength < 44 || declaredLength !== bytes.byteLength ||
+    numTables === undefined || numTables === 0 || readUint16BigEndian(bytes, 14) !== 0 || totalSfntSize === undefined) return false;
+  const directoryEnd = boundedEnd(44, numTables * 20, bytes.byteLength);
+  if (directoryEnd === undefined) return false;
+  let expectedSfntSize = 12 + numTables * 16;
+  for (let index = 0; index < numTables; index += 1) {
+    const entry = 44 + index * 20;
+    const tableOffset = readUint32BigEndian(bytes, entry + 4);
+    const compressedLength = readUint32BigEndian(bytes, entry + 8);
+    const originalLength = readUint32BigEndian(bytes, entry + 12);
+    if (tableOffset === undefined || compressedLength === undefined || originalLength === undefined ||
+      tableOffset < directoryEnd || tableOffset % 4 !== 0 || compressedLength > originalLength ||
+      boundedEnd(tableOffset, compressedLength, bytes.byteLength) === undefined) return false;
+    expectedSfntSize += Math.ceil(originalLength / 4) * 4;
+    if (!Number.isSafeInteger(expectedSfntSize)) return false;
+  }
+  const metaOffset = readUint32BigEndian(bytes, 24)!;
+  const metaLength = readUint32BigEndian(bytes, 28)!;
+  const metaOriginalLength = readUint32BigEndian(bytes, 32)!;
+  const privateOffset = readUint32BigEndian(bytes, 36)!;
+  const privateLength = readUint32BigEndian(bytes, 40)!;
+  return totalSfntSize === expectedSfntSize &&
+    (metaOffset === 0 ? metaLength === 0 && metaOriginalLength === 0 : metaOriginalLength > 0 && hasBoundedOptionalBlock(bytes, metaOffset, metaLength, directoryEnd)) &&
+    hasBoundedOptionalBlock(bytes, privateOffset, privateLength, directoryEnd);
+}
+
+interface Base128Result { readonly next: number; readonly value: number }
+
+function readBase128(bytes: Uint8Array, offset: number): Base128Result | undefined {
+  let value = 0;
+  for (let count = 0; count < 5; count += 1) {
+    const byte = bytes[offset + count];
+    if (byte === undefined || (count === 0 && byte === 0x80) || value > 0x01ff_ffff) return undefined;
+    value = value * 128 + (byte & 0x7f);
+    if ((byte & 0x80) === 0) return { next: offset + count + 1, value };
+  }
+  return undefined;
+}
+
+function isWoff2(bytes: Uint8Array): boolean {
+  const declaredLength = readUint32BigEndian(bytes, 8);
+  const numTables = readUint16BigEndian(bytes, 12);
+  const totalSfntSize = readUint32BigEndian(bytes, 16);
+  const compressedSize = readUint32BigEndian(bytes, 20);
+  if (!hasAscii(bytes, 0, "wOF2") || bytes.byteLength < 48 || declaredLength !== bytes.byteLength ||
+    numTables === undefined || numTables === 0 || readUint16BigEndian(bytes, 14) !== 0 ||
+    totalSfntSize === undefined || totalSfntSize < 12 + numTables * 16 || compressedSize === undefined || compressedSize === 0) return false;
+  let offset = 48;
+  for (let index = 0; index < numTables; index += 1) {
+    const flags = bytes[offset++];
+    if (flags === undefined) return false;
+    const tagIndex = flags & 0x3f;
+    if (tagIndex === 0x3f) {
+      const explicitTagEnd = boundedEnd(offset, 4, bytes.byteLength);
+      if (explicitTagEnd === undefined) return false;
+      offset = explicitTagEnd;
+    }
+    const originalLength = readBase128(bytes, offset);
+    if (originalLength === undefined || originalLength.value === 0) return false;
+    offset = originalLength.next;
+    const transformVersion = flags >> 6;
+    const transformed = tagIndex === 10 || tagIndex === 11 ? transformVersion === 0 : transformVersion !== 0;
+    if (transformed) {
+      const transformedLength = readBase128(bytes, offset);
+      if (transformedLength === undefined) return false;
+      offset = transformedLength.next;
+    }
+  }
+  const compressedEnd = boundedEnd(offset, compressedSize, bytes.byteLength);
+  if (compressedEnd === undefined) return false;
+  const metaOffset = readUint32BigEndian(bytes, 28)!;
+  const metaLength = readUint32BigEndian(bytes, 32)!;
+  const metaOriginalLength = readUint32BigEndian(bytes, 36)!;
+  const privateOffset = readUint32BigEndian(bytes, 40)!;
+  const privateLength = readUint32BigEndian(bytes, 44)!;
+  if (metaOffset === 0 ? metaLength !== 0 || metaOriginalLength !== 0 : metaOriginalLength === 0 || !hasBoundedOptionalBlock(bytes, metaOffset, metaLength, compressedEnd)) return false;
+  if (!hasBoundedOptionalBlock(bytes, privateOffset, privateLength, compressedEnd)) return false;
+  const finalEnd = Math.max(compressedEnd, metaOffset + metaLength, privateOffset + privateLength);
+  return finalEnd === bytes.byteLength;
+}
+
+function isPrintableBrand(bytes: Uint8Array, offset: number): boolean {
+  if (offset + 4 > bytes.byteLength) return false;
+  for (let index = 0; index < 4; index += 1) {
+    if (bytes[offset + index]! < 0x20 || bytes[offset + index]! > 0x7e) return false;
+  }
+  return true;
+}
+
+function isIsoBmff(bytes: Uint8Array, kind: "avif" | "mp4"): boolean {
+  let offset = 0;
+  let boxIndex = 0;
+  let hasAvifBrand = false;
+  let hasMediaBox = false;
+  while (offset < bytes.byteLength) {
+    const size32 = readUint32BigEndian(bytes, offset);
+    if (size32 === undefined || offset + 8 > bytes.byteLength) return false;
+    let headerSize = 8;
+    let boxSize = size32;
+    if (size32 === 1) {
+      const high = readUint32BigEndian(bytes, offset + 8);
+      const low = readUint32BigEndian(bytes, offset + 12);
+      if (high !== 0 || low === undefined) return false;
+      headerSize = 16;
+      boxSize = low;
+    } else if (size32 === 0) {
+      boxSize = bytes.byteLength - offset;
+    }
+    if (hasAscii(bytes, offset + 4, "uuid")) headerSize += 16;
+    const boxEnd = boxSize < headerSize ? undefined : boundedEnd(offset, boxSize, bytes.byteLength);
+    if (boxEnd === undefined) return false;
+    if (boxIndex === 0) {
+      if (!hasAscii(bytes, offset + 4, "ftyp") || boxSize < headerSize + 8 || (boxSize - headerSize - 8) % 4 !== 0 ||
+        !isPrintableBrand(bytes, offset + headerSize)) return false;
+      for (let brandOffset = offset + headerSize; brandOffset + 4 <= boxEnd; brandOffset += brandOffset === offset + headerSize ? 8 : 4) {
+        if (!isPrintableBrand(bytes, brandOffset)) return false;
+        if (hasAscii(bytes, brandOffset, "avif") || hasAscii(bytes, brandOffset, "avis")) hasAvifBrand = true;
+      }
+    } else if (kind === "avif") {
+      if (hasAscii(bytes, offset + 4, "meta") || hasAscii(bytes, offset + 4, "moov") || hasAscii(bytes, offset + 4, "mdat")) hasMediaBox = true;
+    } else if (hasAscii(bytes, offset + 4, "moov") || hasAscii(bytes, offset + 4, "mdat")) {
+      hasMediaBox = true;
+    }
+    offset = boxEnd;
+    boxIndex += 1;
+  }
+  return boxIndex >= 2 && hasMediaBox && (kind === "avif" ? hasAvifBrand : !hasAvifBrand);
+}
+
+interface EbmlSize { readonly length: number; readonly unknown: boolean; readonly value: number }
+
+function readEbmlSize(bytes: Uint8Array, offset: number): EbmlSize | undefined {
+  const first = bytes[offset];
+  if (first === undefined || first === 0) return undefined;
+  let length = 1;
+  let marker = 0x80;
+  while ((first & marker) === 0) {
+    marker >>= 1;
+    length += 1;
+  }
+  if (length > 8 || offset + length > bytes.byteLength) return undefined;
+  let value = first & (marker - 1);
+  let unknown = value === marker - 1;
+  for (let index = 1; index < length; index += 1) {
+    const byte = bytes[offset + index]!;
+    if (byte !== 0xff) unknown = false;
+    value = value * 256 + byte;
+    if (!Number.isSafeInteger(value)) return undefined;
+  }
+  return { length, unknown, value };
+}
+
+function isWebm(bytes: Uint8Array): boolean {
+  if (!startsWith(bytes, [0x1a, 0x45, 0xdf, 0xa3])) return false;
+  const ebmlSize = readEbmlSize(bytes, 4);
+  if (ebmlSize === undefined || ebmlSize.unknown) return false;
+  const ebmlEnd = boundedEnd(4 + ebmlSize.length, ebmlSize.value, bytes.byteLength);
+  if (ebmlEnd === undefined || !startsWith(bytes.subarray(ebmlEnd), [0x18, 0x53, 0x80, 0x67])) return false;
+  const segmentSize = readEbmlSize(bytes, ebmlEnd + 4);
+  if (segmentSize === undefined) return false;
+  if (segmentSize.unknown) return true;
+  return boundedEnd(ebmlEnd + 4 + segmentSize.length, segmentSize.value, bytes.byteLength) === bytes.byteLength;
+}
+
+const mpeg1Bitrates = [
+  [],
+  [0, 32, 64, 96, 128, 160, 192, 224, 256, 288, 320, 352, 384, 416, 448],
+  [0, 32, 48, 56, 64, 80, 96, 112, 128, 160, 192, 224, 256, 320, 384],
+  [0, 32, 40, 48, 56, 64, 80, 96, 112, 128, 160, 192, 224, 256, 320],
+] as const;
+const mpeg2Bitrates = [
+  [],
+  [0, 32, 48, 56, 64, 80, 96, 112, 128, 144, 160, 176, 192, 224, 256],
+  [0, 8, 16, 24, 32, 40, 48, 56, 64, 80, 96, 112, 128, 144, 160],
+  [0, 8, 16, 24, 32, 40, 48, 56, 64, 80, 96, 112, 128, 144, 160],
+] as const;
+
+function isMp3(bytes: Uint8Array): boolean {
+  let offset = 0;
+  if (hasAscii(bytes, 0, "ID3")) {
+    if (bytes.byteLength < 10 || bytes[3]! < 2 || bytes[3]! > 4 || bytes[4] === 0xff ||
+      [bytes[6]!, bytes[7]!, bytes[8]!, bytes[9]!].some((byte) => (byte & 0x80) !== 0)) return false;
+    const tagSize = bytes[6]! * 0x20_0000 + bytes[7]! * 0x4000 + bytes[8]! * 0x80 + bytes[9]!;
+    const footerSize = bytes[3] === 4 && (bytes[5]! & 0x10) !== 0 ? 10 : 0;
+    const tagEnd = boundedEnd(10, tagSize + footerSize, bytes.byteLength);
+    if (tagEnd === undefined) return false;
+    offset = tagEnd;
+  }
+  if (offset + 4 > bytes.byteLength || bytes[offset] !== 0xff || (bytes[offset + 1]! & 0xe0) !== 0xe0) return false;
+  const version = (bytes[offset + 1]! >> 3) & 0x03;
+  const layer = (bytes[offset + 1]! >> 1) & 0x03;
+  const bitrateIndex = (bytes[offset + 2]! >> 4) & 0x0f;
+  const sampleRateIndex = (bytes[offset + 2]! >> 2) & 0x03;
+  if (version === 1 || layer === 0 || bitrateIndex === 0 || bitrateIndex === 15 || sampleRateIndex === 3) return false;
+  const bitrate = (version === 3 ? mpeg1Bitrates : mpeg2Bitrates)[4 - layer]?.[bitrateIndex];
+  const baseSampleRates = [44_100, 48_000, 32_000] as const;
+  const divisor = version === 3 ? 1 : version === 2 ? 2 : 4;
+  const sampleRate = baseSampleRates[sampleRateIndex]! / divisor;
+  if (bitrate === undefined || bitrate === 0) return false;
+  const padding = (bytes[offset + 2]! >> 1) & 1;
+  const frameLength = layer === 3
+    ? Math.floor(12 * bitrate * 1_000 / sampleRate + padding) * 4
+    : Math.floor((layer === 1 && version !== 3 ? 72 : 144) * bitrate * 1_000 / sampleRate) + padding;
+  return boundedEnd(offset, frameLength, bytes.byteLength) !== undefined;
+}
+
+function isOgg(bytes: Uint8Array): boolean {
+  let offset = 0;
+  let pages = 0;
+  while (offset < bytes.byteLength) {
+    if (!hasAscii(bytes, offset, "OggS") || bytes[offset + 4] !== 0 || offset + 27 > bytes.byteLength) return false;
+    const segmentCount = bytes[offset + 26]!;
+    const bodyOffset = offset + 27 + segmentCount;
+    if (bodyOffset > bytes.byteLength) return false;
+    let bodyLength = 0;
+    for (let index = 0; index < segmentCount; index += 1) bodyLength += bytes[offset + 27 + index]!;
+    const pageEnd = boundedEnd(bodyOffset, bodyLength, bytes.byteLength);
+    if (pageEnd === undefined) return false;
+    offset = pageEnd;
+    pages += 1;
+  }
+  return pages > 0;
+}
+
+function isWav(bytes: Uint8Array): boolean {
+  const riffSize = readUint32LittleEndian(bytes, 4);
+  if (!hasAscii(bytes, 0, "RIFF") || !hasAscii(bytes, 8, "WAVE") || riffSize !== bytes.byteLength - 8) return false;
+  let offset = 12;
+  let sawFormat = false;
+  let sawData = false;
+  while (offset < bytes.byteLength) {
+    const length = readUint32LittleEndian(bytes, offset + 4);
+    if (length === undefined) return false;
+    const dataOffset = offset + 8;
+    const dataEnd = boundedEnd(dataOffset, length, bytes.byteLength);
+    const chunkEnd = dataEnd === undefined ? undefined : boundedEnd(dataEnd, length % 2, bytes.byteLength);
+    if (chunkEnd === undefined) return false;
+    if (hasAscii(bytes, offset, "fmt ")) {
+      const format = readUint16LittleEndian(bytes, dataOffset);
+      const channels = readUint16LittleEndian(bytes, dataOffset + 2);
+      const sampleRate = readUint32LittleEndian(bytes, dataOffset + 4);
+      const byteRate = readUint32LittleEndian(bytes, dataOffset + 8);
+      const blockAlign = readUint16LittleEndian(bytes, dataOffset + 12);
+      const bitsPerSample = readUint16LittleEndian(bytes, dataOffset + 14);
+      if (sawFormat || length < 16 || format === undefined || format === 0 || channels === undefined || channels === 0 ||
+        sampleRate === undefined || sampleRate === 0 || byteRate === undefined || byteRate === 0 ||
+        blockAlign === undefined || blockAlign === 0 || bitsPerSample === undefined || bitsPerSample === 0) return false;
+      sawFormat = true;
+    } else if (hasAscii(bytes, offset, "data")) {
+      sawData = true;
+    }
+    offset = chunkEnd;
+  }
+  return offset === bytes.byteLength && sawFormat && sawData;
 }
 
 function assertMediaConsistency(record: TemplateFileRecord, bytes: Uint8Array): void {
@@ -165,44 +529,38 @@ function assertMediaConsistency(record: TemplateFileRecord, bytes: Uint8Array): 
   }
   switch (record.mediaType) {
     case "image/avif":
-      if (!isAvif(bytes)) throw new TypeError("Invalid AVIF blob");
+      if (!isIsoBmff(bytes, "avif")) throw new TypeError("Invalid AVIF blob");
       break;
     case "image/png":
-      if (!startsWith(bytes, [0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a])) throw new TypeError("Invalid PNG blob");
+      if (!isPng(bytes)) throw new TypeError("Invalid PNG blob");
       break;
     case "image/jpeg":
-      if (!startsWith(bytes, [0xff, 0xd8, 0xff])) throw new TypeError("Invalid JPEG blob");
+      if (!isJpeg(bytes)) throw new TypeError("Invalid JPEG blob");
       break;
     case "image/webp":
-      if (!hasAscii(bytes, 0, "RIFF") || !hasAscii(bytes, 8, "WEBP")) {
-        throw new TypeError("Invalid WebP blob");
-      }
+      if (!isWebp(bytes)) throw new TypeError("Invalid WebP blob");
       break;
     case "font/woff":
-      if (!hasAscii(bytes, 0, "wOFF")) throw new TypeError("Invalid WOFF blob");
+      if (!isWoff(bytes)) throw new TypeError("Invalid WOFF blob");
       break;
     case "font/woff2":
-      if (!hasAscii(bytes, 0, "wOF2")) throw new TypeError("Invalid WOFF2 blob");
+      if (!isWoff2(bytes)) throw new TypeError("Invalid WOFF2 blob");
       break;
     case "video/mp4":
-      if (isoBmffFileTypeBoxSize(bytes) === undefined) throw new TypeError("Invalid MP4 blob");
+      if (!isIsoBmff(bytes, "mp4")) throw new TypeError("Invalid MP4 blob");
       break;
     case "video/webm":
-      if (!startsWith(bytes, [0x1a, 0x45, 0xdf, 0xa3])) throw new TypeError("Invalid WebM blob");
+      if (!isWebm(bytes)) throw new TypeError("Invalid WebM blob");
       break;
     case "audio/mpeg":
       if (!isMp3(bytes)) throw new TypeError("Invalid MP3 blob");
       break;
     case "audio/ogg":
-      if (!hasAscii(bytes, 0, "OggS") || bytes[4] !== 0) throw new TypeError("Invalid Ogg blob");
+      if (!isOgg(bytes)) throw new TypeError("Invalid Ogg blob");
       break;
-    case "audio/wav": {
-      const riffSize = readUint32LittleEndian(bytes, 4);
-      if (!hasAscii(bytes, 0, "RIFF") || !hasAscii(bytes, 8, "WAVE") || riffSize === undefined || riffSize + 8 > bytes.byteLength) {
-        throw new TypeError("Invalid WAV blob");
-      }
+    case "audio/wav":
+      if (!isWav(bytes)) throw new TypeError("Invalid WAV blob");
       break;
-    }
     case "image/svg+xml":
       throw new TypeError("Active SVG template assets are not supported");
     case "text/css":
