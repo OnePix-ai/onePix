@@ -7,7 +7,6 @@
     ".": "./src/index.ts"
   },
   "dependencies": {
-    "@onepix/domain": "workspace:*",
-    "zod": "4.4.3"
+    "@onepix/domain": "workspace:*"
   }
 }

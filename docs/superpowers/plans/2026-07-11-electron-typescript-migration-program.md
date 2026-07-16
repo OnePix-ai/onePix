@@ -215,6 +215,8 @@ Agent Trace 必须记录模型、Prompt 版本、Skill 版本、Tool 参数、�
 
 ### M2: Deterministic Core and Agent-ready Contracts
 
+**Status (2026-07-16):** 本地退出门禁完成。macOS x64 已完成构建、原生打包和启动冒烟；macOS arm64 与 Windows x64 仍需在后续 CI 中记录独立证据。
+
 **Input:** M1 进程与 IPC 基础。
 
 **Primary files:** `packages/domain/**`、`application/**`、`pipelines/**`、`persistence/**`、`agent-contracts/**`、`tools/**`、`skills/**`、`memory/**`、`retrieval/**`；`tests/unit/**`；`tests/contract/persistence-v1.contract.test.ts` 和 `tool-skill.contract.test.ts`。
@@ -227,6 +229,13 @@ Agent Trace 必须记录模型、Prompt 版本、Skill 版本、Tool 参数、�
 - AgentRuntimePort、CreativePlan、Tool/Skill Contract、预算和审批策略；Null Agent Adapter。
 
 **Exit gate:** Domain/Pipeline 行覆盖率 >= 90%、分支覆盖率 >= 85%；JSON/事件与 M0 Golden 除显式 Allowlist 外深度相等；无 Electron、Provider SDK 或 Agent Framework 类型泄漏。
+
+**Completion audit:**
+
+- 八份 M0 fixture 均先按冻结索引重新计算原始字节 SHA-256，再对 M2 所有五个投影执行无 Allowlist、无容差、保持列表顺序的精确语义回环。
+- Domain/Pipeline V8 覆盖率为 96.18% lines、96.24% statements、100% functions、86.66% branches。
+- TypeScript compiler scanner 与 package manifest 双重检查覆盖静态、动态、type-only 和 re-export 导入；Domain、Application、Pipeline 与 Agent-ready 模块边界全绿。
+- `pnpm check`、M2 coverage、四入口 build、Renderer layout、真实 Electron E2E、当前架构 package verifier/smoke、182 项 Python characterization 与 Ruff 均从同一候选工作树通过。
 
 ### M3: Media and Template Rendering
 

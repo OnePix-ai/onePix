@@ -5,6 +5,12 @@ export {
   type RelativeArtifactPath,
 } from "./artifact.js";
 export {
+  parseCheckpoint,
+  pipelineCheckpointSchema,
+  requestSha256Schema,
+  type PipelineCheckpointV1,
+} from "./checkpoint.js";
+export {
   onePixErrorCodeSchema,
   onePixErrorRecordSchema,
   type OnePixErrorCode,

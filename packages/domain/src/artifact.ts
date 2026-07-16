@@ -6,7 +6,16 @@ function isRelativeArtifactPath(value: string): boolean {
   if (value.startsWith("/") || value.includes("\\") || value.includes("\0")) {
     return false;
   }
-  return value.split("/").every((segment) => segment.length > 0 && segment !== "." && segment !== "..");
+  const normalizationSentinels = new Set(["$DATETIME", "$ROOT", "$TASK"]);
+  return value
+    .split("/")
+    .every(
+      (segment) =>
+        segment.length > 0 &&
+        segment !== "." &&
+        segment !== ".." &&
+        !normalizationSentinels.has(segment),
+    );
 }
 
 export const relativeArtifactPathSchema = z

@@ -6,6 +6,7 @@ export type {
   EventJournalPort,
   JsonObject,
   JsonValue,
+  ParseSchema,
   PipelineDefinition,
   PipelineEventSink,
   PipelineRuntime,

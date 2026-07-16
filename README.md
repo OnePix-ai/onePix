@@ -6,7 +6,12 @@ onePix is the Electron + React + TypeScript successor to Pixelle-Video. It prese
 
 ## Status
 
-Migration is in progress. The existing `../Pixelle-Video` repository remains the Python reference implementation until the compatibility gates in `docs/superpowers/specs/2026-07-11-electron-typescript-migration-design.md` are satisfied.
+Migration is in progress. M1 Electron Foundation and the local M2 Deterministic Core
+exit gate are complete; M3 media and template rendering is next. The existing
+`../Pixelle-Video` repository remains the Python reference implementation until the
+compatibility gates in
+`docs/superpowers/specs/2026-07-11-electron-typescript-migration-design.md` are
+satisfied.
 
 ## Product Naming
 
@@ -38,8 +43,15 @@ Electron 43 installs its native binary explicitly rather than from a dependency
 pnpm install --frozen-lockfile
 pnpm electron:install
 pnpm check
+pnpm test:m2
+pnpm test:m2:coverage
 pnpm build
 ```
+
+The M2 gate verifies all eight frozen M0 Golden fixtures by indexed SHA-256 before
+parsing, enforces package import boundaries with the TypeScript compiler API, and
+requires at least 90% Domain/Pipeline lines, statements, and functions with 85%
+branches.
 
 ## Packaging
 
