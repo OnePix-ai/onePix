@@ -240,10 +240,6 @@ function isWebp(bytes: Uint8Array): boolean {
   return offset === bytes.byteLength && sawImage;
 }
 
-function hasBoundedOptionalBlock(bytes: Uint8Array, offset: number, length: number, minimumOffset: number): boolean {
-  return offset === 0 ? length === 0 : offset >= minimumOffset && length > 0 && boundedEnd(offset, length, bytes.byteLength) !== undefined;
-}
-
 function isWoff(bytes: Uint8Array): boolean {
   const declaredLength = readUint32BigEndian(bytes, 8);
   const numTables = readUint16BigEndian(bytes, 12);
@@ -252,6 +248,7 @@ function isWoff(bytes: Uint8Array): boolean {
     numTables === undefined || numTables === 0 || readUint16BigEndian(bytes, 14) !== 0 || totalSfntSize === undefined) return false;
   const directoryEnd = boundedEnd(44, numTables * 20, bytes.byteLength);
   if (directoryEnd === undefined) return false;
+  const tables: Array<{ readonly length: number; readonly offset: number }> = [];
   let expectedSfntSize = 12 + numTables * 16;
   for (let index = 0; index < numTables; index += 1) {
     const entry = 44 + index * 20;
@@ -261,17 +258,44 @@ function isWoff(bytes: Uint8Array): boolean {
     if (tableOffset === undefined || compressedLength === undefined || originalLength === undefined ||
       tableOffset < directoryEnd || tableOffset % 4 !== 0 || compressedLength > originalLength ||
       boundedEnd(tableOffset, compressedLength, bytes.byteLength) === undefined) return false;
+    tables.push({ length: compressedLength, offset: tableOffset });
     expectedSfntSize += Math.ceil(originalLength / 4) * 4;
     if (!Number.isSafeInteger(expectedSfntSize)) return false;
+  }
+  tables.sort((left, right) => left.offset - right.offset);
+  let expectedOffset = directoryEnd;
+  for (const table of tables) {
+    if (table.offset !== expectedOffset) return false;
+    const tableEnd = boundedEnd(table.offset, table.length, bytes.byteLength);
+    if (tableEnd === undefined) return false;
+    const paddedEnd = align4Offset(tableEnd);
+    if (!hasZeroPadding(bytes, tableEnd, paddedEnd)) return false;
+    expectedOffset = paddedEnd;
   }
   const metaOffset = readUint32BigEndian(bytes, 24)!;
   const metaLength = readUint32BigEndian(bytes, 28)!;
   const metaOriginalLength = readUint32BigEndian(bytes, 32)!;
   const privateOffset = readUint32BigEndian(bytes, 36)!;
   const privateLength = readUint32BigEndian(bytes, 40)!;
-  return totalSfntSize === expectedSfntSize &&
-    (metaOffset === 0 ? metaLength === 0 && metaOriginalLength === 0 : metaOriginalLength > 0 && hasBoundedOptionalBlock(bytes, metaOffset, metaLength, directoryEnd)) &&
-    hasBoundedOptionalBlock(bytes, privateOffset, privateLength, directoryEnd);
+  const hasMetadata = metaOffset !== 0;
+  if (hasMetadata ? metaLength === 0 || metaOriginalLength === 0 : metaLength !== 0 || metaOriginalLength !== 0) return false;
+  const hasPrivateData = privateOffset !== 0;
+  if (hasPrivateData ? privateLength === 0 : privateLength !== 0) return false;
+  if (totalSfntSize !== expectedSfntSize) return false;
+
+  if (hasMetadata) {
+    if (metaOffset !== expectedOffset) return false;
+    const metadataEnd = boundedEnd(metaOffset, metaLength, bytes.byteLength);
+    if (metadataEnd === undefined) return false;
+    expectedOffset = metadataEnd;
+  }
+  if (hasPrivateData) {
+    const alignedOffset = align4Offset(expectedOffset);
+    if (privateOffset !== alignedOffset || !hasZeroPadding(bytes, expectedOffset, alignedOffset)) return false;
+    const privateEnd = boundedEnd(privateOffset, privateLength, bytes.byteLength);
+    return privateEnd === bytes.byteLength;
+  }
+  return expectedOffset === bytes.byteLength;
 }
 
 interface Base128Result { readonly next: number; readonly value: number }
@@ -352,28 +376,61 @@ function isWoff2(bytes: Uint8Array): boolean {
   if (!hasAscii(bytes, 0, "wOF2") || bytes.byteLength < 48 || declaredLength !== bytes.byteLength ||
     numTables === undefined || numTables === 0 || readUint16BigEndian(bytes, 14) !== 0 ||
     totalSfntSize === undefined || totalSfntSize < 12 + numTables * 16 || compressedSize === undefined || compressedSize === 0) return false;
+  const isCollection = hasAscii(bytes, 4, "ttcf");
   let offset = 48;
+  const glyfTransformStates = new Set<boolean>();
+  const locaTransformStates = new Set<boolean>();
+  let hasGlyf = false;
+  let hasTransformedHmtx = false;
   for (let index = 0; index < numTables; index += 1) {
     const flags = bytes[offset++];
     if (flags === undefined) return false;
     const tagIndex = flags & 0x3f;
+    let semanticTag: "glyf" | "hmtx" | "loca" | "other";
     if (tagIndex === 0x3f) {
       const explicitTagEnd = boundedEnd(offset, 4, bytes.byteLength);
       if (explicitTagEnd === undefined) return false;
+      semanticTag = hasAscii(bytes, offset, "glyf") ? "glyf" :
+        hasAscii(bytes, offset, "loca") ? "loca" :
+          hasAscii(bytes, offset, "hmtx") ? "hmtx" : "other";
       offset = explicitTagEnd;
+    } else {
+      semanticTag = tagIndex === 10 ? "glyf" : tagIndex === 11 ? "loca" : tagIndex === 3 ? "hmtx" : "other";
     }
     const originalLength = readBase128(bytes, offset);
     if (originalLength === undefined || originalLength.value === 0) return false;
     offset = originalLength.next;
     const transformVersion = flags >> 6;
-    const transformed = tagIndex === 10 || tagIndex === 11 ? transformVersion === 0 : transformVersion !== 0;
+    let transformed: boolean;
+    if (semanticTag === "glyf" || semanticTag === "loca") {
+      if (transformVersion !== 0 && transformVersion !== 3) return false;
+      transformed = transformVersion === 0;
+    } else if (semanticTag === "hmtx") {
+      if (transformVersion !== 0 && transformVersion !== 1) return false;
+      transformed = transformVersion === 1;
+    } else {
+      if (transformVersion !== 0) return false;
+      transformed = false;
+    }
     if (transformed) {
       const transformedLength = readBase128(bytes, offset);
-      if (transformedLength === undefined) return false;
+      if (transformedLength === undefined || (semanticTag === "loca" && transformedLength.value !== 0)) return false;
       offset = transformedLength.next;
     }
+    if (semanticTag === "glyf") {
+      hasGlyf = true;
+      glyfTransformStates.add(transformed);
+    } else if (semanticTag === "loca") {
+      locaTransformStates.add(transformed);
+    } else if (semanticTag === "hmtx" && transformed) {
+      hasTransformedHmtx = true;
+    }
   }
-  if (hasAscii(bytes, 4, "ttcf")) {
+  if (hasTransformedHmtx && !hasGlyf) return false;
+  if (!isCollection && glyfTransformStates.size > 0 && locaTransformStates.size > 0 &&
+    (glyfTransformStates.size !== 1 || locaTransformStates.size !== 1 ||
+      glyfTransformStates.values().next().value !== locaTransformStates.values().next().value)) return false;
+  if (isCollection) {
     const collectionEnd = readWoff2CollectionDirectory(bytes, offset, numTables);
     if (collectionEnd === undefined) return false;
     offset = collectionEnd;

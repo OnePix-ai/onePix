@@ -1,10 +1,10 @@
 import { describe, expect, it } from "vitest";
 
-import type { TemplateFileRecord } from "../src/template-bundle/schema.js";
 import {
+  type TemplateFileRecord,
   validateTemplateCss,
   validateTemplateHtml,
-} from "../src/template-bundle/content-policy.js";
+} from "@onepix/resources";
 
 function file(path: string, mediaType: TemplateFileRecord["mediaType"]): TemplateFileRecord {
   return {

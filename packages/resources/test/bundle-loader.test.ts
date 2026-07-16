@@ -248,32 +248,111 @@ function minimalWebp(): Uint8Array {
   ]);
 }
 
-function minimalWoff(): Uint8Array {
-  const bytes = Buffer.alloc(68);
+interface WoffTableFixture {
+  readonly data: Uint8Array;
+  readonly originalLength?: number;
+  readonly tag: string;
+}
+
+interface WoffFixtureOptions {
+  readonly directoryOrder?: readonly number[];
+  readonly metadata?: Uint8Array;
+  readonly privateData?: Uint8Array;
+  readonly tables?: readonly WoffTableFixture[];
+}
+
+function woffFixture(options: WoffFixtureOptions = {}): Uint8Array {
+  const tables: readonly WoffTableFixture[] = options.tables ?? [{ data: Buffer.alloc(4), tag: "head" }];
+  const directoryOrder = options.directoryOrder ?? tables.map((_table, index) => index);
+  const directoryEnd = 44 + tables.length * 20;
+  const tableOffsets: number[] = [];
+  let cursor = align4(directoryEnd);
+  for (const table of tables) {
+    tableOffsets.push(cursor);
+    cursor = align4(cursor + table.data.byteLength);
+  }
+  const metadata = options.metadata ?? Buffer.alloc(0);
+  const metadataOffset = metadata.byteLength === 0 ? 0 : cursor;
+  if (metadataOffset !== 0) cursor = metadataOffset + metadata.byteLength;
+  const privateData = options.privateData ?? Buffer.alloc(0);
+  const privateOffset = privateData.byteLength === 0 ? 0 : align4(cursor);
+  if (privateOffset !== 0) cursor = privateOffset + privateData.byteLength;
+
+  const bytes = Buffer.alloc(cursor);
   bytes.write("wOFF", 0);
   bytes.writeUInt32BE(0x0001_0000, 4);
   bytes.writeUInt32BE(bytes.byteLength, 8);
-  bytes.writeUInt16BE(1, 12);
-  bytes.writeUInt32BE(32, 16);
-  bytes.write("head", 44);
-  bytes.writeUInt32BE(64, 48);
-  bytes.writeUInt32BE(4, 52);
-  bytes.writeUInt32BE(4, 56);
+  bytes.writeUInt16BE(tables.length, 12);
+  bytes.writeUInt32BE(
+    12 + tables.length * 16 + tables.reduce((size, table) => size + align4(table.originalLength ?? table.data.byteLength), 0),
+    16,
+  );
+  bytes.writeUInt32BE(metadataOffset, 24);
+  bytes.writeUInt32BE(metadata.byteLength, 28);
+  bytes.writeUInt32BE(metadata.byteLength, 32);
+  bytes.writeUInt32BE(privateOffset, 36);
+  bytes.writeUInt32BE(privateData.byteLength, 40);
+  directoryOrder.forEach((tableIndex, directoryIndex) => {
+    const table = tables[tableIndex]!;
+    const entry = 44 + directoryIndex * 20;
+    bytes.write(table.tag, entry);
+    bytes.writeUInt32BE(tableOffsets[tableIndex]!, entry + 4);
+    bytes.writeUInt32BE(table.data.byteLength, entry + 8);
+    bytes.writeUInt32BE(table.originalLength ?? table.data.byteLength, entry + 12);
+  });
+  tables.forEach((table, index) => bytes.set(table.data, tableOffsets[index]));
+  if (metadataOffset !== 0) bytes.set(metadata, metadataOffset);
+  if (privateOffset !== 0) bytes.set(privateData, privateOffset);
+  return bytes;
+}
+
+function minimalWoff(): Uint8Array {
+  return woffFixture();
+}
+
+function encodeBase128(value: number): Uint8Array {
+  const encoded = [value & 0x7f];
+  for (let remaining = Math.floor(value / 128); remaining > 0; remaining = Math.floor(remaining / 128)) {
+    encoded.unshift((remaining & 0x7f) | 0x80);
+  }
+  return Buffer.from(encoded);
+}
+
+interface Woff2TableFixture {
+  readonly explicitTag?: string;
+  readonly originalLength?: number;
+  readonly tagIndex: number;
+  readonly transformLength?: number;
+  readonly transformVersion?: number;
+}
+
+function woff2Directory(tables: readonly Woff2TableFixture[]): Uint8Array {
+  return Buffer.concat(tables.flatMap((table) => [
+    Buffer.from([table.tagIndex | ((table.transformVersion ?? 0) << 6)]),
+    ...(table.tagIndex === 63 ? [Buffer.from(table.explicitTag ?? "test")] : []),
+    encodeBase128(table.originalLength ?? 1),
+    ...(table.transformLength === undefined ? [] : [encodeBase128(table.transformLength)]),
+  ]));
+}
+
+function woff2Fixture(tables: readonly Woff2TableFixture[]): Uint8Array {
+  const directory = woff2Directory(tables);
+  const compressedData = Buffer.from([0]);
+  const bytes = Buffer.concat([Buffer.alloc(48), directory, compressedData]);
+  bytes.write("wOF2", 0);
+  bytes.writeUInt32BE(0x0001_0000, 4);
+  bytes.writeUInt32BE(bytes.byteLength, 8);
+  bytes.writeUInt16BE(tables.length, 12);
+  bytes.writeUInt32BE(
+    12 + tables.length * 16 + tables.reduce((size, table) => size + align4(table.originalLength ?? 1), 0),
+    16,
+  );
+  bytes.writeUInt32BE(compressedData.byteLength, 20);
   return bytes;
 }
 
 function minimalWoff2(): Uint8Array {
-  const bytes = Buffer.alloc(51);
-  bytes.write("wOF2", 0);
-  bytes.writeUInt32BE(0x0001_0000, 4);
-  bytes.writeUInt32BE(bytes.byteLength, 8);
-  bytes.writeUInt16BE(1, 12);
-  bytes.writeUInt32BE(32, 16);
-  bytes.writeUInt32BE(1, 20);
-  bytes[48] = 0x01;
-  bytes[49] = 0x01;
-  bytes[50] = 0x00;
-  return bytes;
+  return woff2Fixture([{ tagIndex: 1 }]);
 }
 
 function sparseWoff2Header(size: number): Uint8Array {
@@ -318,16 +397,19 @@ interface Woff2CollectionOptions {
   readonly fontEntries?: readonly { readonly flavor?: number; readonly indices: readonly number[] }[];
   readonly globalNumTables?: number;
   readonly numFonts?: number;
+  readonly tableEntries?: readonly Woff2TableFixture[];
   readonly version?: number;
 }
 
 function minimalWoff2Collection(options: Woff2CollectionOptions = {}): Uint8Array {
-  const globalNumTables = options.globalNumTables ?? 2;
+  const globalNumTables = options.tableEntries?.length ?? options.globalNumTables ?? 2;
   const fontEntries = options.fontEntries ?? [{ indices: [0, 1] }];
-  const tableDirectory = Buffer.alloc(globalNumTables * 2);
-  for (let index = 0; index < globalNumTables; index += 1) {
-    tableDirectory[index * 2] = 0x01;
-    tableDirectory[index * 2 + 1] = 0x01;
+  const tableDirectory = options.tableEntries === undefined ? Buffer.alloc(globalNumTables * 2) : woff2Directory(options.tableEntries);
+  if (options.tableEntries === undefined) {
+    for (let index = 0; index < globalNumTables; index += 1) {
+      tableDirectory[index * 2] = 0x01;
+      tableDirectory[index * 2 + 1] = 0x01;
+    }
   }
   const collectionDirectory = Buffer.concat([
     uint32BigEndian(options.version ?? 0x0001_0000),
@@ -970,11 +1052,217 @@ describe("immutable template bundle loading", () => {
   });
 
   it.each([
+    ["out-of-directory-order tables", woffFixture({
+      directoryOrder: [1, 0],
+      tables: [
+        { data: Buffer.from([1, 2, 3]), tag: "name" },
+        { data: Buffer.from([4, 5, 6, 7]), tag: "head" },
+      ],
+    })],
+    ["metadata only", woffFixture({ metadata: Buffer.from([1, 2, 3]) })],
+    ["private data only", woffFixture({ privateData: Buffer.from([4, 5]) })],
+    ["metadata and private data", woffFixture({
+      metadata: Buffer.from([1]),
+      privateData: Buffer.from([2, 3]),
+    })],
+  ])("accepts a valid WOFF package with %s", async (_label, bytes) => {
+    const digest = await writeMediaBundle(root, "media/sample.woff", "font/woff", bytes);
+
+    await expect(new ImmutableTemplateBundleLoader(root).load(BUNDLE_ID, VERSION, digest)).resolves.toBeDefined();
+    expectAllOpenedHandlesClosed();
+  });
+
+  it.each([
+    ["overlapping tables", (() => {
+      const bytes = Buffer.from(woffFixture({
+        tables: [
+          { data: Buffer.alloc(8, 1), tag: "head" },
+          { data: Buffer.alloc(4, 2), tag: "name" },
+        ],
+      }));
+      bytes.writeUInt32BE(bytes.readUInt32BE(48) + 4, 68);
+      return bytes;
+    })()],
+    ["aliased tables", (() => {
+      const bytes = Buffer.from(woffFixture({
+        tables: [
+          { data: Buffer.alloc(4, 1), tag: "head" },
+          { data: Buffer.alloc(4, 2), tag: "name" },
+        ],
+      }));
+      bytes.writeUInt32BE(bytes.readUInt32BE(48), 68);
+      return bytes;
+    })()],
+    ["a gap before table data", (() => {
+      const bytes = Buffer.concat([Buffer.from(minimalWoff()), Buffer.alloc(4)]);
+      bytes.writeUInt32BE(bytes.byteLength, 8);
+      bytes.writeUInt32BE(68, 48);
+      return bytes;
+    })()],
+    ["an unaligned table", (() => {
+      const bytes = Buffer.from(minimalWoff());
+      bytes.writeUInt32BE(65, 48);
+      return bytes;
+    })()],
+    ["nonzero table padding", (() => {
+      const bytes = Buffer.from(woffFixture({ tables: [{ data: Buffer.from([1]), tag: "head" }] }));
+      bytes[65] = 1;
+      return bytes;
+    })()],
+    ["nonzero optional padding", (() => {
+      const bytes = Buffer.from(woffFixture({ metadata: Buffer.from([1]), privateData: Buffer.from([2]) }));
+      bytes[69] = 1;
+      return bytes;
+    })()],
+    ["private data before metadata", (() => {
+      const bytes = Buffer.from(woffFixture({ metadata: Buffer.from([1]), privateData: Buffer.from([2]) }));
+      bytes.writeUInt32BE(72, 24);
+      bytes.writeUInt32BE(68, 36);
+      return bytes;
+    })()],
+    ["an unaligned metadata block", (() => {
+      const bytes = Buffer.from(woffFixture({ metadata: Buffer.from([1]), privateData: Buffer.from([2]) }));
+      bytes.writeUInt32BE(69, 24);
+      return bytes;
+    })()],
+    ["a gap before private data", (() => {
+      const bytes = Buffer.concat([Buffer.from(woffFixture({ privateData: Buffer.from([1]) })), Buffer.alloc(4)]);
+      bytes.writeUInt32BE(bytes.byteLength, 8);
+      bytes.writeUInt32BE(72, 36);
+      return bytes;
+    })()],
+    ["overlapping metadata and private data", (() => {
+      const bytes = Buffer.from(woffFixture({ metadata: Buffer.alloc(8, 1), privateData: Buffer.from([2]) }));
+      bytes.writeUInt32BE(72, 36);
+      return bytes;
+    })()],
+    ["trailing data", (() => {
+      const bytes = Buffer.concat([Buffer.from(minimalWoff()), Buffer.from([1])]);
+      bytes.writeUInt32BE(bytes.byteLength, 8);
+      return bytes;
+    })()],
+    ["metadata lengths without an offset", (() => {
+      const bytes = Buffer.from(minimalWoff());
+      bytes.writeUInt32BE(1, 28);
+      bytes.writeUInt32BE(1, 32);
+      return bytes;
+    })()],
+    ["a private offset without a length", (() => {
+      const bytes = Buffer.from(minimalWoff());
+      bytes.writeUInt32BE(64, 36);
+      return bytes;
+    })()],
+  ])("rejects WOFF with %s", async (_label, bytes) => {
+    const digest = await writeMediaBundle(root, "media/sample.woff", "font/woff", bytes);
+
+    await expect(new ImmutableTemplateBundleLoader(root).load(BUNDLE_ID, VERSION, digest)).rejects.toThrow();
+    expectAllOpenedHandlesClosed();
+  });
+
+  it.each([
+    ["known transformed glyf/loca", woff2Fixture([
+      { tagIndex: 10, transformLength: 1 },
+      { tagIndex: 11, transformLength: 0 },
+    ])],
+    ["known null glyf/loca", woff2Fixture([
+      { tagIndex: 10, transformVersion: 3 },
+      { tagIndex: 11, transformVersion: 3 },
+    ])],
+    ["known null hmtx", woff2Fixture([{ tagIndex: 3 }])],
+    ["known transformed hmtx with glyf", woff2Fixture([
+      { tagIndex: 10, transformVersion: 3 },
+      { tagIndex: 3, transformLength: 1, transformVersion: 1 },
+    ])],
+    ["explicit transformed glyf/loca", woff2Fixture([
+      { explicitTag: "glyf", tagIndex: 63, transformLength: 1 },
+      { explicitTag: "loca", tagIndex: 63, transformLength: 0 },
+    ])],
+    ["explicit null glyf/loca", woff2Fixture([
+      { explicitTag: "glyf", tagIndex: 63, transformVersion: 3 },
+      { explicitTag: "loca", tagIndex: 63, transformVersion: 3 },
+    ])],
+    ["explicit null hmtx", woff2Fixture([{ explicitTag: "hmtx", tagIndex: 63 }])],
+    ["explicit transformed hmtx with glyf", woff2Fixture([
+      { tagIndex: 10, transformVersion: 3 },
+      { explicitTag: "hmtx", tagIndex: 63, transformLength: 1, transformVersion: 1 },
+    ])],
+  ])("accepts WOFF2 with %s semantics", async (_label, bytes) => {
+    const digest = await writeMediaBundle(root, "media/sample.woff2", "font/woff2", bytes);
+
+    await expect(new ImmutableTemplateBundleLoader(root).load(BUNDLE_ID, VERSION, digest)).resolves.toBeDefined();
+    expectAllOpenedHandlesClosed();
+  });
+
+  it.each([
+    ["glyf transform version 1", woff2Fixture([{ tagIndex: 10, transformVersion: 1 }])],
+    ["glyf transform version 2", woff2Fixture([{ tagIndex: 10, transformVersion: 2 }])],
+    ["loca transform version 1", woff2Fixture([{ tagIndex: 11, transformVersion: 1 }])],
+    ["loca transform version 2", woff2Fixture([{ tagIndex: 11, transformVersion: 2 }])],
+    ["hmtx transform version 2", woff2Fixture([{ tagIndex: 3, transformLength: 1, transformVersion: 2 }])],
+    ["hmtx transform version 3", woff2Fixture([{ tagIndex: 3, transformLength: 1, transformVersion: 3 }])],
+    ["ordinary tag transform version 1", woff2Fixture([{ tagIndex: 1, transformLength: 1, transformVersion: 1 }])],
+    ["ordinary tag transform version 2", woff2Fixture([{ tagIndex: 1, transformLength: 1, transformVersion: 2 }])],
+    ["ordinary tag transform version 3", woff2Fixture([{ tagIndex: 1, transformLength: 1, transformVersion: 3 }])],
+    ["explicit glyf transform version 1", woff2Fixture([
+      { explicitTag: "glyf", tagIndex: 63, transformLength: 1, transformVersion: 1 },
+    ])],
+    ["explicit loca transform version 2", woff2Fixture([
+      { explicitTag: "loca", tagIndex: 63, transformLength: 1, transformVersion: 2 },
+    ])],
+    ["explicit hmtx transform version 2", woff2Fixture([
+      { explicitTag: "hmtx", tagIndex: 63, transformLength: 1, transformVersion: 2 },
+    ])],
+    ["explicit ordinary transform version 1", woff2Fixture([
+      { explicitTag: "head", tagIndex: 63, transformLength: 1, transformVersion: 1 },
+    ])],
+    ["a nonzero transformed loca length", woff2Fixture([{ tagIndex: 11, transformLength: 1 }])],
+    ["transformed hmtx without glyf", woff2Fixture([
+      { tagIndex: 3, transformLength: 1, transformVersion: 1 },
+    ])],
+    ["explicit transformed hmtx without glyf", woff2Fixture([
+      { explicitTag: "hmtx", tagIndex: 63, transformLength: 1, transformVersion: 1 },
+    ])],
+    ["transformed glyf with null loca", woff2Fixture([
+      { tagIndex: 10, transformLength: 1 },
+      { tagIndex: 11, transformVersion: 3 },
+    ])],
+    ["null glyf with transformed loca", woff2Fixture([
+      { tagIndex: 10, transformVersion: 3 },
+      { tagIndex: 11, transformLength: 0 },
+    ])],
+    ["a malformed transform length", (() => {
+      const bytes = Buffer.from(woff2Fixture([{ tagIndex: 10, transformLength: 1 }]));
+      bytes[50] = 0x80;
+      return bytes;
+    })()],
+    ["a missing transform length", (() => {
+      const valid = woff2Fixture([{ tagIndex: 10, transformLength: 1 }]);
+      const bytes = Buffer.concat([valid.subarray(0, 50), valid.subarray(51)]);
+      bytes.writeUInt32BE(bytes.byteLength, 8);
+      return bytes;
+    })()],
+  ])("rejects WOFF2 with %s", async (_label, bytes) => {
+    const digest = await writeMediaBundle(root, "media/sample.woff2", "font/woff2", bytes);
+
+    await expect(new ImmutableTemplateBundleLoader(root).load(BUNDLE_ID, VERSION, digest)).rejects.toThrow();
+    expectAllOpenedHandlesClosed();
+  });
+
+  it.each([
     ["TTC 1.0", minimalWoff2Collection()],
     ["TTC 2.0", minimalWoff2Collection({ version: 0x0002_0000 })],
     ["collection with optional blocks", woff2CollectionWithOptionalBlocks()],
     ["collection with metadata only", woff2CollectionWithOptionalBlocks({ privateData: Buffer.alloc(0) })],
     ["collection with private data only", woff2CollectionWithOptionalBlocks({ metadata: Buffer.alloc(0) })],
+    ["collection with mixed transformed and null glyf/loca pairs", minimalWoff2Collection({
+      fontEntries: [{ indices: [0, 1] }, { indices: [2, 3] }],
+      tableEntries: [
+        { tagIndex: 10, transformLength: 1 },
+        { tagIndex: 11, transformLength: 0 },
+        { tagIndex: 10, transformVersion: 3 },
+        { tagIndex: 11, transformVersion: 3 },
+      ],
+    })],
     ["all 255UInt16 encodings", minimalWoff2Collection({
       fontEntries: [{ indices: [252, 253, 505, 506, 762] }],
       globalNumTables: 763,

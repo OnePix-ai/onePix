@@ -1,3 +1,4 @@
+export { validateTemplateCss, validateTemplateHtml } from "./content-policy.js";
 export { computeTemplateBundleDigest } from "./digest.js";
 export { validateTemplateParameters, type TemplateParameterSchema } from "./parameters.js";
 export {
