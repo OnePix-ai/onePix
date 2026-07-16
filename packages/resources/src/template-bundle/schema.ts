@@ -76,6 +76,13 @@ const parameterSchema = z
     if (schema.minimum !== undefined && schema.maximum !== undefined && schema.minimum > schema.maximum) {
       context.addIssue({ code: "custom", message: "minimum must not exceed maximum", path: ["minimum"] });
     }
+    if (schema.type === "string" || schema.type === "boolean") {
+      for (const key of ["minimum", "maximum"] as const) {
+        if (schema[key] !== undefined) {
+          context.addIssue({ code: "custom", message: `${key} requires a numeric parameter type`, path: [key] });
+        }
+      }
+    }
     for (const [key, value] of [
       ["default", schema.default],
       ["enum", schema.enum],

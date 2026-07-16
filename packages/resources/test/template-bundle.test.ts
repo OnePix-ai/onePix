@@ -233,6 +233,20 @@ describe("Template Bundle manifests", () => {
     ).toThrow();
   });
 
+  it.each([
+    ["string", { type: "string", minimum: 1 }],
+    ["string", { type: "string", maximum: 10 }],
+    ["boolean", { type: "boolean", minimum: 0 }],
+    ["boolean", { type: "boolean", maximum: 1 }],
+  ] as const)("rejects %s parameter bounds", (_type, descriptor) => {
+    expect(() =>
+      parseTemplateManifest({
+        ...minimalBundleManifest(),
+        parameters: { bounded: descriptor },
+      }),
+    ).toThrow();
+  });
+
   it("validates runtime parameters without coercion, mutation, getters, or unsafe prototypes", () => {
     const manifest = parseTemplateManifest(minimalBundleManifest());
     const values = { alignment: "left", enabled: false, opacity: 0.5, title: "World", variant: 2 };
