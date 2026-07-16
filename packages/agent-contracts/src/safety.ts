@@ -418,6 +418,48 @@ export function preflightJsonValue(value: unknown, options: JsonPreflightOptions
     : { issues, ok: false };
 }
 
+function findPrototypePollutionIssue(
+  value: JsonValue,
+  path: readonly (string | number)[] = [],
+): SafetyIssue | undefined {
+  if (value === null || typeof value !== "object") {
+    return undefined;
+  }
+  if (Array.isArray(value)) {
+    for (const [index, nested] of value.entries()) {
+      const issue = findPrototypePollutionIssue(nested, [...path, index]);
+      if (issue !== undefined) {
+        return issue;
+      }
+    }
+    return undefined;
+  }
+  for (const [key, nested] of Object.entries(value)) {
+    if (key === "__proto__") {
+      return { message: "Prototype-pollution keys are not allowed", path: [...path, key] };
+    }
+    const issue = findPrototypePollutionIssue(nested, [...path, key]);
+    if (issue !== undefined) {
+      return issue;
+    }
+  }
+  return undefined;
+}
+
+export function preflightSafeJsonValue(
+  value: unknown,
+  options: JsonPreflightOptions,
+): JsonPreflightResult {
+  const preflight = preflightJsonValue(value, options);
+  if (!preflight.ok) {
+    return preflight;
+  }
+  const safetyIssue = findPrototypePollutionIssue(preflight.value) ?? findHistorySafetyIssue(preflight.value);
+  return safetyIssue === undefined
+    ? preflight
+    : { issues: [safetyIssue], ok: false };
+}
+
 export function isSecretBearingKey(key: string): boolean {
   const normalized = key.toLowerCase().replaceAll(/[^a-z0-9]/g, "");
   return (

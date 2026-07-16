@@ -23,12 +23,18 @@ importers:
       '@onepix/domain':
         specifier: workspace:*
         version: link:packages/domain
+      '@onepix/memory':
+        specifier: workspace:*
+        version: link:packages/memory
       '@onepix/persistence':
         specifier: workspace:*
         version: link:packages/persistence
       '@onepix/pipelines':
         specifier: workspace:*
         version: link:packages/pipelines
+      '@onepix/retrieval':
+        specifier: workspace:*
+        version: link:packages/retrieval
       '@onepix/skills':
         specifier: workspace:*
         version: link:packages/skills
@@ -129,6 +135,18 @@ importers:
         specifier: 4.4.3
         version: 4.4.3
 
+  packages/memory:
+    dependencies:
+      '@onepix/agent-contracts':
+        specifier: workspace:*
+        version: link:../agent-contracts
+      '@onepix/domain':
+        specifier: workspace:*
+        version: link:../domain
+      zod:
+        specifier: 4.4.3
+        version: 4.4.3
+
   packages/persistence:
     dependencies:
       '@onepix/application':
@@ -146,6 +164,21 @@ importers:
       '@onepix/domain':
         specifier: workspace:*
         version: link:../domain
+      zod:
+        specifier: 4.4.3
+        version: 4.4.3
+
+  packages/retrieval:
+    dependencies:
+      '@onepix/agent-contracts':
+        specifier: workspace:*
+        version: link:../agent-contracts
+      '@onepix/domain':
+        specifier: workspace:*
+        version: link:../domain
+      '@onepix/memory':
+        specifier: workspace:*
+        version: link:../memory
       zod:
         specifier: 4.4.3
         version: 4.4.3

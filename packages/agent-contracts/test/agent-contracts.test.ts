@@ -13,10 +13,20 @@ import {
   budgetPolicySchema,
   creativePlanSchema,
   NullAgentRuntime,
+  preflightSafeJsonValue,
   validateAgentPlanResultForContext,
   validateBudgetConsumptionAgainstPolicy,
   portableJsonSchemaSchema,
 } from "@onepix/agent-contracts";
+
+const composedSafetyOptions = {
+  maxArrayItems: 64,
+  maxDepth: 32,
+  maxNodes: 512,
+  maxObjectKeys: 64,
+  maxSerializedBytes: 65_536,
+  maxStringBytes: 65_536,
+} as const;
 
 const packageJsonPath = fileURLToPath(new URL("../package.json", import.meta.url));
 const packageJson = JSON.parse(readFileSync(packageJsonPath, "utf8")) as {
@@ -179,6 +189,34 @@ function arrayProxyWithOutOfRangeNumericKey(): unknown[] {
 }
 
 describe("Agent-ready planning contracts", () => {
+  test("composes one owned descriptor-safe and credential-safe JSON snapshot", () => {
+    const source = { nested: ["safe", { count: 1 }] };
+    const result = preflightSafeJsonValue(source, composedSafetyOptions);
+    expect(result).toMatchObject({ ok: true, value: source });
+    if (!result.ok) throw new Error("Expected a safe snapshot");
+    source.nested[0] = "mutated";
+    expect(result.value).toEqual({ nested: ["safe", { count: 1 }] });
+
+    let getterCalls = 0;
+    const accessor = {};
+    Object.defineProperty(accessor, "note", {
+      enumerable: true,
+      get() {
+        getterCalls += 1;
+        return "unsafe";
+      },
+    });
+    expect(preflightSafeJsonValue(accessor, composedSafetyOptions).ok).toBe(false);
+    expect(getterCalls).toBe(0);
+    expect(preflightSafeJsonValue({ nested: { api_key: "value" } }, composedSafetyOptions).ok).toBe(false);
+    expect(preflightSafeJsonValue({ note: "raw provider response: private" }, composedSafetyOptions).ok).toBe(false);
+  });
+
+  test("rejects prototype-pollution keys in the composed snapshot", () => {
+    const value = Object.create(null) as Record<string, unknown>;
+    Object.defineProperty(value, "__proto__", { enumerable: true, value: "pollute" });
+    expect(preflightSafeJsonValue(value, composedSafetyOptions).ok).toBe(false);
+  });
   test("depends only on framework-neutral lower-level contracts and zod", () => {
     expect(packageJson.dependencies).toEqual({
       "@onepix/domain": "workspace:*",
