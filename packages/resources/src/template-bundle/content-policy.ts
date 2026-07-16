@@ -8,9 +8,12 @@ import type { TemplateFileRecord } from "./schema.js";
 const MAX_CONTENT_BYTES = 8 * 1_024 * 1_024;
 
 const forbiddenElements = new Set([
+  "applet",
   "base",
   "embed",
   "form",
+  "frame",
+  "frameset",
   "iframe",
   "math",
   "object",
@@ -50,6 +53,7 @@ const forbiddenCssFunctions = new Set([
   "paint",
   "-webkit-image-set",
 ]);
+const cssAtRuleNames = Object.freeze([...allowedAtRules, "import"].sort((left, right) => right.length - left.length));
 
 interface HtmlAttribute {
   readonly name: string;
@@ -120,6 +124,62 @@ function mediaMatches(record: TemplateFileRecord, expectedPrefixes: readonly str
   return expectedPrefixes.length === 0 || expectedPrefixes.some((prefix) => record.mediaType.startsWith(prefix));
 }
 
+function isCssHexDigit(value: string): boolean {
+  const code = value.charCodeAt(0);
+  return (code >= 0x30 && code <= 0x39) || (code >= 0x41 && code <= 0x46) || (code >= 0x61 && code <= 0x66);
+}
+
+function isCssWhitespace(value: string): boolean {
+  return value === "\n" || value === "\r" || value === "\f" || value === "\t" || value === " ";
+}
+
+function decodeCssEscapes(value: string): string {
+  let decoded = "";
+  for (let index = 0; index < value.length;) {
+    if (value[index] !== "\\") {
+      const codePoint = value.codePointAt(index)!;
+      decoded += String.fromCodePoint(codePoint);
+      index += codePoint > 0xffff ? 2 : 1;
+      continue;
+    }
+
+    index += 1;
+    if (index >= value.length) {
+      decoded += "\ufffd";
+      continue;
+    }
+    if (value[index] === "\r" || value[index] === "\n" || value[index] === "\f") {
+      if (value[index] === "\r" && value[index + 1] === "\n") {
+        index += 1;
+      }
+      index += 1;
+      continue;
+    }
+    if (isCssHexDigit(value[index]!)) {
+      const start = index;
+      while (index < value.length && index - start < 6 && isCssHexDigit(value[index]!)) {
+        index += 1;
+      }
+      const codePoint = Number.parseInt(value.slice(start, index), 16);
+      decoded += codePoint === 0 || codePoint > 0x10ffff || (codePoint >= 0xd800 && codePoint <= 0xdfff)
+        ? "\ufffd"
+        : String.fromCodePoint(codePoint);
+      if (index < value.length && isCssWhitespace(value[index]!)) {
+        if (value[index] === "\r" && value[index + 1] === "\n") {
+          index += 1;
+        }
+        index += 1;
+      }
+      continue;
+    }
+
+    const codePoint = value.codePointAt(index)!;
+    decoded += String.fromCodePoint(codePoint);
+    index += codePoint > 0xffff ? 2 : 1;
+  }
+  return decoded;
+}
+
 function resolveDependency(
   rawValue: string,
   sourcePath: LogicalPath,
@@ -162,7 +222,11 @@ function resolveDependency(
   return path;
 }
 
-function expectedMediaForAttribute(tagName: string, attributeName: string): readonly string[] {
+function expectedMediaForAttribute(
+  tagName: string,
+  attributeName: string,
+  parentTagName: string | undefined,
+): readonly string[] {
   if (tagName === "link" && attributeName === "href") {
     return ["text/css"];
   }
@@ -176,25 +240,24 @@ function expectedMediaForAttribute(tagName: string, attributeName: string): read
     return ["audio/"];
   }
   if (tagName === "source" && attributeName === "src") {
-    return ["audio/", "image/", "video/"];
+    if (parentTagName === "picture") return ["image/"];
+    if (parentTagName === "video") return ["video/"];
+    if (parentTagName === "audio") return ["audio/"];
+    throw new TypeError("Source elements require a picture, video, or audio parent");
   }
   return [];
 }
 
 function addAttributeDependencies(
   value: string,
-  isSourceSet: boolean,
   sourcePath: LogicalPath,
   files: DeclaredFileIndex,
   expectedPrefixes: readonly string[],
   dependencies: DependencyCollector,
 ): void {
-  const candidates = isSourceSet ? value.split(",").map((part) => part.trim().split(/\s/u, 1)[0]!) : [value];
-  for (const candidate of candidates) {
-    const path = resolveDependency(candidate, sourcePath, files, expectedPrefixes);
-    if (path !== undefined) {
-      dependencies.add(path);
-    }
+  const path = resolveDependency(value, sourcePath, files, expectedPrefixes);
+  if (path !== undefined) {
+    dependencies.add(path);
   }
 }
 
@@ -222,11 +285,15 @@ function walkHtml(
   sourcePath: LogicalPath,
   files: DeclaredFileIndex,
   dependencies: DependencyCollector,
+  parentTagName?: string,
 ): void {
   const tagName = node.tagName?.toLowerCase();
   if (tagName !== undefined) {
     if (forbiddenElements.has(tagName)) {
       throw new TypeError(`Active HTML element is not allowed: ${tagName}`);
+    }
+    if (tagName === "source" && parentTagName !== "picture" && parentTagName !== "video" && parentTagName !== "audio") {
+      throw new TypeError("Source elements require a picture, video, or audio parent");
     }
     const attributes = attributeMap(node);
     if (tagName === "meta" && (attributes.get("http-equiv") ?? "").trim().toLowerCase() === "refresh") {
@@ -241,15 +308,17 @@ function walkHtml(
       if (name.startsWith("on")) {
         throw new TypeError("Event-handler attributes are not allowed");
       }
+      if (name === "ping" || name === "srcset") {
+        throw new TypeError(`${name} attributes are not allowed`);
+      }
       if (name === "style") {
         dependencies.addAll(validateTemplateCss(`a{${attribute.value}}`, files.files, sourcePath));
       } else if (urlAttributes.has(name)) {
         addAttributeDependencies(
           attribute.value,
-          name === "srcset" || name === "ping",
           sourcePath,
           files,
-          expectedMediaForAttribute(tagName, name),
+          expectedMediaForAttribute(tagName, name, parentTagName),
           dependencies,
         );
       }
@@ -260,10 +329,10 @@ function walkHtml(
   }
 
   for (const child of node.childNodes ?? []) {
-    walkHtml(child, sourcePath, files, dependencies);
+    walkHtml(child, sourcePath, files, dependencies, tagName ?? parentTagName);
   }
   if (node.content !== undefined) {
-    walkHtml(node.content, sourcePath, files, dependencies);
+    walkHtml(node.content, sourcePath, files, dependencies, tagName ?? parentTagName);
   }
 }
 
@@ -301,9 +370,9 @@ function validateCssValue(
   sourcePath: LogicalPath,
   files: DeclaredFileIndex,
   dependencies: DependencyCollector,
-  expectedPrefixes: readonly string[] = [],
+  expectedPrefixes: readonly string[] = ["image/"],
 ): void {
-  valueParser(value).walk((node) => {
+  valueParser(decodeCssEscapes(value)).walk((node) => {
     if (node.type !== "function") {
       return;
     }
@@ -321,17 +390,33 @@ function validateCssValue(
   });
 }
 
+function canonicalAtRule(rule: AtRule): { readonly name: string; readonly params: string } {
+  const directName = decodeCssEscapes(rule.name).toLowerCase();
+  if (allowedAtRules.has(directName) || directName === "import" || !rule.params.startsWith("\\")) {
+    return { name: directName, params: decodeCssEscapes(rule.params) };
+  }
+
+  const combined = decodeCssEscapes(`${rule.name}${rule.params}`);
+  const lowerCombined = combined.toLowerCase();
+  for (const candidate of cssAtRuleNames) {
+    if (lowerCombined.startsWith(candidate) && isCssWhitespace(combined[candidate.length] ?? " ")) {
+      return { name: candidate, params: combined.slice(candidate.length).trimStart() };
+    }
+  }
+  return { name: directName, params: decodeCssEscapes(rule.params) };
+}
+
 function validateAtRule(
   rule: AtRule,
   sourcePath: LogicalPath,
   files: DeclaredFileIndex,
   dependencies: DependencyCollector,
 ): void {
-  const name = rule.name.toLowerCase();
+  const { name, params } = canonicalAtRule(rule);
   if (name === "import" || !allowedAtRules.has(name)) {
     throw new TypeError(`CSS at-rule is not allowed: ${name}`);
   }
-  validateCssValue(rule.params, sourcePath, files, dependencies);
+  validateCssValue(params, sourcePath, files, dependencies);
 }
 
 function validateDeclaration(
@@ -340,15 +425,15 @@ function validateDeclaration(
   files: DeclaredFileIndex,
   dependencies: DependencyCollector,
 ): void {
-  const property = declaration.prop.toLowerCase();
+  const property = decodeCssEscapes(declaration.prop).toLowerCase();
   if (property === "behavior" || property === "-moz-binding") {
     throw new TypeError(`CSS property is not allowed: ${property}`);
   }
   const parent = declaration.parent;
   const expectedPrefixes =
-    property === "src" && parent?.type === "atrule" && parent.name.toLowerCase() === "font-face"
+    property === "src" && parent?.type === "atrule" && canonicalAtRule(parent).name === "font-face"
       ? ["font/"]
-      : [];
+      : ["image/"];
   validateCssValue(declaration.value, sourcePath, files, dependencies, expectedPrefixes);
 }
 

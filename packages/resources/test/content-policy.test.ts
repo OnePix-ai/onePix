@@ -22,6 +22,7 @@ const files = Object.freeze([
   file("images/cover.png", "image/png"),
   file("images/poster.webp", "image/webp"),
   file("media/clip.mp4", "video/mp4"),
+  file("media/song.mp3", "audio/mpeg"),
   file("fonts/local.woff2", "font/woff2"),
 ]);
 
@@ -78,7 +79,50 @@ describe("scriptless template content policy", () => {
     ["module preload", "<link rel='modulepreload' href='images/cover.png'>"],
     ["worker preload", "<link rel='preload' as='worker' href='images/cover.png'>"],
     ["inline SVG script surface", "<svg><script>alert(1)</script></svg>"],
+    ["frame", "<frameset><frame src='index.html'></frameset>"],
+    ["frameset", "<frameset></frameset>"],
+    ["applet", "<applet code='images/cover.png'></applet>"],
   ])("rejects active HTML: %s", (_label, html) => {
+    expect(() => validateTemplateHtml(html, files, "index.html")).toThrow();
+  });
+
+  it("rejects ping and srcset instead of partially parsing network-bearing lists", () => {
+    expect(() =>
+      validateTemplateHtml(
+        "<a href='#target' ping='https://example.test/audit'>target</a>",
+        files,
+        "index.html",
+      ),
+    ).toThrow(/ping/iu);
+    expect(() =>
+      validateTemplateHtml(
+        "<img src='images/cover.png' srcset='images/cover.png 1x'>",
+        files,
+        "index.html",
+      ),
+    ).toThrow(/srcset/iu);
+  });
+
+  it("assigns source media roles from picture, video, and audio parents", () => {
+    expect(
+      validateTemplateHtml(
+        "<picture><source src='images/cover.png'></picture><video><source src='media/clip.mp4'></video><audio><source src='media/song.mp3'></audio>",
+        files,
+        "index.html",
+      ),
+    ).toEqual(["images/cover.png", "media/clip.mp4", "media/song.mp3"]);
+  });
+
+  it.each([
+    ["source outside media", "<source src='images/cover.png'>"],
+    ["picture source with video", "<picture><source src='media/clip.mp4'></picture>"],
+    ["video source with image", "<video><source src='images/cover.png'></video>"],
+    ["audio source with video", "<audio><source src='media/clip.mp4'></audio>"],
+    ["image src with audio", "<img src='media/song.mp3'>"],
+    ["video src with audio", "<video src='media/song.mp3'></video>"],
+    ["audio src with video", "<audio src='media/clip.mp4'></audio>"],
+    ["poster with video", "<video poster='media/clip.mp4'></video>"],
+  ])("rejects mismatched HTML media role: %s", (_label, html) => {
     expect(() => validateTemplateHtml(html, files, "index.html")).toThrow();
   });
 
@@ -114,6 +158,47 @@ describe("scriptless template content policy", () => {
         "styles/base.css",
       ),
     ).toThrow(/media/iu);
+  });
+
+  it("requires every ordinary CSS URL to reference declared image media", () => {
+    expect(() =>
+      validateTemplateCss(
+        ".download { background: url(../fonts/local.woff2) }",
+        files,
+        "styles/base.css",
+      ),
+    ).toThrow(/media/iu);
+  });
+
+  it("canonicalizes escaped safe CSS identifiers before policy checks", () => {
+    expect(
+      validateTemplateCss(
+        String.raw`@m\65 dia screen { .hero { background: u\72 l(../images/cover.png) } }`,
+        files,
+        "styles/base.css",
+      ),
+    ).toEqual(["images/cover.png"]);
+  });
+
+  it.each([
+    ["hex-escaped import", String.raw`@\69 mport url('../images/cover.png');`],
+    ["simple-escaped import", String.raw`@\import url('../images/cover.png');`],
+    ["hex-escaped behavior", String.raw`.x { beha\76 ior: url(../images/cover.png) }`],
+    ["hex-escaped binding", String.raw`.x { -moz-\62 inding: url(../images/cover.png) }`],
+    ["mixed-case expression", ".x { width: ExPrEsSiOn(alert(1)) }"],
+    ["hex-escaped expression", String.raw`.x { width: e\78 pression(alert(1)) }`],
+    ["simple-escaped paint", String.raw`.x { background: \paint(worklet) }`],
+    ["hex-escaped local", String.raw`@font-face { src: lo\63 al('Arial') }`],
+    ["hex-escaped image-set", String.raw`.x { background: image-se\74 (url(../images/cover.png)) }`],
+    ["escaped remote URL", String.raw`.x { background: u\72 l(\68 ttps://example.test/x.png) }`],
+    ["escaped protocol-relative URL", String.raw`.x { background: url(\2f\2f example.test/x.png) }`],
+    ["escaped absolute URL", String.raw`.x { background: url(\2f images/cover.png) }`],
+    [
+      "comments and nested function",
+      String.raw`.x { background: var(--fallback, u\72 l(/* hidden */\68 ttps://example.test/x.png)) }`,
+    ],
+  ])("rejects canonicalized CSS bypass: %s", (_label, css) => {
+    expect(() => validateTemplateCss(css, files, "styles/base.css")).toThrow();
   });
 
   it.each([

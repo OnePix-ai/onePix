@@ -15,11 +15,13 @@ import { dirname, join } from "node:path";
 
 import { computeTemplateBundleDigest } from "@onepix/resources";
 import {
+  BundleStorageError,
   ContentAddressedBlobStore,
   ImmutableTemplateBundleLoader,
 } from "@onepix/resources/node";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
+import type { TemplateFileRecord } from "../src/template-bundle/schema.js";
 import { minimalBundleManifest } from "./fixtures/minimal-bundle.js";
 
 const fsAudit = vi.hoisted(() => ({
@@ -29,7 +31,11 @@ const fsAudit = vi.hoisted(() => ({
   afterReadPath: undefined as string | undefined,
   beforeOpen: undefined as ((path: string) => Promise<void>) | undefined,
   beforeOpenPath: undefined as string | undefined,
+  closeAttempts: [] as string[],
+  closeFailures: new Map<string, number>(),
+  forceCloses: new Map<string, () => Promise<void>>(),
   operations: [] as Array<{ flags?: number; kind: "close" | "open"; path: string }>,
+  persistentCloseFailures: new Set<string>(),
   readCalls: 0,
   readFileCalls: 0,
 }));
@@ -51,15 +57,26 @@ vi.mock("node:fs/promises", async (importOriginal) => {
       const originalClose = handle.close.bind(handle);
       const originalRead = handle.read.bind(handle);
       const originalReadFile = handle.readFile.bind(handle);
+      const forceClose = async () => {
+        await originalClose();
+        fsAudit.operations.push({ kind: "close", path });
+        fsAudit.forceCloses.delete(path);
+      };
+      fsAudit.forceCloses.set(path, forceClose);
       Object.defineProperties(handle, {
         close: {
           configurable: true,
           value: async () => {
-            try {
-              await originalClose();
-            } finally {
-              fsAudit.operations.push({ kind: "close", path });
+            fsAudit.closeAttempts.push(path);
+            const failuresRemaining = fsAudit.closeFailures.get(path) ?? 0;
+            if (failuresRemaining > 0) {
+              fsAudit.closeFailures.set(path, failuresRemaining - 1);
+              throw new Error("Injected first close failure");
             }
+            if (fsAudit.persistentCloseFailures.has(path)) {
+              throw new Error("Injected persistent close failure");
+            }
+            await forceClose();
           },
         },
         read: {
@@ -172,6 +189,47 @@ function expectAllOpenedHandlesClosed(): void {
   expect(closes).toBe(opens);
 }
 
+function minimalIsoBmff(majorBrand: string): Uint8Array {
+  return Buffer.concat([
+    Buffer.from([0x00, 0x00, 0x00, 0x14]),
+    Buffer.from("ftyp"),
+    Buffer.from(majorBrand),
+    Buffer.alloc(4),
+    Buffer.from(majorBrand),
+  ]);
+}
+
+async function writeMediaBundle(
+  root: string,
+  path: string,
+  mediaType: TemplateFileRecord["mediaType"],
+  mediaBytes: Uint8Array,
+): Promise<string> {
+  const contents = new Map<string, Uint8Array>([
+    ["index.html", Buffer.from("<!doctype html><main></main>")],
+    [path, mediaBytes],
+  ]);
+  const files: TemplateFileRecord[] = [...contents].map(([logicalPath, bytes]) => ({
+    license: "Apache-2.0",
+    mediaType: logicalPath === "index.html" ? "text/html" : mediaType,
+    path: logicalPath as TemplateFileRecord["path"],
+    sha256: sha256(bytes),
+    size: bytes.byteLength,
+  }));
+  const base = minimalBundleManifest({ assets: [], files, fonts: [] });
+  const candidate = { ...base, digest: undefined };
+  const digest = await computeTemplateBundleDigest(candidate);
+  const manifest = { ...candidate, digest };
+  for (const record of files) {
+    await put(blobPath(root, record.sha256), contents.get(record.path)!);
+  }
+  await put(
+    join(root, "templates", "builtin", BUNDLE_ID, VERSION, digest, "manifest.json"),
+    `${JSON.stringify(manifest)}\n`,
+  );
+  return digest;
+}
+
 describe("immutable template bundle loading", () => {
   let root = "";
 
@@ -183,12 +241,17 @@ describe("immutable template bundle loading", () => {
     fsAudit.afterReadPath = undefined;
     fsAudit.beforeOpen = undefined;
     fsAudit.beforeOpenPath = undefined;
+    fsAudit.closeAttempts.length = 0;
+    fsAudit.closeFailures.clear();
     fsAudit.operations.length = 0;
+    fsAudit.persistentCloseFailures.clear();
     fsAudit.readCalls = 0;
     fsAudit.readFileCalls = 0;
   });
 
   afterEach(async () => {
+    fsAudit.persistentCloseFailures.clear();
+    await Promise.allSettled([...fsAudit.forceCloses.values()].map((close) => close()));
     await rm(root, { force: true, recursive: true });
   });
 
@@ -289,6 +352,24 @@ describe("immutable template bundle loading", () => {
     expectAllOpenedHandlesClosed();
   });
 
+  it("exposes immutable file readers without a writable byte view", async () => {
+    const fixture = await writeBundle(root);
+    const bundle = await new ImmutableTemplateBundleLoader(root).load(BUNDLE_ID, VERSION, fixture.digest);
+    const file = bundle.files.find(({ path }) => path === "assets/cover.png")!;
+
+    expect("bytes" in file).toBe(false);
+    expect("buffer" in file).toBe(false);
+    const firstRead = file.readBytes();
+    firstRead.fill(0);
+    const secondRead = file.readBytes();
+
+    expect([...secondRead]).toEqual([...(fixture.contents.get("assets/cover.png") ?? [])]);
+    expect(sha256(secondRead)).toBe(file.sha256);
+    expect(bundle.manifest.files.find(({ path }) => path === file.path)?.sha256).toBe(file.sha256);
+    expect(firstRead).not.toBe(secondRead);
+    expect(Object.isFrozen(file)).toBe(true);
+  });
+
   it("requires exact manifest identity and canonical digest before opening blobs", async () => {
     const fixture = await writeBundle(root);
     const wrongIdentity = { ...fixture.manifest, id: "onepix.1080x1920.image-other" };
@@ -318,11 +399,63 @@ describe("immutable template bundle loading", () => {
     const firstBlob = blobPath(root, fixture.files[0]!.sha256);
     fsAudit.abortController = controller;
     fsAudit.abortAfterReadPath = firstBlob;
+    fsAudit.closeFailures.set(firstBlob, 1);
 
     await expect(
       new ImmutableTemplateBundleLoader(root).load(BUNDLE_ID, VERSION, fixture.digest, controller.signal),
     ).rejects.toMatchObject({ name: "AbortError" });
+    expect(fsAudit.closeAttempts.filter((path) => path === firstBlob)).toHaveLength(2);
     expectAllOpenedHandlesClosed();
+  });
+
+  it("retries a transient close failure without double-closing successful handles", async () => {
+    const bytes = Buffer.from("verified blob");
+    const digest = sha256(bytes);
+    const path = blobPath(root, digest);
+    await put(path, bytes);
+    const verified = await new ContentAddressedBlobStore(root).openVerified(digest, bytes.byteLength);
+    fsAudit.closeFailures.set(path, 1);
+
+    await verified.close();
+
+    expect(fsAudit.closeAttempts.filter((attemptPath) => attemptPath === path)).toHaveLength(2);
+    for (const openedPath of new Set(fsAudit.operations.filter(({ kind }) => kind === "open").map(({ path }) => path))) {
+      if (openedPath !== path) {
+        expect(fsAudit.closeAttempts.filter((attemptPath) => attemptPath === openedPath)).toHaveLength(1);
+      }
+    }
+    expectAllOpenedHandlesClosed();
+  });
+
+  it("keeps persistent close failures retryable and surfaces stable storage errors", async () => {
+    const bytes = Buffer.from("verified blob");
+    const digest = sha256(bytes);
+    const path = blobPath(root, digest);
+    await put(path, bytes);
+    const verified = await new ContentAddressedBlobStore(root).openVerified(digest, bytes.byteLength);
+    fsAudit.persistentCloseFailures.add(path);
+
+    await expect(verified.close()).rejects.toBeInstanceOf(BundleStorageError);
+    await expect(verified.close()).rejects.toBeInstanceOf(BundleStorageError);
+    expect(fsAudit.closeAttempts.filter((attemptPath) => attemptPath === path)).toHaveLength(4);
+
+    fsAudit.persistentCloseFailures.delete(path);
+    await verified.close();
+    expectAllOpenedHandlesClosed();
+  });
+
+  it("replaces AbortError with BundleStorageError when bounded cleanup cannot close", async () => {
+    const fixture = await writeBundle(root);
+    const controller = new AbortController();
+    const firstBlob = blobPath(root, fixture.files[0]!.sha256);
+    fsAudit.abortController = controller;
+    fsAudit.abortAfterReadPath = firstBlob;
+    fsAudit.persistentCloseFailures.add(firstBlob);
+
+    await expect(
+      new ImmutableTemplateBundleLoader(root).load(BUNDLE_ID, VERSION, fixture.digest, controller.signal),
+    ).rejects.toBeInstanceOf(BundleStorageError);
+    expect(fsAudit.closeAttempts.filter((path) => path === firstBlob)).toHaveLength(2);
   });
 
   it("rejects unsafe lookup identifiers before filesystem access", async () => {
@@ -344,6 +477,34 @@ describe("immutable template bundle loading", () => {
       expect(targetOpen).toBeDefined();
       expect(targetOpen!.flags! & constants.O_NOFOLLOW).toBe(constants.O_NOFOLLOW);
     }
+    expectAllOpenedHandlesClosed();
+  });
+
+  it.each([
+    ["AVIF", "media/sample.avif", "image/avif", minimalIsoBmff("avif")],
+    ["MP4", "media/sample.mp4", "video/mp4", minimalIsoBmff("isom")],
+    ["WebM", "media/sample.webm", "video/webm", Buffer.from([0x1a, 0x45, 0xdf, 0xa3])],
+    ["MP3 ID3", "media/sample.mp3", "audio/mpeg", Buffer.from([0x49, 0x44, 0x33, 0x04, 0x00, 0x00, 0, 0, 0, 0])],
+    ["Ogg", "media/sample.ogg", "audio/ogg", Buffer.from([0x4f, 0x67, 0x67, 0x53, 0x00])],
+    ["WAV", "media/sample.wav", "audio/wav", Buffer.from([0x52, 0x49, 0x46, 0x46, 0x04, 0, 0, 0, 0x57, 0x41, 0x56, 0x45])],
+  ] as const)("accepts a bounded minimal %s signature", async (_label, path, mediaType, bytes) => {
+    const digest = await writeMediaBundle(root, path, mediaType, bytes);
+
+    await expect(new ImmutableTemplateBundleLoader(root).load(BUNDLE_ID, VERSION, digest)).resolves.toBeDefined();
+    expectAllOpenedHandlesClosed();
+  });
+
+  it.each([
+    ["AVIF", "media/sample.avif", "image/avif"],
+    ["MP4", "media/sample.mp4", "video/mp4"],
+    ["WebM", "media/sample.webm", "video/webm"],
+    ["MP3", "media/sample.mp3", "audio/mpeg"],
+    ["Ogg", "media/sample.ogg", "audio/ogg"],
+    ["WAV", "media/sample.wav", "audio/wav"],
+  ] as const)("rejects arbitrary bytes mislabeled as %s", async (label, path, mediaType) => {
+    const digest = await writeMediaBundle(root, path, mediaType, Buffer.from(`not a ${label} file`));
+
+    await expect(new ImmutableTemplateBundleLoader(root).load(BUNDLE_ID, VERSION, digest)).rejects.toThrow();
     expectAllOpenedHandlesClosed();
   });
 });

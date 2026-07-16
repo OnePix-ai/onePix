@@ -14,6 +14,11 @@ interface FileIdentity {
   readonly ino: number;
 }
 
+interface HandleState {
+  closed: boolean;
+  readonly handle: FileHandle;
+}
+
 interface DirectoryGuard {
   readonly handle: FileHandle;
   readonly identity: FileIdentity;
@@ -104,6 +109,7 @@ async function openDirectory(path: string, signal?: AbortSignal): Promise<Direct
     throw new BundleStorageError();
   }
   const handle = await open(path, constants.O_RDONLY | directoryFlag() | noFollowFlag());
+  const state: HandleState = { closed: false, handle };
   try {
     const opened = await handle.stat();
     const after = await lstat(path);
@@ -119,7 +125,11 @@ async function openDirectory(path: string, signal?: AbortSignal): Promise<Direct
     checkAbort(signal);
     return { handle, identity: { dev: opened.dev, ino: opened.ino }, path };
   } catch (error) {
-    await handle.close().catch(() => undefined);
+    try {
+      await closeHandles([state]);
+    } catch {
+      throw new BundleStorageError();
+    }
     throw error;
   }
 }
@@ -144,16 +154,22 @@ async function assertDirectoriesStable(guards: readonly DirectoryGuard[]): Promi
   }
 }
 
-async function closeHandles(handles: readonly FileHandle[]): Promise<void> {
-  let failed = false;
-  for (let index = handles.length - 1; index >= 0; index -= 1) {
-    try {
-      await handles[index]!.close();
-    } catch {
-      failed = true;
+async function closeHandles(handles: readonly HandleState[]): Promise<void> {
+  for (let attempt = 0; attempt < 2; attempt += 1) {
+    for (let index = handles.length - 1; index >= 0; index -= 1) {
+      const state = handles[index]!;
+      if (state.closed) {
+        continue;
+      }
+      try {
+        await state.handle.close();
+        state.closed = true;
+      } catch {
+        // A second bounded pass retries only handles that did not close.
+      }
     }
   }
-  if (failed) {
+  if (handles.some(({ closed }) => !closed)) {
     throw new BundleStorageError();
   }
 }
@@ -229,8 +245,7 @@ export async function openPinnedFile(
   expectedSize?: number,
   signal?: AbortSignal,
 ): Promise<OpenedPinnedFile> {
-  const handles: FileHandle[] = [];
-  let closed = false;
+  const handles: HandleState[] = [];
   try {
     checkAbort(signal);
     validateSegments(segments);
@@ -249,7 +264,7 @@ export async function openPinnedFile(
     for (const directory of directories) {
       const guard = await openDirectory(directory, signal);
       guards.push(guard);
-      handles.push(guard.handle);
+      handles.push({ closed: false, handle: guard.handle });
       await assertDirectoriesStable(guards);
     }
 
@@ -261,7 +276,7 @@ export async function openPinnedFile(
     await assertDirectoriesStable(guards);
     checkAbort(signal);
     const fileHandle = await open(target, constants.O_RDONLY | noFollowFlag());
-    handles.push(fileHandle);
+    handles.push({ closed: false, handle: fileHandle });
     const size = await assertOpenedFile(fileHandle, target, expectedIdentity, expectedSize);
     await assertDirectoriesStable(guards);
     const value = await readBounded(fileHandle, size, maxBytes, signal);
@@ -270,16 +285,18 @@ export async function openPinnedFile(
     checkAbort(signal);
 
     const close = async (): Promise<void> => {
-      if (closed) {
+      if (handles.every(({ closed }) => closed)) {
         return;
       }
-      closed = true;
       await closeHandles(handles);
     };
     return Object.freeze({ bytes: value.bytes, close, sha256: value.sha256 });
   } catch (error) {
-    closed = true;
-    await closeHandles(handles).catch(() => undefined);
+    try {
+      await closeHandles(handles);
+    } catch {
+      throw new BundleStorageError();
+    }
     if (error instanceof Error && error.name === "AbortError") {
       throw error;
     }
@@ -306,7 +323,7 @@ export class ContentAddressedBlobStore {
       signal,
     );
     if (opened.sha256 !== sha256) {
-      await opened.close().catch(() => undefined);
+      await opened.close();
       throw new BundleStorageError();
     }
     return Object.freeze({ bytes: opened.bytes, close: opened.close });
