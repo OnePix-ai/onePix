@@ -7,8 +7,10 @@ import { describe, expect, it } from "vitest";
 
 interface PackageBoundary {
   readonly allowedImports?: ReadonlySet<string>;
+  readonly excludedSourceDirectories?: ReadonlySet<string>;
   readonly forbidden: readonly RegExp[];
   readonly path: string;
+  readonly sourcePath?: string;
 }
 
 interface PackageManifest {
@@ -37,6 +39,33 @@ const boundaries: readonly PackageBoundary[] = [
     allowedImports: new Set(["@onepix/domain"]),
     forbidden: noForbiddenImports,
     path: "packages/application",
+  },
+  {
+    excludedSourceDirectories: new Set(["node"]),
+    forbidden: [electron, react, providerOrAgentFramework, fileSystemOrProcess],
+    path: "packages/resources",
+    sourcePath: "packages/resources/src",
+  },
+  {
+    forbidden: [electron, react, providerOrAgentFramework],
+    path: "packages/resources",
+    sourcePath: "packages/resources/src/node",
+  },
+  {
+    excludedSourceDirectories: new Set(["node"]),
+    forbidden: [electron, react, providerOrAgentFramework, fileSystemOrProcess],
+    path: "packages/media",
+    sourcePath: "packages/media/src",
+  },
+  {
+    forbidden: [electron, react, providerOrAgentFramework],
+    path: "packages/media",
+    sourcePath: "packages/media/src/node",
+  },
+  {
+    forbidden: [electron, react, providerOrAgentFramework, persistence, fileSystemOrProcess],
+    path: "packages/model-ports",
+    sourcePath: "packages/model-ports/src",
   },
   {
     allowedImports: new Set(["@onepix/application", "@onepix/domain", "node:crypto", "zod"]),
@@ -73,13 +102,16 @@ function packageName(specifier: string): string {
   return specifier.startsWith("@") ? segments.slice(0, 2).join("/") : segments[0]!;
 }
 
-async function sourceFiles(directory: string): Promise<readonly string[]> {
+async function sourceFiles(
+  directory: string,
+  excludedDirectories: ReadonlySet<string> = new Set(),
+): Promise<readonly string[]> {
   const entries = await readdir(directory, { withFileTypes: true });
   const nested = await Promise.all(
     entries.map(async (entry) => {
       const path = join(directory, entry.name);
       if (entry.isDirectory()) {
-        return sourceFiles(path);
+        return excludedDirectories.has(entry.name) ? [] : sourceFiles(path, excludedDirectories);
       }
       return entry.isFile() && /\.tsx?$/u.test(entry.name) ? [path] : [];
     }),
@@ -177,10 +209,13 @@ function importsFromSource(source: string): readonly string[] {
   return [...imports];
 }
 
-async function importedModules(directory: string): Promise<readonly string[]> {
+async function importedModules(
+  directory: string,
+  excludedDirectories?: ReadonlySet<string>,
+): Promise<readonly string[]> {
   const imports = new Set<string>();
   const packageRoot = resolve(directory, "..");
-  for (const path of await sourceFiles(directory)) {
+  for (const path of await sourceFiles(directory, excludedDirectories)) {
     for (const specifier of importsFromSource(await readFile(path, "utf8"))) {
       if (specifier.startsWith(".")) {
         const target = resolve(dirname(path), specifier);
@@ -217,7 +252,10 @@ function declaredDependencies(manifest: PackageManifest): ReadonlySet<string> {
 
 describe.each(boundaries)("$path dependency boundaries", (boundary) => {
   it("accepts only permitted source imports, including type-only and dynamic imports", async () => {
-    const imports = await importedModules(new URL(`${boundary.path}/src/`, root).pathname);
+    const imports = await importedModules(
+      new URL(`${boundary.sourcePath ?? `${boundary.path}/src`}/`, root).pathname,
+      boundary.excludedSourceDirectories,
+    );
 
     if (boundary.allowedImports !== undefined) {
       expect(imports.filter((specifier) => !boundary.allowedImports!.has(specifier))).toEqual([]);
@@ -228,7 +266,10 @@ describe.each(boundaries)("$path dependency boundaries", (boundary) => {
   });
 
   it("declares source dependencies and contains no forbidden manifest dependency", async () => {
-    const imports = await importedModules(new URL(`${boundary.path}/src/`, root).pathname);
+    const imports = await importedModules(
+      new URL(`${boundary.sourcePath ?? `${boundary.path}/src`}/`, root).pathname,
+      boundary.excludedSourceDirectories,
+    );
     const manifest = await loadManifest(boundary.path);
     const declared = declaredDependencies(manifest);
     const thirdPartyImports = imports.filter((specifier) => !specifier.startsWith("node:"));
@@ -237,11 +278,13 @@ describe.each(boundaries)("$path dependency boundaries", (boundary) => {
     if (boundary.allowedImports !== undefined) {
       expect([...declared].filter((specifier) => !boundary.allowedImports!.has(specifier))).toEqual([]);
     }
-    expect(
-      [...declared].filter((specifier) =>
-        boundary.forbidden.some((pattern) => pattern.test(specifier)),
-      ),
-    ).toEqual([]);
+    if (boundaries.findIndex((candidate) => candidate.path === boundary.path) === boundaries.indexOf(boundary)) {
+      expect(
+        [...declared].filter((specifier) =>
+          boundary.forbidden.some((pattern) => pattern.test(specifier)),
+        ),
+      ).toEqual([]);
+    }
   });
 });
 
