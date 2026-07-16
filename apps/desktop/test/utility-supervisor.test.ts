@@ -137,7 +137,12 @@ class FakeTimer implements SupervisorTimer {
 
 const startCommand = (requestId: string, taskId: string): UtilityCommand =>
   utilityCommandSchema.parse({
-    input: { source: `${taskId}.mov` },
+    input: {
+      input: { source: `${taskId}.mov` },
+      pipeline_id: "asset-based",
+      pipeline_version: "1.0.0",
+      schema_version: 1,
+    },
     request_id: requestId,
     schema_version: 1,
     task_id: taskId,
@@ -161,6 +166,28 @@ const cancelCommand = (requestId: string, taskId: string): UtilityCommand =>
     task_id: taskId,
     timestamp: "2026-07-11T12:00:00.000Z",
     type: "task.cancel",
+  });
+
+const completedEvent = (requestId: string, taskId: string): UtilityEvent =>
+  utilityEventSchema.parse({
+    event: {
+      event: {
+        output: null,
+        schema_version: 1,
+        sequence: 8,
+        timestamp: "2026-07-11T12:34:56.000Z",
+        type: "pipeline.completed",
+      },
+      journal_sequence: 10,
+      kind: "pipeline",
+      schema_version: 1,
+      task_id: taskId,
+    },
+    request_id: requestId,
+    schema_version: 1,
+    task_id: taskId,
+    timestamp: "2026-07-11T12:34:56.000Z",
+    type: "task.event",
   });
 
 function createHarness() {
@@ -514,6 +541,19 @@ describe("UtilitySupervisor", () => {
     expect(children[0]?.listenerCount()).toBe(0);
 
     unsubscribe();
+  });
+
+  it("does not re-interrupt a request after its persisted terminal event", () => {
+    const { children, supervisor } = createHarness();
+    const events: UtilityEvent[] = [];
+    supervisor.subscribe((event) => events.push(event));
+    supervisor.start();
+    supervisor.request(startCommand("request_done", "task_done"));
+    children[0]?.emitMessage(completedEvent("request_done", "task_done"));
+    children[0]?.exit(9);
+
+    expect(events.filter(({ type }) => type === "task.interrupted")).toEqual([]);
+    expect(events.some(({ type }) => type === "task.event")).toBe(true);
   });
 
   it("uses exponential restart delays capped at 30 seconds", () => {

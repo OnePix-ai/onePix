@@ -2,12 +2,57 @@ import {
   utilityEventSchema,
   type UtilityEvent,
 } from "@onepix/contracts";
+import type {
+  PipelineRequestV1,
+  TaskEventPayloadV1,
+  TaskEventRecordV1,
+  TaskId,
+  TaskRunV1,
+} from "@onepix/domain";
+import type { TaskCoordinator } from "@onepix/application";
 import { describe, expect, it } from "vitest";
 
 import {
+  createUtilityTaskEventPublisher,
   createUtilityRuntime,
+  UtilityPipelineExecutionAdapter,
   type UtilityPort,
 } from "../src/utility/runtime.js";
+
+const PIPELINE_REQUEST: PipelineRequestV1 = {
+  input: { files: ["/media/clip.mov"] },
+  pipeline_id: "asset-based",
+  pipeline_version: "1.0.0",
+  schema_version: 1,
+};
+
+async function settleBackground(): Promise<void> {
+  await new Promise<void>((resolve) => setImmediate(resolve));
+}
+
+class FakeCoordinator implements TaskCoordinator {
+  readonly calls: string[] = [];
+  interrupted: readonly TaskId[] = [];
+  startOperation: () => Promise<void> = async () => undefined;
+
+  async start(taskId: TaskId, request: PipelineRequestV1): Promise<void> {
+    this.calls.push(`start:${taskId}:${request.pipeline_id}@${request.pipeline_version}`);
+    await this.startOperation();
+  }
+
+  async cancel(taskId: TaskId): Promise<void> {
+    this.calls.push(`cancel:${taskId}`);
+  }
+
+  async resume(taskId: TaskId): Promise<void> {
+    this.calls.push(`resume:${taskId}`);
+  }
+
+  async interruptAll(): Promise<readonly TaskId[]> {
+    this.calls.push("interruptAll");
+    return this.interrupted;
+  }
+}
 
 class FakeUtilityPort implements UtilityPort {
   readonly posted: UtilityEvent[] = [];
@@ -170,6 +215,29 @@ describe("createUtilityRuntime", () => {
     expect(disposerCalls).toBe(1);
   });
 
+  it("detaches its listener when recovered readiness publication fails", async () => {
+    const coordinator = new FakeCoordinator();
+    let listenerAttached = false;
+    let disposerCalls = 0;
+    const port: UtilityPort = {
+      onMessage() {
+        listenerAttached = true;
+        return () => {
+          disposerCalls += 1;
+          listenerAttached = false;
+        };
+      },
+      postMessage() {
+        throw new Error("ready transport failed");
+      },
+    };
+
+    createUtilityRuntime(port, clock, { coordinator });
+    await settleBackground();
+    expect(listenerAttached).toBe(false);
+    expect(disposerCalls).toBe(1);
+  });
+
   it("never posts after disposal even when an adapter retains the listener", () => {
     const posted: UtilityEvent[] = [];
     let retainedListener: ((value: unknown) => void) | undefined;
@@ -193,5 +261,341 @@ describe("createUtilityRuntime", () => {
     });
 
     expect(posted.map(({ type }) => type)).toEqual(["health.ready"]);
+  });
+
+  it("recovers interrupted runs before readiness and dispatches exact typed task commands", async () => {
+    const port = new FakeUtilityPort();
+    const coordinator = new FakeCoordinator();
+    coordinator.interrupted = ["task_orphan"];
+    createUtilityRuntime(port, clock, { coordinator });
+
+    port.emit({
+      request_id: "health_before_recovery",
+      schema_version: 1,
+      timestamp: "2026-07-11T12:00:00.000Z",
+      type: "health.check",
+    });
+    expect(port.posted).toEqual([]);
+    await settleBackground();
+    expect(coordinator.calls).toEqual(["interruptAll"]);
+    expect(port.posted.map(({ type }) => type)).toEqual(["task.interrupted", "health.ready"]);
+
+    port.emit({
+      input: PIPELINE_REQUEST,
+      request_id: "request_start",
+      schema_version: 1,
+      task_id: "task_one",
+      timestamp: "2026-07-11T12:00:00.000Z",
+      type: "task.start",
+    });
+    port.emit({
+      request_id: "request_cancel",
+      schema_version: 1,
+      task_id: "task_one",
+      timestamp: "2026-07-11T12:00:00.000Z",
+      type: "task.cancel",
+    });
+    port.emit({
+      request_id: "request_resume",
+      schema_version: 1,
+      task_id: "task_two",
+      timestamp: "2026-07-11T12:00:00.000Z",
+      type: "task.resume",
+    });
+    await settleBackground();
+    expect(coordinator.calls).toEqual([
+      "interruptAll",
+      "start:task_one:asset-based@1.0.0",
+      "cancel:task_one",
+      "resume:task_two",
+    ]);
+  });
+
+  it("never calls the coordinator for malformed or nested task requests", async () => {
+    const port = new FakeUtilityPort();
+    const coordinator = new FakeCoordinator();
+    createUtilityRuntime(port, clock, { coordinator });
+    await settleBackground();
+
+    port.emit({
+      input: { input: PIPELINE_REQUEST, schema_version: 1 },
+      request_id: "request_nested",
+      schema_version: 1,
+      task_id: "task_one",
+      timestamp: "2026-07-11T12:00:00.000Z",
+      type: "task.start",
+    });
+    await settleBackground();
+    expect(coordinator.calls).toEqual(["interruptAll"]);
+    expect(port.posted.at(-1)).toMatchObject({
+      request_id: "request_nested",
+      type: "utility.error",
+    });
+  });
+
+  it("turns asynchronous coordinator failures into sanitized task.failed events", async () => {
+    const port = new FakeUtilityPort();
+    const coordinator = new FakeCoordinator();
+    coordinator.startOperation = async () => {
+      throw new Error("raw provider response: secret-upstream-body");
+    };
+    createUtilityRuntime(port, clock, { coordinator });
+    await settleBackground();
+
+    port.emit({
+      input: PIPELINE_REQUEST,
+      request_id: "request_failed",
+      schema_version: 1,
+      task_id: "task_failed",
+      timestamp: "2026-07-11T12:00:00.000Z",
+      type: "task.start",
+    });
+    await settleBackground();
+
+    expect(port.posted.at(-1)).toMatchObject({
+      error: { code: "WORKFLOW_FAILED", message: "Task execution failed", retryable: false },
+      request_id: "request_failed",
+      task_id: "task_failed",
+      type: "task.failed",
+    });
+    expect(JSON.stringify(port.posted.at(-1))).not.toContain("secret-upstream-body");
+  });
+
+  it("cancels active work and releases its listener on dispose", async () => {
+    const port = new FakeUtilityPort();
+    const coordinator = new FakeCoordinator();
+    let settleStart!: () => void;
+    coordinator.startOperation = () => new Promise<void>((resolve) => {
+      settleStart = resolve;
+    });
+    const runtime = createUtilityRuntime(port, clock, { coordinator });
+    await settleBackground();
+    port.emit({
+      input: PIPELINE_REQUEST,
+      request_id: "request_active",
+      schema_version: 1,
+      task_id: "task_active",
+      timestamp: "2026-07-11T12:00:00.000Z",
+      type: "task.start",
+    });
+    await Promise.resolve();
+
+    runtime.dispose();
+    await settleBackground();
+    expect(port.listenerCount()).toBe(0);
+    expect(coordinator.calls).toContain("cancel:task_active");
+    settleStart();
+  });
+
+  it("publishes only strict persisted TaskEvent records", async () => {
+    const port = new FakeUtilityPort();
+    const publisher = createUtilityTaskEventPublisher(port, clock);
+    const record: TaskEventRecordV1 = {
+      event: {
+        pipeline_id: "asset-based",
+        pipeline_version: "1.0.0",
+        schema_version: 1,
+        sequence: 0,
+        timestamp: "2026-07-11T12:34:56.000Z",
+        type: "pipeline.started",
+      },
+      journal_sequence: 0,
+      kind: "pipeline",
+      schema_version: 1,
+      task_id: "task_publish",
+    };
+
+    await publisher.publish(record);
+    expect(port.posted).toEqual([{
+      event: record,
+      request_id: "task_event_task_publish_0",
+      schema_version: 1,
+      task_id: "task_publish",
+      timestamp: "2026-07-11T12:34:56.000Z",
+      type: "task.event",
+    }]);
+  });
+});
+
+describe("UtilityPipelineExecutionAdapter", () => {
+  const failedRun: TaskRunV1 = {
+    created_at: "2026-07-11T12:00:00.000Z",
+    error: { code: "WORKFLOW_FAILED", message: "Pipeline execution failed", retryable: false },
+    pipeline_id: "asset-based",
+    pipeline_version: "1.0.0",
+    schema_version: 1,
+    status: "failed",
+    task_id: "task_resume",
+    updated_at: "2026-07-11T12:10:00.000Z",
+  };
+
+  function createExecutionHarness(definition: object | false = {}) {
+    const lookups: Array<[string, string]> = [];
+    const runCalls: unknown[] = [];
+    const resumeCalls: unknown[] = [];
+    const payloads: TaskEventPayloadV1[] = [];
+    const runs = new Map<TaskId, TaskRunV1>([[failedRun.task_id, failedRun]]);
+    const adapter = new UtilityPipelineExecutionAdapter({
+      clock: { now: () => new Date("2026-07-11T12:34:56.000Z") },
+      createRunner: (_observer) => ({
+        run: async (request) => {
+          runCalls.push(request);
+          return { output: { artifact: "done" } };
+        },
+        resume: async (request) => {
+          resumeCalls.push(request);
+          return { output: { artifact: "resumed" } };
+        },
+      }),
+      registry: {
+        get: (id, version) => {
+          lookups.push([id, version]);
+          return definition === false ? undefined : definition;
+        },
+      },
+      services: Object.freeze({}),
+      taskRuns: { loadRun: async (taskId) => runs.get(taskId) },
+    });
+    const observer = {
+      onEvent: async (payload: TaskEventPayloadV1) => {
+        payloads.push(payload);
+      },
+    };
+    return { adapter, lookups, observer, payloads, resumeCalls, runCalls };
+  }
+
+  it("looks up an exact pipeline identity and passes only request.input to the Runner", async () => {
+    const harness = createExecutionHarness();
+    await expect(harness.adapter.start("task_start", PIPELINE_REQUEST, harness.observer)).resolves.toEqual({
+      output: { artifact: "done" },
+      status: "completed",
+    });
+    expect(harness.lookups).toEqual([["asset-based", "1.0.0"]]);
+    expect(harness.runCalls).toEqual([expect.objectContaining({
+      input: PIPELINE_REQUEST.input,
+      taskId: "task_start",
+    })]);
+  });
+
+  it("returns and emits a sanitized PIPELINE_NOT_FOUND failure", async () => {
+    const harness = createExecutionHarness(false);
+    await expect(harness.adapter.start("task_missing", PIPELINE_REQUEST, harness.observer)).resolves.toMatchObject({
+      error: { code: "PIPELINE_NOT_FOUND", retryable: false },
+      status: "failed",
+    });
+    expect(harness.payloads).toEqual([
+      expect.objectContaining({
+        event: expect.objectContaining({
+          error: expect.objectContaining({ code: "PIPELINE_NOT_FOUND" }),
+          type: "pipeline.failed",
+        }),
+        kind: "pipeline",
+      }),
+    ]);
+    expect(harness.runCalls).toEqual([]);
+  });
+
+  it("aborts only the requested active task", async () => {
+    const signals = new Map<TaskId, AbortSignal>();
+    const adapter = new UtilityPipelineExecutionAdapter({
+      clock: { now: () => new Date("2026-07-11T12:34:56.000Z") },
+      createRunner: () => ({
+        run: async (request) => {
+          signals.set(request.taskId, request.signal);
+          await new Promise<void>((resolve) => request.signal.addEventListener("abort", () => resolve(), { once: true }));
+          throw { code: "TASK_CANCELLED", message: "Task cancelled", retryable: false };
+        },
+        resume: async () => ({ output: null }),
+      }),
+      registry: { get: () => ({}) },
+      services: {},
+      taskRuns: { loadRun: async () => undefined },
+    });
+    const observer = { onEvent: async () => undefined };
+    const first = adapter.start("task_alpha", PIPELINE_REQUEST, observer);
+    const second = adapter.start("task_beta", PIPELINE_REQUEST, observer);
+    await Promise.resolve();
+    await adapter.cancel("task_alpha");
+    expect(signals.get("task_alpha")?.aborted).toBe(true);
+    expect(signals.get("task_beta")?.aborted).toBe(false);
+    await adapter.cancel("task_beta");
+    await Promise.all([first, second]);
+  });
+
+  it("loads persisted pipeline identity for resume and sanitizes Runner failures", async () => {
+    const harness = createExecutionHarness();
+    await expect(harness.adapter.resume("task_resume", harness.observer)).resolves.toEqual({
+      output: { artifact: "resumed" },
+      status: "completed",
+    });
+    expect(harness.lookups).toEqual([["asset-based", "1.0.0"]]);
+    expect(harness.resumeCalls).toEqual([expect.objectContaining({ taskId: "task_resume" })]);
+
+    const failing = createExecutionHarness();
+    const adapter = new UtilityPipelineExecutionAdapter({
+      clock: { now: () => new Date("2026-07-11T12:34:56.000Z") },
+      createRunner: () => ({
+        run: async () => ({ output: null }),
+        resume: async () => {
+          throw new Error("raw provider response: secret-checkpoint-body");
+        },
+      }),
+      registry: { get: () => ({}) },
+      services: {},
+      taskRuns: { loadRun: async () => failedRun },
+    });
+    await expect(adapter.resume("task_resume", failing.observer)).resolves.toMatchObject({
+      error: { code: "WORKFLOW_FAILED", message: "Pipeline execution failed" },
+      status: "failed",
+    });
+    expect(JSON.stringify(failing.payloads)).not.toContain("secret-checkpoint-body");
+  });
+
+  it("emits a fallback failure when terminal observer publication rejects", async () => {
+    let deliveries = 0;
+    const payloads: TaskEventPayloadV1[] = [];
+    const adapter = new UtilityPipelineExecutionAdapter({
+      clock: { now: () => new Date("2026-07-11T12:34:56.000Z") },
+      createRunner: (observer) => ({
+        run: async () => {
+          await observer.onEvent({
+            event: {
+              output: null,
+              schema_version: 1,
+              sequence: 4,
+              timestamp: "2026-07-11T12:34:56.000Z",
+              type: "pipeline.completed",
+            },
+            kind: "pipeline",
+          });
+          return { output: null };
+        },
+        resume: async () => ({ output: null }),
+      }),
+      registry: { get: () => ({}) },
+      services: {},
+      taskRuns: { loadRun: async () => undefined },
+    });
+    const observer = {
+      onEvent: async (payload: TaskEventPayloadV1) => {
+        payloads.push(payload);
+        deliveries += 1;
+        if (deliveries === 1) {
+          throw new Error("task event transport failed");
+        }
+      },
+    };
+
+    await expect(adapter.start("task_publish_failure", PIPELINE_REQUEST, observer)).resolves.toMatchObject({
+      error: { code: "WORKFLOW_FAILED" },
+      status: "failed",
+    });
+    expect(payloads.map((payload) =>
+      payload.kind === "pipeline" ? payload.event.type : "trace"
+    )).toEqual([
+      "pipeline.completed",
+      "pipeline.failed",
+    ]);
+    expect(payloads[1]).toMatchObject({ event: { sequence: 5 } });
   });
 });

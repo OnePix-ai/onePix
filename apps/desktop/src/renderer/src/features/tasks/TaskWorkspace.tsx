@@ -220,7 +220,12 @@ export function TaskWorkspace({ api, utilityReady }: TaskWorkspaceProps): React.
     replaceTask({ action: "Starting task", id: current?.id ?? "pending", phase: "starting", progress: 0 });
 
     try {
-      const result = await api.task.start({ files: capturedFiles });
+      const result = await api.task.start({
+        input: { files: capturedFiles },
+        pipeline_id: "asset-based",
+        pipeline_version: "1.0.0",
+        schema_version: 1,
+      });
       if (!mounted.current || generation !== startGeneration.current) {
         cancelAbandonedTask(result.task_id);
         return;

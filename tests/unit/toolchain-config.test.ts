@@ -23,7 +23,11 @@ describe("desktop toolchain", () => {
       private: true,
     });
     expect(desktopPackage.dependencies).toMatchObject({
+      "@onepix/application": "workspace:*",
       "@onepix/contracts": "workspace:*",
+      "@onepix/domain": "workspace:*",
+      "@onepix/persistence": "workspace:*",
+      "@onepix/pipelines": "workspace:*",
       "lucide-react": "1.24.0",
       react: "19.2.7",
       "react-dom": "19.2.7",
@@ -56,7 +60,27 @@ describe("desktop toolchain", () => {
       }
     }
   });
+
+  it("bundles source-only workspace packages into Electron runtime entries", () => {
+    expect(externalizeExcludes(electronViteConfig.main?.build?.externalizeDeps)).toEqual([
+      "@onepix/application",
+      "@onepix/contracts",
+      "@onepix/domain",
+      "@onepix/persistence",
+      "@onepix/pipelines",
+    ]);
+    expect(externalizeExcludes(electronViteConfig.preload?.build?.externalizeDeps)).toEqual([
+      "@onepix/contracts",
+      "@onepix/domain",
+    ]);
+  });
 });
+
+function externalizeExcludes(value: unknown): unknown {
+  return typeof value === "object" && value !== null && "exclude" in value
+    ? value.exclude
+    : undefined;
+}
 
 function inputEntries(input: unknown): Array<[string, string]> {
   if (typeof input !== "object" || input === null || Array.isArray(input)) {

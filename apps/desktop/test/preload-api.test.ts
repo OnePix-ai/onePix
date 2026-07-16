@@ -9,6 +9,13 @@ import {
 
 type PortListener = (value: unknown) => void;
 
+const PIPELINE_REQUEST = {
+  input: { files: ["/media/clip.mov"] },
+  pipeline_id: "asset-based",
+  pipeline_version: "1.0.0",
+  schema_version: 1 as const,
+};
+
 interface Deferred<Value> {
   promise: Promise<Value>;
   reject(reason: unknown): void;
@@ -155,7 +162,7 @@ describe("createOnePixApi", () => {
 
     expect(unsubscribe).toBeTypeOf("function");
     await expect(api.health.get()).resolves.toEqual({});
-    await expect(api.task.start({ source: "clip.mov" })).resolves.toEqual({ task_id: "task_1" });
+    await expect(api.task.start(PIPELINE_REQUEST)).resolves.toEqual({ task_id: "task_1" });
     await expect(api.task.cancel("task_1")).resolves.toEqual({ task_id: "task_1" });
     await expect(api.task.resume("task_1")).resolves.toEqual({ task_id: "task_1" });
     await expect(api.settings.get()).resolves.toEqual({ theme: "dark" });
@@ -168,7 +175,7 @@ describe("createOnePixApi", () => {
       { channel: ipcChannels.healthGet, request: {} },
       {
         channel: ipcChannels.taskStart,
-        request: { input: { source: "clip.mov" }, schema_version: 1 },
+        request: { input: PIPELINE_REQUEST, schema_version: 1 },
       },
       { channel: ipcChannels.taskCancel, request: { task_id: "task_1" } },
       { channel: ipcChannels.taskResume, request: { task_id: "task_1" } },
@@ -199,6 +206,14 @@ describe("createOnePixApi", () => {
         "/private",
         "provider-secret",
       ]);
+      return true;
+    });
+    await expect(api.task.start({ source: "clip.mov" } as never)).rejects.toSatisfy((error: unknown) => {
+      expectFailure(error, "M1_PRELOAD_INVALID_REQUEST", "Invalid request");
+      return true;
+    });
+    await expect(api.task.start({ input: PIPELINE_REQUEST, schema_version: 1 } as never)).rejects.toSatisfy((error: unknown) => {
+      expectFailure(error, "M1_PRELOAD_INVALID_REQUEST", "Invalid request");
       return true;
     });
     expectSyncFailure(
@@ -236,7 +251,7 @@ describe("createOnePixApi", () => {
       error: { code: "M1_UTILITY_NOT_READY", message: "/private/provider-secret" },
       ok: false,
     };
-    await expect(api.task.start({ source: "clip.mov" })).rejects.toSatisfy((error: unknown) => {
+    await expect(api.task.start(PIPELINE_REQUEST)).rejects.toSatisfy((error: unknown) => {
       expectFailure(error, "M1_UTILITY_NOT_READY", "Service unavailable", [
         "/private",
         "provider-secret",

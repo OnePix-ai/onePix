@@ -28,3 +28,12 @@ export {
   requestSha256Schema,
 } from "./ports.js";
 export { sanitizeJsonObject, sanitizeJsonValue } from "./sanitize.js";
+export {
+  DefaultTaskCoordinator,
+  type PipelineExecutionObserver,
+  type PipelineExecutionOutcome,
+  type PipelineExecutionPort,
+  type TaskCoordinator,
+  type TaskCoordinatorDependencies,
+  type TaskEventPublisherPort,
+} from "./task-coordinator.js";

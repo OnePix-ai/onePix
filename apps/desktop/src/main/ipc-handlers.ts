@@ -6,6 +6,12 @@ import {
   type IpcChannel,
   type UtilityCommand,
 } from "@onepix/contracts";
+import {
+  pipelineStages,
+  type PipelineRequestV1,
+  type ProgressEvent,
+  type TaskEventRecordV1,
+} from "@onepix/domain";
 
 import {
   resolveTrustedSender,
@@ -79,6 +85,8 @@ interface Registration {
 interface SenderEntry {
   active: boolean;
   readonly frame: TrustedSenderSnapshot;
+  readonly pendingTaskEvents: Map<string, unknown[]>;
+  readonly readyTasks: Set<string>;
   readonly send: (channel: string, value: unknown) => void;
   readonly sender: IpcSender;
   readonly tasks: Set<string>;
@@ -97,6 +105,7 @@ class IpcFailure extends Error {
 const registrations = new WeakMap<IpcMainAdapter, HandlerRegistration>();
 const pendingCleanup = new WeakMap<IpcMainAdapter, Set<Dispose>>();
 const channels = Object.keys(ipcContract) as IpcChannel[];
+const MAX_PENDING_TASK_EVENTS = 64;
 
 function retainCleanup(ipcMain: IpcMainAdapter, action: Dispose): void {
   const actions = pendingCleanup.get(ipcMain) ?? new Set<Dispose>();
@@ -237,6 +246,7 @@ class HandlerRegistration implements Registration {
     frame: TrustedSenderSnapshot,
     send: (channel: string, value: unknown) => void,
     taskId: string,
+    ready = true,
   ): void {
     if (!this.#active || this.#isSenderDestroyed(sender)) {
       throw new IpcFailure("M1_IPC_UNAVAILABLE", "Service unavailable");
@@ -251,6 +261,9 @@ class HandlerRegistration implements Registration {
       current.frame.routingId === frame.routingId
     ) {
       current.tasks.add(taskId);
+      if (ready) {
+        this.#activateTaskSubscription(current, taskId);
+      }
       return;
     }
     if (current !== undefined) {
@@ -261,6 +274,8 @@ class HandlerRegistration implements Registration {
       active: true,
       disposers: [],
       frame,
+      pendingTaskEvents: new Map(),
+      readyTasks: new Set(),
       send,
       sender,
       tasks: new Set([taskId]),
@@ -292,6 +307,23 @@ class HandlerRegistration implements Registration {
       throw new IpcFailure("M1_IPC_UNAVAILABLE", "Service unavailable");
     }
     this.#entries.set(sender, entry);
+    if (ready) {
+      this.#activateTaskSubscription(entry, taskId);
+    }
+  }
+
+  #activateTaskSubscription(entry: SenderEntry, taskId: string): void {
+    entry.readyTasks.add(taskId);
+    const pending = entry.pendingTaskEvents.get(taskId) ?? [];
+    entry.pendingTaskEvents.delete(taskId);
+    for (const eventValue of pending) {
+      try {
+        entry.send(ipcChannels.taskSubscribe, eventValue);
+      } catch {
+        this.#invalidateEntry(entry);
+        throw new IpcFailure("M1_IPC_UNAVAILABLE", "Service unavailable");
+      }
+    }
   }
 
   #commandMetadata() {
@@ -351,12 +383,18 @@ class HandlerRegistration implements Registration {
         const taskId = this.#dependencies.nextTaskId();
         const command = parseCommand({
           ...this.#commandMetadata(),
-          input: (request as { input: Record<string, unknown> }).input,
+          input: (request as { input: PipelineRequestV1 }).input,
           task_id: taskId,
           type: "task.start",
         });
         this.#requireActive();
-        this.#dependencies.utility.request(command);
+        this.#addSubscription(sender, frame, send, taskId, false);
+        try {
+          this.#dependencies.utility.request(command);
+        } catch (error) {
+          this.#removeTaskCapture(sender, taskId);
+          throw error;
+        }
         return { task_id: taskId };
       }
       case ipcChannels.taskCancel:
@@ -442,10 +480,25 @@ class HandlerRegistration implements Registration {
       this.#entries.delete(entry.sender);
     }
     entry.tasks.clear();
+    entry.readyTasks.clear();
+    entry.pendingTaskEvents.clear();
     const disposers = entry.disposers;
     entry.disposers = [];
     for (const disposer of disposers.reverse()) {
       this.#runOrDefer(disposer);
+    }
+  }
+
+  #removeTaskCapture(sender: IpcSender, taskId: string): void {
+    const entry = this.#entries.get(sender);
+    if (entry === undefined) {
+      return;
+    }
+    entry.tasks.delete(taskId);
+    entry.readyTasks.delete(taskId);
+    entry.pendingTaskEvents.delete(taskId);
+    if (entry.tasks.size === 0) {
+      this.#invalidateEntry(entry);
     }
   }
 
@@ -461,19 +514,28 @@ class HandlerRegistration implements Registration {
     }
     if (
       !parsed.success ||
-      (parsed.data.type !== "task.event" && parsed.data.type !== "task.interrupted")
+      (
+        parsed.data.type !== "task.event" &&
+        parsed.data.type !== "task.failed" &&
+        parsed.data.type !== "task.interrupted"
+      )
     ) {
       return;
     }
+    const projected = parsed.data.type === "task.event"
+      ? projectTaskEvent(parsed.data.event)
+      : parsed.data.type === "task.failed"
+        ? { action: "Task failed", event_type: "failed", progress: 0 }
+        : {
+          action: "Utility restarting",
+          event_type: "interrupted",
+          progress: 0,
+        };
+    if (projected === undefined) {
+      return;
+    }
     const eventValue = {
-      event:
-        parsed.data.type === "task.event"
-          ? parsed.data.event
-          : {
-              action: "Utility restarting",
-              event_type: "interrupted",
-              progress: 0,
-            },
+      event: projected,
       task_id: parsed.data.task_id,
     };
     const eventSchema = ipcContract[ipcChannels.taskSubscribe].event;
@@ -505,6 +567,15 @@ class HandlerRegistration implements Registration {
         current.routingId !== entry.frame.routingId
       ) {
         this.#invalidateEntry(entry);
+        continue;
+      }
+      if (!entry.readyTasks.has(parsed.data.task_id)) {
+        const pending = entry.pendingTaskEvents.get(parsed.data.task_id) ?? [];
+        pending.push(eventValue);
+        if (pending.length > MAX_PENDING_TASK_EVENTS) {
+          pending.shift();
+        }
+        entry.pendingTaskEvents.set(parsed.data.task_id, pending);
         continue;
       }
       try {
@@ -575,6 +646,42 @@ class HandlerRegistration implements Registration {
       disposer();
     } catch {
       this.#deferredCleanup.add(disposer);
+    }
+  }
+}
+
+function projectTaskEvent(record: TaskEventRecordV1): ProgressEvent | undefined {
+  if (record.kind !== "pipeline") {
+    return undefined;
+  }
+  const event = record.event;
+  switch (event.type) {
+    case "pipeline.started":
+      return { action: "Pipeline started", event_type: "running", progress: 0 };
+    case "pipeline.resumed":
+      return { action: "Pipeline resumed", event_type: "running", progress: 0 };
+    case "pipeline.completed":
+      return { action: "Pipeline completed", event_type: "completed", progress: 1 };
+    case "pipeline.failed":
+      return { action: "Pipeline failed", event_type: "failed", progress: 0 };
+    case "pipeline.cancelled":
+      return { action: "Pipeline cancelled", event_type: "cancelled", progress: 0 };
+    case "stage.started":
+    case "stage.completed":
+    case "stage.progress": {
+      const stageIndex = pipelineStages.indexOf(event.stage);
+      const stageProgress = event.type === "stage.completed"
+        ? 1
+        : event.type === "stage.progress"
+          ? event.progress
+          : 0;
+      return {
+        action: event.type === "stage.progress" && event.detail !== undefined
+          ? event.detail
+          : event.stage.replaceAll("_", " "),
+        event_type: "progress",
+        progress: (stageIndex + stageProgress) / pipelineStages.length,
+      };
     }
   }
 }

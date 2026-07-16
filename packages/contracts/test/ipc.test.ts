@@ -12,6 +12,13 @@ import {
 } from "../src/index.js";
 
 describe("ipcContract", () => {
+  const pipelineRequest = {
+    input: { files: ["/media/clip.mov"] },
+    pipeline_id: "asset-based",
+    pipeline_version: "1.0.0",
+    schema_version: 1 as const,
+  };
+
   it("keeps the approved channel list closed", () => {
     expect(ipcChannels).toEqual({
       dialogSelectFiles: "dialog:select-files",
@@ -26,13 +33,25 @@ describe("ipcContract", () => {
     expect(Object.keys(ipcContract)).toEqual(Object.values(ipcChannels));
   });
 
-  it("keeps the task-start input opaque", () => {
+  it("accepts exactly one typed Pipeline request inside the task-start envelope", () => {
+    expect(
+      ipcContract[ipcChannels.taskStart].request.safeParse({
+        input: pipelineRequest,
+        schema_version: 1,
+      }).success,
+    ).toBe(true);
     expect(
       ipcContract[ipcChannels.taskStart].request.safeParse({
         input: { source: "clip.mov", steps: ["trim", "export"] },
         schema_version: 1,
       }).success,
-    ).toBe(true);
+    ).toBe(false);
+    expect(
+      ipcContract[ipcChannels.taskStart].request.safeParse({
+        input: { input: pipelineRequest, schema_version: 1 },
+        schema_version: 1,
+      }).success,
+    ).toBe(false);
   });
 
   it.each([
@@ -47,7 +66,7 @@ describe("ipcContract", () => {
     { channel: ipcChannels.taskResume, request: { task_id: "task_7f3e" } },
     {
       channel: ipcChannels.taskStart,
-      request: { input: { source: "clip.mov" }, schema_version: 1 },
+      request: { input: pipelineRequest, schema_version: 1 },
     },
     { channel: ipcChannels.taskSubscribe, request: { task_id: "task_7f3e" } },
   ])("rejects unknown keys on $channel requests", ({ channel, request }) => {
@@ -100,7 +119,12 @@ describe("ipcContract", () => {
     type StartResponse = IpcResponse<typeof ipcChannels.taskStart>;
 
     expectTypeOf<StartRequest>().toMatchTypeOf<{
-      input: Record<string, unknown>;
+      input: {
+        input: Record<string, unknown>;
+        pipeline_id: string;
+        pipeline_version: string;
+        schema_version: 1;
+      };
       schema_version: 1;
     }>();
     expectTypeOf<Extract<StartResponse, { ok: true }>>().toMatchTypeOf<{
@@ -116,6 +140,20 @@ describe("ipcContract", () => {
 describe("nested contract payloads", () => {
   const error = { code: "TASK_REJECTED", message: "Task cannot start" };
   const progressEvent = { event_type: "frame_step", progress: 0.25 };
+  const taskEventRecord = {
+    event: {
+      pipeline_id: "asset-based",
+      pipeline_version: "1.0.0",
+      schema_version: 1,
+      sequence: 0,
+      timestamp: "2026-07-11T12:34:56.000Z",
+      type: "pipeline.started",
+    },
+    journal_sequence: 0,
+    kind: "pipeline",
+    schema_version: 1,
+    task_id: "task_7f3e",
+  };
 
   it.each([
     {
@@ -148,10 +186,10 @@ describe("nested contract payloads", () => {
       },
     },
     {
-      name: "missing progressEventSchema event_type",
+      name: "unknown TaskEventRecord key",
       schema: utilityEventSchema,
       value: {
-        event: { progress: progressEvent.progress },
+        event: { ...taskEventRecord, unexpected: true },
         request_id: "request_7f3e",
         schema_version: 1,
         task_id: "task_7f3e",
@@ -175,6 +213,26 @@ describe("utility schemas", () => {
     schema_version: 1,
     timestamp: "2026-07-11T12:34:56.000Z",
   };
+  const pipelineRequest = {
+    input: { files: ["/media/clip.mov"] },
+    pipeline_id: "asset-based",
+    pipeline_version: "1.0.0",
+    schema_version: 1,
+  };
+  const taskEventRecord = {
+    event: {
+      pipeline_id: "asset-based",
+      pipeline_version: "1.0.0",
+      schema_version: 1,
+      sequence: 0,
+      timestamp: envelope.timestamp,
+      type: "pipeline.started",
+    },
+    journal_sequence: 0,
+    kind: "pipeline",
+    schema_version: 1,
+    task_id: "task_7f3e",
+  };
 
   it.each([
     { ...envelope, type: "health.check" },
@@ -182,7 +240,7 @@ describe("utility schemas", () => {
     { ...envelope, task_id: "task_7f3e", type: "task.resume" },
     {
       ...envelope,
-      input: { source: "clip.mov" },
+      input: pipelineRequest,
       task_id: "task_7f3e",
       type: "task.start",
     },
@@ -196,11 +254,17 @@ describe("utility schemas", () => {
     { ...envelope, type: "health.pong" },
     {
       ...envelope,
-      event: { event_type: "frame_step", progress: 0.25 },
+      event: taskEventRecord,
       task_id: "task_7f3e",
       type: "task.event",
     },
     { ...envelope, task_id: "task_7f3e", type: "task.interrupted" },
+    {
+      ...envelope,
+      error: { code: "WORKFLOW_FAILED", message: "Task execution failed", retryable: false },
+      task_id: "task_7f3e",
+      type: "task.failed",
+    },
     {
       ...envelope,
       error: { code: "INVALID_COMMAND", message: "Unsupported command" },
@@ -288,7 +352,7 @@ describe("utility schemas", () => {
     {
       name: "task.start without task_id",
       schema: utilityCommandSchema,
-      value: { ...envelope, input: {}, type: "task.start" },
+      value: { ...envelope, input: pipelineRequest, type: "task.start" },
     },
     {
       name: "task.start without input",
@@ -300,7 +364,7 @@ describe("utility schemas", () => {
       schema: utilityEventSchema,
       value: {
         ...envelope,
-        event: { event_type: "frame_step", progress: 0.25 },
+        event: taskEventRecord,
         type: "task.event",
       },
     },
@@ -308,6 +372,16 @@ describe("utility schemas", () => {
       name: "task.interrupted without task_id",
       schema: utilityEventSchema,
       value: { ...envelope, type: "task.interrupted" },
+    },
+    {
+      name: "task.failed with an unsanitized error",
+      schema: utilityEventSchema,
+      value: {
+        ...envelope,
+        error: { message: "raw provider response: secret" },
+        task_id: "task_7f3e",
+        type: "task.failed",
+      },
     },
     {
       name: "a command with an unknown key",

@@ -52,6 +52,7 @@ class FakeUtilityProcess implements ElectronUtilityProcess {
 
 describe("forkElectronUtilityChild", () => {
   const appRoot = resolve("fixtures", "onepix-app");
+  const userDataRoot = resolve("fixtures", "onepix-user-data");
 
   it("forks the built Utility entry with fixed Electron options", () => {
     const process = new FakeUtilityProcess();
@@ -63,12 +64,12 @@ describe("forkElectronUtilityChild", () => {
       },
     };
 
-    const child = forkElectronUtilityChild(appRoot, utilityProcess);
+    const child = forkElectronUtilityChild(appRoot, userDataRoot, utilityProcess);
 
     expect(calls).toEqual([
       [
         join(appRoot, "out", "main", "utility.js"),
-        [],
+        [userDataRoot],
         { serviceName: "onepix-utility", stdio: "pipe" },
       ],
     ]);
@@ -88,7 +89,7 @@ describe("forkElectronUtilityChild", () => {
   it("preserves a failed Electron kill result", () => {
     const process = new FakeUtilityProcess();
     process.killResult = false;
-    const child = forkElectronUtilityChild(appRoot, {
+    const child = forkElectronUtilityChild(appRoot, userDataRoot, {
       fork: () => process,
     });
 
@@ -101,7 +102,7 @@ describe("forkElectronUtilityChild", () => {
     const utilityProcess: UtilityProcessForkAdapter = {
       fork: () => process,
     };
-    const child = forkElectronUtilityChild(appRoot, utilityProcess);
+    const child = forkElectronUtilityChild(appRoot, userDataRoot, utilityProcess);
     const messages: unknown[] = [];
     const exits: Array<number | null> = [];
 
@@ -117,5 +118,20 @@ describe("forkElectronUtilityChild", () => {
     removeExit();
     removeExit();
     expect(process.offCalls.map(({ event }) => event)).toEqual(["message", "exit"]);
+  });
+
+  it.each([
+    "relative/user-data",
+    `${userDataRoot}/../escaped-user-data`,
+    `${userDataRoot}\u0000suffix`,
+  ])("rejects an untrusted user-data root before forking: %j", (invalidRoot) => {
+    let forks = 0;
+    expect(() => forkElectronUtilityChild(appRoot, invalidRoot, {
+      fork: () => {
+        forks += 1;
+        return new FakeUtilityProcess();
+      },
+    })).toThrow("Invalid user-data root");
+    expect(forks).toBe(0);
   });
 });

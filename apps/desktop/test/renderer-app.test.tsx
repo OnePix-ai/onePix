@@ -447,7 +447,12 @@ describe("onePix renderer workbench", () => {
     await screen.findByText("/canonical/captured.mov");
     await userEvent.click(screen.getByRole("button", { name: "Select files" }));
     await userEvent.click(screen.getByRole("button", { name: "Start task" }));
-    expect(harness.start).toHaveBeenCalledWith({ files: ["/canonical/captured.mov"] });
+    expect(harness.start).toHaveBeenCalledWith({
+      input: { files: ["/canonical/captured.mov"] },
+      pipeline_id: "asset-based",
+      pipeline_version: "1.0.0",
+      schema_version: 1,
+    });
 
     await act(async () => {
       pendingSelection.resolve(["/canonical/late.mov"]);

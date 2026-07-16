@@ -408,7 +408,7 @@ test("persists settings and encrypted credentials without echo", async ({
   expect(await filesContaining(profilePath, secret)).toEqual([]);
 });
 
-test("survives a Utility crash in the same main window", async ({
+test("survives a Utility crash after an empty-registry task failure", async ({
   electronApp,
   inputFilePath,
   page,
@@ -424,7 +424,8 @@ test("survives a Utility crash in the same main window", async ({
   await page.getByRole("button", { name: "Select files" }).click();
   await expect(page.getByText(inputFilePath)).toBeVisible();
   await page.getByRole("button", { name: "Start task" }).click();
-  await expect(page.locator(".task-status")).toHaveText("running");
+  await expect(page.locator(".task-status")).toHaveText("failed");
+  await expect(page.getByRole("heading", { name: "Pipeline failed" })).toBeVisible();
 
   const windowId = await currentWindowId(electronApp);
   expect(windowId).toBeGreaterThan(0);
@@ -439,8 +440,8 @@ test("survives a Utility crash in the same main window", async ({
     crash();
   });
 
-  await expect(page.locator(".task-status")).toHaveText("interrupted");
-  await expect(page.getByRole("heading", { name: "Utility restarting" })).toBeVisible();
+  await expect(page.locator(".task-status")).toHaveText("failed");
+  await expect(page.getByRole("heading", { name: "Pipeline failed" })).toBeVisible();
   expect(page.isClosed()).toBe(false);
   expect(
     await electronApp.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows().length),

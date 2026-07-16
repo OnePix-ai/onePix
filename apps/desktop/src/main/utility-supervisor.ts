@@ -332,6 +332,14 @@ export class UtilitySupervisor {
       return;
     }
 
+    if (isTerminalTaskEvent(parsed.data)) {
+      for (const [requestId, taskId] of this.#activeRequests) {
+        if (taskId === parsed.data.task_id) {
+          this.#activeRequests.delete(requestId);
+        }
+      }
+    }
+
     if (parsed.data.type === "health.ready") {
       if (parsed.data.request_id !== utilityStartupRequestId) {
         this.#reportInvalidMessage();
@@ -649,4 +657,18 @@ export class UtilitySupervisor {
     this.#state = "failed";
     this.#activeRequests.clear();
   }
+}
+
+function isTerminalTaskEvent(event: UtilityEvent): event is Extract<
+  UtilityEvent,
+  { type: "task.event" | "task.failed" }
+> {
+  if (event.type === "task.failed") {
+    return true;
+  }
+  return event.type === "task.event" &&
+    event.event.kind === "pipeline" &&
+    ["pipeline.cancelled", "pipeline.completed", "pipeline.failed"].includes(
+      event.event.event.type,
+    );
 }

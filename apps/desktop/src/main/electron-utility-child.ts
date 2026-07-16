@@ -29,6 +29,7 @@ export interface UtilityProcessForkAdapter {
 
 export function forkElectronUtilityChild(
   appRoot: string,
+  userDataRoot: string,
   utilityProcess: UtilityProcessForkAdapter,
 ): UtilityChild {
   if (
@@ -38,9 +39,16 @@ export function forkElectronUtilityChild(
   ) {
     throw new Error("Invalid application root");
   }
+  if (
+    !isAbsolute(userDataRoot) ||
+    normalize(userDataRoot) !== userDataRoot ||
+    userDataRoot.includes("\u0000")
+  ) {
+    throw new Error("Invalid user-data root");
+  }
   const process = utilityProcess.fork(
     join(appRoot, "out", "main", "utility.js"),
-    [],
+    [userDataRoot],
     {
       serviceName: "onepix-utility",
       stdio: "pipe",

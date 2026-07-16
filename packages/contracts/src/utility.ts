@@ -1,7 +1,11 @@
 import { z } from "zod";
+import {
+  onePixErrorRecordSchema,
+  pipelineRequestSchema,
+  taskEventRecordSchema,
+} from "@onepix/domain";
 
 import { ipcErrorSchema, taskIdSchema } from "./ipc.js";
-import { progressEventSchema } from "./progress-event.js";
 
 export const utilityStartupRequestId = "utility_startup";
 
@@ -12,7 +16,7 @@ const utilityEnvelope = {
 };
 
 const taskStartFields = {
-  input: z.record(z.string(), z.json()),
+  input: pipelineRequestSchema,
   task_id: taskIdSchema,
 };
 
@@ -34,7 +38,7 @@ export const utilityEventSchema = z.discriminatedUnion("type", [
   z
     .object({
       ...utilityEnvelope,
-      event: progressEventSchema,
+      event: taskEventRecordSchema,
       task_id: taskIdSchema,
       type: z.literal("task.event"),
     })
@@ -44,6 +48,14 @@ export const utilityEventSchema = z.discriminatedUnion("type", [
       ...utilityEnvelope,
       task_id: taskIdSchema,
       type: z.literal("task.interrupted"),
+    })
+    .strict(),
+  z
+    .object({
+      ...utilityEnvelope,
+      error: onePixErrorRecordSchema,
+      task_id: taskIdSchema,
+      type: z.literal("task.failed"),
     })
     .strict(),
   z

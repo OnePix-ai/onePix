@@ -188,8 +188,33 @@ class FakeUtility {
   }
 }
 
+const PIPELINE_REQUEST = {
+  input: { files: ["/media/clip.mov"] },
+  pipeline_id: "asset-based",
+  pipeline_version: "1.0.0",
+  schema_version: 1 as const,
+};
+
+const projectedTaskEvent = {
+  action: "Pipeline completed",
+  event_type: "completed",
+  progress: 1,
+};
+
 const validTaskEvent = {
-  event: { event_type: "progress", progress: 0.5 },
+  event: {
+    event: {
+      output: { artifact: "done" },
+      schema_version: 1 as const,
+      sequence: 8,
+      timestamp: "2026-07-12T00:00:00.000Z",
+      type: "pipeline.completed" as const,
+    },
+    journal_sequence: 10,
+    kind: "pipeline" as const,
+    schema_version: 1 as const,
+    task_id: "task_1",
+  },
   request_id: "request_1",
   schema_version: 1 as const,
   task_id: "task_1",
@@ -449,7 +474,7 @@ describe("registerIpcHandlers", () => {
     expect(harness.effects.settingsUpdate).toBe(0);
 
     const start = handlerFor(harness, ipcChannels.taskStart);
-    expect(await start(harness.event, { input: {}, schema_version: 1 })).toEqual({
+    expect(await start(harness.event, { input: PIPELINE_REQUEST, schema_version: 1 })).toEqual({
       error: { code: "M1_UTILITY_NOT_READY", message: "Service unavailable" },
       ok: false,
     });
@@ -466,17 +491,24 @@ describe("registerIpcHandlers", () => {
     registerIpcHandlers(harness.dependencies);
     const start = handlerFor(harness, ipcChannels.taskStart);
 
-    expect(await start(harness.event, { input: { source: "clip.mov" }, schema_version: 1 }))
+    expect(await start(harness.event, { input: PIPELINE_REQUEST, schema_version: 1 }))
       .toEqual({ ok: true, value: { task_id: "task_1" } });
     expect(harness.utility.commands).toHaveLength(1);
     expect(utilityCommandSchema.safeParse(harness.utility.commands[0]).success).toBe(true);
+    expect(harness.utility.commands[0]).toMatchObject({ input: PIPELINE_REQUEST });
+
+    expect(await start(harness.event, {
+      input: { input: PIPELINE_REQUEST, schema_version: 1 },
+      schema_version: 1,
+    })).toMatchObject({ error: { code: "M1_IPC_INVALID_REQUEST" }, ok: false });
+    expect(harness.utility.commands).toHaveLength(1);
 
     const invalid = createHarness({ ready: true });
     invalid.dependencies.nextTaskId = () => "INVALID TASK";
     registerIpcHandlers(invalid.dependencies);
     expect(
       await handlerFor(invalid, ipcChannels.taskStart)(invalid.event, {
-        input: {},
+        input: PIPELINE_REQUEST,
         schema_version: 1,
       }),
     ).toEqual({
@@ -580,9 +612,29 @@ describe("registerIpcHandlers", () => {
     expect(harness.sender.sent).toEqual([
       {
         channel: ipcChannels.taskSubscribe,
-        value: { event: validTaskEvent.event, task_id: "task_1" },
+        value: { event: projectedTaskEvent, task_id: "task_1" },
       },
     ]);
+  });
+
+  it("buffers a fast terminal event from task.start until the Renderer subscribes", async () => {
+    const harness = createHarness({ ready: true });
+    registerIpcHandlers(harness.dependencies);
+
+    await expect(handlerFor(harness, ipcChannels.taskStart)(harness.event, {
+      input: PIPELINE_REQUEST,
+      schema_version: 1,
+    })).resolves.toEqual({ ok: true, value: { task_id: "task_1" } });
+    harness.utility.emit(validTaskEvent);
+    expect(harness.sender.sent).toEqual([]);
+
+    await expect(handlerFor(harness, ipcChannels.taskSubscribe)(harness.event, {
+      task_id: "task_1",
+    })).resolves.toEqual({ ok: true, value: { task_id: "task_1" } });
+    expect(harness.sender.sent).toEqual([{
+      channel: ipcChannels.taskSubscribe,
+      value: { event: projectedTaskEvent, task_id: "task_1" },
+    }]);
   });
 
   it("maps a strict Utility interruption into the existing task event contract", async () => {
@@ -613,6 +665,31 @@ describe("registerIpcHandlers", () => {
         },
       },
     ]);
+  });
+
+  it("maps a sanitized Utility task failure into the existing task event contract", async () => {
+    const harness = createHarness({ ready: true });
+    registerIpcHandlers(harness.dependencies);
+    await handlerFor(harness, ipcChannels.taskSubscribe)(harness.event, {
+      task_id: "task_1",
+    });
+
+    harness.utility.emit({
+      error: { code: "WORKFLOW_FAILED", message: "Task execution failed", retryable: false },
+      request_id: "request_1",
+      schema_version: 1,
+      task_id: "task_1",
+      timestamp: "2026-07-12T00:00:00.000Z",
+      type: "task.failed",
+    });
+
+    expect(harness.sender.sent).toEqual([{
+      channel: ipcChannels.taskSubscribe,
+      value: {
+        event: { action: "Task failed", event_type: "failed", progress: 0 },
+        task_id: "task_1",
+      },
+    }]);
   });
 
   it("deduplicates sender-frame-task entries and removes them on navigation or destruction", async () => {

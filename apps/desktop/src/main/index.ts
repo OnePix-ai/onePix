@@ -162,11 +162,13 @@ async function bootstrap(): Promise<void> {
     },
   });
 
+  const userDataRoot = normalize(app.getPath("userData"));
   const supervisor = new UtilitySupervisor({
     clock: { now: () => new Date() },
     createChild: () =>
       forkElectronUtilityChild(
         appRoot,
+        userDataRoot,
         utilityProcess as unknown as UtilityProcessForkAdapter,
       ),
     onInvalidMessage: () => logger.warn("utility.invalid_event"),
@@ -190,7 +192,6 @@ async function bootstrap(): Promise<void> {
   }
 
   const ipcAdapter = new ElectronIpcMainAdapter(ipcMain);
-  const userDataRoot = normalize(app.getPath("userData"));
   const credentialService = new CredentialService(
     {
       decryptString: (ciphertext) =>

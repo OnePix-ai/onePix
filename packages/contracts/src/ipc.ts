@@ -1,5 +1,5 @@
 import { z } from "zod";
-import { taskIdSchema } from "@onepix/domain";
+import { pipelineRequestSchema, taskIdSchema } from "@onepix/domain";
 
 import { progressEventSchema } from "./progress-event.js";
 
@@ -35,7 +35,7 @@ const settingsValueSchema = z.object({ settings: settingsSchema }).strict();
 const taskStartRequestSchema = z
   .object({
     schema_version: z.literal(1),
-    input: z.record(z.string(), z.json()),
+    input: pipelineRequestSchema,
   })
   .strict();
 const taskEventSchema = z

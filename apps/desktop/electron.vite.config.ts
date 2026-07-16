@@ -11,7 +11,13 @@ export default defineConfig({
   main: {
     build: {
       externalizeDeps: {
-        exclude: ["@onepix/contracts"],
+        exclude: [
+          "@onepix/application",
+          "@onepix/contracts",
+          "@onepix/domain",
+          "@onepix/persistence",
+          "@onepix/pipelines",
+        ],
       },
       outDir: desktopPath("out/main"),
       rollupOptions: {
@@ -25,7 +31,7 @@ export default defineConfig({
   preload: {
     build: {
       externalizeDeps: {
-        exclude: ["@onepix/contracts"],
+        exclude: ["@onepix/contracts", "@onepix/domain"],
       },
       outDir: desktopPath("out/preload"),
       rollupOptions: {

@@ -89,9 +89,21 @@ importers:
 
   apps/desktop:
     dependencies:
+      '@onepix/application':
+        specifier: workspace:*
+        version: link:../../packages/application
       '@onepix/contracts':
         specifier: workspace:*
         version: link:../../packages/contracts
+      '@onepix/domain':
+        specifier: workspace:*
+        version: link:../../packages/domain
+      '@onepix/persistence':
+        specifier: workspace:*
+        version: link:../../packages/persistence
+      '@onepix/pipelines':
+        specifier: workspace:*
+        version: link:../../packages/pipelines
       lucide-react:
         specifier: 1.24.0
         version: 1.24.0(react@19.2.7)

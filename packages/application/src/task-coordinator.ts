@@ -1,0 +1,263 @@
+import {
+  onePixErrorRecordSchema,
+  pipelineRequestSchema,
+  taskIdSchema,
+  taskRunSchema,
+  type OnePixErrorRecord,
+  type PipelineRequestV1,
+  type TaskEventPayloadV1,
+  type TaskEventRecordV1,
+  type TaskId,
+  type TaskRunV1,
+} from "@onepix/domain";
+
+import type {
+  Clock,
+  EventJournalPort,
+  JsonValue,
+  TaskStore,
+} from "./ports.js";
+
+export type PipelineExecutionOutcome =
+  | { readonly status: "completed"; readonly output: JsonValue }
+  | { readonly status: "cancelled"; readonly error: OnePixErrorRecord }
+  | { readonly status: "failed"; readonly error: OnePixErrorRecord };
+
+export interface PipelineExecutionObserver {
+  onEvent(payload: TaskEventPayloadV1): Promise<void>;
+}
+
+export interface TaskEventPublisherPort {
+  publish(record: TaskEventRecordV1): Promise<void>;
+}
+
+export interface PipelineExecutionPort {
+  start(
+    taskId: TaskId,
+    request: PipelineRequestV1,
+    observer: PipelineExecutionObserver,
+  ): Promise<PipelineExecutionOutcome>;
+  cancel(taskId: TaskId): Promise<void>;
+  resume(taskId: TaskId, observer: PipelineExecutionObserver): Promise<PipelineExecutionOutcome>;
+}
+
+export interface TaskCoordinator {
+  start(taskId: TaskId, request: PipelineRequestV1): Promise<void>;
+  cancel(taskId: TaskId): Promise<void>;
+  resume(taskId: TaskId): Promise<void>;
+  interruptAll(): Promise<readonly TaskId[]>;
+}
+
+export interface TaskCoordinatorDependencies {
+  readonly clock: Clock;
+  readonly eventJournal: EventJournalPort;
+  readonly execution: PipelineExecutionPort;
+  readonly publisher: TaskEventPublisherPort;
+  readonly taskStore: TaskStore;
+}
+
+const inputError = Object.freeze(onePixErrorRecordSchema.parse({
+  code: "INPUT_INVALID",
+  message: "Invalid task request",
+  retryable: false,
+}));
+
+const executionError = Object.freeze(onePixErrorRecordSchema.parse({
+  code: "WORKFLOW_FAILED",
+  message: "Task execution failed",
+  retryable: false,
+}));
+
+interface ObserverState {
+  nextPipelineSequence: number;
+  terminalSeen: boolean;
+}
+
+export class DefaultTaskCoordinator implements TaskCoordinator {
+  readonly #active = new Set<TaskId>();
+  readonly #clock: Clock;
+  readonly #eventJournal: EventJournalPort;
+  readonly #execution: PipelineExecutionPort;
+  readonly #publisher: TaskEventPublisherPort;
+  readonly #taskStore: TaskStore;
+
+  constructor(dependencies: TaskCoordinatorDependencies) {
+    this.#clock = dependencies.clock;
+    this.#eventJournal = dependencies.eventJournal;
+    this.#execution = dependencies.execution;
+    this.#publisher = dependencies.publisher;
+    this.#taskStore = dependencies.taskStore;
+  }
+
+  async start(taskId: TaskId, request: PipelineRequestV1): Promise<void> {
+    const parsedTaskId = parseTaskId(taskId);
+    const parsedRequest = parsePipelineRequest(request);
+    if (this.#active.has(parsedTaskId)) {
+      throw inputError;
+    }
+    this.#active.add(parsedTaskId);
+    const timestamp = this.#clock.now().toISOString();
+    const running = parseRun({
+      created_at: timestamp,
+      pipeline_id: parsedRequest.pipeline_id,
+      pipeline_version: parsedRequest.pipeline_version,
+      schema_version: 1,
+      status: "running",
+      task_id: parsedTaskId,
+      updated_at: timestamp,
+    });
+
+    try {
+      await this.#taskStore.saveRun(running);
+      await this.#executeAndPersist(
+        running,
+        (observer) => this.#execution.start(parsedTaskId, parsedRequest, observer),
+      );
+    } finally {
+      this.#active.delete(parsedTaskId);
+    }
+  }
+
+  async cancel(taskId: TaskId): Promise<void> {
+    await this.#execution.cancel(parseTaskId(taskId));
+  }
+
+  async resume(taskId: TaskId): Promise<void> {
+    const parsedTaskId = parseTaskId(taskId);
+    if (this.#active.has(parsedTaskId)) {
+      throw inputError;
+    }
+    const previous = await this.#taskStore.loadRun(parsedTaskId);
+    if (previous === undefined || (previous.status !== "failed" && previous.status !== "interrupted")) {
+      throw inputError;
+    }
+    this.#active.add(parsedTaskId);
+    const running = parseRun({
+      ...previous,
+      error: undefined,
+      status: "running",
+      updated_at: this.#clock.now().toISOString(),
+    });
+
+    try {
+      await this.#taskStore.saveRun(running);
+      await this.#executeAndPersist(
+        running,
+        (observer) => this.#execution.resume(parsedTaskId, observer),
+      );
+    } finally {
+      this.#active.delete(parsedTaskId);
+    }
+  }
+
+  async interruptAll(): Promise<readonly TaskId[]> {
+    const active = [...this.#active].sort();
+    for (const taskId of active) {
+      try {
+        await this.#execution.cancel(taskId);
+      } catch {
+        // Persisted interruption recovery still runs when an adapter is already gone.
+      }
+    }
+    return Object.freeze([
+      ...(await this.#taskStore.markUnfinishedInterrupted(this.#clock.now().toISOString())),
+    ]);
+  }
+
+  async #executeAndPersist(
+    running: TaskRunV1,
+    execute: (observer: PipelineExecutionObserver) => Promise<PipelineExecutionOutcome>,
+  ): Promise<void> {
+    const state: ObserverState = { nextPipelineSequence: 0, terminalSeen: false };
+    const observer = this.#createObserver(running.task_id, state);
+    let outcome: PipelineExecutionOutcome;
+    try {
+      outcome = normalizeOutcome(await execute(observer));
+    } catch {
+      outcome = { error: executionError, status: "failed" };
+      if (!state.terminalSeen) {
+        await observer.onEvent({
+          event: {
+            error: executionError,
+            schema_version: 1,
+            sequence: state.nextPipelineSequence,
+            timestamp: this.#clock.now().toISOString(),
+            type: "pipeline.failed",
+          },
+          kind: "pipeline",
+        });
+      }
+    }
+
+    const terminal = parseRun({
+      ...running,
+      ...(outcome.status === "completed" ? {} : { error: outcome.error }),
+      status: outcome.status,
+      updated_at: this.#clock.now().toISOString(),
+    });
+    await this.#taskStore.saveRun(terminal);
+  }
+
+  #createObserver(taskId: TaskId, state: ObserverState): PipelineExecutionObserver {
+    return {
+      onEvent: async (payload) => {
+        if (payload.kind === "pipeline") {
+          state.nextPipelineSequence = Math.max(
+            state.nextPipelineSequence,
+            payload.event.sequence + 1,
+          );
+        }
+        const record = await this.#eventJournal.append(taskId, payload);
+        await this.#publisher.publish(record);
+        if (payload.kind === "pipeline") {
+          state.terminalSeen = [
+            "pipeline.cancelled",
+            "pipeline.completed",
+            "pipeline.failed",
+          ].includes(payload.event.type);
+        }
+      },
+    };
+  }
+}
+
+function normalizeOutcome(value: PipelineExecutionOutcome): PipelineExecutionOutcome {
+  if (value.status === "completed") {
+    return value;
+  }
+  const parsedError = onePixErrorRecordSchema.safeParse(value.error);
+  if (!parsedError.success || (value.status !== "cancelled" && value.status !== "failed")) {
+    throw executionError;
+  }
+  return Object.freeze({ error: Object.freeze(parsedError.data), status: value.status });
+}
+
+function parsePipelineRequest(value: unknown): PipelineRequestV1 {
+  try {
+    const result = pipelineRequestSchema.safeParse(value);
+    if (result.success) return result.data;
+  } catch {
+    // Candidate values and parser details stay behind the Application boundary.
+  }
+  throw inputError;
+}
+
+function parseRun(value: unknown): TaskRunV1 {
+  try {
+    const result = taskRunSchema.safeParse(value);
+    if (result.success) return Object.freeze(result.data);
+  } catch {
+    // Fixed generic failure below.
+  }
+  throw executionError;
+}
+
+function parseTaskId(value: unknown): TaskId {
+  try {
+    const result = taskIdSchema.safeParse(value);
+    if (result.success) return result.data;
+  } catch {
+    // Fixed generic failure below.
+  }
+  throw inputError;
+}
