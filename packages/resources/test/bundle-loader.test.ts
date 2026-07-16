@@ -1227,6 +1227,12 @@ describe("immutable template bundle loading", () => {
     ["transformed loca without glyf", woff2Fixture([
       { tagIndex: 11, transformLength: 0 },
     ])],
+    ["known null loca without glyf", woff2Fixture([
+      { tagIndex: 11, transformVersion: 3 },
+    ])],
+    ["explicit null loca without glyf", woff2Fixture([
+      { explicitTag: "loca", tagIndex: 63, transformVersion: 3 },
+    ])],
     ["a zero transformed glyf length", woff2Fixture([
       { tagIndex: 10, transformLength: 0 },
       { tagIndex: 11, transformLength: 0 },

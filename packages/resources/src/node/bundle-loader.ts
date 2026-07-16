@@ -477,10 +477,9 @@ function isWoff2(bytes: Uint8Array): boolean {
       }
     }
     if (hasTransformedHmtx && glyf === undefined) return false;
-    if (glyf !== undefined && loca !== undefined &&
-      (glyf.directoryIndex >= loca.directoryIndex || glyf.transformed !== loca.transformed)) return false;
+    if (loca !== undefined && (glyf === undefined ||
+      glyf.directoryIndex >= loca.directoryIndex || glyf.transformed !== loca.transformed)) return false;
     if (glyf?.transformed === true && loca?.transformed !== true) return false;
-    if (loca?.transformed === true && glyf?.transformed !== true) return false;
   }
   if (isCollection) {
     const collectionEnd = readWoff2CollectionDirectory(bytes, offset, tables);
