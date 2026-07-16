@@ -45,4 +45,5 @@ export {
   type AgentPlanResult,
   type AgentRuntimePort,
 } from "./runtime.js";
+export { isSecretBearingKey, isSecretBearingString } from "./safety.js";
 export { agentTraceSchema, type AgentTraceEventV1 } from "./trace.js";

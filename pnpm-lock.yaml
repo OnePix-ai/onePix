@@ -29,6 +29,9 @@ importers:
       '@onepix/pipelines':
         specifier: workspace:*
         version: link:packages/pipelines
+      '@onepix/skills':
+        specifier: workspace:*
+        version: link:packages/skills
       '@onepix/tools':
         specifier: workspace:*
         version: link:packages/tools
@@ -143,6 +146,21 @@ importers:
       '@onepix/domain':
         specifier: workspace:*
         version: link:../domain
+      zod:
+        specifier: 4.4.3
+        version: 4.4.3
+
+  packages/skills:
+    dependencies:
+      '@onepix/agent-contracts':
+        specifier: workspace:*
+        version: link:../agent-contracts
+      '@onepix/domain':
+        specifier: workspace:*
+        version: link:../domain
+      '@onepix/tools':
+        specifier: workspace:*
+        version: link:../tools
       zod:
         specifier: 4.4.3
         version: 4.4.3

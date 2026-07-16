@@ -16,9 +16,11 @@ import {
   type ToolDefinition,
   type ToolSchema,
 } from "@onepix/tools";
+import { SkillRegistry, type SkillManifestV1 } from "@onepix/skills";
 
 const rootPackageJsonPath = fileURLToPath(new URL("../../package.json", import.meta.url));
 const toolsPackageJsonPath = fileURLToPath(new URL("../../packages/tools/package.json", import.meta.url));
+const skillsPackageJsonPath = fileURLToPath(new URL("../../packages/skills/package.json", import.meta.url));
 
 function readJson(path: string): unknown {
   return JSON.parse(readFileSync(path, "utf8"));
@@ -139,5 +141,62 @@ describe("Tool boundary contract for downstream Skill registry", () => {
     expect(() => toolExecutionRequestSchema.parse({ ...valid, tool: { ...valid.tool, version: "1" } })).toThrow();
     expect(() => toolExecutionRequestSchema.parse({ ...valid, replay: "auto", idempotency_key: "key", extra: true })).toThrow();
     expect(ToolExecutor).toBeTypeOf("function");
+  });
+});
+
+describe("declarative Skill boundary", () => {
+  test("publishes only the approved data-contract dependencies", () => {
+    const rootPackage = readJson(rootPackageJsonPath) as { devDependencies?: Record<string, string> };
+    const skillsPackage = readJson(skillsPackageJsonPath) as { dependencies?: Record<string, string> };
+
+    expect(rootPackage.devDependencies?.["@onepix/skills"]).toBe("workspace:*");
+    expect(skillsPackage.dependencies).toEqual({
+      "@onepix/agent-contracts": "workspace:*",
+      "@onepix/domain": "workspace:*",
+      "@onepix/tools": "workspace:*",
+      zod: "4.4.3",
+    });
+  });
+
+  test("exports immutable data-only manifests without Tool execution surfaces", () => {
+    type Reference = { readonly id: string; readonly version: ContractVersion };
+    const definition: ToolDefinition<Reference, Reference> = {
+      approval: "never",
+      async execute(input) {
+        return input;
+      },
+      id: "text.generate",
+      idempotency: "safe",
+      inputSchema: toolReferenceSchema,
+      outputSchema: toolReferenceSchema,
+      sideEffect: "none",
+      version: "1.0.0",
+    };
+    const manifest = {
+      allowed_tools: [{ id: "text.generate", version: "1.0.0" }],
+      id: "storyboard.compose",
+      input_schema: { type: "string" },
+      instructions: "Compose a storyboard.",
+      output_schema: { type: "string" },
+      schema_version: 1,
+      version: "1.0.0",
+    } as const;
+    const registry = new SkillRegistry(new ToolRegistry([definition]), [manifest]);
+    const resolved: SkillManifestV1 = registry.resolve({
+      id: "storyboard.compose",
+      version: "1.0.0",
+    }) as SkillManifestV1;
+
+    expect(resolved).toEqual(manifest);
+    expect("execute" in resolved).toBe(false);
+    expect("inputSchema" in resolved).toBe(false);
+    expect("outputSchema" in resolved).toBe(false);
+    expect(Object.isFrozen(resolved)).toBe(true);
+    if (false) {
+      // @ts-expect-error Skills are declarative and expose no execution function.
+      void resolved.execute;
+      // @ts-expect-error Registered Skill snapshots are immutable.
+      resolved.instructions = "mutated";
+    }
   });
 });
