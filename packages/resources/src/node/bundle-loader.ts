@@ -666,7 +666,7 @@ function isOgg(bytes: Uint8Array): boolean {
     const sequence = readUint32LittleEndian(bytes, offset + 18);
     if ((headerType & ~0x07) !== 0 || pageSerial === undefined || sequence === undefined) return false;
     if (pages === 0) {
-      if (!bos || continued || pageSerial === 0 || sequence !== 0) return false;
+      if (!bos || continued || sequence !== 0) return false;
       serial = pageSerial;
     } else if (bos || pageSerial !== serial || sequence !== pages || continued !== priorPageContinues) {
       return false;

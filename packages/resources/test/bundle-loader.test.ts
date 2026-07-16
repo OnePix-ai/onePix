@@ -1133,6 +1133,18 @@ describe("immutable template bundle loading", () => {
     expectAllOpenedHandlesClosed();
   });
 
+  it("accepts a valid Ogg audio page with stream serial zero", async () => {
+    const digest = await writeMediaBundle(
+      root,
+      "media/sample.ogg",
+      "audio/ogg",
+      oggPage(opusIdentification(), 0x02, 0, 0),
+    );
+
+    await expect(new ImmutableTemplateBundleLoader(root).load(BUNDLE_ID, VERSION, digest)).resolves.toBeDefined();
+    expectAllOpenedHandlesClosed();
+  });
+
   it("accepts consecutive pages from one Ogg logical stream without requiring EOS", async () => {
     const bytes = Buffer.concat([
       oggPage(opusIdentification()),
@@ -1167,7 +1179,6 @@ describe("immutable template bundle loading", () => {
       0x02,
       0,
     )],
-    ["a zero stream serial number", oggPage(opusIdentification(), 0x02, 0, 0)],
     ["a changed stream serial number", Buffer.concat([
       oggPage(opusIdentification()),
       oggPageWithLacing(Buffer.from([0]), [1], 0, 1, 2),
