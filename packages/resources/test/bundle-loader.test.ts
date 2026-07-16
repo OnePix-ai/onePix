@@ -273,8 +273,74 @@ function minimalWoff2(): Uint8Array {
   return bytes;
 }
 
+function encode255Uint16(value: number): Uint8Array {
+  if (value < 253) return Buffer.from([value]);
+  if (value <= 505) return Buffer.from([255, value - 253]);
+  if (value <= 761) return Buffer.from([254, value - 506]);
+  return Buffer.from([253, value >> 8, value & 0xff]);
+}
+
+interface Woff2CollectionOptions {
+  readonly fontEntries?: readonly { readonly flavor?: number; readonly indices: readonly number[] }[];
+  readonly globalNumTables?: number;
+  readonly numFonts?: number;
+  readonly version?: number;
+}
+
+function minimalWoff2Collection(options: Woff2CollectionOptions = {}): Uint8Array {
+  const globalNumTables = options.globalNumTables ?? 2;
+  const fontEntries = options.fontEntries ?? [{ indices: [0, 1] }];
+  const tableDirectory = Buffer.alloc(globalNumTables * 2);
+  for (let index = 0; index < globalNumTables; index += 1) {
+    tableDirectory[index * 2] = 0x01;
+    tableDirectory[index * 2 + 1] = 0x01;
+  }
+  const collectionDirectory = Buffer.concat([
+    uint32BigEndian(options.version ?? 0x0001_0000),
+    encode255Uint16(options.numFonts ?? fontEntries.length),
+    ...fontEntries.flatMap(({ flavor = 0x0001_0000, indices }) => [
+      encode255Uint16(indices.length),
+      uint32BigEndian(flavor),
+      ...indices.map(encode255Uint16),
+    ]),
+  ]);
+  const bytes = Buffer.concat([
+    Buffer.alloc(48),
+    tableDirectory,
+    collectionDirectory,
+    Buffer.from([0]),
+  ]);
+  bytes.write("wOF2", 0);
+  bytes.write("ttcf", 4);
+  bytes.writeUInt32BE(bytes.byteLength, 8);
+  bytes.writeUInt16BE(globalNumTables, 12);
+  bytes.writeUInt32BE(12 + globalNumTables * 16, 16);
+  bytes.writeUInt32BE(1, 20);
+  return bytes;
+}
+
+function woff2CollectionWithOptionalBlocks(): Uint8Array {
+  const base = minimalWoff2Collection();
+  const bytes = Buffer.concat([base, Buffer.from([1, 2])]);
+  bytes.writeUInt32BE(bytes.byteLength, 8);
+  bytes.writeUInt32BE(base.byteLength, 28);
+  bytes.writeUInt32BE(1, 32);
+  bytes.writeUInt32BE(1, 36);
+  bytes.writeUInt32BE(base.byteLength + 1, 40);
+  bytes.writeUInt32BE(1, 44);
+  return bytes;
+}
+
 function minimalWebm(): Uint8Array {
-  return Buffer.from([0x1a, 0x45, 0xdf, 0xa3, 0x80, 0x18, 0x53, 0x80, 0x67, 0x80]);
+  return webmWithHeader(Buffer.from([0x42, 0x82, 0x84, 0x77, 0x65, 0x62, 0x6d]));
+}
+
+function webmWithHeader(header: Uint8Array, headerSize = 0x80 | header.byteLength): Uint8Array {
+  return Buffer.concat([
+    Buffer.from([0x1a, 0x45, 0xdf, 0xa3, headerSize]),
+    header,
+    Buffer.from([0x18, 0x53, 0x80, 0x67, 0x80]),
+  ]);
 }
 
 function minimalMp3(): Uint8Array {
@@ -283,12 +349,81 @@ function minimalMp3(): Uint8Array {
   return bytes;
 }
 
-function minimalOgg(): Uint8Array {
-  const bytes = Buffer.alloc(29);
+function oggPage(packet: Uint8Array, headerType = 0x02, sequence = 0): Uint8Array {
+  const lacing: number[] = [];
+  for (let remaining = packet.byteLength; remaining >= 255; remaining -= 255) lacing.push(255);
+  lacing.push(packet.byteLength % 255);
+  return oggPageWithLacing(packet, lacing, headerType, sequence);
+}
+
+function oggPageWithLacing(body: Uint8Array, lacing: readonly number[], headerType: number, sequence: number): Uint8Array {
+  const bytes = Buffer.alloc(27 + lacing.length + body.byteLength);
   bytes.write("OggS", 0);
-  bytes[26] = 1;
-  bytes[27] = 1;
+  bytes[5] = headerType;
+  bytes.writeUInt32LE(1, 14);
+  bytes.writeUInt32LE(sequence, 18);
+  bytes[26] = lacing.length;
+  bytes.set(lacing, 27);
+  bytes.set(body, 27 + lacing.length);
   return bytes;
+}
+
+function opusIdentification(): Uint8Array {
+  const packet = Buffer.alloc(19);
+  packet.write("OpusHead", 0);
+  packet[8] = 1;
+  packet[9] = 2;
+  packet.writeUInt16LE(312, 10);
+  packet.writeUInt32LE(48_000, 12);
+  return packet;
+}
+
+function vorbisIdentification(): Uint8Array {
+  const packet = Buffer.alloc(30);
+  packet[0] = 1;
+  packet.write("vorbis", 1);
+  packet[11] = 2;
+  packet.writeUInt32LE(48_000, 12);
+  packet[28] = 0xb8;
+  packet[29] = 1;
+  return packet;
+}
+
+function speexIdentification(): Uint8Array {
+  const packet = Buffer.alloc(80);
+  packet.write("Speex   ", 0);
+  packet.write("speex-1.2rc1", 8);
+  packet.writeInt32LE(1, 28);
+  packet.writeInt32LE(80, 32);
+  packet.writeInt32LE(16_000, 36);
+  packet.writeInt32LE(1, 40);
+  packet.writeInt32LE(4, 44);
+  packet.writeInt32LE(1, 48);
+  packet.writeInt32LE(-1, 52);
+  packet.writeInt32LE(320, 56);
+  packet.writeInt32LE(1, 64);
+  return packet;
+}
+
+function flacIdentification(): Uint8Array {
+  const packet = Buffer.alloc(51);
+  packet[0] = 0x7f;
+  packet.write("FLAC", 1);
+  packet[5] = 1;
+  packet.writeUInt16BE(1, 7);
+  packet.write("fLaC", 9);
+  packet.writeUIntBE(34, 14, 3);
+  packet.writeUInt16BE(16, 17);
+  packet.writeUInt16BE(16, 19);
+  packet[27] = 0x0a;
+  packet[28] = 0xc4;
+  packet[29] = 0x42;
+  packet[30] = 0xf0;
+  return packet;
+}
+
+function minimalOgg(): Uint8Array {
+  return oggPage(opusIdentification());
 }
 
 function minimalWav(): Uint8Array {
@@ -646,6 +781,125 @@ describe("immutable template bundle loading", () => {
     const bytes = Buffer.from(minimalPng());
     bytes.writeUInt32BE(0x8000_0000, 16);
     const digest = await writeMediaBundle(root, "media/sample.png", "image/png", bytes);
+
+    await expect(new ImmutableTemplateBundleLoader(root).load(BUNDLE_ID, VERSION, digest)).rejects.toThrow();
+    expectAllOpenedHandlesClosed();
+  });
+
+  it.each([
+    ["TTC 1.0", minimalWoff2Collection()],
+    ["TTC 2.0", minimalWoff2Collection({ version: 0x0002_0000 })],
+    ["collection with optional blocks", woff2CollectionWithOptionalBlocks()],
+    ["all 255UInt16 encodings", minimalWoff2Collection({
+      fontEntries: [{ indices: [252, 253, 505, 506, 762] }],
+      globalNumTables: 763,
+    })],
+  ])("accepts a valid WOFF2 %s collection directory", async (_label, bytes) => {
+    const digest = await writeMediaBundle(root, "media/sample.woff2", "font/woff2", bytes);
+
+    await expect(new ImmutableTemplateBundleLoader(root).load(BUNDLE_ID, VERSION, digest)).resolves.toBeDefined();
+    expectAllOpenedHandlesClosed();
+  });
+
+  it("accepts an Ogg Opus identification packet continued onto a second page", async () => {
+    const packet = Buffer.alloc(276);
+    packet.set(opusIdentification());
+    packet[9] = 255;
+    packet[18] = 1;
+    packet[19] = 1;
+    const bytes = Buffer.concat([
+      oggPageWithLacing(packet.subarray(0, 255), [255], 0x02, 0),
+      oggPageWithLacing(packet.subarray(255), [21], 0x01, 1),
+    ]);
+    const digest = await writeMediaBundle(root, "media/sample.ogg", "audio/ogg", bytes);
+
+    await expect(new ImmutableTemplateBundleLoader(root).load(BUNDLE_ID, VERSION, digest)).resolves.toBeDefined();
+    expectAllOpenedHandlesClosed();
+  });
+
+  it.each([
+    ["unsupported collection version", minimalWoff2Collection({ version: 0x0003_0000 })],
+    ["zero fonts", minimalWoff2Collection({ fontEntries: [], numFonts: 0 })],
+    ["zero tables in a font", minimalWoff2Collection({ fontEntries: [{ indices: [] }] })],
+    ["out-of-range table index", minimalWoff2Collection({ fontEntries: [{ indices: [0, 2] }] })],
+    ["duplicate table index", minimalWoff2Collection({ fontEntries: [{ indices: [0, 0] }] })],
+    ["impossible font count", minimalWoff2Collection({ fontEntries: [], numFonts: 65_535 })],
+  ])("rejects WOFF2 with %s", async (_label, bytes) => {
+    const digest = await writeMediaBundle(root, "media/sample.woff2", "font/woff2", bytes);
+
+    await expect(new ImmutableTemplateBundleLoader(root).load(BUNDLE_ID, VERSION, digest)).rejects.toThrow();
+    expectAllOpenedHandlesClosed();
+  });
+
+  it("rejects a truncated WOFF2 collection entry", async () => {
+    const valid = minimalWoff2Collection();
+    const bytes = Buffer.concat([valid.subarray(0, 63), valid.subarray(64)]);
+    bytes.writeUInt32BE(bytes.byteLength, 8);
+    const digest = await writeMediaBundle(root, "media/sample.woff2", "font/woff2", bytes);
+
+    await expect(new ImmutableTemplateBundleLoader(root).load(BUNDLE_ID, VERSION, digest)).rejects.toThrow();
+    expectAllOpenedHandlesClosed();
+  });
+
+  it.each([
+    ["matroska DocType", webmWithHeader(Buffer.from([0x42, 0x82, 0x88, ...Buffer.from("matroska")]))],
+    ["missing DocType", webmWithHeader(Buffer.from([0x42, 0x86, 0x81, 0x01]))],
+    ["duplicate DocType", webmWithHeader(Buffer.from([
+      0x42, 0x82, 0x84, ...Buffer.from("webm"),
+      0x42, 0x82, 0x84, ...Buffer.from("webm"),
+    ]))],
+    ["malformed DocType", webmWithHeader(Buffer.from([0x42, 0x82, 0x83, ...Buffer.from("web")]))],
+    ["unknown-size EBML header", webmWithHeader(Buffer.alloc(0), 0xff)],
+    ["out-of-bounds EBML child", webmWithHeader(Buffer.from([0x42, 0x82, 0x88, ...Buffer.from("webm")]))],
+    ["no following Segment", minimalWebm().slice(0, -5)],
+  ])("rejects WebM with %s", async (_label, bytes) => {
+    const digest = await writeMediaBundle(root, "media/sample.webm", "video/webm", bytes);
+
+    await expect(new ImmutableTemplateBundleLoader(root).load(BUNDLE_ID, VERSION, digest)).rejects.toThrow();
+    expectAllOpenedHandlesClosed();
+  });
+
+  it.each([
+    ["Opus", opusIdentification()],
+    ["Vorbis", vorbisIdentification()],
+    ["Speex", speexIdentification()],
+    ["FLAC", flacIdentification()],
+  ])("accepts a structurally valid Ogg %s identification packet", async (_label, packet) => {
+    const digest = await writeMediaBundle(root, "media/sample.ogg", "audio/ogg", oggPage(packet));
+
+    await expect(new ImmutableTemplateBundleLoader(root).load(BUNDLE_ID, VERSION, digest)).resolves.toBeDefined();
+    expectAllOpenedHandlesClosed();
+  });
+
+  it.each([
+    ["arbitrary packet", oggPage(Buffer.from("not audio"))],
+    ["Theora packet", oggPage(Buffer.from([0x80, ...Buffer.from("theora")]))],
+    ["non-BOS first page", oggPage(opusIdentification(), 0)],
+    ["nonzero first sequence", oggPage(opusIdentification(), 0x02, 1)],
+    ["reserved header-type bits", oggPage(opusIdentification(), 0x82)],
+    ["nonzero stream version", (() => {
+      const bytes = Buffer.from(oggPage(opusIdentification()));
+      bytes[4] = 1;
+      return bytes;
+    })()],
+    ["incomplete first packet", (() => {
+      const body = Buffer.alloc(255);
+      body.write("OpusHead", 0);
+      const bytes = Buffer.alloc(27 + 1 + body.byteLength);
+      bytes.write("OggS", 0);
+      bytes[5] = 0x02;
+      bytes.writeUInt32LE(1, 14);
+      bytes[26] = 1;
+      bytes[27] = 255;
+      bytes.set(body, 28);
+      return bytes;
+    })()],
+    ["malformed Opus", oggPage(opusIdentification().subarray(0, 18))],
+    ["malformed Vorbis", oggPage(Buffer.from(vorbisIdentification()).fill(0, 29, 30))],
+    ["malformed Speex", oggPage(Buffer.from(speexIdentification()).fill(0, 32, 36))],
+    ["malformed FLAC", oggPage(Buffer.from(flacIdentification()).fill(0, 14, 17))],
+  ])("rejects Ogg audio with %s", async (_label, bytes) => {
+    const digest = await writeMediaBundle(root, "media/sample.ogg", "audio/ogg", bytes);
 
     await expect(new ImmutableTemplateBundleLoader(root).load(BUNDLE_ID, VERSION, digest)).rejects.toThrow();
     expectAllOpenedHandlesClosed();

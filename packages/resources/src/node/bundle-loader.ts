@@ -295,6 +295,8 @@ function isWoff(bytes: Uint8Array): boolean {
 
 interface Base128Result { readonly next: number; readonly value: number }
 
+interface Uint255Result { readonly next: number; readonly value: number }
+
 function readBase128(bytes: Uint8Array, offset: number): Base128Result | undefined {
   let value = 0;
   for (let count = 0; count < 5; count += 1) {
@@ -304,6 +306,49 @@ function readBase128(bytes: Uint8Array, offset: number): Base128Result | undefin
     if ((byte & 0x80) === 0) return { next: offset + count + 1, value };
   }
   return undefined;
+}
+
+function read255Uint16(bytes: Uint8Array, offset: number): Uint255Result | undefined {
+  const code = bytes[offset];
+  if (code === undefined) return undefined;
+  if (code === 253) {
+    const value = readUint16BigEndian(bytes, offset + 1);
+    return value === undefined ? undefined : { next: offset + 3, value };
+  }
+  if (code === 255) {
+    const next = bytes[offset + 1];
+    return next === undefined ? undefined : { next: offset + 2, value: next + 253 };
+  }
+  if (code === 254) {
+    const next = bytes[offset + 1];
+    return next === undefined ? undefined : { next: offset + 2, value: next + 506 };
+  }
+  return { next: offset + 1, value: code };
+}
+
+function readWoff2CollectionDirectory(bytes: Uint8Array, offset: number, globalNumTables: number): number | undefined {
+  const version = readUint32BigEndian(bytes, offset);
+  if (version !== 0x0001_0000 && version !== 0x0002_0000) return undefined;
+  const numFonts = read255Uint16(bytes, offset + 4);
+  if (numFonts === undefined || numFonts.value === 0 ||
+    numFonts.value > Math.floor((bytes.byteLength - numFonts.next) / 6)) return undefined;
+  let cursor = numFonts.next;
+  for (let fontIndex = 0; fontIndex < numFonts.value; fontIndex += 1) {
+    const numTables = read255Uint16(bytes, cursor);
+    if (numTables === undefined || numTables.value === 0 || numTables.value > globalNumTables) return undefined;
+    cursor = numTables.next;
+    const flavorEnd = boundedEnd(cursor, 4, bytes.byteLength);
+    if (flavorEnd === undefined || numTables.value > bytes.byteLength - flavorEnd) return undefined;
+    cursor = flavorEnd;
+    const indices = new Set<number>();
+    for (let tableIndex = 0; tableIndex < numTables.value; tableIndex += 1) {
+      const index = read255Uint16(bytes, cursor);
+      if (index === undefined || index.value >= globalNumTables || indices.has(index.value)) return undefined;
+      indices.add(index.value);
+      cursor = index.next;
+    }
+  }
+  return cursor;
 }
 
 function isWoff2(bytes: Uint8Array): boolean {
@@ -334,6 +379,11 @@ function isWoff2(bytes: Uint8Array): boolean {
       if (transformedLength === undefined) return false;
       offset = transformedLength.next;
     }
+  }
+  if (hasAscii(bytes, 4, "ttcf")) {
+    const collectionEnd = readWoff2CollectionDirectory(bytes, offset, numTables);
+    if (collectionEnd === undefined) return false;
+    offset = collectionEnd;
   }
   const compressedEnd = boundedEnd(offset, compressedSize, bytes.byteLength);
   if (compressedEnd === undefined) return false;
@@ -398,6 +448,25 @@ function isIsoBmff(bytes: Uint8Array, kind: "avif" | "mp4"): boolean {
 
 interface EbmlSize { readonly length: number; readonly unknown: boolean; readonly value: number }
 
+interface EbmlId { readonly length: number; readonly value: number }
+
+function readEbmlId(bytes: Uint8Array, offset: number): EbmlId | undefined {
+  const first = bytes[offset];
+  if (first === undefined || first === 0) return undefined;
+  let length = 1;
+  let marker = 0x80;
+  while ((first & marker) === 0) {
+    marker >>= 1;
+    length += 1;
+  }
+  if (length > 4 || offset + length > bytes.byteLength) return undefined;
+  let value = first;
+  for (let index = 1; index < length; index += 1) {
+    value = value * 256 + bytes[offset + index]!;
+  }
+  return { length, value };
+}
+
 function readEbmlSize(bytes: Uint8Array, offset: number): EbmlSize | undefined {
   const first = bytes[offset];
   if (first === undefined || first === 0) return undefined;
@@ -424,7 +493,24 @@ function isWebm(bytes: Uint8Array): boolean {
   const ebmlSize = readEbmlSize(bytes, 4);
   if (ebmlSize === undefined || ebmlSize.unknown) return false;
   const ebmlEnd = boundedEnd(4 + ebmlSize.length, ebmlSize.value, bytes.byteLength);
-  if (ebmlEnd === undefined || !startsWith(bytes.subarray(ebmlEnd), [0x18, 0x53, 0x80, 0x67])) return false;
+  if (ebmlEnd === undefined) return false;
+  let offset = 4 + ebmlSize.length;
+  let sawDocType = false;
+  while (offset < ebmlEnd) {
+    const id = readEbmlId(bytes, offset);
+    if (id === undefined) return false;
+    const size = readEbmlSize(bytes, offset + id.length);
+    if (size === undefined || size.unknown) return false;
+    const dataOffset = offset + id.length + size.length;
+    const elementEnd = boundedEnd(dataOffset, size.value, ebmlEnd);
+    if (elementEnd === undefined) return false;
+    if (id.value === 0x4282) {
+      if (sawDocType || size.value !== 4 || !hasAscii(bytes, dataOffset, "webm")) return false;
+      sawDocType = true;
+    }
+    offset = elementEnd;
+  }
+  if (!sawDocType || !startsWith(bytes.subarray(ebmlEnd), [0x18, 0x53, 0x80, 0x67])) return false;
   const segmentSize = readEbmlSize(bytes, ebmlEnd + 4);
   if (segmentSize === undefined) return false;
   if (segmentSize.unknown) return true;
@@ -473,11 +559,98 @@ function isMp3(bytes: Uint8Array): boolean {
   return boundedEnd(offset, frameLength, bytes.byteLength) !== undefined;
 }
 
+function readInt32LittleEndian(bytes: Uint8Array, offset: number): number | undefined {
+  const value = readUint32LittleEndian(bytes, offset);
+  return value === undefined ? undefined : value > 0x7fff_ffff ? value - 0x1_0000_0000 : value;
+}
+
+function isOpusIdentification(packet: Uint8Array, length: number): boolean {
+  const version = packet[8];
+  const channels = packet[9];
+  if (!hasAscii(packet, 0, "OpusHead") || version === undefined || version === 0 || version > 15 ||
+    channels === undefined || channels === 0 || length < 19) return false;
+  const mappingFamily = packet[18];
+  if (mappingFamily === 0) return length === 19 && channels <= 2;
+  if (mappingFamily === undefined || length !== 21 + channels) return false;
+  const streams = packet[19]!;
+  const coupledStreams = packet[20]!;
+  if (streams === 0 || coupledStreams > streams || streams + coupledStreams > 255) return false;
+  for (let index = 0; index < channels; index += 1) {
+    const mapping = packet[21 + index]!;
+    if (mapping !== 255 && mapping >= streams + coupledStreams) return false;
+  }
+  return true;
+}
+
+function isVorbisIdentification(packet: Uint8Array, length: number): boolean {
+  if (length !== 30 || packet[0] !== 1 || !hasAscii(packet, 1, "vorbis") ||
+    readUint32LittleEndian(packet, 7) !== 0 || packet[11] === 0 ||
+    readUint32LittleEndian(packet, 12) === 0 || packet[29] !== 1) return false;
+  const blockSizes = packet[28]!;
+  const smallBlock = blockSizes & 0x0f;
+  const largeBlock = blockSizes >> 4;
+  return smallBlock >= 6 && largeBlock <= 13 && smallBlock <= largeBlock;
+}
+
+function isSpeexIdentification(packet: Uint8Array, length: number): boolean {
+  const versionId = readInt32LittleEndian(packet, 28);
+  const headerSize = readInt32LittleEndian(packet, 32);
+  const rate = readInt32LittleEndian(packet, 36);
+  const mode = readInt32LittleEndian(packet, 40);
+  const modeVersion = readInt32LittleEndian(packet, 44);
+  const channels = readInt32LittleEndian(packet, 48);
+  const bitrate = readInt32LittleEndian(packet, 52);
+  const frameSize = readInt32LittleEndian(packet, 56);
+  const vbr = readInt32LittleEndian(packet, 60);
+  const framesPerPacket = readInt32LittleEndian(packet, 64);
+  const extraHeaders = readInt32LittleEndian(packet, 68);
+  return length === 80 && hasAscii(packet, 0, "Speex   ") &&
+    versionId === 1 && headerSize === 80 && rate !== undefined && rate > 0 &&
+    mode !== undefined && mode >= 0 && mode <= 2 && modeVersion !== undefined && modeVersion >= 0 &&
+    channels !== undefined && channels > 0 && channels <= 2 &&
+    bitrate !== undefined && (bitrate === -1 || bitrate > 0) &&
+    frameSize !== undefined && frameSize > 0 && (vbr === 0 || vbr === 1) &&
+    framesPerPacket !== undefined && framesPerPacket > 0 &&
+    extraHeaders !== undefined && extraHeaders >= 0 &&
+    readInt32LittleEndian(packet, 72) === 0 && readInt32LittleEndian(packet, 76) === 0;
+}
+
+function isFlacIdentification(packet: Uint8Array, length: number): boolean {
+  const headerPackets = readUint16BigEndian(packet, 7);
+  const metadataLength = packet[14] === undefined ? undefined :
+    packet[14]! * 0x10000 + packet[15]! * 0x100 + packet[16]!;
+  const minimumBlockSize = readUint16BigEndian(packet, 17);
+  const maximumBlockSize = readUint16BigEndian(packet, 19);
+  const sampleRate = packet[27] === undefined ? 0 :
+    packet[27]! * 0x1000 + packet[28]! * 0x10 + (packet[29]! >> 4);
+  return length === 51 && packet[0] === 0x7f && hasAscii(packet, 1, "FLAC") &&
+    packet[5] === 1 && packet[6] === 0 && headerPackets !== undefined && headerPackets > 0 &&
+    hasAscii(packet, 9, "fLaC") && packet[13] === 0 && metadataLength === 34 &&
+    minimumBlockSize !== undefined && minimumBlockSize >= 16 &&
+    maximumBlockSize !== undefined && maximumBlockSize >= minimumBlockSize &&
+    sampleRate > 0;
+}
+
+function isOggAudioIdentification(packet: Uint8Array, length: number): boolean {
+  return isOpusIdentification(packet, length) ||
+    isVorbisIdentification(packet, length) ||
+    isSpeexIdentification(packet, length) ||
+    isFlacIdentification(packet, length);
+}
+
 function isOgg(bytes: Uint8Array): boolean {
   let offset = 0;
   let pages = 0;
+  let firstPacketLength = 0;
+  let firstPacketComplete = false;
+  const firstPacketPrefix = new Uint8Array(276);
   while (offset < bytes.byteLength) {
     if (!hasAscii(bytes, offset, "OggS") || bytes[offset + 4] !== 0 || offset + 27 > bytes.byteLength) return false;
+    const headerType = bytes[offset + 5]!;
+    const sequence = readUint32LittleEndian(bytes, offset + 18);
+    if ((headerType & ~0x07) !== 0) return false;
+    if (pages === 0 && ((headerType & 0x02) === 0 || (headerType & 0x01) !== 0 || sequence !== 0)) return false;
+    if (pages > 0 && !firstPacketComplete && (headerType & 0x01) === 0) return false;
     const segmentCount = bytes[offset + 26]!;
     const bodyOffset = offset + 27 + segmentCount;
     if (bodyOffset > bytes.byteLength) return false;
@@ -485,10 +658,25 @@ function isOgg(bytes: Uint8Array): boolean {
     for (let index = 0; index < segmentCount; index += 1) bodyLength += bytes[offset + 27 + index]!;
     const pageEnd = boundedEnd(bodyOffset, bodyLength, bytes.byteLength);
     if (pageEnd === undefined) return false;
+    let bodyCursor = bodyOffset;
+    for (let index = 0; index < segmentCount; index += 1) {
+      const lace = bytes[offset + 27 + index]!;
+      if (!firstPacketComplete) {
+        const copied = Math.min(lace, firstPacketPrefix.byteLength - Math.min(firstPacketLength, firstPacketPrefix.byteLength));
+        if (copied > 0) firstPacketPrefix.set(bytes.subarray(bodyCursor, bodyCursor + copied), firstPacketLength);
+        firstPacketLength += lace;
+        if (!Number.isSafeInteger(firstPacketLength)) return false;
+        if (lace < 255) {
+          if (!isOggAudioIdentification(firstPacketPrefix, firstPacketLength)) return false;
+          firstPacketComplete = true;
+        }
+      }
+      bodyCursor += lace;
+    }
     offset = pageEnd;
     pages += 1;
   }
-  return pages > 0;
+  return pages > 0 && firstPacketComplete;
 }
 
 function isWav(bytes: Uint8Array): boolean {
