@@ -3,7 +3,7 @@ import { constants, lstatSync, realpathSync } from "node:fs";
 import { lstat, open, type FileHandle } from "node:fs/promises";
 import { isAbsolute, join, relative, resolve, sep } from "node:path";
 
-export const MAX_TEMPLATE_BLOB_BYTES = 64 * 1_024 * 1_024;
+export const MAX_TEMPLATE_BLOB_BYTES = 32 * 1_024 * 1_024;
 export const MAX_TEMPLATE_MANIFEST_BYTES = 1 * 1_024 * 1_024;
 
 const READ_CHUNK_BYTES = 64 * 1_024;

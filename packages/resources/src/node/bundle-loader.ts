@@ -1,5 +1,3 @@
-import { extname } from "node:path";
-
 import { compareUtf8Path, type LogicalPath } from "../resource-policy/path.js";
 import { validateTemplateCss, validateTemplateHtml } from "../template-bundle/content-policy.js";
 import { computeTemplateBundleDigest } from "../template-bundle/digest.js";
@@ -10,33 +8,16 @@ import {
 } from "../template-bundle/schema.js";
 import {
   ContentAddressedBlobStore,
+  MAX_TEMPLATE_BLOB_BYTES,
   MAX_TEMPLATE_MANIFEST_BYTES,
   openPinnedFile,
   pinResourcesRoot,
 } from "./blob-store.js";
 
-const MAX_TEMPLATE_BUNDLE_BYTES = 256 * 1_024 * 1_024;
+const MAX_TEMPLATE_BUNDLE_BYTES = 96 * 1_024 * 1_024;
 const bundleIdPattern = /^onepix\.[1-9][0-9]*x[1-9][0-9]*\.[a-z0-9]+(?:-[a-z0-9]+)*$/u;
 const semanticVersionPattern = /^(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)(?:-(?:0|[1-9][0-9]*|[0-9]*[a-zA-Z-][0-9a-zA-Z-]*)(?:\.(?:0|[1-9][0-9]*|[0-9]*[a-zA-Z-][0-9a-zA-Z-]*))*)?$/u;
 const sha256Pattern = /^[a-f0-9]{64}$/u;
-
-const extensionMediaTypes = new Map<string, TemplateFileRecord["mediaType"]>([
-  [".avif", "image/avif"],
-  [".css", "text/css"],
-  [".html", "text/html"],
-  [".jpeg", "image/jpeg"],
-  [".jpg", "image/jpeg"],
-  [".mp3", "audio/mpeg"],
-  [".mp4", "video/mp4"],
-  [".ogg", "audio/ogg"],
-  [".png", "image/png"],
-  [".svg", "image/svg+xml"],
-  [".wav", "audio/wav"],
-  [".webm", "video/webm"],
-  [".webp", "image/webp"],
-  [".woff", "font/woff"],
-  [".woff2", "font/woff2"],
-]);
 
 export interface LoadedTemplateFile {
   readonly license: string;
@@ -351,6 +332,18 @@ function readWoff2CollectionDirectory(bytes: Uint8Array, offset: number, globalN
   return cursor;
 }
 
+function align4Offset(offset: number): number {
+  return offset + ((4 - (offset % 4)) % 4);
+}
+
+function hasZeroPadding(bytes: Uint8Array, start: number, end: number): boolean {
+  if (end < start || end > bytes.byteLength) return false;
+  for (let offset = start; offset < end; offset += 1) {
+    if (bytes[offset] !== 0) return false;
+  }
+  return true;
+}
+
 function isWoff2(bytes: Uint8Array): boolean {
   const declaredLength = readUint32BigEndian(bytes, 8);
   const numTables = readUint16BigEndian(bytes, 12);
@@ -392,10 +385,26 @@ function isWoff2(bytes: Uint8Array): boolean {
   const metaOriginalLength = readUint32BigEndian(bytes, 36)!;
   const privateOffset = readUint32BigEndian(bytes, 40)!;
   const privateLength = readUint32BigEndian(bytes, 44)!;
-  if (metaOffset === 0 ? metaLength !== 0 || metaOriginalLength !== 0 : metaOriginalLength === 0 || !hasBoundedOptionalBlock(bytes, metaOffset, metaLength, compressedEnd)) return false;
-  if (!hasBoundedOptionalBlock(bytes, privateOffset, privateLength, compressedEnd)) return false;
-  const finalEnd = Math.max(compressedEnd, metaOffset + metaLength, privateOffset + privateLength);
-  return finalEnd === bytes.byteLength;
+  const hasMetadata = metaOffset !== 0;
+  if (hasMetadata ? metaLength === 0 || metaOriginalLength === 0 : metaLength !== 0 || metaOriginalLength !== 0) return false;
+  const hasPrivateData = privateOffset !== 0;
+  if (hasPrivateData ? privateLength === 0 : privateLength !== 0) return false;
+
+  let expectedOffset = compressedEnd;
+  if (hasMetadata) {
+    const alignedOffset = align4Offset(expectedOffset);
+    if (metaOffset !== alignedOffset || !hasZeroPadding(bytes, expectedOffset, alignedOffset)) return false;
+    const metadataEnd = boundedEnd(metaOffset, metaLength, bytes.byteLength);
+    if (metadataEnd === undefined) return false;
+    expectedOffset = metadataEnd;
+  }
+  if (hasPrivateData) {
+    const alignedOffset = align4Offset(expectedOffset);
+    if (privateOffset !== alignedOffset || !hasZeroPadding(bytes, expectedOffset, alignedOffset)) return false;
+    const privateEnd = boundedEnd(privateOffset, privateLength, bytes.byteLength);
+    return privateEnd === bytes.byteLength;
+  }
+  return expectedOffset === bytes.byteLength;
 }
 
 function isPrintableBrand(bytes: Uint8Array, offset: number): boolean {
@@ -641,16 +650,27 @@ function isOggAudioIdentification(packet: Uint8Array, length: number): boolean {
 function isOgg(bytes: Uint8Array): boolean {
   let offset = 0;
   let pages = 0;
+  let serial: number | undefined;
+  let priorPageContinues = false;
+  let sawEos = false;
   let firstPacketLength = 0;
   let firstPacketComplete = false;
   const firstPacketPrefix = new Uint8Array(276);
   while (offset < bytes.byteLength) {
+    if (sawEos) return false;
     if (!hasAscii(bytes, offset, "OggS") || bytes[offset + 4] !== 0 || offset + 27 > bytes.byteLength) return false;
     const headerType = bytes[offset + 5]!;
+    const continued = (headerType & 0x01) !== 0;
+    const bos = (headerType & 0x02) !== 0;
+    const pageSerial = readUint32LittleEndian(bytes, offset + 14);
     const sequence = readUint32LittleEndian(bytes, offset + 18);
-    if ((headerType & ~0x07) !== 0) return false;
-    if (pages === 0 && ((headerType & 0x02) === 0 || (headerType & 0x01) !== 0 || sequence !== 0)) return false;
-    if (pages > 0 && !firstPacketComplete && (headerType & 0x01) === 0) return false;
+    if ((headerType & ~0x07) !== 0 || pageSerial === undefined || sequence === undefined) return false;
+    if (pages === 0) {
+      if (!bos || continued || pageSerial === 0 || sequence !== 0) return false;
+      serial = pageSerial;
+    } else if (bos || pageSerial !== serial || sequence !== pages || continued !== priorPageContinues) {
+      return false;
+    }
     const segmentCount = bytes[offset + 26]!;
     const bodyOffset = offset + 27 + segmentCount;
     if (bodyOffset > bytes.byteLength) return false;
@@ -661,18 +681,23 @@ function isOgg(bytes: Uint8Array): boolean {
     let bodyCursor = bodyOffset;
     for (let index = 0; index < segmentCount; index += 1) {
       const lace = bytes[offset + 27 + index]!;
-      if (!firstPacketComplete) {
-        const copied = Math.min(lace, firstPacketPrefix.byteLength - Math.min(firstPacketLength, firstPacketPrefix.byteLength));
-        if (copied > 0) firstPacketPrefix.set(bytes.subarray(bodyCursor, bodyCursor + copied), firstPacketLength);
+      if (pages === 0 && !firstPacketComplete) {
+        const copyOffset = Math.min(firstPacketLength, firstPacketPrefix.byteLength);
+        const copied = Math.min(lace, firstPacketPrefix.byteLength - copyOffset);
+        if (copied > 0) firstPacketPrefix.set(bytes.subarray(bodyCursor, bodyCursor + copied), copyOffset);
         firstPacketLength += lace;
         if (!Number.isSafeInteger(firstPacketLength)) return false;
         if (lace < 255) {
           if (!isOggAudioIdentification(firstPacketPrefix, firstPacketLength)) return false;
           firstPacketComplete = true;
+          if (isOpusIdentification(firstPacketPrefix, firstPacketLength) && index !== segmentCount - 1) return false;
         }
       }
       bodyCursor += lace;
     }
+    if (pages === 0 && !firstPacketComplete) return false;
+    priorPageContinues = segmentCount > 0 && bytes[offset + 26 + segmentCount] === 255;
+    sawEos = (headerType & 0x04) !== 0;
     offset = pageEnd;
     pages += 1;
   }
@@ -712,9 +737,6 @@ function isWav(bytes: Uint8Array): boolean {
 }
 
 function assertMediaConsistency(record: TemplateFileRecord, bytes: Uint8Array): void {
-  if (extensionMediaTypes.get(extname(record.path).toLowerCase()) !== record.mediaType) {
-    throw new TypeError(`Logical file extension and media type disagree: ${record.path}`);
-  }
   switch (record.mediaType) {
     case "image/avif":
       if (!isIsoBmff(bytes, "avif")) throw new TypeError("Invalid AVIF blob");
@@ -849,13 +871,19 @@ export class ImmutableTemplateBundleLoader {
     }
 
     let totalBytes = 0;
-    const loadedFiles: LoadedTemplateFileContents[] = [];
     for (const record of manifest.files) {
-      checkAbort(signal);
+      if (!Number.isSafeInteger(record.size) || record.size > MAX_TEMPLATE_BLOB_BYTES) {
+        throw new TypeError("Template file exceeds the byte budget");
+      }
       totalBytes += record.size;
       if (!Number.isSafeInteger(totalBytes) || totalBytes > MAX_TEMPLATE_BUNDLE_BYTES) {
         throw new TypeError("Template bundle exceeds the byte budget");
       }
+    }
+
+    const loadedFiles: LoadedTemplateFileContents[] = [];
+    for (const record of manifest.files) {
+      checkAbort(signal);
       const blob = await this.#blobStore.openVerified(record.sha256, record.size, signal);
       try {
         checkAbort(signal);

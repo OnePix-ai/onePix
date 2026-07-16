@@ -8,6 +8,7 @@ import {
   rename,
   rm,
   symlink,
+  truncate,
   writeFile,
 } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -18,6 +19,7 @@ import {
   BundleStorageError,
   ContentAddressedBlobStore,
   ImmutableTemplateBundleLoader,
+  MAX_TEMPLATE_BLOB_BYTES,
 } from "@onepix/resources/node";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
@@ -117,6 +119,7 @@ vi.mock("node:fs/promises", async (importOriginal) => {
 
 const BUNDLE_ID = "onepix.1080x1920.image-default";
 const VERSION = "1.0.0";
+const MAX_TEMPLATE_BUNDLE_BYTES = 96 * 1_024 * 1_024;
 
 function sha256(bytes: Uint8Array | string): string {
   return createHash("sha256").update(bytes).digest("hex");
@@ -273,6 +276,37 @@ function minimalWoff2(): Uint8Array {
   return bytes;
 }
 
+function sparseWoff2Header(size: number): Uint8Array {
+  const bytes = Buffer.alloc(50);
+  bytes.write("wOF2", 0);
+  bytes.writeUInt32BE(0x0001_0000, 4);
+  bytes.writeUInt32BE(size, 8);
+  bytes.writeUInt16BE(1, 12);
+  bytes.writeUInt32BE(32, 16);
+  bytes.writeUInt32BE(size - bytes.byteLength, 20);
+  bytes[48] = 0x01;
+  bytes[49] = 0x01;
+  return bytes;
+}
+
+function sha256ZeroPadded(prefix: Uint8Array, size: number): string {
+  const hash = createHash("sha256").update(prefix);
+  const zeros = Buffer.alloc(64 * 1_024);
+  for (let remaining = size - prefix.byteLength; remaining > 0; remaining -= zeros.byteLength) {
+    hash.update(zeros.subarray(0, Math.min(remaining, zeros.byteLength)));
+  }
+  return hash.digest("hex");
+}
+
+async function writeSparseWoff2(root: string, size: number): Promise<string> {
+  const header = sparseWoff2Header(size);
+  const digest = sha256ZeroPadded(header, size);
+  const path = blobPath(root, digest);
+  await put(path, header);
+  await truncate(path, size);
+  return digest;
+}
+
 function encode255Uint16(value: number): Uint8Array {
   if (value < 253) return Buffer.from([value]);
   if (value <= 505) return Buffer.from([255, value - 253]);
@@ -319,15 +353,39 @@ function minimalWoff2Collection(options: Woff2CollectionOptions = {}): Uint8Arra
   return bytes;
 }
 
-function woff2CollectionWithOptionalBlocks(): Uint8Array {
+function align4(value: number): number {
+  return Math.ceil(value / 4) * 4;
+}
+
+interface Woff2OptionalBlockOptions {
+  readonly metadata?: Uint8Array;
+  readonly metadataOffset?: number;
+  readonly privateData?: Uint8Array;
+  readonly privateOffset?: number;
+  readonly trailingBytes?: number;
+}
+
+function woff2CollectionWithOptionalBlocks(options: Woff2OptionalBlockOptions = {}): Uint8Array {
   const base = minimalWoff2Collection();
-  const bytes = Buffer.concat([base, Buffer.from([1, 2])]);
+  const metadata = options.metadata ?? Buffer.from([1]);
+  const metadataOffset = options.metadataOffset ?? (metadata.byteLength === 0 ? 0 : align4(base.byteLength));
+  const privateData = options.privateData ?? Buffer.from([2]);
+  const priorEnd = metadataOffset === 0 ? base.byteLength : metadataOffset + metadata.byteLength;
+  const privateOffset = options.privateOffset ?? (privateData.byteLength === 0 ? 0 : align4(priorEnd));
+  const bytes = Buffer.alloc(Math.max(
+    base.byteLength,
+    metadataOffset + metadata.byteLength,
+    privateOffset + privateData.byteLength,
+  ) + (options.trailingBytes ?? 0));
+  bytes.set(base);
+  if (metadataOffset !== 0) bytes.set(metadata, metadataOffset);
+  if (privateOffset !== 0) bytes.set(privateData, privateOffset);
   bytes.writeUInt32BE(bytes.byteLength, 8);
-  bytes.writeUInt32BE(base.byteLength, 28);
-  bytes.writeUInt32BE(1, 32);
-  bytes.writeUInt32BE(1, 36);
-  bytes.writeUInt32BE(base.byteLength + 1, 40);
-  bytes.writeUInt32BE(1, 44);
+  bytes.writeUInt32BE(metadataOffset, 28);
+  bytes.writeUInt32BE(metadata.byteLength, 32);
+  bytes.writeUInt32BE(metadata.byteLength, 36);
+  bytes.writeUInt32BE(privateOffset, 40);
+  bytes.writeUInt32BE(privateData.byteLength, 44);
   return bytes;
 }
 
@@ -349,18 +407,24 @@ function minimalMp3(): Uint8Array {
   return bytes;
 }
 
-function oggPage(packet: Uint8Array, headerType = 0x02, sequence = 0): Uint8Array {
+function oggPage(packet: Uint8Array, headerType = 0x02, sequence = 0, serial = 1): Uint8Array {
   const lacing: number[] = [];
   for (let remaining = packet.byteLength; remaining >= 255; remaining -= 255) lacing.push(255);
   lacing.push(packet.byteLength % 255);
-  return oggPageWithLacing(packet, lacing, headerType, sequence);
+  return oggPageWithLacing(packet, lacing, headerType, sequence, serial);
 }
 
-function oggPageWithLacing(body: Uint8Array, lacing: readonly number[], headerType: number, sequence: number): Uint8Array {
+function oggPageWithLacing(
+  body: Uint8Array,
+  lacing: readonly number[],
+  headerType: number,
+  sequence: number,
+  serial = 1,
+): Uint8Array {
   const bytes = Buffer.alloc(27 + lacing.length + body.byteLength);
   bytes.write("OggS", 0);
   bytes[5] = headerType;
-  bytes.writeUInt32LE(1, 14);
+  bytes.writeUInt32LE(serial, 14);
   bytes.writeUInt32LE(sequence, 18);
   bytes[26] = lacing.length;
   bytes.set(lacing, 27);
@@ -486,6 +550,17 @@ async function writeMediaBundle(
   await put(
     join(root, "templates", "builtin", BUNDLE_ID, VERSION, digest, "manifest.json"),
     `${JSON.stringify(manifest)}\n`,
+  );
+  return digest;
+}
+
+async function writeManifest(root: string, files: readonly TemplateFileRecord[]): Promise<string> {
+  const base = minimalBundleManifest({ assets: [], files, fonts: [] });
+  const candidate = { ...base, digest: undefined };
+  const digest = await computeTemplateBundleDigest(candidate);
+  await put(
+    join(root, "templates", "builtin", BUNDLE_ID, VERSION, digest, "manifest.json"),
+    `${JSON.stringify({ ...candidate, digest })}\n`,
   );
   return digest;
 }
@@ -642,6 +717,104 @@ describe("immutable template bundle loading", () => {
     expectAllOpenedHandlesClosed();
   });
 
+  it("accepts the 32 MiB blob and 96 MiB aggregate byte boundaries", async () => {
+    const entryBytes = Buffer.from("<!doctype html><main></main>");
+    const fullDigest = await writeSparseWoff2(root, MAX_TEMPLATE_BLOB_BYTES);
+    const remainderSize = MAX_TEMPLATE_BLOB_BYTES - entryBytes.byteLength;
+    const remainderDigest = await writeSparseWoff2(root, remainderSize);
+    const files: TemplateFileRecord[] = [
+      {
+        license: "Apache-2.0",
+        mediaType: "text/html",
+        path: "index.html" as TemplateFileRecord["path"],
+        sha256: sha256(entryBytes),
+        size: entryBytes.byteLength,
+      },
+      ...["media/first.woff2", "media/second.woff2"].map((path) => ({
+        license: "Apache-2.0",
+        mediaType: "font/woff2" as const,
+        path: path as TemplateFileRecord["path"],
+        sha256: fullDigest,
+        size: MAX_TEMPLATE_BLOB_BYTES,
+      })),
+      {
+        license: "Apache-2.0",
+        mediaType: "font/woff2",
+        path: "media/remainder.woff2" as TemplateFileRecord["path"],
+        sha256: remainderDigest,
+        size: remainderSize,
+      },
+    ];
+    await put(blobPath(root, sha256(entryBytes)), entryBytes);
+    const digest = await writeManifest(root, files);
+
+    const bundle = await new ImmutableTemplateBundleLoader(root).load(BUNDLE_ID, VERSION, digest);
+
+    expect(MAX_TEMPLATE_BLOB_BYTES).toBe(32 * 1_024 * 1_024);
+    expect(Math.max(...bundle.files.map(({ size }) => size))).toBe(MAX_TEMPLATE_BLOB_BYTES);
+    expect(bundle.files.reduce((total, { size }) => total + size, 0)).toBe(MAX_TEMPLATE_BUNDLE_BYTES);
+    expectAllOpenedHandlesClosed();
+  });
+
+  it("rejects a 32 MiB + 1 record before opening any content blob", async () => {
+    const entryBytes = Buffer.from("<!doctype html><main></main>");
+    const entry: TemplateFileRecord = {
+      license: "Apache-2.0",
+      mediaType: "text/html",
+      path: "index.html" as TemplateFileRecord["path"],
+      sha256: sha256(entryBytes),
+      size: entryBytes.byteLength,
+    };
+    await put(blobPath(root, entry.sha256), entryBytes);
+    const digest = await writeManifest(root, [
+      entry,
+      {
+        license: "Apache-2.0",
+        mediaType: "font/woff2",
+        path: "media/oversized.woff2" as TemplateFileRecord["path"],
+        sha256: "a".repeat(64),
+        size: MAX_TEMPLATE_BLOB_BYTES + 1,
+      },
+    ]);
+
+    await expect(new ImmutableTemplateBundleLoader(root).load(BUNDLE_ID, VERSION, digest)).rejects.toThrow();
+    expect(fsAudit.operations.some(({ kind, path }) =>
+      kind === "open" && path.includes(join("blobs", "sha256")))).toBe(false);
+    expectAllOpenedHandlesClosed();
+  });
+
+  it("rejects a 96 MiB + 1 aggregate before opening any content blob", async () => {
+    const entryBytes = Buffer.from("<!doctype html><main></main>");
+    const entry: TemplateFileRecord = {
+      license: "Apache-2.0",
+      mediaType: "text/html",
+      path: "index.html" as TemplateFileRecord["path"],
+      sha256: sha256(entryBytes),
+      size: entryBytes.byteLength,
+    };
+    await put(blobPath(root, entry.sha256), entryBytes);
+    const finalSize = MAX_TEMPLATE_BLOB_BYTES - entry.size + 1;
+    const digest = await writeManifest(root, [
+      entry,
+      ...[
+        ["media/first.woff2", "b".repeat(64), MAX_TEMPLATE_BLOB_BYTES],
+        ["media/second.woff2", "c".repeat(64), MAX_TEMPLATE_BLOB_BYTES],
+        ["media/final.woff2", "d".repeat(64), finalSize],
+      ].map(([path, recordDigest, size]) => ({
+        license: "Apache-2.0",
+        mediaType: "font/woff2" as const,
+        path: path as TemplateFileRecord["path"],
+        sha256: recordDigest as string,
+        size: size as number,
+      })),
+    ]);
+
+    await expect(new ImmutableTemplateBundleLoader(root).load(BUNDLE_ID, VERSION, digest)).rejects.toThrow();
+    expect(fsAudit.operations.some(({ kind, path }) =>
+      kind === "open" && path.includes(join("blobs", "sha256")))).toBe(false);
+    expectAllOpenedHandlesClosed();
+  });
+
   it("closes every handle when blob verification fails", async () => {
     const fixture = await writeBundle(root);
     const record = fixture.files[1]!;
@@ -747,6 +920,16 @@ describe("immutable template bundle loading", () => {
     expectAllOpenedHandlesClosed();
   });
 
+  it.each([
+    ["extensionless HTML", "fragment", "text/html", Buffer.from("<section>Declared by media type</section>")],
+    [".opus Ogg audio", "media/sample.opus", "audio/ogg", minimalOgg()],
+  ] as const)("accepts %s declared explicitly in the manifest", async (_label, path, mediaType, bytes) => {
+    const digest = await writeMediaBundle(root, path, mediaType, bytes);
+
+    await expect(new ImmutableTemplateBundleLoader(root).load(BUNDLE_ID, VERSION, digest)).resolves.toBeDefined();
+    expectAllOpenedHandlesClosed();
+  });
+
   it.each(structuralMediaVectors)("rejects a truncated %s header/container", async (_label, path, mediaType, _valid, truncated) => {
     const digest = await writeMediaBundle(root, path, mediaType, truncated);
 
@@ -790,6 +973,8 @@ describe("immutable template bundle loading", () => {
     ["TTC 1.0", minimalWoff2Collection()],
     ["TTC 2.0", minimalWoff2Collection({ version: 0x0002_0000 })],
     ["collection with optional blocks", woff2CollectionWithOptionalBlocks()],
+    ["collection with metadata only", woff2CollectionWithOptionalBlocks({ privateData: Buffer.alloc(0) })],
+    ["collection with private data only", woff2CollectionWithOptionalBlocks({ metadata: Buffer.alloc(0) })],
     ["all 255UInt16 encodings", minimalWoff2Collection({
       fontEntries: [{ indices: [252, 253, 505, 506, 762] }],
       globalNumTables: 763,
@@ -801,7 +986,7 @@ describe("immutable template bundle loading", () => {
     expectAllOpenedHandlesClosed();
   });
 
-  it("accepts an Ogg Opus identification packet continued onto a second page", async () => {
+  it("rejects an Ogg Opus identification packet continued onto a second page", async () => {
     const packet = Buffer.alloc(276);
     packet.set(opusIdentification());
     packet[9] = 255;
@@ -813,7 +998,7 @@ describe("immutable template bundle loading", () => {
     ]);
     const digest = await writeMediaBundle(root, "media/sample.ogg", "audio/ogg", bytes);
 
-    await expect(new ImmutableTemplateBundleLoader(root).load(BUNDLE_ID, VERSION, digest)).resolves.toBeDefined();
+    await expect(new ImmutableTemplateBundleLoader(root).load(BUNDLE_ID, VERSION, digest)).rejects.toThrow();
     expectAllOpenedHandlesClosed();
   });
 
@@ -825,6 +1010,83 @@ describe("immutable template bundle loading", () => {
     ["duplicate table index", minimalWoff2Collection({ fontEntries: [{ indices: [0, 0] }] })],
     ["impossible font count", minimalWoff2Collection({ fontEntries: [], numFonts: 65_535 })],
   ])("rejects WOFF2 with %s", async (_label, bytes) => {
+    const digest = await writeMediaBundle(root, "media/sample.woff2", "font/woff2", bytes);
+
+    await expect(new ImmutableTemplateBundleLoader(root).load(BUNDLE_ID, VERSION, digest)).rejects.toThrow();
+    expectAllOpenedHandlesClosed();
+  });
+
+  it.each([
+    ["a gap before metadata", woff2CollectionWithOptionalBlocks({
+      metadataOffset: align4(minimalWoff2Collection().byteLength) + 4,
+    })],
+    ["overlapping metadata and private data", (() => {
+      const metadataOffset = align4(minimalWoff2Collection().byteLength);
+      return woff2CollectionWithOptionalBlocks({
+        metadata: Buffer.alloc(8, 1),
+        metadataOffset,
+        privateData: Buffer.alloc(4, 2),
+        privateOffset: metadataOffset + 4,
+      });
+    })()],
+    ["private data before metadata", (() => {
+      const firstOffset = align4(minimalWoff2Collection().byteLength);
+      return woff2CollectionWithOptionalBlocks({
+        metadataOffset: firstOffset + 4,
+        privateOffset: firstOffset,
+      });
+    })()],
+    ["an unaligned metadata offset", woff2CollectionWithOptionalBlocks({
+      metadataOffset: align4(minimalWoff2Collection().byteLength) + 1,
+    })],
+    ["nonzero metadata padding", (() => {
+      const bytes = Buffer.from(woff2CollectionWithOptionalBlocks());
+      bytes[minimalWoff2Collection().byteLength] = 1;
+      return bytes;
+    })()],
+    ["a gap before private data", (() => {
+      const metadataOffset = align4(minimalWoff2Collection().byteLength);
+      return woff2CollectionWithOptionalBlocks({
+        metadataOffset,
+        privateOffset: align4(metadataOffset + 1) + 4,
+      });
+    })()],
+    ["an unaligned private-data offset", (() => {
+      const metadataOffset = align4(minimalWoff2Collection().byteLength);
+      return woff2CollectionWithOptionalBlocks({
+        metadataOffset,
+        privateOffset: align4(metadataOffset + 1) + 1,
+      });
+    })()],
+    ["nonzero private-data padding", (() => {
+      const bytes = Buffer.from(woff2CollectionWithOptionalBlocks());
+      const metadataOffset = bytes.readUInt32BE(28);
+      bytes[metadataOffset + 1] = 1;
+      return bytes;
+    })()],
+    ["trailing bytes", woff2CollectionWithOptionalBlocks({ trailingBytes: 1 })],
+    ["metadata length without an offset", (() => {
+      const bytes = Buffer.from(woff2CollectionWithOptionalBlocks());
+      bytes.writeUInt32BE(0, 28);
+      return bytes;
+    })()],
+    ["metadata offset without lengths", (() => {
+      const bytes = Buffer.from(woff2CollectionWithOptionalBlocks());
+      bytes.writeUInt32BE(0, 32);
+      bytes.writeUInt32BE(0, 36);
+      return bytes;
+    })()],
+    ["private length without an offset", (() => {
+      const bytes = Buffer.from(woff2CollectionWithOptionalBlocks());
+      bytes.writeUInt32BE(0, 40);
+      return bytes;
+    })()],
+    ["private offset without a length", (() => {
+      const bytes = Buffer.from(woff2CollectionWithOptionalBlocks());
+      bytes.writeUInt32BE(0, 44);
+      return bytes;
+    })()],
+  ])("rejects WOFF2 optional blocks with %s", async (_label, bytes) => {
     const digest = await writeMediaBundle(root, "media/sample.woff2", "font/woff2", bytes);
 
     await expect(new ImmutableTemplateBundleLoader(root).load(BUNDLE_ID, VERSION, digest)).rejects.toThrow();
@@ -868,6 +1130,77 @@ describe("immutable template bundle loading", () => {
     const digest = await writeMediaBundle(root, "media/sample.ogg", "audio/ogg", oggPage(packet));
 
     await expect(new ImmutableTemplateBundleLoader(root).load(BUNDLE_ID, VERSION, digest)).resolves.toBeDefined();
+    expectAllOpenedHandlesClosed();
+  });
+
+  it("accepts consecutive pages from one Ogg logical stream without requiring EOS", async () => {
+    const bytes = Buffer.concat([
+      oggPage(opusIdentification()),
+      oggPageWithLacing(Buffer.from([0]), [1], 0, 1),
+    ]);
+    const digest = await writeMediaBundle(root, "media/sample.ogg", "audio/ogg", bytes);
+
+    await expect(new ImmutableTemplateBundleLoader(root).load(BUNDLE_ID, VERSION, digest)).resolves.toBeDefined();
+    expectAllOpenedHandlesClosed();
+  });
+
+  it("accepts a matching continuation flag after a page ending in lacing 255", async () => {
+    const bytes = Buffer.concat([
+      oggPageWithLacing(
+        Buffer.concat([vorbisIdentification(), Buffer.alloc(255)]),
+        [vorbisIdentification().byteLength, 255],
+        0x02,
+        0,
+      ),
+      oggPageWithLacing(Buffer.from([0]), [1], 0x01, 1),
+    ]);
+    const digest = await writeMediaBundle(root, "media/sample.ogg", "audio/ogg", bytes);
+
+    await expect(new ImmutableTemplateBundleLoader(root).load(BUNDLE_ID, VERSION, digest)).resolves.toBeDefined();
+    expectAllOpenedHandlesClosed();
+  });
+
+  it.each([
+    ["extra packet data on the Opus BOS page", oggPageWithLacing(
+      Buffer.concat([opusIdentification(), Buffer.from([0])]),
+      [opusIdentification().byteLength, 1],
+      0x02,
+      0,
+    )],
+    ["a zero stream serial number", oggPage(opusIdentification(), 0x02, 0, 0)],
+    ["a changed stream serial number", Buffer.concat([
+      oggPage(opusIdentification()),
+      oggPageWithLacing(Buffer.from([0]), [1], 0, 1, 2),
+    ])],
+    ["a nonconsecutive page sequence", Buffer.concat([
+      oggPage(opusIdentification()),
+      oggPageWithLacing(Buffer.from([0]), [1], 0, 2),
+    ])],
+    ["BOS on a later page", Buffer.concat([
+      oggPage(opusIdentification()),
+      oggPageWithLacing(Buffer.from([0]), [1], 0x02, 1),
+    ])],
+    ["an unexpected continuation flag", Buffer.concat([
+      oggPage(opusIdentification()),
+      oggPageWithLacing(Buffer.from([0]), [1], 0x01, 1),
+    ])],
+    ["a missing continuation flag", Buffer.concat([
+      oggPageWithLacing(
+        Buffer.concat([vorbisIdentification(), Buffer.alloc(255)]),
+        [vorbisIdentification().byteLength, 255],
+        0x02,
+        0,
+      ),
+      oggPageWithLacing(Buffer.from([0]), [1], 0, 1),
+    ])],
+    ["a page after EOS", Buffer.concat([
+      oggPage(opusIdentification(), 0x06),
+      oggPageWithLacing(Buffer.from([0]), [1], 0, 1),
+    ])],
+  ])("rejects Ogg audio with %s", async (_label, bytes) => {
+    const digest = await writeMediaBundle(root, "media/sample.ogg", "audio/ogg", bytes);
+
+    await expect(new ImmutableTemplateBundleLoader(root).load(BUNDLE_ID, VERSION, digest)).rejects.toThrow();
     expectAllOpenedHandlesClosed();
   });
 
