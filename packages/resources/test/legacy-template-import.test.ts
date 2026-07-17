@@ -189,4 +189,16 @@ describe("frozen legacy template import", () => {
       importLegacyTemplate("templates/1080x1920/not-reviewed.html", changed),
     ).rejects.toThrow(/reviewed inventory/iu);
   });
+
+  it("requires the projection digest to match the supplied frozen bytes", async () => {
+    const source = new TextEncoder().encode("<html><body>{{caption:text=Hello}}</body></html>");
+
+    await expect(
+      projectLegacyManifest({
+        path: "templates/1080x1920/image_fixture.html",
+        sha256: "0".repeat(64),
+        source,
+      }),
+    ).rejects.toThrow(/digest mismatch/iu);
+  });
 });

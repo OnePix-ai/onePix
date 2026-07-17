@@ -178,6 +178,10 @@ export async function projectLegacyManifest(
     throw new TypeError("Legacy template SHA-256 must be lowercase hexadecimal");
   }
   const bytes = sourceBytes(input.source);
+  const actualSha256 = await sha256(bytes);
+  if (actualSha256 !== input.sha256) {
+    throw new TypeError(`Legacy template digest mismatch: ${path}`);
+  }
   const source = new TextDecoder("utf-8", { fatal: true }).decode(bytes);
   const document = parse(source, { scriptingEnabled: false }) as unknown as HtmlNode;
   const parsedDsl = parseLegacyCommentDsl(source);
