@@ -11,7 +11,8 @@ Every statically linked third-party component is identified in
 `source-manifest.json`, including component version, license, immutable
 corresponding-source URL, source SHA-256, and build-control reference. The
 provider-specific configuration, release record, inventory partitions, and
-evidence digests are preserved under `build/`.
+evidence digests are preserved under `build/`. This includes the Intel oneVPL
+dispatcher embedded in the static Windows executables.
 
 FFmpeg is a trademark of Fabrice Bellard, originator of the FFmpeg project.
 onePix is not affiliated with or endorsed by the FFmpeg project, Martin Riedl,

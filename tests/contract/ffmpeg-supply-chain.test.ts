@@ -365,7 +365,7 @@ describe("M3 FFmpeg audited supply chain", () => {
     }
   });
 
-  it("pins OpenJPEG 2.5.4 and derives complete Windows source coverage from provider evidence", async () => {
+  it("pins embedded Windows libraries and fails closed on oneVPL source evidence", async () => {
     const sourceManifest = await readJson(sourceManifestPath);
     const windowsEvidence = await readJson(windowsBuildEvidencePath);
     const providerInventory = await readFile(windowsProviderInventoryFixturePath, "utf8");
@@ -391,6 +391,37 @@ describe("M3 FFmpeg audited supply chain", () => {
       name: "OpenJPEG JPEG 2000",
       version: "2.5.4",
     });
+    expect(components.get("onevpl-windows")).toEqual({
+      buildScript: {
+        archiveSha256: "fe67de2395886910b7d0d752a4d6ea24914fff4ed39a1ddd7265eaea80498183",
+        archiveUrl:
+          "https://github.com/intel/libvpl/archive/c45b5d786bf7cdabbe49ff1bab78693ad78feb78.tar.gz",
+        path:
+          "libvpl-c45b5d786bf7cdabbe49ff1bab78693ad78feb78/CMakeLists.txt",
+        sha256: "5e02e4e0c3fa2ae9b82baddd5227e15d3fbec8769d170ad8c5890f25fa1b90e6",
+      },
+      id: "onevpl-windows",
+      license: "MIT",
+      name: "Intel oneVPL Dispatcher",
+      sourceSha256: "fe67de2395886910b7d0d752a4d6ea24914fff4ed39a1ddd7265eaea80498183",
+      sourceUrl:
+        "https://github.com/intel/libvpl/archive/c45b5d786bf7cdabbe49ff1bab78693ad78feb78.tar.gz",
+      targets: ["win32-x64"],
+      version: "2.15.0",
+    });
+    expect(windowsEvidence.embeddedSourceEvidence).toEqual([
+      {
+        component: "onevpl-windows",
+        providerName: "libvpl",
+        providerVersion: "VPL 2.15",
+        sourceVersion: "2.15.0",
+        symbols: [
+          "MFXCreateConfig",
+          "MFXEnumImplementations",
+          "ONEVPL_DISPATCHER_LOG",
+        ],
+      },
+    ]);
 
     const externalNames = providerSection(
       providerInventory,
@@ -404,15 +435,15 @@ describe("M3 FFmpeg audited supply chain", () => {
     );
     expect([
       ...windowsEvidence.externalLibraries.map(
-        (component: Record<string, unknown>) => component.providerName,
-      ),
+        (component: Record<string, string>) => component.providerName,
+      ).filter((name: string) => !hardwareNames.includes(name)),
       ...windowsEvidence.excludedExternalLibraries.map(
         (component: Record<string, unknown>) => component.providerName,
       ),
     ].sort()).toEqual(externalNames);
     expect(windowsEvidence.excludedHardwareInterfaces.map(
       (component: Record<string, unknown>) => component.providerName,
-    ).sort()).toEqual(hardwareNames);
+    ).sort()).toEqual(hardwareNames.filter((name) => name !== "libvpl"));
     expect(windowsEvidence.externalLibraries).toContainEqual(
       expect.objectContaining({
         configurationFlags: ["--enable-libopenjpeg"],
@@ -420,6 +451,11 @@ describe("M3 FFmpeg audited supply chain", () => {
         sourceComponent: "openjpeg-windows",
       }),
     );
+    expect(windowsEvidence.externalLibraries).toContainEqual({
+      configurationFlags: ["--enable-libvpl"],
+      providerName: "libvpl",
+      sourceComponent: "onevpl-windows",
+    });
 
     const validateSourceCoverage = (
       adoptionScript as Record<string, unknown>
@@ -439,6 +475,7 @@ describe("M3 FFmpeg audited supply chain", () => {
       providerFiles,
     ) as Record<string, any>;
     expect(coverage.sourceComponents).toContain("openjpeg-windows");
+    expect(coverage.sourceComponents).toContain("onevpl-windows");
 
     const missingSource = structuredClone(sourceManifest);
     missingSource.components = missingSource.components.filter(
@@ -463,6 +500,74 @@ describe("M3 FFmpeg audited supply chain", () => {
       "win32-x64",
       providerFiles,
     )).toThrow(/provider.*inventory|libopenjpeg/iu);
+
+    const missingOneVplSource = structuredClone(sourceManifest);
+    missingOneVplSource.components = missingOneVplSource.components.filter(
+      (component: Record<string, unknown>) => component.id !== "onevpl-windows",
+    );
+    expect(() => validateSourceCoverage(
+      missingOneVplSource,
+      windowsEvidence,
+      "win32-x64",
+      providerFiles,
+    )).toThrow(/onevpl-windows/iu);
+
+    const missingOneVplMapping = structuredClone(windowsEvidence);
+    missingOneVplMapping.externalLibraries =
+      missingOneVplMapping.externalLibraries.filter(
+        (component: Record<string, unknown>) =>
+          component.providerName !== "libvpl",
+      );
+    expect(() => validateSourceCoverage(
+      sourceManifest,
+      missingOneVplMapping,
+      "win32-x64",
+      providerFiles,
+    )).toThrow(/provider.*inventory|libvpl/iu);
+
+    const missingOneVplBuildControl = structuredClone(sourceManifest);
+    const oneVplComponent = missingOneVplBuildControl.components.find(
+      (component: Record<string, unknown>) => component.id === "onevpl-windows",
+    );
+    if (oneVplComponent === undefined) {
+      throw new Error("onevpl-windows fixture component is missing");
+    }
+    delete oneVplComponent.buildScript;
+    expect(() => validateSourceCoverage(
+      missingOneVplBuildControl,
+      windowsEvidence,
+      "win32-x64",
+      providerFiles,
+    )).toThrow(/build control.*onevpl-windows/iu);
+
+    const mismatchedOneVplVersion = structuredClone(sourceManifest);
+    const mismatchedOneVplComponent = mismatchedOneVplVersion.components.find(
+      (component: Record<string, unknown>) => component.id === "onevpl-windows",
+    );
+    if (mismatchedOneVplComponent === undefined) {
+      throw new Error("onevpl-windows fixture component is missing");
+    }
+    mismatchedOneVplComponent.version = "2.14.0";
+    expect(() => validateSourceCoverage(
+      mismatchedOneVplVersion,
+      windowsEvidence,
+      "win32-x64",
+      providerFiles,
+    )).toThrow(/onevpl-windows.*version|version.*onevpl-windows/iu);
+
+    const nonStaticProvider = providerInventory.replace(
+      /static\s+yes/u,
+      "static                    no",
+    );
+    expect(() => validateSourceCoverage(
+      sourceManifest,
+      windowsEvidence,
+      "win32-x64",
+      [{
+        contents: nonStaticProvider,
+        path: "ffmpeg-8.0.1-essentials_build/README.txt",
+      }],
+    )).toThrow(/static|shared/iu);
   });
 
   it("rejects release landing pages as Windows component build controls", async () => {
@@ -517,7 +622,10 @@ describe("M3 FFmpeg audited supply chain", () => {
         reason: expect.stringMatching(/Windows|operating system/iu),
       },
     ]);
-    expect(windowsEvidence.excludedHardwareInterfaces).toHaveLength(13);
+    expect(windowsEvidence.excludedHardwareInterfaces).toHaveLength(12);
+    expect(windowsEvidence.excludedHardwareInterfaces).not.toContainEqual(
+      expect.objectContaining({ providerName: "libvpl" }),
+    );
     for (const excluded of windowsEvidence.excludedHardwareInterfaces) {
       expect(excluded).toMatchObject({
         category: "hardware-interface",
@@ -647,6 +755,44 @@ describe("M3 FFmpeg audited supply chain", () => {
     });
     expect(strategy).toBe("file-fsync-atomic-rename-no-directory-fsync");
     expect(directoryOpenCalls).toBe(0);
+  });
+
+  it("fsyncs copied executables through a writable file handle before publication", async () => {
+    const copySyncedFile = (
+      provisioningScript as Record<string, unknown>
+    ).copySyncedFile;
+    expect(copySyncedFile).toBeTypeOf("function");
+    if (typeof copySyncedFile !== "function") {
+      return;
+    }
+    const calls: string[] = [];
+    await copySyncedFile("source", "destination", {
+      chmodFile: async (path: string, mode: number) => {
+        calls.push(`chmod:${path}:${mode.toString(8)}`);
+      },
+      copyFileBytes: async (source: string, destination: string) => {
+        calls.push(`copy:${source}:${destination}`);
+      },
+      mode: 0o755,
+      openFile: async (path: string, flags: string) => {
+        calls.push(`open:${path}:${flags}`);
+        return {
+          close: async () => {
+            calls.push("close");
+          },
+          sync: async () => {
+            calls.push("sync");
+          },
+        };
+      },
+    });
+    expect(calls).toEqual([
+      "copy:source:destination",
+      "chmod:destination:755",
+      "open:destination:r+",
+      "sync",
+      "close",
+    ]);
   });
 
   it("gates adoption and rejects unknown targets before fetching", async () => {

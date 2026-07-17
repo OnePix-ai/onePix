@@ -54,7 +54,12 @@ that file's SHA-256. These upstream files establish genuine component build
 controls; they do not claim to reproduce Gyan's unpublished provider
 orchestration. OpenJPEG 2.5.4 is included because both the archive README and
 executable configuration name `libopenjpeg`, and the verified executable also
-contains the OpenJPEG name and 2.5.4 version evidence.
+contains the OpenJPEG name and 2.5.4 version evidence. Intel oneVPL 2.15.0 at
+commit `c45b5d786bf7cdabbe49ff1bab78693ad78feb78` is included because the
+provider README reports `VPL 2.15`, the build is static with no shared
+libraries, the PE import table contains no VPL or MFX DLL, and `ffmpeg.exe`
+contains dispatcher evidence including `MFXCreateConfig`,
+`MFXEnumImplementations`, and `ONEVPL_DISPATCHER_LOG`.
 
 ## Public Distribution Block
 

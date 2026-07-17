@@ -1,3 +1,8 @@
+release-essentials build configuration:
+
+static                    yes
+shared                    no
+
 External libraries:
 avisynth                libopencore_amrnb       libvpx
 bzlib                   libopencore_amrwb       libwebp
@@ -22,3 +27,6 @@ cuvid                   libmfx
 d3d11va                 libvpl
 
 Libraries:
+
+release-essentials external libraries' versions:
+VPL 2.15

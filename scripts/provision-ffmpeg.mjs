@@ -252,13 +252,11 @@ export async function provisionRuntime(target, options = {}) {
         const key = executableKey(archiveExecutable.installAs);
         const executable = record.executables[key];
         const installedPath = join(installRoot, executable.name);
-        await copyFile(
+        await copySyncedFile(
           join(extractedRoot, ...archiveExecutable.path.split("/")),
           installedPath,
+          { mode: target.startsWith("darwin-") ? 0o755 : null },
         );
-        if (target.startsWith("darwin-")) {
-          await chmod(installedPath, 0o755);
-        }
         const copiedSha256 = await hashFile(installedPath);
         if (copiedSha256 !== executable.sha256) {
           throw new Error(
@@ -716,6 +714,25 @@ async function writeSyncedFile(path, contents, mode) {
   const file = await open(path, "wx", mode);
   try {
     await file.writeFile(contents, "utf8");
+    await file.sync();
+  } finally {
+    await file.close();
+  }
+}
+
+export async function copySyncedFile(source, destination, options = {}) {
+  const {
+    chmodFile = chmod,
+    copyFileBytes = copyFile,
+    mode = null,
+    openFile = open,
+  } = options;
+  await copyFileBytes(source, destination);
+  if (mode !== null) {
+    await chmodFile(destination, mode);
+  }
+  const file = await openFile(destination, "r+");
+  try {
     await file.sync();
   } finally {
     await file.close();

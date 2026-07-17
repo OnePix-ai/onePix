@@ -554,6 +554,23 @@
     },
     {
       "buildScript": {
+        "archiveSha256": "fe67de2395886910b7d0d752a4d6ea24914fff4ed39a1ddd7265eaea80498183",
+        "archiveUrl": "https://github.com/intel/libvpl/archive/c45b5d786bf7cdabbe49ff1bab78693ad78feb78.tar.gz",
+        "path": "libvpl-c45b5d786bf7cdabbe49ff1bab78693ad78feb78/CMakeLists.txt",
+        "sha256": "5e02e4e0c3fa2ae9b82baddd5227e15d3fbec8769d170ad8c5890f25fa1b90e6"
+      },
+      "id": "onevpl-windows",
+      "license": "MIT",
+      "name": "Intel oneVPL Dispatcher",
+      "sourceSha256": "fe67de2395886910b7d0d752a4d6ea24914fff4ed39a1ddd7265eaea80498183",
+      "sourceUrl": "https://github.com/intel/libvpl/archive/c45b5d786bf7cdabbe49ff1bab78693ad78feb78.tar.gz",
+      "targets": [
+        "win32-x64"
+      ],
+      "version": "2.15.0"
+    },
+    {
+      "buildScript": {
         "archiveSha256": "04768800c3f28dd3608beedf90bffbccc6f61b4968bf5e56404bb01abcabc984",
         "archiveUrl": "https://github.com/kcat/openal-soft/archive/25fb65546d8470e3a43e5c7aaaa71453477d2e2b.tar.gz",
         "path": "openal-soft-25fb65546d8470e3a43e5c7aaaa71453477d2e2b/CMakeLists.txt",

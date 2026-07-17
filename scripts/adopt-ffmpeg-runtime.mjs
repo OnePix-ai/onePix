@@ -483,6 +483,15 @@ function validateBuildEvidence(target, evidence, executableEvidence, providerFil
         );
       }
     }
+    for (const component of targetEvidence.embeddedSourceEvidence) {
+      for (const symbol of component.symbols) {
+        if (!executableEvidence.printableEvidence.includes(symbol)) {
+          throw new Error(
+            `${target} executable omitted reviewed embedded source evidence for ${component.component}`,
+          );
+        }
+      }
+    }
   }
 }
 
@@ -508,6 +517,13 @@ export function validateSourceCoverage(
     )) {
       validateSourceComponent(component, component.id, target, true);
     }
+    for (const evidence of buildEvidence.embeddedSourceEvidence) {
+      if (components.get(evidence.component)?.version !== evidence.sourceVersion) {
+        throw new Error(
+          `${target} ${evidence.component} version differs from provider source evidence`,
+        );
+      }
+    }
   } else {
     if (
       !Array.isArray(buildEvidence?.staticComponents) ||
@@ -532,6 +548,7 @@ function validateWindowsSourceInventory(buildEvidence, providerFiles) {
     buildEvidence?.ffmpegVersion !== "8.0.1" ||
     !Array.isArray(buildEvidence.externalLibraries) ||
     buildEvidence.externalLibraries.length === 0 ||
+    !Array.isArray(buildEvidence.embeddedSourceEvidence) ||
     !Array.isArray(buildEvidence.excludedExternalLibraries) ||
     !Array.isArray(buildEvidence.excludedHardwareInterfaces) ||
     !Array.isArray(buildEvidence.additionalSourceComponents)
@@ -560,6 +577,10 @@ function validateWindowsSourceInventory(buildEvidence, providerFiles) {
     "hardware-interface",
     buildEvidence.configuration,
   );
+  const embeddedProviderNames = validateEmbeddedSourceEvidence(
+    buildEvidence.embeddedSourceEvidence,
+    externalLibraries,
+  );
   if (
     JSON.stringify(excludedExternalLibraries.map((entry) => entry.providerName)) !==
     JSON.stringify(["mediafoundation"])
@@ -585,6 +606,7 @@ function validateWindowsSourceInventory(buildEvidence, providerFiles) {
     if (readmes.length !== 1) {
       throw new Error("win32-x64 archive must provide exactly one README inventory");
     }
+    validateProviderStaticBuild(readmes[0].contents);
     const externalInventory = parseProviderSection(
       readmes[0].contents,
       "External libraries:",
@@ -595,13 +617,27 @@ function validateWindowsSourceInventory(buildEvidence, providerFiles) {
       "External libraries providing hardware acceleration:",
       "Libraries:",
     );
+    for (const evidence of buildEvidence.embeddedSourceEvidence) {
+      const providerVersion = new RegExp(
+        `(?:^|\\r?\\n)${escapeRegExp(evidence.providerVersion)}(?:\\r?\\n|$)`,
+        "u",
+      );
+      if (!providerVersion.test(readmes[0].contents)) {
+        throw new Error(
+          `win32-x64 provider README omitted ${evidence.providerVersion} source evidence`,
+        );
+      }
+    }
     const reviewedExternal = [
-      ...externalLibraries.map((entry) => entry.providerName),
+      ...externalLibraries
+        .filter((entry) => !embeddedProviderNames.has(entry.providerName))
+        .map((entry) => entry.providerName),
       ...excludedExternalLibraries.map((entry) => entry.providerName),
     ].sort();
-    const reviewedHardware = excludedHardwareInterfaces
-      .map((entry) => entry.providerName)
-      .sort();
+    const reviewedHardware = [
+      ...excludedHardwareInterfaces.map((entry) => entry.providerName),
+      ...embeddedProviderNames,
+    ].sort();
     if (
       JSON.stringify(reviewedExternal) !== JSON.stringify(externalInventory) ||
       JSON.stringify(reviewedHardware) !== JSON.stringify(hardwareInventory)
@@ -614,6 +650,53 @@ function validateWindowsSourceInventory(buildEvidence, providerFiles) {
     ...externalLibraries.map((entry) => entry.sourceComponent),
     ...buildEvidence.additionalSourceComponents,
   ].sort();
+}
+
+function validateProviderStaticBuild(contents) {
+  if (
+    !/(?:^|\r?\n)static\s+yes(?:\r?\n|$)/u.test(contents) ||
+    !/(?:^|\r?\n)shared\s+no(?:\r?\n|$)/u.test(contents)
+  ) {
+    throw new Error("win32-x64 provider README must prove a static, non-shared build");
+  }
+}
+
+function validateEmbeddedSourceEvidence(evidence, externalLibraries) {
+  const expectedSymbols = [
+    "MFXCreateConfig",
+    "MFXEnumImplementations",
+    "ONEVPL_DISPATCHER_LOG",
+  ];
+  if (
+    evidence.length !== 1 ||
+    evidence[0] === null ||
+    typeof evidence[0] !== "object" ||
+    JSON.stringify(Object.keys(evidence[0]).sort()) !==
+      JSON.stringify([
+        "component",
+        "providerName",
+        "providerVersion",
+        "sourceVersion",
+        "symbols",
+      ]) ||
+    evidence[0].component !== "onevpl-windows" ||
+    evidence[0].providerName !== "libvpl" ||
+    evidence[0].providerVersion !== "VPL 2.15" ||
+    evidence[0].sourceVersion !== "2.15.0" ||
+    JSON.stringify(evidence[0].symbols) !== JSON.stringify(expectedSymbols)
+  ) {
+    throw new Error("win32-x64 embedded source evidence is incomplete");
+  }
+  const mapping = externalLibraries.find(
+    (entry) => entry.providerName === evidence[0].providerName,
+  );
+  if (
+    mapping?.sourceComponent !== evidence[0].component ||
+    JSON.stringify(mapping.configurationFlags) !== JSON.stringify(["--enable-libvpl"])
+  ) {
+    throw new Error("win32-x64 embedded source mapping for libvpl is invalid");
+  }
+  return new Set([evidence[0].providerName]);
 }
 
 function validateWindowsProviderBuildRecord(record, archive) {
@@ -645,6 +728,10 @@ function validateWindowsProviderBuildRecord(record, archive) {
   ) {
     throw new Error("win32-x64 Gyan provider build record is incomplete or mutable");
   }
+}
+
+function escapeRegExp(value) {
+  return value.replace(/[.*+?^${}()|[\]\\]/gu, "\\$&");
 }
 
 function validateProviderEntries(entries, label, exclusionCategory, configuration) {
