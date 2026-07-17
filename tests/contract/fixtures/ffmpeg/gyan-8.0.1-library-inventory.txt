@@ -1,0 +1,24 @@
+External libraries:
+avisynth                libopencore_amrnb       libvpx
+bzlib                   libopencore_amrwb       libwebp
+gmp                     libopenjpeg             libx264
+gnutls                  libopenmpt              libx265
+iconv                   libopus                 libxml2
+libaom                  librubberband           libxvid
+libass                  libspeex                libzimg
+libfontconfig           libsrt                  libzmq
+libfreetype             libssh                  lzma
+libfribidi              libtheora               mediafoundation
+libgme                  libvidstab              openal
+libgsm                  libvmaf                 sdl2
+libharfbuzz             libvo_amrwbenc          zlib
+libmp3lame              libvorbis
+
+External libraries providing hardware acceleration:
+amf                     d3d12va                 nvdec
+cuda                    dxva2                   nvenc
+cuda_llvm               ffnvcodec               vaapi
+cuvid                   libmfx
+d3d11va                 libvpl
+
+Libraries:

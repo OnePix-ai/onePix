@@ -12,7 +12,7 @@ link FFmpeg libraries into the Apache-2.0 application.
 
 The complete corresponding-source inventory for linked third-party components
 is recorded in `source-manifest.json`. Each entry pins the component version,
-license, immutable source archive, source SHA-256, and provider build script.
+license, immutable source archive, source SHA-256, and build-control evidence.
 
 ## macOS Build Evidence
 
@@ -42,9 +42,19 @@ The Windows binaries are the Gyan FFmpeg 8.0.1 essentials build:
 - Binary archive SHA-256: `e2aaeaa0fdbc397d4794828086424d4aaa2102cef1fb6874f6ffd29c0b88b673`
 
 `build/windows-gyan-8.0.1.json` preserves the archive-supplied README and
-configuration digests, executable-derived configuration, and Gyan source/build
-references. `source-manifest.json` supplies the corresponding source for every
-statically linked component named by that evidence.
+configuration digests, executable-derived configuration, the complete external
+library inventory, and explicit operating-system/hardware-interface exclusions.
+Its content-addressed `providerBuildRecord` preserves the exact Gyan release and
+asset identifiers. Gyan publishes no public provider orchestration scripts, so
+this record must not be read as a claim that such scripts exist.
+
+For each Windows source component, `source-manifest.json` identifies a concrete
+build-control file inside the exact hashed upstream source archive and preserves
+that file's SHA-256. These upstream files establish genuine component build
+controls; they do not claim to reproduce Gyan's unpublished provider
+orchestration. OpenJPEG 2.5.4 is included because both the archive README and
+executable configuration name `libopenjpeg`, and the verified executable also
+contains the OpenJPEG name and 2.5.4 version evidence.
 
 ## Public Distribution Block
 

@@ -2,11 +2,13 @@ import { createHash } from "node:crypto";
 import { spawnSync } from "node:child_process";
 import { existsSync } from "node:fs";
 import {
+  mkdir,
   mkdtemp,
   readFile,
   readdir,
   rm,
   stat,
+  writeFile,
 } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
@@ -18,20 +20,22 @@ import { describe, expect, it } from "vitest";
 // @ts-expect-error The executable Node script intentionally has no declaration file.
 import { ffmpegSources } from "../../scripts/ffmpeg-sources.mjs";
 // @ts-expect-error The executable Node script intentionally has no declaration file.
-import { adoptRuntime } from "../../scripts/adopt-ffmpeg-runtime.mjs";
-import {
-  MAX_DOWNLOAD_BYTES,
-  downloadBounded,
-  extractAuditedZip,
-  ffmpegRuntimeManifestSchema,
-  provisionRuntime,
+import * as adoptionScript from "../../scripts/adopt-ffmpeg-runtime.mjs";
 // @ts-expect-error The executable Node script intentionally has no declaration file.
-} from "../../scripts/provision-ffmpeg.mjs";
+import * as provisioningScript from "../../scripts/provision-ffmpeg.mjs";
 import {
   maliciousZipCases,
   writeZipFixture,
 } from "./fixtures/ffmpeg/malicious-archives.mjs";
 
+const { adoptRuntime } = adoptionScript;
+const {
+  MAX_DOWNLOAD_BYTES,
+  downloadBounded,
+  extractAuditedZip,
+  ffmpegRuntimeManifestSchema,
+  provisionRuntime,
+} = provisioningScript;
 const repositoryRoot = resolve(dirname(fileURLToPath(import.meta.url)), "../..");
 const manifestPath = join(repositoryRoot, "resources", "runtime", "ffmpeg", "manifest.json");
 const sourceManifestPath = join(
@@ -55,6 +59,22 @@ const sourcePath = join(
   "ffmpeg",
   "SOURCE.md",
 );
+const windowsBuildEvidencePath = join(
+  repositoryRoot,
+  "resources",
+  "third-party",
+  "ffmpeg",
+  "build",
+  "windows-gyan-8.0.1.json",
+);
+const windowsProviderInventoryFixturePath = join(
+  repositoryRoot,
+  "tests",
+  "contract",
+  "fixtures",
+  "ffmpeg",
+  "gyan-8.0.1-library-inventory.txt",
+);
 const packagePath = join(repositoryRoot, "package.json");
 const workspacePath = join(repositoryRoot, "pnpm-workspace.yaml");
 const fixedTargets = ["darwin-arm64", "darwin-x64", "win32-x64"];
@@ -66,6 +86,18 @@ async function readJson(path: string): Promise<Record<string, any>> {
 
 function sha256(contents: Buffer | string): string {
   return createHash("sha256").update(contents).digest("hex");
+}
+
+function providerSection(contents: string, start: string, end: string): string[] {
+  const startIndex = contents.indexOf(start);
+  const endIndex = contents.indexOf(end, startIndex + start.length);
+  expect(startIndex, `${start} fixture section`).toBeGreaterThanOrEqual(0);
+  expect(endIndex, `${end} fixture section`).toBeGreaterThan(startIndex);
+  return contents
+    .slice(startIndex + start.length, endIndex)
+    .trim()
+    .split(/\s+/u)
+    .sort();
 }
 
 describe("M3 FFmpeg audited supply chain", () => {
@@ -297,13 +329,20 @@ describe("M3 FFmpeg audited supply chain", () => {
       expect(targetEvidence.configuration).toContain("--enable-gpl");
       expect(targetEvidence.configuration).toMatch(/^--/u);
       expect(targetEvidence.configuration).not.toMatch(/--enable-nonfree(?:\s|$)/u);
-      expect(evidence.staticComponents.length).toBeGreaterThan(0);
-      expect(evidence.staticComponents).toEqual([...evidence.staticComponents].sort());
+      const sourceComponents = target === "win32-x64"
+        ? [
+            ...evidence.externalLibraries.map(
+              (component: Record<string, unknown>) => component.sourceComponent,
+            ),
+            ...evidence.additionalSourceComponents,
+          ].sort()
+        : evidence.staticComponents;
+      expect(sourceComponents.length).toBeGreaterThan(0);
+      expect(sourceComponents).toEqual([...sourceComponents].sort());
 
-      for (const componentName of evidence.staticComponents) {
+      for (const componentName of sourceComponents) {
         const component = components.get(componentName) as Record<string, unknown> | undefined;
         expect(component, `${target}:${componentName}`).toMatchObject({
-          buildScript: expect.any(String),
           id: componentName,
           license: expect.any(String),
           name: expect.any(String),
@@ -311,9 +350,201 @@ describe("M3 FFmpeg audited supply chain", () => {
           sourceUrl: expect.stringMatching(/^https:\/\//u),
           version: expect.any(String),
         });
+        if (target === "win32-x64") {
+          expect(component?.buildScript).toMatchObject({
+            archiveSha256: component?.sourceSha256,
+            archiveUrl: component?.sourceUrl,
+            path: expect.any(String),
+            sha256: expect.stringMatching(sha256Pattern),
+          });
+        } else {
+          expect(component?.buildScript).toEqual(expect.any(String));
+        }
         expect(JSON.stringify(component)).not.toMatch(/\b(?:TODO|TBD|placeholder|unknown)\b/iu);
       }
     }
+  });
+
+  it("pins OpenJPEG 2.5.4 and derives complete Windows source coverage from provider evidence", async () => {
+    const sourceManifest = await readJson(sourceManifestPath);
+    const windowsEvidence = await readJson(windowsBuildEvidencePath);
+    const providerInventory = await readFile(windowsProviderInventoryFixturePath, "utf8");
+    const components = new Map(
+      sourceManifest.components.map((component: Record<string, unknown>) => [
+        component.id,
+        component,
+      ]),
+    );
+
+    expect(components.get("openjpeg-windows")).toMatchObject({
+      id: "openjpeg-windows",
+      license: "BSD-2-Clause",
+      name: "OpenJPEG",
+      sourceSha256: "a695fbe19c0165f295a8531b1e4e855cd94d0875d2f88ec4b61080677e27188a",
+      sourceUrl: "https://github.com/uclouvain/openjpeg/archive/refs/tags/v2.5.4.tar.gz",
+      targets: ["win32-x64"],
+      version: "2.5.4",
+    });
+    expect(windowsEvidence.configuration).toContain("--enable-libopenjpeg");
+    expect(windowsEvidence.executableVersionEvidence).toContainEqual({
+      component: "openjpeg-windows",
+      name: "OpenJPEG JPEG 2000",
+      version: "2.5.4",
+    });
+
+    const externalNames = providerSection(
+      providerInventory,
+      "External libraries:",
+      "External libraries providing hardware acceleration:",
+    );
+    const hardwareNames = providerSection(
+      providerInventory,
+      "External libraries providing hardware acceleration:",
+      "Libraries:",
+    );
+    expect([
+      ...windowsEvidence.externalLibraries.map(
+        (component: Record<string, unknown>) => component.providerName,
+      ),
+      ...windowsEvidence.excludedExternalLibraries.map(
+        (component: Record<string, unknown>) => component.providerName,
+      ),
+    ].sort()).toEqual(externalNames);
+    expect(windowsEvidence.excludedHardwareInterfaces.map(
+      (component: Record<string, unknown>) => component.providerName,
+    ).sort()).toEqual(hardwareNames);
+    expect(windowsEvidence.externalLibraries).toContainEqual(
+      expect.objectContaining({
+        configurationFlags: ["--enable-libopenjpeg"],
+        providerName: "libopenjpeg",
+        sourceComponent: "openjpeg-windows",
+      }),
+    );
+
+    const validateSourceCoverage = (
+      adoptionScript as Record<string, unknown>
+    ).validateSourceCoverage;
+    expect(validateSourceCoverage).toBeTypeOf("function");
+    if (typeof validateSourceCoverage !== "function") {
+      return;
+    }
+    const providerFiles = [{
+      contents: providerInventory,
+      path: "ffmpeg-8.0.1-essentials_build/README.txt",
+    }];
+    const coverage = validateSourceCoverage(
+      sourceManifest,
+      windowsEvidence,
+      "win32-x64",
+      providerFiles,
+    ) as Record<string, any>;
+    expect(coverage.sourceComponents).toContain("openjpeg-windows");
+
+    const missingSource = structuredClone(sourceManifest);
+    missingSource.components = missingSource.components.filter(
+      (component: Record<string, unknown>) => component.id !== "openjpeg-windows",
+    );
+    expect(() => validateSourceCoverage(
+      missingSource,
+      windowsEvidence,
+      "win32-x64",
+      providerFiles,
+    )).toThrow(/openjpeg-windows/iu);
+
+    const missingProviderMapping = structuredClone(windowsEvidence);
+    missingProviderMapping.externalLibraries =
+      missingProviderMapping.externalLibraries.filter(
+        (component: Record<string, unknown>) =>
+          component.providerName !== "libopenjpeg",
+      );
+    expect(() => validateSourceCoverage(
+      sourceManifest,
+      missingProviderMapping,
+      "win32-x64",
+      providerFiles,
+    )).toThrow(/provider.*inventory|libopenjpeg/iu);
+  });
+
+  it("rejects release landing pages as Windows component build controls", async () => {
+    const sourceManifest = await readJson(sourceManifestPath);
+    const windowsEvidence = await readJson(windowsBuildEvidencePath);
+    const providerInventory = await readFile(windowsProviderInventoryFixturePath, "utf8");
+    const windowsComponents = sourceManifest.components.filter(
+      (component: Record<string, any>) => component.targets.includes("win32-x64"),
+    );
+
+    for (const component of windowsComponents) {
+      expect(component.buildScript, component.id).toEqual({
+        archiveSha256: component.sourceSha256,
+        archiveUrl: component.sourceUrl,
+        path: expect.any(String),
+        sha256: expect.stringMatching(sha256Pattern),
+      });
+      expect(component.buildScript.path, component.id).not.toMatch(/(?:^|\/)releases?(?:\/|$)/iu);
+    }
+
+    const validateSourceCoverage = (
+      adoptionScript as Record<string, unknown>
+    ).validateSourceCoverage;
+    expect(validateSourceCoverage).toBeTypeOf("function");
+    if (typeof validateSourceCoverage !== "function") {
+      return;
+    }
+    const fakeBuildControl = structuredClone(sourceManifest);
+    const firstWindowsComponent = fakeBuildControl.components.find(
+      (component: Record<string, any>) => component.targets.includes("win32-x64"),
+    );
+    firstWindowsComponent.buildScript =
+      "https://github.com/GyanD/codexffmpeg/releases/tag/8.0.1";
+    expect(() => validateSourceCoverage(
+      fakeBuildControl,
+      windowsEvidence,
+      "win32-x64",
+      [{
+        contents: providerInventory,
+        path: "ffmpeg-8.0.1-essentials_build/README.txt",
+      }],
+    )).toThrow(/build control|buildScript/iu);
+  });
+
+  it("keeps Windows exclusions and the limited Gyan provider record explicit", async () => {
+    const windowsEvidence = await readJson(windowsBuildEvidencePath);
+    expect(windowsEvidence.excludedExternalLibraries).toEqual([
+      {
+        category: "operating-system-interface",
+        configurationFlags: ["--enable-mediafoundation"],
+        providerName: "mediafoundation",
+        reason: expect.stringMatching(/Windows|operating system/iu),
+      },
+    ]);
+    expect(windowsEvidence.excludedHardwareInterfaces).toHaveLength(13);
+    for (const excluded of windowsEvidence.excludedHardwareInterfaces) {
+      expect(excluded).toMatchObject({
+        category: "hardware-interface",
+        configurationFlags: expect.any(Array),
+        providerName: expect.any(String),
+        reason: expect.stringMatching(/interface|driver|SDK/iu),
+      });
+    }
+    expect(windowsEvidence.providerBuildRecord).toEqual({
+      asset: {
+        apiUrl:
+          "https://api.github.com/repos/GyanD/codexffmpeg/releases/assets/318696612",
+        digest:
+          "sha256:e2aaeaa0fdbc397d4794828086424d4aaa2102cef1fb6874f6ffd29c0b88b673",
+        id: 318696612,
+        name: "ffmpeg-8.0.1-essentials_build.zip",
+        size: 106_259_850,
+      },
+      limitation: expect.stringMatching(/no public provider orchestration scripts/iu),
+      release: {
+        apiUrl: "https://api.github.com/repos/GyanD/codexffmpeg/releases/263880071",
+        id: 263880071,
+        name: "ffmpeg 8.0.1 builds",
+        publishedAt: "2025-11-20T07:15:48Z",
+        tag: "8.0.1",
+      },
+    });
   });
 
   it("commits exact GPLv3 text and the public-distribution legal block", async () => {
@@ -377,10 +608,45 @@ describe("M3 FFmpeg audited supply chain", () => {
             }),
         }),
       ).rejects.toThrow(/unapproved redirect origin/iu);
+
+      let sameOriginRequests = 0;
+      await expect(
+        downloadBounded(sourceUrl, destination, {
+          expectedSha256: "0".repeat(64),
+          fetchImpl: async () => {
+            sameOriginRequests += 1;
+            return new Response(null, {
+              headers: { location: new URL("redirected.zip", sourceUrl).href },
+              status: 302,
+            });
+          },
+        }),
+      ).rejects.toThrow(/redirect.*forbidden/iu);
+      expect(sameOriginRequests).toBe(1);
       expect(MAX_DOWNLOAD_BYTES).toBe(512 * 1024 * 1024);
     } finally {
       await rm(root, { force: true, recursive: true });
     }
+  });
+
+  it("uses the documented no-directory-fsync strategy for native Windows", async () => {
+    const syncDirectory = (
+      provisioningScript as Record<string, unknown>
+    ).syncDirectory;
+    expect(syncDirectory).toBeTypeOf("function");
+    if (typeof syncDirectory !== "function") {
+      return;
+    }
+    let directoryOpenCalls = 0;
+    const strategy = await syncDirectory("must-not-open", {
+      openDirectory: async () => {
+        directoryOpenCalls += 1;
+        throw new Error("Windows directory handle must not be opened");
+      },
+      platform: "win32",
+    });
+    expect(strategy).toBe("file-fsync-atomic-rename-no-directory-fsync");
+    expect(directoryOpenCalls).toBe(0);
   });
 
   it("gates adoption and rejects unknown targets before fetching", async () => {
@@ -424,6 +690,39 @@ describe("M3 FFmpeg audited supply chain", () => {
       expect(existsSync(join(cacheRoot, "darwin-x64"))).toBe(false);
       expect(await readFile(manifestPath)).toEqual(originalManifest);
       expect((await stat(manifestPath)).mtimeMs).toBe(originalManifestStat.mtimeMs);
+    } finally {
+      await rm(root, { force: true, recursive: true });
+    }
+  });
+
+  it("rejects an existing cache with a tampered canonical manifest", async () => {
+    const root = await mkdtemp(join(tmpdir(), "onepix-ffmpeg-cache-manifest-"));
+    const cacheRoot = join(root, "cache");
+    const targetRoot = join(cacheRoot, "win32-x64");
+    const candidateManifest = await readJson(manifestPath);
+    const ffmpegBytes = Buffer.from("reviewed ffmpeg fixture");
+    const ffprobeBytes = Buffer.from("reviewed ffprobe fixture");
+    const ffmpegSha256 = sha256(ffmpegBytes);
+    const ffprobeSha256 = sha256(ffprobeBytes);
+    candidateManifest.targets["win32-x64"].executables.ffmpeg.sha256 = ffmpegSha256;
+    candidateManifest.targets["win32-x64"].executables.ffprobe.sha256 = ffprobeSha256;
+    candidateManifest.targets["win32-x64"].archiveExecutables[0].sha256 = ffmpegSha256;
+    candidateManifest.targets["win32-x64"].archiveExecutables[2].sha256 = ffprobeSha256;
+    const candidateManifestPath = join(root, "runtime-manifest.json");
+
+    try {
+      await mkdir(targetRoot, { recursive: true });
+      await writeFile(candidateManifestPath, `${JSON.stringify(candidateManifest, null, 2)}\n`);
+      await writeFile(join(targetRoot, "ffmpeg.exe"), ffmpegBytes);
+      await writeFile(join(targetRoot, "ffprobe.exe"), ffprobeBytes);
+      await writeFile(join(targetRoot, "manifest.json"), "{\"target\":\"darwin-x64\"}\n");
+
+      await expect(
+        provisionRuntime("win32-x64", {
+          cacheRoot,
+          manifestPath: candidateManifestPath,
+        }),
+      ).rejects.toThrow(/cache manifest.*canonical|canonical.*cache manifest/iu);
     } finally {
       await rm(root, { force: true, recursive: true });
     }

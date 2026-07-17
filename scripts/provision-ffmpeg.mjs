@@ -22,7 +22,6 @@ import extractZip from "extract-zip";
 import { ffmpegSources } from "./ffmpeg-sources.mjs";
 
 export const MAX_DOWNLOAD_BYTES = 512 * 1024 * 1024;
-const MAX_REDIRECTS = 3;
 const FIXED_TARGETS = Object.freeze(["darwin-arm64", "darwin-x64", "win32-x64"]);
 const REQUIRED_CAPABILITIES = Object.freeze({
   decoders: Object.freeze(["aac", "h264"]),
@@ -76,34 +75,29 @@ export async function downloadBounded(url, destination, options = {}) {
   }
 
   const approvedUrl = immutableHttpsUrl(url, "archive URL");
-  const approvedOrigins = new Set([approvedUrl.origin]);
-  let currentUrl = approvedUrl;
-  let response;
-
-  for (let redirectCount = 0; redirectCount <= MAX_REDIRECTS; redirectCount += 1) {
-    response = await fetchImpl(currentUrl, {
-      headers: { "accept-encoding": "identity" },
-      redirect: "manual",
-    });
-    if (![301, 302, 303, 307, 308].includes(response.status)) {
-      break;
-    }
-    if (redirectCount === MAX_REDIRECTS) {
-      throw new Error(`Archive download exceeded ${MAX_REDIRECTS} redirects`);
-    }
+  const response = await fetchImpl(approvedUrl, {
+    headers: { "accept-encoding": "identity" },
+    redirect: "manual",
+  });
+  if (response.redirected) {
+    throw new Error("Archive redirects are forbidden");
+  }
+  if (response.status >= 300 && response.status < 400) {
     const location = response.headers.get("location");
-    if (location === null) {
-      throw new Error("Archive redirect omitted Location");
+    if (location !== null) {
+      const redirectedUrl = new URL(location, approvedUrl);
+      if (
+        redirectedUrl.protocol !== "https:" ||
+        redirectedUrl.origin !== approvedUrl.origin
+      ) {
+        throw new Error(`Archive has an unapproved redirect origin: ${redirectedUrl.origin}`);
+      }
     }
-    const redirectedUrl = new URL(location, currentUrl);
-    if (redirectedUrl.protocol !== "https:" || !approvedOrigins.has(redirectedUrl.origin)) {
-      throw new Error(`Archive has an unapproved redirect origin: ${redirectedUrl.origin}`);
-    }
-    currentUrl = redirectedUrl;
+    throw new Error("Archive redirects are forbidden");
   }
 
-  if (response === undefined || !response.ok) {
-    throw new Error(`Archive download failed with HTTP ${response?.status ?? "unknown"}`);
+  if (!response.ok) {
+    throw new Error(`Archive download failed with HTTP ${response.status}`);
   }
   const contentEncoding = response.headers.get("content-encoding");
   if (contentEncoding !== null && contentEncoding !== "identity") {
@@ -147,7 +141,7 @@ export async function downloadBounded(url, destination, options = {}) {
         `Archive SHA-256 mismatch: expected ${expectedSha256}, received ${actualSha256}`,
       );
     }
-    return Object.freeze({ bytes: bytesWritten, sha256: actualSha256, url: currentUrl.href });
+    return Object.freeze({ bytes: bytesWritten, sha256: actualSha256, url: approvedUrl.href });
   } catch (error) {
     await file?.close().catch(() => undefined);
     await rm(destination, { force: true });
@@ -222,9 +216,15 @@ export async function provisionRuntime(target, options = {}) {
   const manifest = ffmpegRuntimeManifestSchema.parse(parseJson(manifestBytes, manifestPath));
   const record = manifest.targets[target];
   const targetRoot = join(cacheRoot, target);
+  const cacheManifest = sortedJson({
+    ffmpegVersion: manifest.ffmpegVersion,
+    record,
+    schemaVersion: manifest.schemaVersion,
+    target,
+  });
 
   if (await pathExists(targetRoot)) {
-    await verifyInstalledTarget(targetRoot, record);
+    await verifyInstalledTarget(targetRoot, record, cacheManifest);
     return targetRoot;
   }
 
@@ -268,14 +268,8 @@ export async function provisionRuntime(target, options = {}) {
       }
     }
 
-    const cacheManifest = sortedJson({
-      ffmpegVersion: manifest.ffmpegVersion,
-      record,
-      schemaVersion: manifest.schemaVersion,
-      target,
-    });
     await writeSyncedFile(join(installRoot, "manifest.json"), cacheManifest, 0o644);
-    await verifyInstalledTarget(installRoot, record);
+    await verifyInstalledTarget(installRoot, record, cacheManifest);
     await syncDirectory(installRoot);
     await rename(installRoot, targetRoot);
     await syncDirectory(cacheRoot);
@@ -676,7 +670,7 @@ function executableKey(path) {
   throw new Error(`Unexpected executable path ${path}`);
 }
 
-async function verifyInstalledTarget(root, record) {
+async function verifyInstalledTarget(root, record, canonicalManifest) {
   const expectedNames = [
     record.executables.ffmpeg.name,
     record.executables.ffprobe.name,
@@ -688,6 +682,10 @@ async function verifyInstalledTarget(root, record) {
     throw new Error(
       `Installed runtime inventory must be exactly ${expectedNames.join(", ")}; received ${names.join(", ")}`,
     );
+  }
+  const installedManifest = await readFile(join(root, "manifest.json"), "utf8");
+  if (installedManifest !== canonicalManifest) {
+    throw new Error("Installed cache manifest differs from the exact canonical cache manifest");
   }
   for (const key of ["ffmpeg", "ffprobe"]) {
     const executable = record.executables[key];
@@ -724,13 +722,24 @@ async function writeSyncedFile(path, contents, mode) {
   }
 }
 
-async function syncDirectory(path) {
-  const directory = await open(path, "r");
+export async function syncDirectory(path, options = {}) {
+  const {
+    openDirectory = open,
+    platform = process.platform,
+  } = options;
+  // Windows does not support a portable directory flush through a read-only
+  // Node file handle. File fsync plus same-volume atomic rename is the durable
+  // strategy there; other platforms additionally fsync the parent directory.
+  if (platform === "win32") {
+    return "file-fsync-atomic-rename-no-directory-fsync";
+  }
+  const directory = await openDirectory(path, "r");
   try {
     await directory.sync();
   } finally {
     await directory.close();
   }
+  return "file-fsync-atomic-rename-directory-fsync";
 }
 
 function immutableHttpsUrl(value, label) {

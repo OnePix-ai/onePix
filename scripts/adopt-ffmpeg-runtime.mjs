@@ -21,6 +21,7 @@ import {
   downloadBounded,
   extractAuditedZip,
   ffmpegRuntimeManifestSchema,
+  syncDirectory,
 } from "./provision-ffmpeg.mjs";
 
 const execFileAsync = promisify(execFile);
@@ -92,6 +93,7 @@ export async function adoptRuntime(target, options = {}) {
       ...await collectProviderFiles(adopted.extractedRoots),
       ...await downloadProviderFiles(target, buildEvidence, operationRoot, fetchImpl),
     ].sort((left, right) => left.path.localeCompare(right.path));
+    validateSourceCoverage(sourceManifest, buildEvidence, target, providerFiles);
     validateBuildEvidence(target, buildEvidence, executableEvidence, providerFiles);
 
     const record = {
@@ -378,6 +380,7 @@ async function collectProviderFiles(roots) {
       }
       const contents = await readFile(path);
       files.push({
+        contents: contents.toString("utf8"),
         path: relative(root, path).split("\\").join("/"),
         sha256: hashBytes(contents),
       });
@@ -411,7 +414,11 @@ async function downloadProviderFiles(target, buildEvidence, operationRoot, fetch
       fetchImpl,
       maxBytes: MAX_PROVIDER_TEXT_BYTES,
     });
-    files.push({ path: download.path, sha256: download.sha256 });
+    files.push({
+      contents: await readFile(path, "utf8"),
+      path: download.path,
+      sha256: download.sha256,
+    });
   }
   return files;
 }
@@ -447,37 +454,307 @@ function validateBuildEvidence(target, evidence, executableEvidence, providerFil
   ) {
     throw new Error(`${target} executable facts differ from committed build evidence`);
   }
-  if (JSON.stringify(targetEvidence.providerFiles ?? []) !== JSON.stringify(providerFiles)) {
+  const providerFileRecords = providerFiles.map(({ path, sha256 }) => ({ path, sha256 }));
+  if (
+    JSON.stringify(targetEvidence.providerFiles ?? []) !==
+    JSON.stringify(providerFileRecords)
+  ) {
     throw new Error(`${target} provider README/configuration evidence differs from reviewed hashes`);
   }
   validateConfiguration(targetEvidence.configuration);
+  if (target === "win32-x64") {
+    if (!Array.isArray(targetEvidence.executableVersionEvidence)) {
+      throw new Error(`${target} executable component version evidence is incomplete`);
+    }
+    for (const component of targetEvidence.executableVersionEvidence) {
+      if (
+        component === null ||
+        typeof component !== "object" ||
+        typeof component.component !== "string" ||
+        typeof component.name !== "string" ||
+        component.name === "" ||
+        typeof component.version !== "string" ||
+        component.version === "" ||
+        !executableEvidence.printableEvidence.includes(component.name) ||
+        !executableEvidence.printableEvidence.includes(component.version)
+      ) {
+        throw new Error(
+          `${target} executable omitted reviewed component version evidence`,
+        );
+      }
+    }
+  }
 }
 
-function validateSourceCoverage(sourceManifest, buildEvidence, target) {
+export function validateSourceCoverage(
+  sourceManifest,
+  buildEvidence,
+  target,
+  providerFiles = [],
+) {
   if (
     sourceManifest?.schemaVersion !== 1 ||
     sourceManifest?.ffmpegVersion !== "8.0.1" ||
-    !Array.isArray(sourceManifest.components) ||
-    !Array.isArray(buildEvidence?.staticComponents) ||
-    buildEvidence.staticComponents.length === 0
+    !Array.isArray(sourceManifest.components)
   ) {
     throw new Error(`${target} corresponding-source evidence is incomplete`);
   }
   const components = new Map(sourceManifest.components.map((component) => [component.id, component]));
-  for (const id of buildEvidence.staticComponents) {
-    const component = components.get(id);
+  let sourceComponents;
+  if (target === "win32-x64") {
+    sourceComponents = validateWindowsSourceInventory(buildEvidence, providerFiles);
+    for (const component of sourceManifest.components.filter(
+      (candidate) => candidate?.targets?.includes(target),
+    )) {
+      validateSourceComponent(component, component.id, target, true);
+    }
+  } else {
     if (
-      component === undefined ||
-      component.id !== id ||
-      typeof component.name !== "string" || component.name === "" ||
-      typeof component.version !== "string" || component.version === "" ||
-      typeof component.license !== "string" || component.license === "" ||
-      typeof component.sourceUrl !== "string" || !isImmutableHttpsUrl(component.sourceUrl) ||
-      typeof component.sourceSha256 !== "string" || !SHA256.test(component.sourceSha256) ||
-      typeof component.buildScript !== "string" || component.buildScript === ""
+      !Array.isArray(buildEvidence?.staticComponents) ||
+      buildEvidence.staticComponents.length === 0
     ) {
+      throw new Error(`${target} corresponding-source evidence is incomplete`);
+    }
+    sourceComponents = [...buildEvidence.staticComponents];
+  }
+  for (const id of sourceComponents) {
+    const component = components.get(id);
+    validateSourceComponent(component, id, target, target === "win32-x64");
+  }
+  return Object.freeze({
+    sourceComponents: Object.freeze([...sourceComponents].sort()),
+  });
+}
+
+function validateWindowsSourceInventory(buildEvidence, providerFiles) {
+  if (
+    buildEvidence?.schemaVersion !== 1 ||
+    buildEvidence?.ffmpegVersion !== "8.0.1" ||
+    !Array.isArray(buildEvidence.externalLibraries) ||
+    buildEvidence.externalLibraries.length === 0 ||
+    !Array.isArray(buildEvidence.excludedExternalLibraries) ||
+    !Array.isArray(buildEvidence.excludedHardwareInterfaces) ||
+    !Array.isArray(buildEvidence.additionalSourceComponents)
+  ) {
+    throw new Error("win32-x64 provider source inventory evidence is incomplete");
+  }
+  validateWindowsProviderBuildRecord(
+    buildEvidence.providerBuildRecord,
+    buildEvidence.archive,
+  );
+  const externalLibraries = validateProviderEntries(
+    buildEvidence.externalLibraries,
+    "externalLibraries",
+    null,
+    buildEvidence.configuration,
+  );
+  const excludedExternalLibraries = validateProviderEntries(
+    buildEvidence.excludedExternalLibraries,
+    "excludedExternalLibraries",
+    "operating-system-interface",
+    buildEvidence.configuration,
+  );
+  const excludedHardwareInterfaces = validateProviderEntries(
+    buildEvidence.excludedHardwareInterfaces,
+    "excludedHardwareInterfaces",
+    "hardware-interface",
+    buildEvidence.configuration,
+  );
+  if (
+    JSON.stringify(excludedExternalLibraries.map((entry) => entry.providerName)) !==
+    JSON.stringify(["mediafoundation"])
+  ) {
+    throw new Error("win32-x64 may exclude only the reviewed operating-system interfaces");
+  }
+  if (
+    new Set(buildEvidence.additionalSourceComponents).size !==
+      buildEvidence.additionalSourceComponents.length ||
+    buildEvidence.additionalSourceComponents.some(
+      (id) => typeof id !== "string" || id === "",
+    )
+  ) {
+    throw new Error("win32-x64 additional source component evidence is invalid");
+  }
+
+  if (providerFiles.length > 0) {
+    const readmes = providerFiles.filter(
+      (file) =>
+        /(?:^|\/)README\.txt$/u.test(file.path) &&
+        typeof file.contents === "string",
+    );
+    if (readmes.length !== 1) {
+      throw new Error("win32-x64 archive must provide exactly one README inventory");
+    }
+    const externalInventory = parseProviderSection(
+      readmes[0].contents,
+      "External libraries:",
+      "External libraries providing hardware acceleration:",
+    );
+    const hardwareInventory = parseProviderSection(
+      readmes[0].contents,
+      "External libraries providing hardware acceleration:",
+      "Libraries:",
+    );
+    const reviewedExternal = [
+      ...externalLibraries.map((entry) => entry.providerName),
+      ...excludedExternalLibraries.map((entry) => entry.providerName),
+    ].sort();
+    const reviewedHardware = excludedHardwareInterfaces
+      .map((entry) => entry.providerName)
+      .sort();
+    if (
+      JSON.stringify(reviewedExternal) !== JSON.stringify(externalInventory) ||
+      JSON.stringify(reviewedHardware) !== JSON.stringify(hardwareInventory)
+    ) {
+      throw new Error("win32-x64 provider README inventory differs from source mappings");
+    }
+  }
+
+  return [
+    ...externalLibraries.map((entry) => entry.sourceComponent),
+    ...buildEvidence.additionalSourceComponents,
+  ].sort();
+}
+
+function validateWindowsProviderBuildRecord(record, archive) {
+  if (
+    record === null ||
+    typeof record !== "object" ||
+    record.asset === null ||
+    typeof record.asset !== "object" ||
+    !Number.isSafeInteger(record.asset.id) ||
+    record.asset.id < 1 ||
+    record.asset.apiUrl !==
+      `https://api.github.com/repos/GyanD/codexffmpeg/releases/assets/${record.asset.id}` ||
+    record.asset.digest !== `sha256:${archive?.sha256}` ||
+    record.asset.name !== basename(archive?.url ?? "") ||
+    !Number.isSafeInteger(record.asset.size) ||
+    record.asset.size < 1 ||
+    record.release === null ||
+    typeof record.release !== "object" ||
+    !Number.isSafeInteger(record.release.id) ||
+    record.release.id < 1 ||
+    record.release.apiUrl !==
+      `https://api.github.com/repos/GyanD/codexffmpeg/releases/${record.release.id}` ||
+    record.release.tag !== "8.0.1" ||
+    record.release.name !== "ffmpeg 8.0.1 builds" ||
+    typeof record.release.publishedAt !== "string" ||
+    !/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z$/u.test(record.release.publishedAt) ||
+    typeof record.limitation !== "string" ||
+    !/no public provider orchestration scripts/iu.test(record.limitation)
+  ) {
+    throw new Error("win32-x64 Gyan provider build record is incomplete or mutable");
+  }
+}
+
+function validateProviderEntries(entries, label, exclusionCategory, configuration) {
+  if (typeof configuration !== "string") {
+    throw new Error(`win32-x64 ${label} configuration evidence is invalid`);
+  }
+  const providerNames = new Set();
+  for (const entry of entries) {
+    const excluded = exclusionCategory !== null;
+    const expectedKeys = exclusionCategory === null
+      ? ["configurationFlags", "providerName", "sourceComponent"]
+      : ["category", "configurationFlags", "providerName", "reason"];
+    if (
+      entry === null ||
+      typeof entry !== "object" ||
+      JSON.stringify(Object.keys(entry).sort()) !== JSON.stringify(expectedKeys.sort()) ||
+      typeof entry.providerName !== "string" ||
+      !/^[a-z0-9_]+$/u.test(entry.providerName) ||
+      providerNames.has(entry.providerName) ||
+      !Array.isArray(entry.configurationFlags) ||
+      entry.configurationFlags.some(
+        (flag) =>
+          typeof flag !== "string" ||
+          !/^--enable-[a-z0-9-]+$/u.test(flag) ||
+          !configuration.split(/\s+/u).includes(flag),
+      )
+    ) {
+      throw new Error(`win32-x64 ${label} evidence is invalid`);
+    }
+    providerNames.add(entry.providerName);
+    if (
+      excluded &&
+      (
+        entry.category !== exclusionCategory ||
+        typeof entry.reason !== "string" ||
+        entry.reason === ""
+      )
+    ) {
+      throw new Error(`win32-x64 ${label} exclusion is undocumented`);
+    }
+    if (!excluded && (typeof entry.sourceComponent !== "string" || entry.sourceComponent === "")) {
+      throw new Error(`win32-x64 ${label} source mapping is invalid`);
+    }
+  }
+  const names = entries.map((entry) => entry.providerName);
+  if (JSON.stringify(names) !== JSON.stringify([...names].sort())) {
+    throw new Error(`win32-x64 ${label} evidence must be sorted`);
+  }
+  return entries;
+}
+
+function parseProviderSection(contents, startMarker, endMarker) {
+  const start = contents.indexOf(startMarker);
+  const end = contents.indexOf(endMarker, start + startMarker.length);
+  if (start < 0 || end <= start) {
+    throw new Error(`win32-x64 provider README omitted ${startMarker}`);
+  }
+  const names = contents
+    .slice(start + startMarker.length, end)
+    .trim()
+    .split(/\s+/u)
+    .sort();
+  if (
+    names.length === 0 ||
+    new Set(names).size !== names.length ||
+    names.some((name) => !/^[a-z0-9_]+$/u.test(name))
+  ) {
+    throw new Error(`win32-x64 provider README has invalid ${startMarker}`);
+  }
+  return names;
+}
+
+function validateSourceComponent(component, id, target, structuredBuildControl) {
+  if (
+    component === undefined ||
+    component.id !== id ||
+    typeof component.name !== "string" || component.name === "" ||
+    typeof component.version !== "string" || component.version === "" ||
+    typeof component.license !== "string" || component.license === "" ||
+    typeof component.sourceUrl !== "string" || !isImmutableHttpsUrl(component.sourceUrl) ||
+    typeof component.sourceSha256 !== "string" || !SHA256.test(component.sourceSha256)
+  ) {
+    throw new Error(`${target} lacks corresponding-source metadata for ${id}`);
+  }
+  if (!structuredBuildControl) {
+    if (typeof component.buildScript !== "string" || component.buildScript === "") {
       throw new Error(`${target} lacks corresponding-source metadata for ${id}`);
     }
+    return;
+  }
+  const buildControl = component.buildScript;
+  if (
+    buildControl === null ||
+    typeof buildControl !== "object" ||
+    Array.isArray(buildControl) ||
+    JSON.stringify(Object.keys(buildControl).sort()) !==
+      JSON.stringify(["archiveSha256", "archiveUrl", "path", "sha256"]) ||
+    buildControl.archiveSha256 !== component.sourceSha256 ||
+    buildControl.archiveUrl !== component.sourceUrl ||
+    !isImmutableHttpsUrl(buildControl.archiveUrl) ||
+    typeof buildControl.path !== "string" ||
+    buildControl.path === "" ||
+    buildControl.path.includes("\\") ||
+    buildControl.path.startsWith("/") ||
+    buildControl.path.split("/").includes("..") ||
+    /(?:^|\/)releases?(?:\/|$)/iu.test(buildControl.path) ||
+    typeof buildControl.sha256 !== "string" ||
+    !SHA256.test(buildControl.sha256)
+  ) {
+    throw new Error(`${target} has invalid build control for ${id}`);
   }
 }
 
@@ -630,15 +907,6 @@ function sortValue(value) {
     );
   }
   return value;
-}
-
-async function syncDirectory(path) {
-  const directory = await open(path, "r");
-  try {
-    await directory.sync();
-  } finally {
-    await directory.close();
-  }
 }
 
 function errorMessage(error) {
