@@ -1,0 +1,60 @@
+{
+  "archive": {
+    "sha256": "e2aaeaa0fdbc397d4794828086424d4aaa2102cef1fb6874f6ffd29c0b88b673",
+    "url": "https://www.gyan.dev/ffmpeg/builds/packages/ffmpeg-8.0.1-essentials_build.zip"
+  },
+  "configuration": "--enable-gpl --enable-version3 --enable-static --disable-w32threads --disable-autodetect --enable-fontconfig --enable-iconv --enable-gnutls --enable-libxml2 --enable-gmp --enable-bzlib --enable-lzma --enable-zlib --enable-libsrt --enable-libssh --enable-libzmq --enable-avisynth --enable-sdl2 --enable-libwebp --enable-libx264 --enable-libx265 --enable-libxvid --enable-libaom --enable-libopenjpeg --enable-libvpx --enable-mediafoundation --enable-libass --enable-libfreetype --enable-libfribidi --enable-libharfbuzz --enable-libvidstab --enable-libvmaf --enable-libzimg --enable-amf --enable-cuda-llvm --enable-cuvid --enable-dxva2 --enable-d3d11va --enable-d3d12va --enable-ffnvcodec --enable-libvpl --enable-nvdec --enable-nvenc --enable-vaapi --enable-openal --enable-libgme --enable-libopenmpt --enable-libopencore-amrwb --enable-libmp3lame --enable-libtheora --enable-libvo-amrwbenc --enable-libgsm --enable-libopencore-amrnb --enable-libopus --enable-libspeex --enable-libvorbis --enable-librubberband",
+  "configurationSha256": "5847a695f3609eb65ea0a561ffae13227e8b3c06f2669d4e1b64cb138a6b4be6",
+  "ffmpegSourceCommit": "894da5ca7d",
+  "ffmpegVersion": "8.0.1",
+  "providerFiles": [
+    {
+      "path": "ffmpeg-8.0.1-essentials_build/README.txt",
+      "sha256": "a0e976df3cf1d781264c41db8ee3421978c1278be92ed00edbc96337529670be"
+    }
+  ],
+  "providerRelease": "https://github.com/GyanD/codexffmpeg/releases/tag/8.0.1",
+  "schemaVersion": 1,
+  "staticComponents": [
+    "aom-windows",
+    "avisynthplus-windows",
+    "bzip2-windows",
+    "cairo-windows",
+    "fontconfig-windows",
+    "freetype-windows",
+    "fribidi-windows",
+    "gmp-windows",
+    "gnutls-windows",
+    "gsm-windows",
+    "harfbuzz-windows",
+    "lame-windows",
+    "libass-windows",
+    "libgme-windows",
+    "libiconv-windows",
+    "libopencore-amrnb-windows",
+    "libopencore-amrwb-windows",
+    "libssh-windows",
+    "libtheora-windows",
+    "libwebp-windows",
+    "libxml2-windows",
+    "openal-soft-windows",
+    "openmpt-windows",
+    "opus-windows",
+    "rubberband-windows",
+    "sdl-windows",
+    "speex-windows",
+    "srt-windows",
+    "vidstab-windows",
+    "vmaf-windows",
+    "vo-amrwbenc-windows",
+    "vorbis-windows",
+    "vpx-windows",
+    "x264-windows",
+    "x265-windows",
+    "xvid-windows",
+    "xz-windows",
+    "zeromq-windows",
+    "zimg-windows",
+    "zlib-ng-windows"
+  ]
+}

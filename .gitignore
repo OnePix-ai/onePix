@@ -21,6 +21,9 @@ __pycache__/
 .superpowers/
 .codex/
 
+# Provisioned audited media runtimes
+.cache/ffmpeg/
+
 # Desktop build output and signing material
 release/
 *.dmg
