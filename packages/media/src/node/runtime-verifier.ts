@@ -8,7 +8,7 @@ import {
   rm,
 } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { basename, isAbsolute, join } from "node:path";
+import { isAbsolute, join } from "node:path";
 import { promisify } from "node:util";
 
 import {
@@ -26,7 +26,10 @@ const requiredCapabilities = Object.freeze({
   decoders: Object.freeze(["aac", "h264"]),
   encoders: Object.freeze(["aac", "libx264"]),
   filters: Object.freeze(["aloop", "amix", "apad", "atrim", "overlay", "pad", "scale"]),
-  formats: Object.freeze(["image2", "mp4"]),
+  formats: Object.freeze([
+    Object.freeze({ direction: "D" as const, name: "image2" }),
+    Object.freeze({ direction: "E" as const, name: "mp4" }),
+  ]),
 });
 
 export interface RuntimeDirectoryEntry {
@@ -35,7 +38,9 @@ export interface RuntimeDirectoryEntry {
 }
 
 export interface RuntimeFileMetadata {
+  readonly isDirectory: boolean;
   readonly isFile: boolean;
+  readonly isSymbolicLink: boolean;
   readonly mode: number;
 }
 
@@ -55,9 +60,9 @@ export interface RuntimeProcessResult {
 
 export interface RuntimeVerificationProbes {
   digest(path: string): Promise<string>;
-  inspectQuarantine(path: string): Promise<boolean>;
   listDirectory(path: string): Promise<readonly RuntimeDirectoryEntry[]>;
   makeTemporaryDirectory(): Promise<string>;
+  queryExtendedAttributes(path: string): Promise<string>;
   readArchitecture(path: string): Promise<Uint8Array>;
   removeTemporaryDirectory(path: string): Promise<void>;
   run(request: RuntimeProcessRequest): Promise<RuntimeProcessResult>;
@@ -103,7 +108,6 @@ export interface VerifiedFfmpegRuntime {
 
 const defaultProbes: RuntimeVerificationProbes = {
   digest: hashFile,
-  inspectQuarantine,
   listDirectory: async (path) => {
     const entries = await readdir(path, { withFileTypes: true });
     return entries.map((entry) => ({
@@ -113,6 +117,7 @@ const defaultProbes: RuntimeVerificationProbes = {
   },
   makeTemporaryDirectory: async () =>
     mkdtemp(join(tmpdir(), "onepix-ffmpeg-verify-")),
+  queryExtendedAttributes,
   readArchitecture: readArchitecture,
   removeTemporaryDirectory: async (path) => {
     await rm(path, { force: true, recursive: true });
@@ -120,7 +125,12 @@ const defaultProbes: RuntimeVerificationProbes = {
   run: runProcess,
   stat: async (path) => {
     const metadata = await lstat(path);
-    return { isFile: metadata.isFile(), mode: metadata.mode };
+    return {
+      isDirectory: metadata.isDirectory(),
+      isFile: metadata.isFile(),
+      isSymbolicLink: metadata.isSymbolicLink(),
+      mode: metadata.mode,
+    };
   },
 };
 
@@ -154,12 +164,14 @@ export async function verifyFfmpegRuntime(
   );
 
   const ffmpegVersion = await runVerified(
+    "ffmpeg",
     input.ffmpegPath,
     ["-version"],
     input,
     probes,
   );
   const ffprobeVersion = await runVerified(
+    "ffprobe",
     input.ffprobePath,
     ["-version"],
     input,
@@ -169,10 +181,34 @@ export async function verifyFfmpegRuntime(
   verifyVersionAndConfiguration("ffprobe", ffprobeVersion, input);
 
   const [encoders, decoders, filters, formats] = await Promise.all([
-    runVerified(input.ffmpegPath, ["-hide_banner", "-encoders"], input, probes),
-    runVerified(input.ffmpegPath, ["-hide_banner", "-decoders"], input, probes),
-    runVerified(input.ffmpegPath, ["-hide_banner", "-filters"], input, probes),
-    runVerified(input.ffmpegPath, ["-hide_banner", "-formats"], input, probes),
+    runVerified(
+      "ffmpeg",
+      input.ffmpegPath,
+      ["-hide_banner", "-encoders"],
+      input,
+      probes,
+    ),
+    runVerified(
+      "ffmpeg",
+      input.ffmpegPath,
+      ["-hide_banner", "-decoders"],
+      input,
+      probes,
+    ),
+    runVerified(
+      "ffmpeg",
+      input.ffmpegPath,
+      ["-hide_banner", "-filters"],
+      input,
+      probes,
+    ),
+    runVerified(
+      "ffmpeg",
+      input.ffmpegPath,
+      ["-hide_banner", "-formats"],
+      input,
+      probes,
+    ),
   ]);
   requireTableCapabilities(encoders.stdout, requiredCapabilities.encoders, input);
   requireTableCapabilities(decoders.stdout, requiredCapabilities.decoders, input);
@@ -213,6 +249,25 @@ async function verifyInventory(
 ): Promise<void> {
   if (input.runtimeRoot === null) {
     return;
+  }
+  let root: RuntimeFileMetadata;
+  try {
+    root = await probes.stat(input.runtimeRoot);
+  } catch {
+    throw runtimeError(
+      "FFMPEG_RUNTIME_INVENTORY_INVALID",
+      "The media runtime inventory is invalid",
+      input,
+      "inventory",
+    );
+  }
+  if (!root.isDirectory || root.isSymbolicLink) {
+    throw runtimeError(
+      "FFMPEG_RUNTIME_INVENTORY_INVALID",
+      "The media runtime inventory is invalid",
+      input,
+      "inventory",
+    );
   }
   let entries: readonly RuntimeDirectoryEntry[];
   try {
@@ -263,7 +318,7 @@ async function verifyExecutable(
       role,
     );
   }
-  if (!file.isFile) {
+  if (!file.isFile || file.isSymbolicLink) {
     throw runtimeError(
       "FFMPEG_RUNTIME_FILE_INVALID",
       "A required media runtime executable is missing or invalid",
@@ -313,9 +368,9 @@ async function verifyExecutable(
   }
 
   if (input.target.startsWith("darwin-")) {
-    let quarantined: boolean;
+    let xattrOutput: string;
     try {
-      quarantined = await probes.inspectQuarantine(path);
+      xattrOutput = await probes.queryExtendedAttributes(path);
     } catch {
       throw runtimeError(
         "FFMPEG_RUNTIME_FILE_INVALID",
@@ -324,7 +379,11 @@ async function verifyExecutable(
         role,
       );
     }
-    if (quarantined) {
+    const attributeNames = xattrOutput
+      .split(/\r?\n/u)
+      .map((name) => name.trim())
+      .filter((name) => name.length > 0);
+    if (attributeNames.includes("com.apple.quarantine")) {
       throw runtimeError(
         "FFMPEG_RUNTIME_QUARANTINED",
         "A media runtime executable is quarantined",
@@ -414,21 +473,35 @@ function requireTableCapabilities(
 
 function requireFormats(
   output: string,
-  capabilities: readonly string[],
+  capabilities: readonly Readonly<{
+    direction: "D" | "E";
+    name: string;
+  }>[],
   input: RuntimeVerificationInput,
 ): void {
-  const formatNames = output
+  const formats = output
     .split(/\r?\n/u)
     .map((line) => line.trim().split(/\s+/u))
     .filter((parts) => /^(?:D|E|DE)$/u.test(parts[0] ?? ""))
-    .flatMap((parts) => (parts[1] ?? "").split(","));
+    .flatMap((parts) =>
+      (parts[1] ?? "").split(",").map((name) => ({
+        directions: parts[0] ?? "",
+        name,
+      })),
+    );
   for (const capability of capabilities) {
-    if (!formatNames.includes(capability)) {
+    if (
+      !formats.some(
+        (format) =>
+          format.name === capability.name &&
+          format.directions.includes(capability.direction),
+      )
+    ) {
       throw runtimeError(
         "FFMPEG_RUNTIME_CAPABILITY_MISSING",
         "The media runtime is missing a required format",
         input,
-        capability,
+        capability.name,
       );
     }
   }
@@ -452,6 +525,7 @@ async function verifyProbeFixture(
   try {
     const fixturePath = join(temporaryRoot, "one-frame.mp4");
     await runVerified(
+      "ffmpeg",
       input.ffmpegPath,
       [
         "-hide_banner",
@@ -475,6 +549,7 @@ async function verifyProbeFixture(
       probes,
     );
     const probe = await runVerified(
+      "ffprobe",
       input.ffprobePath,
       [
         "-v",
@@ -543,6 +618,7 @@ function validateProbeJson(output: string, input: RuntimeVerificationInput): voi
 }
 
 async function runVerified(
+  role: "ffmpeg" | "ffprobe",
   executable: string,
   argv: readonly string[],
   input: RuntimeVerificationInput,
@@ -573,7 +649,7 @@ async function runVerified(
       "FFMPEG_RUNTIME_PROCESS_FAILED",
       "A media runtime capability probe failed",
       input,
-      basename(executable),
+      role,
     );
   }
 }
@@ -596,32 +672,16 @@ async function runProcess(
   return { stderr, stdout };
 }
 
-async function inspectQuarantine(path: string): Promise<boolean> {
-  try {
-    await execFileAsync(
-      "/usr/bin/xattr",
-      ["-p", "com.apple.quarantine", path],
-      {
-        encoding: "utf8",
-        env: { LANG: "C", LC_ALL: "C" },
-        maxBuffer: 4096,
-        shell: false,
-        timeout: 5000,
-        windowsHide: true,
-      },
-    );
-    return true;
-  } catch (error) {
-    if (
-      error !== null &&
-      typeof error === "object" &&
-      "code" in error &&
-      error.code === 1
-    ) {
-      return false;
-    }
-    throw error;
-  }
+async function queryExtendedAttributes(path: string): Promise<string> {
+  const { stdout } = await execFileAsync("/usr/bin/xattr", [path], {
+    encoding: "utf8",
+    env: { LANG: "C", LC_ALL: "C" },
+    maxBuffer: 4096,
+    shell: false,
+    timeout: 5000,
+    windowsHide: true,
+  });
+  return stdout;
 }
 
 async function readArchitecture(path: string): Promise<Uint8Array> {

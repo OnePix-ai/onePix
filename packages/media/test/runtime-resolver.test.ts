@@ -138,7 +138,7 @@ function probeHarness(
   const probes: RuntimeVerificationProbes = {
     digest: async (path) =>
       basename(path) === ffmpegName ? ffmpegDigest : ffprobeDigest,
-    inspectQuarantine: async () => false,
+    queryExtendedAttributes: async () => "",
     listDirectory: async () => [
       { isFile: true, name: ffmpegName },
       { isFile: true, name: ffprobeName },
@@ -178,7 +178,20 @@ function probeHarness(
       }
       return { stderr: "", stdout: "" };
     },
-    stat: async () => ({ isFile: true, mode: 0o100755 }),
+    stat: async (path) =>
+      path === "/runtime"
+        ? {
+            isDirectory: true,
+            isFile: false,
+            isSymbolicLink: false,
+            mode: 0o040755,
+          }
+        : {
+            isDirectory: false,
+            isFile: true,
+            isSymbolicLink: false,
+            mode: 0o100755,
+          },
     ...overrides,
   };
   return { calls, probes, removed };
@@ -347,7 +360,15 @@ describe("FfmpegRuntimeResolver", () => {
 
   it("does not search PATH when a packaged executable is missing", async () => {
     const harness = probeHarness("darwin-x64", {
-      stat: async () => {
+      stat: async (path) => {
+        if (path === "/packaged/ffmpeg") {
+          return {
+            isDirectory: true,
+            isFile: false,
+            isSymbolicLink: false,
+            mode: 0o040755,
+          };
+        }
         throw Object.assign(new Error("missing"), { code: "ENOENT" });
       },
     });
@@ -365,6 +386,43 @@ describe("FfmpegRuntimeResolver", () => {
       }),
     ).rejects.toMatchObject({ code: "FFMPEG_RUNTIME_FILE_INVALID" });
     expect(harness.calls).toHaveLength(0);
+  });
+
+  it("cannot mask a corrupt packaged manifest with a valid external override", async () => {
+    const packagedManifest =
+      "/Applications/onePix.app/Contents/Resources/ffmpeg/manifest.json";
+    const externalManifest = "/opt/reviewed/manifest.json";
+    const loadManifestRecord = vi.fn(
+      async (path: string): Promise<FfmpegRuntimeManifestRecord> => {
+        if (path === packagedManifest) {
+          throw new FfmpegRuntimeError(
+            "FFMPEG_RUNTIME_MANIFEST_INVALID",
+            "The reviewed media runtime manifest is invalid",
+          );
+        }
+        if (path === externalManifest) {
+          return manifestRecord();
+        }
+        throw new Error("unexpected manifest path");
+      },
+    );
+    const verify = vi.fn(async () => verifiedFixture());
+    const resolver = new FfmpegRuntimeResolver({ loadManifestRecord, verify });
+
+    await expect(
+      resolver.resolve({
+        isPackaged: true,
+        manifestPath: externalManifest,
+        resourcesPath: "/Applications/onePix.app/Contents/Resources",
+        target: "darwin-x64",
+      }),
+    ).rejects.toMatchObject({ code: "FFMPEG_RUNTIME_MANIFEST_INVALID" });
+    expect(loadManifestRecord).toHaveBeenCalledTimes(1);
+    expect(loadManifestRecord).toHaveBeenCalledWith(
+      packagedManifest,
+      "darwin-x64",
+    );
+    expect(verify).not.toHaveBeenCalled();
   });
 });
 
@@ -512,12 +570,108 @@ describe("verifyFfmpegRuntime", () => {
     ).rejects.toMatchObject({ code: "FFMPEG_RUNTIME_INVENTORY_INVALID" });
   });
 
+  it("lstats a real owned runtime directory before inventory enumeration", async () => {
+    const events: string[] = [];
+    const harness = probeHarness("darwin-x64", {
+      listDirectory: async (path) => {
+        events.push(`list:${path}`);
+        return [
+          { isFile: true, name: "ffmpeg" },
+          { isFile: true, name: "ffprobe" },
+          { isFile: true, name: "manifest.json" },
+        ];
+      },
+      stat: async (path) => {
+        events.push(`stat:${path}`);
+        return path === "/runtime"
+          ? {
+              isDirectory: true,
+              isFile: false,
+              isSymbolicLink: false,
+              mode: 0o040755,
+            }
+          : {
+              isDirectory: false,
+              isFile: true,
+              isSymbolicLink: false,
+              mode: 0o100755,
+            };
+      },
+    });
+
+    await verifyFfmpegRuntime(verificationInput(), harness.probes);
+
+    expect(events.slice(0, 2)).toEqual(["stat:/runtime", "list:/runtime"]);
+  });
+
+  it("rejects an owned runtime root that is a symlink before listing it", async () => {
+    const listDirectory = vi.fn(async () => [
+      { isFile: true, name: "ffmpeg" },
+      { isFile: true, name: "ffprobe" },
+      { isFile: true, name: "manifest.json" },
+    ]);
+    const harness = probeHarness("darwin-x64", {
+      listDirectory,
+      stat: async (path) =>
+        path === "/runtime"
+          ? {
+              isDirectory: true,
+              isFile: false,
+              isSymbolicLink: true,
+              mode: 0o120755,
+            }
+          : {
+              isDirectory: false,
+              isFile: true,
+              isSymbolicLink: false,
+              mode: 0o100755,
+            },
+    });
+
+    await expect(
+      verifyFfmpegRuntime(verificationInput(), harness.probes),
+    ).rejects.toMatchObject({ code: "FFMPEG_RUNTIME_INVENTORY_INVALID" });
+    expect(listDirectory).not.toHaveBeenCalled();
+  });
+
   it("rejects a non-regular executable", async () => {
     const harness = probeHarness("darwin-x64", {
-      stat: async (path) => ({
-        isFile: basename(path) !== "ffprobe",
-        mode: 0o100755,
-      }),
+      stat: async (path) =>
+        path === "/runtime"
+          ? {
+              isDirectory: true,
+              isFile: false,
+              isSymbolicLink: false,
+              mode: 0o040755,
+            }
+          : {
+              isDirectory: false,
+              isFile: basename(path) !== "ffprobe",
+              isSymbolicLink: false,
+              mode: 0o100755,
+            },
+    });
+    await expect(
+      verifyFfmpegRuntime(verificationInput(), harness.probes),
+    ).rejects.toMatchObject({ code: "FFMPEG_RUNTIME_FILE_INVALID" });
+  });
+
+  it("keeps child executable symlinks rejected", async () => {
+    const harness = probeHarness("darwin-x64", {
+      stat: async (path) =>
+        path === "/runtime"
+          ? {
+              isDirectory: true,
+              isFile: false,
+              isSymbolicLink: false,
+              mode: 0o040755,
+            }
+          : {
+              isDirectory: false,
+              isFile: basename(path) === "ffmpeg",
+              isSymbolicLink: basename(path) === "ffprobe",
+              mode: 0o120755,
+            },
     });
     await expect(
       verifyFfmpegRuntime(verificationInput(), harness.probes),
@@ -535,20 +689,58 @@ describe("verifyFfmpegRuntime", () => {
 
   it("rejects a non-executable macOS file", async () => {
     const harness = probeHarness("darwin-x64", {
-      stat: async () => ({ isFile: true, mode: 0o100644 }),
+      stat: async (path) =>
+        path === "/runtime"
+          ? {
+              isDirectory: true,
+              isFile: false,
+              isSymbolicLink: false,
+              mode: 0o040755,
+            }
+          : {
+              isDirectory: false,
+              isFile: true,
+              isSymbolicLink: false,
+              mode: 0o100644,
+            },
     });
     await expect(
       verifyFfmpegRuntime(verificationInput(), harness.probes),
     ).rejects.toMatchObject({ code: "FFMPEG_RUNTIME_NOT_EXECUTABLE" });
   });
 
+  it("treats unrelated exact xattr names as clean", async () => {
+    const harness = probeHarness("darwin-x64", {
+      queryExtendedAttributes: async () =>
+        "com.apple.provenance\ncom.apple.quarantine.backup\n",
+    });
+
+    await expect(
+      verifyFfmpegRuntime(verificationInput(), harness.probes),
+    ).resolves.toMatchObject({
+      metadata: { target: "darwin-x64" },
+    });
+  });
+
   it("rejects a quarantined macOS file", async () => {
     const harness = probeHarness("darwin-x64", {
-      inspectQuarantine: async () => true,
+      queryExtendedAttributes: async () =>
+        "com.apple.provenance\ncom.apple.quarantine\n",
     });
     await expect(
       verifyFfmpegRuntime(verificationInput(), harness.probes),
     ).rejects.toMatchObject({ code: "FFMPEG_RUNTIME_QUARANTINED" });
+  });
+
+  it("fails closed when the xattr name query exits with an error", async () => {
+    const harness = probeHarness("darwin-x64", {
+      queryExtendedAttributes: async () => {
+        throw Object.assign(new Error("xattr query failed"), { code: 1 });
+      },
+    });
+    await expect(
+      verifyFfmpegRuntime(verificationInput(), harness.probes),
+    ).rejects.toMatchObject({ code: "FFMPEG_RUNTIME_FILE_INVALID" });
   });
 
   it.each<RuntimeTarget>(["darwin-x64", "darwin-arm64", "win32-x64"])(
@@ -614,6 +806,25 @@ describe("verifyFfmpegRuntime", () => {
       verifyFfmpegRuntime(verificationInput(), harness.probes),
     ).rejects.toMatchObject({ code: "FFMPEG_RUNTIME_CAPABILITY_MISSING" });
   });
+
+  it.each([
+    ["E-only image2", formatOutput.replace("D   image2", " E  image2")],
+    ["D-only MP4", formatOutput.replace("DE  mov,mp4", "D   mov,mp4")],
+  ])(
+    "rejects a runtime with the wrong direction for %s",
+    async (_label, stdout) => {
+      const harness = probeHarness("darwin-x64");
+      const originalRun = harness.probes.run;
+      harness.probes.run = async (request) =>
+        request.argv.includes("-formats")
+          ? { stderr: "", stdout }
+          : originalRun(request);
+
+      await expect(
+        verifyFfmpegRuntime(verificationInput(), harness.probes),
+      ).rejects.toMatchObject({ code: "FFMPEG_RUNTIME_CAPABILITY_MISSING" });
+    },
+  );
 
   it.each([
     ["malformed JSON", "not-json"],
@@ -683,6 +894,49 @@ describe("verifyFfmpegRuntime", () => {
       expect(Object.isFrozen((error as FfmpegRuntimeError).metadata)).toBe(true);
       expect((error as Error & { cause?: unknown }).cause).toBeUndefined();
     });
+  });
+
+  it("never derives public error metadata from a hostile executable basename", async () => {
+    const secretPath = "/opt/Bearer-secret";
+    const harness = probeHarness("darwin-x64", {
+      digest: async (path) =>
+        path === secretPath ? ffmpegDigest : ffprobeDigest,
+      run: async (request) => {
+        if (request.executable === secretPath) {
+          throw new Error("process failed");
+        }
+        return probeHarness().probes.run(request);
+      },
+    });
+    const error = await verifyFfmpegRuntime(
+      {
+        ...verificationInput(),
+        ffmpegPath: secretPath,
+        provider: "development-override",
+        runtimeRoot: null,
+      },
+      harness.probes,
+    ).catch((failure: unknown) => failure);
+
+    expect(error).toBeInstanceOf(FfmpegRuntimeError);
+    expect(error).toMatchObject({
+      code: "FFMPEG_RUNTIME_PROCESS_FAILED",
+      metadata: {
+        check: "ffmpeg",
+        provider: "development-override",
+        target: "darwin-x64",
+      },
+    });
+    const publicSerialization = JSON.stringify({
+      cause: (error as Error & { cause?: unknown }).cause,
+      json: JSON.stringify(error),
+      message: (error as Error).message,
+      metadata: (error as FfmpegRuntimeError).metadata,
+      stack: (error as Error).stack,
+    });
+    expect(publicSerialization).not.toContain(secretPath);
+    expect(publicSerialization).not.toContain("Bearer-secret");
+    expect(publicSerialization).not.toContain("secret");
   });
 });
 

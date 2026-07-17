@@ -68,7 +68,9 @@ export class FfmpegRuntimeResolver {
     const target = targetName;
     const resolution = resolveCandidate(context, target);
     const manifest = await this.#loadManifestRecord(
-      context.manifestPath ?? resolution.manifestPath,
+      context.isPackaged
+        ? resolution.manifestPath
+        : (context.manifestPath ?? resolution.manifestPath),
       target,
     );
     return this.#verify(
