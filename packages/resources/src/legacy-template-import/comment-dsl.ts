@@ -123,7 +123,11 @@ export function parseLegacyCommentDsl(source: string): LegacyCommentDslResult {
       const name = colonIndex < 0 ? declaration : declaration.slice(0, colonIndex);
       const typeName = colonIndex < 0 ? "text" : declaration.slice(colonIndex + 1);
 
-      if (!isIdentifier(name) || declaration.indexOf(":", colonIndex + 1) >= 0) {
+      if (
+        !isIdentifier(name) ||
+        declaration.indexOf(":", colonIndex + 1) >= 0 ||
+        (equalsIndex >= 0 && value === "")
+      ) {
         diagnostics.push(
           diagnostic(
             "invalid-parameter-directive",
@@ -133,20 +137,24 @@ export function parseLegacyCommentDsl(source: string): LegacyCommentDslResult {
             "Legacy parameter directive has invalid syntax",
           ),
         );
-      } else if (!PRESET_NAMES.has(name) && !PARAMETER_TYPES.has(typeName)) {
-        diagnostics.push(
-          diagnostic(
-            "unknown-parameter-type",
-            directive,
-            lineIndex + 1,
-            start + 1,
-            `Unknown legacy parameter type: ${typeName}`,
-          ),
-        );
-      } else if (!PRESET_NAMES.has(name) && !seen.has(name)) {
-        const type = typeName as LegacyParameterType;
-        seen.add(name);
-        declarations.push(Object.freeze({ default: defaultValue(type, value), name, type }));
+      } else {
+        const knownType = PARAMETER_TYPES.has(typeName);
+        if (!knownType) {
+          diagnostics.push(
+            diagnostic(
+              "unknown-parameter-type",
+              directive,
+              lineIndex + 1,
+              start + 1,
+              `Unknown legacy parameter type: ${typeName}`,
+            ),
+          );
+        }
+        if (!PRESET_NAMES.has(name) && !seen.has(name)) {
+          const type: LegacyParameterType = knownType ? (typeName as LegacyParameterType) : "text";
+          seen.add(name);
+          declarations.push(Object.freeze({ default: defaultValue(type, value), name, type }));
+        }
       }
       cursor = end + 2;
     }

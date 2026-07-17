@@ -61,6 +61,14 @@ function canonicalLegacyPath(path: string): string {
   return canonical;
 }
 
+function reviewedLegacyRecord(path: string): (typeof legacyTemplateInventory)[number] {
+  const record = legacyTemplateInventory.find((candidate) => candidate.path === path);
+  if (record === undefined) {
+    throw new TypeError(`Legacy template is not in the reviewed inventory: ${path}`);
+  }
+  return record;
+}
+
 function pathParts(path: string): { readonly canvas: string; readonly stem: string } {
   const match = LEGACY_PATH_PATTERN.exec(canonicalLegacyPath(path));
   if (match === null) {
@@ -177,9 +185,13 @@ export async function projectLegacyManifest(
   if (!SHA256_PATTERN.test(input.sha256)) {
     throw new TypeError("Legacy template SHA-256 must be lowercase hexadecimal");
   }
+  const record = reviewedLegacyRecord(path);
+  if (input.sha256 !== record.sha256) {
+    throw new TypeError(`Legacy template digest does not match reviewed inventory: ${path}`);
+  }
   const bytes = sourceBytes(input.source);
   const actualSha256 = await sha256(bytes);
-  if (actualSha256 !== input.sha256) {
+  if (actualSha256 !== record.sha256) {
     throw new TypeError(`Legacy template digest mismatch: ${path}`);
   }
   const source = new TextDecoder("utf-8", { fatal: true }).decode(bytes);
@@ -207,7 +219,7 @@ export async function projectLegacyManifest(
         license: "Apache-2.0",
         mediaType: "text/html",
         path: "index.html",
-        sha256: input.sha256,
+        sha256: record.sha256,
         size: bytes.byteLength,
       },
     ],
@@ -224,7 +236,7 @@ export async function projectLegacyManifest(
   return Object.freeze({
     diagnostics: parsedDsl.diagnostics,
     legacyParameters: parsedDsl.declarations,
-    legacySource: Object.freeze({ path, sha256: input.sha256 }),
+    legacySource: Object.freeze({ path, sha256: record.sha256 }),
     manifest,
     media,
   });
@@ -235,14 +247,6 @@ export async function importLegacyTemplate(
   source: string | Uint8Array,
 ): Promise<LegacyTemplateImportResult> {
   const canonicalPath = canonicalLegacyPath(path);
-  const record = legacyTemplateInventory.find((candidate) => candidate.path === canonicalPath);
-  if (record === undefined) {
-    throw new TypeError(`Legacy template is not in the reviewed inventory: ${canonicalPath}`);
-  }
-  const bytes = sourceBytes(source);
-  const actualSha256 = await sha256(bytes);
-  if (actualSha256 !== record.sha256) {
-    throw new TypeError(`Legacy template digest mismatch: ${canonicalPath}`);
-  }
-  return projectLegacyManifest({ path: canonicalPath, sha256: actualSha256, source: bytes });
+  const record = reviewedLegacyRecord(canonicalPath);
+  return projectLegacyManifest({ path: canonicalPath, sha256: record.sha256, source });
 }

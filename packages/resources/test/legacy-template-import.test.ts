@@ -9,6 +9,7 @@ import {
   importLegacyTemplate,
   legacyTemplateInventory,
   legacyTemplateMapping,
+  parseLegacyCommentDsl,
   projectLegacyManifest,
 } from "@onepix/resources";
 
@@ -113,70 +114,95 @@ describe("frozen legacy template import", () => {
     ).toEqual({ height: 1024, width: 1024 });
   });
 
-  it("parses only characterized declarations and excludes preset names", async () => {
-    const source = new TextEncoder().encode(`<!doctype html>
-      <html><head>
-        <meta name="template:media-width" content="768">
-        <meta name="template:media-height" content="1024">
-      </head><body>
-        {{title}} {{text}} {{image}} {{index}}
-        {{headline:text=Hello world}}
-        {{count:number=3}}
-        {{ratio:number=1.5}}
-        {{accent:color=ff00aa}}
-        {{enabled:bool=yes}}
-        {{fallback:unknown=value}}
-        {{unsafe;process.exit(1)}}
-      </body></html>`);
+  it("parses characterized declarations and excludes preset names", () => {
+    const parsed = parseLegacyCommentDsl(`
+      {{title}} {{text}} {{image}} {{index}}
+      {{headline:text=Hello world}}
+      {{count:number=3}}
+      {{ratio:number=1.5}}
+      {{accent:color=ff00aa}}
+      {{enabled:bool=yes}}
+    `);
 
-    const projected = await projectLegacyManifest({
-      path: "templates/1080x1920/unknown_fixture.html",
-      sha256: sha256(source),
-      source,
-    });
-
-    expect(projected.manifest.parameters).toEqual({
-      accent: { default: "#ff00aa", type: "string" },
-      count: { default: 3, type: "number" },
-      enabled: { default: true, type: "boolean" },
-      headline: { default: "Hello world", type: "string" },
-      ratio: { default: 1.5, type: "number" },
-    });
-    expect(projected.legacyParameters).toEqual([
+    expect(parsed.declarations).toEqual([
       { default: "Hello world", name: "headline", type: "text" },
       { default: 3, name: "count", type: "number" },
       { default: 1.5, name: "ratio", type: "number" },
       { default: "#ff00aa", name: "accent", type: "color" },
       { default: true, name: "enabled", type: "bool" },
     ]);
-    expect(projected.media).toEqual({ height: 1024, width: 768 });
-    expect(projected.diagnostics.map(({ code }) => code)).toEqual([
-      "unknown-parameter-type",
-      "invalid-parameter-directive",
-    ]);
-    expect(projected.diagnostics.map(({ directive }) => directive)).toEqual([
-      "fallback:unknown=value",
-      "unsafe;process.exit(1)",
+    expect(parsed.diagnostics).toEqual([]);
+  });
+
+  it("reports unknown types on preset names before preset exclusion", () => {
+    const parsed = parseLegacyCommentDsl("{{title:script=value}}");
+
+    expect(parsed.declarations).toEqual([]);
+    expect(parsed.diagnostics).toMatchObject([
+      { code: "unknown-parameter-type", directive: "title:script=value" },
     ]);
   });
 
-  it.each([
-    '<meta name="template:media-width" content="wide"><meta name="template:media-height" content="1024">',
-    '<meta name="template:media-width" content="0"><meta name="template:media-height" content="1024">',
-    '<meta name="template:media-width" content="-1"><meta name="template:media-height" content="1024">',
-    '<meta name="template:media-width" content="1024">',
-    '<meta name="template:media-height" content="1024">',
-    "",
-  ])("uses the characterized square media fallback for incomplete metadata", async (meta) => {
-    const source = new TextEncoder().encode(`<html><head>${meta}</head><body>{{custom}}</body></html>`);
+  it("marks explicit empty defaults malformed", () => {
+    const parsed = parseLegacyCommentDsl("{{caption:text=}}");
+
+    expect(parsed.declarations).toEqual([]);
+    expect(parsed.diagnostics).toMatchObject([
+      { code: "invalid-parameter-directive", directive: "caption:text=" },
+    ]);
+  });
+
+  it("keeps an unknown non-preset type as text fallback alongside a diagnostic", () => {
+    const parsed = parseLegacyCommentDsl("{{fallback:unknown=value}}");
+
+    expect(parsed.declarations).toEqual([{ default: "value", name: "fallback", type: "text" }]);
+    expect(parsed.diagnostics).toMatchObject([
+      { code: "unknown-parameter-type", directive: "fallback:unknown=value" },
+    ]);
+  });
+
+  it("uses the characterized square media fallback for reviewed frozen bytes", async () => {
+    const record = legacyTemplateInventory.find(
+      ({ path }) => path === "templates/1080x1920/image_health_preservation.html",
+    );
+    if (record === undefined) {
+      throw new Error("Missing reviewed fallback fixture");
+    }
+    const source = await readFile(resolve(referenceRoot, record.path));
     const projected = await projectLegacyManifest({
-      path: "templates/1080x1080/image_fixture.html",
-      sha256: sha256(source),
+      path: record.path,
+      sha256: record.sha256,
       source,
     });
 
     expect(projected.media).toEqual({ height: 1024, width: 1024 });
-    expect(projected.manifest.parameters).toEqual({ custom: { default: "", type: "string" } });
+  });
+
+  it("rejects arbitrary projection paths even when caller bytes match their claimed digest", async () => {
+    const source = new TextEncoder().encode("<html><body>{{caption:text=Hello}}</body></html>");
+
+    await expect(
+      projectLegacyManifest({
+        path: "templates/1080x1920/image_fixture.html",
+        sha256: sha256(source),
+        source,
+      }),
+    ).rejects.toThrow(/reviewed inventory/iu);
+  });
+
+  it("projects reviewed frozen bytes when path and digest match the reviewed record", async () => {
+    const record = legacyTemplateInventory.find(
+      ({ path }) => path === "templates/1080x1920/image_default.html",
+    );
+    if (record === undefined) {
+      throw new Error("Missing reviewed default fixture");
+    }
+    const source = await readFile(resolve(referenceRoot, record.path));
+
+    const projected = await projectLegacyManifest({ path: record.path, sha256: record.sha256, source });
+
+    expect(projected.legacySource).toEqual({ path: record.path, sha256: record.sha256 });
+    expect(projected.manifest.files[0]?.sha256).toBe(record.sha256);
   });
 
   it("rejects unreviewed bytes before parsing or projection", async () => {
@@ -190,15 +216,21 @@ describe("frozen legacy template import", () => {
     ).rejects.toThrow(/reviewed inventory/iu);
   });
 
-  it("requires the projection digest to match the supplied frozen bytes", async () => {
-    const source = new TextEncoder().encode("<html><body>{{caption:text=Hello}}</body></html>");
+  it("requires a reviewed projection digest to match the supplied frozen bytes", async () => {
+    const record = legacyTemplateInventory.find(
+      ({ path }) => path === "templates/1080x1920/image_default.html",
+    );
+    if (record === undefined) {
+      throw new Error("Missing reviewed default fixture");
+    }
+    const source = await readFile(resolve(referenceRoot, record.path));
 
     await expect(
       projectLegacyManifest({
-        path: "templates/1080x1920/image_fixture.html",
+        path: record.path,
         sha256: "0".repeat(64),
         source,
       }),
-    ).rejects.toThrow(/digest mismatch/iu);
+    ).rejects.toThrow(/reviewed inventory/iu);
   });
 });
