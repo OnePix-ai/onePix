@@ -31,6 +31,7 @@ export {
 export {
   createWindowsProcessTreeTerminationScript,
   MediaProcessSupervisor,
+  mediaCandidateQuarantinePolicy,
   terminateProcessTree,
   type MediaProcessExecutable,
   type MediaProcessFailure,

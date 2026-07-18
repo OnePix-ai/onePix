@@ -20,6 +20,7 @@ import { afterEach, describe, expect, it } from "vitest";
 import {
   createWindowsProcessTreeTerminationScript,
   MediaProcessSupervisor,
+  mediaCandidateQuarantinePolicy,
   redactMediaText,
   type MediaProcessSpawn,
   type MediaProcessSpawnOptions,
@@ -442,11 +443,69 @@ describe("MediaProcessSupervisor", () => {
       ok: false,
     });
     await expect(access(candidate)).rejects.toThrow();
-    expect(await readdir(workspaceRoot)).toEqual(
-      expect.arrayContaining([
-        expect.stringMatching(/^\.onepix-candidate-cleanup-/u),
-      ]),
+    const quarantineName = (await readdir(workspaceRoot)).find((name) =>
+      name.startsWith(mediaCandidateQuarantinePolicy.prefix),
     );
+    expect(quarantineName).toBeDefined();
+    if (quarantineName === undefined) {
+      throw new Error("Expected candidate quarantine handoff");
+    }
+    expect(
+      JSON.parse(
+        await readFile(
+          join(
+            workspaceRoot,
+            quarantineName,
+            mediaCandidateQuarantinePolicy.markerName,
+          ),
+          "utf8",
+        ),
+      ),
+    ).toEqual({
+      kind: "onepix-media-candidate-quarantine",
+      version: mediaCandidateQuarantinePolicy.version,
+    });
+  });
+
+  it("reports cleanup failure when candidate quarantine cannot be handed off", async () => {
+    const workspaceRoot = await makeWorkspace();
+    const cwd = join(workspaceRoot, "work");
+    const candidateRoot = join(workspaceRoot, "candidate-run");
+    const candidate = join(candidateRoot, "candidate.mp4");
+    await mkdir(cwd);
+    await mkdir(candidateRoot, { mode: 0o700 });
+    await writeFile(candidate, "partial", "utf8");
+    const controller = new AbortController();
+    controller.abort();
+    const supervisor = new MediaProcessSupervisor(
+      {
+        runtime: runtimeUsingNode(),
+        workspaceRoot,
+      },
+      {
+        renameCandidateRoot: async () => {
+          throw new Error("injected rename failure");
+        },
+      },
+    );
+
+    const result = await supervisor.run({
+      ...validRequest(cwd),
+      candidatePaths: [candidate],
+      candidateRoot,
+      signal: controller.signal,
+    });
+
+    expect(result.ok).toBe(false);
+    if (result.ok) {
+      throw new Error("Expected candidate cleanup failure");
+    }
+    expect(result.diagnostic).toMatchObject({
+      code: "MEDIA_PROCESS_FAILED",
+      detail: "Media candidate cleanup failed",
+      retryable: false,
+    });
+    expect(await readFile(candidate, "utf8")).toBe("partial");
   });
 
   it("times out once, terminates gracefully, and cleans owned candidates without retry", async () => {
@@ -695,7 +754,7 @@ describe("MediaProcessSupervisor", () => {
     expect(await readFile(outsideCandidate, "utf8")).toBe("outside-sentinel");
   });
 
-  it("atomically quarantines an opaque candidate root before recursive cleanup", async () => {
+  it("atomically quarantines an opaque candidate root for workspace cleanup", async () => {
     const workspaceRoot = await makeWorkspace();
     const outsideRoot = await makeWorkspace();
     const cwd = join(workspaceRoot, "work");
@@ -741,6 +800,54 @@ describe("MediaProcessSupervisor", () => {
     expect(result.diagnostic.code).toBe("MEDIA_CANCELLED");
     expect(renameCalls).toBe(1);
     expect(await readFile(outsideCandidate, "utf8")).toBe("outside-sentinel");
+  });
+
+  it("uses the canonical candidate root when an alias parent changes before cleanup", async () => {
+    const workspaceRoot = await makeWorkspace();
+    const aliasOwner = await makeWorkspace();
+    const outsideRoot = await makeWorkspace();
+    const cwd = join(workspaceRoot, "work");
+    const canonicalCandidateRoot = join(workspaceRoot, "candidate-run");
+    const canonicalCandidate = join(
+      canonicalCandidateRoot,
+      "candidate.mp4",
+    );
+    const alias = join(aliasOwner, "workspace-alias");
+    const requestedCandidateRoot = join(alias, "candidate-run");
+    const outsideCandidateRoot = join(outsideRoot, "candidate-run");
+    const outsideCandidate = join(outsideCandidateRoot, "outside.txt");
+    await mkdir(cwd);
+    await mkdir(canonicalCandidateRoot, { mode: 0o700 });
+    await mkdir(outsideCandidateRoot, { mode: 0o700 });
+    await writeFile(outsideCandidate, "outside-sentinel", "utf8");
+    await symlink(workspaceRoot, alias, "dir");
+    const supervisor = new MediaProcessSupervisor({
+      runtime: runtimeUsingNode(),
+      workspaceRoot,
+    });
+    const controller = new AbortController();
+    const run = supervisor.run({
+      ...validRequest(cwd),
+      argv: [fixturePath, "hang", canonicalCandidate],
+      candidatePaths: [canonicalCandidate],
+      candidateRoot: requestedCandidateRoot,
+      signal: controller.signal,
+      timeoutMs: 10_000,
+    });
+    await waitForFile(canonicalCandidate);
+    await rm(alias);
+    await symlink(outsideRoot, alias, "dir");
+
+    controller.abort();
+    const result = await run;
+
+    expect(result.ok).toBe(false);
+    if (result.ok) {
+      throw new Error("Expected cancellation");
+    }
+    expect(result.diagnostic.code).toBe("MEDIA_CANCELLED");
+    expect(await readFile(outsideCandidate, "utf8")).toBe("outside-sentinel");
+    await expect(access(canonicalCandidate)).rejects.toThrow();
   });
 
   it("builds a bounded Windows descendant cleanup script from a numeric PID", () => {

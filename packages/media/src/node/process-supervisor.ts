@@ -4,7 +4,7 @@ import {
   type ChildProcessByStdio,
 } from "node:child_process";
 import { randomUUID } from "node:crypto";
-import { lstat, realpath, rename } from "node:fs/promises";
+import { lstat, open, realpath, rename } from "node:fs/promises";
 import {
   basename,
   dirname,
@@ -32,6 +32,12 @@ const maxUserTextItems = 64;
 const textEncoder = new TextEncoder();
 
 export type MediaProcessExecutable = "ffmpeg" | "ffprobe";
+
+export const mediaCandidateQuarantinePolicy = Object.freeze({
+  markerName: ".onepix-candidate-quarantine.json",
+  prefix: ".onepix-candidate-cleanup-",
+  version: 1 as const,
+});
 
 export interface MediaProcessSupervisorOptions {
   readonly runtime: VerifiedFfmpegRuntime;
@@ -115,7 +121,6 @@ interface ValidatedCandidates {
 
 interface ValidatedCandidateRoot {
   readonly canonicalPath: string;
-  readonly requestedPath: string;
 }
 
 interface ProcessExit {
@@ -189,11 +194,15 @@ export class MediaProcessSupervisor {
       [cwd, temporaryRoot],
     );
     if (ownedRequest.signal.aborted) {
-      await cleanupCandidates(
-        candidates,
-        workspaceRoot,
-        this.#renameCandidateRoot,
-      );
+      if (
+        !(await cleanupCandidates(
+          candidates,
+          workspaceRoot,
+          this.#renameCandidateRoot,
+        ))
+      ) {
+        return candidateCleanupFailure(ownedRequest.correlationId);
+      }
       return interruptionFailure(
         ownedRequest.correlationId,
         "cancelled",
@@ -225,11 +234,15 @@ export class MediaProcessSupervisor {
         windowsHide: true,
       }));
     } catch {
-      await cleanupCandidates(
-        candidates,
-        workspaceRoot,
-        this.#renameCandidateRoot,
-      );
+      if (
+        !(await cleanupCandidates(
+          candidates,
+          workspaceRoot,
+          this.#renameCandidateRoot,
+        ))
+      ) {
+        return candidateCleanupFailure(ownedRequest.correlationId);
+      }
       return diagnosticFailure(
         ownedRequest.correlationId,
         "MEDIA_PROCESS_FAILED",
@@ -375,7 +388,7 @@ async function superviseChild(
       terminationFailed = true;
     }
     await exit;
-    await cleanupCandidates(
+    const cleanupComplete = await cleanupCandidates(
       candidates,
       workspaceRoot,
       renameCandidateRoot,
@@ -386,6 +399,9 @@ async function superviseChild(
         "MEDIA_PROCESS_FAILED",
         "Media process termination failed",
       );
+    }
+    if (!cleanupComplete) {
+      return candidateCleanupFailure(request.correlationId);
     }
     return interruptionFailure(request.correlationId, first.reason);
   }
@@ -411,11 +427,15 @@ async function superviseChild(
     });
   }
 
-  await cleanupCandidates(
-    candidates,
-    workspaceRoot,
-    renameCandidateRoot,
-  );
+  if (
+    !(await cleanupCandidates(
+      candidates,
+      workspaceRoot,
+      renameCandidateRoot,
+    ))
+  ) {
+    return candidateCleanupFailure(request.correlationId);
+  }
   return diagnosticFailure(
     request.correlationId,
     "MEDIA_PROCESS_FAILED",
@@ -568,6 +588,7 @@ async function validateCandidates(
   if (new Set(canonicalPaths).size !== canonicalPaths.length) {
     throw new Error("Media process candidate paths contain duplicates");
   }
+  await createCandidateQuarantineMarker(root.canonicalPath);
   return Object.freeze({
     paths: Object.freeze(canonicalPaths),
     root,
@@ -580,6 +601,9 @@ async function validateCandidate(
 ): Promise<string> {
   if (!isAbsolute(path) || basename(path) === "") {
     throw new Error("Media process candidate path must be absolute");
+  }
+  if (basename(path) === mediaCandidateQuarantinePolicy.markerName) {
+    throw new Error("Media process candidate path is reserved");
   }
   const parent = await realpath(dirname(path));
   const canonicalPath = join(parent, basename(path));
@@ -638,8 +662,29 @@ async function validateCandidateRoot(
   }
   return Object.freeze({
     canonicalPath,
-    requestedPath: path,
   });
+}
+
+async function createCandidateQuarantineMarker(
+  candidateRoot: string,
+): Promise<void> {
+  const marker = await open(
+    join(candidateRoot, mediaCandidateQuarantinePolicy.markerName),
+    "wx",
+    0o600,
+  );
+  try {
+    await marker.writeFile(
+      JSON.stringify({
+        kind: "onepix-media-candidate-quarantine",
+        version: mediaCandidateQuarantinePolicy.version,
+      }),
+      "utf8",
+    );
+    await marker.sync();
+  } finally {
+    await marker.close();
+  }
 }
 
 function isOwnedPath(
@@ -736,23 +781,24 @@ async function cleanupCandidates(
   candidates: ValidatedCandidates,
   workspaceRoot: string,
   renameCandidateRoot: MediaProcessRenameCandidateRoot,
-): Promise<void> {
+): Promise<boolean> {
   if (candidates.root === null) {
-    return;
+    return true;
   }
   const quarantinePath = join(
     workspaceRoot,
-    `.onepix-candidate-cleanup-${randomUUID()}`,
+    `${mediaCandidateQuarantinePolicy.prefix}${randomUUID()}`,
   );
   try {
     await renameCandidateRoot(
-      candidates.root.requestedPath,
+      candidates.root.canonicalPath,
       quarantinePath,
     );
   } catch {
-    return;
+    return false;
   }
   // TaskMediaWorkspace owns physical deletion of the atomically isolated root.
+  return true;
 }
 
 function boundedRedactedText(
@@ -895,6 +941,16 @@ function interruptionFailure(
     reason === "cancelled"
       ? "Media process was cancelled"
       : "Media process timed out",
+  );
+}
+
+function candidateCleanupFailure(
+  correlationId: string,
+): MediaProcessFailure {
+  return diagnosticFailure(
+    correlationId,
+    "MEDIA_PROCESS_FAILED",
+    "Media candidate cleanup failed",
   );
 }
 
