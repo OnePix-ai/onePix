@@ -1,8 +1,10 @@
 import { spawn as spawnChild } from "node:child_process";
 import {
   access,
+  chmod,
   mkdtemp,
   mkdir,
+  readdir,
   readFile,
   realpath,
   rename as renamePath,
@@ -300,6 +302,35 @@ describe("MediaProcessSupervisor", () => {
     expect(JSON.stringify(result)).not.toContain("PRIVATE-SUFFIX-SECRET");
   });
 
+  it.each([
+    ["bearer", "CredentialBoundarySecret"],
+    ["signed", "SignedBoundarySecret"],
+  ] as const)(
+    "drops an incomplete %s credential line at the 256 KiB boundary",
+    async (kind, secretFragment) => {
+      const workspaceRoot = await makeWorkspace();
+      const cwd = join(workspaceRoot, "work");
+      await mkdir(cwd);
+      const supervisor = new MediaProcessSupervisor({
+        runtime: runtimeUsingNode(),
+        workspaceRoot,
+      });
+
+      const result = await supervisor.run({
+        ...validRequest(cwd),
+        argv: [fixturePath, "credential-boundary", kind],
+        logBudgetBytes: m3Limits.ffmpegLogBytes,
+      });
+
+      expect(result.ok).toBe(false);
+      if (result.ok) {
+        throw new Error("Expected failed credential boundary fixture");
+      }
+      expect(result.diagnostic.stderr_tail).toContain("safe-line");
+      expect(JSON.stringify(result)).not.toContain(secretFragment);
+    },
+  );
+
   it("redacts embedded credential forms and signed queries without hiding safe text", () => {
     const credentials = [
       "alice:password-value",
@@ -411,6 +442,11 @@ describe("MediaProcessSupervisor", () => {
       ok: false,
     });
     await expect(access(candidate)).rejects.toThrow();
+    expect(await readdir(workspaceRoot)).toEqual(
+      expect.arrayContaining([
+        expect.stringMatching(/^\.onepix-candidate-cleanup-/u),
+      ]),
+    );
   });
 
   it("times out once, terminates gracefully, and cleans owned candidates without retry", async () => {
@@ -516,6 +552,7 @@ describe("MediaProcessSupervisor", () => {
           terminateProcessTree: async (child) => {
             terminationCalls += 1;
             childPid = child.pid;
+            child.emit("error", new Error("injected kill error"));
             if (childPid !== undefined) {
               setTimeout(() => {
                 child.kill("SIGKILL");
@@ -590,6 +627,34 @@ describe("MediaProcessSupervisor", () => {
       ).rejects.toThrow(/candidate|workspace|absolute/iu);
     }
   });
+
+  it.runIf(process.platform !== "win32")(
+    "requires the candidate root to be owned by Utility with mode 0700",
+    async () => {
+      const workspaceRoot = await makeWorkspace();
+      const cwd = join(workspaceRoot, "work");
+      const candidateRoot = join(workspaceRoot, "candidate-run");
+      const candidate = join(candidateRoot, "candidate.mp4");
+      await mkdir(cwd);
+      await mkdir(candidateRoot, { mode: 0o000 });
+      const supervisor = new MediaProcessSupervisor({
+        runtime: runtimeUsingNode(),
+        workspaceRoot,
+      });
+
+      try {
+        await expect(
+          supervisor.run({
+            ...validRequest(cwd),
+            candidatePaths: [candidate],
+            candidateRoot,
+          }),
+        ).rejects.toThrow(/candidate root/iu);
+      } finally {
+        await chmod(candidateRoot, 0o700);
+      }
+    },
+  );
 
   it("never follows a swapped candidate parent outside the workspace while cancelling", async () => {
     const workspaceRoot = await makeWorkspace();

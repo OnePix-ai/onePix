@@ -4,7 +4,7 @@ import {
   type ChildProcessByStdio,
 } from "node:child_process";
 import { randomUUID } from "node:crypto";
-import { lstat, realpath, rename, rm } from "node:fs/promises";
+import { lstat, realpath, rename } from "node:fs/promises";
 import {
   basename,
   dirname,
@@ -115,8 +115,6 @@ interface ValidatedCandidates {
 
 interface ValidatedCandidateRoot {
   readonly canonicalPath: string;
-  readonly device: number;
-  readonly inode: number;
   readonly requestedPath: string;
 }
 
@@ -626,17 +624,20 @@ async function validateCandidateRoot(
     );
   }
   const metadata = await lstat(path);
+  const invalidPosixOwnership =
+    process.platform !== "win32" &&
+    ((metadata.mode & 0o777) !== 0o700 ||
+      typeof process.getuid !== "function" ||
+      metadata.uid !== process.getuid());
   if (
     !metadata.isDirectory() ||
     metadata.isSymbolicLink() ||
-    (process.platform !== "win32" && (metadata.mode & 0o077) !== 0)
+    invalidPosixOwnership
   ) {
     throw new Error("Media process candidate root is invalid");
   }
   return Object.freeze({
     canonicalPath,
-    device: metadata.dev,
-    inode: metadata.ino,
     requestedPath: path,
   });
 }
@@ -676,27 +677,21 @@ function controlledEnvironment(
 
 function waitForProcessExit(child: ChildProcess): Promise<ProcessExit> {
   return new Promise((resolveExit) => {
-    let observed = false;
-    const finish = (result: ProcessExit): void => {
-      if (observed) {
-        return;
-      }
-      observed = true;
-      child.removeListener("error", onError);
-      child.removeListener("close", onClose);
-      resolveExit(Object.freeze(result));
-    };
+    let processError = false;
     const onError = (): void => {
-      finish({ kind: "exit", spawnError: true });
+      processError = true;
     };
     const onClose = (exitCode: number | null): void => {
-      finish({
-        ...(exitCode === null ? {} : { exitCode }),
-        kind: "exit",
-        spawnError: false,
-      });
+      child.removeListener("error", onError);
+      resolveExit(
+        Object.freeze({
+          ...(exitCode === null ? {} : { exitCode }),
+          kind: "exit" as const,
+          spawnError: processError,
+        }),
+      );
     };
-    child.once("error", onError);
+    child.on("error", onError);
     child.once("close", onClose);
   });
 }
@@ -757,25 +752,7 @@ async function cleanupCandidates(
   } catch {
     return;
   }
-  let metadata;
-  try {
-    metadata = await lstat(quarantinePath);
-  } catch {
-    return;
-  }
-  if (
-    !metadata.isDirectory() ||
-    metadata.isSymbolicLink() ||
-    metadata.dev !== candidates.root.device ||
-    metadata.ino !== candidates.root.inode
-  ) {
-    return;
-  }
-  try {
-    await rm(quarantinePath, { force: true, recursive: true });
-  } catch {
-    // Utility workspace cleanup retains ownership of an undeleted quarantine.
-  }
+  // TaskMediaWorkspace owns physical deletion of the atomically isolated root.
 }
 
 function boundedRedactedText(

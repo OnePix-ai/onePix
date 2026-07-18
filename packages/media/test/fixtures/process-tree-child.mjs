@@ -32,6 +32,15 @@ switch (mode) {
     process.exitCode = 8;
     break;
   }
+  case "credential-boundary": {
+    const credential =
+      values[0] === "signed"
+        ? `https://storage.invalid/file?X-Amz-Signature=${"SignedBoundarySecret".repeat(120)}&safe=1`
+        : `Authorization: Bearer ${"CredentialBoundarySecret".repeat(120)}`;
+    process.stderr.write(`${credential}\n${"safe-line\n".repeat(26_115)}`);
+    process.exitCode = 8;
+    break;
+  }
   case "hang": {
     await writeCandidate(values[0]);
     setInterval(() => {
