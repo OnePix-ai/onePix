@@ -1,0 +1,392 @@
+import { describe, expect, test } from "vitest";
+
+import {
+  canonicalVideo,
+  mediaJobSchema,
+  m3Limits,
+  normalizedProbeSchema,
+  normalizeProbe,
+  planBgm,
+  planConcat,
+  planSegment,
+  type NormalizedProbe,
+} from "@onepix/media";
+
+const digest = "d".repeat(64);
+const task_id = "task_01j00000000000000000000000";
+const other_task_id = "task_01j00000000000000000000001";
+
+function resource(id = "res_01j00000000000000000000000", owner = task_id) {
+  return { digest, id, schema_version: 1 as const, task_id: owner };
+}
+
+function artifact(
+  id = "art_01j00000000000000000000000",
+  kind: "audio" | "image" | "video" = "video",
+  owner = task_id,
+) {
+  return { digest, id, kind, schema_version: 1 as const, task_id: owner };
+}
+
+function output(
+  id = "art_01j00000000000000000000009",
+  kind: "audio" | "video" = "video",
+  owner = task_id,
+) {
+  return { id, kind, schema_version: 1 as const, task_id: owner };
+}
+
+const canonicalProbe: NormalizedProbe = {
+  format: { duration: 1, format_name: "mov,mp4,m4a,3gp,3g2,mj2" },
+  streams: [
+    { channels: 1, codec_name: "aac", codec_type: "audio", sample_rate: 48_000 },
+    {
+      codec_name: "h264",
+      codec_type: "video",
+      height: 360,
+      pixel_format: "yuv420p",
+      r_frame_rate: "30/1",
+      width: 640,
+    },
+  ],
+};
+
+describe("M3 media planning", () => {
+  test("normalizes stable probe fields in exact Python codec_type/index order", () => {
+    const raw = {
+      format: {
+        duration: "1.23456",
+        filename: "/private/input.mp4",
+        format_name: "mov,mp4,m4a,3gp,3g2,mj2",
+        tags: { creation_time: "2026-07-17T00:00:00Z", encoder: "machine" },
+      },
+      streams: [
+        { channels: "2", codec_name: "aac", codec_type: "audio", index: 4, sample_rate: "48000" },
+        { channels: 1, codec_name: "opus", codec_type: "audio", index: 2, sample_rate: "44100" },
+        {
+          codec_name: "h264",
+          codec_type: "video",
+          height: "360",
+          index: 0,
+          pix_fmt: "yuv420p",
+          r_frame_rate: "30/1",
+          width: "640",
+        },
+      ],
+    };
+
+    const normalized = normalizeProbe(raw);
+    raw.format.duration = "9";
+
+    expect(normalized).toEqual({
+      format: { duration: 1.235, format_name: "mov,mp4,m4a,3gp,3g2,mj2" },
+      streams: [
+        { channels: 1, codec_name: "opus", codec_type: "audio", sample_rate: 44_100 },
+        { channels: 2, codec_name: "aac", codec_type: "audio", sample_rate: 48_000 },
+        {
+          codec_name: "h264",
+          codec_type: "video",
+          height: 360,
+          pixel_format: "yuv420p",
+          r_frame_rate: "30/1",
+          width: 640,
+        },
+      ],
+    });
+    expect(Object.isFrozen(normalized)).toBe(true);
+    expect(Object.isFrozen(normalized.format)).toBe(true);
+    expect(Object.isFrozen(normalized.streams)).toBe(true);
+    expect(Object.isFrozen(normalized.streams[0])).toBe(true);
+    expect(Object.keys(normalized.format)).not.toContain("filename");
+  });
+
+  test.each([
+    null,
+    {},
+    { format: { duration: 1 }, streams: [] },
+    { format: { format_name: "mp4" }, streams: [] },
+    { format: { duration: "NaN", format_name: "mp4" }, streams: [] },
+    { format: { duration: Number.POSITIVE_INFINITY, format_name: "mp4" }, streams: [] },
+    { format: { duration: -1, format_name: "mp4" }, streams: [] },
+    {
+      format: { duration: 1, format_name: "mp4" },
+      streams: [
+        { channels: 1, codec_name: "aac", codec_type: "audio", index: 0, sample_rate: 48_000 },
+        { channels: 1, codec_name: "opus", codec_type: "audio", index: 0, sample_rate: 48_000 },
+      ],
+    },
+    {
+      format: { duration: 1, format_name: "mp4" },
+      streams: [{ codec_name: "h264", codec_type: "video", height: 1_921, index: 0, width: 1_920 }],
+    },
+  ])("rejects malformed or above-policy raw probe evidence", (raw) => {
+    expect(() => normalizeProbe(raw)).toThrow();
+  });
+
+  test("enforces probe policy in the public normalized schema itself", () => {
+    const video = canonicalProbe.streams[1]!;
+    const audio = canonicalProbe.streams[0]!;
+    expect(() =>
+      normalizedProbeSchema.parse({
+        ...canonicalProbe,
+        format: { ...canonicalProbe.format, duration: 1.23456 },
+      }),
+    ).toThrow();
+    expect(() =>
+      normalizedProbeSchema.parse({
+        ...canonicalProbe,
+        streams: [video, audio],
+      }),
+    ).toThrow();
+    expect(() =>
+      normalizedProbeSchema.parse({
+        ...canonicalProbe,
+        streams: [{ ...video, height: 1_921, width: 1_920 }],
+      }),
+    ).toThrow();
+    expect(() =>
+      normalizedProbeSchema.parse({
+        ...canonicalProbe,
+        streams: [video, { ...video, codec_name: "hevc" }],
+      }),
+    ).toThrow();
+    expect(m3Limits.maxCanvasPixels).toBe(1_920 * 1_920);
+  });
+
+  test.each([
+    ["1.2345", 1.234],
+    ["1.2355", 1.236],
+    ["1.2365", 1.236],
+    ["0.0005", 0.001],
+    ["0.0625", 0.062],
+    ["0.3125", 0.312],
+  ])("matches Python millisecond rounding for %s", (duration, expected) => {
+    expect(
+      normalizeProbe({
+        format: { duration, format_name: "mp4" },
+        streams: [],
+      }).format.duration,
+    ).toBe(expected);
+  });
+
+  test("copies only one exact canonical audio/video segment", () => {
+    const plan = planConcat({
+      output: output(),
+      segments: [{ artifact: artifact(), probe: canonicalProbe }],
+    });
+
+    expect(plan).toMatchObject({
+      audio_channels: 1,
+      duration_ms: 1_000,
+      kind: "concat",
+      operation: "copy_canonical_segment",
+      output: output(),
+      verification: "reprobe_segments_and_match",
+      video: canonicalVideo,
+    });
+    expect(Object.isFrozen(plan)).toBe(true);
+  });
+
+  test.each([
+    [
+      "an extra audio stream",
+      {
+        ...canonicalProbe,
+        streams: [
+          canonicalProbe.streams[0]!,
+          { channels: 2, codec_name: "aac", codec_type: "audio" as const, sample_rate: 48_000 },
+          canonicalProbe.streams[1]!,
+        ],
+      },
+    ],
+    [
+      "six-channel audio",
+      {
+        ...canonicalProbe,
+        streams: canonicalProbe.streams.map((stream) =>
+          stream.codec_type === "audio" ? { ...stream, channels: 6 } : stream,
+        ),
+      },
+    ],
+    [
+      "a missing audio stream",
+      {
+        ...canonicalProbe,
+        streams: canonicalProbe.streams.filter((stream) => stream.codec_type === "video"),
+      },
+    ],
+  ])("normalizes a single segment with %s", (_label, probe) => {
+    expect(
+      planConcat({ output: output(), segments: [{ artifact: artifact(), probe }] }),
+    ).toMatchObject({ operation: "normalize_and_concat" });
+  });
+
+  test("normalizes multi-segment concat and records final duration and stereo policy", () => {
+    const plan = planConcat({
+      output: output(),
+      segments: [
+        { artifact: artifact(), probe: canonicalProbe },
+        {
+          artifact: artifact("art_01j00000000000000000000001"),
+          probe: {
+            ...canonicalProbe,
+            format: { ...canonicalProbe.format, duration: 2 },
+            streams: canonicalProbe.streams.map((stream) =>
+              stream.codec_type === "audio"
+                ? { ...stream, channels: 6, sample_rate: 44_100 }
+                : stream,
+            ),
+          },
+        },
+      ],
+    });
+
+    expect(plan).toMatchObject({
+      audio_channels: 2,
+      duration_ms: 3_000,
+      kind: "concat",
+      operation: "normalize_and_concat",
+      video: canonicalVideo,
+    });
+  });
+
+  test("keeps speech-only segments mono and isolates caller-owned inputs", () => {
+    const speech = resource();
+    const plan = planSegment({ duration: 1, output: output(), speech });
+    speech.task_id = other_task_id;
+
+    expect(plan).toMatchObject({
+      audio_channels: 1,
+      kind: "segment",
+      operation: "encode_segment",
+      speech: { task_id },
+      video: canonicalVideo,
+    });
+    expect(Object.isFrozen(plan.speech)).toBe(true);
+  });
+
+  test("builds exact none, truncate, and loop BGM operations at the video boundary", () => {
+    const video = artifact();
+    const monoVideoProbe = {
+      ...canonicalProbe,
+      format: { ...canonicalProbe.format, duration: 1.25 },
+    };
+    const stereoVideoProbe = {
+      ...monoVideoProbe,
+      streams: monoVideoProbe.streams.map((stream) =>
+        stream.codec_type === "audio" ? { ...stream, channels: 2 } : stream,
+      ),
+    };
+    expect(
+      planBgm({
+        mode: "none",
+        output: output(),
+        video,
+        videoProbe: stereoVideoProbe,
+      }),
+    ).toMatchObject({
+      audio_channels: 2,
+      kind: "mixBgm",
+      operation: "preserve_video_audio",
+      timeline_ms: 1_250,
+      verification: "reprobe_video_and_match",
+    });
+    expect(
+      planBgm({
+        mode: "truncate",
+        music: resource(),
+        output: output(),
+        video,
+        videoProbe: monoVideoProbe,
+      }),
+    ).toMatchObject({
+      audio_channels: 2,
+      kind: "mixBgm",
+      operation: "mix_once_apad_trim",
+      timeline_ms: 1_250,
+    });
+    expect(
+      planBgm({
+        mode: "loop",
+        music: resource(),
+        output: output(),
+        video,
+        videoProbe: monoVideoProbe,
+      }),
+    ).toMatchObject({
+      audio_channels: 2,
+      kind: "mixBgm",
+      operation: "mix_loop_trim",
+      timeline_ms: 1_250,
+    });
+  });
+
+  test("rejects BGM mode/music disagreement", () => {
+    const video = artifact();
+    expect(() =>
+      planBgm({
+        mode: "none",
+        music: resource(),
+        output: output(),
+        video,
+        videoProbe: canonicalProbe,
+      }),
+    ).toThrow();
+    expect(() =>
+      planBgm({ mode: "loop", output: output(), video, videoProbe: canonicalProbe }),
+    ).toThrow();
+  });
+
+  test("rejects cross-task inputs and media artifact kinds by role", () => {
+    expect(() =>
+      planSegment({
+        duration: 1,
+        output: output(),
+        speech: artifact(undefined, "audio", other_task_id),
+      }),
+    ).toThrow();
+    expect(() =>
+      planSegment({ duration: 1, output: output(), speech: artifact(undefined, "image") }),
+    ).toThrow();
+    expect(() =>
+      planSegment({ duration: 1, output: output(), visual: artifact(undefined, "audio") }),
+    ).toThrow();
+    expect(() =>
+      planConcat({
+        output: output(),
+        segments: [{ artifact: artifact(undefined, "video", other_task_id), probe: canonicalProbe }],
+      }),
+    ).toThrow();
+    expect(() =>
+      planConcat({
+        output: output(),
+        segments: [{ artifact: artifact(undefined, "audio"), probe: canonicalProbe }],
+      }),
+    ).toThrow();
+    expect(() =>
+      planBgm({
+        mode: "loop",
+        music: artifact(undefined, "image"),
+        output: output(),
+        video: artifact(),
+        videoProbe: canonicalProbe,
+      }),
+    ).toThrow();
+    expect(() =>
+      planBgm({
+        mode: "none",
+        output: output(),
+        video: artifact(undefined, "video", other_task_id),
+        videoProbe: canonicalProbe,
+      }),
+    ).toThrow();
+    expect(() =>
+      mediaJobSchema.parse({
+        kind: "download",
+        operation: "retrieve_granted_resource",
+        output: output(undefined, "audio"),
+        resource: resource(undefined, other_task_id),
+      }),
+    ).toThrow();
+  });
+});

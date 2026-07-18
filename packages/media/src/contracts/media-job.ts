@@ -1,0 +1,266 @@
+import { z } from "zod";
+
+import { artifactRefSchema, resourceRefSchema, taskIdSchema } from "@onepix/domain";
+
+import { normalizedProbeSchema, type NormalizedProbe } from "./probe.js";
+
+const mediaRefSchema = z.union([artifactRefSchema, resourceRefSchema]);
+const audioArtifactRefSchema = artifactRefSchema.refine((ref) => ref.kind === "audio", {
+  message: "Artifact must contain audio",
+  path: ["kind"],
+});
+const videoArtifactRefSchema = artifactRefSchema.refine((ref) => ref.kind === "video", {
+  message: "Artifact must contain video",
+  path: ["kind"],
+});
+const visualArtifactRefSchema = artifactRefSchema.refine(
+  (ref) => ref.kind === "image" || ref.kind === "video",
+  {
+    message: "Artifact must contain image or video media",
+    path: ["kind"],
+  },
+);
+const audioMediaRefSchema = z.union([audioArtifactRefSchema, resourceRefSchema]);
+const visualMediaRefSchema = z.union([visualArtifactRefSchema, resourceRefSchema]);
+const positiveMillisecondsSchema = z.number().int().positive();
+
+export const intendedArtifactSchema = z
+  .object({
+    id: z.string().regex(/^art_[a-z0-9]{26}$/u),
+    kind: z.enum(["audio", "video"]),
+    schema_version: z.literal(1),
+    task_id: taskIdSchema,
+  })
+  .strict();
+
+const videoIntendedArtifactSchema = intendedArtifactSchema.refine((output) => output.kind === "video", {
+  message: "Output must be a video artifact",
+  path: ["kind"],
+});
+
+export const canonicalVideo = Object.freeze({
+  audioCodec: "aac",
+  audioRate: 48_000,
+  container: "mp4",
+  crf: 23,
+  frameRate: 30,
+  pixelFormat: "yuv420p",
+  preset: "medium",
+  videoCodec: "libx264",
+} as const);
+
+export const canonicalVideoSchema = z
+  .object({
+    audioCodec: z.literal(canonicalVideo.audioCodec),
+    audioRate: z.literal(canonicalVideo.audioRate),
+    container: z.literal(canonicalVideo.container),
+    crf: z.literal(canonicalVideo.crf),
+    frameRate: z.literal(canonicalVideo.frameRate),
+    pixelFormat: z.literal(canonicalVideo.pixelFormat),
+    preset: z.literal(canonicalVideo.preset),
+    videoCodec: z.literal(canonicalVideo.videoCodec),
+  })
+  .strict();
+
+function isCanonicalProbe(probe: NormalizedProbe): boolean {
+  if (probe.streams.length !== 2) {
+    return false;
+  }
+  const video = probe.streams.find((stream) => stream.codec_type === "video");
+  const audio = probe.streams.find((stream) => stream.codec_type === "audio");
+  return (
+    probe.format.format_name.split(",").includes(canonicalVideo.container) &&
+    video?.codec_name === "h264" &&
+    video.pixel_format === canonicalVideo.pixelFormat &&
+    video.r_frame_rate === "30/1" &&
+    audio?.codec_name === canonicalVideo.audioCodec &&
+    audio.sample_rate === canonicalVideo.audioRate &&
+    (audio.channels === 1 || audio.channels === 2)
+  );
+}
+
+export function deriveConcatPolicy(
+  segments: readonly { readonly probe: NormalizedProbe }[],
+): {
+  readonly audio_channels: 1 | 2;
+  readonly duration_ms: number;
+  readonly operation: "copy_canonical_segment" | "normalize_and_concat";
+} {
+  const duration_ms = segments.reduce(
+    (total, segment) => total + Math.round(segment.probe.format.duration * 1_000),
+    0,
+  );
+  const audio_channels = segments.some((segment) =>
+    segment.probe.streams.some((stream) => stream.codec_type === "audio" && stream.channels > 1),
+  )
+    ? 2
+    : 1;
+  const operation =
+    segments.length === 1 && isCanonicalProbe(segments[0]!.probe)
+      ? "copy_canonical_segment"
+      : "normalize_and_concat";
+  return { audio_channels, duration_ms, operation };
+}
+
+const probeJobSchema = z
+  .object({
+    kind: z.literal("probe"),
+    media: mediaRefSchema,
+    operation: z.literal("collect_stable_probe"),
+  })
+  .strict();
+
+const segmentJobSchema = z
+  .object({
+    audio_channels: z.literal(1),
+    duration_ms: positiveMillisecondsSchema,
+    kind: z.literal("segment"),
+    operation: z.literal("encode_segment"),
+    output: videoIntendedArtifactSchema,
+    speech: audioMediaRefSchema.optional(),
+    video: canonicalVideoSchema,
+    visual: visualMediaRefSchema.optional(),
+  })
+  .strict()
+  .superRefine((job, context) => {
+    for (const field of ["speech", "visual"] as const) {
+      const ref = job[field];
+      if (ref !== undefined && ref.task_id !== job.output.task_id) {
+        context.addIssue({
+          code: z.ZodIssueCode.custom,
+          message: "Segment input must be owned by the output task",
+          path: [field, "task_id"],
+        });
+      }
+    }
+  });
+
+const concatMemberSchema = z
+  .object({
+    artifact: videoArtifactRefSchema,
+    probe: normalizedProbeSchema,
+  })
+  .strict();
+
+const concatJobSchema = z
+  .object({
+    audio_channels: z.union([z.literal(1), z.literal(2)]),
+    duration_ms: positiveMillisecondsSchema,
+    kind: z.literal("concat"),
+    operation: z.enum(["copy_canonical_segment", "normalize_and_concat"]),
+    output: videoIntendedArtifactSchema,
+    segments: z.array(concatMemberSchema).min(1),
+    verification: z.literal("reprobe_segments_and_match"),
+    video: canonicalVideoSchema,
+  })
+  .strict()
+  .superRefine((job, context) => {
+    const expected = deriveConcatPolicy(job.segments);
+    for (const field of ["audio_channels", "duration_ms", "operation"] as const) {
+      if (job[field] !== expected[field]) {
+        context.addIssue({
+          code: z.ZodIssueCode.custom,
+          message: `Concat ${field} must agree with normalized probe evidence`,
+          path: [field],
+        });
+      }
+    }
+    for (const [index, segment] of job.segments.entries()) {
+      if (segment.artifact.task_id !== job.output.task_id) {
+        context.addIssue({
+          code: z.ZodIssueCode.custom,
+          message: "Concat input must be owned by the output task",
+          path: ["segments", index, "artifact", "task_id"],
+        });
+      }
+    }
+  });
+
+const mixBgmJobSchema = z
+  .object({
+    audio_channels: z.union([z.literal(1), z.literal(2)]),
+    kind: z.literal("mixBgm"),
+    music: audioMediaRefSchema.optional(),
+    operation: z.enum(["preserve_video_audio", "mix_once_apad_trim", "mix_loop_trim"]),
+    output: videoIntendedArtifactSchema,
+    timeline_ms: positiveMillisecondsSchema,
+    video: videoArtifactRefSchema,
+    video_probe: normalizedProbeSchema,
+    verification: z.literal("reprobe_video_and_match"),
+  })
+  .strict()
+  .superRefine((job, context) => {
+    const needsMusic = job.operation !== "preserve_video_audio";
+    const expectedTimeline = Math.round(job.video_probe.format.duration * 1_000);
+    const expectedInputChannels = job.video_probe.streams.some(
+      (stream) => stream.codec_type === "audio" && stream.channels > 1,
+    )
+      ? 2
+      : 1;
+    if (needsMusic !== (job.music !== undefined)) {
+      context.addIssue({
+        code: z.ZodIssueCode.custom,
+        message: "BGM operation and music reference must agree",
+        path: ["music"],
+      });
+    }
+    if (job.timeline_ms !== expectedTimeline) {
+      context.addIssue({
+        code: z.ZodIssueCode.custom,
+        message: "BGM timeline must agree with the verified video duration",
+        path: ["timeline_ms"],
+      });
+    }
+    const expectedChannels = needsMusic ? 2 : expectedInputChannels;
+    if (job.audio_channels !== expectedChannels) {
+      context.addIssue({
+        code: z.ZodIssueCode.custom,
+        message: "BGM channel policy must agree with the video evidence and operation",
+        path: ["audio_channels"],
+      });
+    }
+    if (job.video.task_id !== job.output.task_id) {
+      context.addIssue({
+        code: z.ZodIssueCode.custom,
+        message: "BGM video must be owned by the output task",
+        path: ["video", "task_id"],
+      });
+    }
+    if (job.music !== undefined && job.music.task_id !== job.output.task_id) {
+      context.addIssue({
+        code: z.ZodIssueCode.custom,
+        message: "BGM music must be owned by the output task",
+        path: ["music", "task_id"],
+      });
+    }
+  });
+
+const downloadJobSchema = z
+  .object({
+    kind: z.literal("download"),
+    operation: z.literal("retrieve_granted_resource"),
+    output: intendedArtifactSchema,
+    resource: resourceRefSchema,
+  })
+  .strict()
+  .superRefine((job, context) => {
+    if (job.resource.task_id !== job.output.task_id) {
+      context.addIssue({
+        code: z.ZodIssueCode.custom,
+        message: "Download resource must be owned by the output task",
+        path: ["resource", "task_id"],
+      });
+    }
+  });
+
+export const mediaJobSchema = z.discriminatedUnion("kind", [
+  probeJobSchema,
+  segmentJobSchema,
+  concatJobSchema,
+  mixBgmJobSchema,
+  downloadJobSchema,
+]);
+
+export type IntendedArtifact = z.infer<typeof intendedArtifactSchema>;
+export type CanonicalVideo = z.infer<typeof canonicalVideoSchema>;
+export type MediaJob = z.infer<typeof mediaJobSchema>;

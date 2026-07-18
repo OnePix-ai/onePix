@@ -6,7 +6,24 @@ export {
   type M3DiagnosticCode,
 } from "./contracts/diagnostic.js";
 export { imageSummarySchema, type ImageSummary } from "./contracts/image.js";
+export {
+  canonicalVideo,
+  canonicalVideoSchema,
+  intendedArtifactSchema,
+  mediaJobSchema,
+  type CanonicalVideo,
+  type IntendedArtifact,
+  type MediaJob,
+} from "./contracts/media-job.js";
 export { m3Limits } from "./contracts/policy.js";
+export {
+  normalizedAudioStreamSchema,
+  normalizedProbeSchema,
+  normalizedVideoStreamSchema,
+  type NormalizedAudioStream,
+  type NormalizedProbe,
+  type NormalizedVideoStream,
+} from "./contracts/probe.js";
 export {
   renderBundleIdentitySchema,
   renderCanvasSchema,
@@ -18,3 +35,12 @@ export {
   type RenderRequest,
   type RenderResult,
 } from "./contracts/render.js";
+export {
+  normalizeProbe,
+  planBgm,
+  planConcat,
+  planSegment,
+  type BgmPlanInput,
+  type ConcatPlanInput,
+  type SegmentPlanInput,
+} from "./planning/index.js";
