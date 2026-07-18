@@ -1,17 +1,27 @@
-import { createHash } from "node:crypto";
+import { createHash, randomBytes } from "node:crypto";
 import { isAbsolute, join, normalize } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 
 import { DefaultTaskCoordinator, type JsonValue } from "@onepix/application";
-import type { UtilityEvent } from "@onepix/contracts";
+import {
+  utilityEventSchema,
+  type UtilityEvent,
+} from "@onepix/contracts";
 import type { PipelineRequestV1 } from "@onepix/domain";
 import { PipelineRegistry, PipelineRunner } from "@onepix/pipelines";
 import {
+  FsArtifactStore,
   FsCheckpointStore,
   FsEventStore,
   FsTaskStore,
 } from "@onepix/persistence";
+import { ImmutableTemplateBundleLoader } from "@onepix/resources/node";
 
+import {
+  PreviewService,
+  UtilityRenderBridgeClient,
+  type UtilityBridgeMessagePort,
+} from "./media/preview-service.js";
 import {
   createUtilityRuntime,
   createUtilityTaskEventPublisher,
@@ -27,6 +37,7 @@ interface ElectronParentPort {
 
 interface ParentPortMessage {
   data: unknown;
+  ports?: readonly UtilityBridgeMessagePort[];
 }
 
 const parentPort = (
@@ -39,7 +50,8 @@ if (parentPort === undefined) {
 
 const utilityPort: UtilityPort = {
   onMessage(listener) {
-    const handleMessage = (event: ParentPortMessage): void => listener(event.data);
+    const handleMessage = (event: ParentPortMessage): void =>
+      listener(event.data, event.ports ?? []);
     parentPort.on("message", handleMessage);
     return () => parentPort.off("message", handleMessage);
   },
@@ -49,19 +61,52 @@ const utilityPort: UtilityPort = {
 };
 
 const userDataRoot = process.argv[2];
-if (
-  userDataRoot === undefined ||
-  !isAbsolute(userDataRoot) ||
-  normalize(userDataRoot) !== userDataRoot ||
-  userDataRoot.includes("\u0000")
-) {
+if (!isTrustedAbsoluteRoot(userDataRoot)) {
   throw new Error("Utility process started without a valid user-data root");
+}
+const resourcesRoot = process.argv[3];
+if (!isTrustedAbsoluteRoot(resourcesRoot)) {
+  throw new Error("Utility process started without a valid resources root");
 }
 
 const clock = { now: () => new Date() };
 const tasksRoot = join(userDataRoot, "onepix", "tasks");
 const taskStore = new FsTaskStore(tasksRoot);
 const checkpointStore = new FsCheckpointStore(tasksRoot);
+const artifactStore = new FsArtifactStore(tasksRoot, clock);
+const bundleLoader = new ImmutableTemplateBundleLoader(resourcesRoot);
+const renderBridge = new UtilityRenderBridgeClient({
+  clock,
+  publish: (event) =>
+    utilityPort.postMessage(utilityEventSchema.parse(event)),
+  timer: {
+    clearTimeout: (handle) => clearTimeout(handle as NodeJS.Timeout),
+    setTimeout: (callback, delayMs) => setTimeout(callback, delayMs),
+  },
+});
+const previewService = new PreviewService({
+  artifactStore: {
+    async put(input, signal) {
+      throwIfAborted(signal);
+      // FsArtifactStore.put is the non-cancellable atomic publication point.
+      return artifactStore.put(input);
+    },
+  },
+  bridge: renderBridge,
+  bundleLoader,
+  clock,
+  ids: {
+    nextCorrelationId: () => nextOpaqueId("correlation"),
+    nextPreviewId: () => nextOpaqueId("preview"),
+    nextRenderRequestId: () => nextOpaqueId("render"),
+  },
+  previewTtlMs: 5 * 60_000,
+  resourceResolver: {
+    async resolve() {
+      throw new TypeError("Preview resource is unavailable");
+    },
+  },
+});
 const registry = new PipelineRegistry([]);
 const execution = new UtilityPipelineExecutionAdapter({
   clock,
@@ -109,7 +154,30 @@ const coordinator = new DefaultTaskCoordinator({
 createUtilityRuntime(utilityPort, clock, {
   coordinator,
   onShutdown: () => process.exit(0),
+  previewService,
+  renderBridge,
 });
+
+function isTrustedAbsoluteRoot(value: string | undefined): value is string {
+  return (
+    value !== undefined &&
+    isAbsolute(value) &&
+    normalize(value) === value &&
+    !value.includes("\u0000")
+  );
+}
+
+function nextOpaqueId(prefix: "correlation" | "preview" | "render"): string {
+  return `${prefix}_${randomBytes(16).toString("hex").slice(0, 26)}`;
+}
+
+function throwIfAborted(signal: AbortSignal): void {
+  if (signal.aborted) {
+    throw signal.reason instanceof Error
+      ? signal.reason
+      : new DOMException("Preview was cancelled", "AbortError");
+  }
+}
 
 function canonicalJson(value: JsonValue | PipelineRequestV1): string {
   if (value === null || typeof value === "boolean" || typeof value === "number" || typeof value === "string") {

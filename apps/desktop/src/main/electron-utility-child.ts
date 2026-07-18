@@ -1,8 +1,15 @@
 import { isAbsolute, join, normalize } from "node:path";
 
-import type { UtilityCommand } from "@onepix/contracts";
+import {
+  utilityCommandSchema,
+  type UtilityCommand,
+} from "@onepix/contracts";
 
 import type { UtilityChild } from "./utility-supervisor.js";
+import type {
+  RenderBridgeCommand,
+  UtilityTransferPort,
+} from "./utility-supervisor.js";
 
 type ProcessListener = (...args: never[]) => void;
 
@@ -14,7 +21,7 @@ export interface ElectronUtilityProcess {
   kill(): boolean;
   off(event: "exit" | "message", listener: ProcessListener): unknown;
   on(event: "exit" | "message", listener: ProcessListener): unknown;
-  postMessage(message: unknown): void;
+  postMessage(message: unknown, transfer?: UtilityTransferPort[]): void;
   readonly stderr?: DrainableStream | null;
   readonly stdout?: DrainableStream | null;
 }
@@ -30,6 +37,7 @@ export interface UtilityProcessForkAdapter {
 export function forkElectronUtilityChild(
   appRoot: string,
   userDataRoot: string,
+  resourcesRoot: string,
   utilityProcess: UtilityProcessForkAdapter,
 ): UtilityChild {
   if (
@@ -46,9 +54,16 @@ export function forkElectronUtilityChild(
   ) {
     throw new Error("Invalid user-data root");
   }
+  if (
+    !isAbsolute(resourcesRoot) ||
+    normalize(resourcesRoot) !== resourcesRoot ||
+    resourcesRoot.includes("\u0000")
+  ) {
+    throw new Error("Invalid resources root");
+  }
   const process = utilityProcess.fork(
     join(appRoot, "out", "main", "utility.js"),
-    [userDataRoot],
+    [userDataRoot, resourcesRoot],
     {
       serviceName: "onepix-utility",
       stdio: "pipe",
@@ -73,6 +88,19 @@ export function forkElectronUtilityChild(
     },
     postMessage(message: UtilityCommand): void {
       process.postMessage(message);
+    },
+    transferRenderPort(
+      command: RenderBridgeCommand,
+      port: UtilityTransferPort,
+    ): void {
+      const parsed = utilityCommandSchema.parse(command);
+      if (parsed.type !== "render.bridge") {
+        throw new Error("Expected render.bridge command");
+      }
+      if (port === null || typeof port !== "object" || Array.isArray(port)) {
+        throw new Error("Invalid render bridge port");
+      }
+      process.postMessage(parsed, [port]);
     },
   };
 }

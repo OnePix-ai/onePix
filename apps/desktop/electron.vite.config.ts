@@ -80,7 +80,11 @@ export default defineConfig({
   preload: {
     build: {
       externalizeDeps: {
-        exclude: ["@onepix/contracts", "@onepix/domain"],
+        exclude: [
+          "@onepix/contracts",
+          "@onepix/domain",
+          "@onepix/media",
+        ],
       },
       outDir: desktopPath("out/preload"),
       rollupOptions: {

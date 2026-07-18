@@ -2,12 +2,13 @@ import {
   utilityEventSchema,
   type UtilityEvent,
 } from "@onepix/contracts";
-import type {
-  PipelineRequestV1,
-  TaskEventPayloadV1,
-  TaskEventRecordV1,
-  TaskId,
-  TaskRunV1,
+import {
+  previewRefSchema,
+  type PipelineRequestV1,
+  type TaskEventPayloadV1,
+  type TaskEventRecordV1,
+  type TaskId,
+  type TaskRunV1,
 } from "@onepix/domain";
 import type { TaskCoordinator } from "@onepix/application";
 import { describe, expect, it } from "vitest";
@@ -18,6 +19,9 @@ import {
   UtilityPipelineExecutionAdapter,
   type UtilityPort,
 } from "../src/utility/runtime.js";
+import type {
+  UtilityBridgeMessagePort,
+} from "../src/utility/media/preview-service.js";
 
 const PIPELINE_REQUEST: PipelineRequestV1 = {
   input: { files: ["/media/clip.mov"] },
@@ -56,11 +60,16 @@ class FakeCoordinator implements TaskCoordinator {
 
 class FakeUtilityPort implements UtilityPort {
   readonly posted: UtilityEvent[] = [];
-  private readonly listeners = new Set<(value: unknown) => void>();
+  private readonly listeners = new Set<
+    (value: unknown, ports?: readonly UtilityBridgeMessagePort[]) => void
+  >();
 
-  emit(value: unknown): void {
+  emit(
+    value: unknown,
+    ports: readonly UtilityBridgeMessagePort[] = [],
+  ): void {
     for (const listener of this.listeners) {
-      listener(value);
+      listener(value, ports);
     }
   }
 
@@ -68,7 +77,12 @@ class FakeUtilityPort implements UtilityPort {
     return this.listeners.size;
   }
 
-  onMessage(listener: (value: unknown) => void): () => void {
+  onMessage(
+    listener: (
+      value: unknown,
+      ports?: readonly UtilityBridgeMessagePort[],
+    ) => void,
+  ): () => void {
     this.listeners.add(listener);
     return () => this.listeners.delete(listener);
   }
@@ -86,6 +100,163 @@ describe("createUtilityRuntime", () => {
     timestamp: "2026-07-11T12:00:00.000Z",
     type: "utility.shutdown" as const,
   };
+
+  it("routes one render.bridge port and completes one preview.create request", async () => {
+    const port = new FakeUtilityPort();
+    const bridgePorts: UtilityBridgeMessagePort[] = [];
+    const bridgeCommands: unknown[] = [];
+    const preview = previewRefSchema.parse({
+      digest: "a".repeat(64),
+      expires_at: "2026-07-18T00:05:00.000Z",
+      id: "preview_01j00000000000000000000000",
+      schema_version: 1,
+      task_id: "task_preview",
+    });
+    createUtilityRuntime(port, clock, {
+      previewService: {
+        render: async () => preview,
+      },
+      renderBridge: {
+        attach(command, bridgePort) {
+          bridgeCommands.push(command);
+          bridgePorts.push(bridgePort);
+        },
+        dispose() {},
+      },
+    });
+    const renderPort = {
+      close() {},
+      off() {},
+      on() {},
+      start() {},
+    };
+    port.emit(
+      {
+        correlation_id: "correlation_01j00000000000000000000000",
+        request_id: "render_01j00000000000000000000000",
+        schema_version: 1,
+        task_id: "task_preview",
+        timestamp: "2026-07-18T00:00:00.000Z",
+        type: "render.bridge",
+      },
+      [renderPort],
+    );
+    port.emit({
+      bundle: {
+        digest: "b".repeat(64),
+        id: "onepix.320x180.test-card",
+        version: "1.0.0",
+      },
+      expected_canvas: { height: 180, width: 320 },
+      parameters: { title: "Preview" },
+      request_id: "request_preview",
+      resource_grants: {},
+      schema_version: 1,
+      task_id: "task_preview",
+      timestamp: "2026-07-18T00:00:00.000Z",
+      type: "preview.create",
+    });
+    await settleBackground();
+
+    expect(bridgeCommands).toHaveLength(1);
+    expect(bridgePorts).toEqual([renderPort]);
+    expect(port.posted.at(-1)).toEqual({
+      preview,
+      request_id: "request_preview",
+      schema_version: 1,
+      task_id: "task_preview",
+      timestamp: "2026-07-11T12:34:56.000Z",
+      type: "preview.completed",
+    });
+  });
+
+  it("aborts active previews on cancellation and closes invalid transferred ports", async () => {
+    const port = new FakeUtilityPort();
+    let previewSignal: AbortSignal | undefined;
+    let bridgeDisposed = 0;
+    createUtilityRuntime(port, clock, {
+      previewService: {
+        render: async (_input, signal) => {
+          previewSignal = signal;
+          return new Promise((_resolve, reject) => {
+            signal.addEventListener("abort", () => reject(signal.reason), {
+              once: true,
+            });
+          });
+        },
+      },
+      renderBridge: {
+        attach() {},
+        dispose() {
+          bridgeDisposed += 1;
+        },
+      },
+    });
+    port.emit({
+      bundle: {
+        digest: "b".repeat(64),
+        id: "onepix.320x180.test-card",
+        version: "1.0.0",
+      },
+      expected_canvas: { height: 180, width: 320 },
+      parameters: {},
+      request_id: "request_preview_cancel",
+      resource_grants: {},
+      schema_version: 1,
+      task_id: "task_preview",
+      timestamp: "2026-07-18T00:00:00.000Z",
+      type: "preview.create",
+    });
+    await Promise.resolve();
+    port.emit({
+      request_id: "request_cancel_preview",
+      schema_version: 1,
+      task_id: "task_preview",
+      timestamp: "2026-07-18T00:00:00.000Z",
+      type: "task.cancel",
+    });
+    await settleBackground();
+    expect(previewSignal?.aborted).toBe(true);
+    expect(port.posted.at(-1)).toMatchObject({
+      request_id: "request_preview_cancel",
+      type: "preview.failed",
+    });
+
+    let closes = 0;
+    const unexpectedPort = {
+      close() {
+        closes += 1;
+      },
+      off() {},
+      on() {},
+      start() {},
+    };
+    port.emit(
+      {
+        request_id: "request_health_with_port",
+        schema_version: 1,
+        timestamp: "2026-07-18T00:00:00.000Z",
+        type: "health.check",
+      },
+      [unexpectedPort],
+    );
+    expect(closes).toBe(1);
+    expect(port.posted.at(-1)).toMatchObject({
+      request_id: "request_health_with_port",
+      type: "utility.error",
+    });
+
+    const runtime = createUtilityRuntime(new FakeUtilityPort(), clock, {
+      renderBridge: {
+        attach() {},
+        dispose() {
+          bridgeDisposed += 1;
+        },
+      },
+    });
+    runtime.dispose();
+    expect(bridgeDisposed).toBe(1);
+  });
 
   it("announces readiness and answers health.check with a strict health.pong", () => {
     const port = new FakeUtilityPort();

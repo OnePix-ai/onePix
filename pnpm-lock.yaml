@@ -170,6 +170,9 @@ importers:
       '@onepix/domain':
         specifier: workspace:*
         version: link:../domain
+      '@onepix/media':
+        specifier: workspace:*
+        version: link:../media
       zod:
         specifier: 4.4.3
         version: 4.4.3

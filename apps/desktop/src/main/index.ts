@@ -9,6 +9,7 @@ import {
 } from "@onepix/contracts";
 import {
   BrowserWindow,
+  MessageChannelMain,
   app,
   dialog,
   ipcMain,
@@ -18,6 +19,7 @@ import {
   utilityProcess,
   webFrameMain,
 } from "electron";
+import { ImmutableTemplateBundleLoader } from "@onepix/resources/node";
 
 import { createAtomicFileAdapter } from "./atomic-file-adapter.js";
 import {
@@ -50,8 +52,22 @@ import {
   registerProtocolHandlers,
   type ProtocolRegistration,
 } from "./protocols.js";
-import { privilegedProtocolSchemes } from "./protocols/index.js";
+import {
+  RenderGrantRegistry,
+  privilegedProtocolSchemes,
+} from "./protocols/index.js";
 import { resolveRendererRoot } from "./renderer-root.js";
+import {
+  MainRenderBridge,
+  RenderWindowPool,
+  createFileRenderHost,
+  createRenderWindowExecutor,
+  createVerifiedRenderBootstrapFactory,
+  type MainBridgeMessagePort,
+  type RenderBrowserWindowLike,
+  type RenderBrowserWindowOptions,
+  type RenderSessionLike,
+} from "./render-window/index.js";
 import {
   installSessionPolicy,
   trustedAppOrigin,
@@ -85,6 +101,8 @@ const logger = createLogger(
 interface DesktopOwnership {
   ipc: ReturnType<typeof registerIpcHandlers> | undefined;
   protocols: ProtocolRegistration | undefined;
+  renderBridge: MainRenderBridge | undefined;
+  renderSubscription: (() => void) | undefined;
   sessionPolicy: (() => void) | undefined;
   supervisor: UtilitySupervisor | undefined;
   window: MainWindowController | undefined;
@@ -93,6 +111,8 @@ interface DesktopOwnership {
 const ownership: DesktopOwnership = {
   ipc: undefined,
   protocols: undefined,
+  renderBridge: undefined,
+  renderSubscription: undefined,
   sessionPolicy: undefined,
   supervisor: undefined,
   window: undefined,
@@ -130,6 +150,13 @@ async function bootstrap(): Promise<void> {
   const rendererRoot = await canonicalizeProtocolRoot(
     resolveRendererRoot(appRoot, app.isPackaged),
   );
+  const resourcesRoot = await canonicalizeProtocolRoot(
+    normalize(
+      app.isPackaged
+        ? process.resourcesPath
+        : join(appRoot, "..", "..", "resources"),
+    ),
+  );
   ownership.protocols = registerProtocolHandlers({
     protocol: {
       handle: (scheme, handler) => {
@@ -157,6 +184,7 @@ async function bootstrap(): Promise<void> {
       forkElectronUtilityChild(
         appRoot,
         userDataRoot,
+        resourcesRoot,
         utilityProcess as unknown as UtilityProcessForkAdapter,
       ),
     onInvalidMessage: () => logger.warn("utility.invalid_event"),
@@ -171,6 +199,42 @@ async function bootstrap(): Promise<void> {
     throw new Error("Utility startup failed");
   }
   await waitForUtilityReady(supervisor, 5_000);
+
+  const renderGrantRegistry = new RenderGrantRegistry();
+  const templateLoader = new ImmutableTemplateBundleLoader(resourcesRoot);
+  const renderBridge = new MainRenderBridge({
+    clock: { now: () => new Date() },
+    createChannel: createElectronRenderBridgeChannel,
+    pool: new RenderWindowPool(
+      createRenderWindowExecutor({
+        createBootstrap: createVerifiedRenderBootstrapFactory({
+          loader: templateLoader,
+          registry: renderGrantRegistry,
+        }),
+        createBrowserWindow: createElectronRenderBrowserWindow,
+        registry: renderGrantRegistry,
+        renderHost: createFileRenderHost(
+          join(rendererRoot, "render-window"),
+        ),
+        sessionFromPartition: (partition, options) =>
+          session.fromPartition(
+            partition,
+            options,
+          ) as unknown as RenderSessionLike,
+        templateLoader,
+      }),
+    ),
+    registry: renderGrantRegistry,
+    supervisor,
+  });
+  ownership.renderBridge = renderBridge;
+  ownership.renderSubscription = supervisor.subscribe((event) => {
+    if (event.type === "render.requested") {
+      void renderBridge
+        .handle(event)
+        .catch(() => logger.error("render.bridge_failed"));
+    }
+  });
 
   if (e2eMode) {
     Object.defineProperty(app, utilityCrashKey, {
@@ -257,6 +321,22 @@ async function shutdownDesktop(): Promise<void> {
     ipc?.dispose();
   } catch {
     logger.error("desktop.ipc_cleanup_failed");
+  }
+
+  const renderSubscription = ownership.renderSubscription;
+  ownership.renderSubscription = undefined;
+  try {
+    renderSubscription?.();
+  } catch {
+    logger.error("render.subscription_cleanup_failed");
+  }
+
+  const renderBridge = ownership.renderBridge;
+  ownership.renderBridge = undefined;
+  try {
+    renderBridge?.dispose();
+  } catch {
+    logger.error("render.bridge_cleanup_failed");
   }
 
   const supervisor = ownership.supervisor;
@@ -402,6 +482,25 @@ function createElectronBrowserWindow(
         window.webContents.setWindowOpenHandler(handler);
       },
     },
+  };
+}
+
+function createElectronRenderBrowserWindow(
+  options: RenderBrowserWindowOptions,
+): RenderBrowserWindowLike {
+  return new BrowserWindow(
+    options as unknown as Electron.BrowserWindowConstructorOptions,
+  ) as unknown as RenderBrowserWindowLike;
+}
+
+function createElectronRenderBridgeChannel(): {
+  readonly port1: MainBridgeMessagePort;
+  readonly port2: MainBridgeMessagePort;
+} {
+  const channel = new MessageChannelMain();
+  return {
+    port1: channel.port1 as unknown as MainBridgeMessagePort,
+    port2: channel.port2 as unknown as MainBridgeMessagePort,
   };
 }
 

@@ -12,6 +12,7 @@ class FakeUtilityProcess implements ElectronUtilityProcess {
   readonly listeners = new Map<string, Set<(...args: never[]) => void>>();
   readonly offCalls: Array<{ event: string; listener: (...args: never[]) => void }> = [];
   readonly posted: unknown[] = [];
+  readonly transfers: unknown[][] = [];
   killed = 0;
   killResult = true;
   readonly stderr = { resumeCalls: 0, resume: () => {
@@ -45,13 +46,15 @@ class FakeUtilityProcess implements ElectronUtilityProcess {
     return this;
   }
 
-  postMessage(message: unknown): void {
+  postMessage(message: unknown, transfer: unknown[] = []): void {
     this.posted.push(message);
+    this.transfers.push(transfer);
   }
 }
 
 describe("forkElectronUtilityChild", () => {
   const appRoot = resolve("fixtures", "onepix-app");
+  const resourcesRoot = resolve("fixtures", "onepix-resources");
   const userDataRoot = resolve("fixtures", "onepix-user-data");
 
   it("forks the built Utility entry with fixed Electron options", () => {
@@ -64,12 +67,17 @@ describe("forkElectronUtilityChild", () => {
       },
     };
 
-    const child = forkElectronUtilityChild(appRoot, userDataRoot, utilityProcess);
+    const child = forkElectronUtilityChild(
+      appRoot,
+      userDataRoot,
+      resourcesRoot,
+      utilityProcess,
+    );
 
     expect(calls).toEqual([
       [
         join(appRoot, "out", "main", "utility.js"),
-        [userDataRoot],
+        [userDataRoot, resourcesRoot],
         { serviceName: "onepix-utility", stdio: "pipe" },
       ],
     ]);
@@ -81,17 +89,44 @@ describe("forkElectronUtilityChild", () => {
     });
     expect(child.kill()).toBe(true);
     expect(process.posted).toHaveLength(1);
+    expect(process.transfers).toEqual([[]]);
     expect(process.killed).toBe(1);
     expect(process.stdout.resumeCalls).toBe(1);
     expect(process.stderr.resumeCalls).toBe(1);
   });
 
+  it("transfers exactly one fixed-purpose render bridge port", () => {
+    const process = new FakeUtilityProcess();
+    const child = forkElectronUtilityChild(
+      appRoot,
+      userDataRoot,
+      resourcesRoot,
+      { fork: () => process },
+    );
+    const port = Object.freeze({});
+
+    child.transferRenderPort({
+      correlation_id: "correlation_01j00000000000000000000000",
+      request_id: "render_01j00000000000000000000000",
+      schema_version: 1,
+      task_id: "task_01j00000000000000000000000",
+      timestamp: "2026-07-18T00:00:00.000Z",
+      type: "render.bridge",
+    }, port);
+
+    expect(process.posted.at(-1)).toMatchObject({ type: "render.bridge" });
+    expect(process.transfers.at(-1)).toEqual([port]);
+  });
+
   it("preserves a failed Electron kill result", () => {
     const process = new FakeUtilityProcess();
     process.killResult = false;
-    const child = forkElectronUtilityChild(appRoot, userDataRoot, {
-      fork: () => process,
-    });
+    const child = forkElectronUtilityChild(
+      appRoot,
+      userDataRoot,
+      resourcesRoot,
+      { fork: () => process },
+    );
 
     expect(child.kill()).toBe(false);
     expect(process.killed).toBe(1);
@@ -102,7 +137,12 @@ describe("forkElectronUtilityChild", () => {
     const utilityProcess: UtilityProcessForkAdapter = {
       fork: () => process,
     };
-    const child = forkElectronUtilityChild(appRoot, userDataRoot, utilityProcess);
+    const child = forkElectronUtilityChild(
+      appRoot,
+      userDataRoot,
+      resourcesRoot,
+      utilityProcess,
+    );
     const messages: unknown[] = [];
     const exits: Array<number | null> = [];
 
@@ -126,12 +166,37 @@ describe("forkElectronUtilityChild", () => {
     `${userDataRoot}\u0000suffix`,
   ])("rejects an untrusted user-data root before forking: %j", (invalidRoot) => {
     let forks = 0;
-    expect(() => forkElectronUtilityChild(appRoot, invalidRoot, {
-      fork: () => {
-        forks += 1;
-        return new FakeUtilityProcess();
+    expect(() => forkElectronUtilityChild(
+      appRoot,
+      invalidRoot,
+      resourcesRoot,
+      {
+        fork: () => {
+          forks += 1;
+          return new FakeUtilityProcess();
+        },
       },
-    })).toThrow("Invalid user-data root");
+    )).toThrow("Invalid user-data root");
+    expect(forks).toBe(0);
+  });
+
+  it.each([
+    "relative/resources",
+    `${resourcesRoot}/../escaped-resources`,
+    `${resourcesRoot}\u0000suffix`,
+  ])("rejects an untrusted resources root before forking: %j", (invalidRoot) => {
+    let forks = 0;
+    expect(() => forkElectronUtilityChild(
+      appRoot,
+      userDataRoot,
+      invalidRoot,
+      {
+        fork: () => {
+          forks += 1;
+          return new FakeUtilityProcess();
+        },
+      },
+    )).toThrow("Invalid resources root");
     expect(forks).toBe(0);
   });
 });

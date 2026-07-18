@@ -14,6 +14,7 @@ import {
 
 class FakeChild implements UtilityChild {
   readonly messages: UtilityCommand[] = [];
+  readonly renderTransfers: Array<{ command: UtilityCommand; port: object }> = [];
   exitOnPostMessage = false;
   exitDuringRegistration = false;
   exitOnKill = false;
@@ -97,6 +98,10 @@ class FakeChild implements UtilityChild {
       throw this.throwOnPostMessage;
     }
   }
+
+  transferRenderPort(command: UtilityCommand, port: object): void {
+    this.renderTransfers.push({ command, port });
+  }
 }
 
 class FakeTimer implements SupervisorTimer {
@@ -168,6 +173,23 @@ const cancelCommand = (requestId: string, taskId: string): UtilityCommand =>
     type: "task.cancel",
   });
 
+const previewCommand = (requestId: string, taskId: string): UtilityCommand =>
+  utilityCommandSchema.parse({
+    bundle: {
+      digest: "b".repeat(64),
+      id: "onepix.320x180.test-card",
+      version: "1.0.0",
+    },
+    expected_canvas: { height: 180, width: 320 },
+    parameters: {},
+    request_id: requestId,
+    resource_grants: {},
+    schema_version: 1,
+    task_id: taskId,
+    timestamp: "2026-07-18T00:00:00.000Z",
+    type: "preview.create",
+  });
+
 const completedEvent = (requestId: string, taskId: string): UtilityEvent =>
   utilityEventSchema.parse({
     event: {
@@ -227,6 +249,35 @@ async function flushMicrotasks(): Promise<void> {
 }
 
 describe("UtilitySupervisor", () => {
+  it("transfers only a strict render.bridge command to the live child", () => {
+    const { children, supervisor } = createHarness();
+    supervisor.start();
+    const port = {};
+    const command = utilityCommandSchema.parse({
+      correlation_id: "correlation_01j00000000000000000000000",
+      request_id: "render_01j00000000000000000000000",
+      schema_version: 1,
+      task_id: "task_01j00000000000000000000000",
+      timestamp: "2026-07-18T00:00:00.000Z",
+      type: "render.bridge",
+    });
+
+    supervisor.transferRenderPort(command, port);
+
+    expect(children[0]?.renderTransfers).toEqual([{ command, port }]);
+    expect(() =>
+      supervisor.transferRenderPort(
+        utilityCommandSchema.parse({
+          request_id: "health_probe",
+          schema_version: 1,
+          timestamp: "2026-07-18T00:00:00.000Z",
+          type: "health.check",
+        }),
+        {},
+      ),
+    ).toThrow(/render\.bridge/iu);
+  });
+
   it("sends a strict health probe after listeners attach for every child generation", () => {
     const { children, supervisor, timer } = createHarness();
 
@@ -541,6 +592,91 @@ describe("UtilitySupervisor", () => {
     expect(children[0]?.listenerCount()).toBe(0);
 
     unsubscribe();
+  });
+
+  it("tracks preview requests across crashes and clears them on preview terminals", () => {
+    const interrupted = createHarness();
+    const interruptedEvents: UtilityEvent[] = [];
+    interrupted.supervisor.subscribe((event) => interruptedEvents.push(event));
+    interrupted.supervisor.start();
+    interrupted.supervisor.request(
+      previewCommand("request_preview_active", "task_preview_active"),
+    );
+    interrupted.children[0]?.exit(9);
+
+    expect(interruptedEvents).toContainEqual({
+      request_id: "request_preview_active",
+      schema_version: 1,
+      task_id: "task_preview_active",
+      timestamp: "2026-07-11T12:34:56.000Z",
+      type: "task.interrupted",
+    });
+
+    const completed = createHarness();
+    const completedEvents: UtilityEvent[] = [];
+    completed.supervisor.subscribe((event) => completedEvents.push(event));
+    completed.supervisor.start();
+    completed.supervisor.request(
+      previewCommand("request_preview_done", "task_preview_done"),
+    );
+    completed.children[0]?.emitMessage({
+      preview: {
+        digest: "a".repeat(64),
+        expires_at: "2026-07-18T00:05:00.000Z",
+        id: "preview_01j00000000000000000000000",
+        schema_version: 1,
+        task_id: "task_preview_done",
+      },
+      request_id: "request_preview_done",
+      schema_version: 1,
+      task_id: "task_preview_done",
+      timestamp: "2026-07-11T12:34:56.000Z",
+      type: "preview.completed",
+    });
+    completed.children[0]?.exit(9);
+
+    expect(
+      completedEvents.filter(({ type }) => type === "task.interrupted"),
+    ).toEqual([]);
+    expect(completedEvents.some(({ type }) => type === "preview.completed")).toBe(
+      true,
+    );
+  });
+
+  it("keeps a same-task pipeline active after a preview terminal", () => {
+    const { children, supervisor } = createHarness();
+    const events: UtilityEvent[] = [];
+    supervisor.subscribe((event) => events.push(event));
+    supervisor.start();
+    supervisor.request(startCommand("request_pipeline_active", "task_shared"));
+    supervisor.request(previewCommand("request_preview_done", "task_shared"));
+    children[0]?.emitMessage({
+      preview: {
+        digest: "a".repeat(64),
+        expires_at: "2026-07-18T00:05:00.000Z",
+        id: "preview_01j00000000000000000000000",
+        schema_version: 1,
+        task_id: "task_shared",
+      },
+      request_id: "request_preview_done",
+      schema_version: 1,
+      task_id: "task_shared",
+      timestamp: "2026-07-11T12:34:56.000Z",
+      type: "preview.completed",
+    });
+    children[0]?.exit(9);
+
+    expect(
+      events.filter(({ type }) => type === "task.interrupted"),
+    ).toEqual([
+      {
+        request_id: "request_pipeline_active",
+        schema_version: 1,
+        task_id: "task_shared",
+        timestamp: "2026-07-11T12:34:56.000Z",
+        type: "task.interrupted",
+      },
+    ]);
   });
 
   it("does not re-interrupt a request after its persisted terminal event", () => {

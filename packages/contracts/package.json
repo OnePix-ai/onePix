@@ -8,6 +8,7 @@
   },
   "dependencies": {
     "@onepix/domain": "workspace:*",
+    "@onepix/media": "workspace:*",
     "zod": "4.4.3"
   }
 }

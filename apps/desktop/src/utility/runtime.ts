@@ -2,6 +2,7 @@ import {
   utilityCommandSchema,
   utilityEventSchema,
   utilityStartupRequestId,
+  type UtilityCommand,
   type UtilityEvent,
 } from "@onepix/contracts";
 import type {
@@ -9,6 +10,7 @@ import type {
   PipelineExecutionObserver,
   PipelineExecutionOutcome,
   PipelineExecutionPort,
+  RenderUseCaseRequest,
   TaskCoordinator,
   TaskEventPublisherPort,
 } from "@onepix/application";
@@ -17,11 +19,14 @@ import {
   type ContractVersion,
   type OnePixErrorRecord,
   type PipelineRequestV1,
+  type PreviewRef,
   type TaskEventPayloadV1,
   type TaskEventRecordV1,
   type TaskId,
   type TaskRunV1,
 } from "@onepix/domain";
+
+import type { UtilityBridgeMessagePort } from "./media/preview-service.js";
 
 export interface UtilityClock {
   now(): Date;
@@ -29,7 +34,12 @@ export interface UtilityClock {
 
 export interface UtilityPort {
   postMessage(message: UtilityEvent): void;
-  onMessage(listener: (value: unknown) => void): () => void;
+  onMessage(
+    listener: (
+      value: unknown,
+      ports?: readonly UtilityBridgeMessagePort[],
+    ) => void,
+  ): () => void;
 }
 
 export interface UtilityRuntime {
@@ -39,6 +49,16 @@ export interface UtilityRuntime {
 export interface UtilityRuntimeOptions {
   coordinator?: TaskCoordinator;
   onShutdown?(): void;
+  previewService?: {
+    render(
+      input: RenderUseCaseRequest,
+      signal: AbortSignal,
+    ): Promise<PreviewRef>;
+  };
+  renderBridge?: {
+    attach(command: UtilityCommand, port: UtilityBridgeMessagePort): void;
+    dispose(): void;
+  };
 }
 
 export interface UtilityPipelineRunnerRequest {
@@ -91,6 +111,15 @@ const taskCancelled = Object.freeze(onePixErrorRecordSchema.parse({
   message: "Task cancelled",
   retryable: false,
 }));
+const previewFailure = Object.freeze({
+  code: "PREVIEW_FAILED",
+  message: "Template preview failed",
+});
+
+interface ActivePreview {
+  readonly controller: AbortController;
+  readonly taskId: TaskId;
+}
 
 interface ExecutionObserverState {
   nextPipelineSequence: number;
@@ -295,6 +324,7 @@ export function createUtilityRuntime(
   clock: UtilityClock,
   options: UtilityRuntimeOptions = {},
 ): UtilityRuntime {
+  const activePreviews = new Map<string, ActivePreview>();
   const activeTasks = new Map<TaskId, Promise<void>>();
   let disposed = false;
   let initialized = options.coordinator === undefined;
@@ -316,6 +346,13 @@ export function createUtilityRuntime(
       for (const taskId of activeTasks.keys()) {
         void options.coordinator.cancel(taskId).catch(() => undefined);
       }
+    }
+    if (firstDispose) {
+      for (const preview of activePreviews.values()) {
+        preview.controller.abort();
+      }
+      activePreviews.clear();
+      options.renderBridge?.dispose();
     }
   };
 
@@ -347,27 +384,123 @@ export function createUtilityRuntime(
     activeTasks.set(taskId, running);
   };
 
-  const registeredDisposer = port.onMessage((value) => {
+  const postInvalidCommand = (value: unknown): void => {
+    post({
+      error: {
+        code: "INVALID_COMMAND",
+        message: "Malformed utility command",
+      },
+      request_id: requestIdFrom(value),
+      schema_version: 1,
+      timestamp: clock.now().toISOString(),
+      type: "utility.error",
+    });
+  };
+
+  const runPreview = (
+    command: Extract<UtilityCommand, { type: "preview.create" }>,
+  ): void => {
+    if (
+      options.previewService === undefined ||
+      activePreviews.has(command.request_id) ||
+      [...activePreviews.values()].some(
+        ({ taskId }) => taskId === command.task_id,
+      )
+    ) {
+      postPreviewFailure(command.request_id, command.task_id);
+      return;
+    }
+    const controller = new AbortController();
+    const active = {
+      controller,
+      taskId: command.task_id,
+    };
+    activePreviews.set(command.request_id, active);
+    void Promise.resolve()
+      .then(() => options.previewService?.render(
+        {
+          bundle: command.bundle,
+          expected_canvas: command.expected_canvas,
+          parameters: command.parameters,
+          purpose: "preview",
+          resource_grants: command.resource_grants,
+          task_id: command.task_id,
+        },
+        controller.signal,
+      ))
+      .then((preview) => {
+        if (preview === undefined) {
+          throw new Error("Preview service is unavailable");
+        }
+        if (!disposed) {
+          post({
+            preview,
+            request_id: command.request_id,
+            schema_version: 1,
+            task_id: command.task_id,
+            timestamp: clock.now().toISOString(),
+            type: "preview.completed",
+          });
+        }
+      })
+      .catch(() => postPreviewFailure(command.request_id, command.task_id))
+      .finally(() => {
+        if (activePreviews.get(command.request_id) === active) {
+          activePreviews.delete(command.request_id);
+        }
+      });
+  };
+
+  const postPreviewFailure = (requestId: string, taskId: TaskId): void => {
+    if (disposed) return;
+    post({
+      error: previewFailure,
+      request_id: requestId,
+      schema_version: 1,
+      task_id: taskId,
+      timestamp: clock.now().toISOString(),
+      type: "preview.failed",
+    });
+  };
+
+  const registeredDisposer = port.onMessage((value, ports = []) => {
     if (disposed) {
+      closeTransferredPorts(ports);
       return;
     }
 
     const result = utilityCommandSchema.safeParse(value);
     if (!result.success) {
-      post({
-        error: {
-          code: "INVALID_COMMAND",
-          message: "Malformed utility command",
-        },
-        request_id: requestIdFrom(value),
-        schema_version: 1,
-        timestamp: clock.now().toISOString(),
-        type: "utility.error",
-      });
+      closeTransferredPorts(ports);
+      postInvalidCommand(value);
+      return;
+    }
+    if (result.data.type !== "render.bridge" && ports.length > 0) {
+      closeTransferredPorts(ports);
+      postInvalidCommand(value);
       return;
     }
 
     switch (result.data.type) {
+      case "render.bridge":
+        if (options.renderBridge === undefined || ports.length !== 1) {
+          closeTransferredPorts(ports);
+          postInvalidCommand(value);
+          return;
+        }
+        try {
+          options.renderBridge.attach(result.data, ports[0]!);
+        } catch {
+          closeTransferredPorts(ports);
+          postInvalidCommand(value);
+        }
+        return;
+      case "preview.create":
+        if (!initialized) {
+          return;
+        }
+        runPreview(result.data);
+        return;
       case "health.check":
         if (!initialized) {
           return;
@@ -384,6 +517,11 @@ export function createUtilityRuntime(
         options.onShutdown?.();
         return;
       case "task.cancel":
+        for (const preview of activePreviews.values()) {
+          if (preview.taskId === result.data.task_id) {
+            preview.controller.abort();
+          }
+        }
         if (!initialized || options.coordinator === undefined) return;
         {
           const command = result.data;
@@ -496,4 +634,16 @@ function requestIdFrom(value: unknown): string {
   return typeof requestId === "string" && requestId.length > 0
     ? requestId
     : INVALID_REQUEST_ID;
+}
+
+function closeTransferredPorts(
+  ports: readonly UtilityBridgeMessagePort[],
+): void {
+  for (const port of ports) {
+    try {
+      port.close();
+    } catch {
+      // Invalid transport ownership is already being discarded.
+    }
+  }
 }

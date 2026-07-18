@@ -1,4 +1,9 @@
 export {
+  MainRenderBridge,
+  type MainBridgeMessagePort,
+  type MainRenderBridgeDependencies,
+} from "./bridge.js";
+export {
   createVerifiedRenderBootstrapFactory,
   type RenderBootstrapFactory,
 } from "./bootstrap.js";

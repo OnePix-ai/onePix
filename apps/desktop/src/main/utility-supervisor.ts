@@ -8,10 +8,21 @@ import {
 
 export interface UtilityChild {
   postMessage(message: UtilityCommand): void;
+  transferRenderPort(
+    command: RenderBridgeCommand,
+    port: UtilityTransferPort,
+  ): void;
   onExit(listener: (code: number | null) => void): () => void;
   onMessage(listener: (value: unknown) => void): () => void;
   kill(): boolean;
 }
+
+export interface UtilityTransferPort {}
+
+export type RenderBridgeCommand = Extract<
+  UtilityCommand,
+  { type: "render.bridge" }
+>;
 
 export interface SupervisorClock {
   now(): Date;
@@ -112,13 +123,18 @@ export class UtilitySupervisor {
 
   request(command: UtilityCommand): void {
     const parsed = utilityCommandSchema.parse(command);
+    if (parsed.type === "render.bridge") {
+      throw new Error("Use transferRenderPort for render.bridge");
+    }
     const child = this.#child;
     if (this.#state !== "running" || child === undefined) {
       throw new Error("Utility process is not running");
     }
 
     const tracksActiveRequest =
-      parsed.type === "task.start" || parsed.type === "task.resume";
+      parsed.type === "task.start" ||
+      parsed.type === "task.resume" ||
+      parsed.type === "preview.create";
     const previousTaskId = this.#activeRequests.get(parsed.request_id);
     if (tracksActiveRequest) {
       this.#activeRequests.set(parsed.request_id, parsed.task_id);
@@ -144,6 +160,7 @@ export class UtilitySupervisor {
     switch (parsed.type) {
       case "task.start":
       case "task.resume":
+      case "preview.create":
         return;
       case "task.cancel":
         for (const [requestId, taskId] of this.#activeRequests) {
@@ -156,6 +173,21 @@ export class UtilitySupervisor {
       case "utility.shutdown":
         return;
     }
+  }
+
+  transferRenderPort(
+    command: UtilityCommand,
+    port: UtilityTransferPort,
+  ): void {
+    const parsed = utilityCommandSchema.parse(command);
+    if (parsed.type !== "render.bridge") {
+      throw new Error("Expected render.bridge command");
+    }
+    const child = this.#child;
+    if (this.#state !== "running" || child === undefined) {
+      throw new Error("Utility process is not running");
+    }
+    child.transferRenderPort(parsed, port);
   }
 
   shutdown(): void {
@@ -332,7 +364,14 @@ export class UtilitySupervisor {
       return;
     }
 
-    if (isTerminalTaskEvent(parsed.data)) {
+    if (isPreviewTerminalEvent(parsed.data)) {
+      if (
+        this.#activeRequests.get(parsed.data.request_id) ===
+        parsed.data.task_id
+      ) {
+        this.#activeRequests.delete(parsed.data.request_id);
+      }
+    } else if (isTerminalTaskEvent(parsed.data)) {
       for (const [requestId, taskId] of this.#activeRequests) {
         if (taskId === parsed.data.task_id) {
           this.#activeRequests.delete(requestId);
@@ -659,9 +698,20 @@ export class UtilitySupervisor {
   }
 }
 
+function isPreviewTerminalEvent(event: UtilityEvent): event is Extract<
+  UtilityEvent,
+  { type: "preview.completed" | "preview.failed" }
+> {
+  return event.type === "preview.completed" || event.type === "preview.failed";
+}
+
 function isTerminalTaskEvent(event: UtilityEvent): event is Extract<
   UtilityEvent,
-  { type: "task.event" | "task.failed" }
+  {
+    type:
+      | "task.event"
+      | "task.failed";
+  }
 > {
   if (event.type === "task.failed") {
     return true;

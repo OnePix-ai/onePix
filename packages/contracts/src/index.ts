@@ -10,6 +10,25 @@ export {
 export { taskIdSchema, type TaskId } from "@onepix/domain";
 export { progressEventSchema, type ProgressEvent } from "./progress-event.js";
 export {
+  previewCompletedPayloadSchema,
+  previewCreateInputSchema,
+  renderBridgeCompletedSchema,
+  renderBridgeFailedSchema,
+  renderBridgeTerminalSchema,
+  renderCorrelationIdSchema,
+  renderGrantContentSchema,
+  renderMediaGrantContentSchema,
+  renderResourceGrantContentSchema,
+  renderGrantScopeSchema,
+  renderRequestedPayloadSchema,
+  renderRequestIdSchema,
+  type PreviewCreateInput,
+  type RenderBridgeTerminal,
+  type RenderGrantContent,
+  type RenderGrantScope,
+  type RenderRequestedPayload,
+} from "./render-bridge.js";
+export {
   utilityCommandSchema,
   utilityEventSchema,
   utilityStartupRequestId,

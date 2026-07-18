@@ -83,6 +83,7 @@ describe("desktop toolchain", () => {
     expect(externalizeExcludes(electronViteConfig.preload?.build?.externalizeDeps)).toEqual([
       "@onepix/contracts",
       "@onepix/domain",
+      "@onepix/media",
     ]);
   });
 
