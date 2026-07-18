@@ -1,0 +1,652 @@
+import { spawn as spawnChild } from "node:child_process";
+import {
+  access,
+  mkdtemp,
+  mkdir,
+  readFile,
+  realpath,
+  rm,
+  symlink,
+  writeFile,
+} from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join, resolve } from "node:path";
+
+import { afterEach, describe, expect, it } from "vitest";
+
+import {
+  createWindowsProcessTreeTerminationScript,
+  MediaProcessSupervisor,
+  redactMediaText,
+  type MediaProcessSpawn,
+  type MediaProcessSpawnOptions,
+  type VerifiedFfmpegRuntime,
+} from "@onepix/media/node";
+import { m3DiagnosticSchema, m3Limits } from "@onepix/media";
+
+const fixturePath = resolve(
+  import.meta.dirname,
+  "fixtures",
+  "process-tree-child.mjs",
+);
+const correlationId = "correlation_0123456789abcdefghijklmnop";
+const roots: string[] = [];
+
+afterEach(async () => {
+  await Promise.all(
+    roots.splice(0).map((root) => rm(root, { force: true, recursive: true })),
+  );
+});
+
+describe("MediaProcessSupervisor", () => {
+  it("runs an owned argv in the task CWD with a controlled environment and no shell", async () => {
+    const workspaceRoot = await makeWorkspace();
+    const cwd = join(workspaceRoot, "work");
+    await mkdir(cwd);
+    const canonicalCwd = await realpath(cwd);
+    const canonicalTemporaryRoot = await realpath(join(workspaceRoot, ".tmp"));
+    const callerArgv = [fixturePath, "inspect", "owned-value"];
+    const supervisor = new MediaProcessSupervisor({
+      runtime: runtimeUsingNode(),
+      workspaceRoot,
+    });
+
+    const resultPromise = supervisor.run({
+      argv: callerArgv,
+      correlationId,
+      cwd,
+      executable: "ffmpeg",
+      logBudgetBytes: 4_096,
+      signal: new AbortController().signal,
+      timeoutMs: 2_000,
+    });
+    callerArgv[2] = "mutated-after-run";
+    const result = await resultPromise;
+
+    expect(result.ok).toBe(true);
+    if (!result.ok) {
+      throw new Error("Expected successful fixture process");
+    }
+    const observed = JSON.parse(result.stdout) as {
+      argv: string[];
+      cwd: string;
+      env: Record<string, string>;
+    };
+    expect(observed.argv).toEqual(["owned-value"]);
+    expect(observed.cwd).toBe(canonicalCwd);
+    const controlledEnvironment = Object.fromEntries(
+      Object.entries(observed.env).filter(
+        ([key]) => key !== "__CF_USER_TEXT_ENCODING",
+      ),
+    );
+    expect(controlledEnvironment).toEqual({
+      LANG: "C.UTF-8",
+      LC_ALL: "C.UTF-8",
+      TMPDIR: canonicalTemporaryRoot,
+    });
+    expect(result).toEqual({
+      exitCode: 0,
+      ok: true,
+      stderr: "",
+      stdout: result.stdout,
+    });
+    expect(Object.isFrozen(result)).toBe(true);
+  });
+
+  it("passes an exact frozen spawn request with fixed descriptors and selector-owned executable", async () => {
+    const workspaceRoot = await makeWorkspace();
+    const cwd = join(workspaceRoot, "work");
+    const touched = join(workspaceRoot, "must-not-exist");
+    await mkdir(cwd);
+    let observed:
+      | {
+          argv: readonly string[];
+          executable: string;
+          options: MediaProcessSpawnOptions;
+        }
+      | undefined;
+    const spawnProbe: MediaProcessSpawn = (executable, argv, options) => {
+      observed = { argv, executable, options };
+      return spawnChild(executable, [...argv], {
+        ...options,
+        stdio: ["ignore", "pipe", "pipe"],
+      }) as ReturnType<MediaProcessSpawn>;
+    };
+    const supervisor = new MediaProcessSupervisor(
+      {
+        runtime: Object.freeze({
+          ...runtimeUsingNode(),
+          ffmpegPath: join(workspaceRoot, "unused-ffmpeg"),
+        }),
+        workspaceRoot,
+      },
+      { spawn: spawnProbe },
+    );
+    const shellText = `literal;touch ${touched}`;
+
+    const result = await supervisor.run({
+      ...validRequest(cwd),
+      argv: [fixturePath, "inspect", shellText],
+      executable: "ffprobe",
+    });
+
+    expect(result.ok).toBe(true);
+    expect(observed).toBeDefined();
+    expect(observed?.executable).toBe(process.execPath);
+    expect(observed?.argv).toEqual([fixturePath, "inspect", shellText]);
+    expect(Object.isFrozen(observed?.argv)).toBe(true);
+    expect(observed?.options).toMatchObject({
+      detached: process.platform !== "win32",
+      shell: false,
+      stdio: ["ignore", "pipe", "pipe"],
+      windowsHide: true,
+    });
+    expect(Object.keys(observed?.options.env ?? {}).sort()).toEqual(
+      process.platform === "win32"
+        ? ["LANG", "LC_ALL", "TEMP", "TMP"]
+        : ["LANG", "LC_ALL", "TMPDIR"],
+    );
+    expect(Object.isFrozen(observed?.options.env)).toBe(true);
+    await expect(access(touched)).rejects.toThrow();
+  });
+
+  it("retains only the byte-bounded tail of each output stream", async () => {
+    const workspaceRoot = await makeWorkspace();
+    const cwd = join(workspaceRoot, "work");
+    await mkdir(cwd);
+    const supervisor = new MediaProcessSupervisor({
+      runtime: runtimeUsingNode(),
+      workspaceRoot,
+    });
+
+    const result = await supervisor.run({
+      argv: [fixturePath, "spam", "4096", "0"],
+      correlationId,
+      cwd,
+      executable: "ffmpeg",
+      logBudgetBytes: 128,
+      signal: new AbortController().signal,
+      timeoutMs: 2_000,
+    });
+
+    expect(result.ok).toBe(true);
+    if (!result.ok) {
+      throw new Error("Expected successful spam fixture");
+    }
+    expect(Buffer.byteLength(result.stdout)).toBeLessThanOrEqual(128);
+    expect(Buffer.byteLength(result.stderr)).toBeLessThanOrEqual(128);
+    expect(result.stdout).toMatch(/stdout-tail$/u);
+    expect(result.stderr).toMatch(/stderr-tail$/u);
+  });
+
+  it("returns one frozen, bounded, redacted diagnostic for a failed process", async () => {
+    const workspaceRoot = await makeWorkspace();
+    const cwd = join(workspaceRoot, "work");
+    await mkdir(cwd);
+    const canonicalRoot = await realpath(workspaceRoot);
+    const userText = "private storyboard words";
+    const secret = "credential-secret-value";
+    const signedValue = "signed-query-secret";
+    const stderr = [
+      canonicalRoot,
+      process.execPath,
+      `Authorization: Bearer ${secret}`,
+      `https://storage.invalid/file?X-Amz-Signature=${signedValue}&safe=1`,
+      userText,
+    ].join(" | ");
+    const supervisor = new MediaProcessSupervisor({
+      runtime: runtimeUsingNode(),
+      workspaceRoot,
+    });
+
+    const result = await supervisor.run({
+      argv: [fixturePath, "fail", "ignored stdout", stderr, "7"],
+      correlationId,
+      cwd,
+      executable: "ffprobe",
+      logBudgetBytes: 4_096,
+      signal: new AbortController().signal,
+      timeoutMs: 2_000,
+      userText: [userText],
+    });
+
+    expect(result.ok).toBe(false);
+    if (result.ok) {
+      throw new Error("Expected failed fixture process");
+    }
+    expect(() => m3DiagnosticSchema.parse(result.diagnostic)).not.toThrow();
+    expect(result.diagnostic).toMatchObject({
+      code: "MEDIA_PROCESS_FAILED",
+      correlation_id: correlationId,
+      exit_code: 7,
+      retryable: false,
+      stage: "media",
+    });
+    const serialized = JSON.stringify(result);
+    for (const privateValue of [
+      canonicalRoot,
+      workspaceRoot,
+      process.execPath,
+      secret,
+      signedValue,
+      userText,
+      "ignored stdout",
+    ]) {
+      expect(serialized).not.toContain(privateValue);
+    }
+    expect(serialized).toContain("[REDACTED]");
+    expect(Object.isFrozen(result)).toBe(true);
+    expect(Object.isFrozen(result.diagnostic)).toBe(true);
+  });
+
+  it("redacts a private value before a smaller public tail budget can expose its suffix", async () => {
+    const workspaceRoot = await makeWorkspace();
+    const cwd = join(workspaceRoot, "work");
+    await mkdir(cwd);
+    const privateSuffix = "private-suffix-".repeat(20);
+    const supervisor = new MediaProcessSupervisor({
+      runtime: runtimeUsingNode(),
+      workspaceRoot,
+    });
+
+    const result = await supervisor.run({
+      ...validRequest(cwd),
+      argv: [
+        fixturePath,
+        "fail",
+        "",
+        `prefix:${privateSuffix}`,
+        "9",
+      ],
+      logBudgetBytes: 64,
+      userText: [privateSuffix],
+    });
+
+    expect(result.ok).toBe(false);
+    if (result.ok) {
+      throw new Error("Expected failed fixture process");
+    }
+    expect(Buffer.byteLength(result.diagnostic.stderr_tail ?? "")).toBeLessThanOrEqual(
+      64,
+    );
+    expect(JSON.stringify(result)).not.toContain("private-suffix");
+    expect(JSON.stringify(result)).toContain("[REDACTED]");
+  });
+
+  it("redacts embedded credential forms and signed queries without hiding safe text", () => {
+    const credentials = [
+      "alice:password-value",
+      "eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiJwcml2YXRlIn0.signaturevalue",
+      `sk-proj-${"A".repeat(24)}`,
+      `AKIA${"B".repeat(16)}`,
+      "signed-query-value",
+    ];
+    const value = [
+      "safe-prefix",
+      `https://${credentials[0]}@example.invalid/file`,
+      credentials[1],
+      credentials[2],
+      credentials[3],
+      `https://storage.invalid/file?safe=1&X-Amz-Signature=${credentials[4]}`,
+      "safe-suffix",
+    ].join(" | ");
+
+    const sanitized = redactMediaText(value, { roots: [] });
+
+    expect(sanitized).toContain("safe-prefix");
+    expect(sanitized).toContain("safe-suffix");
+    for (const credential of credentials) {
+      expect(sanitized).not.toContain(credential);
+    }
+    expect(sanitized).toContain("[REDACTED]");
+  });
+
+  it("rejects unowned task paths and symlink escapes before spawning", async () => {
+    const workspaceRoot = await makeWorkspace();
+    const outsideRoot = await makeWorkspace();
+    const escapedCwd = join(outsideRoot, "escaped");
+    const linkedCwd = join(workspaceRoot, "linked");
+    await mkdir(escapedCwd);
+    await symlink(escapedCwd, linkedCwd, "dir");
+    const supervisor = new MediaProcessSupervisor({
+      runtime: runtimeUsingNode(),
+      workspaceRoot,
+    });
+
+    for (const cwd of [workspaceRoot, escapedCwd, linkedCwd, "../relative"]) {
+      await expect(
+        supervisor.run(validRequest(cwd)),
+      ).rejects.toThrow(/workspace|absolute/iu);
+    }
+  });
+
+  it("rejects unowned, malformed, or over-budget argv and selector values", async () => {
+    const workspaceRoot = await makeWorkspace();
+    const cwd = join(workspaceRoot, "work");
+    await mkdir(cwd);
+    const supervisor = new MediaProcessSupervisor({
+      runtime: runtimeUsingNode(),
+      workspaceRoot,
+    });
+    const cases = [
+      { argv: ["bad\0argument"] },
+      { argv: ["x".repeat(4_097)] },
+      { argv: Array.from({ length: 257 }, () => "x") },
+      { executable: "arbitrary-path" },
+      { logBudgetBytes: m3Limits.ffmpegLogBytes + 1 },
+      { logBudgetBytes: 0 },
+      { timeoutMs: 0 },
+    ] as const;
+
+    for (const override of cases) {
+      await expect(
+        supervisor.run({
+          ...validRequest(cwd),
+          ...override,
+        } as Parameters<MediaProcessSupervisor["run"]>[0]),
+      ).rejects.toThrow(/argv|executable|budget|timeout/iu);
+    }
+  });
+
+  it("returns a single cancellation without spawning when already aborted", async () => {
+    const workspaceRoot = await makeWorkspace();
+    const cwd = join(workspaceRoot, "work");
+    const candidate = join(workspaceRoot, "candidate.mp4");
+    await mkdir(cwd);
+    await writeFile(candidate, "partial", "utf8");
+    const controller = new AbortController();
+    controller.abort();
+    const supervisor = new MediaProcessSupervisor({
+      runtime: Object.freeze({
+        ...runtimeUsingNode(),
+        ffmpegPath: join(workspaceRoot, "must-not-spawn"),
+      }),
+      workspaceRoot,
+    });
+
+    const result = await supervisor.run({
+      ...validRequest(cwd),
+      candidatePaths: [candidate],
+      signal: controller.signal,
+    });
+
+    expect(result).toEqual({
+      diagnostic: {
+        code: "MEDIA_CANCELLED",
+        correlation_id: correlationId,
+        detail: "Media process was cancelled",
+        retryable: false,
+        stage: "media",
+      },
+      ok: false,
+    });
+    await expect(access(candidate)).rejects.toThrow();
+  });
+
+  it("times out once, terminates gracefully, and cleans owned candidates without retry", async () => {
+    const workspaceRoot = await makeWorkspace();
+    const cwd = join(workspaceRoot, "work");
+    const marker = join(workspaceRoot, "terminated.txt");
+    const candidate = join(workspaceRoot, "candidate.mp4");
+    const launches = join(workspaceRoot, "launches.txt");
+    await mkdir(cwd);
+    const supervisor = new MediaProcessSupervisor({
+      runtime: runtimeUsingNode(),
+      workspaceRoot,
+    });
+    let settlements = 0;
+
+    const result = await supervisor.run({
+      ...validRequest(cwd),
+      argv: [fixturePath, "graceful", marker, candidate, launches],
+      candidatePaths: [candidate],
+      timeoutMs: 1_500,
+    }).then((value) => {
+      settlements += 1;
+      return value;
+    });
+    await delay(100);
+
+    expect(result.ok).toBe(false);
+    if (result.ok) {
+      throw new Error("Expected timeout");
+    }
+    expect(result.diagnostic).toMatchObject({
+      code: "MEDIA_TIMEOUT",
+      retryable: false,
+    });
+    expect(await readFile(marker, "utf8")).toBe("terminated");
+    expect(await readFile(launches, "utf8")).toBe("1\n");
+    await expect(access(candidate)).rejects.toThrow();
+    expect(settlements).toBe(1);
+  });
+
+  it.runIf(process.platform !== "win32")(
+    "forces the owned POSIX process group after grace and removes descendants",
+    async () => {
+      const workspaceRoot = await makeWorkspace();
+      const cwd = join(workspaceRoot, "work");
+      const pidFile = join(workspaceRoot, "descendant.pid");
+      const candidate = join(workspaceRoot, "candidate.mp4");
+      await mkdir(cwd);
+      const supervisor = new MediaProcessSupervisor({
+        runtime: runtimeUsingNode(),
+        workspaceRoot,
+      });
+      const controller = new AbortController();
+      const startedAt = Date.now();
+      const run = supervisor.run({
+        ...validRequest(cwd),
+        argv: [fixturePath, "tree", pidFile, candidate],
+        candidatePaths: [candidate],
+        signal: controller.signal,
+        timeoutMs: 10_000,
+      });
+      const descendantPid = Number(await waitForFile(pidFile));
+
+      controller.abort();
+      const result = await run;
+
+      expect(result.ok).toBe(false);
+      if (result.ok) {
+        throw new Error("Expected cancellation");
+      }
+      expect(result.diagnostic.code).toBe("MEDIA_CANCELLED");
+      expect(Date.now() - startedAt).toBeGreaterThanOrEqual(1_400);
+      await expect(access(candidate)).rejects.toThrow();
+      await waitForProcessExit(descendantPid);
+      expect(processExists(descendantPid)).toBe(false);
+    },
+    8_000,
+  );
+
+  it("validates candidate ownership before process execution", async () => {
+    const workspaceRoot = await makeWorkspace();
+    const outsideRoot = await makeWorkspace();
+    const cwd = join(workspaceRoot, "work");
+    const linkedParent = join(workspaceRoot, "linked-output");
+    await mkdir(cwd);
+    await symlink(outsideRoot, linkedParent, "dir");
+    const supervisor = new MediaProcessSupervisor({
+      runtime: runtimeUsingNode(),
+      workspaceRoot,
+    });
+
+    for (const candidate of [
+      join(outsideRoot, "candidate.mp4"),
+      join(linkedParent, "candidate.mp4"),
+      workspaceRoot,
+      "relative.mp4",
+    ]) {
+      await expect(
+        supervisor.run({
+          ...validRequest(cwd),
+          candidatePaths: [candidate],
+        }),
+      ).rejects.toThrow(/candidate|workspace|absolute/iu);
+    }
+  });
+
+  it("never follows a swapped candidate parent outside the workspace while cancelling", async () => {
+    const workspaceRoot = await makeWorkspace();
+    const outsideRoot = await makeWorkspace();
+    const cwd = join(workspaceRoot, "work");
+    const outputRoot = join(workspaceRoot, "output");
+    const candidate = join(outputRoot, "candidate.mp4");
+    const outsideCandidate = join(outsideRoot, "candidate.mp4");
+    await mkdir(cwd);
+    await mkdir(outputRoot);
+    await writeFile(outsideCandidate, "outside-sentinel", "utf8");
+    const supervisor = new MediaProcessSupervisor({
+      runtime: runtimeUsingNode(),
+      workspaceRoot,
+    });
+    const controller = new AbortController();
+    const run = supervisor.run({
+      ...validRequest(cwd),
+      argv: [fixturePath, "hang", candidate],
+      candidatePaths: [candidate],
+      signal: controller.signal,
+      timeoutMs: 10_000,
+    });
+    await waitForFile(candidate);
+    await rm(candidate);
+    await rm(outputRoot, { recursive: true });
+    await symlink(outsideRoot, outputRoot, "dir");
+
+    controller.abort();
+    const result = await run;
+
+    expect(result.ok).toBe(false);
+    if (result.ok) {
+      throw new Error("Expected cancellation");
+    }
+    expect(result.diagnostic.code).toBe("MEDIA_CANCELLED");
+    expect(await readFile(outsideCandidate, "utf8")).toBe("outside-sentinel");
+  });
+
+  it("builds a bounded Windows descendant cleanup script from a numeric PID", () => {
+    const script = createWindowsProcessTreeTerminationScript(42);
+
+    expect(script).toContain("Get-CimInstance Win32_Process");
+    expect(script).toContain("Expand-OwnedProcesses");
+    expect(script).toContain("[uint32]42");
+    expect(script).toContain("Start-Sleep -Milliseconds 1500");
+    expect(script).toContain("Stop-Process");
+    expect(script).not.toMatch(/taskkill|cmd(?:\\.exe)?|\\bshell\\b/iu);
+    expect(() => createWindowsProcessTreeTerminationScript(-1)).toThrow(
+      /PID/iu,
+    );
+  });
+
+  it.runIf(process.platform === "win32")(
+    "cleans a real Windows descendant tree",
+    async () => {
+      const workspaceRoot = await makeWorkspace();
+      const cwd = join(workspaceRoot, "work");
+      const pidFile = join(workspaceRoot, "descendant.pid");
+      await mkdir(cwd);
+      const supervisor = new MediaProcessSupervisor({
+        runtime: runtimeUsingNode(),
+        workspaceRoot,
+      });
+      const controller = new AbortController();
+      const run = supervisor.run({
+        ...validRequest(cwd),
+        argv: [fixturePath, "tree", pidFile],
+        signal: controller.signal,
+        timeoutMs: 10_000,
+      });
+      const descendantPid = Number(await waitForFile(pidFile));
+
+      controller.abort();
+      await run;
+      await waitForProcessExit(descendantPid);
+      expect(processExists(descendantPid)).toBe(false);
+    },
+    10_000,
+  );
+});
+
+async function makeWorkspace(): Promise<string> {
+  const root = await mkdtemp(join(tmpdir(), "onepix-supervisor-"));
+  roots.push(root);
+  await mkdir(join(root, ".tmp"));
+  return root;
+}
+
+function runtimeUsingNode(): VerifiedFfmpegRuntime {
+  return Object.freeze({
+    ffmpegPath: process.execPath,
+    ffprobePath: process.execPath,
+    metadata: Object.freeze({
+      capabilities: Object.freeze({
+        decoders: Object.freeze(["aac", "h264"] as const),
+        encoders: Object.freeze(["aac", "libx264"] as const),
+        ffprobeJson: true as const,
+        filters: Object.freeze([
+          "aloop",
+          "amix",
+          "apad",
+          "atrim",
+          "overlay",
+          "pad",
+          "scale",
+        ] as const),
+        formats: Object.freeze(["image2", "mp4"] as const),
+      }),
+      ffmpegVersion: "8.0.1" as const,
+      ffprobeVersion: "8.0.1" as const,
+      provider: "development-cache" as const,
+      target: "darwin-arm64" as const,
+    }),
+  });
+}
+
+function validRequest(
+  cwd: string,
+): Parameters<MediaProcessSupervisor["run"]>[0] {
+  return {
+    argv: [fixturePath, "inspect"],
+    correlationId,
+    cwd,
+    executable: "ffmpeg",
+    logBudgetBytes: 4_096,
+    signal: new AbortController().signal,
+    timeoutMs: 2_000,
+  };
+}
+
+async function waitForFile(path: string): Promise<string> {
+  const deadline = Date.now() + 2_000;
+  while (Date.now() < deadline) {
+    try {
+      return await readFile(path, "utf8");
+    } catch {
+      await delay(20);
+    }
+  }
+  throw new Error(`Timed out waiting for fixture file ${path}`);
+}
+
+async function waitForProcessExit(pid: number): Promise<void> {
+  const deadline = Date.now() + 2_000;
+  while (Date.now() < deadline && processExists(pid)) {
+    await delay(20);
+  }
+}
+
+function processExists(pid: number): boolean {
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch (error) {
+    return (error as NodeJS.ErrnoException).code !== "ESRCH";
+  }
+}
+
+function delay(milliseconds: number): Promise<void> {
+  return new Promise((resolveDelay) => {
+    setTimeout(resolveDelay, milliseconds);
+  });
+}

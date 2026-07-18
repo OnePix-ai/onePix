@@ -28,3 +28,22 @@ export {
   type VerifiedFfmpegCapabilities,
   type VerifiedFfmpegRuntime,
 } from "./runtime-verifier.js";
+export {
+  createWindowsProcessTreeTerminationScript,
+  MediaProcessSupervisor,
+  terminateProcessTree,
+  type MediaProcessExecutable,
+  type MediaProcessFailure,
+  type MediaProcessResult,
+  type MediaProcessRunRequest,
+  type MediaProcessSpawn,
+  type MediaProcessSpawnOptions,
+  type MediaProcessSuccess,
+  type MediaProcessSupervisorDependencies,
+  type MediaProcessSupervisorOptions,
+  type SupervisedChild,
+} from "./process-supervisor.js";
+export {
+  redactMediaText,
+  type MediaRedactionContext,
+} from "./redaction.js";

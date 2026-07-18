@@ -1,0 +1,85 @@
+import { spawn } from "node:child_process";
+import { appendFile, writeFile } from "node:fs/promises";
+
+const [mode, ...values] = process.argv.slice(2);
+
+switch (mode) {
+  case "inspect": {
+    process.stdout.write(JSON.stringify({
+      argv: values,
+      cwd: process.cwd(),
+      env: process.env,
+    }));
+    break;
+  }
+  case "fail": {
+    process.stdout.write(values[0] ?? "");
+    process.stderr.write(values[1] ?? "");
+    process.exitCode = Number(values[2] ?? 1);
+    break;
+  }
+  case "spam": {
+    const byteCount = Number(values[0] ?? 0);
+    process.stdout.write(`${"o".repeat(byteCount)}stdout-tail`);
+    process.stderr.write(`${"e".repeat(byteCount)}stderr-tail`);
+    process.exitCode = Number(values[1] ?? 0);
+    break;
+  }
+  case "hang": {
+    await writeCandidate(values[0]);
+    setInterval(() => {
+      process.stdout.write(values[1] ?? "waiting\n");
+      process.stderr.write(values[2] ?? "still waiting\n");
+    }, 10);
+    break;
+  }
+  case "graceful": {
+    const marker = values[0];
+    const candidate = values[1];
+    const launches = values[2];
+    process.on("SIGTERM", () => {
+      void (async () => {
+        if (marker !== undefined) {
+          await writeFile(marker, "terminated", "utf8");
+        }
+        process.exit(0);
+      })();
+    });
+    await writeCandidate(candidate);
+    if (launches !== undefined) {
+      await appendFile(launches, "1\n", "utf8");
+    }
+    setInterval(() => {}, 1_000);
+    break;
+  }
+  case "tree": {
+    const pidFile = values[0];
+    const candidate = values[1];
+    await writeCandidate(candidate);
+    const descendant = spawn(
+      process.execPath,
+      [
+        "-e",
+        "process.on('SIGTERM',()=>{});setInterval(()=>{},1000)",
+      ],
+      {
+        detached: false,
+        stdio: "ignore",
+      },
+    );
+    if (pidFile !== undefined) {
+      await writeFile(pidFile, String(descendant.pid), "utf8");
+    }
+    process.on("SIGTERM", () => {});
+    setInterval(() => {}, 1_000);
+    break;
+  }
+  default:
+    throw new Error(`Unknown fixture mode: ${String(mode)}`);
+}
+
+async function writeCandidate(path) {
+  if (path !== undefined) {
+    await writeFile(path, "candidate", "utf8");
+  }
+}

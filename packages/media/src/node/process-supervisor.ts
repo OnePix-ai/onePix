@@ -1,0 +1,875 @@
+import {
+  spawn as nodeSpawn,
+  type ChildProcess,
+  type ChildProcessByStdio,
+} from "node:child_process";
+import { lstat, realpath, rm } from "node:fs/promises";
+import {
+  basename,
+  dirname,
+  isAbsolute,
+  join,
+  relative,
+  sep,
+} from "node:path";
+import type { Readable } from "node:stream";
+
+import type {
+  M3Diagnostic,
+  M3DiagnosticCode,
+} from "../contracts/diagnostic.js";
+import { redactMediaText } from "./redaction.js";
+import type { VerifiedFfmpegRuntime } from "./runtime-verifier.js";
+
+const gracefulTerminationMs = 1_500;
+const forcedTerminationMs = 5_000;
+const maxLogBytes = 256 * 1_024;
+const maxArgumentBytes = 4_096;
+const maxArgvItems = 256;
+const maxCandidatePaths = 64;
+const maxUserTextItems = 64;
+const textEncoder = new TextEncoder();
+
+export type MediaProcessExecutable = "ffmpeg" | "ffprobe";
+
+export interface MediaProcessSupervisorOptions {
+  readonly runtime: VerifiedFfmpegRuntime;
+  readonly workspaceRoot: string;
+}
+
+export interface MediaProcessSpawnOptions {
+  readonly cwd: string;
+  readonly detached: boolean;
+  readonly env: Readonly<Record<string, string>>;
+  readonly shell: false;
+  readonly stdio: readonly ["ignore", "pipe", "pipe"];
+  readonly windowsHide: true;
+}
+
+export type MediaProcessSpawn = (
+  executable: string,
+  argv: readonly string[],
+  options: MediaProcessSpawnOptions,
+) => SupervisedChild;
+
+export interface MediaProcessSupervisorDependencies {
+  readonly spawn?: MediaProcessSpawn;
+}
+
+export interface MediaProcessRunRequest {
+  readonly argv: readonly string[];
+  readonly candidatePaths?: readonly string[];
+  readonly correlationId: string;
+  readonly cwd: string;
+  readonly executable: MediaProcessExecutable;
+  readonly logBudgetBytes: number;
+  readonly signal: AbortSignal;
+  readonly timeoutMs: number;
+  readonly userText?: readonly string[];
+}
+
+export interface MediaProcessSuccess {
+  readonly exitCode: 0;
+  readonly ok: true;
+  readonly stderr: string;
+  readonly stdout: string;
+}
+
+export interface MediaProcessFailure {
+  readonly diagnostic: M3Diagnostic;
+  readonly ok: false;
+}
+
+export type MediaProcessResult = MediaProcessFailure | MediaProcessSuccess;
+
+interface OwnedMediaProcessRequest {
+  readonly argv: readonly string[];
+  readonly candidatePaths: readonly string[];
+  readonly correlationId: string;
+  readonly cwd: string;
+  readonly executable: MediaProcessExecutable;
+  readonly logBudgetBytes: number;
+  readonly signal: AbortSignal;
+  readonly timeoutMs: number;
+  readonly userText: readonly string[];
+}
+
+interface ValidatedCandidate {
+  readonly canonicalPath: string;
+  readonly requestedPath: string;
+}
+
+interface ProcessExit {
+  readonly exitCode?: number;
+  readonly kind: "exit";
+  readonly spawnError: boolean;
+}
+
+interface ProcessInterruption {
+  readonly kind: "interruption";
+  readonly reason: "cancelled" | "timeout";
+}
+
+interface InterruptionRace {
+  dispose(): void;
+  readonly promise: Promise<ProcessInterruption>;
+}
+
+export type SupervisedChild = ChildProcessByStdio<null, Readable, Readable>;
+
+export class MediaProcessSupervisor {
+  readonly #ffmpegPath: string;
+  readonly #ffprobePath: string;
+  readonly #spawn: MediaProcessSpawn;
+  readonly #workspaceRoot: string;
+
+  constructor(
+    options: MediaProcessSupervisorOptions,
+    dependencies: MediaProcessSupervisorDependencies = {},
+  ) {
+    if (!isAbsolute(options.workspaceRoot)) {
+      throw new Error("Media task workspace must be absolute");
+    }
+    if (
+      !isAbsolute(options.runtime.ffmpegPath) ||
+      !isAbsolute(options.runtime.ffprobePath)
+    ) {
+      throw new Error("Verified media runtime paths must be absolute");
+    }
+    this.#ffmpegPath = options.runtime.ffmpegPath;
+    this.#ffprobePath = options.runtime.ffprobePath;
+    this.#spawn = dependencies.spawn ?? defaultMediaProcessSpawn;
+    this.#workspaceRoot = options.workspaceRoot;
+  }
+
+  async run(request: MediaProcessRunRequest): Promise<MediaProcessResult> {
+    const ownedRequest = ownRequest(request);
+    const workspaceRoot = await validateWorkspaceRoot(this.#workspaceRoot);
+    const cwd = await validateOwnedDirectory(
+      ownedRequest.cwd,
+      workspaceRoot,
+      false,
+      "CWD",
+    );
+    const temporaryRoot = await validateOwnedDirectory(
+      join(this.#workspaceRoot, ".tmp"),
+      workspaceRoot,
+      true,
+      "temporary directory",
+    );
+    const candidates = await validateCandidates(
+      ownedRequest.candidatePaths,
+      workspaceRoot,
+    );
+    if (ownedRequest.signal.aborted) {
+      await cleanupCandidates(candidates, workspaceRoot);
+      return interruptionFailure(
+        ownedRequest.correlationId,
+        "cancelled",
+      );
+    }
+
+    const executable =
+      ownedRequest.executable === "ffmpeg"
+        ? this.#ffmpegPath
+        : this.#ffprobePath;
+    const redactionRoots = Object.freeze([
+      this.#workspaceRoot,
+      workspaceRoot,
+      temporaryRoot,
+      this.#ffmpegPath,
+      this.#ffprobePath,
+      dirname(this.#ffmpegPath),
+      dirname(this.#ffprobePath),
+    ]);
+
+    let child: SupervisedChild;
+    try {
+      child = this.#spawn(executable, ownedRequest.argv, Object.freeze({
+        cwd,
+        detached: process.platform !== "win32",
+        env: controlledEnvironment(temporaryRoot),
+        shell: false,
+        stdio: Object.freeze(["ignore", "pipe", "pipe"] as const),
+        windowsHide: true,
+      }));
+    } catch {
+      await cleanupCandidates(candidates, workspaceRoot);
+      return diagnosticFailure(
+        ownedRequest.correlationId,
+        "MEDIA_PROCESS_FAILED",
+        "Media process could not start",
+      );
+    }
+
+    return superviseChild(
+      child,
+      ownedRequest,
+      candidates,
+      workspaceRoot,
+      redactionRoots,
+    );
+  }
+}
+
+export async function terminateProcessTree(child: ChildProcess): Promise<void> {
+  if (child.pid === undefined) {
+    return;
+  }
+  if (process.platform === "win32") {
+    await terminateWindowsProcessTree(child.pid);
+    if ((await waitForChildClose(child, forcedTerminationMs)) === undefined) {
+      throw new Error("Owned Windows media process did not report exit");
+    }
+    return;
+  }
+
+  const pid = child.pid;
+  signalPosixProcessGroup(child, pid, "SIGTERM");
+  if (await waitForPosixProcessTreeExit(child, pid, gracefulTerminationMs)) {
+    return;
+  }
+  signalPosixProcessGroup(child, pid, "SIGKILL");
+  if (!(await waitForPosixProcessTreeExit(child, pid, forcedTerminationMs))) {
+    throw new Error("Owned media process tree did not exit");
+  }
+}
+
+export function createWindowsProcessTreeTerminationScript(
+  rootPid: number,
+): string {
+  if (!Number.isSafeInteger(rootPid) || rootPid <= 0) {
+    throw new Error("Invalid Windows process-tree root PID");
+  }
+  return `
+$ErrorActionPreference = 'Stop'
+$owned = [System.Collections.Generic.HashSet[uint32]]::new()
+[void]$owned.Add([uint32]${rootPid})
+
+function Expand-OwnedProcesses($processes, $owned) {
+  do {
+    $changed = $false
+    foreach ($candidate in $processes) {
+      if ($owned.Contains([uint32]$candidate.ParentProcessId)) {
+        if ($owned.Add([uint32]$candidate.ProcessId)) { $changed = $true }
+      }
+    }
+  } while ($changed)
+}
+
+$initialProcesses = @(Get-CimInstance Win32_Process)
+Expand-OwnedProcesses $initialProcesses $owned
+foreach ($target in @($initialProcesses | Where-Object { $owned.Contains([uint32]$_.ProcessId) })) {
+  Stop-Process -Id $target.ProcessId -ErrorAction SilentlyContinue
+}
+Start-Sleep -Milliseconds ${gracefulTerminationMs}
+
+for ($round = 0; $round -lt 8; $round++) {
+  $processes = @(Get-CimInstance Win32_Process)
+  Expand-OwnedProcesses $processes $owned
+  foreach ($target in @($processes | Where-Object { $owned.Contains([uint32]$_.ProcessId) })) {
+    Stop-Process -Id $target.ProcessId -Force -ErrorAction SilentlyContinue
+  }
+  Start-Sleep -Milliseconds 100
+}
+$finalProcesses = @(Get-CimInstance Win32_Process)
+$ownedCountBeforeFinal = $owned.Count
+Expand-OwnedProcesses $finalProcesses $owned
+$remaining = @($finalProcesses | Where-Object { $owned.Contains([uint32]$_.ProcessId) })
+foreach ($target in $remaining) {
+  Stop-Process -Id $target.ProcessId -Force -ErrorAction SilentlyContinue
+}
+if (($owned.Count -ne $ownedCountBeforeFinal) -or ($remaining.Count -gt 0)) { exit 1 }
+exit 0
+`.trim();
+}
+
+const defaultMediaProcessSpawn: MediaProcessSpawn = (
+  executable,
+  argv,
+  options,
+) =>
+  nodeSpawn(executable, argv, {
+    cwd: options.cwd,
+    detached: options.detached,
+    env: options.env,
+    shell: options.shell,
+    stdio: ["ignore", "pipe", "pipe"],
+    windowsHide: options.windowsHide,
+  });
+
+async function superviseChild(
+  child: SupervisedChild,
+  request: OwnedMediaProcessRequest,
+  candidates: readonly ValidatedCandidate[],
+  workspaceRoot: string,
+  redactionRoots: readonly string[],
+): Promise<MediaProcessResult> {
+  let acceptingOutput = true;
+  const stdout = new ByteTailBuffer(maxLogBytes);
+  const stderr = new ByteTailBuffer(maxLogBytes);
+  child.stdout.on("data", (chunk: Buffer | string) => {
+    if (acceptingOutput) {
+      stdout.append(chunk);
+    }
+  });
+  child.stderr.on("data", (chunk: Buffer | string) => {
+    if (acceptingOutput) {
+      stderr.append(chunk);
+    }
+  });
+
+  const exit = waitForProcessExit(child);
+  const interruption = createInterruptionRace(
+    request.signal,
+    request.timeoutMs,
+  );
+  const first = await Promise.race([exit, interruption.promise]);
+  interruption.dispose();
+  acceptingOutput = false;
+
+  if (first.kind === "interruption") {
+    try {
+      await terminateProcessTree(child);
+    } catch {}
+    await cleanupCandidates(candidates, workspaceRoot);
+    return interruptionFailure(request.correlationId, first.reason);
+  }
+
+  const rawOutput = {
+    stderr: stderr.toDiagnosticString(),
+    stdout: stdout.toString(),
+  };
+  if (!first.spawnError && first.exitCode === 0) {
+    return Object.freeze({
+      exitCode: 0,
+      ok: true,
+      stderr: boundedUtf8Tail(
+        Buffer.from(stderr.toString()),
+        request.logBudgetBytes,
+      ),
+      stdout: boundedUtf8Tail(
+        Buffer.from(rawOutput.stdout),
+        request.logBudgetBytes,
+      ),
+    });
+  }
+
+  await cleanupCandidates(candidates, workspaceRoot);
+  return diagnosticFailure(
+    request.correlationId,
+    "MEDIA_PROCESS_FAILED",
+    first.spawnError ? "Media process could not start" : "Media process failed",
+    first.exitCode,
+    boundedRedactedText(
+      rawOutput.stderr,
+      request.logBudgetBytes,
+      redactionRoots,
+      request.userText,
+    ),
+  );
+}
+
+function ownRequest(request: MediaProcessRunRequest): OwnedMediaProcessRequest {
+  const argv = copyStringArray(request.argv, "argv", maxArgvItems);
+  const candidatePaths = copyStringArray(
+    request.candidatePaths ?? [],
+    "candidate paths",
+    maxCandidatePaths,
+  );
+  const userText = copyStringArray(
+    request.userText ?? [],
+    "user text",
+    maxUserTextItems,
+  );
+  const owned = Object.freeze({
+    argv,
+    candidatePaths,
+    correlationId: request.correlationId,
+    cwd: request.cwd,
+    executable: request.executable,
+    logBudgetBytes: request.logBudgetBytes,
+    signal: request.signal,
+    timeoutMs: request.timeoutMs,
+    userText,
+  });
+  validateRequest(owned);
+  return owned;
+}
+
+function copyStringArray(
+  value: readonly string[],
+  label: string,
+  maxItems: number,
+): readonly string[] {
+  if (!Array.isArray(value) || value.length > maxItems) {
+    throw new Error(`Media process ${label} is invalid`);
+  }
+  const owned = Object.freeze([...value]);
+  for (const item of owned) {
+    if (
+      typeof item !== "string" ||
+      item.includes("\0") ||
+      textEncoder.encode(item).byteLength > maxArgumentBytes
+    ) {
+      throw new Error(`Media process ${label} is invalid`);
+    }
+  }
+  return owned;
+}
+
+function validateRequest(request: OwnedMediaProcessRequest): void {
+  if (request.executable !== "ffmpeg" && request.executable !== "ffprobe") {
+    throw new Error("Unsupported media process executable");
+  }
+  if (
+    !Number.isSafeInteger(request.logBudgetBytes) ||
+    request.logBudgetBytes <= 0 ||
+    request.logBudgetBytes > maxLogBytes
+  ) {
+    throw new Error("Media process log budget is invalid");
+  }
+  if (!Number.isSafeInteger(request.timeoutMs) || request.timeoutMs <= 0) {
+    throw new Error("Media process timeout is invalid");
+  }
+  if (
+    typeof request.correlationId !== "string" ||
+    !/^correlation_[a-z0-9]{26}$/u.test(request.correlationId)
+  ) {
+    throw new Error("Media process correlation ID is invalid");
+  }
+  if (!(request.signal instanceof AbortSignal)) {
+    throw new Error("Media process AbortSignal is invalid");
+  }
+}
+
+async function validateWorkspaceRoot(path: string): Promise<string> {
+  const metadata = await lstat(path);
+  if (!metadata.isDirectory() || metadata.isSymbolicLink()) {
+    throw new Error("Media task workspace is invalid");
+  }
+  return realpath(path);
+}
+
+async function validateOwnedDirectory(
+  path: string,
+  workspaceRoot: string,
+  allowRoot: boolean,
+  label: string,
+): Promise<string> {
+  if (!isAbsolute(path)) {
+    throw new Error(`Media task ${label} must be absolute`);
+  }
+  const candidate = await realpath(path);
+  if (!isOwnedPath(workspaceRoot, candidate, allowRoot)) {
+    throw new Error(`Media task ${label} is outside the owned workspace`);
+  }
+  const metadata = await lstat(path);
+  if (!metadata.isDirectory() || metadata.isSymbolicLink()) {
+    throw new Error(`Media task ${label} is invalid`);
+  }
+  return candidate;
+}
+
+async function validateCandidates(
+  paths: readonly string[],
+  workspaceRoot: string,
+): Promise<readonly ValidatedCandidate[]> {
+  const validated = await Promise.all(
+    paths.map((path) => validateCandidate(path, workspaceRoot)),
+  );
+  if (
+    new Set(validated.map((candidate) => candidate.canonicalPath)).size !==
+    validated.length
+  ) {
+    throw new Error("Media process candidate paths contain duplicates");
+  }
+  return Object.freeze(validated);
+}
+
+async function validateCandidate(
+  path: string,
+  workspaceRoot: string,
+): Promise<ValidatedCandidate> {
+  if (!isAbsolute(path) || basename(path) === "") {
+    throw new Error("Media process candidate path must be absolute");
+  }
+  const parent = await realpath(dirname(path));
+  const canonicalPath = join(parent, basename(path));
+  if (!isOwnedPath(workspaceRoot, canonicalPath, false)) {
+    throw new Error("Media process candidate is outside the owned workspace");
+  }
+  try {
+    const metadata = await lstat(path);
+    if (metadata.isDirectory() || metadata.isSymbolicLink()) {
+      throw new Error("Media process candidate path is invalid");
+    }
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code !== "ENOENT") {
+      throw error;
+    }
+  }
+  return Object.freeze({ canonicalPath, requestedPath: path });
+}
+
+function isOwnedPath(
+  workspaceRoot: string,
+  candidate: string,
+  allowRoot: boolean,
+): boolean {
+  const ownership = relative(workspaceRoot, candidate);
+  return (
+    (allowRoot || ownership !== "") &&
+    ownership !== ".." &&
+    !ownership.startsWith(`..${sep}`) &&
+    !isAbsolute(ownership)
+  );
+}
+
+function controlledEnvironment(
+  temporaryRoot: string,
+): Readonly<Record<string, string>> {
+  return Object.freeze(
+    process.platform === "win32"
+      ? {
+          LANG: "C.UTF-8",
+          LC_ALL: "C.UTF-8",
+          TEMP: temporaryRoot,
+          TMP: temporaryRoot,
+        }
+      : {
+          LANG: "C.UTF-8",
+          LC_ALL: "C.UTF-8",
+          TMPDIR: temporaryRoot,
+        },
+  );
+}
+
+function waitForProcessExit(child: ChildProcess): Promise<ProcessExit> {
+  return new Promise((resolveExit) => {
+    let observed = false;
+    const finish = (result: ProcessExit): void => {
+      if (observed) {
+        return;
+      }
+      observed = true;
+      child.removeListener("error", onError);
+      child.removeListener("close", onClose);
+      resolveExit(Object.freeze(result));
+    };
+    const onError = (): void => {
+      finish({ kind: "exit", spawnError: true });
+    };
+    const onClose = (exitCode: number | null): void => {
+      finish({
+        ...(exitCode === null ? {} : { exitCode }),
+        kind: "exit",
+        spawnError: false,
+      });
+    };
+    child.once("error", onError);
+    child.once("close", onClose);
+  });
+}
+
+function createInterruptionRace(
+  signal: AbortSignal,
+  timeoutMs: number,
+): InterruptionRace {
+  let timer: NodeJS.Timeout;
+  let resolved = false;
+  let resolveInterruption!: (value: ProcessInterruption) => void;
+  const promise = new Promise<ProcessInterruption>((resolve) => {
+    resolveInterruption = resolve;
+  });
+  const finish = (reason: ProcessInterruption["reason"]): void => {
+    if (resolved) {
+      return;
+    }
+    resolved = true;
+    resolveInterruption(Object.freeze({ kind: "interruption", reason }));
+  };
+  const onAbort = (): void => {
+    finish("cancelled");
+  };
+  signal.addEventListener("abort", onAbort, { once: true });
+  timer = setTimeout(() => {
+    finish("timeout");
+  }, timeoutMs);
+  if (signal.aborted) {
+    finish("cancelled");
+  }
+  return Object.freeze({
+    dispose(): void {
+      clearTimeout(timer);
+      signal.removeEventListener("abort", onAbort);
+    },
+    promise,
+  });
+}
+
+async function cleanupCandidates(
+  candidates: readonly ValidatedCandidate[],
+  workspaceRoot: string,
+): Promise<void> {
+  for (const candidate of candidates) {
+    let current: ValidatedCandidate;
+    try {
+      current = await validateCandidate(
+        candidate.requestedPath,
+        workspaceRoot,
+      );
+    } catch {
+      continue;
+    }
+    if (current.canonicalPath !== candidate.canonicalPath) {
+      continue;
+    }
+    try {
+      await rm(candidate.requestedPath, { force: true });
+    } catch {
+      // A candidate that cannot be revalidated and removed is left untouched.
+    }
+  }
+}
+
+function boundedRedactedText(
+  value: string,
+  maxBytes: number,
+  roots: readonly string[],
+  userText: readonly string[],
+): string {
+  return boundedUtf8Tail(
+    Buffer.from(
+      redactMediaText(value, {
+        roots,
+        ...(userText.length === 0 ? {} : { userText }),
+      }),
+    ),
+    maxBytes,
+  );
+}
+
+class ByteTailBuffer {
+  #truncated = false;
+  #value = Buffer.alloc(0);
+  readonly maxBytes: number;
+
+  constructor(maxBytes: number) {
+    this.maxBytes = maxBytes;
+  }
+
+  append(chunk: Buffer | string): void {
+    const bytes = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
+    if (bytes.byteLength >= this.maxBytes) {
+      this.#truncated ||= this.#value.byteLength > 0 || bytes.byteLength > this.maxBytes;
+      this.#value = Buffer.from(
+        bytes.subarray(bytes.byteLength - this.maxBytes),
+      );
+      return;
+    }
+    const combined = Buffer.concat([this.#value, bytes]);
+    this.#truncated ||= combined.byteLength > this.maxBytes;
+    this.#value =
+      combined.byteLength <= this.maxBytes
+        ? combined
+        : Buffer.from(combined.subarray(combined.byteLength - this.maxBytes));
+  }
+
+  toString(): string {
+    return boundedUtf8Tail(this.#value, this.maxBytes);
+  }
+
+  toDiagnosticString(): string {
+    const value = this.toString();
+    if (!this.#truncated) {
+      return value;
+    }
+    const firstCompleteLine = value.indexOf("\n");
+    return firstCompleteLine === -1 ? "" : value.slice(firstCompleteLine + 1);
+  }
+}
+
+function boundedUtf8Tail(value: Buffer, maxBytes: number): string {
+  let bytes =
+    value.byteLength <= maxBytes
+      ? value
+      : value.subarray(value.byteLength - maxBytes);
+  while (
+    bytes.byteLength > 0 &&
+    bytes[0] !== undefined &&
+    (bytes[0] & 0xc0) === 0x80
+  ) {
+    bytes = bytes.subarray(1);
+  }
+  let text = bytes.toString("utf8");
+  while (Buffer.byteLength(text) > maxBytes) {
+    const encoded = Buffer.from(text);
+    bytes = encoded.subarray(encoded.byteLength - maxBytes + 1);
+    while (
+      bytes.byteLength > 0 &&
+      bytes[0] !== undefined &&
+      (bytes[0] & 0xc0) === 0x80
+    ) {
+      bytes = bytes.subarray(1);
+    }
+    text = bytes.toString("utf8");
+  }
+  return text;
+}
+
+function diagnosticFailure(
+  correlationId: string,
+  code: M3DiagnosticCode,
+  detail: string,
+  exitCode?: number,
+  stderrTail?: string,
+): MediaProcessFailure {
+  const diagnostic: M3Diagnostic = {
+    code,
+    correlation_id: correlationId,
+    detail,
+    retryable: false,
+    stage: "media",
+    ...(exitCode === undefined ? {} : { exit_code: exitCode }),
+    ...(stderrTail === undefined || stderrTail === ""
+      ? {}
+      : { stderr_tail: stderrTail }),
+  };
+  return Object.freeze({
+    diagnostic: Object.freeze(diagnostic),
+    ok: false,
+  });
+}
+
+function interruptionFailure(
+  correlationId: string,
+  reason: ProcessInterruption["reason"],
+): MediaProcessFailure {
+  return diagnosticFailure(
+    correlationId,
+    reason === "cancelled" ? "MEDIA_CANCELLED" : "MEDIA_TIMEOUT",
+    reason === "cancelled"
+      ? "Media process was cancelled"
+      : "Media process timed out",
+  );
+}
+
+function signalPosixProcessGroup(
+  child: ChildProcess,
+  pid: number,
+  signal: NodeJS.Signals,
+): void {
+  try {
+    process.kill(-pid, signal);
+  } catch (error) {
+    if (
+      (error as NodeJS.ErrnoException).code !== "ESRCH" &&
+      !child.kill(signal)
+    ) {
+      throw new Error("Unable to signal owned media process tree");
+    }
+  }
+}
+
+async function waitForPosixProcessTreeExit(
+  child: ChildProcess,
+  pid: number,
+  timeoutMs: number,
+): Promise<boolean> {
+  const deadline = Date.now() + timeoutMs;
+  while (Date.now() < deadline) {
+    if (
+      (child.exitCode !== null || child.signalCode !== null) &&
+      !posixProcessGroupExists(pid)
+    ) {
+      return true;
+    }
+    await delay(25);
+  }
+  return (
+    (child.exitCode !== null || child.signalCode !== null) &&
+    !posixProcessGroupExists(pid)
+  );
+}
+
+function posixProcessGroupExists(pid: number): boolean {
+  try {
+    process.kill(-pid, 0);
+    return true;
+  } catch (error) {
+    return (error as NodeJS.ErrnoException).code !== "ESRCH";
+  }
+}
+
+async function terminateWindowsProcessTree(rootPid: number): Promise<void> {
+  const systemRoot = process.env.SystemRoot ?? "C:\\Windows";
+  const powershell = join(
+    systemRoot,
+    "System32",
+    "WindowsPowerShell",
+    "v1.0",
+    "powershell.exe",
+  );
+  const cleanup = nodeSpawn(
+    powershell,
+    [
+      "-NoLogo",
+      "-NoProfile",
+      "-NonInteractive",
+      "-Command",
+      createWindowsProcessTreeTerminationScript(rootPid),
+    ],
+    {
+      env: Object.freeze({ SystemRoot: systemRoot, WINDIR: systemRoot }),
+      shell: false,
+      stdio: "ignore",
+      windowsHide: true,
+    },
+  );
+  const exitCode = await waitForChildClose(
+    cleanup,
+    gracefulTerminationMs + forcedTerminationMs,
+  );
+  if (exitCode !== 0) {
+    cleanup.kill("SIGKILL");
+    throw new Error("Windows media process-tree cleanup failed");
+  }
+}
+
+async function waitForChildClose(
+  child: ChildProcess,
+  timeoutMs: number,
+): Promise<number | undefined> {
+  if (child.exitCode !== null) {
+    return child.exitCode;
+  }
+  if (child.signalCode !== null) {
+    return 0;
+  }
+  return new Promise((resolveClose) => {
+    const finish = (value: number | undefined): void => {
+      clearTimeout(timer);
+      child.removeListener("close", onClose);
+      child.removeListener("error", onError);
+      resolveClose(value);
+    };
+    const onClose = (code: number | null): void => {
+      finish(code ?? 0);
+    };
+    const onError = (): void => {
+      finish(-1);
+    };
+    const timer = setTimeout(() => {
+      finish(undefined);
+    }, timeoutMs);
+    child.once("close", onClose);
+    child.once("error", onError);
+  });
+}
+
+function delay(milliseconds: number): Promise<void> {
+  return new Promise((resolveDelay) => {
+    setTimeout(resolveDelay, milliseconds);
+  });
+}
