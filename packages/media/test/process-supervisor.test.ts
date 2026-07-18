@@ -5,6 +5,7 @@ import {
   mkdir,
   readFile,
   realpath,
+  rename as renamePath,
   rm,
   symlink,
   writeFile,
@@ -273,6 +274,32 @@ describe("MediaProcessSupervisor", () => {
     expect(JSON.stringify(result)).toContain("[REDACTED]");
   });
 
+  it("redacts multiline user text that straddles the 256 KiB ring boundary", async () => {
+    const workspaceRoot = await makeWorkspace();
+    const cwd = join(workspaceRoot, "work");
+    await mkdir(cwd);
+    const privateText =
+      `private-start-${"u".repeat(2_000)}\nPRIVATE-SUFFIX-SECRET`;
+    const supervisor = new MediaProcessSupervisor({
+      runtime: runtimeUsingNode(),
+      workspaceRoot,
+    });
+
+    const result = await supervisor.run({
+      ...validRequest(cwd),
+      argv: [fixturePath, "multiline-boundary"],
+      logBudgetBytes: m3Limits.ffmpegLogBytes,
+      userText: [privateText],
+    });
+
+    expect(result.ok).toBe(false);
+    if (result.ok) {
+      throw new Error("Expected failed boundary fixture");
+    }
+    expect(result.diagnostic.stderr_tail).toContain("safe-line");
+    expect(JSON.stringify(result)).not.toContain("PRIVATE-SUFFIX-SECRET");
+  });
+
   it("redacts embedded credential forms and signed queries without hiding safe text", () => {
     const credentials = [
       "alice:password-value",
@@ -351,8 +378,10 @@ describe("MediaProcessSupervisor", () => {
   it("returns a single cancellation without spawning when already aborted", async () => {
     const workspaceRoot = await makeWorkspace();
     const cwd = join(workspaceRoot, "work");
-    const candidate = join(workspaceRoot, "candidate.mp4");
+    const candidateRoot = join(workspaceRoot, "candidate-run");
+    const candidate = join(candidateRoot, "candidate.mp4");
     await mkdir(cwd);
+    await mkdir(candidateRoot, { mode: 0o700 });
     await writeFile(candidate, "partial", "utf8");
     const controller = new AbortController();
     controller.abort();
@@ -367,6 +396,7 @@ describe("MediaProcessSupervisor", () => {
     const result = await supervisor.run({
       ...validRequest(cwd),
       candidatePaths: [candidate],
+      candidateRoot,
       signal: controller.signal,
     });
 
@@ -387,9 +417,11 @@ describe("MediaProcessSupervisor", () => {
     const workspaceRoot = await makeWorkspace();
     const cwd = join(workspaceRoot, "work");
     const marker = join(workspaceRoot, "terminated.txt");
-    const candidate = join(workspaceRoot, "candidate.mp4");
+    const candidateRoot = join(workspaceRoot, "candidate-run");
+    const candidate = join(candidateRoot, "candidate.mp4");
     const launches = join(workspaceRoot, "launches.txt");
     await mkdir(cwd);
+    await mkdir(candidateRoot, { mode: 0o700 });
     const supervisor = new MediaProcessSupervisor({
       runtime: runtimeUsingNode(),
       workspaceRoot,
@@ -400,6 +432,7 @@ describe("MediaProcessSupervisor", () => {
       ...validRequest(cwd),
       argv: [fixturePath, "graceful", marker, candidate, launches],
       candidatePaths: [candidate],
+      candidateRoot,
       timeoutMs: 1_500,
     }).then((value) => {
       settlements += 1;
@@ -427,8 +460,10 @@ describe("MediaProcessSupervisor", () => {
       const workspaceRoot = await makeWorkspace();
       const cwd = join(workspaceRoot, "work");
       const pidFile = join(workspaceRoot, "descendant.pid");
-      const candidate = join(workspaceRoot, "candidate.mp4");
+      const candidateRoot = join(workspaceRoot, "candidate-run");
+      const candidate = join(candidateRoot, "candidate.mp4");
       await mkdir(cwd);
+      await mkdir(candidateRoot, { mode: 0o700 });
       const supervisor = new MediaProcessSupervisor({
         runtime: runtimeUsingNode(),
         workspaceRoot,
@@ -439,6 +474,7 @@ describe("MediaProcessSupervisor", () => {
         ...validRequest(cwd),
         argv: [fixturePath, "tree", pidFile, candidate],
         candidatePaths: [candidate],
+        candidateRoot,
         signal: controller.signal,
         timeoutMs: 10_000,
       });
@@ -460,28 +496,96 @@ describe("MediaProcessSupervisor", () => {
     8_000,
   );
 
+  it.runIf(process.platform !== "win32")(
+    "waits for close and reports process failure when tree termination fails",
+    async () => {
+      const workspaceRoot = await makeWorkspace();
+      const cwd = join(workspaceRoot, "work");
+      const candidateRoot = join(workspaceRoot, "candidate-run");
+      const candidate = join(candidateRoot, "candidate.mp4");
+      await mkdir(cwd);
+      await mkdir(candidateRoot, { mode: 0o700 });
+      let terminationCalls = 0;
+      let childPid: number | undefined;
+      const supervisor = new MediaProcessSupervisor(
+        {
+          runtime: runtimeUsingNode(),
+          workspaceRoot,
+        },
+        {
+          terminateProcessTree: async (child) => {
+            terminationCalls += 1;
+            childPid = child.pid;
+            if (childPid !== undefined) {
+              setTimeout(() => {
+                child.kill("SIGKILL");
+              }, 200);
+            }
+            throw new Error("injected termination failure");
+          },
+        },
+      );
+      const controller = new AbortController();
+      const run = supervisor.run({
+        ...validRequest(cwd),
+        argv: [fixturePath, "hang", candidate],
+        candidatePaths: [candidate],
+        candidateRoot,
+        signal: controller.signal,
+        timeoutMs: 10_000,
+      });
+      await waitForFile(candidate);
+      const abortedAt = Date.now();
+
+      controller.abort();
+      const result = await run;
+
+      expect(Date.now() - abortedAt).toBeGreaterThanOrEqual(150);
+      expect(terminationCalls).toBe(1);
+      expect(result.ok).toBe(false);
+      if (result.ok) {
+        throw new Error("Expected termination failure");
+      }
+      expect(result.diagnostic).toMatchObject({
+        code: "MEDIA_PROCESS_FAILED",
+        detail: "Media process termination failed",
+        retryable: false,
+      });
+      expect(childPid).toBeDefined();
+      if (childPid !== undefined) {
+        expect(processExists(childPid)).toBe(false);
+      }
+      await expect(access(candidate)).rejects.toThrow();
+    },
+    8_000,
+  );
+
   it("validates candidate ownership before process execution", async () => {
     const workspaceRoot = await makeWorkspace();
     const outsideRoot = await makeWorkspace();
     const cwd = join(workspaceRoot, "work");
     const linkedParent = join(workspaceRoot, "linked-output");
+    const validRoot = join(workspaceRoot, "candidate-run");
     await mkdir(cwd);
+    await mkdir(validRoot, { mode: 0o700 });
     await symlink(outsideRoot, linkedParent, "dir");
     const supervisor = new MediaProcessSupervisor({
       runtime: runtimeUsingNode(),
       workspaceRoot,
     });
 
-    for (const candidate of [
-      join(outsideRoot, "candidate.mp4"),
-      join(linkedParent, "candidate.mp4"),
-      workspaceRoot,
-      "relative.mp4",
-    ]) {
+    for (const [candidateRoot, candidate] of [
+      [validRoot, join(outsideRoot, "candidate.mp4")],
+      [outsideRoot, join(outsideRoot, "candidate.mp4")],
+      [linkedParent, join(linkedParent, "candidate.mp4")],
+      [workspaceRoot, join(workspaceRoot, "candidate.mp4")],
+      ["relative-root", "relative.mp4"],
+    ] as const) {
       await expect(
         supervisor.run({
           ...validRequest(cwd),
           candidatePaths: [candidate],
+          candidateRoot,
         }),
       ).rejects.toThrow(/candidate|workspace|absolute/iu);
     }
@@ -495,7 +599,7 @@ describe("MediaProcessSupervisor", () => {
     const candidate = join(outputRoot, "candidate.mp4");
     const outsideCandidate = join(outsideRoot, "candidate.mp4");
     await mkdir(cwd);
-    await mkdir(outputRoot);
+    await mkdir(outputRoot, { mode: 0o700 });
     await writeFile(outsideCandidate, "outside-sentinel", "utf8");
     const supervisor = new MediaProcessSupervisor({
       runtime: runtimeUsingNode(),
@@ -506,6 +610,7 @@ describe("MediaProcessSupervisor", () => {
       ...validRequest(cwd),
       argv: [fixturePath, "hang", candidate],
       candidatePaths: [candidate],
+      candidateRoot: outputRoot,
       signal: controller.signal,
       timeoutMs: 10_000,
     });
@@ -522,6 +627,54 @@ describe("MediaProcessSupervisor", () => {
       throw new Error("Expected cancellation");
     }
     expect(result.diagnostic.code).toBe("MEDIA_CANCELLED");
+    expect(await readFile(outsideCandidate, "utf8")).toBe("outside-sentinel");
+  });
+
+  it("atomically quarantines an opaque candidate root before recursive cleanup", async () => {
+    const workspaceRoot = await makeWorkspace();
+    const outsideRoot = await makeWorkspace();
+    const cwd = join(workspaceRoot, "work");
+    const candidateRoot = join(workspaceRoot, "candidate-run");
+    const candidate = join(candidateRoot, "candidate.mp4");
+    const outsideCandidate = join(outsideRoot, "candidate.mp4");
+    await mkdir(cwd);
+    await mkdir(candidateRoot, { mode: 0o700 });
+    await writeFile(outsideCandidate, "outside-sentinel", "utf8");
+    let renameCalls = 0;
+    const supervisor = new MediaProcessSupervisor(
+      {
+        runtime: runtimeUsingNode(),
+        workspaceRoot,
+      },
+      {
+        renameCandidateRoot: async (source, destination) => {
+          renameCalls += 1;
+          await rm(source, { force: true, recursive: true });
+          await symlink(outsideRoot, source, "dir");
+          await renamePath(source, destination);
+        },
+      },
+    );
+    const controller = new AbortController();
+    const run = supervisor.run({
+      ...validRequest(cwd),
+      argv: [fixturePath, "hang", candidate],
+      candidatePaths: [candidate],
+      candidateRoot,
+      signal: controller.signal,
+      timeoutMs: 10_000,
+    });
+    await waitForFile(candidate);
+
+    controller.abort();
+    const result = await run;
+
+    expect(result.ok).toBe(false);
+    if (result.ok) {
+      throw new Error("Expected cancellation");
+    }
+    expect(result.diagnostic.code).toBe("MEDIA_CANCELLED");
+    expect(renameCalls).toBe(1);
     expect(await readFile(outsideCandidate, "utf8")).toBe("outside-sentinel");
   });
 
@@ -630,7 +783,7 @@ async function waitForFile(path: string): Promise<string> {
 }
 
 async function waitForProcessExit(pid: number): Promise<void> {
-  const deadline = Date.now() + 2_000;
+  const deadline = Date.now() + 5_000;
   while (Date.now() < deadline && processExists(pid)) {
     await delay(20);
   }

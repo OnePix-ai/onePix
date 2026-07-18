@@ -25,6 +25,13 @@ switch (mode) {
     process.exitCode = Number(values[1] ?? 0);
     break;
   }
+  case "multiline-boundary": {
+    const privateText =
+      `private-start-${"u".repeat(2_000)}\nPRIVATE-SUFFIX-SECRET`;
+    process.stderr.write(`${privateText}${"safe-line\n".repeat(26_115)}`);
+    process.exitCode = 8;
+    break;
+  }
   case "hang": {
     await writeCandidate(values[0]);
     setInterval(() => {

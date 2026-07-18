@@ -35,12 +35,14 @@ export {
   type MediaProcessExecutable,
   type MediaProcessFailure,
   type MediaProcessResult,
+  type MediaProcessRenameCandidateRoot,
   type MediaProcessRunRequest,
   type MediaProcessSpawn,
   type MediaProcessSpawnOptions,
   type MediaProcessSuccess,
   type MediaProcessSupervisorDependencies,
   type MediaProcessSupervisorOptions,
+  type MediaProcessTerminateTree,
   type SupervisedChild,
 } from "./process-supervisor.js";
 export {

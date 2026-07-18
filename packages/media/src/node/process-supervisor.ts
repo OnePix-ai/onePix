@@ -3,7 +3,8 @@ import {
   type ChildProcess,
   type ChildProcessByStdio,
 } from "node:child_process";
-import { lstat, realpath, rm } from "node:fs/promises";
+import { randomUUID } from "node:crypto";
+import { lstat, realpath, rename, rm } from "node:fs/promises";
 import {
   basename,
   dirname,
@@ -53,12 +54,24 @@ export type MediaProcessSpawn = (
 ) => SupervisedChild;
 
 export interface MediaProcessSupervisorDependencies {
+  readonly renameCandidateRoot?: MediaProcessRenameCandidateRoot;
   readonly spawn?: MediaProcessSpawn;
+  readonly terminateProcessTree?: MediaProcessTerminateTree;
 }
+
+export type MediaProcessRenameCandidateRoot = (
+  source: string,
+  destination: string,
+) => Promise<void>;
+
+export type MediaProcessTerminateTree = (
+  child: ChildProcess,
+) => Promise<void>;
 
 export interface MediaProcessRunRequest {
   readonly argv: readonly string[];
   readonly candidatePaths?: readonly string[];
+  readonly candidateRoot?: string;
   readonly correlationId: string;
   readonly cwd: string;
   readonly executable: MediaProcessExecutable;
@@ -85,6 +98,7 @@ export type MediaProcessResult = MediaProcessFailure | MediaProcessSuccess;
 interface OwnedMediaProcessRequest {
   readonly argv: readonly string[];
   readonly candidatePaths: readonly string[];
+  readonly candidateRoot: string | null;
   readonly correlationId: string;
   readonly cwd: string;
   readonly executable: MediaProcessExecutable;
@@ -94,8 +108,15 @@ interface OwnedMediaProcessRequest {
   readonly userText: readonly string[];
 }
 
-interface ValidatedCandidate {
+interface ValidatedCandidates {
+  readonly paths: readonly string[];
+  readonly root: ValidatedCandidateRoot | null;
+}
+
+interface ValidatedCandidateRoot {
   readonly canonicalPath: string;
+  readonly device: number;
+  readonly inode: number;
   readonly requestedPath: string;
 }
 
@@ -120,7 +141,9 @@ export type SupervisedChild = ChildProcessByStdio<null, Readable, Readable>;
 export class MediaProcessSupervisor {
   readonly #ffmpegPath: string;
   readonly #ffprobePath: string;
+  readonly #renameCandidateRoot: MediaProcessRenameCandidateRoot;
   readonly #spawn: MediaProcessSpawn;
+  readonly #terminateProcessTree: MediaProcessTerminateTree;
   readonly #workspaceRoot: string;
 
   constructor(
@@ -138,7 +161,11 @@ export class MediaProcessSupervisor {
     }
     this.#ffmpegPath = options.runtime.ffmpegPath;
     this.#ffprobePath = options.runtime.ffprobePath;
+    this.#renameCandidateRoot =
+      dependencies.renameCandidateRoot ?? rename;
     this.#spawn = dependencies.spawn ?? defaultMediaProcessSpawn;
+    this.#terminateProcessTree =
+      dependencies.terminateProcessTree ?? terminateProcessTree;
     this.#workspaceRoot = options.workspaceRoot;
   }
 
@@ -159,10 +186,16 @@ export class MediaProcessSupervisor {
     );
     const candidates = await validateCandidates(
       ownedRequest.candidatePaths,
+      ownedRequest.candidateRoot,
       workspaceRoot,
+      [cwd, temporaryRoot],
     );
     if (ownedRequest.signal.aborted) {
-      await cleanupCandidates(candidates, workspaceRoot);
+      await cleanupCandidates(
+        candidates,
+        workspaceRoot,
+        this.#renameCandidateRoot,
+      );
       return interruptionFailure(
         ownedRequest.correlationId,
         "cancelled",
@@ -194,7 +227,11 @@ export class MediaProcessSupervisor {
         windowsHide: true,
       }));
     } catch {
-      await cleanupCandidates(candidates, workspaceRoot);
+      await cleanupCandidates(
+        candidates,
+        workspaceRoot,
+        this.#renameCandidateRoot,
+      );
       return diagnosticFailure(
         ownedRequest.correlationId,
         "MEDIA_PROCESS_FAILED",
@@ -208,6 +245,8 @@ export class MediaProcessSupervisor {
       candidates,
       workspaceRoot,
       redactionRoots,
+      this.#renameCandidateRoot,
+      this.#terminateProcessTree,
     );
   }
 }
@@ -301,9 +340,11 @@ const defaultMediaProcessSpawn: MediaProcessSpawn = (
 async function superviseChild(
   child: SupervisedChild,
   request: OwnedMediaProcessRequest,
-  candidates: readonly ValidatedCandidate[],
+  candidates: ValidatedCandidates,
   workspaceRoot: string,
   redactionRoots: readonly string[],
+  renameCandidateRoot: MediaProcessRenameCandidateRoot,
+  terminateOwnedProcessTree: MediaProcessTerminateTree,
 ): Promise<MediaProcessResult> {
   let acceptingOutput = true;
   const stdout = new ByteTailBuffer(maxLogBytes);
@@ -329,15 +370,32 @@ async function superviseChild(
   acceptingOutput = false;
 
   if (first.kind === "interruption") {
+    let terminationFailed = false;
     try {
-      await terminateProcessTree(child);
-    } catch {}
-    await cleanupCandidates(candidates, workspaceRoot);
+      await terminateOwnedProcessTree(child);
+    } catch {
+      terminationFailed = true;
+    }
+    await exit;
+    await cleanupCandidates(
+      candidates,
+      workspaceRoot,
+      renameCandidateRoot,
+    );
+    if (terminationFailed) {
+      return diagnosticFailure(
+        request.correlationId,
+        "MEDIA_PROCESS_FAILED",
+        "Media process termination failed",
+      );
+    }
     return interruptionFailure(request.correlationId, first.reason);
   }
 
   const rawOutput = {
-    stderr: stderr.toDiagnosticString(),
+    stderr: stderr.toDiagnosticString(
+      maximumPrivateValueBytes(redactionRoots, request.userText),
+    ),
     stdout: stdout.toString(),
   };
   if (!first.spawnError && first.exitCode === 0) {
@@ -355,7 +413,11 @@ async function superviseChild(
     });
   }
 
-  await cleanupCandidates(candidates, workspaceRoot);
+  await cleanupCandidates(
+    candidates,
+    workspaceRoot,
+    renameCandidateRoot,
+  );
   return diagnosticFailure(
     request.correlationId,
     "MEDIA_PROCESS_FAILED",
@@ -377,6 +439,8 @@ function ownRequest(request: MediaProcessRunRequest): OwnedMediaProcessRequest {
     "candidate paths",
     maxCandidatePaths,
   );
+  const candidateRoot =
+    request.candidateRoot === undefined ? null : request.candidateRoot;
   const userText = copyStringArray(
     request.userText ?? [],
     "user text",
@@ -385,6 +449,7 @@ function ownRequest(request: MediaProcessRunRequest): OwnedMediaProcessRequest {
   const owned = Object.freeze({
     argv,
     candidatePaths,
+    candidateRoot,
     correlationId: request.correlationId,
     cwd: request.cwd,
     executable: request.executable,
@@ -438,6 +503,15 @@ function validateRequest(request: OwnedMediaProcessRequest): void {
   ) {
     throw new Error("Media process correlation ID is invalid");
   }
+  if (
+    request.candidateRoot !== null &&
+    (typeof request.candidateRoot !== "string" ||
+      request.candidateRoot.includes("\0") ||
+      textEncoder.encode(request.candidateRoot).byteLength >
+        maxArgumentBytes)
+  ) {
+    throw new Error("Media process candidate root is invalid");
+  }
   if (!(request.signal instanceof AbortSignal)) {
     throw new Error("Media process AbortSignal is invalid");
   }
@@ -473,31 +547,48 @@ async function validateOwnedDirectory(
 
 async function validateCandidates(
   paths: readonly string[],
+  requestedRoot: string | null,
   workspaceRoot: string,
-): Promise<readonly ValidatedCandidate[]> {
-  const validated = await Promise.all(
-    paths.map((path) => validateCandidate(path, workspaceRoot)),
+  reservedDirectories: readonly string[],
+): Promise<ValidatedCandidates> {
+  if ((paths.length === 0) !== (requestedRoot === null)) {
+    throw new Error(
+      "Media process candidate root and paths must be supplied together",
+    );
+  }
+  if (requestedRoot === null) {
+    return Object.freeze({ paths: Object.freeze([]), root: null });
+  }
+  const root = await validateCandidateRoot(
+    requestedRoot,
+    workspaceRoot,
+    reservedDirectories,
   );
-  if (
-    new Set(validated.map((candidate) => candidate.canonicalPath)).size !==
-    validated.length
-  ) {
+  const canonicalPaths = await Promise.all(
+    paths.map((path) => validateCandidate(path, root.canonicalPath)),
+  );
+  if (new Set(canonicalPaths).size !== canonicalPaths.length) {
     throw new Error("Media process candidate paths contain duplicates");
   }
-  return Object.freeze(validated);
+  return Object.freeze({
+    paths: Object.freeze(canonicalPaths),
+    root,
+  });
 }
 
 async function validateCandidate(
   path: string,
-  workspaceRoot: string,
-): Promise<ValidatedCandidate> {
+  candidateRoot: string,
+): Promise<string> {
   if (!isAbsolute(path) || basename(path) === "") {
     throw new Error("Media process candidate path must be absolute");
   }
   const parent = await realpath(dirname(path));
   const canonicalPath = join(parent, basename(path));
-  if (!isOwnedPath(workspaceRoot, canonicalPath, false)) {
-    throw new Error("Media process candidate is outside the owned workspace");
+  if (!isOwnedPath(candidateRoot, canonicalPath, false)) {
+    throw new Error(
+      "Media process candidate is outside the owned candidate root",
+    );
   }
   try {
     const metadata = await lstat(path);
@@ -509,7 +600,45 @@ async function validateCandidate(
       throw error;
     }
   }
-  return Object.freeze({ canonicalPath, requestedPath: path });
+  return canonicalPath;
+}
+
+async function validateCandidateRoot(
+  path: string,
+  workspaceRoot: string,
+  reservedDirectories: readonly string[],
+): Promise<ValidatedCandidateRoot> {
+  if (!isAbsolute(path)) {
+    throw new Error("Media process candidate root must be absolute");
+  }
+  const canonicalPath = await realpath(path);
+  const ownership = relative(workspaceRoot, canonicalPath);
+  if (
+    ownership === "" ||
+    ownership === ".." ||
+    ownership.startsWith(`..${sep}`) ||
+    isAbsolute(ownership) ||
+    ownership.includes(sep) ||
+    reservedDirectories.includes(canonicalPath)
+  ) {
+    throw new Error(
+      "Media process candidate root must be a dedicated workspace child",
+    );
+  }
+  const metadata = await lstat(path);
+  if (
+    !metadata.isDirectory() ||
+    metadata.isSymbolicLink() ||
+    (process.platform !== "win32" && (metadata.mode & 0o077) !== 0)
+  ) {
+    throw new Error("Media process candidate root is invalid");
+  }
+  return Object.freeze({
+    canonicalPath,
+    device: metadata.dev,
+    inode: metadata.ino,
+    requestedPath: path,
+  });
 }
 
 function isOwnedPath(
@@ -609,27 +738,43 @@ function createInterruptionRace(
 }
 
 async function cleanupCandidates(
-  candidates: readonly ValidatedCandidate[],
+  candidates: ValidatedCandidates,
   workspaceRoot: string,
+  renameCandidateRoot: MediaProcessRenameCandidateRoot,
 ): Promise<void> {
-  for (const candidate of candidates) {
-    let current: ValidatedCandidate;
-    try {
-      current = await validateCandidate(
-        candidate.requestedPath,
-        workspaceRoot,
-      );
-    } catch {
-      continue;
-    }
-    if (current.canonicalPath !== candidate.canonicalPath) {
-      continue;
-    }
-    try {
-      await rm(candidate.requestedPath, { force: true });
-    } catch {
-      // A candidate that cannot be revalidated and removed is left untouched.
-    }
+  if (candidates.root === null) {
+    return;
+  }
+  const quarantinePath = join(
+    workspaceRoot,
+    `.onepix-candidate-cleanup-${randomUUID()}`,
+  );
+  try {
+    await renameCandidateRoot(
+      candidates.root.requestedPath,
+      quarantinePath,
+    );
+  } catch {
+    return;
+  }
+  let metadata;
+  try {
+    metadata = await lstat(quarantinePath);
+  } catch {
+    return;
+  }
+  if (
+    !metadata.isDirectory() ||
+    metadata.isSymbolicLink() ||
+    metadata.dev !== candidates.root.device ||
+    metadata.ino !== candidates.root.inode
+  ) {
+    return;
+  }
+  try {
+    await rm(quarantinePath, { force: true, recursive: true });
+  } catch {
+    // Utility workspace cleanup retains ownership of an undeleted quarantine.
   }
 }
 
@@ -680,14 +825,35 @@ class ByteTailBuffer {
     return boundedUtf8Tail(this.#value, this.maxBytes);
   }
 
-  toDiagnosticString(): string {
-    const value = this.toString();
+  toDiagnosticString(privatePrefixBytes: number): string {
     if (!this.#truncated) {
-      return value;
+      return this.toString();
     }
+    let bytes = this.#value.subarray(
+      Math.min(privatePrefixBytes, this.#value.byteLength),
+    );
+    while (
+      bytes.byteLength > 0 &&
+      bytes[0] !== undefined &&
+      (bytes[0] & 0xc0) === 0x80
+    ) {
+      bytes = bytes.subarray(1);
+    }
+    const value = bytes.toString("utf8");
     const firstCompleteLine = value.indexOf("\n");
     return firstCompleteLine === -1 ? "" : value.slice(firstCompleteLine + 1);
   }
+}
+
+function maximumPrivateValueBytes(
+  roots: readonly string[],
+  userText: readonly string[],
+): number {
+  let maximum = 0;
+  for (const value of [...roots, ...userText]) {
+    maximum = Math.max(maximum, Buffer.byteLength(value));
+  }
+  return Math.min(maximum, maxLogBytes);
 }
 
 function boundedUtf8Tail(value: Buffer, maxBytes: number): string {
