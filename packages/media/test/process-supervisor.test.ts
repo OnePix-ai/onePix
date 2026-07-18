@@ -18,7 +18,7 @@ import { join, resolve } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 
 import {
-  createWindowsProcessTreeTerminationScript,
+  createWindowsJobProcessScript,
   MediaProcessSupervisor,
   mediaCandidateQuarantinePolicy,
   redactMediaText,
@@ -45,11 +45,11 @@ afterEach(async () => {
 describe("MediaProcessSupervisor", () => {
   it("runs an owned argv in the task CWD with a controlled environment and no shell", async () => {
     const workspaceRoot = await makeWorkspace();
-    const cwd = join(workspaceRoot, "work");
+    const cwd = join(workspaceRoot, "工作目录");
     await mkdir(cwd);
     const canonicalCwd = await realpath(cwd);
     const canonicalTemporaryRoot = await realpath(join(workspaceRoot, ".tmp"));
-    const callerArgv = [fixturePath, "inspect", "owned-value"];
+    const callerArgv = [fixturePath, "inspect", "一素参数"];
     const supervisor = new MediaProcessSupervisor({
       runtime: runtimeUsingNode(),
       workspaceRoot,
@@ -76,18 +76,27 @@ describe("MediaProcessSupervisor", () => {
       cwd: string;
       env: Record<string, string>;
     };
-    expect(observed.argv).toEqual(["owned-value"]);
+    expect(observed.argv).toEqual(["一素参数"]);
     expect(observed.cwd).toBe(canonicalCwd);
     const controlledEnvironment = Object.fromEntries(
       Object.entries(observed.env).filter(
         ([key]) => key !== "__CF_USER_TEXT_ENCODING",
       ),
     );
-    expect(controlledEnvironment).toEqual({
-      LANG: "C.UTF-8",
-      LC_ALL: "C.UTF-8",
-      TMPDIR: canonicalTemporaryRoot,
-    });
+    expect(controlledEnvironment).toEqual(
+      process.platform === "win32"
+        ? {
+            LANG: "C.UTF-8",
+            LC_ALL: "C.UTF-8",
+            TEMP: canonicalTemporaryRoot,
+            TMP: canonicalTemporaryRoot,
+          }
+        : {
+            LANG: "C.UTF-8",
+            LC_ALL: "C.UTF-8",
+            TMPDIR: canonicalTemporaryRoot,
+          },
+    );
     expect(result).toEqual({
       exitCode: 0,
       ok: true,
@@ -379,6 +388,28 @@ describe("MediaProcessSupervisor", () => {
     }
   });
 
+  it.runIf(process.platform !== "win32")(
+    "requires a private current-user workspace root",
+    async () => {
+      const workspaceRoot = await makeWorkspace();
+      const cwd = join(workspaceRoot, "work");
+      await mkdir(cwd);
+      await chmod(workspaceRoot, 0o755);
+      const supervisor = new MediaProcessSupervisor({
+        runtime: runtimeUsingNode(),
+        workspaceRoot,
+      });
+
+      try {
+        await expect(supervisor.run(validRequest(cwd))).rejects.toThrow(
+          /workspace/iu,
+        );
+      } finally {
+        await chmod(workspaceRoot, 0o700);
+      }
+    },
+  );
+
   it("rejects unowned, malformed, or over-budget argv and selector values", async () => {
     const workspaceRoot = await makeWorkspace();
     const cwd = join(workspaceRoot, "work");
@@ -506,6 +537,65 @@ describe("MediaProcessSupervisor", () => {
       retryable: false,
     });
     expect(await readFile(candidate, "utf8")).toBe("partial");
+  });
+
+  it("maps candidate marker persistence failures without spawning or exposing filesystem errors", async () => {
+    const workspaceRoot = await makeWorkspace();
+    const cwd = join(workspaceRoot, "work");
+    const candidateRoot = join(workspaceRoot, "candidate-run");
+    const candidate = join(candidateRoot, "candidate.mp4");
+    await mkdir(cwd);
+    await mkdir(candidateRoot, { mode: 0o700 });
+    await writeFile(candidate, "partial", "utf8");
+    let spawnCalls = 0;
+    const supervisor = new MediaProcessSupervisor(
+      {
+        runtime: runtimeUsingNode(),
+        workspaceRoot,
+      },
+      {
+        persistCandidateRoot: async () => {
+          throw new Error(`injected persistence failure at ${candidateRoot}`);
+        },
+        spawn: () => {
+          spawnCalls += 1;
+          throw new Error("must not spawn");
+        },
+      },
+    );
+
+    const result = await supervisor.run({
+      ...validRequest(cwd),
+      candidatePaths: [candidate],
+      candidateRoot,
+    });
+
+    expect(spawnCalls).toBe(0);
+    expect(result).toEqual({
+      diagnostic: {
+        code: "MEDIA_PROCESS_FAILED",
+        correlation_id: correlationId,
+        detail: "Media candidate cleanup failed",
+        retryable: false,
+        stage: "media",
+      },
+      ok: false,
+    });
+    expect(JSON.stringify(result)).not.toContain(candidateRoot);
+    expect(
+      JSON.parse(
+        await readFile(
+          join(
+            candidateRoot,
+            mediaCandidateQuarantinePolicy.markerName,
+          ),
+          "utf8",
+        ),
+      ),
+    ).toEqual({
+      kind: "onepix-media-candidate-quarantine",
+      version: mediaCandidateQuarantinePolicy.version,
+    });
   });
 
   it("persists the candidate marker before rename and the workspace after handoff", async () => {
@@ -698,6 +788,71 @@ describe("MediaProcessSupervisor", () => {
         expect(processExists(childPid)).toBe(false);
       }
       await expect(access(candidate)).rejects.toThrow();
+    },
+    8_000,
+  );
+
+  it.runIf(process.platform !== "win32")(
+    "settles a termination failure without cleaning candidates owned by a live process",
+    async () => {
+      const workspaceRoot = await makeWorkspace();
+      const cwd = join(workspaceRoot, "work");
+      const candidateRoot = join(workspaceRoot, "candidate-run");
+      const candidate = join(candidateRoot, "candidate.mp4");
+      await mkdir(cwd);
+      await mkdir(candidateRoot, { mode: 0o700 });
+      let child: ReturnType<typeof spawnChild> | undefined;
+      const supervisor = new MediaProcessSupervisor(
+        {
+          runtime: runtimeUsingNode(),
+          workspaceRoot,
+        },
+        {
+          terminateProcessTree: async (ownedChild) => {
+            child = ownedChild;
+            throw new Error("injected permanent termination failure");
+          },
+        },
+      );
+      const controller = new AbortController();
+      const run = supervisor.run({
+        ...validRequest(cwd),
+        argv: [fixturePath, "hang", candidate],
+        candidatePaths: [candidate],
+        candidateRoot,
+        signal: controller.signal,
+        timeoutMs: 10_000,
+      });
+      await waitForFile(candidate);
+
+      controller.abort();
+      const settlement = await Promise.race([
+        run.then((result) => ({ kind: "result" as const, result })),
+        delay(2_000).then(() => ({ kind: "timeout" as const })),
+      ]);
+      if (settlement.kind === "timeout") {
+        child?.kill("SIGKILL");
+        await run;
+      }
+
+      expect(settlement.kind).toBe("result");
+      if (settlement.kind !== "result") {
+        throw new Error("Termination failure did not settle");
+      }
+      expect(settlement.result).toMatchObject({
+        diagnostic: {
+          code: "MEDIA_PROCESS_FAILED",
+          detail: "Media process termination failed",
+        },
+        ok: false,
+      });
+      expect(await readFile(candidate, "utf8")).toBe("candidate");
+      expect(child).toBeDefined();
+      child?.kill("SIGKILL");
+      if (child?.pid !== undefined) {
+        await waitForProcessExit(child.pid);
+      }
+      await waitForPathMissing(candidate);
     },
     8_000,
   );
@@ -896,20 +1051,23 @@ describe("MediaProcessSupervisor", () => {
     await expect(access(canonicalCandidate)).rejects.toThrow();
   });
 
-  it("builds a bounded Windows descendant cleanup script from a numeric PID", () => {
-    const script = createWindowsProcessTreeTerminationScript(42);
+  it("builds a PID-independent Windows Job Object launcher", () => {
+    const script = createWindowsJobProcessScript();
 
-    expect(script).toContain("Get-CimInstance Win32_Process");
-    expect(script).toContain("Expand-OwnedProcesses");
-    expect(script).toContain("CreationDate");
-    expect(script).toContain("Dictionary[uint32,string]");
-    expect(script).toContain("[uint32]42");
-    expect(script).toContain("Start-Sleep -Milliseconds 1500");
-    expect(script).toContain("Stop-Process");
-    expect(script).not.toMatch(/taskkill|cmd(?:\\.exe)?|\\bshell\\b/iu);
-    expect(script).not.toContain("HashSet");
-    expect(() => createWindowsProcessTreeTerminationScript(-1)).toThrow(
-      /PID/iu,
+    expect(script).toContain("CreateJobObject");
+    expect(script).toContain("JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE");
+    expect(script).toContain("CREATE_SUSPENDED");
+    expect(script).toContain("CreateProcessW");
+    expect(script).toMatch(
+      /DllImport\("kernel32\.dll", CharSet = CharSet\.Unicode, ExactSpelling = true, SetLastError = true\)\]\s+private static extern bool CreateProcessW/u,
+    );
+    expect(script).toContain("AssignProcessToJobObject");
+    expect(script).toContain("ResumeThread");
+    expect(script).toContain("[Console]::In.ReadToEnd()");
+    expect(script).toContain("[Convert]::FromBase64String");
+    expect(script).toContain("UTF8Encoding");
+    expect(script).not.toMatch(
+      /Get-CimInstance|Stop-Process|taskkill|cmd(?:\\.exe)?|ProcessId/iu,
     );
   });
 
@@ -1001,6 +1159,19 @@ async function waitForFile(path: string): Promise<string> {
     }
   }
   throw new Error(`Timed out waiting for fixture file ${path}`);
+}
+
+async function waitForPathMissing(path: string): Promise<void> {
+  const deadline = Date.now() + 2_000;
+  while (Date.now() < deadline) {
+    try {
+      await access(path);
+      await delay(20);
+    } catch {
+      return;
+    }
+  }
+  throw new Error(`Timed out waiting for fixture path cleanup ${path}`);
 }
 
 async function waitForProcessExit(pid: number): Promise<void> {

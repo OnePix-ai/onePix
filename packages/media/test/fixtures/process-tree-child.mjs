@@ -72,21 +72,22 @@ switch (mode) {
     const pidFile = values[0];
     const candidate = values[1];
     await writeCandidate(candidate);
+    process.on("SIGTERM", () => {});
     const descendant = spawn(
       process.execPath,
       [
         "-e",
-        "process.on('SIGTERM',()=>{});setInterval(()=>{},1000)",
+        "process.on('SIGTERM',()=>{});process.send?.('ready');setInterval(()=>{},1000)",
       ],
       {
         detached: false,
-        stdio: "ignore",
+        stdio: ["ignore", "ignore", "ignore", "ipc"],
       },
     );
+    await waitForDescendantReady(descendant);
     if (pidFile !== undefined) {
       await writeFile(pidFile, String(descendant.pid), "utf8");
     }
-    process.on("SIGTERM", () => {});
     setInterval(() => {}, 1_000);
     break;
   }
@@ -98,4 +99,37 @@ async function writeCandidate(path) {
   if (path !== undefined) {
     await writeFile(path, "candidate", "utf8");
   }
+}
+
+function waitForDescendantReady(descendant) {
+  return new Promise((resolveReady, rejectReady) => {
+    const finish = (error) => {
+      clearTimeout(timer);
+      descendant.removeListener("error", onError);
+      descendant.removeListener("exit", onExit);
+      descendant.removeListener("message", onMessage);
+      if (error === undefined) {
+        resolveReady();
+      } else {
+        rejectReady(error);
+      }
+    };
+    const onError = (error) => {
+      finish(error);
+    };
+    const onExit = () => {
+      finish(new Error("Descendant exited before readiness"));
+    };
+    const onMessage = (message) => {
+      if (message === "ready") {
+        finish();
+      }
+    };
+    const timer = setTimeout(() => {
+      finish(new Error("Descendant readiness timed out"));
+    }, 2_000);
+    descendant.once("error", onError);
+    descendant.once("exit", onExit);
+    descendant.on("message", onMessage);
+  });
 }

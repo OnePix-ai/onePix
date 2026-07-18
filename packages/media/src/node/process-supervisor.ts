@@ -24,12 +24,14 @@ import type { VerifiedFfmpegRuntime } from "./runtime-verifier.js";
 
 const gracefulTerminationMs = 1_500;
 const forcedTerminationMs = 5_000;
+const failedTerminationSettlementMs = 1_000;
 const maxLogBytes = 256 * 1_024;
 const maxArgumentBytes = 4_096;
 const maxArgvItems = 256;
 const maxCandidatePaths = 64;
 const maxUserTextItems = 64;
 const textEncoder = new TextEncoder();
+const windowsJobProcess = Symbol("onepix.windows-job-process");
 
 export type MediaProcessExecutable = "ffmpeg" | "ffprobe";
 
@@ -209,8 +211,13 @@ export class MediaProcessSupervisor {
       ownedRequest.candidateRoot,
       workspaceRoot,
       [cwd, temporaryRoot],
-      this.#persistCandidateRoot,
     );
+    if (!(await initializeCandidateHandoff(
+      candidates,
+      this.#persistCandidateRoot,
+    ))) {
+      return candidateCleanupFailure(ownedRequest.correlationId);
+    }
     if (ownedRequest.signal.aborted) {
       if (
         !(await cleanupCandidates(
@@ -288,7 +295,16 @@ export async function terminateProcessTree(child: ChildProcess): Promise<void> {
     return;
   }
   if (process.platform === "win32") {
-    await terminateWindowsProcessTree(child.pid);
+    if (!isWindowsJobProcess(child)) {
+      throw new Error("Windows media process is not Job Object supervised");
+    }
+    if (
+      !child.kill() &&
+      child.exitCode === null &&
+      child.signalCode === null
+    ) {
+      throw new Error("Unable to terminate Windows media Job Object");
+    }
     if ((await waitForChildClose(child, forcedTerminationMs)) === undefined) {
       throw new Error("Owned Windows media process did not report exit");
     }
@@ -306,88 +322,341 @@ export async function terminateProcessTree(child: ChildProcess): Promise<void> {
   }
 }
 
-export function createWindowsProcessTreeTerminationScript(
-  rootPid: number,
-): string {
-  if (!Number.isSafeInteger(rootPid) || rootPid <= 0) {
-    throw new Error("Invalid Windows process-tree root PID");
-  }
-  return `
+export function createWindowsJobProcessScript(): string {
+  return String.raw`
 $ErrorActionPreference = 'Stop'
-$owned = [System.Collections.Generic.Dictionary[uint32,string]]::new()
+Add-Type -TypeDefinition @'
+using System;
+using System.ComponentModel;
+using System.Runtime.InteropServices;
+using System.Text;
 
-function Get-ProcessIdentity($candidate) {
-  return [string]$candidate.CreationDate
-}
+public static class OnePixJobProcess
+{
+    private const uint JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE = 0x00002000;
+    private const uint CREATE_SUSPENDED = 0x00000004;
+    private const uint CREATE_UNICODE_ENVIRONMENT = 0x00000400;
+    private const uint CREATE_NO_WINDOW = 0x08000000;
+    private const uint STARTF_USESTDHANDLES = 0x00000100;
+    private const uint INFINITE = 0xFFFFFFFF;
+    private const uint WAIT_FAILED = 0xFFFFFFFF;
+    private const int JobObjectExtendedLimitInformation = 9;
+    private static IntPtr jobHandle = IntPtr.Zero;
 
-function New-ProcessIndex($processes) {
-  $index = @{}
-  foreach ($candidate in $processes) {
-    $index[[uint32]$candidate.ProcessId] = $candidate
-  }
-  return $index
-}
-
-function Test-OwnedProcess($candidate, $owned) {
-  $processId = [uint32]$candidate.ProcessId
-  return (
-    $owned.ContainsKey($processId) -and
-    $owned[$processId] -eq (Get-ProcessIdentity $candidate)
-  )
-}
-
-function Expand-OwnedProcesses($processes, $owned) {
-  do {
-    $changed = $false
-    $processIndex = New-ProcessIndex $processes
-    foreach ($candidate in $processes) {
-      $parentId = [uint32]$candidate.ParentProcessId
-      if (!$owned.ContainsKey($parentId)) { continue }
-      $parent = $processIndex[$parentId]
-      if ($null -eq $parent -or !(Test-OwnedProcess $parent $owned)) { continue }
-      $processId = [uint32]$candidate.ProcessId
-      $identity = Get-ProcessIdentity $candidate
-      if ([string]::IsNullOrEmpty($identity)) { continue }
-      if ($owned.ContainsKey($processId)) {
-        if ($owned[$processId] -ne $identity) { continue }
-      } else {
-        $owned.Add($processId, $identity)
-        $changed = $true
-      }
+    [StructLayout(LayoutKind.Sequential)]
+    private struct IO_COUNTERS
+    {
+        public ulong ReadOperationCount;
+        public ulong WriteOperationCount;
+        public ulong OtherOperationCount;
+        public ulong ReadTransferCount;
+        public ulong WriteTransferCount;
+        public ulong OtherTransferCount;
     }
-  } while ($changed)
-}
 
-$initialProcesses = @(Get-CimInstance Win32_Process)
-$initialIndex = New-ProcessIndex $initialProcesses
-$root = $initialIndex[[uint32]${rootPid}]
-if ($null -eq $root) { exit 1 }
-$rootIdentity = Get-ProcessIdentity $root
-if ([string]::IsNullOrEmpty($rootIdentity)) { exit 1 }
-$owned.Add([uint32]${rootPid}, $rootIdentity)
-Expand-OwnedProcesses $initialProcesses $owned
-foreach ($target in @($initialProcesses | Where-Object { Test-OwnedProcess $_ $owned })) {
-  Stop-Process -Id $target.ProcessId -ErrorAction SilentlyContinue
-}
-Start-Sleep -Milliseconds ${gracefulTerminationMs}
+    [StructLayout(LayoutKind.Sequential)]
+    private struct JOBOBJECT_BASIC_LIMIT_INFORMATION
+    {
+        public long PerProcessUserTimeLimit;
+        public long PerJobUserTimeLimit;
+        public uint LimitFlags;
+        public UIntPtr MinimumWorkingSetSize;
+        public UIntPtr MaximumWorkingSetSize;
+        public uint ActiveProcessLimit;
+        public UIntPtr Affinity;
+        public uint PriorityClass;
+        public uint SchedulingClass;
+    }
 
-for ($round = 0; $round -lt 8; $round++) {
-  $processes = @(Get-CimInstance Win32_Process)
-  Expand-OwnedProcesses $processes $owned
-  foreach ($target in @($processes | Where-Object { Test-OwnedProcess $_ $owned })) {
-    Stop-Process -Id $target.ProcessId -Force -ErrorAction SilentlyContinue
-  }
-  Start-Sleep -Milliseconds 100
+    [StructLayout(LayoutKind.Sequential)]
+    private struct JOBOBJECT_EXTENDED_LIMIT_INFORMATION
+    {
+        public JOBOBJECT_BASIC_LIMIT_INFORMATION BasicLimitInformation;
+        public IO_COUNTERS IoInfo;
+        public UIntPtr ProcessMemoryLimit;
+        public UIntPtr JobMemoryLimit;
+        public UIntPtr PeakProcessMemoryUsed;
+        public UIntPtr PeakJobMemoryUsed;
+    }
+
+    [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)]
+    private struct STARTUPINFO
+    {
+        public uint cb;
+        public string lpReserved;
+        public string lpDesktop;
+        public string lpTitle;
+        public uint dwX;
+        public uint dwY;
+        public uint dwXSize;
+        public uint dwYSize;
+        public uint dwXCountChars;
+        public uint dwYCountChars;
+        public uint dwFillAttribute;
+        public uint dwFlags;
+        public ushort wShowWindow;
+        public ushort cbReserved2;
+        public IntPtr lpReserved2;
+        public IntPtr hStdInput;
+        public IntPtr hStdOutput;
+        public IntPtr hStdError;
+    }
+
+    [StructLayout(LayoutKind.Sequential)]
+    private struct PROCESS_INFORMATION
+    {
+        public IntPtr hProcess;
+        public IntPtr hThread;
+        public uint pid;
+        public uint tid;
+    }
+
+    [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
+    private static extern IntPtr CreateJobObject(
+        IntPtr jobAttributes,
+        string name
+    );
+
+    [DllImport("kernel32.dll", SetLastError = true)]
+    private static extern bool SetInformationJobObject(
+        IntPtr job,
+        int informationClass,
+        ref JOBOBJECT_EXTENDED_LIMIT_INFORMATION information,
+        uint informationLength
+    );
+
+    [DllImport("kernel32.dll", SetLastError = true)]
+    private static extern bool AssignProcessToJobObject(
+        IntPtr job,
+        IntPtr process
+    );
+
+    [DllImport("kernel32.dll")]
+    private static extern IntPtr GetCurrentProcess();
+
+    [DllImport("kernel32.dll", CharSet = CharSet.Unicode, ExactSpelling = true, SetLastError = true)]
+    private static extern bool CreateProcessW(
+        string applicationName,
+        StringBuilder commandLine,
+        IntPtr processAttributes,
+        IntPtr threadAttributes,
+        bool inheritHandles,
+        uint creationFlags,
+        string environment,
+        string currentDirectory,
+        ref STARTUPINFO startupInfo,
+        out PROCESS_INFORMATION processInformation
+    );
+
+    [DllImport("kernel32.dll", SetLastError = true)]
+    private static extern uint ResumeThread(IntPtr thread);
+
+    [DllImport("kernel32.dll", SetLastError = true)]
+    private static extern uint WaitForSingleObject(
+        IntPtr handle,
+        uint milliseconds
+    );
+
+    [DllImport("kernel32.dll", SetLastError = true)]
+    private static extern bool GetExitCodeProcess(
+        IntPtr process,
+        out uint exitCode
+    );
+
+    [DllImport("kernel32.dll", SetLastError = true)]
+    private static extern bool TerminateProcess(
+        IntPtr process,
+        uint exitCode
+    );
+
+    [DllImport("kernel32.dll", SetLastError = true)]
+    private static extern bool CloseHandle(IntPtr handle);
+
+    [DllImport("kernel32.dll")]
+    private static extern IntPtr GetStdHandle(int standardHandle);
+
+    public static int Run(
+        string executable,
+        string[] arguments,
+        string currentDirectory,
+        string[] environmentEntries
+    )
+    {
+        jobHandle = CreateConfiguredJob();
+        var startup = new STARTUPINFO();
+        startup.cb = (uint)Marshal.SizeOf(typeof(STARTUPINFO));
+        startup.dwFlags = STARTF_USESTDHANDLES;
+        startup.hStdInput = GetStdHandle(-10);
+        startup.hStdOutput = GetStdHandle(-11);
+        startup.hStdError = GetStdHandle(-12);
+        var process = new PROCESS_INFORMATION();
+        var commandLine = BuildCommandLine(executable, arguments);
+        var environment = BuildEnvironmentBlock(environmentEntries);
+        var created = CreateProcessW(
+            executable,
+            commandLine,
+            IntPtr.Zero,
+            IntPtr.Zero,
+            true,
+            CREATE_SUSPENDED | CREATE_UNICODE_ENVIRONMENT | CREATE_NO_WINDOW,
+            environment,
+            currentDirectory,
+            ref startup,
+            out process
+        );
+        if (!created)
+        {
+            throw Win32Failure("CreateProcessW");
+        }
+
+        try
+        {
+            if (ResumeThread(process.hThread) == UInt32.MaxValue)
+            {
+                TerminateProcess(process.hProcess, 1);
+                throw Win32Failure("ResumeThread");
+            }
+            if (WaitForSingleObject(process.hProcess, INFINITE) == WAIT_FAILED)
+            {
+                TerminateProcess(process.hProcess, 1);
+                throw Win32Failure("WaitForSingleObject");
+            }
+            uint exitCode;
+            if (!GetExitCodeProcess(process.hProcess, out exitCode))
+            {
+                throw Win32Failure("GetExitCodeProcess");
+            }
+            return unchecked((int)exitCode);
+        }
+        finally
+        {
+            CloseHandle(process.hThread);
+            CloseHandle(process.hProcess);
+        }
+    }
+
+    private static IntPtr CreateConfiguredJob()
+    {
+        var job = CreateJobObject(IntPtr.Zero, null);
+        if (job == IntPtr.Zero)
+        {
+            throw Win32Failure("CreateJobObject");
+        }
+        var information = new JOBOBJECT_EXTENDED_LIMIT_INFORMATION();
+        information.BasicLimitInformation.LimitFlags =
+            JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
+        if (!SetInformationJobObject(
+            job,
+            JobObjectExtendedLimitInformation,
+            ref information,
+            (uint)Marshal.SizeOf(typeof(JOBOBJECT_EXTENDED_LIMIT_INFORMATION))
+        ))
+        {
+            var error = Win32Failure("SetInformationJobObject");
+            CloseHandle(job);
+            throw error;
+        }
+        if (!AssignProcessToJobObject(job, GetCurrentProcess()))
+        {
+            var error = Win32Failure("AssignProcessToJobObject");
+            CloseHandle(job);
+            throw error;
+        }
+        return job;
+    }
+
+    private static StringBuilder BuildCommandLine(
+        string executable,
+        string[] arguments
+    )
+    {
+        var commandLine = new StringBuilder(QuoteArgument(executable));
+        foreach (var argument in arguments)
+        {
+            commandLine.Append(' ');
+            commandLine.Append(QuoteArgument(argument));
+        }
+        return commandLine;
+    }
+
+    private static string QuoteArgument(string argument)
+    {
+        if (argument.Length > 0 &&
+            argument.IndexOfAny(new char[] { ' ', '\t', '\n', '\v', '"' }) < 0)
+        {
+            return argument;
+        }
+        var quoted = new StringBuilder();
+        quoted.Append('"');
+        var backslashes = 0;
+        foreach (var character in argument)
+        {
+            if (character == '\\')
+            {
+                backslashes += 1;
+                continue;
+            }
+            if (character == '"')
+            {
+                quoted.Append('\\', backslashes * 2 + 1);
+                quoted.Append('"');
+                backslashes = 0;
+                continue;
+            }
+            quoted.Append('\\', backslashes);
+            backslashes = 0;
+            quoted.Append(character);
+        }
+        quoted.Append('\\', backslashes * 2);
+        quoted.Append('"');
+        return quoted.ToString();
+    }
+
+    private static string BuildEnvironmentBlock(string[] entries)
+    {
+        var block = new StringBuilder();
+        foreach (var entry in entries)
+        {
+            if (entry.IndexOf('\0') >= 0)
+            {
+                throw new ArgumentException("Environment entry contains NUL");
+            }
+            block.Append(entry);
+            block.Append('\0');
+        }
+        if (entries.Length == 0)
+        {
+            block.Append('\0');
+        }
+        block.Append('\0');
+        return block.ToString();
+    }
+
+    private static Win32Exception Win32Failure(string operation)
+    {
+        return new Win32Exception(
+            Marshal.GetLastWin32Error(),
+            operation + " failed"
+        );
+    }
 }
-$finalProcesses = @(Get-CimInstance Win32_Process)
-$ownedCountBeforeFinal = $owned.Count
-Expand-OwnedProcesses $finalProcesses $owned
-$remaining = @($finalProcesses | Where-Object { Test-OwnedProcess $_ $owned })
-foreach ($target in $remaining) {
-  Stop-Process -Id $target.ProcessId -Force -ErrorAction SilentlyContinue
-}
-if (($owned.Count -ne $ownedCountBeforeFinal) -or ($remaining.Count -gt 0)) { exit 1 }
-exit 0
+'@
+
+$payloadBytes = [Convert]::FromBase64String([Console]::In.ReadToEnd())
+$utf8 = [System.Text.UTF8Encoding]::new($false, $true)
+$payload = $utf8.GetString($payloadBytes) | ConvertFrom-Json
+$environmentEntries = @(
+  $payload.environment.PSObject.Properties |
+    ForEach-Object { '{0}={1}' -f $_.Name, [string]$_.Value } |
+    Sort-Object
+)
+$exitCode = [OnePixJobProcess]::Run(
+  [string]$payload.executable,
+  [string[]]$payload.argv,
+  [string]$payload.cwd,
+  [string[]]$environmentEntries
+)
+exit $exitCode
 `.trim();
 }
 
@@ -395,8 +664,11 @@ const defaultMediaProcessSpawn: MediaProcessSpawn = (
   executable,
   argv,
   options,
-) =>
-  nodeSpawn(executable, argv, {
+) => {
+  if (process.platform === "win32") {
+    return spawnWindowsJobProcess(executable, argv, options);
+  }
+  return nodeSpawn(executable, argv, {
     cwd: options.cwd,
     detached: options.detached,
     env: options.env,
@@ -404,6 +676,68 @@ const defaultMediaProcessSpawn: MediaProcessSpawn = (
     stdio: ["ignore", "pipe", "pipe"],
     windowsHide: options.windowsHide,
   });
+};
+
+function spawnWindowsJobProcess(
+  executable: string,
+  argv: readonly string[],
+  options: MediaProcessSpawnOptions,
+): SupervisedChild {
+  const systemRoot = process.env.SystemRoot ?? "C:\\Windows";
+  const powershell = join(
+    systemRoot,
+    "System32",
+    "WindowsPowerShell",
+    "v1.0",
+    "powershell.exe",
+  );
+  const child = nodeSpawn(
+    powershell,
+    [
+      "-NoLogo",
+      "-NoProfile",
+      "-NonInteractive",
+      "-Command",
+      createWindowsJobProcessScript(),
+    ],
+    {
+      cwd: options.cwd,
+      detached: false,
+      env: Object.freeze({
+        ...options.env,
+        SystemRoot: systemRoot,
+        WINDIR: systemRoot,
+      }),
+      shell: false,
+      stdio: ["pipe", "pipe", "pipe"],
+      windowsHide: true,
+    },
+  );
+  Object.defineProperty(child, windowsJobProcess, {
+    configurable: false,
+    enumerable: false,
+    value: true,
+    writable: false,
+  });
+  child.stdin.on("error", () => {});
+  const payload = Buffer.from(
+    JSON.stringify({
+      argv,
+      cwd: options.cwd,
+      environment: options.env,
+      executable,
+    }),
+    "utf8",
+  ).toString("base64");
+  child.stdin.end(payload, "ascii");
+  return child as unknown as SupervisedChild;
+}
+
+function isWindowsJobProcess(child: ChildProcess): boolean {
+  return (child as ChildProcess & { [windowsJobProcess]?: boolean })[
+    windowsJobProcess
+  ] === true;
+}
 
 async function superviseChild(
   child: SupervisedChild,
@@ -444,6 +778,26 @@ async function superviseChild(
       await terminateOwnedProcessTree(child);
     } catch {
       terminationFailed = true;
+    }
+    if (
+      terminationFailed &&
+      !(await waitForExitSettlement(
+        exit,
+        failedTerminationSettlementMs,
+      ))
+    ) {
+      deferCandidateCleanup(
+        exit,
+        candidates,
+        workspaceRoot,
+        renameCandidateRoot,
+        persistRename,
+      );
+      return diagnosticFailure(
+        request.correlationId,
+        "MEDIA_PROCESS_FAILED",
+        "Media process termination failed",
+      );
     }
     await exit;
     const cleanupComplete = await cleanupCandidates(
@@ -597,7 +951,16 @@ function validateRequest(request: OwnedMediaProcessRequest): void {
 
 async function validateWorkspaceRoot(path: string): Promise<string> {
   const metadata = await lstat(path);
-  if (!metadata.isDirectory() || metadata.isSymbolicLink()) {
+  const invalidPosixOwnership =
+    process.platform !== "win32" &&
+    ((metadata.mode & 0o777) !== 0o700 ||
+      typeof process.getuid !== "function" ||
+      metadata.uid !== process.getuid());
+  if (
+    !metadata.isDirectory() ||
+    metadata.isSymbolicLink() ||
+    invalidPosixOwnership
+  ) {
     throw new Error("Media task workspace is invalid");
   }
   return realpath(path);
@@ -628,7 +991,6 @@ async function validateCandidates(
   requestedRoot: string | null,
   workspaceRoot: string,
   reservedDirectories: readonly string[],
-  persistRoot: MediaProcessPersistCandidateRoot,
 ): Promise<ValidatedCandidates> {
   if ((paths.length === 0) !== (requestedRoot === null)) {
     throw new Error(
@@ -649,12 +1011,26 @@ async function validateCandidates(
   if (new Set(canonicalPaths).size !== canonicalPaths.length) {
     throw new Error("Media process candidate paths contain duplicates");
   }
-  await createCandidateQuarantineMarker(root.canonicalPath);
-  await persistRoot(root.canonicalPath);
   return Object.freeze({
     paths: Object.freeze(canonicalPaths),
     root,
   });
+}
+
+async function initializeCandidateHandoff(
+  candidates: ValidatedCandidates,
+  persistRoot: MediaProcessPersistCandidateRoot,
+): Promise<boolean> {
+  if (candidates.root === null) {
+    return true;
+  }
+  try {
+    await createCandidateQuarantineMarker(candidates.root.canonicalPath);
+    await persistRoot(candidates.root.canonicalPath);
+    return true;
+  } catch {
+    return false;
+  }
 }
 
 async function validateCandidate(
@@ -863,6 +1239,46 @@ async function cleanupCandidates(
   }
   // TaskMediaWorkspace owns physical deletion of the atomically isolated root.
   return true;
+}
+
+function deferCandidateCleanup(
+  exit: Promise<ProcessExit>,
+  candidates: ValidatedCandidates,
+  workspaceRoot: string,
+  renameCandidateRoot: MediaProcessRenameCandidateRoot,
+  persistRename: MediaProcessPersistQuarantineRename,
+): void {
+  void exit.then(async () => {
+    await cleanupCandidates(
+      candidates,
+      workspaceRoot,
+      renameCandidateRoot,
+      persistRename,
+    );
+  });
+}
+
+function waitForExitSettlement(
+  exit: Promise<ProcessExit>,
+  timeoutMs: number,
+): Promise<boolean> {
+  return new Promise((resolveSettlement) => {
+    let settled = false;
+    const finish = (closed: boolean): void => {
+      if (settled) {
+        return;
+      }
+      settled = true;
+      clearTimeout(timer);
+      resolveSettlement(closed);
+    };
+    const timer = setTimeout(() => {
+      finish(false);
+    }, timeoutMs);
+    void exit.then(() => {
+      finish(true);
+    });
+  });
 }
 
 async function persistCandidateRoot(
@@ -1105,41 +1521,6 @@ function posixProcessGroupExists(pid: number): boolean {
     return true;
   } catch (error) {
     return (error as NodeJS.ErrnoException).code !== "ESRCH";
-  }
-}
-
-async function terminateWindowsProcessTree(rootPid: number): Promise<void> {
-  const systemRoot = process.env.SystemRoot ?? "C:\\Windows";
-  const powershell = join(
-    systemRoot,
-    "System32",
-    "WindowsPowerShell",
-    "v1.0",
-    "powershell.exe",
-  );
-  const cleanup = nodeSpawn(
-    powershell,
-    [
-      "-NoLogo",
-      "-NoProfile",
-      "-NonInteractive",
-      "-Command",
-      createWindowsProcessTreeTerminationScript(rootPid),
-    ],
-    {
-      env: Object.freeze({ SystemRoot: systemRoot, WINDIR: systemRoot }),
-      shell: false,
-      stdio: "ignore",
-      windowsHide: true,
-    },
-  );
-  const exitCode = await waitForChildClose(
-    cleanup,
-    gracefulTerminationMs + forcedTerminationMs,
-  );
-  if (exitCode !== 0) {
-    cleanup.kill("SIGKILL");
-    throw new Error("Windows media process-tree cleanup failed");
   }
 }
 

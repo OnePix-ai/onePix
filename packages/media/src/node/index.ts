@@ -29,7 +29,7 @@ export {
   type VerifiedFfmpegRuntime,
 } from "./runtime-verifier.js";
 export {
-  createWindowsProcessTreeTerminationScript,
+  createWindowsJobProcessScript,
   MediaProcessSupervisor,
   mediaCandidateQuarantinePolicy,
   terminateProcessTree,
