@@ -15,6 +15,8 @@ const markerName = ".onepix-media-workspace.json";
 const workspacePrefix = "media-task-";
 const extensionPattern = /^[a-z0-9]{1,8}$/u;
 const taskIdPattern = /^task_[a-z0-9]{26}$/u;
+const authenticMediaCandidates = new WeakSet<object>();
+const authenticMediaWorkspaces = new WeakSet<object>();
 
 export interface MediaCandidate {
   readonly path: string;
@@ -58,6 +60,7 @@ export class TaskMediaWorkspace implements MediaWorkspace {
     this.inputs = join(root, "inputs");
     this.temporary = join(root, ".tmp");
     this.work = join(root, "work");
+    authenticMediaWorkspaces.add(this);
   }
 
   static async create(
@@ -104,10 +107,12 @@ export class TaskMediaWorkspace implements MediaWorkspace {
     await this.#validateOwnedRoot();
     const root = join(this.root, `candidate-${randomUUID()}`);
     await mkdir(root, { mode: 0o700 });
-    return Object.freeze({
+    const candidate = Object.freeze({
       path: join(root, `output.${extension}`),
       root,
     });
+    authenticMediaCandidates.add(candidate);
+    return candidate;
   }
 
   async preserveForDeferredRecovery(): Promise<void> {
@@ -161,6 +166,24 @@ export class TaskMediaWorkspace implements MediaWorkspace {
       throw new Error("Media workspace marker is invalid");
     }
   }
+}
+
+export function isTaskMediaCandidate(value: unknown): value is MediaCandidate {
+  return (
+    typeof value === "object" &&
+    value !== null &&
+    authenticMediaCandidates.has(value)
+  );
+}
+
+export function isTaskMediaWorkspace(
+  value: unknown,
+): value is TaskMediaWorkspace {
+  return (
+    typeof value === "object" &&
+    value !== null &&
+    authenticMediaWorkspaces.has(value)
+  );
 }
 
 async function validateUtilityRoot(path: string): Promise<string> {

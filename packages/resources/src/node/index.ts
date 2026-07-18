@@ -9,3 +9,8 @@ export {
   type LoadedTemplateBundle,
   type LoadedTemplateFile,
 } from "./bundle-loader.js";
+export {
+  createLocalServiceCapability,
+  isLocalServiceCapability,
+  type LocalServiceSettings,
+} from "./local-service-capability.js";

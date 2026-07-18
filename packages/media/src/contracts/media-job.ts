@@ -27,7 +27,7 @@ const positiveMillisecondsSchema = z.number().int().positive();
 export const intendedArtifactSchema = z
   .object({
     id: z.string().regex(/^art_[a-z0-9]{26}$/u),
-    kind: z.enum(["audio", "video"]),
+    kind: z.enum(["audio", "image", "video"]),
     schema_version: z.literal(1),
     task_id: taskIdSchema,
   })

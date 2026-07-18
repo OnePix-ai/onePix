@@ -30,7 +30,7 @@ function artifact(
 
 function output(
   id = "art_01j00000000000000000000009",
-  kind: "audio" | "video" = "video",
+  kind: "audio" | "image" | "video" = "video",
   owner = task_id,
 ) {
   return { id, kind, schema_version: 1 as const, task_id: owner };
@@ -52,6 +52,51 @@ const canonicalProbe: NormalizedProbe = {
 };
 
 describe("M3 media planning", () => {
+  test("allows image only for the generic intended download artifact", () => {
+    expect(
+      mediaJobSchema.parse({
+        kind: "download",
+        operation: "retrieve_granted_resource",
+        output: output("art_01j00000000000000000000008", "image"),
+        resource: resource(),
+      }),
+    ).toMatchObject({ output: { kind: "image" } });
+    expect(() =>
+      mediaJobSchema.parse({
+        audio_channels: 1,
+        duration_ms: 1_000,
+        kind: "segment",
+        operation: "encode_segment",
+        output: output("art_01j00000000000000000000008", "image"),
+        video: canonicalVideo,
+      }),
+    ).toThrow();
+    expect(() =>
+      mediaJobSchema.parse({
+        audio_channels: 1,
+        duration_ms: 1_000,
+        kind: "concat",
+        operation: "copy_canonical_segment",
+        output: output("art_01j00000000000000000000008", "image"),
+        segments: [{ artifact: artifact(), probe: canonicalProbe }],
+        verification: "reprobe_segments_and_match",
+        video: canonicalVideo,
+      }),
+    ).toThrow();
+    expect(() =>
+      mediaJobSchema.parse({
+        audio_channels: 1,
+        kind: "mixBgm",
+        operation: "preserve_video_audio",
+        output: output("art_01j00000000000000000000008", "image"),
+        timeline_ms: 1_000,
+        verification: "reprobe_video_and_match",
+        video: artifact(),
+        video_probe: canonicalProbe,
+      }),
+    ).toThrow();
+  });
+
   test("normalizes stable probe fields in exact Python codec_type/index order", () => {
     const raw = {
       format: {
