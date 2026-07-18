@@ -65,7 +65,13 @@ interface ParsedProtocolPath {
 }
 
 const ROOT_ID = /^[a-z][a-z0-9-]{0,63}$/u;
-const schemes = ["onepix", "onepix-media", "onepix-resource"] as const;
+const schemes = [
+  "onepix",
+  "onepix-media",
+  "onepix-resource",
+  "onepix-render",
+  "onepix-template",
+] as const;
 const STREAM_CHUNK_BYTES = 64 * 1024;
 const pendingCleanup = new WeakMap<ProtocolAdapter, Set<() => void>>();
 const nodeFileSystem: ProtocolFileSystem = {
@@ -132,6 +138,8 @@ export function registerProtocolHandlers(
         dependencies.roots.resourceRoots.get(authority),
       ),
     ],
+    ["onepix-render", async () => genericResponse(404)],
+    ["onepix-template", async () => genericResponse(404)],
   ]);
   const installed = new Set<string>();
 

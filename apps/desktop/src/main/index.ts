@@ -50,6 +50,7 @@ import {
   registerProtocolHandlers,
   type ProtocolRegistration,
 } from "./protocols.js";
+import { privilegedProtocolSchemes } from "./protocols/index.js";
 import { resolveRendererRoot } from "./renderer-root.js";
 import {
   installSessionPolicy,
@@ -71,20 +72,7 @@ const e2eNavigationState = {
   trustedDocumentGeneration: 0,
 };
 
-protocol.registerSchemesAsPrivileged([
-  {
-    privileges: { secure: true, standard: true },
-    scheme: "onepix",
-  },
-  {
-    privileges: { secure: true, standard: true, stream: true },
-    scheme: "onepix-media",
-  },
-  {
-    privileges: { secure: true, standard: true },
-    scheme: "onepix-resource",
-  },
-]);
+protocol.registerSchemesAsPrivileged(privilegedProtocolSchemes);
 
 app.setName(productIdentity.name);
 app.setAppUserModelId(productIdentity.appId);

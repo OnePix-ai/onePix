@@ -1,0 +1,218 @@
+import type {
+  ProtocolAdapter,
+  ProtocolHandler,
+  ProtocolRegistration,
+} from "../protocols.js";
+
+import {
+  RenderGrantRegistry,
+  type ActiveRenderGrant,
+} from "./grant-registry.js";
+import { createMediaProtocolHandler } from "./media-protocol.js";
+import {
+  createRenderProtocolHandler,
+  protocolResponse,
+  type RenderHostPort,
+} from "./render-protocol.js";
+import {
+  createResourceProtocolHandler,
+  type VerifiedContentPort,
+} from "./resource-protocol.js";
+import {
+  createTemplateProtocolHandler,
+  type VerifiedTemplateBundleLoader,
+} from "./template-protocol.js";
+
+export {
+  RenderGrantRegistry,
+  type ActiveRenderGrant,
+  type RenderBundleIdentity,
+  type RenderGrantContent,
+  type RenderGrantScope,
+} from "./grant-registry.js";
+export {
+  createRenderProtocolHandler,
+  type RenderHostContent,
+  type RenderHostPort,
+} from "./render-protocol.js";
+export {
+  createTemplateProtocolHandler,
+  type VerifiedTemplateBundleLoader,
+} from "./template-protocol.js";
+export {
+  createResourceProtocolHandler,
+  type ExpectedVerifiedContent,
+  type VerifiedContent,
+  type VerifiedContentPort,
+} from "./resource-protocol.js";
+export { createMediaProtocolHandler } from "./media-protocol.js";
+
+export const privilegedProtocolSchemes = [
+  Object.freeze({
+    privileges: Object.freeze({ secure: true, standard: true }),
+    scheme: "onepix",
+  }),
+  Object.freeze({
+    privileges: Object.freeze({ secure: true, standard: true }),
+    scheme: "onepix-render",
+  }),
+  Object.freeze({
+    privileges: Object.freeze({ secure: true, standard: true }),
+    scheme: "onepix-template",
+  }),
+  Object.freeze({
+    privileges: Object.freeze({ secure: true, standard: true }),
+    scheme: "onepix-resource",
+  }),
+  Object.freeze({
+    privileges: Object.freeze({
+      secure: true,
+      standard: true,
+      stream: true,
+    }),
+    scheme: "onepix-media",
+  }),
+];
+Object.freeze(privilegedProtocolSchemes);
+
+export interface ScopedProtocolDependencies {
+  readonly content?: VerifiedContentPort;
+  readonly grant: ActiveRenderGrant;
+  readonly registry: RenderGrantRegistry;
+  readonly renderHost?: RenderHostPort;
+  readonly templateLoader?: VerifiedTemplateBundleLoader;
+}
+
+export interface ScopedProtocolHandlers {
+  readonly "onepix-media": ProtocolHandler;
+  readonly "onepix-render": ProtocolHandler;
+  readonly "onepix-resource": ProtocolHandler;
+  readonly "onepix-template": ProtocolHandler;
+}
+
+const scopedSchemes = [
+  "onepix-render",
+  "onepix-template",
+  "onepix-resource",
+  "onepix-media",
+] as const;
+const pendingCleanup = new WeakMap<ProtocolAdapter, Set<() => void>>();
+
+/** Creates handlers while the caller retains ownership of grant revocation. */
+export function createScopedProtocolHandlers(
+  dependencies: ScopedProtocolDependencies,
+): ScopedProtocolHandlers {
+  return Object.freeze({
+    "onepix-media": createMediaProtocolHandler(dependencies),
+    "onepix-render": createRenderProtocolHandler(dependencies),
+    "onepix-resource": createResourceProtocolHandler(dependencies),
+    "onepix-template": createTemplateProtocolHandler(dependencies),
+  });
+}
+
+/** Takes grant ownership and revokes it during rollback or disposal. */
+export function registerScopedProtocolHandlers(
+  protocol: ProtocolAdapter,
+  dependencies: ScopedProtocolDependencies,
+): ProtocolRegistration {
+  let enabled = true;
+  const disable = (): void => {
+    if (!enabled) {
+      return;
+    }
+    enabled = false;
+    dependencies.registry.revoke(dependencies.grant);
+  };
+  const unguarded = createScopedProtocolHandlers(dependencies);
+  const guard = (handler: ProtocolHandler): ProtocolHandler =>
+    async (request) => {
+      if (!enabled) {
+        return protocolResponse(404);
+      }
+      const response = await handler(request);
+      return enabled ? response : protocolResponse(404);
+    };
+  const handlers: ScopedProtocolHandlers = Object.freeze({
+    "onepix-media": guard(unguarded["onepix-media"]),
+    "onepix-render": guard(unguarded["onepix-render"]),
+    "onepix-resource": guard(unguarded["onepix-resource"]),
+    "onepix-template": guard(unguarded["onepix-template"]),
+  });
+  const installed = new Set<string>();
+  try {
+    retryPendingCleanup(protocol);
+  } catch (error) {
+    disable();
+    throw error;
+  }
+  try {
+    for (const scheme of scopedSchemes) {
+      protocol.handle(scheme, handlers[scheme]);
+      installed.add(scheme);
+    }
+  } catch {
+    rollback(protocol, installed, disable);
+    throw new Error("Protocol handler registration failed");
+  }
+  return {
+    dispose(): void {
+      disable();
+      if (!releaseAll(protocol, installed)) {
+        throw new Error("Protocol handler cleanup failed");
+      }
+    },
+  };
+}
+
+function rollback(
+  protocol: ProtocolAdapter,
+  installed: Set<string>,
+  disable: () => void,
+): void {
+  disable();
+  releaseAll(protocol, installed);
+}
+
+function releaseAll(
+  protocol: ProtocolAdapter,
+  installed: Set<string>,
+): boolean {
+  let success = true;
+  for (const scheme of [...installed].reverse()) {
+    const release = () => {
+      if (!installed.has(scheme)) {
+        return;
+      }
+      protocol.unhandle(scheme);
+      installed.delete(scheme);
+    };
+    try {
+      release();
+    } catch {
+      success = false;
+      const actions = pendingCleanup.get(protocol) ?? new Set<() => void>();
+      actions.add(release);
+      pendingCleanup.set(protocol, actions);
+    }
+  }
+  return success;
+}
+
+function retryPendingCleanup(protocol: ProtocolAdapter): void {
+  const actions = pendingCleanup.get(protocol);
+  if (actions === undefined) {
+    return;
+  }
+  for (const action of [...actions]) {
+    try {
+      action();
+      actions.delete(action);
+    } catch {
+      // Keep ownership until a later registration can release it.
+    }
+  }
+  if (actions.size > 0) {
+    throw new Error("Protocol cleanup pending");
+  }
+  pendingCleanup.delete(protocol);
+}
