@@ -32,6 +32,13 @@ export interface RenderGrantScope {
   readonly taskId: string;
 }
 
+export interface RenderGrantRequestScope {
+  readonly bundle: RenderBundleIdentity;
+  readonly contentDigests: readonly string[];
+  readonly purpose: "frame" | "preview";
+  readonly taskId: string;
+}
+
 export interface ActiveRenderGrant {}
 
 interface GrantRecord {
@@ -173,6 +180,44 @@ export class RenderGrantRegistry {
   bundleFor(grant: ActiveRenderGrant): RenderBundleIdentity | undefined {
     const record = this.#getActive(grant);
     return record?.scope?.bundle;
+  }
+
+  matchesRequestScope(
+    grant: ActiveRenderGrant,
+    expectedScope: RenderGrantRequestScope,
+  ): boolean {
+    const record = this.#getActive(grant);
+    if (record?.scope === undefined) {
+      return false;
+    }
+    let expected: RenderGrantRequestScope;
+    try {
+      expected = snapshotRequestScope(expectedScope);
+    } catch {
+      return false;
+    }
+    const actualDigests = [
+      ...record.scope.resources.map(({ digest }) => digest),
+      ...record.scope.media.map(({ digest }) => digest),
+    ].sort();
+    return (
+      record.scope.taskId === expected.taskId &&
+      record.scope.purpose === expected.purpose &&
+      sameBundle(record.scope.bundle, expected.bundle) &&
+      sameDigests(actualDigests, expected.contentDigests)
+    );
+  }
+
+  contentProtocolFor(
+    grant: ActiveRenderGrant,
+    digest: string,
+  ): "media" | "resource" | undefined {
+    if (this.#findContent(grant, "resource", digest) !== undefined) {
+      return "resource";
+    }
+    return this.#findContent(grant, "media", digest) === undefined
+      ? undefined
+      : "media";
   }
 
   hasContent(
@@ -333,6 +378,12 @@ function snapshotScope(value: unknown): RenderGrantScope {
     m3Limits.downloadBytes,
     m3Limits.downloadBytes,
   );
+  const resourceDigests = new Set(
+    resources.contents.map(({ digest }) => digest),
+  );
+  if (media.contents.some(({ digest }) => resourceDigests.has(digest))) {
+    throw invalidGrant();
+  }
   if (media.totalBytes > m3Limits.downloadBytes - resources.totalBytes) {
     throw invalidGrant();
   }
@@ -347,6 +398,76 @@ function snapshotScope(value: unknown): RenderGrantScope {
     resources: resources.contents,
     taskId: scope.taskId,
   });
+}
+
+function snapshotRequestScope(value: unknown): RenderGrantRequestScope {
+  const scope = dataObject(value, [
+    "bundle",
+    "contentDigests",
+    "purpose",
+    "taskId",
+  ]);
+  const bundle = dataObject(scope.bundle, ["digest", "id", "version"]);
+  if (
+    typeof bundle.digest !== "string" ||
+    !sha256Pattern.test(bundle.digest) ||
+    typeof bundle.id !== "string" ||
+    !bundleIdPattern.test(bundle.id) ||
+    typeof bundle.version !== "string" ||
+    !versionPattern.test(bundle.version) ||
+    (scope.purpose !== "frame" && scope.purpose !== "preview") ||
+    typeof scope.taskId !== "string" ||
+    !taskIdSchema.safeParse(scope.taskId).success
+  ) {
+    throw invalidGrant();
+  }
+  return Object.freeze({
+    bundle: Object.freeze({
+      digest: bundle.digest,
+      id: bundle.id,
+      version: bundle.version,
+    }),
+    contentDigests: snapshotDigests(scope.contentDigests),
+    purpose: scope.purpose,
+    taskId: scope.taskId,
+  });
+}
+
+function snapshotDigests(value: unknown): readonly string[] {
+  if (
+    !Array.isArray(value) ||
+    isProxy(value) ||
+    Object.getPrototypeOf(value) !== Array.prototype
+  ) {
+    throw invalidGrant();
+  }
+  const descriptors = Object.getOwnPropertyDescriptors(value);
+  const ownKeys = Reflect.ownKeys(descriptors);
+  if (
+    ownKeys.length !== value.length + 1 ||
+    ownKeys.some((key) => typeof key !== "string")
+  ) {
+    throw invalidGrant();
+  }
+  const digests: string[] = [];
+  const unique = new Set<string>();
+  for (let index = 0; index < value.length; index += 1) {
+    const descriptor = descriptors[String(index)];
+    const digest =
+      descriptor !== undefined && "value" in descriptor
+        ? descriptor.value
+        : undefined;
+    if (
+      typeof digest !== "string" ||
+      !sha256Pattern.test(digest) ||
+      unique.has(digest)
+    ) {
+      throw invalidGrant();
+    }
+    unique.add(digest);
+    digests.push(digest);
+  }
+  return Object.freeze(digests.sort());
 }
 
 interface ContentSnapshot {
@@ -467,11 +588,30 @@ function sameScope(left: RenderGrantScope, right: RenderGrantScope): boolean {
   return (
     left.taskId === right.taskId &&
     left.purpose === right.purpose &&
-    left.bundle.id === right.bundle.id &&
-    left.bundle.version === right.bundle.version &&
-    left.bundle.digest === right.bundle.digest &&
+    sameBundle(left.bundle, right.bundle) &&
     sameContents(left.resources, right.resources) &&
     sameContents(left.media, right.media)
+  );
+}
+
+function sameBundle(
+  left: RenderBundleIdentity,
+  right: RenderBundleIdentity,
+): boolean {
+  return (
+    left.id === right.id &&
+    left.version === right.version &&
+    left.digest === right.digest
+  );
+}
+
+function sameDigests(
+  left: readonly string[],
+  right: readonly string[],
+): boolean {
+  return (
+    left.length === right.length &&
+    left.every((digest, index) => digest === right[index])
   );
 }
 

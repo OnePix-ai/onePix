@@ -36,15 +36,35 @@ export interface RenderHostContent {
   readonly mediaType: string;
 }
 
+export type RenderHostPath = "host.css" | "host.js" | "index.html";
+
 export interface RenderHostPort {
-  read(path: "index.html"): Promise<RenderHostContent>;
+  read(path: RenderHostPath): Promise<RenderHostContent>;
+}
+
+export interface RenderBootstrapPort {
+  read(): Promise<RenderHostContent>;
+}
+
+interface RenderGatewayDelegates {
+  readonly bundle: ProtocolHandler;
+  readonly media: ProtocolHandler;
+  readonly resource: ProtocolHandler;
 }
 
 interface RenderProtocolDependencies {
+  readonly delegates?: RenderGatewayDelegates;
   readonly grant: ActiveRenderGrant;
   readonly registry: RenderGrantRegistry;
+  readonly renderBootstrap?: RenderBootstrapPort;
   readonly renderHost?: RenderHostPort;
 }
+
+const renderHostPaths = new Set<RenderHostPath>([
+  "host.css",
+  "host.js",
+  "index.html",
+]);
 
 export function createRenderProtocolHandler(
   dependencies: RenderProtocolDependencies,
@@ -61,31 +81,103 @@ export function createRenderProtocolHandler(
     if (parsed.status !== "ok") {
       return protocolResponse(parsed.status === "malformed" ? 400 : 404);
     }
+    if (dependencies.registry.bundleFor(dependencies.grant) === undefined) {
+      return protocolResponse(404);
+    }
+
+    const staticPath = staticRenderHostPath(parsed.segments);
+    if (staticPath !== undefined && dependencies.renderHost !== undefined) {
+      return serveRenderHostContent(
+        dependencies,
+        () => dependencies.renderHost!.read(staticPath),
+        request,
+      );
+    }
     if (
-      parsed.segments.length !== 1 ||
-      parsed.segments[0] !== "index.html" ||
-      dependencies.registry.bundleFor(dependencies.grant) === undefined ||
-      dependencies.renderHost === undefined
+      parsed.segments.length === 2 &&
+      parsed.segments[0] === "render" &&
+      parsed.segments[1] === "manifest.json" &&
+      dependencies.renderBootstrap !== undefined
+    ) {
+      return serveRenderHostContent(
+        dependencies,
+        () => dependencies.renderBootstrap!.read(),
+        request,
+      );
+    }
+    if (
+      parsed.segments[0] !== "render" ||
+      dependencies.delegates === undefined
     ) {
       return protocolResponse(404);
     }
-    try {
-      const content = snapshotRenderHostContent(
-        await dependencies.renderHost.read("index.html"),
+
+    const route = parsed.segments[1];
+    const gatewaySegments = parsed.segments.slice(2);
+    if (route === "bundle" && gatewaySegments.length > 0) {
+      return dependencies.delegates.bundle(
+        delegatedRequest(
+          request,
+          `onepix-template://bundle/${encodeSegments(gatewaySegments)}`,
+        ),
       );
-      const bytes = copySnapshot(content.bytes);
-      if (dependencies.registry.bundleFor(dependencies.grant) === undefined) {
-        return protocolResponse(404);
-      }
-      return bytesResponse(
-        bytes,
-        content.mediaType,
-        request,
-        false,
+    }
+    if (
+      (route === "resource" || route === "media") &&
+      gatewaySegments.length === 1
+    ) {
+      const scheme =
+        route === "resource" ? "onepix-resource" : "onepix-media";
+      return dependencies.delegates[route](
+        delegatedRequest(
+          request,
+          `${scheme}://${route}/${encodeSegments(gatewaySegments)}`,
+        ),
       );
-    } catch {
+    }
+    return protocolResponse(404);
+  };
+}
+
+function staticRenderHostPath(
+  segments: readonly string[],
+): RenderHostPath | undefined {
+  const candidate = segments.length === 1 ? segments[0] : undefined;
+  return candidate !== undefined &&
+    renderHostPaths.has(candidate as RenderHostPath)
+    ? (candidate as RenderHostPath)
+    : undefined;
+}
+
+async function serveRenderHostContent(
+  dependencies: RenderProtocolDependencies,
+  read: () => Promise<RenderHostContent>,
+  request: ProtocolRequest,
+): Promise<Response> {
+  try {
+    const content = snapshotRenderHostContent(await read());
+    const bytes = copySnapshot(content.bytes);
+    if (dependencies.registry.bundleFor(dependencies.grant) === undefined) {
       return protocolResponse(404);
     }
+    return bytesResponse(bytes, content.mediaType, request, false);
+  } catch {
+    return protocolResponse(404);
+  }
+}
+
+function encodeSegments(segments: readonly string[]): string {
+  return segments.map((segment) => encodeURIComponent(segment)).join("/");
+}
+
+function delegatedRequest(
+  request: ProtocolRequest,
+  url: string,
+): ProtocolRequest {
+  return {
+    ...(request.headers === undefined ? {} : { headers: request.headers }),
+    ...(request.method === undefined ? {} : { method: request.method }),
+    url,
   };
 }
 

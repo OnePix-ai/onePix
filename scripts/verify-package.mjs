@@ -13,6 +13,9 @@ const REQUIRED_ASAR_ENTRIES = [
   "out/main/utility.js",
   "out/preload/index.mjs",
   "out/renderer/index.html",
+  "out/renderer/render-window/host.css",
+  "out/renderer/render-window/host.js",
+  "out/renderer/render-window/index.html",
 ];
 const ALLOWED_ASAR_DIRECTORIES = new Set([
   "out",
@@ -21,9 +24,10 @@ const ALLOWED_ASAR_DIRECTORIES = new Set([
   "out/preload",
   "out/renderer",
   "out/renderer/assets",
+  "out/renderer/render-window",
 ]);
-const ALLOWED_ASAR_FILE = /^(?:package\.json|out\/main\/(?:index|utility)\.js|out\/main\/chunks\/[A-Za-z0-9_-]+\.js|out\/preload\/index\.mjs|out\/renderer\/index\.html|out\/renderer\/assets\/[A-Za-z0-9_.-]+\.(?:css|js))$/u;
-const ALLOWED_UNPACKED_FILE = /^out\/renderer\/(?:index\.html|assets\/[A-Za-z0-9_.-]+\.(?:css|js))$/u;
+const ALLOWED_ASAR_FILE = /^(?:package\.json|out\/main\/(?:index|utility)\.js|out\/main\/chunks\/[A-Za-z0-9_-]+\.js|out\/preload\/index\.mjs|out\/renderer\/index\.html|out\/renderer\/assets\/[A-Za-z0-9_.-]+\.(?:css|js)|out\/renderer\/render-window\/(?:host\.(?:css|js)|index\.html))$/u;
+const ALLOWED_UNPACKED_FILE = /^out\/renderer\/(?:index\.html|assets\/[A-Za-z0-9_.-]+\.(?:css|js)|render-window\/(?:host\.(?:css|js)|index\.html))$/u;
 const PYTHON_SOURCE_NAME = /\.(?:py|pyc|pyd|pyo|pyw)$/iu;
 const PYTHON_RUNTIME_NAME = /^(?:(?:lib)?python(?:w)?(?:\d+(?:[._]?\d+)*)?(?:\.exe|\.dll|\.dylib|\.so(?:\.\d+)*|\.zip)?|py(?:\.exe)?|pyvenv\.cfg)$/iu;
 const PYTHON_RUNTIME_DIRECTORY = /^(?:__pycache__|dist-packages|site-packages)$/iu;

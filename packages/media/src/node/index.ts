@@ -97,3 +97,8 @@ export {
   type ReviewedDownloadTarget,
   type VerifiedDownloadAdapterOptions,
 } from "./download-adapter.js";
+export {
+  inspectPng,
+  type ExpectedPng,
+  type PngInspection,
+} from "./png-inspection.js";

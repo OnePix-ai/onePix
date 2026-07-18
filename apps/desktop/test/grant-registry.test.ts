@@ -313,6 +313,58 @@ describe("RenderGrantRegistry", () => {
     expect(registry.hasContent(active, "media", mediaDigest)).toBe(false);
   });
 
+  it("matches the complete request scope and projects each digest to one protocol", () => {
+    const { registry } = registryAt();
+    const expected = scope();
+    const active = registry.consume(
+      registry.issue(expected, 5_000),
+      expected,
+    )!;
+
+    expect(
+      registry.matchesRequestScope(active, {
+        bundle: expected.bundle,
+        contentDigests: [mediaDigest, resourceDigest],
+        purpose: expected.purpose,
+        taskId: expected.taskId,
+      }),
+    ).toBe(true);
+    expect(registry.contentProtocolFor(active, resourceDigest)).toBe(
+      "resource",
+    );
+    expect(registry.contentProtocolFor(active, mediaDigest)).toBe("media");
+    expect(registry.contentProtocolFor(active, "f".repeat(64))).toBeUndefined();
+
+    for (const candidate of [
+      {
+        bundle: expected.bundle,
+        contentDigests: [resourceDigest],
+        purpose: expected.purpose,
+        taskId: expected.taskId,
+      },
+      {
+        bundle: expected.bundle,
+        contentDigests: [mediaDigest, resourceDigest],
+        purpose: "frame" as const,
+        taskId: expected.taskId,
+      },
+      {
+        bundle: expected.bundle,
+        contentDigests: [mediaDigest, resourceDigest],
+        purpose: expected.purpose,
+        taskId: "task_01j11111111111111111111111",
+      },
+      {
+        bundle: { ...expected.bundle, digest: "f".repeat(64) },
+        contentDigests: [mediaDigest, resourceDigest],
+        purpose: expected.purpose,
+        taskId: expected.taskId,
+      },
+    ]) {
+      expect(registry.matchesRequestScope(active, candidate)).toBe(false);
+    }
+  });
+
   it("revokes an issued token before activation", () => {
     const { registry } = registryAt();
     const token = registry.issue(scope(), 5_000);
@@ -573,7 +625,7 @@ describe("RenderGrantRegistry", () => {
     );
   });
 
-  it("allows one digest in both protocols while preserving lookup and aggregate budget", () => {
+  it("rejects one digest declared in both protocol scopes", () => {
     const sharedDigest = resourceDigest;
     const resources = Array.from({ length: 3 }, (_, index) => ({
       digest: index === 0 ? sharedDigest : `${index}`.repeat(64),
@@ -588,38 +640,9 @@ describe("RenderGrantRegistry", () => {
       target: "media-shared",
     };
     const acceptedScope = scope({ media: [mediaAtLimit], resources });
-    const accepted = registryAt().registry;
-    const active = accepted.consume(
-      accepted.issue(acceptedScope, 1_000),
-      acceptedScope,
-    );
-
-    expect(active).toBeDefined();
-    expect(
-      accepted.withContent(
-        active!,
-        "resource",
-        sharedDigest,
-        (target) => target,
-      ),
-    ).toBe("resource-0");
-    expect(
-      accepted.withContent(
-        active!,
-        "media",
-        sharedDigest,
-        (target) => target,
-      ),
-    ).toBe("media-shared");
 
     expect(() =>
-      registryAt().registry.issue(
-        scope({
-          media: [{ ...mediaAtLimit, size: mediaAtLimit.size + 1 }],
-          resources,
-        }),
-        1_000,
-      ),
+      registryAt().registry.issue(acceptedScope, 1_000),
     ).toThrow("Invalid render grant");
   });
 

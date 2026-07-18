@@ -404,8 +404,14 @@ describe("scoped render protocols", () => {
     overrides: {
       clockNow?: number;
       content?: VerifiedContentPort;
+      renderBootstrap?: {
+        read(): Promise<{
+          readonly bytes: Uint8Array;
+          readonly mediaType: string;
+        }>;
+      };
       renderHost?: {
-        read(path: "index.html"): Promise<{
+        read(path: "host.css" | "host.js" | "index.html"): Promise<{
           readonly bytes: Uint8Array;
           readonly mediaType: string;
         }>;
@@ -460,13 +466,32 @@ describe("scoped render protocols", () => {
       content,
       grant,
       registry,
-      renderHost:
-        overrides.renderHost ??
+      renderBootstrap:
+        overrides.renderBootstrap ??
         {
           async read() {
             return {
-              bytes: new TextEncoder().encode("<!doctype html>"),
-              mediaType: "text/html; charset=utf-8",
+              bytes: new TextEncoder().encode(
+                '{"entry":"index.html","schemaVersion":1}',
+              ),
+              mediaType: "application/json",
+            };
+          },
+        },
+      renderHost:
+        overrides.renderHost ??
+        {
+          async read(path) {
+            return {
+              bytes: new TextEncoder().encode(
+                path === "index.html" ? "<!doctype html>" : path,
+              ),
+              mediaType:
+                path === "index.html"
+                  ? "text/html; charset=utf-8"
+                  : path === "host.css"
+                    ? "text/css"
+                    : "text/javascript",
             };
           },
         },
@@ -534,6 +559,117 @@ describe("scoped render protocols", () => {
     expect(await firstTemplate.text()).toBe("<main>verified</main>");
     expect(await secondTemplate.text()).toBe("<main>verified</main>");
     expect(firstTemplate.headers.get("cache-control")).toBe("no-store");
+  });
+
+  it("serves exact app-owned files and delegates the same-origin grant gateway to existing scoped handlers", async () => {
+    const current = setup();
+
+    const responses = await Promise.all([
+      requestScoped(
+        current.handlers,
+        "onepix-render",
+        "onepix-render://host/host.js",
+      ),
+      requestScoped(
+        current.handlers,
+        "onepix-render",
+        "onepix-render://host/host.css",
+      ),
+      requestScoped(
+        current.handlers,
+        "onepix-render",
+        "onepix-render://host/render/manifest.json",
+      ),
+      requestScoped(
+        current.handlers,
+        "onepix-render",
+        "onepix-render://host/render/bundle/index.html",
+      ),
+      requestScoped(
+        current.handlers,
+        "onepix-render",
+        `onepix-render://host/render/resource/${resourceDigest}`,
+      ),
+      requestScoped(
+        current.handlers,
+        "onepix-render",
+        `onepix-render://host/render/media/${mediaDigest}`,
+        { headers: new Headers({ range: "bytes=2-5" }) },
+      ),
+    ]);
+    const bodies = await Promise.all(
+      responses.map((response) => response.text()),
+    );
+
+    expect(bodies).toEqual([
+      "host.js",
+      "host.css",
+      '{"entry":"index.html","schemaVersion":1}',
+      "<main>verified</main>",
+      "resource-snapshot",
+      "2345",
+    ]);
+    expect(responses[0]!.headers.get("content-type")).toBe("text/javascript");
+    expect(responses[5]!.status).toBe(206);
+    expect(current.closes()).toBe(2);
+    for (let index = 0; index < responses.length; index += 1) {
+      expect(responses[index]!.headers.get("cache-control")).toBe("no-store");
+      expect(bodies[index]).not.toContain("BwcHBw");
+      expect(bodies[index]).not.toContain("resource-target");
+      expect(bodies[index]).not.toContain("media-target");
+    }
+  });
+
+  it.each([
+    "onepix-render://host/render",
+    "onepix-render://host/render/",
+    "onepix-render://host/render/unknown",
+    "onepix-render://host/render/manifest.json/extra",
+    "onepix-render://host/render/bundle",
+    "onepix-render://host/render/bundle/%2e%2e/host.js",
+    "onepix-render://host/render/resource/not-a-digest",
+    "onepix-render://host/render/media/not-a-digest",
+    "onepix-render://host/assets/unreviewed.js",
+    "onepix-render://other/render/manifest.json",
+  ])("fails closed for a non-allowlisted render gateway URL: %s", async (url) => {
+    const response = await requestScoped(
+      setup().handlers,
+      "onepix-render",
+      url,
+    );
+
+    expect([400, 404]).toContain(response.status);
+  });
+
+  it("disables and revokes every gateway route before unhandling residual scoped handlers", async () => {
+    const protocol = new FakeProtocol();
+    const dependencies = setup();
+    const registration = registerScopedProtocolHandlers(protocol, {
+      grant: dependencies.grant,
+      registry: dependencies.registry,
+      renderBootstrap: {
+        async read() {
+          return {
+            bytes: new TextEncoder().encode('{"schemaVersion":1}'),
+            mediaType: "application/json",
+          };
+        },
+      },
+    });
+    const residual = protocol.handlers.get("onepix-render");
+
+    registration.disable();
+
+    expect(protocol.handlers.size).toBe(4);
+    expect(
+      dependencies.registry.bundleFor(dependencies.grant),
+    ).toBeUndefined();
+    await expect(
+      residual?.({ url: "onepix-render://host/render/manifest.json" }),
+    ).resolves.toMatchObject({ status: 404 });
+
+    registration.dispose();
+    expect(protocol.handlers).toEqual(new Map());
   });
 
   it("loads templates only through the exact verified bundle identity and rechecks the manifest", async () => {
@@ -2017,14 +2153,18 @@ describe("privileged protocol schemes", () => {
     }
   });
 
-  it("keeps all content schemes standard, secure, read-only, and non-CORS", async () => {
+  it("enables same-origin Fetch only for the render host and keeps every scheme non-CORS", async () => {
     expect(privilegedProtocolSchemes).toEqual([
       {
         privileges: { secure: true, standard: true },
         scheme: "onepix",
       },
       {
-        privileges: { secure: true, standard: true },
+        privileges: {
+          secure: true,
+          standard: true,
+          supportFetchAPI: true,
+        },
         scheme: "onepix-render",
       },
       {
@@ -2043,8 +2183,22 @@ describe("privileged protocol schemes", () => {
     for (const entry of privilegedProtocolSchemes) {
       expect(entry.privileges).not.toHaveProperty("corsEnabled");
       expect(entry.privileges).not.toHaveProperty("bypassCSP");
-      expect(entry.privileges).not.toHaveProperty("supportFetchAPI");
       expect(entry.privileges).not.toHaveProperty("allowServiceWorkers");
+    }
+    expect(
+      privilegedProtocolSchemes.find(({ scheme }) => scheme === "onepix-render")
+        ?.privileges,
+    ).toHaveProperty("supportFetchAPI", true);
+    for (const scheme of [
+      "onepix",
+      "onepix-template",
+      "onepix-resource",
+      "onepix-media",
+    ]) {
+      expect(
+        privilegedProtocolSchemes.find((entry) => entry.scheme === scheme)
+          ?.privileges,
+      ).not.toHaveProperty("supportFetchAPI");
     }
 
     const source = await readFile(

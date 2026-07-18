@@ -115,10 +115,26 @@ async function createArchiveFixture(
     writeFile(join(archiveSource, "out", "main", "index.js"), "export {};", "utf8"),
     writeFile(join(archiveSource, "out", "main", "utility.js"), "export {};", "utf8"),
     writeFile(join(archiveSource, "out", "preload", "index.mjs"), "export {};", "utf8"),
-    writeFile(join(archiveSource, "out", "renderer", "index.html"), "<main />", "utf8"),
+    writeRendererEntries(archiveSource),
   ]);
   await createPackage(archiveSource, archivePath);
   return { archivePath, archiveSource, fixtureRoot };
+}
+
+async function writeRendererEntries(root: string): Promise<void> {
+  const renderWindow = join(
+    root,
+    "out",
+    "renderer",
+    "render-window",
+  );
+  await mkdir(renderWindow, { recursive: true });
+  await Promise.all([
+    writeFile(join(root, "out", "renderer", "index.html"), "<main />", "utf8"),
+    writeFile(join(renderWindow, "index.html"), "<main />", "utf8"),
+    writeFile(join(renderWindow, "host.js"), "export {};", "utf8"),
+    writeFile(join(renderWindow, "host.css"), "body{}", "utf8"),
+  ]);
 }
 
 async function removeArchiveFixture(fixture: ArchiveFixture): Promise<void> {
@@ -179,6 +195,9 @@ describe("desktop package configuration", () => {
       ["out", "main", "utility.js", "export {};"],
       ["out", "preload", "index.mjs", "export {};"],
       ["out", "renderer", "index.html", "<main />"],
+      ["out", "renderer", join("render-window", "index.html"), "<main />"],
+      ["out", "renderer", join("render-window", "host.js"), "export {};"],
+      ["out", "renderer", join("render-window", "host.css"), "body{}"],
     ] as const;
 
     try {
@@ -421,7 +440,7 @@ ${cleanupScript}
       ),
       writeFile(join(archiveSource, "out", "main", "utility.js"), "export {};", "utf8"),
       writeFile(join(archiveSource, "out", "preload", "index.mjs"), "export {};", "utf8"),
-      writeFile(join(archiveSource, "out", "renderer", "index.html"), "<main />", "utf8"),
+      writeRendererEntries(archiveSource),
     ]);
     await createPackage(archiveSource, archivePath);
 
@@ -458,7 +477,7 @@ ${cleanupScript}
       writeFile(join(archiveSource, "out", "main", "index.js"), "export {};", "utf8"),
       writeFile(join(archiveSource, "out", "main", "utility.js"), "export {};", "utf8"),
       writeFile(join(archiveSource, "out", "preload", "index.mjs"), "export {};", "utf8"),
-      writeFile(join(archiveSource, "out", "renderer", "index.html"), "<main />", "utf8"),
+      writeRendererEntries(archiveSource),
       writeFile(
         join(fixtureRoot, "LICENSES.chromium.html"),
         "Includes software maintained by the Python Software Foundation.",
@@ -499,7 +518,7 @@ ${cleanupScript}
       writeFile(join(archiveSource, "out", "main", "index.js"), "export {};", "utf8"),
       writeFile(join(archiveSource, "out", "main", "utility.js"), "export {};", "utf8"),
       writeFile(join(archiveSource, "out", "preload", "index.mjs"), "export {};", "utf8"),
-      writeFile(join(archiveSource, "out", "renderer", "index.html"), "<main />", "utf8"),
+      writeRendererEntries(archiveSource),
       writeFile(
         join(archiveSource, "node_modules", "unused", "index.js"),
         "export const unused = true;",

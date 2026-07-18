@@ -12,6 +12,7 @@ import { createMediaProtocolHandler } from "./media-protocol.js";
 import {
   createRenderProtocolHandler,
   protocolResponse,
+  type RenderBootstrapPort,
   type RenderHostPort,
 } from "./render-protocol.js";
 import {
@@ -28,11 +29,14 @@ export {
   type ActiveRenderGrant,
   type RenderBundleIdentity,
   type RenderGrantContent,
+  type RenderGrantRequestScope,
   type RenderGrantScope,
 } from "./grant-registry.js";
 export {
   createRenderProtocolHandler,
+  type RenderBootstrapPort,
   type RenderHostContent,
+  type RenderHostPath,
   type RenderHostPort,
 } from "./render-protocol.js";
 export {
@@ -53,7 +57,11 @@ export const privilegedProtocolSchemes = [
     scheme: "onepix",
   }),
   Object.freeze({
-    privileges: Object.freeze({ secure: true, standard: true }),
+    privileges: Object.freeze({
+      secure: true,
+      standard: true,
+      supportFetchAPI: true,
+    }),
     scheme: "onepix-render",
   }),
   Object.freeze({
@@ -79,6 +87,7 @@ export interface ScopedProtocolDependencies {
   readonly content?: VerifiedContentPort;
   readonly grant: ActiveRenderGrant;
   readonly registry: RenderGrantRegistry;
+  readonly renderBootstrap?: RenderBootstrapPort;
   readonly renderHost?: RenderHostPort;
   readonly templateLoader?: VerifiedTemplateBundleLoader;
 }
@@ -88,6 +97,10 @@ export interface ScopedProtocolHandlers {
   readonly "onepix-render": ProtocolHandler;
   readonly "onepix-resource": ProtocolHandler;
   readonly "onepix-template": ProtocolHandler;
+}
+
+export interface ScopedProtocolRegistration extends ProtocolRegistration {
+  disable(): void;
 }
 
 const scopedSchemes = [
@@ -102,11 +115,21 @@ const pendingCleanup = new WeakMap<ProtocolAdapter, Set<() => void>>();
 export function createScopedProtocolHandlers(
   dependencies: ScopedProtocolDependencies,
 ): ScopedProtocolHandlers {
+  const media = createMediaProtocolHandler(dependencies);
+  const resource = createResourceProtocolHandler(dependencies);
+  const template = createTemplateProtocolHandler(dependencies);
   return Object.freeze({
-    "onepix-media": createMediaProtocolHandler(dependencies),
-    "onepix-render": createRenderProtocolHandler(dependencies),
-    "onepix-resource": createResourceProtocolHandler(dependencies),
-    "onepix-template": createTemplateProtocolHandler(dependencies),
+    "onepix-media": media,
+    "onepix-render": createRenderProtocolHandler({
+      ...dependencies,
+      delegates: {
+        bundle: template,
+        media,
+        resource,
+      },
+    }),
+    "onepix-resource": resource,
+    "onepix-template": template,
   });
 }
 
@@ -114,7 +137,7 @@ export function createScopedProtocolHandlers(
 export function registerScopedProtocolHandlers(
   protocol: ProtocolAdapter,
   dependencies: ScopedProtocolDependencies,
-): ProtocolRegistration {
+): ScopedProtocolRegistration {
   let enabled = true;
   const disable = (): void => {
     if (!enabled) {
@@ -155,6 +178,7 @@ export function registerScopedProtocolHandlers(
     throw new Error("Protocol handler registration failed");
   }
   return {
+    disable,
     dispose(): void {
       disable();
       if (!releaseAll(protocol, installed)) {

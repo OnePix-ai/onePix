@@ -53,12 +53,21 @@ describe("desktop toolchain", () => {
     });
     expect(normalizeInputs(rendererInputs)).toEqual({
       index: "apps/desktop/src/renderer/index.html",
+      "render-window": "apps/desktop/src/render-window/index.html",
     });
     for (const input of [mainInputs, preloadInputs, rendererInputs]) {
       for (const [, path] of inputEntries(input)) {
         expect(existsSync(path)).toBe(true);
       }
     }
+    expect(
+      relative(process.cwd(), electronViteConfig.renderer?.root ?? "")
+        .split(sep)
+        .join("/"),
+    ).toBe("apps/desktop/src");
+    expect(pluginNames(electronViteConfig.renderer?.plugins)).toContain(
+      "onepix-renderer-output-layout",
+    );
   });
 
   it("bundles source-only workspace packages into Electron runtime entries", () => {
@@ -66,13 +75,66 @@ describe("desktop toolchain", () => {
       "@onepix/application",
       "@onepix/contracts",
       "@onepix/domain",
+      "@onepix/media",
       "@onepix/persistence",
       "@onepix/pipelines",
+      "@onepix/resources",
     ]);
     expect(externalizeExcludes(electronViteConfig.preload?.build?.externalizeDeps)).toEqual([
       "@onepix/contracts",
       "@onepix/domain",
     ]);
+  });
+
+  it("emits exact allowlisted RenderWindow host asset paths", () => {
+    const output = electronViteConfig.renderer?.build?.rollupOptions?.output;
+    if (output === undefined || Array.isArray(output)) {
+      throw new TypeError("Renderer output options are unavailable");
+    }
+    if (typeof output.assetFileNames !== "function") {
+      throw new TypeError("Renderer asset naming callback is unavailable");
+    }
+    expect(
+      output.assetFileNames({ names: ["render-window.css"] } as never),
+    ).toBe("render-window/host.css");
+
+    const plugin = collectPlugins(electronViteConfig.renderer?.plugins).find(
+      (candidate) => candidate.name === "onepix-renderer-output-layout",
+    );
+    if (plugin === undefined || typeof plugin.generateBundle !== "function") {
+      throw new TypeError("Renderer output layout hook is unavailable");
+    }
+    const bundle: Record<string, BundleAssetFixture> = {
+      "renderer/index.html": {
+        fileName: "renderer/index.html",
+        source: '<script src="../assets/app.js"></script>',
+        type: "asset",
+      },
+      "render-window/index.html": {
+        fileName: "render-window/index.html",
+        source:
+          '<script src="../render-window/host.js"></script>' +
+          '<link href="../render-window/host.css">',
+        type: "asset",
+      },
+    };
+    plugin.generateBundle.call(
+      {
+        error(message: unknown): never {
+          throw message instanceof Error ? message : new Error(String(message));
+        },
+      },
+      {},
+      bundle,
+      false,
+    );
+
+    expect(bundle["render-window/index.html"]?.source).toBe(
+      '<script src="./host.js"></script><link href="./host.css">',
+    );
+    expect(bundle["index.html"]?.source).toBe(
+      '<script src="./assets/app.js"></script>',
+    );
   });
 });
 
@@ -98,4 +160,39 @@ function normalizeInputs(input: unknown): Record<string, string> {
       relative(process.cwd(), path).split(sep).join("/"),
     ]),
   );
+}
+
+function pluginNames(value: unknown): string[] {
+  return collectPlugins(value).map((plugin) => plugin.name);
+}
+
+interface BundleAssetFixture {
+  fileName: string;
+  source: string;
+  type: "asset";
+}
+
+interface PluginFixture {
+  generateBundle?: (
+    this: { error(message: unknown): never },
+    options: unknown,
+    bundle: Record<string, BundleAssetFixture>,
+    isWrite: boolean,
+  ) => void;
+  name: string;
+}
+
+function collectPlugins(value: unknown): PluginFixture[] {
+  if (Array.isArray(value)) {
+    return value.flatMap((item) => collectPlugins(item));
+  }
+  if (
+    value !== null &&
+    typeof value === "object" &&
+    "name" in value &&
+    typeof value.name === "string"
+  ) {
+    return [value as PluginFixture];
+  }
+  return [];
 }
