@@ -508,6 +508,52 @@ describe("MediaProcessSupervisor", () => {
     expect(await readFile(candidate, "utf8")).toBe("partial");
   });
 
+  it("persists the candidate marker before rename and the workspace after handoff", async () => {
+    const workspaceRoot = await makeWorkspace();
+    const cwd = join(workspaceRoot, "work");
+    const candidateRoot = join(workspaceRoot, "candidate-run");
+    const candidate = join(candidateRoot, "candidate.mp4");
+    await mkdir(cwd);
+    await mkdir(candidateRoot, { mode: 0o700 });
+    await writeFile(candidate, "partial", "utf8");
+    const controller = new AbortController();
+    controller.abort();
+    const events: string[] = [];
+    const supervisor = new MediaProcessSupervisor(
+      {
+        runtime: runtimeUsingNode(),
+        workspaceRoot,
+      },
+      {
+        persistCandidateRoot: async (path) => {
+          events.push(`persist-root:${path}`);
+        },
+        renameCandidateRoot: async (source, destination) => {
+          events.push(`rename:${source}:${destination}`);
+          await renamePath(source, destination);
+        },
+        persistQuarantineRename: async (workspace, quarantine) => {
+          events.push(`persist-workspace:${workspace}:${quarantine}`);
+        },
+      },
+    );
+
+    const result = await supervisor.run({
+      ...validRequest(cwd),
+      candidatePaths: [candidate],
+      candidateRoot,
+      signal: controller.signal,
+    });
+
+    expect(result.ok).toBe(false);
+    expect(events).toHaveLength(3);
+    expect(events[0]).toBe(
+      `persist-root:${join(await realpath(workspaceRoot), "candidate-run")}`,
+    );
+    expect(events[1]).toMatch(/^rename:.*candidate-run:.*\.onepix-candidate-cleanup-/u);
+    expect(events[2]).toMatch(/^persist-workspace:.*:.*\.onepix-candidate-cleanup-/u);
+  });
+
   it("times out once, terminates gracefully, and cleans owned candidates without retry", async () => {
     const workspaceRoot = await makeWorkspace();
     const cwd = join(workspaceRoot, "work");
@@ -855,10 +901,13 @@ describe("MediaProcessSupervisor", () => {
 
     expect(script).toContain("Get-CimInstance Win32_Process");
     expect(script).toContain("Expand-OwnedProcesses");
+    expect(script).toContain("CreationDate");
+    expect(script).toContain("Dictionary[uint32,string]");
     expect(script).toContain("[uint32]42");
     expect(script).toContain("Start-Sleep -Milliseconds 1500");
     expect(script).toContain("Stop-Process");
     expect(script).not.toMatch(/taskkill|cmd(?:\\.exe)?|\\bshell\\b/iu);
+    expect(script).not.toContain("HashSet");
     expect(() => createWindowsProcessTreeTerminationScript(-1)).toThrow(
       /PID/iu,
     );

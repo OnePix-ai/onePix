@@ -35,6 +35,8 @@ export {
   terminateProcessTree,
   type MediaProcessExecutable,
   type MediaProcessFailure,
+  type MediaProcessPersistCandidateRoot,
+  type MediaProcessPersistQuarantineRename,
   type MediaProcessResult,
   type MediaProcessRenameCandidateRoot,
   type MediaProcessRunRequest,

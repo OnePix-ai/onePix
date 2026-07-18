@@ -60,10 +60,21 @@ export type MediaProcessSpawn = (
 ) => SupervisedChild;
 
 export interface MediaProcessSupervisorDependencies {
+  readonly persistCandidateRoot?: MediaProcessPersistCandidateRoot;
+  readonly persistQuarantineRename?: MediaProcessPersistQuarantineRename;
   readonly renameCandidateRoot?: MediaProcessRenameCandidateRoot;
   readonly spawn?: MediaProcessSpawn;
   readonly terminateProcessTree?: MediaProcessTerminateTree;
 }
+
+export type MediaProcessPersistCandidateRoot = (
+  candidateRoot: string,
+) => Promise<void>;
+
+export type MediaProcessPersistQuarantineRename = (
+  workspaceRoot: string,
+  quarantinePath: string,
+) => Promise<void>;
 
 export type MediaProcessRenameCandidateRoot = (
   source: string,
@@ -144,6 +155,8 @@ export type SupervisedChild = ChildProcessByStdio<null, Readable, Readable>;
 export class MediaProcessSupervisor {
   readonly #ffmpegPath: string;
   readonly #ffprobePath: string;
+  readonly #persistCandidateRoot: MediaProcessPersistCandidateRoot;
+  readonly #persistQuarantineRename: MediaProcessPersistQuarantineRename;
   readonly #renameCandidateRoot: MediaProcessRenameCandidateRoot;
   readonly #spawn: MediaProcessSpawn;
   readonly #terminateProcessTree: MediaProcessTerminateTree;
@@ -164,6 +177,10 @@ export class MediaProcessSupervisor {
     }
     this.#ffmpegPath = options.runtime.ffmpegPath;
     this.#ffprobePath = options.runtime.ffprobePath;
+    this.#persistCandidateRoot =
+      dependencies.persistCandidateRoot ?? persistCandidateRoot;
+    this.#persistQuarantineRename =
+      dependencies.persistQuarantineRename ?? persistQuarantineRename;
     this.#renameCandidateRoot =
       dependencies.renameCandidateRoot ?? rename;
     this.#spawn = dependencies.spawn ?? defaultMediaProcessSpawn;
@@ -192,6 +209,7 @@ export class MediaProcessSupervisor {
       ownedRequest.candidateRoot,
       workspaceRoot,
       [cwd, temporaryRoot],
+      this.#persistCandidateRoot,
     );
     if (ownedRequest.signal.aborted) {
       if (
@@ -199,6 +217,7 @@ export class MediaProcessSupervisor {
           candidates,
           workspaceRoot,
           this.#renameCandidateRoot,
+          this.#persistQuarantineRename,
         ))
       ) {
         return candidateCleanupFailure(ownedRequest.correlationId);
@@ -239,6 +258,7 @@ export class MediaProcessSupervisor {
           candidates,
           workspaceRoot,
           this.#renameCandidateRoot,
+          this.#persistQuarantineRename,
         ))
       ) {
         return candidateCleanupFailure(ownedRequest.correlationId);
@@ -257,6 +277,7 @@ export class MediaProcessSupervisor {
       workspaceRoot,
       redactionRoots,
       this.#renameCandidateRoot,
+      this.#persistQuarantineRename,
       this.#terminateProcessTree,
     );
   }
@@ -293,23 +314,59 @@ export function createWindowsProcessTreeTerminationScript(
   }
   return `
 $ErrorActionPreference = 'Stop'
-$owned = [System.Collections.Generic.HashSet[uint32]]::new()
-[void]$owned.Add([uint32]${rootPid})
+$owned = [System.Collections.Generic.Dictionary[uint32,string]]::new()
+
+function Get-ProcessIdentity($candidate) {
+  return [string]$candidate.CreationDate
+}
+
+function New-ProcessIndex($processes) {
+  $index = @{}
+  foreach ($candidate in $processes) {
+    $index[[uint32]$candidate.ProcessId] = $candidate
+  }
+  return $index
+}
+
+function Test-OwnedProcess($candidate, $owned) {
+  $processId = [uint32]$candidate.ProcessId
+  return (
+    $owned.ContainsKey($processId) -and
+    $owned[$processId] -eq (Get-ProcessIdentity $candidate)
+  )
+}
 
 function Expand-OwnedProcesses($processes, $owned) {
   do {
     $changed = $false
+    $processIndex = New-ProcessIndex $processes
     foreach ($candidate in $processes) {
-      if ($owned.Contains([uint32]$candidate.ParentProcessId)) {
-        if ($owned.Add([uint32]$candidate.ProcessId)) { $changed = $true }
+      $parentId = [uint32]$candidate.ParentProcessId
+      if (!$owned.ContainsKey($parentId)) { continue }
+      $parent = $processIndex[$parentId]
+      if ($null -eq $parent -or !(Test-OwnedProcess $parent $owned)) { continue }
+      $processId = [uint32]$candidate.ProcessId
+      $identity = Get-ProcessIdentity $candidate
+      if ([string]::IsNullOrEmpty($identity)) { continue }
+      if ($owned.ContainsKey($processId)) {
+        if ($owned[$processId] -ne $identity) { continue }
+      } else {
+        $owned.Add($processId, $identity)
+        $changed = $true
       }
     }
   } while ($changed)
 }
 
 $initialProcesses = @(Get-CimInstance Win32_Process)
+$initialIndex = New-ProcessIndex $initialProcesses
+$root = $initialIndex[[uint32]${rootPid}]
+if ($null -eq $root) { exit 1 }
+$rootIdentity = Get-ProcessIdentity $root
+if ([string]::IsNullOrEmpty($rootIdentity)) { exit 1 }
+$owned.Add([uint32]${rootPid}, $rootIdentity)
 Expand-OwnedProcesses $initialProcesses $owned
-foreach ($target in @($initialProcesses | Where-Object { $owned.Contains([uint32]$_.ProcessId) })) {
+foreach ($target in @($initialProcesses | Where-Object { Test-OwnedProcess $_ $owned })) {
   Stop-Process -Id $target.ProcessId -ErrorAction SilentlyContinue
 }
 Start-Sleep -Milliseconds ${gracefulTerminationMs}
@@ -317,7 +374,7 @@ Start-Sleep -Milliseconds ${gracefulTerminationMs}
 for ($round = 0; $round -lt 8; $round++) {
   $processes = @(Get-CimInstance Win32_Process)
   Expand-OwnedProcesses $processes $owned
-  foreach ($target in @($processes | Where-Object { $owned.Contains([uint32]$_.ProcessId) })) {
+  foreach ($target in @($processes | Where-Object { Test-OwnedProcess $_ $owned })) {
     Stop-Process -Id $target.ProcessId -Force -ErrorAction SilentlyContinue
   }
   Start-Sleep -Milliseconds 100
@@ -325,7 +382,7 @@ for ($round = 0; $round -lt 8; $round++) {
 $finalProcesses = @(Get-CimInstance Win32_Process)
 $ownedCountBeforeFinal = $owned.Count
 Expand-OwnedProcesses $finalProcesses $owned
-$remaining = @($finalProcesses | Where-Object { $owned.Contains([uint32]$_.ProcessId) })
+$remaining = @($finalProcesses | Where-Object { Test-OwnedProcess $_ $owned })
 foreach ($target in $remaining) {
   Stop-Process -Id $target.ProcessId -Force -ErrorAction SilentlyContinue
 }
@@ -355,6 +412,7 @@ async function superviseChild(
   workspaceRoot: string,
   redactionRoots: readonly string[],
   renameCandidateRoot: MediaProcessRenameCandidateRoot,
+  persistRename: MediaProcessPersistQuarantineRename,
   terminateOwnedProcessTree: MediaProcessTerminateTree,
 ): Promise<MediaProcessResult> {
   let acceptingOutput = true;
@@ -392,6 +450,7 @@ async function superviseChild(
       candidates,
       workspaceRoot,
       renameCandidateRoot,
+      persistRename,
     );
     if (terminationFailed) {
       return diagnosticFailure(
@@ -432,6 +491,7 @@ async function superviseChild(
       candidates,
       workspaceRoot,
       renameCandidateRoot,
+      persistRename,
     ))
   ) {
     return candidateCleanupFailure(request.correlationId);
@@ -568,6 +628,7 @@ async function validateCandidates(
   requestedRoot: string | null,
   workspaceRoot: string,
   reservedDirectories: readonly string[],
+  persistRoot: MediaProcessPersistCandidateRoot,
 ): Promise<ValidatedCandidates> {
   if ((paths.length === 0) !== (requestedRoot === null)) {
     throw new Error(
@@ -589,6 +650,7 @@ async function validateCandidates(
     throw new Error("Media process candidate paths contain duplicates");
   }
   await createCandidateQuarantineMarker(root.canonicalPath);
+  await persistRoot(root.canonicalPath);
   return Object.freeze({
     paths: Object.freeze(canonicalPaths),
     root,
@@ -781,6 +843,7 @@ async function cleanupCandidates(
   candidates: ValidatedCandidates,
   workspaceRoot: string,
   renameCandidateRoot: MediaProcessRenameCandidateRoot,
+  persistRename: MediaProcessPersistQuarantineRename,
 ): Promise<boolean> {
   if (candidates.root === null) {
     return true;
@@ -794,11 +857,55 @@ async function cleanupCandidates(
       candidates.root.canonicalPath,
       quarantinePath,
     );
+    await persistRename(workspaceRoot, quarantinePath);
   } catch {
     return false;
   }
   // TaskMediaWorkspace owns physical deletion of the atomically isolated root.
   return true;
+}
+
+async function persistCandidateRoot(
+  candidateRoot: string,
+): Promise<void> {
+  if (process.platform === "win32") {
+    await syncFile(
+      join(candidateRoot, mediaCandidateQuarantinePolicy.markerName),
+    );
+    return;
+  }
+  await syncDirectory(candidateRoot);
+}
+
+async function persistQuarantineRename(
+  workspaceRoot: string,
+  quarantinePath: string,
+): Promise<void> {
+  if (process.platform === "win32") {
+    await syncFile(
+      join(quarantinePath, mediaCandidateQuarantinePolicy.markerName),
+    );
+    return;
+  }
+  await syncDirectory(workspaceRoot);
+}
+
+async function syncDirectory(path: string): Promise<void> {
+  const directory = await open(path, "r");
+  try {
+    await directory.sync();
+  } finally {
+    await directory.close();
+  }
+}
+
+async function syncFile(path: string): Promise<void> {
+  const file = await open(path, "r");
+  try {
+    await file.sync();
+  } finally {
+    await file.close();
+  }
 }
 
 function boundedRedactedText(
