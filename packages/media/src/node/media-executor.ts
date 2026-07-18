@@ -1,0 +1,1054 @@
+import { createHash } from "node:crypto";
+import { readFile, writeFile } from "node:fs/promises";
+import { join } from "node:path";
+
+import { PNG } from "pngjs";
+import type { ArtifactStore } from "@onepix/application";
+import type {
+  ArtifactRef,
+  RelativeArtifactPath,
+  ResourceRef,
+  TaskId,
+} from "@onepix/domain";
+
+import type {
+  M3Diagnostic,
+  M3DiagnosticCode,
+} from "../contracts/diagnostic.js";
+import type { IntendedArtifact, MediaJob } from "../contracts/media-job.js";
+import type { NormalizedProbe } from "../contracts/probe.js";
+import {
+  FfmpegProbeAdapter,
+  type MediaProcessRunner,
+  type MediaStreamTiming,
+} from "./probe-adapter.js";
+import { MediaProcessSupervisor } from "./process-supervisor.js";
+import type { VerifiedFfmpegRuntime } from "./runtime-verifier.js";
+import {
+  TaskMediaWorkspace,
+  type MediaCandidate,
+  type MediaWorkspace,
+} from "./workspace.js";
+
+const processTimeoutMs = 120_000;
+const terminationFailedDetail = "Media process termination failed";
+const ffmpegLogBytes = 256 * 1024;
+const maxCanvasPixels = 1920 * 1920;
+const taskIdPattern = /^task_[a-z0-9]{26}$/u;
+
+type MediaReference = ArtifactRef | ResourceRef;
+
+interface MaterializedMedia {
+  readonly bytes: Uint8Array;
+  readonly path: string;
+  readonly reference: MediaReference;
+}
+
+export interface MediaInputBytesPort {
+  resolve(
+    reference: MediaReference,
+    signal?: AbortSignal,
+  ): Promise<Uint8Array | undefined>;
+}
+
+export interface MediaExecutionContext {
+  readonly correlationId: string;
+  readonly signal: AbortSignal;
+  readonly taskId: TaskId;
+}
+
+export type MediaExecutionResult =
+  | {
+      readonly kind: "artifact";
+      readonly artifact: ArtifactRef;
+      readonly probe: NormalizedProbe;
+    }
+  | {
+      readonly kind: "probe";
+      readonly probe: NormalizedProbe;
+    };
+
+export type MediaSupervisorFactory = (
+  workspaceRoot: string,
+) => MediaProcessRunner;
+
+export type MediaWorkspaceFactory = (
+  utilityRoot: string,
+  taskId: TaskId,
+) => Promise<MediaWorkspace>;
+
+export interface FfmpegMediaExecutorOptions {
+  readonly artifactStore: ArtifactStore;
+  readonly inputBytes: MediaInputBytesPort;
+  readonly runtime: VerifiedFfmpegRuntime;
+  readonly supervisorFactory?: MediaSupervisorFactory;
+  readonly utilityRoot: string;
+  readonly workspaceFactory?: MediaWorkspaceFactory;
+}
+
+export class MediaExecutionError extends Error {
+  readonly diagnostic: M3Diagnostic;
+
+  constructor(diagnostic: M3Diagnostic) {
+    super(diagnostic.detail);
+    this.name = "MediaExecutionError";
+    this.diagnostic = diagnostic;
+  }
+}
+
+export function mediaDiagnostic(
+  correlationId: string,
+  code: M3DiagnosticCode,
+  detail: string,
+): M3Diagnostic {
+  return Object.freeze({
+    code,
+    correlation_id: correlationId,
+    detail,
+    retryable: false,
+    stage: "media",
+  });
+}
+
+export class FfmpegMediaExecutor {
+  readonly #artifactStore: ArtifactStore;
+  readonly #inputBytes: MediaInputBytesPort;
+  readonly #runtime: VerifiedFfmpegRuntime;
+  readonly #supervisorFactory: MediaSupervisorFactory;
+  readonly #utilityRoot: string;
+  readonly #workspaceFactory: MediaWorkspaceFactory;
+
+  constructor(options: FfmpegMediaExecutorOptions) {
+    this.#artifactStore = options.artifactStore;
+    this.#inputBytes = options.inputBytes;
+    this.#runtime = options.runtime;
+    this.#supervisorFactory =
+      options.supervisorFactory ??
+      ((workspaceRoot) =>
+        new MediaProcessSupervisor({
+          runtime: this.#runtime,
+          workspaceRoot,
+        }));
+    this.#utilityRoot = options.utilityRoot;
+    this.#workspaceFactory =
+      options.workspaceFactory ?? TaskMediaWorkspace.create;
+  }
+
+  async execute(
+    untrustedJob: MediaJob,
+    untrustedContext: MediaExecutionContext,
+  ): Promise<MediaExecutionResult> {
+    const context = ownContext(untrustedContext);
+    let job: MediaJob;
+    try {
+      const { mediaJobSchema } = await import("../contracts/media-job.js");
+      job = mediaJobSchema.parse(untrustedJob);
+      validateJobTask(job, context.taskId);
+    } catch {
+      throw inputError(context.correlationId);
+    }
+    if (context.signal.aborted) {
+      throw cancelledError(context.correlationId);
+    }
+
+    let workspace: MediaWorkspace;
+    try {
+      workspace = await this.#workspaceFactory(
+        this.#utilityRoot,
+        context.taskId,
+      );
+    } catch {
+      throw new MediaExecutionError(
+        mediaDiagnostic(
+          context.correlationId,
+          "MEDIA_PROCESS_FAILED",
+          "Media workspace could not be created",
+        ),
+      );
+    }
+    let ownedRunner: MediaProcessRunner | undefined;
+    const runner: MediaProcessRunner = {
+      run: (request) => {
+        ownedRunner ??= this.#supervisorFactory(workspace.root);
+        return ownedRunner.run(request);
+      },
+    };
+    const probeAdapter = new FfmpegProbeAdapter(runner);
+    const snapshots = new Map<string, Promise<MaterializedMedia>>();
+    try {
+      const result = await this.#executeOwned(
+        job,
+        context,
+        workspace,
+        runner,
+        probeAdapter,
+        snapshots,
+      );
+      try {
+        await workspace.cleanup();
+      } catch {
+        throw workspaceCleanupError(context.correlationId);
+      }
+      return result;
+    } catch (error) {
+      const ownedError = normalizeError(error, context.correlationId);
+      if (ownedError.diagnostic.detail === terminationFailedDetail) {
+        try {
+          await workspace.preserveForDeferredRecovery();
+        } catch {
+          // A termination failure always leaves the workspace isolated.
+        }
+        throw ownedError;
+      }
+      try {
+        await workspace.cleanup();
+      } catch {
+        // Preserve the stable execution diagnostic when cleanup also fails.
+      }
+      throw ownedError;
+    }
+  }
+
+  async #executeOwned(
+    job: MediaJob,
+    context: MediaExecutionContext,
+    workspace: MediaWorkspace,
+    runner: MediaProcessRunner,
+    probeAdapter: FfmpegProbeAdapter,
+    snapshots: Map<string, Promise<MaterializedMedia>>,
+  ): Promise<MediaExecutionResult> {
+    switch (job.kind) {
+      case "probe": {
+        const media = await this.#snapshot(
+          job.media,
+          0,
+          workspace,
+          context,
+          snapshots,
+        );
+        return Object.freeze({
+          kind: "probe",
+          probe: await probeOwned(
+            media.path,
+            workspace,
+            context,
+            probeAdapter,
+          ),
+        });
+      }
+      case "segment": {
+        const visual =
+          job.visual === undefined
+            ? undefined
+            : await this.#snapshot(
+                job.visual,
+                0,
+                workspace,
+                context,
+                snapshots,
+              );
+        const speech =
+          job.speech === undefined
+            ? undefined
+            : await this.#snapshot(
+                job.speech,
+                1,
+                workspace,
+                context,
+                snapshots,
+              );
+        if (speech !== undefined) {
+          await requireMediaStream(
+            speech,
+            "audio",
+            workspace,
+            context,
+            probeAdapter,
+          );
+        }
+        const visualMode =
+          visual === undefined
+            ? undefined
+            : await classifyVisual(
+                visual,
+                workspace,
+                context,
+                probeAdapter,
+              );
+        const candidate = await workspace.createCandidate("mp4");
+        await runFfmpeg(
+          runner,
+          candidate,
+          segmentArgv(
+            job,
+            visual?.path,
+            visualMode,
+            speech?.path,
+            candidate.path,
+          ),
+          workspace,
+          context,
+        );
+        return this.#verifyAndPublish(
+          candidate.path,
+          job.output,
+          job.audio_channels,
+          job.duration_ms,
+          workspace,
+          context,
+          probeAdapter,
+        );
+      }
+      case "concat": {
+        const segments = await Promise.all(
+          job.segments.map(async (segment, index) => ({
+            media: await this.#snapshot(
+              segment.artifact,
+              index,
+              workspace,
+              context,
+              snapshots,
+            ),
+            plannedProbe: segment.probe,
+          })),
+        );
+        for (const segment of segments) {
+          const actual = await probeOwned(
+            segment.media.path,
+            workspace,
+            context,
+            probeAdapter,
+          );
+          requireProbeStream(
+            actual,
+            "video",
+            context.correlationId,
+          );
+          if (!sameProbe(actual, segment.plannedProbe)) {
+            throw inputError(context.correlationId);
+          }
+        }
+        const candidate = await workspace.createCandidate("mp4");
+        if (job.operation === "copy_canonical_segment") {
+          await writeFile(candidate.path, segments[0]!.media.bytes, { mode: 0o600 });
+        } else {
+          await runFfmpeg(
+            runner,
+            candidate,
+            concatArgv(
+              job,
+              segments.map(({ media, plannedProbe }) => ({
+                path: media.path,
+                probe: plannedProbe,
+              })),
+              candidate.path,
+            ),
+            workspace,
+            context,
+          );
+        }
+        return this.#verifyAndPublish(
+          candidate.path,
+          job.output,
+          job.audio_channels,
+          job.duration_ms,
+          workspace,
+          context,
+          probeAdapter,
+        );
+      }
+      case "mixBgm": {
+        const video = await this.#snapshot(
+          job.video,
+          0,
+          workspace,
+          context,
+          snapshots,
+        );
+        const actual = await probeOwned(
+          video.path,
+          workspace,
+          context,
+          probeAdapter,
+        );
+        requireProbeStream(actual, "video", context.correlationId);
+        if (!sameProbe(actual, job.video_probe)) {
+          throw inputError(context.correlationId);
+        }
+        const music =
+          job.music === undefined
+            ? undefined
+            : await this.#snapshot(
+                job.music,
+                1,
+                workspace,
+                context,
+                snapshots,
+              );
+        if (music !== undefined) {
+          await requireMediaStream(
+            music,
+            "audio",
+            workspace,
+            context,
+            probeAdapter,
+          );
+        }
+        const candidate = await workspace.createCandidate("mp4");
+        if (job.operation === "preserve_video_audio") {
+          await writeFile(candidate.path, video.bytes, { mode: 0o600 });
+        } else {
+          if (music === undefined) {
+            throw inputError(context.correlationId);
+          }
+          await runFfmpeg(
+            runner,
+            candidate,
+            bgmArgv(job, video.path, music.path, candidate.path),
+            workspace,
+            context,
+          );
+        }
+        return this.#verifyAndPublish(
+          candidate.path,
+          job.output,
+          job.audio_channels,
+          job.timeline_ms,
+          workspace,
+          context,
+          probeAdapter,
+        );
+      }
+      case "download":
+        throw inputError(context.correlationId);
+    }
+  }
+
+  #snapshot(
+    reference: MediaReference,
+    index: number,
+    workspace: MediaWorkspace,
+    context: MediaExecutionContext,
+    snapshots: Map<string, Promise<MaterializedMedia>>,
+  ): Promise<MaterializedMedia> {
+    const identity = referenceIdentity(reference);
+    const existing = snapshots.get(identity);
+    if (existing !== undefined) {
+      return existing;
+    }
+    const snapshot = (async () => {
+      const bytes = await this.#resolveBytes(reference, context);
+      const path = await this.#materialize(reference, index, workspace, bytes);
+      return Object.freeze({ bytes, path, reference });
+    })();
+    snapshots.set(identity, snapshot);
+    return snapshot;
+  }
+
+  async #materialize(
+    reference: MediaReference,
+    index: number,
+    workspace: MediaWorkspace,
+    bytes: Uint8Array,
+  ): Promise<string> {
+    const extension =
+      "kind" in reference
+        ? reference.kind === "audio"
+          ? "audio"
+          : reference.kind === "image"
+            ? "png"
+            : "mp4"
+        : "media";
+    const path = join(
+      workspace.inputs,
+      `${String(index).padStart(3, "0")}-${reference.digest}.${extension}`,
+    );
+    try {
+      await writeFile(path, bytes, { flag: "wx", mode: 0o600 });
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== "EEXIST") {
+        throw error;
+      }
+      const existing = await readFile(path);
+      if (sha256(existing) !== reference.digest) {
+        throw new Error("Materialized media digest changed");
+      }
+    }
+    return path;
+  }
+
+  async #resolveBytes(
+    reference: MediaReference,
+    context: MediaExecutionContext,
+  ): Promise<Uint8Array> {
+    if (reference.task_id !== context.taskId || context.signal.aborted) {
+      throw context.signal.aborted
+        ? cancelledError(context.correlationId)
+        : inputError(context.correlationId);
+    }
+    let resolved: Uint8Array | undefined;
+    try {
+      resolved = await this.#inputBytes.resolve(reference, context.signal);
+    } catch {
+      throw inputError(context.correlationId);
+    }
+    if (resolved === undefined) {
+      throw inputError(context.correlationId);
+    }
+    const bytes = new Uint8Array(resolved);
+    if (sha256(bytes) !== reference.digest) {
+      throw inputError(context.correlationId);
+    }
+    return bytes;
+  }
+
+  async #verifyAndPublish(
+    path: string,
+    output: IntendedArtifact,
+    channels: 1 | 2,
+    durationMs: number,
+    workspace: MediaWorkspace,
+    context: MediaExecutionContext,
+    probeAdapter: FfmpegProbeAdapter,
+  ): Promise<Extract<MediaExecutionResult, { readonly kind: "artifact" }>> {
+    let probe: NormalizedProbe;
+    let timing: MediaStreamTiming;
+    try {
+      const inspection = await inspectOwned(
+        path,
+        workspace,
+        context,
+        probeAdapter,
+      );
+      probe = inspection.probe;
+      timing = inspection.timing;
+    } catch (error) {
+      if (
+        error instanceof MediaExecutionError &&
+        error.diagnostic.code === "MEDIA_INPUT_INVALID"
+      ) {
+        throw outputError(context.correlationId);
+      }
+      throw error;
+    }
+    if (!validCanonicalOutput(probe, timing, channels, durationMs)) {
+      throw outputError(context.correlationId);
+    }
+    if (context.signal.aborted) {
+      throw cancelledError(context.correlationId);
+    }
+    const bytes = await readFile(path);
+    const digest = sha256(bytes);
+    const {
+      artifactRefSchema,
+      relativeArtifactPathSchema,
+    } = await import("@onepix/domain");
+    const artifactPath: RelativeArtifactPath = relativeArtifactPathSchema.parse(
+      `media/${output.id}.mp4`,
+    );
+    if (context.signal.aborted) {
+      throw cancelledError(context.correlationId);
+    }
+    // ArtifactStore.put is the full-artifact commit point and is not cancellable.
+    let record;
+    try {
+      record = await this.#artifactStore.put({
+        bytes,
+        kind: output.kind,
+        path: artifactPath,
+        task_id: output.task_id,
+      });
+    } catch {
+      throw outputError(context.correlationId);
+    }
+    if (
+      record.kind !== output.kind ||
+      record.path !== artifactPath ||
+      record.sha256 !== digest ||
+      record.size !== bytes.byteLength ||
+      record.task_id !== output.task_id
+    ) {
+      throw outputError(context.correlationId);
+    }
+    const artifact = artifactRefSchema.parse({
+      ...output,
+      digest: record.sha256,
+    });
+    return Object.freeze({ artifact, kind: "artifact", probe });
+  }
+}
+
+function ownContext(context: MediaExecutionContext): MediaExecutionContext {
+  if (
+    context === null ||
+    typeof context !== "object" ||
+    typeof context.correlationId !== "string" ||
+    !/^correlation_[a-z0-9]{26}$/u.test(context.correlationId) ||
+    !(context.signal instanceof AbortSignal)
+  ) {
+    throw new MediaExecutionError(
+      mediaDiagnostic(
+        "correlation_00000000000000000000000000",
+        "MEDIA_INPUT_INVALID",
+        "Media execution context is invalid",
+      ),
+    );
+  }
+  if (
+    typeof context.taskId !== "string" ||
+    !taskIdPattern.test(context.taskId)
+  ) {
+    throw inputError(context.correlationId);
+  }
+  return Object.freeze({
+    correlationId: context.correlationId,
+    signal: context.signal,
+    taskId: context.taskId,
+  });
+}
+
+function validateJobTask(job: MediaJob, taskId: TaskId): void {
+  const references: MediaReference[] = [];
+  switch (job.kind) {
+    case "probe":
+      references.push(job.media);
+      break;
+    case "segment":
+      if (job.speech !== undefined) references.push(job.speech);
+      if (job.visual !== undefined) references.push(job.visual);
+      if (job.output.task_id !== taskId) throw new Error("task");
+      break;
+    case "concat":
+      references.push(...job.segments.map(({ artifact }) => artifact));
+      if (job.output.task_id !== taskId) throw new Error("task");
+      break;
+    case "mixBgm":
+      references.push(job.video);
+      if (job.music !== undefined) references.push(job.music);
+      if (job.output.task_id !== taskId) throw new Error("task");
+      break;
+    case "download":
+      references.push(job.resource);
+      if (job.output.task_id !== taskId) throw new Error("task");
+      break;
+  }
+  if (references.some((reference) => reference.task_id !== taskId)) {
+    throw new Error("task");
+  }
+}
+
+async function probeOwned(
+  path: string,
+  workspace: MediaWorkspace,
+  context: MediaExecutionContext,
+  adapter: FfmpegProbeAdapter,
+): Promise<NormalizedProbe> {
+  const candidate = await workspace.createCandidate("probe");
+  return adapter.probe(path, {
+    candidatePath: candidate.path,
+    candidateRoot: candidate.root,
+    correlationId: context.correlationId,
+    cwd: workspace.work,
+    signal: context.signal,
+  });
+}
+
+async function inspectOwned(
+  path: string,
+  workspace: MediaWorkspace,
+  context: MediaExecutionContext,
+  adapter: FfmpegProbeAdapter,
+) {
+  const candidate = await workspace.createCandidate("probe");
+  return adapter.inspect(path, {
+    candidatePath: candidate.path,
+    candidateRoot: candidate.root,
+    correlationId: context.correlationId,
+    cwd: workspace.work,
+    signal: context.signal,
+  });
+}
+
+async function runFfmpeg(
+  runner: MediaProcessRunner,
+  candidate: MediaCandidate,
+  argv: readonly string[],
+  workspace: MediaWorkspace,
+  context: MediaExecutionContext,
+): Promise<void> {
+  const result = await runner.run({
+    argv,
+    candidatePaths: [candidate.path],
+    candidateRoot: candidate.root,
+    correlationId: context.correlationId,
+    cwd: workspace.work,
+    executable: "ffmpeg",
+    logBudgetBytes: ffmpegLogBytes,
+    signal: context.signal,
+    timeoutMs: processTimeoutMs,
+  });
+  if (!result.ok) {
+    throw new MediaExecutionError(result.diagnostic);
+  }
+}
+
+function segmentArgv(
+  job: Extract<MediaJob, { readonly kind: "segment" }>,
+  visual: string | undefined,
+  visualMode: "image" | "video" | undefined,
+  speech: string | undefined,
+  output: string,
+): readonly string[] {
+  const argv = ["-hide_banner", "-loglevel", "error", "-y"];
+  if (visual === undefined) {
+    argv.push("-f", "lavfi", "-i", "color=c=black:s=640x360:r=30");
+  } else if (visualMode === "video") {
+    argv.push("-stream_loop", "-1", "-i", visual);
+  } else {
+    argv.push("-loop", "1", "-i", visual);
+  }
+  if (speech === undefined) {
+    argv.push(
+      "-f",
+      "lavfi",
+      "-i",
+      "anullsrc=channel_layout=mono:sample_rate=48000",
+    );
+  } else {
+    argv.push("-i", speech);
+  }
+  argv.push(
+    "-t",
+    seconds(job.duration_ms),
+    "-map",
+    "0:v:0",
+    "-map",
+    "1:a:0",
+    "-vf",
+    "scale=640:360:force_original_aspect_ratio=decrease,pad=640:360:(ow-iw)/2:(oh-ih)/2,fps=30,format=yuv420p",
+    "-af",
+    "aresample=48000,aformat=sample_rates=48000:channel_layouts=mono,apad",
+    "-c:v",
+    "libx264",
+    "-preset",
+    job.video.preset,
+    "-crf",
+    String(job.video.crf),
+    "-pix_fmt",
+    job.video.pixelFormat,
+    "-r",
+    String(job.video.frameRate),
+    "-c:a",
+    job.video.audioCodec,
+    "-ar",
+    String(job.video.audioRate),
+    "-ac",
+    String(job.audio_channels),
+    "-movflags",
+    "+faststart",
+    output,
+  );
+  return Object.freeze(argv);
+}
+
+function concatArgv(
+  job: Extract<MediaJob, { readonly kind: "concat" }>,
+  inputs: readonly {
+    readonly path: string;
+    readonly probe: NormalizedProbe;
+  }[],
+  output: string,
+): readonly string[] {
+  const argv = ["-hide_banner", "-loglevel", "error", "-y"];
+  for (const input of inputs) argv.push("-i", input.path);
+  const layout = job.audio_channels === 1 ? "mono" : "stereo";
+  const filters: string[] = [];
+  for (const index of inputs.keys()) {
+    filters.push(
+      `[${index}:v:0]fps=30,scale=640:360:force_original_aspect_ratio=decrease,pad=640:360:(ow-iw)/2:(oh-ih)/2,setsar=1,setpts=PTS-STARTPTS,format=yuv420p[v${index}]`,
+    );
+    const hasAudio = inputs[index]!.probe.streams.some(
+      (stream) => stream.codec_type === "audio",
+    );
+    filters.push(
+      hasAudio
+        ? `[${index}:a:0]aresample=48000,aformat=sample_rates=48000:channel_layouts=${layout},apad,atrim=duration=${inputs[index]!.probe.format.duration.toFixed(3)},asetpts=PTS-STARTPTS[a${index}]`
+        : `anullsrc=r=48000:cl=${layout},atrim=duration=${inputs[index]!.probe.format.duration.toFixed(3)},asetpts=PTS-STARTPTS[a${index}]`,
+    );
+  }
+  filters.push(
+    `${inputs.map((_, index) => `[v${index}][a${index}]`).join("")}concat=n=${inputs.length}:v=1:a=1[v][a]`,
+  );
+  argv.push(
+    "-filter_complex",
+    filters.join(";"),
+    "-map",
+    "[v]",
+    "-map",
+    "[a]",
+    "-c:v",
+    job.video.videoCodec,
+    "-preset",
+    job.video.preset,
+    "-crf",
+    String(job.video.crf),
+    "-pix_fmt",
+    job.video.pixelFormat,
+    "-r",
+    String(job.video.frameRate),
+    "-c:a",
+    job.video.audioCodec,
+    "-ar",
+    String(job.video.audioRate),
+    "-ac",
+    String(job.audio_channels),
+    "-movflags",
+    "+faststart",
+    output,
+  );
+  return Object.freeze(argv);
+}
+
+async function classifyVisual(
+  media: MaterializedMedia,
+  workspace: MediaWorkspace,
+  context: MediaExecutionContext,
+  probeAdapter: FfmpegProbeAdapter,
+): Promise<"image" | "video"> {
+  if ("kind" in media.reference && media.reference.kind === "video") {
+    const probe = await probeOwned(
+      media.path,
+      workspace,
+      context,
+      probeAdapter,
+    );
+    requireProbeStream(probe, "video", context.correlationId);
+    return "video";
+  }
+  const isDeclaredImage =
+    "kind" in media.reference && media.reference.kind === "image";
+  const isPng =
+    media.bytes.byteLength >= 8 &&
+    Buffer.from(media.bytes.subarray(0, 8)).equals(
+      Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]),
+    );
+  if (isDeclaredImage || isPng) {
+    try {
+      const image = PNG.sync.read(Buffer.from(media.bytes));
+      if (
+        image.width <= 0 ||
+        image.height <= 0 ||
+        image.width * image.height > maxCanvasPixels
+      ) {
+        throw new Error("Image dimensions are invalid");
+      }
+      return "image";
+    } catch {
+      throw inputError(context.correlationId);
+    }
+  }
+  const probe = await probeOwned(
+    media.path,
+    workspace,
+    context,
+    probeAdapter,
+  );
+  if (!probe.streams.some((stream) => stream.codec_type === "video")) {
+    throw inputError(context.correlationId);
+  }
+  return "video";
+}
+
+async function requireMediaStream(
+  media: MaterializedMedia,
+  codecType: "audio" | "video",
+  workspace: MediaWorkspace,
+  context: MediaExecutionContext,
+  probeAdapter: FfmpegProbeAdapter,
+): Promise<void> {
+  const probe = await probeOwned(
+    media.path,
+    workspace,
+    context,
+    probeAdapter,
+  );
+  requireProbeStream(probe, codecType, context.correlationId);
+}
+
+function requireProbeStream(
+  probe: NormalizedProbe,
+  codecType: "audio" | "video",
+  correlationId: string,
+): void {
+  if (!probe.streams.some((stream) => stream.codec_type === codecType)) {
+    throw inputError(correlationId);
+  }
+}
+
+function bgmArgv(
+  job: Extract<MediaJob, { readonly kind: "mixBgm" }>,
+  video: string,
+  music: string,
+  output: string,
+): readonly string[] {
+  const duration = seconds(job.timeline_ms);
+  const argv = [
+    "-hide_banner",
+    "-loglevel",
+    "error",
+    "-y",
+    "-i",
+    video,
+  ];
+  if (job.operation === "mix_loop_trim") {
+    argv.push("-stream_loop", "-1");
+  }
+  argv.push("-i", music);
+  const musicFilter =
+    job.operation === "mix_once_apad_trim"
+      ? "aresample=48000,aformat=sample_rates=48000:channel_layouts=stereo,apad"
+      : "aresample=48000,aformat=sample_rates=48000:channel_layouts=stereo";
+  const hasVideoAudio = job.video_probe.streams.some(
+    (stream) => stream.codec_type === "audio",
+  );
+  const baseFilter = hasVideoAudio
+    ? `[0:a:0]aresample=48000,aformat=sample_rates=48000:channel_layouts=stereo,apad,atrim=duration=${duration},asetpts=PTS-STARTPTS[base]`
+    : `anullsrc=r=48000:cl=stereo,atrim=duration=${duration},asetpts=PTS-STARTPTS[base]`;
+  argv.push(
+    "-filter_complex",
+    `${baseFilter};[1:a:0]${musicFilter}[music];[base][music]amix=inputs=2:duration=first:dropout_transition=0,atrim=duration=${duration}[a]`,
+    "-map",
+    "0:v:0",
+    "-map",
+    "[a]",
+    "-t",
+    duration,
+    "-c:v",
+    "copy",
+    "-c:a",
+    "aac",
+    "-ar",
+    "48000",
+    "-ac",
+    "2",
+    "-movflags",
+    "+faststart",
+    output,
+  );
+  return Object.freeze(argv);
+}
+
+function validCanonicalOutput(
+  probe: NormalizedProbe,
+  timing: MediaStreamTiming,
+  channels: 1 | 2,
+  durationMs: number,
+): boolean {
+  const audioDurationMs =
+    timing.audioDuration === undefined
+      ? undefined
+      : timing.audioDuration * 1_000;
+  const videoDurationMs =
+    timing.videoDuration === undefined
+      ? undefined
+      : timing.videoDuration * 1_000;
+  if (
+    !probe.format.format_name.split(",").includes("mp4") ||
+    Math.abs(probe.format.duration * 1_000 - durationMs) > 200 ||
+    audioDurationMs === undefined ||
+    videoDurationMs === undefined ||
+    Math.abs(videoDurationMs - durationMs) > 200 ||
+    Math.abs(audioDurationMs - videoDurationMs) > 100 ||
+    probe.streams.length !== 2
+  ) {
+    return false;
+  }
+  const audio = probe.streams.find((stream) => stream.codec_type === "audio");
+  const video = probe.streams.find((stream) => stream.codec_type === "video");
+  return (
+    audio?.codec_name === "aac" &&
+    audio.sample_rate === 48_000 &&
+    audio.channels === channels &&
+    video?.codec_name === "h264" &&
+    video.pixel_format === "yuv420p" &&
+    video.r_frame_rate === "30/1"
+  );
+}
+
+function referenceIdentity(reference: MediaReference): string {
+  return [
+    reference.schema_version,
+    reference.task_id,
+    reference.id,
+    "kind" in reference ? reference.kind : "resource",
+    reference.digest,
+  ].join(":");
+}
+
+function sameProbe(left: NormalizedProbe, right: NormalizedProbe): boolean {
+  return JSON.stringify(left) === JSON.stringify(right);
+}
+
+function seconds(milliseconds: number): string {
+  return (milliseconds / 1_000).toFixed(3);
+}
+
+function sha256(bytes: Uint8Array): string {
+  return createHash("sha256").update(bytes).digest("hex");
+}
+
+function inputError(correlationId: string): MediaExecutionError {
+  return new MediaExecutionError(
+    mediaDiagnostic(
+      correlationId,
+      "MEDIA_INPUT_INVALID",
+      "Media input is invalid",
+    ),
+  );
+}
+
+function outputError(correlationId: string): MediaExecutionError {
+  return new MediaExecutionError(
+    mediaDiagnostic(
+      correlationId,
+      "MEDIA_OUTPUT_INVALID",
+      "Media output is invalid",
+    ),
+  );
+}
+
+function cancelledError(correlationId: string): MediaExecutionError {
+  return new MediaExecutionError(
+    mediaDiagnostic(
+      correlationId,
+      "MEDIA_CANCELLED",
+      "Media process was cancelled",
+    ),
+  );
+}
+
+function workspaceCleanupError(correlationId: string): MediaExecutionError {
+  return new MediaExecutionError(
+    mediaDiagnostic(
+      correlationId,
+      "MEDIA_PROCESS_FAILED",
+      "Media workspace cleanup failed",
+    ),
+  );
+}
+
+function normalizeError(
+  error: unknown,
+  correlationId: string,
+): MediaExecutionError {
+  if (error instanceof MediaExecutionError) {
+    return error;
+  }
+  return new MediaExecutionError(
+    mediaDiagnostic(
+      correlationId,
+      "MEDIA_PROCESS_FAILED",
+      "Media execution failed",
+    ),
+  );
+}

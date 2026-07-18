@@ -1,0 +1,223 @@
+{
+  "commands": [
+    [
+      "$FFMPEG",
+      "-hide_banner",
+      "-loglevel",
+      "error",
+      "-f",
+      "lavfi",
+      "-i",
+      "color=c=0x335577:s=640x360:r=30:d=1",
+      "-f",
+      "lavfi",
+      "-i",
+      "sine=frequency=440:sample_rate=48000:duration=1",
+      "-shortest",
+      "-c:v",
+      "libx264",
+      "-preset",
+      "ultrafast",
+      "-crf",
+      "30",
+      "-pix_fmt",
+      "yuv420p",
+      "-c:a",
+      "aac",
+      "-b:a",
+      "96k",
+      "-metadata",
+      "creation_time=1970-01-01T00:00:00Z",
+      "-movflags",
+      "+faststart",
+      "-y",
+      "$OUTPUT/input.mp4"
+    ],
+    [
+      "$FFMPEG",
+      "-hide_banner",
+      "-loglevel",
+      "error",
+      "-f",
+      "lavfi",
+      "-i",
+      "color=c=0x663344:s=640x360:r=30:d=0.5",
+      "-f",
+      "lavfi",
+      "-i",
+      "sine=frequency=330:sample_rate=48000:duration=0.5",
+      "-shortest",
+      "-c:v",
+      "libx264",
+      "-preset",
+      "ultrafast",
+      "-crf",
+      "30",
+      "-pix_fmt",
+      "yuv420p",
+      "-c:a",
+      "aac",
+      "-b:a",
+      "96k",
+      "-metadata",
+      "creation_time=1970-01-01T00:00:00Z",
+      "-movflags",
+      "+faststart",
+      "-y",
+      "$OUTPUT/segment-1.mp4"
+    ],
+    [
+      "$FFMPEG",
+      "-hide_banner",
+      "-loglevel",
+      "error",
+      "-f",
+      "lavfi",
+      "-i",
+      "color=c=0x336644:s=640x360:r=30:d=0.5",
+      "-f",
+      "lavfi",
+      "-i",
+      "sine=frequency=550:sample_rate=48000:duration=0.5",
+      "-shortest",
+      "-c:v",
+      "libx264",
+      "-preset",
+      "ultrafast",
+      "-crf",
+      "30",
+      "-pix_fmt",
+      "yuv420p",
+      "-c:a",
+      "aac",
+      "-b:a",
+      "96k",
+      "-metadata",
+      "creation_time=1970-01-01T00:00:00Z",
+      "-movflags",
+      "+faststart",
+      "-y",
+      "$OUTPUT/segment-2.mp4"
+    ],
+    [
+      "$FFMPEG",
+      "-hide_banner",
+      "-loglevel",
+      "error",
+      "-f",
+      "lavfi",
+      "-i",
+      "sine=frequency=220:sample_rate=48000:duration=0.4",
+      "-c:a",
+      "pcm_s16le",
+      "-y",
+      "$OUTPUT/bgm.wav"
+    ]
+  ],
+  "ffmpeg_version": "8.0.1",
+  "ffprobe_version": "8.0.1",
+  "files": [
+    {
+      "path": "input.mp4",
+      "probe": {
+        "format": {
+          "duration": 1,
+          "format_name": "mov,mp4,m4a,3gp,3g2,mj2"
+        },
+        "streams": [
+          {
+            "channels": 1,
+            "codec_name": "aac",
+            "codec_type": "audio",
+            "sample_rate": 48000
+          },
+          {
+            "codec_name": "h264",
+            "codec_type": "video",
+            "height": 360,
+            "pixel_format": "yuv420p",
+            "r_frame_rate": "30/1",
+            "width": 640
+          }
+        ]
+      },
+      "sha256": "c7fcd69e03bd75f0208b20d942e753b0450397caf8364747139ee2052f89159f",
+      "size": 17398
+    },
+    {
+      "path": "segment-1.mp4",
+      "probe": {
+        "format": {
+          "duration": 0.5,
+          "format_name": "mov,mp4,m4a,3gp,3g2,mj2"
+        },
+        "streams": [
+          {
+            "channels": 1,
+            "codec_name": "aac",
+            "codec_type": "audio",
+            "sample_rate": 48000
+          },
+          {
+            "codec_name": "h264",
+            "codec_type": "video",
+            "height": 360,
+            "pixel_format": "yuv420p",
+            "r_frame_rate": "30/1",
+            "width": 640
+          }
+        ]
+      },
+      "sha256": "94b38dee17e55224cddff66521dc3265c4ce6c0281e7ad49f804b371028579de",
+      "size": 9806
+    },
+    {
+      "path": "segment-2.mp4",
+      "probe": {
+        "format": {
+          "duration": 0.5,
+          "format_name": "mov,mp4,m4a,3gp,3g2,mj2"
+        },
+        "streams": [
+          {
+            "channels": 1,
+            "codec_name": "aac",
+            "codec_type": "audio",
+            "sample_rate": 48000
+          },
+          {
+            "codec_name": "h264",
+            "codec_type": "video",
+            "height": 360,
+            "pixel_format": "yuv420p",
+            "r_frame_rate": "30/1",
+            "width": 640
+          }
+        ]
+      },
+      "sha256": "f885809d25448cc460de2aa7b7d516d707326c612b3fe3db84c302f7a97ad194",
+      "size": 10818
+    },
+    {
+      "path": "bgm.wav",
+      "probe": {
+        "format": {
+          "duration": 0.4,
+          "format_name": "wav"
+        },
+        "streams": [
+          {
+            "channels": 1,
+            "codec_name": "pcm_s16le",
+            "codec_type": "audio",
+            "sample_rate": 48000
+          }
+        ]
+      },
+      "sha256": "b513aa5bb4bf29f7c9e9a34d6d146a1e9c73ab70590782b75a142160167ef88a",
+      "size": 38478
+    }
+  ],
+  "runtime_target": "darwin-x64",
+  "schema_version": 1
+}

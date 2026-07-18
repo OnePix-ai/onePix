@@ -18,6 +18,8 @@
     "ffmpeg:adopt": "node scripts/adopt-ffmpeg-runtime.mjs",
     "ffmpeg:provision": "node scripts/provision-ffmpeg.mjs",
     "ffmpeg:verify": "node scripts/verify-ffmpeg-runtime.mjs",
+    "media:fixtures:check": "node scripts/generate-media-fixtures.mjs --check",
+    "media:fixtures:update": "node scripts/generate-media-fixtures.mjs --update",
     "package:current": "pnpm --filter @onepix/desktop package --dir",
     "package:mac:arm64": "pnpm --filter @onepix/desktop package --mac --arm64",
     "package:mac:x64": "pnpm --filter @onepix/desktop package --mac --x64",

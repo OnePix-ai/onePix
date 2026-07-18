@@ -1,0 +1,151 @@
+import type { NormalizedProbe } from "../contracts/probe.js";
+import type {
+  MediaProcessResult,
+  MediaProcessRunRequest,
+} from "./process-supervisor.js";
+import { MediaExecutionError, mediaDiagnostic } from "./media-executor.js";
+
+const probeTimeoutMs = 15_000;
+const probeLogBytes = 1024 * 1024 / 4;
+
+export interface MediaProcessRunner {
+  run(request: MediaProcessRunRequest): Promise<MediaProcessResult>;
+}
+
+export interface ProbeContext {
+  readonly candidatePath?: string;
+  readonly candidateRoot?: string;
+  readonly correlationId: string;
+  readonly cwd: string;
+  readonly signal: AbortSignal;
+}
+
+export interface MediaStreamTiming {
+  readonly audioDuration?: number;
+  readonly videoDuration?: number;
+}
+
+export interface MediaProbeInspection {
+  readonly probe: NormalizedProbe;
+  readonly timing: MediaStreamTiming;
+}
+
+export class FfmpegProbeAdapter {
+  readonly #runner: MediaProcessRunner;
+
+  constructor(runner: MediaProcessRunner) {
+    this.#runner = runner;
+  }
+
+  async probe(path: string, context: ProbeContext): Promise<NormalizedProbe> {
+    return (await this.inspect(path, context)).probe;
+  }
+
+  async inspect(
+    path: string,
+    context: ProbeContext,
+  ): Promise<MediaProbeInspection> {
+    const candidate =
+      context.candidatePath === undefined ||
+      context.candidateRoot === undefined
+        ? {}
+        : {
+            candidatePaths: [context.candidatePath],
+            candidateRoot: context.candidateRoot,
+          };
+    const result = await this.#runner.run({
+      argv: [
+        "-v",
+        "error",
+        "-show_entries",
+        "format=duration,format_name:stream=index,codec_type,codec_name,width,height,pix_fmt,r_frame_rate,sample_rate,channels,duration",
+        "-of",
+        "json",
+        path,
+      ],
+      ...candidate,
+      correlationId: context.correlationId,
+      cwd: context.cwd,
+      executable: "ffprobe",
+      logBudgetBytes: probeLogBytes,
+      signal: context.signal,
+      timeoutMs: probeTimeoutMs,
+    });
+    if (!result.ok) {
+      if (
+        result.diagnostic.code === "MEDIA_PROCESS_FAILED" &&
+        result.diagnostic.detail === "Media process failed"
+      ) {
+        throw new MediaExecutionError(
+          mediaDiagnostic(
+            context.correlationId,
+            "MEDIA_INPUT_INVALID",
+            "Media input probe is invalid",
+          ),
+        );
+      }
+      throw new MediaExecutionError(result.diagnostic);
+    }
+    try {
+      const { normalizeProbe } = await import("../planning/probe.js");
+      const raw = JSON.parse(result.stdout) as unknown;
+      return Object.freeze({
+        probe: normalizeProbe(raw),
+        timing: streamTiming(raw),
+      });
+    } catch {
+      throw new MediaExecutionError(
+        mediaDiagnostic(
+          context.correlationId,
+          "MEDIA_INPUT_INVALID",
+          "Media input probe is invalid",
+        ),
+      );
+    }
+  }
+}
+
+function streamTiming(raw: unknown): MediaStreamTiming {
+  if (raw === null || typeof raw !== "object" || Array.isArray(raw)) {
+    return Object.freeze({});
+  }
+  const streams = (raw as { readonly streams?: unknown }).streams;
+  if (!Array.isArray(streams)) {
+    return Object.freeze({});
+  }
+  let audioDuration: number | undefined;
+  let videoDuration: number | undefined;
+  for (const stream of streams) {
+    if (stream === null || typeof stream !== "object" || Array.isArray(stream)) {
+      continue;
+    }
+    const evidence = stream as {
+      readonly codec_type?: unknown;
+      readonly duration?: unknown;
+    };
+    const duration = finiteDuration(evidence.duration);
+    if (duration === undefined) {
+      continue;
+    }
+    if (evidence.codec_type === "audio" && audioDuration === undefined) {
+      audioDuration = duration;
+    }
+    if (evidence.codec_type === "video" && videoDuration === undefined) {
+      videoDuration = duration;
+    }
+  }
+  return Object.freeze({
+    ...(audioDuration === undefined ? {} : { audioDuration }),
+    ...(videoDuration === undefined ? {} : { videoDuration }),
+  });
+}
+
+function finiteDuration(value: unknown): number | undefined {
+  const duration =
+    typeof value === "number"
+      ? value
+      : typeof value === "string" && value.trim() !== ""
+        ? Number(value)
+        : Number.NaN;
+  return Number.isFinite(duration) && duration >= 0 ? duration : undefined;
+}

@@ -52,3 +52,26 @@ export {
   redactMediaText,
   type MediaRedactionContext,
 } from "./redaction.js";
+export {
+  FfmpegProbeAdapter,
+  type MediaProbeInspection,
+  type MediaProcessRunner,
+  type MediaStreamTiming,
+  type ProbeContext,
+} from "./probe-adapter.js";
+export {
+  FfmpegMediaExecutor,
+  MediaExecutionError,
+  mediaDiagnostic,
+  type FfmpegMediaExecutorOptions,
+  type MediaExecutionContext,
+  type MediaExecutionResult,
+  type MediaInputBytesPort,
+  type MediaSupervisorFactory,
+  type MediaWorkspaceFactory,
+} from "./media-executor.js";
+export {
+  TaskMediaWorkspace,
+  type MediaCandidate,
+  type MediaWorkspace,
+} from "./workspace.js";

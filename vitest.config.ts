@@ -12,6 +12,7 @@ export default defineConfig({
       "apps/*/test/**/*.test.tsx",
       "tests/**/*.ts",
     ],
+    maxWorkers: 4,
     passWithNoTests: false,
   },
 });
