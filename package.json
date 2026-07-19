@@ -28,11 +28,14 @@
     "test:e2e": "playwright test",
     "test:m2": "vitest run packages/domain/test packages/application/test packages/persistence/test packages/pipelines/test packages/agent-contracts/test packages/tools/test packages/skills/test packages/memory/test packages/retrieval/test tests/unit/semantic-comparator.test.ts tests/contract/m2-golden.contract.test.ts tests/contract/m2-boundaries.contract.test.ts",
     "test:m2:coverage": "vitest run --config vitest.m2-coverage.config.ts",
+    "test:m3:coverage": "vitest run --config vitest.m3-coverage.config.ts",
     "test": "vitest run",
+    "test:visual": "playwright test tests/visual/templates.electron.spec.ts",
     "templates:check": "node scripts/compile-templates.mjs --check",
     "templates:write": "node scripts/compile-templates.mjs --write --accept-reviewed-output",
     "test:renderer-layout": "vitest run --config vitest.renderer-layout.config.ts",
     "test:watch": "vitest",
+    "visual:update": "node scripts/update-visual-baselines.mjs",
     "typecheck": "tsc -p tsconfig.json --noEmit --pretty false"
   },
   "devDependencies": {
@@ -66,6 +69,7 @@
     "electron-vite": "5.0.0",
     "extract-zip": "2.0.1",
     "happy-dom": "20.10.6",
+    "pngjs": "7.0.0",
     "ssim.js": "3.5.0",
     "typescript": "7.0.2",
     "vite": "7.3.6",

@@ -207,8 +207,12 @@ describe("desktop package configuration", () => {
       "package:mac:arm64": "pnpm --filter @onepix/desktop package --mac --arm64",
       "package:mac:x64": "pnpm --filter @onepix/desktop package --mac --x64",
       "package:win:x64": "pnpm --filter @onepix/desktop package --win --x64",
+      "test:m3:coverage": "vitest run --config vitest.m3-coverage.config.ts",
+      "test:visual":
+        "playwright test tests/visual/templates.electron.spec.ts",
       "templates:write":
         "node scripts/compile-templates.mjs --write --accept-reviewed-output",
+      "visual:update": "node scripts/update-visual-baselines.mjs",
     });
     expect(rootPackage.scripts["templates:write"]).not.toMatch(
       /^[A-Za-z_][A-Za-z0-9_]*=/u,

@@ -48,6 +48,9 @@ const filmStillVariantCssPath = "/__onepix-test/film-still-variant.css";
 const filmStillLatinFontPath = "/__onepix-test/NotoSans.woff2";
 const filmStillChineseFontPath = "/__onepix-test/NotoSansSC.woff2";
 const filmStillImagePath = "/__onepix-test/film-still.webp";
+const lineDrawingFixturePath = "/__onepix-test/line-drawing.html";
+const lineDrawingVariantCssPath = "/__onepix-test/line-drawing-variant.css";
+const lineDrawingImagePath = "/__onepix-test/line-drawing.webp";
 const viewports = [
   { height: 844, layout: "compact", width: 320 },
   { height: 844, layout: "compact", width: 390 },
@@ -112,6 +115,18 @@ function stressFilmStillBaseCss(baseCss: string): string {
   );
 }
 
+function lineDrawingFrame(frame: string): string {
+  return [
+    ["./styles/base.css", filmStillBaseCssPath],
+    ["./styles/variant.css", lineDrawingVariantCssPath],
+    ["./assets/editorial.webp", lineDrawingImagePath],
+  ].reduce(
+    (source, [search, replacement]) =>
+      replaceRequired(source, search!, replacement!),
+    frame,
+  );
+}
+
 const filmStillFixturePlugin: Plugin = {
   configureServer(viteServer) {
     viteServer.middlewares.use(async (request, response, next) => {
@@ -124,6 +139,15 @@ const filmStillFixturePlugin: Plugin = {
           );
           response.setHeader("Content-Type", "text/html; charset=utf-8");
           response.end(stressFilmStillFrame(frame));
+          return;
+        }
+        if (pathname === lineDrawingFixturePath) {
+          const frame = await readFile(
+            join(repositoryRoot, "resources", "template-sources", "shared", "frame.html"),
+            "utf8",
+          );
+          response.setHeader("Content-Type", "text/html; charset=utf-8");
+          response.end(lineDrawingFrame(frame));
           return;
         }
         if (pathname === filmStillBaseCssPath) {
@@ -139,6 +163,14 @@ const filmStillFixturePlugin: Plugin = {
           response.setHeader("Content-Type", "text/css; charset=utf-8");
           response.end(await readFile(
             join(repositoryRoot, "resources", "template-sources", "variants", "film-still.css"),
+            "utf8",
+          ));
+          return;
+        }
+        if (pathname === lineDrawingVariantCssPath) {
+          response.setHeader("Content-Type", "text/css; charset=utf-8");
+          response.end(await readFile(
+            join(repositoryRoot, "resources", "template-sources", "variants", "line-drawing.css"),
             "utf8",
           ));
           return;
@@ -163,6 +195,17 @@ const filmStillFixturePlugin: Plugin = {
             "template-sources",
             "images",
             "cinema-still-composition-16x9.webp",
+          )));
+          return;
+        }
+        if (pathname === lineDrawingImagePath) {
+          response.setHeader("Content-Type", "image/webp");
+          response.end(await readFile(join(
+            repositoryRoot,
+            "resources",
+            "template-sources",
+            "images",
+            "monochrome-line-art-16x9.webp",
           )));
           return;
         }
@@ -506,6 +549,46 @@ describe("onePix renderer Electron layout fixture", () => {
         geometry.footerTop! - geometry.textBottom!,
         JSON.stringify(geometry),
       ).toBeGreaterThanOrEqual(32);
+    } finally {
+      await closeRuntime(runtime);
+    }
+  }, 20_000);
+
+  it("keeps line-drawing text and footer inside the 94px horizontal safe area", async () => {
+    let runtime: LayoutRuntime | undefined;
+    try {
+      runtime = await launchRuntime(1080, 1920);
+      await runtime.page.goto(`${origin}${lineDrawingFixturePath}`, {
+        waitUntil: "load",
+      });
+      const geometry = await runtime.page.evaluate(async () => {
+        await globalThis.document.fonts.ready;
+        const selectors = [
+          ".onepix-kicker",
+          ".onepix-copy h1",
+          ".onepix-text",
+          ".onepix-footer",
+        ] as const;
+        return Object.fromEntries(
+          selectors.map((selector) => {
+            const rect = globalThis.document
+              .querySelector(selector)
+              ?.getBoundingClientRect();
+            return [
+              selector,
+              rect === undefined
+                ? undefined
+                : { left: rect.left, right: rect.right },
+            ];
+          }),
+        );
+      });
+
+      for (const [selector, box] of Object.entries(geometry)) {
+        expect(box, selector).toBeDefined();
+        expect(box!.left, `${selector} left`).toBeGreaterThanOrEqual(94);
+        expect(box!.right, `${selector} right`).toBeLessThanOrEqual(986);
+      }
     } finally {
       await closeRuntime(runtime);
     }

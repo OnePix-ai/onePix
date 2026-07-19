@@ -1,0 +1,967 @@
+{
+  "platform": "macos",
+  "schemaVersion": 1,
+  "templates": [
+    {
+      "diagnostics": {
+        "assets": [
+          "assets/editorial.webp",
+          "fonts/NotoSans.woff2",
+          "fonts/NotoSansSC.woff2"
+        ],
+        "console": [],
+        "fonts": [
+          "onePix Sans",
+          "onePix Sans SC"
+        ],
+        "network": [],
+        "protocol": []
+      },
+      "expectedAssets": [
+        "assets/editorial.webp",
+        "fonts/NotoSans.woff2",
+        "fonts/NotoSansSC.woff2"
+      ],
+      "expectedFonts": [
+        "onePix Sans",
+        "onePix Sans SC"
+      ],
+      "file": "onepix.1080x1080.image-minimal-framed.png",
+      "hasAlpha": false,
+      "height": 1080,
+      "id": "onepix.1080x1080.image-minimal-framed",
+      "pngSha256": "c277b61fd42bf528ee4ee05dc2da88a2862aee42367e2954a1eed83c78121b2a",
+      "width": 1080
+    },
+    {
+      "diagnostics": {
+        "assets": [
+          "assets/editorial.webp",
+          "fonts/NotoSans.woff2",
+          "fonts/NotoSansSC.woff2"
+        ],
+        "console": [],
+        "fonts": [
+          "onePix Sans",
+          "onePix Sans SC"
+        ],
+        "network": [],
+        "protocol": []
+      },
+      "expectedAssets": [
+        "assets/editorial.webp",
+        "fonts/NotoSans.woff2",
+        "fonts/NotoSansSC.woff2"
+      ],
+      "expectedFonts": [
+        "onePix Sans",
+        "onePix Sans SC"
+      ],
+      "file": "onepix.1080x1920.asset-default.png",
+      "hasAlpha": false,
+      "height": 1920,
+      "id": "onepix.1080x1920.asset-default",
+      "pngSha256": "15b7091f6548c5df53f3d57fa93fa44439cdfccdf6dd63b6fb9153dca6687c99",
+      "width": 1080
+    },
+    {
+      "diagnostics": {
+        "assets": [
+          "assets/editorial.webp",
+          "fonts/NotoSans.woff2",
+          "fonts/NotoSansSC.woff2"
+        ],
+        "console": [],
+        "fonts": [
+          "onePix Sans",
+          "onePix Sans SC"
+        ],
+        "network": [],
+        "protocol": []
+      },
+      "expectedAssets": [
+        "assets/editorial.webp",
+        "fonts/NotoSans.woff2",
+        "fonts/NotoSansSC.woff2"
+      ],
+      "expectedFonts": [
+        "onePix Sans",
+        "onePix Sans SC"
+      ],
+      "file": "onepix.1080x1920.image-blur-card.png",
+      "hasAlpha": false,
+      "height": 1920,
+      "id": "onepix.1080x1920.image-blur-card",
+      "pngSha256": "9f24f540ca11dcec3b48036a389e313b536efd80f99d5c8d55aa3e8aa0636edb",
+      "width": 1080
+    },
+    {
+      "diagnostics": {
+        "assets": [
+          "assets/editorial.webp",
+          "fonts/NotoSans.woff2",
+          "fonts/NotoSansSC.woff2"
+        ],
+        "console": [],
+        "fonts": [
+          "onePix Sans",
+          "onePix Sans SC"
+        ],
+        "network": [],
+        "protocol": []
+      },
+      "expectedAssets": [
+        "assets/editorial.webp",
+        "fonts/NotoSans.woff2",
+        "fonts/NotoSansSC.woff2"
+      ],
+      "expectedFonts": [
+        "onePix Sans",
+        "onePix Sans SC"
+      ],
+      "file": "onepix.1080x1920.image-book.png",
+      "hasAlpha": false,
+      "height": 1920,
+      "id": "onepix.1080x1920.image-book",
+      "pngSha256": "9ffcbee17fcdb852d028fc2a738f5fbf15d1bf028cf4a5073b0f4a4c895e5cd6",
+      "width": 1080
+    },
+    {
+      "diagnostics": {
+        "assets": [
+          "assets/editorial.webp",
+          "fonts/NotoSans.woff2",
+          "fonts/NotoSansSC.woff2"
+        ],
+        "console": [],
+        "fonts": [
+          "onePix Sans",
+          "onePix Sans SC"
+        ],
+        "network": [],
+        "protocol": []
+      },
+      "expectedAssets": [
+        "assets/editorial.webp",
+        "fonts/NotoSans.woff2",
+        "fonts/NotoSansSC.woff2"
+      ],
+      "expectedFonts": [
+        "onePix Sans",
+        "onePix Sans SC"
+      ],
+      "file": "onepix.1080x1920.image-cartoon.png",
+      "hasAlpha": false,
+      "height": 1920,
+      "id": "onepix.1080x1920.image-cartoon",
+      "pngSha256": "a61739a512e397d7bf2d3d82ff8fea66b2e86738feff88435b8bd35e5f26c05c",
+      "width": 1080
+    },
+    {
+      "diagnostics": {
+        "assets": [
+          "assets/editorial.webp",
+          "fonts/NotoSans.woff2",
+          "fonts/NotoSansSC.woff2"
+        ],
+        "console": [],
+        "fonts": [
+          "onePix Sans",
+          "onePix Sans SC"
+        ],
+        "network": [],
+        "protocol": []
+      },
+      "expectedAssets": [
+        "assets/editorial.webp",
+        "fonts/NotoSans.woff2",
+        "fonts/NotoSansSC.woff2"
+      ],
+      "expectedFonts": [
+        "onePix Sans",
+        "onePix Sans SC"
+      ],
+      "file": "onepix.1080x1920.image-default.png",
+      "hasAlpha": false,
+      "height": 1920,
+      "id": "onepix.1080x1920.image-default",
+      "pngSha256": "55243efeee6451b4d903b7f686d6bffbdd3ebd232e7ff1ab7d2df118a28cf600",
+      "width": 1080
+    },
+    {
+      "diagnostics": {
+        "assets": [
+          "assets/editorial.webp",
+          "fonts/NotoSans.woff2",
+          "fonts/NotoSansSC.woff2"
+        ],
+        "console": [],
+        "fonts": [
+          "onePix Sans",
+          "onePix Sans SC"
+        ],
+        "network": [],
+        "protocol": []
+      },
+      "expectedAssets": [
+        "assets/editorial.webp",
+        "fonts/NotoSans.woff2",
+        "fonts/NotoSansSC.woff2"
+      ],
+      "expectedFonts": [
+        "onePix Sans",
+        "onePix Sans SC"
+      ],
+      "file": "onepix.1080x1920.image-elegant.png",
+      "hasAlpha": false,
+      "height": 1920,
+      "id": "onepix.1080x1920.image-elegant",
+      "pngSha256": "41a88a25fd08389cede39d0b8d3596a0b22602fb708b4bf43737bf53fd1d878e",
+      "width": 1080
+    },
+    {
+      "diagnostics": {
+        "assets": [
+          "assets/editorial.webp",
+          "fonts/NotoSans.woff2",
+          "fonts/NotoSansSC.woff2"
+        ],
+        "console": [],
+        "fonts": [
+          "onePix Sans",
+          "onePix Sans SC"
+        ],
+        "network": [],
+        "protocol": []
+      },
+      "expectedAssets": [
+        "assets/editorial.webp",
+        "fonts/NotoSans.woff2",
+        "fonts/NotoSansSC.woff2"
+      ],
+      "expectedFonts": [
+        "onePix Sans",
+        "onePix Sans SC"
+      ],
+      "file": "onepix.1080x1920.image-excerpt.png",
+      "hasAlpha": false,
+      "height": 1920,
+      "id": "onepix.1080x1920.image-excerpt",
+      "pngSha256": "ea19f6d9fc04ae9e3ffeb4623995c0f0ebd312a7c82b1178c64c149aea01e425",
+      "width": 1080
+    },
+    {
+      "diagnostics": {
+        "assets": [
+          "assets/editorial.webp",
+          "fonts/NotoSans.woff2",
+          "fonts/NotoSansSC.woff2"
+        ],
+        "console": [],
+        "fonts": [
+          "onePix Sans",
+          "onePix Sans SC"
+        ],
+        "network": [],
+        "protocol": []
+      },
+      "expectedAssets": [
+        "assets/editorial.webp",
+        "fonts/NotoSans.woff2",
+        "fonts/NotoSansSC.woff2"
+      ],
+      "expectedFonts": [
+        "onePix Sans",
+        "onePix Sans SC"
+      ],
+      "file": "onepix.1080x1920.image-fashion-vintage.png",
+      "hasAlpha": false,
+      "height": 1920,
+      "id": "onepix.1080x1920.image-fashion-vintage",
+      "pngSha256": "a1a325e0f05dd844d621ab836fb62646e9dcdf1a6f5797b43cc277efa5e38a59",
+      "width": 1080
+    },
+    {
+      "diagnostics": {
+        "assets": [
+          "assets/editorial.webp",
+          "fonts/NotoSans.woff2",
+          "fonts/NotoSansSC.woff2"
+        ],
+        "console": [],
+        "fonts": [
+          "onePix Sans",
+          "onePix Sans SC"
+        ],
+        "network": [],
+        "protocol": []
+      },
+      "expectedAssets": [
+        "assets/editorial.webp",
+        "fonts/NotoSans.woff2",
+        "fonts/NotoSansSC.woff2"
+      ],
+      "expectedFonts": [
+        "onePix Sans",
+        "onePix Sans SC"
+      ],
+      "file": "onepix.1080x1920.image-full.png",
+      "hasAlpha": false,
+      "height": 1920,
+      "id": "onepix.1080x1920.image-full",
+      "pngSha256": "67fe5d93c44ad53483fb96bee0ea61bc8a4ce744b8ee155c729d7935051aef91",
+      "width": 1080
+    },
+    {
+      "diagnostics": {
+        "assets": [
+          "assets/editorial.webp",
+          "fonts/NotoSans.woff2",
+          "fonts/NotoSansSC.woff2"
+        ],
+        "console": [],
+        "fonts": [
+          "onePix Sans",
+          "onePix Sans SC"
+        ],
+        "network": [],
+        "protocol": []
+      },
+      "expectedAssets": [
+        "assets/editorial.webp",
+        "fonts/NotoSans.woff2",
+        "fonts/NotoSansSC.woff2"
+      ],
+      "expectedFonts": [
+        "onePix Sans",
+        "onePix Sans SC"
+      ],
+      "file": "onepix.1080x1920.image-healing.png",
+      "hasAlpha": false,
+      "height": 1920,
+      "id": "onepix.1080x1920.image-healing",
+      "pngSha256": "84c497e44cfbe2da6eac2bf5273381f126e82dc5d880a63326f02ff2c9b86c45",
+      "width": 1080
+    },
+    {
+      "diagnostics": {
+        "assets": [
+          "assets/editorial.webp",
+          "fonts/NotoSans.woff2",
+          "fonts/NotoSansSC.woff2"
+        ],
+        "console": [],
+        "fonts": [
+          "onePix Sans",
+          "onePix Sans SC"
+        ],
+        "network": [],
+        "protocol": []
+      },
+      "expectedAssets": [
+        "assets/editorial.webp",
+        "fonts/NotoSans.woff2",
+        "fonts/NotoSansSC.woff2"
+      ],
+      "expectedFonts": [
+        "onePix Sans",
+        "onePix Sans SC"
+      ],
+      "file": "onepix.1080x1920.image-health-preservation.png",
+      "hasAlpha": false,
+      "height": 1920,
+      "id": "onepix.1080x1920.image-health-preservation",
+      "pngSha256": "a2c40043dadda17204bded5c504c9f669ebf0bdcbd89d0afce6f879cc9eafde0",
+      "width": 1080
+    },
+    {
+      "diagnostics": {
+        "assets": [
+          "assets/editorial.webp",
+          "fonts/NotoSans.woff2",
+          "fonts/NotoSansSC.woff2"
+        ],
+        "console": [],
+        "fonts": [
+          "onePix Sans",
+          "onePix Sans SC"
+        ],
+        "network": [],
+        "protocol": []
+      },
+      "expectedAssets": [
+        "assets/editorial.webp",
+        "fonts/NotoSans.woff2",
+        "fonts/NotoSansSC.woff2"
+      ],
+      "expectedFonts": [
+        "onePix Sans",
+        "onePix Sans SC"
+      ],
+      "file": "onepix.1080x1920.image-life-insights.png",
+      "hasAlpha": false,
+      "height": 1920,
+      "id": "onepix.1080x1920.image-life-insights",
+      "pngSha256": "d1e17ca3106fbb162011eb7d0d1a26dd8105cce6e1486307d3868c4a6318612a",
+      "width": 1080
+    },
+    {
+      "diagnostics": {
+        "assets": [
+          "assets/editorial.webp",
+          "fonts/NotoSans.woff2",
+          "fonts/NotoSansSC.woff2"
+        ],
+        "console": [],
+        "fonts": [
+          "onePix Sans",
+          "onePix Sans SC"
+        ],
+        "network": [],
+        "protocol": []
+      },
+      "expectedAssets": [
+        "assets/editorial.webp",
+        "fonts/NotoSans.woff2",
+        "fonts/NotoSansSC.woff2"
+      ],
+      "expectedFonts": [
+        "onePix Sans",
+        "onePix Sans SC"
+      ],
+      "file": "onepix.1080x1920.image-life-insights-light.png",
+      "hasAlpha": false,
+      "height": 1920,
+      "id": "onepix.1080x1920.image-life-insights-light",
+      "pngSha256": "a245a84888be6b684874559d5bbf7a7f4002ecf8fa11666a45b824dab6dce23a",
+      "width": 1080
+    },
+    {
+      "diagnostics": {
+        "assets": [
+          "assets/editorial.webp",
+          "fonts/NotoSans.woff2",
+          "fonts/NotoSansSC.woff2"
+        ],
+        "console": [],
+        "fonts": [
+          "onePix Sans",
+          "onePix Sans SC"
+        ],
+        "network": [],
+        "protocol": []
+      },
+      "expectedAssets": [
+        "assets/editorial.webp",
+        "fonts/NotoSans.woff2",
+        "fonts/NotoSansSC.woff2"
+      ],
+      "expectedFonts": [
+        "onePix Sans",
+        "onePix Sans SC"
+      ],
+      "file": "onepix.1080x1920.image-long-text.png",
+      "hasAlpha": false,
+      "height": 1920,
+      "id": "onepix.1080x1920.image-long-text",
+      "pngSha256": "3ac73757c6c4d8aed713084cd87339c98f662f7898a693a2900686b460119bb7",
+      "width": 1080
+    },
+    {
+      "diagnostics": {
+        "assets": [
+          "assets/editorial.webp",
+          "fonts/NotoSans.woff2",
+          "fonts/NotoSansSC.woff2"
+        ],
+        "console": [],
+        "fonts": [
+          "onePix Sans",
+          "onePix Sans SC"
+        ],
+        "network": [],
+        "protocol": []
+      },
+      "expectedAssets": [
+        "assets/editorial.webp",
+        "fonts/NotoSans.woff2",
+        "fonts/NotoSansSC.woff2"
+      ],
+      "expectedFonts": [
+        "onePix Sans",
+        "onePix Sans SC"
+      ],
+      "file": "onepix.1080x1920.image-modern.png",
+      "hasAlpha": false,
+      "height": 1920,
+      "id": "onepix.1080x1920.image-modern",
+      "pngSha256": "8f5502560edfbd1ff43ca588af173236b8761bf535f5fab4cc1eeeacf01a62e5",
+      "width": 1080
+    },
+    {
+      "diagnostics": {
+        "assets": [
+          "assets/editorial.webp",
+          "fonts/NotoSans.woff2",
+          "fonts/NotoSansSC.woff2"
+        ],
+        "console": [],
+        "fonts": [
+          "onePix Sans",
+          "onePix Sans SC"
+        ],
+        "network": [],
+        "protocol": []
+      },
+      "expectedAssets": [
+        "assets/editorial.webp",
+        "fonts/NotoSans.woff2",
+        "fonts/NotoSansSC.woff2"
+      ],
+      "expectedFonts": [
+        "onePix Sans",
+        "onePix Sans SC"
+      ],
+      "file": "onepix.1080x1920.image-neon.png",
+      "hasAlpha": false,
+      "height": 1920,
+      "id": "onepix.1080x1920.image-neon",
+      "pngSha256": "95cd8901694a58149a28410548c7105b6e086923b830fc9cc8b28041c9dc3dac",
+      "width": 1080
+    },
+    {
+      "diagnostics": {
+        "assets": [
+          "assets/editorial.webp",
+          "fonts/NotoSans.woff2",
+          "fonts/NotoSansSC.woff2"
+        ],
+        "console": [],
+        "fonts": [
+          "onePix Sans",
+          "onePix Sans SC"
+        ],
+        "network": [],
+        "protocol": []
+      },
+      "expectedAssets": [
+        "assets/editorial.webp",
+        "fonts/NotoSans.woff2",
+        "fonts/NotoSansSC.woff2"
+      ],
+      "expectedFonts": [
+        "onePix Sans",
+        "onePix Sans SC"
+      ],
+      "file": "onepix.1080x1920.image-psychology-card.png",
+      "hasAlpha": false,
+      "height": 1920,
+      "id": "onepix.1080x1920.image-psychology-card",
+      "pngSha256": "e45a4d1c537712cd2589422a6bc1e3099a0eec5dcd9715b1f6e7afe29b818b0a",
+      "width": 1080
+    },
+    {
+      "diagnostics": {
+        "assets": [
+          "assets/editorial.webp",
+          "fonts/NotoSans.woff2",
+          "fonts/NotoSansSC.woff2"
+        ],
+        "console": [],
+        "fonts": [
+          "onePix Sans",
+          "onePix Sans SC"
+        ],
+        "network": [],
+        "protocol": []
+      },
+      "expectedAssets": [
+        "assets/editorial.webp",
+        "fonts/NotoSans.woff2",
+        "fonts/NotoSansSC.woff2"
+      ],
+      "expectedFonts": [
+        "onePix Sans",
+        "onePix Sans SC"
+      ],
+      "file": "onepix.1080x1920.image-purple.png",
+      "hasAlpha": false,
+      "height": 1920,
+      "id": "onepix.1080x1920.image-purple",
+      "pngSha256": "c108d3cec9361697e633f15c5ad42d3dcc3e12cd383e15c93437054c63299dde",
+      "width": 1080
+    },
+    {
+      "diagnostics": {
+        "assets": [
+          "assets/editorial.webp",
+          "fonts/NotoSans.woff2",
+          "fonts/NotoSansSC.woff2"
+        ],
+        "console": [],
+        "fonts": [
+          "onePix Sans",
+          "onePix Sans SC"
+        ],
+        "network": [],
+        "protocol": []
+      },
+      "expectedAssets": [
+        "assets/editorial.webp",
+        "fonts/NotoSans.woff2",
+        "fonts/NotoSansSC.woff2"
+      ],
+      "expectedFonts": [
+        "onePix Sans",
+        "onePix Sans SC"
+      ],
+      "file": "onepix.1080x1920.image-satirical-cartoon.png",
+      "hasAlpha": false,
+      "height": 1920,
+      "id": "onepix.1080x1920.image-satirical-cartoon",
+      "pngSha256": "3e1bcdbd21d77c2ae7325d966540cae38c5ed806cec477cf3d3bb39f13da898a",
+      "width": 1080
+    },
+    {
+      "diagnostics": {
+        "assets": [
+          "assets/editorial.webp",
+          "fonts/NotoSans.woff2",
+          "fonts/NotoSansSC.woff2"
+        ],
+        "console": [],
+        "fonts": [
+          "onePix Sans",
+          "onePix Sans SC"
+        ],
+        "network": [],
+        "protocol": []
+      },
+      "expectedAssets": [
+        "assets/editorial.webp",
+        "fonts/NotoSans.woff2",
+        "fonts/NotoSansSC.woff2"
+      ],
+      "expectedFonts": [
+        "onePix Sans",
+        "onePix Sans SC"
+      ],
+      "file": "onepix.1080x1920.image-simple-black.png",
+      "hasAlpha": false,
+      "height": 1920,
+      "id": "onepix.1080x1920.image-simple-black",
+      "pngSha256": "9b8366ef69b6aa85bdfa148355b9ae2b9f7aacdb40898c69f31bd7ba72d24729",
+      "width": 1080
+    },
+    {
+      "diagnostics": {
+        "assets": [
+          "assets/editorial.webp",
+          "fonts/NotoSans.woff2",
+          "fonts/NotoSansSC.woff2"
+        ],
+        "console": [],
+        "fonts": [
+          "onePix Sans",
+          "onePix Sans SC"
+        ],
+        "network": [],
+        "protocol": []
+      },
+      "expectedAssets": [
+        "assets/editorial.webp",
+        "fonts/NotoSans.woff2",
+        "fonts/NotoSansSC.woff2"
+      ],
+      "expectedFonts": [
+        "onePix Sans",
+        "onePix Sans SC"
+      ],
+      "file": "onepix.1080x1920.image-simple-line-drawing.png",
+      "hasAlpha": false,
+      "height": 1920,
+      "id": "onepix.1080x1920.image-simple-line-drawing",
+      "pngSha256": "08966397651adf9fb7fbc991cadfc21325841ff9a08c1913ca2257f3c1dccea9",
+      "width": 1080
+    },
+    {
+      "diagnostics": {
+        "assets": [
+          "assets/editorial.webp",
+          "fonts/NotoSans.woff2",
+          "fonts/NotoSansSC.woff2"
+        ],
+        "console": [],
+        "fonts": [
+          "onePix Sans",
+          "onePix Sans SC"
+        ],
+        "network": [],
+        "protocol": []
+      },
+      "expectedAssets": [
+        "assets/editorial.webp",
+        "fonts/NotoSans.woff2",
+        "fonts/NotoSansSC.woff2"
+      ],
+      "expectedFonts": [
+        "onePix Sans",
+        "onePix Sans SC"
+      ],
+      "file": "onepix.1080x1920.static-default.png",
+      "hasAlpha": false,
+      "height": 1920,
+      "id": "onepix.1080x1920.static-default",
+      "pngSha256": "63976c28a3c22626c06f9bbd9e02400ca5bfc25bcaa3aaed1d7676e381a66dd7",
+      "width": 1080
+    },
+    {
+      "diagnostics": {
+        "assets": [
+          "assets/editorial.webp",
+          "fonts/NotoSans.woff2",
+          "fonts/NotoSansSC.woff2"
+        ],
+        "console": [],
+        "fonts": [
+          "onePix Sans",
+          "onePix Sans SC"
+        ],
+        "network": [],
+        "protocol": []
+      },
+      "expectedAssets": [
+        "assets/editorial.webp",
+        "fonts/NotoSans.woff2",
+        "fonts/NotoSansSC.woff2"
+      ],
+      "expectedFonts": [
+        "onePix Sans",
+        "onePix Sans SC"
+      ],
+      "file": "onepix.1080x1920.static-excerpt.png",
+      "hasAlpha": false,
+      "height": 1920,
+      "id": "onepix.1080x1920.static-excerpt",
+      "pngSha256": "c2949a06ddfed9e75c66a25192931c2e41ff48bf5af72e35066c94e77a112d22",
+      "width": 1080
+    },
+    {
+      "diagnostics": {
+        "assets": [
+          "assets/editorial.webp",
+          "fonts/NotoSans.woff2",
+          "fonts/NotoSansSC.woff2"
+        ],
+        "console": [],
+        "fonts": [
+          "onePix Sans",
+          "onePix Sans SC"
+        ],
+        "network": [],
+        "protocol": []
+      },
+      "expectedAssets": [
+        "assets/editorial.webp",
+        "fonts/NotoSans.woff2",
+        "fonts/NotoSansSC.woff2"
+      ],
+      "expectedFonts": [
+        "onePix Sans",
+        "onePix Sans SC"
+      ],
+      "file": "onepix.1080x1920.video-default.png",
+      "hasAlpha": false,
+      "height": 1920,
+      "id": "onepix.1080x1920.video-default",
+      "pngSha256": "752bc7070b8bcd961102fe4f04ef161c89e75476c130e42fc9adecac03689cb7",
+      "width": 1080
+    },
+    {
+      "diagnostics": {
+        "assets": [
+          "assets/editorial.webp",
+          "fonts/NotoSans.woff2",
+          "fonts/NotoSansSC.woff2"
+        ],
+        "console": [],
+        "fonts": [
+          "onePix Sans",
+          "onePix Sans SC"
+        ],
+        "network": [],
+        "protocol": []
+      },
+      "expectedAssets": [
+        "assets/editorial.webp",
+        "fonts/NotoSans.woff2",
+        "fonts/NotoSansSC.woff2"
+      ],
+      "expectedFonts": [
+        "onePix Sans",
+        "onePix Sans SC"
+      ],
+      "file": "onepix.1080x1920.video-healing.png",
+      "hasAlpha": false,
+      "height": 1920,
+      "id": "onepix.1080x1920.video-healing",
+      "pngSha256": "8cfde7f60faab7464dae1541eb8039283b514854b6269b35cf1d3c8e06d932a1",
+      "width": 1080
+    },
+    {
+      "diagnostics": {
+        "assets": [
+          "assets/editorial.webp",
+          "fonts/NotoSans.woff2",
+          "fonts/NotoSansSC.woff2"
+        ],
+        "console": [],
+        "fonts": [
+          "onePix Sans",
+          "onePix Sans SC"
+        ],
+        "network": [],
+        "protocol": []
+      },
+      "expectedAssets": [
+        "assets/editorial.webp",
+        "fonts/NotoSans.woff2",
+        "fonts/NotoSansSC.woff2"
+      ],
+      "expectedFonts": [
+        "onePix Sans",
+        "onePix Sans SC"
+      ],
+      "file": "onepix.1920x1080.image-book.png",
+      "hasAlpha": false,
+      "height": 1080,
+      "id": "onepix.1920x1080.image-book",
+      "pngSha256": "cb5c9efa6e66a8ebc6be4197a5341f7133b5dc75fe76766d2f6fd1c4f6c1b20e",
+      "width": 1920
+    },
+    {
+      "diagnostics": {
+        "assets": [
+          "assets/editorial.webp",
+          "fonts/NotoSans.woff2",
+          "fonts/NotoSansSC.woff2"
+        ],
+        "console": [],
+        "fonts": [
+          "onePix Sans",
+          "onePix Sans SC"
+        ],
+        "network": [],
+        "protocol": []
+      },
+      "expectedAssets": [
+        "assets/editorial.webp",
+        "fonts/NotoSans.woff2",
+        "fonts/NotoSansSC.woff2"
+      ],
+      "expectedFonts": [
+        "onePix Sans",
+        "onePix Sans SC"
+      ],
+      "file": "onepix.1920x1080.image-film.png",
+      "hasAlpha": false,
+      "height": 1080,
+      "id": "onepix.1920x1080.image-film",
+      "pngSha256": "34a28c30e2361d24a0dc15d2c7580b11b423ba7fda484e38483412c9c0f8465d",
+      "width": 1920
+    },
+    {
+      "diagnostics": {
+        "assets": [
+          "assets/editorial.webp",
+          "fonts/NotoSans.woff2",
+          "fonts/NotoSansSC.woff2"
+        ],
+        "console": [],
+        "fonts": [
+          "onePix Sans",
+          "onePix Sans SC"
+        ],
+        "network": [],
+        "protocol": []
+      },
+      "expectedAssets": [
+        "assets/editorial.webp",
+        "fonts/NotoSans.woff2",
+        "fonts/NotoSansSC.woff2"
+      ],
+      "expectedFonts": [
+        "onePix Sans",
+        "onePix Sans SC"
+      ],
+      "file": "onepix.1920x1080.image-full.png",
+      "hasAlpha": false,
+      "height": 1080,
+      "id": "onepix.1920x1080.image-full",
+      "pngSha256": "4b3904786690bf9a7f13521442e60860b590569bf2d24f2c991922fddca7f5c9",
+      "width": 1920
+    },
+    {
+      "diagnostics": {
+        "assets": [
+          "assets/editorial.webp",
+          "fonts/NotoSans.woff2",
+          "fonts/NotoSansSC.woff2"
+        ],
+        "console": [],
+        "fonts": [
+          "onePix Sans",
+          "onePix Sans SC"
+        ],
+        "network": [],
+        "protocol": []
+      },
+      "expectedAssets": [
+        "assets/editorial.webp",
+        "fonts/NotoSans.woff2",
+        "fonts/NotoSansSC.woff2"
+      ],
+      "expectedFonts": [
+        "onePix Sans",
+        "onePix Sans SC"
+      ],
+      "file": "onepix.1920x1080.image-ultrawide-minimal.png",
+      "hasAlpha": false,
+      "height": 1080,
+      "id": "onepix.1920x1080.image-ultrawide-minimal",
+      "pngSha256": "44f62e9efdce5624d1bbe65ce82babbb45bb4d353bbe000cbf06b203889c27c7",
+      "width": 1920
+    },
+    {
+      "diagnostics": {
+        "assets": [
+          "assets/editorial.webp",
+          "fonts/NotoSans.woff2",
+          "fonts/NotoSansSC.woff2"
+        ],
+        "console": [],
+        "fonts": [
+          "onePix Sans",
+          "onePix Sans SC"
+        ],
+        "network": [],
+        "protocol": []
+      },
+      "expectedAssets": [
+        "assets/editorial.webp",
+        "fonts/NotoSans.woff2",
+        "fonts/NotoSansSC.woff2"
+      ],
+      "expectedFonts": [
+        "onePix Sans",
+        "onePix Sans SC"
+      ],
+      "file": "onepix.1920x1080.image-wide-darktech.png",
+      "hasAlpha": false,
+      "height": 1080,
+      "id": "onepix.1920x1080.image-wide-darktech",
+      "pngSha256": "9bffb992fded1568203d2e211e65a228712887b561fa6ae6431064b195d95e7a",
+      "width": 1920
+    }
+  ]
+}

@@ -434,6 +434,7 @@ class FakeWindow implements RenderBrowserWindowLike {
   readonly mainFrame = {};
   readonly cleanup: string[];
   readonly image: FakeImage;
+  readonly captureImages: FakeImage[] = [];
   readonly captureCalls: Array<{
     options: { stayAwake: boolean; stayHidden: boolean };
     rect: { height: number; width: number; x: number; y: number };
@@ -505,7 +506,7 @@ class FakeWindow implements RenderBrowserWindowLike {
       options: { stayAwake: boolean; stayHidden: boolean },
     ): Promise<RenderNativeImageLike> => {
       this.captureCalls.push({ options, rect });
-      return this.image;
+      return this.captureImages.shift() ?? this.image;
     },
     disableDeviceEmulation: (): void => {
       this.cleanup.push("disable-emulation");
@@ -783,6 +784,9 @@ describe("RenderWindow security policy ownership", () => {
 describe("isolated RenderWindow adapter", () => {
   it("uses exact hidden content geometry, frozen preferences, DPR1 emulation, and capture options", async () => {
     const harness = windowHarness();
+    harness.window.captureImages.push(
+      new FakeImage(transparentPng, bitmap(0)),
+    );
 
     const captured = await renderInIsolatedWindow(
       harness.dependencies,
@@ -832,6 +836,10 @@ describe("isolated RenderWindow adapter", () => {
     });
     expect(harness.window.setupOrder).toEqual(["load", "emulate"]);
     expect(harness.window.captureCalls).toEqual([
+      {
+        options: { stayAwake: true, stayHidden: true },
+        rect: { height: 180, width: 320, x: 0, y: 0 },
+      },
       {
         options: { stayAwake: true, stayHidden: true },
         rect: { height: 180, width: 320, x: 0, y: 0 },
@@ -1146,6 +1154,26 @@ describe("isolated RenderWindow adapter", () => {
       ),
     ).rejects.toThrow(/grant/iu);
     expect(harness.window.captureCalls).toEqual([]);
+  });
+
+  it("revalidates the grant between the warm-up and final captures", async () => {
+    const harness = windowHarness();
+    const capturePage = harness.window.webContents.capturePage;
+    harness.window.webContents.capturePage = async (rect, options) => {
+      const image = await capturePage(rect, options);
+      harness.registry.revoke(harness.grant);
+      return image;
+    };
+
+    await expect(
+      renderInIsolatedWindow(
+        harness.dependencies,
+        request(),
+        harness.grant,
+        new AbortController().signal,
+      ),
+    ).rejects.toThrow(/grant/iu);
+    expect(harness.window.captureCalls).toHaveLength(1);
   });
 
   it("observes cancellation that wins between the initial check and listener registration", async () => {

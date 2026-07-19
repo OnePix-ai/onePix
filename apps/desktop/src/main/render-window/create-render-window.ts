@@ -352,16 +352,28 @@ export async function renderInIsolatedWindow(
       grant,
       request,
     );
+    const captureRect = {
+      height: request.expected_canvas.height,
+      width: request.expected_canvas.width,
+      x: 0,
+      y: 0,
+    } as const;
+    const captureOptions = {
+      stayAwake: true,
+      stayHidden: true,
+    } as const;
+    // The first hidden capture establishes Chromium's presentation state.
+    await raceFatal(
+      window.webContents.capturePage(captureRect, captureOptions),
+      fatal.promise,
+    );
+    assertRenderGrantMatchesRequest(
+      dependencies.registry,
+      grant,
+      request,
+    );
     const image = await raceFatal(
-      window.webContents.capturePage(
-        {
-          height: request.expected_canvas.height,
-          width: request.expected_canvas.width,
-          x: 0,
-          y: 0,
-        },
-        { stayAwake: true, stayHidden: true },
-      ),
+      window.webContents.capturePage(captureRect, captureOptions),
       fatal.promise,
     );
     return captureSnapshot(image, request);

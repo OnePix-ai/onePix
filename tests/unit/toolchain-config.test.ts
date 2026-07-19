@@ -4,6 +4,8 @@ import { relative, sep } from "node:path";
 import { describe, expect, it } from "vitest";
 
 import electronViteConfig from "../../apps/desktop/electron.vite.config.js";
+import playwrightConfig from "../../playwright.config.js";
+import vitestConfig from "../../vitest.config.js";
 
 const desktopPackage = JSON.parse(
   readFileSync(new URL("../../apps/desktop/package.json", import.meta.url), "utf8"),
@@ -16,6 +18,19 @@ const desktopPackage = JSON.parse(
 };
 
 describe("desktop toolchain", () => {
+  it("routes Electron and visual specs to Playwright only", () => {
+    expect(vitestConfig.test?.exclude).toEqual([
+      "tests/e2e/**",
+      "tests/support/**",
+      "tests/visual/**",
+    ]);
+    expect(playwrightConfig.testDir).toBe("./tests");
+    expect(playwrightConfig.testMatch).toEqual([
+      "e2e/**/*.electron.spec.ts",
+      "visual/**/*.electron.spec.ts",
+    ]);
+  });
+
   it("pins the desktop runtime and exposes reproducible commands", () => {
     expect(desktopPackage).toMatchObject({
       main: "out/main/index.js",

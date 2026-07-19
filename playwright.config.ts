@@ -7,7 +7,11 @@ export default defineConfig({
   fullyParallel: false,
   outputDir: "test-results/playwright",
   reporter: [["list"]],
-  testDir: "./tests/e2e",
+  testDir: "./tests",
+  testMatch: [
+    "e2e/**/*.electron.spec.ts",
+    "visual/**/*.electron.spec.ts",
+  ],
   timeout: 45_000,
   use: {
     screenshot: "only-on-failure",
