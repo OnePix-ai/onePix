@@ -1,7 +1,7 @@
 import { statSync } from "node:fs";
 import { lstat, mkdtemp, readdir, readFile, rm, stat } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { basename, join, relative, resolve, sep } from "node:path";
+import { basename, dirname, join, relative, resolve, sep } from "node:path";
 import { spawn } from "node:child_process";
 import { fileURLToPath } from "node:url";
 
@@ -58,6 +58,12 @@ const WINDOWS_CLEANUP_TIMEOUT_MS = 20_000;
 const TRUSTED_APP_URL = "onepix://app/index.html";
 const EXPECTED_API_KEYS = ["dialog", "health", "settings", "task", "templates"];
 const scriptPath = fileURLToPath(import.meta.url);
+const repositoryRoot = resolve(dirname(scriptPath), "..");
+const sourceResourcesRoot = join(repositoryRoot, "resources");
+
+function compareUtf8(left, right) {
+  return Buffer.compare(Buffer.from(left, "utf8"), Buffer.from(right, "utf8"));
+}
 
 async function main() {
   const [command, packageRoot] = process.argv.slice(2);
@@ -410,7 +416,10 @@ function errorMessage(error) {
 
 async function smokeUnpackedApplication(packageRoot) {
   const executable = await findUnpackedExecutable(packageRoot);
-  await verifyPackage(packageRoot, archiveForExecutable(executable));
+  const archivePath = archiveForExecutable(executable);
+  await verifyPackage(packageRoot, archivePath);
+  const expectedTemplates = await readExpectedTemplateIdentities();
+  await verifyPackagedTask16Resources(dirname(archivePath));
   const profilePath = await mkdtemp(join(tmpdir(), "onepix-package-smoke-"));
   const output = [];
   let child;
@@ -433,7 +442,10 @@ async function smokeUnpackedApplication(packageRoot) {
         reject(new Error(`Unable to launch unpacked app: ${errorMessage(error)}`)),
       );
     });
-    await Promise.race([waitForRendererHealth(child, output), spawnFailure]);
+    await Promise.race([
+      waitForRendererHealth(child, output, expectedTemplates),
+      spawnFailure,
+    ]);
     if (child.exitCode !== null || child.signalCode !== null) {
       throw new Error("Unpacked app exited before the smoke window completed");
     }
@@ -479,6 +491,111 @@ async function smokeUnpackedApplication(packageRoot) {
   console.log(`Native unpacked-app smoke passed for ${executable}.`);
 }
 
+async function readExpectedTemplateIdentities() {
+  const manifests = await findFiles(
+    join(sourceResourcesRoot, "templates", "builtin"),
+    (path) => basename(path) === "manifest.json",
+  );
+  const identities = await Promise.all(
+    manifests.map(async (path) => {
+      let manifest;
+      try {
+        manifest = JSON.parse(await readFile(path, "utf8"));
+      } catch (error) {
+        throw new Error(
+          `Unable to read expected template identity ${relative(repositoryRoot, path)}: ${errorMessage(error)}`,
+        );
+      }
+      if (
+        typeof manifest?.id !== "string" ||
+        typeof manifest?.version !== "string" ||
+        typeof manifest?.digest !== "string"
+      ) {
+        throw new Error(`Expected template manifest has no immutable identity: ${path}`);
+      }
+      return {
+        digest: manifest.digest,
+        id: manifest.id,
+        version: manifest.version,
+      };
+    }),
+  );
+  identities.sort((left, right) =>
+    compareUtf8(
+      `${left.id}\0${left.version}\0${left.digest}`,
+      `${right.id}\0${right.version}\0${right.digest}`,
+    )
+  );
+  if (identities.length !== 31) {
+    throw new Error(
+      `Expected source catalog to contain 31 template identities, found ${identities.length}`,
+    );
+  }
+  return identities;
+}
+
+async function verifyPackagedTask16Resources(packagedResourcesRoot) {
+  await compareResourceTrees(
+    join(sourceResourcesRoot, "templates"),
+    join(packagedResourcesRoot, "templates"),
+    "production templates",
+  );
+  const packagedFontLicenses = join(packagedResourcesRoot, "licenses", "fonts");
+  const entries = await findFilesystemEntries(packagedFontLicenses);
+  const actualNames = entries
+    .map((entry) => normalizeArchiveEntry(relative(packagedFontLicenses, entry.path)))
+    .sort(compareUtf8);
+  const expectedNames = ["LICENSE.json", "OFL.txt"];
+  if (
+    entries.some((entry) => entry.type !== "file") ||
+    JSON.stringify(actualNames) !== JSON.stringify(expectedNames)
+  ) {
+    throw new Error(
+      `Packaged font licenses differ from the sealed file set: ${actualNames.join(", ")}`,
+    );
+  }
+  for (const name of expectedNames) {
+    const [source, packaged] = await Promise.all([
+      readFile(join(sourceResourcesRoot, "fonts", name)),
+      readFile(join(packagedFontLicenses, name)),
+    ]);
+    if (!source.equals(packaged)) {
+      throw new Error(`Packaged font license differs from source: ${name}`);
+    }
+  }
+}
+
+async function compareResourceTrees(sourceRoot, packagedRoot, label) {
+  const [sourceEntries, packagedEntries] = await Promise.all([
+    findFilesystemEntries(sourceRoot),
+    findFilesystemEntries(packagedRoot),
+  ]);
+  if (
+    sourceEntries.some((entry) => entry.type !== "file") ||
+    packagedEntries.some((entry) => entry.type !== "file")
+  ) {
+    throw new Error(`The ${label} tree must contain only real files`);
+  }
+  const sourceFiles = sourceEntries
+    .map((entry) => normalizeArchiveEntry(relative(sourceRoot, entry.path)))
+    .sort(compareUtf8);
+  const packagedFiles = packagedEntries
+    .map((entry) => normalizeArchiveEntry(relative(packagedRoot, entry.path)))
+    .sort(compareUtf8);
+  if (JSON.stringify(sourceFiles) !== JSON.stringify(packagedFiles)) {
+    throw new Error(`Packaged ${label} file set differs from source`);
+  }
+  for (const path of sourceFiles) {
+    const [source, packaged] = await Promise.all([
+      readFile(join(sourceRoot, path)),
+      readFile(join(packagedRoot, path)),
+    ]);
+    if (!source.equals(packaged)) {
+      throw new Error(`Packaged ${label} file differs from source: ${path}`);
+    }
+  }
+}
+
 function archiveForExecutable(executable) {
   return process.platform === "win32"
     ? resolve(executable, "..", "resources", "app.asar")
@@ -502,7 +619,7 @@ async function findUnpackedExecutable(packageRoot) {
   return executable;
 }
 
-async function waitForRendererHealth(child, output) {
+async function waitForRendererHealth(child, output, expectedTemplates) {
   const deadline = Date.now() + SMOKE_TIMEOUT_MS;
   let lastProbeError = "DevTools endpoint has not appeared";
   while (Date.now() < deadline) {
@@ -531,7 +648,7 @@ async function waitForRendererHealth(child, output) {
         : undefined;
       if (target !== undefined) {
         const probe = await evaluateRendererProbe(target.webSocketDebuggerUrl);
-        validateRendererProbe(probe);
+        validateRendererProbe(probe, expectedTemplates);
         return;
       }
       lastProbeError = "Trusted Renderer target has not appeared";
@@ -564,11 +681,26 @@ async function evaluateRendererProbe(webSocketDebuggerUrl) {
     (async () => {
       const candidate = globalThis;
       let health;
+      let templates = [];
       try {
         await candidate.onePix?.health?.get();
         health = { ok: true };
       } catch (error) {
         health = { ok: false, message: String(error) };
+      }
+      try {
+        const listedTemplates = await candidate.onePix?.templates?.list();
+        templates = Array.isArray(listedTemplates)
+          ? listedTemplates
+              .map(({ digest, id, version }) => ({ digest, id, version }))
+              .sort((left, right) => {
+                const leftKey = [left.id, left.version, left.digest].join("\\0");
+                const rightKey = [right.id, right.version, right.digest].join("\\0");
+                return leftKey < rightKey ? -1 : leftKey > rightKey ? 1 : 0;
+              })
+          : [];
+      } catch {
+        templates = [];
       }
       return {
         apiKeys: Object.keys(candidate.onePix ?? {}).sort(),
@@ -577,6 +709,7 @@ async function evaluateRendererProbe(webSocketDebuggerUrl) {
         ipcRenderer: typeof candidate.ipcRenderer,
         process: typeof candidate.process,
         require: typeof candidate.require,
+        templates,
         title: candidate.document.title,
         url: candidate.location.href,
         workbenchReady:
@@ -647,7 +780,7 @@ async function evaluateRendererProbe(webSocketDebuggerUrl) {
   });
 }
 
-export function validateRendererProbe(probe) {
+export function validateRendererProbe(probe, expectedTemplates) {
   if (probe === null || typeof probe !== "object") {
     throw new Error("Renderer smoke probe returned no structured result");
   }
@@ -659,6 +792,13 @@ export function validateRendererProbe(probe) {
   }
   if (probe.health?.ok !== true) {
     throw new Error("Renderer smoke probe could not reach healthy Utility IPC");
+  }
+  if (
+    !Array.isArray(expectedTemplates) ||
+    expectedTemplates.length !== 31 ||
+    JSON.stringify(probe.templates) !== JSON.stringify(expectedTemplates)
+  ) {
+    throw new Error("Renderer smoke probe found an unexpected production template catalog");
   }
   if (probe.title !== "onePix / 一素") {
     throw new Error(`Renderer smoke probe found an unexpected title: ${String(probe.title)}`);

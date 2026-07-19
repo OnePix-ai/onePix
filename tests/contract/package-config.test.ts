@@ -19,6 +19,8 @@ import { createPackage } from "@electron/asar";
 import { parse } from "yaml";
 import { describe, expect, it } from "vitest";
 
+import { productionTemplateCatalog } from "../../resources/template-sources/catalog.js";
+
 const execFileAsync = promisify(execFile);
 const repositoryRoot = resolve(dirname(fileURLToPath(import.meta.url)), "../..");
 const builderConfigPath = join(repositoryRoot, "electron-builder.yml");
@@ -44,6 +46,11 @@ interface BuilderConfig {
   asar: boolean;
   asarUnpack: string[];
   electronDist: string;
+  extraResources: Array<{
+    filter: string[];
+    from: string;
+    to: string;
+  }>;
   files: string[];
   mac: { identity: null; target: Array<{ target: string }> };
   productName: string;
@@ -87,6 +94,11 @@ interface RendererProbe {
   ipcRenderer: string;
   process: string;
   require: string;
+  templates: Array<{
+    digest: string;
+    id: string;
+    version: string;
+  }>;
   title: string;
   url: string;
   workbenchReady: boolean;
@@ -166,6 +178,18 @@ describe("desktop package configuration", () => {
     );
     expect(config.mac.target).toEqual([{ target: "dmg" }]);
     expect(config.win.target).toEqual([{ target: "nsis" }]);
+    expect(config.extraResources).toEqual([
+      {
+        filter: ["**/*"],
+        from: "../../resources/templates",
+        to: "templates",
+      },
+      {
+        filter: ["LICENSE.json", "OFL.txt"],
+        from: "../../resources/fonts",
+        to: "licenses/fonts",
+      },
+    ]);
     expect(config.files).toEqual(["out/**", "package.json", "!node_modules/**"]);
     expect(config.files.join("\n")).not.toMatch(/python|\.py/i);
 
@@ -183,7 +207,12 @@ describe("desktop package configuration", () => {
       "package:mac:arm64": "pnpm --filter @onepix/desktop package --mac --arm64",
       "package:mac:x64": "pnpm --filter @onepix/desktop package --mac --x64",
       "package:win:x64": "pnpm --filter @onepix/desktop package --win --x64",
+      "templates:write":
+        "node scripts/compile-templates.mjs --write --accept-reviewed-output",
     });
+    expect(rootPackage.scripts["templates:write"]).not.toMatch(
+      /^[A-Za-z_][A-Za-z0-9_]*=/u,
+    );
   });
 
   it("extracts canonical entries from archives with Windows lookup separators", async () => {
@@ -306,8 +335,16 @@ describe("desktop package configuration", () => {
       `${pathToFileURL(verifierPath).href}?contract=${Date.now()}`
     )) as {
       parseDevToolsPort(output: string): number | undefined;
-      validateRendererProbe(probe: RendererProbe): void;
+      validateRendererProbe(
+        probe: RendererProbe,
+        expectedTemplates: RendererProbe["templates"],
+      ): void;
     };
+    const expectedTemplates = productionTemplateCatalog.map(([id]) => ({
+      digest: "a".repeat(64),
+      id,
+      version: "1.0.0",
+    }));
     const healthyProbe: RendererProbe = {
       apiKeys: ["dialog", "health", "settings", "task", "templates"],
       electron: "undefined",
@@ -315,6 +352,7 @@ describe("desktop package configuration", () => {
       ipcRenderer: "undefined",
       process: "undefined",
       require: "undefined",
+      templates: expectedTemplates,
       title: "onePix / 一素",
       url: "onepix://app/index.html",
       workbenchReady: true,
@@ -327,7 +365,9 @@ describe("desktop package configuration", () => {
     ).toBe(45_123);
     expect(verifier.parseDevToolsPort("not ready")).toBeUndefined();
 
-    expect(() => verifier.validateRendererProbe(healthyProbe)).not.toThrow();
+    expect(() =>
+      verifier.validateRendererProbe(healthyProbe, expectedTemplates)
+    ).not.toThrow();
     for (const invalidProbe of [
       { ...healthyProbe, health: { ok: false } },
       { ...healthyProbe, process: "object" },
@@ -335,11 +375,20 @@ describe("desktop package configuration", () => {
       { ...healthyProbe, electron: "object" },
       { ...healthyProbe, ipcRenderer: "object" },
       { ...healthyProbe, apiKeys: ["health"] },
+      { ...healthyProbe, templates: [] },
+      {
+        ...healthyProbe,
+        templates: healthyProbe.templates.map((template, index) =>
+          index === 0 ? { ...template, digest: "b".repeat(64) } : template
+        ),
+      },
       { ...healthyProbe, title: "Electron" },
       { ...healthyProbe, url: "https://fixture.invalid/" },
       { ...healthyProbe, workbenchReady: false },
     ]) {
-      expect(() => verifier.validateRendererProbe(invalidProbe)).toThrow();
+      expect(() =>
+        verifier.validateRendererProbe(invalidProbe, expectedTemplates)
+      ).toThrow();
     }
   });
 

@@ -13,6 +13,17 @@ files:
   - package.json
   - "!node_modules/**"
 
+extraResources:
+  - from: ../../resources/templates
+    to: templates
+    filter:
+      - "**/*"
+  - from: ../../resources/fonts
+    to: licenses/fonts
+    filter:
+      - LICENSE.json
+      - OFL.txt
+
 mac:
   identity: null
   target:

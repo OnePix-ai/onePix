@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import { readdir, readFile } from "node:fs/promises";
 import { dirname, extname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -60,7 +61,7 @@ describe("M3 legacy template compatibility boundary", () => {
     });
   });
 
-  it("does not copy frozen HTML into onePix resources or package sources", async () => {
+  it("does not copy frozen HTML bytes into onePix resources or package sources", async () => {
     const roots = [resolve(repositoryRoot, "packages/resources"), resolve(repositoryRoot, "resources")];
     const existingRoots = await Promise.all(
       roots.map(async (root) => {
@@ -74,7 +75,11 @@ describe("M3 legacy template compatibility boundary", () => {
     );
     const files = (await Promise.all(existingRoots.filter((root): root is string => root !== undefined).map(filesBelow))).flat();
 
-    expect(files.filter((path) => extname(path) === ".html")).toEqual([]);
+    const frozenDigests = new Set(legacyTemplateInventory.map(({ sha256 }) => sha256));
+    for (const path of files.filter((candidate) => extname(candidate) === ".html")) {
+      const digest = createHash("sha256").update(await readFile(path)).digest("hex");
+      expect(frozenDigests.has(digest), path).toBe(false);
+    }
     for (const path of files.filter((candidate) => extname(candidate) === ".ts")) {
       expect(await readFile(path, "utf8"), path).not.toContain("<!DOCTYPE html>");
     }

@@ -1218,6 +1218,16 @@ describe("immutable template bundle loading", () => {
     expectAllOpenedHandlesClosed();
   });
 
+  it("accepts WOFF2 terminal alignment padding", async () => {
+    const valid = minimalWoff2();
+    const bytes = Buffer.concat([valid, Buffer.alloc(align4(valid.byteLength) - valid.byteLength)]);
+    bytes.writeUInt32BE(bytes.byteLength, 8);
+    const digest = await writeMediaBundle(root, "media/sample.woff2", "font/woff2", bytes);
+
+    await expect(new ImmutableTemplateBundleLoader(root).load(BUNDLE_ID, VERSION, digest)).resolves.toBeDefined();
+    expectAllOpenedHandlesClosed();
+  });
+
   it.each([
     ["glyf transform version 1", woff2Fixture([{ tagIndex: 10, transformVersion: 1 }])],
     ["glyf transform version 2", woff2Fixture([{ tagIndex: 10, transformVersion: 2 }])],
@@ -1291,6 +1301,18 @@ describe("immutable template bundle loading", () => {
     ["a missing transform length", (() => {
       const valid = woff2Fixture([{ tagIndex: 10, transformLength: 36 }]);
       const bytes = Buffer.concat([valid.subarray(0, 50), valid.subarray(51)]);
+      bytes.writeUInt32BE(bytes.byteLength, 8);
+      return bytes;
+    })()],
+    ["nonzero terminal alignment padding", (() => {
+      const valid = minimalWoff2();
+      const bytes = Buffer.concat([valid, Buffer.alloc(align4(valid.byteLength) - valid.byteLength, 1)]);
+      bytes.writeUInt32BE(bytes.byteLength, 8);
+      return bytes;
+    })()],
+    ["data past the terminal alignment boundary", (() => {
+      const valid = minimalWoff2();
+      const bytes = Buffer.concat([valid, Buffer.alloc(align4(valid.byteLength) - valid.byteLength + 1)]);
       bytes.writeUInt32BE(bytes.byteLength, 8);
       return bytes;
     })()],

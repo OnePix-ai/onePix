@@ -29,6 +29,8 @@
     "test:m2": "vitest run packages/domain/test packages/application/test packages/persistence/test packages/pipelines/test packages/agent-contracts/test packages/tools/test packages/skills/test packages/memory/test packages/retrieval/test tests/unit/semantic-comparator.test.ts tests/contract/m2-golden.contract.test.ts tests/contract/m2-boundaries.contract.test.ts",
     "test:m2:coverage": "vitest run --config vitest.m2-coverage.config.ts",
     "test": "vitest run",
+    "templates:check": "node scripts/compile-templates.mjs --check",
+    "templates:write": "node scripts/compile-templates.mjs --write --accept-reviewed-output",
     "test:renderer-layout": "vitest run --config vitest.renderer-layout.config.ts",
     "test:watch": "vitest",
     "typecheck": "tsc -p tsconfig.json --noEmit --pretty false"

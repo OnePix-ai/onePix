@@ -1,5 +1,5 @@
 import { existsSync, realpathSync } from "node:fs";
-import { mkdtemp, rm } from "node:fs/promises";
+import { mkdtemp, readFile, rm } from "node:fs/promises";
 import type { ChildProcess } from "node:child_process";
 import { createRequire } from "node:module";
 import { tmpdir } from "node:os";
@@ -10,7 +10,7 @@ import { fileURLToPath } from "node:url";
 import { _electron, type ElectronApplication, type Page } from "@playwright/test";
 import react from "@vitejs/plugin-react";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
-import { createServer, type ViteDevServer } from "vite";
+import { createServer, type Plugin, type ViteDevServer } from "vite";
 
 const projectRequire = createRequire(import.meta.url);
 const electronPackageManifest = projectRequire.resolve("electron/package.json");
@@ -35,12 +35,19 @@ if (electronPackageVersion !== "43.1.0") {
 }
 const testDirectory = dirname(fileURLToPath(import.meta.url));
 const desktopRoot = join(testDirectory, "..");
+const repositoryRoot = join(desktopRoot, "..", "..");
 const electronMain = join(testDirectory, "fixtures", "renderer-layout-electron-main.cjs");
 const longPath = `/canonical/${"unbroken-path-segment-".repeat(24)}clip.mov`;
 const longAction = `Rendering ${"long-status-".repeat(30)}frames`;
 const taskEventChannel = "onepix-test:layout-task-event";
 const electronLaunchTimeout = 10_000;
 const electronCloseTimeout = 2_000;
+const filmStillFixturePath = "/__onepix-test/film-still.html";
+const filmStillBaseCssPath = "/__onepix-test/film-still-base.css";
+const filmStillVariantCssPath = "/__onepix-test/film-still-variant.css";
+const filmStillLatinFontPath = "/__onepix-test/NotoSans.woff2";
+const filmStillChineseFontPath = "/__onepix-test/NotoSansSC.woff2";
+const filmStillImagePath = "/__onepix-test/film-still.webp";
 const viewports = [
   { height: 844, layout: "compact", width: 320 },
   { height: 844, layout: "compact", width: 390 },
@@ -56,6 +63,117 @@ interface LayoutRuntime {
 
 let origin: string;
 let server: ViteDevServer | undefined;
+
+function stressFilmStillFrame(frame: string): string {
+  const replacements = [
+    ["./styles/base.css", filmStillBaseCssPath],
+    ["./styles/variant.css", filmStillVariantCssPath],
+    ["./assets/editorial.webp", filmStillImagePath],
+    [">onePix</span>", ">onePix Agent Studio</span>"],
+    [">01</span>", ">M2 / 31</span>"],
+    [
+      ">让每一帧，都有明确的表达</h1>",
+      ">把零散灵感整理成可被理解、编辑与持续延展的完整视觉叙事</h1>",
+    ],
+    [
+      ">把素材、节奏与观点整理成一段清晰而可传递的视觉叙事。</p>",
+      ">从素材语义、镜头节奏到版式层级，让 Memory、RAG、Tools 与 Skills 在同一个可追溯流程里协作，并保留创作者最终判断。</p>",
+    ],
+    [">@onePix</span>", ">@onepix-agent-workspace</span>"],
+    [
+      ">Agent-ready visual storytelling</span>",
+      ">Memory · RAG · Tools · Skills</span>",
+    ],
+  ] as const;
+  return replacements.reduce(
+    (source, [search, replacement]) =>
+      replaceRequired(source, search, replacement),
+    frame,
+  );
+}
+
+function replaceRequired(source: string, search: string, replacement: string): string {
+  const first = source.indexOf(search);
+  if (first < 0 || source.indexOf(search, first + search.length) >= 0) {
+    throw new Error(`Film-still fixture expected exactly one match for ${search}`);
+  }
+  return `${source.slice(0, first)}${replacement}${source.slice(first + search.length)}`;
+}
+
+function stressFilmStillBaseCss(baseCss: string): string {
+  return replaceRequired(
+    replaceRequired(
+      baseCss,
+      "../fonts/NotoSans.woff2",
+      filmStillLatinFontPath,
+    ),
+    "../fonts/NotoSansSC.woff2",
+    filmStillChineseFontPath,
+  );
+}
+
+const filmStillFixturePlugin: Plugin = {
+  configureServer(viteServer) {
+    viteServer.middlewares.use(async (request, response, next) => {
+      const pathname = new URL(request.url ?? "/", "http://127.0.0.1").pathname;
+      try {
+        if (pathname === filmStillFixturePath) {
+          const frame = await readFile(
+            join(repositoryRoot, "resources", "template-sources", "shared", "frame.html"),
+            "utf8",
+          );
+          response.setHeader("Content-Type", "text/html; charset=utf-8");
+          response.end(stressFilmStillFrame(frame));
+          return;
+        }
+        if (pathname === filmStillBaseCssPath) {
+          const baseCss = await readFile(
+            join(repositoryRoot, "resources", "template-sources", "shared", "base.css"),
+            "utf8",
+          );
+          response.setHeader("Content-Type", "text/css; charset=utf-8");
+          response.end(stressFilmStillBaseCss(baseCss));
+          return;
+        }
+        if (pathname === filmStillVariantCssPath) {
+          response.setHeader("Content-Type", "text/css; charset=utf-8");
+          response.end(await readFile(
+            join(repositoryRoot, "resources", "template-sources", "variants", "film-still.css"),
+            "utf8",
+          ));
+          return;
+        }
+        if (pathname === filmStillLatinFontPath || pathname === filmStillChineseFontPath) {
+          response.setHeader("Content-Type", "font/woff2");
+          response.end(await readFile(join(
+            repositoryRoot,
+            "resources",
+            "fonts",
+            pathname === filmStillLatinFontPath
+              ? "noto-sans-variable.woff2"
+              : "noto-sans-sc-variable.woff2",
+          )));
+          return;
+        }
+        if (pathname === filmStillImagePath) {
+          response.setHeader("Content-Type", "image/webp");
+          response.end(await readFile(join(
+            repositoryRoot,
+            "resources",
+            "template-sources",
+            "images",
+            "cinema-still-composition-16x9.webp",
+          )));
+          return;
+        }
+        next();
+      } catch (error) {
+        next(error);
+      }
+    });
+  },
+  name: "onepix-film-still-layout-fixture",
+};
 
 function childExited(child: ChildProcess): boolean {
   return child.exitCode !== null || child.signalCode !== null;
@@ -128,7 +246,7 @@ beforeAll(async () => {
   const candidate = await createServer({
     configFile: false,
     logLevel: "silent",
-    plugins: [react()],
+    plugins: [filmStillFixturePlugin, react()],
     root: desktopRoot,
     server: { host: "127.0.0.1", port: 0, strictPort: false },
   });
@@ -151,6 +269,21 @@ afterAll(async () => {
 }, 30_000);
 
 describe("onePix renderer Electron layout fixture", () => {
+  it("fails closed when fixture font substitutions are missing or ambiguous", () => {
+    expect(() => stressFilmStillBaseCss("body {}")).toThrow(
+      /NotoSans\.woff2/u,
+    );
+    expect(() =>
+      stressFilmStillBaseCss(
+        [
+          'src: url("../fonts/NotoSans.woff2")',
+          'src: url("../fonts/NotoSans.woff2")',
+          'src: url("../fonts/NotoSansSC.woff2")',
+        ].join("\n"),
+      )
+    ).toThrow(/NotoSans\.woff2/u);
+  });
+
   it("fully tears down Electron and its isolated profile", async () => {
     const runtime = await launchRuntime(320, 844);
     const child = runtime.application.process();
@@ -333,4 +466,48 @@ describe("onePix renderer Electron layout fixture", () => {
     },
     30_000,
   );
+
+  it("keeps film-still Agent-length copy clear of the footer", async () => {
+    let runtime: LayoutRuntime | undefined;
+    try {
+      runtime = await launchRuntime(1920, 1080);
+      await runtime.page.goto(`${origin}${filmStillFixturePath}`, { waitUntil: "load" });
+      const geometry = await runtime.page.evaluate(async () => {
+        await globalThis.document.fonts.ready;
+        const canvas = globalThis.document.querySelector(".onepix-canvas");
+        const copy = globalThis.document.querySelector(".onepix-copy")?.getBoundingClientRect();
+        const text = globalThis.document.querySelector(".onepix-text")?.getBoundingClientRect();
+        const footer = globalThis.document.querySelector(".onepix-footer")?.getBoundingClientRect();
+        return {
+          copyBottom: copy?.bottom,
+          copyHeight: copy?.height,
+          copyTop: copy?.top,
+          footerTop: footer?.top,
+          fontReady: globalThis.document.fonts.check('400 24px "onePix Sans SC"', "智能 Agent"),
+          gridRows: canvas === null ? undefined : getComputedStyle(canvas).gridTemplateRows,
+          imageReady: [...globalThis.document.images].every(
+            (image) => image.complete && image.naturalWidth > 0,
+          ),
+          textContent: globalThis.document.querySelector(".onepix-text")?.textContent,
+          textBottom: text?.bottom,
+          titleContent: globalThis.document.querySelector("h1")?.textContent,
+        };
+      });
+
+      expect(geometry.fontReady).toBe(true);
+      expect(geometry.imageReady).toBe(true);
+      expect(geometry.titleContent).toBe(
+        "把零散灵感整理成可被理解、编辑与持续延展的完整视觉叙事",
+      );
+      expect(geometry.textContent).toContain("Memory、RAG、Tools 与 Skills");
+      expect(geometry.textBottom).toBeDefined();
+      expect(geometry.footerTop).toBeDefined();
+      expect(
+        geometry.footerTop! - geometry.textBottom!,
+        JSON.stringify(geometry),
+      ).toBeGreaterThanOrEqual(32);
+    } finally {
+      await closeRuntime(runtime);
+    }
+  }, 20_000);
 });

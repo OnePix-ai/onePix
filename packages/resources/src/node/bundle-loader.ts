@@ -512,6 +512,11 @@ function isWoff2(bytes: Uint8Array): boolean {
     const privateEnd = boundedEnd(privateOffset, privateLength, bytes.byteLength);
     return privateEnd === bytes.byteLength;
   }
+  if (!hasMetadata) {
+    const alignedOffset = align4Offset(expectedOffset);
+    return (bytes.byteLength === expectedOffset || bytes.byteLength === alignedOffset) &&
+      hasZeroPadding(bytes, expectedOffset, bytes.byteLength);
+  }
   return expectedOffset === bytes.byteLength;
 }
 

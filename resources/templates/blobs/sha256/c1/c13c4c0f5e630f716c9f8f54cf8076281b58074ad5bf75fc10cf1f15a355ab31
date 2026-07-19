@@ -1,0 +1,9 @@
+.onepix-canvas {
+  --accent: #0c9879;
+  --title-size: 76px;
+  grid-template: 90px 580px 1fr 92px / 82px 170px 1fr 82px;
+}
+.onepix-visual { grid-area: 2 / 3 / 3 / 5; }
+.onepix-copy { grid-area: 3 / 2 / 4 / 4; padding: 64px 0 0 54px; }
+.onepix-copy::before { border-left: 3px solid var(--accent); border-top: 3px solid var(--accent); content: ""; height: 90px; left: 0; position: absolute; top: 56px; width: 36px; }
+.onepix-footer { grid-area: 4 / 2 / 5 / 4; }
