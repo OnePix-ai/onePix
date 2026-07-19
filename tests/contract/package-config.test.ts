@@ -97,6 +97,7 @@ interface WindowsVisualWorkflowConfig {
 }
 
 interface WorkflowConfig {
+  env: { PIXELLE_REFERENCE_ROOT: string };
   jobs: {
     package: {
       "runs-on": string;
@@ -287,6 +288,10 @@ describe("desktop package configuration", () => {
   it("runs every package target on its matching native GitHub runner", async () => {
     const workflow = parse(await readFile(workflowPath, "utf8")) as WorkflowConfig;
     expect(workflow.permissions).toEqual({ contents: "read" });
+    expect(workflow.env).toEqual({
+      PIXELLE_REFERENCE_ROOT:
+        "${{ github.workspace }}/reference/Pixelle-Video",
+    });
     expect(workflow.jobs.package["runs-on"]).toBe("${{ matrix.runner }}");
     expect(workflow.jobs.package.strategy.matrix.include).toEqual([
       {
@@ -308,6 +313,16 @@ describe("desktop package configuration", () => {
     expect(JSON.stringify(workflow)).not.toMatch(/(?:macos|windows)-latest/iu);
 
     const steps = workflow.jobs.package.steps;
+    expect(
+      steps.find((step) => step.name === "Checkout Python reference"),
+    ).toMatchObject({
+      uses: "actions/checkout@v4",
+      with: {
+        path: "reference/Pixelle-Video",
+        ref: "848b054e4fae40dabc62ec58e960b573e83793ac",
+        repository: "ATH-MaaS/Pixelle-Video",
+      },
+    });
     expect(steps.find((step) => step.uses?.startsWith("actions/setup-node@"))?.with).toEqual({
       "node-version": "24",
     });
@@ -353,9 +368,22 @@ describe("desktop package configuration", () => {
       windowsRun.indexOf("verify-package.mjs --smoke release"),
     );
     expect(windowsRun.match(/\$LASTEXITCODE -ne 0/gu)).toHaveLength(2);
-    const upload = steps.find((step) => step.uses?.startsWith("actions/upload-artifact@"));
+    const initializeEvidence = steps.find(
+      (step) => step.name === "Initialize text evidence",
+    );
+    expect(initializeEvidence?.run).toContain("test-results/package-context.txt");
+    const uploads = steps.filter((step) =>
+      step.uses?.startsWith("actions/upload-artifact@")
+    );
+    expect(uploads).toHaveLength(1);
+    const [upload] = uploads;
     expect(upload?.if).toBe("always()");
-    expect(upload?.with).toMatchObject({ "if-no-files-found": "error", path: "release/" });
+    expect(upload?.name).toBe("Upload text evidence");
+    expect(upload?.with).toEqual({
+      "if-no-files-found": "error",
+      name: "onepix-evidence-${{ matrix.runner }}",
+      path: "release/*.log\ntest-results/**/*.txt\n",
+    });
   });
 
   it("collects and accepts Windows visual baselines without repository write authority", async () => {

@@ -20,6 +20,7 @@ import { PNG } from "pngjs";
 import { build } from "vite";
 
 import { compareTemplatePng } from "../support/png-metrics.js";
+import { awaitElectronFixture } from "../support/electron-fixture-launch.js";
 
 const require = createRequire(import.meta.url);
 const repositoryRoot = resolve(dirname(fileURLToPath(import.meta.url)), "../..");
@@ -97,8 +98,10 @@ test("renders and compares all reviewed production templates in real Electron", 
     ],
     { maxBuffer: 1024 * 1024, timeout: 200_000 },
   );
-  const result = await waitForResult(resultPath);
-  await launch;
+  const result = await awaitElectronFixture(
+    waitForResult(resultPath),
+    launch,
+  );
   expect(result.fatal).toBeUndefined();
   expect(result.electron).toBe("43.1.0");
   expect(result.platform).toBe(process.platform);

@@ -9,6 +9,9 @@ on:
 permissions:
   contents: read
 
+env:
+  PIXELLE_REFERENCE_ROOT: ${{ github.workspace }}/reference/Pixelle-Video
+
 jobs:
   package:
     name: ${{ matrix.name }}
@@ -29,9 +32,18 @@ jobs:
 
     steps:
       - uses: actions/checkout@v4
+      - name: Checkout Python reference
+        uses: actions/checkout@v4
+        with:
+          repository: ATH-MaaS/Pixelle-Video
+          ref: 848b054e4fae40dabc62ec58e960b573e83793ac
+          path: reference/Pixelle-Video
+          persist-credentials: false
       - uses: actions/setup-node@v4
         with:
           node-version: "24"
+      - name: Initialize text evidence
+        run: node -e "const fs = require('node:fs'); fs.mkdirSync('test-results', { recursive:true }); fs.writeFileSync('test-results/package-context.txt', 'runner=${{ matrix.runner }}\ncommit=${{ github.sha }}\n');"
       - name: Enable pnpm
         run: corepack enable
       - name: Install dependencies
@@ -64,10 +76,12 @@ jobs:
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           node scripts/verify-package.mjs --smoke release 2>&1 | Tee-Object -FilePath release/package-smoke.log
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-      - name: Upload package evidence
+      - name: Upload text evidence
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: onepix-${{ matrix.runner }}
-          path: release/
+          name: onepix-evidence-${{ matrix.runner }}
+          path: |
+            release/*.log
+            test-results/**/*.txt
           if-no-files-found: error
