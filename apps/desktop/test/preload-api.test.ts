@@ -15,6 +15,40 @@ const PIPELINE_REQUEST = {
   pipeline_version: "1.0.0",
   schema_version: 1 as const,
 };
+const TEMPLATE_SUMMARY = {
+  agentMetadata: {
+    compatibleInputs: ["image" as const],
+    summary: "A quiet editorial image layout",
+    tags: ["editorial"],
+    visualTraits: ["minimal"],
+  },
+  canvas: { dpr: 1 as const, height: 1920, width: 1080 },
+  category: "image" as const,
+  digest: "a".repeat(64),
+  displayName: "Editorial",
+  hidden: false,
+  id: "onepix.1080x1920.image-editorial",
+  parameters: {
+    accent: { default: "#087d77", type: "string" as const },
+  },
+  version: "1.0.0",
+};
+const TEMPLATE_PREVIEW_REQUEST = {
+  bundle: {
+    digest: TEMPLATE_SUMMARY.digest,
+    id: TEMPLATE_SUMMARY.id,
+    version: TEMPLATE_SUMMARY.version,
+  },
+  parameters: { accent: "#087d77" },
+  resources: {},
+};
+const PREVIEW_REF = {
+  digest: "b".repeat(64),
+  expires_at: "2026-07-18T00:05:00.000Z",
+  id: "preview_01j00000000000000000000000",
+  schema_version: 1 as const,
+  task_id: "task_01j00000000000000000000000",
+};
 
 interface Deferred<Value> {
   promise: Promise<Value>;
@@ -105,6 +139,10 @@ function responseFor(channel: IpcChannel, request: unknown): unknown {
       return { ok: true, value: request };
     case ipcChannels.taskStart:
       return { ok: true, value: { task_id: "task_1" } };
+    case ipcChannels.templateList:
+      return { ok: true, value: { templates: [TEMPLATE_SUMMARY] } };
+    case ipcChannels.templatePreview:
+      return { ok: true, value: { preview: PREVIEW_REF } };
   }
 }
 
@@ -144,11 +182,12 @@ describe("createOnePixApi", () => {
   it("exposes only the fixed method groups and no raw IPC or filesystem capability", () => {
     const api = createOnePixApi(new FakeIpcRendererPort());
 
-    expect(Object.keys(api)).toEqual(["health", "task", "settings", "dialog"]);
+    expect(Object.keys(api)).toEqual(["health", "task", "settings", "dialog", "templates"]);
     expect(Object.keys(api.health)).toEqual(["get"]);
     expect(Object.keys(api.task)).toEqual(["start", "cancel", "resume", "subscribe"]);
     expect(Object.keys(api.settings)).toEqual(["get", "update"]);
     expect(Object.keys(api.dialog)).toEqual(["selectFiles"]);
+    expect(Object.keys(api.templates)).toEqual(["list", "preview"]);
 
     for (const forbidden of ["fs", "invoke", "ipcRenderer", "on", "send", "shell", "path"]) {
       expect(api).not.toHaveProperty(forbidden);
@@ -168,6 +207,8 @@ describe("createOnePixApi", () => {
     await expect(api.settings.get()).resolves.toEqual({ theme: "dark" });
     await expect(api.settings.update({ theme: "light" })).resolves.toEqual({ theme: "light" });
     await expect(api.dialog.selectFiles()).resolves.toEqual(["/media/clip.mov"]);
+    await expect(api.templates.list()).resolves.toEqual([TEMPLATE_SUMMARY]);
+    await expect(api.templates.preview(TEMPLATE_PREVIEW_REQUEST)).resolves.toEqual(PREVIEW_REF);
     unsubscribe();
 
     expect(port.invocations).toEqual([
@@ -182,7 +223,73 @@ describe("createOnePixApi", () => {
       { channel: ipcChannels.settingsGet, request: {} },
       { channel: ipcChannels.settingsUpdate, request: { settings: { theme: "light" } } },
       { channel: ipcChannels.dialogSelectFiles, request: {} },
+      { channel: ipcChannels.templateList, request: {} },
+      { channel: ipcChannels.templatePreview, request: TEMPLATE_PREVIEW_REQUEST },
     ]);
+  });
+
+  it("rejects invalid preview intents before invoking IPC", async () => {
+    const port = new FakeIpcRendererPort();
+    const api = createOnePixApi(port);
+
+    await expect(
+      api.templates.preview({
+        ...TEMPLATE_PREVIEW_REQUEST,
+        parameters: { accent: { nested: "not a scalar" } },
+      } as never),
+    ).rejects.toSatisfy((error: unknown) => {
+      expectFailure(error, "M1_PRELOAD_INVALID_REQUEST", "Invalid request");
+      return true;
+    });
+    await expect(
+      api.templates.preview({
+        ...TEMPLATE_PREVIEW_REQUEST,
+        timeout_ms: 60_000,
+      } as never),
+    ).rejects.toSatisfy((error: unknown) => {
+      expectFailure(error, "M1_PRELOAD_INVALID_REQUEST", "Invalid request");
+      return true;
+    });
+    expect(port.invocations).toEqual([]);
+  });
+
+  it("rejects template responses that expose paths, bytes, or extra roots", async () => {
+    const port = new FakeIpcRendererPort();
+    const api = createOnePixApi(port);
+
+    port.nextResponse = {
+      ok: true,
+      value: {
+        templates: [{ ...TEMPLATE_SUMMARY, root: "/private/templates" }],
+      },
+    };
+    await expect(api.templates.list()).rejects.toSatisfy((error: unknown) => {
+      expectFailure(error, "M1_PRELOAD_INVALID_RESPONSE", "Request failed", [
+        "/private",
+        "templates",
+      ]);
+      return true;
+    });
+
+    port.nextResponse = {
+      ok: true,
+      value: {
+        preview: {
+          ...PREVIEW_REF,
+          bytes: new Uint8Array([1, 2, 3]),
+          path: "/private/preview.png",
+        },
+      },
+    };
+    await expect(api.templates.preview(TEMPLATE_PREVIEW_REQUEST)).rejects.toSatisfy(
+      (error: unknown) => {
+        expectFailure(error, "M1_PRELOAD_INVALID_RESPONSE", "Request failed", [
+          "/private",
+          "preview.png",
+        ]);
+        return true;
+      },
+    );
   });
 
   it("rejects invalid and hostile caller values before any port side effect", async () => {

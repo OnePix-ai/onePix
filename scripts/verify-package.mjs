@@ -56,7 +56,7 @@ const CDP_TIMEOUT_MS = 3_000;
 const PROCESS_EXIT_TIMEOUT_MS = 5_000;
 const WINDOWS_CLEANUP_TIMEOUT_MS = 20_000;
 const TRUSTED_APP_URL = "onepix://app/index.html";
-const EXPECTED_API_KEYS = ["dialog", "health", "settings", "task"];
+const EXPECTED_API_KEYS = ["dialog", "health", "settings", "task", "templates"];
 const scriptPath = fileURLToPath(import.meta.url);
 
 async function main() {

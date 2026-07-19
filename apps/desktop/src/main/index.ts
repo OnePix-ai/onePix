@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto";
-import { realpath, stat } from "node:fs/promises";
+import { mkdir, realpath, stat } from "node:fs/promises";
 import { join, normalize } from "node:path";
 
 import {
@@ -7,6 +7,7 @@ import {
   utilityCommandSchema,
   type UtilityCommand,
 } from "@onepix/contracts";
+import type { PreviewRef } from "@onepix/domain";
 import {
   BrowserWindow,
   MessageChannelMain,
@@ -19,7 +20,10 @@ import {
   utilityProcess,
   webFrameMain,
 } from "electron";
-import { ImmutableTemplateBundleLoader } from "@onepix/resources/node";
+import {
+  ImmutableTemplateBundleLoader,
+  ImmutableTemplateCatalog,
+} from "@onepix/resources/node";
 
 import { createAtomicFileAdapter } from "./atomic-file-adapter.js";
 import {
@@ -53,8 +57,12 @@ import {
   type ProtocolRegistration,
 } from "./protocols.js";
 import {
+  createPreviewAccessRegistry,
+  createPreviewProtocolHandler,
   RenderGrantRegistry,
   privilegedProtocolSchemes,
+  type ActivePreviewAccess,
+  type PreviewAccessRegistry,
 } from "./protocols/index.js";
 import { resolveRendererRoot } from "./renderer-root.js";
 import {
@@ -100,6 +108,7 @@ const logger = createLogger(
 
 interface DesktopOwnership {
   ipc: ReturnType<typeof registerIpcHandlers> | undefined;
+  previewAccess: PreviewAccessController | undefined;
   protocols: ProtocolRegistration | undefined;
   renderBridge: MainRenderBridge | undefined;
   renderSubscription: (() => void) | undefined;
@@ -110,6 +119,7 @@ interface DesktopOwnership {
 
 const ownership: DesktopOwnership = {
   ipc: undefined,
+  previewAccess: undefined,
   protocols: undefined,
   renderBridge: undefined,
   renderSubscription: undefined,
@@ -150,14 +160,29 @@ async function bootstrap(): Promise<void> {
   const rendererRoot = await canonicalizeProtocolRoot(
     resolveRendererRoot(appRoot, app.isPackaged),
   );
+  const e2eResourcesRoot = e2eMode
+    ? process.env.ONEPIX_E2E_RESOURCES_ROOT
+    : undefined;
   const resourcesRoot = await canonicalizeProtocolRoot(
-    normalize(
-      app.isPackaged
-        ? process.resourcesPath
-        : join(appRoot, "..", "..", "resources"),
-    ),
+    e2eResourcesRoot ??
+      normalize(
+        app.isPackaged
+          ? process.resourcesPath
+          : join(appRoot, "..", "..", "resources"),
+      ),
   );
+  const userDataRoot = normalize(app.getPath("userData"));
+  const tasksRoot = join(userDataRoot, "onepix", "tasks");
+  await mkdir(tasksRoot, { recursive: true });
+  const previewRegistry = await createPreviewAccessRegistry(tasksRoot, {
+    clock: { now: () => new Date() },
+  });
+  const previewAccess = createPreviewAccessController(previewRegistry);
+  ownership.previewAccess = previewAccess;
   ownership.protocols = registerProtocolHandlers({
+    previewMediaHandler: createPreviewProtocolHandler({
+      registry: previewRegistry,
+    }),
     protocol: {
       handle: (scheme, handler) => {
         protocol.handle(scheme, (request) =>
@@ -177,7 +202,6 @@ async function bootstrap(): Promise<void> {
     },
   });
 
-  const userDataRoot = normalize(app.getPath("userData"));
   const supervisor = new UtilitySupervisor({
     clock: { now: () => new Date() },
     createChild: () =>
@@ -202,6 +226,7 @@ async function bootstrap(): Promise<void> {
 
   const renderGrantRegistry = new RenderGrantRegistry();
   const templateLoader = new ImmutableTemplateBundleLoader(resourcesRoot);
+  const templateCatalog = new ImmutableTemplateCatalog(resourcesRoot);
   const renderBridge = new MainRenderBridge({
     clock: { now: () => new Date() },
     createChannel: createElectronRenderBridgeChannel,
@@ -271,11 +296,13 @@ async function bootstrap(): Promise<void> {
     ipcMain: ipcAdapter,
     nextRequestId,
     nextTaskId,
+    previewAccess,
     senderLifecycle: createElectronSenderLifecycleAdapter(),
     settingsService: new PersistentSettingsService(
       createAtomicFileAdapter(userDataRoot, "settings.json"),
       credentialService,
     ),
+    templateCatalog,
     utility: supervisor,
     utilityHealth: { isReady: () => supervisor.isReady() },
   };
@@ -321,6 +348,14 @@ async function shutdownDesktop(): Promise<void> {
     ipc?.dispose();
   } catch {
     logger.error("desktop.ipc_cleanup_failed");
+  }
+
+  const previewAccess = ownership.previewAccess;
+  ownership.previewAccess = undefined;
+  try {
+    previewAccess?.dispose();
+  } catch {
+    logger.error("desktop.preview_access_cleanup_failed");
   }
 
   const renderSubscription = ownership.renderSubscription;
@@ -536,6 +571,59 @@ function createEventDisposer(dispose: () => void): () => void {
     }
     dispose();
     active = false;
+  };
+}
+
+interface PreviewAccessController {
+  authorize(preview: PreviewRef): Promise<void>;
+  dispose(): void;
+  revoke(previewId: string): void;
+}
+
+function createPreviewAccessController(
+  registry: PreviewAccessRegistry,
+): PreviewAccessController {
+  const accesses = new Map<
+    string,
+    { readonly access: ActivePreviewAccess; readonly timer: NodeJS.Timeout }
+  >();
+  let disposed = false;
+
+  const revoke = (previewId: string): void => {
+    const current = accesses.get(previewId);
+    if (current === undefined) {
+      return;
+    }
+    accesses.delete(previewId);
+    clearTimeout(current.timer);
+    registry.revoke(current.access);
+  };
+
+  return {
+    async authorize(preview) {
+      if (disposed) {
+        throw new Error("Preview access unavailable");
+      }
+      const access = await registry.authorize(preview, preview.task_id);
+      if (disposed) {
+        registry.revoke(access);
+        throw new Error("Preview access unavailable");
+      }
+      const delayMs = Math.max(0, Date.parse(preview.expires_at) - Date.now());
+      const timer = setTimeout(() => revoke(preview.id), delayMs);
+      timer.unref();
+      accesses.set(preview.id, { access, timer });
+    },
+    dispose() {
+      if (disposed) {
+        return;
+      }
+      disposed = true;
+      for (const previewId of [...accesses.keys()]) {
+        revoke(previewId);
+      }
+    },
+    revoke,
   };
 }
 

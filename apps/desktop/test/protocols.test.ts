@@ -218,6 +218,31 @@ describe("registerProtocolHandlers", () => {
     expect(await response.text()).toBe("2345");
   });
 
+  it("routes preview authorities through the exact preview handler without replacing media roots", async () => {
+    const previewMediaHandler = vi.fn(async () =>
+      new Response("verified-preview", {
+        headers: { "Content-Type": "image/png" },
+        status: 200,
+      }),
+    );
+    install({ previewMediaHandler });
+
+    const preview = await request(
+      "onepix-media",
+      `onepix-media://preview_01j00000000000000000000000/${"a".repeat(64)}.png`,
+    );
+    const media = await request(
+      "onepix-media",
+      "onepix-media://media-root/clip.mp4",
+    );
+
+    expect(preview.status).toBe(200);
+    expect(await preview.text()).toBe("verified-preview");
+    expect(previewMediaHandler).toHaveBeenCalledTimes(1);
+    expect(media.status).toBe(200);
+    expect(await media.text()).toBe("0123456789");
+  });
+
   it("closes the opened handle after completion, cancellation, and read failure", async () => {
     const largePath = join(mediaRoot, "large.mp4");
     await writeFile(largePath, new Uint8Array(200_000).fill(65));

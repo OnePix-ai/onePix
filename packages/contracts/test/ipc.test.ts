@@ -12,6 +12,25 @@ import {
 } from "../src/index.js";
 
 describe("ipcContract", () => {
+  const template = {
+    agentMetadata: {
+      compatibleInputs: ["image"],
+      summary: "A quiet editorial image layout",
+      tags: ["editorial"],
+      visualTraits: ["minimal"],
+    },
+    canvas: { dpr: 1, height: 1920, width: 1080 },
+    category: "image",
+    digest: "a".repeat(64),
+    displayName: "Editorial",
+    hidden: false,
+    id: "onepix.1080x1920.image-editorial",
+    parameters: {
+      accent: { default: "#087d77", type: "string" },
+      count: { maximum: 8, minimum: 1, type: "integer" },
+    },
+    version: "1.0.0",
+  } as const;
   const pipelineRequest = {
     input: { files: ["/media/clip.mov"] },
     pipeline_id: "asset-based",
@@ -29,8 +48,142 @@ describe("ipcContract", () => {
       taskResume: "task:resume",
       taskStart: "task:start",
       taskSubscribe: "task:subscribe",
+      templateList: "template:list",
+      templatePreview: "template:preview",
     });
     expect(Object.keys(ipcContract)).toEqual(Object.values(ipcChannels));
+  });
+
+  it("exposes only closed template summaries and opaque preview references", () => {
+    expect(
+      ipcContract[ipcChannels.templateList].response.safeParse({
+        ok: true,
+        value: { templates: [template] },
+      }).success,
+    ).toBe(true);
+    expect(
+      ipcContract[ipcChannels.templatePreview].request.safeParse({
+        bundle: {
+          digest: template.digest,
+          id: template.id,
+          version: template.version,
+        },
+        parameters: { accent: "#087d77", count: 2 },
+        resources: {},
+      }).success,
+    ).toBe(true);
+    expect(
+      ipcContract[ipcChannels.templatePreview].response.safeParse({
+        ok: true,
+        value: {
+          preview: {
+            digest: "b".repeat(64),
+            expires_at: "2026-07-18T00:05:00.000Z",
+            id: "preview_01j00000000000000000000000",
+            schema_version: 1,
+            task_id: "task_01j00000000000000000000000",
+          },
+        },
+      }).success,
+    ).toBe(true);
+  });
+
+  it("rejects unsafe template canvas and numeric parameter bounds", () => {
+    const response = ipcContract[ipcChannels.templateList].response;
+
+    expect(
+      response.safeParse({
+        ok: true,
+        value: {
+          templates: [
+            {
+              ...template,
+              canvas: { dpr: 1, height: 1920, width: 1_000_000 },
+            },
+          ],
+        },
+      }).success,
+    ).toBe(false);
+    expect(
+      response.safeParse({
+        ok: true,
+        value: {
+          templates: [
+            {
+              ...template,
+              parameters: {
+                count: {
+                  default: 9,
+                  enum: [1, 9],
+                  maximum: 8,
+                  minimum: 1,
+                  type: "integer",
+                },
+              },
+            },
+          ],
+        },
+      }).success,
+    ).toBe(false);
+    expect(
+      response.safeParse({
+        ok: true,
+        value: {
+          templates: [
+            {
+              ...template,
+              parameters: {
+                count: {
+                  maximum: 0.8,
+                  minimum: 0.2,
+                  type: "integer",
+                },
+              },
+            },
+          ],
+        },
+      }).success,
+    ).toBe(false);
+  });
+
+  it.each([
+    ["list path", { templates: [{ ...template, path: "/private/templates" }] }],
+    ["list bytes", { templates: [{ ...template, bytes: new Uint8Array([1]) }] }],
+    [
+      "preview timeout",
+      {
+        bundle: { digest: template.digest, id: template.id, version: template.version },
+        parameters: {},
+        resources: {},
+        timeout_ms: 60_000,
+      },
+    ],
+    [
+      "preview byte budget",
+      {
+        bundle: { digest: template.digest, id: template.id, version: template.version },
+        max_png_bytes: 1,
+        parameters: {},
+        resources: {},
+      },
+    ],
+    [
+      "preview path",
+      {
+        bundle: { digest: template.digest, id: template.id, version: template.version },
+        parameters: {},
+        path: "/private/preview.png",
+        resources: {},
+      },
+    ],
+  ])("rejects renderer-controlled or leaking %s fields", (name, value) => {
+    const schema = name.startsWith("list")
+      ? ipcContract[ipcChannels.templateList].response
+      : ipcContract[ipcChannels.templatePreview].request;
+    const candidate = name.startsWith("list")
+      ? { ok: true, value }
+      : value;
+    expect(schema.safeParse(candidate).success).toBe(false);
   });
 
   it("accepts exactly one typed Pipeline request inside the task-start envelope", () => {
@@ -69,6 +222,19 @@ describe("ipcContract", () => {
       request: { input: pipelineRequest, schema_version: 1 },
     },
     { channel: ipcChannels.taskSubscribe, request: { task_id: "task_7f3e" } },
+    { channel: ipcChannels.templateList, request: {} },
+    {
+      channel: ipcChannels.templatePreview,
+      request: {
+        bundle: {
+          digest: template.digest,
+          id: template.id,
+          version: template.version,
+        },
+        parameters: {},
+        resources: {},
+      },
+    },
   ])("rejects unknown keys on $channel requests", ({ channel, request }) => {
     expect(
       ipcContract[channel].request.safeParse({ ...request, unexpected: true }).success,

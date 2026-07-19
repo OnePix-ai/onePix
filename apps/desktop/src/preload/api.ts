@@ -68,6 +68,16 @@ export interface OnePixApi {
   dialog: {
     selectFiles(): Promise<IpcSuccessValue<typeof ipcChannels.dialogSelectFiles>["paths"]>;
   };
+  templates: {
+    list(): Promise<
+      IpcSuccessValue<typeof ipcChannels.templateList>["templates"]
+    >;
+    preview(
+      request: IpcRequest<typeof ipcChannels.templatePreview>,
+    ): Promise<
+      IpcSuccessValue<typeof ipcChannels.templatePreview>["preview"]
+    >;
+  };
 }
 
 export class OnePixApiError extends Error {
@@ -88,6 +98,10 @@ const m1FailureMessages = new Map<string, string>([
   ["M1_IPC_UNAVAILABLE", "Service unavailable"],
   ["M1_IPC_UNTRUSTED_SENDER", "Request failed"],
   ["M1_UTILITY_NOT_READY", "Service unavailable"],
+  ["M3_PREVIEW_CANCELLED", "Preview cancelled"],
+  ["M3_PREVIEW_FAILED", "Template preview failed"],
+  ["M3_PREVIEW_IN_PROGRESS", "Preview already requested"],
+  ["M3_PREVIEW_UNAVAILABLE", "Preview unavailable"],
 ]);
 
 function invalidRequest(): OnePixApiError {
@@ -354,28 +368,43 @@ export function createOnePixApi(port: IpcRendererPort): OnePixApi {
     return createOwnerDisposer(subscription);
   };
 
-  return {
-    health: {
+  return Object.freeze({
+    health: Object.freeze({
       get: () => invoke(ipcChannels.healthGet, {}),
-    },
-    task: {
-      start: (input) => invoke(ipcChannels.taskStart, { input, schema_version: 1 }),
-      cancel: (taskId) => invoke(ipcChannels.taskCancel, { task_id: taskId }),
-      resume: (taskId) => invoke(ipcChannels.taskResume, { task_id: taskId }),
+    }),
+    task: Object.freeze({
+      start: (
+        input: IpcRequest<typeof ipcChannels.taskStart>["input"],
+      ) => invoke(ipcChannels.taskStart, { input, schema_version: 1 }),
+      cancel: (
+        taskId: IpcRequest<typeof ipcChannels.taskCancel>["task_id"],
+      ) => invoke(ipcChannels.taskCancel, { task_id: taskId }),
+      resume: (
+        taskId: IpcRequest<typeof ipcChannels.taskResume>["task_id"],
+      ) => invoke(ipcChannels.taskResume, { task_id: taskId }),
       subscribe,
-    },
-    settings: {
+    }),
+    settings: Object.freeze({
       get: async () =>
         sanitizeSettingsForRenderer(
           (await invoke(ipcChannels.settingsGet, {})).settings,
         ) as IpcSuccessValue<typeof ipcChannels.settingsGet>["settings"],
-      update: async (settings) =>
+      update: async (
+        settings: IpcRequest<typeof ipcChannels.settingsUpdate>["settings"],
+      ) =>
         sanitizeSettingsForRenderer(
           (await invoke(ipcChannels.settingsUpdate, { settings })).settings,
         ) as IpcSuccessValue<typeof ipcChannels.settingsUpdate>["settings"],
-    },
-    dialog: {
+    }),
+    dialog: Object.freeze({
       selectFiles: async () => (await invoke(ipcChannels.dialogSelectFiles, {})).paths,
-    },
-  };
+    }),
+    templates: Object.freeze({
+      list: async () => (await invoke(ipcChannels.templateList, {})).templates,
+      preview: async (
+        request: IpcRequest<typeof ipcChannels.templatePreview>,
+      ) =>
+        (await invoke(ipcChannels.templatePreview, request)).preview,
+    }),
+  });
 }

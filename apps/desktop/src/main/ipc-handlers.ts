@@ -4,14 +4,21 @@ import {
   utilityCommandSchema,
   utilityEventSchema,
   type IpcChannel,
+  type IpcRequest,
+  type TemplateSummary,
   type UtilityCommand,
 } from "@onepix/contracts";
 import {
   pipelineStages,
   type PipelineRequestV1,
+  type PreviewRef,
   type ProgressEvent,
   type TaskEventRecordV1,
 } from "@onepix/domain";
+import {
+  validateTemplateParameters,
+  type TemplateParameterSchema,
+} from "@onepix/resources";
 
 import {
   resolveTrustedSender,
@@ -60,10 +67,17 @@ export interface IpcHandlerDependencies {
   ipcMain: IpcMainAdapter;
   nextRequestId(): string;
   nextTaskId(): string;
+  previewAccess: {
+    authorize(preview: PreviewRef): Promise<void>;
+    revoke(previewId: string): void;
+  };
   senderLifecycle: SenderLifecycleAdapter;
   settingsService: {
     get(): Promise<unknown>;
     update(settings: unknown): Promise<unknown>;
+  };
+  templateCatalog: {
+    list(): Promise<unknown>;
   };
   utility: {
     request(command: UtilityCommand): void;
@@ -85,12 +99,24 @@ interface Registration {
 interface SenderEntry {
   active: boolean;
   readonly frame: TrustedSenderSnapshot;
+  pendingPreview: PendingPreview | undefined;
   readonly pendingTaskEvents: Map<string, unknown[]>;
   readonly readyTasks: Set<string>;
   readonly send: (channel: string, value: unknown) => void;
   readonly sender: IpcSender;
   readonly tasks: Set<string>;
   disposers: Dispose[];
+}
+
+interface PendingPreview {
+  readonly entry: SenderEntry;
+  readonly fingerprint: string;
+  readonly reject: (error: IpcFailure) => void;
+  readonly requestId: string;
+  readonly resolve: (preview: PreviewRef) => void;
+  settled: boolean;
+  readonly taskId: string;
+  terminalSeen: boolean;
 }
 
 class IpcFailure extends Error {
@@ -175,7 +201,9 @@ class HandlerRegistration implements Registration {
   readonly #deferredCleanup = new Set<Dispose>();
   readonly #dependencies: IpcHandlerDependencies;
   readonly #entries = new Map<IpcSender, SenderEntry>();
+  readonly #pendingPreviews = new Map<string, PendingPreview>();
   readonly #routes = new Map<IpcChannel, IpcHandler>();
+  #templateCatalogPromise: Promise<readonly TemplateSummary[]> | undefined;
   #active = false;
   readonly #ownedRoutes = new Set<IpcChannel>();
   readonly #pendingCleanup = () => {
@@ -248,7 +276,23 @@ class HandlerRegistration implements Registration {
     taskId: string,
     ready = true,
   ): void {
-    if (!this.#active || this.#isSenderDestroyed(sender)) {
+    const entry = this.#getOrCreateEntry(sender, frame, send);
+    entry.tasks.add(taskId);
+    if (ready) {
+      this.#activateTaskSubscription(entry, taskId);
+    }
+  }
+
+  #getOrCreateEntry(
+    sender: IpcSender,
+    frame: TrustedSenderSnapshot,
+    send: (channel: string, value: unknown) => void,
+  ): SenderEntry {
+    if (
+      !this.#active ||
+      this.#isSenderDestroyed(sender) ||
+      !this.#isCurrentFrame(frame)
+    ) {
       throw new IpcFailure("M1_IPC_UNAVAILABLE", "Service unavailable");
     }
 
@@ -260,11 +304,7 @@ class HandlerRegistration implements Registration {
       current.frame.processId === frame.processId &&
       current.frame.routingId === frame.routingId
     ) {
-      current.tasks.add(taskId);
-      if (ready) {
-        this.#activateTaskSubscription(current, taskId);
-      }
-      return;
+      return current;
     }
     if (current !== undefined) {
       this.#invalidateEntry(current);
@@ -274,11 +314,12 @@ class HandlerRegistration implements Registration {
       active: true,
       disposers: [],
       frame,
+      pendingPreview: undefined,
       pendingTaskEvents: new Map(),
       readyTasks: new Set(),
       send,
       sender,
-      tasks: new Set([taskId]),
+      tasks: new Set(),
     };
     const invalidate = () => this.#invalidateEntry(entry);
     try {
@@ -302,14 +343,17 @@ class HandlerRegistration implements Registration {
       this.#invalidateEntry(entry);
       throw failure;
     }
-    if (!entry.active || !this.#active || this.#isSenderDestroyed(sender)) {
+    if (
+      !entry.active ||
+      !this.#active ||
+      this.#isSenderDestroyed(sender) ||
+      !this.#isCurrentFrame(frame)
+    ) {
       this.#invalidateEntry(entry);
       throw new IpcFailure("M1_IPC_UNAVAILABLE", "Service unavailable");
     }
     this.#entries.set(sender, entry);
-    if (ready) {
-      this.#activateTaskSubscription(entry, taskId);
-    }
+    return entry;
   }
 
   #activateTaskSubscription(entry: SenderEntry, taskId: string): void {
@@ -417,6 +461,18 @@ class HandlerRegistration implements Registration {
         this.#addSubscription(sender, frame, send, taskId);
         return { task_id: taskId };
       }
+      case ipcChannels.templateList:
+        this.#requireActive();
+        return { templates: await this.#listTemplates() };
+      case ipcChannels.templatePreview:
+        return {
+          preview: await this.#createPreview(
+            request as IpcRequest<typeof ipcChannels.templatePreview>,
+            sender,
+            frame,
+            send,
+          ),
+        };
     }
   }
 
@@ -479,6 +535,11 @@ class HandlerRegistration implements Registration {
     if (this.#entries.get(entry.sender) === entry) {
       this.#entries.delete(entry.sender);
     }
+    const pendingPreview = entry.pendingPreview;
+    entry.pendingPreview = undefined;
+    if (pendingPreview !== undefined) {
+      this.#cancelPreview(pendingPreview, false);
+    }
     entry.tasks.clear();
     entry.readyTasks.clear();
     entry.pendingTaskEvents.clear();
@@ -512,15 +573,74 @@ class HandlerRegistration implements Registration {
     } catch {
       return;
     }
+    if (!parsed.success) {
+      return;
+    }
+    if (parsed.data.type === "preview.completed") {
+      const pending = this.#pendingPreviews.get(parsed.data.request_id);
+      if (
+        pending === undefined ||
+        pending.taskId !== parsed.data.task_id ||
+        !this.#claimPreviewTerminal(pending)
+      ) {
+        return;
+      }
+      void this.#authorizePreview(pending, parsed.data.preview);
+      return;
+    }
+    if (parsed.data.type === "preview.failed") {
+      const pending = this.#pendingPreviews.get(parsed.data.request_id);
+      if (
+        pending !== undefined &&
+        pending.taskId === parsed.data.task_id &&
+        this.#claimPreviewTerminal(pending)
+      ) {
+        this.#rejectPreview(
+          pending,
+          new IpcFailure("M3_PREVIEW_FAILED", "Template preview failed"),
+        );
+      }
+      return;
+    }
+    if (parsed.data.type === "utility.error") {
+      const pending = this.#pendingPreviews.get(parsed.data.request_id);
+      if (pending !== undefined && this.#claimPreviewTerminal(pending)) {
+        this.#rejectPreview(
+          pending,
+          new IpcFailure("M3_PREVIEW_FAILED", "Template preview failed"),
+        );
+      }
+      return;
+    }
     if (
-      !parsed.success ||
-      (
-        parsed.data.type !== "task.event" &&
-        parsed.data.type !== "task.failed" &&
-        parsed.data.type !== "task.interrupted"
-      )
+      parsed.data.type !== "task.event" &&
+      parsed.data.type !== "task.failed" &&
+      parsed.data.type !== "task.interrupted"
     ) {
       return;
+    }
+    if (
+      parsed.data.type === "task.failed" ||
+      parsed.data.type === "task.interrupted"
+    ) {
+      for (const pending of [...this.#pendingPreviews.values()]) {
+        if (
+          pending.taskId === parsed.data.task_id &&
+          this.#claimPreviewTerminal(pending)
+        ) {
+          this.#rejectPreview(
+            pending,
+            new IpcFailure(
+              parsed.data.type === "task.interrupted"
+                ? "M3_PREVIEW_UNAVAILABLE"
+                : "M3_PREVIEW_FAILED",
+              parsed.data.type === "task.interrupted"
+                ? "Preview unavailable"
+                : "Template preview failed",
+            ),
+          );
+        }
+      }
     }
     const projected = parsed.data.type === "task.event"
       ? projectTaskEvent(parsed.data.event)
@@ -553,19 +673,7 @@ class HandlerRegistration implements Registration {
       } catch {
         // A lifecycle adapter failure invalidates the sender entry.
       }
-      const current = destroyed
-        ? undefined
-        : resolveTrustedSender(
-            entry.frame.frame,
-            this.#dependencies.appOrigin,
-            this.#dependencies.frameResolver,
-          );
-      if (
-        current === undefined ||
-        current.frameToken !== entry.frame.frameToken ||
-        current.processId !== entry.frame.processId ||
-        current.routingId !== entry.frame.routingId
-      ) {
+      if (destroyed || !this.#isCurrentFrame(entry.frame)) {
         this.#invalidateEntry(entry);
         continue;
       }
@@ -594,6 +702,20 @@ class HandlerRegistration implements Registration {
     }
   }
 
+  #isCurrentFrame(frame: TrustedSenderSnapshot): boolean {
+    const current = resolveTrustedSender(
+      frame.frame,
+      this.#dependencies.appOrigin,
+      this.#dependencies.frameResolver,
+    );
+    return (
+      current !== undefined &&
+      current.frameToken === frame.frameToken &&
+      current.processId === frame.processId &&
+      current.routingId === frame.routingId
+    );
+  }
+
   #requireActive(): void {
     if (!this.#active) {
       throw new IpcFailure("M1_IPC_UNAVAILABLE", "Service unavailable");
@@ -606,6 +728,239 @@ class HandlerRegistration implements Registration {
       throw new IpcFailure("M1_UTILITY_NOT_READY", "Service unavailable");
     }
     this.#requireActive();
+  }
+
+  async #authorizePreview(
+    pending: PendingPreview,
+    preview: PreviewRef,
+  ): Promise<void> {
+    if (
+      !pending.entry.active ||
+      !this.#isCurrentFrame(pending.entry.frame)
+    ) {
+      this.#invalidateEntry(pending.entry);
+      return;
+    }
+    try {
+      await this.#dependencies.previewAccess.authorize(preview);
+    } catch {
+      this.#rejectPreview(
+        pending,
+        new IpcFailure("M3_PREVIEW_UNAVAILABLE", "Preview unavailable"),
+      );
+      return;
+    }
+    if (
+      !this.#active ||
+      pending.settled ||
+      this.#pendingPreviews.get(pending.requestId) !== pending ||
+      !pending.entry.active ||
+      !this.#isCurrentFrame(pending.entry.frame)
+    ) {
+      if (pending.entry.active) {
+        this.#invalidateEntry(pending.entry);
+      }
+      try {
+        this.#dependencies.previewAccess.revoke(preview.id);
+      } catch {
+        // The capability remains bounded by its own expiry if revocation fails.
+      }
+      return;
+    }
+    this.#settlePreview(pending);
+    pending.resolve(preview);
+  }
+
+  #cancelPreview(pending: PendingPreview, invalidateEntry: boolean): void {
+    if (pending.settled) {
+      return;
+    }
+    this.#settlePreview(pending, invalidateEntry);
+    this.#requestPreviewCancellation(pending.taskId);
+    pending.reject(
+      new IpcFailure("M3_PREVIEW_CANCELLED", "Preview cancelled"),
+    );
+  }
+
+  async #createPreview(
+    request: IpcRequest<typeof ipcChannels.templatePreview>,
+    sender: IpcSender,
+    frame: TrustedSenderSnapshot,
+    send: (channel: string, value: unknown) => void,
+  ): Promise<PreviewRef> {
+    this.#requireUtilityReady();
+    const templates = await this.#listTemplates();
+    this.#requireUtilityReady();
+    const template = templates.find(
+      (candidate) =>
+        candidate.id === request.bundle.id &&
+        candidate.version === request.bundle.version &&
+        candidate.digest === request.bundle.digest,
+    );
+    if (template === undefined) {
+      throw new IpcFailure("M1_IPC_INVALID_REQUEST", "Invalid request");
+    }
+
+    let parameters: Readonly<Record<string, boolean | number | string>>;
+    try {
+      parameters = validateTemplateParameters(
+        parameterSchemas(template.parameters),
+        request.parameters,
+      );
+    } catch {
+      throw new IpcFailure("M1_IPC_INVALID_REQUEST", "Invalid request");
+    }
+    const normalizedRequest = {
+      bundle: request.bundle,
+      parameters,
+      resources: request.resources,
+    };
+    const fingerprint = canonicalJson(normalizedRequest);
+    const entry = this.#getOrCreateEntry(sender, frame, send);
+    const current = entry.pendingPreview;
+    if (current !== undefined) {
+      if (current.fingerprint === fingerprint) {
+        throw new IpcFailure(
+          "M3_PREVIEW_IN_PROGRESS",
+          "Preview already requested",
+        );
+      }
+      this.#cancelPreview(current, false);
+    }
+
+    const taskId = this.#dependencies.nextTaskId();
+    const command = parseCommand({
+      ...this.#commandMetadata(),
+      bundle: request.bundle,
+      expected_canvas: {
+        height: template.canvas.height,
+        width: template.canvas.width,
+      },
+      parameters,
+      resource_grants: request.resources,
+      task_id: taskId,
+      type: "preview.create",
+    });
+    let resolvePreview!: (preview: PreviewRef) => void;
+    let rejectPreview!: (error: IpcFailure) => void;
+    const result = new Promise<PreviewRef>((resolve, reject) => {
+      resolvePreview = resolve;
+      rejectPreview = reject;
+    });
+    const pending: PendingPreview = {
+      entry,
+      fingerprint,
+      reject: rejectPreview,
+      requestId: command.request_id,
+      resolve: resolvePreview,
+      settled: false,
+      taskId,
+      terminalSeen: false,
+    };
+    entry.pendingPreview = pending;
+    this.#pendingPreviews.set(pending.requestId, pending);
+    try {
+      this.#dependencies.utility.request(command);
+    } catch {
+      this.#rejectPreview(
+        pending,
+        new IpcFailure("M3_PREVIEW_UNAVAILABLE", "Preview unavailable"),
+      );
+    }
+    return result;
+  }
+
+  async #listTemplates(): Promise<readonly TemplateSummary[]> {
+    if (this.#templateCatalogPromise !== undefined) {
+      return this.#templateCatalogPromise;
+    }
+    const loading = this.#loadTemplates();
+    this.#templateCatalogPromise = loading;
+    try {
+      return await loading;
+    } catch (error) {
+      if (this.#templateCatalogPromise === loading) {
+        this.#templateCatalogPromise = undefined;
+      }
+      throw error;
+    }
+  }
+
+  async #loadTemplates(): Promise<readonly TemplateSummary[]> {
+    let candidates: unknown;
+    try {
+      candidates = await this.#dependencies.templateCatalog.list();
+    } catch {
+      throw new IpcFailure("M3_PREVIEW_UNAVAILABLE", "Preview unavailable");
+    }
+    let parsed: ReturnType<
+      (typeof ipcContract)[typeof ipcChannels.templateList]["response"]["safeParse"]
+    >;
+    try {
+      parsed = ipcContract[ipcChannels.templateList].response.safeParse({
+        ok: true,
+        value: { templates: candidates },
+      });
+    } catch {
+      throw new IpcFailure("M1_IPC_INVALID_RESPONSE", "Request failed");
+    }
+    if (!parsed.success || !parsed.data.ok) {
+      throw new IpcFailure("M1_IPC_INVALID_RESPONSE", "Request failed");
+    }
+    return parsed.data.value.templates;
+  }
+
+  #claimPreviewTerminal(pending: PendingPreview): boolean {
+    if (pending.settled || pending.terminalSeen) {
+      return false;
+    }
+    pending.terminalSeen = true;
+    return true;
+  }
+
+  #rejectPreview(pending: PendingPreview, error: IpcFailure): void {
+    if (pending.settled) {
+      return;
+    }
+    this.#settlePreview(pending);
+    pending.reject(error);
+  }
+
+  #requestPreviewCancellation(taskId: string): void {
+    try {
+      this.#dependencies.utility.request(
+        parseCommand({
+          ...this.#commandMetadata(),
+          task_id: taskId,
+          type: "task.cancel",
+        }),
+      );
+    } catch {
+      // The local promise is already cancelled; Utility supervision owns recovery.
+    }
+  }
+
+  #settlePreview(
+    pending: PendingPreview,
+    invalidateEntry = true,
+  ): void {
+    if (pending.settled) {
+      return;
+    }
+    pending.settled = true;
+    if (this.#pendingPreviews.get(pending.requestId) === pending) {
+      this.#pendingPreviews.delete(pending.requestId);
+    }
+    if (pending.entry.pendingPreview === pending) {
+      pending.entry.pendingPreview = undefined;
+    }
+    if (
+      invalidateEntry &&
+      pending.entry.active &&
+      pending.entry.tasks.size === 0
+    ) {
+      this.#invalidateEntry(pending.entry);
+    }
   }
 
   #releaseOwnedRoutes(): void {
@@ -684,6 +1039,49 @@ function projectTaskEvent(record: TaskEventRecordV1): ProgressEvent | undefined 
       };
     }
   }
+}
+
+function canonicalJson(value: unknown): string {
+  return JSON.stringify(canonicalValue(value));
+}
+
+function parameterSchemas(
+  schemas: TemplateSummary["parameters"],
+): Readonly<Record<string, TemplateParameterSchema>> {
+  return Object.fromEntries(
+    Object.entries(schemas).map(([name, schema]) => [
+      name,
+      {
+        ...(schema.default === undefined
+          ? {}
+          : { default: schema.default }),
+        ...(schema.enum === undefined ? {} : { enum: schema.enum }),
+        ...(!("maximum" in schema) || schema.maximum === undefined
+          ? {}
+          : { maximum: schema.maximum }),
+        ...(!("minimum" in schema) || schema.minimum === undefined
+          ? {}
+          : { minimum: schema.minimum }),
+        type: schema.type,
+      } satisfies TemplateParameterSchema,
+    ]),
+  );
+}
+
+function canonicalValue(value: unknown): unknown {
+  if (Array.isArray(value)) {
+    return value.map((item) => canonicalValue(item));
+  }
+  if (value !== null && typeof value === "object") {
+    return Object.fromEntries(
+      Object.entries(value)
+        .sort(([left], [right]) =>
+          left < right ? -1 : left > right ? 1 : 0,
+        )
+        .map(([key, item]) => [key, canonicalValue(item)]),
+    );
+  }
+  return value;
 }
 
 export function registerIpcHandlers(dependencies: IpcHandlerDependencies): Registration {

@@ -2,6 +2,7 @@ import { Ban, FileVideo, FolderOpen, RotateCcw, Square, TriangleAlert } from "lu
 import { useCallback, useEffect, useRef, useState } from "react";
 
 import type { TaskEvent } from "../../../../preload/api.js";
+import { TemplatePreview } from "../templates/TemplatePreview.js";
 
 type Api = Window["onePix"];
 type TaskPhase =
@@ -356,7 +357,8 @@ export function TaskWorkspace({ api, utilityReady }: TaskWorkspaceProps): React.
   const resumeLabel = task?.phase === "failed" ? "Retry task" : "Resume task";
 
   return (
-    <section className="workbench-band" id="tasks" aria-labelledby="tasks-heading">
+    <>
+      <section className="workbench-band" id="tasks" aria-labelledby="tasks-heading">
       <div className="band-content task-content">
         <div className="section-heading">
           <div>
@@ -459,6 +461,8 @@ export function TaskWorkspace({ api, utilityReady }: TaskWorkspaceProps): React.
           )}
         </div>
       </div>
-    </section>
+      </section>
+      <TemplatePreview api={api} utilityReady={utilityReady} />
+    </>
   );
 }

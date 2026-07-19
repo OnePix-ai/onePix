@@ -309,7 +309,7 @@ describe("desktop package configuration", () => {
       validateRendererProbe(probe: RendererProbe): void;
     };
     const healthyProbe: RendererProbe = {
-      apiKeys: ["dialog", "health", "settings", "task"],
+      apiKeys: ["dialog", "health", "settings", "task", "templates"],
       electron: "undefined",
       health: { ok: true },
       ipcRenderer: "undefined",

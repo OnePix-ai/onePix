@@ -5,6 +5,8 @@ import { dirname, extname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 
 import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { templateSummarySchema } from "@onepix/contracts";
+import { previewRefSchema } from "@onepix/domain";
 import userEvent from "@testing-library/user-event";
 import { StrictMode } from "react";
 import { afterEach, beforeAll, describe, expect, it, vi } from "vitest";
@@ -32,6 +34,68 @@ const taskWorkspaceSource = readFileSync(
   "utf8",
 );
 let App: typeof import("../src/renderer/src/App.js").default;
+const TEMPLATE_SUMMARY = templateSummarySchema.parse({
+  agentMetadata: {
+    compatibleInputs: ["image"],
+    summary: "A quiet editorial image layout",
+    tags: ["editorial"],
+    visualTraits: ["minimal"],
+  },
+  canvas: { dpr: 1, height: 1920, width: 1080 },
+  category: "image",
+  digest: "a".repeat(64),
+  displayName: "Editorial",
+  hidden: false,
+  id: "onepix.1080x1920.image-editorial",
+  parameters: {
+    accent: { default: "#087d77", type: "string" },
+    count: { default: 2, maximum: 8, minimum: 1, type: "integer" },
+    enabled: { default: true, type: "boolean" },
+    style: { default: "quiet", enum: ["quiet", "bold"], type: "string" },
+  },
+  version: "1.0.0",
+});
+const SECOND_TEMPLATE_SUMMARY = templateSummarySchema.parse({
+  ...TEMPLATE_SUMMARY,
+  digest: "c".repeat(64),
+  displayName: "Landscape",
+  id: "onepix.1920x1080.image-landscape",
+});
+const VERSIONED_TEMPLATE_SUMMARY = templateSummarySchema.parse({
+  ...TEMPLATE_SUMMARY,
+  digest: "e".repeat(64),
+  displayName: "Editorial 2",
+  version: "2.0.0",
+});
+const BOUNDED_TEMPLATE_SUMMARY = templateSummarySchema.parse({
+  ...TEMPLATE_SUMMARY,
+  digest: "f".repeat(64),
+  displayName: "Bounded",
+  id: "onepix.1080x1920.image-bounded",
+  parameters: {
+    ceiling: { maximum: -1, type: "number" },
+    count: { maximum: -2, type: "integer" },
+    enabled: { enum: [true], type: "boolean" },
+  },
+});
+const HIDDEN_TEMPLATE_SUMMARY = templateSummarySchema.parse({
+  ...TEMPLATE_SUMMARY,
+  digest: "d".repeat(64),
+  displayName: "Internal asset",
+  hidden: true,
+  id: "onepix.1080x1920.image-internal",
+});
+const PREVIEW_REF = previewRefSchema.parse({
+  digest: "b".repeat(64),
+  expires_at: "2026-07-18T00:05:00.000Z",
+  id: "preview_01j00000000000000000000000",
+  schema_version: 1,
+  task_id: "task_01j00000000000000000000000",
+});
+
+function templateSelectionKey(template: typeof TEMPLATE_SUMMARY): string {
+  return JSON.stringify([template.id, template.version, template.digest]);
+}
 
 interface Deferred<Value> {
   promise: Promise<Value>;
@@ -43,6 +107,8 @@ interface ApiHarness {
   api: OnePixApi;
   cancel: ReturnType<typeof vi.fn>;
   health: ReturnType<typeof vi.fn>;
+  listTemplates: ReturnType<typeof vi.fn>;
+  previewTemplate: ReturnType<typeof vi.fn>;
   resume: ReturnType<typeof vi.fn>;
   selectFiles: ReturnType<typeof vi.fn>;
   settingsGet: ReturnType<typeof vi.fn>;
@@ -74,6 +140,16 @@ function createApiHarness(overrides: Partial<ApiHarness> = {}): ApiHarness {
   const subscriptions: ApiHarness["subscriptions"] = [];
   const subscribeEvent = { current: undefined as TaskEvent | undefined };
   const health = vi.fn<OnePixApi["health"]["get"]>().mockResolvedValue({});
+  const listTemplates = vi
+    .fn<OnePixApi["templates"]["list"]>()
+    .mockResolvedValue([
+      TEMPLATE_SUMMARY,
+      SECOND_TEMPLATE_SUMMARY,
+      HIDDEN_TEMPLATE_SUMMARY,
+    ]);
+  const previewTemplate = vi
+    .fn<OnePixApi["templates"]["preview"]>()
+    .mockResolvedValue(PREVIEW_REF);
   const start = vi
     .fn<OnePixApi["task"]["start"]>()
     .mockResolvedValueOnce({ task_id: "task_1" })
@@ -104,12 +180,15 @@ function createApiHarness(overrides: Partial<ApiHarness> = {}): ApiHarness {
     },
     settings: { get: settingsGet, update: settingsUpdate },
     dialog: { selectFiles },
+    templates: { list: listTemplates, preview: previewTemplate },
   };
 
   return {
     api,
     cancel,
     health,
+    listTemplates,
+    previewTemplate,
     resume,
     selectFiles,
     settingsGet,
@@ -223,6 +302,174 @@ afterEach(() => {
 });
 
 describe("onePix renderer workbench", () => {
+  it("renders a compact template preview with generated controls and an opaque media URL", async () => {
+    const workbench = renderWorkbench();
+    await screen.findByText("Utility ready");
+    const templateSelect = await screen.findByRole("combobox", {
+      name: "Template",
+    });
+
+    expect(screen.getByRole("heading", { name: "Template preview" })).toBeDefined();
+    expect(screen.getByRole("option", { name: "Editorial" })).toBeDefined();
+    expect(screen.getByRole("option", { name: "Landscape" })).toBeDefined();
+    expect(screen.queryByRole("option", { name: "Internal asset" })).toBeNull();
+    expect(screen.getByLabelText("accent")).toBeDefined();
+    expect(screen.getByLabelText("count")).toHaveProperty("type", "number");
+    expect(screen.getByLabelText("enabled")).toHaveProperty("type", "checkbox");
+    expect(screen.getByRole("combobox", { name: "style" })).toBeDefined();
+
+    await waitFor(() =>
+      expect(workbench.harness.previewTemplate).toHaveBeenCalledWith({
+        bundle: {
+          digest: TEMPLATE_SUMMARY.digest,
+          id: TEMPLATE_SUMMARY.id,
+          version: TEMPLATE_SUMMARY.version,
+        },
+        parameters: {
+          accent: "#087d77",
+          count: 2,
+          enabled: true,
+          style: "quiet",
+        },
+        resources: {},
+      }),
+    );
+    const preview = await screen.findByRole("img", { name: "Editorial" });
+    expect(preview.getAttribute("src")).toBe(
+      `onepix-media://${PREVIEW_REF.id}/${PREVIEW_REF.digest}.png`,
+    );
+    expect(screen.getByText("Rendering preview")).toBeDefined();
+    fireEvent.load(preview);
+    await waitFor(() =>
+      expect(screen.queryByText("Rendering preview")).toBeNull(),
+    );
+    expect(templateSelect).toHaveProperty(
+      "value",
+      templateSelectionKey(TEMPLATE_SUMMARY),
+    );
+    expect(document.body.textContent).not.toContain(TEMPLATE_SUMMARY.digest);
+    workbench.unmount();
+  });
+
+  it("invalidates stale preview results when template selection changes", async () => {
+    const first = deferred<typeof PREVIEW_REF>();
+    const second = deferred<typeof PREVIEW_REF>();
+    const harness = createApiHarness();
+    harness.previewTemplate.mockReset();
+    harness.previewTemplate
+      .mockReturnValueOnce(first.promise)
+      .mockReturnValueOnce(second.promise);
+    const workbench = renderWorkbench(harness);
+    const select = await screen.findByRole("combobox", { name: "Template" });
+    await waitFor(() => expect(harness.previewTemplate).toHaveBeenCalledTimes(1));
+
+    await userEvent.selectOptions(
+      select,
+      templateSelectionKey(SECOND_TEMPLATE_SUMMARY),
+    );
+    await waitFor(() => expect(harness.previewTemplate).toHaveBeenCalledTimes(2));
+    const secondPreview = previewRefSchema.parse({
+      ...PREVIEW_REF,
+      digest: "e".repeat(64),
+      id: "preview_02j00000000000000000000000",
+    });
+    second.resolve(secondPreview);
+    expect(
+      await screen.findByRole("img", { name: SECOND_TEMPLATE_SUMMARY.displayName }),
+    ).toHaveProperty(
+      "src",
+      `onepix-media://${secondPreview.id}/${secondPreview.digest}.png`,
+    );
+
+    first.resolve(PREVIEW_REF);
+    await first.promise;
+    expect(screen.queryByRole("img", { name: TEMPLATE_SUMMARY.displayName })).toBeNull();
+    workbench.unmount();
+  });
+
+  it("selects templates by complete bundle identity across versions", async () => {
+    const harness = createApiHarness();
+    harness.listTemplates.mockResolvedValue([
+      TEMPLATE_SUMMARY,
+      VERSIONED_TEMPLATE_SUMMARY,
+    ]);
+    const workbench = renderWorkbench(harness);
+    const select = await screen.findByRole("combobox", { name: "Template" });
+    await waitFor(() => expect(harness.previewTemplate).toHaveBeenCalledTimes(1));
+
+    const versionedKey = JSON.stringify([
+      VERSIONED_TEMPLATE_SUMMARY.id,
+      VERSIONED_TEMPLATE_SUMMARY.version,
+      VERSIONED_TEMPLATE_SUMMARY.digest,
+    ]);
+    await userEvent.selectOptions(select, versionedKey);
+    await waitFor(() =>
+      expect(harness.previewTemplate).toHaveBeenLastCalledWith({
+        bundle: {
+          digest: VERSIONED_TEMPLATE_SUMMARY.digest,
+          id: VERSIONED_TEMPLATE_SUMMARY.id,
+          version: VERSIONED_TEMPLATE_SUMMARY.version,
+        },
+        parameters: {
+          accent: "#087d77",
+          count: 2,
+          enabled: true,
+          style: "quiet",
+        },
+        resources: {},
+      }),
+    );
+    expect(select).toHaveProperty("value", versionedKey);
+    workbench.unmount();
+  });
+
+  it("generates valid maximum-only and boolean-enum parameter values", async () => {
+    const harness = createApiHarness();
+    harness.listTemplates.mockResolvedValue([BOUNDED_TEMPLATE_SUMMARY]);
+    const workbench = renderWorkbench(harness);
+
+    expect(
+      await screen.findByRole("combobox", { name: "enabled" }),
+    ).toBeDefined();
+    expect(screen.queryByRole("checkbox", { name: "enabled" })).toBeNull();
+    await waitFor(() =>
+      expect(harness.previewTemplate).toHaveBeenCalledWith({
+        bundle: {
+          digest: BOUNDED_TEMPLATE_SUMMARY.digest,
+          id: BOUNDED_TEMPLATE_SUMMARY.id,
+          version: BOUNDED_TEMPLATE_SUMMARY.version,
+        },
+        parameters: {
+          ceiling: -1,
+          count: -2,
+          enabled: true,
+        },
+        resources: {},
+      }),
+    );
+    workbench.unmount();
+  });
+
+  it("shows empty and retryable sanitized preview states", async () => {
+    const emptyHarness = createApiHarness();
+    emptyHarness.listTemplates.mockResolvedValue([]);
+    const empty = renderWorkbench(emptyHarness);
+    expect(await screen.findByText("No templates available")).toBeDefined();
+    empty.unmount();
+
+    const failedHarness = createApiHarness();
+    failedHarness.previewTemplate
+      .mockRejectedValueOnce(new Error("/private/provider-secret"))
+      .mockResolvedValueOnce(PREVIEW_REF);
+    const failed = renderWorkbench(failedHarness);
+    const retry = await screen.findByRole("button", { name: "Retry preview" });
+    expect(document.body.textContent).not.toMatch(/provider-secret|\/private/);
+    await userEvent.click(retry);
+    await waitFor(() => expect(failedHarness.previewTemplate).toHaveBeenCalledTimes(2));
+    expect(await screen.findByRole("img", { name: "Editorial" })).toBeDefined();
+    failed.unmount();
+  });
+
   it("uses only the narrow preload API during import, effects, and interaction", async () => {
     const forbiddenRendererAccess =
       /\b(?:import|export)\s+(?:[^"']*?\s+from\s+)?["'](?:node:)?fs(?:\/promises)?["']|\bimport\s*\(\s*["'](?:node:)?fs(?:\/promises)?["']\s*\)|\brequire\s*\(\s*["'](?:node:)?fs(?:\/promises)?["']\s*\)|\b(?:window|globalThis)\.(?:process|require|electron|fs|shell)\b|\b(?:process|require|electron)\b/i;

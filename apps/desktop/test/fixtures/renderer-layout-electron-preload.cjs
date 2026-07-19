@@ -3,6 +3,34 @@ const { contextBridge, ipcRenderer } = require("electron");
 const filePath = `/canonical/${"unbroken-path-segment-".repeat(24)}clip.mov`;
 const providerUrl = `https://${"long-host-segment".repeat(20)}.onepix.invalid`;
 const taskEventChannel = "onepix-test:layout-task-event";
+const template = Object.freeze({
+  agentMetadata: {
+    compatibleInputs: ["image"],
+    summary: "A quiet editorial image layout",
+    tags: ["editorial"],
+    visualTraits: ["minimal"],
+  },
+  canvas: { dpr: 1, height: 1920, width: 1080 },
+  category: "image",
+  digest: "a".repeat(64),
+  displayName: "Editorial",
+  hidden: false,
+  id: "onepix.1080x1920.image-editorial",
+  parameters: {
+    accent: { default: "#087d77", type: "string" },
+    count: { default: 2, maximum: 8, minimum: 1, type: "integer" },
+    enabled: { default: true, type: "boolean" },
+    style: { default: "quiet", enum: ["quiet", "bold"], type: "string" },
+  },
+  version: "1.0.0",
+});
+const preview = Object.freeze({
+  digest: "b".repeat(64),
+  expires_at: "2099-01-01T00:00:00.000Z",
+  id: "preview_01j00000000000000000000000",
+  schema_version: 1,
+  task_id: "task_01j00000000000000000000000",
+});
 
 contextBridge.exposeInMainWorld("onePix", {
   dialog: {
@@ -30,5 +58,9 @@ contextBridge.exposeInMainWorld("onePix", {
         }
       };
     },
+  },
+  templates: {
+    list: async () => [template],
+    preview: async () => preview,
   },
 });

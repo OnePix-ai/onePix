@@ -1,4 +1,4 @@
-import { Grid2X2, ListTodo, Settings } from "lucide-react";
+import { Grid2X2, LayoutTemplate, ListTodo, Settings } from "lucide-react";
 import { useCallback, useEffect, useRef, useState } from "react";
 
 import { SettingsPanel } from "./features/settings/SettingsPanel.js";
@@ -59,6 +59,9 @@ export default function App(): React.JSX.Element {
           <nav aria-label="Workbench navigation" className="app-nav">
             <a aria-label="Tasks" href="#tasks" title="Tasks">
               <ListTodo aria-hidden="true" size={18} />
+            </a>
+            <a aria-label="Templates" href="#templates" title="Templates">
+              <LayoutTemplate aria-hidden="true" size={18} />
             </a>
             <a aria-label="Settings" href="#settings" title="Settings">
               <Settings aria-hidden="true" size={18} />

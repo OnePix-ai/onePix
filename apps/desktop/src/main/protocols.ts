@@ -55,6 +55,7 @@ export interface ProtocolFileSystem {
 
 export interface RegisterProtocolDependencies {
   readonly filesystem?: ProtocolFileSystem;
+  readonly previewMediaHandler?: ProtocolHandler;
   readonly protocol: ProtocolAdapter;
   readonly roots: ProtocolRoots;
 }
@@ -116,6 +117,11 @@ export function registerProtocolHandlers(
   retryPendingCleanup(dependencies.protocol);
   validateRootIds(dependencies.roots.mediaRoots);
   validateRootIds(dependencies.roots.resourceRoots);
+  const rootedMediaHandler = createHandler(
+    dependencies,
+    "onepix-media",
+    (authority) => dependencies.roots.mediaRoots.get(authority),
+  );
   const handlers = new Map<string, ProtocolHandler>([
     [
       "onepix",
@@ -128,9 +134,12 @@ export function registerProtocolHandlers(
     ],
     [
       "onepix-media",
-      createHandler(dependencies, "onepix-media", (authority) =>
-        dependencies.roots.mediaRoots.get(authority),
-      ),
+      dependencies.previewMediaHandler === undefined
+        ? rootedMediaHandler
+        : (request) =>
+            isPreviewAuthority(request.url)
+              ? dependencies.previewMediaHandler!(request)
+              : rootedMediaHandler(request),
     ],
     [
       "onepix-resource",
@@ -181,6 +190,20 @@ export function registerProtocolHandlers(
       }
     },
   };
+}
+
+function isPreviewAuthority(value: string): boolean {
+  const prefix = "onepix-media://";
+  if (typeof value !== "string" || !value.startsWith(prefix)) {
+    return false;
+  }
+  const pathStart = value.indexOf("/", prefix.length);
+  if (pathStart < 0) {
+    return false;
+  }
+  return /^preview_[a-z0-9]{26}$/u.test(
+    value.slice(prefix.length, pathStart),
+  );
 }
 
 function createHandler(

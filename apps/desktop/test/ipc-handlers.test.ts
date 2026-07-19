@@ -4,7 +4,7 @@ import {
   utilityCommandSchema,
   type UtilityCommand,
 } from "@onepix/contracts";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 
 import {
   registerIpcHandlers,
@@ -194,6 +194,40 @@ const PIPELINE_REQUEST = {
   pipeline_version: "1.0.0",
   schema_version: 1 as const,
 };
+const TEMPLATE_SUMMARY = {
+  agentMetadata: {
+    compatibleInputs: ["image" as const],
+    summary: "A quiet editorial image layout",
+    tags: ["editorial"],
+    visualTraits: ["minimal"],
+  },
+  canvas: { dpr: 1 as const, height: 1920, width: 1080 },
+  category: "image" as const,
+  digest: "a".repeat(64),
+  displayName: "Editorial",
+  hidden: false,
+  id: "onepix.1080x1920.image-editorial",
+  parameters: {
+    accent: { default: "#087d77", type: "string" as const },
+  },
+  version: "1.0.0",
+};
+const TEMPLATE_PREVIEW_REQUEST = {
+  bundle: {
+    digest: TEMPLATE_SUMMARY.digest,
+    id: TEMPLATE_SUMMARY.id,
+    version: TEMPLATE_SUMMARY.version,
+  },
+  parameters: { accent: "#087d77" },
+  resources: {},
+};
+const PREVIEW_REF = {
+  digest: "b".repeat(64),
+  expires_at: "2026-07-18T00:05:00.000Z",
+  id: "preview_01j00000000000000000000000",
+  schema_version: 1 as const,
+  task_id: "task_1",
+};
 
 const projectedTaskEvent = {
   action: "Pipeline completed",
@@ -228,7 +262,13 @@ function createHarness(options: { ready?: boolean } = {}) {
   const senderLifecycle = new FakeSenderLifecycle();
   const utility = new FakeUtility();
   const ipcMain = new FakeIpcMain();
-  const effects = { dialog: 0, settingsGet: 0, settingsUpdate: 0 };
+  const effects = {
+    dialog: 0,
+    previewAccess: [] as unknown[],
+    settingsGet: 0,
+    settingsUpdate: 0,
+    templateList: 0,
+  };
   const resolver: CurrentFrameResolver = {
     resolveCurrent: (eventFrame) => (eventFrame === frame ? frame : undefined),
   };
@@ -245,6 +285,12 @@ function createHarness(options: { ready?: boolean } = {}) {
     ipcMain,
     nextRequestId: () => "request_1",
     nextTaskId: () => "task_1",
+    previewAccess: {
+      authorize: async (preview: unknown) => {
+        effects.previewAccess.push(preview);
+      },
+      revoke: () => undefined,
+    },
     senderLifecycle,
     settingsService: {
       get: async () => {
@@ -254,6 +300,12 @@ function createHarness(options: { ready?: boolean } = {}) {
       update: async (settings: unknown) => {
         effects.settingsUpdate += 1;
         return settings;
+      },
+    },
+    templateCatalog: {
+      list: async () => {
+        effects.templateList += 1;
+        return [TEMPLATE_SUMMARY];
       },
     },
     utility,
@@ -272,6 +324,36 @@ function createHarness(options: { ready?: boolean } = {}) {
   };
 }
 
+async function settleIpc(): Promise<void> {
+  await new Promise<void>((resolve) => setImmediate(resolve));
+}
+
+function deferred<Value>(): {
+  promise: Promise<Value>;
+  resolve(value: Value): void;
+} {
+  let resolve!: (value: Value) => void;
+  const promise = new Promise<Value>((resolvePromise) => {
+    resolve = resolvePromise;
+  });
+  return { promise, resolve };
+}
+
+function previewCompleted(
+  requestId = "request_1",
+  taskId = "task_1",
+  preview = { ...PREVIEW_REF, task_id: taskId },
+): unknown {
+  return {
+    preview,
+    request_id: requestId,
+    schema_version: 1,
+    task_id: taskId,
+    timestamp: "2026-07-12T00:00:00.000Z",
+    type: "preview.completed",
+  };
+}
+
 function handlerFor(harness: ReturnType<typeof createHarness>, channel: string): IpcHandler {
   const handler = harness.ipcMain.handlers.get(channel);
   if (handler === undefined) {
@@ -281,6 +363,329 @@ function handlerFor(harness: ReturnType<typeof createHarness>, channel: string):
 }
 
 describe("registerIpcHandlers", () => {
+  it("lists only strict template summaries without requiring Utility readiness", async () => {
+    const harness = createHarness();
+    registerIpcHandlers(harness.dependencies);
+    const list = handlerFor(harness, ipcChannels.templateList);
+
+    await expect(
+      list(harness.event, {}),
+    ).resolves.toEqual({
+      ok: true,
+      value: { templates: [TEMPLATE_SUMMARY] },
+    });
+    await expect(list(harness.event, {})).resolves.toEqual({
+      ok: true,
+      value: { templates: [TEMPLATE_SUMMARY] },
+    });
+    expect(harness.effects.templateList).toBe(1);
+    expect(harness.utility.commands).toEqual([]);
+
+    const invalid = createHarness();
+    invalid.dependencies.templateCatalog.list = async () => [
+      { ...TEMPLATE_SUMMARY, root: "/private/templates" },
+    ];
+    registerIpcHandlers(invalid.dependencies);
+    const leaking = await handlerFor(invalid, ipcChannels.templateList)(
+      invalid.event,
+      {},
+    );
+    expect(leaking).toEqual({
+      error: { code: "M1_IPC_INVALID_RESPONSE", message: "Request failed" },
+      ok: false,
+    });
+    expect(JSON.stringify(leaking)).not.toContain("/private/templates");
+  });
+
+  it("routes a validated preview intent through Utility and authorizes only its opaque ref", async () => {
+    const harness = createHarness({ ready: true });
+    registerIpcHandlers(harness.dependencies);
+    const pending = handlerFor(harness, ipcChannels.templatePreview)(
+      harness.event,
+      TEMPLATE_PREVIEW_REQUEST,
+    );
+    await settleIpc();
+
+    expect(harness.utility.commands).toEqual([
+      {
+        bundle: TEMPLATE_PREVIEW_REQUEST.bundle,
+        expected_canvas: { height: 1920, width: 1080 },
+        parameters: { accent: "#087d77" },
+        request_id: "request_1",
+        resource_grants: {},
+        schema_version: 1,
+        task_id: "task_1",
+        timestamp: "2026-07-12T00:00:00.000Z",
+        type: "preview.create",
+      },
+    ]);
+    harness.utility.emit(previewCompleted());
+
+    await expect(pending).resolves.toEqual({
+      ok: true,
+      value: { preview: PREVIEW_REF },
+    });
+    expect(harness.effects.previewAccess).toEqual([PREVIEW_REF]);
+  });
+
+  it("authorizes an exact completed preview only once while access is pending", async () => {
+    const harness = createHarness({ ready: true });
+    const authorization = deferred<void>();
+    const authorize = vi
+      .fn<IpcHandlerDependencies["previewAccess"]["authorize"]>()
+      .mockImplementationOnce(() => authorization.promise)
+      .mockRejectedValue(new Error("duplicate authorization"));
+    harness.dependencies.previewAccess.authorize = authorize;
+    registerIpcHandlers(harness.dependencies);
+    const pending = handlerFor(harness, ipcChannels.templatePreview)(
+      harness.event,
+      TEMPLATE_PREVIEW_REQUEST,
+    );
+    await settleIpc();
+
+    harness.utility.emit(previewCompleted());
+    harness.utility.emit(previewCompleted());
+    await settleIpc();
+    expect(authorize).toHaveBeenCalledTimes(1);
+
+    authorization.resolve(undefined);
+    await expect(pending).resolves.toEqual({
+      ok: true,
+      value: { preview: PREVIEW_REF },
+    });
+  });
+
+  it("rejects navigation that occurs while the template catalog is loading", async () => {
+    const harness = createHarness({ ready: true });
+    const catalog = deferred<unknown>();
+    harness.dependencies.templateCatalog.list = () => catalog.promise;
+    const registration = registerIpcHandlers(harness.dependencies);
+    const pending = handlerFor(harness, ipcChannels.templatePreview)(
+      harness.event,
+      TEMPLATE_PREVIEW_REQUEST,
+    );
+    await settleIpc();
+
+    harness.frame.frameToken = "frame-token-2";
+    harness.senderLifecycle.emitNavigation(harness.sender);
+    catalog.resolve([TEMPLATE_SUMMARY]);
+    await settleIpc();
+    const commands = [...harness.utility.commands];
+    registration.dispose();
+    const response = await pending;
+
+    expect(commands).toEqual([]);
+    expect(response).toEqual({
+      error: { code: "M1_IPC_UNAVAILABLE", message: "Service unavailable" },
+      ok: false,
+    });
+    expect(harness.senderLifecycle.listenerCount(harness.sender)).toBe(0);
+  });
+
+  it("rejects unavailable Utility, unknown bundles, and invalid parameters before dispatch", async () => {
+    const unavailable = createHarness();
+    registerIpcHandlers(unavailable.dependencies);
+    await expect(
+      handlerFor(unavailable, ipcChannels.templatePreview)(
+        unavailable.event,
+        TEMPLATE_PREVIEW_REQUEST,
+      ),
+    ).resolves.toEqual({
+      error: { code: "M1_UTILITY_NOT_READY", message: "Service unavailable" },
+      ok: false,
+    });
+    expect(unavailable.utility.commands).toEqual([]);
+
+    const invalid = createHarness({ ready: true });
+    registerIpcHandlers(invalid.dependencies);
+    await expect(
+      handlerFor(invalid, ipcChannels.templatePreview)(invalid.event, {
+        ...TEMPLATE_PREVIEW_REQUEST,
+        bundle: { ...TEMPLATE_PREVIEW_REQUEST.bundle, digest: "c".repeat(64) },
+      }),
+    ).resolves.toMatchObject({
+      error: { code: "M1_IPC_INVALID_REQUEST" },
+      ok: false,
+    });
+    await expect(
+      handlerFor(invalid, ipcChannels.templatePreview)(invalid.event, {
+        ...TEMPLATE_PREVIEW_REQUEST,
+        parameters: { accent: 42 },
+      }),
+    ).resolves.toMatchObject({
+      error: { code: "M1_IPC_INVALID_REQUEST" },
+      ok: false,
+    });
+    expect(invalid.utility.commands).toEqual([]);
+  });
+
+  it("rejects a duplicate pending intent and supersedes a changed selection", async () => {
+    const harness = createHarness({ ready: true });
+    const requestIds = ["request_1", "request_cancel_1", "request_2"];
+    const taskIds = ["task_1", "task_2"];
+    harness.dependencies.nextRequestId = () => requestIds.shift() ?? "request_extra";
+    harness.dependencies.nextTaskId = () => taskIds.shift() ?? "task_extra";
+    registerIpcHandlers(harness.dependencies);
+    const preview = handlerFor(harness, ipcChannels.templatePreview);
+
+    const first = preview(harness.event, TEMPLATE_PREVIEW_REQUEST);
+    await settleIpc();
+    await expect(preview(harness.event, TEMPLATE_PREVIEW_REQUEST)).resolves.toEqual({
+      error: {
+        code: "M3_PREVIEW_IN_PROGRESS",
+        message: "Preview already requested",
+      },
+      ok: false,
+    });
+    expect(harness.utility.commands).toHaveLength(1);
+
+    const secondRequest = {
+      ...TEMPLATE_PREVIEW_REQUEST,
+      parameters: { accent: "#1769aa" },
+    };
+    const second = preview(harness.event, secondRequest);
+    await settleIpc();
+    await expect(first).resolves.toEqual({
+      error: { code: "M3_PREVIEW_CANCELLED", message: "Preview cancelled" },
+      ok: false,
+    });
+    expect(harness.utility.commands.map(({ type }) => type)).toEqual([
+      "preview.create",
+      "task.cancel",
+      "preview.create",
+    ]);
+    expect(harness.utility.commands[1]).toMatchObject({
+      request_id: "request_cancel_1",
+      task_id: "task_1",
+      type: "task.cancel",
+    });
+    expect(harness.utility.commands[2]).toMatchObject({
+      parameters: { accent: "#1769aa" },
+      request_id: "request_2",
+      task_id: "task_2",
+      type: "preview.create",
+    });
+
+    harness.utility.emit(previewCompleted("request_2", "task_2"));
+    await expect(second).resolves.toMatchObject({
+      ok: true,
+      value: { preview: { task_id: "task_2" } },
+    });
+  });
+
+  it("fingerprints equivalent intents without locale-sensitive key ordering", async () => {
+    const harness = createHarness({ ready: true });
+    const template = {
+      ...TEMPLATE_SUMMARY,
+      parameters: {
+        alpha: { default: "a", type: "string" as const },
+        omega: { default: "o", type: "string" as const },
+      },
+    };
+    harness.dependencies.templateCatalog.list = async () => [template];
+    const requestIds = ["request_1", "request_cancel_1", "request_2"];
+    const taskIds = ["task_1", "task_2"];
+    harness.dependencies.nextRequestId = () => requestIds.shift() ?? "request_extra";
+    harness.dependencies.nextTaskId = () => taskIds.shift() ?? "task_extra";
+    const registration = registerIpcHandlers(harness.dependencies);
+    const preview = handlerFor(harness, ipcChannels.templatePreview);
+    const localeCompare = vi
+      .spyOn(String.prototype, "localeCompare")
+      .mockReturnValue(0);
+
+    const first = preview(harness.event, {
+      bundle: TEMPLATE_PREVIEW_REQUEST.bundle,
+      parameters: { alpha: "a", omega: "o" },
+      resources: {},
+    });
+    await settleIpc();
+    const duplicate = preview(harness.event, {
+      bundle: TEMPLATE_PREVIEW_REQUEST.bundle,
+      parameters: { omega: "o", alpha: "a" },
+      resources: {},
+    });
+    await settleIpc();
+    const commandTypes = harness.utility.commands.map(({ type }) => type);
+    registration.dispose();
+    const duplicateResponse = await duplicate;
+    await first;
+    localeCompare.mockRestore();
+
+    expect(commandTypes).toEqual(["preview.create"]);
+    expect(duplicateResponse).toEqual({
+      error: {
+        code: "M3_PREVIEW_IN_PROGRESS",
+        message: "Preview already requested",
+      },
+      ok: false,
+    });
+  });
+
+  it.each(["navigation", "destroy"] as const)(
+    "cancels a pending preview on sender %s and ignores late terminals",
+    async (lifecycle) => {
+      const harness = createHarness({ ready: true });
+      const requestIds = ["request_1", "request_cancel_1"];
+      harness.dependencies.nextRequestId = () =>
+        requestIds.shift() ?? "request_extra";
+      registerIpcHandlers(harness.dependencies);
+      const pending = handlerFor(harness, ipcChannels.templatePreview)(
+        harness.event,
+        TEMPLATE_PREVIEW_REQUEST,
+      );
+      await settleIpc();
+
+      if (lifecycle === "navigation") {
+        harness.senderLifecycle.emitNavigation(harness.sender);
+      } else {
+        harness.senderLifecycle.emitDestroyed(harness.sender);
+      }
+      await expect(pending).resolves.toEqual({
+        error: { code: "M3_PREVIEW_CANCELLED", message: "Preview cancelled" },
+        ok: false,
+      });
+      expect(harness.utility.commands.at(-1)).toMatchObject({
+        task_id: "task_1",
+        type: "task.cancel",
+      });
+      harness.utility.emit(previewCompleted());
+      expect(harness.effects.previewAccess).toEqual([]);
+      expect(harness.senderLifecycle.listenerCount(harness.sender)).toBe(0);
+    },
+  );
+
+  it("settles only the exact preview terminal and sanitizes Utility failures", async () => {
+    const harness = createHarness({ ready: true });
+    registerIpcHandlers(harness.dependencies);
+    const pending = handlerFor(harness, ipcChannels.templatePreview)(
+      harness.event,
+      TEMPLATE_PREVIEW_REQUEST,
+    );
+    await settleIpc();
+
+    harness.utility.emit(previewCompleted("request_other", "task_1"));
+    harness.utility.emit(previewCompleted("request_1", "task_other"));
+    expect(harness.effects.previewAccess).toEqual([]);
+    harness.utility.emit({
+      error: {
+        code: "PROVIDER_/private",
+        message: "provider-secret /private/template",
+      },
+      request_id: "request_1",
+      schema_version: 1,
+      task_id: "task_1",
+      timestamp: "2026-07-12T00:00:00.000Z",
+      type: "preview.failed",
+    });
+
+    const response = await pending;
+    expect(response).toEqual({
+      error: { code: "M3_PREVIEW_FAILED", message: "Template preview failed" },
+      ok: false,
+    });
+    expect(JSON.stringify(response)).not.toMatch(/provider-secret|\/private/);
+  });
+
   it("reports Main-only subscription ownership across sender navigation", async () => {
     const harness = createHarness({ ready: true });
     const registration = registerIpcHandlers(harness.dependencies);

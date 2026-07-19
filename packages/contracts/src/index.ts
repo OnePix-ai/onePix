@@ -3,9 +3,14 @@ export {
   ipcChannels,
   ipcContract,
   ipcErrorSchema,
+  templateParameterSummarySchema,
+  templatePreviewRequestSchema,
+  templateSummarySchema,
   type IpcChannel,
   type IpcRequest,
   type IpcResponse,
+  type TemplateParameterSummary,
+  type TemplateSummary,
 } from "./ipc.js";
 export { taskIdSchema, type TaskId } from "@onepix/domain";
 export { progressEventSchema, type ProgressEvent } from "./progress-event.js";

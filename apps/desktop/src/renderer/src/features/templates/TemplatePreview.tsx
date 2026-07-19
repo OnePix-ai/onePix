@@ -1,0 +1,398 @@
+import {
+  ImageOff,
+  LoaderCircle,
+  RefreshCw,
+} from "lucide-react";
+import { useEffect, useMemo, useRef, useState } from "react";
+
+import type {
+  IpcRequest,
+  TemplateParameterSummary,
+  TemplateSummary,
+} from "@onepix/contracts";
+import { ipcChannels } from "@onepix/contracts";
+
+type Api = Window["onePix"];
+type ParameterValue = boolean | number | string;
+type ParameterValues = Record<string, ParameterValue>;
+type PreviewRequest = IpcRequest<typeof ipcChannels.templatePreview>;
+type PreviewState = "error" | "idle" | "loading" | "ready";
+type CatalogState = "error" | "loading" | "ready";
+
+interface TemplatePreviewProps {
+  api: Api;
+  utilityReady: boolean;
+}
+
+function templateSelectionKey(template: TemplateSummary): string {
+  return JSON.stringify([template.id, template.version, template.digest]);
+}
+
+function defaultParameterValues(template: TemplateSummary): ParameterValues {
+  const values: ParameterValues = {};
+  for (const [name, schema] of Object.entries(template.parameters)) {
+    if (schema.default !== undefined) {
+      values[name] = schema.default;
+    } else if (schema.enum !== undefined) {
+      values[name] = schema.enum[0]!;
+    } else if (schema.type === "boolean") {
+      values[name] = false;
+    } else if (schema.type === "integer") {
+      const minimum =
+        schema.minimum === undefined ? undefined : Math.ceil(schema.minimum);
+      const maximum =
+        schema.maximum === undefined ? undefined : Math.floor(schema.maximum);
+      values[name] =
+        minimum ?? (maximum === undefined ? 0 : Math.min(0, maximum));
+    } else if (schema.type === "number") {
+      values[name] =
+        schema.minimum ??
+        (schema.maximum === undefined ? 0 : Math.min(0, schema.maximum));
+    } else {
+      values[name] = "";
+    }
+  }
+  return values;
+}
+
+function previewUrl(id: string, digest: string): string {
+  return `onepix-media://${id}/${digest}.png`;
+}
+
+function ParameterControl({
+  name,
+  onChange,
+  schema,
+  value,
+}: {
+  name: string;
+  onChange(value: ParameterValue): void;
+  schema: TemplateParameterSummary;
+  value: ParameterValue;
+}): React.JSX.Element {
+  if (schema.enum !== undefined) {
+    return (
+      <label className="parameter-field">
+        <span>{name}</span>
+        <select
+          onChange={(event) => {
+            const index = Number(event.currentTarget.value);
+            const next = schema.enum?.[index];
+            if (next !== undefined) {
+              onChange(next);
+            }
+          }}
+          value={String(schema.enum.findIndex((candidate) => Object.is(candidate, value)))}
+        >
+          {schema.enum.map((candidate, index) => (
+            <option key={`${typeof candidate}:${String(candidate)}`} value={index}>
+              {String(candidate)}
+            </option>
+          ))}
+        </select>
+      </label>
+    );
+  }
+
+  if (schema.type === "boolean") {
+    return (
+      <label className="parameter-toggle">
+        <input
+          checked={value === true}
+          onChange={(event) => onChange(event.currentTarget.checked)}
+          type="checkbox"
+        />
+        <span>{name}</span>
+      </label>
+    );
+  }
+
+  if (schema.type === "integer" || schema.type === "number") {
+    return (
+      <label className="parameter-field">
+        <span>{name}</span>
+        <input
+          max={schema.maximum}
+          min={schema.minimum}
+          onChange={(event) => {
+            if (event.currentTarget.value === "") {
+              return;
+            }
+            const next = Number(event.currentTarget.value);
+            if (Number.isFinite(next)) {
+              onChange(next);
+            }
+          }}
+          step={schema.type === "integer" ? 1 : "any"}
+          type="number"
+          value={typeof value === "number" ? value : 0}
+        />
+      </label>
+    );
+  }
+
+  return (
+    <label className="parameter-field">
+      <span>{name}</span>
+      <input
+        onChange={(event) => onChange(event.currentTarget.value)}
+        type="text"
+        value={typeof value === "string" ? value : ""}
+      />
+    </label>
+  );
+}
+
+export function TemplatePreview({
+  api,
+  utilityReady,
+}: TemplatePreviewProps): React.JSX.Element {
+  const [catalogGeneration, setCatalogGeneration] = useState(0);
+  const [catalogState, setCatalogState] = useState<CatalogState>("loading");
+  const [parameters, setParameters] = useState<ParameterValues>({});
+  const [preview, setPreview] = useState<
+    Awaited<ReturnType<Api["templates"]["preview"]>> | undefined
+  >();
+  const [previewGeneration, setPreviewGeneration] = useState(0);
+  const [previewState, setPreviewState] = useState<PreviewState>("idle");
+  const [selectedKey, setSelectedKey] = useState("");
+  const [templates, setTemplates] = useState<readonly TemplateSummary[]>([]);
+  const catalogRequest = useRef(0);
+  const mounted = useRef(false);
+  const previewRequest = useRef(0);
+
+  const visibleTemplates = useMemo(
+    () => templates.filter((template) => !template.hidden),
+    [templates],
+  );
+  const selected = visibleTemplates.find(
+    (template) => templateSelectionKey(template) === selectedKey,
+  );
+
+  useEffect(() => {
+    mounted.current = true;
+    return () => {
+      mounted.current = false;
+      catalogRequest.current += 1;
+      previewRequest.current += 1;
+    };
+  }, []);
+
+  useEffect(() => {
+    const generation = ++catalogRequest.current;
+    setCatalogState("loading");
+    const timer = window.setTimeout(() => {
+      void api.templates.list().then(
+        (items) => {
+          if (!mounted.current || catalogRequest.current !== generation) {
+            return;
+          }
+          const visible = items.filter((template) => !template.hidden);
+          setTemplates(items);
+          setSelectedKey(
+            visible[0] === undefined ? "" : templateSelectionKey(visible[0]),
+          );
+          setParameters(
+            visible[0] === undefined ? {} : defaultParameterValues(visible[0]),
+          );
+          setCatalogState("ready");
+        },
+        () => {
+          if (mounted.current && catalogRequest.current === generation) {
+            setTemplates([]);
+            setSelectedKey("");
+            setParameters({});
+            setCatalogState("error");
+          }
+        },
+      );
+    }, 0);
+    return () => window.clearTimeout(timer);
+  }, [api, catalogGeneration]);
+
+  useEffect(() => {
+    const generation = ++previewRequest.current;
+    setPreview(undefined);
+    if (selected === undefined || !utilityReady) {
+      setPreviewState("idle");
+      return;
+    }
+
+    setPreviewState("loading");
+    const request: PreviewRequest = {
+      bundle: {
+        digest: selected.digest,
+        id: selected.id,
+        version: selected.version,
+      },
+      parameters,
+      resources: {},
+    };
+    const timer = window.setTimeout(() => {
+      void api.templates.preview(request).then(
+        (nextPreview) => {
+          if (
+            mounted.current &&
+            previewRequest.current === generation
+          ) {
+            setPreview(nextPreview);
+            setPreviewState("loading");
+          }
+        },
+        () => {
+          if (
+            mounted.current &&
+            previewRequest.current === generation
+          ) {
+            setPreviewState("error");
+          }
+        },
+      );
+    }, 0);
+    return () => window.clearTimeout(timer);
+  }, [api, parameters, previewGeneration, selected, utilityReady]);
+
+  const chooseTemplate = (key: string): void => {
+    previewRequest.current += 1;
+    const next = visibleTemplates.find(
+      (template) => templateSelectionKey(template) === key,
+    );
+    setSelectedKey(key);
+    setParameters(next === undefined ? {} : defaultParameterValues(next));
+    setPreview(undefined);
+    setPreviewState(next === undefined ? "idle" : "loading");
+  };
+
+  const changeParameter = (name: string, value: ParameterValue): void => {
+    previewRequest.current += 1;
+    setParameters((current) => ({ ...current, [name]: value }));
+    setPreview(undefined);
+    setPreviewState("loading");
+  };
+
+  const retryPreview = (): void => {
+    previewRequest.current += 1;
+    setPreviewState("loading");
+    setPreviewGeneration((generation) => generation + 1);
+  };
+
+  const canvasName =
+    selected === undefined
+      ? undefined
+      : `${selected.canvas.width}x${selected.canvas.height}`;
+
+  return (
+    <section
+      aria-labelledby="templates-heading"
+      className="workbench-band template-band"
+      id="templates"
+    >
+      <div className="band-content template-content">
+        <div className="section-heading">
+          <div>
+            <p className="section-kicker">Templates</p>
+            <h2 id="templates-heading">Template preview</h2>
+          </div>
+          {previewState === "error" ? (
+            <button
+              aria-label="Retry preview"
+              className="icon-button"
+              onClick={retryPreview}
+              title="Retry preview"
+              type="button"
+            >
+              <RefreshCw aria-hidden="true" size={17} />
+            </button>
+          ) : null}
+        </div>
+
+        {catalogState === "loading" ? (
+          <p className="quiet-text template-status">Loading templates</p>
+        ) : null}
+        {catalogState === "error" ? (
+          <div className="template-status">
+            <p className="error-text" role="alert">Templates unavailable</p>
+            <button
+              className="secondary-button"
+              onClick={() => setCatalogGeneration((generation) => generation + 1)}
+              type="button"
+            >
+              <RefreshCw aria-hidden="true" size={16} />
+              <span>Retry</span>
+            </button>
+          </div>
+        ) : null}
+        {catalogState === "ready" && visibleTemplates.length === 0 ? (
+          <p className="quiet-text template-status">No templates available</p>
+        ) : null}
+
+        {catalogState === "ready" && selected !== undefined ? (
+          <div className="template-grid">
+            <div className="template-controls">
+              <label className="parameter-field">
+                <span>Template</span>
+                <select
+                  onChange={(event) => chooseTemplate(event.currentTarget.value)}
+                  value={selectedKey}
+                >
+                  {visibleTemplates.map((template) => (
+                    <option
+                      key={templateSelectionKey(template)}
+                      value={templateSelectionKey(template)}
+                    >
+                      {template.displayName}
+                    </option>
+                  ))}
+                </select>
+              </label>
+              <div className="parameter-grid">
+                {Object.entries(selected.parameters).map(([name, schema]) => (
+                  <ParameterControl
+                    key={name}
+                    name={name}
+                    onChange={(value) => changeParameter(name, value)}
+                    schema={schema}
+                    value={parameters[name] ?? defaultParameterValues(selected)[name]!}
+                  />
+                ))}
+              </div>
+            </div>
+
+            <div
+              aria-busy={previewState === "loading"}
+              className="preview-stage"
+              data-canvas={canvasName}
+            >
+              {preview === undefined ? null : (
+                <img
+                  alt={selected.displayName}
+                  onError={() => setPreviewState("error")}
+                  onLoad={() => setPreviewState("ready")}
+                  src={previewUrl(preview.id, preview.digest)}
+                />
+              )}
+              {previewState === "loading" ? (
+                <div className="preview-state" role="status">
+                  <LoaderCircle aria-hidden="true" className="spin" size={20} />
+                  <span>Rendering preview</span>
+                </div>
+              ) : null}
+              {previewState === "idle" ? (
+                <div className="preview-state">
+                  <ImageOff aria-hidden="true" size={20} />
+                  <span>Preview unavailable</span>
+                </div>
+              ) : null}
+              {previewState === "error" ? (
+                <div className="preview-state" role="alert">
+                  <ImageOff aria-hidden="true" size={20} />
+                  <span>Preview could not be rendered</span>
+                </div>
+              ) : null}
+            </div>
+          </div>
+        ) : null}
+      </div>
+    </section>
+  );
+}

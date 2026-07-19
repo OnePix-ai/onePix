@@ -54,13 +54,16 @@ describe("desktop IPC contract exports", () => {
     type SettingsValue = IpcRequest<typeof ipcChannels.settingsUpdate>["settings"];
     type Subscription = ReturnType<OnePixApi["task"]["subscribe"]>;
 
-    expectTypeOf<keyof OnePixApi>().toEqualTypeOf<"health" | "task" | "settings" | "dialog">();
+    expectTypeOf<keyof OnePixApi>().toEqualTypeOf<
+      "health" | "task" | "settings" | "dialog" | "templates"
+    >();
     expectTypeOf<keyof OnePixApi["health"]>().toEqualTypeOf<"get">();
     expectTypeOf<keyof OnePixApi["task"]>().toEqualTypeOf<
       "start" | "cancel" | "resume" | "subscribe"
     >();
     expectTypeOf<keyof OnePixApi["settings"]>().toEqualTypeOf<"get" | "update">();
     expectTypeOf<keyof OnePixApi["dialog"]>().toEqualTypeOf<"selectFiles">();
+    expectTypeOf<keyof OnePixApi["templates"]>().toEqualTypeOf<"list" | "preview">();
     expectTypeOf<Parameters<OnePixApi["task"]["start"]>[0]>().toEqualTypeOf<
       IpcRequest<typeof ipcChannels.taskStart>["input"]
     >();

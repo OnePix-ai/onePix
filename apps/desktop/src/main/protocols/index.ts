@@ -50,6 +50,12 @@ export {
   type VerifiedContentPort,
 } from "./resource-protocol.js";
 export { createMediaProtocolHandler } from "./media-protocol.js";
+export {
+  PreviewAccessRegistry,
+  createPreviewAccessRegistry,
+  createPreviewProtocolHandler,
+  type ActivePreviewAccess,
+} from "./preview-protocol.js";
 
 export const privilegedProtocolSchemes = [
   Object.freeze({

@@ -18,6 +18,7 @@ import { computeTemplateBundleDigest } from "@onepix/resources";
 import {
   BundleStorageError,
   ContentAddressedBlobStore,
+  ImmutableTemplateCatalog,
   ImmutableTemplateBundleLoader,
   MAX_TEMPLATE_BLOB_BYTES,
 } from "@onepix/resources/node";
@@ -184,6 +185,24 @@ async function writeBundle(root: string, overrides: Record<string, unknown> = {}
   );
   await put(manifestPath, `${JSON.stringify(manifest)}\n`);
   return { contents, digest, files, manifest, manifestPath };
+}
+
+async function writeCatalogBundle(root: string, overrides: Record<string, unknown> = {}) {
+  const fixture = await writeBundle(root, overrides);
+  const target = join(
+    root,
+    "templates",
+    "builtin",
+    fixture.manifest.id,
+    fixture.manifest.version,
+    fixture.digest,
+  );
+  const source = dirname(fixture.manifestPath);
+  if (source !== target) {
+    await mkdir(dirname(target), { recursive: true });
+    await rename(source, target);
+  }
+  return { ...fixture, manifestPath: join(target, "manifest.json") };
 }
 
 function expectAllOpenedHandlesClosed(): void {
@@ -1635,5 +1654,88 @@ describe("immutable template bundle loading", () => {
 
     await expect(new ImmutableTemplateBundleLoader(root).load(BUNDLE_ID, VERSION, digest)).rejects.toThrow();
     expectAllOpenedHandlesClosed();
+  });
+
+  it("returns an empty immutable catalog when production bundles have not been installed", async () => {
+    const catalog = await new ImmutableTemplateCatalog(root).list();
+
+    expect(catalog).toEqual([]);
+    expect(Object.isFrozen(catalog)).toBe(true);
+  });
+
+  it("lists verified manifest summaries in deterministic identity order without storage details", async () => {
+    const second = await writeCatalogBundle(root, {
+      displayName: "Landscape image default",
+      id: "onepix.1920x1080.image-default",
+      version: "2.0.0",
+    });
+    const first = await writeCatalogBundle(root);
+
+    const catalog = await new ImmutableTemplateCatalog(root).list();
+
+    expect(catalog).toEqual([
+      {
+        id: first.manifest.id,
+        version: first.manifest.version,
+        digest: first.digest,
+        displayName: first.manifest.displayName,
+        category: first.manifest.category,
+        hidden: first.manifest.hidden,
+        canvas: first.manifest.canvas,
+        parameters: first.manifest.parameters,
+        agentMetadata: first.manifest.agentMetadata,
+      },
+      {
+        id: second.manifest.id,
+        version: second.manifest.version,
+        digest: second.digest,
+        displayName: second.manifest.displayName,
+        category: second.manifest.category,
+        hidden: second.manifest.hidden,
+        canvas: second.manifest.canvas,
+        parameters: second.manifest.parameters,
+        agentMetadata: second.manifest.agentMetadata,
+      },
+    ]);
+    expect(Object.isFrozen(catalog)).toBe(true);
+    expect(Object.isFrozen(catalog[0])).toBe(true);
+    expect(Object.isFrozen(catalog[0]?.canvas)).toBe(true);
+    expect(Object.isFrozen(catalog[0]?.parameters)).toBe(true);
+    expect(JSON.stringify(catalog)).not.toContain(root);
+    expect(JSON.stringify(catalog)).not.toContain("index.html");
+  });
+
+  it.each([
+    ["a malformed manifest", async () => {
+      const fixture = await writeCatalogBundle(root);
+      await writeFile(fixture.manifestPath, "{not json");
+    }],
+    ["a duplicate manifest identity", async () => {
+      const fixture = await writeCatalogBundle(root);
+      const duplicate = join(
+        root,
+        "templates",
+        "builtin",
+        "onepix.1080x1080.image-default",
+        fixture.manifest.version,
+        fixture.digest,
+        "manifest.json",
+      );
+      await put(duplicate, `${JSON.stringify(fixture.manifest)}\n`);
+    }],
+    ["a symbolic-link bundle directory", async () => {
+      const fixture = await writeCatalogBundle(root);
+      const bundleDirectory = join(root, "templates", "builtin", fixture.manifest.id);
+      const outside = join(root, "outside-bundles");
+      await rename(bundleDirectory, outside);
+      await symlink(outside, bundleDirectory, "dir");
+    }],
+    ["an invalid bundle directory name", async () => {
+      await mkdir(join(root, "templates", "builtin", "onepix.1080x1920.image-default%2fescape"), { recursive: true });
+    }],
+  ])("fails closed for %s", async (_label, arrange) => {
+    await arrange();
+
+    await expect(new ImmutableTemplateCatalog(root).list()).rejects.toThrow();
   });
 });

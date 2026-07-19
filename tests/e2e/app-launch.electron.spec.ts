@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import { mkdir, readFile, readdir, writeFile } from "node:fs/promises";
 import type { Dirent } from "node:fs";
 import { createRequire } from "node:module";
@@ -11,6 +12,7 @@ import {
   type ElectronApplication,
   type Page,
 } from "@playwright/test";
+import { computeTemplateBundleDigest } from "@onepix/resources";
 
 import { trustedAppUrl } from "../../apps/desktop/src/main/security-policy.js";
 
@@ -18,12 +20,18 @@ const require = createRequire(import.meta.url);
 const electronExecutablePath = require("electron") as string;
 const repositoryRoot = resolve(dirname(fileURLToPath(import.meta.url)), "../..");
 const desktopRoot = join(repositoryRoot, "apps", "desktop");
+const previewBundle = {
+  displayName: "E2E preview",
+  id: "onepix.320x180.static-e2e",
+  version: "1.0.0",
+} as const;
 
 interface ElectronFixtures {
   electronApp: ElectronApplication;
   inputFilePath: string;
   page: Page;
   profilePath: string;
+  resourcesPath: string | undefined;
   runtimeLog: string[];
 }
 
@@ -35,6 +43,68 @@ interface MainDiagnosticsSnapshot {
   trustedDocumentGeneration: number;
   webContentsId: number | undefined;
   windowId: number | undefined;
+}
+
+async function writePreviewBundle(resourcesPath: string): Promise<void> {
+  const html = Buffer.from(
+    "<!doctype html><html><body><main data-onepix-field=\"title\">Preview</main></body></html>",
+  );
+  const htmlDigest = createHash("sha256").update(html).digest("hex");
+  const candidate = {
+    agentMetadata: {
+      compatibleInputs: [],
+      summary: "Production preview E2E fixture",
+      tags: ["fixture"],
+      visualTraits: ["deterministic"],
+    },
+    assets: [],
+    capabilities: { inputs: [], media: [] },
+    canvas: { dpr: 1, height: 180, width: 320 },
+    category: "static",
+    digest: undefined,
+    displayName: previewBundle.displayName,
+    entry: "index.html",
+    files: [
+      {
+        license: "Apache-2.0",
+        mediaType: "text/html",
+        path: "index.html",
+        sha256: htmlDigest,
+        size: html.byteLength,
+      },
+    ],
+    fonts: [],
+    hidden: false,
+    id: previewBundle.id,
+    parameters: {
+      title: { default: "Production preview", type: "string" },
+    },
+    schemaVersion: 1,
+    version: previewBundle.version,
+  };
+  const digest = await computeTemplateBundleDigest(candidate);
+  const blobDirectory = join(
+    resourcesPath,
+    "templates",
+    "blobs",
+    "sha256",
+    htmlDigest.slice(0, 2),
+  );
+  await mkdir(blobDirectory, { recursive: true });
+  await writeFile(join(blobDirectory, htmlDigest), html);
+  const manifestDirectory = join(
+    resourcesPath,
+    "templates",
+    "builtin",
+    previewBundle.id,
+    previewBundle.version,
+    digest,
+  );
+  await mkdir(manifestDirectory, { recursive: true });
+  await writeFile(
+    join(manifestDirectory, "manifest.json"),
+    `${JSON.stringify({ ...candidate, digest })}\n`,
+  );
 }
 
 const test = base.extend<ElectronFixtures>({
@@ -49,10 +119,13 @@ const test = base.extend<ElectronFixtures>({
     await mkdir(profilePath, { recursive: true });
     await use(profilePath);
   },
+  resourcesPath: async ({}, use) => {
+    await use(undefined);
+  },
   runtimeLog: async ({}, use) => {
     await use([]);
   },
-  electronApp: async ({ profilePath, runtimeLog }, use) => {
+  electronApp: async ({ profilePath, resourcesPath, runtimeLog }, use) => {
     const electronApp = await electron.launch({
       args: [desktopRoot, `--user-data-dir=${profilePath}`],
       cwd: repositoryRoot,
@@ -60,6 +133,9 @@ const test = base.extend<ElectronFixtures>({
       env: {
         ...process.env,
         ONEPIX_E2E_TEST_MODE: "1",
+        ...(resourcesPath === undefined
+          ? {}
+          : { ONEPIX_E2E_RESOURCES_ROOT: resourcesPath }),
       },
     });
     const stderr = electronApp.process().stderr;
@@ -77,6 +153,15 @@ const test = base.extend<ElectronFixtures>({
   page: async ({ electronApp }, use) => {
     const page = await electronApp.firstWindow({ timeout: 10_000 });
     await use(page);
+  },
+});
+
+const previewTest = test.extend({
+  resourcesPath: async ({}, use, testInfo) => {
+    const resourcesPath = testInfo.outputPath("preview-resources");
+    await mkdir(resourcesPath, { recursive: true });
+    await writePreviewBundle(resourcesPath);
+    await use(resourcesPath);
   },
 });
 
@@ -105,7 +190,7 @@ async function expectSecureLaunch(
     };
   });
   expect(sandbox).toEqual({
-    apiKeys: ["dialog", "health", "settings", "task"],
+    apiKeys: ["dialog", "health", "settings", "task", "templates"],
     electron: "undefined",
     ipcRenderer: "undefined",
     process: "undefined",
@@ -272,6 +357,42 @@ async function expectContainedWorkbench(page: Page): Promise<void> {
   expect(geometry.scrollWidth).toBeLessThanOrEqual(geometry.viewportWidth);
   expect(geometry.textLength).toBeGreaterThan(50);
 }
+
+previewTest("renders a production template through Main, Utility, and the preview protocol", async ({
+  electronApp,
+  page,
+}) => {
+  await expectSecureLaunch(electronApp, page);
+  const template = page.getByRole("combobox", { name: "Template" });
+  await expect(template).toBeVisible();
+  await expect(
+    template.getByRole("option", { name: previewBundle.displayName }),
+  ).toBeAttached();
+
+  const image = page.getByRole("img", { name: previewBundle.displayName });
+  await expect(image).toBeVisible();
+  await expect
+    .poll(() =>
+      image.evaluate((element) => {
+        const candidate = element as HTMLImageElement;
+        return {
+          complete: candidate.complete,
+          height: candidate.naturalHeight,
+          src: candidate.src,
+          width: candidate.naturalWidth,
+        };
+      }),
+    )
+    .toEqual({
+      complete: true,
+      height: 180,
+      src: expect.stringMatching(
+        /^onepix-media:\/\/preview_[a-z0-9]{26}\/[a-f0-9]{64}\.png$/u,
+      ),
+      width: 320,
+    });
+  await expect(page.getByText("Rendering preview")).toHaveCount(0);
+});
 
 test("blocks hostile navigation and restores a later trusted document", async ({
   electronApp,

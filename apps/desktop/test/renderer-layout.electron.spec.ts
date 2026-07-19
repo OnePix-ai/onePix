@@ -181,6 +181,7 @@ describe("onePix renderer Electron layout fixture", () => {
         runtime = await launchRuntime(width, height);
         const { application, page } = runtime;
         await page.getByText("Utility ready").waitFor();
+        await page.getByRole("combobox", { name: "Template" }).waitFor();
         await page.getByRole("button", { name: "Select files" }).click();
         await page.getByText(longPath).waitFor();
         await page.getByRole("button", { name: "Start task" }).click();
@@ -239,7 +240,9 @@ describe("onePix renderer Electron layout fixture", () => {
             document.querySelector(".task-card"),
             document.querySelector(".settings-grid"),
             document.querySelector(".task-progress"),
-            ...document.querySelectorAll("button, input"),
+            document.querySelector(".template-controls"),
+            document.querySelector(".preview-stage"),
+            ...document.querySelectorAll("button, input, select"),
           ];
           const zeroGeometry = required
             .map((element) => ({ box: box(element), name: element?.getAttribute("aria-label") ?? element?.textContent?.trim() ?? "missing" }))
@@ -255,11 +258,13 @@ describe("onePix renderer Electron layout fixture", () => {
             .map(({ name }) => name);
           const taskItems = [...document.querySelectorAll(".task-grid > *")];
           const settingItems = [...document.querySelectorAll(".settings-grid > *")];
+          const templateItems = [...document.querySelectorAll(".template-grid > *")];
           const taskHeaderItems = [...document.querySelectorAll(".task-card-header > *")];
           const overlapNames = [
             [document.querySelector(".brand"), document.querySelector(".app-nav"), "brand/navigation"],
             [taskItems[0] ?? null, taskItems[1] ?? null, "task columns"],
             [settingItems[0] ?? null, settingItems[1] ?? null, "setting fields"],
+            [templateItems[0] ?? null, templateItems[1] ?? null, "template columns"],
             [taskHeaderItems[0] ?? null, taskHeaderItems[1] ?? null, "task status/control"],
           ]
             .filter(([first, second]) => overlaps(box(first as Element | null), box(second as Element | null)))
@@ -293,7 +298,13 @@ describe("onePix renderer Electron layout fixture", () => {
         expect(security).toEqual({ contextIsolation: true, nodeIntegration: false, sandbox: true });
         expect(runtimeIdentity.electronVersion).toBe(electronPackageVersion);
         expect(realpathSync(runtimeIdentity.executablePath)).toBe(electronExecutable);
-        expect(geometry.apiKeys).toEqual(["dialog", "health", "settings", "task"]);
+        expect(geometry.apiKeys).toEqual([
+          "dialog",
+          "health",
+          "settings",
+          "task",
+          "templates",
+        ]);
         expect(geometry.hasProcess).toBe(false);
         expect(geometry.hasRequire).toBe(false);
         expect(geometry.layout).toBe(layout);
