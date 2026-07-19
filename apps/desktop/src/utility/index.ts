@@ -28,6 +28,10 @@ import {
   UtilityPipelineExecutionAdapter,
   type UtilityPort,
 } from "./runtime.js";
+import {
+  createUtilitySpeechAdapters,
+  readUtilitySpeechAdapterSetting,
+} from "./speech/adapters.js";
 
 interface ElectronParentPort {
   off(event: "message", listener: (event: ParentPortMessage) => void): void;
@@ -107,6 +111,10 @@ const previewService = new PreviewService({
     },
   },
 });
+const speech = createUtilitySpeechAdapters({
+  artifactStore,
+  selected: readUtilitySpeechAdapterSetting(process.env.ONEPIX_SPEECH_ADAPTER),
+});
 const registry = new PipelineRegistry([]);
 const execution = new UtilityPipelineExecutionAdapter({
   clock,
@@ -140,7 +148,7 @@ const execution = new UtilityPipelineExecutionAdapter({
     };
   },
   registry,
-  services: Object.freeze({}),
+  services: Object.freeze({ speech }),
   taskRuns: taskStore,
 });
 const coordinator = new DefaultTaskCoordinator({
