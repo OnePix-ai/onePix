@@ -1,0 +1,144 @@
+name: Windows template visual evidence
+
+on:
+  pull_request:
+    types:
+      - opened
+      - synchronize
+      - reopened
+      - labeled
+
+permissions:
+  contents: read
+
+jobs:
+  visual:
+    if: >-
+      github.event.action != 'labeled' ||
+      github.event.label.name == 'accept-windows-visuals'
+    name: Windows visual comparison
+    runs-on: windows-2025
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "24"
+      - name: Enable pnpm
+        run: corepack enable
+      - name: Install dependencies
+        run: pnpm install --frozen-lockfile
+      - name: Install Electron binary
+        run: pnpm electron:install
+      - name: Compare reviewed baselines or collect evidence
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force -Path test-results | Out-Null
+          pnpm test:visual 2>&1 |
+            Tee-Object -FilePath test-results/windows-visual.log
+          $visualExit = $LASTEXITCODE
+          $hasBaseline = Test-Path resources/visual-baselines/windows/manifest.json
+
+          if ($hasBaseline) {
+            if ($visualExit -ne 0) { exit $visualExit }
+            exit 0
+          }
+          if ($visualExit -eq 0) {
+            throw "Visual comparison passed without a reviewed Windows baseline"
+          }
+          if (-not (Select-String `
+            -Path test-results/windows-visual.log `
+            -Pattern "Missing reviewed windows visual baselines" `
+            -SimpleMatch `
+            -Quiet)) {
+            exit $visualExit
+          }
+
+          $actuals = @(
+            Get-ChildItem test-results/playwright -Recurse -File -Filter *.png |
+              Where-Object { $_.FullName -match '[\\/]actual[\\/]' }
+          )
+          if ($actuals.Count -ne 31) {
+            throw "Expected 31 Windows visual evidence PNGs, found $($actuals.Count)"
+          }
+          Write-Output "Collected 31 Windows PNGs for explicit review"
+      - name: Upload Windows visual evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: onepix-windows-visual-evidence-${{ github.run_id }}
+          path: |
+            test-results/windows-visual.log
+            test-results/playwright/**/actual/*.png
+            test-results/playwright/**/result.json
+          if-no-files-found: error
+
+  reviewed-baseline-commit:
+    needs: visual
+    if: >-
+      needs.visual.result == 'success' &&
+      github.event.action == 'labeled' &&
+      github.event.label.name == 'accept-windows-visuals' &&
+      github.event.pull_request.head.repo.full_name == github.repository
+    name: Create reviewed Windows baseline commit
+    runs-on: windows-2025
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          ref: ${{ github.event.pull_request.head.sha }}
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "24"
+      - name: Enable pnpm
+        run: corepack enable
+      - name: Install dependencies
+        run: pnpm install --frozen-lockfile
+      - name: Install Electron binary
+        run: pnpm electron:install
+      - name: Generate reviewed Windows baselines
+        env:
+          ONEPIX_ACCEPT_VISUALS: "1"
+        run: pnpm visual:update -- --platform windows
+      - name: Compare reviewed Windows baselines
+        run: pnpm test:visual
+      - name: Validate reviewed Windows baseline set
+        shell: pwsh
+        run: |
+          $pngs = @(
+            Get-ChildItem resources/visual-baselines/windows -File -Filter *.png
+          )
+          if ($pngs.Count -ne 31) {
+            throw "Expected 31 reviewed Windows PNGs, found $($pngs.Count)"
+          }
+          if (-not (Test-Path resources/visual-baselines/windows/manifest.json)) {
+            throw "Missing reviewed Windows visual manifest"
+          }
+      - name: Create Windows baseline commit bundle
+        shell: pwsh
+        run: |
+          $baseSha = "${{ github.event.pull_request.head.sha }}"
+          git config user.name "onePix Windows Visuals"
+          git config user.email "windows-visuals@onepix.ai"
+          git add -- resources/visual-baselines/windows
+          git diff --cached --check
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          git commit -m "test: add reviewed Windows visual baselines"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $commitSha = git rev-parse HEAD
+          git bundle create windows-visual-baselines.bundle HEAD "^$baseSha"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $commitSha |
+            Out-File -FilePath windows-visual-baselines.commit.txt -Encoding ascii
+      - name: Upload reviewed Windows baseline commit
+        uses: actions/upload-artifact@v4
+        with:
+          name: onepix-reviewed-windows-baseline-${{ github.run_id }}
+          path: |
+            windows-visual-baselines.bundle
+            windows-visual-baselines.commit.txt
+            resources/visual-baselines/windows
+          if-no-files-found: error

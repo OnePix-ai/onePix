@@ -26,6 +26,12 @@ const repositoryRoot = resolve(dirname(fileURLToPath(import.meta.url)), "../..")
 const builderConfigPath = join(repositoryRoot, "electron-builder.yml");
 const desktopPackagePath = join(repositoryRoot, "apps", "desktop", "package.json");
 const workflowPath = join(repositoryRoot, ".github", "workflows", "desktop-build.yml");
+const windowsVisualWorkflowPath = join(
+  repositoryRoot,
+  ".github",
+  "workflows",
+  "m3-visual-windows.yml",
+);
 const rootPackagePath = join(repositoryRoot, "package.json");
 const verifierPath = join(repositoryRoot, "scripts", "verify-package.mjs");
 const installedElectronVersionPath = join(
@@ -64,12 +70,30 @@ interface RootPackage {
 }
 
 interface WorkflowStep {
+  env?: Record<string, string>;
   if?: string;
   name?: string;
   run?: string;
   shell?: string;
   uses?: string;
   with?: Record<string, unknown>;
+}
+
+interface WindowsVisualWorkflowConfig {
+  jobs: {
+    "reviewed-baseline-commit": {
+      if: string;
+      needs: string;
+      "runs-on": string;
+      steps: WorkflowStep[];
+    };
+    visual: {
+      if: string;
+      "runs-on": string;
+      steps: WorkflowStep[];
+    };
+  };
+  permissions: { contents: "read" };
 }
 
 interface WorkflowConfig {
@@ -332,6 +356,101 @@ describe("desktop package configuration", () => {
     const upload = steps.find((step) => step.uses?.startsWith("actions/upload-artifact@"));
     expect(upload?.if).toBe("always()");
     expect(upload?.with).toMatchObject({ "if-no-files-found": "error", path: "release/" });
+  });
+
+  it("collects and accepts Windows visual baselines without repository write authority", async () => {
+    expect(existsSync(windowsVisualWorkflowPath)).toBe(true);
+
+    const workflow = parse(
+      await readFile(windowsVisualWorkflowPath, "utf8"),
+    ) as WindowsVisualWorkflowConfig;
+    expect(workflow.permissions).toEqual({ contents: "read" });
+    expect(JSON.stringify(workflow)).not.toMatch(
+      /contents["']?\s*:\s*["']?write|git\s+push/iu,
+    );
+
+    const visual = workflow.jobs.visual;
+    expect(visual["runs-on"]).toBe("windows-2025");
+    expect(visual.if).toBe(
+      "github.event.action != 'labeled' || " +
+        "github.event.label.name == 'accept-windows-visuals'",
+    );
+    expectWorkflowBootstrap(visual.steps);
+    const evidenceCheckout = visual.steps.find(
+      (step) => step.uses === "actions/checkout@v4",
+    );
+    expect(evidenceCheckout?.with).toMatchObject({
+      ref: "${{ github.event.pull_request.head.sha }}",
+    });
+    const compare = visual.steps.find(
+      (step) => step.name === "Compare reviewed baselines or collect evidence",
+    );
+    expect(compare).toMatchObject({ shell: "pwsh" });
+    expect(compare?.env).toBeUndefined();
+    expect(compare?.run).toContain("pnpm test:visual");
+    expect(compare?.run).toContain("Missing reviewed windows visual baselines");
+    expect(compare?.run).toContain("-ne 31");
+    const evidenceUpload = visual.steps.find(
+      (step) => step.name === "Upload Windows visual evidence",
+    );
+    expect(evidenceUpload).toMatchObject({
+      if: "always()",
+      uses: "actions/upload-artifact@v4",
+    });
+    expect(String(evidenceUpload?.with?.path)).toContain(
+      "test-results/playwright",
+    );
+    expect(String(evidenceUpload?.with?.path)).not.toContain(
+      "resources/visual-baselines/windows",
+    );
+
+    const accept = workflow.jobs["reviewed-baseline-commit"];
+    expect(accept["runs-on"]).toBe("windows-2025");
+    expect(accept.needs).toBe("visual");
+    expect(accept.if).toBe(
+      "needs.visual.result == 'success' && " +
+        "github.event.action == 'labeled' && " +
+        "github.event.label.name == 'accept-windows-visuals' && " +
+        "github.event.pull_request.head.repo.full_name == github.repository",
+    );
+    expectWorkflowBootstrap(accept.steps);
+    const acceptedCheckout = accept.steps.find(
+      (step) => step.uses === "actions/checkout@v4",
+    );
+    expect(acceptedCheckout?.with).toEqual({
+      "fetch-depth": 0,
+      ref: "${{ github.event.pull_request.head.sha }}",
+    });
+    expect(acceptedCheckout?.with?.ref).toBe(evidenceCheckout?.with?.ref);
+    const update = accept.steps.find(
+      (step) => step.name === "Generate reviewed Windows baselines",
+    );
+    expect(update).toMatchObject({
+      env: { ONEPIX_ACCEPT_VISUALS: "1" },
+      run: "pnpm visual:update -- --platform windows",
+    });
+    expect(
+      accept.steps.find(
+        (step) => step.name === "Compare reviewed Windows baselines",
+      )?.run,
+    ).toBe("pnpm test:visual");
+    const bundle = accept.steps.find(
+      (step) => step.name === "Create Windows baseline commit bundle",
+    );
+    expect(bundle?.run).toContain(
+      'git commit -m "test: add reviewed Windows visual baselines"',
+    );
+    expect(bundle?.run).toContain("git bundle create");
+    expect(bundle?.run).not.toContain("git push");
+    const reviewedUpload = accept.steps.find(
+      (step) => step.name === "Upload reviewed Windows baseline commit",
+    );
+    expect(String(reviewedUpload?.with?.path)).toContain(
+      "windows-visual-baselines.bundle",
+    );
+    expect(String(reviewedUpload?.with?.path)).toContain(
+      "resources/visual-baselines/windows",
+    );
   });
 
   it("accepts smoke only after the closed Preload API reports healthy isolation", async () => {
@@ -723,3 +842,18 @@ ${cleanupScript}
     }
   });
 });
+
+function expectWorkflowBootstrap(steps: readonly WorkflowStep[]): void {
+  expect(
+    steps.find((step) => step.uses === "actions/setup-node@v4")?.with,
+  ).toEqual({ "node-version": "24" });
+  expect(steps.find((step) => step.name === "Enable pnpm")?.run).toBe(
+    "corepack enable",
+  );
+  expect(steps.find((step) => step.name === "Install dependencies")?.run).toBe(
+    "pnpm install --frozen-lockfile",
+  );
+  expect(
+    steps.find((step) => step.name === "Install Electron binary")?.run,
+  ).toBe("pnpm electron:install");
+}
