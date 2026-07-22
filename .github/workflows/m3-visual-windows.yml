@@ -86,6 +86,7 @@ jobs:
           "collected=true" |
             Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
           Write-Output "Collected 31 Windows PNGs for explicit review"
+          exit 0
       - name: Upload Windows visual evidence
         if: always()
         uses: actions/upload-artifact@v4
@@ -97,6 +98,7 @@ jobs:
             test-results/playwright/**/actual/*.png
             test-results/playwright/**/result.json
           if-no-files-found: error
+          retention-days: 1
       - name: Fail until Windows baselines are reviewed
         if: steps.reviewed_baseline.outputs.present != 'true'
         run: exit 1

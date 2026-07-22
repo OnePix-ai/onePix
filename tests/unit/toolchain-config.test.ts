@@ -5,7 +5,7 @@ import { describe, expect, it } from "vitest";
 
 import electronViteConfig from "../../apps/desktop/electron.vite.config.js";
 import playwrightConfig from "../../playwright.config.js";
-import vitestConfig from "../../vitest.config.js";
+import vitestConfig, { vitestWorkerCount } from "../../vitest.config.js";
 
 const desktopPackage = JSON.parse(
   readFileSync(new URL("../../apps/desktop/package.json", import.meta.url), "utf8"),
@@ -18,6 +18,12 @@ const desktopPackage = JSON.parse(
 };
 
 describe("desktop toolchain", () => {
+  it("serializes the Windows gate without slowing other platforms", () => {
+    expect(vitestWorkerCount("win32")).toBe(1);
+    expect(vitestWorkerCount("darwin")).toBe(4);
+    expect(vitestWorkerCount("linux")).toBe(4);
+  });
+
   it("routes Electron and visual specs to Playwright only", () => {
     expect(vitestConfig.test?.exclude).toEqual([
       "tests/e2e/**",

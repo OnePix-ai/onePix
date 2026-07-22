@@ -570,6 +570,7 @@ describe("desktop package configuration", () => {
       "if-no-files-found": "error",
       name: "onepix-evidence-${{ matrix.runner }}",
       path: "test-results/**/*.json\ntest-results/**/*.txt\n",
+      "retention-days": 1,
     });
 
     expect(workflow.on.workflow_dispatch.inputs).toEqual({
@@ -707,6 +708,7 @@ describe("desktop package configuration", () => {
     expect(collect?.run).toContain("Missing reviewed windows visual baselines");
     expect(collect?.run).toContain("-ne 31");
     expect(collect?.run).toContain('"collected=true"');
+    expect(collect?.run?.trimEnd()).toMatch(/exit 0$/u);
     expect(visual.steps.some((step) => step.uses?.startsWith("actions/attest@"))).toBe(
       false,
     );
@@ -716,6 +718,7 @@ describe("desktop package configuration", () => {
     expect(evidenceUpload).toMatchObject({
       if: "always()",
       uses: "actions/upload-artifact@v4",
+      with: { "retention-days": 1 },
     });
     expect(String(evidenceUpload?.with?.path)).toContain(
       "test-results/playwright",

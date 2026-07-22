@@ -1,5 +1,9 @@
 import { defineConfig } from "vitest/config";
 
+export function vitestWorkerCount(platform: NodeJS.Platform): number {
+  return platform === "win32" ? 1 : 4;
+}
+
 export default defineConfig({
   test: {
     coverage: {
@@ -12,7 +16,7 @@ export default defineConfig({
       "apps/*/test/**/*.test.tsx",
       "tests/**/*.ts",
     ],
-    maxWorkers: 4,
+    maxWorkers: vitestWorkerCount(process.platform),
     passWithNoTests: false,
   },
 });

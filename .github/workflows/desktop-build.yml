@@ -166,6 +166,7 @@ jobs:
             test-results/**/*.json
             test-results/**/*.txt
           if-no-files-found: error
+          retention-days: 1
 
   publish:
     name: Approved package upload (${{ matrix.name }})

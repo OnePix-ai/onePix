@@ -371,7 +371,7 @@ describe("onePix production templates", () => {
       }
     }
     expect(referencedBlobs.size).toBeLessThan(logicalFileCount / 2);
-  }, 20_000);
+  }, 30_000);
 
   it("does not copy any frozen legacy template bytes into production blobs", async () => {
     const legacyHashes = new Set(legacyTemplateInventory.map(({ sha256: digest }) => digest));
