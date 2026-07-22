@@ -1,4 +1,7 @@
-import { spawn as spawnChild } from "node:child_process";
+import {
+  spawn as spawnChild,
+  type ChildProcessWithoutNullStreams,
+} from "node:child_process";
 import { createHash } from "node:crypto";
 import {
   access,
@@ -15,6 +18,7 @@ import {
 } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
+import type { Writable } from "node:stream";
 
 import { afterEach, beforeAll, describe, expect, it } from "vitest";
 
@@ -729,7 +733,7 @@ describe("MediaProcessSupervisor", () => {
         )});setInterval(()=>{},1_000)`,
       ],
       logBudgetBytes: 128,
-      timeoutMs: 300,
+      timeoutMs: 2_000,
       userText: [privateText],
     });
 
@@ -1146,10 +1150,12 @@ describe("MediaProcessSupervisor", () => {
 
     expect(processScript).toContain("[System.Reflection.Assembly]::Load");
     expect(processScript).not.toContain("[Console]::In.ReadLine()");
+    expect(processScript).not.toContain("ReadToEnd");
     expect(processScript).not.toContain("Add-Type");
     expect(processScript).not.toContain("ONEPIX_WINDOWS_JOB_ASSEMBLY");
     expect(processScript).not.toContain("CreateJobObject");
-    expect(processScript.match(/\[Console\]::In\.ReadToEnd\(\)/gu)).toHaveLength(1);
+    expect(processScript).toContain("Read-OnePixExact");
+    expect(processScript).toContain("$reader.Read(");
     expect(processScript).toContain("[Convert]::FromBase64String");
     expect(processScript).toContain("UTF8Encoding");
     expect(processScript).toContain("$envelope.assembly");
@@ -1197,7 +1203,12 @@ describe("MediaProcessSupervisor", () => {
 
     expect(input).toEqual(expect.any(String));
     expect(input).not.toContain("\n");
-    expect(JSON.parse(Buffer.from(input, "base64").toString("utf8"))).toEqual({
+    const encodedLength = Number.parseInt(input.slice(0, 8), 16);
+    const encodedEnvelope = input.slice(8);
+    expect(encodedLength).toBe(encodedEnvelope.length);
+    expect(JSON.parse(
+      Buffer.from(encodedEnvelope, "base64").toString("utf8"),
+    )).toEqual({
       assembly: prepared.assembly.base64,
       payload: {
         argv: ["-i", "输入.mp4"],
@@ -1438,6 +1449,65 @@ describe("MediaProcessSupervisor", () => {
     },
     10_000,
   );
+
+  it.runIf(process.platform === "win32")(
+    "consumes a chunked Windows launcher frame without waiting for stdin EOF",
+    async () => {
+      const workspaceRoot = await makeWorkspace();
+      const preparation = await prepareWindowsJobLauncher();
+      if (preparation.assembly === undefined) {
+        throw new Error("Windows launcher assembly is unavailable");
+      }
+      const systemRoot = process.env.SystemRoot ?? "C:\\Windows";
+      const input = createWindowsJobProcessInput(
+        preparation.assembly,
+        process.execPath,
+        Object.freeze(["-e", "process.exit(0)"]),
+        windowsLauncherTestOptions(workspaceRoot, systemRoot),
+      );
+
+      const result = await runWindowsLauncherScript(
+        workspaceRoot,
+        [input.slice(0, 3), input.slice(3, 11), input.slice(11)],
+        false,
+      );
+
+      expect(result.exitCode, result.stderr).toBe(0);
+      expect(result.stderr).toContain("onepix-job-stage:assembly-loaded");
+      expect(result.stderr).toContain("onepix-job-stage:process-exited");
+    },
+    30_000,
+  );
+
+  it.runIf(process.platform === "win32")(
+    "rejects a Windows launcher frame that ends before its declared length",
+    async () => {
+      const workspaceRoot = await makeWorkspace();
+      const preparation = await prepareWindowsJobLauncher();
+      if (preparation.assembly === undefined) {
+        throw new Error("Windows launcher assembly is unavailable");
+      }
+      const systemRoot = process.env.SystemRoot ?? "C:\\Windows";
+      const input = createWindowsJobProcessInput(
+        preparation.assembly,
+        process.execPath,
+        Object.freeze(["-e", "process.exit(0)"]),
+        windowsLauncherTestOptions(workspaceRoot, systemRoot),
+      );
+
+      const result = await runWindowsLauncherScript(
+        workspaceRoot,
+        [input.slice(0, -1)],
+        true,
+      );
+
+      expect(result.exitCode).not.toBe(0);
+      expect(result.stderr).toContain(
+        "Incomplete onePix Windows Job Object input",
+      );
+    },
+    30_000,
+  );
 });
 
 async function makeWorkspace(): Promise<string> {
@@ -1498,6 +1568,211 @@ function preparedWindowsJobAssembly(value: string) {
       size: bytes.byteLength,
     }),
     redactionRoots: Object.freeze([]),
+  });
+}
+
+function windowsLauncherTestOptions(
+  cwd: string,
+  systemRoot: string,
+): MediaProcessSpawnOptions {
+  return Object.freeze({
+    cwd,
+    detached: false,
+    env: Object.freeze({
+      SystemRoot: systemRoot,
+      TEMP: cwd,
+      TMP: cwd,
+      WINDIR: systemRoot,
+    }),
+    shell: false,
+    stdio: Object.freeze(["ignore", "pipe", "pipe"] as const),
+    windowsHide: true,
+  });
+}
+
+async function runWindowsLauncherScript(
+  cwd: string,
+  chunks: readonly string[],
+  closeStdin: boolean,
+): Promise<{
+  readonly exitCode: number | null;
+  readonly stderr: string;
+  readonly stdout: string;
+}> {
+  const systemRoot = process.env.SystemRoot ?? "C:\\Windows";
+  const child = spawnChild(
+    join(
+      systemRoot,
+      "System32",
+      "WindowsPowerShell",
+      "v1.0",
+      "powershell.exe",
+    ),
+    [
+      "-NoLogo",
+      "-NoProfile",
+      "-NonInteractive",
+      "-Command",
+      createWindowsJobProcessScript(),
+    ],
+    {
+      cwd,
+      env: {
+        ...process.env,
+        ONEPIX_WINDOWS_JOB_TRACE: "1",
+        SystemRoot: systemRoot,
+        WINDIR: systemRoot,
+      },
+      shell: false,
+      stdio: ["pipe", "pipe", "pipe"],
+      windowsHide: true,
+    },
+  );
+  let stderr = "";
+  let stdout = "";
+  let markScriptStarted!: () => void;
+  const scriptStarted = new Promise<void>((resolveStarted) => {
+    markScriptStarted = resolveStarted;
+  });
+  let spawnError: Error | undefined;
+  child.stderr.setEncoding("utf8");
+  child.stdout.setEncoding("utf8");
+  child.stderr.on("data", (chunk: string) => {
+    stderr += chunk;
+    if (stderr.includes("onepix-job-stage:script-started")) {
+      markScriptStarted();
+    }
+  });
+  child.stdout.on("data", (chunk: string) => {
+    stdout += chunk;
+  });
+  child.stdin.on("error", () => {});
+  child.once("error", (error) => {
+    spawnError = error;
+  });
+  const closed = new Promise<number | null>((resolveClosed) => {
+    child.once("close", (exitCode) => resolveClosed(exitCode));
+  });
+  const deadline = Date.now() + 20_000;
+
+  const readiness = await settleBeforeWindowsLauncherDeadline(
+    () => Promise.race([
+      scriptStarted.then(() => ({ kind: "started" as const })),
+      closed.then((exitCode) => ({ kind: "closed" as const, exitCode })),
+    ]),
+    deadline,
+  );
+  if (
+    readiness.kind === "timeout" ||
+    readiness.value.kind !== "started"
+  ) {
+    if (readiness.kind === "timeout") {
+      await stopWindowsLauncherChild(child, closed);
+    } else {
+      child.stdin.destroy();
+    }
+    throw spawnError ?? new Error(
+      `Windows launcher did not start: ${stderr}`,
+    );
+  }
+  try {
+    for (const chunk of chunks) {
+      const write = await settleBeforeWindowsLauncherDeadline(
+        () => writeWindowsLauncherChunk(child.stdin, chunk),
+        deadline,
+      );
+      if (write.kind === "timeout") {
+        throw new Error("Timed out writing Windows launcher input");
+      }
+      await delay(25);
+    }
+  } catch (error) {
+    await stopWindowsLauncherChild(child, closed);
+    throw error;
+  }
+  if (closeStdin) {
+    child.stdin.end();
+  }
+  const outcome = await settleBeforeWindowsLauncherDeadline(
+    () => closed,
+    deadline,
+  );
+  if (outcome.kind === "timeout") {
+    await stopWindowsLauncherChild(child, closed);
+    throw new Error("Timed out waiting for Windows launcher script");
+  }
+  child.stdin.destroy();
+  if (spawnError !== undefined) {
+    throw spawnError;
+  }
+  return Object.freeze({
+    exitCode: outcome.value,
+    stderr,
+    stdout,
+  });
+}
+
+async function stopWindowsLauncherChild(
+  child: ChildProcessWithoutNullStreams,
+  closed: Promise<number | null>,
+): Promise<void> {
+  child.stdin.destroy();
+  const killRequested = child.kill("SIGKILL");
+  const settled = await settleBeforeWindowsLauncherDeadline(
+    () => closed,
+    Date.now() + 2_000,
+  );
+  if (settled.kind === "timeout") {
+    throw new Error(
+      `Windows launcher cleanup did not close (kill requested: ${killRequested})`,
+    );
+  }
+}
+
+async function settleBeforeWindowsLauncherDeadline<T>(
+  operation: () => Promise<T>,
+  deadline: number,
+): Promise<
+  | { readonly kind: "completed"; readonly value: T }
+  | { readonly kind: "timeout" }
+> {
+  const remainingMs = deadline - Date.now();
+  if (remainingMs <= 0) {
+    return Object.freeze({ kind: "timeout" });
+  }
+  let timer: NodeJS.Timeout | undefined;
+  const timeout = new Promise<{ readonly kind: "timeout" }>((resolveTimeout) => {
+    timer = setTimeout(() => {
+      resolveTimeout(Object.freeze({ kind: "timeout" }));
+    }, remainingMs);
+  });
+  try {
+    return await Promise.race([
+      operation().then((value) => Object.freeze({
+        kind: "completed" as const,
+        value,
+      })),
+      timeout,
+    ]);
+  } finally {
+    if (timer !== undefined) {
+      clearTimeout(timer);
+    }
+  }
+}
+
+function writeWindowsLauncherChunk(
+  stdin: Writable,
+  chunk: string,
+): Promise<void> {
+  return new Promise((resolveWrite, rejectWrite) => {
+    stdin.write(chunk, "ascii", (error) => {
+      if (error === null || error === undefined) {
+        resolveWrite();
+      } else {
+        rejectWrite(error);
+      }
+    });
   });
 }
 

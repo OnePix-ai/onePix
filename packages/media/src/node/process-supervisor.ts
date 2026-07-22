@@ -42,6 +42,7 @@ const maxArgvItems = 256;
 const maxCandidatePaths = 64;
 const maxUserTextItems = 64;
 const maxWindowsJobAssemblyBytes = 4 * 1_024 * 1_024;
+const maxWindowsJobProcessEnvelopeCharacters = 16 * 1_024 * 1_024;
 const windowsJobAssemblyCompileTimeoutMs = 120_000;
 const windowsJobAssemblyRootPrefix = "onepix-windows-job-";
 const textEncoder = new TextEncoder();
@@ -836,8 +837,33 @@ function Write-OnePixJobTrace([string]$stage) {
     [Console]::Error.WriteLine($stage)
   }
 }
+function Read-OnePixExact(
+  [System.IO.TextReader]$reader,
+  [int]$length
+) {
+  if ($length -le 0) {
+    throw 'Invalid onePix Windows Job Object input length'
+  }
+  $buffer = New-Object char[] $length
+  $offset = 0
+  while ($offset -lt $length) {
+    $readCount = $reader.Read($buffer, $offset, $length - $offset)
+    if ($readCount -le 0) {
+      throw 'Incomplete onePix Windows Job Object input'
+    }
+    $offset += $readCount
+  }
+  return -join $buffer
+}
 Write-OnePixJobTrace 'onepix-job-stage:script-started'
-$envelopeBytes = [Convert]::FromBase64String([Console]::In.ReadToEnd())
+$reader = [Console]::In
+$envelopeLengthHex = Read-OnePixExact $reader 8
+$envelopeLength = [Convert]::ToInt32($envelopeLengthHex, 16)
+if ($envelopeLength -le 0 -or $envelopeLength -gt 16777216) {
+  throw 'Invalid onePix Windows Job Object envelope length'
+}
+$envelopeBase64 = Read-OnePixExact $reader $envelopeLength
+$envelopeBytes = [Convert]::FromBase64String($envelopeBase64)
 $utf8 = [System.Text.UTF8Encoding]::new($false, $true)
 $envelope = $utf8.GetString($envelopeBytes) | ConvertFrom-Json
 $assemblyBase64 = [string]$envelope.assembly
@@ -1210,7 +1236,7 @@ export function createWindowsJobProcessInput(
   argv: readonly string[],
   options: MediaProcessSpawnOptions,
 ): string {
-  return Buffer.from(
+  const encodedEnvelope = Buffer.from(
     JSON.stringify({
       assembly: assembly.base64,
       payload: {
@@ -1222,6 +1248,10 @@ export function createWindowsJobProcessInput(
     }),
     "utf8",
   ).toString("base64");
+  if (encodedEnvelope.length > maxWindowsJobProcessEnvelopeCharacters) {
+    throw new Error("Windows media launcher input is too large");
+  }
+  return `${encodedEnvelope.length.toString(16).padStart(8, "0")}${encodedEnvelope}`;
 }
 
 function isWindowsJobProcess(child: ChildProcess): boolean {
