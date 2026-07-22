@@ -38,6 +38,7 @@ import {
   createUtilitySpeechAdapters,
   readUtilitySpeechAdapterSetting,
 } from "./speech/adapters.js";
+import { prewarmWindowsMediaLauncher } from "./windows-media-launcher.js";
 
 interface ElectronParentPort {
   off(event: "message", listener: (event: ParentPortMessage) => void): void;
@@ -78,6 +79,8 @@ const resourcesRoot = process.argv[3];
 if (!isTrustedAbsoluteRoot(resourcesRoot)) {
   throw new Error("Utility process started without a valid resources root");
 }
+
+void prewarmWindowsMediaLauncher();
 
 const clock = { now: () => new Date() };
 const tasksRoot = join(userDataRoot, "onepix", "tasks");

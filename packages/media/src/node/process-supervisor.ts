@@ -3,8 +3,18 @@ import {
   type ChildProcess,
   type ChildProcessByStdio,
 } from "node:child_process";
-import { randomUUID } from "node:crypto";
-import { lstat, open, realpath, rename } from "node:fs/promises";
+import { createHash, randomUUID } from "node:crypto";
+import {
+  lstat,
+  mkdtemp,
+  open,
+  readFile,
+  realpath,
+  rename,
+  rm,
+  writeFile,
+} from "node:fs/promises";
+import { tmpdir } from "node:os";
 import {
   basename,
   dirname,
@@ -12,6 +22,7 @@ import {
   join,
   relative,
   sep,
+  win32 as windowsPath,
 } from "node:path";
 import type { Readable } from "node:stream";
 
@@ -30,6 +41,9 @@ const maxArgumentBytes = 4_096;
 const maxArgvItems = 256;
 const maxCandidatePaths = 64;
 const maxUserTextItems = 64;
+const maxWindowsJobAssemblyBytes = 4 * 1_024 * 1_024;
+const windowsJobAssemblyCompileTimeoutMs = 120_000;
+const windowsJobAssemblyRootPrefix = "onepix-windows-job-";
 const textEncoder = new TextEncoder();
 const windowsJobProcess = Symbol("onepix.windows-job-process");
 
@@ -55,15 +69,31 @@ export interface MediaProcessSpawnOptions {
   readonly windowsHide: true;
 }
 
+export interface MediaProcessSpawnPreparation {
+  readonly assembly?: WindowsJobAssemblyBytes;
+  readonly redactionRoots: readonly string[];
+}
+
+export interface WindowsJobAssemblyBytes {
+  readonly base64: string;
+  readonly sha256: string;
+  readonly size: number;
+}
+
+export type MediaProcessPrepareSpawn = (
+) => Promise<MediaProcessSpawnPreparation>;
+
 export type MediaProcessSpawn = (
   executable: string,
   argv: readonly string[],
   options: MediaProcessSpawnOptions,
+  preparation: MediaProcessSpawnPreparation,
 ) => SupervisedChild;
 
 export interface MediaProcessSupervisorDependencies {
   readonly persistCandidateRoot?: MediaProcessPersistCandidateRoot;
   readonly persistQuarantineRename?: MediaProcessPersistQuarantineRename;
+  readonly prepareSpawn?: MediaProcessPrepareSpawn;
   readonly renameCandidateRoot?: MediaProcessRenameCandidateRoot;
   readonly spawn?: MediaProcessSpawn;
   readonly terminateProcessTree?: MediaProcessTerminateTree;
@@ -86,6 +116,61 @@ export type MediaProcessRenameCandidateRoot = (
 export type MediaProcessTerminateTree = (
   child: ChildProcess,
 ) => Promise<void>;
+
+export interface PreparedWindowsJobAssembly
+  extends MediaProcessSpawnPreparation {
+  readonly assembly: WindowsJobAssemblyBytes;
+}
+
+export interface WindowsJobCompilerInvocation {
+  readonly argv: readonly string[];
+  readonly executable: string;
+}
+
+export interface WindowsJobAssemblyCacheDependencies {
+  readonly compile: () => Promise<PreparedWindowsJobAssembly>;
+  readonly verify: (
+    preparation: PreparedWindowsJobAssembly,
+  ) => Promise<boolean>;
+}
+
+export class WindowsJobAssemblyCache {
+  readonly #compile: WindowsJobAssemblyCacheDependencies["compile"];
+  #pending: Promise<PreparedWindowsJobAssembly> | undefined;
+  #prepared: PreparedWindowsJobAssembly | undefined;
+  readonly #verify: WindowsJobAssemblyCacheDependencies["verify"];
+
+  constructor(dependencies: WindowsJobAssemblyCacheDependencies) {
+    this.#compile = dependencies.compile;
+    this.#verify = dependencies.verify;
+  }
+
+  prepare(): Promise<PreparedWindowsJobAssembly> {
+    if (this.#pending !== undefined) {
+      return this.#pending;
+    }
+    const operation = this.#prepareOnce();
+    const shared = operation.finally(() => {
+      if (this.#pending === shared) {
+        this.#pending = undefined;
+      }
+    });
+    this.#pending = shared;
+    return shared;
+  }
+
+  async #prepareOnce(): Promise<PreparedWindowsJobAssembly> {
+    if (
+      this.#prepared !== undefined &&
+      await this.#verify(this.#prepared)
+    ) {
+      return this.#prepared;
+    }
+    const prepared = ownPreparedWindowsJobAssembly(await this.#compile());
+    this.#prepared = prepared;
+    return prepared;
+  }
+}
 
 export interface MediaProcessRunRequest {
   readonly argv: readonly string[];
@@ -152,6 +237,14 @@ interface InterruptionRace {
   readonly promise: Promise<ProcessInterruption>;
 }
 
+type SpawnPreparationOutcome =
+  | {
+      readonly kind: "prepared";
+      readonly preparation: MediaProcessSpawnPreparation;
+    }
+  | { readonly kind: "cancelled" }
+  | { readonly kind: "failed" };
+
 export type SupervisedChild = ChildProcessByStdio<null, Readable, Readable>;
 
 export class MediaProcessSupervisor {
@@ -159,6 +252,7 @@ export class MediaProcessSupervisor {
   readonly #ffprobePath: string;
   readonly #persistCandidateRoot: MediaProcessPersistCandidateRoot;
   readonly #persistQuarantineRename: MediaProcessPersistQuarantineRename;
+  readonly #prepareSpawn: MediaProcessPrepareSpawn;
   readonly #renameCandidateRoot: MediaProcessRenameCandidateRoot;
   readonly #spawn: MediaProcessSpawn;
   readonly #terminateProcessTree: MediaProcessTerminateTree;
@@ -183,6 +277,11 @@ export class MediaProcessSupervisor {
       dependencies.persistCandidateRoot ?? persistCandidateRoot;
     this.#persistQuarantineRename =
       dependencies.persistQuarantineRename ?? persistQuarantineRename;
+    this.#prepareSpawn =
+      dependencies.prepareSpawn ??
+      (dependencies.spawn === undefined
+        ? prepareDefaultMediaProcessSpawn
+        : prepareEmptyMediaProcessSpawn);
     this.#renameCandidateRoot =
       dependencies.renameCandidateRoot ?? rename;
     this.#spawn = dependencies.spawn ?? defaultMediaProcessSpawn;
@@ -235,6 +334,68 @@ export class MediaProcessSupervisor {
       );
     }
 
+    const preparationOutcome = await waitForSpawnPreparation(
+      this.#prepareSpawn,
+      ownedRequest.signal,
+    );
+    if (preparationOutcome.kind === "cancelled") {
+      if (
+        !(await cleanupCandidates(
+          candidates,
+          workspaceRoot,
+          this.#renameCandidateRoot,
+          this.#persistQuarantineRename,
+        ))
+      ) {
+        return candidateCleanupFailure(ownedRequest.correlationId);
+      }
+      return interruptionFailure(
+        ownedRequest.correlationId,
+        "cancelled",
+      );
+    }
+    let spawnPreparation: MediaProcessSpawnPreparation;
+    try {
+      if (preparationOutcome.kind === "failed") {
+        throw new Error("Media process spawn preparation failed");
+      }
+      spawnPreparation = ownMediaProcessSpawnPreparation(
+        preparationOutcome.preparation,
+      );
+    } catch {
+      if (
+        !(await cleanupCandidates(
+          candidates,
+          workspaceRoot,
+          this.#renameCandidateRoot,
+          this.#persistQuarantineRename,
+        ))
+      ) {
+        return candidateCleanupFailure(ownedRequest.correlationId);
+      }
+      return diagnosticFailure(
+        ownedRequest.correlationId,
+        "MEDIA_PROCESS_FAILED",
+        "Media process launcher could not be prepared",
+      );
+    }
+    if (ownedRequest.signal.aborted) {
+      if (
+        !(await cleanupCandidates(
+          candidates,
+          workspaceRoot,
+          this.#renameCandidateRoot,
+          this.#persistQuarantineRename,
+        ))
+      ) {
+        return candidateCleanupFailure(ownedRequest.correlationId);
+      }
+      return interruptionFailure(
+        ownedRequest.correlationId,
+        "cancelled",
+      );
+    }
+
     const executable =
       ownedRequest.executable === "ffmpeg"
         ? this.#ffmpegPath
@@ -247,18 +408,24 @@ export class MediaProcessSupervisor {
       this.#ffprobePath,
       dirname(this.#ffmpegPath),
       dirname(this.#ffprobePath),
+      ...spawnPreparation.redactionRoots,
     ]);
 
     let child: SupervisedChild;
     try {
-      child = this.#spawn(executable, ownedRequest.argv, Object.freeze({
-        cwd,
-        detached: process.platform !== "win32",
-        env: controlledEnvironment(temporaryRoot),
-        shell: false,
-        stdio: Object.freeze(["ignore", "pipe", "pipe"] as const),
-        windowsHide: true,
-      }));
+      child = this.#spawn(
+        executable,
+        ownedRequest.argv,
+        Object.freeze({
+          cwd,
+          detached: process.platform !== "win32",
+          env: controlledEnvironment(temporaryRoot),
+          shell: false,
+          stdio: Object.freeze(["ignore", "pipe", "pipe"] as const),
+          windowsHide: true,
+        }),
+        spawnPreparation,
+      );
     } catch {
       if (
         !(await cleanupCandidates(
@@ -322,17 +489,7 @@ export async function terminateProcessTree(child: ChildProcess): Promise<void> {
   }
 }
 
-export function createWindowsJobProcessScript(): string {
-  return String.raw`
-$ErrorActionPreference = 'Stop'
-$traceEnabled = $env:ONEPIX_WINDOWS_JOB_TRACE -eq '1'
-function Write-OnePixJobTrace([string]$stage) {
-  if ($traceEnabled) {
-    [Console]::Error.WriteLine($stage)
-  }
-}
-Write-OnePixJobTrace 'onepix-job-stage:script-started'
-Add-Type -TypeDefinition @'
+const windowsJobProcessTypeDefinition = String.raw`
 using System;
 using System.ComponentModel;
 using System.Runtime.InteropServices;
@@ -664,8 +821,29 @@ public static class OnePixJobProcess
         );
     }
 }
-'@
-Write-OnePixJobTrace 'onepix-job-stage:add-type-complete'
+`.trim();
+
+export function createWindowsJobProcessTypeDefinition(): string {
+  return windowsJobProcessTypeDefinition;
+}
+
+export function createWindowsJobProcessScript(): string {
+  return String.raw`
+$ErrorActionPreference = 'Stop'
+$traceEnabled = $env:ONEPIX_WINDOWS_JOB_TRACE -eq '1'
+function Write-OnePixJobTrace([string]$stage) {
+  if ($traceEnabled) {
+    [Console]::Error.WriteLine($stage)
+  }
+}
+Write-OnePixJobTrace 'onepix-job-stage:script-started'
+$assemblyBase64 = [Console]::In.ReadLine()
+if ([string]::IsNullOrWhiteSpace($assemblyBase64)) {
+  throw 'Missing onePix Windows Job Object assembly bytes'
+}
+$assemblyBytes = [Convert]::FromBase64String($assemblyBase64)
+[System.Reflection.Assembly]::Load($assemblyBytes) | Out-Null
+Write-OnePixJobTrace 'onepix-job-stage:assembly-loaded'
 
 $payloadBytes = [Convert]::FromBase64String([Console]::In.ReadToEnd())
 $utf8 = [System.Text.UTF8Encoding]::new($false, $true)
@@ -687,13 +865,275 @@ exit $exitCode
 `.trim();
 }
 
+const emptyMediaProcessSpawnPreparation: MediaProcessSpawnPreparation =
+  Object.freeze({
+    redactionRoots: Object.freeze([]),
+  });
+
+const defaultWindowsJobAssemblyCache = new WindowsJobAssemblyCache({
+  compile: compileWindowsJobAssembly,
+  verify: verifyWindowsJobAssembly,
+});
+
+async function prepareDefaultMediaProcessSpawn(
+): Promise<MediaProcessSpawnPreparation> {
+  return process.platform === "win32"
+    ? defaultWindowsJobAssemblyCache.prepare()
+    : emptyMediaProcessSpawnPreparation;
+}
+
+export function prepareWindowsJobLauncher(
+): Promise<MediaProcessSpawnPreparation> {
+  return prepareDefaultMediaProcessSpawn();
+}
+
+async function prepareEmptyMediaProcessSpawn(
+): Promise<MediaProcessSpawnPreparation> {
+  return emptyMediaProcessSpawnPreparation;
+}
+
+async function waitForSpawnPreparation(
+  prepare: MediaProcessPrepareSpawn,
+  signal: AbortSignal,
+): Promise<SpawnPreparationOutcome> {
+  if (signal.aborted) {
+    return Object.freeze({ kind: "cancelled" });
+  }
+  let removeAbortListener = (): void => {};
+  const cancellation = new Promise<SpawnPreparationOutcome>((resolve) => {
+    const onAbort = (): void => {
+      resolve(Object.freeze({ kind: "cancelled" }));
+    };
+    signal.addEventListener("abort", onAbort, { once: true });
+    removeAbortListener = () => signal.removeEventListener("abort", onAbort);
+    if (signal.aborted) {
+      onAbort();
+    }
+  });
+  const preparation = Promise.resolve()
+    .then(prepare)
+    .then<SpawnPreparationOutcome, SpawnPreparationOutcome>(
+      (value) => Object.freeze({
+        kind: "prepared",
+        preparation: value,
+      }),
+      () => Object.freeze({ kind: "failed" }),
+    );
+  try {
+    return await Promise.race([preparation, cancellation]);
+  } finally {
+    removeAbortListener();
+  }
+}
+
+async function compileWindowsJobAssembly(
+): Promise<PreparedWindowsJobAssembly> {
+  const assemblyRoot = await mkdtemp(
+    join(tmpdir(), windowsJobAssemblyRootPrefix),
+  );
+  const sourcePath = join(assemblyRoot, "onepix-job.cs");
+  const assemblyPath = join(assemblyRoot, "onepix-job.dll");
+  let prepared: PreparedWindowsJobAssembly;
+  try {
+    await writeFile(sourcePath, windowsJobProcessTypeDefinition, {
+      encoding: "utf8",
+      flag: "wx",
+      mode: 0o600,
+    });
+    await runWindowsJobAssemblyCompiler(
+      assemblyRoot,
+      sourcePath,
+      assemblyPath,
+    );
+    const metadata = await lstat(assemblyPath);
+    if (
+      !metadata.isFile() ||
+      metadata.isSymbolicLink() ||
+      metadata.nlink !== 1 ||
+      metadata.size <= 0 ||
+      metadata.size > maxWindowsJobAssemblyBytes
+    ) {
+      throw new Error("Compiled Windows media launcher is invalid");
+    }
+    const bytes = await readFile(assemblyPath);
+    if (bytes.byteLength !== metadata.size) {
+      throw new Error("Compiled Windows media launcher changed during read");
+    }
+    prepared = ownPreparedWindowsJobAssembly({
+      assembly: Object.freeze({
+        base64: bytes.toString("base64"),
+        sha256: createHash("sha256").update(bytes).digest("hex"),
+        size: bytes.byteLength,
+      }),
+      redactionRoots: Object.freeze([]),
+    });
+  } catch {
+    await removeWindowsJobAssemblyRoot(assemblyRoot);
+    throw new Error("Windows media launcher could not be compiled");
+  }
+  if (!(await removeWindowsJobAssemblyRoot(assemblyRoot))) {
+    throw new Error("Windows media launcher could not be compiled");
+  }
+  return prepared;
+}
+
+async function runWindowsJobAssemblyCompiler(
+  assemblyRoot: string,
+  sourcePath: string,
+  assemblyPath: string,
+): Promise<void> {
+  const systemRoot = process.env.SystemRoot ?? "C:\\Windows";
+  const invocation = createWindowsJobCompilerInvocation(
+    systemRoot,
+    sourcePath,
+    assemblyPath,
+  );
+  const child = nodeSpawn(
+    invocation.executable,
+    [...invocation.argv],
+    {
+      cwd: assemblyRoot,
+      detached: false,
+      env: windowsJobCompilerEnvironment(
+        assemblyRoot,
+        invocation.executable,
+        systemRoot,
+      ),
+      shell: false,
+      stdio: ["ignore", "pipe", "pipe"],
+      windowsHide: true,
+    },
+  );
+  child.stdout.resume();
+  child.stderr.resume();
+  const exit = waitForProcessExit(child);
+  const completed = await waitForWindowsJobCompilerExit(
+    child,
+    exit,
+    windowsJobAssemblyCompileTimeoutMs,
+  );
+  if (
+    completed === undefined ||
+    completed.spawnError ||
+    completed.exitCode !== 0
+  ) {
+    throw new Error("Windows media launcher compiler failed");
+  }
+}
+
+export function createWindowsJobCompilerInvocation(
+  systemRoot: string,
+  sourcePath: string,
+  assemblyPath: string,
+): WindowsJobCompilerInvocation {
+  if (
+    !windowsPath.isAbsolute(systemRoot) ||
+    !windowsPath.isAbsolute(sourcePath) ||
+    !windowsPath.isAbsolute(assemblyPath) ||
+    systemRoot.includes("\0") ||
+    sourcePath.includes("\0") ||
+    assemblyPath.includes("\0")
+  ) {
+    throw new Error("Windows media launcher compiler paths are invalid");
+  }
+  return Object.freeze({
+    argv: Object.freeze([
+      "/nologo",
+      "/target:library",
+      `/out:${assemblyPath}`,
+      sourcePath,
+    ]),
+    executable: windowsPath.join(
+      systemRoot,
+      "Microsoft.NET",
+      "Framework64",
+      "v4.0.30319",
+      "csc.exe",
+    ),
+  });
+}
+
+function windowsJobCompilerEnvironment(
+  temporaryRoot: string,
+  compilerPath: string,
+  systemRoot: string,
+): Readonly<Record<string, string>> {
+  return Object.freeze({
+    Path: [
+      windowsPath.dirname(compilerPath),
+      windowsPath.join(systemRoot, "System32"),
+    ].join(";"),
+    SystemRoot: systemRoot,
+    TEMP: temporaryRoot,
+    TMP: temporaryRoot,
+    WINDIR: systemRoot,
+  });
+}
+
+export async function waitForWindowsJobCompilerExit(
+  child: Pick<ChildProcess, "kill">,
+  exit: Promise<ProcessExit>,
+  timeoutMs: number,
+  settlementMs = forcedTerminationMs,
+): Promise<ProcessExit | undefined> {
+  let timer: NodeJS.Timeout | undefined;
+  const timeout = new Promise<undefined>((resolveTimeout) => {
+    timer = setTimeout(() => {
+      resolveTimeout(undefined);
+    }, timeoutMs);
+  });
+  const result = await Promise.race([exit, timeout]);
+  if (timer !== undefined) {
+    clearTimeout(timer);
+  }
+  if (result !== undefined) {
+    return result;
+  }
+  child.kill();
+  if (!(await waitForExitSettlement(exit, settlementMs))) {
+    throw new Error("Windows media launcher compiler did not exit");
+  }
+  return undefined;
+}
+
+export async function verifyWindowsJobAssembly(
+  preparation: PreparedWindowsJobAssembly,
+): Promise<boolean> {
+  try {
+    ownPreparedWindowsJobAssembly(preparation);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+async function removeWindowsJobAssemblyRoot(root: string): Promise<boolean> {
+  try {
+    await rm(root, {
+      force: true,
+      maxRetries: 3,
+      recursive: true,
+      retryDelay: 50,
+    });
+    return true;
+  } catch {
+    return false;
+  }
+}
+
 const defaultMediaProcessSpawn: MediaProcessSpawn = (
   executable,
   argv,
   options,
+  preparation,
 ) => {
   if (process.platform === "win32") {
-    return spawnWindowsJobProcess(executable, argv, options);
+    return spawnWindowsJobProcess(
+      executable,
+      argv,
+      options,
+      preparation,
+    );
   }
   return nodeSpawn(executable, argv, {
     cwd: options.cwd,
@@ -709,10 +1149,15 @@ function spawnWindowsJobProcess(
   executable: string,
   argv: readonly string[],
   options: MediaProcessSpawnOptions,
+  preparation: MediaProcessSpawnPreparation,
 ): SupervisedChild {
+  const assembly = preparation.assembly;
+  if (assembly === undefined) {
+    throw new Error("Windows media launcher is not prepared");
+  }
   const systemRoot = process.env.SystemRoot ?? "C:\\Windows";
   const traceWindowsJob = process.env.ONEPIX_WINDOWS_JOB_TRACE === "1";
-  const powershell = join(
+  const powershell = windowsPath.join(
     systemRoot,
     "System32",
     "WindowsPowerShell",
@@ -758,7 +1203,7 @@ function spawnWindowsJobProcess(
     }),
     "utf8",
   ).toString("base64");
-  child.stdin.end(payload, "ascii");
+  child.stdin.end(`${assembly.base64}\n${payload}`, "ascii");
   return child as unknown as SupervisedChild;
 }
 
@@ -932,6 +1377,74 @@ function ownRequest(request: MediaProcessRunRequest): OwnedMediaProcessRequest {
   });
   validateRequest(owned);
   return owned;
+}
+
+function ownMediaProcessSpawnPreparation(
+  value: MediaProcessSpawnPreparation,
+): MediaProcessSpawnPreparation {
+  if (typeof value !== "object" || value === null) {
+    throw new Error("Media process spawn preparation is invalid");
+  }
+  const redactionRoots = copyStringArray(
+    value.redactionRoots,
+    "launcher redaction roots",
+    4,
+  );
+  if (redactionRoots.some((root) => !isAbsolute(root))) {
+    throw new Error("Media process launcher redaction root is invalid");
+  }
+  if (value.assembly === undefined) {
+    return Object.freeze({ redactionRoots });
+  }
+  if (redactionRoots.length !== 0) {
+    throw new Error("Media process launcher preparation is invalid");
+  }
+  const assembly = ownWindowsJobAssemblyBytes(value.assembly);
+  return Object.freeze({ assembly, redactionRoots });
+}
+
+function ownWindowsJobAssemblyBytes(
+  value: WindowsJobAssemblyBytes,
+): WindowsJobAssemblyBytes {
+  if (
+    typeof value !== "object" ||
+    value === null ||
+    typeof value.base64 !== "string" ||
+    typeof value.sha256 !== "string" ||
+    !/^[a-f0-9]{64}$/u.test(value.sha256) ||
+    typeof value.size !== "number" ||
+    !Number.isSafeInteger(value.size) ||
+    value.size <= 0 ||
+    value.size > maxWindowsJobAssemblyBytes ||
+    value.base64.length > Math.ceil(maxWindowsJobAssemblyBytes / 3) * 4 ||
+    !/^(?:[A-Za-z0-9+/]{4})*(?:[A-Za-z0-9+/]{2}==|[A-Za-z0-9+/]{3}=)?$/u
+      .test(value.base64)
+  ) {
+    throw new Error("Media process launcher preparation is invalid");
+  }
+  const bytes = Buffer.from(value.base64, "base64");
+  if (
+    bytes.byteLength !== value.size ||
+    bytes.toString("base64") !== value.base64 ||
+    createHash("sha256").update(bytes).digest("hex") !== value.sha256
+  ) {
+    throw new Error("Media process launcher preparation is invalid");
+  }
+  return Object.freeze({
+    base64: value.base64,
+    sha256: value.sha256,
+    size: value.size,
+  });
+}
+
+function ownPreparedWindowsJobAssembly(
+  value: PreparedWindowsJobAssembly,
+): PreparedWindowsJobAssembly {
+  const owned = ownMediaProcessSpawnPreparation(value);
+  if (owned.assembly === undefined) {
+    throw new Error("Prepared Windows media launcher is incomplete");
+  }
+  return owned as PreparedWindowsJobAssembly;
 }
 
 function copyStringArray(

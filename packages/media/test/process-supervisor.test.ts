@@ -1,4 +1,5 @@
 import { spawn as spawnChild } from "node:child_process";
+import { createHash } from "node:crypto";
 import {
   access,
   chmod,
@@ -15,19 +16,28 @@ import {
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, beforeAll, describe, expect, it } from "vitest";
 
 import {
   createWindowsJobProcessScript,
   MediaProcessSupervisor,
   mediaCandidateQuarantinePolicy,
+  prepareWindowsJobLauncher,
   redactMediaText,
+  type MediaProcessSpawnPreparation,
   type MediaProcessSpawn,
   type MediaProcessSpawnOptions,
   type VerifiedFfmpegRuntime,
 } from "@onepix/media/node";
 import { m3DiagnosticSchema, m3Limits } from "@onepix/media";
-import { mediaSyncFileOpenMode } from "../src/node/process-supervisor.js";
+import {
+  createWindowsJobCompilerInvocation,
+  createWindowsJobProcessTypeDefinition,
+  mediaSyncFileOpenMode,
+  verifyWindowsJobAssembly,
+  waitForWindowsJobCompilerExit,
+  WindowsJobAssemblyCache,
+} from "../src/node/process-supervisor.js";
 
 const fixturePath = resolve(
   import.meta.dirname,
@@ -36,6 +46,12 @@ const fixturePath = resolve(
 );
 const correlationId = "correlation_0123456789abcdefghijklmnop";
 const roots: string[] = [];
+
+beforeAll(async () => {
+  if (process.platform === "win32") {
+    await prepareWindowsJobLauncher();
+  }
+}, 150_000);
 
 afterEach(async () => {
   await Promise.all(
@@ -1099,25 +1115,51 @@ describe("MediaProcessSupervisor", () => {
   });
 
   it("builds a PID-independent Windows Job Object launcher", () => {
-    const script = createWindowsJobProcessScript();
+    const processScript = createWindowsJobProcessScript();
+    const typeDefinition = createWindowsJobProcessTypeDefinition();
+    const compiler = createWindowsJobCompilerInvocation(
+      "C:\\Windows",
+      "C:\\Temp\\onepix-job.cs",
+      "C:\\Temp\\onepix-job.dll",
+    );
 
-    expect(script).toContain("CreateJobObject");
-    expect(script).toContain("JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE");
-    expect(script).toContain("CREATE_SUSPENDED");
-    expect(script).toContain("CreateProcessW");
-    expect(script).toMatch(
+    expect(compiler).toEqual({
+      argv: [
+        "/nologo",
+        "/target:library",
+        "/out:C:\\Temp\\onepix-job.dll",
+        "C:\\Temp\\onepix-job.cs",
+      ],
+      executable:
+        "C:\\Windows\\Microsoft.NET\\Framework64\\v4.0.30319\\csc.exe",
+    });
+    expect(typeDefinition).toContain("CreateJobObject");
+    expect(typeDefinition).toContain("JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE");
+    expect(typeDefinition).toContain("CREATE_SUSPENDED");
+    expect(typeDefinition).toContain("CreateProcessW");
+    expect(typeDefinition).toMatch(
       /DllImport\("kernel32\.dll", CharSet = CharSet\.Unicode, ExactSpelling = true, SetLastError = true\)\]\s+private static extern bool CreateProcessW/u,
     );
-    expect(script).toContain("AssignProcessToJobObject");
-    expect(script).toContain("ResumeThread");
-    expect(script).toContain("[Console]::In.ReadToEnd()");
-    expect(script).toContain("[Convert]::FromBase64String");
-    expect(script).toContain("UTF8Encoding");
-    expect(script).toContain("$env:ONEPIX_WINDOWS_JOB_TRACE -eq '1'");
+    expect(typeDefinition).toContain("AssignProcessToJobObject");
+    expect(typeDefinition).toContain("ResumeThread");
+
+    expect(processScript).toContain("[System.Reflection.Assembly]::Load");
+    expect(processScript).toContain("[Console]::In.ReadLine()");
+    expect(processScript).not.toContain("Add-Type");
+    expect(processScript).not.toContain("ONEPIX_WINDOWS_JOB_ASSEMBLY");
+    expect(processScript).not.toContain("CreateJobObject");
+    expect(processScript).toContain("[Console]::In.ReadToEnd()");
+    expect(processScript).toContain("[Convert]::FromBase64String");
+    expect(processScript).toContain("UTF8Encoding");
+    expect(processScript).toContain("$env:ONEPIX_WINDOWS_JOB_TRACE -eq '1'");
     for (const stage of [
       "script-started",
-      "add-type-complete",
+      "assembly-loaded",
       "payload-decoded",
+    ]) {
+      expect(processScript).toContain(`onepix-job-stage:${stage}`);
+    }
+    for (const stage of [
       "job-created",
       "job-configured",
       "job-assigned",
@@ -1125,11 +1167,178 @@ describe("MediaProcessSupervisor", () => {
       "process-resumed",
       "process-exited",
     ]) {
-      expect(script).toContain(`onepix-job-stage:${stage}`);
+      expect(typeDefinition).toContain(`onepix-job-stage:${stage}`);
     }
-    expect(script).not.toMatch(
+    expect(`${processScript}\n${typeDefinition}`).not.toMatch(
       /Get-CimInstance|Stop-Process|taskkill|cmd(?:\\.exe)?|ProcessId/iu,
     );
+  });
+
+  it("shares one Windows assembly preparation and retries only after invalidation", async () => {
+    const prepared = preparedWindowsJobAssembly("a");
+    let compileCalls = 0;
+    let valid = true;
+    const cache = new WindowsJobAssemblyCache({
+      compile: async () => {
+        compileCalls += 1;
+        return prepared;
+      },
+      verify: async () => valid,
+    });
+
+    const [first, second] = await Promise.all([
+      cache.prepare(),
+      cache.prepare(),
+    ]);
+
+    expect(first).toEqual(prepared);
+    expect(second).toBe(first);
+    expect(compileCalls).toBe(1);
+    expect(await cache.prepare()).toBe(first);
+    expect(compileCalls).toBe(1);
+
+    valid = false;
+    await expect(cache.prepare()).resolves.toEqual(prepared);
+    expect(compileCalls).toBe(2);
+  });
+
+  it("retries Windows assembly preparation after a failed compilation", async () => {
+    const prepared = preparedWindowsJobAssembly("a");
+    let compileCalls = 0;
+    const cache = new WindowsJobAssemblyCache({
+      compile: async () => {
+        compileCalls += 1;
+        if (compileCalls === 1) {
+          throw new Error("compile failed");
+        }
+        return prepared;
+      },
+      verify: async () => true,
+    });
+
+    await expect(cache.prepare()).rejects.toThrow("compile failed");
+    await expect(cache.prepare()).resolves.toEqual(prepared);
+    expect(compileCalls).toBe(2);
+  });
+
+  it("verifies immutable cached Windows assembly bytes", async () => {
+    const prepared = preparedWindowsJobAssembly("reviewed-assembly");
+
+    await expect(verifyWindowsJobAssembly(prepared)).resolves.toBe(true);
+    await expect(verifyWindowsJobAssembly(Object.freeze({
+      ...prepared,
+      assembly: Object.freeze({
+        ...prepared.assembly,
+        sha256: "a".repeat(64),
+      }),
+    }))).resolves.toBe(false);
+  });
+
+  it("fails a compiler timeout until the direct compiler confirms exit", async () => {
+    let killCalls = 0;
+    const child = {
+      kill: () => {
+        killCalls += 1;
+        return true;
+      },
+    };
+    const exit = new Promise<never>(() => {});
+
+    await expect(waitForWindowsJobCompilerExit(
+      child,
+      exit,
+      1,
+      5,
+    )).rejects.toThrow("compiler did not exit");
+    expect(killCalls).toBe(1);
+  });
+
+  it("starts the media timeout after launcher preparation", async () => {
+    const workspaceRoot = await makeWorkspace();
+    const cwd = join(workspaceRoot, "work");
+    await mkdir(cwd);
+    let preparationFinishedAt = 0;
+    let spawnStartedAt = 0;
+    const supervisor = new MediaProcessSupervisor(
+      { runtime: runtimeUsingNode(), workspaceRoot },
+      {
+        prepareSpawn: async () => {
+          await delay(1_100);
+          preparationFinishedAt = Date.now();
+          return Object.freeze({ redactionRoots: Object.freeze([]) });
+        },
+        spawn: (executable, argv, options) => {
+          spawnStartedAt = Date.now();
+          return spawnChild(executable, [...argv], {
+            ...options,
+            stdio: ["ignore", "pipe", "pipe"],
+          }) as ReturnType<MediaProcessSpawn>;
+        },
+      },
+    );
+
+    const result = await supervisor.run({
+      ...validRequest(cwd),
+      timeoutMs: 1_000,
+    });
+
+    expect(result.ok).toBe(true);
+    expect(spawnStartedAt).toBeGreaterThanOrEqual(preparationFinishedAt);
+  }, 5_000);
+
+  it("does not spawn when cancellation arrives during launcher preparation", async () => {
+    const workspaceRoot = await makeWorkspace();
+    const cwd = join(workspaceRoot, "work");
+    await mkdir(cwd);
+    let resolvePreparation!: (value: MediaProcessSpawnPreparation) => void;
+    const preparation = new Promise<MediaProcessSpawnPreparation>((resolve) => {
+      resolvePreparation = resolve;
+    });
+    let markPreparationStarted!: () => void;
+    const preparationStarted = new Promise<void>((resolve) => {
+      markPreparationStarted = resolve;
+    });
+    let spawnCalls = 0;
+    const supervisor = new MediaProcessSupervisor(
+      { runtime: runtimeUsingNode(), workspaceRoot },
+      {
+        prepareSpawn: async () => {
+          markPreparationStarted();
+          return preparation;
+        },
+        spawn: () => {
+          spawnCalls += 1;
+          throw new Error("must not spawn");
+        },
+      },
+    );
+    const controller = new AbortController();
+    const run = supervisor.run({
+      ...validRequest(cwd),
+      signal: controller.signal,
+    });
+
+    await preparationStarted;
+    controller.abort();
+    const settlement = await Promise.race([
+      run.then((result) => ({ kind: "result" as const, result })),
+      delay(500).then(() => ({ kind: "timeout" as const })),
+    ]);
+    resolvePreparation(Object.freeze({
+      redactionRoots: Object.freeze([]),
+    }));
+    if (settlement.kind === "timeout") {
+      await run;
+    }
+
+    expect(settlement).toMatchObject({
+      kind: "result",
+      result: {
+      diagnostic: { code: "MEDIA_CANCELLED" },
+      ok: false,
+      },
+    });
+    expect(spawnCalls).toBe(0);
   });
 
   it.runIf(process.platform === "win32")(
@@ -1244,6 +1453,18 @@ function validRequest(
     signal: new AbortController().signal,
     timeoutMs: 2_000,
   };
+}
+
+function preparedWindowsJobAssembly(value: string) {
+  const bytes = Buffer.from(value, "utf8");
+  return Object.freeze({
+    assembly: Object.freeze({
+      base64: bytes.toString("base64"),
+      sha256: createHash("sha256").update(bytes).digest("hex"),
+      size: bytes.byteLength,
+    }),
+    redactionRoots: Object.freeze([]),
+  });
 }
 
 async function waitForFile(path: string): Promise<string> {
