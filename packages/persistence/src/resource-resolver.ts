@@ -255,7 +255,7 @@ async function readResource(
       await handle.close();
       handle = undefined;
       return Object.freeze({
-        path: finalPath,
+        bytes: Uint8Array.from(bytes),
         relative_path: relativePath,
         sha256: createHash("sha256").update(bytes).digest("hex"),
         source: layer.source,

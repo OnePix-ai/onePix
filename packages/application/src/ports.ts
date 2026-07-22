@@ -87,13 +87,10 @@ export interface TaskIndex {
 }
 
 export interface ResourceResolution {
-  /**
-   * Informational resolved path. A consumer reopening it must use a guarded
-   * boundary and reject bytes that do not match `sha256`.
-   */
-  readonly path: string;
+  /** Bounded bytes read from the guarded file handle used to compute `sha256`. */
+  readonly bytes: Uint8Array;
   readonly relative_path: string;
-  /** SHA-256 of the bytes verified during resolution, not a verified path handoff. */
+  /** SHA-256 of `bytes`; no filesystem authority crosses this boundary. */
   readonly sha256: string;
   readonly source: "user" | "legacy" | "packaged";
 }

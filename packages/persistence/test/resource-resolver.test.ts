@@ -150,7 +150,7 @@ describe("LayeredResourceResolver", () => {
     const resolved = await resolver.resolve(RESOURCE);
 
     expect(resolved).toEqual({
-      path: await realpath(join(userRoot, RESOURCE)),
+      bytes: new TextEncoder().encode("fixture"),
       relative_path: RESOURCE,
       sha256: FIXTURE_HASH,
       source: "user",
@@ -168,12 +168,12 @@ describe("LayeredResourceResolver", () => {
   });
 
   it("falls back in layer order and returns undefined when no layer contains the resource", async () => {
-    const legacyPath = await put(legacyRoot, RESOURCE, "legacy");
+    await put(legacyRoot, RESOURCE, "legacy");
     await put(packagedRoot, RESOURCE, "packaged");
     const resolver = new LayeredResourceResolver({ legacyRoot, packagedRoot, userRoot });
 
     await expect(resolver.resolve(RESOURCE)).resolves.toMatchObject({
-      path: await realpath(legacyPath),
+      bytes: new TextEncoder().encode("legacy"),
       source: "legacy",
     });
     await expect(resolver.resolve("missing.txt")).resolves.toBeUndefined();
