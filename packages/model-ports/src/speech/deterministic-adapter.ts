@@ -1,6 +1,8 @@
 import {
-  assertPublishedAudioArtifact,
+  parseSpeechOutputMetadata,
   parseSpeechRequest,
+  parseSpeechSynthesisResult,
+  publishSpeechArtifact,
   speechDiagnostic,
   SpeechSynthesisError,
   throwIfSpeechAborted,
@@ -33,16 +35,25 @@ export class DeterministicSpeechAdapter implements SpeechSynthesisPort {
       );
     }
 
-    const pcm = createPcmWav(request, signal);
+    const samples = calculatePcmSamples(request);
+    const metadata = parseSpeechOutputMetadata(request, adapter, {
+      channels,
+      duration_seconds: samples / sampleRate,
+      sample_rate: sampleRate,
+    });
+    const bytes = createPcmWav(request, samples, signal);
     throwIfSpeechAborted(request, adapter, signal);
-    const artifact = assertPublishedAudioArtifact(
-      await this.#artifactWriter.write({
-        bytes: pcm.bytes,
+    const artifact = await publishSpeechArtifact(
+      request,
+      adapter,
+      this.#artifactWriter,
+      {
+        bytes,
         format: request.format,
         kind: "audio",
         task_id: request.task_id,
-      }, signal),
-      request.task_id,
+      },
+      signal,
     );
     const diagnostics = request.reference_audio === undefined
       ? []
@@ -52,24 +63,23 @@ export class DeterministicSpeechAdapter implements SpeechSynthesisPort {
           "MEDIA_INPUT_INVALID",
           `reference_seed=${referenceSeed(request.reference_audio.digest)}`,
         )];
-    return Object.freeze({
+    return parseSpeechSynthesisResult(request, adapter, {
       adapter,
       artifact,
-      channels,
+      channels: metadata.channels,
       diagnostics,
-      duration_seconds: pcm.samples / sampleRate,
+      duration_seconds: metadata.duration_seconds,
       format: request.format,
-      sample_rate: sampleRate,
+      sample_rate: metadata.sample_rate,
     });
   }
 }
 
 function createPcmWav(
   request: SpeechSynthesisRequest,
+  samples: number,
   signal: AbortSignal,
-): { readonly bytes: Uint8Array; readonly samples: number } {
-  const textBytes = new TextEncoder().encode(request.text).byteLength;
-  const samples = Math.max(1, Math.ceil((textBytes * sampleRate) / (20 * request.speed)));
+): Uint8Array {
   const data = new Uint8Array(44 + samples * 2);
   const view = new DataView(data.buffer);
   view.setUint32(0, 0x52494646, false);
@@ -91,7 +101,12 @@ function createPcmWav(
     const amplitude = schedule ? Math.round(Math.sin((index * Math.PI * 2 * 220) / sampleRate) * 8_000) : 0;
     view.setInt16(44 + index * 2, amplitude, true);
   }
-  return Object.freeze({ bytes: data, samples });
+  return data;
+}
+
+function calculatePcmSamples(request: SpeechSynthesisRequest): number {
+  const textBytes = new TextEncoder().encode(request.text).byteLength;
+  return Math.max(1, Math.ceil((textBytes * sampleRate) / (20 * request.speed)));
 }
 
 function referenceSeed(digest: string): string {

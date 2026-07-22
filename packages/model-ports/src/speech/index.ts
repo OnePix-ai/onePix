@@ -1,6 +1,9 @@
 export {
   assertPublishedAudioArtifact,
+  parseSpeechOutputMetadata,
   parseSpeechRequest,
+  parseSpeechSynthesisResult,
+  publishSpeechArtifact,
   redactSpeechDetail,
   speechBudgetSchema,
   speechDiagnosticSchema,
@@ -12,6 +15,7 @@ export {
   type SpeechBudget,
   type SpeechDiagnostic,
   type SpeechFormat,
+  type SpeechOutputMetadata,
   type SpeechSynthesisPort,
   type SpeechSynthesisRequest,
   type SpeechSynthesisResult,
@@ -19,12 +23,24 @@ export {
 export { DeterministicSpeechAdapter } from "./deterministic-adapter.js";
 export {
   EdgeSpeechAdapter,
+  EdgeProtocolSpeechTransport,
+  EdgeRawProtocolSession,
+  isEdgeSpeechLiveEnabled,
+  type EdgeProtocolSessionPort,
+  type EdgeRawProtocolFramePort,
   type NetworkCapability,
+  type SpeechRetryClock,
+  type SpeechTransportRequest,
   type SpeechTransportPort,
+  type VerifiedEdgeSpeechProbePort,
 } from "./edge-adapter.js";
 export {
+  ComfyUiExactOriginTransport,
   ComfyUiSpeechAdapter,
+  isComfyUiSpeechLiveEnabled,
+  type ComfyUiHttpPort,
   type ComfyUiSpeechTransportPort,
+  type ComfyUiWebSocketPort,
   type ExactLocalServiceCapabilityPort,
   type LocalServiceCapability,
   type VerifiedSpeechDownloadPort,

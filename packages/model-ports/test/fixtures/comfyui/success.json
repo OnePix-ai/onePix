@@ -1,4 +1,9 @@
 {
-  "output_ref": "comfy_output_00000018",
-  "workflow_id": "workflow_00000018"
+  "completion": {
+    "output_ref": "comfy_output_00000018",
+    "workflow_id": "workflow_00000018"
+  },
+  "submit": {
+    "workflow_id": "workflow_00000018"
+  }
 }

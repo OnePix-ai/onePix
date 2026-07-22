@@ -69,7 +69,12 @@ export type SpeechSynthesisRequest = z.output<typeof speechRequestSchema>;
 export const speechDiagnosticSchema = z
   .object({
     adapter: z.object({ id: z.string().min(1), version: z.string().min(1) }).strict(),
-    code: z.enum(["MEDIA_CANCELLED", "MEDIA_INPUT_INVALID", "SPEECH_UNAVAILABLE"]),
+    code: z.enum([
+      "MEDIA_CANCELLED",
+      "MEDIA_INPUT_INVALID",
+      "MEDIA_OUTPUT_INVALID",
+      "SPEECH_UNAVAILABLE",
+    ]),
     correlation_id: correlationIdSchema,
     detail: z.string().min(1).max(diagnosticDetailLimit),
     retryable: z.boolean(),
@@ -90,6 +95,15 @@ export const speechSynthesisResultSchema = z
   })
   .strict();
 export type SpeechSynthesisResult = z.infer<typeof speechSynthesisResultSchema>;
+
+const speechOutputMetadataSchema = z
+  .object({
+    channels: z.number().int().positive(),
+    duration_seconds: z.number().finite().positive(),
+    sample_rate: z.number().int().positive(),
+  })
+  .strict();
+export type SpeechOutputMetadata = z.infer<typeof speechOutputMetadataSchema>;
 
 export interface SpeechArtifactWriterPort {
   write(
@@ -135,6 +149,59 @@ export function assertPublishedAudioArtifact(
   return parsed;
 }
 
+export async function publishSpeechArtifact(
+  request: Pick<SpeechSynthesisRequest, "correlation_id" | "task_id" | "text">,
+  adapter: { readonly id: string; readonly version: string },
+  writer: SpeechArtifactWriterPort,
+  input: Parameters<SpeechArtifactWriterPort["write"]>[0],
+  signal: AbortSignal,
+): Promise<ArtifactRef> {
+  try {
+    return assertPublishedAudioArtifact(
+      await writer.write(input, signal),
+      request.task_id,
+    );
+  } catch {
+    throwIfSpeechAborted(request, adapter, signal);
+    throw new SpeechSynthesisError(
+      speechDiagnostic(request, adapter, "SPEECH_UNAVAILABLE", "Speech artifact publication failed"),
+    );
+  }
+}
+
+export function parseSpeechOutputMetadata(
+  request: Pick<SpeechSynthesisRequest, "budget" | "correlation_id" | "text">,
+  adapter: { readonly id: string; readonly version: string },
+  value: unknown,
+): SpeechOutputMetadata {
+  const parsed = speechOutputMetadataSchema.safeParse(value);
+  if (!parsed.success || parsed.data.duration_seconds > request.budget.max_duration_seconds) {
+    throw new SpeechSynthesisError(
+      speechDiagnostic(
+        request,
+        adapter,
+        "MEDIA_OUTPUT_INVALID",
+        "Speech output metadata is invalid or exceeds the duration budget",
+      ),
+    );
+  }
+  return parsed.data;
+}
+
+export function parseSpeechSynthesisResult(
+  request: Pick<SpeechSynthesisRequest, "correlation_id" | "text">,
+  adapter: { readonly id: string; readonly version: string },
+  value: unknown,
+): SpeechSynthesisResult {
+  const parsed = speechSynthesisResultSchema.safeParse(value);
+  if (!parsed.success) {
+    throw new SpeechSynthesisError(
+      speechDiagnostic(request, adapter, "MEDIA_OUTPUT_INVALID", "Speech synthesis result is invalid"),
+    );
+  }
+  return Object.freeze(parsed.data);
+}
+
 export function speechDiagnostic(
   request: Pick<SpeechSynthesisRequest, "correlation_id" | "text">,
   adapter: { readonly id: string; readonly version: string },
@@ -169,6 +236,14 @@ export function redactSpeechDetail(value: string, text: string): string {
   let result = value.replaceAll(text, redacted);
   result = result.replace(/\b(?:basic|bearer)\s+[^\s,;|]+/giu, redacted);
   result = result.replace(/([?&](?:token|key|signature|sig|authorization)=[^&#\s|]*)/giu, redacted);
+  result = result.replace(/\b(?:https?|wss?|file):\/\/[^\s,;|'"<>]+/giu, redacted);
+  result = result.replace(/\b[a-z]:\\[^\s,;|'"<>]+/giu, redacted);
+  result = result.replace(/(^|[\s'"(=])\/(?:[^/\s,;|'"<>]+\/)*[^\s,;|'"<>]*/gu, `$1${redacted}`);
+  result = result.replace(
+    /\b(?:command|cmd|executable)\s*[:=]\s*(?:"[^"]*"|'[^']*'|[^\s,;|]+)/giu,
+    redacted,
+  );
+  result = result.replace(/\b(?:art|comfy_output|res|workflow)_[a-z0-9_-]{8,64}\b/giu, redacted);
   return result.length <= diagnosticDetailLimit
     ? result
     : `${result.slice(0, diagnosticDetailLimit - 3)}...`;

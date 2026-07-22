@@ -29,6 +29,7 @@ export default defineConfig({
       "packages/media/test/contracts.test.ts",
       "packages/media/test/planning.test.ts",
       "packages/model-ports/test/index.test.ts",
+      "packages/model-ports/test/speech.test.ts",
     ],
     passWithNoTests: false,
   },

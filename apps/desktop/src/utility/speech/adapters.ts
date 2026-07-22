@@ -3,11 +3,14 @@ import { createHash } from "node:crypto";
 import type { ArtifactStore } from "@onepix/application";
 import { artifactRefSchema, relativeArtifactPathSchema } from "@onepix/domain";
 import {
+  ComfyUiSpeechAdapter,
   createSpeechAdapterSelection,
   DeterministicSpeechAdapter,
+  EdgeSpeechAdapter,
   type SpeechArtifactWriterPort,
   type SpeechSynthesisPort,
 } from "@onepix/model-ports";
+import { isLocalServiceCapability } from "@onepix/resources/node";
 
 export type UtilitySpeechAdapterId = "comfyui" | "deterministic" | "edge";
 
@@ -24,11 +27,37 @@ export function createUtilitySpeechAdapters(options: {
   readonly edge?: SpeechSynthesisPort;
 }): SpeechSynthesisPort {
   const artifactWriter = createUtilitySpeechArtifactWriter(options.artifactStore);
+  const edge = options.edge ?? (options.selected === "edge"
+    ? new EdgeSpeechAdapter({
+        artifactWriter,
+        network: { probe: async () => false },
+        probe: async () => {
+          throw new TypeError("Offline Edge speech probe must not run");
+        },
+        transport: {
+          async synthesize() {
+            throw new TypeError("Offline Edge speech transport must not run");
+          },
+        },
+      })
+    : undefined);
+  const comfyui = options.comfyui ?? (options.selected === "comfyui"
+    ? new ComfyUiSpeechAdapter({
+        artifactWriter,
+        localService: undefined,
+        localServiceCapability: { isExact: isLocalServiceCapability },
+        transport: {
+          async synthesize() {
+            throw new TypeError("Offline ComfyUI speech transport must not run");
+          },
+        },
+      })
+    : undefined);
   return createSpeechAdapterSelection({
     deterministic: new DeterministicSpeechAdapter({ artifactWriter }),
     selected: options.selected,
-    ...(options.comfyui === undefined ? {} : { comfyui: options.comfyui }),
-    ...(options.edge === undefined ? {} : { edge: options.edge }),
+    ...(comfyui === undefined ? {} : { comfyui }),
+    ...(edge === undefined ? {} : { edge }),
   });
 }
 
