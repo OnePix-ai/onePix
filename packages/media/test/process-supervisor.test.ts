@@ -32,6 +32,7 @@ import {
 import { m3DiagnosticSchema, m3Limits } from "@onepix/media";
 import {
   createWindowsJobCompilerInvocation,
+  createWindowsJobProcessInput,
   createWindowsJobProcessTypeDefinition,
   mediaSyncFileOpenMode,
   verifyWindowsJobAssembly,
@@ -1144,13 +1145,15 @@ describe("MediaProcessSupervisor", () => {
     expect(typeDefinition).toContain("ResumeThread");
 
     expect(processScript).toContain("[System.Reflection.Assembly]::Load");
-    expect(processScript).toContain("[Console]::In.ReadLine()");
+    expect(processScript).not.toContain("[Console]::In.ReadLine()");
     expect(processScript).not.toContain("Add-Type");
     expect(processScript).not.toContain("ONEPIX_WINDOWS_JOB_ASSEMBLY");
     expect(processScript).not.toContain("CreateJobObject");
-    expect(processScript).toContain("[Console]::In.ReadToEnd()");
+    expect(processScript.match(/\[Console\]::In\.ReadToEnd\(\)/gu)).toHaveLength(1);
     expect(processScript).toContain("[Convert]::FromBase64String");
     expect(processScript).toContain("UTF8Encoding");
+    expect(processScript).toContain("$envelope.assembly");
+    expect(processScript).toContain("$envelope.payload");
     expect(processScript).toContain("$env:ONEPIX_WINDOWS_JOB_TRACE -eq '1'");
     for (const stage of [
       "script-started",
@@ -1172,6 +1175,37 @@ describe("MediaProcessSupervisor", () => {
     expect(`${processScript}\n${typeDefinition}`).not.toMatch(
       /Get-CimInstance|Stop-Process|taskkill|cmd(?:\\.exe)?|ProcessId/iu,
     );
+  });
+
+  it("encodes one Windows launcher envelope with exact assembly and payload bytes", () => {
+    const prepared = preparedWindowsJobAssembly("reviewed-assembly");
+    const options: MediaProcessSpawnOptions = Object.freeze({
+      cwd: "C:\\工作目录",
+      detached: false,
+      env: Object.freeze({ ONEPIX_VALUE: "一素" }),
+      shell: false,
+      stdio: Object.freeze(["ignore", "pipe", "pipe"] as const),
+      windowsHide: true,
+    });
+
+    const input = createWindowsJobProcessInput(
+      prepared.assembly,
+      "C:\\工具\\ffmpeg.exe",
+      Object.freeze(["-i", "输入.mp4"]),
+      options,
+    );
+
+    expect(input).toEqual(expect.any(String));
+    expect(input).not.toContain("\n");
+    expect(JSON.parse(Buffer.from(input, "base64").toString("utf8"))).toEqual({
+      assembly: prepared.assembly.base64,
+      payload: {
+        argv: ["-i", "输入.mp4"],
+        cwd: "C:\\工作目录",
+        environment: { ONEPIX_VALUE: "一素" },
+        executable: "C:\\工具\\ffmpeg.exe",
+      },
+    });
   });
 
   it("shares one Windows assembly preparation and retries only after invalidation", async () => {

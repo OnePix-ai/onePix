@@ -837,7 +837,10 @@ function Write-OnePixJobTrace([string]$stage) {
   }
 }
 Write-OnePixJobTrace 'onepix-job-stage:script-started'
-$assemblyBase64 = [Console]::In.ReadLine()
+$envelopeBytes = [Convert]::FromBase64String([Console]::In.ReadToEnd())
+$utf8 = [System.Text.UTF8Encoding]::new($false, $true)
+$envelope = $utf8.GetString($envelopeBytes) | ConvertFrom-Json
+$assemblyBase64 = [string]$envelope.assembly
 if ([string]::IsNullOrWhiteSpace($assemblyBase64)) {
   throw 'Missing onePix Windows Job Object assembly bytes'
 }
@@ -845,9 +848,7 @@ $assemblyBytes = [Convert]::FromBase64String($assemblyBase64)
 [System.Reflection.Assembly]::Load($assemblyBytes) | Out-Null
 Write-OnePixJobTrace 'onepix-job-stage:assembly-loaded'
 
-$payloadBytes = [Convert]::FromBase64String([Console]::In.ReadToEnd())
-$utf8 = [System.Text.UTF8Encoding]::new($false, $true)
-$payload = $utf8.GetString($payloadBytes) | ConvertFrom-Json
+$payload = $envelope.payload
 Write-OnePixJobTrace 'onepix-job-stage:payload-decoded'
 $environmentEntries = @(
   $payload.environment.PSObject.Properties |
@@ -1194,17 +1195,33 @@ function spawnWindowsJobProcess(
     writable: false,
   });
   child.stdin.on("error", () => {});
-  const payload = Buffer.from(
+  child.stdin.end(createWindowsJobProcessInput(
+    assembly,
+    executable,
+    argv,
+    options,
+  ), "ascii");
+  return child as unknown as SupervisedChild;
+}
+
+export function createWindowsJobProcessInput(
+  assembly: WindowsJobAssemblyBytes,
+  executable: string,
+  argv: readonly string[],
+  options: MediaProcessSpawnOptions,
+): string {
+  return Buffer.from(
     JSON.stringify({
-      argv,
-      cwd: options.cwd,
-      environment: options.env,
-      executable,
+      assembly: assembly.base64,
+      payload: {
+        argv,
+        cwd: options.cwd,
+        environment: options.env,
+        executable,
+      },
     }),
     "utf8",
   ).toString("base64");
-  child.stdin.end(`${assembly.base64}\n${payload}`, "ascii");
-  return child as unknown as SupervisedChild;
 }
 
 function isWindowsJobProcess(child: ChildProcess): boolean {
