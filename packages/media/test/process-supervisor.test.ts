@@ -1154,8 +1154,10 @@ describe("MediaProcessSupervisor", () => {
     expect(processScript).not.toContain("Add-Type");
     expect(processScript).not.toContain("ONEPIX_WINDOWS_JOB_ASSEMBLY");
     expect(processScript).not.toContain("CreateJobObject");
-    expect(processScript).toContain("Read-OnePixExact");
-    expect(processScript).toContain("$reader.Read(");
+    expect(processScript).toContain("Read-OnePixExactAscii");
+    expect(processScript).toContain("[Console]::OpenStandardInput()");
+    expect(processScript).toContain("$stream.Read(");
+    expect(processScript).not.toContain("[Console]::In");
     expect(processScript).toContain("[Convert]::FromBase64String");
     expect(processScript).toContain("UTF8Encoding");
     expect(processScript).toContain("$envelope.assembly");
