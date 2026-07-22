@@ -480,6 +480,9 @@ describe("desktop package configuration", () => {
     const templatesIndex = steps.findIndex(
       (step) => step.name === "Check production templates",
     );
+    const windowsFramingIndex = steps.findIndex(
+      (step) => step.name === "Verify Windows launcher framing",
+    );
     const checkIndex = steps.findIndex((step) => step.name === "Check");
     expect(provisionIndex).toBe(electronInstallIndex + 1);
     expect(steps[provisionIndex]?.run).toBe(
@@ -491,7 +494,13 @@ describe("desktop package configuration", () => {
     );
     expect(templatesIndex).toBe(runtimeVerifyIndex + 1);
     expect(steps[templatesIndex]?.run).toBe("pnpm templates:check");
-    expect(checkIndex).toBe(templatesIndex + 1);
+    expect(windowsFramingIndex).toBe(templatesIndex + 1);
+    expect(steps[windowsFramingIndex]).toEqual({
+      if: "matrix.runtime-target == 'win32-x64'",
+      name: "Verify Windows launcher framing",
+      run: "pnpm vitest run packages/media/test/process-supervisor.test.ts -t \"consumes a chunked Windows launcher frame without waiting for stdin EOF|rejects a Windows launcher frame that ends before its declared length\"",
+    });
+    expect(checkIndex).toBe(windowsFramingIndex + 1);
     expect(steps.find((step) => step.name === "Check")?.run).toBe("pnpm check");
     expect(steps.find((step) => step.name === "Build")?.run).toBe("pnpm build");
     expect(steps.find((step) => step.name === "Package")?.run).toBe(

@@ -837,32 +837,20 @@ function Write-OnePixJobTrace([string]$stage) {
     [Console]::Error.WriteLine($stage)
   }
 }
-function Read-OnePixExactAscii(
-  [System.IO.Stream]$stream,
-  [int]$length
-) {
-  if ($length -le 0) {
-    throw 'Invalid onePix Windows Job Object input length'
-  }
-  $buffer = [byte[]]::new($length)
-  $offset = 0
-  while ($offset -lt $length) {
-    $readCount = $stream.Read($buffer, $offset, $length - $offset)
-    if ($readCount -le 0) {
-      throw 'Incomplete onePix Windows Job Object input'
-    }
-    $offset += $readCount
-  }
-  return [System.Text.Encoding]::ASCII.GetString($buffer)
-}
 Write-OnePixJobTrace 'onepix-job-stage:script-started'
-$inputStream = [Console]::OpenStandardInput()
-$envelopeLengthHex = Read-OnePixExactAscii $inputStream 8
+$frame = [Console]::In.ReadLine()
+if ($null -eq $frame -or $frame.Length -lt 9) {
+  throw 'Incomplete onePix Windows Job Object input'
+}
+$envelopeLengthHex = $frame.Substring(0, 8)
 $envelopeLength = [Convert]::ToInt32($envelopeLengthHex, 16)
 if ($envelopeLength -le 0 -or $envelopeLength -gt 16777216) {
   throw 'Invalid onePix Windows Job Object envelope length'
 }
-$envelopeBase64 = Read-OnePixExactAscii $inputStream $envelopeLength
+if ($frame.Length -ne $envelopeLength + 8) {
+  throw 'Incomplete onePix Windows Job Object input'
+}
+$envelopeBase64 = $frame.Substring(8, $envelopeLength)
 $envelopeBytes = [Convert]::FromBase64String($envelopeBase64)
 $utf8 = [System.Text.UTF8Encoding]::new($false, $true)
 $envelope = $utf8.GetString($envelopeBytes) | ConvertFrom-Json
@@ -1251,7 +1239,7 @@ export function createWindowsJobProcessInput(
   if (encodedEnvelope.length > maxWindowsJobProcessEnvelopeCharacters) {
     throw new Error("Windows media launcher input is too large");
   }
-  return `${encodedEnvelope.length.toString(16).padStart(8, "0")}${encodedEnvelope}`;
+  return `${encodedEnvelope.length.toString(16).padStart(8, "0")}${encodedEnvelope}\n`;
 }
 
 function isWindowsJobProcess(child: ChildProcess): boolean {

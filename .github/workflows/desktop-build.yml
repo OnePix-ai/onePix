@@ -78,6 +78,9 @@ jobs:
         run: pnpm ffmpeg:verify -- --target ${{ matrix.runtime-target }}
       - name: Check production templates
         run: pnpm templates:check
+      - name: Verify Windows launcher framing
+        if: matrix.runtime-target == 'win32-x64'
+        run: pnpm vitest run packages/media/test/process-supervisor.test.ts -t "consumes a chunked Windows launcher frame without waiting for stdin EOF|rejects a Windows launcher frame that ends before its declared length"
       - name: Check
         run: pnpm check
       - name: Build

@@ -1149,15 +1149,14 @@ describe("MediaProcessSupervisor", () => {
     expect(typeDefinition).toContain("ResumeThread");
 
     expect(processScript).toContain("[System.Reflection.Assembly]::Load");
-    expect(processScript).not.toContain("[Console]::In.ReadLine()");
+    expect(processScript.match(/\[Console\]::In\.ReadLine\(\)/gu)).toHaveLength(1);
     expect(processScript).not.toContain("ReadToEnd");
     expect(processScript).not.toContain("Add-Type");
     expect(processScript).not.toContain("ONEPIX_WINDOWS_JOB_ASSEMBLY");
     expect(processScript).not.toContain("CreateJobObject");
-    expect(processScript).toContain("Read-OnePixExactAscii");
-    expect(processScript).toContain("[Console]::OpenStandardInput()");
-    expect(processScript).toContain("$stream.Read(");
-    expect(processScript).not.toContain("[Console]::In");
+    expect(processScript).not.toContain("OpenStandardInput");
+    expect(processScript).toContain("Substring(0, 8)");
+    expect(processScript).toContain("$frame.Length -ne $envelopeLength + 8");
     expect(processScript).toContain("[Convert]::FromBase64String");
     expect(processScript).toContain("UTF8Encoding");
     expect(processScript).toContain("$envelope.assembly");
@@ -1204,9 +1203,11 @@ describe("MediaProcessSupervisor", () => {
     );
 
     expect(input).toEqual(expect.any(String));
-    expect(input).not.toContain("\n");
-    const encodedLength = Number.parseInt(input.slice(0, 8), 16);
-    const encodedEnvelope = input.slice(8);
+    expect(input.endsWith("\n")).toBe(true);
+    const frame = input.slice(0, -1);
+    expect(frame).not.toContain("\n");
+    const encodedLength = Number.parseInt(frame.slice(0, 8), 16);
+    const encodedEnvelope = frame.slice(8);
     expect(encodedLength).toBe(encodedEnvelope.length);
     expect(JSON.parse(
       Buffer.from(encodedEnvelope, "base64").toString("utf8"),
@@ -1499,7 +1500,7 @@ describe("MediaProcessSupervisor", () => {
 
       const result = await runWindowsLauncherScript(
         workspaceRoot,
-        [input.slice(0, -1)],
+        [`${input.slice(0, -2)}\n`],
         true,
       );
 
