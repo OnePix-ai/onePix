@@ -163,8 +163,7 @@ function parseManifestRecord(
   if (manifest.schemaVersion !== 1 || manifest.ffmpegVersion !== "8.0.1") {
     throw invalidManifest(target);
   }
-  const targets = requireRecord(manifest.targets);
-  const sourceRecord = requireRecord(targets[target]);
+  const sourceRecord = manifestRecordForTarget(manifest, target);
   const pins = reviewedPins[target];
   if (
     sourceRecord.ffmpegVersion !== "8.0.1" ||
@@ -207,6 +206,26 @@ function parseManifestRecord(
     ffmpegVersion: "8.0.1",
     ffprobeVersion: "8.0.1",
   });
+}
+
+function manifestRecordForTarget(
+  manifest: Record<string, unknown>,
+  target: RuntimeTarget,
+): Record<string, unknown> {
+  if (hasExactKeys(manifest, ["ffmpegVersion", "schemaVersion", "targets"])) {
+    const targets = requireRecord(manifest.targets);
+    if (!hasExactKeys(targets, runtimeTargets)) {
+      throw invalidManifest(target);
+    }
+    return requireRecord(targets[target]);
+  }
+  if (
+    hasExactKeys(manifest, ["ffmpegVersion", "record", "schemaVersion", "target"]) &&
+    manifest.target === target
+  ) {
+    return requireRecord(manifest.record);
+  }
+  throw invalidManifest(target);
 }
 
 function parseExecutable(
@@ -275,6 +294,16 @@ function requireRecord(value: unknown): Record<string, unknown> {
     throw new TypeError("Expected an object");
   }
   return value as Record<string, unknown>;
+}
+
+function hasExactKeys(
+  value: Record<string, unknown>,
+  expected: readonly string[],
+): boolean {
+  const actual = Object.keys(value).sort();
+  const sortedExpected = [...expected].sort();
+  return actual.length === sortedExpected.length &&
+    actual.every((key, index) => key === sortedExpected[index]);
 }
 
 function invalidManifest(target: RuntimeTarget): FfmpegRuntimeError {

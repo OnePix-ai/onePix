@@ -470,8 +470,8 @@ expect(legacyTemplateMapping("templates/1080x1920/image_default.html")).toEqual(
 - [ ] Run focused tests, all 182 Python tests, and Ruff:
 
 ```bash
-cd reference/python && .venv/bin/pytest -q
-cd reference/python && .venv/bin/ruff check .
+uv run --project ../Pixelle-Video pytest -c reference/python/pytest.ini reference/python/tests/characterization -q
+uv run --project ../Pixelle-Video ruff check reference/python/tests reference/python/scripts/characterization
 ```
 
 Expect `182 passed` and Ruff success.
@@ -955,6 +955,7 @@ win:
 ```
 
 - [ ] Extend package verifier allowlists outside `app.asar`. Require exactly one target pair, regular files, expected digest/version/architecture, executable launch, codec/filter probe, manifest subset, GPL/NOTICE/SOURCE/build evidence, 31 valid manifests and all referenced blobs, and no Python/runtime/path fallback.
+- [ ] Treat the exact ASAR inventory and reviewed `main` build as the package authority boundary. AST import scanning detects accidental dependency externalization in trusted build output; it is not a JavaScript sandbox or a formal proof over adversarial computed programs.
 - [ ] Update package matrix order: install, Electron install, FFmpeg provision for matrix target, template check, `pnpm check`, build, package, package verify, package smoke. Keep macOS x64 `macos-15-intel`, macOS arm64 `macos-15`, and Windows x64 `windows-2025`.
 - [ ] Replace `release/` package artifact upload with log-only evidence:
 
@@ -970,7 +971,7 @@ win:
     if-no-files-found: error
 ```
 
-Add a separate package upload step guarded by repository environment approval and `vars.M3_PUBLIC_DISTRIBUTION_APPROVED == 'true'`; keep the variable unset until legal approval.
+Add a separate package upload step available only through a one-time `workflow_dispatch` on `main`. Require an explicit legal-approval boolean and an exact candidate SHA equal to `github.sha`; ordinary pushes and pull requests must never publish packages. Keep the environment name as an audit boundary, not as the sole approval control.
 - [ ] Add Windows visual workflow that runs the 31-baseline comparison without writing expected files. The normal package matrix also runs target runtime/media smoke.
 - [ ] Add aggregate scripts:
 
@@ -1000,13 +1001,13 @@ pnpm test:e2e
 pnpm package:current
 node scripts/verify-package.mjs release
 node scripts/verify-package.mjs --smoke release
-cd reference/python && .venv/bin/pytest -q
-cd reference/python && .venv/bin/ruff check .
+uv run --project ../Pixelle-Video pytest -c reference/python/pytest.ini reference/python/tests/characterization -q
+uv run --project ../Pixelle-Video ruff check reference/python/tests reference/python/scripts/characterization
 pnpm m3:audit
 ```
 
 Expect all JS/TS/Electron/package tests green, `182 passed`, Ruff green, exactly 31 production visuals on the current OS, and audit status `TECHNICAL_COMPLETE` plus `BLOCKED_FOR_RELEASE` until legal approval.
-- [ ] Push the branch only after local green, let all three package targets and Windows visual CI finish, inspect every log, fix failures with focused tests, then rerun `pnpm m3:audit` using downloaded text evidence.
+- [ ] Push the branch only after local green and treat branch CI as preflight. Inspect every package and Windows visual log, fix failures with focused tests, then merge through review. Only the fresh `main` push may provide trusted evidence; download that run's text evidence and rerun `pnpm m3:audit`.
 - [ ] Update `docs/migration/m3-completion-audit.md` from the deterministic audit output and review that `allowBuilds` is unchanged and no binary package was uploaded.
 - [ ] Commit: `git add electron-builder.yml scripts/verify-package.mjs scripts/m3-audit.mjs tests/contract/package-config.test.ts .github/workflows package.json vitest.config.ts docs/migration/m3-completion-audit.md && git commit -m "test: enforce the M3 media rendering gate"`.
 

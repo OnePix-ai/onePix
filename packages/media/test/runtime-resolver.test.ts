@@ -454,6 +454,65 @@ describe("runtime manifest", () => {
     expect(Object.isFrozen(manifest.capabilities.filters)).toBe(true);
   });
 
+  it("loads the strict single-target manifest subset packaged with FFmpeg", async () => {
+    const source = JSON.parse(await readFile(manifestPath, "utf8")) as {
+      ffmpegVersion: string;
+      schemaVersion: number;
+      targets: Record<string, unknown>;
+    };
+    const subset = {
+      ffmpegVersion: source.ffmpegVersion,
+      record: source.targets["darwin-x64"],
+      schemaVersion: source.schemaVersion,
+      target: "darwin-x64",
+    };
+
+    const manifest = await loadFfmpegRuntimeManifest(
+      "/Applications/onePix.app/Contents/Resources/ffmpeg/manifest.json",
+      "darwin-x64",
+      async () => JSON.stringify(subset),
+    );
+
+    expect(manifest.executables.ffmpeg.sha256).toBe(
+      "0d9a45766a11804a598731e95b9bf1bc4306850150073e394bb63be8bed50add",
+    );
+    expect(Object.isFrozen(manifest)).toBe(true);
+  });
+
+  it("rejects malformed, mixed, and wrong-target packaged manifest subsets", async () => {
+    const source = JSON.parse(await readFile(manifestPath, "utf8")) as {
+      ffmpegVersion: string;
+      schemaVersion: number;
+      targets: Record<string, unknown>;
+    };
+    const validSubset = {
+      ffmpegVersion: source.ffmpegVersion,
+      record: source.targets["darwin-x64"],
+      schemaVersion: source.schemaVersion,
+      target: "darwin-x64",
+    };
+    const invalidSubsets: unknown[] = [
+      { ...validSubset, target: "darwin-arm64" },
+      { ...validSubset, targets: source.targets },
+      { ...validSubset, unexpected: true },
+      {
+        ffmpegVersion: source.ffmpegVersion,
+        schemaVersion: source.schemaVersion,
+        target: "darwin-x64",
+      },
+    ];
+
+    for (const subset of invalidSubsets) {
+      await expect(
+        loadFfmpegRuntimeManifest(
+          "/Applications/onePix.app/Contents/Resources/ffmpeg/manifest.json",
+          "darwin-x64",
+          async () => JSON.stringify(subset),
+        ),
+      ).rejects.toMatchObject({ code: "FFMPEG_RUNTIME_MANIFEST_INVALID" });
+    }
+  });
+
   it.each(["executable digest", "configuration"])(
     "rejects a manifest that changes the reviewed Task 6 %s",
     async (tamper) => {

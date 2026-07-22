@@ -6,10 +6,11 @@ onePix is the Electron + React + TypeScript successor to Pixelle-Video. It prese
 
 ## Status
 
-Migration is in progress. M1 Electron Foundation and the local M2 Deterministic Core
-exit gate are complete; M3 media and template rendering is next. The existing
-`../Pixelle-Video` repository remains the Python reference implementation until the
-compatibility gates in
+Migration is in progress. M1 Electron Foundation and M2 Deterministic Core are
+complete. M3 media and template rendering is in exit-gate review: the local macOS
+x64 gate is green, while macOS arm64, Windows x64, and reviewed Windows visual
+evidence remain required. M4-M9 are not complete. The existing `../Pixelle-Video`
+repository remains the Python reference implementation until the compatibility gates in
 `docs/superpowers/specs/2026-07-11-electron-typescript-migration-design.md` are
 satisfied.
 
@@ -42,11 +43,16 @@ Electron 43 installs its native binary explicitly rather than from a dependency
 ```bash
 pnpm install --frozen-lockfile
 pnpm electron:install
+pnpm ffmpeg:provision -- --target darwin-x64
 pnpm check
 pnpm test:m2
 pnpm test:m2:coverage
+pnpm test:m3
 pnpm build
 ```
+
+Use `darwin-arm64` on Apple Silicon and `win32-x64` on 64-bit Windows. Start the
+current desktop workbench in development mode with `pnpm dev`.
 
 The M2 gate verifies all eight frozen M0 Golden fixtures by indexed SHA-256 before
 parsing, enforces package import boundaries with the TypeScript compiler API, and

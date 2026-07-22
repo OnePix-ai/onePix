@@ -1,5 +1,7 @@
 import { existsSync } from "node:fs";
 import {
+  appendFile,
+  cp,
   mkdtemp,
   mkdir,
   readFile,
@@ -10,7 +12,7 @@ import {
   writeFile,
 } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { dirname, join, resolve } from "node:path";
+import { basename, dirname, join, resolve } from "node:path";
 import { execFile } from "node:child_process";
 import { promisify } from "node:util";
 import { fileURLToPath, pathToFileURL } from "node:url";
@@ -24,6 +26,12 @@ import { productionTemplateCatalog } from "../../resources/template-sources/cata
 const execFileAsync = promisify(execFile);
 const repositoryRoot = resolve(dirname(fileURLToPath(import.meta.url)), "../..");
 const builderConfigPath = join(repositoryRoot, "electron-builder.yml");
+const electronViteConfigPath = join(
+  repositoryRoot,
+  "apps",
+  "desktop",
+  "electron.vite.config.ts",
+);
 const desktopPackagePath = join(repositoryRoot, "apps", "desktop", "package.json");
 const workflowPath = join(repositoryRoot, ".github", "workflows", "desktop-build.yml");
 const windowsVisualWorkflowPath = join(
@@ -54,15 +62,22 @@ interface BuilderConfig {
   asarUnpack: string[];
   electronDist: string;
   extraResources: Array<{
-    filter: string[];
+    filter?: string[];
     from: string;
     to: string;
   }>;
   files: string[];
-  mac: { identity: null; target: Array<{ target: string }> };
+  mac: {
+    extraResources: Array<{ from: string; to: string }>;
+    identity: null;
+    target: Array<{ target: string }>;
+  };
   productName: string;
   publish?: unknown;
-  win: { target: Array<{ target: string }> };
+  win: {
+    extraResources: Array<{ from: string; to: string }>;
+    target: Array<{ target: string }>;
+  };
 }
 
 interface RootPackage {
@@ -70,8 +85,18 @@ interface RootPackage {
   scripts: Record<string, string>;
 }
 
+interface ElectronViteConfig {
+  main: {
+    build: { externalizeDeps: { exclude: string[] } };
+  };
+  preload: {
+    build: { externalizeDeps: { exclude: string[] } };
+  };
+}
+
 interface WorkflowStep {
   env?: Record<string, string>;
+  id?: string;
   if?: string;
   name?: string;
   run?: string;
@@ -97,6 +122,7 @@ interface WindowsVisualWorkflowConfig {
     };
     visual: {
       if: string;
+      outputs: Record<string, string>;
       "runs-on": string;
       steps: WorkflowStep[];
     };
@@ -106,10 +132,28 @@ interface WindowsVisualWorkflowConfig {
 
 interface WorkflowConfig {
   env: CheckoutEnvironment & { PIXELLE_REFERENCE_ROOT: string };
+  on: {
+    workflow_dispatch: {
+      inputs: Record<string, Record<string, unknown>>;
+    };
+  };
   jobs: {
     package: {
       "runs-on": string;
       steps: WorkflowStep[];
+      "timeout-minutes": number;
+      strategy: {
+        matrix: {
+          include: Array<Record<string, string>>;
+        };
+      };
+    };
+    publish: {
+      environment: string;
+      if: string;
+      "runs-on": string;
+      steps: WorkflowStep[];
+      "timeout-minutes": number;
       strategy: {
         matrix: {
           include: Array<Record<string, string>>;
@@ -189,6 +233,33 @@ async function removeArchiveFixture(fixture: ArchiveFixture): Promise<void> {
   ]);
 }
 
+async function installPackagedResources(packageRoot: string): Promise<void> {
+  const target = `${process.platform}-${process.arch}`;
+  if (!["darwin-arm64", "darwin-x64", "win32-x64"].includes(target)) {
+    throw new Error(`Unsupported package fixture target: ${target}`);
+  }
+  const packagedRoot = join(packageRoot, "resources");
+  await cp(join(repositoryRoot, ".cache", "ffmpeg", target), join(packagedRoot, "ffmpeg"), {
+    recursive: true,
+  });
+  await cp(join(repositoryRoot, "resources", "templates"), join(packagedRoot, "templates"), {
+    recursive: true,
+  });
+  await cp(
+    join(repositoryRoot, "resources", "third-party", "ffmpeg"),
+    join(packagedRoot, "third-party", "ffmpeg"),
+    { recursive: true },
+  );
+  await cp(
+    join(repositoryRoot, "resources", "fonts"),
+    join(packagedRoot, "licenses", "fonts"),
+    {
+      filter: (source) => ["fonts", "LICENSE.json", "OFL.txt"].includes(basename(source)),
+      recursive: true,
+    },
+  );
+}
+
 describe("desktop package configuration", () => {
   it("keeps reviewed text bytes LF-stable on every checkout platform", async () => {
     expect(await readFile(gitAttributesPath, "utf8")).toBe(
@@ -219,15 +290,20 @@ describe("desktop package configuration", () => {
     expect(config.win.target).toEqual([{ target: "nsis" }]);
     expect(config.extraResources).toEqual([
       {
-        filter: ["**/*"],
-        from: "../../resources/templates",
-        to: "templates",
-      },
-      {
         filter: ["LICENSE.json", "OFL.txt"],
         from: "../../resources/fonts",
         to: "licenses/fonts",
       },
+    ]);
+    expect(config.mac.extraResources).toEqual([
+      { from: "../../.cache/ffmpeg/darwin-${arch}", to: "ffmpeg" },
+      { from: "../../resources/templates", to: "templates" },
+      { from: "../../resources/third-party/ffmpeg", to: "third-party/ffmpeg" },
+    ]);
+    expect(config.win.extraResources).toEqual([
+      { from: "../../.cache/ffmpeg/win32-${arch}", to: "ffmpeg" },
+      { from: "../../resources/templates", to: "templates" },
+      { from: "../../resources/third-party/ffmpeg", to: "third-party/ffmpeg" },
     ]);
     expect(config.files).toEqual(["out/**", "package.json", "!node_modules/**"]);
     expect(config.files.join("\n")).not.toMatch(/python|\.py/i);
@@ -242,11 +318,19 @@ describe("desktop package configuration", () => {
     );
     expect(rootPackage.scripts).toMatchObject({
       "electron:install": "install-electron --no",
+      "m3:gate": "node scripts/run-m3-gate.mjs",
       "package:current": "pnpm --filter @onepix/desktop package --dir",
       "package:mac:arm64": "pnpm --filter @onepix/desktop package --mac --arm64",
       "package:mac:x64": "pnpm --filter @onepix/desktop package --mac --x64",
       "package:win:x64": "pnpm --filter @onepix/desktop package --win --x64",
+      "m3:audit": "node scripts/m3-audit.mjs",
+      "test:m3":
+        "pnpm test:m3:unit && pnpm test:m3:coverage && pnpm media:fixtures:check && pnpm templates:check",
       "test:m3:coverage": "vitest run --config vitest.m3-coverage.config.ts",
+      "test:m3:unit":
+        "vitest run packages/resources/test packages/media/test packages/model-ports/test packages/tools/test tests/contract/m3-legacy-template.contract.test.ts tests/contract/m3-media-golden.contract.test.ts tests/contract/production-templates.test.ts tests/contract/ffmpeg-supply-chain.test.ts",
+      "test:m3:visual":
+        "playwright test tests/visual/templates.electron.spec.ts",
       "test:visual":
         "playwright test tests/visual/templates.electron.spec.ts",
       "templates:write":
@@ -256,6 +340,27 @@ describe("desktop package configuration", () => {
     expect(rootPackage.scripts["templates:write"]).not.toMatch(
       /^[A-Za-z_][A-Za-z0-9_]*=/u,
     );
+  });
+
+  it("bundles non-runtime dependencies into every sealed process entry", async () => {
+    const imported = (await import(
+      `${pathToFileURL(electronViteConfigPath).href}?contract=${Date.now()}`
+    )) as { default: ElectronViteConfig };
+
+    expect(imported.default.main.build.externalizeDeps.exclude).toContain("zod");
+    expect(imported.default.preload.build.externalizeDeps.exclude).toContain("zod");
+  });
+
+  it("loads resource validators without Node native TypeScript stripping", async () => {
+    const [source, rootPackageSource] = await Promise.all([
+      readFile(verifierPath, "utf8"),
+      readFile(rootPackagePath, "utf8"),
+    ]);
+    const rootPackage = JSON.parse(rootPackageSource) as RootPackage;
+
+    expect(source).toContain('from "esbuild"');
+    expect(source).not.toContain("registerHooks");
+    expect(rootPackage.devDependencies.esbuild).toBe("0.28.1");
   });
 
   it("extracts canonical entries from archives with Windows lookup separators", async () => {
@@ -283,6 +388,7 @@ describe("desktop package configuration", () => {
         await writeFile(entryPath, contents, "utf8");
       }
       await createPackage(archiveSource, archivePath);
+      await installPackagedResources(fixtureRoot);
 
       await expect(
         execFileAsync(process.execPath, [verifierPath, fixtureRoot], {
@@ -297,7 +403,7 @@ describe("desktop package configuration", () => {
         rm(archiveSource, { force: true, recursive: true }),
       ]);
     }
-  });
+  }, 30_000);
 
   it("runs every package target on its matching native GitHub runner", async () => {
     const workflow = parse(await readFile(workflowPath, "utf8")) as WorkflowConfig;
@@ -310,26 +416,34 @@ describe("desktop package configuration", () => {
       GIT_CONFIG_VALUE_0: "false",
     });
     expect(workflow.jobs.package["runs-on"]).toBe("${{ matrix.runner }}");
+    expect(workflow.jobs.package["timeout-minutes"]).toBe(60);
     expect(workflow.jobs.package.strategy.matrix.include).toEqual([
       {
         name: "macOS x64",
         "package-script": "package:mac:x64",
+        "runtime-target": "darwin-x64",
         runner: "macos-15-intel",
       },
       {
         name: "macOS arm64",
         "package-script": "package:mac:arm64",
+        "runtime-target": "darwin-arm64",
         runner: "macos-15",
       },
       {
         name: "Windows x64",
         "package-script": "package:win:x64",
+        "runtime-target": "win32-x64",
         runner: "windows-2025",
       },
     ]);
     expect(JSON.stringify(workflow)).not.toMatch(/(?:macos|windows)-latest/iu);
 
     const steps = workflow.jobs.package.steps;
+    expect(steps.find((step) => step.uses === "actions/checkout@v4")?.with).toEqual({
+      "persist-credentials": false,
+      ref: "${{ github.event.pull_request.head.sha || github.sha }}",
+    });
     expect(
       steps.find((step) => step.name === "Checkout Python reference"),
     ).toMatchObject({
@@ -357,38 +471,94 @@ describe("desktop package configuration", () => {
     );
     expect(electronInstallIndex).toBe(installIndex + 1);
     expect(steps[electronInstallIndex]?.run).toBe("pnpm electron:install");
+    const provisionIndex = steps.findIndex(
+      (step) => step.name === "Provision target FFmpeg",
+    );
+    const runtimeVerifyIndex = steps.findIndex(
+      (step) => step.name === "Verify target media runtime",
+    );
+    const templatesIndex = steps.findIndex(
+      (step) => step.name === "Check production templates",
+    );
+    const checkIndex = steps.findIndex((step) => step.name === "Check");
+    expect(provisionIndex).toBe(electronInstallIndex + 1);
+    expect(steps[provisionIndex]?.run).toBe(
+      "pnpm ffmpeg:provision -- --target ${{ matrix.runtime-target }}",
+    );
+    expect(runtimeVerifyIndex).toBe(provisionIndex + 1);
+    expect(steps[runtimeVerifyIndex]?.run).toBe(
+      "pnpm ffmpeg:verify -- --target ${{ matrix.runtime-target }}",
+    );
+    expect(templatesIndex).toBe(runtimeVerifyIndex + 1);
+    expect(steps[templatesIndex]?.run).toBe("pnpm templates:check");
+    expect(checkIndex).toBe(templatesIndex + 1);
     expect(steps.find((step) => step.name === "Check")?.run).toBe("pnpm check");
     expect(steps.find((step) => step.name === "Build")?.run).toBe("pnpm build");
     expect(steps.find((step) => step.name === "Package")?.run).toBe(
       "pnpm run ${{ matrix.package-script }}",
     );
-    expect(steps.some((step) => step.run?.includes("verify-package.mjs release"))).toBe(
-      true,
+    const packageGate = steps.find(
+      (step) => step.name === "M3 gate: package-${{ matrix.runtime-target }}",
     );
-    expect(steps.some((step) => step.run?.includes("verify-package.mjs --smoke release"))).toBe(
-      true,
-    );
-    for (const stepName of ["Verify package", "Smoke unpacked package"]) {
-      const step = steps.find((candidate) => candidate.name === stepName);
-      expect(step?.if).toBe("runner.os != 'Windows'");
-      expect(step?.run).toContain("set -o pipefail");
-    }
-    const windowsEvidence = steps.find(
-      (step) => step.name === "Verify package and smoke unpacked app",
-    );
-    expect(windowsEvidence).toMatchObject({
-      if: "runner.os == 'Windows'",
-      shell: "pwsh",
+    expect(packageGate).toMatchObject({
+      env: {
+        ONEPIX_EVIDENCE_CANDIDATE:
+          "${{ github.event.pull_request.head.sha || github.sha }}",
+        ONEPIX_EVIDENCE_JOB_NAME: "${{ matrix.name }}",
+      },
+      run: "pnpm m3:gate -- package-${{ matrix.runtime-target }}",
     });
-    const windowsRun = windowsEvidence?.run ?? "";
-    expect(windowsRun.indexOf("verify-package.mjs release")).toBeLessThan(
-      windowsRun.indexOf("verify-package.mjs --smoke release"),
+    expect(steps.some((step) => step.name === "Verify package")).toBe(false);
+    expect(steps.some((step) => step.name === "Smoke unpacked package")).toBe(false);
+    const packageIndex = steps.findIndex((step) => step.name === "Package");
+    const packageGateIndex = steps.indexOf(packageGate!);
+    const mediaSmokeIndex = steps.findIndex(
+      (step) => step.name === "Smoke target media runtime",
     );
-    expect(windowsRun.match(/\$LASTEXITCODE -ne 0/gu)).toHaveLength(2);
+    expect(mediaSmokeIndex).toBe(packageIndex + 1);
+    expect(packageGateIndex).toBe(mediaSmokeIndex + 1);
+    const setupUv = steps.find((step) => step.name === "Install uv for referee gates");
+    expect(setupUv).toMatchObject({
+      if: "matrix.runtime-target == 'darwin-x64'",
+      uses: "astral-sh/setup-uv@c771a70e6277c0a99b617c7a806ffedaca235ff9",
+    });
+    const linkReference = steps.find(
+      (step) => step.name === "Link sibling Python reference",
+    );
+    expect(linkReference).toMatchObject({
+      if: "matrix.runtime-target == 'darwin-x64'",
+    });
+    expect(linkReference?.run).toContain("../Pixelle-Video");
+    for (const id of [
+      "check",
+      "build",
+      "test-m2",
+      "test-m2-coverage",
+      "test-m3",
+      "renderer-layout",
+      "electron-e2e",
+      "visual-macos",
+      "python-characterization",
+      "python-ruff",
+    ]) {
+      expect(steps.find((step) => step.name === `M3 gate: ${id}`)).toMatchObject({
+        env: {
+          ONEPIX_EVIDENCE_CANDIDATE:
+            "${{ github.event.pull_request.head.sha || github.sha }}",
+          ONEPIX_EVIDENCE_JOB_NAME: "macOS x64",
+        },
+        if: "matrix.runtime-target == 'darwin-x64'",
+        run: `pnpm m3:gate -- ${id}`,
+      });
+    }
+    expect(steps.some((step) => step.uses?.startsWith("actions/attest@"))).toBe(false);
     const initializeEvidence = steps.find(
       (step) => step.name === "Initialize text evidence",
     );
     expect(initializeEvidence?.run).toContain("test-results/package-context.txt");
+    expect(initializeEvidence?.run).toContain(
+      "commit=${{ github.event.pull_request.head.sha || github.sha }}",
+    );
     const uploads = steps.filter((step) =>
       step.uses?.startsWith("actions/upload-artifact@")
     );
@@ -399,8 +569,82 @@ describe("desktop package configuration", () => {
     expect(upload?.with).toEqual({
       "if-no-files-found": "error",
       name: "onepix-evidence-${{ matrix.runner }}",
-      path: "release/*.log\ntest-results/**/*.txt\n",
+      path: "test-results/**/*.json\ntest-results/**/*.txt\n",
     });
+
+    expect(workflow.on.workflow_dispatch.inputs).toEqual({
+      approve_public_distribution: {
+        default: false,
+        description: "Confirm this exact candidate is legally approved for public distribution",
+        required: true,
+        type: "boolean",
+      },
+      candidate_sha: {
+        description: "Exact main-branch commit SHA approved for public distribution",
+        required: true,
+        type: "string",
+      },
+    });
+    expect(workflow.jobs.publish.if).toBe(
+      "github.event_name == 'workflow_dispatch' && " +
+        "github.ref == 'refs/heads/main' && " +
+        "inputs.approve_public_distribution == true && " +
+        "inputs.candidate_sha == github.sha",
+    );
+    expect(JSON.stringify(workflow.jobs.publish)).not.toContain(
+      "M3_PUBLIC_DISTRIBUTION_APPROVED",
+    );
+    expect(workflow.jobs.publish.environment).toBe("m3-public-distribution");
+    expect(workflow.jobs.publish["runs-on"]).toBe("${{ matrix.runner }}");
+    expect(workflow.jobs.publish["timeout-minutes"]).toBe(60);
+    expect(workflow.jobs.publish.strategy.matrix.include).toEqual(
+      workflow.jobs.package.strategy.matrix.include,
+    );
+    const publishCheckout = workflow.jobs.publish.steps.find(
+      (step) => step.uses === "actions/checkout@v4",
+    );
+    expect(publishCheckout?.with).toEqual({
+      "persist-credentials": false,
+      ref: "${{ github.sha }}",
+    });
+    const publishPackageIndex = workflow.jobs.publish.steps.findIndex(
+      (step) => step.name === "Package",
+    );
+    const publishMediaIndex = workflow.jobs.publish.steps.findIndex(
+      (step) => step.name === "Smoke target media runtime",
+    );
+    const publishGateIndex = workflow.jobs.publish.steps.findIndex(
+      (step) => step.name === "M3 gate: package-${{ matrix.runtime-target }}",
+    );
+    expect(publishMediaIndex).toBe(publishPackageIndex + 1);
+    expect(publishGateIndex).toBe(publishMediaIndex + 1);
+    expect(workflow.jobs.publish.steps[publishGateIndex]).toMatchObject({
+      env: {
+        ONEPIX_EVIDENCE_CANDIDATE: "${{ github.sha }}",
+        ONEPIX_EVIDENCE_JOB_NAME:
+          "Approved package upload (${{ matrix.name }})",
+      },
+      run: "pnpm m3:gate -- package-${{ matrix.runtime-target }}",
+    });
+    expect(
+      workflow.jobs.publish.steps.some(
+        (step) => step.uses?.startsWith("actions/attest@"),
+      ),
+    ).toBe(false);
+    const publishUpload = workflow.jobs.publish.steps.find(
+      (step) => step.name === "Upload legally approved package",
+    );
+    expect(publishUpload).toMatchObject({
+      uses: "actions/upload-artifact@v4",
+      with: {
+        "if-no-files-found": "error",
+        name: "onepix-package-${{ matrix.runner }}",
+        path: "release/**",
+      },
+    });
+    expect(await readFile(join(repositoryRoot, ".gitignore"), "utf8")).toContain(
+      "reference/Pixelle-Video/",
+    );
   });
 
   it("collects and accepts Windows visual baselines without repository write authority", async () => {
@@ -421,25 +665,51 @@ describe("desktop package configuration", () => {
 
     const visual = workflow.jobs.visual;
     expect(visual["runs-on"]).toBe("windows-2025");
-    expect(visual.if).toBe(
-      "github.event.action != 'labeled' || " +
-        "github.event.label.name == 'accept-windows-visuals'",
-    );
+    expect(visual.outputs).toEqual({
+      "evidence-collected": "${{ steps.windows_evidence.outputs.collected }}",
+    });
+    expect(visual.if).toBeUndefined();
     expectWorkflowBootstrap(visual.steps);
     const evidenceCheckout = visual.steps.find(
       (step) => step.uses === "actions/checkout@v4",
     );
-    expect(evidenceCheckout?.with).toMatchObject({
-      ref: "${{ github.event.pull_request.head.sha }}",
+    expect(evidenceCheckout?.with).toEqual({
+      "persist-credentials": false,
+      ref: "${{ github.event.pull_request.head.sha || github.sha }}",
     });
-    const compare = visual.steps.find(
-      (step) => step.name === "Compare reviewed baselines or collect evidence",
+    const detect = visual.steps.find(
+      (step) => step.name === "Detect reviewed Windows baselines",
     );
-    expect(compare).toMatchObject({ shell: "pwsh" });
-    expect(compare?.env).toBeUndefined();
-    expect(compare?.run).toContain("pnpm test:visual");
-    expect(compare?.run).toContain("Missing reviewed windows visual baselines");
-    expect(compare?.run).toContain("-ne 31");
+    expect(detect).toMatchObject({ id: "reviewed_baseline", shell: "pwsh" });
+    expect(detect?.run).toContain("resources/visual-baselines/windows/manifest.json");
+    const gate = visual.steps.find(
+      (step) => step.name === "M3 gate: visual-windows",
+    );
+    expect(gate).toMatchObject({
+      env: {
+        ONEPIX_EVIDENCE_CANDIDATE:
+          "${{ github.event.pull_request.head.sha || github.sha }}",
+        ONEPIX_EVIDENCE_JOB_NAME: "Windows visual comparison",
+      },
+      if: "steps.reviewed_baseline.outputs.present == 'true'",
+      run: "pnpm m3:gate -- visual-windows",
+    });
+    const collect = visual.steps.find(
+      (step) => step.name === "Collect Windows visual evidence",
+    );
+    expect(collect).toMatchObject({
+      id: "windows_evidence",
+      if: "steps.reviewed_baseline.outputs.present != 'true'",
+      shell: "pwsh",
+    });
+    expect(collect?.env).toBeUndefined();
+    expect(collect?.run).toContain("pnpm test:visual");
+    expect(collect?.run).toContain("Missing reviewed windows visual baselines");
+    expect(collect?.run).toContain("-ne 31");
+    expect(collect?.run).toContain('"collected=true"');
+    expect(visual.steps.some((step) => step.uses?.startsWith("actions/attest@"))).toBe(
+      false,
+    );
     const evidenceUpload = visual.steps.find(
       (step) => step.name === "Upload Windows visual evidence",
     );
@@ -450,15 +720,28 @@ describe("desktop package configuration", () => {
     expect(String(evidenceUpload?.with?.path)).toContain(
       "test-results/playwright",
     );
+    expect(String(evidenceUpload?.with?.path)).toContain("test-results/m3/*.json");
     expect(String(evidenceUpload?.with?.path)).not.toContain(
       "resources/visual-baselines/windows",
+    );
+    const failClosed = visual.steps.find(
+      (step) => step.name === "Fail until Windows baselines are reviewed",
+    );
+    expect(failClosed).toMatchObject({
+      if: "steps.reviewed_baseline.outputs.present != 'true'",
+      run: "exit 1",
+    });
+    expect(visual.steps.indexOf(failClosed!)).toBe(
+      visual.steps.indexOf(evidenceUpload!) + 1,
     );
 
     const accept = workflow.jobs["reviewed-baseline-commit"];
     expect(accept["runs-on"]).toBe("windows-2025");
     expect(accept.needs).toBe("visual");
     expect(accept.if).toBe(
-      "needs.visual.result == 'success' && " +
+      "always() && " +
+        "needs.visual.result == 'failure' && " +
+        "needs.visual.outputs.evidence-collected == 'true' && " +
         "github.event.action == 'labeled' && " +
         "github.event.label.name == 'accept-windows-visuals' && " +
         "github.event.pull_request.head.repo.full_name == github.repository",
@@ -469,9 +752,9 @@ describe("desktop package configuration", () => {
     );
     expect(acceptedCheckout?.with).toEqual({
       "fetch-depth": 0,
+      "persist-credentials": false,
       ref: "${{ github.event.pull_request.head.sha }}",
     });
-    expect(acceptedCheckout?.with?.ref).toBe(evidenceCheckout?.with?.ref);
     const update = accept.steps.find(
       (step) => step.name === "Generate reviewed Windows baselines",
     );
@@ -684,6 +967,330 @@ ${cleanupScript}
     }
   });
 
+  it("rejects third-party runtime imports omitted from the sealed archive", async () => {
+    const fixture = await createArchiveFixture();
+
+    try {
+      await writeFile(
+        join(fixture.archiveSource, "out", "main", "index.js"),
+        'import "zod";\n',
+        "utf8",
+      );
+      await createPackage(fixture.archiveSource, fixture.archivePath);
+      await installPackagedResources(fixture.fixtureRoot);
+
+      await expect(
+        execFileAsync(process.execPath, [verifierPath, fixture.fixtureRoot], {
+          cwd: repositoryRoot,
+        }),
+      ).rejects.toMatchObject({
+        stderr: expect.stringMatching(
+          /unbundled third-party runtime import zod.*out\/main\/index\.js/iu,
+        ),
+      });
+    } finally {
+      await removeArchiveFixture(fixture);
+    }
+  }, 30_000);
+
+  it("rejects relative runtime imports whose sealed target is absent", async () => {
+    const fixture = await createArchiveFixture();
+
+    try {
+      await writeFile(
+        join(fixture.archiveSource, "out", "main", "index.js"),
+        'import "./missing.js";\n',
+        "utf8",
+      );
+      await createPackage(fixture.archiveSource, fixture.archivePath);
+      await installPackagedResources(fixture.fixtureRoot);
+
+      await expect(
+        execFileAsync(process.execPath, [verifierPath, fixture.fixtureRoot], {
+          cwd: repositoryRoot,
+        }),
+      ).rejects.toMatchObject({
+        stderr: expect.stringMatching(
+          /relative runtime import .*missing\.js.*out\/main\/index\.js/iu,
+        ),
+      });
+    } finally {
+      await removeArchiveFixture(fixture);
+    }
+  }, 30_000);
+
+  it.each([
+    ['module.require("zod");\n', "module.require"],
+    [
+      'import { createRequire } from "node:module";\n' +
+        'const load = createRequire(import.meta.url);\n' +
+        'load("zod");\n',
+      "createRequire alias",
+    ],
+    [
+      'import { createRequire } from "module";\n' +
+        'const load = createRequire(import.meta.url);\n' +
+        'load("zod");\n',
+      "createRequire legacy builtin alias",
+    ],
+    [
+      'const load = require("node:module").createRequire(__filename);\n' +
+        'load("zod");\n',
+      "chained createRequire",
+    ],
+    [
+      'const cr = require("module").createRequire;\n' +
+        'const load = cr(__filename);\n' +
+        'load("zod");\n',
+      "extracted createRequire property",
+    ],
+    [
+      'import mod from "node:module";\n' +
+        'const cr = mod.createRequire;\n' +
+        'const load = cr(import.meta.url);\n' +
+        'load("zod");\n',
+      "imported namespace createRequire property",
+    ],
+    [
+      'import * as mod from "node:module";\n' +
+        'const { createRequire: cr } = mod;\n' +
+        'const load = cr(import.meta.url);\n' +
+        'load("zod");\n',
+      "destructured namespace createRequire property",
+    ],
+    [
+      'import * as mod from "node:module";\n' +
+        'const mod2 = mod;\n' +
+        'const cr = mod2.createRequire;\n' +
+        'const load = cr(import.meta.url);\n' +
+        'load("zod");\n',
+      "aliased module namespace createRequire property",
+    ],
+    [
+      'const mod = require("node:module");\n' +
+        'const load = (0, mod.createRequire)(__filename);\n' +
+        'load("zod");\n',
+      "sequence-wrapped createRequire factory",
+    ],
+    [
+      'import { createRequire } from "node:module";\n' +
+        'const load = createRequire(import.meta.url);\n' +
+        '(0, load)("zod");\n',
+      "sequence-wrapped runtime loader",
+    ],
+    [
+      'import { createRequire } from "node:module";\n' +
+        'createRequire(import.meta.url)("zod");\n',
+      "immediately invoked createRequire loader",
+    ],
+    [
+      'const mod = __toESM(require("node:module"));\n' +
+        'const load = mod.createRequire(__filename);\n' +
+        'load("zod");\n',
+      "esbuild namespace interop",
+    ],
+    [
+      'const mod = __toESM(require("node:module"));\n' +
+        'const load = mod.default.createRequire(__filename);\n' +
+        'load("zod");\n',
+      "esbuild default interop",
+    ],
+    [
+      'import { createRequire } from "node:module";\n' +
+        'let load;\n' +
+        'load = createRequire(import.meta.url);\n' +
+        'load("zod");\n',
+      "assigned runtime loader",
+    ],
+    [
+      'const { createRequire } = await import("node:module");\n' +
+        'const load = createRequire(import.meta.url);\n' +
+        'load("zod");\n',
+      "dynamic module namespace destructuring",
+    ],
+    [
+      'const load = process.getBuiltinModule("node:module").createRequire(__filename);\n' +
+        'load("zod");\n',
+      "process builtin module namespace",
+    ],
+    ['module["re" + "quire"]("zod");\n', "computed module.require"],
+    [
+      'const mod = require("node:module");\n' +
+        'mod[`createRequire`](__filename)("zod");\n',
+      "computed createRequire property",
+    ],
+  ])("rejects unbundled dependencies loaded through %s", async (source) => {
+    const fixture = await createArchiveFixture();
+
+    try {
+      await writeFile(
+        join(fixture.archiveSource, "out", "main", "index.js"),
+        source,
+        "utf8",
+      );
+      await createPackage(fixture.archiveSource, fixture.archivePath);
+      await installPackagedResources(fixture.fixtureRoot);
+
+      await expect(
+        execFileAsync(process.execPath, [verifierPath, fixture.fixtureRoot], {
+          cwd: repositoryRoot,
+        }),
+      ).rejects.toMatchObject({
+        stderr: expect.stringMatching(
+          /unbundled third-party runtime import zod.*out\/main\/index\.js/iu,
+        ),
+      });
+    } finally {
+      await removeArchiveFixture(fixture);
+    }
+  }, 30_000);
+
+  it("fails closed for createRequire on an unresolved namespace", async () => {
+    const fixture = await createArchiveFixture();
+
+    try {
+      await writeFile(
+        join(fixture.archiveSource, "out", "main", "index.js"),
+        'const load = unknownNamespace.createRequire(__filename);\nload("zod");\n',
+        "utf8",
+      );
+      await createPackage(fixture.archiveSource, fixture.archivePath);
+      await installPackagedResources(fixture.fixtureRoot);
+
+      await expect(
+        execFileAsync(process.execPath, [verifierPath, fixture.fixtureRoot], {
+          cwd: repositoryRoot,
+        }),
+      ).rejects.toMatchObject({
+        stderr: expect.stringMatching(/unresolved createRequire namespace/iu),
+      });
+    } finally {
+      await removeArchiveFixture(fixture);
+    }
+  }, 30_000);
+
+  it.each([
+    [
+      'const { createRequire: cr } = unknownNamespace;\n' +
+        'const load = cr(__filename);\nload("zod");\n',
+      "unknown namespace destructuring",
+    ],
+    [
+      'const { createRequire: cr = fallback } = require("node:module");\n' +
+        'const load = cr(__filename);\nload("zod");\n',
+      "destructuring default",
+    ],
+    [
+      'const mod = __importDefault(require("node:module"));\n' +
+        'const { createRequire: cr } = mod.default;\n' +
+        'const load = cr(__filename);\nload("zod");\n',
+      "default interop destructuring",
+    ],
+    [
+      'const mod = require("node:module");\n' +
+        'const load = mod?.createRequire(__filename);\nload("zod");\n',
+      "optional factory member",
+    ],
+    [
+      'const mod = require("node:module");\n' +
+        'const load = mod.createRequire.call(null, __filename);\nload("zod");\n',
+      "factory call adapter",
+    ],
+    [
+      'const mod = require("node:module");\n' +
+        'const cr = mod.createRequire.bind(mod);\n' +
+        'const load = cr(__filename);\nload("zod");\n',
+      "factory bind adapter",
+    ],
+    [
+      'const { default: { createRequire: cr } } =\n' +
+        '  __importDefault(require("node:module"));\n' +
+        'cr(__filename)("zod");\n',
+      "nested default interop destructuring",
+    ],
+  ])("fails closed for unsupported createRequire flow: %s", async (source) => {
+    const fixture = await createArchiveFixture();
+
+    try {
+      await writeFile(
+        join(fixture.archiveSource, "out", "main", "index.js"),
+        source,
+        "utf8",
+      );
+      await createPackage(fixture.archiveSource, fixture.archivePath);
+      await installPackagedResources(fixture.fixtureRoot);
+
+      await expect(
+        execFileAsync(process.execPath, [verifierPath, fixture.fixtureRoot], {
+          cwd: repositoryRoot,
+        }),
+      ).rejects.toMatchObject({
+        stderr: expect.stringMatching(
+          /createRequire|unbundled third-party runtime import zod/iu,
+        ),
+      });
+    } finally {
+      await removeArchiveFixture(fixture);
+    }
+  }, 30_000);
+
+  it.each([
+    ['require.call(null, "zod");\n', "require.call"],
+    ['require.apply(null, ["zod"]);\n', "require.apply"],
+    ['require.bind(null)("zod");\n', "require.bind"],
+    ['require?.("zod");\n', "optional require"],
+    ['module?.require("zod");\n', "optional module.require"],
+    ['Reflect.apply(require, null, ["zod"]);\n', "Reflect.apply require"],
+    ['box.load = require;\nbox.load("zod");\n', "member require alias"],
+    ['module.exports = require;\nmodule.exports("zod");\n', "module exports require alias"],
+    [
+      'import { createRequire } from "node:module";\n' +
+        'box.load = createRequire(import.meta.url);\nbox.load("zod");\n',
+      "member createRequire loader alias",
+    ],
+    [
+      'import { createRequire } from "node:module";\n' +
+        'createRequire(import.meta.url).call(null, "zod");\n',
+      "created loader call adapter",
+    ],
+    [
+      'import { createRequire } from "node:module";\n' +
+        'createRequire(import.meta.url).bind(null)("zod");\n',
+      "created loader bind adapter",
+    ],
+    [
+      'import { createRequire } from "node:module";\n' +
+        'Reflect.apply(createRequire(import.meta.url), null, ["zod"]);\n',
+      "Reflect.apply created loader",
+    ],
+    [
+      'const { require: load } = module;\nload("zod");\n',
+      "module require destructuring",
+    ],
+  ])("fails closed for unsupported runtime loader flow: %s", async (source) => {
+    const fixture = await createArchiveFixture();
+
+    try {
+      await writeFile(
+        join(fixture.archiveSource, "out", "main", "index.js"),
+        source,
+        "utf8",
+      );
+      await createPackage(fixture.archiveSource, fixture.archivePath);
+      await installPackagedResources(fixture.fixtureRoot);
+
+      await expect(
+        execFileAsync(process.execPath, [verifierPath, fixture.fixtureRoot], {
+          cwd: repositoryRoot,
+        }),
+      ).rejects.toMatchObject({
+        stderr: expect.stringMatching(/runtime loader/iu),
+      });
+    } finally {
+      await removeArchiveFixture(fixture);
+    }
+  }, 30_000);
+
   it("does not treat third-party license prose as a Python invocation", async () => {
     const fixtureRoot = await mkdtemp(join(tmpdir(), "onepix-package-contract-"));
     const archiveSource = await mkdtemp(join(tmpdir(), "onepix-asar-contract-"));
@@ -707,6 +1314,7 @@ ${cleanupScript}
       ),
     ]);
     await createPackage(archiveSource, archivePath);
+    await installPackagedResources(fixtureRoot);
 
     try {
       await expect(
@@ -721,6 +1329,90 @@ ${cleanupScript}
         rm(fixtureRoot, { force: true, recursive: true }),
         rm(archiveSource, { force: true, recursive: true }),
       ]);
+    }
+  }, 30_000);
+
+  it("requires the packaged FFmpeg pair even when PATH contains a valid runtime", async () => {
+    const fixture = await createArchiveFixture();
+    const target = `${process.platform}-${process.arch}`;
+    try {
+      await expect(
+        execFileAsync(process.execPath, [verifierPath, fixture.fixtureRoot], {
+          cwd: repositoryRoot,
+          env: {
+            ...process.env,
+            PATH: join(repositoryRoot, ".cache", "ffmpeg", target),
+          },
+        }),
+      ).rejects.toMatchObject({
+        stderr: expect.stringMatching(/packaged.*FFmpeg|FFmpeg.*missing|ffmpeg.*directory/iu),
+      });
+    } finally {
+      await removeArchiveFixture(fixture);
+    }
+  });
+
+  it("rejects extra FFmpeg files and tampered third-party evidence", async () => {
+    const fixture = await createArchiveFixture();
+    const packagedResources = join(fixture.fixtureRoot, "resources");
+    await installPackagedResources(fixture.fixtureRoot);
+    const extraExecutable = join(
+      packagedResources,
+      "ffmpeg",
+      process.platform === "win32" ? "ffplay.exe" : "ffplay",
+    );
+    try {
+      await writeFile(extraExecutable, "unexpected executable", "utf8");
+      await expect(
+        execFileAsync(process.execPath, [verifierPath, fixture.fixtureRoot], {
+          cwd: repositoryRoot,
+        }),
+      ).rejects.toMatchObject({
+        stderr: expect.stringMatching(/FFmpeg.*(?:file set|inventory|unexpected)/iu),
+      });
+
+      await rm(extraExecutable);
+      await writeFile(
+        join(packagedResources, "third-party", "ffmpeg", "NOTICE.md"),
+        "tampered notice\n",
+        "utf8",
+      );
+      await expect(
+        execFileAsync(process.execPath, [verifierPath, fixture.fixtureRoot], {
+          cwd: repositoryRoot,
+        }),
+      ).rejects.toMatchObject({
+        stderr: expect.stringMatching(/third-party FFmpeg|NOTICE|evidence/iu),
+      });
+    } finally {
+      await removeArchiveFixture(fixture);
+    }
+  });
+
+  it("rejects a tampered packaged production template manifest", async () => {
+    const fixture = await createArchiveFixture();
+    await installPackagedResources(fixture.fixtureRoot);
+    const manifest = join(
+      fixture.fixtureRoot,
+      "resources",
+      "templates",
+      "builtin",
+      "onepix.1080x1080.image-minimal-framed",
+      "1.0.0",
+      "5f04473cd94b98d5c91e00b7332704b01cbb47d6f63d1342ac1423afcc47df2e",
+      "manifest.json",
+    );
+    try {
+      await writeFile(manifest, "{}\n", "utf8");
+      await expect(
+        execFileAsync(process.execPath, [verifierPath, fixture.fixtureRoot], {
+          cwd: repositoryRoot,
+        }),
+      ).rejects.toMatchObject({
+        stderr: expect.stringMatching(/production templates|template manifest|template.*source/iu),
+      });
+    } finally {
+      await removeArchiveFixture(fixture);
     }
   });
 
@@ -886,6 +1578,22 @@ ${cleanupScript}
         }),
       ).rejects.toMatchObject({
         stderr: expect.stringMatching(/(?:unable|failed|missing|read|extract|archive)/iu),
+      });
+    } finally {
+      await removeArchiveFixture(fixture);
+    }
+  });
+
+  it("rejects bytes appended after the sealed ASAR payload", async () => {
+    const fixture = await createArchiveFixture();
+    await appendFile(fixture.archivePath, "hidden payload", "utf8");
+    try {
+      await expect(
+        execFileAsync(process.execPath, [verifierPath, fixture.fixtureRoot], {
+          cwd: repositoryRoot,
+        }),
+      ).rejects.toMatchObject({
+        stderr: expect.stringMatching(/archive.*(?:size|trailing|sealed)/iu),
       });
     } finally {
       await removeArchiveFixture(fixture);

@@ -1,6 +1,10 @@
 name: Windows template visual evidence
 
 on:
+  push:
+    branches:
+      - main
+      - codex/**
   pull_request:
     types:
       - opened
@@ -18,16 +22,16 @@ env:
 
 jobs:
   visual:
-    if: >-
-      github.event.action != 'labeled' ||
-      github.event.label.name == 'accept-windows-visuals'
     name: Windows visual comparison
     runs-on: windows-2025
     timeout-minutes: 20
+    outputs:
+      evidence-collected: ${{ steps.windows_evidence.outputs.collected }}
     steps:
       - uses: actions/checkout@v4
         with:
-          ref: ${{ github.event.pull_request.head.sha }}
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
       - uses: actions/setup-node@v4
         with:
           node-version: "24"
@@ -37,19 +41,30 @@ jobs:
         run: pnpm install --frozen-lockfile
       - name: Install Electron binary
         run: pnpm electron:install
-      - name: Compare reviewed baselines or collect evidence
+      - name: Detect reviewed Windows baselines
+        id: reviewed_baseline
+        shell: pwsh
+        run: |
+          if (Test-Path resources/visual-baselines/windows/manifest.json) {
+            "present=true" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
+          } else {
+            "present=false" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
+          }
+      - name: "M3 gate: visual-windows"
+        if: steps.reviewed_baseline.outputs.present == 'true'
+        env:
+          ONEPIX_EVIDENCE_CANDIDATE: ${{ github.event.pull_request.head.sha || github.sha }}
+          ONEPIX_EVIDENCE_JOB_NAME: Windows visual comparison
+        run: pnpm m3:gate -- visual-windows
+      - name: Collect Windows visual evidence
+        id: windows_evidence
+        if: steps.reviewed_baseline.outputs.present != 'true'
         shell: pwsh
         run: |
           New-Item -ItemType Directory -Force -Path test-results | Out-Null
           pnpm test:visual 2>&1 |
             Tee-Object -FilePath test-results/windows-visual.log
           $visualExit = $LASTEXITCODE
-          $hasBaseline = Test-Path resources/visual-baselines/windows/manifest.json
-
-          if ($hasBaseline) {
-            if ($visualExit -ne 0) { exit $visualExit }
-            exit 0
-          }
           if ($visualExit -eq 0) {
             throw "Visual comparison passed without a reviewed Windows baseline"
           }
@@ -68,6 +83,8 @@ jobs:
           if ($actuals.Count -ne 31) {
             throw "Expected 31 Windows visual evidence PNGs, found $($actuals.Count)"
           }
+          "collected=true" |
+            Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
           Write-Output "Collected 31 Windows PNGs for explicit review"
       - name: Upload Windows visual evidence
         if: always()
@@ -75,15 +92,21 @@ jobs:
         with:
           name: onepix-windows-visual-evidence-${{ github.run_id }}
           path: |
+            test-results/m3/*.json
             test-results/windows-visual.log
             test-results/playwright/**/actual/*.png
             test-results/playwright/**/result.json
           if-no-files-found: error
+      - name: Fail until Windows baselines are reviewed
+        if: steps.reviewed_baseline.outputs.present != 'true'
+        run: exit 1
 
   reviewed-baseline-commit:
     needs: visual
     if: >-
-      needs.visual.result == 'success' &&
+      always() &&
+      needs.visual.result == 'failure' &&
+      needs.visual.outputs.evidence-collected == 'true' &&
       github.event.action == 'labeled' &&
       github.event.label.name == 'accept-windows-visuals' &&
       github.event.pull_request.head.repo.full_name == github.repository
@@ -95,6 +118,7 @@ jobs:
         with:
           fetch-depth: 0
           ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
       - uses: actions/setup-node@v4
         with:
           node-version: "24"

@@ -14,10 +14,6 @@ files:
   - "!node_modules/**"
 
 extraResources:
-  - from: ../../resources/templates
-    to: templates
-    filter:
-      - "**/*"
   - from: ../../resources/fonts
     to: licenses/fonts
     filter:
@@ -26,9 +22,23 @@ extraResources:
 
 mac:
   identity: null
+  extraResources:
+    - from: ../../.cache/ffmpeg/darwin-${arch}
+      to: ffmpeg
+    - from: ../../resources/templates
+      to: templates
+    - from: ../../resources/third-party/ffmpeg
+      to: third-party/ffmpeg
   target:
     - target: dmg
 
 win:
+  extraResources:
+    - from: ../../.cache/ffmpeg/win32-${arch}
+      to: ffmpeg
+    - from: ../../resources/templates
+      to: templates
+    - from: ../../resources/third-party/ffmpeg
+      to: third-party/ffmpeg
   target:
     - target: nsis

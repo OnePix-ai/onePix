@@ -1,11 +1,16 @@
+import { createHash } from "node:crypto";
+import { execFile, spawn } from "node:child_process";
 import { statSync } from "node:fs";
 import { lstat, mkdtemp, readdir, readFile, rm, stat } from "node:fs/promises";
+import { isBuiltin } from "node:module";
 import { tmpdir } from "node:os";
-import { basename, dirname, join, relative, resolve, sep } from "node:path";
-import { spawn } from "node:child_process";
+import { basename, dirname, join, posix, relative, resolve, sep } from "node:path";
+import { promisify } from "node:util";
 import { fileURLToPath } from "node:url";
 
 import { extractFile, getRawHeader, listPackage } from "@electron/asar";
+import { parse as parseJavaScript } from "@babel/parser";
+import { build as buildWithEsbuild } from "esbuild";
 
 const REQUIRED_ASAR_ENTRIES = [
   "package.json",
@@ -60,6 +65,54 @@ const EXPECTED_API_KEYS = ["dialog", "health", "settings", "task", "templates"];
 const scriptPath = fileURLToPath(import.meta.url);
 const repositoryRoot = resolve(dirname(scriptPath), "..");
 const sourceResourcesRoot = join(repositoryRoot, "resources");
+const runtimeVerifierPath = join(repositoryRoot, "scripts", "verify-ffmpeg-runtime.mjs");
+const execFileAsync = promisify(execFile);
+const {
+  computeTemplateBundleDigest,
+  parseTemplateManifest,
+} = await loadResourceValidators();
+const REQUIRED_FFMPEG_EVIDENCE_FILES = Object.freeze([
+  "GPL-3.0.txt",
+  "NOTICE.md",
+  "SOURCE.md",
+  "build/macos-405af6c.json",
+  "build/windows-gyan-8.0.1.json",
+  "source-manifest.json",
+]);
+
+async function loadResourceValidators() {
+  const result = await buildWithEsbuild({
+    bundle: true,
+    format: "esm",
+    logLevel: "silent",
+    platform: "node",
+    stdin: {
+      contents: [
+        'export { computeTemplateBundleDigest } from "./packages/resources/src/template-bundle/digest.ts";',
+        'export { parseTemplateManifest } from "./packages/resources/src/template-bundle/schema.ts";',
+      ].join("\n"),
+      loader: "ts",
+      resolveDir: repositoryRoot,
+      sourcefile: "onepix-package-resource-validators.ts",
+    },
+    target: "node24",
+    write: false,
+  });
+  const output = result.outputFiles?.[0]?.contents;
+  if (output === undefined || result.outputFiles.length !== 1) {
+    throw new Error("Unable to bundle package resource validators");
+  }
+  const module = await import(
+    `data:text/javascript;base64,${Buffer.from(output).toString("base64")}`
+  );
+  if (
+    typeof module.computeTemplateBundleDigest !== "function" ||
+    typeof module.parseTemplateManifest !== "function"
+  ) {
+    throw new Error("Bundled package resource validators have invalid exports");
+  }
+  return module;
+}
 
 function compareUtf8(left, right) {
   return Buffer.compare(Buffer.from(left, "utf8"), Buffer.from(right, "utf8"));
@@ -98,6 +151,13 @@ async function verifyPackage(packageRoot, expectedArchive) {
     const unpackedFiles = inspectAsar(archivePath, packageRoot, failures);
     await inspectAsarUnpacked(archivePath, packageRoot, failures, unpackedFiles);
   }
+  if (archives.length === 1) {
+    try {
+      await verifyPackagedM3Resources(dirname(archives[0]));
+    } catch (error) {
+      failures.push(errorMessage(error));
+    }
+  }
 
   if (failures.length > 0) {
     throw new Error(`Package verification failed:\n${failures.map((failure) => `- ${failure}`).join("\n")}`);
@@ -110,9 +170,9 @@ function inspectAsar(archivePath, packageRoot, failures) {
   const rawHeader = getRawHeader(archivePath);
   const expectedArchiveSize = 8 + rawHeader.headerSize + packedExtent(rawHeader.header);
   const actualArchiveSize = statSync(archivePath).size;
-  if (actualArchiveSize < expectedArchiveSize) {
+  if (actualArchiveSize !== expectedArchiveSize) {
     failures.push(
-      `${archiveLabel}: archive is truncated (${actualArchiveSize} < ${expectedArchiveSize})`,
+      `${archiveLabel}: archive size is not sealed (${actualArchiveSize} != ${expectedArchiveSize})`,
     );
   }
   for (const linkPath of asarLinkPaths(rawHeader.header)) {
@@ -169,8 +229,29 @@ function inspectAsar(archivePath, packageRoot, failures) {
     }
     if (isTextPath(entry)) {
       try {
-        if (archiveEntryContainsPython(archivePath, lookupPath)) {
+        const contents = extractFile(archivePath, lookupPath).toString("utf8");
+        if (PYTHON_REFERENCE.test(contents)) {
           failures.push(`${archiveLabel}: forbidden Python invocation ${entry}`);
+        }
+        if (/\.(?:c|m)?js$/u.test(entry)) {
+          for (const specifier of runtimeImportsFromSource(contents)) {
+            if (specifier.startsWith("./") || specifier.startsWith("../")) {
+              const target = posix.normalize(posix.join(posix.dirname(entry), specifier));
+              if (
+                target.startsWith("../") ||
+                !lookupPaths.has(target) ||
+                !ALLOWED_ASAR_FILE.test(target)
+              ) {
+                failures.push(
+                  `${archiveLabel}: relative runtime import ${specifier} from ${entry} does not resolve to a sealed file`,
+                );
+              }
+            } else if (!isExternalPackagedRuntimeImport(specifier)) {
+              failures.push(
+                `${archiveLabel}: unbundled third-party runtime import ${specifier} in ${entry}`,
+              );
+            }
+          }
         }
       } catch (error) {
         failures.push(
@@ -180,6 +261,519 @@ function inspectAsar(archivePath, packageRoot, failures) {
     }
   }
   return unpackedFiles;
+}
+
+function runtimeImportsFromSource(source) {
+  // This guards trusted build output against accidental externalization. The
+  // sealed ASAR inventory is the authority boundary; this is not a JavaScript
+  // sandbox or a proof over adversarial, dynamically computed programs.
+  const imports = new Set();
+  const parsed = parseJavaScript(source, {
+    attachComment: false,
+    sourceType: "unambiguous",
+  });
+  const nodes = [];
+  const parents = new WeakMap();
+  const pending = [parsed.program];
+  while (pending.length > 0) {
+    const node = pending.pop();
+    nodes.push(node);
+    if (node.type === "ImportDeclaration" || node.type === "ExportAllDeclaration") {
+      imports.add(node.source.value);
+    } else if (node.type === "ExportNamedDeclaration" && node.source !== null) {
+      imports.add(node.source.value);
+    } else if (node.type === "ImportExpression") {
+      if (node.source.type !== "StringLiteral") {
+        throw new TypeError("Dynamic runtime imports must use string literals");
+      }
+      imports.add(node.source.value);
+    }
+
+    for (const value of Object.values(node)) {
+      if (Array.isArray(value)) {
+        for (const child of value) {
+          if (child !== null && typeof child === "object" && typeof child.type === "string") {
+            parents.set(child, node);
+            pending.push(child);
+          }
+        }
+      } else if (
+        value !== null &&
+        typeof value === "object" &&
+        typeof value.type === "string"
+      ) {
+        parents.set(value, node);
+        pending.push(value);
+      }
+    }
+  }
+
+  const createRequireFactories = new Set();
+  const nodeModuleNamespaces = new Set();
+  for (const node of nodes) {
+    if (
+      node.type === "ImportDeclaration" &&
+      isNodeModuleSpecifier(node.source.value)
+    ) {
+      for (const specifier of node.specifiers) {
+        if (
+          specifier.type === "ImportSpecifier" &&
+          importedName(specifier.imported) === "createRequire"
+        ) {
+          createRequireFactories.add(specifier.local.name);
+        } else if (
+          specifier.type === "ImportDefaultSpecifier" ||
+          specifier.type === "ImportNamespaceSpecifier"
+        ) {
+          nodeModuleNamespaces.add(specifier.local.name);
+        }
+      }
+    }
+    if (
+      node.type === "VariableDeclarator" &&
+      isNodeModuleRequire(node.init)
+    ) {
+      if (node.id.type === "Identifier") {
+        nodeModuleNamespaces.add(node.id.name);
+      } else if (node.id.type === "ObjectPattern") {
+        for (const property of node.id.properties) {
+          if (
+            property.type === "ObjectProperty" &&
+            importedName(property.key) === "createRequire" &&
+            property.value.type === "Identifier"
+          ) {
+            createRequireFactories.add(property.value.name);
+          }
+        }
+      }
+    }
+  }
+
+  const runtimeLoaders = new Set(["require"]);
+  let changed = true;
+  while (changed) {
+    changed = false;
+    for (const node of nodes) {
+      const binding = staticBinding(node);
+      if (binding === undefined) continue;
+      if (binding.target.type === "ObjectPattern") {
+        if (hasRuntimeRequireBinding(binding.target)) {
+          throw new TypeError("Runtime loader destructuring is forbidden");
+        }
+        if (hasNestedCreateRequireBinding(binding.target)) {
+          throw new TypeError("Nested createRequire destructuring is forbidden");
+        }
+        if (hasCreateRequireDefault(binding.target)) {
+          throw new TypeError("createRequire destructuring defaults are forbidden");
+        }
+        const hasCreateRequire = hasCreateRequireBinding(binding.target);
+        const knownNamespace = isNodeModuleNamespaceReference(
+          binding.value,
+          nodeModuleNamespaces,
+        );
+        if (hasCreateRequire && !knownNamespace) {
+          throw new TypeError("Unresolved createRequire namespace is forbidden");
+        }
+        if (knownNamespace) {
+          changed =
+            addCreateRequireBindings(binding.target, createRequireFactories) || changed;
+        }
+        continue;
+      }
+      if (binding.target.type !== "Identifier") continue;
+      if (
+        isNodeModuleNamespaceReference(binding.value, nodeModuleNamespaces) &&
+        !nodeModuleNamespaces.has(binding.target.name)
+      ) {
+        nodeModuleNamespaces.add(binding.target.name);
+        changed = true;
+      }
+      if (
+        isCreateRequireFactoryExpression(
+          binding.value,
+          createRequireFactories,
+          nodeModuleNamespaces,
+        ) &&
+        !createRequireFactories.has(binding.target.name)
+      ) {
+        createRequireFactories.add(binding.target.name);
+        changed = true;
+      }
+      if (
+        isRuntimeLoaderExpression(
+          binding.value,
+          runtimeLoaders,
+          createRequireFactories,
+          nodeModuleNamespaces,
+        ) &&
+        !runtimeLoaders.has(binding.target.name)
+      ) {
+        runtimeLoaders.add(binding.target.name);
+        changed = true;
+      }
+    }
+  }
+
+  validateLoaderUsage({
+    factories: createRequireFactories,
+    loaders: runtimeLoaders,
+    namespaces: nodeModuleNamespaces,
+    nodes,
+    parents,
+  });
+
+  for (const node of nodes) {
+    if (node.type !== "CallExpression") {
+      continue;
+    }
+    const callee = unwrapSequenceTail(node.callee);
+    const isDynamicImport = callee.type === "Import";
+    const isRuntimeLoad = isRuntimeLoaderExpression(
+      callee,
+      runtimeLoaders,
+      createRequireFactories,
+      nodeModuleNamespaces,
+    );
+    if (!isDynamicImport && !isRuntimeLoad) {
+      continue;
+    }
+    const [specifier] = node.arguments;
+    if (specifier?.type !== "StringLiteral") {
+      throw new TypeError(
+        `${isRuntimeLoad ? "Runtime requires" : "Dynamic runtime imports"} must use string literals`,
+      );
+    }
+    imports.add(specifier.value);
+  }
+  return [...imports].sort(compareUtf8);
+}
+
+function importedName(node) {
+  return node.type === "Identifier" ? node.name : staticString(node);
+}
+
+function memberPropertyName(node) {
+  if (!node.computed && node.property.type === "Identifier") {
+    return node.property.name;
+  }
+  return node.computed ? staticString(node.property) : undefined;
+}
+
+function staticString(node) {
+  if (node?.type === "StringLiteral") return node.value;
+  if (
+    node?.type === "TemplateLiteral" &&
+    node.expressions.length === 0 &&
+    node.quasis.length === 1
+  ) {
+    return node.quasis[0].value.cooked ?? node.quasis[0].value.raw;
+  }
+  if (node?.type === "BinaryExpression" && node.operator === "+") {
+    const left = staticString(node.left);
+    const right = staticString(node.right);
+    return left === undefined || right === undefined ? undefined : `${left}${right}`;
+  }
+  return undefined;
+}
+
+function isNodeModuleRequire(node) {
+  const callee = node?.type === "CallExpression"
+    ? unwrapSequenceTail(node.callee)
+    : undefined;
+  return (
+    node?.type === "CallExpression" &&
+    callee?.type === "Identifier" &&
+    callee.name === "require" &&
+    node.arguments.length === 1 &&
+    node.arguments[0]?.type === "StringLiteral" &&
+    isNodeModuleSpecifier(node.arguments[0].value)
+  );
+}
+
+function isNodeModuleSpecifier(value) {
+  return value === "module" || value === "node:module";
+}
+
+function isCreateRequireCall(node, factories, namespaces) {
+  if (node?.type !== "CallExpression") {
+    return false;
+  }
+  const callee = unwrapSequenceTail(node.callee);
+  return isCreateRequireFactoryExpression(callee, factories, namespaces);
+}
+
+function isCreateRequireFactoryExpression(node, factories, namespaces) {
+  const reference = unwrapSequenceTail(node);
+  return (
+    (reference?.type === "Identifier" && factories.has(reference.name)) ||
+    (reference?.type === "MemberExpression" &&
+      memberPropertyName(reference) === "createRequire" &&
+      isNodeModuleNamespaceReference(reference.object, namespaces))
+  );
+}
+
+function isNodeModuleNamespaceReference(node, namespaces) {
+  const reference = unwrapSequenceTail(node);
+  if (reference?.type === "AwaitExpression") {
+    return isNodeModuleNamespaceReference(reference.argument, namespaces);
+  }
+  if (reference?.type === "Identifier") return namespaces.has(reference.name);
+  if (isNodeModuleRequire(reference) || isNodeModuleImport(reference)) return true;
+  if (isProcessGetBuiltinModuleCall(reference)) return true;
+  if (
+    reference?.type === "MemberExpression" &&
+    memberPropertyName(reference) === "default"
+  ) {
+    return isNodeModuleNamespaceReference(reference.object, namespaces);
+  }
+  return (
+    reference?.type === "CallExpression" &&
+    isModuleInteropWrapper(reference.callee) &&
+    isNodeModuleNamespaceReference(reference.arguments[0], namespaces)
+  );
+}
+
+function addCreateRequireBindings(pattern, factories) {
+  let changed = false;
+  for (const property of pattern.properties) {
+    if (
+      property.type === "ObjectProperty" &&
+      importedName(property.key) === "createRequire" &&
+      property.value.type === "Identifier" &&
+      !factories.has(property.value.name)
+    ) {
+      factories.add(property.value.name);
+      changed = true;
+    }
+  }
+  return changed;
+}
+
+function hasCreateRequireBinding(pattern) {
+  return pattern.properties.some((property) =>
+    property.type === "ObjectProperty" &&
+    importedName(property.key) === "createRequire"
+  );
+}
+
+function hasCreateRequireDefault(pattern) {
+  return patternProperties(pattern).some(({ name, value }) =>
+    name === "createRequire" && value.type === "AssignmentPattern"
+  );
+}
+
+function hasNestedCreateRequireBinding(pattern) {
+  return pattern.properties.some((property) => {
+    if (property.type !== "ObjectProperty") return false;
+    const nested = nestedObjectPattern(property.value);
+    return nested !== undefined &&
+      (hasCreateRequireBinding(nested) || hasNestedCreateRequireBinding(nested));
+  });
+}
+
+function hasRuntimeRequireBinding(pattern) {
+  return patternProperties(pattern).some(({ name }) => name === "require");
+}
+
+function patternProperties(pattern) {
+  const properties = [];
+  for (const property of pattern.properties) {
+    if (property.type !== "ObjectProperty") continue;
+    properties.push({ name: importedName(property.key), value: property.value });
+    const nested = nestedObjectPattern(property.value);
+    if (nested !== undefined) properties.push(...patternProperties(nested));
+  }
+  return properties;
+}
+
+function nestedObjectPattern(node) {
+  if (node.type === "ObjectPattern") return node;
+  return node.type === "AssignmentPattern" && node.left.type === "ObjectPattern"
+    ? node.left
+    : undefined;
+}
+
+function isRuntimeLoaderExpression(node, loaders, factories, namespaces) {
+  const reference = unwrapSequenceTail(node);
+  return (
+    (reference?.type === "Identifier" && loaders.has(reference.name)) ||
+    (reference?.type === "MemberExpression" &&
+      memberPropertyName(reference) === "require") ||
+    isCreateRequireCall(reference, factories, namespaces)
+  );
+}
+
+function staticBinding(node) {
+  if (node.type === "VariableDeclarator") {
+    return { target: node.id, value: node.init };
+  }
+  if (node.type === "AssignmentExpression" && node.operator === "=") {
+    return { target: node.left, value: node.right };
+  }
+  return undefined;
+}
+
+function isNodeModuleImport(node) {
+  return (
+    (node?.type === "ImportExpression" &&
+      node.source.type === "StringLiteral" &&
+      isNodeModuleSpecifier(node.source.value)) ||
+    (node?.type === "CallExpression" &&
+      unwrapSequenceTail(node.callee).type === "Import" &&
+      node.arguments.length === 1 &&
+      node.arguments[0]?.type === "StringLiteral" &&
+      isNodeModuleSpecifier(node.arguments[0].value))
+  );
+}
+
+function isProcessGetBuiltinModuleAccess(node) {
+  return (
+    node?.type === "MemberExpression" &&
+    node.object.type === "Identifier" &&
+    node.object.name === "process" &&
+    memberPropertyName(node) === "getBuiltinModule"
+  );
+}
+
+function isProcessGetBuiltinModuleCall(node) {
+  return (
+    node?.type === "CallExpression" &&
+    isProcessGetBuiltinModuleAccess(unwrapSequenceTail(node.callee)) &&
+    node.arguments.length === 1 &&
+    node.arguments[0]?.type === "StringLiteral" &&
+    isNodeModuleSpecifier(node.arguments[0].value)
+  );
+}
+
+function isModuleInteropWrapper(node) {
+  const callee = unwrapSequenceTail(node);
+  const name = callee?.type === "Identifier"
+    ? callee.name
+    : callee?.type === "MemberExpression"
+      ? memberPropertyName(callee)
+      : undefined;
+  return name === "__toESM" ||
+    name === "__importStar" ||
+    name === "__importDefault" ||
+    name === "_interopRequireWildcard" ||
+    name === "interopRequireWildcard" ||
+    name === "_interopRequireDefault" ||
+    name === "interopRequireDefault";
+}
+
+function validateLoaderUsage({ factories, loaders, namespaces, nodes, parents }) {
+  for (const node of nodes) {
+    if (isProcessGetBuiltinModuleAccess(node)) {
+      const parent = parents.get(node);
+      const [specifier] = parent?.type === "CallExpression" && parent.callee === node
+        ? parent.arguments
+        : [];
+      if (specifier?.type !== "StringLiteral") {
+        throw new TypeError("process.getBuiltinModule must use a string literal");
+      }
+    }
+
+    if (isMemberLike(node) && memberPropertyName(node) === "createRequire") {
+      if (
+        node.type !== "MemberExpression" ||
+        !isNodeModuleNamespaceReference(node.object, namespaces)
+      ) {
+        throw new TypeError("Unresolved createRequire namespace is forbidden");
+      }
+      if (!isDirectCapabilityUse(node, parents)) {
+        throw new TypeError("createRequire call adapters are forbidden");
+      }
+    }
+
+    if (isMemberLike(node) && memberPropertyName(node) === "require") {
+      if (node.type !== "MemberExpression" || !isDirectCapabilityUse(node, parents)) {
+        throw new TypeError("Runtime loader call adapters are forbidden");
+      }
+    }
+
+    if (
+      node.type === "CallExpression" &&
+      isCreateRequireCall(node, factories, namespaces) &&
+      !isDirectCapabilityUse(node, parents)
+    ) {
+      throw new TypeError("Runtime loader call adapters are forbidden");
+    }
+
+    if (node.type !== "Identifier" || !isIdentifierReference(node, parents)) {
+      continue;
+    }
+    if (factories.has(node.name) && !isDirectCapabilityUse(node, parents)) {
+      throw new TypeError("createRequire call adapters are forbidden");
+    }
+    if (loaders.has(node.name) && !isDirectCapabilityUse(node, parents)) {
+      throw new TypeError("Runtime loader call adapters are forbidden");
+    }
+  }
+}
+
+function isMemberLike(node) {
+  return node?.type === "MemberExpression" || node?.type === "OptionalMemberExpression";
+}
+
+function isDirectCapabilityUse(node, parents) {
+  let reference = node;
+  let parent = parents.get(reference);
+  while (parent?.type === "SequenceExpression") {
+    if (parent.expressions.at(-1) !== reference) return false;
+    reference = parent;
+    parent = parents.get(reference);
+  }
+  if (parent?.type === "CallExpression" && parent.callee === reference) {
+    return true;
+  }
+  const binding = parent === undefined ? undefined : staticBinding(parent);
+  return binding?.value === reference && binding.target.type === "Identifier";
+}
+
+function isIdentifierReference(node, parents) {
+  const parent = parents.get(node);
+  if (parent === undefined) return true;
+  if (
+    (isMemberLike(parent) && parent.property === node && !parent.computed) ||
+    (parent.type === "ObjectProperty" && parent.key === node && !parent.computed) ||
+    parent.type === "ImportSpecifier" ||
+    parent.type === "ImportDefaultSpecifier" ||
+    parent.type === "ImportNamespaceSpecifier"
+  ) {
+    return false;
+  }
+  if (
+    (parent.type === "VariableDeclarator" && parent.id === node) ||
+    (parent.type === "AssignmentExpression" && parent.left === node) ||
+    (parent.type === "AssignmentPattern" && parent.left === node) ||
+    ((parent.type === "FunctionDeclaration" ||
+      parent.type === "FunctionExpression" ||
+      parent.type === "ArrowFunctionExpression") &&
+      (parent.id === node || parent.params.includes(node)))
+  ) {
+    return false;
+  }
+  if (parent.type === "ObjectProperty" && parent.value === node) {
+    return parents.get(parent)?.type !== "ObjectPattern";
+  }
+  return true;
+}
+
+function unwrapSequenceTail(node) {
+  let current = node;
+  while (current?.type === "SequenceExpression") {
+    const tail = current.expressions.at(-1);
+    if (tail === undefined) break;
+    current = tail;
+  }
+  return current;
+}
+
+function isExternalPackagedRuntimeImport(specifier) {
+  return (
+    isBuiltin(specifier) ||
+    specifier === "electron"
+  );
 }
 
 function packedExtent(entry) {
@@ -401,10 +995,6 @@ function isTextPath(path) {
   return TEXT_EXTENSIONS.has(extension);
 }
 
-function archiveEntryContainsPython(archivePath, entry) {
-  return PYTHON_REFERENCE.test(extractFile(archivePath, entry).toString("utf8"));
-}
-
 async function fileContainsPython(path) {
   const contents = await readFile(path, "utf8");
   return PYTHON_REFERENCE.test(contents);
@@ -414,12 +1004,185 @@ function errorMessage(error) {
   return error instanceof Error ? error.message : String(error);
 }
 
+async function verifyPackagedM3Resources(packagedResourcesRoot) {
+  const target = currentRuntimeTarget();
+  await verifyPackagedFfmpegFiles(packagedResourcesRoot, target);
+  await verifyPackagedTask16Resources(packagedResourcesRoot);
+  await verifyPackagedTemplateCatalog(join(packagedResourcesRoot, "templates"));
+  const packagedEvidenceRoot = join(packagedResourcesRoot, "third-party", "ffmpeg");
+  await compareResourceTrees(
+    join(sourceResourcesRoot, "third-party", "ffmpeg"),
+    packagedEvidenceRoot,
+    "third-party FFmpeg evidence",
+  );
+  await assertExactRegularFileSet(
+    packagedEvidenceRoot,
+    REQUIRED_FFMPEG_EVIDENCE_FILES,
+    "third-party FFmpeg evidence",
+  );
+  await executePackagedFfmpegVerification(packagedResourcesRoot, target);
+}
+
+function currentRuntimeTarget() {
+  const target = `${process.platform}-${process.arch}`;
+  if (!["darwin-arm64", "darwin-x64", "win32-x64"].includes(target)) {
+    throw new Error(`Unsupported packaged FFmpeg target: ${target}`);
+  }
+  return target;
+}
+
+async function verifyPackagedFfmpegFiles(packagedResourcesRoot, target) {
+  const ffmpegRoot = join(packagedResourcesRoot, "ffmpeg");
+  const executableNames = target === "win32-x64"
+    ? ["ffmpeg.exe", "ffprobe.exe"]
+    : ["ffmpeg", "ffprobe"];
+  await assertExactRegularFileSet(
+    ffmpegRoot,
+    [...executableNames, "manifest.json"],
+    "packaged FFmpeg directory",
+  );
+
+  const [sourceManifestBytes, packagedManifestBytes] = await Promise.all([
+    readFile(join(sourceResourcesRoot, "runtime", "ffmpeg", "manifest.json"), "utf8"),
+    readFile(join(ffmpegRoot, "manifest.json"), "utf8"),
+  ]);
+  let sourceManifest;
+  let packagedManifest;
+  try {
+    sourceManifest = JSON.parse(sourceManifestBytes);
+    packagedManifest = JSON.parse(packagedManifestBytes);
+  } catch (error) {
+    throw new Error(`Packaged FFmpeg manifest is invalid: ${errorMessage(error)}`);
+  }
+  const expectedSubset = {
+    ffmpegVersion: sourceManifest.ffmpegVersion,
+    record: sourceManifest.targets?.[target],
+    schemaVersion: sourceManifest.schemaVersion,
+    target,
+  };
+  if (stableJson(packagedManifest) !== stableJson(expectedSubset)) {
+    throw new Error("Packaged FFmpeg manifest differs from the reviewed target subset");
+  }
+}
+
+async function executePackagedFfmpegVerification(packagedResourcesRoot, target) {
+  try {
+    await execFileAsync(
+      process.execPath,
+      [
+        runtimeVerifierPath,
+        "--target",
+        target,
+        "--packaged-root",
+        packagedResourcesRoot,
+      ],
+      {
+        cwd: repositoryRoot,
+        maxBuffer: 4 * 1024 * 1024,
+        timeout: 120_000,
+      },
+    );
+  } catch (error) {
+    throw new Error(`Packaged FFmpeg runtime verification failed: ${errorMessage(error)}`);
+  }
+}
+
+async function assertExactRegularFileSet(root, expectedPaths, label) {
+  let entries;
+  try {
+    entries = await findFilesystemEntries(root);
+  } catch (error) {
+    throw new Error(`${label} is missing or unreadable: ${errorMessage(error)}`);
+  }
+  const actualPaths = entries
+    .map((entry) => normalizeArchiveEntry(relative(root, entry.path)))
+    .sort(compareUtf8);
+  const expected = [...expectedPaths].sort(compareUtf8);
+  if (
+    entries.some((entry) => entry.type !== "file") ||
+    JSON.stringify(actualPaths) !== JSON.stringify(expected)
+  ) {
+    throw new Error(`${label} has an unexpected file set: ${actualPaths.join(", ")}`);
+  }
+}
+
+async function verifyPackagedTemplateCatalog(templatesRoot) {
+  const manifestPaths = await findFiles(
+    join(templatesRoot, "builtin"),
+    (path) => basename(path) === "manifest.json",
+  );
+  if (manifestPaths.length !== 31) {
+    throw new Error(`Packaged template catalog must contain 31 manifests, found ${manifestPaths.length}`);
+  }
+
+  const identities = new Set();
+  const referencedBlobs = new Map();
+  for (const manifestPath of manifestPaths) {
+    let manifest;
+    try {
+      manifest = parseTemplateManifest(JSON.parse(await readFile(manifestPath, "utf8")));
+    } catch (error) {
+      throw new Error(`Packaged template manifest is invalid: ${errorMessage(error)}`);
+    }
+    const expectedManifestPath = join(
+      templatesRoot,
+      "builtin",
+      manifest.id,
+      manifest.version,
+      manifest.digest,
+      "manifest.json",
+    );
+    if (resolve(manifestPath) !== resolve(expectedManifestPath)) {
+      throw new Error(`Packaged template manifest path is not canonical: ${manifest.id}`);
+    }
+    const identity = `${manifest.id}\0${manifest.version}`;
+    if (identities.has(identity)) {
+      throw new Error(`Packaged template identity is duplicated: ${manifest.id}`);
+    }
+    identities.add(identity);
+    if (await computeTemplateBundleDigest(manifest) !== manifest.digest) {
+      throw new Error(`Packaged template digest is invalid: ${manifest.id}`);
+    }
+    for (const file of manifest.files) {
+      const previousSize = referencedBlobs.get(file.sha256);
+      if (previousSize !== undefined && previousSize !== file.size) {
+        throw new Error(`Packaged template blob size is contradictory: ${file.sha256}`);
+      }
+      referencedBlobs.set(file.sha256, file.size);
+    }
+  }
+
+  const blobRoot = join(templatesRoot, "blobs", "sha256");
+  const expectedBlobPaths = [...referencedBlobs.keys()].map(
+    (sha256) => `${sha256.slice(0, 2)}/${sha256}`,
+  );
+  await assertExactRegularFileSet(blobRoot, expectedBlobPaths, "packaged template blobs");
+  for (const [sha256, size] of referencedBlobs) {
+    const blob = await readFile(join(blobRoot, sha256.slice(0, 2), sha256));
+    if (blob.byteLength !== size || createHash("sha256").update(blob).digest("hex") !== sha256) {
+      throw new Error(`Packaged template blob failed verification: ${sha256}`);
+    }
+  }
+}
+
+function stableJson(value) {
+  if (Array.isArray(value)) {
+    return `[${value.map(stableJson).join(",")}]`;
+  }
+  if (value !== null && typeof value === "object") {
+    return `{${Object.keys(value)
+      .sort(compareUtf8)
+      .map((key) => `${JSON.stringify(key)}:${stableJson(value[key])}`)
+      .join(",")}}`;
+  }
+  return JSON.stringify(value);
+}
+
 async function smokeUnpackedApplication(packageRoot) {
   const executable = await findUnpackedExecutable(packageRoot);
   const archivePath = archiveForExecutable(executable);
   await verifyPackage(packageRoot, archivePath);
   const expectedTemplates = await readExpectedTemplateIdentities();
-  await verifyPackagedTask16Resources(dirname(archivePath));
   const profilePath = await mkdtemp(join(tmpdir(), "onepix-package-smoke-"));
   const output = [];
   let child;

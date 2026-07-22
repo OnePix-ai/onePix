@@ -1,4 +1,5 @@
-import { execFile } from "node:child_process";
+import { spawn, type ChildProcess } from "node:child_process";
+import { closeSync, openSync } from "node:fs";
 import { createServer as createHttpServer } from "node:http";
 import {
   mkdir,
@@ -11,16 +12,13 @@ import { createRequire } from "node:module";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
-import { promisify } from "node:util";
 import { fileURLToPath } from "node:url";
 
 import { expect, test } from "@playwright/test";
 import { build } from "vite";
 
 const require = createRequire(import.meta.url);
-const execFileAsync = promisify(execFile);
 const electronExecutable = require("electron") as string;
-const electronApp = dirname(dirname(dirname(electronExecutable)));
 const repositoryRoot = resolve(dirname(fileURLToPath(import.meta.url)), "../..");
 const fixtureEntry = join(
   repositoryRoot,
@@ -127,6 +125,84 @@ async function waitForResult(
   );
 }
 
+async function readResultAfterLaunch(
+  launch: Promise<unknown>,
+  resultPath: string,
+): Promise<FixtureResult> {
+  try {
+    const value = await launch;
+    try {
+      return JSON.parse(await readFile(resultPath, "utf8")) as FixtureResult;
+    } catch {
+      const output = value as { stderr?: unknown; stdout?: unknown };
+      throw new Error(
+        `Electron fixture exited without a result; stdout: ${String(output.stdout ?? "")}; ` +
+          `stderr: ${String(output.stderr ?? "")}`,
+      );
+    }
+  } catch (error) {
+    const output = error as { message?: unknown; stderr?: unknown; stdout?: unknown };
+    throw new Error(
+      `Electron fixture failed before producing a result: ${String(output.message ?? error)}; ` +
+        `stdout: ${String(output.stdout ?? "")}; stderr: ${String(output.stderr ?? "")}`,
+    );
+  }
+}
+
+function launchElectron(
+  args: readonly string[],
+  stdoutPath: string,
+  stderrPath: string,
+): { child: ChildProcess; completion: Promise<void> } {
+  const stdout = openSync(stdoutPath, "w");
+  const stderr = openSync(stderrPath, "w");
+  let child: ChildProcess;
+  try {
+    child = spawn(electronExecutable, [...args], {
+      detached: true,
+      env: { ...process.env, ELECTRON_ENABLE_LOGGING: "1" },
+      stdio: ["ignore", stdout, stderr],
+    });
+  } finally {
+    closeSync(stdout);
+    closeSync(stderr);
+  }
+  const completion = new Promise<void>((resolveCompletion, rejectCompletion) => {
+    child.once("error", rejectCompletion);
+    child.once("close", (code, signal) => {
+      if (code === 0) {
+        resolveCompletion();
+        return;
+      }
+      rejectCompletion(
+        new Error(`Electron fixture exited with code ${String(code)} and signal ${String(signal)}`),
+      );
+    });
+  });
+  return { child, completion };
+}
+
+function processGroupExists(child: ChildProcess): boolean {
+  if (child.pid === undefined) return false;
+  try {
+    process.kill(-child.pid, 0);
+    return true;
+  } catch (error) {
+    return (error as NodeJS.ErrnoException).code !== "ESRCH";
+  }
+}
+
+function signalProcessGroup(child: ChildProcess, signal: NodeJS.Signals): void {
+  if (child.pid === undefined) return;
+  try {
+    process.kill(-child.pid, signal);
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code !== "ESRCH" && !child.kill(signal)) {
+      throw error;
+    }
+  }
+}
+
 test("renders through a DPR1 isolated Session and denies every untrusted capability", async () => {
   test.setTimeout(90_000);
   test.skip(process.platform !== "darwin", "requires macOS Electron runtime");
@@ -138,7 +214,8 @@ test("renders through a DPR1 isolated Session and denies every untrusted capabil
   const stderrPath = join(outputRoot, "electron.stderr.log");
   const stdoutPath = join(outputRoot, "electron.stdout.log");
   const userDataRoot = join(outputRoot, "profile");
-  let launch: Promise<unknown> | undefined;
+  let electronChild: ChildProcess | undefined;
+  let launch: Promise<void> | undefined;
   let httpConnections = 0;
   let httpRequests = 0;
   let webSocketUpgrades = 0;
@@ -181,6 +258,7 @@ test("renders through a DPR1 isolated Session and denies every untrusted capabil
       },
       configFile: false,
       logLevel: "silent",
+      ssr: { noExternal: true },
     });
     await build({
       base: "./",
@@ -206,11 +284,7 @@ test("renders through a DPR1 isolated Session and denies every untrusted capabil
       root: renderHostRoot,
     });
 
-    launch = execFileAsync("/usr/bin/open", [
-      "-W",
-      "-n",
-      electronApp,
-      "--args",
+    const launched = launchElectron([
       join(mainOutput, "main.cjs"),
       resultPath,
       hostOutput,
@@ -219,13 +293,13 @@ test("renders through a DPR1 isolated Session and denies every untrusted capabil
       `ws://127.0.0.1:${httpPort}/socket`,
       userDataRoot,
       fixtureFont,
+    ], stdoutPath, stderrPath);
+    electronChild = launched.child;
+    launch = launched.completion;
+    const result = await Promise.race([
+      waitForResult(resultPath, progressPath, stdoutPath, stderrPath),
+      readResultAfterLaunch(launch, resultPath),
     ]);
-    const result = await waitForResult(
-      resultPath,
-      progressPath,
-      stdoutPath,
-      stderrPath,
-    );
     await launch;
 
     expect(result.fatal).toBeUndefined();
@@ -285,7 +359,14 @@ test("renders through a DPR1 isolated Session and denies every untrusted capabil
     });
   } finally {
     if (launch !== undefined) {
+      if (electronChild !== undefined && processGroupExists(electronChild)) {
+        signalProcessGroup(electronChild, "SIGTERM");
+      }
       await Promise.race([launch.catch(() => undefined), delay(5_000)]);
+      if (electronChild !== undefined && processGroupExists(electronChild)) {
+        signalProcessGroup(electronChild, "SIGKILL");
+        await Promise.race([launch.catch(() => undefined), delay(1_000)]);
+      }
     }
     await Promise.all([
       new Promise<void>((resolveClose) => httpServer.close(() => resolveClose())),

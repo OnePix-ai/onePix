@@ -1,10 +1,22 @@
 name: Desktop package evidence
 
 on:
+  workflow_dispatch:
+    inputs:
+      candidate_sha:
+        description: Exact main-branch commit SHA approved for public distribution
+        required: true
+        type: string
+      approve_public_distribution:
+        description: Confirm this exact candidate is legally approved for public distribution
+        default: false
+        required: true
+        type: boolean
   pull_request:
   push:
     branches:
       - main
+      - codex/**
 
 permissions:
   contents: read
@@ -19,6 +31,7 @@ jobs:
   package:
     name: ${{ matrix.name }}
     runs-on: ${{ matrix.runner }}
+    timeout-minutes: 60
     strategy:
       fail-fast: false
       matrix:
@@ -26,15 +39,21 @@ jobs:
           - name: macOS x64
             runner: macos-15-intel
             package-script: package:mac:x64
+            runtime-target: darwin-x64
           - name: macOS arm64
             runner: macos-15
             package-script: package:mac:arm64
+            runtime-target: darwin-arm64
           - name: Windows x64
             runner: windows-2025
             package-script: package:win:x64
+            runtime-target: win32-x64
 
     steps:
       - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
       - name: Checkout Python reference
         uses: actions/checkout@v4
         with:
@@ -46,49 +65,179 @@ jobs:
         with:
           node-version: "24"
       - name: Initialize text evidence
-        run: node -e "const fs = require('node:fs'); fs.mkdirSync('test-results', { recursive:true }); fs.writeFileSync('test-results/package-context.txt', 'runner=${{ matrix.runner }}\ncommit=${{ github.sha }}\n');"
+        run: node -e "const fs = require('node:fs'); fs.mkdirSync('test-results', { recursive:true }); fs.writeFileSync('test-results/package-context.txt', 'runner=${{ matrix.runner }}\ncommit=${{ github.event.pull_request.head.sha || github.sha }}\n');"
       - name: Enable pnpm
         run: corepack enable
       - name: Install dependencies
         run: pnpm install --frozen-lockfile
       - name: Install Electron binary
         run: pnpm electron:install
-      - name: Diagnose Windows process supervisor
-        if: runner.os == 'Windows'
-        continue-on-error: true
-        run: pnpm vitest run packages/media/test/process-supervisor.test.ts -t "emits bounded Windows launcher stages when tracing is enabled"
+      - name: Provision target FFmpeg
+        run: pnpm ffmpeg:provision -- --target ${{ matrix.runtime-target }}
+      - name: Verify target media runtime
+        run: pnpm ffmpeg:verify -- --target ${{ matrix.runtime-target }}
+      - name: Check production templates
+        run: pnpm templates:check
       - name: Check
         run: pnpm check
       - name: Build
         run: pnpm build
       - name: Package
         run: pnpm run ${{ matrix.package-script }}
-      - name: Verify package
-        if: runner.os != 'Windows'
-        shell: bash
-        run: |
-          set -o pipefail
-          node scripts/verify-package.mjs release 2>&1 | tee release/package-verifier.log
-      - name: Smoke unpacked package
-        if: runner.os != 'Windows'
-        shell: bash
-        run: |
-          set -o pipefail
-          node scripts/verify-package.mjs --smoke release 2>&1 | tee release/package-smoke.log
-      - name: Verify package and smoke unpacked app
-        if: runner.os == 'Windows'
-        shell: pwsh
-        run: |
-          node scripts/verify-package.mjs release 2>&1 | Tee-Object -FilePath release/package-verifier.log
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          node scripts/verify-package.mjs --smoke release 2>&1 | Tee-Object -FilePath release/package-smoke.log
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - name: Smoke target media runtime
+        run: pnpm vitest run packages/media/test/media-executor.test.ts
+      - name: "M3 gate: package-${{ matrix.runtime-target }}"
+        env:
+          ONEPIX_EVIDENCE_CANDIDATE: ${{ github.event.pull_request.head.sha || github.sha }}
+          ONEPIX_EVIDENCE_JOB_NAME: ${{ matrix.name }}
+        run: pnpm m3:gate -- package-${{ matrix.runtime-target }}
+      - name: Install uv for referee gates
+        if: matrix.runtime-target == 'darwin-x64'
+        uses: astral-sh/setup-uv@c771a70e6277c0a99b617c7a806ffedaca235ff9
+      - name: Link sibling Python reference
+        if: matrix.runtime-target == 'darwin-x64'
+        run: ln -s "$GITHUB_WORKSPACE/reference/Pixelle-Video" "$GITHUB_WORKSPACE/../Pixelle-Video"
+      - name: "M3 gate: check"
+        if: matrix.runtime-target == 'darwin-x64'
+        env:
+          ONEPIX_EVIDENCE_CANDIDATE: ${{ github.event.pull_request.head.sha || github.sha }}
+          ONEPIX_EVIDENCE_JOB_NAME: macOS x64
+        run: pnpm m3:gate -- check
+      - name: "M3 gate: build"
+        if: matrix.runtime-target == 'darwin-x64'
+        env:
+          ONEPIX_EVIDENCE_CANDIDATE: ${{ github.event.pull_request.head.sha || github.sha }}
+          ONEPIX_EVIDENCE_JOB_NAME: macOS x64
+        run: pnpm m3:gate -- build
+      - name: "M3 gate: test-m2"
+        if: matrix.runtime-target == 'darwin-x64'
+        env:
+          ONEPIX_EVIDENCE_CANDIDATE: ${{ github.event.pull_request.head.sha || github.sha }}
+          ONEPIX_EVIDENCE_JOB_NAME: macOS x64
+        run: pnpm m3:gate -- test-m2
+      - name: "M3 gate: test-m2-coverage"
+        if: matrix.runtime-target == 'darwin-x64'
+        env:
+          ONEPIX_EVIDENCE_CANDIDATE: ${{ github.event.pull_request.head.sha || github.sha }}
+          ONEPIX_EVIDENCE_JOB_NAME: macOS x64
+        run: pnpm m3:gate -- test-m2-coverage
+      - name: "M3 gate: test-m3"
+        if: matrix.runtime-target == 'darwin-x64'
+        env:
+          ONEPIX_EVIDENCE_CANDIDATE: ${{ github.event.pull_request.head.sha || github.sha }}
+          ONEPIX_EVIDENCE_JOB_NAME: macOS x64
+        run: pnpm m3:gate -- test-m3
+      - name: "M3 gate: renderer-layout"
+        if: matrix.runtime-target == 'darwin-x64'
+        env:
+          ONEPIX_EVIDENCE_CANDIDATE: ${{ github.event.pull_request.head.sha || github.sha }}
+          ONEPIX_EVIDENCE_JOB_NAME: macOS x64
+        run: pnpm m3:gate -- renderer-layout
+      - name: "M3 gate: electron-e2e"
+        if: matrix.runtime-target == 'darwin-x64'
+        env:
+          ONEPIX_EVIDENCE_CANDIDATE: ${{ github.event.pull_request.head.sha || github.sha }}
+          ONEPIX_EVIDENCE_JOB_NAME: macOS x64
+        run: pnpm m3:gate -- electron-e2e
+      - name: "M3 gate: visual-macos"
+        if: matrix.runtime-target == 'darwin-x64'
+        env:
+          ONEPIX_EVIDENCE_CANDIDATE: ${{ github.event.pull_request.head.sha || github.sha }}
+          ONEPIX_EVIDENCE_JOB_NAME: macOS x64
+        run: pnpm m3:gate -- visual-macos
+      - name: "M3 gate: python-characterization"
+        if: matrix.runtime-target == 'darwin-x64'
+        env:
+          ONEPIX_EVIDENCE_CANDIDATE: ${{ github.event.pull_request.head.sha || github.sha }}
+          ONEPIX_EVIDENCE_JOB_NAME: macOS x64
+        run: pnpm m3:gate -- python-characterization
+      - name: "M3 gate: python-ruff"
+        if: matrix.runtime-target == 'darwin-x64'
+        env:
+          ONEPIX_EVIDENCE_CANDIDATE: ${{ github.event.pull_request.head.sha || github.sha }}
+          ONEPIX_EVIDENCE_JOB_NAME: macOS x64
+        run: pnpm m3:gate -- python-ruff
       - name: Upload text evidence
         if: always()
         uses: actions/upload-artifact@v4
         with:
           name: onepix-evidence-${{ matrix.runner }}
           path: |
-            release/*.log
+            test-results/**/*.json
             test-results/**/*.txt
+          if-no-files-found: error
+
+  publish:
+    name: Approved package upload (${{ matrix.name }})
+    if: >-
+      github.event_name == 'workflow_dispatch' &&
+      github.ref == 'refs/heads/main' &&
+      inputs.approve_public_distribution == true &&
+      inputs.candidate_sha == github.sha
+    needs: package
+    environment: m3-public-distribution
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: macOS x64
+            runner: macos-15-intel
+            package-script: package:mac:x64
+            runtime-target: darwin-x64
+          - name: macOS arm64
+            runner: macos-15
+            package-script: package:mac:arm64
+            runtime-target: darwin-arm64
+          - name: Windows x64
+            runner: windows-2025
+            package-script: package:win:x64
+            runtime-target: win32-x64
+
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - name: Checkout Python reference
+        uses: actions/checkout@v4
+        with:
+          repository: ATH-MaaS/Pixelle-Video
+          ref: 848b054e4fae40dabc62ec58e960b573e83793ac
+          path: reference/Pixelle-Video
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "24"
+      - name: Enable pnpm
+        run: corepack enable
+      - name: Install dependencies
+        run: pnpm install --frozen-lockfile
+      - name: Install Electron binary
+        run: pnpm electron:install
+      - name: Provision target FFmpeg
+        run: pnpm ffmpeg:provision -- --target ${{ matrix.runtime-target }}
+      - name: Verify target media runtime
+        run: pnpm ffmpeg:verify -- --target ${{ matrix.runtime-target }}
+      - name: Check production templates
+        run: pnpm templates:check
+      - name: Check
+        run: pnpm check
+      - name: Build
+        run: pnpm build
+      - name: Package
+        run: pnpm run ${{ matrix.package-script }}
+      - name: Smoke target media runtime
+        run: pnpm vitest run packages/media/test/media-executor.test.ts
+      - name: "M3 gate: package-${{ matrix.runtime-target }}"
+        env:
+          ONEPIX_EVIDENCE_CANDIDATE: ${{ github.sha }}
+          ONEPIX_EVIDENCE_JOB_NAME: Approved package upload (${{ matrix.name }})
+        run: pnpm m3:gate -- package-${{ matrix.runtime-target }}
+      - name: Upload legally approved package
+        uses: actions/upload-artifact@v4
+        with:
+          name: onepix-package-${{ matrix.runner }}
+          path: release/**
           if-no-files-found: error

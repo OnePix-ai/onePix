@@ -85,7 +85,7 @@ describe("desktop toolchain", () => {
     );
   });
 
-  it("bundles source-only workspace packages into Electron runtime entries", () => {
+  it("bundles source-only and sealed runtime dependencies into Electron entries", () => {
     expect(externalizeExcludes(electronViteConfig.main?.build?.externalizeDeps)).toEqual([
       "@onepix/application",
       "@onepix/contracts",
@@ -95,11 +95,13 @@ describe("desktop toolchain", () => {
       "@onepix/persistence",
       "@onepix/pipelines",
       "@onepix/resources",
+      "zod",
     ]);
     expect(externalizeExcludes(electronViteConfig.preload?.build?.externalizeDeps)).toEqual([
       "@onepix/contracts",
       "@onepix/domain",
       "@onepix/media",
+      "zod",
     ]);
   });
 

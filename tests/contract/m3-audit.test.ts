@@ -1,0 +1,324 @@
+import { createHash } from "node:crypto";
+import { mkdtemp, mkdir, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+
+import { afterEach, describe, expect, it } from "vitest";
+
+// @ts-expect-error The executable Node script intentionally has no declaration file.
+import { generateM3Audit, M3_AUDIT_GATES, verifyGitHubRunData } from "../../scripts/m3-audit.mjs";
+
+const candidate = "f".repeat(40);
+const completedAt = "2026-07-22T06:00:01.000Z";
+const startedAt = "2026-07-22T06:00:00.000Z";
+const auditNow = new Date("2026-07-22T07:00:00.000Z");
+const roots: string[] = [];
+const auditGates = M3_AUDIT_GATES as readonly {
+  readonly command: string;
+  readonly dod: string;
+  readonly id: string;
+  readonly target: string;
+}[];
+
+afterEach(async () => {
+  await Promise.all(roots.splice(0).map((root) => rm(root, { force: true, recursive: true })));
+});
+
+async function repositoryFixture(): Promise<string> {
+  const root = await mkdtemp(join(tmpdir(), "onepix-m3-audit-"));
+  roots.push(root);
+  await writeFile(
+    join(root, "pnpm-workspace.yaml"),
+    "allowBuilds:\n  electron: true\n  electron-winstaller: true\n  esbuild: true\n",
+    "utf8",
+  );
+  return root;
+}
+
+function sha256(bytes: string): string {
+  return createHash("sha256").update(bytes).digest("hex");
+}
+
+function evidenceLog(
+  gate: (typeof auditGates)[number],
+  overrides: Readonly<Record<string, unknown>> = {},
+): Record<string, unknown> {
+  const outputText = `verified:${gate.id}\n`;
+  const visual = gate.id === "visual-windows";
+  return {
+    candidate,
+    command: gate.command,
+    completedAt,
+    exitCode: 0,
+    id: gate.id,
+    outputSha256: sha256(outputText),
+    outputText,
+    provenance: {
+      job: visual ? "visual" : "package",
+      jobName: visual ? "Windows visual comparison" : "macOS x64",
+      kind: "github-actions",
+      repository: "OnePix-ai/onePix",
+      runAttempt: "1",
+      runId: "4242",
+      workflowRef: visual
+        ? "OnePix-ai/onePix/.github/workflows/m3-visual-windows.yml@refs/heads/main"
+        : "OnePix-ai/onePix/.github/workflows/desktop-build.yml@refs/heads/main",
+    },
+    schemaVersion: 1,
+    startedAt,
+    target: gate.target,
+    ...overrides,
+  };
+}
+
+async function writeCompleteEvidence(
+  root: string,
+  overrides: Readonly<Record<string, Readonly<Record<string, unknown>>>> = {},
+): Promise<string> {
+  const evidenceDirectory = join(root, "test-results", "m3");
+  await mkdir(evidenceDirectory, { recursive: true });
+  for (const gate of auditGates) {
+    await writeFile(
+      join(evidenceDirectory, `${gate.id}.json`),
+      `${JSON.stringify(evidenceLog(gate, overrides[gate.id]), null, 2)}\n`,
+      "utf8",
+    );
+  }
+  return evidenceDirectory;
+}
+
+function auditOptions(
+  root: string,
+  evidencePath: string,
+  verifyEvidence: (value: unknown) => Promise<boolean> = async () => true,
+) {
+  return {
+    evidencePath,
+    expectedCandidate: candidate,
+    now: auditNow,
+    repositoryRoot: root,
+    verifyEvidence,
+  };
+}
+
+describe("M3 completion audit", () => {
+  it("runs Python referee gates from the sibling project environment", () => {
+    expect(auditGates.find((gate) => gate.id === "python-characterization")).toMatchObject({
+      command:
+        "uv run --project ../Pixelle-Video pytest -c reference/python/pytest.ini reference/python/tests/characterization -q",
+      target: "local",
+    });
+    expect(auditGates.find((gate) => gate.id === "python-ruff")).toMatchObject({
+      command:
+        "uv run --project ../Pixelle-Video ruff check reference/python/tests reference/python/scripts/characterization",
+      target: "local",
+    });
+  });
+
+  it("reports missing evidence without manufacturing technical completion", async () => {
+    const root = await repositoryFixture();
+    const report = await generateM3Audit(auditOptions(
+      root,
+      join(root, "test-results", "m3-missing"),
+    ));
+
+    expect(report).toContain("TECHNICAL_INCOMPLETE");
+    expect(report).toContain("BLOCKED_FOR_RELEASE");
+    expect(report).toContain("| MISSING |");
+  });
+
+  it("refuses self-reported success without a trusted attestation", async () => {
+    const root = await repositoryFixture();
+    const evidencePath = await writeCompleteEvidence(root);
+    const report = await generateM3Audit({
+      ...auditOptions(root, evidencePath),
+      verifyEvidence: undefined,
+    });
+
+    expect(report).toContain("TECHNICAL_INCOMPLETE");
+    expect(report.match(/\| UNVERIFIED \|/gu)?.length).toBe(auditGates.length);
+  });
+
+  it("emits byte-identical completion only from independently attested evidence", async () => {
+    const root = await repositoryFixture();
+    const evidencePath = await writeCompleteEvidence(root);
+    const verifiedIds: string[] = [];
+    const options = auditOptions(root, evidencePath, async (value) => {
+      verifiedIds.push((value as { gate: { id: string } }).gate.id);
+      return true;
+    });
+
+    const first = await generateM3Audit(options);
+    verifiedIds.splice(0);
+    const second = await generateM3Audit(options);
+
+    expect(first).toBe(second);
+    expect(first).not.toMatch(/\n\n$/u);
+    expect(first).toContain("TECHNICAL_COMPLETE");
+    expect(first).toContain("BLOCKED_FOR_RELEASE");
+    expect(first).toContain(completedAt);
+    expect(first.match(/\| PASS \|/gu)?.length).toBe(auditGates.length + 1);
+    expect(verifiedIds.sort()).toEqual(auditGates.map((gate) => gate.id).sort());
+  });
+
+  it("fails closed for forged output, candidate drift, stale, and future evidence", async () => {
+    const root = await repositoryFixture();
+    const forged = await writeCompleteEvidence(root, {
+      "test-m3": { outputText: "forged\n" },
+    });
+    expect(await generateM3Audit(auditOptions(root, forged))).toMatch(
+      /test-m3[^\n]+\| INVALID \|/u,
+    );
+
+    const drifted = await writeCompleteEvidence(root, {
+      "package-win32-x64": { candidate: "0".repeat(40) },
+    });
+    expect(await generateM3Audit(auditOptions(root, drifted))).toMatch(
+      /package-win32-x64[^\n]+\| INVALID \|/u,
+    );
+
+    const stale = await writeCompleteEvidence(root, Object.fromEntries(
+      auditGates.map((gate) => [gate.id, {
+        completedAt: "2026-07-20T06:00:01.000Z",
+        startedAt: "2026-07-20T06:00:00.000Z",
+      }]),
+    ));
+    expect(await generateM3Audit(auditOptions(root, stale))).toContain(
+      "TECHNICAL_INCOMPLETE",
+    );
+
+    const future = await writeCompleteEvidence(root, {
+      check: {
+        completedAt: "2026-07-23T06:00:01.000Z",
+        startedAt: "2026-07-23T06:00:00.000Z",
+      },
+    });
+    expect(await generateM3Audit(auditOptions(root, future))).toMatch(
+      /check[^\n]+\| INVALID \|/u,
+    );
+  });
+
+  it("requires GitHub provenance and a successful attestation for every gate", async () => {
+    const root = await repositoryFixture();
+    const evidencePath = await writeCompleteEvidence(root, {
+      "package-win32-x64": {
+        provenance: { kind: "local", repository: "OnePix-ai/onePix" },
+      },
+    });
+    const localReport = await generateM3Audit(auditOptions(root, evidencePath));
+    expect(localReport).toMatch(/package-win32-x64[^\n]+\| UNVERIFIED \|/u);
+
+    const unattestedReport = await generateM3Audit(auditOptions(
+      root,
+      await writeCompleteEvidence(root),
+      async ({ gate }: any) => gate.id !== "test-m3",
+    ));
+    expect(unattestedReport).toMatch(/test-m3[^\n]+\| UNVERIFIED \|/u);
+    expect(unattestedReport).toContain("TECHNICAL_INCOMPLETE");
+  });
+
+  it("trusts only a completed push job with the exact candidate and gate step", () => {
+    const gate = auditGates.find((value) => value.id === "check")!;
+    const record = evidenceLog(gate) as any;
+    const run = {
+      conclusion: "success",
+      event: "push",
+      head_branch: "main",
+      head_repository: { full_name: "OnePix-ai/onePix" },
+      head_sha: candidate,
+      path: ".github/workflows/desktop-build.yml",
+      run_attempt: 1,
+      status: "completed",
+    };
+    const jobs = {
+      jobs: [{
+        completed_at: "2026-07-22T06:01:00.000Z",
+        conclusion: "success",
+        name: "macOS x64",
+        started_at: "2026-07-22T05:59:00.000Z",
+        status: "completed",
+        steps: [{
+          completed_at: "2026-07-22T06:00:30.000Z",
+          conclusion: "success",
+          name: "M3 gate: check",
+          started_at: "2026-07-22T05:59:30.000Z",
+          status: "completed",
+        }],
+      }],
+    };
+
+    expect(verifyGitHubRunData({ gate, jobs, record, run })).toBe(true);
+    expect(verifyGitHubRunData({
+      gate,
+      jobs,
+      record,
+      run: { ...run, event: "pull_request" },
+    })).toBe(false);
+    expect(verifyGitHubRunData({
+      gate,
+      jobs,
+      record,
+      run: { ...run, head_sha: "0".repeat(40) },
+    })).toBe(false);
+    expect(verifyGitHubRunData({
+      gate,
+      jobs,
+      record: {
+        ...record,
+        provenance: {
+          ...record.provenance,
+          workflowRef:
+            "OnePix-ai/onePix/.github/workflows/desktop-build.yml@refs/heads/codex/m3",
+        },
+      },
+      run,
+    })).toBe(false);
+    expect(verifyGitHubRunData({
+      gate,
+      jobs,
+      record,
+      run: { ...run, head_branch: "codex/m3" },
+    })).toBe(false);
+    expect(verifyGitHubRunData({
+      gate,
+      jobs,
+      record,
+      run: { ...run, head_repository: { full_name: "fork/onePix" } },
+    })).toBe(false);
+    expect(verifyGitHubRunData({
+      gate,
+      jobs: {
+        jobs: [{ ...jobs.jobs[0], conclusion: "failure" }],
+      },
+      record,
+      run,
+    })).toBe(false);
+    expect(verifyGitHubRunData({
+      gate,
+      jobs: {
+        jobs: [{
+          ...jobs.jobs[0],
+          steps: [{
+            ...jobs.jobs[0]!.steps[0]!,
+            completed_at: "2026-07-22T06:31:00.000Z",
+            started_at: "2026-07-22T06:30:00.000Z",
+          }],
+        }],
+      },
+      record,
+      run,
+    })).toBe(false);
+  });
+
+  it("cannot convert the release blocker with a caller option or environment variable", async () => {
+    const root = await repositoryFixture();
+    const evidencePath = await writeCompleteEvidence(root);
+    const report = await generateM3Audit({
+      ...auditOptions(root, evidencePath),
+      releaseApproved: true,
+    });
+
+    expect(report).toContain("BLOCKED_FOR_RELEASE");
+    expect(report).not.toContain("APPROVED_FOR_RELEASE");
+  });
+});
