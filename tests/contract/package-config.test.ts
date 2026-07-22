@@ -33,6 +33,7 @@ const windowsVisualWorkflowPath = join(
   "m3-visual-windows.yml",
 );
 const rootPackagePath = join(repositoryRoot, "package.json");
+const gitAttributesPath = join(repositoryRoot, ".gitattributes");
 const verifierPath = join(repositoryRoot, "scripts", "verify-package.mjs");
 const installedElectronVersionPath = join(
   repositoryRoot,
@@ -79,7 +80,14 @@ interface WorkflowStep {
   with?: Record<string, unknown>;
 }
 
+interface CheckoutEnvironment {
+  GIT_CONFIG_COUNT: string;
+  GIT_CONFIG_KEY_0: string;
+  GIT_CONFIG_VALUE_0: string;
+}
+
 interface WindowsVisualWorkflowConfig {
+  env: CheckoutEnvironment;
   jobs: {
     "reviewed-baseline-commit": {
       if: string;
@@ -97,7 +105,7 @@ interface WindowsVisualWorkflowConfig {
 }
 
 interface WorkflowConfig {
-  env: { PIXELLE_REFERENCE_ROOT: string };
+  env: CheckoutEnvironment & { PIXELLE_REFERENCE_ROOT: string };
   jobs: {
     package: {
       "runs-on": string;
@@ -182,6 +190,12 @@ async function removeArchiveFixture(fixture: ArchiveFixture): Promise<void> {
 }
 
 describe("desktop package configuration", () => {
+  it("keeps reviewed text bytes LF-stable on every checkout platform", async () => {
+    expect(await readFile(gitAttributesPath, "utf8")).toBe(
+      "* text=auto eol=lf\n",
+    );
+  });
+
   it("declares the sealed onePix package identity and native targets", async () => {
     expect(existsSync(builderConfigPath)).toBe(true);
 
@@ -291,6 +305,9 @@ describe("desktop package configuration", () => {
     expect(workflow.env).toEqual({
       PIXELLE_REFERENCE_ROOT:
         "${{ github.workspace }}/reference/Pixelle-Video",
+      GIT_CONFIG_COUNT: "1",
+      GIT_CONFIG_KEY_0: "core.autocrlf",
+      GIT_CONFIG_VALUE_0: "false",
     });
     expect(workflow.jobs.package["runs-on"]).toBe("${{ matrix.runner }}");
     expect(workflow.jobs.package.strategy.matrix.include).toEqual([
@@ -393,6 +410,11 @@ describe("desktop package configuration", () => {
       await readFile(windowsVisualWorkflowPath, "utf8"),
     ) as WindowsVisualWorkflowConfig;
     expect(workflow.permissions).toEqual({ contents: "read" });
+    expect(workflow.env).toEqual({
+      GIT_CONFIG_COUNT: "1",
+      GIT_CONFIG_KEY_0: "core.autocrlf",
+      GIT_CONFIG_VALUE_0: "false",
+    });
     expect(JSON.stringify(workflow)).not.toMatch(
       /contents["']?\s*:\s*["']?write|git\s+push/iu,
     );

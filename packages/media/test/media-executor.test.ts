@@ -381,7 +381,9 @@ describe("TaskMediaWorkspace", () => {
       await readFile(join(workspace.root, ".onepix-media-workspace.json"), "utf8"),
     ) as { nonce: string; task_id: string };
 
-    expect((await stat(workspace.root)).mode & 0o777).toBe(0o700);
+    if (process.platform !== "win32") {
+      expect((await stat(workspace.root)).mode & 0o777).toBe(0o700);
+    }
     expect(marker).toMatchObject({
       task_id: taskId,
     });

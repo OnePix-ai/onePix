@@ -27,6 +27,7 @@ import {
   type VerifiedFfmpegRuntime,
 } from "@onepix/media/node";
 import { m3DiagnosticSchema, m3Limits } from "@onepix/media";
+import { mediaSyncFileOpenMode } from "../src/node/process-supervisor.js";
 
 const fixturePath = resolve(
   import.meta.dirname,
@@ -43,6 +44,12 @@ afterEach(async () => {
 });
 
 describe("MediaProcessSupervisor", () => {
+  it("opens Windows durability handles with write access", () => {
+    expect(mediaSyncFileOpenMode("win32")).toBe("r+");
+    expect(mediaSyncFileOpenMode("darwin")).toBe("r");
+    expect(mediaSyncFileOpenMode("linux")).toBe("r");
+  });
+
   it("runs an owned argv in the task CWD with a controlled environment and no shell", async () => {
     const workspaceRoot = await makeWorkspace();
     const cwd = join(workspaceRoot, "工作目录");
@@ -685,6 +692,46 @@ describe("MediaProcessSupervisor", () => {
     expect(settlements).toBe(1);
   });
 
+  it("retains a bounded redacted stderr tail when a process times out", async () => {
+    const workspaceRoot = await makeWorkspace();
+    const cwd = join(workspaceRoot, "work");
+    const privatePath = join(workspaceRoot, "private-input.wav");
+    const privateText = "private timeout narration";
+    await mkdir(cwd);
+    const supervisor = new MediaProcessSupervisor({
+      runtime: runtimeUsingNode(),
+      workspaceRoot,
+    });
+
+    const result = await supervisor.run({
+      ...validRequest(cwd),
+      argv: [
+        "-e",
+        `process.stderr.write(${JSON.stringify(
+          `launcher-stage-ready | ${privatePath} | ${privateText}\n`,
+        )});setInterval(()=>{},1_000)`,
+      ],
+      logBudgetBytes: 128,
+      timeoutMs: 300,
+      userText: [privateText],
+    });
+
+    expect(result.ok).toBe(false);
+    if (result.ok) {
+      throw new Error("Expected timeout");
+    }
+    expect(result.diagnostic).toMatchObject({
+      code: "MEDIA_TIMEOUT",
+      stderr_tail: expect.stringContaining("launcher-stage-ready"),
+    });
+    expect(Buffer.byteLength(result.diagnostic.stderr_tail ?? "")).toBeLessThanOrEqual(
+      128,
+    );
+    expect(JSON.stringify(result)).not.toContain(privatePath);
+    expect(JSON.stringify(result)).not.toContain(privateText);
+    expect(result.diagnostic.stderr_tail).toContain("[REDACTED]");
+  });
+
   it.runIf(process.platform !== "win32")(
     "forces the owned POSIX process group after grace and removes descendants",
     async () => {
@@ -1066,10 +1113,60 @@ describe("MediaProcessSupervisor", () => {
     expect(script).toContain("[Console]::In.ReadToEnd()");
     expect(script).toContain("[Convert]::FromBase64String");
     expect(script).toContain("UTF8Encoding");
+    expect(script).toContain("$env:ONEPIX_WINDOWS_JOB_TRACE -eq '1'");
+    for (const stage of [
+      "script-started",
+      "add-type-complete",
+      "payload-decoded",
+      "job-created",
+      "job-configured",
+      "job-assigned",
+      "process-created",
+      "process-resumed",
+      "process-exited",
+    ]) {
+      expect(script).toContain(`onepix-job-stage:${stage}`);
+    }
     expect(script).not.toMatch(
       /Get-CimInstance|Stop-Process|taskkill|cmd(?:\\.exe)?|ProcessId/iu,
     );
   });
+
+  it.runIf(process.platform === "win32")(
+    "emits bounded Windows launcher stages when tracing is enabled",
+    async () => {
+      const previousTrace = process.env.ONEPIX_WINDOWS_JOB_TRACE;
+      process.env.ONEPIX_WINDOWS_JOB_TRACE = "1";
+      try {
+        const workspaceRoot = await makeWorkspace();
+        const cwd = join(workspaceRoot, "work");
+        await mkdir(cwd);
+        const supervisor = new MediaProcessSupervisor({
+          runtime: runtimeUsingNode(),
+          workspaceRoot,
+        });
+
+        const result = await supervisor.run({
+          ...validRequest(cwd),
+          timeoutMs: 20_000,
+        });
+
+        expect(result, JSON.stringify(result)).toMatchObject({
+          exitCode: 0,
+          ok: true,
+          stderr: expect.stringContaining("onepix-job-stage:process-exited"),
+        });
+        expect(JSON.stringify(result)).not.toContain(workspaceRoot);
+      } finally {
+        if (previousTrace === undefined) {
+          delete process.env.ONEPIX_WINDOWS_JOB_TRACE;
+        } else {
+          process.env.ONEPIX_WINDOWS_JOB_TRACE = previousTrace;
+        }
+      }
+    },
+    30_000,
+  );
 
   it.runIf(process.platform === "win32")(
     "cleans a real Windows descendant tree",

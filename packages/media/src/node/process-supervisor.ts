@@ -325,6 +325,13 @@ export async function terminateProcessTree(child: ChildProcess): Promise<void> {
 export function createWindowsJobProcessScript(): string {
   return String.raw`
 $ErrorActionPreference = 'Stop'
+$traceEnabled = $env:ONEPIX_WINDOWS_JOB_TRACE -eq '1'
+function Write-OnePixJobTrace([string]$stage) {
+  if ($traceEnabled) {
+    [Console]::Error.WriteLine($stage)
+  }
+}
+Write-OnePixJobTrace 'onepix-job-stage:script-started'
 Add-Type -TypeDefinition @'
 using System;
 using System.ComponentModel;
@@ -342,6 +349,7 @@ public static class OnePixJobProcess
     private const uint WAIT_FAILED = 0xFFFFFFFF;
     private const int JobObjectExtendedLimitInformation = 9;
     private static IntPtr jobHandle = IntPtr.Zero;
+    private static bool traceEnabled = false;
 
     [StructLayout(LayoutKind.Sequential)]
     private struct IO_COUNTERS
@@ -479,9 +487,11 @@ public static class OnePixJobProcess
         string executable,
         string[] arguments,
         string currentDirectory,
-        string[] environmentEntries
+        string[] environmentEntries,
+        bool trace
     )
     {
+        traceEnabled = trace;
         jobHandle = CreateConfiguredJob();
         var startup = new STARTUPINFO();
         startup.cb = (uint)Marshal.SizeOf(typeof(STARTUPINFO));
@@ -508,6 +518,7 @@ public static class OnePixJobProcess
         {
             throw Win32Failure("CreateProcessW");
         }
+        Trace("onepix-job-stage:process-created");
 
         try
         {
@@ -516,6 +527,7 @@ public static class OnePixJobProcess
                 TerminateProcess(process.hProcess, 1);
                 throw Win32Failure("ResumeThread");
             }
+            Trace("onepix-job-stage:process-resumed");
             if (WaitForSingleObject(process.hProcess, INFINITE) == WAIT_FAILED)
             {
                 TerminateProcess(process.hProcess, 1);
@@ -526,6 +538,7 @@ public static class OnePixJobProcess
             {
                 throw Win32Failure("GetExitCodeProcess");
             }
+            Trace("onepix-job-stage:process-exited");
             return unchecked((int)exitCode);
         }
         finally
@@ -542,6 +555,7 @@ public static class OnePixJobProcess
         {
             throw Win32Failure("CreateJobObject");
         }
+        Trace("onepix-job-stage:job-created");
         var information = new JOBOBJECT_EXTENDED_LIMIT_INFORMATION();
         information.BasicLimitInformation.LimitFlags =
             JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
@@ -556,13 +570,23 @@ public static class OnePixJobProcess
             CloseHandle(job);
             throw error;
         }
+        Trace("onepix-job-stage:job-configured");
         if (!AssignProcessToJobObject(job, GetCurrentProcess()))
         {
             var error = Win32Failure("AssignProcessToJobObject");
             CloseHandle(job);
             throw error;
         }
+        Trace("onepix-job-stage:job-assigned");
         return job;
+    }
+
+    private static void Trace(string stage)
+    {
+        if (traceEnabled)
+        {
+            Console.Error.WriteLine(stage);
+        }
     }
 
     private static StringBuilder BuildCommandLine(
@@ -641,10 +665,12 @@ public static class OnePixJobProcess
     }
 }
 '@
+Write-OnePixJobTrace 'onepix-job-stage:add-type-complete'
 
 $payloadBytes = [Convert]::FromBase64String([Console]::In.ReadToEnd())
 $utf8 = [System.Text.UTF8Encoding]::new($false, $true)
 $payload = $utf8.GetString($payloadBytes) | ConvertFrom-Json
+Write-OnePixJobTrace 'onepix-job-stage:payload-decoded'
 $environmentEntries = @(
   $payload.environment.PSObject.Properties |
     ForEach-Object { '{0}={1}' -f $_.Name, [string]$_.Value } |
@@ -654,7 +680,8 @@ $exitCode = [OnePixJobProcess]::Run(
   [string]$payload.executable,
   [string[]]$payload.argv,
   [string]$payload.cwd,
-  [string[]]$environmentEntries
+  [string[]]$environmentEntries,
+  [bool]$traceEnabled
 )
 exit $exitCode
 `.trim();
@@ -684,6 +711,7 @@ function spawnWindowsJobProcess(
   options: MediaProcessSpawnOptions,
 ): SupervisedChild {
   const systemRoot = process.env.SystemRoot ?? "C:\\Windows";
+  const traceWindowsJob = process.env.ONEPIX_WINDOWS_JOB_TRACE === "1";
   const powershell = join(
     systemRoot,
     "System32",
@@ -705,6 +733,7 @@ function spawnWindowsJobProcess(
       detached: false,
       env: Object.freeze({
         ...options.env,
+        ...(traceWindowsJob ? { ONEPIX_WINDOWS_JOB_TRACE: "1" } : {}),
         SystemRoot: systemRoot,
         WINDIR: systemRoot,
       }),
@@ -816,7 +845,18 @@ async function superviseChild(
     if (!cleanupComplete) {
       return candidateCleanupFailure(request.correlationId);
     }
-    return interruptionFailure(request.correlationId, first.reason);
+    return interruptionFailure(
+      request.correlationId,
+      first.reason,
+      boundedRedactedText(
+        stderr.toDiagnosticString(
+          maximumPrivateValueBytes(redactionRoots, request.userText),
+        ),
+        request.logBudgetBytes,
+        redactionRoots,
+        request.userText,
+      ),
+    );
   }
 
   const rawOutput = {
@@ -1315,8 +1355,14 @@ async function syncDirectory(path: string): Promise<void> {
   }
 }
 
+export function mediaSyncFileOpenMode(
+  platform: NodeJS.Platform = process.platform,
+): "r" | "r+" {
+  return platform === "win32" ? "r+" : "r";
+}
+
 async function syncFile(path: string): Promise<void> {
-  const file = await open(path, "r");
+  const file = await open(path, mediaSyncFileOpenMode());
   try {
     await file.sync();
   } finally {
@@ -1457,6 +1503,7 @@ function diagnosticFailure(
 function interruptionFailure(
   correlationId: string,
   reason: ProcessInterruption["reason"],
+  stderrTail?: string,
 ): MediaProcessFailure {
   return diagnosticFailure(
     correlationId,
@@ -1464,6 +1511,8 @@ function interruptionFailure(
     reason === "cancelled"
       ? "Media process was cancelled"
       : "Media process timed out",
+    undefined,
+    stderrTail,
   );
 }
 

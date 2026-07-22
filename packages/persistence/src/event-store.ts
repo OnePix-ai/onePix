@@ -62,6 +62,7 @@ export class FsEventStore implements EventJournalPort {
             if (journal === undefined) {
               throw new StorageFailure();
             }
+            let appendJournal: OpenJournal | undefined;
             try {
               const scan = await scanAndRepair(journal, parsedTaskId, false, directoryGuard);
               const record = taskEventRecordSchema.parse({
@@ -77,21 +78,32 @@ export class FsEventStore implements EventJournalPort {
               }
               await directoryGuard.assertStable();
               await assertJournalIdentity(journal);
-              await journal.handle.writeFile(Buffer.concat([encodedRecord, Buffer.from("\n")]));
+              appendJournal = await openAppendJournal(journal, directoryGuard);
+              await assertJournalIdentity(journal);
+              await assertJournalIdentity(appendJournal);
+              await appendJournal.handle.writeFile(
+                Buffer.concat([encodedRecord, Buffer.from("\n")]),
+              );
               await directoryGuard.assertStable();
               await assertJournalIdentity(journal);
-              await journal.handle.sync();
+              await assertJournalIdentity(appendJournal);
+              await appendJournal.handle.sync();
               await directoryGuard.assertStable();
               await assertJournalIdentity(journal);
+              await assertJournalIdentity(appendJournal);
               await directoryGuard.sync();
               await directoryGuard.assertStable();
               await assertJournalIdentity(journal);
+              await assertJournalIdentity(appendJournal);
               const persisted = taskEventRecordSchema.parse(
                 JSON.parse(UTF8_DECODER.decode(encodedRecord)),
               );
+              await appendJournal.handle.close();
+              appendJournal = undefined;
               await journal.handle.close();
               return persisted;
             } catch (error) {
+              await appendJournal?.handle.close().catch(() => undefined);
               await journal.handle.close().catch(() => undefined);
               throw error;
             }
@@ -167,7 +179,6 @@ async function openJournal(
     await directoryGuard.assertStable();
     const flags =
       constants.O_RDWR |
-      constants.O_APPEND |
       (before === undefined ? constants.O_CREAT | constants.O_EXCL : 0) |
       noFollowFlag();
     handle = await open(path, flags, 0o600);
@@ -191,6 +202,34 @@ async function openJournal(
       identity: { dev: opened.dev, ino: opened.ino },
       path,
     };
+  } catch (error) {
+    await handle?.close().catch(() => undefined);
+    throw asStorageFailure(error);
+  }
+}
+
+async function openAppendJournal(
+  journal: OpenJournal,
+  directoryGuard: DirectoryGuard,
+): Promise<OpenJournal> {
+  let handle: FileHandle | undefined;
+  try {
+    await directoryGuard.assertStable();
+    await assertJournalIdentity(journal);
+    handle = await open(
+      journal.path,
+      constants.O_WRONLY | constants.O_APPEND | noFollowFlag(),
+      0o600,
+    );
+    await directoryGuard.assertStable();
+    const appendJournal: OpenJournal = {
+      handle,
+      identity: journal.identity,
+      path: journal.path,
+    };
+    await assertJournalIdentity(journal);
+    await assertJournalIdentity(appendJournal);
+    return appendJournal;
   } catch (error) {
     await handle?.close().catch(() => undefined);
     throw asStorageFailure(error);

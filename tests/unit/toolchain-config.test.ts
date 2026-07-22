@@ -91,6 +91,7 @@ describe("desktop toolchain", () => {
       "@onepix/contracts",
       "@onepix/domain",
       "@onepix/media",
+      "@onepix/model-ports",
       "@onepix/persistence",
       "@onepix/pipelines",
       "@onepix/resources",

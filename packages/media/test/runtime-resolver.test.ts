@@ -239,6 +239,8 @@ function verifiedFixture(): VerifiedFfmpegRuntime {
 
 describe("FfmpegRuntimeResolver", () => {
   it("resolves a packaged runtime exclusively below process.resourcesPath", async () => {
+    const resourcesPath = "/Applications/onePix.app/Contents/Resources";
+    const runtimeRoot = join(resourcesPath, "ffmpeg");
     const verify = vi.fn(async () => verifiedFixture());
     const resolver = new FfmpegRuntimeResolver({
       loadManifestRecord: async () => manifestRecord(),
@@ -248,17 +250,17 @@ describe("FfmpegRuntimeResolver", () => {
     await resolver.resolve({
       env: { PATH: "/malicious/path" },
       isPackaged: true,
-      resourcesPath: "/Applications/onePix.app/Contents/Resources",
+      resourcesPath,
       target: "darwin-x64",
     });
 
     expect(verify).toHaveBeenCalledWith(
       {
-        ffmpegPath: "/Applications/onePix.app/Contents/Resources/ffmpeg/ffmpeg",
-        ffprobePath: "/Applications/onePix.app/Contents/Resources/ffmpeg/ffprobe",
+        ffmpegPath: join(runtimeRoot, "ffmpeg"),
+        ffprobePath: join(runtimeRoot, "ffprobe"),
         manifest: manifestRecord(),
         provider: "packaged",
-        runtimeRoot: "/Applications/onePix.app/Contents/Resources/ffmpeg",
+        runtimeRoot,
         target: "darwin-x64",
       },
       undefined,
@@ -266,6 +268,8 @@ describe("FfmpegRuntimeResolver", () => {
   });
 
   it("resolves development to the repository provisioned cache", async () => {
+    const developmentRoot = "/work/onePix";
+    const runtimeRoot = join(developmentRoot, ".cache", "ffmpeg", "darwin-x64");
     const verify = vi.fn(async () => verifiedFixture());
     const resolver = new FfmpegRuntimeResolver({
       loadManifestRecord: async () => manifestRecord(),
@@ -275,16 +279,16 @@ describe("FfmpegRuntimeResolver", () => {
     await resolver.resolve({
       env: {},
       isPackaged: false,
-      repositoryRoot: "/work/onePix",
+      repositoryRoot: developmentRoot,
       target: "darwin-x64",
     });
 
     expect(verify).toHaveBeenCalledWith(
       expect.objectContaining({
-        ffmpegPath: "/work/onePix/.cache/ffmpeg/darwin-x64/ffmpeg",
-        ffprobePath: "/work/onePix/.cache/ffmpeg/darwin-x64/ffprobe",
+        ffmpegPath: join(runtimeRoot, "ffmpeg"),
+        ffprobePath: join(runtimeRoot, "ffprobe"),
         provider: "development-cache",
-        runtimeRoot: "/work/onePix/.cache/ffmpeg/darwin-x64",
+        runtimeRoot,
       }),
       undefined,
     );
@@ -359,9 +363,11 @@ describe("FfmpegRuntimeResolver", () => {
   );
 
   it("does not search PATH when a packaged executable is missing", async () => {
+    const resourcesPath = "/packaged";
+    const runtimeRoot = join(resourcesPath, "ffmpeg");
     const harness = probeHarness("darwin-x64", {
       stat: async (path) => {
-        if (path === "/packaged/ffmpeg") {
+        if (path === runtimeRoot) {
           return {
             isDirectory: true,
             isFile: false,
@@ -381,7 +387,7 @@ describe("FfmpegRuntimeResolver", () => {
       resolver.resolve({
         env: { PATH: "/tmp/fake-system-binary" },
         isPackaged: true,
-        resourcesPath: "/packaged",
+        resourcesPath,
         target: "darwin-x64",
       }),
     ).rejects.toMatchObject({ code: "FFMPEG_RUNTIME_FILE_INVALID" });
@@ -389,8 +395,8 @@ describe("FfmpegRuntimeResolver", () => {
   });
 
   it("cannot mask a corrupt packaged manifest with a valid external override", async () => {
-    const packagedManifest =
-      "/Applications/onePix.app/Contents/Resources/ffmpeg/manifest.json";
+    const resourcesPath = "/Applications/onePix.app/Contents/Resources";
+    const packagedManifest = join(resourcesPath, "ffmpeg", "manifest.json");
     const externalManifest = "/opt/reviewed/manifest.json";
     const loadManifestRecord = vi.fn(
       async (path: string): Promise<FfmpegRuntimeManifestRecord> => {
@@ -413,7 +419,7 @@ describe("FfmpegRuntimeResolver", () => {
       resolver.resolve({
         isPackaged: true,
         manifestPath: externalManifest,
-        resourcesPath: "/Applications/onePix.app/Contents/Resources",
+        resourcesPath,
         target: "darwin-x64",
       }),
     ).rejects.toMatchObject({ code: "FFMPEG_RUNTIME_MANIFEST_INVALID" });

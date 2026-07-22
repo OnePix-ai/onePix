@@ -11,6 +11,9 @@ permissions:
 
 env:
   PIXELLE_REFERENCE_ROOT: ${{ github.workspace }}/reference/Pixelle-Video
+  GIT_CONFIG_COUNT: "1"
+  GIT_CONFIG_KEY_0: core.autocrlf
+  GIT_CONFIG_VALUE_0: "false"
 
 jobs:
   package:
@@ -50,6 +53,10 @@ jobs:
         run: pnpm install --frozen-lockfile
       - name: Install Electron binary
         run: pnpm electron:install
+      - name: Diagnose Windows process supervisor
+        if: runner.os == 'Windows'
+        continue-on-error: true
+        run: pnpm vitest run packages/media/test/process-supervisor.test.ts -t "emits bounded Windows launcher stages when tracing is enabled"
       - name: Check
         run: pnpm check
       - name: Build

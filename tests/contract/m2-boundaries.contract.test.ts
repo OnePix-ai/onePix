@@ -1,6 +1,7 @@
 import { mkdir, mkdtemp, readFile, readdir, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
+import { fileURLToPath } from "node:url";
 
 import { createScanner, SyntaxKind, type Scanner } from "typescript/unstable/ast";
 import { describe, expect, it } from "vitest";
@@ -254,8 +255,8 @@ function declaredDependencies(manifest: PackageManifest): ReadonlySet<string> {
 describe.each(boundaries)("$path dependency boundaries", (boundary) => {
   it("accepts only permitted source imports, including type-only and dynamic imports", async () => {
     const imports = await importedModules(
-      new URL(`${boundary.sourcePath ?? `${boundary.path}/src`}/`, root).pathname,
-      new URL(`${boundary.path}/`, root).pathname,
+      fileURLToPath(new URL(`${boundary.sourcePath ?? `${boundary.path}/src`}/`, root)),
+      fileURLToPath(new URL(`${boundary.path}/`, root)),
       boundary.excludedSourceDirectories,
     );
 
@@ -269,8 +270,8 @@ describe.each(boundaries)("$path dependency boundaries", (boundary) => {
 
   it("declares source dependencies and contains no forbidden manifest dependency", async () => {
     const imports = await importedModules(
-      new URL(`${boundary.sourcePath ?? `${boundary.path}/src`}/`, root).pathname,
-      new URL(`${boundary.path}/`, root).pathname,
+      fileURLToPath(new URL(`${boundary.sourcePath ?? `${boundary.path}/src`}/`, root)),
+      fileURLToPath(new URL(`${boundary.path}/`, root)),
       boundary.excludedSourceDirectories,
     );
     const manifest = await loadManifest(boundary.path);

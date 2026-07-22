@@ -1,3 +1,4 @@
+import { constants } from "node:fs";
 import {
   chmod,
   link,
@@ -41,11 +42,13 @@ const eventFsAudit = vi.hoisted(() => ({
   failRealpathSync: undefined as { code: string; path: string } | undefined,
   failSync: undefined as { code: string; path: string } | undefined,
   operations: [] as Array<{
+    flags?: number | string;
     kind: "close" | "open" | "sync" | "truncate" | "write";
     path: string;
   }>,
   onOpen: undefined as ((path: string) => Promise<void> | void) | undefined,
   onSync: undefined as ((path: string) => Promise<void> | void) | undefined,
+  rejectTruncateOnAppend: false,
 }));
 
 vi.mock("node:fs", async (importOriginal) => {
@@ -97,7 +100,12 @@ vi.mock("node:fs/promises", async (importOriginal) => {
     },
     open: async (...args: Parameters<typeof actual.open>) => {
       const path = String(args[0]);
-      eventFsAudit.operations.push({ kind: "open", path });
+      const flags = args[1];
+      eventFsAudit.operations.push({
+        ...(flags === undefined ? {} : { flags }),
+        kind: "open",
+        path,
+      });
       await eventFsAudit.onOpen?.(path);
       const beforeOpen = eventFsAudit.beforeOpen?.(path);
       if (beforeOpen !== undefined) {
@@ -150,6 +158,16 @@ vi.mock("node:fs/promises", async (importOriginal) => {
             if (beforeTruncate !== undefined) {
               eventFsAudit.beforeTruncate = undefined;
               await beforeTruncate;
+            }
+            if (
+              eventFsAudit.rejectTruncateOnAppend &&
+              typeof flags === "number" &&
+              (flags & constants.O_APPEND) !== 0
+            ) {
+              throw Object.assign(
+                new Error("audited Windows append-handle truncate rejection"),
+                { code: "EPERM", path, syscall: "ftruncate" },
+              );
             }
             return originalTruncate(...truncateArgs);
           },
@@ -248,6 +266,7 @@ describe("FsEventStore", () => {
     eventFsAudit.operations.length = 0;
     eventFsAudit.onOpen = undefined;
     eventFsAudit.onSync = undefined;
+    eventFsAudit.rejectTruncateOnAppend = false;
   });
 
   afterEach(async () => {
@@ -626,10 +645,24 @@ describe("FsEventStore", () => {
     const first = await store.append(TASK_ID, pipelinePayload(0));
     const journal = join(tasksRoot, TASK_ID, "events.ndjson");
     await writeFile(journal, `${JSON.stringify(first)}\n{\"schema_version\":1`);
+    eventFsAudit.rejectTruncateOnAppend = true;
+    eventFsAudit.operations.length = 0;
 
     const restarted = new FsEventStore(tasksRoot);
     const second = await restarted.append(TASK_ID, tracePayload(0));
 
+    const journalOpens = eventFsAudit.operations.filter(
+      (operation) => operation.kind === "open" && operation.path === journal,
+    );
+    expect(journalOpens).toHaveLength(2);
+    expect(journalOpens[0]?.flags).toEqual(expect.any(Number));
+    expect(journalOpens[1]?.flags).toEqual(expect.any(Number));
+    const repairFlags = journalOpens[0]?.flags as number;
+    const appendFlags = journalOpens[1]?.flags as number;
+    expect(repairFlags & constants.O_RDWR).toBe(constants.O_RDWR);
+    expect(repairFlags & constants.O_APPEND).toBe(0);
+    expect(appendFlags & constants.O_WRONLY).toBe(constants.O_WRONLY);
+    expect(appendFlags & constants.O_APPEND).toBe(constants.O_APPEND);
     expect(second.journal_sequence).toBe(1);
     expect(await readFile(journal, "utf8")).toBe(
       `${JSON.stringify(first)}\n${JSON.stringify(second)}\n`,
@@ -768,7 +801,9 @@ describe("FsEventStore", () => {
     expect(await readFile(outside, "utf8")).toBe(outsideSource);
   });
 
-  it("detects a task-directory swap around append and leaves external bytes unchanged", async () => {
+  it.runIf(process.platform !== "win32")(
+    "detects a task-directory swap around append and leaves external bytes unchanged",
+    async () => {
     const store = new FsEventStore(tasksRoot);
     await store.append(TASK_ID, pipelinePayload(0));
     const taskDirectory = join(tasksRoot, TASK_ID);
@@ -798,9 +833,12 @@ describe("FsEventStore", () => {
 
     expectStorageFailure(error, tasksRoot);
     expect(await readFile(outsideJournal, "utf8")).toBe(outsideBytes);
-  });
+    },
+  );
 
-  it("detects a task-directory swap around crash truncation and leaves external bytes unchanged", async () => {
+  it.runIf(process.platform !== "win32")(
+    "detects a task-directory swap around crash truncation and leaves external bytes unchanged",
+    async () => {
     const taskDirectory = join(tasksRoot, TASK_ID);
     const movedOriginal = join(tasksRoot, "moved-truncate-task");
     const outsideDirectory = join(tasksRoot, "outside-truncate-directory");
@@ -833,7 +871,61 @@ describe("FsEventStore", () => {
 
     expectStorageFailure(error, tasksRoot);
     expect(await readFile(outsideJournal, "utf8")).toBe(outsideBytes);
-  });
+    },
+  );
+
+  it.runIf(process.platform === "win32")(
+    "fails closed when Windows denies a live guarded directory swap",
+    async () => {
+      const store = new FsEventStore(tasksRoot);
+      await store.append(TASK_ID, pipelinePayload(0));
+      const taskDirectory = join(tasksRoot, TASK_ID);
+      const movedOriginal = join(tasksRoot, "moved-windows-event-task");
+      const outsideDirectory = join(tasksRoot, "outside-windows-event-directory");
+      const outsideJournal = join(outsideDirectory, "events.ndjson");
+      const outsideBytes = `${JSON.stringify(record(0, pipelinePayload(99)))}\n`;
+      await mkdir(outsideDirectory);
+      await writeFile(outsideJournal, outsideBytes);
+      let moved = false;
+      let swapped = false;
+      let nativeRenameCode: unknown;
+      eventFsAudit.beforeWrite = (path) => {
+        if (path !== join(taskDirectory, "events.ndjson")) {
+          return undefined;
+        }
+        return (async () => {
+          try {
+            await rename(taskDirectory, movedOriginal);
+            moved = true;
+            await rename(outsideDirectory, taskDirectory);
+            swapped = true;
+          } catch (error) {
+            nativeRenameCode =
+              error !== null && typeof error === "object"
+                ? Reflect.get(error, "code")
+                : undefined;
+            throw error;
+          }
+        })();
+      };
+
+      let error: unknown;
+      try {
+        error = await captureFailure(store.append(TASK_ID, tracePayload(0)));
+      } finally {
+        if (swapped) {
+          await rename(taskDirectory, outsideDirectory);
+        }
+        if (moved) {
+          await rename(movedOriginal, taskDirectory);
+        }
+      }
+
+      expect(nativeRenameCode).toBe("EPERM");
+      expectStorageFailure(error, tasksRoot);
+      expect(await readFile(outsideJournal, "utf8")).toBe(outsideBytes);
+    },
+  );
 
   it("rejects a task-directory replacement between ensure and journal open", async () => {
     const taskDirectory = join(tasksRoot, TASK_ID);
