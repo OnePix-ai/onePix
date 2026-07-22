@@ -482,6 +482,61 @@ describe("createUtilityRuntime", () => {
     ]);
   });
 
+  it("uses media recovery as the single persisted startup interruption scan", async () => {
+    const port = new FakeUtilityPort();
+    const coordinator = new FakeCoordinator();
+    const order: string[] = [];
+    createUtilityRuntime(port, clock, {
+      coordinator,
+      mediaRecovery: {
+        async recover() {
+          order.push("media");
+          return {
+            interrupted_task_ids: ["task_media"],
+            recovered_workspace_count: 1,
+            removed_checkpoint_task_ids: [],
+            schema_version: 1,
+          };
+        },
+      },
+    });
+
+    await settleBackground();
+    expect(order).toEqual(["media"]);
+    expect(coordinator.calls).toEqual([]);
+    expect(port.posted).toMatchObject([
+      { task_id: "task_media", type: "task.interrupted" },
+      { type: "health.ready" },
+    ]);
+  });
+
+  it("fails closed without readiness when media recovery rejects", async () => {
+    const port = new FakeUtilityPort();
+    const coordinator = new FakeCoordinator();
+    createUtilityRuntime(port, clock, {
+      coordinator,
+      mediaRecovery: {
+        async recover() {
+          throw new Error("raw media recovery secret");
+        },
+      },
+    });
+
+    await settleBackground();
+    expect(coordinator.calls).toEqual([]);
+    expect(port.posted).toEqual([
+      expect.objectContaining({
+        error: {
+          code: "UTILITY_INITIALIZATION_FAILED",
+          message: "Utility initialization failed",
+        },
+        type: "utility.error",
+      }),
+    ]);
+    expect(JSON.stringify(port.posted)).not.toContain("raw media recovery secret");
+    expect(port.listenerCount()).toBe(0);
+  });
+
   it("never calls the coordinator for malformed or nested task requests", async () => {
     const port = new FakeUtilityPort();
     const coordinator = new FakeCoordinator();

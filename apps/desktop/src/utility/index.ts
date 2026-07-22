@@ -15,6 +15,7 @@ import {
   FsEventStore,
   FsTaskStore,
 } from "@onepix/persistence";
+import { FfmpegRuntimeResolver } from "@onepix/media/node";
 import { ImmutableTemplateBundleLoader } from "@onepix/resources/node";
 
 import {
@@ -22,6 +23,11 @@ import {
   UtilityRenderBridgeClient,
   type UtilityBridgeMessagePort,
 } from "./media/preview-service.js";
+import {
+  DefaultMediaRecoveryArtifactVerifier,
+  FfmpegMediaRecoveryProbe,
+  MediaRecoveryService,
+} from "./media/recovery.js";
 import {
   createUtilityRuntime,
   createUtilityTaskEventPublisher,
@@ -75,6 +81,7 @@ if (!isTrustedAbsoluteRoot(resourcesRoot)) {
 
 const clock = { now: () => new Date() };
 const tasksRoot = join(userDataRoot, "onepix", "tasks");
+const mediaRoot = join(userDataRoot, "onepix", "media-workspaces");
 const taskStore = new FsTaskStore(tasksRoot);
 const checkpointStore = new FsCheckpointStore(tasksRoot);
 const artifactStore = new FsArtifactStore(tasksRoot, clock);
@@ -158,9 +165,39 @@ const coordinator = new DefaultTaskCoordinator({
   publisher: createUtilityTaskEventPublisher(utilityPort, clock),
   taskStore,
 });
+const ffmpegRuntimeResolver = new FfmpegRuntimeResolver();
+let recoveryRuntime: ReturnType<FfmpegRuntimeResolver["resolve"]> | undefined;
+const packagedResourcesPath = normalize(
+  (process as NodeJS.Process & { resourcesPath?: string }).resourcesPath ?? "",
+);
+const recoveryProbe = new FfmpegMediaRecoveryProbe({
+  resolveRuntime: () => {
+    recoveryRuntime ??= ffmpegRuntimeResolver.resolve(
+      packagedResourcesPath === resourcesRoot
+        ? { isPackaged: true, resourcesPath: resourcesRoot }
+        : {
+            isPackaged: false,
+            repositoryRoot: normalize(join(resourcesRoot, "..")),
+          },
+    );
+    return recoveryRuntime;
+  },
+  utilityRoot: mediaRoot,
+});
+const mediaRecovery = new MediaRecoveryService({
+  artifactStore,
+  artifactVerifier: new DefaultMediaRecoveryArtifactVerifier({
+    mediaProbe: recoveryProbe,
+  }),
+  checkpointStore,
+  clock,
+  taskStore,
+  utilityRoot: mediaRoot,
+});
 
 createUtilityRuntime(utilityPort, clock, {
   coordinator,
+  mediaRecovery,
   onShutdown: () => process.exit(0),
   previewService,
   renderBridge,

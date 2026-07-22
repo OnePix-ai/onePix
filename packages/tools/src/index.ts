@@ -6,6 +6,7 @@ export {
   toolIdempotencySchema,
   toolKey,
   toolSideEffectSchema,
+  toolTracePolicySchema,
   validateToolDefinition,
   type AnyRegisteredToolDefinition,
   type AnyToolDefinition,
@@ -22,6 +23,9 @@ export {
   type ToolSchema,
   type ToolTraceEmitter,
   type ToolTraceSink,
+  type ToolMediaCapability,
+  type ToolRenderCapability,
+  type ToolSpeechCapability,
 } from "./definition.js";
 export { ToolRegistry } from "./registry.js";
 export {
@@ -31,3 +35,16 @@ export {
   type ToolExecutionRequest,
   type ToolExecutorDependencies,
 } from "./executor.js";
+export {
+  createMediaToolDefinitions,
+  mediaProcessToolInputSchema,
+  mediaToolLimits,
+  renderToolInputSchema,
+  speechSynthesizeToolInputSchema,
+  type MediaProcessToolInput,
+  type MediaProcessToolOutput,
+  type RenderToolInput,
+  type RenderToolOutput,
+  type SpeechSynthesizeToolInput,
+  type SpeechSynthesizeToolOutput,
+} from "./media-tools.js";

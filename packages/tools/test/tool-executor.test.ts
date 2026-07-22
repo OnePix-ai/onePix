@@ -87,14 +87,14 @@ const validBudget = {
   consumption: {
     approval_requests: 0,
     cost_microunits: 10,
-    time_ms: 5,
+    time_ms: 5_000,
     tool_calls: 1,
   },
   policy: {
     max_approval_points: 1,
     max_cost_microunits: 1_000,
-    max_time_ms: 1_000,
-    max_tool_calls: 4,
+    max_time_ms: 10_000,
+    max_tool_calls: 3,
   },
 } as const;
 
@@ -156,6 +156,7 @@ function fixtures(counters = makeCounters()) {
       expect(Object.keys(context).sort()).toEqual([
         "artifactReferences",
         "budget",
+        "budgetConsumption",
         "cancellation",
         "pipelineTaskId",
         "trace",
@@ -453,6 +454,7 @@ describe("ToolRegistry", () => {
     expect(() => new ToolRegistry([{ ...noneNeverSafe, sideEffect: "remote-write" } as never])).toThrow();
     expect(() => new ToolRegistry([{ ...noneNeverSafe, approval: "sometimes" } as never])).toThrow();
     expect(() => new ToolRegistry([{ ...noneNeverSafe, idempotency: "implicit" } as never])).toThrow();
+    expect(() => new ToolRegistry([{ ...noneNeverSafe, trace: "raw" } as never])).toThrow();
   });
 
   test("rejects invalid definitions and reports duplicate registration without the Tool key", () => {
@@ -1000,6 +1002,413 @@ describe("ToolExecutor", () => {
       traceEvents: [],
       useCaseCalls: 0,
     });
+  });
+
+  test("rejects a non-cooperative Tool result that settles after its admitted deadline", async () => {
+    const counters = makeCounters();
+    const { noneNeverSafe } = fixtures(counters).definitions;
+    const slowTool: ToolDefinition<{ note: string }, { ok: true }> = {
+      ...noneNeverSafe,
+      async execute() {
+        counters.executes += 1;
+        await new Promise((resolve) => setTimeout(resolve, 25));
+        return { ok: true };
+      },
+    };
+    const executor = new ToolExecutor({
+      approvalPolicy: { async evaluate() { throw new Error("not used"); } },
+      budgetAccount: { account_id: "budget-main" },
+      budgetConsumer: { async consume() { counters.budgetCharges += 1; } },
+      registry: new ToolRegistry([slowTool]),
+      traceSink: { async emit(event) { counters.traceEvents.push(event); } },
+    });
+
+    await expect(executor.execute(request({
+      budget: {
+        ...validBudget,
+        consumption: { ...validBudget.consumption, time_ms: 5 },
+      },
+    }))).rejects.toMatchObject({ message: "Tool execution timed out" });
+    expect(counters).toMatchObject({ budgetCharges: 1, executes: 1, traceEvents: [] });
+  });
+
+  test("returns the deadline error when a non-cooperative Tool never settles", async () => {
+    const counters = makeCounters();
+    const { noneNeverSafe } = fixtures(counters).definitions;
+    const neverSettlingTool: ToolDefinition<{ note: string }, { ok: true }> = {
+      ...noneNeverSafe,
+      async execute() {
+        counters.executes += 1;
+        return new Promise<never>(() => undefined);
+      },
+    };
+    const executor = new ToolExecutor({
+      approvalPolicy: { async evaluate() { counters.approvals += 1; return { approval_id: "unused", decision: "approved" }; } },
+      budgetAccount: { account_id: "budget-main" },
+      budgetConsumer: { async consume() { counters.budgetCharges += 1; } },
+      registry: new ToolRegistry([neverSettlingTool]),
+      traceSink: { async emit(event) { counters.traceEvents.push(event); } },
+    });
+
+    const execution = executor.execute(request({
+      budget: {
+        ...validBudget,
+        consumption: { ...validBudget.consumption, time_ms: 5 },
+      },
+    }));
+    const observed = await Promise.race([
+      execution.then(
+        () => ({ state: "resolved" as const }),
+        (error: unknown) => ({ error, state: "rejected" as const }),
+      ),
+      new Promise<{ readonly state: "still-pending" }>((resolve) =>
+        setTimeout(() => resolve({ state: "still-pending" }), 50)
+      ),
+    ]);
+
+    expect(observed).toMatchObject({
+      error: { message: "Tool execution timed out" },
+      state: "rejected",
+    });
+    expect(counters).toMatchObject({ budgetCharges: 1, executes: 1, traceEvents: [] });
+  });
+
+  test("returns the deadline error when approval never settles", async () => {
+    const counters = makeCounters();
+    const executor = new ToolExecutor({
+      approvalPolicy: {
+        async evaluate() {
+          counters.approvals += 1;
+          return new Promise<never>(() => undefined);
+        },
+      },
+      budgetAccount: { account_id: "budget-main" },
+      budgetConsumer: { async consume() { counters.budgetCharges += 1; } },
+      registry: new ToolRegistry([fixtures(counters).definitions.localWriteConditionalKeyed]),
+      traceSink: { async emit(event) { counters.traceEvents.push(event); } },
+    });
+    const execution = executor.execute(request({
+      approval: validApproval,
+      budget: {
+        ...validBudget,
+        consumption: { ...validBudget.consumption, time_ms: 5 },
+      },
+      idempotency_key: "approval-timeout",
+      input: { path: "frames/01.png" },
+      tool: { id: "artifact.write", version: "1.0.0" },
+    }));
+    const observed = await Promise.race([
+      execution.then(
+        () => ({ state: "resolved" as const }),
+        (error: unknown) => ({ error, state: "rejected" as const }),
+      ),
+      new Promise<{ readonly state: "still-pending" }>((resolve) =>
+        setTimeout(() => resolve({ state: "still-pending" }), 50)
+      ),
+    ]);
+
+    expect(observed).toMatchObject({
+      error: { message: "Tool execution timed out" },
+      state: "rejected",
+    });
+    expect(counters).toMatchObject({ approvals: 1, budgetCharges: 0, executes: 0 });
+  });
+
+  test("returns the deadline error when budget consumption never settles", async () => {
+    const counters = makeCounters();
+    const executor = new ToolExecutor({
+      approvalPolicy: { async evaluate() { return { approval_id: "unused", decision: "approved" }; } },
+      budgetAccount: { account_id: "budget-main" },
+      budgetConsumer: {
+        async consume() {
+          counters.budgetCharges += 1;
+          return new Promise<never>(() => undefined);
+        },
+      },
+      registry: new ToolRegistry([fixtures(counters).definitions.noneNeverSafe]),
+      traceSink: { async emit(event) { counters.traceEvents.push(event); } },
+    });
+    const execution = executor.execute(request({
+      budget: {
+        ...validBudget,
+        consumption: { ...validBudget.consumption, time_ms: 5 },
+      },
+    }));
+    const observed = await Promise.race([
+      execution.then(
+        () => ({ state: "resolved" as const }),
+        (error: unknown) => ({ error, state: "rejected" as const }),
+      ),
+      new Promise<{ readonly state: "still-pending" }>((resolve) =>
+        setTimeout(() => resolve({ state: "still-pending" }), 50)
+      ),
+    ]);
+
+    expect(observed).toMatchObject({
+      error: { message: "Tool execution timed out" },
+      state: "rejected",
+    });
+    expect(counters).toMatchObject({ budgetCharges: 1, executes: 0, traceEvents: [] });
+  });
+
+  test("returns the deadline error when the final trace never settles", async () => {
+    const counters = makeCounters();
+    const executor = new ToolExecutor({
+      approvalPolicy: { async evaluate() { return { approval_id: "unused", decision: "approved" }; } },
+      budgetAccount: { account_id: "budget-main" },
+      budgetConsumer: { async consume() { counters.budgetCharges += 1; } },
+      registry: new ToolRegistry([fixtures(counters).definitions.noneNeverSafe]),
+      traceSink: {
+        async emit(event) {
+          counters.traceEvents.push(event);
+          return new Promise<never>(() => undefined);
+        },
+      },
+    });
+    const execution = executor.execute(request({
+      budget: {
+        ...validBudget,
+        consumption: { ...validBudget.consumption, time_ms: 5 },
+      },
+    }));
+    const observed = await Promise.race([
+      execution.then(
+        () => ({ state: "resolved" as const }),
+        (error: unknown) => ({ error, state: "rejected" as const }),
+      ),
+      new Promise<{ readonly state: "still-pending" }>((resolve) =>
+        setTimeout(() => resolve({ state: "still-pending" }), 50)
+      ),
+    ]);
+
+    expect(observed).toMatchObject({
+      error: { message: "Tool execution timed out" },
+      state: "rejected",
+    });
+    expect(counters).toMatchObject({ budgetCharges: 1, executes: 1 });
+    expect(counters.traceEvents).toHaveLength(1);
+  });
+
+  test("returns a valid result when an admitted atomic publication finishes after the deadline", async () => {
+    const counters = makeCounters();
+    let committed = false;
+    let forwardedSignal: AbortSignal | undefined;
+    const executor = new ToolExecutor({
+      approvalPolicy: { async evaluate() { return { approval_id: "approval-1", decision: "approved" }; } },
+      budgetAccount: { account_id: "budget-main" },
+      budgetConsumer: { async consume() { counters.budgetCharges += 1; } },
+      registry: new ToolRegistry([fixtures(counters).definitions.localWriteConditionalKeyed]),
+      traceSink: { async emit(event) { counters.traceEvents.push(event); } },
+      useCases: {
+        artifactWriter: {
+          async write(_path, signal) {
+            counters.useCaseCalls += 1;
+            forwardedSignal = signal;
+            await new Promise((resolve) => setTimeout(resolve, 25));
+            committed = true;
+          },
+        },
+      },
+    });
+
+    await expect(executor.execute(request({
+      approval: validApproval,
+      budget: {
+        ...validBudget,
+        consumption: { ...validBudget.consumption, time_ms: 20 },
+      },
+      idempotency_key: "atomic-publication",
+      input: { path: "frames/01.png" },
+      tool: { id: "artifact.write", version: "1.0.0" },
+    }))).resolves.toEqual({ path: "frames/01.png" });
+    expect(committed).toBe(true);
+    expect(forwardedSignal?.aborted).toBe(true);
+    expect(counters).toMatchObject({ budgetCharges: 1, executes: 1, useCaseCalls: 1 });
+  });
+
+  test("bounds the settlement grace when an admitted atomic publication never settles", async () => {
+    const counters = makeCounters();
+    const executor = new ToolExecutor({
+      approvalPolicy: { async evaluate() { return { approval_id: "approval-1", decision: "approved" }; } },
+      budgetAccount: { account_id: "budget-main" },
+      budgetConsumer: { async consume() { counters.budgetCharges += 1; } },
+      registry: new ToolRegistry([fixtures(counters).definitions.localWriteConditionalKeyed]),
+      traceSink: { async emit(event) { counters.traceEvents.push(event); } },
+      useCases: {
+        artifactWriter: {
+          async write() {
+            counters.useCaseCalls += 1;
+            return new Promise<never>(() => undefined);
+          },
+        },
+      },
+    });
+    const execution = executor.execute(request({
+      approval: validApproval,
+      budget: {
+        ...validBudget,
+        consumption: { ...validBudget.consumption, time_ms: 10 },
+      },
+      idempotency_key: "atomic-publication-timeout",
+      input: { path: "frames/01.png" },
+      tool: { id: "artifact.write", version: "1.0.0" },
+    }));
+    const observed = await Promise.race([
+      execution.then(
+        () => ({ state: "resolved" as const }),
+        (error: unknown) => ({ error, state: "rejected" as const }),
+      ),
+      new Promise<{ readonly state: "still-pending" }>((resolve) =>
+        setTimeout(() => resolve({ state: "still-pending" }), 100)
+      ),
+    ]);
+
+    expect(observed).toMatchObject({
+      error: { message: "Tool execution timed out" },
+      state: "rejected",
+    });
+    expect(counters).toMatchObject({ budgetCharges: 1, executes: 1, useCaseCalls: 1 });
+  });
+
+  test("returns the deadline error when an admitted atomic publication rejects after the deadline", async () => {
+    const counters = makeCounters();
+    const executor = new ToolExecutor({
+      approvalPolicy: { async evaluate() { return { approval_id: "approval-1", decision: "approved" }; } },
+      budgetAccount: { account_id: "budget-main" },
+      budgetConsumer: { async consume() { counters.budgetCharges += 1; } },
+      registry: new ToolRegistry([fixtures(counters).definitions.localWriteConditionalKeyed]),
+      traceSink: { async emit(event) { counters.traceEvents.push(event); } },
+      useCases: {
+        artifactWriter: {
+          async write() {
+            counters.useCaseCalls += 1;
+            await new Promise((resolve) => setTimeout(resolve, 15));
+            throw new Error("raw provider response body from writer");
+          },
+        },
+      },
+    });
+
+    await expect(executor.execute(request({
+      approval: validApproval,
+      budget: {
+        ...validBudget,
+        consumption: { ...validBudget.consumption, time_ms: 10 },
+      },
+      idempotency_key: "atomic-publication-rejection",
+      input: { path: "frames/01.png" },
+      tool: { id: "artifact.write", version: "1.0.0" },
+    }))).rejects.toMatchObject({ message: "Tool execution timed out" });
+    expect(counters).toMatchObject({ budgetCharges: 1, executes: 1, useCaseCalls: 1 });
+  });
+
+  test("drains an unawaited atomic publication after caller cancellation when it settles before the deadline", async () => {
+    const counters = makeCounters();
+    const controller = new AbortController();
+    const publicationGate = deferred();
+    const publicationStarted = deferred();
+    const base = fixtures(counters).definitions.localWriteConditionalKeyed;
+    const cancellingTool: ToolDefinition<{ path: string }, { path: string }> = {
+      ...base,
+      async execute(input, context) {
+        counters.executes += 1;
+        const publication = context.useCases.artifactWriter!.write(input.path, context.cancellation);
+        void publication.catch(() => undefined);
+        controller.abort();
+        return input;
+      },
+    };
+    const executor = new ToolExecutor({
+      approvalPolicy: { async evaluate() { return { approval_id: "approval-1", decision: "approved" }; } },
+      budgetAccount: { account_id: "budget-main" },
+      budgetConsumer: { async consume() { counters.budgetCharges += 1; } },
+      registry: new ToolRegistry([cancellingTool]),
+      traceSink: { async emit(event) { counters.traceEvents.push(event); } },
+      useCases: {
+        artifactWriter: {
+          async write() {
+            counters.useCaseCalls += 1;
+            publicationStarted.resolve();
+            await publicationGate.promise;
+          },
+        },
+      },
+    });
+    const execution = executor.execute(request({
+      approval: validApproval,
+      idempotency_key: "cancelled-completing-publication",
+      input: { path: "frames/01.png" },
+      signal: controller.signal,
+      tool: { id: "artifact.write", version: "1.0.0" },
+    }));
+
+    await publicationStarted.promise;
+    const earlySettlement = await Promise.race([
+      execution.then(() => "settled" as const, () => "settled" as const),
+      new Promise<"pending">((resolve) => setTimeout(() => resolve("pending"), 20)),
+    ]);
+    expect(earlySettlement).toBe("pending");
+
+    publicationGate.resolve();
+    await expect(execution).resolves.toEqual({ path: "frames/01.png" });
+    expect(counters).toMatchObject({ budgetCharges: 1, executes: 1, useCaseCalls: 1 });
+  });
+
+  test("drains an unawaited atomic publication after caller cancellation or reaches the bounded deadline", async () => {
+    const counters = makeCounters();
+    const controller = new AbortController();
+    const base = fixtures(counters).definitions.localWriteConditionalKeyed;
+    const cancellingTool: ToolDefinition<{ path: string }, { path: string }> = {
+      ...base,
+      async execute(input, context) {
+        counters.executes += 1;
+        const publication = context.useCases.artifactWriter!.write(input.path, context.cancellation);
+        void publication.catch(() => undefined);
+        controller.abort();
+        return input;
+      },
+    };
+    const executor = new ToolExecutor({
+      approvalPolicy: { async evaluate() { return { approval_id: "approval-1", decision: "approved" }; } },
+      budgetAccount: { account_id: "budget-main" },
+      budgetConsumer: { async consume() { counters.budgetCharges += 1; } },
+      registry: new ToolRegistry([cancellingTool]),
+      traceSink: { async emit(event) { counters.traceEvents.push(event); } },
+      useCases: {
+        artifactWriter: {
+          async write() {
+            counters.useCaseCalls += 1;
+            return new Promise<never>(() => undefined);
+          },
+        },
+      },
+    });
+    const execution = executor.execute(request({
+      approval: validApproval,
+      budget: {
+        ...validBudget,
+        consumption: { ...validBudget.consumption, time_ms: 10 },
+      },
+      idempotency_key: "cancelled-unawaited-publication",
+      input: { path: "frames/01.png" },
+      signal: controller.signal,
+      tool: { id: "artifact.write", version: "1.0.0" },
+    }));
+    const observed = await Promise.race([
+      execution.then(
+        () => ({ state: "resolved" as const }),
+        (error: unknown) => ({ error, state: "rejected" as const }),
+      ),
+      new Promise<{ readonly state: "still-pending" }>((resolve) =>
+        setTimeout(() => resolve({ state: "still-pending" }), 100)
+      ),
+    ]);
+
+    expect(observed).toMatchObject({
+      error: { message: "Tool execution timed out" },
+      state: "rejected",
+    });
+    expect(counters).toMatchObject({ budgetCharges: 1, executes: 1, useCaseCalls: 1 });
   });
 
   test("rejects writer and trace admission after cancellation while the lease is active", async () => {

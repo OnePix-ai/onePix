@@ -352,6 +352,11 @@ describe("UtilityRenderBridgeClient", () => {
 
 function previewInput() {
   return {
+    budget: {
+      max_bytes: 24 * 1024 * 1024,
+      max_duration_ms: 15_000,
+      timeout_ms: 15_000,
+    },
     ...previewCreateInputSchema.parse({
       bundle: renderRequest().bundle,
       expected_canvas: { height: 180, width: 320 },
@@ -484,6 +489,63 @@ describe("PreviewService", () => {
       schema_version: 1,
       task_id: taskId,
     });
+  });
+
+  it("enforces the admitted byte, duration, and timeout budget before publication", async () => {
+    const byteLimited = serviceHarness();
+    await expect(byteLimited.service.render(
+      {
+        ...previewInput(),
+        budget: {
+          max_bytes: byteLimited.bytes.byteLength - 1,
+          max_duration_ms: 15_000,
+          timeout_ms: 1_234,
+        },
+      },
+      new AbortController().signal,
+    )).rejects.toThrow("Preview render result is invalid");
+    expect(byteLimited.bridge.mock.calls[0]?.[0]).toMatchObject({
+      request: {
+        max_png_bytes: byteLimited.bytes.byteLength - 1,
+        timeout_ms: 1_234,
+      },
+    });
+    expect(byteLimited.puts).toEqual([]);
+
+    const durationLimited = serviceHarness();
+    await expect(durationLimited.service.render(
+      {
+        ...previewInput(),
+        budget: {
+          max_bytes: 24 * 1024 * 1024,
+          max_duration_ms: 1,
+          timeout_ms: 15_000,
+        },
+      },
+      new AbortController().signal,
+    )).rejects.toThrow("Preview render result is invalid");
+    expect(durationLimited.puts).toEqual([]);
+  });
+
+  it("applies the admitted timeout to bundle loading before the render bridge", async () => {
+    const state = serviceHarness({
+      bundleLoader: {
+        async load() {
+          await new Promise((resolve) => setTimeout(resolve, 25));
+          return { manifest: manifest() };
+        },
+      },
+    });
+
+    await expect(state.service.render(
+      {
+        ...previewInput(),
+        budget: { ...previewInput().budget, timeout_ms: 5 },
+      },
+      new AbortController().signal,
+    )).rejects.toMatchObject({ name: "TimeoutError" });
+    expect(state.bridge).not.toHaveBeenCalled();
+    expect(state.puts).toEqual([]);
   });
 
   it("validates a reused resource target once and grants its digest once", async () => {

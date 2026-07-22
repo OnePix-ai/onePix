@@ -145,6 +145,40 @@ export class FsTaskStore implements TaskStore {
     }
   }
 
+  async listInterrupted(): Promise<readonly TaskId[]> {
+    try {
+      const root = await getExistingTasksRoot(this.#tasksRoot);
+      if (root === undefined) {
+        return [];
+      }
+      return await withDirectoryGuard(root.path, async (rootGuard) => {
+        await rootGuard.assertStable();
+        const entries = await readdir(root.path, { withFileTypes: true });
+        await rootGuard.assertStable();
+        const taskIds: TaskId[] = [];
+        for (const entry of entries) {
+          const parsed = taskIdSchema.safeParse(entry.name);
+          if (!parsed.success) continue;
+          if (entry.isSymbolicLink()) throw new StorageFailure();
+          if (entry.isDirectory()) taskIds.push(parsed.data);
+        }
+        taskIds.sort();
+        return await withProcessTaskLocks(this.#tasksRoot, taskIds, async () => {
+          await rootGuard.assertStable();
+          const interrupted: TaskId[] = [];
+          for (const taskId of taskIds) {
+            const { run } = await this.#loadDiscoveredRun(taskId, root);
+            if (run?.status === "interrupted") interrupted.push(taskId);
+          }
+          await rootGuard.assertStable();
+          return Object.freeze(interrupted);
+        });
+      }, root.identity);
+    } catch (error) {
+      throw asStorageFailure(error);
+    }
+  }
+
   async markUnfinishedInterrupted(at: string): Promise<readonly TaskId[]> {
     try {
       const timestamp = isoDateTimeSchema.parse(at);

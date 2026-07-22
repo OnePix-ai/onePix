@@ -6,6 +6,8 @@ export type {
   EventJournalPort,
   JsonObject,
   JsonValue,
+  MediaRecoveryResult,
+  MediaRecoveryService,
   ParseSchema,
   PipelineDefinition,
   PipelineEventSink,
@@ -30,12 +32,15 @@ export {
 } from "./ports.js";
 export { sanitizeJsonObject, sanitizeJsonValue } from "./sanitize.js";
 export type {
+  MediaProcessOptions,
+  MediaUseCaseBudget,
   MediaUseCasePort,
   MediaUseCaseRequest,
   RenderUseCasePort,
   RenderUseCaseRequest,
   SpeechUseCasePort,
   SpeechUseCaseRequest,
+  SpeechSynthesisOptions,
 } from "./media-ports.js";
 export {
   DefaultTaskCoordinator,

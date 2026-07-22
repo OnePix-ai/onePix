@@ -103,6 +103,7 @@ export interface ResourceResolver {
 }
 
 export interface TaskStore {
+  listInterrupted(): Promise<readonly TaskId[]>;
   loadMetadata(taskId: TaskId): Promise<TaskMetadata | undefined>;
   loadRun(taskId: TaskId): Promise<TaskRunV1 | undefined>;
   loadStoryboard(taskId: TaskId): Promise<Storyboard | undefined>;
@@ -111,6 +112,17 @@ export interface TaskStore {
   saveStoryboard(taskId: TaskId, value: Storyboard): Promise<void>;
   saveConfigSnapshot(taskId: TaskId, value: StoryboardConfig): Promise<void>;
   markUnfinishedInterrupted(at: string): Promise<readonly TaskId[]>;
+}
+
+export interface MediaRecoveryResult {
+  readonly interrupted_task_ids: readonly TaskId[];
+  readonly recovered_workspace_count: number;
+  readonly removed_checkpoint_task_ids: readonly TaskId[];
+  readonly schema_version: 1;
+}
+
+export interface MediaRecoveryService {
+  recover(): Promise<MediaRecoveryResult>;
 }
 
 export interface EventJournalPort {

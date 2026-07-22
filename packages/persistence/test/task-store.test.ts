@@ -1184,9 +1184,12 @@ describe("FsTaskStore", () => {
     await mkdir(join(tasksRoot, "task_legacy"));
     await writeFile(join(tasksRoot, "task_legacy", "metadata.json"), "{}");
 
+    await expect(store.listInterrupted()).resolves.toEqual([]);
+
     const interrupted = await store.markUnfinishedInterrupted("2026-07-15T01:02:03.000Z");
 
     expect(interrupted).toEqual([taskA, taskZ]);
+    await expect(store.listInterrupted()).resolves.toEqual([taskA, taskZ]);
     await expect(store.loadRun(taskA)).resolves.toMatchObject({
       status: "interrupted",
       updated_at: "2026-07-15T01:02:03.000Z",

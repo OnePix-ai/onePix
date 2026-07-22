@@ -8,7 +8,26 @@ import type {
 
 import type { JsonObject } from "./ports.js";
 
+export interface MediaUseCaseBudget {
+  readonly max_bytes: number;
+  readonly max_duration_ms: number;
+  readonly timeout_ms: number;
+}
+
+export interface MediaProcessOptions {
+  readonly format: "mp3" | "mp4" | "png" | "wav" | "webm";
+  readonly operation: "normalize" | "thumbnail" | "transcode";
+}
+
+export interface SpeechSynthesisOptions {
+  readonly format: "mp3" | "wav";
+  readonly speed: number;
+  readonly voice_id: string;
+}
+
 export interface RenderUseCaseRequest {
+  /** Implementations must enforce these limits before atomic publication. */
+  readonly budget: MediaUseCaseBudget;
   readonly bundle: TemplateBundleRef;
   readonly expected_canvas: {
     readonly height: number;
@@ -21,11 +40,17 @@ export interface RenderUseCaseRequest {
 }
 
 export interface MediaUseCaseRequest {
+  /** Implementations must enforce these limits before atomic publication. */
+  readonly budget: MediaUseCaseBudget;
+  readonly options: MediaProcessOptions;
   readonly source: ResourceRef;
   readonly task_id: TaskId;
 }
 
 export interface SpeechUseCaseRequest {
+  /** Implementations must enforce these limits before atomic publication. */
+  readonly budget: MediaUseCaseBudget;
+  readonly options: SpeechSynthesisOptions;
   readonly reference_audio?: ResourceRef;
   readonly task_id: TaskId;
   readonly text: string;

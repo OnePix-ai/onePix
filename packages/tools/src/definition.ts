@@ -3,13 +3,29 @@ import type {
   BudgetConsumption,
 } from "@onepix/agent-contracts";
 import { portableJsonSchemaSchema } from "@onepix/agent-contracts";
-import type { ArtifactRecord, ContractVersion, RelativeArtifactPath, TaskId } from "@onepix/domain";
+import type {
+  MediaUseCasePort,
+  MediaUseCaseRequest,
+  RenderUseCasePort,
+  RenderUseCaseRequest,
+  SpeechUseCasePort,
+  SpeechUseCaseRequest,
+} from "@onepix/application";
+import type {
+  ArtifactRecord,
+  ArtifactRef,
+  ContractVersion,
+  PreviewRef,
+  RelativeArtifactPath,
+  TaskId,
+} from "@onepix/domain";
 import { relativeArtifactPathSchema, toolReferenceSchema } from "@onepix/domain";
 import { z, type ZodType } from "zod";
 
 export const toolSideEffectSchema = z.enum(["none", "local-write", "external-cost"]);
 export const toolApprovalSchema = z.enum(["never", "conditional", "always"]);
 export const toolIdempotencySchema = z.enum(["safe", "keyed", "unsafe"]);
+export const toolTracePolicySchema = z.enum(["input", "summary-only"]);
 
 export interface ToolBudgetAccount {
   readonly account_id: string;
@@ -56,19 +72,38 @@ export interface ToolApplicationArtifactWriterPort {
 
 export interface ToolApplicationUseCases {
   readonly artifactWriter?: ToolApplicationArtifactWriterPort;
+  readonly media?: MediaUseCasePort;
+  readonly render?: RenderUseCasePort;
+  readonly speech?: SpeechUseCasePort;
 }
 
 export interface ToolArtifactWriterCapability {
   write(path: RelativeArtifactPath, cancellation: ToolCancellationToken): Promise<void>;
 }
 
+export interface ToolMediaCapability {
+  process(input: MediaUseCaseRequest, cancellation: ToolCancellationToken): Promise<ArtifactRef>;
+}
+
+export interface ToolRenderCapability {
+  render(input: RenderUseCaseRequest, cancellation: ToolCancellationToken): Promise<PreviewRef>;
+}
+
+export interface ToolSpeechCapability {
+  synthesize(input: SpeechUseCaseRequest, cancellation: ToolCancellationToken): Promise<ArtifactRef>;
+}
+
 export interface ToolCapabilities {
   readonly artifactWriter?: ToolArtifactWriterCapability;
+  readonly media?: ToolMediaCapability;
+  readonly render?: ToolRenderCapability;
+  readonly speech?: ToolSpeechCapability;
 }
 
 export interface ToolContext {
   readonly artifactReferences: readonly ArtifactRecord[];
   readonly budget: ToolBudgetAccount;
+  readonly budgetConsumption: BudgetConsumption;
   readonly cancellation: ToolCancellationToken;
   readonly pipelineTaskId: TaskId;
   readonly trace: ToolTraceEmitter;
@@ -83,6 +118,7 @@ export interface ToolDefinition<I, O> {
   readonly sideEffect: "none" | "local-write" | "external-cost";
   readonly approval: "never" | "conditional" | "always";
   readonly idempotency: "safe" | "keyed" | "unsafe";
+  readonly trace?: "input" | "summary-only";
   execute(input: I, context: ToolContext): Promise<O>;
 }
 
@@ -100,6 +136,7 @@ export interface RegisteredToolDefinition<I, O> {
   readonly sideEffect: "none" | "local-write" | "external-cost";
   readonly approval: "never" | "conditional" | "always";
   readonly idempotency: "safe" | "keyed" | "unsafe";
+  readonly trace: "input" | "summary-only";
   readonly execute: (input: I, context: ToolContext) => Promise<O>;
 }
 
@@ -119,11 +156,17 @@ const toolDefinitionFields = [
   "inputSchema",
   "outputSchema",
   "sideEffect",
+  "trace",
   "version",
 ] as const;
 
+const requiredToolDefinitionFields = toolDefinitionFields.filter(
+  (field) => field !== "trace",
+);
+
 type ToolDefinitionField = (typeof toolDefinitionFields)[number];
-type CapturedToolDefinition = Record<ToolDefinitionField, unknown>;
+type CapturedToolDefinition = Partial<Record<ToolDefinitionField, unknown>> &
+  Record<(typeof requiredToolDefinitionFields)[number], unknown>;
 
 function stableConstructionError(message: string): Error {
   return new Error(message);
@@ -150,6 +193,44 @@ function assertClosedOwnKeys(value: object, allowed: readonly string[], label: s
   }
 }
 
+function cloneFrozen<T>(value: T): T {
+  const cloned = structuredClone(value);
+  const visited = new Set<object>();
+  const freeze = (nested: unknown): void => {
+    if (nested === null || typeof nested !== "object" || visited.has(nested)) {
+      return;
+    }
+    visited.add(nested);
+    for (const key of Reflect.ownKeys(nested)) {
+      freeze(Reflect.get(nested, key));
+    }
+    Object.freeze(nested);
+  };
+  freeze(cloned);
+  return cloned;
+}
+
+function captureUseCaseMethod(
+  value: object,
+  capability: string,
+  method: string,
+): (...argumentsValue: readonly unknown[]) => unknown {
+  const label = `Tool ${capability} capability`;
+  const port = readOwnDataProperty(value, capability, `Tool use-case capabilities.${capability}`);
+  if (port === null || Array.isArray(port) || typeof port !== "object") {
+    throw stableConstructionError(`Invalid Tool ${capability} capability`);
+  }
+  assertClosedOwnKeys(port, [method], label);
+  if (!Object.hasOwn(port, method)) {
+    throw stableConstructionError(`Invalid Tool ${capability} capability`);
+  }
+  const implementation = readOwnDataProperty(port, method, `${label}.${method}`);
+  if (typeof implementation !== "function") {
+    throw stableConstructionError(`Invalid Tool ${capability} capability`);
+  }
+  return implementation as (...argumentsValue: readonly unknown[]) => unknown;
+}
+
 function captureToolDefinition(definition: unknown): CapturedToolDefinition {
   if (definition === null || Array.isArray(definition) || typeof definition !== "object") {
     throw stableConstructionError("Invalid Tool definition");
@@ -166,7 +247,7 @@ function captureToolDefinition(definition: unknown): CapturedToolDefinition {
     }
     captured.set(key as ToolDefinitionField, descriptor.value);
   }
-  for (const field of toolDefinitionFields) {
+  for (const field of requiredToolDefinitionFields) {
     if (!captured.has(field)) {
       throw stableConstructionError("Invalid Tool definition");
     }
@@ -314,31 +395,51 @@ export function createToolApplicationUseCases(value: unknown = {}): ToolApplicat
     if (value === null || Array.isArray(value) || typeof value !== "object") {
       throw stableConstructionError("Invalid Tool use-case capabilities");
     }
-    assertClosedOwnKeys(value, ["artifactWriter"], "Tool use-case capabilities");
-    if (!Object.hasOwn(value, "artifactWriter")) {
-      return Object.freeze({});
-    }
+    assertClosedOwnKeys(value, ["artifactWriter", "media", "render", "speech"], "Tool use-case capabilities");
+    const owned: {
+      artifactWriter?: ToolApplicationArtifactWriterPort;
+      media?: MediaUseCasePort;
+      render?: RenderUseCasePort;
+      speech?: SpeechUseCasePort;
+    } = {};
 
-    const artifactWriter = readOwnDataProperty(value, "artifactWriter", "Tool use-case capabilities.artifactWriter");
-    if (artifactWriter === null || Array.isArray(artifactWriter) || typeof artifactWriter !== "object") {
-      throw stableConstructionError("Invalid Tool artifactWriter capability");
+    if (Object.hasOwn(value, "artifactWriter")) {
+      const write = captureUseCaseMethod(value, "artifactWriter", "write");
+      owned.artifactWriter = Object.freeze({
+        async write(path: RelativeArtifactPath, signal: AbortSignal): Promise<void> {
+          const parsedPath = relativeArtifactPathSchema.parse(path);
+          await Reflect.apply(write, undefined, [parsedPath, signal]);
+        },
+      });
     }
-    assertClosedOwnKeys(artifactWriter, ["write"], "Tool artifactWriter capability");
-    if (!Object.hasOwn(artifactWriter, "write")) {
-      throw stableConstructionError("Invalid Tool artifactWriter capability");
+    if (Object.hasOwn(value, "media")) {
+      const process = captureUseCaseMethod(value, "media", "process");
+      owned.media = Object.freeze({
+        async process(input: MediaUseCaseRequest, signal: AbortSignal): Promise<ArtifactRef> {
+          const output = await Reflect.apply(process, undefined, [cloneFrozen(input), signal]);
+          return cloneFrozen(output) as ArtifactRef;
+        },
+      });
     }
-    const write = readOwnDataProperty(artifactWriter, "write", "Tool artifactWriter capability.write");
-    if (typeof write !== "function") {
-      throw stableConstructionError("Invalid Tool artifactWriter capability");
+    if (Object.hasOwn(value, "render")) {
+      const render = captureUseCaseMethod(value, "render", "render");
+      owned.render = Object.freeze({
+        async render(input: RenderUseCaseRequest, signal: AbortSignal): Promise<PreviewRef> {
+          const output = await Reflect.apply(render, undefined, [cloneFrozen(input), signal]);
+          return cloneFrozen(output) as PreviewRef;
+        },
+      });
     }
-
-    const ownedWriter: ToolApplicationArtifactWriterPort = Object.freeze({
-      async write(path: RelativeArtifactPath, signal: AbortSignal): Promise<void> {
-        const parsedPath = relativeArtifactPathSchema.parse(path);
-        await Reflect.apply(write, undefined, [parsedPath, signal]);
-      },
-    });
-    return Object.freeze({ artifactWriter: ownedWriter });
+    if (Object.hasOwn(value, "speech")) {
+      const synthesize = captureUseCaseMethod(value, "speech", "synthesize");
+      owned.speech = Object.freeze({
+        async synthesize(input: SpeechUseCaseRequest, signal: AbortSignal): Promise<ArtifactRef> {
+          const output = await Reflect.apply(synthesize, undefined, [cloneFrozen(input), signal]);
+          return cloneFrozen(output) as ArtifactRef;
+        },
+      });
+    }
+    return Object.freeze(owned);
   } catch {
     throw stableConstructionError("Invalid Tool use-case capabilities");
   }
@@ -370,6 +471,7 @@ export function validateToolDefinition<I, O>(definition: ToolDefinition<I, O>): 
     const sideEffect = toolSideEffectSchema.parse(captured.sideEffect);
     const approval = toolApprovalSchema.parse(captured.approval);
     const idempotency = toolIdempotencySchema.parse(captured.idempotency);
+    const trace = toolTracePolicySchema.parse(captured.trace ?? "input");
     assertToolPolicyCombinationInternal({ approval, sideEffect });
     const inputSchema = ownedSchemaAdapter<I>(captured.inputSchema);
     const outputSchema = ownedSchemaAdapter<O>(captured.outputSchema);
@@ -387,6 +489,7 @@ export function validateToolDefinition<I, O>(definition: ToolDefinition<I, O>): 
       inputSchema,
       outputSchema,
       sideEffect,
+      trace,
       version: reference.version,
     });
   } catch {

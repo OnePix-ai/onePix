@@ -92,6 +92,13 @@ class FakeTaskStore implements TaskStore {
     return this.runs.get(taskId);
   }
 
+  async listInterrupted(): Promise<readonly TaskId[]> {
+    return [...this.runs.values()]
+      .filter((run) => run.status === "interrupted")
+      .map((run) => run.task_id)
+      .sort();
+  }
+
   async saveRun(run: TaskRunV1): Promise<void> {
     this.effects.push(`save:${run.status}`);
     this.saved.push(run);

@@ -7,6 +7,7 @@ import {
 } from "@onepix/contracts";
 import type {
   JsonValue,
+  MediaRecoveryService,
   PipelineExecutionObserver,
   PipelineExecutionOutcome,
   PipelineExecutionPort,
@@ -25,6 +26,7 @@ import {
   type TaskId,
   type TaskRunV1,
 } from "@onepix/domain";
+import { m3Limits } from "@onepix/media";
 
 import type { UtilityBridgeMessagePort } from "./media/preview-service.js";
 
@@ -48,6 +50,7 @@ export interface UtilityRuntime {
 
 export interface UtilityRuntimeOptions {
   coordinator?: TaskCoordinator;
+  mediaRecovery?: MediaRecoveryService;
   onShutdown?(): void;
   previewService?: {
     render(
@@ -327,7 +330,7 @@ export function createUtilityRuntime(
   const activePreviews = new Map<string, ActivePreview>();
   const activeTasks = new Map<TaskId, Promise<void>>();
   let disposed = false;
-  let initialized = options.coordinator === undefined;
+  let initialized = options.coordinator === undefined && options.mediaRecovery === undefined;
   let listenerRemoved = false;
   let removeMessageListener: (() => void) | undefined;
 
@@ -419,6 +422,11 @@ export function createUtilityRuntime(
     void Promise.resolve()
       .then(() => options.previewService?.render(
         {
+          budget: {
+            max_bytes: m3Limits.maxPngBytes,
+            max_duration_ms: m3Limits.renderTimeoutMs,
+            timeout_ms: m3Limits.renderTimeoutMs,
+          },
           bundle: command.bundle,
           expected_canvas: command.expected_canvas,
           parameters: command.parameters,
@@ -563,10 +571,17 @@ export function createUtilityRuntime(
 
   if (disposed) {
     dispose();
-  } else if (options.coordinator !== undefined) {
+  } else if (options.coordinator !== undefined || options.mediaRecovery !== undefined) {
     const initialize = async (): Promise<void> => {
       try {
-        const taskIds = await options.coordinator?.interruptAll() ?? [];
+        const recovery = await options.mediaRecovery?.recover();
+        const interrupted = recovery === undefined
+          ? await options.coordinator?.interruptAll() ?? []
+          : [];
+        const taskIds = [...new Set([
+          ...(recovery?.interrupted_task_ids ?? []),
+          ...interrupted,
+        ])].sort();
         if (disposed) return;
         for (const taskId of taskIds) {
           post({

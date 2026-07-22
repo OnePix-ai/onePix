@@ -30,7 +30,10 @@ import {
   type ToolBudgetConsumer,
   type ToolCancellationToken,
   type ToolCapabilities,
+  type ToolMediaCapability,
   type RegisteredToolDefinition,
+  type ToolRenderCapability,
+  type ToolSpeechCapability,
   type ToolTraceEmitter,
   type ToolTraceSink,
 } from "./definition.js";
@@ -168,9 +171,12 @@ export function createToolBoundaryError(message: string, retryable = false): One
 
 interface ToolExecutionLease {
   readonly cancellation: ToolCancellationToken;
+  readonly timedOut: boolean;
   readonly trace: ToolTraceEmitter;
   readonly useCases: ToolCapabilities;
   close(): Promise<void>;
+  finish(): void;
+  run<T>(operation: Promise<T>): Promise<T>;
 }
 
 const addEventListener = EventTarget.prototype.addEventListener;
@@ -187,23 +193,79 @@ function createExecutionLease(
   callerSignal: AbortSignal,
   availableUseCases: ToolApplicationUseCases,
   sideEffect: RegisteredToolDefinition<unknown, unknown>["sideEffect"],
+  timeoutMs: number,
   emitContextTrace: (argumentsValue: Readonly<Record<string, unknown>>) => Promise<void>,
 ): ToolExecutionLease {
-  if (signalIsAborted(callerSignal)) {
-    throw createToolBoundaryError("Tool execution was cancelled");
-  }
+  const callerAlreadyAborted = signalIsAborted(callerSignal);
   const controller = new AbortController();
   const privateSignal = controller.signal;
+  let deadlineExpired = false;
+  let hardTimedOut = false;
+  let finished = false;
+  let protectedPublicationSucceeded = false;
+  let rejectDeadline: (reason: unknown) => void = () => undefined;
+  let resolveDeadline: () => void = () => undefined;
+  let settlementHandle: ReturnType<typeof setTimeout> | undefined;
+  const deadlineInterruption = new Promise<never>((_resolve, reject) => {
+    rejectDeadline = reject;
+  });
+  const deadlineReached = new Promise<void>((resolve) => {
+    resolveDeadline = resolve;
+  });
+  void deadlineInterruption.catch(() => undefined);
+  const abortPrivately = (reason: OnePixErrorRecord): void => {
+    try {
+      if (!signalIsAborted(privateSignal)) {
+        controller.abort(reason);
+      }
+    } catch {
+      // The stable interruption still settles even if AbortController is hostile.
+    }
+  };
+  const hardTimeout = (): void => {
+    if (finished || hardTimedOut) return;
+    hardTimedOut = true;
+    const reason = createToolBoundaryError("Tool execution timed out");
+    resolveDeadline();
+    abortPrivately(reason);
+    rejectDeadline(reason);
+  };
+  const protectedOperations = new Set<Promise<unknown>>();
+  const settlementGraceMs = Math.min(timeoutMs, 5_000);
+  const timeoutHandle = setTimeout(() => {
+    if (finished) return;
+    deadlineExpired = true;
+    const reason = createToolBoundaryError("Tool execution timed out");
+    abortPrivately(reason);
+    const active = [...protectedOperations];
+    if (active.length === 0) {
+      if (!protectedPublicationSucceeded) {
+        hardTimeout();
+        return;
+      }
+      settlementHandle = setTimeout(hardTimeout, settlementGraceMs);
+      return;
+    }
+    settlementHandle = setTimeout(hardTimeout, settlementGraceMs);
+    void Promise.allSettled(active).then((results) => {
+      if (finished || hardTimedOut) return;
+      if (results.some((result) => result.status === "rejected")) {
+        hardTimeout();
+        return;
+      }
+      if (settlementHandle !== undefined) clearTimeout(settlementHandle);
+      settlementHandle = setTimeout(hardTimeout, settlementGraceMs);
+    });
+  }, timeoutMs);
   let state: "active" | "closing" | "revoked" = "active";
   let listening = false;
   const forwardAbort = () => {
-    if (!signalIsAborted(privateSignal)) {
-      controller.abort();
-    }
+    abortPrivately(createToolBoundaryError("Tool execution was cancelled"));
   };
 
   Reflect.apply(addEventListener, callerSignal, ["abort", forwardAbort, { once: true }]);
   listening = true;
+  if (callerAlreadyAborted) forwardAbort();
 
   const cancellation = Object.create(null) as ToolCancellationToken;
   Object.defineProperties(cancellation, {
@@ -215,7 +277,9 @@ function createExecutionLease(
       enumerable: true,
       value: () => {
         if (signalIsAborted(privateSignal)) {
-          throw createToolBoundaryError("Tool execution was cancelled");
+          throw createToolBoundaryError(
+            deadlineExpired ? "Tool execution timed out" : "Tool execution was cancelled",
+          );
         }
       },
     },
@@ -223,12 +287,17 @@ function createExecutionLease(
   Object.freeze(cancellation);
 
   const admitted: Promise<unknown>[] = [];
-  const admit = <T>(operation: () => Promise<T>): Promise<T> => {
+  const admit = <T>(
+    operation: () => Promise<T>,
+    protectsPublication = false,
+  ): Promise<T> => {
     if (state !== "active") {
       return Promise.reject(createToolBoundaryError("Tool capability lease has expired"));
     }
     if (signalIsAborted(privateSignal)) {
-      return Promise.reject(createToolBoundaryError("Tool execution was cancelled"));
+      return Promise.reject(createToolBoundaryError(
+        deadlineExpired ? "Tool execution timed out" : "Tool execution was cancelled",
+      ));
     }
     let promise: Promise<T>;
     try {
@@ -237,11 +306,29 @@ function createExecutionLease(
       promise = Promise.reject(error);
     }
     admitted.push(promise);
+    if (protectsPublication) {
+      protectedOperations.add(promise);
+      void promise.then(
+        () => {
+          protectedPublicationSucceeded = true;
+          protectedOperations.delete(promise);
+        },
+        () => {
+          protectedOperations.delete(promise);
+          if (deadlineExpired) hardTimeout();
+        },
+      );
+    }
     void promise.catch(() => undefined);
     return promise;
   };
 
-  let useCases: ToolCapabilities = Object.freeze({});
+  const leasedUseCases: {
+    artifactWriter?: ToolArtifactWriterCapability;
+    media?: ToolMediaCapability;
+    render?: ToolRenderCapability;
+    speech?: ToolSpeechCapability;
+  } = {};
   if (sideEffect === "local-write" && availableUseCases.artifactWriter !== undefined) {
     const writer = availableUseCases.artifactWriter;
     const artifactWriter: ToolArtifactWriterCapability = Object.freeze({
@@ -254,13 +341,45 @@ function createExecutionLease(
         }
         return admit(async () => {
           await writer.write(path, privateSignal);
-        });
+        }, true);
       },
     });
-    useCases = Object.freeze({
-      artifactWriter,
+    leasedUseCases.artifactWriter = artifactWriter;
+  }
+  if (sideEffect === "local-write" && availableUseCases.media !== undefined) {
+    const media = availableUseCases.media;
+    leasedUseCases.media = Object.freeze<ToolMediaCapability>({
+      process(input, suppliedCancellation) {
+        if (suppliedCancellation !== cancellation) {
+          return Promise.reject(createToolBoundaryError("Tool capability requires the active cancellation token"));
+        }
+        return admit(() => media.process(input, privateSignal), true);
+      },
     });
   }
+  if (sideEffect === "local-write" && availableUseCases.render !== undefined) {
+    const render = availableUseCases.render;
+    leasedUseCases.render = Object.freeze<ToolRenderCapability>({
+      render(input, suppliedCancellation) {
+        if (suppliedCancellation !== cancellation) {
+          return Promise.reject(createToolBoundaryError("Tool capability requires the active cancellation token"));
+        }
+        return admit(() => render.render(input, privateSignal), true);
+      },
+    });
+  }
+  if (sideEffect === "external-cost" && availableUseCases.speech !== undefined) {
+    const speech = availableUseCases.speech;
+    leasedUseCases.speech = Object.freeze<ToolSpeechCapability>({
+      synthesize(input, suppliedCancellation) {
+        if (suppliedCancellation !== cancellation) {
+          return Promise.reject(createToolBoundaryError("Tool capability requires the active cancellation token"));
+        }
+        return admit(() => speech.synthesize(input, privateSignal), true);
+      },
+    });
+  }
+  const useCases: ToolCapabilities = Object.freeze(leasedUseCases);
 
   const trace: ToolTraceEmitter = Object.freeze({
     emit(argumentsValue: Readonly<Record<string, unknown>>): Promise<void> {
@@ -295,11 +414,17 @@ function createExecutionLease(
             closeErrors.push(error);
           }
         }
-        const results = await Promise.allSettled(admitted);
+        const settled = Promise.allSettled(admitted);
+        const outcome = await Promise.race([
+          settled.then((results) => ({ kind: "settled" as const, results })),
+          deadlineReached.then(() => ({ kind: "deadline" as const })),
+        ]);
         state = "revoked";
-        for (const result of results) {
-          if (result.status === "rejected") {
-            closeErrors.push(result.reason);
+        if (outcome?.kind === "settled") {
+          for (const result of outcome.results) {
+            if (result.status === "rejected") {
+              closeErrors.push(result.reason);
+            }
           }
         }
         if (closeErrors.length > 0) {
@@ -308,6 +433,17 @@ function createExecutionLease(
       })();
       void closePromise.catch(() => undefined);
       return closePromise;
+    },
+    finish(): void {
+      finished = true;
+      clearTimeout(timeoutHandle);
+      if (settlementHandle !== undefined) clearTimeout(settlementHandle);
+    },
+    run<T>(operation: Promise<T>): Promise<T> {
+      return Promise.race([operation, deadlineInterruption]);
+    },
+    get timedOut() {
+      return hardTimedOut;
     },
     trace,
     useCases,
@@ -336,6 +472,21 @@ function frozenArtifacts(artifacts: readonly ArtifactRecord[]): readonly Artifac
 function ensureOneToolCall(consumption: BudgetConsumption): void {
   if (consumption.tool_calls !== 1) {
     throw createToolBoundaryError("Tool execution budget must charge exactly one tool call");
+  }
+}
+
+function assertPolicyWithinApprovedPlan(
+  requested: BudgetPolicy,
+  approved: BudgetPolicy,
+): void {
+  const fields = [
+    "max_approval_points",
+    "max_cost_microunits",
+    "max_time_ms",
+    "max_tool_calls",
+  ] as const;
+  if (fields.some((field) => requested[field] > approved[field])) {
+    throw createToolBoundaryError("Tool budget policy exceeds the approved plan budget");
   }
 }
 
@@ -421,50 +572,73 @@ export class ToolExecutor {
       const parsedInput = definition.inputSchema.parse(parsedRequest.input);
       validateReplay(parsedRequest, definition);
       validateTraceMetadata(parsedRequest);
-      const approval = await this.#approve(parsedRequest, definition);
       const consumption = this.#chargeBudget(parsedRequest.budget.policy, parsedRequest.budget.consumption);
+      let approval: ApprovalDecision | undefined;
       const lease = createExecutionLease(
         parsedRequest.signal,
         this.#useCases,
         definition.sideEffect,
+        consumption.time_ms,
         async (argumentsValue) => {
+          if (approval === undefined) {
+            throw createToolBoundaryError("Tool approval is unavailable");
+          }
           await this.#emitTrace(parsedRequest, argumentsValue, consumption, approval);
         },
       );
-      let output: unknown;
-      let operationError: unknown;
-      let operationFailed = false;
       try {
-        await this.#budgetConsumer.consume(consumption, {
-          account: this.#budgetAccount,
-          ...(parsedRequest.idempotency_key === undefined ? {} : { idempotency_key: parsedRequest.idempotency_key }),
-          pipeline_task_id: parsedRequest.pipeline_task_id,
-          tool: parsedRequest.tool,
-        });
-        const context = this.#context(parsedRequest, lease);
-        lease.cancellation.throwIfAborted();
-        output = await definition.execute(parsedInput, context);
-      } catch (error) {
-        operationFailed = true;
-        operationError = error;
+        let output: unknown;
+        let operationError: unknown;
+        let operationFailed = false;
+        try {
+          approval = await lease.run(this.#approve(parsedRequest, definition));
+          output = await lease.run((async () => {
+            lease.cancellation.throwIfAborted();
+            await this.#budgetConsumer.consume(consumption, {
+              account: this.#budgetAccount,
+              ...(parsedRequest.idempotency_key === undefined ? {} : { idempotency_key: parsedRequest.idempotency_key }),
+              pipeline_task_id: parsedRequest.pipeline_task_id,
+              tool: parsedRequest.tool,
+            });
+            const context = this.#context(parsedRequest, consumption, lease);
+            lease.cancellation.throwIfAborted();
+            return definition.execute(parsedInput, context);
+          })());
+        } catch (error) {
+          operationFailed = true;
+          operationError = error;
+        }
+        let closeError: unknown;
+        let closeFailed = false;
+        try {
+          await lease.close();
+        } catch (error) {
+          closeFailed = true;
+          closeError = error;
+        }
+        if (lease.timedOut) {
+          throw createToolBoundaryError("Tool execution timed out");
+        }
+        if (operationFailed) {
+          throw operationError;
+        }
+        if (closeFailed) {
+          throw closeError;
+        }
+        if (approval === undefined) {
+          throw createToolBoundaryError("Tool approval is unavailable");
+        }
+        const parsedOutput = definition.outputSchema.parse(output);
+        if (definition.trace === "input") {
+          await lease.run(this.#emitTrace(parsedRequest, parsedInput, consumption, approval));
+        }
+        if (lease.timedOut) {
+          throw createToolBoundaryError("Tool execution timed out");
+        }
+        return parsedOutput as O;
+      } finally {
+        lease.finish();
       }
-      let closeError: unknown;
-      let closeFailed = false;
-      try {
-        await lease.close();
-      } catch (error) {
-        closeFailed = true;
-        closeError = error;
-      }
-      if (operationFailed) {
-        throw operationError;
-      }
-      if (closeFailed) {
-        throw closeError;
-      }
-      const parsedOutput = definition.outputSchema.parse(output);
-      await this.#emitTrace(parsedRequest, parsedInput, consumption, approval);
-      return parsedOutput as O;
     } catch (error) {
       throw normalizeBoundaryError(error);
     }
@@ -502,6 +676,10 @@ export class ToolExecutor {
       plan: request.approval.plan,
       schema_version: 1,
     });
+    assertPolicyWithinApprovedPlan(
+      request.budget.policy,
+      approvalRequest.plan.budget,
+    );
     const matchingStep = approvalRequest.plan.steps.find(
       (step) =>
         step.stage === approvalRequest.approval_point.stage &&
@@ -525,16 +703,18 @@ export class ToolExecutor {
   #chargeBudget(policy: BudgetPolicy, consumption: BudgetConsumption): BudgetConsumption {
     const parsed = validateBudgetConsumptionAgainstPolicy(policy, consumption);
     ensureOneToolCall(parsed);
-    return parsed;
+    return Object.freeze({ ...parsed });
   }
 
   #context(
     request: ToolExecutionRequest,
+    consumption: BudgetConsumption,
     lease: ToolExecutionLease,
   ) {
     return Object.freeze({
       artifactReferences: this.#artifactReferences,
       budget: this.#budgetAccount,
+      budgetConsumption: consumption,
       cancellation: lease.cancellation,
       pipelineTaskId: request.pipeline_task_id as TaskId,
       trace: lease.trace,
