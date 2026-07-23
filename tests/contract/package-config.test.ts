@@ -111,8 +111,18 @@ interface CheckoutEnvironment {
   GIT_CONFIG_VALUE_0: string;
 }
 
+interface WorkflowTriggers {
+  pull_request: null | {
+    types?: string[];
+  };
+  push: {
+    branches: string[];
+  };
+}
+
 interface WindowsVisualWorkflowConfig {
   env: CheckoutEnvironment;
+  on: WorkflowTriggers;
   jobs: {
     "reviewed-baseline-commit": {
       if: string;
@@ -132,7 +142,7 @@ interface WindowsVisualWorkflowConfig {
 
 interface WorkflowConfig {
   env: CheckoutEnvironment & { PIXELLE_REFERENCE_ROOT: string };
-  on: {
+  on: WorkflowTriggers & {
     workflow_dispatch: {
       inputs: Record<string, Record<string, unknown>>;
     };
@@ -407,6 +417,10 @@ describe("desktop package configuration", () => {
 
   it("runs every package target on its matching native GitHub runner", async () => {
     const workflow = parse(await readFile(workflowPath, "utf8")) as WorkflowConfig;
+    expect(workflow.on.push.branches).toEqual(["main"]);
+    expect(workflow.on.pull_request).toBeNull();
+    expect(workflow.on.workflow_dispatch.inputs).toBeDefined();
+    expect(JSON.stringify(workflow.on.push)).not.toContain("codex/**");
     expect(workflow.permissions).toEqual({ contents: "read" });
     expect(workflow.env).toEqual({
       PIXELLE_REFERENCE_ROOT:
@@ -663,6 +677,11 @@ describe("desktop package configuration", () => {
     const workflow = parse(
       await readFile(windowsVisualWorkflowPath, "utf8"),
     ) as WindowsVisualWorkflowConfig;
+    expect(workflow.on.push.branches).toEqual(["main"]);
+    expect(workflow.on.pull_request).toEqual({
+      types: ["opened", "synchronize", "reopened", "labeled"],
+    });
+    expect(JSON.stringify(workflow.on.push)).not.toContain("codex/**");
     expect(workflow.permissions).toEqual({ contents: "read" });
     expect(workflow.env).toEqual({
       GIT_CONFIG_COUNT: "1",
