@@ -838,8 +838,8 @@ function Write-OnePixJobTrace([string]$stage) {
     [Console]::Error.WriteLine($stage)
   }
 }
-[Console]::Error.WriteLine('${windowsJobReadyMarker}')
 Write-OnePixJobTrace 'onepix-job-stage:script-started'
+[Console]::Error.WriteLine('${windowsJobReadyMarker}')
 $frame = [Console]::In.ReadLine()
 if ($null -eq $frame -or $frame.Length -lt 9) {
   throw 'Incomplete onePix Windows Job Object input'
@@ -1298,6 +1298,13 @@ export function stripWindowsJobReadyMarker(stderr: string): string {
     const line = `${windowsJobReadyMarker}${suffix}`;
     if (stderr.startsWith(line)) {
       return stderr.slice(line.length);
+    }
+    const embeddedLine = `\n${line}`;
+    const markerOffset = stderr.indexOf(embeddedLine);
+    if (markerOffset >= 0) {
+      return `${stderr.slice(0, markerOffset + 1)}${stderr.slice(
+        markerOffset + embeddedLine.length,
+      )}`;
     }
   }
   return stderr;

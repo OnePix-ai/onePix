@@ -1152,6 +1152,9 @@ describe("MediaProcessSupervisor", () => {
     expect(processScript).toContain("[System.Reflection.Assembly]::Load");
     expect(processScript.match(/\[Console\]::In\.ReadLine\(\)/gu)).toHaveLength(1);
     expect(processScript.indexOf("onepix-job-ready")).toBeGreaterThanOrEqual(0);
+    expect(processScript.indexOf("onepix-job-stage:script-started")).toBeLessThan(
+      processScript.indexOf("onepix-job-ready"),
+    );
     expect(processScript.indexOf("onepix-job-ready")).toBeLessThan(
       processScript.indexOf("[Console]::In.ReadLine()"),
     );
@@ -1294,6 +1297,11 @@ describe("MediaProcessSupervisor", () => {
     expect(stripReady?.("onepix-job-ready\r\nfixture stderr")).toBe(
       "fixture stderr",
     );
+    expect(
+      stripReady?.(
+        "onepix-job-stage:script-started\r\nonepix-job-ready\r\nfixture stderr",
+      ),
+    ).toBe("onepix-job-stage:script-started\r\nfixture stderr");
     expect(stripReady?.("fixture stderr")).toBe("fixture stderr");
     expect(stripReady?.("prefix onepix-job-ready\r\nfixture stderr")).toBe(
       "prefix onepix-job-ready\r\nfixture stderr",

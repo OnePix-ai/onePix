@@ -512,7 +512,7 @@ describe("desktop package configuration", () => {
     expect(steps[windowsFramingIndex]).toEqual({
       if: "matrix.runtime-target == 'win32-x64'",
       name: "Verify Windows launcher framing",
-      run: "pnpm vitest run packages/media/test/process-supervisor.test.ts -t \"consumes a chunked Windows launcher frame without waiting for stdin EOF|rejects a Windows launcher frame that ends before its declared length\"",
+      run: "pnpm vitest run packages/media/test/process-supervisor.test.ts -t \"emits bounded Windows launcher stages when tracing is enabled|consumes a chunked Windows launcher frame without waiting for stdin EOF|rejects a Windows launcher frame that ends before its declared length\"",
     });
     expect(checkIndex).toBe(windowsFramingIndex + 1);
     expect(steps.find((step) => step.name === "Check")?.run).toBe("pnpm check");

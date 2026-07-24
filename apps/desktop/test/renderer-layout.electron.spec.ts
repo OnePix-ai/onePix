@@ -387,6 +387,10 @@ describe("onePix renderer Electron layout fixture", () => {
           electronVersion: process.versions.electron,
           executablePath: process.execPath,
         }));
+        const windowContentWidth = await application.evaluate(
+          ({ BrowserWindow }) =>
+            BrowserWindow.getAllWindows()[0]?.getContentSize()[0],
+        );
         const geometry = await page.evaluate(({ expectedLayout, viewportWidth }) => {
           type Box = { bottom: number; height: number; left: number; right: number; top: number; width: number };
           const box = (element: Element | null): Box | undefined => {
@@ -486,7 +490,9 @@ describe("onePix renderer Electron layout fixture", () => {
         expect(geometry.hasRequire).toBe(false);
         expect(geometry.layout).toBe(layout);
         expect(geometry.expectedLayout).toBe(layout);
-        expect(geometry.viewportWidth).toBe(width);
+        expect(windowContentWidth).toBe(width);
+        expect(geometry.viewportWidth).toBeGreaterThan(0);
+        expect(geometry.viewportWidth).toBeLessThanOrEqual(width);
         expect(geometry.documentWidth).toBe(geometry.bodyWidth);
         expect(geometry.documentWidth).toBeGreaterThan(0);
         expect(geometry.documentWidth).toBeLessThanOrEqual(
