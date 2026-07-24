@@ -1220,6 +1220,9 @@ function spawnWindowsJobProcess(
       argv,
       options,
     ),
+    traceWindowsJob
+      ? (stage) => process.stderr.write(`${stage}\n`)
+      : undefined,
   );
   return child as unknown as SupervisedChild;
 }
@@ -1245,6 +1248,7 @@ export function sendWindowsJobProcessInputAfterReady(
     };
   },
   input: string,
+  trace?: (stage: string) => void,
 ): void {
   let pending = "";
   const onData = (chunk: Buffer | string): void => {
@@ -1254,6 +1258,7 @@ export function sendWindowsJobProcessInputAfterReady(
       return;
     }
     child.stderr.off("data", onData);
+    trace?.("onepix-job-input:ready");
     const chunks = [
       input.slice(0, 3),
       input.slice(3, 11),
@@ -1261,7 +1266,14 @@ export function sendWindowsJobProcessInputAfterReady(
     ];
     let nextChunk = 0;
     const writeNextChunk = (): void => {
-      child.stdin.write(chunks[nextChunk]!, "ascii", (error) => {
+      const chunkNumber = nextChunk + 1;
+      trace?.(`onepix-job-input:chunk-${chunkNumber}-dispatched`);
+      const accepted = child.stdin.write(chunks[nextChunk]!, "ascii", (error) => {
+        trace?.(
+          error === undefined || error === null
+            ? `onepix-job-input:chunk-${chunkNumber}-written`
+            : `onepix-job-input:chunk-${chunkNumber}-failed`,
+        );
         nextChunk += 1;
         if (
           (error === undefined || error === null) &&
@@ -1270,6 +1282,9 @@ export function sendWindowsJobProcessInputAfterReady(
           setTimeout(writeNextChunk, windowsJobInputChunkDelayMs);
         }
       });
+      if (!accepted) {
+        trace?.(`onepix-job-input:chunk-${chunkNumber}-backpressure`);
+      }
     };
     queueMicrotask(writeNextChunk);
   };

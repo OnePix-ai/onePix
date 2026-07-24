@@ -1236,10 +1236,12 @@ describe("MediaProcessSupervisor", () => {
         sendWindowsJobProcessInputAfterReady?: (
           child: unknown,
           input: string,
+          trace?: (stage: string) => void,
         ) => void;
       }
     ).sendWindowsJobProcessInputAfterReady;
     const writes: Array<{ encoding: string; input: string }> = [];
+    const stages: string[] = [];
     let ends = 0;
     let onData: ((chunk: Buffer) => void) | undefined;
     const child = {
@@ -1274,7 +1276,7 @@ describe("MediaProcessSupervisor", () => {
 
     expect(sendInput).toBeTypeOf("function");
     const input = "00000004dGVzdA==\n";
-    sendInput?.(child, input);
+    sendInput?.(child, input, (stage) => stages.push(stage));
     expect(writes).toEqual([]);
 
     onData?.(Buffer.from("onepix-job-"));
@@ -1289,6 +1291,15 @@ describe("MediaProcessSupervisor", () => {
     ]);
     expect(ends).toBe(0);
     expect(onData).toBeUndefined();
+    expect(stages).toEqual([
+      "onepix-job-input:ready",
+      "onepix-job-input:chunk-1-dispatched",
+      "onepix-job-input:chunk-1-written",
+      "onepix-job-input:chunk-2-dispatched",
+      "onepix-job-input:chunk-2-written",
+      "onepix-job-input:chunk-3-dispatched",
+      "onepix-job-input:chunk-3-written",
+    ]);
   }, 1_000);
 
   it("removes only the internal Windows launcher readiness line", () => {
