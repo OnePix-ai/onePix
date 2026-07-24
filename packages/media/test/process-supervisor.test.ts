@@ -1723,9 +1723,12 @@ async function runWindowsLauncherScript(
     {
       cwd,
       env: {
-        ...process.env,
+        LANG: "C.UTF-8",
+        LC_ALL: "C.UTF-8",
         ONEPIX_WINDOWS_JOB_TRACE: "1",
         SystemRoot: systemRoot,
+        TEMP: cwd,
+        TMP: cwd,
         WINDIR: systemRoot,
       },
       shell: false,
