@@ -84,22 +84,26 @@ function parsePlatform(args) {
 }
 
 function runPlaywright(env) {
-  const executable = process.platform === "win32" ? "pnpm.cmd" : "pnpm";
+  const playwrightArgs = [
+    "exec",
+    "playwright",
+    "test",
+    "tests/visual/templates.electron.spec.ts",
+  ];
+  const executable =
+    process.platform === "win32"
+      ? env.ComSpec ?? env.COMSPEC ?? "cmd.exe"
+      : "pnpm";
+  const args =
+    process.platform === "win32"
+      ? ["/d", "/s", "/c", "pnpm.cmd", ...playwrightArgs]
+      : playwrightArgs;
   return new Promise((resolveExit, rejectExit) => {
-    const child = spawn(
-      executable,
-      [
-        "exec",
-        "playwright",
-        "test",
-        "tests/visual/templates.electron.spec.ts",
-      ],
-      {
-        cwd: repositoryRoot,
-        env,
-        stdio: "inherit",
-      },
-    );
+    const child = spawn(executable, args, {
+      cwd: repositoryRoot,
+      env,
+      stdio: "inherit",
+    });
     child.once("error", rejectExit);
     child.once("exit", (code, signal) => {
       if (signal !== null) {

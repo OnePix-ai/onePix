@@ -82,6 +82,16 @@ describe("visual baseline update policy", () => {
     expect(result.stderr).toContain("ONEPIX_VISUAL_TEMPLATE_ID");
   });
 
+  it("launches pnpm through cmd.exe on Windows", async () => {
+    const source = await readFile(script, "utf8");
+
+    expect(source).toContain('env.ComSpec ?? env.COMSPEC ?? "cmd.exe"');
+    expect(source).toContain('"/d", "/s", "/c", "pnpm.cmd"');
+    expect(source).not.toContain(
+      'process.platform === "win32" ? "pnpm.cmd" : "pnpm"',
+    );
+  });
+
   it("restores the reviewed directory when staged installation fails", async () => {
     const root = await mkdtemp(join(tmpdir(), "onepix-visual-swap-"));
     const targetRoot = join(root, "macos");
