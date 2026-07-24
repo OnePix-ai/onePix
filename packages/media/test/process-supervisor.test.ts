@@ -36,6 +36,7 @@ import {
 import { m3DiagnosticSchema, m3Limits } from "@onepix/media";
 import {
   createWindowsJobCompilerInvocation,
+  createWindowsJobLauncherEnvironment,
   createWindowsJobProcessInput,
   createWindowsJobProcessTypeDefinition,
   mediaSyncFileOpenMode,
@@ -1230,6 +1231,26 @@ describe("MediaProcessSupervisor", () => {
     });
   });
 
+  it("builds a trusted Windows launcher environment separately from the target", () => {
+    expect(
+      createWindowsJobLauncherEnvironment(
+        "C:\\Temp",
+        "C:\\Windows\\System32\\WindowsPowerShell\\v1.0\\powershell.exe",
+        "C:\\Windows",
+        true,
+      ),
+    ).toEqual({
+      ONEPIX_WINDOWS_JOB_TRACE: "1",
+      Path:
+        "C:\\Windows\\System32\\WindowsPowerShell\\v1.0;" +
+        "C:\\Windows\\System32",
+      SystemRoot: "C:\\Windows",
+      TEMP: "C:\\Temp",
+      TMP: "C:\\Temp",
+      WINDIR: "C:\\Windows",
+    });
+  });
+
   it("waits for Windows launcher readiness and flushes a chunked stdin frame without EOF", async () => {
     const sendInput = (
       processSupervisorModule as unknown as {
@@ -1705,14 +1726,15 @@ async function runWindowsLauncherScript(
   readonly stdout: string;
 }> {
   const systemRoot = process.env.SystemRoot ?? "C:\\Windows";
+  const powershell = join(
+    systemRoot,
+    "System32",
+    "WindowsPowerShell",
+    "v1.0",
+    "powershell.exe",
+  );
   const child = spawnChild(
-    join(
-      systemRoot,
-      "System32",
-      "WindowsPowerShell",
-      "v1.0",
-      "powershell.exe",
-    ),
+    powershell,
     [
       "-NoLogo",
       "-NoProfile",
@@ -1722,14 +1744,12 @@ async function runWindowsLauncherScript(
     ],
     {
       cwd,
-      env: {
-        ...process.env,
-        LANG: "C.UTF-8",
-        LC_ALL: "C.UTF-8",
-        ONEPIX_WINDOWS_JOB_TRACE: "1",
-        SystemRoot: systemRoot,
-        WINDIR: systemRoot,
-      },
+      env: createWindowsJobLauncherEnvironment(
+        cwd,
+        powershell,
+        systemRoot,
+        true,
+      ),
       shell: false,
       stdio: ["pipe", "pipe", "pipe"],
       windowsHide: true,

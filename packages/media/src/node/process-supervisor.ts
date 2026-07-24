@@ -1088,6 +1088,25 @@ function windowsJobCompilerEnvironment(
   });
 }
 
+export function createWindowsJobLauncherEnvironment(
+  temporaryRoot: string,
+  powershellPath: string,
+  systemRoot: string,
+  trace: boolean,
+): Readonly<Record<string, string>> {
+  return Object.freeze({
+    ...(trace ? { ONEPIX_WINDOWS_JOB_TRACE: "1" } : {}),
+    Path: [
+      windowsPath.dirname(powershellPath),
+      windowsPath.join(systemRoot, "System32"),
+    ].join(";"),
+    SystemRoot: systemRoot,
+    TEMP: temporaryRoot,
+    TMP: temporaryRoot,
+    WINDIR: systemRoot,
+  });
+}
+
 export async function waitForWindowsJobCompilerExit(
   child: Pick<ChildProcess, "kill">,
   exit: Promise<ProcessExit>,
@@ -1182,6 +1201,7 @@ function spawnWindowsJobProcess(
     "v1.0",
     "powershell.exe",
   );
+  const temporaryRoot = options.env.TEMP ?? options.env.TMP ?? options.cwd;
   const child = nodeSpawn(
     powershell,
     [
@@ -1194,12 +1214,12 @@ function spawnWindowsJobProcess(
     {
       cwd: options.cwd,
       detached: false,
-      env: Object.freeze({
-        ...options.env,
-        ...(traceWindowsJob ? { ONEPIX_WINDOWS_JOB_TRACE: "1" } : {}),
-        SystemRoot: systemRoot,
-        WINDIR: systemRoot,
-      }),
+      env: createWindowsJobLauncherEnvironment(
+        temporaryRoot,
+        powershell,
+        systemRoot,
+        traceWindowsJob,
+      ),
       shell: false,
       stdio: ["pipe", "pipe", "pipe"],
       windowsHide: true,
