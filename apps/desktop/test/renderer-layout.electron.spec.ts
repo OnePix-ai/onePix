@@ -466,6 +466,7 @@ describe("onePix renderer Electron layout fixture", () => {
             outOfViewport,
             overlapNames,
             zeroGeometry,
+            viewportWidth: window.innerWidth,
             widthMatchesViewport: document.documentElement.scrollWidth <= viewportWidth,
             expectedLayout,
           };
@@ -485,7 +486,12 @@ describe("onePix renderer Electron layout fixture", () => {
         expect(geometry.hasRequire).toBe(false);
         expect(geometry.layout).toBe(layout);
         expect(geometry.expectedLayout).toBe(layout);
-        expect(geometry.documentWidth).toBe(width);
+        expect(geometry.viewportWidth).toBe(width);
+        expect(geometry.documentWidth).toBe(geometry.bodyWidth);
+        expect(geometry.documentWidth).toBeGreaterThan(0);
+        expect(geometry.documentWidth).toBeLessThanOrEqual(
+          geometry.viewportWidth,
+        );
         expect(geometry.bodyWidth).toBeGreaterThan(0);
         expect(geometry.main?.width).toBe(geometry.bodyWidth);
         expect(geometry.main?.width).toBeLessThanOrEqual(width);

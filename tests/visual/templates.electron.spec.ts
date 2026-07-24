@@ -1,4 +1,3 @@
-import { createHash } from "node:crypto";
 import { execFile } from "node:child_process";
 import {
   copyFile,
@@ -19,7 +18,7 @@ import {
 import { PNG } from "pngjs";
 import { build } from "vite";
 
-import { compareTemplatePng } from "../support/png-metrics.js";
+import { compareReviewedTemplatePng } from "../support/png-metrics.js";
 import { awaitElectronFixture } from "../support/electron-fixture-launch.js";
 
 const require = createRequire(import.meta.url);
@@ -256,15 +255,27 @@ async function compareReviewedBaselines(
       readFile(join(baselineRoot, reviewed!.file)),
       readFile(join(actualRoot, actual.file)),
     ]);
-    expect(
-      createHash("sha256").update(baselinePng).digest("hex"),
-      `${actual.id} baseline digest`,
-    ).toBe(reviewed!.pngSha256);
-    const metrics = compareTemplatePng(
+    const comparison = compareReviewedTemplatePng(
       baselinePng,
       actualPng,
       actual.diagnostics,
     );
+    expect(
+      comparison.baselineSha256,
+      `${actual.id} baseline digest`,
+    ).toBe(reviewed!.pngSha256);
+    expect(comparison.actualSha256, `${actual.id} actual digest`).toBe(
+      actual.pngSha256,
+    );
+    if (comparison.metrics === null) {
+      expect(actual).toMatchObject({
+        hasAlpha: reviewed!.hasAlpha,
+        height: reviewed!.height,
+        width: reviewed!.width,
+      });
+      continue;
+    }
+    const metrics = comparison.metrics;
     expect(metrics.dimensionsMatch, `${actual.id} dimensions`).toBe(true);
     expect(metrics.alphaMatch, `${actual.id} alpha`).toBe(true);
     expect(metrics.actual).toMatchObject({

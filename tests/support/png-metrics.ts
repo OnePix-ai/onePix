@@ -1,3 +1,5 @@
+import { createHash } from "node:crypto";
+
 import { PNG, type PNGWithMetadata } from "pngjs";
 import { ssim as calculateSsim } from "ssim.js";
 
@@ -38,6 +40,12 @@ export interface TemplatePngComparison {
   readonly ssim: number | null;
 }
 
+export interface ReviewedTemplatePngComparison {
+  readonly actualSha256: string;
+  readonly baselineSha256: string;
+  readonly metrics: TemplatePngComparison | null;
+}
+
 const emptyDiagnostics: VisualDiagnostics = Object.freeze({
   assets: Object.freeze([]),
   console: Object.freeze([]),
@@ -76,6 +84,23 @@ export function compareTemplatePng(
           windowSize: Math.min(11, baseline.width, baseline.height),
         }).mssim
       : null,
+  });
+}
+
+export function compareReviewedTemplatePng(
+  baselineBytes: Uint8Array,
+  actualBytes: Uint8Array,
+  diagnostics: VisualDiagnostics = emptyDiagnostics,
+): ReviewedTemplatePngComparison {
+  const baselineSha256 = pngSha256(baselineBytes);
+  const actualSha256 = pngSha256(actualBytes);
+  return Object.freeze({
+    actualSha256,
+    baselineSha256,
+    metrics:
+      baselineSha256 === actualSha256
+        ? null
+        : compareTemplatePng(baselineBytes, actualBytes, diagnostics),
   });
 }
 
@@ -132,6 +157,10 @@ export function hammingDistance64(left: bigint, right: bigint): number {
 
 function decodePng(bytes: Uint8Array): PNGWithMetadata {
   return PNG.sync.read(Buffer.from(bytes));
+}
+
+function pngSha256(bytes: Uint8Array): string {
+  return createHash("sha256").update(bytes).digest("hex");
 }
 
 function imageIdentity(image: PNGWithMetadata): TemplatePngIdentity {

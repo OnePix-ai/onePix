@@ -2,6 +2,7 @@ import { PNG } from "pngjs";
 import { describe, expect, it } from "vitest";
 
 import {
+  compareReviewedTemplatePng,
   compareTemplatePng,
   hashAcCoefficients64,
   hammingDistance64,
@@ -33,6 +34,29 @@ const opaqueFixture = png(8, 8, (x, y) => [
 ]);
 
 describe("template PNG metrics", () => {
+  it("skips perceptual metrics when reviewed and actual PNG bytes are identical", () => {
+    const result = compareReviewedTemplatePng(opaqueFixture, opaqueFixture);
+
+    expect(result).toMatchObject({
+      actualSha256: result.baselineSha256,
+      metrics: null,
+    });
+    expect(result.actualSha256).toMatch(/^[a-f0-9]{64}$/u);
+  });
+
+  it("keeps perceptual metrics for PNGs with different reviewed bytes", () => {
+    const changed = png(8, 8, (x, y) =>
+      x === 3 && y === 4
+        ? [255, 0, 0, 255]
+        : [x * 24, y * 24, (x + y) * 12, 255],
+    );
+    const result = compareReviewedTemplatePng(opaqueFixture, changed);
+
+    expect(result.actualSha256).not.toBe(result.baselineSha256);
+    expect(result.metrics).not.toBeNull();
+    expect(result.metrics?.ssim).toBeLessThan(1);
+  });
+
   it("reports exact identity for equal PNGs", () => {
     const result = compareTemplatePng(opaqueFixture, opaqueFixture);
 

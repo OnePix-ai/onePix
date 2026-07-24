@@ -45,6 +45,7 @@ const maxWindowsJobAssemblyBytes = 4 * 1_024 * 1_024;
 const maxWindowsJobProcessEnvelopeCharacters = 16 * 1_024 * 1_024;
 const windowsJobAssemblyCompileTimeoutMs = 120_000;
 const windowsJobAssemblyRootPrefix = "onepix-windows-job-";
+const windowsJobReadyMarker = "onepix-job-ready";
 const textEncoder = new TextEncoder();
 const windowsJobProcess = Symbol("onepix.windows-job-process");
 
@@ -837,6 +838,7 @@ function Write-OnePixJobTrace([string]$stage) {
     [Console]::Error.WriteLine($stage)
   }
 }
+[Console]::Error.WriteLine('${windowsJobReadyMarker}')
 Write-OnePixJobTrace 'onepix-job-stage:script-started'
 $frame = [Console]::In.ReadLine()
 if ($null -eq $frame -or $frame.Length -lt 9) {
@@ -1209,7 +1211,7 @@ function spawnWindowsJobProcess(
     writable: false,
   });
   child.stdin.on("error", () => {});
-  sendWindowsJobProcessInputAfterSpawn(
+  sendWindowsJobProcessInputAfterReady(
     child,
     createWindowsJobProcessInput(
       assembly,
@@ -1221,18 +1223,44 @@ function spawnWindowsJobProcess(
   return child as unknown as SupervisedChild;
 }
 
-export function sendWindowsJobProcessInputAfterSpawn(
+export function sendWindowsJobProcessInputAfterReady(
   child: {
-    readonly stdin: {
-      end(input: string, encoding: "ascii"): void;
+    readonly stderr: {
+      off(
+        event: "data",
+        listener: (chunk: Buffer | string) => void,
+      ): unknown;
+      on(
+        event: "data",
+        listener: (chunk: Buffer | string) => void,
+      ): unknown;
     };
-    once(event: "spawn", listener: () => void): unknown;
+    readonly stdin: {
+      end(): void;
+      write(
+        input: string,
+        encoding: "ascii",
+        callback: (error?: Error | null) => void,
+      ): boolean;
+    };
   },
   input: string,
 ): void {
-  child.once("spawn", () => {
-    child.stdin.end(input, "ascii");
-  });
+  let pending = "";
+  const onData = (chunk: Buffer | string): void => {
+    pending += typeof chunk === "string" ? chunk : chunk.toString("utf8");
+    if (!pending.includes(windowsJobReadyMarker)) {
+      pending = pending.slice(-(windowsJobReadyMarker.length - 1));
+      return;
+    }
+    child.stderr.off("data", onData);
+    child.stdin.write(input, "ascii", (error) => {
+      if (error === undefined || error === null) {
+        child.stdin.end();
+      }
+    });
+  };
+  child.stderr.on("data", onData);
 }
 
 export function createWindowsJobProcessInput(
@@ -1263,6 +1291,16 @@ function isWindowsJobProcess(child: ChildProcess): boolean {
   return (child as ChildProcess & { [windowsJobProcess]?: boolean })[
     windowsJobProcess
   ] === true;
+}
+
+export function stripWindowsJobReadyMarker(stderr: string): string {
+  for (const suffix of ["\r\n", "\n"]) {
+    const line = `${windowsJobReadyMarker}${suffix}`;
+    if (stderr.startsWith(line)) {
+      return stderr.slice(line.length);
+    }
+  }
+  return stderr;
 }
 
 async function superviseChild(
@@ -1346,8 +1384,11 @@ async function superviseChild(
       request.correlationId,
       first.reason,
       boundedRedactedText(
-        stderr.toDiagnosticString(
-          maximumPrivateValueBytes(redactionRoots, request.userText),
+        publicMediaProcessStderr(
+          child,
+          stderr.toDiagnosticString(
+            maximumPrivateValueBytes(redactionRoots, request.userText),
+          ),
         ),
         request.logBudgetBytes,
         redactionRoots,
@@ -1357,8 +1398,11 @@ async function superviseChild(
   }
 
   const rawOutput = {
-    stderr: stderr.toDiagnosticString(
-      maximumPrivateValueBytes(redactionRoots, request.userText),
+    stderr: publicMediaProcessStderr(
+      child,
+      stderr.toDiagnosticString(
+        maximumPrivateValueBytes(redactionRoots, request.userText),
+      ),
     ),
     stdout: stdout.toString(),
   };
@@ -1367,7 +1411,7 @@ async function superviseChild(
       exitCode: 0,
       ok: true,
       stderr: boundedUtf8Tail(
-        Buffer.from(stderr.toString()),
+        Buffer.from(publicMediaProcessStderr(child, stderr.toString())),
         request.logBudgetBytes,
       ),
       stdout: boundedUtf8Tail(
@@ -1399,6 +1443,15 @@ async function superviseChild(
       request.userText,
     ),
   );
+}
+
+function publicMediaProcessStderr(
+  child: ChildProcess,
+  stderr: string,
+): string {
+  return isWindowsJobProcess(child)
+    ? stripWindowsJobReadyMarker(stderr)
+    : stderr;
 }
 
 function ownRequest(request: MediaProcessRunRequest): OwnedMediaProcessRequest {

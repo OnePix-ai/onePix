@@ -1151,6 +1151,10 @@ describe("MediaProcessSupervisor", () => {
 
     expect(processScript).toContain("[System.Reflection.Assembly]::Load");
     expect(processScript.match(/\[Console\]::In\.ReadLine\(\)/gu)).toHaveLength(1);
+    expect(processScript.indexOf("onepix-job-ready")).toBeGreaterThanOrEqual(0);
+    expect(processScript.indexOf("onepix-job-ready")).toBeLessThan(
+      processScript.indexOf("[Console]::In.ReadLine()"),
+    );
     expect(processScript).not.toContain("ReadToEnd");
     expect(processScript).not.toContain("Add-Type");
     expect(processScript).not.toContain("ONEPIX_WINDOWS_JOB_ASSEMBLY");
@@ -1223,26 +1227,44 @@ describe("MediaProcessSupervisor", () => {
     });
   });
 
-  it("waits for Windows launcher spawn before ending its stdin frame", () => {
+  it("waits for Windows launcher readiness and flushes its stdin frame before EOF", () => {
     const sendInput = (
       processSupervisorModule as unknown as {
-        sendWindowsJobProcessInputAfterSpawn?: (
+        sendWindowsJobProcessInputAfterReady?: (
           child: unknown,
           input: string,
         ) => void;
       }
-    ).sendWindowsJobProcessInputAfterSpawn;
+    ).sendWindowsJobProcessInputAfterReady;
     const writes: Array<{ encoding: string; input: string }> = [];
-    let onSpawn: (() => void) | undefined;
+    let ends = 0;
+    let onData: ((chunk: Buffer) => void) | undefined;
     const child = {
-      once(event: string, listener: () => void) {
-        expect(event).toBe("spawn");
-        onSpawn = listener;
-        return this;
+      stderr: {
+        off(event: string, listener: (chunk: Buffer) => void) {
+          expect(event).toBe("data");
+          expect(listener).toBe(onData);
+          onData = undefined;
+          return this;
+        },
+        on(event: string, listener: (chunk: Buffer) => void) {
+          expect(event).toBe("data");
+          onData = listener;
+          return this;
+        },
       },
       stdin: {
-        end(input: string, encoding: string) {
+        end() {
+          ends += 1;
+        },
+        write(
+          input: string,
+          encoding: string,
+          callback: (error?: Error | null) => void,
+        ) {
           writes.push({ encoding, input });
+          callback();
+          return true;
         },
       },
     };
@@ -1251,10 +1273,31 @@ describe("MediaProcessSupervisor", () => {
     sendInput?.(child, "00000004dGVzdA==\n");
     expect(writes).toEqual([]);
 
-    onSpawn?.();
+    onData?.(Buffer.from("onepix-job-"));
+    expect(writes).toEqual([]);
+    onData?.(Buffer.from("ready\r\n"));
     expect(writes).toEqual([
       { encoding: "ascii", input: "00000004dGVzdA==\n" },
     ]);
+    expect(ends).toBe(1);
+    expect(onData).toBeUndefined();
+  });
+
+  it("removes only the internal Windows launcher readiness line", () => {
+    const stripReady = (
+      processSupervisorModule as unknown as {
+        stripWindowsJobReadyMarker?: (stderr: string) => string;
+      }
+    ).stripWindowsJobReadyMarker;
+
+    expect(stripReady).toBeTypeOf("function");
+    expect(stripReady?.("onepix-job-ready\r\nfixture stderr")).toBe(
+      "fixture stderr",
+    );
+    expect(stripReady?.("fixture stderr")).toBe("fixture stderr");
+    expect(stripReady?.("prefix onepix-job-ready\r\nfixture stderr")).toBe(
+      "prefix onepix-job-ready\r\nfixture stderr",
+    );
   });
 
   it("shares one Windows assembly preparation and retries only after invalidation", async () => {
