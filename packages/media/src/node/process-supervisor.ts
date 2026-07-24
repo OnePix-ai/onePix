@@ -45,6 +45,7 @@ const maxWindowsJobAssemblyBytes = 4 * 1_024 * 1_024;
 const maxWindowsJobProcessEnvelopeCharacters = 16 * 1_024 * 1_024;
 const windowsJobAssemblyCompileTimeoutMs = 120_000;
 const windowsJobAssemblyRootPrefix = "onepix-windows-job-";
+const windowsJobInputChunkDelayMs = 25;
 const windowsJobReadyMarker = "onepix-job-ready";
 const textEncoder = new TextEncoder();
 const windowsJobProcess = Symbol("onepix.windows-job-process");
@@ -1236,7 +1237,6 @@ export function sendWindowsJobProcessInputAfterReady(
       ): unknown;
     };
     readonly stdin: {
-      end(): void;
       write(
         input: string,
         encoding: "ascii",
@@ -1254,11 +1254,24 @@ export function sendWindowsJobProcessInputAfterReady(
       return;
     }
     child.stderr.off("data", onData);
-    child.stdin.write(input, "ascii", (error) => {
-      if (error === undefined || error === null) {
-        child.stdin.end();
-      }
-    });
+    const chunks = [
+      input.slice(0, 3),
+      input.slice(3, 11),
+      input.slice(11),
+    ];
+    let nextChunk = 0;
+    const writeNextChunk = (): void => {
+      child.stdin.write(chunks[nextChunk]!, "ascii", (error) => {
+        nextChunk += 1;
+        if (
+          (error === undefined || error === null) &&
+          nextChunk < chunks.length
+        ) {
+          setTimeout(writeNextChunk, windowsJobInputChunkDelayMs);
+        }
+      });
+    };
+    writeNextChunk();
   };
   child.stderr.on("data", onData);
 }

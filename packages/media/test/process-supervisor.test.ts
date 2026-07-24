@@ -1230,7 +1230,7 @@ describe("MediaProcessSupervisor", () => {
     });
   });
 
-  it("waits for Windows launcher readiness and flushes its stdin frame before EOF", () => {
+  it("waits for Windows launcher readiness and flushes a chunked stdin frame without EOF", async () => {
     const sendInput = (
       processSupervisorModule as unknown as {
         sendWindowsJobProcessInputAfterReady?: (
@@ -1273,18 +1273,22 @@ describe("MediaProcessSupervisor", () => {
     };
 
     expect(sendInput).toBeTypeOf("function");
-    sendInput?.(child, "00000004dGVzdA==\n");
+    const input = "00000004dGVzdA==\n";
+    sendInput?.(child, input);
     expect(writes).toEqual([]);
 
     onData?.(Buffer.from("onepix-job-"));
     expect(writes).toEqual([]);
     onData?.(Buffer.from("ready\r\n"));
+    await delay(75);
     expect(writes).toEqual([
-      { encoding: "ascii", input: "00000004dGVzdA==\n" },
+      { encoding: "ascii", input: input.slice(0, 3) },
+      { encoding: "ascii", input: input.slice(3, 11) },
+      { encoding: "ascii", input: input.slice(11) },
     ]);
-    expect(ends).toBe(1);
+    expect(ends).toBe(0);
     expect(onData).toBeUndefined();
-  });
+  }, 1_000);
 
   it("removes only the internal Windows launcher readiness line", () => {
     const stripReady = (
