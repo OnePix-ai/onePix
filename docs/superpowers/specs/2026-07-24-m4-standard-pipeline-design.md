@@ -154,6 +154,7 @@ Shared fields:
 | `speech` | Local or workflow selection, speed from 0.5 to 2, optional voice and reference-audio `ResourceRef` |
 | `visual` | Capability/model/workflow selection and prompt constraints |
 | `bgm` | Optional `ResourceRef`, `loop | truncate | none`, volume from 0 to 1 |
+| `execution` | RunningHub concurrency integer from 1 to 8 |
 | `video_fps` | Integer from 1 to 120, default 30 |
 | `content_metadata` | Optional existing Domain metadata shape |
 
@@ -178,6 +179,7 @@ Normalization applies these defaults exactly:
   `onepix.1080x1920.image-default`;
 - local speech, voice `zh-CN-YunjianNeural`, and speed `1.2`;
 - 5 scenes, narration bounds 5/20, and visual prompt bounds 30/60;
+- RunningHub concurrency `1`;
 - 30 FPS;
 - paragraph splitting in fixed mode;
 - no BGM when no music ref exists;
@@ -260,7 +262,8 @@ M4 adds a bounded `PipelineStepRuntime` supplied by PipelineRunner to each Step.
 It exposes only:
 
 - Task ID;
-- monotonic progress emission;
+- monotonic active-stage progress emission;
+- lookup of a previously registered external task reference;
 - immediate registration of a redacted external task reference.
 
 Registering an external task reference atomically persists the current
@@ -379,12 +382,17 @@ validation. Checkpoint cleanup remains best-effort after the terminal event.
 
 ## 8. Progress Semantics
 
-Standard owns a single progress policy that maps stage and frame work to an
-overall value. It guarantees:
+Standard owns a single progress policy for each active stage. PipelineRunner
+events keep the existing stage-relative `progress` value, and Main projects
+that value across the fixed eight-stage order for Renderer. Together they
+guarantee:
 
-- finite values from 0 through 0.99 before terminal completion;
-- monotonic non-decreasing values across stage boundaries and concurrent
-  frame completions;
+- finite stage-relative values from 0 through 1;
+- monotonic non-decreasing values within each stage, including concurrent frame
+  completions;
+- monotonic projected values across stage boundaries;
+- a projected ceiling of 0.99 for every pre-terminal event, including
+  `finalize` stage completion;
 - stable causal ordering through the PipelineRunner event queue;
 - no inferred completion from a frame count or provider percentage;
 - `pipeline.completed` as the only 100% signal.
