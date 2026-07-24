@@ -23,6 +23,7 @@ import {
   reviewedTemplateThresholds,
 } from "../support/png-metrics.js";
 import { awaitElectronFixture } from "../support/electron-fixture-launch.js";
+import { visualFixtureTimeouts } from "../support/visual-fixture-timeouts.js";
 
 const require = createRequire(import.meta.url);
 const repositoryRoot = resolve(dirname(fileURLToPath(import.meta.url)), "../..");
@@ -72,7 +73,7 @@ interface VisualManifest {
 
 test("renders and compares all reviewed production templates in real Electron", async ({
 }, testInfo) => {
-  test.setTimeout(240_000);
+  test.setTimeout(visualFixtureTimeouts.playwrightMs);
   test.skip(
     process.platform !== "darwin" && process.platform !== "win32",
     "visual baselines are reviewed on macOS and Windows",
@@ -98,7 +99,10 @@ test("renders and compares all reviewed production templates in real Electron", 
       resourcesRoot,
       actualRoot,
     ],
-    { maxBuffer: 1024 * 1024, timeout: 200_000 },
+    {
+      maxBuffer: 1024 * 1024,
+      timeout: visualFixtureTimeouts.childProcessMs,
+    },
   );
   const result = await awaitElectronFixture(
     waitForResult(resultPath),
@@ -175,7 +179,7 @@ async function buildRenderHost(output: string): Promise<void> {
 }
 
 async function waitForResult(path: string): Promise<VisualFixtureResult> {
-  const deadline = Date.now() + 190_000;
+  const deadline = Date.now() + visualFixtureTimeouts.resultWaitMs;
   while (Date.now() < deadline) {
     try {
       return JSON.parse(await readFile(path, "utf8")) as VisualFixtureResult;

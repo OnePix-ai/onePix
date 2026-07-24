@@ -37,6 +37,7 @@ import {
   type RenderBrowserWindowOptions,
   type RenderSessionLike,
 } from "../../../apps/desktop/src/main/render-window/index.js";
+import { visualFixtureTimeouts } from "../../support/visual-fixture-timeouts.js";
 
 const fixtureArguments = process.argv.slice(-4);
 const resultPath = requiredArgument(0);
@@ -46,7 +47,7 @@ const outputRoot = requiredArgument(3);
 const fixtureTimeout = setTimeout(() => {
   writeResult({ fatal: "Visual fixture watchdog expired" });
   app.exit(2);
-}, 180_000);
+}, visualFixtureTimeouts.fixtureWatchdogMs);
 
 app.setPath("userData", join(outputRoot, "electron-profile"));
 protocol.registerSchemesAsPrivileged(privilegedProtocolSchemes);
