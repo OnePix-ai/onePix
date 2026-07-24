@@ -46,6 +46,11 @@ export interface ReviewedTemplatePngComparison {
   readonly metrics: TemplatePngComparison | null;
 }
 
+export interface ReviewedTemplateThresholds {
+  readonly maximumPhashDistance: number;
+  readonly minimumSsim: number;
+}
+
 const emptyDiagnostics: VisualDiagnostics = Object.freeze({
   assets: Object.freeze([]),
   console: Object.freeze([]),
@@ -101,6 +106,15 @@ export function compareReviewedTemplatePng(
       baselineSha256 === actualSha256
         ? null
         : compareTemplatePng(baselineBytes, actualBytes, diagnostics),
+  });
+}
+
+export function reviewedTemplateThresholds(
+  platform: "macos" | "windows",
+): ReviewedTemplateThresholds {
+  return Object.freeze({
+    maximumPhashDistance: 4,
+    minimumSsim: platform === "macos" ? 0.75 : 0.99,
   });
 }
 

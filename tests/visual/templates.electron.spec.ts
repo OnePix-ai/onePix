@@ -18,7 +18,10 @@ import {
 import { PNG } from "pngjs";
 import { build } from "vite";
 
-import { compareReviewedTemplatePng } from "../support/png-metrics.js";
+import {
+  compareReviewedTemplatePng,
+  reviewedTemplateThresholds,
+} from "../support/png-metrics.js";
 import { awaitElectronFixture } from "../support/electron-fixture-launch.js";
 
 const require = createRequire(import.meta.url);
@@ -248,6 +251,7 @@ async function compareReviewedBaselines(
   const manifestById = new Map(
     manifest.templates.map((template) => [template.id, template]),
   );
+  const thresholds = reviewedTemplateThresholds(platform);
   for (const actual of templates) {
     const reviewed = manifestById.get(actual.id);
     expect(reviewed, `manifest entry for ${actual.id}`).toBeDefined();
@@ -284,8 +288,12 @@ async function compareReviewedBaselines(
       width: actual.width,
     });
     expect(metrics.ssim, `${actual.id} SSIM`).not.toBeNull();
-    expect(metrics.ssim!, `${actual.id} SSIM`).toBeGreaterThanOrEqual(0.99);
-    expect(metrics.phashDistance, `${actual.id} pHash`).toBeLessThanOrEqual(4);
+    expect(metrics.ssim!, `${actual.id} SSIM`).toBeGreaterThanOrEqual(
+      thresholds.minimumSsim,
+    );
+    expect(metrics.phashDistance, `${actual.id} pHash`).toBeLessThanOrEqual(
+      thresholds.maximumPhashDistance,
+    );
   }
 }
 

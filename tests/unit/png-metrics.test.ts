@@ -8,6 +8,7 @@ import {
   hammingDistance64,
   lowFrequencyDctCoordinates64,
   perceptualHash64,
+  reviewedTemplateThresholds,
 } from "../support/png-metrics.js";
 
 function png(
@@ -34,6 +35,17 @@ const opaqueFixture = png(8, 8, (x, y) => [
 ]);
 
 describe("template PNG metrics", () => {
+  it("keeps strict Windows pixels while tolerating reviewed macOS color shifts", () => {
+    expect(reviewedTemplateThresholds("macos")).toEqual({
+      maximumPhashDistance: 4,
+      minimumSsim: 0.75,
+    });
+    expect(reviewedTemplateThresholds("windows")).toEqual({
+      maximumPhashDistance: 4,
+      minimumSsim: 0.99,
+    });
+  });
+
   it("skips perceptual metrics when reviewed and actual PNG bytes are identical", () => {
     const result = compareReviewedTemplatePng(opaqueFixture, opaqueFixture);
 
