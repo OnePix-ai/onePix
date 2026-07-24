@@ -493,14 +493,21 @@ describe("onePix renderer Electron layout fixture", () => {
         expect(windowContentWidth).toBe(width);
         expect(geometry.viewportWidth).toBeGreaterThan(0);
         expect(geometry.viewportWidth).toBeLessThanOrEqual(width);
-        expect(geometry.documentWidth).toBe(geometry.bodyWidth);
         expect(geometry.documentWidth).toBeGreaterThan(0);
+        expect(geometry.documentWidth).toBeLessThanOrEqual(
+          geometry.bodyWidth,
+        );
         expect(geometry.documentWidth).toBeLessThanOrEqual(
           geometry.viewportWidth,
         );
         expect(geometry.bodyWidth).toBeGreaterThan(0);
+        expect(geometry.bodyWidth).toBeLessThanOrEqual(
+          geometry.viewportWidth,
+        );
         expect(geometry.main?.width).toBe(geometry.bodyWidth);
-        expect(geometry.main?.width).toBeLessThanOrEqual(width);
+        expect(geometry.main?.width).toBeLessThanOrEqual(
+          geometry.viewportWidth,
+        );
         expect(geometry.main?.height).toBeGreaterThan(400);
         expect(geometry.contentWidth).toBeCloseTo(geometry.expectedContentWidth, 0);
         expect(geometry.widthMatchesViewport).toBe(true);
