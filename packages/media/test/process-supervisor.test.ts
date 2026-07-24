@@ -1280,6 +1280,7 @@ describe("MediaProcessSupervisor", () => {
     onData?.(Buffer.from("onepix-job-"));
     expect(writes).toEqual([]);
     onData?.(Buffer.from("ready\r\n"));
+    expect(writes).toEqual([]);
     await delay(75);
     expect(writes).toEqual([
       { encoding: "ascii", input: input.slice(0, 3) },

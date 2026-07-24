@@ -1271,7 +1271,7 @@ export function sendWindowsJobProcessInputAfterReady(
         }
       });
     };
-    writeNextChunk();
+    queueMicrotask(writeNextChunk);
   };
   child.stderr.on("data", onData);
 }
