@@ -43,6 +43,7 @@ import {
   waitForWindowsJobCompilerExit,
   WindowsJobAssemblyCache,
 } from "../src/node/process-supervisor.js";
+import * as processSupervisorModule from "../src/node/process-supervisor.js";
 
 const fixturePath = resolve(
   import.meta.dirname,
@@ -1220,6 +1221,40 @@ describe("MediaProcessSupervisor", () => {
         executable: "C:\\工具\\ffmpeg.exe",
       },
     });
+  });
+
+  it("waits for Windows launcher spawn before ending its stdin frame", () => {
+    const sendInput = (
+      processSupervisorModule as unknown as {
+        sendWindowsJobProcessInputAfterSpawn?: (
+          child: unknown,
+          input: string,
+        ) => void;
+      }
+    ).sendWindowsJobProcessInputAfterSpawn;
+    const writes: Array<{ encoding: string; input: string }> = [];
+    let onSpawn: (() => void) | undefined;
+    const child = {
+      once(event: string, listener: () => void) {
+        expect(event).toBe("spawn");
+        onSpawn = listener;
+        return this;
+      },
+      stdin: {
+        end(input: string, encoding: string) {
+          writes.push({ encoding, input });
+        },
+      },
+    };
+
+    expect(sendInput).toBeTypeOf("function");
+    sendInput?.(child, "00000004dGVzdA==\n");
+    expect(writes).toEqual([]);
+
+    onSpawn?.();
+    expect(writes).toEqual([
+      { encoding: "ascii", input: "00000004dGVzdA==\n" },
+    ]);
   });
 
   it("shares one Windows assembly preparation and retries only after invalidation", async () => {

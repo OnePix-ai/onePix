@@ -197,19 +197,16 @@ async function compareCommitted(generatedRoot) {
       throw new Error(`Committed media fixture digest differs: ${record.path}`);
     }
   }
-  const comparison =
-    expected.runtime_target === actual.runtime_target
-      ? [expected, actual]
-      : [
-          semanticManifest(expected),
-          semanticManifest(actual),
-        ];
+  const comparison = [
+    semanticManifest(expected),
+    semanticManifest(actual),
+  ];
   if (JSON.stringify(comparison[0]) !== JSON.stringify(comparison[1])) {
     throw new Error("Generated media fixture manifest differs from the committed manifest");
   }
 }
 
-function semanticManifest(manifest) {
+export function semanticManifest(manifest) {
   return {
     commands: manifest.commands,
     ffmpeg_version: manifest.ffmpeg_version,

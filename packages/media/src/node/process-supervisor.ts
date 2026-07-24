@@ -1209,13 +1209,30 @@ function spawnWindowsJobProcess(
     writable: false,
   });
   child.stdin.on("error", () => {});
-  child.stdin.end(createWindowsJobProcessInput(
-    assembly,
-    executable,
-    argv,
-    options,
-  ), "ascii");
+  sendWindowsJobProcessInputAfterSpawn(
+    child,
+    createWindowsJobProcessInput(
+      assembly,
+      executable,
+      argv,
+      options,
+    ),
+  );
   return child as unknown as SupervisedChild;
+}
+
+export function sendWindowsJobProcessInputAfterSpawn(
+  child: {
+    readonly stdin: {
+      end(input: string, encoding: "ascii"): void;
+    };
+    once(event: "spawn", listener: () => void): unknown;
+  },
+  input: string,
+): void {
+  child.once("spawn", () => {
+    child.stdin.end(input, "ascii");
+  });
 }
 
 export function createWindowsJobProcessInput(
