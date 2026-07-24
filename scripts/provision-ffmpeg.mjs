@@ -22,6 +22,8 @@ import extractZip from "extract-zip";
 import { ffmpegSources } from "./ffmpeg-sources.mjs";
 
 export const MAX_DOWNLOAD_BYTES = 512 * 1024 * 1024;
+const DEFAULT_DOWNLOAD_MAX_ATTEMPTS = 3;
+const DEFAULT_DOWNLOAD_RETRY_DELAY_MS = 500;
 const FIXED_TARGETS = Object.freeze(["darwin-arm64", "darwin-x64", "win32-x64"]);
 const REQUIRED_CAPABILITIES = Object.freeze({
   decoders: Object.freeze(["aac", "h264"]),
@@ -65,6 +67,9 @@ export async function downloadBounded(url, destination, options = {}) {
     expectedSha256,
     fetchImpl = globalThis.fetch,
     maxBytes = MAX_DOWNLOAD_BYTES,
+    maxAttempts = DEFAULT_DOWNLOAD_MAX_ATTEMPTS,
+    retryDelayMs = DEFAULT_DOWNLOAD_RETRY_DELAY_MS,
+    sleepImpl = sleep,
   } = options;
   assertSha256(expectedSha256, "download SHA-256");
   if (typeof fetchImpl !== "function") {
@@ -73,12 +78,37 @@ export async function downloadBounded(url, destination, options = {}) {
   if (!Number.isSafeInteger(maxBytes) || maxBytes < 1 || maxBytes > MAX_DOWNLOAD_BYTES) {
     throw new Error(`Download limit must be between 1 and ${MAX_DOWNLOAD_BYTES} bytes`);
   }
+  if (!Number.isSafeInteger(maxAttempts) || maxAttempts < 1 || maxAttempts > 5) {
+    throw new Error("Download attempts must be between 1 and 5");
+  }
+  if (
+    !Number.isSafeInteger(retryDelayMs) ||
+    retryDelayMs < 0 ||
+    retryDelayMs > 30_000
+  ) {
+    throw new Error("Download retry delay must be between 0 and 30000 milliseconds");
+  }
+  if (typeof sleepImpl !== "function") {
+    throw new Error("A sleep implementation is required");
+  }
 
   const approvedUrl = immutableHttpsUrl(url, "archive URL");
-  const response = await fetchImpl(approvedUrl, {
-    headers: { "accept-encoding": "identity" },
-    redirect: "manual",
-  });
+  let response;
+  for (let attempt = 1; attempt <= maxAttempts; attempt += 1) {
+    response = await fetchImpl(approvedUrl, {
+      headers: { "accept-encoding": "identity" },
+      redirect: "manual",
+    });
+    if (
+      response.ok ||
+      !isRetryableHttpStatus(response.status) ||
+      attempt === maxAttempts
+    ) {
+      break;
+    }
+    await response.body?.cancel().catch(() => undefined);
+    await sleepImpl(retryDelayMs * attempt);
+  }
   if (response.redirected) {
     throw new Error("Archive redirects are forbidden");
   }
@@ -147,6 +177,16 @@ export async function downloadBounded(url, destination, options = {}) {
     await rm(destination, { force: true });
     throw error;
   }
+}
+
+function isRetryableHttpStatus(status) {
+  return status === 408 || status === 429 || (status >= 500 && status < 600);
+}
+
+function sleep(milliseconds) {
+  return new Promise((resolveSleep) => {
+    setTimeout(resolveSleep, milliseconds);
+  });
 }
 
 export async function extractAuditedZip(archivePath, destination, options = {}) {

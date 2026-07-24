@@ -737,6 +737,41 @@ describe("M3 FFmpeg audited supply chain", () => {
     }
   });
 
+  it("retries bounded transient archive failures before validating the download", async () => {
+    const root = await mkdtemp(join(tmpdir(), "onepix-ffmpeg-retry-"));
+    const destination = join(root, "archive.zip");
+    const sourceUrl = ffmpegSources["darwin-x64"].archives[0].url;
+    const contents = Buffer.from("reviewed archive fixture");
+    const delays: number[] = [];
+    let requests = 0;
+    try {
+      const result = await downloadBounded(sourceUrl, destination, {
+        expectedSha256: sha256(contents),
+        fetchImpl: async () => {
+          requests += 1;
+          return requests < 3
+            ? new Response(null, { status: 503 })
+            : new Response(Uint8Array.from(contents));
+        },
+        maxAttempts: 3,
+        retryDelayMs: 25,
+        sleepImpl: async (milliseconds: number) => {
+          delays.push(milliseconds);
+        },
+      });
+
+      expect(requests).toBe(3);
+      expect(delays).toEqual([25, 50]);
+      expect(result).toMatchObject({
+        bytes: contents.length,
+        sha256: sha256(contents),
+      });
+      await expect(readFile(destination)).resolves.toEqual(contents);
+    } finally {
+      await rm(root, { force: true, recursive: true });
+    }
+  });
+
   it("uses the documented no-directory-fsync strategy for native Windows", async () => {
     const syncDirectory = (
       provisioningScript as Record<string, unknown>
