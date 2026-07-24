@@ -153,7 +153,8 @@ export const ffmpegSources = Object.freeze({
       Object.freeze({
         name: "ffmpeg-8.0.1-essentials_build.zip",
         sha256: "e2aaeaa0fdbc397d4794828086424d4aaa2102cef1fb6874f6ffd29c0b88b673",
-        url: "https://www.gyan.dev/ffmpeg/builds/packages/ffmpeg-8.0.1-essentials_build.zip",
+        redirectOrigins: ["https://release-assets.githubusercontent.com"],
+        url: "https://github.com/GyanD/codexffmpeg/releases/download/8.0.1/ffmpeg-8.0.1-essentials_build.zip",
       }),
     ]),
   }),

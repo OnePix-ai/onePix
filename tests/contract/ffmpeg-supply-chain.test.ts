@@ -143,8 +143,11 @@ describe("M3 FFmpeg audited supply chain", () => {
         archives: [
           {
             name: "ffmpeg-8.0.1-essentials_build.zip",
+            redirectOrigins: [
+              "https://release-assets.githubusercontent.com",
+            ],
             sha256: "e2aaeaa0fdbc397d4794828086424d4aaa2102cef1fb6874f6ffd29c0b88b673",
-            url: "https://www.gyan.dev/ffmpeg/builds/packages/ffmpeg-8.0.1-essentials_build.zip",
+            url: "https://github.com/GyanD/codexffmpeg/releases/download/8.0.1/ffmpeg-8.0.1-essentials_build.zip",
           },
         ],
       },
@@ -749,7 +752,10 @@ describe("M3 FFmpeg audited supply chain", () => {
         expectedSha256: sha256(contents),
         fetchImpl: async () => {
           requests += 1;
-          return requests < 3
+          if (requests === 1) {
+            throw new TypeError("transient socket failure");
+          }
+          return requests === 2
             ? new Response(null, { status: 503 })
             : new Response(Uint8Array.from(contents));
         },
@@ -762,6 +768,56 @@ describe("M3 FFmpeg audited supply chain", () => {
 
       expect(requests).toBe(3);
       expect(delays).toEqual([25, 50]);
+      expect(result).toMatchObject({
+        bytes: contents.length,
+        sha256: sha256(contents),
+      });
+      await expect(readFile(destination)).resolves.toEqual(contents);
+    } finally {
+      await rm(root, { force: true, recursive: true });
+    }
+  });
+
+  it("follows only explicitly reviewed release asset redirects", async () => {
+    const root = await mkdtemp(join(tmpdir(), "onepix-ffmpeg-redirect-"));
+    const destination = join(root, "archive.zip");
+    const sourceUrl = ffmpegSources["win32-x64"].archives[0].url;
+    const contents = Buffer.from("reviewed release asset");
+    const redirectedResponse = (url: string): Response => {
+      const response = new Response(Uint8Array.from(contents));
+      Object.defineProperties(response, {
+        redirected: { value: true },
+        url: { value: url },
+      });
+      return response;
+    };
+    try {
+      await expect(
+        downloadBounded(sourceUrl, destination, {
+          allowedRedirectOrigins: [
+            "https://release-assets.githubusercontent.com",
+          ],
+          expectedSha256: sha256(contents),
+          fetchImpl: async () =>
+            redirectedResponse("https://unapproved.invalid/archive.zip"),
+        }),
+      ).rejects.toThrow(/unapproved redirect origin/iu);
+
+      let redirectMode: string | undefined;
+      const result = await downloadBounded(sourceUrl, destination, {
+        allowedRedirectOrigins: [
+          "https://release-assets.githubusercontent.com",
+        ],
+        expectedSha256: sha256(contents),
+        fetchImpl: async (_url: URL, options: RequestInit) => {
+          redirectMode = options.redirect;
+          return redirectedResponse(
+            "https://release-assets.githubusercontent.com/github-production-release-asset.zip?signature=fixed-by-github",
+          );
+        },
+      });
+
+      expect(redirectMode).toBe("follow");
       expect(result).toMatchObject({
         bytes: contents.length,
         sha256: sha256(contents),

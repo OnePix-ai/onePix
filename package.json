@@ -27,7 +27,7 @@
     "package:mac:x64": "pnpm --filter @onepix/desktop package --mac --x64",
     "package:win:x64": "pnpm --filter @onepix/desktop package --win --x64",
     "playwright": "playwright",
-    "test:e2e": "playwright test",
+    "test:e2e": "playwright test tests/e2e",
     "test:m2": "vitest run packages/domain/test packages/application/test packages/persistence/test packages/pipelines/test packages/agent-contracts/test packages/tools/test packages/skills/test packages/memory/test packages/retrieval/test tests/unit/semantic-comparator.test.ts tests/contract/m2-golden.contract.test.ts tests/contract/m2-boundaries.contract.test.ts",
     "test:m2:coverage": "vitest run --config vitest.m2-coverage.config.ts",
     "test:m3": "pnpm test:m3:unit && pnpm test:m3:coverage && pnpm media:fixtures:check && pnpm templates:check",

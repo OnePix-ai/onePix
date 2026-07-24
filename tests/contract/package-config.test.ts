@@ -339,6 +339,7 @@ describe("desktop package configuration", () => {
       "test:m3:coverage": "vitest run --config vitest.m3-coverage.config.ts",
       "test:m3:unit":
         "vitest run packages/resources/test packages/media/test packages/model-ports/test packages/tools/test tests/contract/m3-legacy-template.contract.test.ts tests/contract/m3-media-golden.contract.test.ts tests/contract/production-templates.test.ts tests/contract/ffmpeg-supply-chain.test.ts",
+      "test:e2e": "playwright test tests/e2e",
       "test:m3:visual":
         "playwright test tests/visual/templates.electron.spec.ts",
       "test:visual":
@@ -585,8 +586,8 @@ describe("desktop package configuration", () => {
     const uploads = steps.filter((step) =>
       step.uses?.startsWith("actions/upload-artifact@")
     );
-    expect(uploads).toHaveLength(1);
-    const [upload] = uploads;
+    expect(uploads).toHaveLength(2);
+    const [upload, visualFailureUpload] = uploads;
     expect(upload?.if).toBe("always()");
     expect(upload?.name).toBe("Upload text evidence");
     expect(upload?.with).toEqual({
@@ -594,6 +595,20 @@ describe("desktop package configuration", () => {
       name: "onepix-evidence-${{ matrix.runner }}",
       path: "test-results/**/*.json\ntest-results/**/*.txt\n",
       "retention-days": 1,
+    });
+    expect(visualFailureUpload).toMatchObject({
+      if: "failure() && matrix.runtime-target == 'darwin-x64'",
+      name: "Upload macOS visual failure evidence",
+      with: {
+        "if-no-files-found": "ignore",
+        name: "onepix-macos-visual-failure-${{ github.run_id }}",
+        path:
+          "test-results/playwright/**/actual/*.png\n" +
+          "test-results/playwright/**/result.json\n" +
+          "test-results/playwright/**/error-context.md\n" +
+          "test-results/playwright/**/trace.zip\n",
+        "retention-days": 1,
+      },
     });
 
     expect(workflow.on.workflow_dispatch.inputs).toEqual({

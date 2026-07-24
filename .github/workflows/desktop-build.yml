@@ -169,6 +169,18 @@ jobs:
             test-results/**/*.txt
           if-no-files-found: error
           retention-days: 1
+      - name: Upload macOS visual failure evidence
+        if: failure() && matrix.runtime-target == 'darwin-x64'
+        uses: actions/upload-artifact@v4
+        with:
+          name: onepix-macos-visual-failure-${{ github.run_id }}
+          path: |
+            test-results/playwright/**/actual/*.png
+            test-results/playwright/**/result.json
+            test-results/playwright/**/error-context.md
+            test-results/playwright/**/trace.zip
+          if-no-files-found: ignore
+          retention-days: 1
 
   publish:
     name: Approved package upload (${{ matrix.name }})

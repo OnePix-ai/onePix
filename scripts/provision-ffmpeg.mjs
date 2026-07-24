@@ -64,6 +64,7 @@ export const ffmpegRuntimeManifestSchema = Object.freeze({
 
 export async function downloadBounded(url, destination, options = {}) {
   const {
+    allowedRedirectOrigins = [],
     expectedSha256,
     fetchImpl = globalThis.fetch,
     maxBytes = MAX_DOWNLOAD_BYTES,
@@ -91,14 +92,25 @@ export async function downloadBounded(url, destination, options = {}) {
   if (typeof sleepImpl !== "function") {
     throw new Error("A sleep implementation is required");
   }
+  const reviewedRedirectOrigins = validateRedirectOrigins(
+    allowedRedirectOrigins,
+  );
 
   const approvedUrl = immutableHttpsUrl(url, "archive URL");
   let response;
   for (let attempt = 1; attempt <= maxAttempts; attempt += 1) {
-    response = await fetchImpl(approvedUrl, {
-      headers: { "accept-encoding": "identity" },
-      redirect: "manual",
-    });
+    try {
+      response = await fetchImpl(approvedUrl, {
+        headers: { "accept-encoding": "identity" },
+        redirect: reviewedRedirectOrigins.length > 0 ? "follow" : "manual",
+      });
+    } catch (error) {
+      if (attempt === maxAttempts) {
+        throw error;
+      }
+      await sleepImpl(retryDelayMs * attempt);
+      continue;
+    }
     if (
       response.ok ||
       !isRetryableHttpStatus(response.status) ||
@@ -110,7 +122,10 @@ export async function downloadBounded(url, destination, options = {}) {
     await sleepImpl(retryDelayMs * attempt);
   }
   if (response.redirected) {
-    throw new Error("Archive redirects are forbidden");
+    const finalUrl = redirectTargetUrl(response.url);
+    if (!reviewedRedirectOrigins.includes(finalUrl.origin)) {
+      throw new Error(`Archive has an unapproved redirect origin: ${finalUrl.origin}`);
+    }
   }
   if (response.status >= 300 && response.status < 400) {
     const location = response.headers.get("location");
@@ -276,6 +291,7 @@ export async function provisionRuntime(target, options = {}) {
     for (const archive of record.archives) {
       const downloadedArchive = join(operationRoot, "downloads", archive.name);
       await downloadBounded(archive.url, downloadedArchive, {
+        allowedRedirectOrigins: archive.redirectOrigins ?? [],
         expectedSha256: archive.sha256,
         fetchImpl,
       });
@@ -412,6 +428,7 @@ function validateArchives(target, archives) {
   }
   for (const archive of archives) {
     immutableHttpsUrl(archive.url, `${target} archive URL`);
+    validateRedirectOrigins(archive.redirectOrigins ?? []);
     assertSha256(archive.sha256, `${target} archive SHA-256`);
   }
 }
@@ -820,6 +837,40 @@ function immutableHttpsUrl(value, label) {
     throw new Error(`${label} must be an immutable reviewed HTTPS URL`);
   }
   return url;
+}
+
+function redirectTargetUrl(value) {
+  let url;
+  try {
+    url = new URL(value);
+  } catch {
+    throw new Error("Archive redirect target must be a valid URL");
+  }
+  if (
+    url.protocol !== "https:" ||
+    url.username !== "" ||
+    url.password !== ""
+  ) {
+    throw new Error(`Archive has an unapproved redirect origin: ${url.origin}`);
+  }
+  return url;
+}
+
+function validateRedirectOrigins(values) {
+  if (!Array.isArray(values) || values.length > 3) {
+    throw new Error("Archive redirect origins must be an array of at most 3 origins");
+  }
+  const origins = values.map((value) => {
+    const url = immutableHttpsUrl(value, "archive redirect origin");
+    if (url.href !== url.origin + "/") {
+      throw new Error("Archive redirect origin must not include a path");
+    }
+    return url.origin;
+  });
+  if (new Set(origins).size !== origins.length) {
+    throw new Error("Archive redirect origins must be unique");
+  }
+  return origins;
 }
 
 function normalizeExpectedArchivePath(path) {

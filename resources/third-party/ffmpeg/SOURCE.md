@@ -38,7 +38,7 @@ derived from that pinned build tree.
 
 The Windows binaries are the Gyan FFmpeg 8.0.1 essentials build:
 
-- Binary archive: https://www.gyan.dev/ffmpeg/builds/packages/ffmpeg-8.0.1-essentials_build.zip
+- Binary archive: https://github.com/GyanD/codexffmpeg/releases/download/8.0.1/ffmpeg-8.0.1-essentials_build.zip
 - Binary archive SHA-256: `e2aaeaa0fdbc397d4794828086424d4aaa2102cef1fb6874f6ffd29c0b88b673`
 
 `build/windows-gyan-8.0.1.json` preserves the archive-supplied README and
