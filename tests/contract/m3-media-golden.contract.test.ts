@@ -181,6 +181,7 @@ describe("M3 media public-plan boundary", () => {
     expect(() =>
       mediaJobSchema.parse({
         kind: "mixBgm",
+        music_volume: 0,
         operation: "preserve_video_audio",
         audio_channels: 1,
         output,

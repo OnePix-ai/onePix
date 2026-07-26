@@ -2,7 +2,6 @@ import {
   taskMetadataSchema,
   type TaskMetadata,
 } from "@onepix/domain";
-import { isCanonicalVideoProbe } from "@onepix/media";
 
 import {
   standardContextSchema,
@@ -13,6 +12,10 @@ import type {
   StandardPlanningRuntime,
   StandardServices,
 } from "../services.js";
+import {
+  parseStandardFinalizedContext,
+  parseStandardPostProducedContext,
+} from "./state.js";
 
 const finalizationFailure = Object.freeze({
   code: "WORKFLOW_FAILED" as const,
@@ -65,55 +68,20 @@ function taskMetadata(
   });
 }
 
-function requireFinalContext(
-  value: unknown,
-  runtime: StandardPlanningRuntime,
-): {
-  readonly context: StandardContextV1;
-  readonly finalPath: StandardContextV1["inventory"][number]["path"];
-  readonly finalSize: number;
-} {
-  const parsed = standardContextSchema.safeParse(value);
-  if (!parsed.success) throw finalizationFailure;
-  const context = parsed.data;
-  const storyboard = context.storyboard;
-  const finalItems = context.inventory.filter((item) =>
-    item.operation === "final"
-  );
-  if (
-    context.task_id !== runtime.taskId ||
-    context.final_video === null ||
-    context.final_probe === null ||
-    !isCanonicalVideoProbe(context.final_probe) ||
-    context.warnings.length !== 0 ||
-    storyboard === null ||
-    storyboard.completed_at !== null ||
-    storyboard.content_metadata !== null ||
-    storyboard.final_video_path !== null ||
-    finalItems.length !== 1 ||
-    finalItems[0]!.artifact.id !== context.final_video.id ||
-    finalItems[0]!.artifact.digest !== context.final_video.digest ||
-    context.inventory.filter((item) => item.operation === "concat").length !== 1
-  ) {
-    throw finalizationFailure;
-  }
-  return {
-    context,
-    finalPath: finalItems[0]!.path,
-    finalSize: finalItems[0]!.size_bytes,
-  };
-}
-
 export async function finalize(
   contextValue: StandardContextV1,
   services: StandardServices,
   signal: AbortSignal,
   runtime: StandardPlanningRuntime,
 ): Promise<StandardContextV1> {
-  const { context, finalPath, finalSize } = requireFinalContext(
+  const context = parseStandardPostProducedContext(
     contextValue,
     runtime,
+    finalizationFailure,
   );
+  const finalItem = context.inventory.at(-1)!;
+  const finalPath = finalItem.path;
+  const finalSize = finalItem.size_bytes;
   let completedAt: string;
   try {
     completedAt = runtime.clock.now().toISOString();
@@ -168,5 +136,7 @@ export async function finalize(
     warnings,
   });
   if (!parsed.success) throw finalizationFailure;
-  return deepFreeze(parsed.data);
+  return deepFreeze(
+    parseStandardFinalizedContext(parsed.data, runtime, finalizationFailure),
+  );
 }

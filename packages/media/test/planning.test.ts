@@ -116,6 +116,7 @@ describe("M3 media planning", () => {
       mediaJobSchema.parse({
         audio_channels: 1,
         kind: "mixBgm",
+        music_volume: 0,
         operation: "preserve_video_audio",
         output: output("art_01j00000000000000000000008", "image"),
         timeline_ms: 1_000,

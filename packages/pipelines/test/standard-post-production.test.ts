@@ -58,6 +58,36 @@ function artifact(
   });
 }
 
+function artifactWithId(
+  id: string,
+  kind: "audio" | "image" | "video",
+  sequence: number,
+): ArtifactRef {
+  return artifactRefSchema.parse({
+    digest: sequence.toString(16).padStart(64, "0"),
+    id,
+    kind,
+    schema_version: 1,
+    task_id: TASK_ID,
+  });
+}
+
+function frameArtifactId(
+  frameIndex: number,
+  operation: "segment",
+): string {
+  const code = operation === "segment" ? "sg" : operation;
+  return `art_${frameIndex.toString(36).padStart(24, "0")}${code}`;
+}
+
+function finalArtifactId(
+  operation: "concat" | "final",
+  attempt = 0,
+): string {
+  const code = operation === "concat" ? "cc" : "fn";
+  return `art_${attempt.toString(36).padStart(24, "0")}${code}`;
+}
+
 function canonicalProbe(duration: number, channels: 1 | 2 = 1): NormalizedProbe {
   return {
     format: {
@@ -84,10 +114,13 @@ function canonicalProbe(duration: number, channels: 1 | 2 = 1): NormalizedProbe 
 }
 
 function producedContext(options: {
+  readonly category?: "image" | "static" | "video";
   readonly frameCount?: number;
   readonly mode?: "loop" | "none" | "truncate";
+  readonly occupiedArtifactIds?: readonly string[];
   readonly volume?: number;
 } = {}): StandardContextV1 {
+  const category = options.category ?? "static";
   const frameCount = options.frameCount ?? 2;
   const mode = options.mode ?? "loop";
   const input = createStandardInput({
@@ -107,15 +140,27 @@ function producedContext(options: {
       { length: frameCount },
       (_, index) => `Narration ${index}`,
     ).join("\n"),
+    ...(category === "static"
+      ? {}
+      : {
+        visual: {
+          max_prompt_words: 60,
+          min_prompt_words: 30,
+          model_id: `${category}-reviewed`,
+          provider_id: "replicate",
+        },
+      }),
   }, { defaultTemplate: template });
   const descriptor = {
     bundle: template,
     canvas: { height: 1920, width: 1080 },
-    category: "static" as const,
+    category,
     compatible_resource_fields: [],
     default_parameters: {},
     frame_template: "template.1080x1920.default",
-    media_workflow: null,
+    media_workflow: category === "static"
+      ? null
+      : `workflow.${category}.default`,
     visual_prompt_prefix: "",
   };
   const frames = Array.from({ length: frameCount }, (_, index) => ({
@@ -123,35 +168,62 @@ function producedContext(options: {
     composed_image_path: `frames/${index}/composed.png`,
     created_at: CREATED_AT,
     duration: index + 1,
-    image_path: null,
-    image_prompt: null,
+    image_path: category === "image" ? `frames/${index}/visual.png` : null,
+    image_prompt: category === "static" ? null : `Visual ${index}`,
     index,
-    media_type: null,
+    media_type: category === "static" ? null : category,
     narration: `Narration ${index}`,
-    video_path: null,
+    video_path: category === "video" ? `frames/${index}/visual.mp4` : null,
     video_segment_path: `frames/${index}/segment.mp4`,
   }));
+  let occupiedIndex = 0;
+  const upstreamArtifact = (
+    sequence: number,
+    kind: "audio" | "image" | "video",
+  ) => {
+    const occupiedId = options.occupiedArtifactIds?.[occupiedIndex];
+    occupiedIndex += 1;
+    return occupiedId === undefined
+      ? artifact(sequence, kind)
+      : artifactWithId(occupiedId, kind, sequence);
+  };
   return standardContextSchema.parse({
     final_probe: null,
     final_video: null,
     input,
     inventory: frames.flatMap((frame) => [
       {
-        artifact: artifact(10 + frame.index, "audio"),
+        artifact: upstreamArtifact(10 + frame.index, "audio"),
         frame_index: frame.index,
         operation: "speech",
         path: frame.audio_path,
         size_bytes: 100 + frame.index,
       },
+      ...(category === "static"
+        ? []
+        : [{
+          artifact: upstreamArtifact(
+            15 + frame.index,
+            category,
+          ),
+          frame_index: frame.index,
+          operation: "visual" as const,
+          path: category === "image" ? frame.image_path! : frame.video_path!,
+          size_bytes: 150 + frame.index,
+        }]),
       {
-        artifact: artifact(20 + frame.index, "image"),
+        artifact: upstreamArtifact(20 + frame.index, "image"),
         frame_index: frame.index,
         operation: "composed",
         path: frame.composed_image_path,
         size_bytes: 200 + frame.index,
       },
       {
-        artifact: artifact(30 + frame.index, "video"),
+        artifact: artifactWithId(
+          frameArtifactId(frame.index, "segment"),
+          "video",
+          30 + frame.index,
+        ),
         frame_index: frame.index,
         operation: "segment",
         path: frame.video_segment_path,
@@ -160,8 +232,8 @@ function producedContext(options: {
     ]),
     narrations: frames.map(({ narration }) => narration),
     progress: {
-      completed_work: frameCount * 4,
-      total_work: frameCount * 4,
+      completed_work: frameCount * (category === "static" ? 4 : 5),
+      total_work: frameCount * (category === "static" ? 4 : 5),
     },
     schema_version: 1,
     storyboard: {
@@ -172,7 +244,7 @@ function producedContext(options: {
         max_narration_words: 0,
         media_height: 1920,
         media_width: 1080,
-        media_workflow: null,
+        media_workflow: descriptor.media_workflow,
         min_image_prompt_words: 30,
         min_narration_words: 0,
         n_storyboard: frameCount,
@@ -194,9 +266,9 @@ function producedContext(options: {
     },
     task_id: TASK_ID,
     template: descriptor,
-    template_category: "static",
+    template_category: category,
     title: "Task 7",
-    visual_prompts: frames.map(() => null),
+    visual_prompts: frames.map(({ image_prompt }) => image_prompt),
     warnings: [],
     workspace_path: `workspaces/${TASK_ID}`,
   });
@@ -339,6 +411,69 @@ async function runPostProduction(
   return { ...harness, result };
 }
 
+function withContextState(
+  context: StandardContextV1,
+  overrides: Readonly<Record<string, unknown>>,
+): StandardContextV1 {
+  return standardContextSchema.parse({ ...context, ...overrides });
+}
+
+function withStoryboardState(
+  context: StandardContextV1,
+  overrides: Readonly<Record<string, unknown>>,
+): StandardContextV1 {
+  return standardContextSchema.parse({
+    ...context,
+    storyboard: { ...context.storyboard, ...overrides },
+  });
+}
+
+async function expectPostPreconditionFailure(
+  context: StandardContextV1,
+): Promise<void> {
+  const harness = createHarness(context);
+  await expect(postProduction(
+    context,
+    harness.services,
+    new AbortController().signal,
+    harness.runtime,
+  )).rejects.toEqual({
+    code: "WORKFLOW_FAILED",
+    message: "Standard post-production failed",
+    retryable: false,
+  });
+  expect({
+    bgm: harness.bgm.length,
+    concat: harness.concat.length,
+    probes: harness.probes.length,
+    progress: harness.progress.length,
+  }).toEqual({ bgm: 0, concat: 0, probes: 0, progress: 0 });
+}
+
+async function expectFinalizePreconditionFailure(
+  context: StandardContextV1,
+): Promise<void> {
+  const harness = createHarness(producedContext());
+  const saveMetadata = vi.fn(async () => undefined);
+  const saveStoryboard = vi.fn(async () => undefined);
+  const services: StandardServices = {
+    ...harness.services,
+    persistence: { saveMetadata, saveStoryboard },
+  };
+  await expect(finalize(
+    context,
+    services,
+    new AbortController().signal,
+    { clock: services.clock, taskId: TASK_ID },
+  )).rejects.toEqual({
+    code: "WORKFLOW_FAILED",
+    message: "Standard finalization failed",
+    retryable: false,
+  });
+  expect(saveMetadata).not.toHaveBeenCalled();
+  expect(saveStoryboard).not.toHaveBeenCalled();
+}
+
 describe("Standard post_production", () => {
   it.each([
     ["none", "preserve_video_audio"],
@@ -366,16 +501,205 @@ describe("Standard post_production", () => {
     const fixture = await runPostProduction(producedContext({ frameCount: 1 }));
 
     expect(fixture.concat[0]?.segments.map(({ artifact }) => artifact.id))
-      .toEqual(["art_0000000000000000000000000u"]);
+      .toEqual([frameArtifactId(0, "segment")]);
     expect(fixture.concat[0]).toMatchObject({
       duration_ms: 1_000,
       operation: "copy_canonical_segment",
     });
     expect(fixture.probes.map(({ id }) => id)).toEqual([
-      "art_0000000000000000000000000u",
+      frameArtifactId(0, "segment"),
       fixture.result.final_video?.id,
     ]);
     expect(fixture.progress).toEqual([0.25, 0.5, 0.75, 1]);
+  });
+
+  it("accepts the exact dynamic Task 6 inventory shape", async () => {
+    const fixture = await runPostProduction(producedContext({
+      category: "video",
+      frameCount: 1,
+    }));
+
+    expect(fixture.result.inventory.map(({ operation }) => operation)).toEqual([
+      "speech",
+      "visual",
+      "composed",
+      "segment",
+      "concat",
+      "final",
+    ]);
+  });
+
+  it.each([
+    [
+      "segment-only inventory",
+      (context: StandardContextV1) =>
+        withContextState(context, {
+          inventory: context.inventory.filter(({ operation }) =>
+            operation === "segment"
+          ),
+        }),
+    ],
+    [
+      "non-deterministic segment identity",
+      (context: StandardContextV1) =>
+        withContextState(context, {
+          inventory: context.inventory.map((item) =>
+            item.operation === "segment" && item.frame_index === 0
+              ? { ...item, artifact: artifact(99, "video") }
+              : item
+          ),
+        }),
+    ],
+    [
+      "speech path mismatch",
+      (context: StandardContextV1) =>
+        withContextState(context, {
+          inventory: context.inventory.map((item) =>
+            item.operation === "speech" && item.frame_index === 0
+              ? { ...item, path: "frames/0/not-speech.wav" }
+              : item
+          ),
+        }),
+    ],
+    [
+      "Storyboard duration mismatch",
+      (context: StandardContextV1) =>
+        withStoryboardState(context, {
+          total_duration: context.storyboard!.total_duration + 1,
+        }),
+    ],
+    [
+      "Task 6 progress mismatch",
+      (context: StandardContextV1) =>
+        withContextState(context, {
+          progress: {
+            completed_work: context.progress.total_work + 1,
+            total_work: context.progress.total_work + 1,
+          },
+        }),
+    ],
+    [
+      "frame narration mismatch",
+      (context: StandardContextV1) =>
+        withStoryboardState(context, {
+          frames: context.storyboard!.frames.map((frame, index) =>
+            index === 0 ? { ...frame, narration: "Tampered narration" } : frame
+          ),
+        }),
+    ],
+    [
+      "frame media category mismatch",
+      (context: StandardContextV1) =>
+        withStoryboardState(context, {
+          frames: context.storyboard!.frames.map((frame, index) =>
+            index === 0 ? { ...frame, media_type: "image" } : frame
+          ),
+        }),
+    ],
+    [
+      "future persistence warning",
+      (context: StandardContextV1) =>
+        withContextState(context, {
+          warnings: [{
+            code: "PERSISTENCE_WARNING",
+            message: "Task metadata could not be saved",
+            retryable: true,
+            target: "metadata",
+          }],
+        }),
+    ],
+    [
+      "Storyboard config mismatch",
+      (context: StandardContextV1) =>
+        withStoryboardState(context, {
+          config: {
+            ...context.storyboard!.config,
+            video_fps: context.storyboard!.config.video_fps + 1,
+          },
+        }),
+    ],
+  ])("rejects malformed Task 6 handoff: %s", async (_label, mutate) => {
+    await expectPostPreconditionFailure(mutate(producedContext()));
+  });
+
+  it("rejects a dynamic Task 6 handoff missing its visual operation", async () => {
+    const context = producedContext({ category: "image" });
+    await expectPostPreconditionFailure(withContextState(context, {
+      inventory: context.inventory.filter(({ operation }) =>
+        operation !== "visual"
+      ),
+    }));
+  });
+
+  it("rejects extra or misordered Task 6 inventory before media side effects", async () => {
+    const context = producedContext();
+    const extra = {
+      ...context,
+      inventory: [
+        ...context.inventory,
+        {
+          ...context.inventory[0]!,
+          artifact: artifact(88, "audio"),
+          frame_index: 2,
+          path: "frames/2/speech.wav",
+        },
+      ],
+    } as StandardContextV1;
+    const misordered = {
+      ...context,
+      inventory: [
+        context.inventory[1]!,
+        context.inventory[0]!,
+        ...context.inventory.slice(2),
+      ],
+    } as StandardContextV1;
+
+    await expectPostPreconditionFailure(extra);
+    await expectPostPreconditionFailure(misordered);
+  });
+
+  it.each([
+    ["concat", [finalArtifactId("concat")]],
+    ["final", [finalArtifactId("final")]],
+    ["both", [finalArtifactId("concat"), finalArtifactId("final")]],
+  ] as const)(
+    "allocates deterministic collision-free outputs when %s reserved ID is occupied",
+    async (_label, occupiedArtifactIds) => {
+      const fixture = await runPostProduction(producedContext({
+        occupiedArtifactIds,
+      }));
+      const concatId = fixture.concat[0]!.output.id;
+      const finalId = fixture.bgm[0]!.output.id;
+
+      expect(concatId).toBe(
+        occupiedArtifactIds.includes(finalArtifactId("concat"))
+          ? finalArtifactId("concat", 1)
+          : finalArtifactId("concat"),
+      );
+      expect(finalId).toBe(
+        occupiedArtifactIds.includes(finalArtifactId("final"))
+          ? finalArtifactId("final", 1)
+          : finalArtifactId("final"),
+      );
+      expect(new Set([
+        ...fixture.result.inventory.map(({ artifact }) => artifact.id),
+      ]).size).toBe(fixture.result.inventory.length);
+      expect(fixture.result.inventory.slice(-2).map(({ path }) => path)).toEqual([
+        `media/${concatId}.mp4`,
+        `media/${finalId}.mp4`,
+      ]);
+    },
+  );
+
+  it("fails before media side effects when bounded output ID allocation is exhausted", async () => {
+    const occupiedArtifactIds = Array.from(
+      { length: 64 },
+      (_, attempt) => finalArtifactId("concat", attempt),
+    );
+    await expectPostPreconditionFailure(producedContext({
+      frameCount: 32,
+      occupiedArtifactIds,
+    }));
   });
 
   it("records concat and final refs only after publication and mandatory final re-probe", async () => {
@@ -422,9 +746,181 @@ describe("Standard post_production", () => {
       retryable: false,
     });
   });
+
+  it.each([
+    [
+      "concat path",
+      {
+        concatResult: (job: Extract<MediaJob, { readonly kind: "concat" }>) => ({
+          ...publication(job, canonicalProbe(3), 900),
+          path: "media/tampered-concat.mp4",
+        }),
+      },
+    ],
+    [
+      "final path",
+      {
+        finalResult: (job: Extract<MediaJob, { readonly kind: "mixBgm" }>) => ({
+          ...publication(job, canonicalProbe(3, 2), 1_200),
+          path: "media/tampered-final.mp4",
+        }),
+      },
+    ],
+  ])("rejects an untrusted publication with a tampered %s", async (_label, options) => {
+    await expect(runPostProduction(producedContext(), options)).rejects.toEqual({
+      code: "WORKFLOW_FAILED",
+      message: "Standard post-production failed",
+      retryable: false,
+    });
+  });
 });
 
 describe("Standard finalize", () => {
+  it.each([
+    [
+      "concat identity",
+      (context: StandardContextV1) =>
+        withContextState(context, {
+          inventory: context.inventory.map((item) =>
+            item.operation === "concat"
+              ? { ...item, artifact: artifact(70, "video") }
+              : item
+          ),
+        }),
+    ],
+    [
+      "concat path",
+      (context: StandardContextV1) =>
+        withContextState(context, {
+          inventory: context.inventory.map((item) =>
+            item.operation === "concat"
+              ? { ...item, path: "media/tampered-concat.mp4" }
+              : item
+          ),
+        }),
+    ],
+    [
+      "final relative path",
+      (context: StandardContextV1) =>
+        withContextState(context, {
+          inventory: context.inventory.map((item) =>
+            item.operation === "final"
+              ? { ...item, path: "media/tampered-final.mp4" }
+              : item
+          ),
+        }),
+    ],
+    [
+      "Task 6 inventory prefix",
+      (context: StandardContextV1) =>
+        withContextState(context, {
+          inventory: context.inventory.filter(({ operation }) =>
+            operation !== "composed"
+          ),
+        }),
+    ],
+    [
+      "final publication size",
+      (context: StandardContextV1) =>
+        withContextState(context, {
+          inventory: context.inventory.map((item) =>
+            item.operation === "final" ? { ...item, size_bytes: 0 } : item
+          ),
+        }),
+    ],
+    [
+      "final probe timeline",
+      (context: StandardContextV1) =>
+        withContextState(context, {
+          final_probe: canonicalProbe(4, 2),
+        }),
+    ],
+    [
+      "final probe channels",
+      (context: StandardContextV1) =>
+        withContextState(context, {
+          final_probe: canonicalProbe(3, 1),
+        }),
+    ],
+    [
+      "post-production progress",
+      (context: StandardContextV1) =>
+        withContextState(context, {
+          progress: { completed_work: 99, total_work: 99 },
+        }),
+    ],
+    [
+      "full final artifact identity",
+      (context: StandardContextV1) =>
+        withContextState(context, {
+          final_video: {
+            ...context.final_video!,
+            digest: "e".repeat(64),
+          },
+        }),
+    ],
+  ])("rejects a malformed post-produced checkpoint: %s", async (_label, mutate) => {
+    const post = await runPostProduction(producedContext());
+    await expectFinalizePreconditionFailure(mutate(post.result));
+  });
+
+  it("buildResult rejects an output-shaped object instead of parsing it as context", async () => {
+    const post = await runPostProduction(producedContext());
+    const finalized = await finalize(
+      post.result,
+      post.services,
+      new AbortController().signal,
+      { clock: post.services.clock, taskId: TASK_ID },
+    );
+    const definition = createStandardDefinition();
+    const output = standardOutputSchema.parse(
+      await definition.buildResult(finalized),
+    );
+
+    await expect(definition.buildResult(output as never)).rejects.toThrow();
+  });
+
+  it.each([
+    [
+      "completed final path",
+      (context: StandardContextV1) =>
+        withStoryboardState(context, {
+          final_video_path: "media/tampered-output.mp4",
+        }),
+    ],
+    [
+      "completed duration evidence",
+      (context: StandardContextV1) =>
+        withStoryboardState(context, {
+          total_duration: context.storyboard!.total_duration + 1,
+        }),
+    ],
+    [
+      "completed warning record",
+      (context: StandardContextV1) =>
+        withContextState(context, {
+          warnings: [{
+            code: "PERSISTENCE_WARNING",
+            message: "Task metadata could not be saved",
+            retryable: false,
+            target: "metadata",
+          }],
+        }),
+    ],
+  ])("buildResult rejects malformed finalized state: %s", async (_label, mutate) => {
+    const post = await runPostProduction(producedContext());
+    const finalized = await finalize(
+      post.result,
+      post.services,
+      new AbortController().signal,
+      { clock: post.services.clock, taskId: TASK_ID },
+    );
+
+    await expect(
+      createStandardDefinition().buildResult(mutate(finalized)),
+    ).rejects.toThrow();
+  });
+
   it.each([
     [false, false, []],
     [true, false, ["metadata"]],

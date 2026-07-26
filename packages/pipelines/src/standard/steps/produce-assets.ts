@@ -55,8 +55,12 @@ import {
   type StandardWorkflowPublishedArtifact,
 } from "../services.js";
 import {
+  matchesStandardIntendedArtifact,
   parseStandardInitializedContext,
+  parseStandardProducedContext,
+  standardFrameOperationToken,
   standardPlanningStateFailure,
+  standardSegmentArtifact,
   type StandardInitializedContext,
   type StandardSetupContext,
 } from "./state.js";
@@ -175,44 +179,18 @@ function inventoryItem(
   });
 }
 
-function operationToken(frameIndex: number, operation: string): string {
-  const operationCode = {
-    image: "im",
-    render: "re",
-    segment: "sg",
-    speech: "sp",
-    video: "vi",
-  }[operation];
-  if (operationCode === undefined) throw frameProductionFailure;
-  return `${frameIndex.toString(36).padStart(24, "0")}${operationCode}`;
-}
-
-function correlationId(frameIndex: number, operation: string): string {
-  return `correlation_${operationToken(frameIndex, operation)}`;
-}
-
-function segmentArtifact(
+function correlationId(
   frameIndex: number,
-  taskId: StandardContextV1["task_id"],
-) {
-  return {
-    id: `art_${operationToken(frameIndex, "segment")}`,
-    kind: "video" as const,
-    schema_version: 1 as const,
-    task_id: taskId,
-  };
+  operation: "image" | "speech" | "video",
+): string {
+  return `correlation_${standardFrameOperationToken(frameIndex, operation)}`;
 }
 
 function matchesSegmentOutput(
   artifact: ArtifactRef,
   job: Extract<MediaJob, { readonly kind: "segment" }>,
 ): boolean {
-  return (
-    artifact.schema_version === job.output.schema_version &&
-    artifact.task_id === job.output.task_id &&
-    artifact.kind === job.output.kind &&
-    artifact.id === job.output.id
-  );
+  return matchesStandardIntendedArtifact(artifact, job.output);
 }
 
 function visualSelection(
@@ -564,7 +542,7 @@ async function produceFrame(
     : composed.artifact;
   const segmentJob = planSegment({
     duration: speech.probe.format.duration,
-    output: segmentArtifact(frame.index, context.task_id),
+    output: standardSegmentArtifact(frame.index, context.task_id),
     speech: speech.artifact,
     ...(segmentVisual === undefined ? {} : { visual: segmentVisual }),
   });
@@ -657,7 +635,9 @@ export async function produceAssets(
       storyboard,
     });
     if (!parsed.success) throw frameProductionFailure;
-    return deepFreeze(parsed.data);
+    return deepFreeze(
+      parseStandardProducedContext(parsed.data, runtime, frameProductionFailure),
+    );
   } catch (error) {
     if (isCancellation(error, signal)) throw cancellationError();
     throw error;

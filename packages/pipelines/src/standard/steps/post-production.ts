@@ -28,6 +28,12 @@ import {
   type StandardMeasuredPublishedArtifact,
   type StandardServices,
 } from "../services.js";
+import {
+  allocateStandardPostProductionArtifacts,
+  matchesStandardIntendedArtifact,
+  parseStandardPostProducedContext,
+  parseStandardProducedContext,
+} from "./state.js";
 
 const postProductionFailure = Object.freeze({
   code: "WORKFLOW_FAILED" as const,
@@ -45,30 +51,6 @@ function deepFreeze<T>(value: T): T {
     Object.freeze(value);
   }
   return value;
-}
-
-function outputArtifact(
-  taskId: StandardContextV1["task_id"],
-  operation: "concat" | "final",
-): IntendedArtifact {
-  return {
-    id: `art_${"0".repeat(24)}${operation === "concat" ? "cc" : "fn"}`,
-    kind: "video",
-    schema_version: 1,
-    task_id: taskId,
-  };
-}
-
-function sameIntendedArtifact(
-  artifact: ArtifactRef,
-  output: IntendedArtifact,
-): boolean {
-  return (
-    artifact.id === output.id &&
-    artifact.kind === output.kind &&
-    artifact.schema_version === output.schema_version &&
-    artifact.task_id === output.task_id
-  );
 }
 
 function sameProbe(left: NormalizedProbe, right: NormalizedProbe): boolean {
@@ -111,71 +93,12 @@ function parsePublished(
   const parsed = standardMeasuredPublishedArtifactSchema.safeParse(value);
   if (
     !parsed.success ||
-    !sameIntendedArtifact(parsed.data.artifact, output) ||
+    !matchesStandardIntendedArtifact(parsed.data.artifact, output) ||
     parsed.data.path !== expectedPath
   ) {
     throw postProductionFailure;
   }
   return parsed.data;
-}
-
-function requireProducedContext(
-  value: unknown,
-  runtime: Pick<PipelineStepRuntime, "taskId">,
-): {
-  readonly context: StandardContextV1;
-  readonly segments: readonly {
-    readonly artifact: ArtifactRef;
-    readonly duration: number;
-  }[];
-} {
-  const parsed = standardContextSchema.safeParse(value);
-  if (!parsed.success) throw postProductionFailure;
-  const context = parsed.data;
-  const storyboard = context.storyboard;
-  if (
-    context.task_id !== runtime.taskId ||
-    context.final_probe !== null ||
-    context.final_video !== null ||
-    context.warnings.length !== 0 ||
-    storyboard === null ||
-    storyboard.completed_at !== null ||
-    storyboard.content_metadata !== null ||
-    storyboard.final_video_path !== null ||
-    storyboard.frames.length === 0 ||
-    context.progress.completed_work !== context.progress.total_work ||
-    context.inventory.some((item) =>
-      item.operation === "concat" || item.operation === "final"
-    )
-  ) {
-    throw postProductionFailure;
-  }
-
-  const segments = storyboard.frames.map((frame, index) => {
-    const matches = context.inventory.filter((item) =>
-      item.operation === "segment" && item.frame_index === frame.index
-    );
-    if (
-      frame.index !== index ||
-      frame.duration <= 0 ||
-      frame.video_segment_path === null ||
-      matches.length !== 1 ||
-      matches[0]!.path !== frame.video_segment_path
-    ) {
-      throw postProductionFailure;
-    }
-    return {
-      artifact: matches[0]!.artifact,
-      duration: frame.duration,
-    };
-  });
-  if (
-    context.inventory.filter((item) => item.operation === "segment").length !==
-      segments.length
-  ) {
-    throw postProductionFailure;
-  }
-  return { context, segments };
 }
 
 function requireCanonical(
@@ -231,7 +154,7 @@ async function collectSegments(
 }
 
 async function publishConcat(
-  context: StandardContextV1,
+  output: IntendedArtifact,
   segments: ConcatJob["segments"],
   services: StandardServices,
   signal: AbortSignal,
@@ -239,7 +162,6 @@ async function publishConcat(
   readonly job: ConcatJob;
   readonly publication: StandardMeasuredPublishedArtifact;
 }> {
-  const output = outputArtifact(context.task_id, "concat");
   const job = planConcat({ output, segments });
   const path = `media/${output.id}.mp4` as RelativeArtifactPath;
   const publication = parsePublished(
@@ -256,6 +178,7 @@ async function publishConcat(
 
 async function publishFinal(
   context: StandardContextV1,
+  output: IntendedArtifact,
   concat: StandardMeasuredPublishedArtifact,
   services: StandardServices,
   signal: AbortSignal,
@@ -263,7 +186,6 @@ async function publishFinal(
   readonly job: BgmJob;
   readonly publication: StandardMeasuredPublishedArtifact;
 }> {
-  const output = outputArtifact(context.task_id, "final");
   const bgm = context.input.bgm;
   const job = planBgm({
     mode: bgm.mode,
@@ -293,7 +215,21 @@ export async function postProduction(
   runtime: PipelineStepRuntime,
 ): Promise<StandardContextV1> {
   try {
-    const { context, segments } = requireProducedContext(contextValue, runtime);
+    const context = parseStandardProducedContext(
+      contextValue,
+      runtime,
+      postProductionFailure,
+    );
+    const outputs = allocateStandardPostProductionArtifacts(
+      context,
+      postProductionFailure,
+    );
+    const segments = context.storyboard.frames.map((frame) => ({
+      artifact: context.inventory.find((item) =>
+        item.operation === "segment" && item.frame_index === frame.index
+      )!.artifact,
+      duration: frame.duration,
+    }));
     const progress = new StandardProgress(segments.length + 3);
     const measuredSegments = await collectSegments(
       segments,
@@ -303,7 +239,7 @@ export async function postProduction(
       progress,
     );
     const concat = await publishConcat(
-      context,
+      outputs.concat,
       measuredSegments,
       services,
       signal,
@@ -311,6 +247,7 @@ export async function postProduction(
     await runtime.emitProgress(progress.complete());
     const final = await publishFinal(
       context,
+      outputs.final,
       concat.publication,
       services,
       signal,
@@ -343,7 +280,13 @@ export async function postProduction(
       },
     });
     if (!parsed.success) throw postProductionFailure;
-    return deepFreeze(parsed.data);
+    return deepFreeze(
+      parseStandardPostProducedContext(
+        parsed.data,
+        runtime,
+        postProductionFailure,
+      ),
+    );
   } catch (error) {
     if (isCancellation(error, signal)) throw cancellationError();
     throw postProductionFailure;
