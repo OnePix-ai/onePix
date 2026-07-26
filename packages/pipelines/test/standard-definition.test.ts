@@ -27,6 +27,11 @@ const template = templateBundleRefSchema.parse({
   version: "1.0.0",
 });
 const NOW = "2026-07-26T10:11:12.000Z";
+const finalizedStateFailure = {
+  code: "WORKFLOW_FAILED",
+  message: "Standard finalized state is invalid",
+  retryable: false,
+} as const;
 
 function audioProbe(duration: number): NormalizedProbe {
   return {
@@ -341,7 +346,7 @@ describe("Standard definition", () => {
     await expect(definition.buildResult({
       schema_version: 1,
       unsafe: () => "function",
-    } as never)).rejects.toThrow();
+    } as never)).rejects.toEqual(finalizedStateFailure);
   });
 
   it("runs the actual eight-stage definition through PipelineRunner", async () => {

@@ -32,6 +32,11 @@ const TASK_ID = "task_standard";
 const OTHER_TASK_ID = "task_other";
 const COMPLETED_AT = "2026-07-26T10:11:12.000Z";
 const CREATED_AT = "2026-07-26T09:10:11.000Z";
+const finalizedStateFailure = {
+  code: "WORKFLOW_FAILED",
+  message: "Standard finalized state is invalid",
+  retryable: false,
+} as const;
 const template = templateBundleRefSchema.parse({
   digest: "a".repeat(64),
   id: "onepix.1080x1920.image-default",
@@ -88,6 +93,13 @@ function finalArtifactId(
   return `art_${attempt.toString(36).padStart(24, "0")}${code}`;
 }
 
+function finalArtifactPath(
+  operation: "concat" | "final",
+  attempt = 0,
+): string {
+  return `media/${finalArtifactId(operation, attempt)}.mp4`;
+}
+
 function canonicalProbe(duration: number, channels: 1 | 2 = 1): NormalizedProbe {
   return {
     format: {
@@ -118,6 +130,7 @@ function producedContext(options: {
   readonly frameCount?: number;
   readonly mode?: "loop" | "none" | "truncate";
   readonly occupiedArtifactIds?: readonly string[];
+  readonly occupiedArtifactPaths?: readonly string[];
   readonly volume?: number;
 } = {}): StandardContextV1 {
   const category = options.category ?? "static";
@@ -163,28 +176,46 @@ function producedContext(options: {
       : `workflow.${category}.default`,
     visual_prompt_prefix: "",
   };
-  const frames = Array.from({ length: frameCount }, (_, index) => ({
-    audio_path: `frames/${index}/speech.wav`,
-    composed_image_path: `frames/${index}/composed.png`,
-    created_at: CREATED_AT,
-    duration: index + 1,
-    image_path: category === "image" ? `frames/${index}/visual.png` : null,
-    image_prompt: category === "static" ? null : `Visual ${index}`,
-    index,
-    media_type: category === "static" ? null : category,
-    narration: `Narration ${index}`,
-    video_path: category === "video" ? `frames/${index}/visual.mp4` : null,
-    video_segment_path: `frames/${index}/segment.mp4`,
-  }));
+  let occupiedPathIndex = 0;
+  const upstreamPath = (fallback: string) => {
+    const occupiedPath = options.occupiedArtifactPaths?.[occupiedPathIndex];
+    occupiedPathIndex += 1;
+    return occupiedPath ?? fallback;
+  };
+  const frames = Array.from({ length: frameCount }, (_, index) => {
+    const audioPath = upstreamPath(`frames/${index}/speech.wav`);
+    const visualPath = category === "static"
+      ? null
+      : upstreamPath(
+        `frames/${index}/visual.${category === "image" ? "png" : "mp4"}`,
+      );
+    const composedPath = upstreamPath(`frames/${index}/composed.png`);
+    return {
+      audio_path: audioPath,
+      composed_image_path: composedPath,
+      created_at: CREATED_AT,
+      duration: index + 1,
+      image_path: category === "image" ? visualPath : null,
+      image_prompt: category === "static" ? null : `Visual ${index}`,
+      index,
+      media_type: category === "static" ? null : category,
+      narration: `Narration ${index}`,
+      video_path: category === "video" ? visualPath : null,
+      video_segment_path: `frames/${index}/segment.mp4`,
+    };
+  });
   let occupiedIndex = 0;
   const upstreamArtifact = (
     sequence: number,
     kind: "audio" | "image" | "video",
   ) => {
     const occupiedId = options.occupiedArtifactIds?.[occupiedIndex];
+    const uniqueSequence = 1_000 + occupiedIndex;
+    const uniqueId =
+      `art_${occupiedIndex.toString(36).padStart(24, "0")}up`;
     occupiedIndex += 1;
     return occupiedId === undefined
-      ? artifact(sequence, kind)
+      ? artifactWithId(uniqueId, kind, uniqueSequence)
       : artifactWithId(occupiedId, kind, sequence);
   };
   return standardContextSchema.parse({
@@ -691,6 +722,49 @@ describe("Standard post_production", () => {
     },
   );
 
+  it.each([
+    ["concat", [finalArtifactPath("concat")]],
+    ["final", [finalArtifactPath("final")]],
+    [
+      "both",
+      [finalArtifactPath("concat"), finalArtifactPath("final")],
+    ],
+  ] as const)(
+    "allocates deterministic collision-free outputs when %s reserved path is occupied",
+    async (_label, occupiedArtifactPaths) => {
+      const context = producedContext({ occupiedArtifactPaths });
+      expect(
+        context.inventory
+          .filter(({ path }) => occupiedArtifactPaths.includes(path))
+          .every(({ artifact }) =>
+            ![
+              finalArtifactId("concat"),
+              finalArtifactId("final"),
+            ].includes(artifact.id)
+          ),
+      ).toBe(true);
+
+      const fixture = await runPostProduction(context);
+      const concatId = fixture.concat[0]!.output.id;
+      const finalId = fixture.bgm[0]!.output.id;
+
+      expect(concatId).toBe(
+        occupiedArtifactPaths.includes(finalArtifactPath("concat"))
+          ? finalArtifactId("concat", 1)
+          : finalArtifactId("concat"),
+      );
+      expect(finalId).toBe(
+        occupiedArtifactPaths.includes(finalArtifactPath("final"))
+          ? finalArtifactId("final", 1)
+          : finalArtifactId("final"),
+      );
+      expect(fixture.result.inventory.slice(-2).map(({ path }) => path)).toEqual([
+        `media/${concatId}.mp4`,
+        `media/${finalId}.mp4`,
+      ]);
+    },
+  );
+
   it("fails before media side effects when bounded output ID allocation is exhausted", async () => {
     const occupiedArtifactIds = Array.from(
       { length: 64 },
@@ -700,6 +774,55 @@ describe("Standard post_production", () => {
       frameCount: 32,
       occupiedArtifactIds,
     }));
+  });
+
+  it("fails before media side effects when concat candidate paths are exhausted", async () => {
+    const occupiedArtifactPaths = Array.from(
+      { length: 64 },
+      (_, attempt) => finalArtifactPath("concat", attempt),
+    );
+    await expectPostPreconditionFailure(producedContext({
+      frameCount: 32,
+      occupiedArtifactPaths,
+    }));
+  });
+
+  it("fails before media side effects when final candidate IDs are exhausted after concat allocation", async () => {
+    const occupiedArtifactIds = Array.from(
+      { length: 64 },
+      (_, attempt) => finalArtifactId("final", attempt),
+    );
+    const context = producedContext({
+      frameCount: 32,
+      occupiedArtifactIds,
+    });
+    expect(context.inventory.some(({ artifact }) =>
+      artifact.id === finalArtifactId("concat")
+    )).toBe(false);
+    expect(context.inventory.some(({ path }) =>
+      path === finalArtifactPath("concat")
+    )).toBe(false);
+
+    await expectPostPreconditionFailure(context);
+  });
+
+  it("fails before media side effects when final candidate paths are exhausted after concat allocation", async () => {
+    const occupiedArtifactPaths = Array.from(
+      { length: 64 },
+      (_, attempt) => finalArtifactPath("final", attempt),
+    );
+    const context = producedContext({
+      frameCount: 32,
+      occupiedArtifactPaths,
+    });
+    expect(context.inventory.some(({ artifact }) =>
+      artifact.id === finalArtifactId("concat")
+    )).toBe(false);
+    expect(context.inventory.some(({ path }) =>
+      path === finalArtifactPath("concat")
+    )).toBe(false);
+
+    await expectPostPreconditionFailure(context);
   });
 
   it("records concat and final refs only after publication and mandatory final re-probe", async () => {
@@ -877,7 +1000,9 @@ describe("Standard finalize", () => {
       await definition.buildResult(finalized),
     );
 
-    await expect(definition.buildResult(output as never)).rejects.toThrow();
+    await expect(definition.buildResult(output as never)).rejects.toEqual(
+      finalizedStateFailure,
+    );
   });
 
   it.each([
@@ -918,7 +1043,7 @@ describe("Standard finalize", () => {
 
     await expect(
       createStandardDefinition().buildResult(mutate(finalized)),
-    ).rejects.toThrow();
+    ).rejects.toEqual(finalizedStateFailure);
   });
 
   it.each([

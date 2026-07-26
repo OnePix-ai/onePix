@@ -398,13 +398,16 @@ export function standardPostArtifactId(
 function allocatePostArtifact(
   taskId: StandardContextV1["task_id"],
   operation: "concat" | "final",
-  used: Set<string>,
+  usedIds: Set<string>,
+  usedPaths: Set<string>,
   failure: StandardStateFailure,
 ): StandardIntendedVideoArtifact {
   for (let attempt = 0; attempt < postArtifactAllocationAttempts; attempt += 1) {
     const id = standardPostArtifactId(operation, attempt);
-    if (!used.has(id)) {
-      used.add(id);
+    const path = `media/${id}.mp4`;
+    if (!usedIds.has(id) && !usedPaths.has(path)) {
+      usedIds.add(id);
+      usedPaths.add(path);
       return { id, kind: "video", schema_version: 1, task_id: taskId };
     }
   }
@@ -415,9 +418,24 @@ export function allocateStandardPostProductionArtifacts(
   context: StandardProducedContext,
   failure: StandardStateFailure,
 ): StandardPostProductionArtifacts {
-  const used = new Set(context.inventory.map(({ artifact }) => artifact.id));
-  const concat = allocatePostArtifact(context.task_id, "concat", used, failure);
-  const final = allocatePostArtifact(context.task_id, "final", used, failure);
+  const usedIds = new Set(
+    context.inventory.map(({ artifact }) => artifact.id),
+  );
+  const usedPaths = new Set(context.inventory.map(({ path }) => path));
+  const concat = allocatePostArtifact(
+    context.task_id,
+    "concat",
+    usedIds,
+    usedPaths,
+    failure,
+  );
+  const final = allocatePostArtifact(
+    context.task_id,
+    "final",
+    usedIds,
+    usedPaths,
+    failure,
+  );
   return { concat, final };
 }
 
