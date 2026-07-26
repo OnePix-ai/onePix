@@ -8,6 +8,7 @@ import { describe, expect, it, vi } from "vitest";
 
 import {
   TemplateRenderService,
+  prepareFrameRenderOperation,
   type TemplateRenderServiceDependencies,
 } from "../src/utility/media/template-render-service.js";
 
@@ -400,6 +401,117 @@ describe("TemplateRenderService", () => {
         task_id: taskId,
       },
     });
+  });
+
+  it("rejects prepared-signal borrowing and snapshots the mismatched request", async () => {
+    let releaseBundle!: () => void;
+    const bundleReleased = new Promise<void>((resolve) => {
+      releaseBundle = resolve;
+    });
+    const originalReference = resourceRefSchema.parse({
+      digest: "e".repeat(64),
+      id: "res_01j00000000000000000000000",
+      schema_version: 1,
+      task_id: taskId,
+    });
+    const mutatedReference = resourceRefSchema.parse({
+      digest: "f".repeat(64),
+      id: "res_02j00000000000000000000000",
+      schema_version: 1,
+      task_id: foreignTaskId,
+    });
+    const prepared = prepareFrameRenderOperation(
+      input({
+        budget: { ...input().budget, timeout_ms: 250 },
+      }),
+      new AbortController().signal,
+    );
+    const bridge = vi.fn<TemplateRenderServiceDependencies["bridge"]["render"]>(
+      async (_payload, signal) =>
+        new Promise<never>((_resolve, reject) => {
+          signal.addEventListener("abort", () => reject(signal.reason), {
+            once: true,
+          });
+        }),
+    );
+    const state = harness({
+      bridge: { render: bridge },
+      bundleLoader: {
+        async load() {
+          await bundleReleased;
+          return { manifest: manifest() };
+        },
+      },
+      resourceResolver: {
+        async resolve(reference) {
+          return {
+            digest: reference.digest,
+            mediaType: "image/png",
+            protocol: "resource",
+            size: 67,
+            target: reference.id,
+          };
+        },
+      },
+    });
+    const value = input({
+      budget: { ...input().budget, timeout_ms: 20 },
+      resource_grants: { image: originalReference },
+    });
+    const startedAt = Date.now();
+    const rendering = state.service.execute(value, prepared.signal, true);
+    const mutable = value as unknown as {
+      purpose: string;
+      resource_grants: Record<string, unknown>;
+      task_id: string;
+    };
+    mutable.purpose = "preview";
+    mutable.task_id = foreignTaskId;
+    mutable.resource_grants.image = mutatedReference;
+    releaseBundle();
+
+    await expect(rendering).rejects.toMatchObject({ name: "TimeoutError" });
+    expect(Date.now() - startedAt).toBeLessThan(150);
+    expect(bridge.mock.calls[0]?.[0]).toMatchObject({
+      request: {
+        purpose: "frame",
+        resource_grants: { image: originalReference },
+        task_id: taskId,
+        timeout_ms: 20,
+      },
+    });
+  });
+
+  it("uses an exact prepared snapshot and signal pair without another deadline", async () => {
+    const prepared = prepareFrameRenderOperation(
+      input({ budget: { ...input().budget, timeout_ms: 250 } }),
+      new AbortController().signal,
+    );
+    const load = vi.fn(async (
+      _id: string,
+      _version: string,
+      _digest: string,
+      signal?: AbortSignal,
+    ) => {
+      expect(signal).toBe(prepared.signal);
+      return { manifest: manifest() };
+    });
+    const bridge = vi.fn<TemplateRenderServiceDependencies["bridge"]["render"]>(
+      async (_payload, signal) => {
+        expect(signal).toBe(prepared.signal);
+        return result();
+      },
+    );
+    const state = harness({
+      bridge: { render: bridge },
+      bundleLoader: { load },
+    });
+
+    await expect(
+      state.service.execute(prepared.input, prepared.signal, true),
+    ).resolves.toBeDefined();
+    expect(load).toHaveBeenCalledOnce();
+    expect(bridge).toHaveBeenCalledOnce();
   });
 
   it("rejects distinct tagged references that collide by digest before resolution", async () => {

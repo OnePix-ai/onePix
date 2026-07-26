@@ -97,7 +97,10 @@ export interface PreparedTemplateRenderOperation {
   readonly signal: AbortSignal;
 }
 
-const preparedOperationSignals = new WeakSet<AbortSignal>();
+const preparedOperationSnapshots = new WeakMap<
+  AbortSignal,
+  RenderUseCaseRequest
+>();
 
 export class TemplateRenderService {
   readonly #dependencies: TemplateRenderServiceDependencies;
@@ -111,7 +114,8 @@ export class TemplateRenderService {
     signal: AbortSignal,
     prepared = false,
   ): Promise<VerifiedTemplateRender> {
-    const operation = prepared && preparedOperationSignals.has(signal)
+    const operation =
+      prepared && preparedOperationSnapshots.get(signal) === input
       ? { input, signal }
       : prepareTemplateRenderOperation(input, signal);
     const snapshot = operation.input;
@@ -367,7 +371,7 @@ function createPreparedOperation(
     signal,
     AbortSignal.timeout(snapshot.budget.timeout_ms),
   ]);
-  preparedOperationSignals.add(operationSignal);
+  preparedOperationSnapshots.set(operationSignal, snapshot);
   return Object.freeze({
     input: snapshot,
     signal: operationSignal,
