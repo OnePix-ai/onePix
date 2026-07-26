@@ -44,7 +44,9 @@ export {
   parseStandardCapabilityResolveRequest,
   parseStandardTemplateDescriptor,
   planVisuals,
+  produceAssets,
   setupEnvironment,
+  orderedMapBounded,
   type StandardAssetPort,
   type StandardCapabilityDescriptor,
   type StandardCapabilityPort,
@@ -71,4 +73,5 @@ export {
   type StandardWorkflowCollectRequest,
   type StandardWorkflowPublishedArtifact,
   type StandardWorkspacePort,
+  type OrderedMapOptions,
 } from "./standard/index.js";

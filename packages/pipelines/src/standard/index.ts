@@ -23,6 +23,10 @@ export {
 } from "./descriptors.js";
 export { StandardProgress } from "./progress.js";
 export {
+  orderedMapBounded,
+  type OrderedMapOptions,
+} from "./scheduler.js";
+export {
   parsePublishedArtifact,
   standardMeasuredPublishedArtifactSchema,
   standardPublishedArtifactSchema,
@@ -59,5 +63,6 @@ export {
   generateContent,
   initializeStoryboard,
   planVisuals,
+  produceAssets,
   setupEnvironment,
 } from "./steps/index.js";
