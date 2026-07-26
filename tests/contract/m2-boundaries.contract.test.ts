@@ -38,7 +38,7 @@ const boundaries: readonly PackageBoundary[] = [
     path: "packages/domain",
   },
   {
-    allowedImports: new Set(["@onepix/domain"]),
+    allowedImports: new Set(["@onepix/domain", "zod"]),
     forbidden: noForbiddenImports,
     path: "packages/application",
   },
@@ -70,7 +70,14 @@ const boundaries: readonly PackageBoundary[] = [
     sourcePath: "packages/model-ports/src",
   },
   {
-    allowedImports: new Set(["@onepix/application", "@onepix/domain", "node:crypto", "zod"]),
+    allowedImports: new Set([
+      "@onepix/application",
+      "@onepix/domain",
+      "@onepix/media",
+      "@onepix/model-ports",
+      "node:crypto",
+      "zod",
+    ]),
     forbidden: noForbiddenImports,
     path: "packages/pipelines",
   },
@@ -404,7 +411,11 @@ describe("M2 import scanner", () => {
       ".": "./src/index.ts",
       "./node": "./src/node/index.ts",
     });
-    expect(modelPorts.dependencies).toEqual({ "@onepix/application": "workspace:*", zod: "4.4.3" });
+    expect(modelPorts.dependencies).toEqual({
+      "@onepix/application": "workspace:*",
+      "@onepix/domain": "workspace:*",
+      zod: "4.4.3",
+    });
     expect(modelPorts.exports).toEqual({ ".": "./src/index.ts" });
   });
 });
