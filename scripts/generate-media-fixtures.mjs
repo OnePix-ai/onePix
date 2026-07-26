@@ -46,6 +46,7 @@ const repositoryRoot = resolve(dirname(scriptPath), "..");
 const fixtureRoot = join(repositoryRoot, "tests", "fixtures", "media");
 const mediaFiles = Object.freeze([
   "input.mp4",
+  "square-input.mp4",
   "segment-1.mp4",
   "segment-2.mp4",
   "bgm.wav",
@@ -63,7 +64,14 @@ export function normalizeManifestOutputPath(part, outputRoot) {
   return part;
 }
 
-function videoCommand(ffmpegPath, output, color, frequency, duration) {
+function videoCommand(
+  ffmpegPath,
+  output,
+  color,
+  frequency,
+  duration,
+  dimensions = "640x360",
+) {
   return [
     ffmpegPath,
     "-hide_banner",
@@ -72,7 +80,7 @@ function videoCommand(ffmpegPath, output, color, frequency, duration) {
     "-f",
     "lavfi",
     "-i",
-    `color=c=${color}:s=640x360:r=30:d=${duration}`,
+    `color=c=${color}:s=${dimensions}:r=30:d=${duration}`,
     "-f",
     "lavfi",
     "-i",
@@ -135,6 +143,14 @@ async function generate(outputRoot, runtime, target) {
   await mkdir(outputRoot, { mode: 0o700, recursive: true });
   const commands = [
     videoCommand(runtime.ffmpegPath, join(outputRoot, "input.mp4"), "0x335577", 440, 1),
+    videoCommand(
+      runtime.ffmpegPath,
+      join(outputRoot, "square-input.mp4"),
+      "0x335577",
+      440,
+      1,
+      "360x360",
+    ),
     videoCommand(runtime.ffmpegPath, join(outputRoot, "segment-1.mp4"), "0x663344", 330, 0.5),
     videoCommand(runtime.ffmpegPath, join(outputRoot, "segment-2.mp4"), "0x336644", 550, 0.5),
     [

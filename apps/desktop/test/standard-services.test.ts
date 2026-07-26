@@ -19,7 +19,10 @@ import type {
   TextGenerationPort,
 } from "@onepix/model-ports";
 
-import { StandardMediaService } from "../src/utility/standard/media-service.js";
+import {
+  StandardArtifactManifestRegistry,
+  StandardMediaService,
+} from "../src/utility/standard/media-service.js";
 import {
   createUtilityStandardServices,
   type UtilityStandardServiceDependencies,
@@ -311,6 +314,7 @@ describe("Utility Standard service assembly", () => {
       },
     }));
     const media = new StandardMediaService({
+      artifactManifest: new StandardArtifactManifestRegistry(),
       artifactStore: memoryArtifacts({
         now: () => new Date("2026-07-26T00:00:00.000Z"),
       }),

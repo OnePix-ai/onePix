@@ -10,6 +10,7 @@ import type {
   RenderBridgeCommand,
   UtilityTransferPort,
 } from "./utility-supervisor.js";
+import type { UtilityExecutionMode } from "../utility-execution-mode.js";
 
 type ProcessListener = (...args: never[]) => void;
 
@@ -38,6 +39,7 @@ export function forkElectronUtilityChild(
   appRoot: string,
   userDataRoot: string,
   resourcesRoot: string,
+  isPackaged: boolean,
   utilityProcess: UtilityProcessForkAdapter,
 ): UtilityChild {
   if (
@@ -61,9 +63,15 @@ export function forkElectronUtilityChild(
   ) {
     throw new Error("Invalid resources root");
   }
+  if (typeof isPackaged !== "boolean") {
+    throw new Error("Invalid Utility execution identity");
+  }
+  const executionMode: UtilityExecutionMode = isPackaged
+    ? "packaged"
+    : "development";
   const process = utilityProcess.fork(
     join(appRoot, "out", "main", "utility.js"),
-    [userDataRoot, resourcesRoot],
+    [userDataRoot, resourcesRoot, executionMode],
     {
       serviceName: "onepix-utility",
       stdio: "pipe",

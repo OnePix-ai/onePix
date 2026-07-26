@@ -34,7 +34,7 @@ export interface StandardResourceBytesResolution {
 }
 
 export interface StandardMediaServiceDependencies {
-  readonly artifactManifest?: StandardArtifactManifestRegistry | undefined;
+  readonly artifactManifest: StandardArtifactManifestRegistry;
   readonly artifactStore: ArtifactStore;
   readonly createExecutor?: (input: {
     readonly artifactStore: ArtifactStore;
@@ -157,7 +157,7 @@ export class StandardMediaService implements StandardMediaPort {
       throw new TypeError("FFmpeg artifact publication is invalid");
     }
     const record = matches[0]!;
-    this.#dependencies.artifactManifest?.bind(result.artifact, record);
+    this.#dependencies.artifactManifest.bind(result.artifact, record);
     return Object.freeze({
       artifact: result.artifact,
       path: record.path,
@@ -224,31 +224,15 @@ export class StandardMediaService implements StandardMediaPort {
         this.#dependencies.artifactStore.list(artifact.task_id),
         signal,
       )).map((record) => artifactRecordSchema.parse(record));
+      const bound = this.#dependencies.artifactManifest.resolve(artifact);
+      if (bound === undefined) return undefined;
       const matches = records.filter((record) =>
         record.task_id === artifact.task_id &&
         record.kind === artifact.kind &&
-        record.sha256 === artifact.digest
+        record.sha256 === artifact.digest &&
+        sameArtifactRecord(record, bound)
       );
-      const bound = this.#dependencies.artifactManifest?.resolve(artifact);
-      const boundMatches = bound === undefined
-        ? []
-        : matches.filter((record) =>
-            record.path === bound.path &&
-            record.size === bound.size &&
-            record.created_at === bound.created_at &&
-            record.schema_version === bound.schema_version
-          );
-      const expectedMediaPath = `media/${artifact.id}.mp4`;
-      const exactMediaMatches = matches.filter(
-        (record) => record.path === expectedMediaPath,
-      );
-      const record = boundMatches.length === 1
-        ? boundMatches[0]
-        : exactMediaMatches.length === 1
-          ? exactMediaMatches[0]
-          : matches.length === 1
-            ? matches[0]
-            : undefined;
+      const record = matches.length === 1 ? matches[0] : undefined;
       if (record === undefined) return undefined;
       bytes = await awaitAbortable(
         this.#dependencies.artifactStore.get(
@@ -303,6 +287,19 @@ function sameResourceRef(left: ResourceRef, right: ResourceRef): boolean {
     left.task_id === right.task_id &&
     left.id === right.id &&
     left.digest === right.digest;
+}
+
+function sameArtifactRecord(
+  left: ArtifactRecord,
+  right: ArtifactRecord,
+): boolean {
+  return left.created_at === right.created_at &&
+    left.kind === right.kind &&
+    left.path === right.path &&
+    left.schema_version === right.schema_version &&
+    left.sha256 === right.sha256 &&
+    left.size === right.size &&
+    left.task_id === right.task_id;
 }
 
 function sha256(bytes: Uint8Array): string {

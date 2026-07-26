@@ -45,6 +45,10 @@ import {
 } from "./speech/adapters.js";
 import { createUtilityStandardServices } from "./standard/services.js";
 import { prewarmWindowsMediaLauncher } from "./windows-media-launcher.js";
+import {
+  parseUtilityExecutionMode,
+  readUtilityFixtureCapabilitySetting,
+} from "../utility-execution-mode.js";
 
 interface ElectronParentPort {
   off(event: "message", listener: (event: ParentPortMessage) => void): void;
@@ -85,6 +89,7 @@ const resourcesRoot = process.argv[3];
 if (!isTrustedAbsoluteRoot(resourcesRoot)) {
   throw new Error("Utility process started without a valid resources root");
 }
+const executionMode = parseUtilityExecutionMode(process.argv[4]);
 
 void prewarmWindowsMediaLauncher();
 
@@ -146,15 +151,11 @@ const speech = createUtilitySpeechAdapters({
   artifactStore,
   selected: readUtilitySpeechAdapterSetting(process.env.ONEPIX_SPEECH_ADAPTER),
 });
-const packagedResourcesPath = normalize(
-  (process as NodeJS.Process & { resourcesPath?: string }).resourcesPath ?? "",
+const isPackaged = executionMode === "packaged";
+const fixtureCapabilities = readUtilityFixtureCapabilitySetting(
+  executionMode,
+  process.env.ONEPIX_M4_FIXTURE_CAPABILITIES,
 );
-const isPackaged = packagedResourcesPath === resourcesRoot;
-const fixtureCapabilities =
-  !isPackaged &&
-  readFixtureCapabilitySetting(
-    process.env.ONEPIX_M4_FIXTURE_CAPABILITIES,
-  );
 const repositoryRoot = normalize(join(resourcesRoot, ".."));
 const ffmpegRuntimeResolver = new FfmpegRuntimeResolver();
 const standard = createUtilityStandardServices({
@@ -276,12 +277,6 @@ function nextOpaqueId(
   prefix: "art" | "correlation" | "preview" | "render",
 ): string {
   return `${prefix}_${randomBytes(16).toString("hex").slice(0, 26)}`;
-}
-
-function readFixtureCapabilitySetting(value: unknown): boolean {
-  if (value === undefined || value === "") return false;
-  if (value === "1") return true;
-  throw new TypeError("Utility fixture capability setting is invalid");
 }
 
 function throwIfAborted(signal: AbortSignal): void {

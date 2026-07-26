@@ -1,17 +1,27 @@
+import { execFile } from "node:child_process";
 import { createHash } from "node:crypto";
-import { access, mkdtemp, readFile, rm } from "node:fs/promises";
+import { mkdtemp, readFile, rm } from "node:fs/promises";
+import { createRequire } from "node:module";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { promisify } from "node:util";
 
 import { PNG } from "pngjs";
-import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 
 import { createStandardInput } from "@onepix/application";
 import {
   templateBundleRefSchema,
   type TaskId,
 } from "@onepix/domain";
-import { FfmpegRuntimeResolver } from "@onepix/media/node";
+import {
+  normalizeProbe,
+  type NormalizedProbe,
+} from "@onepix/media";
+import {
+  FfmpegRuntimeResolver,
+  type VerifiedFfmpegRuntime,
+} from "@onepix/media/node";
 import { PipelineRunner } from "@onepix/pipelines";
 import {
   FsArtifactStore,
@@ -31,40 +41,69 @@ const repositoryRoot = new URL("../..", import.meta.url).pathname;
 const resourcesRoot = join(repositoryRoot, "resources");
 const fixtureRoot = join(repositoryRoot, "tests", "fixtures", "media");
 const roots: string[] = [];
+const require = createRequire(import.meta.url);
+const http = require("node:http") as typeof import("node:http");
+const https = require("node:https") as typeof import("node:https");
+const net = require("node:net") as typeof import("node:net");
+const tls = require("node:tls") as typeof import("node:tls");
+const execFileAsync = promisify(execFile);
+const runningHubTaskId = "task_00000000000000000000000004";
 
-async function runtimeAvailable(): Promise<boolean> {
-  const suffix = process.platform === "win32" ? ".exe" : "";
-  const root = join(
-    repositoryRoot,
-    ".cache",
-    "ffmpeg",
-    `${process.platform}-${process.arch}`,
-  );
-  try {
-    await Promise.all([
-      access(join(root, `ffmpeg${suffix}`)),
-      access(join(root, `ffprobe${suffix}`)),
-    ]);
-    return true;
-  } catch {
-    return false;
-  }
-}
-
-const hasRuntime = await runtimeAvailable();
-
-describe.runIf(hasRuntime)("Standard real-media Utility integration", () => {
+describe("Standard real-media Utility integration", () => {
   let artifactStore: FsArtifactStore;
   let checkpointStore: FsCheckpointStore;
   let taskStore: FsTaskStore;
   let assembly: ReturnType<typeof createUtilityStandardServices>;
   let bgmBytes: Uint8Array;
+  let fixtureVideoProbe: NormalizedProbe;
+  let runtime: VerifiedFfmpegRuntime;
   let tasksRoot: string;
-  const externalRequests: unknown[] = [];
+  let runningHubInFlight = 0;
+  let runningHubPeakInFlight = 0;
+  const externalIoAttempts: string[] = [];
+  const localRenderRequests: unknown[] = [];
+  const networkSpies: Array<{ mockRestore(): void }> = [];
   const resourceRequests: string[] = [];
   const clock = { now: () => new Date("2026-07-26T00:00:00.000Z") };
 
   beforeAll(async () => {
+    const denyExternalIo = (boundary: string) => () => {
+      externalIoAttempts.push(boundary);
+      throw new TypeError(`External I/O is denied: ${boundary}`);
+    };
+    vi.stubGlobal("fetch", denyExternalIo("fetch"));
+    networkSpies.push(
+      vi.spyOn(http, "request").mockImplementation(
+        denyExternalIo("http.request") as typeof http.request,
+      ),
+      vi.spyOn(http, "get").mockImplementation(
+        denyExternalIo("http.get") as typeof http.get,
+      ),
+      vi.spyOn(https, "request").mockImplementation(
+        denyExternalIo("https.request") as typeof https.request,
+      ),
+      vi.spyOn(https, "get").mockImplementation(
+        denyExternalIo("https.get") as typeof https.get,
+      ),
+      vi.spyOn(net, "connect").mockImplementation(
+        denyExternalIo("net.connect") as typeof net.connect,
+      ),
+      vi.spyOn(net, "createConnection").mockImplementation(
+        denyExternalIo("net.createConnection") as typeof net.createConnection,
+      ),
+      vi.spyOn(tls, "connect").mockImplementation(
+        denyExternalIo("tls.connect") as typeof tls.connect,
+      ),
+    );
+    runtime = await new FfmpegRuntimeResolver().resolve({
+      isPackaged: false,
+      repositoryRoot,
+    }).catch((cause: unknown) => {
+      throw new Error(
+        "Standard real-media integration requires verified FFmpeg",
+        { cause },
+      );
+    });
     const root = await mkdtemp(join(tmpdir(), "onepix-standard-integration-"));
     roots.push(root);
     tasksRoot = join(root, "tasks");
@@ -72,7 +111,9 @@ describe.runIf(hasRuntime)("Standard real-media Utility integration", () => {
     checkpointStore = new FsCheckpointStore(tasksRoot);
     taskStore = new FsTaskStore(tasksRoot);
     const bundleLoader = new ImmutableTemplateBundleLoader(resourcesRoot);
-    const fixtureVideoBytes = await readFile(join(fixtureRoot, "input.mp4"));
+    const fixtureVideoPath = join(fixtureRoot, "square-input.mp4");
+    const fixtureVideoBytes = await readFile(fixtureVideoPath);
+    fixtureVideoProbe = await probeFixture(fixtureVideoPath, runtime);
     bgmBytes = new Uint8Array(await readFile(join(fixtureRoot, "bgm.wav")));
     let sequence = 0;
     assembly = createUtilityStandardServices({
@@ -94,32 +135,47 @@ describe.runIf(hasRuntime)("Standard real-media Utility integration", () => {
       renderBridge: {
         async render(payload) {
           const { request } = payload;
-          const png = new PNG({
-            height: request.expected_canvas.height,
-            width: request.expected_canvas.width,
-          });
-          png.data.fill(0xff);
-          const bytes = PNG.sync.write(png);
-          const pngBytes = Uint8Array.from(bytes);
-          externalRequests.push({
-            purpose: request.purpose,
-            task_id: request.task_id,
-          });
-          return {
-            correlation_id: request.correlation_id,
-            diagnostics: [],
-            has_alpha: false,
-            height: request.expected_canvas.height,
-            png: pngBytes.buffer,
-            png_sha256: await crypto.subtle.digest(
-              "SHA-256",
-              pngBytes,
-            ).then((value) => Buffer.from(value).toString("hex")),
-            render_duration_ms: 1,
-            schema_version: 1,
-            task_id: request.task_id,
-            width: request.expected_canvas.width,
-          };
+          const tracksConcurrency = request.task_id === runningHubTaskId;
+          if (tracksConcurrency) {
+            runningHubInFlight += 1;
+            runningHubPeakInFlight = Math.max(
+              runningHubPeakInFlight,
+              runningHubInFlight,
+            );
+          }
+          try {
+            if (tracksConcurrency) {
+              await new Promise((resolve) => setTimeout(resolve, 50));
+            }
+            const png = new PNG({
+              height: request.expected_canvas.height,
+              width: request.expected_canvas.width,
+            });
+            png.data.fill(0xff);
+            const bytes = PNG.sync.write(png);
+            const pngBytes = Uint8Array.from(bytes);
+            localRenderRequests.push({
+              purpose: request.purpose,
+              task_id: request.task_id,
+            });
+            return {
+              correlation_id: request.correlation_id,
+              diagnostics: [],
+              has_alpha: false,
+              height: request.expected_canvas.height,
+              png: pngBytes.buffer,
+              png_sha256: await crypto.subtle.digest(
+                "SHA-256",
+                pngBytes,
+              ).then((value) => Buffer.from(value).toString("hex")),
+              render_duration_ms: 1,
+              schema_version: 1,
+              task_id: request.task_id,
+              width: request.expected_canvas.width,
+            };
+          } finally {
+            if (tracksConcurrency) runningHubInFlight -= 1;
+          }
         },
       },
       resourceBytes: {
@@ -137,10 +193,7 @@ describe.runIf(hasRuntime)("Standard real-media Utility integration", () => {
           };
         },
       },
-      runtimeResolver: () => new FfmpegRuntimeResolver().resolve({
-        isPackaged: false,
-        repositoryRoot,
-      }),
+      runtimeResolver: async () => runtime,
       speech: undefined,
       taskStore,
       templateCatalog: new ImmutableTemplateCatalog(resourcesRoot),
@@ -149,9 +202,28 @@ describe.runIf(hasRuntime)("Standard real-media Utility integration", () => {
   });
 
   afterAll(async () => {
+    vi.unstubAllGlobals();
+    for (const spy of networkSpies.splice(0)) spy.mockRestore();
     await Promise.all(roots.splice(0).map((root) =>
       rm(root, { force: true, recursive: true })
     ));
+  });
+
+  it("requires verified FFmpeg and a genuinely square video source", () => {
+    expect(runtime.metadata.capabilities.ffprobeJson).toBe(true);
+    const video = fixtureVideoProbe.streams.find(
+      ({ codec_type }) => codec_type === "video",
+    );
+    if (video?.codec_type !== "video") {
+      throw new TypeError("Square fixture video stream is unavailable");
+    }
+    expect(video).toMatchObject({
+      codec_name: "h264",
+      height: 360,
+      r_frame_rate: "30/1",
+      width: 360,
+    });
+    expect(video.width).toBe(video.height);
   });
 
   const scenarios = [
@@ -277,6 +349,10 @@ describe.runIf(hasRuntime)("Standard real-media Utility integration", () => {
       .map(({ frame_index }) => frame_index)).toEqual(
         scenario.text.includes("\n\n") ? [0, 1] : [0],
       );
+    if ("concurrency" in scenario) {
+      expect(output.inventory.filter(({ operation }) => operation === "visual")
+        .map(({ frame_index }) => frame_index)).toEqual([0, 1]);
+    }
     expect(output.media_summary.streams).toEqual(
       expect.arrayContaining([
         expect.objectContaining({
@@ -292,14 +368,37 @@ describe.runIf(hasRuntime)("Standard real-media Utility integration", () => {
     );
   }, 120_000);
 
-  it("uses only the local RenderWindow bridge fixture", () => {
-    expect(externalRequests.length).toBeGreaterThan(0);
-    expect(externalRequests.every((request) =>
+  it("uses concurrency two and denies every external network boundary", () => {
+    expect(runningHubPeakInFlight).toBe(2);
+    expect(localRenderRequests.length).toBeGreaterThan(0);
+    expect(localRenderRequests.every((request) =>
       (request as { purpose?: unknown }).purpose === "frame"
     )).toBe(true);
+    expect(externalIoAttempts).toEqual([]);
     expect(resourceRequests.sort()).toEqual([
       "task_00000000000000000000000002",
       "task_00000000000000000000000003",
     ]);
   });
 });
+
+async function probeFixture(
+  path: string,
+  runtime: VerifiedFfmpegRuntime,
+): Promise<NormalizedProbe> {
+  const { stdout } = await execFileAsync(runtime.ffprobePath, [
+    "-v",
+    "error",
+    "-show_entries",
+    "format=duration,format_name:stream=index,codec_type,codec_name,width,height,pix_fmt,r_frame_rate,sample_rate,channels",
+    "-of",
+    "json",
+    path,
+  ], {
+    encoding: "utf8",
+    maxBuffer: 1024 * 1024,
+    shell: false,
+    timeout: 15_000,
+  });
+  return normalizeProbe(JSON.parse(stdout));
+}

@@ -117,29 +117,28 @@ export class StandardContentService implements StandardContentPort {
     const text = this.#dependencies.text;
     if (text === undefined) throw capabilityMissing;
     throwIfAborted(signal);
+    const request: TextGenerationRequest = {
+      correlation_id: this.#dependencies.ids.nextCorrelationId(),
+      max_output_tokens: 32_768,
+      prompt: promptValue,
+      response_format: responseFormat,
+      selection: this.#dependencies.selection,
+      task_id: planningTaskId,
+      temperature: 0,
+    };
+    let providerResult: unknown;
     try {
-      const request: TextGenerationRequest = {
-        correlation_id: this.#dependencies.ids.nextCorrelationId(),
-        max_output_tokens: 32_768,
-        prompt: promptValue,
-        response_format: responseFormat,
-        selection: this.#dependencies.selection,
-        task_id: planningTaskId,
-        temperature: 0,
-      };
-      const result = textGenerationResultSchema.parse(
-        await text.generate(request, signal),
-      );
-      throwIfAborted(signal);
-      const diagnostic = result.diagnostics[0];
-      if (diagnostic !== undefined) throw diagnosticFailure(diagnostic);
-      return result;
-    } catch (error) {
+      providerResult = await text.generate(request, signal);
+    } catch {
       if (signal.aborted) throw cancelled();
-      const parsed = onePixErrorRecordSchema.safeParse(error);
-      if (parsed.success) throw Object.freeze(parsed.data);
       throw textFailure;
     }
+    throwIfAborted(signal);
+    const parsed = textGenerationResultSchema.safeParse(providerResult);
+    if (!parsed.success) throw textFailure;
+    const diagnostic = parsed.data.diagnostics[0];
+    if (diagnostic !== undefined) throw diagnosticFailure(diagnostic);
+    return parsed.data;
   }
 }
 

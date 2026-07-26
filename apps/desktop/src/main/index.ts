@@ -209,6 +209,7 @@ async function bootstrap(): Promise<void> {
         appRoot,
         userDataRoot,
         resourcesRoot,
+        app.isPackaged,
         utilityProcess as unknown as UtilityProcessForkAdapter,
       ),
     onInvalidMessage: () => logger.warn("utility.invalid_event"),

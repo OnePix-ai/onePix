@@ -71,13 +71,14 @@ describe("forkElectronUtilityChild", () => {
       appRoot,
       userDataRoot,
       resourcesRoot,
+      false,
       utilityProcess,
     );
 
     expect(calls).toEqual([
       [
         join(appRoot, "out", "main", "utility.js"),
-        [userDataRoot, resourcesRoot],
+        [userDataRoot, resourcesRoot, "development"],
         { serviceName: "onepix-utility", stdio: "pipe" },
       ],
     ]);
@@ -101,6 +102,7 @@ describe("forkElectronUtilityChild", () => {
       appRoot,
       userDataRoot,
       resourcesRoot,
+      false,
       { fork: () => process },
     );
     const port = Object.freeze({});
@@ -125,6 +127,7 @@ describe("forkElectronUtilityChild", () => {
       appRoot,
       userDataRoot,
       resourcesRoot,
+      false,
       { fork: () => process },
     );
 
@@ -141,6 +144,7 @@ describe("forkElectronUtilityChild", () => {
       appRoot,
       userDataRoot,
       resourcesRoot,
+      false,
       utilityProcess,
     );
     const messages: unknown[] = [];
@@ -170,6 +174,7 @@ describe("forkElectronUtilityChild", () => {
       appRoot,
       invalidRoot,
       resourcesRoot,
+      false,
       {
         fork: () => {
           forks += 1;
@@ -190,6 +195,7 @@ describe("forkElectronUtilityChild", () => {
       appRoot,
       userDataRoot,
       invalidRoot,
+      false,
       {
         fork: () => {
           forks += 1;
@@ -198,5 +204,28 @@ describe("forkElectronUtilityChild", () => {
       },
     )).toThrow("Invalid resources root");
     expect(forks).toBe(0);
+  });
+
+  it("passes packaged identity independently of the resources root", () => {
+    const process = new FakeUtilityProcess();
+    const calls: Parameters<UtilityProcessForkAdapter["fork"]>[] = [];
+    forkElectronUtilityChild(
+      appRoot,
+      userDataRoot,
+      resourcesRoot,
+      true,
+      {
+        fork(...args) {
+          calls.push(args);
+          return process;
+        },
+      },
+    );
+
+    expect(calls[0]?.[1]).toEqual([
+      userDataRoot,
+      resourcesRoot,
+      "packaged",
+    ]);
   });
 });

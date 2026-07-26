@@ -3,6 +3,7 @@ import {
   artifactRecordSchema,
   artifactRefSchema,
   onePixErrorRecordSchema,
+  type ArtifactRecord,
   type ArtifactRef,
 } from "@onepix/domain";
 import {
@@ -10,6 +11,7 @@ import {
   videoGenerationResultSchema,
   workflowExecutionResultSchema,
   workflowSubmissionSchema,
+  workflowSubmitRequestSchema,
   type ImageGenerationPort,
   type ImageGenerationRequest,
   type VideoGenerationPort,
@@ -19,6 +21,7 @@ import {
 } from "@onepix/model-ports";
 import {
   parseStandardCapabilityDescriptor,
+  parseStandardCapabilityResolution,
   parseStandardCapabilityResolveRequest,
   type StandardCapabilityDescriptor,
   type StandardCapabilityPort,
@@ -80,9 +83,14 @@ export class UtilityStandardCapabilityRegistry
     requestValue: StandardCapabilityResolveRequest,
   ): UtilityStandardCapabilityRegistration {
     const request = parseStandardCapabilityResolveRequest(requestValue);
-    const matches = this.#registrations.filter(({ descriptor }) =>
-      descriptorMatches(descriptor, request)
-    );
+    const matches = this.#registrations.filter(({ descriptor }) => {
+      try {
+        parseStandardCapabilityResolution(request, descriptor);
+        return true;
+      } catch {
+        return false;
+      }
+    });
     if (matches.length !== 1) throw capabilityMissing;
     return matches[0]!;
   }
@@ -98,6 +106,10 @@ export class StandardVisualService {
   readonly #artifactManifest: StandardArtifactManifestRegistry;
   readonly #artifactStore: Pick<ArtifactStore, "list">;
   readonly #registry: UtilityStandardCapabilityRegistry;
+  readonly #workflowPublications = new Map<string, {
+    readonly before: readonly ArtifactRecord[];
+    readonly request: string;
+  }>();
 
   constructor(dependencies: StandardVisualServiceDependencies) {
     this.#artifactManifest = dependencies.artifactManifest;
@@ -120,6 +132,7 @@ export class StandardVisualService {
     ) {
       throw capabilityMissing;
     }
+    const before = await this.#snapshot(request.task_id, signal);
     throwIfAborted(signal);
     const result = imageGenerationResultSchema.parse(
       await registration.image.generate(request, signal),
@@ -134,7 +147,7 @@ export class StandardVisualService {
     ) {
       throw generationFailure;
     }
-    return this.#published(result.artifact, signal);
+    return this.#published(result.artifact, before, signal);
   }
 
   async generateVideo(
@@ -152,6 +165,7 @@ export class StandardVisualService {
     ) {
       throw capabilityMissing;
     }
+    const before = await this.#snapshot(request.task_id, signal);
     throwIfAborted(signal);
     const result = videoGenerationResultSchema.parse(
       await registration.video.generate(request, signal),
@@ -166,7 +180,7 @@ export class StandardVisualService {
     ) {
       throw generationFailure;
     }
-    return this.#published(result.artifact, signal);
+    return this.#published(result.artifact, before, signal);
   }
 
   async submitWorkflow(
@@ -174,6 +188,7 @@ export class StandardVisualService {
     signal: AbortSignal,
   ) {
     const registration = this.#workflowRegistration(request);
+    const before = await this.#snapshot(request.task_id, signal);
     throwIfAborted(signal);
     const submission = workflowSubmissionSchema.parse(
       await registration.workflow!.submit(request, signal),
@@ -184,6 +199,13 @@ export class StandardVisualService {
     ) {
       throw generationFailure;
     }
+    if (this.#workflowPublications.has(submission.external_task_ref)) {
+      throw generationFailure;
+    }
+    this.#workflowPublications.set(submission.external_task_ref, {
+      before,
+      request: workflowRequestIdentity(request),
+    });
     return submission;
   }
 
@@ -192,6 +214,17 @@ export class StandardVisualService {
     signal: AbortSignal,
   ): Promise<StandardWorkflowPublishedArtifact> {
     const registration = this.#workflowRegistration(input.request);
+    const publication = this.#workflowPublications.get(
+      input.external_task_ref,
+    );
+    if (
+      publication !== undefined &&
+      publication.request !== workflowRequestIdentity(input.request)
+    ) {
+      throw generationFailure;
+    }
+    const before = publication?.before ??
+      await this.#snapshot(input.request.task_id, signal);
     throwIfAborted(signal);
     const result = workflowExecutionResultSchema.parse(
       await registration.workflow!.collect({
@@ -213,7 +246,12 @@ export class StandardVisualService {
     ) {
       throw generationFailure;
     }
-    const published = await this.#published(result.artifacts[0]!, signal);
+    const published = await this.#published(
+      result.artifacts[0]!,
+      before,
+      signal,
+    );
+    this.#workflowPublications.delete(input.external_task_ref);
     return { ...published, probe: null };
   }
 
@@ -226,12 +264,22 @@ export class StandardVisualService {
     if (descriptor.execution !== "workflow" || !descriptor.supports_cancel) {
       throw generationFailure;
     }
+    const publication = this.#workflowPublications.get(
+      input.external_task_ref,
+    );
+    if (
+      publication !== undefined &&
+      publication.request !== workflowRequestIdentity(input.request)
+    ) {
+      throw generationFailure;
+    }
     throwIfAborted(signal);
     await registration.workflow!.cancel({
       correlation_id: input.request.correlation_id,
       external_task_ref: input.external_task_ref,
       task_id: input.request.task_id,
     }, signal);
+    this.#workflowPublications.delete(input.external_task_ref);
   }
 
   #workflowRegistration(
@@ -259,6 +307,7 @@ export class StandardVisualService {
 
   async #published(
     artifactValue: ArtifactRef,
+    before: readonly ArtifactRecord[],
     signal: AbortSignal,
   ): Promise<StandardPublishedArtifact> {
     const artifact = artifactRefSchema.parse(artifactValue);
@@ -272,18 +321,17 @@ export class StandardVisualService {
       record.sha256 === artifact.digest
     );
     const bound = this.#artifactManifest.resolve(artifact);
-    const boundMatches = bound === undefined
-      ? []
-      : matches.filter((record) =>
-          record.path === bound.path &&
-          record.size === bound.size &&
-          record.created_at === bound.created_at &&
-          record.schema_version === bound.schema_version
-        );
+    const boundMatches = bound === undefined ? [] : matches.filter(
+      (record) => sameArtifactRecord(record, bound),
+    );
+    const beforeIdentities = new Set(before.map(artifactRecordIdentity));
+    const publishedMatches = matches.filter(
+      (record) => !beforeIdentities.has(artifactRecordIdentity(record)),
+    );
     const record = boundMatches.length === 1
       ? boundMatches[0]
-      : matches.length === 1
-        ? matches[0]
+      : bound === undefined && publishedMatches.length === 1
+        ? publishedMatches[0]
         : undefined;
     if (record === undefined) throw generationFailure;
     this.#artifactManifest.bind(artifact, record);
@@ -293,30 +341,16 @@ export class StandardVisualService {
       size: record.size,
     });
   }
-}
 
-function descriptorMatches(
-  descriptor: StandardCapabilityDescriptor,
-  request: StandardCapabilityResolveRequest,
-): boolean {
-  if (descriptor.media_kind !== request.media_kind) return false;
-  if (request.registry_identity === null) {
-    if (descriptor.execution !== "direct") return false;
-  } else if (
-    descriptor.execution !== "workflow" ||
-    descriptor.registry_identity !== request.registry_identity
-  ) {
-    return false;
+  async #snapshot(
+    taskId: string,
+    signal: AbortSignal,
+  ): Promise<readonly ArtifactRecord[]> {
+    return (await awaitAbortable(
+      this.#artifactStore.list(taskId),
+      signal,
+    )).map((record) => artifactRecordSchema.parse(record));
   }
-  if (request.selection === null) {
-    return request.registry_identity !== null ||
-      descriptor.selection === null;
-  }
-  const selection = descriptor.selection;
-  return selection !== null &&
-    selection.provider_id === request.selection.provider_id &&
-    selection.model_id === request.selection.model_id &&
-    selection.workflow_id === request.selection.workflow_id;
 }
 
 function workflowMediaKind(
@@ -327,6 +361,27 @@ function workflowMediaKind(
   if (operation === "image") return "image";
   if (operation === "video") return "video";
   throw generationFailure;
+}
+
+function workflowRequestIdentity(request: WorkflowSubmitRequest): string {
+  return JSON.stringify(workflowSubmitRequestSchema.parse(request));
+}
+
+function artifactRecordIdentity(record: ArtifactRecord): string {
+  return JSON.stringify(record);
+}
+
+function sameArtifactRecord(
+  left: ArtifactRecord,
+  right: ArtifactRecord,
+): boolean {
+  return left.created_at === right.created_at &&
+    left.kind === right.kind &&
+    left.path === right.path &&
+    left.schema_version === right.schema_version &&
+    left.sha256 === right.sha256 &&
+    left.size === right.size &&
+    left.task_id === right.task_id;
 }
 
 function throwIfAborted(signal: AbortSignal): void {

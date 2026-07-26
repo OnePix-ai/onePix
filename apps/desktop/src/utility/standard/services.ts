@@ -513,7 +513,7 @@ function createRequestFactory(
       }
       const current = [...entries].sort((left, right) =>
         compareVersions(right.version, left.version) ||
-        right.digest.localeCompare(left.digest, "en-US")
+        compareText(right.digest, left.digest)
       )[0]!;
       const defaultTemplate = templateBundleRefSchema.parse({
         digest: current.digest,
@@ -575,19 +575,77 @@ function unavailableSpeech(): SpeechSynthesisPort {
 }
 
 function compareVersions(left: string, right: string): number {
-  const leftParts = left.split(/[.-]/u);
-  const rightParts = right.split(/[.-]/u);
-  for (let index = 0; index < Math.max(leftParts.length, rightParts.length); index += 1) {
-    const leftPart = leftParts[index] ?? "";
-    const rightPart = rightParts[index] ?? "";
-    const leftNumber = /^\d+$/u.test(leftPart) ? Number(leftPart) : undefined;
-    const rightNumber = /^\d+$/u.test(rightPart) ? Number(rightPart) : undefined;
-    const compared = leftNumber !== undefined && rightNumber !== undefined
-      ? leftNumber - rightNumber
-      : leftPart.localeCompare(rightPart, "en-US");
+  const leftVersion = parseVersion(left);
+  const rightVersion = parseVersion(right);
+  for (let index = 0; index < 3; index += 1) {
+    const compared = compareBigInt(
+      leftVersion.core[index]!,
+      rightVersion.core[index]!,
+    );
+    if (compared !== 0) return compared;
+  }
+  if (leftVersion.prerelease === undefined) {
+    return rightVersion.prerelease === undefined ? 0 : 1;
+  }
+  if (rightVersion.prerelease === undefined) return -1;
+  for (
+    let index = 0;
+    index < Math.max(
+      leftVersion.prerelease.length,
+      rightVersion.prerelease.length,
+    );
+    index += 1
+  ) {
+    const leftPart = leftVersion.prerelease[index];
+    const rightPart = rightVersion.prerelease[index];
+    if (leftPart === undefined) return -1;
+    if (rightPart === undefined) return 1;
+    const leftNumeric = /^[0-9]+$/u.test(leftPart);
+    const rightNumeric = /^[0-9]+$/u.test(rightPart);
+    if (leftNumeric && rightNumeric) {
+      const compared = compareBigInt(BigInt(leftPart), BigInt(rightPart));
+      if (compared !== 0) return compared;
+      continue;
+    }
+    if (leftNumeric !== rightNumeric) return leftNumeric ? -1 : 1;
+    const compared = compareText(leftPart, rightPart);
     if (compared !== 0) return compared;
   }
   return 0;
+}
+
+function parseVersion(value: string): {
+  readonly core: readonly [bigint, bigint, bigint];
+  readonly prerelease?: readonly string[];
+} {
+  const prereleaseIndex = value.indexOf("-");
+  const coreValue = prereleaseIndex === -1
+    ? value
+    : value.slice(0, prereleaseIndex);
+  const prereleaseValue = prereleaseIndex === -1
+    ? undefined
+    : value.slice(prereleaseIndex + 1);
+  const core = coreValue.split(".");
+  if (
+    core.length !== 3 ||
+    core.some((part) => !/^[0-9]+$/u.test(part))
+  ) {
+    throw new TypeError("Template version is invalid");
+  }
+  return {
+    core: [BigInt(core[0]!), BigInt(core[1]!), BigInt(core[2]!)],
+    ...(prereleaseValue === undefined
+      ? {}
+      : { prerelease: prereleaseValue.split(".") }),
+  };
+}
+
+function compareBigInt(left: bigint, right: bigint): number {
+  return left < right ? -1 : left > right ? 1 : 0;
+}
+
+function compareText(left: string, right: string): number {
+  return left < right ? -1 : left > right ? 1 : 0;
 }
 
 function throwIfAborted(signal: AbortSignal): void {
