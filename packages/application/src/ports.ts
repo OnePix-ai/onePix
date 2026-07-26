@@ -132,6 +132,11 @@ export interface PipelineRuntime {
   emitProgress(progress: number, detail?: string): Promise<void>;
 }
 
+export interface PipelineStepRuntime extends PipelineRuntime {
+  externalTaskRef(key: string): string | undefined;
+  registerExternalTaskRef(key: string, value: string): Promise<void>;
+}
+
 export interface RetryPolicy {
   decide(error: OnePixErrorRecord, failedAttempt: number):
     | { retry: false }
@@ -142,7 +147,12 @@ export interface PipelineStep<Context extends JsonObject, Services extends Pipel
   readonly id: PipelineStage;
   readonly version: ContractVersion;
   readonly retryPolicy: RetryPolicy;
-  execute(context: Context, services: Services, signal: AbortSignal): Promise<Context>;
+  execute(
+    context: Context,
+    services: Services,
+    signal: AbortSignal,
+    runtime: PipelineStepRuntime,
+  ): Promise<Context>;
 }
 
 export interface PipelineDefinition<

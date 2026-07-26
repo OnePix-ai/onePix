@@ -5,6 +5,7 @@ import {
   sanitizeJsonValue,
   type PipelineDefinition,
   type PipelineRuntime,
+  type PipelineStepRuntime,
   type PipelineServices,
   type PipelineStep,
   type RequestHasher,
@@ -110,17 +111,18 @@ function createDefinition(
     context: FixtureContext,
     services: FixtureServices,
     signal: AbortSignal,
+    runtime: PipelineStepRuntime,
   ) => Promise<FixtureContext> | FixtureContext,
 ): FixtureDefinition {
   const steps: readonly PipelineStep<FixtureContext, FixtureServices>[] = pipelineStages.map(
     (id) => ({
-      execute: async (context, services, signal) => {
+      execute: async (context, services, signal, runtime) => {
         const attempt = (services.attempts[id] ?? 0) + 1;
         services.attempts[id] = attempt;
         services.calls.push(id);
         services.signals.push(signal);
         return (
-          (await onExecute?.(id, attempt, context, services, signal)) ?? {
+          (await onExecute?.(id, attempt, context, services, signal, runtime)) ?? {
             value: context.value + 1,
           }
         );
@@ -299,6 +301,275 @@ describe("PipelineRunner recovery lifecycle", () => {
       expect(saved.external_task_refs).toEqual({ provider_job: "job-17" });
       expect(Object.isFrozen(saved.external_task_refs)).toBe(true);
     }
+  });
+
+  it("persists an external reference before registration resolves", async () => {
+    let observed: PipelineCheckpointV1 | undefined;
+    const checkpoints = new MemoryCheckpointStore();
+    const { runner } = createHarness({ checkpoints });
+    const definition = createDefinition(async (
+      stage,
+      _attempt,
+      context,
+      _services,
+      _signal,
+      runtime,
+    ) => {
+      if (stage !== "produce_assets") return { value: context.value + 1 };
+      expect(runtime.externalTaskRef("frame.0.image")).toBeUndefined();
+      await runtime.registerExternalTaskRef("frame.0.image", "job_fixture_01");
+      observed = await checkpoints.load(TASK_ID);
+      expect(runtime.externalTaskRef("frame.0.image")).toBe("job_fixture_01");
+      return { value: context.value + 1 };
+    });
+
+    await run(runner, definition, createServices());
+
+    expect(observed).toMatchObject({
+      completed_stage: "initialize_storyboard",
+      next_stage: "produce_assets",
+      external_task_refs: { "frame.0.image": "job_fixture_01" },
+    });
+  });
+
+  it("rejects a regressing stage progress update without emitting it", async () => {
+    const { events, runner } = createHarness();
+    const definition = createDefinition(async (
+      stage,
+      _attempt,
+      context,
+      _services,
+      _signal,
+      runtime,
+    ) => {
+      if (stage === "setup_environment") {
+        await runtime.emitProgress(0.4, "first progress");
+        await runtime.emitProgress(0.3, "regressing progress");
+      }
+      return { value: context.value + 1 };
+    });
+
+    await expect(run(runner, definition, createServices())).rejects.toMatchObject({
+      code: "WORKFLOW_FAILED",
+      retryable: false,
+    });
+    expect(events.filter((event) => event.type === "stage.progress")).toMatchObject([
+      { detail: "first progress", progress: 0.4, stage: "setup_environment" },
+    ]);
+  });
+
+  it("serializes concurrent external reference registrations in invocation order", async () => {
+    const checkpoints = new MemoryCheckpointStore();
+    const { runner } = createHarness({ checkpoints });
+    const definition = createDefinition(async (
+      stage,
+      _attempt,
+      context,
+      _services,
+      _signal,
+      runtime,
+    ) => {
+      if (stage === "setup_environment") {
+        await Promise.all([
+          runtime.registerExternalTaskRef("frame.0.image", "job_fixture_01"),
+          runtime.registerExternalTaskRef("frame.0.video", "job_fixture_02"),
+        ]);
+      }
+      return { value: context.value + 1 };
+    });
+
+    await run(runner, definition, createServices());
+
+    expect(
+      checkpoints.saves
+        .filter(
+          (saved) =>
+            saved.completed_stage === null && saved.next_stage === "setup_environment",
+        )
+        .map(({ external_task_refs }) => external_task_refs),
+    ).toEqual([
+      { "frame.0.image": "job_fixture_01" },
+      { "frame.0.image": "job_fixture_01", "frame.0.video": "job_fixture_02" },
+    ]);
+  });
+
+  it("treats identical external reference registration as idempotent", async () => {
+    const checkpoints = new MemoryCheckpointStore();
+    const { runner } = createHarness({ checkpoints });
+    const definition = createDefinition(async (
+      stage,
+      _attempt,
+      context,
+      _services,
+      _signal,
+      runtime,
+    ) => {
+      if (stage === "setup_environment") {
+        await runtime.registerExternalTaskRef("frame.0.image", "job_fixture_01");
+        await runtime.registerExternalTaskRef("frame.0.image", "job_fixture_01");
+        expect(runtime.externalTaskRef("frame.0.image")).toBe("job_fixture_01");
+      }
+      return { value: context.value + 1 };
+    });
+
+    await run(runner, definition, createServices());
+
+    expect(
+      checkpoints.saves.filter(
+        (saved) => saved.completed_stage === null && saved.next_stage === "setup_environment",
+      ),
+    ).toHaveLength(1);
+  });
+
+  it("rejects conflicting external reference registration without overwriting the original", async () => {
+    const checkpoints = new MemoryCheckpointStore();
+    const { runner } = createHarness({ checkpoints });
+    const definition = createDefinition(async (
+      stage,
+      _attempt,
+      context,
+      _services,
+      _signal,
+      runtime,
+    ) => {
+      if (stage === "setup_environment") {
+        await runtime.registerExternalTaskRef("frame.0.image", "job_fixture_01");
+        await expect(
+          runtime.registerExternalTaskRef("frame.0.image", "job_fixture_02"),
+        ).rejects.toMatchObject({ code: "WORKFLOW_FAILED", retryable: false });
+        expect(runtime.externalTaskRef("frame.0.image")).toBe("job_fixture_01");
+      }
+      return { value: context.value + 1 };
+    });
+
+    await run(runner, definition, createServices());
+
+    expect(checkpoints.saves[0]?.external_task_refs).toEqual({ "frame.0.image": "job_fixture_01" });
+  });
+
+  it("validates bounded external reference keys and values", async () => {
+    const checkpoints = new MemoryCheckpointStore();
+    const { runner } = createHarness({ checkpoints });
+    const definition = createDefinition(async (
+      stage,
+      _attempt,
+      context,
+      _services,
+      _signal,
+      runtime,
+    ) => {
+      if (stage === "setup_environment") {
+        await runtime.registerExternalTaskRef("a".repeat(128), "a".repeat(256));
+        for (const [key, value] of [
+          ["Frame.0.image", "job_fixture_01"],
+          ["a".repeat(129), "job_fixture_01"],
+          ["frame.0.image", ""],
+          ["frame.0.video", "job fixture 02"],
+          ["frame.0.audio", "a".repeat(257)],
+        ] as const) {
+          await expect(runtime.registerExternalTaskRef(key, value)).rejects.toMatchObject({
+            code: "WORKFLOW_FAILED",
+            retryable: false,
+          });
+        }
+      }
+      return { value: context.value + 1 };
+    });
+
+    await run(runner, definition, createServices());
+
+    expect(checkpoints.saves[0]?.external_task_refs).toEqual({ ["a".repeat(128)]: "a".repeat(256) });
+  });
+
+  it("maps active-stage checkpoint save failure to STORAGE_FAILED", async () => {
+    const checkpoints = new MemoryCheckpointStore();
+    checkpoints.failSave = true;
+    const { runner } = createHarness({ checkpoints });
+    const definition = createDefinition(async (
+      stage,
+      _attempt,
+      context,
+      _services,
+      _signal,
+      runtime,
+    ) => {
+      if (stage === "setup_environment") {
+        await runtime.registerExternalTaskRef("frame.0.image", "job_fixture_01");
+      }
+      return { value: context.value + 1 };
+    });
+
+    await expect(run(runner, definition, createServices())).rejects.toEqual({
+      code: "STORAGE_FAILED",
+      message: "Failed to save pipeline checkpoint",
+      retryable: false,
+    });
+  });
+
+  it("looks up durable external references after resume", async () => {
+    const checkpoints = new MemoryCheckpointStore();
+    checkpoints.values.set(
+      TASK_ID,
+      checkpoint({ external_task_refs: { "frame.0.image": "job_fixture_01" } }),
+    );
+    const { runner } = createHarness({ checkpoints });
+    const definition = createDefinition(async (
+      stage,
+      _attempt,
+      context,
+      _services,
+      _signal,
+      runtime,
+    ) => {
+      if (stage === "determine_title") {
+        expect(runtime.externalTaskRef("frame.0.image")).toBe("job_fixture_01");
+        await runtime.registerExternalTaskRef("frame.0.video", "job_fixture_02");
+      }
+      return { value: context.value + 1 };
+    });
+
+    await runner.resume({
+      definition,
+      services: createServices(),
+      signal: new AbortController().signal,
+      taskId: TASK_ID,
+    });
+
+    expect(checkpoints.saves[0]).toMatchObject({
+      completed_stage: "generate_content",
+      next_stage: "determine_title",
+      external_task_refs: {
+        "frame.0.image": "job_fixture_01",
+        "frame.0.video": "job_fixture_02",
+      },
+    });
+  });
+
+  it("does not expose a mutable external reference map", async () => {
+    let observed: PipelineCheckpointV1 | undefined;
+    const checkpoints = new MemoryCheckpointStore();
+    const { runner } = createHarness({ checkpoints });
+    const definition = createDefinition(async (
+      stage,
+      _attempt,
+      context,
+      _services,
+      _signal,
+      runtime,
+    ) => {
+      if (stage === "setup_environment") {
+        await runtime.registerExternalTaskRef("frame.0.image", "job_fixture_01");
+        observed = await checkpoints.load(TASK_ID);
+        expect(Object.isFrozen(observed?.external_task_refs)).toBe(true);
+        expect(() => {
+          (observed?.external_task_refs as Record<string, string>)["frame.0.image"] = "job_fixture_02";
+        }).toThrow();
+        expect(runtime.externalTaskRef("frame.0.image")).toBe("job_fixture_01");
+      }
+      return { value: context.value + 1 };
+    });
+
+    await run(runner, definition, createServices());
   });
 
   it("hashes the parsed full request on run and rejects an invalid hash implementation", async () => {

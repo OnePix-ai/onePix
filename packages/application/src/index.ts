@@ -14,6 +14,7 @@ export type {
   PipelineRuntime,
   PipelineServices,
   PipelineStep,
+  PipelineStepRuntime,
   PipelineCheckpointV1,
   RequestHasher,
   ResourceResolution,

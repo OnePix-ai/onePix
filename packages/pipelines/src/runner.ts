@@ -5,8 +5,8 @@ import {
   type JsonValue,
   type PipelineDefinition,
   type PipelineEventSink,
-  type PipelineRuntime,
   type PipelineServices,
+  type PipelineStepRuntime,
   type RequestHasher,
   type Sleeper,
   type TraceSink,
@@ -118,8 +118,9 @@ interface ExecutionState<
   Services extends PipelineServices,
 > {
   readonly context: Context;
-  readonly externalTaskRefs: Readonly<Record<string, string>>;
+  readonly externalTaskRefs: Record<string, string>;
   readonly requestSha256: string;
+  readonly runtime: PipelineStepRuntime;
   readonly runtimeState: RuntimeState;
   readonly services: Services;
   readonly startIndex: number;
@@ -130,7 +131,14 @@ interface RuntimeState {
   emitProgress:
     | ((progress: number, detail?: string) => Promise<void>)
     | undefined;
+  externalTaskRef: ((key: string) => string | undefined) | undefined;
+  registerExternalTaskRef:
+    | ((key: string, value: string) => Promise<void>)
+    | undefined;
 }
+
+const externalTaskRefKeyPattern = /^[a-z][a-z0-9._/-]{0,127}$/u;
+const externalTaskRefValuePattern = /^[A-Za-z0-9._:/-]{1,256}$/u;
 
 const storageSaveError: OnePixErrorRecord = Object.freeze({
   code: "STORAGE_FAILED",
@@ -199,8 +207,9 @@ export class PipelineRunner {
       "pipeline.started",
       {
         context,
-        externalTaskRefs: Object.freeze({}),
+        externalTaskRefs: {},
         requestSha256,
+        runtime,
         runtimeState,
         services,
         startIndex: 0,
@@ -248,7 +257,7 @@ export class PipelineRunner {
     }
 
     const context = validatedDefinition.contextSchema.parse(saved.context);
-    const { runtimeState } = createRuntime(parsedTaskId);
+    const { runtime, runtimeState } = createRuntime(parsedTaskId);
     throwIfCancelled(signal);
     return this.#execute(
       validatedDefinition,
@@ -257,8 +266,9 @@ export class PipelineRunner {
       "pipeline.resumed",
       {
         context,
-        externalTaskRefs: Object.freeze({ ...saved.external_task_refs }),
+        externalTaskRefs: { ...saved.external_task_refs },
         requestSha256: saved.request_sha256,
+        runtime,
         runtimeState,
         services,
         startIndex,
@@ -280,7 +290,10 @@ export class PipelineRunner {
   ): Promise<PipelineRunResult<Output>> {
     let eventSequence = 0;
     let eventQueue: Promise<void> = Promise.resolve();
+    let checkpointQueue: Promise<void> = Promise.resolve();
     let context = state.context;
+    let activeStageIndex: number | undefined;
+    let lastStageProgress = 0;
     const completedStages = [...pipelineStages.slice(0, state.startIndex)];
     const trace = new TraceWriter(this.#clock, this.#traceSink);
 
@@ -305,16 +318,80 @@ export class PipelineRunner {
       return delivery;
     };
 
-    state.runtimeState.emitProgress = async (progress, detail) => {
-        if (state.runtimeState.activeStage === undefined) {
-          throw new Error("Pipeline progress requires an active stage");
+    const createCheckpoint = (completedStage: PipelineStage | null, nextStage: PipelineStage | null) =>
+      parseCheckpoint({
+        completed_stage: completedStage,
+        context,
+        external_task_refs: { ...state.externalTaskRefs },
+        next_stage: nextStage,
+        pipeline_id: definition.id,
+        pipeline_version: definition.version,
+        request_sha256: state.requestSha256,
+        schema_version: 1,
+        task_id: taskId,
+        updated_at: this.#clock.now().toISOString(),
+      });
+
+    const publishCheckpoint = (checkpoint: PipelineCheckpointV1): Promise<void> => {
+      const publication = checkpointQueue.then(async () => {
+        try {
+          await this.#checkpointStore.save(checkpoint);
+        } catch {
+          throw { ...storageSaveError };
         }
-        await emit({
-          ...(detail === undefined ? {} : { detail }),
-          progress,
-          stage: state.runtimeState.activeStage,
-          type: "stage.progress",
-        });
+      });
+      checkpointQueue = publication.catch(() => undefined);
+      return publication;
+    };
+
+    state.runtimeState.emitProgress = (progress, detail) => {
+      const stage = state.runtimeState.activeStage;
+      if (stage === undefined) {
+        return Promise.reject(new Error("Pipeline progress requires an active stage"));
+      }
+      if (!Number.isFinite(progress) || progress < 0 || progress > 1) {
+        return Promise.reject(workflowFailure("Pipeline progress must be finite and between 0 and 1"));
+      }
+      if (progress < lastStageProgress) {
+        return Promise.reject(workflowFailure("Pipeline progress must be monotonic within a stage"));
+      }
+      const sanitizedDetail = detail === undefined ? undefined : sanitizeJsonValue(detail);
+      if (sanitizedDetail !== undefined && typeof sanitizedDetail !== "string") {
+        return Promise.reject(workflowFailure("Pipeline progress detail must be a string"));
+      }
+      lastStageProgress = progress;
+      return emit({
+        ...(sanitizedDetail === undefined ? {} : { detail: sanitizedDetail }),
+        progress,
+        stage,
+        type: "stage.progress",
+      });
+    };
+
+    state.runtimeState.externalTaskRef = (key) => {
+      validateExternalTaskRefKey(key);
+      return state.externalTaskRefs[key];
+    };
+
+    state.runtimeState.registerExternalTaskRef = (key, value) => {
+      validateExternalTaskRefKey(key);
+      validateExternalTaskRefValue(value);
+      if (activeStageIndex === undefined) {
+        return Promise.reject(new Error("Pipeline external references require an active stage"));
+      }
+      const existing = state.externalTaskRefs[key];
+      if (existing !== undefined) {
+        return existing === value
+          ? Promise.resolve()
+          : Promise.reject(workflowFailure("Pipeline external reference cannot be overwritten"));
+      }
+      state.externalTaskRefs[key] = value;
+      return publishCheckpoint(
+        createCheckpoint(
+          activeStageIndex === 0 ? null : pipelineStages[activeStageIndex - 1]!,
+          definition.steps[activeStageIndex]!.id,
+        ),
+      );
     };
 
     try {
@@ -337,6 +414,8 @@ export class PipelineRunner {
         }
         throwIfCancelled(signal);
         state.runtimeState.activeStage = step.id;
+        activeStageIndex = index;
+        lastStageProgress = 0;
         await emit({ stage: step.id, type: "stage.started" });
 
         let attempt = 0;
@@ -351,7 +430,7 @@ export class PipelineRunner {
 
           try {
             context = definition.contextSchema.parse(
-              await step.execute(context, state.services, signal),
+              await step.execute(context, state.services, signal, state.runtime),
             );
             break;
           } catch (error) {
@@ -382,24 +461,9 @@ export class PipelineRunner {
           }
         }
 
+        await checkpointQueue;
         const nextStage = definition.steps[index + 1]?.id ?? null;
-        const checkpoint = parseCheckpoint({
-          completed_stage: step.id,
-          context,
-          external_task_refs: Object.freeze({ ...state.externalTaskRefs }),
-          next_stage: nextStage,
-          pipeline_id: definition.id,
-          pipeline_version: definition.version,
-          request_sha256: state.requestSha256,
-          schema_version: 1,
-          task_id: taskId,
-          updated_at: this.#clock.now().toISOString(),
-        });
-        try {
-          await this.#checkpointStore.save(checkpoint);
-        } catch {
-          throw { ...storageSaveError };
-        }
+        await publishCheckpoint(createCheckpoint(step.id, nextStage));
         throwIfCancelled(signal);
         completedStages.push(step.id);
         await emit({ stage: step.id, type: "stage.completed" });
@@ -420,6 +484,7 @@ export class PipelineRunner {
       throwIfCancelled(signal);
       await trace.append("pipeline.completed", { task_id: taskId });
       await emit({ output: result.output, type: "pipeline.completed" });
+      await checkpointQueue;
       try {
         await this.#checkpointStore.remove(taskId);
       } catch {
@@ -444,12 +509,14 @@ export class PipelineRunner {
 }
 
 function createRuntime(taskId: TaskId): {
-  readonly runtime: PipelineRuntime;
+  readonly runtime: PipelineStepRuntime;
   readonly runtimeState: RuntimeState;
 } {
   const runtimeState: RuntimeState = {
     activeStage: undefined,
     emitProgress: undefined,
+    externalTaskRef: undefined,
+    registerExternalTaskRef: undefined,
   };
   return {
     runtime: {
@@ -459,10 +526,38 @@ function createRuntime(taskId: TaskId): {
         }
         await runtimeState.emitProgress(progress, detail);
       },
+      externalTaskRef: (key) => {
+        if (runtimeState.externalTaskRef === undefined) {
+          throw new Error("Pipeline external references require an active stage");
+        }
+        return runtimeState.externalTaskRef(key);
+      },
+      registerExternalTaskRef: async (key, value) => {
+        if (runtimeState.registerExternalTaskRef === undefined) {
+          throw new Error("Pipeline external references require an active stage");
+        }
+        await runtimeState.registerExternalTaskRef(key, value);
+      },
       taskId,
     },
     runtimeState,
   };
+}
+
+function validateExternalTaskRefKey(key: string): void {
+  if (!externalTaskRefKeyPattern.test(key)) {
+    throw workflowFailure("Pipeline external reference key is invalid");
+  }
+}
+
+function validateExternalTaskRefValue(value: string): void {
+  if (!externalTaskRefValuePattern.test(value)) {
+    throw workflowFailure("Pipeline external reference value is invalid");
+  }
+}
+
+function workflowFailure(message: string): OnePixErrorRecord {
+  return { code: "WORKFLOW_FAILED", message, retryable: false };
 }
 
 function parseRequest<
