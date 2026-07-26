@@ -156,6 +156,85 @@ export const standardCapabilityResolveRequestSchema = z.object({
   }
 });
 
+const standardCapabilityResolutionSchema = z.object({
+  descriptor: standardCapabilityDescriptorSchema,
+  request: standardCapabilityResolveRequestSchema,
+}).strict().superRefine(({ descriptor, request }, context) => {
+  if (descriptor.media_kind !== request.media_kind) {
+    context.addIssue({
+      code: "custom",
+      message: "Resolved capability media kind must match the request",
+      path: ["descriptor", "media_kind"],
+    });
+  }
+
+  if (request.registry_identity !== null) {
+    if (descriptor.execution !== "workflow") {
+      context.addIssue({
+        code: "custom",
+        message: "Registry capability requests must resolve to a workflow",
+        path: ["descriptor", "execution"],
+      });
+    } else if (descriptor.registry_identity !== request.registry_identity) {
+      context.addIssue({
+        code: "custom",
+        message: "Resolved workflow registry identity must match the request",
+        path: ["descriptor", "registry_identity"],
+      });
+    }
+  } else if (descriptor.execution !== "direct") {
+    context.addIssue({
+      code: "custom",
+      message: "Requests without a registry identity must resolve directly",
+      path: ["descriptor", "execution"],
+    });
+  }
+
+  if (request.selection !== null) {
+    if (descriptor.selection === null) {
+      context.addIssue({
+        code: "custom",
+        message: "Resolved capability selection must match the request",
+        path: ["descriptor", "selection"],
+      });
+    } else {
+      if (descriptor.selection.provider_id !== request.selection.provider_id) {
+        context.addIssue({
+          code: "custom",
+          message: "Resolved capability provider must match the request",
+          path: ["descriptor", "selection", "provider_id"],
+        });
+      }
+      if (descriptor.selection.model_id !== request.selection.model_id) {
+        context.addIssue({
+          code: "custom",
+          message: "Resolved capability model must match the request",
+          path: ["descriptor", "selection", "model_id"],
+        });
+      }
+      if (
+        request.selection.workflow_id !== undefined &&
+        descriptor.selection.workflow_id !== request.selection.workflow_id
+      ) {
+        context.addIssue({
+          code: "custom",
+          message: "Resolved capability workflow must match the request selection",
+          path: ["descriptor", "selection", "workflow_id"],
+        });
+      }
+    }
+  } else if (
+    request.registry_identity === null &&
+    descriptor.selection !== null
+  ) {
+    context.addIssue({
+      code: "custom",
+      message: "Unselected direct resolution must remain local",
+      path: ["descriptor", "selection"],
+    });
+  }
+});
+
 export type StandardCapabilityDescriptor =
   z.output<typeof standardCapabilityDescriptorSchema>;
 export type StandardCapabilityResolveRequest =
@@ -167,6 +246,16 @@ export function parseStandardCapabilityDescriptor(
   value: unknown,
 ): StandardCapabilityDescriptor {
   return standardCapabilityDescriptorSchema.parse(value);
+}
+
+export function parseStandardCapabilityResolution(
+  requestValue: unknown,
+  descriptorValue: unknown,
+): StandardCapabilityDescriptor {
+  return standardCapabilityResolutionSchema.parse({
+    descriptor: descriptorValue,
+    request: requestValue,
+  }).descriptor;
 }
 
 export function parseStandardCapabilityResolveRequest(

@@ -40,6 +40,7 @@ export {
   initializeStoryboard,
   parsePublishedArtifact,
   parseStandardCapabilityDescriptor,
+  parseStandardCapabilityResolution,
   parseStandardCapabilityResolveRequest,
   parseStandardTemplateDescriptor,
   planVisuals,

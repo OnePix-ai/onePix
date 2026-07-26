@@ -10,6 +10,7 @@ export {
 } from "./contracts.js";
 export {
   parseStandardCapabilityDescriptor,
+  parseStandardCapabilityResolution,
   parseStandardCapabilityResolveRequest,
   parseStandardTemplateDescriptor,
   standardCapabilityDescriptorSchema,

@@ -1,4 +1,4 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, expectTypeOf, it } from "vitest";
 
 import { createStandardInput, type Clock } from "@onepix/application";
 import {
@@ -12,6 +12,7 @@ import {
   generateContent,
   initializeStoryboard,
   parseStandardCapabilityDescriptor,
+  parseStandardCapabilityResolution,
   parseStandardCapabilityResolveRequest,
   planVisuals,
   setupEnvironment,
@@ -68,6 +69,27 @@ const nonRunningHubWorkflowDescriptor = {
     ...runningHubWorkflowDescriptor.selection,
     provider_id: "replicate",
   },
+} as const;
+const localDirectDescriptor = {
+  adapter: { id: "onepix-local", version: "1.0.0" },
+  execution: "direct",
+  media_kind: "audio",
+  registry_identity: null,
+  runninghub_eligible: false,
+  selection: null,
+  supports_cancel: false,
+} as const;
+const providerDirectDescriptor = {
+  adapter: { id: "replicate", version: "1.0.0" },
+  execution: "direct",
+  media_kind: "image",
+  registry_identity: null,
+  runninghub_eligible: false,
+  selection: {
+    model_id: "image-reviewed",
+    provider_id: "replicate",
+  },
+  supports_cancel: false,
 } as const;
 
 type FixtureOverrides = {
@@ -577,11 +599,13 @@ describe("Standard planning stages", () => {
   });
 
   it("resolves an exact registry workflow independently of input selection", async () => {
+    expectTypeOf<ReturnType<StandardCapabilityPort["resolve"]>>()
+      .toEqualTypeOf<Promise<unknown>>();
     const calls: StandardCapabilityResolveRequest[] = [];
     const capabilities: StandardCapabilityPort = {
       async resolve(request) {
         calls.push(parseStandardCapabilityResolveRequest(request));
-        return parseStandardCapabilityDescriptor(runningHubWorkflowDescriptor);
+        return runningHubWorkflowDescriptor;
       },
     };
     const request = parseStandardCapabilityResolveRequest({
@@ -590,7 +614,10 @@ describe("Standard planning stages", () => {
       selection: null,
     });
 
-    const descriptor = await capabilities.resolve(request, signal);
+    const descriptor = parseStandardCapabilityResolution(
+      request,
+      await capabilities.resolve(request, signal),
+    );
 
     expect(calls).toEqual([{
       media_kind: "video",
@@ -606,24 +633,29 @@ describe("Standard planning stages", () => {
     });
   });
 
-  it("accepts a genuinely local direct capability without a selection", () => {
-    expect(parseStandardCapabilityDescriptor({
-      adapter: { id: "onepix-local", version: "1.0.0" },
-      execution: "direct",
+  it("correlates a genuinely local direct capability without a selection", () => {
+    const request = {
       media_kind: "audio",
       registry_identity: null,
-      runninghub_eligible: false,
       selection: null,
-      supports_cancel: false,
-    })).toEqual({
-      adapter: { id: "onepix-local", version: "1.0.0" },
-      execution: "direct",
-      media_kind: "audio",
-      registry_identity: null,
-      runninghub_eligible: false,
-      selection: null,
-      supports_cancel: false,
-    });
+    } as const;
+
+    expect(parseStandardCapabilityResolution(request, localDirectDescriptor))
+      .toEqual(localDirectDescriptor);
+  });
+
+  it("allows the registry result to fill an omitted selection workflow identity", () => {
+    const request = {
+      media_kind: "video",
+      registry_identity: "workflow.video.reviewed",
+      selection: {
+        model_id: "video-reviewed",
+        provider_id: "runninghub",
+      },
+    } as const;
+
+    expect(parseStandardCapabilityResolution(request, runningHubWorkflowDescriptor))
+      .toEqual(runningHubWorkflowDescriptor);
   });
 
   it.each([
@@ -664,5 +696,63 @@ describe("Standard planning stages", () => {
         workflow_id: "workflow.video.other",
       },
     })).toThrow();
+  });
+
+  it.each([
+    ["requested workflow A with result B", {
+      media_kind: "video",
+      registry_identity: "workflow.video.requested",
+      selection: null,
+    }, {
+      ...runningHubWorkflowDescriptor,
+      registry_identity: "workflow.video.returned",
+      selection: {
+        ...runningHubWorkflowDescriptor.selection,
+        workflow_id: "workflow.video.returned",
+      },
+    }],
+    ["a requested media kind with a different result kind", {
+      media_kind: "image",
+      registry_identity: "workflow.video.reviewed",
+      selection: null,
+    }, runningHubWorkflowDescriptor],
+    ["a requested provider with a different result provider", {
+      media_kind: "video",
+      registry_identity: "workflow.video.reviewed",
+      selection: {
+        model_id: "video-reviewed",
+        provider_id: "replicate",
+      },
+    }, runningHubWorkflowDescriptor],
+    ["a requested model with a different result model", {
+      media_kind: "video",
+      registry_identity: "workflow.video.reviewed",
+      selection: {
+        model_id: "video-other",
+        provider_id: "runninghub",
+      },
+    }, runningHubWorkflowDescriptor],
+    ["a direct provider request returning a workflow", {
+      media_kind: "video",
+      registry_identity: null,
+      selection: {
+        model_id: "video-reviewed",
+        provider_id: "runninghub",
+      },
+    }, runningHubWorkflowDescriptor],
+    ["a null/null request returning a provider capability", {
+      media_kind: "image",
+      registry_identity: null,
+      selection: null,
+    }, providerDirectDescriptor],
+    ["a null/null request returning a workflow", {
+      media_kind: "video",
+      registry_identity: null,
+      selection: null,
+    }, runningHubWorkflowDescriptor],
+  ] as const)("rejects resolution pair mismatch: %s", (_name, request, descriptor) => {
+    expect(parseStandardCapabilityResolveRequest(request)).toEqual(request);
+    expect(parseStandardCapabilityDescriptor(descriptor)).toEqual(descriptor);
+    expect(() => parseStandardCapabilityResolution(request, descriptor)).toThrow();
   });
 });

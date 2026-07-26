@@ -26,7 +26,6 @@ import type {
 import { z } from "zod";
 
 import type {
-  StandardCapabilityDescriptor,
   StandardCapabilityResolveRequest,
   StandardTemplateDescriptor,
 } from "./descriptors.js";
@@ -82,7 +81,7 @@ export interface StandardCapabilityPort {
   resolve(
     request: StandardCapabilityResolveRequest,
     signal: AbortSignal,
-  ): Promise<StandardCapabilityDescriptor>;
+  ): Promise<unknown>;
 }
 
 export interface StandardPublishedArtifact {
