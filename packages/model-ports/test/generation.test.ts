@@ -265,6 +265,8 @@ describe("provider-neutral generation contracts", () => {
       "prefix:C:/private/render.mp4",
       "prefix:C:\\private\\render.mp4",
       "prefix:\\\\server\\share\\render.mp4",
+      "prefix://server/share/render.mp4",
+      "file://server/share/render.mp4",
     ] as const;
 
     for (const value of unsafeValues) {
@@ -279,14 +281,20 @@ describe("provider-neutral generation contracts", () => {
     expect(videoGenerationRequestSchema.parse({
       ...validVideoRequest,
       parameters: {
-        callback: "https://provider.invalid/jobs/fixture",
+        callback_http: "http://provider.invalid/jobs/fixture",
+        callback_https: "https://provider.invalid/jobs/fixture",
+        callback_ws: "ws://provider.invalid/jobs/fixture",
+        callback_wss: "wss://provider.invalid/jobs/fixture",
         enabled: true,
         guidance_scale: 7,
         output_role: "relative/render.mp4",
         provider_ref: "provider:jobs/fixture",
       },
     }).parameters).toEqual({
-      callback: "https://provider.invalid/jobs/fixture",
+      callback_http: "http://provider.invalid/jobs/fixture",
+      callback_https: "https://provider.invalid/jobs/fixture",
+      callback_ws: "ws://provider.invalid/jobs/fixture",
+      callback_wss: "wss://provider.invalid/jobs/fixture",
       enabled: true,
       guidance_scale: 7,
       output_role: "relative/render.mp4",
@@ -519,6 +527,18 @@ describe("provider-neutral generation contracts", () => {
       [
         "prefix:\\\\server\\share\\direct-output.txt",
         "\\\\server\\share\\direct-output.txt",
+      ],
+      [
+        "prefix://server/share/direct-output.txt",
+        "prefix://server/share/direct-output.txt",
+      ],
+      [
+        "file://server/share/direct-output.txt",
+        "file://server/share/direct-output.txt",
+      ],
+      [
+        "https://provider.invalid/jobs/fixture",
+        "https://provider.invalid/jobs/fixture",
       ],
     ] as const;
 

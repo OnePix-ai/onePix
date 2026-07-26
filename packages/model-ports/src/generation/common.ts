@@ -27,6 +27,8 @@ const posixAbsolutePathPattern =
   /(^|[\s'"(=]|:(?!\/\/))\/[^\s,;|'"<>]*/u;
 const windowsAbsolutePathPattern =
   /(^|[\s'"(=:])(?:[a-z]:[\\/]|\\\\)[^\s,;|'"<>]*/iu;
+const uriShapePattern =
+  /\b([a-z][a-z0-9+.-]*):\/\/[^\s,;|'"<>]*/giu;
 const urlShapePattern = /\b[a-z][a-z0-9+.-]*:\/\//iu;
 const secretKeySuffixes = [
   "authorization",
@@ -61,6 +63,21 @@ function containsCredentialAssignment(value: string): boolean {
   return false;
 }
 
+function containsDisallowedUriShape(value: string): boolean {
+  for (const match of value.matchAll(uriShapePattern)) {
+    const scheme = match[1]?.toLowerCase();
+    if (
+      scheme !== "http" &&
+      scheme !== "https" &&
+      scheme !== "ws" &&
+      scheme !== "wss"
+    ) {
+      return true;
+    }
+  }
+  return false;
+}
+
 function isUnsafeContractString(value: string): boolean {
   return (
     standaloneCredentialPattern.test(value) ||
@@ -69,6 +86,7 @@ function isUnsafeContractString(value: string): boolean {
     containsCredentialAssignment(value) ||
     secretQueryParameterPattern.test(value) ||
     uriUserinfoCredentialPattern.test(value) ||
+    containsDisallowedUriShape(value) ||
     posixAbsolutePathPattern.test(value) ||
     windowsAbsolutePathPattern.test(value)
   );
@@ -174,7 +192,7 @@ export function redactGenerationDetail(value: string, sensitive = ""): string {
     },
   );
   result = result.replace(/([?&](?:token|key|signature|sig|authorization)=[^&#\s|]*)/giu, redacted);
-  result = result.replace(/\b(?:https?|wss?|file):\/\/[^\s,;|'"<>]+/giu, redacted);
+  result = result.replace(uriShapePattern, redacted);
   result = result.replace(
     /(^|[\s'"(=:])(?:[a-z]:[\\/]|\\\\)[^\s,;|'"<>]*/giu,
     `$1${redacted}`,
