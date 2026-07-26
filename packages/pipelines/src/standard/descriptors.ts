@@ -53,15 +53,39 @@ export const standardTemplateDescriptorSchema = z.object({
   }
 });
 
-export const standardCapabilityDescriptorSchema = z.object({
+const standardCapabilitySelectionSchema = capabilitySelectionSchema.extend({
+  workflow_id: standardRegistryIdentitySchema.optional(),
+}).strict();
+
+const standardDirectCapabilityDescriptorSchema = z.object({
   adapter: adapterIdentitySchema,
-  execution: z.enum(["direct", "workflow"]),
+  execution: z.literal("direct"),
   media_kind: z.enum(["audio", "image", "video"]),
-  registry_identity: standardRegistryIdentitySchema.nullable(),
+  registry_identity: z.null(),
+  runninghub_eligible: z.literal(false),
+  selection: standardCapabilitySelectionSchema.nullable(),
+  supports_cancel: z.literal(false),
+}).strict();
+
+const standardWorkflowCapabilityDescriptorSchema = z.object({
+  adapter: adapterIdentitySchema,
+  execution: z.literal("workflow"),
+  media_kind: z.enum(["audio", "image", "video"]),
+  registry_identity: standardRegistryIdentitySchema,
   runninghub_eligible: z.boolean(),
-  selection: capabilitySelectionSchema.nullable(),
+  selection: standardCapabilitySelectionSchema.extend({
+    workflow_id: standardRegistryIdentitySchema,
+  }).strict(),
   supports_cancel: z.boolean(),
-}).strict().superRefine((value, context) => {
+}).strict();
+
+export const standardCapabilityDescriptorSchema = z.discriminatedUnion(
+  "execution",
+  [
+    standardDirectCapabilityDescriptorSchema,
+    standardWorkflowCapabilityDescriptorSchema,
+  ],
+).superRefine((value, context) => {
   const safe = standardSafeJsonValueSchema.safeParse(value);
   if (!safe.success) {
     for (const issue of safe.error.issues) {
@@ -72,27 +96,53 @@ export const standardCapabilityDescriptorSchema = z.object({
       });
     }
   }
-  if (value.execution === "direct") {
-    if (value.registry_identity !== null) {
-      context.addIssue({
-        code: "custom",
-        message: "Direct capabilities cannot expose a workflow registry identity",
-        path: ["registry_identity"],
-      });
-    }
-    if (value.runninghub_eligible || value.supports_cancel) {
-      context.addIssue({
-        code: "custom",
-        message: "Direct capabilities cannot use workflow execution features",
-        path: ["execution"],
-      });
-    }
-  } else if (value.registry_identity === null) {
+  if (value.selection !== null && value.selection.provider_id !== value.adapter.id) {
     context.addIssue({
       code: "custom",
-      message: "Workflow capabilities require a registry identity",
-      path: ["registry_identity"],
+      message: "Capability selection provider must match the resolved adapter",
+      path: ["selection", "provider_id"],
     });
+  }
+  if (value.execution === "direct") {
+    if (value.selection?.workflow_id !== undefined) {
+      context.addIssue({
+        code: "custom",
+        message: "Direct capabilities cannot select a workflow",
+        path: ["selection", "workflow_id"],
+      });
+    }
+    return;
+  }
+  if (value.selection.workflow_id !== value.registry_identity) {
+    context.addIssue({
+      code: "custom",
+      message: "Capability selection must match the resolved registry identity",
+      path: ["selection", "workflow_id"],
+    });
+  }
+  if (value.runninghub_eligible && value.adapter.id !== "runninghub") {
+    context.addIssue({
+      code: "custom",
+      message: "Only RunningHub workflows are eligible for RunningHub concurrency",
+      path: ["runninghub_eligible"],
+    });
+  }
+});
+
+export const standardCapabilityResolveRequestSchema = z.object({
+  media_kind: z.enum(["audio", "image", "video"]),
+  registry_identity: standardRegistryIdentitySchema.nullable(),
+  selection: standardCapabilitySelectionSchema.nullable(),
+}).strict().superRefine((value, context) => {
+  const safe = standardSafeJsonValueSchema.safeParse(value);
+  if (!safe.success) {
+    for (const issue of safe.error.issues) {
+      context.addIssue({
+        code: "custom",
+        message: "Capability resolve request must contain only Standard-safe JSON",
+        path: issue.path,
+      });
+    }
   }
   if (
     value.selection?.workflow_id !== undefined &&
@@ -100,7 +150,7 @@ export const standardCapabilityDescriptorSchema = z.object({
   ) {
     context.addIssue({
       code: "custom",
-      message: "Capability selection must match the resolved registry identity",
+      message: "Capability resolve selection must match the registry identity",
       path: ["selection", "workflow_id"],
     });
   }
@@ -108,6 +158,8 @@ export const standardCapabilityDescriptorSchema = z.object({
 
 export type StandardCapabilityDescriptor =
   z.output<typeof standardCapabilityDescriptorSchema>;
+export type StandardCapabilityResolveRequest =
+  z.output<typeof standardCapabilityResolveRequestSchema>;
 export type StandardTemplateDescriptor =
   z.output<typeof standardTemplateDescriptorSchema>;
 
@@ -115,6 +167,12 @@ export function parseStandardCapabilityDescriptor(
   value: unknown,
 ): StandardCapabilityDescriptor {
   return standardCapabilityDescriptorSchema.parse(value);
+}
+
+export function parseStandardCapabilityResolveRequest(
+  value: unknown,
+): StandardCapabilityResolveRequest {
+  return standardCapabilityResolveRequestSchema.parse(value);
 }
 
 export function parseStandardTemplateDescriptor(

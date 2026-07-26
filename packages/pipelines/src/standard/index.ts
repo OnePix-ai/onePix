@@ -10,11 +10,14 @@ export {
 } from "./contracts.js";
 export {
   parseStandardCapabilityDescriptor,
+  parseStandardCapabilityResolveRequest,
   parseStandardTemplateDescriptor,
   standardCapabilityDescriptorSchema,
+  standardCapabilityResolveRequestSchema,
   standardRegistryIdentitySchema,
   standardTemplateDescriptorSchema,
   type StandardCapabilityDescriptor,
+  type StandardCapabilityResolveRequest,
   type StandardTemplateDescriptor,
 } from "./descriptors.js";
 export { StandardProgress } from "./progress.js";
@@ -24,7 +27,6 @@ export {
   standardPublishedArtifactSchema,
   type StandardAssetPort,
   type StandardCapabilityPort,
-  type StandardCapabilityResolveRequest,
   type StandardContentPort,
   type StandardMeasuredPublishedArtifact,
   type StandardMediaPort,

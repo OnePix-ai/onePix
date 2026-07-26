@@ -12,11 +12,13 @@ import {
   generateContent,
   initializeStoryboard,
   parseStandardCapabilityDescriptor,
+  parseStandardCapabilityResolveRequest,
   planVisuals,
   setupEnvironment,
   standardContextSchema,
   type StandardAssetPort,
   type StandardCapabilityPort,
+  type StandardCapabilityResolveRequest,
   type StandardContentPort,
   type StandardMediaPort,
   type StandardPlanningRuntime,
@@ -45,6 +47,28 @@ const referenceAudio = resourceRefSchema.parse({
 });
 const fixedClock: Clock = { now: () => new Date("2026-07-26T09:10:11.000Z") };
 const signal = new AbortController().signal;
+const runningHubWorkflowDescriptor = {
+  adapter: { id: "runninghub", version: "1.0.0" },
+  execution: "workflow",
+  media_kind: "video",
+  registry_identity: "workflow.video.reviewed",
+  runninghub_eligible: true,
+  selection: {
+    model_id: "video-reviewed",
+    provider_id: "runninghub",
+    workflow_id: "workflow.video.reviewed",
+  },
+  supports_cancel: true,
+} as const;
+const nonRunningHubWorkflowDescriptor = {
+  ...runningHubWorkflowDescriptor,
+  adapter: { id: "replicate", version: "1.0.0" },
+  runninghub_eligible: false,
+  selection: {
+    ...runningHubWorkflowDescriptor.selection,
+    provider_id: "replicate",
+  },
+} as const;
 
 type FixtureOverrides = {
   readonly mode?: "fixed" | "generate";
@@ -552,20 +576,27 @@ describe("Standard planning stages", () => {
     );
   });
 
-  it("keeps capability descriptors provider-neutral and registry-safe", () => {
-    const descriptor = parseStandardCapabilityDescriptor({
-      adapter: { id: "runninghub", version: "1.0.0" },
-      execution: "workflow",
+  it("resolves an exact registry workflow independently of input selection", async () => {
+    const calls: StandardCapabilityResolveRequest[] = [];
+    const capabilities: StandardCapabilityPort = {
+      async resolve(request) {
+        calls.push(parseStandardCapabilityResolveRequest(request));
+        return parseStandardCapabilityDescriptor(runningHubWorkflowDescriptor);
+      },
+    };
+    const request = parseStandardCapabilityResolveRequest({
       media_kind: "video",
       registry_identity: "workflow.video.reviewed",
-      runninghub_eligible: true,
-      selection: {
-        model_id: "video-reviewed",
-        provider_id: "runninghub",
-        workflow_id: "workflow.video.reviewed",
-      },
-      supports_cancel: true,
+      selection: null,
     });
+
+    const descriptor = await capabilities.resolve(request, signal);
+
+    expect(calls).toEqual([{
+      media_kind: "video",
+      registry_identity: "workflow.video.reviewed",
+      selection: null,
+    }]);
     expect(descriptor).toMatchObject({
       execution: "workflow",
       media_kind: "video",
@@ -573,11 +604,64 @@ describe("Standard planning stages", () => {
       runninghub_eligible: true,
       supports_cancel: true,
     });
-    expect(() => parseStandardCapabilityDescriptor({
-      ...descriptor,
+  });
+
+  it("accepts a genuinely local direct capability without a selection", () => {
+    expect(parseStandardCapabilityDescriptor({
+      adapter: { id: "onepix-local", version: "1.0.0" },
+      execution: "direct",
+      media_kind: "audio",
+      registry_identity: null,
+      runninghub_eligible: false,
+      selection: null,
+      supports_cancel: false,
+    })).toEqual({
+      adapter: { id: "onepix-local", version: "1.0.0" },
+      execution: "direct",
+      media_kind: "audio",
+      registry_identity: null,
+      runninghub_eligible: false,
+      selection: null,
+      supports_cancel: false,
+    });
+  });
+
+  it.each([
+    ["a null workflow selection", {
+      ...runningHubWorkflowDescriptor,
+      selection: null,
+    }],
+    ["a provider and adapter mismatch", {
+      ...runningHubWorkflowDescriptor,
       selection: {
-        ...descriptor.selection,
-        workflow_id: "/private/workflow.json",
+        ...runningHubWorkflowDescriptor.selection,
+        provider_id: "replicate",
+      },
+    }],
+    ["a registry and selection mismatch", {
+      ...runningHubWorkflowDescriptor,
+      registry_identity: "workflow.video.other",
+    }],
+    ["spoofed RunningHub eligibility", {
+      ...nonRunningHubWorkflowDescriptor,
+      runninghub_eligible: true,
+    }],
+  ] as const)("rejects %s in a capability descriptor", (_name, descriptor) => {
+    expect(() => parseStandardCapabilityDescriptor(descriptor)).toThrow();
+  });
+
+  it("rejects unsafe and contradictory capability resolve identities", () => {
+    expect(() => parseStandardCapabilityResolveRequest({
+      media_kind: "video",
+      registry_identity: "/private/workflow.json",
+      selection: null,
+    })).toThrow();
+    expect(() => parseStandardCapabilityResolveRequest({
+      media_kind: "video",
+      registry_identity: "workflow.video.reviewed",
+      selection: {
+        ...runningHubWorkflowDescriptor.selection,
+        workflow_id: "workflow.video.other",
       },
     })).toThrow();
   });

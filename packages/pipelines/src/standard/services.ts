@@ -1,8 +1,4 @@
-import type {
-  CapabilitySelection,
-  Clock,
-  RenderUseCaseRequest,
-} from "@onepix/application";
+import type { Clock, RenderUseCaseRequest } from "@onepix/application";
 import {
   artifactRefSchema,
   relativeArtifactPathSchema,
@@ -31,6 +27,7 @@ import { z } from "zod";
 
 import type {
   StandardCapabilityDescriptor,
+  StandardCapabilityResolveRequest,
   StandardTemplateDescriptor,
 } from "./descriptors.js";
 
@@ -79,11 +76,6 @@ export interface StandardTemplatePort {
     bundle: TemplateBundleRef,
     signal: AbortSignal,
   ): Promise<StandardTemplateDescriptor>;
-}
-
-export interface StandardCapabilityResolveRequest {
-  readonly media_kind: "audio" | "image" | "video";
-  readonly selection: CapabilitySelection | null;
 }
 
 export interface StandardCapabilityPort {
