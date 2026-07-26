@@ -1,4 +1,8 @@
-import { standardInputSchema, type StandardInputV1 } from "@onepix/application";
+import {
+  standardInputSchema,
+  standardSafeJsonValueSchema,
+  type StandardInputV1,
+} from "@onepix/application";
 import {
   artifactRefSchema,
   pipelineReferenceSchema,
@@ -9,10 +13,23 @@ import {
 import { normalizedProbeSchema } from "@onepix/media";
 import { z } from "zod";
 
-const generatedTitleSchema = z.string().refine(
-  (value) => [...value].length <= 15,
-  "Expected at most 15 Unicode code points",
+const videoArtifactRefSchema = artifactRefSchema.refine(
+  (artifact) => artifact.kind === "video",
+  "Expected a video ArtifactRef",
 );
+
+const standardStoryboardSchema = storyboardSchema.superRefine((storyboard, context) => {
+  const parsed = standardSafeJsonValueSchema.safeParse(storyboard);
+  if (!parsed.success) {
+    for (const issue of parsed.error.issues) {
+      context.addIssue({
+        code: "custom",
+        message: "Storyboard must contain only Standard-safe JSON",
+        path: issue.path,
+      });
+    }
+  }
+});
 
 const operationOrder = {
   speech: 0,
@@ -42,6 +59,21 @@ export const standardArtifactInventoryItemSchema = z.object({
   const finalOperation = value.operation === "concat" || value.operation === "final";
   if (finalOperation !== (value.frame_index === null)) {
     context.addIssue({ code: "custom", message: "Final operations must not have a frame index" });
+  }
+  const validKind =
+    value.operation === "speech"
+      ? value.artifact.kind === "audio"
+      : value.operation === "visual"
+        ? value.artifact.kind === "image" || value.artifact.kind === "video"
+        : value.operation === "composed"
+          ? value.artifact.kind === "image"
+          : value.artifact.kind === "video";
+  if (!validKind) {
+    context.addIssue({
+      code: "custom",
+      message: `Artifact kind does not match ${value.operation} operation`,
+      path: ["artifact", "kind"],
+    });
   }
 });
 
@@ -111,20 +143,37 @@ const progressSchema = z.object({
 
 export const standardContextSchema = z.object({
   final_probe: normalizedProbeSchema.nullable(),
-  final_video: artifactRefSchema.nullable(),
+  final_video: videoArtifactRefSchema.nullable(),
   input: standardInputSchema,
   inventory: z.array(standardArtifactInventoryItemSchema).superRefine(addInventoryIssues),
   narrations: z.array(z.string().min(1)).max(100),
   progress: progressSchema,
   schema_version: z.literal(1),
-  storyboard: storyboardSchema.nullable(),
+  storyboard: standardStoryboardSchema.nullable(),
   task_id: taskIdSchema,
   template_category: z.enum(["static", "image", "video"]).nullable(),
-  title: generatedTitleSchema.nullable(),
+  title: z.string().nullable(),
   visual_prompts: z.array(z.string().min(1).nullable()).max(100),
   warnings: warningsSchema,
   workspace_path: relativeArtifactPathSchema,
 }).strict().superRefine((value, context) => {
+  if (value.title !== null) {
+    if (value.input.title !== undefined) {
+      if (value.title !== value.input.title) {
+        context.addIssue({
+          code: "custom",
+          message: "Context title must preserve the supplied input title",
+          path: ["title"],
+        });
+      }
+    } else if (value.title.trim().length === 0 || [...value.title].length > 15) {
+      context.addIssue({
+        code: "custom",
+        message: "Generated title must be non-whitespace and at most 15 Unicode code points",
+        path: ["title"],
+      });
+    }
+  }
   if (value.narrations.length !== value.visual_prompts.length) {
     context.addIssue({ code: "custom", message: "Narrations and visual prompts must have equal lengths" });
   }
@@ -140,7 +189,7 @@ export const standardContextSchema = z.object({
 
 export const standardOutputSchema = z.object({
   duration_seconds: z.number().finite().nonnegative(),
-  final_video: artifactRefSchema,
+  final_video: videoArtifactRefSchema,
   frame_count: z.number().int().min(0).max(100),
   inventory: z.array(standardArtifactInventoryItemSchema).superRefine(addInventoryIssues),
   media_summary: normalizedProbeSchema,
@@ -150,7 +199,7 @@ export const standardOutputSchema = z.object({
   ),
   schema_version: z.literal(1),
   size_bytes: z.number().int().min(0),
-  storyboard: storyboardSchema,
+  storyboard: standardStoryboardSchema,
   task_id: taskIdSchema,
   warnings: warningsSchema,
 }).strict().superRefine((value, context) => {

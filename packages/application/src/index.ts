@@ -41,10 +41,14 @@ export {
   standardDraftInputSchema,
   standardGenerateConfigurationSchema,
   standardInputSchema,
+  standardSafeJsonRecordSchema,
+  standardSafeJsonValueSchema,
   type CreateStandardInputOptions,
   type StandardDraftInputV1,
   type StandardGenerateInputV1,
   type StandardInputV1,
+  type StandardSafeJsonRecord,
+  type StandardSafeJsonValue,
 } from "./standard/index.js";
 export type {
   MediaProcessOptions,

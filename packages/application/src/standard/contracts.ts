@@ -6,6 +6,7 @@ import {
 import { z } from "zod";
 
 import { capabilitySelectionSchema } from "../capability.js";
+import { standardSafeJsonRecordSchema } from "./safety.js";
 
 const maxTextCodePoints = 100_000;
 const maxTitleCodePoints = 200;
@@ -118,7 +119,7 @@ const draftCommonFields = {
   schema_version: z.literal(1),
   speech: draftSpeechSchema.optional(),
   template: templateBundleRefSchema.optional(),
-  template_params: z.record(z.string(), z.json()).optional(),
+  template_params: standardSafeJsonRecordSchema.optional(),
   text: boundedNonBlankText(maxTextCodePoints),
   title: boundedNonBlankText(maxTitleCodePoints).optional(),
   video_fps: z.number().int().min(1).max(120).optional(),
@@ -131,7 +132,7 @@ const normalizedCommonFields = {
   schema_version: z.literal(1),
   speech: normalizedSpeechSchema,
   template: templateBundleRefSchema,
-  template_params: z.record(z.string(), z.json()).nullable(),
+  template_params: standardSafeJsonRecordSchema.nullable(),
   text: boundedNonBlankText(maxTextCodePoints),
   title: boundedNonBlankText(maxTitleCodePoints).optional(),
   video_fps: z.number().int().min(1).max(120),

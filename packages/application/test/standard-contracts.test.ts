@@ -5,6 +5,7 @@ import {
   standardDraftInputSchema,
   standardGenerateConfigurationSchema,
   standardInputSchema,
+  standardSafeJsonRecordSchema,
 } from "@onepix/application";
 import { resourceRefSchema, templateBundleRefSchema } from "@onepix/domain";
 
@@ -150,6 +151,56 @@ describe("Standard Application contracts", () => {
       narration_max_words: 4,
       narration_min_words: 5,
       visual: { model_id: "flux-1-dev", provider_id: "runninghub" },
+    })).toThrow();
+  });
+
+  it("preserves finite nested Standard-safe JSON parameters", () => {
+    const templateParams = {
+      canvas: { height: 1920, width: 1080 },
+      enabled: true,
+      endpoints: ["https://example.test/render?page=1", "wss://example.test/events"],
+      model_id: "flux-1-dev",
+      output: "frames/000/composed.png",
+      phrases: ["Basic training", "bearer of the news"],
+      resource_id: musicRef.id,
+    };
+
+    expect(standardSafeJsonRecordSchema.parse(templateParams)).toEqual(templateParams);
+    expect(createStandardInput({
+      schema_version: 1,
+      mode: "fixed",
+      text: "Safe parameters.",
+      template_params: templateParams,
+    }, { defaultTemplate: reviewedImageDefaultRef }).template_params).toEqual(templateParams);
+  });
+
+  it.each([
+    ["credential key", { render: { api_key: "must-not-cross" } }],
+    ["Bearer value", { detail: "prefix Bearer embedded-token suffix" }],
+    ["Basic value", { detail: "Basic dXNlcjpwYXNzd29yZA==" }],
+    ["credential assignment", { detail: "safe api_key=must-not-cross" }],
+    ["provider credential", { detail: "sk-proj-1234567890abcdefghijkl" }],
+    ["compact JWT", { detail: "abcdefgh.ijklmnop.qrstuvwx" }],
+    ["signed URL", { source: "https://example.test/file?X-Amz-Signature=signed-value" }],
+    ["userinfo URL", { source: "https://user:password@example.test/file" }],
+    ["embedded POSIX path", { source: "cache:/private/output.png" }],
+    ["embedded Windows path", { source: "open C:\\private\\output.png" }],
+    ["UNC path", { source: "\\\\server\\share\\output.png" }],
+  ])("rejects nested Standard-unsafe template parameters: %s", (_label, templateParams) => {
+    expect(() => standardDraftInputSchema.parse({
+      schema_version: 1,
+      mode: "fixed",
+      text: "Unsafe parameters.",
+      template_params: templateParams,
+    })).toThrow();
+    const normalized = createStandardInput({
+      schema_version: 1,
+      mode: "fixed",
+      text: "Unsafe normalized parameters.",
+    }, { defaultTemplate: reviewedImageDefaultRef });
+    expect(() => standardInputSchema.parse({
+      ...normalized,
+      template_params: templateParams,
     })).toThrow();
   });
 });
