@@ -13,6 +13,8 @@ import {
 import { normalizedProbeSchema } from "@onepix/media";
 import { z } from "zod";
 
+import { standardTemplateDescriptorSchema } from "./services.js";
+
 const videoArtifactRefSchema = artifactRefSchema.refine(
   (artifact) => artifact.kind === "video",
   "Expected a video ArtifactRef",
@@ -151,6 +153,7 @@ export const standardContextSchema = z.object({
   schema_version: z.literal(1),
   storyboard: standardStoryboardSchema.nullable(),
   task_id: taskIdSchema,
+  template: standardTemplateDescriptorSchema.nullable().optional(),
   template_category: z.enum(["static", "image", "video"]).nullable(),
   title: z.string().nullable(),
   visual_prompts: z.array(z.string().min(1).nullable()).max(100),
