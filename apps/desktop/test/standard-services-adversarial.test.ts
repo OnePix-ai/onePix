@@ -478,6 +478,48 @@ describe("Standard visual publication adversaries", () => {
     )).rejects.toMatchObject({ code: "WORKFLOW_FAILED" });
   });
 
+  it("rejects a pre-bound direct ref when its record is not freshly published", async () => {
+    const artifacts = memoryArtifacts();
+    const manifest = new StandardArtifactManifestRegistry();
+    const bytes = new Uint8Array([21, 22, 23]);
+    const record = await artifacts.store.put({
+      bytes,
+      kind: "image",
+      path: "generated/image/pre-bound-direct.png",
+      task_id: taskId,
+    });
+    const artifact = artifactRefSchema.parse({
+      digest: record.sha256,
+      id: "art_00000000000000000000000008",
+      kind: "image",
+      schema_version: 1,
+      task_id: taskId,
+    });
+    manifest.bind(artifact, record);
+    const service = visualService(
+      artifacts.store,
+      manifest,
+      directRegistration({
+        async generate(request) {
+          return {
+            adapter: { id: "provider", version: "1.0.0" },
+            artifact,
+            diagnostics: [],
+            height: request.height,
+            mime_type: "image/png",
+            task_id: request.task_id,
+            width: request.width,
+          };
+        },
+      }),
+    );
+
+    await expect(service.generateImage(
+      imageRequest(),
+      new AbortController().signal,
+    )).rejects.toMatchObject({ code: "WORKFLOW_FAILED" });
+  });
+
   it("rejects a provider artifact alias with a different schema version", async () => {
     const artifacts = memoryArtifacts();
     const service = visualService(
@@ -589,6 +631,62 @@ describe("Standard visual publication adversaries", () => {
           return {
             adapter: { id: "provider", version: "1.0.0" },
             external_task_ref: "provider.review.alias",
+            schema_version: 1,
+            submitted_at: fixedNow,
+          };
+        },
+      }),
+    );
+    const request = workflowRequest();
+    const submission = await service.submitWorkflow(
+      request,
+      new AbortController().signal,
+    );
+
+    await expect(service.collectWorkflow({
+      external_task_ref: submission.external_task_ref,
+      request,
+    }, new AbortController().signal)).rejects.toMatchObject({
+      code: "WORKFLOW_FAILED",
+    });
+  });
+
+  it("rejects a pre-bound workflow ref when collect publishes no fresh record", async () => {
+    const artifacts = memoryArtifacts();
+    const manifest = new StandardArtifactManifestRegistry();
+    const bytes = new Uint8Array([24, 25, 26]);
+    const record = await artifacts.store.put({
+      bytes,
+      kind: "image",
+      path: "generated/image/pre-bound-workflow.png",
+      task_id: taskId,
+    });
+    const artifact = artifactRefSchema.parse({
+      digest: record.sha256,
+      id: "art_00000000000000000000000009",
+      kind: "image",
+      schema_version: 1,
+      task_id: taskId,
+    });
+    manifest.bind(artifact, record);
+    const service = visualService(
+      artifacts.store,
+      manifest,
+      workflowRegistration({
+        async cancel() {},
+        async collect(request) {
+          return {
+            adapter: { id: "provider", version: "1.0.0" },
+            artifacts: [artifact],
+            diagnostics: [],
+            external_task_ref: request.external_task_ref,
+            task_id: request.task_id,
+          };
+        },
+        async submit() {
+          return {
+            adapter: { id: "provider", version: "1.0.0" },
+            external_task_ref: "provider.review.pre-bound",
             schema_version: 1,
             submitted_at: fixedNow,
           };

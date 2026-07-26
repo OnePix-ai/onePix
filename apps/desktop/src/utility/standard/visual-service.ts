@@ -321,17 +321,17 @@ export class StandardVisualService {
       record.sha256 === artifact.digest
     );
     const bound = this.#artifactManifest.resolve(artifact);
-    const boundMatches = bound === undefined ? [] : matches.filter(
-      (record) => sameArtifactRecord(record, bound),
-    );
     const beforeIdentities = new Set(before.map(artifactRecordIdentity));
     const publishedMatches = matches.filter(
       (record) => !beforeIdentities.has(artifactRecordIdentity(record)),
     );
-    const record = boundMatches.length === 1
-      ? boundMatches[0]
-      : bound === undefined && publishedMatches.length === 1
-        ? publishedMatches[0]
+    const fresh = publishedMatches.length === 1
+      ? publishedMatches[0]
+      : undefined;
+    const record =
+      fresh !== undefined &&
+        (bound === undefined || sameArtifactRecord(fresh, bound))
+        ? fresh
         : undefined;
     if (record === undefined) throw generationFailure;
     this.#artifactManifest.bind(artifact, record);
