@@ -54,6 +54,8 @@ export const renderRequestSchema = z
   })
   .strict()
   .superRefine((request, context) => {
+    const identitiesByDigest = new Map<string, string>();
+    const identitiesByTarget = new Map<string, string>();
     for (const [parameter, grant] of Object.entries(request.resource_grants)) {
       if (grant.task_id !== request.task_id) {
         context.addIssue({
@@ -62,8 +64,39 @@ export const renderRequestSchema = z
           path: ["resource_grants", parameter, "task_id"],
         });
       }
+      const identity = renderGrantIdentity(grant);
+      if (
+        identitiesByDigest.has(grant.digest) &&
+        identitiesByDigest.get(grant.digest) !== identity
+      ) {
+        context.addIssue({
+          code: z.ZodIssueCode.custom,
+          message: "Render grant digest must identify one exact reference",
+          path: ["resource_grants", parameter, "digest"],
+        });
+      }
+      if (
+        identitiesByTarget.has(grant.id) &&
+        identitiesByTarget.get(grant.id) !== identity
+      ) {
+        context.addIssue({
+          code: z.ZodIssueCode.custom,
+          message: "Render grant target must identify one exact reference",
+          path: ["resource_grants", parameter, "id"],
+        });
+      }
+      identitiesByDigest.set(grant.digest, identity);
+      identitiesByTarget.set(grant.id, identity);
     }
   });
+
+function renderGrantIdentity(
+  grant: z.infer<typeof renderGrantReferenceSchema>,
+): string {
+  return "kind" in grant
+    ? `artifact:${grant.schema_version}:${grant.task_id}:${grant.id}:${grant.digest}:${grant.kind}`
+    : `resource:${grant.schema_version}:${grant.task_id}:${grant.id}:${grant.digest}`;
+}
 
 export const renderResultSchema = z
   .object({

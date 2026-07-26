@@ -339,4 +339,163 @@ describe("TemplateRenderService", () => {
       name: "AbortError",
     });
   });
+
+  it("snapshots the complete direct request before deferred work", async () => {
+    let release!: () => void;
+    const deferred = new Promise<void>((resolve) => { release = resolve; });
+    const reference = resourceRefSchema.parse({
+      digest: "e".repeat(64),
+      id: "res_01j00000000000000000000000",
+      schema_version: 1,
+      task_id: taskId,
+    });
+    const state = harness({
+      bundleLoader: {
+        async load() {
+          await deferred;
+          return { manifest: manifest() };
+        },
+      },
+      resourceResolver: {
+        async resolve() {
+          return {
+            digest: reference.digest,
+            mediaType: "image/png",
+            protocol: "resource",
+            size: 67,
+            target: reference.id,
+          };
+        },
+      },
+    });
+    const value = input({ resource_grants: { image: reference } });
+    const rendering = state.service.execute(value, new AbortController().signal);
+    const mutable = value as unknown as {
+      budget: { max_bytes: number };
+      expected_canvas: { width: number };
+      parameters: Record<string, unknown>;
+      purpose: string;
+      resource_grants: Record<string, unknown>;
+      task_id: string;
+    };
+    mutable.purpose = "preview";
+    mutable.task_id = foreignTaskId;
+    mutable.parameters.title = "mutated";
+    mutable.expected_canvas.width = 1;
+    mutable.budget.max_bytes = 1;
+    mutable.resource_grants.image = {
+      ...reference,
+      digest: "f".repeat(64),
+      id: "res_02j00000000000000000000000",
+    };
+    release();
+
+    await expect(rendering).resolves.toBeDefined();
+    expect(state.bridge.mock.calls[0]?.[0]).toMatchObject({
+      request: {
+        expected_canvas: { height: 180, width: 320 },
+        parameters: { title: "Frame" },
+        purpose: "frame",
+        resource_grants: { image: reference },
+        task_id: taskId,
+      },
+    });
+  });
+
+  it("rejects distinct tagged references that collide by digest before resolution", async () => {
+    const artifact = artifactRefSchema.parse({
+      digest: "e".repeat(64),
+      id: "art_01j00000000000000000000000",
+      kind: "image",
+      schema_version: 1,
+      task_id: taskId,
+    });
+    const collisions = [
+      { ...artifact, id: "art_02j00000000000000000000000" },
+      { ...artifact, kind: "video" as const },
+      resourceRefSchema.parse({
+        digest: artifact.digest,
+        id: "res_01j00000000000000000000000",
+        schema_version: 1,
+        task_id: taskId,
+      }),
+    ];
+    for (const collision of collisions) {
+      const list = vi.fn(async () => []);
+      const resolve = vi.fn(async () => {
+        throw new Error("must not resolve");
+      });
+      const state = harness({
+        artifactStore: { list },
+        resourceResolver: { resolve },
+      });
+      await expect(state.service.execute(input({
+        resource_grants: { background: artifact, image: collision },
+      }), new AbortController().signal)).rejects.toThrow(
+        "Render grant digest must identify one exact reference",
+      );
+      expect(list).not.toHaveBeenCalled();
+      expect(resolve).not.toHaveBeenCalled();
+      expect(state.bridge).not.toHaveBeenCalled();
+    }
+  });
+
+  it.each(["abort", "timeout"] as const)(
+    "bounds a never-settling ArtifactStore.list on %s",
+    async (mode) => {
+      const artifact = artifactRefSchema.parse({
+        digest: "e".repeat(64),
+        id: "art_01j00000000000000000000000",
+        kind: "image",
+        schema_version: 1,
+        task_id: taskId,
+      });
+      const state = harness({ artifactStore: { list: async () => new Promise<never>(() => {}) } });
+      const controller = new AbortController();
+      const rendering = state.service.execute(
+        input({
+          budget: { ...input().budget, timeout_ms: mode === "timeout" ? 5 : 15_000 },
+          resource_grants: { image: artifact },
+        }),
+        controller.signal,
+      );
+      if (mode === "abort") {
+        controller.abort(new DOMException("cancelled", "AbortError"));
+      }
+      await expect(rendering).rejects.toMatchObject({
+        name: mode === "abort" ? "AbortError" : "TimeoutError",
+      });
+      expect(state.bridge).not.toHaveBeenCalled();
+    },
+  );
+
+  it("consumes a late ArtifactStore.list rejection after cancellation", async () => {
+    let rejectList!: (error: Error) => void;
+    const list = new Promise<never>((_resolve, reject) => { rejectList = reject; });
+    const artifact = artifactRefSchema.parse({
+      digest: "e".repeat(64),
+      id: "art_01j00000000000000000000000",
+      kind: "image",
+      schema_version: 1,
+      task_id: taskId,
+    });
+    const controller = new AbortController();
+    const state = harness({ artifactStore: { list: async () => list } });
+    const unhandled = vi.fn();
+    process.on("unhandledRejection", unhandled);
+    try {
+      const rendering = state.service.execute(
+        input({ resource_grants: { image: artifact } }),
+        controller.signal,
+      );
+      await Promise.resolve();
+      controller.abort(new DOMException("cancelled", "AbortError"));
+      await expect(rendering).rejects.toMatchObject({ name: "AbortError" });
+      rejectList(new Error("late list rejection"));
+      await new Promise((resolve) => setTimeout(resolve, 0));
+      expect(unhandled).not.toHaveBeenCalled();
+    } finally {
+      process.off("unhandledRejection", unhandled);
+    }
+  });
 });

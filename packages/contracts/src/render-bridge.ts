@@ -168,16 +168,45 @@ export const renderRequestedPayloadSchema = z
         path: ["grant_scope"],
       });
     }
-    const requested = [
-      ...new Set(
-        Object.values(request.resource_grants).map(({ digest }) => digest),
-      ),
-    ].sort();
+    const requested = new Map(
+      Object.values(request.resource_grants).map((reference) => [
+        renderGrantReferenceIdentity(reference),
+        reference,
+      ]),
+    );
     const granted = [
-      ...scope.media.map(({ digest }) => digest),
-      ...scope.resources.map(({ digest }) => digest),
-    ].sort();
-    if (JSON.stringify(requested) !== JSON.stringify(granted)) {
+      ...scope.media.map((content) => ({ content, group: "media" as const })),
+      ...scope.resources.map((content) => ({ content, group: "resources" as const })),
+    ];
+    let exact = requested.size === granted.length;
+    for (const reference of requested.values()) {
+      const matches = granted.filter(({ content }) =>
+        content.target === reference.id && content.digest === reference.digest
+      );
+      if (matches.length !== 1) {
+        exact = false;
+        continue;
+      }
+      const match = matches[0]!;
+      if ("kind" in reference) {
+        if (match.group !== "media") {
+          context.addIssue({
+            code: "custom",
+            message: "Artifact render grants must use the media group",
+            path: ["grant_scope", match.group],
+          });
+          exact = false;
+        } else if (!match.content.media_type.startsWith(`${reference.kind}/`)) {
+          context.addIssue({
+            code: "custom",
+            message: "Artifact render grant media type must match its kind",
+            path: ["grant_scope", "media", "media_type"],
+          });
+          exact = false;
+        }
+      }
+    }
+    if (!exact) {
       context.addIssue({
         code: "custom",
         message: "Render grant content must exactly match the request",
@@ -185,6 +214,14 @@ export const renderRequestedPayloadSchema = z
       });
     }
   });
+
+function renderGrantReferenceIdentity(
+  reference: RenderRequestedPayload["request"]["resource_grants"][string],
+): string {
+  return "kind" in reference
+    ? `artifact:${reference.schema_version}:${reference.task_id}:${reference.id}:${reference.digest}:${reference.kind}`
+    : `resource:${reference.schema_version}:${reference.task_id}:${reference.id}:${reference.digest}`;
+}
 
 export const previewCompletedPayloadSchema = z
   .object({

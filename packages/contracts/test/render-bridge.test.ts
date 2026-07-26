@@ -3,6 +3,7 @@ import { Buffer } from "node:buffer";
 import {
   renderBridgeTerminalSchema,
   renderGrantScopeSchema,
+  renderRequestedPayloadSchema,
   utilityCommandSchema,
   utilityEventSchema,
 } from "../src/index.js";
@@ -123,6 +124,53 @@ describe("render bridge contracts", () => {
         type: "preview.create",
       }).success,
     ).toBe(false);
+  });
+
+  it("requires exact target, digest, group, kind-compatible media, and no extra grants", () => {
+    const frameRequest = {
+      ...request,
+      purpose: "frame" as const,
+      resource_grants: { image: artifact },
+    };
+    const content = {
+      digest: artifact.digest,
+      media_type: "image/png",
+      size: 67,
+      target: artifact.id,
+    };
+    const valid = {
+      grant_scope: {
+        ...grantScope,
+        media: [content],
+        purpose: "frame" as const,
+        resources: [],
+      },
+      request: frameRequest,
+    };
+    expect(renderRequestedPayloadSchema.safeParse(valid).success).toBe(true);
+
+    const invalid = [
+      { ...valid, grant_scope: { ...valid.grant_scope, media: [{ ...content, target: resource.id }] } },
+      { ...valid, grant_scope: { ...valid.grant_scope, media: [{ ...content, digest: resourceDigest }] } },
+      { ...valid, grant_scope: { ...valid.grant_scope, media: [], resources: [content] } },
+      { ...valid, grant_scope: { ...valid.grant_scope, media: [{ ...content, media_type: "video/mp4" }] } },
+      {
+        ...valid,
+        grant_scope: {
+          ...valid.grant_scope,
+          media: [content, { ...content, digest: "d".repeat(64), target: "art_02j00000000000000000000000" }],
+        },
+      },
+    ];
+    for (const value of invalid) {
+      const parsed = renderRequestedPayloadSchema.safeParse(value);
+      expect(parsed.success).toBe(false);
+      if (!parsed.success) {
+        expect(parsed.error.issues.some(({ message }) =>
+          /exactly match|media type|media group/iu.test(message)
+        )).toBe(true);
+      }
+    }
   });
 
   it("matches Main grant item and aggregate byte budgets", () => {

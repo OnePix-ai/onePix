@@ -264,4 +264,114 @@ describe("FrameRenderService", () => {
       `frames/3/composed-${state.digest}.png`,
     ]);
   });
+
+  it("snapshots request and intended identity before shared execution", async () => {
+    const bytes = png();
+    const digest = createHash("sha256").update(bytes).digest("hex");
+    let release!: () => void;
+    const deferred = new Promise<void>((resolve) => { release = resolve; });
+    const execute = vi.fn(async (
+      _input: RenderUseCaseRequest,
+      _signal: AbortSignal,
+    ) => {
+      await deferred;
+      return { bytes, digest, has_alpha: true, height: 180, width: 320 };
+    });
+    const puts: ArtifactPutRequest[] = [];
+    const service = new FrameRenderService({
+      artifactStore: {
+        async put(value) {
+          puts.push(value);
+          return {
+            created_at: "2026-07-24T00:00:00.000Z",
+            kind: "image",
+            path: `frames/4/composed-${digest}.png`,
+            schema_version: 1,
+            sha256: digest,
+            size: bytes.byteLength,
+            task_id: taskId,
+          };
+        },
+      },
+      templateRenderer: { execute },
+    });
+    const value = request("frame");
+    const intended = {
+      id: "art_01j00000000000000000000000",
+      kind: "image" as const,
+      schema_version: 1 as const,
+      task_id: taskId,
+    };
+    const rendering = service.render(value, intended, 4, new AbortController().signal);
+    const mutable = value as unknown as {
+      parameters: Record<string, unknown>;
+      purpose: string;
+      resource_grants: Record<string, unknown>;
+      task_id: string;
+    };
+    mutable.purpose = "preview";
+    mutable.task_id = "task_02j00000000000000000000000";
+    mutable.parameters.title = "mutated";
+    mutable.resource_grants.image = {
+      digest: "e".repeat(64),
+      id: "res_01j00000000000000000000000",
+      schema_version: 1,
+      task_id: taskId,
+    };
+    intended.id = "art_02j00000000000000000000000";
+    release();
+
+    await expect(rendering).resolves.toMatchObject({
+      id: "art_01j00000000000000000000000",
+      task_id: taskId,
+    });
+    expect(puts[0]?.task_id).toBe(taskId);
+    expect(execute.mock.calls[0]?.[0]).toMatchObject({
+      parameters: { title: "Parity" },
+      purpose: "frame",
+      resource_grants: {},
+      task_id: taskId,
+    });
+  });
+
+  it("uses one operation signal through frame publication cancellation", async () => {
+    const bytes = png();
+    const digest = createHash("sha256").update(bytes).digest("hex");
+    let executionSignal: AbortSignal | undefined;
+    let markStarted!: () => void;
+    const started = new Promise<void>((resolve) => { markStarted = resolve; });
+    const service = new FrameRenderService({
+      artifactStore: {
+        async put(_input, signal) {
+          expect(signal).toBe(executionSignal);
+          markStarted();
+          return new Promise<never>((_resolve, reject) => {
+            signal.addEventListener("abort", () => reject(signal.reason), { once: true });
+          });
+        },
+      },
+      templateRenderer: {
+        async execute(_input, signal) {
+          executionSignal = signal;
+          return { bytes, digest, has_alpha: true, height: 180, width: 320 };
+        },
+      },
+    });
+    const controller = new AbortController();
+    const rendering = service.render(
+      request("frame"),
+      intendedArtifactSchema.parse({
+        id: "art_01j00000000000000000000000",
+        kind: "image",
+        schema_version: 1,
+        task_id: taskId,
+      }),
+      0,
+      controller.signal,
+    );
+    await started;
+    controller.abort(new DOMException("cancelled", "AbortError"));
+
+    await expect(rendering).rejects.toMatchObject({ name: "AbortError" });
+  });
 });

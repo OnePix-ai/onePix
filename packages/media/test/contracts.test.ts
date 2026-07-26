@@ -117,6 +117,47 @@ describe("M3 media contracts", () => {
     ).toThrow();
   });
 
+  test("correlates grants by exact tagged identity instead of digest or target alone", () => {
+    const artifact = {
+      digest: "d".repeat(64),
+      id: "art_01j00000000000000000000000",
+      kind: "image" as const,
+      schema_version: 1 as const,
+      task_id,
+    };
+    const exactReuse = renderRequestSchema.safeParse({
+      ...renderRequest(),
+      purpose: "frame",
+      resource_grants: { background: artifact, image: artifact },
+    });
+    expect(exactReuse.success).toBe(true);
+
+    const collisions = [
+      { ...artifact, id: "art_02j00000000000000000000000" },
+      { ...artifact, kind: "video" as const },
+      {
+        digest: artifact.digest,
+        id: "res_01j00000000000000000000000",
+        schema_version: 1 as const,
+        task_id,
+      },
+    ];
+    for (const collision of collisions) {
+      const parsed = renderRequestSchema.safeParse({
+        ...renderRequest(),
+        purpose: "frame",
+        resource_grants: { background: artifact, image: collision },
+      });
+      expect(parsed.success).toBe(false);
+      if (!parsed.success) {
+        expect(parsed.error.issues).toContainEqual(expect.objectContaining({
+          message: "Render grant digest must identify one exact reference",
+          path: ["resource_grants", "image", "digest"],
+        }));
+      }
+    }
+  });
+
   test("rejects budgets that exceed M3 hard limits", () => {
     expect(() =>
       renderRequestSchema.parse({ ...renderRequest(), timeout_ms: m3Limits.renderTimeoutMs + 1 }),

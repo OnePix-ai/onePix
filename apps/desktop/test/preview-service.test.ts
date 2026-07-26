@@ -496,6 +496,87 @@ describe("PreviewService", () => {
     expect(state.puts).toEqual([]);
   });
 
+  it("preserves purpose, budget, then Preview intent validation order", async () => {
+    const execute = vi.fn();
+    const state = serviceHarness({ templateRenderer: { execute } });
+    const artifact = artifactRefSchema.parse({
+      digest: "e".repeat(64),
+      id: "art_01j00000000000000000000000",
+      kind: "image",
+      schema_version: 1,
+      task_id: taskId,
+    });
+    await expect(state.service.render({
+      ...previewInput(),
+      budget: { ...previewInput().budget, max_bytes: 0 },
+      resource_grants: { image: artifact },
+    }, new AbortController().signal)).rejects.toThrow("Preview budget is invalid");
+    expect(execute).not.toHaveBeenCalled();
+  });
+
+  it("snapshots the complete Preview request before deferred bundle loading", async () => {
+    let release!: () => void;
+    const deferred = new Promise<void>((resolve) => { release = resolve; });
+    const reference = resourceRefSchema.parse({
+      digest: "e".repeat(64),
+      id: "res_01j00000000000000000000000",
+      schema_version: 1,
+      task_id: taskId,
+    });
+    const state = serviceHarness({
+      bundleLoader: {
+        async load() {
+          await deferred;
+          return { manifest: manifest() };
+        },
+      },
+      resourceResolver: {
+        async resolve() {
+          return {
+            digest: reference.digest,
+            mediaType: "image/png",
+            protocol: "resource",
+            size: 67,
+            target: reference.id,
+          };
+        },
+      },
+    });
+    const value = {
+      ...previewInput(),
+      resource_grants: { image: reference },
+    };
+    const rendering = state.service.render(value, new AbortController().signal);
+    const mutable = value as unknown as {
+      parameters: Record<string, unknown>;
+      purpose: string;
+      resource_grants: Record<string, unknown>;
+      task_id: string;
+    };
+    mutable.purpose = "frame";
+    mutable.task_id = "task_02j00000000000000000000000";
+    mutable.parameters.title = "mutated";
+    mutable.resource_grants.image = artifactRefSchema.parse({
+      digest: "f".repeat(64),
+      id: "art_01j00000000000000000000000",
+      kind: "image",
+      schema_version: 1,
+      task_id: taskId,
+    });
+    release();
+
+    await expect(rendering).resolves.toMatchObject({ task_id: taskId });
+    expect(state.bridge.mock.calls[0]?.[0]).toMatchObject({
+      request: {
+        parameters: { title: "Preview" },
+        purpose: "preview",
+        resource_grants: { image: reference },
+        task_id: taskId,
+      },
+    });
+    expect(state.puts[0]?.task_id).toBe(taskId);
+  });
+
   it("validates, renders, decodes, hashes, stores content-addressed bytes, and returns an expiring ref", async () => {
     const { bridge, bytes, digest, puts, service } = serviceHarness();
 
@@ -643,7 +724,7 @@ describe("PreviewService", () => {
     });
   });
 
-  it("treats ArtifactStore publication as the cancellation commit point", async () => {
+  it("uses the shared operation signal through ArtifactStore publication", async () => {
     const bytes = png();
     const digest = createHash("sha256").update(bytes).digest("hex");
     let releaseCommit!: () => void;
@@ -654,12 +735,25 @@ describe("PreviewService", () => {
     const commitReleased = new Promise<void>((resolve) => {
       releaseCommit = resolve;
     });
+    let executionSignal: AbortSignal | undefined;
     const { service } = serviceHarness({
+      templateRenderer: {
+        async execute(_input: unknown, signal: AbortSignal) {
+          executionSignal = signal;
+          return { bytes, digest, has_alpha: true, height: 180, width: 320 };
+        },
+      },
       artifactStore: {
         async put(_input: ArtifactPutRequest, signal: AbortSignal) {
+          expect(signal).toBe(executionSignal);
           expect(signal.aborted).toBe(false);
           markStarted();
-          await commitReleased;
+          await Promise.race([
+            commitReleased,
+            new Promise<never>((_resolve, reject) => {
+              signal.addEventListener("abort", () => reject(signal.reason), { once: true });
+            }),
+          ]);
           return {
             created_at: "2026-07-18T00:00:00.000Z",
             kind: "preview",
@@ -677,12 +771,35 @@ describe("PreviewService", () => {
 
     await commitStarted;
     controller.abort(new DOMException("cancelled", "AbortError"));
+    await expect(rendering).rejects.toMatchObject({ name: "AbortError" });
     releaseCommit();
+  });
 
-    await expect(rendering).resolves.toMatchObject({
-      digest,
-      task_id: taskId,
+  it("keeps the admitted timeout active through publication", async () => {
+    const bytes = png();
+    const digest = createHash("sha256").update(bytes).digest("hex");
+    let executionSignal: AbortSignal | undefined;
+    const { service } = serviceHarness({
+      templateRenderer: {
+        async execute(_input: unknown, signal: AbortSignal) {
+          executionSignal = signal;
+          return { bytes, digest, has_alpha: true, height: 180, width: 320 };
+        },
+      },
+      artifactStore: {
+        async put(_input: ArtifactPutRequest, signal: AbortSignal) {
+          expect(signal).toBe(executionSignal);
+          return new Promise<never>((_resolve, reject) => {
+            signal.addEventListener("abort", () => reject(signal.reason), { once: true });
+          });
+        },
+      },
     });
+
+    await expect(service.render({
+      ...previewInput(),
+      budget: { ...previewInput().budget, timeout_ms: 5 },
+    }, new AbortController().signal)).rejects.toMatchObject({ name: "TimeoutError" });
   });
 
   it("never stores an invalid or aborted PNG", async () => {

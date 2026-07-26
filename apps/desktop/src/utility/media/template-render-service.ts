@@ -92,6 +92,13 @@ type RenderIntent = {
   readonly task_id: RenderUseCaseRequest["task_id"];
 };
 
+export interface PreparedTemplateRenderOperation {
+  readonly input: RenderUseCaseRequest;
+  readonly signal: AbortSignal;
+}
+
+const preparedOperationSignals = new WeakSet<AbortSignal>();
+
 export class TemplateRenderService {
   readonly #dependencies: TemplateRenderServiceDependencies;
 
@@ -102,13 +109,15 @@ export class TemplateRenderService {
   async execute(
     input: RenderUseCaseRequest,
     signal: AbortSignal,
+    prepared = false,
   ): Promise<VerifiedTemplateRender> {
-    const budget = parseRenderBudget(input.budget);
-    const operationSignal = AbortSignal.any([
-      signal,
-      AbortSignal.timeout(budget.timeout_ms),
-    ]);
-    const intent = parseRenderIntent(input);
+    const operation = prepared && preparedOperationSignals.has(signal)
+      ? { input, signal }
+      : prepareTemplateRenderOperation(input, signal);
+    const snapshot = operation.input;
+    const budget = snapshot.budget;
+    const operationSignal = operation.signal;
+    const intent = snapshot;
     throwIfAborted(operationSignal);
     const loaded = await this.#dependencies.bundleLoader.load(
       intent.bundle.id,
@@ -134,7 +143,7 @@ export class TemplateRenderService {
     );
     const resources: RenderGrantContent[] = [];
     const media: RenderGrantContent[] = [];
-    const grantedDigests = new Map<
+    const grantedReferences = new Map<
       string,
       {
         readonly content: RenderGrantContent;
@@ -151,7 +160,8 @@ export class TemplateRenderService {
         throw new TypeError("Preview field bindings are ambiguous");
       }
       throwIfAborted(operationSignal);
-      let resolved = resolvedTargets.get(reference.id);
+      const identity = renderGrantIdentity(reference);
+      let resolved = resolvedTargets.get(identity);
       if (resolved === undefined) {
         resolved = await this.#resolveGrant(
           reference,
@@ -159,7 +169,7 @@ export class TemplateRenderService {
           operationSignal,
         );
         throwIfAborted(operationSignal);
-        resolvedTargets.set(reference.id, resolved);
+        resolvedTargets.set(identity, resolved);
       }
       if (
         resolved.digest !== reference.digest ||
@@ -173,7 +183,7 @@ export class TemplateRenderService {
         size: resolved.size,
         target: resolved.target,
       };
-      const granted = grantedDigests.get(content.digest);
+      const granted = grantedReferences.get(identity);
       if (granted !== undefined) {
         if (
           granted.protocol !== resolved.protocol ||
@@ -184,7 +194,7 @@ export class TemplateRenderService {
         }
         continue;
       }
-      grantedDigests.set(content.digest, {
+      grantedReferences.set(identity, {
         content,
         protocol: resolved.protocol,
       });
@@ -196,7 +206,7 @@ export class TemplateRenderService {
       expected_canvas: intent.expected_canvas,
       max_png_bytes: budget.max_bytes,
       parameters,
-      purpose: input.purpose,
+      purpose: snapshot.purpose,
       request_id: this.#dependencies.ids.nextRenderRequestId(),
       resource_grants: intent.resource_grants,
       schema_version: 1,
@@ -207,7 +217,7 @@ export class TemplateRenderService {
       grant_scope: {
         bundle: intent.bundle,
         media,
-        purpose: input.purpose,
+        purpose: snapshot.purpose,
         resources,
         task_id: intent.task_id,
       },
@@ -266,7 +276,9 @@ export class TemplateRenderService {
       if (store === undefined) {
         throw new TypeError("Artifact manifest service is unavailable");
       }
-      const records = (await store.list(artifact.task_id)).map((record) =>
+      throwIfAborted(signal);
+      const listing = store.list(artifact.task_id);
+      const records = (await awaitAbortable(listing, signal)).map((record) =>
         artifactRecordSchema.parse(record)
       );
       throwIfAborted(signal);
@@ -300,7 +312,69 @@ export class TemplateRenderService {
   }
 }
 
-function parseRenderIntent(input: RenderUseCaseRequest): RenderIntent {
+export function preparePreviewRenderOperation(
+  input: RenderUseCaseRequest,
+  signal: AbortSignal,
+): PreparedTemplateRenderOperation {
+  if (input.purpose !== "preview") {
+    throw new TypeError("PreviewService accepts preview renders only");
+  }
+  const budget = parseRenderBudget(input.budget);
+  const intent = previewCreateInputSchema.parse(renderIntentValue(input));
+  return createPreparedOperation({ ...intent, budget, purpose: "preview" }, signal);
+}
+
+export function prepareFrameRenderOperation(
+  input: RenderUseCaseRequest,
+  signal: AbortSignal,
+): PreparedTemplateRenderOperation {
+  if (input.purpose !== "frame") {
+    throw new TypeError("FrameRenderService accepts frame renders only");
+  }
+  const budget = parseRenderBudget(input.budget);
+  const intent = frameRenderIntentSchema.parse(renderIntentValue(input));
+  return createPreparedOperation({ ...intent, budget, purpose: "frame" }, signal);
+}
+
+function prepareTemplateRenderOperation(
+  input: RenderUseCaseRequest,
+  signal: AbortSignal,
+): PreparedTemplateRenderOperation {
+  if (input.purpose === "preview") {
+    return preparePreviewRenderOperation(input, signal);
+  }
+  if (input.purpose === "frame") {
+    return prepareFrameRenderOperation(input, signal);
+  }
+  throw new TypeError("Render purpose is invalid");
+}
+
+function createPreparedOperation(
+  input: RenderUseCaseRequest,
+  signal: AbortSignal,
+): PreparedTemplateRenderOperation {
+  const { budget, ...intent } = input;
+  renderRequestSchema.parse({
+    ...intent,
+    correlation_id: "correlation_00000000000000000000000000",
+    max_png_bytes: budget.max_bytes,
+    request_id: "render_00000000000000000000000000",
+    schema_version: 1,
+    timeout_ms: Math.min(budget.max_duration_ms, budget.timeout_ms),
+  });
+  const snapshot = deepFreeze(input);
+  const operationSignal = AbortSignal.any([
+    signal,
+    AbortSignal.timeout(snapshot.budget.timeout_ms),
+  ]);
+  preparedOperationSignals.add(operationSignal);
+  return Object.freeze({
+    input: snapshot,
+    signal: operationSignal,
+  });
+}
+
+function renderIntentValue(input: RenderUseCaseRequest): RenderIntent {
   const value = {
     bundle: input.bundle,
     expected_canvas: input.expected_canvas,
@@ -308,9 +382,7 @@ function parseRenderIntent(input: RenderUseCaseRequest): RenderIntent {
     resource_grants: input.resource_grants,
     task_id: input.task_id,
   };
-  return input.purpose === "preview"
-    ? previewCreateInputSchema.parse(value)
-    : frameRenderIntentSchema.parse(value) as RenderIntent;
+  return value;
 }
 
 function parseRenderBudget(
@@ -361,4 +433,57 @@ function throwIfAborted(signal: AbortSignal): void {
   if (signal.aborted) {
     throw abortReason(signal);
   }
+}
+
+function renderGrantIdentity(reference: ArtifactRef | ResourceRef): string {
+  return "kind" in reference
+    ? `artifact:${reference.schema_version}:${reference.task_id}:${reference.id}:${reference.digest}:${reference.kind}`
+    : `resource:${reference.schema_version}:${reference.task_id}:${reference.id}:${reference.digest}`;
+}
+
+function deepFreeze<T>(value: T): T {
+  if (value !== null && typeof value === "object" && !Object.isFrozen(value)) {
+    for (const nested of Object.values(value)) {
+      deepFreeze(nested);
+    }
+    Object.freeze(value);
+  }
+  return value;
+}
+
+function awaitAbortable<T>(promise: Promise<T>, signal: AbortSignal): Promise<T> {
+  throwIfAborted(signal);
+  return new Promise<T>((resolve, reject) => {
+    let settled = false;
+    const onAbort = (): void => {
+      if (!settled) {
+        settled = true;
+        reject(abortReason(signal));
+      }
+    };
+    signal.addEventListener("abort", onAbort, { once: true });
+    void promise.then(
+      (value) => {
+        if (settled) {
+          return;
+        }
+        settled = true;
+        signal.removeEventListener("abort", onAbort);
+        try {
+          throwIfAborted(signal);
+          resolve(value);
+        } catch (error) {
+          reject(error);
+        }
+      },
+      (error) => {
+        if (settled) {
+          return;
+        }
+        settled = true;
+        signal.removeEventListener("abort", onAbort);
+        reject(signal.aborted ? abortReason(signal) : error);
+      },
+    );
+  });
 }

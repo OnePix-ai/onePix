@@ -17,6 +17,7 @@ import {
 import type {
   TemplateRenderService,
 } from "./template-render-service.js";
+import { prepareFrameRenderOperation } from "./template-render-service.js";
 
 export interface FrameRenderServiceDependencies {
   readonly artifactStore: {
@@ -54,9 +55,12 @@ export class FrameRenderService {
     if (!Number.isSafeInteger(frameIndex) || frameIndex < 0) {
       throw new TypeError("Frame index is invalid");
     }
+    const operation = prepareFrameRenderOperation(input, signal);
+    const snapshot = operation.input;
     const verified = await this.#dependencies.templateRenderer.execute(
-      input,
-      signal,
+      snapshot,
+      operation.signal,
+      true,
     );
     const path = relativeArtifactPathSchema.parse(
       `frames/${frameIndex}/composed-${verified.digest}.png`,
@@ -67,9 +71,9 @@ export class FrameRenderService {
           bytes: new Uint8Array(verified.bytes),
           kind: "image",
           path,
-          task_id: input.task_id,
+          task_id: snapshot.task_id,
         },
-        signal,
+        operation.signal,
       ),
     );
     if (
@@ -77,7 +81,7 @@ export class FrameRenderService {
       record.path !== path ||
       record.sha256 !== verified.digest ||
       record.size !== verified.bytes.byteLength ||
-      record.task_id !== input.task_id
+      record.task_id !== snapshot.task_id
     ) {
       throw new TypeError("Frame artifact publication is invalid");
     }
@@ -86,7 +90,7 @@ export class FrameRenderService {
       id: intended.id,
       kind: "image",
       schema_version: 1,
-      task_id: input.task_id,
+      task_id: snapshot.task_id,
     });
   }
 }

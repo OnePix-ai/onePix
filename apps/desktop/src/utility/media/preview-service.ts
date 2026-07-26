@@ -3,7 +3,6 @@ import type {
   RenderUseCaseRequest,
 } from "@onepix/application";
 import {
-  previewCreateInputSchema,
   renderBridgeTerminalSchema,
   renderRequestedPayloadSchema,
   utilityCommandSchema,
@@ -22,6 +21,7 @@ import type { RenderRequest, RenderResult } from "@onepix/media";
 
 import {
   TemplateRenderService,
+  preparePreviewRenderOperation,
   type TemplateRenderServiceDependencies,
   type VerifiedTemplateRender,
 } from "./template-render-service.js";
@@ -328,6 +328,7 @@ export interface PreviewServiceDependencies {
     execute(
       input: RenderUseCaseRequest,
       signal: AbortSignal,
+      prepared?: boolean,
     ): Promise<VerifiedTemplateRender>;
   };
 }
@@ -338,6 +339,7 @@ export class PreviewService {
     execute(
       input: RenderUseCaseRequest,
       signal: AbortSignal,
+      prepared?: boolean,
     ): Promise<VerifiedTemplateRender>;
   };
 
@@ -362,19 +364,12 @@ export class PreviewService {
     input: RenderUseCaseRequest,
     signal: AbortSignal,
   ): Promise<PreviewRef> {
-    if (input.purpose !== "preview") {
-      throw new TypeError("PreviewService accepts preview renders only");
-    }
-    const intent = previewCreateInputSchema.parse({
-      bundle: input.bundle,
-      expected_canvas: input.expected_canvas,
-      parameters: input.parameters,
-      resource_grants: input.resource_grants,
-      task_id: input.task_id,
-    });
+    const operation = preparePreviewRenderOperation(input, signal);
+    const intent = operation.input;
     const { bytes, digest } = await this.#templateRenderer.execute(
-      { ...input, ...intent },
-      signal,
+      operation.input,
+      operation.signal,
+      true,
     );
     const path = relativeArtifactPathSchema.parse(
       `previews/${digest}.png`,
@@ -387,7 +382,7 @@ export class PreviewService {
           path,
           task_id: intent.task_id,
         },
-        signal,
+        operation.signal,
       ),
     );
     if (
