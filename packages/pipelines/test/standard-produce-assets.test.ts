@@ -26,6 +26,16 @@ import {
 
 const taskId = "task_standard";
 const otherTaskId = "task_other";
+const planningStateFailure = {
+  code: "WORKFLOW_FAILED",
+  message: "Standard planning state is invalid",
+  retryable: false,
+} as const;
+const frameProductionFailure = {
+  code: "WORKFLOW_FAILED",
+  message: "Standard frame production failed",
+  retryable: false,
+} as const;
 const template = templateBundleRefSchema.parse({
   digest: "a".repeat(64),
   id: "onepix.1080x1920.image-default",
@@ -74,6 +84,21 @@ function artifact(
     schema_version: 1,
     task_id: owner,
   });
+}
+
+function segmentPublication(
+  job: Extract<MediaJob, { readonly kind: "segment" }>,
+  probe: NormalizedProbe,
+) {
+  return {
+    artifact: artifactRefSchema.parse({
+      ...job.output,
+      digest: "f".repeat(64),
+    }),
+    path: "frames/0/segment.mp4",
+    probe,
+    size: 400,
+  };
 }
 
 const directSpeechDescriptor: StandardCapabilityDescriptor = {
@@ -129,6 +154,7 @@ interface ContextOptions {
   readonly concurrency?: number;
   readonly frameCount?: number;
   readonly speechWorkflow?: boolean;
+  readonly speechWorkflowId?: boolean;
   readonly visualProvider?: string;
   readonly visualWorkflow?: boolean;
 }
@@ -142,7 +168,9 @@ function contextFixture(options: ContextOptions = {}): StandardContextV1 {
       selection: {
         model_id: "audio-reviewed",
         provider_id: "runninghub",
-        workflow_id: "workflow.audio.reviewed",
+        ...(options.speechWorkflowId === false
+          ? {}
+          : { workflow_id: "workflow.audio.reviewed" }),
       },
     }
     : { mode: "local" as const };
@@ -202,13 +230,16 @@ function contextFixture(options: ContextOptions = {}): StandardContextV1 {
         template_params: null,
         tts_inference_mode: speech.mode,
         tts_speed: 1.2,
-        tts_workflow: options.speechWorkflow ? "workflow.audio.reviewed" : null,
+        tts_workflow: options.speechWorkflow && options.speechWorkflowId !== false
+          ? "workflow.audio.reviewed"
+          : null,
         video_fps: 30,
         voice_id: "zh-CN-YunjianNeural",
       },
       frames: Array.from({ length: frameCount }, (_, index) => ({
         audio_path: null,
         composed_image_path: null,
+        created_at: "2026-07-26T09:10:11.000Z",
         duration: 0,
         image_path: null,
         image_prompt: category === "static" ? null : `Visual ${index}`,
@@ -234,6 +265,56 @@ function contextFixture(options: ContextOptions = {}): StandardContextV1 {
   });
 }
 
+function withFrameState(
+  context: StandardContextV1,
+  overrides: Readonly<Record<string, unknown>>,
+): StandardContextV1 {
+  const storyboard = context.storyboard!;
+  return standardContextSchema.parse({
+    ...context,
+    storyboard: {
+      ...storyboard,
+      frames: [
+        { ...storyboard.frames[0], ...overrides },
+        ...storyboard.frames.slice(1),
+      ],
+    },
+  });
+}
+
+function withFutureState(
+  context: StandardContextV1,
+  contextOverrides: Readonly<Record<string, unknown>>,
+  storyboardOverrides: Readonly<Record<string, unknown>> = {},
+): StandardContextV1 {
+  return standardContextSchema.parse({
+    ...context,
+    ...contextOverrides,
+    storyboard: {
+      ...context.storyboard,
+      ...storyboardOverrides,
+    },
+  });
+}
+
+function withConfigState(
+  context: StandardContextV1,
+  configOverrides: Readonly<Record<string, unknown>>,
+  storyboardOverrides: Readonly<Record<string, unknown>> = {},
+): StandardContextV1 {
+  return standardContextSchema.parse({
+    ...context,
+    storyboard: {
+      ...context.storyboard,
+      ...storyboardOverrides,
+      config: {
+        ...context.storyboard!.config,
+        ...configOverrides,
+      },
+    },
+  });
+}
+
 function frameIndex(value: unknown): number {
   if (
     value === null ||
@@ -247,11 +328,17 @@ function frameIndex(value: unknown): number {
 }
 
 interface HarnessOptions {
+  readonly cancel?: StandardServices["assets"]["cancelWorkflow"];
   readonly collect?: StandardServices["assets"]["collectWorkflow"];
   readonly descriptor?: (
     request: StandardCapabilityResolveRequest,
   ) => StandardCapabilityDescriptor;
   readonly owner?: string;
+  readonly register?: PipelineStepRuntime["registerExternalTaskRef"];
+  readonly segmentResult?: (
+    job: Extract<MediaJob, { readonly kind: "segment" }>,
+    index: number,
+  ) => unknown | Promise<unknown>;
   readonly speechStarted?: (index: number) => Promise<void>;
 }
 
@@ -270,9 +357,10 @@ function createHarness(options: HarnessOptions = {}) {
 
   const services: StandardServices = {
     assets: {
-      async cancelWorkflow(request) {
+      async cancelWorkflow(request, signal) {
         cancellations.push(request);
         operations.push(`cancel:${frameIndex(request.request.parameters)}`);
+        await options.cancel?.(request, signal);
       },
       async collectWorkflow(request, signal) {
         collections.push(request);
@@ -412,10 +500,18 @@ function createHarness(options: HarnessOptions = {}) {
           ? 0
           : Number.parseInt(speechId.slice(-2), 36) - 10;
         operations.push(`segment:${index}`);
+        if (options.segmentResult !== undefined) {
+          return await options.segmentResult(job, index) as Awaited<
+            ReturnType<StandardServices["media"]["segment"]>
+          >;
+        }
         return {
-          artifact: artifact(40 + index, "video", owner),
+          artifact: artifactRefSchema.parse({
+            ...job.output,
+            digest: (40 + index).toString(16).padStart(64, "0"),
+          }),
           path: `frames/${index}/segment.mp4`,
-          probe: segmentProbe(index === 0 ? 1.5 : 2.25),
+          probe: segmentProbe(job.duration_ms / 1_000 + 0.1),
           size: 400 + index,
         };
       },
@@ -443,6 +539,10 @@ function createHarness(options: HarnessOptions = {}) {
     externalTaskRef: (key) => registered.get(key),
     registerExternalTaskRef: async (key, value) => {
       operations.push(`register:${key}`);
+      if (options.register !== undefined) {
+        await options.register(key, value);
+        return;
+      }
       registered.set(key, value);
     },
     taskId,
@@ -501,7 +601,184 @@ async function waitFor(predicate: () => boolean): Promise<void> {
   throw new Error("Timed out waiting for frame production");
 }
 
+function deferred() {
+  let reject!: (reason?: unknown) => void;
+  let resolve!: () => void;
+  const promise = new Promise<void>((resolvePromise, rejectPromise) => {
+    reject = rejectPromise;
+    resolve = resolvePromise;
+  });
+  return { promise, reject, resolve };
+}
+
 describe("Standard produce_assets", () => {
+  it.each([
+    ["audio path", { audio_path: "frames/0/already.wav" }],
+    ["composed path", { composed_image_path: "frames/0/already.png" }],
+    ["image path", { image_path: "frames/0/already.png" }],
+    ["video path", { video_path: "frames/0/already.mp4" }],
+    ["segment path", { video_segment_path: "frames/0/already.mp4" }],
+    ["duration", { duration: 0.5 }],
+    ["media type", { media_type: "video" }],
+  ])("rejects initialized frames with dirty %s before capability use", async (_label, dirty) => {
+    const harness = createHarness();
+    const context = withFrameState(contextFixture({ frameCount: 1 }), dirty);
+
+    await expect(produceAssets(
+      context,
+      harness.services,
+      new AbortController().signal,
+      harness.runtime,
+    )).rejects.toEqual(planningStateFailure);
+    expect(harness.resolveRequests).toEqual([]);
+    expect(harness.operations).toEqual([]);
+  });
+
+  it.each([
+    ["final video", { final_video: artifact(90, "video") }, {}],
+    ["final probe", { final_probe: segmentProbe(1) }, {}],
+    ["inventory", {
+      inventory: [{
+        artifact: artifact(91, "audio"),
+        frame_index: 0,
+        operation: "speech",
+        path: "frames/0/already.wav",
+        size_bytes: 1,
+      }],
+    }, {}],
+    ["progress", { progress: { completed_work: 1, total_work: 1 } }, {}],
+    ["warnings", {
+      warnings: [{
+        code: "PERSISTENCE_WARNING",
+        message: "Storyboard could not be saved",
+        retryable: true,
+        target: "storyboard",
+      }],
+    }, {}],
+    ["final path", {}, { final_video_path: "final/already.mp4" }],
+    ["completion time", {}, { completed_at: "2026-07-26T09:10:11.000Z" }],
+    ["total duration", {}, { total_duration: 1 }],
+    ["content metadata", {}, {
+      content_metadata: {
+        author: null,
+        cover_url: null,
+        genre: null,
+        publication_year: null,
+        subtitle: null,
+        summary: null,
+        title: "Already final",
+      },
+    }],
+    ["storyboard creation time", {}, { created_at: "2026-07-26T09:10:11.000Z" }],
+  ] as const)(
+    "rejects future or partial initialized state with %s",
+    async (_label, contextOverrides, storyboardOverrides) => {
+      const harness = createHarness();
+      const context = withFutureState(
+        contextFixture({ category: "static", frameCount: 1 }),
+        contextOverrides,
+        storyboardOverrides,
+      );
+
+      await expect(produceAssets(
+        context,
+        harness.services,
+        new AbortController().signal,
+        harness.runtime,
+      )).rejects.toEqual(planningStateFailure);
+      expect(harness.resolveRequests).toEqual([]);
+      expect(harness.operations).toEqual([]);
+    },
+  );
+
+  it("rejects Storyboard config, template, and input mismatches before capability use", async () => {
+    const base = contextFixture({ frameCount: 1 });
+    const configMismatches = [
+      { task_id: otherTaskId },
+      { frame_template: "template.other" },
+      { media_width: 720 },
+      { media_height: 1280 },
+      { media_workflow: "workflow.image.other" },
+      { max_image_prompt_words: 59 },
+      { min_image_prompt_words: 29 },
+      { max_narration_words: 1 },
+      { min_narration_words: 1 },
+      { n_storyboard: 2 },
+      { ref_audio: "res_0123456789abcdefghijklmnop" },
+      { template_params: { unexpected: true } },
+      { api_video_params: { caption_color: "black" } },
+      { tts_inference_mode: "workflow" },
+      { tts_speed: 0.8 },
+      { tts_workflow: "workflow.audio.other" },
+      { video_fps: 24 },
+      { voice_id: "other-voice" },
+    ];
+    const mismatches = [
+      ...configMismatches.map((config) => withConfigState(base, config)),
+      withConfigState(base, {}, { title: "Other title" }),
+      standardContextSchema.parse({
+        ...base,
+        template: {
+          ...base.template,
+          canvas: { height: 1920, width: 720 },
+        },
+      }),
+      standardContextSchema.parse({
+        ...base,
+        input: {
+          ...base.input,
+          visual: { ...base.input.visual, max_prompt_words: 59 },
+        },
+      }),
+    ];
+
+    for (const context of mismatches) {
+      const harness = createHarness();
+      await expect(produceAssets(
+        context,
+        harness.services,
+        new AbortController().signal,
+        harness.runtime,
+      )).rejects.toEqual(planningStateFailure);
+      expect(harness.resolveRequests).toEqual([]);
+      expect(harness.operations).toEqual([]);
+    }
+  });
+
+  it("rejects workflow speech without a registered workflow identity before capability use", async () => {
+    const providerDirectSpeech: StandardCapabilityDescriptor = {
+      adapter: { id: "runninghub", version: "1.0.0" },
+      execution: "direct",
+      media_kind: "audio",
+      registry_identity: null,
+      runninghub_eligible: false,
+      selection: {
+        model_id: "audio-reviewed",
+        provider_id: "runninghub",
+      },
+      supports_cancel: false,
+    };
+    const harness = createHarness({
+      descriptor: (request) => request.media_kind === "audio"
+        ? providerDirectSpeech
+        : directVisualDescriptor(request.media_kind),
+    });
+
+    await expect(produceAssets(
+      contextFixture({
+        category: "static",
+        frameCount: 1,
+        speechWorkflow: true,
+        speechWorkflowId: false,
+      }),
+      harness.services,
+      new AbortController().signal,
+      harness.runtime,
+    )).rejects.toEqual(planningStateFailure);
+    expect(harness.resolveRequests).toEqual([]);
+    expect(harness.operations).toEqual([]);
+  });
+
   it("produces ordered image frames, canonical segments, progress, and immutable context", async () => {
     const harness = createHarness();
     const result = await produceAssets(
@@ -533,7 +810,7 @@ describe("Standard produce_assets", () => {
       {
         audio_path: "frames/0/speech.wav",
         composed_image_path: "frames/0/composed.png",
-        duration: 1.5,
+        duration: 1.1,
         image_path: "frames/0/visual.png",
         video_path: null,
         video_segment_path: "frames/0/segment.mp4",
@@ -541,13 +818,13 @@ describe("Standard produce_assets", () => {
       {
         audio_path: "frames/1/speech.wav",
         composed_image_path: "frames/1/composed.png",
-        duration: 2.25,
+        duration: 2.1,
         image_path: "frames/1/visual.png",
         video_path: null,
         video_segment_path: "frames/1/segment.mp4",
       },
     ]);
-    expect(result.storyboard?.total_duration).toBe(3.75);
+    expect(result.storyboard?.total_duration).toBe(3.2);
     expect(result.inventory.map(({ frame_index, operation }) => [
       frame_index,
       operation,
@@ -681,6 +958,52 @@ describe("Standard produce_assets", () => {
   });
 
   it.each([true, false])(
+    "cleans up post-submit registration cancellation when cancel support=%s",
+    async (supportsCancel) => {
+      const controller = new AbortController();
+      const registrationEntered = deferred();
+      const registrationRelease = deferred();
+      const harness = createHarness({
+        cancel: async () => {
+          throw new Error("cleanup failure must be suppressed");
+        },
+        descriptor: (request) => request.media_kind === "audio"
+          ? workflowDescriptor("audio", "runninghub", supportsCancel)
+          : directVisualDescriptor(request.media_kind),
+        register: async () => {
+          registrationEntered.resolve();
+          await registrationRelease.promise;
+        },
+      });
+      const execution = produceAssets(
+        contextFixture({ category: "static", frameCount: 1, speechWorkflow: true }),
+        harness.services,
+        controller.signal,
+        harness.runtime,
+      );
+
+      await registrationEntered.promise;
+      controller.abort();
+      registrationRelease.reject(new DOMException("Aborted", "AbortError"));
+
+      await expect(execution).rejects.toEqual({
+        code: "TASK_CANCELLED",
+        message: "Pipeline execution cancelled",
+        retryable: false,
+      });
+      expect(harness.collections).toEqual([]);
+      expect(harness.cancellations).toHaveLength(supportsCancel ? 1 : 0);
+      if (supportsCancel) {
+        expect(harness.cancellations[0]).toEqual({
+          external_task_ref: "job_speech_0",
+          request: harness.submissions[0],
+        });
+        expect(harness.cancellations[0]!.request).toBe(harness.submissions[0]);
+      }
+    },
+  );
+
+  it.each([true, false])(
     "normalizes workflow cancellation and cancel support=%s",
     async (supportsCancel) => {
       const controller = new AbortController();
@@ -794,4 +1117,57 @@ describe("Standard produce_assets", () => {
     )).rejects.toThrow();
     expect(harness.operations).toEqual(["speech:0"]);
   });
+
+  it("rejects a segment artifact whose identity differs from the retained plan output", async () => {
+    const harness = createHarness({
+      segmentResult: (job) => ({
+        ...segmentPublication(job, segmentProbe(job.duration_ms / 1_000)),
+        artifact: artifact(99, "video"),
+      }),
+    });
+
+    await expect(produceAssets(
+      contextFixture({ category: "static", frameCount: 1 }),
+      harness.services,
+      new AbortController().signal,
+      harness.runtime,
+    )).rejects.toEqual(frameProductionFailure);
+    expect(harness.segmentJobs).toHaveLength(1);
+  });
+
+  it.each([
+    ["zero duration", segmentProbe(0)],
+    ["audio only", {
+      format: { duration: 1, format_name: "mp4" },
+      streams: [segmentProbe(1).streams[0]!],
+    }],
+    ["empty streams", {
+      format: { duration: 1, format_name: "mp4" },
+      streams: [],
+    }],
+    ["noncanonical codec", {
+      ...segmentProbe(1),
+      streams: segmentProbe(1).streams.map((stream) =>
+        stream.codec_type === "video"
+          ? { ...stream, codec_name: "hevc" }
+          : stream,
+      ),
+    }],
+    ["duration mismatch", segmentProbe(1.201)],
+  ] satisfies readonly (readonly [string, NormalizedProbe])[])(
+    "rejects %s segment probe evidence against the retained plan",
+    async (_label, probe) => {
+      const harness = createHarness({
+        segmentResult: (job) => segmentPublication(job, probe),
+      });
+
+      await expect(produceAssets(
+        contextFixture({ category: "static", frameCount: 1 }),
+        harness.services,
+        new AbortController().signal,
+        harness.runtime,
+      )).rejects.toEqual(frameProductionFailure);
+      expect(harness.segmentJobs).toHaveLength(1);
+    },
+  );
 });

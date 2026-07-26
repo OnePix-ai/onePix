@@ -49,6 +49,8 @@ export const canonicalVideo = Object.freeze({
   videoCodec: "libx264",
 } as const);
 
+export const canonicalDurationToleranceMs = 200;
+
 export const canonicalVideoSchema = z
   .object({
     audioCodec: z.literal(canonicalVideo.audioCodec),
@@ -62,8 +64,26 @@ export const canonicalVideoSchema = z
   })
   .strict();
 
-function isCanonicalProbe(probe: NormalizedProbe): boolean {
-  if (probe.streams.length !== 2) {
+export function isCanonicalVideoProbe(
+  probe: NormalizedProbe,
+  expectation: {
+    readonly audio_channels?: 1 | 2;
+    readonly duration_ms?: number;
+  } = {},
+): boolean {
+  if (
+    probe.format.duration <= 0 ||
+    probe.streams.length !== 2 ||
+    (
+      expectation.duration_ms !== undefined &&
+      (
+        !Number.isSafeInteger(expectation.duration_ms) ||
+        expectation.duration_ms <= 0 ||
+        Math.abs(probe.format.duration * 1_000 - expectation.duration_ms) >
+          canonicalDurationToleranceMs
+      )
+    )
+  ) {
     return false;
   }
   const video = probe.streams.find((stream) => stream.codec_type === "video");
@@ -75,7 +95,11 @@ function isCanonicalProbe(probe: NormalizedProbe): boolean {
     video.r_frame_rate === "30/1" &&
     audio?.codec_name === canonicalVideo.audioCodec &&
     audio.sample_rate === canonicalVideo.audioRate &&
-    (audio.channels === 1 || audio.channels === 2)
+    (
+      expectation.audio_channels === undefined
+        ? audio.channels === 1 || audio.channels === 2
+        : audio.channels === expectation.audio_channels
+    )
   );
 }
 
@@ -96,7 +120,7 @@ export function deriveConcatPolicy(
     ? 2
     : 1;
   const operation =
-    segments.length === 1 && isCanonicalProbe(segments[0]!.probe)
+    segments.length === 1 && isCanonicalVideoProbe(segments[0]!.probe)
       ? "copy_canonical_segment"
       : "normalize_and_concat";
   return { audio_channels, duration_ms, operation };

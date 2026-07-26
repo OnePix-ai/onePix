@@ -2,6 +2,7 @@ import { describe, expect, test } from "vitest";
 
 import {
   canonicalVideo,
+  isCanonicalVideoProbe,
   mediaJobSchema,
   m3Limits,
   normalizedProbeSchema,
@@ -52,6 +53,34 @@ const canonicalProbe: NormalizedProbe = {
 };
 
 describe("M3 media planning", () => {
+  test("shares canonical positive MP4 and duration tolerance policy", () => {
+    expect(isCanonicalVideoProbe(canonicalProbe, {
+      audio_channels: 1,
+      duration_ms: 1_000,
+    })).toBe(true);
+    expect(isCanonicalVideoProbe({
+      ...canonicalProbe,
+      format: { ...canonicalProbe.format, duration: 1.2 },
+    }, {
+      audio_channels: 1,
+      duration_ms: 1_000,
+    })).toBe(true);
+    expect(isCanonicalVideoProbe({
+      ...canonicalProbe,
+      format: { ...canonicalProbe.format, duration: 1.201 },
+    }, {
+      audio_channels: 1,
+      duration_ms: 1_000,
+    })).toBe(false);
+    expect(isCanonicalVideoProbe({
+      ...canonicalProbe,
+      format: { ...canonicalProbe.format, duration: 0 },
+    }, {
+      audio_channels: 1,
+      duration_ms: 1,
+    })).toBe(false);
+  });
+
   test("allows image only for the generic intended download artifact", () => {
     expect(
       mediaJobSchema.parse({

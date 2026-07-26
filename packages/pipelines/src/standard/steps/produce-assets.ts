@@ -11,9 +11,11 @@ import {
 } from "@onepix/domain";
 import {
   imageSummarySchema,
+  isCanonicalVideoProbe,
   m3Limits,
   normalizedProbeSchema,
   planSegment,
+  type MediaJob,
   type NormalizedProbe,
 } from "@onepix/media";
 import {
@@ -53,8 +55,9 @@ import {
   type StandardWorkflowPublishedArtifact,
 } from "../services.js";
 import {
-  parseStandardSetupContext,
+  parseStandardInitializedContext,
   standardPlanningStateFailure,
+  type StandardInitializedContext,
   type StandardSetupContext,
 } from "./state.js";
 
@@ -200,31 +203,16 @@ function segmentArtifact(
   };
 }
 
-function parseProductionContext(
-  value: unknown,
-  runtime: PipelineStepRuntime,
-): StandardSetupContext & { readonly storyboard: NonNullable<StandardContextV1["storyboard"]> } {
-  const context = parseStandardSetupContext(value);
-  const storyboard = context.storyboard;
-  if (
-    storyboard === null ||
-    context.task_id !== runtime.taskId ||
-    storyboard.config.task_id !== runtime.taskId ||
-    storyboard.frames.length !== context.narrations.length ||
-    context.inventory.length !== 0
-  ) {
-    throw standardPlanningStateFailure;
-  }
-  for (const [index, frame] of storyboard.frames.entries()) {
-    if (
-      frame.index !== index ||
-      frame.narration !== context.narrations[index] ||
-      frame.image_prompt !== context.visual_prompts[index]
-    ) {
-      throw standardPlanningStateFailure;
-    }
-  }
-  return { ...context, storyboard };
+function matchesSegmentOutput(
+  artifact: ArtifactRef,
+  job: Extract<MediaJob, { readonly kind: "segment" }>,
+): boolean {
+  return (
+    artifact.schema_version === job.output.schema_version &&
+    artifact.task_id === job.output.task_id &&
+    artifact.kind === job.output.kind &&
+    artifact.id === job.output.id
+  );
 }
 
 function visualSelection(
@@ -350,6 +338,7 @@ async function collectWorkflow(
   let externalRef = saved === undefined
     ? undefined
     : parseOrFail(opaqueExternalTaskRefSchema, saved);
+  let requiresRegistration = false;
 
   if (externalRef === undefined) {
     const submission = parseOrFail(
@@ -363,10 +352,13 @@ async function collectWorkflow(
       throw frameProductionFailure;
     }
     externalRef = submission.external_task_ref;
-    await runtime.registerExternalTaskRef(key, externalRef);
+    requiresRegistration = true;
   }
 
   try {
+    if (requiresRegistration) {
+      await runtime.registerExternalTaskRef(key, externalRef);
+    }
     return parseWorkflowPublished(
       await services.assets.collectWorkflow({
         external_task_ref: externalRef,
@@ -523,9 +515,7 @@ async function completeUnit(
 }
 
 async function produceFrame(
-  context: StandardSetupContext & {
-    readonly storyboard: NonNullable<StandardContextV1["storyboard"]>;
-  },
+  context: StandardInitializedContext,
   frame: StoryboardFrame,
   descriptors: {
     readonly speech: StandardCapabilityDescriptor;
@@ -572,16 +562,26 @@ async function produceFrame(
   const segmentVisual = context.template_category === "video"
     ? visual?.artifact
     : composed.artifact;
+  const segmentJob = planSegment({
+    duration: speech.probe.format.duration,
+    output: segmentArtifact(frame.index, context.task_id),
+    speech: speech.artifact,
+    ...(segmentVisual === undefined ? {} : { visual: segmentVisual }),
+  });
   const segment = parseMeasured(
-    await services.media.segment(planSegment({
-      duration: speech.probe.format.duration,
-      output: segmentArtifact(frame.index, context.task_id),
-      speech: speech.artifact,
-      ...(segmentVisual === undefined ? {} : { visual: segmentVisual }),
-    }), signal),
+    await services.media.segment(segmentJob, signal),
     context.task_id,
     ["video"],
   );
+  if (
+    !matchesSegmentOutput(segment.artifact, segmentJob) ||
+    !isCanonicalVideoProbe(segment.probe, {
+      audio_channels: segmentJob.audio_channels,
+      duration_ms: segmentJob.duration_ms,
+    })
+  ) {
+    throw frameProductionFailure;
+  }
   await completeUnit(progress, runtime);
 
   const completedFrame: StoryboardFrame = {
@@ -616,7 +616,7 @@ export async function produceAssets(
   runtime: PipelineStepRuntime,
 ): Promise<StandardContextV1> {
   try {
-    const context = parseProductionContext(contextValue, runtime);
+    const context = parseStandardInitializedContext(contextValue, runtime);
     const descriptors = await resolveCapabilities(context, services, signal);
     const dynamic = context.template_category !== "static";
     const totalWork = context.storyboard.frames.length * (dynamic ? 5 : 4);

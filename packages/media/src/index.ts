@@ -9,7 +9,9 @@ export { imageSummarySchema, type ImageSummary } from "./contracts/image.js";
 export {
   canonicalVideo,
   canonicalVideoSchema,
+  canonicalDurationToleranceMs,
   intendedArtifactSchema,
+  isCanonicalVideoProbe,
   mediaJobSchema,
   type CanonicalVideo,
   type IntendedArtifact,
