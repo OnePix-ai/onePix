@@ -4,10 +4,10 @@ const credentialKeyPattern =
   /(?:^|[^A-Za-z0-9_-])([A-Za-z][A-Za-z0-9_-]{0,63})\s*[:=]/gu;
 const secretQueryParameterPattern =
   /[?&](?:x-(?:amz|goog)-(?:credential|security-token|signature)|(?:set-)?cookie|api[_-]?key|access[_-]?key|access[_-]?token|auth|authorization|client[_-]?secret|credential|key|password|security[_-]?token|secret|sig|signature|token)=/iu;
-const basicCredentialPattern =
-  /\bbasic\s+(?:[A-Za-z0-9+/]{12,}={0,2}|[A-Za-z0-9+/]{4,}={1,2})(?=$|[\s,;|}])/iu;
-const bearerCredentialPattern =
-  /\bbearer\s+[A-Za-z0-9._~+/=-]{8,}(?=$|[\s,;|}])/iu;
+const basicCredentialCandidatePattern =
+  /\bbasic\s+([A-Za-z0-9+/]+={0,2})(?=$|[\s,;|}])/giu;
+const bearerCredentialCandidatePattern =
+  /\bbearer\s+([A-Za-z0-9._~+/=-]+)(?=$|[\s,;|}])/giu;
 const compactJwtPattern =
   /\b[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\b/u;
 const providerCredentialPattern =
@@ -67,6 +67,25 @@ function containsCredentialAssignment(value: string): boolean {
   return false;
 }
 
+function containsBasicCredential(value: string): boolean {
+  for (const match of value.matchAll(basicCredentialCandidatePattern)) {
+    const encoded = match[1];
+    if (encoded === undefined || encoded.length % 4 === 1) continue;
+    try {
+      if (globalThis.atob(encoded).includes(":")) return true;
+    } catch {}
+  }
+  return false;
+}
+
+function containsBearerCredential(value: string): boolean {
+  for (const match of value.matchAll(bearerCredentialCandidatePattern)) {
+    const token = match[1]?.replace(/\.+$/u, "");
+    if (token !== undefined && /[^A-Za-z]/u.test(token)) return true;
+  }
+  return false;
+}
+
 function containsDisallowedUriShape(value: string): boolean {
   for (const match of value.matchAll(uriShapePattern)) {
     const scheme = match[1]?.toLowerCase();
@@ -79,8 +98,8 @@ function containsDisallowedUriShape(value: string): boolean {
 
 function unsafeString(value: string): boolean {
   return (
-    basicCredentialPattern.test(value) ||
-    bearerCredentialPattern.test(value) ||
+    containsBasicCredential(value) ||
+    containsBearerCredential(value) ||
     compactJwtPattern.test(value) ||
     providerCredentialPattern.test(value) ||
     containsCredentialAssignment(value) ||

@@ -259,6 +259,30 @@ describe("Standard Pipeline contracts", () => {
     ).storyboard).toMatchObject(storyboard);
   });
 
+  it.each([
+    ["narration", "Basic introduction", (storyboard: ReturnType<typeof storyboardFixture>) => ({
+      ...storyboard,
+      frames: [{ ...storyboard.frames[0]!, narration: "Basic introduction" }],
+    })],
+    ["title", "bearer instrument", (storyboard: ReturnType<typeof storyboardFixture>) => ({
+      ...storyboard,
+      title: "bearer instrument",
+    })],
+    ["visual prompt", "Basic visualization", (storyboard: ReturnType<typeof storyboardFixture>) => ({
+      ...storyboard,
+      frames: [{ ...storyboard.frames[0]!, image_prompt: "Basic visualization" }],
+    })],
+  ] as const)(
+    "accepts ordinary credential-like prose in Storyboard %s: %s",
+    (_field, _phrase, mutate) => {
+      const storyboard = mutate(storyboardFixture());
+
+      expect(standardContextSchema.parse(
+        contextFixture(input, { storyboard }),
+      ).storyboard).toMatchObject(storyboard);
+    },
+  );
+
   it.each(unsafeStoryboardCases)(
     "rejects a Standard-unsafe Storyboard in context: %s",
     (_label, makeStoryboard) => {

@@ -161,7 +161,7 @@ describe("Standard Application contracts", () => {
       endpoints: ["https://example.test/render?page=1", "wss://example.test/events"],
       model_id: "flux-1-dev",
       output: "frames/000/composed.png",
-      phrases: ["Basic training", "bearer of the news"],
+      phrases: ["Basic introduction", "bearer instrument"],
       resource_id: musicRef.id,
     };
 
