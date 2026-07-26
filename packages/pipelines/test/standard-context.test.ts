@@ -1,0 +1,158 @@
+import { describe, expect, it } from "vitest";
+
+import { createStandardInput } from "@onepix/application";
+import { artifactRefSchema, templateBundleRefSchema } from "@onepix/domain";
+
+import {
+  splitFixedText,
+  StandardProgress,
+  standardContextSchema,
+  standardOutputSchema,
+} from "../src/index.js";
+
+const taskId = "task_standard";
+const template = templateBundleRefSchema.parse({
+  digest: "a".repeat(64),
+  id: "onepix.1080x1920.image-default",
+  version: "1.0.0",
+});
+const finalVideo = artifactRefSchema.parse({
+  digest: "b".repeat(64),
+  id: "art_0123456789abcdefghijklmnop",
+  kind: "video",
+  schema_version: 1,
+  task_id: taskId,
+});
+const speech = artifactRefSchema.parse({
+  digest: "c".repeat(64),
+  id: "art_1123456789abcdefghijklmnop",
+  kind: "audio",
+  schema_version: 1,
+  task_id: taskId,
+});
+const input = createStandardInput({
+  schema_version: 1,
+  mode: "fixed",
+  text: "First.",
+}, { defaultTemplate: template });
+const probe = {
+  format: { duration: 1.25, format_name: "mp4" },
+  streams: [
+    { channels: 2, codec_name: "aac", codec_type: "audio", sample_rate: 48_000 },
+    { codec_name: "h264", codec_type: "video", height: 1920, width: 1080 },
+  ],
+};
+
+describe("Standard Pipeline contracts", () => {
+  it("preserves exact fixed splitting compatibility", () => {
+    expect(splitFixedText("  first\nline  \n \n second ", "paragraph"))
+      .toEqual(["  first\nline  ", " second "]);
+    expect(splitFixedText(" first \n\n second ", "line"))
+      .toEqual(["first", "second"]);
+    expect(splitFixedText("First.  第二句！ Last", "sentence"))
+      .toEqual(["First.", "第二句！", "Last"]);
+  });
+
+  it("accepts only strict JSON-safe context with relative paths and bounded generated titles", () => {
+    const context = {
+      schema_version: 1,
+      input,
+      task_id: taskId,
+      workspace_path: "workspaces/task_standard",
+      title: "Generated title",
+      narrations: ["First."],
+      visual_prompts: [null],
+      template_category: "static",
+      storyboard: null,
+      inventory: [],
+      final_video: null,
+      final_probe: null,
+      warnings: [],
+      progress: { completed_work: 0, total_work: 1 },
+    };
+    expect(standardContextSchema.parse(context)).toEqual(context);
+    expect(() => standardContextSchema.parse({ ...context, workspace_path: "/tmp/task" })).toThrow();
+    expect(() => standardContextSchema.parse({ ...context, abort: new AbortController().signal })).toThrow();
+    expect(() => standardContextSchema.parse({ ...context, callback: () => undefined })).toThrow();
+    expect(() => standardContextSchema.parse({ ...context, title: "x".repeat(16) })).toThrow();
+  });
+
+  it("requires a unique, deterministic artifact inventory and fixed redacted warnings", () => {
+    const base = {
+      schema_version: 1,
+      task_id: taskId,
+      pipeline: { id: "standard", version: "1.0.0" },
+      final_video: finalVideo,
+      storyboard: {
+        config: {
+          api_video_params: null,
+          frame_template: "1080x1920/default.html",
+          max_image_prompt_words: 60,
+          max_narration_words: 20,
+          media_height: 1920,
+          media_width: 1080,
+          media_workflow: null,
+          min_image_prompt_words: 30,
+          min_narration_words: 5,
+          n_storyboard: 1,
+          ref_audio: null,
+          task_id: taskId,
+          template_params: null,
+          tts_inference_mode: "local",
+          tts_speed: 1.2,
+          tts_workflow: null,
+          video_fps: 30,
+          voice_id: "zh-CN-YunjianNeural",
+        },
+        content_metadata: null,
+        final_video_path: "final/video.mp4",
+        frames: [],
+        title: "Final title",
+        total_duration: 1.25,
+      },
+      duration_seconds: 1.25,
+      size_bytes: 512,
+      frame_count: 1,
+      media_summary: probe,
+      inventory: [
+        { artifact: speech, frame_index: 0, operation: "speech", path: "frames/000/audio.wav", size_bytes: 12 },
+        { artifact: finalVideo, frame_index: null, operation: "final", path: "final/video.mp4", size_bytes: 512 },
+      ],
+      warnings: [
+        {
+          code: "PERSISTENCE_WARNING",
+          message: "Task metadata could not be saved",
+          retryable: true,
+          target: "metadata",
+        },
+        {
+          code: "PERSISTENCE_WARNING",
+          message: "Storyboard could not be saved",
+          retryable: true,
+          target: "storyboard",
+        },
+      ],
+    };
+    expect(standardOutputSchema.parse(base)).toMatchObject(base);
+    expect(() => standardOutputSchema.parse({
+      ...base,
+      inventory: [...base.inventory, { ...speech, artifact: speech, frame_index: 0, operation: "visual", path: "frames/000/visual.png", size_bytes: 13 }],
+    })).toThrow();
+    expect(() => standardOutputSchema.parse({
+      ...base,
+      inventory: [...base.inventory].reverse(),
+    })).toThrow();
+    expect(() => standardOutputSchema.parse({
+      ...base,
+      warnings: [{ ...base.warnings[0], message: "storage error: token=secret" }],
+    })).toThrow();
+  });
+
+  it("reports stage-relative completed work without exceeding the total", () => {
+    const progress = new StandardProgress(3);
+    expect([progress.complete(), progress.complete(), progress.complete(), progress.complete()])
+      .toEqual([1 / 3, 2 / 3, 1, 1]);
+    expect(() => new StandardProgress(0)).toThrow(new TypeError("Invalid work total"));
+    expect(() => new StandardProgress(1.5)).toThrow(new TypeError("Invalid work total"));
+  });
+});

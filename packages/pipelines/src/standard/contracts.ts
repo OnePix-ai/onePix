@@ -1,0 +1,170 @@
+import { standardInputSchema, type StandardInputV1 } from "@onepix/application";
+import {
+  artifactRefSchema,
+  pipelineReferenceSchema,
+  relativeArtifactPathSchema,
+  storyboardSchema,
+  taskIdSchema,
+} from "@onepix/domain";
+import { normalizedProbeSchema } from "@onepix/media";
+import { z } from "zod";
+
+const generatedTitleSchema = z.string().refine(
+  (value) => [...value].length <= 15,
+  "Expected at most 15 Unicode code points",
+);
+
+const operationOrder = {
+  speech: 0,
+  visual: 1,
+  composed: 2,
+  segment: 3,
+  concat: 4,
+  final: 5,
+} as const;
+
+const inventoryOperationSchema = z.enum([
+  "speech",
+  "visual",
+  "composed",
+  "segment",
+  "concat",
+  "final",
+]);
+
+export const standardArtifactInventoryItemSchema = z.object({
+  artifact: artifactRefSchema,
+  frame_index: z.number().int().min(0).nullable(),
+  operation: inventoryOperationSchema,
+  path: relativeArtifactPathSchema,
+  size_bytes: z.number().int().min(0),
+}).strict().superRefine((value, context) => {
+  const finalOperation = value.operation === "concat" || value.operation === "final";
+  if (finalOperation !== (value.frame_index === null)) {
+    context.addIssue({ code: "custom", message: "Final operations must not have a frame index" });
+  }
+});
+
+function addInventoryIssues(
+  inventory: readonly z.output<typeof standardArtifactInventoryItemSchema>[],
+  context: z.RefinementCtx,
+) {
+  const ids = new Set<string>();
+  const paths = new Set<string>();
+  let previous: readonly [number, number] | undefined;
+  for (const [index, item] of inventory.entries()) {
+    if (ids.has(item.artifact.id)) {
+      context.addIssue({ code: "custom", message: "Artifact inventory IDs must be unique", path: [index, "artifact", "id"] });
+    }
+    ids.add(item.artifact.id);
+    if (paths.has(item.path)) {
+      context.addIssue({ code: "custom", message: "Artifact inventory paths must be unique", path: [index, "path"] });
+    }
+    paths.add(item.path);
+    const current: readonly [number, number] = [
+      item.frame_index ?? Number.MAX_SAFE_INTEGER,
+      operationOrder[item.operation],
+    ];
+    if (previous !== undefined && (current[0] < previous[0] || current[0] === previous[0] && current[1] <= previous[1])) {
+      context.addIssue({ code: "custom", message: "Artifact inventory must use deterministic frame and operation ordering", path: [index] });
+    }
+    previous = current;
+  }
+}
+
+export const standardWarningSchema = z.union([
+  z.object({
+    code: z.literal("PERSISTENCE_WARNING"),
+    message: z.literal("Task metadata could not be saved"),
+    retryable: z.boolean(),
+    target: z.literal("metadata"),
+  }).strict(),
+  z.object({
+    code: z.literal("PERSISTENCE_WARNING"),
+    message: z.literal("Storyboard could not be saved"),
+    retryable: z.boolean(),
+    target: z.literal("storyboard"),
+  }).strict(),
+]);
+
+const warningsSchema = z.array(standardWarningSchema).superRefine((warnings, context) => {
+  let previous = -1;
+  const seen = new Set<string>();
+  for (const [index, warning] of warnings.entries()) {
+    const current = warning.target === "metadata" ? 0 : 1;
+    if (seen.has(warning.target) || current <= previous) {
+      context.addIssue({ code: "custom", message: "Warnings must be unique and deterministically ordered", path: [index] });
+    }
+    seen.add(warning.target);
+    previous = current;
+  }
+});
+
+const progressSchema = z.object({
+  completed_work: z.number().int().min(0),
+  total_work: z.number().int().positive(),
+}).strict().superRefine((value, context) => {
+  if (value.completed_work > value.total_work) {
+    context.addIssue({ code: "custom", message: "Completed work cannot exceed total work" });
+  }
+});
+
+export const standardContextSchema = z.object({
+  final_probe: normalizedProbeSchema.nullable(),
+  final_video: artifactRefSchema.nullable(),
+  input: standardInputSchema,
+  inventory: z.array(standardArtifactInventoryItemSchema).superRefine(addInventoryIssues),
+  narrations: z.array(z.string().min(1)).max(100),
+  progress: progressSchema,
+  schema_version: z.literal(1),
+  storyboard: storyboardSchema.nullable(),
+  task_id: taskIdSchema,
+  template_category: z.enum(["static", "image", "video"]).nullable(),
+  title: generatedTitleSchema.nullable(),
+  visual_prompts: z.array(z.string().min(1).nullable()).max(100),
+  warnings: warningsSchema,
+  workspace_path: relativeArtifactPathSchema,
+}).strict().superRefine((value, context) => {
+  if (value.narrations.length !== value.visual_prompts.length) {
+    context.addIssue({ code: "custom", message: "Narrations and visual prompts must have equal lengths" });
+  }
+  for (const [index, item] of value.inventory.entries()) {
+    if (item.artifact.task_id !== value.task_id) {
+      context.addIssue({ code: "custom", message: "Inventory artifact must belong to the task", path: ["inventory", index, "artifact", "task_id"] });
+    }
+  }
+  if (value.final_video !== null && value.final_video.task_id !== value.task_id) {
+    context.addIssue({ code: "custom", message: "Final video must belong to the task", path: ["final_video", "task_id"] });
+  }
+});
+
+export const standardOutputSchema = z.object({
+  duration_seconds: z.number().finite().nonnegative(),
+  final_video: artifactRefSchema,
+  frame_count: z.number().int().min(0).max(100),
+  inventory: z.array(standardArtifactInventoryItemSchema).superRefine(addInventoryIssues),
+  media_summary: normalizedProbeSchema,
+  pipeline: pipelineReferenceSchema.refine(
+    (value) => value.id === "standard" && value.version === "1.0.0",
+    "Expected standard@1.0.0",
+  ),
+  schema_version: z.literal(1),
+  size_bytes: z.number().int().min(0),
+  storyboard: storyboardSchema,
+  task_id: taskIdSchema,
+  warnings: warningsSchema,
+}).strict().superRefine((value, context) => {
+  if (value.final_video.task_id !== value.task_id) {
+    context.addIssue({ code: "custom", message: "Final video must belong to the task", path: ["final_video", "task_id"] });
+  }
+  for (const [index, item] of value.inventory.entries()) {
+    if (item.artifact.task_id !== value.task_id) {
+      context.addIssue({ code: "custom", message: "Inventory artifact must belong to the task", path: ["inventory", index, "artifact", "task_id"] });
+    }
+  }
+});
+
+export type StandardContextV1 = z.output<typeof standardContextSchema>;
+export type StandardOutputV1 = z.output<typeof standardOutputSchema>;
+export type StandardWarningV1 = z.output<typeof standardWarningSchema>;
+export type StandardInput = StandardInputV1;

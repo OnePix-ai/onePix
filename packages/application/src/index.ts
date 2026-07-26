@@ -36,6 +36,16 @@ export {
   capabilitySelectionSchema,
   type CapabilitySelection,
 } from "./capability.js";
+export {
+  createStandardInput,
+  standardDraftInputSchema,
+  standardGenerateConfigurationSchema,
+  standardInputSchema,
+  type CreateStandardInputOptions,
+  type StandardDraftInputV1,
+  type StandardGenerateInputV1,
+  type StandardInputV1,
+} from "./standard/index.js";
 export type {
   MediaProcessOptions,
   MediaUseCaseBudget,
