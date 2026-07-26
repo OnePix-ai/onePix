@@ -32,6 +32,10 @@ export {
   requestSha256Schema,
 } from "./ports.js";
 export { sanitizeJsonObject, sanitizeJsonValue } from "./sanitize.js";
+export {
+  capabilitySelectionSchema,
+  type CapabilitySelection,
+} from "./capability.js";
 export type {
   MediaProcessOptions,
   MediaUseCaseBudget,
