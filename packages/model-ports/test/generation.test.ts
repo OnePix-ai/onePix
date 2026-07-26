@@ -261,6 +261,10 @@ describe("provider-neutral generation contracts", () => {
       "write to /private/render.mp4",
       "write to C:\\private\\render.mp4",
       "write to \\\\server\\share\\render.mp4",
+      "prefix:/private/render.mp4",
+      "prefix:C:/private/render.mp4",
+      "prefix:C:\\private\\render.mp4",
+      "prefix:\\\\server\\share\\render.mp4",
     ] as const;
 
     for (const value of unsafeValues) {
@@ -279,12 +283,14 @@ describe("provider-neutral generation contracts", () => {
         enabled: true,
         guidance_scale: 7,
         output_role: "relative/render.mp4",
+        provider_ref: "provider:jobs/fixture",
       },
     }).parameters).toEqual({
       callback: "https://provider.invalid/jobs/fixture",
       enabled: true,
       guidance_scale: 7,
       output_role: "relative/render.mp4",
+      provider_ref: "provider:jobs/fixture",
     });
   });
 
@@ -507,6 +513,13 @@ describe("provider-neutral generation contracts", () => {
       ["write /private/direct-output.txt", "/private/direct-output.txt"],
       ["write C:/private/direct-output.txt", "C:/private/direct-output.txt"],
       ["write \\\\server\\share\\direct-output.txt", "\\\\server\\share\\direct-output.txt"],
+      ["prefix:/private/direct-output.txt", "/private/direct-output.txt"],
+      ["prefix:C:/private/direct-output.txt", "C:/private/direct-output.txt"],
+      ["prefix:C:\\private\\direct-output.txt", "C:\\private\\direct-output.txt"],
+      [
+        "prefix:\\\\server\\share\\direct-output.txt",
+        "\\\\server\\share\\direct-output.txt",
+      ],
     ] as const;
 
     for (const [detail, secret] of unsafeDetails) {

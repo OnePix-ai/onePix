@@ -24,9 +24,9 @@ const providerCredentialPattern =
 const uriUserinfoCredentialPattern =
   /(?:\b[a-z][a-z0-9+.-]*:)?\/\/[^/\s:@?#]+:[^/\s@?#]+@/iu;
 const posixAbsolutePathPattern =
-  /(^|[\s'"(=])\/[^\s,;|'"<>]*/u;
+  /(^|[\s'"(=]|:(?!\/\/))\/[^\s,;|'"<>]*/u;
 const windowsAbsolutePathPattern =
-  /(^|[\s'"(=])(?:[a-z]:[\\/]|\\\\)[^\s,;|'"<>]*/iu;
+  /(^|[\s'"(=:])(?:[a-z]:[\\/]|\\\\)[^\s,;|'"<>]*/iu;
 const urlShapePattern = /\b[a-z][a-z0-9+.-]*:\/\//iu;
 const secretKeySuffixes = [
   "authorization",
@@ -176,10 +176,13 @@ export function redactGenerationDetail(value: string, sensitive = ""): string {
   result = result.replace(/([?&](?:token|key|signature|sig|authorization)=[^&#\s|]*)/giu, redacted);
   result = result.replace(/\b(?:https?|wss?|file):\/\/[^\s,;|'"<>]+/giu, redacted);
   result = result.replace(
-    /(^|[\s'"(=])(?:[a-z]:[\\/]|\\\\)[^\s,;|'"<>]*/giu,
+    /(^|[\s'"(=:])(?:[a-z]:[\\/]|\\\\)[^\s,;|'"<>]*/giu,
     `$1${redacted}`,
   );
-  result = result.replace(/(^|[\s'"(=])\/(?:[^/\s,;|'"<>]+\/)*[^\s,;|'"<>]*/gu, `$1${redacted}`);
+  result = result.replace(
+    /(^|[\s'"(=]|:(?!\/\/))\/(?:[^/\s,;|'"<>]+\/)*[^\s,;|'"<>]*/gu,
+    `$1${redacted}`,
+  );
   result = result.replace(
     /\b(?:command|cmd|executable)\s*[:=]\s*(?:"[^"]*"|'[^']*'|[^\s,;|]+)/giu,
     redacted,
