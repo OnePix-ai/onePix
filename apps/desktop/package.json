@@ -22,6 +22,7 @@
     "@onepix/pipelines": "workspace:*",
     "@onepix/resources": "workspace:*",
     "lucide-react": "1.24.0",
+    "pngjs": "7.0.0",
     "react": "19.2.7",
     "react-dom": "19.2.7",
     "zod": "4.4.3"

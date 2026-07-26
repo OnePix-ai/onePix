@@ -1,4 +1,5 @@
 import { createHash, randomBytes } from "node:crypto";
+import { readFileSync } from "node:fs";
 import { isAbsolute, join, normalize } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 
@@ -8,7 +9,7 @@ import {
   type UtilityEvent,
 } from "@onepix/contracts";
 import type { PipelineRequestV1 } from "@onepix/domain";
-import { PipelineRegistry, PipelineRunner } from "@onepix/pipelines";
+import { PipelineRunner } from "@onepix/pipelines";
 import {
   FsArtifactStore,
   FsCheckpointStore,
@@ -16,13 +17,17 @@ import {
   FsTaskStore,
 } from "@onepix/persistence";
 import { FfmpegRuntimeResolver } from "@onepix/media/node";
-import { ImmutableTemplateBundleLoader } from "@onepix/resources/node";
+import {
+  ImmutableTemplateBundleLoader,
+  ImmutableTemplateCatalog,
+} from "@onepix/resources/node";
 
 import {
   PreviewService,
   UtilityRenderBridgeClient,
   type UtilityBridgeMessagePort,
 } from "./media/preview-service.js";
+import { TemplateRenderService } from "./media/template-render-service.js";
 import {
   DefaultMediaRecoveryArtifactVerifier,
   FfmpegMediaRecoveryProbe,
@@ -38,6 +43,7 @@ import {
   createUtilitySpeechAdapters,
   readUtilitySpeechAdapterSetting,
 } from "./speech/adapters.js";
+import { createUtilityStandardServices } from "./standard/services.js";
 import { prewarmWindowsMediaLauncher } from "./windows-media-launcher.js";
 
 interface ElectronParentPort {
@@ -89,6 +95,7 @@ const taskStore = new FsTaskStore(tasksRoot);
 const checkpointStore = new FsCheckpointStore(tasksRoot);
 const artifactStore = new FsArtifactStore(tasksRoot, clock);
 const bundleLoader = new ImmutableTemplateBundleLoader(resourcesRoot);
+const templateCatalog = new ImmutableTemplateCatalog(resourcesRoot);
 const renderBridge = new UtilityRenderBridgeClient({
   clock,
   publish: (event) =>
@@ -97,6 +104,19 @@ const renderBridge = new UtilityRenderBridgeClient({
     clearTimeout: (handle) => clearTimeout(handle as NodeJS.Timeout),
     setTimeout: (callback, delayMs) => setTimeout(callback, delayMs),
   },
+});
+const standardIds = {
+  nextArtifactId: () => nextOpaqueId("art"),
+  nextCorrelationId: () => nextOpaqueId("correlation"),
+  nextExternalTaskRef: () =>
+    `fixture.${randomBytes(16).toString("hex").slice(0, 26)}`,
+  nextRenderRequestId: () => nextOpaqueId("render"),
+};
+const templateRenderer = new TemplateRenderService({
+  artifactStore,
+  bridge: renderBridge,
+  bundleLoader,
+  ids: standardIds,
 });
 const previewService = new PreviewService({
   artifactStore: {
@@ -120,12 +140,47 @@ const previewService = new PreviewService({
       throw new TypeError("Preview resource is unavailable");
     },
   },
+  templateRenderer,
 });
 const speech = createUtilitySpeechAdapters({
   artifactStore,
   selected: readUtilitySpeechAdapterSetting(process.env.ONEPIX_SPEECH_ADAPTER),
 });
-const registry = new PipelineRegistry([]);
+const packagedResourcesPath = normalize(
+  (process as NodeJS.Process & { resourcesPath?: string }).resourcesPath ?? "",
+);
+const isPackaged = packagedResourcesPath === resourcesRoot;
+const fixtureCapabilities =
+  !isPackaged &&
+  readFixtureCapabilitySetting(
+    process.env.ONEPIX_M4_FIXTURE_CAPABILITIES,
+  );
+const repositoryRoot = normalize(join(resourcesRoot, ".."));
+const ffmpegRuntimeResolver = new FfmpegRuntimeResolver();
+const standard = createUtilityStandardServices({
+  artifactStore,
+  bundleLoader,
+  clock,
+  fixtureCapabilities,
+  fixtureVideoBytes: fixtureCapabilities
+    ? new Uint8Array(readFileSync(
+        join(repositoryRoot, "tests", "fixtures", "media", "input.mp4"),
+      ))
+    : undefined,
+  ids: standardIds,
+  renderBridge,
+  runtimeResolver: () => ffmpegRuntimeResolver.resolve(
+    isPackaged
+      ? { isPackaged: true, resourcesPath: resourcesRoot }
+      : { isPackaged: false, repositoryRoot },
+  ),
+  speech,
+  taskStore,
+  templateCatalog,
+  templateRenderer,
+  utilityRoot: mediaRoot,
+});
+const registry = standard.registry;
 const execution = new UtilityPipelineExecutionAdapter({
   clock,
   createRunner: (observer) => {
@@ -149,16 +204,22 @@ const execution = new UtilityPipelineExecutionAdapter({
       },
     });
     return {
-      run: async (request) => runner.run(
-        request as Parameters<PipelineRunner["run"]>[0],
-      ),
+      run: async (request) => {
+        const normalized = {
+          ...request,
+          input: await standard.requests.create(request.input),
+        };
+        return runner.run(
+          normalized as Parameters<PipelineRunner["run"]>[0],
+        );
+      },
       resume: async (request) => runner.resume(
         request as Parameters<PipelineRunner["resume"]>[0],
       ),
     };
   },
   registry,
-  services: Object.freeze({ speech }),
+  services: standard.services,
   taskRuns: taskStore,
 });
 const coordinator = new DefaultTaskCoordinator({
@@ -168,19 +229,15 @@ const coordinator = new DefaultTaskCoordinator({
   publisher: createUtilityTaskEventPublisher(utilityPort, clock),
   taskStore,
 });
-const ffmpegRuntimeResolver = new FfmpegRuntimeResolver();
 let recoveryRuntime: ReturnType<FfmpegRuntimeResolver["resolve"]> | undefined;
-const packagedResourcesPath = normalize(
-  (process as NodeJS.Process & { resourcesPath?: string }).resourcesPath ?? "",
-);
 const recoveryProbe = new FfmpegMediaRecoveryProbe({
   resolveRuntime: () => {
     recoveryRuntime ??= ffmpegRuntimeResolver.resolve(
-      packagedResourcesPath === resourcesRoot
+      isPackaged
         ? { isPackaged: true, resourcesPath: resourcesRoot }
         : {
             isPackaged: false,
-            repositoryRoot: normalize(join(resourcesRoot, "..")),
+            repositoryRoot,
           },
     );
     return recoveryRuntime;
@@ -215,8 +272,16 @@ function isTrustedAbsoluteRoot(value: string | undefined): value is string {
   );
 }
 
-function nextOpaqueId(prefix: "correlation" | "preview" | "render"): string {
+function nextOpaqueId(
+  prefix: "art" | "correlation" | "preview" | "render",
+): string {
   return `${prefix}_${randomBytes(16).toString("hex").slice(0, 26)}`;
+}
+
+function readFixtureCapabilitySetting(value: unknown): boolean {
+  if (value === undefined || value === "") return false;
+  if (value === "1") return true;
+  throw new TypeError("Utility fixture capability setting is invalid");
 }
 
 function throwIfAborted(signal: AbortSignal): void {

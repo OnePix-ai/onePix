@@ -1,0 +1,343 @@
+import { createHash } from "node:crypto";
+
+import { describe, expect, it, vi } from "vitest";
+
+import type {
+  ArtifactPutRequest,
+  ArtifactStore,
+  Clock,
+  TaskStore,
+} from "@onepix/application";
+import {
+  artifactRecordSchema,
+  resourceRefSchema,
+  type ArtifactRecord,
+  type TaskId,
+} from "@onepix/domain";
+import type {
+  SpeechSynthesisPort,
+  TextGenerationPort,
+} from "@onepix/model-ports";
+
+import { StandardMediaService } from "../src/utility/standard/media-service.js";
+import {
+  createUtilityStandardServices,
+  type UtilityStandardServiceDependencies,
+} from "../src/utility/standard/services.js";
+
+const defaultTemplate = {
+  digest: "0aaf9ed1a4406d1962dff8b3804719dfe052ca9a373c3728ef52dbda6cfe52d7",
+  id: "onepix.1080x1920.image-default",
+  version: "1.0.0",
+} as const;
+const taskId = "task_01k00000000000000000000000" as TaskId;
+
+function digest(bytes: Uint8Array): string {
+  return createHash("sha256").update(bytes).digest("hex");
+}
+
+function memoryArtifacts(clock: Clock): ArtifactStore {
+  const records: ArtifactRecord[] = [];
+  const bytes = new Map<string, Uint8Array>();
+  return {
+    async get(ownedTaskId, path) {
+      return bytes.get(`${ownedTaskId}:${path}`);
+    },
+    async list(ownedTaskId) {
+      return records.filter((record) => record.task_id === ownedTaskId);
+    },
+    async put(input: ArtifactPutRequest) {
+      const existing = records.find(
+        (record) =>
+          record.task_id === input.task_id &&
+          record.path === input.path,
+      );
+      if (existing !== undefined) return existing;
+      const record = artifactRecordSchema.parse({
+        created_at: clock.now().toISOString(),
+        kind: input.kind,
+        path: input.path,
+        schema_version: 1,
+        sha256: digest(input.bytes),
+        size: input.bytes.byteLength,
+        task_id: input.task_id,
+      });
+      records.push(record);
+      bytes.set(
+        `${record.task_id}:${record.path}`,
+        new Uint8Array(input.bytes),
+      );
+      return record;
+    },
+  };
+}
+
+function utilityStandardFixture(options: {
+  readonly fixtureCapabilities: boolean;
+  readonly text?: TextGenerationPort;
+} = { fixtureCapabilities: true }) {
+  const clock = { now: () => new Date("2026-07-26T00:00:00.000Z") };
+  const artifactStore = memoryArtifacts(clock);
+  const externalRequests: unknown[] = [];
+  let sequence = 0;
+  const dependencies: UtilityStandardServiceDependencies = {
+    artifactStore,
+    bundleLoader: {
+      async load(id, version, bundleDigest) {
+        return {
+          manifest: {
+            agentMetadata: {
+              compatibleInputs: [],
+              summary: "Fixture bundle.",
+              tags: ["fixture"],
+              visualTraits: ["fixture"],
+            },
+            assets: [],
+            capabilities: { inputs: [], media: [] },
+            canvas: { dpr: 1, height: 1920, width: 1080 },
+            category: "image",
+            digest: bundleDigest,
+            displayName: "Fixture",
+            entry: "index.html",
+            files: [{
+              license: "Apache-2.0",
+              mediaType: "text/html",
+              path: "index.html",
+              sha256: "a".repeat(64),
+              size: 1,
+            }],
+            fonts: [],
+            hidden: false,
+            id,
+            parameters: {},
+            schemaVersion: 1,
+            version,
+          },
+        };
+      },
+    },
+    clock,
+    fixtureCapabilities: options.fixtureCapabilities,
+    fixtureVideoBytes: new Uint8Array([0, 0, 0, 0]),
+    ids: {
+      nextArtifactId: () =>
+        `art_${(sequence++).toString(36).padStart(26, "0")}`,
+      nextCorrelationId: () =>
+        `correlation_${(sequence++).toString(36).padStart(26, "0")}`,
+      nextExternalTaskRef: () =>
+        `fixture.${(sequence++).toString(36).padStart(26, "0")}`,
+      nextRenderRequestId: () =>
+        `render_${(sequence++).toString(36).padStart(26, "0")}`,
+    },
+    renderBridge: {
+      async render(payload) {
+        externalRequests.push(payload);
+        throw new TypeError("Render bridge is not used by this fixture");
+      },
+    },
+    runtimeResolver: async () => {
+      throw new TypeError("FFmpeg is not used by this fixture");
+    },
+    speech: {
+      async synthesize() {
+        throw new TypeError("Speech is not used by this fixture");
+      },
+    } satisfies SpeechSynthesisPort,
+    taskStore: {
+      async saveMetadata() {},
+      async saveStoryboard() {},
+    } as Pick<TaskStore, "saveMetadata" | "saveStoryboard">,
+    templateCatalog: {
+      async list() {
+        return [
+          {
+            digest: "b".repeat(64),
+            id: defaultTemplate.id,
+            version: "0.9.0",
+          },
+          defaultTemplate,
+        ];
+      },
+    },
+    utilityRoot: "/tmp/onepix-standard-unit",
+    ...(options.text === undefined ? {} : { text: options.text }),
+  };
+  return {
+    ...createUtilityStandardServices(dependencies),
+    artifactStore,
+    externalRequests,
+  };
+}
+
+describe("Utility Standard service assembly", () => {
+  it("registers Standard and resolves the reviewed default bundle exactly", async () => {
+    const fixture = utilityStandardFixture({ fixtureCapabilities: true });
+    expect(fixture.registry.get("standard", "1.0.0")).toBeDefined();
+    await expect(fixture.requests.create({
+      mode: "fixed",
+      schema_version: 1,
+      text: "Offline fixture.",
+    })).resolves.toMatchObject({
+      template: {
+        id: "onepix.1080x1920.image-default",
+      },
+    });
+    expect(fixture.externalRequests).toEqual([]);
+  });
+
+  it("selects the exact current default version and digest", async () => {
+    const fixture = utilityStandardFixture();
+    await expect(fixture.requests.create({
+      mode: "fixed",
+      schema_version: 1,
+      text: "Current bundle.",
+    })).resolves.toMatchObject({ template: defaultTemplate });
+  });
+
+  it("preserves an explicit exact template without consulting the default", async () => {
+    const fixture = utilityStandardFixture();
+    const explicit = {
+      digest: "c".repeat(64),
+      id: "onepix.1920x1080.image-book",
+      version: "2.0.0",
+    };
+    await expect(fixture.requests.create({
+      mode: "fixed",
+      schema_version: 1,
+      template: explicit,
+      text: "Explicit bundle.",
+    })).resolves.toMatchObject({ template: explicit });
+  });
+
+  it("fails with fixed CONFIG_MISSING when a real capability is absent", async () => {
+    const fixture = utilityStandardFixture({ fixtureCapabilities: false });
+    await expect(fixture.services.capabilities.resolve({
+      media_kind: "image",
+      registry_identity: null,
+      selection: {
+        model_id: "unconfigured",
+        provider_id: "unconfigured",
+      },
+    }, new AbortController().signal)).rejects.toEqual({
+      code: "CONFIG_MISSING",
+      message: "Standard capability is not configured",
+      retryable: false,
+    });
+  });
+
+  it("publishes deterministic task-owned fixture image refs", async () => {
+    const first = utilityStandardFixture();
+    const second = utilityStandardFixture();
+    const request = {
+      correlation_id: "correlation_01k00000000000000000000000",
+      height: 32,
+      parameters: {},
+      prompt: "A deterministic fixture image.",
+      selection: {
+        model_id: "fixture",
+        provider_id: "deterministic",
+      },
+      task_id: taskId,
+      width: 32,
+    } as const;
+    const [left, right] = await Promise.all([
+      first.services.assets.generateImage(
+        request,
+        new AbortController().signal,
+      ),
+      second.services.assets.generateImage(
+        request,
+        new AbortController().signal,
+      ),
+    ]);
+    expect(left.artifact).toEqual(right.artifact);
+    expect(left.artifact.task_id).toBe(taskId);
+    expect(
+      (await first.artifactStore.list(taskId)).some((record) =>
+        record.sha256 === left.artifact.digest &&
+        record.kind === left.artifact.kind
+      ),
+    ).toBe(true);
+  });
+
+  it("maps capability failures without credential-bearing diagnostics", async () => {
+    const secret = "sk-proj-abcdefghijklmnopqrstuvwxyz";
+    const fixture = utilityStandardFixture({
+      fixtureCapabilities: false,
+      text: {
+        async generate() {
+          throw new Error(`Authorization: Bearer ${secret}`);
+        },
+      },
+    });
+    const error = await fixture.services.content.title({
+      narrations: ["Safe narration."],
+      source_text: "Safe source.",
+      strategy: "automatic",
+    }, new AbortController().signal).catch((reason: unknown) => reason);
+    expect(error).toEqual({
+      code: "PROVIDER_TRANSIENT",
+      message: "Text generation failed",
+      retryable: true,
+    });
+    expect(JSON.stringify(error)).not.toContain(secret);
+  });
+
+  it("shares one lazy verified runtime and retries only after rejection", async () => {
+    const runtime = { provider: "fixture" };
+    const resolveRuntime = vi.fn()
+      .mockRejectedValueOnce(new Error("first verification failed"))
+      .mockResolvedValue(runtime);
+    const execute = vi.fn(async () => ({
+      kind: "probe" as const,
+      probe: {
+        format: { duration: 1, format_name: "mov,mp4" },
+        streams: [
+          {
+            channels: 1,
+            codec_name: "aac",
+            codec_type: "audio" as const,
+            sample_rate: 48_000,
+          },
+          {
+            codec_name: "h264",
+            codec_type: "video" as const,
+            height: 360,
+            pixel_format: "yuv420p",
+            r_frame_rate: "30/1",
+            width: 640,
+          },
+        ],
+      },
+    }));
+    const media = new StandardMediaService({
+      artifactStore: memoryArtifacts({
+        now: () => new Date("2026-07-26T00:00:00.000Z"),
+      }),
+      createExecutor: () => ({ execute }),
+      resourceBytes: {
+        async resolve(reference) {
+          return { bytes: new Uint8Array([1]), reference };
+        },
+      },
+      runtimeResolver: resolveRuntime,
+      utilityRoot: "/tmp/onepix-standard-media-unit",
+    });
+    const reference = resourceRefSchema.parse({
+      digest: "d".repeat(64),
+      id: "res_01k00000000000000000000000",
+      schema_version: 1,
+      task_id: taskId,
+    });
+
+    await expect(media.probe(
+      reference,
+      new AbortController().signal,
+    )).rejects.toThrow("first verification failed");
+    await media.probe(reference, new AbortController().signal);
+    await media.probe(reference, new AbortController().signal);
+
+    expect(resolveRuntime).toHaveBeenCalledTimes(2);
+    expect(execute).toHaveBeenCalledTimes(2);
+  });
+});
