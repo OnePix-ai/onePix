@@ -1,6 +1,7 @@
 import { z } from "zod";
 
 import {
+  artifactRefSchema,
   resourceRefSchema,
   sha256Schema,
   taskIdSchema,
@@ -16,6 +17,10 @@ const opaqueIdentifier = (prefix: string) =>
 const positiveInteger = z.number().int().positive();
 
 export const renderBundleIdentitySchema = templateBundleRefSchema;
+export const renderGrantReferenceSchema = z.union([
+  artifactRefSchema,
+  resourceRefSchema,
+]);
 
 export const renderCanvasSchema = z
   .object({
@@ -42,15 +47,15 @@ export const renderRequestSchema = z
     parameters: z.record(z.string(), z.json()),
     purpose: z.enum(["frame", "preview"]),
     request_id: opaqueIdentifier("render"),
-    resource_grants: z.record(z.string(), resourceRefSchema),
+    resource_grants: z.record(z.string(), renderGrantReferenceSchema),
     schema_version: z.literal(1),
     task_id: taskIdSchema,
     timeout_ms: z.number().int().positive().max(m3Limits.renderTimeoutMs),
   })
   .strict()
   .superRefine((request, context) => {
-    for (const [parameter, resource] of Object.entries(request.resource_grants)) {
-      if (resource.task_id !== request.task_id) {
+    for (const [parameter, grant] of Object.entries(request.resource_grants)) {
+      if (grant.task_id !== request.task_id) {
         context.addIssue({
           code: z.ZodIssueCode.custom,
           message: "Resource grant must be owned by the render task",

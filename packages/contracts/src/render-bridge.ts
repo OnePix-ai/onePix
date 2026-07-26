@@ -195,6 +195,7 @@ export const previewCompletedPayloadSchema = z
 export type PreviewCreateInput = z.infer<typeof previewCreateInputSchema>;
 export type RenderBridgeTerminal = z.infer<typeof renderBridgeTerminalSchema>;
 export type RenderGrantContent = z.infer<typeof renderGrantContentSchema>;
+export type RenderGrantReference = RenderRequestedPayload["request"]["resource_grants"][string];
 export type RenderGrantScope = z.infer<typeof renderGrantScopeSchema>;
 export type RenderRequestedPayload = z.infer<typeof renderRequestedPayloadSchema>;
 

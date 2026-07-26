@@ -75,6 +75,48 @@ describe("M3 media contracts", () => {
     expect(() => renderRequestSchema.parse(request)).toThrow();
   });
 
+  test("accepts only strict task-owned ResourceRef or ArtifactRef render grants", () => {
+    const artifact = {
+      digest: "d".repeat(64),
+      id: "art_01j00000000000000000000000",
+      kind: "image",
+      schema_version: 1,
+      task_id,
+    };
+    expect(
+      renderRequestSchema.parse({
+        ...renderRequest(),
+        purpose: "frame",
+        resource_grants: { image: artifact },
+      }),
+    ).toMatchObject({
+      purpose: "frame",
+      resource_grants: { image: artifact },
+    });
+
+    expect(() =>
+      renderRequestSchema.parse({
+        ...renderRequest(),
+        resource_grants: {
+          image: { ...artifact, task_id: "task_02j00000000000000000000000" },
+        },
+      }),
+    ).toThrow();
+    expect(() =>
+      renderRequestSchema.parse({
+        ...renderRequest(),
+        resource_grants: {
+          image: {
+            digest: artifact.digest,
+            id: artifact.id,
+            local_path: "/tmp/image.png",
+            task_id,
+          },
+        },
+      }),
+    ).toThrow();
+  });
+
   test("rejects budgets that exceed M3 hard limits", () => {
     expect(() =>
       renderRequestSchema.parse({ ...renderRequest(), timeout_ms: m3Limits.renderTimeoutMs + 1 }),

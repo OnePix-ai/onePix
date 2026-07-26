@@ -1,5 +1,3 @@
-import { createHash } from "node:crypto";
-
 import type {
   ArtifactPutRequest,
   RenderUseCaseRequest,
@@ -10,7 +8,6 @@ import {
   renderRequestedPayloadSchema,
   utilityCommandSchema,
   utilityEventSchema,
-  type RenderGrantContent,
   type RenderRequestedPayload,
   type UtilityCommand,
 } from "@onepix/contracts";
@@ -20,20 +17,14 @@ import {
   relativeArtifactPathSchema,
   type ArtifactRecord,
   type PreviewRef,
-  type ResourceRef,
 } from "@onepix/domain";
+import type { RenderRequest, RenderResult } from "@onepix/media";
+
 import {
-  m3Limits,
-  renderRequestSchema,
-  renderResultSchema,
-  type RenderRequest,
-  type RenderResult,
-} from "@onepix/media";
-import { inspectPng } from "@onepix/media/node";
-import {
-  parseTemplateManifest,
-  validateTemplateParameters,
-} from "@onepix/resources";
+  TemplateRenderService,
+  type TemplateRenderServiceDependencies,
+  type VerifiedTemplateRender,
+} from "./template-render-service.js";
 
 type PortListener = (...args: unknown[]) => void;
 
@@ -331,25 +322,24 @@ export interface PreviewServiceDependencies {
   };
   readonly previewTtlMs: number;
   readonly resourceResolver: {
-    resolve(
-      resource: ResourceRef,
+    resolve: NonNullable<TemplateRenderServiceDependencies["resourceResolver"]>["resolve"];
+  };
+  readonly templateRenderer?: {
+    execute(
+      input: RenderUseCaseRequest,
       signal: AbortSignal,
-    ): Promise<{
-      readonly digest: string;
-      readonly mediaType: string;
-      readonly protocol: "media" | "resource";
-      readonly size: number;
-      readonly target: string;
-    }>;
+    ): Promise<VerifiedTemplateRender>;
   };
 }
 
-type ResolvedPreviewResource = Awaited<
-  ReturnType<PreviewServiceDependencies["resourceResolver"]["resolve"]>
->;
-
 export class PreviewService {
   readonly #dependencies: PreviewServiceDependencies;
+  readonly #templateRenderer: {
+    execute(
+      input: RenderUseCaseRequest,
+      signal: AbortSignal,
+    ): Promise<VerifiedTemplateRender>;
+  };
 
   constructor(dependencies: PreviewServiceDependencies) {
     if (
@@ -359,6 +349,13 @@ export class PreviewService {
       throw new TypeError("Invalid preview TTL");
     }
     this.#dependencies = dependencies;
+    this.#templateRenderer = dependencies.templateRenderer ??
+      new TemplateRenderService({
+        bridge: dependencies.bridge,
+        bundleLoader: dependencies.bundleLoader,
+        ids: dependencies.ids,
+        resourceResolver: dependencies.resourceResolver,
+      });
   }
 
   async render(
@@ -368,11 +365,6 @@ export class PreviewService {
     if (input.purpose !== "preview") {
       throw new TypeError("PreviewService accepts preview renders only");
     }
-    const budget = parsePreviewBudget(input.budget);
-    const operationSignal = AbortSignal.any([
-      signal,
-      AbortSignal.timeout(budget.timeout_ms),
-    ]);
     const intent = previewCreateInputSchema.parse({
       bundle: input.bundle,
       expected_canvas: input.expected_canvas,
@@ -380,139 +372,10 @@ export class PreviewService {
       resource_grants: input.resource_grants,
       task_id: input.task_id,
     });
-    throwIfAborted(operationSignal);
-    const loaded = await this.#dependencies.bundleLoader.load(
-      intent.bundle.id,
-      intent.bundle.version,
-      intent.bundle.digest,
-      operationSignal,
+    const { bytes, digest } = await this.#templateRenderer.execute(
+      { ...input, ...intent },
+      signal,
     );
-    throwIfAborted(operationSignal);
-    const manifest = parseTemplateManifest(loaded.manifest);
-    if (
-      manifest.id !== intent.bundle.id ||
-      manifest.version !== intent.bundle.version ||
-      manifest.digest !== intent.bundle.digest ||
-      manifest.canvas.dpr !== 1 ||
-      manifest.canvas.width !== intent.expected_canvas.width ||
-      manifest.canvas.height !== intent.expected_canvas.height
-    ) {
-      throw new TypeError("Preview bundle does not match the request");
-    }
-    const parameters = validateTemplateParameters(
-      manifest.parameters,
-      intent.parameters,
-    );
-    const resources: RenderGrantContent[] = [];
-    const media: RenderGrantContent[] = [];
-    const grantedDigests = new Map<
-      string,
-      {
-        readonly content: RenderGrantContent;
-        readonly protocol: "media" | "resource";
-      }
-    >();
-    const resolvedTargets = new Map<string, ResolvedPreviewResource>();
-    for (const [field, reference] of Object.entries(
-      intent.resource_grants,
-    ).sort(([left], [right]) =>
-      left < right ? -1 : left > right ? 1 : 0
-    )) {
-      if (Object.prototype.hasOwnProperty.call(parameters, field)) {
-        throw new TypeError("Preview field bindings are ambiguous");
-      }
-      throwIfAborted(operationSignal);
-      let resolved = resolvedTargets.get(reference.id);
-      if (resolved === undefined) {
-        resolved = await this.#dependencies.resourceResolver.resolve(
-          reference,
-          operationSignal,
-        );
-        throwIfAborted(operationSignal);
-        resolvedTargets.set(reference.id, resolved);
-      }
-      if (
-        resolved.digest !== reference.digest ||
-        resolved.target !== reference.id
-      ) {
-        throw new TypeError("Preview resource resolution is invalid");
-      }
-      const content: RenderGrantContent = {
-        digest: resolved.digest,
-        media_type: resolved.mediaType,
-        size: resolved.size,
-        target: resolved.target,
-      };
-      const granted = grantedDigests.get(content.digest);
-      if (granted !== undefined) {
-        if (
-          granted.protocol !== resolved.protocol ||
-          granted.content.media_type !== content.media_type ||
-          granted.content.size !== content.size
-        ) {
-          throw new TypeError("Preview resource resolution is inconsistent");
-        }
-        continue;
-      }
-      grantedDigests.set(content.digest, {
-        content,
-        protocol: resolved.protocol,
-      });
-      (resolved.protocol === "media" ? media : resources).push(content);
-    }
-    const request = renderRequestSchema.parse({
-      bundle: intent.bundle,
-      correlation_id: this.#dependencies.ids.nextCorrelationId(),
-      expected_canvas: intent.expected_canvas,
-      max_png_bytes: budget.max_bytes,
-      parameters,
-      purpose: "preview",
-      request_id: this.#dependencies.ids.nextRenderRequestId(),
-      resource_grants: intent.resource_grants,
-      schema_version: 1,
-      task_id: intent.task_id,
-      timeout_ms: Math.min(budget.max_duration_ms, budget.timeout_ms),
-    });
-    const payload = renderRequestedPayloadSchema.parse({
-      grant_scope: {
-        bundle: intent.bundle,
-        media,
-        purpose: "preview",
-        resources,
-        task_id: intent.task_id,
-      },
-      request,
-    });
-    throwIfAborted(operationSignal);
-    const result = renderResultSchema.parse(
-      await this.#dependencies.bridge.render(payload, operationSignal),
-    );
-    throwIfAborted(operationSignal);
-    if (
-      result.correlation_id !== request.correlation_id ||
-      result.task_id !== request.task_id ||
-      result.width !== request.expected_canvas.width ||
-      result.height !== request.expected_canvas.height ||
-      result.png.byteLength > request.max_png_bytes ||
-      result.render_duration_ms > budget.max_duration_ms
-    ) {
-      throw new TypeError("Preview render result is invalid");
-    }
-    const bytes = new Uint8Array(result.png.byteLength);
-    bytes.set(new Uint8Array(result.png));
-    const inspection = inspectPng(bytes, {
-      height: request.expected_canvas.height,
-      maxBytes: request.max_png_bytes,
-      width: request.expected_canvas.width,
-    });
-    const digest = createHash("sha256").update(bytes).digest("hex");
-    if (
-      result.png_sha256 !== digest ||
-      result.has_alpha !== inspection.hasAlpha
-    ) {
-      throw new TypeError("Preview PNG verification failed");
-    }
-    throwIfAborted(operationSignal);
     const path = relativeArtifactPathSchema.parse(
       `previews/${digest}.png`,
     );
@@ -524,7 +387,7 @@ export class PreviewService {
           path,
           task_id: intent.task_id,
         },
-        operationSignal,
+        signal,
       ),
     );
     if (
@@ -555,23 +418,6 @@ export class PreviewService {
   }
 }
 
-function parsePreviewBudget(budget: RenderUseCaseRequest["budget"]): RenderUseCaseRequest["budget"] {
-  if (
-    !Number.isSafeInteger(budget.max_bytes) ||
-    budget.max_bytes <= 0 ||
-    budget.max_bytes > m3Limits.maxPngBytes ||
-    !Number.isSafeInteger(budget.max_duration_ms) ||
-    budget.max_duration_ms <= 0 ||
-    budget.max_duration_ms > m3Limits.renderTimeoutMs ||
-    !Number.isSafeInteger(budget.timeout_ms) ||
-    budget.timeout_ms <= 0 ||
-    budget.timeout_ms > m3Limits.renderTimeoutMs
-  ) {
-    throw new TypeError("Preview budget is invalid");
-  }
-  return Object.freeze({ ...budget });
-}
-
 function copyRenderResult(result: RenderResult): RenderResult {
   const png = new Uint8Array(result.png.byteLength);
   png.set(new Uint8Array(result.png));
@@ -594,10 +440,4 @@ function abortReason(signal: AbortSignal): unknown {
   return signal.reason instanceof Error
     ? signal.reason
     : new DOMException("Preview was cancelled", "AbortError");
-}
-
-function throwIfAborted(signal: AbortSignal): void {
-  if (signal.aborted) {
-    throw abortReason(signal);
-  }
 }

@@ -15,7 +15,7 @@ import {
   type RenderRequest,
   type RenderResult,
 } from "@onepix/media";
-import { resourceRefSchema } from "@onepix/domain";
+import { artifactRefSchema, resourceRefSchema } from "@onepix/domain";
 import { describe, expect, it, vi } from "vitest";
 
 import {
@@ -450,6 +450,52 @@ function serviceHarness(overrides: Record<string, unknown> = {}) {
 }
 
 describe("PreviewService", () => {
+  it("publishes verified bytes supplied by the shared executor without rerunning the bridge", async () => {
+    const state = serviceHarness({
+      templateRenderer: {
+        async execute() {
+          const bytes = png();
+          return {
+            bytes,
+            digest: createHash("sha256").update(bytes).digest("hex"),
+            has_alpha: true,
+            height: 180,
+            width: 320,
+          };
+        },
+      },
+    });
+
+    await expect(
+      state.service.render(previewInput(), new AbortController().signal),
+    ).resolves.toMatchObject({ digest: state.digest, task_id: taskId });
+    expect(state.bridge).not.toHaveBeenCalled();
+    expect(state.puts).toHaveLength(1);
+  });
+
+  it("keeps Preview ResourceRef-only before calling an injected shared executor", async () => {
+    const execute = vi.fn(async () => {
+      throw new Error("must not execute");
+    });
+    const state = serviceHarness({ templateRenderer: { execute } });
+    const artifact = artifactRefSchema.parse({
+      digest: "e".repeat(64),
+      id: "art_01j00000000000000000000000",
+      kind: "image",
+      schema_version: 1,
+      task_id: taskId,
+    });
+
+    await expect(
+      state.service.render(
+        { ...previewInput(), resource_grants: { image: artifact } },
+        new AbortController().signal,
+      ),
+    ).rejects.toThrow();
+    expect(execute).not.toHaveBeenCalled();
+    expect(state.puts).toEqual([]);
+  });
+
   it("validates, renders, decodes, hashes, stores content-addressed bytes, and returns an expiring ref", async () => {
     const { bridge, bytes, digest, puts, service } = serviceHarness();
 

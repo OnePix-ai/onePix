@@ -35,7 +35,7 @@ export interface RenderUseCaseRequest {
   };
   readonly parameters: JsonObject;
   readonly purpose: "frame" | "preview";
-  readonly resource_grants: Readonly<Record<string, ResourceRef>>;
+  readonly resource_grants: Readonly<Record<string, ArtifactRef | ResourceRef>>;
   readonly task_id: TaskId;
 }
 

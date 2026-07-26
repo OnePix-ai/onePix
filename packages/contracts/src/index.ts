@@ -30,6 +30,7 @@ export {
   type PreviewCreateInput,
   type RenderBridgeTerminal,
   type RenderGrantContent,
+  type RenderGrantReference,
   type RenderGrantScope,
   type RenderRequestedPayload,
 } from "./render-bridge.js";

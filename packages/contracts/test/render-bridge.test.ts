@@ -24,6 +24,13 @@ const resource = {
   schema_version: 1,
   task_id: taskId,
 };
+const artifact = {
+  digest: "c".repeat(64),
+  id: "art_01j00000000000000000000000",
+  kind: "image",
+  schema_version: 1,
+  task_id: taskId,
+};
 const request = {
   bundle,
   correlation_id: correlationId,
@@ -70,6 +77,52 @@ describe("render bridge contracts", () => {
     expect(renderGrantScopeSchema.parse(grantScope)).toEqual(grantScope);
     expect(structuredClone(event)).toEqual(event);
     expect(JSON.parse(JSON.stringify(event))).toEqual(event);
+  });
+
+  it("accepts an owned ArtifactRef only as a frame media grant", () => {
+    const frameRequest = {
+      ...request,
+      purpose: "frame",
+      resource_grants: { image: artifact },
+    };
+    const frameScope = {
+      ...grantScope,
+      media: [
+        {
+          digest: artifact.digest,
+          media_type: "image/png",
+          size: 67,
+          target: artifact.id,
+        },
+      ],
+      purpose: "frame",
+      resources: [],
+    };
+
+    expect(
+      utilityEventSchema.parse({
+        ...envelope,
+        grant_scope: frameScope,
+        request: frameRequest,
+        task_id: taskId,
+        type: "render.requested",
+      }),
+    ).toMatchObject({
+      grant_scope: { media: [{ target: artifact.id }], resources: [] },
+      request: { resource_grants: { image: artifact } },
+    });
+
+    expect(
+      utilityCommandSchema.safeParse({
+        ...envelope,
+        bundle,
+        expected_canvas: request.expected_canvas,
+        parameters: request.parameters,
+        resource_grants: { image: artifact },
+        task_id: taskId,
+        type: "preview.create",
+      }).success,
+    ).toBe(false);
   });
 
   it("matches Main grant item and aggregate byte budgets", () => {

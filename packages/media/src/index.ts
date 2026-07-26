@@ -29,6 +29,7 @@ export {
 export {
   renderBundleIdentitySchema,
   renderCanvasSchema,
+  renderGrantReferenceSchema,
   renderImageSummarySchema,
   renderRequestSchema,
   renderResultSchema,
