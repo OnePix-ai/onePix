@@ -83,6 +83,95 @@
         "edge-case"
       ]
     },
+    "standard.runninghub.concurrent": {
+      "pipeline": "standard",
+      "mode": "fixed",
+      "input": "First frame.\nSecond frame.",
+      "params": {
+        "split_mode": "line",
+        "media_workflow": "runninghub/image_flux.json",
+        "runninghub_concurrent_limit": 2
+      },
+      "expected_capabilities": [
+        "speech",
+        "image",
+        "video-compose"
+      ],
+      "tags": [
+        "standard",
+        "concurrency"
+      ]
+    },
+    "standard.bgm.loop": {
+      "pipeline": "standard",
+      "mode": "fixed",
+      "input": "BGM fixture.",
+      "params": {
+        "bgm_mode": "loop",
+        "bgm_path": "tests/fixtures/media/bgm.wav"
+      },
+      "expected_capabilities": [
+        "speech",
+        "image",
+        "video-compose"
+      ],
+      "tags": [
+        "standard",
+        "bgm"
+      ]
+    },
+    "standard.bgm.truncate": {
+      "pipeline": "standard",
+      "mode": "fixed",
+      "input": "BGM fixture.",
+      "params": {
+        "bgm_mode": "truncate",
+        "bgm_path": "tests/fixtures/media/bgm.wav"
+      },
+      "expected_capabilities": [
+        "speech",
+        "image",
+        "video-compose"
+      ],
+      "tags": [
+        "standard",
+        "bgm"
+      ]
+    },
+    "standard.bgm.none": {
+      "pipeline": "standard",
+      "mode": "fixed",
+      "input": "BGM fixture.",
+      "params": {
+        "bgm_mode": "none"
+      },
+      "expected_capabilities": [
+        "speech",
+        "image",
+        "video-compose"
+      ],
+      "tags": [
+        "standard",
+        "bgm"
+      ]
+    },
+    "standard.persistence-warning": {
+      "pipeline": "standard",
+      "mode": "fixed",
+      "input": "Persistence fixture.",
+      "params": {
+        "fixture_persistence_error": "disk-full"
+      },
+      "expected_capabilities": [
+        "speech",
+        "image",
+        "video-compose"
+      ],
+      "tags": [
+        "standard",
+        "persistence"
+      ]
+    },
     "template.static.portrait": {
       "pipeline": "standard",
       "mode": "fixed",

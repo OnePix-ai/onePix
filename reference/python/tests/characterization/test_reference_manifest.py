@@ -7,6 +7,7 @@ import pytest
 import scripts.characterization.run_reference as reference_runner
 from scripts.characterization.compare_reference import ComparisonRules, compare_manifests
 from scripts.characterization.run_reference import (
+    M4_REFERENCE_SCENARIOS,
     REPRESENTATIVE_SCENARIOS,
     _assert_safe_manifest,
     run_scenario,
@@ -20,7 +21,7 @@ GOLDEN_ROOT = REFERENCE_ROOT / "tests" / "golden" / "reference"
 def valid_manifest() -> dict:
     return {
         "schema_version": 1,
-        "implementation": "python-0.2.0",
+        "implementation": "python-0.3.0",
         "scenario_id": "standard.fixed.line",
         "input": {},
         "trace": [],
@@ -75,6 +76,11 @@ def test_validate_manifest_rejects_unknown_version_and_invalid_artifact():
         validate_manifest(manifest)
 
     manifest = valid_manifest()
+    manifest["implementation"] = ""
+    with pytest.raises(ValueError, match="implementation"):
+        validate_manifest(manifest)
+
+    manifest = valid_manifest()
     manifest["artifacts"][0]["sha256"] = "not-a-hash"
     with pytest.raises(ValueError, match="sha256"):
         validate_manifest(manifest)
@@ -83,6 +89,13 @@ def test_validate_manifest_rejects_unknown_version_and_invalid_artifact():
     manifest["artifacts"][0]["path"] = "/tmp/leaked.mp4"
     with pytest.raises(ValueError, match="normalized"):
         validate_manifest(manifest)
+
+
+def test_validate_manifest_accepts_other_nonempty_implementation_identifiers():
+    manifest = valid_manifest()
+    manifest["implementation"] = "typescript-0.3.0"
+
+    assert validate_manifest(manifest) == manifest
 
 
 def test_validate_manifest_requires_normalized_media_probe_contract():
@@ -168,6 +181,7 @@ def test_run_scenario_writes_atomic_normalized_manifest(tmp_path: Path):
 
     assert path == tmp_path / "standard.fixed.line.json"
     assert validate_manifest(manifest) == manifest
+    assert manifest["implementation"] == "python-0.3.0"
     serialized = path.read_text(encoding="utf-8").lower()
     assert "/users/" not in serialized
     assert "authorization" not in serialized
@@ -298,11 +312,119 @@ def test_reference_runner_uses_real_characterized_boundaries(tmp_path: Path):
     assert cancelled["trace"][-1]["error"] == "CancelledError: fixture cancellation"
 
 
+def test_runninghub_reference_records_parallel_completion_and_stable_frames(
+    tmp_path: Path,
+):
+    manifest = json.loads(
+        run_scenario(
+            "standard.runninghub.concurrent",
+            tmp_path,
+            seed=1,
+        ).read_text(encoding="utf-8")
+    )
+
+    frame_calls = [
+        (record["name"], record["args"]["frame_index"])
+        for record in manifest["trace"]
+        if record["name"] in {"frame_processor.start", "frame_processor.complete"}
+    ]
+    assert frame_calls == [
+        ("frame_processor.start", 0),
+        ("frame_processor.start", 1),
+        ("frame_processor.complete", 1),
+        ("frame_processor.complete", 0),
+    ]
+    assert [frame["index"] for frame in manifest["storyboard"]["frames"]] == [0, 1]
+
+
+@pytest.mark.parametrize(
+    ("scenario_id", "expected_mode", "expected_path"),
+    [
+        ("standard.bgm.loop", "loop", "tests/fixtures/media/bgm.wav"),
+        ("standard.bgm.truncate", "truncate", "tests/fixtures/media/bgm.wav"),
+        ("standard.bgm.none", "none", None),
+    ],
+)
+def test_bgm_reference_normalizes_legacy_modes(
+    scenario_id: str,
+    expected_mode: str,
+    expected_path: str | None,
+    tmp_path: Path,
+):
+    manifest = json.loads(
+        run_scenario(scenario_id, tmp_path, seed=1).read_text(encoding="utf-8")
+    )
+    concat = next(
+        record for record in manifest["trace"] if record["name"] == "video.concat_videos"
+    )
+
+    assert concat["args"]["bgm_mode"] == expected_mode
+    assert concat["args"]["bgm_path"] == expected_path
+
+
+def test_persistence_warning_reference_keeps_success_and_redacted_trace(
+    tmp_path: Path,
+):
+    manifest = json.loads(
+        run_scenario(
+            "standard.persistence-warning",
+            tmp_path,
+            seed=1,
+        ).read_text(encoding="utf-8")
+    )
+    persistence = [
+        record
+        for record in manifest["trace"]
+        if record["kind"] == "persistence"
+    ]
+
+    assert manifest["metadata"]["status"] == "completed"
+    assert [record["name"] for record in persistence] == [
+        "save_task_metadata",
+        "save_storyboard",
+    ]
+    assert persistence[0]["error"] is None
+    assert persistence[1]["error"] == "OSError: disk full"
+
+
+def test_batch_reference_is_ordered_and_omits_tracebacks(tmp_path: Path):
+    path = run_scenario("batch.continue-after-failure", tmp_path, seed=1)
+    manifest = json.loads(path.read_text(encoding="utf-8"))
+
+    assert [
+        (record["name"], record["args"]["topic"])
+        for record in manifest["trace"]
+    ] == [
+        ("batch.generate.start", "first"),
+        ("batch.generate.complete", "first"),
+        ("batch.generate.start", "fixture failure"),
+        ("batch.generate.start", "third"),
+        ("batch.generate.complete", "third"),
+    ]
+    assert manifest["metadata"] == {
+        "failed_count": 1,
+        "pipeline": "batch",
+        "results": [
+            {"index": 1, "status": "success", "topic": "first"},
+            {"index": 3, "status": "success", "topic": "third"},
+        ],
+        "errors": [
+            {"index": 2, "status": "failed", "topic": "fixture failure"},
+        ],
+        "seed": 1,
+        "status": "completed",
+        "success_count": 2,
+        "total_count": 3,
+    }
+    assert "traceback" not in path.read_text(encoding="utf-8")
+
+
 def test_committed_golden_index_covers_and_hashes_all_representative_scenarios():
     index = json.loads((GOLDEN_ROOT / "manifest.json").read_text(encoding="utf-8"))
 
     assert index["schema_version"] == 1
     assert list(index["scenarios"]) == list(REPRESENTATIVE_SCENARIOS)
+    assert set(M4_REFERENCE_SCENARIOS).issubset(index["scenarios"])
     for scenario_id, record in index["scenarios"].items():
         path = GOLDEN_ROOT / record["path"]
         assert path.name == f"{scenario_id}.json"
