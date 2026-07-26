@@ -906,8 +906,8 @@ function bgmArgv(
   argv.push("-i", music);
   const musicFilter =
     job.operation === "mix_once_apad_trim"
-      ? "aresample=48000,aformat=sample_rates=48000:channel_layouts=stereo,apad"
-      : "aresample=48000,aformat=sample_rates=48000:channel_layouts=stereo";
+      ? `aresample=48000,aformat=sample_rates=48000:channel_layouts=stereo,apad,volume=${String(job.music_volume)}`
+      : `aresample=48000,aformat=sample_rates=48000:channel_layouts=stereo,volume=${String(job.music_volume)}`;
   const hasVideoAudio = job.video_probe.streams.some(
     (stream) => stream.codec_type === "audio",
   );

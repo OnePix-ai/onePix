@@ -71,7 +71,13 @@ function allVariants(): readonly MediaJob[] {
     }),
     planSegment({ duration: 1, output, speech: audioArtifact }),
     planConcat({ output, segments: [{ artifact, probe }] }),
-    planBgm({ mode: "none", output, video: artifact, videoProbe: probe }),
+    planBgm({
+      mode: "none",
+      musicVolume: 0,
+      output,
+      video: artifact,
+      videoProbe: probe,
+    }),
     mediaJobSchema.parse({
       kind: "download",
       operation: "retrieve_granted_resource",
@@ -123,6 +129,7 @@ describe("M3 media public-plan boundary", () => {
     const first = planBgm({
       mode: "loop",
       music: mutableResource,
+      musicVolume: 0.2,
       output,
       video: artifact,
       videoProbe: { ...probe, format: { ...probe.format, duration: 2 } },
@@ -131,6 +138,7 @@ describe("M3 media public-plan boundary", () => {
     const second = planBgm({
       mode: "loop",
       music: resource,
+      musicVolume: 0.2,
       output,
       video: artifact,
       videoProbe: { ...probe, format: { ...probe.format, duration: 2 } },
@@ -238,6 +246,7 @@ describe("M3 media public-plan boundary", () => {
     const mix = planBgm({
       mode: "loop",
       music: resource,
+      musicVolume: 0.2,
       output,
       video: artifact,
       videoProbe: probe,

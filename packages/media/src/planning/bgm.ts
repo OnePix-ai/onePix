@@ -10,6 +10,7 @@ type MediaReference = z.input<typeof artifactRefSchema> | z.input<typeof resourc
 export interface BgmPlanInput {
   readonly mode: "loop" | "none" | "truncate";
   readonly music?: MediaReference;
+  readonly musicVolume: number;
   readonly output: IntendedArtifact;
   readonly video: z.input<typeof artifactRefSchema>;
   readonly videoProbe: NormalizedProbe;
@@ -43,6 +44,7 @@ export function planBgm(input: BgmPlanInput): Extract<MediaJob, { readonly kind:
       audio_channels: input.mode === "none" ? inputAudioChannels : 2,
       kind: "mixBgm",
       ...(input.music === undefined ? {} : { music: input.music }),
+      music_volume: input.musicVolume,
       operation,
       output: input.output,
       timeline_ms,

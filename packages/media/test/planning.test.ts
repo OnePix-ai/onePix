@@ -444,6 +444,7 @@ describe("M3 media planning", () => {
     expect(
       planBgm({
         mode: "none",
+        musicVolume: 0,
         output: output(),
         video,
         videoProbe: stereoVideoProbe,
@@ -451,6 +452,7 @@ describe("M3 media planning", () => {
     ).toMatchObject({
       audio_channels: 2,
       kind: "mixBgm",
+      music_volume: 0,
       operation: "preserve_video_audio",
       timeline_ms: 1_250,
       verification: "reprobe_video_and_match",
@@ -459,6 +461,7 @@ describe("M3 media planning", () => {
       planBgm({
         mode: "truncate",
         music: resource(),
+        musicVolume: 0.375,
         output: output(),
         video,
         videoProbe: monoVideoProbe,
@@ -466,6 +469,7 @@ describe("M3 media planning", () => {
     ).toMatchObject({
       audio_channels: 2,
       kind: "mixBgm",
+      music_volume: 0.375,
       operation: "mix_once_apad_trim",
       timeline_ms: 1_250,
     });
@@ -473,6 +477,7 @@ describe("M3 media planning", () => {
       planBgm({
         mode: "loop",
         music: resource(),
+        musicVolume: 1,
         output: output(),
         video,
         videoProbe: monoVideoProbe,
@@ -480,6 +485,7 @@ describe("M3 media planning", () => {
     ).toMatchObject({
       audio_channels: 2,
       kind: "mixBgm",
+      music_volume: 1,
       operation: "mix_loop_trim",
       timeline_ms: 1_250,
     });
@@ -491,15 +497,38 @@ describe("M3 media planning", () => {
       planBgm({
         mode: "none",
         music: resource(),
+        musicVolume: 0,
         output: output(),
         video,
         videoProbe: canonicalProbe,
       }),
     ).toThrow();
     expect(() =>
-      planBgm({ mode: "loop", output: output(), video, videoProbe: canonicalProbe }),
+      planBgm({
+        mode: "loop",
+        musicVolume: 0.2,
+        output: output(),
+        video,
+        videoProbe: canonicalProbe,
+      }),
     ).toThrow();
   });
+
+  test.each([-0.01, 1.01, Number.NaN, Number.POSITIVE_INFINITY])(
+    "rejects non-canonical BGM volume %s",
+    (musicVolume) => {
+      expect(() =>
+        planBgm({
+          mode: "loop",
+          music: resource(),
+          musicVolume,
+          output: output(),
+          video: artifact(),
+          videoProbe: canonicalProbe,
+        }),
+      ).toThrow();
+    },
+  );
 
   test("rejects cross-task inputs and media artifact kinds by role", () => {
     expect(() =>
@@ -531,6 +560,7 @@ describe("M3 media planning", () => {
       planBgm({
         mode: "loop",
         music: artifact(undefined, "image"),
+        musicVolume: 0.2,
         output: output(),
         video: artifact(),
         videoProbe: canonicalProbe,
@@ -539,6 +569,7 @@ describe("M3 media planning", () => {
     expect(() =>
       planBgm({
         mode: "none",
+        musicVolume: 0,
         output: output(),
         video: artifact(undefined, "video", other_task_id),
         videoProbe: canonicalProbe,

@@ -205,6 +205,7 @@ const mixBgmJobSchema = z
     audio_channels: z.union([z.literal(1), z.literal(2)]),
     kind: z.literal("mixBgm"),
     music: audioMediaRefSchema.optional(),
+    music_volume: z.number().finite().min(0).max(1),
     operation: z.enum(["preserve_video_audio", "mix_once_apad_trim", "mix_loop_trim"]),
     output: videoIntendedArtifactSchema,
     timeline_ms: positiveMillisecondsSchema,

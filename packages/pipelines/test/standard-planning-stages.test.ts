@@ -217,6 +217,7 @@ function planningFixture(overrides: FixtureOverrides = {}) {
   const services: StandardServices = {
     assets,
     capabilities,
+    clock: fixedClock,
     content,
     media,
     persistence,

@@ -193,6 +193,7 @@ export interface StandardPersistencePort {
 export interface StandardServices {
   readonly assets: StandardAssetPort;
   readonly capabilities: StandardCapabilityPort;
+  readonly clock: Clock;
   readonly content: StandardContentPort;
   readonly media: StandardMediaPort;
   readonly persistence: StandardPersistencePort;

@@ -473,6 +473,7 @@ function createHarness(options: HarnessOptions = {}) {
             : directVisualDescriptor(request.media_kind));
       },
     },
+    clock: { now: () => new Date("2026-07-26T09:10:11.000Z") },
     content: {
       narrations: async () => {
         throw new Error("Unexpected content call");

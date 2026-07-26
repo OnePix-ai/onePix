@@ -968,6 +968,7 @@ describe("FfmpegMediaExecutor", () => {
     const mixed = await executor.execute(planBgm({
       mode: "loop",
       music,
+      musicVolume: 0.2,
       output: output("art_01k00000000000000000000031"),
       video: input,
       videoProbe: probe.probe,
@@ -1040,6 +1041,7 @@ describe("FfmpegMediaExecutor", () => {
     const result = await executor.execute(planBgm({
       mode: "truncate",
       music,
+      musicVolume: 0.2,
       output: output("art_01k00000000000000000000038"),
       video,
       videoProbe: probe.probe,
@@ -1126,10 +1128,22 @@ describe("FfmpegMediaExecutor", () => {
     const bgmBytes = await readFile(join(fixtureRoot, "bgm.wav"));
     const music = artifact("art_01k00000000000000000000017", "audio", bgmBytes);
     const ports = memoryPorts([[music, bgmBytes]]);
+    const ffmpegRequests: Parameters<MediaProcessSupervisor["run"]>[0][] = [];
     const executor = new FfmpegMediaExecutor({
       artifactStore: ports.artifacts,
       inputBytes: ports.inputs,
       runtime,
+      supervisorFactory: (workspaceRoot) => {
+        const supervisor = new MediaProcessSupervisor({ runtime, workspaceRoot });
+        return {
+          run: async (request) => {
+            if (request.executable === "ffmpeg") {
+              ffmpegRequests.push(request);
+            }
+            return supervisor.run(request);
+          },
+        };
+      },
       utilityRoot: await utilityRoot(),
     });
     const context = {
@@ -1160,6 +1174,7 @@ describe("FfmpegMediaExecutor", () => {
       const result = await executor.execute(planBgm({
         mode,
         ...(mode === "none" ? {} : { music }),
+        musicVolume: mode === "none" ? 0 : 0.375,
         output: output(id),
         video: silent.artifact,
         videoProbe: silentProbeResult.probe,
@@ -1171,6 +1186,15 @@ describe("FfmpegMediaExecutor", () => {
 
     expect(await meanVolume(outputs.truncate!, 0.75)).toBeLessThan(-70);
     expect(await meanVolume(outputs.loop!, 0.75)).toBeGreaterThan(-45);
+    const filters = ffmpegRequests
+      .map((request) => request.argv?.[request.argv.indexOf("-filter_complex") + 1])
+      .filter((value): value is string =>
+        typeof value === "string" && value.includes("amix=")
+      );
+    expect(filters).toHaveLength(2);
+    expect(filters.every((filter) =>
+      filter.includes("volume=0.375[music];[base][music]amix=")
+    )).toBe(true);
   }, 120_000);
 
   it.runIf(realRuntime !== undefined)(

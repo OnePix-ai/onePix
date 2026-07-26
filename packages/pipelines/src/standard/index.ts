@@ -1,4 +1,8 @@
 export {
+  createStandardDefinition,
+  type StandardDefinition,
+} from "./definition.js";
+export {
   standardArtifactInventoryItemSchema,
   standardContextSchema,
   standardOutputSchema,
@@ -60,9 +64,11 @@ export {
 export { splitFixedText } from "./split.js";
 export {
   determineTitle,
+  finalize,
   generateContent,
   initializeStoryboard,
   planVisuals,
+  postProduction,
   produceAssets,
   setupEnvironment,
 } from "./steps/index.js";
