@@ -506,6 +506,188 @@ describe("PipelineRunner recovery lifecycle", () => {
     });
   });
 
+  it("waits for a concurrent identical external reference registration to become durable", async () => {
+    const firstSaveEntered = deferred();
+    const releaseFirstSave = deferred();
+    const checkpoints = new MemoryCheckpointStore();
+    let blockFirstSave = true;
+    checkpoints.onSave = async (saved) => {
+      if (
+        blockFirstSave &&
+        saved.completed_stage === null &&
+        saved.next_stage === "setup_environment" &&
+        saved.external_task_refs["frame.0.image"] === "job_fixture_01"
+      ) {
+        blockFirstSave = false;
+        firstSaveEntered.resolve();
+        await releaseFirstSave.promise;
+      }
+    };
+    const { runner } = createHarness({ checkpoints });
+    const definition = createDefinition(async (
+      stage,
+      _attempt,
+      context,
+      _services,
+      _signal,
+      runtime,
+    ) => {
+      if (stage === "setup_environment") {
+        const firstRegistration = runtime.registerExternalTaskRef("frame.0.image", "job_fixture_01");
+        await firstSaveEntered.promise;
+        const secondRegistration = runtime.registerExternalTaskRef("frame.0.image", "job_fixture_01");
+        let secondRegistrationSettled = false;
+        void secondRegistration.then(() => {
+          secondRegistrationSettled = true;
+        });
+        await Promise.resolve();
+        await Promise.resolve();
+        expect(secondRegistrationSettled).toBe(false);
+        releaseFirstSave.resolve();
+        await Promise.all([firstRegistration, secondRegistration]);
+      }
+      return { value: context.value + 1 };
+    });
+
+    await run(runner, definition, createServices());
+  });
+
+  it("retries a failed external reference publication before treating it as idempotent", async () => {
+    const checkpoints = new MemoryCheckpointStore();
+    checkpoints.failSave = true;
+    const { runner } = createHarness({ checkpoints });
+    const definition = createDefinition(async (
+      stage,
+      _attempt,
+      context,
+      _services,
+      _signal,
+      runtime,
+    ) => {
+      if (stage === "setup_environment") {
+        await expect(
+          runtime.registerExternalTaskRef("frame.0.image", "job_fixture_01"),
+        ).rejects.toMatchObject({ code: "STORAGE_FAILED", retryable: false });
+        checkpoints.failSave = false;
+        await runtime.registerExternalTaskRef("frame.0.image", "job_fixture_01");
+        expect(await checkpoints.load(TASK_ID)).toMatchObject({
+          completed_stage: null,
+          external_task_refs: { "frame.0.image": "job_fixture_01" },
+          next_stage: "setup_environment",
+        });
+      }
+      return { value: context.value + 1 };
+    });
+
+    await run(runner, definition, createServices());
+  });
+
+  it("blocks the stage boundary after an unawaited registration save failure", async () => {
+    const checkpoints = new MemoryCheckpointStore();
+    let failRegistrationSave = true;
+    checkpoints.onSave = (saved) => {
+      if (
+        failRegistrationSave &&
+        saved.completed_stage === null &&
+        saved.next_stage === "setup_environment" &&
+        saved.external_task_refs["frame.0.image"] === "job_fixture_01"
+      ) {
+        failRegistrationSave = false;
+        throw new Error("database password=do-not-leak");
+      }
+    };
+    const { events, runner } = createHarness({ checkpoints });
+    const definition = createDefinition((stage, _attempt, context, _services, _signal, runtime) => {
+      if (stage === "setup_environment") {
+        void runtime.registerExternalTaskRef("frame.0.image", "job_fixture_01").catch(() => undefined);
+      }
+      return { value: context.value + 1 };
+    });
+
+    await expect(run(runner, definition, createServices())).rejects.toEqual({
+      code: "STORAGE_FAILED",
+      message: "Failed to save pipeline checkpoint",
+      retryable: false,
+    });
+    expect(events).not.toContainEqual(
+      expect.objectContaining({ stage: "setup_environment", type: "stage.completed" }),
+    );
+    expect(events).not.toContainEqual(
+      expect.objectContaining({ stage: "generate_content", type: "stage.started" }),
+    );
+  });
+
+  it("does not clean up after an unawaited final-stage registration save failure", async () => {
+    const checkpoints = new MemoryCheckpointStore();
+    let failRegistrationSave = true;
+    checkpoints.onSave = (saved) => {
+      if (
+        failRegistrationSave &&
+        saved.completed_stage === "post_production" &&
+        saved.next_stage === "finalize" &&
+        saved.external_task_refs["frame.0.image"] === "job_fixture_01"
+      ) {
+        failRegistrationSave = false;
+        throw new Error("database password=do-not-leak");
+      }
+    };
+    const { events, runner } = createHarness({ checkpoints });
+    const definition = createDefinition((stage, _attempt, context, _services, _signal, runtime) => {
+      if (stage === "finalize") {
+        void runtime.registerExternalTaskRef("frame.0.image", "job_fixture_01").catch(() => undefined);
+      }
+      return { value: context.value + 1 };
+    });
+
+    await expect(run(runner, definition, createServices())).rejects.toEqual({
+      code: "STORAGE_FAILED",
+      message: "Failed to save pipeline checkpoint",
+      retryable: false,
+    });
+    expect(checkpoints.removeCalls).toBe(0);
+    expect(events.map(({ type }) => type)).not.toContain("pipeline.completed");
+  });
+
+  it("rejects deferred progress after a completed pipeline without emitting it", async () => {
+    let emitLateProgress: (() => Promise<void>) | undefined;
+    const { events, runner } = createHarness();
+    const definition = createDefinition((stage, _attempt, context, _services, _signal, runtime) => {
+      if (stage === "setup_environment") {
+        emitLateProgress = () => runtime.emitProgress(0.5, "too late");
+      }
+      return { value: context.value + 1 };
+    });
+
+    await run(runner, definition, createServices());
+    if (emitLateProgress === undefined) {
+      throw new Error("Expected step to capture deferred progress");
+    }
+    const eventCount = events.length;
+    await expect(emitLateProgress()).rejects.toThrow("active stage");
+    expect(events).toHaveLength(eventCount);
+  });
+
+  it("rejects deferred registration after cleanup without creating another checkpoint", async () => {
+    let registerLateReference: (() => Promise<void>) | undefined;
+    const checkpoints = new MemoryCheckpointStore();
+    const { runner } = createHarness({ checkpoints });
+    const definition = createDefinition((stage, _attempt, context, _services, _signal, runtime) => {
+      if (stage === "setup_environment") {
+        registerLateReference = () => runtime.registerExternalTaskRef("frame.0.image", "job_fixture_01");
+      }
+      return { value: context.value + 1 };
+    });
+
+    await run(runner, definition, createServices());
+    if (registerLateReference === undefined) {
+      throw new Error("Expected step to capture deferred registration");
+    }
+    const saveCount = checkpoints.saves.length;
+    await expect(registerLateReference()).rejects.toThrow("active stage");
+    expect(checkpoints.saves).toHaveLength(saveCount);
+    expect(await checkpoints.load(TASK_ID)).toBeUndefined();
+  });
+
   it("looks up durable external references after resume", async () => {
     const checkpoints = new MemoryCheckpointStore();
     checkpoints.values.set(

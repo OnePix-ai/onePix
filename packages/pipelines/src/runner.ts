@@ -291,6 +291,13 @@ export class PipelineRunner {
     let eventSequence = 0;
     let eventQueue: Promise<void> = Promise.resolve();
     let checkpointQueue: Promise<void> = Promise.resolve();
+    const checkpointFailures = new Set<unknown>();
+    const externalTaskRefPublications = new Map<string, {
+      durable: boolean;
+      failure: unknown | undefined;
+      publication: Promise<void> | undefined;
+      value: string;
+    }>();
     let context = state.context;
     let activeStageIndex: number | undefined;
     let lastStageProgress = 0;
@@ -341,6 +348,55 @@ export class PipelineRunner {
         }
       });
       checkpointQueue = publication.catch(() => undefined);
+      void publication.catch((error: unknown) => {
+        checkpointFailures.add(error);
+      });
+      return publication;
+    };
+
+    const drainCheckpointQueue = async (): Promise<void> => {
+      await checkpointQueue;
+      const failure = checkpointFailures.values().next().value;
+      if (failure !== undefined) {
+        throw failure;
+      }
+    };
+
+    const publishExternalTaskRef = (
+      reference: {
+        durable: boolean;
+        failure: unknown | undefined;
+        publication: Promise<void> | undefined;
+        value: string;
+      },
+    ): Promise<void> => {
+      const previousFailure = reference.failure;
+      reference.durable = false;
+      reference.failure = undefined;
+      const publication = publishCheckpoint(
+        createCheckpoint(
+          activeStageIndex === 0 ? null : pipelineStages[activeStageIndex! - 1]!,
+          definition.steps[activeStageIndex!]!.id,
+        ),
+      );
+      reference.publication = publication;
+      void publication.then(
+        () => {
+          if (reference.publication === publication) {
+            reference.durable = true;
+            reference.publication = undefined;
+            if (previousFailure !== undefined) {
+              checkpointFailures.delete(previousFailure);
+            }
+          }
+        },
+        (error: unknown) => {
+          if (reference.publication === publication) {
+            reference.failure = error;
+            reference.publication = undefined;
+          }
+        },
+      );
       return publication;
     };
 
@@ -381,17 +437,23 @@ export class PipelineRunner {
       }
       const existing = state.externalTaskRefs[key];
       if (existing !== undefined) {
-        return existing === value
-          ? Promise.resolve()
-          : Promise.reject(workflowFailure("Pipeline external reference cannot be overwritten"));
+        if (existing !== value) {
+          return Promise.reject(workflowFailure("Pipeline external reference cannot be overwritten"));
+        }
+        let reference = externalTaskRefPublications.get(key);
+        if (reference === undefined) {
+          reference = { durable: true, failure: undefined, publication: undefined, value };
+          externalTaskRefPublications.set(key, reference);
+        }
+        if (reference.publication !== undefined) {
+          return reference.publication;
+        }
+        return reference.durable ? Promise.resolve() : publishExternalTaskRef(reference);
       }
       state.externalTaskRefs[key] = value;
-      return publishCheckpoint(
-        createCheckpoint(
-          activeStageIndex === 0 ? null : pipelineStages[activeStageIndex - 1]!,
-          definition.steps[activeStageIndex]!.id,
-        ),
-      );
+      const reference = { durable: false, failure: undefined, publication: undefined, value };
+      externalTaskRefPublications.set(key, reference);
+      return publishExternalTaskRef(reference);
     };
 
     try {
@@ -413,8 +475,6 @@ export class PipelineRunner {
           throw new Error(`Pipeline step ${index} is missing`);
         }
         throwIfCancelled(signal);
-        state.runtimeState.activeStage = step.id;
-        activeStageIndex = index;
         lastStageProgress = 0;
         await emit({ stage: step.id, type: "stage.started" });
 
@@ -422,46 +482,57 @@ export class PipelineRunner {
         while (true) {
           attempt += 1;
           throwIfCancelled(signal);
-          await trace.append("stage.attempt.started", {
-            attempt,
-            stage: step.id,
-            task_id: taskId,
-          });
-
+          let attemptSucceeded = false;
+          let attemptError: unknown;
+          state.runtimeState.activeStage = step.id;
+          activeStageIndex = index;
           try {
-            context = definition.contextSchema.parse(
-              await step.execute(context, state.services, signal, state.runtime),
-            );
-            break;
-          } catch (error) {
-            if (isSinkDeliveryError(error)) {
-              throw error;
-            }
-            const failure = normalizeFailure(error, signal);
-            const decision = decideRetry(step.retryPolicy, failure.record, attempt);
-            if (!decision.retry) {
-              throw failure.rejection;
-            }
-            await trace.append("stage.retry.scheduled", {
+            await trace.append("stage.attempt.started", {
               attempt,
-              delay_ms: decision.delay_ms,
-              error: { ...failure.record },
               stage: step.id,
               task_id: taskId,
             });
-            try {
-              await this.#sleeper.sleep(decision.delay_ms, signal);
-            } catch (error) {
-              if (isCancellation(error, signal)) {
-                throw cancellationError();
-              }
-              throw error;
-            }
-            throwIfCancelled(signal);
+            context = definition.contextSchema.parse(
+              await step.execute(context, state.services, signal, state.runtime),
+            );
+            attemptSucceeded = true;
+          } catch (error) {
+            attemptError = error;
+          } finally {
+            state.runtimeState.activeStage = undefined;
+            activeStageIndex = undefined;
           }
+
+          if (attemptSucceeded) {
+            break;
+          }
+          if (isSinkDeliveryError(attemptError)) {
+            throw attemptError;
+          }
+          const failure = normalizeFailure(attemptError, signal);
+          const decision = decideRetry(step.retryPolicy, failure.record, attempt);
+          if (!decision.retry) {
+            throw failure.rejection;
+          }
+          await trace.append("stage.retry.scheduled", {
+            attempt,
+            delay_ms: decision.delay_ms,
+            error: { ...failure.record },
+            stage: step.id,
+            task_id: taskId,
+          });
+          try {
+            await this.#sleeper.sleep(decision.delay_ms, signal);
+          } catch (error) {
+            if (isCancellation(error, signal)) {
+              throw cancellationError();
+            }
+            throw error;
+          }
+          throwIfCancelled(signal);
         }
 
-        await checkpointQueue;
+        await drainCheckpointQueue();
         const nextStage = definition.steps[index + 1]?.id ?? null;
         await publishCheckpoint(createCheckpoint(step.id, nextStage));
         throwIfCancelled(signal);
@@ -484,7 +555,7 @@ export class PipelineRunner {
       throwIfCancelled(signal);
       await trace.append("pipeline.completed", { task_id: taskId });
       await emit({ output: result.output, type: "pipeline.completed" });
-      await checkpointQueue;
+      await drainCheckpointQueue();
       try {
         await this.#checkpointStore.remove(taskId);
       } catch {
