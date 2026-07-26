@@ -13,7 +13,15 @@ import {
 import { normalizedProbeSchema } from "@onepix/media";
 import { z } from "zod";
 
-import { standardTemplateDescriptorSchema } from "./services.js";
+import {
+  standardRegistryIdentitySchema,
+  standardTemplateDescriptorSchema,
+} from "./descriptors.js";
+import {
+  standardCheckpointTitleSchema,
+  standardNarrationSchema,
+  standardVisualPromptSchema,
+} from "./safety.js";
 
 const videoArtifactRefSchema = artifactRefSchema.refine(
   (artifact) => artifact.kind === "video",
@@ -28,6 +36,19 @@ const standardStoryboardSchema = storyboardSchema.superRefine((storyboard, conte
         code: "custom",
         message: "Storyboard must contain only Standard-safe JSON",
         path: issue.path,
+      });
+    }
+  }
+  for (const field of ["media_workflow", "tts_workflow"] as const) {
+    const identity = storyboard.config[field];
+    if (
+      identity !== null &&
+      !standardRegistryIdentitySchema.safeParse(identity).success
+    ) {
+      context.addIssue({
+        code: "custom",
+        message: "Storyboard workflow fields must contain registry identities",
+        path: ["config", field],
       });
     }
   }
@@ -148,18 +169,67 @@ export const standardContextSchema = z.object({
   final_video: videoArtifactRefSchema.nullable(),
   input: standardInputSchema,
   inventory: z.array(standardArtifactInventoryItemSchema).superRefine(addInventoryIssues),
-  narrations: z.array(z.string().min(1)).max(100),
+  narrations: z.array(standardNarrationSchema).max(100),
   progress: progressSchema,
   schema_version: z.literal(1),
   storyboard: standardStoryboardSchema.nullable(),
   task_id: taskIdSchema,
-  template: standardTemplateDescriptorSchema.nullable().optional(),
+  template: standardTemplateDescriptorSchema.nullable(),
   template_category: z.enum(["static", "image", "video"]).nullable(),
-  title: z.string().nullable(),
-  visual_prompts: z.array(z.string().min(1).nullable()).max(100),
+  title: standardCheckpointTitleSchema.nullable(),
+  visual_prompts: z.array(standardVisualPromptSchema.nullable()).max(100),
   warnings: warningsSchema,
   workspace_path: relativeArtifactPathSchema,
 }).strict().superRefine((value, context) => {
+  const speechWorkflowId = value.input.speech.mode === "workflow"
+    ? value.input.speech.selection.workflow_id
+    : undefined;
+  const visualWorkflowId = "workflow_id" in value.input.visual
+    ? value.input.visual.workflow_id
+    : undefined;
+  for (const [field, identity] of [
+    ["speech", speechWorkflowId],
+    ["visual", visualWorkflowId],
+  ] as const) {
+    if (
+      identity !== undefined &&
+      !standardRegistryIdentitySchema.safeParse(identity).success
+    ) {
+      context.addIssue({
+        code: "custom",
+        message: "Standard workflow selection must use a registry identity",
+        path: ["input", field, "selection", "workflow_id"],
+      });
+    }
+  }
+  if (value.template === null) {
+    if (value.template_category !== null) {
+      context.addIssue({
+        code: "custom",
+        message: "Template category requires a resolved descriptor",
+        path: ["template_category"],
+      });
+    }
+  } else {
+    if (
+      value.template.bundle.id !== value.input.template.id ||
+      value.template.bundle.version !== value.input.template.version ||
+      value.template.bundle.digest !== value.input.template.digest
+    ) {
+      context.addIssue({
+        code: "custom",
+        message: "Resolved template must match the Standard input template",
+        path: ["template", "bundle"],
+      });
+    }
+    if (value.template_category !== value.template.category) {
+      context.addIssue({
+        code: "custom",
+        message: "Template category must match the resolved descriptor",
+        path: ["template_category"],
+      });
+    }
+  }
   if (value.title !== null) {
     if (value.input.title !== undefined) {
       if (value.title !== value.input.title) {

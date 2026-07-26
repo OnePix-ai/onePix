@@ -1,52 +1,38 @@
-import {
-  standardSafeJsonRecordSchema,
-  standardSafeJsonValueSchema,
-  type Clock,
-  type JsonObject,
+import type {
+  CapabilitySelection,
+  Clock,
+  RenderUseCaseRequest,
 } from "@onepix/application";
 import {
   artifactRefSchema,
   relativeArtifactPathSchema,
-  resourceRefSchema,
-  templateBundleRefSchema,
   type ArtifactRef,
   type RelativeArtifactPath,
   type ResourceRef,
+  type Storyboard,
   type TaskId,
+  type TaskMetadata,
   type TemplateBundleRef,
 } from "@onepix/domain";
+import {
+  normalizedProbeSchema,
+  type ImageSummary,
+  type MediaJob,
+  type NormalizedProbe,
+} from "@onepix/media";
+import type {
+  ImageGenerationRequest,
+  SpeechSynthesisRequest,
+  VideoGenerationRequest,
+  WorkflowSubmission,
+  WorkflowSubmitRequest,
+} from "@onepix/model-ports";
 import { z } from "zod";
 
-const registryIdentitySchema = z.string().regex(
-  /^[a-z][a-z0-9]*(?:[._-][a-z0-9]+)*$/u,
-  "Expected a registry identity",
-);
-
-export const standardTemplateDescriptorSchema = z.object({
-  bundle: templateBundleRefSchema,
-  canvas: z.object({ height: z.number().int().positive(), width: z.number().int().positive() }).strict(),
-  category: z.enum(["static", "image", "video"]),
-  compatible_resource_fields: z.array(registryIdentitySchema),
-  default_parameters: standardSafeJsonRecordSchema,
-  frame_template: registryIdentitySchema,
-  media_workflow: registryIdentitySchema.nullable(),
-  visual_prompt_prefix: z.string().max(2_000),
-}).strict().superRefine((value, context) => {
-  const safe = standardSafeJsonValueSchema.safeParse(value);
-  if (!safe.success) {
-    for (const issue of safe.error.issues) {
-      context.addIssue({ code: "custom", message: "Template descriptor must contain only Standard-safe JSON", path: issue.path });
-    }
-  }
-  if (value.category === "static" && value.media_workflow !== null) {
-    context.addIssue({ code: "custom", message: "Static templates cannot have a media workflow", path: ["media_workflow"] });
-  }
-  if (value.category !== "static" && value.media_workflow === null) {
-    context.addIssue({ code: "custom", message: "Visual templates require a media workflow", path: ["media_workflow"] });
-  }
-});
-
-export type StandardTemplateDescriptor = z.output<typeof standardTemplateDescriptorSchema>;
+import type {
+  StandardCapabilityDescriptor,
+  StandardTemplateDescriptor,
+} from "./descriptors.js";
 
 export interface StandardNarrationPlanRequest {
   readonly max_words: number;
@@ -70,9 +56,18 @@ export interface StandardVisualPromptPlanRequest {
 }
 
 export interface StandardContentPort {
-  narrations(request: StandardNarrationPlanRequest, signal: AbortSignal): Promise<readonly string[]>;
-  title(request: StandardTitlePlanRequest, signal: AbortSignal): Promise<string>;
-  visualPrompts(request: StandardVisualPromptPlanRequest, signal: AbortSignal): Promise<readonly string[]>;
+  narrations(
+    request: StandardNarrationPlanRequest,
+    signal: AbortSignal,
+  ): Promise<unknown>;
+  title(
+    request: StandardTitlePlanRequest,
+    signal: AbortSignal,
+  ): Promise<unknown>;
+  visualPrompts(
+    request: StandardVisualPromptPlanRequest,
+    signal: AbortSignal,
+  ): Promise<unknown>;
 }
 
 export interface StandardWorkspacePort {
@@ -80,7 +75,22 @@ export interface StandardWorkspacePort {
 }
 
 export interface StandardTemplatePort {
-  describe(bundle: TemplateBundleRef, signal: AbortSignal): Promise<StandardTemplateDescriptor>;
+  describe(
+    bundle: TemplateBundleRef,
+    signal: AbortSignal,
+  ): Promise<StandardTemplateDescriptor>;
+}
+
+export interface StandardCapabilityResolveRequest {
+  readonly media_kind: "audio" | "image" | "video";
+  readonly selection: CapabilitySelection | null;
+}
+
+export interface StandardCapabilityPort {
+  resolve(
+    request: StandardCapabilityResolveRequest,
+    signal: AbortSignal,
+  ): Promise<StandardCapabilityDescriptor>;
 }
 
 export interface StandardPublishedArtifact {
@@ -89,24 +99,109 @@ export interface StandardPublishedArtifact {
   readonly size: number;
 }
 
-export interface StandardAssetPort {
-  publish(input: {
-    readonly artifact: ArtifactRef;
-    readonly path: RelativeArtifactPath;
-    readonly size: number;
-  }, signal: AbortSignal): Promise<StandardPublishedArtifact>;
+export interface StandardMeasuredPublishedArtifact
+  extends StandardPublishedArtifact {
+  readonly probe: NormalizedProbe;
 }
 
+export interface StandardRenderedArtifact extends StandardPublishedArtifact {
+  readonly image_summary: ImageSummary;
+}
+
+export interface StandardWorkflowPublishedArtifact
+  extends StandardPublishedArtifact {
+  readonly probe: NormalizedProbe | null;
+}
+
+export interface StandardStaticPublicationRequest
+  extends Omit<RenderUseCaseRequest, "purpose"> {
+  readonly purpose: "frame";
+}
+
+export interface StandardWorkflowCollectRequest {
+  readonly external_task_ref: WorkflowSubmission["external_task_ref"];
+  readonly request: WorkflowSubmitRequest;
+}
+
+export interface StandardWorkflowCancelRequest {
+  readonly external_task_ref: WorkflowSubmission["external_task_ref"];
+  readonly request: WorkflowSubmitRequest;
+}
+
+export interface StandardAssetPort {
+  synthesizeSpeech(
+    request: SpeechSynthesisRequest,
+    signal: AbortSignal,
+  ): Promise<StandardMeasuredPublishedArtifact>;
+  generateImage(
+    request: ImageGenerationRequest,
+    signal: AbortSignal,
+  ): Promise<StandardPublishedArtifact>;
+  generateVideo(
+    request: VideoGenerationRequest,
+    signal: AbortSignal,
+  ): Promise<StandardMeasuredPublishedArtifact>;
+  publishStatic(
+    request: StandardStaticPublicationRequest,
+    signal: AbortSignal,
+  ): Promise<StandardRenderedArtifact>;
+  render(
+    request: RenderUseCaseRequest,
+    signal: AbortSignal,
+  ): Promise<StandardRenderedArtifact>;
+  submitWorkflow(
+    request: WorkflowSubmitRequest,
+    signal: AbortSignal,
+  ): Promise<WorkflowSubmission>;
+  collectWorkflow(
+    request: StandardWorkflowCollectRequest,
+    signal: AbortSignal,
+  ): Promise<StandardWorkflowPublishedArtifact>;
+  cancelWorkflow(
+    request: StandardWorkflowCancelRequest,
+    signal: AbortSignal,
+  ): Promise<void>;
+}
+
+type SegmentJob = Extract<MediaJob, { readonly kind: "segment" }>;
+type ConcatJob = Extract<MediaJob, { readonly kind: "concat" }>;
+type BgmJob = Extract<MediaJob, { readonly kind: "mixBgm" }>;
+
 export interface StandardMediaPort {
-  probe(artifact: ArtifactRef, signal: AbortSignal): Promise<JsonObject>;
+  segment(
+    job: SegmentJob,
+    signal: AbortSignal,
+  ): Promise<StandardMeasuredPublishedArtifact>;
+  concat(
+    job: ConcatJob,
+    signal: AbortSignal,
+  ): Promise<StandardMeasuredPublishedArtifact>;
+  mixBgm(
+    job: BgmJob,
+    signal: AbortSignal,
+  ): Promise<StandardMeasuredPublishedArtifact>;
+  probe(
+    media: ArtifactRef | ResourceRef,
+    signal: AbortSignal,
+  ): Promise<NormalizedProbe>;
 }
 
 export interface StandardPersistencePort {
-  save(taskId: TaskId, path: RelativeArtifactPath, value: JsonObject, signal: AbortSignal): Promise<void>;
+  saveMetadata(
+    taskId: TaskId,
+    value: TaskMetadata,
+    signal: AbortSignal,
+  ): Promise<void>;
+  saveStoryboard(
+    taskId: TaskId,
+    value: Storyboard,
+    signal: AbortSignal,
+  ): Promise<void>;
 }
 
 export interface StandardServices {
   readonly assets: StandardAssetPort;
+  readonly capabilities: StandardCapabilityPort;
   readonly content: StandardContentPort;
   readonly media: StandardMediaPort;
   readonly persistence: StandardPersistencePort;
@@ -119,19 +214,19 @@ export interface StandardPlanningRuntime {
   readonly taskId: TaskId;
 }
 
-export function parseStandardTemplateDescriptor(value: unknown): StandardTemplateDescriptor {
-  return standardTemplateDescriptorSchema.parse(value);
-}
+export const standardPublishedArtifactSchema = z.object({
+  artifact: artifactRefSchema,
+  path: relativeArtifactPathSchema,
+  size: z.number().int().min(0),
+}).strict();
 
-export function parsePublishedArtifact(value: unknown): StandardPublishedArtifact {
-  const parsed = z.object({
-    artifact: artifactRefSchema,
-    path: relativeArtifactPathSchema,
-    size: z.number().int().min(0),
-  }).strict().parse(value);
-  return parsed;
-}
+export const standardMeasuredPublishedArtifactSchema =
+  standardPublishedArtifactSchema.extend({
+    probe: normalizedProbeSchema,
+  }).strict();
 
-export function parseCompatibleResource(value: unknown): ResourceRef {
-  return resourceRefSchema.parse(value);
+export function parsePublishedArtifact(
+  value: unknown,
+): StandardPublishedArtifact {
+  return standardPublishedArtifactSchema.parse(value);
 }

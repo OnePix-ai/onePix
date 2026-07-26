@@ -1,5 +1,13 @@
 import { standardContextSchema, type StandardContextV1 } from "../contracts.js";
+import { standardCheckpointTitleSchema } from "../safety.js";
 import type { StandardServices } from "../services.js";
+import { parseStandardSetupContext } from "./state.js";
+
+const titleFailure = Object.freeze({
+  code: "WORKFLOW_FAILED" as const,
+  message: "Title planning failed",
+  retryable: false,
+});
 
 function normalizeGeneratedTitle(value: string): string {
   return [...value.trim().replace(/\s+/gu, " ")].slice(0, 15).join("");
@@ -10,14 +18,27 @@ export async function determineTitle(
   services: StandardServices,
   signal: AbortSignal,
 ): Promise<StandardContextV1> {
-  const context = standardContextSchema.parse(contextValue);
+  const context = parseStandardSetupContext(contextValue);
   if (context.input.title !== undefined) {
-    return standardContextSchema.parse({ ...context, title: context.input.title });
+    const parsed = standardContextSchema.safeParse({
+      ...context,
+      title: context.input.title,
+    });
+    if (!parsed.success) throw titleFailure;
+    return parsed.data;
   }
-  const title = normalizeGeneratedTitle(await services.content.title({
-    narrations: context.narrations,
-    source_text: context.input.text,
-    strategy: context.input.mode === "generate" ? "automatic" : "characterized-llm",
-  }, signal));
-  return standardContextSchema.parse({ ...context, title });
+  const generated = standardCheckpointTitleSchema.safeParse(
+    await services.content.title({
+      narrations: context.narrations,
+      source_text: context.input.text,
+      strategy: context.input.mode === "generate"
+        ? "automatic"
+        : "characterized-llm",
+    }, signal),
+  );
+  if (!generated.success) throw titleFailure;
+  const title = normalizeGeneratedTitle(generated.data);
+  const parsed = standardContextSchema.safeParse({ ...context, title });
+  if (!parsed.success) throw titleFailure;
+  return parsed.data;
 }

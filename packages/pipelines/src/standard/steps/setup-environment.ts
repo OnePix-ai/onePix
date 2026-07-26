@@ -1,11 +1,12 @@
 import { standardInputSchema } from "@onepix/application";
 
 import { standardContextSchema, type StandardContextV1 } from "../contracts.js";
-import {
-  parseStandardTemplateDescriptor,
-  type StandardPlanningRuntime,
-  type StandardServices,
+import { parseStandardTemplateDescriptor } from "../descriptors.js";
+import type {
+  StandardPlanningRuntime,
+  StandardServices,
 } from "../services.js";
+import { standardPlanningStateFailure } from "./state.js";
 
 export async function setupEnvironment(
   inputValue: unknown,
@@ -15,15 +16,17 @@ export async function setupEnvironment(
 ): Promise<StandardContextV1> {
   const input = standardInputSchema.parse(inputValue);
   await services.workspace.prepare(runtime.taskId, signal);
-  const template = parseStandardTemplateDescriptor(await services.templates.describe(input.template, signal));
+  const template = parseStandardTemplateDescriptor(
+    await services.templates.describe(input.template, signal),
+  );
   if (
     template.bundle.id !== input.template.id ||
     template.bundle.version !== input.template.version ||
     template.bundle.digest !== input.template.digest
   ) {
-    throw new Error("Resolved template does not match the Standard input template");
+    throw standardPlanningStateFailure;
   }
-  return standardContextSchema.parse({
+  const parsed = standardContextSchema.safeParse({
     final_probe: null,
     final_video: null,
     input,
@@ -40,4 +43,6 @@ export async function setupEnvironment(
     warnings: [],
     workspace_path: `workspaces/${runtime.taskId}`,
   });
+  if (!parsed.success) throw standardPlanningStateFailure;
+  return parsed.data;
 }

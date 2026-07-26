@@ -10,6 +10,7 @@
     "@onepix/application": "workspace:*",
     "@onepix/domain": "workspace:*",
     "@onepix/media": "workspace:*",
+    "@onepix/model-ports": "workspace:*",
     "zod": "4.4.3"
   }
 }

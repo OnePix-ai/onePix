@@ -17,6 +17,16 @@ const template = templateBundleRefSchema.parse({
   id: "onepix.1080x1920.image-default",
   version: "1.0.0",
 });
+const templateDescriptor = {
+  bundle: template,
+  canvas: { height: 1920, width: 1080 },
+  category: "image" as const,
+  compatible_resource_fields: ["reference_audio"],
+  default_parameters: { overlay: "frames/overlay.png" },
+  frame_template: "template.1080x1920.default",
+  media_workflow: "workflow.image.default",
+  visual_prompt_prefix: "Cinematic: ",
+};
 const finalVideo = artifactRefSchema.parse({
   digest: "b".repeat(64),
   id: "art_0123456789abcdefghijklmnop",
@@ -56,8 +66,9 @@ function contextFixture(
     title: null,
     narrations: ["First."],
     visual_prompts: [null],
-    template_category: "static",
+    template_category: "image",
     storyboard: null,
+    template: templateDescriptor,
     inventory: [],
     final_video: null,
     final_probe: null,

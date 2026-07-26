@@ -1,25 +1,30 @@
 import { storyboardSchema } from "@onepix/domain";
 
 import { standardContextSchema, type StandardContextV1 } from "../contracts.js";
+import { standardRegistryIdentitySchema } from "../descriptors.js";
 import type { StandardPlanningRuntime } from "../services.js";
+import {
+  parseStandardSetupContext,
+  standardPlanningStateFailure,
+} from "./state.js";
 
 function workflowIdentity(input: StandardContextV1["input"]): string | null {
   if (input.speech.mode !== "workflow") return null;
-  return input.speech.selection.workflow_id ?? `${input.speech.selection.provider_id}.${input.speech.selection.model_id}`;
+  if (input.speech.selection.workflow_id === undefined) return null;
+  const parsed = standardRegistryIdentitySchema.safeParse(
+    input.speech.selection.workflow_id,
+  );
+  if (!parsed.success) throw standardPlanningStateFailure;
+  return parsed.data;
 }
 
 export async function initializeStoryboard(
   contextValue: StandardContextV1,
   runtime: StandardPlanningRuntime,
 ): Promise<StandardContextV1> {
-  const context = standardContextSchema.parse(contextValue);
-  if (context.template === null || context.template_category === null || context.title === null) {
-    throw new Error("Standard planning context is incomplete");
-  }
+  const context = parseStandardSetupContext(contextValue);
+  if (context.title === null) throw standardPlanningStateFailure;
   const template = context.template;
-  if (template === undefined) {
-    throw new Error("Standard planning context is incomplete");
-  }
   const createdAt = runtime.clock.now().toISOString();
   const mediaType = context.template_category === "static" ? null : context.template_category;
   const storyboard = storyboardSchema.parse({

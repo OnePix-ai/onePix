@@ -257,6 +257,9 @@ importers:
       '@onepix/media':
         specifier: workspace:*
         version: link:../media
+      '@onepix/model-ports':
+        specifier: workspace:*
+        version: link:../model-ports
       zod:
         specifier: 4.4.3
         version: 4.4.3

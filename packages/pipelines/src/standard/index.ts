@@ -8,25 +8,48 @@ export {
   type StandardOutputV1,
   type StandardWarningV1,
 } from "./contracts.js";
+export {
+  parseStandardCapabilityDescriptor,
+  parseStandardTemplateDescriptor,
+  standardCapabilityDescriptorSchema,
+  standardRegistryIdentitySchema,
+  standardTemplateDescriptorSchema,
+  type StandardCapabilityDescriptor,
+  type StandardTemplateDescriptor,
+} from "./descriptors.js";
 export { StandardProgress } from "./progress.js";
 export {
   parsePublishedArtifact,
-  parseStandardTemplateDescriptor,
-  standardTemplateDescriptorSchema,
+  standardMeasuredPublishedArtifactSchema,
+  standardPublishedArtifactSchema,
   type StandardAssetPort,
+  type StandardCapabilityPort,
+  type StandardCapabilityResolveRequest,
   type StandardContentPort,
+  type StandardMeasuredPublishedArtifact,
   type StandardMediaPort,
   type StandardNarrationPlanRequest,
   type StandardPersistencePort,
   type StandardPlanningRuntime,
   type StandardPublishedArtifact,
+  type StandardRenderedArtifact,
   type StandardServices,
-  type StandardTemplateDescriptor,
+  type StandardStaticPublicationRequest,
   type StandardTemplatePort,
   type StandardTitlePlanRequest,
   type StandardVisualPromptPlanRequest,
+  type StandardWorkflowCancelRequest,
+  type StandardWorkflowCollectRequest,
+  type StandardWorkflowPublishedArtifact,
   type StandardWorkspacePort,
 } from "./services.js";
+export {
+  standardCheckpointTitleSchema,
+  standardNarrationArraySchema,
+  standardNarrationSchema,
+  standardVisualPromptArraySchema,
+  standardVisualPromptSchema,
+} from "./safety.js";
 export { splitFixedText } from "./split.js";
 export {
   determineTitle,

@@ -1,5 +1,7 @@
 import { standardContextSchema, type StandardContextV1 } from "../contracts.js";
+import { standardVisualPromptArraySchema } from "../safety.js";
 import type { StandardServices } from "../services.js";
+import { parseStandardSetupContext } from "./state.js";
 
 const visualFailure = Object.freeze({
   code: "WORKFLOW_FAILED" as const,
@@ -19,20 +21,21 @@ export async function planVisuals(
   services: StandardServices,
   signal: AbortSignal,
 ): Promise<StandardContextV1> {
-  const context = standardContextSchema.parse(contextValue);
+  const context = parseStandardSetupContext(contextValue);
   if (context.template_category === "static") {
     return standardContextSchema.parse({ ...context, visual_prompts: context.narrations.map(() => null) });
   }
-  if (context.template_category === null || context.template === null) {
-    throw visualFailure;
-  }
-  const prompts = await services.content.visualPrompts({
-    category: context.template_category,
-    max_words: context.input.visual.max_prompt_words ?? 0,
-    min_words: context.input.visual.min_prompt_words ?? 0,
-    narrations: context.narrations,
-    source_text: context.input.text,
-  }, signal);
+  const generated = standardVisualPromptArraySchema.safeParse(
+    await services.content.visualPrompts({
+      category: context.template_category,
+      max_words: context.input.visual.max_prompt_words ?? 0,
+      min_words: context.input.visual.min_prompt_words ?? 0,
+      narrations: context.narrations,
+      source_text: context.input.text,
+    }, signal),
+  );
+  if (!generated.success) throw visualFailure;
+  const prompts = generated.data;
   if (
     prompts.length !== context.narrations.length ||
     prompts.some((prompt) => !hasBoundedWordCount(
@@ -43,8 +46,12 @@ export async function planVisuals(
   ) {
     throw visualFailure;
   }
-  return standardContextSchema.parse({
+  const parsed = standardContextSchema.safeParse({
     ...context,
-    visual_prompts: prompts.map((prompt) => `${context.template!.visual_prompt_prefix}${prompt}`),
+    visual_prompts: prompts.map(
+      (prompt) => `${context.template.visual_prompt_prefix}${prompt}`,
+    ),
   });
+  if (!parsed.success) throw visualFailure;
+  return parsed.data;
 }
