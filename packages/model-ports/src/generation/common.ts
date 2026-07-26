@@ -11,6 +11,72 @@ import {
 import { z } from "zod";
 
 const diagnosticDetailLimit = 1_024;
+const credentialAssignmentPattern =
+  /\b[A-Za-z][A-Za-z0-9_-]{0,63}\s*[:=]\s*(?:"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|[^\s,;|}]+)/gu;
+const secretQueryParameterPattern =
+  /[?&](?:x-(?:amz|goog)-(?:credential|security-token|signature)|(?:set-)?cookie|api[_-]?key|access[_-]?key|access[_-]?token|auth|authorization|client[_-]?secret|credential|key|password|security[_-]?token|secret|sig|signature|token)=/iu;
+const standaloneCredentialPattern =
+  /\b(?:basic|bearer)\s+[A-Za-z0-9._~+/=-]+/iu;
+const compactJwtPattern =
+  /\b[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\b/u;
+const providerCredentialPattern =
+  /\b(?:sk-proj-[A-Za-z0-9_-]{16,}|sk-[A-Za-z0-9_-]{16,}|ghp_[A-Za-z0-9_]{16,}|github_pat_[A-Za-z0-9_]{20,}|xox[baprs]-[A-Za-z0-9-]{10,}|AKIA[0-9A-Z]{16}|AIza[0-9A-Za-z_-]{20,})\b/u;
+const uriUserinfoCredentialPattern =
+  /(?:\b[a-z][a-z0-9+.-]*:)?\/\/[^/\s:@?#]+:[^/\s@?#]+@/iu;
+const posixAbsolutePathPattern =
+  /(^|[\s'"(=])\/[^\s,;|'"<>]*/u;
+const windowsAbsolutePathPattern =
+  /(^|[\s'"(=])(?:[a-z]:[\\/]|\\\\)[^\s,;|'"<>]*/iu;
+const urlShapePattern = /\b[a-z][a-z0-9+.-]*:\/\//iu;
+const secretKeySuffixes = [
+  "authorization",
+  "apikey",
+  "accesskey",
+  "credential",
+  "credentials",
+  "password",
+  "privatekey",
+  "secret",
+  "secretkey",
+  "sig",
+  "signature",
+  "token",
+] as const;
+
+function isCredentialKey(key: string): boolean {
+  const normalized = key.toLowerCase().replaceAll(/[^a-z0-9]/g, "");
+  return (
+    normalized === "auth" ||
+    normalized === "bearer" ||
+    normalized === "key" ||
+    secretKeySuffixes.some((suffix) => normalized.endsWith(suffix))
+  );
+}
+
+function containsCredentialAssignment(value: string): boolean {
+  for (const match of value.matchAll(credentialAssignmentPattern)) {
+    const key = match[0].split(/[:=]/u, 1)[0];
+    if (key !== undefined && isCredentialKey(key.trim())) return true;
+  }
+  return false;
+}
+
+function isUnsafeContractString(value: string): boolean {
+  return (
+    standaloneCredentialPattern.test(value) ||
+    compactJwtPattern.test(value) ||
+    providerCredentialPattern.test(value) ||
+    containsCredentialAssignment(value) ||
+    secretQueryParameterPattern.test(value) ||
+    uriUserinfoCredentialPattern.test(value) ||
+    posixAbsolutePathPattern.test(value) ||
+    windowsAbsolutePathPattern.test(value)
+  );
+}
+
+function containsCredentialRefSegment(value: string): boolean {
+  return value.split(/[._:/-]+/u).some(isCredentialKey);
+}
 
 export const correlationIdSchema = z.string().regex(/^correlation_[a-z0-9]{26}$/u);
 export const adapterIdentitySchema = z.object({
@@ -19,9 +85,16 @@ export const adapterIdentitySchema = z.object({
 }).strict();
 export type AdapterIdentity = z.infer<typeof adapterIdentitySchema>;
 
+export const safeGenerationDetailSchema = z.string().min(1)
+  .transform((value) => redactGenerationDetail(value))
+  .pipe(z.string().min(1).max(diagnosticDetailLimit).refine(
+    (value) => !isUnsafeContractString(value) && !urlShapePattern.test(value),
+    "Generation diagnostic detail is unsafe",
+  ));
+
 export const generationDiagnosticSchema = z.object({
   code: z.enum(["CANCELLED", "INPUT_INVALID", "OUTPUT_INVALID", "UNAVAILABLE"]),
-  detail: z.string().min(1).max(diagnosticDetailLimit),
+  detail: safeGenerationDetailSchema,
   retryable: z.boolean(),
 }).strict();
 export type GenerationDiagnostic = z.infer<typeof generationDiagnosticSchema>;
@@ -34,21 +107,18 @@ export type StrictJsonValue =
   | readonly StrictJsonValue[]
   | { readonly [key: string]: StrictJsonValue };
 
-const credentialParameterKeySchema = /^(?:api[-_]?key|access[-_]?token|authorization|credentials?|password|secrets?)$/iu;
-const absolutePathValueSchema = /^(?:\/|[a-z]:\\|\\\\)/iu;
-
 function isStrictJsonValue(value: unknown): value is StrictJsonValue {
   if (value === null || typeof value === "boolean") {
     return true;
   }
-  if (typeof value === "string") return !absolutePathValueSchema.test(value);
+  if (typeof value === "string") return !isUnsafeContractString(value);
   if (typeof value === "number") return Number.isFinite(value);
   if (Array.isArray(value)) return value.every(isStrictJsonValue);
   if (typeof value !== "object") return false;
   const prototype = Object.getPrototypeOf(value);
   return (prototype === Object.prototype || prototype === null) &&
     Object.entries(value).every(
-      ([key, nested]) => !credentialParameterKeySchema.test(key) && isStrictJsonValue(nested),
+      ([key, nested]) => !isCredentialKey(key) && isStrictJsonValue(nested),
     );
 }
 
@@ -74,13 +144,41 @@ export type GenerationArtifactRef = ArtifactRef;
 export type GenerationResourceRef = ResourceRef;
 export type GenerationTaskId = TaskId;
 
+export const opaqueExternalTaskRefSchema = z.string()
+  .regex(/^[A-Za-z0-9._:/-]{1,256}$/u)
+  .refine(
+    (value) =>
+      !containsCredentialRefSegment(value) &&
+      !isUnsafeContractString(value) &&
+      !urlShapePattern.test(value),
+    "Expected an opaque external task reference",
+  );
+
 export function redactGenerationDetail(value: string, sensitive = ""): string {
   const redacted = "[REDACTED]";
   let result = sensitive.length > 0 ? value.replaceAll(sensitive, redacted) : value;
   result = result.replace(/\b(?:basic|bearer)\s+[^\s,;|]+/giu, redacted);
+  result = result.replace(
+    /\b[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\b/gu,
+    redacted,
+  );
+  result = result.replace(
+    /\b(?:sk-proj-[A-Za-z0-9_-]{16,}|sk-[A-Za-z0-9_-]{16,}|ghp_[A-Za-z0-9_]{16,}|github_pat_[A-Za-z0-9_]{20,}|xox[baprs]-[A-Za-z0-9-]{10,}|AKIA[0-9A-Z]{16}|AIza[0-9A-Za-z_-]{20,})\b/gu,
+    redacted,
+  );
+  result = result.replace(
+    credentialAssignmentPattern,
+    (match) => {
+      const key = match.split(/[:=]/u, 1)[0];
+      return key !== undefined && isCredentialKey(key.trim()) ? redacted : match;
+    },
+  );
   result = result.replace(/([?&](?:token|key|signature|sig|authorization)=[^&#\s|]*)/giu, redacted);
   result = result.replace(/\b(?:https?|wss?|file):\/\/[^\s,;|'"<>]+/giu, redacted);
-  result = result.replace(/\b[a-z]:\\[^\s,;|'"<>]+/giu, redacted);
+  result = result.replace(
+    /(^|[\s'"(=])(?:[a-z]:[\\/]|\\\\)[^\s,;|'"<>]*/giu,
+    `$1${redacted}`,
+  );
   result = result.replace(/(^|[\s'"(=])\/(?:[^/\s,;|'"<>]+\/)*[^\s,;|'"<>]*/gu, `$1${redacted}`);
   result = result.replace(
     /\b(?:command|cmd|executable)\s*[:=]\s*(?:"[^"]*"|'[^']*'|[^\s,;|]+)/giu,

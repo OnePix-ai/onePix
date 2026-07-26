@@ -6,7 +6,9 @@ export {
   generationDiagnosticSchema,
   generationResourceRefSchema,
   generationTaskIdSchema,
+  opaqueExternalTaskRefSchema,
   redactGenerationDetail,
+  safeGenerationDetailSchema,
   strictJsonRecordSchema,
   strictJsonValueSchema,
   type AdapterIdentity,
@@ -21,9 +23,11 @@ export {
 export {
   imageGenerationRequestSchema,
   imageGenerationResultSchema,
+  imageMimeTypeSchema,
   type ImageGenerationPort,
   type ImageGenerationRequest,
   type ImageGenerationResult,
+  type ImageMimeType,
 } from "./image.js";
 export {
   textGenerationRequestSchema,
@@ -37,9 +41,11 @@ export {
 export {
   videoGenerationRequestSchema,
   videoGenerationResultSchema,
+  videoMimeTypeSchema,
   type VideoGenerationPort,
   type VideoGenerationRequest,
   type VideoGenerationResult,
+  type VideoMimeType,
 } from "./video.js";
 export {
   workflowCancelRequestSchema,

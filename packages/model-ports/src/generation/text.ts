@@ -7,6 +7,7 @@ import {
   generationDiagnosticSchema,
   generationTaskIdSchema,
   strictJsonValueSchema,
+  type StrictJsonValue,
 } from "./common.js";
 
 const maxPromptCharacters = 20_000;
@@ -26,12 +27,27 @@ export const textGenerationRequestSchema = z.object({
 }).strict();
 export type TextGenerationRequest = z.infer<typeof textGenerationRequestSchema>;
 
-export const textGenerationResultSchema = z.object({
+const textGenerationResultShape = {
   adapter: adapterIdentitySchema,
   diagnostics: z.array(generationDiagnosticSchema),
-  response: z.union([z.string(), strictJsonValueSchema]),
-  response_format: textResponseFormatSchema,
-}).strict();
+};
+const nonStringJsonValueSchema = strictJsonValueSchema.refine(
+  (value): value is Exclude<StrictJsonValue, string> => typeof value !== "string",
+  "Expected a non-string JSON response",
+);
+
+export const textGenerationResultSchema = z.discriminatedUnion("response_format", [
+  z.object({
+    ...textGenerationResultShape,
+    response: z.string(),
+    response_format: z.literal("text"),
+  }).strict(),
+  z.object({
+    ...textGenerationResultShape,
+    response: nonStringJsonValueSchema,
+    response_format: z.literal("json"),
+  }).strict(),
+]);
 export type TextGenerationResult = z.infer<typeof textGenerationResultSchema>;
 
 export interface TextGenerationPort {

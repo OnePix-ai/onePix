@@ -18,6 +18,10 @@ const imageArtifactSchema = generationArtifactRefSchema.refine(
   (artifact) => artifact.kind === "image",
   "Expected an image artifact",
 );
+export const imageMimeTypeSchema = z.string()
+  .max(128)
+  .regex(/^image\/[a-z0-9][a-z0-9!#$&^_.+-]*$/u);
+export type ImageMimeType = z.infer<typeof imageMimeTypeSchema>;
 
 export const imageGenerationRequestSchema = z.object({
   correlation_id: correlationIdSchema,
@@ -35,7 +39,7 @@ export const imageGenerationResultSchema = z.object({
   artifact: imageArtifactSchema,
   diagnostics: z.array(generationDiagnosticSchema),
   height: dimensionSchema,
-  mime_type: z.string().min(1).max(128),
+  mime_type: imageMimeTypeSchema,
   task_id: generationTaskIdSchema,
   width: dimensionSchema,
 }).strict().superRefine((value, context) => {

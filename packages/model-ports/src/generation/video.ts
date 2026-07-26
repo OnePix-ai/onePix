@@ -18,6 +18,10 @@ const videoArtifactSchema = generationArtifactRefSchema.refine(
   (artifact) => artifact.kind === "video",
   "Expected a video artifact",
 );
+export const videoMimeTypeSchema = z.string()
+  .max(128)
+  .regex(/^video\/[a-z0-9][a-z0-9!#$&^_.+-]*$/u);
+export type VideoMimeType = z.infer<typeof videoMimeTypeSchema>;
 
 export const videoGenerationRequestSchema = z.object({
   correlation_id: correlationIdSchema,
@@ -36,7 +40,7 @@ export const videoGenerationResultSchema = z.object({
   diagnostics: z.array(generationDiagnosticSchema),
   duration_seconds: z.number().finite().positive(),
   height: dimensionSchema,
-  mime_type: z.string().min(1).max(128),
+  mime_type: videoMimeTypeSchema,
   task_id: generationTaskIdSchema,
   width: dimensionSchema,
 }).strict().superRefine((value, context) => {

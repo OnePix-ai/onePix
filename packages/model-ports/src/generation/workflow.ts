@@ -8,12 +8,11 @@ import {
   generationDiagnosticSchema,
   generationResourceRefSchema,
   generationTaskIdSchema,
+  opaqueExternalTaskRefSchema,
   strictJsonRecordSchema,
 } from "./common.js";
 
 const maxReferences = 64;
-
-const externalTaskRefSchema = z.string().min(1).max(256);
 
 export const workflowSubmitRequestSchema = z.object({
   artifacts: z.array(generationArtifactRefSchema).max(maxReferences),
@@ -38,7 +37,7 @@ export type WorkflowSubmitRequest = z.infer<typeof workflowSubmitRequestSchema>;
 
 export const workflowSubmissionSchema = z.object({
   adapter: adapterIdentitySchema,
-  external_task_ref: externalTaskRefSchema,
+  external_task_ref: opaqueExternalTaskRefSchema,
   schema_version: z.literal(1),
   submitted_at: z.iso.datetime({ local: true, offset: true }),
 }).strict();
@@ -46,14 +45,14 @@ export type WorkflowSubmission = z.infer<typeof workflowSubmissionSchema>;
 
 export const workflowCollectRequestSchema = z.object({
   correlation_id: correlationIdSchema,
-  external_task_ref: externalTaskRefSchema,
+  external_task_ref: opaqueExternalTaskRefSchema,
   task_id: generationTaskIdSchema,
 }).strict();
 export type WorkflowCollectRequest = z.infer<typeof workflowCollectRequestSchema>;
 
 export const workflowCancelRequestSchema = z.object({
   correlation_id: correlationIdSchema,
-  external_task_ref: externalTaskRefSchema,
+  external_task_ref: opaqueExternalTaskRefSchema,
   task_id: generationTaskIdSchema,
 }).strict();
 export type WorkflowCancelRequest = z.infer<typeof workflowCancelRequestSchema>;
@@ -62,7 +61,7 @@ export const workflowExecutionResultSchema = z.object({
   adapter: adapterIdentitySchema,
   artifacts: z.array(generationArtifactRefSchema),
   diagnostics: z.array(generationDiagnosticSchema),
-  external_task_ref: externalTaskRefSchema,
+  external_task_ref: opaqueExternalTaskRefSchema,
   task_id: generationTaskIdSchema,
 }).strict().superRefine((value, context) => {
   for (const [index, artifact] of value.artifacts.entries()) {
