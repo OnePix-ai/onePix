@@ -28,6 +28,7 @@ export default defineConfig({
       "packages/resources/test/template-bundle.test.ts",
       "packages/media/test/contracts.test.ts",
       "packages/media/test/planning.test.ts",
+      "packages/model-ports/test/generation.test.ts",
       "packages/model-ports/test/index.test.ts",
       "packages/model-ports/test/speech.test.ts",
     ],
