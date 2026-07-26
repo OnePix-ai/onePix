@@ -263,6 +263,71 @@ describe("M3 media planning", () => {
 
   test.each([
     [
+      "a container without mp4",
+      {
+        ...canonicalProbe,
+        format: {
+          ...canonicalProbe.format,
+          format_name: "matroska,webm",
+        },
+      },
+    ],
+    [
+      "an audio codec other than AAC",
+      {
+        ...canonicalProbe,
+        streams: canonicalProbe.streams.map((stream) =>
+          stream.codec_type === "audio"
+            ? { ...stream, codec_name: "opus" }
+            : stream,
+        ),
+      },
+    ],
+    [
+      "an audio sample rate other than 48000",
+      {
+        ...canonicalProbe,
+        streams: canonicalProbe.streams.map((stream) =>
+          stream.codec_type === "audio"
+            ? { ...stream, sample_rate: 44_100 }
+            : stream,
+        ),
+      },
+    ],
+    [
+      "a video codec other than H.264",
+      {
+        ...canonicalProbe,
+        streams: canonicalProbe.streams.map((stream) =>
+          stream.codec_type === "video"
+            ? { ...stream, codec_name: "hevc" }
+            : stream,
+        ),
+      },
+    ],
+    [
+      "a pixel format other than yuv420p",
+      {
+        ...canonicalProbe,
+        streams: canonicalProbe.streams.map((stream) =>
+          stream.codec_type === "video"
+            ? { ...stream, pixel_format: "yuv444p" }
+            : stream,
+        ),
+      },
+    ],
+    [
+      "a frame rate other than 30/1",
+      {
+        ...canonicalProbe,
+        streams: canonicalProbe.streams.map((stream) =>
+          stream.codec_type === "video"
+            ? { ...stream, r_frame_rate: "24/1" }
+            : stream,
+        ),
+      },
+    ],
+    [
       "an extra audio stream",
       {
         ...canonicalProbe,
@@ -293,6 +358,31 @@ describe("M3 media planning", () => {
     expect(
       planConcat({ output: output(), segments: [{ artifact: artifact(), probe }] }),
     ).toMatchObject({ operation: "normalize_and_concat" });
+  });
+
+  test("copies canonical stereo evidence while preserving mono plan correlation", () => {
+    const stereoProbe: NormalizedProbe = {
+      ...canonicalProbe,
+      streams: canonicalProbe.streams.map((stream) =>
+        stream.codec_type === "audio"
+          ? { ...stream, channels: 2 }
+          : stream,
+      ),
+    };
+
+    expect(isCanonicalVideoProbe(stereoProbe)).toBe(true);
+    expect(isCanonicalVideoProbe(stereoProbe, { audio_channels: 1 })).toBe(
+      false,
+    );
+    expect(
+      planConcat({
+        output: output(),
+        segments: [{ artifact: artifact(), probe: stereoProbe }],
+      }),
+    ).toMatchObject({
+      audio_channels: 2,
+      operation: "copy_canonical_segment",
+    });
   });
 
   test("normalizes multi-segment concat and records final duration and stereo policy", () => {

@@ -16,6 +16,7 @@ import {
 } from "@onepix/media";
 
 import {
+  initializeStoryboard,
   produceAssets,
   standardContextSchema,
   type StandardCapabilityDescriptor,
@@ -612,6 +613,36 @@ function deferred() {
 }
 
 describe("Standard produce_assets", () => {
+  it("accepts the genuine initializeStoryboard handoff", async () => {
+    const planned = contextFixture({ category: "static", frameCount: 1 });
+    const initialized = await initializeStoryboard(
+      standardContextSchema.parse({ ...planned, storyboard: null }),
+      {
+        clock: { now: () => new Date("2026-07-26T09:10:11.000Z") },
+        taskId,
+      },
+    );
+    const harness = createHarness();
+
+    const result = await produceAssets(
+      initialized,
+      harness.services,
+      new AbortController().signal,
+      harness.runtime,
+    );
+
+    expect(initialized.storyboard?.frames[0]?.created_at).toBe(
+      "2026-07-26T09:10:11.000Z",
+    );
+    expect(result.storyboard?.frames[0]).toMatchObject({
+      audio_path: "frames/0/speech.wav",
+      composed_image_path: "frames/0/composed.png",
+      duration: 1.1,
+      video_segment_path: "frames/0/segment.mp4",
+    });
+    expect(result.progress).toEqual({ completed_work: 4, total_work: 4 });
+  });
+
   it.each([
     ["audio path", { audio_path: "frames/0/already.wav" }],
     ["composed path", { composed_image_path: "frames/0/already.png" }],
@@ -1136,29 +1167,84 @@ describe("Standard produce_assets", () => {
   });
 
   it.each([
-    ["zero duration", segmentProbe(0)],
-    ["audio only", {
-      format: { duration: 1, format_name: "mp4" },
-      streams: [segmentProbe(1).streams[0]!],
-    }],
-    ["empty streams", {
-      format: { duration: 1, format_name: "mp4" },
+    ["zero duration", () => segmentProbe(0)],
+    ["audio only", (job) => ({
+      ...segmentProbe(job.duration_ms / 1_000),
+      streams: segmentProbe(job.duration_ms / 1_000).streams.filter(
+        (stream) => stream.codec_type === "audio",
+      ),
+    })],
+    ["empty streams", (job) => ({
+      ...segmentProbe(job.duration_ms / 1_000),
       streams: [],
-    }],
-    ["noncanonical codec", {
-      ...segmentProbe(1),
-      streams: segmentProbe(1).streams.map((stream) =>
+    })],
+    ["container without mp4", (job) => ({
+      ...segmentProbe(job.duration_ms / 1_000),
+      format: {
+        duration: job.duration_ms / 1_000,
+        format_name: "matroska,webm",
+      },
+    })],
+    ["audio codec other than AAC", (job) => ({
+      ...segmentProbe(job.duration_ms / 1_000),
+      streams: segmentProbe(job.duration_ms / 1_000).streams.map((stream) =>
+        stream.codec_type === "audio"
+          ? { ...stream, codec_name: "opus" }
+          : stream,
+      ),
+    })],
+    ["stereo audio for a retained mono plan", (job) => ({
+      ...segmentProbe(job.duration_ms / 1_000),
+      streams: segmentProbe(job.duration_ms / 1_000).streams.map((stream) =>
+        stream.codec_type === "audio"
+          ? { ...stream, channels: 2 }
+          : stream,
+      ),
+    })],
+    ["audio sample rate other than 48000", (job) => ({
+      ...segmentProbe(job.duration_ms / 1_000),
+      streams: segmentProbe(job.duration_ms / 1_000).streams.map((stream) =>
+        stream.codec_type === "audio"
+          ? { ...stream, sample_rate: 44_100 }
+          : stream,
+      ),
+    })],
+    ["video codec other than H.264", (job) => ({
+      ...segmentProbe(job.duration_ms / 1_000),
+      streams: segmentProbe(job.duration_ms / 1_000).streams.map((stream) =>
         stream.codec_type === "video"
           ? { ...stream, codec_name: "hevc" }
           : stream,
       ),
-    }],
-    ["duration mismatch", segmentProbe(1.201)],
-  ] satisfies readonly (readonly [string, NormalizedProbe])[])(
+    })],
+    ["pixel format other than yuv420p", (job) => ({
+      ...segmentProbe(job.duration_ms / 1_000),
+      streams: segmentProbe(job.duration_ms / 1_000).streams.map((stream) =>
+        stream.codec_type === "video"
+          ? { ...stream, pixel_format: "yuv444p" }
+          : stream,
+      ),
+    })],
+    ["frame rate other than 30/1", (job) => ({
+      ...segmentProbe(job.duration_ms / 1_000),
+      streams: segmentProbe(job.duration_ms / 1_000).streams.map((stream) =>
+        stream.codec_type === "video"
+          ? { ...stream, r_frame_rate: "24/1" }
+          : stream,
+      ),
+    })],
+    ["duration outside tolerance", (job) =>
+      segmentProbe(job.duration_ms / 1_000 + 0.201)],
+  ] satisfies readonly (readonly [
+    string,
+    (
+      job: Extract<MediaJob, { readonly kind: "segment" }>,
+    ) => NormalizedProbe,
+  ])[])(
     "rejects %s segment probe evidence against the retained plan",
-    async (_label, probe) => {
+    async (_label, probeForJob) => {
       const harness = createHarness({
-        segmentResult: (job) => segmentPublication(job, probe),
+        segmentResult: (job) => segmentPublication(job, probeForJob(job)),
       });
 
       await expect(produceAssets(
@@ -1168,6 +1254,7 @@ describe("Standard produce_assets", () => {
         harness.runtime,
       )).rejects.toEqual(frameProductionFailure);
       expect(harness.segmentJobs).toHaveLength(1);
+      expect(harness.progress).toEqual([0.25, 0.5]);
     },
   );
 });
