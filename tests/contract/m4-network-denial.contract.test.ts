@@ -8,6 +8,8 @@ import { fileURLToPath, pathToFileURL } from "node:url";
 
 import { describe, expect, it } from "vitest";
 
+// @ts-ignore Executable Node scripts intentionally have no declaration files.
+import { isM4LoopbackHttpRequest, isM4LoopbackTarget } from "../../scripts/m4-network-denial.mjs";
 import {
   M4_REFERENCE_SCENARIOS,
   createM4ExternalIoAudit,
@@ -23,6 +25,25 @@ const https = require("node:https") as typeof import("node:https");
 const net = require("node:net") as typeof import("node:net");
 
 describe("M4 external I/O denial", () => {
+  it("allows only explicit loopback targets needed by the Electron test control plane", () => {
+    expect(isM4LoopbackTarget("localhost")).toBe(true);
+    expect(isM4LoopbackTarget("127.0.0.1")).toBe(true);
+    expect(isM4LoopbackTarget("::1")).toBe(true);
+    expect(isM4LoopbackTarget("[::1]")).toBe(true);
+    expect(isM4LoopbackTarget("example.invalid")).toBe(false);
+    expect(isM4LoopbackTarget("127.0.0.2")).toBe(false);
+    expect(isM4LoopbackHttpRequest(
+      new URL("http://127.0.0.1:57149/devtools"),
+    )).toBe(true);
+    expect(isM4LoopbackHttpRequest({
+      hostname: "::1",
+      port: 57149,
+    })).toBe(true);
+    expect(isM4LoopbackHttpRequest(
+      new URL("https://example.invalid"),
+    )).toBe(false);
+  });
+
   it("patches every promised boundary in a real preloaded child process", async () => {
     const auditPath = join(tmpdir(), `onepix-m4-probe-${process.pid}.jsonl`);
     const preload = fileURLToPath(new URL(

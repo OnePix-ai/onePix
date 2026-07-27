@@ -26,9 +26,11 @@ This command uses the frozen path array in `scripts/run-m4-tests.mjs`, invokes
 the resolved pnpm JavaScript CLI through the native Node executable with
 `shell: false`, and installs process-local denials for Node
 HTTP/HTTPS, fetch, net, and DNS. Exact `localhost` lookup is resolved to the
-fixed loopback address for the Vitest runtime; every external hostname and
-network transport remains denied. The suite succeeds only when the aggregate
-external-I/O audit count is zero and the preload has reported readiness.
+fixed loopback address for the Vitest runtime. Explicit loopback HTTP/net and
+local IPC are allowed for Playwright's Electron control plane; every
+non-loopback hostname and network transport remains denied. The suite succeeds
+only when the aggregate external-I/O audit count is zero and the preload has
+reported readiness.
 
 Run ownership-scoped coverage:
 
