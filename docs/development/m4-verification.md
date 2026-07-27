@@ -9,9 +9,10 @@ playback and resource import, and the production Quick Create Electron path.
 
 The Python behavioral referee is pinned to commit
 `848b054e4fae40dabc62ec58e960b573e83793ac` with manifest implementation
-`python-0.3.0`. The local gate verifies the snapshot contents against that Git
-tree before running characterization. Python remains test-only and is not
-included in the onePix application.
+`python-0.3.0`. Each canonical run extracts that Git object into a fresh
+private directory, verifies its complete path/type/mode and blob inventory,
+and removes it after the run. Python remains test-only and is not included in
+the onePix application.
 
 ## Commands
 

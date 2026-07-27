@@ -3,6 +3,7 @@ import { createHash, randomUUID } from "node:crypto";
 import {
   lstat,
   mkdir,
+  mkdtemp,
   readFile,
   readdir,
   readlink,
@@ -10,7 +11,11 @@ import {
   rm,
   writeFile,
 } from "node:fs/promises";
-import { arch as hostArch, platform as hostPlatform } from "node:os";
+import {
+  arch as hostArch,
+  platform as hostPlatform,
+  tmpdir,
+} from "node:os";
 import { basename, dirname, join, relative } from "node:path";
 import { fileURLToPath } from "node:url";
 
@@ -274,6 +279,64 @@ export async function verifyPythonSnapshot(root, treeOutput) {
   return identity;
 }
 
+async function archivePythonReference(paths, targetRoot, temporaryRoot) {
+  const archivePath = join(temporaryRoot, "reference.tar");
+  const archived = await spawnCapture(
+    "git",
+    [
+      "-C",
+      paths.pythonEnvironmentRoot,
+      "archive",
+      "--format=tar",
+      `--output=${archivePath}`,
+      PINNED_PYTHON_COMMIT,
+    ],
+    { env: process.env, forward: false },
+  );
+  if (archived.exitCode !== 0) {
+    throw new Error("Unable to archive the pinned Python commit");
+  }
+  const extracted = await spawnCapture(
+    "tar",
+    ["-xf", archivePath, "-C", targetRoot],
+    { env: process.env, forward: false },
+  );
+  if (extracted.exitCode !== 0) {
+    throw new Error("Unable to extract the pinned Python commit");
+  }
+  await rm(archivePath, { force: true });
+}
+
+export async function preparePythonReferenceSnapshot(paths, dependencies = {}) {
+  if (paths.pythonReferenceRoot !== undefined) {
+    return {
+      cleanup: async () => undefined,
+      root: paths.pythonReferenceRoot,
+      temporaryRoot: undefined,
+    };
+  }
+  const temporaryRoot = await (
+    dependencies.mkdtemp?.() ??
+      mkdtemp(join(tmpdir(), "onepix-m4-python-reference-"))
+  );
+  const root = join(temporaryRoot, "snapshot");
+  await mkdir(root);
+  try {
+    await (
+      dependencies.archive?.(root, temporaryRoot) ??
+        archivePythonReference(paths, root, temporaryRoot)
+    );
+  } catch (error) {
+    await rm(temporaryRoot, { force: true, recursive: true });
+    throw error;
+  }
+  return {
+    cleanup: () => rm(temporaryRoot, { force: true, recursive: true }),
+    root,
+    temporaryRoot,
+  };
+}
+
 async function defaultPythonIdentity(paths) {
   const tree = await spawnCapture(
     "git",
@@ -297,7 +360,8 @@ async function defaultPythonIdentity(paths) {
   return {
     commit: PINNED_PYTHON_COMMIT,
     implementation: "python-0.3.0",
-    snapshot: basename(paths.pythonReferenceRoot),
+    snapshot: paths.pythonSnapshotName ??
+      basename(paths.pythonReferenceRoot),
     sourceTreeSha256: hash(identity.join("\n")),
     verifiedFiles: identity.length,
   };
@@ -340,9 +404,7 @@ function pathsFor(repositoryRoot) {
   return {
     pythonEnvironmentRoot:
       process.env.ONEPIX_M4_PYTHON_ENV_ROOT ?? defaultPythonEnvironmentRoot,
-    pythonReferenceRoot:
-      process.env.ONEPIX_M4_PYTHON_REFERENCE_ROOT ??
-      defaultPythonReferenceRoot,
+    pythonReferenceRoot: process.env.ONEPIX_M4_PYTHON_REFERENCE_ROOT,
     repositoryRoot,
   };
 }
@@ -408,6 +470,18 @@ export async function runM4Canonical(options = {}, dependencies = {}) {
     throw new Error("M4 canonical gate rejects a dirty tracked worktree");
   }
   const startedAt = clock.now().toISOString();
+  const preparedPython = dependencies.pythonIdentity === undefined
+    ? await preparePythonReferenceSnapshot(paths, dependencies.pythonSnapshot)
+    : {
+      cleanup: async () => undefined,
+      root: paths.pythonReferenceRoot ?? defaultPythonReferenceRoot,
+      temporaryRoot: undefined,
+    };
+  paths.pythonReferenceRoot = preparedPython.root;
+  if (preparedPython.temporaryRoot !== undefined) {
+    paths.pythonSnapshotName = "fresh-git-archive";
+  }
+  try {
   const [versions, pythonIdentity, goldenIdentity] = await Promise.all([
     dependencies.versions?.() ?? defaultVersions(platform),
     dependencies.pythonIdentity?.() ?? defaultPythonIdentity(paths),
@@ -539,6 +613,9 @@ export async function runM4Canonical(options = {}, dependencies = {}) {
     },
   });
   return result;
+  } finally {
+    await preparedPython.cleanup();
+  }
 }
 
 export function parseCanonicalArgs(args) {

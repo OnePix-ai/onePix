@@ -37,7 +37,7 @@ import { runM4Repeat, validateM4AttemptEvidence } from "../../scripts/run-m4-rep
 // @ts-ignore Executable Node scripts intentionally have no declaration files.
 import { resolvePnpmInvocation } from "../../scripts/m4-process.mjs";
 // @ts-ignore Executable Node scripts intentionally have no declaration files.
-import { verifyPythonSnapshot } from "../../scripts/run-m4-canonical.mjs";
+import { preparePythonReferenceSnapshot, verifyPythonSnapshot } from "../../scripts/run-m4-canonical.mjs";
 
 const candidate = "a".repeat(40);
 const roots: string[] = [];
@@ -453,6 +453,22 @@ describe("M4 candidate-bound canonical evidence", () => {
         `100644 blob ${blob}\texpected.py\0`,
       ),
     ).rejects.toThrow(/unexpected path.*sitecustomize\.py/iu);
+  });
+
+  it("extracts each pinned Python snapshot into a fresh private directory", async () => {
+    const pollutedRoot = await temporaryRepository();
+    await writeFile(join(pollutedRoot, "sitecustomize.py"), "polluted\n", "utf8");
+    const prepared = await preparePythonReferenceSnapshot({
+      pythonEnvironmentRoot: pollutedRoot,
+      repositoryRoot: pollutedRoot,
+    }, {
+      archive: async (targetRoot: string) => {
+        await writeFile(join(targetRoot, "expected.py"), "expected\n", "utf8");
+      },
+    });
+    roots.push(prepared.temporaryRoot);
+    expect(prepared.root).not.toBe(pollutedRoot);
+    expect(await readdir(prepared.root)).toEqual(["expected.py"]);
   });
 
   it("accepts pnpm's literal argument separator and rejects unknown flags", () => {
