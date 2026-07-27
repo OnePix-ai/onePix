@@ -19,6 +19,7 @@ import {
   verifyGitHubAttestation as verifyM3GitHubAttestation,
   verifyGitHubRunData as verifyM3GitHubRunData,
 } from "./m3-audit.mjs";
+import { hasMatchingGitHubCertificate } from "./github-attestation-policy.mjs";
 import {
   resolvePnpmInvocation,
   runWithM4NetworkAudit,
@@ -825,8 +826,7 @@ export function verifyGitHubRunData({ jobs, record, run }) {
     run?.id !== Number(provenance.runId) ||
     run?.path !== workflowPath ||
     run?.run_attempt !== Number(provenance.runAttempt) ||
-    !["in_progress", "completed"].includes(run?.status) ||
-    ![null, "success"].includes(run?.conclusion)
+    !isAcceptedGitHubRunState(run)
   ) {
     return false;
   }
@@ -851,6 +851,16 @@ export function verifyGitHubRunData({ jobs, record, run }) {
         step?.conclusion === "success"
       )
     );
+}
+
+function isAcceptedGitHubRunState(run) {
+  return (
+    run?.status === "in_progress" &&
+    run?.conclusion === null
+  ) || (
+    run?.status === "completed" &&
+    run?.conclusion === "success"
+  );
 }
 
 function createGitHubRunVerifier() {
@@ -912,7 +922,7 @@ export async function verifyGitHubAttestation(path, record, options = {}) {
       "json",
     ], { encoding: "utf8", maxBuffer: 16 * 1_024 * 1_024 });
     const parsed = JSON.parse(result.stdout);
-    return Array.isArray(parsed) && parsed.length >= 1;
+    return hasMatchingGitHubCertificate(parsed, payload.provenance);
   } catch {
     return false;
   }

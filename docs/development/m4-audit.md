@@ -101,8 +101,16 @@ Trusted acceptance requires all of the following:
   or the fixed Windows visual workflow for that gate;
 - attestation source digest/ref equality with `GITHUB_SHA`/`GITHUB_REF` and
   signer digest equality with `GITHUB_WORKFLOW_SHA`;
+- one immutable `verificationResult.signature.certificate` must cross-bind
+  workflow ref/SHA, source repository/ref/SHA, GitHub-hosted runner, event,
+  run ID, and attempt; fields from separate results or user-controlled
+  predicate data cannot be combined;
 - GitHub API confirmation of the exact repository, run attempt, producing job,
   candidate, workflow, and successful named steps;
+- the API run state must be exactly `in_progress` with a null conclusion
+  during the same-run final audit, or `completed` with a successful conclusion
+  for a post-run audit; the expected producer job and gate steps must already
+  be completed successfully in either state;
 - fresh OIDC-attested trusted M3 gate records from GitHub-hosted producers for
   the same candidate;
 - exactly 20 ordered unique PASS attempts in the repeat summary.

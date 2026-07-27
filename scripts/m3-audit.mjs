@@ -7,6 +7,8 @@ import { fileURLToPath } from "node:url";
 
 import { parse as parseYaml } from "yaml";
 
+import { hasMatchingGitHubCertificate } from "./github-attestation-policy.mjs";
+
 const scriptPath = fileURLToPath(import.meta.url);
 const defaultRepositoryRoot = resolve(dirname(scriptPath), "..");
 const execFileAsync = promisify(execFile);
@@ -125,7 +127,7 @@ export async function generateM3Audit(options = {}) {
     `- Technical status: **${technicalStatus}**`,
     "- Release status: **BLOCKED_FOR_RELEASE**",
     "- Release status can change only after a versioned legal-approval evidence format is implemented.",
-    "- PASS requires GitHub OIDC artifact attestation plus API confirmation of a trusted run with the fixed workflow, candidate, hosted job, and gate step.",
+    "- PASS requires one GitHub OIDC certificate to cross-bind the fixed workflow/source/run/event identity plus API confirmation of the candidate and completed successful hosted producer job/gate step; the run must be in_progress/null during same-run audit or completed/success afterward.",
     "",
     "| DoD | Gate | Command | Timestamp | Target | Result | Evidence |",
     "|---|---|---|---|---|---|---|",
@@ -443,6 +445,16 @@ function expectedJobName(gate) {
   return "macOS x64";
 }
 
+function isAcceptedRunState(run) {
+  return (
+    run?.status === "in_progress" &&
+    run?.conclusion === null
+  ) || (
+    run?.status === "completed" &&
+    run?.conclusion === "success"
+  );
+}
+
 async function verifyGitHubRun({ gate, record }) {
   const [runResult, jobsResult] = await Promise.all([
     execFileAsync("gh", [
@@ -499,7 +511,7 @@ export async function verifyGitHubAttestation({
       "json",
     ], { encoding: "utf8", maxBuffer: 16 * 1_024 * 1_024 });
     const parsed = JSON.parse(result.stdout);
-    return Array.isArray(parsed) && parsed.length >= 1;
+    return hasMatchingGitHubCertificate(parsed, record.provenance);
   } catch {
     return false;
   }
@@ -531,8 +543,7 @@ export function verifyGitHubRunData({ gate, jobs, record, run }) {
     run?.head_sha !== record.candidate ||
     run?.id !== Number(record.provenance.runId) ||
     run?.path !== workflowPath ||
-    run?.status !== "completed" ||
-    run?.conclusion !== "success" ||
+    !isAcceptedRunState(run) ||
     run?.run_attempt !== Number(record.provenance.runAttempt) ||
     !Array.isArray(jobs?.jobs)
   ) {

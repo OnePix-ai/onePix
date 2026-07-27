@@ -110,6 +110,61 @@ function auditOptions(
   };
 }
 
+function attestationCertificate(
+  overrides: Readonly<Record<string, unknown>> = {},
+): Record<string, unknown> {
+  const buildSignerURI =
+    "https://github.com/OnePix-ai/onePix/.github/workflows/desktop-build.yml@refs/heads/main";
+  return {
+    buildSignerDigest: "b".repeat(40),
+    buildSignerURI,
+    buildTrigger: "pull_request",
+    githubWorkflowRef: "refs/pull/2/merge",
+    githubWorkflowName: "Desktop package evidence",
+    githubWorkflowRepository: "OnePix-ai/onePix",
+    githubWorkflowSHA: "a".repeat(40),
+    githubWorkflowTrigger: "pull_request",
+    issuer: "https://token.actions.githubusercontent.com",
+    runInvocationURI:
+      "https://github.com/OnePix-ai/onePix/actions/runs/4242/attempts/1",
+    runnerEnvironment: "github-hosted",
+    sourceRepositoryDigest: "a".repeat(40),
+    sourceRepositoryRef: "refs/pull/2/merge",
+    sourceRepositoryURI: "https://github.com/OnePix-ai/onePix",
+    subjectAlternativeName: buildSignerURI,
+    ...overrides,
+  };
+}
+
+function attestationJson(
+  certificates: readonly unknown[],
+): string {
+  return JSON.stringify(
+    certificates.map((certificate) => ({
+      attestation: {
+        statement: {
+          predicate: {
+            buildDefinition: {
+              externalParameters: {
+                workflowRef: "attacker-controlled",
+              },
+            },
+          },
+        },
+      },
+      verificationResult: {
+        signature: { certificate },
+        statement: {
+          predicate: {
+            runId: "attacker-controlled",
+          },
+        },
+        verifiedTimestamps: [],
+      },
+    })),
+  );
+}
+
 describe("M3 completion audit", () => {
   it("runs Python referee gates from the sibling project environment", () => {
     expect(auditGates.find((gate) => gate.id === "python-characterization")).toMatchObject({
@@ -255,7 +310,7 @@ describe("M3 completion audit", () => {
     }
   });
 
-  it("trusts only the exact PR candidate run and successful gate step", () => {
+  it("trusts only exact same-run or completed PR states with a successful gate step", () => {
     const gate = auditGates.find((value) => value.id === "check")!;
     const record = evidenceLog(gate) as any;
     const run = {
@@ -287,6 +342,26 @@ describe("M3 completion audit", () => {
     };
 
     expect(verifyGitHubRunData({ gate, jobs, record, run })).toBe(true);
+    expect(verifyGitHubRunData({
+      gate,
+      jobs,
+      record,
+      run: { ...run, conclusion: null, status: "in_progress" },
+    })).toBe(true);
+    for (const [status, conclusion] of [
+      ["in_progress", "success"],
+      ["in_progress", "failure"],
+      ["completed", null],
+      ["completed", "failure"],
+      ["queued", null],
+    ]) {
+      expect(verifyGitHubRunData({
+        gate,
+        jobs,
+        record,
+        run: { ...run, conclusion, status },
+      })).toBe(false);
+    }
     expect(verifyGitHubRunData({
       gate,
       jobs,
@@ -337,6 +412,33 @@ describe("M3 completion audit", () => {
       jobs: {
         jobs: [{
           ...jobs.jobs[0],
+          conclusion: null,
+          status: "in_progress",
+        }],
+      },
+      record,
+      run: { ...run, conclusion: null, status: "in_progress" },
+    })).toBe(false);
+    expect(verifyGitHubRunData({
+      gate,
+      jobs: {
+        jobs: [{
+          ...jobs.jobs[0],
+          steps: [{
+            ...jobs.jobs[0]!.steps[0]!,
+            conclusion: null,
+            status: "in_progress",
+          }],
+        }],
+      },
+      record,
+      run: { ...run, conclusion: null, status: "in_progress" },
+    })).toBe(false);
+    expect(verifyGitHubRunData({
+      gate,
+      jobs: {
+        jobs: [{
+          ...jobs.jobs[0],
           steps: [{
             ...jobs.jobs[0]!.steps[0]!,
             completed_at: "2026-07-22T06:31:00.000Z",
@@ -349,10 +451,13 @@ describe("M3 completion audit", () => {
     })).toBe(false);
   });
 
-  it("maps distinct M3 source and workflow claims to attestation policy", async () => {
+  it("cross-binds one immutable M3 certificate to every provenance identity", async () => {
     const gate = auditGates.find((value) => value.id === "check")!;
     const record = evidenceLog(gate) as any;
+    const certificate = attestationCertificate();
+    const calls: string[][] = [];
     const execute = async (_executable: string, args: string[]) => {
+      calls.push(args);
       const value = (flag: string) => args[args.indexOf(flag) + 1];
       if (
         value("--signer-digest") !== workflowSha ||
@@ -361,13 +466,42 @@ describe("M3 completion audit", () => {
       ) {
         throw new Error("attestation policy mismatch");
       }
-      return { stdout: "[{}]" };
+      return { stdout: attestationJson([certificate]) };
     };
     expect(await verifyM3GitHubAttestation({
       execute,
       filePath: "/trusted/check.json",
       gate,
       record,
+    })).toBe(true);
+    expect(calls[0]).toEqual(expect.arrayContaining([
+      "--signer-workflow",
+      "OnePix-ai/onePix/.github/workflows/desktop-build.yml",
+      "--signer-digest",
+      workflowSha,
+      "--source-digest",
+      sourceSha,
+      "--source-ref",
+      sourceRef,
+    ]));
+
+    const visualGate = auditGates.find(
+      (value) => value.id === "visual-windows",
+    )!;
+    const visualRecord = evidenceLog(visualGate) as any;
+    const visualBuildSignerURI =
+      "https://github.com/OnePix-ai/onePix/.github/workflows/m3-visual-windows.yml@refs/heads/main";
+    expect(await verifyM3GitHubAttestation({
+      execute: async () => ({
+        stdout: attestationJson([attestationCertificate({
+          buildSignerURI: visualBuildSignerURI,
+          githubWorkflowName: "Windows template visual evidence",
+          subjectAlternativeName: visualBuildSignerURI,
+        })]),
+      }),
+      filePath: "/trusted/visual-windows.json",
+      gate: visualGate,
+      record: visualRecord,
     })).toBe(true);
 
     for (const provenance of [
@@ -380,6 +514,98 @@ describe("M3 completion audit", () => {
         filePath: "/trusted/check.json",
         gate,
         record: { ...record, provenance },
+      })).toBe(false);
+    }
+  });
+
+  it("rejects M3 attestation identities not cross-bound in one certificate", async () => {
+    const gate = auditGates.find((value) => value.id === "check")!;
+    const record = evidenceLog(gate) as any;
+    const certificate = attestationCertificate();
+    const verify = (
+      currentRecord: Record<string, unknown>,
+      certificates: readonly unknown[] = [certificate],
+    ) =>
+      verifyM3GitHubAttestation({
+        execute: async () => ({ stdout: attestationJson(certificates) }),
+        filePath: "/trusted/check.json",
+        gate,
+        record: currentRecord,
+      });
+
+    for (const provenance of [
+      {
+        ...record.provenance,
+        workflowRef:
+          "OnePix-ai/onePix/.github/workflows/desktop-build.yml@refs/heads/release",
+      },
+      { ...record.provenance, runId: "989898" },
+      { ...record.provenance, runAttempt: "2" },
+      {
+        ...record.provenance,
+        eventName: "push",
+        sourceRef: "refs/heads/main",
+      },
+    ]) {
+      expect(await verify({ ...record, provenance })).toBe(false);
+    }
+
+    const duplicateClaimAttacks: readonly (readonly [string, string])[] = [
+      ["subjectAlternativeName", "https://github.com/forged/workflow.yml"],
+      ["issuer", "https://issuer.example"],
+      ["githubWorkflowTrigger", "push"],
+      ["githubWorkflowSHA", candidate],
+      ["githubWorkflowName", "Forged workflow"],
+      ["githubWorkflowRepository", "fork/onePix"],
+      ["githubWorkflowRef", "refs/heads/main"],
+    ];
+    for (const [field, value] of duplicateClaimAttacks) {
+      expect(await verify(record, [{
+        ...certificate,
+        [field]: value,
+      }])).toBe(false);
+    }
+
+    expect(await verify(record, [
+      {
+        ...certificate,
+        runInvocationURI:
+          "https://github.com/OnePix-ai/onePix/actions/runs/989898/attempts/1",
+      },
+      {
+        ...certificate,
+        buildSignerURI:
+          "https://github.com/OnePix-ai/onePix/.github/workflows/desktop-build.yml@refs/heads/release",
+        subjectAlternativeName:
+          "https://github.com/OnePix-ai/onePix/.github/workflows/desktop-build.yml@refs/heads/release",
+      },
+    ])).toBe(false);
+  });
+
+  it("rejects malformed or missing M3 verification certificates", async () => {
+    const gate = auditGates.find((value) => value.id === "check")!;
+    const record = evidenceLog(gate) as any;
+    for (const stdout of [
+      "{}",
+      "[]",
+      "[{}]",
+      JSON.stringify([{ verificationResult: {} }]),
+      JSON.stringify([{
+        verificationResult: {
+          signature: { certificate: null },
+        },
+      }]),
+      JSON.stringify([{
+        verificationResult: {
+          signature: { certificate: "forged" },
+        },
+      }]),
+    ]) {
+      expect(await verifyM3GitHubAttestation({
+        execute: async () => ({ stdout }),
+        filePath: "/trusted/check.json",
+        gate,
+        record,
       })).toBe(false);
     }
   });

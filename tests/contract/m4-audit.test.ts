@@ -228,6 +228,58 @@ function trustedRecord(
   };
 }
 
+function attestationCertificate(): Record<string, unknown> {
+  const buildSignerURI =
+    "https://github.com/OnePix-ai/onePix/.github/workflows/desktop-build.yml@refs/heads/main";
+  return {
+    buildSignerDigest: "c".repeat(40),
+    buildSignerURI,
+    buildTrigger: "pull_request",
+    githubWorkflowRef: "refs/pull/2/merge",
+    githubWorkflowName: "Desktop package evidence",
+    githubWorkflowRepository: "OnePix-ai/onePix",
+    githubWorkflowSHA: "b".repeat(40),
+    githubWorkflowTrigger: "pull_request",
+    issuer: "https://token.actions.githubusercontent.com",
+    runInvocationURI:
+      "https://github.com/OnePix-ai/onePix/actions/runs/424242/attempts/1",
+    runnerEnvironment: "github-hosted",
+    sourceRepositoryDigest: "b".repeat(40),
+    sourceRepositoryRef: "refs/pull/2/merge",
+    sourceRepositoryURI: "https://github.com/OnePix-ai/onePix",
+    subjectAlternativeName: buildSignerURI,
+  };
+}
+
+function attestationJson(
+  certificates: readonly unknown[],
+): string {
+  return JSON.stringify(
+    certificates.map((certificate) => ({
+      attestation: {
+        statement: {
+          predicate: {
+            buildDefinition: {
+              externalParameters: {
+                workflowRef: "attacker-controlled",
+              },
+            },
+          },
+        },
+      },
+      verificationResult: {
+        signature: { certificate },
+        statement: {
+          predicate: {
+            runId: "attacker-controlled",
+          },
+        },
+        verifiedTimestamps: [],
+      },
+    })),
+  );
+}
+
 function attested(
   record: TrustedRecord,
   overrides: Readonly<Record<string, boolean>> = {},
@@ -579,6 +631,71 @@ describe("M4 provenance audit", () => {
     })).toBe("invalid");
   });
 
+  it("accepts exact same-run M3 producer state and rejects crossed run states", async () => {
+    const root = await realpath(
+      await mkdtemp(join(tmpdir(), "onepix-m3-same-run-")),
+    );
+    roots.push(root);
+    const files = await m3EvidenceFiles(root);
+    const run = {
+      conclusion: null,
+      event: "pull_request",
+      head_repository: { full_name: "OnePix-ai/onePix" },
+      head_sha: candidate,
+      id: 424242,
+      path: workflowPath,
+      run_attempt: 1,
+      status: "in_progress",
+    };
+    const verifyRun = (
+      currentRun: Readonly<Record<string, unknown>>,
+    ) => {
+      return async ({ record, verify }: any) => verify({
+        jobs: {
+          jobs: [{
+            completed_at: "2026-07-28T01:20:00.000Z",
+            conclusion: "success",
+            name: record.provenance.jobName,
+            started_at: "2026-07-28T00:50:00.000Z",
+            status: "completed",
+            steps: [{
+              completed_at: "2026-07-28T01:11:00.000Z",
+              conclusion: "success",
+              name: `M3 gate: ${record.id}`,
+              started_at: "2026-07-28T00:59:00.000Z",
+              status: "completed",
+            }],
+          }],
+        },
+        record,
+        run: currentRun,
+      });
+    };
+
+    expect(await validateM3TrustedEvidence({
+      candidate,
+      files,
+      now,
+      verifyAttestation: async () => true,
+      verifyRun: verifyRun(run),
+    })).toBe("pass");
+
+    for (const [status, conclusion] of [
+      ["in_progress", "success"],
+      ["completed", null],
+      ["completed", "failure"],
+      ["queued", null],
+    ]) {
+      expect(await validateM3TrustedEvidence({
+        candidate,
+        files,
+        now,
+        verifyAttestation: async () => true,
+        verifyRun: verifyRun({ ...run, conclusion, status }),
+      })).toBe("invalid");
+    }
+  });
+
   it("rejects adversarial M3 provenance before attestation can confer trust", async () => {
     for (const override of [
       {
@@ -660,6 +777,21 @@ describe("M4 provenance audit", () => {
     expect(verifyGitHubRunData({
       jobs,
       record,
+      run: { ...run, conclusion: "success", status: "completed" },
+    })).toBe(true);
+    expect(verifyGitHubRunData({
+      jobs,
+      record,
+      run: { ...run, conclusion: "success" },
+    })).toBe(false);
+    expect(verifyGitHubRunData({
+      jobs,
+      record,
+      run: { ...run, status: "completed" },
+    })).toBe(false);
+    expect(verifyGitHubRunData({
+      jobs,
+      record,
       run: { ...run, head_sha: sourceSha },
     })).toBe(false);
     expect(verifyGitHubRunData({
@@ -712,11 +844,13 @@ describe("M4 provenance audit", () => {
     })).toBe(false);
   });
 
-  it("maps distinct M4 source and workflow claims to attestation policy", async () => {
+  it("cross-binds one immutable M4 certificate to every provenance identity", async () => {
     const verifyM4GitHubAttestation =
       (m4AuditModule as any).verifyGitHubAttestation;
     expect(typeof verifyM4GitHubAttestation).toBe("function");
     const calls: string[][] = [];
+    const record = trustedRecord("m4-contract");
+    const certificate = attestationCertificate();
     const execute = async (_executable: string, args: string[]) => {
       calls.push(args);
       const value = (flag: string) => args[args.indexOf(flag) + 1];
@@ -727,9 +861,8 @@ describe("M4 provenance audit", () => {
       ) {
         throw new Error("attestation policy mismatch");
       }
-      return { stdout: "[{}]" };
+      return { stdout: attestationJson([certificate]) };
     };
-    const record = trustedRecord("m4-contract");
     expect(await verifyM4GitHubAttestation(
       "/trusted/m4-contract.json",
       record,
@@ -756,6 +889,102 @@ describe("M4 provenance audit", () => {
         "/trusted/m4-contract.json",
         trustedRecord("m4-contract", { provenance }),
         { execute },
+      )).toBe(false);
+    }
+  });
+
+  it("rejects M4 attestation identities not cross-bound in one certificate", async () => {
+    const verifyM4GitHubAttestation =
+      (m4AuditModule as any).verifyGitHubAttestation;
+    const record = trustedRecord("m4-contract");
+    const certificate = attestationCertificate();
+    const verify = (
+      currentRecord: TrustedRecord,
+      certificates: readonly unknown[] = [certificate],
+    ) =>
+      verifyM4GitHubAttestation(
+        "/trusted/m4-contract.json",
+        currentRecord,
+        {
+          execute: async () => ({ stdout: attestationJson(certificates) }),
+        },
+      );
+
+    for (const provenance of [
+      {
+        ...record.payload.provenance,
+        workflowRef:
+          "OnePix-ai/onePix/.github/workflows/desktop-build.yml@refs/heads/release",
+      },
+      { ...record.payload.provenance, runId: "989898" },
+      { ...record.payload.provenance, runAttempt: "2" },
+      {
+        ...record.payload.provenance,
+        eventName: "push",
+        sourceRef: "refs/heads/main",
+      },
+    ]) {
+      expect(await verify(trustedRecord("m4-contract", {
+        provenance,
+      }))).toBe(false);
+    }
+
+    const duplicateClaimAttacks: readonly (readonly [string, string])[] = [
+      ["subjectAlternativeName", "https://github.com/forged/workflow.yml"],
+      ["issuer", "https://issuer.example"],
+      ["githubWorkflowTrigger", "push"],
+      ["githubWorkflowSHA", candidate],
+      ["githubWorkflowName", "Forged workflow"],
+      ["githubWorkflowRepository", "fork/onePix"],
+      ["githubWorkflowRef", "refs/heads/main"],
+    ];
+    for (const [field, value] of duplicateClaimAttacks) {
+      expect(await verify(record, [{
+        ...certificate,
+        [field]: value,
+      }])).toBe(false);
+    }
+
+    expect(await verify(record, [
+      {
+        ...certificate,
+        runInvocationURI:
+          "https://github.com/OnePix-ai/onePix/actions/runs/989898/attempts/1",
+      },
+      {
+        ...certificate,
+        buildSignerURI:
+          "https://github.com/OnePix-ai/onePix/.github/workflows/desktop-build.yml@refs/heads/release",
+        subjectAlternativeName:
+          "https://github.com/OnePix-ai/onePix/.github/workflows/desktop-build.yml@refs/heads/release",
+      },
+    ])).toBe(false);
+  });
+
+  it("rejects malformed or missing M4 verification certificates", async () => {
+    const verifyM4GitHubAttestation =
+      (m4AuditModule as any).verifyGitHubAttestation;
+    const record = trustedRecord("m4-contract");
+    for (const stdout of [
+      "{}",
+      "[]",
+      "[{}]",
+      JSON.stringify([{ verificationResult: {} }]),
+      JSON.stringify([{
+        verificationResult: {
+          signature: { certificate: null },
+        },
+      }]),
+      JSON.stringify([{
+        verificationResult: {
+          signature: { certificate: "forged" },
+        },
+      }]),
+    ]) {
+      expect(await verifyM4GitHubAttestation(
+        "/trusted/m4-contract.json",
+        record,
+        { execute: async () => ({ stdout }) },
       )).toBe(false);
     }
   });
