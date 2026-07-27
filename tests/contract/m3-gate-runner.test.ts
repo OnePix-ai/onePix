@@ -9,6 +9,10 @@ import { afterEach, describe, expect, it } from "vitest";
 import { runM3Gate } from "../../scripts/run-m3-gate.mjs";
 
 const candidate = "a".repeat(40);
+const sourceSha = "b".repeat(40);
+const workflowSha = "c".repeat(40);
+const sourceRef = "refs/pull/2/merge";
+const workflowRevisionRef = "refs/heads/main";
 const roots: string[] = [];
 
 afterEach(async () => {
@@ -147,15 +151,16 @@ describe("M3 gate evidence runner", () => {
     const env = {
       ComSpec: "C:\\Windows\\System32\\cmd.exe",
       GITHUB_ACTIONS: "true",
-      GITHUB_EVENT_NAME: "push",
+      GITHUB_EVENT_NAME: "pull_request",
       GITHUB_JOB: "visual",
-      GITHUB_REF: "refs/heads/main",
+      GITHUB_REF: sourceRef,
       GITHUB_REPOSITORY: "OnePix-ai/onePix",
       GITHUB_RUN_ATTEMPT: "1",
       GITHUB_RUN_ID: "42",
+      GITHUB_SHA: sourceSha,
       GITHUB_WORKFLOW_REF:
-        "OnePix-ai/onePix/.github/workflows/m3-visual-windows.yml@refs/heads/main",
-      GITHUB_WORKFLOW_SHA: candidate,
+        `OnePix-ai/onePix/.github/workflows/m3-visual-windows.yml@${workflowRevisionRef}`,
+      GITHUB_WORKFLOW_SHA: workflowSha,
       ONEPIX_EVIDENCE_CANDIDATE: candidate,
       ONEPIX_EVIDENCE_JOB_NAME: "Windows visual comparison",
       RUNNER_ENVIRONMENT: "github-hosted",
@@ -190,19 +195,53 @@ describe("M3 gate evidence runner", () => {
       ),
     );
     expect(log.provenance).toEqual({
-      eventName: "push",
+      eventName: "pull_request",
       job: "visual",
       jobName: "Windows visual comparison",
       kind: "github-actions-oidc",
-      ref: "refs/heads/main",
       repository: "OnePix-ai/onePix",
       runAttempt: "1",
       runId: "42",
       runnerEnvironment: "github-hosted",
+      sourceRef,
+      sourceSha,
       workflowRef:
-        "OnePix-ai/onePix/.github/workflows/m3-visual-windows.yml@refs/heads/main",
-      workflowSha: candidate,
+        `OnePix-ai/onePix/.github/workflows/m3-visual-windows.yml@${workflowRevisionRef}`,
+      workflowSha,
     });
+  });
+
+  it("accepts the fixed same-run desktop Windows producer", async () => {
+    const repositoryRoot = await fixtureRoot();
+    const env = {
+      ComSpec: "C:\\Windows\\System32\\cmd.exe",
+      GITHUB_ACTIONS: "true",
+      GITHUB_EVENT_NAME: "pull_request",
+      GITHUB_JOB: "m3-visual-windows",
+      GITHUB_REF: sourceRef,
+      GITHUB_REPOSITORY: "OnePix-ai/onePix",
+      GITHUB_RUN_ATTEMPT: "1",
+      GITHUB_RUN_ID: "42",
+      GITHUB_SHA: sourceSha,
+      GITHUB_WORKFLOW_REF:
+        `OnePix-ai/onePix/.github/workflows/desktop-build.yml@${workflowRevisionRef}`,
+      GITHUB_WORKFLOW_SHA: workflowSha,
+      ONEPIX_EVIDENCE_CANDIDATE: candidate,
+      ONEPIX_EVIDENCE_JOB_NAME: "Windows visual comparison",
+      RUNNER_ENVIRONMENT: "github-hosted",
+    };
+    await expect(runM3Gate("visual-windows", {
+      arch: "x64",
+      clock: sequenceClock([
+        "2026-07-22T06:00:00.000Z",
+        "2026-07-22T06:00:01.000Z",
+      ]),
+      env,
+      execute: async () => ({ exitCode: 0, output: "visuals passed\n" }),
+      git: git(),
+      platform: "win32",
+      repositoryRoot,
+    })).resolves.toBe(0);
   });
 
   it("requires GitHub provenance for cross-platform gates", async () => {

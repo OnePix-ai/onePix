@@ -4,7 +4,7 @@
 - Technical status: **TECHNICAL_INCOMPLETE**
 - Release status: **BLOCKED_FOR_RELEASE**
 - Release status can change only after a versioned legal-approval evidence format is implemented.
-- PASS requires GitHub OIDC artifact attestation plus API confirmation of a trusted main-branch push with the fixed workflow, candidate, hosted job, and gate step.
+- PASS requires GitHub OIDC artifact attestation plus API confirmation of a trusted run with the fixed workflow, candidate, hosted job, and gate step.
 
 | DoD | Gate | Command | Timestamp | Target | Result | Evidence |
 |---|---|---|---|---|---|---|

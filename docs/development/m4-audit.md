@@ -83,8 +83,11 @@ The fixed trusted M4 lanes are:
 
 Each lane record binds its candidate, fixed check list, timestamps, status,
 referenced-file hashes, GitHub repository, run ID and attempt, job identity,
-workflow ref and SHA, event, ref, and GitHub-hosted runner identity. The record
-itself has a recomputed SHA-256 payload digest.
+event, source ref and SHA, workflow ref and SHA, and GitHub-hosted runner
+identity. The checked-out candidate is compared with the Actions API
+`run.head_sha`; it is not conflated with `GITHUB_SHA` or
+`GITHUB_WORKFLOW_SHA`. The record itself has a recomputed SHA-256 payload
+digest.
 
 ## Trust Boundary
 
@@ -96,6 +99,8 @@ Trusted acceptance requires all of the following:
 - GitHub artifact attestations signed through GitHub Actions OIDC for the M4
   records and every required M3 gate record, using the fixed desktop workflow
   or the fixed Windows visual workflow for that gate;
+- attestation source digest/ref equality with `GITHUB_SHA`/`GITHUB_REF` and
+  signer digest equality with `GITHUB_WORKFLOW_SHA`;
 - GitHub API confirmation of the exact repository, run attempt, producing job,
   candidate, workflow, and successful named steps;
 - fresh OIDC-attested trusted M3 gate records from GitHub-hosted producers for
@@ -105,8 +110,14 @@ Trusted acceptance requires all of the following:
 The audit rejects missing, stale, expired, duplicate, wrong-candidate, failed,
 cancelled, capacity-blocked, invalid-hash, self-hosted, unattested, wrong-job,
 wrong-workflow, and local-as-trusted evidence. The final `m4-audit` CI job
-downloads artifacts and reads them in place; it does not rewrite evidence or
-promote local files into a trusted directory.
+depends on the desktop workflow's Windows M3 producer and downloads its
+same-run `visual-windows` artifact alongside the other evidence. It reads
+artifacts in place; it does not rewrite evidence or promote local files into a
+trusted directory.
+
+Every Task 14 job activates exact pnpm `11.7.0` with
+`pnpm/action-setup@v4` before `actions/setup-node@v4` performs its
+`pnpm-lock.yaml`-keyed store cache lookup.
 
 Quick Create uses only `ONEPIX_M4_FIXTURE_CAPABILITIES=1`. The fixture capability
 audit requires deterministic operations with `network: false` and `paid:

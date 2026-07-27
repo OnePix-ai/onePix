@@ -17,6 +17,16 @@ const githubEvidenceGates = new Set([
   "package-win32-x64",
   "visual-windows",
 ]);
+
+function isSourceRefForEvent(eventName, sourceRef) {
+  if (typeof sourceRef !== "string") return false;
+  if (eventName === "pull_request") {
+    return /^refs\/pull\/[1-9][0-9]*\/merge$/u.test(sourceRef);
+  }
+  return ["push", "workflow_dispatch"].includes(eventName) &&
+    /^refs\/(?:heads|tags)\/.+/u.test(sourceRef);
+}
+
 export async function runM3Gate(id, options = {}) {
   const repositoryRoot = resolve(options.repositoryRoot ?? defaultRepositoryRoot);
   const gate = M3_AUDIT_GATES.find((candidate) => candidate.id === id);
@@ -172,24 +182,28 @@ function assertNativeTarget(gate, platform, arch) {
 
 async function createProvenance(env, candidate, gate, requiresGitHub, git) {
   if (env.GITHUB_ACTIONS === "true") {
-    const workflowPath = gate.id === "visual-windows"
-      ? ".github/workflows/m3-visual-windows.yml"
-      : ".github/workflows/desktop-build.yml";
+    const workflowPaths = gate.id === "visual-windows"
+      ? [
+        ".github/workflows/desktop-build.yml",
+        ".github/workflows/m3-visual-windows.yml",
+      ]
+      : [".github/workflows/desktop-build.yml"];
     const provenance = {
       eventName: env.GITHUB_EVENT_NAME,
       job: env.GITHUB_JOB,
       jobName: env.ONEPIX_EVIDENCE_JOB_NAME,
       kind: "github-actions-oidc",
-      ref: env.GITHUB_REF,
       repository: env.GITHUB_REPOSITORY,
       runAttempt: env.GITHUB_RUN_ATTEMPT,
       runId: env.GITHUB_RUN_ID,
       runnerEnvironment: env.RUNNER_ENVIRONMENT,
+      sourceRef: env.GITHUB_REF,
+      sourceSha: env.GITHUB_SHA,
       workflowRef: env.GITHUB_WORKFLOW_REF,
       workflowSha: env.GITHUB_WORKFLOW_SHA,
     };
     if (
-      (env.ONEPIX_EVIDENCE_CANDIDATE ?? env.GITHUB_SHA) !== candidate ||
+      env.ONEPIX_EVIDENCE_CANDIDATE !== candidate ||
       !["pull_request", "push", "workflow_dispatch"].includes(
         provenance.eventName,
       ) ||
@@ -198,13 +212,23 @@ async function createProvenance(env, candidate, gate, requiresGitHub, git) {
       typeof provenance.jobName !== "string" ||
       provenance.jobName.length < 1 ||
       provenance.jobName.length > 128 ||
-      typeof provenance.ref !== "string" ||
-      !provenance.ref.startsWith("refs/") ||
+      !isSourceRefForEvent(provenance.eventName, provenance.sourceRef) ||
+      !candidatePattern.test(provenance.sourceSha ?? "") ||
       !/^[1-9][0-9]*$/u.test(provenance.runAttempt ?? "") ||
       !/^[1-9][0-9]*$/u.test(provenance.runId ?? "") ||
       provenance.runnerEnvironment !== "github-hosted" ||
-      provenance.workflowRef !==
-        `${env.GITHUB_REPOSITORY}/${workflowPath}@${provenance.ref}` ||
+      !workflowPaths.some((workflowPath) =>
+        provenance.workflowRef?.startsWith(
+          `${env.GITHUB_REPOSITORY}/${workflowPath}@refs/`,
+        ) &&
+        provenance.job === (
+          workflowPath === ".github/workflows/m3-visual-windows.yml"
+            ? "visual"
+            : gate.id === "visual-windows"
+              ? "m3-visual-windows"
+              : "package"
+        )
+      ) ||
       !candidatePattern.test(provenance.workflowSha ?? "")
     ) {
       throw new Error(

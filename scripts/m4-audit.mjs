@@ -46,6 +46,15 @@ const canonicalCommandIds = Object.freeze([
   "quick-create-e2e",
 ]);
 
+function isSourceRefForEvent(eventName, sourceRef) {
+  if (typeof sourceRef !== "string") return false;
+  if (eventName === "pull_request") {
+    return /^refs\/pull\/[1-9][0-9]*\/merge$/u.test(sourceRef);
+  }
+  return ["push", "workflow_dispatch"].includes(eventName) &&
+    /^refs\/(?:heads|tags)\/.+/u.test(sourceRef);
+}
+
 const laneDefinitions = Object.freeze({
   "m4-contract": Object.freeze({
     checks: Object.freeze([
@@ -139,17 +148,18 @@ function sameValues(actual, expected) {
     actual.every((value, index) => value === expected[index]);
 }
 
-function isTrustedProvenance(value, definition, candidate) {
+function isTrustedProvenance(value, definition) {
   return hasExactKeys(value, [
     "eventName",
     "job",
     "jobName",
     "kind",
-    "ref",
     "repository",
     "runAttempt",
     "runId",
     "runnerEnvironment",
+    "sourceRef",
+    "sourceSha",
     "workflowRef",
     "workflowSha",
   ]) &&
@@ -158,15 +168,18 @@ function isTrustedProvenance(value, definition, candidate) {
     value.job === definition.job &&
     value.jobName === definition.jobName &&
     ["pull_request", "push", "workflow_dispatch"].includes(value.eventName) &&
-    typeof value.ref === "string" &&
-    value.ref.startsWith("refs/") &&
+    isSourceRefForEvent(value.eventName, value.sourceRef) &&
+    typeof value.sourceSha === "string" &&
+    candidatePattern.test(value.sourceSha) &&
     typeof value.runAttempt === "string" &&
     /^[1-9][0-9]*$/u.test(value.runAttempt) &&
     typeof value.runId === "string" &&
     /^[1-9][0-9]*$/u.test(value.runId) &&
     value.runnerEnvironment === "github-hosted" &&
-    value.workflowRef === `${workflowIdentity}@${value.ref}` &&
-    value.workflowSha === candidate;
+    typeof value.workflowRef === "string" &&
+    value.workflowRef.startsWith(`${workflowIdentity}@refs/`) &&
+    typeof value.workflowSha === "string" &&
+    candidatePattern.test(value.workflowSha);
 }
 
 function isEvidenceEntry(value) {
@@ -267,7 +280,7 @@ function validateRecordShape(record) {
     typeof payload.startedAt === "string" &&
     timestampPattern.test(payload.startedAt) &&
     typeof payload.status === "string" &&
-    isTrustedProvenance(payload.provenance, definition, payload.candidate) &&
+    isTrustedProvenance(payload.provenance, definition) &&
     (
       payload.lane === "m4-repeat"
         ? (
@@ -873,11 +886,12 @@ function createGitHubRunVerifier() {
   };
 }
 
-async function verifyGitHubAttestation(path, record) {
+export async function verifyGitHubAttestation(path, record, options = {}) {
   try {
     if (!validateRecordShape(record)) return false;
     const { payload } = record;
-    const result = await execFileAsync("gh", [
+    const execute = options.execute ?? execFileAsync;
+    const result = await execute("gh", [
       "attestation",
       "verify",
       path,
@@ -888,9 +902,9 @@ async function verifyGitHubAttestation(path, record) {
       "--signer-digest",
       payload.provenance.workflowSha,
       "--source-digest",
-      payload.candidate,
+      payload.provenance.sourceSha,
       "--source-ref",
-      payload.provenance.ref,
+      payload.provenance.sourceRef,
       "--cert-oidc-issuer",
       "https://token.actions.githubusercontent.com",
       "--deny-self-hosted-runners",
@@ -1051,10 +1065,21 @@ export async function loadTrustedM4Evidence(options) {
   return results;
 }
 
-function isM3Provenance(value, gate, candidate) {
-  const workflowPath = gate.id === "visual-windows"
-    ? ".github/workflows/m3-visual-windows.yml"
-    : ".github/workflows/desktop-build.yml";
+function isM3Provenance(value, gate) {
+  const workflowPaths = gate.id === "visual-windows"
+    ? [
+      ".github/workflows/desktop-build.yml",
+      ".github/workflows/m3-visual-windows.yml",
+    ]
+    : [".github/workflows/desktop-build.yml"];
+  const workflowPath = workflowPaths.find((path) =>
+    value?.workflowRef?.startsWith(`OnePix-ai/onePix/${path}@refs/`)
+  );
+  const expectedJob = gate.id === "visual-windows"
+    ? workflowPath === ".github/workflows/m3-visual-windows.yml"
+      ? "visual"
+      : "m3-visual-windows"
+    : "package";
   const expectedJobName = gate.id === "visual-windows"
     ? "Windows visual comparison"
     : gate.id === "package-darwin-arm64"
@@ -1067,20 +1092,20 @@ function isM3Provenance(value, gate, candidate) {
     "job",
     "jobName",
     "kind",
-    "ref",
     "repository",
     "runAttempt",
     "runId",
     "runnerEnvironment",
+    "sourceRef",
+    "sourceSha",
     "workflowRef",
     "workflowSha",
   ]) &&
     value.kind === "github-actions-oidc" &&
-    value.eventName === "push" &&
-    value.ref === "refs/heads/main" &&
+    ["pull_request", "push", "workflow_dispatch"].includes(value.eventName) &&
     value.repository === "OnePix-ai/onePix" &&
-    typeof value.job === "string" &&
-    /^[A-Za-z0-9_.-]{1,128}$/u.test(value.job) &&
+    workflowPath !== undefined &&
+    value.job === expectedJob &&
     typeof value.jobName === "string" &&
     value.jobName === expectedJobName &&
     typeof value.runAttempt === "string" &&
@@ -1088,9 +1113,11 @@ function isM3Provenance(value, gate, candidate) {
     typeof value.runId === "string" &&
     /^[1-9][0-9]*$/u.test(value.runId) &&
     value.runnerEnvironment === "github-hosted" &&
-    value.workflowRef ===
-      `OnePix-ai/onePix/${workflowPath}@${value.ref}` &&
-    value.workflowSha === candidate;
+    isSourceRefForEvent(value.eventName, value.sourceRef) &&
+    typeof value.sourceSha === "string" &&
+    candidatePattern.test(value.sourceSha) &&
+    typeof value.workflowSha === "string" &&
+    candidatePattern.test(value.workflowSha);
 }
 
 function parseM3Record(value, gate, candidate, now) {
@@ -1126,7 +1153,7 @@ function parseM3Record(value, gate, candidate, now) {
       maxLaneDurationMs ||
     Date.parse(value.completedAt) > now.getTime() + maxClockSkewMs ||
     now.getTime() - Date.parse(value.completedAt) > maxEvidenceAgeMs ||
-    !isM3Provenance(value.provenance, gate, candidate)
+    !isM3Provenance(value.provenance, gate)
   ) {
     throw new Error("M3 trusted evidence is invalid");
   }
@@ -1356,11 +1383,12 @@ function provenanceFromEnvironment(lane) {
     job: process.env.GITHUB_JOB,
     jobName: process.env.ONEPIX_M4_JOB_NAME,
     kind: "github-actions-oidc",
-    ref: process.env.GITHUB_REF,
     repository: process.env.GITHUB_REPOSITORY,
     runAttempt: process.env.GITHUB_RUN_ATTEMPT,
     runId: process.env.GITHUB_RUN_ID,
     runnerEnvironment: process.env.RUNNER_ENVIRONMENT,
+    sourceRef: process.env.GITHUB_REF,
+    sourceSha: process.env.GITHUB_SHA,
     workflowRef: process.env.GITHUB_WORKFLOW_REF,
     workflowSha: process.env.GITHUB_WORKFLOW_SHA,
   };

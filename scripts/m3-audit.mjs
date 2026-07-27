@@ -31,6 +31,15 @@ const maxGateDurationMs = 2 * 60 * 60 * 1_000;
 const maxEvidenceWindowMs = 24 * 60 * 60 * 1_000;
 const maxClockSkewMs = 5 * 60 * 1_000;
 
+function isSourceRefForEvent(eventName, sourceRef) {
+  if (typeof sourceRef !== "string") return false;
+  if (eventName === "pull_request") {
+    return /^refs\/pull\/[1-9][0-9]*\/merge$/u.test(sourceRef);
+  }
+  return ["push", "workflow_dispatch"].includes(eventName) &&
+    /^refs\/(?:heads|tags)\/.+/u.test(sourceRef);
+}
+
 export const M3_AUDIT_GATES = Object.freeze([
   Object.freeze({ command: "pnpm check", dod: "1,9", id: "check", target: "local" }),
   Object.freeze({ command: "pnpm build", dod: "9", id: "build", target: "local" }),
@@ -116,7 +125,7 @@ export async function generateM3Audit(options = {}) {
     `- Technical status: **${technicalStatus}**`,
     "- Release status: **BLOCKED_FOR_RELEASE**",
     "- Release status can change only after a versioned legal-approval evidence format is implemented.",
-    "- PASS requires GitHub OIDC artifact attestation plus API confirmation of a trusted main-branch push with the fixed workflow, candidate, hosted job, and gate step.",
+    "- PASS requires GitHub OIDC artifact attestation plus API confirmation of a trusted run with the fixed workflow, candidate, hosted job, and gate step.",
     "",
     "| DoD | Gate | Command | Timestamp | Target | Result | Evidence |",
     "|---|---|---|---|---|---|---|",
@@ -217,7 +226,7 @@ function parseEvidenceLog(value) {
     typeof value.startedAt !== "string" ||
     !timestampPattern.test(value.startedAt) ||
     typeof value.target !== "string" ||
-    !isValidProvenance(value.provenance, value.candidate)
+    !isValidProvenance(value.provenance)
   ) {
     throw new Error("M3 evidence log is invalid");
   }
@@ -229,7 +238,7 @@ function parseEvidenceLog(value) {
   return Object.freeze({ ...value, provenance: Object.freeze({ ...value.provenance }) });
 }
 
-function isValidProvenance(value, candidate) {
+function isValidProvenance(value) {
   if (value === null || typeof value !== "object" || Array.isArray(value)) {
     return false;
   }
@@ -243,11 +252,12 @@ function isValidProvenance(value, candidate) {
       "job",
       "jobName",
       "kind",
-      "ref",
       "repository",
       "runAttempt",
       "runId",
       "runnerEnvironment",
+      "sourceRef",
+      "sourceSha",
       "workflowRef",
       "workflowSha",
     ]) &&
@@ -262,13 +272,15 @@ function isValidProvenance(value, candidate) {
     /^[1-9][0-9]*$/u.test(value.runAttempt) &&
     typeof value.runId === "string" &&
     /^[1-9][0-9]*$/u.test(value.runId) &&
-    typeof value.ref === "string" &&
-    value.ref.startsWith("refs/") &&
     value.runnerEnvironment === "github-hosted" &&
+    isSourceRefForEvent(value.eventName, value.sourceRef) &&
+    typeof value.sourceSha === "string" &&
+    candidatePattern.test(value.sourceSha) &&
     typeof value.workflowRef === "string" &&
     value.workflowRef.startsWith("OnePix-ai/onePix/.github/workflows/") &&
-    value.workflowRef.endsWith(`@${value.ref}`) &&
-    value.workflowSha === candidate;
+    value.workflowRef.includes(".yml@refs/") &&
+    typeof value.workflowSha === "string" &&
+    candidatePattern.test(value.workflowSha);
 }
 
 function isEvidenceWindowValid(records, now) {
@@ -401,10 +413,27 @@ async function currentCandidate(repositoryRoot) {
   return candidate;
 }
 
-function workflowPathForGate(gate) {
-  return gate.id === "visual-windows"
-    ? ".github/workflows/m3-visual-windows.yml"
-    : ".github/workflows/desktop-build.yml";
+function workflowPathForGate(gate, record) {
+  const paths = gate.id === "visual-windows"
+    ? [
+      ".github/workflows/desktop-build.yml",
+      ".github/workflows/m3-visual-windows.yml",
+    ]
+    : [".github/workflows/desktop-build.yml"];
+  return paths.find((path) =>
+    record?.provenance?.workflowRef?.startsWith(
+      `OnePix-ai/onePix/${path}@refs/`,
+    )
+  );
+}
+
+function expectedJob(gate, workflowPath) {
+  if (gate.id === "visual-windows") {
+    return workflowPath === ".github/workflows/m3-visual-windows.yml"
+      ? "visual"
+      : "m3-visual-windows";
+  }
+  return "package";
 }
 
 function expectedJobName(gate) {
@@ -433,18 +462,23 @@ async function verifyGitHubRun({ gate, record }) {
   });
 }
 
-export async function verifyGitHubAttestation({ filePath, gate, record }) {
-  const workflowPath = workflowPathForGate(gate);
+export async function verifyGitHubAttestation({
+  execute = execFileAsync,
+  filePath,
+  gate,
+  record,
+}) {
+  const workflowPath = workflowPathForGate(gate, record);
+  if (workflowPath === undefined) return false;
   const workflowIdentity = `OnePix-ai/onePix/${workflowPath}`;
   if (
-    !isValidProvenance(record?.provenance, record?.candidate) ||
-    record.provenance.workflowRef !==
-      `${workflowIdentity}@${record.provenance.ref}`
+    !isValidProvenance(record?.provenance) ||
+    !record.provenance.workflowRef.startsWith(`${workflowIdentity}@refs/`)
   ) {
     return false;
   }
   try {
-    const result = await execFileAsync("gh", [
+    const result = await execute("gh", [
       "attestation",
       "verify",
       filePath,
@@ -455,9 +489,9 @@ export async function verifyGitHubAttestation({ filePath, gate, record }) {
       "--signer-digest",
       record.provenance.workflowSha,
       "--source-digest",
-      record.candidate,
+      record.provenance.sourceSha,
       "--source-ref",
-      record.provenance.ref,
+      record.provenance.sourceRef,
       "--cert-oidc-issuer",
       "https://token.actions.githubusercontent.com",
       "--deny-self-hosted-runners",
@@ -480,22 +514,19 @@ async function verifyGitHubEvidence(value) {
 }
 
 export function verifyGitHubRunData({ gate, jobs, record, run }) {
-  const workflowPath = workflowPathForGate(gate);
+  const workflowPath = workflowPathForGate(gate, record);
+  if (workflowPath === undefined) return false;
   const workflowIdentity = `OnePix-ai/onePix/${workflowPath}`;
   if (
-    record.provenance.eventName !== "push" ||
-    record.provenance.ref !== "refs/heads/main" ||
     record.provenance.runnerEnvironment !== "github-hosted" ||
-    record.provenance.workflowSha !== record.candidate ||
+    record.provenance.job !== expectedJob(gate, workflowPath) ||
     record.provenance.jobName !== expectedJobName(gate) ||
-    record.provenance.workflowRef !==
-      `${workflowIdentity}@${record.provenance.ref}`
+    !record.provenance.workflowRef.startsWith(`${workflowIdentity}@refs/`)
   ) {
     return false;
   }
   if (
-    run?.event !== "push" ||
-    run?.head_branch !== "main" ||
+    run?.event !== record.provenance.eventName ||
     run?.head_repository?.full_name !== "OnePix-ai/onePix" ||
     run?.head_sha !== record.candidate ||
     run?.id !== Number(record.provenance.runId) ||

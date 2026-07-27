@@ -17,10 +17,16 @@ import { afterEach, describe, expect, it } from "vitest";
 // @ts-expect-error The executable Node script intentionally has no declaration file.
 import { audit, createTrustedLaneRecord, loadTrustedM4Evidence, M4_TRUSTED_LANES, validateM3TrustedEvidence, verifyGitHubRunData } from "../../scripts/m4-audit.mjs";
 // @ts-expect-error The executable Node script intentionally has no declaration file.
+import * as m4AuditModule from "../../scripts/m4-audit.mjs";
+// @ts-expect-error The executable Node script intentionally has no declaration file.
 import { M3_AUDIT_GATES } from "../../scripts/m3-audit.mjs";
 
 const repositoryRoot = resolve(dirname(fileURLToPath(import.meta.url)), "../..");
 const candidate = "a".repeat(40);
+const sourceSha = "b".repeat(40);
+const workflowSha = "c".repeat(40);
+const sourceRef = "refs/pull/2/merge";
+const workflowRevisionRef = "refs/heads/main";
 const startedAt = "2026-07-28T01:00:00.000Z";
 const completedAt = "2026-07-28T01:10:00.000Z";
 const now = new Date("2026-07-28T02:00:00.000Z");
@@ -118,7 +124,7 @@ function m3Record(
   overrides: Readonly<Record<string, unknown>> = {},
 ) {
   const visual = gate.id === "visual-windows";
-  const workflow = visual ? "m3-visual-windows.yml" : "desktop-build.yml";
+  const workflow = "desktop-build.yml";
   const outputText = `verified:${gate.id}\n`;
   return {
     candidate,
@@ -129,18 +135,19 @@ function m3Record(
     outputSha256: sha256(outputText),
     outputText,
     provenance: {
-      eventName: "push",
-      job: visual ? "visual" : "package",
+      eventName: "pull_request",
+      job: visual ? "m3-visual-windows" : "package",
       jobName: m3JobName(gate.id),
       kind: "github-actions-oidc",
-      ref: "refs/heads/main",
       repository: "OnePix-ai/onePix",
       runAttempt: "1",
       runId: "424242",
       runnerEnvironment: "github-hosted",
+      sourceRef,
+      sourceSha,
       workflowRef:
-        `OnePix-ai/onePix/.github/workflows/${workflow}@refs/heads/main`,
-      workflowSha: candidate,
+        `OnePix-ai/onePix/.github/workflows/${workflow}@${workflowRevisionRef}`,
+      workflowSha,
     },
     schemaVersion: 1,
     startedAt,
@@ -199,14 +206,15 @@ function trustedRecord(
           : lane,
       jobName: laneJobNames[lane],
       kind: "github-actions-oidc",
-      ref: "refs/pull/2/merge",
       repository: "OnePix-ai/onePix",
       runAttempt: "1",
       runId: "424242",
       runnerEnvironment: "github-hosted",
+      sourceRef,
+      sourceSha,
       workflowRef:
-        "OnePix-ai/onePix/.github/workflows/desktop-build.yml@refs/pull/2/merge",
-      workflowSha: candidate,
+        `OnePix-ai/onePix/.github/workflows/desktop-build.yml@${workflowRevisionRef}`,
+      workflowSha,
     },
     repeat: lane === "m4-repeat" ? repeatSummary() : null,
     schemaVersion: 1,
@@ -404,10 +412,7 @@ describe("M4 provenance audit", () => {
           `test-results/m4/${wrongCandidateSha}/local/canonical.json`,
         sha256: "f".repeat(64),
       }],
-      provenance: {
-        ...trustedRecord("m4-contract").payload.provenance,
-        workflowSha: wrongCandidateSha,
-      },
+      provenance: trustedRecord("m4-contract").payload.provenance,
     });
     expect(runAudit([
       attested(wrongCandidate),
@@ -478,16 +483,34 @@ describe("M4 provenance audit", () => {
     ]).blockers).toContain("M4_TRUSTED_PROVENANCE_INVALID");
   });
 
-  it("binds the workflow revision and ref to the exact candidate record", () => {
+  it("preserves distinct candidate, source, and workflow identities", () => {
+    expect(trustedRecord("m4-contract").payload).toMatchObject({
+      candidate,
+      provenance: {
+        sourceRef,
+        sourceSha,
+        workflowRef:
+          `OnePix-ai/onePix/.github/workflows/desktop-build.yml@${workflowRevisionRef}`,
+        workflowSha,
+      },
+    });
     for (const provenance of [
       {
         ...trustedRecord("m4-contract").payload.provenance,
-        workflowSha: "b".repeat(40),
+        sourceSha: "not-a-sha",
+      },
+      {
+        ...trustedRecord("m4-contract").payload.provenance,
+        workflowSha: "not-a-sha",
+      },
+      {
+        ...trustedRecord("m4-contract").payload.provenance,
+        sourceRef: "heads/main",
       },
       {
         ...trustedRecord("m4-contract").payload.provenance,
         workflowRef:
-          "OnePix-ai/onePix/.github/workflows/desktop-build.yml@refs/heads/main",
+          "OnePix-ai/onePix/.github/workflows/forged.yml@refs/heads/main",
       },
     ]) {
       const invalid = trustedRecord("m4-contract", { provenance });
@@ -573,7 +596,13 @@ describe("M4 provenance audit", () => {
       {
         provenance: {
           ...m3Record(M3_AUDIT_GATES[0]).provenance,
-          workflowSha: "b".repeat(40),
+          sourceSha: "not-a-sha",
+        },
+      },
+      {
+        provenance: {
+          ...m3Record(M3_AUDIT_GATES[0]).provenance,
+          workflowSha: "not-a-sha",
         },
       },
       {
@@ -631,7 +660,7 @@ describe("M4 provenance audit", () => {
     expect(verifyGitHubRunData({
       jobs,
       record,
-      run: { ...run, head_sha: "b".repeat(40) },
+      run: { ...run, head_sha: sourceSha },
     })).toBe(false);
     expect(verifyGitHubRunData({
       jobs,
@@ -643,18 +672,8 @@ describe("M4 provenance audit", () => {
       record: trustedRecord("m4-contract", {
         provenance: {
           ...record.payload.provenance,
-          workflowSha: "b".repeat(40),
-        },
-      }),
-      run,
-    })).toBe(false);
-    expect(verifyGitHubRunData({
-      jobs,
-      record: trustedRecord("m4-contract", {
-        provenance: {
-          ...record.payload.provenance,
           workflowRef:
-            "OnePix-ai/onePix/.github/workflows/desktop-build.yml@refs/heads/main",
+            "OnePix-ai/onePix/.github/workflows/forged.yml@refs/heads/main",
         },
       }),
       run,
@@ -692,6 +711,54 @@ describe("M4 provenance audit", () => {
       run,
     })).toBe(false);
   });
+
+  it("maps distinct M4 source and workflow claims to attestation policy", async () => {
+    const verifyM4GitHubAttestation =
+      (m4AuditModule as any).verifyGitHubAttestation;
+    expect(typeof verifyM4GitHubAttestation).toBe("function");
+    const calls: string[][] = [];
+    const execute = async (_executable: string, args: string[]) => {
+      calls.push(args);
+      const value = (flag: string) => args[args.indexOf(flag) + 1];
+      if (
+        value("--signer-digest") !== workflowSha ||
+        value("--source-digest") !== sourceSha ||
+        value("--source-ref") !== sourceRef
+      ) {
+        throw new Error("attestation policy mismatch");
+      }
+      return { stdout: "[{}]" };
+    };
+    const record = trustedRecord("m4-contract");
+    expect(await verifyM4GitHubAttestation(
+      "/trusted/m4-contract.json",
+      record,
+      { execute },
+    )).toBe(true);
+    expect(calls[0]).toEqual(expect.arrayContaining([
+      "--signer-digest",
+      workflowSha,
+      "--source-digest",
+      sourceSha,
+      "--source-ref",
+      sourceRef,
+    ]));
+
+    for (const provenance of [
+      { ...record.payload.provenance, sourceSha: candidate },
+      { ...record.payload.provenance, workflowSha: sourceSha },
+      {
+        ...record.payload.provenance,
+        sourceRef: workflowRevisionRef,
+      },
+    ]) {
+      expect(await verifyM4GitHubAttestation(
+        "/trusted/m4-contract.json",
+        trustedRecord("m4-contract", { provenance }),
+        { execute },
+      )).toBe(false);
+    }
+  });
 });
 
 describe("M4 CI contract", () => {
@@ -700,6 +767,65 @@ describe("M4 CI contract", () => {
       await readFile(join(repositoryRoot, "package.json"), "utf8"),
     ) as { scripts: Record<string, string> };
     expect(packageJson.scripts["m4:audit"]).toBe("node scripts/m4-audit.mjs");
+  });
+
+  it("makes Windows M3 evidence discoverable in the final audit run", async () => {
+    const workflow = parse(
+      await readFile(join(repositoryRoot, workflowPath), "utf8"),
+    ) as any;
+    const producer = workflow.jobs["m3-visual-windows"];
+    expect(producer).toMatchObject({
+      name: "Windows visual comparison",
+      permissions: {
+        attestations: "write",
+        contents: "read",
+        "id-token": "write",
+      },
+      "runs-on": "windows-2025",
+    });
+    expect(producer.steps).toContainEqual(expect.objectContaining({
+      name: "M3 gate: visual-windows",
+      run: "pnpm m3:gate -- visual-windows",
+    }));
+    expect(producer.steps).toContainEqual({
+      if: "always() && hashFiles('test-results/m3/visual-windows.json') != ''",
+      name: "Attest M3 visual-windows evidence",
+      uses: "actions/attest@v4",
+      with: {
+        "subject-path": "test-results/m3/visual-windows.json",
+      },
+    });
+    expect(producer.steps).toContainEqual({
+      if: "always()",
+      name: "Upload M3 visual-windows evidence",
+      uses: "actions/upload-artifact@v4",
+      with: {
+        "if-no-files-found": "error",
+        name:
+          "onepix-m3-visual-windows-${{ github.run_id }}-${{ github.run_attempt }}",
+        path: "test-results/m3/visual-windows.json",
+        "retention-days": 1,
+      },
+    });
+
+    const finalAudit = workflow.jobs["m4-audit"];
+    expect(finalAudit.needs).toContain("m3-visual-windows");
+    const download = finalAudit.steps.find(
+      (step: any) => step.name === "Download M3 visual-windows evidence",
+    );
+    expect(download).toEqual({
+      "continue-on-error": true,
+      name: "Download M3 visual-windows evidence",
+      uses: "actions/download-artifact@v4",
+      with: {
+        "merge-multiple": true,
+        path: "trusted-evidence",
+        pattern: "onepix-m3-visual-windows-*",
+      },
+    });
+    expect(download.with).not.toHaveProperty("run-id");
+    expect(download.with).not.toHaveProperty("github-token");
+    expect(download.with).not.toHaveProperty("repository");
   });
 
   it("defines fixed candidate-bound M4 jobs and a download-only final audit", async () => {
@@ -744,20 +870,43 @@ describe("M4 CI contract", () => {
       "m4-audit",
     ]));
     for (const jobName of [
+      "m3-visual-windows",
       "m4-contract",
       "m4-repeat",
       "m4-quick-create",
       "m4-package-smoke",
       "m4-audit",
     ]) {
-      const setupNode = workflow.jobs[jobName].steps.find(
+      const steps = workflow.jobs[jobName].steps;
+      const pnpmIndex = steps.findIndex(
+        (step: any) => step.uses === "pnpm/action-setup@v4",
+      );
+      const setupNodeIndex = steps.findIndex(
         (step: any) => step.uses === "actions/setup-node@v4",
       );
-      expect(setupNode?.with).toEqual({
+      const installIndex = steps.findIndex(
+        (step: any) => step.name === "Install dependencies",
+      );
+      expect(steps[pnpmIndex]).toEqual({
+        uses: "pnpm/action-setup@v4",
+        with: {
+          run_install: false,
+          version: "11.7.0",
+        },
+      });
+      expect(pnpmIndex).toBeGreaterThanOrEqual(1);
+      expect(setupNodeIndex).toBe(pnpmIndex + 1);
+      expect(installIndex).toBeGreaterThan(setupNodeIndex);
+      expect(steps[setupNodeIndex]?.with).toEqual({
         cache: "pnpm",
         "cache-dependency-path": "pnpm-lock.yaml",
         "node-version": "24",
       });
+      expect(
+        steps.some((step: any) =>
+          step.name === "Enable pnpm" || String(step.run).includes("corepack")
+        ),
+      ).toBe(false);
     }
     expect(workflow.jobs["m4-contract"].permissions).toEqual({
       attestations: "write",
@@ -860,6 +1009,7 @@ describe("M4 CI contract", () => {
     expect(finalAudit.if).toBe("always()");
     expect(finalAudit.needs).toEqual([
       "package",
+      "m3-visual-windows",
       "m4-contract",
       "m4-repeat",
       "m4-quick-create",
@@ -869,7 +1019,7 @@ describe("M4 CI contract", () => {
     const downloads = finalAudit.steps.filter(
       (step: any) => step.uses === "actions/download-artifact@v4",
     );
-    expect(downloads).toHaveLength(2);
+    expect(downloads).toHaveLength(3);
     expect(
       downloads.every((step: any) => step["continue-on-error"] === true),
     ).toBe(true);

@@ -191,6 +191,51 @@ jobs:
           if-no-files-found: ignore
           retention-days: 1
 
+  m3-visual-windows:
+    name: Windows visual comparison
+    runs-on: windows-2025
+    timeout-minutes: 20
+    permissions:
+      contents: read
+      id-token: write
+      attestations: write
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+      - uses: pnpm/action-setup@v4
+        with:
+          version: "11.7.0"
+          run_install: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "24"
+          cache: pnpm
+          cache-dependency-path: pnpm-lock.yaml
+      - name: Install dependencies
+        run: pnpm install --frozen-lockfile
+      - name: Install Electron binary
+        run: pnpm electron:install
+      - name: "M3 gate: visual-windows"
+        env:
+          ONEPIX_EVIDENCE_CANDIDATE: ${{ github.event.pull_request.head.sha || github.sha }}
+          ONEPIX_EVIDENCE_JOB_NAME: Windows visual comparison
+        run: pnpm m3:gate -- visual-windows
+      - name: Attest M3 visual-windows evidence
+        if: always() && hashFiles('test-results/m3/visual-windows.json') != ''
+        uses: actions/attest@v4
+        with:
+          subject-path: test-results/m3/visual-windows.json
+      - name: Upload M3 visual-windows evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: onepix-m3-visual-windows-${{ github.run_id }}-${{ github.run_attempt }}
+          path: test-results/m3/visual-windows.json
+          if-no-files-found: error
+          retention-days: 1
+
   m4-contract:
     name: M4 contract
     runs-on: macos-15-intel
@@ -211,13 +256,15 @@ jobs:
           ref: 848b054e4fae40dabc62ec58e960b573e83793ac
           path: reference/Pixelle-Video
           persist-credentials: false
+      - uses: pnpm/action-setup@v4
+        with:
+          version: "11.7.0"
+          run_install: false
       - uses: actions/setup-node@v4
         with:
           node-version: "24"
           cache: pnpm
           cache-dependency-path: pnpm-lock.yaml
-      - name: Enable pnpm
-        run: corepack enable
       - name: Install dependencies
         run: pnpm install --frozen-lockfile
       - name: Install Electron binary
@@ -292,13 +339,15 @@ jobs:
           ref: 848b054e4fae40dabc62ec58e960b573e83793ac
           path: reference/Pixelle-Video
           persist-credentials: false
+      - uses: pnpm/action-setup@v4
+        with:
+          version: "11.7.0"
+          run_install: false
       - uses: actions/setup-node@v4
         with:
           node-version: "24"
           cache: pnpm
           cache-dependency-path: pnpm-lock.yaml
-      - name: Enable pnpm
-        run: corepack enable
       - name: Install dependencies
         run: pnpm install --frozen-lockfile
       - name: Install Electron binary
@@ -369,13 +418,15 @@ jobs:
         with:
           ref: ${{ github.event.pull_request.head.sha || github.sha }}
           persist-credentials: false
+      - uses: pnpm/action-setup@v4
+        with:
+          version: "11.7.0"
+          run_install: false
       - uses: actions/setup-node@v4
         with:
           node-version: "24"
           cache: pnpm
           cache-dependency-path: pnpm-lock.yaml
-      - name: Enable pnpm
-        run: corepack enable
       - name: Install dependencies
         run: pnpm install --frozen-lockfile
       - name: Install Electron binary
@@ -443,13 +494,15 @@ jobs:
         with:
           ref: ${{ github.event.pull_request.head.sha || github.sha }}
           persist-credentials: false
+      - uses: pnpm/action-setup@v4
+        with:
+          version: "11.7.0"
+          run_install: false
       - uses: actions/setup-node@v4
         with:
           node-version: "24"
           cache: pnpm
           cache-dependency-path: pnpm-lock.yaml
-      - name: Enable pnpm
-        run: corepack enable
       - name: Install dependencies
         run: pnpm install --frozen-lockfile
       - name: Install Electron binary
@@ -499,6 +552,7 @@ jobs:
     if: always()
     needs:
       - package
+      - m3-visual-windows
       - m4-contract
       - m4-repeat
       - m4-quick-create
@@ -514,13 +568,15 @@ jobs:
         with:
           ref: ${{ github.event.pull_request.head.sha || github.sha }}
           persist-credentials: false
+      - uses: pnpm/action-setup@v4
+        with:
+          version: "11.7.0"
+          run_install: false
       - uses: actions/setup-node@v4
         with:
           node-version: "24"
           cache: pnpm
           cache-dependency-path: pnpm-lock.yaml
-      - name: Enable pnpm
-        run: corepack enable
       - name: Install dependencies
         run: pnpm install --frozen-lockfile
       - name: Download M3 evidence
@@ -528,6 +584,13 @@ jobs:
         continue-on-error: true
         with:
           pattern: onepix-evidence-*
+          path: trusted-evidence
+          merge-multiple: true
+      - name: Download M3 visual-windows evidence
+        uses: actions/download-artifact@v4
+        continue-on-error: true
+        with:
+          pattern: onepix-m3-visual-windows-*
           path: trusted-evidence
           merge-multiple: true
       - name: Download M4 evidence

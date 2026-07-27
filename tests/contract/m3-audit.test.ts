@@ -6,9 +6,13 @@ import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 
 // @ts-expect-error The executable Node script intentionally has no declaration file.
-import { generateM3Audit, M3_AUDIT_GATES, verifyGitHubRunData } from "../../scripts/m3-audit.mjs";
+import { generateM3Audit, M3_AUDIT_GATES, verifyGitHubAttestation as verifyM3GitHubAttestation, verifyGitHubRunData } from "../../scripts/m3-audit.mjs";
 
 const candidate = "f".repeat(40);
+const sourceSha = "a".repeat(40);
+const workflowSha = "b".repeat(40);
+const sourceRef = "refs/pull/2/merge";
+const workflowRevisionRef = "refs/heads/main";
 const completedAt = "2026-07-22T06:00:01.000Z";
 const startedAt = "2026-07-22T06:00:00.000Z";
 const auditNow = new Date("2026-07-22T07:00:00.000Z");
@@ -54,19 +58,20 @@ function evidenceLog(
     outputSha256: sha256(outputText),
     outputText,
     provenance: {
-      eventName: "push",
+      eventName: "pull_request",
       job: visual ? "visual" : "package",
       jobName: visual ? "Windows visual comparison" : "macOS x64",
       kind: "github-actions-oidc",
-      ref: "refs/heads/main",
       repository: "OnePix-ai/onePix",
       runAttempt: "1",
       runId: "4242",
       runnerEnvironment: "github-hosted",
+      sourceRef,
+      sourceSha,
       workflowRef: visual
-        ? "OnePix-ai/onePix/.github/workflows/m3-visual-windows.yml@refs/heads/main"
-        : "OnePix-ai/onePix/.github/workflows/desktop-build.yml@refs/heads/main",
-      workflowSha: candidate,
+        ? `OnePix-ai/onePix/.github/workflows/m3-visual-windows.yml@${workflowRevisionRef}`
+        : `OnePix-ai/onePix/.github/workflows/desktop-build.yml@${workflowRevisionRef}`,
+      workflowSha,
     },
     schemaVersion: 1,
     startedAt,
@@ -234,7 +239,11 @@ describe("M3 completion audit", () => {
       },
       {
         ...(evidenceLog(auditGates[0]!).provenance as object),
-        workflowSha: "0".repeat(40),
+        sourceSha: "not-a-sha",
+      },
+      {
+        ...(evidenceLog(auditGates[0]!).provenance as object),
+        workflowSha: "not-a-sha",
       },
     ]) {
       const evidencePath = await writeCompleteEvidence(root, {
@@ -246,13 +255,13 @@ describe("M3 completion audit", () => {
     }
   });
 
-  it("trusts only a completed push job with the exact candidate and gate step", () => {
+  it("trusts only the exact PR candidate run and successful gate step", () => {
     const gate = auditGates.find((value) => value.id === "check")!;
     const record = evidenceLog(gate) as any;
     const run = {
       conclusion: "success",
-      event: "push",
-      head_branch: "main",
+      event: "pull_request",
+      head_branch: "codex/m2-deterministic-core",
       head_repository: { full_name: "OnePix-ai/onePix" },
       head_sha: candidate,
       id: 4242,
@@ -282,13 +291,13 @@ describe("M3 completion audit", () => {
       gate,
       jobs,
       record,
-      run: { ...run, event: "pull_request" },
+      run: { ...run, event: "push" },
     })).toBe(false);
     expect(verifyGitHubRunData({
       gate,
       jobs,
       record,
-      run: { ...run, head_sha: "0".repeat(40) },
+      run: { ...run, head_sha: sourceSha },
     })).toBe(false);
     expect(verifyGitHubRunData({
       gate,
@@ -304,16 +313,10 @@ describe("M3 completion audit", () => {
         provenance: {
           ...record.provenance,
           workflowRef:
-            "OnePix-ai/onePix/.github/workflows/desktop-build.yml@refs/heads/codex/m3",
+            "OnePix-ai/onePix/.github/workflows/forged.yml@refs/heads/main",
         },
       },
       run,
-    })).toBe(false);
-    expect(verifyGitHubRunData({
-      gate,
-      jobs,
-      record,
-      run: { ...run, head_branch: "codex/m3" },
     })).toBe(false);
     expect(verifyGitHubRunData({
       gate,
@@ -344,6 +347,41 @@ describe("M3 completion audit", () => {
       record,
       run,
     })).toBe(false);
+  });
+
+  it("maps distinct M3 source and workflow claims to attestation policy", async () => {
+    const gate = auditGates.find((value) => value.id === "check")!;
+    const record = evidenceLog(gate) as any;
+    const execute = async (_executable: string, args: string[]) => {
+      const value = (flag: string) => args[args.indexOf(flag) + 1];
+      if (
+        value("--signer-digest") !== workflowSha ||
+        value("--source-digest") !== sourceSha ||
+        value("--source-ref") !== sourceRef
+      ) {
+        throw new Error("attestation policy mismatch");
+      }
+      return { stdout: "[{}]" };
+    };
+    expect(await verifyM3GitHubAttestation({
+      execute,
+      filePath: "/trusted/check.json",
+      gate,
+      record,
+    })).toBe(true);
+
+    for (const provenance of [
+      { ...record.provenance, sourceSha: candidate },
+      { ...record.provenance, workflowSha: sourceSha },
+      { ...record.provenance, sourceRef: workflowRevisionRef },
+    ]) {
+      expect(await verifyM3GitHubAttestation({
+        execute,
+        filePath: "/trusted/check.json",
+        gate,
+        record: { ...record, provenance },
+      })).toBe(false);
+    }
   });
 
   it("cannot convert the release blocker with a caller option or environment variable", async () => {
