@@ -1,4 +1,7 @@
 import {
+  standardInputSchema,
+} from "@onepix/application";
+import {
   ipcChannels,
   ipcContract,
   projectTaskActivity,
@@ -14,10 +17,12 @@ import {
 } from "@onepix/contracts";
 import {
   playbackRefSchema,
+  resourceRefSchema,
   type ArtifactRef,
   type PipelineRequestV1,
   type PlaybackRef,
   type PreviewRef,
+  type ResourceRef,
 } from "@onepix/domain";
 import { standardOutputSchema } from "@onepix/pipelines";
 import {
@@ -68,7 +73,6 @@ export interface SenderLifecycleAdapter {
 export interface IpcHandlerDependencies {
   appOrigin: string;
   clock: { now(): Date };
-  dialogService: { selectFiles(): Promise<string[]> };
   frameResolver: CurrentFrameResolver;
   ipcMain: IpcMainAdapter;
   nextRequestId(): string;
@@ -89,6 +93,17 @@ export interface IpcHandlerDependencies {
     authorize(preview: PreviewRef): Promise<void>;
     revoke(previewId: string): void;
   };
+  resourceImport: {
+    remove(taskId: string): Promise<void>;
+    select(
+      taskId: string,
+      kind: "audio",
+      signal: AbortSignal,
+    ): Promise<{
+      readonly displayName: string;
+      readonly resource: ResourceRef;
+    } | undefined>;
+  };
   senderLifecycle: SenderLifecycleAdapter;
   settingsService: {
     get(): Promise<unknown>;
@@ -96,6 +111,10 @@ export interface IpcHandlerDependencies {
   };
   templateCatalog: {
     list(): Promise<unknown>;
+  };
+  timer: {
+    clearTimeout(handle: unknown): void;
+    setTimeout(callback: () => void, delayMs: number): unknown;
   };
   utility: {
     request(command: UtilityCommand): void;
@@ -119,12 +138,22 @@ interface SenderEntry {
   readonly frame: TrustedSenderSnapshot;
   pendingPreview: PendingPreview | undefined;
   readonly playbackAccesses: Map<string, ActivePlaybackAccess>;
+  readonly preparedTasks: Map<string, PreparedTask>;
   readonly pendingTaskEvents: Map<string, unknown[]>;
   readonly readyTasks: Set<string>;
   readonly send: (channel: string, value: unknown) => void;
   readonly sender: IpcSender;
   readonly tasks: Set<string>;
   disposers: Dispose[];
+}
+
+interface PreparedTask {
+  readonly controller: AbortController;
+  readonly expiresAt: number;
+  selectionInFlight: boolean;
+  readonly resources: Map<string, ResourceRef>;
+  timer: unknown;
+  readonly taskId: string;
 }
 
 interface PendingPreview {
@@ -151,6 +180,7 @@ const registrations = new WeakMap<IpcMainAdapter, HandlerRegistration>();
 const pendingCleanup = new WeakMap<IpcMainAdapter, Set<Dispose>>();
 const channels = Object.keys(ipcContract) as IpcChannel[];
 const MAX_PENDING_TASK_EVENTS = 64;
+const PREPARED_TASK_TTL_MS = 5 * 60_000;
 
 function retainCleanup(ipcMain: IpcMainAdapter, action: Dispose): void {
   const actions = pendingCleanup.get(ipcMain) ?? new Set<Dispose>();
@@ -341,6 +371,7 @@ class HandlerRegistration implements Registration {
       pendingPreview: undefined,
       pendingTaskEvents: new Map(),
       playbackAccesses: new Map(),
+      preparedTasks: new Map(),
       readyTasks: new Set(),
       send,
       sender,
@@ -427,12 +458,16 @@ class HandlerRegistration implements Registration {
     send: (channel: string, value: unknown) => void,
   ): Promise<unknown> {
     switch (channel) {
-      case ipcChannels.dialogSelectFiles:
-        this.#requireActive();
-        return { paths: await this.#dependencies.dialogService.selectFiles() };
       case ipcChannels.healthGet:
         this.#requireUtilityReady();
         return {};
+      case ipcChannels.resourceSelect:
+        return this.#selectResource(
+          request as IpcRequest<typeof ipcChannels.resourceSelect>,
+          sender,
+          frame,
+          send,
+        );
       case ipcChannels.settingsGet:
         this.#requireActive();
         return {
@@ -451,23 +486,34 @@ class HandlerRegistration implements Registration {
         };
       case ipcChannels.taskStart: {
         this.#requireUtilityReady();
-        const taskId = this.#dependencies.nextTaskId();
+        const taskId = (request as IpcRequest<typeof ipcChannels.taskStart>).task_id;
+        const entry = this.#getOrCreateEntry(sender, frame, send);
+        const prepared = this.#requirePrepared(entry, taskId);
+        if (prepared.selectionInFlight) {
+          throw new IpcFailure("M1_IPC_INVALID_REQUEST", "Invalid request");
+        }
+        const pipelineRequest = (request as IpcRequest<typeof ipcChannels.taskStart>).input;
+        this.#validatePreparedStandardRequest(prepared, pipelineRequest);
         const command = parseCommand({
           ...this.#commandMetadata(),
-          input: (request as { input: PipelineRequestV1 }).input,
+          input: pipelineRequest,
           task_id: taskId,
           type: "task.start",
         });
         this.#requireActive();
+        this.#consumePrepared(entry, prepared);
         this.#addSubscription(sender, frame, send, taskId, false);
         try {
           this.#dependencies.utility.request(command);
         } catch (error) {
           this.#removeTaskCapture(sender, taskId);
+          this.#scheduleResourceCleanup(taskId);
           throw error;
         }
         return { task_id: taskId };
       }
+      case ipcChannels.taskPrepare:
+        return this.#prepareTask(sender, frame, send);
       case ipcChannels.taskCancel:
       case ipcChannels.taskResume: {
         this.#requireUtilityReady();
@@ -478,7 +524,20 @@ class HandlerRegistration implements Registration {
           type: channel === ipcChannels.taskCancel ? "task.cancel" : "task.resume",
         });
         this.#requireActive();
-        this.#dependencies.utility.request(command);
+        const priorTerminal = channel === ipcChannels.taskResume
+          ? this.#terminalTasks.get(taskId)
+          : undefined;
+        if (channel === ipcChannels.taskResume) {
+          this.#terminalTasks.delete(taskId);
+        }
+        try {
+          this.#dependencies.utility.request(command);
+        } catch (error) {
+          if (priorTerminal !== undefined) {
+            this.#terminalTasks.set(taskId, priorTerminal);
+          }
+          throw error;
+        }
         return { task_id: taskId };
       }
       case ipcChannels.taskSubscribe: {
@@ -568,6 +627,10 @@ class HandlerRegistration implements Registration {
       this.#cancelPreview(pendingPreview, false);
     }
     entry.tasks.clear();
+    for (const prepared of [...entry.preparedTasks.values()]) {
+      this.#releasePrepared(entry, prepared, true);
+    }
+    entry.preparedTasks.clear();
     entry.readyTasks.clear();
     entry.pendingTaskEvents.clear();
     for (const access of entry.playbackAccesses.values()) {
@@ -597,6 +660,164 @@ class HandlerRegistration implements Registration {
     if (entry.tasks.size === 0) {
       this.#invalidateEntry(entry);
     }
+  }
+
+  #prepareTask(
+    sender: IpcSender,
+    frame: TrustedSenderSnapshot,
+    send: (channel: string, value: unknown) => void,
+  ): { readonly task_id: string } {
+    this.#requireActive();
+    const entry = this.#getOrCreateEntry(sender, frame, send);
+    const taskId = this.#dependencies.nextTaskId();
+    if (entry.preparedTasks.has(taskId)) {
+      throw new IpcFailure("M1_IPC_INVALID_COMMAND", "Request failed");
+    }
+    const now = this.#dependencies.clock.now().getTime();
+    if (!Number.isSafeInteger(now) || now < 0 || now > Number.MAX_SAFE_INTEGER - PREPARED_TASK_TTL_MS) {
+      throw new IpcFailure("M1_IPC_INTERNAL", "Request failed");
+    }
+    const prepared: PreparedTask = {
+      controller: new AbortController(),
+      expiresAt: now + PREPARED_TASK_TTL_MS,
+      resources: new Map(),
+      selectionInFlight: false,
+      taskId,
+      timer: undefined,
+    };
+    prepared.timer = this.#dependencies.timer.setTimeout(() => {
+      if (entry.active && entry.preparedTasks.get(taskId) === prepared) {
+        this.#releasePrepared(entry, prepared, true);
+      }
+    }, PREPARED_TASK_TTL_MS);
+    entry.preparedTasks.set(taskId, prepared);
+    return { task_id: taskId };
+  }
+
+  async #selectResource(
+    request: IpcRequest<typeof ipcChannels.resourceSelect>,
+    sender: IpcSender,
+    frame: TrustedSenderSnapshot,
+    send: (channel: string, value: unknown) => void,
+  ): Promise<
+    | Record<string, never>
+    | { readonly display_name: string; readonly resource: ResourceRef }
+  > {
+    this.#requireActive();
+    const entry = this.#getOrCreateEntry(sender, frame, send);
+    const prepared = this.#requirePrepared(entry, request.task_id);
+    if (prepared.selectionInFlight) {
+      throw new IpcFailure("M1_IPC_INVALID_REQUEST", "Invalid request");
+    }
+    prepared.selectionInFlight = true;
+    try {
+      const selected = await this.#dependencies.resourceImport.select(
+        prepared.taskId,
+        request.kind,
+        prepared.controller.signal,
+      );
+      if (
+        !this.#active ||
+        !entry.active ||
+        entry.preparedTasks.get(prepared.taskId) !== prepared ||
+        this.#isSenderDestroyed(entry.sender) ||
+        !this.#isCurrentFrame(entry.frame) ||
+        this.#isPreparedExpired(prepared)
+      ) {
+        this.#releasePrepared(entry, prepared, true);
+        throw new IpcFailure("M1_IPC_INVALID_REQUEST", "Invalid request");
+      }
+      if (selected === undefined) {
+        return {};
+      }
+      const resource = resourceRefSchema.parse(selected.resource);
+      if (resource.task_id !== prepared.taskId) {
+        throw new IpcFailure("M1_IPC_INVALID_REQUEST", "Invalid request");
+      }
+      prepared.resources.set(resourceIdentity(resource), resource);
+      return { display_name: selected.displayName, resource };
+    } catch (error) {
+      if (error instanceof IpcFailure) {
+        throw error;
+      }
+      throw new IpcFailure("M1_IPC_INTERNAL", "Request failed");
+    } finally {
+      prepared.selectionInFlight = false;
+    }
+  }
+
+  #requirePrepared(entry: SenderEntry, taskId: string): PreparedTask {
+    const prepared = entry.preparedTasks.get(taskId);
+    if (prepared === undefined || this.#isPreparedExpired(prepared)) {
+      if (prepared !== undefined) {
+        this.#releasePrepared(entry, prepared, true);
+      }
+      throw new IpcFailure("M1_IPC_INVALID_REQUEST", "Invalid request");
+    }
+    return prepared;
+  }
+
+  #isPreparedExpired(prepared: PreparedTask): boolean {
+    const now = this.#dependencies.clock.now().getTime();
+    return !Number.isSafeInteger(now) || now >= prepared.expiresAt;
+  }
+
+  #validatePreparedStandardRequest(
+    prepared: PreparedTask,
+    request: PipelineRequestV1,
+  ): void {
+    if (
+      request.pipeline_id !== "standard" ||
+      request.pipeline_version !== "1.0.0"
+    ) {
+      throw new IpcFailure("M1_IPC_INVALID_REQUEST", "Invalid request");
+    }
+    let input: ReturnType<typeof standardInputSchema.parse>;
+    try {
+      input = standardInputSchema.parse(request.input);
+    } catch {
+      throw new IpcFailure("M1_IPC_INVALID_REQUEST", "Invalid request");
+    }
+    const references = [input.speech.reference_audio, input.bgm.music].filter(
+      (reference): reference is ResourceRef => reference !== null,
+    );
+    for (const reference of references) {
+      if (
+        reference.task_id !== prepared.taskId ||
+        !prepared.resources.has(resourceIdentity(reference))
+      ) {
+        throw new IpcFailure("M1_IPC_INVALID_REQUEST", "Invalid request");
+      }
+    }
+  }
+
+  #consumePrepared(entry: SenderEntry, prepared: PreparedTask): void {
+    if (entry.preparedTasks.get(prepared.taskId) !== prepared) {
+      throw new IpcFailure("M1_IPC_INVALID_REQUEST", "Invalid request");
+    }
+    entry.preparedTasks.delete(prepared.taskId);
+    this.#dependencies.timer.clearTimeout(prepared.timer);
+  }
+
+  #releasePrepared(
+    entry: SenderEntry,
+    prepared: PreparedTask,
+    cleanup: boolean,
+  ): void {
+    if (entry.preparedTasks.get(prepared.taskId) === prepared) {
+      entry.preparedTasks.delete(prepared.taskId);
+    }
+    this.#dependencies.timer.clearTimeout(prepared.timer);
+    if (!prepared.controller.signal.aborted) {
+      prepared.controller.abort(new DOMException("Prepared task revoked", "AbortError"));
+    }
+    if (cleanup) {
+      this.#scheduleResourceCleanup(prepared.taskId);
+    }
+  }
+
+  #scheduleResourceCleanup(taskId: string): void {
+    void this.#dependencies.resourceImport.remove(taskId).catch(() => undefined);
   }
 
   #onUtilityEvent(value: unknown): void {
@@ -1203,6 +1424,10 @@ function sameArtifact(left: ArtifactRef, right: ArtifactRef): boolean {
     left.kind === right.kind &&
     left.schema_version === right.schema_version &&
     left.task_id === right.task_id;
+}
+
+function resourceIdentity(reference: ResourceRef): string {
+  return `${reference.schema_version}:${reference.task_id}:${reference.id}:${reference.digest}`;
 }
 
 function canonicalJson(value: unknown): string {

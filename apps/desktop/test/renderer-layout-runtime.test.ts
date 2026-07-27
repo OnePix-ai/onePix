@@ -20,6 +20,10 @@ describe("renderer layout runtime", () => {
       join(repositoryRoot, "vitest.renderer-layout.config.ts"),
       "utf8",
     );
+    const quickCreateE2e = await readFile(
+      join(repositoryRoot, "tests", "e2e", "quick-create.electron.spec.ts"),
+      "utf8",
+    );
 
     expect(source).toContain("_electron.launch");
     expect(source).toContain('projectRequire("electron")');
@@ -39,5 +43,10 @@ describe("renderer layout runtime", () => {
     );
     expect(rootPackage.scripts?.test).toBe("vitest run");
     expect(layoutConfig).toContain('"apps/desktop/test/renderer-layout.electron.spec.ts"');
+    expect(quickCreateE2e).toContain("1280");
+    expect(quickCreateE2e).toContain("800");
+    expect(quickCreateE2e).toContain("390");
+    expect(quickCreateE2e).toContain("844");
+    expect(quickCreateE2e).toContain("scrollWidth");
   });
 });

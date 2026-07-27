@@ -174,14 +174,75 @@ describe("ipcContract", () => {
     pipeline_version: "1.0.0",
     schema_version: 1 as const,
   };
+  const preparedTaskId = "task_quick_create";
+  const resource = {
+    digest: "b".repeat(64),
+    id: "res_01j00000000000000000000000",
+    schema_version: 1,
+    task_id: preparedTaskId,
+  } as const;
+
+  it("defines prepared-task and opaque audio-import contracts without path fields", () => {
+    expect(ipcChannels.taskPrepare).toBe("task:prepare");
+    expect(ipcChannels.resourceSelect).toBe("resource:select");
+    expect(
+      ipcContract[ipcChannels.taskPrepare].request.safeParse({}).success,
+    ).toBe(true);
+    expect(
+      ipcContract[ipcChannels.taskPrepare].response.safeParse({
+        ok: true,
+        value: { task_id: preparedTaskId },
+      }).success,
+    ).toBe(true);
+    expect(
+      ipcContract[ipcChannels.resourceSelect].request.safeParse({
+        kind: "audio",
+        task_id: preparedTaskId,
+      }).success,
+    ).toBe(true);
+    expect(
+      ipcContract[ipcChannels.resourceSelect].response.safeParse({
+        ok: true,
+        value: { display_name: "voice.wav", resource },
+      }).success,
+    ).toBe(true);
+    expect(
+      ipcContract[ipcChannels.resourceSelect].response.safeParse({
+        ok: true,
+        value: { path: "/private/voice.wav", resource },
+      }).success,
+    ).toBe(false);
+    expect(
+      ipcContract[ipcChannels.resourceSelect].response.safeParse({
+        ok: true,
+        value: {},
+      }).success,
+    ).toBe(true);
+  });
+
+  it("requires the prepared task ID beside exactly one PipelineRequestV1", () => {
+    expect(
+      ipcContract[ipcChannels.taskStart].request.safeParse({
+        input: pipelineRequest,
+        task_id: preparedTaskId,
+      }).success,
+    ).toBe(true);
+    expect(
+      ipcContract[ipcChannels.taskStart].request.safeParse({
+        input: pipelineRequest,
+        schema_version: 1,
+      }).success,
+    ).toBe(false);
+  });
 
   it("keeps the approved channel list closed", () => {
     expect(ipcChannels).toEqual({
-      dialogSelectFiles: "dialog:select-files",
       healthGet: "health:get",
+      resourceSelect: "resource:select",
       settingsGet: "settings:get",
       settingsUpdate: "settings:update",
       taskCancel: "task:cancel",
+      taskPrepare: "task:prepare",
       taskResume: "task:resume",
       taskStart: "task:start",
       taskSubscribe: "task:subscribe",
@@ -327,36 +388,40 @@ describe("ipcContract", () => {
     expect(
       ipcContract[ipcChannels.taskStart].request.safeParse({
         input: pipelineRequest,
-        schema_version: 1,
+        task_id: preparedTaskId,
       }).success,
     ).toBe(true);
     expect(
       ipcContract[ipcChannels.taskStart].request.safeParse({
         input: { source: "clip.mov", steps: ["trim", "export"] },
-        schema_version: 1,
+        task_id: preparedTaskId,
       }).success,
     ).toBe(false);
     expect(
       ipcContract[ipcChannels.taskStart].request.safeParse({
         input: { input: pipelineRequest, schema_version: 1 },
-        schema_version: 1,
+        task_id: preparedTaskId,
       }).success,
     ).toBe(false);
   });
 
   it.each([
-    { channel: ipcChannels.dialogSelectFiles, request: {} },
     { channel: ipcChannels.healthGet, request: {} },
+    {
+      channel: ipcChannels.resourceSelect,
+      request: { kind: "audio", task_id: "task_7f3e" },
+    },
     { channel: ipcChannels.settingsGet, request: {} },
     {
       channel: ipcChannels.settingsUpdate,
       request: { settings: { theme: "dark" } },
     },
     { channel: ipcChannels.taskCancel, request: { task_id: "task_7f3e" } },
+    { channel: ipcChannels.taskPrepare, request: {} },
     { channel: ipcChannels.taskResume, request: { task_id: "task_7f3e" } },
     {
       channel: ipcChannels.taskStart,
-      request: { input: pipelineRequest, schema_version: 1 },
+      request: { input: pipelineRequest, task_id: "task_7f3e" },
     },
     { channel: ipcChannels.taskSubscribe, request: { task_id: "task_7f3e" } },
     { channel: ipcChannels.templateList, request: {} },
@@ -428,7 +493,7 @@ describe("ipcContract", () => {
         pipeline_version: string;
         schema_version: 1;
       };
-      schema_version: 1;
+      task_id: string;
     }>();
     expectTypeOf<Extract<StartResponse, { ok: true }>>().toMatchTypeOf<{
       ok: true;

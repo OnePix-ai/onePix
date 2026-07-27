@@ -23,7 +23,8 @@ body {
 
 button,
 input,
-select {
+select,
+textarea {
   font: inherit;
 }
 
@@ -37,7 +38,9 @@ select {
 button:focus-visible,
 a:focus-visible,
 input:focus-visible,
-select:focus-visible {
+select:focus-visible,
+textarea:focus-visible,
+summary:focus-visible {
   outline: 2px solid #1769aa;
   outline-offset: 2px;
 }
@@ -217,6 +220,176 @@ h3 {
 .settings-content {
   padding-top: 22px;
   padding-bottom: 22px;
+}
+
+.quick-create-flow {
+  display: grid;
+  gap: 18px;
+}
+
+.quick-create-form {
+  display: grid;
+  gap: 18px;
+  min-width: 0;
+}
+
+.quick-create-heading,
+.quick-create-actions {
+  align-items: center;
+  display: flex;
+  gap: 16px;
+  justify-content: space-between;
+  min-width: 0;
+}
+
+.segmented-control {
+  background: #e9eef0;
+  border: 1px solid #c9d1d4;
+  border-radius: 6px;
+  display: grid;
+  grid-template-columns: repeat(2, minmax(82px, 1fr));
+  min-height: 36px;
+  overflow: hidden;
+}
+
+.segmented-control button {
+  background: transparent;
+  border: 0;
+  color: #3e4a50;
+  font-size: 13px;
+  font-weight: 700;
+  min-height: 34px;
+  padding: 0 12px;
+}
+
+.segmented-control button[aria-pressed="true"] {
+  background: #ffffff;
+  box-shadow: inset 0 0 0 1px #1769aa;
+  color: #105a94;
+}
+
+.quick-create-grid {
+  display: grid;
+  gap: 14px 16px;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  min-width: 0;
+}
+
+.advanced-grid {
+  display: grid;
+  gap: 14px 16px;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  min-width: 0;
+}
+
+.quick-script-field {
+  grid-column: 1 / -1;
+}
+
+.field-label textarea,
+.field-label select,
+.field-label input[type="text"],
+.field-label input[type="number"] {
+  background: #ffffff;
+  border: 1px solid #bfc8cc;
+  border-radius: 6px;
+  color: #20282d;
+  min-height: 38px;
+  min-width: 0;
+  padding: 8px 10px;
+  width: 100%;
+}
+
+.field-label textarea {
+  line-height: 1.5;
+  min-height: 132px;
+  resize: vertical;
+}
+
+.audio-field {
+  align-content: start;
+}
+
+.audio-field output,
+.range-field output {
+  color: #5c676d;
+  font-size: 12px;
+  line-height: 1.35;
+  min-height: 17px;
+  overflow-wrap: anywhere;
+}
+
+.range-field input[type="range"] {
+  margin: 7px 0;
+  min-height: 24px;
+  width: 100%;
+}
+
+.advanced-disclosure {
+  border-bottom: 1px solid #d8dddf;
+  border-top: 1px solid #d8dddf;
+  min-width: 0;
+  padding: 0;
+}
+
+.advanced-disclosure summary {
+  color: #3e4a50;
+  cursor: pointer;
+  font-size: 13px;
+  font-weight: 700;
+  min-height: 42px;
+  padding: 12px 2px;
+}
+
+.advanced-grid {
+  padding: 2px 0 16px;
+}
+
+.quick-create-actions .error-text {
+  margin: 0;
+}
+
+.quick-create-actions .action-button {
+  margin-left: auto;
+  min-width: 132px;
+}
+
+.task-activity-card {
+  background: #ffffff;
+  border: 1px solid #d8dddf;
+  border-radius: 6px;
+  min-height: 78px;
+  min-width: 0;
+  padding: 14px;
+}
+
+.task-activity-card > .quiet-text {
+  margin: 14px 0;
+}
+
+.activity-diagnostic {
+  align-items: center;
+  display: flex;
+  gap: 7px;
+}
+
+.warning-list {
+  color: #8a5b00;
+  font-size: 13px;
+  line-height: 1.45;
+  margin: 12px 0 0;
+  padding-left: 20px;
+}
+
+.result-video {
+  aspect-ratio: 16 / 9;
+  background: #111719;
+  border-radius: 6px;
+  display: block;
+  height: auto;
+  margin-top: 14px;
+  max-width: 100%;
+  width: min(100%, 760px);
 }
 
 .section-heading {
@@ -622,6 +795,33 @@ h3 {
   .template-grid,
   .settings-grid {
     grid-template-columns: minmax(0, 1fr);
+  }
+
+  .quick-create-heading,
+  .quick-create-actions {
+    align-items: stretch;
+    flex-direction: column;
+  }
+
+  .segmented-control {
+    width: 100%;
+  }
+
+  .quick-create-grid {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .advanced-grid {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .quick-script-field {
+    grid-column: auto;
+  }
+
+  .quick-create-actions .action-button {
+    margin-left: 0;
+    width: 100%;
   }
 
   .parameter-grid {

@@ -237,10 +237,14 @@ export class RenderGrantRegistry {
       mediaType: string,
       size: number,
       maxBytes: number,
+      taskId: string,
     ) => T,
   ): T | undefined {
-    const content = this.#findContent(grant, protocol, digest);
-    return content === undefined
+    const record = this.#getActive(grant);
+    const content = record === undefined
+      ? undefined
+      : this.#findContent(grant, protocol, digest);
+    return content === undefined || record?.scope === undefined
       ? undefined
       : use(
           content.target,
@@ -249,6 +253,7 @@ export class RenderGrantRegistry {
           protocol === "resource"
             ? m3Limits.templateAssetBytes
             : m3Limits.downloadBytes,
+          record.scope.taskId,
         );
   }
 

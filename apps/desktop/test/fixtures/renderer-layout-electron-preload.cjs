@@ -1,6 +1,5 @@
 const { contextBridge, ipcRenderer } = require("electron");
 
-const filePath = `/canonical/${"unbroken-path-segment-".repeat(24)}clip.mov`;
 const providerUrl = `https://${"long-host-segment".repeat(20)}.onepix.invalid`;
 const taskEventChannel = "onepix-test:layout-task-event";
 const template = Object.freeze({
@@ -33,11 +32,19 @@ const preview = Object.freeze({
 });
 
 contextBridge.exposeInMainWorld("onePix", {
-  dialog: {
-    selectFiles: async () => [filePath],
-  },
   health: {
     get: async () => ({}),
+  },
+  resource: {
+    select: async (taskId) => ({
+      display_name: "layout-audio.wav",
+      resource: {
+        digest: "d".repeat(64),
+        id: "res_01j00000000000000000000000",
+        schema_version: 1,
+        task_id: taskId,
+      },
+    }),
   },
   settings: {
     get: async () => ({ provider_url: providerUrl }),
@@ -45,8 +52,9 @@ contextBridge.exposeInMainWorld("onePix", {
   },
   task: {
     cancel: async (taskId) => ({ task_id: taskId }),
+    prepare: async () => ({ task_id: "layout_task" }),
     resume: async (taskId) => ({ task_id: taskId }),
-    start: async () => ({ task_id: "layout_task" }),
+    start: async (taskId) => ({ task_id: taskId }),
     subscribe: (_taskId, listener) => {
       const receive = (_event, taskEvent) => listener(taskEvent);
       let active = true;

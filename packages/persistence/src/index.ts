@@ -17,3 +17,12 @@ export {
   type LegacyDiagnosticCallback,
 } from "./legacy-history.js";
 export { FsTaskStore } from "./task-store.js";
+export {
+  MAX_TASK_RESOURCE_BYTES,
+  TASK_RESOURCE_CHUNK_BYTES,
+  TaskResourceStore,
+  type TaskResourceImportHandle,
+  type TaskResourceImportSource,
+  type TaskResourceResolution,
+  type TaskResourceStoreOptions,
+} from "./task-resource-store.js";

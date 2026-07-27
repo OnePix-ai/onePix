@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto";
-import { mkdir, realpath, stat } from "node:fs/promises";
+import { mkdir } from "node:fs/promises";
 import { join, normalize } from "node:path";
 
 import {
@@ -24,6 +24,8 @@ import {
   ImmutableTemplateBundleLoader,
   ImmutableTemplateCatalog,
 } from "@onepix/resources/node";
+import { resourceRefSchema } from "@onepix/domain";
+import { TaskResourceStore } from "@onepix/persistence";
 
 import { createAtomicFileAdapter } from "./atomic-file-adapter.js";
 import {
@@ -32,7 +34,7 @@ import {
   type MainWindowAdapter,
   type MainWindowController,
 } from "./create-main-window.js";
-import { DialogService } from "./dialog-service.js";
+import { ResourceImportService } from "./resource-import-service.js";
 import { CredentialService } from "./credential-service.js";
 import {
   ElectronIpcMainAdapter,
@@ -180,6 +182,22 @@ async function bootstrap(): Promise<void> {
   const userDataRoot = normalize(app.getPath("userData"));
   const tasksRoot = join(userDataRoot, "onepix", "tasks");
   await mkdir(tasksRoot, { recursive: true });
+  const taskResourceStore = new TaskResourceStore(tasksRoot);
+  const resourceImport = new ResourceImportService({
+    dialog: {
+      showOpenDialog: async (options) => {
+        const result = await dialog.showOpenDialog({
+          filters: options.filters.map((filter) => ({
+            extensions: [...filter.extensions],
+            name: filter.name,
+          })),
+          properties: [...options.properties],
+        });
+        return { canceled: result.canceled, filePaths: [...result.filePaths] };
+      },
+    },
+    store: taskResourceStore,
+  });
   const previewRegistry = await createPreviewAccessRegistry(tasksRoot, {
     clock: { now: () => new Date() },
   });
@@ -247,6 +265,29 @@ async function bootstrap(): Promise<void> {
     createChannel: createElectronRenderBridgeChannel,
     pool: new RenderWindowPool(
       createRenderWindowExecutor({
+        content: {
+          async read(target, expected, ownerTaskId) {
+            const reference = resourceRefSchema.parse({
+              digest: expected.sha256,
+              id: target,
+              schema_version: 1,
+              task_id: ownerTaskId,
+            });
+            const resolution = await taskResourceStore.resolve(reference);
+            if (
+              resolution.size !== expected.size ||
+              resolution.size > expected.maxBytes
+            ) {
+              throw new TypeError("Task resource is unavailable");
+            }
+            return {
+              bytes: resolution.bytes,
+              close: async () => undefined,
+              mediaType: resolution.mediaType,
+              sha256: resolution.reference.digest,
+            };
+          },
+        },
         createBootstrap: createVerifiedRenderBootstrapFactory({
           loader: templateLoader,
           registry: renderGrantRegistry,
@@ -297,28 +338,23 @@ async function bootstrap(): Promise<void> {
   const ipcDependencies: IpcHandlerDependencies = {
     appOrigin: trustedAppOrigin,
     clock: { now: () => new Date() },
-    dialogService: new DialogService(
-      {
-        showOpenDialog: async (options) =>
-          dialog.showOpenDialog({ properties: [...options.properties] }),
-      },
-      {
-        canonicalize: (path) => realpath(path),
-        isFile: async (path) => (await stat(path)).isFile(),
-      },
-    ),
     frameResolver: createElectronCurrentFrameResolver(webFrameMain),
     ipcMain: ipcAdapter,
     nextRequestId,
     nextTaskId,
     playbackAccess,
     previewAccess,
+    resourceImport,
     senderLifecycle: createElectronSenderLifecycleAdapter(),
     settingsService: new PersistentSettingsService(
       createAtomicFileAdapter(userDataRoot, "settings.json"),
       credentialService,
     ),
     templateCatalog,
+    timer: {
+      clearTimeout: (handle) => clearTimeout(handle as NodeJS.Timeout),
+      setTimeout: (callback, delayMs) => setTimeout(callback, delayMs),
+    },
     utility: supervisor,
     utilityHealth: { isReady: () => supervisor.isReady() },
   };

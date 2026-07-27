@@ -37,7 +37,6 @@ const testDirectory = dirname(fileURLToPath(import.meta.url));
 const desktopRoot = join(testDirectory, "..");
 const repositoryRoot = join(desktopRoot, "..", "..");
 const electronMain = join(testDirectory, "fixtures", "renderer-layout-electron-main.cjs");
-const longPath = `/canonical/${"unbroken-path-segment-".repeat(24)}clip.mov`;
 const longAction = `Rendering ${"long-status-".repeat(30)}frames`;
 const taskEventChannel = "onepix-test:layout-task-event";
 const electronLaunchTimeout = 10_000;
@@ -358,9 +357,8 @@ describe("onePix renderer Electron layout fixture", () => {
         const { application, page } = runtime;
         await page.getByText("Utility ready").waitFor();
         await page.getByRole("combobox", { name: "Template" }).waitFor();
-        await page.getByRole("button", { name: "Select files" }).click();
-        await page.getByText(longPath).waitFor();
-        await page.getByRole("button", { name: "Start task" }).click();
+        await page.getByRole("textbox", { name: "Script" }).fill("Renderer layout task");
+        await page.getByRole("button", { name: "Create video" }).click();
         await page.getByRole("heading", { name: "Task started" }).waitFor();
         await application.evaluate(({ BrowserWindow }, { action, channel }) => {
           BrowserWindow.getAllWindows()[0]?.webContents.send(channel, {
@@ -416,15 +414,15 @@ describe("onePix renderer Electron layout fixture", () => {
           const required = [
             main,
             headerContent,
-            document.querySelector(".file-control"),
-            document.querySelector(".task-card"),
+            document.querySelector(".quick-create-form"),
+            document.querySelector(".task-activity-card"),
             document.querySelector(".settings-grid"),
             document.querySelector(".task-progress"),
-            document.querySelector(".template-controls"),
-            document.querySelector(".preview-stage"),
-            ...document.querySelectorAll("button, input, select"),
+            document.querySelector(".quick-create-actions .action-button"),
+            ...document.querySelectorAll("button, input, select, textarea"),
           ];
           const zeroGeometry = required
+            .filter((element) => element?.closest("details:not([open])") === null)
             .map((element) => ({ box: box(element), name: element?.getAttribute("aria-label") ?? element?.textContent?.trim() ?? "missing" }))
             .filter(({ box: value }) => value === undefined || value.width <= 0 || value.height <= 0)
             .map(({ name }) => name);
@@ -436,15 +434,13 @@ describe("onePix renderer Electron layout fixture", () => {
             .map((element) => ({ box: box(element), name: element.className }))
             .filter(({ box: value }) => value === undefined || value.left < -0.5 || value.right > viewportWidth + 0.5)
             .map(({ name }) => name);
-          const taskItems = [...document.querySelectorAll(".task-grid > *")];
+          const formItems = [...document.querySelectorAll(".quick-create-grid > *")];
           const settingItems = [...document.querySelectorAll(".settings-grid > *")];
-          const templateItems = [...document.querySelectorAll(".template-grid > *")];
           const taskHeaderItems = [...document.querySelectorAll(".task-card-header > *")];
           const overlapNames = [
             [document.querySelector(".brand"), document.querySelector(".app-nav"), "brand/navigation"],
-            [taskItems[0] ?? null, taskItems[1] ?? null, "task columns"],
+            [formItems[1] ?? null, formItems[2] ?? null, "form fields"],
             [settingItems[0] ?? null, settingItems[1] ?? null, "setting fields"],
-            [templateItems[0] ?? null, templateItems[1] ?? null, "template columns"],
             [taskHeaderItems[0] ?? null, taskHeaderItems[1] ?? null, "task status/control"],
           ]
             .filter(([first, second]) => overlaps(box(first as Element | null), box(second as Element | null)))
@@ -480,8 +476,8 @@ describe("onePix renderer Electron layout fixture", () => {
         expect(runtimeIdentity.electronVersion).toBe(electronPackageVersion);
         expect(realpathSync(runtimeIdentity.executablePath)).toBe(electronExecutable);
         expect(geometry.apiKeys).toEqual([
-          "dialog",
           "health",
+          "resource",
           "settings",
           "task",
           "templates",
@@ -517,7 +513,7 @@ describe("onePix renderer Electron layout fixture", () => {
         expect(geometry.overlapNames).toEqual([]);
         expect(geometry.bodyText).toContain("onePix / 一素");
         expect(geometry.bodyText).toContain("Utility ready");
-        expect(geometry.bodyText).toContain(longPath);
+        expect(geometry.bodyText).not.toMatch(/\/canonical|provider-secret/);
         expect(geometry.bodyText).toContain(longAction);
         expect(geometry.bodyText).toContain("Connection");
         const screenshot = await page.locator("main").screenshot();

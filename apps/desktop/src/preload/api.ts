@@ -47,7 +47,9 @@ export interface OnePixApi {
     get(): Promise<IpcSuccessValue<typeof ipcChannels.healthGet>>;
   };
   task: {
+    prepare(): Promise<IpcSuccessValue<typeof ipcChannels.taskPrepare>>;
     start(
+      taskId: IpcRequest<typeof ipcChannels.taskStart>["task_id"],
       input: IpcRequest<typeof ipcChannels.taskStart>["input"],
     ): Promise<IpcSuccessValue<typeof ipcChannels.taskStart>>;
     cancel(
@@ -61,14 +63,17 @@ export interface OnePixApi {
       listener: (event: TaskEvent) => void,
     ): () => void;
   };
+  resource: {
+    select(
+      taskId: IpcRequest<typeof ipcChannels.resourceSelect>["task_id"],
+      kind: IpcRequest<typeof ipcChannels.resourceSelect>["kind"],
+    ): Promise<IpcSuccessValue<typeof ipcChannels.resourceSelect>>;
+  };
   settings: {
     get(): Promise<IpcSuccessValue<typeof ipcChannels.settingsGet>["settings"]>;
     update(
       settings: IpcRequest<typeof ipcChannels.settingsUpdate>["settings"],
     ): Promise<IpcSuccessValue<typeof ipcChannels.settingsUpdate>["settings"]>;
-  };
-  dialog: {
-    selectFiles(): Promise<IpcSuccessValue<typeof ipcChannels.dialogSelectFiles>["paths"]>;
   };
   templates: {
     list(): Promise<
@@ -375,9 +380,11 @@ export function createOnePixApi(port: IpcRendererPort): OnePixApi {
       get: () => invoke(ipcChannels.healthGet, {}),
     }),
     task: Object.freeze({
+      prepare: () => invoke(ipcChannels.taskPrepare, {}),
       start: (
+        taskId: IpcRequest<typeof ipcChannels.taskStart>["task_id"],
         input: IpcRequest<typeof ipcChannels.taskStart>["input"],
-      ) => invoke(ipcChannels.taskStart, { input, schema_version: 1 }),
+      ) => invoke(ipcChannels.taskStart, { input, task_id: taskId }),
       cancel: (
         taskId: IpcRequest<typeof ipcChannels.taskCancel>["task_id"],
       ) => invoke(ipcChannels.taskCancel, { task_id: taskId }),
@@ -385,6 +392,12 @@ export function createOnePixApi(port: IpcRendererPort): OnePixApi {
         taskId: IpcRequest<typeof ipcChannels.taskResume>["task_id"],
       ) => invoke(ipcChannels.taskResume, { task_id: taskId }),
       subscribe,
+    }),
+    resource: Object.freeze({
+      select: (
+        taskId: IpcRequest<typeof ipcChannels.resourceSelect>["task_id"],
+        kind: IpcRequest<typeof ipcChannels.resourceSelect>["kind"],
+      ) => invoke(ipcChannels.resourceSelect, { kind, task_id: taskId }),
     }),
     settings: Object.freeze({
       get: async () =>
@@ -397,9 +410,6 @@ export function createOnePixApi(port: IpcRendererPort): OnePixApi {
         sanitizeSettingsForRenderer(
           (await invoke(ipcChannels.settingsUpdate, { settings })).settings,
         ) as IpcSuccessValue<typeof ipcChannels.settingsUpdate>["settings"],
-    }),
-    dialog: Object.freeze({
-      selectFiles: async () => (await invoke(ipcChannels.dialogSelectFiles, {})).paths,
     }),
     templates: Object.freeze({
       list: async () => (await invoke(ipcChannels.templateList, {})).templates,

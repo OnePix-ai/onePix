@@ -190,7 +190,7 @@ async function expectSecureLaunch(
     };
   });
   expect(sandbox).toEqual({
-    apiKeys: ["dialog", "health", "settings", "task", "templates"],
+    apiKeys: ["health", "resource", "settings", "task", "templates"],
     electron: "undefined",
     ipcRenderer: "undefined",
     process: "undefined",
@@ -369,6 +369,27 @@ previewTest("renders a production template through Main, Utility, and the previe
     template.getByRole("option", { name: previewBundle.displayName }),
   ).toBeAttached();
 
+  await page.evaluate(async (displayName) => {
+    const selected = (await window.onePix.templates.list()).find(
+      (candidate) => candidate.displayName === displayName,
+    );
+    if (selected === undefined) {
+      throw new Error("Preview fixture template is unavailable");
+    }
+    const preview = await window.onePix.templates.preview({
+      bundle: {
+        digest: selected.digest,
+        id: selected.id,
+        version: selected.version,
+      },
+      parameters: { title: "Production preview" },
+      resources: {},
+    });
+    const image = document.createElement("img");
+    image.alt = displayName;
+    image.src = `onepix-media://${preview.id}/${preview.digest}.png`;
+    document.body.append(image);
+  }, previewBundle.displayName);
   const image = page.getByRole("img", { name: previewBundle.displayName });
   await expect(image).toBeVisible();
   await expect
@@ -529,22 +550,14 @@ test("persists settings and encrypted credentials without echo", async ({
   expect(await filesContaining(profilePath, secret)).toEqual([]);
 });
 
-test("survives a Utility crash after an empty-registry task failure", async ({
+previewTest("survives a Utility crash after a task failure", async ({
   electronApp,
-  inputFilePath,
   page,
 }, testInfo) => {
   await expectSecureLaunch(electronApp, page);
 
-  await electronApp.evaluate(({ dialog }, selectedPath) => {
-    Object.defineProperty(dialog, "showOpenDialog", {
-      configurable: true,
-      value: async () => ({ canceled: false, filePaths: [selectedPath] }),
-    });
-  }, inputFilePath);
-  await page.getByRole("button", { name: "Select files" }).click();
-  await expect(page.getByText(inputFilePath)).toBeVisible();
-  await page.getByRole("button", { name: "Start task" }).click();
+  await page.getByRole("textbox", { name: "Script" }).fill("Utility crash recovery");
+  await page.getByRole("button", { name: "Create video" }).click();
   await expect(page.locator(".task-status")).toHaveText("failed");
   await expect(page.getByRole("heading", { name: "Pipeline failed" })).toBeVisible();
 

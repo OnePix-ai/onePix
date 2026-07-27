@@ -60,16 +60,19 @@ describe("desktop IPC contract exports", () => {
     type Subscription = ReturnType<OnePixApi["task"]["subscribe"]>;
 
     expectTypeOf<keyof OnePixApi>().toEqualTypeOf<
-      "health" | "task" | "settings" | "dialog" | "templates"
+      "health" | "resource" | "settings" | "task" | "templates"
     >();
     expectTypeOf<keyof OnePixApi["health"]>().toEqualTypeOf<"get">();
     expectTypeOf<keyof OnePixApi["task"]>().toEqualTypeOf<
-      "start" | "cancel" | "resume" | "subscribe"
+      "cancel" | "prepare" | "resume" | "start" | "subscribe"
     >();
+    expectTypeOf<keyof OnePixApi["resource"]>().toEqualTypeOf<"select">();
     expectTypeOf<keyof OnePixApi["settings"]>().toEqualTypeOf<"get" | "update">();
-    expectTypeOf<keyof OnePixApi["dialog"]>().toEqualTypeOf<"selectFiles">();
     expectTypeOf<keyof OnePixApi["templates"]>().toEqualTypeOf<"list" | "preview">();
     expectTypeOf<Parameters<OnePixApi["task"]["start"]>[0]>().toEqualTypeOf<
+      IpcRequest<typeof ipcChannels.taskStart>["task_id"]
+    >();
+    expectTypeOf<Parameters<OnePixApi["task"]["start"]>[1]>().toEqualTypeOf<
       IpcRequest<typeof ipcChannels.taskStart>["input"]
     >();
     expectTypeOf<Awaited<ReturnType<OnePixApi["task"]["start"]>>>().toEqualTypeOf<

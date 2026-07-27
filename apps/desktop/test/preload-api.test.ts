@@ -126,10 +126,21 @@ class FakeIpcRendererPort implements IpcRendererPort {
 
 function responseFor(channel: IpcChannel, request: unknown): unknown {
   switch (channel) {
-    case ipcChannels.dialogSelectFiles:
-      return { ok: true, value: { paths: ["/media/clip.mov"] } };
     case ipcChannels.healthGet:
       return { ok: true, value: {} };
+    case ipcChannels.resourceSelect:
+      return {
+        ok: true,
+        value: {
+          display_name: "voice.wav",
+          resource: {
+            digest: "d".repeat(64),
+            id: "res_01j00000000000000000000000",
+            schema_version: 1,
+            task_id: "task_1",
+          },
+        },
+      };
     case ipcChannels.settingsGet:
       return { ok: true, value: { settings: { theme: "dark" } } };
     case ipcChannels.settingsUpdate:
@@ -138,6 +149,8 @@ function responseFor(channel: IpcChannel, request: unknown): unknown {
     case ipcChannels.taskResume:
     case ipcChannels.taskSubscribe:
       return { ok: true, value: request };
+    case ipcChannels.taskPrepare:
+      return { ok: true, value: { task_id: "task_1" } };
     case ipcChannels.taskStart:
       return { ok: true, value: { task_id: "task_1" } };
     case ipcChannels.templateList:
@@ -180,14 +193,44 @@ function taskEvent(action: string, progress = 0.5): unknown {
 }
 
 describe("createOnePixApi", () => {
+  it("maps prepared Quick Create and opaque resource selection to fixed channels", async () => {
+    const port = new FakeIpcRendererPort();
+    const api = createOnePixApi(port);
+    const prepared = await api.task.prepare();
+    const selected = await api.resource.select(prepared.task_id, "audio");
+    await api.task.start(prepared.task_id, PIPELINE_REQUEST);
+
+    expect(prepared).toEqual({ task_id: "task_1" });
+    expect(selected).toEqual({
+      display_name: "voice.wav",
+      resource: {
+        digest: "d".repeat(64),
+        id: "res_01j00000000000000000000000",
+        schema_version: 1,
+        task_id: "task_1",
+      },
+    });
+    expect(port.invocations.slice(-3)).toEqual([
+      { channel: ipcChannels.taskPrepare, request: {} },
+      {
+        channel: ipcChannels.resourceSelect,
+        request: { kind: "audio", task_id: "task_1" },
+      },
+      {
+        channel: ipcChannels.taskStart,
+        request: { input: PIPELINE_REQUEST, task_id: "task_1" },
+      },
+    ]);
+    expect(JSON.stringify(selected)).not.toMatch(/\/private|\/media|path/i);
+  });
   it("exposes only the fixed method groups and no raw IPC or filesystem capability", () => {
     const api = createOnePixApi(new FakeIpcRendererPort());
 
-    expect(Object.keys(api)).toEqual(["health", "task", "settings", "dialog", "templates"]);
+    expect(Object.keys(api)).toEqual(["health", "task", "resource", "settings", "templates"]);
     expect(Object.keys(api.health)).toEqual(["get"]);
-    expect(Object.keys(api.task)).toEqual(["start", "cancel", "resume", "subscribe"]);
+    expect(Object.keys(api.task)).toEqual(["prepare", "start", "cancel", "resume", "subscribe"]);
+    expect(Object.keys(api.resource)).toEqual(["select"]);
     expect(Object.keys(api.settings)).toEqual(["get", "update"]);
-    expect(Object.keys(api.dialog)).toEqual(["selectFiles"]);
     expect(Object.keys(api.templates)).toEqual(["list", "preview"]);
 
     for (const forbidden of ["fs", "invoke", "ipcRenderer", "on", "send", "shell", "path"]) {
@@ -202,12 +245,12 @@ describe("createOnePixApi", () => {
 
     expect(unsubscribe).toBeTypeOf("function");
     await expect(api.health.get()).resolves.toEqual({});
-    await expect(api.task.start(PIPELINE_REQUEST)).resolves.toEqual({ task_id: "task_1" });
+    await expect(api.task.prepare()).resolves.toEqual({ task_id: "task_1" });
+    await expect(api.task.start("task_1", PIPELINE_REQUEST)).resolves.toEqual({ task_id: "task_1" });
     await expect(api.task.cancel("task_1")).resolves.toEqual({ task_id: "task_1" });
     await expect(api.task.resume("task_1")).resolves.toEqual({ task_id: "task_1" });
     await expect(api.settings.get()).resolves.toEqual({ theme: "dark" });
     await expect(api.settings.update({ theme: "light" })).resolves.toEqual({ theme: "light" });
-    await expect(api.dialog.selectFiles()).resolves.toEqual(["/media/clip.mov"]);
     await expect(api.templates.list()).resolves.toEqual([TEMPLATE_SUMMARY]);
     await expect(api.templates.preview(TEMPLATE_PREVIEW_REQUEST)).resolves.toEqual(PREVIEW_REF);
     unsubscribe();
@@ -215,15 +258,15 @@ describe("createOnePixApi", () => {
     expect(port.invocations).toEqual([
       { channel: ipcChannels.taskSubscribe, request: { task_id: "task_1" } },
       { channel: ipcChannels.healthGet, request: {} },
+      { channel: ipcChannels.taskPrepare, request: {} },
       {
         channel: ipcChannels.taskStart,
-        request: { input: PIPELINE_REQUEST, schema_version: 1 },
+        request: { input: PIPELINE_REQUEST, task_id: "task_1" },
       },
       { channel: ipcChannels.taskCancel, request: { task_id: "task_1" } },
       { channel: ipcChannels.taskResume, request: { task_id: "task_1" } },
       { channel: ipcChannels.settingsGet, request: {} },
       { channel: ipcChannels.settingsUpdate, request: { settings: { theme: "light" } } },
-      { channel: ipcChannels.dialogSelectFiles, request: {} },
       { channel: ipcChannels.templateList, request: {} },
       { channel: ipcChannels.templatePreview, request: TEMPLATE_PREVIEW_REQUEST },
     ]);
@@ -316,11 +359,11 @@ describe("createOnePixApi", () => {
       ]);
       return true;
     });
-    await expect(api.task.start({ source: "clip.mov" } as never)).rejects.toSatisfy((error: unknown) => {
+    await expect(api.task.start("task_1", { source: "clip.mov" } as never)).rejects.toSatisfy((error: unknown) => {
       expectFailure(error, "M1_PRELOAD_INVALID_REQUEST", "Invalid request");
       return true;
     });
-    await expect(api.task.start({ input: PIPELINE_REQUEST, schema_version: 1 } as never)).rejects.toSatisfy((error: unknown) => {
+    await expect(api.task.start("Task_1" as never, PIPELINE_REQUEST)).rejects.toSatisfy((error: unknown) => {
       expectFailure(error, "M1_PRELOAD_INVALID_REQUEST", "Invalid request");
       return true;
     });
@@ -344,22 +387,10 @@ describe("createOnePixApi", () => {
     const api = createOnePixApi(port);
 
     port.nextResponse = {
-      ok: true,
-      value: { paths: ["/private/provider-secret.mov", 1] },
-    };
-    await expect(api.dialog.selectFiles()).rejects.toSatisfy((error: unknown) => {
-      expectFailure(error, "M1_PRELOAD_INVALID_RESPONSE", "Request failed", [
-        "/private",
-        "provider-secret",
-      ]);
-      return true;
-    });
-
-    port.nextResponse = {
       error: { code: "M1_UTILITY_NOT_READY", message: "/private/provider-secret" },
       ok: false,
     };
-    await expect(api.task.start(PIPELINE_REQUEST)).rejects.toSatisfy((error: unknown) => {
+    await expect(api.task.start("task_1", PIPELINE_REQUEST)).rejects.toSatisfy((error: unknown) => {
       expectFailure(error, "M1_UTILITY_NOT_READY", "Service unavailable", [
         "/private",
         "provider-secret",

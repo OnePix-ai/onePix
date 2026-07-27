@@ -34,6 +34,7 @@ export interface VerifiedContentPort {
   read(
     target: string,
     expected: Readonly<ExpectedVerifiedContent>,
+    ownerTaskId: string,
   ): Promise<VerifiedContent>;
 }
 
@@ -99,14 +100,14 @@ export function createContentProtocolHandler(
       dependencies.grant,
       protocol,
       digest,
-      async (target, expectedMediaType, size, maxBytes) => {
+      async (target, expectedMediaType, size, maxBytes, ownerTaskId) => {
         let close: CapturedClose | undefined;
         let closeSucceeded = false;
         let prepared: PreparedBytesResponse | undefined;
         try {
           const expected = Object.freeze({ maxBytes, sha256: digest, size });
           const captured = captureVerifiedContent(
-            await dependencies.content!.read(target, expected),
+            await dependencies.content!.read(target, expected, ownerTaskId),
           );
           close = captured.close;
           const opened = snapshotVerifiedContent(captured);

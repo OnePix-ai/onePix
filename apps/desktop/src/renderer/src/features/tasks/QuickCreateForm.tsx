@@ -1,0 +1,477 @@
+import { createStandardInput, type StandardDraftInputV1 } from "@onepix/application";
+import type { TemplateSummary } from "@onepix/contracts";
+import {
+  pipelineRequestSchema,
+  templateBundleRefSchema,
+  type PipelineRequestV1,
+  type ResourceRef,
+  type TemplateBundleRef,
+} from "@onepix/domain";
+import { Music, Play, Upload } from "lucide-react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+
+type Api = Window["onePix"];
+
+interface SelectedAudio {
+  readonly displayName: string;
+  readonly resource: ResourceRef;
+}
+
+export interface QuickCreateFormProps {
+  readonly active: boolean;
+  readonly api: Api;
+  readonly onStartFailed: () => void;
+  readonly onStarted: (taskId: string) => void;
+  readonly onStarting: () => void;
+  readonly prepareCycle: number;
+  readonly utilityReady: boolean;
+}
+
+const speechWorkflow = Object.freeze({
+  model_id: "voice-reviewed",
+  provider_id: "runninghub",
+  workflow_id: "workflow.speech.reviewed",
+});
+const visualWorkflow = Object.freeze({
+  model_id: "image-reviewed",
+  provider_id: "runninghub",
+  workflow_id: "workflow.image.reviewed",
+});
+
+export function QuickCreateForm({
+  active,
+  api,
+  onStartFailed,
+  onStarted,
+  onStarting,
+  prepareCycle,
+  utilityReady,
+}: QuickCreateFormProps): React.JSX.Element {
+  const [bgm, setBgm] = useState<SelectedAudio>();
+  const [bgmMode, setBgmMode] = useState<"loop" | "truncate">("loop");
+  const [bgmVolume, setBgmVolume] = useState(0.2);
+  const [concurrency, setConcurrency] = useState(1);
+  const [error, setError] = useState<string>();
+  const [fps, setFps] = useState(30);
+  const [loading, setLoading] = useState(true);
+  const [maxPromptWords, setMaxPromptWords] = useState(60);
+  const [minPromptWords, setMinPromptWords] = useState(30);
+  const [mode, setMode] = useState<"fixed" | "generate">("generate");
+  const [nScenes, setNScenes] = useState(5);
+  const [preparedTaskId, setPreparedTaskId] = useState<string>();
+  const [referenceAudio, setReferenceAudio] = useState<SelectedAudio>();
+  const [recoveryCycle, setRecoveryCycle] = useState(0);
+  const [selectionKey, setSelectionKey] = useState("");
+  const [speechMode, setSpeechMode] = useState<"local" | "workflow">("local");
+  const [speechSpeed, setSpeechSpeed] = useState(1.2);
+  const [splitMode, setSplitMode] = useState<"line" | "paragraph" | "sentence">("paragraph");
+  const [starting, setStarting] = useState(false);
+  const [templates, setTemplates] = useState<readonly TemplateSummary[]>([]);
+  const [text, setText] = useState("");
+  const [title, setTitle] = useState("");
+  const [visualMode, setVisualMode] = useState<"deterministic" | "registered">("deterministic");
+  const importGeneration = useRef({ bgm: 0, reference: 0 });
+  const mounted = useRef(false);
+  const prepareGeneration = useRef(0);
+  const startGeneration = useRef(0);
+  const startInFlight = useRef(false);
+  const templateGeneration = useRef(0);
+
+  useEffect(() => {
+    mounted.current = true;
+    return () => {
+      mounted.current = false;
+      prepareGeneration.current += 1;
+      startGeneration.current += 1;
+      templateGeneration.current += 1;
+      importGeneration.current.bgm += 1;
+      importGeneration.current.reference += 1;
+      startInFlight.current = false;
+    };
+  }, []);
+
+  useEffect(() => {
+    const generation = ++templateGeneration.current;
+    void api.templates.list().then(
+      (candidates) => {
+        if (!mounted.current || generation !== templateGeneration.current) {
+          return;
+        }
+        const visible = candidates.filter((template) => !template.hidden);
+        setTemplates(visible);
+        setSelectionKey((current) =>
+          visible.some((template) => templateKey(template) === current)
+            ? current
+            : visible[0] === undefined
+              ? ""
+              : templateKey(visible[0])
+        );
+      },
+      () => {
+        if (mounted.current && generation === templateGeneration.current) {
+          setTemplates([]);
+          setError("Templates are unavailable");
+        }
+      },
+    );
+  }, [api]);
+
+  useEffect(() => {
+    const generation = ++prepareGeneration.current;
+    importGeneration.current.bgm += 1;
+    importGeneration.current.reference += 1;
+    setLoading(true);
+    setPreparedTaskId(undefined);
+    setBgm(undefined);
+    setReferenceAudio(undefined);
+    void api.task.prepare().then(
+      (prepared) => {
+        if (!mounted.current || generation !== prepareGeneration.current) {
+          return;
+        }
+        setPreparedTaskId(prepared.task_id);
+        setLoading(false);
+      },
+      () => {
+        if (mounted.current && generation === prepareGeneration.current) {
+          setLoading(false);
+          setError("Quick Create is unavailable");
+        }
+      },
+    );
+  }, [api, prepareCycle, recoveryCycle]);
+
+  const selectedTemplate = useMemo(
+    () => templates.find((template) => templateKey(template) === selectionKey),
+    [selectionKey, templates],
+  );
+
+  const selectAudio = useCallback(async (slot: "bgm" | "reference") => {
+    const taskId = preparedTaskId;
+    if (taskId === undefined || active) {
+      return;
+    }
+    const generation = ++importGeneration.current[slot];
+    setError(undefined);
+    try {
+      const selected = await api.resource.select(taskId, "audio");
+      if (
+        !mounted.current ||
+        generation !== importGeneration.current[slot] ||
+        preparedTaskId !== taskId
+      ) {
+        return;
+      }
+      const value = selected.resource === undefined || selected.display_name === undefined
+        ? undefined
+        : {
+            displayName: selected.display_name,
+            resource: selected.resource,
+          };
+      if (slot === "bgm") {
+        setBgm(value);
+      } else {
+        setReferenceAudio(value);
+      }
+    } catch {
+      if (mounted.current && generation === importGeneration.current[slot]) {
+        setError("Audio could not be imported");
+      }
+    }
+  }, [active, api, preparedTaskId]);
+
+  const submit = async (): Promise<void> => {
+    if (
+      active ||
+      startInFlight.current ||
+      preparedTaskId === undefined ||
+      selectedTemplate === undefined ||
+      !utilityReady
+    ) {
+      return;
+    }
+    if (text.trim().length === 0) {
+      setError("Enter script text");
+      return;
+    }
+    setError(undefined);
+    let request: PipelineRequestV1;
+    try {
+      const common = {
+        ...(bgm === undefined
+          ? {}
+          : { bgm: { mode: bgmMode, music: bgm.resource, volume: bgmVolume } }),
+        execution: { runninghub_concurrency: concurrency },
+        schema_version: 1 as const,
+        speech: speechMode === "workflow"
+          ? {
+              mode: "workflow" as const,
+              reference_audio: referenceAudio?.resource,
+              selection: speechWorkflow,
+              speed: speechSpeed,
+            }
+          : {
+              mode: "local" as const,
+              reference_audio: referenceAudio?.resource,
+              speed: speechSpeed,
+            },
+        template: templateRef(selectedTemplate),
+        text,
+        ...(title.trim().length === 0 ? {} : { title }),
+        video_fps: fps,
+        visual: visualMode === "registered"
+          ? {
+              ...visualWorkflow,
+              max_prompt_words: maxPromptWords,
+              min_prompt_words: minPromptWords,
+            }
+          : {
+              max_prompt_words: maxPromptWords,
+              min_prompt_words: minPromptWords,
+            },
+      };
+      const draft: StandardDraftInputV1 = mode === "generate"
+        ? { ...common, mode, n_scenes: nScenes }
+        : { ...common, mode, split_mode: splitMode };
+      const input = createStandardInput(draft, {
+        defaultTemplate: templateRef(selectedTemplate),
+      });
+      request = pipelineRequestSchema.parse({
+        input,
+        pipeline_id: "standard",
+        pipeline_version: "1.0.0",
+        schema_version: 1,
+      });
+    } catch {
+      setError("Check the form values");
+      return;
+    }
+
+    const taskId = preparedTaskId;
+    const generation = ++startGeneration.current;
+    startInFlight.current = true;
+    setStarting(true);
+    onStarting();
+    try {
+      const started = await api.task.start(taskId, request);
+      if (!mounted.current || generation !== startGeneration.current) {
+        void api.task.cancel(started.task_id).catch(() => undefined);
+        return;
+      }
+      setPreparedTaskId(undefined);
+      setBgm(undefined);
+      setReferenceAudio(undefined);
+      onStarted(started.task_id);
+    } catch {
+      if (mounted.current && generation === startGeneration.current) {
+        setPreparedTaskId(undefined);
+        setBgm(undefined);
+        setReferenceAudio(undefined);
+        setRecoveryCycle((value) => value + 1);
+        setError("Task could not be started");
+        onStartFailed();
+      }
+    } finally {
+      if (generation === startGeneration.current) {
+        startInFlight.current = false;
+        if (mounted.current) {
+          setStarting(false);
+        }
+      }
+    }
+  };
+
+  const controlsDisabled = active || starting;
+  return (
+    <form className="quick-create-form" noValidate onSubmit={(event) => {
+      event.preventDefault();
+      void submit();
+    }}>
+      <div className="quick-create-heading">
+        <div>
+          <p className="section-kicker">Tasks</p>
+          <h2 id="tasks-heading">Quick Create</h2>
+        </div>
+        <div aria-label="Creation mode" className="segmented-control" role="group">
+          {(["generate", "fixed"] as const).map((value) => (
+            <button
+              aria-pressed={mode === value}
+              disabled={controlsDisabled}
+              key={value}
+              onClick={() => setMode(value)}
+              type="button"
+            >
+              {value === "generate" ? "Generate" : "Fixed"}
+            </button>
+          ))}
+        </div>
+      </div>
+
+      <div className="quick-create-grid">
+        <label className="field-label quick-script-field">
+          <span>Script</span>
+          <textarea
+            disabled={controlsDisabled}
+            onChange={(event) => setText(event.currentTarget.value)}
+            rows={6}
+            value={text}
+          />
+        </label>
+        <label className="field-label">
+          <span>Title</span>
+          <input
+            disabled={controlsDisabled}
+            onChange={(event) => setTitle(event.currentTarget.value)}
+            type="text"
+            value={title}
+          />
+        </label>
+        {mode === "generate" ? (
+          <NumberField disabled={controlsDisabled} label="Scenes" max={100} min={1} onChange={setNScenes} value={nScenes} />
+        ) : (
+          <label className="field-label">
+            <span>Split mode</span>
+            <select disabled={controlsDisabled} onChange={(event) => setSplitMode(event.currentTarget.value as typeof splitMode)} value={splitMode}>
+              <option value="paragraph">Paragraph</option>
+              <option value="line">Line</option>
+              <option value="sentence">Sentence</option>
+            </select>
+          </label>
+        )}
+        <label className="field-label">
+          <span>Template</span>
+          <select disabled={controlsDisabled || templates.length === 0} onChange={(event) => setSelectionKey(event.currentTarget.value)} value={selectionKey}>
+            {templates.map((template) => (
+              <option key={templateKey(template)} value={templateKey(template)}>{template.displayName}</option>
+            ))}
+          </select>
+        </label>
+        <label className="field-label">
+          <span>Speech</span>
+          <select disabled={controlsDisabled} onChange={(event) => setSpeechMode(event.currentTarget.value as typeof speechMode)} value={speechMode}>
+            <option value="local">Local</option>
+            <option value="workflow">Workflow</option>
+          </select>
+        </label>
+        <label className="field-label">
+          <span>Visual</span>
+          <select disabled={controlsDisabled} onChange={(event) => setVisualMode(event.currentTarget.value as typeof visualMode)} value={visualMode}>
+            <option value="deterministic">Deterministic</option>
+            <option value="registered">Registered workflow</option>
+          </select>
+        </label>
+        <div className="field-label audio-field">
+          <span>BGM</span>
+          <button className="secondary-button" disabled={preparedTaskId === undefined || controlsDisabled} onClick={() => void selectAudio("bgm")} type="button">
+            <Music aria-hidden="true" size={16} />
+            <span>Select BGM</span>
+          </button>
+          <output>{bgm?.displayName ?? "None"}</output>
+        </div>
+        <label className="field-label">
+          <span>BGM mode</span>
+          <select disabled={controlsDisabled || bgm === undefined} onChange={(event) => setBgmMode(event.currentTarget.value as typeof bgmMode)} value={bgmMode}>
+            <option value="loop">Loop</option>
+            <option value="truncate">Truncate</option>
+          </select>
+        </label>
+        <label className="field-label range-field">
+          <span>BGM volume</span>
+          <input aria-label="BGM volume" disabled={controlsDisabled || bgm === undefined} max={1} min={0} onChange={(event) => setBgmVolume(event.currentTarget.valueAsNumber)} step={0.05} type="range" value={bgmVolume} />
+          <output>{bgmVolume.toFixed(2)}</output>
+        </label>
+      </div>
+
+      <details className="advanced-disclosure">
+        <summary>Advanced</summary>
+        <div className="advanced-grid">
+          <label className="field-label range-field">
+            <span>Speech speed</span>
+            <input aria-label="Speech speed" disabled={controlsDisabled} max={2} min={0.5} onChange={(event) => setSpeechSpeed(event.currentTarget.valueAsNumber)} step={0.1} type="range" value={speechSpeed} />
+            <output>{speechSpeed.toFixed(1)}</output>
+          </label>
+          <div className="field-label audio-field">
+            <span>Reference audio</span>
+            <button className="secondary-button" disabled={preparedTaskId === undefined || controlsDisabled} onClick={() => void selectAudio("reference")} type="button">
+              <Upload aria-hidden="true" size={16} />
+              <span>Select reference audio</span>
+            </button>
+            <output>{referenceAudio?.displayName ?? "None"}</output>
+          </div>
+          <NumberField disabled={controlsDisabled} label="Minimum prompt words" max={10_000} min={0} onChange={setMinPromptWords} value={minPromptWords} />
+          <NumberField disabled={controlsDisabled} label="Maximum prompt words" max={10_000} min={0} onChange={setMaxPromptWords} value={maxPromptWords} />
+          <label className="field-label">
+            <span>Prompt prefix</span>
+            <input disabled placeholder="From template" readOnly type="text" value="" />
+          </label>
+          <NumberField disabled={controlsDisabled} label="FPS" max={120} min={1} onChange={setFps} value={fps} />
+          <NumberField disabled={controlsDisabled} label="RunningHub concurrency" max={8} min={1} onChange={setConcurrency} value={concurrency} />
+        </div>
+      </details>
+
+      <div className="quick-create-actions">
+        {error === undefined ? null : <p className="error-text" role="alert">{error}</p>}
+        <button className="action-button" disabled={!utilityReady || loading || preparedTaskId === undefined || selectedTemplate === undefined || controlsDisabled} type="submit">
+          <Play aria-hidden="true" size={17} />
+          <span>Create video</span>
+        </button>
+      </div>
+    </form>
+  );
+}
+
+function NumberField({
+  disabled,
+  label,
+  max,
+  min,
+  onChange,
+  value,
+}: {
+  readonly disabled: boolean;
+  readonly label: string;
+  readonly max: number;
+  readonly min: number;
+  readonly onChange: (value: number) => void;
+  readonly value: number;
+}): React.JSX.Element {
+  const [draft, setDraft] = useState(String(value));
+
+  useEffect(() => {
+    setDraft(String(value));
+  }, [value]);
+
+  return (
+    <label className="field-label">
+      <span>{label}</span>
+      <input
+        disabled={disabled}
+        max={max}
+        min={min}
+        onBlur={() => setDraft(String(value))}
+        onChange={(event) => {
+          const nextDraft = event.currentTarget.value;
+          setDraft(nextDraft);
+          const nextValue = event.currentTarget.valueAsNumber;
+          if (Number.isFinite(nextValue)) {
+            onChange(nextValue);
+          }
+        }}
+        type="number"
+        value={draft}
+      />
+    </label>
+  );
+}
+
+function templateKey(template: TemplateSummary): string {
+  return JSON.stringify([template.id, template.version, template.digest]);
+}
+
+function templateRef(template: TemplateSummary): TemplateBundleRef {
+  return templateBundleRefSchema.parse({
+    digest: template.digest,
+    id: template.id,
+    version: template.version,
+  });
+}

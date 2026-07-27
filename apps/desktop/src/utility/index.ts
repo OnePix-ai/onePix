@@ -15,6 +15,7 @@ import {
   FsCheckpointStore,
   FsEventStore,
   FsTaskStore,
+  TaskResourceStore,
 } from "@onepix/persistence";
 import { FfmpegRuntimeResolver } from "@onepix/media/node";
 import {
@@ -99,6 +100,7 @@ const mediaRoot = join(userDataRoot, "onepix", "media-workspaces");
 const taskStore = new FsTaskStore(tasksRoot);
 const checkpointStore = new FsCheckpointStore(tasksRoot);
 const artifactStore = new FsArtifactStore(tasksRoot, clock);
+const taskResourceStore = new TaskResourceStore(tasksRoot);
 const bundleLoader = new ImmutableTemplateBundleLoader(resourcesRoot);
 const templateCatalog = new ImmutableTemplateCatalog(resourcesRoot);
 const renderBridge = new UtilityRenderBridgeClient({
@@ -117,11 +119,29 @@ const standardIds = {
     `fixture.${randomBytes(16).toString("hex").slice(0, 26)}`,
   nextRenderRequestId: () => nextOpaqueId("render"),
 };
+const taskResourceResolver = {
+  async resolve(reference: Parameters<TaskResourceStore["resolve"]>[0], signal: AbortSignal) {
+    return taskResourceStore.resolve(reference, signal);
+  },
+};
+const renderResourceResolver = {
+  async resolve(reference: Parameters<TaskResourceStore["resolve"]>[0], signal: AbortSignal) {
+    const resolution = await taskResourceResolver.resolve(reference, signal);
+    return {
+      digest: resolution.reference.digest,
+      mediaType: resolution.mediaType,
+      protocol: "resource" as const,
+      size: resolution.size,
+      target: resolution.reference.id,
+    };
+  },
+};
 const templateRenderer = new TemplateRenderService({
   artifactStore,
   bridge: renderBridge,
   bundleLoader,
   ids: standardIds,
+  resourceResolver: renderResourceResolver,
 });
 const previewService = new PreviewService({
   artifactStore: {
@@ -140,11 +160,7 @@ const previewService = new PreviewService({
     nextRenderRequestId: () => nextOpaqueId("render"),
   },
   previewTtlMs: 5 * 60_000,
-  resourceResolver: {
-    async resolve() {
-      throw new TypeError("Preview resource is unavailable");
-    },
-  },
+  resourceResolver: renderResourceResolver,
   templateRenderer,
 });
 const speech = createUtilitySpeechAdapters({
@@ -170,6 +186,16 @@ const standard = createUtilityStandardServices({
     : undefined,
   ids: standardIds,
   renderBridge,
+  renderResources: renderResourceResolver,
+  resourceBytes: {
+    async resolve(reference, signal) {
+      const resolution = await taskResourceResolver.resolve(reference, signal);
+      return {
+        bytes: resolution.bytes,
+        reference: resolution.reference,
+      };
+    },
+  },
   runtimeResolver: () => ffmpegRuntimeResolver.resolve(
     isPackaged
       ? { isPackaged: true, resourcesPath: resourcesRoot }

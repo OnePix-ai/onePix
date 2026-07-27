@@ -1153,6 +1153,33 @@ describe("scoped render protocols", () => {
     expect(media.headers.get("cache-control")).toBe("no-store");
   });
 
+  it("passes the active grant task owner into every ResourceRef content read", async () => {
+    const read = vi.fn<VerifiedContentPort["read"]>(async () => ({
+      bytes: resourceBytes,
+      close: async () => undefined,
+      mediaType: "image/png",
+      sha256: resourceDigest,
+    }));
+    const { handlers } = setup({ content: { read } });
+
+    const response = await requestScoped(
+      handlers,
+      "onepix-resource",
+      `onepix-resource://resource/${resourceDigest}`,
+    );
+
+    expect(response.status).toBe(200);
+    expect(read).toHaveBeenCalledWith(
+      "resource-target",
+      {
+        maxBytes: m3Limits.templateAssetBytes,
+        sha256: resourceDigest,
+        size: resourceBytes.byteLength,
+      },
+      "task_01j00000000000000000000000",
+    );
+  });
+
   it("isolates scoped handler closures across active grants in one registry", async () => {
     let seed = 1;
     const registry = new RenderGrantRegistry({

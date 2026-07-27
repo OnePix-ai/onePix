@@ -4,7 +4,7 @@ import {
   utilityCommandSchema,
   type UtilityCommand,
 } from "@onepix/contracts";
-import { playbackRefSchema } from "@onepix/domain";
+import { playbackRefSchema, resourceRefSchema } from "@onepix/domain";
 import { describe, expect, it, vi } from "vitest";
 
 import {
@@ -160,6 +160,7 @@ class FakeUtility {
   readonly listeners = new Set<(event: unknown) => void>();
   emitOnUnsubscribe: unknown;
   failUnsubscribe = false;
+  requestFailure: Error | undefined;
   subscribeCalls = 0;
   unsubscribeAttempts = 0;
 
@@ -170,6 +171,9 @@ class FakeUtility {
   }
 
   request(command: UtilityCommand): void {
+    if (this.requestFailure !== undefined) {
+      throw this.requestFailure;
+    }
     this.commands.push(command);
   }
 
@@ -192,6 +196,41 @@ class FakeUtility {
 const PIPELINE_REQUEST = {
   input: { files: ["/media/clip.mov"] },
   pipeline_id: "asset-based",
+  pipeline_version: "1.0.0",
+  schema_version: 1 as const,
+};
+const PREPARED_RESOURCE = resourceRefSchema.parse({
+  digest: "d".repeat(64),
+  id: "res_01j00000000000000000000000",
+  schema_version: 1 as const,
+  task_id: "task_1",
+});
+const STANDARD_PIPELINE_REQUEST = {
+  input: {
+    bgm: { mode: "none", music: null, volume: 0 },
+    execution: { runninghub_concurrency: 1 },
+    mode: "generate",
+    n_scenes: 5,
+    narration_max_words: 20,
+    narration_min_words: 5,
+    schema_version: 1,
+    speech: {
+      mode: "local",
+      reference_audio: null,
+      speed: 1.2,
+      voice_id: "zh-CN-YunjianNeural",
+    },
+    template: {
+      digest: "a".repeat(64),
+      id: "onepix.1080x1920.image-editorial",
+      version: "1.0.0",
+    },
+    template_params: null,
+    text: "A safe Quick Create request.",
+    video_fps: 30,
+    visual: { max_prompt_words: 60, min_prompt_words: 30 },
+  },
+  pipeline_id: "standard",
   pipeline_version: "1.0.0",
   schema_version: 1 as const,
 };
@@ -351,26 +390,24 @@ function createHarness(options: { ready?: boolean } = {}) {
   const utility = new FakeUtility();
   const ipcMain = new FakeIpcMain();
   const effects = {
-    dialog: 0,
     playbackAccess: [] as unknown[],
     playbackRevocations: [] as unknown[],
     previewAccess: [] as unknown[],
+    resourceCleanup: [] as string[],
+    resourceSelect: [] as Array<{ kind: "audio"; signal: AbortSignal; taskId: string }>,
     settingsGet: 0,
     settingsUpdate: 0,
     templateList: 0,
   };
+  let now = new Date("2026-07-12T00:00:00.000Z").getTime();
+  let timerSequence = 0;
+  const timers = new Map<number, () => void>();
   const resolver: CurrentFrameResolver = {
     resolveCurrent: (eventFrame) => (eventFrame === frame ? frame : undefined),
   };
   const dependencies: IpcHandlerDependencies = {
     appOrigin: "onepix://app",
-    clock: { now: () => new Date("2026-07-12T00:00:00.000Z") },
-    dialogService: {
-      selectFiles: async () => {
-        effects.dialog += 1;
-        return ["/media/clip.mov"];
-      },
-    },
+    clock: { now: () => new Date(now) },
     frameResolver: resolver,
     ipcMain,
     nextRequestId: () => "request_1",
@@ -389,6 +426,15 @@ function createHarness(options: { ready?: boolean } = {}) {
         effects.previewAccess.push(preview);
       },
       revoke: () => undefined,
+    },
+    resourceImport: {
+      remove: async (taskId: string) => {
+        effects.resourceCleanup.push(taskId);
+      },
+      select: async (taskId: string, kind: "audio", signal: AbortSignal) => {
+        effects.resourceSelect.push({ kind, signal, taskId });
+        return { displayName: "voice.wav", resource: PREPARED_RESOURCE };
+      },
     },
     senderLifecycle,
     settingsService: {
@@ -409,10 +455,27 @@ function createHarness(options: { ready?: boolean } = {}) {
     },
     utility,
     utilityHealth: { isReady: () => options.ready ?? false },
+    timer: {
+      clearTimeout: (handle: unknown) => {
+        timers.delete(Number(handle));
+      },
+      setTimeout: (callback: () => void, _delayMs: number) => {
+        timerSequence += 1;
+        timers.set(timerSequence, callback);
+        return timerSequence;
+      },
+    },
   };
 
   return {
     dependencies,
+    advance(ms: number) {
+      now += ms;
+      for (const [id, callback] of [...timers]) {
+        timers.delete(id);
+        callback();
+      }
+    },
     effects,
     event: { sender, senderFrame: frame },
     frame,
@@ -516,6 +579,142 @@ function handlerFor(harness: ReturnType<typeof createHarness>, channel: string):
 }
 
 describe("registerIpcHandlers", () => {
+  it("binds a five-minute prepared task to one sender/frame and consumes it once", async () => {
+    const harness = createHarness({ ready: true });
+    registerIpcHandlers(harness.dependencies);
+    const prepare = handlerFor(harness, ipcChannels.taskPrepare);
+    const select = handlerFor(harness, ipcChannels.resourceSelect);
+    const start = handlerFor(harness, ipcChannels.taskStart);
+
+    await expect(prepare(harness.event, {})).resolves.toEqual({
+      ok: true,
+      value: { task_id: "task_1" },
+    });
+    await expect(select(harness.event, { kind: "audio", task_id: "task_1" }))
+      .resolves.toEqual({
+        ok: true,
+        value: { display_name: "voice.wav", resource: PREPARED_RESOURCE },
+      });
+    await expect(start(harness.event, {
+      input: STANDARD_PIPELINE_REQUEST,
+      task_id: "task_1",
+    })).resolves.toEqual({ ok: true, value: { task_id: "task_1" } });
+    expect(harness.utility.commands.at(-1)).toMatchObject({
+      input: STANDARD_PIPELINE_REQUEST,
+      task_id: "task_1",
+      type: "task.start",
+    });
+    await expect(start(harness.event, {
+      input: STANDARD_PIPELINE_REQUEST,
+      task_id: "task_1",
+    })).resolves.toMatchObject({
+      error: { code: "M1_IPC_INVALID_REQUEST" },
+      ok: false,
+    });
+    harness.senderLifecycle.emitNavigation(harness.sender);
+    await settleIpc();
+    expect(harness.effects.resourceCleanup).toEqual([]);
+  });
+
+  it("rejects unprepared, expired, cross-sender, and mismatched-resource task IDs", async () => {
+    const harness = createHarness({ ready: true });
+    registerIpcHandlers(harness.dependencies);
+    const prepare = handlerFor(harness, ipcChannels.taskPrepare);
+    const start = handlerFor(harness, ipcChannels.taskStart);
+    const invalid = {
+      error: { code: "M1_IPC_INVALID_REQUEST", message: "Invalid request" },
+      ok: false,
+    };
+
+    await expect(start(harness.event, {
+      input: STANDARD_PIPELINE_REQUEST,
+      task_id: "task_unprepared",
+    })).resolves.toEqual(invalid);
+    await prepare(harness.event, {});
+    const otherSender = new FakeSender();
+    await expect(start({ sender: otherSender, senderFrame: harness.frame }, {
+      input: STANDARD_PIPELINE_REQUEST,
+      task_id: "task_1",
+    })).resolves.toEqual(invalid);
+    await expect(start(harness.event, {
+      input: {
+        ...STANDARD_PIPELINE_REQUEST,
+        input: {
+          ...STANDARD_PIPELINE_REQUEST.input,
+          speech: {
+            ...STANDARD_PIPELINE_REQUEST.input.speech,
+            reference_audio: PREPARED_RESOURCE,
+          },
+        },
+      },
+      task_id: "task_1",
+    })).resolves.toEqual(invalid);
+    harness.advance(5 * 60_000);
+    await settleIpc();
+    await expect(start(harness.event, {
+      input: STANDARD_PIPELINE_REQUEST,
+      task_id: "task_1",
+    })).resolves.toEqual(invalid);
+    expect(harness.effects.resourceCleanup).toEqual(["task_1"]);
+  });
+
+  it("cancels native selection without a path and reclaims unconsumed resources on navigation", async () => {
+    const harness = createHarness({ ready: true });
+    harness.dependencies.resourceImport.select = async () => undefined;
+    registerIpcHandlers(harness.dependencies);
+    await handlerFor(harness, ipcChannels.taskPrepare)(harness.event, {});
+    const cancelled = await handlerFor(harness, ipcChannels.resourceSelect)(
+      harness.event,
+      { kind: "audio", task_id: "task_1" },
+    );
+    expect(cancelled).toEqual({ ok: true, value: {} });
+    expect(JSON.stringify(cancelled)).not.toMatch(/private|\/media|path/i);
+
+    harness.dependencies.resourceImport.select = async () => ({
+      displayName: "voice.wav",
+      resource: PREPARED_RESOURCE,
+    });
+    await handlerFor(harness, ipcChannels.resourceSelect)(harness.event, {
+      kind: "audio",
+      task_id: "task_1",
+    });
+    harness.senderLifecycle.emitNavigation(harness.sender);
+    await settleIpc();
+    expect(harness.effects.resourceCleanup).toEqual(["task_1"]);
+  });
+
+  it("reclaims an unstarted resource set when Utility dispatch fails", async () => {
+    const harness = createHarness({ ready: true });
+    registerIpcHandlers(harness.dependencies);
+    await handlerFor(harness, ipcChannels.taskPrepare)(harness.event, {});
+    await handlerFor(harness, ipcChannels.resourceSelect)(harness.event, {
+      kind: "audio",
+      task_id: "task_1",
+    });
+    harness.utility.requestFailure = new Error("dispatch failed /private/secret");
+
+    const response = await handlerFor(harness, ipcChannels.taskStart)(harness.event, {
+      input: {
+        ...STANDARD_PIPELINE_REQUEST,
+        input: {
+          ...STANDARD_PIPELINE_REQUEST.input,
+          speech: {
+            ...STANDARD_PIPELINE_REQUEST.input.speech,
+            reference_audio: PREPARED_RESOURCE,
+          },
+        },
+      },
+      task_id: "task_1",
+    });
+
+    expect(response).toEqual({
+      error: { code: "M1_IPC_INTERNAL", message: "Request failed" },
+      ok: false,
+    });
+    await settleIpc();
+    expect(harness.effects.resourceCleanup).toEqual(["task_1"]);
+    expect(JSON.stringify(response)).not.toMatch(/private|secret/);
+  });
   it("lists only strict template summaries without requiring Utility readiness", async () => {
     const harness = createHarness();
     registerIpcHandlers(harness.dependencies);
@@ -1003,12 +1202,15 @@ describe("registerIpcHandlers", () => {
     const harness = createHarness();
     registerIpcHandlers(harness.dependencies);
 
-    const dialog = handlerFor(harness, ipcChannels.dialogSelectFiles);
-    expect(await dialog({ sender: harness.sender, senderFrame: {} }, {})).toMatchObject({
+    const select = handlerFor(harness, ipcChannels.resourceSelect);
+    expect(await select({ sender: harness.sender, senderFrame: {} }, {
+      kind: "audio",
+      task_id: "task_1",
+    })).toMatchObject({
       error: { code: "M1_IPC_UNTRUSTED_SENDER" },
       ok: false,
     });
-    expect(harness.effects.dialog).toBe(0);
+    expect(harness.effects.resourceSelect).toHaveLength(0);
     const hostileEvent = Object.defineProperty(
       { sender: harness.sender },
       "senderFrame",
@@ -1018,11 +1220,14 @@ describe("registerIpcHandlers", () => {
         },
       },
     );
-    await expect(dialog(hostileEvent, {})).resolves.toMatchObject({
+    await expect(select(hostileEvent, {
+      kind: "audio",
+      task_id: "task_1",
+    })).resolves.toMatchObject({
       error: { code: "M1_IPC_UNTRUSTED_SENDER" },
       ok: false,
     });
-    expect(harness.effects.dialog).toBe(0);
+    expect(harness.effects.resourceSelect).toHaveLength(0);
 
     const settings = handlerFor(harness, ipcChannels.settingsUpdate);
     expect(await settings(harness.event, { settings: {}, unexpected: "secret" })).toMatchObject({
@@ -1032,7 +1237,11 @@ describe("registerIpcHandlers", () => {
     expect(harness.effects.settingsUpdate).toBe(0);
 
     const start = handlerFor(harness, ipcChannels.taskStart);
-    expect(await start(harness.event, { input: PIPELINE_REQUEST, schema_version: 1 })).toEqual({
+    await handlerFor(harness, ipcChannels.taskPrepare)(harness.event, {});
+    expect(await start(harness.event, {
+      input: STANDARD_PIPELINE_REQUEST,
+      task_id: "task_1",
+    })).toEqual({
       error: { code: "M1_UTILITY_NOT_READY", message: "Service unavailable" },
       ok: false,
     });
@@ -1048,26 +1257,31 @@ describe("registerIpcHandlers", () => {
     const harness = createHarness({ ready: true });
     registerIpcHandlers(harness.dependencies);
     const start = handlerFor(harness, ipcChannels.taskStart);
+    await handlerFor(harness, ipcChannels.taskPrepare)(harness.event, {});
 
-    expect(await start(harness.event, { input: PIPELINE_REQUEST, schema_version: 1 }))
+    expect(await start(harness.event, {
+      input: STANDARD_PIPELINE_REQUEST,
+      task_id: "task_1",
+    }))
       .toEqual({ ok: true, value: { task_id: "task_1" } });
     expect(harness.utility.commands).toHaveLength(1);
     expect(utilityCommandSchema.safeParse(harness.utility.commands[0]).success).toBe(true);
-    expect(harness.utility.commands[0]).toMatchObject({ input: PIPELINE_REQUEST });
+    expect(harness.utility.commands[0]).toMatchObject({ input: STANDARD_PIPELINE_REQUEST });
 
     expect(await start(harness.event, {
       input: { input: PIPELINE_REQUEST, schema_version: 1 },
-      schema_version: 1,
+      task_id: "task_1",
     })).toMatchObject({ error: { code: "M1_IPC_INVALID_REQUEST" }, ok: false });
     expect(harness.utility.commands).toHaveLength(1);
 
     const invalid = createHarness({ ready: true });
-    invalid.dependencies.nextTaskId = () => "INVALID TASK";
     registerIpcHandlers(invalid.dependencies);
+    await handlerFor(invalid, ipcChannels.taskPrepare)(invalid.event, {});
+    invalid.dependencies.nextRequestId = () => "";
     expect(
       await handlerFor(invalid, ipcChannels.taskStart)(invalid.event, {
-        input: PIPELINE_REQUEST,
-        schema_version: 1,
+        input: STANDARD_PIPELINE_REQUEST,
+        task_id: "task_1",
       }),
     ).toEqual({
       error: { code: "M1_IPC_INVALID_COMMAND", message: "Request failed" },
@@ -1179,10 +1393,11 @@ describe("registerIpcHandlers", () => {
   it("buffers a fast terminal event from task.start until the Renderer subscribes", async () => {
     const harness = createHarness({ ready: true });
     registerIpcHandlers(harness.dependencies);
+    await handlerFor(harness, ipcChannels.taskPrepare)(harness.event, {});
 
     await expect(handlerFor(harness, ipcChannels.taskStart)(harness.event, {
-      input: PIPELINE_REQUEST,
-      schema_version: 1,
+      input: STANDARD_PIPELINE_REQUEST,
+      task_id: "task_1",
     })).resolves.toEqual({ ok: true, value: { task_id: "task_1" } });
     harness.utility.emit(validTaskEvent);
     await settleIpc();
@@ -1262,6 +1477,34 @@ describe("registerIpcHandlers", () => {
         task_id: "task_1",
       },
     }]);
+  });
+
+  it("accepts a new event cycle after an eligible failed task is resumed", async () => {
+    const harness = createHarness({ ready: true });
+    registerIpcHandlers(harness.dependencies);
+    await handlerFor(harness, ipcChannels.taskSubscribe)(harness.event, {
+      task_id: "task_1",
+    });
+    harness.utility.emit({
+      error: { code: "WORKFLOW_FAILED", message: "Task execution failed", retryable: true },
+      request_id: "request_1",
+      schema_version: 1,
+      task_id: "task_1",
+      timestamp: "2026-07-12T00:00:00.000Z",
+      type: "task.failed",
+    });
+    await settleIpc();
+
+    await handlerFor(harness, ipcChannels.taskResume)(harness.event, {
+      task_id: "task_1",
+    });
+    harness.utility.emit(validTaskEvent);
+    await settleIpc();
+
+    expect(harness.sender.sent.at(-1)).toEqual({
+      channel: ipcChannels.taskSubscribe,
+      value: { event: projectedTaskEvent, task_id: "task_1" },
+    });
   });
 
   it("attaches sender-owned playback only after exact Standard output authorization", async () => {

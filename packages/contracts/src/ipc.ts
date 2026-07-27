@@ -13,11 +13,12 @@ import { taskActivitySchema } from "./task-activity.js";
 export { taskIdSchema } from "@onepix/domain";
 
 export const ipcChannels = {
-  dialogSelectFiles: "dialog:select-files",
   healthGet: "health:get",
+  resourceSelect: "resource:select",
   settingsGet: "settings:get",
   settingsUpdate: "settings:update",
   taskCancel: "task:cancel",
+  taskPrepare: "task:prepare",
   taskResume: "task:resume",
   taskStart: "task:start",
   taskSubscribe: "task:subscribe",
@@ -43,10 +44,20 @@ const settingsRequestSchema = z.object({ settings: settingsSchema }).strict();
 const settingsValueSchema = z.object({ settings: settingsSchema }).strict();
 const taskStartRequestSchema = z
   .object({
-    schema_version: z.literal(1),
     input: pipelineRequestSchema,
+    task_id: taskIdSchema,
   })
   .strict();
+const resourceSelectRequestSchema = z
+  .object({ kind: z.literal("audio"), task_id: taskIdSchema })
+  .strict();
+const resourceSelectValueSchema = z.union([
+  emptyValueSchema,
+  z.object({
+    display_name: z.string().min(1).max(255),
+    resource: resourceRefSchema,
+  }).strict(),
+]);
 const taskEventSchema = z
   .object({
     event: taskActivitySchema,
@@ -198,13 +209,13 @@ const responseSchema = <Value extends z.ZodType>(value: Value) =>
   ]);
 
 export const ipcContract = {
-  [ipcChannels.dialogSelectFiles]: {
-    request: emptyRequestSchema,
-    response: responseSchema(z.object({ paths: z.array(z.string()) }).strict()),
-  },
   [ipcChannels.healthGet]: {
     request: emptyRequestSchema,
     response: responseSchema(emptyValueSchema),
+  },
+  [ipcChannels.resourceSelect]: {
+    request: resourceSelectRequestSchema,
+    response: responseSchema(resourceSelectValueSchema),
   },
   [ipcChannels.settingsGet]: {
     request: emptyRequestSchema,
@@ -216,6 +227,10 @@ export const ipcContract = {
   },
   [ipcChannels.taskCancel]: {
     request: taskRequestSchema,
+    response: responseSchema(taskValueSchema),
+  },
+  [ipcChannels.taskPrepare]: {
+    request: emptyRequestSchema,
     response: responseSchema(taskValueSchema),
   },
   [ipcChannels.taskResume]: {
