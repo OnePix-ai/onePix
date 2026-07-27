@@ -1,19 +1,22 @@
-import { mkdir, readFile, rm } from "node:fs/promises";
+import { mkdir, readFile, readdir } from "node:fs/promises";
+import type { Dirent } from "node:fs";
 import { createRequire } from "node:module";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
-import { _electron, expect, test, type ElectronApplication, type Page } from "@playwright/test";
-import react from "@vitejs/plugin-react";
+import {
+  _electron,
+  expect,
+  test,
+  type ElectronApplication,
+  type Page,
+} from "@playwright/test";
 import { PNG } from "pngjs";
-import { createServer, type ViteDevServer } from "vite";
 
 const require = createRequire(import.meta.url);
 const electronExecutable = require("electron") as string;
 const repositoryRoot = resolve(dirname(fileURLToPath(import.meta.url)), "../..");
 const desktopRoot = join(repositoryRoot, "apps", "desktop");
-const fixtureEntry = join(repositoryRoot, "tests", "e2e", "fixtures", "quick-create-electron-main.ts");
-const mediaPath = join(repositoryRoot, "tests", "fixtures", "media", "input.mp4");
 
 interface LayoutSnapshot {
   readonly actionVisible: boolean;
@@ -24,9 +27,34 @@ interface LayoutSnapshot {
   readonly overflow: boolean;
 }
 
+interface MainDiagnostics {
+  readonly activeTaskSubscriptions: number;
+  readonly fixtureCapabilities: boolean;
+  readonly fixtureDialogSelections: number;
+  readonly taskStarts: readonly {
+    readonly mode: string;
+    readonly pipelineId: string;
+    readonly pipelineVersion: string;
+    readonly speechMode: string;
+    readonly taskId: string;
+    readonly visualProvider: string | null;
+  }[];
+  readonly utilityReady: boolean;
+  readonly windowId: number | undefined;
+}
+
+interface CapabilityAudit {
+  readonly network: false;
+  readonly operation: string;
+  readonly paid: false;
+  readonly provider: "deterministic";
+}
+
 async function waitForReady(page: Page): Promise<void> {
   await expect(page.getByText("Utility ready")).toBeVisible();
-  await expect(page.getByRole("option", { name: "Editorial" })).toHaveCount(1);
+  await expect
+    .poll(() => page.getByRole("combobox", { name: "Template" }).locator("option").count())
+    .toBeGreaterThan(0);
   await expect(page.getByRole("button", { name: "Create video" })).toBeEnabled();
 }
 
@@ -37,7 +65,10 @@ async function playableDuration(page: Page): Promise<number> {
     const media = element as HTMLVideoElement;
     if (media.readyState < HTMLMediaElement.HAVE_METADATA) {
       await new Promise<void>((resolveMetadata, rejectMetadata) => {
-        const timeout = window.setTimeout(() => rejectMetadata(new Error("metadata timeout")), 8_000);
+        const timeout = window.setTimeout(
+          () => rejectMetadata(new Error("metadata timeout")),
+          8_000,
+        );
         media.addEventListener("loadedmetadata", () => {
           window.clearTimeout(timeout);
           resolveMetadata();
@@ -51,7 +82,9 @@ async function playableDuration(page: Page): Promise<number> {
     }
     media.muted = true;
     await media.play();
-    await new Promise<void>((resolvePlayback) => window.setTimeout(resolvePlayback, 180));
+    await new Promise<void>((resolvePlayback) =>
+      window.setTimeout(resolvePlayback, 180)
+    );
     media.pause();
     return media.duration;
   });
@@ -61,23 +94,39 @@ async function layoutSnapshot(page: Page): Promise<LayoutSnapshot> {
   return page.evaluate(() => {
     const form = document.querySelector(".quick-create-form")?.getBoundingClientRect();
     const activity = document.querySelector(".task-activity-card")?.getBoundingClientRect();
-    const action = document.querySelector<HTMLButtonElement>(".quick-create-actions .action-button");
+    const action = document.querySelector<HTMLButtonElement>(
+      ".quick-create-actions .action-button",
+    );
     action?.scrollIntoView({ block: "center" });
     const actionBox = action?.getBoundingClientRect();
-    const clippedControls = [...document.querySelectorAll<HTMLElement>("button, input, select, textarea, video")]
-      .flatMap((control) => {
-        const box = control.getBoundingClientRect();
-        return box.left < -0.5 || box.right > document.documentElement.clientWidth + 0.5
-          ? [control.getAttribute("aria-label") ?? control.textContent?.trim() ?? control.tagName]
-          : [];
-      });
+    const clippedControls = [
+      ...document.querySelectorAll<HTMLElement>(
+        "button, input, select, textarea, video",
+      ),
+    ].flatMap((control) => {
+      const box = control.getBoundingClientRect();
+      return box.left < -0.5 ||
+          box.right > document.documentElement.clientWidth + 0.5
+        ? [
+            control.getAttribute("aria-label") ??
+              control.textContent?.trim() ??
+              control.tagName,
+          ]
+        : [];
+    });
     return {
-      actionVisible: actionBox !== undefined && actionBox.top >= 0 && actionBox.bottom <= window.innerHeight,
-      activityBelowForm: form !== undefined && activity !== undefined && activity.top >= form.bottom,
+      actionVisible:
+        actionBox !== undefined &&
+        actionBox.top >= 0 &&
+        actionBox.bottom <= window.innerHeight,
+      activityBelowForm:
+        form !== undefined && activity !== undefined && activity.top >= form.bottom,
       clippedControls,
       clientWidth: document.documentElement.clientWidth,
       documentWidth: document.documentElement.scrollWidth,
-      overflow: document.documentElement.scrollWidth > document.documentElement.clientWidth,
+      overflow:
+        document.documentElement.scrollWidth >
+        document.documentElement.clientWidth,
     };
   });
 }
@@ -92,55 +141,138 @@ async function expectNonblankScreenshot(
   const colors = new Set<string>();
   let nonBackground = 0;
   for (let offset = 0; offset < png.data.length; offset += 4) {
-    const color = `${String(png.data[offset])}:${String(png.data[offset + 1])}:${String(png.data[offset + 2])}`;
+    const color =
+      `${String(png.data[offset])}:${String(png.data[offset + 1])}:${String(png.data[offset + 2])}`;
     colors.add(color);
-    if (color !== "245:246:246" && color !== "255:255:255") nonBackground += 1;
+    if (color !== "245:246:246" && color !== "255:255:255") {
+      nonBackground += 1;
+    }
   }
   expect({ height: png.height, width: png.width }).toEqual({ height, width });
   expect(colors.size).toBeGreaterThan(32);
   expect(nonBackground).toBeGreaterThan(width * height * 0.01);
 }
 
-test("runs the single-window Standard Quick Create desktop workflow", async ({}, testInfo) => {
-  test.setTimeout(60_000);
-  let server: ViteDevServer | undefined;
+async function diagnostics(electronApp: ElectronApplication): Promise<MainDiagnostics> {
+  return electronApp.evaluate(({ app }) => {
+    const hook = (
+      app as typeof app & Record<symbol, unknown>
+    )[Symbol.for("onepix.e2e.desktop-diagnostics.v1")];
+    if (
+      hook === null ||
+      typeof hook !== "object" ||
+      !("snapshot" in hook) ||
+      typeof hook.snapshot !== "function"
+    ) {
+      throw new Error("Desktop diagnostics hook is unavailable");
+    }
+    return hook.snapshot() as MainDiagnostics;
+  });
+}
+
+async function crashUtility(electronApp: ElectronApplication): Promise<void> {
+  await electronApp.evaluate(({ app }) => {
+    const crash = (
+      app as typeof app & Record<symbol, unknown>
+    )[Symbol.for("onepix.e2e.crash-utility.v1")];
+    if (typeof crash !== "function" || crash() !== true) {
+      throw new Error("Utility crash hook is unavailable");
+    }
+  });
+}
+
+async function terminalStatus(page: Page, timeout = 75_000): Promise<string> {
+  await expect
+    .poll(
+      () => page.locator(".task-status").textContent(),
+      { timeout },
+    )
+    .toMatch(/^(?:cancelled|completed|failed|interrupted)$/u);
+  return await page.locator(".task-status").textContent() ?? "";
+}
+
+async function filesNamed(
+  root: string,
+  name: string,
+  relative = "",
+): Promise<string[]> {
+  const matches: string[] = [];
+  let entries: Dirent<string>[];
+  try {
+    entries = await readdir(join(root, relative), { withFileTypes: true });
+  } catch {
+    return matches;
+  }
+  for (const entry of entries) {
+    const child = join(relative, entry.name);
+    if (entry.isDirectory()) {
+      matches.push(...await filesNamed(root, name, child));
+    } else if (entry.isFile() && entry.name === name) {
+      matches.push(join(root, child));
+    }
+  }
+  return matches;
+}
+
+async function capabilityOperationCount(
+  profilePath: string,
+  operation: string,
+): Promise<number> {
+  try {
+    const text = await readFile(
+      join(profilePath, "onepix", "m4-fixture-capability-audit.jsonl"),
+      "utf8",
+    );
+    return text.trim().split("\n").filter((line) =>
+      (JSON.parse(line) as CapabilityAudit).operation === operation
+    ).length;
+  } catch {
+    return 0;
+  }
+}
+
+test("runs Quick Create through the production desktop pipeline", async ({}, testInfo) => {
+  test.setTimeout(240_000);
   let electronApp: ElectronApplication | undefined;
   const profilePath = testInfo.outputPath("quick-create-profile");
+  await mkdir(profilePath, { recursive: true });
   try {
-    server = await createServer({
-      configFile: false,
-      logLevel: "silent",
-      plugins: [react()],
-      root: desktopRoot,
-      server: { host: "127.0.0.1", port: 0, strictPort: false },
-    });
-    await server.listen();
-    const address = server.httpServer?.address();
-    if (address === null || address === undefined || typeof address === "string") {
-      throw new Error("Quick Create fixture server has no TCP address");
-    }
-    const origin = `http://127.0.0.1:${String(address.port)}`;
-    await mkdir(profilePath, { recursive: true });
-    electronApp = await _electron.launch({
-      args: [fixtureEntry, origin, profilePath, mediaPath],
+    const app = await _electron.launch({
+      args: [desktopRoot, `--user-data-dir=${profilePath}`],
       chromiumSandbox: true,
       cwd: repositoryRoot,
       executablePath: electronExecutable,
-      timeout: 15_000,
+      env: {
+        ...process.env,
+        ONEPIX_E2E_TEST_MODE: "1",
+      },
+      timeout: 20_000,
     });
-    const page = await electronApp.firstWindow({ timeout: 15_000 });
+    electronApp = app;
+    const page = await app.firstWindow({ timeout: 20_000 });
     await page.waitForLoadState("domcontentloaded");
     await waitForReady(page);
-    const initialWindow = await electronApp.evaluate(
+    await page.setViewportSize({ height: 800, width: 1280 });
+    const initialWindow = await app.evaluate(
       ({ BrowserWindow }) => BrowserWindow.getAllWindows()[0]?.id,
     );
+    expect(await page.evaluate(() => Object.keys(window.onePix).sort())).toEqual([
+      "health",
+      "resource",
+      "settings",
+      "task",
+      "templates",
+    ]);
+    await page.getByRole("spinbutton", { name: "Scenes" }).fill("1");
 
-    await page.getByRole("textbox", { name: "Script" }).fill("fixture warning success");
+    await page.getByRole("textbox", { name: "Script" }).fill(
+      "Production deterministic warning success.",
+    );
     await page.getByRole("button", { name: "Select BGM" }).click();
-    await expect(page.getByText("fixture-bgm.wav")).toBeVisible();
+    await expect(page.getByText("bgm.wav")).toBeVisible();
     await page.getByRole("button", { name: "Create video" }).click();
-    await expect(page.locator(".task-status")).toHaveText("completed");
-    await expect(page.getByRole("list", { name: "Task warnings" })).toHaveText(
+    expect(await terminalStatus(page)).toBe("completed");
+    await expect(page.getByRole("list", { name: "Task warnings" })).toContainText(
       "Task metadata could not be saved",
     );
     expect(await playableDuration(page)).toBeGreaterThan(0);
@@ -160,31 +292,70 @@ test("runs the single-window Standard Quick Create desktop workflow", async ({},
     await waitForReady(page);
     await page.getByRole("button", { name: "Fixed" }).click();
     await expect(page.getByRole("combobox", { name: "Split mode" })).toBeVisible();
-    await page.getByRole("textbox", { name: "Script" }).fill("fixture failure");
+    await page.getByRole("textbox", { name: "Script" }).fill(
+      "[onepix-fixture-fail-until-resume] Fixed failure.",
+    );
     await page.getByRole("button", { name: "Create video" }).click();
-    await expect(page.locator(".task-status")).toHaveText("failed");
+    await expect(page.locator(".task-status")).toHaveText("failed", {
+      timeout: 20_000,
+    });
     const diagnostic = page.getByRole("alert");
-    await expect(diagnostic).toHaveText("Task execution failed");
+    await expect(diagnostic).toHaveCount(1);
+    await expect(diagnostic).toContainText("Text generation failed");
     await page.waitForTimeout(100);
-    await expect(diagnostic).toHaveText("Task execution failed");
+    await expect(diagnostic).toContainText("Text generation failed");
     await page.getByRole("button", { name: "Resume task" }).click();
-    await expect(page.locator(".task-status")).toHaveText("completed");
+    await expect(page.locator(".task-status")).toHaveText(/^(?:resuming|running|completed)$/u);
+    expect(await terminalStatus(page)).toBe("completed");
 
     await waitForReady(page);
     await page.getByRole("button", { name: "Generate" }).click();
-    await page.getByRole("textbox", { name: "Script" }).fill("fixture cancel and resume");
+    await page.getByRole("spinbutton", { name: "Scenes" }).fill("1");
+    await page.getByRole("textbox", { name: "Script" }).fill(
+      "[onepix-fixture-delay-once] Cancel and resume.",
+    );
+    const textCallsBeforeCancel = await capabilityOperationCount(
+      profilePath,
+      "text.generate",
+    );
     await page.getByRole("button", { name: "Create video" }).click();
-    await expect(page.getByText("Waiting for cancellation")).toBeVisible();
+    await expect(page.getByRole("button", { name: "Cancel task" })).toBeVisible();
+    await expect
+      .poll(() => capabilityOperationCount(profilePath, "text.generate"))
+      .toBeGreaterThan(textCallsBeforeCancel);
     await page.getByRole("button", { name: "Cancel task" }).click();
-    await expect(page.locator(".task-status")).toHaveText("interrupted");
+    await expect(page.locator(".task-status")).toHaveText("cancelled", {
+      timeout: 20_000,
+    });
+
+    await waitForReady(page);
+    await page.getByRole("spinbutton", { name: "Scenes" }).fill("1");
+    await page.getByRole("textbox", { name: "Script" }).fill(
+      "[onepix-fixture-delay-once] Interrupt and resume.",
+    );
+    const textCallsBeforeCrash = await capabilityOperationCount(
+      profilePath,
+      "text.generate",
+    );
+    await page.getByRole("button", { name: "Create video" }).click();
+    await expect
+      .poll(() => capabilityOperationCount(profilePath, "text.generate"))
+      .toBeGreaterThan(textCallsBeforeCrash);
+    await crashUtility(app);
+    await expect(page.locator(".task-status")).toHaveText("interrupted", {
+      timeout: 20_000,
+    });
+    await expect
+      .poll(async () => (await diagnostics(app)).utilityReady, {
+        timeout: 20_000,
+      })
+      .toBe(true);
     await page.getByRole("button", { name: "Resume task" }).click();
-    await expect(page.locator(".task-status")).toHaveText("completed");
+    await expect(page.locator(".task-status")).toHaveText(/^(?:resuming|running|completed)$/u);
+    expect(await terminalStatus(page)).toBe("completed");
     expect(await playableDuration(page)).toBeGreaterThan(0);
 
-    await electronApp.evaluate(({ BrowserWindow }) => {
-      BrowserWindow.getAllWindows()[0]?.setContentSize(390, 844);
-    });
-    await expect.poll(() => page.evaluate(() => window.innerWidth)).toBe(390);
+    await page.setViewportSize({ height: 844, width: 390 });
     const compactLayout = await layoutSnapshot(page);
     expect(compactLayout).toMatchObject({
       actionVisible: true,
@@ -199,37 +370,103 @@ test("runs the single-window Standard Quick Create desktop workflow", async ({},
 
     const visibleSurface = await page.evaluate(() => [
       document.body.textContent ?? "",
-      ...[...document.querySelectorAll<HTMLInputElement>("input")].map((input) => input.value),
+      ...[...document.querySelectorAll<HTMLInputElement>("input")].map(
+        (input) => input.value,
+      ),
     ].join("\n"));
-    expect(visibleSurface).not.toMatch(/\/(?:Users|private|tmp)\/|provider-secret/u);
-    const diagnostics = await electronApp.evaluate(({ BrowserWindow }) => {
-      const value = Reflect.get(globalThis, "__onePixQuickCreateDiagnostics") as {
-        prepareCount: number;
-        requests: Array<{ request: { input: { mode: string; split_mode?: string }; pipeline_id: string; pipeline_version: string }; taskId: string }>;
-        windows: number[];
-      };
-      return {
-        prepareCount: value.prepareCount,
-        requests: value.requests,
-        windowCount: BrowserWindow.getAllWindows().length,
-        windowId: BrowserWindow.getAllWindows()[0]?.id,
-      };
-    });
-    expect(diagnostics.windowCount).toBe(1);
-    expect(diagnostics.windowId).toBe(initialWindow);
-    expect(diagnostics.requests.map(({ request }) => request.input.mode)).toEqual([
+    expect(visibleSurface).not.toMatch(
+      /\/(?:Users|private|tmp)\/|provider-secret/u,
+    );
+
+    const snapshot = await diagnostics(app);
+    expect(snapshot.fixtureCapabilities).toBe(true);
+    expect(snapshot.fixtureDialogSelections).toBe(1);
+    expect(snapshot.windowId).toBe(initialWindow);
+    expect(snapshot.taskStarts.map(({ mode }) => mode)).toEqual([
       "generate",
       "fixed",
       "generate",
+      "generate",
     ]);
-    expect(diagnostics.requests[1]?.request.input.split_mode).toBe("paragraph");
-    for (const { request } of diagnostics.requests) {
-      expect(request.pipeline_id).toBe("standard");
-      expect(request.pipeline_version).toBe("1.0.0");
+    for (const start of snapshot.taskStarts) {
+      expect(start).toMatchObject({
+        pipelineId: "standard",
+        pipelineVersion: "1.0.0",
+        speechMode: "local",
+        visualProvider: null,
+      });
+    }
+    expect(
+      await app.evaluate(
+        ({ BrowserWindow }) =>
+          BrowserWindow.getAllWindows().filter((window) => window.isVisible()).length,
+      ),
+    ).toBe(1);
+
+    const resourceManifests = await filesNamed(profilePath, "task-resources.json");
+    expect(resourceManifests).toHaveLength(1);
+    const manifestText = await readFile(resourceManifests[0]!, "utf8");
+    expect(manifestText).not.toMatch(/\/(?:Users|private|tmp)\//u);
+    const manifest = JSON.parse(manifestText) as {
+      readonly resources: readonly {
+        readonly digest: string;
+        readonly display_name: string;
+        readonly id: string;
+        readonly task_id: string;
+      }[];
+    };
+    expect(manifest.resources).toHaveLength(1);
+    expect(manifest.resources[0]?.display_name).toBe("bgm.wav");
+    expect(manifest.resources[0]?.task_id).toBe(snapshot.taskStarts[0]?.taskId);
+
+    const auditText = await readFile(
+      join(profilePath, "onepix", "m4-fixture-capability-audit.jsonl"),
+      "utf8",
+    );
+    const audit = auditText.trim().split("\n").map(
+      (line) => JSON.parse(line) as CapabilityAudit,
+    );
+    expect(audit.length).toBeGreaterThan(0);
+    expect(new Set(audit.map(({ provider }) => provider))).toEqual(
+      new Set(["deterministic"]),
+    );
+    expect(audit.every(({ network, paid }) => !network && !paid)).toBe(true);
+    expect(audit.some(({ operation }) => operation === "text.generate")).toBe(true);
+    expect(audit.some(({ operation }) => operation === "image.generate")).toBe(true);
+
+    const utilityAuditText = await readFile(
+      join(profilePath, "onepix", "m4-fixture-utility-events.jsonl"),
+      "utf8",
+    );
+    expect(utilityAuditText).not.toMatch(
+      /\/(?:Users|private|tmp)\/|provider-secret/u,
+    );
+    const utilityEvents = utilityAuditText.trim().split("\n").map(
+      (line) => JSON.parse(line) as {
+        readonly event?: {
+          readonly event?: { readonly type?: string };
+          readonly kind?: string;
+        };
+        readonly task_id?: string;
+        readonly type?: string;
+      },
+    );
+    expect(utilityEvents.some(({ type }) => type === "render.requested")).toBe(true);
+    const pipelineEvents = utilityEvents.filter(
+      ({ event, type }) => type === "task.event" && event?.kind === "pipeline",
+    );
+    const pipelineEventTypes = pipelineEvents.map(
+      ({ event }) => event?.event?.type,
+    );
+    expect(pipelineEventTypes).toContain("pipeline.started");
+    expect(pipelineEventTypes).toContain("pipeline.resumed");
+    expect(pipelineEventTypes).toContain("pipeline.failed");
+    expect(pipelineEventTypes).toContain("pipeline.cancelled");
+    expect(pipelineEventTypes.filter((type) => type === "pipeline.completed")).toHaveLength(3);
+    for (const start of snapshot.taskStarts) {
+      expect(pipelineEvents.some(({ task_id }) => task_id === start.taskId)).toBe(true);
     }
   } finally {
     await electronApp?.close().catch(() => undefined);
-    await server?.close();
-    await rm(profilePath, { force: true, recursive: true });
   }
 });

@@ -1,7 +1,9 @@
 import { randomUUID } from "node:crypto";
+import { appendFileSync } from "node:fs";
 import { mkdir } from "node:fs/promises";
 import { join, normalize } from "node:path";
 
+import { standardInputSchema } from "@onepix/application";
 import {
   productIdentity,
   utilityCommandSchema,
@@ -91,6 +93,7 @@ import { PersistentSettingsService } from "./settings-service.js";
 import { UtilitySupervisor } from "./utility-supervisor.js";
 import { createNavigationRestoreController } from "./navigation-restore.js";
 import { createLogger } from "../shared/logging.js";
+import { readUtilityFixtureCapabilitySetting } from "../utility-execution-mode.js";
 
 const e2eMode = process.env.ONEPIX_E2E_TEST_MODE === "1";
 const utilityCrashKey = Symbol.for("onepix.e2e.crash-utility.v1");
@@ -98,7 +101,17 @@ const desktopDiagnosticsKey = Symbol.for("onepix.e2e.desktop-diagnostics.v1");
 
 const e2eNavigationState = {
   blockedNavigationUrls: [] as string[],
+  fixtureCapabilities: false,
+  fixtureDialogSelections: 0,
   restoreFailures: 0,
+  taskStarts: [] as Array<{
+    mode: string;
+    pipelineId: string;
+    pipelineVersion: string;
+    speechMode: string;
+    taskId: string;
+    visualProvider: string | null;
+  }>,
   trustedDocumentGeneration: 0,
 };
 
@@ -165,6 +178,12 @@ async function bootstrap(): Promise<void> {
   );
 
   const appRoot = normalize(app.getAppPath());
+  const fixtureCapabilities = readUtilityFixtureCapabilitySetting(
+    app.isPackaged ? "packaged" : "development",
+    process.env.ONEPIX_M4_FIXTURE_CAPABILITIES,
+  );
+  const m4E2eFixtures = e2eMode && fixtureCapabilities;
+  e2eNavigationState.fixtureCapabilities = m4E2eFixtures;
   const rendererRoot = await canonicalizeProtocolRoot(
     resolveRendererRoot(appRoot, app.isPackaged),
   );
@@ -186,6 +205,23 @@ async function bootstrap(): Promise<void> {
   const resourceImport = new ResourceImportService({
     dialog: {
       showOpenDialog: async (options) => {
+        if (m4E2eFixtures) {
+          e2eNavigationState.fixtureDialogSelections += 1;
+          return {
+            canceled: false,
+            filePaths: [
+              join(
+                appRoot,
+                "..",
+                "..",
+                "tests",
+                "fixtures",
+                "media",
+                "bgm.wav",
+              ),
+            ],
+          };
+        }
         const result = await dialog.showOpenDialog({
           filters: options.filters.map((filter) => ({
             extensions: [...filter.extensions],
@@ -310,6 +346,13 @@ async function bootstrap(): Promise<void> {
   });
   ownership.renderBridge = renderBridge;
   ownership.renderSubscription = supervisor.subscribe((event) => {
+    if (m4E2eFixtures) {
+      appendFileSync(
+        join(userDataRoot, "onepix", "m4-fixture-utility-events.jsonl"),
+        `${JSON.stringify(event)}\n`,
+        "utf8",
+      );
+    }
     if (event.type === "render.requested") {
       void renderBridge
         .handle(event)
@@ -355,7 +398,27 @@ async function bootstrap(): Promise<void> {
       clearTimeout: (handle) => clearTimeout(handle as NodeJS.Timeout),
       setTimeout: (callback, delayMs) => setTimeout(callback, delayMs),
     },
-    utility: supervisor,
+    utility: m4E2eFixtures
+      ? {
+          request(command) {
+            if (command.type === "task.start") {
+              const input = standardInputSchema.parse(command.input.input);
+              e2eNavigationState.taskStarts.push({
+                mode: input.mode,
+                pipelineId: command.input.pipeline_id,
+                pipelineVersion: command.input.pipeline_version,
+                speechMode: input.speech.mode,
+                taskId: command.task_id,
+                visualProvider: "provider_id" in input.visual
+                  ? input.visual.provider_id
+                  : null,
+              });
+            }
+            supervisor.request(command);
+          },
+          subscribe: (listener) => supervisor.subscribe(listener),
+        }
+      : supervisor,
     utilityHealth: { isReady: () => supervisor.isReady() },
   };
   ownership.ipc = registerIpcHandlers(ipcDependencies);
@@ -603,8 +666,19 @@ function snapshotDesktopDiagnostics(): {
   activeSenders: number;
   activeTaskSubscriptions: number;
   blockedNavigationUrls: string[];
+  fixtureCapabilities: boolean;
+  fixtureDialogSelections: number;
   restoreFailures: number;
+  taskStarts: readonly {
+    mode: string;
+    pipelineId: string;
+    pipelineVersion: string;
+    speechMode: string;
+    taskId: string;
+    visualProvider: string | null;
+  }[];
   trustedDocumentGeneration: number;
+  utilityReady: boolean;
   webContentsId: number | undefined;
   windowId: number | undefined;
 } {
@@ -616,8 +690,12 @@ function snapshotDesktopDiagnostics(): {
   return {
     ...ipc,
     blockedNavigationUrls: [...e2eNavigationState.blockedNavigationUrls],
+    fixtureCapabilities: e2eNavigationState.fixtureCapabilities,
+    fixtureDialogSelections: e2eNavigationState.fixtureDialogSelections,
     restoreFailures: e2eNavigationState.restoreFailures,
+    taskStarts: e2eNavigationState.taskStarts.map((start) => ({ ...start })),
     trustedDocumentGeneration: e2eNavigationState.trustedDocumentGeneration,
+    utilityReady: ownership.supervisor?.isReady() ?? false,
     webContentsId: window?.webContents.id,
     windowId: window?.id,
   };
@@ -763,7 +841,7 @@ function nextRequestId(): string {
 }
 
 function nextTaskId(): string {
-  return `task_${randomUUID().replaceAll("-", "_")}`;
+  return `task_${randomUUID().replaceAll("-", "").slice(0, 26)}`;
 }
 
 function shutdownCommand(): UtilityCommand {

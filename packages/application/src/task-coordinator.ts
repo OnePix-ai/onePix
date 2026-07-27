@@ -132,9 +132,10 @@ export class DefaultTaskCoordinator implements TaskCoordinator {
       throw inputError;
     }
     this.#active.add(parsedTaskId);
+    const resumable = { ...previous };
+    delete resumable.error;
     const running = parseRun({
-      ...previous,
-      error: undefined,
+      ...resumable,
       status: "running",
       updated_at: this.#clock.now().toISOString(),
     });

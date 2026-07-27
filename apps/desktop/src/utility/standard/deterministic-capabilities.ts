@@ -41,6 +41,7 @@ export interface DeterministicStandardCapabilityDependencies {
     nextArtifactId(): string;
     nextExternalTaskRef(): string;
   };
+  readonly onCall?: ((operation: string) => void) | undefined;
   readonly videoBytes: Uint8Array;
 }
 
@@ -141,19 +142,47 @@ export function createDeterministicStandardCapabilities(
     ];
   return Object.freeze({
     registrations: Object.freeze(registrations),
-    text: new DeterministicTextPort(),
+    text: new DeterministicTextPort(dependencies),
   });
 }
 
 class DeterministicTextPort implements TextGenerationPort {
-  async generate(requestValue: Parameters<TextGenerationPort["generate"]>[0]) {
+  readonly #delayedSources = new Set<string>();
+  readonly #dependencies: DeterministicStandardCapabilityDependencies;
+  readonly #failureAttempts = new Map<string, number>();
+
+  constructor(dependencies: DeterministicStandardCapabilityDependencies) {
+    this.#dependencies = dependencies;
+  }
+
+  async generate(
+    requestValue: Parameters<TextGenerationPort["generate"]>[0],
+    signal: AbortSignal,
+  ) {
     const request = textGenerationRequestSchema.parse(requestValue);
+    this.#dependencies.onCall?.("text.generate");
     const separator = request.prompt.indexOf("\n");
     const operation = request.prompt.slice(0, separator);
     const input = JSON.parse(request.prompt.slice(separator + 1)) as Record<
       string,
       unknown
     >;
+    const source = String(input.source_text ?? "");
+    if (source.includes("[onepix-fixture-fail-until-resume]")) {
+      const attempt = (this.#failureAttempts.get(source) ?? 0) + 1;
+      this.#failureAttempts.set(source, attempt);
+      if (attempt <= 3) {
+        throw new TypeError("Deterministic fixture failure");
+      }
+    }
+    if (
+      source.includes("[onepix-fixture-delay-once]") &&
+      !this.#delayedSources.has(source)
+    ) {
+      this.#delayedSources.add(source);
+      await cancellableDelay(1_500, signal);
+    }
+    throwIfAborted(signal);
     let response: unknown;
     if (operation === "STANDARD_NARRATIONS_V1") {
       const count = Number(input.n_scenes);
@@ -198,6 +227,7 @@ class DeterministicImagePort implements ImageGenerationPort {
     signal: AbortSignal,
   ) {
     const request = imageGenerationRequestSchema.parse(requestValue);
+    this.#dependencies.onCall?.("image.generate");
     throwIfAborted(signal);
     const png = new PNG({ height: request.height, width: request.width });
     const seed = createHash("sha256").update(request.prompt).digest();
@@ -241,6 +271,7 @@ class DeterministicVideoPort implements VideoGenerationPort {
     signal: AbortSignal,
   ) {
     const request = videoGenerationRequestSchema.parse(requestValue);
+    this.#dependencies.onCall?.("video.generate");
     throwIfAborted(signal);
     const artifact = await publish(
       this.#dependencies,
@@ -285,6 +316,7 @@ class DeterministicWorkflowPort implements WorkflowExecutionPort {
     signal: AbortSignal,
   ) {
     const request = workflowSubmitRequestSchema.parse(requestValue);
+    this.#dependencies.onCall?.("workflow.submit");
     throwIfAborted(signal);
     const externalRef = this.#dependencies.ids.nextExternalTaskRef();
     this.#requests.set(externalRef, request);
@@ -301,6 +333,7 @@ class DeterministicWorkflowPort implements WorkflowExecutionPort {
     signal: AbortSignal,
   ) {
     const request = workflowCollectRequestSchema.parse(requestValue);
+    this.#dependencies.onCall?.("workflow.collect");
     throwIfAborted(signal);
     const submitted = this.#requests.get(request.external_task_ref);
     if (
@@ -351,6 +384,7 @@ class DeterministicWorkflowPort implements WorkflowExecutionPort {
     signal: AbortSignal,
   ): Promise<void> {
     const request = workflowCancelRequestSchema.parse(requestValue);
+    this.#dependencies.onCall?.("workflow.cancel");
     throwIfAborted(signal);
     this.#requests.delete(request.external_task_ref);
   }
@@ -407,4 +441,24 @@ function throwIfAborted(signal: AbortSignal): void {
       ? signal.reason
       : new DOMException("Operation cancelled", "AbortError");
   }
+}
+
+function cancellableDelay(delayMs: number, signal: AbortSignal): Promise<void> {
+  throwIfAborted(signal);
+  return new Promise<void>((resolve, reject) => {
+    const timer = setTimeout(() => {
+      signal.removeEventListener("abort", onAbort);
+      resolve();
+    }, delayMs);
+    const onAbort = (): void => {
+      clearTimeout(timer);
+      signal.removeEventListener("abort", onAbort);
+      reject(
+        signal.reason instanceof Error
+          ? signal.reason
+          : new DOMException("Operation cancelled", "AbortError"),
+      );
+    };
+    signal.addEventListener("abort", onAbort, { once: true });
+  });
 }

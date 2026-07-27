@@ -64,6 +64,11 @@ export function TaskWorkspace({ api, utilityReady }: TaskWorkspaceProps): React.
     tryDispose(owner);
   }, [tryDispose]);
 
+  const releaseIntoFreshDocument = useCallback((owner: SubscriptionOwner) => {
+    releaseOwner(owner);
+    setPrepareCycle((value) => value + 1);
+  }, [releaseOwner]);
+
   useEffect(() => {
     mounted.current = true;
     return () => {
@@ -110,11 +115,14 @@ export function TaskWorkspace({ api, utilityReady }: TaskWorkspaceProps): React.
         : current?.warnings ?? [],
     };
     replaceActivity(next);
-    if (incoming === "completed" || incoming === "cancelled") {
-      releaseOwner(owner);
-      setPrepareCycle((value) => value + 1);
+    if (
+      incoming === "completed" ||
+      incoming === "cancelled" ||
+      (event.event_type === "failed" && event.error.retryable !== true)
+    ) {
+      releaseIntoFreshDocument(owner);
     }
-  }, [releaseOwner, replaceActivity]);
+  }, [releaseIntoFreshDocument, replaceActivity]);
 
   const onStarted = useCallback((taskId: string) => {
     if (!mounted.current) {
@@ -141,7 +149,7 @@ export function TaskWorkspace({ api, utilityReady }: TaskWorkspaceProps): React.
       owner.dispose = api.task.subscribe(taskId, (event) => receive(owner, event));
       tryDispose(owner);
     } catch {
-      releaseOwner(owner);
+      releaseIntoFreshDocument(owner);
       void api.task.cancel(taskId).catch(() => undefined);
       replaceActivity({
         action: "Task could not be started",
@@ -151,7 +159,7 @@ export function TaskWorkspace({ api, utilityReady }: TaskWorkspaceProps): React.
         warnings: [],
       });
     }
-  }, [api, receive, releaseOwner, replaceActivity, tryDispose]);
+  }, [api, receive, releaseIntoFreshDocument, releaseOwner, replaceActivity, tryDispose]);
 
   const cancel = useCallback(async () => {
     const owner = ownerRef.current;

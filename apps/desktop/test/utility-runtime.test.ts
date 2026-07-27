@@ -482,6 +482,48 @@ describe("createUtilityRuntime", () => {
     ]);
   });
 
+  it("queues resume behind the active task operation that persists its terminal run", async () => {
+    const port = new FakeUtilityPort();
+    const coordinator = new FakeCoordinator();
+    let settleStart: (() => void) | undefined;
+    coordinator.startOperation = () => new Promise<void>((resolve) => {
+      settleStart = resolve;
+    });
+    createUtilityRuntime(port, clock, { coordinator });
+    await settleBackground();
+
+    port.emit({
+      input: PIPELINE_REQUEST,
+      request_id: "request_start",
+      schema_version: 1,
+      task_id: "task_resume_race",
+      timestamp: "2026-07-11T12:00:00.000Z",
+      type: "task.start",
+    });
+    await settleBackground();
+    port.emit({
+      request_id: "request_resume",
+      schema_version: 1,
+      task_id: "task_resume_race",
+      timestamp: "2026-07-11T12:00:00.000Z",
+      type: "task.resume",
+    });
+    await settleBackground();
+
+    expect(coordinator.calls).toEqual([
+      "interruptAll",
+      "start:task_resume_race:asset-based@1.0.0",
+    ]);
+
+    settleStart?.();
+    await settleBackground();
+    expect(coordinator.calls).toEqual([
+      "interruptAll",
+      "start:task_resume_race:asset-based@1.0.0",
+      "resume:task_resume_race",
+    ]);
+  });
+
   it("uses media recovery as the single persisted startup interruption scan", async () => {
     const port = new FakeUtilityPort();
     const coordinator = new FakeCoordinator();

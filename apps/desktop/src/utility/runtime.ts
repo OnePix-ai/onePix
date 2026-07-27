@@ -375,10 +375,14 @@ export function createUtilityRuntime(
     requestId: string,
     taskId: TaskId,
     operation: () => Promise<void>,
+    waitForActive = false,
   ): void => {
-    const running = Promise.resolve()
+    const prior = waitForActive ? activeTasks.get(taskId) : undefined;
+    const running = (prior ?? Promise.resolve())
       .then(operation)
-      .catch(() => postTaskFailure(requestId, taskId))
+      .catch(() => {
+        postTaskFailure(requestId, taskId);
+      })
       .finally(() => {
         if (activeTasks.get(taskId) === running) {
           activeTasks.delete(taskId);
@@ -550,6 +554,7 @@ export function createUtilityRuntime(
             command.request_id,
             command.task_id,
             () => coordinator.resume(command.task_id),
+            true,
           );
         }
         return;

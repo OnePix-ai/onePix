@@ -1,9 +1,13 @@
 import { createHash, randomBytes } from "node:crypto";
-import { readFileSync } from "node:fs";
+import { appendFileSync, readFileSync } from "node:fs";
 import { isAbsolute, join, normalize } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 
-import { DefaultTaskCoordinator, type JsonValue } from "@onepix/application";
+import {
+  DefaultTaskCoordinator,
+  standardInputSchema,
+  type JsonValue,
+} from "@onepix/application";
 import {
   utilityEventSchema,
   type UtilityEvent,
@@ -172,6 +176,11 @@ const fixtureCapabilities = readUtilityFixtureCapabilitySetting(
   executionMode,
   process.env.ONEPIX_M4_FIXTURE_CAPABILITIES,
 );
+const fixtureCapabilityAuditPath = join(
+  userDataRoot,
+  "onepix",
+  "m4-fixture-capability-audit.jsonl",
+);
 const repositoryRoot = normalize(join(resourcesRoot, ".."));
 const ffmpegRuntimeResolver = new FfmpegRuntimeResolver();
 const standard = createUtilityStandardServices({
@@ -179,6 +188,18 @@ const standard = createUtilityStandardServices({
   bundleLoader,
   clock,
   fixtureCapabilities,
+  fixtureCapabilityAudit: fixtureCapabilities
+    ? (operation) => appendFileSync(
+        fixtureCapabilityAuditPath,
+        `${JSON.stringify({
+          network: false,
+          operation,
+          paid: false,
+          provider: "deterministic",
+        })}\n`,
+        "utf8",
+      )
+    : undefined,
   fixtureVideoBytes: fixtureCapabilities
     ? new Uint8Array(readFileSync(
         join(repositoryRoot, "tests", "fixtures", "media", "input.mp4"),
@@ -202,7 +223,15 @@ const standard = createUtilityStandardServices({
       : { isPackaged: false, repositoryRoot },
   ),
   speech,
-  taskStore,
+  taskStore: fixtureCapabilities
+    ? {
+        async saveMetadata() {
+          throw new Error("Fixture metadata persistence warning");
+        },
+        saveStoryboard: (taskId, value) =>
+          taskStore.saveStoryboard(taskId, value),
+      }
+    : taskStore,
   templateCatalog,
   templateRenderer,
   utilityRoot: mediaRoot,
@@ -234,7 +263,7 @@ const execution = new UtilityPipelineExecutionAdapter({
       run: async (request) => {
         const normalized = {
           ...request,
-          input: await standard.requests.create(request.input),
+          input: standardInputSchema.parse(request.input),
         };
         return runner.run(
           normalized as Parameters<PipelineRunner["run"]>[0],

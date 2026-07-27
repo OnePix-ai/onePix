@@ -92,6 +92,7 @@ export interface UtilityStandardServiceDependencies {
   readonly capabilities?: readonly UtilityStandardCapabilityRegistration[];
   readonly clock: Clock;
   readonly fixtureCapabilities: boolean;
+  readonly fixtureCapabilityAudit?: ((operation: string) => void) | undefined;
   readonly fixtureVideoBytes?: Uint8Array | undefined;
   readonly ids: UtilityStandardIds;
   readonly renderBridge: UtilityRenderBridgePort;
@@ -157,6 +158,7 @@ export function createUtilityStandardServices(
         artifactManifest,
         artifactStore: dependencies.artifactStore,
         ids: dependencies.ids,
+        onCall: dependencies.fixtureCapabilityAudit,
         videoBytes: new Uint8Array(dependencies.fixtureVideoBytes ?? []),
       })
     : undefined;

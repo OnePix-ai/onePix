@@ -268,7 +268,6 @@ export function QuickCreateForm({
         setBgm(undefined);
         setReferenceAudio(undefined);
         setRecoveryCycle((value) => value + 1);
-        setError("Task could not be started");
         onStartFailed();
       }
     } finally {

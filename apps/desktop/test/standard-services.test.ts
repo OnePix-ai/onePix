@@ -76,6 +76,7 @@ function memoryArtifacts(clock: Clock): ArtifactStore {
 }
 
 function utilityStandardFixture(options: {
+  readonly audit?: (operation: string) => void;
   readonly fixtureCapabilities: boolean;
   readonly text?: TextGenerationPort;
 } = { fixtureCapabilities: true }) {
@@ -121,6 +122,7 @@ function utilityStandardFixture(options: {
     },
     clock,
     fixtureCapabilities: options.fixtureCapabilities,
+    fixtureCapabilityAudit: options.audit,
     fixtureVideoBytes: new Uint8Array([0, 0, 0, 0]),
     ids: {
       nextArtifactId: () =>
@@ -261,6 +263,72 @@ describe("Utility Standard service assembly", () => {
         record.kind === left.artifact.kind
       ),
     ).toBe(true);
+  });
+
+  it("audits deterministic fixture calls without external or paid providers", async () => {
+    const operations: string[] = [];
+    const fixture = utilityStandardFixture({
+      audit: (operation) => operations.push(operation),
+      fixtureCapabilities: true,
+    });
+
+    await expect(fixture.services.content.title({
+      narrations: ["Safe narration."],
+      source_text: "Safe source.",
+      strategy: "automatic",
+    }, new AbortController().signal)).resolves.toBe("Safe source.");
+
+    expect(operations).toEqual(["text.generate"]);
+  });
+
+  it("holds fixture text failure through three retries and recovers on resume", async () => {
+    const fixture = utilityStandardFixture();
+    const request = {
+      narrations: ["Safe narration."],
+      source_text: "[onepix-fixture-fail-until-resume] Fixed failure.",
+      strategy: "automatic" as const,
+    };
+    for (let attempt = 0; attempt < 3; attempt += 1) {
+      await expect(
+        fixture.services.content.title(request, new AbortController().signal),
+      ).rejects.toEqual({
+        code: "PROVIDER_TRANSIENT",
+        message: "Text generation failed",
+        retryable: true,
+      });
+    }
+
+    await expect(
+      fixture.services.content.title(request, new AbortController().signal),
+    ).resolves.toContain("onepix-fixture");
+  });
+
+  it("makes the fixture delay cancellable without external work", async () => {
+    const fixture = utilityStandardFixture();
+    const controller = new AbortController();
+    const pending = fixture.services.content.title({
+      narrations: ["Safe narration."],
+      source_text: "[onepix-fixture-delay-once] Cancel and resume.",
+      strategy: "automatic",
+    }, controller.signal);
+    let settled = false;
+    void pending.then(
+      () => {
+        settled = true;
+      },
+      () => {
+        settled = true;
+      },
+    );
+    await new Promise<void>((resolve) => setTimeout(resolve, 25));
+    const settledBeforeAbort = settled;
+    controller.abort(new DOMException("cancel fixture", "AbortError"));
+
+    await expect(pending).rejects.toMatchObject({
+      code: "TASK_CANCELLED",
+      retryable: false,
+    });
+    expect(settledBeforeAbort).toBe(false);
   });
 
   it("maps capability failures without credential-bearing diagnostics", async () => {

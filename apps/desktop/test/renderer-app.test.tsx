@@ -384,7 +384,6 @@ describe("Standard Quick Create", () => {
     await waitFor(() => expect(harness.prepare).toHaveBeenCalledTimes(2));
     expect(screen.getAllByRole("alert").map((alert) => alert.textContent)).toEqual([
       "Task could not be started",
-      "Task could not be started",
     ]);
     await waitFor(() =>
       expect(screen.getByRole("button", { name: "Create video" })).not.toHaveProperty(
@@ -459,6 +458,73 @@ describe("Standard Quick Create", () => {
       PLAYBACK.url,
     );
     expect(workbench.harness.subscriptions[0]?.dispose).toHaveBeenCalledTimes(1);
+    workbench.unmount();
+  });
+
+  it("releases non-retryable failures into a fresh document and ignores stale events", async () => {
+    const workbench = renderWorkbench();
+    await readyForm();
+    await userEvent.type(screen.getByRole("textbox", { name: "Script" }), "Terminal failure.");
+    await userEvent.click(screen.getByRole("button", { name: "Create video" }));
+    const staleSubscription = workbench.harness.subscriptions[0]!;
+
+    emit(workbench.harness, {
+      action: "Pipeline failed",
+      error: {
+        code: "WORKFLOW_FAILED",
+        message: "Task execution failed permanently",
+        retryable: false,
+      },
+      event_type: "failed",
+      progress: 0.25,
+    });
+
+    await waitFor(() => expect(workbench.harness.prepare).toHaveBeenCalledTimes(2));
+    expect(staleSubscription.dispose).toHaveBeenCalledTimes(1);
+    expect(screen.getByRole("alert").textContent).toContain(
+      "Task execution failed permanently",
+    );
+    await waitFor(() =>
+      expect(screen.getByRole("button", { name: "Create video" })).not.toHaveProperty(
+        "disabled",
+        true,
+      ),
+    );
+
+    act(() => staleSubscription.listener({
+      action: "Late running event",
+      event_type: "progress",
+      progress: 0.9,
+    }));
+    expect(screen.queryByText("Late running event")).toBeNull();
+    expect(screen.getByRole("alert").textContent).toContain(
+      "Task execution failed permanently",
+    );
+    workbench.unmount();
+  });
+
+  it("re-prepares after subscription installation fails", async () => {
+    const harness = createApiHarness();
+    vi.spyOn(harness.api.task, "subscribe").mockImplementation(() => {
+      throw new Error("subscription unavailable");
+    });
+    const workbench = renderWorkbench(harness);
+    await readyForm();
+    await userEvent.type(screen.getByRole("textbox", { name: "Script" }), "Install owner.");
+
+    await userEvent.click(screen.getByRole("button", { name: "Create video" }));
+
+    await waitFor(() => expect(harness.cancel).toHaveBeenCalledWith("task_quick_a"));
+    await waitFor(() => expect(harness.prepare).toHaveBeenCalledTimes(2));
+    expect(screen.getAllByRole("alert").map((alert) => alert.textContent)).toEqual([
+      "Task could not be started",
+    ]);
+    await waitFor(() =>
+      expect(screen.getByRole("button", { name: "Create video" })).not.toHaveProperty(
+        "disabled",
+        true,
+      ),
+    );
     workbench.unmount();
   });
 

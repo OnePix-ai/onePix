@@ -501,13 +501,17 @@ class HandlerRegistration implements Registration {
           type: "task.start",
         });
         this.#requireActive();
-        this.#consumePrepared(entry, prepared);
-        this.#addSubscription(sender, frame, send, taskId, false);
+        let ownershipConsumed = false;
         try {
+          this.#consumePrepared(entry, prepared);
+          ownershipConsumed = true;
+          this.#addSubscription(sender, frame, send, taskId, false);
           this.#dependencies.utility.request(command);
         } catch (error) {
-          this.#removeTaskCapture(sender, taskId);
-          this.#scheduleResourceCleanup(taskId);
+          if (ownershipConsumed) {
+            this.#removeTaskCapture(sender, taskId);
+            this.#scheduleResourceCleanup(taskId);
+          }
           throw error;
         }
         return { task_id: taskId };

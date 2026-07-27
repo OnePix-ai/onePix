@@ -244,6 +244,7 @@ describe("DefaultTaskCoordinator", () => {
     await harness.coordinator.resume(TASK_ID);
     expect(harness.execution.resumes).toHaveLength(1);
     expect(harness.taskStore.saved.map(({ status }) => status)).toEqual(["running", "completed"]);
+    expect(harness.taskStore.saved[0]).not.toHaveProperty("error");
 
     harness.taskStore.runs.set("task_complete", {
       created_at: NOW,

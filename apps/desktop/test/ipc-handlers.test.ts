@@ -715,6 +715,43 @@ describe("registerIpcHandlers", () => {
     expect(harness.effects.resourceCleanup).toEqual(["task_1"]);
     expect(JSON.stringify(response)).not.toMatch(/private|secret/);
   });
+
+  it("reclaims a consumed resource set when task capture installation fails", async () => {
+    const harness = createHarness({ ready: true });
+    registerIpcHandlers(harness.dependencies);
+    await handlerFor(harness, ipcChannels.taskPrepare)(harness.event, {});
+    await handlerFor(harness, ipcChannels.resourceSelect)(harness.event, {
+      kind: "audio",
+      task_id: "task_1",
+    });
+    harness.senderLifecycle.destroyProbes.push(false, true);
+
+    const response = await handlerFor(harness, ipcChannels.taskStart)(
+      harness.event,
+      {
+        input: {
+          ...STANDARD_PIPELINE_REQUEST,
+          input: {
+            ...STANDARD_PIPELINE_REQUEST.input,
+            speech: {
+              ...STANDARD_PIPELINE_REQUEST.input.speech,
+              reference_audio: PREPARED_RESOURCE,
+            },
+          },
+        },
+        task_id: "task_1",
+      },
+    );
+    await settleIpc();
+
+    expect(response).toEqual({
+      error: { code: "M1_IPC_UNAVAILABLE", message: "Service unavailable" },
+      ok: false,
+    });
+    expect(harness.effects.resourceCleanup).toEqual(["task_1"]);
+    expect(harness.utility.commands).toEqual([]);
+  });
+
   it("lists only strict template summaries without requiring Utility readiness", async () => {
     const harness = createHarness();
     registerIpcHandlers(harness.dependencies);
