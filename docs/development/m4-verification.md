@@ -22,11 +22,12 @@ pnpm test:m4
 ```
 
 This command uses the frozen path array in `scripts/run-m4-tests.mjs`, invokes
-Vitest with `shell: false`, and installs process-local denials for Node
+the resolved pnpm JavaScript CLI through the native Node executable with
+`shell: false`, and installs process-local denials for Node
 HTTP/HTTPS, fetch, net, and DNS. Exact `localhost` lookup is resolved to the
 fixed loopback address for the Vitest runtime; every external hostname and
 network transport remains denied. The suite succeeds only when the aggregate
-external-I/O audit count is zero.
+external-I/O audit count is zero and the preload has reported readiness.
 
 Run ownership-scoped coverage:
 
@@ -35,6 +36,7 @@ pnpm test:m4:coverage
 ```
 
 The thresholds are lines 90%, statements 90%, functions 90%, and branches 85%.
+Coverage runs through the same fail-closed process denial and readiness audit.
 Coverage owns the M4 Standard/Batch application code, generation contracts,
 Standard pipeline and runner extension, Utility Standard and frame render
 services, task event projection, playback/resource import, and Quick Create.
@@ -58,6 +60,9 @@ to the full commit returned by `git rev-parse HEAD`. It runs, in order:
 6. `tests/e2e/quick-create.electron.spec.ts` with
    `ONEPIX_M4_FIXTURE_CAPABILITIES=1`.
 
+Every Node/Electron command has an independent denial audit. A missing preload,
+an invalid audit record, or any external-I/O attempt fails the command.
+
 During development only, an explicit dirty override is available:
 
 ```bash
@@ -75,8 +80,11 @@ pnpm test:m4:repeat
 
 The repeat gate captures one clean candidate, runs exactly 20 canonical
 attempts sequentially, stops at the first failure, and rejects any candidate
-change. It writes `repeat-summary.json` only after exactly 20 ordered PASS
-records exist for the same commit.
+change. Each attempt gets a fresh run nonce. Repeat deletes any stale attempt
+record before launch, validates the fresh timestamp and strict canonical
+schema, and recomputes all six command-log hashes. It writes
+`repeat-summary.json` only after exactly 20 ordered PASS records exist for the
+same commit.
 
 ## Evidence
 
@@ -89,7 +97,11 @@ test-results/m4/<candidate>/local/
 Canonical JSON records the exact candidate, platform and architecture,
 Node/pnpm versions, pinned Python identity, fixture catalog and Golden index
 SHA-256 values, command start/end times and exit statuses, and SHA-256 hashes
-for command logs. Repeat attempts use `attempt-01.json` through
+for command logs. Each canonical execution stores logs in
+`runs/<run-id>/`, then rechecks candidate identity and clean tracked state
+immediately before atomically publishing the final JSON. A new invocation
+invalidates any prior same-candidate final record before it starts. Repeat
+attempts use `attempt-01.json` through
 `attempt-20.json`; their ordered summary is `repeat-summary.json`.
 
 Absolute repository, Python environment, and temporary snapshot paths are

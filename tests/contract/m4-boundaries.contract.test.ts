@@ -1,6 +1,6 @@
-import { readFile, readdir, stat } from "node:fs/promises";
+import { mkdir, readFile, readdir, stat, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { mkdtemp, rm } from "node:fs/promises";
 
 import { afterEach, describe, expect, it } from "vitest";
@@ -29,9 +29,15 @@ import {
 // @ts-ignore Executable Node scripts intentionally have no declaration files.
 import { M4_TESTS, runM4Tests } from "../../scripts/run-m4-tests.mjs";
 // @ts-ignore Executable Node scripts intentionally have no declaration files.
+import { M4_COVERAGE_ARGS, runM4Coverage } from "../../scripts/run-m4-coverage.mjs";
+// @ts-ignore Executable Node scripts intentionally have no declaration files.
 import { M4_CANONICAL_COMMANDS, parseCanonicalArgs, runM4Canonical, writeJsonAtomic } from "../../scripts/run-m4-canonical.mjs";
 // @ts-ignore Executable Node scripts intentionally have no declaration files.
-import { runM4Repeat } from "../../scripts/run-m4-repeat.mjs";
+import { runM4Repeat, validateM4AttemptEvidence } from "../../scripts/run-m4-repeat.mjs";
+// @ts-ignore Executable Node scripts intentionally have no declaration files.
+import { resolvePnpmInvocation } from "../../scripts/m4-process.mjs";
+// @ts-ignore Executable Node scripts intentionally have no declaration files.
+import { verifyPythonSnapshot } from "../../scripts/run-m4-canonical.mjs";
 
 const candidate = "a".repeat(40);
 const roots: string[] = [];
@@ -56,6 +62,7 @@ async function temporaryRepository(): Promise<string> {
 
 function git(options: {
   readonly candidateAfter?: string;
+  readonly candidateChangeAt?: number;
   readonly dirty?: string;
   readonly dirtyAfter?: string;
 } = {}) {
@@ -65,9 +72,10 @@ function git(options: {
     const command = args.join(" ");
     if (command === "rev-parse HEAD") {
       candidateReads += 1;
-      return candidateReads === 1
-        ? candidate
-        : options.candidateAfter ?? candidate;
+      return options.candidateAfter !== undefined &&
+          candidateReads >= (options.candidateChangeAt ?? 2)
+        ? options.candidateAfter
+        : candidate;
     }
     if (command === "status --porcelain --untracked-files=no") {
       statusReads += 1;
@@ -81,6 +89,7 @@ function git(options: {
 
 function canonicalDependencies(repositoryRoot: string, overrides: {
   readonly candidateAfter?: string;
+  readonly candidateChangeAt?: number;
   readonly dirty?: string;
   readonly dirtyAfter?: string;
   readonly exitCode?: number;
@@ -111,8 +120,13 @@ function canonicalDependencies(repositoryRoot: string, overrides: {
     pythonIdentity: async () => ({
       commit: "848b054e4fae40dabc62ec58e960b573e83793ac",
       implementation: "python-0.3.0",
+      snapshot: "fixture-snapshot",
+      sourceTreeSha256: "e".repeat(64),
+      verifiedFiles: 1,
     }),
+    readAudit: async () => [{ kind: "ready", pid: 1 }],
     repositoryRoot,
+    runId: () => "run-fixture-0001",
     versions: async () => ({ node: "v24.4.1", pnpm: "11.7.0" }),
   };
 }
@@ -260,6 +274,28 @@ describe("M4 version, ownership, and architecture boundaries", () => {
 });
 
 describe("M4 focused runner", () => {
+  it("uses Node plus the resolved pnpm CLI on Windows without a shell", () => {
+    expect(resolvePnpmInvocation(["exec", "vitest"], {
+      execPath: "C:\\Program Files\\nodejs\\node.exe",
+      npmExecPath: "C:\\pnpm\\bin\\pnpm.cjs",
+      platform: "win32",
+    })).toEqual({
+      args: ["C:\\pnpm\\bin\\pnpm.cjs", "exec", "vitest"],
+      executable: "C:\\Program Files\\nodejs\\node.exe",
+    });
+  });
+
+  it("keeps every M4 runner free of Windows command shims", async () => {
+    for (const path of [
+      "scripts/run-m4-tests.mjs",
+      "scripts/run-m4-coverage.mjs",
+      "scripts/run-m4-canonical.mjs",
+      "scripts/run-m4-repeat.mjs",
+    ]) {
+      expect(await readFile(path, "utf8")).not.toContain("pnpm.cmd");
+    }
+  });
+
   it("freezes the exact reviewed test path list and spawns pnpm without a shell", async () => {
     expect(M4_TESTS).toEqual([
       "packages/application/test/capability.test.ts",
@@ -302,12 +338,23 @@ describe("M4 focused runner", () => {
           calls.push({ args, executable, options });
           return 0;
         },
+        pnpmInvocation: (args: readonly string[]) => ({
+          args: ["C:\\pnpm\\bin\\pnpm.cjs", ...args],
+          executable: "C:\\node.exe",
+        }),
+        readAudit: async () => [{ kind: "ready", pid: 1 }],
       }),
     ).resolves.toBe(0);
     expect(calls).toEqual([
       expect.objectContaining({
-        args: ["exec", "vitest", "run", ...M4_TESTS],
-        executable: process.platform === "win32" ? "pnpm.cmd" : "pnpm",
+        args: [
+          "C:\\pnpm\\bin\\pnpm.cjs",
+          "exec",
+          "vitest",
+          "run",
+          ...M4_TESTS,
+        ],
+        executable: "C:\\node.exe",
         options: expect.objectContaining({
           env: expect.objectContaining({
             ONEPIX_M4_NETWORK_AUDIT_FILE: expect.any(String),
@@ -324,14 +371,90 @@ describe("M4 focused runner", () => {
       runM4Tests({
         execute: async () => 0,
         prepareAudit: async () => undefined,
-        readAudit: async () => ["fetch"],
+        readAudit: async () => [
+          { kind: "ready", pid: 1 },
+          { boundary: "fetch", kind: "attempt", pid: 1 },
+        ],
         removeAudit: async () => undefined,
       }),
     ).rejects.toThrow(/external I\/O audit recorded 1 attempt/iu);
   });
+
+  it("fails closed when the process preload does not report readiness", async () => {
+    await expect(
+      runM4Tests({
+        execute: async () => 0,
+        prepareAudit: async () => undefined,
+        readAudit: async () => [],
+        removeAudit: async () => undefined,
+      }),
+    ).rejects.toThrow(/preload did not report readiness/iu);
+  });
+
+  it("runs ownership coverage through the same audited native invocation", async () => {
+    const calls: unknown[] = [];
+    await expect(runM4Coverage({
+      execute: async (executable: string, args: readonly string[], options: unknown) => {
+        calls.push({ args, executable, options });
+        return 0;
+      },
+      pnpmInvocation: (args: readonly string[]) => ({
+        args: ["C:\\pnpm\\bin\\pnpm.cjs", ...args],
+        executable: "C:\\node.exe",
+      }),
+      readAudit: async () => [{ kind: "ready", pid: 1 }],
+    })).resolves.toBe(0);
+    expect(M4_COVERAGE_ARGS).toEqual([
+      "exec",
+      "vitest",
+      "run",
+      "--config",
+      "vitest.m4-coverage.config.ts",
+    ]);
+    expect(calls).toEqual([expect.objectContaining({
+      args: ["C:\\pnpm\\bin\\pnpm.cjs", ...M4_COVERAGE_ARGS],
+      executable: "C:\\node.exe",
+    })]);
+  });
 });
 
 describe("M4 candidate-bound canonical evidence", () => {
+  it("injects the native pnpm resolver for canonical Windows commands", async () => {
+    const repositoryRoot = await temporaryRepository();
+    const pnpmArgs: Array<readonly string[]> = [];
+    const dependencies = canonicalDependencies(repositoryRoot);
+    await runM4Canonical({ allowDirty: false }, {
+      ...dependencies,
+      platform: "win32",
+      pnpmInvocation: (args: readonly string[]) => {
+        pnpmArgs.push(args);
+        return {
+          args: ["C:\\pnpm\\bin\\pnpm.cjs", ...args],
+          executable: "C:\\node.exe",
+        };
+      },
+    });
+    expect(pnpmArgs).toHaveLength(4);
+  });
+
+  it("rejects an extra file in the pinned Python snapshot", async () => {
+    const root = await temporaryRepository();
+    await writeFile(join(root, "expected.py"), "expected\n", "utf8");
+    await writeFile(join(root, "sitecustomize.py"), "raise RuntimeError\n", "utf8");
+    const expected = Buffer.from("expected\n");
+    const header = Buffer.from(`blob ${expected.length}\0`, "utf8");
+    const blob = (await import("node:crypto")).createHash("sha1")
+      .update(Buffer.concat([header, expected]))
+      .digest("hex");
+
+    await expect(
+      verifyPythonSnapshot(
+        root,
+        `100644 blob ${blob}\texpected.py\0`,
+      ),
+    ).rejects.toThrow(/unexpected path.*sitecustomize\.py/iu);
+  });
+
   it("accepts pnpm's literal argument separator and rejects unknown flags", () => {
     expect(
       parseCanonicalArgs(["--", "--allow-dirty", "--repeat-attempt", "3"]),
@@ -371,8 +494,17 @@ describe("M4 candidate-bound canonical evidence", () => {
     expect(result.commands).toHaveLength(6);
     expect(result.commands.every(({ exitCode }: { exitCode: number }) => exitCode === 0))
       .toBe(true);
+    expect(result.commands.slice(2).every((
+      command: { externalIoAttempts?: number; networkDenialReadyProcesses?: number },
+    ) =>
+      command.externalIoAttempts === 0 &&
+      command.networkDenialReadyProcesses === 1
+    )).toBe(true);
     expect(result.evidence.every(({ sha256 }: { sha256: string }) => /^[a-f0-9]{64}$/u.test(sha256)))
       .toBe(true);
+    expect(result.evidence.every(({ path }: { path: string }) =>
+      path.includes("/local/runs/run-fixture-0001/")
+    )).toBe(true);
 
     const evidenceDirectory = join(
       repositoryRoot,
@@ -429,6 +561,46 @@ describe("M4 candidate-bound canonical evidence", () => {
     ).rejects.toMatchObject({ code: "ENOENT" });
   });
 
+  it("invalidates a stale PASS and publishes the fresh failed rerun", async () => {
+    const repositoryRoot = await temporaryRepository();
+    const finalPath = join(
+      repositoryRoot,
+      "test-results",
+      "m4",
+      candidate,
+      "local",
+      "canonical.json",
+    );
+    await mkdir(dirname(finalPath), { recursive: true });
+    await writeFile(finalPath, JSON.stringify({ status: "PASS" }), "utf8");
+    const result = await runM4Canonical(
+      { allowDirty: false },
+      canonicalDependencies(repositoryRoot, { exitCode: 1 }),
+    );
+
+    expect(result.status).toBe("FAIL");
+    expect(JSON.parse(await readFile(finalPath, "utf8"))).toEqual(result);
+  });
+
+  it("rechecks candidate identity at the atomic publication boundary", async () => {
+    const repositoryRoot = await temporaryRepository();
+    await expect(runM4Canonical(
+      { allowDirty: false },
+      canonicalDependencies(repositoryRoot, {
+        candidateAfter: "b".repeat(40),
+        candidateChangeAt: 14,
+      }),
+    )).rejects.toThrow(/candidate changed/iu);
+    await expect(stat(join(
+      repositoryRoot,
+      "test-results",
+      "m4",
+      candidate,
+      "local",
+      "canonical.json",
+    ))).rejects.toMatchObject({ code: "ENOENT" });
+  });
+
   it("fails if a command dirties the tracked worktree", async () => {
     const repositoryRoot = await temporaryRepository();
     await expect(
@@ -467,14 +639,21 @@ describe("M4 strict repeat gate", () => {
     const summary = await runM4Repeat({
       git: git(),
       repositoryRoot,
-      runCanonical: async (attempt: number) => {
+      runCanonical: async (
+        attempt: number,
+        context: { readonly runId: string },
+      ) => {
         active += 1;
         peak = Math.max(peak, active);
         calls.push(attempt);
         await Promise.resolve();
         active -= 1;
-        return { candidate, status: "PASS" as const };
+        return { candidate, runId: context.runId, status: "PASS" as const };
       },
+      runId: (() => {
+        let value = 0;
+        return () => `run-fixture-${String(++value).padStart(4, "0")}`;
+      })(),
     });
 
     expect(calls).toEqual(Array.from({ length: 20 }, (_, index) => index + 1));
@@ -484,6 +663,7 @@ describe("M4 strict repeat gate", () => {
       Array.from({ length: 20 }, (_, index) => ({
         attempt: index + 1,
         candidate,
+        runId: `run-fixture-${String(index + 1).padStart(4, "0")}`,
         status: "PASS",
       })),
     );
@@ -496,10 +676,13 @@ describe("M4 strict repeat gate", () => {
       runM4Repeat({
         git: git(),
         repositoryRoot,
-        runCanonical: async (attempt: number) => {
+        runCanonical: async (
+          attempt: number,
+          context: { readonly runId: string },
+        ) => {
           calls.push(attempt);
           if (attempt === 3) throw new Error("attempt failed");
-          return { candidate, status: "PASS" as const };
+          return { candidate, runId: context.runId, status: "PASS" as const };
         },
       }),
     ).rejects.toThrow("attempt failed");
@@ -525,13 +708,86 @@ describe("M4 strict repeat gate", () => {
       runM4Repeat({
         git: git({ candidateAfter: "b".repeat(40) }),
         repositoryRoot,
-        runCanonical: async (attempt: number) => {
+        runCanonical: async (
+          attempt: number,
+          context: { readonly runId: string },
+        ) => {
           calls.push(attempt);
-          return { candidate, status: "PASS" as const };
+          return { candidate, runId: context.runId, status: "PASS" as const };
         },
       }),
     ).rejects.toThrow(/candidate changed/iu);
     expect(calls).toEqual([]);
+  });
+
+  it("rejects stale attempt files even when the canonical child exits zero", async () => {
+    const repositoryRoot = await temporaryRepository();
+    const attemptPath = join(
+      repositoryRoot,
+      "test-results",
+      "m4",
+      candidate,
+      "local",
+      "attempt-01.json",
+    );
+    await mkdir(dirname(attemptPath), { recursive: true });
+    await writeFile(attemptPath, JSON.stringify({
+      candidate,
+      runId: "stale-run",
+      status: "PASS",
+    }), "utf8");
+
+    await expect(runM4Repeat({
+      executeCanonical: async () => 0,
+      git: git(),
+      pnpmInvocation: (args: readonly string[]) => ({
+        args: ["pnpm.cjs", ...args],
+        executable: "node",
+      }),
+      repositoryRoot,
+      runId: () => "fresh-run-0001",
+    })).rejects.toThrow(/ENOENT/iu);
+    await expect(stat(attemptPath)).rejects.toMatchObject({ code: "ENOENT" });
+  });
+
+  it("validates strict attempt schema and every command evidence hash", async () => {
+    const repositoryRoot = await temporaryRepository();
+    const runId = "strict-run-0001";
+    await runM4Canonical(
+      { allowDirty: false, repeatAttempt: 1, runId },
+      canonicalDependencies(repositoryRoot),
+    );
+    const attemptPath = join(
+      repositoryRoot,
+      "test-results",
+      "m4",
+      candidate,
+      "local",
+      "attempt-01.json",
+    );
+    await expect(validateM4AttemptEvidence(attemptPath, {
+      attempt: 1,
+      candidate,
+      launchedAt: "2026-07-27T23:59:59.000Z",
+      repositoryRoot,
+      runId,
+    })).resolves.toMatchObject({ candidate, runId, status: "PASS" });
+
+    const attempt = JSON.parse(await readFile(attemptPath, "utf8")) as {
+      evidence: Array<{ path: string }>;
+    };
+    await writeFile(
+      join(repositoryRoot, attempt.evidence[0]!.path),
+      "mutated evidence\n",
+      "utf8",
+    );
+    await expect(validateM4AttemptEvidence(attemptPath, {
+      attempt: 1,
+      candidate,
+      launchedAt: "2026-07-27T23:59:59.000Z",
+      repositoryRoot,
+      runId,
+    })).rejects.toThrow(/hash mismatch/iu);
   });
 });
 

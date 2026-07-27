@@ -1,19 +1,10 @@
 import { spawn } from "node:child_process";
-import { randomUUID } from "node:crypto";
+import { fileURLToPath } from "node:url";
+
 import {
-  appendFileSync,
-} from "node:fs";
-import {
-  readFile,
-  rm,
-} from "node:fs/promises";
-import { createRequire } from "node:module";
-import { tmpdir } from "node:os";
-import { join } from "node:path";
-import {
-  fileURLToPath,
-  pathToFileURL,
-} from "node:url";
+  resolvePnpmInvocation,
+  runWithM4NetworkAudit,
+} from "./m4-process.mjs";
 
 export const M4_TESTS = Object.freeze([
   "packages/application/test/capability.test.ts",
@@ -59,124 +50,25 @@ function execute(executable, args, options) {
   });
 }
 
-function installProcessNetworkDenial(auditPath) {
-  const require = createRequire(import.meta.url);
-  const dns = require("node:dns");
-  const http = require("node:http");
-  const https = require("node:https");
-  const net = require("node:net");
-  const record = (boundary) => {
-    appendFileSync(
-      auditPath,
-      `${JSON.stringify({ boundary, pid: process.pid })}\n`,
-      "utf8",
-    );
-    throw new TypeError("External I/O forbidden by M4 gate");
-  };
-  const denied = (boundary) =>
-    function forbidden() {
-      return record(boundary);
-    };
-  const deniedAsync = (boundary) =>
-    async function forbiddenAsync() {
-      return record(boundary);
-    };
-  const deniedLookup = deniedAsync("dns.promises.lookup");
-
-  globalThis.fetch = denied("fetch");
-  http.request = denied("http.request");
-  http.get = denied("http.get");
-  https.request = denied("https.request");
-  https.get = denied("https.get");
-  net.connect = denied("net.connect");
-  net.createConnection = denied("net.createConnection");
-  dns.lookup = denied("dns.lookup");
-  dns.resolve = denied("dns.resolve");
-  dns.resolve4 = denied("dns.resolve4");
-  dns.resolve6 = denied("dns.resolve6");
-  dns.promises.lookup = async (hostname, options) => {
-    if (hostname === "localhost") {
-      return options !== null &&
-          typeof options === "object" &&
-          options.all === true
-        ? [{ address: "127.0.0.1", family: 4 }]
-        : { address: "127.0.0.1", family: 4 };
-    }
-    return deniedLookup();
-  };
-  dns.promises.resolve = deniedAsync("dns.promises.resolve");
-}
-
-const processAuditPath = process.env.ONEPIX_M4_NETWORK_AUDIT_FILE;
-if (processAuditPath !== undefined && processAuditPath !== "") {
-  installProcessNetworkDenial(processAuditPath);
-}
-
-async function readAudit(path) {
-  try {
-    return (await readFile(path, "utf8"))
-      .split("\n")
-      .filter(Boolean)
-      .map((line) => JSON.parse(line));
-  } catch (error) {
-    if (
-      error !== null &&
-      typeof error === "object" &&
-      "code" in error &&
-      error.code === "ENOENT"
-    ) {
-      return [];
-    }
-    throw error;
-  }
-}
-
 export async function runM4Tests(dependencies = {}) {
-  const executable = process.platform === "win32" ? "pnpm.cmd" : "pnpm";
-  const auditPath = dependencies.auditPath ??
-    join(tmpdir(), `onepix-m4-network-${process.pid}-${randomUUID()}.jsonl`);
-  const prepareAudit = dependencies.prepareAudit ??
-    (() => rm(auditPath, { force: true }));
-  const readAuditRecords = dependencies.readAudit ??
-    (() => readAudit(auditPath));
-  const removeAudit = dependencies.removeAudit ??
-    (() => rm(auditPath, { force: true }));
-  await prepareAudit();
-  const preload = `--import=${pathToFileURL(fileURLToPath(import.meta.url)).href}`;
-  const existingNodeOptions = process.env.NODE_OPTIONS?.trim();
-  const env = {
-    ...process.env,
-    NODE_OPTIONS: existingNodeOptions === undefined || existingNodeOptions === ""
-      ? preload
-      : `${existingNodeOptions} ${preload}`,
-    ONEPIX_M4_NETWORK_AUDIT_FILE: auditPath,
-  };
-  let exitCode;
-  let attempts;
-  try {
-    exitCode = await (
+  const commandArgs = ["exec", "vitest", "run", ...M4_TESTS];
+  const invocation = dependencies.pnpmInvocation?.(commandArgs) ??
+    resolvePnpmInvocation(commandArgs, dependencies);
+  const { audit, value: exitCode } = await runWithM4NetworkAudit(
+    (env) =>
       dependencies.execute?.(
-        executable,
-        ["exec", "vitest", "run", ...M4_TESTS],
+        invocation.executable,
+        invocation.args,
         { env, shell: false, stdio: "inherit" },
       ) ?? execute(
-        executable,
-        ["exec", "vitest", "run", ...M4_TESTS],
+        invocation.executable,
+        invocation.args,
         { env, shell: false, stdio: "inherit" },
-      )
-    );
-    attempts = await readAuditRecords();
-  } finally {
-    await removeAudit();
-  }
-  if (attempts.length !== 0) {
-    throw new Error(
-      `M4 external I/O audit recorded ${attempts.length} attempt${
-        attempts.length === 1 ? "" : "s"
-      }`,
-    );
-  }
+      ),
+    dependencies,
+  );
   console.log("M4 external I/O audit: 0");
+  console.log(`M4 network denial ready processes: ${audit.readyProcesses}`);
   return exitCode;
 }
 

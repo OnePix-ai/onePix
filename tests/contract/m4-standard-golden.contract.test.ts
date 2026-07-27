@@ -95,6 +95,47 @@ describe("M4 Python/TypeScript semantic Golden", () => {
     ).not.toEqual([]);
   });
 
+  it("binds generated Storyboard text and prompts to exact observed values", async () => {
+    const reviewed = await loadM4Golden("standard.generate.single");
+    const original = projectM4PythonSemantics(reviewed.golden);
+
+    for (const field of ["narration", "image_prompt"] as const) {
+      const mutation = structuredClone(reviewed.golden);
+      const storyboard = mutation.storyboard as Record<string, unknown>;
+      const frames = storyboard.frames as Array<Record<string, unknown>>;
+      frames[0]![field] = `mutated-${field}`;
+      expect(projectM4PythonSemantics(mutation).storyboard).not.toEqual(
+        original.storyboard,
+      );
+    }
+
+    const fixture = await runM4Fixture("standard.generate.single", { seed: 1 });
+    const actual = projectM4TypeScriptSemantics(fixture);
+    for (const field of ["narration", "image_prompt"] as const) {
+      const mutation = structuredClone(fixture);
+      const output = mutation.output as Record<string, unknown>;
+      const storyboard = output.storyboard as Record<string, unknown>;
+      const frames = storyboard.frames as Array<Record<string, unknown>>;
+      frames[0]![field] = `mutated-${field}`;
+      expect(projectM4TypeScriptSemantics(mutation).storyboard).not.toEqual(
+        actual.storyboard,
+      );
+    }
+  });
+
+  it("derives the Python seed from the reviewed Golden input", async () => {
+    const reviewed = await loadM4Golden("standard.generate.single");
+    const original = projectM4PythonSemantics(reviewed.golden);
+    const mutation = structuredClone(reviewed.golden);
+    const input = mutation.input as Record<string, unknown>;
+    const params = input.params as Record<string, unknown>;
+    params.seed = 2;
+
+    expect(projectM4PythonSemantics(mutation).metadata).not.toEqual(
+      original.metadata,
+    );
+  });
+
   it("binds RunningHub actions to cumulative source progress and Main projection", async () => {
     const fixture = await runM4Fixture("standard.runninghub.concurrent", { seed: 1 });
     const progress = Object.fromEntries(

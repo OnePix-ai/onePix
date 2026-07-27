@@ -36,7 +36,7 @@
     "test:m3:visual": "playwright test tests/visual/templates.electron.spec.ts",
     "test:m4": "node scripts/run-m4-tests.mjs",
     "test:m4:canonical": "node scripts/run-m4-canonical.mjs",
-    "test:m4:coverage": "vitest run --config vitest.m4-coverage.config.ts",
+    "test:m4:coverage": "node scripts/run-m4-coverage.mjs",
     "test:m4:repeat": "node scripts/run-m4-repeat.mjs",
     "test": "vitest run",
     "test:visual": "playwright test tests/visual/templates.electron.spec.ts",

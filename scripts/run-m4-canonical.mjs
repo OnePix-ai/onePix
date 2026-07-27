@@ -1,15 +1,23 @@
 import { spawn } from "node:child_process";
 import { createHash, randomUUID } from "node:crypto";
 import {
+  lstat,
   mkdir,
   readFile,
+  readdir,
   readlink,
   rename,
+  rm,
   writeFile,
 } from "node:fs/promises";
 import { arch as hostArch, platform as hostPlatform } from "node:os";
 import { basename, dirname, join, relative } from "node:path";
 import { fileURLToPath } from "node:url";
+
+import {
+  resolvePnpmInvocation,
+  runWithM4NetworkAudit,
+} from "./m4-process.mjs";
 
 const PINNED_PYTHON_COMMIT = "848b054e4fae40dabc62ec58e960b573e83793ac";
 const defaultRepositoryRoot = dirname(dirname(fileURLToPath(import.meta.url)));
@@ -89,7 +97,6 @@ function hash(value, algorithm = "sha256") {
 
 function commandExecutable(value, platform) {
   if (platform !== "win32") return value;
-  if (value === "pnpm") return "pnpm.cmd";
   if (value === "uv") return "uv.exe";
   return value;
 }
@@ -151,9 +158,10 @@ function sanitizeOutput(value, paths) {
 }
 
 async function defaultVersions(platform) {
+  const pnpm = resolvePnpmInvocation(["--version"], { platform });
   const result = await spawnCapture(
-    commandExecutable("pnpm", platform),
-    ["--version"],
+    pnpm.executable,
+    pnpm.args,
     { env: process.env, forward: false },
   );
   if (result.exitCode !== 0) throw new Error("Unable to read pnpm version");
@@ -201,6 +209,71 @@ function gitBlobHash(bytes) {
   );
 }
 
+async function snapshotEntries(root, prefix = "") {
+  const entries = [];
+  for (const entry of await readdir(join(root, prefix), { withFileTypes: true })) {
+    const path = prefix === "" ? entry.name : `${prefix}/${entry.name}`;
+    if (entry.isDirectory()) {
+      entries.push(...await snapshotEntries(root, path));
+      continue;
+    }
+    const stats = await lstat(join(root, path));
+    if (stats.isSymbolicLink()) {
+      entries.push({ mode: "120000", path });
+    } else if (stats.isFile()) {
+      entries.push({
+        mode: (stats.mode & 0o111) === 0 ? "100644" : "100755",
+        path,
+      });
+    } else {
+      throw new Error(`Pinned Python snapshot has unsupported path: ${path}`);
+    }
+  }
+  return entries.sort((left, right) => left.path.localeCompare(right.path));
+}
+
+export async function verifyPythonSnapshot(root, treeOutput) {
+  const expectedEntries = treeOutput.split("\0").filter(Boolean).map((entry) => {
+    const match = /^(\d{6}) blob ([a-f0-9]{40})\t(.+)$/u.exec(entry);
+    if (match === null) {
+      throw new Error(`Pinned Python tree has unsupported entry: ${entry}`);
+    }
+    return { mode: match[1], expected: match[2], path: match[3] };
+  }).sort((left, right) => left.path.localeCompare(right.path));
+  const actualEntries = await snapshotEntries(root);
+  const expectedByPath = new Map(expectedEntries.map((entry) => [entry.path, entry]));
+  const actualByPath = new Map(actualEntries.map((entry) => [entry.path, entry]));
+  for (const actual of actualEntries) {
+    const expected = expectedByPath.get(actual.path);
+    if (expected === undefined) {
+      throw new Error(`Pinned Python snapshot has unexpected path: ${actual.path}`);
+    }
+    if (actual.mode !== expected.mode) {
+      throw new Error(`Pinned Python snapshot mode differs at ${actual.path}`);
+    }
+  }
+  for (const expected of expectedEntries) {
+    if (!actualByPath.has(expected.path)) {
+      throw new Error(`Pinned Python snapshot is missing path: ${expected.path}`);
+    }
+  }
+  const identity = [];
+  for (const { mode, expected, path } of expectedEntries) {
+    const absolute = join(root, path);
+    const bytes = mode === "120000"
+      ? Buffer.from(await readlink(absolute), "utf8")
+      : await readFile(absolute);
+    if (gitBlobHash(bytes) !== expected) {
+      throw new Error(`Pinned Python snapshot differs at ${path}`);
+    }
+    identity.push(`${path}\0${expected}`);
+  }
+  if (identity.length === 0) {
+    throw new Error("Pinned Python snapshot has no verified files");
+  }
+  return identity;
+}
+
 async function defaultPythonIdentity(paths) {
   const tree = await spawnCapture(
     "git",
@@ -217,25 +290,10 @@ async function defaultPythonIdentity(paths) {
   if (tree.exitCode !== 0) {
     throw new Error("Pinned Python commit is unavailable");
   }
-  const entries = tree.output.split("\0").filter(Boolean);
-  const identity = [];
-  for (const entry of entries) {
-    const match = /^(\d{6}) blob ([a-f0-9]{40})\t(.+)$/u.exec(entry);
-    if (match === null) continue;
-    const [, mode, expected, path] = match;
-    const absolute = join(paths.pythonReferenceRoot, path);
-    const bytes = mode === "120000"
-      ? Buffer.from(await readlink(absolute), "utf8")
-      : await readFile(absolute);
-    const actual = gitBlobHash(bytes);
-    if (actual !== expected) {
-      throw new Error(`Pinned Python snapshot differs at ${path}`);
-    }
-    identity.push(`${path}\0${expected}`);
-  }
-  if (identity.length === 0) {
-    throw new Error("Pinned Python snapshot has no verified files");
-  }
+  const identity = await verifyPythonSnapshot(
+    paths.pythonReferenceRoot,
+    tree.output,
+  );
   return {
     commit: PINNED_PYTHON_COMMIT,
     implementation: "python-0.3.0",
@@ -249,11 +307,8 @@ function commandText(command) {
   return [command.executable, ...command.args].join(" ");
 }
 
-function evidenceName(attempt, commandIndex) {
-  const prefix = attempt === undefined
-    ? "canonical"
-    : `attempt-${String(attempt).padStart(2, "0")}`;
-  return `${prefix}.command-${String(commandIndex + 1).padStart(2, "0")}.log`;
+function evidenceName(commandIndex) {
+  return `command-${String(commandIndex + 1).padStart(2, "0")}.log`;
 }
 
 export async function writeJsonAtomic(path, value, operations = {}) {
@@ -263,8 +318,13 @@ export async function writeJsonAtomic(path, value, operations = {}) {
   );
   const write = operations.writeFile ?? writeFile;
   const move = operations.rename ?? rename;
-  await write(temporary, `${JSON.stringify(value, null, 2)}\n`, "utf8");
-  await move(temporary, path);
+  try {
+    await write(temporary, `${JSON.stringify(value, null, 2)}\n`, "utf8");
+    await operations.beforeRename?.();
+    await move(temporary, path);
+  } finally {
+    await (operations.remove ?? rm)(temporary, { force: true });
+  }
 }
 
 async function writeTextAtomic(path, value) {
@@ -316,6 +376,10 @@ export async function runM4Canonical(options = {}, dependencies = {}) {
   const git = dependencies.git ??
     ((args) => defaultGit(repositoryRoot, args));
   const clock = dependencies.clock ?? { now: () => new Date() };
+  const runId = options.runId ?? dependencies.runId?.() ?? randomUUID();
+  if (!/^[a-zA-Z0-9._-]{8,128}$/u.test(runId)) {
+    throw new TypeError("M4 canonical run ID is invalid");
+  }
   const execute = dependencies.execute ??
     ((executable, args, runOptions) =>
       spawnCapture(executable, args, {
@@ -326,6 +390,19 @@ export async function runM4Canonical(options = {}, dependencies = {}) {
   if (!/^[a-f0-9]{40}$/u.test(candidate)) {
     throw new Error("M4 candidate is not a full Git commit");
   }
+  const evidenceDirectory = join(
+    repositoryRoot,
+    "test-results",
+    "m4",
+    candidate,
+    "local",
+  );
+  const resultName = options.repeatAttempt === undefined
+    ? "canonical.json"
+    : `attempt-${String(options.repeatAttempt).padStart(2, "0")}.json`;
+  const resultPath = join(evidenceDirectory, resultName);
+  await mkdir(evidenceDirectory, { recursive: true });
+  await rm(resultPath, { force: true });
   const dirty = await git(["status", "--porcelain", "--untracked-files=no"]);
   if (dirty !== "" && options.allowDirty !== true) {
     throw new Error("M4 canonical gate rejects a dirty tracked worktree");
@@ -340,14 +417,9 @@ export async function runM4Canonical(options = {}, dependencies = {}) {
     throw new Error("M4 Python identity does not match the pinned commit");
   }
 
-  const evidenceDirectory = join(
-    repositoryRoot,
-    "test-results",
-    "m4",
-    candidate,
-    "local",
-  );
-  await mkdir(evidenceDirectory, { recursive: true });
+  const runDirectory = join(evidenceDirectory, "runs", runId);
+  await mkdir(dirname(runDirectory), { recursive: true });
+  await mkdir(runDirectory);
   const commandRecords = [];
   const evidence = [];
   let status = "PASS";
@@ -356,7 +428,10 @@ export async function runM4Canonical(options = {}, dependencies = {}) {
     await requireCandidate(git, candidate);
     const commandStartedAt = clock.now().toISOString();
     const args = command.args.map((value) => expand(value, paths));
-    const executable = commandExecutable(command.executable, platform);
+    const invocation = command.executable === "pnpm"
+      ? dependencies.pnpmInvocation?.(args) ??
+        resolvePnpmInvocation(args, { platform })
+      : { args, executable: commandExecutable(command.executable, platform) };
     const env = {
       ...process.env,
       ...(command.id.startsWith("python-")
@@ -370,8 +445,31 @@ export async function runM4Canonical(options = {}, dependencies = {}) {
         : {}),
     };
     let result;
+    let networkAudit;
     try {
-      result = await execute(executable, args, { env, shell: false });
+      if (command.executable === "pnpm") {
+        const audited = await runWithM4NetworkAudit(
+          (auditedEnv) => execute(
+            invocation.executable,
+            invocation.args,
+            { env: auditedEnv, shell: false },
+          ),
+          {
+            auditPath: join(
+              runDirectory,
+              `command-${String(index + 1).padStart(2, "0")}.audit.jsonl`,
+            ),
+            env,
+            prepareAudit: dependencies.prepareAudit,
+            readAudit: dependencies.readAudit,
+            removeAudit: dependencies.removeAudit,
+          },
+        );
+        result = audited.value;
+        networkAudit = audited.audit;
+      } else {
+        result = await execute(invocation.executable, invocation.args, { env, shell: false });
+      }
     } catch (error) {
       result = {
         exitCode: 1,
@@ -381,8 +479,8 @@ export async function runM4Canonical(options = {}, dependencies = {}) {
     await requireCandidate(git, candidate);
     if (options.allowDirty !== true) await requireCleanWorktree(git);
     const output = sanitizeOutput(result.output, paths);
-    const logName = evidenceName(options.repeatAttempt, index);
-    const logPath = join(evidenceDirectory, logName);
+    const logName = evidenceName(index);
+    const logPath = join(runDirectory, logName);
     const logText = `$ ${commandText(command)}\n${output}`;
     await writeTextAtomic(logPath, logText);
     const outputSha256 = hash(logText);
@@ -390,6 +488,12 @@ export async function runM4Canonical(options = {}, dependencies = {}) {
       completedAt: clock.now().toISOString(),
       exitCode: result.exitCode,
       id: command.id,
+      ...(networkAudit === undefined
+        ? {}
+        : {
+          externalIoAttempts: networkAudit.attempts,
+          networkDenialReadyProcesses: networkAudit.readyProcesses,
+        }),
       outputSha256,
       startedAt: commandStartedAt,
     });
@@ -419,6 +523,7 @@ export async function runM4Canonical(options = {}, dependencies = {}) {
     platform,
     pnpmVersion: versions.pnpm,
     python: pythonIdentity,
+    runId,
     ...(options.repeatAttempt === undefined
       ? {}
       : { repeatAttempt: options.repeatAttempt }),
@@ -427,16 +532,19 @@ export async function runM4Canonical(options = {}, dependencies = {}) {
     status,
     trusted: false,
   };
-  const resultName = options.repeatAttempt === undefined
-    ? "canonical.json"
-    : `attempt-${String(options.repeatAttempt).padStart(2, "0")}.json`;
-  await writeJsonAtomic(join(evidenceDirectory, resultName), result);
+  await writeJsonAtomic(resultPath, result, {
+    beforeRename: async () => {
+      await requireCandidate(git, candidate);
+      if (options.allowDirty !== true) await requireCleanWorktree(git);
+    },
+  });
   return result;
 }
 
 export function parseCanonicalArgs(args) {
   let allowDirty = false;
   let repeatAttempt;
+  let runId;
   for (let index = 0; index < args.length; index += 1) {
     const value = args[index];
     if (value === "--" && index === 0) {
@@ -456,9 +564,21 @@ export function parseCanonicalArgs(args) {
       index += 1;
       continue;
     }
+    if (value === "--run-id") {
+      runId = args[index + 1];
+      if (runId === undefined || !/^[a-zA-Z0-9._-]{8,128}$/u.test(runId)) {
+        throw new TypeError("M4 canonical run ID is invalid");
+      }
+      index += 1;
+      continue;
+    }
     throw new TypeError(`Unknown M4 canonical argument: ${value}`);
   }
-  return { allowDirty, repeatAttempt };
+  return {
+    allowDirty,
+    repeatAttempt,
+    ...(runId === undefined ? {} : { runId }),
+  };
 }
 
 if (process.argv[1] === fileURLToPath(import.meta.url)) {

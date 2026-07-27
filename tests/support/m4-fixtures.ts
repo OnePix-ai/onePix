@@ -1,6 +1,5 @@
 import { createHash } from "node:crypto";
 import { readFile } from "node:fs/promises";
-import { createRequire } from "node:module";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 
@@ -28,6 +27,9 @@ import {
   type StandardServices,
 } from "@onepix/pipelines";
 import { projectTaskActivity } from "@onepix/contracts";
+
+// @ts-ignore Executable Node scripts intentionally have no declaration files.
+import { createM4MemoryAudit, installM4NetworkDenial as installSharedM4NetworkDenial } from "../../scripts/m4-network-denial.mjs";
 
 import {
   normalizeM4Progress,
@@ -140,7 +142,6 @@ const goldenRoot = join(
 );
 const taskId = "task_01j00000000000000000000000" as TaskId;
 const now = "2026-07-28T00:00:00.000Z";
-const require = createRequire(import.meta.url);
 
 function sha256(value: Uint8Array): string {
   return createHash("sha256").update(value).digest("hex");
@@ -200,83 +201,11 @@ export async function loadM4Golden(value: string): Promise<M4Golden> {
 }
 
 export function createM4ExternalIoAudit(): M4ExternalIoAudit {
-  const attempts: string[] = [];
-  const audit: M4ExternalIoAudit = {
-    attempts,
-    get count() {
-      return attempts.length;
-    },
-    deny(boundary: string): never {
-      attempts.push(boundary);
-      throw new TypeError("External I/O forbidden by M4 gate");
-    },
-    providerTransport: {
-      async request(): Promise<never> {
-        return audit.deny("provider.transport");
-      },
-    },
-  };
-  return audit;
+  return createM4MemoryAudit() as M4ExternalIoAudit;
 }
 
 export function installM4NetworkDenial(audit: M4ExternalIoAudit): () => void {
-  const dns = require("node:dns") as typeof import("node:dns");
-  const http = require("node:http") as typeof import("node:http");
-  const https = require("node:https") as typeof import("node:https");
-  const net = require("node:net") as typeof import("node:net");
-  const originalFetch = globalThis.fetch;
-  const originals = {
-    dnsLookup: dns.lookup,
-    dnsResolve: dns.resolve,
-    dnsResolve4: dns.resolve4,
-    dnsResolve6: dns.resolve6,
-    dnsPromisesLookup: dns.promises.lookup,
-    dnsPromisesResolve: dns.promises.resolve,
-    httpGet: http.get,
-    httpRequest: http.request,
-    httpsGet: https.get,
-    httpsRequest: https.request,
-    netConnect: net.connect,
-    netCreateConnection: net.createConnection,
-  };
-  const denied = (boundary: string) =>
-    function forbidden(): never {
-      return audit.deny(boundary);
-    };
-  const deniedAsync = (boundary: string) =>
-    async function forbiddenAsync(): Promise<never> {
-      return audit.deny(boundary);
-    };
-
-  globalThis.fetch = denied("fetch") as typeof fetch;
-  http.request = denied("http.request") as typeof http.request;
-  http.get = denied("http.get") as typeof http.get;
-  https.request = denied("https.request") as typeof https.request;
-  https.get = denied("https.get") as typeof https.get;
-  net.connect = denied("net.connect") as typeof net.connect;
-  net.createConnection = denied("net.createConnection") as typeof net.createConnection;
-  dns.lookup = denied("dns.lookup") as unknown as typeof dns.lookup;
-  dns.resolve = denied("dns.resolve") as unknown as typeof dns.resolve;
-  dns.resolve4 = denied("dns.resolve4") as unknown as typeof dns.resolve4;
-  dns.resolve6 = denied("dns.resolve6") as unknown as typeof dns.resolve6;
-  dns.promises.lookup = deniedAsync("dns.promises.lookup") as typeof dns.promises.lookup;
-  dns.promises.resolve = deniedAsync("dns.promises.resolve") as typeof dns.promises.resolve;
-
-  return () => {
-    globalThis.fetch = originalFetch;
-    http.request = originals.httpRequest;
-    http.get = originals.httpGet;
-    https.request = originals.httpsRequest;
-    https.get = originals.httpsGet;
-    net.connect = originals.netConnect;
-    net.createConnection = originals.netCreateConnection;
-    dns.lookup = originals.dnsLookup;
-    dns.resolve = originals.dnsResolve;
-    dns.resolve4 = originals.dnsResolve4;
-    dns.resolve6 = originals.dnsResolve6;
-    dns.promises.lookup = originals.dnsPromisesLookup;
-    dns.promises.resolve = originals.dnsPromisesResolve;
-  };
+  return installSharedM4NetworkDenial(audit);
 }
 
 function scenarioCategory(id: M4ScenarioId): "image" | "static" | "video" {
@@ -400,7 +329,10 @@ function draftFor(id: M4ScenarioId): StandardDraftInputV1 {
   };
   const value = reviewed[id];
   if (value === undefined) throw new TypeError(`Scenario has no Standard draft: ${id}`);
-  return value as StandardDraftInputV1;
+  return {
+    ...(value as StandardDraftInputV1),
+    visual: { max_prompt_words: 60, min_prompt_words: 0 },
+  } as StandardDraftInputV1;
 }
 
 function audioProbe(duration: number): NormalizedProbe {
@@ -796,8 +728,7 @@ async function runStandard(
   const frameOneCompleted = new Promise<void>((resolve) => {
     frameOneComplete = resolve;
   });
-  const visualWords = (index: number) =>
-    `Fixture visual ${index + 1} ${Array.from({ length: 27 }, () => "detail").join(" ")}`;
+  const visualPrompt = (index: number) => `Fixture visual ${index + 1}`;
   const recordProgressCall = (
     call: string,
     stage: ServiceProgressEvidence["stage"],
@@ -912,7 +843,7 @@ async function runStandard(
     content: {
       async narrations() {
         serviceCalls.push("generate_narrations");
-        return ["Fixture generated narration with enough words"];
+        return ["Fixture generated narration"];
       },
       async title() {
         serviceCalls.push("generate_title");
@@ -920,7 +851,7 @@ async function runStandard(
       },
       async visualPrompts({ narrations }) {
         serviceCalls.push("visual_prompts");
-        return narrations.map((_item, index) => visualWords(index));
+        return narrations.map((_item, index) => visualPrompt(index));
       },
     },
     media: {
@@ -1410,12 +1341,11 @@ function canonicalStoryboard(
     ),
     frames: frames.map((frame) => ({
       index: requiredJson(frame.index, "Storyboard frame index"),
-      narration: id === "standard.generate.single"
-        ? "$GENERATED_NARRATION_1"
-        : requiredJson(frame.narration, "Storyboard narration"),
-      visual_prompt: frame.image_prompt === null
-        ? null
-        : `$GENERATED_VISUAL_${Number(frame.index) + 1}`,
+      narration: requiredJson(frame.narration, "Storyboard narration"),
+      visual_prompt: requiredJson(
+        frame.image_prompt,
+        "Storyboard visual prompt",
+      ),
     })),
     title: requiredJson(storyboard.title, "Storyboard title"),
     total_duration: requiredJson(
@@ -1450,12 +1380,11 @@ function typeScriptStoryboard(result: M4FixtureResult): JsonValue {
     ),
     frames: frames.map((frame) => ({
       index: requiredJson(frame.index, "TypeScript Storyboard frame index"),
-      narration: result.input?.mode === "generate"
-        ? "$GENERATED_NARRATION_1"
-        : requiredJson(frame.narration, "TypeScript Storyboard narration"),
-      visual_prompt: frame.image_prompt === null
-        ? null
-        : `$GENERATED_VISUAL_${Number(frame.index) + 1}`,
+      narration: requiredJson(frame.narration, "TypeScript Storyboard narration"),
+      visual_prompt: requiredJson(
+        frame.image_prompt,
+        "TypeScript Storyboard visual prompt",
+      ),
     })),
     title: requiredJson(storyboard.title, "TypeScript Storyboard title"),
     total_duration: requiredJson(
@@ -1518,6 +1447,16 @@ function canonicalMetadata(
     seed,
     status: requiredJson(metadata.status, "Standard status"),
   };
+}
+
+function pythonSeed(golden: GoldenManifest): number {
+  const input = object(golden.input, "Python Golden input");
+  const params = object(input.params, "Python Golden input params");
+  const seed = params.seed ?? 1;
+  if (typeof seed !== "number" || !Number.isSafeInteger(seed)) {
+    throw new TypeError("Python Golden seed is invalid");
+  }
+  return seed;
 }
 
 function typeScriptMetadata(result: M4FixtureResult): JsonObject {
@@ -1652,7 +1591,7 @@ export function projectM4PythonSemantics(value: GoldenManifest): JsonObject {
   }
   return {
     artifact_inventory: pythonInventory(value, id),
-    metadata: canonicalMetadata(metadata, 1),
+    metadata: canonicalMetadata(metadata, pythonSeed(value)),
     outcome: id === "batch.continue-after-failure"
       ? {
         failed_count: requiredJson(
