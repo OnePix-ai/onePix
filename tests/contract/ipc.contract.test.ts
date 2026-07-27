@@ -22,7 +22,12 @@ describe("desktop IPC contract exports", () => {
 
   it("keeps the task subscription event schema alongside its descriptor", () => {
     expect(ipcContract[ipcChannels.taskSubscribe].event?.safeParse({
-      event: { event_type: "frame_step", progress: 0.5 },
+      event: {
+        action: "produce assets",
+        event_type: "progress",
+        progress: 0.5,
+        stage: "produce_assets",
+      },
       task_id: "task_7f3e",
     }).success).toBe(true);
   });

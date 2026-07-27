@@ -218,14 +218,20 @@ describe("registerProtocolHandlers", () => {
     expect(await response.text()).toBe("2345");
   });
 
-  it("routes preview authorities through the exact preview handler without replacing media roots", async () => {
+  it("routes authorized media authorities through exact handlers without replacing media roots", async () => {
     const previewMediaHandler = vi.fn(async () =>
       new Response("verified-preview", {
         headers: { "Content-Type": "image/png" },
         status: 200,
       }),
     );
-    install({ previewMediaHandler });
+    const playbackMediaHandler = vi.fn(async () =>
+      new Response("verified-playback", {
+        headers: { "Content-Type": "video/mp4" },
+        status: 200,
+      }),
+    );
+    install({ playbackMediaHandler, previewMediaHandler });
 
     const preview = await request(
       "onepix-media",
@@ -235,10 +241,17 @@ describe("registerProtocolHandlers", () => {
       "onepix-media",
       "onepix-media://media-root/clip.mp4",
     );
+    const playback = await request(
+      "onepix-media",
+      `onepix-media://playback_01j00000000000000000000000/${"b".repeat(64)}.mp4`,
+    );
 
     expect(preview.status).toBe(200);
     expect(await preview.text()).toBe("verified-preview");
     expect(previewMediaHandler).toHaveBeenCalledTimes(1);
+    expect(playback.status).toBe(200);
+    expect(await playback.text()).toBe("verified-playback");
+    expect(playbackMediaHandler).toHaveBeenCalledTimes(1);
     expect(media.status).toBe(200);
     expect(await media.text()).toBe("0123456789");
   });

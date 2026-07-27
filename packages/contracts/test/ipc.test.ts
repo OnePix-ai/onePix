@@ -4,12 +4,149 @@ import {
   ipcErrorSchema,
   ipcChannels,
   ipcContract,
+  projectTaskActivity,
   progressEventSchema,
+  taskActivitySchema,
   type IpcRequest,
   type IpcResponse,
   utilityCommandSchema,
   utilityEventSchema,
 } from "../src/index.js";
+
+const PIPELINE_EVENT_BASE = {
+  schema_version: 1 as const,
+  sequence: 0,
+  timestamp: "2026-07-27T00:00:00.000Z",
+};
+
+describe("task activity projection", () => {
+  const completedPipelineEvent = {
+    ...PIPELINE_EVENT_BASE,
+    output: {
+      final_video: {
+        digest: "a".repeat(64),
+        id: "art_01j00000000000000000000000",
+        kind: "video",
+        schema_version: 1,
+        task_id: "task_01j00000000000000000000000",
+      },
+      warnings: [
+        {
+          code: "PERSISTENCE_WARNING",
+          message: "Task metadata could not be saved",
+          retryable: true,
+          target: "metadata",
+        },
+      ],
+    },
+    type: "pipeline.completed" as const,
+  };
+
+  it("retains strict completed output and reserves progress 1 for completion", () => {
+    expect(projectTaskActivity(completedPipelineEvent)).toMatchObject({
+      action: "Pipeline completed",
+      event_type: "completed",
+      output: completedPipelineEvent.output,
+      progress: 1,
+    });
+
+    const preterminalPipelineEvents = [
+      {
+        ...PIPELINE_EVENT_BASE,
+        pipeline_id: "standard",
+        pipeline_version: "1.0.0",
+        type: "pipeline.started" as const,
+      },
+      {
+        ...PIPELINE_EVENT_BASE,
+        stage: "finalize" as const,
+        type: "stage.completed" as const,
+      },
+      {
+        ...PIPELINE_EVENT_BASE,
+        error: {
+          code: "TASK_CANCELLED" as const,
+          message: "Task cancelled",
+          retryable: false,
+        },
+        type: "pipeline.cancelled" as const,
+      },
+    ];
+    for (const event of preterminalPipelineEvents) {
+      expect(projectTaskActivity(event)?.progress).toBeLessThanOrEqual(0.99);
+    }
+    expect(projectTaskActivity(preterminalPipelineEvents[1])).toMatchObject({
+      event_type: "progress",
+      progress: 0.99,
+      stage: "finalize",
+    });
+  });
+
+  it("projects relative progress monotonically across all eight Standard stages", () => {
+    const stages = [
+      "setup_environment",
+      "generate_content",
+      "determine_title",
+      "plan_visuals",
+      "initialize_storyboard",
+      "produce_assets",
+      "post_production",
+      "finalize",
+    ] as const;
+    const projected = stages.flatMap((stage, index) => [0, 0.5, 1].map((progress) =>
+      projectTaskActivity({
+        ...PIPELINE_EVENT_BASE,
+        progress,
+        sequence: index * 3 + progress * 2,
+        stage,
+        type: "stage.progress",
+      })?.progress,
+    ));
+
+    expect(projected).toEqual([...projected].sort((left, right) => left! - right!));
+    expect(projected.at(-1)).toBe(0.99);
+  });
+
+  it("retains only stable error fields and rejects hostile or extra event data", () => {
+    const failed = {
+      ...PIPELINE_EVENT_BASE,
+      error: {
+        code: "WORKFLOW_FAILED" as const,
+        message: "Task execution failed",
+        retryable: false,
+      },
+      type: "pipeline.failed" as const,
+    };
+    expect(projectTaskActivity(failed)).toEqual({
+      action: "Pipeline failed",
+      error: failed.error,
+      event_type: "failed",
+      progress: 0,
+    });
+    expect(projectTaskActivity({ ...failed, private_path: "/private/final.mp4" }))
+      .toBeUndefined();
+    expect(() => projectTaskActivity(Object.defineProperty({}, "type", {
+      get() {
+        throw new Error("hostile getter");
+      },
+    }))).not.toThrow();
+    expect(taskActivitySchema.safeParse({
+      ...projectTaskActivity(completedPipelineEvent),
+      output: { unsafe: undefined },
+    }).success).toBe(false);
+    expect(taskActivitySchema.safeParse({
+      action: "Pipeline completed",
+      event_type: "completed",
+      output: null,
+      progress: 0.99,
+    }).success).toBe(false);
+    expect(taskActivitySchema.safeParse({
+      action: "Pipeline started",
+      event_type: "running",
+      progress: 1,
+    }).success).toBe(false);
+  });
+});
 
 describe("ipcContract", () => {
   const template = {

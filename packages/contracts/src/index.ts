@@ -15,6 +15,11 @@ export {
 export { taskIdSchema, type TaskId } from "@onepix/domain";
 export { progressEventSchema, type ProgressEvent } from "./progress-event.js";
 export {
+  projectTaskActivity,
+  taskActivitySchema,
+  type TaskActivity,
+} from "./task-activity.js";
+export {
   previewCompletedPayloadSchema,
   previewCreateInputSchema,
   renderBridgeCompletedSchema,

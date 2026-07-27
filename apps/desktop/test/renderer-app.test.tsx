@@ -129,11 +129,40 @@ function deferred<Value>(): Deferred<Value> {
 }
 
 function taskEvent(
-  event_type: string,
+  event_type: TaskEvent["event_type"],
   progress: number,
   action = "Preparing media",
 ): TaskEvent {
-  return { action, event_type, progress };
+  switch (event_type) {
+    case "completed":
+      return { action, event_type, output: null, progress: 1 };
+    case "failed":
+      return {
+        action,
+        error: {
+          code: "WORKFLOW_FAILED",
+          message: "Task execution failed",
+          retryable: false,
+        },
+        event_type,
+        progress: Math.min(progress, 0.99),
+      };
+    case "cancelled":
+      return {
+        action,
+        error: {
+          code: "TASK_CANCELLED",
+          message: "Task cancelled",
+          retryable: false,
+        },
+        event_type,
+        progress: Math.min(progress, 0.99),
+      };
+    case "interrupted":
+    case "progress":
+    case "running":
+      return { action, event_type, progress: Math.min(progress, 0.99) };
+  }
 }
 
 function createApiHarness(overrides: Partial<ApiHarness> = {}): ApiHarness {

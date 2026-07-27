@@ -5,6 +5,7 @@ import {
   createOnePixApi,
   OnePixApiError,
   type IpcRendererPort,
+  type TaskActivity,
 } from "../src/preload/api.js";
 
 type PortListener = (value: unknown) => void;
@@ -445,7 +446,12 @@ describe("createOnePixApi", () => {
     const port = new FakeIpcRendererPort();
     const callback = vi.fn();
     const unsubscribe = createOnePixApi(port).task.subscribe("task_1", callback);
-    const event = { event_type: "frame_step", progress: 0.5 };
+    const event = {
+      action: "produce assets",
+      event_type: "progress",
+      progress: 0.5,
+      stage: "produce_assets",
+    };
 
     expect(() =>
       port.emit(
@@ -465,6 +471,48 @@ describe("createOnePixApi", () => {
     expect(callback).toHaveBeenCalledWith(event);
     expect(callback.mock.calls[0]).toHaveLength(1);
     unsubscribe();
+  });
+
+  it("queues and delivers inferred complete activity without losing output or playback", async () => {
+    const port = new FakeIpcRendererPort();
+    const handshake = deferred<unknown>();
+    port.invokePlans.push(handshake.promise);
+    const received: TaskActivity[] = [];
+    const dispose = createOnePixApi(port).task.subscribe("task_1", (event) => {
+      received.push(event);
+    });
+    const completed = {
+      action: "Pipeline completed",
+      event_type: "completed" as const,
+      output: {
+        final_video: { digest: "a".repeat(64) },
+        warnings: [{
+          code: "PERSISTENCE_WARNING",
+          message: "Task metadata could not be saved",
+          retryable: true,
+          target: "metadata",
+        }],
+      },
+      playback: {
+        digest: "a".repeat(64),
+        expires_at: "2026-07-27T00:30:00.000Z",
+        id: "playback_01j00000000000000000000000",
+        media_type: "video/mp4" as const,
+        schema_version: 1 as const,
+        task_id: "task_1",
+        url: `onepix-media://playback_01j00000000000000000000000/${"a".repeat(64)}.mp4`,
+      },
+      progress: 1 as const,
+    };
+
+    port.emit({ event: completed, task_id: "task_1" });
+    expect(received).toEqual([]);
+    handshake.resolve({ ok: true, value: { task_id: "task_1" } });
+    await settleBackground();
+
+    expect(received).toEqual([completed]);
+    expect(JSON.stringify(received)).not.toMatch(/\/private|authorization_handle/);
+    dispose();
   });
 
   it("disposes immediately while registration is pending, late-settling, or never-settling", async () => {

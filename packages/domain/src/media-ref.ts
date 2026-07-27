@@ -45,7 +45,31 @@ export const previewRefSchema = z
   .strict()
   .brand<"PreviewRef">();
 
+export const playbackRefSchema = z
+  .object({
+    digest: sha256Schema,
+    expires_at: isoDateTimeSchema,
+    id: z.string().regex(/^playback_[a-z0-9]{26}$/u),
+    media_type: z.literal("video/mp4"),
+    schema_version: z.literal(1),
+    task_id: taskIdSchema,
+    url: z.string(),
+  })
+  .strict()
+  .superRefine((reference, context) => {
+    const expected = `onepix-media://${reference.id}/${reference.digest}.mp4`;
+    if (reference.url !== expected) {
+      context.addIssue({
+        code: "custom",
+        message: "Playback URL must match the opaque playback identity",
+        path: ["url"],
+      });
+    }
+  })
+  .brand<"PlaybackRef">();
+
 export type ResourceRef = z.infer<typeof resourceRefSchema>;
 export type ArtifactRef = z.infer<typeof artifactRefSchema>;
 export type PreviewRef = z.infer<typeof previewRefSchema>;
+export type PlaybackRef = z.infer<typeof playbackRefSchema>;
 export type TemplateBundleRef = z.infer<typeof templateBundleRefSchema>;

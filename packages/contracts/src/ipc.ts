@@ -8,7 +8,7 @@ import {
 } from "@onepix/domain";
 import { renderCanvasSchema } from "@onepix/media";
 
-import { progressEventSchema } from "./progress-event.js";
+import { taskActivitySchema } from "./task-activity.js";
 
 export { taskIdSchema } from "@onepix/domain";
 
@@ -49,7 +49,7 @@ const taskStartRequestSchema = z
   .strict();
 const taskEventSchema = z
   .object({
-    event: progressEventSchema,
+    event: taskActivitySchema,
     task_id: taskIdSchema,
   })
   .strict();

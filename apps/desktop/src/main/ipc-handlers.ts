@@ -1,20 +1,25 @@
 import {
   ipcChannels,
   ipcContract,
+  projectTaskActivity,
+  taskActivitySchema,
   utilityCommandSchema,
   utilityEventSchema,
   type IpcChannel,
   type IpcRequest,
+  type TaskActivity,
   type TemplateSummary,
   type UtilityCommand,
+  type UtilityEvent,
 } from "@onepix/contracts";
 import {
-  pipelineStages,
+  playbackRefSchema,
+  type ArtifactRef,
   type PipelineRequestV1,
+  type PlaybackRef,
   type PreviewRef,
-  type ProgressEvent,
-  type TaskEventRecordV1,
 } from "@onepix/domain";
+import { standardOutputSchema } from "@onepix/pipelines";
 import {
   validateTemplateParameters,
   type TemplateParameterSchema,
@@ -26,6 +31,7 @@ import {
   type TrustedSenderSnapshot,
 } from "./sender-policy.js";
 import { sanitizeSettingsForRenderer } from "../shared/settings-sanitizer.js";
+import type { ActivePlaybackAccess } from "./protocols/playback-protocol.js";
 
 type Dispose = () => void;
 
@@ -67,6 +73,17 @@ export interface IpcHandlerDependencies {
   ipcMain: IpcMainAdapter;
   nextRequestId(): string;
   nextTaskId(): string;
+  playbackAccess: {
+    authorize(
+      artifact: ArtifactRef,
+      path: string,
+      ownerTaskId: string,
+    ): Promise<{
+      readonly access: ActivePlaybackAccess;
+      readonly playback: PlaybackRef;
+    }>;
+    revoke(access: ActivePlaybackAccess): void;
+  };
   previewAccess: {
     authorize(preview: PreviewRef): Promise<void>;
     revoke(previewId: string): void;
@@ -100,6 +117,7 @@ interface SenderEntry {
   active: boolean;
   readonly frame: TrustedSenderSnapshot;
   pendingPreview: PendingPreview | undefined;
+  readonly playbackAccesses: Map<string, ActivePlaybackAccess>;
   readonly pendingTaskEvents: Map<string, unknown[]>;
   readonly readyTasks: Set<string>;
   readonly send: (channel: string, value: unknown) => void;
@@ -202,6 +220,11 @@ class HandlerRegistration implements Registration {
   readonly #dependencies: IpcHandlerDependencies;
   readonly #entries = new Map<IpcSender, SenderEntry>();
   readonly #pendingPreviews = new Map<string, PendingPreview>();
+  readonly #taskQueues = new Map<string, Promise<void>>();
+  readonly #terminalTasks = new Map<
+    string,
+    "cancelled" | "completed" | "failed"
+  >();
   readonly #routes = new Map<IpcChannel, IpcHandler>();
   #templateCatalogPromise: Promise<readonly TemplateSummary[]> | undefined;
   #active = false;
@@ -316,6 +339,7 @@ class HandlerRegistration implements Registration {
       frame,
       pendingPreview: undefined,
       pendingTaskEvents: new Map(),
+      playbackAccesses: new Map(),
       readyTasks: new Set(),
       send,
       sender,
@@ -385,6 +409,8 @@ class HandlerRegistration implements Registration {
     for (const entry of [...this.#entries.values()]) {
       this.#invalidateEntry(entry);
     }
+    this.#taskQueues.clear();
+    this.#terminalTasks.clear();
     const unsubscribe = this.#utilityUnsubscribe;
     this.#utilityUnsubscribe = undefined;
     if (unsubscribe !== undefined) {
@@ -540,9 +566,19 @@ class HandlerRegistration implements Registration {
     if (pendingPreview !== undefined) {
       this.#cancelPreview(pendingPreview, false);
     }
+    const taskIds = [...entry.tasks];
     entry.tasks.clear();
     entry.readyTasks.clear();
     entry.pendingTaskEvents.clear();
+    for (const access of entry.playbackAccesses.values()) {
+      this.#revokePlayback(access);
+    }
+    entry.playbackAccesses.clear();
+    for (const taskId of taskIds) {
+      if (!this.#hasTaskOwner(taskId)) {
+        this.#terminalTasks.delete(taskId);
+      }
+    }
     const disposers = entry.disposers;
     entry.disposers = [];
     for (const disposer of disposers.reverse()) {
@@ -558,6 +594,14 @@ class HandlerRegistration implements Registration {
     entry.tasks.delete(taskId);
     entry.readyTasks.delete(taskId);
     entry.pendingTaskEvents.delete(taskId);
+    const playback = entry.playbackAccesses.get(taskId);
+    if (playback !== undefined) {
+      entry.playbackAccesses.delete(taskId);
+      this.#revokePlayback(playback);
+    }
+    if (!this.#hasTaskOwner(taskId)) {
+      this.#terminalTasks.delete(taskId);
+    }
     if (entry.tasks.size === 0) {
       this.#invalidateEntry(entry);
     }
@@ -642,55 +686,192 @@ class HandlerRegistration implements Registration {
         }
       }
     }
-    const projected = parsed.data.type === "task.event"
-      ? projectTaskEvent(parsed.data.event)
-      : parsed.data.type === "task.failed"
-        ? { action: "Task failed", event_type: "failed", progress: 0 }
-        : {
+    const taskEvent = parsed.data;
+    if (!this.#hasTaskOwner(taskEvent.task_id)) {
+      return;
+    }
+    this.#enqueueTaskEvent(taskEvent.task_id, () =>
+      this.#publishTaskEvent(taskEvent));
+  }
+
+  #enqueueTaskEvent(taskId: string, publish: () => Promise<void>): void {
+    const previous = this.#taskQueues.get(taskId) ?? Promise.resolve();
+    const next = previous.then(publish, publish).catch(() => undefined);
+    this.#taskQueues.set(taskId, next);
+    void next.then(() => {
+      if (this.#taskQueues.get(taskId) === next) {
+        this.#taskQueues.delete(taskId);
+        if (!this.#hasTaskOwner(taskId)) {
+          this.#terminalTasks.delete(taskId);
+        }
+      }
+    });
+  }
+
+  #hasTaskOwner(taskId: string): boolean {
+    return [...this.#entries.values()].some((entry) =>
+      entry.active && entry.tasks.has(taskId));
+  }
+
+  async #publishTaskEvent(
+    utilityEvent: Extract<
+      UtilityEvent,
+      { type: "task.event" | "task.failed" | "task.interrupted" }
+    >,
+  ): Promise<void> {
+    if (!this.#active) {
+      return;
+    }
+    const projected = utilityEvent.type === "task.event"
+      ? utilityEvent.event.kind === "pipeline"
+        ? projectTaskActivity(utilityEvent.event.event)
+        : undefined
+      : utilityEvent.type === "task.failed"
+        ? taskActivitySchema.parse({
+          action: "Task failed",
+          error: utilityEvent.error,
+          event_type: "failed",
+          progress: 0,
+        })
+        : taskActivitySchema.parse({
           action: "Utility restarting",
           event_type: "interrupted",
           progress: 0,
-        };
+        });
     if (projected === undefined) {
       return;
     }
-    const eventValue = {
-      event: projected,
-      task_id: parsed.data.task_id,
-    };
+
+    const terminal = terminalKind(projected);
+    const currentTerminal = this.#terminalTasks.get(utilityEvent.task_id);
+    if (
+      currentTerminal !== undefined &&
+      !(currentTerminal === "completed" && terminal === "completed")
+    ) {
+      return;
+    }
+    if (terminal !== undefined) {
+      this.#terminalTasks.set(utilityEvent.task_id, terminal);
+    }
+
+    for (const entry of [...this.#entries.values()]) {
+      if (!this.#entryCanReceive(entry, utilityEvent.task_id)) {
+        continue;
+      }
+      const activity = projected.event_type === "completed"
+        ? await this.#completedActivityFor(entry, utilityEvent.task_id, projected)
+        : projected;
+      if (
+        activity === undefined ||
+        !this.#entryCanReceive(entry, utilityEvent.task_id)
+      ) {
+        continue;
+      }
+      this.#deliverTaskActivity(entry, utilityEvent.task_id, activity);
+    }
+  }
+
+  async #completedActivityFor(
+    entry: SenderEntry,
+    taskId: string,
+    activity: Extract<TaskActivity, { event_type: "completed" }>,
+  ): Promise<TaskActivity | undefined> {
+    const previous = entry.playbackAccesses.get(taskId);
+    if (previous !== undefined) {
+      entry.playbackAccesses.delete(taskId);
+      this.#revokePlayback(previous);
+    }
+
+    let authorized:
+      | { readonly access: ActivePlaybackAccess; readonly playback: PlaybackRef }
+      | undefined;
+    try {
+      const output = standardOutputSchema.parse(activity.output);
+      if (output.task_id !== taskId) {
+        throw new Error("Task mismatch");
+      }
+      const finalItems = output.inventory.filter((item) =>
+        item.operation === "final" &&
+        item.path === output.storyboard.final_video_path &&
+        sameArtifact(item.artifact, output.final_video) &&
+        item.size_bytes === output.size_bytes
+      );
+      if (finalItems.length !== 1) {
+        throw new Error("Final artifact mismatch");
+      }
+      authorized = await this.#dependencies.playbackAccess.authorize(
+        output.final_video,
+        finalItems[0]!.path,
+        taskId,
+      );
+      const playback = playbackRefSchema.parse(authorized.playback);
+      if (
+        playback.task_id !== taskId ||
+        playback.digest !== output.final_video.digest
+      ) {
+        throw new Error("Playback mismatch");
+      }
+      if (!this.#entryCanReceive(entry, taskId)) {
+        this.#revokePlayback(authorized.access);
+        return undefined;
+      }
+      const parsed = taskActivitySchema.safeParse({ ...activity, playback });
+      if (!parsed.success) {
+        this.#revokePlayback(authorized.access);
+        return activity;
+      }
+      entry.playbackAccesses.set(taskId, authorized.access);
+      return parsed.data;
+    } catch {
+      if (authorized !== undefined) {
+        this.#revokePlayback(authorized.access);
+      }
+      return activity;
+    }
+  }
+
+  #deliverTaskActivity(
+    entry: SenderEntry,
+    taskId: string,
+    activity: TaskActivity,
+  ): void {
+    const eventValue = { event: activity, task_id: taskId };
     const eventSchema = ipcContract[ipcChannels.taskSubscribe].event;
     if (eventSchema === undefined || !eventSchema.safeParse(eventValue).success) {
       return;
     }
+    if (!entry.readyTasks.has(taskId)) {
+      const pending = entry.pendingTaskEvents.get(taskId) ?? [];
+      pending.push(eventValue);
+      if (pending.length > MAX_PENDING_TASK_EVENTS) {
+        pending.shift();
+      }
+      entry.pendingTaskEvents.set(taskId, pending);
+      return;
+    }
+    try {
+      entry.send(ipcChannels.taskSubscribe, eventValue);
+    } catch {
+      this.#invalidateEntry(entry);
+    }
+  }
 
-    for (const entry of [...this.#entries.values()]) {
-      if (!this.#active || !entry.active || !entry.tasks.has(parsed.data.task_id)) {
-        continue;
-      }
-      let destroyed = true;
-      try {
-        destroyed = this.#dependencies.senderLifecycle.isDestroyed(entry.sender);
-      } catch {
-        // A lifecycle adapter failure invalidates the sender entry.
-      }
-      if (destroyed || !this.#isCurrentFrame(entry.frame)) {
-        this.#invalidateEntry(entry);
-        continue;
-      }
-      if (!entry.readyTasks.has(parsed.data.task_id)) {
-        const pending = entry.pendingTaskEvents.get(parsed.data.task_id) ?? [];
-        pending.push(eventValue);
-        if (pending.length > MAX_PENDING_TASK_EVENTS) {
-          pending.shift();
-        }
-        entry.pendingTaskEvents.set(parsed.data.task_id, pending);
-        continue;
-      }
-      try {
-        entry.send(ipcChannels.taskSubscribe, eventValue);
-      } catch {
-        this.#invalidateEntry(entry);
-      }
+  #entryCanReceive(entry: SenderEntry, taskId: string): boolean {
+    if (!this.#active || !entry.active || !entry.tasks.has(taskId)) {
+      return false;
+    }
+    if (this.#isSenderDestroyed(entry.sender) || !this.#isCurrentFrame(entry.frame)) {
+      this.#invalidateEntry(entry);
+      return false;
+    }
+    return true;
+  }
+
+  #revokePlayback(access: ActivePlaybackAccess): void {
+    try {
+      this.#dependencies.playbackAccess.revoke(access);
+    } catch {
+      // Playback remains bounded by its absolute registry expiry.
     }
   }
 
@@ -1005,40 +1186,27 @@ class HandlerRegistration implements Registration {
   }
 }
 
-function projectTaskEvent(record: TaskEventRecordV1): ProgressEvent | undefined {
-  if (record.kind !== "pipeline") {
-    return undefined;
+function terminalKind(
+  activity: TaskActivity,
+): "cancelled" | "completed" | "failed" | undefined {
+  switch (activity.event_type) {
+    case "cancelled":
+    case "completed":
+    case "failed":
+      return activity.event_type;
+    case "interrupted":
+    case "progress":
+    case "running":
+      return undefined;
   }
-  const event = record.event;
-  switch (event.type) {
-    case "pipeline.started":
-      return { action: "Pipeline started", event_type: "running", progress: 0 };
-    case "pipeline.resumed":
-      return { action: "Pipeline resumed", event_type: "running", progress: 0 };
-    case "pipeline.completed":
-      return { action: "Pipeline completed", event_type: "completed", progress: 1 };
-    case "pipeline.failed":
-      return { action: "Pipeline failed", event_type: "failed", progress: 0 };
-    case "pipeline.cancelled":
-      return { action: "Pipeline cancelled", event_type: "cancelled", progress: 0 };
-    case "stage.started":
-    case "stage.completed":
-    case "stage.progress": {
-      const stageIndex = pipelineStages.indexOf(event.stage);
-      const stageProgress = event.type === "stage.completed"
-        ? 1
-        : event.type === "stage.progress"
-          ? event.progress
-          : 0;
-      return {
-        action: event.type === "stage.progress" && event.detail !== undefined
-          ? event.detail
-          : event.stage.replaceAll("_", " "),
-        event_type: "progress",
-        progress: (stageIndex + stageProgress) / pipelineStages.length,
-      };
-    }
-  }
+}
+
+function sameArtifact(left: ArtifactRef, right: ArtifactRef): boolean {
+  return left.digest === right.digest &&
+    left.id === right.id &&
+    left.kind === right.kind &&
+    left.schema_version === right.schema_version &&
+    left.task_id === right.task_id;
 }
 
 function canonicalJson(value: unknown): string {

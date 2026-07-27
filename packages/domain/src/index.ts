@@ -26,11 +26,13 @@ export {
 } from "./ids.js";
 export {
   artifactRefSchema,
+  playbackRefSchema,
   previewRefSchema,
   resourceRefSchema,
   sha256Schema,
   templateBundleRefSchema,
   type ArtifactRef,
+  type PlaybackRef,
   type PreviewRef,
   type ResourceRef,
   type TemplateBundleRef,

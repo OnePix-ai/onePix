@@ -4,6 +4,7 @@ import {
   type IpcChannel,
   type IpcRequest,
   type IpcResponse,
+  type TaskActivity,
 } from "@onepix/contracts";
 
 import { sanitizeSettingsForRenderer } from "../shared/settings-sanitizer.js";
@@ -17,7 +18,8 @@ type TaskEventEnvelope = ReturnType<
   NonNullable<(typeof ipcContract)[typeof ipcChannels.taskSubscribe]["event"]>["parse"]
 >;
 
-export type TaskEvent = TaskEventEnvelope["event"];
+export type { TaskActivity } from "@onepix/contracts";
+export type TaskEvent = TaskActivity;
 
 type TaskListener = (event: TaskEvent) => void;
 

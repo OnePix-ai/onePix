@@ -55,6 +55,7 @@ export interface ProtocolFileSystem {
 
 export interface RegisterProtocolDependencies {
   readonly filesystem?: ProtocolFileSystem;
+  readonly playbackMediaHandler?: ProtocolHandler;
   readonly previewMediaHandler?: ProtocolHandler;
   readonly protocol: ProtocolAdapter;
   readonly roots: ProtocolRoots;
@@ -134,12 +135,16 @@ export function registerProtocolHandlers(
     ],
     [
       "onepix-media",
-      dependencies.previewMediaHandler === undefined
-        ? rootedMediaHandler
-        : (request) =>
-            isPreviewAuthority(request.url)
-              ? dependencies.previewMediaHandler!(request)
-              : rootedMediaHandler(request),
+      (request) => {
+        const authority = authorizedMediaAuthority(request.url);
+        if (authority === "preview" && dependencies.previewMediaHandler !== undefined) {
+          return dependencies.previewMediaHandler(request);
+        }
+        if (authority === "playback" && dependencies.playbackMediaHandler !== undefined) {
+          return dependencies.playbackMediaHandler(request);
+        }
+        return rootedMediaHandler(request);
+      },
     ],
     [
       "onepix-resource",
@@ -192,18 +197,23 @@ export function registerProtocolHandlers(
   };
 }
 
-function isPreviewAuthority(value: string): boolean {
+function authorizedMediaAuthority(
+  value: string,
+): "playback" | "preview" | undefined {
   const prefix = "onepix-media://";
   if (typeof value !== "string" || !value.startsWith(prefix)) {
-    return false;
+    return undefined;
   }
   const pathStart = value.indexOf("/", prefix.length);
   if (pathStart < 0) {
-    return false;
+    return undefined;
   }
-  return /^preview_[a-z0-9]{26}$/u.test(
-    value.slice(prefix.length, pathStart),
-  );
+  const authority = value.slice(prefix.length, pathStart);
+  return /^preview_[a-z0-9]{26}$/u.test(authority)
+    ? "preview"
+    : /^playback_[a-z0-9]{26}$/u.test(authority)
+      ? "playback"
+      : undefined;
 }
 
 function createHandler(

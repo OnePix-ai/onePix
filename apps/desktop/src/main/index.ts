@@ -7,7 +7,7 @@ import {
   utilityCommandSchema,
   type UtilityCommand,
 } from "@onepix/contracts";
-import type { PreviewRef } from "@onepix/domain";
+import type { ArtifactRef, PlaybackRef, PreviewRef } from "@onepix/domain";
 import {
   BrowserWindow,
   MessageChannelMain,
@@ -59,9 +59,13 @@ import {
 import {
   createPreviewAccessRegistry,
   createPreviewProtocolHandler,
+  createPlaybackAccessRegistry,
+  createPlaybackProtocolHandler,
   RenderGrantRegistry,
   privilegedProtocolSchemes,
   type ActivePreviewAccess,
+  type ActivePlaybackAccess,
+  type PlaybackAccessRegistry,
   type PreviewAccessRegistry,
 } from "./protocols/index.js";
 import { resolveRendererRoot } from "./renderer-root.js";
@@ -108,6 +112,7 @@ const logger = createLogger(
 
 interface DesktopOwnership {
   ipc: ReturnType<typeof registerIpcHandlers> | undefined;
+  playbackAccess: PlaybackAccessController | undefined;
   previewAccess: PreviewAccessController | undefined;
   protocols: ProtocolRegistration | undefined;
   renderBridge: MainRenderBridge | undefined;
@@ -119,6 +124,7 @@ interface DesktopOwnership {
 
 const ownership: DesktopOwnership = {
   ipc: undefined,
+  playbackAccess: undefined,
   previewAccess: undefined,
   protocols: undefined,
   renderBridge: undefined,
@@ -177,9 +183,17 @@ async function bootstrap(): Promise<void> {
   const previewRegistry = await createPreviewAccessRegistry(tasksRoot, {
     clock: { now: () => new Date() },
   });
+  const playbackRegistry = await createPlaybackAccessRegistry(tasksRoot, {
+    clock: { now: () => new Date() },
+  });
   const previewAccess = createPreviewAccessController(previewRegistry);
+  const playbackAccess = createPlaybackAccessController(playbackRegistry);
   ownership.previewAccess = previewAccess;
+  ownership.playbackAccess = playbackAccess;
   ownership.protocols = registerProtocolHandlers({
+    playbackMediaHandler: createPlaybackProtocolHandler({
+      registry: playbackRegistry,
+    }),
     previewMediaHandler: createPreviewProtocolHandler({
       registry: previewRegistry,
     }),
@@ -297,6 +311,7 @@ async function bootstrap(): Promise<void> {
     ipcMain: ipcAdapter,
     nextRequestId,
     nextTaskId,
+    playbackAccess,
     previewAccess,
     senderLifecycle: createElectronSenderLifecycleAdapter(),
     settingsService: new PersistentSettingsService(
@@ -357,6 +372,14 @@ async function shutdownDesktop(): Promise<void> {
     previewAccess?.dispose();
   } catch {
     logger.error("desktop.preview_access_cleanup_failed");
+  }
+
+  const playbackAccess = ownership.playbackAccess;
+  ownership.playbackAccess = undefined;
+  try {
+    playbackAccess?.dispose();
+  } catch {
+    logger.error("desktop.playback_access_cleanup_failed");
   }
 
   const renderSubscription = ownership.renderSubscription;
@@ -579,6 +602,71 @@ interface PreviewAccessController {
   authorize(preview: PreviewRef): Promise<void>;
   dispose(): void;
   revoke(previewId: string): void;
+}
+
+interface PlaybackAccessController {
+  authorize(
+    artifact: ArtifactRef,
+    path: string,
+    ownerTaskId: string,
+  ): Promise<{
+    readonly access: ActivePlaybackAccess;
+    readonly playback: PlaybackRef;
+  }>;
+  dispose(): void;
+  revoke(access: ActivePlaybackAccess): void;
+}
+
+function createPlaybackAccessController(
+  registry: PlaybackAccessRegistry,
+): PlaybackAccessController {
+  const accesses = new Map<
+    ActivePlaybackAccess,
+    { readonly timer: NodeJS.Timeout }
+  >();
+  let disposed = false;
+
+  const revoke = (access: ActivePlaybackAccess): void => {
+    const current = accesses.get(access);
+    if (current === undefined) {
+      registry.revoke(access);
+      return;
+    }
+    accesses.delete(access);
+    clearTimeout(current.timer);
+    registry.revoke(access);
+  };
+
+  return {
+    async authorize(artifact, path, ownerTaskId) {
+      if (disposed) {
+        throw new Error("Playback access unavailable");
+      }
+      const authorized = await registry.authorize(artifact, path, ownerTaskId);
+      if (disposed) {
+        registry.revoke(authorized.access);
+        throw new Error("Playback access unavailable");
+      }
+      const delayMs = Math.max(
+        0,
+        Date.parse(authorized.playback.expires_at) - Date.now(),
+      );
+      const timer = setTimeout(() => revoke(authorized.access), delayMs);
+      timer.unref();
+      accesses.set(authorized.access, { timer });
+      return authorized;
+    },
+    dispose() {
+      if (disposed) {
+        return;
+      }
+      disposed = true;
+      for (const access of [...accesses.keys()]) {
+        revoke(access);
+      }
+    },
+    revoke,
+  };
 }
 
 function createPreviewAccessController(

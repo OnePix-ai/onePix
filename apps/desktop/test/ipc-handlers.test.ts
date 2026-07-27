@@ -4,6 +4,7 @@ import {
   utilityCommandSchema,
   type UtilityCommand,
 } from "@onepix/contracts";
+import { playbackRefSchema } from "@onepix/domain";
 import { describe, expect, it, vi } from "vitest";
 
 import {
@@ -229,9 +230,96 @@ const PREVIEW_REF = {
   task_id: "task_1",
 };
 
+const FINAL_VIDEO = {
+  digest: "c".repeat(64),
+  id: "art_01j00000000000000000000000",
+  kind: "video" as const,
+  schema_version: 1 as const,
+  task_id: "task_1",
+};
+const STANDARD_OUTPUT = {
+  duration_seconds: 1.25,
+  final_video: FINAL_VIDEO,
+  frame_count: 1,
+  inventory: [{
+    artifact: FINAL_VIDEO,
+    frame_index: null,
+    operation: "final",
+    path: "final/video.mp4",
+    size_bytes: 24,
+  }],
+  media_summary: {
+    format: { duration: 1.25, format_name: "mp4" },
+    streams: [{
+      codec_name: "h264",
+      codec_type: "video",
+      height: 1920,
+      width: 1080,
+    }],
+  },
+  pipeline: { id: "standard", version: "1.0.0" },
+  schema_version: 1 as const,
+  size_bytes: 24,
+  storyboard: {
+    config: {
+      api_video_params: {},
+      frame_template: "1080x1920/default.html",
+      max_image_prompt_words: 60,
+      max_narration_words: 20,
+      media_height: 1920,
+      media_width: 1080,
+      media_workflow: "workflow.image-default",
+      min_image_prompt_words: 30,
+      min_narration_words: 5,
+      n_storyboard: 1,
+      ref_audio: null,
+      task_id: "task_1",
+      template_params: {},
+      tts_inference_mode: "local",
+      tts_speed: 1,
+      tts_workflow: null,
+      video_fps: 30,
+      voice_id: "zh-CN-YunjianNeural",
+    },
+    content_metadata: null,
+    final_video_path: "final/video.mp4",
+    frames: [{
+      audio_path: "frames/000/audio.wav",
+      composed_image_path: "frames/000/composed.png",
+      duration: 1.25,
+      image_path: "frames/000/image.png",
+      image_prompt: "A safe prompt",
+      index: 0,
+      media_type: "image" as const,
+      narration: "Safe narration",
+      video_path: null,
+      video_segment_path: "frames/000/segment.mp4",
+    }],
+    title: "Safe storyboard",
+    total_duration: 1.25,
+  },
+  task_id: "task_1",
+  warnings: [{
+    code: "PERSISTENCE_WARNING" as const,
+    message: "Task metadata could not be saved" as const,
+    retryable: true,
+    target: "metadata" as const,
+  }],
+};
+const PLAYBACK_REF = playbackRefSchema.parse({
+  digest: FINAL_VIDEO.digest,
+  expires_at: "2026-07-12T00:30:00.000Z",
+  id: "playback_01j00000000000000000000000",
+  media_type: "video/mp4" as const,
+  schema_version: 1 as const,
+  task_id: "task_1",
+  url: `onepix-media://playback_01j00000000000000000000000/${FINAL_VIDEO.digest}.mp4`,
+});
+
 const projectedTaskEvent = {
   action: "Pipeline completed",
   event_type: "completed",
+  output: { artifact: "done" },
   progress: 1,
 };
 
@@ -264,6 +352,8 @@ function createHarness(options: { ready?: boolean } = {}) {
   const ipcMain = new FakeIpcMain();
   const effects = {
     dialog: 0,
+    playbackAccess: [] as unknown[],
+    playbackRevocations: [] as unknown[],
     previewAccess: [] as unknown[],
     settingsGet: 0,
     settingsUpdate: 0,
@@ -285,6 +375,15 @@ function createHarness(options: { ready?: boolean } = {}) {
     ipcMain,
     nextRequestId: () => "request_1",
     nextTaskId: () => "task_1",
+    playbackAccess: {
+      authorize: async (...values: unknown[]) => {
+        effects.playbackAccess.push(values);
+        return { access: Object.freeze({}), playback: PLAYBACK_REF };
+      },
+      revoke: (access: unknown) => {
+        effects.playbackRevocations.push(access);
+      },
+    },
     previewAccess: {
       authorize: async (preview: unknown) => {
         effects.previewAccess.push(preview);
@@ -351,6 +450,38 @@ function previewCompleted(
     task_id: taskId,
     timestamp: "2026-07-12T00:00:00.000Z",
     type: "preview.completed",
+  };
+}
+
+function standardCompleted(output = STANDARD_OUTPUT): unknown {
+  return {
+    ...validTaskEvent,
+    event: {
+      ...validTaskEvent.event,
+      event: {
+        ...validTaskEvent.event.event,
+        output,
+      },
+    },
+  };
+}
+
+function stageEvent(
+  stage: "setup_environment" | "finalize",
+  type: "stage.started" | "stage.completed" = "stage.started",
+): unknown {
+  return {
+    ...validTaskEvent,
+    event: {
+      ...validTaskEvent.event,
+      event: {
+        schema_version: 1,
+        sequence: type === "stage.started" ? 1 : 7,
+        stage,
+        timestamp: "2026-07-12T00:00:00.000Z",
+        type,
+      },
+    },
   };
 }
 
@@ -1014,6 +1145,7 @@ describe("registerIpcHandlers", () => {
     expect(harness.sender.sent).toEqual([]);
 
     harness.utility.emit(validTaskEvent);
+    await settleIpc();
     expect(harness.sender.sent).toEqual([
       {
         channel: ipcChannels.taskSubscribe,
@@ -1031,11 +1163,13 @@ describe("registerIpcHandlers", () => {
       schema_version: 1,
     })).resolves.toEqual({ ok: true, value: { task_id: "task_1" } });
     harness.utility.emit(validTaskEvent);
+    await settleIpc();
     expect(harness.sender.sent).toEqual([]);
 
     await expect(handlerFor(harness, ipcChannels.taskSubscribe)(harness.event, {
       task_id: "task_1",
     })).resolves.toEqual({ ok: true, value: { task_id: "task_1" } });
+    await settleIpc();
     expect(harness.sender.sent).toEqual([{
       channel: ipcChannels.taskSubscribe,
       value: { event: projectedTaskEvent, task_id: "task_1" },
@@ -1056,6 +1190,7 @@ describe("registerIpcHandlers", () => {
       timestamp: "2026-07-12T00:00:00.000Z",
       type: "task.interrupted",
     });
+    await settleIpc();
 
     expect(harness.sender.sent).toEqual([
       {
@@ -1087,14 +1222,182 @@ describe("registerIpcHandlers", () => {
       timestamp: "2026-07-12T00:00:00.000Z",
       type: "task.failed",
     });
+    await settleIpc();
 
     expect(harness.sender.sent).toEqual([{
       channel: ipcChannels.taskSubscribe,
       value: {
-        event: { action: "Task failed", event_type: "failed", progress: 0 },
+        event: {
+          action: "Task failed",
+          error: {
+            code: "WORKFLOW_FAILED",
+            message: "Task execution failed",
+            retryable: false,
+          },
+          event_type: "failed",
+          progress: 0,
+        },
         task_id: "task_1",
       },
     }]);
+  });
+
+  it("attaches sender-owned playback only after exact Standard output authorization", async () => {
+    const harness = createHarness({ ready: true });
+    const registration = registerIpcHandlers(harness.dependencies);
+
+    harness.utility.emit(standardCompleted());
+    await settleIpc();
+    expect(harness.effects.playbackAccess).toEqual([]);
+
+    await handlerFor(harness, ipcChannels.taskSubscribe)(harness.event, {
+      task_id: "task_1",
+    });
+    harness.utility.emit(standardCompleted());
+    await settleIpc();
+
+    expect(harness.effects.playbackAccess).toEqual([
+      [FINAL_VIDEO, "final/video.mp4", "task_1"],
+    ]);
+    expect(harness.sender.sent).toEqual([{
+      channel: ipcChannels.taskSubscribe,
+      value: {
+        event: {
+          action: "Pipeline completed",
+          event_type: "completed",
+          output: STANDARD_OUTPUT,
+          playback: PLAYBACK_REF,
+          progress: 1,
+        },
+        task_id: "task_1",
+      },
+    }]);
+    expect(JSON.stringify(harness.sender.sent)).not.toMatch(
+      /\/private|ActivePlaybackAccess|authorization_handle/,
+    );
+
+    harness.senderLifecycle.emitNavigation(harness.sender);
+    expect(harness.effects.playbackRevocations).toHaveLength(1);
+    registration.dispose();
+  });
+
+  it("keeps successful completed output when playback authorization fails", async () => {
+    const harness = createHarness({ ready: true });
+    harness.dependencies.playbackAccess.authorize = async () => {
+      throw new Error("/private/provider-secret");
+    };
+    registerIpcHandlers(harness.dependencies);
+    await handlerFor(harness, ipcChannels.taskSubscribe)(harness.event, {
+      task_id: "task_1",
+    });
+
+    harness.utility.emit(standardCompleted());
+    await settleIpc();
+
+    expect(harness.sender.sent).toEqual([{
+      channel: ipcChannels.taskSubscribe,
+      value: {
+        event: {
+          action: "Pipeline completed",
+          event_type: "completed",
+          output: STANDARD_OUTPUT,
+          progress: 1,
+        },
+        task_id: "task_1",
+      },
+    }]);
+    expect(JSON.stringify(harness.sender.sent)).not.toContain("/private/provider-secret");
+  });
+
+  it("serializes projection and authorization per task without reopening terminal state", async () => {
+    const harness = createHarness({ ready: true });
+    const authorization = deferred<{ access: object; playback: typeof PLAYBACK_REF }>();
+    const access = Object.freeze({});
+    harness.dependencies.playbackAccess.authorize = () => authorization.promise;
+    registerIpcHandlers(harness.dependencies);
+    await handlerFor(harness, ipcChannels.taskSubscribe)(harness.event, {
+      task_id: "task_1",
+    });
+
+    harness.utility.emit(stageEvent("setup_environment"));
+    harness.utility.emit(standardCompleted());
+    harness.utility.emit(stageEvent("finalize", "stage.completed"));
+    await settleIpc();
+    expect(harness.sender.sent).toEqual([{
+      channel: ipcChannels.taskSubscribe,
+      value: {
+        event: {
+          action: "setup environment",
+          event_type: "progress",
+          progress: 0,
+          stage: "setup_environment",
+        },
+        task_id: "task_1",
+      },
+    }]);
+
+    authorization.resolve({ access, playback: PLAYBACK_REF });
+    await settleIpc();
+    await settleIpc();
+
+    expect(harness.sender.sent.map(({ value }) =>
+      (value as { event: { event_type: string } }).event.event_type,
+    )).toEqual(["progress", "completed"]);
+    expect(harness.sender.sent.at(-1)).toMatchObject({
+      value: { event: { output: STANDARD_OUTPUT, playback: PLAYBACK_REF } },
+    });
+  });
+
+  it.each(["navigation", "destruction", "disposal"] as const)(
+    "revokes in-flight playback on sender %s",
+    async (transition) => {
+      const harness = createHarness({ ready: true });
+      const authorization = deferred<{ access: object; playback: typeof PLAYBACK_REF }>();
+      const access = Object.freeze({});
+      harness.dependencies.playbackAccess.authorize = () => authorization.promise;
+      const registration = registerIpcHandlers(harness.dependencies);
+      await handlerFor(harness, ipcChannels.taskSubscribe)(harness.event, {
+        task_id: "task_1",
+      });
+      harness.utility.emit(standardCompleted());
+      await settleIpc();
+
+      if (transition === "navigation") {
+        harness.senderLifecycle.emitNavigation(harness.sender);
+      } else if (transition === "destruction") {
+        harness.senderLifecycle.emitDestroyed(harness.sender);
+      } else {
+        registration.dispose();
+      }
+      authorization.resolve({ access, playback: PLAYBACK_REF });
+      await settleIpc();
+
+      expect(harness.sender.sent).toEqual([]);
+      expect(harness.effects.playbackRevocations).toEqual([access]);
+    },
+  );
+
+  it("revokes prior playback when completed output is replaced", async () => {
+    const harness = createHarness({ ready: true });
+    const firstAccess = Object.freeze({ generation: 1 });
+    const secondAccess = Object.freeze({ generation: 2 });
+    const accesses = [firstAccess, secondAccess];
+    harness.dependencies.playbackAccess.authorize = async () => ({
+      access: accesses.shift()!,
+      playback: PLAYBACK_REF,
+    });
+    registerIpcHandlers(harness.dependencies);
+    await handlerFor(harness, ipcChannels.taskSubscribe)(harness.event, {
+      task_id: "task_1",
+    });
+
+    harness.utility.emit(standardCompleted());
+    await settleIpc();
+    harness.utility.emit(standardCompleted());
+    await settleIpc();
+
+    expect(harness.sender.sent).toHaveLength(2);
+    expect(harness.effects.playbackRevocations).toEqual([firstAccess]);
   });
 
   it("deduplicates sender-frame-task entries and removes them on navigation or destruction", async () => {
@@ -1106,16 +1409,19 @@ describe("registerIpcHandlers", () => {
     await subscribe(harness.event, { task_id: "task_1" });
     expect(harness.senderLifecycle.listenerCount(harness.sender)).toBe(2);
     harness.utility.emit(validTaskEvent);
+    await settleIpc();
     expect(harness.sender.sent).toHaveLength(1);
 
     harness.senderLifecycle.emitNavigation(harness.sender);
     expect(harness.senderLifecycle.listenerCount(harness.sender)).toBe(0);
     harness.utility.emit(validTaskEvent);
+    await settleIpc();
     expect(harness.sender.sent).toHaveLength(1);
 
     await subscribe(harness.event, { task_id: "task_1" });
     harness.senderLifecycle.emitDestroyed(harness.sender);
     harness.utility.emit(validTaskEvent);
+    await settleIpc();
     expect(harness.sender.sent).toHaveLength(1);
 
     registration.dispose();
@@ -1137,6 +1443,7 @@ describe("registerIpcHandlers", () => {
     });
     expect(harness.senderLifecycle.listenerCount(harness.sender)).toBe(0);
     harness.utility.emit(validTaskEvent);
+    await settleIpc();
     expect(harness.sender.sent).toEqual([]);
   });
 
@@ -1156,6 +1463,7 @@ describe("registerIpcHandlers", () => {
     expect(harness.senderLifecycle.disposeAttempts).toBe(2);
     expect(harness.senderLifecycle.listenerCount(harness.sender)).toBe(0);
     harness.utility.emit(validTaskEvent);
+    await settleIpc();
     expect(harness.sender.sent).toEqual([]);
   });
 
@@ -1167,6 +1475,7 @@ describe("registerIpcHandlers", () => {
     harness.utility.emitOnUnsubscribe = validTaskEvent;
 
     registration.dispose();
+    await settleIpc();
 
     expect(harness.sender.sent).toEqual([]);
     expect(harness.senderLifecycle.listenerCount(harness.sender)).toBe(0);

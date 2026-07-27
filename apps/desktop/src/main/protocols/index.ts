@@ -56,6 +56,13 @@ export {
   createPreviewProtocolHandler,
   type ActivePreviewAccess,
 } from "./preview-protocol.js";
+export {
+  PlaybackAccessRegistry,
+  createPlaybackAccessRegistry,
+  createPlaybackProtocolHandler,
+  type ActivePlaybackAccess,
+  type AuthorizedPlayback,
+} from "./playback-protocol.js";
 
 export const privilegedProtocolSchemes = [
   Object.freeze({
