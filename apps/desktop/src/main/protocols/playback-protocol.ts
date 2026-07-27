@@ -19,13 +19,15 @@ import { MAX_ARTIFACT_BYTES } from "@onepix/persistence";
 
 import type { ProtocolHandler, ProtocolRequest } from "../protocols.js";
 import {
-  bytesResponse,
   isReadMethod,
+  prepareByteRange,
+  preparedBytesResponse,
   protocolResponse,
 } from "./render-protocol.js";
 
 const MAX_PLAYBACK_TTL_MS = 30 * 60_000;
 const MAX_MANIFEST_BYTES = 4 * 1_024 * 1_024;
+const VERIFY_CHUNK_BYTES = 64 * 1_024;
 const playbackIdPattern = /^playback_[a-z0-9]{26}$/u;
 
 interface FileMetadata {
@@ -77,6 +79,7 @@ interface PlaybackAccessRecord {
   readonly artifact: ArtifactRef;
   readonly artifactPath: RelativeArtifactPath;
   readonly expiresAt: number;
+  readonly expectedSize: number;
   readonly file: FileIdentity;
   readonly id: string;
   readonly manifest: FileIdentity;
@@ -85,7 +88,7 @@ interface PlaybackAccessRecord {
 }
 
 interface VerifiedPlayback {
-  readonly bytes: Uint8Array<ArrayBuffer>;
+  readonly body: Uint8Array<ArrayBuffer> | null;
   readonly file: FileIdentity;
   readonly manifest: FileIdentity;
   readonly taskDirectory: DirectoryIdentity;
@@ -170,6 +173,7 @@ export class PlaybackAccessRegistry {
   async authorize(
     artifactValue: ArtifactRef,
     pathValue: string,
+    expectedSizeValue: number,
     ownerTaskId: string,
   ): Promise<AuthorizedPlayback> {
     try {
@@ -178,6 +182,9 @@ export class PlaybackAccessRegistry {
       if (
         artifact.kind !== "video" ||
         !artifactPath.endsWith(".mp4") ||
+        !Number.isSafeInteger(expectedSizeValue) ||
+        expectedSizeValue <= 0 ||
+        expectedSizeValue > MAX_ARTIFACT_BYTES ||
         !taskIdSchema.safeParse(ownerTaskId).success ||
         artifact.task_id !== ownerTaskId
       ) {
@@ -186,7 +193,11 @@ export class PlaybackAccessRegistry {
       const id = this.#nextId();
       this.#pending.add(id);
       try {
-        const verified = await this.#verify(artifact, artifactPath);
+        const verified = await this.#verify(
+          artifact,
+          artifactPath,
+          expectedSizeValue,
+        );
         const now = this.#now();
         const expiresAt = now + MAX_PLAYBACK_TTL_MS;
         if (!Number.isSafeInteger(expiresAt)) {
@@ -206,6 +217,7 @@ export class PlaybackAccessRegistry {
           artifact,
           artifactPath,
           expiresAt,
+          expectedSize: expectedSizeValue,
           file: verified.file,
           id,
           manifest: verified.manifest,
@@ -263,7 +275,25 @@ export class PlaybackAccessRegistry {
       ) {
         return protocolResponse(404);
       }
-      const verified = await this.#verify(record.artifact, record.artifactPath);
+      const prepared = prepareByteRange(
+        record.expectedSize,
+        "video/mp4",
+        request,
+        true,
+      );
+      if (prepared.range === undefined) {
+        return preparedBytesResponse({
+          body: null,
+          headers: prepared.headers,
+          status: prepared.status,
+        });
+      }
+      const verified = await this.#verify(
+        record.artifact,
+        record.artifactPath,
+        record.expectedSize,
+        prepared.includeBody ? prepared.range : undefined,
+      );
       if (
         this.#activeRecord(record.id) !== record ||
         !sameFile(record.file, verified.file) ||
@@ -272,7 +302,11 @@ export class PlaybackAccessRegistry {
       ) {
         return protocolResponse(404);
       }
-      return bytesResponse(verified.bytes, "video/mp4", request, true);
+      return preparedBytesResponse({
+        body: verified.body,
+        headers: prepared.headers,
+        status: prepared.status,
+      });
     } catch {
       return protocolResponse(404);
     }
@@ -321,6 +355,8 @@ export class PlaybackAccessRegistry {
   async #verify(
     artifact: ArtifactRef,
     artifactPath: RelativeArtifactPath,
+    expectedSize: number,
+    bodyRange?: { readonly end: number; readonly start: number },
   ): Promise<VerifiedPlayback> {
     await this.#assertRoot();
     const taskPath = join(this.#rootPath, artifact.task_id);
@@ -333,12 +369,14 @@ export class PlaybackAccessRegistry {
       manifestCanonical,
       artifact,
       artifactPath,
+      expectedSize,
     );
     const target = join(taskPath, ...artifactPath.split("/"));
     const targetCanonical = join(taskCanonical, ...artifactPath.split("/"));
     const before = await this.#regularFile(target, MAX_ARTIFACT_BYTES);
     if (
-      before.size !== manifest.record.size ||
+      before.size !== expectedSize ||
+      manifest.record.size !== expectedSize ||
       (await this.#filesystem.realpath(target)) !== targetCanonical
     ) {
       throw denied();
@@ -351,7 +389,15 @@ export class PlaybackAccessRegistry {
         constants.O_RDONLY | constants.O_NOFOLLOW,
       );
       const opened = await this.#openedFile(handle, before, MAX_ARTIFACT_BYTES);
-      const bytes = await readExact(handle, opened.size);
+      if (opened.size !== expectedSize) {
+        throw denied();
+      }
+      const verifiedBytes = await verifyArtifactBytes(
+        handle,
+        expectedSize,
+        artifact.digest,
+        bodyRange,
+      );
       const afterOpened = await this.#openedFile(handle, opened, MAX_ARTIFACT_BYTES);
       const afterPath = await this.#regularFile(target, MAX_ARTIFACT_BYTES);
       const afterManifest = await this.#readManifest(
@@ -359,14 +405,14 @@ export class PlaybackAccessRegistry {
         manifestCanonical,
         artifact,
         artifactPath,
+        expectedSize,
       );
       if (
         !sameFile(opened, afterOpened) ||
         !sameFile(opened, afterPath) ||
         !sameFile(manifest.file, afterManifest.file) ||
         (await this.#filesystem.realpath(target)) !== targetCanonical ||
-        createHash("sha256").update(bytes).digest("hex") !== artifact.digest ||
-        !hasMp4Signature(bytes)
+        afterManifest.record.size !== expectedSize
       ) {
         throw denied();
       }
@@ -375,7 +421,7 @@ export class PlaybackAccessRegistry {
       await handle.close();
       handle = undefined;
       return {
-        bytes,
+        body: verifiedBytes,
         file: opened,
         manifest: manifest.file,
         taskDirectory: finalTask,
@@ -391,6 +437,7 @@ export class PlaybackAccessRegistry {
     canonical: string,
     artifact: ArtifactRef,
     artifactPath: RelativeArtifactPath,
+    expectedSize: number,
   ): Promise<{ readonly file: FileIdentity; readonly record: ArtifactRecord }> {
     const before = await this.#regularFile(path, MAX_MANIFEST_BYTES);
     if ((await this.#filesystem.realpath(path)) !== canonical) {
@@ -415,7 +462,12 @@ export class PlaybackAccessRegistry {
       }
       await handle.close();
       handle = undefined;
-      const record = matchingManifestRecord(bytes, artifact, artifactPath);
+      const record = matchingManifestRecord(
+        bytes,
+        artifact,
+        artifactPath,
+        expectedSize,
+      );
       return { file: opened, record };
     } catch {
       await handle?.close().catch(() => undefined);
@@ -533,6 +585,7 @@ function matchingManifestRecord(
   bytes: Uint8Array,
   artifact: ArtifactRef,
   artifactPath: RelativeArtifactPath,
+  expectedSize: number,
 ): ArtifactRecord {
   let value: unknown;
   try {
@@ -555,7 +608,8 @@ function matchingManifestRecord(
   if (
     record.task_id !== artifact.task_id ||
     record.kind !== artifact.kind ||
-    record.sha256 !== artifact.digest
+    record.sha256 !== artifact.digest ||
+    record.size !== expectedSize
   ) {
     throw denied();
   }
@@ -675,6 +729,69 @@ async function readExact(
     offset += bytesRead;
   }
   return bytes;
+}
+
+async function verifyArtifactBytes(
+  handle: PlaybackFileHandle,
+  size: number,
+  expectedDigest: string,
+  bodyRange?: { readonly end: number; readonly start: number },
+): Promise<Uint8Array<ArrayBuffer> | null> {
+  if (
+    !Number.isSafeInteger(size) ||
+    size <= 0 ||
+    size > MAX_ARTIFACT_BYTES ||
+    (bodyRange !== undefined && (
+      !Number.isSafeInteger(bodyRange.start) ||
+      !Number.isSafeInteger(bodyRange.end) ||
+      bodyRange.start < 0 ||
+      bodyRange.end < bodyRange.start ||
+      bodyRange.end >= size
+    ))
+  ) {
+    throw denied();
+  }
+
+  const body = bodyRange === undefined
+    ? null
+    : new Uint8Array(bodyRange.end - bodyRange.start + 1);
+  const chunk = new Uint8Array(Math.min(VERIFY_CHUNK_BYTES, size));
+  const signature = new Uint8Array(Math.min(12, size));
+  const digest = createHash("sha256");
+  let position = 0;
+  while (position < size) {
+    const length = Math.min(chunk.byteLength, size - position);
+    const { bytesRead } = await handle.read(chunk, 0, length, position);
+    if (
+      !Number.isSafeInteger(bytesRead) ||
+      bytesRead <= 0 ||
+      bytesRead > length
+    ) {
+      throw denied();
+    }
+    const readBytes = chunk.subarray(0, bytesRead);
+    digest.update(readBytes);
+
+    const signatureEnd = Math.min(position + bytesRead, signature.byteLength);
+    if (position < signatureEnd) {
+      signature.set(readBytes.subarray(0, signatureEnd - position), position);
+    }
+    if (body !== null && bodyRange !== undefined) {
+      const copyStart = Math.max(position, bodyRange.start);
+      const copyEnd = Math.min(position + bytesRead - 1, bodyRange.end);
+      if (copyStart <= copyEnd) {
+        body.set(
+          readBytes.subarray(copyStart - position, copyEnd - position + 1),
+          copyStart - bodyRange.start,
+        );
+      }
+    }
+    position += bytesRead;
+  }
+  if (digest.digest("hex") !== expectedDigest || !hasMp4Signature(signature)) {
+    throw denied();
+  }
+  return body;
 }
 
 function hasMp4Signature(bytes: Uint8Array): boolean {

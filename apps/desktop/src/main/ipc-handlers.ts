@@ -77,6 +77,7 @@ export interface IpcHandlerDependencies {
     authorize(
       artifact: ArtifactRef,
       path: string,
+      expectedSize: number,
       ownerTaskId: string,
     ): Promise<{
       readonly access: ActivePlaybackAccess;
@@ -566,7 +567,6 @@ class HandlerRegistration implements Registration {
     if (pendingPreview !== undefined) {
       this.#cancelPreview(pendingPreview, false);
     }
-    const taskIds = [...entry.tasks];
     entry.tasks.clear();
     entry.readyTasks.clear();
     entry.pendingTaskEvents.clear();
@@ -574,11 +574,6 @@ class HandlerRegistration implements Registration {
       this.#revokePlayback(access);
     }
     entry.playbackAccesses.clear();
-    for (const taskId of taskIds) {
-      if (!this.#hasTaskOwner(taskId)) {
-        this.#terminalTasks.delete(taskId);
-      }
-    }
     const disposers = entry.disposers;
     entry.disposers = [];
     for (const disposer of disposers.reverse()) {
@@ -599,9 +594,6 @@ class HandlerRegistration implements Registration {
       entry.playbackAccesses.delete(taskId);
       this.#revokePlayback(playback);
     }
-    if (!this.#hasTaskOwner(taskId)) {
-      this.#terminalTasks.delete(taskId);
-    }
     if (entry.tasks.size === 0) {
       this.#invalidateEntry(entry);
     }
@@ -618,6 +610,12 @@ class HandlerRegistration implements Registration {
       return;
     }
     if (!parsed.success) {
+      return;
+    }
+    if (
+      parsed.data.type === "task.event" &&
+      parsed.data.task_id !== parsed.data.event.task_id
+    ) {
       return;
     }
     if (parsed.data.type === "preview.completed") {
@@ -701,9 +699,6 @@ class HandlerRegistration implements Registration {
     void next.then(() => {
       if (this.#taskQueues.get(taskId) === next) {
         this.#taskQueues.delete(taskId);
-        if (!this.#hasTaskOwner(taskId)) {
-          this.#terminalTasks.delete(taskId);
-        }
       }
     });
   }
@@ -802,6 +797,7 @@ class HandlerRegistration implements Registration {
       authorized = await this.#dependencies.playbackAccess.authorize(
         output.final_video,
         finalItems[0]!.path,
+        output.size_bytes,
         taskId,
       );
       const playback = playbackRefSchema.parse(authorized.playback);

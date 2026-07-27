@@ -485,6 +485,28 @@ function stageEvent(
   };
 }
 
+function utilityTaskEvent(
+  outerTaskId: string,
+  recordTaskId: string,
+  event: Record<string, unknown>,
+  kind: "pipeline" | "trace" = "pipeline",
+): unknown {
+  return {
+    event: {
+      event,
+      journal_sequence: 11,
+      kind,
+      schema_version: 1,
+      task_id: recordTaskId,
+    },
+    request_id: "request_1",
+    schema_version: 1,
+    task_id: outerTaskId,
+    timestamp: "2026-07-12T00:00:00.000Z",
+    type: "task.event",
+  };
+}
+
 function handlerFor(harness: ReturnType<typeof createHarness>, channel: string): IpcHandler {
   const handler = harness.ipcMain.handlers.get(channel);
   if (handler === undefined) {
@@ -1257,7 +1279,7 @@ describe("registerIpcHandlers", () => {
     await settleIpc();
 
     expect(harness.effects.playbackAccess).toEqual([
-      [FINAL_VIDEO, "final/video.mp4", "task_1"],
+      [FINAL_VIDEO, "final/video.mp4", 24, "task_1"],
     ]);
     expect(harness.sender.sent).toEqual([{
       channel: ipcChannels.taskSubscribe,
@@ -1307,6 +1329,110 @@ describe("registerIpcHandlers", () => {
       },
     }]);
     expect(JSON.stringify(harness.sender.sent)).not.toContain("/private/provider-secret");
+  });
+
+  it("keeps successful completed output without playback when expected final size is wrong", async () => {
+    const harness = createHarness({ ready: true });
+    harness.dependencies.playbackAccess.authorize = async (...values: unknown[]) => {
+      harness.effects.playbackAccess.push(values);
+      if (values[2] !== 24) {
+        throw new Error("Playback access denied");
+      }
+      return { access: Object.freeze({}), playback: PLAYBACK_REF };
+    };
+    registerIpcHandlers(harness.dependencies);
+    await handlerFor(harness, ipcChannels.taskSubscribe)(harness.event, {
+      task_id: "task_1",
+    });
+    const wrongSizeOutput = {
+      ...STANDARD_OUTPUT,
+      inventory: STANDARD_OUTPUT.inventory.map((item) => ({
+        ...item,
+        size_bytes: 25,
+      })),
+      size_bytes: 25,
+    };
+
+    harness.utility.emit(standardCompleted(wrongSizeOutput));
+    await settleIpc();
+
+    expect(harness.effects.playbackAccess).toEqual([
+      [FINAL_VIDEO, "final/video.mp4", 25, "task_1"],
+    ]);
+    expect(harness.sender.sent).toEqual([{
+      channel: ipcChannels.taskSubscribe,
+      value: {
+        event: {
+          action: "Pipeline completed",
+          event_type: "completed",
+          output: wrongSizeOutput,
+          progress: 1,
+        },
+        task_id: "task_1",
+      },
+    }]);
+  });
+
+  it("rejects cross-task pipeline and trace records without delivery or terminal poisoning", async () => {
+    const harness = createHarness({ ready: true });
+    registerIpcHandlers(harness.dependencies);
+    const subscribe = handlerFor(harness, ipcChannels.taskSubscribe);
+    await subscribe(harness.event, { task_id: "task_a" });
+    await subscribe(harness.event, { task_id: "task_b" });
+
+    harness.utility.emit(utilityTaskEvent("task_a", "task_b", {
+      output: {
+        private_output: "must-not-cross-task",
+        warnings: ["must-not-cross-task"],
+      },
+      schema_version: 1,
+      sequence: 8,
+      timestamp: "2026-07-12T00:00:00.000Z",
+      type: "pipeline.completed",
+    }));
+    harness.utility.emit(utilityTaskEvent("task_a", "task_b", {
+      detail: "must-not-cross-task",
+      progress: 0.5,
+      schema_version: 1,
+      sequence: 6,
+      stage: "produce_assets",
+      timestamp: "2026-07-12T00:00:00.000Z",
+      type: "stage.progress",
+    }));
+    harness.utility.emit(utilityTaskEvent("task_a", "task_b", {
+      attributes: { private_trace: "must-not-cross-task" },
+      name: "cross-task trace",
+      schema_version: 1,
+      sequence: 7,
+      timestamp: "2026-07-12T00:00:00.000Z",
+    }, "trace"));
+    await settleIpc();
+
+    expect(harness.sender.sent).toEqual([]);
+    expect(harness.effects.playbackAccess).toEqual([]);
+
+    harness.utility.emit(utilityTaskEvent("task_a", "task_a", {
+      schema_version: 1,
+      sequence: 1,
+      stage: "setup_environment",
+      timestamp: "2026-07-12T00:00:00.000Z",
+      type: "stage.started",
+    }));
+    harness.utility.emit(utilityTaskEvent("task_b", "task_b", {
+      schema_version: 1,
+      sequence: 1,
+      stage: "setup_environment",
+      timestamp: "2026-07-12T00:00:00.000Z",
+      type: "stage.started",
+    }));
+    await settleIpc();
+
+    expect(harness.sender.sent.map(({ value }) =>
+      (value as { task_id: string }).task_id,
+    )).toEqual(["task_a", "task_b"]);
+    expect(JSON.stringify(harness.sender.sent)).not.toMatch(
+      /must-not-cross-task|private_output|private_trace/,
+    );
   });
 
   it("serializes projection and authorization per task without reopening terminal state", async () => {
@@ -1398,6 +1524,51 @@ describe("registerIpcHandlers", () => {
 
     expect(harness.sender.sent).toHaveLength(2);
     expect(harness.effects.playbackRevocations).toEqual([firstAccess]);
+  });
+
+  it("retains a completed tombstone across navigation and resubscription", async () => {
+    const harness = createHarness({ ready: true });
+    const firstAuthorization = deferred<{
+      access: object;
+      playback: typeof PLAYBACK_REF;
+    }>();
+    const firstAccess = Object.freeze({ generation: 1 });
+    const replacementAccess = Object.freeze({ generation: 2 });
+    let authorizationCalls = 0;
+    harness.dependencies.playbackAccess.authorize = async () => {
+      authorizationCalls += 1;
+      return authorizationCalls === 1
+        ? firstAuthorization.promise
+        : { access: replacementAccess, playback: PLAYBACK_REF };
+    };
+    registerIpcHandlers(harness.dependencies);
+    const subscribe = handlerFor(harness, ipcChannels.taskSubscribe);
+    await subscribe(harness.event, { task_id: "task_1" });
+    harness.utility.emit(standardCompleted());
+    await settleIpc();
+
+    harness.senderLifecycle.emitNavigation(harness.sender);
+    firstAuthorization.resolve({ access: firstAccess, playback: PLAYBACK_REF });
+    await settleIpc();
+    await subscribe(harness.event, { task_id: "task_1" });
+    harness.utility.emit(stageEvent("finalize", "stage.completed"));
+    await settleIpc();
+
+    expect(harness.sender.sent).toEqual([]);
+    expect(harness.effects.playbackRevocations).toEqual([firstAccess]);
+
+    harness.utility.emit(standardCompleted());
+    await settleIpc();
+
+    expect(harness.sender.sent).toHaveLength(1);
+    expect(harness.sender.sent[0]).toMatchObject({
+      value: {
+        event: {
+          event_type: "completed",
+          playback: PLAYBACK_REF,
+        },
+      },
+    });
   });
 
   it("deduplicates sender-frame-task entries and removes them on navigation or destruction", async () => {

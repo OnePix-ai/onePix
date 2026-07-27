@@ -608,6 +608,7 @@ interface PlaybackAccessController {
   authorize(
     artifact: ArtifactRef,
     path: string,
+    expectedSize: number,
     ownerTaskId: string,
   ): Promise<{
     readonly access: ActivePlaybackAccess;
@@ -638,11 +639,16 @@ function createPlaybackAccessController(
   };
 
   return {
-    async authorize(artifact, path, ownerTaskId) {
+    async authorize(artifact, path, expectedSize, ownerTaskId) {
       if (disposed) {
         throw new Error("Playback access unavailable");
       }
-      const authorized = await registry.authorize(artifact, path, ownerTaskId);
+      const authorized = await registry.authorize(
+        artifact,
+        path,
+        expectedSize,
+        ownerTaskId,
+      );
       if (disposed) {
         registry.revoke(authorized.access);
         throw new Error("Playback access unavailable");

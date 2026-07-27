@@ -329,6 +329,13 @@ export interface PreparedBytesResponse {
   readonly status: 200 | 206 | 416;
 }
 
+export interface PreparedByteRange {
+  readonly headers: Headers;
+  readonly includeBody: boolean;
+  readonly range: { readonly end: number; readonly start: number } | undefined;
+  readonly status: 200 | 206 | 416;
+}
+
 export function prepareBytesResponse(
   bytes: Uint8Array,
   mediaType: string,
@@ -336,20 +343,56 @@ export function prepareBytesResponse(
   allowRange: boolean,
 ): PreparedBytesResponse {
   const snapshot = exactByteSnapshot(bytes);
+  const prepared = prepareByteRange(
+    snapshot.byteLength,
+    mediaType,
+    request,
+    allowRange,
+  );
+  if (prepared.range === undefined) {
+    return { body: null, headers: prepared.headers, status: prepared.status };
+  }
+
+  const contentLength = prepared.range.end < prepared.range.start
+    ? 0
+    : prepared.range.end - prepared.range.start + 1;
+  let body: Uint8Array<ArrayBuffer> | null = null;
+  if (prepared.includeBody) {
+    body = new Uint8Array(contentLength);
+    const source = new Uint8Array(
+      snapshot.buffer,
+      prepared.range.start,
+      contentLength,
+    );
+    Reflect.apply(setBytes, body, [source]);
+  }
+  return { body, headers: prepared.headers, status: prepared.status };
+}
+
+export function prepareByteRange(
+  size: number,
+  mediaType: string,
+  request: ProtocolRequest,
+  allowRange: boolean,
+): PreparedByteRange {
+  if (!Number.isSafeInteger(size) || size < 0) {
+    throw new TypeError("Verified content unavailable");
+  }
   const method = request.method?.toUpperCase() ?? "GET";
   const rangeHeader = allowRange ? request.headers?.get("range") : null;
   const range =
     rangeHeader === null || rangeHeader === undefined
-      ? { end: Math.max(snapshot.byteLength - 1, -1), start: 0 }
-      : parseRange(rangeHeader, snapshot.byteLength);
+      ? { end: Math.max(size - 1, -1), start: 0 }
+      : parseRange(rangeHeader, size);
   if (range === undefined) {
     return {
-      body: null,
       headers: new Headers({
         "Accept-Ranges": "bytes",
         "Cache-Control": "no-store",
-        "Content-Range": `bytes */${snapshot.byteLength}`,
+        "Content-Range": `bytes */${size}`,
       }),
+      includeBody: false,
+      range: undefined,
       status: 416,
     };
   }
@@ -368,20 +411,15 @@ export function prepareBytesResponse(
   if (partial) {
     headers.set(
       "Content-Range",
-      `bytes ${range.start}-${range.end}/${snapshot.byteLength}`,
+      `bytes ${range.start}-${range.end}/${size}`,
     );
   }
-  let body: Uint8Array<ArrayBuffer> | null = null;
-  if (method !== "HEAD" && contentLength > 0) {
-    body = new Uint8Array(contentLength);
-    const source = new Uint8Array(
-      snapshot.buffer,
-      range.start,
-      contentLength,
-    );
-    Reflect.apply(setBytes, body, [source]);
-  }
-  return { body, headers, status: partial ? 206 : 200 };
+  return {
+    headers,
+    includeBody: method !== "HEAD" && contentLength > 0,
+    range,
+    status: partial ? 206 : 200,
+  };
 }
 
 export function preparedBytesResponse(

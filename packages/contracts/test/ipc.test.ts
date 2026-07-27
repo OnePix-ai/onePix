@@ -579,6 +579,57 @@ describe("utility schemas", () => {
 
   it.each([
     {
+      event: {
+        output: { private_result: "must-not-cross-task" },
+        schema_version: 1,
+        sequence: 8,
+        timestamp: envelope.timestamp,
+        type: "pipeline.completed",
+      },
+      kind: "pipeline",
+      name: "pipeline completion",
+    },
+    {
+      event: {
+        detail: "producing assets",
+        progress: 0.5,
+        schema_version: 1,
+        sequence: 4,
+        stage: "produce_assets",
+        timestamp: envelope.timestamp,
+        type: "stage.progress",
+      },
+      kind: "pipeline",
+      name: "pipeline progress",
+    },
+    {
+      event: {
+        attributes: { private_trace: "must-not-cross-task" },
+        name: "cross-task trace",
+        schema_version: 1,
+        sequence: 3,
+        timestamp: envelope.timestamp,
+      },
+      kind: "trace",
+      name: "trace",
+    },
+  ] as const)("rejects cross-task $name ownership", ({ event, kind }) => {
+    expect(utilityEventSchema.safeParse({
+      ...envelope,
+      event: {
+        event,
+        journal_sequence: 9,
+        kind,
+        schema_version: 1,
+        task_id: "task_b",
+      },
+      task_id: "task_a",
+      type: "task.event",
+    }).success).toBe(false);
+  });
+
+  it.each([
+    {
       name: "an unknown command type",
       schema: utilityCommandSchema,
       value: { ...envelope, type: "task.unknown" },

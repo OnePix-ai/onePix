@@ -1,8 +1,10 @@
 import { createHash } from "node:crypto";
 import {
   link,
+  lstat,
   mkdir,
   mkdtemp,
+  open as openFile,
   readFile,
   realpath,
   rename,
@@ -14,6 +16,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 
 import { artifactRefSchema, playbackRefSchema } from "@onepix/domain";
+import { MAX_ARTIFACT_BYTES } from "@onepix/persistence";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 
 import {
@@ -85,7 +88,12 @@ describe("Renderer playback protocol", () => {
       clock: { now: () => new Date(now) },
       nextPlaybackId: () => playbackId,
     });
-    const authorized = await registry.authorize(artifact, artifactPath, taskId);
+    const authorized = await registry.authorize(
+      artifact,
+      artifactPath,
+      mp4.byteLength,
+      taskId,
+    );
     const handler = createPlaybackProtocolHandler({ registry });
     return { ...authorized, handler, registry };
   }
@@ -132,6 +140,81 @@ describe("Renderer playback protocol", () => {
   });
 
   it.each([
+    ["suffix", "bytes=-4", mp4.byteLength - 4, mp4.byteLength - 1],
+    ["open", "bytes=4-", 4, mp4.byteLength - 1],
+  ] as const)("serves one %s range", async (_name, header, start, end) => {
+    const { handler } = await setup();
+
+    const response = await handler({
+      headers: new Headers({ range: header }),
+      method: "GET",
+      url,
+    });
+
+    expect(response.status).toBe(206);
+    expect(response.headers.get("content-range"))
+      .toBe(`bytes ${start}-${end}/${mp4.byteLength}`);
+    expect(response.headers.get("content-length")).toBe(String(end - start + 1));
+    expect(new Uint8Array(await response.arrayBuffer()))
+      .toEqual(mp4.slice(start, end + 1));
+  });
+
+  it("serves ranged HEAD metadata with an empty body", async () => {
+    const { handler } = await setup();
+
+    const response = await handler({
+      headers: new Headers({ range: "bytes=4-11" }),
+      method: "HEAD",
+      url,
+    });
+
+    expect(response.status).toBe(206);
+    expect(response.headers.get("content-range"))
+      .toBe(`bytes 4-11/${mp4.byteLength}`);
+    expect(response.headers.get("content-length")).toBe("8");
+    expect((await response.arrayBuffer()).byteLength).toBe(0);
+  });
+
+  it.each([
+    "bytes=999-",
+    "bytes=8-2",
+    "bytes=wat",
+    "bytes=0-1,4-5",
+    "items=0-1",
+  ])("returns an exact 416 for an invalid range: %s", async (range) => {
+    const { handler } = await setup();
+
+    const response = await handler({
+      headers: new Headers({ range }),
+      url,
+    });
+
+    expect(response.status).toBe(416);
+    expect(response.headers.get("content-range"))
+      .toBe(`bytes */${mp4.byteLength}`);
+    expect(response.headers.get("accept-ranges")).toBe("bytes");
+    expect((await response.arrayBuffer()).byteLength).toBe(0);
+  });
+
+  it("binds authorization and served totals to the exact expected final size", async () => {
+    const registry = await createPlaybackAccessRegistry(tasksRoot, {
+      clock: { now: () => new Date(now) },
+      nextPlaybackId: () => playbackId,
+    });
+
+    for (const wrongSize of [0, mp4.byteLength - 1, MAX_ARTIFACT_BYTES + 1]) {
+      await expect(
+        registry.authorize(artifact, artifactPath, wrongSize, taskId),
+      ).rejects.toThrow("Playback access denied");
+    }
+
+    await writeArtifact(mp4, { size: mp4.byteLength - 1 });
+    await expect(
+      registry.authorize(artifact, artifactPath, mp4.byteLength, taskId),
+    ).rejects.toThrow("Playback access denied");
+  });
+
+  it.each([
     ["owner task", artifact, artifactPath, otherTaskId],
     ["artifact task", { ...artifact, task_id: otherTaskId }, artifactPath, taskId],
     ["artifact digest", { ...artifact, digest: "f".repeat(64) }, artifactPath, taskId],
@@ -143,7 +226,7 @@ describe("Renderer playback protocol", () => {
       nextPlaybackId: () => playbackId,
     });
 
-    await expect(registry.authorize(candidate as never, path, owner))
+    await expect(registry.authorize(candidate as never, path, mp4.byteLength, owner))
       .rejects.toThrow("Playback access denied");
   });
 
@@ -188,6 +271,78 @@ describe("Renderer playback protocol", () => {
     await expect(current.handler({ url })).resolves.toMatchObject({ status: 404 });
   });
 
+  it.each(["symlink", "hardlink", "replacement"] as const)(
+    "rejects an artifacts manifest %s after authorization",
+    async (transition) => {
+      const current = await setup();
+      const manifest = join(tasksRoot, taskId, "artifacts.json");
+      const original = join(tasksRoot, taskId, "artifacts-original.json");
+      const bytes = await readFile(manifest);
+      await rename(manifest, original);
+      if (transition === "symlink") {
+        await symlink(original, manifest);
+      } else if (transition === "hardlink") {
+        await link(original, manifest);
+      } else {
+        await writeFile(manifest, bytes);
+      }
+
+      const response = await current.handler({ url });
+
+      expect(response.status).toBe(404);
+      expect(await response.text()).toBe("");
+    },
+  );
+
+  it.each(["symlink", "replacement"] as const)(
+    "rejects a task directory %s after authorization",
+    async (transition) => {
+      const current = await setup();
+      const taskPath = join(tasksRoot, taskId);
+      const original = join(tasksRoot, `${taskId}_original`);
+      await rename(taskPath, original);
+      if (transition === "symlink") {
+        await symlink(original, taskPath);
+      } else {
+        await mkdir(join(taskPath, "final"), { recursive: true });
+        await writeFile(join(taskPath, artifactPath), mp4);
+        await writeFile(
+          join(taskPath, "artifacts.json"),
+          await readFile(join(original, "artifacts.json")),
+        );
+      }
+
+      const response = await current.handler({ url });
+
+      expect(response.status).toBe(404);
+      expect(await response.text()).toBe("");
+    },
+  );
+
+  it.each(["symlink", "replacement"] as const)(
+    "rejects a Tasks root %s after authorization",
+    async (transition) => {
+      const current = await setup();
+      const original = `${tasksRoot}-original`;
+      await rename(tasksRoot, original);
+      try {
+        if (transition === "symlink") {
+          await symlink(original, tasksRoot);
+        } else {
+          await mkdir(tasksRoot);
+        }
+
+        const response = await current.handler({ url });
+
+        expect(response.status).toBe(404);
+        expect(await response.text()).toBe("");
+      } finally {
+        await rm(tasksRoot, { force: true, recursive: true });
+        await rename(original, tasksRoot);
+      }
+    },
+  );
+
   it("rejects symlink and hard-link artifacts", async () => {
     const target = join(tasksRoot, taskId, artifactPath);
     const original = join(tasksRoot, taskId, "final", "original.mp4");
@@ -197,12 +352,12 @@ describe("Renderer playback protocol", () => {
       clock: { now: () => new Date(now) },
       nextPlaybackId: () => playbackId,
     });
-    await expect(registry.authorize(artifact, artifactPath, taskId))
+    await expect(registry.authorize(artifact, artifactPath, mp4.byteLength, taskId))
       .rejects.toThrow("Playback access denied");
 
     await rm(target);
     await link(original, target);
-    await expect(registry.authorize(artifact, artifactPath, taskId))
+    await expect(registry.authorize(artifact, artifactPath, mp4.byteLength, taskId))
       .rejects.toThrow("Playback access denied");
   });
 
@@ -216,5 +371,64 @@ describe("Renderer playback protocol", () => {
     expect(() => current.registry.urlFor(forged)).toThrow("Playback access denied");
     current.registry.revoke(forged);
     await expect(current.handler({ url })).resolves.toMatchObject({ status: 200 });
+  });
+
+  it("hashes a large artifact in bounded chunks and retains only a small range", async () => {
+    const largeMp4 = new Uint8Array(256 * 1_024);
+    largeMp4.set(mp4);
+    for (let index = mp4.byteLength; index < largeMp4.byteLength; index += 1) {
+      largeMp4[index] = index % 251;
+    }
+    const largeDigest = createHash("sha256").update(largeMp4).digest("hex");
+    const largeArtifact = artifactRefSchema.parse({
+      ...artifact,
+      digest: largeDigest,
+    });
+    await writeArtifact(largeMp4, {
+      sha256: largeDigest,
+      size: largeMp4.byteLength,
+    });
+    let maximumReadBuffer = 0;
+    const registry = await createPlaybackAccessRegistry(tasksRoot, {
+      clock: { now: () => new Date(now) },
+      filesystem: {
+        lstat,
+        async open(path, flags) {
+          const handle = await openFile(path, flags);
+          return {
+            close: () => handle.close(),
+            read: async (buffer, offset, length, position) => {
+              maximumReadBuffer = Math.max(maximumReadBuffer, buffer.byteLength);
+              if (buffer.byteLength > 64 * 1_024 || length > 64 * 1_024) {
+                throw new Error("oversized verification read");
+              }
+              const result = await handle.read(buffer, offset, length, position);
+              return { bytesRead: result.bytesRead };
+            },
+            stat: () => handle.stat(),
+          };
+        },
+        realpath,
+      },
+      nextPlaybackId: () => playbackId,
+    });
+    const authorized = await registry.authorize(
+      largeArtifact,
+      artifactPath,
+      largeMp4.byteLength,
+      taskId,
+    );
+    const handler = createPlaybackProtocolHandler({ registry });
+    const largeUrl = registry.urlFor(authorized.access);
+
+    const range = await handler({
+      headers: new Headers({ range: "bytes=100000-100015" }),
+      url: largeUrl,
+    });
+
+    expect(range.status).toBe(206);
+    expect(new Uint8Array(await range.arrayBuffer()))
+      .toEqual(largeMp4.slice(100000, 100016));
+    expect(maximumReadBuffer).toBeLessThanOrEqual(64 * 1_024);
   });
 });

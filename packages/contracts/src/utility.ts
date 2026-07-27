@@ -65,7 +65,16 @@ export const utilityEventSchema = z.discriminatedUnion("type", [
       task_id: taskIdSchema,
       type: z.literal("task.event"),
     })
-    .strict(),
+    .strict()
+    .superRefine((event, context) => {
+      if (event.task_id !== event.event.task_id) {
+        context.addIssue({
+          code: "custom",
+          message: "Task event ownership must match its record",
+          path: ["event", "task_id"],
+        });
+      }
+    }),
   z
     .object({
       ...utilityEnvelope,
