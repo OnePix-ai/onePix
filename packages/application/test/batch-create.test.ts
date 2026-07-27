@@ -5,6 +5,7 @@ import {
   batchCreateOutputSchema,
   createBatchUseCase,
   type BatchChildExecutionPort,
+  type BatchChildOutcome,
   type BatchChildRequest,
   type BatchSummaryStore,
   type BatchTaskIdSource,
@@ -421,6 +422,111 @@ describe("serial Batch creation", () => {
     expect(Object.isFrozen(requests[0])).toBe(true);
     expect(Object.isFrozen(requests[1])).toBe(true);
     expect(Object.isFrozen(requests[1]?.visual)).toBe(true);
+  });
+
+  it("finishes an aborted Batch without waiting for a never-settling child cancel", async () => {
+    const controller = new AbortController();
+    const childStarted = Promise.withResolvers<void>();
+    const childCompleted = Promise.withResolvers<BatchChildOutcome>();
+    let cancels = 0;
+    const execution = createBatchUseCase({
+      child: fakeBatchChild(
+        async () => {
+          childStarted.resolve();
+          return childCompleted.promise;
+        },
+        async () => {
+          cancels += 1;
+          return new Promise<void>(() => undefined);
+        },
+      ),
+      ids: new FixedIds(),
+      summaries: new RecordingSummaries(),
+    }).execute(batchInput(["first", "second"]), controller.signal);
+
+    await childStarted.promise;
+    controller.abort();
+    childCompleted.resolve({ output: standardOutput("first"), status: "succeeded" });
+
+    await expect(Promise.race([
+      execution,
+      new Promise<never>((_resolve, reject) => setTimeout(() => reject(new Error("Batch waited for cancel")), 50)),
+    ])).resolves.toMatchObject({
+      items: [{ status: "cancelled" }, { status: "not_started" }],
+    });
+    expect(cancels).toBe(1);
+  });
+
+  it("preserves a settled success when its queued abort runs before another child can start", async () => {
+    const controller = new AbortController();
+    const firstStarted = Promise.withResolvers<void>();
+    const started: string[] = [];
+    const cancelled: TaskId[] = [];
+    let settleFirst: (() => void) | undefined;
+    const execution = createBatchUseCase({
+      child: fakeBatchChild(
+        (_taskId, request) => {
+          started.push(request.text);
+          if (request.text === "first") {
+            firstStarted.resolve();
+            return new Promise<BatchChildOutcome>((resolve) => {
+              settleFirst = () => {
+                resolve({ output: standardOutput("first"), status: "succeeded" });
+                queueMicrotask(() => controller.abort());
+              };
+            });
+          }
+          return Promise.resolve({ output: standardOutput(request.text), status: "succeeded" });
+        },
+        async (taskId) => { cancelled.push(taskId); },
+      ),
+      ids: new FixedIds(),
+      summaries: new RecordingSummaries(),
+    }).execute(batchInput(["first", "second"]), controller.signal);
+
+    await firstStarted.promise;
+    settleFirst?.();
+    const result = await execution;
+
+    expect(started).toEqual(["first"]);
+    expect(cancelled).toEqual([]);
+    expect(result.items.map(({ status }) => status)).toEqual(["succeeded", "not_started"]);
+  });
+
+  it("contains synchronous throws and asynchronous rejections from child cancellation", async () => {
+    const unhandled: unknown[] = [];
+    const onUnhandled = (reason: unknown) => { unhandled.push(reason); };
+    process.on("unhandledRejection", onUnhandled);
+    try {
+      for (const cancel of [
+        () => { throw new Error("synchronous cancel failure"); },
+        async () => { throw new Error("asynchronous cancel failure"); },
+      ]) {
+        const controller = new AbortController();
+        const childStarted = Promise.withResolvers<void>();
+        const childCompleted = Promise.withResolvers<BatchChildOutcome>();
+        const execution = createBatchUseCase({
+          child: fakeBatchChild(
+            async () => {
+              childStarted.resolve();
+              return childCompleted.promise;
+            },
+            cancel,
+          ),
+          ids: new FixedIds(),
+          summaries: new RecordingSummaries(),
+        }).execute(batchInput(["first"]), controller.signal);
+
+        await childStarted.promise;
+        expect(() => controller.abort()).not.toThrow();
+        childCompleted.resolve({ output: standardOutput("first"), status: "succeeded" });
+        await expect(execution).resolves.toMatchObject({ items: [{ status: "cancelled" }] });
+      }
+      await new Promise((resolve) => setTimeout(resolve, 0));
+      expect(unhandled).toEqual([]);
+    } finally {
+      process.removeListener("unhandledRejection", onUnhandled);
+    }
   });
 
   it("maps summary storage failure without rewriting completed child outcomes", async () => {

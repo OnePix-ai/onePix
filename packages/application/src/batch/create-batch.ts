@@ -52,17 +52,17 @@ class SerialBatchUseCase implements BatchUseCase {
     const items: BatchItemV1[] = [];
     let activeTaskId: TaskId | undefined;
     let activeCancellationRequested = false;
-    let activeCancellationSettled: Promise<void> | undefined;
     let cancelCalled = false;
 
     const cancelActiveChild = (): void => {
       if (activeTaskId === undefined || cancelCalled) return;
       cancelCalled = true;
       activeCancellationRequested = true;
-      activeCancellationSettled = this.#child.cancel(activeTaskId).then(
-        () => undefined,
-        () => undefined,
-      );
+      try {
+        void this.#child.cancel(activeTaskId).catch(() => undefined);
+      } catch {
+        // Cancellation is best effort and must not escape the abort listener.
+      }
     };
     signal.addEventListener("abort", cancelActiveChild, { once: true });
 
@@ -79,12 +79,20 @@ class SerialBatchUseCase implements BatchUseCase {
         }
         activeTaskId = taskId;
         activeCancellationRequested = false;
-        activeCancellationSettled = undefined;
-        const outcome = await this.#runChild(taskId, input, topic, signal);
+        let outcome: BatchChildOutcome;
+        try {
+          outcome = await this.#child.run(
+            taskId,
+            deepFreeze(createBatchChildRequest(input.configuration, topic, input.title_prefix)),
+            signal,
+          );
+        } catch {
+          outcome = { error: workflowError, status: "failed" };
+        }
         const cancellationRequested = activeCancellationRequested;
-        await activeCancellationSettled;
         activeTaskId = undefined;
         items.push(normalizeBatchOutcome(index, topic, taskId, outcome, cancellationRequested));
+        await Promise.resolve();
         if (cancellationRequested || outcome.status === "cancelled" || signal.aborted) {
           appendNotStarted(items, input, index + 1);
           break;
@@ -108,22 +116,6 @@ class SerialBatchUseCase implements BatchUseCase {
     return result;
   }
 
-  async #runChild(
-    taskId: TaskId,
-    input: BatchCreateInputV1,
-    topic: string,
-    signal: AbortSignal,
-  ): Promise<BatchChildOutcome> {
-    try {
-      return await this.#child.run(
-        taskId,
-        deepFreeze(createBatchChildRequest(input.configuration, topic, input.title_prefix)),
-        signal,
-      );
-    } catch {
-      return { error: workflowError, status: "failed" };
-    }
-  }
 }
 
 function parseInput(value: unknown): BatchCreateInputV1 {
