@@ -1,4 +1,4 @@
-import { mkdir, readFile, readdir, stat, writeFile } from "node:fs/promises";
+import { chmod, mkdir, readFile, readdir, stat, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { mkdtemp, rm } from "node:fs/promises";
@@ -453,6 +453,38 @@ describe("M4 candidate-bound canonical evidence", () => {
         `100644 blob ${blob}\texpected.py\0`,
       ),
     ).rejects.toThrow(/unexpected path.*sitecustomize\.py/iu);
+  });
+
+  it("accepts a valid executable Git blob when Windows loses execute bits", async () => {
+    const root = await temporaryRepository();
+    const path = join(root, "script.py");
+    const expected = Buffer.from("#!/usr/bin/env python\n");
+    await writeFile(path, expected);
+    await chmod(path, 0o644);
+    const header = Buffer.from(`blob ${expected.length}\0`, "utf8");
+    const blob = (await import("node:crypto")).createHash("sha1")
+      .update(Buffer.concat([header, expected]))
+      .digest("hex");
+    const tree = `100755 blob ${blob}\tscript.py\0`;
+
+    await expect(
+      verifyPythonSnapshot(root, tree, { platform: "win32" }),
+    ).resolves.toEqual([`script.py\0${blob}`]);
+    await expect(
+      verifyPythonSnapshot(root, tree, { platform: "linux" }),
+    ).rejects.toThrow(/mode differs.*script\.py/iu);
+    await expect(
+      verifyPythonSnapshot(
+        root,
+        `120000 blob ${blob}\tscript.py\0`,
+        { platform: "win32" },
+      ),
+    ).rejects.toThrow(/mode differs.*script\.py/iu);
+
+    await writeFile(path, "mutated\n", "utf8");
+    await expect(
+      verifyPythonSnapshot(root, tree, { platform: "win32" }),
+    ).rejects.toThrow(/snapshot differs.*script\.py/iu);
   });
 
   it("extracts each pinned Python snapshot into a fresh private directory", async () => {

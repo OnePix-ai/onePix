@@ -14,6 +14,11 @@ private directory, verifies its complete path/type/mode and blob inventory,
 and removes it after the run. Python remains test-only and is not included in
 the onePix application.
 
+On POSIX, regular-file modes are checked exactly. On Windows, where extraction
+does not reliably preserve execute bits, Git `100644` and `100755` are treated
+as the same regular-file type; complete paths, file versus symlink type, and
+every Git blob hash remain strict.
+
 ## Commands
 
 Run the focused deterministic suite:

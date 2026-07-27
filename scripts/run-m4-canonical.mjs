@@ -237,7 +237,15 @@ async function snapshotEntries(root, prefix = "") {
   return entries.sort((left, right) => left.path.localeCompare(right.path));
 }
 
-export async function verifyPythonSnapshot(root, treeOutput) {
+function snapshotModesMatch(actual, expected, platform) {
+  if (actual === expected) return true;
+  return platform === "win32" &&
+    (actual === "100644" || actual === "100755") &&
+    (expected === "100644" || expected === "100755");
+}
+
+export async function verifyPythonSnapshot(root, treeOutput, options = {}) {
+  const platform = options.platform ?? hostPlatform();
   const expectedEntries = treeOutput.split("\0").filter(Boolean).map((entry) => {
     const match = /^(\d{6}) blob ([a-f0-9]{40})\t(.+)$/u.exec(entry);
     if (match === null) {
@@ -253,7 +261,7 @@ export async function verifyPythonSnapshot(root, treeOutput) {
     if (expected === undefined) {
       throw new Error(`Pinned Python snapshot has unexpected path: ${actual.path}`);
     }
-    if (actual.mode !== expected.mode) {
+    if (!snapshotModesMatch(actual.mode, expected.mode, platform)) {
       throw new Error(`Pinned Python snapshot mode differs at ${actual.path}`);
     }
   }
@@ -337,7 +345,7 @@ export async function preparePythonReferenceSnapshot(paths, dependencies = {}) {
   };
 }
 
-async function defaultPythonIdentity(paths) {
+async function defaultPythonIdentity(paths, platform) {
   const tree = await spawnCapture(
     "git",
     [
@@ -356,6 +364,7 @@ async function defaultPythonIdentity(paths) {
   const identity = await verifyPythonSnapshot(
     paths.pythonReferenceRoot,
     tree.output,
+    { platform },
   );
   return {
     commit: PINNED_PYTHON_COMMIT,
@@ -484,7 +493,7 @@ export async function runM4Canonical(options = {}, dependencies = {}) {
   try {
   const [versions, pythonIdentity, goldenIdentity] = await Promise.all([
     dependencies.versions?.() ?? defaultVersions(platform),
-    dependencies.pythonIdentity?.() ?? defaultPythonIdentity(paths),
+    dependencies.pythonIdentity?.() ?? defaultPythonIdentity(paths, platform),
     dependencies.goldenIdentity?.() ?? defaultGoldenIdentity(repositoryRoot),
   ]);
   if (pythonIdentity.commit !== PINNED_PYTHON_COMMIT) {
