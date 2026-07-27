@@ -7,10 +7,16 @@ onePix is the Electron + React + TypeScript successor to Pixelle-Video. It prese
 ## Status
 
 Migration is in progress. M1 Electron Foundation and M2 Deterministic Core are
-complete. M3 media and template rendering is in exit-gate review: the local macOS
-x64 gate is green, while macOS arm64, Windows x64, and reviewed Windows visual
-evidence remain required. M4-M9 are not complete. The existing `../Pixelle-Video`
-repository remains the Python reference implementation until the compatibility gates in
+complete. M3 media and template rendering remains in exit-gate review. M4
+implementation and candidate-bound local gates exist, but M4 is not complete:
+the reviewed Task 14 candidate has not run its full local sequence and genuine
+same-candidate trusted M3/M4 GitHub evidence is absent. The trusted milestone
+audit is therefore blocked, including `M3_TRUSTED_EVIDENCE_MISSING`; failed,
+expired, or GitHub budget/capacity-blocked lanes are never counted as PASS.
+M5-M9 are not complete. See
+`docs/development/m4-audit.md` for the evidence contract. The existing
+`../Pixelle-Video` repository remains the Python reference implementation until
+the compatibility gates in
 `docs/superpowers/specs/2026-07-11-electron-typescript-migration-design.md` are
 satisfied.
 

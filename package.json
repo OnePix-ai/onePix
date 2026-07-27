@@ -20,6 +20,7 @@
     "ffmpeg:verify": "node scripts/verify-ffmpeg-runtime.mjs",
     "m3:audit": "node scripts/m3-audit.mjs",
     "m3:gate": "node scripts/run-m3-gate.mjs",
+    "m4:audit": "node scripts/m4-audit.mjs",
     "media:fixtures:check": "node scripts/generate-media-fixtures.mjs --check",
     "media:fixtures:update": "node scripts/generate-media-fixtures.mjs --update",
     "package:current": "pnpm --filter @onepix/desktop package --dir",
