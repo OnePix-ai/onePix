@@ -31,6 +31,10 @@ jobs:
     name: ${{ matrix.name }}
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 60
+    permissions:
+      contents: read
+      id-token: write
+      attestations: write
     strategy:
       fail-fast: false
       matrix:
@@ -159,6 +163,11 @@ jobs:
           ONEPIX_EVIDENCE_CANDIDATE: ${{ github.event.pull_request.head.sha || github.sha }}
           ONEPIX_EVIDENCE_JOB_NAME: macOS x64
         run: pnpm m3:gate -- python-ruff
+      - name: Attest M3 evidence
+        if: always() && hashFiles('test-results/m3/*.json') != ''
+        uses: actions/attest@v4
+        with:
+          subject-path: test-results/m3/*.json
       - name: Upload text evidence
         if: always()
         uses: actions/upload-artifact@v4
@@ -205,6 +214,8 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: "24"
+          cache: pnpm
+          cache-dependency-path: pnpm-lock.yaml
       - name: Enable pnpm
         run: corepack enable
       - name: Install dependencies
@@ -284,6 +295,8 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: "24"
+          cache: pnpm
+          cache-dependency-path: pnpm-lock.yaml
       - name: Enable pnpm
         run: corepack enable
       - name: Install dependencies
@@ -359,6 +372,8 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: "24"
+          cache: pnpm
+          cache-dependency-path: pnpm-lock.yaml
       - name: Enable pnpm
         run: corepack enable
       - name: Install dependencies
@@ -431,6 +446,8 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: "24"
+          cache: pnpm
+          cache-dependency-path: pnpm-lock.yaml
       - name: Enable pnpm
         run: corepack enable
       - name: Install dependencies
@@ -500,6 +517,8 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: "24"
+          cache: pnpm
+          cache-dependency-path: pnpm-lock.yaml
       - name: Enable pnpm
         run: corepack enable
       - name: Install dependencies

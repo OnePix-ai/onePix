@@ -38,6 +38,7 @@ export async function runM3Gate(id, options = {}) {
   const provenance = await createProvenance(
     env,
     candidate,
+    gate,
     githubEvidenceGates.has(gate.id),
     git,
   );
@@ -169,31 +170,46 @@ function assertNativeTarget(gate, platform, arch) {
   }
 }
 
-async function createProvenance(env, candidate, requiresGitHub, git) {
+async function createProvenance(env, candidate, gate, requiresGitHub, git) {
   if (env.GITHUB_ACTIONS === "true") {
+    const workflowPath = gate.id === "visual-windows"
+      ? ".github/workflows/m3-visual-windows.yml"
+      : ".github/workflows/desktop-build.yml";
     const provenance = {
+      eventName: env.GITHUB_EVENT_NAME,
       job: env.GITHUB_JOB,
       jobName: env.ONEPIX_EVIDENCE_JOB_NAME,
-      kind: "github-actions",
+      kind: "github-actions-oidc",
+      ref: env.GITHUB_REF,
       repository: env.GITHUB_REPOSITORY,
       runAttempt: env.GITHUB_RUN_ATTEMPT,
       runId: env.GITHUB_RUN_ID,
+      runnerEnvironment: env.RUNNER_ENVIRONMENT,
       workflowRef: env.GITHUB_WORKFLOW_REF,
+      workflowSha: env.GITHUB_WORKFLOW_SHA,
     };
     if (
       (env.ONEPIX_EVIDENCE_CANDIDATE ?? env.GITHUB_SHA) !== candidate ||
+      !["pull_request", "push", "workflow_dispatch"].includes(
+        provenance.eventName,
+      ) ||
       provenance.repository !== "OnePix-ai/onePix" ||
       !/^[A-Za-z0-9_.-]{1,128}$/u.test(provenance.job ?? "") ||
       typeof provenance.jobName !== "string" ||
       provenance.jobName.length < 1 ||
       provenance.jobName.length > 128 ||
+      typeof provenance.ref !== "string" ||
+      !provenance.ref.startsWith("refs/") ||
       !/^[1-9][0-9]*$/u.test(provenance.runAttempt ?? "") ||
       !/^[1-9][0-9]*$/u.test(provenance.runId ?? "") ||
-      !(provenance.workflowRef ?? "").startsWith(
-        "OnePix-ai/onePix/.github/workflows/",
-      )
+      provenance.runnerEnvironment !== "github-hosted" ||
+      provenance.workflowRef !==
+        `${env.GITHUB_REPOSITORY}/${workflowPath}@${provenance.ref}` ||
+      !candidatePattern.test(provenance.workflowSha ?? "")
     ) {
-      throw new Error("M3 GitHub Actions provenance is incomplete or mismatched");
+      throw new Error(
+        "M3 GitHub Actions OIDC provenance is incomplete or mismatched",
+      );
     }
     return Object.freeze(provenance);
   }

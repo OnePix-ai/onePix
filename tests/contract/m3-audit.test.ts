@@ -54,15 +54,19 @@ function evidenceLog(
     outputSha256: sha256(outputText),
     outputText,
     provenance: {
+      eventName: "push",
       job: visual ? "visual" : "package",
       jobName: visual ? "Windows visual comparison" : "macOS x64",
-      kind: "github-actions",
+      kind: "github-actions-oidc",
+      ref: "refs/heads/main",
       repository: "OnePix-ai/onePix",
       runAttempt: "1",
       runId: "4242",
+      runnerEnvironment: "github-hosted",
       workflowRef: visual
         ? "OnePix-ai/onePix/.github/workflows/m3-visual-windows.yml@refs/heads/main"
         : "OnePix-ai/onePix/.github/workflows/desktop-build.yml@refs/heads/main",
+      workflowSha: candidate,
     },
     schemaVersion: 1,
     startedAt,
@@ -217,6 +221,31 @@ describe("M3 completion audit", () => {
     expect(unattestedReport).toContain("TECHNICAL_INCOMPLETE");
   });
 
+  it("rejects non-OIDC, self-hosted, and wrong-candidate workflow claims", async () => {
+    const root = await repositoryFixture();
+    for (const provenance of [
+      {
+        ...(evidenceLog(auditGates[0]!).provenance as object),
+        kind: "github-actions",
+      },
+      {
+        ...(evidenceLog(auditGates[0]!).provenance as object),
+        runnerEnvironment: "self-hosted",
+      },
+      {
+        ...(evidenceLog(auditGates[0]!).provenance as object),
+        workflowSha: "0".repeat(40),
+      },
+    ]) {
+      const evidencePath = await writeCompleteEvidence(root, {
+        check: { provenance },
+      });
+      expect(await generateM3Audit(auditOptions(root, evidencePath))).toMatch(
+        /check[^\n]+\| INVALID \|/u,
+      );
+    }
+  });
+
   it("trusts only a completed push job with the exact candidate and gate step", () => {
     const gate = auditGates.find((value) => value.id === "check")!;
     const record = evidenceLog(gate) as any;
@@ -226,6 +255,7 @@ describe("M3 completion audit", () => {
       head_branch: "main",
       head_repository: { full_name: "OnePix-ai/onePix" },
       head_sha: candidate,
+      id: 4242,
       path: ".github/workflows/desktop-build.yml",
       run_attempt: 1,
       status: "completed",
@@ -259,6 +289,12 @@ describe("M3 completion audit", () => {
       jobs,
       record,
       run: { ...run, head_sha: "0".repeat(40) },
+    })).toBe(false);
+    expect(verifyGitHubRunData({
+      gate,
+      jobs,
+      record,
+      run: { ...run, id: 9999 },
     })).toBe(false);
     expect(verifyGitHubRunData({
       gate,

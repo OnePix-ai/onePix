@@ -24,6 +24,10 @@ jobs:
     name: Windows visual comparison
     runs-on: windows-2025
     timeout-minutes: 20
+    permissions:
+      contents: read
+      id-token: write
+      attestations: write
     outputs:
       evidence-collected: ${{ steps.windows_evidence.outputs.collected }}
     steps:
@@ -86,6 +90,11 @@ jobs:
             Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
           Write-Output "Collected 31 Windows PNGs for explicit review"
           exit 0
+      - name: Attest M3 evidence
+        if: always() && hashFiles('test-results/m3/*.json') != ''
+        uses: actions/attest@v4
+        with:
+          subject-path: test-results/m3/*.json
       - name: Upload Windows visual evidence
         if: always()
         uses: actions/upload-artifact@v4

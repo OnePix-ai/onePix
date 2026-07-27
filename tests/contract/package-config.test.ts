@@ -120,6 +120,12 @@ interface WorkflowTriggers {
   };
 }
 
+interface AttestationPermissions {
+  attestations: "write";
+  contents: "read";
+  "id-token": "write";
+}
+
 interface WindowsVisualWorkflowConfig {
   env: CheckoutEnvironment;
   on: WorkflowTriggers;
@@ -133,6 +139,7 @@ interface WindowsVisualWorkflowConfig {
     visual: {
       if: string;
       outputs: Record<string, string>;
+      permissions: AttestationPermissions;
       "runs-on": string;
       steps: WorkflowStep[];
     };
@@ -149,6 +156,7 @@ interface WorkflowConfig {
   };
   jobs: {
     package: {
+      permissions: AttestationPermissions;
       "runs-on": string;
       steps: WorkflowStep[];
       "timeout-minutes": number;
@@ -423,6 +431,11 @@ describe("desktop package configuration", () => {
     expect(workflow.on.workflow_dispatch.inputs).toBeDefined();
     expect(JSON.stringify(workflow.on.push)).not.toContain("codex/**");
     expect(workflow.permissions).toEqual({ contents: "read" });
+    expect(workflow.jobs.package.permissions).toEqual({
+      attestations: "write",
+      contents: "read",
+      "id-token": "write",
+    });
     expect(workflow.env).toEqual({
       PIXELLE_REFERENCE_ROOT:
         "${{ github.workspace }}/reference/Pixelle-Video",
@@ -575,7 +588,14 @@ describe("desktop package configuration", () => {
         run: `pnpm m3:gate -- ${id}`,
       });
     }
-    expect(steps.some((step) => step.uses?.startsWith("actions/attest@"))).toBe(false);
+    expect(steps.find((step) => step.name === "Attest M3 evidence")).toEqual({
+      if: "always() && hashFiles('test-results/m3/*.json') != ''",
+      name: "Attest M3 evidence",
+      uses: "actions/attest@v4",
+      with: {
+        "subject-path": "test-results/m3/*.json",
+      },
+    });
     const initializeEvidence = steps.find(
       (step) => step.name === "Initialize text evidence",
     );
@@ -708,6 +728,11 @@ describe("desktop package configuration", () => {
     );
 
     const visual = workflow.jobs.visual;
+    expect(visual.permissions).toEqual({
+      attestations: "write",
+      contents: "read",
+      "id-token": "write",
+    });
     expect(visual["runs-on"]).toBe("windows-2025");
     expect(visual.outputs).toEqual({
       "evidence-collected": "${{ steps.windows_evidence.outputs.collected }}",
@@ -752,9 +777,16 @@ describe("desktop package configuration", () => {
     expect(collect?.run).toContain("-ne 31");
     expect(collect?.run).toContain('"collected=true"');
     expect(collect?.run?.trimEnd()).toMatch(/exit 0$/u);
-    expect(visual.steps.some((step) => step.uses?.startsWith("actions/attest@"))).toBe(
-      false,
-    );
+    expect(
+      visual.steps.find((step) => step.name === "Attest M3 evidence"),
+    ).toEqual({
+      if: "always() && hashFiles('test-results/m3/*.json') != ''",
+      name: "Attest M3 evidence",
+      uses: "actions/attest@v4",
+      with: {
+        "subject-path": "test-results/m3/*.json",
+      },
+    });
     const evidenceUpload = visual.steps.find(
       (step) => step.name === "Upload Windows visual evidence",
     );

@@ -116,7 +116,7 @@ export async function generateM3Audit(options = {}) {
     `- Technical status: **${technicalStatus}**`,
     "- Release status: **BLOCKED_FOR_RELEASE**",
     "- Release status can change only after a versioned legal-approval evidence format is implemented.",
-    "- PASS requires GitHub API confirmation of a trusted main-branch push with the fixed workflow, candidate, job, and gate step.",
+    "- PASS requires GitHub OIDC artifact attestation plus API confirmation of a trusted main-branch push with the fixed workflow, candidate, hosted job, and gate step.",
     "",
     "| DoD | Gate | Command | Timestamp | Target | Result | Evidence |",
     "|---|---|---|---|---|---|---|",
@@ -165,7 +165,7 @@ async function loadEvidenceLog({
     }
     let verified = false;
     if (
-      parsed.provenance.kind === "github-actions" &&
+      parsed.provenance.kind === "github-actions-oidc" &&
       typeof verifyEvidence === "function"
     ) {
       try {
@@ -217,7 +217,7 @@ function parseEvidenceLog(value) {
     typeof value.startedAt !== "string" ||
     !timestampPattern.test(value.startedAt) ||
     typeof value.target !== "string" ||
-    !isValidProvenance(value.provenance)
+    !isValidProvenance(value.provenance, value.candidate)
   ) {
     throw new Error("M3 evidence log is invalid");
   }
@@ -229,7 +229,7 @@ function parseEvidenceLog(value) {
   return Object.freeze({ ...value, provenance: Object.freeze({ ...value.provenance }) });
 }
 
-function isValidProvenance(value) {
+function isValidProvenance(value, candidate) {
   if (value === null || typeof value !== "object" || Array.isArray(value)) {
     return false;
   }
@@ -237,16 +237,21 @@ function isValidProvenance(value) {
     return hasExactKeys(value, ["kind", "repository"]) &&
       value.repository === "OnePix-ai/onePix";
   }
-  return value.kind === "github-actions" &&
+  return value.kind === "github-actions-oidc" &&
     hasExactKeys(value, [
+      "eventName",
       "job",
       "jobName",
       "kind",
+      "ref",
       "repository",
       "runAttempt",
       "runId",
+      "runnerEnvironment",
       "workflowRef",
+      "workflowSha",
     ]) &&
+    ["pull_request", "push", "workflow_dispatch"].includes(value.eventName) &&
     value.repository === "OnePix-ai/onePix" &&
     typeof value.job === "string" &&
     /^[A-Za-z0-9_.-]{1,128}$/u.test(value.job) &&
@@ -257,8 +262,13 @@ function isValidProvenance(value) {
     /^[1-9][0-9]*$/u.test(value.runAttempt) &&
     typeof value.runId === "string" &&
     /^[1-9][0-9]*$/u.test(value.runId) &&
+    typeof value.ref === "string" &&
+    value.ref.startsWith("refs/") &&
+    value.runnerEnvironment === "github-hosted" &&
     typeof value.workflowRef === "string" &&
-    value.workflowRef.startsWith("OnePix-ai/onePix/.github/workflows/");
+    value.workflowRef.startsWith("OnePix-ai/onePix/.github/workflows/") &&
+    value.workflowRef.endsWith(`@${value.ref}`) &&
+    value.workflowSha === candidate;
 }
 
 function isEvidenceWindowValid(records, now) {
@@ -290,7 +300,7 @@ function evaluateGate(gate, record, evidenceWindowValid) {
   if (!record.valid || !evidenceWindowValid) {
     return { ...base, result: "INVALID" };
   }
-  if (record.provenance.kind !== "github-actions" || !record.verified) {
+  if (record.provenance.kind !== "github-actions-oidc" || !record.verified) {
     return { ...base, result: "UNVERIFIED" };
   }
   return { ...base, result: "PASS" };
@@ -423,12 +433,63 @@ async function verifyGitHubRun({ gate, record }) {
   });
 }
 
+export async function verifyGitHubAttestation({ filePath, gate, record }) {
+  const workflowPath = workflowPathForGate(gate);
+  const workflowIdentity = `OnePix-ai/onePix/${workflowPath}`;
+  if (
+    !isValidProvenance(record?.provenance, record?.candidate) ||
+    record.provenance.workflowRef !==
+      `${workflowIdentity}@${record.provenance.ref}`
+  ) {
+    return false;
+  }
+  try {
+    const result = await execFileAsync("gh", [
+      "attestation",
+      "verify",
+      filePath,
+      "--repo",
+      "OnePix-ai/onePix",
+      "--signer-workflow",
+      workflowIdentity,
+      "--signer-digest",
+      record.provenance.workflowSha,
+      "--source-digest",
+      record.candidate,
+      "--source-ref",
+      record.provenance.ref,
+      "--cert-oidc-issuer",
+      "https://token.actions.githubusercontent.com",
+      "--deny-self-hosted-runners",
+      "--format",
+      "json",
+    ], { encoding: "utf8", maxBuffer: 16 * 1_024 * 1_024 });
+    const parsed = JSON.parse(result.stdout);
+    return Array.isArray(parsed) && parsed.length >= 1;
+  } catch {
+    return false;
+  }
+}
+
+async function verifyGitHubEvidence(value) {
+  const [attestationVerified, runVerified] = await Promise.all([
+    verifyGitHubAttestation(value),
+    verifyGitHubRun(value),
+  ]);
+  return attestationVerified && runVerified;
+}
+
 export function verifyGitHubRunData({ gate, jobs, record, run }) {
   const workflowPath = workflowPathForGate(gate);
   const workflowIdentity = `OnePix-ai/onePix/${workflowPath}`;
   if (
+    record.provenance.eventName !== "push" ||
+    record.provenance.ref !== "refs/heads/main" ||
+    record.provenance.runnerEnvironment !== "github-hosted" ||
+    record.provenance.workflowSha !== record.candidate ||
     record.provenance.jobName !== expectedJobName(gate) ||
-    record.provenance.workflowRef !== `${workflowIdentity}@refs/heads/main`
+    record.provenance.workflowRef !==
+      `${workflowIdentity}@${record.provenance.ref}`
   ) {
     return false;
   }
@@ -437,6 +498,7 @@ export function verifyGitHubRunData({ gate, jobs, record, run }) {
     run?.head_branch !== "main" ||
     run?.head_repository?.full_name !== "OnePix-ai/onePix" ||
     run?.head_sha !== record.candidate ||
+    run?.id !== Number(record.provenance.runId) ||
     run?.path !== workflowPath ||
     run?.status !== "completed" ||
     run?.conclusion !== "success" ||
@@ -484,7 +546,7 @@ async function main() {
     evidencePath: argumentsValue.evidencePath,
     expectedCandidate: await currentCandidate(repositoryRoot),
     repositoryRoot,
-    verifyEvidence: verifyGitHubRun,
+    verifyEvidence: verifyGitHubEvidence,
   });
   await mkdir(dirname(outputPath), { recursive: true });
   await writeFile(outputPath, report, "utf8");

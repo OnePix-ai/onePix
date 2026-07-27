@@ -16,6 +16,7 @@ import { fileURLToPath } from "node:url";
 
 import {
   M3_AUDIT_GATES,
+  verifyGitHubAttestation as verifyM3GitHubAttestation,
   verifyGitHubRunData as verifyM3GitHubRunData,
 } from "./m3-audit.mjs";
 import {
@@ -108,6 +109,17 @@ export const M4_TRUSTED_LANES = Object.freeze([
   "m4-package-smoke-win32-x64",
 ]);
 
+function recordEvidencePaths(lane, candidate) {
+  const prefix = `test-results/m4/${candidate}`;
+  if (lane === "m4-contract") {
+    return [`${prefix}/local/canonical.json`];
+  }
+  if (lane === "m4-repeat") {
+    return [`${prefix}/local/repeat-summary.json`];
+  }
+  return [`${prefix}/ci/${lane}.json`];
+}
+
 function sha256(value) {
   return createHash("sha256").update(value).digest("hex");
 }
@@ -127,7 +139,7 @@ function sameValues(actual, expected) {
     actual.every((value, index) => value === expected[index]);
 }
 
-function isTrustedProvenance(value, definition) {
+function isTrustedProvenance(value, definition, candidate) {
   return hasExactKeys(value, [
     "eventName",
     "job",
@@ -153,10 +165,8 @@ function isTrustedProvenance(value, definition) {
     typeof value.runId === "string" &&
     /^[1-9][0-9]*$/u.test(value.runId) &&
     value.runnerEnvironment === "github-hosted" &&
-    typeof value.workflowRef === "string" &&
-    value.workflowRef.startsWith(`${workflowIdentity}@refs/`) &&
-    typeof value.workflowSha === "string" &&
-    candidatePattern.test(value.workflowSha);
+    value.workflowRef === `${workflowIdentity}@${value.ref}` &&
+    value.workflowSha === candidate;
 }
 
 function isEvidenceEntry(value) {
@@ -167,6 +177,28 @@ function isEvidenceEntry(value) {
     !value.path.split("/").includes("..") &&
     typeof value.sha256 === "string" &&
     sha256Pattern.test(value.sha256);
+}
+
+function hasExactRecordEvidence(payload) {
+  if (
+    payload === null ||
+    typeof payload !== "object" ||
+    laneDefinitions[payload.lane] === undefined ||
+    typeof payload.candidate !== "string" ||
+    !candidatePattern.test(payload.candidate) ||
+    !Array.isArray(payload.evidence)
+  ) {
+    return false;
+  }
+  const expectedPaths = recordEvidencePaths(
+    payload.lane,
+    payload.candidate,
+  );
+  const actualPaths = payload.evidence.map((entry) => entry?.path);
+  return payload.evidence.every(isEvidenceEntry) &&
+    actualPaths.length === expectedPaths.length &&
+    new Set(actualPaths).size === actualPaths.length &&
+    sameValues(actualPaths, expectedPaths);
 }
 
 function isRepeatSummary(value, candidate) {
@@ -231,13 +263,11 @@ function validateRecordShape(record) {
     sameValues(payload.checks, definition.checks) &&
     typeof payload.completedAt === "string" &&
     timestampPattern.test(payload.completedAt) &&
-    Array.isArray(payload.evidence) &&
-    payload.evidence.every(isEvidenceEntry) &&
-    payload.evidence.length <= 128 &&
+    hasExactRecordEvidence(payload) &&
     typeof payload.startedAt === "string" &&
     timestampPattern.test(payload.startedAt) &&
     typeof payload.status === "string" &&
-    isTrustedProvenance(payload.provenance, definition) &&
+    isTrustedProvenance(payload.provenance, definition, payload.candidate) &&
     (
       payload.lane === "m4-repeat"
         ? (
@@ -577,6 +607,65 @@ function parseRepeatSummary(value, candidate) {
   return value;
 }
 
+async function validateLocalRepeatEvidence({ bytes, candidate, files }) {
+  const summary = parseRepeatSummary(
+    JSON.parse(bytes.toString("utf8")),
+    candidate,
+  );
+  const localPrefix = `test-results/m4/${candidate}/local`;
+  const runIds = new Set();
+  for (let index = 0; index < 20; index += 1) {
+    const attemptNumber = index + 1;
+    const summaryAttempt = summary.attempts[index];
+    if (
+      !hasExactKeys(summaryAttempt, [
+        "attempt",
+        "candidate",
+        "evidenceHashes",
+        "evidenceSha256",
+        "runId",
+        "status",
+      ]) ||
+      summaryAttempt.attempt !== attemptNumber ||
+      summaryAttempt.candidate !== candidate ||
+      summaryAttempt.status !== "PASS" ||
+      !Array.isArray(summaryAttempt.evidenceHashes) ||
+      summaryAttempt.evidenceHashes.length !== canonicalCommandIds.length ||
+      summaryAttempt.evidenceHashes.some((value) =>
+        typeof value !== "string" || !sha256Pattern.test(value)
+      ) ||
+      typeof summaryAttempt.evidenceSha256 !== "string" ||
+      !sha256Pattern.test(summaryAttempt.evidenceSha256) ||
+      typeof summaryAttempt.runId !== "string" ||
+      !/^[A-Za-z0-9._-]{8,128}$/u.test(summaryAttempt.runId) ||
+      runIds.has(summaryAttempt.runId)
+    ) {
+      throw new Error("M4 local repeat attempt summary is invalid");
+    }
+    runIds.add(summaryAttempt.runId);
+    const attemptPath = uniqueFile(
+      files,
+      `${localPrefix}/attempt-${String(attemptNumber).padStart(2, "0")}.json`,
+    );
+    const attemptBytes = await readRegularFile(attemptPath);
+    const attempt = await validateLocalCanonicalRecord({
+      bytes: attemptBytes,
+      candidate,
+      expectedAttempt: attemptNumber,
+      files,
+    });
+    if (
+      attempt.runId !== summaryAttempt.runId ||
+      attempt.evidenceSha256 !== summaryAttempt.evidenceSha256 ||
+      JSON.stringify(attempt.evidenceHashes) !==
+        JSON.stringify(summaryAttempt.evidenceHashes)
+    ) {
+      throw new Error("M4 local repeat attempt binding is invalid");
+    }
+  }
+  return summary;
+}
+
 export async function validateLocalM4Evidence(options) {
   try {
     const candidate = options.candidate;
@@ -592,59 +681,12 @@ export async function validateLocalM4Evidence(options) {
       candidate,
       files,
     });
-    const summary = parseRepeatSummary(
-      JSON.parse((await readRegularFile(summaryPath)).toString("utf8")),
+    const summaryBytes = await readRegularFile(summaryPath);
+    const summary = await validateLocalRepeatEvidence({
+      bytes: summaryBytes,
       candidate,
-    );
-    const runIds = new Set();
-    for (let index = 0; index < 20; index += 1) {
-      const attemptNumber = index + 1;
-      const summaryAttempt = summary.attempts[index];
-      if (
-        !hasExactKeys(summaryAttempt, [
-          "attempt",
-          "candidate",
-          "evidenceHashes",
-          "evidenceSha256",
-          "runId",
-          "status",
-        ]) ||
-        summaryAttempt.attempt !== attemptNumber ||
-        summaryAttempt.candidate !== candidate ||
-        summaryAttempt.status !== "PASS" ||
-        !Array.isArray(summaryAttempt.evidenceHashes) ||
-        summaryAttempt.evidenceHashes.length !== canonicalCommandIds.length ||
-        summaryAttempt.evidenceHashes.some((value) =>
-          typeof value !== "string" || !sha256Pattern.test(value)
-        ) ||
-        typeof summaryAttempt.evidenceSha256 !== "string" ||
-        !sha256Pattern.test(summaryAttempt.evidenceSha256) ||
-        typeof summaryAttempt.runId !== "string" ||
-        runIds.has(summaryAttempt.runId)
-      ) {
-        throw new Error("M4 local repeat attempt summary is invalid");
-      }
-      runIds.add(summaryAttempt.runId);
-      const attemptPath = uniqueFile(
-        files,
-        `${localPrefix}/attempt-${String(attemptNumber).padStart(2, "0")}.json`,
-      );
-      const attemptBytes = await readRegularFile(attemptPath);
-      const attempt = await validateLocalCanonicalRecord({
-        bytes: attemptBytes,
-        candidate,
-        expectedAttempt: attemptNumber,
-        files,
-      });
-      if (
-        attempt.runId !== summaryAttempt.runId ||
-        attempt.evidenceSha256 !== summaryAttempt.evidenceSha256 ||
-        JSON.stringify(attempt.evidenceHashes) !==
-          JSON.stringify(summaryAttempt.evidenceHashes)
-      ) {
-        throw new Error("M4 local repeat attempt binding is invalid");
-      }
-    }
+      files,
+    });
     const latest = Math.max(
       Date.parse(canonical.completedAt),
       Date.parse(summary.completedAt),
@@ -700,6 +742,9 @@ export function audit(options = {}) {
       if (seen.has(lane)) blockers.add("M4_TRUSTED_LANE_DUPLICATE");
       seen.add(lane);
     }
+    if (!hasExactRecordEvidence(record?.payload)) {
+      blockers.add("M4_TRUSTED_EVIDENCE_INVALID");
+    }
     if (!validateRecordShape(record)) {
       if (lane === "m4-repeat") blockers.add("M4_REPEAT_SUMMARY_INVALID");
       blockers.add("M4_TRUSTED_PROVENANCE_INVALID");
@@ -716,8 +761,12 @@ export function audit(options = {}) {
     }
     const timeBlocker = recordTimeBlocker(record, now);
     if (timeBlocker !== undefined) blockers.add(timeBlocker);
-    if (value.evidenceVerified === false) {
-      blockers.add("M4_TRUSTED_HASH_INVALID");
+    if (value.evidenceVerified !== true) {
+      blockers.add(
+        value.evidenceBlocker === "M4_TRUSTED_HASH_INVALID"
+          ? "M4_TRUSTED_HASH_INVALID"
+          : "M4_TRUSTED_EVIDENCE_INVALID",
+      );
     }
     if (
       value.attestationVerified !== true ||
@@ -760,6 +809,7 @@ export function verifyGitHubRunData({ jobs, record, run }) {
     run?.event !== provenance.eventName ||
     run?.head_repository?.full_name !== "OnePix-ai/onePix" ||
     run?.head_sha !== payload.candidate ||
+    run?.id !== Number(provenance.runId) ||
     run?.path !== workflowPath ||
     run?.run_attempt !== Number(provenance.runAttempt) ||
     !["in_progress", "completed"].includes(run?.status) ||
@@ -823,8 +873,10 @@ function createGitHubRunVerifier() {
   };
 }
 
-async function verifyGitHubAttestation(path) {
+async function verifyGitHubAttestation(path, record) {
   try {
+    if (!validateRecordShape(record)) return false;
+    const { payload } = record;
     const result = await execFileAsync("gh", [
       "attestation",
       "verify",
@@ -833,6 +885,12 @@ async function verifyGitHubAttestation(path) {
       "OnePix-ai/onePix",
       "--signer-workflow",
       workflowIdentity,
+      "--signer-digest",
+      payload.provenance.workflowSha,
+      "--source-digest",
+      payload.candidate,
+      "--source-ref",
+      payload.provenance.ref,
       "--cert-oidc-issuer",
       "https://token.actions.githubusercontent.com",
       "--deny-self-hosted-runners",
@@ -846,16 +904,109 @@ async function verifyGitHubAttestation(path) {
   }
 }
 
+function validateCiLaneSummary(value, lane, candidate) {
+  const expectedCommandIds = lane.startsWith("m4-quick-create-")
+    ? ["quick-create-e2e"]
+    : lane.startsWith("m4-package-smoke-")
+      ? ["verify-package", "package-smoke"]
+      : undefined;
+  if (
+    expectedCommandIds === undefined ||
+    !hasExactKeys(value, [
+      "candidate",
+      "commands",
+      "completedAt",
+      "externalIoAttempts",
+      "lane",
+      "networkDenialReadyProcesses",
+      "schemaVersion",
+      "startedAt",
+      "status",
+    ]) ||
+    value.schemaVersion !== 1 ||
+    value.candidate !== candidate ||
+    value.lane !== lane ||
+    value.status !== "PASS" ||
+    value.externalIoAttempts !== 0 ||
+    !Number.isSafeInteger(value.networkDenialReadyProcesses) ||
+    value.networkDenialReadyProcesses < 1 ||
+    !validTimestamp(value.startedAt) ||
+    !validTimestamp(value.completedAt) ||
+    Date.parse(value.completedAt) < Date.parse(value.startedAt) ||
+    Date.parse(value.completedAt) - Date.parse(value.startedAt) >
+      maxLaneDurationMs ||
+    !Array.isArray(value.commands) ||
+    value.commands.length !== expectedCommandIds.length
+  ) {
+    throw new Error("M4 CI lane summary is invalid");
+  }
+  for (const [index, command] of value.commands.entries()) {
+    if (
+      !hasExactKeys(command, [
+        "completedAt",
+        "exitCode",
+        "id",
+        "startedAt",
+      ]) ||
+      command.id !== expectedCommandIds[index] ||
+      command.exitCode !== 0 ||
+      !validTimestamp(command.startedAt) ||
+      !validTimestamp(command.completedAt) ||
+      Date.parse(command.completedAt) < Date.parse(command.startedAt) ||
+      Date.parse(command.startedAt) < Date.parse(value.startedAt) ||
+      Date.parse(command.completedAt) > Date.parse(value.completedAt)
+    ) {
+      throw new Error(`M4 CI lane command ${index + 1} is invalid`);
+    }
+  }
+}
+
 async function verifyReferencedEvidence(record, files) {
   try {
+    if (
+      !validateRecordShape(record) ||
+      !hasExactRecordEvidence(record.payload)
+    ) {
+      return {
+        blocker: "M4_TRUSTED_EVIDENCE_INVALID",
+        verified: false,
+      };
+    }
     for (const evidence of record.payload.evidence) {
       const path = uniqueFile(files, evidence.path);
       const bytes = await readRegularFile(path);
-      if (sha256(bytes) !== evidence.sha256) return false;
+      if (sha256(bytes) !== evidence.sha256) {
+        return {
+          blocker: "M4_TRUSTED_HASH_INVALID",
+          verified: false,
+        };
+      }
+      if (record.payload.lane === "m4-contract") {
+        await validateLocalCanonicalRecord({
+          bytes,
+          candidate: record.payload.candidate,
+          files,
+        });
+      } else if (record.payload.lane === "m4-repeat") {
+        await validateLocalRepeatEvidence({
+          bytes,
+          candidate: record.payload.candidate,
+          files,
+        });
+      } else {
+        validateCiLaneSummary(
+          JSON.parse(bytes.toString("utf8")),
+          record.payload.lane,
+          record.payload.candidate,
+        );
+      }
     }
-    return true;
+    return { blocker: undefined, verified: true };
   } catch {
-    return false;
+    return {
+      blocker: "M4_TRUSTED_EVIDENCE_INVALID",
+      verified: false,
+    };
   }
 }
 
@@ -874,7 +1025,7 @@ export async function loadTrustedM4Evidence(options) {
     try {
       const bytes = await readRegularFile(recordFile.path, 1_024 * 1_024);
       const record = JSON.parse(bytes.toString("utf8"));
-      const [attestationVerified, evidenceVerified, runVerified] =
+      const [attestationVerified, evidenceResult, runVerified] =
         await Promise.all([
           verifyAttestation(recordFile.path, record),
           verifyReferencedEvidence(record, files),
@@ -882,13 +1033,15 @@ export async function loadTrustedM4Evidence(options) {
         ]);
       results.push({
         attestationVerified,
-        evidenceVerified,
+        evidenceBlocker: evidenceResult.blocker,
+        evidenceVerified: evidenceResult.verified,
         record,
         runVerified,
       });
     } catch {
       results.push({
         attestationVerified: false,
+        evidenceBlocker: "M4_TRUSTED_EVIDENCE_INVALID",
         evidenceVerified: false,
         record: undefined,
         runVerified: false,
@@ -898,31 +1051,46 @@ export async function loadTrustedM4Evidence(options) {
   return results;
 }
 
-function isM3Provenance(value) {
+function isM3Provenance(value, gate, candidate) {
+  const workflowPath = gate.id === "visual-windows"
+    ? ".github/workflows/m3-visual-windows.yml"
+    : ".github/workflows/desktop-build.yml";
+  const expectedJobName = gate.id === "visual-windows"
+    ? "Windows visual comparison"
+    : gate.id === "package-darwin-arm64"
+      ? "macOS arm64"
+      : gate.id === "package-win32-x64"
+        ? "Windows x64"
+        : "macOS x64";
   return hasExactKeys(value, [
+    "eventName",
     "job",
     "jobName",
     "kind",
+    "ref",
     "repository",
     "runAttempt",
     "runId",
+    "runnerEnvironment",
     "workflowRef",
+    "workflowSha",
   ]) &&
-    value.kind === "github-actions" &&
+    value.kind === "github-actions-oidc" &&
+    value.eventName === "push" &&
+    value.ref === "refs/heads/main" &&
     value.repository === "OnePix-ai/onePix" &&
     typeof value.job === "string" &&
     /^[A-Za-z0-9_.-]{1,128}$/u.test(value.job) &&
     typeof value.jobName === "string" &&
-    value.jobName.length >= 1 &&
-    value.jobName.length <= 128 &&
+    value.jobName === expectedJobName &&
     typeof value.runAttempt === "string" &&
     /^[1-9][0-9]*$/u.test(value.runAttempt) &&
     typeof value.runId === "string" &&
     /^[1-9][0-9]*$/u.test(value.runId) &&
-    typeof value.workflowRef === "string" &&
-    value.workflowRef.startsWith(
-      "OnePix-ai/onePix/.github/workflows/",
-    );
+    value.runnerEnvironment === "github-hosted" &&
+    value.workflowRef ===
+      `OnePix-ai/onePix/${workflowPath}@${value.ref}` &&
+    value.workflowSha === candidate;
 }
 
 function parseM3Record(value, gate, candidate, now) {
@@ -958,7 +1126,7 @@ function parseM3Record(value, gate, candidate, now) {
       maxLaneDurationMs ||
     Date.parse(value.completedAt) > now.getTime() + maxClockSkewMs ||
     now.getTime() - Date.parse(value.completedAt) > maxEvidenceAgeMs ||
-    !isM3Provenance(value.provenance)
+    !isM3Provenance(value.provenance, gate, candidate)
   ) {
     throw new Error("M3 trusted evidence is invalid");
   }
@@ -976,6 +1144,7 @@ export async function validateM3TrustedEvidence(options) {
       const path = uniqueFile(files, `m3/${gate.id}.json`);
       const bytes = await readRegularFile(path);
       records.push({
+        filePath: path,
         gate,
         record: parseM3Record(
           JSON.parse(bytes.toString("utf8")),
@@ -993,18 +1162,23 @@ export async function validateM3TrustedEvidence(options) {
   }
 
   const verifyRun = options.verifyRun ?? createGitHubRunVerifier();
-  for (const { gate, record } of records) {
-    const verified = await verifyRun({
-      record,
-      verify: ({ jobs, record: currentRecord, run }) =>
-        verifyM3GitHubRunData({
-          gate,
-          jobs,
-          record: currentRecord,
-          run,
-        }),
-    });
-    if (!verified) return "invalid";
+  const verifyAttestation =
+    options.verifyAttestation ?? verifyM3GitHubAttestation;
+  for (const { filePath, gate, record } of records) {
+    const [attestationVerified, runVerified] = await Promise.all([
+      verifyAttestation({ filePath, gate, record }),
+      verifyRun({
+        record,
+        verify: ({ jobs, record: currentRecord, run }) =>
+          verifyM3GitHubRunData({
+            gate,
+            jobs,
+            record: currentRecord,
+            run,
+          }),
+      }),
+    ]);
+    if (!attestationVerified || !runVerified) return "invalid";
   }
   return "pass";
 }
@@ -1199,17 +1373,6 @@ function provenanceFromEnvironment(lane) {
     throw new Error("M4 trusted records require the fixed GitHub Actions job");
   }
   return provenance;
-}
-
-function recordEvidencePaths(lane, candidate) {
-  const prefix = `test-results/m4/${candidate}`;
-  if (lane === "m4-contract") {
-    return [`${prefix}/local/canonical.json`];
-  }
-  if (lane === "m4-repeat") {
-    return [`${prefix}/local/repeat-summary.json`];
-  }
-  return [`${prefix}/ci/${lane}.json`];
 }
 
 async function projectRepeatSummary(path, candidate) {

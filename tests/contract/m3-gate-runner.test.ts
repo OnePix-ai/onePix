@@ -147,14 +147,18 @@ describe("M3 gate evidence runner", () => {
     const env = {
       ComSpec: "C:\\Windows\\System32\\cmd.exe",
       GITHUB_ACTIONS: "true",
+      GITHUB_EVENT_NAME: "push",
       GITHUB_JOB: "visual",
+      GITHUB_REF: "refs/heads/main",
       GITHUB_REPOSITORY: "OnePix-ai/onePix",
       GITHUB_RUN_ATTEMPT: "1",
       GITHUB_RUN_ID: "42",
       GITHUB_WORKFLOW_REF:
         "OnePix-ai/onePix/.github/workflows/m3-visual-windows.yml@refs/heads/main",
+      GITHUB_WORKFLOW_SHA: candidate,
       ONEPIX_EVIDENCE_CANDIDATE: candidate,
       ONEPIX_EVIDENCE_JOB_NAME: "Windows visual comparison",
+      RUNNER_ENVIRONMENT: "github-hosted",
     };
     await expect(
       runM3Gate("visual-windows", {
@@ -179,6 +183,26 @@ describe("M3 gate evidence runner", () => {
         executable: env.ComSpec,
       },
     ]);
+    const log = JSON.parse(
+      await readFile(
+        join(repositoryRoot, "test-results/m3/visual-windows.json"),
+        "utf8",
+      ),
+    );
+    expect(log.provenance).toEqual({
+      eventName: "push",
+      job: "visual",
+      jobName: "Windows visual comparison",
+      kind: "github-actions-oidc",
+      ref: "refs/heads/main",
+      repository: "OnePix-ai/onePix",
+      runAttempt: "1",
+      runId: "42",
+      runnerEnvironment: "github-hosted",
+      workflowRef:
+        "OnePix-ai/onePix/.github/workflows/m3-visual-windows.yml@refs/heads/main",
+      workflowSha: candidate,
+    });
   });
 
   it("requires GitHub provenance for cross-platform gates", async () => {

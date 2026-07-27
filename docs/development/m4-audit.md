@@ -93,11 +93,13 @@ Trusted acceptance requires all of the following:
 - one unique fresh PASS record for every fixed lane;
 - the same full candidate commit in local, M3, and M4 evidence;
 - valid referenced-file and payload SHA-256 values;
-- a GitHub artifact attestation signed through GitHub Actions OIDC for
-  `.github/workflows/desktop-build.yml`;
+- GitHub artifact attestations signed through GitHub Actions OIDC for the M4
+  records and every required M3 gate record, using the fixed desktop workflow
+  or the fixed Windows visual workflow for that gate;
 - GitHub API confirmation of the exact repository, run attempt, producing job,
   candidate, workflow, and successful named steps;
-- fresh trusted M3 gate records for the same candidate;
+- fresh OIDC-attested trusted M3 gate records from GitHub-hosted producers for
+  the same candidate;
 - exactly 20 ordered unique PASS attempts in the repeat summary.
 
 The audit rejects missing, stale, expired, duplicate, wrong-candidate, failed,
