@@ -52,13 +52,17 @@ class SerialBatchUseCase implements BatchUseCase {
     const items: BatchItemV1[] = [];
     let activeTaskId: TaskId | undefined;
     let activeCancellationRequested = false;
+    let activeCancellationSettled: Promise<void> | undefined;
     let cancelCalled = false;
 
     const cancelActiveChild = (): void => {
       if (activeTaskId === undefined || cancelCalled) return;
       cancelCalled = true;
       activeCancellationRequested = true;
-      void this.#child.cancel(activeTaskId).catch(() => undefined);
+      activeCancellationSettled = this.#child.cancel(activeTaskId).then(
+        () => undefined,
+        () => undefined,
+      );
     };
     signal.addEventListener("abort", cancelActiveChild, { once: true });
 
@@ -69,10 +73,16 @@ class SerialBatchUseCase implements BatchUseCase {
           break;
         }
         const taskId = nextDistinctTaskId(this.#ids, allocatedIds);
+        if (signal.aborted) {
+          appendNotStarted(items, input, index);
+          break;
+        }
         activeTaskId = taskId;
         activeCancellationRequested = false;
+        activeCancellationSettled = undefined;
         const outcome = await this.#runChild(taskId, input, topic, signal);
         const cancellationRequested = activeCancellationRequested;
+        await activeCancellationSettled;
         activeTaskId = undefined;
         items.push(normalizeBatchOutcome(index, topic, taskId, outcome, cancellationRequested));
         if (cancellationRequested || outcome.status === "cancelled" || signal.aborted) {
@@ -129,7 +139,13 @@ function parseOutput(value: unknown): BatchCreateOutputV1 {
 }
 
 function nextDistinctTaskId(source: BatchTaskIdSource, allocated: Set<TaskId>): TaskId {
-  const parsed = taskIdSchema.safeParse(source.nextTaskId());
+  let candidate: unknown;
+  try {
+    candidate = source.nextTaskId();
+  } catch {
+    throw inputError;
+  }
+  const parsed = taskIdSchema.safeParse(candidate);
   if (!parsed.success || allocated.has(parsed.data)) throw inputError;
   allocated.add(parsed.data);
   return parsed.data;

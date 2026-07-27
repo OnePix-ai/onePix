@@ -86,11 +86,17 @@ describe("serial Batch creation", () => {
 
   it("runs children serially, continues after failure, and preserves order", async () => {
     const active: string[] = [];
+    const firstStarted = Promise.withResolvers<void>();
+    const releaseFirst = Promise.withResolvers<void>();
     let maxActive = 0;
     const child = fakeBatchChild(async (_taskId, request) => {
       active.push(request.text);
       maxActive = Math.max(maxActive, active.length);
       try {
+        if (request.text === "first") {
+          firstStarted.resolve();
+          await releaseFirst.promise;
+        }
         if (request.text === "fixture failure") {
           return { error: workflowError, status: "failed" };
         }
@@ -102,10 +108,15 @@ describe("serial Batch creation", () => {
     const ids = new FixedIds();
     const summaries = new RecordingSummaries();
 
-    const result = await createBatchUseCase({ child, ids, summaries }).execute(
+    const execution = createBatchUseCase({ child, ids, summaries }).execute(
       batchInput(["first", "fixture failure", "third"]),
       new AbortController().signal,
     );
+    await firstStarted.promise;
+    expect(active).toEqual(["first"]);
+    expect(maxActive).toBe(1);
+    releaseFirst.resolve();
+    const result = await execution;
 
     expect(maxActive).toBe(1);
     expect(result.items.map(({ status }) => status)).toEqual(["succeeded", "failed", "succeeded"]);
@@ -171,13 +182,15 @@ describe("serial Batch creation", () => {
 
   it("cancels only the active child once and marks every remaining item not_started", async () => {
     const controller = new AbortController();
-    const started = Promise.withResolvers<void>();
+    const activeStarted = Promise.withResolvers<void>();
     const completion = Promise.withResolvers<void>();
     const cancelled: TaskId[] = [];
+    const started: string[] = [];
     const execution = createBatchUseCase({
       child: fakeBatchChild(
-        async (_taskId, _request) => {
-          started.resolve();
+        async (_taskId, request) => {
+          started.push(request.text);
+          activeStarted.resolve();
           await completion.promise;
           return { error: { code: "TASK_CANCELLED", message: "Cancelled", retryable: false }, status: "cancelled" };
         },
@@ -187,13 +200,14 @@ describe("serial Batch creation", () => {
       summaries: new RecordingSummaries(),
     }).execute(batchInput(["first", "second", "third"]), controller.signal);
 
-    await started.promise;
+    await activeStarted.promise;
     controller.abort();
     await Promise.resolve();
     completion.resolve();
     const result = await execution;
 
     expect(cancelled).toEqual(["task_2"]);
+    expect(started).toEqual(["first"]);
     expect(result.items.map(({ status }) => status)).toEqual(["cancelled", "not_started", "not_started"]);
     expect(result.items.slice(1).every((item) => item.task_id === null)).toBe(true);
     expect(result.counts).toEqual({ cancelled: 1, failed: 0, not_started: 2, succeeded: 0, total: 3 });
@@ -222,6 +236,191 @@ describe("serial Batch creation", () => {
       ...result,
       counts: { ...result.counts, total: 2 },
     })).toThrow();
+  });
+
+  it("rejects duplicate batch and started child IDs while accepting not_started null IDs", () => {
+    const valid = {
+      batch_id: "task_batch",
+      counts: { cancelled: 0, failed: 0, not_started: 1, succeeded: 2, total: 3 },
+      items: [
+        { index: 0, output: standardOutput("first"), status: "succeeded", task_id: "task_first", topic: "first" },
+        { index: 1, output: standardOutput("second"), status: "succeeded", task_id: "task_second", topic: "second" },
+        { index: 2, status: "not_started", task_id: null, topic: "third" },
+      ],
+      schema_version: 1 as const,
+    };
+
+    expect(batchCreateOutputSchema.parse(valid)).toEqual(valid);
+    expect(() => batchCreateOutputSchema.parse({
+      ...valid,
+      batch_id: "task_first",
+    })).toThrow();
+    expect(() => batchCreateOutputSchema.parse({
+      ...valid,
+      items: [valid.items[0], { ...valid.items[1], task_id: "task_first" }, valid.items[2]],
+    })).toThrow();
+  });
+
+  it("maps throwing batch and child ID sources to one fixed redacted input error", async () => {
+    for (const throwAt of [1, 2]) {
+      const secret = `Authorization: Bearer id-source-secret-${throwAt}`;
+      let calls = 0;
+      let childRuns = 0;
+      const error = await createBatchUseCase({
+        child: fakeBatchChild(async (_taskId, request) => {
+          childRuns += 1;
+          return { output: standardOutput(request.text), status: "succeeded" };
+        }),
+        ids: {
+          nextTaskId: () => {
+            calls += 1;
+            if (calls === throwAt) throw { message: secret, token: secret };
+            return `task_${calls}`;
+          },
+        },
+        summaries: new RecordingSummaries(),
+      }).execute(batchInput(["first"]), new AbortController().signal).catch((reason: unknown) => reason);
+
+      expect(error).toEqual({ code: "INPUT_INVALID", message: "Invalid batch request", retryable: false });
+      expect(JSON.stringify(error)).not.toContain(secret);
+      expect(childRuns).toBe(0);
+    }
+  });
+
+  it("does not start or cancel a child when its ID source aborts synchronously", async () => {
+    const controller = new AbortController();
+    let calls = 0;
+    let cancelled = 0;
+    let runs = 0;
+    const result = await createBatchUseCase({
+      child: fakeBatchChild(
+        async (_taskId, request) => {
+          runs += 1;
+          return { output: standardOutput(request.text), status: "succeeded" };
+        },
+        async () => { cancelled += 1; },
+      ),
+      ids: {
+        nextTaskId: () => {
+          calls += 1;
+          if (calls === 2) controller.abort();
+          return `task_${calls}`;
+        },
+      },
+      summaries: new RecordingSummaries(),
+    }).execute(batchInput(["first", "second"]), controller.signal);
+
+    expect(runs).toBe(0);
+    expect(cancelled).toBe(0);
+    expect(result.items.map(({ status }) => status)).toEqual(["not_started", "not_started"]);
+    expect(result.items.map(({ task_id }) => task_id)).toEqual([null, null]);
+  });
+
+  it("records every topic as not_started when the signal is already aborted", async () => {
+    const controller = new AbortController();
+    controller.abort();
+    let cancelled = 0;
+    let runs = 0;
+    const result = await createBatchUseCase({
+      child: fakeBatchChild(
+        async (_taskId, request) => {
+          runs += 1;
+          return { output: standardOutput(request.text), status: "succeeded" };
+        },
+        async () => { cancelled += 1; },
+      ),
+      ids: new FixedIds(),
+      summaries: new RecordingSummaries(),
+    }).execute(batchInput(["first", "second"]), controller.signal);
+
+    expect(runs).toBe(0);
+    expect(cancelled).toBe(0);
+    expect(result.items.map(({ status }) => status)).toEqual(["not_started", "not_started"]);
+  });
+
+  it("preserves a normalized success when abort happens after execution and listener removal", async () => {
+    const controller = new AbortController();
+    let cancelled = 0;
+    const result = await createBatchUseCase({
+      child: fakeBatchChild(
+        async (_taskId, request) => ({ output: standardOutput(request.text), status: "succeeded" }),
+        async () => { cancelled += 1; },
+      ),
+      ids: new FixedIds(),
+      summaries: new RecordingSummaries(),
+    }).execute(batchInput(["first"]), controller.signal);
+
+    controller.abort();
+    await Promise.resolve();
+    expect(result.items.map(({ status }) => status)).toEqual(["succeeded"]);
+    expect(cancelled).toBe(0);
+  });
+
+  it("detaches the abort listener after a child throw and after summary storage failure", async () => {
+    const childThrowController = new AbortController();
+    let childThrowCancels = 0;
+    const childThrowResult = await createBatchUseCase({
+      child: fakeBatchChild(
+        async () => { throw new Error("child failed"); },
+        async () => { childThrowCancels += 1; },
+      ),
+      ids: new FixedIds(),
+      summaries: new RecordingSummaries(),
+    }).execute(batchInput(["first"]), childThrowController.signal);
+    childThrowController.abort();
+
+    const storageController = new AbortController();
+    let storageCancels = 0;
+    const summaries = new RecordingSummaries();
+    summaries.failure = new Error("disk full");
+    await expect(createBatchUseCase({
+      child: fakeBatchChild(
+        async (_taskId, request) => ({ output: standardOutput(request.text), status: "succeeded" }),
+        async () => { storageCancels += 1; },
+      ),
+      ids: new FixedIds(),
+      summaries,
+    }).execute(batchInput(["first"]), storageController.signal)).rejects.toEqual({
+      code: "STORAGE_FAILED",
+      message: "Batch summary storage failed",
+      retryable: false,
+    });
+    storageController.abort();
+
+    expect(childThrowResult.items.map(({ status }) => status)).toEqual(["failed"]);
+    expect(childThrowCancels).toBe(0);
+    expect(storageCancels).toBe(0);
+  });
+
+  it("keeps each child request isolated when an earlier child attempts nested mutation", async () => {
+    const requests: BatchChildRequest[] = [];
+    let mutationFailed = false;
+    await createBatchUseCase({
+      child: fakeBatchChild(async (_taskId, request) => {
+        requests.push(request);
+        if (request.text === "first") {
+          try {
+            const visual = request.visual;
+            if (visual !== undefined && "model_id" in visual) {
+              visual.model_id = "mutated";
+            }
+          } catch {
+            mutationFailed = true;
+          }
+        }
+        return { output: standardOutput(request.text), status: "succeeded" };
+      }),
+      ids: new FixedIds(),
+      summaries: new RecordingSummaries(),
+    }).execute(batchInput(["first", "second"]), new AbortController().signal);
+
+    expect(mutationFailed).toBe(true);
+    expect(requests).toHaveLength(2);
+    expect(requests[0]).not.toBe(requests[1]);
+    expect(requests[1]).toMatchObject({ text: "second", visual: { model_id: "flux-1-dev" } });
+    expect(Object.isFrozen(requests[0])).toBe(true);
+    expect(Object.isFrozen(requests[1])).toBe(true);
+    expect(Object.isFrozen(requests[1]?.visual)).toBe(true);
   });
 
   it("maps summary storage failure without rewriting completed child outcomes", async () => {

@@ -84,9 +84,16 @@ export const batchCreateOutputSchema = z.object({
   items: z.array(batchItemSchema),
   schema_version: z.literal(1),
 }).strict().superRefine((value, context) => {
+  const allocatedIds = new Set<TaskId>([value.batch_id]);
   const counts = { cancelled: 0, failed: 0, not_started: 0, succeeded: 0, total: value.items.length };
   for (const item of value.items) {
     counts[item.status] += 1;
+    if (item.task_id !== null) {
+      if (allocatedIds.has(item.task_id)) {
+        context.addIssue({ code: "custom", message: "Batch IDs must be unique" });
+      }
+      allocatedIds.add(item.task_id);
+    }
   }
   if (
     counts.total !== value.counts.total ||
