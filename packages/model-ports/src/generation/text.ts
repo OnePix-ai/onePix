@@ -13,6 +13,21 @@ import {
 const maxPromptCharacters = 20_000;
 const maxOutputTokens = 32_768;
 
+export const textTokenUsageSchema = z.object({
+  input_tokens: z.number().int().safe().nonnegative(),
+  output_tokens: z.number().int().safe().nonnegative(),
+  total_tokens: z.number().int().safe().nonnegative(),
+}).strict().superRefine((usage, context) => {
+  if (usage.total_tokens !== usage.input_tokens + usage.output_tokens) {
+    context.addIssue({
+      code: z.ZodIssueCode.custom,
+      message: "Total tokens must equal input plus output tokens",
+      path: ["total_tokens"],
+    });
+  }
+});
+export type TextTokenUsage = z.infer<typeof textTokenUsageSchema>;
+
 export const textResponseFormatSchema = z.enum(["text", "json"]);
 export type TextResponseFormat = z.infer<typeof textResponseFormatSchema>;
 
@@ -30,6 +45,7 @@ export type TextGenerationRequest = z.infer<typeof textGenerationRequestSchema>;
 const textGenerationResultShape = {
   adapter: adapterIdentitySchema,
   diagnostics: z.array(generationDiagnosticSchema),
+  usage: textTokenUsageSchema.optional(),
 };
 const nonStringJsonValueSchema = strictJsonValueSchema.refine(
   (value): value is Exclude<StrictJsonValue, string> => typeof value !== "string",

@@ -33,10 +33,12 @@ export {
   textGenerationRequestSchema,
   textGenerationResultSchema,
   textResponseFormatSchema,
+  textTokenUsageSchema,
   type TextGenerationPort,
   type TextGenerationRequest,
   type TextGenerationResult,
   type TextResponseFormat,
+  type TextTokenUsage,
 } from "./text.js";
 export {
   videoGenerationRequestSchema,
@@ -47,6 +49,15 @@ export {
   type VideoGenerationResult,
   type VideoMimeType,
 } from "./video.js";
+export {
+  visionAnalysisRequestSchema,
+  visionAnalysisResultSchema,
+  visionInputSchema,
+  type VisionAnalysisPort,
+  type VisionAnalysisRequest,
+  type VisionAnalysisResult,
+  type VisionInput,
+} from "./vision.js";
 export {
   workflowCancelRequestSchema,
   workflowCollectRequestSchema,

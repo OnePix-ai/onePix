@@ -9,8 +9,11 @@ import {
   redactGenerationDetail,
   textGenerationRequestSchema,
   textGenerationResultSchema,
+  textTokenUsageSchema,
   videoGenerationRequestSchema,
   videoGenerationResultSchema,
+  visionAnalysisRequestSchema,
+  visionAnalysisResultSchema,
   workflowCancelRequestSchema,
   workflowCollectRequestSchema,
   workflowExecutionResultSchema,
@@ -155,6 +158,31 @@ const validWorkflowSubmitRequest = {
 };
 
 describe("provider-neutral generation contracts", () => {
+  it("defines bounded Vision requests and strict shared token usage", () => {
+    expect(visionAnalysisRequestSchema.parse({
+      correlation_id: "correlation_01j00000000000000000000000",
+      inputs: [{ kind: "image", resource: resource() }],
+      max_output_tokens: 1_024,
+      prompt: "Describe the subject.",
+      response_format: "json",
+      selection: { model_id: "qwen-vl", provider_id: "dashscope" },
+      task_id: taskId,
+      temperature: 0,
+    }).inputs).toHaveLength(1);
+    expect(() => textTokenUsageSchema.parse({
+      input_tokens: 4,
+      output_tokens: 3,
+      total_tokens: 8,
+    })).toThrow();
+    expect(visionAnalysisResultSchema.parse({
+      adapter: { id: "dashscope", version: "1.0.0" },
+      diagnostics: [],
+      response: { subject: "tree" },
+      response_format: "json",
+      usage: { input_tokens: 4, output_tokens: 3, total_tokens: 7 },
+    }).usage).toEqual({ input_tokens: 4, output_tokens: 3, total_tokens: 7 });
+  });
+
   it("rejects provider SDK fields from strict generation requests", () => {
     expect(textGenerationRequestSchema.parse(validTextRequest)).toEqual(validTextRequest);
     expect(() => textGenerationRequestSchema.parse({
