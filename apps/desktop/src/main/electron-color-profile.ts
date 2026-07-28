@@ -17,13 +17,17 @@ export function applyDeterministicElectronColorProfile(
   }
 
   const switchPrefix = `--${switchName}`;
-  const applicationArguments = argv
-    .slice(1)
+  const optionTerminator = argv.indexOf("--", 1);
+  const electronArguments = argv
+    .slice(1, optionTerminator === -1 ? undefined : optionTerminator)
     .filter(
       (argument) =>
         argument.toLowerCase() !== switchPrefix &&
         !argument.toLowerCase().startsWith(`${switchPrefix}=`),
     );
+  const applicationArguments = optionTerminator === -1
+    ? electronArguments
+    : [...electronArguments, ...argv.slice(optionTerminator)];
   application.relaunch({
     args: [`${switchPrefix}=${switchValue}`, ...applicationArguments],
   });

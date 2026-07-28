@@ -1387,11 +1387,21 @@ async function findUnpackedExecutable(packageRoot) {
   return executable;
 }
 
-async function waitForRendererHealth(child, output, expectedTemplates) {
-  const deadline = Date.now() + SMOKE_TIMEOUT_MS;
+export async function waitForRendererHealth(
+  child,
+  output,
+  expectedTemplates,
+  dependencies = {},
+) {
+  const currentTime = dependencies.now ?? Date.now;
+  const request = dependencies.fetch ?? fetch;
+  const wait = dependencies.delay ?? delay;
+  const evaluate = dependencies.evaluateRendererProbe ?? evaluateRendererProbe;
+  const validate = dependencies.validateRendererProbe ?? validateRendererProbe;
+  const deadline = currentTime() + SMOKE_TIMEOUT_MS;
   let lastProbeError = "DevTools endpoint has not appeared";
   let targetObservation;
-  while (Date.now() < deadline) {
+  while (currentTime() < deadline) {
     if (child.exitCode !== null || child.signalCode !== null) {
       throw new Error(`Unpacked app exited before renderer health: ${output.join("")}`);
     }
@@ -1400,41 +1410,38 @@ async function waitForRendererHealth(child, output, expectedTemplates) {
       if (port === undefined) {
         throw new Error("DevTools endpoint has not appeared");
       }
-      const response = await fetch(`http://127.0.0.1:${port}/json/list`, {
+      const response = await request(`http://127.0.0.1:${port}/json/list`, {
         signal: AbortSignal.timeout(1_000),
       });
       if (!response.ok) {
         throw new Error(`DevTools target list returned ${response.status}`);
       }
       const targets = await response.json();
-      const target = Array.isArray(targets)
-        ? targets.find(
-            (candidate) =>
-              candidate?.type === "page" &&
-              candidate?.url === TRUSTED_APP_URL &&
-              typeof candidate?.id === "string" &&
-              typeof candidate?.webSocketDebuggerUrl === "string",
-          )
-        : undefined;
-      const settled = settleRendererTarget(targetObservation, target, Date.now());
+      const target = selectSoleTrustedRendererTarget(targets);
+      const settled = settleRendererTarget(
+        targetObservation,
+        target,
+        currentTime(),
+      );
       targetObservation = settled.observation;
       if (settled.target !== undefined) {
-        const probe = await evaluateRendererProbe(
+        const probe = await evaluate(
           settled.target.webSocketDebuggerUrl,
         );
-        validateRendererProbe(probe, expectedTemplates);
+        validate(probe, expectedTemplates);
         return;
       }
       lastProbeError =
         target === undefined
-          ? "Trusted Renderer target has not appeared"
+          ? "DevTools target list must contain exactly one page target and it must be the trusted Renderer"
           : "Trusted Renderer target has not settled";
     } catch (error) {
+      targetObservation = undefined;
       lastProbeError = error instanceof Error ? error.message : String(error);
     }
-    const remaining = deadline - Date.now();
+    const remaining = deadline - currentTime();
     if (remaining > 0) {
-      await delay(Math.min(RENDERER_SETTLE_MS, remaining));
+      await wait(Math.min(RENDERER_SETTLE_MS, remaining));
     }
   }
   throw new Error(
@@ -1442,13 +1449,38 @@ async function waitForRendererHealth(child, output, expectedTemplates) {
   );
 }
 
+export function selectSoleTrustedRendererTarget(targets) {
+  if (!Array.isArray(targets)) return undefined;
+  const pages = targets.filter((candidate) => candidate?.type === "page");
+  if (pages.length !== 1) return undefined;
+  const [target] = pages;
+  if (
+    target?.url !== TRUSTED_APP_URL ||
+    typeof target.id !== "string" ||
+    target.id.length === 0 ||
+    typeof target.webSocketDebuggerUrl !== "string"
+  ) {
+    return undefined;
+  }
+  try {
+    const debuggerUrl = new URL(target.webSocketDebuggerUrl);
+    if (debuggerUrl.protocol !== "ws:" && debuggerUrl.protocol !== "wss:") {
+      return undefined;
+    }
+  } catch {
+    return undefined;
+  }
+  return target;
+}
+
 export function settleRendererTarget(observation, target, now) {
   if (target === undefined) {
     return { observation: undefined, target: undefined };
   }
-  if (observation === undefined || observation.id !== target.id) {
+  const identity = [target.id, target.url, target.webSocketDebuggerUrl].join("\0");
+  if (observation === undefined || observation.identity !== identity) {
     return {
-      observation: { id: target.id, firstSeenAt: now },
+      observation: { firstSeenAt: now, identity },
       target: undefined,
     };
   }

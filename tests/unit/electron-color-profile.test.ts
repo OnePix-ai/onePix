@@ -64,4 +64,45 @@ describe("deterministic Electron color profile", () => {
       ["exit", 0],
     ]);
   });
+
+  it("preserves every application argument at and after the option terminator", () => {
+    const events: unknown[] = [];
+
+    applyDeterministicElectronColorProfile({
+      commandLine: {
+        getSwitchValue() {
+          return "display-p3";
+        },
+      },
+      exit(code) {
+        events.push(["exit", code]);
+      },
+      relaunch(options) {
+        events.push(["relaunch", options]);
+      },
+    }, [
+      "/Electron",
+      "--force-color-profile=display-p3",
+      "main.cjs",
+      "--",
+      "--force-color-profile=application-value",
+      "result.json",
+    ]);
+
+    expect(events).toEqual([
+      [
+        "relaunch",
+        {
+          args: [
+            "--force-color-profile=srgb",
+            "main.cjs",
+            "--",
+            "--force-color-profile=application-value",
+            "result.json",
+          ],
+        },
+      ],
+      ["exit", 0],
+    ]);
+  });
 });

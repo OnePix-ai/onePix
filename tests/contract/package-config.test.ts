@@ -43,6 +43,15 @@ const windowsVisualWorkflowPath = join(
 const rootPackagePath = join(repositoryRoot, "package.json");
 const gitAttributesPath = join(repositoryRoot, ".gitattributes");
 const verifierPath = join(repositoryRoot, "scripts", "verify-package.mjs");
+const actionReferences = Object.freeze({
+  "actions/attest": "36051bcae73b7c2a8a6945a48cbf80953c6baa35",
+  "actions/checkout": "11d5960a326750d5838078e36cf38b85af677262",
+  "actions/download-artifact": "d3f86a106a0bac45b974a628896c90dbdf5c8093",
+  "actions/setup-node": "49933ea5288caeca8642d1e84afbd3f7d6820020",
+  "actions/upload-artifact": "ea165f8d65b6e75b540449e92b4886f43607fa02",
+  "astral-sh/setup-uv": "c771a70e6277c0a99b617c7a806ffedaca235ff9",
+  "pnpm/action-setup": "f40ffcd9367d9f12939873eb1018b921a783ffaa",
+});
 const installedElectronVersionPath = join(
   repositoryRoot,
   "node_modules",
@@ -285,6 +294,30 @@ async function installPackagedResources(packageRoot: string): Promise<void> {
 }
 
 describe("desktop package configuration", () => {
+  it("pins every trusted workflow Action to its reviewed immutable commit", async () => {
+    const uses: string[] = [];
+    const collectUses = (value: unknown): void => {
+      if (Array.isArray(value)) {
+        value.forEach(collectUses);
+        return;
+      }
+      if (value === null || typeof value !== "object") return;
+      for (const [key, child] of Object.entries(value)) {
+        if (key === "uses" && typeof child === "string") uses.push(child);
+        collectUses(child);
+      }
+    };
+    for (const path of [workflowPath, windowsVisualWorkflowPath]) {
+      collectUses(parse(await readFile(path, "utf8")));
+    }
+
+    expect(uses.length).toBeGreaterThan(0);
+    for (const reference of uses) {
+      expect(reference).toMatch(/^[^/]+\/[^@/]+@[a-f0-9]{40}$/u);
+      const [action, revision] = reference.split("@");
+      expect(revision).toBe(actionReferences[action as keyof typeof actionReferences]);
+    }
+  });
   it("keeps reviewed text bytes LF-stable on every checkout platform", async () => {
     expect(await readFile(gitAttributesPath, "utf8")).toBe(
       "* text=auto eol=lf\n",
@@ -474,14 +507,14 @@ describe("desktop package configuration", () => {
     expect(JSON.stringify(workflow)).not.toMatch(/(?:macos|windows)-latest/iu);
 
     const steps = workflow.jobs.package.steps;
-    expect(steps.find((step) => step.uses === "actions/checkout@v4")?.with).toEqual({
+    expect(steps.find((step) => step.uses === "actions/checkout@11d5960a326750d5838078e36cf38b85af677262")?.with).toEqual({
       "persist-credentials": false,
       ref: "${{ github.event.pull_request.head.sha || github.sha }}",
     });
     expect(
       steps.find((step) => step.name === "Checkout Python reference"),
     ).toMatchObject({
-      uses: "actions/checkout@v4",
+      uses: "actions/checkout@11d5960a326750d5838078e36cf38b85af677262",
       with: {
         path: "reference/Pixelle-Video",
         ref: "848b054e4fae40dabc62ec58e960b573e83793ac",
@@ -597,7 +630,7 @@ describe("desktop package configuration", () => {
     expect(steps.find((step) => step.name === "Attest M3 evidence")).toEqual({
       if: "always() && hashFiles('test-results/m3/*.json') != ''",
       name: "Attest M3 evidence",
-      uses: "actions/attest@v4",
+      uses: "actions/attest@36051bcae73b7c2a8a6945a48cbf80953c6baa35",
       with: {
         "subject-path": "test-results/m3/*.json",
       },
@@ -618,7 +651,8 @@ describe("desktop package configuration", () => {
     expect(upload?.name).toBe("Upload text evidence");
     expect(upload?.with).toEqual({
       "if-no-files-found": "error",
-      name: "onepix-evidence-${{ matrix.runner }}",
+      name:
+        "onepix-evidence-${{ matrix.runner }}-${{ github.run_id }}-${{ github.run_attempt }}",
       path: "test-results/**/*.json\ntest-results/**/*.txt\n",
       "retention-days": 1,
     });
@@ -627,7 +661,8 @@ describe("desktop package configuration", () => {
       name: "Upload macOS visual failure evidence",
       with: {
         "if-no-files-found": "ignore",
-        name: "onepix-macos-visual-failure-${{ github.run_id }}",
+        name:
+          "onepix-macos-visual-failure-${{ github.run_id }}-${{ github.run_attempt }}",
         path:
           "test-results/playwright/**/actual/*.png\n" +
           "test-results/playwright/**/result.json\n" +
@@ -666,7 +701,7 @@ describe("desktop package configuration", () => {
       workflow.jobs.package.strategy.matrix.include,
     );
     const publishCheckout = workflow.jobs.publish.steps.find(
-      (step) => step.uses === "actions/checkout@v4",
+      (step) => step.uses === "actions/checkout@11d5960a326750d5838078e36cf38b85af677262",
     );
     expect(publishCheckout?.with).toEqual({
       "persist-credentials": false,
@@ -700,10 +735,11 @@ describe("desktop package configuration", () => {
       (step) => step.name === "Upload legally approved package",
     );
     expect(publishUpload).toMatchObject({
-      uses: "actions/upload-artifact@v4",
+      uses: "actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02",
       with: {
         "if-no-files-found": "error",
-        name: "onepix-package-${{ matrix.runner }}",
+        name:
+          "onepix-package-${{ matrix.runner }}-${{ github.run_id }}-${{ github.run_attempt }}",
         path: "release/**",
       },
     });
@@ -746,7 +782,7 @@ describe("desktop package configuration", () => {
     expect(visual.if).toBeUndefined();
     expectWorkflowBootstrap(visual.steps);
     const evidenceCheckout = visual.steps.find(
-      (step) => step.uses === "actions/checkout@v4",
+      (step) => step.uses === "actions/checkout@11d5960a326750d5838078e36cf38b85af677262",
     );
     expect(evidenceCheckout?.with).toEqual({
       "persist-credentials": false,
@@ -788,7 +824,7 @@ describe("desktop package configuration", () => {
     ).toEqual({
       if: "always() && hashFiles('test-results/m3/*.json') != ''",
       name: "Attest M3 evidence",
-      uses: "actions/attest@v4",
+      uses: "actions/attest@36051bcae73b7c2a8a6945a48cbf80953c6baa35",
       with: {
         "subject-path": "test-results/m3/*.json",
       },
@@ -798,8 +834,12 @@ describe("desktop package configuration", () => {
     );
     expect(evidenceUpload).toMatchObject({
       if: "always()",
-      uses: "actions/upload-artifact@v4",
-      with: { "retention-days": 1 },
+      uses: "actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02",
+      with: {
+        name:
+          "onepix-windows-visual-evidence-${{ github.run_id }}-${{ github.run_attempt }}",
+        "retention-days": 1,
+      },
     });
     expect(String(evidenceUpload?.with?.path)).toContain(
       "test-results/playwright",
@@ -832,7 +872,7 @@ describe("desktop package configuration", () => {
     );
     expectWorkflowBootstrap(accept.steps);
     const acceptedCheckout = accept.steps.find(
-      (step) => step.uses === "actions/checkout@v4",
+      (step) => step.uses === "actions/checkout@11d5960a326750d5838078e36cf38b85af677262",
     );
     expect(acceptedCheckout?.with).toEqual({
       "fetch-depth": 0,
@@ -961,6 +1001,97 @@ describe("desktop package configuration", () => {
     expect(
       verifier.settleRendererTarget(beforeDeadline.observation, target, 1_250).target,
     ).toEqual(target);
+  });
+
+  it("runs the smoke loop only after one trusted page remains stable", async () => {
+    const verifier = (await import(
+      `${pathToFileURL(verifierPath).href}?renderer-loop=${Date.now()}`
+    )) as {
+      waitForRendererHealth(
+        child: { exitCode: number | null; signalCode: string | null },
+        output: string[],
+        expectedTemplates: unknown[],
+        dependencies: Readonly<Record<string, unknown>>,
+      ): Promise<void>;
+    };
+    const trustedTarget = {
+      id: "trusted-renderer-1",
+      type: "page",
+      url: "onepix://app/index.html",
+      webSocketDebuggerUrl:
+        "ws://127.0.0.1:45123/devtools/page/trusted-renderer-1",
+    };
+    const extraPage = {
+      id: "hidden-page",
+      type: "page",
+      url: "about:blank",
+      webSocketDebuggerUrl: "ws://127.0.0.1:45123/devtools/page/hidden-page",
+    };
+    const replacementTarget = {
+      ...trustedTarget,
+      id: "trusted-renderer-2",
+      webSocketDebuggerUrl:
+        "ws://127.0.0.1:45123/devtools/page/trusted-renderer-2",
+    };
+    const invalidIdentity = { ...trustedTarget, id: "" };
+    const invalidDebuggerUrl = {
+      ...trustedTarget,
+      webSocketDebuggerUrl: "https://127.0.0.1/not-a-websocket",
+    };
+    const targetLists = [
+      [invalidIdentity],
+      [invalidDebuggerUrl],
+      [trustedTarget, extraPage],
+      [trustedTarget],
+      [],
+      [trustedTarget],
+      [replacementTarget],
+      [replacementTarget],
+    ];
+    let clock = 0;
+    let listCalls = 0;
+    const evaluated: string[] = [];
+    await verifier.waitForRendererHealth(
+      { exitCode: null, signalCode: null },
+      ["DevTools listening on ws://127.0.0.1:45123/devtools/browser/id"],
+      [],
+      {
+        delay: async (milliseconds: number) => {
+          clock += milliseconds;
+        },
+        evaluateRendererProbe: async (url: string) => {
+          evaluated.push(url);
+          return {};
+        },
+        fetch: async () => ({
+          json: async () => targetLists[listCalls++] ?? [replacementTarget],
+          ok: true,
+        }),
+        now: () => clock,
+        validateRendererProbe: () => undefined,
+      },
+    );
+
+    expect(evaluated).toEqual([replacementTarget.webSocketDebuggerUrl]);
+    expect(clock).toBeGreaterThanOrEqual(1_750);
+
+    clock = 0;
+    await expect(verifier.waitForRendererHealth(
+      { exitCode: null, signalCode: null },
+      ["DevTools listening on ws://127.0.0.1:45123/devtools/browser/id"],
+      [],
+      {
+        delay: async (milliseconds: number) => {
+          clock += milliseconds;
+        },
+        evaluateRendererProbe: async () => {
+          throw new Error("extra page must prevent evaluation");
+        },
+        fetch: async () => ({ json: async () => [trustedTarget, extraPage], ok: true }),
+        now: () => clock,
+        validateRendererProbe: () => undefined,
+      },
+    )).rejects.toThrow(/Timed out.*exactly one page/iu);
   });
 
   it("restarts renderer settling when the trusted target disappears or changes", async () => {
@@ -1772,7 +1903,7 @@ ${cleanupScript}
 
 function expectWorkflowBootstrap(steps: readonly WorkflowStep[]): void {
   expect(
-    steps.find((step) => step.uses === "actions/setup-node@v4")?.with,
+    steps.find((step) => step.uses === "actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020")?.with,
   ).toEqual({ "node-version": "24" });
   expect(steps.find((step) => step.name === "Enable pnpm")?.run).toBe(
     "corepack enable",

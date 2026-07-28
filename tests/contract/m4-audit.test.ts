@@ -228,6 +228,109 @@ function trustedRecord(
   };
 }
 
+async function writeRepeatEvidence(root: string) {
+  const commandIds = [
+    "python-characterization",
+    "python-ruff",
+    "m4-tests",
+    "m4-coverage",
+    "real-media",
+    "quick-create-e2e",
+  ];
+  const files: Array<{ path: string; relativePath: string }> = [];
+  const attempts = [];
+  for (let attempt = 1; attempt <= 20; attempt += 1) {
+    const runId = `repeat-${String(attempt).padStart(2, "0")}`;
+    const commands = [];
+    const evidence = [];
+    const evidenceHashes = [];
+    for (const [index, id] of commandIds.entries()) {
+      const contents = `attempt ${attempt} command ${index + 1}\n`;
+      const digest = sha256(contents);
+      const relativePath =
+        `test-results/m4/${candidate}/local/runs/${runId}/` +
+        `command-${String(index + 1).padStart(2, "0")}.log`;
+      const path = join(root, relativePath);
+      await mkdir(dirname(path), { recursive: true });
+      await writeFile(path, contents, "utf8");
+      files.push({ path, relativePath });
+      commands.push({
+        completedAt,
+        exitCode: 0,
+        id,
+        ...(index >= 2
+          ? { externalIoAttempts: 0, networkDenialReadyProcesses: 1 }
+          : {}),
+        outputSha256: digest,
+        startedAt,
+      });
+      evidence.push({ path: relativePath, sha256: digest });
+      evidenceHashes.push(digest);
+    }
+    const attemptRecord = {
+      architecture: "x64",
+      candidate,
+      commands,
+      completedAt,
+      dirtyDevelopmentOverride: false,
+      evidence,
+      fixtureCatalogSha256: "d".repeat(64),
+      goldenIndexSha256: "e".repeat(64),
+      lane: "local",
+      nodeVersion: "v24.0.0",
+      packaged: false,
+      platform: "darwin",
+      pnpmVersion: "11.7.0",
+      python: {
+        commit: "848b054e4fae40dabc62ec58e960b573e83793ac",
+        implementation: "python-0.3.0",
+        snapshot: "fixture",
+        sourceTreeSha256: "f".repeat(64),
+        verifiedFiles: 1,
+      },
+      repeatAttempt: attempt,
+      runId,
+      schemaVersion: 1,
+      startedAt,
+      status: "PASS",
+      trusted: false,
+    };
+    const attemptContents = JSON.stringify(attemptRecord);
+    const attemptRelativePath =
+      `test-results/m4/${candidate}/local/attempt-${String(attempt).padStart(2, "0")}.json`;
+    const attemptPath = join(root, attemptRelativePath);
+    await mkdir(dirname(attemptPath), { recursive: true });
+    await writeFile(attemptPath, attemptContents, "utf8");
+    files.push({ path: attemptPath, relativePath: attemptRelativePath });
+    attempts.push({
+      attempt,
+      candidate,
+      evidenceHashes,
+      evidenceSha256: sha256(attemptContents),
+      runId,
+      status: "PASS",
+    });
+  }
+  const summary = {
+    attempts,
+    candidate,
+    completedAt,
+    lane: "local",
+    packaged: false,
+    schemaVersion: 1,
+    startedAt,
+    status: "PASS",
+    trusted: false,
+  };
+  const summaryContents = JSON.stringify(summary);
+  const relativePath = evidencePath("m4-repeat");
+  const path = join(root, relativePath);
+  await mkdir(dirname(path), { recursive: true });
+  await writeFile(path, summaryContents, "utf8");
+  files.push({ path, relativePath });
+  return { files, summary, summaryContents };
+}
+
 function attestationCertificate(): Record<string, unknown> {
   const buildSignerURI =
     "https://github.com/OnePix-ai/onePix/.github/workflows/desktop-build.yml@refs/heads/main";
@@ -491,6 +594,75 @@ describe("M4 provenance audit", () => {
         ...allM4LanesPass().slice(1),
       ]).blockers).toContain("M4_TRUSTED_LANE_FAILED");
     }
+  });
+
+  it.each(["FAIL", "CANCELLED", "CAPACITY_BLOCKED"])(
+    "records %s without command evidence and audits the explicit lane failure",
+    async (status) => {
+      const root = await realpath(
+        await mkdtemp(join(tmpdir(), "onepix-m4-non-pass-")),
+      );
+      roots.push(root);
+      const reference = trustedRecord("m4-repeat");
+      const record = createTrustedLaneRecord({
+        candidate,
+        completedAt,
+        evidence: [],
+        lane: "m4-repeat",
+        provenance: reference.payload.provenance,
+        repeat: null,
+        startedAt,
+        status,
+      });
+      const recordPath = join(root, "m4-trusted-m4-repeat.json");
+      await writeFile(recordPath, JSON.stringify(record), "utf8");
+      const [loaded] = await loadTrustedM4Evidence({
+        files: [{ path: recordPath, relativePath: "m4-trusted-m4-repeat.json" }],
+        verifyAttestation: async () => true,
+        verifyRun: async () => true,
+      });
+      const lanes = allM4LanesPass().map((value: any) =>
+        value.record.payload.lane === "m4-repeat" ? loaded : value
+      );
+
+      expect(record.payload).toMatchObject({ evidence: [], repeat: null, status });
+      expect(runAudit(lanes).blockers).toContain("M4_TRUSTED_LANE_FAILED");
+      expect(runAudit(lanes).blockers).not.toContain("M4_TRUSTED_EVIDENCE_INVALID");
+    },
+  );
+
+  it("rejects an attested repeat projection that differs from hash-verified evidence", async () => {
+    const root = await realpath(
+      await mkdtemp(join(tmpdir(), "onepix-m4-repeat-projection-")),
+    );
+    roots.push(root);
+    const { files, summary, summaryContents } = await writeRepeatEvidence(root);
+    const projected = repeatSummary();
+    const forgedProjection = {
+      ...projected,
+      attempts: projected.attempts.map((attempt, index) =>
+        index === 0 ? { ...attempt, runId: "forged-repeat-01" } : attempt
+      ),
+    };
+    const record = trustedRecord("m4-repeat", {
+      evidence: [evidenceEntry("m4-repeat", summaryContents)],
+      repeat: forgedProjection,
+    });
+    const recordPath = join(root, "m4-trusted-m4-repeat.json");
+    await writeFile(recordPath, JSON.stringify(record), "utf8");
+    files.push({ path: recordPath, relativePath: "m4-trusted-m4-repeat.json" });
+
+    expect(summary.attempts[0]?.runId).toBe("repeat-01");
+    expect(record.payloadSha256).toBe(sha256(JSON.stringify(record.payload)));
+    const [loaded] = await loadTrustedM4Evidence({
+      files,
+      verifyAttestation: async () => true,
+      verifyRun: async () => true,
+    });
+    expect(loaded).toMatchObject({
+      evidenceBlocker: "M4_TRUSTED_EVIDENCE_INVALID",
+      evidenceVerified: false,
+    });
   });
 
   it("rejects invalid payload hashes", () => {
@@ -998,6 +1170,63 @@ describe("M4 CI contract", () => {
     expect(packageJson.scripts["m4:audit"]).toBe("node scripts/m4-audit.mjs");
   });
 
+  it("binds every trusted artifact upload and audit download to this run attempt", async () => {
+    const workflow = parse(
+      await readFile(join(repositoryRoot, workflowPath), "utf8"),
+    ) as any;
+    const uploadName = (job: string, step: string) =>
+      workflow.jobs[job].steps.find((value: any) => value.name === step)?.with?.name;
+    expect(uploadName("package", "Upload text evidence")).toBe(
+      "onepix-evidence-${{ matrix.runner }}-${{ github.run_id }}-${{ github.run_attempt }}",
+    );
+    expect(uploadName("m3-visual-windows", "Upload M3 visual-windows evidence")).toBe(
+      "onepix-m3-visual-windows-${{ github.run_id }}-${{ github.run_attempt }}",
+    );
+    expect(uploadName("m4-contract", "Upload trusted M4 evidence")).toBe(
+      "onepix-m4-evidence-contract-${{ github.run_id }}-${{ github.run_attempt }}",
+    );
+    expect(uploadName("m4-repeat", "Upload trusted M4 evidence")).toBe(
+      "onepix-m4-evidence-repeat-${{ github.run_id }}-${{ github.run_attempt }}",
+    );
+    expect(uploadName("m4-quick-create", "Upload trusted M4 evidence")).toBe(
+      "onepix-m4-evidence-quick-create-${{ matrix.runtime-target }}-${{ github.run_id }}-${{ github.run_attempt }}",
+    );
+    expect(uploadName("m4-package-smoke", "Upload trusted M4 evidence")).toBe(
+      "onepix-m4-evidence-package-smoke-${{ matrix.runtime-target }}-${{ github.run_id }}-${{ github.run_attempt }}",
+    );
+
+    const patterns = Object.fromEntries(
+      workflow.jobs["m4-audit"].steps
+        .filter((step: any) => step.name?.startsWith("Download "))
+        .map((step: any) => [step.name, step.with.pattern]),
+    );
+    expect(patterns).toEqual({
+      "Download M3 evidence":
+        "onepix-evidence-*-${{ github.run_id }}-${{ github.run_attempt }}",
+      "Download M3 visual-windows evidence":
+        "onepix-m3-visual-windows-${{ github.run_id }}-${{ github.run_attempt }}",
+      "Download M4 evidence":
+        "onepix-m4-evidence-*-${{ github.run_id }}-${{ github.run_attempt }}",
+    });
+    expect(Object.values(patterns)).not.toContain("onepix-evidence-*");
+    expect(Object.values(patterns)).not.toContain("onepix-m3-visual-windows-*");
+    expect(Object.values(patterns)).not.toContain("onepix-m4-evidence-*");
+
+    const windowsWorkflow = parse(
+      await readFile(
+        join(repositoryRoot, ".github/workflows/m3-visual-windows.yml"),
+        "utf8",
+      ),
+    ) as any;
+    expect(
+      windowsWorkflow.jobs.visual.steps.find(
+        (step: any) => step.name === "Upload Windows visual evidence",
+      )?.with?.name,
+    ).toBe(
+      "onepix-windows-visual-evidence-${{ github.run_id }}-${{ github.run_attempt }}",
+    );
+  });
+
   it("makes Windows M3 evidence discoverable in the final audit run", async () => {
     const workflow = parse(
       await readFile(join(repositoryRoot, workflowPath), "utf8"),
@@ -1019,7 +1248,7 @@ describe("M4 CI contract", () => {
     expect(producer.steps).toContainEqual({
       if: "always() && hashFiles('test-results/m3/visual-windows.json') != ''",
       name: "Attest M3 visual-windows evidence",
-      uses: "actions/attest@v4",
+      uses: "actions/attest@36051bcae73b7c2a8a6945a48cbf80953c6baa35",
       with: {
         "subject-path": "test-results/m3/visual-windows.json",
       },
@@ -1027,7 +1256,7 @@ describe("M4 CI contract", () => {
     expect(producer.steps).toContainEqual({
       if: "always()",
       name: "Upload M3 visual-windows evidence",
-      uses: "actions/upload-artifact@v4",
+      uses: "actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02",
       with: {
         "if-no-files-found": "error",
         name:
@@ -1045,11 +1274,12 @@ describe("M4 CI contract", () => {
     expect(download).toEqual({
       "continue-on-error": true,
       name: "Download M3 visual-windows evidence",
-      uses: "actions/download-artifact@v4",
+      uses: "actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093",
       with: {
         "merge-multiple": true,
         path: "trusted-evidence",
-        pattern: "onepix-m3-visual-windows-*",
+        pattern:
+          "onepix-m3-visual-windows-${{ github.run_id }}-${{ github.run_attempt }}",
       },
     });
     expect(download.with).not.toHaveProperty("run-id");
@@ -1074,7 +1304,7 @@ describe("M4 CI contract", () => {
     });
     expect(workflow.jobs.package.steps).toContainEqual(expect.objectContaining({
       name: "Attest M3 evidence",
-      uses: "actions/attest@v4",
+      uses: "actions/attest@36051bcae73b7c2a8a6945a48cbf80953c6baa35",
       with: {
         "subject-path": "test-results/m3/*.json",
       },
@@ -1085,7 +1315,7 @@ describe("M4 CI contract", () => {
     expect(windowsWorkflow.jobs.visual.steps).toContainEqual(
       expect.objectContaining({
         name: "Attest M3 evidence",
-        uses: "actions/attest@v4",
+        uses: "actions/attest@36051bcae73b7c2a8a6945a48cbf80953c6baa35",
         with: {
           "subject-path": "test-results/m3/*.json",
         },
@@ -1108,16 +1338,16 @@ describe("M4 CI contract", () => {
     ]) {
       const steps = workflow.jobs[jobName].steps;
       const pnpmIndex = steps.findIndex(
-        (step: any) => step.uses === "pnpm/action-setup@v4",
+        (step: any) => step.uses === "pnpm/action-setup@f40ffcd9367d9f12939873eb1018b921a783ffaa",
       );
       const setupNodeIndex = steps.findIndex(
-        (step: any) => step.uses === "actions/setup-node@v4",
+        (step: any) => step.uses === "actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020",
       );
       const installIndex = steps.findIndex(
         (step: any) => step.name === "Install dependencies",
       );
       expect(steps[pnpmIndex]).toEqual({
-        uses: "pnpm/action-setup@v4",
+        uses: "pnpm/action-setup@f40ffcd9367d9f12939873eb1018b921a783ffaa",
         with: {
           run_install: false,
           version: "11.7.0",
@@ -1228,8 +1458,8 @@ describe("M4 CI contract", () => {
       "m4-package-smoke",
     ]) {
       const serialized = JSON.stringify(workflow.jobs[jobName]);
-      expect(serialized).toContain("actions/attest@v4");
-      expect(serialized).toContain("actions/upload-artifact@v4");
+      expect(serialized).toContain("actions/attest@36051bcae73b7c2a8a6945a48cbf80953c6baa35");
+      expect(serialized).toContain("actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02");
       expect(serialized).toContain("retention-days");
       expect(serialized).not.toMatch(/secrets\./u);
     }
@@ -1244,9 +1474,9 @@ describe("M4 CI contract", () => {
       "m4-quick-create",
       "m4-package-smoke",
     ]);
-    expect(JSON.stringify(finalAudit)).toContain("actions/download-artifact@v4");
+    expect(JSON.stringify(finalAudit)).toContain("actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093");
     const downloads = finalAudit.steps.filter(
-      (step: any) => step.uses === "actions/download-artifact@v4",
+      (step: any) => step.uses === "actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093",
     );
     expect(downloads).toHaveLength(3);
     expect(

@@ -38,6 +38,12 @@ const scriptPath = fileURLToPath(import.meta.url);
 const defaultRepositoryRoot = resolve(dirname(scriptPath), "..");
 const execFileAsync = promisify(execFile);
 const maxEvidenceFileBytes = 32 * 1_024 * 1_024;
+const trustedStatuses = Object.freeze([
+  "PASS",
+  "FAIL",
+  "CANCELLED",
+  "CAPACITY_BLOCKED",
+]);
 const canonicalCommandIds = Object.freeze([
   "python-characterization",
   "python-ruff",
@@ -204,6 +210,13 @@ function hasExactRecordEvidence(payload) {
   ) {
     return false;
   }
+  if (
+    payload.status !== "PASS" &&
+    trustedStatuses.includes(payload.status) &&
+    payload.evidence.length === 0
+  ) {
+    return true;
+  }
   const expectedPaths = recordEvidencePaths(
     payload.lane,
     payload.candidate,
@@ -280,7 +293,7 @@ function validateRecordShape(record) {
     hasExactRecordEvidence(payload) &&
     typeof payload.startedAt === "string" &&
     timestampPattern.test(payload.startedAt) &&
-    typeof payload.status === "string" &&
+    trustedStatuses.includes(payload.status) &&
     isTrustedProvenance(payload.provenance, definition) &&
     (
       payload.lane === "m4-repeat"
@@ -1012,11 +1025,17 @@ async function verifyReferencedEvidence(record, files) {
           files,
         });
       } else if (record.payload.lane === "m4-repeat") {
-        await validateLocalRepeatEvidence({
+        const summary = await validateLocalRepeatEvidence({
           bytes,
           candidate: record.payload.candidate,
           files,
         });
+        if (
+          JSON.stringify(record.payload.repeat) !==
+            JSON.stringify(projectRepeatSummaryValue(summary))
+        ) {
+          throw new Error("M4 trusted repeat projection differs from its evidence");
+        }
       } else {
         validateCiLaneSummary(
           JSON.parse(bytes.toString("utf8")),
@@ -1418,6 +1437,10 @@ async function projectRepeatSummary(path, candidate) {
     JSON.parse((await readRegularFile(path)).toString("utf8")),
     candidate,
   );
+  return projectRepeatSummaryValue(summary);
+}
+
+function projectRepeatSummaryValue(summary) {
   return {
     attempts: summary.attempts.map((attempt) => ({
       attempt: attempt.attempt,
