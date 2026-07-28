@@ -60,6 +60,7 @@
     "@onepix/media": "workspace:*",
     "@onepix/memory": "workspace:*",
     "@onepix/model-ports": "workspace:*",
+    "@onepix/provider-adapters": "workspace:*",
     "@onepix/persistence": "workspace:*",
     "@onepix/pipelines": "workspace:*",
     "@onepix/resources": "workspace:*",
