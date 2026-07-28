@@ -291,6 +291,14 @@ metadata, logs, traces, failures, or adapter state.
 
 ```ts
 interface ProviderConfigSnapshot {
+  readonly defaults: {
+    readonly image?: CapabilitySelection;
+    readonly speech?: CapabilitySelection;
+    readonly text?: CapabilitySelection;
+    readonly video?: CapabilitySelection;
+    readonly vision?: CapabilitySelection;
+    readonly workflow?: CapabilitySelection;
+  };
   readonly profiles: readonly SafeProviderProfile[];
   readonly revision: number;
   readonly schema_version: 1;
@@ -301,9 +309,10 @@ interface ProviderConfigSnapshot {
 A safe profile contains provider identity, adapter version, exact base origin,
 model descriptors, timeout, retry, proxy reference, concurrency, and credential
 references. It contains no secret value. The snapshot ID is the full SHA-256 of
-canonical `{ schema_version, revision, profiles }` JSON. Identical canonical
-content and revision therefore produce the same identity without wall-clock or
-machine-local input.
+canonical `{ schema_version, revision, defaults, profiles }` JSON. A default
+must resolve to one enabled verified descriptor in the same snapshot. Identical
+canonical content and revision therefore produce the same identity without
+wall-clock or machine-local input.
 
 ### 7.5 Typed Registry Resolution
 
@@ -440,6 +449,8 @@ OpenAI-compatible endpoint are not silently treated as successfully connected.
 Every task retains one Registry snapshot before the first provider resolution.
 
 - New tasks retain the currently active snapshot.
+- Standard content generation uses the snapshot's `defaults.text` selection;
+  missing or invalid defaults fail with `CAPABILITY_UNAVAILABLE`.
 - Before the first provider call, the safe canonical snapshot is written
   atomically to a `ProviderSnapshotStore`; task metadata/checkpoints store its
   ID and digest.
@@ -647,6 +658,8 @@ Standard task starts
 The existing deterministic capability path remains available only for explicit
 fixtures. Production without a configured Text capability returns
 `CAPABILITY_UNAVAILABLE`; it does not instantiate the deterministic adapter.
+Production Standard content uses the retained snapshot's `defaults.text`;
+configuration changes cannot alter that selection after task start.
 
 Provider failures map to existing safe `OnePixErrorRecord` categories while
 preserving retryability:
