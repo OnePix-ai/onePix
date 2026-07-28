@@ -41,6 +41,28 @@ function fixedClock(now = 0): { now(): number } {
   return { now: () => now };
 }
 
+function mutableClock(now = 0): { now(): number; set(now: number): void } {
+  let current = now;
+  return {
+    now: () => current,
+    set: (value) => { current = value; },
+  };
+}
+
+function deferred<T>(): {
+  promise: Promise<T>;
+  reject(reason: unknown): void;
+  resolve(value: T): void;
+} {
+  let reject!: (reason: unknown) => void;
+  let resolve!: (value: T) => void;
+  const promise = new Promise<T>((resolvePromise, rejectPromise) => {
+    resolve = resolvePromise;
+    reject = rejectPromise;
+  });
+  return { promise, reject, resolve };
+}
+
 function recordingSleeper(): {
   delays: number[];
   sleep(delayMs: number, _signal: AbortSignal): Promise<void>;
@@ -244,4 +266,58 @@ describe("provider operation retry", () => {
 
     expect(attempts).toEqual([]);
   });
+
+  it.each(["resolve", "reject"] as const)(
+    "returns cancellation when an in-flight operation %ss after cancellation",
+    async (settle) => {
+      const controller = new AbortController();
+      const inFlight = deferred<string>();
+      let started = false;
+      const result = executeProviderOperation({
+        clock: fixedClock(),
+        operation: () => {
+          started = true;
+          return inFlight.promise;
+        },
+        policy: POLICY,
+        semantics: "read",
+        signal: controller.signal,
+        sleeper: recordingSleeper(),
+      });
+
+      expect(started).toBe(true);
+      controller.abort();
+      if (settle === "resolve") inFlight.resolve("ok");
+      else inFlight.reject(providerError("AUTHENTICATION_FAILED", false));
+
+      await expect(result).rejects.toMatchObject({ failure: { code: "CANCELLED" } });
+    },
+  );
+
+  it.each(["resolve", "reject"] as const)(
+    "returns timeout when an in-flight operation %ss after its deadline",
+    async (settle) => {
+      const clock = mutableClock();
+      const inFlight = deferred<string>();
+      let started = false;
+      const result = executeProviderOperation({
+        clock,
+        operation: () => {
+          started = true;
+          return inFlight.promise;
+        },
+        policy: POLICY,
+        semantics: "read",
+        signal: new AbortController().signal,
+        sleeper: recordingSleeper(),
+      });
+
+      expect(started).toBe(true);
+      clock.set(POLICY.deadline_at_ms);
+      if (settle === "resolve") inFlight.resolve("ok");
+      else inFlight.reject(providerError("AUTHENTICATION_FAILED", false));
+
+      await expect(result).rejects.toMatchObject({ failure: { code: "TIMEOUT" } });
+    },
+  );
 });

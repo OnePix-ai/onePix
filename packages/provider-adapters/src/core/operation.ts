@@ -44,9 +44,11 @@ export async function executeProviderOperation<T>(
   for (let attempt = 1; attempt <= maxAttempts; attempt += 1) {
     throwIfStopped(request);
 
+    let result: T;
     try {
-      return await request.operation(attempt);
+      result = await request.operation(attempt);
     } catch (value) {
+      throwIfStopped(request);
       const error = normalizeProviderThrown(value, CORE_FAILURE_CONTEXT);
       if (attempt === maxAttempts || !mayRetry(error.failure, request.semantics)) {
         throw error;
@@ -61,7 +63,11 @@ export async function executeProviderOperation<T>(
         throwIfStopped(request);
         throw normalizeProviderThrown(sleepError, CORE_FAILURE_CONTEXT);
       }
+      continue;
     }
+
+    throwIfStopped(request);
+    return result;
   }
 
   throw timeoutError();
