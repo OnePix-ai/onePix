@@ -52,6 +52,13 @@ interface FrozenRegistration {
   readonly descriptor: ProviderDescriptor;
   readonly dispose: () => void;
   readonly models: Readonly<Record<string, ModelDescriptor>>;
+  readonly source: ProviderAdapterRegistration;
+}
+
+interface RegistrationOwnership {
+  readonly dispose: () => void;
+  disposed: boolean;
+  owners: number;
 }
 
 interface ResolvedModel {
@@ -71,11 +78,12 @@ const CAPABILITIES: readonly ProviderCapability[] = [
   "speech",
   "workflow",
 ];
+const registrationOwnerships = new WeakMap<ProviderAdapterRegistration, RegistrationOwnership>();
 
 export class ImmutableProviderRegistrySnapshot implements ProviderRegistrySnapshot {
   readonly #context: ProviderAdapterContext;
   readonly #models: Readonly<Record<string, ResolvedModel>>;
-  readonly #registrations: Readonly<Record<string, FrozenRegistration>>;
+  readonly #ownerships: readonly RegistrationOwnership[];
   #disposed = false;
   #retained = 0;
   #retired = false;
@@ -98,67 +106,87 @@ export class ImmutableProviderRegistrySnapshot implements ProviderRegistrySnapsh
     const registrations = createRegistrations(options.registrations);
     const models = createModels(this.snapshot, registrations);
     validateDefaults(this.defaults, models);
+    const ownerships = acquireRegistrationOwnerships(registrations);
 
-    this.#registrations = registrations;
     this.#models = models;
+    this.#ownerships = ownerships;
     this.catalog = Object.freeze(Object.values(models)
       .map((entry) => entry.model)
       .sort(compareModels));
   }
 
   resolveText(selection: CapabilitySelection): TextGenerationPort {
+    this.#assertUsable();
     const resolved = this.#resolve(selection);
-    if (
-      resolved === undefined ||
-      !resolved.profile.enabled ||
-      !resolved.model.verified ||
-      !resolved.model.capabilities.includes("text") ||
-      !resolved.registeredModel.capabilities.includes("text") ||
-      !resolved.registration.descriptor.capabilities.includes("text") ||
-      !sameAdapter(resolved.profile.adapter, resolved.registration.descriptor.adapter) ||
-      resolved.registration.createText === undefined
-    ) {
-      throw unavailable(selection, resolved);
-    }
+    if (!canResolveText(resolved)) throw unavailable(selection, resolved);
     return resolved.registration.createText(resolved.model, this.#context);
   }
 
   resolveVision(selection: CapabilitySelection): VisionAnalysisPort {
+    this.#assertUsable();
     throw unavailable(selection, this.#resolve(selection));
   }
 
   resolveImage(selection: CapabilitySelection): ImageGenerationPort {
+    this.#assertUsable();
     throw unavailable(selection, this.#resolve(selection));
   }
 
   resolveVideo(selection: CapabilitySelection): VideoGenerationPort {
+    this.#assertUsable();
     throw unavailable(selection, this.#resolve(selection));
   }
 
   resolveSpeech(selection: CapabilitySelection): SpeechSynthesisPort {
+    this.#assertUsable();
     throw unavailable(selection, this.#resolve(selection));
   }
 
   resolveWorkflow(selection: CapabilitySelection): WorkflowExecutionPort {
+    this.#assertUsable();
     throw unavailable(selection, this.#resolve(selection));
   }
 
   retain(): ProviderRegistryLease {
-    if (this.#disposed) throw invalidConfiguration();
+    this.#assertUsable();
     this.#retained += 1;
     let released = false;
+    const assertLeaseUsable = () => {
+      if (released) throw unavailableState();
+    };
     return Object.freeze({
       catalog: this.catalog,
       defaults: this.defaults,
       snapshot: this.snapshot,
       snapshot_id: this.snapshot_id,
-      resolveText: (selection: CapabilitySelection) => this.resolveText(selection),
-      resolveVision: (selection: CapabilitySelection) => this.resolveVision(selection),
-      resolveImage: (selection: CapabilitySelection) => this.resolveImage(selection),
-      resolveVideo: (selection: CapabilitySelection) => this.resolveVideo(selection),
-      resolveSpeech: (selection: CapabilitySelection) => this.resolveSpeech(selection),
-      resolveWorkflow: (selection: CapabilitySelection) => this.resolveWorkflow(selection),
-      retain: () => this.retain(),
+      resolveText: (selection: CapabilitySelection) => {
+        assertLeaseUsable();
+        return this.resolveText(selection);
+      },
+      resolveVision: (selection: CapabilitySelection) => {
+        assertLeaseUsable();
+        return this.resolveVision(selection);
+      },
+      resolveImage: (selection: CapabilitySelection) => {
+        assertLeaseUsable();
+        return this.resolveImage(selection);
+      },
+      resolveVideo: (selection: CapabilitySelection) => {
+        assertLeaseUsable();
+        return this.resolveVideo(selection);
+      },
+      resolveSpeech: (selection: CapabilitySelection) => {
+        assertLeaseUsable();
+        return this.resolveSpeech(selection);
+      },
+      resolveWorkflow: (selection: CapabilitySelection) => {
+        assertLeaseUsable();
+        return this.resolveWorkflow(selection);
+      },
+      retain: () => {
+        assertLeaseUsable();
+        return this.retain();
+      },
       release: () => {
         if (released) return;
         released = true;
@@ -173,7 +201,7 @@ export class ImmutableProviderRegistrySnapshot implements ProviderRegistrySnapsh
   }
 
   restore(): void {
-    if (this.#disposed) throw invalidConfiguration();
+    this.#assertUsable();
     this.#retired = false;
   }
 
@@ -191,14 +219,18 @@ export class ImmutableProviderRegistrySnapshot implements ProviderRegistrySnapsh
     this.#disposed = true;
 
     let failure: unknown;
-    for (const registration of Object.values(this.#registrations)) {
+    for (const ownership of this.#ownerships) {
       try {
-        registration.dispose();
+        releaseRegistrationOwnership(ownership);
       } catch (error) {
         failure ??= error;
       }
     }
     if (failure !== undefined) throw failure;
+  }
+
+  #assertUsable(): void {
+    if (this.#disposed) throw unavailableState();
   }
 }
 
@@ -256,6 +288,7 @@ function createRegistrations(
       descriptor,
       dispose: registration.dispose,
       models: Object.freeze(models),
+      source: registration,
     });
   }
   return Object.freeze(registrations);
@@ -299,11 +332,56 @@ function validateDefaults(
       resolved === undefined ||
       !resolved.profile.enabled ||
       !resolved.model.verified ||
-      !resolved.model.capabilities.includes(capability)
+      !resolved.model.capabilities.includes(capability) ||
+      (capability === "text" && !canResolveText(resolved))
     ) {
       throw invalidConfiguration();
     }
   }
+}
+
+function canResolveText(resolved: ResolvedModel | undefined): resolved is ResolvedModel & {
+  readonly registration: FrozenRegistration & { readonly createText: NonNullable<ProviderAdapterRegistration["createText"]> };
+} {
+  return (
+    resolved !== undefined &&
+    resolved.profile.enabled &&
+    resolved.model.verified &&
+    resolved.model.capabilities.includes("text") &&
+    resolved.registeredModel.capabilities.includes("text") &&
+    resolved.registration.descriptor.capabilities.includes("text") &&
+    sameAdapter(resolved.profile.adapter, resolved.registration.descriptor.adapter) &&
+    resolved.registration.createText !== undefined
+  );
+}
+
+function acquireRegistrationOwnerships(
+  registrations: Readonly<Record<string, FrozenRegistration>>,
+): readonly RegistrationOwnership[] {
+  const acquired: RegistrationOwnership[] = [];
+  try {
+    for (const registration of Object.values(registrations)) {
+      let ownership = registrationOwnerships.get(registration.source);
+      if (ownership === undefined) {
+        ownership = { dispose: registration.dispose, disposed: false, owners: 0 };
+        registrationOwnerships.set(registration.source, ownership);
+      }
+      if (ownership.disposed) throw invalidConfiguration();
+      ownership.owners += 1;
+      acquired.push(ownership);
+    }
+    return Object.freeze(acquired);
+  } catch (error) {
+    for (const ownership of acquired) ownership.owners -= 1;
+    throw error;
+  }
+}
+
+function releaseRegistrationOwnership(ownership: RegistrationOwnership): void {
+  ownership.owners -= 1;
+  if (ownership.owners !== 0 || ownership.disposed) return;
+  ownership.disposed = true;
+  ownership.dispose();
 }
 
 function unavailable(
@@ -324,6 +402,10 @@ function unavailable(
 
 function invalidConfiguration(): TypeError {
   return new TypeError("Provider registry configuration is invalid");
+}
+
+function unavailableState(): TypeError {
+  return new TypeError("Provider registry is unavailable");
 }
 
 function selectionKey(providerId: string, modelId: string): string {

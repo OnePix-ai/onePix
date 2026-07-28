@@ -145,6 +145,11 @@ function expectCapabilityUnavailable(action: () => unknown): void {
   throw new Error("Expected CAPABILITY_UNAVAILABLE");
 }
 
+function expectUnavailableState(action: () => unknown): void {
+  expect(action).toThrowError(TypeError);
+  expect(action).toThrow("Provider registry is unavailable");
+}
+
 describe("ImmutableProviderRegistrySnapshot", () => {
   it("sorts and freezes its catalog while passing the exact registration context to Text", () => {
     const alpha = model({ model_id: "alpha", provider_id: "provider-a" });
@@ -249,6 +254,68 @@ describe("ImmutableProviderRegistrySnapshot", () => {
     expectCapabilityUnavailable(() => registry.resolveSpeech(selection));
     expectCapabilityUnavailable(() => registry.resolveWorkflow(selection));
   });
+
+  it("rejects text defaults that registered capabilities or factories cannot resolve", () => {
+    const configured = model();
+    const withTextDefault = snapshot([configured], {
+      text: { model_id: configured.model_id, provider_id: configured.provider_id },
+    });
+    const registeredWithoutText = model({ capabilities: ["image"] });
+    const registered = registration(configured);
+    const withoutTextFactory: ProviderAdapterRegistration = {
+      descriptor: registered.descriptor,
+      dispose: registered.dispose,
+      models: registered.models,
+    };
+
+    expect(() => build(withTextDefault, [registration(registeredWithoutText)])).toThrow();
+    expect(() => build(withTextDefault, [withoutTextFactory])).toThrow();
+  });
+
+  it("rejects every released lease resolver and retain while keeping release idempotent", () => {
+    const configured = model();
+    let disposeCalls = 0;
+    const original = build(snapshot([configured]), [registration(configured, {
+      dispose: () => { disposeCalls += 1; },
+    })]);
+    const manager = new ProviderRegistryManager(original);
+    const lease = manager.retainCurrent();
+    manager.activate(build(snapshot([model({ model_id: "next" })], {}, 2)));
+    lease.release();
+    lease.release();
+
+    const selection = { model_id: configured.model_id, provider_id: configured.provider_id };
+    expectUnavailableState(() => lease.resolveText(selection));
+    expectUnavailableState(() => lease.resolveVision(selection));
+    expectUnavailableState(() => lease.resolveImage(selection));
+    expectUnavailableState(() => lease.resolveVideo(selection));
+    expectUnavailableState(() => lease.resolveSpeech(selection));
+    expectUnavailableState(() => lease.resolveWorkflow(selection));
+    expectUnavailableState(() => lease.retain());
+    expect(disposeCalls).toBe(1);
+  });
+
+  it("allows old retained leases until disposal and rejects direct resolver use after disposal", () => {
+    const configured = model();
+    const original = build(snapshot([configured]));
+    const manager = new ProviderRegistryManager(original);
+    const oldLease = manager.retainCurrent();
+    manager.activate(build(snapshot([model({ model_id: "next" })], {}, 2)));
+
+    expect(oldLease.resolveText({
+      model_id: configured.model_id,
+      provider_id: configured.provider_id,
+    })).toBeDefined();
+
+    oldLease.release();
+    const selection = { model_id: configured.model_id, provider_id: configured.provider_id };
+    expectUnavailableState(() => original.resolveText(selection));
+    expectUnavailableState(() => original.resolveVision(selection));
+    expectUnavailableState(() => original.resolveImage(selection));
+    expectUnavailableState(() => original.resolveVideo(selection));
+    expectUnavailableState(() => original.resolveSpeech(selection));
+    expectUnavailableState(() => original.resolveWorkflow(selection));
+  });
 });
 
 describe("ProviderRegistryManager", () => {
@@ -301,5 +368,47 @@ describe("ProviderRegistryManager", () => {
     restored.release();
     restored.release();
     expect(disposeA).toBe(1);
+  });
+
+  it("shares one registration lifetime across overlapping snapshots and disposes it once", () => {
+    const configured = model();
+    let disposeCalls = 0;
+    const shared = registration(configured, { dispose: () => { disposeCalls += 1; } });
+    const original = build(snapshot([configured]), [shared]);
+    const manager = new ProviderRegistryManager(original);
+    const oldLease = manager.retainCurrent();
+    const candidate = build(snapshot([configured], {}, 2), [shared]);
+
+    manager.activate(candidate);
+    oldLease.release();
+    expect(disposeCalls).toBe(0);
+
+    const candidateLease = manager.retainCurrent();
+    manager.activate(build(snapshot([model({ model_id: "next" })], {}, 3)));
+    candidateLease.release();
+    candidateLease.release();
+    expect(disposeCalls).toBe(1);
+    expect(() => build(snapshot([configured], {}, 4), [shared])).toThrow();
+  });
+
+  it("releases partial candidate ownership when a later registration was disposed", () => {
+    const first = model();
+    const second = model({
+      adapter: { id: "adapter-b", version: "1.0.0" },
+      model_id: "second",
+      provider_id: "provider-b",
+    });
+    const shared = registration(first);
+    const disposed = registration(second);
+    const disposedSnapshot = build(snapshot([second]), [disposed]);
+    const manager = new ProviderRegistryManager(disposedSnapshot);
+    manager.activate(build(snapshot([model({
+      adapter: { id: "adapter-c", version: "1.0.0" },
+      model_id: "third",
+      provider_id: "provider-c",
+    })], {}, 2)));
+
+    expect(() => build(snapshot([first, second], {}, 3), [shared, disposed])).toThrow();
+    expect(() => build(snapshot([first], {}, 4), [shared])).not.toThrow();
   });
 });
