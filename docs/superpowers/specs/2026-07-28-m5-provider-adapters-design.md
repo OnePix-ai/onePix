@@ -261,6 +261,13 @@ snapshot.
 ```ts
 type CredentialRef = string; // /^credential_[a-z0-9]{26}$/
 
+interface CredentialPurpose {
+  readonly authorization: "bearer";
+  readonly kind: "provider-http";
+  readonly profile_id: string;
+  readonly provider_id: string;
+}
+
 interface CredentialResolverPort {
   resolve(
     reference: CredentialRef,
@@ -278,7 +285,9 @@ interface CredentialLease {
 
 The reference is opaque. It does not encode provider, account, secret kind, or
 storage location. A credential reference is immutable: saving a replacement
-secret creates a new reference.
+secret creates a new reference. Its encrypted record is bound to one
+provider/profile identity, and resolution rejects a purpose carrying any other
+identity or authorization scheme.
 
 `CredentialLease` is owned by the injected transport, not by a vendor adapter.
 It exposes no string value or serializable property. Its only operation passes a
@@ -307,12 +316,15 @@ interface ProviderConfigSnapshot {
 ```
 
 A safe profile contains provider identity, adapter version, exact base origin,
-model descriptors, timeout, retry, proxy reference, concurrency, and credential
-references. It contains no secret value. The snapshot ID is the full SHA-256 of
-canonical `{ schema_version, revision, defaults, profiles }` JSON. A default
-must resolve to one enabled verified descriptor in the same snapshot. Identical
-canonical content and revision therefore produce the same identity without
-wall-clock or machine-local input.
+model descriptors, timeout, retry, proxy reference, concurrency, and a
+credential reference when configured. A credential reference may be absent
+only while the profile is disabled; enabling, testing, or selecting the profile
+as a default requires one. The profile contains no secret value. The snapshot
+ID is the full SHA-256 of canonical
+`{ schema_version, revision, defaults, profiles }` JSON. A default must resolve
+to one enabled verified descriptor in the same snapshot. Identical canonical
+content and revision therefore produce the same identity without wall-clock or
+machine-local input.
 
 ### 7.5 Typed Registry Resolution
 
@@ -405,7 +417,8 @@ Provider keys are removed from the existing generic Settings JSON path.
 - Preload exposes one narrow `providerCredentials.set` method.
 - A successful response contains only `credential_configured: true`.
 - The input is cleared after success.
-- Provider list and configuration responses never echo a secret.
+- Provider list and configuration responses never echo a secret or credential
+  reference.
 
 ### 8.2 Main Rules
 
@@ -426,18 +439,29 @@ non-destructively into one disabled-by-default OpenAI-compatible profile. The
 old values remain readable until the new profile and credential record are
 successfully committed. Migration never returns the key to the Renderer.
 
+A clean installation creates one disabled OpenAI-compatible starter profile
+locally with no credential reference and no default capability. This performs
+no external I/O and gives the flat Settings flow a stable row to edit.
+
 ### 8.3 Utility Rules
 
 Main sends Utility only the safe snapshot and a constrained credential resolver
-channel. Utility:
+channel. A settings update uses a two-phase Registry handoff:
 
-1. parses and canonicalizes the snapshot;
-2. builds a candidate Registry without external I/O;
-3. validates adapter and model descriptors;
-4. atomically swaps the current Registry only after complete local success.
+1. Main validates the patch and stages any encrypted credential.
+2. Utility parses, canonicalizes, and builds a prepared candidate Registry
+   without external I/O.
+3. Main atomically persists the safe ordinary Provider snapshot.
+4. Utility atomically activates the already prepared Registry.
 
 An explicit Test Connection command may perform external I/O. Registry
 construction may not.
+
+If preparation or persistence fails, Utility discards the prepared candidate
+and the current Registry remains active. If Utility crashes after persistence
+but before activation, Main blocks new task starts, restarts Utility, and
+applies the just-persisted safe snapshot before restoring readiness. No task can
+start while disk and active Registry identities differ.
 
 For M5A, Test Connection performs an authenticated, bounded `GET /v1/models`
 through the same transport and confirms the configured model ID is present. It
@@ -496,13 +520,17 @@ bytes or plaintext.
 The HTTP transport enforces:
 
 - exact configured HTTPS origin;
+- DNS authorization whose validated address set is pinned into the actual
+  connection lookup, including after every redirect;
 - explicit method and path allowlists;
 - bounded headers and request body;
 - connection, first-byte, idle, and total deadlines;
-- bounded redirects with no HTTPS downgrade;
+- bounded manual 307/308 redirects only to the same configured origin and
+  authorized operation path, with fresh address authorization on every hop;
 - bounded response bytes;
 - cancellation propagation;
-- proxy configuration from the safe snapshot only;
+- explicit HTTPS proxy configuration from the safe snapshot only, with the
+  proxy origin independently address-authorized and pinned;
 - TLS verification with no disable switch;
 - structured request metadata that excludes secret header values.
 
