@@ -6,11 +6,23 @@ import { z } from "zod";
 
 const statusSchema = z.number().int().min(100).max(599);
 const delaySchema = z.number().int().min(0).max(30_000);
-const headerNameSchema = z.string().regex(/^[!#$%&'*+.^_`|~0-9A-Za-z-]+$/u);
+const headerNameSchema = z.string().max(256).regex(/^[!#$%&'*+.^_`|~0-9A-Za-z-]+$/u);
 const headerValueSchema = z.string().max(8_192).refine((value) => !/[\r\n]/u.test(value));
 const headersSchema = z.record(headerNameSchema, headerValueSchema);
 const methodSchema = z.enum(["DELETE", "GET", "HEAD", "OPTIONS", "PATCH", "POST", "PUT"]);
 const pathSchema = z.string().min(1).max(2_048).regex(/^\/[^\s?#]*$/u);
+
+const MAX_FIXTURE_ROUTES = 32;
+const MAX_FIXTURE_RESPONSES_PER_ROUTE = 16;
+const MAX_FIXTURE_CHUNKS_PER_RESPONSE = 64;
+const MAX_FIXTURE_HEADERS = 32;
+const MAX_FIXTURE_HEADER_BYTES = 16 * 1024;
+const MAX_FIXTURE_INDIVIDUAL_BINARY_BYTES = 1024 * 1024;
+const MAX_FIXTURE_BINARY_BYTES = 8 * 1024 * 1024;
+const MAX_FIXTURE_JSON_BYTES = 1024 * 1024;
+const MAX_FIXTURE_RESPONSE_BYTES = 8 * 1024 * 1024;
+const MAX_PROVIDER_REQUEST_BODY_BYTES = 1024 * 1024;
+const REQUEST_READ_DEADLINE_MS = 100;
 
 const chunkSchema = z.strictObject({
   bytes: z.instanceof(Uint8Array),
@@ -55,7 +67,16 @@ const scriptSchema = z.strictObject({
 }).superRefine((script, context) => {
   const routes = new Set<string>();
   for (const [index, route] of script.routes.entries()) {
-    const key = routeKey(route.method, route.path);
+    const path = canonicalExactPath(route.path);
+    if (path === undefined) {
+      context.addIssue({
+        code: "custom",
+        message: "Route path is not exact",
+        path: ["routes", index, "path"],
+      });
+      continue;
+    }
+    const key = routeKey(route.method, path);
     if (routes.has(key)) {
       context.addIssue({
         code: "custom",
@@ -119,16 +140,16 @@ interface RuntimeChunk {
   readonly delayMs: number;
 }
 
-interface TimerWait {
-  readonly handle: ReturnType<typeof setTimeout>;
-  resolve(open: boolean): void;
+interface FixtureTimer {
+  cancel(): void;
+  clear(): void;
 }
 
 export async function startProviderFixtureServer(script: ProviderFixtureScript): Promise<ProviderFixtureServer> {
   const routes = parseScript(script);
   const requests: ProviderFixtureRequest[] = [];
   const sockets = new Set<Socket>();
-  const waits = new Set<TimerWait>();
+  const timers = new Set<FixtureTimer>();
   let closed = false;
   let closePromise: Promise<void> | undefined;
 
@@ -161,11 +182,7 @@ export async function startProviderFixtureServer(script: ProviderFixtureScript):
     async close(): Promise<void> {
       if (closePromise !== undefined) return closePromise;
       closed = true;
-      for (const wait of waits) {
-        clearTimeout(wait.handle);
-        wait.resolve(false);
-      }
-      waits.clear();
+      for (const timer of timers) timer.cancel();
       closePromise = closeServer(server, sockets);
       return closePromise;
     },
@@ -175,13 +192,16 @@ export async function startProviderFixtureServer(script: ProviderFixtureScript):
   });
 
   async function handleRequest(request: IncomingMessage, response: ServerResponse): Promise<void> {
-    const metadata = await requestMetadata(request);
-    requests.push(metadata);
-    if (closed) {
+    const exactPath = canonicalExactPath(request.url);
+    const read = await requestMetadata(request, exactPath ?? "/", timers);
+    requests.push(read.metadata);
+    if (closed || read.outcome !== "complete") {
       response.destroy();
       return;
     }
-    const responseScript = routes.get(routeKey(metadata.method, metadata.path))?.shift();
+    const responseScript = exactPath === undefined
+      ? undefined
+      : routes.get(routeKey(read.metadata.method, exactPath))?.shift();
     if (responseScript === undefined) {
       response.writeHead(500, { "content-type": "text/plain; charset=utf-8" });
       response.end("Provider fixture request was not scripted");
@@ -214,30 +234,214 @@ export async function startProviderFixtureServer(script: ProviderFixtureScript):
     if (closed) return Promise.resolve(false);
     if (milliseconds === 0) return Promise.resolve(true);
     return new Promise((resolve) => {
-      let wait: TimerWait;
-      const handle = setTimeout(() => {
-        waits.delete(wait);
-        resolve(!closed);
-      }, milliseconds);
-      handle.unref();
-      wait = { handle, resolve };
-      waits.add(wait);
+      createTimer(milliseconds, () => resolve(!closed), () => resolve(false));
     });
+  }
+
+  function createTimer(
+    milliseconds: number,
+    elapsed: () => void,
+    cancelled: () => void,
+  ): FixtureTimer {
+    let settled = false;
+    let handle: ReturnType<typeof setTimeout>;
+    const timer: FixtureTimer = {
+      cancel() {
+        if (finish()) cancelled();
+      },
+      clear() {
+        finish();
+      },
+    };
+    handle = setTimeout(() => {
+      if (finish()) elapsed();
+    }, milliseconds);
+    handle.unref();
+    timers.add(timer);
+    return timer;
+
+    function finish(): boolean {
+      if (settled) return false;
+      settled = true;
+      clearTimeout(handle);
+      timers.delete(timer);
+      return true;
+    }
   }
 }
 
 function parseScript(script: ProviderFixtureScript): Map<string, RuntimeResponse[]> {
-  const parsed = scriptSchema.safeParse(script);
-  if (!parsed.success) throw new TypeError("Provider fixture script is invalid");
   try {
+    preflightScript(script);
+    const parsed = scriptSchema.safeParse(script);
+    if (!parsed.success) throw new TypeError("Provider fixture script is invalid");
     const routes = new Map<string, RuntimeResponse[]>();
     for (const route of parsed.data.routes) {
-      routes.set(routeKey(route.method, route.path), route.responses.map(snapshotResponse));
+      const path = canonicalExactPath(route.path);
+      if (path === undefined) throw new TypeError("Provider fixture script is invalid");
+      routes.set(routeKey(route.method, path), route.responses.map(snapshotResponse));
     }
     return routes;
   } catch {
     throw new TypeError("Provider fixture script is invalid");
   }
+}
+
+function preflightScript(script: unknown): void {
+  if (!isRecord(script) || !Array.isArray(script.routes) || script.routes.length > MAX_FIXTURE_ROUTES) {
+    throw new TypeError("Provider fixture script is invalid");
+  }
+  let binaryBytes = 0;
+  let responseBytes = 0;
+  for (const route of script.routes) {
+    if (!isRecord(route) || !Array.isArray(route.responses) || route.responses.length > MAX_FIXTURE_RESPONSES_PER_ROUTE) {
+      throw new TypeError("Provider fixture script is invalid");
+    }
+    for (const response of route.responses) {
+      if (!isRecord(response)) throw new TypeError("Provider fixture script is invalid");
+      assertHeadersWithinBounds(response.headers);
+      if (response.raw !== undefined) {
+        const bytes = binaryByteLength(response.raw);
+        binaryBytes = checkedAdd(binaryBytes, bytes, MAX_FIXTURE_BINARY_BYTES);
+        responseBytes = checkedAdd(responseBytes, bytes, MAX_FIXTURE_RESPONSE_BYTES);
+      }
+      if (response.chunks !== undefined) {
+        if (!Array.isArray(response.chunks) || response.chunks.length > MAX_FIXTURE_CHUNKS_PER_RESPONSE) {
+          throw new TypeError("Provider fixture script is invalid");
+        }
+        for (const chunk of response.chunks) {
+          if (!isRecord(chunk)) throw new TypeError("Provider fixture script is invalid");
+          const bytes = binaryByteLength(chunk.bytes);
+          binaryBytes = checkedAdd(binaryBytes, bytes, MAX_FIXTURE_BINARY_BYTES);
+          responseBytes = checkedAdd(responseBytes, bytes, MAX_FIXTURE_RESPONSE_BYTES);
+        }
+      }
+      if (Object.hasOwn(response, "json")) {
+        responseBytes = checkedAdd(responseBytes, jsonByteLength(response.json), MAX_FIXTURE_RESPONSE_BYTES);
+      }
+    }
+  }
+}
+
+function assertHeadersWithinBounds(value: unknown): void {
+  if (value === undefined) return;
+  if (!isRecord(value)) throw new TypeError("Provider fixture script is invalid");
+  let count = 0;
+  let bytes = 0;
+  for (const name in value) {
+    if (!Object.hasOwn(value, name)) continue;
+    count += 1;
+    if (count > MAX_FIXTURE_HEADERS || typeof value[name] !== "string") {
+      throw new TypeError("Provider fixture script is invalid");
+    }
+    bytes = checkedAdd(bytes, Buffer.byteLength(name) + Buffer.byteLength(value[name]), MAX_FIXTURE_HEADER_BYTES);
+  }
+}
+
+function binaryByteLength(value: unknown): number {
+  if (!(value instanceof Uint8Array) || value.byteLength > MAX_FIXTURE_INDIVIDUAL_BINARY_BYTES) {
+    throw new TypeError("Provider fixture script is invalid");
+  }
+  return value.byteLength;
+}
+
+function checkedAdd(current: number, addition: number, maximum: number): number {
+  if (!Number.isSafeInteger(addition) || addition < 0 || addition > maximum - current) {
+    throw new TypeError("Provider fixture script is invalid");
+  }
+  return current + addition;
+}
+
+function jsonByteLength(value: unknown): number {
+  const seen = new Set<object>();
+  let bytes = 0;
+  visit(value);
+  return bytes;
+
+  function add(count: number): void {
+    bytes = checkedAdd(bytes, count, MAX_FIXTURE_JSON_BYTES);
+  }
+
+  function visit(entry: unknown): void {
+    if (entry === null) {
+      add(4);
+      return;
+    }
+    switch (typeof entry) {
+      case "boolean":
+        add(entry ? 4 : 5);
+        return;
+      case "number":
+        if (!Number.isFinite(entry)) throw new TypeError("Provider fixture script is invalid");
+        add(32);
+        return;
+      case "string":
+        add(jsonStringByteLength(entry));
+        return;
+      case "object":
+        break;
+      default:
+        throw new TypeError("Provider fixture script is invalid");
+    }
+    if (seen.has(entry)) throw new TypeError("Provider fixture script is invalid");
+    const prototype = Object.getPrototypeOf(entry);
+    if (prototype !== Object.prototype && prototype !== null && !Array.isArray(entry)) {
+      throw new TypeError("Provider fixture script is invalid");
+    }
+    seen.add(entry);
+    if (Array.isArray(entry)) {
+      add(2);
+      for (const [index, child] of entry.entries()) {
+        if (index > 0) add(1);
+        visit(child);
+      }
+      seen.delete(entry);
+      return;
+    }
+    add(2);
+    let first = true;
+    for (const key in entry) {
+      if (!Object.hasOwn(entry, key)) continue;
+      const descriptor = Object.getOwnPropertyDescriptor(entry, key);
+      if (descriptor === undefined || !descriptor.enumerable || !("value" in descriptor)) {
+        throw new TypeError("Provider fixture script is invalid");
+      }
+      if (!first) add(1);
+      first = false;
+      add(jsonStringByteLength(key));
+      add(1);
+      visit(descriptor.value);
+    }
+    seen.delete(entry);
+  }
+}
+
+function jsonStringByteLength(value: string): number {
+  let bytes = 2;
+  for (let index = 0; index < value.length; index += 1) {
+    const code = value.charCodeAt(index);
+    if (code === 0x22 || code === 0x5c || code === 0x08 || code === 0x09 || code === 0x0a || code === 0x0c || code === 0x0d) {
+      bytes += 2;
+    } else if (code < 0x20 || (code >= 0xd800 && code <= 0xdfff)) {
+      if (code <= 0xdbff && index + 1 < value.length) {
+        const next = value.charCodeAt(index + 1);
+        if (next >= 0xdc00 && next <= 0xdfff) {
+          bytes += 4;
+          index += 1;
+          continue;
+        }
+      }
+      bytes += 6;
+    } else if (code < 0x80) {
+      bytes += 1;
+    } else if (code < 0x800) {
+      bytes += 2;
+    } else {
+      bytes += 3;
+    }
+    if (bytes > MAX_FIXTURE_JSON_BYTES) throw new TypeError("Provider fixture script is invalid");
+  }
+  return bytes;
 }
 
 function snapshotResponse(response: z.infer<typeof responseSchema>): RuntimeResponse {
@@ -286,27 +490,84 @@ function snapshotHeaders(headers: Record<string, string> | undefined, json: bool
   return Object.freeze(snapshot);
 }
 
-async function requestMetadata(request: IncomingMessage): Promise<ProviderFixtureRequest> {
+async function requestMetadata(
+  request: IncomingMessage,
+  path: string,
+  timers: Set<FixtureTimer>,
+): Promise<{ readonly metadata: ProviderFixtureRequest; readonly outcome: "closed" | "complete" | "oversized" | "timed-out" }> {
   const hash = createHash("sha256");
   let bodySize = 0;
+  let outcome: "closed" | "complete" | "oversized" | "timed-out" = "complete";
+  const deadline = scheduleRequestDeadline(request, timers, () => { outcome = "timed-out"; }, () => { outcome = "closed"; });
   try {
     for await (const chunk of request) {
       const bytes = typeof chunk === "string" ? Buffer.from(chunk) : chunk;
+      const remaining = MAX_PROVIDER_REQUEST_BODY_BYTES - bodySize;
+      if (bytes.byteLength > remaining) {
+        if (remaining > 0) hash.update(bytes.subarray(0, remaining));
+        bodySize = MAX_PROVIDER_REQUEST_BODY_BYTES;
+        outcome = "oversized";
+        request.destroy();
+        break;
+      }
       bodySize += bytes.byteLength;
       hash.update(bytes);
     }
   } catch {
-    // An aborted request still leaves only its aggregate metadata behind.
+    if (outcome === "complete") outcome = "closed";
+  } finally {
+    deadline.clear();
   }
   const contentType = safeContentType(request.headers["content-type"]);
   return Object.freeze({
-    authorization_configured: hasHeader(request.headers.authorization),
-    body_sha256: hash.digest("hex"),
-    body_size: bodySize,
-    ...(contentType === undefined ? {} : { content_type: contentType }),
-    method: request.method ?? "UNKNOWN",
-    path: requestPath(request.url),
+    metadata: Object.freeze({
+      authorization_configured: hasHeader(request.headers.authorization),
+      body_sha256: hash.digest("hex"),
+      body_size: bodySize,
+      ...(contentType === undefined ? {} : { content_type: contentType }),
+      method: request.method ?? "UNKNOWN",
+      path,
+    }),
+    outcome,
   });
+}
+
+function scheduleRequestDeadline(
+  request: IncomingMessage,
+  timers: Set<FixtureTimer>,
+  timedOut: () => void,
+  closed: () => void,
+): FixtureTimer {
+  let settled = false;
+  let handle: ReturnType<typeof setTimeout>;
+  const timer: FixtureTimer = {
+    cancel() {
+      if (finish()) {
+        closed();
+        request.destroy();
+      }
+    },
+    clear() {
+      finish();
+    },
+  };
+  handle = setTimeout(() => {
+    if (finish()) {
+      timedOut();
+      request.destroy();
+    }
+  }, REQUEST_READ_DEADLINE_MS);
+  handle.unref();
+  timers.add(timer);
+  return timer;
+
+  function finish(): boolean {
+    if (settled) return false;
+    settled = true;
+    clearTimeout(handle);
+    timers.delete(timer);
+    return true;
+  }
 }
 
 function hasHeader(value: string | string[] | undefined): boolean {
@@ -327,13 +588,18 @@ function safeContentType(value: string | string[] | undefined): string | undefin
   ]).has(normalized) ? normalized : undefined;
 }
 
-function requestPath(value: string | undefined): string {
-  if (value === undefined) return "/";
+function canonicalExactPath(value: string | undefined): string | undefined {
+  if (value === undefined) return undefined;
   try {
-    return new URL(value, "http://127.0.0.1").pathname;
+    const path = new URL(value, "http://127.0.0.1").pathname;
+    return path === value ? path : undefined;
   } catch {
-    return "/";
+    return undefined;
   }
+}
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
 }
 
 function routeKey(method: string, path: string): string {

@@ -250,6 +250,212 @@ describe("scripted provider fixture server", () => {
     expect(error).not.toBe("unexpected success");
     expect(error).not.toMatch(/fixture-secret/u);
   });
+
+  it("accepts script values at conservative count and byte boundaries", async () => {
+    const megabyte = Buffer.alloc(1024 * 1024, 1);
+    const server = await start({
+      routes: Array.from({ length: 32 }, (_value, index) => ({
+        method: "GET" as const,
+        path: `/route-${index}`,
+        responses: Array.from({ length: 16 }, () => ({ close_before_headers: true as const })),
+      })),
+    });
+    await server.close();
+    openServers.delete(server);
+
+    const binaryServer = await start({
+      routes: [{
+        method: "GET",
+        path: "/bytes",
+        responses: [
+          { raw: megabyte, status: 200 },
+          {
+            chunks: Array.from({ length: 7 }, () => ({ bytes: megabyte, delay_ms: 0 })),
+            status: 200,
+          },
+        ],
+      }],
+    });
+    await binaryServer.close();
+    openServers.delete(binaryServer);
+
+    const headerServer = await start({
+      routes: [{
+        method: "GET",
+        path: "/headers",
+        responses: [{ headers: { a: "a".repeat(8191), b: "b".repeat(8191) }, status: 200, json: {} }],
+      }],
+    });
+    await headerServer.close();
+    openServers.delete(headerServer);
+
+    const jsonServer = await start({
+      routes: [{
+        method: "GET",
+        path: "/json",
+        responses: [{ json: "x".repeat((1024 * 1024) - 2), status: 200 }],
+      }],
+    });
+    await jsonServer.close();
+    openServers.delete(jsonServer);
+  });
+
+  it("rejects oversized script structure and bytes with fixed sanitized errors", async () => {
+    const megabyte = Buffer.alloc(1024 * 1024, 1);
+    const invalidScripts: unknown[] = [
+      {
+        routes: Array.from({ length: 33 }, (_value, index) => ({
+          method: "GET",
+          path: `/route-${index}`,
+          responses: [{ close_before_headers: true }],
+        })),
+      },
+      {
+        routes: [{
+          method: "GET",
+          path: "/responses",
+          responses: Array.from({ length: 17 }, () => ({ close_before_headers: true })),
+        }],
+      },
+      {
+        routes: [{
+          method: "GET",
+          path: "/chunks",
+          responses: [{
+            chunks: Array.from({ length: 65 }, () => ({ bytes: Buffer.from("x"), delay_ms: 0 })),
+            status: 200,
+          }],
+        }],
+      },
+      {
+        routes: [{
+          method: "GET",
+          path: "/header-count",
+          responses: [{
+            headers: Object.fromEntries(Array.from({ length: 33 }, (_value, index) => [`x-${index}`, "x"])),
+            json: {},
+            status: 200,
+          }],
+        }],
+      },
+      {
+        routes: [{
+          method: "GET",
+          path: "/header-bytes",
+          responses: [{ headers: { a: "a".repeat(8191), b: "b".repeat(8191), c: "x" }, json: {}, status: 200 }],
+        }],
+      },
+      {
+        routes: [{ method: "GET", path: "/raw", responses: [{ raw: Buffer.alloc((1024 * 1024) + 1), status: 200 }] }],
+      },
+      {
+        routes: [{
+          method: "GET",
+          path: "/chunk",
+          responses: [{ chunks: [{ bytes: Buffer.alloc((1024 * 1024) + 1), delay_ms: 0 }], status: 200 }],
+        }],
+      },
+      {
+        routes: [{
+          method: "GET",
+          path: "/total-bytes",
+          responses: [
+            { raw: megabyte, status: 200 },
+            { chunks: Array.from({ length: 8 }, () => ({ bytes: megabyte, delay_ms: 0 })), status: 200 },
+          ],
+        }],
+      },
+      {
+        routes: [{
+          method: "GET",
+          path: "/json-bytes",
+          responses: [{ json: { payload: "x".repeat(1024 * 1024), secret: "fixture-secret" }, status: 200 }],
+        }],
+      },
+    ];
+
+    for (const script of invalidScripts) {
+      const error = await scriptError(script);
+      expect(error).toBe("{}");
+      expect(error).not.toMatch(/fixture-secret/u);
+    }
+  });
+
+  it("rejects normalized or duplicate script paths and never consumes a canonical route for a normalized request", async () => {
+    for (const path of ["/v1/../safe", "/v1/./safe", "/v1/%2e%2e/safe", "/v1/%2E./safe", "/v1/%2e/safe"]) {
+      await expect(startProviderFixtureServer({
+        routes: [{ method: "GET", path, responses: [{ close_before_headers: true }] }],
+      } as never)).rejects.toThrow("Provider fixture script is invalid");
+    }
+    await expect(startProviderFixtureServer({
+      routes: [
+        { method: "GET", path: "/same", responses: [{ close_before_headers: true }] },
+        { method: "GET", path: "/same", responses: [{ close_before_headers: true }] },
+      ],
+    } as never)).rejects.toThrow("Provider fixture script is invalid");
+
+    const server = await start({
+      routes: [{ method: "GET", path: "/safe", responses: [{ raw: Buffer.from("safe"), status: 200 }] }],
+    });
+    expect(await requestPath(server.origin, "/v1/../safe")).toEqual({
+      body: "Provider fixture request was not scripted",
+      statusCode: 500,
+    });
+    expect(await request(`${server.origin}/safe`)).toEqual({ body: "safe", statusCode: 200 });
+  });
+
+  it("bounds oversized request ingestion without consuming a scripted response", async () => {
+    const server = await start({
+      routes: [{ method: "POST", path: "/bounded", responses: [{ json: { ok: true }, status: 200 }] }],
+    });
+
+    await expect(request(`${server.origin}/bounded`, {
+      body: Buffer.alloc((1024 * 1024) + 1, 1),
+      method: "POST",
+    })).rejects.toMatchObject({ code: "ECONNRESET" });
+    expect(server.requests()).toEqual([expect.objectContaining({
+      body_size: 1024 * 1024,
+      method: "POST",
+      path: "/bounded",
+    })]);
+    await expect(request(`${server.origin}/bounded`, { method: "POST" })).resolves.toMatchObject({
+      body: JSON.stringify({ ok: true }),
+      statusCode: 200,
+    });
+  });
+
+  it("terminates a request body that never finishes without consuming its scripted response", async () => {
+    const server = await start({
+      routes: [{ method: "POST", path: "/read-deadline", responses: [{ json: { ok: true }, status: 200 }] }],
+    });
+    const client = stalledRequest(server.origin, "/read-deadline");
+    const failure = once(client, "error");
+
+    await expect(failure).resolves.toHaveLength(1);
+    expect(server.requests()).toEqual([expect.objectContaining({
+      body_size: "partial".length,
+      method: "POST",
+      path: "/read-deadline",
+    })]);
+    await expect(request(`${server.origin}/read-deadline`, { method: "POST" })).resolves.toMatchObject({
+      body: JSON.stringify({ ok: true }),
+      statusCode: 200,
+    });
+  });
+
+  it("closes deterministically while a request body is draining", async () => {
+    const server = await start({
+      routes: [{ method: "POST", path: "/close-drain", responses: [{ json: { ok: true }, status: 200 }] }],
+    });
+    const client = stalledRequest(server.origin, "/close-drain");
+    const failure = once(client, "error");
+
+    await delay(5);
+    await server.close();
+    await expect(failure).resolves.toHaveLength(1);
+    expect(server.requests().every((entry) => entry.body_size <= 1024 * 1024)).toBe(true);
+    openServers.delete(server);
+  });
 });
 
 async function start(script: Parameters<typeof startProviderFixtureServer>[0]): Promise<ProviderFixtureServer> {
@@ -260,7 +466,7 @@ async function start(script: Parameters<typeof startProviderFixtureServer>[0]): 
 
 function request(
   target: string,
-  options: { readonly body?: string; readonly headers?: Record<string, string>; readonly method?: string } = {},
+  options: { readonly body?: string | Uint8Array; readonly headers?: Record<string, string>; readonly method?: string } = {},
 ): Promise<{ body: string; statusCode: number }> {
   return new Promise((resolve, reject) => {
     const request = httpRequest(target, { headers: options.headers, method: options.method }, (response) => {
@@ -275,6 +481,47 @@ function request(
     request.once("error", reject);
     request.end(options.body);
   });
+}
+
+function requestPath(origin: string, path: string): Promise<{ body: string; statusCode: number }> {
+  const target = new URL(origin);
+  return new Promise((resolve, reject) => {
+    const request = httpRequest({
+      hostname: target.hostname,
+      method: "GET",
+      path,
+      port: Number(target.port),
+    }, (response) => {
+      const chunks: Buffer[] = [];
+      response.on("data", (chunk: Buffer) => chunks.push(chunk));
+      response.once("end", () => resolve({
+        body: Buffer.concat(chunks).toString("utf8"),
+        statusCode: response.statusCode ?? 0,
+      }));
+      response.once("error", reject);
+    });
+    request.once("error", reject);
+    request.end();
+  });
+}
+
+function stalledRequest(origin: string, path: string) {
+  const target = new URL(origin);
+  const request = httpRequest({
+    hostname: target.hostname,
+    method: "POST",
+    path,
+    port: Number(target.port),
+  });
+  request.write("partial");
+  return request;
+}
+
+async function scriptError(script: unknown): Promise<string> {
+  return startProviderFixtureServer(script as never).then(
+    () => "unexpected success",
+    (reason: unknown) => JSON.stringify(reason),
+  );
 }
 
 function stream(target: string): Promise<IncomingMessage> {
