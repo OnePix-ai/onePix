@@ -10,4 +10,11 @@ export {
   type ProviderOperationSemantics,
   type ProviderRetryPolicy,
 } from "./operation.js";
+export {
+  FairProviderSemaphore,
+  ProviderConcurrencyRegistry,
+  type ProviderConcurrencyKey,
+  type ProviderPermitRequest,
+  type ProviderSemaphoreClock,
+} from "./semaphore.js";
 export { createProviderConfigSnapshot } from "./snapshot.js";
