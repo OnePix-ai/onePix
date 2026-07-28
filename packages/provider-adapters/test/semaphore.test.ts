@@ -46,7 +46,7 @@ function manualClock(now = 0): ProviderSemaphoreClock & {
       for (;;) {
         const due = [...timers.entries()]
           .filter(([, timer]) => timer.at <= current)
-          .sort(([left], [right]) => left - right)[0];
+          .sort(([leftId, left], [rightId, right]) => left.at - right.at || leftId - rightId)[0];
         if (due === undefined) return;
         timers.delete(due[0]);
         due[1].callback();
@@ -55,6 +55,85 @@ function manualClock(now = 0): ProviderSemaphoreClock & {
     pendingTimers: () => timers.size,
   };
 }
+
+function undefinedHandleClock(): ProviderSemaphoreClock & {
+  clearCalls(): readonly unknown[];
+  fireTimer(index: number): void;
+  setCalls(): number;
+} {
+  const callbacks: Array<() => void> = [];
+  const clears: unknown[] = [];
+
+  return {
+    now: () => 0,
+    setTimeout: (callback) => {
+      callbacks.push(callback);
+      return undefined;
+    },
+    clearTimeout: (handle) => { clears.push(handle); },
+    clearCalls: () => clears,
+    fireTimer: (index) => { callbacks[index]!(); },
+    setCalls: () => callbacks.length,
+  };
+}
+
+function recordingAbortSignal(): {
+  abort(): void;
+  added(): number;
+  removed(): number;
+  signal: AbortSignal;
+} {
+  const controller = new AbortController();
+  let addCount = 0;
+  let removeCount = 0;
+  const signal = new Proxy(controller.signal, {
+    get(target, property) {
+      if (property === "addEventListener") {
+        return (
+          type: string,
+          listener: EventListenerOrEventListenerObject | null,
+          options?: boolean | AddEventListenerOptions,
+        ) => {
+          addCount += 1;
+          if (listener !== null) target.addEventListener(type, listener, options);
+        };
+      }
+      if (property === "removeEventListener") {
+        return (
+          type: string,
+          listener: EventListenerOrEventListenerObject | null,
+          options?: boolean | EventListenerOptions,
+        ) => {
+          removeCount += 1;
+          if (listener !== null) target.removeEventListener(type, listener, options);
+        };
+      }
+      const value = Reflect.get(target, property, target);
+      return typeof value === "function" ? value.bind(target) : value;
+    },
+  }) as AbortSignal;
+
+  return {
+    abort: () => { controller.abort(); },
+    added: () => addCount,
+    removed: () => removeCount,
+    signal,
+  };
+}
+
+describe("manual semaphore clock", () => {
+  it("runs due timers by deadline and only then timer ID", () => {
+    const clock = manualClock();
+    const order: string[] = [];
+    clock.setTimeout(() => { order.push("later"); }, 10);
+    clock.setTimeout(() => { order.push("earlier"); }, 5);
+    clock.setTimeout(() => { order.push("same-deadline"); }, 5);
+
+    clock.advanceTo(10);
+
+    expect(order).toEqual(["earlier", "same-deadline", "later"]);
+  });
+});
 
 describe("FairProviderSemaphore", () => {
   it("starts waiters FIFO under limit two and releases permits after rejection", async () => {
@@ -184,24 +263,187 @@ describe("FairProviderSemaphore", () => {
     expect(semaphore.active).toBe(0);
   });
 
-  it("releases each permit at most once when a callback settles repeatedly", async () => {
+  it("releases before a successful caller continuation observes the semaphore", async () => {
     const semaphore = new FairProviderSemaphore(1, manualClock());
+    const firstGate = deferred<void>();
+    const secondGate = deferred<void>();
+    let secondStarted = false;
     const first = semaphore.run(
       { deadline_at_ms: DEADLINE, signal: new AbortController().signal },
-      () => new Promise<string>((resolve) => { resolve("first"); resolve("again"); }),
+      async () => { await firstGate.promise; return "first"; },
     );
     const second = semaphore.run(
       { deadline_at_ms: DEADLINE, signal: new AbortController().signal },
-      async () => "second",
-    );
-    const third = semaphore.run(
-      { deadline_at_ms: DEADLINE, signal: new AbortController().signal },
-      async () => "third",
+      async () => { secondStarted = true; await secondGate.promise; return "second"; },
     );
 
-    await expect(Promise.all([first, second, third])).resolves.toEqual(["first", "second", "third"]);
+    firstGate.resolve();
+    expect(await first).toBe("first");
+
+    expect(secondStarted).toBe(true);
+    expect(semaphore.active).toBe(1);
+    expect(semaphore.queued).toBe(0);
+
+    secondGate.resolve();
+    await expect(second).resolves.toBe("second");
+  });
+
+  it("releases before a rejected caller continuation observes the semaphore", async () => {
+    const semaphore = new FairProviderSemaphore(1, manualClock());
+    const firstGate = deferred<void>();
+    const secondGate = deferred<void>();
+    let secondStarted = false;
+    const first = semaphore.run(
+      { deadline_at_ms: DEADLINE, signal: new AbortController().signal },
+      async () => { await firstGate.promise; throw new Error("fixed failure"); },
+    );
+    const second = semaphore.run(
+      { deadline_at_ms: DEADLINE, signal: new AbortController().signal },
+      async () => { secondStarted = true; await secondGate.promise; return "second"; },
+    );
+
+    firstGate.resolve();
+    let failure: unknown;
+    try {
+      await first;
+    } catch (error) {
+      failure = error;
+    }
+    expect(failure).toBeInstanceOf(Error);
+
+    expect(secondStarted).toBe(true);
+    expect(semaphore.active).toBe(1);
+    expect(semaphore.queued).toBe(0);
+
+    secondGate.resolve();
+    await expect(second).resolves.toBe("second");
+  });
+
+  it("does not acquire an aborted waiter when a permit is released", async () => {
+    const semaphore = new FairProviderSemaphore(1, manualClock());
+    const activeGate = deferred<void>();
+    const controller = new AbortController();
+    const started: string[] = [];
+    const active = semaphore.run(
+      { deadline_at_ms: DEADLINE, signal: new AbortController().signal },
+      async () => { started.push("active"); await activeGate.promise; },
+    );
+    const aborted = semaphore.run(
+      { deadline_at_ms: DEADLINE, signal: controller.signal },
+      async () => { started.push("aborted"); },
+    );
+    const next = semaphore.run(
+      { deadline_at_ms: DEADLINE, signal: new AbortController().signal },
+      async () => { started.push("next"); },
+    );
+
+    controller.abort();
+    activeGate.resolve();
+    await expect(active).resolves.toBeUndefined();
+    await expect(next).resolves.toBeUndefined();
+    await expect(aborted).rejects.toMatchObject({ failure: { code: "CANCELLED" } });
+
+    expect(started).toEqual(["active", "next"]);
+  });
+
+  it("does not acquire an expired waiter when its timer and permit race", async () => {
+    const clock = manualClock();
+    const semaphore = new FairProviderSemaphore(1, clock);
+    const activeGate = deferred<void>();
+    let expiredStarted = false;
+    const active = semaphore.run(
+      { deadline_at_ms: DEADLINE, signal: new AbortController().signal },
+      async () => { await activeGate.promise; },
+    );
+    const expired = semaphore.run(
+      { deadline_at_ms: 50, signal: new AbortController().signal },
+      async () => { expiredStarted = true; },
+    );
+
+    clock.advanceTo(50);
+    activeGate.resolve();
+    await expect(active).resolves.toBeUndefined();
+    await expect(expired).rejects.toMatchObject({ failure: { code: "TIMEOUT" } });
+
+    expect(expiredStarted).toBe(false);
     expect(semaphore.active).toBe(0);
     expect(semaphore.queued).toBe(0);
+  });
+
+  it("balances queued abort listener registration and removal", async () => {
+    const semaphore = new FairProviderSemaphore(1, manualClock());
+    const activeGate = deferred<void>();
+    const request = recordingAbortSignal();
+    const active = semaphore.run(
+      { deadline_at_ms: DEADLINE, signal: new AbortController().signal },
+      async () => { await activeGate.promise; },
+    );
+    const queued = semaphore.run(
+      { deadline_at_ms: DEADLINE, signal: request.signal },
+      async () => { throw new Error("must not start"); },
+    );
+
+    expect(request.added()).toBe(1);
+    request.abort();
+    await expect(queued).rejects.toMatchObject({ failure: { code: "CANCELLED" } });
+    expect(request.removed()).toBe(1);
+
+    activeGate.resolve();
+    await expect(active).resolves.toBeUndefined();
+    expect(request.added()).toBe(request.removed());
+  });
+
+  it("clears an undefined timer handle and ignores its stale callback after acquisition", async () => {
+    const clock = undefinedHandleClock();
+    const semaphore = new FairProviderSemaphore(1, clock);
+    const activeGate = deferred<void>();
+    const nextGate = deferred<void>();
+    const nextStarted = deferred<void>();
+    const active = semaphore.run(
+      { deadline_at_ms: DEADLINE, signal: new AbortController().signal },
+      async () => { await activeGate.promise; },
+    );
+    const next = semaphore.run(
+      { deadline_at_ms: DEADLINE, signal: new AbortController().signal },
+      async () => { nextStarted.resolve(); await nextGate.promise; },
+    );
+
+    activeGate.resolve();
+    await nextStarted.promise;
+    clock.fireTimer(0);
+
+    expect(clock.clearCalls()).toEqual([undefined]);
+    expect(clock.setCalls()).toBe(1);
+
+    nextGate.resolve();
+    await expect(Promise.all([active, next])).resolves.toEqual([undefined, undefined]);
+  });
+
+  it("releases one permit when an adversarial thenable settles both paths", async () => {
+    const semaphore = new FairProviderSemaphore(1, manualClock());
+    const nextGate = deferred<void>();
+    let nextStarted = false;
+    const first = semaphore.run(
+      { deadline_at_ms: DEADLINE, signal: new AbortController().signal },
+      () => ({
+        then(resolve: (value: string) => void, reject: (reason: unknown) => void) {
+          resolve("first");
+          reject(new Error("second settlement"));
+        },
+      }) as unknown as Promise<string>,
+    );
+    const second = semaphore.run(
+      { deadline_at_ms: DEADLINE, signal: new AbortController().signal },
+      async () => { nextStarted = true; await nextGate.promise; return "second"; },
+    );
+
+    expect(await first).toBe("first");
+    expect(nextStarted).toBe(true);
+    expect(semaphore.active).toBe(1);
+    expect(semaphore.queued).toBe(0);
+
+    nextGate.resolve();
+    await expect(second).resolves.toBe("second");
   });
 
   it.each([0, -1, 1.5, Number.POSITIVE_INFINITY])(

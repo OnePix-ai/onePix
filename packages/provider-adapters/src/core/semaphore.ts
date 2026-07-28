@@ -22,7 +22,12 @@ interface Waiter {
   readonly resolve: (value: unknown) => void;
   abortListener: (() => void) | undefined;
   settled: boolean;
-  timer?: unknown;
+  timer: WaiterTimer | undefined;
+}
+
+interface WaiterTimer {
+  armed: boolean;
+  handle: unknown;
 }
 
 const CORE_FAILURE_CONTEXT = {
@@ -67,6 +72,7 @@ export class FairProviderSemaphore {
         resolve: (value) => { resolve(value as T); },
         abortListener: undefined,
         settled: false,
+        timer: undefined,
       };
 
       if (this.#active < this.#limit && this.#waiters.length === 0) {
@@ -85,14 +91,18 @@ export class FairProviderSemaphore {
   }
 
   #armDeadline(waiter: Waiter): void {
+    if (waiter.settled) return;
     const delayMs = waiter.request.deadline_at_ms - this.#clock.now();
     if (delayMs <= 0) {
       this.#rejectWaiter(waiter, timeoutError());
       return;
     }
 
-    waiter.timer = this.#clock.setTimeout(() => {
-      waiter.timer = undefined;
+    const timer: WaiterTimer = { armed: true, handle: undefined };
+    waiter.timer = timer;
+    timer.handle = this.#clock.setTimeout(() => {
+      if (waiter.settled || waiter.timer !== timer || !timer.armed) return;
+      this.#clearTimer(waiter, timer);
       const stopped = stoppedError(waiter.request, this.#clock);
       if (stopped === undefined) this.#armDeadline(waiter);
       else this.#rejectWaiter(waiter, stopped);
@@ -104,10 +114,7 @@ export class FairProviderSemaphore {
       waiter.request.signal.removeEventListener("abort", waiter.abortListener);
       waiter.abortListener = undefined;
     }
-    if (waiter.timer !== undefined) {
-      this.#clock.clearTimeout(waiter.timer);
-      waiter.timer = undefined;
-    }
+    if (waiter.timer !== undefined) this.#clearTimer(waiter, waiter.timer);
     const index = this.#waiters.indexOf(waiter);
     if (index !== -1) this.#waiters.splice(index, 1);
   }
@@ -124,6 +131,13 @@ export class FairProviderSemaphore {
       }
       this.#start(waiter);
     }
+  }
+
+  #clearTimer(waiter: Waiter, timer: WaiterTimer): void {
+    if (!timer.armed) return;
+    timer.armed = false;
+    this.#clock.clearTimeout(timer.handle);
+    if (waiter.timer === timer) waiter.timer = undefined;
   }
 
   #rejectWaiter(waiter: Waiter, reason: unknown): void {
@@ -147,10 +161,15 @@ export class FairProviderSemaphore {
       this.#drain();
     };
 
-    Promise.resolve()
-      .then(waiter.operation)
-      .then(waiter.resolve, waiter.reject)
-      .finally(release);
+    try {
+      waiter.operation().then(
+        (value) => { release(); waiter.resolve(value); },
+        (reason) => { release(); waiter.reject(reason); },
+      );
+    } catch (reason) {
+      release();
+      waiter.reject(reason);
+    }
   }
 }
 
