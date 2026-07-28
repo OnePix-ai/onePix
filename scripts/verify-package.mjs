@@ -58,10 +58,11 @@ const TEXT_EXTENSIONS = new Set([
 ]);
 const SMOKE_TIMEOUT_MS = 20_000;
 const CDP_TIMEOUT_MS = 3_000;
+const RENDERER_SETTLE_MS = 250;
 const PROCESS_EXIT_TIMEOUT_MS = 5_000;
 const WINDOWS_CLEANUP_TIMEOUT_MS = 20_000;
 const TRUSTED_APP_URL = "onepix://app/index.html";
-const EXPECTED_API_KEYS = ["dialog", "health", "settings", "task", "templates"];
+const EXPECTED_API_KEYS = ["health", "resource", "settings", "task", "templates"];
 const scriptPath = fileURLToPath(import.meta.url);
 const repositoryRoot = resolve(dirname(scriptPath), "..");
 const sourceResourcesRoot = join(repositoryRoot, "resources");
@@ -1389,6 +1390,7 @@ async function findUnpackedExecutable(packageRoot) {
 async function waitForRendererHealth(child, output, expectedTemplates) {
   const deadline = Date.now() + SMOKE_TIMEOUT_MS;
   let lastProbeError = "DevTools endpoint has not appeared";
+  let targetObservation;
   while (Date.now() < deadline) {
     if (child.exitCode !== null || child.signalCode !== null) {
       throw new Error(`Unpacked app exited before renderer health: ${output.join("")}`);
@@ -1410,23 +1412,50 @@ async function waitForRendererHealth(child, output, expectedTemplates) {
             (candidate) =>
               candidate?.type === "page" &&
               candidate?.url === TRUSTED_APP_URL &&
+              typeof candidate?.id === "string" &&
               typeof candidate?.webSocketDebuggerUrl === "string",
           )
         : undefined;
-      if (target !== undefined) {
-        const probe = await evaluateRendererProbe(target.webSocketDebuggerUrl);
+      const settled = settleRendererTarget(targetObservation, target, Date.now());
+      targetObservation = settled.observation;
+      if (settled.target !== undefined) {
+        const probe = await evaluateRendererProbe(
+          settled.target.webSocketDebuggerUrl,
+        );
         validateRendererProbe(probe, expectedTemplates);
         return;
       }
-      lastProbeError = "Trusted Renderer target has not appeared";
+      lastProbeError =
+        target === undefined
+          ? "Trusted Renderer target has not appeared"
+          : "Trusted Renderer target has not settled";
     } catch (error) {
       lastProbeError = error instanceof Error ? error.message : String(error);
     }
-    await delay(250);
+    const remaining = deadline - Date.now();
+    if (remaining > 0) {
+      await delay(Math.min(RENDERER_SETTLE_MS, remaining));
+    }
   }
   throw new Error(
     `Timed out waiting for unpacked renderer health (${lastProbeError}): ${output.join("")}`,
   );
+}
+
+export function settleRendererTarget(observation, target, now) {
+  if (target === undefined) {
+    return { observation: undefined, target: undefined };
+  }
+  if (observation === undefined || observation.id !== target.id) {
+    return {
+      observation: { id: target.id, firstSeenAt: now },
+      target: undefined,
+    };
+  }
+  return {
+    observation,
+    target: now - observation.firstSeenAt >= RENDERER_SETTLE_MS ? target : undefined,
+  };
 }
 
 export function parseDevToolsPort(output) {

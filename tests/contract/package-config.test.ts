@@ -199,6 +199,12 @@ interface RendererProbe {
   workbenchReady: boolean;
 }
 
+interface RendererTarget {
+  id: string;
+  url: string;
+  webSocketDebuggerUrl: string;
+}
+
 interface ArchiveFixture {
   archivePath: string;
   archiveSource: string;
@@ -880,7 +886,7 @@ describe("desktop package configuration", () => {
       version: "1.0.0",
     }));
     const healthyProbe: RendererProbe = {
-      apiKeys: ["dialog", "health", "settings", "task", "templates"],
+      apiKeys: ["health", "resource", "settings", "task", "templates"],
       electron: "undefined",
       health: { ok: true },
       ipcRenderer: "undefined",
@@ -924,6 +930,91 @@ describe("desktop package configuration", () => {
         verifier.validateRendererProbe(invalidProbe, expectedTemplates)
       ).toThrow();
     }
+  });
+
+  it("waits 250ms before evaluating a first-seen trusted renderer target", async () => {
+    const verifier = (await import(
+      `${pathToFileURL(verifierPath).href}?renderer-settle=${Date.now()}`
+    )) as {
+      settleRendererTarget(
+        observation: unknown,
+        target: RendererTarget | undefined,
+        now: number,
+      ): { observation: unknown; target: RendererTarget | undefined };
+    };
+    const target: RendererTarget = {
+      id: "trusted-renderer-1",
+      url: "onepix://app/index.html",
+      webSocketDebuggerUrl: "ws://127.0.0.1:45123/devtools/page/trusted-renderer-1",
+    };
+
+    const firstSeen = verifier.settleRendererTarget(undefined, target, 1_000);
+    expect(firstSeen.target).toBeUndefined();
+
+    const beforeDeadline = verifier.settleRendererTarget(
+      firstSeen.observation,
+      target,
+      1_249,
+    );
+    expect(beforeDeadline.target).toBeUndefined();
+
+    expect(
+      verifier.settleRendererTarget(beforeDeadline.observation, target, 1_250).target,
+    ).toEqual(target);
+  });
+
+  it("restarts renderer settling when the trusted target disappears or changes", async () => {
+    const verifier = (await import(
+      `${pathToFileURL(verifierPath).href}?renderer-settle-reset=${Date.now()}`
+    )) as {
+      settleRendererTarget(
+        observation: unknown,
+        target: RendererTarget | undefined,
+        now: number,
+      ): { observation: unknown; target: RendererTarget | undefined };
+    };
+    const firstTarget: RendererTarget = {
+      id: "trusted-renderer-1",
+      url: "onepix://app/index.html",
+      webSocketDebuggerUrl: "ws://127.0.0.1:45123/devtools/page/trusted-renderer-1",
+    };
+    const replacementTarget: RendererTarget = {
+      id: "trusted-renderer-2",
+      url: "onepix://app/index.html",
+      webSocketDebuggerUrl: "ws://127.0.0.1:45123/devtools/page/trusted-renderer-2",
+    };
+
+    const firstSeen = verifier.settleRendererTarget(undefined, firstTarget, 1_000);
+    const disappeared = verifier.settleRendererTarget(
+      firstSeen.observation,
+      undefined,
+      1_100,
+    );
+    const reappeared = verifier.settleRendererTarget(
+      disappeared.observation,
+      firstTarget,
+      1_200,
+    );
+    expect(
+      verifier.settleRendererTarget(
+        reappeared.observation,
+        firstTarget,
+        1_449,
+      ).target,
+    ).toBeUndefined();
+
+    const changedTarget = verifier.settleRendererTarget(
+      firstSeen.observation,
+      replacementTarget,
+      1_100,
+    );
+    expect(
+      verifier.settleRendererTarget(
+        changedTarget.observation,
+        replacementTarget,
+        1_349,
+      ).target,
+    ).toBeUndefined();
   });
 
   it("fails Windows cleanup when the final snapshot discovers a late descendant", async () => {
