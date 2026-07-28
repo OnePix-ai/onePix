@@ -589,13 +589,151 @@ describe("scripted provider fixture server", () => {
     });
 
     const hostileBytes = new HostileBytes([1]);
+    const proxiedBytes = new Proxy(new Uint8Array([1]), {});
+    const nonByteView = new Uint16Array([1]);
 
     expect(await scriptError(scriptWithRaw(spoofedBytes))).toBe("{}");
     expect(await scriptError(scriptWithChunk(hostileBytes))).toBe("{}");
+    expect(await scriptError(scriptWithRaw(proxiedBytes))).toBe("{}");
+    expect(await scriptError(scriptWithChunk(nonByteView as unknown as Uint8Array))).toBe("{}");
     expect(spoofedLengthReads).toBe(0);
     expect(customLengthReads).toBe(0);
     expect(customConstructorReads).toBe(0);
     expect(customSpeciesReads).toBe(0);
+  });
+
+  it("uses captured byte intrinsics after import and snapshots repeated references once", async () => {
+    const NativeUint8Array = Uint8Array;
+    const nativeUint8ArrayPrototype = NativeUint8Array.prototype;
+    const nativeUint8ArraySet = nativeUint8ArrayPrototype.set;
+    const nativeGetPrototypeOf = Object.getPrototypeOf;
+    const nativeReflectApply = Reflect.apply;
+    const uint8ArrayDescriptor = Object.getOwnPropertyDescriptor(globalThis, "Uint8Array");
+    if (uint8ArrayDescriptor === undefined) throw new Error("Uint8Array descriptor is unavailable");
+
+    const source = new NativeUint8Array([65]);
+    class ByteSubclass extends NativeUint8Array {}
+    const subclass = new ByteSubclass([66]);
+    let getPrototypeOfCalls = 0;
+    let reflectApplyCalls = 0;
+    let uint8ArrayConstructorCalls = 0;
+    const PatchedUint8Array = function PatchedUint8Array(length: number): Uint8Array {
+      uint8ArrayConstructorCalls += 1;
+      return new NativeUint8Array(length);
+    };
+    Object.defineProperty(PatchedUint8Array, "prototype", { value: nativeUint8ArrayPrototype });
+    let validStart!: ReturnType<typeof startProviderFixtureServer>;
+    let subclassOutcome!: Promise<string>;
+
+    try {
+      Object.getPrototypeOf = ((value: object) => {
+        if (value === subclass) {
+          getPrototypeOfCalls += 1;
+          return nativeUint8ArrayPrototype;
+        }
+        return nativeGetPrototypeOf(value);
+      }) as typeof Object.getPrototypeOf;
+      Reflect.apply = ((target: (this: unknown, ...args: unknown[]) => unknown, thisArgument: unknown, argumentsList: ArrayLike<unknown>) => {
+        if (target === nativeUint8ArraySet) {
+          reflectApplyCalls += 1;
+          const result = nativeReflectApply(target, thisArgument, argumentsList);
+          if (argumentsList[0] === source) source[0] = 90;
+          return result;
+        }
+        return nativeReflectApply(target, thisArgument, argumentsList);
+      }) as typeof Reflect.apply;
+      Object.defineProperty(globalThis, "Uint8Array", {
+        ...uint8ArrayDescriptor,
+        value: PatchedUint8Array,
+      });
+
+      validStart = startProviderFixtureServer({
+        routes: [{
+          method: "GET",
+          path: "/repeated-bytes",
+          responses: [{ raw: source, status: 200 }, { raw: source, status: 200 }],
+        }],
+      });
+      subclassOutcome = startProviderFixtureServer(scriptWithChunk(subclass) as never).then(
+        async (unexpectedServer) => {
+          await unexpectedServer.close();
+          return "unexpected success";
+        },
+        (reason: unknown) => JSON.stringify(reason),
+      );
+    } finally {
+      Object.getPrototypeOf = nativeGetPrototypeOf;
+      Reflect.apply = nativeReflectApply;
+      Object.defineProperty(globalThis, "Uint8Array", uint8ArrayDescriptor);
+    }
+
+    const server = await validStart;
+    openServers.add(server);
+    const subclassError = await subclassOutcome;
+
+    expect(await request(`${server.origin}/repeated-bytes`)).toEqual({ body: "A", statusCode: 200 });
+    expect(await request(`${server.origin}/repeated-bytes`)).toEqual({ body: "A", statusCode: 200 });
+    expect(subclassError).toBe("{}");
+    expect(source).toEqual(new NativeUint8Array([65]));
+    expect(getPrototypeOfCalls).toBe(0);
+    expect(reflectApplyCalls).toBe(0);
+    expect(uint8ArrayConstructorCalls).toBe(0);
+  });
+
+  it("does not enumerate exact byte-view index keys or consult arbitrary own hooks", async () => {
+    const source = new Uint8Array(1024 * 1024);
+    source.fill(65);
+    let constructorReads = 0;
+    let lengthReads = 0;
+    Object.defineProperties(source, {
+      constructor: {
+        configurable: true,
+        get() {
+          constructorReads += 1;
+          return Uint8Array;
+        },
+      },
+      length: {
+        configurable: true,
+        get() {
+          lengthReads += 1;
+          return source.byteLength;
+        },
+      },
+    });
+
+    const nativeGetOwnPropertyNames = Object.getOwnPropertyNames;
+    let byteNameEnumerations = 0;
+    let serverStart: ReturnType<typeof startProviderFixtureServer>;
+    try {
+      Object.getOwnPropertyNames = ((value: object) => {
+        if (value === source) {
+          byteNameEnumerations += 1;
+          throw new Error("byte index keys must not be materialized");
+        }
+        return nativeGetOwnPropertyNames(value);
+      }) as typeof Object.getOwnPropertyNames;
+      serverStart = startProviderFixtureServer({
+        routes: [{
+          method: "GET",
+          path: "/large-repeated-bytes",
+          responses: [{ raw: source, status: 200 }, { raw: source, status: 200 }],
+        }],
+      });
+    } finally {
+      Object.getOwnPropertyNames = nativeGetOwnPropertyNames;
+    }
+
+    const server = await serverStart;
+    openServers.add(server);
+    const first = await request(`${server.origin}/large-repeated-bytes`);
+    const second = await request(`${server.origin}/large-repeated-bytes`);
+
+    expect(first).toEqual({ body: "A".repeat(1024 * 1024), statusCode: 200 });
+    expect(second).toEqual({ body: "A".repeat(1024 * 1024), statusCode: 200 });
+    expect(byteNameEnumerations).toBe(0);
+    expect(constructorReads).toBe(0);
+    expect(lengthReads).toBe(0);
   });
 });
 

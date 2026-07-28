@@ -27,8 +27,13 @@ const MAX_PROVIDER_REQUEST_BODY_BYTES = 1024 * 1024;
 const REQUEST_READ_DEADLINE_MS = 100;
 
 const isArrayBufferView = ArrayBuffer.isView;
-const typedArrayPrototype = Object.getPrototypeOf(Uint8Array.prototype);
-const nativeUint8ArraySet = Uint8Array.prototype.set;
+const nativeGetPrototypeOf = Object.getPrototypeOf;
+const nativeReflectApply = Reflect.apply;
+const NativeUint8Array = Uint8Array;
+const nativeUint8ArrayPrototype = NativeUint8Array.prototype;
+const nativeBufferPrototype = Buffer.prototype;
+const typedArrayPrototype = nativeGetPrototypeOf(nativeUint8ArrayPrototype);
+const nativeUint8ArraySet = nativeUint8ArrayPrototype.set;
 const typedArrayByteLengthGetter = (() => {
   const getter = Object.getOwnPropertyDescriptor(typedArrayPrototype, "byteLength")?.get;
   if (getter === undefined) throw new Error("Typed array intrinsics are unavailable");
@@ -36,7 +41,7 @@ const typedArrayByteLengthGetter = (() => {
 })();
 
 const chunkSchema = z.strictObject({
-  bytes: z.instanceof(Uint8Array),
+  bytes: z.instanceof(NativeUint8Array),
   close_after: z.boolean().optional(),
   delay_ms: delaySchema,
 });
@@ -50,7 +55,7 @@ const jsonResponseSchema = z.strictObject({
 const rawResponseSchema = z.strictObject({
   delay_headers_ms: delaySchema.optional(),
   headers: headersSchema.optional(),
-  raw: z.instanceof(Uint8Array),
+  raw: z.instanceof(NativeUint8Array),
   status: statusSchema,
 });
 const closeBeforeHeadersResponseSchema = z.strictObject({
@@ -301,7 +306,7 @@ function parseScript(script: ProviderFixtureScript): Map<string, RuntimeResponse
 
 function cloneScriptGraph(script: unknown): unknown {
   const ancestors = new Set<object>();
-  const byteLengths = new WeakMap<object, number>();
+  const byteSnapshots = new WeakMap<object, Uint8Array>();
   let items = 0;
   return clone(script);
 
@@ -318,7 +323,7 @@ function cloneScriptGraph(script: unknown): unknown {
   }
 
   function cloneArray(value: unknown[]): unknown[] {
-    if (Object.getPrototypeOf(value) !== Array.prototype || Object.getOwnPropertySymbols(value).length !== 0) {
+    if (nativeGetPrototypeOf(value) !== Array.prototype || Object.getOwnPropertySymbols(value).length !== 0) {
       throw new TypeError("Provider fixture script is invalid");
     }
     const length = arrayLength(value);
@@ -365,10 +370,13 @@ function cloneScriptGraph(script: unknown): unknown {
   }
 
   function copyScriptByteArray(value: object): Uint8Array {
-    const cachedLength = byteLengths.get(value);
-    const byteLength = cachedLength ?? nativeByteArrayLength(value, true, MAX_FIXTURE_INDIVIDUAL_BINARY_BYTES);
-    if (cachedLength === undefined) byteLengths.set(value, byteLength);
-    return copyNativeByteArray(value, byteLength);
+    let snapshot = byteSnapshots.get(value);
+    if (snapshot === undefined) {
+      const byteLength = nativeByteArrayLength(value, MAX_FIXTURE_INDIVIDUAL_BINARY_BYTES);
+      snapshot = copyNativeByteArray(value, byteLength);
+      byteSnapshots.set(value, snapshot);
+    }
+    return copyNativeByteArray(snapshot, nativeByteArrayLength(snapshot, MAX_FIXTURE_INDIVIDUAL_BINARY_BYTES));
   }
 }
 
@@ -430,7 +438,7 @@ function assertHeadersWithinBounds(value: unknown): void {
 }
 
 function binaryByteLength(value: unknown): number {
-  const byteLength = nativeByteArrayLength(value, false);
+  const byteLength = nativeByteArrayLength(value);
   if (byteLength > MAX_FIXTURE_INDIVIDUAL_BINARY_BYTES) {
     throw new TypeError("Provider fixture script is invalid");
   }
@@ -438,34 +446,25 @@ function binaryByteLength(value: unknown): number {
 }
 
 function copyNativeByteArray(value: unknown, byteLength: number): Uint8Array {
-  const snapshot = new Uint8Array(byteLength);
-  Reflect.apply(nativeUint8ArraySet, snapshot, [value, 0]);
+  const snapshot = new NativeUint8Array(byteLength);
+  nativeReflectApply(nativeUint8ArraySet, snapshot, [value, 0]);
   return snapshot;
 }
 
-function nativeByteArrayLength(value: unknown, validateOwnProperties: boolean, maximum = Number.MAX_SAFE_INTEGER): number {
+function nativeByteArrayLength(value: unknown, maximum = Number.MAX_SAFE_INTEGER): number {
   if (
     typeof value !== "object" ||
     value === null ||
     !isArrayBufferView(value) ||
-    (Object.getPrototypeOf(value) !== Uint8Array.prototype && Object.getPrototypeOf(value) !== Buffer.prototype)
+    (nativeGetPrototypeOf(value) !== nativeUint8ArrayPrototype && nativeGetPrototypeOf(value) !== nativeBufferPrototype)
   ) {
     throw new TypeError("Provider fixture script is invalid");
   }
-  const byteLength = Reflect.apply(typedArrayByteLengthGetter, value, []);
+  const byteLength = nativeReflectApply(typedArrayByteLengthGetter, value, []);
   if (!Number.isSafeInteger(byteLength) || byteLength < 0 || byteLength > maximum) {
     throw new TypeError("Provider fixture script is invalid");
   }
-  if (!validateOwnProperties) return byteLength;
-  if (Object.getOwnPropertySymbols(value).length !== 0) {
-    throw new TypeError("Provider fixture script is invalid");
-  }
-  for (const name of Object.getOwnPropertyNames(value)) {
-    const index = Number(name);
-    if (!Number.isSafeInteger(index) || index < 0 || index >= byteLength || String(index) !== name) {
-      throw new TypeError("Provider fixture script is invalid");
-    }
-  }
+  // Exact native prototypes plus captured internal-slot operations make own properties irrelevant.
   return byteLength;
 }
 
@@ -575,7 +574,7 @@ function snapshotResponse(response: z.infer<typeof responseSchema>): RuntimeResp
   }
   if ("raw" in response) {
     return Object.freeze({
-      body: copyNativeByteArray(response.raw, nativeByteArrayLength(response.raw, false)),
+      body: copyNativeByteArray(response.raw, nativeByteArrayLength(response.raw)),
       delayHeadersMs,
       headers,
       kind: "body",
@@ -584,7 +583,7 @@ function snapshotResponse(response: z.infer<typeof responseSchema>): RuntimeResp
   }
   return Object.freeze({
     chunks: Object.freeze(response.chunks.map((chunk) => Object.freeze({
-      bytes: copyNativeByteArray(chunk.bytes, nativeByteArrayLength(chunk.bytes, false)),
+      bytes: copyNativeByteArray(chunk.bytes, nativeByteArrayLength(chunk.bytes)),
       closeAfter: chunk.close_after ?? false,
       delayMs: chunk.delay_ms,
     }))),
@@ -807,7 +806,7 @@ function isPlainRecord(value: unknown): value is Record<string, unknown> {
   if (typeof value !== "object" || value === null || Array.isArray(value) || isArrayBufferView(value)) {
     return false;
   }
-  const prototype = Object.getPrototypeOf(value);
+  const prototype = nativeGetPrototypeOf(value);
   return prototype === Object.prototype || prototype === null;
 }
 
@@ -829,7 +828,7 @@ function enumerableDataEntries(value: unknown): readonly (readonly [string, unkn
 }
 
 function denseArrayValues(value: unknown[]): readonly unknown[] {
-  if (Object.getPrototypeOf(value) !== Array.prototype || Object.getOwnPropertySymbols(value).length !== 0) {
+  if (nativeGetPrototypeOf(value) !== Array.prototype || Object.getOwnPropertySymbols(value).length !== 0) {
     throw new TypeError("Provider fixture script is invalid");
   }
   const length = arrayLength(value);
