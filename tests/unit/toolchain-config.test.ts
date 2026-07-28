@@ -55,9 +55,9 @@ describe("desktop toolchain", () => {
     });
     expect(desktopPackage.scripts).toMatchObject({
       build: "electron-vite build",
-      dev: "electron-vite dev",
+      dev: "electron-vite dev -- --force-color-profile=srgb",
       package: "electron-builder --config ../../electron-builder.yml --publish never",
-      preview: "electron-vite preview",
+      preview: "electron-vite preview -- --force-color-profile=srgb",
     });
   });
 
