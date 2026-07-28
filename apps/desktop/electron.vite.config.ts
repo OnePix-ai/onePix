@@ -67,6 +67,7 @@ export default defineConfig({
           "@onepix/persistence",
           "@onepix/pipelines",
           "@onepix/resources",
+          "pngjs",
           "zod",
         ],
       },

@@ -101,6 +101,7 @@ describe("desktop toolchain", () => {
       "@onepix/persistence",
       "@onepix/pipelines",
       "@onepix/resources",
+      "pngjs",
       "zod",
     ]);
     expect(externalizeExcludes(electronViteConfig.preload?.build?.externalizeDeps)).toEqual([
