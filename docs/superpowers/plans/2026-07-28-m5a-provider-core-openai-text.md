@@ -2451,8 +2451,8 @@ git commit -m "test: seal M5A provider gates"
 ### Task 17: Full Local Verification, Review, Evidence Report, And Candidate Commit
 
 **Files:**
-- Create: `.superpowers/sdd/2026-07-28-m5a-provider-core/progress.md`
-- Create: `.superpowers/sdd/2026-07-28-m5a-provider-core/local-verification-report.md`
+- Create: `.superpowers/sdd/2026-07-28-m5a-provider-core-openai-text/progress.md`
+- Create: `.superpowers/sdd/2026-07-28-m5a-provider-core-openai-text/local-verification-report.md`
 - Modify only if evidence requires correction: files owned by Tasks 1-16
 
 **Interfaces:**
