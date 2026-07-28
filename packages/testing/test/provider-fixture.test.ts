@@ -554,6 +554,49 @@ describe("scripted provider fixture server", () => {
     expect(byteLength).not.toHaveBeenCalledWith(longValue);
     expect(`${accessorError}${longValueError}`).not.toMatch(/fixture-secret/u);
   });
+
+  it("rejects spoofed and custom byte payloads without invoking byte hooks", async () => {
+    let spoofedLengthReads = 0;
+    const spoofedBytes = Object.create(Uint8Array.prototype) as Uint8Array;
+    Object.defineProperty(spoofedBytes, "length", {
+      enumerable: true,
+      get() {
+        spoofedLengthReads += 1;
+        return 1;
+      },
+    });
+
+    let customLengthReads = 0;
+    let customConstructorReads = 0;
+    let customSpeciesReads = 0;
+    class HostileBytes extends Uint8Array {
+      override get length(): number {
+        customLengthReads += 1;
+        return 1;
+      }
+
+      static get [Symbol.species](): typeof Uint8Array {
+        customSpeciesReads += 1;
+        return Uint8Array;
+      }
+    }
+    Object.defineProperty(HostileBytes.prototype, "constructor", {
+      configurable: true,
+      get(): typeof Uint8Array {
+        customConstructorReads += 1;
+        return Uint8Array;
+      },
+    });
+
+    const hostileBytes = new HostileBytes([1]);
+
+    expect(await scriptError(scriptWithRaw(spoofedBytes))).toBe("{}");
+    expect(await scriptError(scriptWithChunk(hostileBytes))).toBe("{}");
+    expect(spoofedLengthReads).toBe(0);
+    expect(customLengthReads).toBe(0);
+    expect(customConstructorReads).toBe(0);
+    expect(customSpeciesReads).toBe(0);
+  });
 });
 
 async function start(script: Parameters<typeof startProviderFixtureServer>[0]): Promise<ProviderFixtureServer> {
@@ -631,6 +674,18 @@ function scriptWithJson(json: unknown): unknown {
 function scriptWithHeaders(headers: unknown): unknown {
   return {
     routes: [{ method: "GET", path: "/header-hook", responses: [{ headers, json: {}, status: 200 }] }],
+  };
+}
+
+function scriptWithRaw(raw: Uint8Array): unknown {
+  return {
+    routes: [{ method: "GET", path: "/byte-hook", responses: [{ raw, status: 200 }] }],
+  };
+}
+
+function scriptWithChunk(bytes: Uint8Array): unknown {
+  return {
+    routes: [{ method: "GET", path: "/byte-hook", responses: [{ chunks: [{ bytes }], status: 200 }] }],
   };
 }
 

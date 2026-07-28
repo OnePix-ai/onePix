@@ -26,6 +26,15 @@ const MAX_FIXTURE_RECORD_PROPERTIES = 1_024;
 const MAX_PROVIDER_REQUEST_BODY_BYTES = 1024 * 1024;
 const REQUEST_READ_DEADLINE_MS = 100;
 
+const isArrayBufferView = ArrayBuffer.isView;
+const typedArrayPrototype = Object.getPrototypeOf(Uint8Array.prototype);
+const nativeUint8ArraySet = Uint8Array.prototype.set;
+const typedArrayByteLengthGetter = (() => {
+  const getter = Object.getOwnPropertyDescriptor(typedArrayPrototype, "byteLength")?.get;
+  if (getter === undefined) throw new Error("Typed array intrinsics are unavailable");
+  return getter;
+})();
+
 const chunkSchema = z.strictObject({
   bytes: z.instanceof(Uint8Array),
   close_after: z.boolean().optional(),
@@ -292,6 +301,7 @@ function parseScript(script: ProviderFixtureScript): Map<string, RuntimeResponse
 
 function cloneScriptGraph(script: unknown): unknown {
   const ancestors = new Set<object>();
+  const byteLengths = new WeakMap<object, number>();
   let items = 0;
   return clone(script);
 
@@ -299,7 +309,7 @@ function cloneScriptGraph(script: unknown): unknown {
     if (value === null || typeof value === "boolean" || typeof value === "number" || typeof value === "string") {
       return value;
     }
-    if (value instanceof Uint8Array) return Buffer.from(value);
+    if (isArrayBufferView(value)) return copyScriptByteArray(value);
     if (typeof value !== "object" || value === null || ancestors.has(value)) {
       throw new TypeError("Provider fixture script is invalid");
     }
@@ -352,6 +362,13 @@ function cloneScriptGraph(script: unknown): unknown {
   function consumeItem(): void {
     items += 1;
     if (items > MAX_FIXTURE_GRAPH_ITEMS) throw new TypeError("Provider fixture script is invalid");
+  }
+
+  function copyScriptByteArray(value: object): Uint8Array {
+    const cachedLength = byteLengths.get(value);
+    const byteLength = cachedLength ?? nativeByteArrayLength(value, true, MAX_FIXTURE_INDIVIDUAL_BINARY_BYTES);
+    if (cachedLength === undefined) byteLengths.set(value, byteLength);
+    return copyNativeByteArray(value, byteLength);
   }
 }
 
@@ -413,10 +430,43 @@ function assertHeadersWithinBounds(value: unknown): void {
 }
 
 function binaryByteLength(value: unknown): number {
-  if (!(value instanceof Uint8Array) || value.byteLength > MAX_FIXTURE_INDIVIDUAL_BINARY_BYTES) {
+  const byteLength = nativeByteArrayLength(value, false);
+  if (byteLength > MAX_FIXTURE_INDIVIDUAL_BINARY_BYTES) {
     throw new TypeError("Provider fixture script is invalid");
   }
-  return value.byteLength;
+  return byteLength;
+}
+
+function copyNativeByteArray(value: unknown, byteLength: number): Uint8Array {
+  const snapshot = new Uint8Array(byteLength);
+  Reflect.apply(nativeUint8ArraySet, snapshot, [value, 0]);
+  return snapshot;
+}
+
+function nativeByteArrayLength(value: unknown, validateOwnProperties: boolean, maximum = Number.MAX_SAFE_INTEGER): number {
+  if (
+    typeof value !== "object" ||
+    value === null ||
+    !isArrayBufferView(value) ||
+    (Object.getPrototypeOf(value) !== Uint8Array.prototype && Object.getPrototypeOf(value) !== Buffer.prototype)
+  ) {
+    throw new TypeError("Provider fixture script is invalid");
+  }
+  const byteLength = Reflect.apply(typedArrayByteLengthGetter, value, []);
+  if (!Number.isSafeInteger(byteLength) || byteLength < 0 || byteLength > maximum) {
+    throw new TypeError("Provider fixture script is invalid");
+  }
+  if (!validateOwnProperties) return byteLength;
+  if (Object.getOwnPropertySymbols(value).length !== 0) {
+    throw new TypeError("Provider fixture script is invalid");
+  }
+  for (const name of Object.getOwnPropertyNames(value)) {
+    const index = Number(name);
+    if (!Number.isSafeInteger(index) || index < 0 || index >= byteLength || String(index) !== name) {
+      throw new TypeError("Provider fixture script is invalid");
+    }
+  }
+  return byteLength;
 }
 
 function checkedAdd(current: number, addition: number, maximum: number): number {
@@ -458,7 +508,7 @@ function jsonByteLength(value: unknown): number {
         throw new TypeError("Provider fixture script is invalid");
     }
     if (seen.has(entry)) throw new TypeError("Provider fixture script is invalid");
-    if (entry instanceof Uint8Array) throw new TypeError("Provider fixture script is invalid");
+    if (isArrayBufferView(entry)) throw new TypeError("Provider fixture script is invalid");
     seen.add(entry);
     if (Array.isArray(entry)) {
       add(2);
@@ -525,7 +575,7 @@ function snapshotResponse(response: z.infer<typeof responseSchema>): RuntimeResp
   }
   if ("raw" in response) {
     return Object.freeze({
-      body: Buffer.from(response.raw),
+      body: copyNativeByteArray(response.raw, nativeByteArrayLength(response.raw, false)),
       delayHeadersMs,
       headers,
       kind: "body",
@@ -534,7 +584,7 @@ function snapshotResponse(response: z.infer<typeof responseSchema>): RuntimeResp
   }
   return Object.freeze({
     chunks: Object.freeze(response.chunks.map((chunk) => Object.freeze({
-      bytes: Buffer.from(chunk.bytes),
+      bytes: copyNativeByteArray(chunk.bytes, nativeByteArrayLength(chunk.bytes, false)),
       closeAfter: chunk.close_after ?? false,
       delayMs: chunk.delay_ms,
     }))),
@@ -581,7 +631,7 @@ function encodeJson(value: unknown): Uint8Array {
       default:
         throw new TypeError("Provider fixture script is invalid");
     }
-    if (entry instanceof Uint8Array || seen.has(entry)) throw new TypeError("Provider fixture script is invalid");
+    if (isArrayBufferView(entry) || seen.has(entry)) throw new TypeError("Provider fixture script is invalid");
     seen.add(entry);
     if (Array.isArray(entry)) {
       append("[", 1);
@@ -754,7 +804,7 @@ function isRecord(value: unknown): value is Record<string, unknown> {
 }
 
 function isPlainRecord(value: unknown): value is Record<string, unknown> {
-  if (typeof value !== "object" || value === null || Array.isArray(value) || value instanceof Uint8Array) {
+  if (typeof value !== "object" || value === null || Array.isArray(value) || isArrayBufferView(value)) {
     return false;
   }
   const prototype = Object.getPrototypeOf(value);
