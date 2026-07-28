@@ -30,6 +30,7 @@ import { resourceRefSchema } from "@onepix/domain";
 import { TaskResourceStore } from "@onepix/persistence";
 
 import { createAtomicFileAdapter } from "./atomic-file-adapter.js";
+import { applyDeterministicElectronColorProfile } from "./electron-color-profile.js";
 import {
   createMainWindow,
   type BrowserWindowOptions,
@@ -94,6 +95,9 @@ import { UtilitySupervisor } from "./utility-supervisor.js";
 import { createNavigationRestoreController } from "./navigation-restore.js";
 import { createLogger } from "../shared/logging.js";
 import { readUtilityFixtureCapabilitySetting } from "../utility-execution-mode.js";
+
+const deterministicElectronColorProfileReady =
+  applyDeterministicElectronColorProfile(app, process.argv);
 
 const e2eMode = process.env.ONEPIX_E2E_TEST_MODE === "1";
 const utilityCrashKey = Symbol.for("onepix.e2e.crash-utility.v1");
@@ -163,10 +167,12 @@ app.on("window-all-closed", () => {
   app.quit();
 });
 
-void bootstrap().catch(() => {
-  logger.error("desktop.bootstrap_failed");
-  beginShutdownAndQuit();
-});
+if (deterministicElectronColorProfileReady) {
+  void bootstrap().catch(() => {
+    logger.error("desktop.bootstrap_failed");
+    beginShutdownAndQuit();
+  });
+}
 
 async function bootstrap(): Promise<void> {
   await app.whenReady();

@@ -1190,7 +1190,11 @@ async function smokeUnpackedApplication(packageRoot) {
   try {
     child = spawn(
       executable,
-      ["--remote-debugging-port=0", `--user-data-dir=${profilePath}`],
+      [
+        "--force-color-profile=srgb",
+        "--remote-debugging-port=0",
+        `--user-data-dir=${profilePath}`,
+      ],
       {
         detached: process.platform !== "win32",
         env: { ...process.env, ELECTRON_ENABLE_LOGGING: "1" },

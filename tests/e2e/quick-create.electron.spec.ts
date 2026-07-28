@@ -238,7 +238,11 @@ test("runs Quick Create through the production desktop pipeline", async ({}, tes
   await mkdir(profilePath, { recursive: true });
   try {
     const app = await _electron.launch({
-      args: [desktopRoot, `--user-data-dir=${profilePath}`],
+      args: [
+        "--force-color-profile=srgb",
+        desktopRoot,
+        `--user-data-dir=${profilePath}`,
+      ],
       chromiumSandbox: true,
       cwd: repositoryRoot,
       executablePath: electronExecutable,

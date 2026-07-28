@@ -127,7 +127,11 @@ const test = base.extend<ElectronFixtures>({
   },
   electronApp: async ({ profilePath, resourcesPath, runtimeLog }, use) => {
     const electronApp = await electron.launch({
-      args: [desktopRoot, `--user-data-dir=${profilePath}`],
+      args: [
+        "--force-color-profile=srgb",
+        desktopRoot,
+        `--user-data-dir=${profilePath}`,
+      ],
       cwd: repositoryRoot,
       executablePath: electronExecutablePath,
       env: {
@@ -519,7 +523,11 @@ test("persists settings and encrypted credentials without echo", async ({
 
   const relaunchLog: string[] = [];
   const relaunched = await electron.launch({
-    args: [desktopRoot, `--user-data-dir=${profilePath}`],
+    args: [
+      "--force-color-profile=srgb",
+      desktopRoot,
+      `--user-data-dir=${profilePath}`,
+    ],
     cwd: repositoryRoot,
     executablePath: electronExecutablePath,
     env: {

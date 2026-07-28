@@ -93,6 +93,7 @@ test("renders and compares all reviewed production templates in real Electron", 
   const launch = execFileAsync(
     electronExecutable,
     [
+      "--force-color-profile=srgb",
       join(mainOutput, "main.cjs"),
       resultPath,
       hostOutput,

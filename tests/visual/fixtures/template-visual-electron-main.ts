@@ -37,7 +37,11 @@ import {
   type RenderBrowserWindowOptions,
   type RenderSessionLike,
 } from "../../../apps/desktop/src/main/render-window/index.js";
+import { applyDeterministicElectronColorProfile } from "../../../apps/desktop/src/main/electron-color-profile.js";
 import { visualFixtureTimeouts } from "../../support/visual-fixture-timeouts.js";
+
+const deterministicElectronColorProfileReady =
+  applyDeterministicElectronColorProfile(app, process.argv);
 
 const fixtureArguments = process.argv.slice(-4);
 const resultPath = requiredArgument(0);
@@ -421,15 +425,17 @@ function writeResult(value: unknown): void {
   writeFileSync(resultPath, `${JSON.stringify(value, null, 2)}\n`, "utf8");
 }
 
-void main().catch((error: unknown) => {
-  clearTimeout(fixtureTimeout);
-  writeResult({
-    diagnostics:
-      activeDiagnostics === undefined
-        ? undefined
-        : snapshotDiagnostics(activeDiagnostics),
-    fatal: error instanceof Error ? `${error.name}: ${error.message}` : String(error),
+if (deterministicElectronColorProfileReady) {
+  void main().catch((error: unknown) => {
+    clearTimeout(fixtureTimeout);
+    writeResult({
+      diagnostics:
+        activeDiagnostics === undefined
+          ? undefined
+          : snapshotDiagnostics(activeDiagnostics),
+      fatal: error instanceof Error ? `${error.name}: ${error.message}` : String(error),
+    });
+    keeperWindow?.destroy();
+    app.exit(1);
   });
-  keeperWindow?.destroy();
-  app.exit(1);
-});
+}
