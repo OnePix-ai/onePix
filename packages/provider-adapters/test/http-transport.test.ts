@@ -23,10 +23,10 @@ import {
   MAX_PROVIDER_RESPONSE_BODY_BYTES,
   ProviderEndpointPolicy,
   ProviderHttpTransport,
-  createTestOnlyProviderHttpGrant,
   type ProviderHttpRequest,
   type ProviderLookup,
 } from "@onepix/provider-adapters/node";
+import { createTestOnlyProviderHttpGrant } from "../src/internal/test-only-provider-http-grant.js";
 
 const openServers: Array<{ close(): Promise<void> }> = [];
 const credentialRef = "credential_01j00000000000000000000000" as CredentialRef;
@@ -93,6 +93,8 @@ describe("provider HTTP transport", () => {
   it.each([
     { headers: { Authorization: "Bearer caller-secret" }, label: "Authorization" },
     { headers: { COOKIE: "session=caller-secret" }, label: "Cookie" },
+    { headers: { Host: "attacker.example" }, label: "Host" },
+    { headers: { ":authority": "attacker.example" }, label: ":authority" },
     { headers: { "x-safe\r\ninjected": "yes" }, label: "header name CR/LF" },
     { headers: { "x-safe": "yes\r\ninjected: true" }, label: "header value CR/LF" },
   ])("rejects caller-controlled $label headers before sending", async ({ headers }) => {
@@ -120,8 +122,15 @@ describe("provider HTTP transport", () => {
     "/path#fragment",
     "path/without-leading-slash",
     "/path with spaces",
+    "/v1/../admin",
+    "/v1/./responses",
+    "/v1/%2e%2e/admin",
+    "/v1/%2E./admin",
+    "/v1/%2e/responses",
   ])("rejects an unauthorized operation path %s", async (path) => {
+    let requests = 0;
     const server = await startHttpServer((_request, response) => {
+      requests += 1;
       response.end("unexpected");
     });
 
@@ -133,6 +142,7 @@ describe("provider HTTP transport", () => {
     ).rejects.toMatchObject({
       failure: { code: "CONFIG_INVALID" },
     });
+    expect(requests).toBe(0);
   });
 
   it("enforces request body and header byte bounds before sending", async () => {
@@ -167,6 +177,24 @@ describe("provider HTTP transport", () => {
     const server = await startHttpServer((_request, response) => {
       response.writeHead(200);
       response.end(Buffer.alloc(MAX_PROVIDER_RESPONSE_BODY_BYTES + 1, 1));
+    });
+
+    await expect(
+      transportFor(server.origin).request(
+        requestFor(server.origin),
+        new AbortController().signal,
+      ),
+    ).rejects.toMatchObject({
+      failure: { code: "UPSTREAM_REJECTED" },
+    });
+  });
+
+  it("rejects oversized response headers", async () => {
+    const server = await startHttpServer((_request, response) => {
+      response.writeHead(200, {
+        "x-oversized": "x".repeat(MAX_PROVIDER_REQUEST_HEADER_BYTES + 1),
+      });
+      response.end("unexpected");
     });
 
     await expect(
@@ -265,8 +293,12 @@ describe("provider HTTP transport", () => {
   });
 
   it("selects an explicit authorized HTTPS proxy without direct fallback", async () => {
+    const { withProviderHttpTransportTestObserver } = await import(
+      "../src/internal/provider-http-transport-test-seam.js"
+    );
     let directRequests = 0;
     const lookups: string[] = [];
+    const selections: unknown[] = [];
     const controller = new AbortController();
     const server = await startHttpServer((_request, response) => {
       directRequests += 1;
@@ -286,11 +318,18 @@ describe("provider HTTP transport", () => {
         : [{ address: "127.0.0.1", family: 4 }];
     };
 
-    await expect(
-      transportFor(server.origin, {
+    const transport = new ProviderHttpTransport(
+      withProviderHttpTransportTestObserver({
         credentialResolver: { resolve: async () => lease },
-        lookup,
-      }).request({
+        endpointPolicy: new ProviderEndpointPolicy({
+          lookup,
+          testOnlyHttpGrant: createTestOnlyProviderHttpGrant(server.origin),
+        }),
+      }, (selection) => selections.push(selection)),
+    );
+
+    await expect(
+      transport.request({
         ...requestFor(server.origin),
         authorization: {
           credential_ref: credentialRef,
@@ -303,6 +342,17 @@ describe("provider HTTP transport", () => {
       failure: { code: "CANCELLED" },
     });
     expect(lookups).toEqual(["127.0.0.1", "proxy.example"]);
+    expect(selections).toEqual([{
+      kind: "proxy",
+      proxy: {
+        addresses: ["93.184.216.34"],
+        origin: "https://proxy.example",
+      },
+      target: {
+        addresses: ["127.0.0.1"],
+        origin: server.origin,
+      },
+    }]);
     expect(directRequests).toBe(0);
   });
 
@@ -329,7 +379,6 @@ describe("provider HTTP transport", () => {
 
   it.each([
     { location: "/different", status: 307 },
-    { location: "https://127.0.0.1/downgrade", status: 307 },
     { location: "/same", status: 302 },
   ])("rejects unauthorized redirect $status to $location", async ({ location, status }) => {
     let requests = 0;
@@ -348,6 +397,20 @@ describe("provider HTTP transport", () => {
       failure: { code: "UPSTREAM_REJECTED" },
     });
     expect(requests).toBe(1);
+  });
+
+  it("rejects an explicit HTTPS-to-HTTP redirect downgrade", async () => {
+    const { isAuthorizedProviderRedirect } = await import(
+      "../src/internal/provider-http-redirect.js"
+    );
+
+    expect(
+      isAuthorizedProviderRedirect(
+        "http://provider.example/v1/responses",
+        "https://provider.example",
+        "/v1/responses",
+      ),
+    ).toBe(false);
   });
 
   it("caps manual redirect handling at three hops", async () => {
@@ -515,6 +578,92 @@ describe("provider HTTP transport", () => {
     expect(result).toMatchObject({
       failure: { code: "CANCELLED" },
     });
+  });
+
+  it("cancels promptly while credential resolution is pending and ignores a late lease", async () => {
+    let requests = 0;
+    const server = await startHttpServer((_request, response) => {
+      requests += 1;
+      response.end("unexpected");
+    });
+    const resolution = deferred<CredentialLease>();
+    const resolverStarted = deferred<void>();
+    const lease = observingLease("late-secret");
+    const controller = new AbortController();
+    const transport = transportFor(server.origin, {
+      credentialResolver: {
+        async resolve() {
+          resolverStarted.resolve(undefined);
+          return resolution.promise;
+        },
+      },
+    });
+    const pending = transport.request({
+      ...requestFor(server.origin),
+      authorization: {
+        credential_ref: credentialRef,
+        purpose: credentialPurpose,
+        scheme: "bearer",
+      },
+    }, controller.signal).catch((error: unknown) => error);
+    await resolverStarted.promise;
+
+    controller.abort();
+
+    const result = await Promise.race([
+      pending,
+      new Promise<"late">((resolve) => setTimeout(() => resolve("late"), 80)),
+    ]);
+    resolution.resolve(lease);
+    await pending;
+    expect(result).toMatchObject({
+      failure: { code: "CANCELLED" },
+    });
+    expect(lease.state()).toEqual({ active: false, releases: 0, uses: 0 });
+    expect(requests).toBe(0);
+  });
+
+  it("times out promptly while credential resolution is pending and drains late rejection", async () => {
+    let requests = 0;
+    const server = await startHttpServer((_request, response) => {
+      requests += 1;
+      response.end("unexpected");
+    });
+    const resolution = deferred<CredentialLease>();
+    const resolverStarted = deferred<void>();
+    const transport = transportFor(server.origin, {
+      credentialResolver: {
+        async resolve() {
+          resolverStarted.resolve(undefined);
+          return resolution.promise;
+        },
+      },
+    });
+    const pending = transport.request({
+      ...requestFor(server.origin),
+      authorization: {
+        credential_ref: credentialRef,
+        purpose: credentialPurpose,
+        scheme: "bearer",
+      },
+      limits: {
+        ...requestFor(server.origin).limits,
+        total_timeout_ms: 30,
+      },
+    }, new AbortController().signal).catch((error: unknown) => error);
+    await resolverStarted.promise;
+
+    const result = await Promise.race([
+      pending,
+      new Promise<"late">((resolve) => setTimeout(() => resolve("late"), 80)),
+    ]);
+    resolution.reject(new Error("late resolver failure must be drained"));
+    await pending;
+    await Promise.resolve();
+    expect(result).toMatchObject({
+      failure: { code: "TIMEOUT" },
+    });
+    expect(requests).toBe(0);
   });
 
   it("resolves the provider credential inside the lease and releases it after success", async () => {
@@ -854,11 +1003,14 @@ function observingLease(secret: string): CredentialLease & {
 
 function deferred<T>(): {
   promise: Promise<T>;
+  reject(error: Error): void;
   resolve(value: T): void;
 } {
+  let reject!: (error: Error) => void;
   let resolve!: (value: T) => void;
-  const promise = new Promise<T>((next) => {
+  const promise = new Promise<T>((next, fail) => {
+    reject = fail;
     resolve = next;
   });
-  return { promise, resolve };
+  return { promise, reject, resolve };
 }

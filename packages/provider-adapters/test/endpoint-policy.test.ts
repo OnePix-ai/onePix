@@ -1,15 +1,24 @@
 import { describe, expect, it } from "vitest";
 
+import * as publicNodeProviderAdapters from "@onepix/provider-adapters/node";
 import {
   ProviderEndpointPolicy,
-  createTestOnlyProviderHttpGrant,
   type ProviderLookup,
 } from "@onepix/provider-adapters/node";
+import { createTestOnlyProviderHttpGrant } from "../src/internal/test-only-provider-http-grant.js";
 
 const signal = new AbortController().signal;
 const publicV6 = "2606:2800:220:1:248:1893:25c8:1946";
 
 describe("provider endpoint policy", () => {
+  it.each([
+    "createTestOnlyProviderHttpGrant",
+    "isAuthorizedProviderRedirect",
+    "withProviderHttpTransportTestObserver",
+  ])("does not expose internal %s authority from the production node entrypoint", (name) => {
+    expect(publicNodeProviderAdapters).not.toHaveProperty(name);
+  });
+
   it.each([
     "http://provider.example",
     "https://user:pass@provider.example",
@@ -131,6 +140,10 @@ describe("provider endpoint policy", () => {
       lookup: async () => [{ address: "127.0.0.1", family: 4 }],
       testOnlyHttpGrant: createTestOnlyProviderHttpGrant(origin),
     });
+    const forged = new ProviderEndpointPolicy({
+      lookup: async () => [{ address: "127.0.0.1", family: 4 }],
+      testOnlyHttpGrant: { origin } as never,
+    });
 
     await expect(policy.authorize(origin, signal)).resolves.toMatchObject({
       origin,
@@ -141,6 +154,9 @@ describe("provider endpoint policy", () => {
       failure: { code: "CONFIG_INVALID" },
     });
     await expect(policy.authorizeProxy(origin, signal)).rejects.toMatchObject({
+      failure: { code: "CONFIG_INVALID" },
+    });
+    await expect(forged.authorize(origin, signal)).rejects.toMatchObject({
       failure: { code: "CONFIG_INVALID" },
     });
   });

@@ -1,6 +1,5 @@
 export {
   ProviderEndpointPolicy,
-  createTestOnlyProviderHttpGrant,
   type ProviderEndpointPolicyOptions,
   type ProviderLookup,
   type ProviderLookupAddress,

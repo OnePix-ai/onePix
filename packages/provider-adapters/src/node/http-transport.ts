@@ -19,6 +19,12 @@ import type {
   ProviderHttpResponse,
 } from "../http/contracts.js";
 import { ProviderEndpointPolicy } from "../http/endpoint-policy.js";
+import { isAuthorizedProviderRedirect } from "../internal/provider-http-redirect.js";
+import {
+  observeProviderHttpTransportSelection,
+  readProviderHttpTransportTestObserver,
+  type ProviderHttpTransportTestObserver,
+} from "../internal/provider-http-transport-test-seam.js";
 
 export const MAX_PROVIDER_REDIRECTS = 3;
 export const MAX_PROVIDER_REQUEST_BODY_BYTES = 1024 * 1024;
@@ -33,10 +39,12 @@ export interface ProviderHttpTransportOptions {
 export class ProviderHttpTransport {
   readonly #credentialResolver: CredentialResolverPort;
   readonly #endpointPolicy: ProviderEndpointPolicy;
+  readonly #testObserver: ProviderHttpTransportTestObserver | undefined;
 
   constructor(options: ProviderHttpTransportOptions) {
     this.#credentialResolver = options.credentialResolver;
     this.#endpointPolicy = options.endpointPolicy;
+    this.#testObserver = readProviderHttpTransportTestObserver(options);
   }
 
   async request(
@@ -50,13 +58,18 @@ export class ProviderHttpTransport {
       const route = await this.#authorizeRoute(snapshot, scope.signal);
       const send = (bearerSecret?: Uint8Array) =>
         this.#send(snapshot, route, scope.signal, bearerSecret);
-      const result = snapshot.authorization === undefined
-        ? await send()
-        : await this.#credentialResolver.resolve(
-            snapshot.authorization.credential_ref,
-            snapshot.authorization.purpose,
-            scope.signal,
-          ).then((lease) => lease.use((secret) => send(secret)));
+      let result: ProviderHttpResponse;
+      if (snapshot.authorization === undefined) {
+        result = await send();
+      } else {
+        const lease = await resolveCredentialLease(
+          this.#credentialResolver,
+          snapshot.authorization,
+          scope.signal,
+        );
+        if (scope.signal.aborted) throw new RequestAbortedError();
+        result = await lease.use((secret) => send(secret));
+      }
       throwIfStopped(scope);
       return result;
     } catch (value) {
@@ -80,6 +93,7 @@ export class ProviderHttpTransport {
         route.target,
         route.proxy,
         input.limits.connect_timeout_ms,
+        this.#testObserver,
       );
       let redirected = false;
 
@@ -108,7 +122,7 @@ export class ProviderHttpTransport {
           if (
             (response.statusCode !== 307 && response.statusCode !== 308) ||
             redirectCount >= MAX_PROVIDER_REDIRECTS ||
-            !isAuthorizedRedirect(
+            !isAuthorizedProviderRedirect(
               headerValue(response.headers.location),
               route.target.origin,
               input.path,
@@ -169,7 +183,8 @@ function snapshotRequest(input: ProviderHttpRequest): ProviderHttpRequest {
   }
   if (
     input.path.startsWith("//") ||
-    !/^\/[A-Za-z0-9._~!$&'()*+,;=:@%/-]*$/u.test(input.path)
+    !/^\/[A-Za-z0-9._~!$&'()*+,;=:@%/-]*$/u.test(input.path) ||
+    new URL(input.path, "https://provider.invalid").pathname !== input.path
   ) {
     throw configInvalid();
   }
@@ -197,7 +212,9 @@ function snapshotRequest(input: ProviderHttpRequest): ProviderHttpRequest {
       /[\r\n]/u.test(name) ||
       /[\r\n]/u.test(value) ||
       name.toLowerCase() === "authorization" ||
-      name.toLowerCase() === "cookie"
+      name.toLowerCase() === "cookie" ||
+      name.toLowerCase() === "host" ||
+      name.toLowerCase() === ":authority"
     ) {
       throw configInvalid();
     }
@@ -269,8 +286,13 @@ function dispatcherFor(
   target: AuthorizedOrigin,
   proxy: AuthorizedOrigin | undefined,
   connectTimeoutMs: number,
+  observer: ProviderHttpTransportTestObserver | undefined,
 ): Dispatcher {
   if (proxy === undefined) {
+    observeProviderHttpTransportSelection(observer, {
+      kind: "direct",
+      target: observedOrigin(target),
+    });
     return new Agent({
       connect: {
         lookup: pinnedLookup(target),
@@ -280,6 +302,11 @@ function dispatcherFor(
     });
   }
 
+  observeProviderHttpTransportSelection(observer, {
+    kind: "proxy",
+    proxy: observedOrigin(proxy),
+    target: observedOrigin(target),
+  });
   return new ProxyAgent({
     clientFactory(origin, options) {
       return new Client(origin, {
@@ -293,6 +320,16 @@ function dispatcherFor(
     },
     uri: proxy.origin,
   });
+}
+
+function observedOrigin(origin: AuthorizedOrigin): {
+  readonly addresses: readonly string[];
+  readonly origin: string;
+} {
+  return {
+    addresses: origin.addresses.map(({ address }) => address),
+    origin: origin.origin,
+  };
 }
 
 function pinnedLookup(authorized: AuthorizedOrigin): LookupFunction {
@@ -360,25 +397,6 @@ function headerValue(value: string | string[] | undefined): string | undefined {
   return Array.isArray(value) ? value[0] : value;
 }
 
-function isAuthorizedRedirect(
-  location: string | undefined,
-  configuredOrigin: string,
-  path: string,
-): boolean {
-  if (location === undefined) return false;
-  try {
-    const next = new URL(location, `${configuredOrigin}${path}`);
-    return (
-      next.origin === configuredOrigin &&
-      next.pathname === path &&
-      next.search === "" &&
-      next.hash === ""
-    );
-  } catch {
-    return false;
-  }
-}
-
 interface RequestScope {
   readonly callerSignal: AbortSignal;
   readonly signal: AbortSignal;
@@ -435,6 +453,43 @@ async function withPhaseTimeout<T>(
   }
 }
 
+async function resolveCredentialLease(
+  resolver: CredentialResolverPort,
+  authorization: NonNullable<ProviderHttpRequest["authorization"]>,
+  signal: AbortSignal,
+) {
+  if (signal.aborted) throw new RequestAbortedError();
+  return raceWithSignalAbort(
+    resolver.resolve(
+      authorization.credential_ref,
+      authorization.purpose,
+      signal,
+    ),
+    signal,
+  );
+}
+
+async function raceWithSignalAbort<T>(
+  operation: Promise<T>,
+  signal: AbortSignal,
+): Promise<T> {
+  let onAbort: (() => void) | undefined;
+  const aborted = new Promise<never>((_resolve, reject) => {
+    onAbort = () => reject(new RequestAbortedError());
+    signal.addEventListener("abort", onAbort, { once: true });
+  });
+  void operation.then(
+    () => undefined,
+    () => undefined,
+  );
+  try {
+    if (signal.aborted) throw new RequestAbortedError();
+    return await Promise.race([operation, aborted]);
+  } finally {
+    if (onAbort !== undefined) signal.removeEventListener("abort", onAbort);
+  }
+}
+
 function throwIfStopped(scope: RequestScope): void {
   if (scope.callerSignal.aborted) throw cancelled();
   if (scope.timedOut()) throw timeout();
@@ -456,6 +511,9 @@ function mapTransportError(
     return timeout();
   }
   if (value instanceof ResponseLimitError || value instanceof RedirectRejectedError) {
+    return operationError("UPSTREAM_REJECTED", "connect", false);
+  }
+  if (undiciErrorCode(value) === "UND_ERR_HEADERS_OVERFLOW") {
     return operationError("UPSTREAM_REJECTED", "connect", false);
   }
   return operationError("NETWORK_UNAVAILABLE", "connect", true);

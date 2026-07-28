@@ -2,7 +2,15 @@ import { ProviderOperationError } from "@onepix/model-ports";
 import { classifyDownloadTarget } from "@onepix/resources";
 
 import { createProviderFailure } from "../core/failure.js";
+import {
+  isAuthenticTestOnlyProviderHttpGrant,
+  type TestOnlyProviderHttpGrant,
+} from "../internal/test-only-provider-http-grant.js";
 import type { AuthorizedOrigin } from "./contracts.js";
+
+export type {
+  TestOnlyProviderHttpGrant,
+} from "../internal/test-only-provider-http-grant.js";
 
 export interface ProviderLookupAddress {
   readonly address: string;
@@ -14,42 +22,9 @@ export type ProviderLookup = (
   options: { readonly all: true },
 ) => Promise<readonly ProviderLookupAddress[]>;
 
-export interface TestOnlyProviderHttpGrant {
-  readonly origin: string;
-}
-
 export interface ProviderEndpointPolicyOptions {
   readonly lookup: ProviderLookup;
   readonly testOnlyHttpGrant?: TestOnlyProviderHttpGrant;
-}
-
-const authenticTestGrants = new WeakSet<object>();
-
-export function createTestOnlyProviderHttpGrant(
-  origin: string,
-): TestOnlyProviderHttpGrant {
-  let url: URL;
-  try {
-    url = new URL(origin);
-  } catch {
-    throw new TypeError("Test provider origin is invalid");
-  }
-  if (
-    url.protocol !== "http:" ||
-    url.hostname !== "127.0.0.1" ||
-    url.port === "" ||
-    url.username !== "" ||
-    url.password !== "" ||
-    url.pathname !== "/" ||
-    url.search !== "" ||
-    url.hash !== "" ||
-    origin !== url.origin
-  ) {
-    throw new TypeError("Test provider origin is invalid");
-  }
-  const grant = Object.freeze({ origin: url.origin });
-  authenticTestGrants.add(grant);
-  return grant;
 }
 
 export class ProviderEndpointPolicy {
@@ -78,9 +53,7 @@ export class ProviderEndpointPolicy {
     const url = parseExactOrigin(origin);
     const testAuthorized =
       allowTestGrant &&
-      this.#testGrant !== undefined &&
-      authenticTestGrants.has(this.#testGrant) &&
-      this.#testGrant.origin === url.origin;
+      isAuthenticTestOnlyProviderHttpGrant(this.#testGrant, url.origin);
 
     if (!testAuthorized && url.protocol !== "https:") {
       throw configInvalid();
