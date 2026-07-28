@@ -12,7 +12,7 @@ import type {
 const API_KEY = "api_key";
 const PROVIDER_URL = "provider_url";
 const PROVIDER_ID = "openai-compatible";
-const MAX_SECRET_LENGTH = 65_536;
+const MAX_SECRET_BYTES = 65_536;
 
 interface ProviderCredentialWriter {
   set(
@@ -126,8 +126,8 @@ export async function migrateLegacyProviderSettings(
     const ordinary = await dependencies.ordinarySettings.get();
     delete ordinary[API_KEY];
     delete ordinary[PROVIDER_URL];
-    await dependencies.ordinarySettings.update(ordinary);
     await dependencies.legacyCredentials.save("{}");
+    await dependencies.ordinarySettings.update(ordinary);
     return { migrated: true, snapshot };
   } catch (error) {
     if (error instanceof ProviderSettingsMigrationError) {
@@ -176,7 +176,7 @@ function parseLegacySecret(serialized: string | undefined): string | undefined {
   if (
     typeof candidate !== "string" ||
     candidate.length === 0 ||
-    candidate.length > MAX_SECRET_LENGTH
+    new TextEncoder().encode(candidate).byteLength > MAX_SECRET_BYTES
   ) {
     throw new ProviderSettingsMigrationError();
   }

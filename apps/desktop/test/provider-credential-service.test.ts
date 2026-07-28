@@ -195,6 +195,55 @@ describe("PersistentProviderCredentialService", () => {
     ).rejects.toMatchObject({ code: "CREDENTIAL_NOT_FOUND" });
   });
 
+  it("enforces the exact secret limit in UTF-8 bytes for live and reconstructed bundles", async () => {
+    const storage = new FakeSafeStorage();
+    const service = createService(storage);
+    const exactMultibyteSecret = "\u00e9".repeat(32_768);
+    const oversizedMultibyteSecret = `${exactMultibyteSecret}a`;
+
+    const reference = await service.set(
+      PROFILE_ID,
+      PROVIDER_ID,
+      exactMultibyteSecret,
+    );
+    expect((await service.resolve(reference, PURPOSE)).byteLength).toBe(65_536);
+    await expect(
+      service.set(PROFILE_ID, PROVIDER_ID, oversizedMultibyteSecret),
+    ).rejects.toMatchObject({
+      code: "CREDENTIAL_INVALID",
+      message: "Provider credential operation failed",
+    });
+    await expect(
+      service.set(PROFILE_ID, PROVIDER_ID, oversizedMultibyteSecret),
+    ).rejects.not.toThrow(/\u00e9|65537/);
+
+    const reconstructedFile = createAtomicFileAdapter(
+      root,
+      "reconstructed-provider-credentials.bin",
+    );
+    const reconstructedStore = new CredentialService(storage, reconstructedFile);
+    await reconstructedStore.save(JSON.stringify({
+      records: {
+        credential_01j00000000000000000000008: {
+          profile_id: PROFILE_ID,
+          provider_id: PROVIDER_ID,
+          secret: oversizedMultibyteSecret,
+        },
+      },
+      schema_version: 1,
+    }));
+    const reconstructed = new PersistentProviderCredentialService(
+      reconstructedStore,
+      () => "credential_01j00000000000000000000009",
+    );
+
+    await expect(reconstructed.summary()).rejects.toMatchObject({
+      code: "CREDENTIAL_PERSISTENCE_FAILED",
+      message: "Provider credential operation failed",
+    });
+    await expect(reconstructed.summary()).rejects.not.toThrow(/\u00e9|65537/);
+  });
+
   it("serializes concurrent bundle writes without losing records", async () => {
     const storage = new FakeSafeStorage();
     const file = new GateFile();
@@ -258,5 +307,52 @@ describe("PersistentProviderCredentialService", () => {
     await expect(service.resolve(reference, PURPOSE)).rejects.not.toThrow(
       /provider-secret|onepix-provider-credentials/,
     );
+  });
+
+  it("requires strict loading and never overwrites retained records through a permissive fallback", async () => {
+    let saves = 0;
+    const permissiveOnlyStore = {
+      async load(): Promise<undefined> {
+        return undefined;
+      },
+      async save(): Promise<void> {
+        saves += 1;
+      },
+    };
+    const service = new PersistentProviderCredentialService(
+      permissiveOnlyStore as never,
+      () => "credential_01j00000000000000000000000",
+    );
+
+    await expect(
+      service.set(PROFILE_ID, PROVIDER_ID, "replacement-secret"),
+    ).rejects.toMatchObject({
+      code: "CREDENTIAL_PERSISTENCE_FAILED",
+      message: "Provider credential operation failed",
+    });
+    expect(saves).toBe(0);
+
+    const corruptStrictStore = {
+      async loadStrict(): Promise<never> {
+        throw new Error("/private/provider-credentials.bin retained-secret");
+      },
+      async save(): Promise<void> {
+        saves += 1;
+      },
+    };
+    const corrupt = new PersistentProviderCredentialService(
+      corruptStrictStore,
+      () => "credential_01j00000000000000000000001",
+    );
+    await expect(
+      corrupt.set(PROFILE_ID, PROVIDER_ID, "replacement-secret"),
+    ).rejects.toMatchObject({
+      code: "CREDENTIAL_PERSISTENCE_FAILED",
+      message: "Provider credential operation failed",
+    });
+    await expect(
+      corrupt.set(PROFILE_ID, PROVIDER_ID, "replacement-secret"),
+    ).rejects.not.toThrow(/private|retained-secret|replacement-secret/);
+    expect(saves).toBe(0);
   });
 });

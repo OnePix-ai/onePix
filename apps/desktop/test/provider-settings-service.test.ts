@@ -6,6 +6,7 @@ import { afterEach, beforeEach, describe, expect, it } from "vitest";
 
 import {
   type CredentialRef,
+  type ProviderConfigSnapshot,
   type ProviderConfigSnapshotBody,
   type ProviderProfileDraft,
   type ProviderProfileId,
@@ -111,9 +112,12 @@ describe("PersistentProviderSettingsService", () => {
   async function createService(
     credentials = new CredentialIndex(),
     file: AtomicFileAdapter = createAtomicFileAdapter(root, "providers.json"),
+    createSnapshot: (
+      body: ProviderConfigSnapshotBody,
+    ) => ProviderConfigSnapshot = createProviderConfigSnapshot,
   ): Promise<PersistentProviderSettingsService> {
     return PersistentProviderSettingsService.create({
-      createSnapshot: createProviderConfigSnapshot,
+      createSnapshot,
       credentials,
       file,
       nextPreparedSettingsId: () =>
@@ -209,6 +213,118 @@ describe("PersistentProviderSettingsService", () => {
       nextProfileId: () => PROFILE_ID,
     });
     expect(reconstructed.current()).toEqual(prepared.snapshot);
+  });
+
+  it("deeply freezes current, list, and prepared settings surfaces against mutation and secret injection", async () => {
+    const service = await createService();
+    const current = service.current();
+    const listed = service.list();
+
+    expect(Object.isFrozen(current)).toBe(true);
+    expect(Object.isFrozen(current.defaults)).toBe(true);
+    expect(Object.isFrozen(current.profiles)).toBe(true);
+    expect(Object.isFrozen(current.profiles[0])).toBe(true);
+    expect(Object.isFrozen(current.profiles[0]?.adapter)).toBe(true);
+    expect(Object.isFrozen(current.profiles[0]?.limits)).toBe(true);
+    expect(Object.isFrozen(current.profiles[0]?.models)).toBe(true);
+    expect(Object.isFrozen(current.profiles[0]?.models[0])).toBe(true);
+    expect(Object.isFrozen(current.profiles[0]?.models[0]?.parameter_schema))
+      .toBe(true);
+    expect(Object.isFrozen(listed)).toBe(true);
+    expect(Reflect.set(current.profiles[0]!, "display_name", "Mutated"))
+      .toBe(false);
+    expect(Reflect.set(
+      current.profiles[0]!.models[0]!.parameter_schema,
+      "api_key",
+      "injected-secret",
+    )).toBe(false);
+
+    const prepared = await service.prepareUpsert(draft());
+    expect(Object.isFrozen(prepared)).toBe(true);
+    expect(Object.isFrozen(prepared.profile)).toBe(true);
+    expect(Object.isFrozen(prepared.profile.models)).toBe(true);
+    expect(Object.isFrozen(prepared.profile.models[0]?.parameter_schema))
+      .toBe(true);
+    expect(Object.isFrozen(prepared.snapshot.defaults)).toBe(true);
+    expect(Object.isFrozen(prepared.snapshot.defaults.text)).toBe(true);
+    expect(Object.isFrozen(prepared.snapshot.profiles)).toBe(true);
+    expect(Object.isFrozen(prepared.snapshot.profiles[0]?.models)).toBe(true);
+    expect(Reflect.set(
+      prepared.profile.models[0]!.parameter_schema,
+      "authorization",
+      "injected-secret",
+    )).toBe(false);
+    expect(Reflect.set(
+      prepared.snapshot.defaults.text!,
+      "model_id",
+      "mutated-model",
+    )).toBe(false);
+
+    await service.commitPrepared(prepared.prepared_settings_id);
+    expect(service.current().profiles[0]?.display_name).toBe(
+      "OpenAI-compatible Text",
+    );
+    expect(service.current().defaults.text?.model_id).toBe(MODEL.model_id);
+    expect(JSON.stringify(service.current())).not.toContain("injected-secret");
+    expect(await readFile(join(root, "providers.json"), "utf8"))
+      .not.toContain("injected-secret");
+  });
+
+  it("reconstructs the prepared snapshot immediately before canonical commit", async () => {
+    let createCalls = 0;
+    const service = await createService(
+      new CredentialIndex(),
+      createAtomicFileAdapter(root, "providers.json"),
+      (body) => {
+        createCalls += 1;
+        return createProviderConfigSnapshot(body);
+      },
+    );
+    const prepared = await service.prepareUpsert(draft());
+    expect(createCalls).toBe(2);
+
+    const committed = await service.commitPrepared(
+      prepared.prepared_settings_id,
+    );
+
+    expect(createCalls).toBe(3);
+    expect(committed.snapshot.snapshot_id).toBe(prepared.snapshot.snapshot_id);
+    expect(service.current()).toBe(committed.snapshot);
+    const persisted = JSON.parse(
+      await readFile(join(root, "providers.json"), "utf8"),
+    ) as ProviderConfigSnapshotBody;
+    expect(createProviderConfigSnapshot(persisted).snapshot_id).toBe(
+      committed.snapshot.snapshot_id,
+    );
+  });
+
+  it("rejects a commit whose reconstructed canonical identity changed", async () => {
+    const file = new GateFile();
+    let createCalls = 0;
+    const service = await createService(
+      new CredentialIndex(),
+      file,
+      (body) => {
+        createCalls += 1;
+        const canonical = createProviderConfigSnapshot(body);
+        return createCalls === 3
+          ? {
+              ...canonical,
+              snapshot_id: `provider_snapshot_${"f".repeat(64)}`,
+            } as ProviderConfigSnapshot
+          : canonical;
+      },
+    );
+    const prepared = await service.prepareUpsert(draft());
+
+    await expect(
+      service.commitPrepared(prepared.prepared_settings_id),
+    ).rejects.toMatchObject({
+      code: "CONFIG_INVALID",
+      message: "Provider settings are invalid",
+    });
+    expect(service.current().revision).toBe(0);
+    expect(file.writes).toHaveLength(1);
   });
 
   it("discards, supersedes, and consumes the one bounded opaque candidate exactly once", async () => {

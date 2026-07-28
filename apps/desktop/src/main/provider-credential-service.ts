@@ -6,12 +6,11 @@ import {
   type ProviderProfileId,
 } from "@onepix/model-ports";
 
-const MAX_SECRET_LENGTH = 65_536;
+const MAX_SECRET_BYTES = 65_536;
 const PROVIDER_ID_PATTERN = /^[a-z][a-z0-9.-]{0,63}$/u;
 
 interface CredentialStore {
-  load(): Promise<string | undefined>;
-  loadStrict?(): Promise<string | undefined>;
+  loadStrict(): Promise<string | undefined>;
   save(plaintext: string): Promise<void>;
 }
 
@@ -130,7 +129,7 @@ export class PersistentProviderCredentialService {
     if (
       typeof secret !== "string" ||
       secret.length === 0 ||
-      secret.length > MAX_SECRET_LENGTH
+      utf8ByteLength(secret) > MAX_SECRET_BYTES
     ) {
       throw failure("CREDENTIAL_INVALID");
     }
@@ -166,9 +165,7 @@ export class PersistentProviderCredentialService {
   ): Promise<ProviderCredentialBundleV1> {
     let serialized: string | undefined;
     try {
-      serialized = this.#credentials.loadStrict === undefined
-        ? await this.#credentials.load()
-        : await this.#credentials.loadStrict();
+      serialized = await this.#credentials.loadStrict();
     } catch (error) {
       throw mapCredentialFailure(error);
     }
@@ -214,7 +211,7 @@ function parseBundle(value: unknown): ProviderCredentialBundleV1 {
     if (
       typeof secret !== "string" ||
       secret.length === 0 ||
-      secret.length > MAX_SECRET_LENGTH
+      utf8ByteLength(secret) > MAX_SECRET_BYTES
     ) {
       throw new TypeError("Invalid bundle");
     }
@@ -309,4 +306,8 @@ function isPlainRecord(value: unknown): value is Record<string, unknown> {
   }
   const prototype = Object.getPrototypeOf(value);
   return prototype === Object.prototype || prototype === null;
+}
+
+function utf8ByteLength(value: string): number {
+  return new TextEncoder().encode(value).byteLength;
 }

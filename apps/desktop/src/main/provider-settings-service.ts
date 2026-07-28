@@ -97,7 +97,7 @@ implements PersistentProviderSettingsServiceContract {
         ) as ProviderConfigSnapshotBody;
         return new PersistentProviderSettingsService(
           options,
-          options.createSnapshot(body),
+          deepFreeze(options.createSnapshot(body)),
         );
       } catch {
         throw persistenceFailure();
@@ -107,12 +107,12 @@ implements PersistentProviderSettingsServiceContract {
     let starter: ProviderConfigSnapshot;
     try {
       const profileId = providerProfileIdSchema.parse(options.nextProfileId());
-      starter = options.createSnapshot({
+      starter = deepFreeze(options.createSnapshot({
         defaults: {},
         profiles: [createStarterProfile(profileId)],
         revision: 0,
         schema_version: 1,
-      });
+      }));
       await options.file.writeAtomic(encodeSnapshotBody(starter));
     } catch {
       throw persistenceFailure();
@@ -190,12 +190,18 @@ implements PersistentProviderSettingsServiceContract {
       } else {
         profiles[existingIndex] = profile;
       }
-      const snapshot = this.#createSnapshot({
+      const snapshot = deepFreeze(this.#createSnapshot({
         defaults: updateDefaults(this.#current.defaults, profile),
         profiles,
         revision: this.#current.revision + 1,
         schema_version: 1,
-      });
+      }));
+      const canonicalProfile = snapshot.profiles.find(
+        (candidate) => candidate.profile_id === profile.profile_id,
+      );
+      if (canonicalProfile === undefined) {
+        throw invalidSettings();
+      }
       const preparedSettingsId = this.#nextPreparedSettingsId();
       if (
         typeof preparedSettingsId !== "string" ||
@@ -206,7 +212,7 @@ implements PersistentProviderSettingsServiceContract {
       }
       const prepared = Object.freeze({
         prepared_settings_id: preparedSettingsId,
-        profile,
+        profile: canonicalProfile,
         snapshot,
       });
       this.#candidate = prepared;
@@ -227,13 +233,37 @@ implements PersistentProviderSettingsServiceContract {
       throw invalidSettings();
     }
     this.#candidate = undefined;
+    let canonicalSnapshot: ProviderConfigSnapshot;
+    let canonicalProfile: SafeProviderProfile;
     try {
-      await this.#file.writeAtomic(encodeSnapshotBody(candidate.snapshot));
+      const strictBody = providerConfigSnapshotBodySchema.parse(
+        snapshotBody(candidate.snapshot),
+      ) as ProviderConfigSnapshotBody;
+      canonicalSnapshot = deepFreeze(this.#createSnapshot(strictBody));
+      if (canonicalSnapshot.snapshot_id !== candidate.snapshot.snapshot_id) {
+        throw invalidSettings();
+      }
+      const matchingProfile = canonicalSnapshot.profiles.find(
+        (profile) => profile.profile_id === candidate.profile.profile_id,
+      );
+      if (matchingProfile === undefined) {
+        throw invalidSettings();
+      }
+      canonicalProfile = matchingProfile;
+    } catch {
+      throw invalidSettings();
+    }
+    try {
+      await this.#file.writeAtomic(encodeSnapshotBody(canonicalSnapshot));
     } catch {
       throw persistenceFailure();
     }
-    this.#current = candidate.snapshot;
-    return candidate;
+    this.#current = canonicalSnapshot;
+    return Object.freeze({
+      prepared_settings_id: candidate.prepared_settings_id,
+      profile: canonicalProfile,
+      snapshot: canonicalSnapshot,
+    });
   }
 }
 
@@ -303,13 +333,31 @@ function updateDefaults(
 }
 
 function encodeSnapshotBody(snapshot: ProviderConfigSnapshot): Uint8Array {
-  const body: ProviderConfigSnapshotBody = {
+  return new TextEncoder().encode(JSON.stringify(snapshotBody(snapshot)));
+}
+
+function snapshotBody(
+  snapshot: ProviderConfigSnapshot,
+): ProviderConfigSnapshotBody {
+  return {
     defaults: snapshot.defaults,
     profiles: snapshot.profiles,
     revision: snapshot.revision,
     schema_version: 1,
   };
-  return new TextEncoder().encode(JSON.stringify(body));
+}
+
+function deepFreeze<T>(value: T): T {
+  if (
+    value === null ||
+    typeof value !== "object"
+  ) {
+    return value;
+  }
+  for (const nested of Object.values(value)) {
+    deepFreeze(nested);
+  }
+  return Object.isFrozen(value) ? value : Object.freeze(value);
 }
 
 function invalidSettings(): ProviderSettingsServiceError {

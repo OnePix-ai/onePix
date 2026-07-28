@@ -33,6 +33,8 @@ import { PersistentSettingsService } from "../src/main/settings-service.js";
 
 const PROFILE_ID =
   "provider_profile_01j00000000000000000000000" as ProviderProfileId;
+const OTHER_PROFILE_ID =
+  "provider_profile_01j00000000000000000000001" as ProviderProfileId;
 const PURPOSE: CredentialPurpose = {
   authorization: "bearer",
   kind: "provider-http",
@@ -135,6 +137,24 @@ class FailOnceFile implements AtomicFileAdapter {
   }
 }
 
+class FailOnceLegacyCredentialSave {
+  failNextClear = true;
+
+  constructor(private readonly delegate: CredentialService) {}
+
+  load(): Promise<string | undefined> {
+    return this.delegate.load();
+  }
+
+  async save(value: string): Promise<void> {
+    if (this.failNextClear && value === "{}") {
+      this.failNextClear = false;
+      throw new Error("/private/credentials.bin legacy-secret");
+    }
+    await this.delegate.save(value);
+  }
+}
+
 describe("migrateLegacyProviderSettings", () => {
   let root = "";
   let storage: FakeSafeStorage;
@@ -195,6 +215,7 @@ describe("migrateLegacyProviderSettings", () => {
   async function seedLegacy(
     ordinaryFile: AtomicFileAdapter,
     legacyCredentials: CredentialService,
+    secret = "legacy-secret",
   ): Promise<void> {
     await ordinaryFile.writeAtomic(
       new TextEncoder().encode(
@@ -206,8 +227,21 @@ describe("migrateLegacyProviderSettings", () => {
       ),
     );
     await legacyCredentials.save(
-      JSON.stringify({ api_key: "legacy-secret" }),
+      JSON.stringify({ api_key: secret }),
     );
+  }
+
+  async function addLegacyTargetProfile(
+    providers: PersistentProviderSettingsService,
+  ): Promise<void> {
+    const starter = providers.current().profiles[0]!;
+    const prepared = await providers.prepareUpsert({
+      ...starter,
+      display_name: "Legacy target",
+      origin: "https://legacy.example",
+      profile_id: OTHER_PROFILE_ID,
+    });
+    await providers.commitPrepared(prepared.prepared_settings_id);
   }
 
   it("commits credential then disabled profile before removing legacy values and zeroing the old blob", async () => {
@@ -253,7 +287,7 @@ describe("migrateLegacyProviderSettings", () => {
     );
   });
 
-  it("observes credential/profile/ordinary/blob commit ordering", async () => {
+  it("observes credential/profile/blob/ordinary commit ordering", async () => {
     const events: string[] = [];
     let candidateRef: CredentialRef | undefined;
     const dependencies: LegacyProviderSettingsMigrationDependencies = {
@@ -328,15 +362,110 @@ describe("migrateLegacyProviderSettings", () => {
       "credential",
       "profile-prepare",
       "profile-commit",
-      "ordinary",
       "legacy-zero",
+      "ordinary",
     ]);
   });
 
-  it("is idempotent and completes cleanup after an interrupted post-profile write", async () => {
+  it("accepts and rejects legacy multibyte secrets at exact UTF-8 byte boundaries", async () => {
+    const ordinaryFile = createAtomicFileAdapter(root, "settings.json");
+    const accepted = await createFixture(ordinaryFile);
+    const exactMultibyteSecret = "\u00e9".repeat(32_768);
+    await seedLegacy(
+      ordinaryFile,
+      accepted.legacyCredentials,
+      exactMultibyteSecret,
+    );
+
+    await migrateLegacyProviderSettings(accepted);
+    const acceptedProfile = accepted.providers.current().profiles[0]!;
+    expect(
+      (await accepted.credentials.resolve(
+        acceptedProfile.credential_ref!,
+        PURPOSE,
+      )).byteLength,
+    ).toBe(65_536);
+
+    await rm(root, { force: true, recursive: true });
+    root = await mkdtemp(join(tmpdir(), "onepix-provider-migration-bytes-"));
+    const rejectedFile = createAtomicFileAdapter(root, "settings.json");
+    const rejected = await createFixture(rejectedFile);
+    const oversizedMultibyteSecret = `${exactMultibyteSecret}a`;
+    await seedLegacy(
+      rejectedFile,
+      rejected.legacyCredentials,
+      oversizedMultibyteSecret,
+    );
+
+    await expect(
+      migrateLegacyProviderSettings(rejected),
+    ).rejects.toMatchObject({
+      code: "MIGRATION_FAILED",
+      message: "Provider settings migration failed",
+    });
+    await expect(
+      migrateLegacyProviderSettings(rejected),
+    ).rejects.not.toThrow(/\u00e9|65537|legacy-secret/);
+    expect((await rejected.credentials.summary()).records).toHaveLength(0);
+    expect(rejected.providers.current().revision).toBe(0);
+  });
+
+  it("keeps exact migration identity when legacy blob clearing fails across restart", async () => {
+    const ordinaryFile = createAtomicFileAdapter(root, "settings.json");
+    const fixture = await createFixture(ordinaryFile);
+    await addLegacyTargetProfile(fixture.providers);
+    await seedLegacy(ordinaryFile, fixture.legacyCredentials);
+    const failingLegacy = new FailOnceLegacyCredentialSave(
+      fixture.legacyCredentials,
+    );
+
+    await expect(
+      migrateLegacyProviderSettings({
+        ...fixture,
+        legacyCredentials: failingLegacy,
+      }),
+    ).rejects.toMatchObject({
+      message: "Provider settings migration failed",
+    });
+    expect(await fixture.ordinarySettings.readLegacyProviderSettings()).toEqual({
+      provider_url: "https://legacy.example",
+    });
+    expect((await fixture.credentials.summary()).records).toHaveLength(1);
+    const migratedBeforeRetry = fixture.providers.current().profiles.find(
+      (profile) => profile.profile_id === OTHER_PROFILE_ID,
+    );
+    expect(migratedBeforeRetry?.credential_ref).toBeDefined();
+    expect(
+      fixture.providers.current().profiles.find(
+        (profile) => profile.profile_id === PROFILE_ID,
+      ),
+    ).not.toHaveProperty("credential_ref");
+
+    await migrateLegacyProviderSettings({
+      ...fixture,
+      legacyCredentials: failingLegacy,
+    });
+
+    expect((await fixture.credentials.summary()).records).toHaveLength(1);
+    expect(
+      fixture.providers.current().profiles.find(
+        (profile) => profile.profile_id === OTHER_PROFILE_ID,
+      )?.credential_ref,
+    ).toBe(migratedBeforeRetry?.credential_ref);
+    expect(
+      fixture.providers.current().profiles.find(
+        (profile) => profile.profile_id === PROFILE_ID,
+      ),
+    ).not.toHaveProperty("credential_ref");
+    expect(await fixture.legacyCredentials.load()).toBe("{}");
+    expect(await fixture.ordinarySettings.get()).toEqual({ theme: "dark" });
+  });
+
+  it("is idempotent and completes ordinary cleanup after legacy clearing survives an interrupted write", async () => {
     const baseOrdinaryFile = createAtomicFileAdapter(root, "settings.json");
     const failingOrdinaryFile = new FailOnceFile(baseOrdinaryFile);
     const fixture = await createFixture(failingOrdinaryFile);
+    await addLegacyTargetProfile(fixture.providers);
     await seedLegacy(baseOrdinaryFile, fixture.legacyCredentials);
     failingOrdinaryFile.failNextWrite = true;
 
@@ -345,17 +474,36 @@ describe("migrateLegacyProviderSettings", () => {
     ).rejects.toMatchObject({
       message: "Provider settings migration failed",
     });
-    expect(fixture.providers.current().profiles).toHaveLength(1);
-    expect(fixture.providers.current().profiles[0]?.credential_ref).toBeDefined();
-    expect(await fixture.legacyCredentials.load()).toContain("legacy-secret");
+    expect(fixture.providers.current().profiles).toHaveLength(2);
+    const migratedBeforeRetry = fixture.providers.current().profiles.find(
+      (profile) => profile.profile_id === OTHER_PROFILE_ID,
+    );
+    expect(migratedBeforeRetry?.credential_ref).toBeDefined();
+    expect(await fixture.legacyCredentials.load()).toBe("{}");
+    expect(
+      await new PersistentSettingsService(baseOrdinaryFile)
+        .readLegacyProviderSettings(),
+    ).toEqual({ provider_url: "https://legacy.example" });
+    expect((await fixture.credentials.summary()).records).toHaveLength(1);
 
     const resumed = await migrateLegacyProviderSettings({
       ...fixture,
       ordinarySettings: new PersistentSettingsService(baseOrdinaryFile),
     });
     expect(resumed).toMatchObject({ migrated: true });
-    expect(fixture.providers.current().profiles).toHaveLength(1);
+    expect(fixture.providers.current().profiles).toHaveLength(2);
     expect(await fixture.legacyCredentials.load()).toBe("{}");
+    expect((await fixture.credentials.summary()).records).toHaveLength(1);
+    expect(
+      fixture.providers.current().profiles.find(
+        (profile) => profile.profile_id === OTHER_PROFILE_ID,
+      )?.credential_ref,
+    ).toBe(migratedBeforeRetry?.credential_ref);
+    expect(
+      fixture.providers.current().profiles.find(
+        (profile) => profile.profile_id === PROFILE_ID,
+      ),
+    ).not.toHaveProperty("credential_ref");
 
     const repeated = await migrateLegacyProviderSettings({
       ...fixture,
@@ -365,7 +513,7 @@ describe("migrateLegacyProviderSettings", () => {
       migrated: false,
       snapshot: fixture.providers.current(),
     });
-    expect(fixture.providers.current().profiles).toHaveLength(1);
+    expect(fixture.providers.current().profiles).toHaveLength(2);
   });
 
   it("leaves ordinary settings and the legacy blob intact when provider commit fails", async () => {
