@@ -4,6 +4,10 @@ export {
   writeAtomicJson,
 } from "./atomic-json.js";
 export { FsCheckpointStore } from "./checkpoint-store.js";
+export {
+  FsProviderSnapshotStore,
+  type ProviderSnapshotVerifier,
+} from "./provider-snapshot-store.js";
 export { FsArtifactStore, MAX_ARTIFACT_BYTES } from "./artifact-store.js";
 export { FsTaskIndex } from "./task-index.js";
 export {

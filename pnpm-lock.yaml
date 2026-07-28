@@ -251,6 +251,9 @@ importers:
       '@onepix/domain':
         specifier: workspace:*
         version: link:../domain
+      '@onepix/model-ports':
+        specifier: workspace:*
+        version: link:../model-ports
 
   packages/pipelines:
     dependencies:
