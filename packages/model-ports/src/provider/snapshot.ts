@@ -174,19 +174,19 @@ function validateDefault(
   context: z.RefinementCtx,
 ): void {
   if (selection === undefined) return;
-  const resolves = profiles.some((profile) =>
-    profile.provider_id === selection.provider_id &&
-    profile.enabled &&
-    profile.models.some((model) =>
-      model.model_id === selection.model_id &&
-      model.verified &&
-      model.capabilities.includes(capability)
-    )
+  const matchingModels = profiles.flatMap((profile) =>
+    profile.provider_id === selection.provider_id && profile.enabled
+      ? profile.models.filter((model) =>
+        model.model_id === selection.model_id &&
+        model.verified &&
+        model.capabilities.includes(capability)
+      )
+      : []
   );
-  if (!resolves) {
+  if (matchingModels.length !== 1) {
     context.addIssue({
       code: z.ZodIssueCode.custom,
-      message: `Default ${capability} selection must resolve to one enabled verified model`,
+      message: `Default ${capability} selection must resolve to exactly one enabled verified model`,
       path: ["defaults", capability],
     });
   }
@@ -198,6 +198,17 @@ export const providerConfigSnapshotBodySchema = z.object({
   revision: z.number().int().safe().nonnegative(),
   schema_version: z.literal(1),
 }).strict().superRefine((snapshot, context) => {
+  const profileIds = new Set<string>();
+  for (const [index, profile] of snapshot.profiles.entries()) {
+    if (profileIds.has(profile.profile_id)) {
+      context.addIssue({
+        code: z.ZodIssueCode.custom,
+        message: "Provider profile IDs must be unique within a snapshot",
+        path: ["profiles", index, "profile_id"],
+      });
+    }
+    profileIds.add(profile.profile_id);
+  }
   validateDefault("image", snapshot.defaults.image, snapshot.profiles, context);
   validateDefault("speech", snapshot.defaults.speech, snapshot.profiles, context);
   validateDefault("text", snapshot.defaults.text, snapshot.profiles, context);

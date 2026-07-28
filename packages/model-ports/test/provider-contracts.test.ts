@@ -151,6 +151,75 @@ describe("provider contracts", () => {
     }).profiles).toHaveLength(2);
   });
 
+  it("rejects defaults that resolve to multiple enabled verified models", () => {
+    const firstProfile = safeProviderProfileSchema.parse({
+      adapter: { id: "openai-compatible", version: "1.0.0" },
+      credential_ref: "credential_01j00000000000000000000000",
+      display_name: "First Text",
+      enabled: true,
+      limits: {
+        concurrency: 1,
+        connect_timeout_ms: 5_000,
+        first_byte_timeout_ms: 30_000,
+        idle_timeout_ms: 30_000,
+        max_attempts: 1,
+        retry_base_delay_ms: 250,
+        retry_max_delay_ms: 250,
+        total_timeout_ms: 60_000,
+      },
+      models: [textModel],
+      origin: "https://first.example",
+      profile_id: "provider_profile_01j00000000000000000000000",
+      provider_id: "openai-compatible",
+      proxy: null,
+    });
+    const secondProfile = safeProviderProfileSchema.parse({
+      ...firstProfile,
+      credential_ref: "credential_01j00000000000000000000001",
+      display_name: "Second Text",
+      origin: "https://second.example",
+      profile_id: "provider_profile_01j00000000000000000000001",
+    });
+
+    expect(() => providerConfigSnapshotBodySchema.parse({
+      defaults: { text: { model_id: textModel.model_id, provider_id: textModel.provider_id } },
+      profiles: [firstProfile, secondProfile],
+      revision: 1,
+      schema_version: 1,
+    })).toThrow();
+  });
+
+  it("rejects duplicate profile IDs in a snapshot body", () => {
+    const profile = safeProviderProfileSchema.parse({
+      adapter: { id: "openai-compatible", version: "1.0.0" },
+      credential_ref: "credential_01j00000000000000000000000",
+      display_name: "Text",
+      enabled: true,
+      limits: {
+        concurrency: 1,
+        connect_timeout_ms: 5_000,
+        first_byte_timeout_ms: 30_000,
+        idle_timeout_ms: 30_000,
+        max_attempts: 1,
+        retry_base_delay_ms: 250,
+        retry_max_delay_ms: 250,
+        total_timeout_ms: 60_000,
+      },
+      models: [textModel],
+      origin: "https://provider.example",
+      profile_id: "provider_profile_01j00000000000000000000000",
+      provider_id: "openai-compatible",
+      proxy: null,
+    });
+
+    expect(() => providerConfigSnapshotBodySchema.parse({
+      defaults: {},
+      profiles: [profile, { ...profile, display_name: "Duplicate Text" }],
+      revision: 1,
+      schema_version: 1,
+    })).toThrow();
+  });
+
   it("keeps descriptors and provider failures serializable and credential-free", () => {
     expect(modelDescriptorSchema.parse(textModel)).toEqual(textModel);
     expect(() => modelDescriptorSchema.parse({ ...textModel, authorization: "Bearer secret" })).toThrow();
