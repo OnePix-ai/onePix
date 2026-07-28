@@ -59,6 +59,9 @@ importers:
       '@onepix/skills':
         specifier: workspace:*
         version: link:packages/skills
+      '@onepix/testing':
+        specifier: workspace:*
+        version: link:packages/testing
       '@onepix/tools':
         specifier: workspace:*
         version: link:packages/tools
@@ -341,6 +344,15 @@ importers:
       '@onepix/tools':
         specifier: workspace:*
         version: link:../tools
+      zod:
+        specifier: 4.4.3
+        version: 4.4.3
+
+  packages/testing:
+    dependencies:
+      '@onepix/provider-adapters':
+        specifier: workspace:*
+        version: link:../provider-adapters
       zod:
         specifier: 4.4.3
         version: 4.4.3

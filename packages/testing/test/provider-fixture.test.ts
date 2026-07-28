@@ -1,0 +1,286 @@
+import { once } from "node:events";
+import { request as httpRequest, type IncomingMessage } from "node:http";
+import { setTimeout as delay } from "node:timers/promises";
+
+import { afterEach, describe, expect, it } from "vitest";
+
+import * as publicTesting from "../src/index.js";
+import {
+  createFixtureEndpointPolicy,
+  startProviderFixtureServer,
+  type ProviderFixtureServer,
+} from "../src/index.js";
+
+const success = { choices: [{ message: { content: "fixture response" } }] };
+const openServers = new Set<ProviderFixtureServer>();
+
+afterEach(async () => {
+  await Promise.all([...openServers].map(async (server) => {
+    await server.close();
+    openServers.delete(server);
+  }));
+});
+
+describe("scripted provider fixture server", () => {
+  it("exports only the public fixture server and endpoint-policy helpers", () => {
+    expect(Object.keys(publicTesting).sort()).toEqual([
+      "createFixtureEndpointPolicy",
+      "startProviderFixtureServer",
+    ]);
+  });
+
+  it("scripts ordered responses and records only sanitized request metadata", async () => {
+    const server = await start({
+      routes: [{
+        method: "POST",
+        path: "/v1/chat/completions",
+        responses: [{ json: success, status: 200 }, { json: { ok: true }, status: 201 }],
+      }],
+    });
+
+    const first = await request(`${server.origin}/v1/chat/completions`, {
+      body: JSON.stringify({ prompt: "private prompt" }),
+      headers: { authorization: "Bearer fixture-secret" },
+      method: "POST",
+    });
+    const second = await request(`${server.origin}/v1/chat/completions`, { method: "POST" });
+
+    expect(first).toMatchObject({ body: JSON.stringify(success), statusCode: 200 });
+    expect(second).toMatchObject({ body: JSON.stringify({ ok: true }), statusCode: 201 });
+    expect(server.requests()).toEqual([
+      {
+        authorization_configured: true,
+        body_sha256: expect.stringMatching(/^[a-f0-9]{64}$/u),
+        body_size: expect.any(Number),
+        method: "POST",
+        path: "/v1/chat/completions",
+      },
+      {
+        authorization_configured: false,
+        body_sha256: expect.stringMatching(/^[a-f0-9]{64}$/u),
+        body_size: 0,
+        method: "POST",
+        path: "/v1/chat/completions",
+      },
+    ]);
+    expect(JSON.stringify(server.requests())).not.toMatch(/fixture-secret|private prompt/u);
+  });
+
+  it("binds an ephemeral IPv4 loopback origin and creates an exact endpoint policy", async () => {
+    const server = await start({
+      routes: [{ method: "GET", path: "/health", responses: [{ json: { ok: true }, status: 200 }] }],
+    });
+
+    expect(server.origin).toMatch(/^http:\/\/127\.0\.0\.1:[1-9][0-9]*$/u);
+    await expect(
+      createFixtureEndpointPolicy(server.origin).authorize(server.origin, new AbortController().signal),
+    ).resolves.toMatchObject({
+      addresses: [{ address: "127.0.0.1", family: 4 }],
+      origin: server.origin,
+    });
+  });
+
+  it("keeps only safe normalized content metadata", async () => {
+    const body = JSON.stringify({ prompt: "never retained" });
+    const server = await start({
+      routes: [{ method: "POST", path: "/content", responses: [{ json: { ok: true }, status: 200 }] }],
+    });
+
+    await request(`${server.origin}/content`, {
+      body,
+      headers: {
+        "content-length": String(Buffer.byteLength(body)),
+        "content-type": "application/json; charset=utf-8",
+        "x-private-header": "do-not-record",
+      },
+      method: "POST",
+    });
+
+    expect(server.requests()).toEqual([{
+      authorization_configured: false,
+      body_sha256: expect.stringMatching(/^[a-f0-9]{64}$/u),
+      body_size: Buffer.byteLength(body),
+      content_type: "application/json",
+      method: "POST",
+      path: "/content",
+    }]);
+    expect(JSON.stringify(server.requests())).not.toMatch(/never retained|do-not-record/u);
+  });
+
+  it("fails unexpected routes and requests beyond an exact scripted response count without reflecting secrets", async () => {
+    const server = await start({
+      routes: [{ method: "GET", path: "/one", responses: [{ raw: Buffer.from("one"), status: 200 }] }],
+    });
+
+    expect(await request(`${server.origin}/one`)).toMatchObject({ body: "one", statusCode: 200 });
+    const exhausted = await request(`${server.origin}/one`, {
+      headers: { authorization: "Bearer route-secret" },
+      method: "GET",
+    });
+    const unexpected = await request(`${server.origin}/not-scripted`);
+
+    expect(exhausted).toEqual({ body: "Provider fixture request was not scripted", statusCode: 500 });
+    expect(unexpected).toEqual({ body: "Provider fixture request was not scripted", statusCode: 500 });
+    expect(JSON.stringify({ exhausted, unexpected, requests: server.requests() }))
+      .not.toMatch(/route-secret/u);
+  });
+
+  it("closes a connection before response headers", async () => {
+    const server = await start({
+      routes: [{ method: "GET", path: "/close", responses: [{ close_before_headers: true }] }],
+    });
+
+    await expect(request(`${server.origin}/close`)).rejects.toMatchObject({ code: "ECONNRESET" });
+    expect(server.requests()).toHaveLength(1);
+  });
+
+  it("delays response headers before exposing a response", async () => {
+    const server = await start({
+      routes: [{
+        method: "GET",
+        path: "/delayed-headers",
+        responses: [{ delay_headers_ms: 40, json: { delayed: true }, status: 200 }],
+      }],
+    });
+
+    let settled = false;
+    const pending = request(`${server.origin}/delayed-headers`).finally(() => { settled = true; });
+    await delay(5);
+    expect(settled).toBe(false);
+    await expect(pending).resolves.toMatchObject({ body: JSON.stringify({ delayed: true }), statusCode: 200 });
+  });
+
+  it("delays and orders response chunks", async () => {
+    const server = await start({
+      routes: [{
+        method: "GET",
+        path: "/chunks",
+        responses: [{
+          chunks: [
+            { bytes: Buffer.from("first"), delay_ms: 20 },
+            { bytes: Buffer.from("-second"), delay_ms: 20 },
+          ],
+          status: 200,
+        }],
+      }],
+    });
+
+    const response = await stream(`${server.origin}/chunks`);
+    const chunks: string[] = [];
+    response.on("data", (chunk: Buffer) => chunks.push(chunk.toString("utf8")));
+    await once(response, "end");
+
+    expect(chunks).toEqual(["first", "-second"]);
+  });
+
+  it("partially writes a chunked response then closes the socket", async () => {
+    const server = await start({
+      routes: [{
+        method: "GET",
+        path: "/partial",
+        responses: [{
+          chunks: [
+            { bytes: Buffer.from("partial"), delay_ms: 0, close_after: true },
+            { bytes: Buffer.from("unreachable"), delay_ms: 0 },
+          ],
+          status: 200,
+        }],
+      }],
+    });
+
+    const response = await stream(`${server.origin}/partial`);
+    const chunks: Buffer[] = [];
+    response.once("error", () => undefined);
+    response.on("data", (chunk: Buffer) => chunks.push(chunk));
+    await once(response, "aborted");
+
+    expect(Buffer.concat(chunks).toString("utf8")).toBe("partial");
+  });
+
+  it("releases stalled response sockets through idempotent close", async () => {
+    const server = await start({
+      routes: [{
+        method: "GET",
+        path: "/stall",
+        responses: [{
+          chunks: [{ bytes: Buffer.from("started"), delay_ms: 0 }],
+          stall_body: true,
+          status: 200,
+        }],
+      }],
+    });
+
+    const response = await stream(`${server.origin}/stall`);
+    const aborted = once(response, "aborted");
+    await once(response, "data");
+    await server.close();
+    await server.close();
+    await expect(aborted).resolves.toEqual([]);
+    openServers.delete(server);
+  });
+
+  it("returns raw malformed bodies without transforming them", async () => {
+    const malformed = Buffer.from('{"choices": [');
+    const server = await start({
+      routes: [{
+        method: "GET",
+        path: "/malformed",
+        responses: [{ headers: { "content-type": "application/json" }, raw: malformed, status: 200 }],
+      }],
+    });
+
+    expect(await request(`${server.origin}/malformed`)).toEqual({
+      body: malformed.toString("utf8"),
+      statusCode: 200,
+    });
+  });
+
+  it("rejects malformed scripts without retaining invalid values", async () => {
+    const error = await startProviderFixtureServer({
+      routes: [{
+        method: "GET",
+        path: "/bad",
+        responses: [{ json: { ok: true }, status: 200, unexpected: "fixture-secret" }],
+      }],
+    } as never).then(
+      () => "unexpected success",
+      (reason: unknown) => JSON.stringify(reason),
+    );
+
+    expect(error).not.toBe("unexpected success");
+    expect(error).not.toMatch(/fixture-secret/u);
+  });
+});
+
+async function start(script: Parameters<typeof startProviderFixtureServer>[0]): Promise<ProviderFixtureServer> {
+  const server = await startProviderFixtureServer(script);
+  openServers.add(server);
+  return server;
+}
+
+function request(
+  target: string,
+  options: { readonly body?: string; readonly headers?: Record<string, string>; readonly method?: string } = {},
+): Promise<{ body: string; statusCode: number }> {
+  return new Promise((resolve, reject) => {
+    const request = httpRequest(target, { headers: options.headers, method: options.method }, (response) => {
+      const chunks: Buffer[] = [];
+      response.on("data", (chunk: Buffer) => chunks.push(chunk));
+      response.once("end", () => resolve({
+        body: Buffer.concat(chunks).toString("utf8"),
+        statusCode: response.statusCode ?? 0,
+      }));
+      response.once("error", reject);
+    });
+    request.once("error", reject);
+    request.end(options.body);
+  });
+}
+
+function stream(target: string): Promise<IncomingMessage> {
+  return new Promise((resolve, reject) => {
+    const request = httpRequest(target, resolve);
+    request.once("error", reject);
+    request.end();
+  });
+}

@@ -1,0 +1,13 @@
+{
+  "name": "@onepix/testing",
+  "private": true,
+  "type": "module",
+  "exports": {
+    ".": "./src/index.ts",
+    "./provider-fixture": "./src/provider-fixture/index.ts"
+  },
+  "dependencies": {
+    "@onepix/provider-adapters": "workspace:*",
+    "zod": "4.4.3"
+  }
+}
