@@ -1,0 +1,305 @@
+import { describe, expect, it } from "vitest";
+
+import {
+  ProviderOperationError,
+  type ModelDescriptor,
+  type ProviderConfigSnapshot,
+  type ProviderDescriptor,
+  type TextGenerationPort,
+} from "@onepix/model-ports";
+
+import {
+  createProviderConfigSnapshot,
+  ImmutableProviderRegistrySnapshot,
+  ProviderConcurrencyRegistry,
+  ProviderRegistryManager,
+  type ProviderAdapterRegistration,
+  type ProviderSemaphoreClock,
+} from "@onepix/provider-adapters";
+
+const CLOCK: ProviderSemaphoreClock = {
+  now: () => 0,
+  setTimeout: (callback, delayMs) => setTimeout(callback, delayMs),
+  clearTimeout: (handle) => clearTimeout(handle as ReturnType<typeof setTimeout>),
+};
+const CONCURRENCY = new ProviderConcurrencyRegistry(CLOCK);
+const HTTP = {} as never;
+
+function model(input: {
+  readonly adapter?: { readonly id: string; readonly version: string };
+  readonly capabilities?: readonly ("image" | "text")[];
+  readonly model_id?: string;
+  readonly provider_id?: string;
+  readonly verified?: boolean;
+  readonly version?: string;
+} = {}): ModelDescriptor {
+  return {
+    adapter: input.adapter ?? { id: "adapter-a", version: "1.0.0" },
+    capabilities: input.capabilities ?? ["text"],
+    input_modalities: ["text"],
+    model_id: input.model_id ?? "model-a",
+    output_modalities: ["text"],
+    parameter_schema: {},
+    provider_id: input.provider_id ?? "provider-a",
+    verified: input.verified ?? true,
+    version: input.version ?? "2026-07-28",
+  };
+}
+
+function descriptor(input: {
+  readonly adapter?: { readonly id: string; readonly version: string };
+  readonly capabilities?: readonly ("image" | "text")[];
+  readonly provider_id?: string;
+} = {}): ProviderDescriptor {
+  return {
+    adapter: input.adapter ?? { id: "adapter-a", version: "1.0.0" },
+    capabilities: input.capabilities ?? ["text"],
+    config_schema_version: 1,
+    display_name: input.provider_id ?? "provider-a",
+    provider_id: input.provider_id ?? "provider-a",
+    transport_kinds: ["https"],
+  };
+}
+
+function snapshot(
+  profiles: readonly ModelDescriptor[],
+  defaults: ProviderConfigSnapshot["defaults"] = {},
+  revision = 1,
+): ProviderConfigSnapshot {
+  return createProviderConfigSnapshot({
+    defaults,
+    profiles: profiles.map((entry, index) => ({
+      adapter: entry.adapter,
+      credential_ref: `credential_01j0000000000000000000000${index}`,
+      display_name: entry.provider_id,
+      enabled: true,
+      limits: {
+        concurrency: 1,
+        connect_timeout_ms: 1_000,
+        first_byte_timeout_ms: 1_000,
+        idle_timeout_ms: 1_000,
+        max_attempts: 1,
+        retry_base_delay_ms: 1,
+        retry_max_delay_ms: 1,
+        total_timeout_ms: 1_000,
+      },
+      models: [entry],
+      origin: `https://${entry.provider_id}.example`,
+      profile_id: `provider_profile_01j0000000000000000000000${index}`,
+      provider_id: entry.provider_id,
+      proxy: null,
+    })),
+    revision,
+    schema_version: 1,
+  });
+}
+
+function registration(
+  entry = model(),
+  options: {
+    readonly descriptor?: ProviderDescriptor;
+    readonly dispose?: () => void;
+    readonly createText?: (model: ModelDescriptor, snapshot_id: string) => TextGenerationPort;
+  } = {},
+): ProviderAdapterRegistration {
+  return {
+    descriptor: options.descriptor ?? descriptor({
+      adapter: entry.adapter,
+      capabilities: entry.capabilities as readonly ("image" | "text")[],
+      provider_id: entry.provider_id,
+    }),
+    models: [entry],
+    createText: options.createText === undefined
+      ? () => ({ generate: async () => { throw new Error("not used"); } })
+      : (registered, context) => options.createText!(registered, context.snapshot_id),
+    dispose: options.dispose ?? (() => undefined),
+  };
+}
+
+function build(
+  config: ProviderConfigSnapshot,
+  registrations: readonly ProviderAdapterRegistration[] = config.profiles.map((profile) =>
+    registration(profile.models[0]!),
+  ),
+): ImmutableProviderRegistrySnapshot {
+  return new ImmutableProviderRegistrySnapshot({
+    concurrency: CONCURRENCY,
+    http: HTTP,
+    registrations,
+    snapshot: config,
+  });
+}
+
+function expectCapabilityUnavailable(action: () => unknown): void {
+  try {
+    action();
+  } catch (error) {
+    expect(error).toBeInstanceOf(ProviderOperationError);
+    expect((error as ProviderOperationError).failure).toMatchObject({
+      code: "CAPABILITY_UNAVAILABLE",
+      phase: "configure",
+      retryable: false,
+    });
+    return;
+  }
+  throw new Error("Expected CAPABILITY_UNAVAILABLE");
+}
+
+describe("ImmutableProviderRegistrySnapshot", () => {
+  it("sorts and freezes its catalog while passing the exact registration context to Text", () => {
+    const alpha = model({ model_id: "alpha", provider_id: "provider-a" });
+    const beta = model({
+      adapter: { id: "adapter-b", version: "1.0.0" },
+      model_id: "beta",
+      provider_id: "provider-b",
+    });
+    const config = snapshot([beta, alpha]);
+    let created: { readonly model_id: string; readonly snapshot_id: string } | undefined;
+    const registry = build(config, [
+      registration(beta),
+      registration(alpha, {
+        createText: (registered, snapshot_id) => {
+          created = { model_id: registered.model_id, snapshot_id };
+          return { generate: async () => { throw new Error("not used"); } };
+        },
+      }),
+    ]);
+
+    registry.resolveText({ model_id: "alpha", provider_id: "provider-a" });
+
+    expect(registry.catalog.map((entry) => `${entry.provider_id}:${entry.model_id}`))
+      .toEqual(["provider-a:alpha", "provider-b:beta"]);
+    expect(created).toEqual({ model_id: "alpha", snapshot_id: config.snapshot_id });
+    expect(Object.isFrozen(registry.catalog)).toBe(true);
+    expect(Object.isFrozen(registry.catalog[0]!)).toBe(true);
+    expect(Object.isFrozen(registry.defaults)).toBe(true);
+    expect(Object.isFrozen(registry.snapshot.profiles[0]!.adapter)).toBe(true);
+    expect(() => (registry.catalog as ModelDescriptor[]).push(alpha)).toThrow();
+  });
+
+  it("rejects duplicate registration providers and duplicate configured model identities", () => {
+    const configured = model();
+    expect(() => build(snapshot([configured]), [registration(configured), registration(configured)])).toThrow();
+
+    const duplicate = model({ model_id: configured.model_id, provider_id: configured.provider_id });
+    expect(() => build(snapshot([configured, duplicate]))).toThrow();
+  });
+
+  it("rejects defaults that do not resolve to one enabled verified configured model", () => {
+    const configured = model();
+    const safe = snapshot([configured]);
+    const missing = {
+      ...safe,
+      defaults: { text: { model_id: "missing", provider_id: configured.provider_id } },
+    } as ProviderConfigSnapshot;
+    const disabled = {
+      ...safe,
+      profiles: safe.profiles.map((profile) => ({ ...profile, enabled: false })),
+    } as ProviderConfigSnapshot;
+    const unverified = {
+      ...safe,
+      profiles: safe.profiles.map((profile) => ({
+        ...profile,
+        models: profile.models.map((entry) => ({ ...entry, verified: false })),
+      })),
+    } as ProviderConfigSnapshot;
+
+    expect(() => build(missing)).toThrow();
+    expect(() => build({ ...disabled, defaults: { text: { model_id: configured.model_id, provider_id: configured.provider_id } } })).toThrow();
+    expect(() => build({ ...unverified, defaults: { text: { model_id: configured.model_id, provider_id: configured.provider_id } } })).toThrow();
+  });
+
+  it("does not resolve a disabled profile", () => {
+    const configured = model();
+    const safe = snapshot([configured]);
+    const disabled = {
+      ...safe,
+      profiles: safe.profiles.map((profile) => ({ ...profile, enabled: false })),
+    } as ProviderConfigSnapshot;
+    const registry = build(disabled);
+
+    expectCapabilityUnavailable(() => registry.resolveText({
+      model_id: configured.model_id,
+      provider_id: configured.provider_id,
+    }));
+  });
+
+  it("rejects provider, model, and capability mismatches before exposing a resolver", () => {
+    const configured = model();
+    const wrongModel = model({ model_id: "other" });
+    expect(() => build(snapshot([configured]), [registration(wrongModel)])).toThrow();
+    expect(() => build(snapshot([configured]), [registration(configured, {
+      descriptor: descriptor({ capabilities: ["image"] }),
+    })])).toThrow();
+
+    const registry = build(snapshot([configured]));
+    expectCapabilityUnavailable(() => registry.resolveText({
+      model_id: "other",
+      provider_id: configured.provider_id,
+    }));
+  });
+
+  it("returns typed capability failures for every non-Text registry resolver", () => {
+    const registry = build(snapshot([model()]));
+    const selection = { model_id: "model-a", provider_id: "provider-a" };
+
+    expectCapabilityUnavailable(() => registry.resolveVision(selection));
+    expectCapabilityUnavailable(() => registry.resolveImage(selection));
+    expectCapabilityUnavailable(() => registry.resolveVideo(selection));
+    expectCapabilityUnavailable(() => registry.resolveSpeech(selection));
+    expectCapabilityUnavailable(() => registry.resolveWorkflow(selection));
+  });
+});
+
+describe("ProviderRegistryManager", () => {
+  it("pins old leases while swapping new tasks to the candidate snapshot", () => {
+    const first = model();
+    const second = model({ model_id: "model-b" });
+    let disposeA = 0;
+    const manager = new ProviderRegistryManager(build(snapshot([first]), [registration(first, {
+      dispose: () => { disposeA += 1; },
+    })]));
+
+    const oldLease = manager.retainCurrent();
+    manager.activate(build(snapshot([second], {}, 2)));
+    const newLease = manager.retainCurrent();
+
+    expect(oldLease.snapshot_id).not.toBe(newLease.snapshot_id);
+    oldLease.release();
+    expect(disposeA).toBe(1);
+    newLease.release();
+  });
+
+  it("preserves the active snapshot when candidate construction fails", () => {
+    const configured = model();
+    const manager = new ProviderRegistryManager(build(snapshot([configured])));
+
+    expect(() => build(snapshot([configured]), [registration(model({ model_id: "other" }))])).toThrow();
+
+    const lease = manager.retainCurrent();
+    expect(lease.snapshot_id).toBe(snapshot([configured]).snapshot_id);
+    lease.release();
+  });
+
+  it("releases once and permits an older retained snapshot to become current again", () => {
+    const first = model();
+    const second = model({ model_id: "model-b" });
+    let disposeA = 0;
+    const old = build(snapshot([first]), [registration(first, { dispose: () => { disposeA += 1; } })]);
+    const manager = new ProviderRegistryManager(old);
+    const heldOldLease = manager.retainCurrent();
+    manager.activate(build(snapshot([second], {}, 2)));
+
+    manager.activate(old);
+    const restored = manager.retainCurrent();
+    expect(restored.snapshot_id).toBe(old.snapshot_id);
+    heldOldLease.release();
+    heldOldLease.release();
+    expect(disposeA).toBe(0);
+
+    manager.activate(build(snapshot([second], {}, 3)));
+    restored.release();
+    restored.release();
+    expect(disposeA).toBe(1);
+  });
+});

@@ -18,3 +18,10 @@ export {
   type ProviderSemaphoreClock,
 } from "./semaphore.js";
 export { createProviderConfigSnapshot } from "./snapshot.js";
+export {
+  ImmutableProviderRegistrySnapshot,
+  ProviderRegistryManager,
+  type ImmutableProviderRegistrySnapshotOptions,
+  type ProviderAdapterContext,
+  type ProviderAdapterRegistration,
+} from "./registry.js";
