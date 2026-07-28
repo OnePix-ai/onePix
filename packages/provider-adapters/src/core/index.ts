@@ -17,7 +17,10 @@ export {
   type ProviderPermitRequest,
   type ProviderSemaphoreClock,
 } from "./semaphore.js";
-export { createProviderConfigSnapshot } from "./snapshot.js";
+export {
+  createProviderConfigSnapshot,
+  verifyProviderConfigSnapshot,
+} from "./snapshot.js";
 export {
   ImmutableProviderRegistrySnapshot,
   ProviderRegistryManager,

@@ -21,3 +21,17 @@ export function createProviderConfigSnapshot(
     snapshot_id: `provider_snapshot_${digest}`,
   })) as ProviderConfigSnapshot;
 }
+
+export function verifyProviderConfigSnapshot(value: unknown): ProviderConfigSnapshot {
+  const snapshot = providerConfigSnapshotSchema.parse(value) as ProviderConfigSnapshot;
+  const canonical = createProviderConfigSnapshot({
+    defaults: snapshot.defaults,
+    profiles: snapshot.profiles,
+    revision: snapshot.revision,
+    schema_version: snapshot.schema_version,
+  });
+  if (canonical.snapshot_id !== snapshot.snapshot_id) {
+    throw new Error("Provider snapshot digest mismatch");
+  }
+  return canonical;
+}

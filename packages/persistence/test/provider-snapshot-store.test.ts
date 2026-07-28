@@ -14,11 +14,7 @@ import {
   taskRunSchema,
   type TaskId,
 } from "@onepix/domain";
-import {
-  providerConfigSnapshotSchema,
-  type ProviderConfigSnapshot,
-} from "@onepix/model-ports";
-import { createProviderConfigSnapshot } from "@onepix/provider-adapters";
+import { createProviderConfigSnapshot, verifyProviderConfigSnapshot } from "@onepix/provider-adapters";
 import {
   FsProviderSnapshotStore,
   FsTaskStore,
@@ -36,19 +32,7 @@ const SNAPSHOT = createProviderConfigSnapshot({
 const SNAPSHOT_FILE = "provider-snapshot.json";
 
 const verifier: ProviderSnapshotVerifier = {
-  verify(value: unknown): ProviderConfigSnapshot {
-    const parsed = providerConfigSnapshotSchema.parse(value) as ProviderConfigSnapshot;
-    const expected = createProviderConfigSnapshot({
-      defaults: parsed.defaults,
-      profiles: parsed.profiles,
-      revision: parsed.revision,
-      schema_version: parsed.schema_version,
-    });
-    if (expected.snapshot_id !== parsed.snapshot_id) {
-      throw new Error("Provider snapshot digest mismatch");
-    }
-    return parsed;
-  },
+  verify: verifyProviderConfigSnapshot,
 };
 
 async function captureFailure(operation: Promise<unknown>): Promise<unknown> {
@@ -94,7 +78,7 @@ describe("FsProviderSnapshotStore", () => {
 
   it("rejects secret-shaped snapshot input before creating task storage", async () => {
     const store = new FsProviderSnapshotStore(tasksRoot, verifier);
-    const unsafe = { ...SNAPSHOT, api_key: "provider-secret" } as ProviderConfigSnapshot;
+    const unsafe = { ...SNAPSHOT, api_key: "provider-secret" } as typeof SNAPSHOT;
 
     expectStorageFailure(
       await captureFailure(store.saveForTask(TASK_ID, unsafe)),

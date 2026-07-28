@@ -3,6 +3,7 @@ import { describe, expect, it } from "vitest";
 import {
   canonicalProviderJson,
   createProviderConfigSnapshot,
+  verifyProviderConfigSnapshot,
 } from "@onepix/provider-adapters";
 
 const BODY = {
@@ -27,6 +28,17 @@ describe("provider configuration snapshots", () => {
       "provider_snapshot_ef337d436abfb725b9b924ada0b592df5b4e9b5e61dd38cda1b8c6ef0cc593ea",
     );
     expect(first.snapshot_id).toMatch(/^provider_snapshot_[a-f0-9]{64}$/u);
+  });
+
+  it("verifies a canonical safe snapshot and rejects unknown keys or a mismatched digest", () => {
+    const snapshot = createProviderConfigSnapshot(BODY);
+
+    expect(verifyProviderConfigSnapshot(snapshot)).toEqual(snapshot);
+    expect(() => verifyProviderConfigSnapshot({ ...snapshot, unexpected: true })).toThrow();
+    expect(() => verifyProviderConfigSnapshot({
+      ...snapshot,
+      snapshot_id: `provider_snapshot_${"0".repeat(64)}`,
+    })).toThrow();
   });
 
   it("sorts record keys recursively while preserving array order", () => {
