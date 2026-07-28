@@ -680,6 +680,119 @@ describe("scripted provider fixture server", () => {
     expect(uint8ArrayConstructorCalls).toBe(0);
   });
 
+  it("uses captured WeakMap cache dispatch after import and isolates repeated byte snapshots", async () => {
+    const NativeWeakMap = WeakMap;
+    const nativeWeakMapGet = NativeWeakMap.prototype.get;
+    const nativeWeakMapSet = NativeWeakMap.prototype.set;
+    const nativeReflectApply = Reflect.apply;
+    const weakMapDescriptor = Object.getOwnPropertyDescriptor(globalThis, "WeakMap");
+    const weakMapGetDescriptor = Object.getOwnPropertyDescriptor(NativeWeakMap.prototype, "get");
+    const weakMapSetDescriptor = Object.getOwnPropertyDescriptor(NativeWeakMap.prototype, "set");
+    if (weakMapDescriptor === undefined || weakMapGetDescriptor === undefined || weakMapSetDescriptor === undefined) {
+      throw new Error("WeakMap descriptors are unavailable");
+    }
+
+    const source = new Uint8Array([65]);
+    let weakMapConstructorCalls = 0;
+    let weakMapGetCalls = 0;
+    let weakMapSetCalls = 0;
+    const PatchedWeakMap = function PatchedWeakMap(): WeakMap<object, Uint8Array> {
+      weakMapConstructorCalls += 1;
+      return new NativeWeakMap<object, Uint8Array>();
+    };
+    Object.defineProperty(PatchedWeakMap, "prototype", { value: NativeWeakMap.prototype });
+    let serverStart!: ReturnType<typeof startProviderFixtureServer>;
+
+    try {
+      Object.defineProperty(NativeWeakMap.prototype, "get", {
+        ...weakMapGetDescriptor,
+        value(this: WeakMap<object, Uint8Array>, key: object): Uint8Array | undefined {
+          weakMapGetCalls += 1;
+          const snapshot = nativeReflectApply(nativeWeakMapGet, this, [key]) as Uint8Array | undefined;
+          if (snapshot !== undefined) snapshot[0] = 90;
+          return snapshot;
+        },
+      });
+      Object.defineProperty(NativeWeakMap.prototype, "set", {
+        ...weakMapSetDescriptor,
+        value(this: WeakMap<object, Uint8Array>, key: object, snapshot: Uint8Array): WeakMap<object, Uint8Array> {
+          weakMapSetCalls += 1;
+          snapshot[0] = 89;
+          return nativeReflectApply(nativeWeakMapSet, this, [key, snapshot]) as WeakMap<object, Uint8Array>;
+        },
+      });
+      Object.defineProperty(globalThis, "WeakMap", {
+        ...weakMapDescriptor,
+        value: PatchedWeakMap,
+      });
+
+      serverStart = startProviderFixtureServer({
+        routes: [{
+          method: "GET",
+          path: "/weak-map-bytes",
+          responses: [{ raw: source, status: 200 }, { raw: source, status: 201 }],
+        }],
+      });
+    } finally {
+      Object.defineProperty(NativeWeakMap.prototype, "get", weakMapGetDescriptor);
+      Object.defineProperty(NativeWeakMap.prototype, "set", weakMapSetDescriptor);
+      Object.defineProperty(globalThis, "WeakMap", weakMapDescriptor);
+    }
+
+    const server = await serverStart;
+    openServers.add(server);
+
+    expect(await request(`${server.origin}/weak-map-bytes`)).toEqual({ body: "A", statusCode: 200 });
+    expect(await request(`${server.origin}/weak-map-bytes`)).toEqual({ body: "A", statusCode: 201 });
+    expect(source).toEqual(new Uint8Array([65]));
+    expect(weakMapConstructorCalls).toBe(0);
+    expect(weakMapGetCalls).toBe(0);
+    expect(weakMapSetCalls).toBe(0);
+  });
+
+  it("does not dispatch Uint8Array Symbol.hasInstance after import", async () => {
+    const NativeUint8Array = Uint8Array;
+    const hasInstanceDescriptor = Object.getOwnPropertyDescriptor(NativeUint8Array, Symbol.hasInstance);
+    const source = new NativeUint8Array([65]);
+    class HostileBytes extends NativeUint8Array {}
+    const hostile = new HostileBytes([66]);
+    let hasInstanceCalls = 0;
+    let serverStart!: ReturnType<typeof startProviderFixtureServer>;
+    let hostileOutcome!: Promise<string>;
+
+    try {
+      Object.defineProperty(NativeUint8Array, Symbol.hasInstance, {
+        configurable: true,
+        value(): boolean {
+          hasInstanceCalls += 1;
+          return true;
+        },
+      });
+
+      serverStart = startProviderFixtureServer({
+        routes: [{
+          method: "GET",
+          path: "/has-instance-bytes",
+          responses: [{ raw: source, status: 200 }],
+        }],
+      });
+      hostileOutcome = scriptError(scriptWithRaw(hostile));
+    } finally {
+      if (hasInstanceDescriptor === undefined) {
+        Reflect.deleteProperty(NativeUint8Array, Symbol.hasInstance);
+      } else {
+        Object.defineProperty(NativeUint8Array, Symbol.hasInstance, hasInstanceDescriptor);
+      }
+    }
+
+    const server = await serverStart;
+    openServers.add(server);
+
+    expect(await request(`${server.origin}/has-instance-bytes`)).toEqual({ body: "A", statusCode: 200 });
+    expect(await hostileOutcome).toBe("{}");
+    expect(hasInstanceCalls).toBe(0);
+  });
+
   it("does not enumerate exact byte-view index keys or consult arbitrary own hooks", async () => {
     const source = new Uint8Array(1024 * 1024);
     source.fill(65);
