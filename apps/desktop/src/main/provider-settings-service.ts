@@ -1,0 +1,327 @@
+import {
+  providerConfigSnapshotBodySchema,
+  providerProfileDraftSchema,
+  providerProfileIdSchema,
+  type CredentialRef,
+  type ProviderCapabilityDefaults,
+  type ProviderConfigSnapshot,
+  type ProviderConfigSnapshotBody,
+  type ProviderProfileDraft,
+  type ProviderProfileId,
+  type SafeProviderProfile,
+} from "@onepix/model-ports";
+
+import type { AtomicFileAdapter } from "./credential-service.js";
+
+interface CredentialIndex {
+  configured(reference: CredentialRef): Promise<boolean>;
+}
+
+interface PersistentProviderSettingsOptions {
+  readonly createSnapshot: (
+    body: ProviderConfigSnapshotBody,
+  ) => ProviderConfigSnapshot;
+  readonly credentials: CredentialIndex;
+  readonly file: AtomicFileAdapter;
+  readonly nextPreparedSettingsId: () => string;
+  readonly nextProfileId: () => ProviderProfileId;
+}
+
+export interface PreparedProviderSettingsUpdate {
+  readonly prepared_settings_id: string;
+  readonly profile: SafeProviderProfile;
+  readonly snapshot: ProviderConfigSnapshot;
+}
+
+export interface PersistentProviderSettingsServiceContract {
+  commitPrepared(
+    preparedSettingsId: string,
+  ): Promise<PreparedProviderSettingsUpdate>;
+  current(): ProviderConfigSnapshot;
+  discardPrepared(preparedSettingsId: string): void;
+  prepareUpsert(
+    draft: ProviderProfileDraft,
+  ): Promise<PreparedProviderSettingsUpdate>;
+}
+
+export class ProviderSettingsServiceError extends Error {
+  readonly code: string;
+
+  constructor(code: string, message: string) {
+    super(message);
+    this.code = code;
+    this.name = "ProviderSettingsServiceError";
+  }
+}
+
+export class PersistentProviderSettingsService
+implements PersistentProviderSettingsServiceContract {
+  readonly #createSnapshot: PersistentProviderSettingsOptions["createSnapshot"];
+  readonly #credentials: CredentialIndex;
+  readonly #file: AtomicFileAdapter;
+  readonly #nextPreparedSettingsId: () => string;
+  readonly #nextProfileId: () => ProviderProfileId;
+  #candidate: PreparedProviderSettingsUpdate | undefined;
+  #current: ProviderConfigSnapshot;
+  #lane: Promise<void> = Promise.resolve();
+
+  private constructor(
+    options: PersistentProviderSettingsOptions,
+    current: ProviderConfigSnapshot,
+  ) {
+    this.#createSnapshot = options.createSnapshot;
+    this.#credentials = options.credentials;
+    this.#file = options.file;
+    this.#nextPreparedSettingsId = options.nextPreparedSettingsId;
+    this.#nextProfileId = options.nextProfileId;
+    this.#current = current;
+  }
+
+  static async create(
+    options: PersistentProviderSettingsOptions,
+  ): Promise<PersistentProviderSettingsService> {
+    let encoded: Uint8Array | undefined;
+    try {
+      encoded = await options.file.readAtomic();
+    } catch {
+      throw persistenceFailure();
+    }
+
+    if (encoded !== undefined) {
+      try {
+        const parsed: unknown = JSON.parse(
+          new TextDecoder("utf-8", { fatal: true }).decode(encoded),
+        );
+        const body = providerConfigSnapshotBodySchema.parse(
+          parsed,
+        ) as ProviderConfigSnapshotBody;
+        return new PersistentProviderSettingsService(
+          options,
+          options.createSnapshot(body),
+        );
+      } catch {
+        throw persistenceFailure();
+      }
+    }
+
+    let starter: ProviderConfigSnapshot;
+    try {
+      const profileId = providerProfileIdSchema.parse(options.nextProfileId());
+      starter = options.createSnapshot({
+        defaults: {},
+        profiles: [createStarterProfile(profileId)],
+        revision: 0,
+        schema_version: 1,
+      });
+      await options.file.writeAtomic(encodeSnapshotBody(starter));
+    } catch {
+      throw persistenceFailure();
+    }
+    return new PersistentProviderSettingsService(options, starter);
+  }
+
+  current(): ProviderConfigSnapshot {
+    return this.#current;
+  }
+
+  list(): readonly SafeProviderProfile[] {
+    return this.#current.profiles;
+  }
+
+  prepareUpsert(
+    draft: ProviderProfileDraft,
+  ): Promise<PreparedProviderSettingsUpdate> {
+    return this.#enqueue(() => this.#performPrepare(draft));
+  }
+
+  commitPrepared(
+    preparedSettingsId: string,
+  ): Promise<PreparedProviderSettingsUpdate> {
+    return this.#enqueue(() => this.#performCommit(preparedSettingsId));
+  }
+
+  discardPrepared(preparedSettingsId: string): void {
+    const operation = this.#lane.then(() => {
+      if (
+        this.#candidate !== undefined &&
+        this.#candidate.prepared_settings_id === preparedSettingsId
+      ) {
+        this.#candidate = undefined;
+      }
+    });
+    this.#lane = operation.then(
+      () => undefined,
+      () => undefined,
+    );
+  }
+
+  #enqueue<T>(operation: () => Promise<T>): Promise<T> {
+    const result = this.#lane.then(operation);
+    this.#lane = result.then(
+      () => undefined,
+      () => undefined,
+    );
+    return result;
+  }
+
+  async #performPrepare(
+    draft: ProviderProfileDraft,
+  ): Promise<PreparedProviderSettingsUpdate> {
+    try {
+      const parsedDraft = providerProfileDraftSchema.parse(draft);
+      const profileId = providerProfileIdSchema.parse(
+        parsedDraft.profile_id ?? this.#nextProfileId(),
+      );
+      if (
+        parsedDraft.credential_ref !== undefined &&
+        !(await this.#credentials.configured(parsedDraft.credential_ref))
+      ) {
+        throw invalidSettings();
+      }
+      const profile = providerProfileDraftSchema
+        .required({ profile_id: true })
+        .parse({ ...parsedDraft, profile_id: profileId }) as SafeProviderProfile;
+      const existingIndex = this.#current.profiles.findIndex(
+        (candidate) => candidate.profile_id === profile.profile_id,
+      );
+      const profiles = [...this.#current.profiles];
+      if (existingIndex === -1) {
+        profiles.push(profile);
+      } else {
+        profiles[existingIndex] = profile;
+      }
+      const snapshot = this.#createSnapshot({
+        defaults: updateDefaults(this.#current.defaults, profile),
+        profiles,
+        revision: this.#current.revision + 1,
+        schema_version: 1,
+      });
+      const preparedSettingsId = this.#nextPreparedSettingsId();
+      if (
+        typeof preparedSettingsId !== "string" ||
+        preparedSettingsId.length === 0 ||
+        preparedSettingsId.length > 256
+      ) {
+        throw invalidSettings();
+      }
+      const prepared = Object.freeze({
+        prepared_settings_id: preparedSettingsId,
+        profile,
+        snapshot,
+      });
+      this.#candidate = prepared;
+      return prepared;
+    } catch {
+      throw invalidSettings();
+    }
+  }
+
+  async #performCommit(
+    preparedSettingsId: string,
+  ): Promise<PreparedProviderSettingsUpdate> {
+    const candidate = this.#candidate;
+    if (
+      candidate === undefined ||
+      candidate.prepared_settings_id !== preparedSettingsId
+    ) {
+      throw invalidSettings();
+    }
+    this.#candidate = undefined;
+    try {
+      await this.#file.writeAtomic(encodeSnapshotBody(candidate.snapshot));
+    } catch {
+      throw persistenceFailure();
+    }
+    this.#current = candidate.snapshot;
+    return candidate;
+  }
+}
+
+function createStarterProfile(
+  profileId: ProviderProfileId,
+): SafeProviderProfile {
+  return {
+    adapter: { id: "openai-compatible", version: "1.0.0" },
+    display_name: "OpenAI-compatible Text",
+    enabled: false,
+    limits: {
+      concurrency: 2,
+      connect_timeout_ms: 5_000,
+      first_byte_timeout_ms: 30_000,
+      idle_timeout_ms: 30_000,
+      max_attempts: 3,
+      retry_base_delay_ms: 250,
+      retry_max_delay_ms: 5_000,
+      total_timeout_ms: 60_000,
+    },
+    models: [
+      {
+        adapter: { id: "openai-compatible", version: "1.0.0" },
+        capabilities: ["text"],
+        input_modalities: ["text"],
+        model_id: "gpt-4.1-mini",
+        output_modalities: ["text", "json"],
+        parameter_schema: {},
+        provider_id: "openai-compatible",
+        verified: false,
+        version: "2025-04-14",
+      },
+    ],
+    origin: "https://api.openai.com",
+    profile_id: profileId,
+    provider_id: "openai-compatible",
+    proxy: null,
+  };
+}
+
+function updateDefaults(
+  current: ProviderCapabilityDefaults,
+  profile: SafeProviderProfile,
+): ProviderCapabilityDefaults {
+  const defaults: {
+    -readonly [Key in keyof ProviderCapabilityDefaults]:
+      ProviderCapabilityDefaults[Key];
+  } = { ...current };
+  if (
+    defaults.text?.provider_id === profile.provider_id ||
+    profile.provider_id === "openai-compatible"
+  ) {
+    delete (defaults as { text?: unknown }).text;
+  }
+  const textModels = profile.enabled
+    ? profile.models.filter(
+      (model) => model.verified && model.capabilities.includes("text"),
+    )
+    : [];
+  if (textModels.length === 1) {
+    defaults.text = {
+      model_id: textModels[0]!.model_id,
+      provider_id: textModels[0]!.provider_id,
+    };
+  }
+  return defaults;
+}
+
+function encodeSnapshotBody(snapshot: ProviderConfigSnapshot): Uint8Array {
+  const body: ProviderConfigSnapshotBody = {
+    defaults: snapshot.defaults,
+    profiles: snapshot.profiles,
+    revision: snapshot.revision,
+    schema_version: 1,
+  };
+  return new TextEncoder().encode(JSON.stringify(body));
+}
+
+function invalidSettings(): ProviderSettingsServiceError {
+  return new ProviderSettingsServiceError(
+    "CONFIG_INVALID",
+    "Provider settings are invalid",
+  );
+}
+
+function persistenceFailure(): ProviderSettingsServiceError {
+  return new ProviderSettingsServiceError(
+    "CONFIG_PERSISTENCE_FAILED",
+    "Provider settings persistence failed",
+  );
+}

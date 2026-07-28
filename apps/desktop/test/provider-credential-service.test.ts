@@ -1,0 +1,262 @@
+import { mkdtemp, readFile, rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+
+import { afterEach, beforeEach, describe, expect, it } from "vitest";
+
+import type {
+  CredentialPurpose,
+  CredentialRef,
+  ProviderProfileId,
+} from "@onepix/model-ports";
+
+import { createAtomicFileAdapter } from "../src/main/atomic-file-adapter.js";
+import {
+  CredentialService,
+  type AtomicFileAdapter,
+  type SafeStorageAdapter,
+} from "../src/main/credential-service.js";
+import {
+  PersistentProviderCredentialService,
+  ProviderCredentialServiceError,
+} from "../src/main/provider-credential-service.js";
+
+const PROFILE_ID =
+  "provider_profile_01j00000000000000000000000" as ProviderProfileId;
+const OTHER_PROFILE_ID =
+  "provider_profile_01j00000000000000000000001" as ProviderProfileId;
+const PROVIDER_ID = "openai-compatible";
+const PURPOSE: CredentialPurpose = {
+  authorization: "bearer",
+  kind: "provider-http",
+  profile_id: PROFILE_ID,
+  provider_id: PROVIDER_ID,
+};
+
+class FakeSafeStorage implements SafeStorageAdapter {
+  available = true;
+  corrupt = false;
+  readonly plaintextInputs: string[] = [];
+  private readonly plaintextByCiphertext = new Map<string, string>();
+  private nextCiphertext = 1;
+
+  decryptString(ciphertext: Uint8Array): string {
+    if (this.corrupt) {
+      throw new Error("corrupt provider-secret");
+    }
+    const plaintext = this.plaintextByCiphertext.get(
+      new TextDecoder().decode(ciphertext),
+    );
+    if (plaintext === undefined) {
+      throw new Error("missing provider-secret");
+    }
+    return plaintext;
+  }
+
+  encryptString(plaintext: string): Uint8Array {
+    this.plaintextInputs.push(plaintext);
+    const ciphertext = `opaque-${this.nextCiphertext++}`;
+    this.plaintextByCiphertext.set(ciphertext, plaintext);
+    return new TextEncoder().encode(ciphertext);
+  }
+
+  isEncryptionAvailable(): boolean {
+    return this.available;
+  }
+}
+
+class GateFile implements AtomicFileAdapter {
+  readonly writes: Uint8Array[] = [];
+  value: Uint8Array | undefined;
+  writeGate: Promise<void> | undefined;
+
+  async readAtomic(): Promise<Uint8Array | undefined> {
+    return this.value === undefined ? undefined : new Uint8Array(this.value);
+  }
+
+  async writeAtomic(value: Uint8Array): Promise<void> {
+    this.writes.push(new Uint8Array(value));
+    await this.writeGate;
+    this.value = new Uint8Array(value);
+  }
+}
+
+describe("PersistentProviderCredentialService", () => {
+  let root = "";
+
+  beforeEach(async () => {
+    root = await mkdtemp(join(tmpdir(), "onepix-provider-credentials-"));
+  });
+
+  afterEach(async () => {
+    await rm(root, { force: true, recursive: true });
+  });
+
+  function createService(
+    storage: FakeSafeStorage,
+    ids: string[] = [
+      "credential_01j00000000000000000000000",
+      "credential_01j00000000000000000000001",
+      "credential_01j00000000000000000000002",
+    ],
+    file: AtomicFileAdapter = createAtomicFileAdapter(
+      root,
+      "provider-credentials.bin",
+    ),
+  ): PersistentProviderCredentialService {
+    const credentials = new CredentialService(storage, file);
+    return new PersistentProviderCredentialService(
+      credentials,
+      () => ids.shift() ?? "credential_01j00000000000000000000009",
+    );
+  }
+
+  it("creates immutable refs, retains old records, and resolves fresh copied bytes", async () => {
+    const storage = new FakeSafeStorage();
+    const service = createService(storage);
+
+    const first = await service.set(PROFILE_ID, PROVIDER_ID, "first-secret");
+    const second = await service.set(PROFILE_ID, PROVIDER_ID, "second-secret");
+
+    expect(first).not.toBe(second);
+    const firstBytes = await service.resolve(first, PURPOSE);
+    const firstCopy = await service.resolve(first, PURPOSE);
+    expect(new TextDecoder().decode(firstBytes)).toBe("first-secret");
+    expect(firstCopy).not.toBe(firstBytes);
+    firstBytes.fill(0);
+    expect(new TextDecoder().decode(firstCopy)).toBe("first-secret");
+    expect(await service.configured(second)).toBe(true);
+    expect(JSON.stringify(await service.summary())).not.toMatch(
+      /first-secret|second-secret/,
+    );
+
+    const reconstructed = createService(storage);
+    expect(
+      new TextDecoder().decode(await reconstructed.resolve(first, PURPOSE)),
+    ).toBe("first-secret");
+    expect(await readFile(join(root, "provider-credentials.bin"), "utf8"))
+      .not.toMatch(/first-secret|second-secret/);
+  });
+
+  it("binds refs to exact profile and provider identity", async () => {
+    const service = createService(new FakeSafeStorage());
+    const reference = await service.set(
+      PROFILE_ID,
+      PROVIDER_ID,
+      "provider-secret",
+    );
+
+    await expect(
+      service.resolve(reference, { ...PURPOSE, profile_id: OTHER_PROFILE_ID }),
+    ).rejects.toMatchObject({ code: "CREDENTIAL_INVALID" });
+    await expect(
+      service.resolve(reference, { ...PURPOSE, provider_id: "other" }),
+    ).rejects.toMatchObject({ code: "CREDENTIAL_INVALID" });
+  });
+
+  it("rejects invalid identities, refs, duplicate generated IDs, and exact secret limits", async () => {
+    const service = createService(new FakeSafeStorage(), [
+      "credential_01j00000000000000000000000",
+      "credential_01j00000000000000000000000",
+    ]);
+    const first = await service.set(PROFILE_ID, PROVIDER_ID, "a");
+
+    await expect(service.set(PROFILE_ID, PROVIDER_ID, "")).rejects.toMatchObject({
+      code: "CREDENTIAL_INVALID",
+    });
+    await expect(
+      service.set(PROFILE_ID, PROVIDER_ID, "x".repeat(65_537)),
+    ).rejects.toMatchObject({ code: "CREDENTIAL_INVALID" });
+    await expect(
+      service.set(PROFILE_ID, "INVALID PROVIDER", "secret"),
+    ).rejects.toMatchObject({ code: "CREDENTIAL_INVALID" });
+    await expect(
+      service.set(
+        "bad-profile" as ProviderProfileId,
+        PROVIDER_ID,
+        "secret",
+      ),
+    ).rejects.toMatchObject({ code: "CREDENTIAL_INVALID" });
+    await expect(
+      service.set(PROFILE_ID, PROVIDER_ID, "duplicate"),
+    ).rejects.toMatchObject({ code: "CREDENTIAL_INVALID" });
+    const maximum = await service.set(
+      PROFILE_ID,
+      PROVIDER_ID,
+      "b".repeat(65_536),
+    );
+    expect((await service.resolve(maximum, PURPOSE)).byteLength).toBe(65_536);
+    expect(await service.configured(first)).toBe(true);
+    await expect(
+      service.resolve(
+        "credential_01j00000000000000000000999" as CredentialRef,
+        PURPOSE,
+      ),
+    ).rejects.toMatchObject({ code: "CREDENTIAL_NOT_FOUND" });
+  });
+
+  it("serializes concurrent bundle writes without losing records", async () => {
+    const storage = new FakeSafeStorage();
+    const file = new GateFile();
+    let releaseFirst: (() => void) | undefined;
+    file.writeGate = new Promise<void>((resolve) => {
+      releaseFirst = resolve;
+    });
+    const service = createService(storage, undefined, file);
+
+    const first = service.set(PROFILE_ID, PROVIDER_ID, "first-secret");
+    const second = service.set(PROFILE_ID, PROVIDER_ID, "second-secret");
+    await expect.poll(() => file.writes.length).toBe(1);
+
+    file.writeGate = undefined;
+    releaseFirst?.();
+    const [firstRef, secondRef] = await Promise.all([first, second]);
+    expect(file.writes).toHaveLength(2);
+    expect(
+      new TextDecoder().decode(await service.resolve(firstRef, PURPOSE)),
+    ).toBe("first-secret");
+    expect(
+      new TextDecoder().decode(await service.resolve(secondRef, PURPOSE)),
+    ).toBe("second-secret");
+  });
+
+  it("sanitizes unavailable encryption and corrupt bundle failures", async () => {
+    const storage = new FakeSafeStorage();
+    storage.available = false;
+    const unavailable = createService(storage);
+
+    await expect(
+      unavailable.set(PROFILE_ID, PROVIDER_ID, "provider-secret"),
+    ).rejects.toEqual(
+      new ProviderCredentialServiceError(
+        "CREDENTIAL_ENCRYPTION_UNAVAILABLE",
+        "Provider credential operation failed",
+      ),
+    );
+
+    storage.available = true;
+    const service = createService(storage);
+    const reference = await service.set(
+      PROFILE_ID,
+      PROVIDER_ID,
+      "provider-secret",
+    );
+    const reconstructed = createService(storage);
+    storage.corrupt = true;
+    await expect(service.resolve(reference, PURPOSE)).rejects.toMatchObject({
+      code: "CREDENTIAL_PERSISTENCE_FAILED",
+      message: "Provider credential operation failed",
+    });
+    await expect(service.summary()).rejects.toMatchObject({
+      code: "CREDENTIAL_PERSISTENCE_FAILED",
+      message: "Provider credential operation failed",
+    });
+    await expect(reconstructed.summary()).rejects.toMatchObject({
+      code: "CREDENTIAL_PERSISTENCE_FAILED",
+      message: "Provider credential operation failed",
+    });
+    await expect(service.resolve(reference, PURPOSE)).rejects.not.toThrow(
+      /provider-secret|onepix-provider-credentials/,
+    );
+  });
+});

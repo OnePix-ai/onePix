@@ -1,0 +1,331 @@
+import { mkdtemp, readFile, rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+
+import { afterEach, beforeEach, describe, expect, it } from "vitest";
+
+import {
+  type CredentialRef,
+  type ProviderConfigSnapshotBody,
+  type ProviderProfileDraft,
+  type ProviderProfileId,
+} from "@onepix/model-ports";
+import { createProviderConfigSnapshot } from "@onepix/provider-adapters";
+
+import { createAtomicFileAdapter } from "../src/main/atomic-file-adapter.js";
+import type { AtomicFileAdapter } from "../src/main/credential-service.js";
+import {
+  PersistentProviderSettingsService,
+  ProviderSettingsServiceError,
+} from "../src/main/provider-settings-service.js";
+
+const PROFILE_ID =
+  "provider_profile_01j00000000000000000000000" as ProviderProfileId;
+const CREDENTIAL_REF =
+  "credential_01j00000000000000000000000" as CredentialRef;
+const LIMITS = {
+  concurrency: 2,
+  connect_timeout_ms: 5_000,
+  first_byte_timeout_ms: 30_000,
+  idle_timeout_ms: 30_000,
+  max_attempts: 3,
+  retry_base_delay_ms: 250,
+  retry_max_delay_ms: 5_000,
+  total_timeout_ms: 60_000,
+};
+const MODEL = {
+  adapter: { id: "openai-compatible", version: "1.0.0" },
+  capabilities: ["text"] as const,
+  input_modalities: ["text"] as const,
+  model_id: "gpt-4.1-mini",
+  output_modalities: ["text", "json"] as const,
+  parameter_schema: {},
+  provider_id: "openai-compatible",
+  verified: true,
+  version: "2025-04-14",
+};
+
+class CredentialIndex {
+  readonly checks: CredentialRef[] = [];
+  configuredRefs = new Set<CredentialRef>([CREDENTIAL_REF]);
+  gate: Promise<void> | undefined;
+
+  async configured(reference: CredentialRef): Promise<boolean> {
+    this.checks.push(reference);
+    await this.gate;
+    return this.configuredRefs.has(reference);
+  }
+}
+
+class GateFile implements AtomicFileAdapter {
+  readonly writes: Uint8Array[] = [];
+  value: Uint8Array | undefined;
+  writeError: Error | undefined;
+  writeGate: Promise<void> | undefined;
+
+  async readAtomic(): Promise<Uint8Array | undefined> {
+    return this.value === undefined ? undefined : new Uint8Array(this.value);
+  }
+
+  async writeAtomic(value: Uint8Array): Promise<void> {
+    this.writes.push(new Uint8Array(value));
+    await this.writeGate;
+    if (this.writeError !== undefined) {
+      throw this.writeError;
+    }
+    this.value = new Uint8Array(value);
+  }
+}
+
+describe("PersistentProviderSettingsService", () => {
+  let root = "";
+  let preparedSequence = 0;
+
+  beforeEach(async () => {
+    root = await mkdtemp(join(tmpdir(), "onepix-provider-settings-"));
+    preparedSequence = 0;
+  });
+
+  afterEach(async () => {
+    await rm(root, { force: true, recursive: true });
+  });
+
+  function draft(
+    overrides: Partial<ProviderProfileDraft> = {},
+  ): ProviderProfileDraft {
+    return {
+      adapter: { id: "openai-compatible", version: "1.0.0" },
+      credential_ref: CREDENTIAL_REF,
+      display_name: "OpenAI-compatible Text",
+      enabled: true,
+      limits: LIMITS,
+      models: [MODEL],
+      origin: "https://api.example",
+      profile_id: PROFILE_ID,
+      provider_id: "openai-compatible",
+      proxy: null,
+      ...overrides,
+    };
+  }
+
+  async function createService(
+    credentials = new CredentialIndex(),
+    file: AtomicFileAdapter = createAtomicFileAdapter(root, "providers.json"),
+  ): Promise<PersistentProviderSettingsService> {
+    return PersistentProviderSettingsService.create({
+      createSnapshot: createProviderConfigSnapshot,
+      credentials,
+      file,
+      nextPreparedSettingsId: () =>
+        `prepared_provider_settings_${++preparedSequence}`,
+      nextProfileId: () => PROFILE_ID,
+    });
+  }
+
+  it("creates and durably persists one disabled starter profile without credentials, defaults, or network work", async () => {
+    const credentials = new CredentialIndex();
+    const service = await createService(credentials);
+
+    expect(service.current()).toMatchObject({
+      defaults: {},
+      profiles: [
+        {
+          display_name: "OpenAI-compatible Text",
+          enabled: false,
+          profile_id: PROFILE_ID,
+          provider_id: "openai-compatible",
+        },
+      ],
+      revision: 0,
+      schema_version: 1,
+    });
+    expect(service.current().profiles[0]).not.toHaveProperty("credential_ref");
+    expect(credentials.checks).toEqual([]);
+    const persisted = JSON.parse(
+      await readFile(join(root, "providers.json"), "utf8"),
+    ) as ProviderConfigSnapshotBody;
+    expect(persisted).not.toHaveProperty("snapshot_id");
+    expect(persisted.defaults).toEqual({});
+  });
+
+  it("prepares a canonical monotonic snapshot without persisting or publishing it", async () => {
+    const service = await createService();
+    const before = await readFile(join(root, "providers.json"), "utf8");
+
+    const prepared = await service.prepareUpsert(draft());
+
+    expect(service.current().revision).toBe(0);
+    expect(await readFile(join(root, "providers.json"), "utf8")).toBe(before);
+    expect(prepared.profile).toMatchObject({
+      credential_ref: CREDENTIAL_REF,
+      enabled: true,
+      profile_id: PROFILE_ID,
+    });
+    expect(prepared.snapshot).toEqual(
+      createProviderConfigSnapshot({
+        defaults: {
+          text: {
+            model_id: MODEL.model_id,
+            provider_id: MODEL.provider_id,
+          },
+        },
+        profiles: [prepared.profile],
+        revision: 1,
+        schema_version: 1,
+      }),
+    );
+  });
+
+  it("commits the safe body before publishing and reconstructs the canonical identity", async () => {
+    const file = new GateFile();
+    const service = await createService(new CredentialIndex(), file);
+    const prepared = await service.prepareUpsert(draft());
+    let releaseWrite: (() => void) | undefined;
+    file.writeGate = new Promise<void>((resolve) => {
+      releaseWrite = resolve;
+    });
+
+    const committing = service.commitPrepared(
+      prepared.prepared_settings_id,
+    );
+    await Promise.resolve();
+    expect(service.current().revision).toBe(0);
+    expect(file.writes).toHaveLength(2);
+    const pendingBody = JSON.parse(
+      new TextDecoder().decode(file.writes[1]),
+    ) as Record<string, unknown>;
+    expect(pendingBody).not.toHaveProperty("snapshot_id");
+    expect(JSON.stringify(pendingBody)).not.toContain("secret");
+
+    releaseWrite?.();
+    await expect(committing).resolves.toEqual(prepared);
+    expect(service.current()).toEqual(prepared.snapshot);
+
+    const reconstructed = await PersistentProviderSettingsService.create({
+      createSnapshot: createProviderConfigSnapshot,
+      credentials: new CredentialIndex(),
+      file,
+      nextPreparedSettingsId: () => "prepared_provider_settings_rebuilt",
+      nextProfileId: () => PROFILE_ID,
+    });
+    expect(reconstructed.current()).toEqual(prepared.snapshot);
+  });
+
+  it("discards, supersedes, and consumes the one bounded opaque candidate exactly once", async () => {
+    const service = await createService();
+    const discarded = await service.prepareUpsert(
+      draft({ display_name: "Discarded" }),
+    );
+    service.discardPrepared(discarded.prepared_settings_id);
+    await expect(
+      service.commitPrepared(discarded.prepared_settings_id),
+    ).rejects.toEqual(
+      new ProviderSettingsServiceError("CONFIG_INVALID", "Provider settings are invalid"),
+    );
+    expect(service.current().profiles[0]?.display_name).toBe(
+      "OpenAI-compatible Text",
+    );
+
+    const superseded = await service.prepareUpsert(
+      draft({ display_name: "Superseded" }),
+    );
+    const current = await service.prepareUpsert(
+      draft({ display_name: "Current candidate" }),
+    );
+    await expect(
+      service.commitPrepared(superseded.prepared_settings_id),
+    ).rejects.toMatchObject({ code: "CONFIG_INVALID" });
+    await service.commitPrepared(current.prepared_settings_id);
+    await expect(
+      service.commitPrepared(current.prepared_settings_id),
+    ).rejects.toMatchObject({ code: "CONFIG_INVALID" });
+  });
+
+  it("preserves current state when the atomic commit fails", async () => {
+    const file = new GateFile();
+    const service = await createService(new CredentialIndex(), file);
+    const initial = service.current();
+    const prepared = await service.prepareUpsert(draft());
+    file.writeError = new Error(
+      "/private/providers.json provider-secret must not escape",
+    );
+
+    await expect(
+      service.commitPrepared(prepared.prepared_settings_id),
+    ).rejects.toMatchObject({
+      code: "CONFIG_PERSISTENCE_FAILED",
+      message: "Provider settings persistence failed",
+    });
+    expect(service.current()).toEqual(initial);
+    await expect(
+      service.commitPrepared(prepared.prepared_settings_id),
+    ).rejects.toMatchObject({ code: "CONFIG_INVALID" });
+  });
+
+  it("validates credentials, exact origins, proxy userinfo, and model identity", async () => {
+    const credentials = new CredentialIndex();
+    credentials.configuredRefs.clear();
+    const service = await createService(credentials);
+
+    await expect(service.prepareUpsert(draft())).rejects.toMatchObject({
+      code: "CONFIG_INVALID",
+    });
+    credentials.configuredRefs.add(CREDENTIAL_REF);
+    for (const origin of [
+      "http://api.example",
+      "https://user:pass@api.example",
+      "https://api.example/v1",
+      "https://api.example?query=1",
+      "https://api.example/#hash",
+    ]) {
+      await expect(
+        service.prepareUpsert(draft({ origin })),
+      ).rejects.toMatchObject({ code: "CONFIG_INVALID" });
+    }
+    await expect(
+      service.prepareUpsert(
+        draft({ proxy: { origin: "https://user:pass@proxy.example" } }),
+      ),
+    ).rejects.toMatchObject({ code: "CONFIG_INVALID" });
+    await expect(
+      service.prepareUpsert(
+        draft({
+          models: [{ ...MODEL, provider_id: "other-provider" }],
+        }),
+      ),
+    ).rejects.toMatchObject({ code: "CONFIG_INVALID" });
+    await expect(
+      service.prepareUpsert({
+        ...draft(),
+        api_key: "provider-secret",
+      } as ProviderProfileDraft),
+    ).rejects.toMatchObject({ code: "CONFIG_INVALID" });
+    expect(await readFile(join(root, "providers.json"), "utf8")).not.toContain(
+      "provider-secret",
+    );
+  });
+
+  it("serializes preparation and commit around credential validation", async () => {
+    const credentials = new CredentialIndex();
+    let releaseCredential: (() => void) | undefined;
+    credentials.gate = new Promise<void>((resolve) => {
+      releaseCredential = resolve;
+    });
+    const service = await createService(credentials);
+
+    const first = service.prepareUpsert(draft({ display_name: "First" }));
+    const second = service.prepareUpsert(draft({ display_name: "Second" }));
+    await Promise.resolve();
+    expect(credentials.checks).toEqual([CREDENTIAL_REF]);
+
+    credentials.gate = undefined;
+    releaseCredential?.();
+    const [firstPrepared, secondPrepared] = await Promise.all([first, second]);
+    expect(credentials.checks).toEqual([CREDENTIAL_REF, CREDENTIAL_REF]);
+    await expect(
+      service.commitPrepared(firstPrepared.prepared_settings_id),
+    ).rejects.toMatchObject({ code: "CONFIG_INVALID" });
+    await service.commitPrepared(secondPrepared.prepared_settings_id);
+    expect(service.current().revision).toBe(1);
+  });
+});

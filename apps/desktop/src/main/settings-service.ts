@@ -3,12 +3,7 @@ import { sanitizeSettingsForRenderer } from "../shared/settings-sanitizer.js";
 
 const API_KEY = "api_key";
 const API_KEY_CONFIGURED = "api_key_configured";
-const MAX_API_KEY_LENGTH = 65_536;
-
-interface CredentialStore {
-  load(): Promise<string | undefined>;
-  save(plaintext: string): Promise<void>;
-}
+const PROVIDER_URL = "provider_url";
 
 export class SettingsServiceError extends Error {
   readonly code: string;
@@ -21,23 +16,19 @@ export class SettingsServiceError extends Error {
 }
 
 export class PersistentSettingsService {
-  readonly #credentialStore: CredentialStore;
   readonly #settingsFile: AtomicFileAdapter;
   #writes: Promise<void> = Promise.resolve();
 
-  constructor(settingsFile: AtomicFileAdapter, credentialStore: CredentialStore) {
+  constructor(settingsFile: AtomicFileAdapter) {
     this.#settingsFile = settingsFile;
-    this.#credentialStore = credentialStore;
   }
 
   async get(): Promise<Record<string, unknown>> {
     await this.#writes;
     try {
       const ordinary = await this.#loadOrdinarySettings();
-      return {
-        ...ordinary,
-        [API_KEY_CONFIGURED]: await this.#hasApiKey(),
-      };
+      delete ordinary[PROVIDER_URL];
+      return ordinary;
     } catch (error) {
       if (error instanceof SettingsServiceError) {
         throw error;
@@ -55,27 +46,31 @@ export class PersistentSettingsService {
     return operation;
   }
 
+  async readLegacyProviderSettings(): Promise<Record<string, unknown>> {
+    await this.#writes;
+    try {
+      const ordinary = await this.#loadOrdinarySettings();
+      const providerUrl = ordinary[PROVIDER_URL];
+      return typeof providerUrl === "string"
+        ? { [PROVIDER_URL]: providerUrl }
+        : {};
+    } catch (error) {
+      if (error instanceof SettingsServiceError) {
+        throw error;
+      }
+      throw persistenceFailure();
+    }
+  }
+
   async #performUpdate(value: unknown): Promise<Record<string, unknown>> {
     if (!isPlainRecord(value)) {
       throw invalidSettings();
     }
 
-    let apiKey: string | undefined;
-    if (Object.prototype.hasOwnProperty.call(value, API_KEY)) {
-      const candidate = value[API_KEY];
-      if (
-        typeof candidate !== "string" ||
-        candidate.length === 0 ||
-        candidate.length > MAX_API_KEY_LENGTH
-      ) {
-        throw invalidSettings();
-      }
-      apiKey = candidate;
-    }
-
     const candidateOrdinary = { ...value };
     delete candidateOrdinary[API_KEY];
     delete candidateOrdinary[API_KEY_CONFIGURED];
+    delete candidateOrdinary[PROVIDER_URL];
     const sanitized = sanitizeSettingsForRenderer(candidateOrdinary);
     if (!isPlainRecord(sanitized)) {
       throw invalidSettings();
@@ -89,36 +84,13 @@ export class PersistentSettingsService {
     }
 
     try {
-      if (apiKey !== undefined) {
-        await this.#credentialStore.save(JSON.stringify({ [API_KEY]: apiKey }));
-      }
       await this.#settingsFile.writeAtomic(encoded);
-      return {
-        ...sanitized,
-        [API_KEY_CONFIGURED]: apiKey !== undefined || (await this.#hasApiKey()),
-      };
+      return sanitized;
     } catch (error) {
       if (error instanceof SettingsServiceError) {
         throw error;
       }
       throw persistenceFailure();
-    }
-  }
-
-  async #hasApiKey(): Promise<boolean> {
-    const serialized = await this.#credentialStore.load();
-    if (serialized === undefined) {
-      return false;
-    }
-    try {
-      const parsed: unknown = JSON.parse(serialized);
-      return (
-        isPlainRecord(parsed) &&
-        typeof parsed[API_KEY] === "string" &&
-        parsed[API_KEY].length > 0
-      );
-    } catch {
-      return false;
     }
   }
 
@@ -138,6 +110,7 @@ export class PersistentSettingsService {
       throw persistenceFailure();
     }
     delete sanitized[API_KEY_CONFIGURED];
+    delete sanitized[API_KEY];
     return sanitized;
   }
 }

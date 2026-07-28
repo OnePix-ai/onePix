@@ -4,6 +4,7 @@ import { mkdir } from "node:fs/promises";
 import { join, normalize } from "node:path";
 
 import { standardInputSchema } from "@onepix/application";
+import { createProviderConfigSnapshot } from "@onepix/provider-adapters";
 import {
   productIdentity,
   utilityCommandSchema,
@@ -91,6 +92,9 @@ import {
   trustedAppUrl,
 } from "./security-policy.js";
 import { PersistentSettingsService } from "./settings-service.js";
+import { PersistentProviderCredentialService } from "./provider-credential-service.js";
+import { migrateLegacyProviderSettings } from "./provider-settings-migration.js";
+import { PersistentProviderSettingsService } from "./provider-settings-service.js";
 import { UtilitySupervisor } from "./utility-supervisor.js";
 import { createNavigationRestoreController } from "./navigation-restore.js";
 import { createLogger } from "../shared/logging.js";
@@ -374,16 +378,42 @@ async function bootstrap(): Promise<void> {
   }
 
   const ipcAdapter = new ElectronIpcMainAdapter(ipcMain);
-  const credentialService = new CredentialService(
-    {
-      decryptString: (ciphertext) =>
-        safeStorage.decryptString(Buffer.from(ciphertext)),
-      encryptString: (plaintext) =>
-        new Uint8Array(safeStorage.encryptString(plaintext)),
-      isEncryptionAvailable: () => safeStorage.isEncryptionAvailable(),
-    },
+  const safeStorageAdapter = {
+    decryptString: (ciphertext: Uint8Array) =>
+      safeStorage.decryptString(Buffer.from(ciphertext)),
+    encryptString: (plaintext: string) =>
+      new Uint8Array(safeStorage.encryptString(plaintext)),
+    isEncryptionAvailable: () => safeStorage.isEncryptionAvailable(),
+  };
+  const legacyCredentialService = new CredentialService(
+    safeStorageAdapter,
     createAtomicFileAdapter(userDataRoot, "credentials.bin"),
   );
+  const providerCredentials = new PersistentProviderCredentialService(
+    new CredentialService(
+      safeStorageAdapter,
+      createAtomicFileAdapter(userDataRoot, "provider-credentials.bin"),
+    ),
+    () => `credential_${randomUUID().replaceAll("-", "").slice(0, 26)}`,
+  );
+  const ordinarySettings = new PersistentSettingsService(
+    createAtomicFileAdapter(userDataRoot, "settings.json"),
+  );
+  const providerSettings = await PersistentProviderSettingsService.create({
+    createSnapshot: createProviderConfigSnapshot,
+    credentials: providerCredentials,
+    file: createAtomicFileAdapter(userDataRoot, "providers.json"),
+    nextPreparedSettingsId: () =>
+      `prepared_provider_settings_${randomUUID()}`,
+    nextProfileId: () =>
+      `provider_profile_${randomUUID().replaceAll("-", "").slice(0, 26)}`,
+  });
+  await migrateLegacyProviderSettings({
+    credentials: providerCredentials,
+    legacyCredentials: legacyCredentialService,
+    ordinarySettings,
+    providers: providerSettings,
+  });
   const ipcDependencies: IpcHandlerDependencies = {
     appOrigin: trustedAppOrigin,
     clock: { now: () => new Date() },
@@ -395,10 +425,7 @@ async function bootstrap(): Promise<void> {
     previewAccess,
     resourceImport,
     senderLifecycle: createElectronSenderLifecycleAdapter(),
-    settingsService: new PersistentSettingsService(
-      createAtomicFileAdapter(userDataRoot, "settings.json"),
-      credentialService,
-    ),
+    settingsService: ordinarySettings,
     templateCatalog,
     timer: {
       clearTimeout: (handle) => clearTimeout(handle as NodeJS.Timeout),
