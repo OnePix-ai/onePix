@@ -21,6 +21,8 @@ const MAX_FIXTURE_INDIVIDUAL_BINARY_BYTES = 1024 * 1024;
 const MAX_FIXTURE_BINARY_BYTES = 8 * 1024 * 1024;
 const MAX_FIXTURE_JSON_BYTES = 1024 * 1024;
 const MAX_FIXTURE_RESPONSE_BYTES = 8 * 1024 * 1024;
+const MAX_FIXTURE_GRAPH_ITEMS = 40_000;
+const MAX_FIXTURE_RECORD_PROPERTIES = 1_024;
 const MAX_PROVIDER_REQUEST_BODY_BYTES = 1024 * 1024;
 const REQUEST_READ_DEADLINE_MS = 100;
 
@@ -272,8 +274,9 @@ export async function startProviderFixtureServer(script: ProviderFixtureScript):
 
 function parseScript(script: ProviderFixtureScript): Map<string, RuntimeResponse[]> {
   try {
-    preflightScript(script);
-    const parsed = scriptSchema.safeParse(script);
+    const snapshot = cloneScriptGraph(script);
+    preflightScript(snapshot);
+    const parsed = scriptSchema.safeParse(snapshot);
     if (!parsed.success) throw new TypeError("Provider fixture script is invalid");
     const routes = new Map<string, RuntimeResponse[]>();
     for (const route of parsed.data.routes) {
@@ -284,6 +287,71 @@ function parseScript(script: ProviderFixtureScript): Map<string, RuntimeResponse
     return routes;
   } catch {
     throw new TypeError("Provider fixture script is invalid");
+  }
+}
+
+function cloneScriptGraph(script: unknown): unknown {
+  const ancestors = new Set<object>();
+  let items = 0;
+  return clone(script);
+
+  function clone(value: unknown): unknown {
+    if (value === null || typeof value === "boolean" || typeof value === "number" || typeof value === "string") {
+      return value;
+    }
+    if (value instanceof Uint8Array) return Buffer.from(value);
+    if (typeof value !== "object" || value === null || ancestors.has(value)) {
+      throw new TypeError("Provider fixture script is invalid");
+    }
+    if (Array.isArray(value)) return cloneArray(value);
+    return cloneRecord(value);
+  }
+
+  function cloneArray(value: unknown[]): unknown[] {
+    if (Object.getPrototypeOf(value) !== Array.prototype || Object.getOwnPropertySymbols(value).length !== 0) {
+      throw new TypeError("Provider fixture script is invalid");
+    }
+    const length = arrayLength(value);
+    if (length > MAX_FIXTURE_GRAPH_ITEMS || Object.getOwnPropertyNames(value).length !== length + 1) {
+      throw new TypeError("Provider fixture script is invalid");
+    }
+    ancestors.add(value);
+    const snapshot = new Array<unknown>(length);
+    for (let index = 0; index < length; index += 1) {
+      consumeItem();
+      const descriptor = Object.getOwnPropertyDescriptor(value, String(index));
+      if (descriptor === undefined || !descriptor.enumerable || !("value" in descriptor)) {
+        throw new TypeError("Provider fixture script is invalid");
+      }
+      snapshot[index] = clone(descriptor.value);
+    }
+    ancestors.delete(value);
+    return snapshot;
+  }
+
+  function cloneRecord(value: object): Record<string, unknown> {
+    if (!isPlainRecord(value) || Object.getOwnPropertySymbols(value).length !== 0) {
+      throw new TypeError("Provider fixture script is invalid");
+    }
+    const names = Object.getOwnPropertyNames(value);
+    if (names.length > MAX_FIXTURE_RECORD_PROPERTIES) throw new TypeError("Provider fixture script is invalid");
+    ancestors.add(value);
+    const snapshot = Object.create(null) as Record<string, unknown>;
+    for (const name of names) {
+      consumeItem();
+      const descriptor = Object.getOwnPropertyDescriptor(value, name);
+      if (descriptor === undefined || !descriptor.enumerable || !("value" in descriptor)) {
+        throw new TypeError("Provider fixture script is invalid");
+      }
+      snapshot[name] = clone(descriptor.value);
+    }
+    ancestors.delete(value);
+    return snapshot;
+  }
+
+  function consumeItem(): void {
+    items += 1;
+    if (items > MAX_FIXTURE_GRAPH_ITEMS) throw new TypeError("Provider fixture script is invalid");
   }
 }
 
@@ -325,16 +393,22 @@ function preflightScript(script: unknown): void {
 
 function assertHeadersWithinBounds(value: unknown): void {
   if (value === undefined) return;
-  if (!isRecord(value)) throw new TypeError("Provider fixture script is invalid");
+  const headers = enumerableDataEntries(value);
   let count = 0;
   let bytes = 0;
-  for (const name in value) {
-    if (!Object.hasOwn(value, name)) continue;
+  for (const [name, headerValue] of headers) {
     count += 1;
-    if (count > MAX_FIXTURE_HEADERS || typeof value[name] !== "string") {
+    if (
+      count > MAX_FIXTURE_HEADERS ||
+      name.length > 256 ||
+      !/^[!#$%&'*+.^_`|~0-9A-Za-z-]+$/u.test(name) ||
+      typeof headerValue !== "string" ||
+      headerValue.length > 8_192 ||
+      /[\r\n]/u.test(headerValue)
+    ) {
       throw new TypeError("Provider fixture script is invalid");
     }
-    bytes = checkedAdd(bytes, Buffer.byteLength(name) + Buffer.byteLength(value[name]), MAX_FIXTURE_HEADER_BYTES);
+    bytes = checkedAdd(bytes, Buffer.byteLength(name) + Buffer.byteLength(headerValue), MAX_FIXTURE_HEADER_BYTES);
   }
 }
 
@@ -384,14 +458,11 @@ function jsonByteLength(value: unknown): number {
         throw new TypeError("Provider fixture script is invalid");
     }
     if (seen.has(entry)) throw new TypeError("Provider fixture script is invalid");
-    const prototype = Object.getPrototypeOf(entry);
-    if (prototype !== Object.prototype && prototype !== null && !Array.isArray(entry)) {
-      throw new TypeError("Provider fixture script is invalid");
-    }
+    if (entry instanceof Uint8Array) throw new TypeError("Provider fixture script is invalid");
     seen.add(entry);
     if (Array.isArray(entry)) {
       add(2);
-      for (const [index, child] of entry.entries()) {
+      for (const [index, child] of denseArrayValues(entry).entries()) {
         if (index > 0) add(1);
         visit(child);
       }
@@ -400,17 +471,12 @@ function jsonByteLength(value: unknown): number {
     }
     add(2);
     let first = true;
-    for (const key in entry) {
-      if (!Object.hasOwn(entry, key)) continue;
-      const descriptor = Object.getOwnPropertyDescriptor(entry, key);
-      if (descriptor === undefined || !descriptor.enumerable || !("value" in descriptor)) {
-        throw new TypeError("Provider fixture script is invalid");
-      }
+    for (const [key, child] of enumerableDataEntries(entry)) {
       if (!first) add(1);
       first = false;
       add(jsonStringByteLength(key));
       add(1);
-      visit(descriptor.value);
+      visit(child);
     }
     seen.delete(entry);
   }
@@ -449,10 +515,8 @@ function snapshotResponse(response: z.infer<typeof responseSchema>): RuntimeResp
   const headers = snapshotHeaders(response.headers, "json" in response);
   const delayHeadersMs = response.delay_headers_ms ?? 0;
   if ("json" in response) {
-    const encoded = JSON.stringify(response.json);
-    if (typeof encoded !== "string") throw new TypeError("JSON response cannot be encoded");
     return Object.freeze({
-      body: Buffer.from(encoded),
+      body: encodeJson(response.json),
       delayHeadersMs,
       headers,
       kind: "body",
@@ -480,6 +544,93 @@ function snapshotResponse(response: z.infer<typeof responseSchema>): RuntimeResp
     stallBody: response.stall_body ?? false,
     status: response.status,
   });
+}
+
+function encodeJson(value: unknown): Uint8Array {
+  const chunks: string[] = [];
+  const seen = new Set<object>();
+  let bytes = 0;
+  write(value);
+  return Buffer.from(chunks.join(""));
+
+  function append(value: string, byteLength: number): void {
+    bytes = checkedAdd(bytes, byteLength, MAX_FIXTURE_JSON_BYTES);
+    chunks.push(value);
+  }
+
+  function write(entry: unknown): void {
+    if (entry === null) {
+      append("null", 4);
+      return;
+    }
+    switch (typeof entry) {
+      case "boolean":
+        append(entry ? "true" : "false", entry ? 4 : 5);
+        return;
+      case "number": {
+        if (!Number.isFinite(entry)) throw new TypeError("Provider fixture script is invalid");
+        const encoded = Object.is(entry, -0) ? "0" : String(entry);
+        append(encoded, encoded.length);
+        return;
+      }
+      case "string":
+        append(encodeJsonString(entry), jsonStringByteLength(entry));
+        return;
+      case "object":
+        break;
+      default:
+        throw new TypeError("Provider fixture script is invalid");
+    }
+    if (entry instanceof Uint8Array || seen.has(entry)) throw new TypeError("Provider fixture script is invalid");
+    seen.add(entry);
+    if (Array.isArray(entry)) {
+      append("[", 1);
+      for (const [index, child] of denseArrayValues(entry).entries()) {
+        if (index > 0) append(",", 1);
+        write(child);
+      }
+      append("]", 1);
+      seen.delete(entry);
+      return;
+    }
+    append("{", 1);
+    let first = true;
+    for (const [key, child] of enumerableDataEntries(entry)) {
+      if (!first) append(",", 1);
+      first = false;
+      append(encodeJsonString(key), jsonStringByteLength(key));
+      append(":", 1);
+      write(child);
+    }
+    append("}", 1);
+    seen.delete(entry);
+  }
+}
+
+function encodeJsonString(value: string): string {
+  const chunks = ["\""];
+  for (let index = 0; index < value.length; index += 1) {
+    const code = value.charCodeAt(index);
+    if (code === 0x22) chunks.push("\\\"");
+    else if (code === 0x5c) chunks.push("\\\\");
+    else if (code === 0x08) chunks.push("\\b");
+    else if (code === 0x09) chunks.push("\\t");
+    else if (code === 0x0a) chunks.push("\\n");
+    else if (code === 0x0c) chunks.push("\\f");
+    else if (code === 0x0d) chunks.push("\\r");
+    else if (code < 0x20) chunks.push(`\\u${code.toString(16).padStart(4, "0")}`);
+    else if (code >= 0xd800 && code <= 0xdfff) {
+      const next = value.charCodeAt(index + 1);
+      if (code <= 0xdbff && next >= 0xdc00 && next <= 0xdfff) {
+        chunks.push(value.slice(index, index + 2));
+        index += 1;
+      } else {
+        chunks.push(`\\u${code.toString(16).padStart(4, "0")}`);
+      }
+    } else chunks.push(String.fromCharCode(code));
+  }
+  chunks.push("\"");
+  return chunks.join("");
 }
 
 function snapshotHeaders(headers: Record<string, string> | undefined, json: boolean): Readonly<Record<string, string>> {
@@ -599,7 +750,65 @@ function canonicalExactPath(value: string | undefined): string | undefined {
 }
 
 function isRecord(value: unknown): value is Record<string, unknown> {
-  return typeof value === "object" && value !== null && !Array.isArray(value);
+  return isPlainRecord(value);
+}
+
+function isPlainRecord(value: unknown): value is Record<string, unknown> {
+  if (typeof value !== "object" || value === null || Array.isArray(value) || value instanceof Uint8Array) {
+    return false;
+  }
+  const prototype = Object.getPrototypeOf(value);
+  return prototype === Object.prototype || prototype === null;
+}
+
+function enumerableDataEntries(value: unknown): readonly (readonly [string, unknown])[] {
+  if (!isPlainRecord(value) || Object.getOwnPropertySymbols(value).length !== 0) {
+    throw new TypeError("Provider fixture script is invalid");
+  }
+  const names = Object.getOwnPropertyNames(value);
+  if (names.length > MAX_FIXTURE_RECORD_PROPERTIES) throw new TypeError("Provider fixture script is invalid");
+  const entries: Array<readonly [string, unknown]> = [];
+  for (const name of names) {
+    const descriptor = Object.getOwnPropertyDescriptor(value, name);
+    if (descriptor === undefined || !descriptor.enumerable || !("value" in descriptor)) {
+      throw new TypeError("Provider fixture script is invalid");
+    }
+    entries.push([name, descriptor.value]);
+  }
+  return entries;
+}
+
+function denseArrayValues(value: unknown[]): readonly unknown[] {
+  if (Object.getPrototypeOf(value) !== Array.prototype || Object.getOwnPropertySymbols(value).length !== 0) {
+    throw new TypeError("Provider fixture script is invalid");
+  }
+  const length = arrayLength(value);
+  if (length > MAX_FIXTURE_GRAPH_ITEMS || Object.getOwnPropertyNames(value).length !== length + 1) {
+    throw new TypeError("Provider fixture script is invalid");
+  }
+  const entries: unknown[] = [];
+  for (let index = 0; index < length; index += 1) {
+    const descriptor = Object.getOwnPropertyDescriptor(value, String(index));
+    if (descriptor === undefined || !descriptor.enumerable || !("value" in descriptor)) {
+      throw new TypeError("Provider fixture script is invalid");
+    }
+    entries.push(descriptor.value);
+  }
+  return entries;
+}
+
+function arrayLength(value: unknown[]): number {
+  const descriptor = Object.getOwnPropertyDescriptor(value, "length");
+  if (
+    descriptor === undefined ||
+    descriptor.enumerable ||
+    !("value" in descriptor) ||
+    !Number.isSafeInteger(descriptor.value) ||
+    descriptor.value < 0
+  ) {
+    throw new TypeError("Provider fixture script is invalid");
+  }
+  return descriptor.value;
 }
 
 function routeKey(method: string, path: string): string {

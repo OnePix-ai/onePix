@@ -2,7 +2,7 @@ import { once } from "node:events";
 import { request as httpRequest, type IncomingMessage } from "node:http";
 import { setTimeout as delay } from "node:timers/promises";
 
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 
 import * as publicTesting from "../src/index.js";
 import {
@@ -19,6 +19,7 @@ afterEach(async () => {
     await server.close();
     openServers.delete(server);
   }));
+  vi.restoreAllMocks();
 });
 
 describe("scripted provider fixture server", () => {
@@ -456,6 +457,103 @@ describe("scripted provider fixture server", () => {
     expect(server.requests().every((entry) => entry.body_size <= 1024 * 1024)).toBe(true);
     openServers.delete(server);
   });
+
+  it("rejects record and array getters before any script value access", async () => {
+    let recordGetterCalls = 0;
+    const recordScript = {};
+    Object.defineProperty(recordScript, "routes", {
+      enumerable: true,
+      get() {
+        recordGetterCalls += 1;
+        return [];
+      },
+    });
+    let arrayGetterCalls = 0;
+    const routes: unknown[] = [];
+    Object.defineProperty(routes, "0", {
+      enumerable: true,
+      get() {
+        arrayGetterCalls += 1;
+        return { method: "GET", path: "/getter", responses: [{ close_before_headers: true }] };
+      },
+    });
+    const arrayScript = { routes };
+
+    await expect(startProviderFixtureServer(recordScript as never)).rejects.toThrow("Provider fixture script is invalid");
+    await expect(startProviderFixtureServer(arrayScript as never)).rejects.toThrow("Provider fixture script is invalid");
+    expect(recordGetterCalls).toBe(0);
+    expect(arrayGetterCalls).toBe(0);
+  });
+
+  it("rejects record and array toJSON hooks without invoking them", async () => {
+    let recordToJsonCalls = 0;
+    const recordJson = { value: "safe" };
+    Object.defineProperty(recordJson, "toJSON", {
+      enumerable: false,
+      value() {
+        recordToJsonCalls += 1;
+        return "fixture-secret";
+      },
+    });
+    let arrayToJsonCalls = 0;
+    const arrayJson = ["safe"];
+    Object.defineProperty(arrayJson, "toJSON", {
+      enumerable: false,
+      value() {
+        arrayToJsonCalls += 1;
+        return "fixture-secret";
+      },
+    });
+    let inheritedArrayToJsonCalls = 0;
+    Object.defineProperty(Array.prototype, "toJSON", {
+      configurable: true,
+      value() {
+        inheritedArrayToJsonCalls += 1;
+        return "fixture-secret";
+      },
+    });
+
+    const recordError = await scriptError(scriptWithJson(recordJson));
+    const arrayError = await scriptError(scriptWithJson(arrayJson));
+    let inheritedServer: ProviderFixtureServer | undefined;
+    try {
+      inheritedServer = await start(scriptWithJson(["safe"]) as never);
+    } finally {
+      Reflect.deleteProperty(Array.prototype, "toJSON");
+    }
+    await inheritedServer.close();
+    openServers.delete(inheritedServer);
+
+    expect(recordToJsonCalls).toBe(0);
+    expect(arrayToJsonCalls).toBe(0);
+    expect(inheritedArrayToJsonCalls).toBe(0);
+    expect(recordError).toBe("{}");
+    expect(arrayError).toBe("{}");
+    expect(`${recordError}${arrayError}`).not.toMatch(/fixture-secret/u);
+  });
+
+  it("rejects header accessors and very long values before reading or encoding them", async () => {
+    let headerGetterCalls = 0;
+    const accessorHeaders = {};
+    Object.defineProperty(accessorHeaders, "x-private", {
+      enumerable: true,
+      get() {
+        headerGetterCalls += 1;
+        return "fixture-secret";
+      },
+    });
+    const longValue = "x".repeat(8_193);
+    const byteLength = vi.spyOn(Buffer, "byteLength");
+
+    const accessorError = await scriptError(scriptWithHeaders(accessorHeaders));
+    const longValueError = await scriptError(scriptWithHeaders({ "x-long": longValue }));
+
+    expect(headerGetterCalls).toBe(0);
+    expect(accessorError).toBe("{}");
+    expect(longValueError).toBe("{}");
+    expect(byteLength).not.toHaveBeenCalledWith(longValue);
+    expect(`${accessorError}${longValueError}`).not.toMatch(/fixture-secret/u);
+  });
 });
 
 async function start(script: Parameters<typeof startProviderFixtureServer>[0]): Promise<ProviderFixtureServer> {
@@ -522,6 +620,18 @@ async function scriptError(script: unknown): Promise<string> {
     () => "unexpected success",
     (reason: unknown) => JSON.stringify(reason),
   );
+}
+
+function scriptWithJson(json: unknown): unknown {
+  return {
+    routes: [{ method: "GET", path: "/json-hook", responses: [{ json, status: 200 }] }],
+  };
+}
+
+function scriptWithHeaders(headers: unknown): unknown {
+  return {
+    routes: [{ method: "GET", path: "/header-hook", responses: [{ headers, json: {}, status: 200 }] }],
+  };
 }
 
 function stream(target: string): Promise<IncomingMessage> {
