@@ -1,0 +1,682 @@
+import { describe, expect, it, vi } from "vitest";
+
+import {
+  ProviderOperationError,
+  type ModelDescriptor,
+  type SafeProviderProfile,
+  type TextGenerationRequest,
+} from "@onepix/model-ports";
+import {
+  createOpenAiCompatibleRegistration,
+  createProviderConfigSnapshot,
+  createProviderFailure,
+  ImmutableProviderRegistrySnapshot,
+  OpenAiCompatibleTextAdapter,
+  parseBoundedProviderJson,
+  ProviderConcurrencyRegistry,
+  type ProviderSemaphoreClock,
+} from "@onepix/provider-adapters";
+import type {
+  ProviderHttpRequest,
+  ProviderHttpResponse,
+} from "@onepix/provider-adapters/node";
+
+const ADAPTER = { id: "openai-compatible", version: "1.0.0" } as const;
+const SNAPSHOT_ID = `provider_snapshot_${"a".repeat(64)}` as const;
+const MODEL: ModelDescriptor = {
+  adapter: ADAPTER,
+  capabilities: ["text"],
+  input_modalities: ["text"],
+  model_id: "fixture-text-model",
+  output_modalities: ["text", "json"],
+  parameter_schema: {},
+  provider_id: "fixture-provider",
+  verified: true,
+  version: "2026-07-28",
+};
+const PROFILE: SafeProviderProfile = {
+  adapter: ADAPTER,
+  credential_ref: "credential_01j00000000000000000000000",
+  display_name: "Fixture Text",
+  enabled: true,
+  limits: {
+    concurrency: 1,
+    connect_timeout_ms: 100,
+    first_byte_timeout_ms: 100,
+    idle_timeout_ms: 100,
+    max_attempts: 1,
+    retry_base_delay_ms: 10,
+    retry_max_delay_ms: 100,
+    total_timeout_ms: 1_000,
+  },
+  models: [MODEL],
+  origin: "https://fixture.invalid",
+  profile_id: "provider_profile_01j00000000000000000000000",
+  provider_id: "fixture-provider",
+  proxy: null,
+};
+const TEXT_REQUEST: TextGenerationRequest = {
+  correlation_id: "correlation_01j00000000000000000000000",
+  max_output_tokens: 128,
+  prompt: "Describe a quiet city.",
+  response_format: "text",
+  selection: { model_id: MODEL.model_id, provider_id: MODEL.provider_id },
+  task_id: "task_01j00000000000000000000000",
+  temperature: 0.2,
+};
+
+type HttpClient = {
+  request(input: ProviderHttpRequest, signal: AbortSignal): Promise<ProviderHttpResponse>;
+};
+
+class ManualClock implements ProviderSemaphoreClock {
+  nowMs = 0;
+  readonly cleared: unknown[] = [];
+  readonly timers = new Map<number, () => void>();
+  throwOnSet = false;
+  #nextHandle = 1;
+
+  now(): number {
+    return this.nowMs;
+  }
+
+  setTimeout(callback: () => void, _delayMs: number): unknown {
+    if (this.throwOnSet) throw new Error("timer setup failed with /secret/path");
+    const handle = this.#nextHandle;
+    this.#nextHandle += 1;
+    this.timers.set(handle, callback);
+    return handle;
+  }
+
+  clearTimeout(handle: unknown): void {
+    this.cleared.push(handle);
+    this.timers.delete(handle as number);
+  }
+
+  fireNext(): void {
+    const next = this.timers.entries().next().value as [number, () => void] | undefined;
+    if (next === undefined) throw new Error("Expected a pending timer");
+    next[1]();
+  }
+}
+
+class ScriptedHttp implements HttpClient {
+  readonly requests: ProviderHttpRequest[] = [];
+  readonly scripts: Array<
+    | ProviderHttpResponse
+    | ProviderOperationError
+    | ((input: ProviderHttpRequest, signal: AbortSignal) => Promise<ProviderHttpResponse>)
+  >;
+
+  constructor(...scripts: ScriptedHttp["scripts"]) {
+    this.scripts = [...scripts];
+  }
+
+  async request(input: ProviderHttpRequest, signal: AbortSignal): Promise<ProviderHttpResponse> {
+    this.requests.push({
+      ...input,
+      ...(input.body === undefined ? {} : { body: new Uint8Array(input.body) }),
+    });
+    const script = this.scripts.shift();
+    if (script === undefined) throw new Error("Unexpected HTTP request");
+    if (script instanceof ProviderOperationError) throw script;
+    return typeof script === "function" ? script(input, signal) : script;
+  }
+}
+
+function response(body: unknown, status = 200, headers: Readonly<Record<string, string>> = {}): ProviderHttpResponse {
+  return {
+    body: new TextEncoder().encode(JSON.stringify(body)),
+    headers,
+    status,
+  };
+}
+
+function rawResponse(body: string | Uint8Array, status = 200): ProviderHttpResponse {
+  return {
+    body: typeof body === "string" ? new TextEncoder().encode(body) : body,
+    headers: {},
+    status,
+  };
+}
+
+function completion(
+  content: string,
+  usage?: { completion_tokens: number; prompt_tokens: number; total_tokens: number },
+): ProviderHttpResponse {
+  return response({
+    choices: [{
+      finish_reason: "stop",
+      index: 0,
+      message: { content, role: "assistant" },
+    }],
+    model: MODEL.model_id,
+    ...(usage === undefined ? {} : { usage }),
+  });
+}
+
+function adapterFor(
+  http: HttpClient,
+  options: {
+    clock?: ManualClock;
+    model?: ModelDescriptor;
+    profile?: SafeProviderProfile;
+  } = {},
+): { adapter: OpenAiCompatibleTextAdapter; clock: ManualClock } {
+  const clock = options.clock ?? new ManualClock();
+  return {
+    adapter: new OpenAiCompatibleTextAdapter(
+      options.profile ?? PROFILE,
+      options.model ?? MODEL,
+      {
+        clock,
+        concurrency: new ProviderConcurrencyRegistry(clock),
+        http,
+        snapshot_id: SNAPSHOT_ID,
+      },
+    ),
+    clock,
+  };
+}
+
+function providerError(code: "NETWORK_UNAVAILABLE" | "UPSTREAM_REJECTED"): ProviderOperationError {
+  return new ProviderOperationError(createProviderFailure({
+    adapter: { id: "provider-core", version: "1.0.0" },
+    code,
+    correlation_id: "correlation_00000000000000000000000000",
+    detail: "Provider operation failed",
+    phase: "connect",
+    provider_id: "provider-core",
+    retryable: code === "NETWORK_UNAVAILABLE",
+  }));
+}
+
+async function expectFailure(
+  promise: Promise<unknown>,
+  code: string,
+  retryable: boolean,
+): Promise<ProviderOperationError> {
+  const error = await promise.then(
+    () => undefined,
+    (reason: unknown) => reason,
+  );
+  expect(error).toBeInstanceOf(ProviderOperationError);
+  expect(error).toMatchObject({ failure: { code, retryable } });
+  return error as ProviderOperationError;
+}
+
+describe("OpenAI-compatible Text mapping", () => {
+  it("maps one exact non-streaming Chat Completions request", async () => {
+    const http = new ScriptedHttp(completion("Quiet city", {
+      completion_tokens: 2,
+      prompt_tokens: 4,
+      total_tokens: 6,
+    }));
+    const { adapter } = adapterFor(http);
+
+    await expect(adapter.generate(TEXT_REQUEST, new AbortController().signal)).resolves.toEqual({
+      adapter: ADAPTER,
+      diagnostics: [],
+      response: "Quiet city",
+      response_format: "text",
+      usage: { input_tokens: 4, output_tokens: 2, total_tokens: 6 },
+    });
+
+    const sent = http.requests[0];
+    expect(sent).toMatchObject({
+      authorization: {
+        credential_ref: PROFILE.credential_ref,
+        purpose: {
+          authorization: "bearer",
+          kind: "provider-http",
+          profile_id: PROFILE.profile_id,
+          provider_id: PROFILE.provider_id,
+        },
+        scheme: "bearer",
+      },
+      headers: { accept: "application/json", "content-type": "application/json" },
+      method: "POST",
+      operation: "read",
+      origin: PROFILE.origin,
+      path: "/v1/chat/completions",
+      proxy: null,
+    });
+    expect(JSON.parse(new TextDecoder().decode(sent?.body))).toEqual({
+      max_tokens: TEXT_REQUEST.max_output_tokens,
+      messages: [{ content: TEXT_REQUEST.prompt, role: "user" }],
+      model: TEXT_REQUEST.selection.model_id,
+      n: 1,
+      stream: false,
+      temperature: TEXT_REQUEST.temperature,
+    });
+  });
+
+  it("maps JSON-object mode only for a verified descriptor declaring JSON output", async () => {
+    const http = new ScriptedHttp(completion('{"city":"Quiet"}'));
+    const { adapter } = adapterFor(http);
+
+    await expect(adapter.generate(
+      { ...TEXT_REQUEST, response_format: "json" },
+      new AbortController().signal,
+    )).resolves.toMatchObject({
+      response: { city: "Quiet" },
+      response_format: "json",
+    });
+    expect(JSON.parse(new TextDecoder().decode(http.requests[0]?.body))).toMatchObject({
+      response_format: { type: "json_object" },
+    });
+  });
+
+  it("omits usage when the provider omits it", async () => {
+    const { adapter } = adapterFor(new ScriptedHttp(completion("Quiet city")));
+    const result = await adapter.generate(TEXT_REQUEST, new AbortController().signal);
+
+    expect(result).not.toHaveProperty("usage");
+  });
+
+  it.each([
+    [false, ["text", "json"] as const],
+    [true, ["text"] as const],
+  ])("rejects JSON mode when verified=%s and output modalities are %j", async (verified, outputModalities) => {
+    const model: ModelDescriptor = {
+      ...MODEL,
+      output_modalities: outputModalities,
+      verified,
+    };
+    const profile: SafeProviderProfile = { ...PROFILE, models: [model] };
+    const http = new ScriptedHttp(completion("{}"));
+    const { adapter } = adapterFor(http, { model, profile });
+
+    await expectFailure(
+      adapter.generate({ ...TEXT_REQUEST, response_format: "json" }, new AbortController().signal),
+      "CAPABILITY_UNAVAILABLE",
+      false,
+    );
+    expect(http.requests).toHaveLength(0);
+  });
+
+  it("rejects a request whose exact selection does not match the adapter model", async () => {
+    const http = new ScriptedHttp(completion("unused"));
+    const { adapter } = adapterFor(http);
+
+    await expectFailure(
+      adapter.generate({
+        ...TEXT_REQUEST,
+        selection: { ...TEXT_REQUEST.selection, model_id: "another-model" },
+      }, new AbortController().signal),
+      "CAPABILITY_UNAVAILABLE",
+      false,
+    );
+    expect(http.requests).toHaveLength(0);
+  });
+});
+
+describe("hostile provider JSON", () => {
+  it("fatally rejects malformed UTF-8", () => {
+    expect(() => parseBoundedProviderJson(new Uint8Array([0xc3, 0x28])))
+      .toThrowError(new TypeError("Provider JSON was invalid"));
+  });
+
+  it("accepts depth 64 and rejects depth 65 without recursive overflow", () => {
+    const nested = (depth: number) => `${"[".repeat(depth)}0${"]".repeat(depth)}`;
+    expect(parseBoundedProviderJson(new TextEncoder().encode(nested(64)))).toBeDefined();
+    expect(() => parseBoundedProviderJson(new TextEncoder().encode(nested(65))))
+      .toThrowError(new TypeError("Provider JSON was invalid"));
+    expect(() => parseBoundedProviderJson(
+      new TextEncoder().encode(nested(20_000)),
+    )).toThrowError(new TypeError("Provider JSON was invalid"));
+  });
+
+  it("rejects duplicate keys before they can overwrite sensitive values", () => {
+    expect(() => parseBoundedProviderJson(new TextEncoder().encode(
+      '{"authorization":"first","authorization":"second"}',
+    ))).toThrowError(new TypeError("Provider JSON was invalid"));
+  });
+
+  it.each([
+    '{"ok":true} trailing',
+    "NaN",
+    "Infinity",
+    "01",
+  ])("rejects JSON that is not strict and fully consumed: %s", (body) => {
+    expect(() => parseBoundedProviderJson(new TextEncoder().encode(body)))
+      .toThrowError(new TypeError("Provider JSON was invalid"));
+  });
+});
+
+describe("strict Chat Completions output", () => {
+  const validChoice = {
+    finish_reason: "stop",
+    index: 0,
+    message: { content: "Quiet city", role: "assistant" },
+  };
+
+  it.each([
+    ["zero choices", { choices: [], model: MODEL.model_id }],
+    ["multiple choices", { choices: [validChoice, { ...validChoice, index: 1 }], model: MODEL.model_id }],
+    ["tool-call-only", {
+      choices: [{ finish_reason: "stop", index: 0, message: { role: "assistant", tool_calls: [] } }],
+      model: MODEL.model_id,
+    }],
+    ["refusal-only", {
+      choices: [{ finish_reason: "stop", index: 0, message: { refusal: "no", role: "assistant" } }],
+      model: MODEL.model_id,
+    }],
+    ["truncated finish", { choices: [{ ...validChoice, finish_reason: "length" }], model: MODEL.model_id }],
+    ["wrong role", {
+      choices: [{ ...validChoice, message: { content: "Quiet city", role: "user" } }],
+      model: MODEL.model_id,
+    }],
+    ["unknown top-level key", { choices: [validChoice], id: "vendor-object", model: MODEL.model_id }],
+    ["unknown choice key", { choices: [{ ...validChoice, logprobs: null }], model: MODEL.model_id }],
+    ["unknown message key", {
+      choices: [{ ...validChoice, message: { ...validChoice.message, refusal: null } }],
+      model: MODEL.model_id,
+    }],
+  ])("maps %s to OUTPUT_INVALID", async (_name, body) => {
+    const { adapter } = adapterFor(new ScriptedHttp(response(body)));
+    await expectFailure(
+      adapter.generate(TEXT_REQUEST, new AbortController().signal),
+      "OUTPUT_INVALID",
+      false,
+    );
+  });
+
+  it.each([
+    ["malformed JSON", rawResponse('{"choices":[')],
+    ["truncated JSON content", completion('{"city":')],
+    ["JSON string content", completion('"Quiet city"')],
+  ])("rejects %s without parser diagnostics", async (_name, providerResponse) => {
+    const { adapter } = adapterFor(new ScriptedHttp(providerResponse));
+    const error = await expectFailure(
+      adapter.generate(
+        _name === "malformed JSON" ? TEXT_REQUEST : { ...TEXT_REQUEST, response_format: "json" },
+        new AbortController().signal,
+      ),
+      "OUTPUT_INVALID",
+      false,
+    );
+    expect(error.failure.detail).toBe("Provider output was invalid");
+  });
+
+  it.each([
+    ["non-finite", '{"choices":[{"finish_reason":"stop","index":0,"message":{"content":"ok","role":"assistant"}}],"model":"fixture-text-model","usage":{"completion_tokens":1,"prompt_tokens":1e999,"total_tokens":2}}'],
+    ["negative", JSON.stringify({
+      choices: [validChoice],
+      model: MODEL.model_id,
+      usage: { completion_tokens: 1, prompt_tokens: -1, total_tokens: 0 },
+    })],
+    ["mismatched", JSON.stringify({
+      choices: [validChoice],
+      model: MODEL.model_id,
+      usage: { completion_tokens: 1, prompt_tokens: 1, total_tokens: 3 },
+    })],
+  ])("rejects %s usage", async (_name, body) => {
+    const { adapter } = adapterFor(new ScriptedHttp(rawResponse(body)));
+    await expectFailure(
+      adapter.generate(TEXT_REQUEST, new AbortController().signal),
+      "OUTPUT_INVALID",
+      false,
+    );
+  });
+
+  it("does not expose duplicate keys, prompt, body, URL, path, or parser text", async () => {
+    const sensitive = [
+      TEXT_REQUEST.prompt,
+      PROFILE.origin,
+      "/Users/private/provider.json",
+      "https://signed.invalid/file?X-Amz-Signature=secret",
+      "upstream-secret-value",
+    ];
+    const raw = `{"choices":[],"authorization":"upstream-secret-value","authorization":"second","path":"/Users/private/provider.json","url":"https://signed.invalid/file?X-Amz-Signature=secret"}`;
+    const { adapter } = adapterFor(new ScriptedHttp(rawResponse(raw)));
+
+    const error = await expectFailure(
+      adapter.generate(TEXT_REQUEST, new AbortController().signal),
+      "OUTPUT_INVALID",
+      false,
+    );
+    const serialized = JSON.stringify(error);
+    for (const value of sensitive) expect(serialized).not.toContain(value);
+    expect(error.failure.detail).toBe("Provider output was invalid");
+  });
+});
+
+describe("operation policy and cleanup", () => {
+  it("holds one fair provider permit across retry backoff", async () => {
+    const clock = new ManualClock();
+    const profile = { ...PROFILE, limits: { ...PROFILE.limits, max_attempts: 2 } };
+    const http = new ScriptedHttp(
+      response({}, 500),
+      completion("first"),
+      completion("second"),
+    );
+    const concurrency = new ProviderConcurrencyRegistry(clock);
+    const first = new OpenAiCompatibleTextAdapter(profile, MODEL, {
+      clock,
+      concurrency,
+      http,
+      snapshot_id: SNAPSHOT_ID,
+    });
+    const second = new OpenAiCompatibleTextAdapter(profile, MODEL, {
+      clock,
+      concurrency,
+      http,
+      snapshot_id: SNAPSHOT_ID,
+    });
+
+    const firstResult = first.generate(TEXT_REQUEST, new AbortController().signal);
+    await vi.waitFor(() => expect(clock.timers.size).toBe(1));
+    const secondResult = second.generate(TEXT_REQUEST, new AbortController().signal);
+    await vi.waitFor(() => expect(clock.timers.size).toBe(2));
+    expect(http.requests).toHaveLength(1);
+    clock.fireNext();
+
+    await expect(Promise.all([firstResult, secondResult])).resolves.toHaveLength(2);
+    expect(http.requests).toHaveLength(3);
+    expect(clock.timers.size).toBe(0);
+  });
+
+  it("removes the backoff timer and abort listener after timer resolution", async () => {
+    const clock = new ManualClock();
+    const profile = { ...PROFILE, limits: { ...PROFILE.limits, max_attempts: 2 } };
+    const signal = new AbortController().signal;
+    const add = vi.spyOn(signal, "addEventListener");
+    const remove = vi.spyOn(signal, "removeEventListener");
+    const http = new ScriptedHttp(response({}, 500), completion("recovered"));
+    const { adapter } = adapterFor(http, { clock, profile });
+
+    const pending = adapter.generate(TEXT_REQUEST, signal);
+    await vi.waitFor(() => expect(clock.timers.size).toBe(1));
+    clock.fireNext();
+
+    await expect(pending).resolves.toMatchObject({ response: "recovered" });
+    expect(clock.timers.size).toBe(0);
+    expect(clock.cleared).toHaveLength(1);
+    expect(remove.mock.calls.filter(([type]) => type === "abort")).toHaveLength(
+      add.mock.calls.filter(([type]) => type === "abort").length,
+    );
+  });
+
+  it("removes the abort listener when timer setup rejects", async () => {
+    const clock = new ManualClock();
+    clock.throwOnSet = true;
+    const profile = { ...PROFILE, limits: { ...PROFILE.limits, max_attempts: 2 } };
+    const signal = new AbortController().signal;
+    const add = vi.spyOn(signal, "addEventListener");
+    const remove = vi.spyOn(signal, "removeEventListener");
+    const { adapter } = adapterFor(new ScriptedHttp(response({}, 500)), { clock, profile });
+
+    const error = await adapter.generate(TEXT_REQUEST, signal).catch((reason: unknown) => reason);
+    expect(error).toBeInstanceOf(ProviderOperationError);
+    expect(clock.timers.size).toBe(0);
+    expect(remove.mock.calls.filter(([type]) => type === "abort")).toHaveLength(
+      add.mock.calls.filter(([type]) => type === "abort").length,
+    );
+    expect(JSON.stringify(error)).not.toContain("/secret/path");
+  });
+
+  it("removes the backoff timer and abort listener on abort", async () => {
+    const clock = new ManualClock();
+    const profile = { ...PROFILE, limits: { ...PROFILE.limits, max_attempts: 2 } };
+    const controller = new AbortController();
+    const add = vi.spyOn(controller.signal, "addEventListener");
+    const remove = vi.spyOn(controller.signal, "removeEventListener");
+    const { adapter } = adapterFor(new ScriptedHttp(response({}, 429, { "retry-after": "0" })), {
+      clock,
+      profile,
+    });
+
+    const pending = adapter.generate(TEXT_REQUEST, controller.signal);
+    await vi.waitFor(() => expect(clock.timers.size).toBe(1));
+    controller.abort();
+
+    await expectFailure(pending, "CANCELLED", false);
+    expect(clock.timers.size).toBe(0);
+    expect(clock.cleared).toHaveLength(1);
+    expect(remove.mock.calls.filter(([type]) => type === "abort")).toHaveLength(
+      add.mock.calls.filter(([type]) => type === "abort").length,
+    );
+  });
+
+  it("creates no backoff timer when the operation deadline has expired", async () => {
+    const clock = new ManualClock();
+    const profile = { ...PROFILE, limits: { ...PROFILE.limits, max_attempts: 2, total_timeout_ms: 10 } };
+    const http: HttpClient = {
+      async request() {
+        clock.nowMs = 10;
+        throw providerError("NETWORK_UNAVAILABLE");
+      },
+    };
+    const { adapter } = adapterFor(http, { clock, profile });
+
+    await expectFailure(
+      adapter.generate(TEXT_REQUEST, new AbortController().signal),
+      "TIMEOUT",
+      true,
+    );
+    expect(clock.timers.size).toBe(0);
+    expect(clock.cleared).toHaveLength(0);
+  });
+});
+
+describe("registration and models probe", () => {
+  it("matches safe profile and model identity required by the registry", () => {
+    const clock = new ManualClock();
+    const http = new ScriptedHttp(response({ data: [{ id: MODEL.model_id, object: "model" }], object: "list" }));
+    const registration = createOpenAiCompatibleRegistration(PROFILE, {
+      clock,
+      concurrency: new ProviderConcurrencyRegistry(clock),
+      http,
+      snapshot_id: SNAPSHOT_ID,
+    });
+
+    expect(registration.descriptor).toEqual({
+      adapter: ADAPTER,
+      capabilities: ["text"],
+      config_schema_version: 1,
+      display_name: PROFILE.display_name,
+      provider_id: PROFILE.provider_id,
+      transport_kinds: ["https"],
+    });
+    expect(registration.models).toEqual(PROFILE.models);
+    expect(registration.createText?.(MODEL, {
+      concurrency: new ProviderConcurrencyRegistry(clock),
+      http: http as never,
+      snapshot_id: SNAPSHOT_ID,
+    })).toBeInstanceOf(OpenAiCompatibleTextAdapter);
+  });
+
+  it("satisfies the immutable registry's operational Text predicates", () => {
+    const clock = new ManualClock();
+    const http = new ScriptedHttp(completion("registry text"));
+    const concurrency = new ProviderConcurrencyRegistry(clock);
+    const registration = createOpenAiCompatibleRegistration(PROFILE, {
+      clock,
+      concurrency,
+      http,
+      snapshot_id: SNAPSHOT_ID,
+    });
+    const snapshot = createProviderConfigSnapshot({
+      defaults: { text: TEXT_REQUEST.selection },
+      profiles: [PROFILE],
+      revision: 1,
+      schema_version: 1,
+    });
+    const registry = new ImmutableProviderRegistrySnapshot({
+      concurrency,
+      http: http as never,
+      registrations: [registration],
+      snapshot,
+    });
+
+    expect(registry.resolveText(TEXT_REQUEST.selection)).toBeInstanceOf(OpenAiCompatibleTextAdapter);
+  });
+
+  it("performs one authenticated Models GET and accepts exact configured model presence", async () => {
+    const clock = new ManualClock();
+    const http = new ScriptedHttp(response({
+      data: [{ id: MODEL.model_id, object: "model" }],
+      object: "list",
+    }));
+    const registration = createOpenAiCompatibleRegistration(PROFILE, {
+      clock,
+      concurrency: new ProviderConcurrencyRegistry(clock),
+      http,
+      snapshot_id: SNAPSHOT_ID,
+    });
+
+    await expect(registration.testConnection(new AbortController().signal)).resolves.toBeUndefined();
+    expect(http.requests).toHaveLength(1);
+    expect(http.requests[0]).toMatchObject({
+      authorization: { credential_ref: PROFILE.credential_ref, scheme: "bearer" },
+      method: "GET",
+      operation: "read",
+      path: "/v1/models",
+    });
+    expect(http.requests[0]).not.toHaveProperty("body");
+  });
+
+  it("rejects a strict Models list without the exact configured model and does not generate", async () => {
+    const clock = new ManualClock();
+    const http = new ScriptedHttp(response({
+      data: [{ id: `${MODEL.model_id}-other`, object: "model" }],
+      object: "list",
+    }));
+    const registration = createOpenAiCompatibleRegistration(PROFILE, {
+      clock,
+      concurrency: new ProviderConcurrencyRegistry(clock),
+      http,
+      snapshot_id: SNAPSHOT_ID,
+    });
+
+    await expectFailure(
+      registration.testConnection(new AbortController().signal),
+      "CAPABILITY_UNAVAILABLE",
+      false,
+    );
+    expect(http.requests.map(({ method, path }) => ({ method, path }))).toEqual([
+      { method: "GET", path: "/v1/models" },
+    ]);
+  });
+
+  it.each([
+    { data: [{ id: MODEL.model_id, object: "model", vendor: true }], object: "list" },
+    { data: [{ id: MODEL.model_id, object: "engine" }], object: "list" },
+    { data: [{ id: MODEL.model_id, object: "model" }], object: "list", vendor: true },
+  ])("rejects malformed or extended Models payloads", async (body) => {
+    const clock = new ManualClock();
+    const registration = createOpenAiCompatibleRegistration(PROFILE, {
+      clock,
+      concurrency: new ProviderConcurrencyRegistry(clock),
+      http: new ScriptedHttp(response(body)),
+      snapshot_id: SNAPSHOT_ID,
+    });
+
+    await expectFailure(
+      registration.testConnection(new AbortController().signal),
+      "OUTPUT_INVALID",
+      false,
+    );
+  });
+});

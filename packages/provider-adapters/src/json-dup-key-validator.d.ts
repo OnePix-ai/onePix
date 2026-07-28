@@ -1,3 +1,3 @@
 declare module "json-dup-key-validator" {
-  export function validate(json: string, allowDuplicatedKeys?: boolean): string | undefined;
+  export function parse(json: string, allowDuplicatedKeys: boolean): unknown;
 }
