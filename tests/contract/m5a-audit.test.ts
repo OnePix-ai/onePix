@@ -19,6 +19,18 @@ const summaryStartedMs = Date.parse("2026-07-29T01:09:59.000Z");
 const attemptSpacingMs = 20_000;
 const now = new Date("2026-07-29T02:00:00.000Z");
 const roots: string[] = [];
+const repositoryToolchainPolicy = Object.freeze({
+  actionSetupSha: "f40ffcd9367d9f12939873eb1018b921a783ffaa",
+  kind: "m5a-repository-toolchain-policy",
+  pnpmVersion: "11.7.0",
+  schemaVersion: 1,
+  workflowSetupCount: 6,
+});
+const versionOutput = [
+  "$ node scripts/m5a-toolchain-policy.mjs",
+  JSON.stringify(repositoryToolchainPolicy),
+  "",
+].join("\n");
 
 function sha256(value: string | Uint8Array): string {
   return createHash("sha256").update(value).digest("hex");
@@ -75,7 +87,6 @@ async function writeAttempt(
   const commandFixtures = M5A_CANONICAL_COMMANDS.map((_entry: unknown, index: number) =>
     commandRecord(index, runId));
   const evidence = [];
-  const versionOutput = "$ pnpm --version\n11.7.0\n";
   const versionRelativePath = [
     "test-results",
     "m5a",
@@ -118,6 +129,7 @@ async function writeAttempt(
     nodeVersion: "v24.0.0",
     platform: "darwin",
     pnpmVersion: "11.7.0",
+    pnpmVersionSource: "repository-policy",
     runId,
     safeSnapshotId,
     safeSnapshotSha256: snapshotHash,
@@ -129,16 +141,19 @@ async function writeAttempt(
       sha256: sha256(versionOutput),
     },
     versionProbe: {
-      args: ["--version"],
-      commandSha256: commandHash("pnpm", ["--version"]),
+      actionSetupSha: repositoryToolchainPolicy.actionSetupSha,
+      args: ["scripts/m5a-toolchain-policy.mjs"],
+      commandSha256: commandHash("node", ["scripts/m5a-toolchain-policy.mjs"]),
       completedAt: at(runId, 2),
-      executable: "pnpm",
+      executable: "node",
       exitCode: 0,
       externalConnections: 0,
+      kind: "repository-policy",
       loopbackConnections: 0,
       nestedSessions: 0,
       outputSha256: sha256(versionOutput),
       startedAt: at(runId, 1),
+      workflowSetupCount: repositoryToolchainPolicy.workflowSetupCount,
     },
     ...(attempt === undefined ? {} : { repeatAttempt: attempt }),
     ...overrides,
@@ -271,6 +286,7 @@ describe("M5A evidence audit", () => {
   it.each([
     ["dirty", { dirty: true }],
     ["failed", { status: "FAIL" }],
+    ["ambient pnpm source", { pnpmVersionSource: "ambient" }],
     ["wrong candidate", { candidate: "c".repeat(40) }],
     ["forged snapshot", { safeSnapshotId: `m5a_safe_snapshot_${"c".repeat(64)}` }],
     ["command drift", {
@@ -403,16 +419,19 @@ describe("M5A evidence audit", () => {
       completedAt: staleCompletedAt,
       startedAt: staleStartedAt,
       versionProbe: {
-        args: ["--version"],
-        commandSha256: commandHash("pnpm", ["--version"]),
+        actionSetupSha: repositoryToolchainPolicy.actionSetupSha,
+        args: ["scripts/m5a-toolchain-policy.mjs"],
+        commandSha256: commandHash("node", ["scripts/m5a-toolchain-policy.mjs"]),
         completedAt: staleCompletedAt,
-        executable: "pnpm",
+        executable: "node",
         exitCode: 0,
         externalConnections: 0,
+        kind: "repository-policy",
         loopbackConnections: 0,
         nestedSessions: 0,
-        outputSha256: sha256("$ pnpm --version\n11.7.0\n"),
+        outputSha256: sha256(versionOutput),
         startedAt: staleStartedAt,
+        workflowSetupCount: repositoryToolchainPolicy.workflowSetupCount,
       },
     });
     await replaceSummaryAttempt(root, 7, replacement);
@@ -511,16 +530,19 @@ describe("M5A evidence audit", () => {
       completedAt: at("repeat-01", 18),
       startedAt: at("repeat-01", 0),
       versionProbe: {
-        args: ["--version"],
-        commandSha256: commandHash("pnpm", ["--version"]),
+        actionSetupSha: repositoryToolchainPolicy.actionSetupSha,
+        args: ["scripts/m5a-toolchain-policy.mjs"],
+        commandSha256: commandHash("node", ["scripts/m5a-toolchain-policy.mjs"]),
         completedAt: at("repeat-01", 2),
-        executable: "pnpm",
+        executable: "node",
         exitCode: 0,
         externalConnections: 0,
+        kind: "repository-policy",
         loopbackConnections: 0,
         nestedSessions: 0,
-        outputSha256: sha256("$ pnpm --version\n11.7.0\n"),
+        outputSha256: sha256(versionOutput),
         startedAt: at("repeat-01", 1),
+        workflowSetupCount: repositoryToolchainPolicy.workflowSetupCount,
       },
     });
     await replaceSummaryAttempt(root, 2, replacement);

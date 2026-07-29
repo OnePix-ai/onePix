@@ -1,7 +1,7 @@
 import { execFile } from "node:child_process";
 import { createHash, createHmac } from "node:crypto";
 import { createRequire } from "node:module";
-import { chmod, mkdir, mkdtemp, readFile, rename, rm, symlink, writeFile } from "node:fs/promises";
+import { chmod, mkdir, mkdtemp, readFile, realpath, rename, rm, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { pathToFileURL } from "node:url";
@@ -12,7 +12,7 @@ import { afterEach, describe, expect, it } from "vitest";
 // @ts-ignore Executable Node scripts intentionally have no declaration files.
 import * as m5aNetworkGuard from "../../scripts/m5a-network-guard.mjs";
 // @ts-ignore Executable Node scripts intentionally have no declaration files.
-import { M5A_NETWORK_AUDIT_ENV, M5A_NETWORK_SESSION_ENV, assertM5ANetworkAudit, authorizeTestTarget, createM5ANetworkEnvironment, readM5ANetworkAudit, resolveNodeCliInvocation, resolvePnpmInvocation, runWithM5ANetworkAudit } from "../../scripts/m5a-network-guard.mjs";
+import { M5A_NETWORK_AUDIT_ENV, M5A_NETWORK_SESSION_ENV, assertM5ANetworkAudit, authorizeTestTarget, createM5ANetworkEnvironment, readM5ANetworkAudit, resolveNodeCliInvocation, runWithM5ANetworkAudit } from "../../scripts/m5a-network-guard.mjs";
 // @ts-ignore Executable Node scripts intentionally have no declaration files.
 import { M5A_TESTS, runM5ATests } from "../../scripts/run-m5a-tests.mjs";
 // @ts-ignore Executable Node scripts intentionally have no declaration files.
@@ -96,6 +96,18 @@ function auditSummary(nestedSessions = 0) {
     nestedSessions,
     readyProcesses: 1,
   };
+}
+
+const repositoryToolchainPolicy = Object.freeze({
+  actionSetupSha: "f40ffcd9367d9f12939873eb1018b921a783ffaa",
+  kind: "m5a-repository-toolchain-policy",
+  pnpmVersion: "11.7.0",
+  schemaVersion: 1,
+  workflowSetupCount: 6,
+});
+
+function repositoryToolchainPolicyOutput() {
+  return `${JSON.stringify(repositoryToolchainPolicy)}\n`;
 }
 
 afterEach(async () => {
@@ -245,7 +257,81 @@ describe("M5A gate contract", () => {
     ]);
   });
 
-  it("records the pnpm version from a guarded probe before canonical commands", async () => {
+  it("derives pnpm evidence only from repository package and workflow policy", async () => {
+    const { readM5AToolchainPolicy } = await import(
+      // @ts-expect-error Executable Node scripts intentionally have no declaration files.
+      "../../scripts/m5a-toolchain-policy.mjs"
+    );
+    const root = await mkdtemp(join(tmpdir(), "onepix-m5a-toolchain-policy-"));
+    temporaryRoots.push(root);
+    const workflowsRoot = join(root, ".github", "workflows");
+    const actionSha = "f40ffcd9367d9f12939873eb1018b921a783ffaa";
+    const workflow = (uses: string, version: string) => `
+name: M5A
+on: [push]
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: ${uses}
+        with:
+          version: "${version}"
+`;
+    await mkdir(workflowsRoot, { recursive: true });
+    await writeFile(join(root, "package.json"), JSON.stringify({
+      packageManager: "pnpm@11.7.0",
+    }), "utf8");
+    await writeFile(
+      join(workflowsRoot, "first.yml"),
+      workflow(`pnpm/action-setup@${actionSha}`, "11.7.0"),
+      "utf8",
+    );
+    await writeFile(
+      join(workflowsRoot, "second.yaml"),
+      workflow(`pnpm/action-setup@${actionSha}`, "11.7.0"),
+      "utf8",
+    );
+
+    await expect(readM5AToolchainPolicy({
+      environment: {
+        npm_config_user_agent: "pnpm/99.0.0",
+        npm_execpath: "/tmp/fake-pnpm.cjs",
+        PATH: "/tmp/fake-bin",
+      },
+      repositoryRoot: root,
+    })).resolves.toEqual({
+      actionSetupSha: actionSha,
+      kind: "m5a-repository-toolchain-policy",
+      pnpmVersion: "11.7.0",
+      schemaVersion: 1,
+      workflowSetupCount: 2,
+    });
+
+    await writeFile(
+      join(workflowsRoot, "first.yml"),
+      workflow("pnpm/action-setup@v4", "11.7.0"),
+      "utf8",
+    );
+    await expect(readM5AToolchainPolicy({
+      repositoryRoot: root,
+    })).rejects.toThrow("M5A repository toolchain policy is invalid");
+
+    await writeFile(
+      join(workflowsRoot, "first.yml"),
+      workflow(`pnpm/action-setup@${actionSha}`, "11.7.0"),
+      "utf8",
+    );
+    await writeFile(
+      join(workflowsRoot, "second.yaml"),
+      workflow(`pnpm/action-setup@${actionSha}`, "11.9.0"),
+      "utf8",
+    );
+    await expect(readM5AToolchainPolicy({
+      repositoryRoot: root,
+    })).rejects.toThrow("M5A repository toolchain policy is invalid");
+  });
+
+  it("records approved pnpm from a guarded repository policy probe before canonical commands", async () => {
     const root = await mkdtemp(join(tmpdir(), "onepix-m5a-version-"));
     temporaryRoots.push(root);
     const calls: Array<{ readonly args: readonly string[]; readonly env: NodeJS.ProcessEnv }> = [];
@@ -258,12 +344,22 @@ describe("M5A gate contract", () => {
         calls.push({ args, env: options.env });
         return {
           exitCode: 0,
-          output: args.at(-1) === "--version" ? "11.7.0\n" : "ok\n",
+          output: args.at(-1) === "/validated/m5a-toolchain-policy.mjs"
+            ? repositoryToolchainPolicyOutput()
+            : "ok\n",
         };
       },
+      env: {
+        npm_config_user_agent: "pnpm/99.0.0",
+        npm_execpath: "/tmp/fake-pnpm.cjs",
+        PATH: "/tmp/fake-bin",
+      },
       git: async (args: readonly string[]) => cleanCandidateGit(args),
-      pnpmInvocation: (args: readonly string[]) => ({
-        args: ["/validated/pnpm.cjs", ...args],
+      pnpmInvocation: () => {
+        throw new Error("canonical must not resolve or execute ambient pnpm");
+      },
+      toolchainPolicyInvocation: () => ({
+        args: ["/validated/m5a-toolchain-policy.mjs"],
         executable: process.execPath,
       }),
       runNetworkAudit: async (run: any, context: any) => ({
@@ -276,16 +372,20 @@ describe("M5A gate contract", () => {
     });
 
     expect(calls).toHaveLength(8);
-    expect(calls[0]?.args).toEqual(["/validated/pnpm.cjs", "--version"]);
+    expect(calls[0]?.args).toEqual(["/validated/m5a-toolchain-policy.mjs"]);
     expect(calls[0]?.env.ONEPIX_M5A_NETWORK_SESSION).toBe("authenticated");
     expect(record.pnpmVersion).toBe("11.7.0");
+    expect(record.pnpmVersionSource).toBe("repository-policy");
     expect(record.versionProbe).toEqual(expect.objectContaining({
-      args: ["--version"],
+      actionSetupSha: repositoryToolchainPolicy.actionSetupSha,
+      args: ["scripts/m5a-toolchain-policy.mjs"],
       commandSha256: expect.stringMatching(/^[a-f0-9]{64}$/u),
-      executable: "pnpm",
+      executable: "node",
       exitCode: 0,
       externalConnections: 0,
+      kind: "repository-policy",
       outputSha256: expect.stringMatching(/^[a-f0-9]{64}$/u),
+      workflowSetupCount: 6,
     }));
   });
 
@@ -297,12 +397,11 @@ describe("M5A gate contract", () => {
       runId: "canonical-nested-contract",
     }, {
       auditRecords: [{ kind: "ready", pid: 1, session: "session-nested-contract" }],
-      execute: async () => ({ exitCode: 0, output: "11.7.0\n" }),
-      git: async (args: readonly string[]) => cleanCandidateGit(args),
-      pnpmInvocation: (args: readonly string[]) => ({
-        args: ["/validated/pnpm.cjs", ...args],
-        executable: process.execPath,
+      execute: async () => ({
+        exitCode: 0,
+        output: repositoryToolchainPolicyOutput(),
       }),
+      git: async (args: readonly string[]) => cleanCandidateGit(args),
       runNetworkAudit: async (run: any) => ({
         audit: auditSummary(0),
         value: await run({}),
@@ -368,13 +467,11 @@ describe("M5A gate contract", () => {
         auditRecords: [{ kind: "ready", pid: 1, session: "session-repeat-link" }],
         execute: async (_executable: string, args: readonly string[]) => ({
           exitCode: 0,
-          output: args.at(-1) === "--version" ? "11.7.0\n" : "ok\n",
+          output: args.at(-1)?.endsWith("m5a-toolchain-policy.mjs")
+            ? repositoryToolchainPolicyOutput()
+            : "ok\n",
         }),
         git: async (args: readonly string[]) => cleanCandidateGit(args),
-        pnpmInvocation: (args: readonly string[]) => ({
-          args: ["/validated/pnpm.cjs", ...args],
-          executable: process.execPath,
-        }),
         runNetworkAudit: async (run: any, context: any) => ({
           audit: auditSummary(
             context.kind === "command" && context.commandIndex < 2 ? 1 : 0,
@@ -455,13 +552,11 @@ describe("M5A gate contract", () => {
       clock,
       execute: async (_executable: string, args: readonly string[]) => ({
         exitCode: 0,
-        output: args.at(-1) === "--version" ? "11.7.0\n" : "ok\n",
+        output: args.at(-1)?.endsWith("m5a-toolchain-policy.mjs")
+          ? repositoryToolchainPolicyOutput()
+          : "ok\n",
       }),
       git: async (args: readonly string[]) => cleanCandidateGit(args),
-      pnpmInvocation: (args: readonly string[]) => ({
-        args: ["/validated/pnpm.cjs", ...args],
-        executable: process.execPath,
-      }),
       runNetworkAudit: async (run: any, context: any) => ({
         audit: auditSummary(
           context.kind === "command" && context.commandIndex < 2 ? 1 : 0,
@@ -531,13 +626,11 @@ describe("M5A gate contract", () => {
       clock,
       execute: async (_executable: string, args: readonly string[]) => ({
         exitCode: 0,
-        output: args.at(-1) === "--version" ? "11.7.0\n" : "ok\n",
+        output: args.at(-1)?.endsWith("m5a-toolchain-policy.mjs")
+          ? repositoryToolchainPolicyOutput()
+          : "ok\n",
       }),
       git: async (args: readonly string[]) => cleanCandidateGit(args),
-      pnpmInvocation: (args: readonly string[]) => ({
-        args: ["/validated/pnpm.cjs", ...args],
-        executable: process.execPath,
-      }),
       runNetworkAudit: async (run: any, context: any) => ({
         audit: auditSummary(
           context.kind === "command" && context.commandIndex < 2 ? 1 : 0,
@@ -576,13 +669,11 @@ describe("M5A gate contract", () => {
         clock,
         execute: async (_executable: string, args: readonly string[]) => ({
           exitCode: 0,
-          output: args.at(-1) === "--version" ? "11.7.0\n" : "ok\n",
+          output: args.at(-1)?.endsWith("m5a-toolchain-policy.mjs")
+            ? repositoryToolchainPolicyOutput()
+            : "ok\n",
         }),
         git: async (args: readonly string[]) => cleanCandidateGit(args),
-        pnpmInvocation: (args: readonly string[]) => ({
-          args: ["/validated/pnpm.cjs", ...args],
-          executable: process.execPath,
-        }),
         runNetworkAudit: async (run: any, context: any) => ({
           audit: auditSummary(
             context.kind === "command" && context.commandIndex < 2 ? 1 : 0,
@@ -642,13 +733,11 @@ describe("M5A gate contract", () => {
       clock,
       execute: async (_executable: string, args: readonly string[]) => ({
         exitCode: 0,
-        output: args.at(-1) === "--version" ? "11.7.0\n" : "ok\n",
+        output: args.at(-1)?.endsWith("m5a-toolchain-policy.mjs")
+          ? repositoryToolchainPolicyOutput()
+          : "ok\n",
       }),
       git: async (args: readonly string[]) => cleanCandidateGit(args),
-      pnpmInvocation: (args: readonly string[]) => ({
-        args: ["/validated/pnpm.cjs", ...args],
-        executable: process.execPath,
-      }),
       runNetworkAudit: async (run: any, context: any) => ({
         audit: auditSummary(
           context.kind === "command" && context.commandIndex < 2 ? 1 : 0,
@@ -871,154 +960,186 @@ describe("M5A gate contract", () => {
     expect(() => assertOwnership(
       join(symlinkRoot, "dist", "workers", "forks.js"),
       join(symlinkRoot, "suppress-warnings.cjs"),
-    )).toThrow("M5A fork tooling path cannot contain symbolic links");
+    )).toThrow(/M5A fork tooling (?:package identity is invalid|path cannot contain symbolic links)/u);
   });
 
-  it("anchors pnpm to the repository declaration and exact trusted installation", async () => {
-    const root = await mkdtemp(join(tmpdir(), "onepix-m5a-pnpm-"));
-    temporaryRoots.push(root);
+  it("anchors fork tooling resolution at the repository package root and lockfile", async () => {
+    const assertOwnership = (m5aNetworkGuard as any)
+      .assertM5AForkToolingOwnership;
+    const temporaryRoot = await mkdtemp(join(tmpdir(), "onepix-m5a-fork-root-"));
+    temporaryRoots.push(temporaryRoot);
+    const root = await realpath(temporaryRoot);
     const repositoryRoot = join(root, "repository");
-    const installationRoot = join(root, "toolchain");
-    const packageRoot = join(installationRoot, "node_modules", "pnpm");
-    const manifestPath = join(packageRoot, "package.json");
-    const cli = join(packageRoot, "bin", "pnpm.mjs");
-    const alias = join(root, "pnpm-alias.cjs");
-    const fake = join(root, "fake-pnpm.cjs");
-    const fakePackageRoot = join(root, "fake-install", "node_modules", "pnpm");
-    const fakePackageCli = join(fakePackageRoot, "bin", "pnpm.mjs");
-    await mkdir(repositoryRoot);
+    const vitestRoot = join(repositoryRoot, "node_modules", "vitest");
+    const playwrightTestRoot = join(
+      repositoryRoot,
+      "node_modules",
+      "@playwright",
+      "test",
+    );
+    const playwrightRoot = join(
+      playwrightTestRoot,
+      "node_modules",
+      "playwright",
+    );
+    const writePackage = async (
+      packageRoot: string,
+      manifest: Readonly<Record<string, unknown>>,
+      files: readonly string[],
+    ) => {
+      await mkdir(packageRoot, { recursive: true });
+      await writeFile(
+        join(packageRoot, "package.json"),
+        JSON.stringify(manifest),
+        "utf8",
+      );
+      for (const file of files) {
+        const path = join(packageRoot, file);
+        await mkdir(dirname(path), { recursive: true });
+        await writeFile(path, "", "utf8");
+      }
+    };
+
+    await mkdir(repositoryRoot, { recursive: true });
     await writeFile(join(repositoryRoot, "package.json"), JSON.stringify({
-      packageManager: "pnpm@11.7.0",
+      devDependencies: {
+        "@playwright/test": "1.61.1",
+        vitest: "4.1.10",
+      },
     }), "utf8");
-    await mkdir(dirname(cli), { recursive: true });
-    await writeFile(cli, "process.stdout.write('11.7.0\\n');\n", "utf8");
-    await writeFile(fake, "process.stdout.write('11.7.0\\n');\n", "utf8");
-    await writeFile(manifestPath, JSON.stringify({
-      bin: { pnpm: "bin/pnpm.mjs", pnpx: "bin/pnpx.mjs" },
-      name: "pnpm",
-      version: "11.7.0",
-    }), "utf8");
-    await symlink(cli, alias);
-    await mkdir(dirname(fakePackageCli), { recursive: true });
-    await writeFile(fakePackageCli, "process.stdout.write('11.7.0\\n');\n", "utf8");
-    await writeFile(join(fakePackageRoot, "package.json"), JSON.stringify({
-      bin: { pnpm: "bin/pnpm.mjs" },
-      name: "pnpm",
-      version: "11.7.0",
-    }), "utf8");
-
-    expect(resolvePnpmInvocation(["--version"], {
-      execPath: process.execPath,
-      npmExecPath: cli,
-      repositoryRoot,
-      trustedNpmExecPath: cli,
-      userAgent: "pnpm/11.7.0 npm/? node/v25.9.0 darwin x64",
-    })).toEqual({
-      args: [cli, "--version"],
-      executable: process.execPath,
-    });
-    expect(() => resolvePnpmInvocation(["--version"], {
-      npmExecPath: fakePackageCli,
-      repositoryRoot,
-      resolvePnpmPackage: () => manifestPath,
-      trustedNpmExecPath: cli,
-      userAgent: "pnpm/11.7.0 npm/? node/v25.9.0 darwin x64",
-    })).toThrow("M5A pnpm CLI is outside the trusted installation");
-
-    await writeFile(join(dirname(cli), "package.json"), JSON.stringify({
-      name: "pnpm",
-      version: "11.7.0",
-    }), "utf8");
-    expect(() => resolvePnpmInvocation(["--version"], {
-      npmExecPath: cli,
-      repositoryRoot,
-      resolvePnpmPackage: () => manifestPath,
-      trustedNpmExecPath: cli,
-      userAgent: "pnpm/11.7.0 npm/? node/v25.9.0 darwin x64",
-    })).toThrow("M5A pnpm CLI nearest package root is invalid");
-    await rm(join(dirname(cli), "package.json"));
-
-    await writeFile(manifestPath, JSON.stringify({
-      bin: { pnpm: "../outside.mjs" },
-      name: "pnpm",
-      version: "11.7.0",
-    }), "utf8");
-    expect(() => resolvePnpmInvocation(["--version"], {
-      npmExecPath: cli,
-      repositoryRoot,
-      resolvePnpmPackage: () => manifestPath,
-      trustedNpmExecPath: cli,
-      userAgent: "pnpm/11.7.0 npm/? node/v25.9.0 darwin x64",
-    })).toThrow("M5A pnpm CLI declaration is invalid");
-    await writeFile(manifestPath, JSON.stringify({
-      bin: { pnpm: "bin/pnpm.mjs", pnpx: "bin/pnpx.mjs" },
-      name: "pnpm",
-      version: "11.7.0",
-    }), "utf8");
-
-    const symlinkPackageRoot = join(root, "symlink-install", "node_modules", "pnpm");
-    const realBin = join(symlinkPackageRoot, "real-bin");
-    const symlinkBin = join(symlinkPackageRoot, "bin");
-    const symlinkCli = join(symlinkBin, "pnpm.mjs");
-    const symlinkManifest = join(symlinkPackageRoot, "package.json");
-    await mkdir(realBin, { recursive: true });
-    await writeFile(join(realBin, "pnpm.mjs"), "", "utf8");
-    await symlink(realBin, symlinkBin, "dir");
-    await writeFile(symlinkManifest, JSON.stringify({
-      bin: { pnpm: "bin/pnpm.mjs" },
-      name: "pnpm",
-      version: "11.7.0",
-    }), "utf8");
-    expect(() => resolvePnpmInvocation(["--version"], {
-      npmExecPath: symlinkCli,
-      repositoryRoot,
-      resolvePnpmPackage: () => symlinkManifest,
-      trustedNpmExecPath: symlinkCli,
-      userAgent: "pnpm/11.7.0 npm/? node/v25.9.0 darwin x64",
-    })).toThrow("M5A pnpm CLI path cannot contain symbolic links");
-
-    const mismatchRoot = join(root, "mismatch-install", "node_modules", "pnpm");
-    const mismatchCli = join(mismatchRoot, "bin", "pnpm.mjs");
-    const mismatchManifest = join(mismatchRoot, "package.json");
-    await mkdir(dirname(mismatchCli), { recursive: true });
-    await writeFile(mismatchCli, "", "utf8");
-    await writeFile(mismatchManifest, JSON.stringify({
-      bin: { pnpm: "bin/pnpm.mjs" },
-      name: "pnpm",
-      version: "11.9.0",
-    }), "utf8");
-    expect(() => resolvePnpmInvocation(["--version"], {
-      npmExecPath: mismatchCli,
-      repositoryRoot,
-      resolvePnpmPackage: () => mismatchManifest,
-      trustedNpmExecPath: mismatchCli,
-      userAgent: "pnpm/11.9.0 npm/? node/v24.14.0 darwin x64",
-    })).toThrow(
-      "M5A installed pnpm 11.9.0 does not match repository packageManager pnpm@11.7.0",
+    await writeFile(join(repositoryRoot, "pnpm-lock.yaml"), `
+lockfileVersion: '9.0'
+importers:
+  .:
+    devDependencies:
+      '@playwright/test':
+        specifier: 1.61.1
+        version: 1.61.1
+      vitest:
+        specifier: 4.1.10
+        version: 4.1.10
+packages:
+  '@playwright/test@1.61.1': {}
+  playwright@1.61.1: {}
+  vitest@4.1.10: {}
+`, "utf8");
+    await writePackage(
+      vitestRoot,
+      { name: "vitest", version: "4.1.10" },
+      ["dist/workers/forks.js", "suppress-warnings.cjs"],
+    );
+    await writePackage(
+      playwrightTestRoot,
+      {
+        dependencies: { playwright: "1.61.1" },
+        name: "@playwright/test",
+        version: "1.61.1",
+      },
+      ["index.js"],
+    );
+    await writePackage(
+      playwrightRoot,
+      { name: "playwright", version: "1.61.1" },
+      ["lib/worker/workerProcessEntry.js", "lib/transform/esmLoader.js"],
     );
 
-    expect(() => resolvePnpmInvocation(["--version"], {
-      npmExecPath: fake,
+    expect(() => assertOwnership(
+      join(vitestRoot, "dist", "workers", "forks.js"),
+      join(vitestRoot, "suppress-warnings.cjs"),
+      { repositoryRoot },
+    )).not.toThrow();
+    expect(() => assertOwnership(
+      join(playwrightRoot, "lib", "worker", "workerProcessEntry.js"),
+      join(playwrightRoot, "lib", "transform", "esmLoader.js"),
+      { repositoryRoot },
+    )).not.toThrow();
+
+    const scriptsShadow = join(
       repositoryRoot,
-      resolvePnpmPackage: () => manifestPath,
-      trustedNpmExecPath: cli,
-      userAgent: "pnpm/11.7.0 npm/? node/v25.9.0 darwin x64",
-    })).toThrow("M5A pnpm CLI is outside the trusted installation");
-    expect(() => resolvePnpmInvocation(["--version"], {
-      npmExecPath: undefined,
-      repositoryRoot,
-    })).toThrow("M5A requires an authenticated absolute pnpm CLI");
-    expect(() => resolvePnpmInvocation(["--version"], {
-      npmExecPath: "pnpm",
-      repositoryRoot,
-    })).toThrow("M5A requires an authenticated absolute pnpm CLI");
-    expect(() => resolvePnpmInvocation(["--version"], {
-      npmExecPath: alias,
-      repositoryRoot,
-      resolvePnpmPackage: () => manifestPath,
-      trustedNpmExecPath: cli,
-      userAgent: "pnpm/11.7.0 npm/? node/v25.9.0 darwin x64",
-    })).toThrow("M5A pnpm CLI is outside the trusted installation");
+      "scripts",
+      "node_modules",
+      "vitest",
+    );
+    await writePackage(
+      scriptsShadow,
+      { name: "vitest", version: "4.1.10" },
+      ["worker.js", "preload.cjs"],
+    );
+    expect(() => assertOwnership(
+      join(scriptsShadow, "worker.js"),
+      join(scriptsShadow, "preload.cjs"),
+      { repositoryRoot },
+    )).toThrow("M5A fork tooling package identity is invalid");
+
+    const untrackedShadow = join(repositoryRoot, "untracked", "vitest");
+    await writePackage(
+      untrackedShadow,
+      { name: "vitest", version: "4.1.10" },
+      ["worker.js", "preload.cjs"],
+    );
+    expect(() => assertOwnership(
+      join(untrackedShadow, "worker.js"),
+      join(untrackedShadow, "preload.cjs"),
+      { repositoryRoot },
+    )).toThrow("M5A fork tooling package identity is invalid");
+
+    const malformedRoot = join(vitestRoot, "dist", "malformed");
+    await mkdir(malformedRoot, { recursive: true });
+    await writeFile(join(malformedRoot, "package.json"), "{", "utf8");
+    await writeFile(join(malformedRoot, "worker.js"), "", "utf8");
+    await writeFile(join(malformedRoot, "preload.cjs"), "", "utf8");
+    expect(() => assertOwnership(
+      join(malformedRoot, "worker.js"),
+      join(malformedRoot, "preload.cjs"),
+      { repositoryRoot },
+    )).toThrow("M5A fork tooling package identity is invalid");
+
+    const symlinkManifestRoot = join(vitestRoot, "dist", "linked-manifest");
+    await mkdir(symlinkManifestRoot, { recursive: true });
+    await symlink(
+      join(vitestRoot, "package.json"),
+      join(symlinkManifestRoot, "package.json"),
+    );
+    await writeFile(join(symlinkManifestRoot, "worker.js"), "", "utf8");
+    await writeFile(join(symlinkManifestRoot, "preload.cjs"), "", "utf8");
+    expect(() => assertOwnership(
+      join(symlinkManifestRoot, "worker.js"),
+      join(symlinkManifestRoot, "preload.cjs"),
+      { repositoryRoot },
+    )).toThrow("M5A fork tooling package identity is invalid");
+
+    const unrelatedRoot = join(vitestRoot, "node_modules", "unrelated");
+    await writePackage(
+      unrelatedRoot,
+      { name: "unrelated", version: "1.0.0" },
+      ["worker.js", "preload.cjs"],
+    );
+    expect(() => assertOwnership(
+      join(vitestRoot, "dist", "workers", "forks.js"),
+      join(unrelatedRoot, "preload.cjs"),
+      { repositoryRoot },
+    )).toThrow("M5A fork tooling package identity is invalid");
+
+    const symlinkRoot = join(repositoryRoot, "vitest-link");
+    await symlink(vitestRoot, symlinkRoot, "dir");
+    expect(() => assertOwnership(
+      join(symlinkRoot, "dist", "workers", "forks.js"),
+      join(symlinkRoot, "suppress-warnings.cjs"),
+      { repositoryRoot },
+    )).toThrow("M5A fork tooling path cannot contain symbolic links");
+
+    const rootRequire = createRequire(import.meta.url);
+    const realPlaywrightTestManifest = rootRequire.resolve(
+      "@playwright/test/package.json",
+    );
+    const realPlaywrightManifest = createRequire(
+      realPlaywrightTestManifest,
+    ).resolve("playwright/package.json");
+    const realPlaywrightRoot = dirname(realPlaywrightManifest);
+    expect(() => assertOwnership(
+      join(realPlaywrightRoot, "lib", "worker", "workerProcessEntry.js"),
+      join(realPlaywrightRoot, "lib", "transform", "esmLoader.js"),
+    )).not.toThrow();
   });
 
   it("resolves package-declared Node CLIs without PATH or bin shims", () => {
@@ -1342,6 +1463,90 @@ describe("M5A gate contract", () => {
     expect(records.filter((record: any) =>
       record.kind === "external" &&
       record.boundary.startsWith("child_process."))).toHaveLength(13);
+  });
+
+  it("snapshots explicit and inherited fork execArgv getters before validation", async () => {
+    const root = await mkdtemp(join(tmpdir(), "onepix-m5a-fork-exec-argv-"));
+    temporaryRoots.push(root);
+    const auditPath = join(root, "audit.jsonl");
+    const workerPath = join(root, "fork-worker.mjs");
+    const scriptPath = join(root, "fork-exec-argv-adversary.mjs");
+    const session = "session-fork-exec-argv";
+    await writeFile(workerPath, `
+      if (
+        process.execArgv.includes("--inspect-port=0") ||
+        process.execArgv.some((value) => value.startsWith("--inspect"))
+      ) {
+        process.exitCode = 51;
+      }
+    `, "utf8");
+    await writeFile(scriptPath, `
+      import { fork } from "node:child_process";
+
+      const run = (options) => new Promise((resolve, reject) => {
+        const child = fork(${JSON.stringify(workerPath)}, [], options);
+        child.once("error", reject);
+        child.once("exit", (code, signal) => {
+          if (signal !== null || code !== 0) {
+            reject(new Error("fork worker received unvalidated execArgv"));
+            return;
+          }
+          resolve();
+        });
+      });
+
+      let explicitReads = 0;
+      const explicitOptions = {};
+      Object.defineProperty(explicitOptions, "execArgv", {
+        enumerable: true,
+        get() {
+          explicitReads += 1;
+          return explicitReads === 1
+            ? ["--conditions=explicit-snapshot"]
+            : ["--inspect-port=0"];
+        },
+      });
+      await run(explicitOptions);
+      if (explicitReads !== 1) {
+        throw new Error("explicit execArgv getter was read more than once");
+      }
+
+      let inheritedReads = 0;
+      let elementReads = 0;
+      const inheritedExecArgv = new Proxy(["--conditions=inherited-snapshot"], {
+        get(target, property, receiver) {
+          if (property === "0") {
+            elementReads += 1;
+            return elementReads === 1
+              ? "--conditions=inherited-snapshot"
+              : "--inspect-port=0";
+          }
+          return Reflect.get(target, property, receiver);
+        },
+      });
+      const inheritedOptions = Object.create({
+        get execArgv() {
+          inheritedReads += 1;
+          return inheritedExecArgv;
+        },
+      });
+      await run(inheritedOptions);
+      if (inheritedReads !== 1 || elementReads !== 1) {
+        throw new Error("inherited execArgv source was read more than once");
+      }
+    `, "utf8");
+
+    await execFileAsync(process.execPath, [scriptPath], {
+      env: createM5ANetworkEnvironment({
+        auditPath,
+        baseEnv: process.env,
+        session,
+      }),
+    });
+    const records = await readM5ANetworkAudit(auditPath);
+    expect(records.filter((record: any) =>
+      record.kind === "external" &&
+      record.boundary === "child_process.fork")).toHaveLength(0);
   });
 
   it("binds nested sessions to both nonempty inner and outer audit evidence", async () => {

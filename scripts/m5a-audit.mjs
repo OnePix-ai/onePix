@@ -167,6 +167,7 @@ function canonicalKeys(repeat) {
     "nodeVersion",
     "platform",
     "pnpmVersion",
+    "pnpmVersionSource",
     "runId",
     "safeSnapshotId",
     "safeSnapshotSha256",
@@ -212,6 +213,7 @@ async function validateCanonicalRecord({
     typeof record.nodeVersion !== "string" ||
     typeof record.pnpmVersion !== "string" ||
     !/^[0-9]+\.[0-9]+\.[0-9]+(?:-[A-Za-z0-9.-]+)?$/u.test(record.pnpmVersion) ||
+    record.pnpmVersionSource !== "repository-policy" ||
     !Array.isArray(record.commands) ||
     !Array.isArray(record.evidence) ||
     record.commands.length !== M5A_CANONICAL_COMMANDS.length ||
@@ -227,20 +229,31 @@ async function validateCanonicalRecord({
   );
   if (
     !exactKeys(version, [
+      "actionSetupSha",
       "args",
       "commandSha256",
       "completedAt",
       "executable",
       "exitCode",
       "externalConnections",
+      "kind",
       "loopbackConnections",
       "nestedSessions",
       "outputSha256",
       "startedAt",
+      "workflowSetupCount",
     ]) ||
-    version.executable !== "pnpm" ||
-    JSON.stringify(version.args) !== JSON.stringify(["--version"]) ||
-    version.commandSha256 !== commandSha256("pnpm", ["--version"]) ||
+    version.kind !== "repository-policy" ||
+    version.executable !== "node" ||
+    JSON.stringify(version.args) !==
+      JSON.stringify(["scripts/m5a-toolchain-policy.mjs"]) ||
+    version.commandSha256 !== commandSha256(
+      "node",
+      ["scripts/m5a-toolchain-policy.mjs"],
+    ) ||
+    !/^[a-f0-9]{40}$/u.test(version.actionSetupSha) ||
+    !Number.isSafeInteger(version.workflowSetupCount) ||
+    version.workflowSetupCount < 1 ||
     version.exitCode !== 0 ||
     version.externalConnections !== 0 ||
     !Number.isSafeInteger(version.loopbackConnections) ||
@@ -251,7 +264,7 @@ async function validateCanonicalRecord({
     versionTime.started < recordTime.started ||
     versionTime.completed > recordTime.completed
   ) {
-    throw new Error("M5A pnpm version evidence is invalid");
+    throw new Error("M5A repository toolchain policy evidence is invalid");
   }
   const expectedVersionPath = [
     "test-results",
@@ -267,19 +280,28 @@ async function validateCanonicalRecord({
     record.versionEvidence.path !== expectedVersionPath ||
     record.versionEvidence.sha256 !== version.outputSha256
   ) {
-    throw new Error("M5A pnpm version output binding is invalid");
+    throw new Error("M5A repository toolchain policy output binding is invalid");
   }
   const versionOutput = await regularBytes(
     uniqueFile(files, expectedVersionPath),
   );
   if (sha256(versionOutput) !== version.outputSha256) {
-    throw new Error("M5A pnpm version output hash mismatch");
+    throw new Error("M5A repository toolchain policy output hash mismatch");
   }
+  const toolchainPolicy = {
+    actionSetupSha: version.actionSetupSha,
+    kind: "m5a-repository-toolchain-policy",
+    pnpmVersion: record.pnpmVersion,
+    schemaVersion: 1,
+    workflowSetupCount: version.workflowSetupCount,
+  };
   if (
     versionOutput.toString("utf8") !==
-      `$ pnpm --version\n${record.pnpmVersion}\n`
+      `$ node scripts/m5a-toolchain-policy.mjs\n${
+        JSON.stringify(toolchainPolicy)
+      }\n`
   ) {
-    throw new Error("M5A pnpm version output is invalid");
+    throw new Error("M5A repository toolchain policy output is invalid");
   }
   const commandOutputHashes = [];
   let previousCompletedAt = versionTime.completed;

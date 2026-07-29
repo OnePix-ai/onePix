@@ -1,4 +1,3 @@
-import { spawn } from "node:child_process";
 import {
   createHash,
   createHmac,
@@ -9,7 +8,7 @@ import {
 import { appendFileSync, lstatSync, readFileSync, realpathSync } from "node:fs";
 import { readFile, rm } from "node:fs/promises";
 import { createRequire, syncBuiltinESMExports } from "node:module";
-import { platform as hostPlatform, tmpdir } from "node:os";
+import { tmpdir } from "node:os";
 import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 
@@ -23,8 +22,10 @@ const M5A_NETWORK_AUTH_ENV = "ONEPIX_M5A_NETWORK_AUTH";
 const M5A_NETWORK_PARENT_AUDIT_ENV = "ONEPIX_M5A_NETWORK_PARENT_AUDIT";
 const M5A_NETWORK_PARENT_SESSION_ENV = "ONEPIX_M5A_NETWORK_PARENT_SESSION";
 const M5A_ALLOWED_EXECUTABLES_ENV = "ONEPIX_M5A_ALLOWED_EXECUTABLES";
-const require = createRequire(import.meta.url);
 const guardPath = fileURLToPath(import.meta.url);
+const repositoryRoot = realpathSync(dirname(dirname(guardPath)));
+const require = createRequire(join(repositoryRoot, "package.json"));
+const { parse: parseYaml } = require("yaml");
 const guardImport = `--import=${pathToFileURL(guardPath).href}`;
 const sessionPattern = /^[A-Za-z0-9._-]{8,128}$/u;
 const authKeyPattern = /^[a-f0-9]{64}$/u;
@@ -407,68 +408,161 @@ function nearestPackageIdentity(path) {
   let directory = dirname(path);
   while (true) {
     const manifestPath = join(directory, "package.json");
+    let metadata;
     try {
-      const metadata = lstatSync(manifestPath);
-      if (metadata.isFile() && !metadata.isSymbolicLink()) {
-        const manifest = JSON.parse(readFileSync(manifestPath, "utf8"));
-        return {
-          name: manifest.name,
-          root: directory,
-          version: manifest.version,
-        };
+      metadata = lstatSync(manifestPath);
+    } catch (error) {
+      if (error?.code !== "ENOENT") {
+        throw new TypeError("M5A fork tooling package identity is invalid");
       }
-    } catch {
-      // Continue to the next package ancestor.
+      const parent = dirname(directory);
+      if (parent === directory) break;
+      directory = parent;
+      continue;
     }
-    const parent = dirname(directory);
-    if (parent === directory) break;
-    directory = parent;
+    if (!metadata.isFile() || metadata.isSymbolicLink()) {
+      throw new TypeError("M5A fork tooling package identity is invalid");
+    }
+    let manifest;
+    try {
+      manifest = JSON.parse(readFileSync(manifestPath, "utf8"));
+    } catch {
+      throw new TypeError("M5A fork tooling package identity is invalid");
+    }
+    if (
+      manifest === null ||
+      typeof manifest !== "object" ||
+      typeof manifest.name !== "string" ||
+      manifest.name === "" ||
+      typeof manifest.version !== "string" ||
+      !/^[0-9]+\.[0-9]+\.[0-9]+(?:-[A-Za-z0-9.-]+)?$/u.test(
+        manifest.version,
+      )
+    ) {
+      throw new TypeError("M5A fork tooling package identity is invalid");
+    }
+    return {
+      name: manifest.name,
+      root: directory,
+      version: manifest.version,
+    };
   }
   return undefined;
 }
 
 let installedForkPackages;
 
-function installedForkPackageIdentities() {
-  if (installedForkPackages !== undefined) return installedForkPackages;
+function readForkToolingRepositoryPolicy(root) {
+  const manifestPath = join(root, "package.json");
+  const lockfilePath = join(root, "pnpm-lock.yaml");
+  assertNoSymlinkPackagePath(root, manifestPath);
+  assertNoSymlinkPackagePath(root, lockfilePath);
+  let manifest;
+  let lockfile;
+  try {
+    manifest = JSON.parse(readFileSync(manifestPath, "utf8"));
+    lockfile = parseYaml(readFileSync(lockfilePath, "utf8"), {
+      maxAliasCount: 0,
+    });
+  } catch {
+    throw new TypeError("M5A fork tooling repository policy is invalid");
+  }
+  if (
+    manifest === null ||
+    typeof manifest !== "object" ||
+    lockfile === null ||
+    typeof lockfile !== "object"
+  ) {
+    throw new TypeError("M5A fork tooling repository policy is invalid");
+  }
+  return { lockfile, manifest };
+}
+
+function exactLockedVersion(value) {
+  if (typeof value !== "string") return undefined;
+  return /^([0-9]+\.[0-9]+\.[0-9]+(?:-[A-Za-z0-9.-]+)?)(?:\(|$)/u
+    .exec(value)?.[1];
+}
+
+function assertRootLockedDependency(policy, name, expectedVersion) {
+  const importer = policy.lockfile.importers?.["."];
+  const lockEntry =
+    importer?.dependencies?.[name] ??
+    importer?.devDependencies?.[name];
+  if (
+    lockEntry === null ||
+    typeof lockEntry !== "object" ||
+    lockEntry.specifier !== expectedVersion ||
+    exactLockedVersion(lockEntry.version) !== expectedVersion ||
+    policy.lockfile.packages?.[`${name}@${expectedVersion}`] === undefined
+  ) {
+    throw new TypeError("M5A fork tooling repository policy is invalid");
+  }
+}
+
+function assertLockedPackage(policy, name, expectedVersion) {
+  if (
+    policy.lockfile.packages?.[`${name}@${expectedVersion}`] === undefined
+  ) {
+    throw new TypeError("M5A fork tooling repository policy is invalid");
+  }
+}
+
+function installedForkPackageIdentities(options = {}) {
+  const root = realpathSync(options.repositoryRoot ?? repositoryRoot);
+  const useCache = options.repositoryRoot === undefined;
+  if (useCache && installedForkPackages !== undefined) {
+    return installedForkPackages;
+  }
+  const policy = readForkToolingRepositoryPolicy(root);
+  const rootRequire = createRequire(join(root, "package.json"));
   const identities = new Map();
   const addPackage = (name, ownerRequire, expectedVersion) => {
     let manifestPath;
     try {
       manifestPath = ownerRequire.resolve(`${name}/package.json`);
     } catch {
-      return undefined;
+      throw new TypeError("M5A fork tooling package identity is invalid");
     }
-    const root = dirname(manifestPath);
     assertNoSymlinkPackagePath(root, manifestPath);
-    const manifest = JSON.parse(readFileSync(manifestPath, "utf8"));
+    const packageRoot = dirname(manifestPath);
+    assertNoSymlinkPackagePath(packageRoot, manifestPath);
+    let manifest;
+    try {
+      manifest = JSON.parse(readFileSync(manifestPath, "utf8"));
+    } catch {
+      throw new TypeError("M5A fork tooling package identity is invalid");
+    }
+    const nearest = nearestPackageIdentity(manifestPath);
     if (
       manifest.name !== name ||
-      typeof manifest.version !== "string" ||
-      (expectedVersion !== undefined && manifest.version !== expectedVersion)
+      manifest.version !== expectedVersion ||
+      nearest?.root !== packageRoot ||
+      nearest.name !== name ||
+      nearest.version !== expectedVersion
     ) {
       throw new TypeError("M5A fork tooling package identity is invalid");
     }
-    const identity = { name, root, version: manifest.version };
-    identities.set(root, identity);
-    return { manifestPath };
+    assertLockedPackage(policy, name, expectedVersion);
+    const identity = { name, root: packageRoot, version: manifest.version };
+    identities.set(packageRoot, identity);
+    return { manifest, manifestPath };
   };
 
-  const repositoryManifest = JSON.parse(
-    readFileSync(join(dirname(guardPath), "..", "package.json"), "utf8"),
-  );
   for (const name of ["vitest", "@playwright/test"]) {
     const expectedVersion =
-      repositoryManifest.dependencies?.[name] ??
-      repositoryManifest.devDependencies?.[name];
-    if (typeof expectedVersion !== "string") continue;
-    const installed = addPackage(name, require, expectedVersion);
-    if (installed === undefined) continue;
-    const ownerManifest = JSON.parse(
-      readFileSync(installed.manifestPath, "utf8"),
-    );
+      policy.manifest.dependencies?.[name] ??
+      policy.manifest.devDependencies?.[name];
+    if (
+      typeof expectedVersion !== "string" ||
+      !/^[0-9]+\.[0-9]+\.[0-9]+(?:-[A-Za-z0-9.-]+)?$/u.test(expectedVersion)
+    ) {
+      throw new TypeError("M5A fork tooling repository policy is invalid");
+    }
+    assertRootLockedDependency(policy, name, expectedVersion);
+    const installed = addPackage(name, rootRequire, expectedVersion);
     const transitiveName = name === "vitest" ? "tinypool" : "playwright";
-    const transitiveVersion = ownerManifest.dependencies?.[transitiveName];
+    const transitiveVersion = installed.manifest.dependencies?.[transitiveName];
     if (
       typeof transitiveVersion === "string" &&
       /^[0-9]+\.[0-9]+\.[0-9]+(?:-[A-Za-z0-9.-]+)?$/u.test(
@@ -482,11 +576,15 @@ function installedForkPackageIdentities() {
       );
     }
   }
-  installedForkPackages = identities;
-  return installedForkPackages;
+  if (useCache) installedForkPackages = identities;
+  return identities;
 }
 
-export function assertM5AForkToolingOwnership(modulePath, preloadPath) {
+export function assertM5AForkToolingOwnership(
+  modulePath,
+  preloadPath,
+  options = {},
+) {
   if (
     typeof modulePath !== "string" ||
     !isAbsolute(modulePath) ||
@@ -495,6 +593,9 @@ export function assertM5AForkToolingOwnership(modulePath, preloadPath) {
   ) {
     throw new TypeError("M5A fork tooling package identity is invalid");
   }
+  const root = realpathSync(options.repositoryRoot ?? repositoryRoot);
+  assertNoSymlinkPackagePath(root, modulePath);
+  assertNoSymlinkPackagePath(root, preloadPath);
   const moduleOwner = nearestPackageIdentity(modulePath);
   const preloadOwner = nearestPackageIdentity(preloadPath);
   if (moduleOwner !== undefined) {
@@ -505,7 +606,7 @@ export function assertM5AForkToolingOwnership(modulePath, preloadPath) {
   }
   const trusted = moduleOwner === undefined
     ? undefined
-    : installedForkPackageIdentities().get(moduleOwner.root);
+    : installedForkPackageIdentities(options).get(moduleOwner.root);
   if (
     trusted === undefined ||
     preloadOwner === undefined ||
@@ -539,7 +640,6 @@ function authorizeForkPreload(context, boundary, modulePath, value) {
 }
 
 function authorizeForkExecArgv(context, boundary, execArgv, modulePath) {
-  if (execArgv === undefined) return;
   if (
     !Array.isArray(execArgv) ||
     execArgv.some((value) => typeof value !== "string")
@@ -590,6 +690,50 @@ function authorizeForkExecArgv(context, boundary, execArgv, modulePath) {
     }
     denyChild(context, boundary, value);
   }
+}
+
+function snapshotForkExecArgv(context, boundary, activeOptions) {
+  let source;
+  try {
+    source = activeOptions?.execArgv ?? process.execArgv;
+  } catch {
+    denyChild(context, boundary, "<invalid execArgv>");
+  }
+  if (!Array.isArray(source)) {
+    denyChild(context, boundary, "<invalid execArgv>");
+  }
+  try {
+    return Object.freeze(Array.from(source));
+  } catch {
+    denyChild(context, boundary, "<invalid execArgv>");
+  }
+}
+
+function forkOptionsWithExecArgvSnapshot(
+  context,
+  boundary,
+  activeOptions,
+  execArgv,
+) {
+  let descriptors;
+  try {
+    descriptors = Object.getOwnPropertyDescriptors(activeOptions ?? {});
+    delete descriptors.execArgv;
+  } catch {
+    denyChild(context, boundary, "<invalid fork options>");
+  }
+  return Object.defineProperties(
+    {},
+    {
+      ...descriptors,
+      execArgv: {
+        configurable: true,
+        enumerable: true,
+        value: execArgv,
+        writable: true,
+      },
+    },
+  );
 }
 
 function environmentWithGuard(env, context, boundary) {
@@ -763,12 +907,22 @@ function patchChildProcesses(childProcess, context, originals) {
   childProcess.fork = function guardedFork(modulePath, args, options) {
     const boundary = "child_process.fork";
     const activeOptions = Array.isArray(args) ? options : args;
-    const effectiveExecArgv = activeOptions?.execArgv ?? process.execArgv;
+    const effectiveExecArgv = snapshotForkExecArgv(
+      context,
+      boundary,
+      activeOptions,
+    );
+    const forkOptions = forkOptionsWithExecArgvSnapshot(
+      context,
+      boundary,
+      activeOptions,
+      effectiveExecArgv,
+    );
     authorizeChildExecutable(
       context,
       boundary,
-      activeOptions?.execPath ?? process.execPath,
-      activeOptions,
+      forkOptions.execPath ?? process.execPath,
+      forkOptions,
     );
     authorizeForkModule(context, boundary, modulePath);
     authorizeForkExecArgv(
@@ -777,10 +931,6 @@ function patchChildProcesses(childProcess, context, originals) {
       effectiveExecArgv,
       modulePath,
     );
-    const forkOptions = {
-      ...(activeOptions ?? {}),
-      execArgv: [...effectiveExecArgv],
-    };
     if (!Array.isArray(args)) {
       return originals.fork(
         modulePath,
@@ -1289,150 +1439,6 @@ export function assertM5ANetworkAudit(records, session, options = {}) {
   };
 }
 
-export function resolvePnpmInvocation(args, options = {}) {
-  const repositoryRoot =
-    options.repositoryRoot ?? dirname(dirname(guardPath));
-  let repositoryManifest;
-  try {
-    repositoryManifest = JSON.parse(
-      readFileSync(join(repositoryRoot, "package.json"), "utf8"),
-    );
-  } catch {
-    throw new TypeError("M5A repository package-manager identity is invalid");
-  }
-  const declaredVersion =
-    /^pnpm@([0-9]+\.[0-9]+\.[0-9]+(?:-[A-Za-z0-9.-]+)?)$/u.exec(
-      repositoryManifest.packageManager ?? "",
-    )?.[1];
-  if (declaredVersion === undefined) {
-    throw new TypeError("M5A repository package-manager identity is invalid");
-  }
-  const trustedNpmExecPath =
-    options.trustedNpmExecPath ?? process.env.npm_execpath;
-  const npmExecPath = options.npmExecPath ?? trustedNpmExecPath;
-  if (
-    typeof npmExecPath !== "string" ||
-    !isAbsolute(npmExecPath) ||
-    !/\.(?:c|m)?js$/iu.test(npmExecPath)
-  ) {
-    throw new TypeError("M5A requires an authenticated absolute pnpm CLI");
-  }
-  if (
-    typeof trustedNpmExecPath !== "string" ||
-    !isAbsolute(trustedNpmExecPath) ||
-    !/\.(?:c|m)?js$/iu.test(trustedNpmExecPath)
-  ) {
-    throw new TypeError("M5A trusted pnpm installation is unavailable");
-  }
-  let manifestPath;
-  try {
-    if (options.resolvePnpmPackage !== undefined) {
-      manifestPath = options.resolvePnpmPackage();
-    } else {
-      const trustedOwner = nearestPackageIdentity(trustedNpmExecPath);
-      manifestPath = trustedOwner === undefined
-        ? undefined
-        : join(trustedOwner.root, "package.json");
-    }
-  } catch {
-    throw new TypeError("M5A trusted pnpm installation is unavailable");
-  }
-  if (typeof manifestPath !== "string" || !isAbsolute(manifestPath)) {
-    throw new TypeError("M5A trusted pnpm installation is unavailable");
-  }
-  let manifestMetadata;
-  let manifest;
-  try {
-    manifestMetadata = lstatSync(manifestPath);
-    manifest = JSON.parse(readFileSync(manifestPath, "utf8"));
-  } catch {
-    throw new TypeError("M5A trusted pnpm installation is unavailable");
-  }
-  if (!manifestMetadata.isFile() || manifestMetadata.isSymbolicLink()) {
-    throw new TypeError("M5A trusted pnpm installation is unavailable");
-  }
-  if (manifest.name !== "pnpm" || typeof manifest.version !== "string") {
-    throw new TypeError("M5A pnpm CLI package identity is invalid");
-  }
-  if (manifest.version !== declaredVersion) {
-    throw new TypeError(
-      `M5A installed pnpm ${manifest.version} does not match repository packageManager pnpm@${declaredVersion}`,
-    );
-  }
-  const userAgent = options.userAgent ?? process.env.npm_config_user_agent;
-  const versionMatch =
-    typeof userAgent === "string"
-      ? /^pnpm\/([0-9]+\.[0-9]+\.[0-9]+(?:-[A-Za-z0-9.-]+)?)(?:\s|$)/u
-        .exec(userAgent)
-      : null;
-  if (versionMatch?.[1] !== manifest.version) {
-    throw new TypeError(
-      "M5A pnpm user agent does not match the trusted installation",
-    );
-  }
-  const packageRoot = dirname(manifestPath);
-  const declared = manifest.bin?.pnpm;
-  if (
-    typeof declared !== "string" ||
-    declared === "" ||
-    isAbsolute(declared) ||
-    declared.split(/[\\/]/u).includes("..")
-  ) {
-    throw new TypeError("M5A pnpm CLI declaration is invalid");
-  }
-  const trustedCliPath = resolve(packageRoot, declared);
-  const child = relative(packageRoot, trustedCliPath);
-  if (
-    child === "" ||
-    child === ".." ||
-    child.startsWith(`..${sep}`) ||
-    isAbsolute(child)
-  ) {
-    throw new TypeError("M5A pnpm CLI declaration is invalid");
-  }
-  if (
-    trustedNpmExecPath !== trustedCliPath ||
-    npmExecPath !== trustedCliPath
-  ) {
-    throw new TypeError("M5A pnpm CLI is outside the trusted installation");
-  }
-  const paths = [
-    packageRoot,
-    ...child.split(sep).filter(Boolean).map((_segment, index, segments) =>
-      join(packageRoot, ...segments.slice(0, index + 1))),
-  ];
-  for (const [index, path] of paths.entries()) {
-    let metadata;
-    try {
-      metadata = lstatSync(path);
-    } catch {
-      throw new TypeError("M5A pnpm CLI path is invalid");
-    }
-    if (metadata.isSymbolicLink()) {
-      throw new TypeError("M5A pnpm CLI path cannot contain symbolic links");
-    }
-    if (
-      (index < paths.length - 1 && !metadata.isDirectory()) ||
-      (index === paths.length - 1 && !metadata.isFile())
-    ) {
-      throw new TypeError("M5A pnpm CLI path is invalid");
-    }
-  }
-  const nearestOwner = nearestPackageIdentity(trustedCliPath);
-  if (
-    nearestOwner?.root !== packageRoot ||
-    nearestOwner.name !== "pnpm" ||
-    nearestOwner.version !== manifest.version
-  ) {
-    throw new TypeError("M5A pnpm CLI nearest package root is invalid");
-  }
-  const executable = options.execPath ?? process.execPath;
-  if (exactExecutable(executable) === undefined) {
-    throw new TypeError("M5A Node executable is invalid");
-  }
-  return { args: [npmExecPath, ...args], executable };
-}
-
 export function resolveNodeCliInvocation(
   packageName,
   binName,
@@ -1542,39 +1548,6 @@ export async function runWithM5ANetworkAudit(run, options = {}) {
       await (options.removeAudit?.() ?? rm(auditPath, { force: true }));
     }
   }
-}
-
-function execute(executable, args, options) {
-  return new Promise((resolve, reject) => {
-    const child = spawn(executable, args, options);
-    child.once("error", reject);
-    child.once("exit", (code, signal) => {
-      if (signal !== null) {
-        reject(new Error(`M5A guarded process terminated by ${signal}`));
-        return;
-      }
-      resolve(code ?? 1);
-    });
-  });
-}
-
-export async function executeGuardedPnpm(args, dependencies = {}) {
-  const invocation = dependencies.pnpmInvocation?.(args) ??
-    resolvePnpmInvocation(args, dependencies);
-  const { audit, value } = await runWithM5ANetworkAudit(
-    (env) =>
-      dependencies.execute?.(
-        invocation.executable,
-        invocation.args,
-        { env, shell: false, stdio: "inherit" },
-      ) ?? execute(
-        invocation.executable,
-        invocation.args,
-        { env, shell: false, stdio: "inherit" },
-      ),
-    dependencies,
-  );
-  return { audit, exitCode: value };
 }
 
 const activeAuditPath = process.env[M5A_NETWORK_AUDIT_ENV];

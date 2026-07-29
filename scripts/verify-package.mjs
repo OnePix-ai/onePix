@@ -472,6 +472,37 @@ function inspectJsonProperties(value, path) {
   }
 }
 
+function sensitivePropertyCandidate(node) {
+  if ([
+    "ClassAccessorProperty",
+    "ClassMethod",
+    "ClassProperty",
+    "ObjectMethod",
+    "ObjectProperty",
+  ].includes(node.type)) {
+    return {
+      computed: node.computed === true,
+      key: node.key,
+      value:
+        node.type === "ObjectProperty" || node.type === "ClassProperty" ||
+          node.type === "ClassAccessorProperty"
+          ? node.value
+          : undefined,
+    };
+  }
+  if (
+    node.type === "AssignmentExpression" &&
+    node.left?.type === "MemberExpression"
+  ) {
+    return {
+      computed: node.left.computed === true,
+      key: node.left.property,
+      value: node.right,
+    };
+  }
+  return undefined;
+}
+
 function assertNoSensitiveProviderProperties(path, source) {
   let json;
   let parsedJson = false;
@@ -493,29 +524,22 @@ function assertNoSensitiveProviderProperties(path, source) {
   const pending = [parsed.program];
   while (pending.length > 0) {
     const node = pending.pop();
-    if ([
-      "ClassAccessorProperty",
-      "ClassMethod",
-      "ClassProperty",
-      "ObjectMethod",
-      "ObjectProperty",
-    ].includes(node.type)) {
-      const key = staticPropertyName(node.key, node.computed);
+    const property = sensitivePropertyCandidate(node);
+    if (property !== undefined) {
+      const key = staticPropertyName(property.key, property.computed);
       if (
-        node.computed === true &&
+        property.computed &&
         (key.kind === "budget" ||
           (key.kind === "unsupported" &&
-            unsupportedKeyCouldBeSensitive(node.key)))
+            unsupportedKeyCouldBeSensitive(property.key)))
       ) {
         throw new Error(
           `${path}: forbidden ambiguous packaged provider property`,
         );
       }
-      const value =
-        node.type === "ObjectProperty" || node.type === "ClassProperty" ||
-          node.type === "ClassAccessorProperty"
-          ? staticStringResult(node.value)
-          : { kind: "unsupported" };
+      const value = property.value === undefined
+        ? { kind: "unsupported" }
+        : staticStringResult(property.value);
       if (
         key.kind === "value" &&
         normalizedPropertyName(key.value) === "authorization" &&

@@ -123,10 +123,60 @@ describe("M5A production package contract", () => {
     )).toThrow(/provider|credential|authorization|key|fixture|test material/iu);
   });
 
+  it.each([
+    [
+      "computed Authorization key and value concatenations",
+      'h["Author" + "ization"] = "Bearer " + "packaged-secret";',
+    ],
+    [
+      "computed raw provider response key concatenation",
+      'x["raw_" + "provider_" + "response"] = body;',
+    ],
+    [
+      "dot Authorization key and template value",
+      'headers.Authorization = `Bearer ${"packaged-secret"}`;',
+    ],
+    [
+      "dot raw provider response key",
+      "response.rawProviderResponse = body;",
+    ],
+    [
+      "template Authorization key and concatenated value",
+      'headers[`Author${"ization"}`] = "Bearer " + "packaged-secret";',
+    ],
+    [
+      "budget-exhausted static assignment key",
+      `headers[${
+        Array(300).fill('""').concat(
+          [..."Authorization"].map((character) => JSON.stringify(character)),
+        ).join(" + ")
+      }] = "Bearer packaged-secret";`,
+    ],
+    [
+      "budget-exhausted static assignment value",
+      `headers.Authorization = ${
+        Array(300).fill('""').concat(
+          [..."Bearer packaged-secret"].map((character) =>
+            JSON.stringify(character)),
+        ).join(" + ")
+      };`,
+    ],
+    [
+      "unsupported dynamic raw assignment key",
+      'response["raw_" + dynamicName + "body"] = body;',
+    ],
+  ])("rejects packaged member assignment with %s", (_name, source) => {
+    expect(() => assertNoProviderTestMaterial(
+      "out/main/index.js",
+      Buffer.from(source),
+    )).toThrow(/provider|credential|authorization|ambiguous/iu);
+  });
+
   it("allows production provider runtime code without secret values", () => {
     const packagedSource = [
       'import { ProviderHttpTransport } from "@onepix/provider-adapters/node";',
       'const headerName = "authorization";',
+      "headers.authorization = runtimeCredential;",
       "const MAX_PROVIDER_RESPONSE_BODY_BYTES = 8 * 1024 * 1024;",
       "const rawResponseKeyPattern = /raw(?:model|provider)?response/u;",
       "export { ProviderHttpTransport };",

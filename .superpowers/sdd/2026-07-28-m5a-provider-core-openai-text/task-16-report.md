@@ -793,3 +793,172 @@ functions 91.96% (412/448), lines 88.21% (1655/1876).
   timing test or product behavior was changed.
 - The existing Vite mixed static/dynamic import warning for
   `packages/media/src/planning/probe.ts` remains visible and unsuppressed.
+
+## Fix Round 4/5
+
+### Status And Commit
+
+- Status: DONE_WITH_CONCERNS.
+- Base: `4805e6a0040a52860772b2a284225547561ba84c`.
+- Commit: this section is included in the Fix Round 4 commit with subject
+  `fix: close M5A gate trust gaps`; the resulting SHA is reported in the task
+  handoff.
+- Scope: all four new implementation findings are closed while canonical
+  ordering, repeat static symlink checks, handoff v2, 21 unique IDs, exact
+  evidence-set enforcement, DNS and child API coverage, serial `LOCAL_PASS`,
+  package scanning, and zero-external evidence remain green.
+
+### RED Evidence
+
+- Mutable `execArgv`:
+  `pnpm vitest run tests/contract/m5a-gate-runner.test.ts -t "snapshots
+  explicit and inherited fork execArgv getters before validation"` failed
+  because the explicit getter was read more than once, allowing its second
+  inspector-bearing value to reach forwarding.
+- Root-anchored fork tooling:
+  `pnpm vitest run tests/contract/m5a-gate-runner.test.ts -t "anchors fork
+  tooling resolution at the repository package root and lockfile"` failed
+  because the valid temporary repository root was ignored in favor of
+  script-relative resolution.
+- Repository pnpm policy:
+  `pnpm vitest run tests/contract/m5a-gate-runner.test.ts -t "derives pnpm
+  evidence only from repository package and workflow policy"` first failed
+  because `scripts/m5a-toolchain-policy.mjs` did not exist.
+- Canonical policy probe:
+  `pnpm vitest run tests/contract/m5a-gate-runner.test.ts -t "records approved
+  pnpm from a guarded repository policy probe before canonical commands"`
+  failed because canonical execution still called the injected ambient-pnpm
+  resolver.
+- Evidence schema:
+  `pnpm vitest run tests/contract/m5a-audit.test.ts` failed the valid-evidence
+  case because the audit still required a `$ pnpm --version` probe rather than
+  the repository-policy record.
+- Static assignments:
+  `pnpm vitest run tests/contract/m5a-package.contract.test.ts -t "rejects
+  packaged member assignment"` failed 7 cases while 1 existing text-regex
+  case passed and 32 tests were skipped. Computed and dot Authorization
+  writes, computed raw-response writes, template/concatenated forms, exhausted
+  key/value budgets, and dynamic sensitive fragments escaped the AST scan.
+- Typecheck integration exposed the new executable `.mjs` dynamic import as
+  intentionally declaration-free; the import received the existing
+  executable-script annotation and the focused policy test stayed green.
+
+### GREEN Evidence
+
+- Focused policy/audit suites: PASS, 2 files and 73 tests.
+- Focused assignment suite: PASS, 8 tests; complete package contract: PASS,
+  40 tests.
+- Exact Task 16 command: PASS, 5 files, 217 tests passed, 1 expected skip.
+  The final-source rerun completed in 286.93s.
+- `pnpm test:m5a`: PASS, 35 files and 728 tests; 189 loopback connections,
+  zero external connections, 36 guard-ready processes.
+- `pnpm test:m5a:coverage`: PASS on the first round attempt, 35 files and 728
+  tests; 189 loopback connections, zero external connections, 36 guard-ready
+  processes.
+- Guarded package-owned Electron Vite build: PASS; Main 564 modules, Preload
+  112 modules, Renderer 1896 modules; zero loopback, zero external, zero
+  nested, one guard-ready process. The freshly compiled
+  `validateM5APackageOutput` scan returned `pass`.
+- The real repository policy probe returned pnpm `11.7.0`, action-setup SHA
+  `f40ffcd9367d9f12939873eb1018b921a783ffaa`, and 6 matching workflow setup
+  steps. The managed local pnpm `11.9.0`, fake ambient package values, PATH,
+  and `.bin` shims are not read or executed by canonical evidence.
+- `pnpm typecheck`: PASS.
+- `git diff --check`: PASS.
+- Live Text smoke was not run; no opt-in environment was supplied and no
+  external provider was contacted.
+
+### Mutable Fork Arguments
+
+- Fork handling materializes `options.execArgv ?? process.execArgv` once with
+  `Array.from`, freezes the resulting plain array, validates that exact
+  snapshot, and installs the same snapshot as a plain own property for the
+  original fork call.
+- Explicit getters, inherited getters, and proxied array elements are observed
+  exactly once. A later getter or proxy value cannot replace an approved flag
+  with an inspector/listen flag between validation and forwarding.
+
+### Fork Tooling Trust
+
+- Fork package resolution is anchored at the canonical repository package
+  root. Vitest and Playwright identities must match exact root
+  `package.json` declarations, root lockfile importer entries, lockfile package
+  entries, installed manifests, and nearest package roots.
+- A nearer malformed, symlinked, or identity-mismatched manifest fails closed.
+  Script-local `node_modules` shadows, untracked matching-version packages,
+  unrelated nested packages, and symlink components are rejected.
+- Real installed Vitest worker/preload and Playwright worker/ESM-loader layouts
+  pass. No PATH, `.bin`, network lookup, or script-relative dependency
+  resolution is used.
+
+### Repository Toolchain Policy
+
+- Canonical evidence no longer authenticates or executes ambient pnpm. The new
+  tracked `scripts/m5a-toolchain-policy.mjs` reads root `packageManager` and
+  every workflow `pnpm/action-setup` step, requiring one exact 40-hex action
+  SHA and the same exact pnpm version in all setup steps.
+- The policy script runs as a package-owned Node command under the existing
+  network/child guard. Canonical records an honest
+  `pnpmVersionSource: "repository-policy"` and a strict policy-probe record
+  while preserving the frozen seven-command logical canonical list.
+- Audit validation binds the exact policy JSON, action SHA, workflow count,
+  pnpm version, command hash, output hash, timestamps, and zero-external
+  network evidence. Old ambient-pnpm evidence fails closed.
+
+### Static Package Assignments
+
+- The existing single AST walk now derives a shared sensitive-property
+  candidate from object/class members and `AssignmentExpression` member
+  writes. Computed and noncomputed member keys use the same bounded static
+  key/value evaluator.
+- Concatenations, templates, Authorization credential values, raw-provider
+  property names, budget exhaustion, and unsupported expressions with visible
+  sensitive fragments fail closed. Dynamic runtime Authorization values
+  remain allowed, and the real compiled desktop build scan passes.
+
+### Coverage
+
+Frozen provider-adapter thresholds remain statements 85%, branches 80%,
+functions 85%, and lines 85%; none was lowered.
+
+| Metric | Actual | Required |
+| --- | ---: | ---: |
+| Statements | 92.05% (776/843) | 85% |
+| Branches | 86.16% (492/571) | 80% |
+| Functions | 98.06% (202/206) | 85% |
+| Lines | 94.58% (716/757) | 85% |
+
+Broad aggregate: statements 85.97% (1735/2018), branches 78.83% (924/1172),
+functions 91.96% (412/448), lines 88.21% (1655/1876).
+
+### Deferred Minors
+
+- Force-tracked Task 16 report: REMAINS DEFERRED. This already tracked report
+  is updated normally; no other SDD scratch artifact is force-added.
+- Descriptor-level pathname-check-to-operation TOCTOU: REMAINS DEFERRED.
+- Fixed cancellation delay: REMAINS DEFERRED. The known timing-sensitive test
+  family was unchanged; this round's required coverage run passed on its first
+  attempt.
+- Concurrent repeat CAS/claim: REMAINS DEFERRED. Serial public orchestration
+  remains `LOCAL_PASS`.
+
+### Files Changed
+
+- `scripts/m5a-audit.mjs`
+- `scripts/m5a-network-guard.mjs`
+- `scripts/m5a-toolchain-policy.mjs`
+- `scripts/run-m5a-canonical.mjs`
+- `scripts/verify-package.mjs`
+- `tests/contract/m5a-audit.test.ts`
+- `tests/contract/m5a-gate-runner.test.ts`
+- `tests/contract/m5a-package.contract.test.ts`
+- `.superpowers/sdd/2026-07-28-m5a-provider-core-openai-text/task-16-report.md`
+
+### Concerns
+
+- The clean-candidate canonical runner is executed after this evidence-bearing
+  commit because the runner correctly rejects dirty tracked worktrees. Its
+  result is reported in the task handoff rather than written back into its own
+  candidate commit.
+- The existing Vite mixed static/dynamic import warning for
+  `packages/media/src/planning/probe.ts` remains visible and unsuppressed.
