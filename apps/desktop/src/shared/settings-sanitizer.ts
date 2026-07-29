@@ -1,23 +1,9 @@
 import {
+  isSensitiveSettingKey,
   rendererProviderProfileSchema,
   type RendererProviderProfile,
 } from "@onepix/contracts";
 import type { SafeProviderProfile } from "@onepix/model-ports";
-
-const credentialPresenceKeys = new Set(["api_key_configured"]);
-const sensitiveKeyParts = [
-  "authorization",
-  "bearer",
-  "cookie",
-  "setcookie",
-  "apikey",
-  "accesskey",
-  "privatekey",
-  "credential",
-  "password",
-  "secret",
-  "token",
-] as const;
 
 export function sanitizeSettingsForRenderer(value: unknown): unknown {
   if (Array.isArray(value)) {
@@ -34,13 +20,7 @@ export function sanitizeSettingsForRenderer(value: unknown): unknown {
   );
 }
 
-export function isSensitiveSettingKey(key: string): boolean {
-  if (credentialPresenceKeys.has(key)) {
-    return false;
-  }
-  const normalized = key.toLowerCase().replace(/[^a-z0-9]/gu, "");
-  return sensitiveKeyParts.some((part) => normalized.includes(part));
-}
+export { isSensitiveSettingKey };
 
 export function sanitizeProviderProfileForRenderer(
   profile: SafeProviderProfile,

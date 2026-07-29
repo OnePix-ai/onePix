@@ -391,6 +391,34 @@ describe("ipcContract", () => {
     }
   });
 
+  it.each([
+    ["secret", { secret: "not-inspected" }],
+    ["API key", { nested: { "API-Key": "not-inspected" } }],
+    ["token in an array", { nested: [{ refresh_Token: "not-inspected" }] }],
+    ["password variant", { nested: { "database.password": "not-inspected" } }],
+    ["credential variant", { "Provider Credential": "not-inspected" }],
+  ])("rejects nested %s keys from ordinary settings updates", (_name, settings) => {
+    expect(
+      ipcContract[ipcChannels.settingsUpdate].request.safeParse({ settings })
+        .success,
+    ).toBe(false);
+  });
+
+  it("keeps non-sensitive ordinary settings and presence flags compatible", () => {
+    expect(
+      ipcContract[ipcChannels.settingsUpdate].request.safeParse({
+        settings: {
+          api_key_configured: true,
+          editor: {
+            autosave: true,
+            layouts: [{ name: "compact" }],
+          },
+          theme: "dark",
+        },
+      }).success,
+    ).toBe(true);
+  });
+
   it("exposes only closed template summaries and opaque preview references", () => {
     expect(
       ipcContract[ipcChannels.templateList].response.safeParse({

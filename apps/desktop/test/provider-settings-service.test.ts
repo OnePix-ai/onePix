@@ -332,7 +332,9 @@ describe("PersistentProviderSettingsService", () => {
     const discarded = await service.prepareUpsert(
       draft({ display_name: "Discarded" }),
     );
-    service.discardPrepared(discarded.prepared_settings_id);
+    const discarding = service.discardPrepared(discarded.prepared_settings_id);
+    expect(discarding).toBeInstanceOf(Promise);
+    await discarding;
     await expect(
       service.commitPrepared(discarded.prepared_settings_id),
     ).rejects.toEqual(

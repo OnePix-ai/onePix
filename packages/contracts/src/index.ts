@@ -3,6 +3,7 @@ export {
   ipcChannels,
   ipcContract,
   ipcErrorSchema,
+  isSensitiveSettingKey,
   rendererProviderProfileDraftSchema,
   rendererProviderProfileSchema,
   templateParameterSummarySchema,

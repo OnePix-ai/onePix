@@ -566,7 +566,7 @@ describe("createOnePixApi", () => {
 
     const loaded = await api.settings.get();
     const updated = await api.settings.update({
-      api_key: "submitted-secret",
+      theme: "dark",
       provider_url: "https://updated.onepix.invalid",
     });
 
@@ -580,8 +580,25 @@ describe("createOnePixApi", () => {
       provider_url: "https://updated.onepix.invalid",
     });
     expect(JSON.stringify({ loaded, updated })).not.toMatch(
-      /loaded-api-secret|loaded-refresh-secret|returned-secret|returned-api-secret|submitted-secret/,
+      /loaded-api-secret|loaded-refresh-secret|returned-secret|returned-api-secret/,
     );
+  });
+
+  it.each([
+    { secret: "not-inspected" },
+    { nested: { "API-Key": "not-inspected" } },
+    { nested: [{ refresh_Token: "not-inspected" }] },
+    { nested: { "database.password": "not-inspected" } },
+    { "Provider Credential": "not-inspected" },
+  ])("rejects sensitive ordinary settings before invoking IPC", async (settings) => {
+    const port = new FakeIpcRendererPort();
+    const api = createOnePixApi(port);
+
+    await expect(api.settings.update(settings)).rejects.toMatchObject({
+      code: "M1_PRELOAD_INVALID_REQUEST",
+      message: "Invalid request",
+    });
+    expect(port.invocations).toEqual([]);
   });
 
   it("delivers only validated matching task events without envelope or Electron metadata", async () => {

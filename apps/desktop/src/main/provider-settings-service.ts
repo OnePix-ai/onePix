@@ -38,7 +38,7 @@ export interface PersistentProviderSettingsServiceContract {
     preparedSettingsId: string,
   ): Promise<PreparedProviderSettingsUpdate>;
   current(): ProviderConfigSnapshot;
-  discardPrepared(preparedSettingsId: string): void;
+  discardPrepared(preparedSettingsId: string): Promise<void>;
   prepareUpsert(
     draft: ProviderProfileDraft,
   ): Promise<PreparedProviderSettingsUpdate>;
@@ -140,7 +140,7 @@ implements PersistentProviderSettingsServiceContract {
     return this.#enqueue(() => this.#performCommit(preparedSettingsId));
   }
 
-  discardPrepared(preparedSettingsId: string): void {
+  discardPrepared(preparedSettingsId: string): Promise<void> {
     const operation = this.#lane.then(() => {
       if (
         this.#candidate !== undefined &&
@@ -153,6 +153,7 @@ implements PersistentProviderSettingsServiceContract {
       () => undefined,
       () => undefined,
     );
+    return operation;
   }
 
   #enqueue<T>(operation: () => Promise<T>): Promise<T> {

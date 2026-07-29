@@ -110,18 +110,15 @@ export class ProviderConfigurationCoordinator {
     settingsCandidate: PreparedProviderSettingsUpdate,
     utilityCandidate: PreparedProviderRegistry | undefined,
   ): Promise<void> {
-    try {
-      this.#settings.discardPrepared(settingsCandidate.prepared_settings_id);
-    } catch {
-      // The current persisted and active snapshots remain unchanged.
-    }
-    if (utilityCandidate !== undefined) {
-      try {
-        await this.#utility.discardPrepared(utilityCandidate.prepared_id);
-      } catch {
-        // The current persisted and active snapshots remain unchanged.
-      }
-    }
+    const settingsDiscard = Promise.resolve().then(() =>
+      this.#settings.discardPrepared(settingsCandidate.prepared_settings_id)
+    );
+    const utilityDiscard = utilityCandidate === undefined
+      ? Promise.resolve()
+      : Promise.resolve().then(() =>
+        this.#utility.discardPrepared(utilityCandidate.prepared_id)
+      );
+    await Promise.allSettled([settingsDiscard, utilityDiscard]);
   }
 
   async #recoverPersistedSnapshot(): Promise<void> {

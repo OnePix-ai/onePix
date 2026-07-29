@@ -38,6 +38,42 @@ export const ipcChannels = {
 
 export type IpcChannel = (typeof ipcChannels)[keyof typeof ipcChannels];
 
+const credentialPresenceKeys = new Set(["api_key_configured"]);
+const sensitiveKeyParts = [
+  "authorization",
+  "bearer",
+  "cookie",
+  "setcookie",
+  "apikey",
+  "accesskey",
+  "privatekey",
+  "credential",
+  "password",
+  "secret",
+  "token",
+] as const;
+
+export function isSensitiveSettingKey(key: string): boolean {
+  if (credentialPresenceKeys.has(key)) {
+    return false;
+  }
+  const normalized = key.toLowerCase().replace(/[^a-z0-9]/gu, "");
+  return sensitiveKeyParts.some((part) => normalized.includes(part));
+}
+
+function hasSensitiveSettingKey(value: unknown): boolean {
+  if (Array.isArray(value)) {
+    return value.some(hasSensitiveSettingKey);
+  }
+  if (value === null || typeof value !== "object") {
+    return false;
+  }
+  return Object.entries(value).some(
+    ([key, nested]) =>
+      isSensitiveSettingKey(key) || hasSensitiveSettingKey(nested),
+  );
+}
+
 export const ipcErrorSchema = z
   .object({
     code: z.string().min(1),
@@ -50,7 +86,15 @@ const emptyValueSchema = z.object({}).strict();
 const taskRequestSchema = z.object({ task_id: taskIdSchema }).strict();
 const taskValueSchema = z.object({ task_id: taskIdSchema }).strict();
 const settingsSchema = z.record(z.string(), z.json());
-const settingsRequestSchema = z.object({ settings: settingsSchema }).strict();
+const settingsUpdateSchema = settingsSchema.superRefine((settings, context) => {
+  if (hasSensitiveSettingKey(settings)) {
+    context.addIssue({
+      code: "custom",
+      message: "Sensitive settings are not accepted",
+    });
+  }
+});
+const settingsRequestSchema = z.object({ settings: settingsUpdateSchema }).strict();
 const settingsValueSchema = z.object({ settings: settingsSchema }).strict();
 const providerProfileFields = {
   adapter: safeProviderProfileSchema.shape.adapter,

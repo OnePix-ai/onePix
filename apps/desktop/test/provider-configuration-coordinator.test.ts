@@ -98,7 +98,7 @@ function createHarness() {
       };
     },
     current: () => current,
-    discardPrepared() {
+    async discardPrepared() {
       events.push("settings.discard");
     },
     async prepareUpsert() {
@@ -208,6 +208,54 @@ describe("ProviderConfigurationCoordinator", () => {
 
     discarded.resolve();
     await expect(applying).rejects.toThrow("Provider configuration update failed");
+  });
+
+  it("awaits both candidate discards when one fails and preserves active state", async () => {
+    const harness = createHarness();
+    const settingsDiscarded = deferred<void>();
+    const utilityDiscarded = deferred<void>();
+    let settled = false;
+    harness.settings.commitFailure = new Error("persistence failed");
+    harness.settings.discardPrepared = async () => {
+      harness.events.push("settings.discard");
+      await settingsDiscarded.promise;
+    };
+    harness.utility.discardPrepared = async () => {
+      harness.events.push("utility.discard");
+      await utilityDiscarded.promise;
+    };
+
+    const outcome = harness.coordinator.apply(DRAFT).then(
+      () => undefined,
+      (error: unknown) => error,
+    ).finally(() => {
+      settled = true;
+    });
+    await new Promise<void>((resolve) => setImmediate(resolve));
+
+    expect(harness.events).toEqual([
+      "settings.prepare",
+      "utility.prepare",
+      "settings.commit",
+      "settings.discard",
+      "utility.discard",
+    ]);
+    expect(harness.settings.current().snapshot_id).toBe(OLD_SNAPSHOT_ID);
+    expect(harness.utility.activeSnapshotId()).toBe(OLD_SNAPSHOT_ID);
+    expect(harness.coordinator.isReady(OLD_SNAPSHOT_ID)).toBe(true);
+
+    utilityDiscarded.reject(new Error("Utility discard failed"));
+    await new Promise<void>((resolve) => setImmediate(resolve));
+    const settledBeforeSettingsDiscard = settled;
+    settingsDiscarded.resolve();
+
+    expect(settledBeforeSettingsDiscard).toBe(false);
+    await expect(outcome).resolves.toEqual(
+      new Error("Provider configuration update failed"),
+    );
+    expect(harness.settings.current().snapshot_id).toBe(OLD_SNAPSHOT_ID);
+    expect(harness.utility.activeSnapshotId()).toBe(OLD_SNAPSHOT_ID);
+    expect(harness.coordinator.isReady(OLD_SNAPSHOT_ID)).toBe(true);
   });
 
   it("does not persist when Utility preparation fails", async () => {

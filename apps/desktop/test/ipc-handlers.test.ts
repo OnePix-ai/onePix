@@ -1609,7 +1609,7 @@ describe("registerIpcHandlers", () => {
     const loaded = await handlerFor(harness, ipcChannels.settingsGet)(harness.event, {});
     const updated = await handlerFor(harness, ipcChannels.settingsUpdate)(
       harness.event,
-      { settings: { api_key: "submitted-secret" } },
+      { settings: { theme: "dark" } },
     );
 
     expect(loaded).toEqual({
@@ -1632,8 +1632,47 @@ describe("registerIpcHandlers", () => {
       },
     });
     expect(JSON.stringify({ loaded, updated })).not.toMatch(
-      /get-api-secret|get-refresh-secret|update-secret|update-api-secret|submitted-secret/,
+      /get-api-secret|get-refresh-secret|update-secret|update-api-secret/,
     );
+  });
+
+  it("rejects nested sensitive ordinary settings before service side effects", async () => {
+    const harness = createHarness();
+    registerIpcHandlers(harness.dependencies);
+    const update = handlerFor(harness, ipcChannels.settingsUpdate);
+    const unsafeSettings = [
+      { secret: "not-inspected" },
+      { nested: { "API-Key": "not-inspected" } },
+      { nested: [{ refresh_Token: "not-inspected" }] },
+      { nested: { "database.password": "not-inspected" } },
+      { "Provider Credential": "not-inspected" },
+    ];
+
+    for (const settings of unsafeSettings) {
+      await expect(update(harness.event, { settings })).resolves.toEqual({
+        error: { code: "M1_IPC_INVALID_REQUEST", message: "Invalid request" },
+        ok: false,
+      });
+    }
+    expect(harness.effects.settingsUpdate).toBe(0);
+
+    await expect(update(harness.event, {
+      settings: {
+        api_key_configured: true,
+        nested: [{ label: "ordinary" }],
+        theme: "dark",
+      },
+    })).resolves.toEqual({
+      ok: true,
+      value: {
+        settings: {
+          api_key_configured: true,
+          nested: [{ label: "ordinary" }],
+          theme: "dark",
+        },
+      },
+    });
+    expect(harness.effects.settingsUpdate).toBe(1);
   });
 
   it("uses one contained Utility ingress and only parsed event data", async () => {
