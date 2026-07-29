@@ -4,6 +4,7 @@ import {
   lstat,
   mkdir,
   mkdtemp,
+  readFile,
   rename,
   rm,
   writeFile,
@@ -92,6 +93,22 @@ function sha256(value) {
 }
 
 const runIdPattern = /^[a-z][a-z0-9]*(?:-[a-z0-9]+){1,7}$/u;
+const generationIdPattern = /^m5a-generation-[a-f0-9-]{36}$/u;
+const generationStatuses = new Set([
+  "INITIALIZED",
+  "CANONICAL_PASS",
+  "REPEAT_RUNNING",
+  "COMPLETE",
+]);
+
+function exactKeys(value, keys) {
+  return (
+    value !== null &&
+    typeof value === "object" &&
+    JSON.stringify(Object.keys(value).sort()) ===
+      JSON.stringify([...keys].sort())
+  );
+}
 
 export function validateM5ARunId(runId) {
   if (
@@ -178,6 +195,87 @@ export async function resetEvidenceGeneration(evidenceRoot, localRoot) {
     }
     throw error;
   }
+}
+
+function validateGenerationRecord(record) {
+  if (
+    !exactKeys(record, [
+      "candidate",
+      "generationId",
+      "initializedAt",
+      "nextAttempt",
+      "safeSnapshotId",
+      "safeSnapshotSha256",
+      "schemaVersion",
+      "status",
+      "updatedAt",
+    ]) ||
+    record.schemaVersion !== 1 ||
+    !/^[a-f0-9]{40}$/u.test(record.candidate) ||
+    !generationIdPattern.test(record.generationId) ||
+    record.safeSnapshotId !==
+      `m5a_safe_snapshot_${record.safeSnapshotSha256}` ||
+    !/^[a-f0-9]{64}$/u.test(record.safeSnapshotSha256) ||
+    !generationStatuses.has(record.status) ||
+    !Number.isSafeInteger(record.nextAttempt) ||
+    record.nextAttempt < 0 ||
+    record.nextAttempt > 21 ||
+    !Number.isFinite(Date.parse(record.initializedAt)) ||
+    !Number.isFinite(Date.parse(record.updatedAt))
+  ) {
+    throw new Error("M5A evidence generation is invalid");
+  }
+  return record;
+}
+
+export async function readM5AEvidenceGeneration(localRoot) {
+  let source;
+  try {
+    source = await readFile(join(localRoot, "generation.json"), "utf8");
+  } catch (error) {
+    if (error?.code === "ENOENT") {
+      throw new Error("M5A repeat requires a completed canonical generation");
+    }
+    throw error;
+  }
+  try {
+    return validateGenerationRecord(JSON.parse(source));
+  } catch (error) {
+    if (error instanceof SyntaxError) {
+      throw new Error("M5A evidence generation is invalid");
+    }
+    throw error;
+  }
+}
+
+export function assertM5AEvidenceGeneration(
+  generation,
+  expected,
+) {
+  validateGenerationRecord(generation);
+  if (
+    generation.candidate !== expected.candidate ||
+    generation.safeSnapshotId !== expected.safeSnapshotId ||
+    generation.safeSnapshotSha256 !== expected.safeSnapshotSha256 ||
+    (expected.generationId !== undefined &&
+      generation.generationId !== expected.generationId) ||
+    (expected.status !== undefined &&
+      generation.status !== expected.status) ||
+    (expected.nextAttempt !== undefined &&
+      generation.nextAttempt !== expected.nextAttempt)
+  ) {
+    throw new Error("M5A evidence generation does not match the active run");
+  }
+  return generation;
+}
+
+export async function writeM5AEvidenceGeneration(
+  localRoot,
+  generation,
+) {
+  validateGenerationRecord(generation);
+  await writeJsonAtomic(join(localRoot, "generation.json"), generation);
+  return generation;
 }
 
 export function commandSha256(executable, args) {
@@ -342,8 +440,39 @@ export async function runM5ACanonical(options = {}, dependencies = {}) {
   );
   await assertNoSymlinkComponents(evidenceRoot, localRoot);
   await assertNoSymlinkComponents(evidenceRoot, join(localRoot, "runs"));
+  let generation;
   if (repeatAttempt === undefined) {
     await resetEvidenceGeneration(evidenceRoot, localRoot);
+    const initializedAt = clock.now().toISOString();
+    generation = await writeM5AEvidenceGeneration(localRoot, {
+      candidate,
+      generationId: `m5a-generation-${randomUUID()}`,
+      initializedAt,
+      nextAttempt: 0,
+      safeSnapshotId: snapshot.safeSnapshotId,
+      safeSnapshotSha256: snapshot.safeSnapshotSha256,
+      schemaVersion: 1,
+      status: "INITIALIZED",
+      updatedAt: initializedAt,
+    });
+  } else {
+    if (
+      typeof options.generationId !== "string" ||
+      !generationIdPattern.test(options.generationId)
+    ) {
+      throw new TypeError("M5A repeat attempt generation id is invalid");
+    }
+    generation = assertM5AEvidenceGeneration(
+      await readM5AEvidenceGeneration(localRoot),
+      {
+        candidate,
+        generationId: options.generationId,
+        nextAttempt: repeatAttempt,
+        safeSnapshotId: snapshot.safeSnapshotId,
+        safeSnapshotSha256: snapshot.safeSnapshotSha256,
+        status: "REPEAT_RUNNING",
+      },
+    );
   }
   const resultPath = join(
     localRoot,
@@ -351,13 +480,12 @@ export async function runM5ACanonical(options = {}, dependencies = {}) {
       ? "canonical.json"
       : `attempt-${String(repeatAttempt).padStart(2, "0")}.json`,
   );
-  await rm(resultPath, { force: true });
   const runsRoot = containedPath(localRoot, "runs");
   await assertNoSymlinkComponents(evidenceRoot, runsRoot);
   const runDirectory = containedPath(runsRoot, runId);
   await assertNoSymlinkComponents(evidenceRoot, runDirectory);
-  await rm(runDirectory, { force: true, recursive: true });
-  await mkdir(runDirectory, { recursive: true });
+  await mkdir(runsRoot, { recursive: true });
+  await mkdir(runDirectory);
 
   const startedAt = clock.now().toISOString();
   const environment = normalizeColorEnvironment(
@@ -489,6 +617,7 @@ export async function runM5ACanonical(options = {}, dependencies = {}) {
     completedAt: clock.now().toISOString(),
     dirty: false,
     evidence,
+    generationId: generation.generationId,
     nodeVersion: process.version,
     platform,
     pnpmVersion,
@@ -505,6 +634,13 @@ export async function runM5ACanonical(options = {}, dependencies = {}) {
   await requireCandidate(git, candidate);
   await requireCleanWorktree(git);
   await writeJsonAtomic(resultPath, record);
+  if (repeatAttempt === undefined) {
+    await writeM5AEvidenceGeneration(localRoot, {
+      ...generation,
+      status: "CANONICAL_PASS",
+      updatedAt: record.completedAt,
+    });
+  }
   await requireCandidate(git, candidate);
   await requireCleanWorktree(git);
   return record;
@@ -524,6 +660,10 @@ export function parseCanonicalArgs(args) {
     }
     if (value === "--run-id") {
       options.runId = args[++index];
+      continue;
+    }
+    if (value === "--generation-id") {
+      options.generationId = args[++index];
       continue;
     }
     throw new TypeError(`Unknown M5A canonical argument: ${value}`);

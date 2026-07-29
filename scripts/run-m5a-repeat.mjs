@@ -1,12 +1,15 @@
 import { spawn } from "node:child_process";
 import { createHash } from "node:crypto";
-import { readFile, rm } from "node:fs/promises";
+import { lstat, readFile, readdir } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 
 import {
-  resetEvidenceGeneration,
+  assertM5AEvidenceGeneration,
+  readM5AEvidenceGeneration,
+  safeSnapshotIdentity,
   validateM5ARunId,
+  writeM5AEvidenceGeneration,
   writeJsonAtomic,
 } from "./run-m5a-canonical.mjs";
 
@@ -70,6 +73,52 @@ async function requireCandidate(git, candidate) {
   }
 }
 
+async function assertCanonicalGenerationShape(localRoot, canonicalRunId) {
+  const expectedLocal = new Set(["canonical.json", "generation.json", "runs"]);
+  const localEntries = await readdir(localRoot);
+  if (
+    localEntries.length !== expectedLocal.size ||
+    localEntries.some((name) => !expectedLocal.has(name))
+  ) {
+    throw new Error("M5A canonical generation contains unexpected evidence");
+  }
+  const runsRoot = join(localRoot, "runs");
+  const runEntries = await readdir(runsRoot);
+  if (
+    runEntries.length !== 1 ||
+    runEntries[0] !== canonicalRunId
+  ) {
+    throw new Error("M5A canonical generation contains unexpected evidence");
+  }
+  const runRoot = join(runsRoot, canonicalRunId);
+  const expectedLogs = new Set([
+    "version.log",
+    ...Array.from({ length: 7 }, (_value, index) =>
+      `command-${String(index + 1).padStart(2, "0")}.log`),
+  ]);
+  const logEntries = await readdir(runRoot);
+  if (
+    logEntries.length !== expectedLogs.size ||
+    logEntries.some((name) => !expectedLogs.has(name))
+  ) {
+    throw new Error("M5A canonical generation contains unexpected evidence");
+  }
+  for (const path of [
+    join(localRoot, "canonical.json"),
+    join(localRoot, "generation.json"),
+    runRoot,
+    ...logEntries.map((name) => join(runRoot, name)),
+  ]) {
+    const metadata = await lstat(path);
+    if (
+      metadata.isSymbolicLink() ||
+      (path === runRoot ? !metadata.isDirectory() : !metadata.isFile())
+    ) {
+      throw new Error("M5A canonical generation contains unexpected evidence");
+    }
+  }
+}
+
 async function defaultRunCanonical(attempt, context) {
   const runId = `repeat-${String(attempt).padStart(2, "0")}-${context.nonce}`;
   const exitCode = await spawnInherited(
@@ -80,6 +129,8 @@ async function defaultRunCanonical(attempt, context) {
       context.candidate,
       "--repeat-attempt",
       String(attempt),
+      "--generation-id",
+      context.generationId,
       "--run-id",
       runId,
     ],
@@ -93,16 +144,7 @@ async function defaultRunCanonical(attempt, context) {
     context.localRoot,
     `attempt-${String(attempt).padStart(2, "0")}.json`,
   );
-  const bytes = await readFile(path);
-  const record = JSON.parse(bytes.toString("utf8"));
-  return {
-    attempt,
-    candidate: record.candidate,
-    commandOutputHashes: record.evidence.map(({ sha256: digest }) => digest),
-    evidenceSha256: sha256(bytes),
-    runId: record.runId,
-    status: record.status,
-  };
+  return JSON.parse(await readFile(path, "utf8"));
 }
 
 export async function runM5ARepeat(dependencies = {}) {
@@ -113,6 +155,7 @@ export async function runM5ARepeat(dependencies = {}) {
     throw new Error("M5A repeat candidate is not a full Git commit");
   }
   await requireCandidate(git, candidate);
+  const snapshot = safeSnapshotIdentity(await git(["ls-files", "-s"]));
   const nonce = dependencies.nonce ?? String(Date.now());
   if (!/^[a-z0-9]{8,32}$/u.test(nonce)) {
     throw new TypeError("M5A repeat nonce is invalid");
@@ -124,14 +167,44 @@ export async function runM5ARepeat(dependencies = {}) {
     candidate,
     "local",
   );
-  await resetEvidenceGeneration(
-    dependencies.evidenceRoot ?? repositoryRoot,
-    localRoot,
+  const generation = assertM5AEvidenceGeneration(
+    await readM5AEvidenceGeneration(localRoot),
+    {
+      candidate,
+      nextAttempt: 0,
+      safeSnapshotId: snapshot.safeSnapshotId,
+      safeSnapshotSha256: snapshot.safeSnapshotSha256,
+      status: "CANONICAL_PASS",
+    },
   );
+  let canonical;
+  try {
+    canonical = JSON.parse(
+      await readFile(join(localRoot, "canonical.json"), "utf8"),
+    );
+  } catch {
+    throw new Error("M5A repeat requires matching canonical PASS evidence");
+  }
+  if (
+    canonical.candidate !== candidate ||
+    canonical.generationId !== generation.generationId ||
+    canonical.safeSnapshotId !== snapshot.safeSnapshotId ||
+    canonical.safeSnapshotSha256 !== snapshot.safeSnapshotSha256 ||
+    canonical.status !== "PASS" ||
+    canonical.repeatAttempt !== undefined
+  ) {
+    throw new Error("M5A repeat requires matching canonical PASS evidence");
+  }
+  await assertCanonicalGenerationShape(localRoot, canonical.runId);
   const summaryPath = join(localRoot, "repeat-summary.json");
-  await rm(summaryPath, { force: true });
   const attempts = [];
   const startedAt = (dependencies.now?.() ?? new Date()).toISOString();
+  let activeGeneration = await writeM5AEvidenceGeneration(localRoot, {
+    ...generation,
+    nextAttempt: 1,
+    status: "REPEAT_RUNNING",
+    updatedAt: startedAt,
+  });
   for (let attempt = 1; attempt <= M5A_REPEAT_ATTEMPTS; attempt += 1) {
     await requireCandidate(git, candidate);
     const path = join(
@@ -141,26 +214,41 @@ export async function runM5ARepeat(dependencies = {}) {
     validateM5ARunId(
       `repeat-${String(attempt).padStart(2, "0")}-${nonce}`,
     );
-    await rm(path, { force: true });
-    const result = await (
+    await (
       dependencies.runCanonical?.(attempt, {
         candidate,
+        generationId: generation.generationId,
         localRoot,
         nonce,
         repositoryRoot,
       }) ??
       defaultRunCanonical(attempt, {
         candidate,
+        generationId: generation.generationId,
         localRoot,
         nonce,
         repositoryRoot,
       })
     );
     await requireCandidate(git, candidate);
+    const bytes = await readFile(path);
+    const record = JSON.parse(bytes.toString("utf8"));
+    const result = {
+      attempt,
+      candidate: record.candidate,
+      commandOutputHashes: record.evidence?.map(({ sha256: digest }) => digest),
+      evidenceSha256: sha256(bytes),
+      runId: record.runId,
+      status: record.status,
+    };
     if (
       result.attempt !== attempt ||
       result.candidate !== candidate ||
       result.status !== "PASS" ||
+      record.generationId !== generation.generationId ||
+      record.safeSnapshotId !== snapshot.safeSnapshotId ||
+      record.safeSnapshotSha256 !== snapshot.safeSnapshotSha256 ||
+      record.repeatAttempt !== attempt ||
       !Array.isArray(result.commandOutputHashes) ||
       result.commandOutputHashes.length !== 7 ||
       typeof result.evidenceSha256 !== "string" ||
@@ -169,6 +257,11 @@ export async function runM5ARepeat(dependencies = {}) {
       throw new Error(`M5A canonical attempt ${attempt} is not candidate-bound PASS evidence`);
     }
     attempts.push(result);
+    activeGeneration = await writeM5AEvidenceGeneration(localRoot, {
+      ...activeGeneration,
+      nextAttempt: attempt + 1,
+      updatedAt: (dependencies.now?.() ?? new Date()).toISOString(),
+    });
   }
   if (
     attempts.length !== M5A_REPEAT_ATTEMPTS ||
@@ -181,12 +274,20 @@ export async function runM5ARepeat(dependencies = {}) {
     attempts,
     candidate,
     completedAt: (dependencies.now?.() ?? new Date()).toISOString(),
+    generationId: generation.generationId,
+    safeSnapshotId: snapshot.safeSnapshotId,
+    safeSnapshotSha256: snapshot.safeSnapshotSha256,
     schemaVersion: 1,
     startedAt,
     status: "PASS",
   };
   await requireCandidate(git, candidate);
   await writeJsonAtomic(summaryPath, summary);
+  await writeM5AEvidenceGeneration(localRoot, {
+    ...activeGeneration,
+    status: "COMPLETE",
+    updatedAt: summary.completedAt,
+  });
   await requireCandidate(git, candidate);
   return summary;
 }

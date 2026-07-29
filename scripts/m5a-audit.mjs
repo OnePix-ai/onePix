@@ -15,6 +15,7 @@ import {
 const repositoryRootDefault = dirname(dirname(fileURLToPath(import.meta.url)));
 const sha256Pattern = /^[a-f0-9]{64}$/u;
 const candidatePattern = /^[a-f0-9]{40}$/u;
+const generationIdPattern = /^m5a-generation-[a-f0-9-]{36}$/u;
 const maxEvidenceAgeMs = 24 * 60 * 60 * 1_000;
 const maxFileBytes = 16 * 1024 * 1024;
 const maxFiles = 256;
@@ -162,6 +163,7 @@ function canonicalKeys(repeat) {
     "completedAt",
     "dirty",
     "evidence",
+    "generationId",
     "nodeVersion",
     "platform",
     "pnpmVersion",
@@ -184,6 +186,7 @@ async function validateCanonicalRecord({
   files,
   now,
   safeSnapshotId,
+  generationId,
 }) {
   const record = JSON.parse(bytes.toString("utf8"));
   validateM5ARunId(record.runId);
@@ -196,6 +199,7 @@ async function validateCanonicalRecord({
     !exactKeys(record, canonicalKeys(expectedAttempt !== undefined)) ||
     record.schemaVersion !== 1 ||
     record.candidate !== candidate ||
+    record.generationId !== generationId ||
     record.canonicalCommandSetSha256 !== canonicalCommandSetSha256() ||
     record.dirty !== false ||
     record.status !== "PASS" ||
@@ -278,6 +282,7 @@ async function validateCanonicalRecord({
     throw new Error("M5A pnpm version output is invalid");
   }
   const commandOutputHashes = [];
+  let previousCompletedAt = versionTime.completed;
   for (const [index, [executable, args]] of M5A_CANONICAL_COMMANDS.entries()) {
     const command = record.commands[index];
     const commandTime = assertFreshInterval(
@@ -310,6 +315,7 @@ async function validateCanonicalRecord({
       (index < 2 && command.nestedSessions < 1) ||
       !sha256Pattern.test(command.outputSha256) ||
       commandTime.started < recordTime.started ||
+      commandTime.started < previousCompletedAt ||
       commandTime.completed > recordTime.completed
     ) {
       throw new Error(`M5A command ${index + 1} evidence is invalid`);
@@ -337,6 +343,7 @@ async function validateCanonicalRecord({
       throw new Error(`M5A command ${index + 1} output hash mismatch`);
     }
     commandOutputHashes.push(digest);
+    previousCompletedAt = commandTime.completed;
   }
   return {
     commandOutputHashes,
@@ -353,6 +360,7 @@ async function validateRepeatSummary({
   files,
   now,
   safeSnapshotId,
+  generationId,
 }) {
   const summary = JSON.parse(bytes.toString("utf8"));
   const summaryTime = assertFreshInterval(
@@ -366,12 +374,20 @@ async function validateRepeatSummary({
       "attempts",
       "candidate",
       "completedAt",
+      "generationId",
+      "safeSnapshotId",
+      "safeSnapshotSha256",
       "schemaVersion",
       "startedAt",
       "status",
     ]) ||
     summary.schemaVersion !== 1 ||
     summary.candidate !== candidate ||
+    summary.generationId !== generationId ||
+    summary.safeSnapshotId !== safeSnapshotId ||
+    summary.safeSnapshotId !==
+      `m5a_safe_snapshot_${summary.safeSnapshotSha256}` ||
+    !sha256Pattern.test(summary.safeSnapshotSha256) ||
     summary.status !== "PASS" ||
     !Array.isArray(summary.attempts) ||
     summary.attempts.length !== 20 ||
@@ -380,6 +396,7 @@ async function validateRepeatSummary({
     throw new Error("M5A repeat summary is invalid");
   }
   const runIds = new Set();
+  let previousAttemptCompletedAt = summaryTime.started;
   for (let index = 0; index < 20; index += 1) {
     const expectedAttempt = index + 1;
     const entry = summary.attempts[index];
@@ -420,6 +437,7 @@ async function validateRepeatSummary({
       files,
       now,
       safeSnapshotId,
+      generationId,
     });
     if (
       attempt.runId !== entry.runId ||
@@ -431,10 +449,12 @@ async function validateRepeatSummary({
     }
     if (
       Date.parse(attempt.startedAt) < summaryTime.started ||
+      Date.parse(attempt.startedAt) < previousAttemptCompletedAt ||
       Date.parse(attempt.completedAt) > summaryTime.completed
     ) {
       throw new Error("M5A repeat attempt timestamp is out of order");
     }
+    previousAttemptCompletedAt = Date.parse(attempt.completedAt);
   }
   return summary;
 }
@@ -454,10 +474,43 @@ export async function validateM5AEvidence(options) {
     }
     const tree = await collectEvidenceTree(evidenceRoot, localRoot);
     const files = tree.files;
+    const generationPath = uniqueFile(files, `${prefix}/generation.json`);
     const canonicalPath = uniqueFile(files, `${prefix}/canonical.json`);
     const summaryPath = uniqueFile(files, `${prefix}/repeat-summary.json`);
     topLevelEvidencePresent = true;
     const now = options.now instanceof Date ? options.now : new Date();
+    const generation = JSON.parse(
+      (await regularBytes(generationPath)).toString("utf8"),
+    );
+    const generationTime = assertFreshInterval(
+      generation.initializedAt,
+      generation.updatedAt,
+      now,
+    );
+    if (
+      !exactKeys(generation, [
+        "candidate",
+        "generationId",
+        "initializedAt",
+        "nextAttempt",
+        "safeSnapshotId",
+        "safeSnapshotSha256",
+        "schemaVersion",
+        "status",
+        "updatedAt",
+      ]) ||
+      generation.schemaVersion !== 1 ||
+      generation.candidate !== candidate ||
+      !generationIdPattern.test(generation.generationId) ||
+      generation.safeSnapshotId !== safeSnapshotId ||
+      generation.safeSnapshotId !==
+        `m5a_safe_snapshot_${generation.safeSnapshotSha256}` ||
+      !sha256Pattern.test(generation.safeSnapshotSha256) ||
+      generation.status !== "COMPLETE" ||
+      generation.nextAttempt !== 21
+    ) {
+      throw new Error("M5A evidence generation is invalid");
+    }
     const canonicalBytes = await regularBytes(canonicalPath);
     const canonical = await validateCanonicalRecord({
       bytes: canonicalBytes,
@@ -465,6 +518,7 @@ export async function validateM5AEvidence(options) {
       files,
       now,
       safeSnapshotId,
+      generationId: generation.generationId,
     });
     const summaryBytes = await regularBytes(summaryPath);
     const summary = await validateRepeatSummary({
@@ -473,14 +527,25 @@ export async function validateM5AEvidence(options) {
       files,
       now,
       safeSnapshotId,
+      generationId: generation.generationId,
     });
+    if (
+      Date.parse(canonical.startedAt) < generationTime.started ||
+      Date.parse(summary.completedAt) > generationTime.completed
+    ) {
+      throw new Error("M5A evidence generation timestamp is out of order");
+    }
 
     const runIds = [
       canonical.runId,
       ...summary.attempts.map(({ runId }) => runId),
     ];
+    if (new Set(runIds).size !== 21) {
+      throw new Error("M5A evidence requires 21 unique run ids");
+    }
     const expectedFiles = new Set([
       `${prefix}/canonical.json`,
+      `${prefix}/generation.json`,
       `${prefix}/repeat-summary.json`,
       ...Array.from({ length: 20 }, (_value, index) =>
         `${prefix}/attempt-${String(index + 1).padStart(2, "0")}.json`),

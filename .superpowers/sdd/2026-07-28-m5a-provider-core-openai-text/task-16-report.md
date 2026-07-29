@@ -439,3 +439,177 @@ Broad reporting aggregate: statements 85.97% (1735/2018), branches 78.83%
   guarded coverage run passed all 728 tests with the exact coverage values
   above. No product change was made for this timing-only observation; Task 17
   should watch it during the 20-run audit.
+
+## Fix Round 2/5
+
+### Status And Commit
+
+- Status: DONE_WITH_CONCERNS.
+- Base: `cdb27ad7ad0281d68a6af9947486fddf4f5efbe9`.
+- Commit: this section is included in the Fix Round 2 commit with subject
+  `fix: make M5A evidence lifecycle reachable`; the resulting SHA is reported
+  in the task handoff.
+- Scope: all one Critical and six Important review findings are closed with
+  focused regressions. The three review-designated Minors remain deferred
+  exactly as instructed.
+
+### RED Evidence
+
+Focused RED cycles were run before each implementation:
+
+- The public canonical-then-repeat integration failed because repeat deleted
+  canonical evidence and could not reach `LOCAL_PASS`; sequence, partial,
+  mismatched, and injected-generation fixtures also exposed the missing
+  production lifecycle.
+- Child-process adversarial coverage first showed `fork` accepting caller
+  `execPath`; a later regression visibly opened an inspector on
+  `0.0.0.0:9229` before preload, proving `execArgv` also needed a fail-closed
+  policy.
+- Final audit rejected the new valid authenticated handoff fixture before the
+  v2 handoff/summary binding was implemented; arbitrary, duplicate, replayed,
+  and pair-swapped records supplied the tamper cases.
+- The pnpm identity regression accepted an arbitrary absolute regular
+  JavaScript file before package ownership, manifest version, and declared-bin
+  checks were added.
+- Static-computed package fixtures failed 6 tests while 19 existing package
+  tests passed before the evaluator handled class members, concatenation, and
+  interpolated templates.
+- Timestamp fixtures initially allowed overlapping canonical command
+  intervals and repeat intervals. Stale, future, reversed, and canonical-run-ID
+  reuse cases were added around the same audit contract.
+- An injected attempt artifact reached the repeat callback before exact
+  generation-shape validation was moved ahead of state transition.
+- The first real `pnpm test:m5a` integration after the fork hardening denied 35
+  Vitest worker launches, identifying Vitest's package-owned preload contract;
+  the final narrow package-contained preload policy restored the real gate.
+
+### GREEN Evidence
+
+- Focused adversarial suites:
+  `pnpm vitest run tests/contract/m5a-gate-runner.test.ts
+  tests/contract/m5a-audit.test.ts
+  tests/contract/m5a-package.contract.test.ts`: PASS, 3 files, 89 tests.
+- Exact Task 16 contract command: PASS, 5 files, 193 tests passed, 1 expected
+  skip, duration 262.04s.
+- `pnpm test:m5a`: PASS, 35 files and 728 tests; 189 loopback connections,
+  zero external connections, 36 guard-ready processes.
+- `pnpm test:m5a:coverage`: PASS, 35 files and 728 tests; 189 loopback
+  connections, zero external connections, 36 guard-ready processes.
+- Guarded direct package-owned Electron Vite build: PASS; Main 564 modules,
+  Preload 112 modules, Renderer 1896 modules; zero loopback, zero external,
+  zero nested, one guard-ready process. `validateM5APackageOutput` returned
+  `pass`.
+- `pnpm typecheck`: PASS.
+- `git diff --check`: PASS.
+
+### Generation And Audit Integrity
+
+- Standalone canonical atomically replaces candidate-local evidence exactly
+  once and writes a unique generation record. Repeat never resets it: it
+  requires the same candidate, safe snapshot, generation ID, canonical PASS,
+  exact preliminary tree, and expected lifecycle state.
+- Each repeat attempt is created exclusively and advances the generation
+  cursor only after its exact candidate/snapshot/generation-bound record exists.
+  Partial or mismatched generations remain fail-closed and require a fresh
+  standalone canonical run.
+- The real public `runM5ACanonical` then `runM5ARepeat` orchestration, using
+  injected command execution only at the external command boundary, removed
+  stale evidence, produced canonical plus 20 attempts plus the summary, and
+  passed `validateM5AEvidence` and `auditM5A` as `LOCAL_PASS`.
+- Audit requires the complete generation record, canonical record, summary,
+  20 attempt records, and exactly 21 distinct run IDs/directories. Canonical
+  cannot reuse an attempt run.
+- Canonical ordering is record start, version interval, seven nonoverlapping
+  command intervals, then record completion. Repeat ordering is summary start,
+  20 nonoverlapping attempt intervals in numerical order, then summary
+  completion. Every interval is also independently checked for age and future
+  timestamps.
+
+### Network And Process Threat Review
+
+- `fork` validates the actual `execPath`, absolute regular non-symlink module,
+  and a narrow `execArgv` grammar. Shell interpreters, shell mode, PATH shims,
+  direct network binaries, eval/print, inspector/listen flags, arbitrary
+  loaders/preloads, and executable substitution are denied across `spawn`,
+  `spawnSync`, `execFile`, `execFileSync`, `fork`, `exec`, and `execSync`.
+- The only fork preload exception is an absolute regular non-symlink file
+  inside the same installed Vitest/Playwright/Tinypool package as the approved
+  worker module. This preserves the real offline test tooling without a broad
+  executable or preload bypass.
+- Nested handoff v2 binds parent session and parent audit-path digest to one
+  child session and child audit-path digest. The child summary HMAC includes
+  the exact handoff. Final audit recomputes both MACs and rejects duplicate
+  tokens, duplicate child sessions, duplicate child audit bindings, replay,
+  arbitrary tokens, and pair swapping.
+- The HMAC key is available to authenticated guarded parent and child
+  processes. The implemented guarantee is tamper/replay detection for audit
+  files and handoff records; it does not claim protection from malicious code
+  already executing inside an authenticated guarded process.
+- Verification also demonstrated fail-closed behavior outside the trusted CLI
+  path: an incomplete managed-pnpm invocation attempted three fallback fetches,
+  all denied and counted, and a pnpm package-script PATH launch was denied and
+  counted. The final canonical direct-package CLI build recorded zero external
+  attempts.
+
+### Pnpm And Package Identity
+
+- Pnpm resolution accepts only an absolute regular non-symlink JavaScript CLI
+  owned by an installed package manifest named `pnpm`, with manifest version
+  matching the pnpm user agent and `bin.pnpm` resolving exactly to that file.
+  PATH, `.bin`, aliases, version drift, and arbitrary temporary scripts fail
+  closed. This matches the Codex-managed wrapper's package-owned CLI while the
+  wrapper itself is not trusted as an executable.
+- Package scanning now conservatively evaluates bounded static string
+  literals, template expressions, parenthesized expressions, and string
+  concatenation for object properties/methods and class
+  properties/accessors/methods. Statically derivable Authorization,
+  `raw_body`, and provider-response keys/values are rejected; the real compiled
+  desktop output passes.
+
+### Coverage
+
+Frozen provider-adapter thresholds remain statements 85%, branches 80%,
+functions 85%, and lines 85%; none was lowered.
+
+| Metric | Actual | Required |
+| --- | ---: | ---: |
+| Statements | 92.05% (776/843) | 85% |
+| Branches | 86.16% (492/571) | 80% |
+| Functions | 98.06% (202/206) | 85% |
+| Lines | 94.58% (716/757) | 85% |
+
+Broad aggregate: statements 85.97% (1735/2018), branches 78.83% (924/1172),
+functions 91.96% (412/448), lines 88.21% (1655/1876).
+
+### Smoke And Deferred Minors
+
+- Live Text smoke was explicitly not run. No opt-in environment was supplied,
+  no external provider was contacted, and skipped/missing-secret smoke remains
+  ineligible as trusted evidence.
+- Concurrent same-user ancestor replacement race between pathname `lstat` and
+  rename/remove: REMAINS DEFERRED per instruction. Task 17 should decide
+  whether directory ownership is a sufficient trust boundary or whether
+  descriptor-relative filesystem operations are required.
+- Fixed 10ms cancellation test timing: REMAINS DEFERRED per instruction. Task
+  17 should replace timing dependence with an explicit synchronization point.
+- Force-tracked Task 16 report: REMAINS DEFERRED per instruction. This tracked
+  report is updated normally; no other SDD scratch artifact is force-added.
+
+### Files Changed
+
+- `scripts/m5a-audit.mjs`
+- `scripts/m5a-network-guard.mjs`
+- `scripts/run-m5a-canonical.mjs`
+- `scripts/run-m5a-repeat.mjs`
+- `scripts/verify-package.mjs`
+- `tests/contract/m5a-audit.test.ts`
+- `tests/contract/m5a-gate-runner.test.ts`
+- `tests/contract/m5a-package.contract.test.ts`
+- `.superpowers/sdd/2026-07-28-m5a-provider-core-openai-text/task-16-report.md`
+
+### Concerns
+
+- No new product concern. The three instructed Minors above remain explicitly
+  deferred to Task 17. The existing Vite mixed static/dynamic import warning
+  for `packages/media/src/planning/probe.ts` remains visible and was not
+  suppressed.

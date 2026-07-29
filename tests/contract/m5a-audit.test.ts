@@ -13,8 +13,10 @@ import { M5A_CANONICAL_COMMANDS, canonicalCommandSetSha256 } from "../../scripts
 const candidate = "a".repeat(40);
 const snapshotHash = "b".repeat(64);
 const safeSnapshotId = `m5a_safe_snapshot_${snapshotHash}`;
-const startedAt = "2026-07-29T01:00:00.000Z";
-const completedAt = "2026-07-29T01:10:00.000Z";
+const generationId = "m5a-generation-11111111-1111-4111-8111-111111111111";
+const canonicalBaseMs = Date.parse("2026-07-29T01:00:00.000Z");
+const summaryStartedMs = Date.parse("2026-07-29T01:09:59.000Z");
+const attemptSpacingMs = 20_000;
 const now = new Date("2026-07-29T02:00:00.000Z");
 const roots: string[] = [];
 
@@ -24,6 +26,17 @@ function sha256(value: string | Uint8Array): string {
 
 function commandHash(executable: string, args: readonly string[]): string {
   return sha256(JSON.stringify([executable, args]));
+}
+
+function runStartedMs(runId: string): number {
+  const match = /^repeat-(\d{2})$/u.exec(runId);
+  return match === null
+    ? canonicalBaseMs
+    : summaryStartedMs + 1_000 + (Number(match[1]) - 1) * attemptSpacingMs;
+}
+
+function at(runId: string, offsetSeconds: number): string {
+  return new Date(runStartedMs(runId) + offsetSeconds * 1_000).toISOString();
 }
 
 function commandRecord(index: number, runId: string) {
@@ -36,14 +49,14 @@ function commandRecord(index: number, runId: string) {
     command: {
       args,
       commandSha256: commandHash(executable, args),
-      completedAt,
+      completedAt: at(runId, 4 + index * 2),
       executable,
       exitCode: 0,
       externalConnections: 0,
       loopbackConnections: index === 0 ? 4 : 0,
       nestedSessions: index < 2 ? 1 : 0,
       outputSha256: sha256(output),
-      startedAt,
+      startedAt: at(runId, 3 + index * 2),
     },
     output,
   };
@@ -54,9 +67,11 @@ async function writeAttempt(
   attempt: number | undefined,
   overrides: Record<string, unknown> = {},
 ) {
-  const runId = attempt === undefined
-    ? "canonical-unique"
-    : `repeat-${String(attempt).padStart(2, "0")}`;
+  const runId = typeof overrides.runId === "string"
+    ? overrides.runId
+    : attempt === undefined
+      ? "canonical-unique"
+      : `repeat-${String(attempt).padStart(2, "0")}`;
   const commandFixtures = M5A_CANONICAL_COMMANDS.map((_entry: unknown, index: number) =>
     commandRecord(index, runId));
   const evidence = [];
@@ -96,9 +111,10 @@ async function writeAttempt(
       ({ command }: { readonly command: Readonly<Record<string, unknown>> }) =>
         command,
     ),
-    completedAt,
+    completedAt: at(runId, 18),
     dirty: false,
     evidence,
+    generationId,
     nodeVersion: "v24.0.0",
     platform: "darwin",
     pnpmVersion: "11.7.0",
@@ -106,7 +122,7 @@ async function writeAttempt(
     safeSnapshotId,
     safeSnapshotSha256: snapshotHash,
     schemaVersion: 1,
-    startedAt,
+    startedAt: at(runId, 0),
     status: "PASS",
     versionEvidence: {
       path: versionRelativePath,
@@ -115,14 +131,14 @@ async function writeAttempt(
     versionProbe: {
       args: ["--version"],
       commandSha256: commandHash("pnpm", ["--version"]),
-      completedAt,
+      completedAt: at(runId, 2),
       executable: "pnpm",
       exitCode: 0,
       externalConnections: 0,
       loopbackConnections: 0,
       nestedSessions: 0,
       outputSha256: sha256(versionOutput),
-      startedAt,
+      startedAt: at(runId, 1),
     },
     ...(attempt === undefined ? {} : { repeatAttempt: attempt }),
     ...overrides,
@@ -154,9 +170,14 @@ async function writeCompleteEvidence(root: string) {
     attemptSetSha256: sha256(JSON.stringify(attempts)),
     attempts,
     candidate,
-    completedAt,
+    completedAt: new Date(
+      runStartedMs("repeat-20") + 19_000,
+    ).toISOString(),
+    generationId,
+    safeSnapshotId,
+    safeSnapshotSha256: snapshotHash,
     schemaVersion: 1,
-    startedAt,
+    startedAt: new Date(summaryStartedMs).toISOString(),
     status: "PASS",
   };
   const path = join(
@@ -168,6 +189,20 @@ async function writeCompleteEvidence(root: string) {
     "repeat-summary.json",
   );
   await writeFile(path, `${JSON.stringify(summary)}\n`, "utf8");
+  const generationPath = join(dirname(path), "generation.json");
+  await writeFile(generationPath, `${JSON.stringify({
+    candidate,
+    generationId,
+    initializedAt: new Date(canonicalBaseMs - 1_000).toISOString(),
+    nextAttempt: 21,
+    safeSnapshotId,
+    safeSnapshotSha256: snapshotHash,
+    schemaVersion: 1,
+    status: "COMPLETE",
+    updatedAt: new Date(
+      runStartedMs("repeat-20") + 20_000,
+    ).toISOString(),
+  })}\n`, "utf8");
   return { path, summary };
 }
 
@@ -412,6 +447,102 @@ describe("M5A evidence audit", () => {
         safeSnapshotId,
       })).resolves.toBe("invalid");
     }
+  });
+
+  it("rejects overlapping canonical command intervals", async () => {
+    const root = await mkdtemp(join(tmpdir(), "onepix-m5a-command-order-"));
+    roots.push(root);
+    await writeCompleteEvidence(root);
+    const commands = M5A_CANONICAL_COMMANDS.map(
+      (_entry: unknown, index: number) => ({
+        ...commandRecord(index, "canonical-unique").command,
+        ...(index === 1
+          ? { startedAt: at("canonical-unique", 3) }
+          : {}),
+      }),
+    );
+    await writeAttempt(root, undefined, { commands });
+
+    await expect(validateM5AEvidence({
+      candidate,
+      evidenceRoot: root,
+      now,
+      safeSnapshotId,
+    })).resolves.toBe("invalid");
+  });
+
+  it("rejects overlapping or reversed repeat attempt intervals", async () => {
+    const root = await mkdtemp(join(tmpdir(), "onepix-m5a-attempt-order-"));
+    roots.push(root);
+    await writeCompleteEvidence(root);
+    const recordRunId = "repeat-02";
+    const replacement = await writeAttempt(root, 2, {
+      commands: M5A_CANONICAL_COMMANDS.map(
+        (_entry: unknown, index: number) => ({
+          ...commandRecord(index, recordRunId).command,
+          completedAt: at("repeat-01", 4 + index * 2),
+          startedAt: at("repeat-01", 3 + index * 2),
+        }),
+      ),
+      completedAt: at("repeat-01", 18),
+      startedAt: at("repeat-01", 0),
+      versionProbe: {
+        args: ["--version"],
+        commandSha256: commandHash("pnpm", ["--version"]),
+        completedAt: at("repeat-01", 2),
+        executable: "pnpm",
+        exitCode: 0,
+        externalConnections: 0,
+        loopbackConnections: 0,
+        nestedSessions: 0,
+        outputSha256: sha256("$ pnpm --version\n11.7.0\n"),
+        startedAt: at("repeat-01", 1),
+      },
+    });
+    await replaceSummaryAttempt(root, 2, replacement);
+
+    await expect(validateM5AEvidence({
+      candidate,
+      evidenceRoot: root,
+      now,
+      safeSnapshotId,
+    })).resolves.toBe("invalid");
+
+    await writeCompleteEvidence(root);
+    const reversed = await writeAttempt(root, 2, {
+      completedAt: at(recordRunId, 0),
+      startedAt: at(recordRunId, 18),
+    });
+    await replaceSummaryAttempt(root, 2, reversed);
+    await expect(validateM5AEvidence({
+      candidate,
+      evidenceRoot: root,
+      now,
+      safeSnapshotId,
+    })).resolves.toBe("invalid");
+  });
+
+  it("requires the canonical run id to differ from all 20 attempt run ids", async () => {
+    const root = await mkdtemp(join(tmpdir(), "onepix-m5a-run-id-set-"));
+    roots.push(root);
+    await writeCompleteEvidence(root);
+    await rm(join(
+      root,
+      "test-results",
+      "m5a",
+      candidate,
+      "local",
+      "runs",
+      "canonical-unique",
+    ), { recursive: true });
+    await writeAttempt(root, undefined, { runId: "repeat-01" });
+
+    await expect(validateM5AEvidence({
+      candidate,
+      evidenceRoot: root,
+      now,
+      safeSnapshotId,
+    })).resolves.toBe("invalid");
   });
 
   it.each([

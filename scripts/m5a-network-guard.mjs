@@ -50,22 +50,28 @@ function sameHex(left, right) {
   return timingSafeEqual(Buffer.from(left), Buffer.from(right));
 }
 
-function handoffPayload(parentSession, parentAuditPath, childSession, childAuditPath) {
+function handoffPayload(
+  parentSession,
+  parentAuditSha256,
+  childSession,
+  childAuditSha256,
+) {
   return [
-    "m5a-nested-handoff-v1",
+    "m5a-nested-handoff-v2",
     parentSession,
-    parentAuditPath,
+    parentAuditSha256,
     childSession,
-    childAuditPath,
+    childAuditSha256,
   ].join("\0");
 }
 
 function nestedSummaryPayload(record) {
   return [
-    "m5a-nested-summary-v1",
+    "m5a-nested-summary-v2",
     record.session,
     record.childSession,
     record.auditSha256,
+    record.handoff,
     record.readyProcesses,
     record.loopbackConnections,
     record.externalConnections,
@@ -346,6 +352,142 @@ function authorizeChildExecutable(context, boundary, command, options) {
   }
 }
 
+function authorizeForkModule(context, boundary, modulePath) {
+  if (typeof modulePath !== "string" || !isAbsolute(modulePath)) {
+    denyChild(context, boundary, modulePath);
+  }
+  let metadata;
+  try {
+    metadata = lstatSync(modulePath);
+  } catch {
+    denyChild(context, boundary, modulePath);
+  }
+  if (!metadata.isFile() || metadata.isSymbolicLink()) {
+    denyChild(context, boundary, modulePath);
+  }
+}
+
+function approvedForkPackageRoot(modulePath) {
+  const approvedNames = new Set([
+    "@playwright/test",
+    "playwright",
+    "tinypool",
+    "vitest",
+  ]);
+  let directory = dirname(modulePath);
+  for (let depth = 0; depth < 8; depth += 1) {
+    const manifestPath = join(directory, "package.json");
+    try {
+      const metadata = lstatSync(manifestPath);
+      if (metadata.isFile() && !metadata.isSymbolicLink()) {
+        const manifest = JSON.parse(readFileSync(manifestPath, "utf8"));
+        if (
+          approvedNames.has(manifest.name) &&
+          typeof manifest.version === "string"
+        ) {
+          return directory;
+        }
+      }
+    } catch {
+      // Continue to the next package ancestor.
+    }
+    const parent = dirname(directory);
+    if (parent === directory) break;
+    directory = parent;
+  }
+  return undefined;
+}
+
+function authorizeForkPreload(context, boundary, modulePath, value) {
+  const packageRoot = approvedForkPackageRoot(modulePath);
+  let preloadPath = value;
+  if (typeof preloadPath === "string" && preloadPath.startsWith("file:")) {
+    try {
+      preloadPath = fileURLToPath(preloadPath);
+    } catch {
+      denyChild(context, boundary, value);
+    }
+  }
+  if (
+    packageRoot === undefined ||
+    typeof preloadPath !== "string" ||
+    !isAbsolute(preloadPath)
+  ) {
+    denyChild(context, boundary, value);
+  }
+  const child = relative(packageRoot, preloadPath);
+  let metadata;
+  try {
+    metadata = lstatSync(preloadPath);
+  } catch {
+    denyChild(context, boundary, value);
+  }
+  if (
+    child === "" ||
+    child === ".." ||
+    child.startsWith(`..${sep}`) ||
+    isAbsolute(child) ||
+    !metadata.isFile() ||
+    metadata.isSymbolicLink()
+  ) {
+    denyChild(context, boundary, value);
+  }
+}
+
+function authorizeForkExecArgv(context, boundary, execArgv, modulePath) {
+  if (execArgv === undefined) return;
+  if (
+    !Array.isArray(execArgv) ||
+    execArgv.some((value) => typeof value !== "string")
+  ) {
+    denyChild(context, boundary, "<invalid execArgv>");
+  }
+  for (let index = 0; index < execArgv.length; index += 1) {
+    const value = execArgv[index];
+    if (/^(?:-e|-p|--eval(?:=|$)|--print(?:=|$))/u.test(value)) {
+      denyChild(context, boundary, "<fork eval>");
+    }
+    const separated =
+      value === "-r" ||
+      value === "--require" ||
+      value === "--import" ||
+      value === "--loader" ||
+      value === "--experimental-loader";
+    const inline = /^(?:--require|--import|--loader|--experimental-loader)=(.+)$/u
+      .exec(value);
+    if (separated) {
+      authorizeForkPreload(
+        context,
+        boundary,
+        modulePath,
+        execArgv[++index],
+      );
+      continue;
+    } else if (inline !== null) {
+      authorizeForkPreload(context, boundary, modulePath, inline[1]);
+      continue;
+    }
+    if (
+      value === "--experimental-import-meta-resolve" ||
+      value === "--experimental-vm-modules" ||
+      /^(?:--cpu-prof|--heap-prof|--diagnostic-dir)(?:=|$)/u.test(value) ||
+      /^--conditions=.+/u.test(value)
+    ) {
+      continue;
+    }
+    if (
+      value === "--conditions" &&
+      typeof execArgv[index + 1] === "string" &&
+      execArgv[index + 1] !== "" &&
+      !execArgv[index + 1].startsWith("-")
+    ) {
+      index += 1;
+      continue;
+    }
+    denyChild(context, boundary, value);
+  }
+}
+
 function environmentWithGuard(env, context, boundary) {
   const requested = { ...(env ?? process.env) };
   const requestedAudit = requested[M5A_NETWORK_AUDIT_ENV];
@@ -361,9 +503,9 @@ function environmentWithGuard(env, context, boundary) {
       context.authKey,
       handoffPayload(
         context.session,
-        context.auditPath,
+        sha256(context.auditPath),
         requestedSession,
-        requestedAudit,
+        sha256(requestedAudit),
       ),
     );
     if (
@@ -516,15 +658,20 @@ function patchChildProcesses(childProcess, context, originals) {
   };
   childProcess.fork = function guardedFork(modulePath, args, options) {
     const boundary = "child_process.fork";
+    const activeOptions = Array.isArray(args) ? options : args;
     authorizeChildExecutable(
       context,
       boundary,
-      process.execPath,
-      Array.isArray(args) ? options : args,
+      activeOptions?.execPath ?? process.execPath,
+      activeOptions,
     );
-    if (typeof modulePath !== "string" || !isAbsolute(modulePath)) {
-      denyChild(context, boundary, modulePath);
-    }
+    authorizeForkModule(context, boundary, modulePath);
+    authorizeForkExecArgv(
+      context,
+      boundary,
+      activeOptions?.execArgv,
+      modulePath,
+    );
     if (!Array.isArray(args)) {
       return originals.fork(
         modulePath,
@@ -802,7 +949,12 @@ export function createM5ANetworkEnvironment({
   ) {
     environment[M5A_NETWORK_HANDOFF_ENV] = hmac(
       activeAuth,
-      handoffPayload(parentSession, parentAuditPath, session, auditPath),
+      handoffPayload(
+        parentSession,
+        sha256(parentAuditPath),
+        session,
+        sha256(auditPath),
+      ),
     );
     environment[M5A_NETWORK_PARENT_AUDIT_ENV] = parentAuditPath;
     environment[M5A_NETWORK_PARENT_SESSION_ENV] = parentSession;
@@ -922,6 +1074,7 @@ export function assertM5ANetworkAudit(records, session, options = {}) {
           "auditSha256",
           "childSession",
           "externalConnections",
+          "handoff",
           "kind",
           "loopbackConnections",
           "pid",
@@ -933,6 +1086,7 @@ export function assertM5ANetworkAudit(records, session, options = {}) {
         sessionPattern.test(record.childSession) &&
         Number.isSafeInteger(record.externalConnections) &&
         record.externalConnections >= 0 &&
+        handoffPattern.test(record.handoff) &&
         Number.isSafeInteger(record.loopbackConnections) &&
         record.loopbackConnections >= 0 &&
         Number.isSafeInteger(record.readyProcesses) &&
@@ -957,16 +1111,45 @@ export function assertM5ANetworkAudit(records, session, options = {}) {
     throw new TypeError("M5A nested network audit evidence is incomplete");
   }
   const authKey = options.authKey;
+  const auditPath = options.auditPath;
   const usedNested = new Set();
+  const handoffTokens = new Set();
+  const childSessions = new Set();
+  const childAudits = new Set();
   for (const handoff of handoffs) {
     const matches = nested.filter((record) =>
       record.childSession === handoff.childSession &&
-      record.auditSha256 === handoff.auditSha256);
-    if (matches.length !== 1 || usedNested.has(matches[0])) {
+      record.auditSha256 === handoff.auditSha256 &&
+      record.handoff === handoff.handoff);
+    if (
+      matches.length !== 1 ||
+      usedNested.has(matches[0]) ||
+      handoffTokens.has(handoff.handoff) ||
+      childSessions.has(handoff.childSession) ||
+      childAudits.has(handoff.auditSha256) ||
+      typeof auditPath !== "string" ||
+      auditPath === "" ||
+      !authKeyPattern.test(authKey ?? "") ||
+      !sameHex(
+        handoff.handoff,
+        hmac(
+          authKey,
+          handoffPayload(
+            session,
+            sha256(auditPath),
+            handoff.childSession,
+            handoff.auditSha256,
+          ),
+        ),
+      )
+    ) {
       throw new TypeError("M5A nested network audit evidence is invalid");
     }
     const summary = matches[0];
     usedNested.add(summary);
+    handoffTokens.add(handoff.handoff);
+    childSessions.add(handoff.childSession);
+    childAudits.add(handoff.auditSha256);
     if (
       !authKeyPattern.test(authKey ?? "") ||
       !sameHex(
@@ -1017,6 +1200,48 @@ export function resolvePnpmInvocation(args, options = {}) {
   }
   if (!metadata.isFile()) {
     throw new TypeError("M5A pnpm CLI is not a regular file");
+  }
+  const userAgent = options.userAgent ?? process.env.npm_config_user_agent;
+  const versionMatch =
+    typeof userAgent === "string"
+      ? /^pnpm\/([0-9]+\.[0-9]+\.[0-9]+(?:-[A-Za-z0-9.-]+)?)(?:\s|$)/u
+        .exec(userAgent)
+      : null;
+  let packageIdentityValid = false;
+  if (versionMatch !== null) {
+    let directory = dirname(npmExecPath);
+    for (let depth = 0; depth < 8; depth += 1) {
+      const manifestPath = join(directory, "package.json");
+      try {
+        const manifestMetadata = lstatSync(manifestPath);
+        if (
+          manifestMetadata.isFile() &&
+          !manifestMetadata.isSymbolicLink()
+        ) {
+          const manifest = JSON.parse(readFileSync(manifestPath, "utf8"));
+          const declared = manifest.bin?.pnpm;
+          if (
+            manifest.name === "pnpm" &&
+            manifest.version === versionMatch[1] &&
+            typeof declared === "string" &&
+            declared !== "" &&
+            !isAbsolute(declared) &&
+            resolve(directory, declared) === npmExecPath
+          ) {
+            packageIdentityValid = true;
+            break;
+          }
+        }
+      } catch {
+        // Continue to the next owning package ancestor.
+      }
+      const parent = dirname(directory);
+      if (parent === directory) break;
+      directory = parent;
+    }
+  }
+  if (!packageIdentityValid) {
+    throw new TypeError("M5A pnpm CLI package identity is invalid");
   }
   const executable = options.execPath ?? process.execPath;
   if (exactExecutable(executable) === undefined) {
@@ -1102,7 +1327,10 @@ export async function runWithM5ANetworkAudit(run, options = {}) {
     const value = await run(env);
     const records = options.auditRecords ??
       await (options.readAudit?.() ?? readM5ANetworkAudit(auditPath));
-    const audit = assertM5ANetworkAudit(records, session, { authKey });
+    const audit = assertM5ANetworkAudit(records, session, {
+      auditPath,
+      authKey,
+    });
     if (
       typeof parentAuditPath === "string" &&
       typeof parentSession === "string"
@@ -1111,6 +1339,7 @@ export async function runWithM5ANetworkAudit(run, options = {}) {
         auditSha256: sha256(auditPath),
         childSession: session,
         externalConnections: audit.externalConnections,
+        handoff: env[M5A_NETWORK_HANDOFF_ENV],
         kind: "nested",
         loopbackConnections: audit.loopbackConnections,
         pid: process.pid,

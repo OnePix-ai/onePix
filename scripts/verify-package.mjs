@@ -305,31 +305,50 @@ function normalizedPropertyName(value) {
     : undefined;
 }
 
-function staticPropertyName(node) {
-  if (node?.type === "Identifier" && node.computed !== true) {
-    return node.name;
-  }
-  if (node?.type === "StringLiteral") return node.value;
+function staticStringValue(node, state = { depth: 0, nodes: 0 }) {
   if (
-    node?.type === "TemplateLiteral" &&
-    node.expressions.length === 0 &&
-    node.quasis.length === 1
+    node === null ||
+    typeof node !== "object" ||
+    state.depth > 8 ||
+    state.nodes >= 64
   ) {
-    return node.quasis[0].value.cooked;
+    return undefined;
   }
-  return undefined;
+  const next = { depth: state.depth + 1, nodes: state.nodes + 1 };
+  let value;
+  if (node.type === "StringLiteral") {
+    value = node.value;
+  } else if (node.type === "TemplateLiteral") {
+    let combined = "";
+    for (let index = 0; index < node.quasis.length; index += 1) {
+      const quasi = node.quasis[index]?.value?.cooked;
+      if (typeof quasi !== "string") return undefined;
+      combined += quasi;
+      if (index < node.expressions.length) {
+        const expression = staticStringValue(node.expressions[index], next);
+        if (expression === undefined) return undefined;
+        combined += expression;
+      }
+    }
+    value = combined;
+  } else if (node.type === "BinaryExpression" && node.operator === "+") {
+    const left = staticStringValue(node.left, next);
+    const right = staticStringValue(node.right, next);
+    if (left === undefined || right === undefined) return undefined;
+    value = left + right;
+  } else if (node.type === "ParenthesizedExpression") {
+    value = staticStringValue(node.expression, next);
+  }
+  return typeof value === "string" && value.length <= 4_096
+    ? value
+    : undefined;
 }
 
-function staticStringValue(node) {
-  if (node?.type === "StringLiteral") return node.value;
-  if (
-    node?.type === "TemplateLiteral" &&
-    node.expressions.length === 0 &&
-    node.quasis.length === 1
-  ) {
-    return node.quasis[0].value.cooked;
+function staticPropertyName(node, computed) {
+  if (node?.type === "Identifier" && computed !== true) {
+    return node.name;
   }
-  return undefined;
+  return staticStringValue(node);
 }
 
 function assertSafeProperty(name, value, path) {
@@ -379,18 +398,18 @@ function assertNoSensitiveProviderProperties(path, source) {
   const pending = [parsed.program];
   while (pending.length > 0) {
     const node = pending.pop();
-    if (
-      node.type === "ObjectProperty" ||
-      node.type === "ObjectMethod"
-    ) {
-      const key = node.computed === true
-        ? staticPropertyName(node.key)
-        : node.key.type === "Identifier"
-          ? node.key.name
-          : staticPropertyName(node.key);
+    if ([
+      "ClassAccessorProperty",
+      "ClassMethod",
+      "ClassProperty",
+      "ObjectMethod",
+      "ObjectProperty",
+    ].includes(node.type)) {
+      const key = staticPropertyName(node.key, node.computed);
       assertSafeProperty(
         key,
-        node.type === "ObjectProperty"
+        node.type === "ObjectProperty" || node.type === "ClassProperty" ||
+          node.type === "ClassAccessorProperty"
           ? staticStringValue(node.value)
           : undefined,
         path,

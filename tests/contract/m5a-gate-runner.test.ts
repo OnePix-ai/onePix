@@ -1,8 +1,9 @@
 import { execFile } from "node:child_process";
+import { createHash, createHmac } from "node:crypto";
 import { createRequire } from "node:module";
 import { chmod, mkdir, mkdtemp, readFile, rm, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { pathToFileURL } from "node:url";
 import { promisify } from "node:util";
 
@@ -18,6 +19,8 @@ import { M5A_COVERAGE_ARGS, runM5ACoverage } from "../../scripts/run-m5a-coverag
 import { M5A_CANONICAL_COMMANDS, canonicalCommandSetSha256, normalizeColorEnvironment, resolveM5ACanonicalInvocation, runM5ACanonical } from "../../scripts/run-m5a-canonical.mjs";
 // @ts-expect-error Executable Node scripts intentionally have no declaration files.
 import { M5A_REPEAT_ATTEMPTS, runM5ARepeat } from "../../scripts/run-m5a-repeat.mjs";
+// @ts-ignore Executable Node scripts intentionally have no declaration files.
+import { auditM5A, validateM5AEvidence } from "../../scripts/m5a-audit.mjs";
 import {
   M5A_ADAPTER_THRESHOLDS,
   M5A_COVERAGE_EXCLUDE,
@@ -349,7 +352,7 @@ describe("M5A gate contract", () => {
     await expect(readFile(join(target, "keep.txt"), "utf8")).resolves.toBe("keep\n");
   });
 
-  it("atomically starts repeat from an empty evidence generation", async () => {
+  it("rejects repeat before canonical without deleting stale evidence", async () => {
     const root = await mkdtemp(join(tmpdir(), "onepix-m5a-repeat-generation-"));
     temporaryRoots.push(root);
     const candidate = "a".repeat(40);
@@ -358,25 +361,260 @@ describe("M5A gate contract", () => {
     await mkdir(join(localRoot, "runs", "stale-run"), { recursive: true });
     await writeFile(stale, "stale\n", "utf8");
 
-    const summary = await runM5ARepeat({
+    await expect(runM5ARepeat({
       evidenceRoot: root,
       git: async (args: readonly string[]) => cleanCandidateGit(args),
       nonce: "freshgeneration",
       now: () => new Date("2026-07-29T01:00:00.000Z"),
-      runCanonical: async (attempt: number) => ({
-        attempt,
-        candidate,
-        commandOutputHashes: Array.from(
-          { length: M5A_CANONICAL_COMMANDS.length },
-          () => "b".repeat(64),
+    })).rejects.toThrow("M5A repeat requires a completed canonical generation");
+    await expect(readFile(stale, "utf8")).resolves.toBe("stale\n");
+  });
+
+  it("runs canonical and repeat in one fresh production-owned generation to LOCAL_PASS", async () => {
+    const root = await mkdtemp(join(tmpdir(), "onepix-m5a-orchestration-"));
+    temporaryRoots.push(root);
+    const candidate = "a".repeat(40);
+    const stale = join(
+      root,
+      "test-results",
+      "m5a",
+      candidate,
+      "local",
+      "runs",
+      "stale-run",
+      "stale.log",
+    );
+    await mkdir(dirname(stale), { recursive: true });
+    await writeFile(stale, "stale\n", "utf8");
+    let tick = Date.parse("2026-07-29T01:00:00.000Z");
+    const clock = {
+      now: () => new Date(tick += 1_000),
+    };
+    const canonicalDependencies = {
+      clock,
+      execute: async (_executable: string, args: readonly string[]) => ({
+        exitCode: 0,
+        output: args.at(-1) === "--version" ? "11.7.0\n" : "ok\n",
+      }),
+      git: async (args: readonly string[]) => cleanCandidateGit(args),
+      pnpmInvocation: (args: readonly string[]) => ({
+        args: ["/validated/pnpm.cjs", ...args],
+        executable: process.execPath,
+      }),
+      runNetworkAudit: async (run: any, context: any) => ({
+        audit: auditSummary(
+          context.kind === "command" && context.commandIndex < 2 ? 1 : 0,
         ),
-        evidenceSha256: "c".repeat(64),
-        runId: `repeat-${String(attempt).padStart(2, "0")}-freshgeneration`,
-        status: "PASS",
+        value: await run({ ONEPIX_M5A_NETWORK_SESSION: "authenticated" }),
+      }),
+    };
+    const canonical = await runM5ACanonical({
+      evidenceRoot: root,
+      runId: "canonical-production-generation",
+    }, canonicalDependencies);
+
+    await runM5ARepeat({
+      evidenceRoot: root,
+      git: async (args: readonly string[]) => cleanCandidateGit(args),
+      nonce: "productiongeneration",
+      now: clock.now,
+      runCanonical: async (attempt: number, context: any) => {
+        const record = await runM5ACanonical({
+          evidenceRoot: root,
+          expectedCandidate: candidate,
+          generationId: context.generationId,
+          repeatAttempt: attempt,
+          runId: `repeat-${String(attempt).padStart(2, "0")}-productiongeneration`,
+        }, canonicalDependencies);
+        const path = join(
+          context.localRoot,
+          `attempt-${String(attempt).padStart(2, "0")}.json`,
+        );
+        const bytes = await readFile(path);
+        return {
+          attempt,
+          candidate: record.candidate,
+          commandOutputHashes: record.evidence.map(
+            ({ sha256: digest }: { readonly sha256: string }) => digest,
+          ),
+          evidenceSha256: createHash("sha256").update(bytes).digest("hex"),
+          runId: record.runId,
+          status: record.status,
+        };
+      },
+    });
+
+    await expect(readFile(stale, "utf8")).rejects.toMatchObject({ code: "ENOENT" });
+    const local = await validateM5AEvidence({
+      candidate,
+      evidenceRoot: root,
+      now: new Date(tick + 60_000),
+      safeSnapshotId: canonical.safeSnapshotId,
+    });
+    expect(local).toBe("pass");
+    expect(auditM5A({ local, packageScan: "pass" })).toEqual({
+      blockers: [],
+      status: "LOCAL_PASS",
+    });
+  });
+
+  it("rejects a partial generation whose canonical record is missing", async () => {
+    const root = await mkdtemp(join(tmpdir(), "onepix-m5a-partial-generation-"));
+    temporaryRoots.push(root);
+    let tick = Date.parse("2026-07-29T01:00:00.000Z");
+    const clock = { now: () => new Date(tick += 1_000) };
+    await runM5ACanonical({
+      evidenceRoot: root,
+      runId: "canonical-partial-generation",
+    }, {
+      clock,
+      execute: async (_executable: string, args: readonly string[]) => ({
+        exitCode: 0,
+        output: args.at(-1) === "--version" ? "11.7.0\n" : "ok\n",
+      }),
+      git: async (args: readonly string[]) => cleanCandidateGit(args),
+      pnpmInvocation: (args: readonly string[]) => ({
+        args: ["/validated/pnpm.cjs", ...args],
+        executable: process.execPath,
+      }),
+      runNetworkAudit: async (run: any, context: any) => ({
+        audit: auditSummary(
+          context.kind === "command" && context.commandIndex < 2 ? 1 : 0,
+        ),
+        value: await run({}),
       }),
     });
-    expect(summary.attempts).toHaveLength(20);
-    await expect(readFile(stale, "utf8")).rejects.toMatchObject({ code: "ENOENT" });
+    await rm(join(
+      root,
+      "test-results",
+      "m5a",
+      "a".repeat(40),
+      "local",
+      "canonical.json",
+    ));
+
+    await expect(runM5ARepeat({
+      evidenceRoot: root,
+      git: async (args: readonly string[]) => cleanCandidateGit(args),
+      nonce: "partialgeneration",
+      now: clock.now,
+    })).rejects.toThrow("M5A repeat requires matching canonical PASS evidence");
+  });
+
+  it.each(["candidate", "snapshot", "generation"] as const)(
+    "rejects a %s mismatch in the active evidence generation",
+    async (mismatch) => {
+      const root = await mkdtemp(join(tmpdir(), `onepix-m5a-${mismatch}-mismatch-`));
+      temporaryRoots.push(root);
+      let tick = Date.parse("2026-07-29T01:00:00.000Z");
+      const clock = { now: () => new Date(tick += 1_000) };
+      const record = await runM5ACanonical({
+        evidenceRoot: root,
+        runId: `canonical-${mismatch}-mismatch`,
+      }, {
+        clock,
+        execute: async (_executable: string, args: readonly string[]) => ({
+          exitCode: 0,
+          output: args.at(-1) === "--version" ? "11.7.0\n" : "ok\n",
+        }),
+        git: async (args: readonly string[]) => cleanCandidateGit(args),
+        pnpmInvocation: (args: readonly string[]) => ({
+          args: ["/validated/pnpm.cjs", ...args],
+          executable: process.execPath,
+        }),
+        runNetworkAudit: async (run: any, context: any) => ({
+          audit: auditSummary(
+            context.kind === "command" && context.commandIndex < 2 ? 1 : 0,
+          ),
+          value: await run({}),
+        }),
+      });
+      const localRoot = join(
+        root,
+        "test-results",
+        "m5a",
+        "a".repeat(40),
+        "local",
+      );
+      if (mismatch === "generation") {
+        const canonicalPath = join(localRoot, "canonical.json");
+        const canonical = JSON.parse(await readFile(canonicalPath, "utf8"));
+        canonical.generationId =
+          "m5a-generation-22222222-2222-4222-8222-222222222222";
+        await writeFile(canonicalPath, `${JSON.stringify(canonical)}\n`, "utf8");
+      } else if (mismatch === "candidate") {
+        const generationPath = join(localRoot, "generation.json");
+        const generation = JSON.parse(await readFile(generationPath, "utf8"));
+        generation.candidate = "c".repeat(40);
+        await writeFile(generationPath, `${JSON.stringify(generation)}\n`, "utf8");
+      }
+      const git = async (args: readonly string[]) => {
+        if (mismatch === "snapshot" && args[0] === "ls-files") {
+          return "100644 changed 0\tpackage.json";
+        }
+        return cleanCandidateGit(args);
+      };
+
+      await expect(runM5ARepeat({
+        evidenceRoot: root,
+        git,
+        nonce: `${mismatch}mismatch`,
+        now: clock.now,
+      })).rejects.toThrow(
+        mismatch === "generation"
+          ? "M5A repeat requires matching canonical PASS evidence"
+          : "M5A evidence generation does not match the active run",
+      );
+      expect(record.generationId).toMatch(/^m5a-generation-/u);
+    },
+  );
+
+  it("rejects injected repeat evidence without clearing the active generation again", async () => {
+    const root = await mkdtemp(join(tmpdir(), "onepix-m5a-injected-evidence-"));
+    temporaryRoots.push(root);
+    let tick = Date.parse("2026-07-29T01:00:00.000Z");
+    const clock = { now: () => new Date(tick += 1_000) };
+    await runM5ACanonical({
+      evidenceRoot: root,
+      runId: "canonical-injected-evidence",
+    }, {
+      clock,
+      execute: async (_executable: string, args: readonly string[]) => ({
+        exitCode: 0,
+        output: args.at(-1) === "--version" ? "11.7.0\n" : "ok\n",
+      }),
+      git: async (args: readonly string[]) => cleanCandidateGit(args),
+      pnpmInvocation: (args: readonly string[]) => ({
+        args: ["/validated/pnpm.cjs", ...args],
+        executable: process.execPath,
+      }),
+      runNetworkAudit: async (run: any, context: any) => ({
+        audit: auditSummary(
+          context.kind === "command" && context.commandIndex < 2 ? 1 : 0,
+        ),
+        value: await run({}),
+      }),
+    });
+    const injected = join(
+      root,
+      "test-results",
+      "m5a",
+      "a".repeat(40),
+      "local",
+      "attempt-01.json",
+    );
+    await writeFile(injected, "do-not-delete\n", "utf8");
+
+    await expect(runM5ARepeat({
+      evidenceRoot: root,
+      git: async (args: readonly string[]) => cleanCandidateGit(args),
+      nonce: "injectedevidence",
+      now: clock.now,
+      runCanonical: async () => {
+        throw new Error("attempt callback must not run");
+      },
+    })).rejects.toThrow("M5A canonical generation contains unexpected evidence");
+    await expect(readFile(injected, "utf8")).resolves.toBe("do-not-delete\n");
   });
 
   it("rejects a repeat nonce that could escape the runs directory", async () => {
@@ -512,22 +750,40 @@ describe("M5A gate contract", () => {
     expect(allowed).toEqual(expect.arrayContaining(expected));
   });
 
-  it("requires an absolute regular pnpm CLI and rejects PATH or symlink fallbacks", async () => {
+  it("requires a package-owned pnpm CLI and rejects arbitrary regular scripts", async () => {
     const root = await mkdtemp(join(tmpdir(), "onepix-m5a-pnpm-"));
     temporaryRoots.push(root);
-    const cli = join(root, "pnpm.cjs");
+    const packageRoot = join(root, "node_modules", "pnpm");
+    const cli = join(packageRoot, "bin", "pnpm.mjs");
     const alias = join(root, "pnpm-alias.cjs");
+    const fake = join(root, "fake-pnpm.cjs");
+    await mkdir(dirname(cli), { recursive: true });
     await writeFile(cli, "process.stdout.write('11.7.0\\n');\n", "utf8");
+    await writeFile(fake, "process.stdout.write('11.7.0\\n');\n", "utf8");
+    await writeFile(join(packageRoot, "package.json"), JSON.stringify({
+      bin: { pnpm: "bin/pnpm.mjs", pnpx: "bin/pnpx.mjs" },
+      name: "pnpm",
+      version: "11.7.0",
+    }), "utf8");
     await symlink(cli, alias);
 
     expect(resolvePnpmInvocation(["--version"], {
       execPath: process.execPath,
       npmExecPath: cli,
+      userAgent: "pnpm/11.7.0 npm/? node/v25.9.0 darwin x64",
       platform: process.platform,
     })).toEqual({
       args: [cli, "--version"],
       executable: process.execPath,
     });
+    expect(() => resolvePnpmInvocation(["--version"], {
+      npmExecPath: fake,
+      userAgent: "pnpm/11.7.0 npm/? node/v25.9.0 darwin x64",
+    })).toThrow("M5A pnpm CLI package identity is invalid");
+    expect(() => resolvePnpmInvocation(["--version"], {
+      npmExecPath: cli,
+      userAgent: "pnpm/11.6.0 npm/? node/v25.9.0 darwin x64",
+    })).toThrow("M5A pnpm CLI package identity is invalid");
     expect(() => resolvePnpmInvocation(["--version"], {
       npmExecPath: undefined,
       platform: process.platform,
@@ -615,6 +871,114 @@ describe("M5A gate contract", () => {
     ], session)).toThrow("M5A network guard recorded 1 external connection attempt");
   });
 
+  it("authenticates unique final-audit handoffs and binds each nested summary to its pair", () => {
+    const authKey = "1".repeat(64);
+    const auditPath = "/tmp/m5a-parent-audit.jsonl";
+    const session = "session-final-handoff";
+    const digest = (value: string) =>
+      createHash("sha256").update(value).digest("hex");
+    const sign = (parts: readonly unknown[]) =>
+      createHmac("sha256", Buffer.from(authKey, "hex"))
+        .update(parts.join("\0"))
+        .digest("hex");
+    const pair = (childSession: string, childAuditPath: string, pid: number) => {
+      const auditSha256 = digest(childAuditPath);
+      const handoff = sign([
+        "m5a-nested-handoff-v2",
+        session,
+        digest(auditPath),
+        childSession,
+        auditSha256,
+      ]);
+      const nested = {
+        auditSha256,
+        childSession,
+        externalConnections: 0,
+        handoff,
+        kind: "nested",
+        loopbackConnections: 2,
+        pid,
+        readyProcesses: 1,
+        session,
+        summaryHmac: "",
+      };
+      nested.summaryHmac = sign([
+        "m5a-nested-summary-v2",
+        nested.session,
+        nested.childSession,
+        nested.auditSha256,
+        nested.handoff,
+        nested.readyProcesses,
+        nested.loopbackConnections,
+        nested.externalConnections,
+      ]);
+      return [{
+        auditSha256,
+        boundary: "child_process.spawn",
+        childSession,
+        handoff,
+        kind: "handoff",
+        pid,
+        session,
+      }, nested] as const;
+    };
+    const first = pair("session-child-first", "/tmp/child-first.jsonl", 42);
+    const second = pair("session-child-second", "/tmp/child-second.jsonl", 43);
+    const valid = [
+      { kind: "ready", pid: 41, session },
+      ...first,
+      ...second,
+    ];
+    expect(assertM5ANetworkAudit(valid, session, {
+      auditPath,
+      authKey,
+    })).toEqual({
+      externalConnections: 0,
+      loopbackConnections: 4,
+      nestedSessions: 2,
+      readyProcesses: 1,
+    });
+
+    const arbitrary = structuredClone(valid);
+    const arbitraryHandoff = arbitrary.find(
+      (record) => record.kind === "handoff",
+    ) as { handoff: string };
+    arbitraryHandoff.handoff = "f".repeat(64);
+    expect(() => assertM5ANetworkAudit(arbitrary, session, {
+      auditPath,
+      authKey,
+    })).toThrow("M5A nested network audit evidence is invalid");
+
+    const replayed = [...valid, structuredClone(first[0]), structuredClone(first[1])];
+    expect(() => assertM5ANetworkAudit(replayed, session, {
+      auditPath,
+      authKey,
+    })).toThrow("M5A nested network audit evidence is invalid");
+
+    const duplicateChild = [
+      { kind: "ready", pid: 41, session },
+      ...first,
+      ...pair("session-child-first", "/tmp/child-other.jsonl", 44),
+    ];
+    expect(() => assertM5ANetworkAudit(duplicateChild, session, {
+      auditPath,
+      authKey,
+    })).toThrow("M5A nested network audit evidence is invalid");
+
+    const swapped = structuredClone(valid);
+    const swappedNested = swapped.filter(
+      (record) => record.kind === "nested",
+    ) as Array<{ handoff: string }>;
+    [swappedNested[0]!.handoff, swappedNested[1]!.handoff] = [
+      swappedNested[1]!.handoff,
+      swappedNested[0]!.handoff,
+    ];
+    expect(() => assertM5ANetworkAudit(swapped, session, {
+      auditPath,
+      authKey,
+    })).toThrow("M5A nested network audit evidence is invalid");
+  });
+
   it("denies every callback and promise DNS operation, including both Resolver classes", async () => {
     const root = await mkdtemp(join(tmpdir(), "onepix-m5a-dns-"));
     temporaryRoots.push(root);
@@ -681,15 +1045,24 @@ describe("M5A gate contract", () => {
     const auditPath = join(root, "audit.jsonl");
     const shimRoot = join(root, "bin");
     const shim = join(shimRoot, "node");
+    const forkModule = join(root, "fork-module.mjs");
+    const forkAlias = join(root, "fork-alias.mjs");
+    const preloadPath = join(root, "fork-preload.mjs");
     const scriptPath = join(root, "child-adversary.mjs");
     const session = "session-child-policy";
     await mkdir(shimRoot);
     await writeFile(shim, "#!/bin/sh\nexit 0\n", "utf8");
     await chmod(shim, 0o755);
+    await writeFile(forkModule, "", "utf8");
+    await writeFile(preloadPath, "", "utf8");
+    await symlink(forkModule, forkAlias);
     await writeFile(scriptPath, `
       import {
+        exec,
+        execSync,
         execFile,
         execFileSync,
+        fork,
         spawn,
         spawnSync,
       } from "node:child_process";
@@ -702,6 +1075,16 @@ describe("M5A gate contract", () => {
         () => execFile("/usr/bin/curl", ["https://example.invalid"]),
         () => spawnSync("/usr/bin/curl", ["https://example.invalid"]),
         () => execFileSync("/bin/sh", ["-c", "exit 0"]),
+        () => exec("curl https://example.invalid"),
+        () => execSync("curl https://example.invalid"),
+        () => fork(${JSON.stringify(forkModule)}, [], { execPath: "/usr/bin/env" }),
+        () => fork(${JSON.stringify(forkModule)}, [], {
+          execArgv: ["--import", ${JSON.stringify(pathToFileURL(preloadPath).href)}],
+        }),
+        () => fork(${JSON.stringify(forkModule)}, [], {
+          execArgv: ["--inspect=0.0.0.0:9229"],
+        }),
+        () => fork(${JSON.stringify(forkAlias)}, []),
       ];
       for (const attempt of attempts) {
         try {
@@ -726,7 +1109,7 @@ describe("M5A gate contract", () => {
     const records = await readM5ANetworkAudit(auditPath);
     expect(records.filter((record: any) =>
       record.kind === "external" &&
-      record.boundary.startsWith("child_process."))).toHaveLength(6);
+      record.boundary.startsWith("child_process."))).toHaveLength(12);
   });
 
   it("binds nested sessions to both nonempty inner and outer audit evidence", async () => {
