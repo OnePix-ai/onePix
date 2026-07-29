@@ -113,6 +113,22 @@ describe("M5A production package contract", () => {
       "unsupported dynamic Authorization key",
       'const headers = { ["Author" + dynamicName + "ization"]: "Bearer packaged-secret" };',
     ],
+    [
+      "short split Authorization object key",
+      'const headers = { ["au" + dynamicName + "thorization"]: "Bearer packaged-secret" };',
+    ],
+    [
+      "gapped raw provider response class field",
+      'class X { ["raw_" + unknown + "provider_response"] = body; }',
+    ],
+    [
+      "short split Authorization class template",
+      'class X { [`au${dynamicName}thorization`] = "Bearer packaged-secret"; }',
+    ],
+    [
+      "minimal Authorization boundary fragments",
+      'const headers = { ["a" + dynamicName + "n"]: "Bearer packaged-secret" };',
+    ],
     ["OpenAI key", 'const key = "sk-proj-abcdefghijklmnopqrstuv";'],
     ["Google key", 'const key = "AIzaSyABCDEFGHIJKLMNOPQRSTUV123456789";'],
     ["provider test asset", "tests/fixtures/providers/llm-success.json"],
@@ -164,6 +180,30 @@ describe("M5A production package contract", () => {
     [
       "unsupported dynamic raw assignment key",
       'response["raw_" + dynamicName + "body"] = body;',
+    ],
+    [
+      "short split Authorization assignment key",
+      'headers["au" + dynamicName + "thorization"] = "Bearer packaged-secret";',
+    ],
+    [
+      "gapped raw provider response assignment key",
+      'target["raw_" + unknown + "provider_response"] = body;',
+    ],
+    [
+      "short split Authorization assignment template",
+      'headers[`au${dynamicName}thorization`] = "Bearer packaged-secret";',
+    ],
+    [
+      "left-associated short Authorization assignment",
+      'headers[(("a" + "u") + dynamicName) + "thorization"] = "Bearer packaged-secret";',
+    ],
+    [
+      "right-associated raw provider assignment",
+      'target["raw_" + (unknown + "provider_response")] = body;',
+    ],
+    [
+      "minimal raw provider response boundary fragments",
+      'target["r" + unknown + "e"] = body;',
     ],
   ])("rejects packaged member assignment with %s", (_name, source) => {
     expect(() => assertNoProviderTestMaterial(

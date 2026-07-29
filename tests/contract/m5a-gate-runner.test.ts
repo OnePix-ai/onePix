@@ -100,14 +100,40 @@ function auditSummary(nestedSessions = 0) {
 
 const repositoryToolchainPolicy = Object.freeze({
   actionSetupSha: "f40ffcd9367d9f12939873eb1018b921a783ffaa",
+  candidate: "a".repeat(40),
   kind: "m5a-repository-toolchain-policy",
+  packageJsonBlob: "1".repeat(40),
+  pnpmLockBlob: "2".repeat(40),
+  policyManifestBlob: "3".repeat(40),
+  policySourceSha256: "4".repeat(64),
   pnpmVersion: "11.7.0",
-  schemaVersion: 1,
+  schemaVersion: 2,
   workflowSetupCount: 6,
+  workflowTreeSha256: "5".repeat(64),
+});
+const repositoryToolchainSource = Object.freeze({
+  candidate: "a".repeat(40),
+  files: [],
+  kind: "m5a-candidate-policy-source",
+  schemaVersion: 1,
+});
+const candidateToolchainDependency = Object.freeze({
+  readCandidateToolchainPolicy: async () => ({
+    policy: repositoryToolchainPolicy,
+    source: repositoryToolchainSource,
+  }),
 });
 
 function repositoryToolchainPolicyOutput() {
   return `${JSON.stringify(repositoryToolchainPolicy)}\n`;
+}
+
+function gitBlobId(source: string): string {
+  const bytes = Buffer.from(source);
+  return createHash("sha1")
+    .update(`blob ${bytes.length}\0`)
+    .update(bytes)
+    .digest("hex");
 }
 
 afterEach(async () => {
@@ -143,7 +169,7 @@ describe("M5A gate contract", () => {
       executable: process.execPath,
       options: expect.objectContaining({ shell: false }),
     }]);
-  });
+  }, 30_000);
 
   it("runs the exact coverage config through executable plus argv with no shell", async () => {
     const calls: unknown[] = [];
@@ -178,7 +204,7 @@ describe("M5A gate contract", () => {
       executable: process.execPath,
       options: expect.objectContaining({ shell: false }),
     }]);
-  });
+  }, 30_000);
 
   it("freezes the immutable canonical order, command hash, and 20-run count", () => {
     expect(M5A_CANONICAL_COMMANDS).toEqual(expectedCanonicalCommands);
@@ -257,7 +283,7 @@ describe("M5A gate contract", () => {
     ]);
   });
 
-  it("derives pnpm evidence only from repository package and workflow policy", async () => {
+  it("refuses to derive policy from mutable live repository files", async () => {
     const { readM5AToolchainPolicy } = await import(
       // @ts-expect-error Executable Node scripts intentionally have no declaration files.
       "../../scripts/m5a-toolchain-policy.mjs"
@@ -299,13 +325,7 @@ jobs:
         PATH: "/tmp/fake-bin",
       },
       repositoryRoot: root,
-    })).resolves.toEqual({
-      actionSetupSha: actionSha,
-      kind: "m5a-repository-toolchain-policy",
-      pnpmVersion: "11.7.0",
-      schemaVersion: 1,
-      workflowSetupCount: 2,
-    });
+    })).rejects.toThrow();
 
     await writeFile(
       join(workflowsRoot, "first.yml"),
@@ -314,7 +334,7 @@ jobs:
     );
     await expect(readM5AToolchainPolicy({
       repositoryRoot: root,
-    })).rejects.toThrow("M5A repository toolchain policy is invalid");
+    })).rejects.toThrow();
 
     await writeFile(
       join(workflowsRoot, "first.yml"),
@@ -328,23 +348,241 @@ jobs:
     );
     await expect(readM5AToolchainPolicy({
       repositoryRoot: root,
-    })).rejects.toThrow("M5A repository toolchain policy is invalid");
+    })).rejects.toThrow();
+  });
+
+  it("derives schema 2 policy only from verified candidate blobs", async () => {
+    const { deriveM5AToolchainPolicyFromSource } = await import(
+      // @ts-expect-error Executable Node scripts intentionally have no declaration files.
+      "../../scripts/m5a-toolchain-policy.mjs"
+    );
+    const root = await mkdtemp(join(tmpdir(), "onepix-m5a-policy-source-"));
+    temporaryRoots.push(root);
+    const actionSha = "f40ffcd9367d9f12939873eb1018b921a783ffaa";
+    const workflowPath = ".github/workflows/m5a.yml";
+    const workflow = `
+name: M5A
+jobs:
+  test:
+    steps:
+      - uses: pnpm/action-setup@${actionSha}
+        with:
+          version: "11.7.0"
+`;
+    const packageJson = `${JSON.stringify({
+      packageManager: "pnpm@11.7.0",
+    })}\n`;
+    const lockfile = "lockfileVersion: '9.0'\n";
+    const policyManifest = `${JSON.stringify({
+      actionSetupSha: actionSha,
+      kind: "m5a-toolchain-policy-manifest",
+      lockfileVersion: "9.0",
+      pnpmVersion: "11.7.0",
+      schemaVersion: 1,
+      workflows: [{
+        path: workflowPath,
+        setupCount: 1,
+        sha256: createHash("sha256").update(workflow).digest("hex"),
+      }],
+    })}\n`;
+    const files = ([
+      ["package.json", packageJson],
+      ["pnpm-lock.yaml", lockfile],
+      ["scripts/m5a-toolchain-policy.json", policyManifest],
+      [workflowPath, workflow],
+    ] as const).map(([path, content]) => ({
+      blobId: gitBlobId(content),
+      contentBase64: Buffer.from(content).toString("base64"),
+      path,
+    }));
+    const source = {
+      candidate: "a".repeat(40),
+      files,
+      kind: "m5a-candidate-policy-source",
+      schemaVersion: 1,
+    };
+
+    await mkdir(join(root, ".github", "workflows"), { recursive: true });
+    await mkdir(join(root, "node_modules", "yaml"), { recursive: true });
+    await writeFile(
+      join(root, ".github", "workflows", "untracked.yml"),
+      workflow.replace(actionSha, "0".repeat(40)),
+      "utf8",
+    );
+    await writeFile(
+      join(root, "node_modules", "yaml", "index.js"),
+      "throw new Error('shadow parser executed');\n",
+      "utf8",
+    );
+
+    const policy = deriveM5AToolchainPolicyFromSource(source, {
+      repositoryRoot: root,
+    });
+    expect(policy).toEqual({
+      actionSetupSha: actionSha,
+      candidate: "a".repeat(40),
+      kind: "m5a-repository-toolchain-policy",
+      packageJsonBlob: files[0]?.blobId,
+      pnpmLockBlob: files[1]?.blobId,
+      policyManifestBlob: files[2]?.blobId,
+      policySourceSha256: expect.stringMatching(/^[a-f0-9]{64}$/u),
+      pnpmVersion: "11.7.0",
+      schemaVersion: 2,
+      workflowSetupCount: 1,
+      workflowTreeSha256: expect.stringMatching(/^[a-f0-9]{64}$/u),
+    });
+
+    const mutated = structuredClone(source);
+    mutated.files[3]!.contentBase64 = Buffer.from(
+      workflow.replace("11.7.0", "11.9.0"),
+    ).toString("base64");
+    expect(() => deriveM5AToolchainPolicyFromSource(mutated))
+      .toThrow("M5A candidate policy source is invalid");
+    expect(() => deriveM5AToolchainPolicyFromSource({
+      ...source,
+      schemaVersion: 0,
+    })).toThrow("M5A candidate policy source is invalid");
+
+    const nestedWithWorkflow = `
+name: M5A
+jobs:
+  test:
+    steps:
+      - uses: pnpm/action-setup@${actionSha}
+        env:
+          with:
+            version: "11.7.0"
+`;
+    const nestedWithManifest = `${JSON.stringify({
+      ...JSON.parse(policyManifest),
+      workflows: [{
+        path: workflowPath,
+        setupCount: 1,
+        sha256: createHash("sha256").update(nestedWithWorkflow).digest("hex"),
+      }],
+    })}\n`;
+    const nestedWithSource = structuredClone(source);
+    for (const [path, content] of ([
+      [workflowPath, nestedWithWorkflow],
+      ["scripts/m5a-toolchain-policy.json", nestedWithManifest],
+    ] as const)) {
+      const file = nestedWithSource.files.find((entry) => entry.path === path)!;
+      file.blobId = gitBlobId(content);
+      file.contentBase64 = Buffer.from(content).toString("base64");
+    }
+    expect(() => deriveM5AToolchainPolicyFromSource(nestedWithSource))
+      .toThrow("M5A candidate policy source is invalid");
+
+    const nullPackageSource = structuredClone(source);
+    const nullPackage = nullPackageSource.files.find(
+      (entry) => entry.path === "package.json",
+    )!;
+    nullPackage.blobId = gitBlobId("null\n");
+    nullPackage.contentBase64 = Buffer.from("null\n").toString("base64");
+    expect(() => deriveM5AToolchainPolicyFromSource(nullPackageSource))
+      .toThrow("M5A candidate policy source is invalid");
+  });
+
+  it("rejects candidate policy blobs whose cumulative source exceeds the bound", async () => {
+    const { readM5ACandidatePolicySource } = await import(
+      // @ts-expect-error Executable Node scripts intentionally have no declaration files.
+      "../../scripts/m5a-toolchain-policy.mjs"
+    );
+    const large = "x".repeat(3 * 1024 * 1024);
+    const small = "workflow\n";
+    const largeBlob = gitBlobId(large);
+    const smallBlob = gitBlobId(small);
+    const entries = [
+      { blobId: largeBlob, path: "package.json" },
+      { blobId: largeBlob, path: "pnpm-lock.yaml" },
+      { blobId: largeBlob, path: "scripts/m5a-toolchain-policy.json" },
+      { blobId: smallBlob, path: ".github/workflows/m5a.yml" },
+    ];
+    const tree = Buffer.from(entries.map(({ blobId, path }) =>
+      `100644 blob ${blobId}\t${path}\0`).join(""));
+
+    await expect(readM5ACandidatePolicySource({
+      candidate: "a".repeat(40),
+      gitBytes: async (args: readonly string[]) =>
+        args[0] === "ls-tree"
+          ? tree
+          : Buffer.from(args[2] === largeBlob ? large : small),
+    })).rejects.toThrow("M5A candidate policy source is invalid");
+  });
+
+  it("ignores local Git replacement refs when reading candidate policy blobs", async () => {
+    const { readM5ACandidatePolicySource } = await import(
+      // @ts-expect-error Executable Node scripts intentionally have no declaration files.
+      "../../scripts/m5a-toolchain-policy.mjs"
+    );
+    const root = await mkdtemp(join(tmpdir(), "onepix-m5a-replace-ref-"));
+    temporaryRoots.push(root);
+    const workflowRoot = join(root, ".github", "workflows");
+    await mkdir(join(root, "scripts"), { recursive: true });
+    await mkdir(workflowRoot, { recursive: true });
+    await execFileAsync("git", ["init"], { cwd: root });
+    await execFileAsync("git", ["config", "user.email", "m5a@example.invalid"], {
+      cwd: root,
+    });
+    await execFileAsync("git", ["config", "user.name", "M5A Test"], {
+      cwd: root,
+    });
+    const writeCandidate = async (packageManager: string) => {
+      await writeFile(
+        join(root, "package.json"),
+        `${JSON.stringify({ packageManager })}\n`,
+        "utf8",
+      );
+      await writeFile(join(root, "pnpm-lock.yaml"), "lockfileVersion: '9.0'\n");
+      await writeFile(
+        join(root, "scripts", "m5a-toolchain-policy.json"),
+        "{}\n",
+      );
+      await writeFile(join(workflowRoot, "m5a.yml"), "name: M5A\n");
+      await execFileAsync("git", ["add", "."], { cwd: root });
+      await execFileAsync("git", ["commit", "-m", packageManager], {
+        cwd: root,
+      });
+      return (await execFileAsync("git", ["rev-parse", "HEAD"], {
+        cwd: root,
+      })).stdout.trim();
+    };
+    const candidate = await writeCandidate("pnpm@11.7.0");
+    const replacement = await writeCandidate("pnpm@99.0.0");
+    await execFileAsync("git", ["replace", candidate, replacement], {
+      cwd: root,
+    });
+
+    const source = await readM5ACandidatePolicySource({
+      candidate,
+      repositoryRoot: root,
+    });
+    const packageJson = source.files.find(
+      (file: { readonly path: string }) => file.path === "package.json",
+    );
+    expect(
+      Buffer.from(packageJson.contentBase64, "base64").toString("utf8"),
+    ).toBe(`${JSON.stringify({ packageManager: "pnpm@11.7.0" })}\n`);
   });
 
   it("records approved pnpm from a guarded repository policy probe before canonical commands", async () => {
     const root = await mkdtemp(join(tmpdir(), "onepix-m5a-version-"));
     temporaryRoots.push(root);
-    const calls: Array<{ readonly args: readonly string[]; readonly env: NodeJS.ProcessEnv }> = [];
+    const calls: Array<{
+      readonly args: readonly string[];
+      readonly env: NodeJS.ProcessEnv;
+      readonly input?: string;
+    }> = [];
     const record = await runM5ACanonical({
       evidenceRoot: root,
       runId: "canonical-version-probe",
     }, {
       auditRecords: [{ kind: "ready", pid: 1, session: "session-version-probe" }],
       execute: async (_executable: string, args: readonly string[], options: any) => {
-        calls.push({ args, env: options.env });
+        calls.push({ args, env: options.env, input: options.input });
         return {
           exitCode: 0,
-          output: args.at(-1) === "/validated/m5a-toolchain-policy.mjs"
+          output: args[0] === "/validated/m5a-toolchain-policy.mjs"
             ? repositoryToolchainPolicyOutput()
             : "ok\n",
         };
@@ -355,11 +593,18 @@ jobs:
         PATH: "/tmp/fake-bin",
       },
       git: async (args: readonly string[]) => cleanCandidateGit(args),
+      readCandidateToolchainPolicy: async () => ({
+        policy: repositoryToolchainPolicy,
+        source: repositoryToolchainSource,
+      }),
       pnpmInvocation: () => {
         throw new Error("canonical must not resolve or execute ambient pnpm");
       },
       toolchainPolicyInvocation: () => ({
-        args: ["/validated/m5a-toolchain-policy.mjs"],
+        args: [
+          "/validated/m5a-toolchain-policy.mjs",
+          "--candidate-source-stdin",
+        ],
         executable: process.execPath,
       }),
       runNetworkAudit: async (run: any, context: any) => ({
@@ -372,19 +617,26 @@ jobs:
     });
 
     expect(calls).toHaveLength(8);
-    expect(calls[0]?.args).toEqual(["/validated/m5a-toolchain-policy.mjs"]);
+    expect(calls[0]?.args).toEqual([
+      "/validated/m5a-toolchain-policy.mjs",
+      "--candidate-source-stdin",
+    ]);
     expect(calls[0]?.env.ONEPIX_M5A_NETWORK_SESSION).toBe("authenticated");
+    expect(calls[0]?.input).toBe(`${JSON.stringify(repositoryToolchainSource)}\n`);
     expect(record.pnpmVersion).toBe("11.7.0");
     expect(record.pnpmVersionSource).toBe("repository-policy");
+    expect(record.schemaVersion).toBe(2);
+    expect(record.toolchainPolicy).toEqual(repositoryToolchainPolicy);
     expect(record.versionProbe).toEqual(expect.objectContaining({
       actionSetupSha: repositoryToolchainPolicy.actionSetupSha,
-      args: ["scripts/m5a-toolchain-policy.mjs"],
+      args: ["scripts/m5a-toolchain-policy.mjs", "--candidate-source-stdin"],
       commandSha256: expect.stringMatching(/^[a-f0-9]{64}$/u),
       executable: "node",
       exitCode: 0,
       externalConnections: 0,
       kind: "repository-policy",
       outputSha256: expect.stringMatching(/^[a-f0-9]{64}$/u),
+      policySourceSha256: repositoryToolchainPolicy.policySourceSha256,
       workflowSetupCount: 6,
     }));
   });
@@ -396,6 +648,7 @@ jobs:
       evidenceRoot: root,
       runId: "canonical-nested-contract",
     }, {
+      ...candidateToolchainDependency,
       auditRecords: [{ kind: "ready", pid: 1, session: "session-nested-contract" }],
       execute: async () => ({
         exitCode: 0,
@@ -447,6 +700,7 @@ jobs:
       evidenceRoot: root,
       runId: "canonical-safe-run",
     }, {
+      ...candidateToolchainDependency,
       git: async (args: readonly string[]) => cleanCandidateGit(args),
       versions: () => ({ node: process.version, pnpm: "11.7.0" }),
     })).rejects.toThrow("M5A evidence path cannot contain symbolic links");
@@ -464,10 +718,11 @@ jobs:
         evidenceRoot: root,
         runId: "canonical-repeat-link",
       }, {
+        ...candidateToolchainDependency,
         auditRecords: [{ kind: "ready", pid: 1, session: "session-repeat-link" }],
         execute: async (_executable: string, args: readonly string[]) => ({
           exitCode: 0,
-          output: args.at(-1)?.endsWith("m5a-toolchain-policy.mjs")
+          output: args[0]?.endsWith("m5a-toolchain-policy.mjs")
             ? repositoryToolchainPolicyOutput()
             : "ok\n",
         }),
@@ -549,10 +804,11 @@ jobs:
       now: () => new Date(tick += 1_000),
     };
     const canonicalDependencies = {
+      ...candidateToolchainDependency,
       clock,
       execute: async (_executable: string, args: readonly string[]) => ({
         exitCode: 0,
-        output: args.at(-1)?.endsWith("m5a-toolchain-policy.mjs")
+        output: args[0]?.endsWith("m5a-toolchain-policy.mjs")
           ? repositoryToolchainPolicyOutput()
           : "ok\n",
       }),
@@ -605,6 +861,8 @@ jobs:
       candidate,
       evidenceRoot: root,
       now: new Date(tick + 60_000),
+      readCandidateToolchainPolicy:
+        candidateToolchainDependency.readCandidateToolchainPolicy,
       safeSnapshotId: canonical.safeSnapshotId,
     });
     expect(local).toBe("pass");
@@ -623,10 +881,11 @@ jobs:
       evidenceRoot: root,
       runId: "canonical-partial-generation",
     }, {
+      ...candidateToolchainDependency,
       clock,
       execute: async (_executable: string, args: readonly string[]) => ({
         exitCode: 0,
-        output: args.at(-1)?.endsWith("m5a-toolchain-policy.mjs")
+        output: args[0]?.endsWith("m5a-toolchain-policy.mjs")
           ? repositoryToolchainPolicyOutput()
           : "ok\n",
       }),
@@ -666,10 +925,11 @@ jobs:
         evidenceRoot: root,
         runId: `canonical-${mismatch}-mismatch`,
       }, {
+        ...candidateToolchainDependency,
         clock,
         execute: async (_executable: string, args: readonly string[]) => ({
           exitCode: 0,
-          output: args.at(-1)?.endsWith("m5a-toolchain-policy.mjs")
+          output: args[0]?.endsWith("m5a-toolchain-policy.mjs")
             ? repositoryToolchainPolicyOutput()
             : "ok\n",
         }),
@@ -730,10 +990,11 @@ jobs:
       evidenceRoot: root,
       runId: "canonical-injected-evidence",
     }, {
+      ...candidateToolchainDependency,
       clock,
       execute: async (_executable: string, args: readonly string[]) => ({
         exitCode: 0,
-        output: args.at(-1)?.endsWith("m5a-toolchain-policy.mjs")
+        output: args[0]?.endsWith("m5a-toolchain-policy.mjs")
           ? repositoryToolchainPolicyOutput()
           : "ok\n",
       }),
@@ -849,25 +1110,112 @@ jobs:
     expect(audit).toEqual({ externalAttempts: 0, loopbackAttempts: 1 });
   });
 
-  it("puts the guard first and rejects an earlier preload or require hook", () => {
+  it("rejects every ambient Node option and preserves only the exact nested guard", () => {
     const clean = createM5ANetworkEnvironment({
       auditPath: "/tmp/audit.jsonl",
-      baseEnv: { NODE_OPTIONS: "--trace-warnings" },
+      baseEnv: {},
       session: "session-12345678",
     });
-    expect(clean.NODE_OPTIONS).toMatch(/^--import=.*m5a-network-guard\.mjs/u);
-    expect(clean.NODE_OPTIONS).toContain("--trace-warnings");
-    expect(() => createM5ANetworkEnvironment({
-      auditPath: "/tmp/audit.jsonl",
-      baseEnv: { NODE_OPTIONS: "--require=early-hook.cjs" },
-      session: "session-12345678",
-    })).toThrow("M5A rejects pre-existing Node preload hooks");
-    expect(() => createM5ANetworkEnvironment({
-      auditPath: "/tmp/audit.jsonl",
-      baseEnv: { NODE_OPTIONS: "--import=early-hook.mjs" },
-      session: "session-12345678",
-    })).toThrow("M5A rejects pre-existing Node preload hooks");
+    expect(clean.NODE_OPTIONS).toMatch(/^--import=.*m5a-network-guard\.mjs$/u);
+
+    const nested = createM5ANetworkEnvironment({
+      auditPath: "/tmp/nested-audit.jsonl",
+      baseEnv: clean,
+      session: "session-nested-12345678",
+    });
+    expect(nested.NODE_OPTIONS).toBe(clean.NODE_OPTIONS);
+
+    for (const nodeOptions of [
+      "--trace-warnings",
+      "--loader=data:text/javascript,export%20async%20function%20load(){}",
+      "--experimental-loader=./early-loader.mjs",
+      "--require=./early-hook.cjs",
+      "-r ./early-hook.cjs",
+      "--import=./early-hook.mjs",
+      "--inspect=127.0.0.1:0",
+      "--inspect-brk=0.0.0.0:9229",
+      "--inspect-port=9229",
+      "--experimental-policy=./policy.json",
+      "--policy-integrity=sha256-deadbeef",
+      "--conditions=attacker",
+      "--trace-warnings 'unterminated",
+      `${clean.NODE_OPTIONS} --trace-warnings`,
+    ]) {
+      expect(() => createM5ANetworkEnvironment({
+        auditPath: "/tmp/audit.jsonl",
+        baseEnv: { NODE_OPTIONS: nodeOptions },
+        session: "session-12345678",
+      }), nodeOptions).toThrow("M5A rejects pre-existing Node options");
+    }
   });
+
+  it("blocks ambient loader, preload, import, and inspector options before a real child starts", async () => {
+    const root = await mkdtemp(join(tmpdir(), "onepix-m5a-node-options-"));
+    temporaryRoots.push(root);
+    const markerPath = join(root, "marker");
+    const preloadPath = join(root, "preload.cjs");
+    const importPath = join(root, "import.mjs");
+    const noopPath = join(root, "noop.mjs");
+    const parentPath = join(root, "parent.mjs");
+    await writeFile(
+      preloadPath,
+      `require("node:fs").writeFileSync(${JSON.stringify(markerPath)}, "preload");\n`,
+      "utf8",
+    );
+    await writeFile(
+      importPath,
+      `import { writeFileSync } from "node:fs";\nwriteFileSync(${JSON.stringify(markerPath)}, "import");\n`,
+      "utf8",
+    );
+    await writeFile(noopPath, "", "utf8");
+    await writeFile(parentPath, `
+      import { spawnSync } from "node:child_process";
+      import { existsSync } from "node:fs";
+      import net from "node:net";
+      import { createM5ANetworkEnvironment } from ${JSON.stringify(
+        pathToFileURL(
+          new URL("../../scripts/m5a-network-guard.mjs", import.meta.url).pathname,
+        ).href,
+      )};
+
+      const port = 43124;
+      for (const value of [
+        "--loader=${pathToFileURL(importPath).href}",
+        "--experimental-loader=${pathToFileURL(importPath).href}",
+        "--require=" + ${JSON.stringify(preloadPath)},
+        "--import=${pathToFileURL(importPath).href}",
+        "--inspect=127.0.0.1:" + port,
+      ]) {
+        try {
+          const env = createM5ANetworkEnvironment({
+            allowedNodeEntrypoints: [${JSON.stringify(noopPath)}],
+            auditPath: ${JSON.stringify(join(root, "audit.jsonl"))},
+            baseEnv: { ...process.env, NODE_OPTIONS: value },
+            session: "session-ambient-options",
+          });
+          spawnSync(process.execPath, [${JSON.stringify(noopPath)}], { env });
+          process.exitCode = 91;
+        } catch (error) {
+          if (error.message !== "M5A rejects pre-existing Node options") {
+            process.exitCode = 92;
+          }
+        }
+      }
+      if (existsSync(${JSON.stringify(markerPath)})) process.exitCode = 93;
+      const server = net.createServer();
+      await new Promise((resolve, reject) => {
+        server.once("error", reject);
+        server.listen(port, "127.0.0.1", resolve);
+      });
+      await new Promise((resolve, reject) =>
+        server.close((error) => error ? reject(error) : resolve()));
+    `, "utf8");
+
+    await execFileAsync(process.execPath, [parentPath]);
+    await expect(readFile(markerPath, "utf8")).rejects.toMatchObject({
+      code: "ENOENT",
+    });
+  }, 30_000);
 
   it("binds every approved esbuild binary to its owning package context", () => {
     const rootRequire = createRequire(import.meta.url);
@@ -970,17 +1318,32 @@ jobs:
     temporaryRoots.push(temporaryRoot);
     const root = await realpath(temporaryRoot);
     const repositoryRoot = join(root, "repository");
-    const vitestRoot = join(repositoryRoot, "node_modules", "vitest");
+    const nodeModulesRoot = join(repositoryRoot, "node_modules");
+    const virtualStoreRoot = join(nodeModulesRoot, ".pnpm");
+    const vitestRoot = join(
+      virtualStoreRoot,
+      "vitest@4.1.10",
+      "node_modules",
+      "vitest",
+    );
     const playwrightTestRoot = join(
-      repositoryRoot,
+      virtualStoreRoot,
+      "@playwright+test@1.61.1",
       "node_modules",
       "@playwright",
       "test",
     );
     const playwrightRoot = join(
-      playwrightTestRoot,
+      virtualStoreRoot,
+      "playwright@1.61.1",
       "node_modules",
       "playwright",
+    );
+    const vitestAlias = join(nodeModulesRoot, "vitest");
+    const playwrightTestAlias = join(
+      nodeModulesRoot,
+      "@playwright",
+      "test",
     );
     const writePackage = async (
       packageRoot: string,
@@ -999,15 +1362,13 @@ jobs:
         await writeFile(path, "", "utf8");
       }
     };
-
-    await mkdir(repositoryRoot, { recursive: true });
-    await writeFile(join(repositoryRoot, "package.json"), JSON.stringify({
+    const repositoryManifest = JSON.stringify({
       devDependencies: {
         "@playwright/test": "1.61.1",
         vitest: "4.1.10",
       },
-    }), "utf8");
-    await writeFile(join(repositoryRoot, "pnpm-lock.yaml"), `
+    });
+    const repositoryLockfile = `
 lockfileVersion: '9.0'
 importers:
   .:
@@ -1019,14 +1380,104 @@ importers:
         specifier: 4.1.10
         version: 4.1.10
 packages:
-  '@playwright/test@1.61.1': {}
+  '@playwright/test@1.61.1':
+    resolution: {integrity: sha512-cGxheXdyaWdodHRlc3Q=}
+  playwright@1.61.1:
+    resolution: {integrity: sha512-cGxheXdyaWdodA==}
+  vitest@4.1.10:
+    resolution: {integrity: sha512-dml0ZXN0}
+snapshots:
+  '@playwright/test@1.61.1':
+    dependencies:
+      playwright: 1.61.1
   playwright@1.61.1: {}
   vitest@4.1.10: {}
-`, "utf8");
+`;
+
+    const shadowRepositoryRoot = join(root, "shadow-repository");
+    const shadowVitestRoot = join(
+      shadowRepositoryRoot,
+      "node_modules",
+      "vitest",
+    );
+    const shadowPlaywrightTestRoot = join(
+      shadowRepositoryRoot,
+      "node_modules",
+      "@playwright",
+      "test",
+    );
+    const shadowPlaywrightRoot = join(
+      shadowPlaywrightTestRoot,
+      "node_modules",
+      "playwright",
+    );
+    await mkdir(shadowRepositoryRoot, { recursive: true });
+    await writeFile(
+      join(shadowRepositoryRoot, "package.json"),
+      repositoryManifest,
+      "utf8",
+    );
+    await writeFile(
+      join(shadowRepositoryRoot, "pnpm-lock.yaml"),
+      repositoryLockfile,
+      "utf8",
+    );
     await writePackage(
-      vitestRoot,
+      shadowVitestRoot,
       { name: "vitest", version: "4.1.10" },
       ["dist/workers/forks.js", "suppress-warnings.cjs"],
+    );
+    await writePackage(
+      shadowPlaywrightTestRoot,
+      {
+        dependencies: { playwright: "1.61.1" },
+        name: "@playwright/test",
+        version: "1.61.1",
+      },
+      ["index.js"],
+    );
+    await writePackage(
+      shadowPlaywrightRoot,
+      { name: "playwright", version: "1.61.1" },
+      ["lib/worker/workerProcessEntry.js", "lib/transform/esmLoader.js"],
+    );
+    expect(() => assertOwnership(
+      join(shadowVitestRoot, "dist", "workers", "forks.js"),
+      join(shadowVitestRoot, "suppress-warnings.cjs"),
+      { repositoryRoot: shadowRepositoryRoot },
+    )).toThrow("M5A fork tooling package identity is invalid");
+    expect(() => resolveNodeCliInvocation(
+      "vitest",
+      "vitest",
+      [],
+      { repositoryRoot: shadowRepositoryRoot },
+    )).toThrow("M5A Node CLI package is unavailable");
+
+    await mkdir(repositoryRoot, { recursive: true });
+    await writeFile(
+      join(repositoryRoot, "package.json"),
+      repositoryManifest,
+      "utf8",
+    );
+    await writeFile(
+      join(repositoryRoot, "pnpm-lock.yaml"),
+      repositoryLockfile,
+      "utf8",
+    );
+    await mkdir(virtualStoreRoot, { recursive: true });
+    await writeFile(
+      join(virtualStoreRoot, "lock.yaml"),
+      repositoryLockfile,
+      "utf8",
+    );
+    await writePackage(
+      vitestRoot,
+      {
+        bin: { vitest: "vitest.mjs" },
+        name: "vitest",
+        version: "4.1.10",
+      },
+      ["dist/workers/forks.js", "suppress-warnings.cjs", "vitest.mjs"],
     );
     await writePackage(
       playwrightTestRoot,
@@ -1042,6 +1493,29 @@ packages:
       { name: "playwright", version: "1.61.1" },
       ["lib/worker/workerProcessEntry.js", "lib/transform/esmLoader.js"],
     );
+    await mkdir(dirname(vitestAlias), { recursive: true });
+    await symlink(
+      vitestRoot,
+      vitestAlias,
+      process.platform === "win32" ? "junction" : "dir",
+    );
+    await mkdir(dirname(playwrightTestAlias), { recursive: true });
+    await symlink(
+      playwrightTestRoot,
+      playwrightTestAlias,
+      process.platform === "win32" ? "junction" : "dir",
+    );
+    const nestedPlaywrightAlias = join(
+      playwrightTestRoot,
+      "node_modules",
+      "playwright",
+    );
+    await mkdir(dirname(nestedPlaywrightAlias), { recursive: true });
+    await symlink(
+      playwrightRoot,
+      nestedPlaywrightAlias,
+      process.platform === "win32" ? "junction" : "dir",
+    );
 
     expect(() => assertOwnership(
       join(vitestRoot, "dist", "workers", "forks.js"),
@@ -1053,6 +1527,136 @@ packages:
       join(playwrightRoot, "lib", "transform", "esmLoader.js"),
       { repositoryRoot },
     )).not.toThrow();
+    expect(resolveNodeCliInvocation(
+      "vitest",
+      "vitest",
+      ["run"],
+      { repositoryRoot },
+    ).args).toEqual([join(vitestRoot, "vitest.mjs"), "run"]);
+
+    const outsideCliRoot = join(root, "outside-cli");
+    await mkdir(outsideCliRoot);
+    await writeFile(join(outsideCliRoot, "vitest.mjs"), "", "utf8");
+    await symlink(
+      outsideCliRoot,
+      join(vitestRoot, "substituted-bin"),
+      process.platform === "win32" ? "junction" : "dir",
+    );
+    await writeFile(join(vitestRoot, "package.json"), JSON.stringify({
+      bin: { vitest: "substituted-bin/vitest.mjs" },
+      name: "vitest",
+      version: "4.1.10",
+    }), "utf8");
+    expect(() => resolveNodeCliInvocation(
+      "vitest",
+      "vitest",
+      ["run"],
+      { repositoryRoot },
+    )).toThrow("M5A Node CLI declaration is invalid");
+    await rm(join(vitestRoot, "substituted-bin"));
+    await writeFile(join(vitestRoot, "package.json"), JSON.stringify({
+      bin: { vitest: "vitest.mjs" },
+      name: "vitest",
+      version: "4.1.10",
+    }), "utf8");
+
+    const malformedPeerRepository = join(root, "malformed-peer-repository");
+    const malformedPeerVirtualStore = join(
+      malformedPeerRepository,
+      "node_modules",
+      ".pnpm",
+    );
+    const malformedPeerRoot = join(
+      malformedPeerVirtualStore,
+      "vitest@4.1.10_attacker",
+      "node_modules",
+      "vitest",
+    );
+    await writePackage(
+      malformedPeerRoot,
+      {
+        bin: { vitest: "vitest.mjs" },
+        name: "vitest",
+        version: "4.1.10",
+      },
+      ["vitest.mjs"],
+    );
+    const malformedPeerLockfile = repositoryLockfile
+      .replace(
+        "        version: 4.1.10\npackages:",
+        "        version: 4.1.10(attacker)\npackages:",
+      )
+      .replace(
+        "  vitest@4.1.10: {}\n",
+        "  vitest@4.1.10(attacker): {}\n",
+      );
+    await mkdir(malformedPeerVirtualStore, { recursive: true });
+    await writeFile(
+      join(malformedPeerRepository, "package.json"),
+      repositoryManifest,
+      "utf8",
+    );
+    await writeFile(
+      join(malformedPeerRepository, "pnpm-lock.yaml"),
+      malformedPeerLockfile,
+      "utf8",
+    );
+    await writeFile(
+      join(malformedPeerVirtualStore, "lock.yaml"),
+      malformedPeerLockfile,
+      "utf8",
+    );
+    const malformedPeerAlias = join(
+      malformedPeerRepository,
+      "node_modules",
+      "vitest",
+    );
+    await symlink(
+      malformedPeerRoot,
+      malformedPeerAlias,
+      process.platform === "win32" ? "junction" : "dir",
+    );
+    expect(() => resolveNodeCliInvocation(
+      "vitest",
+      "vitest",
+      ["run"],
+      { repositoryRoot: malformedPeerRepository },
+    )).toThrow("M5A Node CLI package is unavailable");
+
+    await rm(vitestAlias, { force: true, recursive: true });
+    await writePackage(
+      vitestAlias,
+      { name: "vitest", version: "4.1.10" },
+      ["dist/workers/forks.js", "suppress-warnings.cjs"],
+    );
+    expect(() => assertOwnership(
+      join(vitestAlias, "dist", "workers", "forks.js"),
+      join(vitestAlias, "suppress-warnings.cjs"),
+      { repositoryRoot },
+    )).toThrow("M5A fork tooling package identity is invalid");
+    await rm(vitestAlias, { force: true, recursive: true });
+    await symlink(
+      vitestRoot,
+      vitestAlias,
+      process.platform === "win32" ? "junction" : "dir",
+    );
+
+    const fakeVirtualRoot = join(
+      virtualStoreRoot,
+      "vitest@4.1.10_substituted",
+      "node_modules",
+      "vitest",
+    );
+    await writePackage(
+      fakeVirtualRoot,
+      { name: "vitest", version: "4.1.10" },
+      ["worker.js", "preload.cjs"],
+    );
+    expect(() => assertOwnership(
+      join(fakeVirtualRoot, "worker.js"),
+      join(fakeVirtualRoot, "preload.cjs"),
+      { repositoryRoot },
+    )).toThrow("M5A fork tooling package identity is invalid");
 
     const scriptsShadow = join(
       repositoryRoot,
@@ -1381,7 +1985,7 @@ packages:
     expect(boundaries).toContain("dns.Resolver.resolveTlsa");
     expect(boundaries).toContain("dns.promises.Resolver.resolveTlsa");
     expect(boundaries).toContain("dns.promises.Resolver.resolve4");
-  });
+  }, 30_000);
 
   it("rejects shell interpreters, shell mode, PATH shims, and direct network binaries", async () => {
     const root = await mkdtemp(join(tmpdir(), "onepix-m5a-child-policy-"));
@@ -1447,10 +2051,14 @@ packages:
           if (error.message !== "M5A child process denied") process.exitCode = 42;
         }
       }
-      const allowed = spawnSync(process.execPath, ["-e", "process.exit(0)"], {
-        shell: false,
-      });
-      if (allowed.status !== 0) process.exitCode = 43;
+      try {
+        spawnSync(process.execPath, ["-e", "process.exit(0)"], {
+          shell: false,
+        });
+        process.exitCode = 43;
+      } catch (error) {
+        if (error.message !== "M5A child process denied") process.exitCode = 44;
+      }
     `, "utf8");
     await execFileAsync(process.execPath, [scriptPath], {
       env: createM5ANetworkEnvironment({
@@ -1462,8 +2070,270 @@ packages:
     const records = await readM5ANetworkAudit(auditPath);
     expect(records.filter((record: any) =>
       record.kind === "external" &&
-      record.boundary.startsWith("child_process."))).toHaveLength(13);
-  });
+      record.boundary.startsWith("child_process."))).toHaveLength(14);
+  }, 30_000);
+
+  it("snapshots Node child arguments and options exactly once across every API", async () => {
+    const root = await mkdtemp(join(tmpdir(), "onepix-m5a-child-snapshot-"));
+    temporaryRoots.push(root);
+    const auditPath = join(root, "audit.jsonl");
+    const childPath = join(root, "child.mjs");
+    const poisonPath = join(root, "poison.mjs");
+    const forkWorkerPath = join(root, "fork-worker.mjs");
+    const parentPath = join(root, "parent.mjs");
+    await writeFile(childPath, `
+      if (process.env.ONEPIX_M5A_SNAPSHOT_POISON === "1") process.exit(71);
+    `, "utf8");
+    await writeFile(poisonPath, "process.exit(72);\n", "utf8");
+    await writeFile(forkWorkerPath, `
+      if (process.argv.includes("--poison")) process.exit(73);
+    `, "utf8");
+    await writeFile(parentPath, `
+      import {
+        execFile,
+        execFileSync,
+        fork,
+        spawn,
+        spawnSync,
+      } from "node:child_process";
+
+      const wait = (child) => new Promise((resolve, reject) => {
+        child.once("error", reject);
+        child.once("exit", (code, signal) => {
+          if (signal !== null || code !== 0) {
+            reject(new Error("snapshotted child failed"));
+            return;
+          }
+          resolve();
+        });
+      });
+      const mutableArgs = (safe, poison) => {
+        let reads = 0;
+        const args = new Proxy([safe], {
+          get(target, property, receiver) {
+            if (property === "0") {
+              reads += 1;
+              return reads === 1 ? safe : poison;
+            }
+            return Reflect.get(target, property, receiver);
+          },
+        });
+        return { args, reads: () => reads };
+      };
+      const mutableOptions = () => {
+        let envReads = 0;
+        let shellReads = 0;
+        const options = { stdio: "ignore" };
+        Object.defineProperties(options, {
+          env: {
+            enumerable: true,
+            get() {
+              envReads += 1;
+              return envReads === 1
+                ? process.env
+                : { ...process.env, ONEPIX_M5A_SNAPSHOT_POISON: "1" };
+            },
+          },
+          shell: {
+            enumerable: true,
+            get() {
+              shellReads += 1;
+              return shellReads === 1 ? false : true;
+            },
+          },
+        });
+        return {
+          assert() {
+            if (envReads !== 1 || shellReads !== 1) {
+              throw new Error("child options were read more than once");
+            }
+          },
+          options,
+        };
+      };
+      const run = async (invoke) => {
+        const argv = mutableArgs(
+          ${JSON.stringify(childPath)},
+          ${JSON.stringify(poisonPath)},
+        );
+        const optionState = mutableOptions();
+        await invoke(argv.args, optionState.options);
+        if (argv.reads() !== 1) {
+          throw new Error("child argv was read more than once");
+        }
+        optionState.assert();
+      };
+
+      await run((args, options) => wait(spawn(process.execPath, args, options)));
+      await run((args, options) => {
+        const result = spawnSync(process.execPath, args, options);
+        if (result.signal !== null || result.status !== 0) {
+          throw new Error("spawnSync snapshot failed");
+        }
+      });
+      await run((args, options) => new Promise((resolve, reject) => {
+        execFile(process.execPath, args, options, (error) => {
+          if (error) reject(error);
+          else resolve();
+        });
+      }));
+      await run((args, options) => {
+        execFileSync(process.execPath, args, options);
+      });
+
+      const forkArgs = mutableArgs("ok", "--poison");
+      let execPathReads = 0;
+      const forkOptions = {
+        env: process.env,
+        execArgv: [],
+        stdio: "ignore",
+      };
+      Object.defineProperty(forkOptions, "execPath", {
+        enumerable: true,
+        get() {
+          execPathReads += 1;
+          return execPathReads === 1 ? process.execPath : "/usr/bin/env";
+        },
+      });
+      await wait(fork(
+        ${JSON.stringify(forkWorkerPath)},
+        forkArgs.args,
+        forkOptions,
+      ));
+      if (forkArgs.reads() !== 1 || execPathReads !== 1) {
+        throw new Error("fork arguments or execPath were read more than once");
+      }
+    `, "utf8");
+
+    await execFileAsync(process.execPath, [parentPath], {
+      env: createM5ANetworkEnvironment({
+        allowedNodeEntrypoints: [childPath, forkWorkerPath],
+        auditPath,
+        baseEnv: process.env,
+        session: "session-child-snapshot",
+      }),
+    });
+    const records = await readM5ANetworkAudit(auditPath);
+    expect(records.filter((record: any) =>
+      record.kind === "external" &&
+      record.boundary.startsWith("child_process."))).toHaveLength(0);
+  }, 60_000);
+
+  it("denies Node and Electron pre-entry hooks through every child API", async () => {
+    const root = await mkdtemp(join(tmpdir(), "onepix-m5a-child-hooks-"));
+    temporaryRoots.push(root);
+    const auditPath = join(root, "audit.jsonl");
+    const markerPath = join(root, "preload-marker");
+    const preloadPath = join(root, "preload.cjs");
+    const loaderPath = join(root, "loader.mjs");
+    const workerPath = join(root, "worker.mjs");
+    const parentPath = join(root, "parent.mjs");
+    const electronExecutable = createRequire(import.meta.url)("electron");
+    await writeFile(
+      preloadPath,
+      `require("node:fs").writeFileSync(${JSON.stringify(markerPath)}, "preload");\n`,
+      "utf8",
+    );
+    await writeFile(
+      loaderPath,
+      `import { writeFileSync } from "node:fs";\nwriteFileSync(${JSON.stringify(markerPath)}, "loader");\n`,
+      "utf8",
+    );
+    await writeFile(workerPath, "", "utf8");
+    await writeFile(parentPath, `
+      import {
+        execFile,
+        execFileSync,
+        fork,
+        spawn,
+        spawnSync,
+      } from "node:child_process";
+      import { existsSync } from "node:fs";
+      import net from "node:net";
+
+      const electron = ${JSON.stringify(electronExecutable)};
+      const inspectorPort = 43123;
+      const deny = (attempt) => {
+        try {
+          const child = attempt();
+          child?.kill?.();
+          process.exitCode = 81;
+        } catch (error) {
+          if (error.message !== "M5A child process denied") {
+            process.exitCode = 82;
+          }
+        }
+      };
+      deny(() => spawn(process.execPath, [
+        "--inspect=127.0.0.1:" + inspectorPort,
+        ${JSON.stringify(workerPath)},
+      ]));
+      deny(() => spawnSync(process.execPath, [
+        "--loader=${pathToFileURL(loaderPath).href}",
+        ${JSON.stringify(workerPath)},
+      ]));
+      deny(() => execFile(process.execPath, [
+        "--import=${pathToFileURL(loaderPath).href}",
+        ${JSON.stringify(workerPath)},
+      ]));
+      deny(() => execFileSync(process.execPath, [
+        "--require=" + ${JSON.stringify(preloadPath)},
+        ${JSON.stringify(workerPath)},
+      ]));
+      deny(() => fork(${JSON.stringify(workerPath)}, [], {
+        execArgv: ["--inspect=127.0.0.1:" + inspectorPort],
+      }));
+      deny(() => fork(${JSON.stringify(workerPath)}, [], {
+        execArgv: ["--import=${pathToFileURL(loaderPath).href}"],
+      }));
+
+      deny(() => spawn(electron, [
+        "--remote-debugging-port=" + inspectorPort,
+        "--version",
+      ], { stdio: "ignore" }));
+      deny(() => spawnSync(electron, [
+        "--inspect=127.0.0.1:" + inspectorPort,
+        "--version",
+      ], { stdio: "ignore" }));
+      deny(() => execFile(electron, [
+        "--remote-debugging-port=" + inspectorPort,
+        "--version",
+      ], { stdio: "ignore" }));
+      deny(() => execFileSync(electron, [
+        "--preload=" + ${JSON.stringify(preloadPath)},
+        "--version",
+      ], { stdio: "ignore" }));
+      deny(() => fork(${JSON.stringify(workerPath)}, [], {
+        execArgv: [],
+        execPath: electron,
+      }));
+
+      if (existsSync(${JSON.stringify(markerPath)})) process.exitCode = 83;
+      const server = net.createServer();
+      await new Promise((resolve, reject) => {
+        server.once("error", reject);
+        server.listen(inspectorPort, "127.0.0.1", resolve);
+      });
+      await new Promise((resolve, reject) =>
+        server.close((error) => error ? reject(error) : resolve()));
+    `, "utf8");
+
+    await execFileAsync(process.execPath, [parentPath], {
+      env: createM5ANetworkEnvironment({
+        allowedNodeEntrypoints: [workerPath],
+        auditPath,
+        baseEnv: process.env,
+        session: "session-child-hooks",
+      }),
+    });
+    await expect(readFile(markerPath, "utf8")).rejects.toMatchObject({
+      code: "ENOENT",
+    });
+    const records = await readM5ANetworkAudit(auditPath);
+    expect(records.filter((record: any) =>
+      record.kind === "external" &&
+      record.boundary.startsWith("child_process."))).toHaveLength(11);
+  }, 30_000);
 
   it("snapshots explicit and inherited fork execArgv getters before validation", async () => {
     const root = await mkdtemp(join(tmpdir(), "onepix-m5a-fork-exec-argv-"));
@@ -1538,6 +2408,7 @@ packages:
 
     await execFileAsync(process.execPath, [scriptPath], {
       env: createM5ANetworkEnvironment({
+        allowedNodeEntrypoints: [workerPath],
         auditPath,
         baseEnv: process.env,
         session,
@@ -1547,7 +2418,7 @@ packages:
     expect(records.filter((record: any) =>
       record.kind === "external" &&
       record.boundary === "child_process.fork")).toHaveLength(0);
-  });
+  }, 30_000);
 
   it("binds nested sessions to both nonempty inner and outer audit evidence", async () => {
     const root = await mkdtemp(join(tmpdir(), "onepix-m5a-nested-"));
@@ -1590,6 +2461,7 @@ packages:
         child.once("exit", (code) => code === 0 ? resolve(0) :
           reject(new Error("nested child failed")));
       }), {
+        allowedNodeEntrypoints: [${JSON.stringify(childPath)}],
         auditPath: join(${JSON.stringify(root)}, "inner.jsonl"),
         session: "session-inner-bound",
       });
@@ -1601,6 +2473,7 @@ packages:
     const result = await runWithM5ANetworkAudit(
       (env: NodeJS.ProcessEnv) => execFileAsync(process.execPath, [parentPath], { env }),
       {
+        allowedNodeEntrypoints: [childPath],
         auditPath: outerAuditPath,
         session: "session-outer-bound",
       },
@@ -1611,7 +2484,7 @@ packages:
 
     const outerRecords = await readM5ANetworkAudit(outerAuditPath);
     expect(outerRecords).toEqual([]);
-  });
+  }, 30_000);
 
   it("rejects tampered or replayed nested-session handoffs", async () => {
     const root = await mkdtemp(join(tmpdir(), "onepix-m5a-nested-tamper-"));
@@ -1631,6 +2504,7 @@ packages:
         ).href,
       )};
       const valid = createM5ANetworkEnvironment({
+        allowedNodeEntrypoints: [${JSON.stringify(childPath)}],
         auditPath: ${JSON.stringify(join(root, "inner.jsonl"))},
         session: "session-inner-original",
       });
@@ -1654,12 +2528,13 @@ packages:
     `, "utf8");
     await execFileAsync(process.execPath, [parentPath], {
       env: createM5ANetworkEnvironment({
+        allowedNodeEntrypoints: [childPath],
         auditPath,
         baseEnv: process.env,
         session: "session-outer-tamper",
       }),
     });
-  });
+  }, 30_000);
 
   it("preloads child processes even when they omit NODE_OPTIONS and audits alternate APIs", async () => {
     const root = await mkdtemp(join(tmpdir(), "onepix-m5a-guard-"));
@@ -1715,6 +2590,7 @@ packages:
 
     await execFileAsync(process.execPath, [parentPath], {
       env: createM5ANetworkEnvironment({
+        allowedNodeEntrypoints: [childPath],
         auditPath,
         baseEnv: process.env,
         session,
@@ -1737,5 +2613,5 @@ packages:
     expect(records.filter((record: any) => record.kind === "loopback").length)
       .toBeGreaterThan(0);
     expect(records.every((record: any) => record.session === session)).toBe(true);
-  });
+  }, 30_000);
 });

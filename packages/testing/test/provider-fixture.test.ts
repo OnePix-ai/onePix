@@ -67,6 +67,22 @@ describe("scripted provider fixture server", () => {
     expect(JSON.stringify(server.requests())).not.toMatch(/fixture-secret|private prompt/u);
   });
 
+  it("exposes a receipt barrier without relying on fixed scheduler delays", async () => {
+    const server = await start({
+      routes: [{
+        method: "GET",
+        path: "/receipt",
+        responses: [{ delay_headers_ms: 50, json: { ok: true }, status: 200 }],
+      }],
+    });
+    const receipt = server.waitForRequests(1);
+    const response = request(`${server.origin}/receipt`);
+
+    await expect(receipt).resolves.toBeUndefined();
+    expect(server.requests()).toHaveLength(1);
+    await expect(response).resolves.toMatchObject({ statusCode: 200 });
+  });
+
   it("binds an ephemeral IPv4 loopback origin and creates an exact endpoint policy", async () => {
     const server = await start({
       routes: [{ method: "GET", path: "/health", responses: [{ json: { ok: true }, status: 200 }] }],

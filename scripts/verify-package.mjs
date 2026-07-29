@@ -409,41 +409,123 @@ function staticPropertyName(node, computed) {
 }
 
 function unsupportedKeyCouldBeSensitive(node) {
-  const fragments = [];
-  const pending = [node];
-  let visited = 0;
-  while (pending.length > 0 && visited <= 512) {
+  const results = new WeakMap();
+  const pending = [{ depth: 0, node, visited: false }];
+  let visitedNodes = 0;
+  const combine = (parts) => {
+    const merged = [];
+    let visibleLength = 0;
+    for (const part of parts) {
+      if (part === null) {
+        if (merged.at(-1) !== null) merged.push(null);
+        continue;
+      }
+      visibleLength += part.length;
+      if (visibleLength > 4_096 || merged.length > 512) {
+        return { kind: "budget" };
+      }
+      if (typeof merged.at(-1) === "string") {
+        merged[merged.length - 1] += part;
+      } else {
+        merged.push(part);
+      }
+    }
+    return { kind: "parts", parts: merged };
+  };
+  while (pending.length > 0) {
     const current = pending.pop();
-    visited += 1;
-    if (current?.type === "StringLiteral") {
-      fragments.push(current.value);
-    } else if (current?.type === "TemplateLiteral") {
-      for (const quasi of current.quasis) {
-        if (typeof quasi?.value?.cooked === "string") {
-          fragments.push(quasi.value.cooked);
-        }
-      }
+    const expression = current.node;
+    if (expression === null || typeof expression !== "object") {
+      return true;
     }
-    if (current !== null && typeof current === "object") {
-      for (const value of Object.values(current)) {
-        if (Array.isArray(value)) {
-          for (const child of value) {
-            if (child?.type !== undefined) pending.push(child);
+    if (!current.visited) {
+      visitedNodes += 1;
+      if (visitedNodes > 512 || current.depth > 512) return true;
+      pending.push({ ...current, visited: true });
+      let children = [];
+      if (expression.type === "ParenthesizedExpression") {
+        children = [expression.expression];
+      } else if (
+        expression.type === "BinaryExpression" &&
+        expression.operator === "+"
+      ) {
+        children = [expression.left, expression.right];
+      } else if (expression.type === "TemplateLiteral") {
+        children = expression.expressions;
+      }
+      for (let index = children.length - 1; index >= 0; index -= 1) {
+        pending.push({
+          depth: current.depth + 1,
+          node: children[index],
+          visited: false,
+        });
+      }
+      continue;
+    }
+    let result;
+    if (expression.type === "StringLiteral") {
+      result = combine([expression.value]);
+    } else if (expression.type === "ParenthesizedExpression") {
+      result = results.get(expression.expression) ?? { kind: "budget" };
+    } else if (
+      expression.type === "BinaryExpression" &&
+      expression.operator === "+"
+    ) {
+      const left = results.get(expression.left);
+      const right = results.get(expression.right);
+      result =
+        left?.kind === "parts" && right?.kind === "parts"
+          ? combine([...left.parts, ...right.parts])
+          : { kind: "budget" };
+    } else if (expression.type === "TemplateLiteral") {
+      const parts = [];
+      result = { kind: "parts", parts };
+      for (let index = 0; index < expression.quasis.length; index += 1) {
+        const quasi = expression.quasis[index]?.value?.cooked;
+        if (typeof quasi !== "string") {
+          result = { kind: "budget" };
+          break;
+        }
+        parts.push(quasi);
+        if (index < expression.expressions.length) {
+          const child = results.get(expression.expressions[index]);
+          if (child?.kind !== "parts") {
+            result = { kind: "budget" };
+            break;
           }
-        } else if (value?.type !== undefined) {
-          pending.push(value);
+          parts.push(...child.parts);
         }
       }
+      if (result.kind === "parts") result = combine(parts);
+    } else {
+      result = { kind: "parts", parts: [null] };
     }
+    results.set(expression, result);
   }
-  if (visited > 512) return true;
-  const visible = [
-    normalizedPropertyName(fragments.join("")),
-    ...fragments.map((fragment) => normalizedPropertyName(fragment)),
-  ].filter((fragment) => fragment !== undefined && fragment.length >= 3);
-  return visible.some((fragment) =>
-    [...SENSITIVE_RAW_PROPERTY, "authorization"].some((sensitive) =>
-      sensitive.startsWith(fragment) || fragment.startsWith(sensitive)));
+  const result = results.get(node);
+  if (result?.kind !== "parts") return true;
+  const segments = result.parts
+    .filter((part) => typeof part === "string")
+    .map((part) => normalizedPropertyName(part))
+    .filter((part) => typeof part === "string" && part !== "");
+  const visible = segments.join("");
+  const hasUnknownGap = result.parts.includes(null);
+  return [...SENSITIVE_RAW_PROPERTY, "authorization"].some((sensitive) => {
+    const bracketsSensitiveName =
+      hasUnknownGap &&
+      segments.length >= 2 &&
+      sensitive.startsWith(segments[0]) &&
+      sensitive.endsWith(segments.at(-1));
+    if (visible.length < 4 && !bracketsSensitiveName) return false;
+    if (sensitive.includes(visible) || visible.includes(sensitive)) return true;
+    let cursor = 0;
+    for (const segment of segments) {
+      const position = sensitive.indexOf(segment, cursor);
+      if (position === -1) return false;
+      cursor = position + segment.length;
+    }
+    return true;
+  });
 }
 
 function assertSafeProperty(name, value, path) {

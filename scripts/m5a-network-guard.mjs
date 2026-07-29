@@ -22,10 +22,12 @@ const M5A_NETWORK_AUTH_ENV = "ONEPIX_M5A_NETWORK_AUTH";
 const M5A_NETWORK_PARENT_AUDIT_ENV = "ONEPIX_M5A_NETWORK_PARENT_AUDIT";
 const M5A_NETWORK_PARENT_SESSION_ENV = "ONEPIX_M5A_NETWORK_PARENT_SESSION";
 const M5A_ALLOWED_EXECUTABLES_ENV = "ONEPIX_M5A_ALLOWED_EXECUTABLES";
+const M5A_ALLOWED_NODE_ENTRYPOINTS_ENV =
+  "ONEPIX_M5A_ALLOWED_NODE_ENTRYPOINTS";
 const guardPath = fileURLToPath(import.meta.url);
 const repositoryRoot = realpathSync(dirname(dirname(guardPath)));
 const require = createRequire(join(repositoryRoot, "package.json"));
-const { parse: parseYaml } = require("yaml");
+const { parse: parseYaml } = loadAuthenticatedYamlParser();
 const guardImport = `--import=${pathToFileURL(guardPath).href}`;
 const sessionPattern = /^[A-Za-z0-9._-]{8,128}$/u;
 const authKeyPattern = /^[a-f0-9]{64}$/u;
@@ -34,6 +36,68 @@ const dnsOperationPattern = /^(?:lookup|lookupService|reverse|resolve)/u;
 
 function sha256(value) {
   return createHash("sha256").update(value).digest("hex");
+}
+
+function loadAuthenticatedYamlParser() {
+  const manifestPath = join(repositoryRoot, "package.json");
+  const lockfilePath = join(repositoryRoot, "pnpm-lock.yaml");
+  let manifest;
+  let lockfile;
+  try {
+    manifest = JSON.parse(readFileSync(manifestPath, "utf8"));
+    lockfile = readFileSync(lockfilePath, "utf8");
+  } catch {
+    throw new TypeError("M5A YAML parser policy is invalid");
+  }
+  const version = manifest.devDependencies?.yaml;
+  const escapedVersion = typeof version === "string"
+    ? version.replace(/[.*+?^${}()|[\]\\]/gu, "\\$&")
+    : "";
+  const rootEntry = new RegExp(
+    `(?:^|\\n)      yaml:\\r?\\n        specifier: ${escapedVersion}\\r?\\n        version: ${escapedVersion}(?:\\r?\\n|$)`,
+    "u",
+  );
+  const packageEntry = new RegExp(
+    `(?:^|\\n)  yaml@${escapedVersion}:\\r?\\n    resolution: \\{integrity: (sha512-[A-Za-z0-9+/]+={0,2})\\}`,
+    "u",
+  );
+  if (
+    !/^[0-9]+\.[0-9]+\.[0-9]+(?:-[A-Za-z0-9.-]+)?$/u.test(version ?? "") ||
+    !rootEntry.test(lockfile) ||
+    packageEntry.exec(lockfile)?.[1] === undefined
+  ) {
+    throw new TypeError("M5A YAML parser policy is invalid");
+  }
+  const packageRoot = join(
+    repositoryRoot,
+    "node_modules",
+    ".pnpm",
+    `yaml@${version}`,
+    "node_modules",
+    "yaml",
+  );
+  const expectedManifest = join(packageRoot, "package.json");
+  let installed;
+  let resolvedManifest;
+  try {
+    assertNoSymlinkPackagePath(
+      join(repositoryRoot, "node_modules", ".pnpm"),
+      expectedManifest,
+    );
+    installed = JSON.parse(readFileSync(expectedManifest, "utf8"));
+    const packageRequire = createRequire(expectedManifest);
+    resolvedManifest = packageRequire.resolve("yaml/package.json");
+    if (
+      realpathSync(resolvedManifest) !== realpathSync(expectedManifest) ||
+      installed.name !== "yaml" ||
+      installed.version !== version
+    ) {
+      throw new TypeError("invalid parser");
+    }
+    return packageRequire("yaml");
+  } catch {
+    throw new TypeError("M5A YAML parser policy is invalid");
+  }
 }
 
 function hmac(key, value) {
@@ -275,46 +339,14 @@ function exactExecutable(path) {
 function defaultAllowedExecutables(additional = []) {
   const candidates = [process.execPath, ...additional];
   try {
-    const electron = require("electron");
-    if (typeof electron === "string") candidates.push(electron);
+    candidates.push(lockedElectronExecutable());
   } catch {
     // Electron is optional outside the desktop workspace.
   }
-  const nativeEsbuildSpecifiers = [
-    "@esbuild/darwin-arm64/bin/esbuild",
-    "@esbuild/darwin-x64/bin/esbuild",
-    "@esbuild/linux-arm64/bin/esbuild",
-    "@esbuild/linux-x64/bin/esbuild",
-    "@esbuild/win32-arm64/esbuild.exe",
-    "@esbuild/win32-x64/esbuild.exe",
-  ];
-  const esbuildOwners = [require];
   try {
-    esbuildOwners.push(
-      createRequire(require.resolve("electron-vite/package.json")),
-    );
+    candidates.push(...installedEsbuildExecutables().keys());
   } catch {
-    // Electron Vite is optional outside the desktop workspace.
-  }
-  for (const ownerRequire of esbuildOwners) {
-    let esbuildRequire;
-    try {
-      esbuildRequire = createRequire(
-        ownerRequire.resolve("esbuild/package.json"),
-      );
-    } catch {
-      continue;
-    }
-    for (const specifier of [
-      "esbuild/bin/esbuild",
-      ...nativeEsbuildSpecifiers,
-    ]) {
-      try {
-        candidates.push(esbuildRequire.resolve(specifier));
-      } catch {
-        // Platform-specific optional packages are expected to be absent.
-      }
-    }
+    // Esbuild is optional outside its build workspaces.
   }
   const resolved = [];
   for (const candidate of candidates) {
@@ -330,12 +362,119 @@ function defaultAllowedExecutables(additional = []) {
   return [...new Set(resolved)].sort();
 }
 
+function exactNodeEntrypoint(path) {
+  if (typeof path !== "string" || !isAbsolute(path)) return undefined;
+  const metadata = lstatSync(path);
+  if (!metadata.isFile() || metadata.isSymbolicLink()) return undefined;
+  return realpathSync(path);
+}
+
+function defaultAllowedNodeEntrypoints(additional = []) {
+  const candidates = [
+    join(repositoryRoot, "scripts", "m5a-toolchain-policy.mjs"),
+    join(repositoryRoot, "scripts", "run-m5a-coverage.mjs"),
+    join(repositoryRoot, "scripts", "run-m5a-tests.mjs"),
+    join(
+      repositoryRoot,
+      "apps",
+      "desktop",
+      "test",
+      "fixtures",
+      "renderer-layout-electron-main.cjs",
+    ),
+    ...additional,
+  ];
+  for (const [packageName, binName] of [
+    ["vitest", "vitest"],
+    ["electron-vite", "electron-vite"],
+    ["@playwright/test", "playwright"],
+  ]) {
+    try {
+      candidates.push(
+        resolveNodeCliInvocation(packageName, binName, []).args[0],
+      );
+    } catch {
+      // Optional package entry points are absent outside their workspaces.
+    }
+  }
+  const resolved = [];
+  for (const candidate of candidates) {
+    try {
+      const exact = exactNodeEntrypoint(candidate);
+      if (exact !== undefined) resolved.push(exact);
+    } catch {
+      if (additional.includes(candidate)) {
+        throw new TypeError(
+          `M5A approved Node entry point is invalid: ${candidate}`,
+        );
+      }
+    }
+  }
+  return [...new Set(resolved)].sort();
+}
+
 function denyChild(context, boundary, command) {
   context.audit.external(boundary, String(command), 0);
   throw new TypeError(M5A_CHILD_DENIAL_MESSAGE);
 }
 
-function authorizeChildExecutable(context, boundary, command, options) {
+function authorizeElectronArguments(
+  context,
+  boundary,
+  args,
+  options,
+) {
+  let entrypoint;
+  let cwd;
+  try {
+    entrypoint = exactNodeEntrypoint(args[2]);
+    cwd = options.cwd === undefined
+      ? join(repositoryRoot, "apps", "desktop")
+      : realpathSync(options.cwd);
+  } catch {
+    denyChild(context, boundary, "<electron arguments>");
+  }
+  if (
+    args.length !== 7 ||
+    args[0] !== "--inspect=0" ||
+    args[1] !== "--remote-debugging-port=0" ||
+    !context.allowedNodeEntrypoints.has(entrypoint) ||
+    cwd !== join(repositoryRoot, "apps", "desktop") ||
+    !/^http:\/\/127\.0\.0\.1:[1-9][0-9]{0,4}$/u.test(args[3]) ||
+    !isAbsolute(args[4]) ||
+    !/^[1-9][0-9]{1,4}$/u.test(args[5]) ||
+    !/^[1-9][0-9]{1,4}$/u.test(args[6])
+  ) {
+    denyChild(context, boundary, "<electron arguments>");
+  }
+}
+
+function authorizeEsbuildArguments(
+  context,
+  boundary,
+  executable,
+  args,
+) {
+  const version = context.esbuildExecutables.get(executable);
+  if (
+    version === undefined ||
+    (
+      JSON.stringify(args) !== JSON.stringify([`--service=${version}`]) &&
+      JSON.stringify(args) !==
+        JSON.stringify([`--service=${version}`, "--ping"])
+    )
+  ) {
+    denyChild(context, boundary, "<esbuild arguments>");
+  }
+}
+
+function authorizeChildExecutable(
+  context,
+  boundary,
+  command,
+  options,
+  nodeArgs,
+) {
   if (options?.shell !== undefined && options.shell !== false) {
     denyChild(context, boundary, command);
   }
@@ -351,6 +490,42 @@ function authorizeChildExecutable(context, boundary, command, options) {
   ) {
     denyChild(context, boundary, command);
   }
+  const nodeExecutable = exactExecutable(process.execPath);
+  if (nodeArgs === undefined) {
+    if (resolved !== nodeExecutable) {
+      denyChild(context, boundary, "<fork executable>");
+    }
+    return;
+  }
+  if (resolved === nodeExecutable) {
+    if (
+      !Array.isArray(nodeArgs) ||
+      typeof nodeArgs[0] !== "string" ||
+      !isAbsolute(nodeArgs[0]) ||
+      nodeArgs[0].startsWith("-") ||
+      !context.allowedNodeEntrypoints.has(
+        (() => {
+          try {
+            return exactNodeEntrypoint(nodeArgs[0]);
+          } catch {
+            return undefined;
+          }
+        })(),
+      )
+    ) {
+      denyChild(context, boundary, "<node arguments>");
+    }
+    return;
+  }
+  if (resolved === context.electronExecutable) {
+    authorizeElectronArguments(context, boundary, nodeArgs, options);
+    return;
+  }
+  if (context.esbuildExecutables.has(resolved)) {
+    authorizeEsbuildArguments(context, boundary, resolved, nodeArgs);
+    return;
+  }
+  denyChild(context, boundary, command);
 }
 
 function authorizeForkModule(context, boundary, modulePath) {
@@ -364,6 +539,26 @@ function authorizeForkModule(context, boundary, modulePath) {
     denyChild(context, boundary, modulePath);
   }
   if (!metadata.isFile() || metadata.isSymbolicLink()) {
+    denyChild(context, boundary, modulePath);
+  }
+  let exact;
+  try {
+    exact = exactNodeEntrypoint(modulePath);
+  } catch {
+    exact = undefined;
+  }
+  let packageOwned = false;
+  if (!context.allowedNodeEntrypoints.has(exact)) {
+    try {
+      const owner = nearestPackageIdentity(exact);
+      packageOwned =
+        owner !== undefined &&
+        installedForkPackageIdentities().has(realpathSync(owner.root));
+    } catch {
+      packageOwned = false;
+    }
+  }
+  if (!context.allowedNodeEntrypoints.has(exact) && !packageOwned) {
     denyChild(context, boundary, modulePath);
   }
 }
@@ -455,13 +650,24 @@ let installedForkPackages;
 function readForkToolingRepositoryPolicy(root) {
   const manifestPath = join(root, "package.json");
   const lockfilePath = join(root, "pnpm-lock.yaml");
+  const virtualLockfilePath = join(
+    root,
+    "node_modules",
+    ".pnpm",
+    "lock.yaml",
+  );
   assertNoSymlinkPackagePath(root, manifestPath);
   assertNoSymlinkPackagePath(root, lockfilePath);
+  assertNoSymlinkPackagePath(root, virtualLockfilePath);
   let manifest;
   let lockfile;
   try {
+    const lockfileSource = readFileSync(lockfilePath, "utf8");
+    if (readFileSync(virtualLockfilePath, "utf8") !== lockfileSource) {
+      throw new TypeError("virtual store lock mismatch");
+    }
     manifest = JSON.parse(readFileSync(manifestPath, "utf8"));
-    lockfile = parseYaml(readFileSync(lockfilePath, "utf8"), {
+    lockfile = parseYaml(lockfileSource, {
       maxAliasCount: 0,
     });
   } catch {
@@ -479,12 +685,41 @@ function readForkToolingRepositoryPolicy(root) {
 }
 
 function exactLockedVersion(value) {
-  if (typeof value !== "string") return undefined;
-  return /^([0-9]+\.[0-9]+\.[0-9]+(?:-[A-Za-z0-9.-]+)?)(?:\(|$)/u
-    .exec(value)?.[1];
+  if (typeof value !== "string" || value.length > 8_192) return undefined;
+  let cursor = 0;
+  let peerCount = 0;
+  const readVersion = () => {
+    const match = /^[0-9]+\.[0-9]+\.[0-9]+(?:-[A-Za-z0-9.-]+)?/u
+      .exec(value.slice(cursor));
+    if (match === null) return undefined;
+    cursor += match[0].length;
+    return match[0];
+  };
+  const readPeer = (depth) => {
+    peerCount += 1;
+    if (depth > 32 || peerCount > 128 || value[cursor] !== "(") return false;
+    cursor += 1;
+    const name = /^(?:@[A-Za-z0-9._~-]+\/[A-Za-z0-9._~-]+|[A-Za-z0-9._~-]+)@/u
+      .exec(value.slice(cursor));
+    if (name === null) return false;
+    cursor += name[0].length;
+    if (readVersion() === undefined) return false;
+    while (value[cursor] === "(") {
+      if (!readPeer(depth + 1)) return false;
+    }
+    if (value[cursor] !== ")") return false;
+    cursor += 1;
+    return true;
+  };
+  const version = readVersion();
+  if (version === undefined) return undefined;
+  while (cursor < value.length) {
+    if (!readPeer(0)) return undefined;
+  }
+  return version;
 }
 
-function assertRootLockedDependency(policy, name, expectedVersion) {
+function rootLockedReference(policy, name, expectedVersion) {
   const importer = policy.lockfile.importers?.["."];
   const lockEntry =
     importer?.dependencies?.[name] ??
@@ -493,19 +728,266 @@ function assertRootLockedDependency(policy, name, expectedVersion) {
     lockEntry === null ||
     typeof lockEntry !== "object" ||
     lockEntry.specifier !== expectedVersion ||
-    exactLockedVersion(lockEntry.version) !== expectedVersion ||
-    policy.lockfile.packages?.[`${name}@${expectedVersion}`] === undefined
+    exactLockedVersion(lockEntry.version) !== expectedVersion
   ) {
     throw new TypeError("M5A fork tooling repository policy is invalid");
   }
+  return lockEntry.version;
 }
 
-function assertLockedPackage(policy, name, expectedVersion) {
+function lockedPackage(policy, name, lockReference) {
+  const expectedVersion = exactLockedVersion(lockReference);
+  const packageEntry =
+    policy.lockfile.packages?.[`${name}@${expectedVersion}`];
+  const snapshotKey = `${name}@${lockReference}`;
+  const snapshot = policy.lockfile.snapshots?.[snapshotKey];
   if (
-    policy.lockfile.packages?.[`${name}@${expectedVersion}`] === undefined
+    expectedVersion === undefined ||
+    packageEntry === null ||
+    typeof packageEntry !== "object" ||
+    typeof packageEntry.resolution?.integrity !== "string" ||
+    !/^sha512-[A-Za-z0-9+/]+={0,2}$/u.test(
+      packageEntry.resolution.integrity,
+    ) ||
+    snapshot === null ||
+    typeof snapshot !== "object"
   ) {
     throw new TypeError("M5A fork tooling repository policy is invalid");
   }
+  return { expectedVersion, snapshot, snapshotKey };
+}
+
+function pnpmVirtualStoreName(dependencyPath) {
+  let filename = dependencyPath.replace(/[\\/:*?"<>|#]/gu, "+");
+  if (filename.includes("(")) {
+    filename = filename
+      .replace(/\)$/u, "")
+      .replace(/\)\(|\(|\)/gu, "_");
+  }
+  if (
+    filename.length > 120 ||
+    (
+      filename !== filename.toLowerCase() &&
+      !filename.startsWith("file+")
+    )
+  ) {
+    filename =
+      `${filename.slice(0, 87)}_${sha256(filename).slice(0, 32)}`;
+  }
+  return filename;
+}
+
+function addLockedPackageIdentity(
+  identities,
+  policy,
+  root,
+  name,
+  lockReference,
+  ownerRequire,
+) {
+  const { expectedVersion, snapshot, snapshotKey } =
+    lockedPackage(policy, name, lockReference);
+  const virtualStoreRoot = join(root, "node_modules", ".pnpm");
+  const packageRoot = join(
+    virtualStoreRoot,
+    pnpmVirtualStoreName(snapshotKey),
+    "node_modules",
+    ...name.split("/"),
+  );
+  const manifestPath = join(packageRoot, "package.json");
+  let resolvedManifest;
+  let manifest;
+  let nearest;
+  let exactRoot;
+  try {
+    assertNoSymlinkPackagePath(virtualStoreRoot, manifestPath);
+    resolvedManifest = ownerRequire.resolve(`${name}/package.json`);
+    if (
+      realpathSync(resolvedManifest) !== realpathSync(manifestPath)
+    ) {
+      throw new TypeError("resolved package mismatch");
+    }
+    manifest = JSON.parse(readFileSync(manifestPath, "utf8"));
+    nearest = nearestPackageIdentity(manifestPath);
+    exactRoot = realpathSync(packageRoot);
+  } catch {
+    throw new TypeError("M5A fork tooling package identity is invalid");
+  }
+  if (
+    manifest.name !== name ||
+    manifest.version !== expectedVersion ||
+    nearest?.root !== packageRoot ||
+    nearest.name !== name ||
+    nearest.version !== expectedVersion
+  ) {
+    throw new TypeError("M5A fork tooling package identity is invalid");
+  }
+  const virtualChild = relative(realpathSync(virtualStoreRoot), exactRoot);
+  if (
+    virtualChild === "" ||
+    virtualChild === ".." ||
+    virtualChild.startsWith(`..${sep}`) ||
+    isAbsolute(virtualChild)
+  ) {
+    throw new TypeError("M5A fork tooling package identity is invalid");
+  }
+  const identity = {
+    lockReference,
+    name,
+    root: exactRoot,
+    snapshot,
+    version: expectedVersion,
+  };
+  identities.set(exactRoot, identity);
+  return { identity, manifest, manifestPath };
+}
+
+const installedRootPackageCache = new Map();
+
+function installedLockedRootPackage(name, options = {}) {
+  const root = realpathSync(options.repositoryRoot ?? repositoryRoot);
+  const cacheKey = `${root}\0${name}`;
+  if (
+    options.repositoryRoot === undefined &&
+    installedRootPackageCache.has(cacheKey)
+  ) {
+    return installedRootPackageCache.get(cacheKey);
+  }
+  const policy = readForkToolingRepositoryPolicy(root);
+  const expectedVersion =
+    policy.manifest.dependencies?.[name] ??
+    policy.manifest.devDependencies?.[name];
+  if (
+    typeof expectedVersion !== "string" ||
+    !/^[0-9]+\.[0-9]+\.[0-9]+(?:-[A-Za-z0-9.-]+)?$/u.test(expectedVersion)
+  ) {
+    throw new TypeError("M5A fork tooling repository policy is invalid");
+  }
+  const installed = addLockedPackageIdentity(
+    new Map(),
+    policy,
+    root,
+    name,
+    rootLockedReference(policy, name, expectedVersion),
+    createRequire(join(root, "package.json")),
+  );
+  if (options.repositoryRoot === undefined) {
+    installedRootPackageCache.set(cacheKey, installed);
+  }
+  return installed;
+}
+
+let electronExecutableCache;
+
+function lockedElectronExecutable() {
+  if (electronExecutableCache !== undefined) return electronExecutableCache;
+  const installed = installedLockedRootPackage("electron");
+  const packageRequire = createRequire(installed.manifestPath);
+  let indexPath;
+  let executable;
+  try {
+    indexPath = packageRequire.resolve("electron");
+    assertNoSymlinkPackagePath(installed.identity.root, indexPath);
+    executable = packageRequire("electron");
+  } catch {
+    throw new TypeError("M5A Electron package identity is invalid");
+  }
+  const exact = exactExecutable(executable);
+  const child = relative(installed.identity.root, indexPath);
+  if (
+    exact === undefined ||
+    child === "" ||
+    child === ".." ||
+    child.startsWith(`..${sep}`) ||
+    isAbsolute(child)
+  ) {
+    throw new TypeError("M5A Electron package identity is invalid");
+  }
+  electronExecutableCache = exact;
+  return exact;
+}
+
+let esbuildExecutableCache;
+
+function installedEsbuildExecutables() {
+  if (esbuildExecutableCache !== undefined) return esbuildExecutableCache;
+  const root = repositoryRoot;
+  const policy = readForkToolingRepositoryPolicy(root);
+  const platformPackage = process.platform === "darwin"
+    ? `@esbuild/darwin-${process.arch}`
+    : process.platform === "linux"
+      ? `@esbuild/linux-${process.arch}`
+      : process.platform === "win32"
+        ? `@esbuild/win32-${process.arch}`
+        : undefined;
+  if (platformPackage === undefined) {
+    throw new TypeError("M5A esbuild platform is unsupported");
+  }
+  const identities = new Map();
+  const rootRequire = createRequire(join(root, "package.json"));
+  const addRoot = (name) => {
+    const version =
+      policy.manifest.dependencies?.[name] ??
+      policy.manifest.devDependencies?.[name];
+    if (typeof version !== "string") {
+      throw new TypeError("M5A esbuild package identity is invalid");
+    }
+    return addLockedPackageIdentity(
+      identities,
+      policy,
+      root,
+      name,
+      rootLockedReference(policy, name, version),
+      rootRequire,
+    );
+  };
+  const esbuildPackages = [addRoot("esbuild")];
+  const electronVite = addRoot("electron-vite");
+  const nestedReference =
+    electronVite.identity.snapshot.dependencies?.esbuild;
+  if (exactLockedVersion(nestedReference) === undefined) {
+    throw new TypeError("M5A esbuild package identity is invalid");
+  }
+  esbuildPackages.push(addLockedPackageIdentity(
+    identities,
+    policy,
+    root,
+    "esbuild",
+    nestedReference,
+    createRequire(electronVite.manifestPath),
+  ));
+
+  const executables = new Map();
+  for (const esbuild of esbuildPackages) {
+    const platformReference =
+      esbuild.identity.snapshot.optionalDependencies?.[platformPackage];
+    if (
+      exactLockedVersion(platformReference) !== esbuild.identity.version
+    ) {
+      throw new TypeError("M5A esbuild package identity is invalid");
+    }
+    const platform = addLockedPackageIdentity(
+      identities,
+      policy,
+      root,
+      platformPackage,
+      platformReference,
+      createRequire(esbuild.manifestPath),
+    );
+    const executable = join(
+      platform.identity.root,
+      ...(process.platform === "win32"
+        ? ["esbuild.exe"]
+        : ["bin", "esbuild"]),
+    );
+    const exact = exactExecutable(executable);
+    if (exact === undefined) {
+      throw new TypeError("M5A esbuild package identity is invalid");
+    }
+    executables.set(exact, esbuild.identity.version);
+  }
+  esbuildExecutableCache = executables;
+  return executables;
 }
 
 function installedForkPackageIdentities(options = {}) {
@@ -517,37 +999,6 @@ function installedForkPackageIdentities(options = {}) {
   const policy = readForkToolingRepositoryPolicy(root);
   const rootRequire = createRequire(join(root, "package.json"));
   const identities = new Map();
-  const addPackage = (name, ownerRequire, expectedVersion) => {
-    let manifestPath;
-    try {
-      manifestPath = ownerRequire.resolve(`${name}/package.json`);
-    } catch {
-      throw new TypeError("M5A fork tooling package identity is invalid");
-    }
-    assertNoSymlinkPackagePath(root, manifestPath);
-    const packageRoot = dirname(manifestPath);
-    assertNoSymlinkPackagePath(packageRoot, manifestPath);
-    let manifest;
-    try {
-      manifest = JSON.parse(readFileSync(manifestPath, "utf8"));
-    } catch {
-      throw new TypeError("M5A fork tooling package identity is invalid");
-    }
-    const nearest = nearestPackageIdentity(manifestPath);
-    if (
-      manifest.name !== name ||
-      manifest.version !== expectedVersion ||
-      nearest?.root !== packageRoot ||
-      nearest.name !== name ||
-      nearest.version !== expectedVersion
-    ) {
-      throw new TypeError("M5A fork tooling package identity is invalid");
-    }
-    assertLockedPackage(policy, name, expectedVersion);
-    const identity = { name, root: packageRoot, version: manifest.version };
-    identities.set(packageRoot, identity);
-    return { manifest, manifestPath };
-  };
 
   for (const name of ["vitest", "@playwright/test"]) {
     const expectedVersion =
@@ -559,8 +1010,16 @@ function installedForkPackageIdentities(options = {}) {
     ) {
       throw new TypeError("M5A fork tooling repository policy is invalid");
     }
-    assertRootLockedDependency(policy, name, expectedVersion);
-    const installed = addPackage(name, rootRequire, expectedVersion);
+    const lockReference =
+      rootLockedReference(policy, name, expectedVersion);
+    const installed = addLockedPackageIdentity(
+      identities,
+      policy,
+      root,
+      name,
+      lockReference,
+      rootRequire,
+    );
     const transitiveName = name === "vitest" ? "tinypool" : "playwright";
     const transitiveVersion = installed.manifest.dependencies?.[transitiveName];
     if (
@@ -569,10 +1028,20 @@ function installedForkPackageIdentities(options = {}) {
         transitiveVersion,
       )
     ) {
-      addPackage(
+      const transitiveReference =
+        installed.identity.snapshot.dependencies?.[transitiveName];
+      if (
+        exactLockedVersion(transitiveReference) !== transitiveVersion
+      ) {
+        throw new TypeError("M5A fork tooling repository policy is invalid");
+      }
+      addLockedPackageIdentity(
+        identities,
+        policy,
+        root,
         transitiveName,
+        transitiveReference,
         createRequire(installed.manifestPath),
-        transitiveVersion,
       );
     }
   }
@@ -606,7 +1075,9 @@ export function assertM5AForkToolingOwnership(
   }
   const trusted = moduleOwner === undefined
     ? undefined
-    : installedForkPackageIdentities(options).get(moduleOwner.root);
+    : installedForkPackageIdentities(options).get(
+        realpathSync(moduleOwner.root),
+      );
   if (
     trusted === undefined ||
     preloadOwner === undefined ||
@@ -692,48 +1163,108 @@ function authorizeForkExecArgv(context, boundary, execArgv, modulePath) {
   }
 }
 
-function snapshotForkExecArgv(context, boundary, activeOptions) {
-  let source;
-  try {
-    source = activeOptions?.execArgv ?? process.execArgv;
-  } catch {
-    denyChild(context, boundary, "<invalid execArgv>");
-  }
+const childOptionKeys = Object.freeze([
+  "argv0",
+  "cwd",
+  "detached",
+  "encoding",
+  "env",
+  "execArgv",
+  "execPath",
+  "gid",
+  "killSignal",
+  "maxBuffer",
+  "serialization",
+  "shell",
+  "signal",
+  "silent",
+  "stdio",
+  "timeout",
+  "uid",
+  "windowsHide",
+  "windowsVerbatimArguments",
+]);
+
+function snapshotStringArray(context, boundary, source, label) {
   if (!Array.isArray(source)) {
-    denyChild(context, boundary, "<invalid execArgv>");
+    denyChild(context, boundary, `<invalid ${label}>`);
   }
+  let snapshot;
   try {
-    return Object.freeze(Array.from(source));
+    snapshot = Array.from(source);
   } catch {
-    denyChild(context, boundary, "<invalid execArgv>");
+    denyChild(context, boundary, `<invalid ${label}>`);
   }
+  if (snapshot.some((value) => typeof value !== "string")) {
+    denyChild(context, boundary, `<invalid ${label}>`);
+  }
+  return Object.freeze(snapshot);
 }
 
-function forkOptionsWithExecArgvSnapshot(
-  context,
-  boundary,
-  activeOptions,
-  execArgv,
-) {
-  let descriptors;
-  try {
-    descriptors = Object.getOwnPropertyDescriptors(activeOptions ?? {});
-    delete descriptors.execArgv;
-  } catch {
-    denyChild(context, boundary, "<invalid fork options>");
+function snapshotEnvironment(context, boundary, source) {
+  if (source === null || typeof source !== "object") {
+    denyChild(context, boundary, "<invalid child environment>");
   }
-  return Object.defineProperties(
-    {},
-    {
-      ...descriptors,
-      execArgv: {
-        configurable: true,
-        enumerable: true,
-        value: execArgv,
-        writable: true,
-      },
-    },
+  const snapshot = {};
+  try {
+    for (const key of Object.keys(source)) {
+      snapshot[key] = source[key];
+    }
+  } catch {
+    denyChild(context, boundary, "<invalid child environment>");
+  }
+  return Object.freeze(snapshot);
+}
+
+function snapshotChildOptions(context, boundary, source) {
+  if (source === undefined || source === null) {
+    return Object.freeze({});
+  }
+  if (typeof source !== "object") {
+    denyChild(context, boundary, "<invalid child options>");
+  }
+  const snapshot = {};
+  try {
+    for (const key of childOptionKeys) {
+      const value = source[key];
+      if (value === undefined) continue;
+      if (key === "env") {
+        snapshot.env = snapshotEnvironment(context, boundary, value);
+      } else if (key === "execArgv") {
+        snapshot.execArgv = snapshotStringArray(
+          context,
+          boundary,
+          value,
+          "execArgv",
+        );
+      } else if (key === "stdio" && Array.isArray(value)) {
+        snapshot.stdio = Object.freeze(Array.from(value));
+      } else {
+        snapshot[key] = value;
+      }
+    }
+  } catch {
+    denyChild(context, boundary, "<invalid child options>");
+  }
+  return Object.freeze(snapshot);
+}
+
+function snapshotChildArguments(context, boundary, source) {
+  return snapshotStringArray(context, boundary, source, "child arguments");
+}
+
+function snapshotForkExecArgv(context, boundary, options) {
+  if (options.execArgv !== undefined) return options.execArgv;
+  return snapshotStringArray(
+    context,
+    boundary,
+    process.execArgv,
+    "execArgv",
   );
+}
+
+function forkOptionsWithExecArgvSnapshot(options, execArgv) {
+  return Object.freeze({ ...options, execArgv });
 }
 
 function environmentWithGuard(env, context, boundary) {
@@ -782,6 +1313,8 @@ function environmentWithGuard(env, context, boundary) {
       ...requested,
       NODE_OPTIONS: context.nodeOptions,
       [M5A_ALLOWED_EXECUTABLES_ENV]: context.allowedExecutablesJson,
+      [M5A_ALLOWED_NODE_ENTRYPOINTS_ENV]:
+        context.allowedNodeEntrypointsJson,
       [M5A_NETWORK_AUTH_ENV]: context.authKey,
     };
   }
@@ -792,6 +1325,7 @@ function environmentWithGuard(env, context, boundary) {
     ...requested,
     NODE_OPTIONS: context.nodeOptions,
     [M5A_ALLOWED_EXECUTABLES_ENV]: context.allowedExecutablesJson,
+    [M5A_ALLOWED_NODE_ENTRYPOINTS_ENV]: context.allowedNodeEntrypointsJson,
     [M5A_NETWORK_AUDIT_ENV]: context.auditPath,
     [M5A_NETWORK_AUTH_ENV]: context.authKey,
     [M5A_NETWORK_SESSION_ENV]: context.session,
@@ -799,123 +1333,150 @@ function environmentWithGuard(env, context, boundary) {
 }
 
 function guardedChildOptions(options, context, boundary) {
-  return {
-    ...(options ?? {}),
+  return Object.freeze({
+    ...options,
     env: environmentWithGuard(options?.env, context, boundary),
     shell: false,
-  };
+  });
 }
 
 function patchChildProcesses(childProcess, context, originals) {
   childProcess.spawn = function guardedSpawn(command, args, options) {
     const boundary = "child_process.spawn";
+    const activeArgs = Array.isArray(args) ? args : [];
+    const activeOptions = Array.isArray(args) ? options : args;
+    const argsSnapshot = snapshotChildArguments(
+      context,
+      boundary,
+      activeArgs,
+    );
+    const optionsSnapshot = snapshotChildOptions(
+      context,
+      boundary,
+      activeOptions,
+    );
     authorizeChildExecutable(
       context,
       boundary,
       command,
-      Array.isArray(args) ? options : args,
+      optionsSnapshot,
+      argsSnapshot,
     );
-    if (!Array.isArray(args)) {
-      return originals.spawn(
-        command,
-        guardedChildOptions(args, context, boundary),
-      );
-    }
     return originals.spawn(
       command,
-      args,
-      guardedChildOptions(options, context, boundary),
+      argsSnapshot,
+      guardedChildOptions(optionsSnapshot, context, boundary),
     );
   };
   childProcess.spawnSync = function guardedSpawnSync(command, args, options) {
     const boundary = "child_process.spawnSync";
+    const activeArgs = Array.isArray(args) ? args : [];
+    const activeOptions = Array.isArray(args) ? options : args;
+    const argsSnapshot = snapshotChildArguments(
+      context,
+      boundary,
+      activeArgs,
+    );
+    const optionsSnapshot = snapshotChildOptions(
+      context,
+      boundary,
+      activeOptions,
+    );
     authorizeChildExecutable(
       context,
       boundary,
       command,
-      Array.isArray(args) ? options : args,
+      optionsSnapshot,
+      argsSnapshot,
     );
-    if (!Array.isArray(args)) {
-      return originals.spawnSync(
-        command,
-        guardedChildOptions(args, context, boundary),
-      );
-    }
     return originals.spawnSync(
       command,
-      args,
-      guardedChildOptions(options, context, boundary),
+      argsSnapshot,
+      guardedChildOptions(optionsSnapshot, context, boundary),
     );
   };
   childProcess.execFile = function guardedExecFile(file, args, options, callback) {
     const boundary = "child_process.execFile";
+    const hasArgs = Array.isArray(args);
+    const activeArgs = hasArgs ? args : [];
+    const activeOptions = hasArgs
+      ? typeof options === "function" ? undefined : options
+      : typeof args === "function" ? undefined : args;
+    const activeCallback = hasArgs
+      ? typeof options === "function" ? options : callback
+      : typeof args === "function" ? args : options;
+    const argsSnapshot = snapshotChildArguments(
+      context,
+      boundary,
+      activeArgs,
+    );
+    const optionsSnapshot = snapshotChildOptions(
+      context,
+      boundary,
+      activeOptions,
+    );
     authorizeChildExecutable(
       context,
       boundary,
       file,
-      Array.isArray(args) ? options : args,
+      optionsSnapshot,
+      argsSnapshot,
     );
-    if (!Array.isArray(args)) {
-      if (typeof args === "function") {
-        return originals.execFile(
-          file,
-          guardedChildOptions(undefined, context, boundary),
-          args,
-        );
-      }
-      return originals.execFile(
-        file,
-        guardedChildOptions(args, context, boundary),
-        options,
-      );
-    }
-    if (typeof options === "function") {
-      return originals.execFile(
-        file,
-        args,
-        guardedChildOptions(undefined, context, boundary),
-        options,
-      );
-    }
     return originals.execFile(
       file,
-      args,
-      guardedChildOptions(options, context, boundary),
-      callback,
+      argsSnapshot,
+      guardedChildOptions(optionsSnapshot, context, boundary),
+      activeCallback,
     );
   };
   childProcess.execFileSync = function guardedExecFileSync(file, args, options) {
     const boundary = "child_process.execFileSync";
+    const activeArgs = Array.isArray(args) ? args : [];
+    const activeOptions = Array.isArray(args) ? options : args;
+    const argsSnapshot = snapshotChildArguments(
+      context,
+      boundary,
+      activeArgs,
+    );
+    const optionsSnapshot = snapshotChildOptions(
+      context,
+      boundary,
+      activeOptions,
+    );
     authorizeChildExecutable(
       context,
       boundary,
       file,
-      Array.isArray(args) ? options : args,
+      optionsSnapshot,
+      argsSnapshot,
     );
-    if (!Array.isArray(args)) {
-      return originals.execFileSync(
-        file,
-        guardedChildOptions(args, context, boundary),
-      );
-    }
     return originals.execFileSync(
       file,
-      args,
-      guardedChildOptions(options, context, boundary),
+      argsSnapshot,
+      guardedChildOptions(optionsSnapshot, context, boundary),
     );
   };
   childProcess.fork = function guardedFork(modulePath, args, options) {
     const boundary = "child_process.fork";
+    const activeArgs = Array.isArray(args) ? args : [];
     const activeOptions = Array.isArray(args) ? options : args;
-    const effectiveExecArgv = snapshotForkExecArgv(
+    const argsSnapshot = snapshotChildArguments(
+      context,
+      boundary,
+      activeArgs,
+    );
+    const optionsSnapshot = snapshotChildOptions(
       context,
       boundary,
       activeOptions,
     );
-    const forkOptions = forkOptionsWithExecArgvSnapshot(
+    const effectiveExecArgv = snapshotForkExecArgv(
       context,
       boundary,
-      activeOptions,
+      optionsSnapshot,
+    );
+    const forkOptions = forkOptionsWithExecArgvSnapshot(
+      optionsSnapshot,
       effectiveExecArgv,
     );
     authorizeChildExecutable(
@@ -931,16 +1492,9 @@ function patchChildProcesses(childProcess, context, originals) {
       effectiveExecArgv,
       modulePath,
     );
-    if (!Array.isArray(args)) {
-      return originals.fork(
-        modulePath,
-        [],
-        guardedChildOptions(forkOptions, context, boundary),
-      );
-    }
     return originals.fork(
       modulePath,
-      args,
+      argsSnapshot,
       guardedChildOptions(forkOptions, context, boundary),
     );
   };
@@ -966,7 +1520,11 @@ export function installM5ANetworkGuard(audit, options = {}) {
   const allowedExecutablesJson =
     options.allowedExecutablesJson ??
     process.env[M5A_ALLOWED_EXECUTABLES_ENV];
+  const allowedNodeEntrypointsJson =
+    options.allowedNodeEntrypointsJson ??
+    process.env[M5A_ALLOWED_NODE_ENTRYPOINTS_ENV];
   let allowedExecutables;
+  let allowedNodeEntrypoints;
   try {
     const parsed = JSON.parse(allowedExecutablesJson);
     if (!Array.isArray(parsed) || parsed.length === 0) {
@@ -982,12 +1540,43 @@ export function installM5ANetworkGuard(audit, options = {}) {
   } catch {
     throw new TypeError("M5A executable policy is invalid");
   }
+  try {
+    const parsed = JSON.parse(allowedNodeEntrypointsJson);
+    if (!Array.isArray(parsed) || parsed.length === 0) {
+      throw new TypeError("invalid Node entry point policy");
+    }
+    allowedNodeEntrypoints = new Set(parsed.map((path) => {
+      const exact = exactNodeEntrypoint(path);
+      if (exact === undefined || exact !== path) {
+        throw new TypeError("invalid Node entry point policy");
+      }
+      return exact;
+    }));
+  } catch {
+    throw new TypeError("M5A Node entry point policy is invalid");
+  }
+  let electronExecutable;
+  let esbuildExecutables = new Map();
+  try {
+    electronExecutable = lockedElectronExecutable();
+  } catch {
+    // Electron is optional outside the desktop workspace.
+  }
+  try {
+    esbuildExecutables = installedEsbuildExecutables();
+  } catch {
+    // Esbuild is optional outside its build workspaces.
+  }
   const context = {
     allowedExecutables,
     allowedExecutablesJson,
+    allowedNodeEntrypoints,
+    allowedNodeEntrypointsJson,
     audit,
     auditPath: options.auditPath ?? process.env[M5A_NETWORK_AUDIT_ENV],
     authKey: options.authKey ?? process.env[M5A_NETWORK_AUTH_ENV],
+    electronExecutable,
+    esbuildExecutables,
     nodeOptions: process.env.NODE_OPTIONS,
     session: options.session ?? process.env[M5A_NETWORK_SESSION_ENV],
     usedHandoffs: new Set(),
@@ -1145,24 +1734,18 @@ export function installM5ANetworkGuard(audit, options = {}) {
 }
 
 function withoutGuardNodeOptions(value) {
-  const tokens = value?.trim() === "" || value === undefined
-    ? []
-    : value.trim().split(/\s+/u);
-  if (tokens[0] === guardImport) tokens.shift();
-  if (tokens.some((token) =>
-    token === "-r" ||
-    token === "--require" ||
-    token.startsWith("--require=") ||
-    token === "--import" ||
-    token.startsWith("--import=")
-  )) {
-    throw new TypeError("M5A rejects pre-existing Node preload hooks");
+  if (value === undefined || value === "") {
+    return "";
   }
-  return tokens.join(" ");
+  if (value === guardImport) {
+    return "";
+  }
+  throw new TypeError("M5A rejects pre-existing Node options");
 }
 
 export function createM5ANetworkEnvironment({
   allowedExecutables = [],
+  allowedNodeEntrypoints = [],
   auditPath,
   authKey,
   baseEnv = process.env,
@@ -1180,19 +1763,23 @@ export function createM5ANetworkEnvironment({
   if (!authKeyPattern.test(activeAuth)) {
     throw new TypeError("M5A network authentication key is invalid");
   }
-  const inheritedAllowed = baseEnv[M5A_ALLOWED_EXECUTABLES_ENV];
-  const exactAllowed = inheritedAllowed === undefined
-    ? defaultAllowedExecutables(allowedExecutables)
-    : JSON.parse(inheritedAllowed);
+  const exactAllowed = defaultAllowedExecutables(allowedExecutables);
   if (!Array.isArray(exactAllowed) || exactAllowed.length === 0) {
     throw new TypeError("M5A executable policy is invalid");
   }
+  const exactNodeEntrypoints =
+    defaultAllowedNodeEntrypoints(allowedNodeEntrypoints);
+  if (exactNodeEntrypoints.length === 0) {
+    throw new TypeError("M5A Node entry point policy is invalid");
+  }
   const allowedExecutablesJson = JSON.stringify(exactAllowed);
+  const allowedNodeEntrypointsJson = JSON.stringify(exactNodeEntrypoints);
   const environment = {
     ...baseEnv,
     npm_config_shell_emulator: "true",
     NODE_OPTIONS: retained === "" ? guardImport : `${guardImport} ${retained}`,
     [M5A_ALLOWED_EXECUTABLES_ENV]: allowedExecutablesJson,
+    [M5A_ALLOWED_NODE_ENTRYPOINTS_ENV]: allowedNodeEntrypointsJson,
     [M5A_NETWORK_AUDIT_ENV]: auditPath,
     [M5A_NETWORK_AUTH_ENV]: activeAuth,
     [M5A_NETWORK_SESSION_ENV]: session,
@@ -1446,20 +2033,26 @@ export function resolveNodeCliInvocation(
   options = {},
 ) {
   let packageJsonPath;
+  let manifest;
   try {
-    packageJsonPath = (options.resolvePackage ?? require.resolve)(
-      `${packageName}/package.json`,
-    );
+    if (options.resolvePackage !== undefined) {
+      packageJsonPath = options.resolvePackage(`${packageName}/package.json`);
+    } else {
+      const installed = installedLockedRootPackage(packageName, options);
+      packageJsonPath = installed.manifestPath;
+      manifest = installed.manifest;
+    }
   } catch {
     throw new TypeError("M5A Node CLI package is unavailable");
   }
-  let manifest;
-  try {
-    manifest = JSON.parse(
-      (options.readFileSync ?? readFileSync)(packageJsonPath, "utf8"),
-    );
-  } catch {
-    throw new TypeError("M5A Node CLI manifest is invalid");
+  if (manifest === undefined) {
+    try {
+      manifest = JSON.parse(
+        (options.readFileSync ?? readFileSync)(packageJsonPath, "utf8"),
+      );
+    } catch {
+      throw new TypeError("M5A Node CLI manifest is invalid");
+    }
   }
   const declared =
     typeof manifest.bin === "string" && binName === packageName.split("/").at(-1)
@@ -1477,6 +2070,11 @@ export function resolveNodeCliInvocation(
     child.startsWith(`..${sep}`) ||
     isAbsolute(child)
   ) {
+    throw new TypeError("M5A Node CLI declaration is invalid");
+  }
+  try {
+    assertNoSymlinkPackagePath(packageRoot, cliPath);
+  } catch {
     throw new TypeError("M5A Node CLI declaration is invalid");
   }
   let cliMetadata;
@@ -1504,6 +2102,7 @@ export async function runWithM5ANetworkAudit(run, options = {}) {
   }
   const env = createM5ANetworkEnvironment({
     allowedExecutables: options.allowedExecutables,
+    allowedNodeEntrypoints: options.allowedNodeEntrypoints,
     auditPath,
     authKey: options.authKey,
     baseEnv: options.env ?? process.env,

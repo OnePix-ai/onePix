@@ -23,6 +23,7 @@ const MAX_FIXTURE_JSON_BYTES = 1024 * 1024;
 const MAX_FIXTURE_RESPONSE_BYTES = 8 * 1024 * 1024;
 const MAX_FIXTURE_GRAPH_ITEMS = 40_000;
 const MAX_FIXTURE_RECORD_PROPERTIES = 1_024;
+const MAX_FIXTURE_REQUEST_WAIT_COUNT = 10_000;
 const MAX_PROVIDER_REQUEST_BODY_BYTES = 1024 * 1024;
 const REQUEST_READ_DEADLINE_MS = 100;
 
@@ -141,6 +142,7 @@ export interface ProviderFixtureServer {
   readonly origin: string;
   close(): Promise<void>;
   requests(): readonly ProviderFixtureRequest[];
+  waitForRequests(count: number): Promise<void>;
 }
 
 interface RuntimeResponseBase {
@@ -165,9 +167,16 @@ interface FixtureTimer {
   clear(): void;
 }
 
+interface RequestWaiter {
+  readonly count: number;
+  reject(reason: Error): void;
+  resolve(): void;
+}
+
 export async function startProviderFixtureServer(script: ProviderFixtureScript): Promise<ProviderFixtureServer> {
   const routes = parseScript(script);
   const requests: ProviderFixtureRequest[] = [];
+  const requestWaiters = new Set<RequestWaiter>();
   const sockets = new Set<Socket>();
   const timers = new Set<FixtureTimer>();
   let closed = false;
@@ -203,11 +212,27 @@ export async function startProviderFixtureServer(script: ProviderFixtureScript):
       if (closePromise !== undefined) return closePromise;
       closed = true;
       for (const timer of timers) timer.cancel();
+      for (const waiter of requestWaiters) {
+        requestWaiters.delete(waiter);
+        waiter.reject(new Error("Provider fixture closed before the requested request count"));
+      }
       closePromise = closeServer(server, sockets);
       return closePromise;
     },
     requests(): readonly ProviderFixtureRequest[] {
       return Object.freeze([...requests]);
+    },
+    waitForRequests(count: number): Promise<void> {
+      if (!Number.isSafeInteger(count) || count < 1 || count > MAX_FIXTURE_REQUEST_WAIT_COUNT) {
+        throw new TypeError("Provider fixture request wait count is invalid");
+      }
+      if (requests.length >= count) return Promise.resolve();
+      if (closed) {
+        return Promise.reject(new Error("Provider fixture closed before the requested request count"));
+      }
+      return new Promise((resolve, reject) => {
+        requestWaiters.add({ count, reject, resolve });
+      });
     },
   });
 
@@ -215,6 +240,11 @@ export async function startProviderFixtureServer(script: ProviderFixtureScript):
     const exactPath = canonicalExactPath(request.url);
     const read = await requestMetadata(request, exactPath ?? "/", timers);
     requests.push(read.metadata);
+    for (const waiter of requestWaiters) {
+      if (requests.length < waiter.count) continue;
+      requestWaiters.delete(waiter);
+      waiter.resolve();
+    }
     if (closed || read.outcome !== "complete") {
       response.destroy();
       return;

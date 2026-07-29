@@ -11,6 +11,7 @@ import {
   safeSnapshotIdentity,
   validateM5ARunId,
 } from "./run-m5a-canonical.mjs";
+import { readM5ACandidateToolchainPolicy } from "./m5a-toolchain-policy.mjs";
 
 const repositoryRootDefault = dirname(dirname(fileURLToPath(import.meta.url)));
 const sha256Pattern = /^[a-f0-9]{64}$/u;
@@ -174,6 +175,7 @@ function canonicalKeys(repeat) {
     "schemaVersion",
     "startedAt",
     "status",
+    "toolchainPolicy",
     "versionEvidence",
     "versionProbe",
     ...(repeat ? ["repeatAttempt"] : []),
@@ -188,6 +190,7 @@ async function validateCanonicalRecord({
   now,
   safeSnapshotId,
   generationId,
+  toolchainPolicy,
 }) {
   const record = JSON.parse(bytes.toString("utf8"));
   validateM5ARunId(record.runId);
@@ -198,7 +201,7 @@ async function validateCanonicalRecord({
   );
   if (
     !exactKeys(record, canonicalKeys(expectedAttempt !== undefined)) ||
-    record.schemaVersion !== 1 ||
+    record.schemaVersion !== 2 ||
     record.candidate !== candidate ||
     record.generationId !== generationId ||
     record.canonicalCommandSetSha256 !== canonicalCommandSetSha256() ||
@@ -214,6 +217,9 @@ async function validateCanonicalRecord({
     typeof record.pnpmVersion !== "string" ||
     !/^[0-9]+\.[0-9]+\.[0-9]+(?:-[A-Za-z0-9.-]+)?$/u.test(record.pnpmVersion) ||
     record.pnpmVersionSource !== "repository-policy" ||
+    record.pnpmVersion !== toolchainPolicy.pnpmVersion ||
+    JSON.stringify(record.toolchainPolicy) !==
+      JSON.stringify(toolchainPolicy) ||
     !Array.isArray(record.commands) ||
     !Array.isArray(record.evidence) ||
     record.commands.length !== M5A_CANONICAL_COMMANDS.length ||
@@ -240,20 +246,23 @@ async function validateCanonicalRecord({
       "loopbackConnections",
       "nestedSessions",
       "outputSha256",
+      "policySourceSha256",
       "startedAt",
       "workflowSetupCount",
     ]) ||
     version.kind !== "repository-policy" ||
     version.executable !== "node" ||
     JSON.stringify(version.args) !==
-      JSON.stringify(["scripts/m5a-toolchain-policy.mjs"]) ||
+      JSON.stringify([
+        "scripts/m5a-toolchain-policy.mjs",
+        "--candidate-source-stdin",
+      ]) ||
     version.commandSha256 !== commandSha256(
       "node",
-      ["scripts/m5a-toolchain-policy.mjs"],
+      ["scripts/m5a-toolchain-policy.mjs", "--candidate-source-stdin"],
     ) ||
-    !/^[a-f0-9]{40}$/u.test(version.actionSetupSha) ||
-    !Number.isSafeInteger(version.workflowSetupCount) ||
-    version.workflowSetupCount < 1 ||
+    version.actionSetupSha !== toolchainPolicy.actionSetupSha ||
+    version.workflowSetupCount !== toolchainPolicy.workflowSetupCount ||
     version.exitCode !== 0 ||
     version.externalConnections !== 0 ||
     !Number.isSafeInteger(version.loopbackConnections) ||
@@ -261,6 +270,7 @@ async function validateCanonicalRecord({
     !Number.isSafeInteger(version.nestedSessions) ||
     version.nestedSessions < 0 ||
     !sha256Pattern.test(version.outputSha256) ||
+    version.policySourceSha256 !== toolchainPolicy.policySourceSha256 ||
     versionTime.started < recordTime.started ||
     versionTime.completed > recordTime.completed
   ) {
@@ -288,16 +298,9 @@ async function validateCanonicalRecord({
   if (sha256(versionOutput) !== version.outputSha256) {
     throw new Error("M5A repository toolchain policy output hash mismatch");
   }
-  const toolchainPolicy = {
-    actionSetupSha: version.actionSetupSha,
-    kind: "m5a-repository-toolchain-policy",
-    pnpmVersion: record.pnpmVersion,
-    schemaVersion: 1,
-    workflowSetupCount: version.workflowSetupCount,
-  };
   if (
     versionOutput.toString("utf8") !==
-      `$ node scripts/m5a-toolchain-policy.mjs\n${
+      `$ node scripts/m5a-toolchain-policy.mjs --candidate-source-stdin\n${
         JSON.stringify(toolchainPolicy)
       }\n`
   ) {
@@ -383,6 +386,7 @@ async function validateRepeatSummary({
   now,
   safeSnapshotId,
   generationId,
+  toolchainPolicy,
 }) {
   const summary = JSON.parse(bytes.toString("utf8"));
   const summaryTime = assertFreshInterval(
@@ -460,6 +464,7 @@ async function validateRepeatSummary({
       now,
       safeSnapshotId,
       generationId,
+      toolchainPolicy,
     });
     if (
       attempt.runId !== entry.runId ||
@@ -486,6 +491,20 @@ export async function validateM5AEvidence(options) {
   try {
     const { candidate, evidenceRoot, safeSnapshotId } = options;
     if (!candidatePattern.test(candidate)) return "invalid";
+    const candidateToolchain = await (
+      options.readCandidateToolchainPolicy ??
+      readM5ACandidateToolchainPolicy
+    )({
+      candidate,
+      repositoryRoot: options.repositoryRoot ?? evidenceRoot,
+    });
+    const toolchainPolicy = candidateToolchain?.policy;
+    if (
+      toolchainPolicy?.candidate !== candidate ||
+      toolchainPolicy?.schemaVersion !== 2
+    ) {
+      throw new Error("M5A candidate toolchain policy is invalid");
+    }
     const prefix = `test-results/m5a/${candidate}/local`;
     const localRoot = join(evidenceRoot, ...prefix.split("/"));
     try {
@@ -541,6 +560,7 @@ export async function validateM5AEvidence(options) {
       now,
       safeSnapshotId,
       generationId: generation.generationId,
+      toolchainPolicy,
     });
     const summaryBytes = await regularBytes(summaryPath);
     const summary = await validateRepeatSummary({
@@ -550,6 +570,7 @@ export async function validateM5AEvidence(options) {
       now,
       safeSnapshotId,
       generationId: generation.generationId,
+      toolchainPolicy,
     });
     if (
       Date.parse(canonical.startedAt) < generationTime.started ||
@@ -709,6 +730,8 @@ export async function runM5AAudit(options = {}) {
     candidate,
     evidenceRoot: options.evidenceRoot ?? repositoryRoot,
     now: options.now,
+    readCandidateToolchainPolicy: options.readCandidateToolchainPolicy,
+    repositoryRoot,
     safeSnapshotId: snapshot.safeSnapshotId,
   });
   const packageScan = await validateM5APackageOutput(

@@ -1,0 +1,19 @@
+{
+  "actionSetupSha": "f40ffcd9367d9f12939873eb1018b921a783ffaa",
+  "kind": "m5a-toolchain-policy-manifest",
+  "lockfileVersion": "9.0",
+  "pnpmVersion": "11.7.0",
+  "schemaVersion": 1,
+  "workflows": [
+    {
+      "path": ".github/workflows/desktop-build.yml",
+      "setupCount": 6,
+      "sha256": "4d5a381fe4920af80504b66a703a0747157116db75a4c6ab22d91d05fa343345"
+    },
+    {
+      "path": ".github/workflows/m3-visual-windows.yml",
+      "setupCount": 0,
+      "sha256": "37be590b33a80fc03e54f9c60d1cb73d76bc9fbac04de9ad1c0501ebb6259cf4"
+    }
+  ]
+}

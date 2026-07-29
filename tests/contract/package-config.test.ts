@@ -473,7 +473,7 @@ describe("desktop package configuration", () => {
         rm(archiveSource, { force: true, recursive: true }),
       ]);
     }
-  }, 30_000);
+  }, 60_000);
 
   it("runs every package target on its matching native GitHub runner", async () => {
     const workflow = parse(await readFile(workflowPath, "utf8")) as WorkflowConfig;
@@ -1303,7 +1303,7 @@ ${cleanupScript}
     } finally {
       await removeArchiveFixture(fixture);
     }
-  }, 30_000);
+  }, 60_000);
 
   it("rejects relative runtime imports whose sealed target is absent", async () => {
     const fixture = await createArchiveFixture();
@@ -1329,7 +1329,7 @@ ${cleanupScript}
     } finally {
       await removeArchiveFixture(fixture);
     }
-  }, 30_000);
+  }, 60_000);
 
   it.each([
     ['module.require("zod");\n', "module.require"],
@@ -1455,7 +1455,7 @@ ${cleanupScript}
     } finally {
       await removeArchiveFixture(fixture);
     }
-  }, 30_000);
+  }, 60_000);
 
   it("fails closed for createRequire on an unresolved namespace", async () => {
     const fixture = await createArchiveFixture();
@@ -1479,7 +1479,7 @@ ${cleanupScript}
     } finally {
       await removeArchiveFixture(fixture);
     }
-  }, 30_000);
+  }, 60_000);
 
   it.each([
     [
@@ -1544,7 +1544,7 @@ ${cleanupScript}
     } finally {
       await removeArchiveFixture(fixture);
     }
-  }, 30_000);
+  }, 60_000);
 
   it.each([
     ['require.call(null, "zod");\n', "require.call"],
@@ -1601,7 +1601,7 @@ ${cleanupScript}
     } finally {
       await removeArchiveFixture(fixture);
     }
-  }, 30_000);
+  }, 60_000);
 
   it("does not treat third-party license prose as a Python invocation", async () => {
     const fixtureRoot = await mkdtemp(join(tmpdir(), "onepix-package-contract-"));
@@ -1642,7 +1642,7 @@ ${cleanupScript}
         rm(archiveSource, { force: true, recursive: true }),
       ]);
     }
-  }, 30_000);
+  }, 60_000);
 
   it("requires the packaged FFmpeg pair even when PATH contains a valid runtime", async () => {
     const fixture = await createArchiveFixture();

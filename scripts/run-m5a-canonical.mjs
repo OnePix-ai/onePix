@@ -17,6 +17,7 @@ import {
   resolveNodeCliInvocation,
   runWithM5ANetworkAudit,
 } from "./m5a-network-guard.mjs";
+import { readM5ACandidateToolchainPolicy } from "./m5a-toolchain-policy.mjs";
 
 const repositoryRootDefault = dirname(dirname(fileURLToPath(import.meta.url)));
 const toolchainPolicyScript = "scripts/m5a-toolchain-policy.mjs";
@@ -93,7 +94,10 @@ export function resolveM5AToolchainPolicyInvocation(
   dependencies = {},
 ) {
   return {
-    args: [resolve(repositoryRoot, toolchainPolicyScript)],
+    args: [
+      resolve(repositoryRoot, toolchainPolicyScript),
+      "--candidate-source-stdin",
+    ],
     executable: dependencies.execPath ?? process.execPath,
   };
 }
@@ -137,29 +141,35 @@ function parseM5AToolchainPolicyOutput(output) {
   if (
     !exactKeys(policy, [
       "actionSetupSha",
+      "candidate",
       "kind",
+      "packageJsonBlob",
+      "pnpmLockBlob",
+      "policyManifestBlob",
+      "policySourceSha256",
       "pnpmVersion",
       "schemaVersion",
       "workflowSetupCount",
+      "workflowTreeSha256",
     ]) ||
     policy.kind !== "m5a-repository-toolchain-policy" ||
-    policy.schemaVersion !== 1 ||
+    policy.schemaVersion !== 2 ||
     !/^[a-f0-9]{40}$/u.test(policy.actionSetupSha) ||
+    !/^[a-f0-9]{40}$/u.test(policy.candidate) ||
+    !/^[a-f0-9]{40}$/u.test(policy.packageJsonBlob) ||
+    !/^[a-f0-9]{40}$/u.test(policy.pnpmLockBlob) ||
+    !/^[a-f0-9]{40}$/u.test(policy.policyManifestBlob) ||
+    !/^[a-f0-9]{64}$/u.test(policy.policySourceSha256) ||
     !/^[0-9]+\.[0-9]+\.[0-9]+(?:-[A-Za-z0-9.-]+)?$/u.test(
       policy.pnpmVersion,
     ) ||
     !Number.isSafeInteger(policy.workflowSetupCount) ||
-    policy.workflowSetupCount < 1
+    policy.workflowSetupCount < 1 ||
+    !/^[a-f0-9]{64}$/u.test(policy.workflowTreeSha256)
   ) {
     throw new Error("M5A repository toolchain policy output is invalid");
   }
-  return Object.freeze({
-    actionSetupSha: policy.actionSetupSha,
-    kind: policy.kind,
-    pnpmVersion: policy.pnpmVersion,
-    schemaVersion: policy.schemaVersion,
-    workflowSetupCount: policy.workflowSetupCount,
-  });
+  return Object.freeze({ ...policy });
 }
 
 export function validateM5ARunId(runId) {
@@ -364,12 +374,14 @@ export function normalizeColorEnvironment(environment) {
 
 function spawnCapture(executable, args, options = {}) {
   return new Promise((resolve, reject) => {
+    const hasInput = typeof options.input === "string";
     const child = spawn(executable, args, {
       cwd: options.cwd,
       env: options.env,
       shell: false,
-      stdio: ["ignore", "pipe", "pipe"],
+      stdio: [hasInput ? "pipe" : "ignore", "pipe", "pipe"],
     });
+    if (hasInput) child.stdin.end(options.input, "utf8");
     let output = "";
     for (const stream of [child.stdout, child.stderr]) {
       stream.setEncoding("utf8");
@@ -461,6 +473,7 @@ export async function runM5ACanonical(options = {}, dependencies = {}) {
   const execute = dependencies.execute ?? spawnCapture;
   const runNetworkAudit = dependencies.runNetworkAudit ??
     ((run, context) => runWithM5ANetworkAudit(run, {
+      allowedNodeEntrypoints: context.allowedNodeEntrypoints,
       auditPath: context.auditPath,
       env: context.env,
       ...(dependencies.networkAudit ?? {}),
@@ -475,6 +488,22 @@ export async function runM5ACanonical(options = {}, dependencies = {}) {
   if (candidate !== expectedCandidate) {
     throw new Error("M5A canonical candidate does not match the requested candidate");
   }
+  const candidateToolchain = await (
+    dependencies.readCandidateToolchainPolicy ??
+    readM5ACandidateToolchainPolicy
+  )({
+    candidate,
+    repositoryRoot,
+  });
+  const expectedToolchainPolicy = candidateToolchain?.policy;
+  const candidatePolicySource = candidateToolchain?.source;
+  if (
+    expectedToolchainPolicy?.candidate !== candidate ||
+    candidatePolicySource?.candidate !== candidate
+  ) {
+    throw new Error("M5A candidate toolchain policy is invalid");
+  }
+  const candidatePolicyInput = `${JSON.stringify(candidatePolicySource)}\n`;
   const indexBytes = await git(["ls-files", "-s"]);
   const snapshot = safeSnapshotIdentity(indexBytes);
   const repeatAttempt = options.repeatAttempt;
@@ -553,8 +582,10 @@ export async function runM5ACanonical(options = {}, dependencies = {}) {
       cwd: repositoryRoot,
       env,
       forward: false,
+      input: candidatePolicyInput,
     }),
     {
+      allowedNodeEntrypoints: [versionInvocation.args[0]],
       auditPath: join(runDirectory, "version.network.jsonl"),
       env: environment,
       kind: "version",
@@ -565,10 +596,18 @@ export async function runM5ACanonical(options = {}, dependencies = {}) {
     throw new Error("Unable to read guarded repository toolchain policy");
   }
   const toolchainPolicy = parseM5AToolchainPolicyOutput(versionResult.output);
+  if (
+    JSON.stringify(toolchainPolicy) !==
+      JSON.stringify(expectedToolchainPolicy)
+  ) {
+    throw new Error(
+      "M5A guarded repository toolchain policy does not match candidate",
+    );
+  }
   const pnpmVersion = toolchainPolicy.pnpmVersion;
   const policyOutput = `${JSON.stringify(toolchainPolicy)}\n`;
   const versionLogText =
-    `$ node ${toolchainPolicyScript}\n${policyOutput}`;
+    `$ node ${toolchainPolicyScript} --candidate-source-stdin\n${policyOutput}`;
   const versionLogName = "version.log";
   await writeTextAtomic(join(runDirectory, versionLogName), versionLogText);
   const versionOutputSha256 = sha256(versionLogText);
@@ -586,8 +625,11 @@ export async function runM5ACanonical(options = {}, dependencies = {}) {
   };
   const versionProbe = {
     actionSetupSha: toolchainPolicy.actionSetupSha,
-    args: [toolchainPolicyScript],
-    commandSha256: commandSha256("node", [toolchainPolicyScript]),
+    args: [toolchainPolicyScript, "--candidate-source-stdin"],
+    commandSha256: commandSha256(
+      "node",
+      [toolchainPolicyScript, "--candidate-source-stdin"],
+    ),
     completedAt: versionCompletedAt,
     executable: "node",
     exitCode: versionResult.exitCode,
@@ -596,6 +638,7 @@ export async function runM5ACanonical(options = {}, dependencies = {}) {
     loopbackConnections: versionAudit.loopbackConnections,
     nestedSessions: versionAudit.nestedSessions,
     outputSha256: versionOutputSha256,
+    policySourceSha256: toolchainPolicy.policySourceSha256,
     startedAt: versionStartedAt,
     workflowSetupCount: toolchainPolicy.workflowSetupCount,
   };
@@ -621,6 +664,7 @@ export async function runM5ACanonical(options = {}, dependencies = {}) {
         forward: true,
       }),
       {
+        allowedNodeEntrypoints: [invocation.args[0]],
         auditPath,
         commandIndex: index,
         env: environment,
@@ -683,9 +727,10 @@ export async function runM5ACanonical(options = {}, dependencies = {}) {
     runId,
     safeSnapshotId: snapshot.safeSnapshotId,
     safeSnapshotSha256: snapshot.safeSnapshotSha256,
-    schemaVersion: 1,
+    schemaVersion: 2,
     startedAt,
     status: "PASS",
+    toolchainPolicy,
     versionEvidence,
     versionProbe,
     ...(repeatAttempt === undefined ? {} : { repeatAttempt }),

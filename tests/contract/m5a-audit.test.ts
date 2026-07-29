@@ -3,10 +3,10 @@ import { mkdir, mkdtemp, readFile, rm, symlink, writeFile } from "node:fs/promis
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 
 // @ts-ignore Executable Node scripts intentionally have no declaration files.
-import { auditM5A, validateM5AEvidence, validateM5APackageOutput, validateTrustedSmokeEvidence } from "../../scripts/m5a-audit.mjs";
+import { auditM5A, runM5AAudit, validateM5AEvidence as validateM5AEvidenceRaw, validateM5APackageOutput, validateTrustedSmokeEvidence } from "../../scripts/m5a-audit.mjs";
 // @ts-ignore Executable Node scripts intentionally have no declaration files.
 import { M5A_CANONICAL_COMMANDS, canonicalCommandSetSha256 } from "../../scripts/run-m5a-canonical.mjs";
 
@@ -21,16 +21,31 @@ const now = new Date("2026-07-29T02:00:00.000Z");
 const roots: string[] = [];
 const repositoryToolchainPolicy = Object.freeze({
   actionSetupSha: "f40ffcd9367d9f12939873eb1018b921a783ffaa",
+  candidate,
   kind: "m5a-repository-toolchain-policy",
+  packageJsonBlob: "1".repeat(40),
+  pnpmLockBlob: "2".repeat(40),
+  policyManifestBlob: "3".repeat(40),
+  policySourceSha256: "4".repeat(64),
   pnpmVersion: "11.7.0",
-  schemaVersion: 1,
+  schemaVersion: 2,
   workflowSetupCount: 6,
+  workflowTreeSha256: "5".repeat(64),
 });
 const versionOutput = [
-  "$ node scripts/m5a-toolchain-policy.mjs",
+  "$ node scripts/m5a-toolchain-policy.mjs --candidate-source-stdin",
   JSON.stringify(repositoryToolchainPolicy),
   "",
 ].join("\n");
+
+function validateM5AEvidence(options: Record<string, unknown>) {
+  return validateM5AEvidenceRaw({
+    ...options,
+    readCandidateToolchainPolicy:
+      options.readCandidateToolchainPolicy ??
+      (async () => ({ policy: repositoryToolchainPolicy })),
+  });
+}
 
 function sha256(value: string | Uint8Array): string {
   return createHash("sha256").update(value).digest("hex");
@@ -133,17 +148,21 @@ async function writeAttempt(
     runId,
     safeSnapshotId,
     safeSnapshotSha256: snapshotHash,
-    schemaVersion: 1,
+    schemaVersion: 2,
     startedAt: at(runId, 0),
     status: "PASS",
+    toolchainPolicy: repositoryToolchainPolicy,
     versionEvidence: {
       path: versionRelativePath,
       sha256: sha256(versionOutput),
     },
     versionProbe: {
       actionSetupSha: repositoryToolchainPolicy.actionSetupSha,
-      args: ["scripts/m5a-toolchain-policy.mjs"],
-      commandSha256: commandHash("node", ["scripts/m5a-toolchain-policy.mjs"]),
+      args: ["scripts/m5a-toolchain-policy.mjs", "--candidate-source-stdin"],
+      commandSha256: commandHash(
+        "node",
+        ["scripts/m5a-toolchain-policy.mjs", "--candidate-source-stdin"],
+      ),
       completedAt: at(runId, 2),
       executable: "node",
       exitCode: 0,
@@ -152,6 +171,7 @@ async function writeAttempt(
       loopbackConnections: 0,
       nestedSessions: 0,
       outputSha256: sha256(versionOutput),
+      policySourceSha256: repositoryToolchainPolicy.policySourceSha256,
       startedAt: at(runId, 1),
       workflowSetupCount: repositoryToolchainPolicy.workflowSetupCount,
     },
@@ -221,6 +241,64 @@ async function writeCompleteEvidence(root: string) {
   return { path, summary };
 }
 
+async function rewriteAttemptPolicy(
+  root: string,
+  attempt: number | undefined,
+  policy: Readonly<Record<string, unknown>>,
+) {
+  const recordPath = join(
+    root,
+    "test-results",
+    "m5a",
+    candidate,
+    "local",
+    attempt === undefined
+      ? "canonical.json"
+      : `attempt-${String(attempt).padStart(2, "0")}.json`,
+  );
+  const record = JSON.parse(await readFile(recordPath, "utf8"));
+  const output = [
+    "$ node scripts/m5a-toolchain-policy.mjs --candidate-source-stdin",
+    JSON.stringify(policy),
+    "",
+  ].join("\n");
+  const outputHash = sha256(output);
+  record.pnpmVersion = policy.pnpmVersion;
+  record.toolchainPolicy = policy;
+  record.versionProbe.actionSetupSha = policy.actionSetupSha;
+  record.versionProbe.outputSha256 = outputHash;
+  record.versionProbe.policySourceSha256 = policy.policySourceSha256;
+  record.versionProbe.workflowSetupCount = policy.workflowSetupCount;
+  record.versionEvidence.sha256 = outputHash;
+  await writeFile(
+    join(root, record.versionEvidence.path),
+    output,
+    "utf8",
+  );
+  const bytes = `${JSON.stringify(record)}\n`;
+  await writeFile(recordPath, bytes, "utf8");
+  return sha256(bytes);
+}
+
+async function rewriteSummaryEvidenceHash(
+  root: string,
+  attempt: number,
+  evidenceSha256: string,
+) {
+  const path = join(
+    root,
+    "test-results",
+    "m5a",
+    candidate,
+    "local",
+    "repeat-summary.json",
+  );
+  const summary = JSON.parse(await readFile(path, "utf8"));
+  summary.attempts[attempt - 1].evidenceSha256 = evidenceSha256;
+  summary.attemptSetSha256 = sha256(JSON.stringify(summary.attempts));
+  await writeFile(path, `${JSON.stringify(summary)}\n`, "utf8");
+}
+
 async function replaceSummaryAttempt(
   root: string,
   attempt: number,
@@ -247,6 +325,36 @@ afterEach(async () => {
 });
 
 describe("M5A evidence audit", () => {
+  it("derives audit policy from the repository root when evidence is elsewhere", async () => {
+    const repositoryRoot = await mkdtemp(join(tmpdir(), "onepix-m5a-repository-"));
+    const evidenceRoot = await mkdtemp(join(tmpdir(), "onepix-m5a-evidence-"));
+    roots.push(repositoryRoot, evidenceRoot);
+    let observedRepositoryRoot: string | undefined;
+    const previousExitCode = process.exitCode;
+    const consoleSpy = vi.spyOn(console, "log").mockImplementation(() => undefined);
+    try {
+      await runM5AAudit({
+        evidenceRoot,
+        git: async (args: readonly string[]) => {
+          if (args[0] === "rev-parse") return candidate;
+          if (args[0] === "status") return "";
+          return "100644 1111111111111111111111111111111111111111 0\tpackage.json";
+        },
+        packageOutputRoot: join(repositoryRoot, "missing-output"),
+        readCandidateToolchainPolicy: async (options: { repositoryRoot: string }) => {
+          observedRepositoryRoot = options.repositoryRoot;
+          return { policy: repositoryToolchainPolicy };
+        },
+        repositoryRoot,
+      });
+    } finally {
+      process.exitCode = previousExitCode;
+      consoleSpy.mockRestore();
+    }
+
+    expect(observedRepositoryRoot).toBe(repositoryRoot);
+  });
+
   it("accepts one fresh candidate-bound canonical record and exactly 20 unique attempts", async () => {
     const root = await mkdtemp(join(tmpdir(), "onepix-m5a-audit-"));
     roots.push(root);
@@ -262,6 +370,83 @@ describe("M5A evidence audit", () => {
       blockers: [],
       status: "LOCAL_PASS",
     });
+  });
+
+  it.each([
+    ["one of 21", false],
+    ["all 21", true],
+  ])(
+    "rejects a fully rehashed policy forgery across %s records",
+    async (_name, forgeAll) => {
+      const root = await mkdtemp(join(tmpdir(), "onepix-m5a-policy-forgery-"));
+      roots.push(root);
+      await writeCompleteEvidence(root);
+      const forged = Object.freeze({
+        ...repositoryToolchainPolicy,
+        actionSetupSha: "0".repeat(40),
+        packageJsonBlob: "6".repeat(40),
+        pnpmLockBlob: "7".repeat(40),
+        policyManifestBlob: "8".repeat(40),
+        policySourceSha256: "9".repeat(64),
+        pnpmVersion: "99.0.0",
+        workflowSetupCount: 9,
+        workflowTreeSha256: "a".repeat(64),
+      });
+      if (forgeAll) {
+        await rewriteAttemptPolicy(root, undefined, forged);
+        for (let attempt = 1; attempt <= 20; attempt += 1) {
+          const digest = await rewriteAttemptPolicy(root, attempt, forged);
+          await rewriteSummaryEvidenceHash(root, attempt, digest);
+        }
+      } else {
+        const digest = await rewriteAttemptPolicy(root, 20, forged);
+        await rewriteSummaryEvidenceHash(root, 20, digest);
+      }
+      let derivations = 0;
+
+      await expect(validateM5AEvidence({
+        candidate,
+        evidenceRoot: root,
+        now,
+        readCandidateToolchainPolicy: async () => {
+          derivations += 1;
+          return { policy: repositoryToolchainPolicy };
+        },
+        safeSnapshotId,
+      })).resolves.toBe("invalid");
+      expect(derivations).toBe(1);
+    },
+  );
+
+  it("rejects old canonical policy schema evidence", async () => {
+    const root = await mkdtemp(join(tmpdir(), "onepix-m5a-old-policy-schema-"));
+    roots.push(root);
+    await writeCompleteEvidence(root);
+    const path = join(
+      root,
+      "test-results",
+      "m5a",
+      candidate,
+      "local",
+      "canonical.json",
+    );
+    const record = JSON.parse(await readFile(path, "utf8"));
+    record.schemaVersion = 1;
+    record.toolchainPolicy = {
+      actionSetupSha: repositoryToolchainPolicy.actionSetupSha,
+      kind: repositoryToolchainPolicy.kind,
+      pnpmVersion: repositoryToolchainPolicy.pnpmVersion,
+      schemaVersion: 1,
+      workflowSetupCount: repositoryToolchainPolicy.workflowSetupCount,
+    };
+    await writeFile(path, `${JSON.stringify(record)}\n`, "utf8");
+
+    await expect(validateM5AEvidence({
+      candidate,
+      evidenceRoot: root,
+      now,
+      safeSnapshotId,
+    })).resolves.toBe("invalid");
   });
 
   it("ignores files outside the candidate-local evidence directory", async () => {

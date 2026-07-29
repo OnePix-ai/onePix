@@ -1,6 +1,6 @@
 import { createHash } from "node:crypto";
 
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 
 import {
   type CredentialResolverPort,
@@ -54,6 +54,7 @@ afterEach(async () => {
     openServers.delete(server);
     await server.close();
   }));
+  vi.useRealTimers();
 });
 
 function profileFor(
@@ -315,7 +316,7 @@ describe("OpenAI-compatible HTTP contract", () => {
       first_byte_timeout_ms: 500,
       total_timeout_ms: 500,
     }).generate(REQUEST, controller.signal);
-    await new Promise((resolve) => setTimeout(resolve, 10));
+    await fixture.waitForRequests(1);
     controller.abort();
 
     const error = await failureOf(pending);
@@ -344,7 +345,7 @@ describe("OpenAI-compatible HTTP contract", () => {
       retry_max_delay_ms: 1_000,
       total_timeout_ms: 2_000,
     }).testConnection(controller.signal);
-    await new Promise((resolve) => setTimeout(resolve, 20));
+    await fixture.waitForRequests(1);
     controller.abort();
 
     const error = await failureOf(pending);
@@ -362,15 +363,21 @@ describe("OpenAI-compatible HTTP contract", () => {
   });
 
   it("enforces the total deadline across request and retry", async () => {
+    vi.useFakeTimers();
     const fixture = await fixtureFor([{
       delay_headers_ms: 100,
       json: completion(),
       status: 200,
     }]);
-    const error = await failureOf(adapterFor(fixture, {
+    const pending = adapterFor(fixture, {
       first_byte_timeout_ms: 200,
       total_timeout_ms: 20,
-    }).generate(REQUEST, new AbortController().signal));
+    }).generate(REQUEST, new AbortController().signal);
+    const failure = failureOf(pending);
+    await fixture.waitForRequests(1);
+    await vi.advanceTimersByTimeAsync(20);
+
+    const error = await failure;
     expect(error.failure).toEqual({
       adapter: ADAPTER,
       code: "TIMEOUT",
