@@ -531,6 +531,7 @@ export async function validateM5AEvidence(options) {
     });
     if (
       Date.parse(canonical.startedAt) < generationTime.started ||
+      Date.parse(canonical.completedAt) > Date.parse(summary.startedAt) ||
       Date.parse(summary.completedAt) > generationTime.completed
     ) {
       throw new Error("M5A evidence generation timestamp is out of order");

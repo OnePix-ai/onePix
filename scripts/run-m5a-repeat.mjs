@@ -6,6 +6,7 @@ import { fileURLToPath } from "node:url";
 
 import {
   assertM5AEvidenceGeneration,
+  assertM5AEvidencePaths,
   readM5AEvidenceGeneration,
   safeSnapshotIdentity,
   validateM5ARunId,
@@ -167,6 +168,10 @@ export async function runM5ARepeat(dependencies = {}) {
     candidate,
     "local",
   );
+  const evidenceRoot = dependencies.evidenceRoot ?? repositoryRoot;
+  const validateRepeatPaths = () =>
+    assertM5AEvidencePaths(evidenceRoot, localRoot);
+  await validateRepeatPaths();
   const generation = assertM5AEvidenceGeneration(
     await readM5AEvidenceGeneration(localRoot),
     {
@@ -177,6 +182,7 @@ export async function runM5ARepeat(dependencies = {}) {
       status: "CANONICAL_PASS",
     },
   );
+  await validateRepeatPaths();
   let canonical;
   try {
     canonical = JSON.parse(
@@ -195,10 +201,12 @@ export async function runM5ARepeat(dependencies = {}) {
   ) {
     throw new Error("M5A repeat requires matching canonical PASS evidence");
   }
+  await validateRepeatPaths();
   await assertCanonicalGenerationShape(localRoot, canonical.runId);
   const summaryPath = join(localRoot, "repeat-summary.json");
   const attempts = [];
   const startedAt = (dependencies.now?.() ?? new Date()).toISOString();
+  await validateRepeatPaths();
   let activeGeneration = await writeM5AEvidenceGeneration(localRoot, {
     ...generation,
     nextAttempt: 1,
@@ -207,6 +215,7 @@ export async function runM5ARepeat(dependencies = {}) {
   });
   for (let attempt = 1; attempt <= M5A_REPEAT_ATTEMPTS; attempt += 1) {
     await requireCandidate(git, candidate);
+    await validateRepeatPaths();
     const path = join(
       localRoot,
       `attempt-${String(attempt).padStart(2, "0")}.json`,
@@ -231,6 +240,7 @@ export async function runM5ARepeat(dependencies = {}) {
       })
     );
     await requireCandidate(git, candidate);
+    await validateRepeatPaths();
     const bytes = await readFile(path);
     const record = JSON.parse(bytes.toString("utf8"));
     const result = {
@@ -257,6 +267,7 @@ export async function runM5ARepeat(dependencies = {}) {
       throw new Error(`M5A canonical attempt ${attempt} is not candidate-bound PASS evidence`);
     }
     attempts.push(result);
+    await validateRepeatPaths();
     activeGeneration = await writeM5AEvidenceGeneration(localRoot, {
       ...activeGeneration,
       nextAttempt: attempt + 1,
@@ -282,7 +293,9 @@ export async function runM5ARepeat(dependencies = {}) {
     status: "PASS",
   };
   await requireCandidate(git, candidate);
+  await validateRepeatPaths();
   await writeJsonAtomic(summaryPath, summary);
+  await validateRepeatPaths();
   await writeM5AEvidenceGeneration(localRoot, {
     ...activeGeneration,
     status: "COMPLETE",

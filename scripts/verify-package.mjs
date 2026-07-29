@@ -305,50 +305,145 @@ function normalizedPropertyName(value) {
     : undefined;
 }
 
-function staticStringValue(node, state = { depth: 0, nodes: 0 }) {
-  if (
-    node === null ||
-    typeof node !== "object" ||
-    state.depth > 8 ||
-    state.nodes >= 64
-  ) {
-    return undefined;
+function staticStringResult(root) {
+  if (root === null || typeof root !== "object") {
+    return { kind: "unsupported" };
   }
-  const next = { depth: state.depth + 1, nodes: state.nodes + 1 };
-  let value;
-  if (node.type === "StringLiteral") {
-    value = node.value;
-  } else if (node.type === "TemplateLiteral") {
-    let combined = "";
-    for (let index = 0; index < node.quasis.length; index += 1) {
-      const quasi = node.quasis[index]?.value?.cooked;
-      if (typeof quasi !== "string") return undefined;
-      combined += quasi;
-      if (index < node.expressions.length) {
-        const expression = staticStringValue(node.expressions[index], next);
-        if (expression === undefined) return undefined;
-        combined += expression;
-      }
+  const maximumNodes = 512;
+  const maximumDepth = 512;
+  const maximumLength = 4_096;
+  const results = new WeakMap();
+  const pending = [{ depth: 0, node: root, visited: false }];
+  let visitedNodes = 0;
+  while (pending.length > 0) {
+    const current = pending.pop();
+    const { depth, node, visited } = current;
+    if (node === null || typeof node !== "object") {
+      return { kind: "unsupported" };
     }
-    value = combined;
-  } else if (node.type === "BinaryExpression" && node.operator === "+") {
-    const left = staticStringValue(node.left, next);
-    const right = staticStringValue(node.right, next);
-    if (left === undefined || right === undefined) return undefined;
-    value = left + right;
-  } else if (node.type === "ParenthesizedExpression") {
-    value = staticStringValue(node.expression, next);
+    if (!visited) {
+      visitedNodes += 1;
+      if (visitedNodes > maximumNodes || depth > maximumDepth) {
+        return { kind: "budget" };
+      }
+      pending.push({ depth, node, visited: true });
+      let children;
+      if (node.type === "TemplateLiteral") {
+        children = node.expressions;
+      } else if (node.type === "BinaryExpression" && node.operator === "+") {
+        children = [node.left, node.right];
+      } else if (node.type === "ParenthesizedExpression") {
+        children = [node.expression];
+      } else if (node.type === "StringLiteral") {
+        children = [];
+      } else {
+        results.set(node, { kind: "unsupported" });
+        continue;
+      }
+      for (let index = children.length - 1; index >= 0; index -= 1) {
+        pending.push({
+          depth: depth + 1,
+          node: children[index],
+          visited: false,
+        });
+      }
+      continue;
+    }
+
+    let result;
+    if (node.type === "StringLiteral") {
+      result = { kind: "value", value: node.value };
+    } else if (node.type === "ParenthesizedExpression") {
+      result = results.get(node.expression) ?? { kind: "unsupported" };
+    } else if (node.type === "BinaryExpression" && node.operator === "+") {
+      const left = results.get(node.left);
+      const right = results.get(node.right);
+      result =
+        left?.kind === "budget" || right?.kind === "budget"
+          ? { kind: "budget" }
+          : left?.kind === "value" && right?.kind === "value"
+            ? { kind: "value", value: left.value + right.value }
+            : { kind: "unsupported" };
+    } else if (node.type === "TemplateLiteral") {
+      let value = "";
+      result = { kind: "value", value };
+      for (let index = 0; index < node.quasis.length; index += 1) {
+        const quasi = node.quasis[index]?.value?.cooked;
+        if (typeof quasi !== "string") {
+          result = { kind: "unsupported" };
+          break;
+        }
+        value += quasi;
+        if (index < node.expressions.length) {
+          const expression = results.get(node.expressions[index]);
+          if (expression?.kind !== "value") {
+            result = expression?.kind === "budget"
+              ? { kind: "budget" }
+              : { kind: "unsupported" };
+            break;
+          }
+          value += expression.value;
+        }
+        if (value.length > maximumLength) {
+          result = { kind: "budget" };
+          break;
+        }
+        result = { kind: "value", value };
+      }
+    } else {
+      result = { kind: "unsupported" };
+    }
+    if (result.kind === "value" && result.value.length > maximumLength) {
+      result = { kind: "budget" };
+    }
+    results.set(node, result);
   }
-  return typeof value === "string" && value.length <= 4_096
-    ? value
-    : undefined;
+  return results.get(root) ?? { kind: "unsupported" };
 }
 
 function staticPropertyName(node, computed) {
   if (node?.type === "Identifier" && computed !== true) {
-    return node.name;
+    return { kind: "value", value: node.name };
   }
-  return staticStringValue(node);
+  return staticStringResult(node);
+}
+
+function unsupportedKeyCouldBeSensitive(node) {
+  const fragments = [];
+  const pending = [node];
+  let visited = 0;
+  while (pending.length > 0 && visited <= 512) {
+    const current = pending.pop();
+    visited += 1;
+    if (current?.type === "StringLiteral") {
+      fragments.push(current.value);
+    } else if (current?.type === "TemplateLiteral") {
+      for (const quasi of current.quasis) {
+        if (typeof quasi?.value?.cooked === "string") {
+          fragments.push(quasi.value.cooked);
+        }
+      }
+    }
+    if (current !== null && typeof current === "object") {
+      for (const value of Object.values(current)) {
+        if (Array.isArray(value)) {
+          for (const child of value) {
+            if (child?.type !== undefined) pending.push(child);
+          }
+        } else if (value?.type !== undefined) {
+          pending.push(value);
+        }
+      }
+    }
+  }
+  if (visited > 512) return true;
+  const visible = [
+    normalizedPropertyName(fragments.join("")),
+    ...fragments.map((fragment) => normalizedPropertyName(fragment)),
+  ].filter((fragment) => fragment !== undefined && fragment.length >= 3);
+  return visible.some((fragment) =>
+    [...SENSITIVE_RAW_PROPERTY, "authorization"].some((sensitive) =>
+      sensitive.startsWith(fragment) || fragment.startsWith(sensitive)));
 }
 
 function assertSafeProperty(name, value, path) {
@@ -406,12 +501,33 @@ function assertNoSensitiveProviderProperties(path, source) {
       "ObjectProperty",
     ].includes(node.type)) {
       const key = staticPropertyName(node.key, node.computed);
-      assertSafeProperty(
-        key,
+      if (
+        node.computed === true &&
+        (key.kind === "budget" ||
+          (key.kind === "unsupported" &&
+            unsupportedKeyCouldBeSensitive(node.key)))
+      ) {
+        throw new Error(
+          `${path}: forbidden ambiguous packaged provider property`,
+        );
+      }
+      const value =
         node.type === "ObjectProperty" || node.type === "ClassProperty" ||
           node.type === "ClassAccessorProperty"
-          ? staticStringValue(node.value)
-          : undefined,
+          ? staticStringResult(node.value)
+          : { kind: "unsupported" };
+      if (
+        key.kind === "value" &&
+        normalizedPropertyName(key.value) === "authorization" &&
+        value.kind === "budget"
+      ) {
+        throw new Error(
+          `${path}: forbidden ambiguous packaged Authorization credential value`,
+        );
+      }
+      assertSafeProperty(
+        key.kind === "value" ? key.value : undefined,
+        value.kind === "value" ? value.value : undefined,
         path,
       );
     }

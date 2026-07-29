@@ -613,3 +613,183 @@ functions 91.96% (412/448), lines 88.21% (1655/1876).
   deferred to Task 17. The existing Vite mixed static/dynamic import warning
   for `packages/media/src/planning/probe.ts` remains visible and was not
   suppressed.
+
+## Fix Round 3/5
+
+### Status And Commit
+
+- Status: DONE_WITH_CONCERNS.
+- Base: `0b3eea5117b742bb965b11ef2fd85e0bcff70617`.
+- Commit: this section is included in the Fix Round 3 commit with subject
+  `fix: anchor M5A gate trust roots`; the resulting SHA is reported in the task
+  handoff.
+- Scope: all five remaining Important findings plus the static repeat-root
+  symlink omission are addressed. The tracked-report, descriptor-level TOCTOU,
+  cancellation-delay, and concurrent-repeat-CAS Minors remain deferred exactly
+  as instructed.
+
+### RED Evidence
+
+- Effective fork arguments:
+  `pnpm vitest run tests/contract/m5a-gate-runner.test.ts -t "rejects shell
+  interpreters, shell mode, PATH shims, and direct network binaries"` failed
+  1 test because omitted `options.execArgv` inherited an injected
+  `--inspect-port=0` from `process.execArgv` and the fork call returned.
+- Installed fork ownership:
+  `pnpm vitest run tests/contract/m5a-gate-runner.test.ts -t "authenticates
+  fork workers and preloads against exact installed package roots"` failed
+  because the repository-anchored ownership assertion was absent.
+- Pnpm ownership:
+  `pnpm vitest run tests/contract/m5a-gate-runner.test.ts -t "anchors pnpm to
+  the repository declaration and exact trusted installation"` first failed
+  because a second self-declared temporary pnpm package was accepted. A later
+  production-layout RED showed `createRequire` resolving a different package
+  root than the trusted CLI, proving nearest-owner resolution was required.
+- Canonical/repeat ordering:
+  `pnpm vitest run tests/contract/m5a-audit.test.ts -t "enforces canonical
+  completion before repeat summary start"` failed 2 cases while equality
+  passed; a one-second overlap and a summary preceding canonical both returned
+  `pass`.
+- Static evaluator:
+  `pnpm vitest run tests/contract/m5a-package.contract.test.ts` failed 4 tests
+  while 26 passed. Long left/right-associated Authorization and
+  `raw_provider_response` expressions plus the exhausted-budget key were
+  accepted. A later focused RED failed 2 tests while 30 passed because
+  unsupported dynamic keys with visible `raw_` or `Author` fragments were
+  accepted when traversal reversed the fragment aggregate.
+- Repeat static symlinks:
+  `pnpm vitest run tests/contract/m5a-gate-runner.test.ts -t "rejects a
+  statically replaced repeat"` failed both `local` and `runs` cases because the
+  repeat callback ran through the replaced symlink and generation state was
+  writable.
+
+### GREEN Evidence
+
+- Combined focused adversarial suites: PASS, 3 files and 102 tests.
+- Exact Task 16 command: PASS, 5 files, 206 tests passed, 1 expected skip,
+  duration 264.08s.
+- `pnpm test:m5a`: PASS, 35 files and 728 tests; 189 loopback connections,
+  zero external connections, 36 guard-ready processes.
+- A complete `pnpm test:m5a:coverage` run passed 35 files and 728 tests with
+  189 loopback connections, zero external connections, and 36 guard-ready
+  processes. The final source change affected only pnpm owner discovery;
+  subsequent unchanged coverage retries hit the deferred fixed-delay HTTP
+  timing family as detailed under Concerns.
+- Guarded package-owned Electron Vite build: PASS; Main 564 modules, Preload
+  112 modules, Renderer 1896 modules; zero loopback, zero external, zero
+  nested, one guard-ready process. `validateM5APackageOutput` returned `pass`.
+- `pnpm typecheck`: PASS.
+- `git diff --check`: PASS.
+- Live Text smoke was not run; no opt-in environment was supplied and no
+  external provider was contacted.
+
+### Fork And Child-Process Integrity
+
+- Fork authorization now validates and explicitly forwards
+  `options.execArgv ?? process.execArgv`. Omitted options cannot inherit
+  inspector/listen, eval/print, loader/import/require, or another unapproved
+  Node flag before preload.
+- Approved preload forms require the worker module's exact nearest installed
+  owner from repository-resolved Vitest or Playwright package contexts. Name,
+  version, and root must match the trusted installed identity, and the
+  preload's nearest owner must be the same exact root.
+- Package-root-to-file components are checked with `lstat`; fake-name roots,
+  mismatched versions/roots, nested unrelated packages, and symlink ancestors
+  are rejected. The real Vitest worker/preload pair and the complete guarded
+  M5A test gate pass.
+- Prior no-shell/no-shim handling, exact executable allowlisting, nested
+  handoff v2 authentication, DNS coverage, and zero-external audit behavior
+  remain intact.
+
+### Pnpm Trust Anchor
+
+- The repository `packageManager` value is the version authority. The trusted
+  ambient package-script CLI supplies a separate installation anchor; its
+  nearest owning manifest must be exact `pnpm`, its version must equal the
+  repository declaration and user agent, and its declared `bin.pnpm` must
+  resolve exactly to both trusted and requested CLI paths.
+- Every component from the exact package root to the CLI is `lstat`-checked.
+  A nested nearest manifest, any `..` declaration, symlink directory, fake
+  package outside the trusted installation, alias, or arbitrary file fails
+  closed. No PATH, `.bin`, shell wrapper, or network lookup is used.
+- Repository and CI evidence approve pnpm `11.7.0`. The local Codex-managed
+  runtime currently contains pnpm `11.9.0`; direct validation deterministically
+  returns `M5A installed pnpm 11.9.0 does not match repository packageManager
+  pnpm@11.7.0`. The repository version was not changed because no approved
+  lock/toolchain evidence authorizes 11.9.0.
+
+### Evidence And Filesystem Integrity
+
+- Final evidence audit now requires
+  `canonical.completedAt <= repeat-summary.startedAt`. Equality passes;
+  overlap and reversal fail, while all independent freshness, command,
+  attempt, summary, and generation bounds remain enforced.
+- Canonical exports its containment/no-symlink path assertion. Repeat invokes
+  it before each generation/canonical/attempt/summary read or write phase,
+  including before child attempt dispatch. Static replacement of candidate
+  `local` or its `runs` ancestor is rejected before callback execution or
+  generation mutation.
+- This does not claim to close the deferred descriptor-level race between a
+  successful pathname check and the immediately following operation.
+
+### Static Package Evaluation
+
+- Static strings are evaluated iteratively with one cumulative 512-node and
+  512-depth budget plus a 4 KiB output bound. Left- and right-associated
+  concatenation, nested templates, parentheses, class members, and object
+  members share the same deterministic evaluator.
+- A supported static expression that exhausts the budget fails closed for a
+  computed key or known Authorization value. Unsupported computed expressions
+  with visible sensitive fragments also fail; unrelated dynamic bundle
+  machinery remains permitted. The real compiled desktop output passes.
+
+### Coverage
+
+Frozen provider-adapter thresholds remain statements 85%, branches 80%,
+functions 85%, and lines 85%; none was lowered.
+
+| Metric | Actual | Required |
+| --- | ---: | ---: |
+| Statements | 92.05% (776/843) | 85% |
+| Branches | 86.16% (492/571) | 80% |
+| Functions | 98.06% (202/206) | 85% |
+| Lines | 94.58% (716/757) | 85% |
+
+Broad aggregate: statements 85.97% (1735/2018), branches 78.83% (924/1172),
+functions 91.96% (412/448), lines 88.21% (1655/1876).
+
+### Deferred Minors
+
+- Force-tracked Task 16 report: REMAINS DEFERRED. This already tracked report
+  is updated normally; no other SDD scratch artifact is force-added.
+- Descriptor-level pathname-check-to-operation TOCTOU: REMAINS DEFERRED. This
+  round closes static repeat-root replacement only.
+- Fixed cancellation delay: REMAINS DEFERRED. No timing change was made; Task
+  17 should synchronize request receipt before cancellation.
+- Concurrent repeat CAS/claim: REMAINS DEFERRED. Serial public orchestration
+  remains `LOCAL_PASS`; this round adds no concurrent ownership protocol.
+
+### Files Changed
+
+- `scripts/m5a-audit.mjs`
+- `scripts/m5a-network-guard.mjs`
+- `scripts/run-m5a-canonical.mjs`
+- `scripts/run-m5a-repeat.mjs`
+- `scripts/verify-package.mjs`
+- `tests/contract/m5a-audit.test.ts`
+- `tests/contract/m5a-gate-runner.test.ts`
+- `tests/contract/m5a-package.contract.test.ts`
+- `.superpowers/sdd/2026-07-28-m5a-provider-core-openai-text/task-16-report.md`
+
+### Concerns
+
+- The local managed pnpm is 11.9.0 while the repository and pinned CI workflow
+  require 11.7.0. A real canonical run correctly fails before execution until
+  an approved pnpm 11.7.0 installation is used.
+- Coverage retries after the final pnpm-only resolver correction produced
+  727/728, 726/728, and 726/728 due to zero-request observations in the
+  explicitly deferred fixed-delay Provider HTTP tests. An earlier unchanged
+  full coverage run passed 728/728 with the exact values above. No excluded
+  timing test or product behavior was changed.
+- The existing Vite mixed static/dynamic import warning for
+  `packages/media/src/planning/probe.ts` remains visible and unsuppressed.

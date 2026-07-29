@@ -168,6 +168,11 @@ async function assertNoSymlinkComponents(root, target) {
   }
 }
 
+export async function assertM5AEvidencePaths(evidenceRoot, localRoot) {
+  await assertNoSymlinkComponents(evidenceRoot, localRoot);
+  await assertNoSymlinkComponents(evidenceRoot, join(localRoot, "runs"));
+}
+
 export async function resetEvidenceGeneration(evidenceRoot, localRoot) {
   await assertNoSymlinkComponents(evidenceRoot, localRoot);
   const parent = dirname(localRoot);
@@ -438,8 +443,7 @@ export async function runM5ACanonical(options = {}, dependencies = {}) {
     candidate,
     "local",
   );
-  await assertNoSymlinkComponents(evidenceRoot, localRoot);
-  await assertNoSymlinkComponents(evidenceRoot, join(localRoot, "runs"));
+  await assertM5AEvidencePaths(evidenceRoot, localRoot);
   let generation;
   if (repeatAttempt === undefined) {
     await resetEvidenceGeneration(evidenceRoot, localRoot);

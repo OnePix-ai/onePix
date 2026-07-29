@@ -471,6 +471,30 @@ describe("M5A evidence audit", () => {
     })).resolves.toBe("invalid");
   });
 
+  it.each([
+    ["equality", at("canonical-unique", 18), "pass"],
+    ["overlap", at("canonical-unique", 17), "invalid"],
+    ["reversed", at("canonical-unique", -1), "invalid"],
+  ])(
+    "enforces canonical completion before repeat summary start: %s",
+    async (_name, summaryStartedAt, expected) => {
+      const root = await mkdtemp(join(tmpdir(), "onepix-m5a-phase-order-"));
+      roots.push(root);
+      const { path, summary } = await writeCompleteEvidence(root);
+      await writeFile(path, `${JSON.stringify({
+        ...summary,
+        startedAt: summaryStartedAt,
+      })}\n`, "utf8");
+
+      await expect(validateM5AEvidence({
+        candidate,
+        evidenceRoot: root,
+        now,
+        safeSnapshotId,
+      })).resolves.toBe(expected);
+    },
+  );
+
   it("rejects overlapping or reversed repeat attempt intervals", async () => {
     const root = await mkdtemp(join(tmpdir(), "onepix-m5a-attempt-order-"));
     roots.push(root);

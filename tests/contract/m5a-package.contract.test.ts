@@ -21,6 +21,20 @@ interface PackageManifest {
 
 const root = new URL("../../", import.meta.url);
 
+function staticConcatenation(value: string, association: "left" | "right") {
+  const terms = [...value].map((character) => JSON.stringify(character));
+  if (association === "left") {
+    return terms.slice(1).reduce(
+      (expression, term) => `(${expression} + ${term})`,
+      terms[0]!,
+    );
+  }
+  return terms.slice(0, -1).reduceRight(
+    (expression, term) => `(${term} + ${expression})`,
+    terms.at(-1)!,
+  );
+}
+
 describe("M5A production package contract", () => {
   it("bundles provider runtime dependencies without bundling the testing package", async () => {
     const configUrl = new URL("../../apps/desktop/electron.vite.config.ts", import.meta.url);
@@ -67,6 +81,38 @@ describe("M5A production package contract", () => {
     ["concatenated raw body key", 'const fixture = { ["raw_" + "body"]: secret };'],
     ["template raw response key", 'const fixture = { [`raw_${"provider"}_response`]: secret };'],
     ["template Authorization field", 'class X { [`Author${"ization"}`] = `Bearer ${"packaged-secret"}`; }'],
+    [
+      "long left-associated class Authorization field",
+      `class X { [${staticConcatenation("Authorization", "left")}] = "Bearer packaged-secret"; }`,
+    ],
+    [
+      "long right-associated Authorization value",
+      `const headers = { Authorization: ${staticConcatenation("Bearer packaged-secret", "right")} };`,
+    ],
+    [
+      "long right-associated raw provider response key",
+      `const fixture = { [${staticConcatenation("raw_provider_response", "right")}]: secret };`,
+    ],
+    [
+      "nested template raw provider response key",
+      `class X { [\`raw_\${${staticConcatenation("provider", "left")}}_response\`]() {} }`,
+    ],
+    [
+      "budget-exhausted static Authorization key",
+      `const headers = { [${
+        Array(300).fill('""').concat(
+          [..."Authorization"].map((character) => JSON.stringify(character)),
+        ).join(" + ")
+      }]: "Bearer packaged-secret" };`,
+    ],
+    [
+      "unsupported dynamic raw body key",
+      'const fixture = { ["raw_" + dynamicName + "body"]: secret };',
+    ],
+    [
+      "unsupported dynamic Authorization key",
+      'const headers = { ["Author" + dynamicName + "ization"]: "Bearer packaged-secret" };',
+    ],
     ["OpenAI key", 'const key = "sk-proj-abcdefghijklmnopqrstuv";'],
     ["Google key", 'const key = "AIzaSyABCDEFGHIJKLMNOPQRSTUV123456789";'],
     ["provider test asset", "tests/fixtures/providers/llm-success.json"],
