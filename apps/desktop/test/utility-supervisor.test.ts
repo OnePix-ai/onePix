@@ -24,6 +24,7 @@ class FakeChild implements UtilityChild {
   throwOnExitDisposal: Error | undefined;
   throwOnExitRegistration: Error | undefined;
   throwOnKill: Error | undefined;
+  throwOnCredentialTransfer: Error | undefined;
   throwOnMessageDisposal: Error | undefined;
   throwOnMessageRegistration: Error | undefined;
   throwOnPostMessage: Error | undefined;
@@ -106,6 +107,9 @@ class FakeChild implements UtilityChild {
 
   transferCredentialPort(command: UtilityCommand, port: object): void {
     this.credentialTransfers.push({ command, port });
+    if (this.throwOnCredentialTransfer !== undefined) {
+      throw this.throwOnCredentialTransfer;
+    }
   }
 }
 
@@ -341,6 +345,53 @@ describe("UtilitySupervisor", () => {
       {},
     )).toThrow(/credential\.bridge/iu);
   });
+
+  it.each(["setup", "transfer"] as const)(
+    "fails and disposes a generation when credential bridge %s fails after readiness",
+    (failure) => {
+      const { children, supervisor, timer } = createHarness();
+      const events: UtilityEvent[] = [];
+      let disposed = 0;
+      supervisor.subscribe((event) => events.push(event));
+      supervisor.onGenerationDisposed(() => {
+        disposed += 1;
+      });
+      supervisor.onGenerationReady(() => {
+        if (failure === "setup") {
+          throw new Error("credential bridge setup failed");
+        }
+        supervisor.transferCredentialPort({
+          request_id: "credential_bridge_01j00000000000000000000000",
+          schema_version: 1,
+          timestamp: "2026-07-29T00:00:00.000Z",
+          type: "credential.bridge",
+        }, {});
+      });
+
+      supervisor.start();
+      const child = children[0]!;
+      child.exitOnKill = true;
+      if (failure === "transfer") {
+        child.throwOnCredentialTransfer =
+          new Error("credential bridge transfer failed");
+      }
+      child.emitMessage({
+        request_id: "utility_startup",
+        schema_version: 1,
+        timestamp: "2026-07-29T00:00:00.000Z",
+        type: "health.ready",
+      });
+
+      expect(supervisor.state).toBe("failed");
+      expect(supervisor.isReady()).toBe(false);
+      expect(disposed).toBe(1);
+      expect(child.killed).toBe(1);
+      expect(child.listenerCount()).toBe(0);
+      expect(child.messageListenerCount()).toBe(0);
+      expect(events).toEqual([]);
+      expect(timer.scheduled.filter(({ cancelled }) => !cancelled)).toEqual([]);
+    },
+  );
 
   it("transfers only a strict render.bridge command to the live child", () => {
     const { children, supervisor } = createHarness();

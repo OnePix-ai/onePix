@@ -93,7 +93,10 @@ import {
 } from "./security-policy.js";
 import { PersistentSettingsService } from "./settings-service.js";
 import { PersistentProviderCredentialService } from "./provider-credential-service.js";
-import { ProviderCredentialBridgeHost } from "./provider-credential-bridge-host.js";
+import {
+  ProviderCredentialBridgeHost,
+  openProviderCredentialBridgeGeneration,
+} from "./provider-credential-bridge-host.js";
 import { migrateLegacyProviderSettings } from "./provider-settings-migration.js";
 import { PersistentProviderSettingsService } from "./provider-settings-service.js";
 import { UtilitySupervisor } from "./utility-supervisor.js";
@@ -328,38 +331,34 @@ async function bootstrap(): Promise<void> {
   ownership.supervisor = supervisor;
   ownership.credentialBridgeReadySubscription =
     supervisor.onGenerationReady(() => {
-      const host = new ProviderCredentialBridgeHost(providerCredentials);
-      const channel = new MessageChannelMain();
-      host.attach(channel.port1 as unknown as CredentialBridgeMessagePort);
-      ownership.credentialBridgeHost?.dispose();
+      const host = openProviderCredentialBridgeGeneration({
+        command: createCredentialBridgeCommand(
+          `credential_bridge_${
+            randomUUID().replaceAll("-", "").slice(0, 26)
+          }`,
+          { now: () => new Date() },
+        ),
+        createChannel: () => {
+          const channel = new MessageChannelMain();
+          return {
+            port1: channel.port1 as unknown as CredentialBridgeMessagePort,
+            port2: channel.port2,
+          };
+        },
+        credentials: providerCredentials,
+        transfer: (command, port) => {
+          supervisor.transferCredentialPort(command, port);
+        },
+      });
+      const previousHost = ownership.credentialBridgeHost;
       ownership.credentialBridgeHost = host;
-      try {
-        supervisor.transferCredentialPort(
-          createCredentialBridgeCommand(
-            `credential_bridge_${
-              randomUUID().replaceAll("-", "").slice(0, 26)
-            }`,
-            { now: () => new Date() },
-          ),
-          channel.port2,
-        );
-      } catch (error) {
-        if (ownership.credentialBridgeHost === host) {
-          ownership.credentialBridgeHost = undefined;
-        }
-        host.dispose();
-        try {
-          channel.port2.close();
-        } catch {
-          // The failed transfer cannot be reused.
-        }
-        throw error;
-      }
+      previousHost?.dispose();
     });
   ownership.credentialBridgeDisposedSubscription =
     supervisor.onGenerationDisposed(() => {
-      ownership.credentialBridgeHost?.dispose();
+      const host = ownership.credentialBridgeHost;
       ownership.credentialBridgeHost = undefined;
+      host?.dispose();
     });
   supervisor.start();
   if (supervisor.state === "failed") {

@@ -7,6 +7,7 @@ import {
   credentialBridgeFailureCodeSchema,
   credentialBridgeRequestSchema,
   credentialBridgeResponseSchema,
+  type CredentialBridgeCommand,
   type CredentialBridgeMessagePort,
   type CredentialBridgeRequest,
 } from "../shared/provider-credential-bridge.js";
@@ -14,11 +15,28 @@ import {
 const MAX_REQUESTS_PER_PORT = 4_096;
 const MAX_PENDING_REQUESTS = 64;
 
-interface ProviderCredentialResolver {
+export interface ProviderCredentialResolver {
   resolve(
     reference: CredentialRef,
     purpose: CredentialPurpose,
   ): Promise<Uint8Array>;
+}
+
+interface CredentialBridgeGenerationPort {
+  close(): void;
+}
+
+export interface ProviderCredentialBridgeGenerationDependencies {
+  readonly command: CredentialBridgeCommand;
+  readonly createChannel: () => {
+    readonly port1: CredentialBridgeMessagePort;
+    readonly port2: CredentialBridgeGenerationPort;
+  };
+  readonly credentials: ProviderCredentialResolver;
+  readonly transfer: (
+    command: CredentialBridgeCommand,
+    port: CredentialBridgeGenerationPort,
+  ) => void;
 }
 
 interface PendingHostRequest {
@@ -82,7 +100,10 @@ export class ProviderCredentialBridgeHost {
     }
     if (parsed.data.type === "credential.cancel") {
       const pending = this.#pending.get(parsed.data.request_id);
-      if (pending !== undefined) pending.cancelled = true;
+      if (pending !== undefined) {
+        pending.cancelled = true;
+        this.#pending.delete(parsed.data.request_id);
+      }
       return;
     }
     this.#handleResolve(parsed.data);
@@ -194,6 +215,28 @@ export class ProviderCredentialBridgeHost {
   }
 }
 
+export function openProviderCredentialBridgeGeneration(
+  dependencies: ProviderCredentialBridgeGenerationDependencies,
+): ProviderCredentialBridgeHost {
+  const host = new ProviderCredentialBridgeHost(dependencies.credentials);
+  let channel:
+    | ReturnType<ProviderCredentialBridgeGenerationDependencies["createChannel"]>
+    | undefined;
+  try {
+    channel = dependencies.createChannel();
+    host.attach(channel.port1);
+    dependencies.transfer(dependencies.command, channel.port2);
+    return host;
+  } catch (error) {
+    host.dispose();
+    if (channel !== undefined) {
+      closeGenerationPort(channel.port1);
+      closeGenerationPort(channel.port2);
+    }
+    throw error;
+  }
+}
+
 function credentialFailureCode(
   error: unknown,
 ): ReturnType<typeof credentialBridgeFailureCodeSchema.parse> {
@@ -216,5 +259,13 @@ function closePort(port: CredentialBridgeMessagePort): void {
     port.close();
   } catch {
     // Listener ownership is already detached.
+  }
+}
+
+function closeGenerationPort(port: { close(): void }): void {
+  try {
+    port.close();
+  } catch {
+    // A transferred or already closed port cannot be reused.
   }
 }

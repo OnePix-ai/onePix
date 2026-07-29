@@ -222,6 +222,13 @@ export class UtilitySupervisor {
       throw new Error("Utility process is not ready");
     }
     child.transferCredentialPort(parsed, port);
+    if (
+      this.#state !== "running" ||
+      !this.#ready ||
+      this.#child !== child
+    ) {
+      throw new Error("Utility generation changed during credential transfer");
+    }
   }
 
   onGenerationReady(listener: () => void): () => void {
@@ -440,22 +447,25 @@ export class UtilitySupervisor {
       }
       this.#ready = true;
     }
-    if (this.#ready) {
-      this.#notifyGenerationReady();
+    if (this.#ready && !this.#notifyGenerationReady()) {
+      return;
     }
     this.#publish(parsed.data);
   }
 
-  #notifyGenerationReady(): void {
-    if (this.#generationReadyNotified) return;
+  #notifyGenerationReady(): boolean {
+    if (this.#generationReadyNotified) return true;
     this.#generationReadyNotified = true;
     for (const listener of [...this.#generationReadyListeners]) {
       try {
         listener();
       } catch {
         this.#reportInvalidMessage();
+        this.#failInitialization();
+        return false;
       }
     }
+    return true;
   }
 
   #notifyGenerationDisposed(): void {

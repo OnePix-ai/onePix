@@ -55,6 +55,7 @@ export class ProviderCredentialBridgeError extends Error {
 export class ProviderCredentialBridgeClient implements CredentialResolverPort {
   readonly #dependencies: ProviderCredentialBridgeClientDependencies;
   readonly #issuedRequestIds = new Set<string>();
+  readonly #liveLeaseRevokers = new Set<() => void>();
   readonly #pending = new Map<string, PendingCredentialRequest>();
   #closeListener: PortListener | undefined;
   #disposed = false;
@@ -268,7 +269,12 @@ export class ProviderCredentialBridgeClient implements CredentialResolverPort {
       ));
       return;
     }
-    pending.resolve(singleUseLease(parsed.data.secret));
+    const tracked = revocableSingleUseLease(
+      parsed.data.secret,
+      () => this.#liveLeaseRevokers.delete(tracked.revoke),
+    );
+    this.#liveLeaseRevokers.add(tracked.revoke);
+    pending.resolve(tracked.lease);
   }
 
   #rejectPending(
@@ -323,30 +329,49 @@ export class ProviderCredentialBridgeClient implements CredentialResolverPort {
       const pending = this.#takePending(requestId);
       pending?.reject(error);
     }
+    for (const revoke of this.#liveLeaseRevokers) revoke();
+    this.#liveLeaseRevokers.clear();
     if (close && port !== undefined) closePort(port);
   }
 }
 
-function singleUseLease(secret: Uint8Array): CredentialLease {
-  let used = false;
-  return Object.freeze({
+function revocableSingleUseLease(
+  secret: Uint8Array,
+  onUse: () => void,
+): { readonly lease: CredentialLease; readonly revoke: () => void } {
+  let state: "active" | "available" | "revoked" | "used" = "available";
+  const revoke = (): void => {
+    if (state !== "available") return;
+    state = "revoked";
+    secret.fill(0);
+  };
+  const lease = Object.freeze({
     async use<T>(
       consumer: (value: Uint8Array) => Promise<T>,
     ): Promise<T> {
-      if (used) {
+      if (state === "revoked") {
+        throw bridgeError(
+          "CREDENTIAL_LEASE_REVOKED",
+          "Provider credential lease was revoked",
+        );
+      }
+      if (state !== "available") {
         throw bridgeError(
           "CREDENTIAL_LEASE_USED",
           "Provider credential lease was already used",
         );
       }
-      used = true;
+      state = "active";
+      onUse();
       try {
         return await consumer(secret);
       } finally {
         secret.fill(0);
+        state = "used";
       }
     },
   });
+  return { lease, revoke };
 }
 
 function receivedSecret(value: unknown): Uint8Array | undefined {

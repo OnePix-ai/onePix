@@ -397,13 +397,13 @@ export function createUtilityRuntime(
     activeTasks.set(taskId, running);
   };
 
-  const postInvalidCommand = (value: unknown): void => {
+  const postInvalidCommand = (): void => {
     post({
       error: {
         code: "INVALID_COMMAND",
         message: "Malformed utility command",
       },
-      request_id: requestIdFrom(value),
+      request_id: INVALID_REQUEST_ID,
       schema_version: 1,
       timestamp: clock.now().toISOString(),
       type: "utility.error",
@@ -490,7 +490,7 @@ export function createUtilityRuntime(
     const result = utilityCommandSchema.safeParse(value);
     if (!result.success) {
       closeTransferredPorts(ports);
-      postInvalidCommand(value);
+      postInvalidCommand();
       return;
     }
     if (
@@ -499,7 +499,7 @@ export function createUtilityRuntime(
       ports.length > 0
     ) {
       closeTransferredPorts(ports);
-      postInvalidCommand(value);
+      postInvalidCommand();
       return;
     }
 
@@ -507,7 +507,7 @@ export function createUtilityRuntime(
       case "credential.bridge":
         if (options.credentialBridge === undefined || ports.length !== 1) {
           closeTransferredPorts(ports);
-          postInvalidCommand(value);
+          postInvalidCommand();
           return;
         }
         try {
@@ -517,20 +517,20 @@ export function createUtilityRuntime(
           );
         } catch {
           closeTransferredPorts(ports);
-          postInvalidCommand(value);
+          postInvalidCommand();
         }
         return;
       case "render.bridge":
         if (options.renderBridge === undefined || ports.length !== 1) {
           closeTransferredPorts(ports);
-          postInvalidCommand(value);
+          postInvalidCommand();
           return;
         }
         try {
           options.renderBridge.attach(result.data, ports[0]!);
         } catch {
           closeTransferredPorts(ports);
-          postInvalidCommand(value);
+          postInvalidCommand();
         }
         return;
       case "preview.create":
@@ -670,16 +670,6 @@ export function createUtilityRuntime(
   }
 
   return { dispose };
-}
-
-function requestIdFrom(value: unknown): string {
-  if (typeof value !== "object" || value === null || !("request_id" in value)) {
-    return INVALID_REQUEST_ID;
-  }
-  const requestId = value.request_id;
-  return typeof requestId === "string" && requestId.length > 0
-    ? requestId
-    : INVALID_REQUEST_ID;
 }
 
 function closeTransferredPorts(

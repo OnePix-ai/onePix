@@ -12,7 +12,10 @@ import {
   createCredentialBridgeCommand,
   type CredentialBridgeMessagePort,
 } from "../src/shared/provider-credential-bridge.js";
-import { ProviderCredentialBridgeHost } from "../src/main/provider-credential-bridge-host.js";
+import {
+  ProviderCredentialBridgeHost,
+  openProviderCredentialBridgeGeneration,
+} from "../src/main/provider-credential-bridge-host.js";
 import {
   ProviderCredentialBridgeClient,
   type CredentialBridgeClientTimer,
@@ -50,6 +53,7 @@ class LoopbackPort implements CredentialBridgeMessagePort {
   readonly transfers: Array<readonly ArrayBuffer[]> = [];
   closed = false;
   failPost = false;
+  failRegistration: Error | undefined;
   peer: LoopbackPort | undefined;
 
   close(): void {
@@ -76,6 +80,9 @@ class LoopbackPort implements CredentialBridgeMessagePort {
   }
 
   on(event: "close" | "message", listener: PortListener): void {
+    if (this.failRegistration !== undefined) {
+      throw this.failRegistration;
+    }
     this.listeners[event].add(listener);
   }
 
@@ -323,6 +330,40 @@ describe("provider credential bridge protocol", () => {
     )).toHaveLength(2);
   });
 
+  it("releases host capacity immediately when hung resolver calls are cancelled", async () => {
+    const ports = channel();
+    let resolveCalls = 0;
+    const host = new ProviderCredentialBridgeHost({
+      resolve: async () => {
+        resolveCalls += 1;
+        return new Promise<Uint8Array>(() => undefined);
+      },
+    });
+    host.attach(ports.hostPort);
+
+    for (let index = 0; index < 65; index += 1) {
+      const requestId =
+        `credential_request_${index.toString(36).padStart(26, "0")}`;
+      ports.utilityPort.postMessage({
+        purpose: PURPOSE,
+        reference: CREDENTIAL_REF,
+        request_id: requestId,
+        type: "credential.resolve",
+      });
+      ports.utilityPort.postMessage({
+        request_id: requestId,
+        type: "credential.cancel",
+      });
+      await settle();
+    }
+
+    expect(resolveCalls).toBe(65);
+    expect(ports.hostPort.closed).toBe(false);
+    expect(ports.utilityPort.closed).toBe(false);
+    expect(ports.hostPort.listenerCount()).toBe(2);
+    host.dispose();
+  });
+
   it("fails closed on malformed responses and zeros malformed, duplicate, and late bytes", async () => {
     const port = new LoopbackPort();
     port.peer = new LoopbackPort();
@@ -494,6 +535,35 @@ describe("provider credential bridge protocol", () => {
     expect([...thrownBytes]).toEqual(new Array(thrownBytes.byteLength).fill(0));
   });
 
+  it("revokes and zeros a resolved but unused lease when the client is disposed", async () => {
+    const port = new LoopbackPort();
+    port.peer = new LoopbackPort();
+    port.peer.peer = port;
+    const client = createClient(port);
+    const resolution = client.resolve(
+      CREDENTIAL_REF,
+      PURPOSE,
+      new AbortController().signal,
+    );
+    const request = port.posted[0] as { request_id: string };
+    const receivedBytes = new TextEncoder().encode("unused-secret");
+    port.emitMessage({
+      request_id: request.request_id,
+      secret: receivedBytes,
+      type: "credential.resolved",
+    });
+    const lease = await resolution;
+
+    client.dispose();
+
+    expect([...receivedBytes]).toEqual(new Array(receivedBytes.byteLength).fill(0));
+    const consumer = vi.fn(async () => undefined);
+    await expect(lease.use(consumer)).rejects.toMatchObject({
+      code: "CREDENTIAL_LEASE_REVOKED",
+    });
+    expect(consumer).not.toHaveBeenCalled();
+  });
+
   it("cleans pending requests and listeners on client, host, and port disposal", async () => {
     let release!: (bytes: Uint8Array) => void;
     const ports = channel();
@@ -532,6 +602,41 @@ describe("provider credential bridge protocol", () => {
     expect(hostOnly.hostPort.listenerCount()).toBe(0);
     expect(hostOnly.utilityPort.closed).toBe(true);
   });
+
+  it.each(["attach", "transfer"] as const)(
+    "closes both generation ports and host listeners when bridge %s setup fails",
+    (failure) => {
+      const ports = channel();
+      let transfers = 0;
+      if (failure === "attach") {
+        ports.hostPort.failRegistration =
+          new Error("credential bridge attach failed");
+      }
+
+      expect(() => openProviderCredentialBridgeGeneration({
+        command: BRIDGE_COMMAND,
+        createChannel: () => ({
+          port1: ports.hostPort,
+          port2: ports.utilityPort,
+        }),
+        credentials: {
+          resolve: async () => new Uint8Array([1]),
+        },
+        transfer: () => {
+          transfers += 1;
+          if (failure === "transfer") {
+            throw new Error("credential bridge transfer failed");
+          }
+        },
+      })).toThrow(`credential bridge ${failure} failed`);
+
+      expect(transfers).toBe(failure === "attach" ? 0 : 1);
+      expect(ports.hostPort.closed).toBe(true);
+      expect(ports.utilityPort.closed).toBe(true);
+      expect(ports.hostPort.listenerCount()).toBe(0);
+      expect(ports.utilityPort.listenerCount()).toBe(0);
+    },
+  );
 
   it("rejects duplicate generated request IDs without replacing the first pending request", async () => {
     const port = new LoopbackPort();

@@ -161,7 +161,7 @@ describe("createUtilityRuntime", () => {
     }, [credentialPort]);
     expect(closes).toBe(1);
     expect(port.posted.at(-1)).toMatchObject({
-      request_id: "credential_bridge_01j00000000000000000000000",
+      request_id: "invalid_command",
       type: "utility.error",
     });
   });
@@ -307,7 +307,7 @@ describe("createUtilityRuntime", () => {
     );
     expect(closes).toBe(1);
     expect(port.posted.at(-1)).toMatchObject({
-      request_id: "request_health_with_port",
+      request_id: "invalid_command",
       type: "utility.error",
     });
 
@@ -353,12 +353,14 @@ describe("createUtilityRuntime", () => {
   it("turns malformed unknown messages into a strict utility.error", () => {
     const port = new FakeUtilityPort();
     createUtilityRuntime(port, clock);
+    const attackerRequestId =
+      "credential_01j00000000000000000000000 /private/credentials https://provider.example provider-secret";
 
     port.emit({
-      request_id: "request_bad",
+      request_id: attackerRequestId,
       schema_version: 1,
       timestamp: "2026-07-11T12:00:00.000Z",
-      type: "health.check",
+      type: "credential.bridge",
       unexpected: "provider-secret",
     });
 
@@ -368,13 +370,16 @@ describe("createUtilityRuntime", () => {
         code: "INVALID_COMMAND",
         message: "Malformed utility command",
       },
-      request_id: "request_bad",
+      request_id: "invalid_command",
       schema_version: 1,
       timestamp: "2026-07-11T12:34:56.000Z",
       type: "utility.error",
     });
     expect(utilityEventSchema.safeParse(error).success).toBe(true);
     expect(JSON.stringify(error)).not.toContain("provider-secret");
+    expect(JSON.stringify(error)).not.toContain("credential_01j");
+    expect(JSON.stringify(error)).not.toContain("/private/credentials");
+    expect(JSON.stringify(error)).not.toContain("provider.example");
   });
 
   it("uses a valid fallback request ID and removes its listener on dispose", () => {
@@ -661,7 +666,7 @@ describe("createUtilityRuntime", () => {
     await settleBackground();
     expect(coordinator.calls).toEqual(["interruptAll"]);
     expect(port.posted.at(-1)).toMatchObject({
-      request_id: "request_nested",
+      request_id: "invalid_command",
       type: "utility.error",
     });
   });
