@@ -14,6 +14,12 @@ const SNAPSHOT = createProviderConfigSnapshot({
   revision: 1,
   schema_version: 1,
 });
+const SNAPSHOT_B = createProviderConfigSnapshot({
+  defaults: {},
+  profiles: [],
+  revision: 2,
+  schema_version: 1,
+});
 const PREPARED_ID = "provider_prepared_01j00000000000000000000000";
 
 class ManualTimer implements ProviderUtilityClientTimer {
@@ -84,15 +90,23 @@ function harness(ids: readonly string[] = [
   const supervisor = new FakeSupervisor();
   const timer = new ManualTimer();
   let index = 0;
+  let currentSnapshot = SNAPSHOT;
   const client = new ProviderUtilityClient({
     clock: { now: () => new Date("2026-07-29T00:00:00.000Z") },
-    currentSnapshot: () => SNAPSHOT,
+    currentSnapshot: () => currentSnapshot,
     nextRequestId: () => ids[index++] ?? ids.at(-1)!,
     requestTimeoutMs: 5_000,
     supervisor,
     timer,
   });
-  return { client, supervisor, timer };
+  return {
+    client,
+    setCurrentSnapshot(snapshot: typeof SNAPSHOT): void {
+      currentSnapshot = snapshot;
+    },
+    supervisor,
+    timer,
+  };
 }
 
 async function settle(): Promise<void> {
@@ -277,6 +291,46 @@ describe("ProviderUtilityClient", () => {
       message: "Provider Utility request failed",
     });
     expect(client.isReady(SNAPSHOT.snapshot_id)).toBe(false);
+  });
+
+  it("times out only a stale waiter after a newer generation becomes ready", async () => {
+    const { client, setCurrentSnapshot, supervisor, timer } = harness();
+    const staleOutcome = client.waitUntilReady(SNAPSHOT.snapshot_id).catch(
+      (error: unknown) => error,
+    );
+    setCurrentSnapshot(SNAPSHOT_B);
+    supervisor.generationReady();
+    await settle();
+
+    const prepare = supervisor.commands.at(-1)!;
+    supervisor.emit({
+      prepared_id: PREPARED_ID,
+      request_id: prepare.request_id,
+      schema_version: 1,
+      snapshot_id: SNAPSHOT_B.snapshot_id,
+      timestamp: "2026-07-29T00:00:00.000Z",
+      type: "provider.prepared",
+    });
+    await settle();
+    const activate = supervisor.commands.at(-1)!;
+    supervisor.emit({
+      request_id: activate.request_id,
+      schema_version: 1,
+      snapshot_id: SNAPSHOT_B.snapshot_id,
+      timestamp: "2026-07-29T00:00:00.000Z",
+      type: "provider.activated",
+    });
+    await settle();
+    expect(client.isReady(SNAPSHOT_B.snapshot_id)).toBe(true);
+
+    timer.runNext();
+
+    await expect(staleOutcome).resolves.toMatchObject({
+      code: "PROVIDER_UTILITY_TIMEOUT",
+      message: "Provider Utility request failed",
+    });
+    expect(client.activeSnapshotId()).toBe(SNAPSHOT_B.snapshot_id);
+    expect(client.isReady(SNAPSHOT_B.snapshot_id)).toBe(true);
   });
 
   it("does not dispatch a connection test before persisted and active IDs match", async () => {

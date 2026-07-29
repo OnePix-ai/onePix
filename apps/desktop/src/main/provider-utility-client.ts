@@ -122,7 +122,7 @@ export class ProviderUtilityClient implements ProviderUtilityClientContract {
       };
       try {
         waiter.timeout = this.#dependencies.timer.setTimeout(
-          () => this.#failReadiness(clientError("PROVIDER_UTILITY_TIMEOUT")),
+          () => this.#timeoutReadiness(waiter),
           Math.min(this.#dependencies.requestTimeoutMs * 12, 60_000),
         );
       } catch {
@@ -389,6 +389,11 @@ export class ProviderUtilityClient implements ProviderUtilityClientContract {
       this.#dependencies.timer.clearTimeout(waiter.timeout);
       waiter.resolve(result);
     }
+  }
+
+  #timeoutReadiness(waiter: ReadinessWaiter): void {
+    if (!this.#readinessWaiters.delete(waiter)) return;
+    waiter.reject(clientError("PROVIDER_UTILITY_TIMEOUT"));
   }
 
   #failReadiness(error: ProviderUtilityClientError): void {

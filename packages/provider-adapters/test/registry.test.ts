@@ -354,6 +354,25 @@ describe("ProviderRegistryManager restore", () => {
 });
 
 describe("ProviderRegistryManager", () => {
+  it("keeps the installed candidate usable when previous cleanup throws", () => {
+    const first = model();
+    const second = model({ model_id: "model-b" });
+    const manager = new ProviderRegistryManager(build(snapshot([first]), [registration(first, {
+      dispose: () => { throw new Error("retired provider secret"); },
+    })]));
+    const candidate = build(snapshot([second], {}, 2));
+
+    expect(() => manager.activate(candidate)).not.toThrow();
+
+    const lease = manager.retainCurrent();
+    expect(lease.snapshot_id).toBe(candidate.snapshot_id);
+    expect(lease.resolveText({
+      model_id: second.model_id,
+      provider_id: second.provider_id,
+    })).toBeDefined();
+    lease.release();
+  });
+
   it("pins old leases while swapping new tasks to the candidate snapshot", () => {
     const first = model();
     const second = model({ model_id: "model-b" });

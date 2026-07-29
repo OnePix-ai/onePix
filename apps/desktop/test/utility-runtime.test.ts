@@ -108,7 +108,7 @@ describe("createUtilityRuntime", () => {
     schema_version: 1,
   });
 
-  it("routes Provider controls, rejects duplicate IDs, and emits sanitized strict events", async () => {
+  it("routes Provider controls, ignores completed duplicate IDs, and emits sanitized strict events", async () => {
     const port = new FakeUtilityPort();
     const calls: string[] = [];
     createUtilityRuntime(port, clock, {
@@ -166,6 +166,7 @@ describe("createUtilityRuntime", () => {
       /secret body|private\/provider|fixture\.example/iu,
     );
 
+    const postedBeforeDuplicate = port.posted.length;
     port.emit({
       request_id: "provider_request_01j00000000000000000000000",
       schema_version: 1,
@@ -174,12 +175,94 @@ describe("createUtilityRuntime", () => {
       type: "provider.prepare",
     });
     await settleBackground();
-    expect(port.posted.at(-1)).toMatchObject({
-      error: { code: "DUPLICATE_REQUEST", message: "Provider operation failed" },
-      type: "provider.failed",
-    });
+    expect(port.posted).toHaveLength(postedBeforeDuplicate);
     expect(calls).toHaveLength(1);
     expect(port.posted.every((event) => utilityEventSchema.safeParse(event).success)).toBe(true);
+  });
+
+  it("emits exactly one sanitized terminal event for an in-flight duplicate Provider request", async () => {
+    const port = new FakeUtilityPort();
+    let rejectPrepare!: (error: unknown) => void;
+    createUtilityRuntime(port, clock, {
+      providerHost: {
+        activatePrepared: async () => ({ snapshot_id: providerSnapshot.snapshot_id }),
+        applyStartupSnapshot: async () => ({ snapshot_id: providerSnapshot.snapshot_id }),
+        discardPrepared: async () => undefined,
+        prepareSnapshot: () => new Promise((_resolve, reject) => {
+          rejectPrepare = reject;
+        }),
+        testConnection: async () => ({ model_id: "unused", provider_id: "unused" }),
+      },
+    });
+    const command = {
+      request_id: "provider_request_01j00000000000000000000003",
+      schema_version: 1 as const,
+      snapshot: providerSnapshot,
+      timestamp: "2026-07-29T00:00:00.000Z",
+      type: "provider.prepare" as const,
+    };
+    port.emit(command);
+    await settleBackground();
+    port.emit(command);
+    await settleBackground();
+    rejectPrepare(new Error("private/provider https://fixture.example/v1/models"));
+    await settleBackground();
+
+    const terminal = port.posted.filter((event) =>
+      event.request_id === command.request_id && event.type.startsWith("provider."),
+    );
+    expect(terminal).toEqual([
+      expect.objectContaining({
+        error: { code: "DUPLICATE_REQUEST", message: "Provider operation failed" },
+        type: "provider.failed",
+      }),
+    ]);
+    expect(JSON.stringify(terminal)).not.toMatch(/private\/provider|fixture\.example/iu);
+  });
+
+  it("aborts a pending Provider connection test without a terminal event after disposal", async () => {
+    const port = new FakeUtilityPort();
+    let hostDisposed = 0;
+    let testSignal: AbortSignal | undefined;
+    const runtime = createUtilityRuntime(port, clock, {
+      providerHost: {
+        activatePrepared: async () => ({ snapshot_id: providerSnapshot.snapshot_id }),
+        applyStartupSnapshot: async () => ({ snapshot_id: providerSnapshot.snapshot_id }),
+        discardPrepared: async () => undefined,
+        dispose: () => { hostDisposed += 1; },
+        prepareSnapshot: async () => ({
+          prepared_id: "provider_prepared_01j00000000000000000000000",
+          snapshot_id: providerSnapshot.snapshot_id,
+        }),
+        testConnection: (_profileId, signal) => {
+          testSignal = signal;
+          return new Promise((_resolve, reject) => {
+            signal.addEventListener("abort", () => {
+              reject(new Error("private/provider https://fixture.example/v1/models"));
+            }, { once: true });
+          });
+        },
+      },
+    });
+    const requestId = "provider_request_01j00000000000000000000004";
+    port.emit({
+      profile_id: "provider_profile_01j00000000000000000000000",
+      request_id: requestId,
+      schema_version: 1,
+      timestamp: "2026-07-29T00:00:00.000Z",
+      type: "provider.test",
+    });
+    await settleBackground();
+    expect(testSignal?.aborted).toBe(false);
+
+    runtime.dispose();
+    await settleBackground();
+
+    expect(testSignal?.aborted).toBe(true);
+    expect(hostDisposed).toBe(1);
+    expect(port.listenerCount()).toBe(0);
+    expect(port.posted.filter((event) => event.request_id === requestId)).toEqual([]);
+    expect(JSON.stringify(port.posted)).not.toMatch(/private\/provider|fixture\.example/iu);
   });
 
   it("turns a digest-mismatched safe snapshot into a sanitized Provider failure", async () => {

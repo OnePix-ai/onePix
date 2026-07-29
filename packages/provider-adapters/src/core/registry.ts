@@ -252,7 +252,11 @@ export class ProviderRegistryManager {
     candidate.restore();
     const previous = this.#current;
     this.#current = candidate;
-    previous.retire();
+    try {
+      previous.retire();
+    } catch {
+      // The candidate owns the current slot once swapped; old cleanup cannot roll it back.
+    }
   }
 
   retainCurrent(): ProviderRegistryLease {

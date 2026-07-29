@@ -74,6 +74,11 @@ export interface UtilityRuntimeOptions {
   };
 }
 
+interface ProviderRequestState {
+  controller: AbortController | undefined;
+  terminal: boolean;
+}
+
 export interface UtilityPipelineRunnerRequest {
   readonly definition: unknown;
   readonly input?: unknown;
@@ -338,9 +343,8 @@ export function createUtilityRuntime(
   options: UtilityRuntimeOptions = {},
 ): UtilityRuntime {
   const activePreviews = new Map<string, ActivePreview>();
-  const activeProviderTests = new Map<string, AbortController>();
   const activeTasks = new Map<TaskId, Promise<void>>();
-  const issuedProviderRequestIds = new Set<string>();
+  const providerRequests = new Map<string, ProviderRequestState>();
   let disposed = false;
   let initialized = options.coordinator === undefined && options.mediaRecovery === undefined;
   let listenerRemoved = false;
@@ -363,10 +367,10 @@ export function createUtilityRuntime(
       }
     }
     if (firstDispose) {
-      for (const controller of activeProviderTests.values()) {
-        controller.abort();
+      for (const request of providerRequests.values()) {
+        request.controller?.abort();
       }
-      activeProviderTests.clear();
+      providerRequests.clear();
       for (const preview of activePreviews.values()) {
         preview.controller.abort();
       }
@@ -436,30 +440,46 @@ export function createUtilityRuntime(
     });
   };
 
+  const finishProviderRequest = (
+    state: ProviderRequestState,
+    finish: () => void,
+  ): void => {
+    if (disposed || state.terminal) return;
+    state.terminal = true;
+    finish();
+  };
+
   const runProviderOperation = (
     command: Extract<UtilityCommand, { type: `provider.${string}` }>,
   ): void => {
-    if (issuedProviderRequestIds.has(command.request_id)) {
-      postProviderFailure(command.request_id, { code: "DUPLICATE_REQUEST" });
+    const prior = providerRequests.get(command.request_id);
+    if (prior !== undefined) {
+      if (!prior.terminal) {
+        prior.controller?.abort();
+        finishProviderRequest(prior, () => {
+          postProviderFailure(command.request_id, { code: "DUPLICATE_REQUEST" });
+        });
+      }
       return;
     }
-    if (issuedProviderRequestIds.size >= 4_096) {
+    if (providerRequests.size >= 4_096) {
       postProviderFailure(command.request_id, { code: "PROVIDER_REQUEST_LIMIT" });
       return;
     }
-    issuedProviderRequestIds.add(command.request_id);
+    const state: ProviderRequestState = {
+      controller: command.type === "provider.test" ? new AbortController() : undefined,
+      terminal: false,
+    };
+    providerRequests.set(command.request_id, state);
     const host = options.providerHost;
     if (host === undefined) {
-      postProviderFailure(command.request_id, { code: "PROVIDER_UNAVAILABLE" });
+      finishProviderRequest(state, () => {
+        postProviderFailure(command.request_id, { code: "PROVIDER_UNAVAILABLE" });
+      });
       return;
     }
 
-    const controller = command.type === "provider.test"
-      ? new AbortController()
-      : undefined;
-    if (controller !== undefined) {
-      activeProviderTests.set(command.request_id, controller);
-    }
+    const controller = state.controller;
     void Promise.resolve()
       .then(async () => {
         switch (command.type) {
@@ -467,7 +487,7 @@ export function createUtilityRuntime(
             const prepared = await host.prepareSnapshot(
               command.snapshot as ProviderConfigSnapshot,
             );
-            if (!disposed) {
+            finishProviderRequest(state, () => {
               post({
                 ...prepared,
                 request_id: command.request_id,
@@ -475,12 +495,12 @@ export function createUtilityRuntime(
                 timestamp: clock.now().toISOString(),
                 type: "provider.prepared",
               });
-            }
+            });
             return;
           }
           case "provider.activate": {
             const activated = await host.activatePrepared(command.prepared_id);
-            if (!disposed) {
+            finishProviderRequest(state, () => {
               post({
                 ...activated,
                 request_id: command.request_id,
@@ -488,12 +508,12 @@ export function createUtilityRuntime(
                 timestamp: clock.now().toISOString(),
                 type: "provider.activated",
               });
-            }
+            });
             return;
           }
           case "provider.discard":
             await host.discardPrepared(command.prepared_id);
-            if (!disposed) {
+            finishProviderRequest(state, () => {
               post({
                 prepared_id: command.prepared_id,
                 request_id: command.request_id,
@@ -501,14 +521,14 @@ export function createUtilityRuntime(
                 timestamp: clock.now().toISOString(),
                 type: "provider.discarded",
               });
-            }
+            });
             return;
           case "provider.test": {
             const tested = await host.testConnection(
               command.profile_id,
               controller!.signal,
             );
-            if (!disposed) {
+            finishProviderRequest(state, () => {
               post({
                 ...tested,
                 request_id: command.request_id,
@@ -516,16 +536,16 @@ export function createUtilityRuntime(
                 timestamp: clock.now().toISOString(),
                 type: "provider.tested",
               });
-            }
+            });
             return;
           }
         }
       })
-      .catch((error: unknown) => postProviderFailure(command.request_id, error))
+      .catch((error: unknown) => {
+        finishProviderRequest(state, () => postProviderFailure(command.request_id, error));
+      })
       .finally(() => {
-        if (controller !== undefined && activeProviderTests.get(command.request_id) === controller) {
-          activeProviderTests.delete(command.request_id);
-        }
+        if (state.controller === controller) state.controller = undefined;
       });
   };
 
