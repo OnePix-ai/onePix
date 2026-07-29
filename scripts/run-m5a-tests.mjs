@@ -1,6 +1,10 @@
+import { spawn } from "node:child_process";
 import { fileURLToPath } from "node:url";
 
-import { executeGuardedPnpm } from "./m5a-network-guard.mjs";
+import {
+  resolveNodeCliInvocation,
+  runWithM5ANetworkAudit,
+} from "./m5a-network-guard.mjs";
 
 export const M5A_TESTS = Object.freeze([
   "packages/model-ports/test/provider-contracts.test.ts",
@@ -41,8 +45,37 @@ export const M5A_TESTS = Object.freeze([
 ]);
 
 export async function runM5ATests(dependencies = {}) {
-  const { audit, exitCode } = await executeGuardedPnpm(
-    ["exec", "vitest", "run", ...M5A_TESTS],
+  const invocation = dependencies.nodeCliInvocation?.(
+    "vitest",
+    "vitest",
+    ["run", ...M5A_TESTS],
+  ) ?? resolveNodeCliInvocation(
+    "vitest",
+    "vitest",
+    ["run", ...M5A_TESTS],
+    dependencies,
+  );
+  const { audit, value: exitCode } = await runWithM5ANetworkAudit(
+    (env) =>
+      dependencies.execute?.(
+        invocation.executable,
+        invocation.args,
+        { env, shell: false, stdio: "inherit" },
+      ) ?? new Promise((resolve, reject) => {
+        const child = spawn(invocation.executable, invocation.args, {
+          env,
+          shell: false,
+          stdio: "inherit",
+        });
+        child.once("error", reject);
+        child.once("exit", (code, signal) => {
+          if (signal !== null) {
+            reject(new Error(`M5A guarded process terminated by ${signal}`));
+            return;
+          }
+          resolve(code ?? 1);
+        });
+      }),
     dependencies,
   );
   console.log(`M5A loopback connections: ${audit.loopbackConnections}`);

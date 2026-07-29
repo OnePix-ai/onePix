@@ -1,5 +1,6 @@
 import { execFile } from "node:child_process";
-import { mkdtemp, rm, writeFile } from "node:fs/promises";
+import { createRequire } from "node:module";
+import { chmod, mkdir, mkdtemp, readFile, rm, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { pathToFileURL } from "node:url";
@@ -8,15 +9,15 @@ import { promisify } from "node:util";
 import { afterEach, describe, expect, it } from "vitest";
 
 // @ts-ignore Executable Node scripts intentionally have no declaration files.
-import { M5A_NETWORK_AUDIT_ENV, M5A_NETWORK_SESSION_ENV, authorizeTestTarget, createM5ANetworkEnvironment, readM5ANetworkAudit } from "../../scripts/m5a-network-guard.mjs";
+import { M5A_NETWORK_AUDIT_ENV, M5A_NETWORK_SESSION_ENV, assertM5ANetworkAudit, authorizeTestTarget, createM5ANetworkEnvironment, readM5ANetworkAudit, resolveNodeCliInvocation, resolvePnpmInvocation, runWithM5ANetworkAudit } from "../../scripts/m5a-network-guard.mjs";
 // @ts-ignore Executable Node scripts intentionally have no declaration files.
 import { M5A_TESTS, runM5ATests } from "../../scripts/run-m5a-tests.mjs";
 // @ts-ignore Executable Node scripts intentionally have no declaration files.
 import { M5A_COVERAGE_ARGS, runM5ACoverage } from "../../scripts/run-m5a-coverage.mjs";
 // @ts-ignore Executable Node scripts intentionally have no declaration files.
-import { M5A_CANONICAL_COMMANDS, canonicalCommandSetSha256, normalizeColorEnvironment } from "../../scripts/run-m5a-canonical.mjs";
+import { M5A_CANONICAL_COMMANDS, canonicalCommandSetSha256, normalizeColorEnvironment, resolveM5ACanonicalInvocation, runM5ACanonical } from "../../scripts/run-m5a-canonical.mjs";
 // @ts-expect-error Executable Node scripts intentionally have no declaration files.
-import { M5A_REPEAT_ATTEMPTS } from "../../scripts/run-m5a-repeat.mjs";
+import { M5A_REPEAT_ATTEMPTS, runM5ARepeat } from "../../scripts/run-m5a-repeat.mjs";
 import {
   M5A_ADAPTER_THRESHOLDS,
   M5A_COVERAGE_EXCLUDE,
@@ -76,6 +77,22 @@ const expectedCanonicalCommands = [
   ["pnpm", ["playwright", "test", "tests/e2e/provider-settings.electron.spec.ts"]],
 ] as const;
 
+function cleanCandidateGit(args: readonly string[]): string {
+  if (args[0] === "rev-parse") return "a".repeat(40);
+  if (args[0] === "status") return "";
+  if (args[0] === "ls-files") return "100644 blob 0\tpackage.json";
+  throw new Error(`Unexpected git command: ${args.join(" ")}`);
+}
+
+function auditSummary(nestedSessions = 0) {
+  return {
+    externalConnections: 0,
+    loopbackConnections: 0,
+    nestedSessions,
+    readyProcesses: 1,
+  };
+}
+
 afterEach(async () => {
   await Promise.all(
     temporaryRoots.splice(0).map((path) => rm(path, { force: true, recursive: true })),
@@ -95,8 +112,8 @@ describe("M5A gate contract", () => {
         calls.push({ args, executable, options });
         return 0;
       },
-      pnpmInvocation: (args: readonly string[]) => ({
-        args: ["pnpm.cjs", ...args],
+      nodeCliInvocation: (_packageName: string, _binName: string, args: readonly string[]) => ({
+        args: ["/validated/vitest.mjs", ...args],
         executable: process.execPath,
       }),
       session: "session-12345678",
@@ -105,7 +122,7 @@ describe("M5A gate contract", () => {
     expect(M5A_TESTS).toEqual(expectedTests);
     expect(exitCode).toBe(0);
     expect(calls).toEqual([{
-      args: ["pnpm.cjs", "exec", "vitest", "run", ...expectedTests],
+      args: ["/validated/vitest.mjs", "run", ...expectedTests],
       executable: process.execPath,
       options: expect.objectContaining({ shell: false }),
     }]);
@@ -119,8 +136,8 @@ describe("M5A gate contract", () => {
         calls.push({ args, executable, options });
         return 0;
       },
-      pnpmInvocation: (args: readonly string[]) => ({
-        args: ["pnpm.cjs", ...args],
+      nodeCliInvocation: (_packageName: string, _binName: string, args: readonly string[]) => ({
+        args: ["/validated/vitest.mjs", ...args],
         executable: process.execPath,
       }),
       session: "session-12345678",
@@ -135,7 +152,12 @@ describe("M5A gate contract", () => {
     ]);
     expect(exitCode).toBe(0);
     expect(calls).toEqual([{
-      args: ["pnpm.cjs", ...M5A_COVERAGE_ARGS],
+      args: [
+        "/validated/vitest.mjs",
+        "run",
+        "--config",
+        "vitest.m5a-coverage.config.ts",
+      ],
       executable: process.execPath,
       options: expect.objectContaining({ shell: false }),
     }]);
@@ -147,6 +169,224 @@ describe("M5A gate contract", () => {
     expect(M5A_CANONICAL_COMMANDS.every((entry: unknown) => Object.isFrozen(entry))).toBe(true);
     expect(canonicalCommandSetSha256()).toMatch(/^[a-f0-9]{64}$/u);
     expect(M5A_REPEAT_ATTEMPTS).toBe(20);
+  });
+
+  it("maps every frozen canonical command to an exact Node CLI without shims", () => {
+    const repositoryRoot = "/validated/repository";
+    const nodeCliInvocation = (
+      packageName: string,
+      binName: string,
+      args: readonly string[],
+    ) => ({
+      args: [`/validated/${packageName}/${binName}.mjs`, ...args],
+      executable: process.execPath,
+    });
+    expect(M5A_CANONICAL_COMMANDS.map((_command: unknown, index: number) =>
+      resolveM5ACanonicalInvocation(index, repositoryRoot, {
+        nodeCliInvocation,
+      }))).toEqual([
+      {
+        args: ["/validated/repository/scripts/run-m5a-tests.mjs"],
+        cwd: repositoryRoot,
+        executable: process.execPath,
+      },
+      {
+        args: ["/validated/repository/scripts/run-m5a-coverage.mjs"],
+        cwd: repositoryRoot,
+        executable: process.execPath,
+      },
+      {
+        args: [
+          "/validated/vitest/vitest.mjs",
+          "run",
+          "tests/integration/standard-provider.test.ts",
+        ],
+        cwd: repositoryRoot,
+        executable: process.execPath,
+      },
+      {
+        args: [
+          "/validated/vitest/vitest.mjs",
+          "run",
+          "apps/desktop/test/renderer-app.test.tsx",
+        ],
+        cwd: repositoryRoot,
+        executable: process.execPath,
+      },
+      {
+        args: [
+          "/validated/vitest/vitest.mjs",
+          "run",
+          "--config",
+          "vitest.renderer-layout.config.ts",
+        ],
+        cwd: repositoryRoot,
+        executable: process.execPath,
+      },
+      {
+        args: ["/validated/electron-vite/electron-vite.mjs", "build"],
+        cwd: "/validated/repository/apps/desktop",
+        executable: process.execPath,
+      },
+      {
+        args: [
+          "/validated/@playwright/test/playwright.mjs",
+          "test",
+          "tests/e2e/provider-settings.electron.spec.ts",
+        ],
+        cwd: repositoryRoot,
+        executable: process.execPath,
+      },
+    ]);
+  });
+
+  it("records the pnpm version from a guarded probe before canonical commands", async () => {
+    const root = await mkdtemp(join(tmpdir(), "onepix-m5a-version-"));
+    temporaryRoots.push(root);
+    const calls: Array<{ readonly args: readonly string[]; readonly env: NodeJS.ProcessEnv }> = [];
+    const record = await runM5ACanonical({
+      evidenceRoot: root,
+      runId: "canonical-version-probe",
+    }, {
+      auditRecords: [{ kind: "ready", pid: 1, session: "session-version-probe" }],
+      execute: async (_executable: string, args: readonly string[], options: any) => {
+        calls.push({ args, env: options.env });
+        return {
+          exitCode: 0,
+          output: args.at(-1) === "--version" ? "11.7.0\n" : "ok\n",
+        };
+      },
+      git: async (args: readonly string[]) => cleanCandidateGit(args),
+      pnpmInvocation: (args: readonly string[]) => ({
+        args: ["/validated/pnpm.cjs", ...args],
+        executable: process.execPath,
+      }),
+      runNetworkAudit: async (run: any, context: any) => ({
+        audit: auditSummary(
+          context.kind === "command" && context.commandIndex < 2 ? 1 : 0,
+        ),
+        value: await run({ ONEPIX_M5A_NETWORK_SESSION: "authenticated" }),
+      }),
+      session: "session-version-probe",
+    });
+
+    expect(calls).toHaveLength(8);
+    expect(calls[0]?.args).toEqual(["/validated/pnpm.cjs", "--version"]);
+    expect(calls[0]?.env.ONEPIX_M5A_NETWORK_SESSION).toBe("authenticated");
+    expect(record.pnpmVersion).toBe("11.7.0");
+    expect(record.versionProbe).toEqual(expect.objectContaining({
+      args: ["--version"],
+      commandSha256: expect.stringMatching(/^[a-f0-9]{64}$/u),
+      executable: "pnpm",
+      exitCode: 0,
+      externalConnections: 0,
+      outputSha256: expect.stringMatching(/^[a-f0-9]{64}$/u),
+    }));
+  });
+
+  it("requires nested audit evidence from canonical test and coverage commands", async () => {
+    const root = await mkdtemp(join(tmpdir(), "onepix-m5a-nested-contract-"));
+    temporaryRoots.push(root);
+    await expect(runM5ACanonical({
+      evidenceRoot: root,
+      runId: "canonical-nested-contract",
+    }, {
+      auditRecords: [{ kind: "ready", pid: 1, session: "session-nested-contract" }],
+      execute: async () => ({ exitCode: 0, output: "11.7.0\n" }),
+      git: async (args: readonly string[]) => cleanCandidateGit(args),
+      pnpmInvocation: (args: readonly string[]) => ({
+        args: ["/validated/pnpm.cjs", ...args],
+        executable: process.execPath,
+      }),
+      runNetworkAudit: async (run: any) => ({
+        audit: auditSummary(0),
+        value: await run({}),
+      }),
+      session: "session-nested-contract",
+      versions: () => ({ node: process.version, pnpm: "11.7.0" }),
+    })).rejects.toThrow("M5A canonical test gates require nested audit evidence");
+  });
+
+  it.each([
+    "../outside",
+    "/absolute/run",
+    "nested/run",
+    "nested\\run",
+    "m5a..run",
+  ])("rejects destructive run id %s before filesystem access", async (runId) => {
+    const root = await mkdtemp(join(tmpdir(), "onepix-m5a-run-id-"));
+    temporaryRoots.push(root);
+    const sentinel = join(root, "outside");
+    await writeFile(sentinel, "keep\n", "utf8");
+    await expect(runM5ACanonical({
+      evidenceRoot: root,
+      runId,
+    }, {
+      git: async (args: readonly string[]) => cleanCandidateGit(args),
+      versions: () => ({ node: process.version, pnpm: "11.7.0" }),
+    })).rejects.toThrow("M5A canonical run id is invalid");
+    await expect(readFile(sentinel, "utf8")).resolves.toBe("keep\n");
+  });
+
+  it("rejects a symlinked runs directory without deleting its target", async () => {
+    const root = await mkdtemp(join(tmpdir(), "onepix-m5a-run-link-"));
+    temporaryRoots.push(root);
+    const candidate = "a".repeat(40);
+    const localRoot = join(root, "test-results", "m5a", candidate, "local");
+    const target = join(root, "outside-runs");
+    await mkdir(target, { recursive: true });
+    await writeFile(join(target, "keep.txt"), "keep\n", "utf8");
+    await mkdir(localRoot, { recursive: true });
+    await symlink(target, join(localRoot, "runs"));
+
+    await expect(runM5ACanonical({
+      evidenceRoot: root,
+      runId: "canonical-safe-run",
+    }, {
+      git: async (args: readonly string[]) => cleanCandidateGit(args),
+      versions: () => ({ node: process.version, pnpm: "11.7.0" }),
+    })).rejects.toThrow("M5A evidence path cannot contain symbolic links");
+    await expect(readFile(join(target, "keep.txt"), "utf8")).resolves.toBe("keep\n");
+  });
+
+  it("atomically starts repeat from an empty evidence generation", async () => {
+    const root = await mkdtemp(join(tmpdir(), "onepix-m5a-repeat-generation-"));
+    temporaryRoots.push(root);
+    const candidate = "a".repeat(40);
+    const localRoot = join(root, "test-results", "m5a", candidate, "local");
+    const stale = join(localRoot, "runs", "stale-run", "stale.log");
+    await mkdir(join(localRoot, "runs", "stale-run"), { recursive: true });
+    await writeFile(stale, "stale\n", "utf8");
+
+    const summary = await runM5ARepeat({
+      evidenceRoot: root,
+      git: async (args: readonly string[]) => cleanCandidateGit(args),
+      nonce: "freshgeneration",
+      now: () => new Date("2026-07-29T01:00:00.000Z"),
+      runCanonical: async (attempt: number) => ({
+        attempt,
+        candidate,
+        commandOutputHashes: Array.from(
+          { length: M5A_CANONICAL_COMMANDS.length },
+          () => "b".repeat(64),
+        ),
+        evidenceSha256: "c".repeat(64),
+        runId: `repeat-${String(attempt).padStart(2, "0")}-freshgeneration`,
+        status: "PASS",
+      }),
+    });
+    expect(summary.attempts).toHaveLength(20);
+    await expect(readFile(stale, "utf8")).rejects.toMatchObject({ code: "ENOENT" });
+  });
+
+  it("rejects a repeat nonce that could escape the runs directory", async () => {
+    const root = await mkdtemp(join(tmpdir(), "onepix-m5a-repeat-nonce-"));
+    temporaryRoots.push(root);
+    await expect(runM5ARepeat({
+      evidenceRoot: root,
+      git: async (args: readonly string[]) => cleanCandidateGit(args),
+      nonce: "../../outside",
+    })).rejects.toThrow("M5A repeat nonce is invalid");
   });
 
   it("normalizes only the conflicting canonical color environment", () => {
@@ -241,6 +481,366 @@ describe("M5A gate contract", () => {
     })).toThrow("M5A rejects pre-existing Node preload hooks");
   });
 
+  it("binds every approved esbuild binary to its owning package context", () => {
+    const rootRequire = createRequire(import.meta.url);
+    const electronViteRequire = createRequire(
+      rootRequire.resolve("electron-vite/package.json"),
+    );
+    const esbuildRequires = [
+      rootRequire,
+      electronViteRequire,
+    ].map((ownerRequire) =>
+      createRequire(ownerRequire.resolve("esbuild/package.json")));
+    const platformPackage = process.platform === "darwin"
+      ? `@esbuild/darwin-${process.arch}`
+      : process.platform === "linux"
+        ? `@esbuild/linux-${process.arch}`
+        : `@esbuild/win32-${process.arch}`;
+    const executable = process.platform === "win32"
+      ? "esbuild.exe"
+      : "bin/esbuild";
+    const expected = esbuildRequires.map((esbuildRequire) =>
+      esbuildRequire.resolve(`${platformPackage}/${executable}`));
+    const environment = createM5ANetworkEnvironment({
+      auditPath: "/tmp/audit.jsonl",
+      baseEnv: {},
+      session: "session-esbuild-contexts",
+    });
+    const allowed = JSON.parse(
+      environment.ONEPIX_M5A_ALLOWED_EXECUTABLES ?? "[]",
+    );
+    expect(allowed).toEqual(expect.arrayContaining(expected));
+  });
+
+  it("requires an absolute regular pnpm CLI and rejects PATH or symlink fallbacks", async () => {
+    const root = await mkdtemp(join(tmpdir(), "onepix-m5a-pnpm-"));
+    temporaryRoots.push(root);
+    const cli = join(root, "pnpm.cjs");
+    const alias = join(root, "pnpm-alias.cjs");
+    await writeFile(cli, "process.stdout.write('11.7.0\\n');\n", "utf8");
+    await symlink(cli, alias);
+
+    expect(resolvePnpmInvocation(["--version"], {
+      execPath: process.execPath,
+      npmExecPath: cli,
+      platform: process.platform,
+    })).toEqual({
+      args: [cli, "--version"],
+      executable: process.execPath,
+    });
+    expect(() => resolvePnpmInvocation(["--version"], {
+      npmExecPath: undefined,
+      platform: process.platform,
+    })).toThrow("M5A requires an authenticated absolute pnpm CLI");
+    expect(() => resolvePnpmInvocation(["--version"], {
+      npmExecPath: "pnpm",
+      platform: process.platform,
+    })).toThrow("M5A requires an authenticated absolute pnpm CLI");
+    expect(() => resolvePnpmInvocation(["--version"], {
+      npmExecPath: alias,
+      platform: process.platform,
+    })).toThrow("M5A pnpm CLI cannot be a symbolic link");
+  });
+
+  it("resolves package-declared Node CLIs without PATH or bin shims", () => {
+    const invocation = resolveNodeCliInvocation(
+      "vitest",
+      "vitest",
+      ["run", "tests/contract/ipc.contract.test.ts"],
+    );
+    expect(invocation.executable).toBe(process.execPath);
+    expect(invocation.args[0]).toMatch(/\/vitest\/vitest\.mjs$/u);
+    expect(invocation.args.slice(1)).toEqual([
+      "run",
+      "tests/contract/ipc.contract.test.ts",
+    ]);
+    expect(() => resolveNodeCliInvocation(
+      "vitest",
+      "missing-bin",
+      ["run"],
+    )).toThrow("M5A Node CLI declaration is invalid");
+  });
+
+  it("requires exact schemas for every network audit record kind", () => {
+    const session = "session-exact-schemas";
+    expect(assertM5ANetworkAudit([
+      { kind: "ready", pid: 42, session },
+      {
+        boundary: "net.Server.listen",
+        host: "127.0.0.1",
+        kind: "bind",
+        pid: 42,
+        port: 0,
+        session,
+      },
+      {
+        boundary: "net.Socket.connect",
+        host: "127.0.0.1",
+        kind: "loopback",
+        pid: 42,
+        port: 443,
+        session,
+      },
+    ], session)).toEqual({
+      externalConnections: 0,
+      loopbackConnections: 1,
+      nestedSessions: 0,
+      readyProcesses: 1,
+    });
+
+    for (const malformed of [
+      { kind: "ready", pid: 42, session, extra: true },
+      { boundary: "", host: "127.0.0.1", kind: "bind", pid: 42, port: 0, session },
+      { boundary: "listen", host: "0.0.0.0", kind: "bind", pid: 42, port: 0, session },
+      { boundary: "connect", host: "::1", kind: "loopback", pid: 42, port: 443, session },
+      { boundary: "connect", host: "127.0.0.1", kind: "loopback", pid: 42, port: 0, session },
+      { boundary: "connect", host: "127.0.0.1", kind: "external", pid: 42, port: 443, session },
+      { boundary: "connect", host: "example.invalid", kind: "external", pid: 42, session },
+    ]) {
+      expect(() => assertM5ANetworkAudit([
+        { kind: "ready", pid: 42, session },
+        malformed,
+      ], session)).toThrow("M5A network guard audit evidence is invalid");
+    }
+    expect(() => assertM5ANetworkAudit([
+      { kind: "ready", pid: 42, session },
+      {
+        boundary: "connect",
+        host: "example.invalid",
+        kind: "external",
+        pid: 42,
+        port: 443,
+        session,
+      },
+    ], session)).toThrow("M5A network guard recorded 1 external connection attempt");
+  });
+
+  it("denies every callback and promise DNS operation, including both Resolver classes", async () => {
+    const root = await mkdtemp(join(tmpdir(), "onepix-m5a-dns-"));
+    temporaryRoots.push(root);
+    const auditPath = join(root, "audit.jsonl");
+    const scriptPath = join(root, "dns-adversary.mjs");
+    const session = "session-dns-inventory";
+    await writeFile(scriptPath, `
+      import dns from "node:dns";
+      import dnsPromises from "node:dns/promises";
+      const operation = /^(?:lookup|lookupService|reverse|resolve)/u;
+      const calls = [];
+      for (const [scope, value] of [
+        ["dns", dns],
+        ["dns.promises", dnsPromises],
+      ]) {
+        for (const name of Object.keys(value).filter((key) => operation.test(key))) {
+          calls.push([scope, name, () => value[name]("localhost", () => {})]);
+        }
+      }
+      for (const [scope, Resolver] of [
+        ["dns.Resolver", dns.Resolver],
+        ["dns.promises.Resolver", dnsPromises.Resolver],
+      ]) {
+        const resolver = new Resolver();
+        for (const name of Object.getOwnPropertyNames(Resolver.prototype)
+          .filter((key) => operation.test(key))) {
+          calls.push([scope, name, () => resolver[name]("localhost", () => {})]);
+        }
+      }
+      for (const [scope, name, call] of calls) {
+        try {
+          const result = call();
+          if (result?.catch) await result.catch(() => undefined);
+          process.exitCode = 31;
+        } catch (error) {
+          if (error.message !== "M5A external network denied") process.exitCode = 32;
+        }
+      }
+      if (!calls.some(([scope, name]) => scope === "dns.promises.Resolver" &&
+        name === "resolveTlsa")) process.exitCode = 33;
+    `, "utf8");
+
+    await execFileAsync(process.execPath, [scriptPath], {
+      env: createM5ANetworkEnvironment({
+        auditPath,
+        baseEnv: process.env,
+        session,
+      }),
+    });
+    const records = await readM5ANetworkAudit(auditPath);
+    const boundaries = records
+      .filter((record: any) => record.kind === "external")
+      .map((record: any) => record.boundary);
+    expect(boundaries).toContain("dns.resolveTlsa");
+    expect(boundaries).toContain("dns.promises.resolveTlsa");
+    expect(boundaries).toContain("dns.Resolver.resolveTlsa");
+    expect(boundaries).toContain("dns.promises.Resolver.resolveTlsa");
+    expect(boundaries).toContain("dns.promises.Resolver.resolve4");
+  });
+
+  it("rejects shell interpreters, shell mode, PATH shims, and direct network binaries", async () => {
+    const root = await mkdtemp(join(tmpdir(), "onepix-m5a-child-policy-"));
+    temporaryRoots.push(root);
+    const auditPath = join(root, "audit.jsonl");
+    const shimRoot = join(root, "bin");
+    const shim = join(shimRoot, "node");
+    const scriptPath = join(root, "child-adversary.mjs");
+    const session = "session-child-policy";
+    await mkdir(shimRoot);
+    await writeFile(shim, "#!/bin/sh\nexit 0\n", "utf8");
+    await chmod(shim, 0o755);
+    await writeFile(scriptPath, `
+      import {
+        execFile,
+        execFileSync,
+        spawn,
+        spawnSync,
+      } from "node:child_process";
+      const attempts = [
+        () => spawn("/bin/sh", ["-c", "exit 0"]),
+        () => spawn(process.execPath, ["-e", ""], { shell: true }),
+        () => spawn("node", ["-e", ""], {
+          env: { ...process.env, PATH: ${JSON.stringify(shimRoot)} },
+        }),
+        () => execFile("/usr/bin/curl", ["https://example.invalid"]),
+        () => spawnSync("/usr/bin/curl", ["https://example.invalid"]),
+        () => execFileSync("/bin/sh", ["-c", "exit 0"]),
+      ];
+      for (const attempt of attempts) {
+        try {
+          attempt();
+          process.exitCode = 41;
+        } catch (error) {
+          if (error.message !== "M5A child process denied") process.exitCode = 42;
+        }
+      }
+      const allowed = spawnSync(process.execPath, ["-e", "process.exit(0)"], {
+        shell: false,
+      });
+      if (allowed.status !== 0) process.exitCode = 43;
+    `, "utf8");
+    await execFileAsync(process.execPath, [scriptPath], {
+      env: createM5ANetworkEnvironment({
+        auditPath,
+        baseEnv: process.env,
+        session,
+      }),
+    });
+    const records = await readM5ANetworkAudit(auditPath);
+    expect(records.filter((record: any) =>
+      record.kind === "external" &&
+      record.boundary.startsWith("child_process."))).toHaveLength(6);
+  });
+
+  it("binds nested sessions to both nonempty inner and outer audit evidence", async () => {
+    const root = await mkdtemp(join(tmpdir(), "onepix-m5a-nested-"));
+    temporaryRoots.push(root);
+    const outerAuditPath = join(root, "outer.jsonl");
+    const parentPath = join(root, "nested-parent.mjs");
+    const childPath = join(root, "nested-child.mjs");
+    await writeFile(childPath, `
+      import http from "node:http";
+      const server = http.createServer((_request, response) => response.end("ok"));
+      await new Promise((resolve, reject) => {
+        server.once("error", reject);
+        server.listen(0, "127.0.0.1", resolve);
+      });
+      const { port } = server.address();
+      await new Promise((resolve, reject) => {
+        http.get("http://127.0.0.1:" + port, (response) => {
+          response.resume();
+          response.once("end", resolve);
+        }).once("error", reject);
+      });
+      await new Promise((resolve, reject) =>
+        server.close((error) => error === undefined ? resolve() : reject(error)));
+    `, "utf8");
+    await writeFile(parentPath, `
+      import { spawn } from "node:child_process";
+      import { join } from "node:path";
+      import { runWithM5ANetworkAudit } from ${JSON.stringify(
+        pathToFileURL(
+          new URL("../../scripts/m5a-network-guard.mjs", import.meta.url).pathname,
+        ).href,
+      )};
+      const nested = await runWithM5ANetworkAudit((env) => new Promise((resolve, reject) => {
+        const child = spawn(process.execPath, [${JSON.stringify(childPath)}], {
+          env,
+          shell: false,
+          stdio: "inherit",
+        });
+        child.once("error", reject);
+        child.once("exit", (code) => code === 0 ? resolve(0) :
+          reject(new Error("nested child failed")));
+      }), {
+        auditPath: join(${JSON.stringify(root)}, "inner.jsonl"),
+        session: "session-inner-bound",
+      });
+      if (nested.audit.readyProcesses < 1 || nested.audit.loopbackConnections < 1) {
+        process.exitCode = 51;
+      }
+    `, "utf8");
+
+    const result = await runWithM5ANetworkAudit(
+      (env: NodeJS.ProcessEnv) => execFileAsync(process.execPath, [parentPath], { env }),
+      {
+        auditPath: outerAuditPath,
+        session: "session-outer-bound",
+      },
+    );
+    expect(result.audit.readyProcesses).toBeGreaterThan(0);
+    expect(result.audit.loopbackConnections).toBeGreaterThan(0);
+    expect(result.audit.nestedSessions).toBe(1);
+
+    const outerRecords = await readM5ANetworkAudit(outerAuditPath);
+    expect(outerRecords).toEqual([]);
+  });
+
+  it("rejects tampered or replayed nested-session handoffs", async () => {
+    const root = await mkdtemp(join(tmpdir(), "onepix-m5a-nested-tamper-"));
+    temporaryRoots.push(root);
+    const auditPath = join(root, "outer.jsonl");
+    const parentPath = join(root, "tamper-parent.mjs");
+    const childPath = join(root, "noop.mjs");
+    await writeFile(childPath, "", "utf8");
+    await writeFile(parentPath, `
+      import { spawnSync } from "node:child_process";
+      import {
+        M5A_NETWORK_SESSION_ENV,
+        createM5ANetworkEnvironment,
+      } from ${JSON.stringify(
+        pathToFileURL(
+          new URL("../../scripts/m5a-network-guard.mjs", import.meta.url).pathname,
+        ).href,
+      )};
+      const valid = createM5ANetworkEnvironment({
+        auditPath: ${JSON.stringify(join(root, "inner.jsonl"))},
+        session: "session-inner-original",
+      });
+      const attempts = [
+        { ...valid, ONEPIX_M5A_NETWORK_HANDOFF: "0".repeat(64) },
+        { ...valid, [M5A_NETWORK_SESSION_ENV]: "session-inner-replayed" },
+      ];
+      for (const env of attempts) {
+        try {
+          spawnSync(process.execPath, [${JSON.stringify(childPath)}], {
+            env,
+            shell: false,
+          });
+          process.exitCode = 61;
+        } catch (error) {
+          if (error.message !== "M5A nested network session handoff invalid") {
+            process.exitCode = 62;
+          }
+        }
+      }
+    `, "utf8");
+    await execFileAsync(process.execPath, [parentPath], {
+      env: createM5ANetworkEnvironment({
+        auditPath,
+        baseEnv: process.env,
+        session: "session-outer-tamper",
+      }),
+    });
+  });
+
   it("preloads child processes even when they omit NODE_OPTIONS and audits alternate APIs", async () => {
     const root = await mkdtemp(join(tmpdir(), "onepix-m5a-guard-"));
     temporaryRoots.push(root);
@@ -248,10 +848,6 @@ describe("M5A gate contract", () => {
     const parentPath = join(root, "parent.mjs");
     const childPath = join(root, "child.mjs");
     const session = "session-child-propagation";
-    const guardUrl = pathToFileURL(
-      new URL("../../scripts/m5a-network-guard.mjs", import.meta.url).pathname,
-    ).href;
-
     await writeFile(childPath, `
       import dns from "node:dns";
       try { dns.Resolver.prototype.resolve4.call(new dns.Resolver(), "localhost", () => {}); }
@@ -298,12 +894,11 @@ describe("M5A gate contract", () => {
     `, "utf8");
 
     await execFileAsync(process.execPath, [parentPath], {
-      env: {
-        ...process.env,
-        NODE_OPTIONS: `--import=${guardUrl}`,
-        [M5A_NETWORK_AUDIT_ENV]: auditPath,
-        [M5A_NETWORK_SESSION_ENV]: session,
-      },
+      env: createM5ANetworkEnvironment({
+        auditPath,
+        baseEnv: process.env,
+        session,
+      }),
     });
 
     const records = await readM5ANetworkAudit(auditPath);

@@ -229,3 +229,213 @@ Broad reporting aggregate: statements 85.97% (1735/2018), branches 78.83%
   the guarded desktop build independently recorded zero external connections.
 - The four ledger items marked REMAINS DEFERRED above require Task 17 decisions;
   none was silently closed.
+
+## Fix Round 1/5
+
+### Status And Commit
+
+- Status: `DONE_WITH_CONCERNS`.
+- Fix commit subject: `fix: harden M5A gate integrity`; the resulting SHA is
+  reported in the task handoff after this report is committed.
+- Base reviewed for this round: `1687322` (`test: seal M5A provider gates`).
+- No push, PR operation, live provider request, or external network access was
+  performed.
+
+### RED Evidence
+
+- Initial focused guard command:
+  `pnpm vitest run tests/contract/m5a-gate-runner.test.ts`.
+  Result: 6 failed, 17 passed. Failures proved the PATH pnpm fallback, loose
+  audit schemas, missing promise Resolver coverage, unrestricted child
+  launches, empty nested audit, and accepted nested tampering.
+- Canonical-focused rerun: 8 failed, 23 passed. Failures proved absent guarded
+  version evidence, absent nested-session contract, unsafe run IDs, and
+  symlinked evidence paths.
+- Repeat-focused rerun: 2 failed, 31 passed. Failures proved stale evidence
+  generation retention and repeat nonce traversal reaching the child runner.
+- Package-focused command:
+  `pnpm vitest run tests/contract/m5a-package.contract.test.ts`.
+  Result: 6 failed, 13 passed. Failures covered JSON and JavaScript sensitive
+  properties missed by assignment-only matching.
+- Direct CLI regression rerun: 3 failed, 31 passed. Failures proved the focused
+  test and coverage runners still used pnpm PATH execution and that the
+  package-declared Node CLI resolver was absent.
+- Canonical CLI mapping RED: 1 failed, 34 passed because
+  `resolveM5ACanonicalInvocation` did not exist.
+- Package-context esbuild RED: 1 failed, 35 passed because the exact
+  `electron-vite`-owned esbuild 0.25.12 binary was not in the authenticated
+  executable policy.
+- Real integration RED: `pnpm test:m5a` failed closed after pnpm attempted PATH
+  launches of `vitest` and `ps`; a later guarded desktop build failed closed on
+  the exact `electron-vite`-owned esbuild binary. No denied child reached the
+  network.
+
+### GREEN Evidence
+
+- Final focused adversarial guard suite: 1 file, 36 tests passed.
+- Exact required Task 16 command:
+  `pnpm vitest run tests/contract/m5a-gate-runner.test.ts tests/contract/m5a-audit.test.ts tests/contract/m5a-package.contract.test.ts tests/contract/package-config.test.ts tests/contract/m2-boundaries.contract.test.ts`.
+  Final result: 5 files passed, 177 tests passed, 1 expected skip, duration
+  280.70s.
+- `pnpm test:m5a`: 35 files passed, 728 tests passed; 36 guard-ready
+  processes, 189 loopback connections, zero external connections.
+- `pnpm test:m5a:coverage`: 35 files passed, 728 tests passed; 36 guard-ready
+  processes, 189 loopback connections, zero external connections.
+- `pnpm typecheck`: PASS.
+- `git diff --check`: PASS.
+- Guarded direct desktop build: PASS; Main 564 modules, Preload 112 modules,
+  Renderer 1896 modules; one guard-ready Node process, zero loopback
+  connections, zero external connections.
+- Compiled `apps/desktop/out` package-material scan: PASS.
+
+### Finding Closure
+
+1. DNS bypass: CLOSED. Callback globals, promise globals, callback Resolver,
+   and the distinct promise Resolver are patched from their actual method
+   inventories, including `resolveTlsa` when present. Global lookup permits only
+   literal `127.0.0.1`; Resolver methods fail closed. The real-preload
+   adversarial test inventories and exercises every callback, promise, and
+   Resolver operation.
+2. Unguarded pnpm version and fallback: CLOSED. `pnpm --version` executes inside
+   the authenticated audit and is bound to an exact hashed log. Resolution
+   requires an absolute regular non-symlink pnpm CLI; no PATH fallback remains.
+   Canonical logical commands retain their exact frozen pnpm evidence while
+   executing package-declared Node CLIs directly.
+3. Run-ID traversal: CLOSED. Canonical run IDs and repeat nonces use narrow
+   schemas before filesystem access. Every evidence path is containment-checked
+   and symlink ancestors are rejected before removal or replacement. Traversal,
+   absolute, separator, stale-generation, and symlink-target preservation tests
+   pass.
+4. Nested guarded session: CLOSED. A random session key authenticates a
+   one-use parent/child handoff and an HMAC-bound nested summary. Canonical test
+   and coverage commands require nonempty nested evidence. Missing, stale,
+   tampered, and replayed handoffs fail closed.
+5. Structured child-process bypass: CLOSED. Shell APIs, shell mode, PATH
+   commands, shims, interpreters, and direct network binaries are denied and
+   counted. Structured APIs require exact absolute regular non-symlink
+   executables from the authenticated allowlist. Node CLIs come from exact
+   package manifest `bin` declarations; Electron and both installed,
+   package-owned esbuild binaries are resolved exactly.
+6. Freshness: CLOSED. Canonical, summary, version, every command, and all 20
+   attempts are independently age-checked and interval-ordered. Fresh top-level
+   evidence cannot mask stale, future, or out-of-record child evidence.
+7. Exact evidence set and symlinks: CLOSED. Audit requires exactly one
+   canonical record, one summary, 20 attempts, 21 declared run directories, and
+   each exact version/command log, with no extra file, directory, attempt, or
+   symlink. Evidence generation is replaced as a fresh directory by rename.
+8. Exact audit schemas: CLOSED. Every accepted kind (`ready`, `bind`,
+   `loopback`, `external`, `handoff`, `nested`) has exact keys and constrained
+   value domains. Bind/loopback hosts are exactly `127.0.0.1`, ports are
+   validated by kind, and malformed, extra, and spoofed values fail.
+9. Package JSON/property scanning: CLOSED. JSON is recursively parsed and
+   JavaScript object properties are parsed with Babel. Quoted, unquoted, and
+   static computed Authorization credentials plus raw body/provider response
+   properties are rejected; the real compiled output passes without false
+   positives.
+
+### Network Guard Threat Review
+
+- Only exact IPv4 loopback destinations and exact fixture binds are permitted.
+  Hostnames, `::1`, wildcard/omitted hosts, alternate 127/8 addresses, private
+  addresses, and public addresses are denied and counted.
+- The preload is first and rejects pre-existing import/require hooks. Child
+  environments cannot remove the preload, session, executable policy, or audit
+  binding.
+- Child launch authorization covers spawn, spawnSync, execFile, execFileSync,
+  fork, exec, and execSync. The allowlist is exact-path and no-shell; pnpm and
+  `.bin` shims are not trusted.
+- Nested inner and outer audits are both nonempty and cryptographically bound.
+  Absent guard readiness, an incomplete handoff pair, a reused token, malformed
+  records, or any external count rejects the run.
+
+### Coverage
+
+Frozen provider-adapter thresholds remain statements 85%, branches 80%,
+functions 85%, and lines 85%; none was lowered.
+
+| Metric | Actual | Required |
+| --- | ---: | ---: |
+| Statements | 92.05% (776/843) | 85% |
+| Branches | 86.16% (492/571) | 80% |
+| Functions | 98.06% (202/206) | 85% |
+| Lines | 94.58% (716/757) | 85% |
+
+Broad reporting aggregate: statements 85.97% (1735/2018), branches 78.83%
+(924/1172), functions 91.96% (412/448), lines 88.21% (1655/1876).
+
+### Packaging And Smoke
+
+- The guarded desktop build and compiled-output scanner both pass with zero
+  external connections.
+- Runtime provider dependencies remain bundled. `@onepix/testing` remains a
+  root-only dev dependency and is absent from desktop dependencies and packaged
+  source.
+- Fixture/test names, Authorization credential values, known key formats, raw
+  body/provider response properties, and unexpected package material are
+  rejected by contracts.
+- Live Text smoke was explicitly not run. It remains opt-in only, and skipped
+  or missing-secret smoke cannot become trusted evidence.
+
+### Deferred Ledger Triage
+
+- Task 2 boundary scan gaps: REMAINS DEFERRED IN PART. Existing concrete
+  contracts cover dynamic imports and the direct filesystem module forms, but
+  indirect Fetch alias/data-flow access is not proven. Task 17 should add
+  bounded alias analysis or document the direct-call lexical trust boundary.
+- Task 7 lstat-to-unlink window: REMAINS DEFERRED. This round hardens M5A
+  evidence deletion and atomic generation replacement, not the provider
+  snapshot store's separate replacement window. Task 17 should decide whether
+  exclusive task-directory ownership makes same-user replacement out of scope.
+- Task 14 exact-ID mismatch coverage: REMAINS DEFERRED. This round adds no
+  persisted/activation-result/Utility-active mismatch matrix. Task 17 should
+  add the focused parameterized matrix unless shared exact-ID assertions are
+  accepted as sufficient.
+- Task 15 cross-action pending coverage: REMAINS DEFERRED. Test-while-Save and
+  Save-while-Test remain unparameterized. Task 17 should add both attempts
+  against the shared pending guard.
+- Task 15 `NO_COLOR`/`FORCE_COLOR` warning: CLOSED FOR M5A CANONICAL EVIDENCE.
+  `normalizeColorEnvironment` removes only the conflicting `NO_COLOR` value
+  when nonempty `FORCE_COLOR` is present, preserves unrelated environment
+  values, and has direct contract coverage. No meaningful warning is globally
+  suppressed.
+- Task 16 force-tracked report minor: intentionally NOT FIXED in this round per
+  instruction. No other SDD scratch artifact is force-added.
+
+### Files Changed
+
+- `scripts/m5a-network-guard.mjs`
+- `scripts/run-m5a-tests.mjs`
+- `scripts/run-m5a-coverage.mjs`
+- `scripts/run-m5a-canonical.mjs`
+- `scripts/run-m5a-repeat.mjs`
+- `scripts/m5a-audit.mjs`
+- `scripts/verify-package.mjs`
+- `tests/contract/m5a-gate-runner.test.ts`
+- `tests/contract/m5a-audit.test.ts`
+- `tests/contract/m5a-package.contract.test.ts`
+- `.superpowers/sdd/2026-07-28-m5a-provider-core-openai-text/task-16-report.md`
+
+### Self-Review
+
+- All nine Critical/Important findings have focused RED evidence, implemented
+  fail-closed behavior, and final GREEN regression coverage.
+- Canonical command names, order, command hashes, version evidence, candidate
+  identity, snapshot identity, 20-attempt uniqueness, and summary hash binding
+  remain immutable.
+- All process launches added by this round use executable plus argv with
+  `shell: false`; product scripts contain no shell string, shim, or eval
+  fallback.
+- Audit rejects missing outputs, changed/dirty candidate state, command drift,
+  stale/future/out-of-order evidence, hash mismatch, extra evidence, symlinks,
+  external network attempts, and untrusted smoke.
+- Coverage scope and thresholds are unchanged; package dependencies and UI
+  behavior from Tasks 11–15 are preserved.
+
+### Concerns
+
+- One final coverage rerun intermittently failed the existing in-flight
+  cancellation assertion because the fixture observed zero requests. The same
+  test passed in an isolated guarded coverage run, and the subsequent full
+  guarded coverage run passed all 728 tests with the exact coverage values
+  above. No product change was made for this timing-only observation; Task 17
+  should watch it during the 20-run audit.

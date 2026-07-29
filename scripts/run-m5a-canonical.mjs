@@ -1,11 +1,19 @@
 import { spawn } from "node:child_process";
 import { createHash, randomUUID } from "node:crypto";
-import { mkdir, readFile, rename, rm, writeFile } from "node:fs/promises";
+import {
+  lstat,
+  mkdir,
+  mkdtemp,
+  rename,
+  rm,
+  writeFile,
+} from "node:fs/promises";
 import { arch as hostArch, platform as hostPlatform } from "node:os";
-import { dirname, join } from "node:path";
+import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
 
 import {
+  resolveNodeCliInvocation,
   resolvePnpmInvocation,
   runWithM5ANetworkAudit,
 } from "./m5a-network-guard.mjs";
@@ -34,8 +42,142 @@ export const M5A_CANONICAL_COMMANDS = Object.freeze([
   ]),
 ]);
 
+export function resolveM5ACanonicalInvocation(
+  commandIndex,
+  repositoryRoot,
+  dependencies = {},
+) {
+  const command = M5A_CANONICAL_COMMANDS[commandIndex];
+  if (command === undefined) {
+    throw new TypeError("M5A canonical command index is invalid");
+  }
+  const nodeCliInvocation = (packageName, binName, args) =>
+    dependencies.nodeCliInvocation?.(packageName, binName, args) ??
+    resolveNodeCliInvocation(packageName, binName, args, dependencies);
+  if (commandIndex === 0 || commandIndex === 1) {
+    return {
+      args: [
+        resolve(
+          repositoryRoot,
+          "scripts",
+          commandIndex === 0
+            ? "run-m5a-tests.mjs"
+            : "run-m5a-coverage.mjs",
+        ),
+      ],
+      cwd: repositoryRoot,
+      executable: dependencies.execPath ?? process.execPath,
+    };
+  }
+  if (commandIndex >= 2 && commandIndex <= 4) {
+    const invocation = nodeCliInvocation("vitest", "vitest", command[1].slice(1));
+    return { ...invocation, cwd: repositoryRoot };
+  }
+  if (commandIndex === 5) {
+    const invocation = nodeCliInvocation("electron-vite", "electron-vite", [
+      "build",
+    ]);
+    return { ...invocation, cwd: join(repositoryRoot, "apps", "desktop") };
+  }
+  const invocation = nodeCliInvocation(
+    "@playwright/test",
+    "playwright",
+    command[1].slice(1),
+  );
+  return { ...invocation, cwd: repositoryRoot };
+}
+
 function sha256(value) {
   return createHash("sha256").update(value).digest("hex");
+}
+
+const runIdPattern = /^[a-z][a-z0-9]*(?:-[a-z0-9]+){1,7}$/u;
+
+export function validateM5ARunId(runId) {
+  if (
+    typeof runId !== "string" ||
+    runId.length < 8 ||
+    runId.length > 96 ||
+    isAbsolute(runId) ||
+    !runIdPattern.test(runId)
+  ) {
+    throw new TypeError("M5A canonical run id is invalid");
+  }
+  return runId;
+}
+
+function containedPath(root, ...segments) {
+  const absoluteRoot = resolve(root);
+  const path = resolve(absoluteRoot, ...segments);
+  const child = relative(absoluteRoot, path);
+  if (
+    child === "" ||
+    child === ".." ||
+    child.startsWith(`..${sep}`) ||
+    isAbsolute(child)
+  ) {
+    throw new TypeError("M5A evidence path escapes its root");
+  }
+  return path;
+}
+
+async function assertNoSymlinkComponents(root, target) {
+  const absoluteRoot = resolve(root);
+  const absoluteTarget = resolve(target);
+  const child = relative(absoluteRoot, absoluteTarget);
+  if (
+    child === ".." ||
+    child.startsWith(`..${sep}`) ||
+    isAbsolute(child)
+  ) {
+    throw new TypeError("M5A evidence path escapes its root");
+  }
+  const paths = [
+    absoluteRoot,
+    ...child.split(sep).filter(Boolean).map((_segment, index, segments) =>
+      join(absoluteRoot, ...segments.slice(0, index + 1))),
+  ];
+  for (const path of paths) {
+    let metadata;
+    try {
+      metadata = await lstat(path);
+    } catch (error) {
+      if (error?.code === "ENOENT") return;
+      throw error;
+    }
+    if (metadata.isSymbolicLink()) {
+      throw new TypeError("M5A evidence path cannot contain symbolic links");
+    }
+  }
+}
+
+export async function resetEvidenceGeneration(evidenceRoot, localRoot) {
+  await assertNoSymlinkComponents(evidenceRoot, localRoot);
+  const parent = dirname(localRoot);
+  await mkdir(parent, { recursive: true });
+  const fresh = await mkdtemp(join(parent, ".local-generation-"));
+  const backup = join(parent, `.local-replaced-${process.pid}-${randomUUID()}`);
+  let replaced = false;
+  try {
+    try {
+      await rename(localRoot, backup);
+      replaced = true;
+    } catch (error) {
+      if (error?.code !== "ENOENT") throw error;
+    }
+    await rename(fresh, localRoot);
+    if (replaced) await rm(backup, { force: true, recursive: true });
+  } catch (error) {
+    await rm(fresh, { force: true, recursive: true });
+    if (replaced) {
+      try {
+        await rename(backup, localRoot);
+      } catch {
+        // A missing generation fails closed on the next audit.
+      }
+    }
+    throw error;
+  }
 }
 
 export function commandSha256(executable, args) {
@@ -107,18 +249,6 @@ async function defaultGit(repositoryRoot, args) {
   return result.output.trim();
 }
 
-async function defaultVersions(platform) {
-  const invocation = resolvePnpmInvocation(["--version"], { platform });
-  const result = await spawnCapture(invocation.executable, invocation.args, {
-    env: process.env,
-    forward: false,
-  });
-  if (result.exitCode !== 0) {
-    throw new Error("Unable to read pnpm version");
-  }
-  return { node: process.version, pnpm: result.output.trim() };
-}
-
 export async function writeJsonAtomic(path, value) {
   const temporary = `${path}.${process.pid}.${randomUUID()}.tmp`;
   await mkdir(dirname(path), { recursive: true });
@@ -166,12 +296,24 @@ function commandText(executable, args) {
 }
 
 export async function runM5ACanonical(options = {}, dependencies = {}) {
+  const runId = validateM5ARunId(options.runId ?? `m5a-${randomUUID()}`);
   const repositoryRoot = options.repositoryRoot ?? repositoryRootDefault;
+  const evidenceRoot = options.evidenceRoot ?? repositoryRoot;
   const platform = dependencies.platform ?? hostPlatform();
   const architecture = dependencies.architecture ?? hostArch();
   const clock = dependencies.clock ?? { now: () => new Date() };
   const git = dependencies.git ?? ((args) => defaultGit(repositoryRoot, args));
   const execute = dependencies.execute ?? spawnCapture;
+  const runNetworkAudit = dependencies.runNetworkAudit ??
+    ((run, context) => runWithM5ANetworkAudit(run, {
+      auditPath: context.auditPath,
+      env: context.env,
+      ...(dependencies.networkAudit ?? {}),
+    }));
+  const pnpmInvocation = (args) =>
+    dependencies.pnpmInvocation?.(args) ??
+    resolvePnpmInvocation(args, { ...dependencies, platform });
+
   const candidate = await git(["rev-parse", "HEAD"]);
   if (!/^[a-f0-9]{40}$/u.test(candidate)) {
     throw new Error("M5A candidate is not a full Git commit");
@@ -183,7 +325,6 @@ export async function runM5ACanonical(options = {}, dependencies = {}) {
   }
   const indexBytes = await git(["ls-files", "-s"]);
   const snapshot = safeSnapshotIdentity(indexBytes);
-  const versions = dependencies.versions?.() ?? await defaultVersions(platform);
   const repeatAttempt = options.repeatAttempt;
   if (
     repeatAttempt !== undefined &&
@@ -191,14 +332,19 @@ export async function runM5ACanonical(options = {}, dependencies = {}) {
   ) {
     throw new TypeError("M5A repeat attempt must be between 1 and 20");
   }
-  const runId = options.runId ?? `m5a-${randomUUID()}`;
-  const localRoot = join(
-    options.evidenceRoot ?? repositoryRoot,
+
+  const localRoot = containedPath(
+    evidenceRoot,
     "test-results",
     "m5a",
     candidate,
     "local",
   );
+  await assertNoSymlinkComponents(evidenceRoot, localRoot);
+  await assertNoSymlinkComponents(evidenceRoot, join(localRoot, "runs"));
+  if (repeatAttempt === undefined) {
+    await resetEvidenceGeneration(evidenceRoot, localRoot);
+  }
   const resultPath = join(
     localRoot,
     repeatAttempt === undefined
@@ -206,38 +352,93 @@ export async function runM5ACanonical(options = {}, dependencies = {}) {
       : `attempt-${String(repeatAttempt).padStart(2, "0")}.json`,
   );
   await rm(resultPath, { force: true });
-  const runDirectory = join(localRoot, "runs", runId);
+  const runsRoot = containedPath(localRoot, "runs");
+  await assertNoSymlinkComponents(evidenceRoot, runsRoot);
+  const runDirectory = containedPath(runsRoot, runId);
+  await assertNoSymlinkComponents(evidenceRoot, runDirectory);
   await rm(runDirectory, { force: true, recursive: true });
   await mkdir(runDirectory, { recursive: true });
 
   const startedAt = clock.now().toISOString();
+  const environment = normalizeColorEnvironment(
+    dependencies.env ?? process.env,
+  );
+  const versionStartedAt = clock.now().toISOString();
+  const versionInvocation = pnpmInvocation(["--version"]);
+  const { audit: versionAudit, value: versionResult } = await runNetworkAudit(
+    (env) => execute(versionInvocation.executable, versionInvocation.args, {
+      cwd: repositoryRoot,
+      env,
+      forward: false,
+    }),
+    {
+      auditPath: join(runDirectory, "version.network.jsonl"),
+      env: environment,
+      kind: "version",
+    },
+  );
+  const versionCompletedAt = clock.now().toISOString();
+  if (versionResult.exitCode !== 0) {
+    throw new Error("Unable to read guarded pnpm version");
+  }
+  const pnpmVersion = versionResult.output.trim();
+  if (!/^[0-9]+\.[0-9]+\.[0-9]+(?:-[A-Za-z0-9.-]+)?$/u.test(pnpmVersion)) {
+    throw new Error("Guarded pnpm version output is invalid");
+  }
+  const versionLogText = `$ pnpm --version\n${versionResult.output}`;
+  const versionLogName = "version.log";
+  await writeTextAtomic(join(runDirectory, versionLogName), versionLogText);
+  const versionOutputSha256 = sha256(versionLogText);
+  const versionEvidence = {
+    path: [
+      "test-results",
+      "m5a",
+      candidate,
+      "local",
+      "runs",
+      runId,
+      versionLogName,
+    ].join("/"),
+    sha256: versionOutputSha256,
+  };
+  const versionProbe = {
+    args: ["--version"],
+    commandSha256: commandSha256("pnpm", ["--version"]),
+    completedAt: versionCompletedAt,
+    executable: "pnpm",
+    exitCode: versionResult.exitCode,
+    externalConnections: versionAudit.externalConnections,
+    loopbackConnections: versionAudit.loopbackConnections,
+    nestedSessions: versionAudit.nestedSessions,
+    outputSha256: versionOutputSha256,
+    startedAt: versionStartedAt,
+  };
+
   const commands = [];
   const evidence = [];
   for (const [index, [executable, args]] of M5A_CANONICAL_COMMANDS.entries()) {
     await requireCandidate(git, candidate);
     await requireCleanWorktree(git);
     const commandStartedAt = clock.now().toISOString();
-    const invocation = resolvePnpmInvocation(args, {
-      ...dependencies,
-      platform,
-    });
-    const environment = normalizeColorEnvironment(
-      dependencies.env ?? process.env,
-    );
+    const invocation = dependencies.canonicalInvocation?.(
+      index,
+      repositoryRoot,
+    ) ?? resolveM5ACanonicalInvocation(index, repositoryRoot, dependencies);
     const auditPath = join(
       runDirectory,
       `command-${String(index + 1).padStart(2, "0")}.network.jsonl`,
     );
-    const { audit, value: result } = await runWithM5ANetworkAudit(
+    const { audit, value: result } = await runNetworkAudit(
       (env) => execute(invocation.executable, invocation.args, {
-        cwd: repositoryRoot,
+        cwd: invocation.cwd,
         env,
         forward: true,
       }),
       {
         auditPath,
+        commandIndex: index,
         env: environment,
-        ...(dependencies.networkAudit ?? {}),
+        kind: "command",
       },
     );
     const commandCompletedAt = clock.now().toISOString();
@@ -263,6 +464,7 @@ export async function runM5ACanonical(options = {}, dependencies = {}) {
       exitCode: result.exitCode,
       externalConnections: audit.externalConnections,
       loopbackConnections: audit.loopbackConnections,
+      nestedSessions: audit.nestedSessions,
       outputSha256,
       startedAt: commandStartedAt,
     });
@@ -271,6 +473,9 @@ export async function runM5ACanonical(options = {}, dependencies = {}) {
       throw new Error(
         `M5A canonical command ${index + 1} failed with exit ${result.exitCode}`,
       );
+    }
+    if (index < 2 && audit.nestedSessions < 1) {
+      throw new Error("M5A canonical test gates require nested audit evidence");
     }
     await requireCandidate(git, candidate);
     await requireCleanWorktree(git);
@@ -284,15 +489,17 @@ export async function runM5ACanonical(options = {}, dependencies = {}) {
     completedAt: clock.now().toISOString(),
     dirty: false,
     evidence,
-    nodeVersion: versions.node,
+    nodeVersion: process.version,
     platform,
-    pnpmVersion: versions.pnpm,
+    pnpmVersion,
     runId,
     safeSnapshotId: snapshot.safeSnapshotId,
     safeSnapshotSha256: snapshot.safeSnapshotSha256,
     schemaVersion: 1,
     startedAt,
     status: "PASS",
+    versionEvidence,
+    versionProbe,
     ...(repeatAttempt === undefined ? {} : { repeatAttempt }),
   };
   await requireCandidate(git, candidate);

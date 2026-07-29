@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, rm, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 
@@ -41,6 +41,7 @@ function commandRecord(index: number, runId: string) {
       exitCode: 0,
       externalConnections: 0,
       loopbackConnections: index === 0 ? 4 : 0,
+      nestedSessions: index < 2 ? 1 : 0,
       outputSha256: sha256(output),
       startedAt,
     },
@@ -59,6 +60,19 @@ async function writeAttempt(
   const commandFixtures = M5A_CANONICAL_COMMANDS.map((_entry: unknown, index: number) =>
     commandRecord(index, runId));
   const evidence = [];
+  const versionOutput = "$ pnpm --version\n11.7.0\n";
+  const versionRelativePath = [
+    "test-results",
+    "m5a",
+    candidate,
+    "local",
+    "runs",
+    runId,
+    "version.log",
+  ].join("/");
+  const versionPath = join(root, versionRelativePath);
+  await mkdir(dirname(versionPath), { recursive: true });
+  await writeFile(versionPath, versionOutput, "utf8");
   for (const [index, fixture] of commandFixtures.entries()) {
     const relativePath = [
       "test-results",
@@ -94,6 +108,22 @@ async function writeAttempt(
     schemaVersion: 1,
     startedAt,
     status: "PASS",
+    versionEvidence: {
+      path: versionRelativePath,
+      sha256: sha256(versionOutput),
+    },
+    versionProbe: {
+      args: ["--version"],
+      commandSha256: commandHash("pnpm", ["--version"]),
+      completedAt,
+      executable: "pnpm",
+      exitCode: 0,
+      externalConnections: 0,
+      loopbackConnections: 0,
+      nestedSessions: 0,
+      outputSha256: sha256(versionOutput),
+      startedAt,
+    },
     ...(attempt === undefined ? {} : { repeatAttempt: attempt }),
     ...overrides,
   };
@@ -139,6 +169,25 @@ async function writeCompleteEvidence(root: string) {
   );
   await writeFile(path, `${JSON.stringify(summary)}\n`, "utf8");
   return { path, summary };
+}
+
+async function replaceSummaryAttempt(
+  root: string,
+  attempt: number,
+  replacement: Record<string, unknown>,
+) {
+  const path = join(
+    root,
+    "test-results",
+    "m5a",
+    candidate,
+    "local",
+    "repeat-summary.json",
+  );
+  const summary = JSON.parse(await readFile(path, "utf8"));
+  summary.attempts[attempt - 1] = replacement;
+  summary.attemptSetSha256 = sha256(JSON.stringify(summary.attempts));
+  await writeFile(path, `${JSON.stringify(summary)}\n`, "utf8");
 }
 
 afterEach(async () => {
@@ -302,6 +351,130 @@ describe("M5A evidence audit", () => {
       blockers: ["M5A_CANDIDATE_DIRTY_OR_CHANGED"],
       status: "BLOCKED",
     });
+  });
+
+  it("rejects a stale attempt even when canonical and summary timestamps are fresh", async () => {
+    const root = await mkdtemp(join(tmpdir(), "onepix-m5a-stale-attempt-"));
+    roots.push(root);
+    await writeCompleteEvidence(root);
+    const staleStartedAt = "2026-07-26T00:00:00.000Z";
+    const staleCompletedAt = "2026-07-26T00:10:00.000Z";
+    const replacement = await writeAttempt(root, 7, {
+      commands: M5A_CANONICAL_COMMANDS.map((_entry: unknown, index: number) => ({
+        ...commandRecord(index, "repeat-07").command,
+        completedAt: staleCompletedAt,
+        startedAt: staleStartedAt,
+      })),
+      completedAt: staleCompletedAt,
+      startedAt: staleStartedAt,
+      versionProbe: {
+        args: ["--version"],
+        commandSha256: commandHash("pnpm", ["--version"]),
+        completedAt: staleCompletedAt,
+        executable: "pnpm",
+        exitCode: 0,
+        externalConnections: 0,
+        loopbackConnections: 0,
+        nestedSessions: 0,
+        outputSha256: sha256("$ pnpm --version\n11.7.0\n"),
+        startedAt: staleStartedAt,
+      },
+    });
+    await replaceSummaryAttempt(root, 7, replacement);
+
+    await expect(validateM5AEvidence({
+      candidate,
+      evidenceRoot: root,
+      now,
+      safeSnapshotId,
+    })).resolves.toBe("invalid");
+  });
+
+  it("rejects future and out-of-record command timestamps independently", async () => {
+    for (const [name, timestamp] of [
+      ["future", "2026-07-29T03:00:00.000Z"],
+      ["out-of-record", "2026-07-29T01:30:00.000Z"],
+    ] as const) {
+      const root = await mkdtemp(join(tmpdir(), `onepix-m5a-${name}-`));
+      roots.push(root);
+      await writeCompleteEvidence(root);
+      const commands = M5A_CANONICAL_COMMANDS.map((_entry: unknown, index: number) => ({
+        ...commandRecord(index, "canonical-unique").command,
+        ...(index === 0
+          ? { completedAt: timestamp, startedAt: timestamp }
+          : {}),
+      }));
+      await writeAttempt(root, undefined, { commands });
+      await expect(validateM5AEvidence({
+        candidate,
+        evidenceRoot: root,
+        now,
+        safeSnapshotId,
+      })).resolves.toBe("invalid");
+    }
+  });
+
+  it.each([
+    ["extra attempt", "attempt"],
+    ["unexpected file", "file"],
+    ["stale run directory", "directory"],
+  ])("rejects an exact-set violation: %s", async (_name, kind) => {
+    const root = await mkdtemp(join(tmpdir(), "onepix-m5a-exact-set-"));
+    roots.push(root);
+    await writeCompleteEvidence(root);
+    const localRoot = join(
+      root,
+      "test-results",
+      "m5a",
+      candidate,
+      "local",
+    );
+    if (kind === "attempt") {
+      await writeFile(join(localRoot, "attempt-21.json"), "{}\n", "utf8");
+    } else if (kind === "file") {
+      await writeFile(join(localRoot, "unexpected.txt"), "stale\n", "utf8");
+    } else {
+      await mkdir(join(localRoot, "runs", "stale-run"));
+    }
+    await expect(validateM5AEvidence({
+      candidate,
+      evidenceRoot: root,
+      now,
+      safeSnapshotId,
+    })).resolves.toBe("invalid");
+  });
+
+  it("rejects symlinked evidence roots and candidate-local ancestors", async () => {
+    const target = await mkdtemp(join(tmpdir(), "onepix-m5a-link-target-"));
+    const root = await mkdtemp(join(tmpdir(), "onepix-m5a-link-root-"));
+    roots.push(target, root);
+    await writeCompleteEvidence(target);
+    const linkedRoot = join(root, "linked-evidence");
+    await symlink(target, linkedRoot);
+    await expect(validateM5AEvidence({
+      candidate,
+      evidenceRoot: linkedRoot,
+      now,
+      safeSnapshotId,
+    })).resolves.toBe("invalid");
+
+    const candidateRoot = join(
+      root,
+      "test-results",
+      "m5a",
+      candidate,
+    );
+    await mkdir(candidateRoot, { recursive: true });
+    await symlink(
+      join(target, "test-results", "m5a", candidate, "local"),
+      join(candidateRoot, "local"),
+    );
+    await expect(validateM5AEvidence({
+      candidate,
+      evidenceRoot: root,
+      now,
+      safeSnapshotId,
+    })).resolves.toBe("invalid");
   });
 
   it("fails closed when package output is absent or contains provider test capability", async () => {

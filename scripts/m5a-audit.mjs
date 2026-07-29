@@ -1,7 +1,7 @@
 import { spawn } from "node:child_process";
 import { createHash } from "node:crypto";
 import { lstat, readFile, readdir } from "node:fs/promises";
-import { dirname, join, relative } from "node:path";
+import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
 
 import {
@@ -9,6 +9,7 @@ import {
   canonicalCommandSetSha256,
   commandSha256,
   safeSnapshotIdentity,
+  validateM5ARunId,
 } from "./run-m5a-canonical.mjs";
 
 const repositoryRootDefault = dirname(dirname(fileURLToPath(import.meta.url)));
@@ -33,6 +34,76 @@ function exactKeys(value, expected) {
 
 function validTimestamp(value) {
   return typeof value === "string" && Number.isFinite(Date.parse(value));
+}
+
+function assertFreshInterval(startedAt, completedAt, now) {
+  if (!validTimestamp(startedAt) || !validTimestamp(completedAt)) {
+    throw new Error("M5A evidence timestamp is invalid");
+  }
+  const started = Date.parse(startedAt);
+  const completed = Date.parse(completedAt);
+  const current = now.getTime();
+  if (
+    completed < started ||
+    started > current + 5 * 60 * 1_000 ||
+    completed > current + 5 * 60 * 1_000 ||
+    current - started > maxEvidenceAgeMs ||
+    current - completed > maxEvidenceAgeMs
+  ) {
+    throw new Error("M5A evidence timestamp is stale or out of order");
+  }
+  return { completed, started };
+}
+
+async function assertNoSymlinkAncestors(root, target) {
+  const absoluteRoot = resolve(root);
+  const absoluteTarget = resolve(target);
+  const child = relative(absoluteRoot, absoluteTarget);
+  if (
+    child === ".." ||
+    child.startsWith(`..${sep}`) ||
+    isAbsolute(child)
+  ) {
+    throw new Error("M5A evidence path escapes its root");
+  }
+  const paths = [
+    absoluteRoot,
+    ...child.split(sep).filter(Boolean).map((_segment, index, segments) =>
+      join(absoluteRoot, ...segments.slice(0, index + 1))),
+  ];
+  for (const path of paths) {
+    const metadata = await lstat(path);
+    if (metadata.isSymbolicLink() || !metadata.isDirectory()) {
+      throw new Error("M5A evidence ancestor is invalid");
+    }
+  }
+}
+
+async function collectEvidenceTree(root, directory, tree = {
+  directories: [],
+  files: [],
+}) {
+  const entries = await readdir(directory, { withFileTypes: true });
+  for (const entry of entries) {
+    const path = join(directory, entry.name);
+    const metadata = await lstat(path);
+    if (metadata.isSymbolicLink()) {
+      throw new Error("M5A evidence cannot contain symbolic links");
+    }
+    const relativePath = relative(root, path).replaceAll("\\", "/");
+    if (metadata.isDirectory()) {
+      tree.directories.push(relativePath);
+      await collectEvidenceTree(root, path, tree);
+    } else if (metadata.isFile() && metadata.size <= maxFileBytes) {
+      tree.files.push({ path, relativePath });
+    } else {
+      throw new Error("M5A evidence file is invalid");
+    }
+    if (tree.files.length + tree.directories.length > maxFiles) {
+      throw new Error("M5A evidence contains too many entries");
+    }
+  }
+  return tree;
 }
 
 async function collectFiles(root, directory = root, files = []) {
@@ -67,8 +138,7 @@ async function collectFiles(root, directory = root, files = []) {
 }
 
 function uniqueFile(files, expected) {
-  const matches = files.filter(({ relativePath }) =>
-    relativePath === expected || relativePath.endsWith(`/${expected}`));
+  const matches = files.filter(({ relativePath }) => relativePath === expected);
   if (matches.length !== 1) {
     throw new Error(`Expected one M5A evidence file for ${expected}`);
   }
@@ -101,6 +171,8 @@ function canonicalKeys(repeat) {
     "schemaVersion",
     "startedAt",
     "status",
+    "versionEvidence",
+    "versionProbe",
     ...(repeat ? ["repeatAttempt"] : []),
   ];
 }
@@ -110,9 +182,16 @@ async function validateCanonicalRecord({
   candidate,
   expectedAttempt,
   files,
+  now,
   safeSnapshotId,
 }) {
   const record = JSON.parse(bytes.toString("utf8"));
+  validateM5ARunId(record.runId);
+  const recordTime = assertFreshInterval(
+    record.startedAt,
+    record.completedAt,
+    now,
+  );
   if (
     !exactKeys(record, canonicalKeys(expectedAttempt !== undefined)) ||
     record.schemaVersion !== 1 ||
@@ -124,15 +203,11 @@ async function validateCanonicalRecord({
     !sha256Pattern.test(record.safeSnapshotSha256) ||
     record.safeSnapshotId !== `m5a_safe_snapshot_${record.safeSnapshotSha256}` ||
     (expectedAttempt !== undefined && record.repeatAttempt !== expectedAttempt) ||
-    typeof record.runId !== "string" ||
-    !/^[A-Za-z0-9._-]{8,160}$/u.test(record.runId) ||
     typeof record.architecture !== "string" ||
     typeof record.platform !== "string" ||
     typeof record.nodeVersion !== "string" ||
     typeof record.pnpmVersion !== "string" ||
-    !validTimestamp(record.startedAt) ||
-    !validTimestamp(record.completedAt) ||
-    Date.parse(record.completedAt) < Date.parse(record.startedAt) ||
+    !/^[0-9]+\.[0-9]+\.[0-9]+(?:-[A-Za-z0-9.-]+)?$/u.test(record.pnpmVersion) ||
     !Array.isArray(record.commands) ||
     !Array.isArray(record.evidence) ||
     record.commands.length !== M5A_CANONICAL_COMMANDS.length ||
@@ -140,9 +215,76 @@ async function validateCanonicalRecord({
   ) {
     throw new Error("M5A canonical evidence is invalid");
   }
+  const version = record.versionProbe;
+  const versionTime = assertFreshInterval(
+    version?.startedAt,
+    version?.completedAt,
+    now,
+  );
+  if (
+    !exactKeys(version, [
+      "args",
+      "commandSha256",
+      "completedAt",
+      "executable",
+      "exitCode",
+      "externalConnections",
+      "loopbackConnections",
+      "nestedSessions",
+      "outputSha256",
+      "startedAt",
+    ]) ||
+    version.executable !== "pnpm" ||
+    JSON.stringify(version.args) !== JSON.stringify(["--version"]) ||
+    version.commandSha256 !== commandSha256("pnpm", ["--version"]) ||
+    version.exitCode !== 0 ||
+    version.externalConnections !== 0 ||
+    !Number.isSafeInteger(version.loopbackConnections) ||
+    version.loopbackConnections < 0 ||
+    !Number.isSafeInteger(version.nestedSessions) ||
+    version.nestedSessions < 0 ||
+    !sha256Pattern.test(version.outputSha256) ||
+    versionTime.started < recordTime.started ||
+    versionTime.completed > recordTime.completed
+  ) {
+    throw new Error("M5A pnpm version evidence is invalid");
+  }
+  const expectedVersionPath = [
+    "test-results",
+    "m5a",
+    candidate,
+    "local",
+    "runs",
+    record.runId,
+    "version.log",
+  ].join("/");
+  if (
+    !exactKeys(record.versionEvidence, ["path", "sha256"]) ||
+    record.versionEvidence.path !== expectedVersionPath ||
+    record.versionEvidence.sha256 !== version.outputSha256
+  ) {
+    throw new Error("M5A pnpm version output binding is invalid");
+  }
+  const versionOutput = await regularBytes(
+    uniqueFile(files, expectedVersionPath),
+  );
+  if (sha256(versionOutput) !== version.outputSha256) {
+    throw new Error("M5A pnpm version output hash mismatch");
+  }
+  if (
+    versionOutput.toString("utf8") !==
+      `$ pnpm --version\n${record.pnpmVersion}\n`
+  ) {
+    throw new Error("M5A pnpm version output is invalid");
+  }
   const commandOutputHashes = [];
   for (const [index, [executable, args]] of M5A_CANONICAL_COMMANDS.entries()) {
     const command = record.commands[index];
+    const commandTime = assertFreshInterval(
+      command?.startedAt,
+      command?.completedAt,
+      now,
+    );
     if (
       !exactKeys(command, [
         "args",
@@ -152,6 +294,7 @@ async function validateCanonicalRecord({
         "exitCode",
         "externalConnections",
         "loopbackConnections",
+        "nestedSessions",
         "outputSha256",
         "startedAt",
       ]) ||
@@ -162,10 +305,12 @@ async function validateCanonicalRecord({
       command.externalConnections !== 0 ||
       !Number.isSafeInteger(command.loopbackConnections) ||
       command.loopbackConnections < 0 ||
+      !Number.isSafeInteger(command.nestedSessions) ||
+      command.nestedSessions < 0 ||
+      (index < 2 && command.nestedSessions < 1) ||
       !sha256Pattern.test(command.outputSha256) ||
-      !validTimestamp(command.startedAt) ||
-      !validTimestamp(command.completedAt) ||
-      Date.parse(command.completedAt) < Date.parse(command.startedAt)
+      commandTime.started < recordTime.started ||
+      commandTime.completed > recordTime.completed
     ) {
       throw new Error(`M5A command ${index + 1} evidence is invalid`);
     }
@@ -198,6 +343,7 @@ async function validateCanonicalRecord({
     completedAt: record.completedAt,
     evidenceSha256: sha256(bytes),
     runId: record.runId,
+    startedAt: record.startedAt,
   };
 }
 
@@ -205,9 +351,15 @@ async function validateRepeatSummary({
   bytes,
   candidate,
   files,
+  now,
   safeSnapshotId,
 }) {
   const summary = JSON.parse(bytes.toString("utf8"));
+  const summaryTime = assertFreshInterval(
+    summary.startedAt,
+    summary.completedAt,
+    now,
+  );
   if (
     !exactKeys(summary, [
       "attemptSetSha256",
@@ -221,9 +373,6 @@ async function validateRepeatSummary({
     summary.schemaVersion !== 1 ||
     summary.candidate !== candidate ||
     summary.status !== "PASS" ||
-    !validTimestamp(summary.startedAt) ||
-    !validTimestamp(summary.completedAt) ||
-    Date.parse(summary.completedAt) < Date.parse(summary.startedAt) ||
     !Array.isArray(summary.attempts) ||
     summary.attempts.length !== 20 ||
     summary.attemptSetSha256 !== sha256(JSON.stringify(summary.attempts))
@@ -269,6 +418,7 @@ async function validateRepeatSummary({
       candidate,
       expectedAttempt,
       files,
+      now,
       safeSnapshotId,
     });
     if (
@@ -278,6 +428,12 @@ async function validateRepeatSummary({
         JSON.stringify(entry.commandOutputHashes)
     ) {
       throw new Error("M5A repeat attempt hash binding is invalid");
+    }
+    if (
+      Date.parse(attempt.startedAt) < summaryTime.started ||
+      Date.parse(attempt.completedAt) > summaryTime.completed
+    ) {
+      throw new Error("M5A repeat attempt timestamp is out of order");
     }
   }
   return summary;
@@ -289,18 +445,25 @@ export async function validateM5AEvidence(options) {
     const { candidate, evidenceRoot, safeSnapshotId } = options;
     if (!candidatePattern.test(candidate)) return "invalid";
     const prefix = `test-results/m5a/${candidate}/local`;
-    const files = await collectFiles(
-      evidenceRoot,
-      join(evidenceRoot, ...prefix.split("/")),
-    );
+    const localRoot = join(evidenceRoot, ...prefix.split("/"));
+    try {
+      await assertNoSymlinkAncestors(evidenceRoot, localRoot);
+    } catch (error) {
+      if (error?.code === "ENOENT") return "missing";
+      throw error;
+    }
+    const tree = await collectEvidenceTree(evidenceRoot, localRoot);
+    const files = tree.files;
     const canonicalPath = uniqueFile(files, `${prefix}/canonical.json`);
     const summaryPath = uniqueFile(files, `${prefix}/repeat-summary.json`);
     topLevelEvidencePresent = true;
+    const now = options.now instanceof Date ? options.now : new Date();
     const canonicalBytes = await regularBytes(canonicalPath);
     const canonical = await validateCanonicalRecord({
       bytes: canonicalBytes,
       candidate,
       files,
+      now,
       safeSnapshotId,
     });
     const summaryBytes = await regularBytes(summaryPath);
@@ -308,18 +471,38 @@ export async function validateM5AEvidence(options) {
       bytes: summaryBytes,
       candidate,
       files,
+      now,
       safeSnapshotId,
     });
-    const latest = Math.max(
-      Date.parse(canonical.completedAt),
-      Date.parse(summary.completedAt),
-    );
-    const now = options.now instanceof Date ? options.now : new Date();
+
+    const runIds = [
+      canonical.runId,
+      ...summary.attempts.map(({ runId }) => runId),
+    ];
+    const expectedFiles = new Set([
+      `${prefix}/canonical.json`,
+      `${prefix}/repeat-summary.json`,
+      ...Array.from({ length: 20 }, (_value, index) =>
+        `${prefix}/attempt-${String(index + 1).padStart(2, "0")}.json`),
+    ]);
+    const expectedDirectories = new Set([`${prefix}/runs`]);
+    for (const runId of runIds) {
+      const runPrefix = `${prefix}/runs/${runId}`;
+      expectedDirectories.add(runPrefix);
+      expectedFiles.add(`${runPrefix}/version.log`);
+      for (let index = 1; index <= M5A_CANONICAL_COMMANDS.length; index += 1) {
+        expectedFiles.add(
+          `${runPrefix}/command-${String(index).padStart(2, "0")}.log`,
+        );
+      }
+    }
     if (
-      latest > now.getTime() + 5 * 60 * 1_000 ||
-      now.getTime() - latest > maxEvidenceAgeMs
+      files.length !== expectedFiles.size ||
+      tree.directories.length !== expectedDirectories.size ||
+      files.some(({ relativePath }) => !expectedFiles.has(relativePath)) ||
+      tree.directories.some((path) => !expectedDirectories.has(path))
     ) {
-      return "invalid";
+      throw new Error("M5A evidence set is not exact");
     }
     return "pass";
   } catch (error) {

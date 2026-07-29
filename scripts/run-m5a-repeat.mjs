@@ -4,7 +4,11 @@ import { readFile, rm } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 
-import { writeJsonAtomic } from "./run-m5a-canonical.mjs";
+import {
+  resetEvidenceGeneration,
+  validateM5ARunId,
+  writeJsonAtomic,
+} from "./run-m5a-canonical.mjs";
 
 const repositoryRootDefault = dirname(dirname(fileURLToPath(import.meta.url)));
 
@@ -109,6 +113,10 @@ export async function runM5ARepeat(dependencies = {}) {
     throw new Error("M5A repeat candidate is not a full Git commit");
   }
   await requireCandidate(git, candidate);
+  const nonce = dependencies.nonce ?? String(Date.now());
+  if (!/^[a-z0-9]{8,32}$/u.test(nonce)) {
+    throw new TypeError("M5A repeat nonce is invalid");
+  }
   const localRoot = join(
     dependencies.evidenceRoot ?? repositoryRoot,
     "test-results",
@@ -116,16 +124,22 @@ export async function runM5ARepeat(dependencies = {}) {
     candidate,
     "local",
   );
+  await resetEvidenceGeneration(
+    dependencies.evidenceRoot ?? repositoryRoot,
+    localRoot,
+  );
   const summaryPath = join(localRoot, "repeat-summary.json");
   await rm(summaryPath, { force: true });
   const attempts = [];
   const startedAt = (dependencies.now?.() ?? new Date()).toISOString();
-  const nonce = dependencies.nonce ?? String(Date.now());
   for (let attempt = 1; attempt <= M5A_REPEAT_ATTEMPTS; attempt += 1) {
     await requireCandidate(git, candidate);
     const path = join(
       localRoot,
       `attempt-${String(attempt).padStart(2, "0")}.json`,
+    );
+    validateM5ARunId(
+      `repeat-${String(attempt).padStart(2, "0")}-${nonce}`,
     );
     await rm(path, { force: true });
     const result = await (

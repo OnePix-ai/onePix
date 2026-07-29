@@ -45,6 +45,10 @@ const AUTHORIZATION_VALUE =
   /(?:["'`]authorization\s*:\s*(?:basic|bearer)\s+[A-Za-z0-9._~+/=-]{4,}|authorization\s*=\s*["'`]\s*(?:basic|bearer)\s+[A-Za-z0-9._~+/=-]{4,})/iu;
 const KNOWN_PROVIDER_KEY =
   /(?:sk-(?:proj-)?[A-Za-z0-9_-]{20,}|AIzaSy[A-Za-z0-9_-]{24,}|(?:AKIA|ASIA)[A-Z0-9]{16})/u;
+const SENSITIVE_RAW_PROPERTY = new Set([
+  "rawbody",
+  "rawproviderresponse",
+]);
 const EXPECTED_APP_METADATA = Object.freeze({
   main: "out/main/index.js",
   name: "@onepix/desktop",
@@ -291,6 +295,116 @@ export function assertNoProviderTestMaterial(path, bytes) {
   }
   if (KNOWN_PROVIDER_KEY.test(source)) {
     throw new Error(`${normalizedPath}: forbidden packaged provider key value`);
+  }
+  assertNoSensitiveProviderProperties(normalizedPath, source);
+}
+
+function normalizedPropertyName(value) {
+  return typeof value === "string"
+    ? value.replaceAll(/[_-]/gu, "").toLowerCase()
+    : undefined;
+}
+
+function staticPropertyName(node) {
+  if (node?.type === "Identifier" && node.computed !== true) {
+    return node.name;
+  }
+  if (node?.type === "StringLiteral") return node.value;
+  if (
+    node?.type === "TemplateLiteral" &&
+    node.expressions.length === 0 &&
+    node.quasis.length === 1
+  ) {
+    return node.quasis[0].value.cooked;
+  }
+  return undefined;
+}
+
+function staticStringValue(node) {
+  if (node?.type === "StringLiteral") return node.value;
+  if (
+    node?.type === "TemplateLiteral" &&
+    node.expressions.length === 0 &&
+    node.quasis.length === 1
+  ) {
+    return node.quasis[0].value.cooked;
+  }
+  return undefined;
+}
+
+function assertSafeProperty(name, value, path) {
+  const normalized = normalizedPropertyName(name);
+  if (SENSITIVE_RAW_PROPERTY.has(normalized)) {
+    throw new Error(`${path}: forbidden packaged provider response property`);
+  }
+  if (
+    normalized === "authorization" &&
+    typeof value === "string" &&
+    /^(?:basic|bearer)\s+[A-Za-z0-9._~+/=-]{4,}$/iu.test(value.trim())
+  ) {
+    throw new Error(`${path}: forbidden packaged Authorization credential value`);
+  }
+}
+
+function inspectJsonProperties(value, path) {
+  if (Array.isArray(value)) {
+    for (const item of value) inspectJsonProperties(item, path);
+    return;
+  }
+  if (value === null || typeof value !== "object") return;
+  for (const [name, child] of Object.entries(value)) {
+    assertSafeProperty(name, typeof child === "string" ? child : undefined, path);
+    inspectJsonProperties(child, path);
+  }
+}
+
+function assertNoSensitiveProviderProperties(path, source) {
+  let json;
+  let parsedJson = false;
+  try {
+    json = JSON.parse(source);
+    parsedJson = true;
+  } catch (error) {
+    if (/\.json$/iu.test(path)) throw error;
+  }
+  if (parsedJson) {
+    inspectJsonProperties(json, path);
+    return;
+  }
+  if (!/\.(?:c|m)?js$/iu.test(path)) return;
+  const parsed = parseJavaScript(source, {
+    attachComment: false,
+    sourceType: "unambiguous",
+  });
+  const pending = [parsed.program];
+  while (pending.length > 0) {
+    const node = pending.pop();
+    if (
+      node.type === "ObjectProperty" ||
+      node.type === "ObjectMethod"
+    ) {
+      const key = node.computed === true
+        ? staticPropertyName(node.key)
+        : node.key.type === "Identifier"
+          ? node.key.name
+          : staticPropertyName(node.key);
+      assertSafeProperty(
+        key,
+        node.type === "ObjectProperty"
+          ? staticStringValue(node.value)
+          : undefined,
+        path,
+      );
+    }
+    for (const value of Object.values(node)) {
+      if (Array.isArray(value)) {
+        for (const child of value) {
+          if (child?.type !== undefined) pending.push(child);
+        }
+      } else if (value?.type !== undefined) {
+        pending.push(value);
+      }
+    }
   }
 }
 
