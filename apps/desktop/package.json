@@ -20,6 +20,7 @@
     "@onepix/model-ports": "workspace:*",
     "@onepix/persistence": "workspace:*",
     "@onepix/pipelines": "workspace:*",
+    "@onepix/provider-adapters": "workspace:*",
     "@onepix/resources": "workspace:*",
     "lucide-react": "1.24.0",
     "pngjs": "7.0.0",

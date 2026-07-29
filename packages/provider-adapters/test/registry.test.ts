@@ -334,6 +334,25 @@ describe("ImmutableProviderRegistrySnapshot", () => {
   });
 });
 
+describe("ProviderRegistryManager restore", () => {
+  it("leases a reconstructed old snapshot without replacing the current Registry", () => {
+    const first = build(snapshot([model()], {}, 1));
+    const secondModel = model({ model_id: "model-b" });
+    const second = build(snapshot([secondModel], {}, 2));
+    const restored = build(first.snapshot);
+    const manager = new ProviderRegistryManager(first);
+    manager.activate(second);
+
+    const lease = manager.restore(restored);
+    expect(lease.snapshot_id).toBe(first.snapshot_id);
+    const current = manager.retainCurrent();
+    expect(current.snapshot_id).toBe(second.snapshot_id);
+    current.release();
+    lease.release();
+    expect(() => restored.retain()).toThrow("Provider registry is unavailable");
+  });
+});
+
 describe("ProviderRegistryManager", () => {
   it("pins old leases while swapping new tasks to the candidate snapshot", () => {
     const first = model();

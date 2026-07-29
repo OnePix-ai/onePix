@@ -99,6 +99,7 @@ import {
 } from "./provider-credential-bridge-host.js";
 import { migrateLegacyProviderSettings } from "./provider-settings-migration.js";
 import { PersistentProviderSettingsService } from "./provider-settings-service.js";
+import { ProviderUtilityClient } from "./provider-utility-client.js";
 import { UtilitySupervisor } from "./utility-supervisor.js";
 import { createNavigationRestoreController } from "./navigation-restore.js";
 import { createLogger } from "../shared/logging.js";
@@ -148,6 +149,7 @@ interface DesktopOwnership {
   ipc: ReturnType<typeof registerIpcHandlers> | undefined;
   playbackAccess: PlaybackAccessController | undefined;
   previewAccess: PreviewAccessController | undefined;
+  providerUtility: ProviderUtilityClient | undefined;
   protocols: ProtocolRegistration | undefined;
   renderBridge: MainRenderBridge | undefined;
   renderSubscription: (() => void) | undefined;
@@ -163,6 +165,7 @@ const ownership: DesktopOwnership = {
   ipc: undefined,
   playbackAccess: undefined,
   previewAccess: undefined,
+  providerUtility: undefined,
   protocols: undefined,
   renderBridge: undefined,
   renderSubscription: undefined,
@@ -312,6 +315,24 @@ async function bootstrap(): Promise<void> {
     ),
     () => `credential_${randomUUID().replaceAll("-", "").slice(0, 26)}`,
   );
+  const ordinarySettings = new PersistentSettingsService(
+    createAtomicFileAdapter(userDataRoot, "settings.json"),
+  );
+  const providerSettings = await PersistentProviderSettingsService.create({
+    createSnapshot: createProviderConfigSnapshot,
+    credentials: providerCredentials,
+    file: createAtomicFileAdapter(userDataRoot, "providers.json"),
+    nextPreparedSettingsId: () =>
+      `prepared_provider_settings_${randomUUID()}`,
+    nextProfileId: () =>
+      `provider_profile_${randomUUID().replaceAll("-", "").slice(0, 26)}`,
+  });
+  await migrateLegacyProviderSettings({
+    credentials: providerCredentials,
+    legacyCredentials: legacyCredentialService,
+    ordinarySettings,
+    providers: providerSettings,
+  });
   const supervisor = new UtilitySupervisor({
     clock: { now: () => new Date() },
     createChild: () =>
@@ -360,11 +381,36 @@ async function bootstrap(): Promise<void> {
       ownership.credentialBridgeHost = undefined;
       host?.dispose();
     });
+  const providerUtility = new ProviderUtilityClient({
+    clock: { now: () => new Date() },
+    currentSnapshot: () => providerSettings.current(),
+    nextRequestId: () =>
+      `provider_request_${randomUUID().replaceAll("-", "").slice(0, 26)}`,
+    requestTimeoutMs: 5_000,
+    supervisor: {
+      onGenerationDisposed: (listener) =>
+        supervisor.onGenerationDisposed(listener),
+      onGenerationReady: (listener) => supervisor.onGenerationReady(listener),
+      request: (command) => supervisor.request(command),
+      restart() {
+        if (!supervisor.crashCurrentChild()) {
+          throw new Error("Utility restart failed");
+        }
+      },
+      subscribe: (listener) => supervisor.subscribe(listener),
+    },
+    timer: {
+      clearTimeout: (handle) => clearTimeout(handle as NodeJS.Timeout),
+      setTimeout: (callback, delayMs) => setTimeout(callback, delayMs),
+    },
+  });
+  ownership.providerUtility = providerUtility;
   supervisor.start();
   if (supervisor.state === "failed") {
     throw new Error("Utility startup failed");
   }
   await waitForUtilityReady(supervisor, 5_000);
+  await providerUtility.waitUntilReady(providerSettings.current().snapshot_id);
 
   const renderGrantRegistry = new RenderGrantRegistry();
   const templateLoader = new ImmutableTemplateBundleLoader(resourcesRoot);
@@ -441,24 +487,6 @@ async function bootstrap(): Promise<void> {
   }
 
   const ipcAdapter = new ElectronIpcMainAdapter(ipcMain);
-  const ordinarySettings = new PersistentSettingsService(
-    createAtomicFileAdapter(userDataRoot, "settings.json"),
-  );
-  const providerSettings = await PersistentProviderSettingsService.create({
-    createSnapshot: createProviderConfigSnapshot,
-    credentials: providerCredentials,
-    file: createAtomicFileAdapter(userDataRoot, "providers.json"),
-    nextPreparedSettingsId: () =>
-      `prepared_provider_settings_${randomUUID()}`,
-    nextProfileId: () =>
-      `provider_profile_${randomUUID().replaceAll("-", "").slice(0, 26)}`,
-  });
-  await migrateLegacyProviderSettings({
-    credentials: providerCredentials,
-    legacyCredentials: legacyCredentialService,
-    ordinarySettings,
-    providers: providerSettings,
-  });
   const ipcDependencies: IpcHandlerDependencies = {
     appOrigin: trustedAppOrigin,
     clock: { now: () => new Date() },
@@ -497,7 +525,11 @@ async function bootstrap(): Promise<void> {
           subscribe: (listener) => supervisor.subscribe(listener),
         }
       : supervisor,
-    utilityHealth: { isReady: () => supervisor.isReady() },
+    utilityHealth: {
+      isReady: () =>
+        supervisor.isReady() &&
+        providerUtility.isReady(providerSettings.current().snapshot_id),
+    },
   };
   ownership.ipc = registerIpcHandlers(ipcDependencies);
   if (e2eMode) {
@@ -541,6 +573,14 @@ async function shutdownDesktop(): Promise<void> {
     ipc?.dispose();
   } catch {
     logger.error("desktop.ipc_cleanup_failed");
+  }
+
+  const providerUtility = ownership.providerUtility;
+  ownership.providerUtility = undefined;
+  try {
+    providerUtility?.dispose();
+  } catch {
+    logger.error("provider.utility_cleanup_failed");
   }
 
   const previewAccess = ownership.previewAccess;

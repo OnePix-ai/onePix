@@ -10,6 +10,7 @@ import {
   type TaskId,
   type TaskRunV1,
 } from "@onepix/domain";
+import { createProviderConfigSnapshot } from "@onepix/provider-adapters";
 import type { TaskCoordinator } from "@onepix/application";
 import { describe, expect, it } from "vitest";
 
@@ -100,6 +101,116 @@ describe("createUtilityRuntime", () => {
     timestamp: "2026-07-11T12:00:00.000Z",
     type: "utility.shutdown" as const,
   };
+  const providerSnapshot = createProviderConfigSnapshot({
+    defaults: {},
+    profiles: [],
+    revision: 1,
+    schema_version: 1,
+  });
+
+  it("routes Provider controls, rejects duplicate IDs, and emits sanitized strict events", async () => {
+    const port = new FakeUtilityPort();
+    const calls: string[] = [];
+    createUtilityRuntime(port, clock, {
+      providerHost: {
+        activatePrepared: async (preparedId) => {
+          calls.push(`activate:${preparedId}`);
+          return { snapshot_id: providerSnapshot.snapshot_id };
+        },
+        applyStartupSnapshot: async () => ({ snapshot_id: providerSnapshot.snapshot_id }),
+        discardPrepared: async (preparedId) => {
+          calls.push(`discard:${preparedId}`);
+        },
+        prepareSnapshot: async (snapshot) => {
+          calls.push(`prepare:${snapshot.snapshot_id}`);
+          return {
+            prepared_id: "provider_prepared_01j00000000000000000000000",
+            snapshot_id: snapshot.snapshot_id,
+          };
+        },
+        testConnection: async () => {
+          throw Object.assign(
+            new Error("secret body at /private/provider https://fixture.example/v1/models"),
+            { code: "AUTHENTICATION_FAILED" },
+          );
+        },
+      },
+    });
+    port.emit({
+      request_id: "provider_request_01j00000000000000000000000",
+      schema_version: 1,
+      snapshot: providerSnapshot,
+      timestamp: "2026-07-29T00:00:00.000Z",
+      type: "provider.prepare",
+    });
+    await settleBackground();
+    expect(port.posted.at(-1)).toMatchObject({
+      prepared_id: "provider_prepared_01j00000000000000000000000",
+      snapshot_id: providerSnapshot.snapshot_id,
+      type: "provider.prepared",
+    });
+
+    port.emit({
+      profile_id: "provider_profile_01j00000000000000000000000",
+      request_id: "provider_request_01j00000000000000000000001",
+      schema_version: 1,
+      timestamp: "2026-07-29T00:00:00.000Z",
+      type: "provider.test",
+    });
+    await settleBackground();
+    expect(port.posted.at(-1)).toMatchObject({
+      error: { code: "AUTHENTICATION_FAILED", message: "Provider operation failed" },
+      type: "provider.failed",
+    });
+    expect(JSON.stringify(port.posted.at(-1))).not.toMatch(
+      /secret body|private\/provider|fixture\.example/iu,
+    );
+
+    port.emit({
+      request_id: "provider_request_01j00000000000000000000000",
+      schema_version: 1,
+      snapshot: providerSnapshot,
+      timestamp: "2026-07-29T00:00:00.000Z",
+      type: "provider.prepare",
+    });
+    await settleBackground();
+    expect(port.posted.at(-1)).toMatchObject({
+      error: { code: "DUPLICATE_REQUEST", message: "Provider operation failed" },
+      type: "provider.failed",
+    });
+    expect(calls).toHaveLength(1);
+    expect(port.posted.every((event) => utilityEventSchema.safeParse(event).success)).toBe(true);
+  });
+
+  it("turns a digest-mismatched safe snapshot into a sanitized Provider failure", async () => {
+    const port = new FakeUtilityPort();
+    createUtilityRuntime(port, clock, {
+      providerHost: {
+        activatePrepared: async () => ({ snapshot_id: providerSnapshot.snapshot_id }),
+        applyStartupSnapshot: async () => ({ snapshot_id: providerSnapshot.snapshot_id }),
+        discardPrepared: async () => undefined,
+        prepareSnapshot: async () => {
+          throw Object.assign(new Error("digest mismatch /private/path"), {
+            code: "CONFIG_INVALID",
+          });
+        },
+        testConnection: async () => ({ model_id: "unused", provider_id: "unused" }),
+      },
+    });
+    port.emit({
+      request_id: "provider_request_01j00000000000000000000002",
+      schema_version: 1,
+      snapshot: { ...providerSnapshot, snapshot_id: `provider_snapshot_${"f".repeat(64)}` },
+      timestamp: "2026-07-29T00:00:00.000Z",
+      type: "provider.prepare",
+    });
+    await settleBackground();
+    expect(port.posted.at(-1)).toMatchObject({
+      error: { code: "CONFIG_INVALID", message: "Provider operation failed" },
+      type: "provider.failed",
+    });
+    expect(JSON.stringify(port.posted.at(-1))).not.toContain("/private/path");
+  });
 
   it("attaches exactly one credential bridge port and disposes its client with runtime ownership", () => {
     const port = new FakeUtilityPort();

@@ -40,9 +40,15 @@ export {
   type RenderRequestedPayload,
 } from "./render-bridge.js";
 export {
+  preparedProviderRegistryIdSchema,
   utilityCommandSchema,
   utilityEventSchema,
   utilityStartupRequestId,
+  type PreparedProviderRegistry,
+  type ProviderActivationResult,
+  type ProviderConnectionTestResult,
+  type ProviderUtilityClient,
+  type ProviderUtilityControl,
   type UtilityCommand,
   type UtilityEvent,
 } from "./utility.js";

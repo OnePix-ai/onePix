@@ -2,6 +2,7 @@ import {
   utilityCommandSchema,
   utilityEventSchema,
   utilityStartupRequestId,
+  type ProviderUtilityControl,
   type UtilityCommand,
   type UtilityEvent,
 } from "@onepix/contracts";
@@ -26,6 +27,7 @@ import {
   type TaskId,
   type TaskRunV1,
 } from "@onepix/domain";
+import type { ProviderConfigSnapshot } from "@onepix/model-ports";
 import { m3Limits } from "@onepix/media";
 
 import type { UtilityBridgeMessagePort } from "./media/preview-service.js";
@@ -62,6 +64,9 @@ export interface UtilityRuntimeOptions {
       input: RenderUseCaseRequest,
       signal: AbortSignal,
     ): Promise<PreviewRef>;
+  };
+  providerHost?: ProviderUtilityControl & {
+    dispose?(): void;
   };
   renderBridge?: {
     attach(command: UtilityCommand, port: UtilityBridgeMessagePort): void;
@@ -333,7 +338,9 @@ export function createUtilityRuntime(
   options: UtilityRuntimeOptions = {},
 ): UtilityRuntime {
   const activePreviews = new Map<string, ActivePreview>();
+  const activeProviderTests = new Map<string, AbortController>();
   const activeTasks = new Map<TaskId, Promise<void>>();
+  const issuedProviderRequestIds = new Set<string>();
   let disposed = false;
   let initialized = options.coordinator === undefined && options.mediaRecovery === undefined;
   let listenerRemoved = false;
@@ -356,11 +363,16 @@ export function createUtilityRuntime(
       }
     }
     if (firstDispose) {
+      for (const controller of activeProviderTests.values()) {
+        controller.abort();
+      }
+      activeProviderTests.clear();
       for (const preview of activePreviews.values()) {
         preview.controller.abort();
       }
       activePreviews.clear();
       options.credentialBridge?.dispose();
+      options.providerHost?.dispose?.();
       options.renderBridge?.dispose();
     }
   };
@@ -408,6 +420,113 @@ export function createUtilityRuntime(
       timestamp: clock.now().toISOString(),
       type: "utility.error",
     });
+  };
+
+  const postProviderFailure = (requestId: string, error: unknown): void => {
+    if (disposed) return;
+    post({
+      error: {
+        code: providerFailureCode(error),
+        message: "Provider operation failed",
+      },
+      request_id: requestId,
+      schema_version: 1,
+      timestamp: clock.now().toISOString(),
+      type: "provider.failed",
+    });
+  };
+
+  const runProviderOperation = (
+    command: Extract<UtilityCommand, { type: `provider.${string}` }>,
+  ): void => {
+    if (issuedProviderRequestIds.has(command.request_id)) {
+      postProviderFailure(command.request_id, { code: "DUPLICATE_REQUEST" });
+      return;
+    }
+    if (issuedProviderRequestIds.size >= 4_096) {
+      postProviderFailure(command.request_id, { code: "PROVIDER_REQUEST_LIMIT" });
+      return;
+    }
+    issuedProviderRequestIds.add(command.request_id);
+    const host = options.providerHost;
+    if (host === undefined) {
+      postProviderFailure(command.request_id, { code: "PROVIDER_UNAVAILABLE" });
+      return;
+    }
+
+    const controller = command.type === "provider.test"
+      ? new AbortController()
+      : undefined;
+    if (controller !== undefined) {
+      activeProviderTests.set(command.request_id, controller);
+    }
+    void Promise.resolve()
+      .then(async () => {
+        switch (command.type) {
+          case "provider.prepare": {
+            const prepared = await host.prepareSnapshot(
+              command.snapshot as ProviderConfigSnapshot,
+            );
+            if (!disposed) {
+              post({
+                ...prepared,
+                request_id: command.request_id,
+                schema_version: 1,
+                timestamp: clock.now().toISOString(),
+                type: "provider.prepared",
+              });
+            }
+            return;
+          }
+          case "provider.activate": {
+            const activated = await host.activatePrepared(command.prepared_id);
+            if (!disposed) {
+              post({
+                ...activated,
+                request_id: command.request_id,
+                schema_version: 1,
+                timestamp: clock.now().toISOString(),
+                type: "provider.activated",
+              });
+            }
+            return;
+          }
+          case "provider.discard":
+            await host.discardPrepared(command.prepared_id);
+            if (!disposed) {
+              post({
+                prepared_id: command.prepared_id,
+                request_id: command.request_id,
+                schema_version: 1,
+                timestamp: clock.now().toISOString(),
+                type: "provider.discarded",
+              });
+            }
+            return;
+          case "provider.test": {
+            const tested = await host.testConnection(
+              command.profile_id,
+              controller!.signal,
+            );
+            if (!disposed) {
+              post({
+                ...tested,
+                request_id: command.request_id,
+                schema_version: 1,
+                timestamp: clock.now().toISOString(),
+                type: "provider.tested",
+              });
+            }
+            return;
+          }
+        }
+      })
+      .catch((error: unknown) => postProviderFailure(command.request_id, error))
+      .finally(() => {
+        if (controller !== undefined && activeProviderTests.get(command.request_id) === controller) {
+          activeProviderTests.delete(command.request_id);
+        }
+      });
   };
 
   const runPreview = (
@@ -532,6 +651,12 @@ export function createUtilityRuntime(
           closeTransferredPorts(ports);
           postInvalidCommand();
         }
+        return;
+      case "provider.prepare":
+      case "provider.activate":
+      case "provider.discard":
+      case "provider.test":
+        runProviderOperation(result.data);
         return;
       case "preview.create":
         if (!initialized) {
@@ -682,4 +807,17 @@ function closeTransferredPorts(
       // Invalid transport ownership is already being discarded.
     }
   }
+}
+
+function providerFailureCode(error: unknown): string {
+  if (
+    error !== null &&
+    typeof error === "object" &&
+    "code" in error &&
+    typeof error.code === "string" &&
+    /^[A-Z][A-Z0-9_]{0,63}$/u.test(error.code)
+  ) {
+    return error.code;
+  }
+  return "PROVIDER_OPERATION_FAILED";
 }

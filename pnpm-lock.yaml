@@ -152,6 +152,9 @@ importers:
       '@onepix/pipelines':
         specifier: workspace:*
         version: link:../../packages/pipelines
+      '@onepix/provider-adapters':
+        specifier: workspace:*
+        version: link:../../packages/provider-adapters
       '@onepix/resources':
         specifier: workspace:*
         version: link:../../packages/resources
@@ -197,6 +200,9 @@ importers:
       '@onepix/media':
         specifier: workspace:*
         version: link:../media
+      '@onepix/model-ports':
+        specifier: workspace:*
+        version: link:../model-ports
       zod:
         specifier: 4.4.3
         version: 4.4.3

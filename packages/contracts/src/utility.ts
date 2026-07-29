@@ -4,6 +4,14 @@ import {
   pipelineRequestSchema,
   taskEventRecordSchema,
 } from "@onepix/domain";
+import {
+  providerConfigSnapshotSchema,
+  providerProfileIdSchema,
+  providerSnapshotIdSchema,
+  type ProviderConfigSnapshot,
+  type ProviderProfileId,
+  type ProviderSnapshotId,
+} from "@onepix/model-ports";
 
 import { ipcErrorSchema, taskIdSchema } from "./ipc.js";
 import {
@@ -15,6 +23,12 @@ import {
 } from "./render-bridge.js";
 
 export const utilityStartupRequestId = "utility_startup";
+export const preparedProviderRegistryIdSchema = z.string().regex(
+  /^provider_prepared_[a-z0-9]{26}$/u,
+);
+const providerUtilityRequestIdSchema = z.string().regex(
+  /^provider_request_[a-z0-9]{26}$/u,
+);
 
 const utilityEnvelope = {
   request_id: z.string().min(1),
@@ -25,6 +39,12 @@ const utilityEnvelope = {
 const taskStartFields = {
   input: pipelineRequestSchema,
   task_id: taskIdSchema,
+};
+
+const providerUtilityEnvelope = {
+  request_id: providerUtilityRequestIdSchema,
+  schema_version: z.literal(1),
+  timestamp: z.iso.datetime({ offset: true }),
 };
 
 export const utilityCommandSchema = z.discriminatedUnion("type", [
@@ -53,6 +73,34 @@ export const utilityCommandSchema = z.discriminatedUnion("type", [
     })
     .strict(),
   z.object({ ...utilityEnvelope, type: z.literal("credential.bridge") }).strict(),
+  z
+    .object({
+      ...providerUtilityEnvelope,
+      snapshot: providerConfigSnapshotSchema,
+      type: z.literal("provider.prepare"),
+    })
+    .strict(),
+  z
+    .object({
+      ...providerUtilityEnvelope,
+      prepared_id: preparedProviderRegistryIdSchema,
+      type: z.literal("provider.activate"),
+    })
+    .strict(),
+  z
+    .object({
+      ...providerUtilityEnvelope,
+      prepared_id: preparedProviderRegistryIdSchema,
+      type: z.literal("provider.discard"),
+    })
+    .strict(),
+  z
+    .object({
+      ...providerUtilityEnvelope,
+      profile_id: providerProfileIdSchema,
+      type: z.literal("provider.test"),
+    })
+    .strict(),
   z.object({ ...utilityEnvelope, type: z.literal("utility.shutdown") }).strict(),
 ]);
 
@@ -150,9 +198,83 @@ export const utilityEventSchema = z.discriminatedUnion("type", [
     })
     .strict(),
   z
+    .object({
+      ...providerUtilityEnvelope,
+      prepared_id: preparedProviderRegistryIdSchema,
+      snapshot_id: providerSnapshotIdSchema,
+      type: z.literal("provider.prepared"),
+    })
+    .strict(),
+  z
+    .object({
+      ...providerUtilityEnvelope,
+      snapshot_id: providerSnapshotIdSchema,
+      type: z.literal("provider.activated"),
+    })
+    .strict(),
+  z
+    .object({
+      ...providerUtilityEnvelope,
+      prepared_id: preparedProviderRegistryIdSchema,
+      type: z.literal("provider.discarded"),
+    })
+    .strict(),
+  z
+    .object({
+      ...providerUtilityEnvelope,
+      model_id: z.string().min(1).max(128),
+      provider_id: z.string().regex(/^[a-z][a-z0-9.-]{0,63}$/u),
+      type: z.literal("provider.tested"),
+    })
+    .strict(),
+  z
+    .object({
+      ...providerUtilityEnvelope,
+      error: ipcErrorSchema,
+      type: z.literal("provider.failed"),
+    })
+    .strict(),
+  z
     .object({ ...utilityEnvelope, error: ipcErrorSchema, type: z.literal("utility.error") })
     .strict(),
 ]);
 
 export type UtilityCommand = z.infer<typeof utilityCommandSchema>;
 export type UtilityEvent = z.infer<typeof utilityEventSchema>;
+
+export interface PreparedProviderRegistry {
+  readonly prepared_id: string;
+  readonly snapshot_id: ProviderSnapshotId;
+}
+
+export interface ProviderActivationResult {
+  readonly snapshot_id: ProviderSnapshotId;
+}
+
+export interface ProviderConnectionTestResult {
+  readonly model_id: string;
+  readonly provider_id: string;
+}
+
+export interface ProviderUtilityControl {
+  prepareSnapshot(
+    snapshot: ProviderConfigSnapshot,
+  ): Promise<PreparedProviderRegistry>;
+  activatePrepared(
+    prepared_id: string,
+  ): Promise<ProviderActivationResult>;
+  discardPrepared(prepared_id: string): Promise<void>;
+  applyStartupSnapshot(
+    snapshot: ProviderConfigSnapshot,
+  ): Promise<ProviderActivationResult>;
+  testConnection(
+    profile_id: ProviderProfileId,
+    signal: AbortSignal,
+  ): Promise<ProviderConnectionTestResult>;
+}
+
+export interface ProviderUtilityClient extends ProviderUtilityControl {
+  restartAndApply(
+    snapshot: ProviderConfigSnapshot,
+  ): Promise<ProviderActivationResult>;
+}

@@ -44,7 +44,10 @@ import {
   UtilityPipelineExecutionAdapter,
   type UtilityPort,
 } from "./runtime.js";
-import { ProviderCredentialBridgeClient } from "./provider/credential-bridge-client.js";
+import {
+  ProviderCredentialBridgeClient,
+  UtilityProviderHost,
+} from "./provider/index.js";
 import {
   createUtilitySpeechAdapters,
   readUtilitySpeechAdapterSetting,
@@ -123,6 +126,17 @@ const credentialBridge = new ProviderCredentialBridgeClient({
   timer: {
     clearTimeout: (handle) => clearTimeout(handle as NodeJS.Timeout),
     setTimeout: (callback, delayMs) => setTimeout(callback, delayMs),
+  },
+});
+const providerHost = new UtilityProviderHost({
+  clock: {
+    clearTimeout: (handle) => clearTimeout(handle as NodeJS.Timeout),
+    now: () => Date.now(),
+    setTimeout: (callback, delayMs) => setTimeout(callback, delayMs),
+  },
+  credentialResolver: credentialBridge,
+  ids: {
+    preparedProviderRegistryId: () => nextOpaqueId("provider_prepared"),
   },
 });
 const standardIds = {
@@ -326,6 +340,7 @@ createUtilityRuntime(utilityPort, clock, {
   mediaRecovery,
   onShutdown: () => process.exit(0),
   previewService,
+  providerHost,
   renderBridge,
 });
 
@@ -344,6 +359,7 @@ function nextOpaqueId(
     | "correlation"
     | "credential_request"
     | "preview"
+    | "provider_prepared"
     | "render",
 ): string {
   return `${prefix}_${randomBytes(16).toString("hex").slice(0, 26)}`;

@@ -1,0 +1,310 @@
+import { createProviderConfigSnapshot } from "@onepix/provider-adapters";
+import type { UtilityCommand, UtilityEvent } from "@onepix/contracts";
+import { describe, expect, it } from "vitest";
+
+import {
+  ProviderUtilityClient,
+  type ProviderUtilityClientSupervisor,
+  type ProviderUtilityClientTimer,
+} from "../src/main/provider-utility-client.js";
+
+const SNAPSHOT = createProviderConfigSnapshot({
+  defaults: {},
+  profiles: [],
+  revision: 1,
+  schema_version: 1,
+});
+const PREPARED_ID = "provider_prepared_01j00000000000000000000000";
+
+class ManualTimer implements ProviderUtilityClientTimer {
+  readonly scheduled: Array<{ callback: () => void; cleared: boolean; id: number }> = [];
+  #nextId = 1;
+  clearTimeout(handle: unknown): void {
+    const timer = this.scheduled.find(({ id }) => id === handle);
+    if (timer !== undefined) timer.cleared = true;
+  }
+  runNext(): void {
+    const timer = this.scheduled.find(({ cleared }) => !cleared);
+    if (timer === undefined) throw new Error("No timer scheduled");
+    timer.cleared = true;
+    timer.callback();
+  }
+  setTimeout(callback: () => void): unknown {
+    const id = this.#nextId++;
+    this.scheduled.push({ callback, cleared: false, id });
+    return id;
+  }
+}
+
+class FakeSupervisor implements ProviderUtilityClientSupervisor {
+  autoReadyOnRestart = true;
+  readonly commands: UtilityCommand[] = [];
+  readonly disposedListeners = new Set<() => void>();
+  readonly eventListeners = new Set<(event: UtilityEvent) => void>();
+  readonly readyListeners = new Set<() => void>();
+  restarts = 0;
+
+  emit(event: UtilityEvent): void {
+    for (const listener of [...this.eventListeners]) listener(event);
+  }
+  generationDisposed(): void {
+    for (const listener of [...this.disposedListeners]) listener();
+  }
+  generationReady(): void {
+    for (const listener of [...this.readyListeners]) listener();
+  }
+  onGenerationDisposed(listener: () => void): () => void {
+    this.disposedListeners.add(listener);
+    return () => this.disposedListeners.delete(listener);
+  }
+  onGenerationReady(listener: () => void): () => void {
+    this.readyListeners.add(listener);
+    return () => this.readyListeners.delete(listener);
+  }
+  request(command: UtilityCommand): void {
+    this.commands.push(command);
+  }
+  restart(): void {
+    this.restarts += 1;
+    this.generationDisposed();
+    if (this.autoReadyOnRestart) queueMicrotask(() => this.generationReady());
+  }
+  subscribe(listener: (event: UtilityEvent) => void): () => void {
+    this.eventListeners.add(listener);
+    return () => this.eventListeners.delete(listener);
+  }
+}
+
+function harness(ids: readonly string[] = [
+  "provider_request_01j00000000000000000000000",
+  "provider_request_01j00000000000000000000001",
+  "provider_request_01j00000000000000000000002",
+  "provider_request_01j00000000000000000000003",
+]) {
+  const supervisor = new FakeSupervisor();
+  const timer = new ManualTimer();
+  let index = 0;
+  const client = new ProviderUtilityClient({
+    clock: { now: () => new Date("2026-07-29T00:00:00.000Z") },
+    currentSnapshot: () => SNAPSHOT,
+    nextRequestId: () => ids[index++] ?? ids.at(-1)!,
+    requestTimeoutMs: 5_000,
+    supervisor,
+    timer,
+  });
+  return { client, supervisor, timer };
+}
+
+async function settle(): Promise<void> {
+  for (let turn = 0; turn < 8; turn += 1) await Promise.resolve();
+}
+
+async function markReady(
+  client: ProviderUtilityClient,
+  supervisor: FakeSupervisor,
+): Promise<void> {
+  const activating = client.activatePrepared(PREPARED_ID);
+  const command = supervisor.commands.at(-1)!;
+  supervisor.emit({
+    request_id: command.request_id,
+    schema_version: 1,
+    snapshot_id: SNAPSHOT.snapshot_id,
+    timestamp: "2026-07-29T00:00:00.000Z",
+    type: "provider.activated",
+  });
+  await activating;
+}
+
+describe("ProviderUtilityClient", () => {
+  it("correlates prepare, activate, discard, and test results", async () => {
+    const { client, supervisor } = harness();
+    const prepared = client.prepareSnapshot(SNAPSHOT);
+    const prepare = supervisor.commands.at(-1)!;
+    supervisor.emit({
+      prepared_id: PREPARED_ID,
+      request_id: prepare.request_id,
+      schema_version: 1,
+      snapshot_id: SNAPSHOT.snapshot_id,
+      timestamp: "2026-07-29T00:00:00.000Z",
+      type: "provider.prepared",
+    });
+    await expect(prepared).resolves.toEqual({ prepared_id: PREPARED_ID, snapshot_id: SNAPSHOT.snapshot_id });
+
+    const activated = client.activatePrepared(PREPARED_ID);
+    const activate = supervisor.commands.at(-1)!;
+    supervisor.emit({
+      request_id: activate.request_id,
+      schema_version: 1,
+      snapshot_id: SNAPSHOT.snapshot_id,
+      timestamp: "2026-07-29T00:00:00.000Z",
+      type: "provider.activated",
+    });
+    await expect(activated).resolves.toEqual({ snapshot_id: SNAPSHOT.snapshot_id });
+    expect(client.isReady(SNAPSHOT.snapshot_id)).toBe(true);
+
+    const discarded = client.discardPrepared(PREPARED_ID);
+    const discard = supervisor.commands.at(-1)!;
+    supervisor.emit({
+      prepared_id: PREPARED_ID,
+      request_id: discard.request_id,
+      schema_version: 1,
+      timestamp: "2026-07-29T00:00:00.000Z",
+      type: "provider.discarded",
+    });
+    await expect(discarded).resolves.toBeUndefined();
+
+    const tested = client.testConnection(
+      "provider_profile_01j00000000000000000000000",
+      new AbortController().signal,
+    );
+    const test = supervisor.commands.at(-1)!;
+    supervisor.emit({
+      model_id: "fixture-model",
+      provider_id: "fixture-provider",
+      request_id: test.request_id,
+      schema_version: 1,
+      timestamp: "2026-07-29T00:00:00.000Z",
+      type: "provider.tested",
+    });
+    await expect(tested).resolves.toEqual({ model_id: "fixture-model", provider_id: "fixture-provider" });
+  });
+
+  it("rejects duplicate request IDs, times out, and sanitizes Utility failures", async () => {
+    const duplicate = harness(["provider_request_01j00000000000000000000000"]);
+    const first = duplicate.client.prepareSnapshot(SNAPSHOT);
+    await expect(duplicate.client.prepareSnapshot(SNAPSHOT)).rejects.toMatchObject({
+      code: "PROVIDER_REQUEST_ID_REUSED",
+      message: "Provider Utility request failed",
+    });
+    duplicate.timer.runNext();
+    await expect(first).rejects.toMatchObject({
+      code: "PROVIDER_UTILITY_TIMEOUT",
+      message: "Provider Utility request failed",
+    });
+
+    const failure = harness();
+    const pending = failure.client.prepareSnapshot(SNAPSHOT);
+    const command = failure.supervisor.commands.at(-1)!;
+    failure.supervisor.emit({
+      error: { code: "CONFIG_INVALID", message: "Provider operation failed" },
+      request_id: command.request_id,
+      schema_version: 1,
+      timestamp: "2026-07-29T00:00:00.000Z",
+      type: "provider.failed",
+    });
+    const error = await pending.catch((reason: unknown) => reason);
+    expect(error).toMatchObject({ code: "CONFIG_INVALID", message: "Provider Utility request failed" });
+    expect(JSON.stringify(error)).not.toContain("fixture.example");
+  });
+
+  it("clears readiness on generation disposal and reapplies the persisted snapshot on restart", async () => {
+    const { client, supervisor } = harness();
+    const restarted = client.restartAndApply(SNAPSHOT);
+    expect(client.isReady(SNAPSHOT.snapshot_id)).toBe(false);
+    expect(supervisor.restarts).toBe(1);
+    await settle();
+
+    const prepare = supervisor.commands.at(-1)!;
+    expect(prepare).toMatchObject({ snapshot: SNAPSHOT, type: "provider.prepare" });
+    supervisor.emit({
+      prepared_id: PREPARED_ID,
+      request_id: prepare.request_id,
+      schema_version: 1,
+      snapshot_id: SNAPSHOT.snapshot_id,
+      timestamp: "2026-07-29T00:00:00.000Z",
+      type: "provider.prepared",
+    });
+    await settle();
+    const activate = supervisor.commands.at(-1)!;
+    expect(activate).toMatchObject({ prepared_id: PREPARED_ID, type: "provider.activate" });
+    supervisor.emit({
+      request_id: activate.request_id,
+      schema_version: 1,
+      snapshot_id: SNAPSHOT.snapshot_id,
+      timestamp: "2026-07-29T00:00:00.000Z",
+      type: "provider.activated",
+    });
+
+    await expect(restarted).resolves.toEqual({ snapshot_id: SNAPSHOT.snapshot_id });
+    expect(client.isReady(SNAPSHOT.snapshot_id)).toBe(true);
+    supervisor.generationDisposed();
+    expect(client.isReady(SNAPSHOT.snapshot_id)).toBe(false);
+  });
+
+  it("rejects a late readiness waiter after automatic startup reapply fails", async () => {
+    const { client, supervisor } = harness();
+    supervisor.generationReady();
+    await settle();
+    const prepare = supervisor.commands.at(-1)!;
+    supervisor.emit({
+      error: { code: "CONFIG_INVALID", message: "Provider operation failed" },
+      request_id: prepare.request_id,
+      schema_version: 1,
+      timestamp: "2026-07-29T00:00:00.000Z",
+      type: "provider.failed",
+    });
+    await settle();
+
+    const waiting = client.waitUntilReady(SNAPSHOT.snapshot_id);
+    const outcome = await Promise.race([
+      waiting.then(
+        () => ({ state: "resolved" as const }),
+        (error: unknown) => ({ error, state: "rejected" as const }),
+      ),
+      new Promise<{ state: "pending" }>((resolve) => {
+        setImmediate(() => resolve({ state: "pending" }));
+      }),
+    ]);
+    expect(outcome).toMatchObject({
+      error: {
+        code: "CONFIG_INVALID",
+        message: "Provider Utility request failed",
+      },
+      state: "rejected",
+    });
+    client.dispose();
+  });
+
+  it("bounds restart readiness when no replacement generation becomes ready", async () => {
+    const { client, supervisor, timer } = harness();
+    supervisor.autoReadyOnRestart = false;
+    const restarting = client.restartAndApply(SNAPSHOT);
+
+    timer.runNext();
+
+    await expect(restarting).rejects.toMatchObject({
+      code: "PROVIDER_UTILITY_TIMEOUT",
+      message: "Provider Utility request failed",
+    });
+    expect(client.isReady(SNAPSHOT.snapshot_id)).toBe(false);
+  });
+
+  it("does not dispatch a connection test before persisted and active IDs match", async () => {
+    const { client, supervisor } = harness();
+    const testing = client.testConnection(
+      "provider_profile_01j00000000000000000000000",
+      new AbortController().signal,
+    );
+
+    await expect(testing).rejects.toMatchObject({
+      code: "PROVIDER_UTILITY_NOT_READY",
+      message: "Provider Utility request failed",
+    });
+    expect(supervisor.commands).toEqual([]);
+  });
+
+  it("cancels the caller wait without publishing unsafe state", async () => {
+    const { client, supervisor } = harness();
+    await markReady(client, supervisor);
+    const controller = new AbortController();
+    const pending = client.testConnection(
+      "provider_profile_01j00000000000000000000000",
+      controller.signal,
+    );
+    controller.abort();
+    await expect(pending).rejects.toMatchObject({
+      code: "CANCELLED",
+      message: "Provider Utility request failed",
+    });
+  });
+});

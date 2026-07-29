@@ -258,6 +258,13 @@ export class ProviderRegistryManager {
   retainCurrent(): ProviderRegistryLease {
     return this.#current.retain();
   }
+
+  restore(candidate: ImmutableProviderRegistrySnapshot): ProviderRegistryLease {
+    if (candidate === this.#current) return this.retainCurrent();
+    const lease = candidate.retain();
+    candidate.retire();
+    return lease;
+  }
 }
 
 function createRegistrations(
