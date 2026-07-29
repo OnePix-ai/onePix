@@ -53,7 +53,7 @@ const lineDrawingImagePath = "/__onepix-test/line-drawing.webp";
 const viewports = [
   { height: 844, layout: "compact", width: 320 },
   { height: 844, layout: "compact", width: 390 },
-  { height: 900, layout: "wide", width: 1280 },
+  { height: 800, layout: "wide", width: 1280 },
   { height: 1200, layout: "wide", width: 3840 },
 ] as const;
 
@@ -284,6 +284,42 @@ async function launchRuntime(width: number, height: number): Promise<LayoutRunti
   }
 }
 
+async function overlappingRects(
+  page: Page,
+  selectors: readonly string[],
+): Promise<string[]> {
+  return page.evaluate((candidateSelectors) => {
+    const elements = candidateSelectors.flatMap((selector) =>
+      [...document.querySelectorAll<HTMLElement>(selector)].map((element) => ({
+        element,
+        name: `${selector}:${element.textContent?.trim() ?? ""}`,
+        rect: element.getBoundingClientRect(),
+      }))
+    );
+    const overlaps: string[] = [];
+    for (const [index, first] of elements.entries()) {
+      for (const second of elements.slice(index + 1)) {
+        if (
+          first.element.contains(second.element) ||
+          second.element.contains(first.element)
+        ) {
+          continue;
+        }
+        const horizontal =
+          Math.min(first.rect.right, second.rect.right) -
+          Math.max(first.rect.left, second.rect.left);
+        const vertical =
+          Math.min(first.rect.bottom, second.rect.bottom) -
+          Math.max(first.rect.top, second.rect.top);
+        if (horizontal > 0.5 && vertical > 0.5) {
+          overlaps.push(`${first.name} / ${second.name}`);
+        }
+      }
+    }
+    return overlaps;
+  }, [...selectors]);
+}
+
 beforeAll(async () => {
   const candidate = await createServer({
     configFile: false,
@@ -360,6 +396,20 @@ describe("onePix renderer Electron layout fixture", () => {
         await page.getByRole("textbox", { name: "Script" }).fill("Renderer layout task");
         await page.getByRole("button", { name: "Create video" }).click();
         await page.getByRole("heading", { name: "Task started" }).waitFor();
+        await page.getByRole("button", {
+          name: "OpenAI-compatible Text",
+        }).click();
+        expect(await page.locator("[data-provider-settings]").count()).toBe(1);
+        expect(await page.locator("[role=dialog]").count()).toBe(0);
+        expect(
+          await page.evaluate(
+            () => document.documentElement.scrollWidth <= innerWidth,
+          ),
+        ).toBe(true);
+        expect(await overlappingRects(page, [
+          "[data-provider-row]",
+          "[data-provider-actions]",
+        ])).toEqual([]);
         await application.evaluate(({ BrowserWindow }, { action, channel }) => {
           BrowserWindow.getAllWindows()[0]?.webContents.send(channel, {
             action,
@@ -416,7 +466,7 @@ describe("onePix renderer Electron layout fixture", () => {
             headerContent,
             document.querySelector(".quick-create-form"),
             document.querySelector(".task-activity-card"),
-            document.querySelector(".settings-grid"),
+            document.querySelector(".provider-editor__fields"),
             document.querySelector(".task-progress"),
             document.querySelector(".quick-create-actions .action-button"),
             ...document.querySelectorAll("button, input, select, textarea"),
@@ -435,7 +485,9 @@ describe("onePix renderer Electron layout fixture", () => {
             .filter(({ box: value }) => value === undefined || value.left < -0.5 || value.right > viewportWidth + 0.5)
             .map(({ name }) => name);
           const formItems = [...document.querySelectorAll(".quick-create-grid > *")];
-          const settingItems = [...document.querySelectorAll(".settings-grid > *")];
+          const settingItems = [
+            ...document.querySelectorAll(".provider-editor__fields > *"),
+          ];
           const taskHeaderItems = [...document.querySelectorAll(".task-card-header > *")];
           const overlapNames = [
             [document.querySelector(".brand"), document.querySelector(".app-nav"), "brand/navigation"],
@@ -477,6 +529,7 @@ describe("onePix renderer Electron layout fixture", () => {
         expect(realpathSync(runtimeIdentity.executablePath)).toBe(electronExecutable);
         expect(geometry.apiKeys).toEqual([
           "health",
+          "providers",
           "resource",
           "settings",
           "task",
@@ -515,7 +568,7 @@ describe("onePix renderer Electron layout fixture", () => {
         expect(geometry.bodyText).toContain("Utility ready");
         expect(geometry.bodyText).not.toMatch(/\/canonical|provider-secret/);
         expect(geometry.bodyText).toContain(longAction);
-        expect(geometry.bodyText).toContain("Connection");
+        expect(geometry.bodyText).toContain("Providers");
         const screenshot = await page.locator("main").screenshot();
         expect(screenshot.byteLength).toBeGreaterThan(5_000);
       } finally {

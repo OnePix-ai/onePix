@@ -1,6 +1,7 @@
 const { contextBridge, ipcRenderer } = require("electron");
 
 const providerUrl = `https://${"long-host-segment".repeat(20)}.onepix.invalid`;
+const providerFixtureChannel = "onepix-test:provider-fixture";
 const taskEventChannel = "onepix-test:layout-task-event";
 const template = Object.freeze({
   agentMetadata: {
@@ -34,6 +35,28 @@ const preview = Object.freeze({
 contextBridge.exposeInMainWorld("onePix", {
   health: {
     get: async () => ({}),
+  },
+  providers: {
+    catalog: async () => ipcRenderer.invoke(providerFixtureChannel, {
+      operation: "catalog",
+    }),
+    list: async () => ipcRenderer.invoke(providerFixtureChannel, {
+      operation: "list",
+    }),
+    setCredential: async (profileId, secret) =>
+      ipcRenderer.invoke(providerFixtureChannel, {
+        operation: "setCredential",
+        profileId,
+        secret,
+      }),
+    test: async (profileId) => ipcRenderer.invoke(providerFixtureChannel, {
+      operation: "test",
+      profileId,
+    }),
+    upsert: async (profile) => ipcRenderer.invoke(providerFixtureChannel, {
+      operation: "upsert",
+      profile,
+    }),
   },
   resource: {
     select: async (taskId) => ({

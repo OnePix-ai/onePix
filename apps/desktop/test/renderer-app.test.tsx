@@ -31,6 +31,8 @@ const taskActivitySource = readFileSync(
 );
 
 let App: typeof import("../src/renderer/src/App.js").default;
+type RendererProviderProfile =
+  Awaited<ReturnType<OnePixApi["providers"]["list"]>>[number];
 
 const TEMPLATE = templateSummarySchema.parse({
   agentMetadata: {
@@ -85,6 +87,47 @@ const PLAYBACK = playbackRefSchema.parse({
   task_id: "task_quick_a",
   url: `onepix-media://playback_01j00000000000000000000000/${"e".repeat(64)}.mp4`,
 });
+const PROVIDER_PROFILE: RendererProviderProfile = {
+  adapter: { id: "openai-compatible", version: "1.0.0" },
+  credential_configured: false,
+  display_name: "OpenAI-compatible Text",
+  enabled: false,
+  limits: {
+    concurrency: 2,
+    connect_timeout_ms: 5_000,
+    first_byte_timeout_ms: 30_000,
+    idle_timeout_ms: 30_000,
+    max_attempts: 3,
+    retry_base_delay_ms: 250,
+    retry_max_delay_ms: 5_000,
+    total_timeout_ms: 60_000,
+  },
+  models: [{
+    adapter: { id: "openai-compatible", version: "1.0.0" },
+    capabilities: ["text"],
+    input_modalities: ["text"],
+    model_id: "gpt-4.1-mini",
+    output_modalities: ["text", "json"],
+    parameter_schema: {},
+    provider_id: "openai-compatible",
+    verified: false,
+    version: "2025-04-14",
+  }],
+  origin: "https://api.openai.com",
+  profile_id: "provider_profile_01j00000000000000000000000",
+  provider_id: "openai-compatible",
+  proxy: null,
+};
+const CONFIGURED_PROVIDER_PROFILE: RendererProviderProfile = {
+  ...PROVIDER_PROFILE,
+  credential_configured: true,
+  enabled: true,
+};
+const SECOND_PROVIDER_PROFILE: RendererProviderProfile = {
+  ...PROVIDER_PROFILE,
+  display_name: "Backup Text",
+  profile_id: "provider_profile_01j00000000000000000000001",
+};
 
 interface Deferred<Value> {
   promise: Promise<Value>;
@@ -97,6 +140,12 @@ interface ApiHarness {
   readonly cancel: ReturnType<typeof vi.fn<OnePixApi["task"]["cancel"]>>;
   readonly listTemplates: ReturnType<typeof vi.fn<OnePixApi["templates"]["list"]>>;
   readonly prepare: ReturnType<typeof vi.fn<OnePixApi["task"]["prepare"]>>;
+  readonly providerList: ReturnType<typeof vi.fn<OnePixApi["providers"]["list"]>>;
+  readonly providerSetCredential: ReturnType<
+    typeof vi.fn<OnePixApi["providers"]["setCredential"]>
+  >;
+  readonly providerTest: ReturnType<typeof vi.fn<OnePixApi["providers"]["test"]>>;
+  readonly providerUpsert: ReturnType<typeof vi.fn<OnePixApi["providers"]["upsert"]>>;
   readonly resourceSelect: ReturnType<typeof vi.fn<OnePixApi["resource"]["select"]>>;
   readonly resume: ReturnType<typeof vi.fn<OnePixApi["task"]["resume"]>>;
   readonly start: ReturnType<typeof vi.fn<OnePixApi["task"]["start"]>>;
@@ -132,19 +181,25 @@ function createApiHarness(): ApiHarness {
     .mockResolvedValue([TEMPLATE, SECOND_TEMPLATE]);
   const resourceSelect = vi.fn<OnePixApi["resource"]["select"]>()
     .mockResolvedValue({ display_name: "audio.wav", resource: BGM });
+  const providerList = vi.fn<OnePixApi["providers"]["list"]>()
+    .mockResolvedValue([PROVIDER_PROFILE]);
+  const providerSetCredential = vi.fn<OnePixApi["providers"]["setCredential"]>()
+    .mockResolvedValue({ credential_configured: true });
+  const providerTest = vi.fn<OnePixApi["providers"]["test"]>()
+    .mockResolvedValue({
+      model_id: "gpt-4.1-mini",
+      provider_id: "openai-compatible",
+    });
+  const providerUpsert = vi.fn<OnePixApi["providers"]["upsert"]>()
+    .mockResolvedValue(CONFIGURED_PROVIDER_PROFILE);
   const api: OnePixApi = {
     health: { get: async () => ({}) },
     providers: {
       catalog: async () => [],
-      list: async () => [],
-      setCredential: async () => ({ credential_configured: true }),
-      test: async () => ({
-        model_id: "gpt-4.1-mini",
-        provider_id: "openai-compatible",
-      }),
-      upsert: async () => {
-        throw new Error("Provider UI is not part of this task");
-      },
+      list: providerList,
+      setCredential: providerSetCredential,
+      test: providerTest,
+      upsert: providerUpsert,
     },
     resource: { select: resourceSelect },
     settings: {
@@ -174,6 +229,10 @@ function createApiHarness(): ApiHarness {
     cancel,
     listTemplates,
     prepare,
+    providerList,
+    providerSetCredential,
+    providerTest,
+    providerUpsert,
     resourceSelect,
     resume,
     start,
@@ -460,7 +519,8 @@ describe("Standard Quick Create", () => {
       playback: PLAYBACK,
       progress: 1,
     });
-    const warnings = screen.getAllByRole("listitem").map((item) => item.textContent);
+    const warnings = [...document.querySelectorAll(".warning-list li")]
+      .map((item) => item.textContent);
     expect(warnings).toEqual([
       "Task metadata could not be saved",
       "Storyboard could not be saved",
@@ -598,6 +658,309 @@ describe("Standard Quick Create", () => {
       progress: 0.5,
     })).not.toThrow();
     expect(subscription.dispose).toHaveBeenCalledTimes(1);
+  });
+
+  it("keeps one inline provider editor and clears the captured secret after save", async () => {
+    const workbench = renderWorkbench();
+    const providerRow = await screen.findByRole("button", {
+      name: "OpenAI-compatible Text",
+    });
+    await userEvent.click(providerRow);
+
+    expect(providerRow.getAttribute("aria-expanded")).toBe("true");
+    expect(document.querySelectorAll("[data-provider-editor]")).toHaveLength(1);
+    expect(document.querySelector("[data-provider-editor] dialog")).toBeNull();
+    expect(document.querySelector("[data-provider-editor] details")).toBeNull();
+
+    await userEvent.clear(screen.getByLabelText("Model ID"));
+    await userEvent.type(screen.getByLabelText("Model ID"), "gpt-4.1-nano");
+    await userEvent.click(screen.getByRole("checkbox", {
+      name: "JSON response support",
+    }));
+    await userEvent.clear(screen.getByLabelText("Timeout (ms)"));
+    await userEvent.type(screen.getByLabelText("Timeout (ms)"), "90000");
+    await userEvent.clear(screen.getByLabelText("Concurrency"));
+    await userEvent.type(screen.getByLabelText("Concurrency"), "3");
+    await userEvent.type(
+      screen.getByLabelText("Proxy URL (optional)"),
+      "https://proxy.example",
+    );
+    await userEvent.type(screen.getByLabelText("API key"), "provider-secret");
+    await userEvent.click(screen.getByRole("button", { name: "Save Provider" }));
+
+    await screen.findByText("Provider saved");
+    expect(workbench.harness.providerSetCredential).toHaveBeenCalledWith(
+      PROVIDER_PROFILE.profile_id,
+      "provider-secret",
+    );
+    expect(workbench.harness.providerUpsert).toHaveBeenCalledTimes(1);
+    const savedDraft = workbench.harness.providerUpsert.mock.calls[0]![0];
+    expect(savedDraft).toMatchObject({
+      adapter: PROVIDER_PROFILE.adapter,
+      display_name: PROVIDER_PROFILE.display_name,
+      enabled: true,
+      limits: {
+        ...PROVIDER_PROFILE.limits,
+        concurrency: 3,
+        total_timeout_ms: 90_000,
+      },
+      origin: "https://api.openai.com",
+      profile_id: PROVIDER_PROFILE.profile_id,
+      provider_id: PROVIDER_PROFILE.provider_id,
+      proxy: { origin: "https://proxy.example" },
+    });
+    expect(savedDraft.models).toEqual([{
+      ...PROVIDER_PROFILE.models[0],
+      model_id: "gpt-4.1-nano",
+      output_modalities: ["text"],
+    }]);
+    expect(savedDraft).not.toHaveProperty("credential_configured");
+    expect(workbench.harness.providerSetCredential.mock.invocationCallOrder[0])
+      .toBeLessThan(workbench.harness.providerUpsert.mock.invocationCallOrder[0]!);
+    expect(screen.getByLabelText("API key")).toHaveProperty("value", "");
+    expect(document.body.textContent).not.toContain("provider-secret");
+    workbench.unmount();
+  });
+
+  it("reports provider load failure and permits exactly one expanded row", async () => {
+    const failedHarness = createApiHarness();
+    failedHarness.providerList.mockRejectedValueOnce(
+      new Error("/private/providers.json provider-secret"),
+    );
+    const failedWorkbench = renderWorkbench(failedHarness);
+    expect(await screen.findByRole("alert")).toHaveProperty(
+      "textContent",
+      "Providers could not be loaded.",
+    );
+    expect(document.body.textContent).not.toMatch(/\/private|provider-secret/);
+    failedWorkbench.unmount();
+
+    const harness = createApiHarness();
+    harness.providerList.mockResolvedValueOnce([
+      PROVIDER_PROFILE,
+      SECOND_PROVIDER_PROFILE,
+    ]);
+    const workbench = renderWorkbench(harness);
+    const primary = await screen.findByRole("button", {
+      name: "OpenAI-compatible Text",
+    });
+    const backup = screen.getByRole("button", { name: "Backup Text" });
+    await userEvent.click(primary);
+    expect(document.querySelectorAll("[data-provider-editor]")).toHaveLength(1);
+    await userEvent.click(backup);
+    expect(primary.getAttribute("aria-expanded")).toBe("false");
+    expect(backup.getAttribute("aria-expanded")).toBe("true");
+    expect(document.querySelectorAll("[data-provider-editor]")).toHaveLength(1);
+    workbench.unmount();
+  });
+
+  it("validates provider URL, model, timeout, concurrency, and optional proxy", async () => {
+    const workbench = renderWorkbench();
+    await userEvent.click(await screen.findByRole("button", {
+      name: "OpenAI-compatible Text",
+    }));
+    const save = screen.getByRole("button", { name: "Save Provider" });
+
+    await userEvent.clear(screen.getByLabelText("Base URL"));
+    await userEvent.type(screen.getByLabelText("Base URL"), "http://provider.example");
+    await userEvent.click(save);
+    await screen.findByText("Enter an exact HTTPS origin.");
+
+    await userEvent.clear(screen.getByLabelText("Base URL"));
+    await userEvent.type(screen.getByLabelText("Base URL"), "https://provider.example");
+    await userEvent.clear(screen.getByLabelText("Model ID"));
+    await userEvent.click(save);
+    await screen.findByText("Enter a model ID.");
+
+    await userEvent.type(screen.getByLabelText("Model ID"), "gpt-4.1-mini");
+    await userEvent.clear(screen.getByLabelText("Timeout (ms)"));
+    await userEvent.type(screen.getByLabelText("Timeout (ms)"), "0");
+    await userEvent.click(save);
+    await screen.findByText("Timeout must be a positive integer.");
+
+    await userEvent.clear(screen.getByLabelText("Timeout (ms)"));
+    await userEvent.type(screen.getByLabelText("Timeout (ms)"), "60000");
+    await userEvent.clear(screen.getByLabelText("Concurrency"));
+    await userEvent.type(screen.getByLabelText("Concurrency"), "0");
+    await userEvent.click(save);
+    await screen.findByText("Concurrency must be a positive integer.");
+
+    await userEvent.clear(screen.getByLabelText("Concurrency"));
+    await userEvent.type(screen.getByLabelText("Concurrency"), "2");
+    await userEvent.type(
+      screen.getByLabelText("Proxy URL (optional)"),
+      "https://proxy.example/path",
+    );
+    await userEvent.click(save);
+    await screen.findByText("Enter an exact HTTPS proxy origin.");
+
+    expect(workbench.harness.providerSetCredential).not.toHaveBeenCalled();
+    expect(workbench.harness.providerUpsert).not.toHaveBeenCalled();
+    workbench.unmount();
+  });
+
+  it("keeps the provider editor keyboard order native and complete", async () => {
+    const harness = createApiHarness();
+    harness.providerList.mockResolvedValueOnce([CONFIGURED_PROVIDER_PROFILE]);
+    const workbench = renderWorkbench(harness);
+    const row = await screen.findByRole("button", {
+      name: "OpenAI-compatible Text",
+    });
+    await userEvent.click(row);
+    expect(document.activeElement).toBe(row);
+
+    const orderedControls = [
+      screen.getByLabelText("Base URL"),
+      screen.getByLabelText("Model ID"),
+      screen.getByRole("checkbox", { name: "JSON response support" }),
+      screen.getByLabelText("Timeout (ms)"),
+      screen.getByLabelText("Concurrency"),
+      screen.getByLabelText("Proxy URL (optional)"),
+      screen.getByLabelText("API key"),
+      screen.getByRole("button", { name: "Test Connection" }),
+      screen.getByRole("button", { name: "Save Provider" }),
+    ];
+    for (const control of orderedControls) {
+      await userEvent.tab();
+      expect(document.activeElement).toBe(control);
+    }
+    workbench.unmount();
+  });
+
+  it("prevents duplicate provider saves and connection tests while pending", async () => {
+    const saveResult = deferred<RendererProviderProfile>();
+    const testResult = deferred<{
+      model_id: string;
+      provider_id: string;
+    }>();
+    const harness = createApiHarness();
+    harness.providerList.mockResolvedValueOnce([CONFIGURED_PROVIDER_PROFILE]);
+    harness.providerUpsert.mockReset();
+    harness.providerUpsert.mockReturnValue(saveResult.promise);
+    harness.providerTest.mockReset();
+    harness.providerTest.mockReturnValue(testResult.promise);
+    const workbench = renderWorkbench(harness);
+    await userEvent.click(await screen.findByRole("button", {
+      name: "OpenAI-compatible Text",
+    }));
+
+    const testButton = screen.getByRole("button", { name: "Test Connection" });
+    fireEvent.click(testButton);
+    fireEvent.click(testButton);
+    expect(harness.providerTest).toHaveBeenCalledTimes(1);
+    expect(testButton).toHaveProperty("disabled", true);
+    expect(screen.getByText("Testing connection")).toBeDefined();
+    testResult.resolve({
+      model_id: "gpt-4.1-mini",
+      provider_id: "openai-compatible",
+    });
+    await screen.findByText("Connection successful");
+
+    const saveButton = screen.getByRole("button", { name: "Save Provider" });
+    fireEvent.click(saveButton);
+    fireEvent.click(saveButton);
+    expect(harness.providerUpsert).toHaveBeenCalledTimes(1);
+    expect(saveButton).toHaveProperty("disabled", true);
+    expect(screen.getByText("Saving provider")).toBeDefined();
+    saveResult.resolve(CONFIGURED_PROVIDER_PROFILE);
+    await screen.findByText("Provider saved");
+    workbench.unmount();
+  });
+
+  it("uses fixed-safe provider errors and lets newer edits survive save completion", async () => {
+    const saveResult = deferred<RendererProviderProfile>();
+    const harness = createApiHarness();
+    harness.providerUpsert.mockReset();
+    harness.providerUpsert.mockReturnValue(saveResult.promise);
+    const workbench = renderWorkbench(harness);
+    await userEvent.click(await screen.findByRole("button", {
+      name: "OpenAI-compatible Text",
+    }));
+    await userEvent.type(screen.getByLabelText("API key"), "first-secret");
+    await userEvent.click(screen.getByRole("button", { name: "Save Provider" }));
+    await userEvent.clear(screen.getByLabelText("Model ID"));
+    await userEvent.type(screen.getByLabelText("Model ID"), "newer-model");
+    await userEvent.type(screen.getByLabelText("API key"), "-newer");
+    saveResult.resolve(CONFIGURED_PROVIDER_PROFILE);
+    await screen.findByText("Provider saved");
+    expect(screen.getByLabelText("Model ID")).toHaveProperty(
+      "value",
+      "newer-model",
+    );
+    expect(screen.getByLabelText("API key")).toHaveProperty(
+      "value",
+      "first-secret-newer",
+    );
+    expect(document.body.textContent).not.toContain("first-secret");
+    workbench.unmount();
+
+    const errorHarness = createApiHarness();
+    errorHarness.providerList.mockResolvedValueOnce([CONFIGURED_PROVIDER_PROFILE]);
+    errorHarness.providerTest.mockRejectedValueOnce(
+      new Error("/private/provider-secret"),
+    );
+    errorHarness.providerUpsert.mockRejectedValueOnce(
+      new Error("/private/provider-secret"),
+    );
+    const errorWorkbench = renderWorkbench(errorHarness);
+    await userEvent.click(await screen.findByRole("button", {
+      name: "OpenAI-compatible Text",
+    }));
+    await userEvent.click(screen.getByRole("button", { name: "Test Connection" }));
+    await screen.findByText("Connection test failed.");
+    await userEvent.click(screen.getByRole("button", { name: "Save Provider" }));
+    await screen.findByText("Provider could not be saved.");
+    expect(document.body.textContent).not.toMatch(/\/private|provider-secret/);
+    errorWorkbench.unmount();
+
+    const partialHarness = createApiHarness();
+    partialHarness.providerUpsert.mockRejectedValueOnce(
+      new Error("/private/provider-secret"),
+    );
+    const partialWorkbench = renderWorkbench(partialHarness);
+    await userEvent.click(await screen.findByRole("button", {
+      name: "OpenAI-compatible Text",
+    }));
+    await userEvent.type(screen.getByLabelText("API key"), "retry-secret");
+    await userEvent.click(screen.getByRole("button", { name: "Save Provider" }));
+    await screen.findByText("Provider could not be saved.");
+    expect(partialHarness.providerSetCredential).toHaveBeenCalledTimes(1);
+    expect(partialHarness.providerUpsert).toHaveBeenCalledTimes(1);
+    expect(screen.getByLabelText("API key")).toHaveProperty(
+      "value",
+      "retry-secret",
+    );
+    expect(document.body.textContent).not.toContain("retry-secret");
+    partialWorkbench.unmount();
+  });
+
+  it("ignores provider load and save completions after unmount", async () => {
+    const listResult = deferred<RendererProviderProfile[]>();
+    const loadingHarness = createApiHarness();
+    loadingHarness.providerList.mockReset();
+    loadingHarness.providerList.mockReturnValue(listResult.promise);
+    const loadingWorkbench = renderWorkbench(loadingHarness);
+    loadingWorkbench.unmount();
+    listResult.resolve([PROVIDER_PROFILE]);
+    await listResult.promise;
+    expect(document.querySelector("[data-provider-settings]")).toBeNull();
+
+    const saveResult = deferred<RendererProviderProfile>();
+    const savingHarness = createApiHarness();
+    savingHarness.providerList.mockResolvedValueOnce([
+      CONFIGURED_PROVIDER_PROFILE,
+    ]);
+    savingHarness.providerUpsert.mockReset();
+    savingHarness.providerUpsert.mockReturnValue(saveResult.promise);
+    const savingWorkbench = renderWorkbench(savingHarness);
+    await userEvent.click(await screen.findByRole("button", {
+      name: "OpenAI-compatible Text",
+    }));
+    await userEvent.click(screen.getByRole("button", { name: "Save Provider" }));
+    savingWorkbench.unmount();
+    saveResult.resolve(CONFIGURED_PROVIDER_PROFILE);
+    await saveResult.promise;
+    expect(document.querySelector("[data-provider-settings]")).toBeNull();
   });
 
   it("keeps the surface path-free, single-document, compact, and icon-backed", async () => {
