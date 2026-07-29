@@ -54,49 +54,61 @@ export class OpenAiCompatibleTextAdapter implements TextGenerationPort {
     request: TextGenerationRequest,
     signal: AbortSignal,
   ): Promise<TextGenerationResult> {
-    this.#assertSelection(request);
-    const deadlineAtMs = this.#deadlineAtMs(request.correlation_id, request.selection.model_id);
-    return this.#dependencies.concurrency.run(
-      this.#concurrencyKey(),
-      this.#profile.limits.concurrency,
-      { deadline_at_ms: deadlineAtMs, signal },
-      () => executeProviderOperation({
-        clock: this.#dependencies.clock,
-        operation: () => this.#generateAttempt(request, signal, deadlineAtMs),
-        policy: {
-          deadline_at_ms: deadlineAtMs,
-          initial_delay_ms: this.#profile.limits.retry_base_delay_ms,
-          max_attempts: this.#profile.limits.max_attempts,
-          max_delay_ms: this.#profile.limits.retry_max_delay_ms,
-        },
-        semantics: "read",
-        signal,
-        sleeper: createAbortableSleeper(this.#dependencies.clock),
-      }),
-    );
+    try {
+      this.#assertSelection(request);
+      const deadlineAtMs = this.#deadlineAtMs(request.correlation_id, request.selection.model_id);
+      return await this.#dependencies.concurrency.run(
+        this.#concurrencyKey(),
+        this.#profile.limits.concurrency,
+        { deadline_at_ms: deadlineAtMs, signal },
+        () => executeProviderOperation({
+          clock: this.#dependencies.clock,
+          operation: () => this.#generateAttempt(request, signal, deadlineAtMs),
+          policy: {
+            deadline_at_ms: deadlineAtMs,
+            initial_delay_ms: this.#profile.limits.retry_base_delay_ms,
+            max_attempts: this.#profile.limits.max_attempts,
+            max_delay_ms: this.#profile.limits.retry_max_delay_ms,
+          },
+          semantics: "non-idempotent-submit",
+          signal,
+          sleeper: createAbortableSleeper(this.#dependencies.clock),
+        }),
+      );
+    } catch (value) {
+      throw this.#remapStopFailure(
+        value,
+        request.correlation_id,
+        request.selection.model_id,
+      );
+    }
   }
 
   async testConnection(signal: AbortSignal): Promise<void> {
     const modelId = this.#profile.models[0]?.model_id ?? this.#model.model_id;
-    const deadlineAtMs = this.#deadlineAtMs(PROBE_CORRELATION_ID, modelId);
-    await this.#dependencies.concurrency.run(
-      this.#concurrencyKey(),
-      this.#profile.limits.concurrency,
-      { deadline_at_ms: deadlineAtMs, signal },
-      () => executeProviderOperation({
-        clock: this.#dependencies.clock,
-        operation: () => this.#probeAttempt(signal, deadlineAtMs),
-        policy: {
-          deadline_at_ms: deadlineAtMs,
-          initial_delay_ms: this.#profile.limits.retry_base_delay_ms,
-          max_attempts: this.#profile.limits.max_attempts,
-          max_delay_ms: this.#profile.limits.retry_max_delay_ms,
-        },
-        semantics: "read",
-        signal,
-        sleeper: createAbortableSleeper(this.#dependencies.clock),
-      }),
-    );
+    try {
+      const deadlineAtMs = this.#deadlineAtMs(PROBE_CORRELATION_ID, modelId);
+      await this.#dependencies.concurrency.run(
+        this.#concurrencyKey(),
+        this.#profile.limits.concurrency,
+        { deadline_at_ms: deadlineAtMs, signal },
+        () => executeProviderOperation({
+          clock: this.#dependencies.clock,
+          operation: () => this.#probeAttempt(signal, deadlineAtMs),
+          policy: {
+            deadline_at_ms: deadlineAtMs,
+            initial_delay_ms: this.#profile.limits.retry_base_delay_ms,
+            max_attempts: this.#profile.limits.max_attempts,
+            max_delay_ms: this.#profile.limits.retry_max_delay_ms,
+          },
+          semantics: "read",
+          signal,
+          sleeper: createAbortableSleeper(this.#dependencies.clock),
+        }),
+      );
+    } catch (value) {
+      throw this.#remapStopFailure(value, PROBE_CORRELATION_ID, modelId);
+    }
   }
 
   #assertSelection(request: TextGenerationRequest): void {
@@ -145,14 +157,18 @@ export class OpenAiCompatibleTextAdapter implements TextGenerationPort {
       temperature: request.temperature,
     }));
     const response = await this.#request({
-      ...this.#requestBase(deadlineAtMs),
+      ...this.#requestBase(
+        deadlineAtMs,
+        request.correlation_id,
+        request.selection.model_id,
+      ),
       body,
       headers: {
         accept: "application/json",
         "content-type": "application/json",
       },
       method: "POST",
-      operation: "read",
+      operation: "non-idempotent-submit",
       path: "/v1/chat/completions",
     }, signal, request.correlation_id, request.selection.model_id);
     this.#throwForStatus(response, request.correlation_id, request.selection.model_id);
@@ -182,7 +198,7 @@ export class OpenAiCompatibleTextAdapter implements TextGenerationPort {
   async #probeAttempt(signal: AbortSignal, deadlineAtMs: number): Promise<void> {
     const modelId = this.#profile.models[0]?.model_id ?? this.#model.model_id;
     const response = await this.#request({
-      ...this.#requestBase(deadlineAtMs),
+      ...this.#requestBase(deadlineAtMs, PROBE_CORRELATION_ID, modelId),
       headers: { accept: "application/json" },
       method: "GET",
       operation: "read",
@@ -209,15 +225,19 @@ export class OpenAiCompatibleTextAdapter implements TextGenerationPort {
     }
   }
 
-  #requestBase(deadlineAtMs: number): Pick<
+  #requestBase(
+    deadlineAtMs: number,
+    correlationId: string,
+    modelId: string,
+  ): Pick<
     ProviderHttpRequest,
     "authorization" | "limits" | "origin" | "proxy"
   > {
     if (this.#profile.credential_ref === undefined) {
       throw this.#failure(
         "CONFIG_INVALID",
-        PROBE_CORRELATION_ID,
-        this.#model.model_id,
+        correlationId,
+        modelId,
         "configure",
         false,
       );
@@ -226,8 +246,8 @@ export class OpenAiCompatibleTextAdapter implements TextGenerationPort {
     if (!Number.isSafeInteger(remainingMs) || remainingMs <= 0) {
       throw this.#failure(
         "TIMEOUT",
-        PROBE_CORRELATION_ID,
-        this.#model.model_id,
+        correlationId,
+        modelId,
         "connect",
         true,
       );
@@ -346,6 +366,22 @@ export class OpenAiCompatibleTextAdapter implements TextGenerationPort {
       ...(retryAfterMs === undefined ? {} : { retry_after_ms: retryAfterMs }),
       retryable,
     }));
+  }
+
+  #remapStopFailure(
+    value: unknown,
+    correlationId: string,
+    modelId: string,
+  ): unknown {
+    if (value instanceof ProviderOperationError) {
+      if (value.failure.code === "CANCELLED") {
+        return this.#failure("CANCELLED", correlationId, modelId, "cancel", false);
+      }
+      if (value.failure.code === "TIMEOUT") {
+        return this.#failure("TIMEOUT", correlationId, modelId, "connect", true);
+      }
+    }
+    return value;
   }
 
   #deadlineAtMs(correlationId: string, modelId: string): number {

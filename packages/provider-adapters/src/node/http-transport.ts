@@ -21,8 +21,11 @@ import type {
 import { ProviderEndpointPolicy } from "../http/endpoint-policy.js";
 import { isAuthorizedProviderRedirect } from "../internal/provider-http-redirect.js";
 import {
+  observeProviderHttpTransportRequest,
   observeProviderHttpTransportSelection,
+  readProviderHttpTransportRequestObserver,
   readProviderHttpTransportTestObserver,
+  type ProviderHttpTransportRequestObserver,
   type ProviderHttpTransportTestObserver,
 } from "../internal/provider-http-transport-test-seam.js";
 
@@ -39,11 +42,13 @@ export interface ProviderHttpTransportOptions {
 export class ProviderHttpTransport {
   readonly #credentialResolver: CredentialResolverPort;
   readonly #endpointPolicy: ProviderEndpointPolicy;
+  readonly #requestObserver: ProviderHttpTransportRequestObserver | undefined;
   readonly #testObserver: ProviderHttpTransportTestObserver | undefined;
 
   constructor(options: ProviderHttpTransportOptions) {
     this.#credentialResolver = options.credentialResolver;
     this.#endpointPolicy = options.endpointPolicy;
+    this.#requestObserver = readProviderHttpTransportRequestObserver(options);
     this.#testObserver = readProviderHttpTransportTestObserver(options);
   }
 
@@ -112,6 +117,10 @@ export class ProviderHttpTransport {
           method: input.method,
           signal,
         };
+        observeProviderHttpTransportRequest(this.#requestObserver, {
+          idempotent: requestOptions.idempotent,
+          method: input.method,
+        });
         const response = await undiciRequest(
           `${route.target.origin}${input.path}`,
           requestOptions,

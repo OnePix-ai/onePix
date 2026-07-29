@@ -13,6 +13,7 @@ import {
   ImmutableProviderRegistrySnapshot,
   ProviderConcurrencyRegistry,
   ProviderRegistryManager,
+  type ProviderAdapterContext,
   type ProviderAdapterRegistration,
   type ProviderSemaphoreClock,
 } from "@onepix/provider-adapters";
@@ -99,7 +100,7 @@ function registration(
   options: {
     readonly descriptor?: ProviderDescriptor;
     readonly dispose?: () => void;
-    readonly createText?: (model: ModelDescriptor, snapshot_id: string) => TextGenerationPort;
+    readonly createText?: (model: ModelDescriptor, context: ProviderAdapterContext) => TextGenerationPort;
   } = {},
 ): ProviderAdapterRegistration {
   return {
@@ -111,7 +112,7 @@ function registration(
     models: [entry],
     createText: options.createText === undefined
       ? () => ({ generate: async () => { throw new Error("not used"); } })
-      : (registered, context) => options.createText!(registered, context.snapshot_id),
+      : (registered, context) => options.createText!(registered, context),
     dispose: options.dispose ?? (() => undefined),
   };
 }
@@ -159,12 +160,20 @@ describe("ImmutableProviderRegistrySnapshot", () => {
       provider_id: "provider-b",
     });
     const config = snapshot([beta, alpha]);
-    let created: { readonly model_id: string; readonly snapshot_id: string } | undefined;
+    let created: {
+      readonly model_id: string;
+      readonly profile: ProviderConfigSnapshot["profiles"][number];
+      readonly snapshot_id: string;
+    } | undefined;
     const registry = build(config, [
       registration(beta),
       registration(alpha, {
-        createText: (registered, snapshot_id) => {
-          created = { model_id: registered.model_id, snapshot_id };
+        createText: (registered, context) => {
+          created = {
+            model_id: registered.model_id,
+            profile: context.profile,
+            snapshot_id: context.snapshot_id,
+          };
           return { generate: async () => { throw new Error("not used"); } };
         },
       }),
@@ -174,7 +183,14 @@ describe("ImmutableProviderRegistrySnapshot", () => {
 
     expect(registry.catalog.map((entry) => `${entry.provider_id}:${entry.model_id}`))
       .toEqual(["provider-a:alpha", "provider-b:beta"]);
-    expect(created).toEqual({ model_id: "alpha", snapshot_id: config.snapshot_id });
+    expect(created).toEqual({
+      model_id: "alpha",
+      profile: registry.snapshot.profiles.find(({ provider_id }) => provider_id === "provider-a"),
+      snapshot_id: config.snapshot_id,
+    });
+    expect(Object.isFrozen(created?.profile)).toBe(true);
+    expect(Object.isFrozen(created?.profile.limits)).toBe(true);
+    expect(Object.isFrozen(created?.profile.models)).toBe(true);
     expect(Object.isFrozen(registry.catalog)).toBe(true);
     expect(Object.isFrozen(registry.catalog[0]!)).toBe(true);
     expect(Object.isFrozen(registry.defaults)).toBe(true);

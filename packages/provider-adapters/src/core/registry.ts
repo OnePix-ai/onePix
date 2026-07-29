@@ -13,6 +13,7 @@ import {
   type ProviderRegistryLease,
   type ProviderRegistrySnapshot,
   type ProviderSnapshotId,
+  type SafeProviderProfile,
   type SpeechSynthesisPort,
   type TextGenerationPort,
   type VideoGenerationPort,
@@ -37,6 +38,7 @@ export interface ProviderAdapterRegistration {
 export interface ProviderAdapterContext {
   readonly concurrency: ProviderConcurrencyRegistry;
   readonly http: ProviderHttpTransport;
+  readonly profile: SafeProviderProfile;
   readonly snapshot_id: ProviderSnapshotId;
 }
 
@@ -81,7 +83,7 @@ const CAPABILITIES: readonly ProviderCapability[] = [
 const registrationOwnerships = new WeakMap<ProviderAdapterRegistration, RegistrationOwnership>();
 
 export class ImmutableProviderRegistrySnapshot implements ProviderRegistrySnapshot {
-  readonly #context: ProviderAdapterContext;
+  readonly #context: Omit<ProviderAdapterContext, "profile">;
   readonly #models: Readonly<Record<string, ResolvedModel>>;
   readonly #ownerships: readonly RegistrationOwnership[];
   #disposed = false;
@@ -119,7 +121,10 @@ export class ImmutableProviderRegistrySnapshot implements ProviderRegistrySnapsh
     this.#assertUsable();
     const resolved = this.#resolve(selection);
     if (!canResolveText(resolved)) throw unavailable(selection, resolved);
-    return resolved.registration.createText(resolved.model, this.#context);
+    return resolved.registration.createText(resolved.model, Object.freeze({
+      ...this.#context,
+      profile: resolved.profile,
+    }));
   }
 
   resolveVision(selection: CapabilitySelection): VisionAnalysisPort {

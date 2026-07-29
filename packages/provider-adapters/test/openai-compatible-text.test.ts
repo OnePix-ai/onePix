@@ -236,7 +236,7 @@ describe("OpenAI-compatible Text mapping", () => {
       },
       headers: { accept: "application/json", "content-type": "application/json" },
       method: "POST",
-      operation: "read",
+      operation: "non-idempotent-submit",
       origin: PROFILE.origin,
       path: "/v1/chat/completions",
       proxy: null,
@@ -448,8 +448,8 @@ describe("operation policy and cleanup", () => {
     const profile = { ...PROFILE, limits: { ...PROFILE.limits, max_attempts: 2 } };
     const http = new ScriptedHttp(
       response({}, 500),
-      completion("first"),
-      completion("second"),
+      response({ data: [{ id: MODEL.model_id, object: "model" }], object: "list" }),
+      response({ data: [{ id: MODEL.model_id, object: "model" }], object: "list" }),
     );
     const concurrency = new ProviderConcurrencyRegistry(clock);
     const first = new OpenAiCompatibleTextAdapter(profile, MODEL, {
@@ -465,9 +465,9 @@ describe("operation policy and cleanup", () => {
       snapshot_id: SNAPSHOT_ID,
     });
 
-    const firstResult = first.generate(TEXT_REQUEST, new AbortController().signal);
+    const firstResult = first.testConnection(new AbortController().signal);
     await vi.waitFor(() => expect(clock.timers.size).toBe(1));
-    const secondResult = second.generate(TEXT_REQUEST, new AbortController().signal);
+    const secondResult = second.testConnection(new AbortController().signal);
     await vi.waitFor(() => expect(clock.timers.size).toBe(2));
     expect(http.requests).toHaveLength(1);
     clock.fireNext();
@@ -483,14 +483,17 @@ describe("operation policy and cleanup", () => {
     const signal = new AbortController().signal;
     const add = vi.spyOn(signal, "addEventListener");
     const remove = vi.spyOn(signal, "removeEventListener");
-    const http = new ScriptedHttp(response({}, 500), completion("recovered"));
+    const http = new ScriptedHttp(
+      response({}, 500),
+      response({ data: [{ id: MODEL.model_id, object: "model" }], object: "list" }),
+    );
     const { adapter } = adapterFor(http, { clock, profile });
 
-    const pending = adapter.generate(TEXT_REQUEST, signal);
+    const pending = adapter.testConnection(signal);
     await vi.waitFor(() => expect(clock.timers.size).toBe(1));
     clock.fireNext();
 
-    await expect(pending).resolves.toMatchObject({ response: "recovered" });
+    await expect(pending).resolves.toBeUndefined();
     expect(clock.timers.size).toBe(0);
     expect(clock.cleared).toHaveLength(1);
     expect(remove.mock.calls.filter(([type]) => type === "abort")).toHaveLength(
@@ -507,7 +510,7 @@ describe("operation policy and cleanup", () => {
     const remove = vi.spyOn(signal, "removeEventListener");
     const { adapter } = adapterFor(new ScriptedHttp(response({}, 500)), { clock, profile });
 
-    const error = await adapter.generate(TEXT_REQUEST, signal).catch((reason: unknown) => reason);
+    const error = await adapter.testConnection(signal).catch((reason: unknown) => reason);
     expect(error).toBeInstanceOf(ProviderOperationError);
     expect(clock.timers.size).toBe(0);
     expect(remove.mock.calls.filter(([type]) => type === "abort")).toHaveLength(
@@ -527,11 +530,21 @@ describe("operation policy and cleanup", () => {
       profile,
     });
 
-    const pending = adapter.generate(TEXT_REQUEST, controller.signal);
+    const pending = adapter.testConnection(controller.signal);
     await vi.waitFor(() => expect(clock.timers.size).toBe(1));
     controller.abort();
 
-    await expectFailure(pending, "CANCELLED", false);
+    const error = await expectFailure(pending, "CANCELLED", false);
+    expect(error.failure).toEqual({
+      adapter: ADAPTER,
+      code: "CANCELLED",
+      correlation_id: "correlation_00000000000000000000000000",
+      detail: "Provider operation failed",
+      model_id: MODEL.model_id,
+      phase: "cancel",
+      provider_id: PROFILE.provider_id,
+      retryable: false,
+    });
     expect(clock.timers.size).toBe(0);
     expect(clock.cleared).toHaveLength(1);
     expect(remove.mock.calls.filter(([type]) => type === "abort")).toHaveLength(
@@ -551,12 +564,99 @@ describe("operation policy and cleanup", () => {
     const { adapter } = adapterFor(http, { clock, profile });
 
     await expectFailure(
-      adapter.generate(TEXT_REQUEST, new AbortController().signal),
+      adapter.testConnection(new AbortController().signal),
       "TIMEOUT",
       true,
     );
     expect(clock.timers.size).toBe(0);
     expect(clock.cleared).toHaveLength(0);
+  });
+
+  it("does not retry an ambiguous generation network failure", async () => {
+    const profile = { ...PROFILE, limits: { ...PROFILE.limits, max_attempts: 3 } };
+    const http = new ScriptedHttp(
+      providerError("NETWORK_UNAVAILABLE"),
+      completion("must not run"),
+    );
+    const { adapter } = adapterFor(http, { profile });
+
+    await expectFailure(
+      adapter.generate(TEXT_REQUEST, new AbortController().signal),
+      "NETWORK_UNAVAILABLE",
+      true,
+    );
+    expect(http.requests).toHaveLength(1);
+    expect(http.requests[0]).toMatchObject({
+      method: "POST",
+      operation: "non-idempotent-submit",
+      path: "/v1/chat/completions",
+    });
+  });
+
+  it("preserves generation identity when cancellation occurs while queued", async () => {
+    let releaseFirst: (() => void) | undefined;
+    const clock = new ManualClock();
+    const concurrency = new ProviderConcurrencyRegistry(clock);
+    const http = new ScriptedHttp(
+      () => new Promise<ProviderHttpResponse>((resolve) => {
+        releaseFirst = () => resolve(completion("first"));
+      }),
+      completion("must not run"),
+    );
+    const first = new OpenAiCompatibleTextAdapter(PROFILE, MODEL, {
+      clock,
+      concurrency,
+      http,
+      snapshot_id: SNAPSHOT_ID,
+    });
+    const second = new OpenAiCompatibleTextAdapter(PROFILE, MODEL, {
+      clock,
+      concurrency,
+      http,
+      snapshot_id: SNAPSHOT_ID,
+    });
+    const firstPending = first.generate(TEXT_REQUEST, new AbortController().signal);
+    await vi.waitFor(() => expect(http.requests).toHaveLength(1));
+    const controller = new AbortController();
+    const queued = second.generate(TEXT_REQUEST, controller.signal);
+    await vi.waitFor(() => expect(clock.timers.size).toBe(1));
+    controller.abort();
+
+    const error = await expectFailure(queued, "CANCELLED", false);
+    expect(error.failure).toEqual({
+      adapter: ADAPTER,
+      code: "CANCELLED",
+      correlation_id: TEXT_REQUEST.correlation_id,
+      detail: "Provider operation failed",
+      model_id: MODEL.model_id,
+      phase: "cancel",
+      provider_id: PROFILE.provider_id,
+      retryable: false,
+    });
+    expect(http.requests).toHaveLength(1);
+    releaseFirst?.();
+    await expect(firstPending).resolves.toMatchObject({ response: "first" });
+  });
+
+  it("uses generation identity for request-base configuration failures", async () => {
+    const { credential_ref: _credentialRef, ...profile } = PROFILE;
+    const { adapter } = adapterFor(new ScriptedHttp(), { profile });
+
+    const error = await expectFailure(
+      adapter.generate(TEXT_REQUEST, new AbortController().signal),
+      "CONFIG_INVALID",
+      false,
+    );
+    expect(error.failure).toEqual({
+      adapter: ADAPTER,
+      code: "CONFIG_INVALID",
+      correlation_id: TEXT_REQUEST.correlation_id,
+      detail: "Provider operation failed",
+      model_id: MODEL.model_id,
+      phase: "configure",
+      provider_id: PROFILE.provider_id,
+      retryable: false,
+    });
   });
 });
 
@@ -583,8 +683,64 @@ describe("registration and models probe", () => {
     expect(registration.createText?.(MODEL, {
       concurrency: new ProviderConcurrencyRegistry(clock),
       http: http as never,
+      profile: PROFILE,
       snapshot_id: SNAPSHOT_ID,
     })).toBeInstanceOf(OpenAiCompatibleTextAdapter);
+  });
+
+  it("deep-clones and freezes caller-owned registration configuration", async () => {
+    const mutable = structuredClone(PROFILE) as SafeProviderProfile;
+    const original = structuredClone(PROFILE);
+    const clock = new ManualClock();
+    const http = new ScriptedHttp(response({
+      data: [{ id: MODEL.model_id, object: "model" }],
+      object: "list",
+    }));
+    const registration = createOpenAiCompatibleRegistration(mutable, {
+      clock,
+      concurrency: new ProviderConcurrencyRegistry(clock),
+      http,
+      snapshot_id: SNAPSHOT_ID,
+    });
+
+    (mutable as { origin: string }).origin = "https://mutated.invalid";
+    (mutable as { credential_ref?: string }).credential_ref = "credential_01j99999999999999999999999";
+    (mutable.limits as { concurrency: number }).concurrency = 99;
+    (mutable.models[0] as { model_id: string }).model_id = "mutated-model";
+    (mutable.models[0]!.parameter_schema as Record<string, unknown>).mutated = true;
+
+    expect(registration.models).toEqual(original.models);
+    expect(Object.isFrozen(registration.models)).toBe(true);
+    expect(Object.isFrozen(registration.models[0])).toBe(true);
+    expect(Object.isFrozen(registration.models[0]!.adapter)).toBe(true);
+    expect(Object.isFrozen(registration.models[0]!.parameter_schema)).toBe(true);
+    await expect(registration.testConnection(new AbortController().signal)).resolves.toBeUndefined();
+    expect(http.requests[0]).toMatchObject({
+      authorization: { credential_ref: original.credential_ref },
+      limits: { total_timeout_ms: original.limits.total_timeout_ms },
+      origin: original.origin,
+    });
+  });
+
+  it.each([
+    ["origin", { ...PROFILE, origin: "https://different.invalid" }],
+    ["credential", { ...PROFILE, credential_ref: "credential_01j99999999999999999999999" }],
+    ["limits", { ...PROFILE, limits: { ...PROFILE.limits, concurrency: 2 } }],
+  ] as const)("rejects a mismatched Registry operational profile: %s", (_name, operationalProfile) => {
+    const clock = new ManualClock();
+    const registration = createOpenAiCompatibleRegistration(PROFILE, {
+      clock,
+      concurrency: new ProviderConcurrencyRegistry(clock),
+      http: new ScriptedHttp(),
+      snapshot_id: SNAPSHOT_ID,
+    });
+
+    expect(() => registration.createText?.(MODEL, {
+      concurrency: new ProviderConcurrencyRegistry(clock),
+      http: new ScriptedHttp() as never,
+      profile: operationalProfile,
+      snapshot_id: SNAPSHOT_ID,
+    })).toThrowError(new TypeError("OpenAI-compatible registration configuration is invalid"));
   });
 
   it("satisfies the immutable registry's operational Text predicates", () => {

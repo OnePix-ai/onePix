@@ -148,7 +148,21 @@ async function failureOf(promise: Promise<unknown>): Promise<ProviderOperationEr
 describe("OpenAI-compatible HTTP contract", () => {
   it("uses the real authenticated transport and sends the exact bounded request", async () => {
     const fixture = await fixtureFor([{ json: completion(), status: 200 }]);
-    const adapter = adapterFor(fixture);
+    const { withProviderHttpTransportRequestObserver } = await import(
+      "../../packages/provider-adapters/src/internal/provider-http-transport-test-seam.js"
+    );
+    const observed: Array<{ readonly idempotent: boolean; readonly method: string }> = [];
+    const profile = profileFor(fixture.origin);
+    const http = new ProviderHttpTransport(withProviderHttpTransportRequestObserver({
+      credentialResolver,
+      endpointPolicy: createFixtureEndpointPolicy(fixture.origin),
+    }, (request) => observed.push(request)));
+    const adapter = new OpenAiCompatibleTextAdapter(profile, MODEL, {
+      clock: CLOCK,
+      concurrency: new ProviderConcurrencyRegistry(CLOCK),
+      http,
+      snapshot_id: `provider_snapshot_${"b".repeat(64)}`,
+    });
 
     await expect(adapter.generate(REQUEST, new AbortController().signal)).resolves.toMatchObject({
       response: "Quiet city",
@@ -171,6 +185,7 @@ describe("OpenAI-compatible HTTP contract", () => {
       method: "POST",
       path: "/v1/chat/completions",
     }]);
+    expect(observed).toEqual([{ idempotent: false, method: "POST" }]);
   });
 
   it.each([
@@ -209,40 +224,53 @@ describe("OpenAI-compatible HTTP contract", () => {
   });
 
   it("maps close-before-headers to retryable network unavailability", async () => {
-    const fixture = await fixtureFor([{ close_before_headers: true }]);
+    const fixture = await fixtureFor([
+      { close_before_headers: true },
+      { json: completion("must not run"), status: 200 },
+    ]);
     const error = await failureOf(
-      adapterFor(fixture).generate(REQUEST, new AbortController().signal),
+      adapterFor(fixture, { max_attempts: 3 }).generate(REQUEST, new AbortController().signal),
     );
     expect(error.failure).toMatchObject({ code: "NETWORK_UNAVAILABLE", retryable: true });
+    expect(fixture.requests()).toHaveLength(1);
   });
 
   it("maps a partial response close without retaining partial bytes", async () => {
-    const fixture = await fixtureFor([{
-      chunks: [{
-        bytes: new TextEncoder().encode('{"secret":"partial-upstream-secret"'),
-        close_after: true,
-        delay_ms: 0,
-      }],
-      status: 200,
-    }]);
+    const fixture = await fixtureFor([
+      {
+        chunks: [{
+          bytes: new TextEncoder().encode('{"secret":"partial-upstream-secret"'),
+          close_after: true,
+          delay_ms: 0,
+        }],
+        status: 200,
+      },
+      { json: completion("must not run"), status: 200 },
+    ]);
     const error = await failureOf(
-      adapterFor(fixture).generate(REQUEST, new AbortController().signal),
+      adapterFor(fixture, { max_attempts: 3 }).generate(REQUEST, new AbortController().signal),
     );
     expect(error.failure.code).toBe("NETWORK_UNAVAILABLE");
     expect(JSON.stringify(error)).not.toContain("partial-upstream-secret");
+    expect(fixture.requests()).toHaveLength(1);
   });
 
   it("maps a stalled body to TIMEOUT", async () => {
-    const fixture = await fixtureFor([{
-      chunks: [{ bytes: new TextEncoder().encode("{"), delay_ms: 0 }],
-      stall_body: true,
-      status: 200,
-    }]);
+    const fixture = await fixtureFor([
+      {
+        chunks: [{ bytes: new TextEncoder().encode("{"), delay_ms: 0 }],
+        stall_body: true,
+        status: 200,
+      },
+      { json: completion("must not run"), status: 200 },
+    ]);
     const error = await failureOf(adapterFor(fixture, {
       idle_timeout_ms: 20,
+      max_attempts: 3,
       total_timeout_ms: 100,
     }).generate(REQUEST, new AbortController().signal));
     expect(error.failure).toMatchObject({ code: "TIMEOUT", retryable: true });
+    expect(fixture.requests()).toHaveLength(1);
   });
 
   it("rejects an OpenAI JSON body larger than the adapter bound", async () => {
@@ -291,26 +319,45 @@ describe("OpenAI-compatible HTTP contract", () => {
     controller.abort();
 
     const error = await failureOf(pending);
-    expect(error.failure).toMatchObject({ code: "CANCELLED", retryable: false });
+    expect(error.failure).toEqual({
+      adapter: ADAPTER,
+      code: "CANCELLED",
+      correlation_id: REQUEST.correlation_id,
+      detail: "Provider operation failed",
+      model_id: MODEL.model_id,
+      phase: "cancel",
+      provider_id: MODEL.provider_id,
+      retryable: false,
+    });
+    expect(fixture.requests()).toHaveLength(1);
   });
 
-  it("propagates cancellation during concrete retry backoff", async () => {
+  it("propagates probe identity during concrete GET retry backoff cancellation", async () => {
     const fixture = await fixtureFor([
       { headers: { "retry-after": "1" }, json: { error: "limited" }, status: 429 },
-      { json: completion("must not run"), status: 200 },
-    ]);
+      { json: { data: [{ id: MODEL.model_id, object: "model" }], object: "list" }, status: 200 },
+    ], "/v1/models", "GET");
     const controller = new AbortController();
     const pending = adapterFor(fixture, {
       max_attempts: 2,
       retry_base_delay_ms: 1_000,
       retry_max_delay_ms: 1_000,
       total_timeout_ms: 2_000,
-    }).generate(REQUEST, controller.signal);
+    }).testConnection(controller.signal);
     await new Promise((resolve) => setTimeout(resolve, 20));
     controller.abort();
 
     const error = await failureOf(pending);
-    expect(error.failure).toMatchObject({ code: "CANCELLED", retryable: false });
+    expect(error.failure).toEqual({
+      adapter: ADAPTER,
+      code: "CANCELLED",
+      correlation_id: "correlation_00000000000000000000000000",
+      detail: "Provider operation failed",
+      model_id: MODEL.model_id,
+      phase: "cancel",
+      provider_id: MODEL.provider_id,
+      retryable: false,
+    });
     expect(fixture.requests()).toHaveLength(1);
   });
 
@@ -324,7 +371,17 @@ describe("OpenAI-compatible HTTP contract", () => {
       first_byte_timeout_ms: 200,
       total_timeout_ms: 20,
     }).generate(REQUEST, new AbortController().signal));
-    expect(error.failure).toMatchObject({ code: "TIMEOUT", retryable: true });
+    expect(error.failure).toEqual({
+      adapter: ADAPTER,
+      code: "TIMEOUT",
+      correlation_id: REQUEST.correlation_id,
+      detail: "Provider operation failed",
+      model_id: MODEL.model_id,
+      phase: "connect",
+      provider_id: MODEL.provider_id,
+      retryable: true,
+    });
+    expect(fixture.requests()).toHaveLength(1);
   });
 
   it("preserves transport rejection for a cross-origin redirect without following it", async () => {
