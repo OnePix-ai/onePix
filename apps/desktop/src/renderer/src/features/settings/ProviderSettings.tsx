@@ -140,7 +140,7 @@ function ProviderEditor({
   const editableRef = useRef(editable);
   const mounted = useRef(false);
   const saveInFlight = useRef(false);
-  const secretRef = useRef("");
+  const secretEditRevision = useRef(0);
   const testInFlight = useRef(false);
 
   useEffect(() => {
@@ -164,7 +164,8 @@ function ProviderEditor({
   const saveProvider = async (): Promise<void> => {
     if (saveInFlight.current || testInFlight.current) return;
     const capturedEditable = editableRef.current;
-    const capturedSecret = secretRef.current;
+    const capturedSecret = secret;
+    const capturedSecretRevision = secretEditRevision.current;
     const error = validationError(
       capturedEditable,
       credentialConfigured,
@@ -190,8 +191,7 @@ function ProviderEditor({
           setCredentialConfigured(true);
         }
         setEnabled(true);
-        if (secretRef.current === capturedSecret) {
-          secretRef.current = "";
+        if (secretEditRevision.current === capturedSecretRevision) {
           setSecret("");
         }
         setStatus({ kind: "success", message: "Provider saved" });
@@ -274,19 +274,21 @@ function ProviderEditor({
           />
         </label>
         <label className="field-label">
-          <span className="provider-model-label">Model ID</span>
-            <input
-              autoComplete="off"
-              maxLength={128}
-              name="model_id"
+          <span>Model ID</span>
+          <textarea
+            autoComplete="off"
+            className="provider-model-control"
+            maxLength={128}
+            name="model_id"
             onChange={(event) => {
               updateEditable((current) => ({
                 ...current,
                 modelId: event.target.value,
               }));
             }}
-            type="text"
+            rows={1}
             value={editable.modelId}
+            wrap="soft"
           />
         </label>
         <label className="provider-checkbox">
@@ -361,7 +363,7 @@ function ProviderEditor({
               maxLength={65_536}
               name="api_key"
               onChange={(event) => {
-                secretRef.current = event.target.value;
+                secretEditRevision.current += 1;
                 setSecret(event.target.value);
               }}
               type="password"

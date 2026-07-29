@@ -18,6 +18,7 @@ const electronMain = join(
   "fixtures",
   "renderer-layout-electron-main.cjs",
 );
+const longProviderModelId = `model_${"x".repeat(120)}`;
 const secret = "provider-e2e-secret";
 
 let origin: string;
@@ -87,6 +88,9 @@ async function assertProviderLayout(
         Math.max(buttons[0]!.left, buttons[1]!.left) > 0.5 &&
       Math.min(buttons[0]!.bottom, buttons[1]!.bottom) -
         Math.max(buttons[0]!.top, buttons[1]!.top) > 0.5;
+    const modelControl = document.querySelector<
+      HTMLInputElement | HTMLTextAreaElement
+    >('[name="model_id"]');
     const measuredControls = [
       ...document.querySelectorAll<HTMLElement>(
         ".provider-row__trigger, .provider-actions button, " +
@@ -117,6 +121,16 @@ async function assertProviderLayout(
       minimumControlHeight: Math.min(...measuredControls.map(
         (control) => control.getBoundingClientRect().height,
       )),
+      modelControl: modelControl === null
+        ? undefined
+        : {
+            clientHeight: modelControl.clientHeight,
+            clientWidth: modelControl.clientWidth,
+            scrollHeight: modelControl.scrollHeight,
+            scrollWidth: modelControl.scrollWidth,
+            tagName: modelControl.tagName,
+            value: modelControl.value,
+          },
     };
   });
   expect(geometry).toMatchObject({
@@ -128,6 +142,14 @@ async function assertProviderLayout(
     geometry.minimumControlHeight,
     JSON.stringify(geometry.controlHeights),
   ).toBeGreaterThanOrEqual(minimumControlHeight);
+  expect(geometry.modelControl?.tagName).toBe("TEXTAREA");
+  expect(geometry.modelControl?.value).toBe(longProviderModelId);
+  expect(geometry.modelControl?.scrollWidth).toBeLessThanOrEqual(
+    (geometry.modelControl?.clientWidth ?? 0) + 1,
+  );
+  expect(geometry.modelControl?.scrollHeight).toBeLessThanOrEqual(
+    (geometry.modelControl?.clientHeight ?? 0) + 1,
+  );
 }
 
 async function expectScreenshot(
@@ -148,6 +170,47 @@ async function expectScreenshot(
   expect(colors.size).toBeGreaterThan(32);
 }
 
+async function rendererSecrecySnapshot(page: Page): Promise<string> {
+  return page.evaluate(() => {
+    const form = document.querySelector<HTMLFormElement>(
+      "[data-provider-editor]",
+    );
+    return JSON.stringify({
+      alerts: [...document.querySelectorAll("[role=alert]")]
+        .map((element) => element.textContent),
+      form: form === null ? [] : [...new FormData(form).entries()],
+      html: document.documentElement.outerHTML,
+      statuses: [...document.querySelectorAll("[role=status]")]
+        .map((element) => element.textContent),
+      text: document.body.innerText,
+    });
+  });
+}
+
+async function providerDiagnostics(
+  application: ElectronApplication,
+): Promise<{
+  credentialWrites: number;
+  profile: unknown;
+  providerTests: number;
+  providerUpserts: number;
+}> {
+  return application.evaluate(({ app: electronApp }) => {
+    const hook = (
+      electronApp as typeof electronApp & Record<symbol, unknown>
+    )[Symbol.for("onepix.test.provider-fixture.v1")];
+    if (
+      hook === null ||
+      typeof hook !== "object" ||
+      !("snapshot" in hook) ||
+      typeof hook.snapshot !== "function"
+    ) {
+      throw new Error("Provider fixture diagnostics are unavailable");
+    }
+    return hook.snapshot();
+  });
+}
+
 test("saves and tests one provider without exposing its secret", async ({}, testInfo) => {
   let app: ElectronApplication | undefined;
   const profilePath = testInfo.outputPath("provider-profile");
@@ -160,7 +223,7 @@ test("saves and tests one provider without exposing its secret", async ({}, test
     await row.click();
     await assertProviderLayout(page, 38);
 
-    await page.getByLabel("Model ID").fill("fixture-text-model");
+    await page.getByLabel("Model ID").fill(longProviderModelId);
     await page.getByLabel("API key").fill(secret);
     await page.getByRole("button", { name: "Save Provider" }).click();
     await expect(page.locator("[data-provider-status]")).toHaveText("Provider saved");
@@ -170,33 +233,9 @@ test("saves and tests one provider without exposing its secret", async ({}, test
       "Connection successful",
     );
 
-    const rendererVisible = await page.evaluate(() => {
-      const form = document.querySelector<HTMLFormElement>("[data-provider-editor]");
-      return JSON.stringify({
-        alerts: [...document.querySelectorAll("[role=alert]")]
-          .map((element) => element.textContent),
-        form: form === null ? [] : [...new FormData(form).entries()],
-        html: document.documentElement.outerHTML,
-        statuses: [...document.querySelectorAll("[role=status]")]
-          .map((element) => element.textContent),
-        text: document.body.innerText,
-      });
-    });
+    const rendererVisible = await rendererSecrecySnapshot(page);
     expect(rendererVisible).not.toContain(secret);
-    const mainDiagnostics = await app.evaluate(({ app: electronApp }) => {
-      const hook = (
-        electronApp as typeof electronApp & Record<symbol, unknown>
-      )[Symbol.for("onepix.test.provider-fixture.v1")];
-      if (
-        hook === null ||
-        typeof hook !== "object" ||
-        !("snapshot" in hook) ||
-        typeof hook.snapshot !== "function"
-      ) {
-        throw new Error("Provider fixture diagnostics are unavailable");
-      }
-      return hook.snapshot();
-    });
+    const mainDiagnostics = await providerDiagnostics(app);
     expect(JSON.stringify(mainDiagnostics)).not.toContain(secret);
     expect(mainDiagnostics).toMatchObject({
       credentialWrites: 1,
@@ -204,26 +243,34 @@ test("saves and tests one provider without exposing its secret", async ({}, test
       providerUpserts: 1,
     });
 
-    const desktopScreenshot = testInfo.outputPath("provider-settings-1280x800.png");
-    await page.screenshot({ fullPage: true, path: desktopScreenshot, scale: "css" });
-    await expectScreenshot(desktopScreenshot, 1280, 800);
-
     await page.reload({ waitUntil: "domcontentloaded" });
     await page.getByRole("button", { name: "OpenAI-compatible Text" }).click();
-    await expect(page.getByLabel("Model ID")).toHaveValue("fixture-text-model");
+    await expect(page.getByLabel("Model ID")).toHaveValue(longProviderModelId);
     await expect(page.getByLabel("API key")).toHaveValue("");
     await expect(page.getByRole("button", { name: "Test Connection" })).toBeEnabled();
     await page.getByRole("button", { name: "Test Connection" }).click();
     await expect(page.locator("[data-provider-status]")).toHaveText(
       "Connection successful",
     );
+    await expect(page.getByLabel("API key")).toHaveValue("");
+    const reloadedRendererVisible = await rendererSecrecySnapshot(page);
+    expect(reloadedRendererVisible).not.toContain(secret);
+    const reloadedDiagnostics = await providerDiagnostics(app);
+    expect(JSON.stringify(reloadedDiagnostics)).not.toContain(secret);
+    expect(reloadedDiagnostics).toMatchObject({
+      credentialWrites: 1,
+      providerTests: 2,
+      providerUpserts: 1,
+    });
 
+    const desktopScreenshot = testInfo.outputPath("provider-settings-1280x800.png");
+    await page.screenshot({ fullPage: true, path: desktopScreenshot, scale: "css" });
+    await expectScreenshot(desktopScreenshot, 1280, 800);
     await page.setViewportSize({ height: 844, width: 390 });
     await assertProviderLayout(page, 44);
     const mobileScreenshot = testInfo.outputPath("provider-settings-390x844.png");
     await page.screenshot({ fullPage: true, path: mobileScreenshot, scale: "css" });
     await expectScreenshot(mobileScreenshot, 390, 844);
-    expect(await page.evaluate(() => document.body.innerText)).not.toContain(secret);
   } finally {
     await app?.close().catch(() => undefined);
   }

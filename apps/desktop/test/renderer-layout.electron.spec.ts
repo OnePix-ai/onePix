@@ -50,6 +50,7 @@ const filmStillImagePath = "/__onepix-test/film-still.webp";
 const lineDrawingFixturePath = "/__onepix-test/line-drawing.html";
 const lineDrawingVariantCssPath = "/__onepix-test/line-drawing-variant.css";
 const lineDrawingImagePath = "/__onepix-test/line-drawing.webp";
+const longProviderModelId = `model_${"x".repeat(120)}`;
 const viewports = [
   { height: 844, layout: "compact", width: 320 },
   { height: 844, layout: "compact", width: 390 },
@@ -503,6 +504,9 @@ describe("onePix renderer Electron layout fixture", () => {
             1160,
           );
           const headerBox = box(headerContent);
+          const modelControl = document.querySelector<
+            HTMLInputElement | HTMLTextAreaElement
+          >('[name="model_id"]');
           return {
             apiKeys: Object.keys(window.onePix).sort(),
             bodyWidth: document.body.clientWidth,
@@ -515,6 +519,16 @@ describe("onePix renderer Electron layout fixture", () => {
             hasRequire: Reflect.has(window, "require"),
             layout: main?.getAttribute("data-layout"),
             main: mainBox,
+            modelControl: modelControl === null
+              ? undefined
+              : {
+                  clientHeight: modelControl.clientHeight,
+                  clientWidth: modelControl.clientWidth,
+                  scrollHeight: modelControl.scrollHeight,
+                  scrollWidth: modelControl.scrollWidth,
+                  tagName: modelControl.tagName,
+                  value: modelControl.value,
+                },
             outOfViewport,
             overlapNames,
             zeroGeometry,
@@ -558,6 +572,17 @@ describe("onePix renderer Electron layout fixture", () => {
           geometry.viewportWidth,
         );
         expect(geometry.main?.height).toBeGreaterThan(400);
+        expect(geometry.modelControl?.tagName).toBe("TEXTAREA");
+        expect(geometry.modelControl?.value).toBe(longProviderModelId);
+        expect(geometry.modelControl?.scrollWidth).toBeLessThanOrEqual(
+          (geometry.modelControl?.clientWidth ?? 0) + 1,
+        );
+        expect(geometry.modelControl?.scrollHeight).toBeLessThanOrEqual(
+          (geometry.modelControl?.clientHeight ?? 0) + 1,
+        );
+        expect(geometry.modelControl?.clientHeight).toBeGreaterThanOrEqual(
+          width <= 720 ? 44 : 38,
+        );
         expect(geometry.contentWidth).toBeCloseTo(geometry.expectedContentWidth, 0);
         expect(geometry.widthMatchesViewport).toBe(true);
         expect(geometry.zeroGeometry).toEqual([]);

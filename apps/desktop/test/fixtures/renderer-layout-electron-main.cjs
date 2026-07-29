@@ -19,6 +19,7 @@ app.setPath("userData", userDataDirectory);
 let layoutWindow;
 const providerFixtureChannel = "onepix-test:provider-fixture";
 const providerDiagnosticsKey = Symbol.for("onepix.test.provider-fixture.v1");
+const longProviderModelId = `model_${"x".repeat(120)}`;
 let credentialWrites = 0;
 let providerTests = 0;
 let providerUpserts = 0;
@@ -41,7 +42,7 @@ let providerProfile = {
     adapter: { id: "openai-compatible", version: "1.0.0" },
     capabilities: ["text"],
     input_modalities: ["text"],
-    model_id: `${"long-model-segment-".repeat(12)}gpt-4.1-mini`,
+    model_id: longProviderModelId,
     output_modalities: ["text", "json"],
     parameter_schema: {},
     provider_id: "openai-compatible",

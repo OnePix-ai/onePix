@@ -641,7 +641,20 @@ h3 {
   min-width: 0;
 }
 
-.provider-model-label {
+.provider-editor .provider-model-control {
+  field-sizing: content;
+  line-height: 1.4;
+  max-height: 144px;
+  min-height: 38px;
+  min-width: 0;
+  overflow-wrap: anywhere;
+  resize: vertical;
+  white-space: pre-wrap;
+  word-break: break-word;
+  width: 100%;
+}
+
+.provider-model-control {
   overflow-wrap: anywhere;
 }
 
@@ -990,7 +1003,8 @@ h3 {
 
   .provider-row button,
   .provider-actions button,
-  .provider-editor .field-label input {
+  .provider-editor .field-label input,
+  .provider-editor .field-label textarea {
     min-height: 44px;
   }
 

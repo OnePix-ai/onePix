@@ -29,6 +29,10 @@ const taskActivitySource = readFileSync(
   join(rendererDirectory, "features/tasks/TaskActivity.tsx"),
   "utf8",
 );
+const providerSettingsSource = readFileSync(
+  join(rendererDirectory, "features/settings/ProviderSettings.tsx"),
+  "utf8",
+);
 
 let App: typeof import("../src/renderer/src/App.js").default;
 type RendererProviderProfile =
@@ -128,6 +132,7 @@ const SECOND_PROVIDER_PROFILE: RendererProviderProfile = {
   display_name: "Backup Text",
   profile_id: "provider_profile_01j00000000000000000000001",
 };
+const LONG_MODEL_ID = `model_${"x".repeat(120)}`;
 
 interface Deferred<Value> {
   promise: Promise<Value>;
@@ -827,6 +832,30 @@ describe("Standard Quick Create", () => {
     workbench.unmount();
   });
 
+  it("uses a wrap-capable Model ID control for long unbroken values", async () => {
+    const harness = createApiHarness();
+    harness.providerList.mockResolvedValueOnce([{
+      ...CONFIGURED_PROVIDER_PROFILE,
+      models: [{
+        ...CONFIGURED_PROVIDER_PROFILE.models[0]!,
+        model_id: LONG_MODEL_ID,
+      }],
+    }]);
+    const workbench = renderWorkbench(harness);
+    await userEvent.click(await screen.findByRole("button", {
+      name: "OpenAI-compatible Text",
+    }));
+
+    const modelControl = screen.getByLabelText("Model ID");
+    expect(modelControl.tagName).toBe("TEXTAREA");
+    expect(modelControl).toHaveProperty("value", LONG_MODEL_ID);
+    expect(modelControl.getAttribute("wrap")).toBe("soft");
+    expect(appCss).toMatch(
+      /\.provider-model-control\s*\{[^}]*overflow-wrap:\s*anywhere/s,
+    );
+    workbench.unmount();
+  });
+
   it("prevents duplicate provider saves and connection tests while pending", async () => {
     const saveResult = deferred<RendererProviderProfile>();
     const testResult = deferred<{
@@ -932,6 +961,46 @@ describe("Standard Quick Create", () => {
     );
     expect(document.body.textContent).not.toContain("retry-secret");
     partialWorkbench.unmount();
+  });
+
+  it("does not clear an API key changed away and back during an older save", async () => {
+    const saveResult = deferred<RendererProviderProfile>();
+    const harness = createApiHarness();
+    harness.providerUpsert.mockReset();
+    harness.providerUpsert.mockReturnValue(saveResult.promise);
+    const workbench = renderWorkbench(harness);
+    await userEvent.click(await screen.findByRole("button", {
+      name: "OpenAI-compatible Text",
+    }));
+    const apiKey = screen.getByLabelText("API key");
+    await userEvent.type(apiKey, "revision-secret");
+    await userEvent.click(screen.getByRole("button", { name: "Save Provider" }));
+    await waitFor(() => expect(harness.providerUpsert).toHaveBeenCalledTimes(1));
+
+    await userEvent.clear(apiKey);
+    await userEvent.type(apiKey, "temporary-secret");
+    await userEvent.clear(apiKey);
+    await userEvent.type(apiKey, "revision-secret");
+    saveResult.resolve(CONFIGURED_PROVIDER_PROFILE);
+    await screen.findByText("Provider saved");
+
+    expect(apiKey).toHaveProperty("value", "revision-secret");
+    const nonSecretDom = document.documentElement.cloneNode(true) as HTMLElement;
+    nonSecretDom.querySelectorAll('input[type="password"]').forEach((input) => {
+      input.remove();
+    });
+    expect(nonSecretDom.outerHTML).not.toContain("revision-secret");
+    const dataAttributes = [...document.querySelectorAll("*")]
+      .flatMap((element) =>
+        [...element.attributes]
+          .filter((attribute) => attribute.name.startsWith("data-"))
+          .map((attribute) => attribute.value)
+      )
+      .join("\n");
+    expect(dataAttributes).not.toContain("revision-secret");
+    expect(document.body.textContent).not.toContain("revision-secret");
+    expect(providerSettingsSource).not.toMatch(/\bsecretRef\b/u);
+    workbench.unmount();
   });
 
   it("ignores provider load and save completions after unmount", async () => {
