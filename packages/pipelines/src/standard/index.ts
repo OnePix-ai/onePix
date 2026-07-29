@@ -1,15 +1,18 @@
 export {
   createStandardDefinition,
   type StandardDefinition,
+  type StandardDefinitionOptions,
 } from "./definition.js";
 export {
   standardArtifactInventoryItemSchema,
   standardContextSchema,
   standardOutputSchema,
+  standardProviderSnapshotTraceSchema,
   standardWarningSchema,
   type StandardContextV1,
   type StandardInput,
   type StandardOutputV1,
+  type StandardProviderSnapshotTrace,
   type StandardWarningV1,
 } from "./contracts.js";
 export {

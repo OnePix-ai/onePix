@@ -10,6 +10,7 @@ import {
 } from "@onepix/domain";
 import {
   imageGenerationRequestSchema,
+  ProviderOperationError,
   textGenerationRequestSchema,
   textGenerationResultSchema,
   videoGenerationRequestSchema,
@@ -172,7 +173,11 @@ class DeterministicTextPort implements TextGenerationPort {
       const attempt = (this.#failureAttempts.get(source) ?? 0) + 1;
       this.#failureAttempts.set(source, attempt);
       if (attempt <= 3) {
-        throw new TypeError("Deterministic fixture failure");
+        throw deterministicTextFailure(
+          request,
+          "UPSTREAM_UNAVAILABLE",
+          true,
+        );
       }
     }
     if (
@@ -180,9 +185,18 @@ class DeterministicTextPort implements TextGenerationPort {
       !this.#delayedSources.has(source)
     ) {
       this.#delayedSources.add(source);
-      await cancellableDelay(1_500, signal);
+      try {
+        await cancellableDelay(1_500, signal);
+      } catch (error) {
+        if (signal.aborted) {
+          throw deterministicTextFailure(request, "CANCELLED", false);
+        }
+        throw error;
+      }
     }
-    throwIfAborted(signal);
+    if (signal.aborted) {
+      throw deterministicTextFailure(request, "CANCELLED", false);
+    }
     let response: unknown;
     if (operation === "STANDARD_NARRATIONS_V1") {
       const count = Number(input.n_scenes);
@@ -213,6 +227,23 @@ class DeterministicTextPort implements TextGenerationPort {
       response_format: request.response_format,
     });
   }
+}
+
+function deterministicTextFailure(
+  request: Parameters<TextGenerationPort["generate"]>[0],
+  code: "CANCELLED" | "UPSTREAM_UNAVAILABLE",
+  retryable: boolean,
+): ProviderOperationError {
+  return new ProviderOperationError({
+    adapter,
+    code,
+    correlation_id: request.correlation_id,
+    detail: "Deterministic text generation failed",
+    model_id: request.selection.model_id,
+    phase: code === "CANCELLED" ? "cancel" : "submit",
+    provider_id: request.selection.provider_id,
+    retryable,
+  });
 }
 
 class DeterministicImagePort implements ImageGenerationPort {

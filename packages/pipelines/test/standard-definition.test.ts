@@ -27,6 +27,10 @@ const template = templateBundleRefSchema.parse({
   version: "1.0.0",
 });
 const NOW = "2026-07-26T10:11:12.000Z";
+const PROVIDER_TRACE = Object.freeze({
+  provider_snapshot_id: `provider_snapshot_${"b".repeat(64)}` as const,
+  provider_snapshot_sha256: "b".repeat(64),
+});
 const finalizedStateFailure = {
   code: "WORKFLOW_FAILED",
   message: "Standard finalized state is invalid",
@@ -87,6 +91,7 @@ function definitionHarness(workspaceFailures = 0) {
   const calls: string[] = [];
   const checkpoints: Array<{
     readonly completed_stage: string | null;
+    readonly context: unknown;
     readonly next_stage: string | null;
   }> = [];
   const events: Array<{ readonly stage?: string; readonly type: string }> = [];
@@ -323,6 +328,7 @@ describe("Standard definition", () => {
       final_video: null,
       input,
       inventory: [],
+      provider_snapshot: null,
       schema_version: 1,
       task_id: TASK_ID,
       template: null,
@@ -334,6 +340,37 @@ describe("Standard definition", () => {
       { ...input, absolute_output: "/private/final.mp4" } as never,
       { emitProgress: async () => undefined, taskId: TASK_ID },
     )).rejects.toThrow();
+  });
+
+  it("writes one strict frozen Provider snapshot trace into the initial context", async () => {
+    const definition = createStandardDefinition({
+      provider_snapshot: PROVIDER_TRACE,
+    });
+    const input = createStandardInput({
+      mode: "fixed",
+      schema_version: 1,
+      text: "Provider trace fixture.",
+    }, { defaultTemplate: template });
+
+    const context = await definition.createContext(input, {
+      emitProgress: async () => undefined,
+      taskId: TASK_ID,
+    });
+
+    expect(context.provider_snapshot).toEqual(PROVIDER_TRACE);
+    expect(Object.isFrozen(context.provider_snapshot)).toBe(true);
+    expect(() => createStandardDefinition({
+      provider_snapshot: {
+        ...PROVIDER_TRACE,
+        provider_snapshot_sha256: "c".repeat(64),
+      },
+    })).toThrow();
+    expect(() => createStandardDefinition({
+      provider_snapshot: {
+        ...PROVIDER_TRACE,
+        unsafe: "not allowed",
+      } as never,
+    })).toThrow();
   });
 
   it("strictly validates buildResult and rejects duplicate registry entries", async () => {
@@ -352,7 +389,9 @@ describe("Standard definition", () => {
   it("runs the actual eight-stage definition through PipelineRunner", async () => {
     const harness = definitionHarness();
     const result = await harness.runner.run({
-      definition: createStandardDefinition(),
+      definition: createStandardDefinition({
+        provider_snapshot: PROVIDER_TRACE,
+      }),
       input: harness.input,
       services: harness.services,
       signal: new AbortController().signal,
@@ -367,6 +406,10 @@ describe("Standard definition", () => {
       ...pipelineStages.slice(1),
       null,
     ]);
+    expect(harness.checkpoints.every(({ context }) =>
+      JSON.stringify(context).includes(PROVIDER_TRACE.provider_snapshot_id) &&
+      JSON.stringify(context).includes(PROVIDER_TRACE.provider_snapshot_sha256)
+    )).toBe(true);
     expect(
       harness.events
         .filter(({ type }) => type === "stage.started")

@@ -19,10 +19,13 @@ import {
 import { m3Limits, type NormalizedProbe } from "@onepix/media";
 import type {
   ImageGenerationPort,
+  ProviderFailureCode,
   TextGenerationPort,
   WorkflowSubmitRequest,
   WorkflowExecutionPort,
 } from "@onepix/model-ports";
+import { ProviderOperationError } from "@onepix/model-ports";
+import { createProviderFailure } from "@onepix/provider-adapters";
 
 import { StandardContentService } from "../src/utility/standard/content-service.js";
 import {
@@ -211,7 +214,91 @@ function executorThatRequiresInput() {
 }
 
 describe("Standard content adversaries", () => {
-  it("sanitizes schema-valid provider errors without retrying", async () => {
+  it.each([
+    ["CONFIG_INVALID", "CONFIG_MISSING", "Text provider is not configured"],
+    ["CAPABILITY_UNAVAILABLE", "CONFIG_MISSING", "Text provider is not configured"],
+    ["AUTHENTICATION_FAILED", "AUTH_FAILED", "Text provider authentication failed"],
+    ["PERMISSION_DENIED", "PROVIDER_REJECTED", "Text provider rejected the request"],
+    ["QUOTA_EXCEEDED", "PROVIDER_REJECTED", "Text provider rejected the request"],
+    ["RATE_LIMITED", "PROVIDER_RATE_LIMITED", "Text provider rate limit exceeded"],
+    ["NETWORK_UNAVAILABLE", "PROVIDER_TRANSIENT", "Text provider is temporarily unavailable"],
+    ["TIMEOUT", "PROVIDER_TRANSIENT", "Text provider is temporarily unavailable"],
+    ["UPSTREAM_UNAVAILABLE", "PROVIDER_TRANSIENT", "Text provider is temporarily unavailable"],
+    ["UPSTREAM_REJECTED", "PROVIDER_REJECTED", "Text provider rejected the request"],
+    ["SUBMISSION_UNKNOWN", "PROVIDER_REJECTED", "Text provider rejected the request"],
+    ["OUTPUT_INVALID", "PROVIDER_REJECTED", "Text provider rejected the request"],
+    ["DOWNLOAD_FAILED", "PROVIDER_TRANSIENT", "Text provider is temporarily unavailable"],
+    ["CANCELLED", "TASK_CANCELLED", "Task cancelled"],
+  ] as const)(
+    "maps %s to an exact safe %s record and preserves Provider retryability",
+    async (providerCode, onePixCode, message) => {
+      const leaked = [
+        "sk-proj-provider-secret",
+        "https://upstream.example/private",
+        "/Users/private/provider.json",
+        "raw upstream body",
+        "private prompt",
+        "private response",
+      ].join(" ");
+      const retryable = providerCode === "CANCELLED" ||
+        providerCode === "RATE_LIMITED" ||
+        providerCode === "NETWORK_UNAVAILABLE";
+      const thrown = providerError(providerCode, retryable, leaked);
+      const service = new StandardContentService({
+        ids: {
+          nextCorrelationId: () =>
+            "correlation_01k00000000000000000000000",
+        },
+        selection: directSelection,
+        text: {
+          async generate() {
+            throw thrown;
+          },
+        },
+      });
+
+      const error = await service.title({
+        narrations: ["Safe narration."],
+        source_text: "Safe source.",
+        strategy: "automatic",
+      }, new AbortController().signal).catch((reason: unknown) => reason);
+
+      expect(error).toEqual({
+        code: onePixCode,
+        message,
+        retryable: thrown.failure.retryable,
+      });
+      expect(JSON.stringify(error)).not.toMatch(
+        /provider-secret|upstream\.example|private|raw upstream body/u,
+      );
+    },
+  );
+
+  it("does not reinterpret an unknown Provider throw as a mapped failure", async () => {
+    const unknown = new Error(
+      "raw upstream body https://upstream.example/private provider-secret",
+    );
+    const service = new StandardContentService({
+      ids: {
+        nextCorrelationId: () =>
+          "correlation_01k00000000000000000000000",
+      },
+      selection: directSelection,
+      text: {
+        async generate() {
+          throw unknown;
+        },
+      },
+    });
+
+    await expect(service.title({
+      narrations: ["Safe narration."],
+      source_text: "Safe source.",
+      strategy: "automatic",
+    }, new AbortController().signal)).rejects.toBe(unknown);
+  });
+
+  it("does not reinterpret schema-valid workflow errors as Provider failures", async () => {
     const leaked = "sk-proj-abcdefghijklmnopqrstuvwxyz";
     const thrown = onePixErrorRecordSchema.parse({
       code: "PROVIDER_REJECTED",
@@ -236,12 +323,8 @@ describe("Standard content adversaries", () => {
       strategy: "automatic",
     }, new AbortController().signal).catch((reason: unknown) => reason);
 
-    expect(error).toEqual({
-      code: "PROVIDER_TRANSIENT",
-      message: "Text generation failed",
-      retryable: true,
-    });
-    expect(JSON.stringify(error)).not.toContain(leaked);
+    expect(error).toBe(thrown);
+    expect(JSON.stringify(error)).toContain(leaked);
     expect(generate).toHaveBeenCalledTimes(1);
   });
 
@@ -343,8 +426,9 @@ describe("Standard content adversaries", () => {
     });
   });
 
-  it("preserves cancellation when the provider rejects after abort", async () => {
+  it("leaves an unknown rejection generic when the signal aborts", async () => {
     const controller = new AbortController();
+    const unknown = new Error("provider noticed cancellation");
     const service = new StandardContentService({
       ids: {
         nextCorrelationId: () =>
@@ -354,7 +438,7 @@ describe("Standard content adversaries", () => {
       text: {
         async generate() {
           controller.abort();
-          throw new Error("provider noticed cancellation");
+          throw unknown;
         },
       },
     });
@@ -363,13 +447,26 @@ describe("Standard content adversaries", () => {
       narrations: ["Safe narration."],
       source_text: "Safe source.",
       strategy: "automatic",
-    }, controller.signal)).rejects.toEqual({
-      code: "TASK_CANCELLED",
-      message: "Task cancelled",
-      retryable: false,
-    });
+    }, controller.signal)).rejects.toBe(unknown);
   });
 });
+
+function providerError(
+  code: ProviderFailureCode,
+  retryable: boolean,
+  detail: string,
+): ProviderOperationError {
+  return new ProviderOperationError(createProviderFailure({
+    adapter: { id: "provider-core", version: "1.0.0" },
+    code,
+    correlation_id: "correlation_01k00000000000000000000000",
+    detail,
+    model_id: "model",
+    phase: code === "CANCELLED" ? "cancel" : "submit",
+    provider_id: "provider",
+    retryable,
+  }));
+}
 
 describe("Standard capability resolution adversaries", () => {
   const direct = directRegistration({

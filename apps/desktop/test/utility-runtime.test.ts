@@ -11,6 +11,10 @@ import {
   type TaskRunV1,
 } from "@onepix/domain";
 import { createProviderConfigSnapshot } from "@onepix/provider-adapters";
+import type {
+  ProviderConfigSnapshot,
+  ProviderRegistryLease,
+} from "@onepix/model-ports";
 import type { TaskCoordinator } from "@onepix/application";
 import { describe, expect, it } from "vitest";
 
@@ -27,6 +31,12 @@ import type {
 const PIPELINE_REQUEST: PipelineRequestV1 = {
   input: { files: ["/media/clip.mov"] },
   pipeline_id: "asset-based",
+  pipeline_version: "1.0.0",
+  schema_version: 1,
+};
+const STANDARD_REQUEST: PipelineRequestV1 = {
+  input: { mode: "fixed", schema_version: 1, text: "Provider task." },
+  pipeline_id: "standard",
   pipeline_version: "1.0.0",
   schema_version: 1,
 };
@@ -1130,4 +1140,312 @@ describe("UtilityPipelineExecutionAdapter", () => {
     ]);
     expect(payloads[1]).toMatchObject({ event: { sequence: 5 } });
   });
+
+  it("saves the retained snapshot before task construction and removes it after completion", async () => {
+    const lifecycle: string[] = [];
+    const snapshot = providerTaskSnapshot(11);
+    const lease = providerTaskLease(snapshot, lifecycle);
+    const adapter = new UtilityPipelineExecutionAdapter({
+      clock: { now: () => new Date("2026-07-11T12:34:56.000Z") },
+      createRunner: () => ({
+        run: async (request) => {
+          lifecycle.push(`run:${String((request.definition as { id: string }).id)}`);
+          return { output: { artifact: "provider-bound" } };
+        },
+        resume: async () => {
+          throw new TypeError("Unexpected resume");
+        },
+      }),
+      providerTasks: {
+        providers: {
+          restore: async () => {
+            throw new TypeError("Unexpected restore");
+          },
+          retainCurrent: () => {
+            lifecycle.push("retain");
+            return lease;
+          },
+        },
+        snapshots: {
+          loadForTask: async () => undefined,
+          removeForTask: async () => {
+            lifecycle.push("remove");
+          },
+          saveForTask: async (_taskId, saved) => {
+            lifecycle.push(`save:${saved.snapshot_id}`);
+          },
+        },
+        standardTaskServices: {
+          create(candidate) {
+            lifecycle.push(`factory:${candidate.snapshot_id}`);
+            return {
+              definition: { id: "provider-standard" },
+              lease: candidate,
+              services: { content: "provider-bound" },
+              snapshot: candidate.snapshot,
+            } as never;
+          },
+        },
+      },
+      registry: { get: () => ({ id: "shared-standard" }) },
+      services: { content: "shared" },
+      taskRuns: { loadRun: async () => undefined },
+    });
+
+    await expect(adapter.start(
+      "task_provider_start",
+      STANDARD_REQUEST,
+      { onEvent: async () => undefined },
+    )).resolves.toEqual({
+      output: { artifact: "provider-bound" },
+      status: "completed",
+    });
+    expect(lifecycle).toEqual([
+      "retain",
+      `save:${snapshot.snapshot_id}`,
+      `factory:${snapshot.snapshot_id}`,
+      "run:provider-standard",
+      "release",
+      "remove",
+    ]);
+  });
+
+  it("resumes only the exact persisted snapshot and never falls back to current", async () => {
+    const lifecycle: string[] = [];
+    const oldSnapshot = providerTaskSnapshot(12);
+    const oldLease = providerTaskLease(oldSnapshot, lifecycle);
+    const run = {
+      ...failedRun,
+      pipeline_id: "standard",
+      pipeline_version: "1.0.0",
+      task_id: "task_provider_resume",
+    } as TaskRunV1;
+    const adapter = providerExecutionAdapter({
+      lifecycle,
+      load: async () => oldSnapshot,
+      restore: async (snapshot) => {
+        lifecycle.push(`restore:${snapshot.snapshot_id}`);
+        return oldLease;
+      },
+      run,
+    });
+
+    await expect(adapter.resume(
+      run.task_id,
+      { onEvent: async () => undefined },
+    )).resolves.toMatchObject({ status: "completed" });
+    expect(lifecycle).toEqual([
+      `load:${run.task_id}`,
+      `restore:${oldSnapshot.snapshot_id}`,
+      `factory:${oldSnapshot.snapshot_id}`,
+      `resume:${oldSnapshot.snapshot_id}`,
+      "release",
+      "remove",
+    ]);
+  });
+
+  it("fails closed on a missing resume snapshot and still applies terminal cleanup", async () => {
+    const lifecycle: string[] = [];
+    const run = {
+      ...failedRun,
+      pipeline_id: "standard",
+      pipeline_version: "1.0.0",
+      task_id: "task_provider_missing",
+    } as TaskRunV1;
+    const adapter = providerExecutionAdapter({
+      lifecycle,
+      load: async () => undefined,
+      restore: async () => {
+        lifecycle.push("unexpected-restore");
+        throw new TypeError("Unexpected restore");
+      },
+      run,
+    });
+
+    await expect(adapter.resume(
+      run.task_id,
+      { onEvent: async () => undefined },
+    )).resolves.toMatchObject({
+      error: { code: "WORKFLOW_FAILED" },
+      status: "failed",
+    });
+    expect(lifecycle).toEqual([
+      `load:${run.task_id}`,
+      "remove",
+    ]);
+  });
+
+  it("releases once and removes the snapshot when cancellation wins during save", async () => {
+    const lifecycle: string[] = [];
+    const snapshot = providerTaskSnapshot(13);
+    const lease = providerTaskLease(snapshot, lifecycle);
+    let finishSave!: () => void;
+    const saveBlocked = new Promise<void>((resolve) => {
+      finishSave = resolve;
+    });
+    const adapter = providerExecutionAdapter({
+      lifecycle,
+      lease,
+      save: async () => {
+        lifecycle.push("save-started");
+        await saveBlocked;
+        lifecycle.push("save-finished");
+      },
+    });
+    const observer = { onEvent: async () => undefined };
+    const pending = adapter.start(
+      "task_provider_cancel_acquire",
+      STANDARD_REQUEST,
+      observer,
+    );
+    await Promise.resolve();
+    await adapter.cancel("task_provider_cancel_acquire");
+    finishSave();
+
+    await expect(pending).resolves.toMatchObject({
+      error: { code: "TASK_CANCELLED" },
+      status: "cancelled",
+    });
+    expect(lifecycle).toEqual([
+      "retain",
+      "save-started",
+      "save-finished",
+      "release",
+      "remove",
+    ]);
+  });
+
+  it("releases once and removes snapshots for save, factory, and Runner failures", async () => {
+    for (const failureAt of ["save", "factory", "runner"] as const) {
+      const lifecycle: string[] = [];
+      const adapter = providerExecutionAdapter({ failureAt, lifecycle });
+
+      await expect(adapter.start(
+        `task_provider_${failureAt}`,
+        STANDARD_REQUEST,
+        { onEvent: async () => undefined },
+      )).resolves.toMatchObject({ status: "failed" });
+      expect(lifecycle.filter((entry) => entry === "release")).toHaveLength(1);
+      expect(lifecycle.at(-1)).toBe("remove");
+    }
+  });
 });
+
+function providerTaskSnapshot(revision: number): ProviderConfigSnapshot {
+  return createProviderConfigSnapshot({
+    defaults: {},
+    profiles: [],
+    revision,
+    schema_version: 1,
+  });
+}
+
+function providerTaskLease(
+  snapshot: ProviderConfigSnapshot,
+  lifecycle: string[],
+): ProviderRegistryLease {
+  const unsupported = () => {
+    throw new TypeError("Capability resolution is not part of this test");
+  };
+  let released = false;
+  const lease = {
+    catalog: [],
+    defaults: {},
+    release() {
+      if (released) throw new Error("Lease released more than once");
+      released = true;
+      lifecycle.push("release");
+    },
+    resolveImage: unsupported,
+    resolveSpeech: unsupported,
+    resolveText: unsupported,
+    resolveVideo: unsupported,
+    resolveVision: unsupported,
+    resolveWorkflow: unsupported,
+    retain() {
+      return lease;
+    },
+    snapshot,
+    snapshot_id: snapshot.snapshot_id,
+  } as ProviderRegistryLease;
+  return lease;
+}
+
+function providerExecutionAdapter(options: {
+  readonly failureAt?: "factory" | "runner" | "save";
+  readonly lease?: ProviderRegistryLease;
+  readonly lifecycle: string[];
+  readonly load?: (
+    taskId: TaskId,
+  ) => Promise<ProviderConfigSnapshot | undefined>;
+  readonly restore?: (
+    snapshot: ProviderConfigSnapshot,
+  ) => Promise<ProviderRegistryLease>;
+  readonly run?: TaskRunV1;
+  readonly save?: (
+    taskId: TaskId,
+    snapshot: ProviderConfigSnapshot,
+  ) => Promise<void>;
+}): UtilityPipelineExecutionAdapter {
+  const snapshot = options.lease?.snapshot ?? providerTaskSnapshot(14);
+  const lease = options.lease ?? providerTaskLease(snapshot, options.lifecycle);
+  let taskSnapshotId = snapshot.snapshot_id;
+  return new UtilityPipelineExecutionAdapter({
+    clock: { now: () => new Date("2026-07-11T12:34:56.000Z") },
+    createRunner: () => ({
+      run: async () => {
+        options.lifecycle.push(`run:${taskSnapshotId}`);
+        if (options.failureAt === "runner") {
+          throw new Error("raw Runner failure");
+        }
+        return { output: null };
+      },
+      resume: async () => {
+        options.lifecycle.push(`resume:${taskSnapshotId}`);
+        return { output: null };
+      },
+    }),
+    providerTasks: {
+      providers: {
+        restore: options.restore ?? (async () => lease),
+        retainCurrent: () => {
+          options.lifecycle.push("retain");
+          return lease;
+        },
+      },
+      snapshots: {
+        loadForTask: async (taskId: TaskId) => {
+          options.lifecycle.push(`load:${taskId}`);
+          return options.load?.(taskId);
+        },
+        removeForTask: async () => {
+          options.lifecycle.push("remove");
+        },
+        saveForTask: options.save ?? (async () => {
+          options.lifecycle.push("save");
+          if (options.failureAt === "save") {
+            throw new Error("raw snapshot save failure");
+          }
+        }),
+      },
+      standardTaskServices: {
+        create(candidate: ProviderRegistryLease) {
+          taskSnapshotId = candidate.snapshot_id;
+          options.lifecycle.push(`factory:${candidate.snapshot_id}`);
+          if (options.failureAt === "factory") {
+            throw new Error("raw factory failure");
+          }
+          return {
+            definition: { id: "provider-standard" },
+            lease: candidate,
+            services: {},
+            snapshot: candidate.snapshot,
+          } as never;
+        },
+      },
+    },
+    registry: { get: () => ({ id: "shared-standard" }) },
+    services: {},
+    taskRuns: { loadRun: async () => options.run },
+  });
+}

@@ -213,6 +213,7 @@ function contextFixture(options: ContextOptions = {}): StandardContextV1 {
     inventory: [],
     narrations: Array.from({ length: frameCount }, (_, index) => `Narration ${index}`),
     progress: { completed_work: 0, total_work: 1 },
+    provider_snapshot: null,
     schema_version: 1,
     storyboard: {
       config: {

@@ -32,6 +32,10 @@ const TASK_ID = "task_standard";
 const OTHER_TASK_ID = "task_other";
 const COMPLETED_AT = "2026-07-26T10:11:12.000Z";
 const CREATED_AT = "2026-07-26T09:10:11.000Z";
+const PROVIDER_TRACE = Object.freeze({
+  provider_snapshot_id: `provider_snapshot_${"b".repeat(64)}` as const,
+  provider_snapshot_sha256: "b".repeat(64),
+});
 const finalizedStateFailure = {
   code: "WORKFLOW_FAILED",
   message: "Standard finalized state is invalid",
@@ -266,6 +270,7 @@ function producedContext(options: {
       completed_work: frameCount * (category === "static" ? 4 : 5),
       total_work: frameCount * (category === "static" ? 4 : 5),
     },
+    provider_snapshot: PROVIDER_TRACE,
     schema_version: 1,
     storyboard: {
       config: {
@@ -1044,6 +1049,37 @@ describe("Standard finalize", () => {
     await expect(
       createStandardDefinition().buildResult(mutate(finalized)),
     ).rejects.toEqual(finalizedStateFailure);
+  });
+
+  it("merges Provider snapshot trace into metadata config without replacing storyboard config", async () => {
+    const post = await runPostProduction(producedContext());
+    const metadata = vi.fn(async (
+      _taskId: string,
+      _value: unknown,
+      _signal: AbortSignal,
+    ) => undefined);
+    const services: StandardServices = {
+      ...post.services,
+      persistence: {
+        saveMetadata: metadata,
+        saveStoryboard: async () => undefined,
+      },
+    };
+
+    await finalize(
+      post.result,
+      services,
+      new AbortController().signal,
+      { clock: { now: () => new Date(COMPLETED_AT) }, taskId: TASK_ID },
+    );
+
+    expect(metadata).toHaveBeenCalledOnce();
+    expect(metadata.mock.calls[0]?.[1]).toMatchObject({
+      config: {
+        ...post.result.storyboard!.config,
+        ...PROVIDER_TRACE,
+      },
+    });
   });
 
   it.each([

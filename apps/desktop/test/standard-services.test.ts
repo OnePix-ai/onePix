@@ -15,9 +15,15 @@ import {
   type TaskId,
 } from "@onepix/domain";
 import type {
+  ProviderRegistryLease,
   SpeechSynthesisPort,
   TextGenerationPort,
 } from "@onepix/model-ports";
+import { ProviderOperationError } from "@onepix/model-ports";
+import {
+  createProviderConfigSnapshot,
+  createProviderFailure,
+} from "@onepix/provider-adapters";
 
 import {
   StandardArtifactManifestRegistry,
@@ -190,6 +196,11 @@ describe("Utility Standard service assembly", () => {
     expect(fixture.externalRequests).toEqual([]);
   });
 
+  it("does not register a null-trace Standard definition in production composition", () => {
+    const fixture = utilityStandardFixture({ fixtureCapabilities: false });
+    expect(fixture.registry.get("standard", "1.0.0")).toBeUndefined();
+  });
+
   it("selects the exact current default version and digest", async () => {
     const fixture = utilityStandardFixture();
     await expect(fixture.requests.create({
@@ -293,7 +304,7 @@ describe("Utility Standard service assembly", () => {
         fixture.services.content.title(request, new AbortController().signal),
       ).rejects.toEqual({
         code: "PROVIDER_TRANSIENT",
-        message: "Text generation failed",
+        message: "Text provider is temporarily unavailable",
         retryable: true,
       });
     }
@@ -337,7 +348,16 @@ describe("Utility Standard service assembly", () => {
       fixtureCapabilities: false,
       text: {
         async generate() {
-          throw new Error(`Authorization: Bearer ${secret}`);
+          throw new ProviderOperationError(createProviderFailure({
+            adapter: { id: "provider-core", version: "1.0.0" },
+            code: "AUTHENTICATION_FAILED",
+            correlation_id: "correlation_01k00000000000000000000000",
+            detail: `Authorization: Bearer ${secret}`,
+            model_id: "configured",
+            phase: "submit",
+            provider_id: "configured",
+            retryable: false,
+          }));
         },
       },
     });
@@ -347,11 +367,82 @@ describe("Utility Standard service assembly", () => {
       strategy: "automatic",
     }, new AbortController().signal).catch((reason: unknown) => reason);
     expect(error).toEqual({
-      code: "PROVIDER_TRANSIENT",
-      message: "Text generation failed",
-      retryable: true,
+      code: "AUTH_FAILED",
+      message: "Text provider authentication failed",
+      retryable: false,
     });
     expect(JSON.stringify(error)).not.toContain(secret);
+  });
+
+  it("creates a frozen task context whose content overlay resolves only its lease default", async () => {
+    const fixture = utilityStandardFixture({ fixtureCapabilities: false });
+    const first = providerLease(1, "Snapshot A");
+    const second = providerLease(2, "Snapshot B");
+
+    const taskA = fixture.taskServices.create(first.lease);
+    const taskB = fixture.taskServices.create(second.lease);
+    const [titleA, titleB] = await Promise.all([
+      taskA.services.content.title({
+        narrations: ["A"],
+        source_text: "Source A",
+        strategy: "automatic",
+      }, new AbortController().signal),
+      taskB.services.content.title({
+        narrations: ["B"],
+        source_text: "Source B",
+        strategy: "automatic",
+      }, new AbortController().signal),
+    ]);
+    const contextA = await taskA.definition.createContext(
+      await fixture.requests.create({
+        mode: "fixed",
+        schema_version: 1,
+        text: "A",
+      }),
+      { emitProgress: async () => undefined, taskId },
+    );
+
+    expect(titleA).toBe("Snapshot A");
+    expect(titleB).toBe("Snapshot B");
+    expect(first.selections).toEqual([{
+      model_id: "text-1",
+      provider_id: "provider-1",
+    }]);
+    expect(second.selections).toEqual([{
+      model_id: "text-2",
+      provider_id: "provider-2",
+    }]);
+    expect(contextA.provider_snapshot).toEqual({
+      provider_snapshot_id: first.lease.snapshot_id,
+      provider_snapshot_sha256: first.lease.snapshot_id.slice(
+        "provider_snapshot_".length,
+      ),
+    });
+    expect(Object.isFrozen(contextA.provider_snapshot)).toBe(true);
+    expect(taskA.snapshot).toBe(first.lease.snapshot);
+    expect(taskA.lease).toBe(first.lease);
+  });
+
+  it("fails closed when a task lease has no Text default", () => {
+    const fixture = utilityStandardFixture({ fixtureCapabilities: false });
+    const missing = providerLease(3, "Unused");
+    const lease = {
+      ...missing.lease,
+      defaults: {},
+    } as ProviderRegistryLease;
+
+    let failure: unknown;
+    try {
+      fixture.taskServices.create(lease);
+    } catch (error) {
+      failure = error;
+    }
+    expect(failure).toEqual({
+      code: "CONFIG_MISSING",
+      message: "Text provider is not configured",
+      retryable: false,
+    });
+    expect(missing.selections).toEqual([]);
   });
 
   it("shares one lazy verified runtime and retries only after rejection", async () => {
@@ -413,3 +504,52 @@ describe("Utility Standard service assembly", () => {
     expect(execute).toHaveBeenCalledTimes(2);
   });
 });
+
+function providerLease(revision: number, title: string): {
+  readonly lease: ProviderRegistryLease;
+  readonly selections: unknown[];
+} {
+  const snapshot = createProviderConfigSnapshot({
+    defaults: {},
+    profiles: [],
+    revision,
+    schema_version: 1,
+  });
+  const selection = {
+    model_id: `text-${revision}`,
+    provider_id: `provider-${revision}`,
+  };
+  const selections: unknown[] = [];
+  const unsupported = () => {
+    throw new TypeError("Unexpected non-Text capability resolution");
+  };
+  const lease = {
+    catalog: [],
+    defaults: { text: selection },
+    release() {},
+    resolveImage: unsupported,
+    resolveSpeech: unsupported,
+    resolveText(candidate) {
+      selections.push(candidate);
+      return {
+        async generate(request) {
+          return {
+            adapter: { id: "fixture", version: "1.0.0" },
+            diagnostics: [],
+            response: title,
+            response_format: request.response_format,
+          };
+        },
+      };
+    },
+    resolveVideo: unsupported,
+    resolveVision: unsupported,
+    resolveWorkflow: unsupported,
+    retain() {
+      return lease;
+    },
+    snapshot,
+    snapshot_id: snapshot.snapshot_id,
+  } as ProviderRegistryLease;
+  return { lease, selections };
+}

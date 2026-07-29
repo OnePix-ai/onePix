@@ -27,10 +27,16 @@ import {
   type TaskId,
   type TaskRunV1,
 } from "@onepix/domain";
-import type { ProviderConfigSnapshot } from "@onepix/model-ports";
+import type {
+  ProviderConfigSnapshot,
+  ProviderRegistryLease,
+} from "@onepix/model-ports";
 import { m3Limits } from "@onepix/media";
 
 import type { UtilityBridgeMessagePort } from "./media/preview-service.js";
+import type {
+  UtilityStandardTaskServiceFactory,
+} from "./standard/services.js";
 import type { CredentialBridgeMessagePort } from "../shared/provider-credential-bridge.js";
 
 export interface UtilityClock {
@@ -102,10 +108,27 @@ export interface UtilityPipelineExecutionDependencies {
   readonly registry: {
     get(id: string, version: ContractVersion): unknown;
   };
+  readonly providerTasks?: UtilityProviderTaskExecutionDependencies | undefined;
   readonly services: object;
   readonly taskRuns: {
     loadRun(taskId: TaskId): Promise<TaskRunV1 | undefined>;
   };
+}
+
+export interface UtilityProviderTaskExecutionDependencies {
+  readonly providers: {
+    retainCurrent(): ProviderRegistryLease;
+    restore(snapshot: ProviderConfigSnapshot): Promise<ProviderRegistryLease>;
+  };
+  readonly snapshots: {
+    loadForTask(taskId: TaskId): Promise<ProviderConfigSnapshot | undefined>;
+    removeForTask(taskId: TaskId): Promise<void>;
+    saveForTask(
+      taskId: TaskId,
+      snapshot: ProviderConfigSnapshot,
+    ): Promise<void>;
+  };
+  readonly standardTaskServices: UtilityStandardTaskServiceFactory;
 }
 
 const INVALID_REQUEST_ID = "invalid_command";
@@ -157,10 +180,14 @@ export class UtilityPipelineExecutionAdapter implements PipelineExecutionPort {
     request: PipelineRequestV1,
     observer: PipelineExecutionObserver,
   ): Promise<PipelineExecutionOutcome> {
-    const definition = this.#dependencies.registry.get(
-      request.pipeline_id,
-      request.pipeline_version,
-    );
+    const definition = this.#dependencies.providerTasks === undefined
+      ? this.#dependencies.registry.get(
+          request.pipeline_id,
+          request.pipeline_version,
+        )
+      : isStandardPipeline(request.pipeline_id, request.pipeline_version)
+        ? null
+        : undefined;
     if (definition === undefined) {
       return this.#missingPipeline(observer);
     }
@@ -184,10 +211,14 @@ export class UtilityPipelineExecutionAdapter implements PipelineExecutionPort {
     if (run === undefined) {
       return this.#failedBeforeRunner(observer, pipelineFailure);
     }
-    const definition = this.#dependencies.registry.get(
-      run.pipeline_id,
-      run.pipeline_version,
-    );
+    const definition = this.#dependencies.providerTasks === undefined
+      ? this.#dependencies.registry.get(
+          run.pipeline_id,
+          run.pipeline_version,
+        )
+      : isStandardPipeline(run.pipeline_id, run.pipeline_version)
+        ? null
+        : undefined;
     if (definition === undefined) {
       return this.#missingPipeline(observer);
     }
@@ -208,21 +239,50 @@ export class UtilityPipelineExecutionAdapter implements PipelineExecutionPort {
     this.#active.set(taskId, controller);
     const state: ExecutionObserverState = { nextPipelineSequence: 0, terminalSeen: false };
     const trackingObserver = trackExecutionObserver(observer, state);
+    const providerTasks = this.#dependencies.providerTasks;
+    let lease: ProviderRegistryLease | undefined;
+    let terminal = false;
 
     try {
+      let taskDefinition = definition;
+      let taskServices = this.#dependencies.services;
+      if (providerTasks !== undefined) {
+        if (resume) {
+          const snapshot = await providerTasks.snapshots.loadForTask(taskId);
+          throwIfExecutionCancelled(controller.signal);
+          if (snapshot === undefined) throw pipelineFailure;
+          lease = await providerTasks.providers.restore(snapshot);
+        } else {
+          lease = providerTasks.providers.retainCurrent();
+          throwIfExecutionCancelled(controller.signal);
+          await providerTasks.snapshots.saveForTask(taskId, lease.snapshot);
+        }
+        throwIfExecutionCancelled(controller.signal);
+        const task = providerTasks.standardTaskServices.create(lease);
+        if (
+          task.lease !== lease ||
+          task.snapshot.snapshot_id !== lease.snapshot_id
+        ) {
+          throw pipelineFailure;
+        }
+        taskDefinition = task.definition;
+        taskServices = task.services;
+      }
       const runner = this.#dependencies.createRunner(trackingObserver);
       const request: UtilityPipelineRunnerRequest = {
-        definition,
+        definition: taskDefinition,
         ...(resume ? {} : { input }),
-        services: this.#dependencies.services,
+        services: taskServices,
         signal: controller.signal,
         taskId,
       };
       const result = resume
         ? await runner.resume(request)
         : await runner.run(request);
+      terminal = true;
       return Object.freeze({ output: result.output, status: "completed" });
     } catch (error) {
+      terminal = true;
       const normalized = normalizePipelineFailure(error, controller.signal);
       if (!state.terminalSeen) {
         await trackingObserver.onEvent({
@@ -243,8 +303,18 @@ export class UtilityPipelineExecutionAdapter implements PipelineExecutionPort {
         status: normalized.code === "TASK_CANCELLED" ? "cancelled" : "failed",
       });
     } finally {
-      if (this.#active.get(taskId) === controller) {
-        this.#active.delete(taskId);
+      try {
+        lease?.release();
+      } finally {
+        try {
+          if (providerTasks !== undefined && terminal) {
+            await providerTasks.snapshots.removeForTask(taskId);
+          }
+        } finally {
+          if (this.#active.get(taskId) === controller) {
+            this.#active.delete(taskId);
+          }
+        }
       }
     }
   }
@@ -262,6 +332,14 @@ export class UtilityPipelineExecutionAdapter implements PipelineExecutionPort {
   ): Promise<PipelineExecutionOutcome> {
     return this.#failedBeforeRunner(observer, pipelineNotFound);
   }
+}
+
+function isStandardPipeline(id: string, version: ContractVersion): boolean {
+  return id === "standard" && version === "1.0.0";
+}
+
+function throwIfExecutionCancelled(signal: AbortSignal): void {
+  if (signal.aborted) throw taskCancelled;
 }
 
 function failurePayload(

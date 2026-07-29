@@ -53,7 +53,12 @@ function taskMetadata(
   const storyboard = context.storyboard!;
   return taskMetadataSchema.parse({
     completed_at: completedAt,
-    config: storyboard.config,
+    config: {
+      ...storyboard.config,
+      ...(context.provider_snapshot === null
+        ? {}
+        : context.provider_snapshot),
+    },
     created_at: storyboard.frames[0]?.created_at ?? completedAt,
     input: context.input,
     result: {

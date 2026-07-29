@@ -14,6 +14,7 @@ import {
 import {
   artifactRecordSchema,
   artifactRefSchema,
+  onePixErrorRecordSchema,
   templateBundleRefSchema,
   type ArtifactRef,
   type TemplateBundleRef,
@@ -24,7 +25,11 @@ import {
 } from "@onepix/media";
 import { inspectPng, type VerifiedFfmpegRuntime } from "@onepix/media/node";
 import {
+  ProviderOperationError,
+  providerSnapshotIdSchema,
   speechSynthesisResultSchema,
+  type ProviderConfigSnapshot,
+  type ProviderRegistryLease,
   type SpeechSynthesisPort,
   type TextGenerationPort,
 } from "@onepix/model-ports";
@@ -32,6 +37,8 @@ import {
   createStandardDefinition,
   parseStandardTemplateDescriptor,
   PipelineRegistry,
+  type StandardDefinition,
+  type StandardProviderSnapshotTrace,
   type StandardAssetPort,
   type StandardServices,
   type StandardStaticPublicationRequest,
@@ -55,7 +62,10 @@ import type {
   UtilityRenderBridgePort,
 } from "../media/preview-service.js";
 import { createUtilitySpeechAdapters } from "../speech/adapters.js";
-import { StandardContentService } from "./content-service.js";
+import {
+  mapProviderFailure,
+  StandardContentService,
+} from "./content-service.js";
 import {
   createDeterministicStandardCapabilities,
 } from "./deterministic-capabilities.js";
@@ -147,6 +157,18 @@ export interface UtilityStandardAssembly {
   readonly services: StandardServices & {
     readonly speech: SpeechSynthesisPort;
   };
+  readonly taskServices: UtilityStandardTaskServiceFactory;
+}
+
+export interface ProviderTaskContext {
+  readonly definition: StandardDefinition;
+  readonly lease: ProviderRegistryLease;
+  readonly services: StandardServices;
+  readonly snapshot: ProviderConfigSnapshot;
+}
+
+export interface UtilityStandardTaskServiceFactory {
+  create(lease: ProviderRegistryLease): ProviderTaskContext;
 }
 
 export function createUtilityStandardServices(
@@ -280,8 +302,43 @@ export function createUtilityStandardServices(
       },
     },
   };
-  const definition = createStandardDefinition();
-  const registry = new PipelineRegistry([definition]);
+  const taskServices: UtilityStandardTaskServiceFactory = Object.freeze({
+    create(lease: ProviderRegistryLease) {
+      const selection = lease.defaults.text;
+      if (selection === undefined) throw providerCapabilityMissing;
+      let taskText: TextGenerationPort;
+      try {
+        taskText = lease.resolveText(selection);
+      } catch (error) {
+        if (error instanceof ProviderOperationError) {
+          throw mapProviderFailure(error.failure);
+        }
+        throw error;
+      }
+      const providerSnapshot = providerSnapshotTrace(lease.snapshot_id);
+      const taskContext: ProviderTaskContext = {
+        definition: createStandardDefinition({
+          provider_snapshot: providerSnapshot,
+        }),
+        lease,
+        services: Object.freeze({
+          ...standardServices,
+          content: new StandardContentService({
+            ids: dependencies.ids,
+            selection,
+            text: taskText,
+          }),
+        }),
+        snapshot: lease.snapshot,
+      };
+      return Object.freeze(taskContext);
+    },
+  });
+  const registry = new PipelineRegistry(
+    dependencies.fixtureCapabilities
+      ? [createStandardDefinition()]
+      : [],
+  );
   const services = Object.freeze({
     ...standardServices,
     speech,
@@ -290,6 +347,25 @@ export function createUtilityStandardServices(
     registry,
     requests: createRequestFactory(dependencies.templateCatalog),
     services,
+    taskServices,
+  });
+}
+
+const providerCapabilityMissing = Object.freeze(onePixErrorRecordSchema.parse({
+  code: "CONFIG_MISSING",
+  message: "Text provider is not configured",
+  retryable: false,
+}));
+
+function providerSnapshotTrace(
+  snapshotIdValue: string,
+): StandardProviderSnapshotTrace {
+  const providerSnapshotId = providerSnapshotIdSchema.parse(snapshotIdValue);
+  return Object.freeze({
+    provider_snapshot_id: providerSnapshotId,
+    provider_snapshot_sha256: providerSnapshotId.slice(
+      "provider_snapshot_".length,
+    ),
   });
 }
 

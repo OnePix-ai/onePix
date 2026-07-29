@@ -74,6 +74,7 @@ function contextFixture(
     final_probe: null,
     warnings: [],
     progress: { completed_work: 0, total_work: 1 },
+    provider_snapshot: null,
     ...overrides,
   };
 }

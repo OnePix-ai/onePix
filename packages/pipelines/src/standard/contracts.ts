@@ -11,6 +11,10 @@ import {
   taskIdSchema,
 } from "@onepix/domain";
 import { normalizedProbeSchema } from "@onepix/media";
+import {
+  providerSnapshotIdSchema,
+  type ProviderSnapshotId,
+} from "@onepix/model-ports";
 import { z } from "zod";
 
 import {
@@ -164,6 +168,29 @@ const progressSchema = z.object({
   }
 });
 
+export interface StandardProviderSnapshotTrace {
+  readonly provider_snapshot_id: ProviderSnapshotId;
+  readonly provider_snapshot_sha256: string;
+}
+
+export const standardProviderSnapshotTraceSchema = z.object({
+  provider_snapshot_id: providerSnapshotIdSchema,
+  provider_snapshot_sha256: z.string().regex(/^[a-f0-9]{64}$/u),
+}).strict().superRefine((value, context) => {
+  if (
+    value.provider_snapshot_sha256 !==
+      value.provider_snapshot_id.slice("provider_snapshot_".length)
+  ) {
+    context.addIssue({
+      code: "custom",
+      message: "Provider snapshot trace digest must match its ID",
+      path: ["provider_snapshot_sha256"],
+    });
+  }
+}).transform((value) =>
+  Object.freeze(value) as StandardProviderSnapshotTrace
+);
+
 export const standardContextSchema = z.object({
   final_probe: normalizedProbeSchema.nullable(),
   final_video: videoArtifactRefSchema.nullable(),
@@ -171,6 +198,7 @@ export const standardContextSchema = z.object({
   inventory: z.array(standardArtifactInventoryItemSchema).superRefine(addInventoryIssues),
   narrations: z.array(standardNarrationSchema).max(100),
   progress: progressSchema,
+  provider_snapshot: standardProviderSnapshotTraceSchema.nullable(),
   schema_version: z.literal(1),
   storyboard: standardStoryboardSchema.nullable(),
   task_id: taskIdSchema,

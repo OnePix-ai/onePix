@@ -33,6 +33,7 @@ export async function setupEnvironment(
     inventory: [],
     narrations: [],
     progress: { completed_work: 0, total_work: 1 },
+    provider_snapshot: null,
     schema_version: 1,
     storyboard: null,
     task_id: runtime.taskId,

@@ -11,9 +11,11 @@ import { defaultRetryPolicy } from "../retry.js";
 import {
   standardContextSchema,
   standardOutputSchema,
+  standardProviderSnapshotTraceSchema,
   type StandardContextV1,
   type StandardInput,
   type StandardOutputV1,
+  type StandardProviderSnapshotTrace,
 } from "./contracts.js";
 import type { StandardServices } from "./services.js";
 import {
@@ -55,6 +57,7 @@ function deepFreeze<T>(value: T): T {
 function createStandardContext(
   inputValue: StandardInput,
   taskId: StandardContextV1["task_id"],
+  providerSnapshot: StandardProviderSnapshotTrace | null,
 ): StandardJsonContext {
   const input = standardInputSchema.parse(inputValue);
   return jsonContext(deepFreeze(standardContextSchema.parse({
@@ -64,6 +67,7 @@ function createStandardContext(
     inventory: [],
     narrations: [],
     progress: { completed_work: 0, total_work: 1 },
+    provider_snapshot: providerSnapshot,
     schema_version: 1,
     storyboard: null,
     task_id: taskId,
@@ -130,7 +134,7 @@ function jsonOutput(value: unknown): StandardJsonOutput {
 const setupEnvironmentStep = step({
   execute: async (context, services, signal, runtime) => {
     const parsed = parseContext(context);
-    return jsonContext(await setupEnvironment(
+    const setup = await setupEnvironment(
       parsed.input,
       services,
       signal,
@@ -138,7 +142,11 @@ const setupEnvironmentStep = step({
         clock: services.clock,
         taskId: runtime.taskId,
       },
-    ));
+    );
+    return jsonContext({
+      ...setup,
+      provider_snapshot: parsed.provider_snapshot,
+    });
   },
   id: "setup_environment",
   retryPolicy: defaultRetryPolicy,
@@ -223,13 +231,6 @@ async function buildStandardResult(
   return jsonOutput(buildOutput(context));
 }
 
-async function createInitialContext(
-  input: StandardInput,
-  runtime: PipelineRuntime,
-): Promise<StandardJsonContext> {
-  return createStandardContext(standardInputSchema.parse(input), runtime.taskId);
-}
-
 const standardContextJsonSchema = Object.freeze({
   parse: jsonContext,
 });
@@ -243,10 +244,31 @@ export type StandardDefinition = Omit<
   "buildResult" | "createContext"
 > & {
   readonly buildResult: typeof buildStandardResult;
-  readonly createContext: typeof createInitialContext;
+  readonly createContext: (
+    input: StandardInput,
+    runtime: PipelineRuntime,
+  ) => Promise<StandardJsonContext>;
 };
 
-export function createStandardDefinition(): StandardDefinition {
+export interface StandardDefinitionOptions {
+  readonly provider_snapshot: StandardProviderSnapshotTrace;
+}
+
+export function createStandardDefinition(
+  options?: StandardDefinitionOptions,
+): StandardDefinition {
+  const providerSnapshot = options === undefined
+    ? null
+    : standardProviderSnapshotTraceSchema.parse(options.provider_snapshot);
+  const createInitialContext = async (
+    input: StandardInput,
+    runtime: PipelineRuntime,
+  ): Promise<StandardJsonContext> =>
+    createStandardContext(
+      standardInputSchema.parse(input),
+      runtime.taskId,
+      providerSnapshot,
+    );
   const definition = {
     buildResult: buildStandardResult,
     contextSchema: standardContextJsonSchema,

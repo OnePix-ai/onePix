@@ -18,9 +18,11 @@ import {
   FsArtifactStore,
   FsCheckpointStore,
   FsEventStore,
+  FsProviderSnapshotStore,
   FsTaskStore,
   TaskResourceStore,
 } from "@onepix/persistence";
+import { verifyProviderConfigSnapshot } from "@onepix/provider-adapters";
 import { FfmpegRuntimeResolver } from "@onepix/media/node";
 import {
   ImmutableTemplateBundleLoader,
@@ -107,6 +109,9 @@ const tasksRoot = join(userDataRoot, "onepix", "tasks");
 const mediaRoot = join(userDataRoot, "onepix", "media-workspaces");
 const taskStore = new FsTaskStore(tasksRoot);
 const checkpointStore = new FsCheckpointStore(tasksRoot);
+const providerSnapshotStore = new FsProviderSnapshotStore(tasksRoot, {
+  verify: verifyProviderConfigSnapshot,
+});
 const artifactStore = new FsArtifactStore(tasksRoot, clock);
 const taskResourceStore = new TaskResourceStore(tasksRoot);
 const bundleLoader = new ImmutableTemplateBundleLoader(resourcesRoot);
@@ -297,6 +302,13 @@ const execution = new UtilityPipelineExecutionAdapter({
       ),
     };
   },
+  providerTasks: fixtureCapabilities
+    ? undefined
+    : {
+        providers: providerHost,
+        snapshots: providerSnapshotStore,
+        standardTaskServices: standard.taskServices,
+      },
   registry,
   services: standard.services,
   taskRuns: taskStore,

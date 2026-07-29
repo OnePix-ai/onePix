@@ -3,11 +3,15 @@ import {
 } from "@onepix/application";
 import {
   onePixErrorRecordSchema,
+  type OnePixErrorCode,
   type OnePixErrorRecord,
 } from "@onepix/domain";
 import {
+  ProviderOperationError,
   textGenerationResultSchema,
   type GenerationDiagnostic,
+  type ProviderFailure,
+  type ProviderFailureCode,
   type TextGenerationPort,
   type TextGenerationRequest,
 } from "@onepix/model-ports";
@@ -33,6 +37,48 @@ const textFailure = Object.freeze(onePixErrorRecordSchema.parse({
   message: "Text generation failed",
   retryable: true,
 }));
+
+type ProviderOnePixErrorCode = Extract<
+  OnePixErrorCode,
+  | "AUTH_FAILED"
+  | "CONFIG_MISSING"
+  | "PROVIDER_RATE_LIMITED"
+  | "PROVIDER_REJECTED"
+  | "PROVIDER_TRANSIENT"
+  | "TASK_CANCELLED"
+>;
+
+const providerCodeMap: Readonly<Record<
+  ProviderFailureCode,
+  ProviderOnePixErrorCode
+>> = Object.freeze({
+  AUTHENTICATION_FAILED: "AUTH_FAILED",
+  CANCELLED: "TASK_CANCELLED",
+  CAPABILITY_UNAVAILABLE: "CONFIG_MISSING",
+  CONFIG_INVALID: "CONFIG_MISSING",
+  DOWNLOAD_FAILED: "PROVIDER_TRANSIENT",
+  NETWORK_UNAVAILABLE: "PROVIDER_TRANSIENT",
+  OUTPUT_INVALID: "PROVIDER_REJECTED",
+  PERMISSION_DENIED: "PROVIDER_REJECTED",
+  QUOTA_EXCEEDED: "PROVIDER_REJECTED",
+  RATE_LIMITED: "PROVIDER_RATE_LIMITED",
+  SUBMISSION_UNKNOWN: "PROVIDER_REJECTED",
+  TIMEOUT: "PROVIDER_TRANSIENT",
+  UPSTREAM_REJECTED: "PROVIDER_REJECTED",
+  UPSTREAM_UNAVAILABLE: "PROVIDER_TRANSIENT",
+});
+
+const providerMessages: Readonly<Record<
+  ProviderOnePixErrorCode,
+  string
+>> = Object.freeze({
+  AUTH_FAILED: "Text provider authentication failed",
+  CONFIG_MISSING: "Text provider is not configured",
+  PROVIDER_RATE_LIMITED: "Text provider rate limit exceeded",
+  PROVIDER_REJECTED: "Text provider rejected the request",
+  PROVIDER_TRANSIENT: "Text provider is temporarily unavailable",
+  TASK_CANCELLED: "Task cancelled",
+});
 
 export interface StandardContentServiceDependencies {
   readonly ids: {
@@ -129,9 +175,11 @@ export class StandardContentService implements StandardContentPort {
     let providerResult: unknown;
     try {
       providerResult = await text.generate(request, signal);
-    } catch {
-      if (signal.aborted) throw cancelled();
-      throw textFailure;
+    } catch (error) {
+      if (error instanceof ProviderOperationError) {
+        throw mapProviderFailure(error.failure);
+      }
+      throw error;
     }
     throwIfAborted(signal);
     const parsed = textGenerationResultSchema.safeParse(providerResult);
@@ -140,6 +188,17 @@ export class StandardContentService implements StandardContentPort {
     if (diagnostic !== undefined) throw diagnosticFailure(diagnostic);
     return parsed.data;
   }
+}
+
+export function mapProviderFailure(
+  failure: ProviderFailure,
+): OnePixErrorRecord {
+  const code = providerCodeMap[failure.code];
+  return Object.freeze(onePixErrorRecordSchema.parse({
+    code,
+    message: providerMessages[code],
+    retryable: failure.retryable,
+  }));
 }
 
 function prompt(
