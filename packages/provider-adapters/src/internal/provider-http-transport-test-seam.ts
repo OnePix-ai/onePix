@@ -22,11 +22,16 @@ export type ProviderHttpTransportRequestObserver = (
   request: ProviderHttpTransportRequestObservation,
 ) => void;
 
+export type ProviderHttpTransportRequestExecutor =
+  typeof import("undici").request;
+
 const observerKey = Symbol("providerHttpTransportTestObserver");
 const requestObserverKey = Symbol("providerHttpTransportRequestObserver");
+const requestExecutorKey = Symbol("providerHttpTransportRequestExecutor");
 
 type OptionsWithObserver = {
   readonly [observerKey]?: ProviderHttpTransportTestObserver;
+  readonly [requestExecutorKey]?: ProviderHttpTransportRequestExecutor;
   readonly [requestObserverKey]?: ProviderHttpTransportRequestObserver;
 };
 
@@ -34,7 +39,7 @@ export function withProviderHttpTransportTestObserver<T extends object>(
   options: T,
   observer: ProviderHttpTransportTestObserver,
 ): T {
-  return Object.defineProperty({ ...options }, observerKey, {
+  return Object.defineProperty(cloneOptions(options), observerKey, {
     enumerable: false,
     value: observer,
   }) as T;
@@ -50,7 +55,7 @@ export function withProviderHttpTransportRequestObserver<T extends object>(
   options: T,
   observer: ProviderHttpTransportRequestObserver,
 ): T {
-  return Object.defineProperty({ ...options }, requestObserverKey, {
+  return Object.defineProperty(cloneOptions(options), requestObserverKey, {
     enumerable: false,
     value: observer,
   }) as T;
@@ -60,6 +65,22 @@ export function readProviderHttpTransportRequestObserver(
   options: object,
 ): ProviderHttpTransportRequestObserver | undefined {
   return (options as OptionsWithObserver)[requestObserverKey];
+}
+
+export function withProviderHttpTransportRequestExecutor<T extends object>(
+  options: T,
+  executor: ProviderHttpTransportRequestExecutor,
+): T {
+  return Object.defineProperty(cloneOptions(options), requestExecutorKey, {
+    enumerable: false,
+    value: executor,
+  }) as T;
+}
+
+export function readProviderHttpTransportRequestExecutor(
+  options: object,
+): ProviderHttpTransportRequestExecutor | undefined {
+  return (options as OptionsWithObserver)[requestExecutorKey];
 }
 
 export function observeProviderHttpTransportRequest(
@@ -97,4 +118,11 @@ function freezeOrigin(origin: ObservedOrigin): ObservedOrigin {
     addresses: Object.freeze([...origin.addresses]),
     origin: origin.origin,
   });
+}
+
+function cloneOptions<T extends object>(options: T): T {
+  return Object.defineProperties(
+    {},
+    Object.getOwnPropertyDescriptors(options),
+  ) as T;
 }

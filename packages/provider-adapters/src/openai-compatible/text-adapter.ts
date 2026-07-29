@@ -461,6 +461,7 @@ function parseRetryAfter(value: string | undefined, nowMs: number): number | und
 
 function transportFailureCode(code: ProviderFailureCode): ProviderFailureCode {
   switch (code) {
+    case "AUTHENTICATION_FAILED":
     case "CANCELLED":
     case "CONFIG_INVALID":
     case "NETWORK_UNAVAILABLE":

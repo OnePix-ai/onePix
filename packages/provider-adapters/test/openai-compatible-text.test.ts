@@ -274,6 +274,33 @@ describe("OpenAI-compatible Text mapping", () => {
     expect(result).not.toHaveProperty("usage");
   });
 
+  it("preserves a credential resolver authentication failure safely", async () => {
+    const transportFailure = new ProviderOperationError({
+      adapter: { id: "provider-core", version: "1.0.0" },
+      code: "AUTHENTICATION_FAILED",
+      correlation_id: "correlation_00000000000000000000000000",
+      detail: "credential_01j00000000000000000000000 raw credential cause",
+      phase: "connect",
+      provider_id: "provider-core",
+      retryable: false,
+    });
+    const { adapter } = adapterFor(new ScriptedHttp(transportFailure));
+
+    const error = await expectFailure(
+      adapter.generate(TEXT_REQUEST, new AbortController().signal),
+      "AUTHENTICATION_FAILED",
+      false,
+    );
+
+    expect(error.failure).toMatchObject({
+      adapter: ADAPTER,
+      detail: "Provider operation failed",
+      phase: "connect",
+      provider_id: PROFILE.provider_id,
+    });
+    expect(JSON.stringify(error)).not.toContain("raw credential cause");
+  });
+
   it.each([
     [false, ["text", "json"] as const],
     [true, ["text"] as const],

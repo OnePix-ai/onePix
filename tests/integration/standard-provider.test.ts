@@ -20,10 +20,13 @@ import {
 } from "@onepix/media/node";
 import type {
   CredentialLease,
+  CredentialPurpose,
+  CredentialRef,
   CredentialResolverPort,
   ProviderConfigSnapshot,
   ProviderProfileId,
 } from "@onepix/model-ports";
+import { ProviderOperationError } from "@onepix/model-ports";
 import { PipelineRunner, type PipelineCheckpointV1 } from "@onepix/pipelines";
 import {
   FsArtifactStore,
@@ -33,12 +36,12 @@ import {
 } from "@onepix/persistence";
 import {
   createProviderConfigSnapshot,
+  createProviderFailure,
   verifyProviderConfigSnapshot,
   type ProviderSemaphoreClock,
 } from "@onepix/provider-adapters";
-import type {
-  ProviderHttpRequest,
-  ProviderHttpResponse,
+import {
+  ProviderEndpointPolicy,
   ProviderHttpTransport,
 } from "@onepix/provider-adapters/node";
 import {
@@ -55,6 +58,74 @@ import {
 import {
   createUtilityStandardServices,
 } from "../../apps/desktop/src/utility/standard/services.js";
+import {
+  type ProviderHttpTransportRequestExecutor,
+  withProviderHttpTransportRequestExecutor,
+  withProviderHttpTransportRequestObserver,
+} from "../../packages/provider-adapters/src/internal/provider-http-transport-test-seam.js";
+
+const providerHttpsBoundary = (() => {
+  let firstRequestStartedResolve!: () => void;
+  const firstRequestStarted = new Promise<void>((resolve) => {
+    firstRequestStartedResolve = resolve;
+  });
+  const calls: Array<{
+    readonly authorization: string | undefined;
+    readonly model_id: string;
+    readonly url: string;
+  }> = [];
+  let blockFirstRequest = true;
+  return {
+    calls,
+    firstRequestStarted,
+    async request(
+      url: string | URL,
+      options: {
+        readonly body?: Uint8Array;
+        readonly headers?: Readonly<Record<string, string>>;
+        readonly signal?: AbortSignal;
+      },
+    ) {
+      const body = JSON.parse(
+        new TextDecoder().decode(options.body),
+      ) as { readonly model: string };
+      calls.push({
+        authorization: options.headers?.authorization,
+        model_id: body.model,
+        url: String(url),
+      });
+      if (blockFirstRequest) {
+        blockFirstRequest = false;
+        firstRequestStartedResolve();
+        await new Promise<never>((_resolve, reject) => {
+          const abort = () => reject(new Error("HTTPS fixture aborted"));
+          options.signal?.addEventListener("abort", abort, { once: true });
+          if (options.signal?.aborted === true) abort();
+        });
+      }
+      const responseBody = JSON.stringify({
+        choices: [{
+          finish_reason: "stop",
+          index: 0,
+          message: {
+            content: JSON.stringify({
+              narrations: [`Narration from ${body.model}.`],
+            }),
+            role: "assistant",
+          },
+        }],
+        model: body.model,
+      });
+      return {
+        body: (async function* () {
+          yield new TextEncoder().encode(responseBody);
+        })(),
+        headers: {},
+        statusCode: 200,
+      };
+    },
+  };
+})();
 
 const repositoryRoot = new URL("../..", import.meta.url).pathname;
 const resourcesRoot = join(repositoryRoot, "resources");
@@ -64,8 +135,10 @@ const now = "2026-07-29T00:00:00.000Z";
 const pipelineClock = { now: () => new Date(now) };
 const profileId =
   "provider_profile_01j00000000000000000000000" as ProviderProfileId;
-const credentialA = "credential_01j00000000000000000000000";
-const credentialB = "credential_01j00000000000000000000001";
+const credentialA =
+  "credential_01j00000000000000000000000" as CredentialRef;
+const credentialB =
+  "credential_01j00000000000000000000001" as CredentialRef;
 const taskA = "task_00000000000000000000000011" as TaskId;
 const taskB = "task_00000000000000000000000012" as TaskId;
 const taskMissingCredential =
@@ -74,14 +147,6 @@ const taskMissingCapability =
   "task_00000000000000000000000014" as TaskId;
 const taskMissingSnapshot =
   "task_00000000000000000000000015" as TaskId;
-
-function deferred<T>() {
-  let resolve!: (value: T) => void;
-  const promise = new Promise<T>((resolvePromise) => {
-    resolve = resolvePromise;
-  });
-  return { promise, resolve };
-}
 
 class ProviderClock implements ProviderSemaphoreClock {
   clearTimeout(handle: unknown): void {
@@ -97,77 +162,67 @@ class ProviderClock implements ProviderSemaphoreClock {
   }
 }
 
-class OfflineProviderHttp {
-  readonly availableCredentials = new Set([credentialA, credentialB]);
+class RevocableCredentialResolver implements CredentialResolverPort {
   readonly calls: Array<{
-    readonly credential_ref: string;
-    readonly model_id: string;
+    readonly purpose: CredentialPurpose;
+    readonly reference: CredentialRef;
   }> = [];
-  readonly firstAStarted = deferred<void>();
-  #blockFirstA = true;
+  readonly #secrets = new Map<CredentialRef, string>([
+    [credentialA, "sk-old-provider-secret"],
+    [credentialB, "sk-current-provider-secret"],
+  ]);
 
-  async request(
-    request: ProviderHttpRequest,
-    signal: AbortSignal,
-  ): Promise<ProviderHttpResponse> {
-    const body = JSON.parse(
-      new TextDecoder().decode(request.body),
-    ) as { readonly model: string };
-    const credentialRef = request.authorization?.credential_ref;
-    if (credentialRef === undefined) {
-      throw new Error("Provider authorization was not supplied");
-    }
-    this.calls.push({
-      credential_ref: credentialRef,
-      model_id: body.model,
-    });
-    if (!this.availableCredentials.has(credentialRef)) {
-      return {
-        body: new TextEncoder().encode(JSON.stringify({
-          body: "raw upstream body",
-          credential: credentialRef,
-          path: "/Users/private/provider.json",
-          url: "https://upstream.example/private",
-        })),
-        headers: {},
-        status: 401,
-      };
-    }
-    if (body.model === "fixture-text-a" && this.#blockFirstA) {
-      this.#blockFirstA = false;
-      this.firstAStarted.resolve();
-      await new Promise<void>((_resolve, reject) => {
-        const abort = () => reject(new Error("Private cancellation detail"));
-        signal.addEventListener("abort", abort, { once: true });
-        if (signal.aborted) abort();
-      });
-    }
-    return completion(
-      body.model,
-      JSON.stringify({ narrations: [`Narration from ${body.model}.`] }),
-    );
+  revoke(reference: CredentialRef): void {
+    this.#secrets.delete(reference);
   }
-}
 
-function completion(model: string, content: string): ProviderHttpResponse {
-  return {
-    body: new TextEncoder().encode(JSON.stringify({
-      choices: [{
-        finish_reason: "stop",
-        index: 0,
-        message: { content, role: "assistant" },
-      }],
-      model,
-    })),
-    headers: {},
-    status: 200,
-  };
+  async resolve(
+    reference: CredentialRef,
+    purpose: CredentialPurpose,
+    signal: AbortSignal,
+  ): Promise<CredentialLease> {
+    this.calls.push({ purpose, reference });
+    if (signal.aborted) {
+      throw new DOMException("Credential resolution cancelled", "AbortError");
+    }
+    const secretValue = this.#secrets.get(reference);
+    if (secretValue === undefined) {
+      throw new ProviderOperationError(createProviderFailure({
+        adapter: { id: "provider-core", version: "1.0.0" },
+        code: "AUTHENTICATION_FAILED",
+        correlation_id: "correlation_00000000000000000000000000",
+        detail: [
+          reference,
+          "raw credential cause",
+          "raw upstream body",
+          "/Users/private/provider.json",
+          "https://upstream.example/private",
+        ].join(" "),
+        phase: "connect",
+        provider_id: "provider-core",
+        retryable: false,
+      }));
+    }
+    return Object.freeze({
+      async use<T>(
+        consumer: (secret: Uint8Array) => Promise<T>,
+      ): Promise<T> {
+        const secret = new TextEncoder().encode(secretValue);
+        try {
+          return await consumer(secret);
+        } finally {
+          secret.fill(0);
+        }
+      },
+    });
+  }
 }
 
 function snapshot(
   revision: number,
   modelId: string,
   credentialRef: string,
+  origin: string,
 ): ProviderConfigSnapshot {
   const adapter = { id: "openai-compatible", version: "1.0.0" } as const;
   return createProviderConfigSnapshot({
@@ -200,7 +255,7 @@ function snapshot(
         verified: true,
         version: "2026-07-29",
       }],
-      origin: "https://offline-provider.invalid",
+      origin,
       profile_id: profileId,
       provider_id: "fixture-provider",
       proxy: null,
@@ -210,20 +265,12 @@ function snapshot(
   });
 }
 
-const snapshotA = snapshot(101, "fixture-text-a", credentialA);
-const snapshotB = snapshot(102, "fixture-text-b", credentialB);
 const snapshotWithoutCapability = createProviderConfigSnapshot({
   defaults: {},
   profiles: [],
   revision: 103,
   schema_version: 1,
 });
-
-const credentialResolver: CredentialResolverPort = {
-  async resolve(): Promise<CredentialLease> {
-    throw new Error("Offline Provider transport owns this boundary");
-  },
-};
 
 function taskRun(taskId: TaskId) {
   return taskRunSchema.parse({
@@ -287,13 +334,43 @@ describe("Standard Provider filesystem integration", () => {
     roots.push(root, recoveryRoot);
     const tasksRoot = join(root, "tasks");
     const recoveryTasksRoot = join(recoveryRoot, "tasks");
-    const http = new OfflineProviderHttp();
+    const providerOrigin = "https://offline-provider.example";
+    const snapshotA = snapshot(
+      101,
+      "fixture-text-a",
+      credentialA,
+      providerOrigin,
+    );
+    const snapshotB = snapshot(
+      102,
+      "fixture-text-b",
+      credentialB,
+      providerOrigin,
+    );
+    const credentialResolver = new RevocableCredentialResolver();
+    const transportDispatches: Array<{
+      readonly idempotent: boolean;
+      readonly method: "GET" | "POST";
+    }> = [];
     let preparedSequence = 0;
     const host = new UtilityProviderHost({
       clock: new ProviderClock(),
       credentialResolver,
-      createHttpTransport: () =>
-        http as unknown as ProviderHttpTransport,
+      createHttpTransport: () => new ProviderHttpTransport(
+        withProviderHttpTransportRequestExecutor(
+          withProviderHttpTransportRequestObserver({
+            credentialResolver,
+            endpointPolicy: new ProviderEndpointPolicy({
+              lookup: async () => [{
+                address: "93.184.216.34",
+                family: 4,
+              }],
+            }),
+          }, (request) => transportDispatches.push(request)),
+          providerHttpsBoundary.request as
+            unknown as ProviderHttpTransportRequestExecutor,
+        ),
+      ),
       ids: {
         preparedProviderRegistryId: () =>
           `provider_prepared_${(preparedSequence++).toString(36).padStart(26, "0")}`,
@@ -312,16 +389,19 @@ describe("Standard Provider filesystem integration", () => {
     const eventsA: TaskEventPayloadV1[] = [];
     const eventsB: TaskEventPayloadV1[] = [];
     const eventsResume: TaskEventPayloadV1[] = [];
+    let pendingA: ReturnType<typeof original.execution.start> | undefined;
 
     try {
       await host.applyStartupSnapshot(snapshotA);
       await original.taskStore.saveRun(taskRun(taskA));
-      const pendingA = original.execution.start(
+      pendingA = original.execution.start(
         taskA,
         original.request,
         observer(eventsA),
       );
-      await http.firstAStarted.promise;
+      await providerHttpsBoundary.firstRequestStarted;
+      expect(credentialResolver.calls.map(({ reference }) => reference))
+        .toEqual([credentialA]);
       const persistedA = await original.snapshotStore.loadForTask(taskA);
       const checkpointA = await original.checkpointStore.load(taskA);
       expect(persistedA?.snapshot_id).toBe(snapshotA.snapshot_id);
@@ -339,10 +419,11 @@ describe("Standard Provider filesystem integration", () => {
         config: trace(snapshotB),
       });
       expect(await original.snapshotStore.loadForTask(taskB)).toBeUndefined();
-      expect(http.calls.map(({ model_id }) => model_id)).toEqual([
-        "fixture-text-a",
-        "fixture-text-b",
-      ]);
+      expect(credentialResolver.calls.map(({ reference }) => reference))
+        .toEqual([credentialA, credentialB]);
+      expect(providerHttpsBoundary.calls.map(({ model_id }) => model_id))
+        .toEqual(["fixture-text-a", "fixture-text-b"]);
+      expect(transportDispatches).toHaveLength(2);
 
       await mkdir(recoveryTasksRoot, { recursive: true });
       await cp(
@@ -379,11 +460,22 @@ describe("Standard Provider filesystem integration", () => {
       expect(host.currentSnapshotId()).toBe(snapshotB.snapshot_id);
       expect(await recovery.snapshotStore.loadForTask(taskA)).toBeUndefined();
       expect(await recovery.checkpointStore.load(taskA)).toBeUndefined();
-      expect(http.calls.map(({ model_id }) => model_id)).toEqual([
-        "fixture-text-a",
-        "fixture-text-b",
-        "fixture-text-a",
+      expect(credentialResolver.calls.map(({ reference }) => reference))
+        .toEqual([credentialA, credentialB, credentialA]);
+      expect(providerHttpsBoundary.calls.map(({ model_id }) => model_id))
+        .toEqual([
+          "fixture-text-a",
+          "fixture-text-b",
+          "fixture-text-a",
+        ]);
+      expect(providerHttpsBoundary.calls.map(({ authorization }) =>
+        authorization
+      )).toEqual([
+        "Bearer sk-old-provider-secret",
+        "Bearer sk-current-provider-secret",
+        "Bearer sk-old-provider-secret",
       ]);
+      expect(transportDispatches).toHaveLength(3);
 
       if (checkpointA === undefined) {
         throw new Error("Interrupted checkpoint was not persisted");
@@ -398,7 +490,10 @@ describe("Standard Provider filesystem integration", () => {
         taskMissingCredential,
         snapshotA,
       );
-      http.availableCredentials.delete(credentialA);
+      const dispatchesBeforeMissingCredential = transportDispatches.length;
+      const httpsCallsBeforeMissingCredential =
+        providerHttpsBoundary.calls.length;
+      credentialResolver.revoke(credentialA);
       const credentialEvents: TaskEventPayloadV1[] = [];
       const missingCredential = await recovery.execution.resume(
         taskMissingCredential,
@@ -412,10 +507,60 @@ describe("Standard Provider filesystem integration", () => {
         },
         status: "failed",
       });
-      expect(JSON.stringify({ credentialEvents, missingCredential })).not
-        .toMatch(
-          /credential_01j|raw upstream body|\/Users\/private|upstream\.example/u,
-        );
+      expect(credentialResolver.calls.at(-1)).toMatchObject({
+        purpose: {
+          authorization: "bearer",
+          kind: "provider-http",
+          profile_id: profileId,
+          provider_id: "fixture-provider",
+        },
+        reference: credentialA,
+      });
+      expect(transportDispatches).toHaveLength(
+        dispatchesBeforeMissingCredential,
+      );
+      expect(providerHttpsBoundary.calls).toHaveLength(
+        httpsCallsBeforeMissingCredential,
+      );
+      const authenticationFailure = {
+        code: "AUTH_FAILED",
+        message: "Text provider authentication failed",
+        retryable: false,
+      } as const;
+      expect(credentialEvents).toEqual(expect.arrayContaining([
+        {
+          event: expect.objectContaining({
+            error: authenticationFailure,
+            type: "pipeline.failed",
+          }),
+          kind: "pipeline",
+        },
+        {
+          event: expect.objectContaining({
+            attributes: expect.objectContaining({
+              error: authenticationFailure,
+            }),
+            name: "pipeline.failed",
+          }),
+          kind: "trace",
+        },
+      ]));
+      const serializedCredentialFailure = JSON.stringify({
+        credentialEvents,
+        missingCredential,
+      });
+      for (const forbidden of [
+        credentialA,
+        "sk-old-provider-secret",
+        "raw credential cause",
+        "raw upstream body",
+        "/Users/private/provider.json",
+        "https://upstream.example/private",
+        providerOrigin,
+        "/v1/chat/completions",
+      ]) {
+        expect(serializedCredentialFailure).not.toContain(forbidden);
+      }
       expect(
         await recovery.snapshotStore.loadForTask(taskMissingCredential),
       ).toBeUndefined();
@@ -430,7 +575,7 @@ describe("Standard Provider filesystem integration", () => {
         taskMissingCapability,
         snapshotWithoutCapability,
       );
-      const callsBeforeCapability = http.calls.length;
+      const callsBeforeCapability = transportDispatches.length;
       const missingCapability = await recovery.execution.resume(
         taskMissingCapability,
         observer([]),
@@ -443,13 +588,13 @@ describe("Standard Provider filesystem integration", () => {
         },
         status: "failed",
       });
-      expect(http.calls).toHaveLength(callsBeforeCapability);
+      expect(transportDispatches).toHaveLength(callsBeforeCapability);
       expect(
         await recovery.snapshotStore.loadForTask(taskMissingCapability),
       ).toBeUndefined();
 
       await recovery.taskStore.saveRun(taskRun(taskMissingSnapshot));
-      const callsBeforeMissing = http.calls.length;
+      const callsBeforeMissing = transportDispatches.length;
       const missingSnapshot = await recovery.execution.resume(
         taskMissingSnapshot,
         observer([]),
@@ -462,9 +607,11 @@ describe("Standard Provider filesystem integration", () => {
         },
         status: "failed",
       });
-      expect(http.calls).toHaveLength(callsBeforeMissing);
+      expect(transportDispatches).toHaveLength(callsBeforeMissing);
       expect(host.currentSnapshotId()).toBe(snapshotB.snapshot_id);
     } finally {
+      await original.execution.cancel(taskA);
+      await pendingA;
       host.dispose();
     }
   }, 120_000);
