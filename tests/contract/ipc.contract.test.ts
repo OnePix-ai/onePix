@@ -57,12 +57,20 @@ describe("desktop IPC contract exports", () => {
       { ok: true }
     >["value"];
     type SettingsValue = IpcRequest<typeof ipcChannels.settingsUpdate>["settings"];
+    type ProviderDraft = IpcRequest<typeof ipcChannels.providerUpsert>["profile"];
+    type ProviderListValue = Extract<
+      IpcResponse<typeof ipcChannels.providerList>,
+      { ok: true }
+    >["value"];
     type Subscription = ReturnType<OnePixApi["task"]["subscribe"]>;
 
     expectTypeOf<keyof OnePixApi>().toEqualTypeOf<
-      "health" | "resource" | "settings" | "task" | "templates"
+      "health" | "providers" | "resource" | "settings" | "task" | "templates"
     >();
     expectTypeOf<keyof OnePixApi["health"]>().toEqualTypeOf<"get">();
+    expectTypeOf<keyof OnePixApi["providers"]>().toEqualTypeOf<
+      "catalog" | "list" | "setCredential" | "test" | "upsert"
+    >();
     expectTypeOf<keyof OnePixApi["task"]>().toEqualTypeOf<
       "cancel" | "prepare" | "resume" | "start" | "subscribe"
     >();
@@ -79,6 +87,13 @@ describe("desktop IPC contract exports", () => {
       TaskStartValue
     >();
     expectTypeOf<Parameters<OnePixApi["settings"]["update"]>[0]>().toEqualTypeOf<SettingsValue>();
+    expectTypeOf<Parameters<OnePixApi["providers"]["upsert"]>[0]>()
+      .toEqualTypeOf<ProviderDraft>();
+    expectTypeOf<Awaited<ReturnType<OnePixApi["providers"]["list"]>>>()
+      .toEqualTypeOf<ProviderListValue["profiles"]>();
+    expectTypeOf<ProviderDraft>().not.toHaveProperty("credential_ref");
+    expectTypeOf<ProviderListValue["profiles"][number]>()
+      .not.toHaveProperty("credential_ref");
     expectTypeOf<Parameters<OnePixApi["task"]["subscribe"]>[1]>().toEqualTypeOf<
       (event: TaskEvent) => void
     >();

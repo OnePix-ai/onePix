@@ -175,6 +175,40 @@ describe("ipcContract", () => {
     schema_version: 1 as const,
   };
   const preparedTaskId = "task_quick_create";
+  const providerProfile = {
+    adapter: { id: "openai-compatible", version: "1.0.0" },
+    credential_configured: true,
+    display_name: "OpenAI-compatible Text",
+    enabled: true,
+    limits: {
+      concurrency: 2,
+      connect_timeout_ms: 5_000,
+      first_byte_timeout_ms: 30_000,
+      idle_timeout_ms: 30_000,
+      max_attempts: 3,
+      retry_base_delay_ms: 250,
+      retry_max_delay_ms: 5_000,
+      total_timeout_ms: 60_000,
+    },
+    models: [{
+      adapter: { id: "openai-compatible", version: "1.0.0" },
+      capabilities: ["text"],
+      input_modalities: ["text"],
+      model_id: "gpt-4.1-mini",
+      output_modalities: ["text", "json"],
+      parameter_schema: {},
+      provider_id: "openai-compatible",
+      verified: true,
+      version: "2025-04-14",
+    }],
+    origin: "https://api.openai.com",
+    profile_id: "provider_profile_01j00000000000000000000000",
+    provider_id: "openai-compatible",
+    proxy: null,
+  } as const;
+  const providerDraft = (({ credential_configured: _, ...draft }) => draft)(
+    providerProfile,
+  );
   const resource = {
     digest: "b".repeat(64),
     id: "res_01j00000000000000000000000",
@@ -238,6 +272,11 @@ describe("ipcContract", () => {
   it("keeps the approved channel list closed", () => {
     expect(ipcChannels).toEqual({
       healthGet: "health:get",
+      providerCatalog: "provider:catalog",
+      providerCredentialSet: "provider:credential-set",
+      providerList: "provider:list",
+      providerTest: "provider:test",
+      providerUpsert: "provider:upsert",
       resourceSelect: "resource:select",
       settingsGet: "settings:get",
       settingsUpdate: "settings:update",
@@ -250,6 +289,106 @@ describe("ipcContract", () => {
       templatePreview: "template:preview",
     });
     expect(Object.keys(ipcContract)).toEqual(Object.values(ipcChannels));
+  });
+
+  it("defines strict provider setup channels without credential references", () => {
+    expect(ipcChannels.providerList).toBe("provider:list");
+    expect(ipcChannels.providerUpsert).toBe("provider:upsert");
+    expect(ipcChannels.providerCredentialSet).toBe("provider:credential-set");
+    expect(ipcChannels.providerTest).toBe("provider:test");
+    expect(ipcChannels.providerCatalog).toBe("provider:catalog");
+
+    expect(ipcContract[ipcChannels.providerList].request.safeParse({}).success)
+      .toBe(true);
+    expect(ipcContract[ipcChannels.providerList].response.safeParse({
+      ok: true,
+      value: { profiles: [providerProfile] },
+    }).success).toBe(true);
+    expect(ipcContract[ipcChannels.providerUpsert].request.safeParse({
+      profile: providerDraft,
+    }).success).toBe(true);
+    expect(ipcContract[ipcChannels.providerCredentialSet].request.safeParse({
+      profile_id: providerProfile.profile_id,
+      secret: "provider-secret",
+    }).success).toBe(true);
+    expect(ipcContract[ipcChannels.providerTest].response.safeParse({
+      ok: true,
+      value: { model_id: "gpt-4.1-mini", provider_id: "openai-compatible" },
+    }).success).toBe(true);
+    expect(ipcContract[ipcChannels.providerCatalog].response.safeParse({
+      ok: true,
+      value: {
+        providers: [{
+          adapter: { id: "openai-compatible", version: "1.0.0" },
+          capabilities: ["text"],
+          config_schema_version: 1,
+          display_name: "OpenAI-compatible Text",
+          provider_id: "openai-compatible",
+          transport_kinds: ["https"],
+        }],
+      },
+    }).success).toBe(true);
+  });
+
+  it("accepts a secret only for credential set and rejects unsafe provider data", () => {
+    const credentialRef = "credential_01j00000000000000000000000";
+    const unsafeValues = [
+      {
+        schema: ipcContract[ipcChannels.providerUpsert].request,
+        value: { profile: { ...providerDraft, credential_ref: credentialRef } },
+      },
+      {
+        schema: ipcContract[ipcChannels.providerList].response,
+        value: {
+          ok: true,
+          value: { profiles: [{ ...providerProfile, credential_ref: credentialRef }] },
+        },
+      },
+      {
+        schema: ipcContract[ipcChannels.providerUpsert].response,
+        value: {
+          ok: true,
+          value: { profile: { ...providerProfile, secret: "provider-secret" } },
+        },
+      },
+      {
+        schema: ipcContract[ipcChannels.providerUpsert].request,
+        value: { profile: { ...providerDraft, origin: "https://user:pass@example.com" } },
+      },
+      {
+        schema: ipcContract[ipcChannels.providerUpsert].request,
+        value: { profile: { ...providerDraft, origin: "https://example.com/v1" } },
+      },
+      {
+        schema: ipcContract[ipcChannels.providerUpsert].request,
+        value: {
+          profile: {
+            ...providerDraft,
+            models: [{ ...providerDraft.models[0], provider_id: "other" }],
+          },
+        },
+      },
+      {
+        schema: ipcContract[ipcChannels.providerCredentialSet].response,
+        value: {
+          ok: true,
+          value: { credential_configured: true, secret: "provider-secret" },
+        },
+      },
+    ];
+
+    for (const candidate of unsafeValues) {
+      expect(candidate.schema.safeParse(candidate.value).success).toBe(false);
+    }
+    for (const channel of [
+      ipcChannels.providerCatalog,
+      ipcChannels.providerList,
+      ipcChannels.providerTest,
+      ipcChannels.providerUpsert,
+    ] as const) {
+      expect(ipcContract[channel].request.safeParse({ secret: "provider-secret" }).success)
+        .toBe(false);
+    }
   });
 
   it("exposes only closed template summaries and opaque preview references", () => {
@@ -407,6 +546,20 @@ describe("ipcContract", () => {
 
   it.each([
     { channel: ipcChannels.healthGet, request: {} },
+    { channel: ipcChannels.providerCatalog, request: {} },
+    {
+      channel: ipcChannels.providerCredentialSet,
+      request: { profile_id: providerProfile.profile_id, secret: "provider-secret" },
+    },
+    { channel: ipcChannels.providerList, request: {} },
+    {
+      channel: ipcChannels.providerTest,
+      request: { profile_id: providerProfile.profile_id },
+    },
+    {
+      channel: ipcChannels.providerUpsert,
+      request: { profile: providerDraft },
+    },
     {
       channel: ipcChannels.resourceSelect,
       request: { kind: "audio", task_id: "task_7f3e" },

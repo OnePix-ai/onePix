@@ -5,6 +5,10 @@ import {
   type UtilityCommand,
 } from "@onepix/contracts";
 import { playbackRefSchema, resourceRefSchema } from "@onepix/domain";
+import type {
+  ProviderProfileDraft,
+  SafeProviderProfile,
+} from "@onepix/model-ports";
 import { describe, expect, it, vi } from "vitest";
 
 import {
@@ -268,6 +272,58 @@ const PREVIEW_REF = {
   schema_version: 1 as const,
   task_id: "task_1",
 };
+const PROVIDER_PROFILE_ID = "provider_profile_01j00000000000000000000000" as const;
+const PROVIDER_CREDENTIAL_REF = "credential_01j00000000000000000000000" as const;
+const PROVIDER_PROFILE = {
+  adapter: { id: "openai-compatible", version: "1.0.0" },
+  credential_ref: PROVIDER_CREDENTIAL_REF,
+  display_name: "OpenAI-compatible Text",
+  enabled: true,
+  limits: {
+    concurrency: 2,
+    connect_timeout_ms: 5_000,
+    first_byte_timeout_ms: 30_000,
+    idle_timeout_ms: 30_000,
+    max_attempts: 3,
+    retry_base_delay_ms: 250,
+    retry_max_delay_ms: 5_000,
+    total_timeout_ms: 60_000,
+  },
+  models: [{
+    adapter: { id: "openai-compatible", version: "1.0.0" },
+    capabilities: ["text" as const],
+    input_modalities: ["text" as const],
+    model_id: "gpt-4.1-mini",
+    output_modalities: ["text" as const, "json" as const],
+    parameter_schema: {},
+    provider_id: "openai-compatible",
+    verified: true,
+    version: "2025-04-14",
+  }],
+  origin: "https://api.openai.com",
+  profile_id: PROVIDER_PROFILE_ID,
+  provider_id: "openai-compatible",
+  proxy: null,
+};
+const PROVIDER_RENDERER_PROFILE = {
+  ...PROVIDER_PROFILE,
+  credential_configured: true,
+  credential_ref: undefined,
+};
+delete (PROVIDER_RENDERER_PROFILE as { credential_ref?: unknown }).credential_ref;
+const PROVIDER_DRAFT = {
+  ...PROVIDER_RENDERER_PROFILE,
+  credential_configured: undefined,
+};
+delete (PROVIDER_DRAFT as { credential_configured?: unknown }).credential_configured;
+const PROVIDER_DESCRIPTOR = {
+  adapter: { id: "openai-compatible", version: "1.0.0" },
+  capabilities: ["text" as const],
+  config_schema_version: 1 as const,
+  display_name: "OpenAI-compatible Text",
+  provider_id: "openai-compatible",
+  transport_kinds: ["https" as const],
+};
 
 const FINAL_VIDEO = {
   digest: "c".repeat(64),
@@ -393,6 +449,9 @@ function createHarness(options: { ready?: boolean } = {}) {
     playbackAccess: [] as unknown[],
     playbackRevocations: [] as unknown[],
     previewAccess: [] as unknown[],
+    providerApply: [] as unknown[],
+    providerCredentialSet: [] as unknown[],
+    providerTest: [] as Array<{ profileId: string; signal: AbortSignal }>,
     resourceCleanup: [] as string[],
     resourceSelect: [] as Array<{ kind: "audio"; signal: AbortSignal; taskId: string }>,
     settingsGet: 0,
@@ -405,6 +464,7 @@ function createHarness(options: { ready?: boolean } = {}) {
   const resolver: CurrentFrameResolver = {
     resolveCurrent: (eventFrame) => (eventFrame === frame ? frame : undefined),
   };
+  let currentProviderProfile: SafeProviderProfile = PROVIDER_PROFILE;
   const dependencies: IpcHandlerDependencies = {
     appOrigin: "onepix://app",
     clock: { now: () => new Date(now) },
@@ -426,6 +486,46 @@ function createHarness(options: { ready?: boolean } = {}) {
         effects.previewAccess.push(preview);
       },
       revoke: () => undefined,
+    },
+    providerCatalog: {
+      list: () => [PROVIDER_DESCRIPTOR],
+    },
+    providerConfiguration: {
+      apply: async (draft: ProviderProfileDraft) => {
+        effects.providerApply.push(draft);
+        currentProviderProfile = {
+          ...draft,
+          profile_id: draft.profile_id ?? PROVIDER_PROFILE_ID,
+        };
+        return currentProviderProfile;
+      },
+    },
+    providerCredentials: {
+      set: async (...values: unknown[]) => {
+        effects.providerCredentialSet.push(values);
+        return "credential_01j00000000000000000000001";
+      },
+    },
+    providerSettings: {
+      current: () => ({
+        defaults: {
+          text: {
+            model_id: "gpt-4.1-mini",
+            provider_id: "openai-compatible",
+          },
+        },
+        profiles: [currentProviderProfile],
+        revision: 1,
+        schema_version: 1 as const,
+        snapshot_id: `provider_snapshot_${"a".repeat(64)}` as const,
+      }),
+      list: () => [currentProviderProfile],
+    },
+    providerUtility: {
+      testConnection: async (profileId: string, signal: AbortSignal) => {
+        effects.providerTest.push({ profileId, signal });
+        return { model_id: "gpt-4.1-mini", provider_id: "openai-compatible" };
+      },
     },
     resourceImport: {
       remove: async (taskId: string) => {
@@ -579,6 +679,143 @@ function handlerFor(harness: ReturnType<typeof createHarness>, channel: string):
 }
 
 describe("registerIpcHandlers", () => {
+  it("lists and catalogs only strict renderer-safe provider values", async () => {
+    const harness = createHarness();
+    registerIpcHandlers(harness.dependencies);
+
+    const listed = await handlerFor(harness, ipcChannels.providerList)(
+      harness.event,
+      {},
+    );
+    const catalog = await handlerFor(harness, ipcChannels.providerCatalog)(
+      harness.event,
+      {},
+    );
+
+    expect(listed).toEqual({
+      ok: true,
+      value: { profiles: [PROVIDER_RENDERER_PROFILE] },
+    });
+    expect(catalog).toEqual({
+      ok: true,
+      value: { providers: [PROVIDER_DESCRIPTOR] },
+    });
+    expect(JSON.stringify({ catalog, listed })).not.toMatch(
+      /credential_ref|provider-secret|snapshot_id|MessagePort/,
+    );
+  });
+
+  it("merges only the current credential reference for a strict provider upsert", async () => {
+    const harness = createHarness();
+    registerIpcHandlers(harness.dependencies);
+
+    const response = await handlerFor(harness, ipcChannels.providerUpsert)(
+      harness.event,
+      { profile: { ...PROVIDER_DRAFT, display_name: "Updated Text" } },
+    );
+
+    expect(harness.effects.providerApply).toEqual([{
+      ...PROVIDER_PROFILE,
+      display_name: "Updated Text",
+    }]);
+    expect(response).toEqual({
+      ok: true,
+      value: {
+        profile: { ...PROVIDER_RENDERER_PROFILE, display_name: "Updated Text" },
+      },
+    });
+    expect(JSON.stringify(response)).not.toMatch(/credential_[a-z0-9]{26}/);
+  });
+
+  it("stores a credential once, applies its immutable reference, and never echoes it", async () => {
+    const harness = createHarness();
+    registerIpcHandlers(harness.dependencies);
+
+    const response = await handlerFor(
+      harness,
+      ipcChannels.providerCredentialSet,
+    )(harness.event, {
+      profile_id: PROVIDER_PROFILE_ID,
+      secret: "provider-secret",
+    });
+
+    expect(harness.effects.providerCredentialSet).toEqual([[
+      PROVIDER_PROFILE_ID,
+      "openai-compatible",
+      "provider-secret",
+    ]]);
+    expect(harness.effects.providerApply).toEqual([{
+      ...PROVIDER_PROFILE,
+      credential_ref: "credential_01j00000000000000000000001",
+    }]);
+    expect(response).toEqual({
+      ok: true,
+      value: { credential_configured: true },
+    });
+    expect(JSON.stringify(response)).not.toMatch(
+      /provider-secret|credential_[a-z0-9]{26}/,
+    );
+  });
+
+  it("requires exact readiness and cancels a correlated provider test on navigation", async () => {
+    const unavailable = createHarness();
+    registerIpcHandlers(unavailable.dependencies);
+    await expect(handlerFor(unavailable, ipcChannels.providerTest)(
+      unavailable.event,
+      { profile_id: PROVIDER_PROFILE_ID },
+    )).resolves.toMatchObject({
+      error: { code: "M1_UTILITY_NOT_READY" },
+      ok: false,
+    });
+
+    const harness = createHarness({ ready: true });
+    harness.dependencies.providerUtility.testConnection = async (
+      profileId,
+      signal,
+    ) => {
+      harness.effects.providerTest.push({ profileId, signal });
+      return new Promise((_, reject) => {
+        signal.addEventListener("abort", () => {
+          reject(new Error("raw Utility /private/provider-secret"));
+        }, { once: true });
+      });
+    };
+    registerIpcHandlers(harness.dependencies);
+    const pending = handlerFor(harness, ipcChannels.providerTest)(
+      harness.event,
+      { profile_id: PROVIDER_PROFILE_ID },
+    );
+    await Promise.resolve();
+    harness.senderLifecycle.emitNavigation(harness.sender);
+
+    await expect(pending).resolves.toEqual({
+      error: { code: "M1_IPC_INTERNAL", message: "Request failed" },
+      ok: false,
+    });
+    expect(harness.effects.providerTest[0]?.signal.aborted).toBe(true);
+    expect(JSON.stringify(await pending)).not.toMatch(/private|provider-secret|Utility/);
+  });
+
+  it("rejects destroyed provider-write senders before touching credentials or settings", async () => {
+    const harness = createHarness({ ready: true });
+    harness.senderLifecycle.destroyed.add(harness.sender);
+    registerIpcHandlers(harness.dependencies);
+
+    const response = await handlerFor(
+      harness,
+      ipcChannels.providerCredentialSet,
+    )(harness.event, {
+      profile_id: PROVIDER_PROFILE_ID,
+      secret: "provider-secret",
+    });
+
+    expect(response).toMatchObject({
+      error: { code: "M1_IPC_UNAVAILABLE" },
+      ok: false,
+    });
+    expect(harness.effects.providerCredentialSet).toEqual([]);
+    expect(harness.effects.providerApply).toEqual([]);
+  });
   it("binds a five-minute prepared task to one sender/frame and consumes it once", async () => {
     const harness = createHarness({ ready: true });
     registerIpcHandlers(harness.dependencies);

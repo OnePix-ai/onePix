@@ -1,3 +1,9 @@
+import {
+  rendererProviderProfileSchema,
+  type RendererProviderProfile,
+} from "@onepix/contracts";
+import type { SafeProviderProfile } from "@onepix/model-ports";
+
 const credentialPresenceKeys = new Set(["api_key_configured"]);
 const sensitiveKeyParts = [
   "authorization",
@@ -34,6 +40,16 @@ export function isSensitiveSettingKey(key: string): boolean {
   }
   const normalized = key.toLowerCase().replace(/[^a-z0-9]/gu, "");
   return sensitiveKeyParts.some((part) => normalized.includes(part));
+}
+
+export function sanitizeProviderProfileForRenderer(
+  profile: SafeProviderProfile,
+): RendererProviderProfile {
+  const { credential_ref: credentialRef, ...safeFields } = profile;
+  return rendererProviderProfileSchema.parse({
+    ...safeFields,
+    credential_configured: credentialRef !== undefined,
+  });
 }
 
 function isPlainRecord(value: unknown): value is Record<string, unknown> {

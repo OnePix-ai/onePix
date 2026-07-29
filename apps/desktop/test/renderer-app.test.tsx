@@ -134,6 +134,18 @@ function createApiHarness(): ApiHarness {
     .mockResolvedValue({ display_name: "audio.wav", resource: BGM });
   const api: OnePixApi = {
     health: { get: async () => ({}) },
+    providers: {
+      catalog: async () => [],
+      list: async () => [],
+      setCredential: async () => ({ credential_configured: true }),
+      test: async () => ({
+        model_id: "gpt-4.1-mini",
+        provider_id: "openai-compatible",
+      }),
+      upsert: async () => {
+        throw new Error("Provider UI is not part of this task");
+      },
+    },
     resource: { select: resourceSelect },
     settings: {
       get: async () => ({ theme: "system" }),
@@ -593,6 +605,7 @@ describe("Standard Quick Create", () => {
     await readyForm();
     expect(Object.keys(window.onePix).sort()).toEqual([
       "health",
+      "providers",
       "resource",
       "settings",
       "task",

@@ -10,6 +10,8 @@ import {
   utilityEventSchema,
   type IpcChannel,
   type IpcRequest,
+  type ProviderConnectionTestResult,
+  type RendererProviderProfileDraft,
   type TaskActivity,
   type TemplateSummary,
   type UtilityCommand,
@@ -25,6 +27,13 @@ import {
   type ResourceRef,
 } from "@onepix/domain";
 import { standardOutputSchema } from "@onepix/pipelines";
+import type {
+  CredentialRef,
+  ProviderConfigSnapshot,
+  ProviderProfileDraft,
+  ProviderProfileId,
+  SafeProviderProfile,
+} from "@onepix/model-ports";
 import {
   validateTemplateParameters,
   type TemplateParameterSchema,
@@ -35,7 +44,10 @@ import {
   type CurrentFrameResolver,
   type TrustedSenderSnapshot,
 } from "./sender-policy.js";
-import { sanitizeSettingsForRenderer } from "../shared/settings-sanitizer.js";
+import {
+  sanitizeProviderProfileForRenderer,
+  sanitizeSettingsForRenderer,
+} from "../shared/settings-sanitizer.js";
 import type { ActivePlaybackAccess } from "./protocols/playback-protocol.js";
 
 type Dispose = () => void;
@@ -93,6 +105,27 @@ export interface IpcHandlerDependencies {
     authorize(preview: PreviewRef): Promise<void>;
     revoke(previewId: string): void;
   };
+  providerCatalog: { list(): Promise<unknown> | unknown };
+  providerConfiguration: {
+    apply(draft: ProviderProfileDraft): Promise<SafeProviderProfile>;
+  };
+  providerCredentials: {
+    set(
+      profileId: ProviderProfileId,
+      providerId: string,
+      secret: string,
+    ): Promise<CredentialRef>;
+  };
+  providerSettings: {
+    current(): ProviderConfigSnapshot;
+    list(): readonly SafeProviderProfile[];
+  };
+  providerUtility: {
+    testConnection(
+      profileId: ProviderProfileId,
+      signal: AbortSignal,
+    ): Promise<ProviderConnectionTestResult>;
+  };
   resourceImport: {
     remove(taskId: string): Promise<void>;
     select(
@@ -138,6 +171,7 @@ interface SenderEntry {
   readonly frame: TrustedSenderSnapshot;
   pendingPreview: PendingPreview | undefined;
   readonly playbackAccesses: Map<string, ActivePlaybackAccess>;
+  readonly providerTests: Set<AbortController>;
   readonly preparedTasks: Map<string, PreparedTask>;
   readonly pendingTaskEvents: Map<string, unknown[]>;
   readonly readyTasks: Set<string>;
@@ -251,6 +285,7 @@ class HandlerRegistration implements Registration {
   readonly #dependencies: IpcHandlerDependencies;
   readonly #entries = new Map<IpcSender, SenderEntry>();
   readonly #pendingPreviews = new Map<string, PendingPreview>();
+  #providerWriteLane: Promise<void> = Promise.resolve();
   readonly #taskQueues = new Map<string, Promise<void>>();
   readonly #terminalTasks = new Map<
     string,
@@ -371,6 +406,7 @@ class HandlerRegistration implements Registration {
       pendingPreview: undefined,
       pendingTaskEvents: new Map(),
       playbackAccesses: new Map(),
+      providerTests: new Set(),
       preparedTasks: new Map(),
       readyTasks: new Set(),
       send,
@@ -461,6 +497,57 @@ class HandlerRegistration implements Registration {
       case ipcChannels.healthGet:
         this.#requireUtilityReady();
         return {};
+      case ipcChannels.providerCatalog:
+        this.#requireActive();
+        return { providers: await this.#dependencies.providerCatalog.list() };
+      case ipcChannels.providerCredentialSet:
+        return this.#serializeProviderWrite(async () => {
+          const entry = this.#getOrCreateEntry(sender, frame, send);
+          const providerRequest = request as IpcRequest<
+            typeof ipcChannels.providerCredentialSet
+          >;
+          const current = this.#findProviderProfile(providerRequest.profile_id);
+          const credentialRef = await this.#dependencies.providerCredentials.set(
+            current.profile_id,
+            current.provider_id,
+            providerRequest.secret,
+          );
+          this.#requireLiveEntry(entry);
+          const latest = this.#findProviderProfile(providerRequest.profile_id);
+          await this.#dependencies.providerConfiguration.apply({
+            ...latest,
+            credential_ref: credentialRef,
+          });
+          this.#requireLiveEntry(entry);
+          return { credential_configured: true };
+        });
+      case ipcChannels.providerList:
+        this.#requireActive();
+        return {
+          profiles: this.#dependencies.providerSettings.list().map(
+            sanitizeProviderProfileForRenderer,
+          ),
+        };
+      case ipcChannels.providerTest:
+        return this.#testProviderConnection(
+          request as IpcRequest<typeof ipcChannels.providerTest>,
+          sender,
+          frame,
+          send,
+        );
+      case ipcChannels.providerUpsert:
+        return this.#serializeProviderWrite(async () => {
+          const entry = this.#getOrCreateEntry(sender, frame, send);
+          const rendererDraft = (
+            request as IpcRequest<typeof ipcChannels.providerUpsert>
+          ).profile;
+          const internalDraft = this.#mergeCurrentCredential(rendererDraft);
+          const profile = await this.#dependencies.providerConfiguration.apply(
+            internalDraft,
+          );
+          this.#requireLiveEntry(entry);
+          return { profile: sanitizeProviderProfileForRenderer(profile) };
+        });
       case ipcChannels.resourceSelect:
         return this.#selectResource(
           request as IpcRequest<typeof ipcChannels.resourceSelect>,
@@ -631,6 +718,12 @@ class HandlerRegistration implements Registration {
       this.#cancelPreview(pendingPreview, false);
     }
     entry.tasks.clear();
+    for (const controller of entry.providerTests) {
+      if (!controller.signal.aborted) {
+        controller.abort(new DOMException("Provider test revoked", "AbortError"));
+      }
+    }
+    entry.providerTests.clear();
     for (const prepared of [...entry.preparedTasks.values()]) {
       this.#releasePrepared(entry, prepared, true);
     }
@@ -663,6 +756,78 @@ class HandlerRegistration implements Registration {
     }
     if (entry.tasks.size === 0) {
       this.#invalidateEntry(entry);
+    }
+  }
+
+  #serializeProviderWrite<T>(operation: () => Promise<T>): Promise<T> {
+    const result = this.#providerWriteLane.then(operation);
+    this.#providerWriteLane = result.then(
+      () => undefined,
+      () => undefined,
+    );
+    return result;
+  }
+
+  #findProviderProfile(profileId: ProviderProfileId): SafeProviderProfile {
+    const profile = this.#dependencies.providerSettings.current().profiles.find(
+      (candidate) => candidate.profile_id === profileId,
+    );
+    if (profile === undefined) {
+      throw new IpcFailure("M1_IPC_INVALID_REQUEST", "Invalid request");
+    }
+    return profile;
+  }
+
+  #mergeCurrentCredential(
+    draft: RendererProviderProfileDraft,
+  ): ProviderProfileDraft {
+    const { profile_id: profileId, ...fields } = draft;
+    if (profileId === undefined) return fields;
+    const current = this.#findProviderProfile(profileId);
+    const identifiedDraft: ProviderProfileDraft = {
+      ...fields,
+      profile_id: profileId,
+    };
+    return current.credential_ref === undefined
+      ? identifiedDraft
+      : { ...identifiedDraft, credential_ref: current.credential_ref };
+  }
+
+  async #testProviderConnection(
+    request: IpcRequest<typeof ipcChannels.providerTest>,
+    sender: IpcSender,
+    frame: TrustedSenderSnapshot,
+    send: (channel: string, value: unknown) => void,
+  ): Promise<ProviderConnectionTestResult> {
+    this.#requireUtilityReady();
+    const entry = this.#getOrCreateEntry(sender, frame, send);
+    const profile = this.#findProviderProfile(request.profile_id);
+    if (!profile.enabled || profile.credential_ref === undefined) {
+      throw new IpcFailure("M1_IPC_INVALID_REQUEST", "Invalid request");
+    }
+    const controller = new AbortController();
+    entry.providerTests.add(controller);
+    try {
+      const result = await this.#dependencies.providerUtility.testConnection(
+        profile.profile_id,
+        controller.signal,
+      );
+      this.#requireLiveEntry(entry);
+      return result;
+    } finally {
+      entry.providerTests.delete(controller);
+    }
+  }
+
+  #requireLiveEntry(entry: SenderEntry): void {
+    if (
+      !this.#active ||
+      !entry.active ||
+      this.#isSenderDestroyed(entry.sender) ||
+      !this.#isCurrentFrame(entry.frame)
+    ) {
+      this.#invalidateEntry(entry);
+      throw new IpcFailure("M1_IPC_UNAVAILABLE", "Service unavailable");
     }
   }
 

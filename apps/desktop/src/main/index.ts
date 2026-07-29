@@ -93,6 +93,8 @@ import {
 } from "./security-policy.js";
 import { PersistentSettingsService } from "./settings-service.js";
 import { PersistentProviderCredentialService } from "./provider-credential-service.js";
+import { ProviderConfigurationCoordinator } from
+  "./provider-configuration-coordinator.js";
 import {
   ProviderCredentialBridgeHost,
   openProviderCredentialBridgeGeneration,
@@ -115,6 +117,16 @@ const deterministicElectronColorProfileReady =
 const e2eMode = process.env.ONEPIX_E2E_TEST_MODE === "1";
 const utilityCrashKey = Symbol.for("onepix.e2e.crash-utility.v1");
 const desktopDiagnosticsKey = Symbol.for("onepix.e2e.desktop-diagnostics.v1");
+const providerCatalog = Object.freeze({
+  list: () => Object.freeze([Object.freeze({
+    adapter: Object.freeze({ id: "openai-compatible", version: "1.0.0" }),
+    capabilities: Object.freeze(["text"] as const),
+    config_schema_version: 1 as const,
+    display_name: "OpenAI-compatible Text",
+    provider_id: "openai-compatible",
+    transport_kinds: Object.freeze(["https"] as const),
+  })]),
+});
 
 const e2eNavigationState = {
   blockedNavigationUrls: [] as string[],
@@ -411,6 +423,11 @@ async function bootstrap(): Promise<void> {
   }
   await waitForUtilityReady(supervisor, 5_000);
   await providerUtility.waitUntilReady(providerSettings.current().snapshot_id);
+  const providerConfiguration = new ProviderConfigurationCoordinator({
+    initialSnapshotId: providerSettings.current().snapshot_id,
+    settings: providerSettings,
+    utility: providerUtility,
+  });
 
   const renderGrantRegistry = new RenderGrantRegistry();
   const templateLoader = new ImmutableTemplateBundleLoader(resourcesRoot);
@@ -496,6 +513,11 @@ async function bootstrap(): Promise<void> {
     nextTaskId,
     playbackAccess,
     previewAccess,
+    providerCatalog,
+    providerConfiguration,
+    providerCredentials,
+    providerSettings,
+    providerUtility,
     resourceImport,
     senderLifecycle: createElectronSenderLifecycleAdapter(),
     settingsService: ordinarySettings,
@@ -528,6 +550,7 @@ async function bootstrap(): Promise<void> {
     utilityHealth: {
       isReady: () =>
         supervisor.isReady() &&
+        providerConfiguration.isReady(providerSettings.current().snapshot_id) &&
         providerUtility.isReady(providerSettings.current().snapshot_id),
     },
   };

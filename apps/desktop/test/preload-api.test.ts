@@ -50,6 +50,49 @@ const PREVIEW_REF = {
   schema_version: 1 as const,
   task_id: "task_01j00000000000000000000000",
 };
+const PROVIDER_PROFILE_ID = "provider_profile_01j00000000000000000000000" as const;
+const PROVIDER_PROFILE = {
+  adapter: { id: "openai-compatible", version: "1.0.0" },
+  credential_configured: true,
+  display_name: "OpenAI-compatible Text",
+  enabled: true,
+  limits: {
+    concurrency: 2,
+    connect_timeout_ms: 5_000,
+    first_byte_timeout_ms: 30_000,
+    idle_timeout_ms: 30_000,
+    max_attempts: 3,
+    retry_base_delay_ms: 250,
+    retry_max_delay_ms: 5_000,
+    total_timeout_ms: 60_000,
+  },
+  models: [{
+    adapter: { id: "openai-compatible", version: "1.0.0" },
+    capabilities: ["text" as const],
+    input_modalities: ["text" as const],
+    model_id: "gpt-4.1-mini",
+    output_modalities: ["text" as const, "json" as const],
+    parameter_schema: {},
+    provider_id: "openai-compatible",
+    verified: true,
+    version: "2025-04-14",
+  }],
+  origin: "https://api.openai.com",
+  profile_id: PROVIDER_PROFILE_ID,
+  provider_id: "openai-compatible",
+  proxy: null,
+};
+const PROVIDER_DRAFT = (({ credential_configured: _, ...draft }) => draft)(
+  PROVIDER_PROFILE,
+);
+const PROVIDER_DESCRIPTOR = {
+  adapter: { id: "openai-compatible", version: "1.0.0" },
+  capabilities: ["text" as const],
+  config_schema_version: 1 as const,
+  display_name: "OpenAI-compatible Text",
+  provider_id: "openai-compatible",
+  transport_kinds: ["https" as const],
+};
 
 interface Deferred<Value> {
   promise: Promise<Value>;
@@ -128,6 +171,19 @@ function responseFor(channel: IpcChannel, request: unknown): unknown {
   switch (channel) {
     case ipcChannels.healthGet:
       return { ok: true, value: {} };
+    case ipcChannels.providerCatalog:
+      return { ok: true, value: { providers: [PROVIDER_DESCRIPTOR] } };
+    case ipcChannels.providerCredentialSet:
+      return { ok: true, value: { credential_configured: true } };
+    case ipcChannels.providerList:
+      return { ok: true, value: { profiles: [PROVIDER_PROFILE] } };
+    case ipcChannels.providerTest:
+      return {
+        ok: true,
+        value: { model_id: "gpt-4.1-mini", provider_id: "openai-compatible" },
+      };
+    case ipcChannels.providerUpsert:
+      return { ok: true, value: { profile: PROVIDER_PROFILE } };
     case ipcChannels.resourceSelect:
       return {
         ok: true,
@@ -226,8 +282,22 @@ describe("createOnePixApi", () => {
   it("exposes only the fixed method groups and no raw IPC or filesystem capability", () => {
     const api = createOnePixApi(new FakeIpcRendererPort());
 
-    expect(Object.keys(api)).toEqual(["health", "task", "resource", "settings", "templates"]);
+    expect(Object.keys(api)).toEqual([
+      "health",
+      "providers",
+      "task",
+      "resource",
+      "settings",
+      "templates",
+    ]);
     expect(Object.keys(api.health)).toEqual(["get"]);
+    expect(Object.keys(api.providers)).toEqual([
+      "catalog",
+      "list",
+      "setCredential",
+      "test",
+      "upsert",
+    ]);
     expect(Object.keys(api.task)).toEqual(["prepare", "start", "cancel", "resume", "subscribe"]);
     expect(Object.keys(api.resource)).toEqual(["select"]);
     expect(Object.keys(api.settings)).toEqual(["get", "update"]);
@@ -238,6 +308,24 @@ describe("createOnePixApi", () => {
     }
   });
 
+  it("exposes fixed provider methods and never echoes the credential", async () => {
+    const port = new FakeIpcRendererPort();
+    const api = createOnePixApi(port);
+
+    await expect(api.providers.setCredential(PROVIDER_PROFILE_ID, "provider-secret"))
+      .resolves.toEqual({ credential_configured: true });
+    expect(JSON.stringify(port.invocations.at(-1))).toContain("provider-secret");
+    expect(JSON.stringify(await api.providers.list())).not.toContain("provider-secret");
+    expect(Object.keys(api.providers)).toEqual([
+      "catalog",
+      "list",
+      "setCredential",
+      "test",
+      "upsert",
+    ]);
+    expect(Object.isFrozen(api.providers)).toBe(true);
+  });
+
   it("maps every public operation to exactly one fixed channel with ergonomic values", async () => {
     const port = new FakeIpcRendererPort();
     const api = createOnePixApi(port);
@@ -245,6 +333,15 @@ describe("createOnePixApi", () => {
 
     expect(unsubscribe).toBeTypeOf("function");
     await expect(api.health.get()).resolves.toEqual({});
+    await expect(api.providers.catalog()).resolves.toEqual([PROVIDER_DESCRIPTOR]);
+    await expect(api.providers.list()).resolves.toEqual([PROVIDER_PROFILE]);
+    await expect(api.providers.setCredential(PROVIDER_PROFILE_ID, "provider-secret"))
+      .resolves.toEqual({ credential_configured: true });
+    await expect(api.providers.test(PROVIDER_PROFILE_ID)).resolves.toEqual({
+      model_id: "gpt-4.1-mini",
+      provider_id: "openai-compatible",
+    });
+    await expect(api.providers.upsert(PROVIDER_DRAFT)).resolves.toEqual(PROVIDER_PROFILE);
     await expect(api.task.prepare()).resolves.toEqual({ task_id: "task_1" });
     await expect(api.task.start("task_1", PIPELINE_REQUEST)).resolves.toEqual({ task_id: "task_1" });
     await expect(api.task.cancel("task_1")).resolves.toEqual({ task_id: "task_1" });
@@ -258,6 +355,20 @@ describe("createOnePixApi", () => {
     expect(port.invocations).toEqual([
       { channel: ipcChannels.taskSubscribe, request: { task_id: "task_1" } },
       { channel: ipcChannels.healthGet, request: {} },
+      { channel: ipcChannels.providerCatalog, request: {} },
+      { channel: ipcChannels.providerList, request: {} },
+      {
+        channel: ipcChannels.providerCredentialSet,
+        request: { profile_id: PROVIDER_PROFILE_ID, secret: "provider-secret" },
+      },
+      {
+        channel: ipcChannels.providerTest,
+        request: { profile_id: PROVIDER_PROFILE_ID },
+      },
+      {
+        channel: ipcChannels.providerUpsert,
+        request: { profile: PROVIDER_DRAFT },
+      },
       { channel: ipcChannels.taskPrepare, request: {} },
       {
         channel: ipcChannels.taskStart,

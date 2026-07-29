@@ -7,6 +7,11 @@ import {
   templateBundleRefSchema,
 } from "@onepix/domain";
 import { renderCanvasSchema } from "@onepix/media";
+import {
+  providerDescriptorSchema,
+  providerProfileIdSchema,
+  safeProviderProfileSchema,
+} from "@onepix/model-ports";
 
 import { taskActivitySchema } from "./task-activity.js";
 
@@ -14,6 +19,11 @@ export { taskIdSchema } from "@onepix/domain";
 
 export const ipcChannels = {
   healthGet: "health:get",
+  providerCatalog: "provider:catalog",
+  providerCredentialSet: "provider:credential-set",
+  providerList: "provider:list",
+  providerTest: "provider:test",
+  providerUpsert: "provider:upsert",
   resourceSelect: "resource:select",
   settingsGet: "settings:get",
   settingsUpdate: "settings:update",
@@ -42,6 +52,85 @@ const taskValueSchema = z.object({ task_id: taskIdSchema }).strict();
 const settingsSchema = z.record(z.string(), z.json());
 const settingsRequestSchema = z.object({ settings: settingsSchema }).strict();
 const settingsValueSchema = z.object({ settings: settingsSchema }).strict();
+const providerProfileFields = {
+  adapter: safeProviderProfileSchema.shape.adapter,
+  display_name: safeProviderProfileSchema.shape.display_name,
+  enabled: safeProviderProfileSchema.shape.enabled,
+  limits: safeProviderProfileSchema.shape.limits,
+  models: safeProviderProfileSchema.shape.models,
+  origin: safeProviderProfileSchema.shape.origin,
+  provider_id: safeProviderProfileSchema.shape.provider_id,
+  proxy: safeProviderProfileSchema.shape.proxy,
+};
+
+function refineRendererProviderProfile(
+  profile: {
+    readonly adapter: { readonly id: string; readonly version: string };
+    readonly models: readonly {
+      readonly adapter: { readonly id: string; readonly version: string };
+      readonly provider_id: string;
+    }[];
+    readonly provider_id: string;
+  },
+  context: z.RefinementCtx,
+): void {
+  for (const [index, model] of profile.models.entries()) {
+    if (model.provider_id !== profile.provider_id) {
+      context.addIssue({
+        code: "custom",
+        message: "Model provider ID must match its profile",
+        path: ["models", index, "provider_id"],
+      });
+    }
+    if (
+      model.adapter.id !== profile.adapter.id ||
+      model.adapter.version !== profile.adapter.version
+    ) {
+      context.addIssue({
+        code: "custom",
+        message: "Model adapter must match its profile",
+        path: ["models", index, "adapter"],
+      });
+    }
+  }
+}
+
+export const rendererProviderProfileSchema = z.object({
+  ...providerProfileFields,
+  credential_configured: z.boolean(),
+  profile_id: providerProfileIdSchema,
+}).strict().superRefine((profile, context) => {
+  refineRendererProviderProfile(profile, context);
+  if (profile.enabled && !profile.credential_configured) {
+    context.addIssue({
+      code: "custom",
+      message: "Enabled provider profiles require a configured credential",
+      path: ["credential_configured"],
+    });
+  }
+});
+
+export const rendererProviderProfileDraftSchema = z.object({
+  ...providerProfileFields,
+  profile_id: providerProfileIdSchema.optional(),
+}).strict().superRefine(refineRendererProviderProfile);
+
+const providerProfileRequestSchema = z.object({
+  profile: rendererProviderProfileDraftSchema,
+}).strict();
+const providerProfileValueSchema = z.object({
+  profile: rendererProviderProfileSchema,
+}).strict();
+const providerProfileIdRequestSchema = z.object({
+  profile_id: providerProfileIdSchema,
+}).strict();
+const providerCredentialSetRequestSchema = providerProfileIdRequestSchema.extend({
+  secret: z.string().min(1).max(65_536),
+}).strict();
+const providerConnectionTestValueSchema = z.object({
+  model_id: z.string().min(1).max(128),
+  provider_id: safeProviderProfileSchema.shape.provider_id,
+}).strict();
 const taskStartRequestSchema = z
   .object({
     input: pipelineRequestSchema,
@@ -213,6 +302,32 @@ export const ipcContract = {
     request: emptyRequestSchema,
     response: responseSchema(emptyValueSchema),
   },
+  [ipcChannels.providerCatalog]: {
+    request: emptyRequestSchema,
+    response: responseSchema(
+      z.object({ providers: z.array(providerDescriptorSchema) }).strict(),
+    ),
+  },
+  [ipcChannels.providerCredentialSet]: {
+    request: providerCredentialSetRequestSchema,
+    response: responseSchema(
+      z.object({ credential_configured: z.literal(true) }).strict(),
+    ),
+  },
+  [ipcChannels.providerList]: {
+    request: emptyRequestSchema,
+    response: responseSchema(
+      z.object({ profiles: z.array(rendererProviderProfileSchema) }).strict(),
+    ),
+  },
+  [ipcChannels.providerTest]: {
+    request: providerProfileIdRequestSchema,
+    response: responseSchema(providerConnectionTestValueSchema),
+  },
+  [ipcChannels.providerUpsert]: {
+    request: providerProfileRequestSchema,
+    response: responseSchema(providerProfileValueSchema),
+  },
   [ipcChannels.resourceSelect]: {
     request: resourceSelectRequestSchema,
     response: responseSchema(resourceSelectValueSchema),
@@ -268,3 +383,9 @@ export type TemplateParameterSummary = z.infer<
   typeof templateParameterSummarySchema
 >;
 export type TemplateSummary = z.infer<typeof templateSummarySchema>;
+export type RendererProviderProfile = z.infer<
+  typeof rendererProviderProfileSchema
+>;
+export type RendererProviderProfileDraft = z.infer<
+  typeof rendererProviderProfileDraftSchema
+>;

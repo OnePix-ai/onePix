@@ -46,6 +46,26 @@ export interface OnePixApi {
   health: {
     get(): Promise<IpcSuccessValue<typeof ipcChannels.healthGet>>;
   };
+  providers: {
+    catalog(): Promise<
+      IpcSuccessValue<typeof ipcChannels.providerCatalog>["providers"]
+    >;
+    list(): Promise<
+      IpcSuccessValue<typeof ipcChannels.providerList>["profiles"]
+    >;
+    setCredential(
+      profileId: IpcRequest<
+        typeof ipcChannels.providerCredentialSet
+      >["profile_id"],
+      secret: IpcRequest<typeof ipcChannels.providerCredentialSet>["secret"],
+    ): Promise<IpcSuccessValue<typeof ipcChannels.providerCredentialSet>>;
+    test(
+      profileId: IpcRequest<typeof ipcChannels.providerTest>["profile_id"],
+    ): Promise<IpcSuccessValue<typeof ipcChannels.providerTest>>;
+    upsert(
+      profile: IpcRequest<typeof ipcChannels.providerUpsert>["profile"],
+    ): Promise<IpcSuccessValue<typeof ipcChannels.providerUpsert>["profile"]>;
+  };
   task: {
     prepare(): Promise<IpcSuccessValue<typeof ipcChannels.taskPrepare>>;
     start(
@@ -378,6 +398,26 @@ export function createOnePixApi(port: IpcRendererPort): OnePixApi {
   return Object.freeze({
     health: Object.freeze({
       get: () => invoke(ipcChannels.healthGet, {}),
+    }),
+    providers: Object.freeze({
+      catalog: async () =>
+        (await invoke(ipcChannels.providerCatalog, {})).providers,
+      list: async () => (await invoke(ipcChannels.providerList, {})).profiles,
+      setCredential: (
+        profileId: IpcRequest<
+          typeof ipcChannels.providerCredentialSet
+        >["profile_id"],
+        secret: IpcRequest<typeof ipcChannels.providerCredentialSet>["secret"],
+      ) => invoke(ipcChannels.providerCredentialSet, {
+        profile_id: profileId,
+        secret,
+      }),
+      test: (
+        profileId: IpcRequest<typeof ipcChannels.providerTest>["profile_id"],
+      ) => invoke(ipcChannels.providerTest, { profile_id: profileId }),
+      upsert: async (
+        profile: IpcRequest<typeof ipcChannels.providerUpsert>["profile"],
+      ) => (await invoke(ipcChannels.providerUpsert, { profile })).profile,
     }),
     task: Object.freeze({
       prepare: () => invoke(ipcChannels.taskPrepare, {}),
