@@ -179,7 +179,7 @@ export class StandardContentService implements StandardContentPort {
       if (error instanceof ProviderOperationError) {
         throw mapProviderFailure(error.failure);
       }
-      throw error;
+      throw new Error("Text provider operation failed");
     }
     throwIfAborted(signal);
     const parsed = textGenerationResultSchema.safeParse(providerResult);

@@ -231,10 +231,6 @@ async function buildStandardResult(
   return jsonOutput(buildOutput(context));
 }
 
-const standardContextJsonSchema = Object.freeze({
-  parse: jsonContext,
-});
-
 const standardOutputJsonSchema = Object.freeze({
   parse: jsonOutput,
 });
@@ -260,6 +256,24 @@ export function createStandardDefinition(
   const providerSnapshot = options === undefined
     ? null
     : standardProviderSnapshotTraceSchema.parse(options.provider_snapshot);
+  const contextSchema = Object.freeze({
+    parse(value: unknown): StandardJsonContext {
+      const context = jsonContext(value);
+      const actual = context.provider_snapshot;
+      const matches = providerSnapshot === null
+        ? actual === null
+        : actual !== null &&
+          actual.provider_snapshot_id === providerSnapshot.provider_snapshot_id &&
+          actual.provider_snapshot_sha256 ===
+            providerSnapshot.provider_snapshot_sha256;
+      if (!matches) {
+        throw new Error(
+          "Standard checkpoint Provider snapshot does not match definition",
+        );
+      }
+      return context;
+    },
+  });
   const createInitialContext = async (
     input: StandardInput,
     runtime: PipelineRuntime,
@@ -271,7 +285,7 @@ export function createStandardDefinition(
     );
   const definition = {
     buildResult: buildStandardResult,
-    contextSchema: standardContextJsonSchema,
+    contextSchema,
     createContext: createInitialContext,
     id: "standard",
     inputSchema: standardInputSchema,

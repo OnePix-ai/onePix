@@ -1240,7 +1240,9 @@ describe("Standard finalize", () => {
       },
     });
     const result = await runner.resume({
-      definition: createStandardDefinition(),
+      definition: createStandardDefinition({
+        provider_snapshot: PROVIDER_TRACE,
+      }),
       services: {
         ...post.services,
         persistence: {

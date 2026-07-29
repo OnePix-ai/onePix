@@ -17,6 +17,7 @@ import {
   PipelineRunner,
   PipelineRegistry,
   standardOutputSchema,
+  type PipelineCheckpointV1,
   type StandardServices,
 } from "../src/index.js";
 
@@ -89,15 +90,12 @@ function artifact(
 
 function definitionHarness(workspaceFailures = 0) {
   const calls: string[] = [];
-  const checkpoints: Array<{
-    readonly completed_stage: string | null;
-    readonly context: unknown;
-    readonly next_stage: string | null;
-  }> = [];
+  const checkpoints: PipelineCheckpointV1[] = [];
   const events: Array<{ readonly stage?: string; readonly type: string }> = [];
   const sleeps: number[] = [];
   const traces: Array<{ readonly name?: string; readonly stage?: string }> = [];
   let prepareAttempts = 0;
+  let resumeCheckpoint: PipelineCheckpointV1 | undefined;
   const publish = (
     job: Extract<MediaJob, { readonly kind: "concat" | "mixBgm" }>,
     digest: string,
@@ -245,7 +243,7 @@ function definitionHarness(workspaceFailures = 0) {
   };
   const runner = new PipelineRunner({
     checkpointStore: {
-      load: async () => undefined,
+      load: async () => resumeCheckpoint,
       remove: async () => {
         calls.push("checkpoint.remove");
       },
@@ -285,6 +283,9 @@ function definitionHarness(workspaceFailures = 0) {
     input,
     runner,
     services,
+    setResumeCheckpoint(checkpoint: PipelineCheckpointV1) {
+      resumeCheckpoint = checkpoint;
+    },
     sleeps,
     traces,
   };
@@ -371,6 +372,66 @@ describe("Standard definition", () => {
         unsafe: "not allowed",
       } as never,
     })).toThrow();
+  });
+
+  it.each([
+    {
+      checkpointTrace: null,
+      definitionTrace: PROVIDER_TRACE,
+      name: "null",
+      sourceTrace: PROVIDER_TRACE,
+    },
+    {
+      checkpointTrace: {
+        provider_snapshot_id: `provider_snapshot_${"c".repeat(64)}` as const,
+        provider_snapshot_sha256: "c".repeat(64),
+      },
+      definitionTrace: PROVIDER_TRACE,
+      name: "a valid different snapshot",
+      sourceTrace: PROVIDER_TRACE,
+    },
+    {
+      checkpointTrace: PROVIDER_TRACE,
+      definitionTrace: null,
+      name: "a Provider snapshot in a no-argument fixture",
+      sourceTrace: null,
+    },
+  ])("rejects $name when resuming a trace-bound checkpoint", async ({
+    checkpointTrace,
+    definitionTrace,
+    sourceTrace,
+  }) => {
+    const harness = definitionHarness();
+    const sourceDefinition = sourceTrace === null
+      ? createStandardDefinition()
+      : createStandardDefinition({ provider_snapshot: sourceTrace });
+    await harness.runner.run({
+      definition: sourceDefinition,
+      input: harness.input,
+      services: harness.services,
+      signal: new AbortController().signal,
+      taskId: TASK_ID,
+    });
+    const saved = harness.checkpoints[0]!;
+    harness.setResumeCheckpoint({
+      ...saved,
+      context: {
+        ...saved.context,
+        provider_snapshot: checkpointTrace,
+      },
+    });
+    const resumeDefinition = definitionTrace === null
+      ? createStandardDefinition()
+      : createStandardDefinition({ provider_snapshot: definitionTrace });
+
+    await expect(harness.runner.resume({
+      definition: resumeDefinition,
+      services: harness.services,
+      signal: new AbortController().signal,
+      taskId: TASK_ID,
+    })).rejects.toThrow(
+      "Standard checkpoint Provider snapshot does not match definition",
+    );
   });
 
   it("strictly validates buildResult and rejects duplicate registry entries", async () => {

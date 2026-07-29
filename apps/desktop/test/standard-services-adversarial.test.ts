@@ -1,20 +1,26 @@
 import { createHash } from "node:crypto";
 
+import { z } from "zod";
 import { describe, expect, it, vi } from "vitest";
 
 import type {
   ArtifactPutRequest,
   ArtifactStore,
   Clock,
+  PipelineDefinition,
+  PipelineServices,
   TaskStore,
 } from "@onepix/application";
 import {
   artifactRecordSchema,
   artifactRefSchema,
   onePixErrorRecordSchema,
+  pipelineStages,
   resourceRefSchema,
   type ArtifactRecord,
+  type PipelineEventV1,
   type TaskId,
+  type TraceEventV1,
 } from "@onepix/domain";
 import { m3Limits, type NormalizedProbe } from "@onepix/media";
 import type {
@@ -25,6 +31,7 @@ import type {
   WorkflowExecutionPort,
 } from "@onepix/model-ports";
 import { ProviderOperationError } from "@onepix/model-ports";
+import { PipelineRunner } from "@onepix/pipelines";
 import { createProviderFailure } from "@onepix/provider-adapters";
 
 import { StandardContentService } from "../src/utility/standard/content-service.js";
@@ -213,6 +220,76 @@ function executorThatRequiresInput() {
   });
 }
 
+function providerBoundaryRunner(
+  content: StandardContentService,
+  events: PipelineEventV1[],
+  traces: TraceEventV1[],
+  signal: AbortSignal = new AbortController().signal,
+) {
+  type Context = { readonly value: number };
+  type Services = PipelineServices & {
+    readonly content: StandardContentService;
+  };
+  const schema = z.object({ value: z.number().int() }).strict();
+  const definition: PipelineDefinition<
+    { readonly value: number },
+    Context,
+    Context,
+    Services
+  > = {
+    buildResult: async (context) => context,
+    contextSchema: schema,
+    createContext: async (input) => input,
+    id: "provider-boundary",
+    inputSchema: schema,
+    outputSchema: schema,
+    steps: pipelineStages.map((id, index) => ({
+      async execute(context, services, signal) {
+        if (index === 0) {
+          await services.content.title({
+            narrations: ["Safe narration."],
+            source_text: "Safe source.",
+            strategy: "automatic",
+          }, signal);
+        }
+        return { value: context.value + 1 };
+      },
+      id,
+      retryPolicy: {
+        decide: (_error, failedAttempt) =>
+          failedAttempt === 1
+            ? { delay_ms: 0, retry: true }
+            : { retry: false },
+      },
+      version: "1.0.0",
+    })),
+    version: "1.0.0",
+  };
+  const runner = new PipelineRunner({
+    checkpointStore: {
+      load: async () => undefined,
+      remove: async () => undefined,
+      save: async () => undefined,
+    },
+    clock,
+    pipelineEventSink: {
+      emit: async (event) => void events.push(event),
+    },
+    requestHasher: { hash: async () => "a".repeat(64) },
+    sleeper: { sleep: async () => undefined },
+    traceSink: {
+      emit: async (trace) => void traces.push(trace),
+    },
+  });
+  return runner.run({
+    definition,
+    input: { value: 0 },
+    services: { content },
+    signal,
+    taskId,
+  });
+}
+
 describe("Standard content adversaries", () => {
   it.each([
     ["CONFIG_INVALID", "CONFIG_MISSING", "Text provider is not configured"],
@@ -274,7 +351,7 @@ describe("Standard content adversaries", () => {
     },
   );
 
-  it("does not reinterpret an unknown Provider throw as a mapped failure", async () => {
+  it("turns an unknown Provider throw into a safe generic adapter failure", async () => {
     const unknown = new Error(
       "raw upstream body https://upstream.example/private provider-secret",
     );
@@ -291,19 +368,31 @@ describe("Standard content adversaries", () => {
       },
     });
 
-    await expect(service.title({
+    const error = await service.title({
       narrations: ["Safe narration."],
       source_text: "Safe source.",
       strategy: "automatic",
-    }, new AbortController().signal)).rejects.toBe(unknown);
+    }, new AbortController().signal).catch((reason: unknown) => reason);
+
+    expect(error).toBeInstanceOf(Error);
+    expect(error).not.toBe(unknown);
+    expect(error).toMatchObject({ message: "Text provider operation failed" });
+    expect(JSON.stringify(error)).not.toMatch(
+      /raw upstream body|upstream\.example|provider-secret/u,
+    );
   });
 
-  it("does not reinterpret schema-valid workflow errors as Provider failures", async () => {
-    const leaked = "sk-proj-abcdefghijklmnopqrstuvwxyz";
+  it("keeps unknown schema-valid throws out of Runner events and traces", async () => {
+    const leaked = [
+      "sk-proj-abcdefghijklmnopqrstuvwxyz",
+      "raw upstream body",
+      "/Users/private/provider.json",
+      "https://upstream.example/private",
+    ].join(" ");
     const thrown = onePixErrorRecordSchema.parse({
       code: "PROVIDER_REJECTED",
       message: `Provider rejected ${leaked}`,
-      retryable: false,
+      retryable: true,
     });
     const generate = vi.fn(async () => {
       throw thrown;
@@ -316,15 +405,35 @@ describe("Standard content adversaries", () => {
       selection: directSelection,
       text: { generate } satisfies TextGenerationPort,
     });
+    const events: PipelineEventV1[] = [];
+    const traces: TraceEventV1[] = [];
 
-    const error = await service.title({
-      narrations: ["Safe narration."],
-      source_text: "Safe source.",
-      strategy: "automatic",
-    }, new AbortController().signal).catch((reason: unknown) => reason);
+    const error = await providerBoundaryRunner(service, events, traces)
+      .catch((reason: unknown) => reason);
+    const serialized = JSON.stringify({ error, events, traces });
 
-    expect(error).toBe(thrown);
-    expect(JSON.stringify(error)).toContain(leaked);
+    expect(error).not.toBe(thrown);
+    expect(events.at(-1)).toMatchObject({
+      error: {
+        code: "WORKFLOW_FAILED",
+        message: "Pipeline execution failed",
+        retryable: false,
+      },
+      type: "pipeline.failed",
+    });
+    expect(traces.at(-1)).toMatchObject({
+      attributes: {
+        error: {
+          code: "WORKFLOW_FAILED",
+          message: "Pipeline execution failed",
+          retryable: false,
+        },
+      },
+      name: "pipeline.failed",
+    });
+    expect(serialized).not.toMatch(
+      /sk-proj-|raw upstream body|\/Users\/private|upstream\.example/u,
+    );
     expect(generate).toHaveBeenCalledTimes(1);
   });
 
@@ -426,7 +535,7 @@ describe("Standard content adversaries", () => {
     });
   });
 
-  it("leaves an unknown rejection generic when the signal aborts", async () => {
+  it("preserves Runner cancellation when an unknown rejection races abort", async () => {
     const controller = new AbortController();
     const unknown = new Error("provider noticed cancellation");
     const service = new StandardContentService({
@@ -442,12 +551,24 @@ describe("Standard content adversaries", () => {
         },
       },
     });
+    const events: PipelineEventV1[] = [];
+    const traces: TraceEventV1[] = [];
 
-    await expect(service.title({
-      narrations: ["Safe narration."],
-      source_text: "Safe source.",
-      strategy: "automatic",
-    }, controller.signal)).rejects.toBe(unknown);
+    const error = await providerBoundaryRunner(
+      service,
+      events,
+      traces,
+      controller.signal,
+    ).catch((reason: unknown) => reason);
+
+    expect(error).toEqual({
+      code: "TASK_CANCELLED",
+      message: "Pipeline execution cancelled",
+      retryable: false,
+    });
+    expect(events.at(-1)).toMatchObject({ type: "pipeline.cancelled" });
+    expect(traces.at(-1)).toMatchObject({ name: "pipeline.cancelled" });
+    expect(JSON.stringify({ events, traces })).not.toContain(unknown.message);
   });
 });
 
