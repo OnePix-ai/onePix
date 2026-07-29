@@ -26,6 +26,8 @@ import {
 } from "./schemas.js";
 
 const ADAPTER = { id: "openai-compatible", version: "1.0.0" } as const;
+const CORE_ADAPTER = { id: "provider-core", version: "1.0.0" } as const;
+const CORE_PROVIDER_ID = "provider-core";
 const PROBE_CORRELATION_ID = "correlation_00000000000000000000000000";
 
 export interface OpenAiCompatibleAdapterDependencies {
@@ -283,6 +285,7 @@ export class OpenAiCompatibleTextAdapter implements TextGenerationPort {
     try {
       return await this.#dependencies.http.request(input, signal);
     } catch (value) {
+      if (isOpenAiCompatibleFailure(value)) throw value;
       if (signal.aborted) {
         throw this.#failure("CANCELLED", correlationId, modelId, "cancel", false);
       }
@@ -373,15 +376,11 @@ export class OpenAiCompatibleTextAdapter implements TextGenerationPort {
     correlationId: string,
     modelId: string,
   ): unknown {
-    if (value instanceof ProviderOperationError) {
-      if (value.failure.code === "CANCELLED") {
-        return this.#failure("CANCELLED", correlationId, modelId, "cancel", false);
-      }
-      if (value.failure.code === "TIMEOUT") {
-        return this.#failure("TIMEOUT", correlationId, modelId, "connect", true);
-      }
+    if (!isProviderCoreStopFailure(value)) return value;
+    if (value.failure.code === "CANCELLED") {
+      return this.#failure("CANCELLED", correlationId, modelId, "cancel", false);
     }
-    return value;
+    return this.#failure("TIMEOUT", correlationId, modelId, "connect", true);
   }
 
   #deadlineAtMs(correlationId: string, modelId: string): number {
@@ -395,6 +394,21 @@ export class OpenAiCompatibleTextAdapter implements TextGenerationPort {
   #concurrencyKey(): `${ProviderSnapshotId}:${string}:text` {
     return `${this.#dependencies.snapshot_id}:${this.#profile.provider_id}:text`;
   }
+}
+
+function isOpenAiCompatibleFailure(value: unknown): value is ProviderOperationError {
+  return value instanceof ProviderOperationError &&
+    value.failure.adapter.id === ADAPTER.id &&
+    value.failure.adapter.version === ADAPTER.version;
+}
+
+function isProviderCoreStopFailure(value: unknown): value is ProviderOperationError {
+  return value instanceof ProviderOperationError &&
+    value.failure.adapter.id === CORE_ADAPTER.id &&
+    value.failure.adapter.version === CORE_ADAPTER.version &&
+    value.failure.provider_id === CORE_PROVIDER_ID &&
+    value.failure.correlation_id === PROBE_CORRELATION_ID &&
+    (value.failure.code === "CANCELLED" || value.failure.code === "TIMEOUT");
 }
 
 function createAbortableSleeper(clock: ProviderSemaphoreClock): {

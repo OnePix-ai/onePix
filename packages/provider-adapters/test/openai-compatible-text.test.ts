@@ -593,6 +593,38 @@ describe("operation policy and cleanup", () => {
     });
   });
 
+  it("preserves an OpenAI-owned non-retryable TIMEOUT from the request path", async () => {
+    const original = new ProviderOperationError(createProviderFailure({
+      adapter: ADAPTER,
+      code: "TIMEOUT",
+      correlation_id: TEXT_REQUEST.correlation_id,
+      detail: "Provider operation failed",
+      model_id: MODEL.model_id,
+      phase: "download",
+      provider_id: PROFILE.provider_id,
+      retry_after_ms: 37,
+      retryable: false,
+    }));
+    const { adapter } = adapterFor(new ScriptedHttp(original));
+
+    const error = await expectFailure(
+      adapter.generate(TEXT_REQUEST, new AbortController().signal),
+      "TIMEOUT",
+      false,
+    );
+    expect(error.failure).toEqual({
+      adapter: ADAPTER,
+      code: "TIMEOUT",
+      correlation_id: TEXT_REQUEST.correlation_id,
+      detail: "Provider operation failed",
+      model_id: MODEL.model_id,
+      phase: "download",
+      provider_id: PROFILE.provider_id,
+      retry_after_ms: 37,
+      retryable: false,
+    });
+  });
+
   it("preserves generation identity when cancellation occurs while queued", async () => {
     let releaseFirst: (() => void) | undefined;
     const clock = new ManualClock();
