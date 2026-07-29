@@ -293,12 +293,16 @@ describe("provider HTTP transport", () => {
   });
 
   it("selects an explicit authorized HTTPS proxy without direct fallback", async () => {
-    const { withProviderHttpTransportTestObserver } = await import(
+    const {
+      withProviderHttpTransportRequestExecutor,
+      withProviderHttpTransportTestObserver,
+    } = await import(
       "../src/internal/provider-http-transport-test-seam.js"
     );
     let directRequests = 0;
     const lookups: string[] = [];
     const selections: unknown[] = [];
+    let executorCalls = 0;
     const controller = new AbortController();
     const server = await startHttpServer((_request, response) => {
       directRequests += 1;
@@ -319,13 +323,33 @@ describe("provider HTTP transport", () => {
     };
 
     const transport = new ProviderHttpTransport(
-      withProviderHttpTransportTestObserver({
-        credentialResolver: { resolve: async () => lease },
-        endpointPolicy: new ProviderEndpointPolicy({
-          lookup,
-          testOnlyHttpGrant: createTestOnlyProviderHttpGrant(server.origin),
-        }),
-      }, (selection) => selections.push(selection)),
+      withProviderHttpTransportRequestExecutor(
+        withProviderHttpTransportTestObserver(
+          {
+            credentialResolver: { resolve: async () => lease },
+            endpointPolicy: new ProviderEndpointPolicy({
+              lookup,
+              testOnlyHttpGrant: createTestOnlyProviderHttpGrant(server.origin),
+            }),
+          },
+          (selection) => selections.push(selection),
+        ),
+        async (_url, options) => {
+          executorCalls += 1;
+          const signal = (options as { readonly signal?: AbortSignal } | undefined)
+            ?.signal;
+          if (signal === undefined) {
+            throw new TypeError("Expected the Provider request signal");
+          }
+          return await new Promise((_resolve, reject) => {
+            signal.addEventListener(
+              "abort",
+              () => reject(signal.reason),
+              { once: true },
+            );
+          });
+        },
+      ),
     );
 
     await expect(
@@ -342,6 +366,7 @@ describe("provider HTTP transport", () => {
       failure: { code: "CANCELLED" },
     });
     expect(lookups).toEqual(["127.0.0.1", "proxy.example"]);
+    expect(executorCalls).toBe(1);
     expect(selections).toEqual([{
       kind: "proxy",
       proxy: {

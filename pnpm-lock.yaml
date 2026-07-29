@@ -158,6 +158,9 @@ importers:
       '@onepix/resources':
         specifier: workspace:*
         version: link:../../packages/resources
+      json-dup-key-validator:
+        specifier: 1.0.3
+        version: 1.0.3
       lucide-react:
         specifier: 1.24.0
         version: 1.24.0(react@19.2.7)
@@ -170,6 +173,9 @@ importers:
       react-dom:
         specifier: 19.2.7
         version: 19.2.7(react@19.2.7)
+      undici:
+        specifier: 7.28.0
+        version: 7.28.0
       zod:
         specifier: 4.4.3
         version: 4.4.3

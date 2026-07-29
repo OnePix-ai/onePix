@@ -22,10 +22,12 @@
     "@onepix/pipelines": "workspace:*",
     "@onepix/provider-adapters": "workspace:*",
     "@onepix/resources": "workspace:*",
+    "json-dup-key-validator": "1.0.3",
     "lucide-react": "1.24.0",
     "pngjs": "7.0.0",
     "react": "19.2.7",
     "react-dom": "19.2.7",
+    "undici": "7.28.0",
     "zod": "4.4.3"
   }
 }

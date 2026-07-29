@@ -339,6 +339,28 @@ describe("M2 import scanner", () => {
     ).toEqual([]);
   });
 
+  it("classifies every supported filesystem module spelling as browser-root forbidden", () => {
+    expect(
+      [
+        "fs",
+        "fs/promises",
+        "node:fs",
+        "node:fs/promises",
+      ].filter((name) => !fileSystemOrProcess.test(name)),
+    ).toEqual([]);
+  });
+
+  it("@onepix/testing remains a root-only development dependency", async () => {
+    const [rootManifest, desktopManifest] = await Promise.all([
+      loadManifest("."),
+      loadManifest("apps/desktop"),
+    ]);
+    expect(rootManifest.dependencies?.["@onepix/testing"]).toBeUndefined();
+    expect(rootManifest.devDependencies?.["@onepix/testing"]).toBe("workspace:*");
+    expect(desktopManifest.dependencies?.["@onepix/testing"]).toBeUndefined();
+    expect(desktopManifest.devDependencies?.["@onepix/testing"]).toBeUndefined();
+  });
+
   it("excludes Node adapters from browser-root scanning and scans them separately", async () => {
     const temporaryRoot = await mkdtemp(join(tmpdir(), "onepix-boundary-"));
     const packageRoot = join(temporaryRoot, "package");

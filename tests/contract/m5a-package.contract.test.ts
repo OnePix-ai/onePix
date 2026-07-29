@@ -1,0 +1,85 @@
+import { readFile } from "node:fs/promises";
+import { pathToFileURL } from "node:url";
+
+import { describe, expect, it } from "vitest";
+
+// @ts-expect-error Executable Node scripts intentionally have no declaration files.
+import { assertNoProviderTestMaterial } from "../../scripts/verify-package.mjs";
+
+interface DesktopConfig {
+  readonly main: {
+    readonly build: {
+      readonly externalizeDeps: { readonly exclude: readonly string[] };
+    };
+  };
+}
+
+interface PackageManifest {
+  readonly dependencies?: Readonly<Record<string, string>>;
+  readonly devDependencies?: Readonly<Record<string, string>>;
+}
+
+const root = new URL("../../", import.meta.url);
+
+describe("M5A production package contract", () => {
+  it("bundles provider runtime dependencies without bundling the testing package", async () => {
+    const configUrl = new URL("../../apps/desktop/electron.vite.config.ts", import.meta.url);
+    const imported = await import(`${pathToFileURL(configUrl.pathname).href}?m5a=${Date.now()}`) as {
+      default: DesktopConfig;
+    };
+    const mainExternalizeExclude = imported.default.main.build.externalizeDeps.exclude;
+    const rootPackage = JSON.parse(
+      await readFile(new URL("package.json", root), "utf8"),
+    ) as PackageManifest;
+    const desktopPackage = JSON.parse(
+      await readFile(new URL("apps/desktop/package.json", root), "utf8"),
+    ) as PackageManifest;
+
+    expect(mainExternalizeExclude).toContain("@onepix/model-ports");
+    expect(mainExternalizeExclude).toContain("@onepix/provider-adapters");
+    expect(mainExternalizeExclude).toContain("json-dup-key-validator");
+    expect(mainExternalizeExclude).toContain("undici");
+    expect(mainExternalizeExclude).not.toContain("@onepix/testing");
+    expect(rootPackage.devDependencies?.["@onepix/testing"]).toBe("workspace:*");
+    expect(rootPackage.dependencies?.["@onepix/testing"]).toBeUndefined();
+    expect(desktopPackage.dependencies?.["@onepix/testing"]).toBeUndefined();
+    expect(desktopPackage.devDependencies?.["@onepix/testing"]).toBeUndefined();
+  });
+
+  it.each([
+    ["fixture capability name", "const provider_fixture = true;"],
+    ["fixture environment flag", 'process.env["ONEPIX_M5A_FIXTURE"];'],
+    ["fixture credential", 'const value = "fixture-secret";'],
+    ["raw provider response", "const raw_provider_response = body;"],
+    ["raw provider body", "const raw_body = body;"],
+    ["test-only provider grant", "const createTestOnlyProviderHttpGrant = factory;"],
+    ["provider request test seam", "const setProviderHttpRequestExecutorForTests = hook;"],
+    ["Authorization value", 'const header = "Authorization: Bearer packaged-secret";'],
+    ["OpenAI key", 'const key = "sk-proj-abcdefghijklmnopqrstuv";'],
+    ["Google key", 'const key = "AIzaSyABCDEFGHIJKLMNOPQRSTUV123456789";'],
+    ["provider test asset", "tests/fixtures/providers/llm-success.json"],
+  ])("rejects packaged %s", (_name, source) => {
+    expect(() => assertNoProviderTestMaterial(
+      "out/main/index.js",
+      Buffer.from(source),
+    )).toThrow(/provider|credential|authorization|key|fixture|test material/iu);
+  });
+
+  it("allows production provider runtime code without secret values", () => {
+    const packagedSource = [
+      'import { ProviderHttpTransport } from "@onepix/provider-adapters/node";',
+      'const headerName = "authorization";',
+      "const MAX_PROVIDER_RESPONSE_BODY_BYTES = 8 * 1024 * 1024;",
+      "const rawResponseKeyPattern = /raw(?:model|provider)?response/u;",
+      "export { ProviderHttpTransport };",
+    ].join("\n");
+
+    expect(() => assertNoProviderTestMaterial(
+      "out/main/index.js",
+      Buffer.from(packagedSource),
+    )).not.toThrow();
+    expect(packagedSource).not.toMatch(
+      /provider-fixture|ONEPIX_M5A_FIXTURE|fixture-secret|raw_provider_response/u,
+    );
+  });
+});

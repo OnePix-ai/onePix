@@ -65,6 +65,31 @@ parsing, enforces package import boundaries with the TypeScript compiler API, an
 requires at least 90% Domain/Pipeline lines, statements, and functions with 85%
 branches.
 
+### M5A provider verification
+
+The M5A provider gate is offline and permits only exact `127.0.0.1` fixture
+connections:
+
+```bash
+pnpm test:m5a
+pnpm test:m5a:coverage
+pnpm test:m5a:canonical
+pnpm test:m5a:repeat
+pnpm m5a:audit
+```
+
+The real Text Provider smoke is never part of a normal gate. It runs only when
+`ONEPIX_LIVE_TEXT_PROVIDER=1` and `ONEPIX_LIVE_TEXT_ORIGIN`,
+`ONEPIX_LIVE_TEXT_MODEL`, and `ONEPIX_LIVE_TEXT_API_KEY` are all set:
+
+```bash
+pnpm vitest run tests/smoke/providers.smoke.spec.ts
+```
+
+Its result contains only provider/model/adapter identity, PASS/FAIL phase,
+token counts, and duration. It does not retain the prompt, output, key, or full
+provider response. A skipped or incomplete smoke is not trusted audit evidence.
+
 ## Packaging
 
 Unsigned M1 desktop packages are built from the Electron output only. The current-host

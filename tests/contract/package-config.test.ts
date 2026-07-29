@@ -381,11 +381,16 @@ describe("desktop package configuration", () => {
       "package:mac:x64": "pnpm --filter @onepix/desktop package --mac --x64",
       "package:win:x64": "pnpm --filter @onepix/desktop package --win --x64",
       "m3:audit": "node scripts/m3-audit.mjs",
+      "m5a:audit": "node scripts/m5a-audit.mjs",
       "test:m3":
         "pnpm test:m3:unit && pnpm test:m3:coverage && pnpm media:fixtures:check && pnpm templates:check",
       "test:m3:coverage": "vitest run --config vitest.m3-coverage.config.ts",
       "test:m3:unit":
         "vitest run packages/resources/test packages/media/test packages/model-ports/test packages/tools/test tests/contract/m3-legacy-template.contract.test.ts tests/contract/m3-media-golden.contract.test.ts tests/contract/production-templates.test.ts tests/contract/ffmpeg-supply-chain.test.ts",
+      "test:m5a": "node scripts/run-m5a-tests.mjs",
+      "test:m5a:canonical": "node scripts/run-m5a-canonical.mjs",
+      "test:m5a:coverage": "node scripts/run-m5a-coverage.mjs",
+      "test:m5a:repeat": "node scripts/run-m5a-repeat.mjs",
       "test:e2e": "playwright test tests/e2e",
       "test:m3:visual":
         "playwright test tests/visual/templates.electron.spec.ts",
@@ -406,6 +411,13 @@ describe("desktop package configuration", () => {
     )) as { default: ElectronViteConfig };
 
     expect(imported.default.main.build.externalizeDeps.exclude).toContain("zod");
+    expect(imported.default.main.build.externalizeDeps.exclude).toContain(
+      "@onepix/provider-adapters",
+    );
+    expect(imported.default.main.build.externalizeDeps.exclude).toContain("undici");
+    expect(imported.default.main.build.externalizeDeps.exclude).not.toContain(
+      "@onepix/testing",
+    );
     expect(imported.default.preload.build.externalizeDeps.exclude).toContain("zod");
   });
 

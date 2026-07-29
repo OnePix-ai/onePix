@@ -37,6 +37,14 @@ const PYTHON_SOURCE_NAME = /\.(?:py|pyc|pyd|pyo|pyw)$/iu;
 const PYTHON_RUNTIME_NAME = /^(?:(?:lib)?python(?:w)?(?:\d+(?:[._]?\d+)*)?(?:\.exe|\.dll|\.dylib|\.so(?:\.\d+)*|\.zip)?|py(?:\.exe)?|pyvenv\.cfg)$/iu;
 const PYTHON_RUNTIME_DIRECTORY = /^(?:__pycache__|dist-packages|site-packages)$/iu;
 const PYTHON_REFERENCE = /(?:\bpythonw?(?:\d+(?:\.\d+)*)?(?:\.exe)?\b|\bpy\.exe\b|(["'`])py(?=\1|\s)|\bpy(?=\s+-[A-Za-z0-9]))/iu;
+const PROVIDER_TEST_CAPABILITY =
+  /(?:@onepix\/testing|provider[-_]fixture|ONEPIX_M5A_FIXTURE|fixture-secret|tests?\/fixtures?\/providers?\/|test-only-provider-http-grant|createTestOnlyProviderHttpGrant|provider-http-transport-test-seam|setProviderHttpRequestExecutorForTests|observeProviderHttpAgentSelectionForTests)/u;
+const RAW_PROVIDER_MATERIAL =
+  /\b(?:raw_provider_response|rawProviderResponse|raw_body|rawBody)\b\s*=/u;
+const AUTHORIZATION_VALUE =
+  /(?:["'`]authorization\s*:\s*(?:basic|bearer)\s+[A-Za-z0-9._~+/=-]{4,}|authorization\s*=\s*["'`]\s*(?:basic|bearer)\s+[A-Za-z0-9._~+/=-]{4,})/iu;
+const KNOWN_PROVIDER_KEY =
+  /(?:sk-(?:proj-)?[A-Za-z0-9_-]{20,}|AIzaSy[A-Za-z0-9_-]{24,}|(?:AKIA|ASIA)[A-Z0-9]{16})/u;
 const EXPECTED_APP_METADATA = Object.freeze({
   main: "out/main/index.js",
   name: "@onepix/desktop",
@@ -230,7 +238,9 @@ function inspectAsar(archivePath, packageRoot, failures) {
     }
     if (isTextPath(entry)) {
       try {
-        const contents = extractFile(archivePath, lookupPath).toString("utf8");
+        const entryBytes = extractFile(archivePath, lookupPath);
+        const contents = entryBytes.toString("utf8");
+        assertNoProviderTestMaterial(entry, entryBytes);
         if (PYTHON_REFERENCE.test(contents)) {
           failures.push(`${archiveLabel}: forbidden Python invocation ${entry}`);
         }
@@ -262,6 +272,26 @@ function inspectAsar(archivePath, packageRoot, failures) {
     }
   }
   return unpackedFiles;
+}
+
+export function assertNoProviderTestMaterial(path, bytes) {
+  const normalizedPath = normalizeArchiveEntry(path);
+  const source = Buffer.isBuffer(bytes)
+    ? bytes.toString("utf8")
+    : Buffer.from(bytes).toString("utf8");
+  if (
+    PROVIDER_TEST_CAPABILITY.test(normalizedPath) ||
+    PROVIDER_TEST_CAPABILITY.test(source) ||
+    RAW_PROVIDER_MATERIAL.test(source)
+  ) {
+    throw new Error(`${normalizedPath}: forbidden provider test material`);
+  }
+  if (AUTHORIZATION_VALUE.test(source)) {
+    throw new Error(`${normalizedPath}: forbidden packaged Authorization credential value`);
+  }
+  if (KNOWN_PROVIDER_KEY.test(source)) {
+    throw new Error(`${normalizedPath}: forbidden packaged provider key value`);
+  }
 }
 
 function runtimeImportsFromSource(source) {
