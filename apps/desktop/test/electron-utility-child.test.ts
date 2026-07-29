@@ -120,6 +120,34 @@ describe("forkElectronUtilityChild", () => {
     expect(process.transfers.at(-1)).toEqual([port]);
   });
 
+  it("transfers exactly one strict credential bridge port out-of-band", () => {
+    const process = new FakeUtilityProcess();
+    const child = forkElectronUtilityChild(
+      appRoot,
+      userDataRoot,
+      resourcesRoot,
+      false,
+      { fork: () => process },
+    );
+    const port = Object.freeze({});
+
+    child.transferCredentialPort({
+      request_id: "credential_bridge_01j00000000000000000000000",
+      schema_version: 1,
+      timestamp: "2026-07-29T00:00:00.000Z",
+      type: "credential.bridge",
+    }, port);
+
+    expect(process.posted.at(-1)).toEqual({
+      request_id: "credential_bridge_01j00000000000000000000000",
+      schema_version: 1,
+      timestamp: "2026-07-29T00:00:00.000Z",
+      type: "credential.bridge",
+    });
+    expect(process.transfers.at(-1)).toEqual([port]);
+    expect(JSON.stringify(process.posted.at(-1))).not.toContain("secret");
+  });
+
   it("preserves a failed Electron kill result", () => {
     const process = new FakeUtilityProcess();
     process.killResult = false;

@@ -13,6 +13,7 @@ import {
 } from "../src/main/utility-supervisor.js";
 
 class FakeChild implements UtilityChild {
+  readonly credentialTransfers: Array<{ command: UtilityCommand; port: object }> = [];
   readonly messages: UtilityCommand[] = [];
   readonly renderTransfers: Array<{ command: UtilityCommand; port: object }> = [];
   exitOnPostMessage = false;
@@ -101,6 +102,10 @@ class FakeChild implements UtilityChild {
 
   transferRenderPort(command: UtilityCommand, port: object): void {
     this.renderTransfers.push({ command, port });
+  }
+
+  transferCredentialPort(command: UtilityCommand, port: object): void {
+    this.credentialTransfers.push({ command, port });
   }
 }
 
@@ -249,6 +254,94 @@ async function flushMicrotasks(): Promise<void> {
 }
 
 describe("UtilitySupervisor", () => {
+  it("attaches one fresh credential channel after readiness for every generation and disposes the old generation", () => {
+    const { children, supervisor, timer } = createHarness();
+    const ports: object[] = [];
+    const disposed: number[] = [];
+    supervisor.onGenerationReady(() => {
+      const port = {};
+      ports.push(port);
+      supervisor.transferCredentialPort({
+        request_id: `credential_bridge_01j0000000000000000000000${ports.length - 1}`,
+        schema_version: 1,
+        timestamp: "2026-07-29T00:00:00.000Z",
+        type: "credential.bridge",
+      }, port);
+    });
+    supervisor.onGenerationDisposed(() => disposed.push(ports.length));
+
+    supervisor.start();
+    expect(children[0]?.credentialTransfers).toEqual([]);
+    children[0]?.emitMessage({
+      request_id: "utility_startup",
+      schema_version: 1,
+      timestamp: "2026-07-29T00:00:00.000Z",
+      type: "health.ready",
+    });
+    expect(children[0]?.credentialTransfers).toEqual([
+      {
+        command: expect.objectContaining({ type: "credential.bridge" }),
+        port: ports[0],
+      },
+    ]);
+
+    children[0]?.emitMessage({
+      request_id: "utility_health_1_0",
+      schema_version: 1,
+      timestamp: "2026-07-29T00:00:00.000Z",
+      type: "health.pong",
+    });
+    expect(children[0]?.credentialTransfers).toHaveLength(1);
+    children[0]?.exit(9);
+    expect(disposed).toEqual([1]);
+
+    timer.runNext();
+    children[1]?.emitMessage({
+      request_id: "utility_startup",
+      schema_version: 1,
+      timestamp: "2026-07-29T00:00:00.000Z",
+      type: "health.ready",
+    });
+    expect(children[1]?.credentialTransfers).toHaveLength(1);
+    expect(children[1]?.credentialTransfers[0]?.port).toBe(ports[1]);
+    expect(ports[1]).not.toBe(ports[0]);
+
+    supervisor.shutdown();
+    expect(disposed).toEqual([1, 2]);
+  });
+
+  it("rejects credential port transfer before readiness and non-credential commands", () => {
+    const { children, supervisor } = createHarness();
+    supervisor.start();
+    const command = utilityCommandSchema.parse({
+      request_id: "credential_bridge_01j00000000000000000000000",
+      schema_version: 1,
+      timestamp: "2026-07-29T00:00:00.000Z",
+      type: "credential.bridge",
+    });
+
+    expect(() => supervisor.transferCredentialPort(command, {})).toThrow(
+      "Utility process is not ready",
+    );
+    children[0]?.emitMessage({
+      request_id: "utility_startup",
+      schema_version: 1,
+      timestamp: "2026-07-29T00:00:00.000Z",
+      type: "health.ready",
+    });
+    supervisor.transferCredentialPort(command, {});
+    expect(children[0]?.credentialTransfers).toHaveLength(1);
+    expect(() => supervisor.transferCredentialPort(
+      utilityCommandSchema.parse({
+        request_id: "health_probe",
+        schema_version: 1,
+        timestamp: "2026-07-29T00:00:00.000Z",
+        type: "health.check",
+      }),
+      {},
+    )).toThrow(/credential\.bridge/iu);
+  });
+
   it("transfers only a strict render.bridge command to the live child", () => {
     const { children, supervisor } = createHarness();
     supervisor.start();

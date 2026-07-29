@@ -44,6 +44,7 @@ import {
   UtilityPipelineExecutionAdapter,
   type UtilityPort,
 } from "./runtime.js";
+import { ProviderCredentialBridgeClient } from "./provider/credential-bridge-client.js";
 import {
   createUtilitySpeechAdapters,
   readUtilitySpeechAdapterSetting,
@@ -111,6 +112,14 @@ const renderBridge = new UtilityRenderBridgeClient({
   clock,
   publish: (event) =>
     utilityPort.postMessage(utilityEventSchema.parse(event)),
+  timer: {
+    clearTimeout: (handle) => clearTimeout(handle as NodeJS.Timeout),
+    setTimeout: (callback, delayMs) => setTimeout(callback, delayMs),
+  },
+});
+const credentialBridge = new ProviderCredentialBridgeClient({
+  nextRequestId: () => nextOpaqueId("credential_request"),
+  requestTimeoutMs: 5_000,
   timer: {
     clearTimeout: (handle) => clearTimeout(handle as NodeJS.Timeout),
     setTimeout: (callback, delayMs) => setTimeout(callback, delayMs),
@@ -313,6 +322,7 @@ const mediaRecovery = new MediaRecoveryService({
 
 createUtilityRuntime(utilityPort, clock, {
   coordinator,
+  credentialBridge,
   mediaRecovery,
   onShutdown: () => process.exit(0),
   previewService,
@@ -329,7 +339,12 @@ function isTrustedAbsoluteRoot(value: string | undefined): value is string {
 }
 
 function nextOpaqueId(
-  prefix: "art" | "correlation" | "preview" | "render",
+  prefix:
+    | "art"
+    | "correlation"
+    | "credential_request"
+    | "preview"
+    | "render",
 ): string {
   return `${prefix}_${randomBytes(16).toString("hex").slice(0, 26)}`;
 }

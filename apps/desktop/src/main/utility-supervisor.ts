@@ -6,8 +6,14 @@ import {
   type UtilityEvent,
 } from "@onepix/contracts";
 
+import { credentialBridgeCommandSchema } from "../shared/provider-credential-bridge.js";
+
 export interface UtilityChild {
   postMessage(message: UtilityCommand): void;
+  transferCredentialPort(
+    command: CredentialBridgeCommand,
+    port: UtilityTransferPort,
+  ): void;
   transferRenderPort(
     command: RenderBridgeCommand,
     port: UtilityTransferPort,
@@ -18,6 +24,11 @@ export interface UtilityChild {
 }
 
 export interface UtilityTransferPort {}
+
+export type CredentialBridgeCommand = Extract<
+  UtilityCommand,
+  { type: "credential.bridge" }
+>;
 
 export type RenderBridgeCommand = Extract<
   UtilityCommand,
@@ -64,11 +75,15 @@ export class UtilitySupervisor {
   readonly #deferredExitDisposers = new Set<() => void>();
   readonly #deferredMessageDisposers = new Set<() => void>();
   readonly #dependencies: UtilitySupervisorDependencies;
+  readonly #generationDisposedListeners = new Set<() => void>();
+  readonly #generationReadyListeners = new Set<() => void>();
   readonly #listeners = new Set<UtilityEventListener>();
   #child: UtilityChild | undefined;
   #currentExitDisposer: (() => void) | undefined;
   #currentMessageDisposer: (() => void) | undefined;
   #gracefulShutdown: Promise<void> | undefined;
+  #generationDisposalNotified = true;
+  #generationReadyNotified = false;
   #healthProbeId: string | undefined;
   #lifecycleGeneration = 0;
   #ready = false;
@@ -123,8 +138,11 @@ export class UtilitySupervisor {
 
   request(command: UtilityCommand): void {
     const parsed = utilityCommandSchema.parse(command);
-    if (parsed.type === "render.bridge") {
-      throw new Error("Use transferRenderPort for render.bridge");
+    if (
+      parsed.type === "render.bridge" ||
+      parsed.type === "credential.bridge"
+    ) {
+      throw new Error(`Use a transfer method for ${parsed.type}`);
     }
     const child = this.#child;
     if (this.#state !== "running" || child === undefined) {
@@ -190,6 +208,32 @@ export class UtilitySupervisor {
     child.transferRenderPort(parsed, port);
   }
 
+  transferCredentialPort(
+    command: UtilityCommand,
+    port: UtilityTransferPort,
+  ): void {
+    const parsed = credentialBridgeCommandSchema.parse(command);
+    const child = this.#child;
+    if (
+      this.#state !== "running" ||
+      !this.#ready ||
+      child === undefined
+    ) {
+      throw new Error("Utility process is not ready");
+    }
+    child.transferCredentialPort(parsed, port);
+  }
+
+  onGenerationReady(listener: () => void): () => void {
+    this.#generationReadyListeners.add(listener);
+    return () => this.#generationReadyListeners.delete(listener);
+  }
+
+  onGenerationDisposed(listener: () => void): () => void {
+    this.#generationDisposedListeners.add(listener);
+    return () => this.#generationDisposedListeners.delete(listener);
+  }
+
   shutdown(): void {
     this.#lifecycleGeneration += 1;
     this.#cancelRestart();
@@ -197,6 +241,7 @@ export class UtilitySupervisor {
     this.#healthProbeId = undefined;
     this.#state = "stopped";
     this.#activeRequests.clear();
+    this.#notifyGenerationDisposed();
     this.#abandonResourcesForProcessExit();
     this.#settleShutdownWaiter();
   }
@@ -235,6 +280,8 @@ export class UtilitySupervisor {
     }
 
     this.#child = child;
+    this.#generationDisposalNotified = false;
+    this.#generationReadyNotified = false;
     this.#ready = false;
     this.#state = "running";
     try {
@@ -292,6 +339,7 @@ export class UtilitySupervisor {
     this.#state = "crashed";
     this.#ready = false;
     this.#healthProbeId = undefined;
+    this.#notifyGenerationDisposed();
     this.#child = undefined;
     const exitListenerDetached = this.#detachCurrentExitListener();
     const messageListenerDetached = this.#detachCurrentMessageListener();
@@ -392,7 +440,35 @@ export class UtilitySupervisor {
       }
       this.#ready = true;
     }
+    if (this.#ready) {
+      this.#notifyGenerationReady();
+    }
     this.#publish(parsed.data);
+  }
+
+  #notifyGenerationReady(): void {
+    if (this.#generationReadyNotified) return;
+    this.#generationReadyNotified = true;
+    for (const listener of [...this.#generationReadyListeners]) {
+      try {
+        listener();
+      } catch {
+        this.#reportInvalidMessage();
+      }
+    }
+  }
+
+  #notifyGenerationDisposed(): void {
+    if (this.#generationDisposalNotified) return;
+    this.#generationDisposalNotified = true;
+    this.#generationReadyNotified = false;
+    for (const listener of [...this.#generationDisposedListeners]) {
+      try {
+        listener();
+      } catch {
+        // Generation cleanup continues across independent owners.
+      }
+    }
   }
 
   #reportInvalidMessage(): void {
@@ -587,6 +663,7 @@ export class UtilitySupervisor {
     this.#healthProbeId = undefined;
     this.#state = "stopped";
     this.#activeRequests.clear();
+    this.#notifyGenerationDisposed();
 
     const child = this.#child;
     if (child === undefined) {
@@ -663,6 +740,7 @@ export class UtilitySupervisor {
   #finalizeStoppedChild(child: UtilityChild): void {
     this.#ready = false;
     this.#healthProbeId = undefined;
+    this.#notifyGenerationDisposed();
     if (this.#child === child) {
       this.#child = undefined;
     }
@@ -693,6 +771,7 @@ export class UtilitySupervisor {
   #failRecovery(): void {
     this.#cancelRestart();
     this.#ready = false;
+    this.#notifyGenerationDisposed();
     this.#state = "failed";
     this.#activeRequests.clear();
   }

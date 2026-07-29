@@ -93,11 +93,16 @@ import {
 } from "./security-policy.js";
 import { PersistentSettingsService } from "./settings-service.js";
 import { PersistentProviderCredentialService } from "./provider-credential-service.js";
+import { ProviderCredentialBridgeHost } from "./provider-credential-bridge-host.js";
 import { migrateLegacyProviderSettings } from "./provider-settings-migration.js";
 import { PersistentProviderSettingsService } from "./provider-settings-service.js";
 import { UtilitySupervisor } from "./utility-supervisor.js";
 import { createNavigationRestoreController } from "./navigation-restore.js";
 import { createLogger } from "../shared/logging.js";
+import {
+  createCredentialBridgeCommand,
+  type CredentialBridgeMessagePort,
+} from "../shared/provider-credential-bridge.js";
 import { readUtilityFixtureCapabilitySetting } from "../utility-execution-mode.js";
 
 const deterministicElectronColorProfileReady =
@@ -134,6 +139,9 @@ const logger = createLogger(
 );
 
 interface DesktopOwnership {
+  credentialBridgeDisposedSubscription: (() => void) | undefined;
+  credentialBridgeHost: ProviderCredentialBridgeHost | undefined;
+  credentialBridgeReadySubscription: (() => void) | undefined;
   ipc: ReturnType<typeof registerIpcHandlers> | undefined;
   playbackAccess: PlaybackAccessController | undefined;
   previewAccess: PreviewAccessController | undefined;
@@ -146,6 +154,9 @@ interface DesktopOwnership {
 }
 
 const ownership: DesktopOwnership = {
+  credentialBridgeDisposedSubscription: undefined,
+  credentialBridgeHost: undefined,
+  credentialBridgeReadySubscription: undefined,
   ipc: undefined,
   playbackAccess: undefined,
   previewAccess: undefined,
@@ -280,6 +291,24 @@ async function bootstrap(): Promise<void> {
     },
   });
 
+  const safeStorageAdapter = {
+    decryptString: (ciphertext: Uint8Array) =>
+      safeStorage.decryptString(Buffer.from(ciphertext)),
+    encryptString: (plaintext: string) =>
+      new Uint8Array(safeStorage.encryptString(plaintext)),
+    isEncryptionAvailable: () => safeStorage.isEncryptionAvailable(),
+  };
+  const legacyCredentialService = new CredentialService(
+    safeStorageAdapter,
+    createAtomicFileAdapter(userDataRoot, "credentials.bin"),
+  );
+  const providerCredentials = new PersistentProviderCredentialService(
+    new CredentialService(
+      safeStorageAdapter,
+      createAtomicFileAdapter(userDataRoot, "provider-credentials.bin"),
+    ),
+    () => `credential_${randomUUID().replaceAll("-", "").slice(0, 26)}`,
+  );
   const supervisor = new UtilitySupervisor({
     clock: { now: () => new Date() },
     createChild: () =>
@@ -297,6 +326,41 @@ async function bootstrap(): Promise<void> {
     },
   });
   ownership.supervisor = supervisor;
+  ownership.credentialBridgeReadySubscription =
+    supervisor.onGenerationReady(() => {
+      const host = new ProviderCredentialBridgeHost(providerCredentials);
+      const channel = new MessageChannelMain();
+      host.attach(channel.port1 as unknown as CredentialBridgeMessagePort);
+      ownership.credentialBridgeHost?.dispose();
+      ownership.credentialBridgeHost = host;
+      try {
+        supervisor.transferCredentialPort(
+          createCredentialBridgeCommand(
+            `credential_bridge_${
+              randomUUID().replaceAll("-", "").slice(0, 26)
+            }`,
+            { now: () => new Date() },
+          ),
+          channel.port2,
+        );
+      } catch (error) {
+        if (ownership.credentialBridgeHost === host) {
+          ownership.credentialBridgeHost = undefined;
+        }
+        host.dispose();
+        try {
+          channel.port2.close();
+        } catch {
+          // The failed transfer cannot be reused.
+        }
+        throw error;
+      }
+    });
+  ownership.credentialBridgeDisposedSubscription =
+    supervisor.onGenerationDisposed(() => {
+      ownership.credentialBridgeHost?.dispose();
+      ownership.credentialBridgeHost = undefined;
+    });
   supervisor.start();
   if (supervisor.state === "failed") {
     throw new Error("Utility startup failed");
@@ -378,24 +442,6 @@ async function bootstrap(): Promise<void> {
   }
 
   const ipcAdapter = new ElectronIpcMainAdapter(ipcMain);
-  const safeStorageAdapter = {
-    decryptString: (ciphertext: Uint8Array) =>
-      safeStorage.decryptString(Buffer.from(ciphertext)),
-    encryptString: (plaintext: string) =>
-      new Uint8Array(safeStorage.encryptString(plaintext)),
-    isEncryptionAvailable: () => safeStorage.isEncryptionAvailable(),
-  };
-  const legacyCredentialService = new CredentialService(
-    safeStorageAdapter,
-    createAtomicFileAdapter(userDataRoot, "credentials.bin"),
-  );
-  const providerCredentials = new PersistentProviderCredentialService(
-    new CredentialService(
-      safeStorageAdapter,
-      createAtomicFileAdapter(userDataRoot, "provider-credentials.bin"),
-    ),
-    () => `credential_${randomUUID().replaceAll("-", "").slice(0, 26)}`,
-  );
   const ordinarySettings = new PersistentSettingsService(
     createAtomicFileAdapter(userDataRoot, "settings.json"),
   );
@@ -528,6 +574,26 @@ async function shutdownDesktop(): Promise<void> {
     renderBridge?.dispose();
   } catch {
     logger.error("render.bridge_cleanup_failed");
+  }
+
+  const credentialBridgeReadySubscription =
+    ownership.credentialBridgeReadySubscription;
+  ownership.credentialBridgeReadySubscription = undefined;
+  const credentialBridgeDisposedSubscription =
+    ownership.credentialBridgeDisposedSubscription;
+  ownership.credentialBridgeDisposedSubscription = undefined;
+  try {
+    credentialBridgeReadySubscription?.();
+    credentialBridgeDisposedSubscription?.();
+  } catch {
+    logger.error("credential.bridge_subscription_cleanup_failed");
+  }
+  const credentialBridgeHost = ownership.credentialBridgeHost;
+  ownership.credentialBridgeHost = undefined;
+  try {
+    credentialBridgeHost?.dispose();
+  } catch {
+    logger.error("credential.bridge_cleanup_failed");
   }
 
   const supervisor = ownership.supervisor;

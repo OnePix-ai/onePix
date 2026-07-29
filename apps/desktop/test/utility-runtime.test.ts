@@ -101,6 +101,71 @@ describe("createUtilityRuntime", () => {
     type: "utility.shutdown" as const,
   };
 
+  it("attaches exactly one credential bridge port and disposes its client with runtime ownership", () => {
+    const port = new FakeUtilityPort();
+    const attached: Array<{ command: unknown; port: UtilityBridgeMessagePort }> = [];
+    let disposed = 0;
+    const runtime = createUtilityRuntime(port, clock, {
+      credentialBridge: {
+        attach(command, bridgePort) {
+          attached.push({ command, port: bridgePort });
+        },
+        dispose() {
+          disposed += 1;
+        },
+      },
+    });
+    const credentialPort: UtilityBridgeMessagePort = {
+      close() {},
+      off() {},
+      on() {},
+      start() {},
+    };
+    port.emit({
+      request_id: "credential_bridge_01j00000000000000000000000",
+      schema_version: 1,
+      timestamp: "2026-07-29T00:00:00.000Z",
+      type: "credential.bridge",
+    }, [credentialPort]);
+
+    expect(attached).toEqual([{
+      command: expect.objectContaining({
+        request_id: "credential_bridge_01j00000000000000000000000",
+        type: "credential.bridge",
+      }),
+      port: credentialPort,
+    }]);
+    expect(port.posted).toHaveLength(1);
+    runtime.dispose();
+    runtime.dispose();
+    expect(disposed).toBe(1);
+  });
+
+  it("closes duplicate or unavailable credential bridge attachments", () => {
+    const port = new FakeUtilityPort();
+    let closes = 0;
+    const credentialPort: UtilityBridgeMessagePort = {
+      close() {
+        closes += 1;
+      },
+      off() {},
+      on() {},
+      start() {},
+    };
+    createUtilityRuntime(port, clock);
+    port.emit({
+      request_id: "credential_bridge_01j00000000000000000000000",
+      schema_version: 1,
+      timestamp: "2026-07-29T00:00:00.000Z",
+      type: "credential.bridge",
+    }, [credentialPort]);
+    expect(closes).toBe(1);
+    expect(port.posted.at(-1)).toMatchObject({
+      request_id: "credential_bridge_01j00000000000000000000000",
+      type: "utility.error",
+    });
+  });
+
   it("routes one render.bridge port and completes one preview.create request", async () => {
     const port = new FakeUtilityPort();
     const bridgePorts: UtilityBridgeMessagePort[] = [];

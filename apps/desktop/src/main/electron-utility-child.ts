@@ -7,10 +7,12 @@ import {
 
 import type { UtilityChild } from "./utility-supervisor.js";
 import type {
+  CredentialBridgeCommand,
   RenderBridgeCommand,
   UtilityTransferPort,
 } from "./utility-supervisor.js";
 import type { UtilityExecutionMode } from "../utility-execution-mode.js";
+import { credentialBridgeCommandSchema } from "../shared/provider-credential-bridge.js";
 
 type ProcessListener = (...args: never[]) => void;
 
@@ -97,6 +99,14 @@ export function forkElectronUtilityChild(
     postMessage(message: UtilityCommand): void {
       process.postMessage(message);
     },
+    transferCredentialPort(
+      command: CredentialBridgeCommand,
+      port: UtilityTransferPort,
+    ): void {
+      const parsed = credentialBridgeCommandSchema.parse(command);
+      assertTransferPort(port, "credential");
+      process.postMessage(parsed, [port]);
+    },
     transferRenderPort(
       command: RenderBridgeCommand,
       port: UtilityTransferPort,
@@ -105,12 +115,19 @@ export function forkElectronUtilityChild(
       if (parsed.type !== "render.bridge") {
         throw new Error("Expected render.bridge command");
       }
-      if (port === null || typeof port !== "object" || Array.isArray(port)) {
-        throw new Error("Invalid render bridge port");
-      }
+      assertTransferPort(port, "render");
       process.postMessage(parsed, [port]);
     },
   };
+}
+
+function assertTransferPort(
+  port: UtilityTransferPort,
+  purpose: "credential" | "render",
+): void {
+  if (port === null || typeof port !== "object" || Array.isArray(port)) {
+    throw new Error(`Invalid ${purpose} bridge port`);
+  }
 }
 
 function listenerDisposer(

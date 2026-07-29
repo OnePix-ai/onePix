@@ -29,6 +29,7 @@ import {
 import { m3Limits } from "@onepix/media";
 
 import type { UtilityBridgeMessagePort } from "./media/preview-service.js";
+import type { CredentialBridgeMessagePort } from "../shared/provider-credential-bridge.js";
 
 export interface UtilityClock {
   now(): Date;
@@ -50,6 +51,10 @@ export interface UtilityRuntime {
 
 export interface UtilityRuntimeOptions {
   coordinator?: TaskCoordinator;
+  credentialBridge?: {
+    attach(command: UtilityCommand, port: CredentialBridgeMessagePort): void;
+    dispose(): void;
+  };
   mediaRecovery?: MediaRecoveryService;
   onShutdown?(): void;
   previewService?: {
@@ -355,6 +360,7 @@ export function createUtilityRuntime(
         preview.controller.abort();
       }
       activePreviews.clear();
+      options.credentialBridge?.dispose();
       options.renderBridge?.dispose();
     }
   };
@@ -487,13 +493,33 @@ export function createUtilityRuntime(
       postInvalidCommand(value);
       return;
     }
-    if (result.data.type !== "render.bridge" && ports.length > 0) {
+    if (
+      result.data.type !== "credential.bridge" &&
+      result.data.type !== "render.bridge" &&
+      ports.length > 0
+    ) {
       closeTransferredPorts(ports);
       postInvalidCommand(value);
       return;
     }
 
     switch (result.data.type) {
+      case "credential.bridge":
+        if (options.credentialBridge === undefined || ports.length !== 1) {
+          closeTransferredPorts(ports);
+          postInvalidCommand(value);
+          return;
+        }
+        try {
+          options.credentialBridge.attach(
+            result.data,
+            ports[0]! as CredentialBridgeMessagePort,
+          );
+        } catch {
+          closeTransferredPorts(ports);
+          postInvalidCommand(value);
+        }
+        return;
       case "render.bridge":
         if (options.renderBridge === undefined || ports.length !== 1) {
           closeTransferredPorts(ports);

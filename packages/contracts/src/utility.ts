@@ -52,6 +52,7 @@ export const utilityCommandSchema = z.discriminatedUnion("type", [
       type: z.literal("render.bridge"),
     })
     .strict(),
+  z.object({ ...utilityEnvelope, type: z.literal("credential.bridge") }).strict(),
   z.object({ ...utilityEnvelope, type: z.literal("utility.shutdown") }).strict(),
 ]);
 
