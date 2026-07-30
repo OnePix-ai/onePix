@@ -1,5 +1,6 @@
 import { execFile } from "node:child_process";
 import { createHash, createHmac } from "node:crypto";
+import { EventEmitter } from "node:events";
 import { createRequire } from "node:module";
 import { chmod, mkdir, mkdtemp, readFile, realpath, rename, rm, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -20,7 +21,9 @@ import { M5A_COVERAGE_ARGS, runM5ACoverage } from "../../scripts/run-m5a-coverag
 // @ts-ignore Executable Node scripts intentionally have no declaration files.
 import { M5A_CANONICAL_COMMANDS, canonicalCommandSetSha256, normalizeColorEnvironment, resolveM5ACanonicalInvocation, runM5ACanonical } from "../../scripts/run-m5a-canonical.mjs";
 // @ts-expect-error Executable Node scripts intentionally have no declaration files.
-import { M5A_REPEAT_ATTEMPTS, runM5ARepeat } from "../../scripts/run-m5a-repeat.mjs";
+import * as m5aRepeatRunner from "../../scripts/run-m5a-repeat.mjs";
+// @ts-expect-error Executable Node scripts intentionally have no declaration files.
+import { acquireM5ARepeatClaim } from "../../scripts/m5a/repeat-claim.mjs";
 // @ts-ignore Executable Node scripts intentionally have no declaration files.
 import { auditM5A, validateM5AEvidence } from "../../scripts/m5a-audit.mjs";
 // @ts-expect-error Executable Node scripts intentionally have no declaration files.
@@ -36,6 +39,10 @@ import m5aCoverageConfig from "../../vitest.m5a-coverage.config.js";
 const execFileAsync = promisify(execFile);
 const repositoryRoot = dirname(dirname(dirname(fileURLToPath(import.meta.url))));
 const temporaryRoots: string[] = [];
+const {
+  M5A_REPEAT_ATTEMPTS,
+  runM5ARepeat,
+} = m5aRepeatRunner;
 
 const expectedTests = [
   "packages/model-ports/test/provider-contracts.test.ts",
@@ -1009,6 +1016,76 @@ jobs:
       ["ls-files", "-s", "-z"],
       ["rev-parse", "HEAD"],
     ]);
+  });
+
+  it("turns CLI termination into awaited owner-safe repeat cleanup", async () => {
+    const root = await mkdtemp(join(tmpdir(), "onepix-m5a-repeat-signal-"));
+    temporaryRoots.push(root);
+    const candidate = "a".repeat(40);
+    let tick = Date.parse("2026-07-29T01:00:00.000Z");
+    const clock = { now: () => new Date(tick += 1_000) };
+    await runM5ACanonical({
+      evidenceRoot: root,
+      runId: "canonical-repeat-signal",
+    }, {
+      ...candidateToolchainDependency,
+      clock,
+      execute: async (_executable: string, args: readonly string[]) => ({
+        exitCode: 0,
+        output: args[0]?.endsWith("m5a-toolchain-policy.mjs")
+          ? repositoryToolchainPolicyOutput()
+          : "ok\n",
+      }),
+      git: async (args: readonly string[]) => cleanCandidateGit(args),
+      runNetworkAudit: async (run: any, context: any) => ({
+        audit: auditSummary(
+          context.kind === "command" && context.commandIndex < 2 ? 1 : 0,
+        ),
+        value: await run({}),
+      }),
+    });
+    expect(typeof m5aRepeatRunner.runM5ARepeatCli).toBe("function");
+    const signalSource = new EventEmitter();
+    let attemptStarted!: () => void;
+    const started = new Promise<void>((resolvePromise) => {
+      attemptStarted = resolvePromise;
+    });
+    const repeat = m5aRepeatRunner.runM5ARepeatCli({
+      repeatDependencies: {
+        evidenceRoot: root,
+        git: async (args: readonly string[]) => cleanCandidateGit(args),
+        nonce: "ownersafesignal",
+        now: clock.now,
+        runCanonical: async (_attempt: number, context: any) => {
+          attemptStarted();
+          await new Promise((_resolve, reject) => {
+            const abort = () => reject(new Error("M5A repeat aborted"));
+            if (context.signal?.aborted) {
+              abort();
+            } else {
+              context.signal?.addEventListener("abort", abort, { once: true });
+            }
+          });
+        },
+      },
+      signalSource,
+    });
+    await started;
+    signalSource.emit("SIGINT");
+    await expect(repeat).rejects.toThrow("M5A repeat aborted");
+    expect(signalSource.listenerCount("SIGINT")).toBe(0);
+    expect(signalSource.listenerCount("SIGTERM")).toBe(0);
+
+    const localRoot = join(root, "test-results", "m5a", candidate, "local");
+    const generation = JSON.parse(
+      await readFile(join(localRoot, "generation.json"), "utf8"),
+    );
+    expect(generation.status).toBe("failed");
+    const probe = await acquireM5ARepeatClaim(localRoot, {
+      candidate,
+      generationId: generation.generation_id,
+    });
+    await probe.release();
   });
 
   it("runs canonical and repeat in one fresh production-owned generation to LOCAL_PASS", async () => {

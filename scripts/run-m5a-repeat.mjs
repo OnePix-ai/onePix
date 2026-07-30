@@ -31,12 +31,13 @@ const candidatePattern = /^[a-f0-9]{40}$/u;
 
 export const M5A_REPEAT_ATTEMPTS = 20;
 
-function spawnInherited(executable, args, cwd, env) {
+function spawnInherited(executable, args, cwd, env, signal) {
   return new Promise((resolvePromise, reject) => {
     const child = spawn(executable, args, {
       cwd,
       env,
       shell: false,
+      signal,
       stdio: "inherit",
     });
     child.once("error", reject);
@@ -140,6 +141,7 @@ async function defaultRunCanonical(attempt, context) {
     ],
     context.repositoryRoot,
     context.environment,
+    context.signal,
   );
   if (exitCode !== 0) {
     throw new Error(
@@ -202,6 +204,8 @@ export async function runM5ARepeat(dependencies = {}) {
     "local",
   );
   const now = dependencies.now ?? (() => new Date());
+  const signal =
+    dependencies.signal ?? dependencies.claimDependencies?.signal;
   const store = await createM5AEvidenceStore(localRoot);
   let generation;
   try {
@@ -249,7 +253,10 @@ export async function runM5ARepeat(dependencies = {}) {
   const claim = await acquire(localRoot, {
     candidate: generation.candidate,
     generationId: generation.generation_id,
-  }, dependencies.claimDependencies);
+  }, {
+    ...dependencies.claimDependencies,
+    signal,
+  });
   let failure;
   try {
     generation = await transitionM5AGeneration(store, generation, {
@@ -274,6 +281,7 @@ export async function runM5ARepeat(dependencies = {}) {
           dependencies.nodeExecutable ?? executionContext.nodeExecutable,
         nonce,
         repositoryRoot,
+        signal,
       });
       await (
         dependencies.runCanonical?.(attempt, context) ??
@@ -361,9 +369,26 @@ export async function runM5ARepeat(dependencies = {}) {
   }
 }
 
+export async function runM5ARepeatCli(dependencies = {}) {
+  const signalSource = dependencies.signalSource ?? process;
+  const controller = new AbortController();
+  const abort = () => controller.abort();
+  signalSource.on("SIGINT", abort);
+  signalSource.on("SIGTERM", abort);
+  try {
+    return await (dependencies.runRepeat ?? runM5ARepeat)({
+      ...dependencies.repeatDependencies,
+      signal: controller.signal,
+    });
+  } finally {
+    signalSource.off("SIGINT", abort);
+    signalSource.off("SIGTERM", abort);
+  }
+}
+
 if (process.argv[1] === fileURLToPath(import.meta.url)) {
   try {
-    await runM5ARepeat();
+    await runM5ARepeatCli();
   } catch (error) {
     console.error(error instanceof Error ? error.message : error);
     process.exitCode = 1;
