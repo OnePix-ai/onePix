@@ -496,17 +496,24 @@ async function collectPackageFiles(root, directory = root, files = []) {
   return files;
 }
 
-export async function validateM5APackageOutput(outputRoot) {
+export async function validateM5APackageOutput(outputRoot, options = {}) {
   try {
     const files = await collectPackageFiles(outputRoot);
     if (files.length === 0) return "missing";
-    const { assertNoProviderTestMaterial } =
+    const {
+      assertNoProviderTestMaterial,
+      validateM5ABuildInputManifest,
+    } =
       await import("./verify-package.mjs");
     for (const file of files) {
-      assertNoProviderTestMaterial(
-        file.relativePath,
-        await exactRegularBytes(file.path),
-      );
+      const bytes = await exactRegularBytes(file.path);
+      if (file.relativePath === "main/m5a-build-inputs.json") {
+        validateM5ABuildInputManifest(bytes, file.relativePath, {
+          repositoryRoot: options.repositoryRoot,
+        });
+      } else {
+        assertNoProviderTestMaterial(file.relativePath, bytes);
+      }
     }
     return "pass";
   } catch {
@@ -771,7 +778,7 @@ export function parseM5AAuditArgs(args) {
   return Object.freeze(options);
 }
 
-async function markGenerationAudited(evidenceRoot, candidate) {
+export async function markGenerationAudited(evidenceRoot, candidate) {
   const localRoot = join(
     evidenceRoot,
     "test-results",
@@ -831,6 +838,7 @@ export async function runM5AAudit(options = {}) {
   const packageScan = await validateM5APackageOutput(
     options.packageOutputRoot ??
       join(artifactRoot, "apps", "desktop", "out"),
+    { repositoryRoot },
   );
   const trusted = trustedRoot === undefined
     ? "missing"

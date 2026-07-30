@@ -1,7 +1,8 @@
 import { createHash } from "node:crypto";
 import { cp, mkdir, mkdtemp, readFile, realpath, rm, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { dirname, join } from "node:path";
+import { dirname, join, resolve } from "node:path";
+import { fileURLToPath } from "node:url";
 
 import { afterEach, describe, expect, it, vi } from "vitest";
 
@@ -9,11 +10,16 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import * as m5aAuditModule from "../../scripts/m5a-audit.mjs";
 // @ts-expect-error Executable Node scripts intentionally have no declaration files.
 import * as evidenceSchemaModule from "../../scripts/m5a/evidence-schema.mjs";
+// @ts-expect-error Executable Node scripts intentionally have no declaration files.
+import * as sensitiveSourcePolicyModule from "../../scripts/m5a/sensitive-source-policy.mjs";
+// @ts-expect-error Executable Node scripts intentionally have no declaration files.
+import * as packageVerifierModule from "../../scripts/verify-package.mjs";
 // @ts-ignore Executable Node scripts intentionally have no declaration files.
 import { M5A_CANONICAL_COMMANDS, canonicalCommandSetSha256 } from "../../scripts/run-m5a-canonical.mjs";
 
 const {
   auditM5A,
+  markGenerationAudited,
   runM5AAudit,
   validateM5AEvidence: validateM5AEvidenceRaw,
   validateM5APackageOutput,
@@ -28,7 +34,10 @@ const {
   parseM5ARepeatSummaryRecord,
   parseM5ATrustedRecord,
 } = evidenceSchemaModule;
+const { M5A_PROVIDER_SOURCE_ALLOWLIST } = sensitiveSourcePolicyModule;
+const { assertNoProviderTestMaterial } = packageVerifierModule;
 
+const repositoryRoot = resolve(dirname(fileURLToPath(import.meta.url)), "../..");
 const candidate = "a".repeat(40);
 const gitIndexFixture =
   "100644 1111111111111111111111111111111111111111 0\tpackage.json";
@@ -281,6 +290,18 @@ async function writeCompleteEvidence(root: string) {
     }),
   )}\n`, "utf8");
   return { path, summary };
+}
+
+async function validBuildInputManifest(): Promise<Buffer> {
+  const inputs: Array<{ path: string; sha256: string }> = await Promise.all(
+    M5A_PROVIDER_SOURCE_ALLOWLIST.map(async (path: string) => ({
+      path,
+      sha256: sha256(await readFile(join(repositoryRoot, path))),
+    })),
+  );
+  inputs.sort((left, right) =>
+    Buffer.compare(Buffer.from(left.path), Buffer.from(right.path)));
+  return Buffer.from(JSON.stringify({ inputs, schemaVersion: 1 }), "utf8");
 }
 
 async function rewriteAttemptPolicy(
@@ -695,6 +716,30 @@ describe("M5A evidence audit", () => {
       "utf8",
     ));
     expect(generation.status).toBe("audited");
+  });
+
+  it("marks only the candidate local generation and never local/local", async () => {
+    const root = await mkdtemp(join(tmpdir(), "onepix-m5a-audited-root-"));
+    roots.push(root);
+    await writeCompleteEvidence(root);
+    const localRoot = join(
+      root,
+      "test-results",
+      "m5a",
+      candidate,
+      "local",
+    );
+    const generationPath = join(localRoot, "generation.json");
+    const nestedGenerationPath = join(localRoot, "local", "generation.json");
+    await mkdir(dirname(nestedGenerationPath), { recursive: true });
+    await writeFile(nestedGenerationPath, await readFile(generationPath));
+
+    await expect(markGenerationAudited(root, candidate)).resolves.toBeUndefined();
+
+    expect(JSON.parse(await readFile(generationPath, "utf8")).status).toBe("audited");
+    expect(JSON.parse(
+      await readFile(nestedGenerationPath, "utf8"),
+    ).status).toBe("repeat-passed");
   });
 
   it("accepts one fresh candidate-bound canonical record and exactly 20 unique attempts", async () => {
@@ -1313,5 +1358,77 @@ describe("M5A evidence audit", () => {
       local_status: "LOCAL_FAILED",
       trusted_evidence_status: "TRUSTED_EVIDENCE_BLOCKED",
     });
+  });
+
+  it("validates the exact build-input manifest before excluding it from the generic source scan", async () => {
+    const root = await mkdtemp(join(tmpdir(), "onepix-m5a-build-input-audit-"));
+    roots.push(root);
+    const outputRoot = join(root, "out");
+    const manifestPath = join(outputRoot, "main", "m5a-build-inputs.json");
+    await mkdir(dirname(manifestPath), { recursive: true });
+    await writeFile(
+      join(outputRoot, "main", "index.js"),
+      "export const production = true;\n",
+      "utf8",
+    );
+    const validManifest = await validBuildInputManifest();
+    expect(() => assertNoProviderTestMaterial(
+      "main/m5a-build-inputs.json",
+      validManifest,
+    )).toThrow(/forbidden provider test material/u);
+    await writeFile(manifestPath, validManifest);
+    await expect(validateM5APackageOutput(outputRoot)).resolves.toBe("pass");
+
+    const valid = JSON.parse(validManifest.toString("utf8")) as {
+      inputs: Array<{ path: string; sha256: string }>;
+      schemaVersion: number;
+    };
+    const ungovernedPath =
+      "packages/provider-adapters/src/json-dup-key-validator.d.ts";
+    const invalidManifests = [
+      {
+        ...valid,
+        unexpected: true,
+      },
+      {
+        ...valid,
+        inputs: [
+          { ...valid.inputs[0], path: "../outside.ts" },
+          ...valid.inputs.slice(1),
+        ],
+      },
+      {
+        ...valid,
+        inputs: [
+          { ...valid.inputs[0], sha256: "0".repeat(64) },
+          ...valid.inputs.slice(1),
+        ],
+      },
+      {
+        ...valid,
+        inputs: valid.inputs.slice(0, -1),
+      },
+      {
+        ...valid,
+        inputs: [
+          ...valid.inputs,
+          {
+            path: ungovernedPath,
+            sha256: sha256(await readFile(join(repositoryRoot, ungovernedPath))),
+          },
+        ].sort((left, right) =>
+          Buffer.compare(Buffer.from(left.path), Buffer.from(right.path))),
+      },
+    ];
+    for (const invalidManifest of invalidManifests) {
+      await writeFile(manifestPath, JSON.stringify(invalidManifest), "utf8");
+      await expect(validateM5APackageOutput(outputRoot)).resolves.toBe("invalid");
+    }
+
+    await writeFile(manifestPath, validManifest);
+    const wrongPath = join(outputRoot, "metadata", "m5a-build-inputs.json");
+    await mkdir(dirname(wrongPath), { recursive: true });
+    await writeFile(wrongPath, validManifest);
+    await expect(validateM5APackageOutput(outputRoot)).resolves.toBe("invalid");
   });
 });

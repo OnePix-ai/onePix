@@ -438,7 +438,7 @@ function inspectAsar(archivePath, packageRoot, failures) {
         validatePackagedMetadata(contents, archiveLabel);
       }
       if (requiredEntry === "out/main/m5a-build-inputs.json") {
-        validateBuildInputManifest(contents, archiveLabel);
+        validateM5ABuildInputManifest(contents, archiveLabel);
       }
     } catch (error) {
       failures.push(
@@ -495,7 +495,12 @@ function inspectAsar(archivePath, packageRoot, failures) {
   return unpackedFiles;
 }
 
-function validateBuildInputManifest(contents, archiveLabel) {
+export function validateM5ABuildInputManifest(
+  contents,
+  archiveLabel,
+  options = {},
+) {
+  const candidateRoot = resolve(options.repositoryRoot ?? repositoryRoot);
   let manifest;
   try {
     manifest = JSON.parse(contents.toString("utf8"));
@@ -535,8 +540,8 @@ function validateBuildInputManifest(contents, archiveLabel) {
     }
     previous = input.path;
     paths.add(input.path);
-    const candidatePath = resolve(repositoryRoot, input.path);
-    if (!candidatePath.startsWith(`${repositoryRoot}${sep}`)) {
+    const candidatePath = resolve(candidateRoot, input.path);
+    if (!candidatePath.startsWith(`${candidateRoot}${sep}`)) {
       throw new Error(`${archiveLabel}: M5A build-input manifest path escapes candidate root`);
     }
     const bytes = readFileSync(candidatePath);
