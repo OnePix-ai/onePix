@@ -11,6 +11,7 @@ import { createRequire, syncBuiltinESMExports } from "node:module";
 import { tmpdir } from "node:os";
 import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
+import { promisify } from "node:util";
 
 import { resolveInstalledToolingIdentity } from "./installed-tooling.mjs";
 
@@ -1391,7 +1392,12 @@ function patchChildProcesses(childProcess, context, originals) {
       guardedChildOptions(optionsSnapshot, context, boundary),
     );
   };
-  childProcess.execFile = function guardedExecFile(file, args, options, callback) {
+  const guardedExecFile = function guardedExecFile(
+    file,
+    args,
+    options,
+    callback,
+  ) {
     const boundary = "child_process.execFile";
     const hasArgs = Array.isArray(args);
     const activeArgs = hasArgs ? args : [];
@@ -1425,6 +1431,28 @@ function patchChildProcesses(childProcess, context, originals) {
       activeCallback,
     );
   };
+  Object.defineProperty(guardedExecFile, promisify.custom, {
+    value: (...args) => {
+      let child;
+      const promise = new Promise((resolvePromise, rejectPromise) => {
+        child = guardedExecFile(
+          ...args,
+          (error, stdout, stderr) => {
+            if (error) {
+              error.stdout = stdout;
+              error.stderr = stderr;
+              rejectPromise(error);
+              return;
+            }
+            resolvePromise({ stderr, stdout });
+          },
+        );
+      });
+      promise.child = child;
+      return promise;
+    },
+  });
+  childProcess.execFile = guardedExecFile;
   childProcess.execFileSync = function guardedExecFileSync(file, args, options) {
     const boundary = "child_process.execFileSync";
     const activeArgs = Array.isArray(args) ? args : [];

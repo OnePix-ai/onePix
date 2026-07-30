@@ -2397,7 +2397,7 @@ snapshots:
   }, 30_000);
 
   it.skipIf(process.platform !== "darwin")(
-    "allows only the read-only xattr query for exact provisioned media executables",
+    "preserves promisified xattr output while allowing only exact read-only queries",
     async () => {
       const root = await mkdtemp(join(tmpdir(), "onepix-m5a-xattr-policy-"));
       temporaryRoots.push(root);
@@ -2412,7 +2412,9 @@ snapshots:
       );
       await realpath(runtimePath);
       await writeFile(scriptPath, `
-        import { execFileSync } from "node:child_process";
+        import { execFile, execFileSync } from "node:child_process";
+        import { promisify } from "node:util";
+        const execFileAsync = promisify(execFile);
         const options = {
           encoding: "utf8",
           env: { LANG: "C", LC_ALL: "C" },
@@ -2421,9 +2423,20 @@ snapshots:
           timeout: 5000,
           windowsHide: true,
         };
+        const result = await execFileAsync(
+          "/usr/bin/xattr",
+          [${JSON.stringify(runtimePath)}],
+          options,
+        );
+        if (
+          typeof result.stdout !== "string" ||
+          typeof result.stderr !== "string"
+        ) {
+          process.exitCode = 70;
+        }
         execFileSync("/usr/bin/xattr", [${JSON.stringify(runtimePath)}], options);
         try {
-          execFileSync(
+          await execFileAsync(
             "/usr/bin/xattr",
             ["-l", ${JSON.stringify(runtimePath)}],
             options,
@@ -2432,6 +2445,18 @@ snapshots:
         } catch (error) {
           if (error.message !== "M5A child process denied") {
             process.exitCode = 72;
+          }
+        }
+        try {
+          execFileSync(
+            "/usr/bin/xattr",
+            ["-l", ${JSON.stringify(runtimePath)}],
+            options,
+          );
+          process.exitCode = 73;
+        } catch (error) {
+          if (error.message !== "M5A child process denied") {
+            process.exitCode = 74;
           }
         }
       `, "utf8");
@@ -2447,6 +2472,10 @@ snapshots:
       expect(records.filter((record: any) =>
         record.kind === "external" &&
         record.boundary === "child_process.execFileSync"
+      )).toHaveLength(1);
+      expect(records.filter((record: any) =>
+        record.kind === "external" &&
+        record.boundary === "child_process.execFile"
       )).toHaveLength(1);
     },
     30_000,
