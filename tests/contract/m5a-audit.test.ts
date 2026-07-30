@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import { cp, mkdir, mkdtemp, readFile, rm, symlink, writeFile } from "node:fs/promises";
+import { cp, mkdir, mkdtemp, readFile, realpath, rm, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 
@@ -639,7 +639,7 @@ describe("M5A evidence audit", () => {
       consoleSpy.mockRestore();
     }
 
-    expect(observedRepositoryRoot).toBe(repositoryRoot);
+    expect(observedRepositoryRoot).toBe(await realpath(repositoryRoot));
   });
 
   it("audits both dimensions from a downloaded trusted artifact bundle", async () => {

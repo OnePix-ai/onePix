@@ -38,6 +38,7 @@ import {
   createM5AExecutionContext,
   deepFreeze,
 } from "./m5a/execution-context.mjs";
+import { captureM5AGitSnapshot } from "./m5a/git-snapshot.mjs";
 
 const repositoryRootDefault = dirname(dirname(fileURLToPath(import.meta.url)));
 const toolchainPolicyScript = "scripts/m5a-toolchain-policy.mjs";
@@ -181,70 +182,15 @@ function spawnCapture(executable, args, options = {}) {
   });
 }
 
-function spawnGit(context, args) {
-  return new Promise((resolvePromise, reject) => {
-    const child = spawn(context.gitExecutable, [
-      "-C",
-      context.repositoryRoot,
-      ...args,
-    ], {
-      env: context.gitEnvironment,
-      shell: false,
-      stdio: ["ignore", "pipe", "pipe"],
-    });
-    const stdout = [];
-    const stderr = [];
-    child.stdout.on("data", (chunk) => stdout.push(Buffer.from(chunk)));
-    child.stderr.on("data", (chunk) => stderr.push(Buffer.from(chunk)));
-    child.once("error", reject);
-    child.once("exit", (code, signal) => {
-      if (signal !== null || code !== 0) {
-        reject(new Error(
-          Buffer.concat(stderr).toString("utf8") ||
-          `M5A Git command failed: ${args.join(" ")}`,
-        ));
-        return;
-      }
-      resolvePromise(Buffer.concat(stdout));
-    });
-  });
-}
-
 async function gitSnapshot(executionContext, dependencies) {
-  if (dependencies.git !== undefined) {
-    const candidate = await dependencies.git(["rev-parse", "HEAD"]);
-    const status = await dependencies.git([
-      "status",
-      "--porcelain",
-      "--untracked-files=no",
-    ]);
-    const indexBytes = Buffer.from(await dependencies.git(["ls-files", "-s"]));
-    return Object.freeze({
-      candidate,
-      dirty: status !== "",
-      indexBytes,
-      ...safeSnapshotIdentity(indexBytes),
-    });
-  }
-  const candidate = (await spawnGit(
-    executionContext,
-    ["rev-parse", "HEAD"],
-  )).toString("utf8").trim();
-  const status = await spawnGit(executionContext, [
-    "status",
-    "--porcelain=v1",
-    "-z",
-    "--untracked-files=no",
-  ]);
-  const indexBytes = await spawnGit(
-    executionContext,
-    ["ls-files", "-s", "-z"],
-  );
-  return Object.freeze({
-    candidate,
-    dirty: status.length !== 0,
-    indexBytes,
-    ...safeSnapshotIdentity(indexBytes),
+  const runGit = dependencies.git === undefined
+    ? dependencies.runGit
+    : async ({ args }) => Buffer.from(
+      await dependencies.git(args.slice(2)),
+    );
+  return captureM5AGitSnapshot(executionContext, {
+    ...(runGit === undefined ? {} : { runGit }),
+    untrackedFiles: "no",
   });
 }
 

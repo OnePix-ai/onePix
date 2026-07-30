@@ -989,6 +989,28 @@ jobs:
     await expect(readFile(stale, "utf8")).resolves.toBe("stale\n");
   });
 
+  it("captures the repeat candidate with the canonical tracked snapshot tuple", async () => {
+    const root = await mkdtemp(join(tmpdir(), "onepix-m5a-repeat-snapshot-"));
+    temporaryRoots.push(root);
+    const calls: string[][] = [];
+
+    await expect(runM5ARepeat({
+      evidenceRoot: root,
+      git: async (args: readonly string[]) => {
+        calls.push([...args]);
+        return cleanCandidateGit(args);
+      },
+      nonce: "sharedsnapshot",
+    })).rejects.toThrow("M5A repeat requires a completed canonical generation");
+
+    expect(calls).toEqual([
+      ["rev-parse", "HEAD"],
+      ["status", "--porcelain=v1", "-z", "--untracked-files=no"],
+      ["ls-files", "-s", "-z"],
+      ["rev-parse", "HEAD"],
+    ]);
+  });
+
   it("runs canonical and repeat in one fresh production-owned generation to LOCAL_PASS", async () => {
     const root = await mkdtemp(join(tmpdir(), "onepix-m5a-orchestration-"));
     temporaryRoots.push(root);

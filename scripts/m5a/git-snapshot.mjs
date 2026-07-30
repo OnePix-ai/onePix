@@ -44,6 +44,10 @@ function runGitBytes({ args, env, executable }) {
 
 export async function captureM5AGitSnapshot(context, dependencies = {}) {
   const runGit = dependencies.runGit ?? runGitBytes;
+  const untrackedFiles = dependencies.untrackedFiles ?? "all";
+  if (!["all", "no"].includes(untrackedFiles)) {
+    throw new TypeError("M5A Git snapshot untracked policy is invalid");
+  }
   const invoke = (args) => runGit({
     args: ["-C", context.repositoryRoot, ...args],
     env: context.gitEnvironment,
@@ -54,7 +58,7 @@ export async function captureM5AGitSnapshot(context, dependencies = {}) {
     "status",
     "--porcelain=v1",
     "-z",
-    "--untracked-files=all",
+    `--untracked-files=${untrackedFiles}`,
   ]);
   const indexBytes = Buffer.from(await invoke(["ls-files", "-s", "-z"]));
   const completedCandidate = exactCandidate(await invoke(["rev-parse", "HEAD"]));

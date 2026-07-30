@@ -1,4 +1,3 @@
-import { spawn } from "node:child_process";
 import { execFile } from "node:child_process";
 import { lstat, readFile, readdir } from "node:fs/promises";
 import {
@@ -31,10 +30,14 @@ import {
   transitionM5AGeneration,
 } from "./m5a/evidence-store.mjs";
 import {
+  captureM5ABootstrapSnapshot,
+  createM5AExecutionContext,
+} from "./m5a/execution-context.mjs";
+import { captureM5AGitSnapshot } from "./m5a/git-snapshot.mjs";
+import {
   M5A_CANONICAL_COMMANDS,
   canonicalCommandSetSha256,
   commandSha256,
-  safeSnapshotIdentity,
 } from "./run-m5a-canonical.mjs";
 import { readM5ACandidateToolchainPolicy } from "./m5a-toolchain-policy.mjs";
 
@@ -749,32 +752,6 @@ export function auditM5A(options = {}) {
   });
 }
 
-function gitValue(repositoryRoot, args) {
-  return new Promise((resolvePromise, reject) => {
-    const child = spawn("git", args, {
-      cwd: repositoryRoot,
-      env: process.env,
-      shell: false,
-      stdio: ["ignore", "pipe", "pipe"],
-    });
-    const stdout = [];
-    const stderr = [];
-    child.stdout.on("data", (chunk) => stdout.push(Buffer.from(chunk)));
-    child.stderr.on("data", (chunk) => stderr.push(Buffer.from(chunk)));
-    child.once("error", reject);
-    child.once("exit", (code, signal) => {
-      if (signal !== null || code !== 0) {
-        reject(new Error(
-          Buffer.concat(stderr).toString("utf8") ||
-          `git ${args.join(" ")} failed`,
-        ));
-        return;
-      }
-      resolvePromise(Buffer.concat(stdout).toString("utf8").trim());
-    });
-  });
-}
-
 export function parseM5AAuditArgs(args) {
   const options = { requireTrusted: false };
   for (let index = 0; index < args.length; index += 1) {
@@ -818,24 +795,31 @@ async function markGenerationAudited(evidenceRoot, candidate) {
 }
 
 export async function runM5AAudit(options = {}) {
-  const repositoryRoot = resolve(
+  const requestedRepositoryRoot = resolve(
     options.repositoryRoot ?? repositoryRootDefault,
   );
+  const executionContext = options.executionContext ??
+    await createM5AExecutionContext({
+      repositoryRoot: requestedRepositoryRoot,
+      snapshot: captureM5ABootstrapSnapshot(
+        options.runtime ?? process,
+      ),
+    }, options);
+  const repositoryRoot = executionContext.repositoryRoot;
   const trustedRoot = options.trustedRoot === undefined
     ? undefined
     : resolve(repositoryRoot, options.trustedRoot);
   const artifactRoot = resolve(
     options.evidenceRoot ?? trustedRoot ?? repositoryRoot,
   );
-  const git = options.git ?? ((args) => gitValue(repositoryRoot, args));
-  const candidate = await git(["rev-parse", "HEAD"]);
-  const dirty = await git([
-    "status",
-    "--porcelain",
-    "--untracked-files=no",
-  ]);
-  const indexBytes = await git(["ls-files", "-s"]);
-  const snapshot = safeSnapshotIdentity(Buffer.from(indexBytes));
+  const runGit = options.git === undefined
+    ? options.runGit
+    : async ({ args }) => Buffer.from(await options.git(args.slice(2)));
+  const snapshot = await captureM5AGitSnapshot(executionContext, {
+    ...(runGit === undefined ? {} : { runGit }),
+    untrackedFiles: "no",
+  });
+  const candidate = snapshot.candidate;
   const local = await validateM5AEvidence({
     candidate,
     evidenceRoot: artifactRoot,
@@ -862,7 +846,7 @@ export async function runM5AAudit(options = {}) {
       verifyAttestation: options.verifyAttestation,
     });
   const result = auditM5A({
-    candidateClean: isM5ACandidate(candidate) && dirty === "",
+    candidateClean: isM5ACandidate(candidate) && !snapshot.dirty,
     local,
     packageScan,
     trusted,

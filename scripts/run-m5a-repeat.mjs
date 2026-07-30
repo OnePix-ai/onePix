@@ -18,8 +18,13 @@ import {
   transitionM5AGeneration,
   writeM5AEvidenceAtomic,
 } from "./m5a/evidence-store.mjs";
+import {
+  captureM5ABootstrapSnapshot,
+  createM5AExecutionContext,
+} from "./m5a/execution-context.mjs";
+import { captureM5AGitSnapshot } from "./m5a/git-snapshot.mjs";
 import { acquireM5ARepeatClaim } from "./m5a/repeat-claim.mjs";
-import { safeSnapshotIdentity, validateM5ARunId } from "./run-m5a-canonical.mjs";
+import { validateM5ARunId } from "./run-m5a-canonical.mjs";
 
 const repositoryRootDefault = dirname(dirname(fileURLToPath(import.meta.url)));
 const candidatePattern = /^[a-f0-9]{40}$/u;
@@ -45,49 +50,20 @@ function spawnInherited(executable, args, cwd, env) {
   });
 }
 
-function gitValue(repositoryRoot, args) {
-  return new Promise((resolvePromise, reject) => {
-    const child = spawn("git", args, {
-      cwd: repositoryRoot,
-      env: process.env,
-      shell: false,
-      stdio: ["ignore", "pipe", "pipe"],
-    });
-    const stdout = [];
-    const stderr = [];
-    child.stdout.on("data", (chunk) => stdout.push(Buffer.from(chunk)));
-    child.stderr.on("data", (chunk) => stderr.push(Buffer.from(chunk)));
-    child.once("error", reject);
-    child.once("exit", (code, signal) => {
-      if (signal !== null || code !== 0) {
-        reject(new Error(
-          Buffer.concat(stderr).toString("utf8") ||
-          `git ${args.join(" ")} failed`,
-        ));
-        return;
-      }
-      resolvePromise(Buffer.concat(stdout).toString("utf8").trim());
-    });
+async function repeatSnapshot(executionContext, dependencies) {
+  const runGit = dependencies.git === undefined
+    ? dependencies.runGit
+    : async ({ args }) => Buffer.from(
+      await dependencies.git(args.slice(2)),
+    );
+  return captureM5AGitSnapshot(executionContext, {
+    ...(runGit === undefined ? {} : { runGit }),
+    untrackedFiles: "no",
   });
 }
 
-async function repeatSnapshot(git) {
-  const candidate = await git(["rev-parse", "HEAD"]);
-  const dirty = await git([
-    "status",
-    "--porcelain",
-    "--untracked-files=no",
-  ]);
-  const indexBytes = await git(["ls-files", "-s"]);
-  return {
-    candidate,
-    dirty: dirty !== "",
-    ...safeSnapshotIdentity(Buffer.from(indexBytes)),
-  };
-}
-
-async function requireIdentity(git, identity) {
-  const snapshot = await repeatSnapshot(git);
+async function requireIdentity(executionContext, dependencies, identity) {
+  const snapshot = await repeatSnapshot(executionContext, dependencies);
   if (
     snapshot.candidate !== identity.candidate ||
     snapshot.dirty ||
@@ -196,12 +172,18 @@ async function transitionFailed(store, identity, now) {
 }
 
 export async function runM5ARepeat(dependencies = {}) {
-  const repositoryRoot = resolve(
+  const requestedRepositoryRoot = resolve(
     dependencies.repositoryRoot ?? repositoryRootDefault,
   );
-  const git = dependencies.git ??
-    ((args) => gitValue(repositoryRoot, args));
-  const snapshot = await repeatSnapshot(git);
+  const executionContext = dependencies.executionContext ??
+    await createM5AExecutionContext({
+      repositoryRoot: requestedRepositoryRoot,
+      snapshot: captureM5ABootstrapSnapshot(
+        dependencies.runtime ?? process,
+      ),
+    }, dependencies);
+  const repositoryRoot = executionContext.repositoryRoot;
+  const snapshot = await repeatSnapshot(executionContext, dependencies);
   if (!candidatePattern.test(snapshot.candidate)) {
     throw new Error("M5A repeat candidate is not a full Git commit");
   }
@@ -278,16 +260,18 @@ export async function runM5ARepeat(dependencies = {}) {
     const attempts = [];
     const startedAt = now().toISOString();
     for (let attempt = 1; attempt <= M5A_REPEAT_ATTEMPTS; attempt += 1) {
-      await requireIdentity(git, generation);
+      await requireIdentity(executionContext, dependencies, generation);
       const runId =
         `repeat-${String(attempt).padStart(2, "0")}-${nonce}`;
       validateM5ARunId(runId);
       const context = Object.freeze({
         candidate: generation.candidate,
-        environment: dependencies.environment ?? process.env,
+        environment:
+          dependencies.environment ?? executionContext.environment,
         generationId: generation.generation_id,
         localRoot,
-        nodeExecutable: dependencies.nodeExecutable ?? process.execPath,
+        nodeExecutable:
+          dependencies.nodeExecutable ?? executionContext.nodeExecutable,
         nonce,
         repositoryRoot,
       });
@@ -295,7 +279,7 @@ export async function runM5ARepeat(dependencies = {}) {
         dependencies.runCanonical?.(attempt, context) ??
         defaultRunCanonical(attempt, context)
       );
-      await requireIdentity(git, generation);
+      await requireIdentity(executionContext, dependencies, generation);
       const path =
         `attempt-${String(attempt).padStart(2, "0")}.json`;
       const bytes = await store.readRegularBounded(path);
@@ -351,14 +335,14 @@ export async function runM5ARepeat(dependencies = {}) {
       startedAt,
       status: "PASS",
     });
-    await requireIdentity(git, generation);
+    await requireIdentity(executionContext, dependencies, generation);
     await writeM5AEvidenceAtomic(store, "repeat-summary.json", summary);
     await transitionM5AGeneration(store, generation, {
       ...generation,
       status: "repeat-passed",
       updated_at: summary.completedAt,
     });
-    await requireIdentity(git, generation);
+    await requireIdentity(executionContext, dependencies, generation);
     return summary;
   } catch (error) {
     failure = error;
