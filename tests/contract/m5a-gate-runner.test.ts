@@ -4,7 +4,7 @@ import { createRequire } from "node:module";
 import { chmod, mkdir, mkdtemp, readFile, realpath, rename, rm, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
-import { pathToFileURL } from "node:url";
+import { fileURLToPath, pathToFileURL } from "node:url";
 import { promisify } from "node:util";
 
 import { afterEach, describe, expect, it, vi } from "vitest";
@@ -34,6 +34,7 @@ import baseVitestConfig from "../../vitest.config.js";
 import m5aCoverageConfig from "../../vitest.m5a-coverage.config.js";
 
 const execFileAsync = promisify(execFile);
+const repositoryRoot = dirname(dirname(dirname(fileURLToPath(import.meta.url))));
 const temporaryRoots: string[] = [];
 
 const expectedTests = [
@@ -2394,6 +2395,62 @@ snapshots:
       record.kind === "external" &&
       record.boundary.startsWith("child_process."))).toHaveLength(14);
   }, 30_000);
+
+  it.skipIf(process.platform !== "darwin")(
+    "allows only the read-only xattr query for exact provisioned media executables",
+    async () => {
+      const root = await mkdtemp(join(tmpdir(), "onepix-m5a-xattr-policy-"));
+      temporaryRoots.push(root);
+      const auditPath = join(root, "audit.jsonl");
+      const scriptPath = join(root, "xattr-policy.mjs");
+      const runtimePath = join(
+        repositoryRoot,
+        ".cache",
+        "ffmpeg",
+        `darwin-${process.arch}`,
+        "ffmpeg",
+      );
+      await realpath(runtimePath);
+      await writeFile(scriptPath, `
+        import { execFileSync } from "node:child_process";
+        const options = {
+          encoding: "utf8",
+          env: { LANG: "C", LC_ALL: "C" },
+          maxBuffer: 4096,
+          shell: false,
+          timeout: 5000,
+          windowsHide: true,
+        };
+        execFileSync("/usr/bin/xattr", [${JSON.stringify(runtimePath)}], options);
+        try {
+          execFileSync(
+            "/usr/bin/xattr",
+            ["-l", ${JSON.stringify(runtimePath)}],
+            options,
+          );
+          process.exitCode = 71;
+        } catch (error) {
+          if (error.message !== "M5A child process denied") {
+            process.exitCode = 72;
+          }
+        }
+      `, "utf8");
+
+      await execFileAsync(process.execPath, [scriptPath], {
+        env: createM5ANetworkEnvironment({
+          auditPath,
+          baseEnv: process.env,
+          session: "session-xattr-policy",
+        }),
+      });
+      const records = await readM5ANetworkAudit(auditPath);
+      expect(records.filter((record: any) =>
+        record.kind === "external" &&
+        record.boundary === "child_process.execFileSync"
+      )).toHaveLength(1);
+    },
+    30_000,
+  );
 
 
   it("denies Node and Electron pre-entry hooks through every child API", async () => {

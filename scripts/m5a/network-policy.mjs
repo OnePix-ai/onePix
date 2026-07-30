@@ -31,6 +31,7 @@ const M5A_NETWORK_PARENT_SESSION_ENV = "ONEPIX_M5A_NETWORK_PARENT_SESSION";
 const M5A_ALLOWED_EXECUTABLES_ENV = "ONEPIX_M5A_ALLOWED_EXECUTABLES";
 const M5A_ALLOWED_NODE_ENTRYPOINTS_ENV =
   "ONEPIX_M5A_ALLOWED_NODE_ENTRYPOINTS";
+const xattrExecutablePath = "/usr/bin/xattr";
 const guardPath = fileURLToPath(
   new URL("../m5a-network-guard.mjs", import.meta.url),
 );
@@ -345,6 +346,9 @@ function defaultAllowedExecutables(additional = []) {
     ...additional,
     ...installedEsbuildExecutables().keys(),
   ];
+  if (process.platform === "darwin") {
+    candidates.push(xattrExecutablePath);
+  }
   try {
     candidates.push(lockedElectronExecutable());
   } catch {
@@ -470,6 +474,33 @@ function authorizeEsbuildArguments(
   }
 }
 
+function authorizeXattrArguments(context, boundary, args) {
+  const approvedTargets = new Set(
+    ["darwin-x64", "darwin-arm64"].flatMap((target) =>
+      ["ffmpeg", "ffprobe"].map((executable) =>
+        join(repositoryRoot, ".cache", "ffmpeg", target, executable))),
+  );
+  const target = typeof args?.[0] === "string"
+    ? resolve(args[0])
+    : undefined;
+  let metadata;
+  try {
+    metadata = target === undefined ? undefined : lstatSync(target);
+  } catch {
+    metadata = undefined;
+  }
+  if (
+    process.platform !== "darwin" ||
+    args.length !== 1 ||
+    !approvedTargets.has(target) ||
+    metadata === undefined ||
+    !metadata.isFile() ||
+    metadata.isSymbolicLink()
+  ) {
+    denyChild(context, boundary, "<xattr arguments>");
+  }
+}
+
 function authorizeChildExecutable(
   context,
   boundary,
@@ -525,6 +556,13 @@ function authorizeChildExecutable(
   }
   if (context.esbuildExecutables.has(resolved)) {
     authorizeEsbuildArguments(context, boundary, resolved, nodeArgs);
+    return;
+  }
+  if (
+    process.platform === "darwin" &&
+    resolved === exactExecutable(xattrExecutablePath)
+  ) {
+    authorizeXattrArguments(context, boundary, nodeArgs);
     return;
   }
   denyChild(context, boundary, command);

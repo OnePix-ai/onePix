@@ -487,6 +487,16 @@ describe("desktop package configuration", () => {
     expect(contract.steps.find((step) => step.name === "M5A repeat")?.run)
       .toBe("pnpm test:m5a:repeat");
     expect(
+      contract.steps.find((step) => step.name === "Provision target FFmpeg"),
+    ).toMatchObject({
+      run: "pnpm ffmpeg:provision -- --target darwin-x64",
+    });
+    expect(
+      contract.steps.find((step) => step.name === "Verify target media runtime"),
+    ).toMatchObject({
+      run: "pnpm ffmpeg:verify -- --target darwin-x64",
+    });
+    expect(
       contract.steps
         .filter((step) => step.name?.startsWith("Attest M5A"))
         .map((step) => step.with?.["subject-path"]),
