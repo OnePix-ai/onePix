@@ -25,6 +25,7 @@ import {
   sha256,
 } from "./m5a/evidence-schema.mjs";
 import {
+  M5A_EVIDENCE_MAXIMUM_DEPTH,
   createM5AEvidenceStore,
   readM5AEvidenceRecord,
   transitionM5AGeneration,
@@ -83,7 +84,7 @@ function candidateLockfileSha256(source, policy) {
     : sha256(policy.pnpmLockBlob);
 }
 
-async function collectEvidenceTree(root) {
+export async function collectM5AEvidenceTree(root) {
   const rootBefore = await lstat(root);
   if (rootBefore.isSymbolicLink() || !rootBefore.isDirectory()) {
     throw new Error("M5A evidence root is invalid");
@@ -91,7 +92,7 @@ async function collectEvidenceTree(root) {
   const files = [];
   const directories = [];
   let totalBytes = 0;
-  const visit = async (directory, prefix = "") => {
+  const visit = async (directory, prefix = "", depth = 0) => {
     const entries = await readdir(directory, { withFileTypes: true });
     entries.sort((left, right) =>
       Buffer.compare(Buffer.from(left.name), Buffer.from(right.name)));
@@ -106,7 +107,13 @@ async function collectEvidenceTree(root) {
         : `${prefix}/${entry.name}`;
       if (metadata.isDirectory()) {
         directories.push(relativePath);
-        await visit(path, relativePath);
+        if (
+          files.length + directories.length > maximumFiles ||
+          depth + 1 > M5A_EVIDENCE_MAXIMUM_DEPTH
+        ) {
+          throw new Error("M5A evidence set exceeds bounds");
+        }
+        await visit(path, relativePath, depth + 1);
       } else if (
         metadata.isFile() &&
         metadata.size > 0 &&
@@ -330,7 +337,7 @@ export async function validateM5AEvidence(options) {
       throw new Error("M5A evidence root is invalid");
     }
     const store = await createM5AEvidenceStore(localRoot);
-    const tree = await collectEvidenceTree(localRoot);
+    const tree = await collectM5AEvidenceTree(localRoot);
     const files = tree.files.map((file) => ({
       ...file,
       relativePath: [

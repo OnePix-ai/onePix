@@ -19,6 +19,7 @@ import { M5A_CANONICAL_COMMANDS, canonicalCommandSetSha256 } from "../../scripts
 
 const {
   auditM5A,
+  collectM5AEvidenceTree,
   markGenerationAudited,
   runM5AAudit,
   validateM5AEvidence: validateM5AEvidenceRaw,
@@ -762,6 +763,32 @@ describe("M5A evidence audit", () => {
       local_status: "LOCAL_PASS",
       trusted_evidence_status: "TRUSTED_EVIDENCE_BLOCKED",
     });
+  });
+
+  it.each([
+    ["more than 512 empty directories", "entries"],
+    ["more than 64 nested directories", "depth"],
+  ])("bounds evidence traversal before descending into %s", async (_name, shape) => {
+    const root = await mkdtemp(join(tmpdir(), "onepix-m5a-audit-bounds-"));
+    roots.push(root);
+    if (shape === "entries") {
+      await Promise.all(Array.from(
+        { length: 513 },
+        (_value, index) => mkdir(
+          join(root, `entry-${index.toString().padStart(3, "0")}`),
+        ),
+      ));
+      await symlink(root, join(root, "entry-512", "nested-link"), "dir");
+    } else {
+      let current = root;
+      for (let depth = 1; depth <= 65; depth += 1) {
+        current = join(current, `d${depth}`);
+        await mkdir(current);
+      }
+    }
+
+    await expect(collectM5AEvidenceTree(root))
+      .rejects.toThrow("M5A evidence set exceeds bounds");
   });
 
   it.each([

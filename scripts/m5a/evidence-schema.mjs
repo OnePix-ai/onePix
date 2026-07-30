@@ -29,6 +29,10 @@ const localRunPattern = /^[a-z][a-z0-9]*(?:-[a-z0-9]+){1,7}$/u;
 const decimalPattern = /^[1-9][0-9]{0,19}$/u;
 const versionPattern =
   /^(?:v)?[0-9]+\.[0-9]+\.[0-9]+(?:-[A-Za-z0-9.-]+)?$/u;
+const maximumLocalRunLength = 96;
+const maximumRepositoryLength = 256;
+const maximumVersionLength = 64;
+const maximumWorkflowRefLength = 512;
 const identityKeys = Object.freeze([
   "candidate",
   "command_set_sha256",
@@ -64,6 +68,34 @@ function boundedString(value, maximum = 4_096, minimum = 1) {
     value.length >= minimum &&
     value.length <= maximum &&
     !value.includes("\0");
+}
+
+function boundedPattern(value, pattern, maximum) {
+  return boundedString(value, maximum) && pattern.test(value);
+}
+
+function exactCandidate(value) {
+  return boundedPattern(value, candidatePattern, 40);
+}
+
+function exactDecimal(value) {
+  return boundedPattern(value, decimalPattern, 20);
+}
+
+function exactGenerationId(value) {
+  return boundedPattern(value, generationPattern, 51);
+}
+
+function exactLocalRunId(value) {
+  return boundedPattern(value, localRunPattern, maximumLocalRunLength);
+}
+
+function exactSha256(value) {
+  return boundedPattern(value, sha256Pattern, 64);
+}
+
+function exactVersion(value) {
+  return boundedPattern(value, versionPattern, maximumVersionLength);
 }
 
 function exactIsoTimestamp(value) {
@@ -169,15 +201,16 @@ function extractIdentity(value) {
 export function parseM5AIdentity(value) {
   if (
     !hasExactKeys(value, identityKeys) ||
-    !candidatePattern.test(value.candidate) ||
-    !sha256Pattern.test(value.command_set_sha256) ||
-    !generationPattern.test(value.generation_id) ||
-    !sha256Pattern.test(value.lockfile_sha256) ||
-    !sha256Pattern.test(value.safe_snapshot_sha256) ||
+    !exactCandidate(value.candidate) ||
+    !exactSha256(value.command_set_sha256) ||
+    !exactGenerationId(value.generation_id) ||
+    !exactSha256(value.lockfile_sha256) ||
+    !exactSha256(value.safe_snapshot_sha256) ||
+    !boundedString(value.safe_snapshot_id, 82) ||
     value.safe_snapshot_id !==
       `m5a_safe_snapshot_${value.safe_snapshot_sha256}` ||
     value.schema_version !== M5A_EVIDENCE_SCHEMA_VERSION ||
-    !sha256Pattern.test(value.toolchain_policy_sha256) ||
+    !exactSha256(value.toolchain_policy_sha256) ||
     value.trust_scope !== M5A_LOCAL_TRUST_SCOPE
   ) {
     invalid("evidence identity");
@@ -215,19 +248,19 @@ function exactToolchainPolicy(value, identity) {
   ];
   if (
     !hasExactKeys(value, keys) ||
-    !candidatePattern.test(value.actionSetupSha) ||
+    !exactCandidate(value.actionSetupSha) ||
     value.candidate !== identity.candidate ||
     value.kind !== "m5a-repository-toolchain-policy" ||
-    !candidatePattern.test(value.packageJsonBlob) ||
-    !candidatePattern.test(value.pnpmLockBlob) ||
-    !candidatePattern.test(value.policyManifestBlob) ||
-    !sha256Pattern.test(value.policySourceSha256) ||
-    !versionPattern.test(value.pnpmVersion) ||
+    !exactCandidate(value.packageJsonBlob) ||
+    !exactCandidate(value.pnpmLockBlob) ||
+    !exactCandidate(value.policyManifestBlob) ||
+    !exactSha256(value.policySourceSha256) ||
+    !exactVersion(value.pnpmVersion) ||
     value.schemaVersion !== 2 ||
     !Number.isSafeInteger(value.workflowSetupCount) ||
     value.workflowSetupCount < 1 ||
     value.workflowSetupCount > 64 ||
-    !sha256Pattern.test(value.workflowTreeSha256) ||
+    !exactSha256(value.workflowTreeSha256) ||
     sha256(canonicalJson(value)) !== identity.toolchain_policy_sha256
   ) {
     invalid("toolchain policy evidence");
@@ -262,7 +295,7 @@ function parseCommand(value) {
   if (
     !hasExactKeys(value, keys) ||
     !parseBoundedArgs(value.args) ||
-    !sha256Pattern.test(value.commandSha256) ||
+    !exactSha256(value.commandSha256) ||
     !validInterval(value.startedAt, value.completedAt) ||
     !boundedString(value.executable, 512) ||
     value.exitCode !== 0 ||
@@ -273,7 +306,7 @@ function parseCommand(value) {
     !Number.isSafeInteger(value.nestedSessions) ||
     value.nestedSessions < 0 ||
     value.nestedSessions > 1_000 ||
-    !sha256Pattern.test(value.outputSha256)
+    !exactSha256(value.outputSha256)
   ) {
     invalid("command evidence");
   }
@@ -284,7 +317,7 @@ function parseEvidenceBinding(value) {
   if (
     !hasExactKeys(value, ["path", "sha256"]) ||
     !relativeEvidencePath(value.path) ||
-    !sha256Pattern.test(value.sha256)
+    !exactSha256(value.sha256)
   ) {
     invalid("output evidence binding");
   }
@@ -312,7 +345,7 @@ function parseVersionProbe(value, policy) {
     !hasExactKeys(value, keys) ||
     value.actionSetupSha !== policy.actionSetupSha ||
     !parseBoundedArgs(value.args) ||
-    !sha256Pattern.test(value.commandSha256) ||
+    !exactSha256(value.commandSha256) ||
     !validInterval(value.startedAt, value.completedAt) ||
     value.executable !== "node" ||
     value.exitCode !== 0 ||
@@ -322,7 +355,7 @@ function parseVersionProbe(value, policy) {
     value.loopbackConnections < 0 ||
     !Number.isSafeInteger(value.nestedSessions) ||
     value.nestedSessions < 0 ||
-    !sha256Pattern.test(value.outputSha256) ||
+    !exactSha256(value.outputSha256) ||
     value.policySourceSha256 !== policy.policySourceSha256 ||
     value.workflowSetupCount !== policy.workflowSetupCount
   ) {
@@ -364,12 +397,11 @@ function parseRunRecord(value, attempt) {
     value.evidence.length !== 7 ||
     !validInterval(value.startedAt, value.completedAt) ||
     value.dirty !== false ||
-    !versionPattern.test(value.nodeVersion) ||
+    !exactVersion(value.nodeVersion) ||
     !boundedString(value.platform, 64) ||
-    !versionPattern.test(value.pnpmVersion) ||
+    !exactVersion(value.pnpmVersion) ||
     value.pnpmVersionSource !== "repository-policy" ||
-    !localRunPattern.test(value.runId) ||
-    value.runId.length > 96 ||
+    !exactLocalRunId(value.runId) ||
     value.status !== "PASS" ||
     (
       attempt &&
@@ -418,12 +450,12 @@ function parseAttemptSummary(value) {
     !Number.isSafeInteger(value.attempt) ||
     value.attempt < 1 ||
     value.attempt > 20 ||
-    !candidatePattern.test(value.candidate) ||
+    !exactCandidate(value.candidate) ||
     !Array.isArray(value.commandOutputHashes) ||
     value.commandOutputHashes.length !== 7 ||
-    value.commandOutputHashes.some((digest) => !sha256Pattern.test(digest)) ||
-    !sha256Pattern.test(value.evidenceSha256) ||
-    !localRunPattern.test(value.runId) ||
+    value.commandOutputHashes.some((digest) => !exactSha256(digest)) ||
+    !exactSha256(value.evidenceSha256) ||
+    !exactLocalRunId(value.runId) ||
     value.status !== "PASS"
   ) {
     invalid("repeat attempt summary");
@@ -443,7 +475,7 @@ export function parseM5ARepeatSummaryRecord(value) {
   const identity = parseIdentityFromRecord(value);
   if (
     !hasExactKeys(value, keys) ||
-    !sha256Pattern.test(value.attemptSetSha256) ||
+    !exactSha256(value.attemptSetSha256) ||
     !Array.isArray(value.attempts) ||
     value.attempts.length !== 20 ||
     !validInterval(value.startedAt, value.completedAt) ||
@@ -537,7 +569,10 @@ export function parseM5ATrustedRecord(value) {
   ];
   const workflowPattern =
     /^([A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+)\/\.github\/workflows\/desktop-build\.yml@([^\0\s]{1,256})$/u;
-  const workflow = typeof value?.workflow_ref === "string"
+  const workflow = boundedString(
+    value?.workflow_ref,
+    maximumWorkflowRefLength,
+  )
     ? workflowPattern.exec(value.workflow_ref)
     : null;
   const runtimeTargetValid = value?.lane === "contract"
@@ -547,19 +582,20 @@ export function parseM5ATrustedRecord(value) {
       value.platform === value.runtime_target;
   if (
     !hasExactKeys(value, keys) ||
-    !candidatePattern.test(value.candidate) ||
+    !exactCandidate(value.candidate) ||
     !exactIsoTimestamp(value.created_at) ||
     !boundedString(value.job, 256) ||
     !["contract", "package"].includes(value.lane) ||
     !runtimeTargetValid ||
     workflow === null ||
+    !boundedString(value.repository, maximumRepositoryLength) ||
     value.repository !== workflow[1] ||
-    !decimalPattern.test(value.run_attempt) ||
-    !decimalPattern.test(value.run_id) ||
+    !exactDecimal(value.run_attempt) ||
+    !exactDecimal(value.run_id) ||
     value.schema_version !== M5A_EVIDENCE_SCHEMA_VERSION ||
     value.status !== "PASS" ||
     !relativeEvidencePath(value.subject_path) ||
-    !sha256Pattern.test(value.subject_sha256) ||
+    !exactSha256(value.subject_sha256) ||
     value.trust_scope !== M5A_TRUSTED_TRUST_SCOPE
   ) {
     invalid("trusted evidence record");
@@ -568,11 +604,11 @@ export function parseM5ATrustedRecord(value) {
 }
 
 export function isM5ACandidate(value) {
-  return typeof value === "string" && candidatePattern.test(value);
+  return exactCandidate(value);
 }
 
 export function isM5ASha256(value) {
-  return typeof value === "string" && sha256Pattern.test(value);
+  return exactSha256(value);
 }
 
 export function isM5ATimestamp(value) {

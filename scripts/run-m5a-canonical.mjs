@@ -1,6 +1,6 @@
 import { spawn } from "node:child_process";
 import { randomUUID } from "node:crypto";
-import { mkdir } from "node:fs/promises";
+import { mkdir, realpath } from "node:fs/promises";
 import { arch as hostArchitecture, platform as hostPlatform } from "node:os";
 import {
   basename,
@@ -404,10 +404,11 @@ export async function runM5ACanonical(options = {}, dependencies = {}) {
   }
   const clock = dependencies.clock ?? { now: () => new Date() };
   const context = await createCanonicalContext(options, dependencies);
-  const evidenceRoot = resolve(
+  const requestedEvidenceRoot = resolve(
     options.evidenceRoot ?? dependencies.evidenceRoot ??
       context.repositoryRoot,
   );
+  const evidenceRoot = await realpath(requestedEvidenceRoot);
   const prefix = [
     "test-results",
     "m5a",
@@ -416,7 +417,7 @@ export async function runM5ACanonical(options = {}, dependencies = {}) {
   ].join("/");
   const localRoot = containedPath(evidenceRoot, ...prefix.split("/"));
   const store = repeatAttempt === undefined
-    ? await resetM5AEvidenceRoot(localRoot)
+    ? await resetM5AEvidenceRoot(localRoot, evidenceRoot)
     : await createM5AEvidenceStore(localRoot);
   let generation;
   if (repeatAttempt === undefined) {
@@ -702,8 +703,10 @@ export async function assertM5AEvidencePaths(evidenceRoot, localRoot) {
   await createM5AEvidenceStore(resolve(localRoot));
 }
 
-export async function resetEvidenceGeneration(_evidenceRoot, localRoot) {
-  await resetM5AEvidenceRoot(resolve(localRoot));
+export async function resetEvidenceGeneration(evidenceRoot, localRoot) {
+  const trustedRoot = await realpath(resolve(evidenceRoot));
+  containedPath(trustedRoot, relative(trustedRoot, resolve(localRoot)));
+  await resetM5AEvidenceRoot(resolve(localRoot), trustedRoot);
 }
 
 export async function writeJsonAtomic(path, value) {

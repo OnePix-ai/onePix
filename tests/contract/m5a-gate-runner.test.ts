@@ -920,6 +920,61 @@ jobs:
     await expect(readFile(join(target, "keep.txt"), "utf8")).resolves.toBe("keep\n");
   });
 
+  it.each(["test-results", "candidate-directory"] as const)(
+    "rejects a statically symlinked canonical %s ancestor before recursive reset",
+    async (replaced) => {
+      const root = await mkdtemp(join(tmpdir(), "onepix-m5a-reset-link-"));
+      const outside = await mkdtemp(join(tmpdir(), "onepix-m5a-reset-target-"));
+      temporaryRoots.push(root, outside);
+      const candidate = "a".repeat(40);
+      let attackedLocalRoot;
+      if (replaced === "test-results") {
+        attackedLocalRoot = join(outside, "m5a", candidate, "local");
+        await symlink(outside, join(root, "test-results"), "dir");
+      } else {
+        const candidateParent = join(root, "test-results", "m5a");
+        await mkdir(candidateParent, { recursive: true });
+        attackedLocalRoot = join(outside, "local");
+        await symlink(
+          outside,
+          join(candidateParent, candidate),
+          "dir",
+        );
+      }
+      await mkdir(attackedLocalRoot, { recursive: true });
+      const sentinel = join(attackedLocalRoot, "keep.txt");
+      await writeFile(sentinel, "keep\n", "utf8");
+
+      await expect(runM5ACanonical({
+        evidenceRoot: root,
+        runId: "canonical-reset-ancestor",
+      }, {
+        ...candidateToolchainDependency,
+        auditRecords: [{
+          kind: "ready",
+          pid: 1,
+          session: "session-reset-ancestor",
+        }],
+        execute: async (_executable: string, args: readonly string[]) => ({
+          exitCode: 0,
+          output: args[0]?.endsWith("m5a-toolchain-policy.mjs")
+            ? repositoryToolchainPolicyOutput()
+            : "ok\n",
+        }),
+        git: async (args: readonly string[]) => cleanCandidateGit(args),
+        runNetworkAudit: async (run: any, context: any) => ({
+          audit: auditSummary(
+            context.kind === "command" && context.commandIndex < 2 ? 1 : 0,
+          ),
+          value: await run({}),
+        }),
+      })).rejects.toThrow(
+        "M5A evidence path cannot contain symbolic links",
+      );
+      await expect(readFile(sentinel, "utf8")).resolves.toBe("keep\n");
+    },
+  );
+
   it.each(["local", "runs"] as const)(
     "rejects a statically replaced repeat %s root before reading or writing generation evidence",
     async (replaced) => {

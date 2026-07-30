@@ -31,6 +31,7 @@ import {
 const defaultMaximumFileBytes = 16 * 1_024 * 1_024;
 const defaultMaximumFiles = 512;
 const defaultMaximumTotalBytes = 64 * 1_024 * 1_024;
+export const M5A_EVIDENCE_MAXIMUM_DEPTH = 64;
 
 function invalidPath() {
   throw new TypeError("M5A evidence path is invalid");
@@ -94,6 +95,12 @@ function isNotFound(error) {
     error.code === "ENOENT";
 }
 
+function isAlreadyExists(error) {
+  return error !== null &&
+    typeof error === "object" &&
+    error.code === "EEXIST";
+}
+
 async function identifyExisting(path) {
   return identity(await lstat(path));
 }
@@ -134,6 +141,34 @@ async function assertPathComponents(root, target, identifyPath) {
   return rootIdentity;
 }
 
+async function assertResetPathComponents(root, target) {
+  const child = relative(root, target);
+  if (
+    child === "" ||
+    child === ".." ||
+    child.startsWith(`..${sep}`) ||
+    isAbsolute(child)
+  ) {
+    invalidPath();
+  }
+  const rootMetadata = await lstat(root);
+  if (rootMetadata.isSymbolicLink()) symbolicLinkPath();
+  if (!rootMetadata.isDirectory()) invalidPath();
+  let current = root;
+  for (const segment of child.split(sep).filter(Boolean)) {
+    current = join(current, segment);
+    let metadata;
+    try {
+      metadata = await lstat(current);
+    } catch (error) {
+      if (isNotFound(error)) return;
+      throw error;
+    }
+    if (metadata.isSymbolicLink()) symbolicLinkPath();
+    if (!metadata.isDirectory()) invalidPath();
+  }
+}
+
 async function removeOwnedTemporary(path, expected, api) {
   if (expected === undefined) return;
   let current;
@@ -165,6 +200,49 @@ export async function createM5AEvidenceStore(root, dependencies = {}) {
   const rootIdentity = await assertDirectory(absoluteRoot, identifyExisting);
 
   const resolvePath = (value) => relativePath(absoluteRoot, value);
+
+  const withGenerationTransitionLock = async (operation) => {
+    if (typeof operation !== "function") invalidPath();
+    const lockPath = resolvePath(".generation-transition.lock");
+    await assertPathComponents(
+      absoluteRoot,
+      lockPath,
+      api.identifyPath,
+    );
+    const currentRoot = await api.identifyPath(
+      absoluteRoot,
+      identifyExisting,
+    );
+    if (!sameIdentity(currentRoot, rootIdentity)) {
+      throw new Error("M5A evidence path identity changed");
+    }
+    let acquired = false;
+    let handle;
+    let lockIdentity;
+    try {
+      handle = await api.open(lockPath, "wx", 0o600);
+      acquired = true;
+      lockIdentity = await api.identifyPath(lockPath, identifyExisting);
+      if (lockIdentity.type !== "file") invalidPath();
+      await handle.writeFile(`${randomUUID()}\n`);
+      await handle.sync();
+      return await operation();
+    } catch (error) {
+      if (!acquired && isAlreadyExists(error)) {
+        throw new Error("M5A evidence generation transition is locked");
+      }
+      throw error;
+    } finally {
+      if (handle !== undefined) {
+        try {
+          await handle.close();
+        } catch {
+          // The transition result remains authoritative.
+        }
+      }
+      await removeOwnedTemporary(lockPath, lockIdentity, api);
+    }
+  };
 
   const writeAtomic = async (value, bytes) => {
     const target = resolvePath(value);
@@ -288,22 +366,32 @@ export async function createM5AEvidenceStore(root, dependencies = {}) {
 
   const listRegularFilesBounded = async (options = {}) => {
     const maximumFiles = options.maximumFiles ?? defaultMaximumFiles;
+    const maximumDepth =
+      options.maximumDepth ?? M5A_EVIDENCE_MAXIMUM_DEPTH;
     const maximumTotalBytes =
       options.maximumTotalBytes ?? defaultMaximumTotalBytes;
     const files = [];
+    let entriesVisited = 0;
     let totalBytes = 0;
-    const visit = async (directory, prefix = "") => {
+    const visit = async (directory, prefix = "", depth = 0) => {
       const entries = await api.readdir(directory, { withFileTypes: true });
       entries.sort((left, right) =>
         Buffer.compare(Buffer.from(left.name), Buffer.from(right.name)));
       for (const entry of entries) {
+        entriesVisited += 1;
+        if (entriesVisited > maximumFiles) {
+          throw new RangeError("M5A evidence set exceeds bounds");
+        }
         const path = join(directory, entry.name);
         const entryIdentity = await api.identifyPath(path, identifyExisting);
         const entryPath = prefix === ""
           ? entry.name
           : `${prefix}/${entry.name}`;
         if (entryIdentity.type === "directory") {
-          await visit(path, entryPath);
+          if (depth + 1 > maximumDepth) {
+            throw new RangeError("M5A evidence set exceeds bounds");
+          }
+          await visit(path, entryPath, depth + 1);
           continue;
         }
         if (entryIdentity.type === "symlink") symbolicLinkPath();
@@ -321,7 +409,6 @@ export async function createM5AEvidenceStore(root, dependencies = {}) {
           relativePath: entryPath,
         }));
         if (
-          files.length > maximumFiles ||
           totalBytes > maximumTotalBytes
         ) {
           throw new RangeError("M5A evidence set exceeds bounds");
@@ -336,6 +423,7 @@ export async function createM5AEvidenceStore(root, dependencies = {}) {
     listRegularFilesBounded,
     readRegularBounded,
     root: absoluteRoot,
+    withGenerationTransitionLock,
     writeAtomic,
   });
 }
@@ -356,19 +444,26 @@ export async function readM5AEvidenceRecord(
 }
 
 export async function transitionM5AGeneration(store, expected, next) {
-  const current = await readM5AEvidenceRecord(
-    store,
-    "generation.json",
-    parseM5AGenerationRecord,
-  );
-  assertM5AExpectedGeneration(current, expected);
-  const validated = assertM5AGenerationTransition(current, next);
-  await writeM5AEvidenceAtomic(store, "generation.json", validated);
-  return validated;
+  return store.withGenerationTransitionLock(async () => {
+    const current = await readM5AEvidenceRecord(
+      store,
+      "generation.json",
+      parseM5AGenerationRecord,
+    );
+    assertM5AExpectedGeneration(current, expected);
+    const validated = assertM5AGenerationTransition(current, next);
+    await writeM5AEvidenceAtomic(store, "generation.json", validated);
+    return validated;
+  });
 }
 
-export async function resetM5AEvidenceRoot(root) {
+export async function resetM5AEvidenceRoot(root, trustedRoot) {
   const absoluteRoot = resolve(root);
+  if (typeof trustedRoot !== "string" || !isAbsolute(trustedRoot)) {
+    invalidPath();
+  }
+  const absoluteTrustedRoot = resolve(trustedRoot);
+  await assertResetPathComponents(absoluteTrustedRoot, absoluteRoot);
   let metadata;
   try {
     metadata = await lstat(absoluteRoot);
@@ -380,7 +475,7 @@ export async function resetM5AEvidenceRoot(root) {
     if (!metadata.isDirectory()) invalidPath();
     let entriesVisited = 0;
     let bytesVisited = 0;
-    const inspect = async (directory) => {
+    const inspect = async (directory, depth = 0) => {
       const entries = await readdir(directory, { withFileTypes: true });
       for (const entry of entries) {
         entriesVisited += 1;
@@ -391,7 +486,10 @@ export async function resetM5AEvidenceRoot(root) {
         const entryMetadata = await lstat(path);
         if (entryMetadata.isSymbolicLink()) symbolicLinkPath();
         if (entryMetadata.isDirectory()) {
-          await inspect(path);
+          if (depth + 1 > M5A_EVIDENCE_MAXIMUM_DEPTH) {
+            throw new RangeError("M5A evidence set exceeds bounds");
+          }
+          await inspect(path, depth + 1);
         } else if (entryMetadata.isFile()) {
           bytesVisited += entryMetadata.size;
           if (bytesVisited > defaultMaximumTotalBytes) {

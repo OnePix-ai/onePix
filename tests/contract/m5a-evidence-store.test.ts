@@ -5,6 +5,7 @@ import {
   mkdtemp,
   readFile,
   readdir,
+  symlink,
   unlink as unlinkFile,
   writeFile,
 } from "node:fs/promises";
@@ -26,8 +27,12 @@ const {
   M5A_GENERATION_TRANSITIONS,
   M5A_LOCAL_TRUST_SCOPE,
   assertM5AGenerationTransition,
+  canonicalJson,
+  parseM5ACanonicalRecord,
   parseM5AGenerationRecord,
+  parseM5ARepeatSummaryRecord,
   parseM5ATrustedRecord,
+  sha256,
 } = evidenceSchemaModule;
 const {
   createM5AEvidenceStore,
@@ -794,6 +799,132 @@ function generation(
   };
 }
 
+function versionOfLength(length: number) {
+  return `1.2.3-${"a".repeat(length - 6)}`;
+}
+
+function canonicalRecord({
+  nodeVersion = "v25.9.0",
+  policyPnpmVersion = "11.7.0",
+  pnpmVersion = "11.7.0",
+} = {}) {
+  const toolchainPolicy = {
+    actionSetupSha: "1".repeat(40),
+    candidate: schemaIdentity.candidate,
+    kind: "m5a-repository-toolchain-policy",
+    packageJsonBlob: "2".repeat(40),
+    pnpmLockBlob: "3".repeat(40),
+    policyManifestBlob: "4".repeat(40),
+    policySourceSha256: "5".repeat(64),
+    pnpmVersion: policyPnpmVersion,
+    schemaVersion: 2,
+    workflowSetupCount: 6,
+    workflowTreeSha256: "6".repeat(64),
+  };
+  const identity = {
+    ...schemaIdentity,
+    toolchain_policy_sha256: sha256(canonicalJson(toolchainPolicy)),
+  };
+  const startedAt = "2026-07-30T01:00:00.000Z";
+  const completedAt = "2026-07-30T01:00:01.000Z";
+  const commands = Array.from({ length: 7 }, (_value, index) => ({
+    args: [],
+    commandSha256: (index + 1).toString(16).repeat(64),
+    completedAt,
+    executable: "node",
+    exitCode: 0,
+    externalConnections: 0,
+    loopbackConnections: 0,
+    nestedSessions: 0,
+    outputSha256: (index + 8).toString(16).repeat(64),
+    startedAt,
+  }));
+  return {
+    ...identity,
+    architecture: "arm64",
+    commands,
+    completedAt,
+    dirty: false,
+    evidence: commands.map((command, index) => ({
+      path: `runs/canonical/command-${index + 1}.log`,
+      sha256: command.outputSha256,
+    })),
+    nodeVersion,
+    platform: "darwin",
+    pnpmVersion,
+    pnpmVersionSource: "repository-policy",
+    runId: "canonical-schema",
+    startedAt,
+    status: "PASS",
+    toolchainPolicy,
+    versionEvidence: {
+      path: "runs/canonical/version.log",
+      sha256: "f".repeat(64),
+    },
+    versionProbe: {
+      actionSetupSha: toolchainPolicy.actionSetupSha,
+      args: [],
+      commandSha256: "a".repeat(64),
+      completedAt,
+      executable: "node",
+      exitCode: 0,
+      externalConnections: 0,
+      kind: "repository-policy",
+      loopbackConnections: 0,
+      nestedSessions: 0,
+      outputSha256: "f".repeat(64),
+      policySourceSha256: toolchainPolicy.policySourceSha256,
+      startedAt,
+      workflowSetupCount: toolchainPolicy.workflowSetupCount,
+    },
+  };
+}
+
+function repeatSummary(firstRunId: string) {
+  const attempts = Array.from({ length: 20 }, (_value, index) => ({
+    attempt: index + 1,
+    candidate: schemaIdentity.candidate,
+    commandOutputHashes: Array.from(
+      { length: 7 },
+      () => (index + 1).toString(16).padStart(2, "0").repeat(32),
+    ),
+    evidenceSha256: (index + 21).toString(16).padStart(2, "0").repeat(32),
+    runId: index === 0
+      ? firstRunId
+      : `repeat-${(index + 1).toString().padStart(2, "0")}`,
+    status: "PASS",
+  }));
+  return {
+    ...schemaIdentity,
+    attempts,
+    attemptSetSha256: sha256(JSON.stringify(attempts)),
+    completedAt: "2026-07-30T01:10:00.000Z",
+    startedAt: "2026-07-30T01:00:00.000Z",
+    status: "PASS",
+  };
+}
+
+function trustedRecord(repository: string, workflowRef?: string) {
+  return {
+    candidate: schemaIdentity.candidate,
+    created_at: "2026-07-30T01:00:00.000Z",
+    job: "m5a-contract",
+    lane: "contract",
+    platform: "darwin-x64",
+    repository,
+    run_attempt: "1",
+    run_id: "424242",
+    runtime_target: null,
+    schema_version: 2,
+    status: "PASS",
+    subject_path: "test-results/m5a/subject.json",
+    subject_sha256: "f".repeat(64),
+    trust_scope: "github-actions-attested-v1",
+    workflow_ref: workflowRef ??
+      `${repository}/.github/workflows/desktop-build.yml@refs/heads/main`,
+  };
+}
+
 describe("M5A schema-2 evidence lifecycle", () => {
   it("accepts only the exact shared identity and generation keys", () => {
     expect(M5A_EVIDENCE_SCHEMA_VERSION).toBe(2);
@@ -848,6 +979,57 @@ describe("M5A schema-2 evidence lifecycle", () => {
       .toThrow("M5A trusted evidence record is invalid");
   });
 
+  it("bounds policy and run versions at 64 bytes", () => {
+    expect(parseM5ACanonicalRecord(canonicalRecord({
+      nodeVersion: versionOfLength(64),
+      policyPnpmVersion: versionOfLength(64),
+      pnpmVersion: versionOfLength(64),
+    }))).toBeDefined();
+    expect(() => parseM5ACanonicalRecord(canonicalRecord({
+      policyPnpmVersion: versionOfLength(65),
+    }))).toThrow("M5A toolchain policy evidence is invalid");
+    expect(() => parseM5ACanonicalRecord(canonicalRecord({
+      nodeVersion: versionOfLength(65),
+    }))).toThrow("M5A canonical evidence record is invalid");
+  });
+
+  it("bounds repeat-summary run ids at 96 bytes", () => {
+    expect(parseM5ARepeatSummaryRecord(
+      repeatSummary(`r-${"a".repeat(94)}`),
+    )).toBeDefined();
+    expect(() => parseM5ARepeatSummaryRecord(
+      repeatSummary(`r-${"a".repeat(95)}`),
+    )).toThrow("M5A repeat attempt summary is invalid");
+  });
+
+  it("bounds trusted repositories at 256 bytes and workflow refs at 512 bytes", () => {
+    const maximumRepository = `${"a".repeat(127)}/${"b".repeat(128)}`;
+    expect(parseM5ATrustedRecord(
+      trustedRecord(maximumRepository),
+    )).toBeDefined();
+    expect(() => parseM5ATrustedRecord(
+      trustedRecord(`${"a".repeat(128)}/${"b".repeat(128)}`),
+    )).toThrow("M5A trusted evidence record is invalid");
+
+    const repository = `${"a".repeat(109)}/${"b".repeat(110)}`;
+    const workflowPrefix =
+      `${repository}/.github/workflows/desktop-build.yml@`;
+    const maximumWorkflowRef =
+      `${workflowPrefix}${"r".repeat(512 - workflowPrefix.length)}`;
+    expect(maximumWorkflowRef).toHaveLength(512);
+    expect(parseM5ATrustedRecord(trustedRecord(
+      repository,
+      maximumWorkflowRef,
+    ))).toBeDefined();
+    const oversizedWorkflowRef =
+      `${workflowPrefix}${"r".repeat(513 - workflowPrefix.length)}`;
+    expect(oversizedWorkflowRef).toHaveLength(513);
+    expect(() => parseM5ATrustedRecord(trustedRecord(
+      repository,
+      oversizedWorkflowRef,
+    ))).toThrow("M5A trusted evidence record is invalid");
+  });
+
   it("writes canonical JSON atomically and exact-compares transitions", async () => {
     const directory = await root();
     const evidenceRoot = join(directory, "local");
@@ -883,6 +1065,83 @@ describe("M5A schema-2 evidence lifecycle", () => {
       .toBe(`${JSON.stringify(next, Object.keys(next).sort())}\n`);
   });
 
+  it("holds one owner-safe lock across generation compare and transition", async () => {
+    const directory = await root();
+    const evidenceRoot = join(directory, "local");
+    await mkdir(evidenceRoot);
+    const initialStore = await createM5AEvidenceStore(evidenceRoot);
+    const repeatPassed = parseM5AGenerationRecord(generation("repeat-passed"));
+    await writeM5AEvidenceAtomic(
+      initialStore,
+      "generation.json",
+      repeatPassed,
+    );
+
+    let observedRead!: () => void;
+    const readObserved = new Promise<void>((resolve) => {
+      observedRead = resolve;
+    });
+    let allowFirstTransition!: () => void;
+    const firstMayTransition = new Promise<void>((resolve) => {
+      allowFirstTransition = resolve;
+    });
+    const firstBaseStore = await createM5AEvidenceStore(evidenceRoot);
+    const firstStore = {
+      ...firstBaseStore,
+      readRegularBounded: async (path: string, maximumBytes?: number) => {
+        const bytes = await firstBaseStore.readRegularBounded(
+          path,
+          maximumBytes,
+        );
+        observedRead();
+        await firstMayTransition;
+        return bytes;
+      },
+    };
+    const secondStore = await createM5AEvidenceStore(evidenceRoot);
+    const audited = generation("audited", {
+      updated_at: "2026-07-30T01:00:01.000Z",
+    });
+    const failed = generation("failed", {
+      updated_at: "2026-07-30T01:00:02.000Z",
+    });
+
+    const first = transitionM5AGeneration(
+      firstStore,
+      repeatPassed,
+      audited,
+    );
+    await readObserved;
+    const secondResult = await transitionM5AGeneration(
+      secondStore,
+      repeatPassed,
+      failed,
+    ).then(
+      () => ({ status: "fulfilled" as const }),
+      (error: unknown) => ({ error, status: "rejected" as const }),
+    );
+    await expect(readFile(
+      join(evidenceRoot, ".generation-transition.lock"),
+      "utf8",
+    )).resolves.toMatch(/^[a-f0-9-]{36}\n$/u);
+    allowFirstTransition();
+
+    await expect(first).resolves.toEqual(audited);
+    expect(secondResult.status).toBe("rejected");
+    expect(String(
+      secondResult.status === "rejected" ? secondResult.error : "",
+    )).toContain("generation transition is locked");
+    await expect(readM5AEvidenceRecord(
+      secondStore,
+      "generation.json",
+      parseM5AGenerationRecord,
+    )).resolves.toEqual(audited);
+    await expect(access(join(
+      evidenceRoot,
+      ".generation-transition.lock",
+    ))).rejects.toMatchObject({ code: "ENOENT" });
+  });
+
   it("rejects a changed parent identity immediately before rename", async () => {
     const directory = await root();
     const evidenceRoot = join(directory, "local");
@@ -907,5 +1166,43 @@ describe("M5A schema-2 evidence lifecycle", () => {
       .rejects.toMatchObject({ code: "ENOENT" });
     expect((await readdir(evidenceRoot)).filter((name) => name.includes(".tmp")))
       .toEqual([]);
+  });
+});
+
+describe("M5A bounded evidence traversal", () => {
+  it("counts empty directories against the entry bound before descent", async () => {
+    const directory = await root();
+    const evidenceRoot = join(directory, "local");
+    await mkdir(evidenceRoot);
+    await Promise.all(Array.from(
+      { length: 513 },
+      (_value, index) => mkdir(
+        join(evidenceRoot, `entry-${index.toString().padStart(3, "0")}`),
+      ),
+    ));
+    await symlink(
+      evidenceRoot,
+      join(evidenceRoot, "entry-512", "nested-link"),
+      "dir",
+    );
+    const store = await createM5AEvidenceStore(evidenceRoot);
+
+    await expect(store.listRegularFilesBounded())
+      .rejects.toThrow("M5A evidence set exceeds bounds");
+  });
+
+  it("rejects an empty evidence tree deeper than 64 directories", async () => {
+    const directory = await root();
+    const evidenceRoot = join(directory, "local");
+    await mkdir(evidenceRoot);
+    let current = evidenceRoot;
+    for (let depth = 1; depth <= 65; depth += 1) {
+      current = join(current, `d${depth}`);
+      await mkdir(current);
+    }
+    const store = await createM5AEvidenceStore(evidenceRoot);
+
+    await expect(store.listRegularFilesBounded())
+      .rejects.toThrow("M5A evidence set exceeds bounds");
   });
 });
