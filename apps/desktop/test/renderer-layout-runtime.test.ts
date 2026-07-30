@@ -43,6 +43,7 @@ describe("renderer layout runtime", () => {
     );
     expect(rootPackage.scripts?.test).toBe("vitest run");
     expect(layoutConfig).toContain('"apps/desktop/test/renderer-layout.electron.spec.ts"');
+    expect(layoutConfig).toContain('host: "127.0.0.1"');
     expect(quickCreateE2e).toContain("1280");
     expect(quickCreateE2e).toContain("800");
     expect(quickCreateE2e).toContain("390");
