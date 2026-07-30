@@ -1,4 +1,5 @@
 import { access, mkdtemp, readFile, unlink as unlinkFile, writeFile } from "node:fs/promises";
+import { createHash } from "node:crypto";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
@@ -182,6 +183,147 @@ describe("M5A repeat claims", () => {
       now: () => 2 + M5A_REPEAT_CLAIM_STALE_MS,
     }))).rejects.toThrow("M5A repeat claim is invalid");
     await expect(readFile(recoveryPath, "utf8")).resolves.toBe("not-json");
+  });
+
+  it("does not publish a partial recovery lock when state writing is interrupted", async () => {
+    const directory = await root();
+    const claimPath = join(directory, "repeat-claim.json");
+    const recoveryPath = join(directory, "repeat-claim-recovery.lock");
+    await writeFile(claimPath, JSON.stringify({
+      candidate: identity.candidate,
+      createdAtMs: 1,
+      generationId: identity.generationId,
+      ownerToken: "stale-owner",
+      pid: 44,
+    }), "utf8");
+
+    await expect(acquireM5ARepeatClaim(directory, identity, dependencies({
+      now: () => 2 + M5A_REPEAT_CLAIM_STALE_MS,
+      writeFile: async (...args: Parameters<typeof writeFile>) => {
+        const target = args[0];
+        if (target === claimPath) {
+          throw Object.assign(new Error("claim exists"), { code: "EEXIST" });
+        }
+        if (typeof target === "string" && target.includes("repeat-claim-recovery.lock")) {
+          await writeFile(target, "{", "utf8");
+          throw new Error("recovery publication interrupted");
+        }
+        await writeFile(...args);
+      },
+    }))).rejects.toThrow("recovery publication interrupted");
+    await expect(access(recoveryPath)).rejects.toMatchObject({ code: "ENOENT" });
+
+    const owner = await acquireM5ARepeatClaim(directory, identity, dependencies({
+      now: () => 2 + M5A_REPEAT_CLAIM_STALE_MS,
+      ownerToken: () => "recovered-owner",
+    }));
+    await owner.release();
+  });
+
+  it("ignores an interrupted temporary recovery state after the writer crashes", async () => {
+    const directory = await root();
+    const claimPath = join(directory, "repeat-claim.json");
+    await writeFile(claimPath, JSON.stringify({
+      candidate: identity.candidate,
+      createdAtMs: 1,
+      generationId: identity.generationId,
+      ownerToken: "stale-owner",
+      pid: 44,
+    }), "utf8");
+    await writeFile(join(directory, ".repeat-claim-recovery.lock.pending-interrupted"), "{", "utf8");
+
+    const owner = await acquireM5ARepeatClaim(directory, identity, dependencies({
+      now: () => 2 + M5A_REPEAT_CLAIM_STALE_MS,
+      ownerToken: () => "recovered-owner",
+    }));
+    await owner.release();
+  });
+
+  it("recovers a stale handoff marker after its owner crashes", async () => {
+    const directory = await root();
+    const claimPath = join(directory, "repeat-claim.json");
+    const recoveryPath = join(directory, "repeat-claim-recovery.lock");
+    const staleState = JSON.stringify({
+      candidate: identity.candidate,
+      createdAtMs: 1,
+      generationId: identity.generationId,
+      ownerToken: "stale-owner",
+      pid: 44,
+    });
+    await writeFile(claimPath, staleState, "utf8");
+    await writeFile(recoveryPath, staleState, "utf8");
+    const handoffDigest = createHash("sha256").update(staleState).digest("hex");
+    await writeFile(join(directory, `repeat-claim-recovery.lock.handoff-${handoffDigest}`), JSON.stringify({
+      candidate: identity.candidate,
+      createdAtMs: 1,
+      generationId: identity.generationId,
+      ownerToken: "crashed-handoff-owner",
+      pid: 55,
+    }), "utf8");
+
+    const owner = await acquireM5ARepeatClaim(directory, identity, dependencies({
+      now: () => 2 + M5A_REPEAT_CLAIM_STALE_MS,
+      ownerToken: () => "recovered-owner",
+    }));
+    await expect(readFile(claimPath, "utf8")).resolves.toContain("recovered-owner");
+    await owner.release();
+  });
+
+  it("does not let a contender rename a winner's fresh recovery lock after its final recheck", async () => {
+    const directory = await root();
+    const claimPath = join(directory, "repeat-claim.json");
+    const recoveryPath = join(directory, "repeat-claim-recovery.lock");
+    const staleState = JSON.stringify({
+      candidate: identity.candidate,
+      createdAtMs: 1,
+      generationId: identity.generationId,
+      ownerToken: "stale-owner",
+      pid: 44,
+    });
+    await writeFile(claimPath, staleState, "utf8");
+    await writeFile(recoveryPath, staleState, "utf8");
+    let allowFirst!: () => void;
+    let firstReachedFinalRecheck!: () => void;
+    const firstMayContinue = new Promise<void>((resolvePromise) => { allowFirst = resolvePromise; });
+    const firstReached = new Promise<void>((resolvePromise) => { firstReachedFinalRecheck = resolvePromise; });
+    let recoveryReads = 0;
+    const first = acquireM5ARepeatClaim(directory, identity, dependencies({
+      now: () => 2 + M5A_REPEAT_CLAIM_STALE_MS,
+      ownerToken: () => "first-owner",
+      readFile: async (...args: Parameters<typeof readFile>) => {
+        const bytes = await readFile(...args);
+        if (args[0] === recoveryPath && ++recoveryReads === 2) {
+          firstReachedFinalRecheck();
+          await firstMayContinue;
+        }
+        return bytes;
+      },
+    }));
+
+    await firstReached;
+    let allowSecond!: () => void;
+    let secondReachedRecovery!: () => void;
+    const secondMayRecover = new Promise<void>((resolvePromise) => { allowSecond = resolvePromise; });
+    const secondReached = new Promise<void>((resolvePromise) => { secondReachedRecovery = resolvePromise; });
+    const second = acquireM5ARepeatClaim(directory, identity, dependencies({
+      now: () => 2 + M5A_REPEAT_CLAIM_STALE_MS,
+      ownerToken: () => "second-owner",
+      beforeStaleRecovery: async () => {
+        secondReachedRecovery();
+        await secondMayRecover;
+      },
+    }));
+
+    await secondReached;
+    allowFirst();
+    try {
+      await expect(first).rejects.toThrow("M5A repeat generation is already claimed");
+      await expect(readFile(recoveryPath, "utf8")).resolves.toContain("second-owner");
+    } finally {
+      allowSecond();
+      const [, secondResult] = await Promise.allSettled([first, second]);
+      if (secondResult.status === "fulfilled") await secondResult.value.release();
+    }
   });
 
   it("keeps an active recovery lock for its exact owner while a contender loses", async () => {

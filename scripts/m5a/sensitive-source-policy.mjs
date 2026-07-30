@@ -174,14 +174,6 @@ function isPushCall(node, accumulatorName) {
     node.arguments.length === 1;
 }
 
-function containsThrow(node) {
-  let found = false;
-  traverse(node, (current) => {
-    if (current.type === "ThrowStatement") found = true;
-  });
-  return found;
-}
-
 function isNormalizedHeaderName(node, parameterName) {
   return node?.type === "CallExpression" &&
     node.callee.type === "MemberExpression" &&
@@ -315,21 +307,32 @@ function isResolvedVerifiedHeaderSafetyCall(call, program, parents) {
   return false;
 }
 
-function containsVerifiedHeaderSafetyGuard(node, keyName, program, parents) {
-  let verified = false;
-  traverse(node, (current) => {
-    if (
-      current.type !== "UnaryExpression" ||
-      current.operator !== "!" ||
-      current.argument.type !== "CallExpression" ||
-      current.argument.callee.type !== "Identifier" ||
-      current.argument.arguments.length !== 1 ||
-      current.argument.arguments[0]?.type !== "Identifier" ||
-      current.argument.arguments[0].name !== keyName
-    ) return;
-    if (isResolvedVerifiedHeaderSafetyCall(current.argument, program, parents)) verified = true;
-  });
-  return verified;
+function isDirectVerifiedHeaderSafetyGuard(node, keyName, program, parents) {
+  return node?.type === "UnaryExpression" &&
+    node.operator === "!" &&
+    node.argument.type === "CallExpression" &&
+    node.argument.callee.type === "Identifier" &&
+    node.argument.arguments.length === 1 &&
+    node.argument.arguments[0]?.type === "Identifier" &&
+    node.argument.arguments[0].name === keyName &&
+    isResolvedVerifiedHeaderSafetyCall(node.argument, program, parents);
+}
+
+function isRejectingHeaderGuardCondition(node, keyName, program, parents) {
+  if (isDirectVerifiedHeaderSafetyGuard(node, keyName, program, parents)) return true;
+  return node?.type === "LogicalExpression" &&
+    node.operator === "||" &&
+    (
+      isRejectingHeaderGuardCondition(node.left, keyName, program, parents) ||
+      isRejectingHeaderGuardCondition(node.right, keyName, program, parents)
+    );
+}
+
+function isDirectThrowingConsequent(node) {
+  return node?.type === "ThrowStatement" ||
+    node?.type === "BlockStatement" &&
+    node.body.length === 1 &&
+    node.body[0]?.type === "ThrowStatement";
 }
 
 function assertVerifiedHeaderLoopKey(key, push, parents, program) {
@@ -353,8 +356,9 @@ function assertVerifiedHeaderLoopKey(key, push, parents, program) {
   const statementIndex = block.body.indexOf(statement);
   const guarded = block.body.slice(0, statementIndex).some((candidate) =>
     candidate.type === "IfStatement" &&
-    containsThrow(candidate.consequent) &&
-    containsVerifiedHeaderSafetyGuard(candidate.test, key.name, program, parents)
+    candidate.alternate === null &&
+    isDirectThrowingConsequent(candidate.consequent) &&
+    isRejectingHeaderGuardCondition(candidate.test, key.name, program, parents)
   );
   if (!guarded) assertSafeProperty(Object.freeze({ kind: "unknown" }));
 }

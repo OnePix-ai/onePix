@@ -151,6 +151,44 @@ describe("M5A production package contract", () => {
     )).toThrow(/provider|property|unknown/iu);
   });
 
+  it.each([
+    ["short-circuited", "if (false && !isSafeProviderHeaderName(name)) throw new Error();"],
+    ["else", "if (!isSafeProviderHeaderName(name)) throw new Error(); else report(name);"],
+    ["non-throwing", "if (!isSafeProviderHeaderName(name)) report(name);"],
+  ])("rejects a %s Object.fromEntries header guard", (_name, guard) => {
+    expect(() => assertNoSensitiveProviderSource(
+      "packages/provider-adapters/src/probe.ts",
+      [
+        "function isSafeProviderHeaderName(name) {",
+        '  return !["authorization", "rawbody", "rawproviderresponse", "rawmodelresponse", "rawresponse"].includes(name.replace(/[^A-Za-z0-9]/gu, "").toLowerCase());',
+        "}",
+        "const headerEntries = [];",
+        "for (const [name, value] of Object.entries(input.headers)) {",
+        `  ${guard}`,
+        "  headerEntries.push([name, value]);",
+        "}",
+        "const headers = Object.fromEntries(headerEntries);",
+      ].join("\n"),
+    )).toThrow(/provider|property|unknown/iu);
+  });
+
+  it("allows a direct rejecting-disjunction Object.fromEntries header guard", () => {
+    expect(() => assertNoSensitiveProviderSource(
+      "packages/provider-adapters/src/probe.ts",
+      [
+        "function isSafeProviderHeaderName(name) {",
+        '  return !["authorization", "rawbody", "rawproviderresponse", "rawmodelresponse", "rawresponse"].includes(name.replace(/[^A-Za-z0-9]/gu, "").toLowerCase());',
+        "}",
+        "const headerEntries = [];",
+        "for (const [name, value] of Object.entries(input.headers)) {",
+        "  if (typeof value !== 'string' || !isSafeProviderHeaderName(name)) throw new Error();",
+        "  headerEntries.push([name, value]);",
+        "}",
+        "const headers = Object.fromEntries(headerEntries);",
+      ].join("\n"),
+    )).not.toThrow();
+  });
+
   it("allows a finite safe computed provider property", () => {
     expect(() => assertNoSensitiveProviderSource(
       "packages/provider-adapters/src/probe.ts",
