@@ -828,3 +828,315 @@ or included in an evidence snapshot.
 5. The final report-only commit advances branch HEAD beyond the evidence-bound
    code candidate. All PASS evidence and audit claims in this report remain
    explicitly bound to `0fb88317eaf71ca175bc74b60ef3cbc1e51d8324`.
+
+## Task 3 Fix Round 1/5 (2026-07-31)
+
+This round re-read the Task 3 brief and this report, then addressed only the
+four open Critical/Important review findings. The deferred Minor concerning
+expected build/package diagnostics was intentionally not changed.
+
+Code/test commit:
+
+```text
+45ecab07ae50d58e52b97cd7e6db2d129c6425d0 fix: harden M5A evidence lifecycle bounds
+```
+
+### Finding 1: atomic generation compare-and-transition
+
+The regression pauses transition A after it has read `repeat-passed`, starts
+transition B against the same expected record, and requires B to lose without
+removing A's lock. It then proves A publishes `audited`, the lock is removed,
+and `failed` never contributes the stale state that A could overwrite.
+
+RED:
+
+```bash
+pnpm vitest run tests/contract/m5a-evidence-store.test.ts -t "holds one owner-safe lock across generation compare and transition"
+```
+
+```text
+Test Files  1 failed (1)
+Tests       1 failed | 27 skipped (28)
+AssertionError: expected 'fulfilled' to be 'rejected'
+Expected: "rejected"
+Received: "fulfilled"
+```
+
+Production correction:
+
+- `createM5AEvidenceStore()` now exposes
+  `withGenerationTransitionLock(operation)`.
+- The lock is an exclusive `wx`, mode `0600`
+  `.generation-transition.lock` in the exact local evidence root.
+- Acquisition verifies the captured root identity; lock cleanup compares the
+  exact lock inode before unlinking, so a losing contender cannot remove the
+  owner's lock.
+- `transitionM5AGeneration()` acquires the lock before reading
+  `generation.json` and holds it through expected-record comparison,
+  transition validation, atomic rename, and post-publish identity checking.
+
+GREEN:
+
+```bash
+pnpm vitest run tests/contract/m5a-evidence-store.test.ts -t "holds one owner-safe lock across generation compare and transition"
+```
+
+```text
+Test Files  1 passed (1)
+Tests       1 passed | 27 skipped (28)
+```
+
+The final test additionally observes the exact owner lock after B loses and
+confirms `ENOENT` only after A completes.
+
+### Finding 2: destructive reset ancestry
+
+The parameterized regression covers both reviewed static attacks:
+
+1. `test-results` is a symlink to a separate outside root.
+2. `test-results/m5a/<candidate>` is a symlink to a separate outside root.
+
+Each outside local directory contains `keep.txt`.
+
+RED:
+
+```bash
+pnpm vitest run tests/contract/m5a-gate-runner.test.ts -t "rejects a statically symlinked canonical"
+```
+
+```text
+Test Files  1 failed (1)
+Tests       2 failed | 65 skipped (67)
+AssertionError: promise resolved ... instead of rejecting
+```
+
+Both vulnerable fixtures completed a canonical PASS through the symlink
+instead of rejecting before reset.
+
+Production correction:
+
+- `runM5ACanonical()` resolves the selected evidence root with `realpath()`
+  before deriving candidate-local paths.
+- `resetM5AEvidenceRoot(root, trustedRoot)` now requires the trusted real
+  evidence root and rejects escape, a symlink, or a non-directory at every
+  existing component from that root through the reset target.
+- Component validation completes before either recursive `rm` or recursive
+  `mkdir`.
+- The compatibility `resetEvidenceGeneration()` entry point applies the same
+  real-root and containment contract.
+- Active same-user mutation after validation remains outside the documented
+  local trust claim; the reviewed static malformed-path attack is denied.
+
+GREEN:
+
+```bash
+pnpm vitest run tests/contract/m5a-gate-runner.test.ts -t "rejects a statically symlinked canonical"
+```
+
+```text
+Test Files  1 passed (1)
+Tests       2 passed | 65 skipped (67)
+```
+
+Both outside sentinels remained exactly `keep\n`.
+
+### Finding 3: bounded traversal before descent
+
+The first RED established that empty directories were not counted and deep
+empty trees completed:
+
+```bash
+pnpm vitest run tests/contract/m5a-evidence-store.test.ts tests/contract/m5a-audit.test.ts -t "counts empty directories|deeper than 64|bounds evidence traversal"
+```
+
+```text
+Test Files  2 failed (2)
+Tests       4 failed | 68 skipped (72)
+audit: TypeError: collectM5AEvidenceTree is not a function
+store entry case: promise resolved "[]" instead of rejecting
+store depth case: promise resolved "[]" instead of rejecting
+```
+
+The existing audit collector was then exported without changing its behavior,
+and the 513th sorted directory in both entry fixtures was given a nested
+symlink. This makes pre-descent ordering directly observable. Sharpened RED:
+
+```bash
+pnpm vitest run tests/contract/m5a-evidence-store.test.ts tests/contract/m5a-audit.test.ts -t "counts empty directories|deeper than 64|bounds evidence traversal"
+```
+
+```text
+Test Files  2 failed (2)
+Tests       4 failed | 68 skipped (72)
+audit entry case:
+  Expected: "M5A evidence set exceeds bounds"
+  Received: "M5A evidence cannot contain symbolic links"
+audit depth case: promise resolved a 65-directory tree instead of rejecting
+store entry case:
+  Expected: "M5A evidence set exceeds bounds"
+  Received: "M5A evidence path cannot contain symbolic links"
+store depth case: promise resolved "[]" instead of rejecting
+```
+
+Production correction:
+
+- The shared explicit depth ceiling is
+  `M5A_EVIDENCE_MAXIMUM_DEPTH = 64`.
+- Store traversal counts every file or directory against the existing
+  512-entry ceiling before inspecting a child directory.
+- Audit traversal records and checks each directory before recursion.
+- Store reset traversal retains its pre-descent entry count and now applies
+  the same depth ceiling.
+- Total byte and per-file byte limits are unchanged.
+
+GREEN:
+
+```bash
+pnpm vitest run tests/contract/m5a-evidence-store.test.ts tests/contract/m5a-audit.test.ts -t "counts empty directories|deeper than 64|bounds evidence traversal"
+```
+
+```text
+Test Files  2 passed (2)
+Tests       4 passed | 68 skipped (72)
+```
+
+### Finding 4: bounded schema strings
+
+The fixtures remain regex-valid, exact-key valid, and hash-consistent at
+max-plus-one. RED:
+
+```bash
+pnpm vitest run tests/contract/m5a-evidence-store.test.ts -t "bounds policy and run versions|bounds repeat-summary run ids|bounds trusted repositories"
+```
+
+```text
+Test Files  1 failed (1)
+Tests       3 failed | 30 skipped (33)
+policy/run version: expected max-plus-one rejection; record was accepted
+repeat-summary runId: expected max-plus-one rejection; record was accepted
+trusted repository: expected max-plus-one rejection; record was accepted
+```
+
+Production correction uses `boundedString()` before each affected regex:
+
+```text
+candidate / action / blob SHA: 40
+generation_id: 51
+SHA-256: 64
+safe_snapshot_id: 82
+version: 64
+local runId: 96
+decimal run_id / run_attempt: 20
+trusted repository: 256
+trusted workflow_ref: 512
+```
+
+Existing timestamps, paths, args, executable/job/platform fields, and
+canonical JSON keys retain their prior explicit bounds. Literal schema kinds,
+statuses, lanes, targets, and trust scopes remain exact-value checks.
+
+The first GREEN attempt correctly rejected the 65-byte policy fixture at the
+run-record check, while the test expected the policy-specific diagnostic. The
+fixture was corrected to keep the run pnpm version valid while independently
+oversizing the policy pnpm version:
+
+```text
+Test Files  1 failed (1)
+Tests       1 failed | 2 passed | 30 skipped (33)
+Expected: "M5A toolchain policy evidence is invalid"
+Received: "M5A canonical evidence record is invalid"
+```
+
+Final GREEN, including exact-max acceptance at version 64, runId 96,
+repository 256, and workflow ref 512:
+
+```bash
+pnpm vitest run tests/contract/m5a-evidence-store.test.ts -t "bounds policy and run versions|bounds repeat-summary run ids|bounds trusted repositories"
+```
+
+```text
+Test Files  1 passed (1)
+Tests       3 passed | 30 skipped (33)
+```
+
+### Focused verification
+
+Complete amended-code contract suite:
+
+```bash
+pnpm vitest run tests/contract/m5a-evidence-store.test.ts tests/contract/m5a-audit.test.ts tests/contract/m5a-gate-runner.test.ts
+```
+
+```text
+Test Files  3 passed (3)
+Tests       142 passed (142)
+```
+
+The complete suite was rerun after self-review adjustments with the same
+`3 passed / 142 passed` result. After adding the final explicit owner-lock
+cleanup assertions:
+
+```bash
+pnpm vitest run tests/contract/m5a-evidence-store.test.ts
+```
+
+```text
+Test Files  1 passed (1)
+Tests       33 passed (33)
+```
+
+Static verification:
+
+```bash
+pnpm typecheck
+```
+
+```text
+$ tsc -p tsconfig.json --noEmit --pretty false
+```
+
+This passed on every final rerun.
+
+```bash
+git diff --check
+git diff --cached --check
+```
+
+Both commands returned no output.
+
+### Files changed in fix commit
+
+```text
+scripts/m5a-audit.mjs
+scripts/m5a/evidence-schema.mjs
+scripts/m5a/evidence-store.mjs
+scripts/run-m5a-canonical.mjs
+tests/contract/m5a-audit.test.ts
+tests/contract/m5a-evidence-store.test.ts
+tests/contract/m5a-gate-runner.test.ts
+```
+
+No public command name, seven-command order, 20-attempt count, local/trusted
+separation, package behavior, Provider Settings UI, Task 1/2/2B regression,
+workflow, README, or deferred diagnostic behavior changed in this round.
+
+### Fix-round self-review and concerns
+
+- Re-read the complete production/test diff after GREEN and corrected one
+  indentation issue plus an exact-512 workflow acceptance assertion.
+- Confirmed the transition lock coordinates separate store instances through
+  one filesystem path, is acquired before the generation read, survives a
+  losing contender, and is removed only by its inode owner.
+- Confirmed static symlink ancestry is checked before any destructive or
+  recursive filesystem operation.
+- Confirmed the 513th-directory tests would encounter a nested symlink if
+  either implementation descended before enforcing the entry budget.
+- Confirmed every newly bounded regex checks string length before invoking the
+  regex, and policy hashing occurs only after policy string validation.
+- No Critical/Important concern remains in the requested four-finding scope.
+- Full canonical/repeat/package/UI verification was not rerun in this focused
+  review round; the user requested targeted GREEN and focused amended-code
+  tests. The earlier full Task 3 evidence remains tied to its documented older
+  candidate and is not claimed for commit `45ecab0`.
+- `git status --short` immediately after the fix commit contained only the
+  unrelated untracked `.cache` symlink. It was neither touched nor staged.
