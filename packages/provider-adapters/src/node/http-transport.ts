@@ -218,7 +218,7 @@ function snapshotRequest(input: ProviderHttpRequest): ProviderHttpRequest {
     throw configInvalid();
   }
 
-  const headers: Record<string, string> = {};
+  const headerEntries: Array<readonly [string, string]> = [];
   let headerBytes = 0;
   for (const [name, value] of Object.entries(input.headers)) {
     if (
@@ -236,8 +236,10 @@ function snapshotRequest(input: ProviderHttpRequest): ProviderHttpRequest {
     if (headerBytes > MAX_PROVIDER_REQUEST_HEADER_BYTES) {
       throw configInvalid();
     }
-    headers[name] = value;
+    headerEntries.push([name, value]);
   }
+
+  const headers = Object.fromEntries(headerEntries);
 
   const authorization = input.authorization;
   if (

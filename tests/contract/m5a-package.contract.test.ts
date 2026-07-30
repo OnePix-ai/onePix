@@ -86,6 +86,16 @@ describe("M5A production package contract", () => {
     )).toThrow(/provider|property|budget|unknown/iu);
   });
 
+  it("rejects a header-loop key when it escapes to another governed target", () => {
+    expect(() => assertNoSensitiveProviderSource(
+      "packages/provider-adapters/src/probe.ts",
+      [
+        "for (const [key] of Object.entries(input.headers)) {}",
+        "payload[key] = body;",
+      ].join("\n"),
+    )).toThrow(/provider|property|unknown/iu);
+  });
+
   it("allows a finite safe computed provider property", () => {
     expect(() => assertNoSensitiveProviderSource(
       "packages/provider-adapters/src/probe.ts",

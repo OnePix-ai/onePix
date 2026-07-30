@@ -1,4 +1,4 @@
-import { lstatSync, readFileSync, realpathSync } from "node:fs";
+import { existsSync, lstatSync, readFileSync, realpathSync } from "node:fs";
 import { createRequire } from "node:module";
 import { dirname, isAbsolute, join, relative, sep } from "node:path";
 
@@ -65,6 +65,23 @@ function assertNoSymlinkAncestry(root, target, dependencies) {
   }
 }
 
+function nearestManifestPath(repositoryRoot, entryPath, dependencies) {
+  let directory = dirname(entryPath);
+  while (isContained(repositoryRoot, directory)) {
+    const candidate = join(directory, "package.json");
+    if (dependencies.existsSync(candidate)) {
+      assertNoSymlinkAncestry(repositoryRoot, candidate, dependencies);
+      const exactCandidate = dependencies.realpathSync(candidate);
+      if (!isContained(repositoryRoot, exactCandidate)) invalidTooling();
+      return exactCandidate;
+    }
+    const parent = dirname(directory);
+    if (parent === directory) break;
+    directory = parent;
+  }
+  invalidTooling();
+}
+
 export function resolveInstalledToolingIdentity(context, packageName, dependencies = {}) {
   if (
     context === null ||
@@ -78,6 +95,7 @@ export function resolveInstalledToolingIdentity(context, packageName, dependenci
   const api = {
     assertVirtualStoreLockMatches: dependencies.assertVirtualStoreLockMatches ?? assertVirtualStoreLockMatches,
     createRequire: dependencies.createRequire ?? createRequire,
+    existsSync: dependencies.existsSync ?? existsSync,
     lstatSync: dependencies.lstatSync ?? lstatSync,
     readJson: dependencies.readJson ?? readJson,
     readLockedIdentity: dependencies.readLockedIdentity ?? readLockedIdentity,
@@ -85,16 +103,22 @@ export function resolveInstalledToolingIdentity(context, packageName, dependenci
   };
   const repositoryRoot = api.realpathSync(context.repositoryRoot);
   let manifestPath;
-  let exactManifestPath;
+  let entryPath;
   let manifest;
   let lockIdentity;
   try {
     const ownerRequire = api.createRequire(join(repositoryRoot, "package.json"));
     manifestPath = ownerRequire.resolve(`${packageName}/package.json`);
-    exactManifestPath = api.realpathSync(manifestPath);
+    entryPath = api.realpathSync(ownerRequire.resolve(packageName));
+    assertNoSymlinkAncestry(repositoryRoot, entryPath, api);
+    if (!isContained(repositoryRoot, entryPath)) invalidTooling();
     assertNoSymlinkAncestry(repositoryRoot, manifestPath, api);
+    const exactManifestPath = api.realpathSync(manifestPath);
     if (!isContained(repositoryRoot, exactManifestPath)) invalidTooling();
-    manifest = api.readJson(exactManifestPath);
+    const nearestManifest = nearestManifestPath(repositoryRoot, entryPath, api);
+    if (nearestManifest !== exactManifestPath) invalidTooling();
+    manifestPath = nearestManifest;
+    manifest = api.readJson(manifestPath);
     lockIdentity = api.readLockedIdentity(context.lockfile, packageName);
     api.assertVirtualStoreLockMatches({ ...context, repositoryRoot });
   } catch (error) {
@@ -114,10 +138,10 @@ export function resolveInstalledToolingIdentity(context, packageName, dependenci
   ) {
     invalidTooling();
   }
-  const root = api.realpathSync(dirname(exactManifestPath));
+  const root = api.realpathSync(dirname(manifestPath));
   if (!isContained(repositoryRoot, root)) invalidTooling();
   return Object.freeze({
-    manifestPath: exactManifestPath,
+    manifestPath,
     name: manifest.name,
     root,
     version: manifest.version,

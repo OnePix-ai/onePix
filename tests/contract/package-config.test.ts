@@ -246,9 +246,12 @@ interface ArchiveFixture {
   fixtureRoot: string;
 }
 
-async function buildInputManifest(omittedPaths: readonly string[] = []): Promise<string> {
+async function buildInputManifest(
+  omittedPaths: readonly string[] = [],
+  additionalPaths: readonly string[] = [],
+): Promise<string> {
   const omitted = new Set(omittedPaths);
-  const inputs = await Promise.all(governedProviderSourcePaths
+  const inputs = await Promise.all([...governedProviderSourcePaths, ...additionalPaths]
     .filter((path) => !omitted.has(path))
     .map(async (path) => ({
       path,
@@ -349,6 +352,28 @@ describe("desktop package configuration", () => {
         cwd: repositoryRoot,
       })).rejects.toMatchObject({
         stderr: expect.stringContaining(`missing governed provider source ${omitted}`),
+      });
+    } finally {
+      await removeArchiveFixture(fixture);
+    }
+  }, 60_000);
+
+  it("rejects a provider build input outside the exact governed source allowlist", async () => {
+    const fixture = await createArchiveFixture();
+    const ungoverned = "packages/provider-adapters/src/json-dup-key-validator.d.ts";
+    try {
+      await writeFile(
+        join(fixture.archiveSource, "out", "main", "m5a-build-inputs.json"),
+        await buildInputManifest([], [ungoverned]),
+        "utf8",
+      );
+      await createPackage(fixture.archiveSource, fixture.archivePath);
+      await installPackagedResources(fixture.fixtureRoot);
+
+      await expect(execFileAsync(process.execPath, [verifierPath, fixture.fixtureRoot], {
+        cwd: repositoryRoot,
+      })).rejects.toMatchObject({
+        stderr: expect.stringContaining(`ungoverned provider source ${ungoverned}`),
       });
     } finally {
       await removeArchiveFixture(fixture);

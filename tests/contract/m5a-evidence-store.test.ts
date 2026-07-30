@@ -1,4 +1,4 @@
-import { access, mkdtemp, readFile, writeFile } from "node:fs/promises";
+import { access, mkdtemp, readFile, unlink as unlinkFile, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
@@ -138,5 +138,71 @@ describe("M5A repeat claims", () => {
       now: () => 2 + M5A_REPEAT_CLAIM_STALE_MS,
     }))).rejects.toThrow("M5A repeat generation is already claimed");
     await expect(readFile(path, "utf8")).resolves.toContain("replacement-owner");
+  });
+
+  it("keeps a contender from unlinking a claim after another contender's final stale recheck", async () => {
+    const directory = await root();
+    const path = join(directory, "repeat-claim.json");
+    await writeFile(path, JSON.stringify({
+      candidate: identity.candidate,
+      createdAtMs: 1,
+      generationId: identity.generationId,
+      ownerToken: "stale-owner",
+      pid: 44,
+    }), "utf8");
+    let allowFirstUnlink!: () => void;
+    let firstReachedUnlink!: () => void;
+    const firstMayUnlink = new Promise<void>((resolvePromise) => { allowFirstUnlink = resolvePromise; });
+    const firstReached = new Promise<void>((resolvePromise) => { firstReachedUnlink = resolvePromise; });
+    let unlinks = 0;
+    const first = acquireM5ARepeatClaim(directory, identity, dependencies({
+      now: () => 2 + M5A_REPEAT_CLAIM_STALE_MS,
+      ownerToken: () => "first-owner",
+      unlink: async (claimPath: string) => {
+        unlinks += 1;
+        if (unlinks === 1) {
+          firstReachedUnlink();
+          await firstMayUnlink;
+        }
+        await unlinkFile(claimPath);
+      },
+    }));
+    await firstReached;
+    try {
+      await expect(acquireM5ARepeatClaim(directory, identity, dependencies({
+        now: () => 2 + M5A_REPEAT_CLAIM_STALE_MS,
+        ownerToken: () => "second-owner",
+      }))).rejects.toThrow("M5A repeat generation is already claimed");
+    } finally {
+      allowFirstUnlink();
+    }
+    const owner = await first;
+    await expect(readFile(path, "utf8")).resolves.toContain("first-owner");
+    await owner.release();
+  });
+
+  it("rejects and removes a claim when aborted while its exclusive write is pending", async () => {
+    const directory = await root();
+    const path = join(directory, "repeat-claim.json");
+    const controller = new AbortController();
+    let allowWrite!: () => void;
+    let writeStarted!: () => void;
+    const writeMayFinish = new Promise<void>((resolvePromise) => { allowWrite = resolvePromise; });
+    const writeStartedPromise = new Promise<void>((resolvePromise) => { writeStarted = resolvePromise; });
+    const acquisition = acquireM5ARepeatClaim(directory, identity, dependencies({
+      signal: controller.signal,
+      writeFile: async (...args: Parameters<typeof writeFile>) => {
+        writeStarted();
+        await writeMayFinish;
+        await writeFile(...args);
+      },
+    }));
+
+    await writeStartedPromise;
+    controller.abort();
+    allowWrite();
+
+    await expect(acquisition).rejects.toThrow("M5A repeat claim aborted");
+    await expect(access(path)).rejects.toMatchObject({ code: "ENOENT" });
   });
 });

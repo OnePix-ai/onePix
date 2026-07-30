@@ -109,12 +109,9 @@ function rootIdentifier(node) {
   return current?.type === "Identifier" ? current.name : undefined;
 }
 
-function propertyResult(member, safeHeaderKeys) {
+function propertyResult(member) {
   if (!member.computed && member.property.type === "Identifier") return finite([member.property.name]);
   if (!member.computed && member.property.type === "PrivateName") return finite([member.property.id.name]);
-  if (member.property.type === "Identifier" && safeHeaderKeys.has(member.property.name)) {
-    return finite(["safe"]);
-  }
   return evaluateFiniteStrings(member.property);
 }
 
@@ -155,31 +152,9 @@ export function assertNoSensitiveProviderSource(path, source) {
   } catch {
     throw new TypeError("M5A sensitive provider source is invalid");
   }
-  const safeHeaderKeys = new Set();
-  traverse(parsed.program, (node) => {
-    if (
-      node.type !== "ForOfStatement" ||
-      node.right.type !== "CallExpression" ||
-      node.right.callee.type !== "MemberExpression" ||
-      node.right.callee.object.type !== "Identifier" ||
-      node.right.callee.object.name !== "Object" ||
-      node.right.callee.property.type !== "Identifier" ||
-      node.right.callee.property.name !== "entries" ||
-      node.right.arguments.length !== 1 ||
-      node.right.arguments[0]?.type !== "MemberExpression" ||
-      node.right.arguments[0].property.type !== "Identifier" ||
-      node.right.arguments[0].property.name !== "headers" ||
-      node.left.type !== "VariableDeclaration"
-    ) return;
-    for (const declaration of node.left.declarations) {
-      if (declaration.id.type !== "ArrayPattern") continue;
-      const key = declaration.id.elements[0];
-      if (key?.type === "Identifier") safeHeaderKeys.add(key.name);
-    }
-  });
   traverse(parsed.program, (node) => {
     if (node.type !== "AssignmentExpression" || node.left.type !== "MemberExpression") return;
     if (!governedRoots.has(rootIdentifier(node.left))) return;
-    assertSafeProperty(propertyResult(node.left, safeHeaderKeys));
+    assertSafeProperty(propertyResult(node.left));
   });
 }

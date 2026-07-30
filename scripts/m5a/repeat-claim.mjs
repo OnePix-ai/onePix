@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto";
-import { lstat, readFile, unlink, writeFile } from "node:fs/promises";
+import { lstat, mkdir, readFile, rmdir, unlink, writeFile } from "node:fs/promises";
 import { isAbsolute, join } from "node:path";
 
 export const M5A_REPEAT_CLAIM_STALE_MS = 86_400_000;
@@ -7,6 +7,7 @@ export const M5A_REPEAT_CLAIM_STALE_MS = 86_400_000;
 const candidatePattern = /^[a-f0-9]{40}$/u;
 const generationPattern = /^m5a-generation-[a-f0-9-]{36}$/u;
 const claimName = "repeat-claim.json";
+const recoveryName = "repeat-claim-recovery.lock";
 
 function invalidClaim() {
   throw new TypeError("M5A repeat claim is invalid");
@@ -78,6 +79,16 @@ function defaultIsProcessActive(pid) {
   }
 }
 
+async function acquireRecoveryLock(path, api) {
+  try {
+    await api.mkdir(path, { mode: 0o700 });
+    return true;
+  } catch (error) {
+    if (error && typeof error === "object" && error.code === "EEXIST") return false;
+    throw error;
+  }
+}
+
 export async function releaseM5ARepeatClaim(localRoot, ownerToken, dependencies = {}) {
   if (typeof localRoot !== "string" || !isAbsolute(localRoot) || typeof ownerToken !== "string") {
     invalidClaim();
@@ -117,28 +128,40 @@ export async function acquireM5ARepeatClaim(localRoot, identity, dependencies = 
   const api = {
     isProcessActive: dependencies.isProcessActive ?? defaultIsProcessActive,
     lstat: dependencies.lstat ?? lstat,
+    mkdir: dependencies.mkdir ?? mkdir,
     now: dependencies.now ?? Date.now,
     ownerToken: dependencies.ownerToken ?? randomUUID,
     pid: dependencies.pid ?? process.pid,
     readFile: dependencies.readFile ?? readFile,
+    rmdir: dependencies.rmdir ?? rmdir,
     unlink: dependencies.unlink ?? unlink,
     writeFile: dependencies.writeFile ?? writeFile,
   };
   const ownerToken = api.ownerToken();
   if (typeof ownerToken !== "string" || ownerToken.length < 1 || ownerToken.length > 256) invalidClaim();
   const path = join(localRoot, claimName);
-  let released = false;
+  const recoveryPath = join(localRoot, recoveryName);
+  let claimWritten = false;
+  let releasePromise;
+  let abortNotified = false;
+  const notifyAbortCleanup = (error) => {
+    if (abortNotified) return;
+    abortNotified = true;
+    dependencies.onAbortCleanup?.(error);
+  };
   const release = async () => {
-    if (released) return;
-    await releaseM5ARepeatClaim(localRoot, ownerToken, { ...api, identity });
-    released = true;
+    if (releasePromise === undefined) {
+      releasePromise = releaseM5ARepeatClaim(localRoot, ownerToken, { ...api, identity });
+    }
+    await releasePromise;
   };
   const signal = dependencies.signal;
   if (signal?.aborted) throw new Error("M5A repeat claim aborted");
   const abort = () => {
+    if (!claimWritten) return;
     void release().then(
-      () => dependencies.onAbortCleanup?.(),
-      (error) => dependencies.onAbortCleanup?.(error),
+      () => notifyAbortCleanup(),
+      (error) => notifyAbortCleanup(error),
     );
   };
   signal?.addEventListener("abort", abort, { once: true });
@@ -152,20 +175,35 @@ export async function acquireM5ARepeatClaim(localRoot, identity, dependencies = 
   try {
     try {
       await api.writeFile(path, claim, { flag: "wx", mode: 0o600 });
+      claimWritten = true;
     } catch (error) {
       if (!(error && typeof error === "object" && error.code === "EEXIST")) throw error;
-      const current = await readCurrentClaim(path, api);
-      const age = api.now() - current.claim.createdAtMs;
-      if (age <= M5A_REPEAT_CLAIM_STALE_MS || api.isProcessActive(current.claim.pid)) {
+      if (!await acquireRecoveryLock(recoveryPath, api)) {
         throw new Error("M5A repeat generation is already claimed");
       }
-      await dependencies.beforeStaleRecovery?.(path);
-      const rechecked = await readCurrentClaim(path, api);
-      if (!sameIdentity(current.metadata, rechecked.metadata) || !current.bytes.equals(rechecked.bytes)) {
-        throw new Error("M5A repeat generation is already claimed");
+      try {
+        const current = await readCurrentClaim(path, api);
+        const age = api.now() - current.claim.createdAtMs;
+        if (age <= M5A_REPEAT_CLAIM_STALE_MS || api.isProcessActive(current.claim.pid)) {
+          throw new Error("M5A repeat generation is already claimed");
+        }
+        await dependencies.beforeStaleRecovery?.(path);
+        const rechecked = await readCurrentClaim(path, api);
+        if (!sameIdentity(current.metadata, rechecked.metadata) || !current.bytes.equals(rechecked.bytes)) {
+          throw new Error("M5A repeat generation is already claimed");
+        }
+        await api.unlink(path);
+        await api.writeFile(path, claim, { flag: "wx", mode: 0o600 });
+        claimWritten = true;
+      } finally {
+        await api.rmdir(recoveryPath);
       }
-      await api.unlink(path);
-      await api.writeFile(path, claim, { flag: "wx", mode: 0o600 });
+    }
+    if (signal?.aborted) {
+      signal.removeEventListener("abort", abort);
+      await release();
+      notifyAbortCleanup();
+      throw new Error("M5A repeat claim aborted");
     }
   } catch (error) {
     signal?.removeEventListener("abort", abort);

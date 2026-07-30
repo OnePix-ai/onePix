@@ -176,6 +176,7 @@ describe("M5A installed tooling identity", () => {
     const identity = resolveInstalledToolingIdentity(context, "a", {
       assertVirtualStoreLockMatches() {},
       createRequire: () => ({ resolve: () => manifestPath }),
+      existsSync: () => true,
       lstatSync: () => ({ isSymbolicLink: () => false }),
       readJson: () => ({ name: "a", version: "1.2.3" }),
       readLockedIdentity: () => ({ name: "a", version: "1.2.3" }),
@@ -192,6 +193,7 @@ describe("M5A installed tooling identity", () => {
     expect(() => resolveInstalledToolingIdentity(context, "a", {
       assertVirtualStoreLockMatches() {},
       createRequire: () => ({ resolve: () => manifestPath }),
+      existsSync: () => true,
       lstatSync: () => ({ isSymbolicLink: () => false }),
       readJson: () => manifest,
       readLockedIdentity: () => locked,
@@ -203,10 +205,31 @@ describe("M5A installed tooling identity", () => {
     expect(() => resolveInstalledToolingIdentity(context, "a", {
       assertVirtualStoreLockMatches() { throw new TypeError("M5A tooling virtual store lock is invalid"); },
       createRequire: () => ({ resolve: () => "/controlled/repository/node_modules/a/package.json" }),
+      existsSync: () => true,
       lstatSync: () => ({ isSymbolicLink: () => false }),
       readJson: () => ({ name: "a", version: "1.2.3" }),
       readLockedIdentity: () => ({ name: "a", version: "1.2.3" }),
       realpathSync: (path: string) => path,
     })).toThrow("M5A tooling virtual store lock is invalid");
+  });
+
+  it("rejects an exported nested manifest even when it copies the locked identity", () => {
+    const packageRoot = "/controlled/repository/node_modules/a";
+    const nestedManifest = `${packageRoot}/internal/package.json`;
+    expect(() => resolveInstalledToolingIdentity(context, "a", {
+      assertVirtualStoreLockMatches() {},
+      createRequire: () => ({
+        resolve: (specifier: string) => specifier === "a"
+          ? `${packageRoot}/dist/index.js`
+          : nestedManifest,
+      }),
+      existsSync: (path: string) => path === `${packageRoot}/package.json`,
+      lstatSync: () => ({ isSymbolicLink: () => false }),
+      readJson: (path: string) => path === nestedManifest
+        ? { name: "a", version: "1.2.3" }
+        : { name: "other", version: "1.2.3" },
+      readLockedIdentity: () => ({ name: "a", version: "1.2.3" }),
+      realpathSync: (path: string) => path,
+    })).toThrow(/M5A.*tooling|M5A.*package/iu);
   });
 });

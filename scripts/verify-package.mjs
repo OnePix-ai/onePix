@@ -51,6 +51,7 @@ const AUTHORIZATION_VALUE =
   /(?:["'`]authorization\s*:\s*(?:basic|bearer)\s+[A-Za-z0-9._~+/=-]{4,}|authorization\s*=\s*["'`]\s*(?:basic|bearer)\s+[A-Za-z0-9._~+/=-]{4,})/iu;
 const KNOWN_PROVIDER_KEY =
   /(?:sk-(?:proj-)?[A-Za-z0-9_-]{20,}|AIzaSy[A-Za-z0-9_-]{24,}|(?:AKIA|ASIA)[A-Z0-9]{16})/u;
+const GOVERNED_PROVIDER_SOURCE_PATHS = new Set(M5A_PROVIDER_SOURCE_ALLOWLIST);
 const SENSITIVE_RAW_PROPERTY = new Set([
   "rawbody",
   "rawproviderresponse",
@@ -336,6 +337,12 @@ function validateBuildInputManifest(contents, archiveLabel) {
     ) {
       throw new Error(`${archiveLabel}: M5A build-input manifest is invalid`);
     }
+    if (
+      input.path.startsWith("packages/provider-adapters/src/") &&
+      !GOVERNED_PROVIDER_SOURCE_PATHS.has(input.path)
+    ) {
+      throw new Error(`${archiveLabel}: ungoverned provider source ${input.path}`);
+    }
     previous = input.path;
     paths.add(input.path);
     const candidatePath = resolve(repositoryRoot, input.path);
@@ -347,7 +354,7 @@ function validateBuildInputManifest(contents, archiveLabel) {
       throw new Error(`${archiveLabel}: M5A build-input manifest digest is invalid: ${input.path}`);
     }
   }
-  for (const expectedPath of M5A_PROVIDER_SOURCE_ALLOWLIST) {
+  for (const expectedPath of GOVERNED_PROVIDER_SOURCE_PATHS) {
     if (!paths.has(expectedPath)) {
       throw new Error(`${archiveLabel}: missing governed provider source ${expectedPath}`);
     }
