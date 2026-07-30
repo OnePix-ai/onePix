@@ -1265,7 +1265,7 @@ describe("desktop package configuration", () => {
       version: "1.0.0",
     }));
     const healthyProbe: RendererProbe = {
-      apiKeys: ["health", "resource", "settings", "task", "templates"],
+      apiKeys: ["health", "providers", "resource", "settings", "task", "templates"],
       electron: "undefined",
       health: { ok: true },
       ipcRenderer: "undefined",

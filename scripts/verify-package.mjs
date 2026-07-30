@@ -93,7 +93,14 @@ const RENDERER_SETTLE_MS = 250;
 const PROCESS_EXIT_TIMEOUT_MS = 5_000;
 const WINDOWS_CLEANUP_TIMEOUT_MS = 20_000;
 const TRUSTED_APP_URL = "onepix://app/index.html";
-const EXPECTED_API_KEYS = ["health", "resource", "settings", "task", "templates"];
+const EXPECTED_API_KEYS = [
+  "health",
+  "providers",
+  "resource",
+  "settings",
+  "task",
+  "templates",
+];
 const scriptPath = fileURLToPath(import.meta.url);
 const repositoryRoot = resolve(dirname(scriptPath), "..");
 const sourceResourcesRoot = join(repositoryRoot, "resources");
