@@ -12,6 +12,11 @@ import { tmpdir } from "node:os";
 import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 
+export {
+  createM5AGuardedChildProcessApi,
+  prepareForkDispatch,
+} from "./m5a/process-policy.mjs";
+
 export const M5A_NETWORK_AUDIT_ENV = "ONEPIX_M5A_NETWORK_AUDIT_FILE";
 export const M5A_NETWORK_SESSION_ENV = "ONEPIX_M5A_NETWORK_SESSION";
 export const M5A_NETWORK_DENIAL_MESSAGE = "M5A external network denied";
