@@ -69,11 +69,13 @@ export function captureM5ABootstrapSnapshot(runtime = process, dependencies = {}
   const argvValue = snapshotStringArray(runtime.argv, invalidExecutionContext);
   const execArgvValue = snapshotStringArray(runtime.execArgv, invalidExecutionContext);
   const environmentValue = snapshotEnvironment(runtime.env);
+  const pidValue = runtime.pid;
+  const platformValue = runtime.platform;
   if (
     typeof nodeExecutableValue !== "string" ||
     !isAbsolute(nodeExecutableValue) ||
-    !Number.isInteger(runtime.pid) ||
-    typeof runtime.platform !== "string"
+    !Number.isInteger(pidValue) ||
+    typeof platformValue !== "string"
   ) {
     invalidExecutionContext();
   }
@@ -82,8 +84,8 @@ export function captureM5ABootstrapSnapshot(runtime = process, dependencies = {}
     execArgv: execArgvValue,
     environment: environmentValue,
     nodeExecutable: resolveRealpath(nodeExecutableValue),
-    pid: runtime.pid,
-    platform: runtime.platform,
+    pid: pidValue,
+    platform: platformValue,
   });
 }
 

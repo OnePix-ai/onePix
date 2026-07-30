@@ -34,12 +34,12 @@ const guardPath = fileURLToPath(
 );
 const repositoryRoot = realpathSync(dirname(dirname(guardPath)));
 const require = createRequire(join(repositoryRoot, "package.json"));
-const { parse: parseYaml } = loadAuthenticatedYamlParser();
 const guardImport = `--import=${pathToFileURL(guardPath).href}`;
 const sessionPattern = /^[A-Za-z0-9._-]{8,128}$/u;
 const authKeyPattern = /^[a-f0-9]{64}$/u;
 const handoffPattern = /^[a-f0-9]{64}$/u;
 const dnsOperationPattern = /^(?:lookup|lookupService|reverse|resolve)/u;
+let authenticatedYamlParser;
 
 function sha256(value) {
   return createHash("sha256").update(value).digest("hex");
@@ -105,6 +105,13 @@ function loadAuthenticatedYamlParser() {
   } catch {
     throw new TypeError("M5A YAML parser policy is invalid");
   }
+}
+
+function parseAuthenticatedYaml(source, options) {
+  if (authenticatedYamlParser === undefined) {
+    authenticatedYamlParser = loadAuthenticatedYamlParser().parse;
+  }
+  return authenticatedYamlParser(source, options);
 }
 
 function hmac(key, value) {
@@ -674,7 +681,7 @@ function readForkToolingRepositoryPolicy(root) {
       throw new TypeError("virtual store lock mismatch");
     }
     manifest = JSON.parse(readFileSync(manifestPath, "utf8"));
-    lockfile = parseYaml(lockfileSource, {
+    lockfile = parseAuthenticatedYaml(lockfileSource, {
       maxAliasCount: 0,
     });
   } catch {
@@ -1562,18 +1569,6 @@ export function installM5ANetworkGuard(audit, options = {}) {
   } catch {
     throw new TypeError("M5A Node entry point policy is invalid");
   }
-  let electronExecutable;
-  let esbuildExecutables = new Map();
-  try {
-    electronExecutable = lockedElectronExecutable();
-  } catch {
-    // Electron is optional outside the desktop workspace.
-  }
-  try {
-    esbuildExecutables = installedEsbuildExecutables();
-  } catch {
-    // Esbuild is optional outside its build workspaces.
-  }
   const context = {
     allowedExecutables,
     allowedExecutablesJson,
@@ -1582,8 +1577,8 @@ export function installM5ANetworkGuard(audit, options = {}) {
     audit,
     auditPath: options.auditPath ?? process.env[M5A_NETWORK_AUDIT_ENV],
     authKey: options.authKey ?? process.env[M5A_NETWORK_AUTH_ENV],
-    electronExecutable,
-    esbuildExecutables,
+    electronExecutable: undefined,
+    esbuildExecutables: new Map(),
     nodeOptions: process.env.NODE_OPTIONS,
     session: options.session ?? process.env[M5A_NETWORK_SESSION_ENV],
     usedHandoffs: new Set(),
@@ -1706,6 +1701,19 @@ export function installM5ANetworkGuard(audit, options = {}) {
     spawnSync: originals.childSpawnSync,
   });
   syncBuiltinESMExports();
+
+  // Package identity resolution begins only after built-in process and network
+  // controls have been patched above.
+  try {
+    context.electronExecutable = lockedElectronExecutable();
+  } catch {
+    // Electron is optional outside the desktop workspace.
+  }
+  try {
+    context.esbuildExecutables = installedEsbuildExecutables();
+  } catch {
+    // Esbuild is optional outside its build workspaces.
+  }
 
   return () => {
     globalThis.fetch = originalFetch;
@@ -2156,14 +2164,17 @@ export async function runWithM5ANetworkAudit(run, options = {}) {
   }
 }
 
-const activeAuditPath = process.env[M5A_NETWORK_AUDIT_ENV];
-const activeSession = process.env[M5A_NETWORK_SESSION_ENV];
-if (
-  typeof activeAuditPath === "string" &&
-  activeAuditPath !== "" &&
-  typeof activeSession === "string" &&
-  sessionPattern.test(activeSession)
-) {
+export function activateM5APreload() {
+  const activeAuditPath = process.env[M5A_NETWORK_AUDIT_ENV];
+  const activeSession = process.env[M5A_NETWORK_SESSION_ENV];
+  if (
+    typeof activeAuditPath !== "string" ||
+    activeAuditPath === "" ||
+    typeof activeSession !== "string" ||
+    !sessionPattern.test(activeSession)
+  ) {
+    return;
+  }
   appendRecord(activeAuditPath, {
     kind: "ready",
     pid: process.pid,

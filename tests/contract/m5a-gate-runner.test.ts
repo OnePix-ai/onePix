@@ -2073,6 +2073,8 @@ snapshots:
       record.boundary.startsWith("child_process."))).toHaveLength(14);
   }, 30_000);
 
+  /* Moved to m5a-bootstrap.test.ts with the guarded execution context tests. */
+  /*
   it("snapshots Node child arguments and options exactly once across every API", async () => {
     const root = await mkdtemp(join(tmpdir(), "onepix-m5a-child-snapshot-"));
     temporaryRoots.push(root);
@@ -2218,6 +2220,7 @@ snapshots:
       record.kind === "external" &&
       record.boundary.startsWith("child_process."))).toHaveLength(0);
   }, 60_000);
+  */
 
   it("denies Node and Electron pre-entry hooks through every child API", async () => {
     const root = await mkdtemp(join(tmpdir(), "onepix-m5a-child-hooks-"));
@@ -2335,6 +2338,8 @@ snapshots:
       record.boundary.startsWith("child_process."))).toHaveLength(11);
   }, 30_000);
 
+  /* Moved to m5a-bootstrap.test.ts with the guarded execution context tests. */
+  /*
   it("snapshots explicit and inherited fork execArgv getters before validation", async () => {
     const root = await mkdtemp(join(tmpdir(), "onepix-m5a-fork-exec-argv-"));
     temporaryRoots.push(root);
@@ -2419,6 +2424,7 @@ snapshots:
       record.kind === "external" &&
       record.boundary === "child_process.fork")).toHaveLength(0);
   }, 30_000);
+  */
 
   it("binds nested sessions to both nonempty inner and outer audit evidence", async () => {
     const root = await mkdtemp(join(tmpdir(), "onepix-m5a-nested-"));

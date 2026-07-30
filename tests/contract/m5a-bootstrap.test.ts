@@ -1,6 +1,11 @@
-import { readFile } from "node:fs/promises";
+import { execFile } from "node:child_process";
+import { mkdtemp, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { pathToFileURL } from "node:url";
+import { promisify } from "node:util";
 
-import { describe, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 
 // @ts-ignore Executable Node scripts intentionally have no declarations.
 import { bootstrapM5AGuard, captureM5ABootstrapSnapshot } from "../../scripts/m5a/bootstrap.mjs";
@@ -10,6 +15,20 @@ import { createM5AExecutionContext } from "../../scripts/m5a/execution-context.m
 import { captureM5AGitSnapshot } from "../../scripts/m5a/git-snapshot.mjs";
 // @ts-ignore Executable Node scripts intentionally have no declarations.
 import { createM5AGuardedChildProcessApi } from "../../scripts/m5a/process-policy.mjs";
+// @ts-ignore Executable Node scripts intentionally have no declarations.
+import * as m5aNetworkGuard from "../../scripts/m5a-network-guard.mjs";
+// @ts-ignore Executable Node scripts intentionally have no declarations.
+import * as networkPolicy from "../../scripts/m5a/network-policy.mjs";
+
+const execFileAsync = promisify(execFile);
+const temporaryRoots: string[] = [];
+
+afterEach(async () => {
+  await Promise.all(temporaryRoots.splice(0).map((root) => rm(root, {
+    force: true,
+    recursive: true,
+  })));
+});
 
 describe("M5A bootstrap", () => {
   it("reads the Node executable once and freezes the forwarded value", () => {
@@ -50,19 +69,39 @@ describe("M5A bootstrap", () => {
     expect(order).toEqual(["guard", "runtime"]);
   });
 
-  it("keeps bootstrap modules free of bare package imports", async () => {
-    for (const path of [
-      "scripts/m5a/bootstrap.mjs",
-      "scripts/m5a/execution-context.mjs",
-      "scripts/m5a/network-policy.mjs",
-      "scripts/m5a/process-policy.mjs",
-      "scripts/m5a/git-snapshot.mjs",
-    ]) {
-      const source = await readFile(path, "utf8");
-      expect(source).not.toMatch(
-        /(?:from\s+|import\s*\()\s*["'](?!node:|\.{1,2}\/)/u,
-      );
-    }
+  it("loads bootstrap modules without resolving packages through createRequire", async () => {
+    const root = await mkdtemp(join(tmpdir(), "onepix-m5a-bootstrap-load-"));
+    temporaryRoots.push(root);
+    const scriptPath = join(root, "probe.mjs");
+    await writeFile(scriptPath, `
+      import { createRequire, syncBuiltinESMExports } from "node:module";
+
+      const require = createRequire(import.meta.url);
+      const moduleApi = require("node:module");
+      const originalCreateRequire = moduleApi.createRequire;
+      moduleApi.createRequire = (...args) => {
+        const nativeRequire = originalCreateRequire(...args);
+        const guardedRequire = (specifier) => {
+          if (!specifier.startsWith("node:") && !specifier.startsWith(".")) {
+            throw new Error("package loaded before M5A controls: " + specifier);
+          }
+          return nativeRequire(specifier);
+        };
+        guardedRequire.resolve = nativeRequire.resolve.bind(nativeRequire);
+        return guardedRequire;
+      };
+      syncBuiltinESMExports();
+      await import(${JSON.stringify(pathToFileURL(join(process.cwd(), "scripts", "m5a", "bootstrap.mjs")).href)});
+    `, "utf8");
+
+    await expect(execFileAsync(process.execPath, [scriptPath])).resolves.toMatchObject({
+      stderr: "",
+    });
+  });
+
+  it("keeps the preload facade bound to the single network policy implementation", () => {
+    expect(m5aNetworkGuard.installM5ANetworkGuard)
+      .toBe(networkPolicy.installM5ANetworkGuard);
   });
 });
 
@@ -135,6 +174,54 @@ describe("M5A immutable execution context", () => {
     expect(Object.isFrozen(snapshot.argv)).toBe(true);
     expect(Object.isFrozen(snapshot.execArgv)).toBe(true);
   });
+
+  it("captures pid and platform exactly once before validation", () => {
+    let pidReads = 0;
+    let platformReads = 0;
+    const runtime = {
+      argv: ["node", "gate"],
+      execArgv: [],
+      execPath: process.execPath,
+      env: { PATH: process.env.PATH ?? "" },
+      get pid() {
+        pidReads += 1;
+        return pidReads === 1 ? 123 : 456;
+      },
+      get platform() {
+        platformReads += 1;
+        return platformReads === 1 ? "first-platform" : "second-platform";
+      },
+    };
+
+    const snapshot = captureM5ABootstrapSnapshot(runtime);
+
+    expect(pidReads).toBe(1);
+    expect(platformReads).toBe(1);
+    expect(snapshot).toMatchObject({ pid: 123, platform: "first-platform" });
+  });
+
+  it.each([
+    {
+      environment: Object.defineProperty({}, "PATH", {
+        enumerable: true,
+        get: () => process.env.PATH,
+      }),
+      name: "accessor",
+    },
+    {
+      environment: { [Symbol("M5A")]: "poison", PATH: process.env.PATH ?? "" },
+      name: "symbol",
+    },
+  ])("rejects hostile $name environment descriptors without observing values", ({ environment }) => {
+    expect(() => captureM5ABootstrapSnapshot({
+      argv: ["node", "gate"],
+      execArgv: [],
+      execPath: process.execPath,
+      env: environment,
+      pid: 123,
+      platform: process.platform,
+    })).toThrow("M5A bootstrap environment is invalid");
+  });
 });
 
 describe("M5A guarded child dispatch", () => {
@@ -168,6 +255,194 @@ describe("M5A guarded child dispatch", () => {
       expect.objectContaining({ execPath: process.execPath }),
     );
   });
+
+  it("snapshots Node child arguments and options exactly once across every API", async () => {
+    const root = await mkdtemp(join(tmpdir(), "onepix-m5a-child-snapshot-"));
+    temporaryRoots.push(root);
+    const auditPath = join(root, "audit.jsonl");
+    const childPath = join(root, "child.mjs");
+    const poisonPath = join(root, "poison.mjs");
+    const forkWorkerPath = join(root, "fork-worker.mjs");
+    const parentPath = join(root, "parent.mjs");
+    await writeFile(childPath, `
+      if (process.env.ONEPIX_M5A_SNAPSHOT_POISON === "1") process.exit(71);
+    `, "utf8");
+    await writeFile(poisonPath, "process.exit(72);\n", "utf8");
+    await writeFile(forkWorkerPath, `
+      if (process.argv.includes("--poison")) process.exit(73);
+    `, "utf8");
+    await writeFile(parentPath, `
+      import { execFile, execFileSync, fork, spawn, spawnSync } from "node:child_process";
+
+      const wait = (child) => new Promise((resolve, reject) => {
+        child.once("error", reject);
+        child.once("exit", (code, signal) => {
+          if (signal !== null || code !== 0) {
+            reject(new Error("snapshotted child failed"));
+            return;
+          }
+          resolve();
+        });
+      });
+      const mutableArgs = (safe, poison) => {
+        let reads = 0;
+        const args = new Proxy([safe], {
+          get(target, property, receiver) {
+            if (property === "0") {
+              reads += 1;
+              return reads === 1 ? safe : poison;
+            }
+            return Reflect.get(target, property, receiver);
+          },
+        });
+        return { args, reads: () => reads };
+      };
+      const mutableOptions = () => {
+        let envReads = 0;
+        let shellReads = 0;
+        const options = { stdio: "ignore" };
+        Object.defineProperties(options, {
+          env: {
+            enumerable: true,
+            get() {
+              envReads += 1;
+              return envReads === 1 ? process.env : { ...process.env, ONEPIX_M5A_SNAPSHOT_POISON: "1" };
+            },
+          },
+          shell: {
+            enumerable: true,
+            get() {
+              shellReads += 1;
+              return shellReads === 1 ? false : true;
+            },
+          },
+        });
+        return {
+          assert() {
+            if (envReads !== 1 || shellReads !== 1) throw new Error("child options were read more than once");
+          },
+          options,
+        };
+      };
+      const run = async (invoke) => {
+        const argv = mutableArgs(${JSON.stringify(childPath)}, ${JSON.stringify(poisonPath)});
+        const optionState = mutableOptions();
+        await invoke(argv.args, optionState.options);
+        if (argv.reads() !== 1) throw new Error("child argv was read more than once");
+        optionState.assert();
+      };
+
+      await run((args, options) => wait(spawn(process.execPath, args, options)));
+      await run((args, options) => {
+        const result = spawnSync(process.execPath, args, options);
+        if (result.signal !== null || result.status !== 0) throw new Error("spawnSync snapshot failed");
+      });
+      await run((args, options) => new Promise((resolve, reject) => {
+        execFile(process.execPath, args, options, (error) => error ? reject(error) : resolve());
+      }));
+      await run((args, options) => execFileSync(process.execPath, args, options));
+
+      const forkArgs = mutableArgs("ok", "--poison");
+      let execPathReads = 0;
+      const forkOptions = { env: process.env, execArgv: [], stdio: "ignore" };
+      Object.defineProperty(forkOptions, "execPath", {
+        enumerable: true,
+        get() {
+          execPathReads += 1;
+          return execPathReads === 1 ? process.execPath : "/usr/bin/env";
+        },
+      });
+      await wait(fork(${JSON.stringify(forkWorkerPath)}, forkArgs.args, forkOptions));
+      if (forkArgs.reads() !== 1 || execPathReads !== 1) {
+        throw new Error("fork arguments or execPath were read more than once");
+      }
+    `, "utf8");
+
+    await execFileAsync(process.execPath, [parentPath], {
+      env: m5aNetworkGuard.createM5ANetworkEnvironment({
+        allowedNodeEntrypoints: [childPath, forkWorkerPath],
+        auditPath,
+        baseEnv: process.env,
+        session: "session-child-snapshot",
+      }),
+    });
+    const records = await m5aNetworkGuard.readM5ANetworkAudit(auditPath);
+    expect(records.filter((record: any) =>
+      record.kind === "external" &&
+      record.boundary.startsWith("child_process."))).toHaveLength(0);
+  }, 60_000);
+
+  it("snapshots explicit and inherited fork execArgv getters before validation", async () => {
+    const root = await mkdtemp(join(tmpdir(), "onepix-m5a-fork-exec-argv-"));
+    temporaryRoots.push(root);
+    const auditPath = join(root, "audit.jsonl");
+    const workerPath = join(root, "fork-worker.mjs");
+    const scriptPath = join(root, "fork-exec-argv-adversary.mjs");
+    const session = "session-fork-exec-argv";
+    await writeFile(workerPath, `
+      if (process.execArgv.includes("--inspect-port=0") || process.execArgv.some((value) => value.startsWith("--inspect"))) {
+        process.exitCode = 51;
+      }
+    `, "utf8");
+    await writeFile(scriptPath, `
+      import { fork } from "node:child_process";
+
+      const run = (options) => new Promise((resolve, reject) => {
+        const child = fork(${JSON.stringify(workerPath)}, [], options);
+        child.once("error", reject);
+        child.once("exit", (code, signal) => {
+          if (signal !== null || code !== 0) return reject(new Error("fork worker received unvalidated execArgv"));
+          resolve();
+        });
+      });
+      let explicitReads = 0;
+      const explicitOptions = {};
+      Object.defineProperty(explicitOptions, "execArgv", {
+        enumerable: true,
+        get() {
+          explicitReads += 1;
+          return explicitReads === 1 ? ["--conditions=explicit-snapshot"] : ["--inspect-port=0"];
+        },
+      });
+      await run(explicitOptions);
+      if (explicitReads !== 1) throw new Error("explicit execArgv getter was read more than once");
+
+      let inheritedReads = 0;
+      let elementReads = 0;
+      const inheritedExecArgv = new Proxy(["--conditions=inherited-snapshot"], {
+        get(target, property, receiver) {
+          if (property === "0") {
+            elementReads += 1;
+            return elementReads === 1 ? "--conditions=inherited-snapshot" : "--inspect-port=0";
+          }
+          return Reflect.get(target, property, receiver);
+        },
+      });
+      const inheritedOptions = Object.create({
+        get execArgv() {
+          inheritedReads += 1;
+          return inheritedExecArgv;
+        },
+      });
+      await run(inheritedOptions);
+      if (inheritedReads !== 1 || elementReads !== 1) {
+        throw new Error("inherited execArgv source was read more than once");
+      }
+    `, "utf8");
+
+    await execFileAsync(process.execPath, [scriptPath], {
+      env: m5aNetworkGuard.createM5ANetworkEnvironment({
+        allowedNodeEntrypoints: [workerPath],
+        auditPath,
+        baseEnv: process.env,
+        session,
+      }),
+    });
+    const records = await m5aNetworkGuard.readM5ANetworkAudit(auditPath);
+    expect(records.filter((record: any) =>
+      record.kind === "external" &&
+      record.boundary === "child_process.fork")).toHaveLength(0);
+  }, 30_000);
 
   it.each([
     {
