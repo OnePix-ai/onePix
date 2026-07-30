@@ -7,7 +7,7 @@ import { dirname, join } from "node:path";
 import { pathToFileURL } from "node:url";
 import { promisify } from "node:util";
 
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 
 // @ts-ignore Executable Node scripts intentionally have no declaration files.
 import * as m5aNetworkGuard from "../../scripts/m5a-network-guard.mjs";
@@ -1217,7 +1217,7 @@ jobs:
     });
   }, 30_000);
 
-  it("binds every approved esbuild binary to its owning package context", () => {
+  it("binds every approved esbuild binary to its owning package context", async () => {
     const rootRequire = createRequire(import.meta.url);
     const electronViteRequire = createRequire(
       rootRequire.resolve("electron-vite/package.json"),
@@ -1235,8 +1235,21 @@ jobs:
     const executable = process.platform === "win32"
       ? "esbuild.exe"
       : "bin/esbuild";
-    const expected = esbuildRequires.map((esbuildRequire) =>
-      esbuildRequire.resolve(`${platformPackage}/${executable}`));
+    const expected = await Promise.all(esbuildRequires.map(async (esbuildRequire) => {
+      const manifest = JSON.parse(
+        await readFile(esbuildRequire.resolve("esbuild/package.json"), "utf8"),
+      ) as { readonly version: string };
+      return {
+        executable: await realpath(
+          esbuildRequire.resolve(`${platformPackage}/${executable}`),
+        ),
+        version: manifest.version,
+      };
+    }));
+    expect(expected.map(({ version }) => version)).toEqual([
+      "0.28.1",
+      "0.25.12",
+    ]);
     const environment = createM5ANetworkEnvironment({
       auditPath: "/tmp/audit.jsonl",
       baseEnv: {},
@@ -1245,7 +1258,54 @@ jobs:
     const allowed = JSON.parse(
       environment.ONEPIX_M5A_ALLOWED_EXECUTABLES ?? "[]",
     );
-    expect(allowed).toEqual(expect.arrayContaining(expected));
+    expect(allowed).toEqual(expect.arrayContaining(
+      expected.map(({ executable: path }) => path),
+    ));
+  });
+
+  it("fails closed when declared esbuild identity cannot be authenticated", async () => {
+    vi.doMock("../../scripts/m5a/installed-tooling.mjs", async (importOriginal) => {
+      const original = await importOriginal() as {
+        resolveInstalledToolingIdentity(
+          context: unknown,
+          packageName: string,
+          dependencies?: unknown,
+        ): unknown;
+      };
+      return {
+        ...original,
+        resolveInstalledToolingIdentity(
+          context: unknown,
+          packageName: string,
+          dependencies?: unknown,
+        ) {
+          if (packageName === "esbuild") {
+            throw new TypeError("M5A tooling package identity is invalid");
+          }
+          return original.resolveInstalledToolingIdentity(
+            context,
+            packageName,
+            dependencies,
+          );
+        },
+      };
+    });
+    try {
+      const policy = await import(
+        // @ts-expect-error Executable Node scripts intentionally have no declaration files.
+        "../../scripts/m5a/network-policy.mjs?declared-esbuild"
+      ) as {
+        createM5ANetworkEnvironment: typeof createM5ANetworkEnvironment;
+      };
+      expect(() => policy.createM5ANetworkEnvironment({
+        auditPath: "/tmp/audit.jsonl",
+        baseEnv: {},
+        session: "session-declared-esbuild",
+      })).toThrow(/M5A (?:esbuild|fork tooling package) identity is invalid/u);
+    } finally {
+      vi.doUnmock("../../scripts/m5a/installed-tooling.mjs");
+      vi.resetModules();
+    }
   });
 
   it("authenticates fork workers and preloads against exact installed package roots", async () => {

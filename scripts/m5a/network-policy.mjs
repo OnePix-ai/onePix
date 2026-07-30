@@ -340,16 +340,15 @@ function exactExecutable(path) {
 }
 
 function defaultAllowedExecutables(additional = []) {
-  const candidates = [process.execPath, ...additional];
+  const candidates = [
+    process.execPath,
+    ...additional,
+    ...installedEsbuildExecutables().keys(),
+  ];
   try {
     candidates.push(lockedElectronExecutable());
   } catch {
     // Electron is optional outside the desktop workspace.
-  }
-  try {
-    candidates.push(...installedEsbuildExecutables().keys());
-  } catch {
-    // Esbuild is optional outside its build workspaces.
   }
   const resolved = [];
   for (const candidate of candidates) {

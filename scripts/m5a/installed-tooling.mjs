@@ -82,6 +82,43 @@ function nearestManifestPath(repositoryRoot, entryPath, dependencies) {
   invalidTooling();
 }
 
+function installedPackageRoot(repositoryRoot, manifestPath, packageName) {
+  const manifestSegments = relative(repositoryRoot, manifestPath).split(sep);
+  const expectedSuffix = [
+    "node_modules",
+    ...packageName.split("/"),
+    "package.json",
+  ];
+  if (
+    manifestSegments.length < expectedSuffix.length ||
+    expectedSuffix.some((segment, index) =>
+      manifestSegments[
+        manifestSegments.length - expectedSuffix.length + index
+      ] !== segment)
+  ) {
+    invalidTooling();
+  }
+  return dirname(manifestPath);
+}
+
+function isMissingDefaultEntry(error) {
+  return error !== null &&
+    typeof error === "object" &&
+    (
+      error.code === "MODULE_NOT_FOUND" ||
+      error.code === "ERR_PACKAGE_PATH_NOT_EXPORTED"
+    );
+}
+
+function declaresDefaultEntry(manifest) {
+  return manifest !== null &&
+    typeof manifest === "object" &&
+    (
+      Object.hasOwn(manifest, "main") ||
+      Object.hasOwn(manifest, "exports")
+    );
+}
+
 export function resolveInstalledToolingIdentity(context, packageName, dependencies = {}) {
   if (
     context === null ||
@@ -103,24 +140,38 @@ export function resolveInstalledToolingIdentity(context, packageName, dependenci
   };
   const repositoryRoot = api.realpathSync(context.repositoryRoot);
   let manifestPath;
-  let entryPath;
   let manifest;
   let lockIdentity;
+  let root;
   try {
     const ownerRequire = api.createRequire(join(repositoryRoot, "package.json"));
     manifestPath = ownerRequire.resolve(`${packageName}/package.json`);
-    entryPath = api.realpathSync(ownerRequire.resolve(packageName));
-    assertNoSymlinkAncestry(repositoryRoot, entryPath, api);
-    if (!isContained(repositoryRoot, entryPath)) invalidTooling();
     assertNoSymlinkAncestry(repositoryRoot, manifestPath, api);
-    const exactManifestPath = api.realpathSync(manifestPath);
-    if (!isContained(repositoryRoot, exactManifestPath)) invalidTooling();
-    const nearestManifest = nearestManifestPath(repositoryRoot, entryPath, api);
-    if (nearestManifest !== exactManifestPath) invalidTooling();
-    manifestPath = nearestManifest;
+    manifestPath = api.realpathSync(manifestPath);
+    assertNoSymlinkAncestry(repositoryRoot, manifestPath, api);
+    root = installedPackageRoot(repositoryRoot, manifestPath, packageName);
     manifest = api.readJson(manifestPath);
     lockIdentity = api.readLockedIdentity(context.lockfile, packageName);
     api.assertVirtualStoreLockMatches({ ...context, repositoryRoot });
+
+    if (declaresDefaultEntry(manifest)) {
+      let entryPath;
+      try {
+        entryPath = ownerRequire.resolve(packageName);
+      } catch (error) {
+        if (!isMissingDefaultEntry(error)) throw error;
+      }
+      if (entryPath !== undefined) {
+        entryPath = api.realpathSync(entryPath);
+        assertNoSymlinkAncestry(repositoryRoot, entryPath, api);
+        const nearestManifest = nearestManifestPath(
+          repositoryRoot,
+          entryPath,
+          api,
+        );
+        if (nearestManifest !== manifestPath) invalidTooling();
+      }
+    }
   } catch (error) {
     if (error instanceof TypeError && error.message.startsWith("M5A tooling")) throw error;
     invalidTooling();
@@ -138,8 +189,6 @@ export function resolveInstalledToolingIdentity(context, packageName, dependenci
   ) {
     invalidTooling();
   }
-  const root = api.realpathSync(dirname(manifestPath));
-  if (!isContained(repositoryRoot, root)) invalidTooling();
   return Object.freeze({
     manifestPath,
     name: manifest.name,

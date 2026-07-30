@@ -1931,15 +1931,15 @@ ${cleanupScript}
     }
   });
 
-  it("rejects standard Python runtime filenames from the package tree", async () => {
-    for (const runtimeName of [
-      "python311.dll",
-      "python311.zip",
-      "libpython3.11.so",
-      "pythonw.exe",
-      "tool.pyw",
-      "module.pyd",
-    ]) {
+  it.each([
+    "python311.dll",
+    "python311.zip",
+    "libpython3.11.so",
+    "pythonw.exe",
+    "tool.pyw",
+    "module.pyd",
+  ])("rejects standard Python runtime filenames from the package tree: %s",
+    async (runtimeName) => {
       const fixture = await createArchiveFixture();
       const runtimePath = join(fixture.fixtureRoot, "runtime", runtimeName);
       await mkdir(dirname(runtimePath), { recursive: true });
@@ -1956,7 +1956,7 @@ ${cleanupScript}
         await removeArchiveFixture(fixture);
       }
     }
-  });
+  );
 
   it("rejects sidecar files not declared unpacked in the ASAR header", async () => {
     const fixture = await createArchiveFixture();

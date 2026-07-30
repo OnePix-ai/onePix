@@ -185,6 +185,109 @@ describe("M5A installed tooling identity", () => {
     expect(identity).toMatchObject({ manifestPath, name: "a", version: "1.2.3" });
   });
 
+  it("accepts a bin-only package without requiring a default entry", () => {
+    const manifestPath =
+      "/controlled/repository/node_modules/.pnpm/tool@1.2.3/node_modules/tool/package.json";
+    const binPath =
+      "/controlled/repository/node_modules/.pnpm/tool@1.2.3/node_modules/tool/bin/tool";
+    const identity = resolveInstalledToolingIdentity(context, "tool", {
+      assertVirtualStoreLockMatches() {},
+      createRequire: () => ({
+        resolve(specifier: string) {
+          if (specifier === "tool/package.json") return manifestPath;
+          throw Object.assign(new Error("missing default entry"), {
+            code: "MODULE_NOT_FOUND",
+          });
+        },
+      }),
+      existsSync: (path: string) =>
+        path === manifestPath || path === binPath,
+      lstatSync: () => ({
+        isDirectory: () => false,
+        isFile: () => true,
+        isSymbolicLink: () => false,
+      }),
+      readJson: () => ({
+        bin: { tool: "bin/tool" },
+        name: "tool",
+        version: "1.2.3",
+      }),
+      readLockedIdentity: () => ({
+        name: "tool",
+        version: "1.2.3",
+      }),
+      realpathSync: (path: string) => path,
+    });
+    expect(identity).toMatchObject({
+      manifestPath,
+      name: "tool",
+      version: "1.2.3",
+    });
+  });
+
+  it("accepts a worker-only package without requiring a default entry or bin", () => {
+    const manifestPath =
+      "/controlled/repository/node_modules/.pnpm/tool@1.2.3/node_modules/tool/package.json";
+    const identity = resolveInstalledToolingIdentity(context, "tool", {
+      assertVirtualStoreLockMatches() {},
+      createRequire: () => ({
+        resolve(specifier: string) {
+          if (specifier === "tool/package.json") return manifestPath;
+          throw Object.assign(new Error("missing default entry"), {
+            code: "MODULE_NOT_FOUND",
+          });
+        },
+      }),
+      existsSync: (path: string) => path === manifestPath,
+      lstatSync: () => ({
+        isDirectory: () => false,
+        isFile: () => true,
+        isSymbolicLink: () => false,
+      }),
+      readJson: () => ({
+        name: "tool",
+        version: "1.2.3",
+      }),
+      readLockedIdentity: () => ({
+        name: "tool",
+        version: "1.2.3",
+      }),
+      realpathSync: (path: string) => path,
+    });
+    expect(identity).toMatchObject({
+      manifestPath,
+      name: "tool",
+      version: "1.2.3",
+    });
+  });
+
+  it.each([
+    "/controlled/repository/node_modules/tool/internal/package.json",
+    "/controlled/repository/node_modules/other/package.json",
+    "/controlled/repository/vendor/tool/package.json",
+  ])("rejects a manifest outside the direct installed package root: %s",
+    (manifestPath) => {
+      expect(() => resolveInstalledToolingIdentity(context, "tool", {
+        assertVirtualStoreLockMatches() {},
+        createRequire: () => ({
+          resolve: () => manifestPath,
+        }),
+        existsSync: () => true,
+        lstatSync: () => ({
+          isSymbolicLink: () => false,
+        }),
+        readJson: () => ({
+          name: "tool",
+          version: "1.2.3",
+        }),
+        readLockedIdentity: () => ({
+          name: "tool",
+          version: "1.2.3",
+        }),
+        realpathSync: (path: string) => path,
+      })).toThrow("M5A tooling package identity is invalid");
+    });
+
   it.each([
     ["symlink escape", "/outside/a/package.json", { name: "a", version: "1.2.3" }, { name: "a", version: "1.2.3" }],
     ["wrong nearest name", "/controlled/repository/node_modules/a/package.json", { name: "other", version: "1.2.3" }, { name: "a", version: "1.2.3" }],
