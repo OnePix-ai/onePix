@@ -9,7 +9,15 @@ import { appendFileSync, lstatSync, readFileSync, realpathSync } from "node:fs";
 import { readFile, rm } from "node:fs/promises";
 import { createRequire, syncBuiltinESMExports } from "node:module";
 import { tmpdir } from "node:os";
-import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
+import {
+  basename,
+  dirname,
+  isAbsolute,
+  join,
+  relative,
+  resolve,
+  sep,
+} from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { promisify } from "node:util";
 
@@ -346,6 +354,7 @@ function defaultAllowedExecutables(additional = []) {
     process.execPath,
     ...additional,
     ...installedEsbuildExecutables().keys(),
+    ...provisionedMediaRuntimeExecutables().keys(),
   ];
   if (process.platform === "darwin") {
     candidates.push(xattrExecutablePath);
@@ -475,6 +484,240 @@ function authorizeEsbuildArguments(
   }
 }
 
+function provisionedMediaRuntimeExecutables() {
+  const executables = new Map();
+  if (
+    process.platform !== "darwin" ||
+    !["arm64", "x64"].includes(process.arch)
+  ) {
+    return executables;
+  }
+  const runtimeRoot = join(
+    repositoryRoot,
+    ".cache",
+    "ffmpeg",
+    `darwin-${process.arch}`,
+  );
+  for (const role of ["ffmpeg", "ffprobe"]) {
+    try {
+      const executable = exactExecutable(join(runtimeRoot, role));
+      if (executable !== undefined) executables.set(executable, role);
+    } catch {
+      // An unavailable runtime remains outside the child allowlist.
+    }
+  }
+  return executables;
+}
+
+function sameArguments(actual, expected) {
+  return JSON.stringify(actual) === JSON.stringify(expected);
+}
+
+function containedTemporaryPath(path) {
+  if (
+    typeof path !== "string" ||
+    !isAbsolute(path) ||
+    resolve(path) !== path
+  ) {
+    return false;
+  }
+  const roots = [resolve(tmpdir())];
+  try {
+    roots.push(realpathSync(tmpdir()));
+  } catch {
+    return false;
+  }
+  return roots.some((root) => {
+    const child = relative(root, path);
+    return (
+      child !== "" &&
+      child !== ".." &&
+      !child.startsWith(`..${sep}`) &&
+      !isAbsolute(child)
+    );
+  });
+}
+
+function existingTemporaryFile(path) {
+  if (!containedTemporaryPath(path)) return false;
+  try {
+    const metadata = lstatSync(path);
+    return metadata.isFile() && !metadata.isSymbolicLink();
+  } catch {
+    return false;
+  }
+}
+
+function temporaryOutput(path, expectedBasename) {
+  if (
+    !containedTemporaryPath(path) ||
+    basename(path) !== expectedBasename
+  ) {
+    return false;
+  }
+  try {
+    const parent = lstatSync(dirname(path));
+    if (!parent.isDirectory() || parent.isSymbolicLink()) return false;
+  } catch {
+    return false;
+  }
+  try {
+    const target = lstatSync(path);
+    return target.isFile() && !target.isSymbolicLink();
+  } catch (error) {
+    return error?.code === "ENOENT";
+  }
+}
+
+const ffprobeMediaArguments = Object.freeze([
+  "-v",
+  "error",
+  "-show_entries",
+  "format=duration,format_name:stream=index,codec_type,codec_name,width,height,pix_fmt,r_frame_rate,sample_rate,channels,duration",
+  "-of",
+  "json",
+]);
+
+function authorizedFfprobeArguments(args) {
+  if (sameArguments(args, ["-version"])) return true;
+  if (
+    args.length === 8 &&
+    sameArguments(args.slice(0, -1), [
+      "-v",
+      "error",
+      "-count_frames",
+      "-show_streams",
+      "-show_format",
+      "-of",
+      "json",
+    ]) &&
+    basename(args.at(-1)) === "one-frame.mp4" &&
+    existingTemporaryFile(args.at(-1))
+  ) {
+    return true;
+  }
+  return (
+    args.length === ffprobeMediaArguments.length + 1 &&
+    sameArguments(args.slice(0, -1), ffprobeMediaArguments) &&
+    existingTemporaryFile(args.at(-1))
+  );
+}
+
+const ffmpegSegmentArgumentsBeforeInputs = Object.freeze([
+  "-hide_banner",
+  "-loglevel",
+  "error",
+  "-y",
+  "-loop",
+  "1",
+  "-i",
+]);
+const ffmpegSegmentArgumentsAfterInputs = Object.freeze([
+  "-t",
+  "1.250",
+  "-map",
+  "0:v:0",
+  "-map",
+  "1:a:0",
+  "-vf",
+  "scale=640:360:force_original_aspect_ratio=decrease,pad=640:360:(ow-iw)/2:(oh-ih)/2,fps=30,format=yuv420p",
+  "-af",
+  "aresample=48000,aformat=sample_rates=48000:channel_layouts=mono,apad",
+  "-c:v",
+  "libx264",
+  "-preset",
+  "medium",
+  "-crf",
+  "23",
+  "-pix_fmt",
+  "yuv420p",
+  "-r",
+  "30",
+  "-c:a",
+  "aac",
+  "-ar",
+  "48000",
+  "-ac",
+  "1",
+  "-movflags",
+  "+faststart",
+]);
+
+function authorizedFfmpegSegment(args) {
+  return (
+    args.length ===
+      ffmpegSegmentArgumentsBeforeInputs.length +
+        ffmpegSegmentArgumentsAfterInputs.length + 4 &&
+    sameArguments(
+      args.slice(0, ffmpegSegmentArgumentsBeforeInputs.length),
+      ffmpegSegmentArgumentsBeforeInputs,
+    ) &&
+    existingTemporaryFile(args[7]) &&
+    args[8] === "-i" &&
+    existingTemporaryFile(args[9]) &&
+    sameArguments(
+      args.slice(10, -1),
+      ffmpegSegmentArgumentsAfterInputs,
+    ) &&
+    temporaryOutput(args.at(-1), "output.mp4")
+  );
+}
+
+function authorizedFfmpegArguments(args) {
+  if (
+    sameArguments(args, ["-version"]) ||
+    [
+      "-decoders",
+      "-encoders",
+      "-filters",
+      "-formats",
+    ].some((operation) =>
+      sameArguments(args, ["-hide_banner", operation]))
+  ) {
+    return true;
+  }
+  if (
+    args.length === 16 &&
+    sameArguments(args.slice(0, -1), [
+      "-hide_banner",
+      "-loglevel",
+      "error",
+      "-f",
+      "lavfi",
+      "-i",
+      "color=c=black:s=16x16:r=1:d=1",
+      "-frames:v",
+      "1",
+      "-an",
+      "-c:v",
+      "libx264",
+      "-pix_fmt",
+      "yuv420p",
+      "-y",
+    ]) &&
+    temporaryOutput(args.at(-1), "one-frame.mp4")
+  ) {
+    return true;
+  }
+  return authorizedFfmpegSegment(args);
+}
+
+function authorizeMediaRuntimeArguments(
+  context,
+  boundary,
+  executable,
+  args,
+) {
+  const role = context.mediaRuntimeExecutables.get(executable);
+  const authorized =
+    role === "ffmpeg"
+      ? authorizedFfmpegArguments(args)
+      : role === "ffprobe" && authorizedFfprobeArguments(args);
+  if (!authorized) {
+    denyChild(context, boundary, "<media runtime arguments>");
+  }
+}
+
 function authorizeXattrArguments(context, boundary, args) {
   const approvedTargets = new Set(
     ["darwin-x64", "darwin-arm64"].flatMap((target) =>
@@ -557,6 +800,15 @@ function authorizeChildExecutable(
   }
   if (context.esbuildExecutables.has(resolved)) {
     authorizeEsbuildArguments(context, boundary, resolved, nodeArgs);
+    return;
+  }
+  if (context.mediaRuntimeExecutables.has(resolved)) {
+    authorizeMediaRuntimeArguments(
+      context,
+      boundary,
+      resolved,
+      nodeArgs,
+    );
     return;
   }
   if (
@@ -1589,6 +1841,7 @@ export function installM5ANetworkGuard(audit, options = {}) {
     authKey: options.authKey ?? process.env[M5A_NETWORK_AUTH_ENV],
     electronExecutable: undefined,
     esbuildExecutables: new Map(),
+    mediaRuntimeExecutables: new Map(),
     nodeOptions: process.env.NODE_OPTIONS,
     session: options.session ?? process.env[M5A_NETWORK_SESSION_ENV],
     usedHandoffs: new Set(),
@@ -1724,6 +1977,7 @@ export function installM5ANetworkGuard(audit, options = {}) {
   } catch {
     // Esbuild is optional outside its build workspaces.
   }
+  context.mediaRuntimeExecutables = provisionedMediaRuntimeExecutables();
 
   return () => {
     globalThis.fetch = originalFetch;

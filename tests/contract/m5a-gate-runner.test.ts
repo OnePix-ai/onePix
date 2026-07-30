@@ -2435,6 +2435,26 @@ snapshots:
           process.exitCode = 70;
         }
         execFileSync("/usr/bin/xattr", [${JSON.stringify(runtimePath)}], options);
+        const version = await execFileAsync(
+          ${JSON.stringify(runtimePath)},
+          ["-version"],
+          options,
+        );
+        if (!version.stdout.startsWith("ffmpeg version 8.0.1-")) {
+          process.exitCode = 75;
+        }
+        try {
+          await execFileAsync(
+            ${JSON.stringify(runtimePath)},
+            ["-i", "https://example.invalid/input.mp4", "-f", "null", "-"],
+            options,
+          );
+          process.exitCode = 76;
+        } catch (error) {
+          if (error.message !== "M5A child process denied") {
+            process.exitCode = 77;
+          }
+        }
         try {
           await execFileAsync(
             "/usr/bin/xattr",
@@ -2476,7 +2496,7 @@ snapshots:
       expect(records.filter((record: any) =>
         record.kind === "external" &&
         record.boundary === "child_process.execFile"
-      )).toHaveLength(1);
+      )).toHaveLength(2);
     },
     30_000,
   );
