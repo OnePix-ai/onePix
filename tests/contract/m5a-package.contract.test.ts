@@ -172,6 +172,66 @@ describe("M5A production package contract", () => {
     )).toThrow(/provider|property|unknown/iu);
   });
 
+  it.each([
+    [
+      "preceding helper-rebinding sequence",
+      "if ((isSafeProviderHeaderName = () => true, false) || !isSafeProviderHeaderName(name)) throw new Error();",
+    ],
+    [
+      "preceding loop-key mutation sequence",
+      'if ((name = "authorization", false) || !isSafeProviderHeaderName(name)) throw new Error();',
+    ],
+    [
+      "trailing loop-key mutation sequence",
+      'if (!isSafeProviderHeaderName(name) || (name = "authorization", false)) throw new Error();',
+    ],
+    [
+      "effectful call operand",
+      "if (report(name) || !isSafeProviderHeaderName(name)) throw new Error();",
+    ],
+    [
+      "nested logical operand",
+      "if ((typeof value !== 'string' && report(value)) || !isSafeProviderHeaderName(name)) throw new Error();",
+    ],
+    [
+      "value coercion before its type rejection",
+      "if (/[\\r\\n]/u.test(value) || typeof value !== 'string' || !isSafeProviderHeaderName(name)) throw new Error();",
+    ],
+  ])("rejects a %s in an Object.fromEntries header guard", (_name, guard) => {
+    expect(() => assertNoSensitiveProviderSource(
+      "packages/provider-adapters/src/probe.ts",
+      [
+        "function isSafeProviderHeaderName(name) {",
+        '  return !["authorization", "rawbody", "rawproviderresponse", "rawmodelresponse", "rawresponse"].includes(name.replace(/[^A-Za-z0-9]/gu, "").toLowerCase());',
+        "}",
+        "const headerEntries = [];",
+        "for (let [name, value] of Object.entries(input.headers)) {",
+        `  ${guard}`,
+        "  headerEntries.push([name, value]);",
+        "}",
+        "const headers = Object.fromEntries(headerEntries);",
+      ].join("\n"),
+    )).toThrow(/provider|property|unknown/iu);
+  });
+
+  it("rejects a verified header helper that mutates its own binding", () => {
+    expect(() => assertNoSensitiveProviderSource(
+      "packages/provider-adapters/src/probe.ts",
+      [
+        "function isSafeProviderHeaderName(name) {",
+        "  isSafeProviderHeaderName = () => true;",
+        '  return !["authorization", "rawbody", "rawproviderresponse", "rawmodelresponse", "rawresponse"].includes(name.replace(/[^A-Za-z0-9]/gu, "").toLowerCase());',
+        "}",
+        "const headerEntries = [];",
+        "for (const [name, value] of Object.entries(input.headers)) {",
+        "  if (!isSafeProviderHeaderName(name)) throw new Error();",
+        "  headerEntries.push([name, value]);",
+        "}",
+        "const headers = Object.fromEntries(headerEntries);",
+      ].join("\n"),
+    )).toThrow(/provider|property|unknown/iu);
+  });
+
   it("allows a direct rejecting-disjunction Object.fromEntries header guard", () => {
     expect(() => assertNoSensitiveProviderSource(
       "packages/provider-adapters/src/probe.ts",

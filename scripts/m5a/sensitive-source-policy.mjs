@@ -33,6 +33,7 @@ const sensitiveProperties = new Set([
   "rawmodelresponse",
   "rawresponse",
 ]);
+const reservedHeaderNames = new Set(["cookie", "host", ":authority"]);
 const governedRoots = new Set([
   "headers",
   "payload",
@@ -255,12 +256,12 @@ function isVerifiedHeaderSafetyFunction(program, functionName, parents) {
       node.params.length !== 1 ||
       node.params[0]?.type !== "Identifier" ||
       node.body.type !== "BlockStatement" ||
+      node.body.body.length !== 1 ||
+      node.body.body[0]?.type !== "ReturnStatement" ||
       parents.get(node) !== program
     ) return;
     const parameterName = node.params[0].name;
-    const returns = node.body.body.filter((statement) => statement.type === "ReturnStatement");
-    if (returns.length !== 1) return;
-    const result = returns[0].argument;
+    const result = node.body.body[0].argument;
     if (
       result?.type !== "UnaryExpression" ||
       result.operator !== "!" ||
@@ -318,14 +319,74 @@ function isDirectVerifiedHeaderSafetyGuard(node, keyName, program, parents) {
     isResolvedVerifiedHeaderSafetyCall(node.argument, program, parents);
 }
 
-function isRejectingHeaderGuardCondition(node, keyName, program, parents) {
-  if (isDirectVerifiedHeaderSafetyGuard(node, keyName, program, parents)) return true;
-  return node?.type === "LogicalExpression" &&
-    node.operator === "||" &&
-    (
-      isRejectingHeaderGuardCondition(node.left, keyName, program, parents) ||
-      isRejectingHeaderGuardCondition(node.right, keyName, program, parents)
-    );
+function isStringTypeRejection(node, valueName) {
+  return node?.type === "BinaryExpression" &&
+    node.operator === "!==" &&
+    node.left.type === "UnaryExpression" &&
+    node.left.operator === "typeof" &&
+    node.left.argument.type === "Identifier" &&
+    node.left.argument.name === valueName &&
+    node.right.type === "StringLiteral" &&
+    node.right.value === "string";
+}
+
+function lineBreakRejectionTarget(node, keyName, valueName) {
+  if (
+    node?.type !== "CallExpression" ||
+    node.callee.type !== "MemberExpression" ||
+    node.callee.computed ||
+    node.callee.object.type !== "RegExpLiteral" ||
+    node.callee.object.pattern !== "[\\r\\n]" ||
+    node.callee.object.flags !== "u" ||
+    node.callee.property.type !== "Identifier" ||
+    node.callee.property.name !== "test" ||
+    node.arguments.length !== 1 ||
+    node.arguments[0]?.type !== "Identifier"
+  ) return undefined;
+  if (node.arguments[0].name === keyName) return "key";
+  if (node.arguments[0].name === valueName) return "value";
+  return undefined;
+}
+
+function isReservedHeaderNameRejection(node, keyName) {
+  return node?.type === "BinaryExpression" &&
+    node.operator === "===" &&
+    node.left.type === "CallExpression" &&
+    node.left.callee.type === "MemberExpression" &&
+    !node.left.callee.computed &&
+    node.left.callee.object.type === "Identifier" &&
+    node.left.callee.object.name === keyName &&
+    node.left.callee.property.type === "Identifier" &&
+    node.left.callee.property.name === "toLowerCase" &&
+    node.left.arguments.length === 0 &&
+    node.right.type === "StringLiteral" &&
+    reservedHeaderNames.has(node.right.value);
+}
+
+function validateHeaderGuardCondition(node, keyName, valueName, program, parents, state) {
+  if (node?.type === "LogicalExpression" && node.operator === "||") {
+    return validateHeaderGuardCondition(node.left, keyName, valueName, program, parents, state) &&
+      validateHeaderGuardCondition(node.right, keyName, valueName, program, parents, state);
+  }
+  if (isDirectVerifiedHeaderSafetyGuard(node, keyName, program, parents)) {
+    state.guardCount += 1;
+    return true;
+  }
+  if (isStringTypeRejection(node, valueName)) {
+    state.valueIsStringOnFallthrough = true;
+    return true;
+  }
+  const lineBreakTarget = lineBreakRejectionTarget(node, keyName, valueName);
+  if (lineBreakTarget !== undefined) {
+    return lineBreakTarget === "key" || state.valueIsStringOnFallthrough;
+  }
+  return isReservedHeaderNameRejection(node, keyName);
+}
+
+function isRejectingHeaderGuardCondition(node, keyName, valueName, program, parents) {
+  const state = { guardCount: 0, valueIsStringOnFallthrough: false };
+  return validateHeaderGuardCondition(node, keyName, valueName, program, parents, state) &&
+    state.guardCount === 1;
 }
 
 function isDirectThrowingConsequent(node) {
@@ -349,16 +410,18 @@ function assertVerifiedHeaderLoopKey(key, push, parents, program) {
     loop.left.declarations.length !== 1 ||
     loop.left.declarations[0]?.id.type !== "ArrayPattern" ||
     loop.left.declarations[0].id.elements[0]?.type !== "Identifier" ||
-    loop.left.declarations[0].id.elements[0].name !== key.name
+    loop.left.declarations[0].id.elements[0].name !== key.name ||
+    loop.left.declarations[0].id.elements[1]?.type !== "Identifier"
   ) {
     assertSafeProperty(Object.freeze({ kind: "unknown" }));
   }
+  const valueName = loop.left.declarations[0].id.elements[1].name;
   const statementIndex = block.body.indexOf(statement);
   const guarded = block.body.slice(0, statementIndex).some((candidate) =>
     candidate.type === "IfStatement" &&
     candidate.alternate === null &&
     isDirectThrowingConsequent(candidate.consequent) &&
-    isRejectingHeaderGuardCondition(candidate.test, key.name, program, parents)
+    isRejectingHeaderGuardCondition(candidate.test, key.name, valueName, program, parents)
   );
   if (!guarded) assertSafeProperty(Object.freeze({ kind: "unknown" }));
 }

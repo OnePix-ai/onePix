@@ -239,6 +239,94 @@ describe("M5A repeat claims", () => {
     await owner.release();
   });
 
+  it("blocks an absent recovery lock when an active handoff marker exists", async () => {
+    const directory = await root();
+    const claimPath = join(directory, "repeat-claim.json");
+    const recoveryPath = join(directory, "repeat-claim-recovery.lock");
+    const staleState = JSON.stringify({
+      candidate: identity.candidate,
+      createdAtMs: 1,
+      generationId: identity.generationId,
+      ownerToken: "stale-owner",
+      pid: 44,
+    });
+    await writeFile(claimPath, staleState, "utf8");
+    const handoffDigest = createHash("sha256").update(staleState).digest("hex");
+    const markerPath = join(directory, `repeat-claim-recovery.lock.handoff-${handoffDigest}`);
+    const activeMarker = JSON.stringify({
+      candidate: identity.candidate,
+      createdAtMs: 1,
+      generationId: identity.generationId,
+      ownerToken: "active-handoff-owner",
+      pid: 55,
+    });
+    await writeFile(markerPath, activeMarker, "utf8");
+
+    await expect(acquireM5ARepeatClaim(directory, identity, dependencies({
+      isProcessActive: (pid: number) => pid === 55,
+      now: () => 2 + M5A_REPEAT_CLAIM_STALE_MS,
+      ownerToken: () => "losing-owner",
+    }))).rejects.toThrow("M5A repeat generation is already claimed");
+    await expect(access(recoveryPath)).rejects.toMatchObject({ code: "ENOENT" });
+    await expect(readFile(claimPath, "utf8")).resolves.toBe(staleState);
+    await expect(readFile(markerPath, "utf8")).resolves.toBe(activeMarker);
+  });
+
+  it("fails closed for an absent recovery lock with a malformed handoff marker", async () => {
+    const directory = await root();
+    const claimPath = join(directory, "repeat-claim.json");
+    const recoveryPath = join(directory, "repeat-claim-recovery.lock");
+    const staleState = JSON.stringify({
+      candidate: identity.candidate,
+      createdAtMs: 1,
+      generationId: identity.generationId,
+      ownerToken: "stale-owner",
+      pid: 44,
+    });
+    await writeFile(claimPath, staleState, "utf8");
+    const handoffDigest = createHash("sha256").update(staleState).digest("hex");
+    const markerPath = join(directory, `repeat-claim-recovery.lock.handoff-${handoffDigest}`);
+    await writeFile(markerPath, "not-json", "utf8");
+
+    await expect(acquireM5ARepeatClaim(directory, identity, dependencies({
+      now: () => 2 + M5A_REPEAT_CLAIM_STALE_MS,
+      ownerToken: () => "losing-owner",
+    }))).rejects.toThrow("M5A repeat claim is invalid");
+    await expect(access(recoveryPath)).rejects.toMatchObject({ code: "ENOENT" });
+    await expect(readFile(claimPath, "utf8")).resolves.toBe(staleState);
+    await expect(readFile(markerPath, "utf8")).resolves.toBe("not-json");
+  });
+
+  it("recovers an absent recovery lock from a valid stale handoff marker", async () => {
+    const directory = await root();
+    const claimPath = join(directory, "repeat-claim.json");
+    const recoveryPath = join(directory, "repeat-claim-recovery.lock");
+    const staleState = JSON.stringify({
+      candidate: identity.candidate,
+      createdAtMs: 1,
+      generationId: identity.generationId,
+      ownerToken: "stale-owner",
+      pid: 44,
+    });
+    await writeFile(claimPath, staleState, "utf8");
+    const handoffDigest = createHash("sha256").update(staleState).digest("hex");
+    await writeFile(join(directory, `repeat-claim-recovery.lock.handoff-${handoffDigest}`), JSON.stringify({
+      candidate: identity.candidate,
+      createdAtMs: 1,
+      generationId: identity.generationId,
+      ownerToken: "stale-handoff-owner",
+      pid: 55,
+    }), "utf8");
+
+    const owner = await acquireM5ARepeatClaim(directory, identity, dependencies({
+      now: () => 2 + M5A_REPEAT_CLAIM_STALE_MS,
+      ownerToken: () => "recovered-owner",
+    }));
+    await expect(readFile(claimPath, "utf8")).resolves.toContain("recovered-owner");
+    await expect(access(recoveryPath)).rejects.toMatchObject({ code: "ENOENT" });
+    await owner.release();
+  });
+
   it("recovers a stale handoff marker after its owner crashes", async () => {
     const directory = await root();
     const claimPath = join(directory, "repeat-claim.json");

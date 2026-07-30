@@ -212,14 +212,20 @@ async function releaseRecoveryLock(path, identity, ownerToken, api) {
   await api.unlinkRecoveryState(path);
 }
 
-async function acquireRecoveryLock(path, identity, ownerToken, api) {
-  const lock = recoveryLockBytes(identity, ownerToken, api);
+async function tryAcquireUncontendedRecoveryLock(path, lock, api) {
+  if ((await readHandoffs(path, api)).size !== 0) return false;
   try {
     await publishExactState(path, lock, api);
-    return;
+    return true;
   } catch (error) {
-    if (!(error && typeof error === "object" && error.code === "EEXIST")) throw error;
+    if (error && typeof error === "object" && error.code === "EEXIST") return false;
+    throw error;
   }
+}
+
+async function acquireRecoveryLock(path, identity, ownerToken, api) {
+  const lock = recoveryLockBytes(identity, ownerToken, api);
+  if (await tryAcquireUncontendedRecoveryLock(path, lock, api)) return;
   const current = await readOptionalClaim(path, api);
   const handoffs = await readHandoffs(path, api);
   const terminal = current === undefined
