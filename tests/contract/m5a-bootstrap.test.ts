@@ -99,6 +99,66 @@ describe("M5A bootstrap", () => {
     });
   });
 
+  it("installs built-in controls before lazy YAML package resolution", async () => {
+    const root = await mkdtemp(join(tmpdir(), "onepix-m5a-lazy-yaml-"));
+    temporaryRoots.push(root);
+    const scriptPath = join(root, "probe.mjs");
+    await writeFile(scriptPath, `
+      import { realpathSync } from "node:fs";
+      import { createRequire, syncBuiltinESMExports } from "node:module";
+      import { dirname, join } from "node:path";
+
+      const require = createRequire(import.meta.url);
+      const childProcess = require("node:child_process");
+      const net = require("node:net");
+      const originalCreateRequire = require("node:module").createRequire;
+      const originalSpawn = childProcess.spawn;
+      const originalConnect = net.Socket.prototype.connect;
+      let resolvedBeforeControls = false;
+      let yamlResolved = false;
+      const controlsInstalled = () =>
+        childProcess.spawn !== originalSpawn && net.Socket.prototype.connect !== originalConnect;
+      const moduleApi = require("node:module");
+      moduleApi.createRequire = (...args) => {
+        const nativeRequire = originalCreateRequire(...args);
+        const check = (specifier) => {
+          if (!specifier.startsWith("node:")) {
+            if (!controlsInstalled()) resolvedBeforeControls = true;
+            if (specifier === "yaml" || specifier.startsWith("yaml/")) yamlResolved = true;
+          }
+        };
+        const guardedRequire = (specifier) => {
+          check(specifier);
+          return nativeRequire(specifier);
+        };
+        guardedRequire.resolve = (specifier, ...resolveArgs) => {
+          check(specifier);
+          return nativeRequire.resolve(specifier, ...resolveArgs);
+        };
+        return guardedRequire;
+      };
+      syncBuiltinESMExports();
+      const policy = await import(${JSON.stringify(pathToFileURL(join(process.cwd(), "scripts", "m5a", "network-policy.mjs")).href)});
+      const stop = policy.installM5ANetworkGuard({ external() {}, loopback() {} }, {
+        allowedExecutablesJson: JSON.stringify([process.execPath]),
+        allowedNodeEntrypointsJson: JSON.stringify([realpathSync(process.argv[1])]),
+        auditPath: ${JSON.stringify(join(root, "audit.jsonl"))},
+        authKey: "a".repeat(64),
+        session: "lazy-yaml-session",
+      });
+      const vitestRoot = dirname(require.resolve("vitest"));
+      const worker = realpathSync(join(vitestRoot, "dist", "workers", "forks.js"));
+      const preload = realpathSync(join(vitestRoot, "suppress-warnings.cjs"));
+      policy.assertM5AForkToolingOwnership(worker, preload);
+      stop();
+      if (resolvedBeforeControls || !yamlResolved) process.exitCode = 1;
+    `, "utf8");
+
+    await expect(execFileAsync(process.execPath, [scriptPath])).resolves.toMatchObject({
+      stderr: "",
+    });
+  });
+
   it("keeps the preload facade bound to the single network policy implementation", () => {
     expect(m5aNetworkGuard.installM5ANetworkGuard)
       .toBe(networkPolicy.installM5ANetworkGuard);
@@ -173,6 +233,68 @@ describe("M5A immutable execution context", () => {
     expect(execArgvReads).toBe(1);
     expect(Object.isFrozen(snapshot.argv)).toBe(true);
     expect(Object.isFrozen(snapshot.execArgv)).toBe(true);
+  });
+
+  it("does not invoke hostile array iterators while rejecting non-plain arrays", () => {
+    let iteratorReads = 0;
+    const argv = ["node", "gate"];
+    Object.defineProperty(argv, Symbol.iterator, {
+      value() {
+        iteratorReads += 1;
+        throw new Error("iterator invoked");
+      },
+    });
+    class PrototypeArray extends Array<string> {}
+
+    expect(() => captureM5ABootstrapSnapshot({
+      argv,
+      execArgv: [],
+      execPath: process.execPath,
+      env: { PATH: process.env.PATH ?? "" },
+      pid: 123,
+      platform: process.platform,
+    })).toThrow("M5A execution context is invalid");
+    expect(iteratorReads).toBe(0);
+    expect(() => captureM5ABootstrapSnapshot({
+      argv: new PrototypeArray("node", "gate"),
+      execArgv: [],
+      execPath: process.execPath,
+      env: { PATH: process.env.PATH ?? "" },
+      pid: 123,
+      platform: process.platform,
+    })).toThrow("M5A execution context is invalid");
+  });
+
+  it("does not invoke toJSON and rejects prototype-bearing environments", () => {
+    let toJsonReads = 0;
+    const environment = { PATH: process.env.PATH ?? "" };
+    Object.defineProperty(environment, "toJSON", {
+      enumerable: false,
+      value() {
+        toJsonReads += 1;
+        throw new Error("toJSON invoked");
+      },
+    });
+    const inheritedEnvironment = Object.create({ PATH: "/attacker/bin" });
+    inheritedEnvironment.SAFE = "1";
+
+    expect(captureM5ABootstrapSnapshot({
+      argv: ["node", "gate"],
+      execArgv: [],
+      execPath: process.execPath,
+      env: environment,
+      pid: 123,
+      platform: process.platform,
+    }).environment).toEqual({ PATH: process.env.PATH ?? "" });
+    expect(toJsonReads).toBe(0);
+    expect(() => captureM5ABootstrapSnapshot({
+      argv: ["node", "gate"],
+      execArgv: [],
+      execPath: process.execPath,
+      env: inheritedEnvironment,
+      pid: 123,
+      platform: process.platform,
+    })).toThrow("M5A bootstrap environment is invalid");
   });
 
   it("captures pid and platform exactly once before validation", () => {

@@ -2,6 +2,7 @@ import { realpathSync } from "node:fs";
 import { isAbsolute } from "node:path";
 
 const environmentName = /^[A-Za-z_][A-Za-z0-9_]*$/u;
+const processEnvironmentPrototype = Object.getPrototypeOf(process.env);
 
 function invalidBootstrapEnvironment() {
   throw new TypeError("M5A bootstrap environment is invalid");
@@ -25,14 +26,51 @@ function dataProperty(value, key, error) {
 }
 
 function snapshotStringArray(value, error) {
-  if (!Array.isArray(value)) error();
-  const snapshot = Array.from(value);
-  if (snapshot.some((entry) => typeof entry !== "string")) error();
+  if (
+    !Array.isArray(value) ||
+    Object.getPrototypeOf(value) !== Array.prototype ||
+    Reflect.ownKeys(value).some((key) => typeof key === "symbol")
+  ) {
+    error();
+  }
+  const lengthDescriptor = Object.getOwnPropertyDescriptor(value, "length");
+  if (
+    lengthDescriptor === undefined ||
+    !("value" in lengthDescriptor) ||
+    !Number.isSafeInteger(lengthDescriptor.value) ||
+    lengthDescriptor.value < 0
+  ) {
+    error();
+  }
+  const length = value.length;
+  if (length !== lengthDescriptor.value) error();
+  const snapshot = [];
+  for (let index = 0; index < length; index += 1) {
+    const descriptor = Object.getOwnPropertyDescriptor(value, String(index));
+    const entry = value[index];
+    if (
+      descriptor === undefined ||
+      !("value" in descriptor) ||
+      typeof descriptor.value !== "string" ||
+      typeof entry !== "string"
+    ) {
+      error();
+    }
+    snapshot.push(entry);
+  }
   return Object.freeze(snapshot);
 }
 
 export function snapshotEnvironment(environment) {
   if (environment === null || typeof environment !== "object") {
+    invalidBootstrapEnvironment();
+  }
+  const prototype = Object.getPrototypeOf(environment);
+  if (
+    prototype !== Object.prototype &&
+    prototype !== null &&
+    prototype !== processEnvironmentPrototype
+  ) {
     invalidBootstrapEnvironment();
   }
   const snapshot = {};
