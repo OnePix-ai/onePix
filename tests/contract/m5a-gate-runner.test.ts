@@ -399,7 +399,7 @@ jobs:
       candidate: "a".repeat(40),
       files,
       kind: "m5a-candidate-policy-source",
-      schemaVersion: 1,
+      schemaVersion: 2,
     };
 
     await mkdir(join(root, ".github", "workflows"), { recursive: true });
@@ -415,7 +415,7 @@ jobs:
       "utf8",
     );
 
-    const policy = deriveM5AToolchainPolicyFromSource(source, {
+    const policy = await deriveM5AToolchainPolicyFromSource(source, {
       repositoryRoot: root,
     });
     expect(policy).toEqual({
@@ -436,12 +436,12 @@ jobs:
     mutated.files[3]!.contentBase64 = Buffer.from(
       workflow.replace("11.7.0", "11.9.0"),
     ).toString("base64");
-    expect(() => deriveM5AToolchainPolicyFromSource(mutated))
-      .toThrow("M5A candidate policy source is invalid");
-    expect(() => deriveM5AToolchainPolicyFromSource({
+    await expect(deriveM5AToolchainPolicyFromSource(mutated))
+      .rejects.toThrow("M5A candidate policy source is invalid");
+    await expect(deriveM5AToolchainPolicyFromSource({
       ...source,
       schemaVersion: 0,
-    })).toThrow("M5A candidate policy source is invalid");
+    })).rejects.toThrow("M5A candidate policy source is invalid");
 
     const nestedWithWorkflow = `
 name: M5A
@@ -470,8 +470,8 @@ jobs:
       file.blobId = gitBlobId(content);
       file.contentBase64 = Buffer.from(content).toString("base64");
     }
-    expect(() => deriveM5AToolchainPolicyFromSource(nestedWithSource))
-      .toThrow("M5A candidate policy source is invalid");
+    await expect(deriveM5AToolchainPolicyFromSource(nestedWithSource))
+      .rejects.toThrow("M5A candidate policy source is invalid");
 
     const nullPackageSource = structuredClone(source);
     const nullPackage = nullPackageSource.files.find(
@@ -479,8 +479,8 @@ jobs:
     )!;
     nullPackage.blobId = gitBlobId("null\n");
     nullPackage.contentBase64 = Buffer.from("null\n").toString("base64");
-    expect(() => deriveM5AToolchainPolicyFromSource(nullPackageSource))
-      .toThrow("M5A candidate policy source is invalid");
+    await expect(deriveM5AToolchainPolicyFromSource(nullPackageSource))
+      .rejects.toThrow("M5A candidate policy source is invalid");
   });
 
   it("rejects candidate policy blobs whose cumulative source exceeds the bound", async () => {
@@ -499,15 +499,15 @@ jobs:
       { blobId: smallBlob, path: ".github/workflows/m5a.yml" },
     ];
     const tree = Buffer.from(entries.map(({ blobId, path }) =>
-      `100644 blob ${blobId}\t${path}\0`).join(""));
+      `100644 blob ${blobId} ${blobId === largeBlob ? large.length : small.length}\t${path}\0`).join(""));
 
     await expect(readM5ACandidatePolicySource({
       candidate: "a".repeat(40),
       gitBytes: async (args: readonly string[]) =>
-        args[0] === "ls-tree"
+        args.includes("ls-tree")
           ? tree
           : Buffer.from(args[2] === largeBlob ? large : small),
-    })).rejects.toThrow("M5A candidate policy source is invalid");
+    })).rejects.toThrow("M5A candidate policy source exceeds byte limit");
   });
 
   it("ignores local Git replacement refs when reading candidate policy blobs", async () => {

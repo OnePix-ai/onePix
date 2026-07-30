@@ -316,7 +316,7 @@ describe("OpenAI-compatible HTTP contract", () => {
       first_byte_timeout_ms: 500,
       total_timeout_ms: 500,
     }).generate(REQUEST, controller.signal);
-    await fixture.waitForRequests(1);
+    await fixture.waitForRequests(1, { timeoutMs: 1_000 });
     controller.abort();
 
     const error = await failureOf(pending);
@@ -345,7 +345,7 @@ describe("OpenAI-compatible HTTP contract", () => {
       retry_max_delay_ms: 1_000,
       total_timeout_ms: 2_000,
     }).testConnection(controller.signal);
-    await fixture.waitForRequests(1);
+    await fixture.waitForRequests(1, { timeoutMs: 1_000 });
     controller.abort();
 
     const error = await failureOf(pending);
@@ -374,7 +374,7 @@ describe("OpenAI-compatible HTTP contract", () => {
       total_timeout_ms: 20,
     }).generate(REQUEST, new AbortController().signal);
     const failure = failureOf(pending);
-    await fixture.waitForRequests(1);
+    await fixture.waitForRequests(1, { timeoutMs: 1_000 });
     await vi.advanceTimersByTimeAsync(20);
 
     const error = await failure;

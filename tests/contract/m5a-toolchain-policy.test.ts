@@ -1,0 +1,212 @@
+import { createHash } from "node:crypto";
+import { join } from "node:path";
+import { describe, expect, it } from "vitest";
+
+// @ts-expect-error Executable Node scripts intentionally have no declaration files.
+import { deriveM5AToolchainPolicy, POLICY_ROOTS, readM5ACandidatePolicySource } from "../../scripts/m5a/toolchain-policy.mjs";
+// @ts-expect-error Task 2 provides repository-scoped installed tooling identity.
+import { resolveInstalledToolingIdentity } from "../../scripts/m5a/installed-tooling.mjs";
+
+const candidate = "a".repeat(40);
+const repositoryRoot = "/controlled/repository";
+const context = Object.freeze({
+  candidate,
+  gitEnvironment: Object.freeze({ LANG: "C" }),
+  gitExecutable: "/usr/bin/git",
+  lockfile: "lockfile-bytes",
+  repositoryRoot,
+});
+
+function blobId(bytes: Buffer): string {
+  return createHash("sha1")
+    .update(`blob ${bytes.length}\0`)
+    .update(bytes)
+    .digest("hex");
+}
+
+function policyFiles(workflow: string) {
+  const files = new Map<string, Buffer>([
+    ["package.json", Buffer.from('{"packageManager":"pnpm@11.7.0"}')],
+    ["pnpm-lock.yaml", Buffer.from("lockfileVersion: '9.0'\n")],
+    [
+      "scripts/m5a-toolchain-policy.json",
+      Buffer.from(JSON.stringify({
+        actionSetupSha: "f40ffcd9367d9f12939873eb1018b921a783ffaa",
+        kind: "m5a-toolchain-policy-manifest",
+        lockfileVersion: "9.0",
+        pnpmVersion: "11.7.0",
+        schemaVersion: 1,
+        workflows: [{
+          path: ".github/workflows/gate.yml",
+          setupCount: 1,
+          sha256: createHash("sha256").update(workflow).digest("hex"),
+        }],
+      })),
+    ],
+    [".github/workflows/gate.yml", Buffer.from(workflow)],
+  ]);
+  return Object.freeze([...files.entries()].map(([path, bytes]) => Object.freeze({
+    blobId: blobId(bytes),
+    contentBase64: bytes.toString("base64"),
+    path,
+  })));
+}
+
+function treeWithEntries(count: number): Buffer {
+  return Buffer.from(Array.from({ length: count }, (_value, index) => {
+    const path = index === 0
+      ? "package.json"
+      : index === 1
+        ? "pnpm-lock.yaml"
+        : index === 2
+          ? "scripts/m5a-toolchain-policy.json"
+          : `.github/workflows/${String(index).padStart(2, "0")}.yml`;
+    return `100644 blob ${String(index).padStart(40, "0")} 1\t${path}\0`;
+  }).join(""));
+}
+
+function recordingGit(
+  calls: Array<{ readonly args: readonly string[]; readonly env: Readonly<Record<string, string>>; readonly executable: string }>,
+  listing: Buffer,
+) {
+  return async (call: { readonly args: readonly string[]; readonly env: Readonly<Record<string, string>>; readonly executable: string }) => {
+    calls.push(call);
+    if (call.args.includes("ls-tree")) return listing;
+    throw new Error("unexpected batch read");
+  };
+}
+
+describe("M5A semantic toolchain policy", () => {
+  it("enforces entry bounds before one batch blob read", async () => {
+    const calls: Array<{
+      readonly args: readonly string[];
+      readonly env: Readonly<Record<string, string>>;
+      readonly executable: string;
+    }> = [];
+
+    await expect(readM5ACandidatePolicySource(context, {
+      runGit: recordingGit(calls, treeWithEntries(65)),
+    })).rejects.toThrow("M5A candidate policy source exceeds file limit");
+
+    expect(calls.map((call) => call.args)).toEqual([
+      ["-C", repositoryRoot, "ls-tree", "-rz", "-l", candidate, "--", ...POLICY_ROOTS],
+    ]);
+  });
+
+  it("reads an allowed tree with one batch read", async () => {
+    const workflow = [
+      "jobs:",
+      "  verify:",
+      "    steps:",
+      '      - uses: "pnp\\u006d/action-setup@f40ffcd9367d9f12939873eb1018b921a783ffaa"',
+      "        with:",
+      '          version: "11.7.0"',
+    ].join("\n");
+    const files = policyFiles(workflow);
+    const calls: string[][] = [];
+    const source = await readM5ACandidatePolicySource(context, {
+      async readBatch({ entries }: { readonly entries: readonly { readonly blobId: string; readonly path: string }[] }) {
+        calls.push(entries.map((entry) => entry.path));
+        return files;
+      },
+      async runGit() {
+        return Buffer.from(files.map((file) => {
+          const bytes = Buffer.from(file.contentBase64, "base64");
+          return `100644 blob ${file.blobId} ${bytes.length}\t${file.path}\0`;
+        }).join(""));
+      },
+    });
+
+    expect(calls).toEqual([files.map((file) => file.path).sort()]);
+    await expect(deriveM5AToolchainPolicy(source)).resolves.toMatchObject({
+      candidate,
+      workflowSetupCount: 1,
+    });
+  });
+
+  it.each([
+    ["alias", "steps: &steps []\nother: *steps\n"],
+    ["custom tag", "steps:\n  - uses: !unsafe pnpm/action-setup@f40ffcd9367d9f12939873eb1018b921a783ffaa\n"],
+    ["duplicate key", "steps:\n  - uses: a/a@f40ffcd9367d9f12939873eb1018b921a783ffaa\n    uses: pnpm/action-setup@f40ffcd9367d9f12939873eb1018b921a783ffaa\n"],
+    ["multiple documents", "steps: []\n---\nsteps: []\n"],
+    ["non-string uses", "steps:\n  - uses: 42\n"],
+    ["unpinned action", "steps:\n  - uses: pnpm/action-setup@v4\n"],
+  ])("rejects %s workflow syntax or semantic policy", async (_name, workflow) => {
+    await expect(deriveM5AToolchainPolicy(Object.freeze({
+      candidate,
+      files: policyFiles(workflow),
+      kind: "m5a-candidate-policy-source",
+      schemaVersion: 2,
+    }))).rejects.toThrow(/M5A.*policy|M5A.*workflow/iu);
+  });
+
+  it("rejects a candidate workflow count beyond the manifest allowance", async () => {
+    const workflow = [
+      "steps:",
+      "  - uses: pnpm/action-setup@f40ffcd9367d9f12939873eb1018b921a783ffaa",
+      "    with: { version: 11.7.0 }",
+      "  - uses: pnpm/action-setup@f40ffcd9367d9f12939873eb1018b921a783ffaa",
+      "    with: { version: 11.7.0 }",
+    ].join("\n");
+    await expect(deriveM5AToolchainPolicy(Object.freeze({
+      candidate,
+      files: policyFiles(workflow),
+      kind: "m5a-candidate-policy-source",
+      schemaVersion: 2,
+    }))).rejects.toThrow(/M5A.*policy|M5A.*workflow/iu);
+  });
+});
+
+describe("M5A installed tooling identity", () => {
+  it("reads a peer-qualified root lock identity without predicting a virtual-store path", () => {
+    expect(resolveInstalledToolingIdentity({
+      lockfile: join(process.cwd(), "pnpm-lock.yaml"),
+      repositoryRoot: process.cwd(),
+    }, "vitest")).toMatchObject({
+      name: "vitest",
+      version: "4.1.10",
+    });
+  });
+
+  it.each([
+    "/controlled/repository/node_modules/.pnpm/a_b@1.2.3/node_modules/a/package.json",
+    "/controlled/repository/node_modules/.pnpm/this-is-a-deliberately-configured-long-virtual-store-name/node_modules/a/package.json",
+    "/controlled/repository/node_modules/.pnpm/a@1.2.3_peer@4.5.6/node_modules/a/package.json",
+  ])("accepts the installed package layout %s without predicting its directory", (manifestPath) => {
+    const identity = resolveInstalledToolingIdentity(context, "a", {
+      assertVirtualStoreLockMatches() {},
+      createRequire: () => ({ resolve: () => manifestPath }),
+      lstatSync: () => ({ isSymbolicLink: () => false }),
+      readJson: () => ({ name: "a", version: "1.2.3" }),
+      readLockedIdentity: () => ({ name: "a", version: "1.2.3" }),
+      realpathSync: (path: string) => path,
+    });
+    expect(identity).toMatchObject({ manifestPath, name: "a", version: "1.2.3" });
+  });
+
+  it.each([
+    ["symlink escape", "/outside/a/package.json", { name: "a", version: "1.2.3" }, { name: "a", version: "1.2.3" }],
+    ["wrong nearest name", "/controlled/repository/node_modules/a/package.json", { name: "other", version: "1.2.3" }, { name: "a", version: "1.2.3" }],
+    ["wrong nearest version", "/controlled/repository/node_modules/a/package.json", { name: "a", version: "9.9.9" }, { name: "a", version: "1.2.3" }],
+  ])("fails closed for %s", (_name, manifestPath, manifest, locked) => {
+    expect(() => resolveInstalledToolingIdentity(context, "a", {
+      assertVirtualStoreLockMatches() {},
+      createRequire: () => ({ resolve: () => manifestPath }),
+      lstatSync: () => ({ isSymbolicLink: () => false }),
+      readJson: () => manifest,
+      readLockedIdentity: () => locked,
+      realpathSync: (path: string) => path,
+    })).toThrow(/M5A.*tooling|M5A.*package/iu);
+  });
+
+  it("fails closed when the active virtual-store lock differs from the committed lock", () => {
+    expect(() => resolveInstalledToolingIdentity(context, "a", {
+      assertVirtualStoreLockMatches() { throw new TypeError("M5A tooling virtual store lock is invalid"); },
+      createRequire: () => ({ resolve: () => "/controlled/repository/node_modules/a/package.json" }),
+      lstatSync: () => ({ isSymbolicLink: () => false }),
+      readJson: () => ({ name: "a", version: "1.2.3" }),
+      readLockedIdentity: () => ({ name: "a", version: "1.2.3" }),
+      realpathSync: (path: string) => path,
+    })).toThrow("M5A tooling virtual store lock is invalid");
+  });
+});

@@ -98,16 +98,21 @@ describe("desktop toolchain", () => {
       "@onepix/domain",
       "@onepix/media",
       "@onepix/model-ports",
+      "@onepix/provider-adapters",
       "@onepix/persistence",
       "@onepix/pipelines",
       "@onepix/resources",
+      "json-dup-key-validator",
       "pngjs",
+      "undici",
       "zod",
     ]);
     expect(externalizeExcludes(electronViteConfig.preload?.build?.externalizeDeps)).toEqual([
+      "@onepix/application",
       "@onepix/contracts",
       "@onepix/domain",
       "@onepix/media",
+      "@onepix/model-ports",
       "zod",
     ]);
   });

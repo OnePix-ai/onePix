@@ -1,6 +1,6 @@
 import { createHash } from "node:crypto";
 import { execFile, spawn } from "node:child_process";
-import { statSync } from "node:fs";
+import { readFileSync, statSync } from "node:fs";
 import { lstat, mkdtemp, readdir, readFile, rm, stat } from "node:fs/promises";
 import { isBuiltin } from "node:module";
 import { tmpdir } from "node:os";
@@ -12,10 +12,16 @@ import { extractFile, getRawHeader, listPackage } from "@electron/asar";
 import { parse as parseJavaScript } from "@babel/parser";
 import { build as buildWithEsbuild } from "esbuild";
 
+import {
+  assertNoSensitiveProviderSource,
+  M5A_PROVIDER_SOURCE_ALLOWLIST,
+} from "./m5a/sensitive-source-policy.mjs";
+
 const REQUIRED_ASAR_ENTRIES = [
   "package.json",
   "out/main/index.js",
   "out/main/utility.js",
+  "out/main/m5a-build-inputs.json",
   "out/preload/index.mjs",
   "out/renderer/index.html",
   "out/renderer/render-window/host.css",
@@ -31,7 +37,7 @@ const ALLOWED_ASAR_DIRECTORIES = new Set([
   "out/renderer/assets",
   "out/renderer/render-window",
 ]);
-const ALLOWED_ASAR_FILE = /^(?:package\.json|out\/main\/(?:index|utility)\.js|out\/main\/chunks\/[A-Za-z0-9_-]+\.js|out\/preload\/index\.mjs|out\/renderer\/index\.html|out\/renderer\/assets\/[A-Za-z0-9_.-]+\.(?:css|js)|out\/renderer\/render-window\/(?:host\.(?:css|js)|index\.html))$/u;
+const ALLOWED_ASAR_FILE = /^(?:package\.json|out\/main\/(?:index|utility)\.js|out\/main\/m5a-build-inputs\.json|out\/main\/chunks\/[A-Za-z0-9_-]+\.js|out\/preload\/index\.mjs|out\/renderer\/index\.html|out\/renderer\/assets\/[A-Za-z0-9_.-]+\.(?:css|js)|out\/renderer\/render-window\/(?:host\.(?:css|js)|index\.html))$/u;
 const ALLOWED_UNPACKED_FILE = /^out\/renderer\/(?:index\.html|assets\/[A-Za-z0-9_.-]+\.(?:css|js)|render-window\/(?:host\.(?:css|js)|index\.html))$/u;
 const PYTHON_SOURCE_NAME = /\.(?:py|pyc|pyd|pyo|pyw)$/iu;
 const PYTHON_RUNTIME_NAME = /^(?:(?:lib)?python(?:w)?(?:\d+(?:[._]?\d+)*)?(?:\.exe|\.dll|\.dylib|\.so(?:\.\d+)*|\.zip)?|py(?:\.exe)?|pyvenv\.cfg)$/iu;
@@ -150,6 +156,7 @@ async function verifyPackage(packageRoot, expectedArchive) {
   const failures = [];
   const archives = await findFiles(packageRoot, (path) => basename(path) === "app.asar");
 
+  await verifyCandidateSensitiveSources(failures);
   await inspectFilesystem(packageRoot, packageRoot, failures, false);
   if (archives.length !== 1) {
     failures.push(`expected exactly one app.asar, found ${archives.length}`);
@@ -176,6 +183,20 @@ async function verifyPackage(packageRoot, expectedArchive) {
     throw new Error(`Package verification failed:\n${failures.map((failure) => `- ${failure}`).join("\n")}`);
   }
   console.log(`Verified ${archives.length} app.asar archive(s) under ${packageRoot}.`);
+}
+
+async function verifyCandidateSensitiveSources(failures) {
+  for (const candidatePath of M5A_PROVIDER_SOURCE_ALLOWLIST) {
+    const path = resolve(repositoryRoot, candidatePath);
+    try {
+      assertNoSensitiveProviderSource(
+        candidatePath,
+        await readFile(path, "utf8"),
+      );
+    } catch (error) {
+      failures.push(`candidate provider source ${relative(repositoryRoot, path)}: ${errorMessage(error)}`);
+    }
+  }
 }
 
 function inspectAsar(archivePath, packageRoot, failures) {
@@ -225,6 +246,9 @@ function inspectAsar(archivePath, packageRoot, failures) {
       if (requiredEntry === "package.json") {
         validatePackagedMetadata(contents, archiveLabel);
       }
+      if (requiredEntry === "out/main/m5a-build-inputs.json") {
+        validateBuildInputManifest(contents, archiveLabel);
+      }
     } catch (error) {
       failures.push(
         `${archiveLabel}: unable to extract required entry ${requiredEntry}: ${errorMessage(error)}`,
@@ -244,7 +268,9 @@ function inspectAsar(archivePath, packageRoot, failures) {
       try {
         const entryBytes = extractFile(archivePath, lookupPath);
         const contents = entryBytes.toString("utf8");
-        assertNoProviderTestMaterial(entry, entryBytes);
+        if (entry !== "out/main/m5a-build-inputs.json") {
+          assertNoProviderTestMaterial(entry, entryBytes);
+        }
         if (PYTHON_REFERENCE.test(contents)) {
           failures.push(`${archiveLabel}: forbidden Python invocation ${entry}`);
         }
@@ -276,6 +302,56 @@ function inspectAsar(archivePath, packageRoot, failures) {
     }
   }
   return unpackedFiles;
+}
+
+function validateBuildInputManifest(contents, archiveLabel) {
+  let manifest;
+  try {
+    manifest = JSON.parse(contents.toString("utf8"));
+  } catch {
+    throw new Error(`${archiveLabel}: M5A build-input manifest is invalid`);
+  }
+  if (
+    manifest === null ||
+    typeof manifest !== "object" ||
+    JSON.stringify(Object.keys(manifest).sort()) !== JSON.stringify(["inputs", "schemaVersion"]) ||
+    manifest.schemaVersion !== 1 ||
+    !Array.isArray(manifest.inputs)
+  ) {
+    throw new Error(`${archiveLabel}: M5A build-input manifest is invalid`);
+  }
+  let previous = "";
+  const paths = new Set();
+  for (const input of manifest.inputs) {
+    if (
+      input === null ||
+      typeof input !== "object" ||
+      JSON.stringify(Object.keys(input).sort()) !== JSON.stringify(["path", "sha256"]) ||
+      typeof input.path !== "string" ||
+      !/^(?:apps|packages|scripts)\/[A-Za-z0-9_./-]+\.(?:ts|tsx|js|mjs|cjs)$/u.test(input.path) ||
+      input.path.includes("..") ||
+      input.path <= previous ||
+      typeof input.sha256 !== "string" ||
+      !/^[a-f0-9]{64}$/u.test(input.sha256)
+    ) {
+      throw new Error(`${archiveLabel}: M5A build-input manifest is invalid`);
+    }
+    previous = input.path;
+    paths.add(input.path);
+    const candidatePath = resolve(repositoryRoot, input.path);
+    if (!candidatePath.startsWith(`${repositoryRoot}${sep}`)) {
+      throw new Error(`${archiveLabel}: M5A build-input manifest path escapes candidate root`);
+    }
+    const bytes = readFileSync(candidatePath);
+    if (createHash("sha256").update(bytes).digest("hex") !== input.sha256) {
+      throw new Error(`${archiveLabel}: M5A build-input manifest digest is invalid: ${input.path}`);
+    }
+  }
+  for (const expectedPath of M5A_PROVIDER_SOURCE_ALLOWLIST) {
+    if (!paths.has(expectedPath)) {
+      throw new Error(`${archiveLabel}: missing governed provider source ${expectedPath}`);
+    }
+  }
 }
 
 export function assertNoProviderTestMaterial(path, bytes) {

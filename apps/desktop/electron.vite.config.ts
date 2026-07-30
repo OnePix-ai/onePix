@@ -1,3 +1,6 @@
+import { createHash } from "node:crypto";
+import { readFileSync } from "node:fs";
+import { isAbsolute, relative, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
 
 import react from "@vitejs/plugin-react";
@@ -6,6 +9,67 @@ import type { Plugin } from "vite";
 
 function desktopPath(relativePath: string): string {
   return fileURLToPath(new URL(relativePath, import.meta.url));
+}
+
+const repositoryRoot = resolve(desktopPath("../../"));
+
+function filesystemModuleId(moduleId: string): string | undefined {
+  if (moduleId.startsWith("\0") || moduleId.startsWith("node:")) return undefined;
+  const withoutQuery = moduleId.split(/[?#]/u, 1)[0]!;
+  if (withoutQuery.startsWith("file:")) {
+    try {
+      return fileURLToPath(withoutQuery);
+    } catch {
+      return undefined;
+    }
+  }
+  return isAbsolute(withoutQuery) ? withoutQuery : undefined;
+}
+
+function mainBuildInputs(): Plugin {
+  return {
+    generateBundle() {
+      const records: Array<{ path: string; source: Buffer }> = [];
+      for (const moduleId of this.getModuleIds()) {
+        const filesystemId = filesystemModuleId(moduleId);
+        if (filesystemId === undefined) continue;
+        const absolutePath = resolve(filesystemId);
+        const candidatePath = relative(repositoryRoot, absolutePath);
+        if (
+          candidatePath === "" ||
+          candidatePath === ".." ||
+          candidatePath.startsWith(`..${sep}`)
+        ) {
+          this.error(`M5A Main build input is outside the candidate root: ${moduleId}`);
+        }
+        if (candidatePath.split(sep).includes("node_modules")) continue;
+        records.push({
+          path: candidatePath.split(sep).join("/"),
+          source: readFileSync(absolutePath),
+        });
+      }
+      const seen = new Set<string>();
+      for (const record of records) {
+        if (seen.has(record.path)) this.error(`M5A Main build input is duplicated: ${record.path}`);
+        seen.add(record.path);
+      }
+      const manifest = {
+        inputs: records
+          .sort((left, right) => Buffer.compare(Buffer.from(left.path), Buffer.from(right.path)))
+          .map(({ path, source }) => ({
+            path,
+            sha256: createHash("sha256").update(source).digest("hex"),
+          })),
+        schemaVersion: 1,
+      };
+      this.emitFile({
+        fileName: "m5a-build-inputs.json",
+        source: JSON.stringify(manifest),
+        type: "asset",
+      });
+    },
+    name: "onepix-m5a-build-inputs",
+  };
 }
 
 function rendererOutputLayout(): Plugin {
@@ -64,9 +128,9 @@ export default defineConfig({
           "@onepix/domain",
           "@onepix/media",
           "@onepix/model-ports",
+          "@onepix/provider-adapters",
           "@onepix/persistence",
           "@onepix/pipelines",
-          "@onepix/provider-adapters",
           "@onepix/resources",
           "json-dup-key-validator",
           "pngjs",
@@ -80,6 +144,7 @@ export default defineConfig({
           index: desktopPath("src/main/index.ts"),
           utility: desktopPath("src/utility/index.ts"),
         },
+        plugins: [mainBuildInputs()],
       },
     },
   },
@@ -87,9 +152,11 @@ export default defineConfig({
     build: {
       externalizeDeps: {
         exclude: [
+          "@onepix/application",
           "@onepix/contracts",
           "@onepix/domain",
           "@onepix/media",
+          "@onepix/model-ports",
           "zod",
         ],
       },

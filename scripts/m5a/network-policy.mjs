@@ -12,6 +12,8 @@ import { tmpdir } from "node:os";
 import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 
+import { resolveInstalledToolingIdentity } from "./installed-tooling.mjs";
+
 export {
   createM5AGuardedChildProcessApi,
   prepareForkDispatch,
@@ -75,28 +77,15 @@ function loadAuthenticatedYamlParser() {
   ) {
     throw new TypeError("M5A YAML parser policy is invalid");
   }
-  const packageRoot = join(
-    repositoryRoot,
-    "node_modules",
-    ".pnpm",
-    `yaml@${version}`,
-    "node_modules",
-    "yaml",
-  );
-  const expectedManifest = join(packageRoot, "package.json");
-  let installed;
-  let resolvedManifest;
   try {
-    assertNoSymlinkPackagePath(
-      join(repositoryRoot, "node_modules", ".pnpm"),
-      expectedManifest,
-    );
-    installed = JSON.parse(readFileSync(expectedManifest, "utf8"));
-    const packageRequire = createRequire(expectedManifest);
-    resolvedManifest = packageRequire.resolve("yaml/package.json");
+    const installed = resolveInstalledToolingIdentity({
+      lockfile: lockfilePath,
+      repositoryRoot,
+    }, "yaml");
+    const packageRequire = createRequire(installed.manifestPath);
+    const resolvedManifest = packageRequire.resolve("yaml/package.json");
     if (
-      realpathSync(resolvedManifest) !== realpathSync(expectedManifest) ||
-      installed.name !== "yaml" ||
+      realpathSync(resolvedManifest) !== installed.manifestPath ||
       installed.version !== version
     ) {
       throw new TypeError("invalid parser");
@@ -771,26 +760,6 @@ function lockedPackage(policy, name, lockReference) {
   return { expectedVersion, snapshot, snapshotKey };
 }
 
-function pnpmVirtualStoreName(dependencyPath) {
-  let filename = dependencyPath.replace(/[\\/:*?"<>|#]/gu, "+");
-  if (filename.includes("(")) {
-    filename = filename
-      .replace(/\)$/u, "")
-      .replace(/\)\(|\(|\)/gu, "_");
-  }
-  if (
-    filename.length > 120 ||
-    (
-      filename !== filename.toLowerCase() &&
-      !filename.startsWith("file+")
-    )
-  ) {
-    filename =
-      `${filename.slice(0, 87)}_${sha256(filename).slice(0, 32)}`;
-  }
-  return filename;
-}
-
 function addLockedPackageIdentity(
   identities,
   policy,
@@ -799,61 +768,37 @@ function addLockedPackageIdentity(
   lockReference,
   ownerRequire,
 ) {
-  const { expectedVersion, snapshot, snapshotKey } =
+  const { expectedVersion, snapshot } =
     lockedPackage(policy, name, lockReference);
-  const virtualStoreRoot = join(root, "node_modules", ".pnpm");
-  const packageRoot = join(
-    virtualStoreRoot,
-    pnpmVirtualStoreName(snapshotKey),
-    "node_modules",
-    ...name.split("/"),
-  );
-  const manifestPath = join(packageRoot, "package.json");
-  let resolvedManifest;
+  let resolved;
   let manifest;
-  let nearest;
-  let exactRoot;
   try {
-    assertNoSymlinkPackagePath(virtualStoreRoot, manifestPath);
-    resolvedManifest = ownerRequire.resolve(`${name}/package.json`);
-    if (
-      realpathSync(resolvedManifest) !== realpathSync(manifestPath)
-    ) {
-      throw new TypeError("resolved package mismatch");
-    }
-    manifest = JSON.parse(readFileSync(manifestPath, "utf8"));
-    nearest = nearestPackageIdentity(manifestPath);
-    exactRoot = realpathSync(packageRoot);
+    resolved = resolveInstalledToolingIdentity({
+      lockfile: join(root, "pnpm-lock.yaml"),
+      repositoryRoot: root,
+    }, name, {
+      createRequire: () => ownerRequire,
+      readLockedIdentity: () => ({ name, version: expectedVersion }),
+    });
+    manifest = JSON.parse(readFileSync(resolved.manifestPath, "utf8"));
   } catch {
     throw new TypeError("M5A fork tooling package identity is invalid");
   }
   if (
     manifest.name !== name ||
-    manifest.version !== expectedVersion ||
-    nearest?.root !== packageRoot ||
-    nearest.name !== name ||
-    nearest.version !== expectedVersion
-  ) {
-    throw new TypeError("M5A fork tooling package identity is invalid");
-  }
-  const virtualChild = relative(realpathSync(virtualStoreRoot), exactRoot);
-  if (
-    virtualChild === "" ||
-    virtualChild === ".." ||
-    virtualChild.startsWith(`..${sep}`) ||
-    isAbsolute(virtualChild)
+    manifest.version !== expectedVersion
   ) {
     throw new TypeError("M5A fork tooling package identity is invalid");
   }
   const identity = {
     lockReference,
     name,
-    root: exactRoot,
+    root: resolved.root,
     snapshot,
     version: expectedVersion,
   };
-  identities.set(exactRoot, identity);
-  return { identity, manifest, manifestPath };
+  identities.set(resolved.root, identity);
+  return { identity, manifest, manifestPath: resolved.manifestPath };
 }
 
 const installedRootPackageCache = new Map();

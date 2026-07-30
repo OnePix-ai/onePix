@@ -24,6 +24,7 @@ const MAX_FIXTURE_RESPONSE_BYTES = 8 * 1024 * 1024;
 const MAX_FIXTURE_GRAPH_ITEMS = 40_000;
 const MAX_FIXTURE_RECORD_PROPERTIES = 1_024;
 const MAX_FIXTURE_REQUEST_WAIT_COUNT = 10_000;
+const MAX_FIXTURE_REQUEST_WAITERS = 64;
 const MAX_PROVIDER_REQUEST_BODY_BYTES = 1024 * 1024;
 const REQUEST_READ_DEADLINE_MS = 100;
 
@@ -142,7 +143,12 @@ export interface ProviderFixtureServer {
   readonly origin: string;
   close(): Promise<void>;
   requests(): readonly ProviderFixtureRequest[];
-  waitForRequests(count: number): Promise<void>;
+  waitForRequests(count: number, options: FixtureRequestWaitOptions): Promise<void>;
+}
+
+export interface FixtureRequestWaitOptions {
+  readonly signal?: AbortSignal;
+  readonly timeoutMs: number;
 }
 
 interface RuntimeResponseBase {
@@ -212,8 +218,7 @@ export async function startProviderFixtureServer(script: ProviderFixtureScript):
       if (closePromise !== undefined) return closePromise;
       closed = true;
       for (const timer of timers) timer.cancel();
-      for (const waiter of requestWaiters) {
-        requestWaiters.delete(waiter);
+      for (const waiter of [...requestWaiters]) {
         waiter.reject(new Error("Provider fixture closed before the requested request count"));
       }
       closePromise = closeServer(server, sockets);
@@ -222,16 +227,52 @@ export async function startProviderFixtureServer(script: ProviderFixtureScript):
     requests(): readonly ProviderFixtureRequest[] {
       return Object.freeze([...requests]);
     },
-    waitForRequests(count: number): Promise<void> {
+    waitForRequests(count: number, options: FixtureRequestWaitOptions): Promise<void> {
       if (!Number.isSafeInteger(count) || count < 1 || count > MAX_FIXTURE_REQUEST_WAIT_COUNT) {
         throw new TypeError("Provider fixture request wait count is invalid");
+      }
+      if (
+        options === null ||
+        typeof options !== "object" ||
+        !Number.isSafeInteger(options.timeoutMs) ||
+        options.timeoutMs < 1 ||
+        options.timeoutMs > 30_000 ||
+        (options.signal !== undefined && !(options.signal instanceof AbortSignal))
+      ) {
+        throw new TypeError("Provider fixture request wait options are invalid");
       }
       if (requests.length >= count) return Promise.resolve();
       if (closed) {
         return Promise.reject(new Error("Provider fixture closed before the requested request count"));
       }
+      if (options.signal?.aborted) {
+        return Promise.reject(new Error("Provider fixture request receipt aborted"));
+      }
+      if (requestWaiters.size >= MAX_FIXTURE_REQUEST_WAITERS) {
+        return Promise.reject(new Error("Provider fixture request waiter capacity exceeded"));
+      }
       return new Promise((resolve, reject) => {
-        requestWaiters.add({ count, reject, resolve });
+        let settled = false;
+        const abort = () => settle(new Error("Provider fixture request receipt aborted"));
+        const timer = setTimeout(() => {
+          settle(new Error("Provider fixture request receipt timed out"));
+        }, options.timeoutMs);
+        const settle = (reason?: Error) => {
+          if (settled) return;
+          settled = true;
+          clearTimeout(timer);
+          options.signal?.removeEventListener("abort", abort);
+          requestWaiters.delete(waiter);
+          if (reason === undefined) resolve();
+          else reject(reason);
+        };
+        const waiter: RequestWaiter = {
+          count,
+          reject: settle,
+          resolve: () => settle(),
+        };
+        requestWaiters.add(waiter);
+        options.signal?.addEventListener("abort", abort, { once: true });
       });
     },
   });
@@ -240,9 +281,8 @@ export async function startProviderFixtureServer(script: ProviderFixtureScript):
     const exactPath = canonicalExactPath(request.url);
     const read = await requestMetadata(request, exactPath ?? "/", timers);
     requests.push(read.metadata);
-    for (const waiter of requestWaiters) {
+    for (const waiter of [...requestWaiters]) {
       if (requests.length < waiter.count) continue;
-      requestWaiters.delete(waiter);
       waiter.resolve();
     }
     if (closed || read.outcome !== "complete") {

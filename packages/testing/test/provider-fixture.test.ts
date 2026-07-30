@@ -20,6 +20,7 @@ afterEach(async () => {
     openServers.delete(server);
   }));
   vi.restoreAllMocks();
+  vi.useRealTimers();
 });
 
 describe("scripted provider fixture server", () => {
@@ -75,12 +76,70 @@ describe("scripted provider fixture server", () => {
         responses: [{ delay_headers_ms: 50, json: { ok: true }, status: 200 }],
       }],
     });
-    const receipt = server.waitForRequests(1);
+    const receipt = server.waitForRequests(1, { timeoutMs: 1_000 });
     const response = request(`${server.origin}/receipt`);
 
     await expect(receipt).resolves.toBeUndefined();
     expect(server.requests()).toHaveLength(1);
     await expect(response).resolves.toMatchObject({ statusCode: 200 });
+  });
+
+  it("rejects a receipt waiter when the fixture closes first", async () => {
+    const server = await start({
+      routes: [{ method: "GET", path: "/close", responses: [{ json: success, status: 200 }] }],
+    });
+    const receipt = server.waitForRequests(1, { timeoutMs: 1_000 });
+
+    await server.close();
+
+    await expect(receipt).rejects.toThrow("Provider fixture closed before the requested request count");
+  });
+
+  it("rejects a receipt waiter at its explicit timeout and cleans its timer", async () => {
+    vi.useFakeTimers();
+    const server = await start({
+      routes: [{ method: "GET", path: "/timeout", responses: [{ json: success, status: 200 }] }],
+    });
+    const receipt = server.waitForRequests(1, { timeoutMs: 25 });
+    const timedOut = expect(receipt).rejects.toThrow("Provider fixture request receipt timed out");
+
+    await vi.advanceTimersByTimeAsync(25);
+
+    await timedOut;
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it("rejects an aborted receipt waiter and removes its abort listener", async () => {
+    const server = await start({
+      routes: [{ method: "GET", path: "/abort", responses: [{ json: success, status: 200 }] }],
+    });
+    const controller = new AbortController();
+    const remove = vi.spyOn(controller.signal, "removeEventListener");
+    const receipt = server.waitForRequests(1, {
+      signal: controller.signal,
+      timeoutMs: 1_000,
+    });
+    const aborted = expect(receipt).rejects.toThrow("Provider fixture request receipt aborted");
+
+    controller.abort();
+
+    await aborted;
+    expect(remove).toHaveBeenCalledWith("abort", expect.any(Function));
+  });
+
+  it("bounds pending receipt waiters", async () => {
+    const server = await start({
+      routes: [{ method: "GET", path: "/capacity", responses: [{ json: success, status: 200 }] }],
+    });
+    const waiters = Array.from({ length: 64 }, () =>
+      server.waitForRequests(1, { timeoutMs: 1_000 }),
+    );
+    const settled = Promise.allSettled(waiters);
+
+    await expect(server.waitForRequests(1, { timeoutMs: 1_000 }))
+      .rejects.toThrow("Provider fixture request waiter capacity exceeded");
+    await server.close();
+    await expect(settled).resolves.toHaveLength(64);
   });
 
   it("binds an ephemeral IPv4 loopback origin and creates an exact endpoint policy", async () => {

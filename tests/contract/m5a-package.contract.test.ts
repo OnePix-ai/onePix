@@ -5,6 +5,8 @@ import { describe, expect, it } from "vitest";
 
 // @ts-expect-error Executable Node scripts intentionally have no declaration files.
 import { assertNoProviderTestMaterial } from "../../scripts/verify-package.mjs";
+// @ts-ignore Executable Node scripts intentionally have no declaration files.
+import { assertNoSensitiveProviderSource, M5A_PROVIDER_SOURCE_ALLOWLIST } from "../../scripts/m5a/sensitive-source-policy.mjs";
 
 interface DesktopConfig {
   readonly main: {
@@ -36,6 +38,61 @@ function staticConcatenation(value: string, association: "left" | "right") {
 }
 
 describe("M5A production package contract", () => {
+  it("fixes the governed provider source allowlist", () => {
+    expect(M5A_PROVIDER_SOURCE_ALLOWLIST).toEqual([
+      "packages/provider-adapters/src/core/canonical-json.ts",
+      "packages/provider-adapters/src/core/failure.ts",
+      "packages/provider-adapters/src/core/index.ts",
+      "packages/provider-adapters/src/core/operation.ts",
+      "packages/provider-adapters/src/core/registry.ts",
+      "packages/provider-adapters/src/core/semaphore.ts",
+      "packages/provider-adapters/src/core/snapshot.ts",
+      "packages/provider-adapters/src/http/contracts.ts",
+      "packages/provider-adapters/src/http/endpoint-policy.ts",
+      "packages/provider-adapters/src/http/index.ts",
+      "packages/provider-adapters/src/index.ts",
+      "packages/provider-adapters/src/internal/provider-http-redirect.ts",
+      "packages/provider-adapters/src/internal/provider-http-transport-test-seam.ts",
+      "packages/provider-adapters/src/internal/test-only-provider-http-grant.ts",
+      "packages/provider-adapters/src/node/http-transport.ts",
+      "packages/provider-adapters/src/node/index.ts",
+      "packages/provider-adapters/src/openai-compatible/index.ts",
+      "packages/provider-adapters/src/openai-compatible/registration.ts",
+      "packages/provider-adapters/src/openai-compatible/schemas.ts",
+      "packages/provider-adapters/src/openai-compatible/text-adapter.ts",
+    ]);
+  });
+
+  it.each([
+    ['headers[flag ? "Author" + "ization" : "safe"] = credential;', /authorization/iu],
+    ['payload[flag ? "raw_" + "body" : "safe"] = body;', /provider|raw/iu],
+  ])("rejects conditional sensitive provider assignments", (source, message) => {
+    expect(() => assertNoSensitiveProviderSource(
+      "packages/provider-adapters/src/probe.ts",
+      source,
+    )).toThrow(message);
+  });
+
+  it.each([
+    ["headers", "headers[key] = credential;"],
+    ["request body", "payload[key] = body;"],
+    ["response capture", "response[key] = upstream;"],
+    ["serialization", "serialized[key] = value;"],
+    ["budget", `headers[${Array(513).fill('"safe"').join(" + ")}] = credential;`],
+  ])("rejects unknown or budget-exhausted %s keys", (_name, source) => {
+    expect(() => assertNoSensitiveProviderSource(
+      "packages/provider-adapters/src/probe.ts",
+      source,
+    )).toThrow(/provider|property|budget|unknown/iu);
+  });
+
+  it("allows a finite safe computed provider property", () => {
+    expect(() => assertNoSensitiveProviderSource(
+      "packages/provider-adapters/src/probe.ts",
+      'headers[flag ? "accept" : `content-${"type"}`] = value;',
+    )).not.toThrow();
+  });
+
   it("bundles provider runtime dependencies without bundling the testing package", async () => {
     const configUrl = new URL("../../apps/desktop/electron.vite.config.ts", import.meta.url);
     const imported = await import(`${pathToFileURL(configUrl.pathname).href}?m5a=${Date.now()}`) as {

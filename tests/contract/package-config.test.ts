@@ -1,4 +1,5 @@
 import { existsSync } from "node:fs";
+import { createHash } from "node:crypto";
 import {
   appendFile,
   cp,
@@ -64,6 +65,28 @@ const validAppPackageJson = JSON.stringify({
   name: "@onepix/desktop",
   version: "0.1.0",
 });
+const governedProviderSourcePaths = Object.freeze([
+  "packages/provider-adapters/src/core/canonical-json.ts",
+  "packages/provider-adapters/src/core/failure.ts",
+  "packages/provider-adapters/src/core/index.ts",
+  "packages/provider-adapters/src/core/operation.ts",
+  "packages/provider-adapters/src/core/registry.ts",
+  "packages/provider-adapters/src/core/semaphore.ts",
+  "packages/provider-adapters/src/core/snapshot.ts",
+  "packages/provider-adapters/src/http/contracts.ts",
+  "packages/provider-adapters/src/http/endpoint-policy.ts",
+  "packages/provider-adapters/src/http/index.ts",
+  "packages/provider-adapters/src/index.ts",
+  "packages/provider-adapters/src/internal/provider-http-redirect.ts",
+  "packages/provider-adapters/src/internal/provider-http-transport-test-seam.ts",
+  "packages/provider-adapters/src/internal/test-only-provider-http-grant.ts",
+  "packages/provider-adapters/src/node/http-transport.ts",
+  "packages/provider-adapters/src/node/index.ts",
+  "packages/provider-adapters/src/openai-compatible/index.ts",
+  "packages/provider-adapters/src/openai-compatible/registration.ts",
+  "packages/provider-adapters/src/openai-compatible/schemas.ts",
+  "packages/provider-adapters/src/openai-compatible/text-adapter.ts",
+]);
 
 interface BuilderConfig {
   appId: string;
@@ -96,7 +119,10 @@ interface RootPackage {
 
 interface ElectronViteConfig {
   main: {
-    build: { externalizeDeps: { exclude: string[] } };
+    build: {
+      externalizeDeps: { exclude: string[] };
+      rollupOptions: { plugins?: unknown[] };
+    };
   };
   preload: {
     build: { externalizeDeps: { exclude: string[] } };
@@ -220,6 +246,18 @@ interface ArchiveFixture {
   fixtureRoot: string;
 }
 
+async function buildInputManifest(omittedPaths: readonly string[] = []): Promise<string> {
+  const omitted = new Set(omittedPaths);
+  const inputs = await Promise.all(governedProviderSourcePaths
+    .filter((path) => !omitted.has(path))
+    .map(async (path) => ({
+      path,
+      sha256: createHash("sha256").update(await readFile(join(repositoryRoot, path))).digest("hex"),
+    })));
+  inputs.sort((left, right) => Buffer.compare(Buffer.from(left.path), Buffer.from(right.path)));
+  return JSON.stringify({ inputs, schemaVersion: 1 });
+}
+
 async function createArchiveFixture(
   packageJson = validAppPackageJson,
 ): Promise<ArchiveFixture> {
@@ -236,6 +274,7 @@ async function createArchiveFixture(
     writeFile(join(archiveSource, "package.json"), packageJson, "utf8"),
     writeFile(join(archiveSource, "out", "main", "index.js"), "export {};", "utf8"),
     writeFile(join(archiveSource, "out", "main", "utility.js"), "export {};", "utf8"),
+    writeFile(join(archiveSource, "out", "main", "m5a-build-inputs.json"), await buildInputManifest(), "utf8"),
     writeFile(join(archiveSource, "out", "preload", "index.mjs"), "export {};", "utf8"),
     writeRendererEntries(archiveSource),
   ]);
@@ -294,6 +333,79 @@ async function installPackagedResources(packageRoot: string): Promise<void> {
 }
 
 describe("desktop package configuration", () => {
+  it("requires every governed provider source in the sealed Main build-input manifest", async () => {
+    const fixture = await createArchiveFixture();
+    const omitted = governedProviderSourcePaths.at(-1)!;
+    try {
+      await writeFile(
+        join(fixture.archiveSource, "out", "main", "m5a-build-inputs.json"),
+        await buildInputManifest([omitted]),
+        "utf8",
+      );
+      await createPackage(fixture.archiveSource, fixture.archivePath);
+      await installPackagedResources(fixture.fixtureRoot);
+
+      await expect(execFileAsync(process.execPath, [verifierPath, fixture.fixtureRoot], {
+        cwd: repositoryRoot,
+      })).rejects.toMatchObject({
+        stderr: expect.stringContaining(`missing governed provider source ${omitted}`),
+      });
+    } finally {
+      await removeArchiveFixture(fixture);
+    }
+  }, 60_000);
+
+  it("emits one sorted candidate-owned Main build-input manifest", async () => {
+    const imported = await import(`${pathToFileURL(electronViteConfigPath).href}?m5a-manifest=${Date.now()}`) as {
+      default: ElectronViteConfig;
+    };
+    const plugin = imported.default.main.build.rollupOptions.plugins?.find((candidate) => {
+      return typeof candidate === "object" && candidate !== null && "name" in candidate &&
+        candidate.name === "onepix-m5a-build-inputs";
+    }) as {
+      generateBundle?: (this: {
+        error(message: string): never;
+        emitFile(file: { fileName: string; source: string; type: "asset" }): void;
+        getModuleIds(): Iterable<string>;
+      }) => void;
+    } | undefined;
+    if (plugin?.generateBundle === undefined) {
+      throw new TypeError("M5A Main build-input manifest plugin is unavailable");
+    }
+    const emitted: Array<{ fileName: string; source: string; type: "asset" }> = [];
+    const first = join(repositoryRoot, "apps", "desktop", "src", "main", "index.ts");
+    const second = join(repositoryRoot, "apps", "desktop", "src", "utility", "index.ts");
+    const inputs = await Promise.all([first, second].map(async (path) => ({
+      path: path.slice(repositoryRoot.length + 1).split("\\").join("/"),
+      sha256: createHash("sha256").update(await readFile(path)).digest("hex"),
+    })));
+
+    plugin.generateBundle.call({
+      error(message: string): never { throw new Error(message); },
+      emitFile(file) { emitted.push(file); },
+      getModuleIds() {
+        return ["node:crypto", "\0virtual:onepix", "vite:virtual", `${second}?commonjs-proxy`, first];
+      },
+    });
+
+    expect(emitted).toEqual([{
+      fileName: "m5a-build-inputs.json",
+      source: JSON.stringify({
+        inputs: inputs.sort((left, right) => Buffer.compare(
+          Buffer.from(left.path),
+          Buffer.from(right.path),
+        )),
+        schemaVersion: 1,
+      }),
+      type: "asset",
+    }]);
+    expect(() => plugin.generateBundle!.call({
+      emitFile() {},
+      error(message: string): never { throw new Error(message); },
+      getModuleIds() { return ["/outside/candidate.ts"]; },
+    })).toThrow(/outside.*repository|candidate.*root/iu);
+  });
+
   it("pins every trusted workflow Action to its reviewed immutable commit", async () => {
     const uses: string[] = [];
     const collectUses = (value: unknown): void => {
@@ -419,6 +531,12 @@ describe("desktop package configuration", () => {
       "@onepix/testing",
     );
     expect(imported.default.preload.build.externalizeDeps.exclude).toContain("zod");
+    expect(imported.default.preload.build.externalizeDeps.exclude).toContain(
+      "@onepix/model-ports",
+    );
+    expect(imported.default.preload.build.externalizeDeps.exclude).toContain(
+      "@onepix/application",
+    );
   });
 
   it("loads resource validators without Node native TypeScript stripping", async () => {
@@ -440,6 +558,7 @@ describe("desktop package configuration", () => {
     const entries = [
       ["out", "main", "index.js", "export {};"],
       ["out", "main", "utility.js", "export {};"],
+      ["out", "main", "m5a-build-inputs.json", await buildInputManifest()],
       ["out", "preload", "index.mjs", "export {};"],
       ["out", "renderer", "index.html", "<main />"],
       ["out", "renderer", join("render-window", "index.html"), "<main />"],
@@ -1256,6 +1375,7 @@ ${cleanupScript}
         "utf8",
       ),
       writeFile(join(archiveSource, "out", "main", "utility.js"), "export {};", "utf8"),
+      writeFile(join(archiveSource, "out", "main", "m5a-build-inputs.json"), await buildInputManifest(), "utf8"),
       writeFile(join(archiveSource, "out", "preload", "index.mjs"), "export {};", "utf8"),
       writeRendererEntries(archiveSource),
     ]);
@@ -1617,6 +1737,7 @@ ${cleanupScript}
       writeFile(join(archiveSource, "package.json"), validAppPackageJson, "utf8"),
       writeFile(join(archiveSource, "out", "main", "index.js"), "export {};", "utf8"),
       writeFile(join(archiveSource, "out", "main", "utility.js"), "export {};", "utf8"),
+      writeFile(join(archiveSource, "out", "main", "m5a-build-inputs.json"), await buildInputManifest(), "utf8"),
       writeFile(join(archiveSource, "out", "preload", "index.mjs"), "export {};", "utf8"),
       writeRendererEntries(archiveSource),
       writeFile(
@@ -1743,6 +1864,7 @@ ${cleanupScript}
       writeFile(join(archiveSource, "package.json"), validAppPackageJson, "utf8"),
       writeFile(join(archiveSource, "out", "main", "index.js"), "export {};", "utf8"),
       writeFile(join(archiveSource, "out", "main", "utility.js"), "export {};", "utf8"),
+      writeFile(join(archiveSource, "out", "main", "m5a-build-inputs.json"), await buildInputManifest(), "utf8"),
       writeFile(join(archiveSource, "out", "preload", "index.mjs"), "export {};", "utf8"),
       writeRendererEntries(archiveSource),
       writeFile(
