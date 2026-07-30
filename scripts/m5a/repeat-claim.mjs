@@ -9,6 +9,9 @@ const generationPattern = /^m5a-generation-[a-f0-9-]{36}$/u;
 const claimName = "repeat-claim.json";
 const recoveryName = "repeat-claim-recovery.lock";
 const handoffPattern = /^[a-f0-9]{64}$/u;
+const absentHandoffDigest = createHash("sha256")
+  .update("m5a-repeat-claim-recovery-lock:absent:v1", "utf8")
+  .digest("hex");
 
 function invalidClaim() {
   throw new TypeError("M5A repeat claim is invalid");
@@ -75,6 +78,11 @@ function sameState(left, right) {
   return sameIdentity(left.metadata, right.metadata) && left.bytes.equals(right.bytes);
 }
 
+function sameOptionalState(left, right) {
+  if (left === undefined || right === undefined) return left === right;
+  return sameState(left, right);
+}
+
 function isNotFound(error) {
   return error && typeof error === "object" && error.code === "ENOENT";
 }
@@ -110,8 +118,12 @@ function handoffPrefix(path) {
   return `${basename(path)}.handoff-`;
 }
 
-function handoffPath(path, state) {
-  return join(dirname(path), `${handoffPrefix(path)}${stateDigest(state)}`);
+function handoffDigest(state) {
+  return state === undefined ? absentHandoffDigest : stateDigest(state);
+}
+
+function handoffPath(path, digest) {
+  return join(dirname(path), `${handoffPrefix(path)}${digest}`);
 }
 
 async function unlinkTransient(path, api) {
@@ -127,6 +139,9 @@ async function publishExactState(path, bytes, api) {
   try {
     await api.writeFile(pendingPath, bytes, { flag: "wx", mode: 0o600 });
     await api.link(pendingPath, path);
+    const published = await readCurrentClaim(path, api);
+    if (!published.bytes.equals(bytes)) invalidClaim();
+    return published;
   } finally {
     await unlinkTransient(pendingPath, api);
   }
@@ -162,6 +177,20 @@ async function readHandoffs(path, api) {
     }));
   }
   return handoffs;
+}
+
+function sameHandoffsWithOwnedAddition(before, after, digest, markerPath, markerState) {
+  if (before.has(digest) || after.size !== before.size + 1) return false;
+  for (const [priorDigest, prior] of before) {
+    const rechecked = after.get(priorDigest);
+    if (
+      rechecked === undefined ||
+      rechecked.path !== prior.path ||
+      !sameState(prior.state, rechecked.state)
+    ) return false;
+  }
+  const owned = after.get(digest);
+  return owned !== undefined && owned.path === markerPath && sameState(owned.state, markerState);
 }
 
 function assertStaleInactive(state, identity, api) {
@@ -212,35 +241,28 @@ async function releaseRecoveryLock(path, identity, ownerToken, api) {
   await api.unlinkRecoveryState(path);
 }
 
-async function tryAcquireUncontendedRecoveryLock(path, lock, api) {
-  if ((await readHandoffs(path, api)).size !== 0) return false;
-  try {
-    await publishExactState(path, lock, api);
-    return true;
-  } catch (error) {
-    if (error && typeof error === "object" && error.code === "EEXIST") return false;
-    throw error;
-  }
-}
-
 async function acquireRecoveryLock(path, identity, ownerToken, api) {
   const lock = recoveryLockBytes(identity, ownerToken, api);
-  if (await tryAcquireUncontendedRecoveryLock(path, lock, api)) return;
   const current = await readOptionalClaim(path, api);
   const handoffs = await readHandoffs(path, api);
-  const terminal = current === undefined
-    ? loneTerminalHandoff(handoffs)
-    : terminalHandoff(current, handoffs);
-  assertStaleInactive(terminal, identity, api);
-  if (current !== undefined) {
-    const rechecked = await readCurrentClaim(path, api);
-    if (!sameState(current, rechecked)) {
-      throw new Error("M5A repeat generation is already claimed");
-    }
+  let predecessor;
+  if (current === undefined && handoffs.size === 0) {
+    predecessor = undefined;
+  } else {
+    predecessor = current === undefined
+      ? loneTerminalHandoff(handoffs)
+      : terminalHandoff(current, handoffs);
+    assertStaleInactive(predecessor, identity, api);
   }
-  const markerPath = handoffPath(path, terminal);
+  const predecessorRecheck = await readOptionalClaim(path, api);
+  if (!sameOptionalState(current, predecessorRecheck)) {
+    throw new Error("M5A repeat generation is already claimed");
+  }
+  const markerDigest = handoffDigest(predecessor);
+  const markerPath = handoffPath(path, markerDigest);
+  let markerState;
   try {
-    await publishExactState(markerPath, lock, api);
+    markerState = await publishExactState(markerPath, lock, api);
   } catch (error) {
     if (error && typeof error === "object" && error.code === "EEXIST") {
       throw new Error("M5A repeat generation is already claimed");
@@ -248,16 +270,25 @@ async function acquireRecoveryLock(path, identity, ownerToken, api) {
     throw error;
   }
   try {
-    if (current !== undefined) {
-      const rechecked = await readCurrentClaim(path, api);
-      if (!sameState(current, rechecked)) {
-        throw new Error("M5A repeat generation is already claimed");
-      }
-      await api.unlinkRecoveryState(path);
-    } else if (await readOptionalClaim(path, api) !== undefined) {
+    const recheckedCurrent = await readOptionalClaim(path, api);
+    const recheckedHandoffs = await readHandoffs(path, api);
+    if (
+      !sameOptionalState(current, recheckedCurrent) ||
+      !sameHandoffsWithOwnedAddition(handoffs, recheckedHandoffs, markerDigest, markerPath, markerState)
+    ) {
       throw new Error("M5A repeat generation is already claimed");
     }
-    await publishExactState(path, lock, api);
+    if (current !== undefined) {
+      await api.unlinkRecoveryState(path);
+    }
+    try {
+      await publishExactState(path, lock, api);
+    } catch (error) {
+      if (error && typeof error === "object" && error.code === "EEXIST") {
+        throw new Error("M5A repeat generation is already claimed");
+      }
+      throw error;
+    }
   } finally {
     try {
       await releaseRecoveryLock(markerPath, identity, ownerToken, api);

@@ -1,4 +1,12 @@
-import { access, mkdtemp, readFile, unlink as unlinkFile, writeFile } from "node:fs/promises";
+import {
+  access,
+  link as linkFile,
+  mkdtemp,
+  readFile,
+  readdir,
+  unlink as unlinkFile,
+  writeFile,
+} from "node:fs/promises";
 import { createHash } from "node:crypto";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -236,6 +244,210 @@ describe("M5A repeat claims", () => {
       now: () => 2 + M5A_REPEAT_CLAIM_STALE_MS,
       ownerToken: () => "recovered-owner",
     }));
+    await owner.release();
+  });
+
+  it("does not publish after an empty marker observation when an active handoff removes the recovery lock", async () => {
+    const directory = await root();
+    const claimPath = join(directory, "repeat-claim.json");
+    const recoveryPath = join(directory, "repeat-claim-recovery.lock");
+    const staleState = JSON.stringify({
+      candidate: identity.candidate,
+      createdAtMs: 1,
+      generationId: identity.generationId,
+      ownerToken: "stale-owner",
+      pid: 44,
+    });
+    await writeFile(claimPath, staleState, "utf8");
+    await writeFile(recoveryPath, staleState, "utf8");
+
+    let allowFirstInventory!: () => void;
+    let firstObservedEmpty!: () => void;
+    const firstMayContinue = new Promise<void>((resolvePromise) => { allowFirstInventory = resolvePromise; });
+    const firstObserved = new Promise<void>((resolvePromise) => { firstObservedEmpty = resolvePromise; });
+    let firstInventoryPaused = false;
+    const firstRecoveryPublications: string[] = [];
+    const first = acquireM5ARepeatClaim(directory, identity, dependencies({
+      link: async (source: string, target: string) => {
+        await linkFile(source, target);
+        if (target === recoveryPath) firstRecoveryPublications.push(target);
+      },
+      now: () => 2 + M5A_REPEAT_CLAIM_STALE_MS,
+      ownerToken: () => "first-owner",
+      readdir: async (path: string) => {
+        const names = await readdir(path);
+        if (
+          !firstInventoryPaused &&
+          names.every((name) => !name.startsWith("repeat-claim-recovery.lock.handoff-"))
+        ) {
+          firstInventoryPaused = true;
+          firstObservedEmpty();
+          await firstMayContinue;
+        }
+        return names;
+      },
+    }));
+
+    await firstObserved;
+    let allowSecondPublication!: () => void;
+    let secondRemovedRecovery!: () => void;
+    const secondMayPublish = new Promise<void>((resolvePromise) => { allowSecondPublication = resolvePromise; });
+    const secondRemoved = new Promise<void>((resolvePromise) => { secondRemovedRecovery = resolvePromise; });
+    let secondRemovalPaused = false;
+    const second = acquireM5ARepeatClaim(directory, identity, dependencies({
+      now: () => 2 + M5A_REPEAT_CLAIM_STALE_MS,
+      ownerToken: () => "second-owner",
+      unlinkRecoveryState: async (path: string) => {
+        await unlinkFile(path);
+        if (!secondRemovalPaused && path === recoveryPath) {
+          secondRemovalPaused = true;
+          secondRemovedRecovery();
+          await secondMayPublish;
+        }
+      },
+    }));
+
+    await secondRemoved;
+    try {
+      const handoffNames = (await readdir(directory))
+        .filter((name) => name.startsWith("repeat-claim-recovery.lock.handoff-"));
+      expect(handoffNames).toHaveLength(1);
+      await expect(readFile(join(directory, handoffNames[0]!), "utf8")).resolves.toContain("second-owner");
+
+      allowFirstInventory();
+      const [firstResult] = await Promise.allSettled([first]);
+      expect(firstResult?.status).toBe("rejected");
+      if (firstResult?.status === "rejected") {
+        expect(firstResult.reason).toMatchObject({
+          message: "M5A repeat generation is already claimed",
+        });
+      }
+      expect(firstRecoveryPublications).toEqual([]);
+      await expect(access(recoveryPath)).rejects.toMatchObject({ code: "ENOENT" });
+    } finally {
+      allowFirstInventory();
+      allowSecondPublication();
+      const [firstResult, secondResult] = await Promise.allSettled([first, second]);
+      if (secondResult?.status === "fulfilled") await secondResult.value.release();
+      if (firstResult?.status === "fulfilled") await firstResult.value.release();
+    }
+  });
+
+  it("serializes two absent-state contenders before either publishes the recovery lock", async () => {
+    const directory = await root();
+    const claimPath = join(directory, "repeat-claim.json");
+    const recoveryPath = join(directory, "repeat-claim-recovery.lock");
+    await writeFile(claimPath, JSON.stringify({
+      candidate: identity.candidate,
+      createdAtMs: 1,
+      generationId: identity.generationId,
+      ownerToken: "stale-owner",
+      pid: 44,
+    }), "utf8");
+
+    let allowFirstLink!: () => void;
+    let firstLinked!: (target: string) => void;
+    const firstMayContinue = new Promise<void>((resolvePromise) => { allowFirstLink = resolvePromise; });
+    const firstLinkedState = new Promise<string>((resolvePromise) => { firstLinked = resolvePromise; });
+    let firstLinkPaused = false;
+    const first = acquireM5ARepeatClaim(directory, identity, dependencies({
+      link: async (source: string, target: string) => {
+        await linkFile(source, target);
+        if (!firstLinkPaused) {
+          firstLinkPaused = true;
+          firstLinked(target);
+          await firstMayContinue;
+        }
+      },
+      now: () => 2 + M5A_REPEAT_CLAIM_STALE_MS,
+      ownerToken: () => "first-owner",
+    }));
+
+    const firstTarget = await firstLinkedState;
+    const second = acquireM5ARepeatClaim(directory, identity, dependencies({
+      now: () => 2 + M5A_REPEAT_CLAIM_STALE_MS,
+      ownerToken: () => "second-owner",
+    }));
+    const [secondResult] = await Promise.allSettled([second]);
+    try {
+      expect(secondResult?.status).toBe("rejected");
+      if (secondResult?.status === "rejected") {
+        expect(secondResult.reason).toMatchObject({
+          message: "M5A repeat generation is already claimed",
+        });
+      }
+      expect(firstTarget).toMatch(/repeat-claim-recovery\.lock\.handoff-[a-f0-9]{64}$/u);
+      await expect(access(recoveryPath)).rejects.toMatchObject({ code: "ENOENT" });
+      const handoffNames = (await readdir(directory))
+        .filter((name) => name.startsWith("repeat-claim-recovery.lock.handoff-"));
+      expect(handoffNames).toHaveLength(1);
+      await expect(readFile(join(directory, handoffNames[0]!), "utf8")).resolves.toBe(JSON.stringify({
+        candidate: identity.candidate,
+        createdAtMs: 2 + M5A_REPEAT_CLAIM_STALE_MS,
+        generationId: identity.generationId,
+        ownerToken: "first-owner",
+        pid: 1234,
+      }));
+    } finally {
+      allowFirstLink();
+      const [firstResult] = await Promise.allSettled([first]);
+      if (firstResult?.status === "fulfilled") await firstResult.value.release();
+    }
+  });
+
+  it("recovers an absent-state marker after its exclusive owner crashes", async () => {
+    const directory = await root();
+    const claimPath = join(directory, "repeat-claim.json");
+    const recoveryPath = join(directory, "repeat-claim-recovery.lock");
+    await writeFile(claimPath, JSON.stringify({
+      candidate: identity.candidate,
+      createdAtMs: 1,
+      generationId: identity.generationId,
+      ownerToken: "stale-owner",
+      pid: 44,
+    }), "utf8");
+    let crashTarget = "";
+
+    await expect(acquireM5ARepeatClaim(directory, identity, dependencies({
+      link: async (source: string, target: string) => {
+        await linkFile(source, target);
+        crashTarget = target;
+        throw new Error("absent-state owner crashed");
+      },
+      now: () => 2,
+      ownerToken: () => "crashed-owner",
+      pid: 55,
+    }))).rejects.toThrow("absent-state owner crashed");
+
+    expect(crashTarget).toMatch(/repeat-claim-recovery\.lock\.handoff-[a-f0-9]{64}$/u);
+    await expect(access(recoveryPath)).rejects.toMatchObject({ code: "ENOENT" });
+    const crashedHandoffs = (await readdir(directory))
+      .filter((name) => name.startsWith("repeat-claim-recovery.lock.handoff-"));
+    expect(crashedHandoffs).toHaveLength(1);
+    await expect(readFile(join(directory, crashedHandoffs[0]!), "utf8")).resolves.toBe(JSON.stringify({
+      candidate: identity.candidate,
+      createdAtMs: 2,
+      generationId: identity.generationId,
+      ownerToken: "crashed-owner",
+      pid: 55,
+    }));
+
+    const checkedPids: number[] = [];
+    const owner = await acquireM5ARepeatClaim(directory, identity, dependencies({
+      isProcessActive: (pid: number) => {
+        checkedPids.push(pid);
+        return false;
+      },
+      now: () => 3 + M5A_REPEAT_CLAIM_STALE_MS,
+      ownerToken: () => "replacement-owner",
+      pid: 66,
+    }));
+    expect(checkedPids).toEqual([55, 44]);
+    await expect(readFile(claimPath, "utf8")).resolves.toContain("replacement-owner");
+    await expect(access(recoveryPath)).rejects.toMatchObject({ code: "ENOENT" });
+    const remainingHandoffs = (await readdir(directory))
+      .filter((name) => name.startsWith("repeat-claim-recovery.lock.handoff-"));
+    expect(remainingHandoffs).toEqual(crashedHandoffs);
     await owner.release();
   });
 
