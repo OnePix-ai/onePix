@@ -140,6 +140,106 @@ describe("M5A repeat claims", () => {
     await expect(readFile(path, "utf8")).resolves.toContain("replacement-owner");
   });
 
+  it("recovers a stale inactive recovery lock after its owner crashes", async () => {
+    const directory = await root();
+    await writeFile(join(directory, "repeat-claim.json"), JSON.stringify({
+      candidate: identity.candidate,
+      createdAtMs: 1,
+      generationId: identity.generationId,
+      ownerToken: "stale-owner",
+      pid: 44,
+    }), "utf8");
+    await writeFile(join(directory, "repeat-claim-recovery.lock"), JSON.stringify({
+      candidate: identity.candidate,
+      createdAtMs: 1,
+      generationId: identity.generationId,
+      ownerToken: "crashed-recovery-owner",
+      pid: 55,
+    }), "utf8");
+
+    const owner = await acquireM5ARepeatClaim(directory, identity, dependencies({
+      now: () => 2 + M5A_REPEAT_CLAIM_STALE_MS,
+      ownerToken: () => "replacement-owner",
+    }));
+
+    await expect(access(join(directory, "repeat-claim-recovery.lock"))).rejects.toMatchObject({ code: "ENOENT" });
+    await owner.release();
+  });
+
+  it("fails closed for malformed recovery-lock state", async () => {
+    const directory = await root();
+    const recoveryPath = join(directory, "repeat-claim-recovery.lock");
+    await writeFile(join(directory, "repeat-claim.json"), JSON.stringify({
+      candidate: identity.candidate,
+      createdAtMs: 1,
+      generationId: identity.generationId,
+      ownerToken: "stale-owner",
+      pid: 44,
+    }), "utf8");
+    await writeFile(recoveryPath, "not-json", "utf8");
+
+    await expect(acquireM5ARepeatClaim(directory, identity, dependencies({
+      now: () => 2 + M5A_REPEAT_CLAIM_STALE_MS,
+    }))).rejects.toThrow("M5A repeat claim is invalid");
+    await expect(readFile(recoveryPath, "utf8")).resolves.toBe("not-json");
+  });
+
+  it("keeps an active recovery lock for its exact owner while a contender loses", async () => {
+    const directory = await root();
+    const claimPath = join(directory, "repeat-claim.json");
+    const recoveryPath = join(directory, "repeat-claim-recovery.lock");
+    await writeFile(claimPath, JSON.stringify({
+      candidate: identity.candidate,
+      createdAtMs: 1,
+      generationId: identity.generationId,
+      ownerToken: "stale-owner",
+      pid: 44,
+    }), "utf8");
+    let allowFirstRecovery!: () => void;
+    let firstReachedRecovery!: () => void;
+    const initialNow = 2 + M5A_REPEAT_CLAIM_STALE_MS;
+    let now = initialNow;
+    const firstMayRecover = new Promise<void>((resolvePromise) => { allowFirstRecovery = resolvePromise; });
+    const firstReached = new Promise<void>((resolvePromise) => { firstReachedRecovery = resolvePromise; });
+    const first = acquireM5ARepeatClaim(directory, identity, dependencies({
+      now: () => now,
+      ownerToken: () => "first-recovery-owner",
+      pid: 1234,
+      beforeStaleRecovery: async () => {
+        firstReachedRecovery();
+        await firstMayRecover;
+      },
+    }));
+
+    await firstReached;
+    try {
+      await expect(readFile(recoveryPath, "utf8")).resolves.toBe(JSON.stringify({
+        candidate: identity.candidate,
+        createdAtMs: initialNow,
+        generationId: identity.generationId,
+        ownerToken: "first-recovery-owner",
+        pid: 1234,
+      }));
+      now += M5A_REPEAT_CLAIM_STALE_MS + 1;
+      const checkedPids: number[] = [];
+      await expect(acquireM5ARepeatClaim(directory, identity, dependencies({
+        isProcessActive: (pid: number) => {
+          checkedPids.push(pid);
+          return pid === 1234;
+        },
+        now: () => now,
+        ownerToken: () => "losing-owner",
+      }))).rejects.toThrow("M5A repeat generation is already claimed");
+      expect(checkedPids).toEqual([1234]);
+      await expect(readFile(recoveryPath, "utf8")).resolves.toContain("first-recovery-owner");
+    } finally {
+      allowFirstRecovery();
+    }
+    const owner = await first;
+    await expect(access(recoveryPath)).rejects.toMatchObject({ code: "ENOENT" });
+    await owner.release();
+  });
+
   it("keeps a contender from unlinking a claim after another contender's final stale recheck", async () => {
     const directory = await root();
     const path = join(directory, "repeat-claim.json");

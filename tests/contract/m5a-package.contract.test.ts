@@ -96,6 +96,61 @@ describe("M5A production package contract", () => {
     )).toThrow(/provider|property|unknown/iu);
   });
 
+  it.each([
+    ["unknown", "const headers = Object.fromEntries([[key, credential]]);", /unknown/iu],
+    ["sensitive", 'const headers = Object.fromEntries([["Author" + "ization", credential]]);', /authorization/iu],
+  ])("rejects %s Object.fromEntries provider header keys", (_name, source, message) => {
+    expect(() => assertNoSensitiveProviderSource(
+      "packages/provider-adapters/src/probe.ts",
+      source,
+    )).toThrow(message);
+  });
+
+  it("allows finite safe Object.fromEntries provider header keys", () => {
+    expect(() => assertNoSensitiveProviderSource(
+      "packages/provider-adapters/src/probe.ts",
+      'const headers = Object.fromEntries([["x-request", value]]);',
+    )).not.toThrow();
+  });
+
+  it("rejects a shadowed Object.fromEntries header safety helper", () => {
+    expect(() => assertNoSensitiveProviderSource(
+      "packages/provider-adapters/src/probe.ts",
+      [
+        "function isSafeProviderHeaderName(name) {",
+        '  return !["authorization", "rawbody", "rawproviderresponse", "rawmodelresponse", "rawresponse"].includes(name.replace(/[^A-Za-z0-9]/gu, "").toLowerCase());',
+        "}",
+        "function build(input) {",
+        "  const isSafeProviderHeaderName = () => true;",
+        "  const headerEntries = [];",
+        "  for (const [name, value] of Object.entries(input.headers)) {",
+        "    if (!isSafeProviderHeaderName(name)) throw new Error();",
+        "    headerEntries.push([name, value]);",
+        "  }",
+        "  const headers = Object.fromEntries(headerEntries);",
+        "}",
+      ].join("\n"),
+    )).toThrow(/provider|property|unknown/iu);
+  });
+
+  it("rejects an untracked Object.fromEntries accumulator write", () => {
+    expect(() => assertNoSensitiveProviderSource(
+      "packages/provider-adapters/src/probe.ts",
+      [
+        "function isSafeProviderHeaderName(name) {",
+        '  return !["authorization", "rawbody", "rawproviderresponse", "rawmodelresponse", "rawresponse"].includes(name.replace(/[^A-Za-z0-9]/gu, "").toLowerCase());',
+        "}",
+        "const headerEntries = [];",
+        "for (const [name, value] of Object.entries(input.headers)) {",
+        "  if (!isSafeProviderHeaderName(name)) throw new Error();",
+        "  headerEntries.push([name, value]);",
+        "}",
+        "headerEntries[0] = [key, credential];",
+        "const headers = Object.fromEntries(headerEntries);",
+      ].join("\n"),
+    )).toThrow(/provider|property|unknown/iu);
+  });
+
   it("allows a finite safe computed provider property", () => {
     expect(() => assertNoSensitiveProviderSource(
       "packages/provider-adapters/src/probe.ts",

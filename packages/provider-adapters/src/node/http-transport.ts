@@ -36,6 +36,16 @@ export const MAX_PROVIDER_REQUEST_BODY_BYTES = 1024 * 1024;
 export const MAX_PROVIDER_REQUEST_HEADER_BYTES = 16 * 1024;
 export const MAX_PROVIDER_RESPONSE_BODY_BYTES = 8 * 1024 * 1024;
 
+function isSafeProviderHeaderName(name: string): boolean {
+  return ![
+    "authorization",
+    "rawbody",
+    "rawproviderresponse",
+    "rawmodelresponse",
+    "rawresponse",
+  ].includes(name.replace(/[^A-Za-z0-9]/gu, "").toLowerCase());
+}
+
 export interface ProviderHttpTransportOptions {
   readonly credentialResolver: CredentialResolverPort;
   readonly endpointPolicy: ProviderEndpointPolicy;
@@ -225,7 +235,7 @@ function snapshotRequest(input: ProviderHttpRequest): ProviderHttpRequest {
       typeof value !== "string" ||
       /[\r\n]/u.test(name) ||
       /[\r\n]/u.test(value) ||
-      name.toLowerCase() === "authorization" ||
+      !isSafeProviderHeaderName(name) ||
       name.toLowerCase() === "cookie" ||
       name.toLowerCase() === "host" ||
       name.toLowerCase() === ":authority"

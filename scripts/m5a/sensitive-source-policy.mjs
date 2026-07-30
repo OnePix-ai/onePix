@@ -126,14 +126,330 @@ function assertSafeProperty(result) {
   }
 }
 
-function traverse(node, visit) {
+function isFunctionBoundary(node) {
+  return node?.type === "ArrowFunctionExpression" ||
+    node?.type === "FunctionDeclaration" ||
+    node?.type === "FunctionExpression" ||
+    node?.type === "Program";
+}
+
+function enclosingFunction(node, parents) {
+  let current = node;
+  while (current !== undefined) {
+    if (isFunctionBoundary(current)) return current;
+    current = parents.get(current);
+  }
+  return undefined;
+}
+
+function isObjectFromEntries(node) {
+  return node?.type === "CallExpression" &&
+    node.callee.type === "MemberExpression" &&
+    !node.callee.computed &&
+    node.callee.object.type === "Identifier" &&
+    node.callee.object.name === "Object" &&
+    node.callee.property.type === "Identifier" &&
+    node.callee.property.name === "fromEntries";
+}
+
+function isObjectEntries(node) {
+  return node?.type === "CallExpression" &&
+    node.callee.type === "MemberExpression" &&
+    !node.callee.computed &&
+    node.callee.object.type === "Identifier" &&
+    node.callee.object.name === "Object" &&
+    node.callee.property.type === "Identifier" &&
+    node.callee.property.name === "entries" &&
+    node.arguments.length === 1;
+}
+
+function isPushCall(node, accumulatorName) {
+  return node?.type === "CallExpression" &&
+    node.callee.type === "MemberExpression" &&
+    !node.callee.computed &&
+    node.callee.object.type === "Identifier" &&
+    node.callee.object.name === accumulatorName &&
+    node.callee.property.type === "Identifier" &&
+    node.callee.property.name === "push" &&
+    node.arguments.length === 1;
+}
+
+function containsThrow(node) {
+  let found = false;
+  traverse(node, (current) => {
+    if (current.type === "ThrowStatement") found = true;
+  });
+  return found;
+}
+
+function isNormalizedHeaderName(node, parameterName) {
+  return node?.type === "CallExpression" &&
+    node.callee.type === "MemberExpression" &&
+    !node.callee.computed &&
+    node.callee.property.type === "Identifier" &&
+    node.callee.property.name === "toLowerCase" &&
+    node.arguments.length === 0 &&
+    node.callee.object.type === "CallExpression" &&
+    node.callee.object.callee.type === "MemberExpression" &&
+    !node.callee.object.callee.computed &&
+    node.callee.object.callee.object.type === "Identifier" &&
+    node.callee.object.callee.object.name === parameterName &&
+    node.callee.object.callee.property.type === "Identifier" &&
+    node.callee.object.callee.property.name === "replace" &&
+    node.callee.object.arguments.length === 2 &&
+    node.callee.object.arguments[0]?.type === "RegExpLiteral" &&
+    node.callee.object.arguments[0].pattern === "[^A-Za-z0-9]" &&
+    node.callee.object.arguments[0].flags === "gu" &&
+    node.callee.object.arguments[1]?.type === "StringLiteral" &&
+    node.callee.object.arguments[1].value === "";
+}
+
+function patternBindsName(pattern, name) {
+  if (pattern?.type === "Identifier") return pattern.name === name;
+  if (pattern?.type === "ArrayPattern") return pattern.elements.some((element) => patternBindsName(element, name));
+  if (pattern?.type === "AssignmentPattern") return patternBindsName(pattern.left, name);
+  if (pattern?.type === "RestElement") return patternBindsName(pattern.argument, name);
+  if (pattern?.type === "ObjectPattern") {
+    return pattern.properties.some((property) =>
+      property.type === "RestElement"
+        ? patternBindsName(property.argument, name)
+        : patternBindsName(property.value, name)
+    );
+  }
+  return false;
+}
+
+function bindingsInScope(scope, name) {
+  const bindings = [];
+  const statements = scope?.type === "FunctionDeclaration" || scope?.type === "FunctionExpression" ||
+      scope?.type === "ArrowFunctionExpression"
+    ? scope.body.type === "BlockStatement" ? scope.body.body : []
+    : scope?.type === "Program" || scope?.type === "BlockStatement"
+      ? scope.body
+      : [];
+  if (scope?.type === "FunctionDeclaration" || scope?.type === "FunctionExpression" ||
+      scope?.type === "ArrowFunctionExpression") {
+    for (const parameter of scope.params) {
+      if (patternBindsName(parameter, name)) bindings.push(parameter);
+    }
+  }
+  if (scope?.type === "ForInStatement" || scope?.type === "ForOfStatement") {
+    if (scope.left.type === "VariableDeclaration") {
+      for (const declaration of scope.left.declarations) {
+        if (patternBindsName(declaration.id, name)) bindings.push(declaration);
+      }
+    }
+  }
+  if (scope?.type === "CatchClause" && patternBindsName(scope.param, name)) bindings.push(scope.param);
+  for (const statement of statements) {
+    if (statement.type === "FunctionDeclaration" && statement.id?.name === name) {
+      bindings.push(statement);
+    }
+    if (statement.type === "VariableDeclaration") {
+      for (const declaration of statement.declarations) {
+        if (patternBindsName(declaration.id, name)) bindings.push(declaration);
+      }
+    }
+  }
+  return bindings;
+}
+
+function isVerifiedHeaderSafetyFunction(program, functionName, parents) {
+  const verified = [];
+  traverse(program, (node) => {
+    if (
+      node.type !== "FunctionDeclaration" ||
+      node.id?.name !== functionName ||
+      node.params.length !== 1 ||
+      node.params[0]?.type !== "Identifier" ||
+      node.body.type !== "BlockStatement" ||
+      parents.get(node) !== program
+    ) return;
+    const parameterName = node.params[0].name;
+    const returns = node.body.body.filter((statement) => statement.type === "ReturnStatement");
+    if (returns.length !== 1) return;
+    const result = returns[0].argument;
+    if (
+      result?.type !== "UnaryExpression" ||
+      result.operator !== "!" ||
+      result.argument.type !== "CallExpression" ||
+      result.argument.callee.type !== "MemberExpression" ||
+      result.argument.callee.computed ||
+      result.argument.callee.property.type !== "Identifier" ||
+      result.argument.callee.property.name !== "includes" ||
+      result.argument.callee.object.type !== "ArrayExpression" ||
+      result.argument.arguments.length !== 1 ||
+      !isNormalizedHeaderName(result.argument.arguments[0], parameterName)
+    ) return;
+    const values = result.argument.callee.object.elements;
+    if (
+      values.some((value) => value?.type !== "StringLiteral") ||
+      ![...sensitiveProperties].every((property) => values.some((value) => value.value === property))
+    ) return;
+    verified.push(node);
+  });
+  return verified.length === 1 ? verified[0] : undefined;
+}
+
+function isResolvedVerifiedHeaderSafetyCall(call, program, parents) {
+  const helper = isVerifiedHeaderSafetyFunction(program, call.callee.name, parents);
+  if (helper === undefined) return false;
+  let current = call;
+  while (current !== undefined) {
+    if (
+      (current.type === "Program" ||
+        current.type === "BlockStatement" ||
+        current.type === "FunctionDeclaration" ||
+        current.type === "FunctionExpression" ||
+        current.type === "ArrowFunctionExpression" ||
+        current.type === "ForInStatement" ||
+        current.type === "ForOfStatement" ||
+        current.type === "CatchClause") &&
+      bindingsInScope(current, call.callee.name).some((binding) => binding !== helper)
+    ) {
+      return false;
+    }
+    if (current === program) return true;
+    current = parents.get(current);
+  }
+  return false;
+}
+
+function containsVerifiedHeaderSafetyGuard(node, keyName, program, parents) {
+  let verified = false;
+  traverse(node, (current) => {
+    if (
+      current.type !== "UnaryExpression" ||
+      current.operator !== "!" ||
+      current.argument.type !== "CallExpression" ||
+      current.argument.callee.type !== "Identifier" ||
+      current.argument.arguments.length !== 1 ||
+      current.argument.arguments[0]?.type !== "Identifier" ||
+      current.argument.arguments[0].name !== keyName
+    ) return;
+    if (isResolvedVerifiedHeaderSafetyCall(current.argument, program, parents)) verified = true;
+  });
+  return verified;
+}
+
+function assertVerifiedHeaderLoopKey(key, push, parents, program) {
+  const statement = parents.get(push);
+  const block = parents.get(statement);
+  const loop = parents.get(block);
+  if (
+    statement?.type !== "ExpressionStatement" ||
+    block?.type !== "BlockStatement" ||
+    loop?.type !== "ForOfStatement" ||
+    loop.body !== block ||
+    !isObjectEntries(loop.right) ||
+    loop.left.type !== "VariableDeclaration" ||
+    loop.left.declarations.length !== 1 ||
+    loop.left.declarations[0]?.id.type !== "ArrayPattern" ||
+    loop.left.declarations[0].id.elements[0]?.type !== "Identifier" ||
+    loop.left.declarations[0].id.elements[0].name !== key.name
+  ) {
+    assertSafeProperty(Object.freeze({ kind: "unknown" }));
+  }
+  const statementIndex = block.body.indexOf(statement);
+  const guarded = block.body.slice(0, statementIndex).some((candidate) =>
+    candidate.type === "IfStatement" &&
+    containsThrow(candidate.consequent) &&
+    containsVerifiedHeaderSafetyGuard(candidate.test, key.name, program, parents)
+  );
+  if (!guarded) assertSafeProperty(Object.freeze({ kind: "unknown" }));
+}
+
+function assertOnlyAccumulatorUses(accumulator, boundary, parents) {
+  traverse(boundary, (node) => {
+    if (
+      node !== boundary &&
+      enclosingFunction(node, parents) !== boundary ||
+      node.type !== "Identifier" ||
+      node.name !== accumulator.name
+    ) return;
+    const parent = parents.get(node);
+    const grandparent = parents.get(parent);
+    const allowed =
+      parent?.type === "VariableDeclarator" && parent.id === node ||
+      parent?.type === "MemberExpression" && parent.object === node &&
+        isPushCall(grandparent, accumulator.name) ||
+      parent?.type === "CallExpression" && isObjectFromEntries(parent) && parent.arguments.includes(node);
+    if (!allowed) assertSafeProperty(Object.freeze({ kind: "unknown" }));
+  });
+}
+
+function assertSafeAccumulatorEntries(accumulator, fromEntries, parents, program) {
+  const boundary = enclosingFunction(fromEntries, parents);
+  const declarations = [];
+  const pushes = [];
+  traverse(boundary, (node) => {
+    if (node !== boundary && enclosingFunction(node, parents) !== boundary) return;
+    if (node.type === "VariableDeclarator" && node.id.type === "Identifier" && node.id.name === accumulator.name) {
+      declarations.push(node);
+    }
+    if (isPushCall(node, accumulator.name)) pushes.push(node);
+  });
+  if (
+    declarations.length !== 1 ||
+    declarations[0].init?.type !== "ArrayExpression" ||
+    declarations[0].init.elements.length !== 0 ||
+    pushes.length === 0
+  ) {
+    assertSafeProperty(Object.freeze({ kind: "unknown" }));
+  }
+  assertOnlyAccumulatorUses(accumulator, boundary, parents);
+  for (const push of pushes) {
+    const entry = push.arguments[0];
+    if (entry?.type !== "ArrayExpression" || entry.elements.length !== 2) {
+      assertSafeProperty(Object.freeze({ kind: "unknown" }));
+    }
+    const key = entry.elements[0];
+    const result = evaluateFiniteStrings(key);
+    if (result.kind === "finite") {
+      assertSafeProperty(result);
+    } else if (key?.type === "Identifier") {
+      assertVerifiedHeaderLoopKey(key, push, parents, program);
+    } else {
+      assertSafeProperty(result);
+    }
+  }
+}
+
+function assertSafeFromEntries(call, parents, program) {
+  if (call.arguments.length !== 1) assertSafeProperty(Object.freeze({ kind: "unknown" }));
+  const entries = call.arguments[0];
+  if (entries?.type === "ArrayExpression") {
+    for (const entry of entries.elements) {
+      if (entry?.type !== "ArrayExpression" || entry.elements.length !== 2) {
+        assertSafeProperty(Object.freeze({ kind: "unknown" }));
+      }
+      assertSafeProperty(evaluateFiniteStrings(entry.elements[0]));
+    }
+    return;
+  }
+  if (entries?.type === "Identifier") {
+    assertSafeAccumulatorEntries(entries, call, parents, program);
+    return;
+  }
+  assertSafeProperty(Object.freeze({ kind: "unknown" }));
+}
+
+function isGovernedFromEntries(call, parent) {
+  return isObjectFromEntries(call) &&
+    parent?.type === "VariableDeclarator" &&
+    parent.init === call &&
+    parent.id.type === "Identifier" &&
+    governedRoots.has(parent.id.name);
+}
+
+function traverse(node, visit, parent = undefined) {
   if (node === null || typeof node !== "object") return;
-  if (typeof node.type === "string") visit(node);
+  if (typeof node.type === "string") visit(node, parent);
   for (const value of Object.values(node)) {
     if (Array.isArray(value)) {
-      for (const child of value) traverse(child, visit);
+      for (const child of value) traverse(child, visit, node);
     } else if (value !== null && typeof value === "object" && typeof value.type === "string") {
-      traverse(value, visit);
+      traverse(value, visit, node);
     }
   }
 }
@@ -152,9 +468,16 @@ export function assertNoSensitiveProviderSource(path, source) {
   } catch {
     throw new TypeError("M5A sensitive provider source is invalid");
   }
-  traverse(parsed.program, (node) => {
+  const parents = new WeakMap();
+  traverse(parsed.program, (node, parent) => {
+    if (parent !== undefined) parents.set(node, parent);
+  });
+  traverse(parsed.program, (node, parent) => {
     if (node.type !== "AssignmentExpression" || node.left.type !== "MemberExpression") return;
     if (!governedRoots.has(rootIdentifier(node.left))) return;
     assertSafeProperty(propertyResult(node.left));
+  });
+  traverse(parsed.program, (node, parent) => {
+    if (isGovernedFromEntries(node, parent)) assertSafeFromEntries(node, parents, parsed.program);
   });
 }

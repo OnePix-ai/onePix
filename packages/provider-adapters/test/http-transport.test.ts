@@ -90,6 +90,21 @@ describe("provider HTTP transport", () => {
     expect(Object.isFrozen(result.headers)).toBe(true);
   });
 
+  it("sends a safe provider header created from entries", async () => {
+    let observedHeaders: IncomingMessage["headers"] | undefined;
+    const server = await startHttpServer((request, response) => {
+      observedHeaders = request.headers;
+      response.end("accepted");
+    });
+
+    await transportFor(server.origin).request({
+      ...requestFor(server.origin),
+      headers: Object.fromEntries([["x-request", "safe"]]),
+    }, new AbortController().signal);
+
+    expect(observedHeaders).toMatchObject({ "x-request": "safe" });
+  });
+
   it.each([
     { headers: { Authorization: "Bearer caller-secret" }, label: "Authorization" },
     { headers: { COOKIE: "session=caller-secret" }, label: "Cookie" },

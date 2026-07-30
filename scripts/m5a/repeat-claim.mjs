@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto";
-import { lstat, mkdir, readFile, rmdir, unlink, writeFile } from "node:fs/promises";
+import { lstat, readFile, rename, unlink, writeFile } from "node:fs/promises";
 import { isAbsolute, join } from "node:path";
 
 export const M5A_REPEAT_CLAIM_STALE_MS = 86_400_000;
@@ -79,13 +79,75 @@ function defaultIsProcessActive(pid) {
   }
 }
 
-async function acquireRecoveryLock(path, api) {
+function claimMatchesIdentity(claim, identity) {
+  return claim.candidate === identity.candidate && claim.generationId === identity.generationId;
+}
+
+function recoveryLockBytes(identity, ownerToken, api) {
+  return Buffer.from(JSON.stringify({
+    candidate: identity.candidate,
+    createdAtMs: api.now(),
+    generationId: identity.generationId,
+    ownerToken,
+    pid: api.pid,
+  }), "utf8");
+}
+
+async function releaseRecoveryLock(path, identity, ownerToken, api) {
+  const first = await readCurrentClaim(path, api);
+  if (first.claim.ownerToken !== ownerToken || !claimMatchesIdentity(first.claim, identity)) {
+    throw new Error("M5A repeat claim owner mismatch");
+  }
+  const second = await readCurrentClaim(path, api);
+  if (
+    !sameIdentity(first.metadata, second.metadata) ||
+    !first.bytes.equals(second.bytes) ||
+    second.claim.ownerToken !== ownerToken ||
+    !claimMatchesIdentity(second.claim, identity)
+  ) {
+    throw new Error("M5A repeat claim owner mismatch");
+  }
+  await api.unlink(path);
+}
+
+async function acquireRecoveryLock(path, identity, ownerToken, api) {
+  const lock = recoveryLockBytes(identity, ownerToken, api);
   try {
-    await api.mkdir(path, { mode: 0o700 });
-    return true;
+    await api.writeFile(path, lock, { flag: "wx", mode: 0o600 });
+    return;
   } catch (error) {
-    if (error && typeof error === "object" && error.code === "EEXIST") return false;
+    if (!(error && typeof error === "object" && error.code === "EEXIST")) throw error;
+  }
+  const current = await readCurrentClaim(path, api);
+  const age = api.now() - current.claim.createdAtMs;
+  if (
+    !claimMatchesIdentity(current.claim, identity) ||
+    age <= M5A_REPEAT_CLAIM_STALE_MS ||
+    api.isProcessActive(current.claim.pid)
+  ) {
+    throw new Error("M5A repeat generation is already claimed");
+  }
+  const rechecked = await readCurrentClaim(path, api);
+  if (!sameIdentity(current.metadata, rechecked.metadata) || !current.bytes.equals(rechecked.bytes)) {
+    throw new Error("M5A repeat generation is already claimed");
+  }
+  const retiredPath = `${path}.${randomUUID()}.retired`;
+  try {
+    await api.rename(path, retiredPath);
+  } catch (error) {
+    if (error && typeof error === "object" && error.code === "ENOENT") {
+      throw new Error("M5A repeat generation is already claimed");
+    }
     throw error;
+  }
+  try {
+    await api.writeFile(path, lock, { flag: "wx", mode: 0o600 });
+  } finally {
+    try {
+      await api.unlink(retiredPath);
+    } catch {
+      // A retired stale lock cannot block another contender.
+    }
   }
 }
 
@@ -128,12 +190,11 @@ export async function acquireM5ARepeatClaim(localRoot, identity, dependencies = 
   const api = {
     isProcessActive: dependencies.isProcessActive ?? defaultIsProcessActive,
     lstat: dependencies.lstat ?? lstat,
-    mkdir: dependencies.mkdir ?? mkdir,
     now: dependencies.now ?? Date.now,
     ownerToken: dependencies.ownerToken ?? randomUUID,
     pid: dependencies.pid ?? process.pid,
     readFile: dependencies.readFile ?? readFile,
-    rmdir: dependencies.rmdir ?? rmdir,
+    rename: dependencies.rename ?? rename,
     unlink: dependencies.unlink ?? unlink,
     writeFile: dependencies.writeFile ?? writeFile,
   };
@@ -178,9 +239,7 @@ export async function acquireM5ARepeatClaim(localRoot, identity, dependencies = 
       claimWritten = true;
     } catch (error) {
       if (!(error && typeof error === "object" && error.code === "EEXIST")) throw error;
-      if (!await acquireRecoveryLock(recoveryPath, api)) {
-        throw new Error("M5A repeat generation is already claimed");
-      }
+      await acquireRecoveryLock(recoveryPath, identity, ownerToken, api);
       try {
         const current = await readCurrentClaim(path, api);
         const age = api.now() - current.claim.createdAtMs;
@@ -196,7 +255,7 @@ export async function acquireM5ARepeatClaim(localRoot, identity, dependencies = 
         await api.writeFile(path, claim, { flag: "wx", mode: 0o600 });
         claimWritten = true;
       } finally {
-        await api.rmdir(recoveryPath);
+        await releaseRecoveryLock(recoveryPath, identity, ownerToken, api);
       }
     }
     if (signal?.aborted) {
