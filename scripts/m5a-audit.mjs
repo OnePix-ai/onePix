@@ -1,592 +1,435 @@
 import { spawn } from "node:child_process";
-import { createHash } from "node:crypto";
+import { execFile } from "node:child_process";
 import { lstat, readFile, readdir } from "node:fs/promises";
-import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
+import {
+  dirname,
+  isAbsolute,
+  join,
+  relative,
+  resolve,
+  sep,
+} from "node:path";
+import { promisify } from "node:util";
 import { fileURLToPath } from "node:url";
 
+import {
+  M5A_RUNTIME_TARGETS,
+  canonicalJson,
+  isM5ACandidate,
+  parseJsonExact,
+  parseM5AAttemptRecord,
+  parseM5ACanonicalRecord,
+  parseM5AGenerationRecord,
+  parseM5ARepeatSummaryRecord,
+  parseM5ATrustedRecord,
+  sameM5AIdentity,
+  sha256,
+} from "./m5a/evidence-schema.mjs";
+import {
+  createM5AEvidenceStore,
+  readM5AEvidenceRecord,
+  transitionM5AGeneration,
+} from "./m5a/evidence-store.mjs";
 import {
   M5A_CANONICAL_COMMANDS,
   canonicalCommandSetSha256,
   commandSha256,
   safeSnapshotIdentity,
-  validateM5ARunId,
 } from "./run-m5a-canonical.mjs";
 import { readM5ACandidateToolchainPolicy } from "./m5a-toolchain-policy.mjs";
 
 const repositoryRootDefault = dirname(dirname(fileURLToPath(import.meta.url)));
-const sha256Pattern = /^[a-f0-9]{64}$/u;
-const candidatePattern = /^[a-f0-9]{40}$/u;
-const generationIdPattern = /^m5a-generation-[a-f0-9-]{36}$/u;
-const maxEvidenceAgeMs = 24 * 60 * 60 * 1_000;
-const maxFileBytes = 16 * 1024 * 1024;
-const maxFiles = 256;
+const execFileAsync = promisify(execFile);
+const maximumEvidenceAgeMs = 24 * 60 * 60 * 1_000;
+const maximumFileBytes = 16 * 1_024 * 1_024;
+const maximumFiles = 512;
+const maximumTotalBytes = 64 * 1_024 * 1_024;
 
-function sha256(value) {
-  return createHash("sha256").update(value).digest("hex");
-}
-
-function exactKeys(value, expected) {
-  return (
-    value !== null &&
+function exactKeys(value, keys) {
+  return value !== null &&
     typeof value === "object" &&
-    JSON.stringify(Object.keys(value).sort()) ===
-      JSON.stringify([...expected].sort())
-  );
+    !Array.isArray(value) &&
+    Object.keys(value).length === keys.length &&
+    keys.every((key) => Object.hasOwn(value, key));
 }
 
-function validTimestamp(value) {
-  return typeof value === "string" && Number.isFinite(Date.parse(value));
-}
-
-function assertFreshInterval(startedAt, completedAt, now) {
-  if (!validTimestamp(startedAt) || !validTimestamp(completedAt)) {
-    throw new Error("M5A evidence timestamp is invalid");
-  }
+function freshInterval(startedAt, completedAt, now) {
   const started = Date.parse(startedAt);
   const completed = Date.parse(completedAt);
   const current = now.getTime();
   if (
+    !Number.isFinite(started) ||
+    !Number.isFinite(completed) ||
     completed < started ||
     started > current + 5 * 60 * 1_000 ||
     completed > current + 5 * 60 * 1_000 ||
-    current - started > maxEvidenceAgeMs ||
-    current - completed > maxEvidenceAgeMs
+    current - started > maximumEvidenceAgeMs ||
+    current - completed > maximumEvidenceAgeMs
   ) {
     throw new Error("M5A evidence timestamp is stale or out of order");
   }
   return { completed, started };
 }
 
-async function assertNoSymlinkAncestors(root, target) {
-  const absoluteRoot = resolve(root);
-  const absoluteTarget = resolve(target);
-  const child = relative(absoluteRoot, absoluteTarget);
+function candidateLockfileSha256(source, policy) {
+  const lockfile = source?.files?.find?.(
+    ({ path }) => path === "pnpm-lock.yaml",
+  );
+  return typeof lockfile?.contentBase64 === "string"
+    ? sha256(Buffer.from(lockfile.contentBase64, "base64"))
+    : sha256(policy.pnpmLockBlob);
+}
+
+async function collectEvidenceTree(root) {
+  const rootBefore = await lstat(root);
+  if (rootBefore.isSymbolicLink() || !rootBefore.isDirectory()) {
+    throw new Error("M5A evidence root is invalid");
+  }
+  const files = [];
+  const directories = [];
+  let totalBytes = 0;
+  const visit = async (directory, prefix = "") => {
+    const entries = await readdir(directory, { withFileTypes: true });
+    entries.sort((left, right) =>
+      Buffer.compare(Buffer.from(left.name), Buffer.from(right.name)));
+    for (const entry of entries) {
+      const path = join(directory, entry.name);
+      const metadata = await lstat(path);
+      if (metadata.isSymbolicLink()) {
+        throw new Error("M5A evidence cannot contain symbolic links");
+      }
+      const relativePath = prefix === ""
+        ? entry.name
+        : `${prefix}/${entry.name}`;
+      if (metadata.isDirectory()) {
+        directories.push(relativePath);
+        await visit(path, relativePath);
+      } else if (
+        metadata.isFile() &&
+        metadata.size > 0 &&
+        metadata.size <= maximumFileBytes
+      ) {
+        totalBytes += metadata.size;
+        files.push({ path, relativePath });
+      } else {
+        throw new Error("M5A evidence file is invalid");
+      }
+      if (
+        files.length + directories.length > maximumFiles ||
+        totalBytes > maximumTotalBytes
+      ) {
+        throw new Error("M5A evidence set exceeds bounds");
+      }
+    }
+  };
+  await visit(root);
+  const rootAfter = await lstat(root);
   if (
-    child === ".." ||
-    child.startsWith(`..${sep}`) ||
-    isAbsolute(child)
+    rootAfter.isSymbolicLink() ||
+    !rootAfter.isDirectory() ||
+    rootBefore.dev !== rootAfter.dev ||
+    rootBefore.ino !== rootAfter.ino
   ) {
-    throw new Error("M5A evidence path escapes its root");
+    throw new Error("M5A evidence root identity changed");
   }
-  const paths = [
-    absoluteRoot,
-    ...child.split(sep).filter(Boolean).map((_segment, index, segments) =>
-      join(absoluteRoot, ...segments.slice(0, index + 1))),
-  ];
-  for (const path of paths) {
-    const metadata = await lstat(path);
-    if (metadata.isSymbolicLink() || !metadata.isDirectory()) {
-      throw new Error("M5A evidence ancestor is invalid");
-    }
-  }
+  return { directories, files };
 }
 
-async function collectEvidenceTree(root, directory, tree = {
-  directories: [],
-  files: [],
-}) {
-  const entries = await readdir(directory, { withFileTypes: true });
-  for (const entry of entries) {
-    const path = join(directory, entry.name);
-    const metadata = await lstat(path);
-    if (metadata.isSymbolicLink()) {
-      throw new Error("M5A evidence cannot contain symbolic links");
-    }
-    const relativePath = relative(root, path).replaceAll("\\", "/");
-    if (metadata.isDirectory()) {
-      tree.directories.push(relativePath);
-      await collectEvidenceTree(root, path, tree);
-    } else if (metadata.isFile() && metadata.size <= maxFileBytes) {
-      tree.files.push({ path, relativePath });
-    } else {
-      throw new Error("M5A evidence file is invalid");
-    }
-    if (tree.files.length + tree.directories.length > maxFiles) {
-      throw new Error("M5A evidence contains too many entries");
-    }
-  }
-  return tree;
-}
-
-async function collectFiles(root, directory = root, files = []) {
-  let entries;
-  try {
-    entries = await readdir(directory, { withFileTypes: true });
-  } catch (error) {
-    if (error !== null && typeof error === "object" && error.code === "ENOENT") {
-      return files;
-    }
-    throw error;
-  }
-  for (const entry of entries) {
-    const path = join(directory, entry.name);
-    const metadata = await lstat(path);
-    if (metadata.isSymbolicLink()) {
-      throw new Error("M5A evidence cannot contain symbolic links");
-    }
-    if (metadata.isDirectory()) {
-      await collectFiles(root, path, files);
-      continue;
-    }
-    if (!metadata.isFile() || metadata.size > maxFileBytes) {
-      throw new Error("M5A evidence file is invalid");
-    }
-    files.push({ path, relativePath: relative(root, path).replaceAll("\\", "/") });
-    if (files.length > maxFiles) {
-      throw new Error("M5A evidence contains too many files");
-    }
-  }
-  return files;
-}
-
-function uniqueFile(files, expected) {
-  const matches = files.filter(({ relativePath }) => relativePath === expected);
+function uniqueFile(files, relativePath) {
+  const matches = files.filter((file) => file.relativePath === relativePath);
   if (matches.length !== 1) {
-    throw new Error(`Expected one M5A evidence file for ${expected}`);
+    throw new Error(`Expected one M5A evidence file for ${relativePath}`);
   }
   return matches[0].path;
 }
 
-async function regularBytes(path) {
-  const metadata = await lstat(path);
-  if (!metadata.isFile() || metadata.isSymbolicLink() || metadata.size > maxFileBytes) {
-    throw new Error(`M5A evidence file is invalid: ${path}`);
+async function exactRegularBytes(path) {
+  const before = await lstat(path);
+  if (
+    before.isSymbolicLink() ||
+    !before.isFile() ||
+    before.size < 1 ||
+    before.size > maximumFileBytes
+  ) {
+    throw new Error("M5A evidence file is invalid");
   }
-  return readFile(path);
+  const bytes = await readFile(path);
+  const after = await lstat(path);
+  if (
+    before.dev !== after.dev ||
+    before.ino !== after.ino ||
+    before.size !== after.size ||
+    bytes.length !== before.size
+  ) {
+    throw new Error("M5A evidence path identity changed");
+  }
+  return bytes;
 }
 
-function canonicalKeys(repeat) {
+function expectedOutputPath(candidate, runId, name) {
   return [
-    "architecture",
-    "candidate",
-    "canonicalCommandSetSha256",
-    "commands",
-    "completedAt",
-    "dirty",
-    "evidence",
-    "generationId",
-    "nodeVersion",
-    "platform",
-    "pnpmVersion",
-    "pnpmVersionSource",
-    "runId",
-    "safeSnapshotId",
-    "safeSnapshotSha256",
-    "schemaVersion",
-    "startedAt",
-    "status",
-    "toolchainPolicy",
-    "versionEvidence",
-    "versionProbe",
-    ...(repeat ? ["repeatAttempt"] : []),
-  ];
-}
-
-async function validateCanonicalRecord({
-  bytes,
-  candidate,
-  expectedAttempt,
-  files,
-  now,
-  safeSnapshotId,
-  generationId,
-  toolchainPolicy,
-}) {
-  const record = JSON.parse(bytes.toString("utf8"));
-  validateM5ARunId(record.runId);
-  const recordTime = assertFreshInterval(
-    record.startedAt,
-    record.completedAt,
-    now,
-  );
-  if (
-    !exactKeys(record, canonicalKeys(expectedAttempt !== undefined)) ||
-    record.schemaVersion !== 2 ||
-    record.candidate !== candidate ||
-    record.generationId !== generationId ||
-    record.canonicalCommandSetSha256 !== canonicalCommandSetSha256() ||
-    record.dirty !== false ||
-    record.status !== "PASS" ||
-    record.safeSnapshotId !== safeSnapshotId ||
-    !sha256Pattern.test(record.safeSnapshotSha256) ||
-    record.safeSnapshotId !== `m5a_safe_snapshot_${record.safeSnapshotSha256}` ||
-    (expectedAttempt !== undefined && record.repeatAttempt !== expectedAttempt) ||
-    typeof record.architecture !== "string" ||
-    typeof record.platform !== "string" ||
-    typeof record.nodeVersion !== "string" ||
-    typeof record.pnpmVersion !== "string" ||
-    !/^[0-9]+\.[0-9]+\.[0-9]+(?:-[A-Za-z0-9.-]+)?$/u.test(record.pnpmVersion) ||
-    record.pnpmVersionSource !== "repository-policy" ||
-    record.pnpmVersion !== toolchainPolicy.pnpmVersion ||
-    JSON.stringify(record.toolchainPolicy) !==
-      JSON.stringify(toolchainPolicy) ||
-    !Array.isArray(record.commands) ||
-    !Array.isArray(record.evidence) ||
-    record.commands.length !== M5A_CANONICAL_COMMANDS.length ||
-    record.evidence.length !== M5A_CANONICAL_COMMANDS.length
-  ) {
-    throw new Error("M5A canonical evidence is invalid");
-  }
-  const version = record.versionProbe;
-  const versionTime = assertFreshInterval(
-    version?.startedAt,
-    version?.completedAt,
-    now,
-  );
-  if (
-    !exactKeys(version, [
-      "actionSetupSha",
-      "args",
-      "commandSha256",
-      "completedAt",
-      "executable",
-      "exitCode",
-      "externalConnections",
-      "kind",
-      "loopbackConnections",
-      "nestedSessions",
-      "outputSha256",
-      "policySourceSha256",
-      "startedAt",
-      "workflowSetupCount",
-    ]) ||
-    version.kind !== "repository-policy" ||
-    version.executable !== "node" ||
-    JSON.stringify(version.args) !==
-      JSON.stringify([
-        "scripts/m5a-toolchain-policy.mjs",
-        "--candidate-source-stdin",
-      ]) ||
-    version.commandSha256 !== commandSha256(
-      "node",
-      ["scripts/m5a-toolchain-policy.mjs", "--candidate-source-stdin"],
-    ) ||
-    version.actionSetupSha !== toolchainPolicy.actionSetupSha ||
-    version.workflowSetupCount !== toolchainPolicy.workflowSetupCount ||
-    version.exitCode !== 0 ||
-    version.externalConnections !== 0 ||
-    !Number.isSafeInteger(version.loopbackConnections) ||
-    version.loopbackConnections < 0 ||
-    !Number.isSafeInteger(version.nestedSessions) ||
-    version.nestedSessions < 0 ||
-    !sha256Pattern.test(version.outputSha256) ||
-    version.policySourceSha256 !== toolchainPolicy.policySourceSha256 ||
-    versionTime.started < recordTime.started ||
-    versionTime.completed > recordTime.completed
-  ) {
-    throw new Error("M5A repository toolchain policy evidence is invalid");
-  }
-  const expectedVersionPath = [
     "test-results",
     "m5a",
     candidate,
     "local",
     "runs",
+    runId,
+    name,
+  ].join("/");
+}
+
+async function validateRunRecord({
+  bytes,
+  candidate,
+  expectedAttempt,
+  files,
+  identity,
+  now,
+  policy,
+}) {
+  const record = expectedAttempt === undefined
+    ? parseM5ACanonicalRecord(parseJsonExact(bytes))
+    : parseM5AAttemptRecord(parseJsonExact(bytes));
+  if (
+    !sameM5AIdentity(record, identity) ||
+    record.candidate !== candidate ||
+    record.command_set_sha256 !== canonicalCommandSetSha256() ||
+    canonicalJson(record.toolchainPolicy) !== canonicalJson(policy)
+  ) {
+    throw new Error("M5A canonical evidence identity is invalid");
+  }
+  const recordTime = freshInterval(
+    record.startedAt,
+    record.completedAt,
+    now,
+  );
+  const versionTime = freshInterval(
+    record.versionProbe.startedAt,
+    record.versionProbe.completedAt,
+    now,
+  );
+  if (
+    versionTime.started < recordTime.started ||
+    versionTime.completed > recordTime.completed ||
+    record.versionProbe.args.length !== 2 ||
+    record.versionProbe.args[0] !== "scripts/m5a-toolchain-policy.mjs" ||
+    record.versionProbe.args[1] !== "--candidate-source-stdin" ||
+    record.versionProbe.commandSha256 !== commandSha256(
+      "node",
+      ["scripts/m5a-toolchain-policy.mjs", "--candidate-source-stdin"],
+    )
+  ) {
+    throw new Error("M5A repository policy evidence is invalid");
+  }
+  const versionPath = expectedOutputPath(
+    candidate,
     record.runId,
     "version.log",
-  ].join("/");
-  if (
-    !exactKeys(record.versionEvidence, ["path", "sha256"]) ||
-    record.versionEvidence.path !== expectedVersionPath ||
-    record.versionEvidence.sha256 !== version.outputSha256
-  ) {
-    throw new Error("M5A repository toolchain policy output binding is invalid");
-  }
-  const versionOutput = await regularBytes(
-    uniqueFile(files, expectedVersionPath),
   );
-  if (sha256(versionOutput) !== version.outputSha256) {
-    throw new Error("M5A repository toolchain policy output hash mismatch");
-  }
   if (
-    versionOutput.toString("utf8") !==
-      `$ node scripts/m5a-toolchain-policy.mjs --candidate-source-stdin\n${
-        JSON.stringify(toolchainPolicy)
-      }\n`
+    record.versionEvidence.path !== versionPath ||
+    record.versionEvidence.sha256 !== record.versionProbe.outputSha256
   ) {
-    throw new Error("M5A repository toolchain policy output is invalid");
+    throw new Error("M5A repository policy output binding is invalid");
+  }
+  const versionBytes = await exactRegularBytes(uniqueFile(files, versionPath));
+  if (sha256(versionBytes) !== record.versionEvidence.sha256) {
+    throw new Error("M5A repository policy output hash mismatch");
   }
   const commandOutputHashes = [];
   let previousCompletedAt = versionTime.completed;
   for (const [index, [executable, args]] of M5A_CANONICAL_COMMANDS.entries()) {
     const command = record.commands[index];
-    const commandTime = assertFreshInterval(
-      command?.startedAt,
-      command?.completedAt,
+    const commandTime = freshInterval(
+      command.startedAt,
+      command.completedAt,
       now,
     );
     if (
-      !exactKeys(command, [
-        "args",
-        "commandSha256",
-        "completedAt",
-        "executable",
-        "exitCode",
-        "externalConnections",
-        "loopbackConnections",
-        "nestedSessions",
-        "outputSha256",
-        "startedAt",
-      ]) ||
       command.executable !== executable ||
-      JSON.stringify(command.args) !== JSON.stringify(args) ||
+      canonicalJson(command.args) !== canonicalJson(args) ||
       command.commandSha256 !== commandSha256(executable, args) ||
-      command.exitCode !== 0 ||
-      command.externalConnections !== 0 ||
-      !Number.isSafeInteger(command.loopbackConnections) ||
-      command.loopbackConnections < 0 ||
-      !Number.isSafeInteger(command.nestedSessions) ||
-      command.nestedSessions < 0 ||
-      (index < 2 && command.nestedSessions < 1) ||
-      !sha256Pattern.test(command.outputSha256) ||
-      commandTime.started < recordTime.started ||
       commandTime.started < previousCompletedAt ||
-      commandTime.completed > recordTime.completed
+      commandTime.started < recordTime.started ||
+      commandTime.completed > recordTime.completed ||
+      (index < 2 && command.nestedSessions < 1)
     ) {
       throw new Error(`M5A command ${index + 1} evidence is invalid`);
     }
-    const expectedPath = [
-      "test-results",
-      "m5a",
+    const path = expectedOutputPath(
       candidate,
-      "local",
-      "runs",
       record.runId,
       `command-${String(index + 1).padStart(2, "0")}.log`,
-    ].join("/");
-    const evidence = record.evidence[index];
+    );
+    const binding = record.evidence[index];
     if (
-      !exactKeys(evidence, ["path", "sha256"]) ||
-      evidence.path !== expectedPath ||
-      evidence.sha256 !== command.outputSha256
+      binding.path !== path ||
+      binding.sha256 !== command.outputSha256
     ) {
       throw new Error(`M5A command ${index + 1} output binding is invalid`);
     }
-    const output = await regularBytes(uniqueFile(files, expectedPath));
-    const digest = sha256(output);
-    if (digest !== evidence.sha256) {
+    const output = await exactRegularBytes(uniqueFile(files, path));
+    if (sha256(output) !== binding.sha256) {
       throw new Error(`M5A command ${index + 1} output hash mismatch`);
     }
-    commandOutputHashes.push(digest);
+    commandOutputHashes.push(binding.sha256);
     previousCompletedAt = commandTime.completed;
   }
   return {
     commandOutputHashes,
     completedAt: record.completedAt,
     evidenceSha256: sha256(bytes),
+    record,
     runId: record.runId,
     startedAt: record.startedAt,
   };
 }
 
-async function validateRepeatSummary({
-  bytes,
-  candidate,
-  files,
-  now,
-  safeSnapshotId,
-  generationId,
-  toolchainPolicy,
-}) {
-  const summary = JSON.parse(bytes.toString("utf8"));
-  const summaryTime = assertFreshInterval(
-    summary.startedAt,
-    summary.completedAt,
-    now,
-  );
-  if (
-    !exactKeys(summary, [
-      "attemptSetSha256",
-      "attempts",
-      "candidate",
-      "completedAt",
-      "generationId",
-      "safeSnapshotId",
-      "safeSnapshotSha256",
-      "schemaVersion",
-      "startedAt",
-      "status",
-    ]) ||
-    summary.schemaVersion !== 1 ||
-    summary.candidate !== candidate ||
-    summary.generationId !== generationId ||
-    summary.safeSnapshotId !== safeSnapshotId ||
-    summary.safeSnapshotId !==
-      `m5a_safe_snapshot_${summary.safeSnapshotSha256}` ||
-    !sha256Pattern.test(summary.safeSnapshotSha256) ||
-    summary.status !== "PASS" ||
-    !Array.isArray(summary.attempts) ||
-    summary.attempts.length !== 20 ||
-    summary.attemptSetSha256 !== sha256(JSON.stringify(summary.attempts))
-  ) {
-    throw new Error("M5A repeat summary is invalid");
-  }
-  const runIds = new Set();
-  let previousAttemptCompletedAt = summaryTime.started;
-  for (let index = 0; index < 20; index += 1) {
-    const expectedAttempt = index + 1;
-    const entry = summary.attempts[index];
-    if (
-      !exactKeys(entry, [
-        "attempt",
-        "candidate",
-        "commandOutputHashes",
-        "evidenceSha256",
-        "runId",
-        "status",
-      ]) ||
-      entry.attempt !== expectedAttempt ||
-      entry.candidate !== candidate ||
-      entry.status !== "PASS" ||
-      typeof entry.runId !== "string" ||
-      runIds.has(entry.runId) ||
-      !sha256Pattern.test(entry.evidenceSha256) ||
-      !Array.isArray(entry.commandOutputHashes) ||
-      entry.commandOutputHashes.length !== M5A_CANONICAL_COMMANDS.length ||
-      entry.commandOutputHashes.some((digest) => !sha256Pattern.test(digest))
-    ) {
-      throw new Error("M5A repeat attempt summary is invalid");
-    }
-    runIds.add(entry.runId);
-    const attemptPath = [
-      "test-results",
-      "m5a",
-      candidate,
-      "local",
-      `attempt-${String(expectedAttempt).padStart(2, "0")}.json`,
-    ].join("/");
-    const attemptBytes = await regularBytes(uniqueFile(files, attemptPath));
-    const attempt = await validateCanonicalRecord({
-      bytes: attemptBytes,
-      candidate,
-      expectedAttempt,
-      files,
-      now,
-      safeSnapshotId,
-      generationId,
-      toolchainPolicy,
-    });
-    if (
-      attempt.runId !== entry.runId ||
-      attempt.evidenceSha256 !== entry.evidenceSha256 ||
-      JSON.stringify(attempt.commandOutputHashes) !==
-        JSON.stringify(entry.commandOutputHashes)
-    ) {
-      throw new Error("M5A repeat attempt hash binding is invalid");
-    }
-    if (
-      Date.parse(attempt.startedAt) < summaryTime.started ||
-      Date.parse(attempt.startedAt) < previousAttemptCompletedAt ||
-      Date.parse(attempt.completedAt) > summaryTime.completed
-    ) {
-      throw new Error("M5A repeat attempt timestamp is out of order");
-    }
-    previousAttemptCompletedAt = Date.parse(attempt.completedAt);
-  }
-  return summary;
-}
-
 export async function validateM5AEvidence(options) {
-  let topLevelEvidencePresent = false;
+  let rootPresent = false;
   try {
-    const { candidate, evidenceRoot, safeSnapshotId } = options;
-    if (!candidatePattern.test(candidate)) return "invalid";
+    const candidate = options.candidate;
+    if (!isM5ACandidate(candidate)) return "invalid";
     const candidateToolchain = await (
       options.readCandidateToolchainPolicy ??
       readM5ACandidateToolchainPolicy
     )({
       candidate,
-      repositoryRoot: options.repositoryRoot ?? evidenceRoot,
+      repositoryRoot: options.repositoryRoot ?? options.evidenceRoot,
     });
-    const toolchainPolicy = candidateToolchain?.policy;
-    if (
-      toolchainPolicy?.candidate !== candidate ||
-      toolchainPolicy?.schemaVersion !== 2
-    ) {
+    const policy = candidateToolchain?.policy;
+    if (policy?.candidate !== candidate || policy?.schemaVersion !== 2) {
       throw new Error("M5A candidate toolchain policy is invalid");
     }
-    const prefix = `test-results/m5a/${candidate}/local`;
-    const localRoot = join(evidenceRoot, ...prefix.split("/"));
+    let localRoot = resolve(options.evidenceRoot);
+    for (const segment of ["test-results", "m5a", candidate, "local"]) {
+      let metadata;
+      try {
+        metadata = await lstat(localRoot);
+      } catch (error) {
+        if (error?.code === "ENOENT") return "missing";
+        throw error;
+      }
+      rootPresent = true;
+      if (metadata.isSymbolicLink() || !metadata.isDirectory()) {
+        throw new Error("M5A evidence ancestor is invalid");
+      }
+      localRoot = join(localRoot, segment);
+    }
+    let localMetadata;
     try {
-      await assertNoSymlinkAncestors(evidenceRoot, localRoot);
+      localMetadata = await lstat(localRoot);
     } catch (error) {
       if (error?.code === "ENOENT") return "missing";
       throw error;
     }
-    const tree = await collectEvidenceTree(evidenceRoot, localRoot);
-    const files = tree.files;
-    const generationPath = uniqueFile(files, `${prefix}/generation.json`);
-    const canonicalPath = uniqueFile(files, `${prefix}/canonical.json`);
-    const summaryPath = uniqueFile(files, `${prefix}/repeat-summary.json`);
-    topLevelEvidencePresent = true;
-    const now = options.now instanceof Date ? options.now : new Date();
-    const generation = JSON.parse(
-      (await regularBytes(generationPath)).toString("utf8"),
+    if (localMetadata.isSymbolicLink() || !localMetadata.isDirectory()) {
+      throw new Error("M5A evidence root is invalid");
+    }
+    const store = await createM5AEvidenceStore(localRoot);
+    const tree = await collectEvidenceTree(localRoot);
+    const files = tree.files.map((file) => ({
+      ...file,
+      relativePath: [
+        "test-results",
+        "m5a",
+        candidate,
+        "local",
+        file.relativePath,
+      ].join("/"),
+    }));
+    const generation = await readM5AEvidenceRecord(
+      store,
+      "generation.json",
+      parseM5AGenerationRecord,
     );
-    const generationTime = assertFreshInterval(
-      generation.initializedAt,
-      generation.updatedAt,
+    const now = options.now instanceof Date ? options.now : new Date();
+    const generationTime = freshInterval(
+      generation.claimed_at,
+      generation.updated_at,
       now,
     );
+    const expectedIdentity = {
+      candidate,
+      command_set_sha256: canonicalCommandSetSha256(),
+      generation_id: generation.generation_id,
+      lockfile_sha256: candidateLockfileSha256(
+        candidateToolchain?.source,
+        policy,
+      ),
+      safe_snapshot_id: options.safeSnapshotId,
+      safe_snapshot_sha256:
+        options.safeSnapshotId?.replace("m5a_safe_snapshot_", ""),
+      schema_version: 2,
+      toolchain_policy_sha256: sha256(canonicalJson(policy)),
+      trust_scope: "local-controlled-checkout-v1",
+    };
     if (
-      !exactKeys(generation, [
-        "candidate",
-        "generationId",
-        "initializedAt",
-        "nextAttempt",
-        "safeSnapshotId",
-        "safeSnapshotSha256",
-        "schemaVersion",
-        "status",
-        "updatedAt",
-      ]) ||
-      generation.schemaVersion !== 1 ||
-      generation.candidate !== candidate ||
-      !generationIdPattern.test(generation.generationId) ||
-      generation.safeSnapshotId !== safeSnapshotId ||
-      generation.safeSnapshotId !==
-        `m5a_safe_snapshot_${generation.safeSnapshotSha256}` ||
-      !sha256Pattern.test(generation.safeSnapshotSha256) ||
-      generation.status !== "COMPLETE" ||
-      generation.nextAttempt !== 21
+      !["repeat-passed", "audited"].includes(generation.status) ||
+      !sameM5AIdentity(generation, expectedIdentity)
     ) {
       throw new Error("M5A evidence generation is invalid");
     }
-    const canonicalBytes = await regularBytes(canonicalPath);
-    const canonical = await validateCanonicalRecord({
+    const canonicalBytes = await store.readRegularBounded("canonical.json");
+    const canonical = await validateRunRecord({
       bytes: canonicalBytes,
       candidate,
       files,
+      identity: generation,
       now,
-      safeSnapshotId,
-      generationId: generation.generationId,
-      toolchainPolicy,
+      policy,
     });
-    const summaryBytes = await regularBytes(summaryPath);
-    const summary = await validateRepeatSummary({
-      bytes: summaryBytes,
-      candidate,
-      files,
+    const summaryBytes = await store.readRegularBounded(
+      "repeat-summary.json",
+    );
+    const summary = parseM5ARepeatSummaryRecord(parseJsonExact(summaryBytes));
+    const summaryTime = freshInterval(
+      summary.startedAt,
+      summary.completedAt,
       now,
-      safeSnapshotId,
-      generationId: generation.generationId,
-      toolchainPolicy,
-    });
+    );
     if (
+      !sameM5AIdentity(summary, generation) ||
       Date.parse(canonical.startedAt) < generationTime.started ||
-      Date.parse(canonical.completedAt) > Date.parse(summary.startedAt) ||
-      Date.parse(summary.completedAt) > generationTime.completed
+      Date.parse(canonical.completedAt) > summaryTime.started ||
+      summaryTime.completed > generationTime.completed
     ) {
       throw new Error("M5A evidence generation timestamp is out of order");
     }
-
-    const runIds = [
-      canonical.runId,
-      ...summary.attempts.map(({ runId }) => runId),
-    ];
-    if (new Set(runIds).size !== 21) {
+    const runIds = new Set([canonical.runId]);
+    let previousCompletedAt = summaryTime.started;
+    for (let attempt = 1; attempt <= 20; attempt += 1) {
+      const path =
+        `attempt-${String(attempt).padStart(2, "0")}.json`;
+      const bytes = await store.readRegularBounded(path);
+      const validated = await validateRunRecord({
+        bytes,
+        candidate,
+        expectedAttempt: attempt,
+        files,
+        identity: generation,
+        now,
+        policy,
+      });
+      const entry = summary.attempts[attempt - 1];
+      if (
+        entry.runId !== validated.runId ||
+        entry.evidenceSha256 !== validated.evidenceSha256 ||
+        canonicalJson(entry.commandOutputHashes) !==
+          canonicalJson(validated.commandOutputHashes) ||
+        runIds.has(entry.runId) ||
+        Date.parse(validated.startedAt) < previousCompletedAt ||
+        Date.parse(validated.completedAt) > summaryTime.completed
+      ) {
+        throw new Error("M5A repeat attempt hash binding is invalid");
+      }
+      runIds.add(entry.runId);
+      previousCompletedAt = Date.parse(validated.completedAt);
+    }
+    if (runIds.size !== 21) {
       throw new Error("M5A evidence requires 21 unique run ids");
     }
+    const prefix = `test-results/m5a/${candidate}/local`;
     const expectedFiles = new Set([
       `${prefix}/canonical.json`,
       `${prefix}/generation.json`,
@@ -594,72 +437,272 @@ export async function validateM5AEvidence(options) {
       ...Array.from({ length: 20 }, (_value, index) =>
         `${prefix}/attempt-${String(index + 1).padStart(2, "0")}.json`),
     ]);
-    const expectedDirectories = new Set([`${prefix}/runs`]);
+    const expectedDirectories = new Set(["runs"]);
     for (const runId of runIds) {
-      const runPrefix = `${prefix}/runs/${runId}`;
-      expectedDirectories.add(runPrefix);
-      expectedFiles.add(`${runPrefix}/version.log`);
-      for (let index = 1; index <= M5A_CANONICAL_COMMANDS.length; index += 1) {
+      expectedDirectories.add(`runs/${runId}`);
+      expectedFiles.add(`${prefix}/runs/${runId}/version.log`);
+      for (let index = 1; index <= 7; index += 1) {
         expectedFiles.add(
-          `${runPrefix}/command-${String(index).padStart(2, "0")}.log`,
+          `${prefix}/runs/${runId}/command-${String(index).padStart(2, "0")}.log`,
         );
       }
     }
     if (
       files.length !== expectedFiles.size ||
+      files.some((file) => !expectedFiles.has(file.relativePath)) ||
       tree.directories.length !== expectedDirectories.size ||
-      files.some(({ relativePath }) => !expectedFiles.has(relativePath)) ||
       tree.directories.some((path) => !expectedDirectories.has(path))
     ) {
       throw new Error("M5A evidence set is not exact");
     }
     return "pass";
   } catch (error) {
-    if (
-      error instanceof Error &&
-      error.message.startsWith("Expected one M5A evidence file for") &&
-      !topLevelEvidencePresent
-    ) {
-      return "missing";
-    }
+    if (!rootPresent && error?.code === "ENOENT") return "missing";
     return "invalid";
   }
 }
 
-export function validateTrustedSmokeEvidence(value, candidate) {
-  return (
-    exactKeys(value, [
-      "adapter",
-      "candidate",
-      "durationMs",
-      "model",
-      "phase",
-      "provider",
-      "tokenCounts",
-    ]) &&
-    value.candidate === candidate &&
-    value.phase === "PASS" &&
-    typeof value.adapter === "string" &&
-    typeof value.model === "string" &&
-    typeof value.provider === "string" &&
-    Number.isFinite(value.durationMs) &&
-    value.durationMs >= 0 &&
-    exactKeys(value.tokenCounts, ["input", "output", "total"]) &&
-    Object.values(value.tokenCounts).every((count) =>
-      Number.isSafeInteger(count) && count >= 0)
-  );
+async function collectPackageFiles(root, directory = root, files = []) {
+  let entries;
+  try {
+    entries = await readdir(directory, { withFileTypes: true });
+  } catch (error) {
+    if (error?.code === "ENOENT") return files;
+    throw error;
+  }
+  for (const entry of entries) {
+    const path = join(directory, entry.name);
+    const metadata = await lstat(path);
+    if (metadata.isSymbolicLink()) {
+      throw new Error("M5A package output cannot contain symbolic links");
+    }
+    if (metadata.isDirectory()) {
+      await collectPackageFiles(root, path, files);
+    } else if (metadata.isFile() && metadata.size <= maximumFileBytes) {
+      files.push({
+        path,
+        relativePath: relative(root, path).split(sep).join("/"),
+      });
+    } else {
+      throw new Error("M5A package output is invalid");
+    }
+    if (files.length > maximumFiles) {
+      throw new Error("M5A package output exceeds file limit");
+    }
+  }
+  return files;
 }
 
 export async function validateM5APackageOutput(outputRoot) {
   try {
-    const files = await collectFiles(outputRoot);
+    const files = await collectPackageFiles(outputRoot);
     if (files.length === 0) return "missing";
-    const { assertNoProviderTestMaterial } = await import("./verify-package.mjs");
+    const { assertNoProviderTestMaterial } =
+      await import("./verify-package.mjs");
     for (const file of files) {
-      assertNoProviderTestMaterial(file.relativePath, await regularBytes(file.path));
+      assertNoProviderTestMaterial(
+        file.relativePath,
+        await exactRegularBytes(file.path),
+      );
     }
     return "pass";
   } catch {
+    return "invalid";
+  }
+}
+
+export async function verifyM5AAttestation(
+  subjectPath,
+  expectedSha256,
+  record,
+  dependencies = {},
+) {
+  try {
+    const execute = dependencies.execute ?? execFileAsync;
+    const result = await execute("gh", [
+      "attestation",
+      "verify",
+      subjectPath,
+      "--repo",
+      record.repository,
+      "--signer-workflow",
+      `github.com/${record.repository}/.github/workflows/desktop-build.yml`,
+      "--source-digest",
+      record.candidate,
+      "--deny-self-hosted-runners",
+      "--format",
+      "json",
+    ], {
+      encoding: "utf8",
+      maxBuffer: 16 * 1_024 * 1_024,
+    });
+    const parsed = JSON.parse(result.stdout);
+    return Array.isArray(parsed) &&
+      parsed.some((entry) => {
+        const resultValue = entry?.verificationResult;
+        const repository =
+          resultValue?.signature?.certificate?.githubWorkflowRepository;
+        const subjects = resultValue?.statement?.subject;
+        return repository === record.repository &&
+          Array.isArray(subjects) &&
+          subjects.some((subject) =>
+            subject?.digest?.sha256 === expectedSha256);
+      });
+  } catch {
+    return false;
+  }
+}
+
+async function trustedFile(root, relativePath) {
+  if (
+    typeof relativePath !== "string" ||
+    isAbsolute(relativePath) ||
+    relativePath.includes("\\")
+  ) {
+    throw new Error("M5A trusted evidence path is invalid");
+  }
+  const path = resolve(root, ...relativePath.split("/"));
+  const child = relative(root, path);
+  if (
+    child === "" ||
+    child === ".." ||
+    child.startsWith(`..${sep}`) ||
+    isAbsolute(child)
+  ) {
+    throw new Error("M5A trusted evidence path is invalid");
+  }
+  return { bytes: await exactRegularBytes(path), path };
+}
+
+export async function validateM5ATrustedEvidence(options) {
+  const root = resolve(options.trustedRoot);
+  const wrapperRoot = join(root, "test-results", "m5a", "trusted");
+  let wrapperRootPresent = false;
+  try {
+    const wrapperMetadata = await lstat(wrapperRoot);
+    wrapperRootPresent = true;
+    if (
+      wrapperMetadata.isSymbolicLink() ||
+      !wrapperMetadata.isDirectory()
+    ) {
+      throw new Error("M5A trusted evidence root is invalid");
+    }
+    const wrapperNames = [
+      "contract.json",
+      ...M5A_RUNTIME_TARGETS.map((target) => `package-${target}.json`),
+    ];
+    const actualWrapperNames = await readdir(wrapperRoot);
+    if (
+      actualWrapperNames.length !== wrapperNames.length ||
+      wrapperNames.some((name) => !actualWrapperNames.includes(name))
+    ) {
+      throw new Error("M5A trusted evidence lanes are incomplete");
+    }
+    const records = [];
+    const wrapperSubjects = [];
+    for (const name of wrapperNames) {
+      const path = join(wrapperRoot, name);
+      const bytes = await exactRegularBytes(path);
+      const record = parseM5ATrustedRecord(parseJsonExact(bytes));
+      if (
+        record.candidate !== options.candidate ||
+        record.repository !== options.repository ||
+        record.run_id !== options.runId ||
+        record.run_attempt !== options.runAttempt
+      ) {
+        throw new Error("M5A trusted evidence identity is invalid");
+      }
+      records.push(record);
+      wrapperSubjects.push({
+        bytes,
+        digest: sha256(bytes),
+        path,
+        record,
+      });
+    }
+    const contract = records[0];
+    const expectedSummaryPath =
+      `test-results/m5a/${options.candidate}/local/repeat-summary.json`;
+    if (
+      contract.lane !== "contract" ||
+      contract.subject_path !== expectedSummaryPath
+    ) {
+      throw new Error("M5A trusted contract lane is invalid");
+    }
+    const summarySubject = await trustedFile(root, contract.subject_path);
+    if (sha256(summarySubject.bytes) !== contract.subject_sha256) {
+      throw new Error("M5A trusted contract subject digest is invalid");
+    }
+    const summary = parseM5ARepeatSummaryRecord(
+      parseJsonExact(summarySubject.bytes),
+    );
+    if (summary.candidate !== options.candidate) {
+      throw new Error("M5A trusted contract subject is invalid");
+    }
+    const trustedSubjects = [{
+      digest: contract.subject_sha256,
+      path: summarySubject.path,
+      record: contract,
+    }];
+    for (const [index, target] of M5A_RUNTIME_TARGETS.entries()) {
+      const record = records[index + 1];
+      const expectedScanPath =
+        `test-results/m5a/package-${target}-scan.json`;
+      if (
+        record.lane !== "package" ||
+        record.runtime_target !== target ||
+        record.subject_path !== expectedScanPath
+      ) {
+        throw new Error("M5A trusted package lane is invalid");
+      }
+      const scanSubject = await trustedFile(root, record.subject_path);
+      if (sha256(scanSubject.bytes) !== record.subject_sha256) {
+        throw new Error("M5A trusted package scan digest is invalid");
+      }
+      const { parseM5APackageEvidenceRecord } =
+        await import("./verify-package.mjs");
+      const scan = parseM5APackageEvidenceRecord(
+        parseJsonExact(scanSubject.bytes),
+      );
+      if (
+        scan.candidate !== options.candidate ||
+        scan.runtime_target !== target
+      ) {
+        throw new Error("M5A trusted package scan is invalid");
+      }
+      const packageSubject = await trustedFile(root, scan.package_path);
+      if (sha256(packageSubject.bytes) !== scan.package_sha256) {
+        throw new Error("M5A trusted package subject digest is invalid");
+      }
+      trustedSubjects.push(
+        {
+          digest: record.subject_sha256,
+          path: scanSubject.path,
+          record,
+        },
+        {
+          digest: scan.package_sha256,
+          path: packageSubject.path,
+          record,
+        },
+      );
+    }
+    const verify = options.verifyAttestation ?? verifyM5AAttestation;
+    for (const subject of [...wrapperSubjects, ...trustedSubjects]) {
+      if (
+        !await verify(
+          subject.path,
+          subject.digest,
+          subject.record,
+          options.attestationDependencies,
+        )
+      ) {
+        return "attestation-invalid";
+      }
+    }
+    return "pass";
+  } catch (error) {
+    if (!wrapperRootPresent && error?.code === "ENOENT") return "missing";
     return "invalid";
   }
 }
@@ -683,52 +726,119 @@ export function auditM5A(options = {}) {
         : "M5A_PACKAGE_SCAN_INVALID",
     );
   }
-  if (
-    options.trustedSmoke !== undefined &&
-    options.trustedSmoke !== "pass"
-  ) {
-    blockers.push("M5A_TRUSTED_SMOKE_INVALID");
+  if (options.trusted !== "pass") {
+    blockers.push(
+      options.trusted === "attestation-invalid"
+        ? "M5A_TRUSTED_ATTESTATION_INVALID"
+        : options.trusted === undefined || options.trusted === "missing"
+          ? "M5A_TRUSTED_EVIDENCE_MISSING"
+          : "M5A_TRUSTED_EVIDENCE_INVALID",
+    );
   }
-  return {
+  const localPass =
+    options.candidateClean !== false &&
+    options.local === "pass" &&
+    options.packageScan === "pass";
+  return Object.freeze({
     blockers,
-    status: blockers.length === 0 ? "LOCAL_PASS" : "BLOCKED",
-  };
+    local_status: localPass ? "LOCAL_PASS" : "LOCAL_FAILED",
+    trusted_evidence_status:
+      localPass && options.trusted === "pass"
+        ? "TRUSTED_EVIDENCE_PASS"
+        : "TRUSTED_EVIDENCE_BLOCKED",
+  });
 }
 
 function gitValue(repositoryRoot, args) {
-  return new Promise((resolve, reject) => {
+  return new Promise((resolvePromise, reject) => {
     const child = spawn("git", args, {
       cwd: repositoryRoot,
       env: process.env,
       shell: false,
-      stdio: ["ignore", "pipe", "inherit"],
+      stdio: ["ignore", "pipe", "pipe"],
     });
-    let output = "";
-    child.stdout.setEncoding("utf8");
-    child.stdout.on("data", (chunk) => {
-      output += chunk;
-    });
+    const stdout = [];
+    const stderr = [];
+    child.stdout.on("data", (chunk) => stdout.push(Buffer.from(chunk)));
+    child.stderr.on("data", (chunk) => stderr.push(Buffer.from(chunk)));
     child.once("error", reject);
     child.once("exit", (code, signal) => {
       if (signal !== null || code !== 0) {
-        reject(new Error(`git ${args.join(" ")} failed`));
+        reject(new Error(
+          Buffer.concat(stderr).toString("utf8") ||
+          `git ${args.join(" ")} failed`,
+        ));
         return;
       }
-      resolve(output.trim());
+      resolvePromise(Buffer.concat(stdout).toString("utf8").trim());
     });
   });
 }
 
+export function parseM5AAuditArgs(args) {
+  const options = { requireTrusted: false };
+  for (let index = 0; index < args.length; index += 1) {
+    const value = args[index];
+    if (value === "--require-trusted" && !options.requireTrusted) {
+      options.requireTrusted = true;
+    } else if (
+      value === "--trusted" &&
+      options.trustedRoot === undefined &&
+      typeof args[index + 1] === "string"
+    ) {
+      options.trustedRoot = args[++index];
+    } else {
+      throw new TypeError("M5A audit arguments are invalid");
+    }
+  }
+  return Object.freeze(options);
+}
+
+async function markGenerationAudited(evidenceRoot, candidate) {
+  const localRoot = join(
+    evidenceRoot,
+    "test-results",
+    "m5a",
+    candidate,
+    "local",
+  );
+  const store = await createM5AEvidenceStore(localRoot);
+  const generation = await readM5AEvidenceRecord(
+    store,
+    "generation.json",
+    parseM5AGenerationRecord,
+  );
+  if (generation.status === "repeat-passed") {
+    await transitionM5AGeneration(store, generation, {
+      ...generation,
+      status: "audited",
+      updated_at: new Date().toISOString(),
+    });
+  }
+}
+
 export async function runM5AAudit(options = {}) {
-  const repositoryRoot = options.repositoryRoot ?? repositoryRootDefault;
+  const repositoryRoot = resolve(
+    options.repositoryRoot ?? repositoryRootDefault,
+  );
+  const trustedRoot = options.trustedRoot === undefined
+    ? undefined
+    : resolve(repositoryRoot, options.trustedRoot);
+  const artifactRoot = resolve(
+    options.evidenceRoot ?? trustedRoot ?? repositoryRoot,
+  );
   const git = options.git ?? ((args) => gitValue(repositoryRoot, args));
   const candidate = await git(["rev-parse", "HEAD"]);
-  const dirty = await git(["status", "--porcelain", "--untracked-files=no"]);
+  const dirty = await git([
+    "status",
+    "--porcelain",
+    "--untracked-files=no",
+  ]);
   const indexBytes = await git(["ls-files", "-s"]);
-  const snapshot = safeSnapshotIdentity(indexBytes);
+  const snapshot = safeSnapshotIdentity(Buffer.from(indexBytes));
   const local = await validateM5AEvidence({
     candidate,
-    evidenceRoot: options.evidenceRoot ?? repositoryRoot,
+    evidenceRoot: artifactRoot,
     now: options.now,
     readCandidateToolchainPolicy: options.readCandidateToolchainPolicy,
     repositoryRoot,
@@ -736,26 +846,54 @@ export async function runM5AAudit(options = {}) {
   });
   const packageScan = await validateM5APackageOutput(
     options.packageOutputRoot ??
-      join(repositoryRoot, "apps", "desktop", "out"),
+      join(artifactRoot, "apps", "desktop", "out"),
   );
+  const trusted = trustedRoot === undefined
+    ? "missing"
+    : await validateM5ATrustedEvidence({
+      attestationDependencies: options.attestationDependencies,
+      candidate,
+      repository:
+        options.repository ?? process.env.GITHUB_REPOSITORY,
+      runAttempt:
+        options.runAttempt ?? process.env.GITHUB_RUN_ATTEMPT,
+      runId: options.runId ?? process.env.GITHUB_RUN_ID,
+      trustedRoot,
+      verifyAttestation: options.verifyAttestation,
+    });
   const result = auditM5A({
-    candidateClean: candidatePattern.test(candidate) && dirty === "",
+    candidateClean: isM5ACandidate(candidate) && dirty === "",
     local,
     packageScan,
+    trusted,
   });
+  if (result.local_status === "LOCAL_PASS") {
+    await markGenerationAudited(artifactRoot, candidate);
+  }
   console.log(JSON.stringify({
     candidate,
     local,
     packageScan,
+    trusted,
     ...result,
   }, null, 2));
-  if (result.status !== "LOCAL_PASS") process.exitCode = 1;
+  if (
+    result.local_status !== "LOCAL_PASS" ||
+    (
+      options.requireTrusted &&
+      result.trusted_evidence_status !== "TRUSTED_EVIDENCE_PASS"
+    )
+  ) {
+    process.exitCode = 1;
+  } else {
+    process.exitCode = 0;
+  }
   return result;
 }
 
 if (process.argv[1] === fileURLToPath(import.meta.url)) {
   try {
-    await runM5AAudit();
+    await runM5AAudit(parseM5AAuditArgs(process.argv.slice(2)));
   } catch (error) {
     console.error(error instanceof Error ? error.message : error);
     process.exitCode = 1;

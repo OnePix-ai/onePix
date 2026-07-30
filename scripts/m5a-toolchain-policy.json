@@ -8,7 +8,7 @@
     {
       "path": ".github/workflows/desktop-build.yml",
       "setupCount": 6,
-      "sha256": "4d5a381fe4920af80504b66a703a0747157116db75a4c6ab22d91d05fa343345"
+      "sha256": "568a9979f5d60dbff96ba1abe8483a6480f3bfbc01af9afeca89a00cfeddb27f"
     },
     {
       "path": ".github/workflows/m3-visual-windows.yml",

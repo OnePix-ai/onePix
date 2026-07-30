@@ -161,6 +161,12 @@ interface AttestationPermissions {
   "id-token": "write";
 }
 
+interface M5AAuditPermissions {
+  actions: "read";
+  attestations: "read";
+  contents: "read";
+}
+
 interface WindowsVisualWorkflowConfig {
   env: CheckoutEnvironment;
   on: WorkflowTriggers;
@@ -190,6 +196,17 @@ interface WorkflowConfig {
     };
   };
   jobs: {
+    "m5a-audit": {
+      if: string;
+      needs: string[];
+      permissions: M5AAuditPermissions;
+      steps: WorkflowStep[];
+    };
+    "m5a-contract": {
+      permissions: AttestationPermissions;
+      "runs-on": string;
+      steps: WorkflowStep[];
+    };
     package: {
       permissions: AttestationPermissions;
       "runs-on": string;
@@ -455,6 +472,154 @@ describe("desktop package configuration", () => {
       expect(revision).toBe(actionReferences[action as keyof typeof actionReferences]);
     }
   });
+
+  it("binds every M5A trusted artifact to the exact current run attempt", async () => {
+    const workflow = parse(await readFile(workflowPath, "utf8")) as WorkflowConfig;
+    const contract = workflow.jobs["m5a-contract"];
+    expect(contract["runs-on"]).toBe("macos-15-intel");
+    expect(contract.permissions).toEqual({
+      attestations: "write",
+      contents: "read",
+      "id-token": "write",
+    });
+    expect(contract.steps.find((step) => step.name === "M5A canonical")?.run)
+      .toBe("pnpm test:m5a:canonical");
+    expect(contract.steps.find((step) => step.name === "M5A repeat")?.run)
+      .toBe("pnpm test:m5a:repeat");
+    expect(
+      contract.steps
+        .filter((step) => step.name?.startsWith("Attest M5A"))
+        .map((step) => step.with?.["subject-path"]),
+    ).toEqual([
+      "test-results/m5a/trusted/contract.json",
+      "test-results/m5a/${{ github.event.pull_request.head.sha || github.sha }}/local/repeat-summary.json",
+    ]);
+    expect(
+      contract.steps.find((step) => step.name === "Write M5A contract record"),
+    ).toMatchObject({
+      env: {
+        ONEPIX_EVIDENCE_CANDIDATE:
+          "${{ github.event.pull_request.head.sha || github.sha }}",
+      },
+      run:
+        "node scripts/write-m5a-trusted-record.mjs " +
+        "--lane contract " +
+        "--output test-results/m5a/trusted/contract.json " +
+        "--subject test-results/m5a/${{ github.event.pull_request.head.sha || github.sha }}/local/repeat-summary.json",
+    });
+    expect(
+      contract.steps.find((step) => step.name === "Upload M5A contract evidence"),
+    ).toMatchObject({
+      uses:
+        "actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02",
+      with: {
+        "if-no-files-found": "error",
+        name:
+          "onepix-m5a-contract-${{ github.run_id }}-${{ github.run_attempt }}",
+        path:
+          "apps/desktop/out/**\n" +
+          "test-results/m5a/${{ github.event.pull_request.head.sha || github.sha }}/local/**\n" +
+          "test-results/m5a/trusted/contract.json\n",
+      },
+    });
+
+    expect(
+      workflow.jobs.package.strategy.matrix.include.map((lane) => [
+        lane["runtime-target"],
+        lane["package-subject"],
+      ]),
+    ).toEqual([
+      ["darwin-x64", "release/mac/onePix.app/Contents/Resources/app.asar"],
+      ["darwin-arm64", "release/mac-arm64/onePix.app/Contents/Resources/app.asar"],
+      ["win32-x64", "release/win-unpacked/resources/app.asar"],
+    ]);
+    const packageSteps = workflow.jobs.package.steps;
+    expect(
+      packageSteps.find((step) => step.name === "Verify M5A package"),
+    ).toMatchObject({
+      env: {
+        ONEPIX_EVIDENCE_CANDIDATE:
+          "${{ github.event.pull_request.head.sha || github.sha }}",
+      },
+      run:
+        "node scripts/verify-package.mjs release " +
+        "--evidence \"test-results/m5a/package-${{ matrix.runtime-target }}-scan.json\"",
+    });
+    expect(
+      packageSteps.find((step) => step.name === "Write M5A package record"),
+    ).toMatchObject({
+      env: {
+        ONEPIX_EVIDENCE_CANDIDATE:
+          "${{ github.event.pull_request.head.sha || github.sha }}",
+      },
+      run:
+        "node scripts/write-m5a-trusted-record.mjs " +
+        "--lane package " +
+        "--runtime-target \"${{ matrix.runtime-target }}\" " +
+        "--output \"test-results/m5a/trusted/package-${{ matrix.runtime-target }}.json\" " +
+        "--subject \"test-results/m5a/package-${{ matrix.runtime-target }}-scan.json\"",
+    });
+    expect(
+      packageSteps
+        .filter((step) => step.name?.startsWith("Attest M5A"))
+        .map((step) => step.with?.["subject-path"]),
+    ).toEqual([
+      "test-results/m5a/trusted/package-${{ matrix.runtime-target }}.json",
+      "test-results/m5a/package-${{ matrix.runtime-target }}-scan.json",
+      "${{ matrix.package-subject }}",
+    ]);
+    expect(
+      packageSteps.find((step) => step.name === "Upload M5A package evidence"),
+    ).toMatchObject({
+      uses:
+        "actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02",
+      with: {
+        "if-no-files-found": "error",
+        name:
+          "onepix-m5a-package-${{ matrix.runtime-target }}-${{ github.run_id }}-${{ github.run_attempt }}",
+        path:
+          "test-results/m5a/trusted/package-${{ matrix.runtime-target }}.json\n" +
+          "test-results/m5a/package-${{ matrix.runtime-target }}-scan.json\n" +
+          "${{ matrix.package-subject }}\n",
+      },
+    });
+
+    const audit = workflow.jobs["m5a-audit"];
+    expect(audit.if).toBe("always()");
+    expect(audit.needs).toEqual(["m5a-contract", "package"]);
+    expect(audit.permissions).toEqual({
+      actions: "read",
+      attestations: "read",
+      contents: "read",
+    });
+    const downloads = audit.steps.filter((step) =>
+      step.uses?.startsWith("actions/download-artifact@")
+    );
+    expect(downloads.map((step) => step.with?.name)).toEqual([
+      "onepix-m5a-contract-${{ github.run_id }}-${{ github.run_attempt }}",
+      "onepix-m5a-package-darwin-x64-${{ github.run_id }}-${{ github.run_attempt }}",
+      "onepix-m5a-package-darwin-arm64-${{ github.run_id }}-${{ github.run_attempt }}",
+      "onepix-m5a-package-win32-x64-${{ github.run_id }}-${{ github.run_attempt }}",
+    ]);
+    expect(downloads.every((step) => step.with?.pattern === undefined)).toBe(true);
+    expect(downloads.every((step) =>
+      String(step.with?.name).includes("${{ github.run_attempt }}"))).toBe(true);
+    expect(downloads.map((step) => step.with?.path)).toEqual([
+      "trusted-evidence",
+      "trusted-evidence",
+      "trusted-evidence",
+      "trusted-evidence",
+    ]);
+    const auditStep = audit.steps.find((step) => step.name === "Audit M5A evidence");
+    expect(auditStep).toEqual({
+      env: { GH_TOKEN: "${{ github.token }}" },
+      name: "Audit M5A evidence",
+      run: "pnpm m5a:audit -- --trusted trusted-evidence --require-trusted",
+    });
+    expect(audit.steps.filter((step) => step.env?.GH_TOKEN !== undefined))
+      .toEqual([auditStep]);
+  });
+
   it("keeps reviewed text bytes LF-stable on every checkout platform", async () => {
     expect(await readFile(gitAttributesPath, "utf8")).toBe(
       "* text=auto eol=lf\n",
@@ -643,18 +808,23 @@ describe("desktop package configuration", () => {
     expect(workflow.jobs.package.strategy.matrix.include).toEqual([
       {
         name: "macOS x64",
+        "package-subject":
+          "release/mac/onePix.app/Contents/Resources/app.asar",
         "package-script": "package:mac:x64",
         "runtime-target": "darwin-x64",
         runner: "macos-15-intel",
       },
       {
         name: "macOS arm64",
+        "package-subject":
+          "release/mac-arm64/onePix.app/Contents/Resources/app.asar",
         "package-script": "package:mac:arm64",
         "runtime-target": "darwin-arm64",
         runner: "macos-15",
       },
       {
         name: "Windows x64",
+        "package-subject": "release/win-unpacked/resources/app.asar",
         "package-script": "package:win:x64",
         "runtime-target": "win32-x64",
         runner: "windows-2025",
@@ -801,8 +971,11 @@ describe("desktop package configuration", () => {
     const uploads = steps.filter((step) =>
       step.uses?.startsWith("actions/upload-artifact@")
     );
-    expect(uploads).toHaveLength(2);
-    const [upload, visualFailureUpload] = uploads;
+    expect(uploads).toHaveLength(3);
+    const upload = uploads.find((step) => step.name === "Upload text evidence");
+    const visualFailureUpload = uploads.find(
+      (step) => step.name === "Upload macOS visual failure evidence",
+    );
     expect(upload?.if).toBe("always()");
     expect(upload?.name).toBe("Upload text evidence");
     expect(upload?.with).toEqual({

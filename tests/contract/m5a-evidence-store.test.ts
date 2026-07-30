@@ -1,6 +1,7 @@
 import {
   access,
   link as linkFile,
+  mkdir,
   mkdtemp,
   readFile,
   readdir,
@@ -15,6 +16,25 @@ import { afterEach, describe, expect, it } from "vitest";
 
 // @ts-expect-error Executable Node scripts intentionally have no declaration files.
 import { acquireM5ARepeatClaim, M5A_REPEAT_CLAIM_STALE_MS, releaseM5ARepeatClaim } from "../../scripts/m5a/repeat-claim.mjs";
+// @ts-expect-error Executable Node scripts intentionally have no declaration files.
+import * as evidenceSchemaModule from "../../scripts/m5a/evidence-schema.mjs";
+// @ts-expect-error Executable Node scripts intentionally have no declaration files.
+import * as evidenceStoreModule from "../../scripts/m5a/evidence-store.mjs";
+
+const {
+  M5A_EVIDENCE_SCHEMA_VERSION,
+  M5A_GENERATION_TRANSITIONS,
+  M5A_LOCAL_TRUST_SCOPE,
+  assertM5AGenerationTransition,
+  parseM5AGenerationRecord,
+  parseM5ATrustedRecord,
+} = evidenceSchemaModule;
+const {
+  createM5AEvidenceStore,
+  readM5AEvidenceRecord,
+  transitionM5AGeneration,
+  writeM5AEvidenceAtomic,
+} = evidenceStoreModule;
 
 const identity = Object.freeze({
   candidate: "a".repeat(40),
@@ -746,5 +766,146 @@ describe("M5A repeat claims", () => {
 
     await expect(acquisition).rejects.toThrow("M5A repeat claim aborted");
     await expect(access(path)).rejects.toMatchObject({ code: "ENOENT" });
+  });
+});
+
+const schemaIdentity = Object.freeze({
+  candidate: "a".repeat(40),
+  command_set_sha256: "b".repeat(64),
+  generation_id: "m5a-generation-12345678-1234-4234-8234-123456789abc",
+  lockfile_sha256: "c".repeat(64),
+  safe_snapshot_id: `m5a_safe_snapshot_${"d".repeat(64)}`,
+  safe_snapshot_sha256: "d".repeat(64),
+  schema_version: 2,
+  toolchain_policy_sha256: "e".repeat(64),
+  trust_scope: "local-controlled-checkout-v1",
+});
+
+function generation(
+  status = "claimed",
+  overrides: Record<string, unknown> = {},
+) {
+  return {
+    ...schemaIdentity,
+    claimed_at: "2026-07-30T01:00:00.000Z",
+    status,
+    updated_at: "2026-07-30T01:00:00.000Z",
+    ...overrides,
+  };
+}
+
+describe("M5A schema-2 evidence lifecycle", () => {
+  it("accepts only the exact shared identity and generation keys", () => {
+    expect(M5A_EVIDENCE_SCHEMA_VERSION).toBe(2);
+    expect(M5A_LOCAL_TRUST_SCOPE).toBe("local-controlled-checkout-v1");
+    expect(parseM5AGenerationRecord(generation())).toEqual(generation());
+
+    expect(() => parseM5AGenerationRecord({
+      ...generation(),
+      schema_version: 1,
+    })).toThrow("M5A evidence generation is invalid");
+    expect(() => {
+      const { lockfile_sha256: _missing, ...missing } = generation();
+      return parseM5AGenerationRecord(missing);
+    }).toThrow("M5A evidence generation is invalid");
+    expect(() => parseM5AGenerationRecord({
+      ...generation(),
+      trusted_run_id: "424242",
+    })).toThrow("M5A evidence generation is invalid");
+  });
+
+  it("freezes the exact state machine and rejects skipped or terminal transitions", () => {
+    expect(M5A_GENERATION_TRANSITIONS).toEqual({
+      claimed: ["canonical-running", "failed"],
+      "canonical-running": ["canonical-passed", "failed"],
+      "canonical-passed": ["repeat-running", "failed"],
+      "repeat-running": ["repeat-passed", "failed"],
+      "repeat-passed": ["audited", "failed"],
+      audited: [],
+      failed: [],
+    });
+
+    const running = generation("canonical-running", {
+      updated_at: "2026-07-30T01:00:01.000Z",
+    });
+    expect(assertM5AGenerationTransition(generation(), running)).toEqual(running);
+    expect(() => assertM5AGenerationTransition(
+      generation(),
+      generation("repeat-running", {
+        updated_at: "2026-07-30T01:00:01.000Z",
+      }),
+    )).toThrow("M5A evidence generation transition is invalid");
+    expect(() => assertM5AGenerationTransition(
+      generation("failed"),
+      generation("audited", {
+        updated_at: "2026-07-30T01:00:01.000Z",
+      }),
+    )).toThrow("M5A evidence generation transition is invalid");
+  });
+
+  it("does not accept a local generation as a trusted wrapper", () => {
+    expect(() => parseM5ATrustedRecord(generation("repeat-passed")))
+      .toThrow("M5A trusted evidence record is invalid");
+  });
+
+  it("writes canonical JSON atomically and exact-compares transitions", async () => {
+    const directory = await root();
+    const evidenceRoot = join(directory, "local");
+    await mkdir(evidenceRoot);
+    const store = await createM5AEvidenceStore(evidenceRoot);
+    const claimed = parseM5AGenerationRecord(generation());
+
+    await expect(writeM5AEvidenceAtomic(
+      store,
+      "generation.json",
+      claimed,
+    )).resolves.toMatch(/^[a-f0-9]{64}$/u);
+    await expect(readM5AEvidenceRecord(
+      store,
+      "generation.json",
+      parseM5AGenerationRecord,
+    )).resolves.toEqual(claimed);
+
+    const next = generation("canonical-running", {
+      updated_at: "2026-07-30T01:00:01.000Z",
+    });
+    await expect(transitionM5AGeneration(store, claimed, next))
+      .resolves.toEqual(next);
+    await expect(transitionM5AGeneration(
+      store,
+      claimed,
+      generation("failed", {
+        updated_at: "2026-07-30T01:00:02.000Z",
+      }),
+    )).rejects.toThrow("M5A evidence generation does not match");
+
+    expect(await readFile(join(evidenceRoot, "generation.json"), "utf8"))
+      .toBe(`${JSON.stringify(next, Object.keys(next).sort())}\n`);
+  });
+
+  it("rejects a changed parent identity immediately before rename", async () => {
+    const directory = await root();
+    const evidenceRoot = join(directory, "local");
+    await mkdir(evidenceRoot);
+    let parentChecks = 0;
+    const store = await createM5AEvidenceStore(evidenceRoot, {
+      identifyPath: async (path: string, identify: (path: string) => Promise<unknown>) => {
+        const identified = await identify(path) as Record<string, unknown>;
+        if (path === evidenceRoot && ++parentChecks === 2) {
+          return { ...identified, ino: Number(identified.ino) + 1 };
+        }
+        return identified;
+      },
+    });
+
+    await expect(writeM5AEvidenceAtomic(
+      store,
+      "generation.json",
+      parseM5AGenerationRecord(generation()),
+    )).rejects.toThrow("M5A evidence path identity changed");
+    await expect(access(join(evidenceRoot, "generation.json")))
+      .rejects.toMatchObject({ code: "ENOENT" });
+    expect((await readdir(evidenceRoot)).filter((name) => name.includes(".tmp")))
+      .toEqual([]);
   });
 });

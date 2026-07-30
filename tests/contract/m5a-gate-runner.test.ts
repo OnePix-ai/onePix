@@ -23,6 +23,8 @@ import { M5A_CANONICAL_COMMANDS, canonicalCommandSetSha256, normalizeColorEnviro
 import { M5A_REPEAT_ATTEMPTS, runM5ARepeat } from "../../scripts/run-m5a-repeat.mjs";
 // @ts-ignore Executable Node scripts intentionally have no declaration files.
 import { auditM5A, validateM5AEvidence } from "../../scripts/m5a-audit.mjs";
+// @ts-expect-error Executable Node scripts intentionally have no declaration files.
+import { writeM5ATrustedRecord } from "../../scripts/write-m5a-trusted-record.mjs";
 import {
   M5A_ADAPTER_THRESHOLDS,
   M5A_COVERAGE_EXCLUDE,
@@ -149,20 +151,38 @@ describe("M5A gate contract", () => {
       readonly executable: string;
       readonly options: { readonly shell: boolean };
     }> = [];
+    const context = Object.freeze({
+      nodeExecutable: process.execPath,
+      repositoryRoot: "/validated/repository",
+    });
+    let contexts = 0;
     const exitCode = await runM5ATests({
       auditRecords: [{ kind: "ready", pid: 1, session: "session-12345678" }],
+      createContext: async () => {
+        contexts += 1;
+        return context;
+      },
       execute: async (executable: string, args: readonly string[], options: any) => {
         calls.push({ args, executable, options });
         return 0;
       },
-      nodeCliInvocation: (_packageName: string, _binName: string, args: readonly string[]) => ({
-        args: ["/validated/vitest.mjs", ...args],
-        executable: process.execPath,
-      }),
+      nodeCliInvocation: (
+        _packageName: string,
+        _binName: string,
+        args: readonly string[],
+        receivedContext: unknown,
+      ) => {
+        expect(receivedContext).toBe(context);
+        return {
+          args: ["/validated/vitest.mjs", ...args],
+          executable: process.execPath,
+        };
+      },
       session: "session-12345678",
     });
 
     expect(M5A_TESTS).toEqual(expectedTests);
+    expect(contexts).toBe(1);
     expect(exitCode).toBe(0);
     expect(calls).toEqual([{
       args: ["/validated/vitest.mjs", "run", ...expectedTests],
@@ -173,16 +193,33 @@ describe("M5A gate contract", () => {
 
   it("runs the exact coverage config through executable plus argv with no shell", async () => {
     const calls: unknown[] = [];
+    const context = Object.freeze({
+      nodeExecutable: process.execPath,
+      repositoryRoot: "/validated/repository",
+    });
+    let contexts = 0;
     const exitCode = await runM5ACoverage({
       auditRecords: [{ kind: "ready", pid: 1, session: "session-12345678" }],
+      createContext: async () => {
+        contexts += 1;
+        return context;
+      },
       execute: async (executable: string, args: readonly string[], options: any) => {
         calls.push({ args, executable, options });
         return 0;
       },
-      nodeCliInvocation: (_packageName: string, _binName: string, args: readonly string[]) => ({
-        args: ["/validated/vitest.mjs", ...args],
-        executable: process.execPath,
-      }),
+      nodeCliInvocation: (
+        _packageName: string,
+        _binName: string,
+        args: readonly string[],
+        receivedContext: unknown,
+      ) => {
+        expect(receivedContext).toBe(context);
+        return {
+          args: ["/validated/vitest.mjs", ...args],
+          executable: process.execPath,
+        };
+      },
       session: "session-12345678",
     });
 
@@ -193,6 +230,7 @@ describe("M5A gate contract", () => {
       "--config",
       "vitest.m5a-coverage.config.ts",
     ]);
+    expect(contexts).toBe(1);
     expect(exitCode).toBe(0);
     expect(calls).toEqual([{
       args: [
@@ -212,6 +250,127 @@ describe("M5A gate contract", () => {
     expect(M5A_CANONICAL_COMMANDS.every((entry: unknown) => Object.isFrozen(entry))).toBe(true);
     expect(canonicalCommandSetSha256()).toMatch(/^[a-f0-9]{64}$/u);
     expect(M5A_REPEAT_ATTEMPTS).toBe(20);
+  });
+
+  it("writes one exact contract wrapper without serializing ambient environment", async () => {
+    const root = await mkdtemp(join(tmpdir(), "onepix-m5a-trusted-writer-"));
+    temporaryRoots.push(root);
+    const subject = join(root, "repeat-summary.json");
+    const output = join(root, "trusted", "contract.json");
+    await writeFile(subject, "trusted summary\n", "utf8");
+    const record = await writeM5ATrustedRecord({
+      lane: "contract",
+      output,
+      subject,
+    }, {
+      architecture: "x64",
+      environment: {
+        GITHUB_JOB: "m5a-contract",
+        GITHUB_RUN_ATTEMPT: "2",
+        GITHUB_RUN_ID: "424242",
+        GITHUB_WORKFLOW_REF:
+          "OnePix-ai/onePix/.github/workflows/desktop-build.yml@refs/heads/main",
+        ONEPIX_EVIDENCE_CANDIDATE: "a".repeat(40),
+        SECRET_SHOULD_NOT_APPEAR: "never serialize this",
+      },
+      gitHead: async () => "a".repeat(40),
+      now: () => new Date("2026-07-30T01:00:00.000Z"),
+      platform: "darwin",
+      repositoryRoot: root,
+    });
+
+    expect(record).toEqual({
+      candidate: "a".repeat(40),
+      created_at: "2026-07-30T01:00:00.000Z",
+      job: "m5a-contract",
+      lane: "contract",
+      platform: "darwin-x64",
+      repository: "OnePix-ai/onePix",
+      run_attempt: "2",
+      run_id: "424242",
+      runtime_target: null,
+      schema_version: 2,
+      status: "PASS",
+      subject_path: "repeat-summary.json",
+      subject_sha256: createHash("sha256")
+        .update("trusted summary\n")
+        .digest("hex"),
+      trust_scope: "github-actions-attested-v1",
+      workflow_ref:
+        "OnePix-ai/onePix/.github/workflows/desktop-build.yml@refs/heads/main",
+    });
+    expect(await readFile(output, "utf8")).not.toContain(
+      "SECRET_SHOULD_NOT_APPEAR",
+    );
+    expect(await readFile(output, "utf8")).not.toContain(
+      "never serialize this",
+    );
+  });
+
+  it.each([
+    ["missing run id", { GITHUB_RUN_ID: undefined }],
+    ["non-decimal run id", { GITHUB_RUN_ID: "run-42" }],
+    ["zero run attempt", { GITHUB_RUN_ATTEMPT: "0" }],
+    ["candidate mismatch", {}, "b".repeat(40)],
+  ])("rejects trusted wrapper %s", async (_name, environmentOverride, head?: string) => {
+    const root = await mkdtemp(join(tmpdir(), "onepix-m5a-trusted-invalid-"));
+    temporaryRoots.push(root);
+    const subject = join(root, "summary.json");
+    await writeFile(subject, "summary\n", "utf8");
+    const environment = {
+      GITHUB_JOB: "m5a-contract",
+      GITHUB_RUN_ATTEMPT: "1",
+      GITHUB_RUN_ID: "424242",
+      GITHUB_WORKFLOW_REF:
+        "OnePix-ai/onePix/.github/workflows/desktop-build.yml@refs/heads/main",
+      ONEPIX_EVIDENCE_CANDIDATE: "a".repeat(40),
+      ...environmentOverride,
+    };
+
+    await expect(writeM5ATrustedRecord({
+      lane: "contract",
+      output: join(root, "contract.json"),
+      subject,
+    }, {
+      architecture: "x64",
+      environment,
+      gitHead: async () => head ?? "a".repeat(40),
+      platform: "darwin",
+      repositoryRoot: root,
+    })).rejects.toThrow("M5A trusted evidence");
+  });
+
+  it.each([
+    ["unknown lane", { lane: "other" }],
+    ["missing package target", { lane: "package" }],
+    ["unknown package target", {
+      lane: "package",
+      runtimeTarget: "linux-x64",
+    }],
+  ])("rejects trusted wrapper %s", async (_name, options) => {
+    const root = await mkdtemp(join(tmpdir(), "onepix-m5a-trusted-lane-"));
+    temporaryRoots.push(root);
+    const subject = join(root, "scan.json");
+    await writeFile(subject, "scan\n", "utf8");
+
+    await expect(writeM5ATrustedRecord({
+      ...options,
+      output: join(root, "record.json"),
+      subject,
+    }, {
+      architecture: "x64",
+      environment: {
+        GITHUB_JOB: "package",
+        GITHUB_RUN_ATTEMPT: "1",
+        GITHUB_RUN_ID: "424242",
+        GITHUB_WORKFLOW_REF:
+          "OnePix-ai/onePix/.github/workflows/desktop-build.yml@refs/heads/main",
+        ONEPIX_EVIDENCE_CANDIDATE: "a".repeat(40),
+      },
+      gitHead: async () => "a".repeat(40),
+      platform: "darwin",
+      repositoryRoot: root,
+    })).rejects.toThrow("M5A trusted evidence");
   });
 
   it("maps every frozen canonical command to an exact Node CLI without shims", () => {
@@ -625,7 +784,7 @@ jobs:
     expect(calls[0]?.input).toBe(`${JSON.stringify(repositoryToolchainSource)}\n`);
     expect(record.pnpmVersion).toBe("11.7.0");
     expect(record.pnpmVersionSource).toBe("repository-policy");
-    expect(record.schemaVersion).toBe(2);
+    expect(record.schema_version).toBe(2);
     expect(record.toolchainPolicy).toEqual(repositoryToolchainPolicy);
     expect(record.versionProbe).toEqual(expect.objectContaining({
       actionSetupSha: repositoryToolchainPolicy.actionSetupSha,
@@ -662,6 +821,52 @@ jobs:
       session: "session-nested-contract",
       versions: () => ({ node: process.version, pnpm: "11.7.0" }),
     })).rejects.toThrow("M5A canonical test gates require nested audit evidence");
+  });
+
+  it("records a failed generation without publishing canonical PASS evidence", async () => {
+    const root = await mkdtemp(join(tmpdir(), "onepix-m5a-failed-generation-"));
+    temporaryRoots.push(root);
+    let executions = 0;
+
+    await expect(runM5ACanonical({
+      evidenceRoot: root,
+      runId: "canonical-failed-generation",
+    }, {
+      ...candidateToolchainDependency,
+      clock: {
+        now: (() => {
+          let value = Date.parse("2026-07-30T01:00:00.000Z");
+          return () => new Date(value += 1_000);
+        })(),
+      },
+      execute: async () => {
+        executions += 1;
+        return executions === 1
+          ? { exitCode: 0, output: repositoryToolchainPolicyOutput() }
+          : { exitCode: 17, output: "failed\n" };
+      },
+      git: async (args: readonly string[]) => cleanCandidateGit(args),
+      runNetworkAudit: async (run: any, context: any) => ({
+        audit: auditSummary(
+          context.kind === "command" && context.commandIndex < 2 ? 1 : 0,
+        ),
+        value: await run({}),
+      }),
+    })).rejects.toThrow("M5A canonical command 1 failed with exit 17");
+
+    const localRoot = join(
+      root,
+      "test-results",
+      "m5a",
+      "a".repeat(40),
+      "local",
+    );
+    const failed = JSON.parse(
+      await readFile(join(localRoot, "generation.json"), "utf8"),
+    );
+    expect(failed.status).toBe("failed");
+    await expect(readFile(join(localRoot, "canonical.json"), "utf8"))
+      .rejects.toMatchObject({ code: "ENOENT" });
   });
 
   it.each([
@@ -824,8 +1029,24 @@ jobs:
       evidenceRoot: root,
       runId: "canonical-production-generation",
     }, canonicalDependencies);
+    const localRoot = join(root, "test-results", "m5a", candidate, "local");
+    const canonicalGeneration = JSON.parse(
+      await readFile(join(localRoot, "generation.json"), "utf8"),
+    );
+    expect(canonicalGeneration.status).toBe("canonical-passed");
+    let claims = 0;
+    let releases = 0;
 
     await runM5ARepeat({
+      acquireRepeatClaim: async () => {
+        claims += 1;
+        return {
+          ownerToken: "repeat-owner",
+          release: async () => {
+            releases += 1;
+          },
+        };
+      },
       evidenceRoot: root,
       git: async (args: readonly string[]) => cleanCandidateGit(args),
       nonce: "productiongeneration",
@@ -856,6 +1077,46 @@ jobs:
       },
     });
 
+    expect(claims).toBe(1);
+    expect(releases).toBe(1);
+    const finalGeneration = JSON.parse(
+      await readFile(join(localRoot, "generation.json"), "utf8"),
+    );
+    expect(finalGeneration.status).toBe("repeat-passed");
+    const records = [
+      canonical,
+      ...await Promise.all(
+        Array.from({ length: 20 }, async (_value, index) =>
+          JSON.parse(await readFile(
+            join(localRoot, `attempt-${String(index + 1).padStart(2, "0")}.json`),
+            "utf8",
+          ))),
+      ),
+    ];
+    const sharedIdentity = {
+      candidate,
+      command_set_sha256: canonical.command_set_sha256,
+      generation_id: canonical.generation_id,
+      lockfile_sha256: canonical.lockfile_sha256,
+      safe_snapshot_id: canonical.safe_snapshot_id,
+      safe_snapshot_sha256: canonical.safe_snapshot_sha256,
+      schema_version: 2,
+      toolchain_policy_sha256: canonical.toolchain_policy_sha256,
+      trust_scope: "local-controlled-checkout-v1",
+    };
+    expect(records).toHaveLength(21);
+    expect(records.every((record) =>
+      JSON.stringify({
+        candidate: record.candidate,
+        command_set_sha256: record.command_set_sha256,
+        generation_id: record.generation_id,
+        lockfile_sha256: record.lockfile_sha256,
+        safe_snapshot_id: record.safe_snapshot_id,
+        safe_snapshot_sha256: record.safe_snapshot_sha256,
+        schema_version: record.schema_version,
+        toolchain_policy_sha256: record.toolchain_policy_sha256,
+        trust_scope: record.trust_scope,
+      }) === JSON.stringify(sharedIdentity))).toBe(true);
     await expect(readFile(stale, "utf8")).rejects.toMatchObject({ code: "ENOENT" });
     const local = await validateM5AEvidence({
       candidate,
@@ -863,14 +1124,15 @@ jobs:
       now: new Date(tick + 60_000),
       readCandidateToolchainPolicy:
         candidateToolchainDependency.readCandidateToolchainPolicy,
-      safeSnapshotId: canonical.safeSnapshotId,
+      safeSnapshotId: canonical.safe_snapshot_id,
     });
     expect(local).toBe("pass");
-    expect(auditM5A({ local, packageScan: "pass" })).toEqual({
-      blockers: [],
-      status: "LOCAL_PASS",
+    expect(auditM5A({ local, packageScan: "pass", trusted: "missing" })).toEqual({
+      blockers: ["M5A_TRUSTED_EVIDENCE_MISSING"],
+      local_status: "LOCAL_PASS",
+      trusted_evidence_status: "TRUSTED_EVIDENCE_BLOCKED",
     });
-  });
+  }, 30_000);
 
   it("rejects a partial generation whose canonical record is missing", async () => {
     const root = await mkdtemp(join(tmpdir(), "onepix-m5a-partial-generation-"));
@@ -951,7 +1213,7 @@ jobs:
       if (mismatch === "generation") {
         const canonicalPath = join(localRoot, "canonical.json");
         const canonical = JSON.parse(await readFile(canonicalPath, "utf8"));
-        canonical.generationId =
+        canonical.generation_id =
           "m5a-generation-22222222-2222-4222-8222-222222222222";
         await writeFile(canonicalPath, `${JSON.stringify(canonical)}\n`, "utf8");
       } else if (mismatch === "candidate") {
@@ -977,7 +1239,7 @@ jobs:
           ? "M5A repeat requires matching canonical PASS evidence"
           : "M5A evidence generation does not match the active run",
       );
-      expect(record.generationId).toMatch(/^m5a-generation-/u);
+      expect(record.generation_id).toMatch(/^m5a-generation-/u);
     },
   );
 

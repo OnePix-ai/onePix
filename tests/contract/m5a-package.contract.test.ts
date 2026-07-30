@@ -1,12 +1,21 @@
-import { readFile } from "node:fs/promises";
+import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { createHash } from "node:crypto";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { pathToFileURL } from "node:url";
 
 import { describe, expect, it } from "vitest";
 
 // @ts-expect-error Executable Node scripts intentionally have no declaration files.
-import { assertNoProviderTestMaterial } from "../../scripts/verify-package.mjs";
+import * as packageVerifierModule from "../../scripts/verify-package.mjs";
 // @ts-ignore Executable Node scripts intentionally have no declaration files.
 import { assertNoSensitiveProviderSource, M5A_PROVIDER_SOURCE_ALLOWLIST } from "../../scripts/m5a/sensitive-source-policy.mjs";
+
+const {
+  assertNoProviderTestMaterial,
+  createM5APackageEvidenceRecord,
+  parseM5APackageEvidenceRecord,
+} = packageVerifierModule;
 
 interface DesktopConfig {
   readonly main: {
@@ -38,6 +47,63 @@ function staticConcatenation(value: string, association: "left" | "right") {
 }
 
 describe("M5A production package contract", () => {
+  it("writes an exact candidate-bound package archive and inventory digest", async () => {
+    const packageRoot = await mkdtemp(join(tmpdir(), "onepix-m5a-package-evidence-"));
+    try {
+      const archivePath = join(packageRoot, "app.asar");
+      const companionPath = join(packageRoot, "context.txt");
+      await Promise.all([
+        writeFile(archivePath, "sealed archive\n", "utf8"),
+        writeFile(companionPath, "package context\n", "utf8"),
+      ]);
+      const record = await createM5APackageEvidenceRecord({
+        candidate: "a".repeat(40),
+        completedAt: new Date("2026-07-30T01:00:00.000Z"),
+        packageRoot,
+        repositoryRoot: packageRoot,
+        runtimeTarget: "darwin-x64",
+      });
+      const archiveSha = createHash("sha256")
+        .update("sealed archive\n")
+        .digest("hex");
+      const inventory = [
+        {
+          path: "app.asar",
+          sha256: archiveSha,
+          size: Buffer.byteLength("sealed archive\n"),
+        },
+        {
+          path: "context.txt",
+          sha256: createHash("sha256")
+            .update("package context\n")
+            .digest("hex"),
+          size: Buffer.byteLength("package context\n"),
+        },
+      ];
+
+      expect(record).toEqual({
+        candidate: "a".repeat(40),
+        completed_at: "2026-07-30T01:00:00.000Z",
+        inventory_sha256: createHash("sha256")
+          .update(JSON.stringify(inventory))
+          .digest("hex"),
+        package_path: "app.asar",
+        package_sha256: archiveSha,
+        runtime_target: "darwin-x64",
+        schema_version: 2,
+        status: "PASS",
+        trust_scope: "local-controlled-checkout-v1",
+      });
+      expect(parseM5APackageEvidenceRecord(record)).toEqual(record);
+      expect(() => parseM5APackageEvidenceRecord({
+        ...record,
+        runtime_target: "linux-x64",
+      })).toThrow("M5A package evidence record is invalid");
+    } finally {
+      await rm(packageRoot, { force: true, recursive: true });
+    }
+  });
+
   it("fixes the governed provider source allowlist", () => {
     expect(M5A_PROVIDER_SOURCE_ALLOWLIST).toEqual([
       "packages/provider-adapters/src/core/canonical-json.ts",

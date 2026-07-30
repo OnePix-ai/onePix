@@ -1,10 +1,17 @@
 import { spawn } from "node:child_process";
+import { dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
 import {
   resolveNodeCliInvocation,
   runWithM5ANetworkAudit,
 } from "./m5a-network-guard.mjs";
+import {
+  captureM5ABootstrapSnapshot,
+  createM5AExecutionContext,
+} from "./m5a/execution-context.mjs";
+
+const repositoryRootDefault = dirname(dirname(fileURLToPath(import.meta.url)));
 
 export const M5A_COVERAGE_ARGS = Object.freeze([
   "exec",
@@ -15,12 +22,29 @@ export const M5A_COVERAGE_ARGS = Object.freeze([
 ]);
 
 export async function runM5ACoverage(dependencies = {}) {
+  const context = dependencies.context ??
+    await (
+      dependencies.createContext?.() ??
+      createM5AExecutionContext({
+        repositoryRoot: resolve(
+          dependencies.repositoryRoot ?? repositoryRootDefault,
+        ),
+        snapshot: captureM5ABootstrapSnapshot(
+          dependencies.runtime ?? process,
+        ),
+      })
+    );
   const args = ["run", "--config", "vitest.m5a-coverage.config.ts"];
   const invocation = dependencies.nodeCliInvocation?.(
     "vitest",
     "vitest",
     args,
-  ) ?? resolveNodeCliInvocation("vitest", "vitest", args, dependencies);
+    context,
+  ) ?? resolveNodeCliInvocation("vitest", "vitest", args, {
+    ...dependencies,
+    execPath: context.nodeExecutable,
+    repositoryRoot: context.repositoryRoot,
+  });
   const { audit, value: exitCode } = await runWithM5ANetworkAudit(
     (env) =>
       dependencies.execute?.(

@@ -42,14 +42,17 @@ jobs:
           - name: macOS x64
             runner: macos-15-intel
             package-script: package:mac:x64
+            package-subject: release/mac/onePix.app/Contents/Resources/app.asar
             runtime-target: darwin-x64
           - name: macOS arm64
             runner: macos-15
             package-script: package:mac:arm64
+            package-subject: release/mac-arm64/onePix.app/Contents/Resources/app.asar
             runtime-target: darwin-arm64
           - name: Windows x64
             runner: windows-2025
             package-script: package:win:x64
+            package-subject: release/win-unpacked/resources/app.asar
             runtime-target: win32-x64
 
     steps:
@@ -163,6 +166,43 @@ jobs:
           ONEPIX_EVIDENCE_CANDIDATE: ${{ github.event.pull_request.head.sha || github.sha }}
           ONEPIX_EVIDENCE_JOB_NAME: macOS x64
         run: pnpm m3:gate -- python-ruff
+      - name: Verify M5A package
+        env:
+          ONEPIX_EVIDENCE_CANDIDATE: ${{ github.event.pull_request.head.sha || github.sha }}
+        run: >-
+          node scripts/verify-package.mjs release
+          --evidence "test-results/m5a/package-${{ matrix.runtime-target }}-scan.json"
+      - name: Write M5A package record
+        env:
+          ONEPIX_EVIDENCE_CANDIDATE: ${{ github.event.pull_request.head.sha || github.sha }}
+        run: >-
+          node scripts/write-m5a-trusted-record.mjs
+          --lane package
+          --runtime-target "${{ matrix.runtime-target }}"
+          --output "test-results/m5a/trusted/package-${{ matrix.runtime-target }}.json"
+          --subject "test-results/m5a/package-${{ matrix.runtime-target }}-scan.json"
+      - name: Attest M5A package record
+        uses: actions/attest@36051bcae73b7c2a8a6945a48cbf80953c6baa35  # v4
+        with:
+          subject-path: test-results/m5a/trusted/package-${{ matrix.runtime-target }}.json
+      - name: Attest M5A package scan
+        uses: actions/attest@36051bcae73b7c2a8a6945a48cbf80953c6baa35  # v4
+        with:
+          subject-path: test-results/m5a/package-${{ matrix.runtime-target }}-scan.json
+      - name: Attest M5A package subject
+        uses: actions/attest@36051bcae73b7c2a8a6945a48cbf80953c6baa35  # v4
+        with:
+          subject-path: ${{ matrix.package-subject }}
+      - name: Upload M5A package evidence
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02  # v4
+        with:
+          name: onepix-m5a-package-${{ matrix.runtime-target }}-${{ github.run_id }}-${{ github.run_attempt }}
+          path: |
+            test-results/m5a/trusted/package-${{ matrix.runtime-target }}.json
+            test-results/m5a/package-${{ matrix.runtime-target }}-scan.json
+            ${{ matrix.package-subject }}
+          if-no-files-found: error
+          retention-days: 1
       - name: Attest M3 evidence
         if: always() && hashFiles('test-results/m3/*.json') != ''
         uses: actions/attest@36051bcae73b7c2a8a6945a48cbf80953c6baa35  # v4
@@ -190,6 +230,112 @@ jobs:
             test-results/playwright/**/trace.zip
           if-no-files-found: ignore
           retention-days: 1
+
+  m5a-contract:
+    name: M5A contract
+    runs-on: macos-15-intel
+    timeout-minutes: 360
+    permissions:
+      contents: read
+      id-token: write
+      attestations: write
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262  # v4
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020  # v4
+        with:
+          node-version: "24"
+      - name: Enable pnpm
+        run: corepack enable
+      - name: Install dependencies
+        run: pnpm install --frozen-lockfile
+      - name: Install Electron binary
+        run: pnpm electron:install
+      - name: M5A canonical
+        run: pnpm test:m5a:canonical
+      - name: M5A repeat
+        run: pnpm test:m5a:repeat
+      - name: Write M5A contract record
+        env:
+          ONEPIX_EVIDENCE_CANDIDATE: ${{ github.event.pull_request.head.sha || github.sha }}
+        run: >-
+          node scripts/write-m5a-trusted-record.mjs
+          --lane contract
+          --output test-results/m5a/trusted/contract.json
+          --subject test-results/m5a/${{ github.event.pull_request.head.sha || github.sha }}/local/repeat-summary.json
+      - name: Attest M5A contract record
+        uses: actions/attest@36051bcae73b7c2a8a6945a48cbf80953c6baa35  # v4
+        with:
+          subject-path: test-results/m5a/trusted/contract.json
+      - name: Attest M5A repeat summary
+        uses: actions/attest@36051bcae73b7c2a8a6945a48cbf80953c6baa35  # v4
+        with:
+          subject-path: test-results/m5a/${{ github.event.pull_request.head.sha || github.sha }}/local/repeat-summary.json
+      - name: Upload M5A contract evidence
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02  # v4
+        with:
+          name: onepix-m5a-contract-${{ github.run_id }}-${{ github.run_attempt }}
+          path: |
+            apps/desktop/out/**
+            test-results/m5a/${{ github.event.pull_request.head.sha || github.sha }}/local/**
+            test-results/m5a/trusted/contract.json
+          if-no-files-found: error
+          retention-days: 1
+
+  m5a-audit:
+    name: M5A trusted evidence audit
+    if: always()
+    needs:
+      - m5a-contract
+      - package
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    permissions:
+      actions: read
+      attestations: read
+      contents: read
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262  # v4
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020  # v4
+        with:
+          node-version: "24"
+      - name: Enable pnpm
+        run: corepack enable
+      - name: Install dependencies
+        run: pnpm install --frozen-lockfile
+      - name: Download M5A contract evidence
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093  # v4
+        continue-on-error: true
+        with:
+          name: onepix-m5a-contract-${{ github.run_id }}-${{ github.run_attempt }}
+          path: trusted-evidence
+      - name: Download M5A darwin-x64 package evidence
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093  # v4
+        continue-on-error: true
+        with:
+          name: onepix-m5a-package-darwin-x64-${{ github.run_id }}-${{ github.run_attempt }}
+          path: trusted-evidence
+      - name: Download M5A darwin-arm64 package evidence
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093  # v4
+        continue-on-error: true
+        with:
+          name: onepix-m5a-package-darwin-arm64-${{ github.run_id }}-${{ github.run_attempt }}
+          path: trusted-evidence
+      - name: Download M5A win32-x64 package evidence
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093  # v4
+        continue-on-error: true
+        with:
+          name: onepix-m5a-package-win32-x64-${{ github.run_id }}-${{ github.run_attempt }}
+          path: trusted-evidence
+      - name: Audit M5A evidence
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: pnpm m5a:audit -- --trusted trusted-evidence --require-trusted
 
   m3-visual-windows:
     name: Windows visual comparison
@@ -623,14 +769,17 @@ jobs:
           - name: macOS x64
             runner: macos-15-intel
             package-script: package:mac:x64
+            package-subject: release/mac/onePix.app/Contents/Resources/app.asar
             runtime-target: darwin-x64
           - name: macOS arm64
             runner: macos-15
             package-script: package:mac:arm64
+            package-subject: release/mac-arm64/onePix.app/Contents/Resources/app.asar
             runtime-target: darwin-arm64
           - name: Windows x64
             runner: windows-2025
             package-script: package:win:x64
+            package-subject: release/win-unpacked/resources/app.asar
             runtime-target: win32-x64
 
     steps:

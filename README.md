@@ -78,6 +78,16 @@ pnpm test:m5a:repeat
 pnpm m5a:audit
 ```
 
+M5A reports two separate evidence dimensions. `LOCAL_PASS` means the schema-2
+canonical run, 20 fresh sequential attempts, package scan, candidate snapshot,
+and repository toolchain policy all passed in the controlled local checkout.
+It never implies trusted CI status. `TRUSTED_EVIDENCE_PASS` requires a distinct,
+same-candidate GitHub Actions contract record and all three native package
+records from the exact workflow `run_id` and `run_attempt`, with every wrapper,
+summary, scan, and package subject verified through GitHub attestations.
+Without those downloaded CI artifacts, a successful local audit reports
+`LOCAL_PASS / TRUSTED_EVIDENCE_BLOCKED`.
+
 The real Text Provider smoke is never part of a normal gate. It runs only when
 `ONEPIX_LIVE_TEXT_PROVIDER=1` and `ONEPIX_LIVE_TEXT_ORIGIN`,
 `ONEPIX_LIVE_TEXT_MODEL`, and `ONEPIX_LIVE_TEXT_API_KEY` are all set:

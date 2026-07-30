@@ -1,10 +1,17 @@
 import { spawn } from "node:child_process";
+import { dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
 import {
   resolveNodeCliInvocation,
   runWithM5ANetworkAudit,
 } from "./m5a-network-guard.mjs";
+import {
+  captureM5ABootstrapSnapshot,
+  createM5AExecutionContext,
+} from "./m5a/execution-context.mjs";
+
+const repositoryRootDefault = dirname(dirname(fileURLToPath(import.meta.url)));
 
 export const M5A_TESTS = Object.freeze([
   "packages/model-ports/test/provider-contracts.test.ts",
@@ -45,15 +52,32 @@ export const M5A_TESTS = Object.freeze([
 ]);
 
 export async function runM5ATests(dependencies = {}) {
+  const context = dependencies.context ??
+    await (
+      dependencies.createContext?.() ??
+      createM5AExecutionContext({
+        repositoryRoot: resolve(
+          dependencies.repositoryRoot ?? repositoryRootDefault,
+        ),
+        snapshot: captureM5ABootstrapSnapshot(
+          dependencies.runtime ?? process,
+        ),
+      })
+    );
   const invocation = dependencies.nodeCliInvocation?.(
     "vitest",
     "vitest",
     ["run", ...M5A_TESTS],
+    context,
   ) ?? resolveNodeCliInvocation(
     "vitest",
     "vitest",
     ["run", ...M5A_TESTS],
-    dependencies,
+    {
+      ...dependencies,
+      execPath: context.nodeExecutable,
+      repositoryRoot: context.repositoryRoot,
+    },
   );
   const { audit, value: exitCode } = await runWithM5ANetworkAudit(
     (env) =>

@@ -1,17 +1,38 @@
 import { createHash } from "node:crypto";
-import { mkdir, mkdtemp, readFile, rm, symlink, writeFile } from "node:fs/promises";
+import { cp, mkdir, mkdtemp, readFile, rm, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 
 import { afterEach, describe, expect, it, vi } from "vitest";
 
-// @ts-ignore Executable Node scripts intentionally have no declaration files.
-import { auditM5A, runM5AAudit, validateM5AEvidence as validateM5AEvidenceRaw, validateM5APackageOutput, validateTrustedSmokeEvidence } from "../../scripts/m5a-audit.mjs";
+// @ts-expect-error Executable Node scripts intentionally have no declaration files.
+import * as m5aAuditModule from "../../scripts/m5a-audit.mjs";
+// @ts-expect-error Executable Node scripts intentionally have no declaration files.
+import * as evidenceSchemaModule from "../../scripts/m5a/evidence-schema.mjs";
 // @ts-ignore Executable Node scripts intentionally have no declaration files.
 import { M5A_CANONICAL_COMMANDS, canonicalCommandSetSha256 } from "../../scripts/run-m5a-canonical.mjs";
 
+const {
+  auditM5A,
+  runM5AAudit,
+  validateM5AEvidence: validateM5AEvidenceRaw,
+  validateM5APackageOutput,
+  validateM5ATrustedEvidence,
+  verifyM5AAttestation,
+} = m5aAuditModule;
+const {
+  canonicalJson,
+  parseM5AAttemptRecord,
+  parseM5ACanonicalRecord,
+  parseM5AGenerationRecord,
+  parseM5ARepeatSummaryRecord,
+  parseM5ATrustedRecord,
+} = evidenceSchemaModule;
+
 const candidate = "a".repeat(40);
-const snapshotHash = "b".repeat(64);
+const gitIndexFixture =
+  "100644 1111111111111111111111111111111111111111 0\tpackage.json";
+const snapshotHash = createHash("sha256").update(gitIndexFixture).digest("hex");
 const safeSnapshotId = `m5a_safe_snapshot_${snapshotHash}`;
 const generationId = "m5a-generation-11111111-1111-4111-8111-111111111111";
 const canonicalBaseMs = Date.parse("2026-07-29T01:00:00.000Z");
@@ -32,6 +53,9 @@ const repositoryToolchainPolicy = Object.freeze({
   workflowSetupCount: 6,
   workflowTreeSha256: "5".repeat(64),
 });
+const lockfileSha = createHash("sha256")
+  .update(repositoryToolchainPolicy.pnpmLockBlob)
+  .digest("hex");
 const versionOutput = [
   "$ node scripts/m5a-toolchain-policy.mjs --candidate-source-stdin",
   JSON.stringify(repositoryToolchainPolicy),
@@ -50,6 +74,18 @@ function validateM5AEvidence(options: Record<string, unknown>) {
 function sha256(value: string | Uint8Array): string {
   return createHash("sha256").update(value).digest("hex");
 }
+
+const evidenceIdentity = Object.freeze({
+  candidate,
+  command_set_sha256: canonicalCommandSetSha256(),
+  generation_id: generationId,
+  lockfile_sha256: lockfileSha,
+  safe_snapshot_id: safeSnapshotId,
+  safe_snapshot_sha256: snapshotHash,
+  schema_version: 2,
+  toolchain_policy_sha256: sha256(canonicalJson(repositoryToolchainPolicy)),
+  trust_scope: "local-controlled-checkout-v1",
+});
 
 function commandHash(executable: string, args: readonly string[]): string {
   return sha256(JSON.stringify([executable, args]));
@@ -129,10 +165,8 @@ async function writeAttempt(
     await writeFile(path, fixture.output, "utf8");
     evidence.push({ path: relativePath, sha256: sha256(fixture.output) });
   }
-  const record = {
+  const baseRecord = {
     architecture: "arm64",
-    candidate,
-    canonicalCommandSetSha256: canonicalCommandSetSha256(),
     commands: commandFixtures.map(
       ({ command }: { readonly command: Readonly<Record<string, unknown>> }) =>
         command,
@@ -140,15 +174,12 @@ async function writeAttempt(
     completedAt: at(runId, 18),
     dirty: false,
     evidence,
-    generationId,
+    ...evidenceIdentity,
     nodeVersion: "v24.0.0",
     platform: "darwin",
     pnpmVersion: "11.7.0",
     pnpmVersionSource: "repository-policy",
     runId,
-    safeSnapshotId,
-    safeSnapshotSha256: snapshotHash,
-    schemaVersion: 2,
     startedAt: at(runId, 0),
     status: "PASS",
     toolchainPolicy: repositoryToolchainPolicy,
@@ -176,14 +207,28 @@ async function writeAttempt(
       workflowSetupCount: repositoryToolchainPolicy.workflowSetupCount,
     },
     ...(attempt === undefined ? {} : { repeatAttempt: attempt }),
+  };
+  const validatedBase = attempt === undefined
+    ? parseM5ACanonicalRecord(baseRecord)
+    : parseM5AAttemptRecord(baseRecord);
+  const record = {
+    ...validatedBase,
     ...overrides,
+    ...(overrides.versionProbe === undefined
+      ? {}
+      : {
+          versionProbe: {
+            ...validatedBase.versionProbe,
+            ...overrides.versionProbe as Record<string, unknown>,
+          },
+        }),
   };
   const relativePath = attempt === undefined
     ? `test-results/m5a/${candidate}/local/canonical.json`
     : `test-results/m5a/${candidate}/local/attempt-${String(attempt).padStart(2, "0")}.json`;
   const path = join(root, relativePath);
   await mkdir(dirname(path), { recursive: true });
-  const bytes = `${JSON.stringify(record)}\n`;
+  const bytes = `${canonicalJson(record)}\n`;
   await writeFile(path, bytes, "utf8");
   return {
     attempt,
@@ -204,14 +249,10 @@ async function writeCompleteEvidence(root: string) {
   const summary = {
     attemptSetSha256: sha256(JSON.stringify(attempts)),
     attempts,
-    candidate,
     completedAt: new Date(
       runStartedMs("repeat-20") + 19_000,
     ).toISOString(),
-    generationId,
-    safeSnapshotId,
-    safeSnapshotSha256: snapshotHash,
-    schemaVersion: 1,
+    ...evidenceIdentity,
     startedAt: new Date(summaryStartedMs).toISOString(),
     status: "PASS",
   };
@@ -223,21 +264,22 @@ async function writeCompleteEvidence(root: string) {
     "local",
     "repeat-summary.json",
   );
-  await writeFile(path, `${JSON.stringify(summary)}\n`, "utf8");
+  await writeFile(
+    path,
+    `${canonicalJson(parseM5ARepeatSummaryRecord(summary))}\n`,
+    "utf8",
+  );
   const generationPath = join(dirname(path), "generation.json");
-  await writeFile(generationPath, `${JSON.stringify({
-    candidate,
-    generationId,
-    initializedAt: new Date(canonicalBaseMs - 1_000).toISOString(),
-    nextAttempt: 21,
-    safeSnapshotId,
-    safeSnapshotSha256: snapshotHash,
-    schemaVersion: 1,
-    status: "COMPLETE",
-    updatedAt: new Date(
+  await writeFile(generationPath, `${canonicalJson(
+    parseM5AGenerationRecord({
+      ...evidenceIdentity,
+      claimed_at: new Date(canonicalBaseMs - 1_000).toISOString(),
+      status: "repeat-passed",
+      updated_at: new Date(
       runStartedMs("repeat-20") + 20_000,
     ).toISOString(),
-  })}\n`, "utf8");
+    }),
+  )}\n`, "utf8");
   return { path, summary };
 }
 
@@ -265,6 +307,7 @@ async function rewriteAttemptPolicy(
   const outputHash = sha256(output);
   record.pnpmVersion = policy.pnpmVersion;
   record.toolchainPolicy = policy;
+  record.toolchain_policy_sha256 = sha256(canonicalJson(policy));
   record.versionProbe.actionSetupSha = policy.actionSetupSha;
   record.versionProbe.outputSha256 = outputHash;
   record.versionProbe.policySourceSha256 = policy.policySourceSha256;
@@ -275,7 +318,7 @@ async function rewriteAttemptPolicy(
     output,
     "utf8",
   );
-  const bytes = `${JSON.stringify(record)}\n`;
+  const bytes = `${canonicalJson(record)}\n`;
   await writeFile(recordPath, bytes, "utf8");
   return sha256(bytes);
 }
@@ -296,7 +339,7 @@ async function rewriteSummaryEvidenceHash(
   const summary = JSON.parse(await readFile(path, "utf8"));
   summary.attempts[attempt - 1].evidenceSha256 = evidenceSha256;
   summary.attemptSetSha256 = sha256(JSON.stringify(summary.attempts));
-  await writeFile(path, `${JSON.stringify(summary)}\n`, "utf8");
+  await writeFile(path, `${canonicalJson(summary)}\n`, "utf8");
 }
 
 async function replaceSummaryAttempt(
@@ -315,7 +358,93 @@ async function replaceSummaryAttempt(
   const summary = JSON.parse(await readFile(path, "utf8"));
   summary.attempts[attempt - 1] = replacement;
   summary.attemptSetSha256 = sha256(JSON.stringify(summary.attempts));
-  await writeFile(path, `${JSON.stringify(summary)}\n`, "utf8");
+  await writeFile(path, `${canonicalJson(summary)}\n`, "utf8");
+}
+
+async function writeTrustedEvidence(root: string) {
+  const sourceRoot = await mkdtemp(join(tmpdir(), "onepix-m5a-trusted-source-"));
+  roots.push(sourceRoot);
+  const { path: sourceSummaryPath } = await writeCompleteEvidence(sourceRoot);
+  const summaryPath =
+    `test-results/m5a/${candidate}/local/repeat-summary.json`;
+  await cp(
+    dirname(sourceSummaryPath),
+    dirname(join(root, summaryPath)),
+    { recursive: true },
+  );
+  const summaryBytes = await readFile(join(root, summaryPath));
+  const records = [];
+  const contract = parseM5ATrustedRecord({
+    candidate,
+    created_at: "2026-07-30T01:00:00.000Z",
+    job: "m5a-contract",
+    lane: "contract",
+    platform: "darwin-x64",
+    repository: "OnePix-ai/onePix",
+    run_attempt: "2",
+    run_id: "424242",
+    runtime_target: null,
+    schema_version: 2,
+    status: "PASS",
+    subject_path: summaryPath,
+    subject_sha256: sha256(summaryBytes),
+    trust_scope: "github-actions-attested-v1",
+    workflow_ref:
+      "OnePix-ai/onePix/.github/workflows/desktop-build.yml@refs/heads/main",
+  });
+  records.push(contract);
+  for (const runtimeTarget of [
+    "darwin-x64",
+    "darwin-arm64",
+    "win32-x64",
+  ]) {
+    const packagePath = `release/${runtimeTarget}/app.asar`;
+    const packageBytes = Buffer.from(`package ${runtimeTarget}\n`);
+    await mkdir(dirname(join(root, packagePath)), { recursive: true });
+    await writeFile(join(root, packagePath), packageBytes);
+    const scanPath = `test-results/m5a/package-${runtimeTarget}-scan.json`;
+    const scan = {
+      candidate,
+      completed_at: "2026-07-30T01:00:00.000Z",
+      inventory_sha256: sha256(`inventory ${runtimeTarget}`),
+      package_path: packagePath,
+      package_sha256: sha256(packageBytes),
+      runtime_target: runtimeTarget,
+      schema_version: 2,
+      status: "PASS",
+      trust_scope: "local-controlled-checkout-v1",
+    };
+    const scanBytes = Buffer.from(`${canonicalJson(scan)}\n`);
+    await mkdir(dirname(join(root, scanPath)), { recursive: true });
+    await writeFile(join(root, scanPath), scanBytes);
+    records.push(parseM5ATrustedRecord({
+      candidate,
+      created_at: "2026-07-30T01:00:00.000Z",
+      job: "package",
+      lane: "package",
+      platform: runtimeTarget,
+      repository: "OnePix-ai/onePix",
+      run_attempt: "2",
+      run_id: "424242",
+      runtime_target: runtimeTarget,
+      schema_version: 2,
+      status: "PASS",
+      subject_path: scanPath,
+      subject_sha256: sha256(scanBytes),
+      trust_scope: "github-actions-attested-v1",
+      workflow_ref:
+        "OnePix-ai/onePix/.github/workflows/desktop-build.yml@refs/heads/main",
+    }));
+  }
+  const wrapperRoot = join(root, "test-results", "m5a", "trusted");
+  await mkdir(wrapperRoot, { recursive: true });
+  for (const record of records) {
+    const name = record.lane === "contract"
+      ? "contract.json"
+      : `package-${record.runtime_target}.json`;
+    await writeFile(join(wrapperRoot, name), `${canonicalJson(record)}\n`);
+  }
+  return { records, trustedRoot: root, wrapperRoot };
 }
 
 afterEach(async () => {
@@ -325,6 +454,164 @@ afterEach(async () => {
 });
 
 describe("M5A evidence audit", () => {
+  it("reports independent local and trusted evidence dimensions", () => {
+    expect(auditM5A({
+      local: "pass",
+      packageScan: "pass",
+      trusted: "missing",
+    })).toEqual({
+      blockers: ["M5A_TRUSTED_EVIDENCE_MISSING"],
+      local_status: "LOCAL_PASS",
+      trusted_evidence_status: "TRUSTED_EVIDENCE_BLOCKED",
+    });
+  });
+
+  it("never reports trusted PASS when the local dimension failed", () => {
+    expect(auditM5A({
+      local: "invalid",
+      packageScan: "pass",
+      trusted: "pass",
+    })).toEqual({
+      blockers: ["M5A_LOCAL_EVIDENCE_INVALID"],
+      local_status: "LOCAL_FAILED",
+      trusted_evidence_status: "TRUSTED_EVIDENCE_BLOCKED",
+    });
+  });
+
+  it("verifies an exact subject digest and signer repository from structured attestation output", async () => {
+    const record = parseM5ATrustedRecord({
+      candidate,
+      created_at: "2026-07-30T01:00:00.000Z",
+      job: "m5a-contract",
+      lane: "contract",
+      platform: "darwin-x64",
+      repository: "OnePix-ai/onePix",
+      run_attempt: "1",
+      run_id: "424242",
+      runtime_target: null,
+      schema_version: 2,
+      status: "PASS",
+      subject_path:
+        `test-results/m5a/${candidate}/local/repeat-summary.json`,
+      subject_sha256: "f".repeat(64),
+      trust_scope: "github-actions-attested-v1",
+      workflow_ref:
+        "OnePix-ai/onePix/.github/workflows/desktop-build.yml@refs/heads/main",
+    });
+    const calls: unknown[] = [];
+    const verified = await verifyM5AAttestation(
+      "/tmp/repeat-summary.json",
+      record.subject_sha256,
+      record,
+      {
+        execute: async (executable: string, args: readonly string[]) => {
+          calls.push({ args, executable });
+          return {
+            stdout: JSON.stringify([{
+              verificationResult: {
+                signature: {
+                  certificate: {
+                    githubWorkflowRepository: "OnePix-ai/onePix",
+                  },
+                },
+                statement: {
+                  subject: [{
+                    digest: { sha256: record.subject_sha256 },
+                    name: "repeat-summary.json",
+                  }],
+                },
+              },
+            }]),
+          };
+        },
+      },
+    );
+
+    expect(verified).toBe(true);
+    expect(calls).toEqual([{
+      executable: "gh",
+      args: [
+        "attestation",
+        "verify",
+        "/tmp/repeat-summary.json",
+        "--repo",
+        "OnePix-ai/onePix",
+        "--signer-workflow",
+        "github.com/OnePix-ai/onePix/.github/workflows/desktop-build.yml",
+        "--source-digest",
+        candidate,
+        "--deny-self-hosted-runners",
+        "--format",
+        "json",
+      ],
+    }]);
+
+    await expect(verifyM5AAttestation(
+      "/tmp/repeat-summary.json",
+      "0".repeat(64),
+      record,
+      {
+        execute: async () => ({
+          stdout: JSON.stringify([{
+            verificationResult: {
+              signature: {
+                certificate: {
+                  githubWorkflowRepository: "other/repository",
+                },
+              },
+              statement: {
+                subject: [{ digest: { sha256: record.subject_sha256 } }],
+              },
+            },
+          }]),
+        }),
+      },
+    )).resolves.toBe(false);
+  });
+
+  it("requires one exact contract lane, every package lane, and every subject attestation", async () => {
+    const root = await mkdtemp(join(tmpdir(), "onepix-m5a-trusted-set-"));
+    roots.push(root);
+    const { trustedRoot, wrapperRoot } = await writeTrustedEvidence(root);
+    const verifiedPaths: string[] = [];
+    const options = {
+      candidate,
+      repository: "OnePix-ai/onePix",
+      runAttempt: "2",
+      runId: "424242",
+      trustedRoot,
+      verifyAttestation: async (path: string) => {
+        verifiedPaths.push(path);
+        return true;
+      },
+    };
+
+    await expect(validateM5ATrustedEvidence(options)).resolves.toBe("pass");
+    expect(verifiedPaths).toHaveLength(11);
+
+    await rm(join(wrapperRoot, "package-win32-x64.json"));
+    await expect(validateM5ATrustedEvidence(options)).resolves.toBe("invalid");
+  });
+
+  it("blocks a complete trusted set when one subject attestation fails", async () => {
+    const root = await mkdtemp(join(tmpdir(), "onepix-m5a-unattested-set-"));
+    roots.push(root);
+    const { trustedRoot } = await writeTrustedEvidence(root);
+    let calls = 0;
+
+    await expect(validateM5ATrustedEvidence({
+      candidate,
+      repository: "OnePix-ai/onePix",
+      runAttempt: "2",
+      runId: "424242",
+      trustedRoot,
+      verifyAttestation: async () => {
+        calls += 1;
+        return calls !== 4;
+      },
+    })).resolves.toBe("attestation-invalid");
+  });
+
   it("derives audit policy from the repository root when evidence is elsewhere", async () => {
     const repositoryRoot = await mkdtemp(join(tmpdir(), "onepix-m5a-repository-"));
     const evidenceRoot = await mkdtemp(join(tmpdir(), "onepix-m5a-evidence-"));
@@ -355,6 +642,61 @@ describe("M5A evidence audit", () => {
     expect(observedRepositoryRoot).toBe(repositoryRoot);
   });
 
+  it("audits both dimensions from a downloaded trusted artifact bundle", async () => {
+    const repositoryRoot = await mkdtemp(join(tmpdir(), "onepix-m5a-checkout-"));
+    const bundleRoot = await mkdtemp(join(tmpdir(), "onepix-m5a-bundle-"));
+    roots.push(repositoryRoot, bundleRoot);
+    await writeTrustedEvidence(bundleRoot);
+    const packageOutput = join(bundleRoot, "apps", "desktop", "out");
+    await mkdir(packageOutput, { recursive: true });
+    await writeFile(
+      join(packageOutput, "main.js"),
+      "export const production = true;\n",
+      "utf8",
+    );
+    const previousExitCode = process.exitCode;
+    const consoleSpy = vi.spyOn(console, "log").mockImplementation(() => undefined);
+    try {
+      await expect(runM5AAudit({
+        attestationDependencies: {},
+        git: async (args: readonly string[]) => {
+          if (args[0] === "rev-parse") return candidate;
+          if (args[0] === "status") return "";
+          return gitIndexFixture;
+        },
+        now,
+        readCandidateToolchainPolicy: async () => ({
+          policy: repositoryToolchainPolicy,
+        }),
+        repository: "OnePix-ai/onePix",
+        repositoryRoot,
+        runAttempt: "2",
+        runId: "424242",
+        trustedRoot: bundleRoot,
+        verifyAttestation: async () => true,
+      })).resolves.toEqual({
+        blockers: [],
+        local_status: "LOCAL_PASS",
+        trusted_evidence_status: "TRUSTED_EVIDENCE_PASS",
+      });
+    } finally {
+      process.exitCode = previousExitCode;
+      consoleSpy.mockRestore();
+    }
+    const generation = JSON.parse(await readFile(
+      join(
+        bundleRoot,
+        "test-results",
+        "m5a",
+        candidate,
+        "local",
+        "generation.json",
+      ),
+      "utf8",
+    ));
+    expect(generation.status).toBe("audited");
+  });
+
   it("accepts one fresh candidate-bound canonical record and exactly 20 unique attempts", async () => {
     const root = await mkdtemp(join(tmpdir(), "onepix-m5a-audit-"));
     roots.push(root);
@@ -366,9 +708,14 @@ describe("M5A evidence audit", () => {
       now,
       safeSnapshotId,
     })).resolves.toBe("pass");
-    expect(auditM5A({ local: "pass", packageScan: "pass" })).toEqual({
-      blockers: [],
-      status: "LOCAL_PASS",
+    expect(auditM5A({
+      local: "pass",
+      packageScan: "pass",
+      trusted: "missing",
+    })).toEqual({
+      blockers: ["M5A_TRUSTED_EVIDENCE_MISSING"],
+      local_status: "LOCAL_PASS",
+      trusted_evidence_status: "TRUSTED_EVIDENCE_BLOCKED",
     });
   });
 
@@ -431,7 +778,7 @@ describe("M5A evidence audit", () => {
       "canonical.json",
     );
     const record = JSON.parse(await readFile(path, "utf8"));
-    record.schemaVersion = 1;
+    record.schema_version = 1;
     record.toolchainPolicy = {
       actionSetupSha: repositoryToolchainPolicy.actionSetupSha,
       kind: repositoryToolchainPolicy.kind,
@@ -439,7 +786,76 @@ describe("M5A evidence audit", () => {
       schemaVersion: 1,
       workflowSetupCount: repositoryToolchainPolicy.workflowSetupCount,
     };
-    await writeFile(path, `${JSON.stringify(record)}\n`, "utf8");
+    await writeFile(path, `${canonicalJson(record)}\n`, "utf8");
+
+    await expect(validateM5AEvidence({
+      candidate,
+      evidenceRoot: root,
+      now,
+      safeSnapshotId,
+    })).resolves.toBe("invalid");
+  });
+
+  it.each(["generation", "summary", "canonical"] as const)(
+    "rejects prior %s evidence formats without conversion",
+    async (kind) => {
+      const root = await mkdtemp(join(tmpdir(), "onepix-m5a-prior-schema-"));
+      roots.push(root);
+      await writeCompleteEvidence(root);
+      const localRoot = join(
+        root,
+        "test-results",
+        "m5a",
+        candidate,
+        "local",
+      );
+      const path = join(
+        localRoot,
+        kind === "generation"
+          ? "generation.json"
+          : kind === "summary"
+            ? "repeat-summary.json"
+            : "canonical.json",
+      );
+      const record = JSON.parse(await readFile(path, "utf8"));
+      if (kind === "generation") {
+        record.schema_version = 1;
+        record.status = "COMPLETE";
+      } else if (kind === "summary") {
+        record.schema_version = 1;
+      } else {
+        delete record.lockfile_sha256;
+        record.schemaVersion = 2;
+      }
+      await writeFile(path, `${canonicalJson(record)}\n`, "utf8");
+
+      await expect(validateM5AEvidence({
+        candidate,
+        evidenceRoot: root,
+        now,
+        safeSnapshotId,
+      })).resolves.toBe("invalid");
+    },
+  );
+
+  it("rejects a failed command even when every surrounding hash is fabricated as PASS", async () => {
+    const root = await mkdtemp(join(tmpdir(), "onepix-m5a-fabricated-pass-"));
+    roots.push(root);
+    await writeCompleteEvidence(root);
+    const attemptPath = join(
+      root,
+      "test-results",
+      "m5a",
+      candidate,
+      "local",
+      "attempt-08.json",
+    );
+    const attempt = JSON.parse(await readFile(attemptPath, "utf8"));
+    attempt.commands[3].exitCode = 1;
+    attempt.status = "PASS";
+    const bytes = `${canonicalJson(attempt)}\n`;
+    await writeFile(attemptPath, bytes, "utf8");
+    await rewriteSummaryEvidenceHash(root, 8, sha256(bytes));
 
     await expect(validateM5AEvidence({
       candidate,
@@ -473,7 +889,9 @@ describe("M5A evidence audit", () => {
     ["failed", { status: "FAIL" }],
     ["ambient pnpm source", { pnpmVersionSource: "ambient" }],
     ["wrong candidate", { candidate: "c".repeat(40) }],
-    ["forged snapshot", { safeSnapshotId: `m5a_safe_snapshot_${"c".repeat(64)}` }],
+    ["forged snapshot", {
+      safe_snapshot_id: `m5a_safe_snapshot_${"c".repeat(64)}`,
+    }],
     ["command drift", {
       commands: M5A_CANONICAL_COMMANDS.map(([executable, args]: [string, string[]], index: number) => ({
         ...commandRecord(index, "canonical-unique").command,
@@ -535,7 +953,7 @@ describe("M5A evidence audit", () => {
       attempts: summary.attempts.map((attempt, index) =>
         index === 19 ? { ...attempt, runId: summary.attempts[0]!.runId } : attempt),
     };
-    await writeFile(path, `${JSON.stringify({
+    await writeFile(path, `${canonicalJson({
       ...reused,
       attemptSetSha256: sha256(JSON.stringify(reused.attempts)),
     })}\n`, "utf8");
@@ -546,7 +964,7 @@ describe("M5A evidence audit", () => {
       safeSnapshotId,
     })).resolves.toBe("invalid");
 
-    await writeFile(path, `${JSON.stringify({
+    await writeFile(path, `${canonicalJson({
       ...summary,
       attemptSetSha256: "f".repeat(64),
     })}\n`, "utf8");
@@ -575,17 +993,30 @@ describe("M5A evidence audit", () => {
       now: new Date("2026-08-01T02:00:00.000Z"),
       safeSnapshotId,
     })).resolves.toBe("invalid");
-    expect(auditM5A({ local: "invalid", packageScan: "pass" })).toEqual({
-      blockers: ["M5A_LOCAL_EVIDENCE_INVALID"],
-      status: "BLOCKED",
+    expect(auditM5A({
+      local: "invalid",
+      packageScan: "pass",
+      trusted: "missing",
+    })).toEqual({
+      blockers: [
+        "M5A_LOCAL_EVIDENCE_INVALID",
+        "M5A_TRUSTED_EVIDENCE_MISSING",
+      ],
+      local_status: "LOCAL_FAILED",
+      trusted_evidence_status: "TRUSTED_EVIDENCE_BLOCKED",
     });
     expect(auditM5A({
       candidateClean: false,
       local: "pass",
       packageScan: "pass",
+      trusted: "missing",
     })).toEqual({
-      blockers: ["M5A_CANDIDATE_DIRTY_OR_CHANGED"],
-      status: "BLOCKED",
+      blockers: [
+        "M5A_CANDIDATE_DIRTY_OR_CHANGED",
+        "M5A_TRUSTED_EVIDENCE_MISSING",
+      ],
+      local_status: "LOCAL_FAILED",
+      trusted_evidence_status: "TRUSTED_EVIDENCE_BLOCKED",
     });
   });
 
@@ -605,8 +1036,11 @@ describe("M5A evidence audit", () => {
       startedAt: staleStartedAt,
       versionProbe: {
         actionSetupSha: repositoryToolchainPolicy.actionSetupSha,
-        args: ["scripts/m5a-toolchain-policy.mjs"],
-        commandSha256: commandHash("node", ["scripts/m5a-toolchain-policy.mjs"]),
+        args: ["scripts/m5a-toolchain-policy.mjs", "--candidate-source-stdin"],
+        commandSha256: commandHash(
+          "node",
+          ["scripts/m5a-toolchain-policy.mjs", "--candidate-source-stdin"],
+        ),
         completedAt: staleCompletedAt,
         executable: "node",
         exitCode: 0,
@@ -685,7 +1119,7 @@ describe("M5A evidence audit", () => {
       const root = await mkdtemp(join(tmpdir(), "onepix-m5a-phase-order-"));
       roots.push(root);
       const { path, summary } = await writeCompleteEvidence(root);
-      await writeFile(path, `${JSON.stringify({
+      await writeFile(path, `${canonicalJson({
         ...summary,
         startedAt: summaryStartedAt,
       })}\n`, "utf8");
@@ -716,8 +1150,11 @@ describe("M5A evidence audit", () => {
       startedAt: at("repeat-01", 0),
       versionProbe: {
         actionSetupSha: repositoryToolchainPolicy.actionSetupSha,
-        args: ["scripts/m5a-toolchain-policy.mjs"],
-        commandSha256: commandHash("node", ["scripts/m5a-toolchain-policy.mjs"]),
+        args: ["scripts/m5a-toolchain-policy.mjs", "--candidate-source-stdin"],
+        commandSha256: commandHash(
+          "node",
+          ["scripts/m5a-toolchain-policy.mjs", "--candidate-source-stdin"],
+        ),
         completedAt: at("repeat-01", 2),
         executable: "node",
         exitCode: 0,
@@ -856,31 +1293,25 @@ describe("M5A evidence audit", () => {
       "utf8",
     );
     expect(await validateM5APackageOutput(outputRoot)).toBe("invalid");
-    expect(auditM5A({ local: "pass", packageScan: "invalid" })).toEqual({
-      blockers: ["M5A_PACKAGE_SCAN_INVALID"],
-      status: "BLOCKED",
+    expect(auditM5A({
+      local: "pass",
+      packageScan: "invalid",
+      trusted: "missing",
+    })).toEqual({
+      blockers: [
+        "M5A_PACKAGE_SCAN_INVALID",
+        "M5A_TRUSTED_EVIDENCE_MISSING",
+      ],
+      local_status: "LOCAL_FAILED",
+      trusted_evidence_status: "TRUSTED_EVIDENCE_BLOCKED",
     });
-    expect(auditM5A({ local: "pass" })).toEqual({
-      blockers: ["M5A_PACKAGE_SCAN_MISSING"],
-      status: "BLOCKED",
+    expect(auditM5A({ local: "pass", trusted: "missing" })).toEqual({
+      blockers: [
+        "M5A_PACKAGE_SCAN_MISSING",
+        "M5A_TRUSTED_EVIDENCE_MISSING",
+      ],
+      local_status: "LOCAL_FAILED",
+      trusted_evidence_status: "TRUSTED_EVIDENCE_BLOCKED",
     });
-  });
-
-  it("never accepts skipped, missing-secret, or prompt-bearing smoke as trusted evidence", () => {
-    const safe = {
-      adapter: "openai-compatible@1.0.0",
-      candidate,
-      durationMs: 120,
-      model: "gpt-4.1-mini",
-      phase: "PASS",
-      provider: "openai-compatible",
-      tokenCounts: { input: 5, output: 1, total: 6 },
-    };
-    expect(validateTrustedSmokeEvidence(safe, candidate)).toBe(true);
-    expect(validateTrustedSmokeEvidence({ ...safe, phase: "SKIPPED" }, candidate)).toBe(false);
-    expect(validateTrustedSmokeEvidence({ ...safe, phase: "MISSING_SECRET" }, candidate)).toBe(false);
-    expect(validateTrustedSmokeEvidence({ ...safe, prompt: "Return the word ready." }, candidate))
-      .toBe(false);
-    expect(validateTrustedSmokeEvidence({ ...safe, output: "ready" }, candidate)).toBe(false);
   });
 });

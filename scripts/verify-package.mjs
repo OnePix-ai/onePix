@@ -1,10 +1,10 @@
 import { createHash } from "node:crypto";
 import { execFile, spawn } from "node:child_process";
 import { readFileSync, statSync } from "node:fs";
-import { lstat, mkdtemp, readdir, readFile, rm, stat } from "node:fs/promises";
+import { lstat, mkdtemp, readdir, readFile, realpath, rm, stat } from "node:fs/promises";
 import { isBuiltin } from "node:module";
 import { tmpdir } from "node:os";
-import { basename, dirname, join, posix, relative, resolve, sep } from "node:path";
+import { basename, dirname, isAbsolute, join, posix, relative, resolve, sep } from "node:path";
 import { promisify } from "node:util";
 import { fileURLToPath } from "node:url";
 
@@ -16,6 +16,18 @@ import {
   assertNoSensitiveProviderSource,
   M5A_PROVIDER_SOURCE_ALLOWLIST,
 } from "./m5a/sensitive-source-policy.mjs";
+import {
+  M5A_LOCAL_TRUST_SCOPE,
+  M5A_RUNTIME_TARGETS,
+  isM5ACandidate,
+  isM5ARelativePath,
+  isM5ASha256,
+  isM5ATimestamp,
+} from "./m5a/evidence-schema.mjs";
+import {
+  createM5AEvidenceStore,
+  writeM5AEvidenceAtomic,
+} from "./m5a/evidence-store.mjs";
 
 const REQUIRED_ASAR_ENTRIES = [
   "package.json",
@@ -139,21 +151,37 @@ function compareUtf8(left, right) {
 }
 
 async function main() {
-  const [command, packageRoot] = process.argv.slice(2);
-  if (command === "--smoke") {
-    if (packageRoot === undefined) {
+  const args = process.argv.slice(2);
+  if (args[0] === "--smoke") {
+    if (args.length !== 2) {
       throw new Error("Usage: node scripts/verify-package.mjs --smoke <package-root>");
     }
-    await smokeUnpackedApplication(resolve(packageRoot));
+    await smokeUnpackedApplication(resolve(args[1]));
     return;
   }
-  if (command === undefined || packageRoot !== undefined) {
-    throw new Error("Usage: node scripts/verify-package.mjs <package-root>");
+  if (
+    args.length !== 1 &&
+    !(
+      args.length === 3 &&
+      args[1] === "--evidence" &&
+      typeof args[2] === "string"
+    )
+  ) {
+    throw new Error(
+      "Usage: node scripts/verify-package.mjs <package-root> [--evidence <path>]",
+    );
   }
-  await verifyPackage(resolve(command));
+  const evidencePath = args[2];
+  await verifyPackage(resolve(args[0]), undefined, evidencePath === undefined
+    ? {}
+    : {
+      candidate: process.env.ONEPIX_EVIDENCE_CANDIDATE,
+      evidencePath,
+      runtimeTarget: `${process.platform}-${process.arch}`,
+    });
 }
 
-async function verifyPackage(packageRoot, expectedArchive) {
+export async function verifyPackage(packageRoot, expectedArchive, options = {}) {
   const failures = [];
   const archives = await findFiles(packageRoot, (path) => basename(path) === "app.asar");
 
@@ -183,7 +211,162 @@ async function verifyPackage(packageRoot, expectedArchive) {
   if (failures.length > 0) {
     throw new Error(`Package verification failed:\n${failures.map((failure) => `- ${failure}`).join("\n")}`);
   }
+  if (options.evidencePath !== undefined) {
+    const record = await createM5APackageEvidenceRecord({
+      candidate: options.candidate,
+      completedAt: options.completedAt ?? new Date(),
+      packageRoot,
+      repositoryRoot: options.repositoryRoot ?? repositoryRoot,
+      runtimeTarget: options.runtimeTarget,
+    });
+    const output = resolve(options.repositoryRoot ?? repositoryRoot, options.evidencePath);
+    const child = relative(options.repositoryRoot ?? repositoryRoot, output);
+    if (
+      child === "" ||
+      child === ".." ||
+      child.startsWith(`..${sep}`) ||
+      isAbsolute(child)
+    ) {
+      throw new TypeError("M5A package evidence path is invalid");
+    }
+    const store = await createM5AEvidenceStore(
+      await realpath(options.repositoryRoot ?? repositoryRoot),
+    );
+    await writeM5AEvidenceAtomic(
+      store,
+      child.split(sep).join("/"),
+      record,
+    );
+  }
   console.log(`Verified ${archives.length} app.asar archive(s) under ${packageRoot}.`);
+}
+
+function exactKeys(value, keys) {
+  return value !== null &&
+    typeof value === "object" &&
+    !Array.isArray(value) &&
+    Object.keys(value).length === keys.length &&
+    keys.every((key) => Object.hasOwn(value, key));
+}
+
+export function parseM5APackageEvidenceRecord(value) {
+  if (
+    !exactKeys(value, [
+      "candidate",
+      "completed_at",
+      "inventory_sha256",
+      "package_path",
+      "package_sha256",
+      "runtime_target",
+      "schema_version",
+      "status",
+      "trust_scope",
+    ]) ||
+    !isM5ACandidate(value.candidate) ||
+    !isM5ATimestamp(value.completed_at) ||
+    !isM5ASha256(value.inventory_sha256) ||
+    !isM5ARelativePath(value.package_path) ||
+    !isM5ASha256(value.package_sha256) ||
+    !M5A_RUNTIME_TARGETS.includes(value.runtime_target) ||
+    value.schema_version !== 2 ||
+    value.status !== "PASS" ||
+    value.trust_scope !== M5A_LOCAL_TRUST_SCOPE
+  ) {
+    throw new TypeError("M5A package evidence record is invalid");
+  }
+  return Object.freeze({ ...value });
+}
+
+async function collectM5APackageInventory(packageRoot) {
+  const entries = [];
+  let totalBytes = 0;
+  const visit = async (directory) => {
+    const children = await readdir(directory, { withFileTypes: true });
+    children.sort((left, right) =>
+      Buffer.compare(Buffer.from(left.name), Buffer.from(right.name)));
+    for (const child of children) {
+      const path = join(directory, child.name);
+      const metadata = await lstat(path);
+      if (metadata.isSymbolicLink()) {
+        throw new TypeError("M5A package evidence inventory is invalid");
+      }
+      if (metadata.isDirectory()) {
+        await visit(path);
+        continue;
+      }
+      if (
+        !metadata.isFile() ||
+        !Number.isSafeInteger(metadata.size) ||
+        metadata.size < 0
+      ) {
+        throw new TypeError("M5A package evidence inventory is invalid");
+      }
+      const bytes = await readFile(path);
+      if (bytes.length !== metadata.size) {
+        throw new TypeError("M5A package evidence inventory is invalid");
+      }
+      totalBytes += bytes.length;
+      entries.push({
+        path: relative(packageRoot, path).split(sep).join("/"),
+        sha256: createHash("sha256").update(bytes).digest("hex"),
+        size: bytes.length,
+      });
+      if (entries.length > 32_768 || totalBytes > 8 * 1_024 * 1_024 * 1_024) {
+        throw new TypeError("M5A package evidence inventory is invalid");
+      }
+    }
+  };
+  await visit(packageRoot);
+  return entries;
+}
+
+export async function createM5APackageEvidenceRecord(options) {
+  const packageRoot = await realpath(resolve(options.packageRoot));
+  const repository = await realpath(resolve(options.repositoryRoot));
+  const child = relative(repository, packageRoot);
+  if (
+    !isM5ACandidate(options.candidate) ||
+    !M5A_RUNTIME_TARGETS.includes(options.runtimeTarget) ||
+    (
+      child !== "" &&
+      (
+        child === ".." ||
+        child.startsWith(`..${sep}`) ||
+        isAbsolute(child)
+      )
+    )
+  ) {
+    throw new TypeError("M5A package evidence record is invalid");
+  }
+  const completedAt = options.completedAt instanceof Date
+    ? options.completedAt.toISOString()
+    : undefined;
+  if (!isM5ATimestamp(completedAt)) {
+    throw new TypeError("M5A package evidence record is invalid");
+  }
+  const inventory = await collectM5APackageInventory(packageRoot);
+  const archives = inventory.filter(({ path }) => basename(path) === "app.asar");
+  if (archives.length !== 1) {
+    throw new TypeError("M5A package evidence record is invalid");
+  }
+  const archive = archives[0];
+  const packagePath = relative(
+    repository,
+    join(packageRoot, ...archive.path.split("/")),
+  ).split(sep).join("/");
+  return parseM5APackageEvidenceRecord({
+    candidate: options.candidate,
+    completed_at: completedAt,
+    inventory_sha256: createHash("sha256")
+      .update(JSON.stringify(inventory))
+      .digest("hex"),
+    package_path: packagePath,
+    package_sha256: archive.sha256,
+    runtime_target: options.runtimeTarget,
+    schema_version: 2,
+    status: "PASS",
+    trust_scope: M5A_LOCAL_TRUST_SCOPE,
+  });
 }
 
 async function verifyCandidateSensitiveSources(failures) {
