@@ -540,6 +540,7 @@ describe("M5A evidence audit", () => {
       record.subject_sha256,
       record,
       {
+        ghExecutable: "/trusted/bin/gh",
         execute: async (executable: string, args: readonly string[]) => {
           calls.push({ args, executable });
           return {
@@ -577,7 +578,7 @@ describe("M5A evidence audit", () => {
 
     expect(verified).toBe(true);
     expect(calls).toEqual([{
-      executable: "gh",
+      executable: "/trusted/bin/gh",
       args: [
         "attestation",
         "verify",
@@ -1488,6 +1489,56 @@ describe("M5A evidence audit", () => {
       local_status: "LOCAL_FAILED",
       trusted_evidence_status: "TRUSTED_EVIDENCE_BLOCKED",
     });
+  });
+
+  it("bounds package output entries incrementally before retaining the overflow name", async () => {
+    let yielded = 0;
+    let overflowNameReads = 0;
+    const overflowEntry = Object.defineProperty({}, "name", {
+      get() {
+        overflowNameReads += 1;
+        return "overflow";
+      },
+    });
+    const directory = {
+      async *[Symbol.asyncIterator]() {
+        for (let index = 0; index < 512; index += 1) {
+          yielded += 1;
+          yield { name: `entry-${index}` };
+        }
+        yielded += 1;
+        yield overflowEntry;
+      },
+    };
+
+    await expect(validateM5APackageOutput("/virtual/package-output", {
+      openDirectory: async () => directory,
+    })).resolves.toBe("invalid");
+    expect(yielded).toBe(513);
+    expect(overflowNameReads).toBe(0);
+  });
+
+  it.each([
+    ["directories", 513],
+    ["depth", 65],
+  ] as const)("bounds package output traversal by %s", async (shape, count) => {
+    const root = await mkdtemp(join(tmpdir(), "onepix-m5a-package-bounds-"));
+    roots.push(root);
+    const outputRoot = join(root, "out");
+    await mkdir(outputRoot);
+    if (shape === "directories") {
+      await Promise.all(Array.from({ length: count }, (_value, index) =>
+        mkdir(join(outputRoot, `entry-${index.toString().padStart(3, "0")}`))));
+    } else {
+      let current = outputRoot;
+      for (let depth = 1; depth <= count; depth += 1) {
+        current = join(current, `d${depth}`);
+        await mkdir(current);
+      }
+      await writeFile(join(current, "index.js"), "export {};\n", "utf8");
+    }
+
+    await expect(validateM5APackageOutput(outputRoot)).resolves.toBe("invalid");
   });
 
   it("validates the exact build-input manifest before excluding it from the generic source scan", async () => {

@@ -13,12 +13,17 @@ export async function bootstrapM5AGuard(options, dependencies = {}) {
   const snapshot = capture(dependencies.runtime ?? process);
   const context = await createContext({
     repositoryRoot: options.repositoryRoot,
+    requireGitHubCli: options.requireGitHubCli === true,
     snapshot,
   }, dependencies);
   install(options.audit, {
     ...options,
     allowedExecutablesJson: options.allowedExecutablesJson ??
-      JSON.stringify([context.nodeExecutable, context.gitExecutable]),
+      JSON.stringify([
+        context.nodeExecutable,
+        context.gitExecutable,
+        ...(context.ghExecutable === undefined ? [] : [context.ghExecutable]),
+      ]),
     context,
     nodeExecutable: context.nodeExecutable,
   }, dependencies);

@@ -1,5 +1,6 @@
 import { randomUUID } from "node:crypto";
 import {
+  link,
   lstat,
   mkdir,
   open,
@@ -292,6 +293,7 @@ export async function createM5AEvidenceStore(root, dependencies = {}) {
       (async (path, identify) => identify(path)),
     isProcessActive:
       dependencies.isProcessActive ?? defaultIsProcessActive,
+    link: dependencies.link ?? link,
     mkdir: dependencies.mkdir ?? mkdir,
     now: dependencies.now ?? Date.now,
     open: dependencies.open ?? open,
@@ -434,6 +436,7 @@ export async function createM5AEvidenceStore(root, dependencies = {}) {
     let acquired = false;
     let handle;
     let lockIdentity;
+    let temporaryIdentity;
     const ownerToken = api.ownerToken();
     if (
       typeof ownerToken !== "string" ||
@@ -457,11 +460,25 @@ export async function createM5AEvidenceStore(root, dependencies = {}) {
       ownerToken,
       pid: api.pid,
     })), "utf8");
+    const temporary = join(
+      dirname(lockPath),
+      `.${basename(lockPath)}.${api.pid}.${sha256(ownerToken)}.tmp`,
+    );
     try {
+      handle = await api.open(temporary, "wx", 0o600);
+      await handle.writeFile(lockBytes);
+      await handle.sync();
+      await handle.close();
+      handle = undefined;
+      temporaryIdentity = await api.identifyPath(
+        temporary,
+        identifyExisting,
+      );
+      if (temporaryIdentity.type !== "file") invalidPath();
       let recovered = false;
       for (;;) {
         try {
-          handle = await api.open(lockPath, "wx", 0o600);
+          await api.link(temporary, lockPath);
           acquired = true;
           break;
         } catch (error) {
@@ -470,10 +487,19 @@ export async function createM5AEvidenceStore(root, dependencies = {}) {
           recovered = true;
         }
       }
-      lockIdentity = await api.identifyPath(lockPath, identifyExisting);
-      if (lockIdentity.type !== "file") invalidPath();
-      await handle.writeFile(lockBytes);
-      await handle.sync();
+      const publishedIdentity = await api.identifyPath(
+        lockPath,
+        identifyExisting,
+      );
+      if (
+        publishedIdentity.type !== "file" ||
+        !sameIdentity(temporaryIdentity, publishedIdentity)
+      ) {
+        throw new Error("M5A evidence path identity changed");
+      }
+      lockIdentity = publishedIdentity;
+      await removeOwnedTemporary(temporary, temporaryIdentity, api);
+      temporaryIdentity = undefined;
       return await operation();
     } catch (error) {
       if (!acquired && isAlreadyExists(error)) {
@@ -488,6 +514,7 @@ export async function createM5AEvidenceStore(root, dependencies = {}) {
           // The transition result remains authoritative.
         }
       }
+      await removeOwnedTemporary(temporary, temporaryIdentity, api);
       await removeOwnedTemporary(lockPath, lockIdentity, api);
     }
   };

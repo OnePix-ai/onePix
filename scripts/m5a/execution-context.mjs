@@ -1,5 +1,5 @@
 import { realpathSync } from "node:fs";
-import { isAbsolute } from "node:path";
+import { delimiter, isAbsolute, join } from "node:path";
 
 const environmentName = /^[A-Za-z_][A-Za-z0-9_]*$/u;
 const processEnvironmentPrototype = Object.getPrototypeOf(process.env);
@@ -22,6 +22,14 @@ function dataProperty(value, key, error) {
   ) {
     error();
   }
+  return descriptor.value;
+}
+
+function optionalDataProperty(value, key, error) {
+  if (value === null || typeof value !== "object") error();
+  const descriptor = Object.getOwnPropertyDescriptor(value, key);
+  if (descriptor === undefined) return undefined;
+  if (!("value" in descriptor) || !descriptor.enumerable) error();
   return descriptor.value;
 }
 
@@ -164,20 +172,47 @@ async function defaultResolveGitExecutable(platform = process.platform) {
   throw new TypeError("M5A Git executable is unavailable");
 }
 
+async function defaultResolveGitHubExecutable(platform, environment) {
+  const pathValue = environment.PATH;
+  if (typeof pathValue !== "string") {
+    throw new TypeError("M5A GitHub CLI executable is unavailable");
+  }
+  const executableNames = platform === "win32" ? ["gh.exe", "gh"] : ["gh"];
+  for (const directory of pathValue.split(delimiter)) {
+    if (!isAbsolute(directory)) continue;
+    for (const name of executableNames) {
+      try {
+        return realpathSync(join(directory, name));
+      } catch {
+        // Resolution is restricted to the bootstrap-captured PATH entries.
+      }
+    }
+  }
+  throw new TypeError("M5A GitHub CLI executable is unavailable");
+}
+
 export async function createM5AExecutionContext(input, dependencies = {}) {
   const resolveRealpath = dependencies.realpathSync ?? realpathSync;
   const resolveGit = dependencies.resolveGitExecutable ?? defaultResolveGitExecutable;
+  const resolveGitHub = dependencies.resolveGitHubExecutable ??
+    defaultResolveGitHubExecutable;
   const repositoryRootValue = dataProperty(
     input,
     "repositoryRoot",
     invalidExecutionContext,
   );
   const snapshot = dataProperty(input, "snapshot", invalidExecutionContext);
+  const requireGitHubCli = optionalDataProperty(
+    input,
+    "requireGitHubCli",
+    invalidExecutionContext,
+  );
   if (
     typeof repositoryRootValue !== "string" ||
     !isAbsolute(repositoryRootValue) ||
     snapshot === null ||
-    typeof snapshot !== "object"
+    typeof snapshot !== "object" ||
+    ![undefined, true, false].includes(requireGitHubCli)
   ) {
     invalidExecutionContext();
   }
@@ -190,8 +225,24 @@ export async function createM5AExecutionContext(input, dependencies = {}) {
     invalidExecutionContext();
   }
   const gitExecutable = resolveRealpath(gitExecutableValue);
+  let ghExecutable;
+  if (requireGitHubCli === true) {
+    try {
+      const ghExecutableValue = await resolveGitHub(platform, environment);
+      if (typeof ghExecutableValue !== "string" || !isAbsolute(ghExecutableValue)) {
+        throw new TypeError("invalid GitHub CLI executable");
+      }
+      ghExecutable = resolveRealpath(ghExecutableValue);
+      if (!isAbsolute(ghExecutable)) {
+        throw new TypeError("invalid GitHub CLI executable");
+      }
+    } catch {
+      throw new TypeError("M5A GitHub CLI executable is invalid");
+    }
+  }
   return deepFreeze({
     ...snapshot,
+    ...(ghExecutable === undefined ? {} : { ghExecutable }),
     gitEnvironment: createM5AGitEnvironment(environment, platform),
     gitExecutable,
     repositoryRoot,

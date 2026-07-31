@@ -269,12 +269,30 @@ describe("M5A production package contract", () => {
   it.each([
     ["credential", 'const header = "Authorization: Bearer packaged-secret-value";'],
     ["fixture capability", "const provider_fixture = true;"],
+    ["raw response", "const raw_provider_response = body;"],
   ])("scans bounded ordinary text outside ASAR for %s material", async (_name, source) => {
     const packageRoot = await mkdtemp(join(tmpdir(), "onepix-m5a-external-text-"));
     try {
-      await writeFile(join(packageRoot, "injected.js"), source);
+      await writeFile(join(packageRoot, "injected"), source);
       await expect(validateM5AExternalPackageFiles(packageRoot))
         .rejects.toThrow(/provider|credential|authorization|fixture|test material/iu);
+    } finally {
+      await rm(packageRoot, { force: true, recursive: true });
+    }
+  });
+
+  it("does not decode an extensionless binary as ordinary package text", async () => {
+    const packageRoot = await mkdtemp(join(tmpdir(), "onepix-m5a-external-binary-"));
+    try {
+      await writeFile(
+        join(packageRoot, "runtime"),
+        Buffer.concat([
+          Buffer.from([0, 255, 0, 128]),
+          Buffer.from("Authorization: Bearer packaged-secret-value"),
+        ]),
+      );
+      await expect(validateM5AExternalPackageFiles(packageRoot))
+        .resolves.toBeUndefined();
     } finally {
       await rm(packageRoot, { force: true, recursive: true });
     }

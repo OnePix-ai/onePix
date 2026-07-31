@@ -104,6 +104,7 @@ const TRUSTED_APP_URL = "onepix://app/index.html";
 const MAXIMUM_EXTERNAL_TEXT_BYTES = 4 * 1024 * 1024;
 const MAXIMUM_PACKAGE_ENTRIES = 32_768;
 const MAXIMUM_PACKAGE_BYTES = 8 * 1_024 * 1_024 * 1_024;
+const MAXIMUM_PACKAGE_DEPTH = 64;
 const MAC_FRAMEWORK_LINKS = new Map([
   ["Electron Framework.framework/Electron Framework",
     "Versions/Current/Electron Framework"],
@@ -1750,12 +1751,18 @@ async function inspectFilesystem(root, packageRoot, failures, inspectText) {
       failures.push(`${label}: forbidden Python artifact`);
       continue;
     }
-    if (inspectText && isTextPath(label)) {
+    if (inspectText) {
       try {
-        const bytes = await readRegularFileBounded(
-          filePath,
-          MAXIMUM_EXTERNAL_TEXT_BYTES,
-        );
+        const bytes = isTextPath(label)
+          ? await readRegularFileBounded(
+            filePath,
+            MAXIMUM_EXTERNAL_TEXT_BYTES,
+          )
+          : await readOrdinaryTextBounded(
+            filePath,
+            MAXIMUM_EXTERNAL_TEXT_BYTES,
+          );
+        if (bytes === undefined) continue;
         assertNoProviderTestMaterial(label, bytes);
         if (PYTHON_REFERENCE.test(bytes.toString("utf8"))) {
           failures.push(`${label}: forbidden Python invocation`);
@@ -1804,7 +1811,11 @@ async function* walkFilesystemEntries(
   root,
   state = { entries: 0 },
   dependencies = {},
+  depth = 0,
 ) {
+  if (depth > MAXIMUM_PACKAGE_DEPTH) {
+    throw new Error("M5A package traversal exceeds depth limit");
+  }
   const entries = await readM5ABoundedPackageDirectory(
     root,
     state,
@@ -1816,7 +1827,12 @@ async function* walkFilesystemEntries(
     if (metadata.isSymbolicLink()) {
       yield { path: entryPath, type: "symlink" };
     } else if (metadata.isDirectory()) {
-      yield* walkFilesystemEntries(entryPath, state, dependencies);
+      yield* walkFilesystemEntries(
+        entryPath,
+        state,
+        dependencies,
+        depth + 1,
+      );
     } else if (metadata.isFile()) {
       yield { path: entryPath, type: "file" };
     } else {
@@ -1865,6 +1881,51 @@ async function readRegularFileBounded(path, maximumBytes) {
       throw new Error("ordinary text file exceeds package scan bound");
     }
     chunks.push(Buffer.from(chunk));
+  }
+  if (size !== metadata.size) {
+    throw new Error("ordinary text file changed during package scan");
+  }
+  return Buffer.concat(chunks, size);
+}
+
+function hasBinaryControlBytes(bytes) {
+  return bytes.some((value) =>
+    value === 0 ||
+    value === 0x7f ||
+    (value < 0x20 && ![0x09, 0x0a, 0x0c, 0x0d].includes(value)));
+}
+
+async function readOrdinaryTextBounded(path, maximumBytes) {
+  const metadata = await lstat(path);
+  if (
+    !metadata.isFile() ||
+    metadata.isSymbolicLink() ||
+    !Number.isSafeInteger(metadata.size) ||
+    metadata.size < 0
+  ) {
+    throw new Error("ordinary text file exceeds package scan bound");
+  }
+  const decoder = new TextDecoder("utf-8", { fatal: true });
+  const chunks = [];
+  let size = 0;
+  for await (const chunk of createReadStream(path)) {
+    const bytes = Buffer.from(chunk);
+    if (hasBinaryControlBytes(bytes)) return undefined;
+    try {
+      decoder.decode(bytes, { stream: true });
+    } catch {
+      return undefined;
+    }
+    size += bytes.length;
+    if (size > maximumBytes || size > metadata.size) {
+      throw new Error("ordinary text file exceeds package scan bound");
+    }
+    chunks.push(bytes);
+  }
+  try {
+    decoder.decode();
+  } catch {
+    return undefined;
   }
   if (size !== metadata.size) {
     throw new Error("ordinary text file changed during package scan");

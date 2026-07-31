@@ -5,6 +5,7 @@ import { runM5APublicEntrypoint } from "./m5a/public-entrypoint.mjs";
 if (process.argv[1] === fileURLToPath(import.meta.url)) {
   try {
     await runM5APublicEntrypoint({
+      requireGitHubCli: process.argv.slice(2).includes("--trusted"),
       run: (runtime, context, args) => runtime.runM5AAudit({
         ...runtime.parseM5AAuditArgs(args),
         executionContext: context,

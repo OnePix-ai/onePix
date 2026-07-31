@@ -12,10 +12,11 @@ function invalidSource() {
 }
 
 async function runGitBytes(
-  { args, env, executable },
+  { args, cwd, env, executable },
   dependencies = {},
 ) {
   const result = await runM5ABoundedProcess(executable, args, {
+    cwd,
     env,
     maxStderrBytes: 64 * 1024,
     maxStdoutBytes: 16 * 1024 * 1024,

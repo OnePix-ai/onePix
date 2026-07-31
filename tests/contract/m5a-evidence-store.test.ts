@@ -3,6 +3,7 @@ import {
   link as linkFile,
   mkdir,
   mkdtemp,
+  open as openFile,
   readFile,
   readdir,
   symlink,
@@ -1215,6 +1216,44 @@ describe("M5A schema-2 evidence lifecycle", () => {
       ))).rejects.toMatchObject({ code: "ENOENT" });
     },
   );
+
+  it("recovers when a transition owner crashes before atomic lock publication", async () => {
+    const directory = await root();
+    const evidenceRoot = join(directory, "local");
+    await mkdir(evidenceRoot);
+    const current = parseM5AGenerationRecord(generation("canonical-running"));
+    const next = parseM5AGenerationRecord(generation("canonical-passed", {
+      updated_at: "2026-07-30T01:00:01.000Z",
+    }));
+    const initialStore = await createM5AEvidenceStore(evidenceRoot);
+    await writeM5AEvidenceAtomic(initialStore, "generation.json", current);
+    const lockPath = join(evidenceRoot, ".generation-transition.lock");
+    let publicationAttempts = 0;
+    const crashingStore = await createM5AEvidenceStore(evidenceRoot, {
+      link: async (source: string, target: string) => {
+        publicationAttempts += 1;
+        expect(target).toBe(lockPath);
+        throw new Error(`owner crashed before publishing ${source}`);
+      },
+      open: async (path: string, flags: string, mode: number) => {
+        if (path === lockPath) {
+          const handle = await openFile(path, flags, mode);
+          await handle.close();
+          throw new Error("owner crashed after exclusive open");
+        }
+        return openFile(path, flags, mode);
+      },
+    });
+
+    await expect(transitionM5AGeneration(crashingStore, current, next))
+      .rejects.toThrow(/owner crashed/iu);
+    expect(publicationAttempts).toBe(1);
+    await expect(access(lockPath)).rejects.toMatchObject({ code: "ENOENT" });
+
+    const contender = await createM5AEvidenceStore(evidenceRoot);
+    await expect(transitionM5AGeneration(contender, current, next))
+      .resolves.toEqual(next);
+  });
 
   it("preserves a replacement transition owner during stale recovery", async () => {
     const directory = await root();

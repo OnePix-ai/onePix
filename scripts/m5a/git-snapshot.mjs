@@ -23,10 +23,11 @@ function safeSnapshotIdentity(indexBytes) {
 }
 
 export async function runM5AGitCommand(
-  { args, env, executable },
+  { args, cwd, env, executable },
   dependencies = {},
 ) {
   const result = await runM5ABoundedProcess(executable, args, {
+    cwd,
     env,
     maxStderrBytes: 64 * 1024,
     maxStdoutBytes: 16 * 1024 * 1024,
@@ -50,6 +51,7 @@ export async function captureM5AGitSnapshot(context, dependencies = {}) {
   }
   const invoke = (args) => runGit({
     args: ["-C", context.repositoryRoot, ...args],
+    cwd: context.repositoryRoot,
     env: context.gitEnvironment,
     executable: context.gitExecutable,
   });

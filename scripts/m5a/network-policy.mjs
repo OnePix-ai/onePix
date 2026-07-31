@@ -21,7 +21,12 @@ import {
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { promisify } from "node:util";
 
+import {
+  captureM5ABootstrapSnapshot,
+  createM5AExecutionContext,
+} from "./execution-context.mjs";
 import { resolveInstalledToolingIdentity } from "./installed-tooling.mjs";
+import { POLICY_ROOTS } from "./toolchain-policy.mjs";
 
 export {
   createM5AGuardedChildProcessApi,
@@ -53,6 +58,7 @@ const authKeyPattern = /^[a-f0-9]{64}$/u;
 const handoffPattern = /^[a-f0-9]{64}$/u;
 const dnsOperationPattern = /^(?:lookup|lookupService|reverse|resolve)/u;
 let authenticatedYamlParser;
+let activeGuardState;
 
 function sha256(value) {
   return createHash("sha256").update(value).digest("hex");
@@ -353,14 +359,16 @@ function exactExecutable(path) {
 function defaultAllowedExecutables(
   additional = [],
   nodeExecutable = process.execPath,
+  platform = process.platform,
+  architecture = process.arch,
 ) {
   const candidates = [
     nodeExecutable,
     ...additional,
-    ...installedEsbuildExecutables().keys(),
-    ...provisionedMediaRuntimeExecutables().keys(),
+    ...installedEsbuildExecutables({ architecture, platform }).keys(),
+    ...provisionedMediaRuntimeExecutables(platform, architecture).keys(),
   ];
-  if (process.platform === "darwin") {
+  if (platform === "darwin") {
     candidates.push(xattrExecutablePath);
   }
   try {
@@ -389,11 +397,16 @@ function exactNodeEntrypoint(path) {
   return realpathSync(path);
 }
 
-function defaultAllowedNodeEntrypoints(additional = []) {
+function defaultAllowedNodeEntrypoints(
+  additional = [],
+  nodeExecutable = process.execPath,
+) {
   const candidates = [
     join(repositoryRoot, "scripts", "m5a-toolchain-policy.mjs"),
     join(repositoryRoot, "scripts", "run-m5a-coverage.mjs"),
+    join(repositoryRoot, "scripts", "run-m5a-coverage.runtime.mjs"),
     join(repositoryRoot, "scripts", "run-m5a-tests.mjs"),
+    join(repositoryRoot, "scripts", "run-m5a-tests.runtime.mjs"),
     join(
       repositoryRoot,
       "apps",
@@ -411,7 +424,9 @@ function defaultAllowedNodeEntrypoints(additional = []) {
   ]) {
     try {
       candidates.push(
-        resolveNodeCliInvocation(packageName, binName, []).args[0],
+        resolveNodeCliInvocation(packageName, binName, [], {
+          execPath: nodeExecutable,
+        }).args[0],
       );
     } catch {
       // Optional package entry points are absent outside their workspaces.
@@ -490,11 +505,14 @@ function authorizeEsbuildArguments(
   }
 }
 
-function provisionedMediaRuntimeExecutables() {
+function provisionedMediaRuntimeExecutables(
+  platform = process.platform,
+  architecture = process.arch,
+) {
   const executables = new Map();
   if (
-    process.platform !== "darwin" ||
-    !["arm64", "x64"].includes(process.arch)
+    platform !== "darwin" ||
+    !["arm64", "x64"].includes(architecture)
   ) {
     return executables;
   }
@@ -502,7 +520,7 @@ function provisionedMediaRuntimeExecutables() {
     repositoryRoot,
     ".cache",
     "ffmpeg",
-    `darwin-${process.arch}`,
+    `darwin-${architecture}`,
   );
   for (const role of ["ffmpeg", "ffprobe"]) {
     try {
@@ -770,7 +788,7 @@ function authorizeXattrArguments(context, boundary, args) {
     metadata = undefined;
   }
   if (
-    process.platform !== "darwin" ||
+    context.platform !== "darwin" ||
     args.length !== 1 ||
     !approvedTargets.has(target) ||
     metadata === undefined ||
@@ -778,6 +796,128 @@ function authorizeXattrArguments(context, boundary, args) {
     metadata.isSymbolicLink()
   ) {
     denyChild(context, boundary, "<xattr arguments>");
+  }
+}
+
+function sameEnvironment(actual, expected) {
+  if (
+    actual === null ||
+    typeof actual !== "object" ||
+    expected === null ||
+    typeof expected !== "object"
+  ) {
+    return false;
+  }
+  const actualKeys = Object.keys(actual).sort();
+  const expectedKeys = Object.keys(expected).sort();
+  return sameArguments(actualKeys, expectedKeys) &&
+    actualKeys.every((key) =>
+      typeof actual[key] === "string" && actual[key] === expected[key]);
+}
+
+function exactRepositoryCwd(context, options) {
+  if (typeof options.cwd !== "string" || !isAbsolute(options.cwd)) {
+    return false;
+  }
+  try {
+    return realpathSync(options.cwd) === context.repositoryRoot;
+  } catch {
+    return false;
+  }
+}
+
+function exactGitArguments(context, args) {
+  const prefix = ["-C", context.repositoryRoot];
+  return sameArguments(args, [...prefix, "rev-parse", "HEAD"]) ||
+    sameArguments(args, [
+      ...prefix,
+      "status",
+      "--porcelain=v1",
+      "-z",
+      "--untracked-files=all",
+    ]) ||
+    sameArguments(args, [...prefix, "ls-files", "-s", "-z"]) ||
+    (
+      args.length === 7 + POLICY_ROOTS.length &&
+      sameArguments(args.slice(0, 6), [
+        ...prefix,
+        "ls-tree",
+        "-rz",
+        "-l",
+        args[5],
+      ]) &&
+      /^[a-f0-9]{40}$/u.test(args[5]) &&
+      args[6] === "--" &&
+      sameArguments(args.slice(7), POLICY_ROOTS)
+    ) ||
+    sameArguments(args, [...prefix, "cat-file", "--batch"]);
+}
+
+function authorizeGitArguments(context, boundary, args, options) {
+  const optionKeys = Object.keys(options).sort();
+  const allowedKeys = new Set(["cwd", "encoding", "env", "shell", "stdio"]);
+  const validStdio = options.stdio === undefined ||
+    sameArguments(options.stdio, ["ignore", "pipe", "pipe"]) ||
+    sameArguments(options.stdio, ["pipe", "pipe", "pipe"]);
+  if (
+    optionKeys.some((key) => !allowedKeys.has(key)) ||
+    !exactRepositoryCwd(context, options) ||
+    !sameEnvironment(options.env, context.gitEnvironment) ||
+    ![undefined, false].includes(options.shell) ||
+    ![undefined, "utf8"].includes(options.encoding) ||
+    !validStdio ||
+    !exactGitArguments(context, args)
+  ) {
+    denyChild(context, boundary, "<git arguments>");
+  }
+}
+
+function authorizeGitHubArguments(context, boundary, args, options) {
+  const optionKeys = Object.keys(options).sort();
+  const allowedKeys = new Set([
+    "cwd",
+    "encoding",
+    "env",
+    "maxBuffer",
+    "shell",
+  ]);
+  const repository = args[4];
+  const subjectPath = args[2];
+  let subjectMetadata;
+  try {
+    subjectMetadata = typeof subjectPath === "string" && isAbsolute(subjectPath)
+      ? lstatSync(subjectPath)
+      : undefined;
+  } catch {
+    subjectMetadata = undefined;
+  }
+  if (
+    optionKeys.some((key) => !allowedKeys.has(key)) ||
+    args.length !== 14 ||
+    args[0] !== "attestation" ||
+    args[1] !== "verify" ||
+    subjectMetadata === undefined ||
+    !subjectMetadata.isFile() ||
+    subjectMetadata.isSymbolicLink() ||
+    args[3] !== "--repo" ||
+    !/^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/u.test(repository ?? "") ||
+    args[5] !== "--signer-workflow" ||
+    args[6] !==
+      `github.com/${repository}/.github/workflows/desktop-build.yml` ||
+    args[7] !== "--signer-digest" ||
+    !/^[a-f0-9]{40}$/u.test(args[8] ?? "") ||
+    args[9] !== "--source-digest" ||
+    args[10] !== args[8] ||
+    args[11] !== "--deny-self-hosted-runners" ||
+    args[12] !== "--format" ||
+    args[13] !== "json" ||
+    !exactRepositoryCwd(context, options) ||
+    !sameEnvironment(options.env, context.environment) ||
+    ![undefined, false].includes(options.shell) ||
+    options.encoding !== "utf8" ||
+    options.maxBuffer !== 16 * 1_024 * 1_024
+  ) {
+    denyChild(context, boundary, "<GitHub CLI arguments>");
   }
 }
 
@@ -808,7 +948,7 @@ function authorizeChildExecutable(
     if (resolved !== nodeExecutable) {
       denyChild(context, boundary, "<fork executable>");
     }
-    return;
+    return resolved;
   }
   if (resolved === nodeExecutable) {
     if (
@@ -828,15 +968,26 @@ function authorizeChildExecutable(
     ) {
       denyChild(context, boundary, "<node arguments>");
     }
-    return;
+    return resolved;
+  }
+  if (resolved === context.gitExecutable) {
+    authorizeGitArguments(context, boundary, nodeArgs, options);
+    return resolved;
+  }
+  if (
+    context.ghExecutable !== undefined &&
+    resolved === context.ghExecutable
+  ) {
+    authorizeGitHubArguments(context, boundary, nodeArgs, options);
+    return resolved;
   }
   if (resolved === context.electronExecutable) {
     authorizeElectronArguments(context, boundary, nodeArgs, options);
-    return;
+    return resolved;
   }
   if (context.esbuildExecutables.has(resolved)) {
     authorizeEsbuildArguments(context, boundary, resolved, nodeArgs);
-    return;
+    return resolved;
   }
   if (context.mediaRuntimeExecutables.has(resolved)) {
     authorizeMediaRuntimeArguments(
@@ -845,18 +996,18 @@ function authorizeChildExecutable(
       resolved,
       nodeArgs,
     );
-    return;
+    return resolved;
   }
   if (resolved === context.packageSmokeExecutable) {
     authorizePackageSmokeArguments(context, boundary, nodeArgs);
-    return;
+    return resolved;
   }
   if (
-    process.platform === "darwin" &&
+    context.platform === "darwin" &&
     resolved === exactExecutable(xattrExecutablePath)
   ) {
     authorizeXattrArguments(context, boundary, nodeArgs);
-    return;
+    return resolved;
   }
   denyChild(context, boundary, command);
 }
@@ -1196,18 +1347,24 @@ function lockedElectronExecutable() {
   return exact;
 }
 
-let esbuildExecutableCache;
+const esbuildExecutableCache = new Map();
 
-function installedEsbuildExecutables() {
-  if (esbuildExecutableCache !== undefined) return esbuildExecutableCache;
+function installedEsbuildExecutables({
+  architecture = process.arch,
+  platform = process.platform,
+} = {}) {
+  const cacheKey = `${platform}-${architecture}`;
+  if (esbuildExecutableCache.has(cacheKey)) {
+    return esbuildExecutableCache.get(cacheKey);
+  }
   const root = repositoryRoot;
   const policy = readForkToolingRepositoryPolicy(root);
-  const platformPackage = process.platform === "darwin"
-    ? `@esbuild/darwin-${process.arch}`
-    : process.platform === "linux"
-      ? `@esbuild/linux-${process.arch}`
-      : process.platform === "win32"
-        ? `@esbuild/win32-${process.arch}`
+  const platformPackage = platform === "darwin"
+    ? `@esbuild/darwin-${architecture}`
+    : platform === "linux"
+      ? `@esbuild/linux-${architecture}`
+      : platform === "win32"
+        ? `@esbuild/win32-${architecture}`
         : undefined;
   if (platformPackage === undefined) {
     throw new TypeError("M5A esbuild platform is unsupported");
@@ -1265,7 +1422,7 @@ function installedEsbuildExecutables() {
     );
     const executable = join(
       platform.identity.root,
-      ...(process.platform === "win32"
+      ...(platform === "win32"
         ? ["esbuild.exe"]
         : ["bin", "esbuild"]),
     );
@@ -1275,7 +1432,7 @@ function installedEsbuildExecutables() {
     }
     executables.set(exact, esbuild.identity.version);
   }
-  esbuildExecutableCache = executables;
+  esbuildExecutableCache.set(cacheKey, executables);
   return executables;
 }
 
@@ -1547,7 +1704,7 @@ function snapshotForkExecArgv(context, boundary, options) {
   return snapshotStringArray(
     context,
     boundary,
-    process.execArgv,
+    context.execArgv,
     "execArgv",
   );
 }
@@ -1557,7 +1714,7 @@ function forkOptionsWithExecArgvSnapshot(options, execArgv, execPath) {
 }
 
 function environmentWithGuard(env, context, boundary) {
-  const requested = { ...(env ?? process.env) };
+  const requested = { ...(env ?? context.environment) };
   const requestedAudit = requested[M5A_NETWORK_AUDIT_ENV];
   const requestedSession = requested[M5A_NETWORK_SESSION_ENV];
   const isNested =
@@ -1595,7 +1752,7 @@ function environmentWithGuard(env, context, boundary) {
       childSession: requestedSession,
       handoff: token,
       kind: "handoff",
-      pid: process.pid,
+      pid: context.pid,
       session: context.session,
     });
     return {
@@ -1621,7 +1778,13 @@ function environmentWithGuard(env, context, boundary) {
   };
 }
 
-function guardedChildOptions(options, context, boundary) {
+function guardedChildOptions(options, context, boundary, executable) {
+  if (
+    executable === context.gitExecutable ||
+    executable === context.ghExecutable
+  ) {
+    return Object.freeze({ ...options, shell: false });
+  }
   return Object.freeze({
     ...options,
     env: environmentWithGuard(options?.env, context, boundary),
@@ -1644,7 +1807,7 @@ function patchChildProcesses(childProcess, context, originals) {
       boundary,
       activeOptions,
     );
-    authorizeChildExecutable(
+    const executable = authorizeChildExecutable(
       context,
       boundary,
       command,
@@ -1654,7 +1817,7 @@ function patchChildProcesses(childProcess, context, originals) {
     return originals.spawn(
       command,
       argsSnapshot,
-      guardedChildOptions(optionsSnapshot, context, boundary),
+      guardedChildOptions(optionsSnapshot, context, boundary, executable),
     );
   };
   childProcess.spawnSync = function guardedSpawnSync(command, args, options) {
@@ -1671,7 +1834,7 @@ function patchChildProcesses(childProcess, context, originals) {
       boundary,
       activeOptions,
     );
-    authorizeChildExecutable(
+    const executable = authorizeChildExecutable(
       context,
       boundary,
       command,
@@ -1681,7 +1844,7 @@ function patchChildProcesses(childProcess, context, originals) {
     return originals.spawnSync(
       command,
       argsSnapshot,
-      guardedChildOptions(optionsSnapshot, context, boundary),
+      guardedChildOptions(optionsSnapshot, context, boundary, executable),
     );
   };
   const guardedExecFile = function guardedExecFile(
@@ -1709,7 +1872,7 @@ function patchChildProcesses(childProcess, context, originals) {
       boundary,
       activeOptions,
     );
-    authorizeChildExecutable(
+    const executable = authorizeChildExecutable(
       context,
       boundary,
       file,
@@ -1719,7 +1882,7 @@ function patchChildProcesses(childProcess, context, originals) {
     return originals.execFile(
       file,
       argsSnapshot,
-      guardedChildOptions(optionsSnapshot, context, boundary),
+      guardedChildOptions(optionsSnapshot, context, boundary, executable),
       activeCallback,
     );
   };
@@ -1759,7 +1922,7 @@ function patchChildProcesses(childProcess, context, originals) {
       boundary,
       activeOptions,
     );
-    authorizeChildExecutable(
+    const executable = authorizeChildExecutable(
       context,
       boundary,
       file,
@@ -1769,7 +1932,7 @@ function patchChildProcesses(childProcess, context, originals) {
     return originals.execFileSync(
       file,
       argsSnapshot,
-      guardedChildOptions(optionsSnapshot, context, boundary),
+      guardedChildOptions(optionsSnapshot, context, boundary, executable),
     );
   };
   childProcess.fork = function guardedFork(modulePath, args, options) {
@@ -1807,7 +1970,7 @@ function patchChildProcesses(childProcess, context, originals) {
       effectiveExecArgv,
       context.nodeExecutable,
     );
-    authorizeChildExecutable(
+    const executable = authorizeChildExecutable(
       context,
       boundary,
       context.nodeExecutable,
@@ -1823,7 +1986,7 @@ function patchChildProcesses(childProcess, context, originals) {
     return originals.fork(
       modulePath,
       argsSnapshot,
-      guardedChildOptions(forkOptions, context, boundary),
+      guardedChildOptions(forkOptions, context, boundary, executable),
     );
   };
   childProcess.exec = function forbiddenExec() {
@@ -1835,6 +1998,9 @@ function patchChildProcesses(childProcess, context, originals) {
 }
 
 export function installM5ANetworkGuard(audit, options = {}) {
+  if (activeGuardState !== undefined) {
+    throw new TypeError("M5A network guard is already installed");
+  }
   const childProcess = require("node:child_process");
   const dgram = require("node:dgram");
   const dns = require("node:dns");
@@ -1846,18 +2012,32 @@ export function installM5ANetworkGuard(audit, options = {}) {
   const tls = require("node:tls");
   const originalFetch = globalThis.fetch;
   const originalWebSocket = globalThis.WebSocket;
-  const nodeExecutable = exactExecutable(
-    options.nodeExecutable ?? process.execPath,
-  );
-  if (nodeExecutable === undefined) {
+  const executionContext = options.context;
+  if (
+    executionContext === null ||
+    typeof executionContext !== "object" ||
+    !Object.isFrozen(executionContext) ||
+    !Array.isArray(executionContext.execArgv) ||
+    executionContext.environment === null ||
+    typeof executionContext.environment !== "object" ||
+    typeof executionContext.repositoryRoot !== "string" ||
+    typeof executionContext.gitExecutable !== "string" ||
+    typeof executionContext.nodeExecutable !== "string" ||
+    typeof executionContext.platform !== "string" ||
+    typeof executionContext.architecture !== "string" ||
+    !Number.isInteger(executionContext.pid)
+  ) {
+    throw new TypeError("M5A execution context is invalid");
+  }
+  const nodeExecutable = exactExecutable(executionContext.nodeExecutable);
+  if (
+    nodeExecutable === undefined ||
+    nodeExecutable !== executionContext.nodeExecutable
+  ) {
     throw new TypeError("M5A Node executable is invalid");
   }
-  const allowedExecutablesJson =
-    options.allowedExecutablesJson ??
-    process.env[M5A_ALLOWED_EXECUTABLES_ENV];
-  const allowedNodeEntrypointsJson =
-    options.allowedNodeEntrypointsJson ??
-    process.env[M5A_ALLOWED_NODE_ENTRYPOINTS_ENV];
+  const allowedExecutablesJson = options.allowedExecutablesJson;
+  const allowedNodeEntrypointsJson = options.allowedNodeEntrypointsJson;
   let allowedExecutables;
   let allowedNodeEntrypoints;
   try {
@@ -1896,7 +2076,7 @@ export function installM5ANetworkGuard(audit, options = {}) {
     electronFixtureLauncher = exactNodeEntrypoint(
       options.electronFixtureLauncher ??
         join(
-          repositoryRoot,
+          executionContext.repositoryRoot,
           "apps",
           "desktop",
           "test",
@@ -1906,7 +2086,7 @@ export function installM5ANetworkGuard(audit, options = {}) {
     );
     electronFixtureWorkingDirectory = realpathSync(
       options.electronFixtureWorkingDirectory ??
-        join(repositoryRoot, "apps", "desktop"),
+        join(executionContext.repositoryRoot, "apps", "desktop"),
     );
   } catch {
     throw new TypeError("M5A Electron fixture policy is invalid");
@@ -1914,30 +2094,39 @@ export function installM5ANetworkGuard(audit, options = {}) {
   if (
     electronFixtureLauncher === undefined ||
     (
-      (options.phase ?? process.env[M5A_PHASE_ENV]) === "e2e" &&
+      options.phase === "e2e" &&
       !allowedNodeEntrypoints.has(electronFixtureLauncher)
     )
   ) {
     throw new TypeError("M5A Electron fixture policy is invalid");
   }
   const context = {
+    architecture: executionContext.architecture,
     allowedExecutables,
     allowedExecutablesJson,
     allowedNodeEntrypoints,
     allowedNodeEntrypointsJson,
     audit,
-    auditPath: options.auditPath ?? process.env[M5A_NETWORK_AUDIT_ENV],
-    authKey: options.authKey ?? process.env[M5A_NETWORK_AUTH_ENV],
+    auditPath: options.auditPath,
+    authKey: options.authKey,
     electronExecutable: undefined,
     electronFixtureLauncher,
     electronFixtureWorkingDirectory,
+    environment: executionContext.environment,
     esbuildExecutables: new Map(),
+    execArgv: executionContext.execArgv,
+    ghExecutable: executionContext.ghExecutable,
+    gitEnvironment: executionContext.gitEnvironment,
+    gitExecutable: executionContext.gitExecutable,
     mediaRuntimeExecutables: new Map(),
     nodeExecutable,
-    nodeOptions: options.nodeOptions ?? process.env.NODE_OPTIONS ?? guardImport,
-    phase: options.phase ?? process.env[M5A_PHASE_ENV],
+    nodeOptions: options.nodeOptions ?? guardImport,
+    phase: options.phase,
+    pid: executionContext.pid,
+    platform: executionContext.platform,
     packageSmokeExecutable: undefined,
-    session: options.session ?? process.env[M5A_NETWORK_SESSION_ENV],
+    repositoryRoot: executionContext.repositoryRoot,
+    session: options.session,
     usedHandoffs: new Set(),
   };
   if (
@@ -2122,22 +2311,30 @@ export function installM5ANetworkGuard(audit, options = {}) {
     // Electron is optional outside the desktop workspace.
   }
   try {
-    context.esbuildExecutables = installedEsbuildExecutables();
+    context.esbuildExecutables = installedEsbuildExecutables(context);
   } catch {
     // Esbuild is optional outside its build workspaces.
   }
   context.mediaRuntimeExecutables = new Map([
-    ...provisionedMediaRuntimeExecutables(),
+    ...provisionedMediaRuntimeExecutables(
+      context.platform,
+      context.architecture,
+    ),
     ...packageMediaRuntimeExecutables,
   ]);
   if (options.expandInstalledPolicy === true) {
     for (const executable of defaultAllowedExecutables(
       [context.nodeExecutable],
       context.nodeExecutable,
+      context.platform,
+      context.architecture,
     )) {
       context.allowedExecutables.add(executable);
     }
-    for (const entrypoint of defaultAllowedNodeEntrypoints()) {
+    for (const entrypoint of defaultAllowedNodeEntrypoints(
+      [],
+      context.nodeExecutable,
+    )) {
       context.allowedNodeEntrypoints.add(entrypoint);
     }
     context.allowedExecutablesJson = JSON.stringify(
@@ -2148,7 +2345,19 @@ export function installM5ANetworkGuard(audit, options = {}) {
     );
   }
 
+  const guardState = Object.freeze({
+    allowedNodeEntrypoints: context.allowedNodeEntrypoints,
+    audit,
+    auditPath: context.auditPath,
+    authKey: context.authKey,
+    context: executionContext,
+    policyContext: context,
+    session: context.session,
+  });
+  activeGuardState = guardState;
+
   return () => {
+    if (activeGuardState === guardState) activeGuardState = undefined;
     globalThis.fetch = originalFetch;
     globalThis.WebSocket = originalWebSocket;
     net.Socket.prototype.connect = originals.netConnect;
@@ -2198,6 +2407,7 @@ export function createM5ANetworkEnvironment({
   auditPath,
   authKey,
   baseEnv = process.env,
+  executionContext,
   phase,
   session,
 }) {
@@ -2213,12 +2423,20 @@ export function createM5ANetworkEnvironment({
   if (!authKeyPattern.test(activeAuth)) {
     throw new TypeError("M5A network authentication key is invalid");
   }
-  const exactAllowed = defaultAllowedExecutables(allowedExecutables);
+  const nodeExecutable = executionContext?.nodeExecutable ?? process.execPath;
+  const platform = executionContext?.platform ?? process.platform;
+  const architecture = executionContext?.architecture ?? process.arch;
+  const exactAllowed = defaultAllowedExecutables(
+    allowedExecutables,
+    nodeExecutable,
+    platform,
+    architecture,
+  );
   if (!Array.isArray(exactAllowed) || exactAllowed.length === 0) {
     throw new TypeError("M5A executable policy is invalid");
   }
   const exactNodeEntrypoints =
-    defaultAllowedNodeEntrypoints(allowedNodeEntrypoints);
+    defaultAllowedNodeEntrypoints(allowedNodeEntrypoints, nodeExecutable);
   if (exactNodeEntrypoints.length === 0) {
     throw new TypeError("M5A Node entry point policy is invalid");
   }
@@ -2562,6 +2780,7 @@ export async function runWithM5ANetworkAudit(run, options = {}) {
     auditPath,
     authKey: options.authKey,
     baseEnv: options.env ?? process.env,
+    executionContext: options.context ?? options.executionContext,
     phase: options.phase,
     session,
   });
@@ -2606,9 +2825,35 @@ export async function runWithM5ANetworkAudit(run, options = {}) {
   }
 }
 
-export function activateM5APreload() {
-  const activeAuditPath = process.env[M5A_NETWORK_AUDIT_ENV];
-  const activeSession = process.env[M5A_NETWORK_SESSION_ENV];
+export function getActiveM5AGuard(runtimeUrl) {
+  if (activeGuardState === undefined) return undefined;
+  let entrypoint;
+  try {
+    entrypoint = exactNodeEntrypoint(fileURLToPath(runtimeUrl));
+  } catch {
+    entrypoint = undefined;
+  }
+  if (!activeGuardState.allowedNodeEntrypoints.has(entrypoint)) {
+    denyChild(
+      activeGuardState.policyContext,
+      "m5a.public-entrypoint",
+      String(entrypoint),
+    );
+  }
+  return Object.freeze({
+    audit: activeGuardState.audit,
+    auditPath: activeGuardState.auditPath,
+    authKey: activeGuardState.authKey,
+    context: activeGuardState.context,
+    session: activeGuardState.session,
+  });
+}
+
+export async function activateM5APreload() {
+  if (activeGuardState !== undefined) return;
+  const snapshot = captureM5ABootstrapSnapshot(process);
+  const activeAuditPath = snapshot.environment[M5A_NETWORK_AUDIT_ENV];
+  const activeSession = snapshot.environment[M5A_NETWORK_SESSION_ENV];
   if (
     typeof activeAuditPath !== "string" ||
     activeAuditPath === "" ||
@@ -2617,10 +2862,43 @@ export function activateM5APreload() {
   ) {
     return;
   }
+  const context = await createM5AExecutionContext({
+    repositoryRoot,
+    snapshot,
+  });
+  let allowedExecutables;
+  try {
+    allowedExecutables = JSON.parse(
+      snapshot.environment[M5A_ALLOWED_EXECUTABLES_ENV],
+    );
+    if (!Array.isArray(allowedExecutables)) throw new TypeError("invalid");
+  } catch {
+    throw new TypeError("M5A executable policy is invalid");
+  }
+  const allowedExecutablesJson = JSON.stringify([
+    ...new Set([
+      ...allowedExecutables,
+      context.nodeExecutable,
+      context.gitExecutable,
+    ]),
+  ].sort());
   appendRecord(activeAuditPath, {
     kind: "ready",
-    pid: process.pid,
+    pid: context.pid,
     session: activeSession,
   });
-  installM5ANetworkGuard(createM5AProcessAudit(activeAuditPath, activeSession));
+  installM5ANetworkGuard(
+    createM5AProcessAudit(activeAuditPath, activeSession),
+    {
+      allowedExecutablesJson,
+      allowedNodeEntrypointsJson:
+        snapshot.environment[M5A_ALLOWED_NODE_ENTRYPOINTS_ENV],
+      auditPath: activeAuditPath,
+      authKey: snapshot.environment[M5A_NETWORK_AUTH_ENV],
+      context,
+      nodeOptions: snapshot.environment.NODE_OPTIONS ?? guardImport,
+      phase: snapshot.environment[M5A_PHASE_ENV],
+      session: activeSession,
+    },
+  );
 }

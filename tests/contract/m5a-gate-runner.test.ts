@@ -903,6 +903,7 @@ jobs:
     });
     const executables: string[] = [];
     const environments: NodeJS.ProcessEnv[] = [];
+    const phases: string[] = [];
     const record = await runM5ACanonical({
       evidenceRoot: root,
       runId: "canonical-frozen-context",
@@ -942,7 +943,10 @@ jobs:
         audit: auditSummary(
           context.kind === "command" && context.commandIndex < 2 ? 1 : 0,
         ),
-        value: await run(context.env),
+        value: await (() => {
+          phases.push(context.phase);
+          return run(context.env);
+        })(),
       }),
     });
 
@@ -955,6 +959,16 @@ jobs:
     for (const environment of environments) {
       expect(environment).toMatchObject(capturedEnvironment);
     }
+    expect(phases).toEqual([
+      "repository-policy",
+      "test",
+      "coverage",
+      "integration",
+      "renderer",
+      "renderer-layout",
+      "build",
+      "e2e",
+    ]);
   });
 
   it("blocks canonical evidence for an untracked influencing file", async () => {

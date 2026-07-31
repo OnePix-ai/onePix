@@ -67,6 +67,15 @@ export const M5A_CANONICAL_COMMANDS = Object.freeze([
     Object.freeze(["playwright", "test", "tests/e2e/provider-settings.electron.spec.ts"]),
   ]),
 ]);
+const M5A_CANONICAL_PHASES = Object.freeze([
+  "test",
+  "coverage",
+  "integration",
+  "renderer",
+  "renderer-layout",
+  "build",
+  "e2e",
+]);
 
 export function commandSha256(executable, args) {
   return sha256(JSON.stringify([executable, args]));
@@ -456,7 +465,8 @@ export async function runM5ACanonical(options = {}, dependencies = {}) {
         allowedNodeEntrypoints: auditContext.allowedNodeEntrypoints,
         auditPath: auditContext.auditPath,
         env: auditContext.env,
-        phase: auditContext.kind,
+        executionContext: context.executionContext,
+        phase: auditContext.phase,
         ...(dependencies.networkAudit ?? {}),
       }));
     const startedAt = clock.now().toISOString();
@@ -484,6 +494,7 @@ export async function runM5ACanonical(options = {}, dependencies = {}) {
           auditPath: join(runDirectory, "version.network.jsonl"),
           env: context.environment,
           kind: "version",
+          phase: "repository-policy",
         },
       );
     const versionCompletedAt = clock.now().toISOString();
@@ -559,6 +570,7 @@ export async function runM5ACanonical(options = {}, dependencies = {}) {
           commandIndex: index,
           env: context.environment,
           kind: "command",
+          phase: M5A_CANONICAL_PHASES[index],
         },
       );
       const commandCompletedAt = clock.now().toISOString();

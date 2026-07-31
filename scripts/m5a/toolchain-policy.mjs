@@ -82,6 +82,7 @@ async function spawnBatch(context, entries, spawnProcess) {
       "--batch",
     ],
     {
+      cwd: context.repositoryRoot,
       env: context.gitEnvironment,
       input: entries.map(({ blobId }) => `${blobId}\n`).join(""),
       maxInputBytes: maxFiles * 41,
@@ -150,6 +151,7 @@ export async function readM5ACandidatePolicySource(context, dependencies = {}) {
       "--",
       ...POLICY_ROOTS,
     ],
+    cwd: context.repositoryRoot,
     env: context.gitEnvironment,
     executable: context.gitExecutable,
   });

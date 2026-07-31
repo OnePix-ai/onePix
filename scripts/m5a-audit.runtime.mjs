@@ -1,5 +1,5 @@
 import { execFile } from "node:child_process";
-import { lstat, readFile, readdir } from "node:fs/promises";
+import { lstat, opendir, readFile, readdir } from "node:fs/promises";
 import {
   dirname,
   isAbsolute,
@@ -473,22 +473,52 @@ export async function validateM5AEvidence(options) {
   }
 }
 
-async function collectPackageFiles(root, directory = root, files = []) {
-  let entries;
+async function collectPackageFiles(
+  root,
+  directory = root,
+  files = [],
+  state = { entries: 0 },
+  depth = 0,
+  dependencies = {},
+) {
+  if (depth > M5A_EVIDENCE_MAXIMUM_DEPTH) {
+    throw new Error("M5A package output exceeds depth limit");
+  }
+  let handle;
   try {
-    entries = await readdir(directory, { withFileTypes: true });
+    handle = await (dependencies.openDirectory ?? opendir)(directory);
   } catch (error) {
-    if (error?.code === "ENOENT") return files;
+    if (directory === root && error?.code === "ENOENT") return files;
     throw error;
   }
-  for (const entry of entries) {
-    const path = join(directory, entry.name);
-    const metadata = await lstat(path);
+  const entries = [];
+  for await (const entry of handle) {
+    state.entries += 1;
+    if (state.entries > maximumFiles) {
+      throw new Error("M5A package output exceeds entry limit");
+    }
+    if (typeof entry.name !== "string" || entry.name.length === 0) {
+      throw new Error("M5A package output is invalid");
+    }
+    entries.push(entry.name);
+  }
+  entries.sort((left, right) =>
+    Buffer.compare(Buffer.from(left), Buffer.from(right)));
+  for (const name of entries) {
+    const path = join(directory, name);
+    const metadata = await (dependencies.lstat ?? lstat)(path);
     if (metadata.isSymbolicLink()) {
       throw new Error("M5A package output cannot contain symbolic links");
     }
     if (metadata.isDirectory()) {
-      await collectPackageFiles(root, path, files);
+      await collectPackageFiles(
+        root,
+        path,
+        files,
+        state,
+        depth + 1,
+        dependencies,
+      );
     } else if (metadata.isFile() && metadata.size <= maximumFileBytes) {
       files.push({
         path,
@@ -497,16 +527,20 @@ async function collectPackageFiles(root, directory = root, files = []) {
     } else {
       throw new Error("M5A package output is invalid");
     }
-    if (files.length > maximumFiles) {
-      throw new Error("M5A package output exceeds file limit");
-    }
   }
   return files;
 }
 
 export async function validateM5APackageOutput(outputRoot, options = {}) {
   try {
-    const files = await collectPackageFiles(outputRoot);
+    const files = await collectPackageFiles(
+      outputRoot,
+      outputRoot,
+      [],
+      { entries: 0 },
+      0,
+      options,
+    );
     if (files.length === 0) return "missing";
     const {
       assertNoProviderTestMaterial,
@@ -537,7 +571,11 @@ export async function verifyM5AAttestation(
 ) {
   try {
     const execute = dependencies.execute ?? execFileAsync;
-    const result = await execute("gh", [
+    const ghExecutable = dependencies.ghExecutable;
+    if (typeof ghExecutable !== "string" || !isAbsolute(ghExecutable)) {
+      return false;
+    }
+    const result = await execute(ghExecutable, [
       "attestation",
       "verify",
       subjectPath,
@@ -553,7 +591,9 @@ export async function verifyM5AAttestation(
       "--format",
       "json",
     ], {
+      cwd: dependencies.cwd,
       encoding: "utf8",
+      env: dependencies.env,
       maxBuffer: 16 * 1_024 * 1_024,
     });
     const parsed = JSON.parse(result.stdout);
@@ -841,6 +881,9 @@ export async function runM5AAudit(options = {}) {
   const executionContext = options.executionContext ??
     await createM5AExecutionContext({
       repositoryRoot: requestedRepositoryRoot,
+      requireGitHubCli:
+        options.trustedRoot !== undefined &&
+        options.verifyAttestation === undefined,
       snapshot: captureM5ABootstrapSnapshot(
         options.runtime ?? process,
       ),
@@ -877,7 +920,12 @@ export async function runM5AAudit(options = {}) {
   const trusted = trustedRoot === undefined
     ? "missing"
     : await validateM5ATrustedEvidence({
-      attestationDependencies: options.attestationDependencies,
+      attestationDependencies: {
+        ...options.attestationDependencies,
+        cwd: repositoryRoot,
+        env: executionContext.environment,
+        ghExecutable: executionContext.ghExecutable,
+      },
       candidate,
       repository:
         options.repository ??

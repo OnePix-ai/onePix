@@ -10,6 +10,7 @@ import {
   M5A_NETWORK_SESSION_ENV,
   assertM5ANetworkAudit,
   createM5AProcessAudit,
+  getActiveM5AGuard,
   readM5ANetworkAudit,
 } from "./network-policy.mjs";
 
@@ -30,6 +31,21 @@ function capturePublicRuntime(environment) {
 }
 
 export async function runM5APublicEntrypoint(options) {
+  const active = getActiveM5AGuard(options.runtimeUrl);
+  if (active !== undefined) {
+    const implementation = await import(options.runtimeUrl);
+    const value = await options.run(
+      implementation,
+      active.context,
+      active.context.argv.slice(2),
+    );
+    const records = await readM5ANetworkAudit(active.auditPath);
+    assertM5ANetworkAudit(records, active.session, {
+      auditPath: active.auditPath,
+      authKey: active.authKey,
+    });
+    return value;
+  }
   const session = `m5a-root-${process.pid}-${randomUUID()}`;
   const auditPath = join(
     tmpdir(),
@@ -62,6 +78,7 @@ export async function runM5APublicEntrypoint(options) {
     nodeOptions: guardImport,
     packageSmokeExecutable: options.packageSmokeExecutable,
     repositoryRoot,
+    requireGitHubCli: options.requireGitHubCli === true,
     session,
   }, {
     loadRuntime: async () => {
