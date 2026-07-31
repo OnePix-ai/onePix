@@ -1,12 +1,15 @@
 import { describe, expect, it } from "vitest";
 
 import {
+  type ProviderRegistrySnapshot,
+  type WorkflowExecutionPort,
   modelDescriptorSchema,
   providerConfigSnapshotBodySchema,
   providerConfigSnapshotSchema,
   providerFailureSchema,
   ProviderOperationError,
   safeProviderProfileSchema,
+  workflowDescriptorSchema,
 } from "@onepix/model-ports";
 
 const textModel = {
@@ -22,6 +25,116 @@ const textModel = {
 };
 
 describe("provider contracts", () => {
+  it("parses a complete workflow descriptor without freezing it", () => {
+    const descriptor = workflowDescriptorSchema.parse({
+      adapter: { id: "comfyui", version: "1.0.0" },
+      capabilities: ["image"],
+      digest: "a".repeat(64),
+      display_name: "Flux image",
+      model_id: "workflow-runtime",
+      parameter_schema: { type: "object" },
+      provider_id: "comfyui.local",
+      supports_cancel: true,
+      version: "1.0.0",
+      workflow_id: "image-flux",
+    });
+
+    expect(descriptor.workflow_id).toBe("image-flux");
+    expect(Object.isFrozen(descriptor)).toBe(false);
+  });
+
+  it.each([
+    "Image-flux",
+    "image_flux",
+    "image-flux/remote",
+    "image-flux/C:\\workflow.json",
+  ])("rejects unsafe workflow ID %s", (workflow_id) => {
+    expect(() => workflowDescriptorSchema.parse({
+      adapter: { id: "comfyui", version: "1.0.0" },
+      capabilities: ["image"],
+      digest: "a".repeat(64),
+      display_name: "Flux image",
+      model_id: "workflow-runtime",
+      parameter_schema: { type: "object" },
+      provider_id: "comfyui.local",
+      supports_cancel: true,
+      version: "1.0.0",
+      workflow_id,
+    })).toThrow();
+  });
+
+  it("rejects non-SHA-256 workflow digests", () => {
+    expect(() => workflowDescriptorSchema.parse({
+      adapter: { id: "comfyui", version: "1.0.0" },
+      capabilities: ["image"],
+      digest: "not-a-sha-256-digest",
+      display_name: "Flux image",
+      model_id: "workflow-runtime",
+      parameter_schema: { type: "object" },
+      provider_id: "comfyui.local",
+      supports_cancel: true,
+      version: "1.0.0",
+      workflow_id: "image-flux",
+    })).toThrow();
+  });
+
+  it("rejects duplicate workflow capabilities", () => {
+    expect(() => workflowDescriptorSchema.parse({
+      adapter: { id: "comfyui", version: "1.0.0" },
+      capabilities: ["image", "image"],
+      digest: "a".repeat(64),
+      display_name: "Flux image",
+      model_id: "workflow-runtime",
+      parameter_schema: { type: "object" },
+      provider_id: "comfyui.local",
+      supports_cancel: true,
+      version: "1.0.0",
+      workflow_id: "image-flux",
+    })).toThrow();
+  });
+
+  it("rejects unknown workflow descriptor fields", () => {
+    expect(() => workflowDescriptorSchema.parse({
+      adapter: { id: "comfyui", version: "1.0.0" },
+      capabilities: ["image"],
+      digest: "a".repeat(64),
+      display_name: "Flux image",
+      model_id: "workflow-runtime",
+      parameter_schema: { type: "object" },
+      provider_id: "comfyui.local",
+      supports_cancel: true,
+      version: "1.0.0",
+      workflow_id: "image-flux",
+      remote_id: "workflow-remote-id",
+    })).toThrow();
+  });
+
+  it("compiles a registry snapshot with a workflow ID resolver", () => {
+    const workflowPort = {} as WorkflowExecutionPort;
+    const registry: ProviderRegistrySnapshot = {
+      catalog: [],
+      defaults: {},
+      snapshot: {} as ProviderRegistrySnapshot["snapshot"],
+      snapshot_id: "provider_snapshot_" + "a".repeat(64),
+      resolveText: () => { throw new Error("unused"); },
+      resolveVision: () => { throw new Error("unused"); },
+      resolveImage: () => { throw new Error("unused"); },
+      resolveVideo: () => { throw new Error("unused"); },
+      resolveSpeech: () => { throw new Error("unused"); },
+      resolveWorkflow: (selection, workflowId) => {
+        expect(selection).toEqual({ model_id: "workflow-runtime", provider_id: "comfyui.local" });
+        expect(workflowId).toBe("image-flux");
+        return workflowPort;
+      },
+      retain: () => { throw new Error("unused"); },
+    };
+
+    expect(registry.resolveWorkflow(
+      { model_id: "workflow-runtime", provider_id: "comfyui.local" },
+      "image-flux",
+    )).toBe(workflowPort);
+  });
+
   it("parses one safe provider snapshot and rejects secrets or unresolved defaults", () => {
     const profile = safeProviderProfileSchema.parse({
       adapter: { id: "openai-compatible", version: "1.0.0" },

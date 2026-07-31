@@ -18,6 +18,11 @@ export {
   type ProviderTransportKind,
 } from "./descriptor.js";
 export {
+  workflowDescriptorSchema,
+  workflowIdSchema,
+  type WorkflowDescriptor,
+} from "./workflow-descriptor.js";
+export {
   providerFailureCodeSchema,
   providerFailurePhaseSchema,
   providerFailureSchema,

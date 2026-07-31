@@ -25,10 +25,17 @@ export interface ProviderRegistrySnapshot {
   resolveImage(selection: CapabilitySelection): ImageGenerationPort;
   resolveVideo(selection: CapabilitySelection): VideoGenerationPort;
   resolveSpeech(selection: CapabilitySelection): SpeechSynthesisPort;
-  resolveWorkflow(selection: CapabilitySelection): WorkflowExecutionPort;
+  resolveWorkflow(
+    selection: CapabilitySelection,
+    workflowId: string,
+  ): WorkflowExecutionPort;
   retain(): ProviderRegistryLease;
 }
 
 export interface ProviderRegistryLease extends ProviderRegistrySnapshot {
+  resolveWorkflow(
+    selection: CapabilitySelection,
+    workflowId: string,
+  ): WorkflowExecutionPort;
   release(): void;
 }

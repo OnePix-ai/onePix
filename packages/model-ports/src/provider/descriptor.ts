@@ -7,10 +7,10 @@ import {
   type StrictJsonRecord,
 } from "../generation/common.js";
 
-const providerIdSchema = z.string().regex(/^[a-z][a-z0-9.-]{0,63}$/u);
-const displayNameSchema = z.string().min(1).max(256);
-const modelIdSchema = z.string().min(1).max(128);
-const versionSchema = z.string().min(1).max(128);
+export const providerIdSchema = z.string().regex(/^[a-z][a-z0-9.-]{0,63}$/u);
+export const displayNameSchema = z.string().min(1).max(256);
+export const modelIdSchema = z.string().min(1).max(128);
+export const versionSchema = z.string().min(1).max(128);
 
 export const providerCapabilitySchema = z.enum([
   "text",
