@@ -406,6 +406,373 @@ describe("M5A bootstrap", () => {
     await expect(execFileAsync(process.execPath, [entryPath], { env: environment }))
       .resolves.toMatchObject({ stderr: "", stdout: session });
   });
+
+  it("admits only the exact authenticated repeat to nested canonical tuple", async () => {
+    const root = await mkdtemp(join(tmpdir(), "onepix-m5a-repeat-canonical-"));
+    temporaryRoots.push(root);
+    const probePath = join(root, "probe.mjs");
+    const wrongNodePath = join(root, "wrong-node");
+    await writeFile(wrongNodePath, "not the captured Node executable\n", "utf8");
+    const repeatWrapper = join(
+      process.cwd(),
+      "scripts",
+      "run-m5a-repeat.mjs",
+    );
+    const repeatRuntime = join(
+      process.cwd(),
+      "scripts",
+      "run-m5a-repeat.runtime.mjs",
+    );
+    const canonicalWrapper = join(
+      process.cwd(),
+      "scripts",
+      "run-m5a-canonical.mjs",
+    );
+    const canonicalRuntime = join(
+      process.cwd(),
+      "scripts",
+      "run-m5a-canonical.runtime.mjs",
+    );
+    const wrongWrapper = join(
+      process.cwd(),
+      "scripts",
+      "run-m5a-tests.mjs",
+    );
+    const guardPath = join(
+      process.cwd(),
+      "scripts",
+      "m5a-network-guard.mjs",
+    );
+    await writeFile(probePath, `
+      import { realpathSync, writeFileSync } from "node:fs";
+      import { createRequire } from "node:module";
+      import { pathToFileURL } from "node:url";
+
+      const require = createRequire(${JSON.stringify(join(process.cwd(), "package.json"))});
+      const childProcess = require("node:child_process");
+      const nativeCalls = [];
+      childProcess.spawn = (command, args, options) => {
+        nativeCalls.push({ args, command, options });
+        return Object.freeze({ pid: 1234 });
+      };
+      const execution = await import(${JSON.stringify(
+        pathToFileURL(join(process.cwd(), "scripts", "m5a", "execution-context.mjs")).href,
+      )});
+      const policy = await import(${JSON.stringify(
+        pathToFileURL(join(process.cwd(), "scripts", "m5a", "network-policy.mjs")).href,
+      )});
+      const publicEntrypoint = await import(${JSON.stringify(
+        pathToFileURL(join(process.cwd(), "scripts", "m5a", "public-entrypoint.mjs")).href,
+      )});
+      const repositoryRoot = realpathSync(process.cwd());
+      const nodeExecutable = realpathSync(process.execPath);
+      const wrongNode = realpathSync(${JSON.stringify(wrongNodePath)});
+      const repeatWrapper = realpathSync(${JSON.stringify(repeatWrapper)});
+      const repeatRuntime = realpathSync(${JSON.stringify(repeatRuntime)});
+      const canonicalWrapper = realpathSync(${JSON.stringify(canonicalWrapper)});
+      const canonicalRuntime = realpathSync(${JSON.stringify(canonicalRuntime)});
+      const wrongWrapper = realpathSync(${JSON.stringify(wrongWrapper)});
+      const guardImport = "--import=" + pathToFileURL(
+        realpathSync(${JSON.stringify(guardPath)}),
+      ).href;
+      const authKey = "e".repeat(64);
+      const allowedExecutablesJson = JSON.stringify([
+        nodeExecutable,
+        wrongNode,
+      ].sort());
+      const allowedNodeEntrypointsJson = JSON.stringify([repeatRuntime]);
+      const candidate = "a".repeat(40);
+      const generationId =
+        "m5a-generation-11111111-1111-4111-8111-111111111111";
+      const exactArgs = [
+        canonicalWrapper,
+        "--expected-candidate",
+        candidate,
+        "--repeat-attempt",
+        "1",
+        "--generation-id",
+        generationId,
+        "--run-id",
+        "repeat-01-task17nonce",
+      ];
+      const makeEnvironment = (auditPath, session) => ({
+        ...process.env,
+        NODE_OPTIONS: guardImport,
+        ONEPIX_M5A_NETWORK_AUDIT_FILE: auditPath,
+        ONEPIX_M5A_NETWORK_AUTH: authKey,
+        ONEPIX_M5A_NETWORK_SESSION: session,
+      });
+      const makeContext = async (argv, environment) =>
+        execution.createM5AExecutionContext({
+          repositoryRoot,
+          snapshot: execution.captureM5ABootstrapSnapshot({
+            arch: process.arch,
+            argv,
+            env: environment,
+            execArgv: [],
+            execPath: nodeExecutable,
+            pid: process.pid,
+            platform: process.platform,
+          }),
+        });
+      const install = (audit, context, auditPath, session) =>
+        policy.installM5ANetworkGuard(audit, {
+          allowedExecutablesJson,
+          allowedNodeEntrypointsJson,
+          auditPath,
+          authKey,
+          context,
+          nodeOptions: guardImport,
+          session,
+        });
+
+      const parentAuditPath = ${JSON.stringify(join(root, "parent-audit.jsonl"))};
+      const parentSession = "m5a-task17-parent";
+      const parentEnvironment = makeEnvironment(
+        parentAuditPath,
+        parentSession,
+      );
+      const parentContext = await makeContext(
+        [nodeExecutable, repeatWrapper],
+        parentEnvironment,
+      );
+      const externalRecords = [];
+      const stopParent = install({
+        bind() {},
+        external(boundary, host, port) {
+          externalRecords.push({ boundary, host, port });
+        },
+        loopback() {},
+      }, parentContext, parentAuditPath, parentSession);
+      const signal = new AbortController().signal;
+      const exactOptions = {
+        cwd: repositoryRoot,
+        env: parentContext.environment,
+        shell: false,
+        signal,
+        stdio: "inherit",
+      };
+      const rows = [
+        { name: "exact" },
+        {
+          args: [wrongWrapper, ...exactArgs.slice(1)],
+          name: "wrapper",
+        },
+        {
+          args: [
+            ...exactArgs.slice(0, 2),
+            "A".repeat(40),
+            ...exactArgs.slice(3),
+          ],
+          name: "candidate",
+        },
+        {
+          args: [
+            ...exactArgs.slice(0, 4),
+            "0",
+            ...exactArgs.slice(5),
+          ],
+          name: "attempt-zero",
+        },
+        {
+          args: [
+            ...exactArgs.slice(0, 4),
+            "21",
+            ...exactArgs.slice(5),
+          ],
+          name: "attempt-twenty-one",
+        },
+        {
+          args: [
+            ...exactArgs.slice(0, 4),
+            "01",
+            ...exactArgs.slice(5),
+          ],
+          name: "attempt-non-decimal",
+        },
+        {
+          args: [
+            ...exactArgs.slice(0, 4),
+            "2",
+            ...exactArgs.slice(5),
+          ],
+          name: "attempt-run-mismatch",
+        },
+        {
+          args: [
+            ...exactArgs.slice(0, 6),
+            "m5a-generation-invalid",
+            ...exactArgs.slice(7),
+          ],
+          name: "generation",
+        },
+        {
+          args: [...exactArgs.slice(0, 8), "repeat-01-short"],
+          name: "run-id",
+        },
+        {
+          name: "cwd",
+          options: { ...exactOptions, cwd: ${JSON.stringify(root)} },
+        },
+        {
+          name: "environment",
+          options: {
+            ...exactOptions,
+            env: { ...parentContext.environment },
+          },
+        },
+        {
+          command: wrongNode,
+          name: "exec-path",
+        },
+        {
+          name: "shell",
+          options: { ...exactOptions, shell: true },
+        },
+        {
+          name: "stdio",
+          options: { ...exactOptions, stdio: "pipe" },
+        },
+        {
+          name: "extra-argument",
+          args: [...exactArgs, "--extra"],
+        },
+        {
+          name: "extra-option",
+          options: { ...exactOptions, timeout: 1 },
+        },
+      ];
+      const parentResults = [];
+      for (const row of rows) {
+        const nativeBefore = nativeCalls.length;
+        const externalBefore = externalRecords.length;
+        let denied = false;
+        try {
+          childProcess.spawn(
+            row.command ?? nodeExecutable,
+            row.args ?? exactArgs,
+            row.options ?? exactOptions,
+          );
+        } catch (error) {
+          denied = error instanceof TypeError &&
+            error.message === policy.M5A_CHILD_DENIAL_MESSAGE;
+        }
+        parentResults.push({
+          denied,
+          external: externalRecords.length - externalBefore,
+          name: row.name,
+          nativeCalls: nativeCalls.length - nativeBefore,
+        });
+      }
+      stopParent();
+
+      const runNested = async (runtimePath, session) => {
+        const auditPath = ${JSON.stringify(root)} + "/" + session + ".jsonl";
+        const environment = {
+          ...makeEnvironment(auditPath, session),
+          ONEPIX_M5A_ALLOWED_EXECUTABLES: allowedExecutablesJson,
+          ONEPIX_M5A_ALLOWED_NODE_ENTRYPOINTS:
+            allowedNodeEntrypointsJson,
+        };
+        const context = await makeContext(
+          [nodeExecutable, ...exactArgs],
+          environment,
+        );
+        writeFileSync(
+          auditPath,
+          JSON.stringify({ kind: "ready", pid: process.pid, session }) + "\\n",
+        );
+        const stop = install(
+          policy.createM5AProcessAudit(auditPath, session),
+          context,
+          auditPath,
+          session,
+        );
+        let error;
+        let value;
+        try {
+          value = await publicEntrypoint.runM5APublicEntrypoint({
+            runtimeUrl: pathToFileURL(runtimePath),
+            run: (_runtime, activeContext) =>
+              activeContext.environment.ONEPIX_M5A_NETWORK_SESSION,
+          });
+        } catch (caught) {
+          error = caught?.message;
+        } finally {
+          stop();
+        }
+        const records = await policy.readM5ANetworkAudit(auditPath);
+        return {
+          error,
+          external:
+            records.filter(({ kind }) => kind === "external").length,
+          value,
+        };
+      };
+      const nested = await runNested(
+        canonicalRuntime,
+        "m5a-task17-nested",
+      );
+      const wrongRuntime = await runNested(
+        repeatRuntime,
+        "m5a-task17-wrong-runtime",
+      );
+      process.stdout.write(JSON.stringify({
+        externalRecords,
+        nested,
+        parentResults,
+        wrongRuntime,
+      }));
+    `, "utf8");
+
+    const result = await execFileAsync(process.execPath, [probePath]);
+    const deniedRows = [
+      "wrapper",
+      "candidate",
+      "attempt-zero",
+      "attempt-twenty-one",
+      "attempt-non-decimal",
+      "attempt-run-mismatch",
+      "generation",
+      "run-id",
+      "cwd",
+      "environment",
+      "exec-path",
+      "shell",
+      "stdio",
+      "extra-argument",
+      "extra-option",
+    ];
+    expect(JSON.parse(result.stdout)).toEqual({
+      externalRecords: deniedRows.map(() =>
+        expect.objectContaining({
+          boundary: "child_process.spawn",
+          port: 0,
+        })),
+      nested: {
+        external: 0,
+        value: "m5a-task17-nested",
+      },
+      parentResults: [
+        {
+          denied: false,
+          external: 0,
+          name: "exact",
+          nativeCalls: 1,
+        },
+        ...deniedRows.map((name) => ({
+          denied: true,
+          external: 1,
+          name,
+          nativeCalls: 0,
+        })),
+      ],
+      wrongRuntime: {
+        error: "M5A child process denied",
+        external: 1,
+      },
+    });
+  }, 30_000);
 });
 
 describe("M5A immutable execution context", () => {

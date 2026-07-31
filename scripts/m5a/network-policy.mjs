@@ -58,6 +58,31 @@ const sessionPattern = /^[A-Za-z0-9._-]{8,128}$/u;
 const authKeyPattern = /^[a-f0-9]{64}$/u;
 const handoffPattern = /^[a-f0-9]{64}$/u;
 const dnsOperationPattern = /^(?:lookup|lookupService|reverse|resolve)/u;
+const repeatCandidatePattern = /^[a-f0-9]{40}$/u;
+const repeatAttemptPattern = /^(?:[1-9]|1[0-9]|20)$/u;
+const repeatGenerationPattern =
+  /^m5a-generation-[a-f0-9]{8}-[a-f0-9]{4}-[1-5][a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/u;
+const repeatNoncePattern = /^[a-z0-9]{8,32}$/u;
+const repeatWrapperPath = join(
+  repositoryRoot,
+  "scripts",
+  "run-m5a-repeat.mjs",
+);
+const repeatRuntimePath = join(
+  repositoryRoot,
+  "scripts",
+  "run-m5a-repeat.runtime.mjs",
+);
+const canonicalWrapperPath = join(
+  repositoryRoot,
+  "scripts",
+  "run-m5a-canonical.mjs",
+);
+const canonicalRuntimePath = join(
+  repositoryRoot,
+  "scripts",
+  "run-m5a-canonical.runtime.mjs",
+);
 let authenticatedYamlParser;
 let activeGuardState;
 
@@ -403,6 +428,94 @@ function exactNodeEntrypoint(path) {
   return realpathSync(path);
 }
 
+function exactEntrypoint(path) {
+  try {
+    return exactNodeEntrypoint(path);
+  } catch {
+    return undefined;
+  }
+}
+
+function exactBinary(path) {
+  try {
+    return exactExecutable(path);
+  } catch {
+    return undefined;
+  }
+}
+
+function hasExactNodeRuntime(context, path) {
+  const entrypoint = exactEntrypoint(path);
+  return entrypoint !== undefined &&
+    context.allowedNodeEntrypoints.has(entrypoint);
+}
+
+function hasAuthenticatedGuardEnvironment(context) {
+  return (
+    authKeyPattern.test(context.authKey ?? "") &&
+    sessionPattern.test(context.session ?? "") &&
+    context.environment?.NODE_OPTIONS === context.nodeOptions &&
+    context.environment?.[M5A_NETWORK_AUTH_ENV] === context.authKey &&
+    context.environment?.[M5A_NETWORK_AUDIT_ENV] === context.auditPath &&
+    context.environment?.[M5A_NETWORK_SESSION_ENV] === context.session
+  );
+}
+
+function hasCapturedNodeArgv(context) {
+  return (
+    Array.isArray(context.argv) &&
+    exactBinary(context.argv[0]) === context.nodeExecutable
+  );
+}
+
+function isAuthenticatedRepeatContext(context) {
+  return (
+    hasAuthenticatedGuardEnvironment(context) &&
+    hasCapturedNodeArgv(context) &&
+    context.argv.length === 2 &&
+    exactEntrypoint(context.argv[1]) === exactEntrypoint(repeatWrapperPath) &&
+    hasExactNodeRuntime(context, repeatRuntimePath)
+  );
+}
+
+function parseRepeatCanonicalInvocation(args) {
+  if (
+    !Array.isArray(args) ||
+    args.length !== 9 ||
+    exactEntrypoint(args[0]) !== exactEntrypoint(canonicalWrapperPath) ||
+    args[1] !== "--expected-candidate" ||
+    !repeatCandidatePattern.test(args[2] ?? "") ||
+    args[3] !== "--repeat-attempt" ||
+    !repeatAttemptPattern.test(args[4] ?? "") ||
+    args[5] !== "--generation-id" ||
+    !repeatGenerationPattern.test(args[6] ?? "") ||
+    args[7] !== "--run-id"
+  ) {
+    return undefined;
+  }
+  const attempt = Number(args[4]);
+  const match = /^repeat-([0-9]{2})-([a-z0-9]{8,32})$/u.exec(
+    args[8] ?? "",
+  );
+  if (
+    match === null ||
+    !repeatNoncePattern.test(match[2]) ||
+    match[1] !== String(attempt).padStart(2, "0")
+  ) {
+    return undefined;
+  }
+  return Object.freeze({ attempt, nonce: match[2] });
+}
+
+function isAuthenticatedRepeatCanonicalContext(context) {
+  return (
+    hasAuthenticatedGuardEnvironment(context) &&
+    hasCapturedNodeArgv(context) &&
+    hasExactNodeRuntime(context, repeatRuntimePath) &&
+    parseRepeatCanonicalInvocation(context.argv.slice(1)) !== undefined
+  );
+}
+
 function defaultAllowedNodeEntrypoints(
   additional = [],
   nodeExecutable = process.execPath,
@@ -457,6 +570,43 @@ function defaultAllowedNodeEntrypoints(
 function denyChild(context, boundary, command) {
   context.audit.external(boundary, String(command), 0);
   throw new TypeError(M5A_CHILD_DENIAL_MESSAGE);
+}
+
+const childOptionEnvironmentSource =
+  Symbol("M5A child option environment source");
+const childOptionOwnKeys = Symbol("M5A child option own keys");
+const repeatCanonicalOptionKeys = Object.freeze([
+  "cwd",
+  "env",
+  "shell",
+  "signal",
+  "stdio",
+]);
+
+function authorizeRepeatCanonicalInvocation(
+  context,
+  boundary,
+  args,
+  options,
+) {
+  const ownKeys = options[childOptionOwnKeys];
+  if (
+    parseRepeatCanonicalInvocation(args) === undefined ||
+    !Array.isArray(ownKeys) ||
+    ownKeys.some((key) => typeof key !== "string") ||
+    !sameArguments([...ownKeys].sort(), repeatCanonicalOptionKeys) ||
+    !sameArguments(Object.keys(options).sort(), repeatCanonicalOptionKeys) ||
+    options.cwd !== context.repositoryRoot ||
+    !exactRepositoryCwd(context, options) ||
+    !Object.isFrozen(context.environment) ||
+    options[childOptionEnvironmentSource] !== context.environment ||
+    !sameEnvironment(options.env, context.environment) ||
+    options.shell !== false ||
+    !(options.signal instanceof AbortSignal) ||
+    options.stdio !== "inherit"
+  ) {
+    denyChild(context, boundary, "<repeat canonical arguments>");
+  }
 }
 
 function authorizeElectronArguments(
@@ -957,6 +1107,15 @@ function authorizeChildExecutable(
     return resolved;
   }
   if (resolved === nodeExecutable) {
+    if (isAuthenticatedRepeatContext(context)) {
+      authorizeRepeatCanonicalInvocation(
+        context,
+        boundary,
+        nodeArgs,
+        options,
+      );
+      return resolved;
+    }
     if (
       !Array.isArray(nodeArgs) ||
       typeof nodeArgs[0] !== "string" ||
@@ -1678,10 +1837,16 @@ function snapshotChildOptions(context, boundary, source) {
   }
   const snapshot = {};
   try {
+    Object.defineProperty(snapshot, childOptionOwnKeys, {
+      value: Object.freeze(Reflect.ownKeys(source)),
+    });
     for (const key of childOptionKeys) {
       const value = source[key];
       if (value === undefined) continue;
       if (key === "env") {
+        Object.defineProperty(snapshot, childOptionEnvironmentSource, {
+          value,
+        });
         snapshot.env = snapshotEnvironment(context, boundary, value);
       } else if (key === "execArgv") {
         snapshot.execArgv = snapshotStringArray(
@@ -2024,6 +2189,7 @@ export function installM5ANetworkGuard(audit, options = {}) {
     executionContext === null ||
     typeof executionContext !== "object" ||
     !Object.isFrozen(executionContext) ||
+    !Array.isArray(executionContext.argv) ||
     !Array.isArray(executionContext.execArgv) ||
     executionContext.environment === null ||
     typeof executionContext.environment !== "object" ||
@@ -2121,6 +2287,7 @@ export function installM5ANetworkGuard(audit, options = {}) {
     electronFixtureWorkingDirectory,
     environment: executionContext.environment,
     esbuildExecutables: new Map(),
+    argv: executionContext.argv,
     execArgv: executionContext.execArgv,
     ghExecutable: executionContext.ghExecutable,
     gitEnvironment: executionContext.gitEnvironment,
@@ -2841,9 +3008,18 @@ export function getActiveM5AGuard(runtimeUrl) {
   } catch {
     entrypoint = undefined;
   }
-  if (!activeGuardState.allowedNodeEntrypoints.has(entrypoint)) {
+  const context = activeGuardState.policyContext;
+  const expectedRuntime = isAuthenticatedRepeatContext(context)
+    ? exactEntrypoint(repeatRuntimePath)
+    : isAuthenticatedRepeatCanonicalContext(context)
+      ? exactEntrypoint(canonicalRuntimePath)
+      : undefined;
+  const allowed = expectedRuntime === undefined
+    ? activeGuardState.allowedNodeEntrypoints.has(entrypoint)
+    : entrypoint === expectedRuntime;
+  if (!allowed) {
     denyChild(
-      activeGuardState.policyContext,
+      context,
       "m5a.public-entrypoint",
       String(entrypoint),
     );

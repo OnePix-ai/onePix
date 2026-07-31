@@ -1379,6 +1379,202 @@ jobs:
     ]);
   });
 
+  it("lets the authenticated public repeat reach its exact nested canonical child", async () => {
+    const root = await mkdtemp(join(tmpdir(), "onepix-m5a-public-repeat-"));
+    temporaryRoots.push(root);
+    let tick = Date.parse("2026-07-30T01:00:00.000Z");
+    const clock = { now: () => new Date(tick += 1_000) };
+    await runM5ACanonical({
+      evidenceRoot: root,
+      runId: "canonical-public-repeat",
+    }, {
+      ...candidateToolchainDependency,
+      clock,
+      execute: async (_executable: string, args: readonly string[]) => ({
+        exitCode: 0,
+        output: args[0]?.endsWith("m5a-toolchain-policy.mjs")
+          ? repositoryToolchainPolicyOutput()
+          : "ok\n",
+      }),
+      git: async (args: readonly string[]) => cleanCandidateGit(args),
+      runNetworkAudit: async (run: any, context: any) => ({
+        audit: auditSummary(
+          context.kind === "command" && context.commandIndex < 2 ? 1 : 0,
+        ),
+        value: await run({}),
+      }),
+    });
+    const localRoot = join(
+      root,
+      "test-results",
+      "m5a",
+      "a".repeat(40),
+      "local",
+    );
+    const generation = JSON.parse(
+      await readFile(join(localRoot, "generation.json"), "utf8"),
+    );
+    const probePath = join(root, "public-repeat-probe.mjs");
+    const auditPath = join(root, "public-repeat-audit.jsonl");
+    const repeatWrapper = join(repositoryRoot, "scripts", "run-m5a-repeat.mjs");
+    const repeatRuntime = join(
+      repositoryRoot,
+      "scripts",
+      "run-m5a-repeat.runtime.mjs",
+    );
+    const canonicalWrapper = join(
+      repositoryRoot,
+      "scripts",
+      "run-m5a-canonical.mjs",
+    );
+    const guardPath = join(repositoryRoot, "scripts", "m5a-network-guard.mjs");
+    const authKey = "d".repeat(64);
+    const session = "m5a-task17-public-repeat";
+    await writeFile(probePath, `
+      import { EventEmitter } from "node:events";
+      import { realpathSync, writeFileSync } from "node:fs";
+      import { createRequire } from "node:module";
+      import { pathToFileURL } from "node:url";
+
+      const require = createRequire(${JSON.stringify(join(repositoryRoot, "package.json"))});
+      const childProcess = require("node:child_process");
+      const nativeCalls = [];
+      childProcess.spawn = (command, args, options) => {
+        nativeCalls.push({
+          args,
+          command,
+          cwd: options.cwd,
+          hasSignal: options.signal instanceof AbortSignal,
+          session: options.env.ONEPIX_M5A_NETWORK_SESSION,
+          shell: options.shell,
+          stdio: options.stdio,
+        });
+        const child = new EventEmitter();
+        child.pid = 1234;
+        queueMicrotask(() => child.emit("exit", 17, null));
+        return child;
+      };
+
+      const execution = await import(${JSON.stringify(
+        pathToFileURL(join(repositoryRoot, "scripts", "m5a", "execution-context.mjs")).href,
+      )});
+      const policy = await import(${JSON.stringify(
+        pathToFileURL(join(repositoryRoot, "scripts", "m5a", "network-policy.mjs")).href,
+      )});
+      const publicEntrypoint = await import(${JSON.stringify(
+        pathToFileURL(join(repositoryRoot, "scripts", "m5a", "public-entrypoint.mjs")).href,
+      )});
+      const nodeExecutable = realpathSync(process.execPath);
+      const repeatWrapper = realpathSync(${JSON.stringify(repeatWrapper)});
+      const repeatRuntime = realpathSync(${JSON.stringify(repeatRuntime)});
+      const guardImport = "--import=" + pathToFileURL(
+        realpathSync(${JSON.stringify(guardPath)}),
+      ).href;
+      const environment = {
+        ...process.env,
+        NODE_OPTIONS: guardImport,
+        ONEPIX_M5A_NETWORK_AUDIT_FILE: ${JSON.stringify(auditPath)},
+        ONEPIX_M5A_NETWORK_AUTH: ${JSON.stringify(authKey)},
+        ONEPIX_M5A_NETWORK_SESSION: ${JSON.stringify(session)},
+      };
+      const context = await execution.createM5AExecutionContext({
+        repositoryRoot: realpathSync(${JSON.stringify(repositoryRoot)}),
+        snapshot: execution.captureM5ABootstrapSnapshot({
+          arch: process.arch,
+          argv: [nodeExecutable, repeatWrapper],
+          env: environment,
+          execArgv: [],
+          execPath: nodeExecutable,
+          pid: process.pid,
+          platform: process.platform,
+        }),
+      });
+      writeFileSync(
+        ${JSON.stringify(auditPath)},
+        JSON.stringify({
+          kind: "ready",
+          pid: process.pid,
+          session: ${JSON.stringify(session)},
+        }) + "\\n",
+      );
+      const stop = policy.installM5ANetworkGuard(
+        policy.createM5AProcessAudit(
+          ${JSON.stringify(auditPath)},
+          ${JSON.stringify(session)},
+        ),
+        {
+          allowedExecutablesJson: JSON.stringify([nodeExecutable]),
+          allowedNodeEntrypointsJson: JSON.stringify([repeatRuntime]),
+          auditPath: ${JSON.stringify(auditPath)},
+          authKey: ${JSON.stringify(authKey)},
+          context,
+          expandInstalledPolicy: true,
+          nodeOptions: guardImport,
+          session: ${JSON.stringify(session)},
+        },
+      );
+      let message;
+      try {
+        await publicEntrypoint.runM5APublicEntrypoint({
+          runtimeUrl: pathToFileURL(repeatRuntime),
+          run: (runtime, activeContext) => runtime.runM5ARepeatCli({
+            repeatDependencies: {
+              evidenceRoot: ${JSON.stringify(root)},
+              executionContext: activeContext,
+              git: async (args) => {
+                if (args[0] === "rev-parse") return "a".repeat(40);
+                if (args[0] === "status") return "";
+                if (args[0] === "ls-files") {
+                  return "100644 blob 0\\tpackage.json";
+                }
+                throw new Error("unexpected Git command: " + args.join(" "));
+              },
+              nonce: "task17nonce",
+              now: () => new Date("2026-07-30T02:00:00.000Z"),
+            },
+          }),
+        });
+      } catch (error) {
+        message = error?.message;
+      } finally {
+        stop();
+      }
+      const records = await policy.readM5ANetworkAudit(
+        ${JSON.stringify(auditPath)},
+      );
+      process.stdout.write(JSON.stringify({
+        external: records.filter(({ kind }) => kind === "external").length,
+        message,
+        nativeCalls,
+      }));
+    `, "utf8");
+
+    const result = await execFileAsync(process.execPath, [probePath]);
+    expect(JSON.parse(result.stdout)).toEqual({
+      external: 0,
+      message: "M5A canonical attempt 1 failed with exit 17",
+      nativeCalls: [{
+        args: [
+          canonicalWrapper,
+          "--expected-candidate",
+          "a".repeat(40),
+          "--repeat-attempt",
+          "1",
+          "--generation-id",
+          generation.generation_id,
+          "--run-id",
+          "repeat-01-task17nonce",
+        ],
+        command: await realpath(process.execPath),
+        cwd: repositoryRoot,
+        hasSignal: true,
+        session,
+        shell: false,
+        stdio: "inherit",
+      }],
+    });
+  }, 30_000);
+
   it("turns CLI termination into awaited owner-safe repeat cleanup", async () => {
     const root = await mkdtemp(join(tmpdir(), "onepix-m5a-repeat-signal-"));
     temporaryRoots.push(root);
