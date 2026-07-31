@@ -194,7 +194,14 @@ async function expectSecureLaunch(
     };
   });
   expect(sandbox).toEqual({
-    apiKeys: ["health", "resource", "settings", "task", "templates"],
+    apiKeys: [
+      "health",
+      "providers",
+      "resource",
+      "settings",
+      "task",
+      "templates",
+    ],
     electron: "undefined",
     ipcRenderer: "undefined",
     process: "undefined",
@@ -483,38 +490,70 @@ test("blocks hostile navigation and restores a later trusted document", async ({
   ).toBe(1);
 });
 
-test("persists settings and encrypted credentials without echo", async ({
+test("persists provider settings and encrypted credentials without echo", async ({
   electronApp,
   page,
   profilePath,
   runtimeLog,
 }) => {
   await expectSecureLaunch(electronApp, page);
-  const providerUrl = "https://persisted.onepix.invalid/v1";
+  const providerUrl = "https://persisted.onepix.invalid";
   const secret = "onepix-e2e-provider-secret-7f93c2";
 
   const directUpdate = await page.evaluate(
-    async ({ providerUrl: url, secret: apiKey }) =>
-      window.onePix.settings.update({ api_key: apiKey, provider_url: url }),
+    async ({ providerUrl: url, secret: apiKey }) => {
+      const profile = (await window.onePix.providers.list())[0];
+      if (profile === undefined) {
+        throw new Error("Provider profile is unavailable");
+      }
+      const credential = await window.onePix.providers.setCredential(
+        profile.profile_id,
+        apiKey,
+      );
+      const {
+        credential_configured: _credentialConfigured,
+        ...draft
+      } = profile;
+      const updated = await window.onePix.providers.upsert({
+        ...draft,
+        enabled: true,
+        origin: url,
+      });
+      return {
+        credential,
+        profiles: await window.onePix.providers.list(),
+        updated,
+      };
+    },
     { providerUrl, secret },
   );
-  expect(directUpdate).toEqual({
-    api_key_configured: true,
-    provider_url: providerUrl,
+  expect(directUpdate).toMatchObject({
+    credential: { credential_configured: true },
+    profiles: [{
+      credential_configured: true,
+      enabled: true,
+      origin: providerUrl,
+    }],
+    updated: {
+      credential_configured: true,
+      enabled: true,
+      origin: providerUrl,
+    },
   });
   expect(JSON.stringify(directUpdate)).not.toContain(secret);
 
-  await page.getByLabel("Provider URL").fill(providerUrl);
-  await page.getByLabel("API key").fill(secret);
-  await page.getByRole("button", { name: "Save settings" }).click();
-  await expect(page.getByText("Settings saved")).toBeVisible();
+  await page.reload({ waitUntil: "domcontentloaded" });
+  await expectSecureLaunch(electronApp, page);
+  await page.getByRole("button", { name: "OpenAI-compatible Text" }).click();
+  await expect(page.getByLabel("Base URL")).toHaveValue(providerUrl);
   await expect(page.getByLabel("API key")).toHaveValue("");
   expect(await page.locator("body").textContent()).not.toContain(secret);
-  const loaded = await page.evaluate(() => window.onePix.settings.get());
-  expect(loaded).toEqual({
-    api_key_configured: true,
-    provider_url: providerUrl,
-  });
+  const loaded = await page.evaluate(() => window.onePix.providers.list());
+  expect(loaded).toMatchObject([{
+    credential_configured: true,
+    enabled: true,
+    origin: providerUrl,
+  }]);
   expect(JSON.stringify(loaded)).not.toContain(secret);
 
   await electronApp.close();
@@ -544,10 +583,20 @@ test("persists settings and encrypted credentials without echo", async ({
     const relaunchedPage = await relaunched.firstWindow({ timeout: 10_000 });
     await expectSecureLaunch(relaunched, relaunchedPage);
     await expect.poll(() =>
-      relaunchedPage.evaluate(() => window.onePix.settings.get()),
+      relaunchedPage.evaluate(async () => {
+        const profile = (await window.onePix.providers.list())[0];
+        return profile === undefined
+          ? undefined
+          : {
+              credential_configured: profile.credential_configured,
+              enabled: profile.enabled,
+              origin: profile.origin,
+            };
+      }),
     ).toEqual({
-      api_key_configured: true,
-      provider_url: providerUrl,
+      credential_configured: true,
+      enabled: true,
+      origin: providerUrl,
     });
     expect(await relaunchedPage.locator("body").textContent()).not.toContain(secret);
   } finally {

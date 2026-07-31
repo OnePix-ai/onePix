@@ -262,6 +262,7 @@ test("runs Quick Create through the production desktop pipeline", async ({}, tes
     );
     expect(await page.evaluate(() => Object.keys(window.onePix).sort())).toEqual([
       "health",
+      "providers",
       "resource",
       "settings",
       "task",
@@ -305,9 +306,13 @@ test("runs Quick Create through the production desktop pipeline", async ({}, tes
     });
     const diagnostic = page.getByRole("alert");
     await expect(diagnostic).toHaveCount(1);
-    await expect(diagnostic).toContainText("Text generation failed");
+    await expect(diagnostic).toContainText(
+      "Text provider is temporarily unavailable",
+    );
     await page.waitForTimeout(100);
-    await expect(diagnostic).toContainText("Text generation failed");
+    await expect(diagnostic).toContainText(
+      "Text provider is temporarily unavailable",
+    );
     await page.getByRole("button", { name: "Resume task" }).click();
     await expect(page.locator(".task-status")).toHaveText(/^(?:resuming|running|completed)$/u);
     expect(await terminalStatus(page)).toBe("completed");
