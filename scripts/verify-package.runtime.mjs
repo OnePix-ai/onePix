@@ -4,7 +4,7 @@ import { createReadStream, readFileSync, statSync } from "node:fs";
 import {
   lstat,
   mkdtemp,
-  readdir,
+  opendir,
   readFile,
   readlink,
   realpath,
@@ -302,7 +302,7 @@ async function validatePackageResourceRoot(resourcesRoot, failures) {
     "templates",
     "third-party",
   ];
-  const entries = await readdir(resourcesRoot, { withFileTypes: true });
+  const entries = await readM5ABoundedPackageDirectory(resourcesRoot);
   const names = new Set(entries.map(({ name }) => name));
   for (const entry of entries) {
     if (!allowed.has(entry.name)) {
@@ -1767,26 +1767,56 @@ async function inspectFilesystem(root, packageRoot, failures, inspectText) {
   }
 }
 
-async function* walkFilesystemEntries(root, state = { entries: 0 }) {
-  let entries;
+export async function readM5ABoundedPackageDirectory(
+  root,
+  state = { entries: 0 },
+  dependencies = {},
+) {
+  if (
+    state === null ||
+    typeof state !== "object" ||
+    !Number.isSafeInteger(state.entries) ||
+    state.entries < 0 ||
+    state.entries > MAXIMUM_PACKAGE_ENTRIES
+  ) {
+    throw new TypeError("M5A package traversal state is invalid");
+  }
+  let directory;
   try {
-    entries = await readdir(root, { withFileTypes: true });
+    directory = await (dependencies.openDirectory ?? opendir)(root);
   } catch (error) {
     throw new Error(`Unable to inspect package root ${root}: ${errorMessage(error)}`);
   }
-  entries.sort((left, right) =>
-    Buffer.compare(Buffer.from(left.name), Buffer.from(right.name)));
-  for (const entry of entries) {
-    const entryPath = join(root, entry.name);
+  const entries = [];
+  for await (const entry of directory) {
     state.entries += 1;
     if (state.entries > MAXIMUM_PACKAGE_ENTRIES) {
       throw new Error("M5A package traversal exceeds entry limit");
     }
+    entries.push(entry);
+  }
+  entries.sort((left, right) =>
+    Buffer.compare(Buffer.from(left.name), Buffer.from(right.name)));
+  return entries;
+}
+
+async function* walkFilesystemEntries(
+  root,
+  state = { entries: 0 },
+  dependencies = {},
+) {
+  const entries = await readM5ABoundedPackageDirectory(
+    root,
+    state,
+    dependencies,
+  );
+  for (const entry of entries) {
+    const entryPath = join(root, entry.name);
     const metadata = await lstat(entryPath);
     if (metadata.isSymbolicLink()) {
       yield { path: entryPath, type: "symlink" };
     } else if (metadata.isDirectory()) {
-      yield* walkFilesystemEntries(entryPath, state);
+      yield* walkFilesystemEntries(entryPath, state, dependencies);
     } else if (metadata.isFile()) {
       yield { path: entryPath, type: "file" };
     } else {

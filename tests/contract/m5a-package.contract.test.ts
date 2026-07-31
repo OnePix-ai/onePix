@@ -27,6 +27,7 @@ const {
   assertNoProviderTestMaterial,
   createM5APackageEvidenceRecord,
   parseM5APackageEvidenceRecord,
+  readM5ABoundedPackageDirectory,
   runtimeTargetForContext,
   validateM5AExternalPackageFiles,
 } = packageVerifierModule;
@@ -290,6 +291,35 @@ describe("M5A production package contract", () => {
     } finally {
       await rm(packageRoot, { force: true, recursive: true });
     }
+  });
+
+  it("rejects a streamed package directory at max-plus-one before retaining overflow", async () => {
+    let yielded = 0;
+    let overflowNameReads = 0;
+    const overflowEntry = Object.defineProperty({}, "name", {
+      get() {
+        overflowNameReads += 1;
+        return "overflow";
+      },
+    });
+    const directory = {
+      async *[Symbol.asyncIterator]() {
+        for (let index = 0; index < 32_768; index += 1) {
+          yielded += 1;
+          yield { name: String(index) };
+        }
+        yielded += 1;
+        yield overflowEntry;
+      },
+    };
+
+    await expect(readM5ABoundedPackageDirectory(
+      "/package",
+      { entries: 0 },
+      { openDirectory: async () => directory },
+    )).rejects.toThrow("M5A package traversal exceeds entry limit");
+    expect(yielded).toBe(32_769);
+    expect(overflowNameReads).toBe(0);
   });
 
   it("fixes the governed provider source allowlist", () => {
