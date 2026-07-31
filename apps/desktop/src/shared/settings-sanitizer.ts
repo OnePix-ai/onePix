@@ -25,10 +25,11 @@ export { isSensitiveSettingKey };
 export function sanitizeProviderProfileForRenderer(
   profile: SafeProviderProfile,
 ): RendererProviderProfile {
-  const { credential_ref: credentialRef, ...safeFields } = profile;
+  const { credential_ref: credentialRef, endpoint, ...safeFields } = profile;
   return rendererProviderProfileSchema.parse({
     ...safeFields,
     credential_configured: credentialRef !== undefined,
+    endpoint,
   });
 }
 

@@ -10,7 +10,7 @@ const BODY = {
   defaults: {},
   profiles: [],
   revision: 1,
-  schema_version: 1,
+  schema_version: 2,
 } as const;
 
 describe("provider configuration snapshots", () => {
@@ -20,12 +20,12 @@ describe("provider configuration snapshots", () => {
       profiles: [...BODY.profiles],
       defaults: { ...BODY.defaults },
       revision: BODY.revision,
-      schema_version: 1,
+      schema_version: 2,
     });
 
     expect(first).toEqual(second);
     expect(first.snapshot_id).toBe(
-      "provider_snapshot_ef337d436abfb725b9b924ada0b592df5b4e9b5e61dd38cda1b8c6ef0cc593ea",
+      "provider_snapshot_2711b98f38e5e3d31ba0cf395af2d8bb2efebacd8cb1d871eca3b41558e186f6",
     );
     expect(first.snapshot_id).toMatch(/^provider_snapshot_[a-f0-9]{64}$/u);
   });

@@ -102,14 +102,14 @@ const providerProfileFields = {
   enabled: safeProviderProfileSchema.shape.enabled,
   limits: safeProviderProfileSchema.shape.limits,
   models: safeProviderProfileSchema.shape.models,
-  origin: safeProviderProfileSchema.shape.origin,
+  endpoint: safeProviderProfileSchema.shape.endpoint,
   provider_id: safeProviderProfileSchema.shape.provider_id,
-  proxy: safeProviderProfileSchema.shape.proxy,
 };
 
 function refineRendererProviderProfile(
   profile: {
     readonly adapter: { readonly id: string; readonly version: string };
+    readonly endpoint: { readonly kind: "https" | "comfyui-local" };
     readonly models: readonly {
       readonly adapter: { readonly id: string; readonly version: string };
       readonly provider_id: string;
@@ -145,7 +145,11 @@ export const rendererProviderProfileSchema = z.object({
   profile_id: providerProfileIdSchema,
 }).strict().superRefine((profile, context) => {
   refineRendererProviderProfile(profile, context);
-  if (profile.enabled && !profile.credential_configured) {
+  if (
+    profile.enabled &&
+    profile.endpoint.kind === "https" &&
+    !profile.credential_configured
+  ) {
     context.addIssue({
       code: "custom",
       message: "Enabled provider profiles require a configured credential",

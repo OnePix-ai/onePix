@@ -29,6 +29,31 @@ const exactHttpsOriginSchema = z.string().refine(
   "Expected an exact HTTPS origin",
 );
 
+function isExactLocalComfyUiOrigin(value: string): boolean {
+  try {
+    const url = new URL(value);
+    const port = Number(url.port);
+    return url.protocol === "http:" &&
+      url.hostname === "127.0.0.1" &&
+      url.username === "" &&
+      url.password === "" &&
+      url.pathname === "/" &&
+      url.search === "" &&
+      url.hash === "" &&
+      Number.isSafeInteger(port) &&
+      port >= 1 &&
+      port <= 65_535 &&
+      value === url.origin;
+  } catch {
+    return false;
+  }
+}
+
+const exactLocalComfyUiOriginSchema = z.string().refine(
+  isExactLocalComfyUiOrigin,
+  "Expected an exact local ComfyUI origin",
+);
+
 export const providerProfileIdSchema = z.string()
   .regex(/^provider_profile_[a-z0-9]{26}$/u);
 export type ProviderProfileId = z.infer<typeof providerProfileIdSchema>;
@@ -75,37 +100,66 @@ export const safeProviderProxySchema = z.object({
   origin: exactHttpsOriginSchema,
 }).strict();
 
+export type ProviderEndpoint =
+  | {
+      readonly kind: "https";
+      readonly origin: string;
+      readonly proxy: SafeProviderProxy | null;
+    }
+  | {
+      readonly kind: "comfyui-local";
+      readonly origin: string;
+      readonly progress: "http" | "websocket";
+      readonly proxy: null;
+    };
+
+export const providerEndpointSchema = z.discriminatedUnion("kind", [
+  z.object({
+    kind: z.literal("https"),
+    origin: exactHttpsOriginSchema,
+    proxy: safeProviderProxySchema.nullable(),
+  }).strict(),
+  z.object({
+    kind: z.literal("comfyui-local"),
+    origin: exactLocalComfyUiOriginSchema,
+    progress: z.enum(["http", "websocket"]),
+    proxy: z.null(),
+  }).strict(),
+]);
+
 export interface SafeProviderProfile {
   readonly adapter: AdapterIdentity;
   readonly credential_ref?: CredentialRef;
   readonly display_name: string;
+  readonly endpoint: ProviderEndpoint;
   readonly enabled: boolean;
   readonly limits: ProviderExecutionLimits;
   readonly models: readonly ModelDescriptor[];
-  readonly origin: string;
   readonly profile_id: ProviderProfileId;
   readonly provider_id: string;
-  readonly proxy: SafeProviderProxy | null;
 }
 
 const safeProviderProfileObjectSchema = z.object({
   adapter: adapterIdentitySchema,
   credential_ref: credentialRefSchema.optional(),
   display_name: displayNameSchema,
+  endpoint: providerEndpointSchema,
   enabled: z.boolean(),
   limits: providerExecutionLimitsSchema,
   models: z.array(modelDescriptorSchema).min(1),
-  origin: exactHttpsOriginSchema,
   profile_id: providerProfileIdSchema,
   provider_id: providerIdSchema,
-  proxy: safeProviderProxySchema.nullable(),
 }).strict();
 
 function refineSafeProviderProfile(
   profile: Omit<z.infer<typeof safeProviderProfileObjectSchema>, "profile_id">,
   context: z.RefinementCtx,
 ): void {
-  if (profile.enabled && profile.credential_ref === undefined) {
+  if (
+    profile.enabled &&
+    profile.endpoint.kind === "https" &&
+    profile.credential_ref === undefined
+  ) {
     context.addIssue({
       code: z.ZodIssueCode.custom,
       message: "Enabled provider profiles require a credential reference",
@@ -164,7 +218,7 @@ export interface ProviderConfigSnapshotBody {
   readonly defaults: ProviderCapabilityDefaults;
   readonly profiles: readonly SafeProviderProfile[];
   readonly revision: number;
-  readonly schema_version: 1;
+  readonly schema_version: 2;
 }
 
 function validateDefault(
@@ -196,7 +250,7 @@ export const providerConfigSnapshotBodySchema = z.object({
   defaults: providerCapabilityDefaultsSchema,
   profiles: z.array(safeProviderProfileSchema),
   revision: z.number().int().safe().nonnegative(),
-  schema_version: z.literal(1),
+  schema_version: z.literal(2),
 }).strict().superRefine((snapshot, context) => {
   const profileIds = new Set<string>();
   for (const [index, profile] of snapshot.profiles.entries()) {
@@ -224,3 +278,75 @@ export interface ProviderConfigSnapshot extends ProviderConfigSnapshotBody {
 export const providerConfigSnapshotSchema = providerConfigSnapshotBodySchema.extend({
   snapshot_id: providerSnapshotIdSchema,
 });
+
+const legacySafeProviderProfileSchema = z.object({
+  adapter: adapterIdentitySchema,
+  credential_ref: credentialRefSchema.optional(),
+  display_name: displayNameSchema,
+  enabled: z.boolean(),
+  limits: providerExecutionLimitsSchema,
+  models: z.array(modelDescriptorSchema).min(1),
+  origin: exactHttpsOriginSchema,
+  profile_id: providerProfileIdSchema,
+  provider_id: providerIdSchema,
+  proxy: safeProviderProxySchema.nullable(),
+}).strict().superRefine((profile, context) => {
+  if (profile.enabled && profile.credential_ref === undefined) {
+    context.addIssue({
+      code: z.ZodIssueCode.custom,
+      message: "Enabled provider profiles require a credential reference",
+      path: ["credential_ref"],
+    });
+  }
+  for (const [index, model] of profile.models.entries()) {
+    if (model.provider_id !== profile.provider_id) {
+      context.addIssue({
+        code: z.ZodIssueCode.custom,
+        message: "Model provider ID must match its profile",
+        path: ["models", index, "provider_id"],
+      });
+    }
+    if (model.adapter.id !== profile.adapter.id || model.adapter.version !== profile.adapter.version) {
+      context.addIssue({
+        code: z.ZodIssueCode.custom,
+        message: "Model adapter must match its profile",
+        path: ["models", index, "adapter"],
+      });
+    }
+  }
+});
+
+const legacyProviderConfigSnapshotBodySchema = z.object({
+  defaults: providerCapabilityDefaultsSchema,
+  profiles: z.array(legacySafeProviderProfileSchema),
+  revision: z.number().int().safe().nonnegative(),
+  schema_version: z.literal(1),
+}).strict().superRefine((snapshot, context) => {
+  const profileIds = new Set<string>();
+  for (const [index, profile] of snapshot.profiles.entries()) {
+    if (profileIds.has(profile.profile_id)) {
+      context.addIssue({
+        code: z.ZodIssueCode.custom,
+        message: "Provider profile IDs must be unique within a snapshot",
+        path: ["profiles", index, "profile_id"],
+      });
+    }
+    profileIds.add(profile.profile_id);
+  }
+});
+
+export function migrateProviderSnapshotBody(value: unknown): ProviderConfigSnapshotBody {
+  const canonical = providerConfigSnapshotBodySchema.safeParse(value);
+  if (canonical.success) return canonical.data as ProviderConfigSnapshotBody;
+
+  const legacy = legacyProviderConfigSnapshotBodySchema.parse(value);
+  return providerConfigSnapshotBodySchema.parse({
+    defaults: legacy.defaults,
+    profiles: legacy.profiles.map(({ origin, proxy, ...profile }) => ({
+      ...profile,
+      endpoint: { kind: "https", origin, proxy },
+    })),
+    revision: legacy.revision,
+    schema_version: 2,
+  }) as ProviderConfigSnapshotBody;
+}

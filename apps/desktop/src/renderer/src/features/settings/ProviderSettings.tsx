@@ -34,8 +34,8 @@ function editableProvider(profile: RendererProviderProfile): EditableProvider {
   return {
     concurrency: String(profile.limits.concurrency),
     modelId: model.model_id,
-    origin: profile.origin,
-    proxyOrigin: profile.proxy?.origin ?? "",
+    origin: profile.endpoint.origin,
+    proxyOrigin: profile.endpoint.kind === "https" ? profile.endpoint.proxy?.origin ?? "" : "",
     supportsJson: model.output_modalities.includes("json"),
     timeoutMs: String(profile.limits.total_timeout_ms),
   };
@@ -114,12 +114,15 @@ function providerDraft(
       },
       ...profile.models.slice(1),
     ],
-    origin: editable.origin,
+    endpoint: {
+      kind: "https",
+      origin: editable.origin,
+      proxy: editable.proxyOrigin.length === 0
+        ? null
+        : { origin: editable.proxyOrigin },
+    },
     profile_id: profile.profile_id,
     provider_id: profile.provider_id,
-    proxy: editable.proxyOrigin.length === 0
-      ? null
-      : { origin: editable.proxyOrigin },
   };
 }
 

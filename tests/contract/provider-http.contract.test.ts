@@ -78,10 +78,9 @@ function profileFor(
       ...overrides,
     },
     models: [MODEL],
-    origin,
+    endpoint: { kind: "https", origin, proxy: null },
     profile_id: "provider_profile_01j00000000000000000000000",
     provider_id: MODEL.provider_id,
-    proxy: null,
   } as SafeProviderProfile;
 }
 

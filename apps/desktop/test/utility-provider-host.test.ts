@@ -63,13 +63,12 @@ function snapshot(revision: number, modelId = `fixture-text-${revision}`): Provi
         verified: true,
         version: "2026-07-29",
       }],
-      origin: "https://fixture.example",
+      endpoint: { kind: "https", origin: "https://fixture.example", proxy: null },
       profile_id: PROFILE_ID,
       provider_id: "fixture-provider",
-      proxy: null,
     }],
     revision,
-    schema_version: 1,
+    schema_version: 2,
   });
 }
 

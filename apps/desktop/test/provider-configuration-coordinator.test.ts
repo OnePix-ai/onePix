@@ -40,10 +40,9 @@ const PROFILE: SafeProviderProfile = {
     verified: true,
     version: "2025-04-14",
   }],
-  origin: "https://api.openai.com",
+  endpoint: { kind: "https", origin: "https://api.openai.com", proxy: null },
   profile_id: PROFILE_ID,
   provider_id: "openai-compatible",
-  proxy: null,
 };
 
 const DRAFT: ProviderProfileDraft = { ...PROFILE };
@@ -58,7 +57,7 @@ function snapshot(
     },
     profiles: [profile],
     revision: snapshotId === OLD_SNAPSHOT_ID ? 1 : 2,
-    schema_version: 1,
+    schema_version: 2,
     snapshot_id: snapshotId,
   };
 }

@@ -517,7 +517,7 @@ test("persists provider settings and encrypted credentials without echo", async 
       const updated = await window.onePix.providers.upsert({
         ...draft,
         enabled: true,
-        origin: url,
+        endpoint: { kind: "https", origin: url, proxy: null },
       });
       return {
         credential,
@@ -532,12 +532,12 @@ test("persists provider settings and encrypted credentials without echo", async 
     profiles: [{
       credential_configured: true,
       enabled: true,
-      origin: providerUrl,
+      endpoint: { origin: providerUrl },
     }],
     updated: {
       credential_configured: true,
       enabled: true,
-      origin: providerUrl,
+      endpoint: { origin: providerUrl },
     },
   });
   expect(JSON.stringify(directUpdate)).not.toContain(secret);
@@ -552,7 +552,7 @@ test("persists provider settings and encrypted credentials without echo", async 
   expect(loaded).toMatchObject([{
     credential_configured: true,
     enabled: true,
-    origin: providerUrl,
+    endpoint: { origin: providerUrl },
   }]);
   expect(JSON.stringify(loaded)).not.toContain(secret);
 
@@ -590,7 +590,7 @@ test("persists provider settings and encrypted credentials without echo", async 
           : {
               credential_configured: profile.credential_configured,
               enabled: profile.enabled,
-              origin: profile.origin,
+              origin: profile.endpoint.origin,
             };
       }),
     ).toEqual({

@@ -77,10 +77,9 @@ const PROVIDER_PROFILE = {
     verified: true,
     version: "2025-04-14",
   }],
-  origin: "https://api.openai.com",
+  endpoint: { kind: "https" as const, origin: "https://api.openai.com", proxy: null },
   profile_id: PROVIDER_PROFILE_ID,
   provider_id: "openai-compatible",
-  proxy: null,
 };
 const PROVIDER_DRAFT = (({ credential_configured: _, ...draft }) => draft)(
   PROVIDER_PROFILE,

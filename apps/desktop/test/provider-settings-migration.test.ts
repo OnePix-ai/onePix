@@ -68,28 +68,27 @@ const STARTER_PROFILE: SafeProviderProfile = {
       version: "2025-04-14",
     },
   ],
-  origin: "https://starter.example",
+  endpoint: { kind: "https", origin: "https://starter.example", proxy: null },
   profile_id: PROFILE_ID,
   provider_id: "openai-compatible",
-  proxy: null,
 };
 const INITIAL_SNAPSHOT = createProviderConfigSnapshot({
   defaults: {},
   profiles: [STARTER_PROFILE],
   revision: 0,
-  schema_version: 1,
+  schema_version: 2,
 });
 const MIGRATED_PROFILE: SafeProviderProfile = {
   ...STARTER_PROFILE,
   credential_ref:
     "credential_01j00000000000000000000000" as CredentialRef,
-  origin: "https://legacy.example",
+  endpoint: { kind: "https", origin: "https://legacy.example", proxy: null },
 };
 const MIGRATED_SNAPSHOT = createProviderConfigSnapshot({
   defaults: {},
   profiles: [MIGRATED_PROFILE],
   revision: 1,
-  schema_version: 1,
+  schema_version: 2,
 });
 
 class FakeSafeStorage implements SafeStorageAdapter {
@@ -238,7 +237,7 @@ describe("migrateLegacyProviderSettings", () => {
     const prepared = await providers.prepareUpsert({
       ...starter,
       display_name: "Legacy target",
-      origin: "https://legacy.example",
+      endpoint: { kind: "https", origin: "https://legacy.example", proxy: null },
       profile_id: OTHER_PROFILE_ID,
     });
     await providers.commitPrepared(prepared.prepared_settings_id);
@@ -255,7 +254,7 @@ describe("migrateLegacyProviderSettings", () => {
     const [profile] = fixture.providers.current().profiles;
     expect(profile).toMatchObject({
       enabled: false,
-      origin: "https://legacy.example",
+      endpoint: { kind: "https", origin: "https://legacy.example", proxy: null },
       profile_id: PROFILE_ID,
       provider_id: "openai-compatible",
     });
@@ -334,7 +333,7 @@ describe("migrateLegacyProviderSettings", () => {
           expect(value).toMatchObject({
             credential_ref: candidateRef,
             enabled: false,
-            origin: "https://legacy.example",
+            endpoint: { kind: "https", origin: "https://legacy.example", proxy: null },
           });
           return {
             prepared_settings_id: "prepared_provider_settings_1",

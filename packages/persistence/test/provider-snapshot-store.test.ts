@@ -27,7 +27,7 @@ const SNAPSHOT = createProviderConfigSnapshot({
   defaults: {},
   profiles: [],
   revision: 1,
-  schema_version: 1,
+  schema_version: 2,
 });
 const SNAPSHOT_FILE = "provider-snapshot.json";
 

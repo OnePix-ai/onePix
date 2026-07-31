@@ -85,13 +85,12 @@ function snapshot(
         total_timeout_ms: 1_000,
       },
       models: [entry],
-      origin: `https://${entry.provider_id}.example`,
+      endpoint: { kind: "https", origin: `https://${entry.provider_id}.example`, proxy: null },
       profile_id: `provider_profile_01j0000000000000000000000${index}`,
       provider_id: entry.provider_id,
-      proxy: null,
     })),
     revision,
-    schema_version: 1,
+    schema_version: 2,
   });
 }
 

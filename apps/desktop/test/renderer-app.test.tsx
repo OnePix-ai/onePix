@@ -117,10 +117,9 @@ const PROVIDER_PROFILE: RendererProviderProfile = {
     verified: false,
     version: "2025-04-14",
   }],
-  origin: "https://api.openai.com",
+  endpoint: { kind: "https", origin: "https://api.openai.com", proxy: null },
   profile_id: "provider_profile_01j00000000000000000000000",
   provider_id: "openai-compatible",
-  proxy: null,
 };
 const CONFIGURED_PROVIDER_PROFILE: RendererProviderProfile = {
   ...PROVIDER_PROFILE,
@@ -709,10 +708,9 @@ describe("Standard Quick Create", () => {
         concurrency: 3,
         total_timeout_ms: 90_000,
       },
-      origin: "https://api.openai.com",
+      endpoint: { kind: "https", origin: "https://api.openai.com", proxy: { origin: "https://proxy.example" } },
       profile_id: PROVIDER_PROFILE.profile_id,
       provider_id: PROVIDER_PROFILE.provider_id,
-      proxy: { origin: "https://proxy.example" },
     });
     expect(savedDraft.models).toEqual([{
       ...PROVIDER_PROFILE.models[0],

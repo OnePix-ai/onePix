@@ -513,7 +513,7 @@ function providerLease(revision: number, title: string): {
     defaults: {},
     profiles: [],
     revision,
-    schema_version: 1,
+    schema_version: 2,
   });
   const selection = {
     model_id: `text-${revision}`,

@@ -1,5 +1,6 @@
 import {
   providerConfigSnapshotBodySchema,
+  migrateProviderSnapshotBody,
   providerProfileDraftSchema,
   providerProfileIdSchema,
   type CredentialRef,
@@ -92,9 +93,7 @@ implements PersistentProviderSettingsServiceContract {
         const parsed: unknown = JSON.parse(
           new TextDecoder("utf-8", { fatal: true }).decode(encoded),
         );
-        const body = providerConfigSnapshotBodySchema.parse(
-          parsed,
-        ) as ProviderConfigSnapshotBody;
+        const body = migrateProviderSnapshotBody(parsed);
         return new PersistentProviderSettingsService(
           options,
           deepFreeze(options.createSnapshot(body)),
@@ -111,7 +110,7 @@ implements PersistentProviderSettingsServiceContract {
         defaults: {},
         profiles: [createStarterProfile(profileId)],
         revision: 0,
-        schema_version: 1,
+        schema_version: 2,
       }));
       await options.file.writeAtomic(encodeSnapshotBody(starter));
     } catch {
@@ -195,7 +194,7 @@ implements PersistentProviderSettingsServiceContract {
         defaults: updateDefaults(this.#current.defaults, profile),
         profiles,
         revision: this.#current.revision + 1,
-        schema_version: 1,
+        schema_version: 2,
       }));
       const canonicalProfile = snapshot.profiles.find(
         (candidate) => candidate.profile_id === profile.profile_id,
@@ -298,10 +297,13 @@ function createStarterProfile(
         version: "2025-04-14",
       },
     ],
-    origin: "https://api.openai.com",
+    endpoint: {
+      kind: "https",
+      origin: "https://api.openai.com",
+      proxy: null,
+    },
     profile_id: profileId,
     provider_id: "openai-compatible",
-    proxy: null,
   };
 }
 
@@ -344,7 +346,7 @@ function snapshotBody(
     defaults: snapshot.defaults,
     profiles: snapshot.profiles,
     revision: snapshot.revision,
-    schema_version: 1,
+    schema_version: 2,
   };
 }
 

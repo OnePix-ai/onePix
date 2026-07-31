@@ -300,10 +300,9 @@ const PROVIDER_PROFILE = {
     verified: true,
     version: "2025-04-14",
   }],
-  origin: "https://api.openai.com",
+  endpoint: { kind: "https" as const, origin: "https://api.openai.com", proxy: null },
   profile_id: PROVIDER_PROFILE_ID,
   provider_id: "openai-compatible",
-  proxy: null,
 };
 const PROVIDER_RENDERER_PROFILE = {
   ...PROVIDER_PROFILE,
@@ -516,7 +515,7 @@ function createHarness(options: { ready?: boolean } = {}) {
         },
         profiles: [currentProviderProfile],
         revision: 1,
-        schema_version: 1 as const,
+        schema_version: 2 as const,
         snapshot_id: `provider_snapshot_${"a".repeat(64)}` as const,
       }),
       list: () => [currentProviderProfile],

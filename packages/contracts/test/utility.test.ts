@@ -13,7 +13,7 @@ const SNAPSHOT = createProviderConfigSnapshot({
   defaults: {},
   profiles: [],
   revision: 1,
-  schema_version: 1,
+  schema_version: 2,
 });
 const ENVELOPE = {
   request_id: "provider_request_01j00000000000000000000000",

@@ -235,7 +235,10 @@ export class OpenAiCompatibleTextAdapter implements TextGenerationPort {
     ProviderHttpRequest,
     "authorization" | "limits" | "origin" | "proxy"
   > {
-    if (this.#profile.credential_ref === undefined) {
+    if (
+      this.#profile.endpoint.kind !== "https" ||
+      this.#profile.credential_ref === undefined
+    ) {
       throw this.#failure(
         "CONFIG_INVALID",
         correlationId,
@@ -271,8 +274,8 @@ export class OpenAiCompatibleTextAdapter implements TextGenerationPort {
         idle_timeout_ms: Math.min(this.#profile.limits.idle_timeout_ms, remainingMs),
         total_timeout_ms: remainingMs,
       },
-      origin: this.#profile.origin,
-      proxy: this.#profile.proxy,
+      origin: this.#profile.endpoint.origin,
+      proxy: this.#profile.endpoint.proxy,
     };
   }
 

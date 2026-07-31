@@ -50,10 +50,9 @@ const PROFILE: SafeProviderProfile = {
     total_timeout_ms: 1_000,
   },
   models: [MODEL],
-  origin: "https://fixture.invalid",
+  endpoint: { kind: "https", origin: "https://fixture.invalid", proxy: null },
   profile_id: "provider_profile_01j00000000000000000000000",
   provider_id: "fixture-provider",
-  proxy: null,
 };
 const TEXT_REQUEST: TextGenerationRequest = {
   correlation_id: "correlation_01j00000000000000000000000",
@@ -237,7 +236,7 @@ describe("OpenAI-compatible Text mapping", () => {
       headers: { accept: "application/json", "content-type": "application/json" },
       method: "POST",
       operation: "non-idempotent-submit",
-      origin: PROFILE.origin,
+      origin: PROFILE.endpoint.origin,
       path: "/v1/chat/completions",
       proxy: null,
     });
@@ -450,7 +449,7 @@ describe("strict Chat Completions output", () => {
   it("does not expose duplicate keys, prompt, body, URL, path, or parser text", async () => {
     const sensitive = [
       TEXT_REQUEST.prompt,
-      PROFILE.origin,
+      PROFILE.endpoint.origin,
       "/Users/private/provider.json",
       "https://signed.invalid/file?X-Amz-Signature=secret",
       "upstream-secret-value",
@@ -762,7 +761,7 @@ describe("registration and models probe", () => {
       snapshot_id: SNAPSHOT_ID,
     });
 
-    (mutable as { origin: string }).origin = "https://mutated.invalid";
+    (mutable.endpoint as { origin: string }).origin = "https://mutated.invalid";
     (mutable as { credential_ref?: string }).credential_ref = "credential_01j99999999999999999999999";
     (mutable.limits as { concurrency: number }).concurrency = 99;
     (mutable.models[0] as { model_id: string }).model_id = "mutated-model";
@@ -777,12 +776,12 @@ describe("registration and models probe", () => {
     expect(http.requests[0]).toMatchObject({
       authorization: { credential_ref: original.credential_ref },
       limits: { total_timeout_ms: original.limits.total_timeout_ms },
-      origin: original.origin,
+      origin: original.endpoint.origin,
     });
   });
 
   it.each([
-    ["origin", { ...PROFILE, origin: "https://different.invalid" }],
+    ["origin", { ...PROFILE, endpoint: { ...PROFILE.endpoint, origin: "https://different.invalid" } }],
     ["credential", { ...PROFILE, credential_ref: "credential_01j99999999999999999999999" }],
     ["limits", { ...PROFILE, limits: { ...PROFILE.limits, concurrency: 2 } }],
   ] as const)("rejects a mismatched Registry operational profile: %s", (_name, operationalProfile) => {
@@ -816,7 +815,7 @@ describe("registration and models probe", () => {
       defaults: { text: TEXT_REQUEST.selection },
       profiles: [PROFILE],
       revision: 1,
-      schema_version: 1,
+      schema_version: 2,
     });
     const registry = new ImmutableProviderRegistrySnapshot({
       concurrency,

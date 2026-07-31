@@ -85,10 +85,9 @@ export async function runLiveTextSmoke(
       total_timeout_ms: 20_000,
     },
     models: [model],
-    origin: environment.origin,
+    endpoint: { kind: "https", origin: environment.origin, proxy: null },
     profile_id: "provider_profile_01j00000000000000000000000",
     provider_id: model.provider_id,
-    proxy: null,
   };
   const credentialResolver: CredentialResolverPort = {
     async resolve() {

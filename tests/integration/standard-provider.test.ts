@@ -255,13 +255,12 @@ function snapshot(
         verified: true,
         version: "2026-07-29",
       }],
-      origin,
+      endpoint: { kind: "https", origin, proxy: null },
       profile_id: profileId,
       provider_id: "fixture-provider",
-      proxy: null,
     }],
     revision,
-    schema_version: 1,
+    schema_version: 2,
   });
 }
 
@@ -269,7 +268,7 @@ const snapshotWithoutCapability = createProviderConfigSnapshot({
   defaults: {},
   profiles: [],
   revision: 103,
-  schema_version: 1,
+  schema_version: 2,
 });
 
 function taskRun(taskId: TaskId) {

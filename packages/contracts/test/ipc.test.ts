@@ -201,10 +201,13 @@ describe("ipcContract", () => {
       verified: true,
       version: "2025-04-14",
     }],
-    origin: "https://api.openai.com",
+    endpoint: {
+      kind: "https",
+      origin: "https://api.openai.com",
+      proxy: null,
+    },
     profile_id: "provider_profile_01j00000000000000000000000",
     provider_id: "openai-compatible",
-    proxy: null,
   } as const;
   const providerDraft = (({ credential_configured: _, ...draft }) => draft)(
     providerProfile,
@@ -353,11 +356,11 @@ describe("ipcContract", () => {
       },
       {
         schema: ipcContract[ipcChannels.providerUpsert].request,
-        value: { profile: { ...providerDraft, origin: "https://user:pass@example.com" } },
+      value: { profile: { ...providerDraft, origin: "https://user:pass@example.com" } },
       },
       {
         schema: ipcContract[ipcChannels.providerUpsert].request,
-        value: { profile: { ...providerDraft, origin: "https://example.com/v1" } },
+      value: { profile: { ...providerDraft, origin: "https://example.com/v1" } },
       },
       {
         schema: ipcContract[ipcChannels.providerUpsert].request,

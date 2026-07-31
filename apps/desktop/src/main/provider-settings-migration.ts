@@ -89,7 +89,7 @@ export async function migrateLegacyProviderSettings(
       profile.provider_id === PROVIDER_ID &&
       profile.profile_id === target.profile_id &&
       (legacySecret === undefined || profile.credential_ref !== undefined) &&
-      (legacyOrigin === undefined || profile.origin === legacyOrigin)
+      (legacyOrigin === undefined || profile.endpoint.origin === legacyOrigin)
     );
 
     if (durableMigration === undefined) {
@@ -104,7 +104,12 @@ export async function migrateLegacyProviderSettings(
       const draft: ProviderProfileDraft = {
         ...target,
         enabled: false,
-        origin: legacyOrigin ?? target.origin,
+        endpoint: target.endpoint.kind === "https"
+          ? {
+              ...target.endpoint,
+              origin: legacyOrigin ?? target.endpoint.origin,
+            }
+          : target.endpoint,
         ...(credentialRef === undefined
           ? {}
           : { credential_ref: credentialRef }),
@@ -145,7 +150,7 @@ function selectTargetProfile(
     ? undefined
     : snapshot.profiles.find((profile) =>
       profile.provider_id === PROVIDER_ID &&
-      profile.origin === legacyOrigin
+      profile.endpoint.origin === legacyOrigin
     );
   const target = exact ?? snapshot.profiles.find(
     (profile) => profile.provider_id === PROVIDER_ID,

@@ -101,10 +101,9 @@ describe("PersistentProviderSettingsService", () => {
       enabled: true,
       limits: LIMITS,
       models: [MODEL],
-      origin: "https://api.example",
+      endpoint: { kind: "https", origin: "https://api.example", proxy: null },
       profile_id: PROFILE_ID,
       provider_id: "openai-compatible",
-      proxy: null,
       ...overrides,
     };
   }
@@ -141,7 +140,7 @@ describe("PersistentProviderSettingsService", () => {
         },
       ],
       revision: 0,
-      schema_version: 1,
+      schema_version: 2,
     });
     expect(service.current().profiles[0]).not.toHaveProperty("credential_ref");
     expect(credentials.checks).toEqual([]);
@@ -150,6 +149,46 @@ describe("PersistentProviderSettingsService", () => {
     ) as ProviderConfigSnapshotBody;
     expect(persisted).not.toHaveProperty("snapshot_id");
     expect(persisted.defaults).toEqual({});
+  });
+
+  it("loads a v1 body losslessly and writes canonical v2 only after a prepared commit", async () => {
+    const file = createAtomicFileAdapter(root, "providers.json");
+    const v1Body = {
+      defaults: {},
+      profiles: [{
+        adapter: { id: "openai-compatible", version: "1.0.0" },
+        display_name: "Migrated Text",
+        enabled: false,
+        limits: LIMITS,
+        models: [MODEL],
+        origin: "https://api.example",
+        profile_id: PROFILE_ID,
+        provider_id: "openai-compatible",
+        proxy: null,
+      }],
+      revision: 7,
+      schema_version: 1,
+    };
+    await file.writeAtomic(new TextEncoder().encode(JSON.stringify(v1Body)));
+
+    const service = await createService(new CredentialIndex(), file);
+
+    expect(service.current()).toMatchObject({
+      profiles: [{ endpoint: { kind: "https", origin: "https://api.example", proxy: null } }],
+      revision: 7,
+      schema_version: 2,
+    });
+    expect(JSON.parse(await readFile(join(root, "providers.json"), "utf8"))).toEqual(v1Body);
+
+    const prepared = await service.prepareUpsert({
+      ...service.current().profiles[0]!,
+      display_name: "Migrated Text v2",
+    });
+    await service.commitPrepared(prepared.prepared_settings_id);
+
+    expect(JSON.parse(await readFile(join(root, "providers.json"), "utf8"))).toMatchObject({
+      schema_version: 2,
+    });
   });
 
   it("prepares a canonical monotonic snapshot without persisting or publishing it", async () => {
@@ -175,7 +214,7 @@ describe("PersistentProviderSettingsService", () => {
         },
         profiles: [prepared.profile],
         revision: 1,
-        schema_version: 1,
+        schema_version: 2,
       }),
     );
   });
@@ -397,12 +436,12 @@ describe("PersistentProviderSettingsService", () => {
       "https://api.example/#hash",
     ]) {
       await expect(
-        service.prepareUpsert(draft({ origin })),
+        service.prepareUpsert(draft({ endpoint: { kind: "https", origin, proxy: null } })),
       ).rejects.toMatchObject({ code: "CONFIG_INVALID" });
     }
     await expect(
       service.prepareUpsert(
-        draft({ proxy: { origin: "https://user:pass@proxy.example" } }),
+        draft({ endpoint: { kind: "https", origin: "https://api.example", proxy: { origin: "https://user:pass@proxy.example" } } }),
       ),
     ).rejects.toMatchObject({ code: "CONFIG_INVALID" });
     await expect(
