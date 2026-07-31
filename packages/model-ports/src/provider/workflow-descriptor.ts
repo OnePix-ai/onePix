@@ -51,3 +51,20 @@ export const workflowDescriptorSchema = z.object({
     });
   }
 });
+
+export const workflowAvailabilitySchema = z.enum([
+  "mapping-required",
+  "ready",
+  "unsupported-output",
+]);
+export type WorkflowAvailability = z.infer<typeof workflowAvailabilitySchema>;
+
+export interface WorkflowCatalogEntry {
+  readonly availability: WorkflowAvailability;
+  readonly descriptor: WorkflowDescriptor;
+}
+
+export const workflowCatalogEntrySchema = z.object({
+  availability: workflowAvailabilitySchema,
+  descriptor: workflowDescriptorSchema,
+}).strict();

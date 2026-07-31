@@ -19,7 +19,11 @@ export {
 } from "./descriptor.js";
 export {
   workflowDescriptorSchema,
+  workflowAvailabilitySchema,
+  workflowCatalogEntrySchema,
   workflowIdSchema,
+  type WorkflowAvailability,
+  type WorkflowCatalogEntry,
   type WorkflowDescriptor,
 } from "./workflow-descriptor.js";
 export {

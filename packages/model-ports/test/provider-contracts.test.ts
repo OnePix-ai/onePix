@@ -11,6 +11,7 @@ import {
   providerFailureSchema,
   ProviderOperationError,
   safeProviderProfileSchema,
+  workflowIdSchema,
   workflowDescriptorSchema,
 } from "@onepix/model-ports";
 
@@ -222,6 +223,11 @@ describe("provider contracts", () => {
       version: "1.0.0",
       workflow_id: "image-flux",
     })).toThrow();
+  });
+
+  it("keeps onePix workflow identities stable and free of remote numeric IDs", () => {
+    expect(workflowIdSchema.parse("image-flux")).toBe("image-flux");
+    expect(() => workflowIdSchema.parse("123456")).toThrow();
   });
 
   it("rejects duplicate workflow capabilities", () => {
