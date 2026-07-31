@@ -1,20 +1,17 @@
 import type {
-  CredentialPurpose,
-  CredentialRef,
+  CredentialRequest,
   ProviderExecutionLimits,
   SafeProviderProxy,
+  StrictJsonRecord,
 } from "@onepix/model-ports";
 
 import type { ProviderOperationSemantics } from "../core/operation.js";
 
 export interface ProviderHttpRequest {
-  readonly authorization?: {
-    readonly credential_ref: CredentialRef;
-    readonly purpose: CredentialPurpose;
-    readonly scheme: "bearer";
-  };
   readonly body?: Uint8Array;
+  readonly credential?: CredentialRequest;
   readonly headers: Readonly<Record<string, string>>;
+  readonly json?: StrictJsonRecord;
   readonly limits: ProviderHttpLimits;
   readonly method: "GET" | "POST";
   readonly operation: ProviderOperationSemantics;

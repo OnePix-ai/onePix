@@ -233,7 +233,7 @@ export class OpenAiCompatibleTextAdapter implements TextGenerationPort {
     modelId: string,
   ): Pick<
     ProviderHttpRequest,
-    "authorization" | "limits" | "origin" | "proxy"
+    "credential" | "limits" | "origin" | "proxy"
   > {
     if (
       this.#profile.endpoint.kind !== "https" ||
@@ -258,15 +258,15 @@ export class OpenAiCompatibleTextAdapter implements TextGenerationPort {
       );
     }
     return {
-      authorization: {
+      credential: {
         credential_ref: this.#profile.credential_ref,
+        placements: [{ kind: "bearer" }],
         purpose: {
           authorization: "bearer",
           kind: "provider-http",
           profile_id: this.#profile.profile_id,
           provider_id: this.#profile.provider_id,
         },
-        scheme: "bearer",
       },
       limits: {
         connect_timeout_ms: Math.min(this.#profile.limits.connect_timeout_ms, remainingMs),

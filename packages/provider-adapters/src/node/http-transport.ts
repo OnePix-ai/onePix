@@ -2,6 +2,7 @@ import type { LookupFunction } from "node:net";
 
 import {
   ProviderOperationError,
+  strictJsonRecordSchema,
   type CredentialResolverPort,
 } from "@onepix/model-ports";
 import {
@@ -13,6 +14,7 @@ import {
 } from "undici";
 
 import { createProviderFailure } from "../core/failure.js";
+import { canonicalProviderJson } from "../core/canonical-json.js";
 import type {
   AuthorizedOrigin,
   ProviderHttpRequest,
@@ -76,19 +78,26 @@ export class ProviderHttpTransport {
 
     try {
       const route = await this.#authorizeRoute(snapshot, scope.signal);
-      const send = (bearerSecret?: Uint8Array) =>
-        this.#send(snapshot, route, scope.signal, bearerSecret);
+      const send = (secret?: Uint8Array) =>
+        this.#send(snapshot, route, scope.signal, secret);
       let result: ProviderHttpResponse;
-      if (snapshot.authorization === undefined) {
+      if (snapshot.credential === undefined) {
         result = await send();
       } else {
         const lease = await resolveCredentialLease(
           this.#credentialResolver,
-          snapshot.authorization,
+          snapshot.credential,
           scope.signal,
         );
         if (scope.signal.aborted) throw new RequestAbortedError();
-        result = await lease.use((secret) => send(secret));
+        result = await lease.use(async (secret) => {
+          const body = encodedCredentialJson(snapshot, secret);
+          try {
+            return await this.#send(snapshot, route, scope.signal, secret, body);
+          } finally {
+            body?.fill(0);
+          }
+        });
       }
       throwIfStopped(scope);
       return result;
@@ -103,7 +112,8 @@ export class ProviderHttpTransport {
     input: ProviderHttpRequest,
     initialRoute: AuthorizedRoute,
     signal: AbortSignal,
-    bearerSecret?: Uint8Array,
+    secret?: Uint8Array,
+    credentialBody?: Uint8Array,
   ): Promise<ProviderHttpResponse> {
     let redirectCount = 0;
     let route = initialRoute;
@@ -118,11 +128,13 @@ export class ProviderHttpTransport {
       let redirected = false;
 
       try {
-        const headers = bearerSecret === undefined
+        const headers = secret === undefined || !hasBearerPlacement(input.credential)
           ? input.headers
-          : headersWithBearer(input.headers, bearerSecret);
+          : headersWithBearer(input.headers, secret);
         const requestOptions = {
-          ...(input.body === undefined ? {} : { body: input.body }),
+          ...((credentialBody ?? input.body) === undefined
+            ? {}
+            : { body: credentialBody ?? input.body }),
           bodyTimeout: input.limits.idle_timeout_ms,
           dispatcher,
           headers,
@@ -218,15 +230,14 @@ function snapshotRequest(input: ProviderHttpRequest): ProviderHttpRequest {
     idle_timeout_ms: validDuration(input.limits.idle_timeout_ms),
     total_timeout_ms: validDuration(input.limits.total_timeout_ms),
   };
-  if (
-    input.body !== undefined &&
-    (
-      !(input.body instanceof Uint8Array) ||
-      input.body.byteLength > MAX_PROVIDER_REQUEST_BODY_BYTES
-    )
-  ) {
+  if (input.body !== undefined && input.json !== undefined) {
     throw configInvalid();
   }
+  if (input.body !== undefined && (!(input.body instanceof Uint8Array) || input.body.byteLength > MAX_PROVIDER_REQUEST_BODY_BYTES)) {
+    throw configInvalid();
+  }
+  const json = input.json === undefined ? undefined : strictJsonRecordSchema.safeParse(input.json);
+  if (json !== undefined && !json.success) throw configInvalid();
 
   const headerEntries: Array<readonly [string, string]> = [];
   let headerBytes = 0;
@@ -251,18 +262,13 @@ function snapshotRequest(input: ProviderHttpRequest): ProviderHttpRequest {
 
   const headers = Object.fromEntries(headerEntries);
 
-  const authorization = input.authorization;
-  if (
-    authorization !== undefined &&
-    authorization.scheme !== "bearer"
-  ) {
-    throw configInvalid();
-  }
+  const credential = snapshotCredential(input.credential, json?.data);
 
   return Object.freeze({
-    ...(authorization === undefined ? {} : { authorization }),
+    ...(credential === undefined ? {} : { credential }),
     ...(input.body === undefined ? {} : { body: input.body }),
     headers: Object.freeze(headers),
+    ...(json === undefined ? {} : { json: Object.freeze({ ...json.data }) }),
     limits: Object.freeze(limits),
     method: input.method,
     operation: input.operation,
@@ -270,6 +276,60 @@ function snapshotRequest(input: ProviderHttpRequest): ProviderHttpRequest {
     path: input.path,
     proxy: input.proxy,
   });
+}
+
+function snapshotCredential(
+  credential: ProviderHttpRequest["credential"],
+  json: Readonly<Record<string, unknown>> | undefined,
+): ProviderHttpRequest["credential"] {
+  if (credential === undefined) return undefined;
+  if (!Array.isArray(credential.placements) || credential.placements.length === 0) {
+    throw configInvalid();
+  }
+  let hasBearer = false;
+  let hasApiKey = false;
+  for (const placement of credential.placements) {
+    if (placement.kind === "bearer") {
+      if (hasBearer) throw configInvalid();
+      hasBearer = true;
+      continue;
+    }
+    if (placement.kind !== "json-string" || placement.field !== "apiKey" || hasApiKey || json?.apiKey !== undefined) {
+      throw configInvalid();
+    }
+    hasApiKey = true;
+  }
+  return Object.freeze({
+    credential_ref: credential.credential_ref,
+    placements: Object.freeze(credential.placements.map((placement) => Object.freeze({ ...placement }))),
+    purpose: Object.freeze({ ...credential.purpose }),
+  });
+}
+
+function hasBearerPlacement(credential: ProviderHttpRequest["credential"]): boolean {
+  return credential?.placements.some((placement) => placement.kind === "bearer") ?? false;
+}
+
+function encodedCredentialJson(
+  input: ProviderHttpRequest,
+  secret: Uint8Array,
+): Uint8Array | undefined {
+  if (!input.credential?.placements.some((placement) => placement.kind === "json-string")) {
+    return undefined;
+  }
+  if (input.json === undefined) throw configInvalid();
+  const json = { ...input.json } as Record<string, unknown>;
+  for (const placement of input.credential.placements) {
+    if (placement.kind === "json-string") {
+      json[placement.field] = new TextDecoder().decode(secret);
+    }
+  }
+  const encoded = new TextEncoder().encode(canonicalProviderJson(json));
+  if (encoded.byteLength > MAX_PROVIDER_REQUEST_BODY_BYTES) {
+    encoded.fill(0);
+    throw configInvalid();
+  }
+  return encoded;
 }
 
 function validDuration(value: number): number {
@@ -481,14 +541,14 @@ async function withPhaseTimeout<T>(
 
 async function resolveCredentialLease(
   resolver: CredentialResolverPort,
-  authorization: NonNullable<ProviderHttpRequest["authorization"]>,
+  credential: NonNullable<ProviderHttpRequest["credential"]>,
   signal: AbortSignal,
 ) {
   if (signal.aborted) throw new RequestAbortedError();
   return raceWithSignalAbort(
     resolver.resolve(
-      authorization.credential_ref,
-      authorization.purpose,
+      credential.credential_ref,
+      credential.purpose,
       signal,
     ),
     signal,

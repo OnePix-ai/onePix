@@ -37,6 +37,14 @@ const credentialPurpose: CredentialPurpose = {
   provider_id: "openai",
 };
 
+function bearerCredential() {
+  return {
+    credential_ref: credentialRef,
+    placements: [{ kind: "bearer" }] as const,
+    purpose: credentialPurpose,
+  } as const;
+}
+
 afterEach(async () => {
   vi.unstubAllEnvs();
   await Promise.all(openServers.splice(0).map((server) => server.close()));
@@ -370,11 +378,7 @@ describe("provider HTTP transport", () => {
     await expect(
       transport.request({
         ...requestFor(server.origin),
-        authorization: {
-          credential_ref: credentialRef,
-          purpose: credentialPurpose,
-          scheme: "bearer",
-        },
+        credential: bearerCredential(),
         proxy: { origin: "https://proxy.example" },
       }, controller.signal),
     ).rejects.toMatchObject({
@@ -640,11 +644,7 @@ describe("provider HTTP transport", () => {
     });
     const pending = transport.request({
       ...requestFor(server.origin),
-      authorization: {
-        credential_ref: credentialRef,
-        purpose: credentialPurpose,
-        scheme: "bearer",
-      },
+      credential: bearerCredential(),
     }, controller.signal).catch((error: unknown) => error);
     await resolverStarted.promise;
 
@@ -681,11 +681,7 @@ describe("provider HTTP transport", () => {
     });
     const pending = transport.request({
       ...requestFor(server.origin),
-      authorization: {
-        credential_ref: credentialRef,
-        purpose: credentialPurpose,
-        scheme: "bearer",
-      },
+      credential: bearerCredential(),
       limits: {
         ...requestFor(server.origin).limits,
         total_timeout_ms: 30,
@@ -720,11 +716,7 @@ describe("provider HTTP transport", () => {
 
     await transport.request({
       ...requestFor(server.origin),
-      authorization: {
-        credential_ref: credentialRef,
-        purpose: credentialPurpose,
-        scheme: "bearer",
-      },
+      credential: bearerCredential(),
     }, new AbortController().signal);
 
     expect(resolve).toHaveBeenCalledWith(
@@ -734,6 +726,126 @@ describe("provider HTTP transport", () => {
     );
     expect(observedAuthorization).toBe("Bearer lease-secret");
     expect(lease.state()).toEqual({ active: false, releases: 1, uses: 1 });
+  });
+
+  it("injects one leased secret as reviewed Bearer and apiKey JSON placements", async () => {
+    let observedAuthorization: string | undefined;
+    let observedBody: Uint8Array | undefined;
+    const server = await startHttpServer(async (request, response) => {
+      observedAuthorization = request.headers.authorization;
+      observedBody = await readRequestBody(request);
+      response.end("accepted");
+    });
+    const lease = observingLease("lease-secret");
+
+    await transportFor(server.origin, {
+      credentialResolver: { resolve: async () => lease },
+    }).request({
+      ...requestFor(server.origin),
+      credential: {
+        credential_ref: credentialRef,
+        placements: [
+          { kind: "bearer" },
+          { field: "apiKey", kind: "json-string" },
+        ],
+        purpose: credentialPurpose,
+      },
+      json: { taskId: "remote-1" },
+      method: "POST",
+    }, new AbortController().signal);
+
+    expect(observedAuthorization).toBe("Bearer lease-secret");
+    expect(new TextDecoder().decode(observedBody)).toBe(
+      '{"apiKey":"lease-secret","taskId":"remote-1"}',
+    );
+    expect(lease.state()).toEqual({ active: false, releases: 1, uses: 1 });
+  });
+
+  it("rejects duplicate apiKey placements and fields before sending", async () => {
+    let requests = 0;
+    const server = await startHttpServer((_request, response) => {
+      requests += 1;
+      response.end("unexpected");
+    });
+
+    await expect(transportFor(server.origin, {
+      credentialResolver: { resolve: async () => observingLease("lease-secret") },
+    }).request({
+      ...requestFor(server.origin),
+      credential: {
+        credential_ref: credentialRef,
+        placements: [
+          { field: "apiKey", kind: "json-string" },
+          { field: "apiKey", kind: "json-string" },
+        ],
+        purpose: credentialPurpose,
+      },
+      json: { apiKey: "caller-controlled", taskId: "remote-1" },
+      method: "POST",
+    }, new AbortController().signal)).rejects.toMatchObject({
+      failure: { code: "CONFIG_INVALID" },
+    });
+    expect(requests).toBe(0);
+  });
+
+  it("zeros the canonical encoded JSON buffer after sending the secret", async () => {
+    const { withProviderHttpTransportRequestExecutor } = await import(
+      "../src/internal/provider-http-transport-test-seam.js"
+    );
+    let encoded: Uint8Array | undefined;
+    const transport = new ProviderHttpTransport(withProviderHttpTransportRequestExecutor({
+      credentialResolver: { resolve: async () => observingLease("lease-secret") },
+      endpointPolicy: new ProviderEndpointPolicy({
+        lookup: async () => [{ address: "93.184.216.34", family: 4 }],
+      }),
+    }, async (_url, options) => {
+      encoded = (options as { readonly body?: Uint8Array } | undefined)?.body;
+      return {
+        body: (async function* () {})(),
+        headers: {},
+        statusCode: 204,
+      } as any;
+    }));
+
+    await transport.request({
+      ...requestFor("https://provider.example"),
+      credential: {
+        credential_ref: credentialRef,
+        placements: [{ field: "apiKey", kind: "json-string" }],
+        purpose: credentialPurpose,
+      },
+      json: { taskId: "remote-1" },
+      method: "POST",
+    }, new AbortController().signal);
+
+    expect(encoded).toBeDefined();
+    expect([...encoded!]).toEqual(Array(encoded!.byteLength).fill(0));
+  });
+
+  it("enforces the body limit after JSON credential injection", async () => {
+    let requests = 0;
+    const server = await startHttpServer((_request, response) => {
+      requests += 1;
+      response.end("unexpected");
+    });
+
+    await expect(transportFor(server.origin, {
+      credentialResolver: {
+        resolve: async () => observingLease("x".repeat(MAX_PROVIDER_REQUEST_BODY_BYTES)),
+      },
+    }).request({
+      ...requestFor(server.origin),
+      credential: {
+        credential_ref: credentialRef,
+        placements: [{ field: "apiKey", kind: "json-string" }],
+        purpose: credentialPurpose,
+      },
+      json: { taskId: "remote-1" },
+      method: "POST",
+    }, new AbortController().signal)).rejects.toMatchObject({
+      failure: { code: "CONFIG_INVALID" },
+    });
+    expect(requests).toBe(0);
   });
 
   it("authorizes the endpoint and proxy before resolving the credential", async () => {
@@ -748,11 +860,7 @@ describe("provider HTTP transport", () => {
     await expect(
       transport.request({
         ...requestFor("http://provider.example"),
-        authorization: {
-          credential_ref: credentialRef,
-          purpose: credentialPurpose,
-          scheme: "bearer",
-        },
+        credential: bearerCredential(),
       }, new AbortController().signal),
     ).rejects.toMatchObject({
       failure: { code: "CONFIG_INVALID" },
@@ -782,11 +890,7 @@ describe("provider HTTP transport", () => {
 
     const error = await transport.request({
       ...requestFor(server.origin),
-      authorization: {
-        credential_ref: credentialRef,
-        purpose: credentialPurpose,
-        scheme: "bearer",
-      },
+      credential: bearerCredential(),
     }, new AbortController().signal).catch((value: unknown) => value);
 
     expect(error).toMatchObject({
@@ -808,11 +912,7 @@ describe("provider HTTP transport", () => {
         credentialResolver: { resolve: async () => lease },
       }).request({
         ...requestFor(server.origin),
-        authorization: {
-          credential_ref: credentialRef,
-          purpose: credentialPurpose,
-          scheme: "bearer",
-        },
+        credential: bearerCredential(),
       }, new AbortController().signal),
     ).rejects.toMatchObject({
       failure: { code: "CONFIG_INVALID" },
@@ -840,11 +940,7 @@ describe("provider HTTP transport", () => {
       });
       const input: ProviderHttpRequest = {
         ...requestFor(server.origin),
-        authorization: {
-          credential_ref: credentialRef,
-          purpose: credentialPurpose,
-          scheme: "bearer",
-        },
+        credential: bearerCredential(),
         ...(mode === "redirect" ? { path: "/same" } : {}),
         ...(mode === "timeout"
           ? {
@@ -876,11 +972,7 @@ describe("provider HTTP transport", () => {
       credentialResolver: { resolve: async () => lease },
     }).request({
       ...requestFor(server.origin),
-      authorization: {
-        credential_ref: credentialRef,
-        purpose: credentialPurpose,
-        scheme: "bearer",
-      },
+      credential: bearerCredential(),
       headers: { "x-sensitive": "header-value-must-not-leak" },
       path: "/sensitive-operation",
     }, new AbortController().signal).catch((value: unknown) => value);

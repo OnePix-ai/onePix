@@ -10,6 +10,16 @@ export interface CredentialLease {
   use<T>(consumer: (secret: Uint8Array) => Promise<T>): Promise<T>;
 }
 
+export type CredentialPlacement =
+  | { readonly kind: "bearer" }
+  | { readonly field: "apiKey"; readonly kind: "json-string" };
+
+export interface CredentialRequest {
+  readonly credential_ref: CredentialRef;
+  readonly placements: readonly CredentialPlacement[];
+  readonly purpose: CredentialPurpose;
+}
+
 export interface CredentialPurpose {
   readonly authorization: "bearer";
   readonly kind: "provider-http";

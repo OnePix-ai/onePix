@@ -223,15 +223,15 @@ describe("OpenAI-compatible Text mapping", () => {
 
     const sent = http.requests[0];
     expect(sent).toMatchObject({
-      authorization: {
+      credential: {
         credential_ref: PROFILE.credential_ref,
+        placements: [{ kind: "bearer" }],
         purpose: {
           authorization: "bearer",
           kind: "provider-http",
           profile_id: PROFILE.profile_id,
           provider_id: PROFILE.provider_id,
         },
-        scheme: "bearer",
       },
       headers: { accept: "application/json", "content-type": "application/json" },
       method: "POST",
@@ -774,7 +774,7 @@ describe("registration and models probe", () => {
     expect(Object.isFrozen(registration.models[0]!.parameter_schema)).toBe(true);
     await expect(registration.testConnection(new AbortController().signal)).resolves.toBeUndefined();
     expect(http.requests[0]).toMatchObject({
-      authorization: { credential_ref: original.credential_ref },
+      credential: { credential_ref: original.credential_ref, placements: [{ kind: "bearer" }] },
       limits: { total_timeout_ms: original.limits.total_timeout_ms },
       origin: original.endpoint.origin,
     });
@@ -843,7 +843,7 @@ describe("registration and models probe", () => {
     await expect(registration.testConnection(new AbortController().signal)).resolves.toBeUndefined();
     expect(http.requests).toHaveLength(1);
     expect(http.requests[0]).toMatchObject({
-      authorization: { credential_ref: PROFILE.credential_ref, scheme: "bearer" },
+      credential: { credential_ref: PROFILE.credential_ref, placements: [{ kind: "bearer" }] },
       method: "GET",
       operation: "read",
       path: "/v1/models",

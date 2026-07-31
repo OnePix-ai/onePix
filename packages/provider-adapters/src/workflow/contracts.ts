@@ -1,11 +1,54 @@
 import { z } from "zod";
 
 import {
+  type AdapterIdentity,
+  type GenerationArtifactRef,
+  type GenerationResourceRef,
+  type GenerationTaskId,
+  type ProviderSnapshotId,
   workflowCatalogEntrySchema,
   workflowDescriptorSchema,
   type WorkflowCatalogEntry,
   type WorkflowDescriptor,
 } from "@onepix/model-ports";
+
+export interface ResolvedWorkflowResource {
+  readonly content_type: string;
+  readonly filename: string;
+  readonly size: number;
+  readonly stream: AsyncIterable<Uint8Array>;
+}
+
+export interface WorkflowMaterializeRequest {
+  readonly content_type: string;
+  readonly kind: GenerationArtifactRef["kind"];
+  readonly task_id: GenerationTaskId;
+  readonly url: string;
+}
+
+export interface WorkflowResourceResolver {
+  resolve(
+    input: { readonly ref: GenerationResourceRef; readonly task_id: string },
+    signal: AbortSignal,
+  ): Promise<ResolvedWorkflowResource>;
+}
+
+export interface WorkflowResultMaterializer {
+  materialize(
+    input: WorkflowMaterializeRequest,
+    signal: AbortSignal,
+  ): Promise<GenerationArtifactRef>;
+}
+
+export interface WorkflowTaskBinding {
+  readonly adapter: AdapterIdentity;
+  readonly client_id?: string;
+  readonly external_task_ref: string;
+  readonly snapshot_id: ProviderSnapshotId;
+  readonly submitted_at: string;
+  readonly task_id: GenerationTaskId;
+  readonly workflow_digest: string;
+}
 
 const bindingIdentifierSchema = z.string().regex(/^[A-Za-z_][A-Za-z0-9_-]{0,127}$/u);
 

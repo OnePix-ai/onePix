@@ -1,8 +1,10 @@
 export {
   credentialRefSchema,
+  type CredentialPlacement,
   type CredentialLease,
   type CredentialPurpose,
   type CredentialRef,
+  type CredentialRequest,
   type CredentialResolverPort,
 } from "./credential.js";
 export {
