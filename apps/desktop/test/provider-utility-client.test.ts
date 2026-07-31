@@ -21,6 +21,13 @@ const SNAPSHOT_B = createProviderConfigSnapshot({
   schema_version: 2,
 });
 const PREPARED_ID = "provider_prepared_01j00000000000000000000000";
+const PROFILE_ID = "provider_profile_01j00000000000000000000000";
+const WORKFLOW_AVAILABILITY = {
+  mapping_required: 2,
+  ready: 18,
+  total: 21,
+  unsupported_output: 1,
+} as const;
 
 class ManualTimer implements ProviderUtilityClientTimer {
   readonly scheduled: Array<{ callback: () => void; cleared: boolean; id: number }> = [];
@@ -181,6 +188,55 @@ describe("ProviderUtilityClient", () => {
       type: "provider.tested",
     });
     await expect(tested).resolves.toEqual({ model_id: "fixture-model", provider_id: "fixture-provider" });
+  });
+
+  it("sends the exact workflow refresh command and accepts only its matching safe event", async () => {
+    const { client, supervisor } = harness();
+    const refreshing = client.prepareWorkflowRefresh(PROFILE_ID, SNAPSHOT_B);
+    const command = supervisor.commands.at(-1)!;
+    expect(command).toEqual({
+      profile_id: PROFILE_ID,
+      request_id: "provider_request_01j00000000000000000000000",
+      schema_version: 1,
+      snapshot: SNAPSHOT_B,
+      timestamp: "2026-07-29T00:00:00.000Z",
+      type: "provider.workflow-refresh",
+    });
+    supervisor.emit({
+      prepared_id: PREPARED_ID,
+      profile_id: PROFILE_ID,
+      request_id: command.request_id,
+      schema_version: 1,
+      snapshot_id: SNAPSHOT_B.snapshot_id,
+      timestamp: "2026-07-29T00:00:00.000Z",
+      type: "provider.workflow-refreshed",
+      workflow_availability: WORKFLOW_AVAILABILITY,
+    });
+
+    await expect(refreshing).resolves.toEqual({
+      prepared_id: PREPARED_ID,
+      profile_id: PROFILE_ID,
+      snapshot_id: SNAPSHOT_B.snapshot_id,
+      workflow_availability: WORKFLOW_AVAILABILITY,
+    });
+
+    const mismatched = client.prepareWorkflowRefresh(PROFILE_ID, SNAPSHOT_B);
+    const mismatchedCommand = supervisor.commands.at(-1)!;
+    supervisor.emit({
+      prepared_id: PREPARED_ID,
+      profile_id: "provider_profile_01j00000000000000000000001",
+      request_id: mismatchedCommand.request_id,
+      schema_version: 1,
+      snapshot_id: SNAPSHOT.snapshot_id,
+      timestamp: "2026-07-29T00:00:00.000Z",
+      type: "provider.workflow-refreshed",
+      workflow_availability: WORKFLOW_AVAILABILITY,
+    });
+
+    await expect(mismatched).rejects.toMatchObject({
+      code: "PROVIDER_UTILITY_INVALID_RESPONSE",
+      message: "Provider Utility request failed",
+    });
   });
 
   it("rejects duplicate request IDs, times out, and sanitizes Utility failures", async () => {

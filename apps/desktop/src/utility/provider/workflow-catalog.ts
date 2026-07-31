@@ -1,5 +1,14 @@
+import { randomUUID } from "node:crypto";
 import { constants, type BigIntStats } from "node:fs";
-import { lstat, open, realpath, type FileHandle } from "node:fs/promises";
+import {
+  lstat,
+  mkdir,
+  open,
+  realpath,
+  rename,
+  unlink,
+  type FileHandle,
+} from "node:fs/promises";
 import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 
 import {
@@ -120,6 +129,59 @@ export async function loadUtilityWorkflowCatalog(
     runningHubMappings,
     runningHubSources: Object.freeze(runningHubSources),
   });
+}
+
+export async function publishUtilityWorkflowMappings(
+  userDataRoot: string,
+  mappings: readonly RunningHubWorkflowBundle[],
+): Promise<void> {
+  const root = await realpath(exactAbsoluteRoot(userDataRoot));
+  const target = workflowMappingPath(root);
+  const directory = dirname(target);
+  const parsed = storedMappingsSchema.parse({
+    bundles: mappings,
+    schema_version: 1,
+  });
+  const workflowIds = new Set<string>();
+  for (const mapping of parsed.bundles) {
+    if (workflowIds.has(mapping.descriptor.workflow_id)) {
+      throw new TypeError("Duplicate RunningHub mapping");
+    }
+    workflowIds.add(mapping.descriptor.workflow_id);
+  }
+  const encoded = new TextEncoder().encode(canonicalProviderJson(parsed));
+  if (encoded.byteLength === 0 || encoded.byteLength > MAX_MAPPING_BYTES) {
+    throw new TypeError("RunningHub mapping overlay is too large");
+  }
+
+  const temporary = join(
+    directory,
+    `.workflow-mappings.${randomUUID()}.tmp`,
+  );
+  let handle: FileHandle | undefined;
+  try {
+    await mkdir(directory, { mode: 0o700, recursive: true });
+    await stableDirectoryChain(root, directory);
+    handle = await open(
+      temporary,
+      constants.O_CREAT |
+        constants.O_EXCL |
+        constants.O_WRONLY |
+        noFollowFlag(),
+      0o600,
+    );
+    await handle.writeFile(encoded);
+    await handle.sync();
+    await handle.close();
+    handle = undefined;
+    await rename(temporary, target);
+    await syncDirectory(directory);
+    await stableDirectoryChain(root, directory);
+  } catch {
+    await handle?.close().catch(() => undefined);
+    await unlink(temporary).catch(() => undefined);
+    throw new TypeError("RunningHub mapping persistence failed");
+  }
 }
 
 async function loadCurrentMappings(
@@ -417,6 +479,18 @@ function noFollowFlag(): number {
   return process.platform === "win32" || typeof constants.O_NOFOLLOW !== "number"
     ? 0
     : constants.O_NOFOLLOW;
+}
+
+async function syncDirectory(path: string): Promise<void> {
+  let directory: FileHandle | undefined;
+  try {
+    directory = await open(path, constants.O_RDONLY);
+    await directory.sync();
+  } catch {
+    // Atomic rename remains the publication boundary where directory fsync is unavailable.
+  } finally {
+    await directory?.close().catch(() => undefined);
+  }
 }
 
 function parseStrictJson(text: string, label: string): unknown {

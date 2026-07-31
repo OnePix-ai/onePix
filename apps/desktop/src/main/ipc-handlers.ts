@@ -16,6 +16,7 @@ import {
   type TemplateSummary,
   type UtilityCommand,
   type UtilityEvent,
+  type WorkflowAvailabilitySummary,
 } from "@onepix/contracts";
 import {
   playbackRefSchema,
@@ -108,6 +109,12 @@ export interface IpcHandlerDependencies {
   providerCatalog: { list(): Promise<unknown> | unknown };
   providerConfiguration: {
     apply(draft: ProviderProfileDraft): Promise<SafeProviderProfile>;
+    refreshWorkflows(
+      profileId: ProviderProfileId,
+    ): Promise<{
+      readonly profile_id: ProviderProfileId;
+      readonly workflow_availability: WorkflowAvailabilitySummary;
+    }>;
   };
   providerCredentials: {
     set(
@@ -547,6 +554,18 @@ class HandlerRegistration implements Registration {
           );
           this.#requireLiveEntry(entry);
           return { profile: sanitizeProviderProfileForRenderer(profile) };
+        });
+      case ipcChannels.providerWorkflowRefresh:
+        return this.#serializeProviderWrite(async () => {
+          this.#requireUtilityReady();
+          const entry = this.#getOrCreateEntry(sender, frame, send);
+          const providerRequest = request as IpcRequest<
+            typeof ipcChannels.providerWorkflowRefresh
+          >;
+          const refreshed = await this.#dependencies.providerConfiguration
+            .refreshWorkflows(providerRequest.profile_id);
+          this.#requireLiveEntry(entry);
+          return refreshed;
         });
       case ipcChannels.resourceSelect:
         return this.#selectResource(

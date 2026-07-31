@@ -24,6 +24,7 @@ export const ipcChannels = {
   providerList: "provider:list",
   providerTest: "provider:test",
   providerUpsert: "provider:upsert",
+  providerWorkflowRefresh: "provider:workflow-refresh",
   resourceSelect: "resource:select",
   settingsGet: "settings:get",
   settingsUpdate: "settings:update",
@@ -178,6 +179,27 @@ const providerCredentialSetRequestSchema = providerProfileIdRequestSchema.extend
 const providerConnectionTestValueSchema = z.object({
   model_id: z.string().min(1).max(128),
   provider_id: safeProviderProfileSchema.shape.provider_id,
+}).strict();
+export const workflowAvailabilitySummarySchema = z.object({
+  mapping_required: z.number().int().safe().nonnegative(),
+  ready: z.number().int().safe().nonnegative(),
+  total: z.number().int().safe().nonnegative(),
+  unsupported_output: z.number().int().safe().nonnegative(),
+}).strict().superRefine((summary, context) => {
+  if (
+    summary.total !==
+      summary.ready + summary.mapping_required + summary.unsupported_output
+  ) {
+    context.addIssue({
+      code: "custom",
+      message: "Workflow availability total must equal its parts",
+      path: ["total"],
+    });
+  }
+});
+const providerWorkflowRefreshValueSchema = z.object({
+  profile_id: providerProfileIdSchema,
+  workflow_availability: workflowAvailabilitySummarySchema,
 }).strict();
 const taskStartRequestSchema = z
   .object({
@@ -376,6 +398,10 @@ export const ipcContract = {
     request: providerProfileRequestSchema,
     response: responseSchema(providerProfileValueSchema),
   },
+  [ipcChannels.providerWorkflowRefresh]: {
+    request: providerProfileIdRequestSchema,
+    response: responseSchema(providerWorkflowRefreshValueSchema),
+  },
   [ipcChannels.resourceSelect]: {
     request: resourceSelectRequestSchema,
     response: responseSchema(resourceSelectValueSchema),
@@ -436,4 +462,7 @@ export type RendererProviderProfile = z.infer<
 >;
 export type RendererProviderProfileDraft = z.infer<
   typeof rendererProviderProfileDraftSchema
+>;
+export type WorkflowAvailabilitySummary = z.infer<
+  typeof workflowAvailabilitySummarySchema
 >;

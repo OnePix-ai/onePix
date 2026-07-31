@@ -131,6 +131,50 @@ const SECOND_PROVIDER_PROFILE: RendererProviderProfile = {
   display_name: "Backup Text",
   profile_id: "provider_profile_01j00000000000000000000001",
 };
+const RUNNINGHUB_PROFILE: RendererProviderProfile = {
+  ...CONFIGURED_PROVIDER_PROFILE,
+  adapter: { id: "runninghub", version: "1.0.0" },
+  display_name: "RunningHub Workflows",
+  models: [{
+    ...CONFIGURED_PROVIDER_PROFILE.models[0]!,
+    adapter: { id: "runninghub", version: "1.0.0" },
+    capabilities: ["workflow"],
+    input_modalities: ["text", "image", "video", "audio"],
+    model_id: "runninghub-workflows",
+    output_modalities: ["image", "video", "audio"],
+    provider_id: "runninghub",
+  }],
+  endpoint: {
+    kind: "https",
+    origin: "https://www.runninghub.cn",
+    proxy: { origin: "https://proxy.example" },
+  },
+  profile_id: "provider_profile_01j00000000000000000000002",
+  provider_id: "runninghub",
+};
+const COMFYUI_PROFILE: RendererProviderProfile = {
+  ...CONFIGURED_PROVIDER_PROFILE,
+  adapter: { id: "comfyui", version: "1.0.0" },
+  credential_configured: false,
+  display_name: "Local ComfyUI",
+  models: [{
+    ...CONFIGURED_PROVIDER_PROFILE.models[0]!,
+    adapter: { id: "comfyui", version: "1.0.0" },
+    capabilities: ["workflow"],
+    input_modalities: ["text", "image", "video", "audio"],
+    model_id: "comfyui-workflows",
+    output_modalities: ["image", "video", "audio"],
+    provider_id: "comfyui",
+  }],
+  endpoint: {
+    kind: "comfyui-local",
+    origin: "http://127.0.0.1:8188",
+    progress: "websocket",
+    proxy: null,
+  },
+  profile_id: "provider_profile_01j00000000000000000000003",
+  provider_id: "comfyui",
+};
 const LONG_MODEL_ID = `model_${"x".repeat(120)}`;
 
 interface Deferred<Value> {
@@ -145,6 +189,9 @@ interface ApiHarness {
   readonly listTemplates: ReturnType<typeof vi.fn<OnePixApi["templates"]["list"]>>;
   readonly prepare: ReturnType<typeof vi.fn<OnePixApi["task"]["prepare"]>>;
   readonly providerList: ReturnType<typeof vi.fn<OnePixApi["providers"]["list"]>>;
+  readonly providerRefresh: ReturnType<
+    typeof vi.fn<OnePixApi["providers"]["refreshWorkflows"]>
+  >;
   readonly providerSetCredential: ReturnType<
     typeof vi.fn<OnePixApi["providers"]["setCredential"]>
   >;
@@ -187,6 +234,16 @@ function createApiHarness(): ApiHarness {
     .mockResolvedValue({ display_name: "audio.wav", resource: BGM });
   const providerList = vi.fn<OnePixApi["providers"]["list"]>()
     .mockResolvedValue([PROVIDER_PROFILE]);
+  const providerRefresh = vi.fn<OnePixApi["providers"]["refreshWorkflows"]>()
+    .mockResolvedValue({
+      profile_id: RUNNINGHUB_PROFILE.profile_id,
+      workflow_availability: {
+        mapping_required: 0,
+        ready: 21,
+        total: 21,
+        unsupported_output: 0,
+      },
+    });
   const providerSetCredential = vi.fn<OnePixApi["providers"]["setCredential"]>()
     .mockResolvedValue({ credential_configured: true });
   const providerTest = vi.fn<OnePixApi["providers"]["test"]>()
@@ -201,6 +258,7 @@ function createApiHarness(): ApiHarness {
     providers: {
       catalog: async () => [],
       list: providerList,
+      refreshWorkflows: providerRefresh,
       setCredential: providerSetCredential,
       test: providerTest,
       upsert: providerUpsert,
@@ -234,6 +292,7 @@ function createApiHarness(): ApiHarness {
     listTemplates,
     prepare,
     providerList,
+    providerRefresh,
     providerSetCredential,
     providerTest,
     providerUpsert,
@@ -757,6 +816,170 @@ describe("Standard Quick Create", () => {
     workbench.unmount();
   });
 
+  it("renders transport-specific controls in one flat inline editor", async () => {
+    const harness = createApiHarness();
+    harness.providerList.mockResolvedValueOnce([
+      COMFYUI_PROFILE,
+      RUNNINGHUB_PROFILE,
+      CONFIGURED_PROVIDER_PROFILE,
+    ]);
+    const workbench = renderWorkbench(harness);
+
+    await userEvent.click(await screen.findByRole("button", {
+      name: "Local ComfyUI",
+    }));
+    expect(screen.queryByRole("dialog")).toBeNull();
+    expect(screen.getAllByTestId("provider-editor")).toHaveLength(1);
+    expect(screen.getByLabelText("ComfyUI URL")).toHaveProperty(
+      "value",
+      "http://127.0.0.1:8188",
+    );
+    expect(screen.getByRole("combobox", { name: "Progress mode" })).toHaveProperty(
+      "value",
+      "websocket",
+    );
+    expect(screen.queryByLabelText("Model ID")).toBeNull();
+    expect(screen.queryByRole("checkbox", {
+      name: "JSON response support",
+    })).toBeNull();
+    expect(screen.queryByLabelText("Proxy URL (optional)")).toBeNull();
+    expect(screen.queryByLabelText("API key")).toBeNull();
+    expect(screen.queryByRole("button", { name: "Refresh workflows" })).toBeNull();
+    expect(screen.getByText("Local workflows are ready.")).toBeDefined();
+
+    await userEvent.click(screen.getByRole("button", {
+      name: "RunningHub Workflows",
+    }));
+    expect(screen.getAllByTestId("provider-editor")).toHaveLength(1);
+    expect(screen.getByLabelText("Base URL")).toHaveProperty(
+      "value",
+      "https://www.runninghub.cn",
+    );
+    expect(screen.getByLabelText("Proxy URL (optional)")).toHaveProperty(
+      "value",
+      "https://proxy.example",
+    );
+    expect(screen.getByLabelText("API key")).toBeDefined();
+    expect(screen.queryByLabelText("Model ID")).toBeNull();
+    expect(screen.queryByRole("checkbox", {
+      name: "JSON response support",
+    })).toBeNull();
+    expect(screen.getByText("Workflow mappings need refresh.")).toBeDefined();
+    expect(screen.getByRole("button", { name: "Refresh workflows" }))
+      .toHaveProperty("disabled", false);
+
+    await userEvent.click(screen.getByRole("button", {
+      name: "OpenAI-compatible Text",
+    }));
+    expect(screen.getByLabelText("Base URL")).toBeDefined();
+    expect(screen.getByLabelText("Model ID")).toBeDefined();
+    expect(screen.getByRole("checkbox", { name: "JSON response support" }))
+      .toBeDefined();
+    expect(screen.queryByRole("button", { name: "Refresh workflows" })).toBeNull();
+    workbench.unmount();
+  });
+
+  it("uses one per-row busy state for refresh, test, and save", async () => {
+    const refreshResult = deferred<Awaited<
+      ReturnType<OnePixApi["providers"]["refreshWorkflows"]>
+    >>();
+    const harness = createApiHarness();
+    harness.providerList.mockResolvedValueOnce([RUNNINGHUB_PROFILE]);
+    harness.providerRefresh.mockReset();
+    harness.providerRefresh.mockReturnValue(refreshResult.promise);
+    const workbench = renderWorkbench(harness);
+    await userEvent.click(await screen.findByRole("button", {
+      name: "RunningHub Workflows",
+    }));
+
+    const refresh = screen.getByRole("button", { name: "Refresh workflows" });
+    const test = screen.getByRole("button", { name: "Test Connection" });
+    const save = screen.getByRole("button", { name: "Save Provider" });
+    fireEvent.click(refresh);
+    fireEvent.click(refresh);
+    expect(harness.providerRefresh).toHaveBeenCalledTimes(1);
+    expect(harness.providerRefresh).toHaveBeenCalledWith(
+      RUNNINGHUB_PROFILE.profile_id,
+    );
+    expect(refresh).toHaveProperty("disabled", true);
+    expect(test).toHaveProperty("disabled", true);
+    expect(save).toHaveProperty("disabled", true);
+    expect(screen.getByText("Refreshing workflows")).toBeDefined();
+
+    refreshResult.resolve({
+      profile_id: RUNNINGHUB_PROFILE.profile_id,
+      workflow_availability: {
+        mapping_required: 0,
+        ready: 20,
+        total: 21,
+        unsupported_output: 1,
+      },
+    });
+    await screen.findByText("Workflows refreshed");
+    expect(screen.getByText("20 ready, 0 mapping required, 1 unsupported"))
+      .toBeDefined();
+    expect(refresh).toHaveProperty("disabled", false);
+    expect(test).toHaveProperty("disabled", false);
+    expect(save).toHaveProperty("disabled", false);
+    workbench.unmount();
+  });
+
+  it("keeps a disabled RunningHub profile disabled until refresh proves readiness", async () => {
+    const disabledRunningHub = { ...RUNNINGHUB_PROFILE, enabled: false };
+    const harness = createApiHarness();
+    harness.providerList.mockResolvedValueOnce([disabledRunningHub]);
+    const workbench = renderWorkbench(harness);
+    await userEvent.click(await screen.findByRole("button", {
+      name: "RunningHub Workflows",
+    }));
+
+    await userEvent.click(screen.getByRole("button", { name: "Save Provider" }));
+    await screen.findByText("Provider saved");
+    expect(harness.providerUpsert.mock.calls[0]![0]).toMatchObject({
+      enabled: false,
+    });
+    expect(screen.getByRole("button", { name: "Test Connection" }))
+      .toHaveProperty("disabled", true);
+
+    await userEvent.click(screen.getByRole("button", {
+      name: "Refresh workflows",
+    }));
+    await screen.findByText("Workflows refreshed");
+    await userEvent.click(screen.getByRole("button", { name: "Save Provider" }));
+    expect(harness.providerUpsert.mock.calls[1]![0]).toMatchObject({
+      enabled: true,
+    });
+    expect(screen.getByRole("button", { name: "Test Connection" }))
+      .toHaveProperty("disabled", false);
+    workbench.unmount();
+  });
+
+  it("shows a safe inline refresh error and keeps the API key for retry", async () => {
+    const harness = createApiHarness();
+    harness.providerList.mockResolvedValueOnce([RUNNINGHUB_PROFILE]);
+    harness.providerRefresh.mockRejectedValueOnce(
+      new Error("/private/remote-workflow.json provider-secret"),
+    );
+    const workbench = renderWorkbench(harness);
+    await userEvent.click(await screen.findByRole("button", {
+      name: "RunningHub Workflows",
+    }));
+    await userEvent.type(screen.getByLabelText("API key"), "retry-secret");
+    await userEvent.click(screen.getByRole("button", {
+      name: "Refresh workflows",
+    }));
+
+    await screen.findByText("Workflow refresh failed.");
+    expect(screen.getByLabelText("API key")).toHaveProperty(
+      "value",
+      "retry-secret",
+    );
+    expect(document.body.textContent).not.toMatch(
+      /\/private|provider-secret|remote-workflow/,
+    );
+    workbench.unmount();
+  });
+
   it("validates provider URL, model, timeout, concurrency, and optional proxy", async () => {
     const workbench = renderWorkbench();
     await userEvent.click(await screen.findByRole("button", {
@@ -802,6 +1025,42 @@ describe("Standard Quick Create", () => {
     workbench.unmount();
   });
 
+  it("accepts only exact loopback ComfyUI endpoints and saves its progress mode", async () => {
+    const harness = createApiHarness();
+    harness.providerList.mockResolvedValueOnce([COMFYUI_PROFILE]);
+    const workbench = renderWorkbench(harness);
+    await userEvent.click(await screen.findByRole("button", {
+      name: "Local ComfyUI",
+    }));
+    const origin = screen.getByLabelText("ComfyUI URL");
+    const save = screen.getByRole("button", { name: "Save Provider" });
+
+    await userEvent.clear(origin);
+    await userEvent.type(origin, "http://localhost:8188");
+    await userEvent.click(save);
+    await screen.findByText("Enter an exact loopback ComfyUI URL.");
+    expect(harness.providerUpsert).not.toHaveBeenCalled();
+
+    await userEvent.clear(origin);
+    await userEvent.type(origin, "http://127.0.0.1:8188");
+    await userEvent.selectOptions(
+      screen.getByRole("combobox", { name: "Progress mode" }),
+      "http",
+    );
+    await userEvent.click(save);
+    await screen.findByText("Provider saved");
+    expect(harness.providerSetCredential).not.toHaveBeenCalled();
+    expect(harness.providerUpsert).toHaveBeenCalledWith(expect.objectContaining({
+      endpoint: {
+        kind: "comfyui-local",
+        origin: "http://127.0.0.1:8188",
+        progress: "http",
+        proxy: null,
+      },
+    }));
+    workbench.unmount();
+  });
+
   it("keeps the provider editor keyboard order native and complete", async () => {
     const harness = createApiHarness();
     harness.providerList.mockResolvedValueOnce([CONFIGURED_PROVIDER_PROFILE]);
@@ -820,6 +1079,32 @@ describe("Standard Quick Create", () => {
       screen.getByLabelText("Concurrency"),
       screen.getByLabelText("Proxy URL (optional)"),
       screen.getByLabelText("API key"),
+      screen.getByRole("button", { name: "Test Connection" }),
+      screen.getByRole("button", { name: "Save Provider" }),
+    ];
+    for (const control of orderedControls) {
+      await userEvent.tab();
+      expect(document.activeElement).toBe(control);
+    }
+    workbench.unmount();
+  });
+
+  it("keeps RunningHub fields, refresh, test, and save in one keyboard sequence", async () => {
+    const harness = createApiHarness();
+    harness.providerList.mockResolvedValueOnce([RUNNINGHUB_PROFILE]);
+    const workbench = renderWorkbench(harness);
+    const row = await screen.findByRole("button", {
+      name: "RunningHub Workflows",
+    });
+    await userEvent.click(row);
+
+    const orderedControls = [
+      screen.getByLabelText("Base URL"),
+      screen.getByLabelText("Timeout (ms)"),
+      screen.getByLabelText("Concurrency"),
+      screen.getByLabelText("Proxy URL (optional)"),
+      screen.getByLabelText("API key"),
+      screen.getByRole("button", { name: "Refresh workflows" }),
       screen.getByRole("button", { name: "Test Connection" }),
       screen.getByRole("button", { name: "Save Provider" }),
     ];

@@ -1,10 +1,13 @@
 import type {
   PreparedProviderRegistry,
+  PreparedProviderWorkflowRefresh,
   ProviderActivationResult,
+  WorkflowAvailabilitySummary,
 } from "@onepix/contracts";
 import type {
   ProviderConfigSnapshot,
   ProviderProfileDraft,
+  ProviderProfileId,
   ProviderSnapshotId,
   SafeProviderProfile,
 } from "@onepix/model-ports";
@@ -21,6 +24,10 @@ interface ProviderConfigurationUtility {
   prepareSnapshot(
     snapshot: ProviderConfigSnapshot,
   ): Promise<PreparedProviderRegistry>;
+  prepareWorkflowRefresh(
+    profileId: ProviderProfileId,
+    snapshot: ProviderConfigSnapshot,
+  ): Promise<PreparedProviderWorkflowRefresh>;
   restartAndApply(
     snapshot: ProviderConfigSnapshot,
   ): Promise<ProviderActivationResult>;
@@ -53,6 +60,18 @@ export class ProviderConfigurationCoordinator {
     return result;
   }
 
+  refreshWorkflows(profileId: ProviderProfileId): Promise<{
+    readonly profile_id: ProviderProfileId;
+    readonly workflow_availability: WorkflowAvailabilitySummary;
+  }> {
+    const result = this.#lane.then(() => this.#performRefresh(profileId));
+    this.#lane = result.then(
+      () => undefined,
+      () => undefined,
+    );
+    return result;
+  }
+
   isReady(snapshotId: ProviderSnapshotId): boolean {
     return this.#readySnapshotId === snapshotId;
   }
@@ -78,6 +97,73 @@ export class ProviderConfigurationCoordinator {
       this.#assertMatching(settingsCandidate.snapshot.snapshot_id, active);
       this.#readySnapshotId = active.snapshot_id;
       return settingsCandidate.profile;
+    } catch {
+      if (settingsCandidate !== undefined) {
+        if (!persisted) {
+          await this.#discardBeforePersistence(
+            settingsCandidate,
+            utilityCandidate,
+          );
+        } else {
+          await this.#recoverPersistedSnapshot();
+        }
+      }
+      throw providerConfigurationFailure();
+    }
+  }
+
+  async #performRefresh(profileId: ProviderProfileId): Promise<{
+    readonly profile_id: ProviderProfileId;
+    readonly workflow_availability: WorkflowAvailabilitySummary;
+  }> {
+    let settingsCandidate: PreparedProviderSettingsUpdate | undefined;
+    let utilityCandidate: PreparedProviderWorkflowRefresh | undefined;
+    let persisted = false;
+    try {
+      const current = this.#settings.current();
+      const profile = current.profiles.find(
+        (candidate) => candidate.profile_id === profileId,
+      );
+      if (
+        profile === undefined ||
+        `${profile.adapter.id}@${profile.adapter.version}` !==
+          "runninghub@1.0.0" ||
+        profile.provider_id !== "runninghub" ||
+        profile.endpoint.kind !== "https" ||
+        profile.credential_ref === undefined
+      ) {
+        throw providerConfigurationFailure();
+      }
+      settingsCandidate = await this.#settings.prepareUpsert({ ...profile });
+      if (
+        settingsCandidate.snapshot.revision !== current.revision + 1 ||
+        settingsCandidate.snapshot.snapshot_id === current.snapshot_id
+      ) {
+        throw providerConfigurationFailure();
+      }
+      utilityCandidate = await this.#utility.prepareWorkflowRefresh(
+        profile.profile_id,
+        settingsCandidate.snapshot,
+      );
+      if (
+        utilityCandidate.profile_id !== profile.profile_id ||
+        utilityCandidate.snapshot_id !== settingsCandidate.snapshot.snapshot_id
+      ) {
+        throw providerConfigurationFailure();
+      }
+      await this.#settings.commitPrepared(
+        settingsCandidate.prepared_settings_id,
+      );
+      persisted = true;
+      const active = await this.#utility.activatePrepared(
+        utilityCandidate.prepared_id,
+      );
+      this.#assertMatching(settingsCandidate.snapshot.snapshot_id, active);
+      this.#readySnapshotId = active.snapshot_id;
+      return Object.freeze({
+        profile_id: profile.profile_id,
+        workflow_availability: utilityCandidate.workflow_availability,
+      });
     } catch {
       if (settingsCandidate !== undefined) {
         if (!persisted) {

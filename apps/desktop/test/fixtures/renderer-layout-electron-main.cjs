@@ -23,21 +23,24 @@ const longProviderModelId = `model_${"x".repeat(120)}`;
 let credentialWrites = 0;
 let providerTests = 0;
 let providerUpserts = 0;
-let providerProfile = {
+let workflowRefreshes = 0;
+const providerLimits = {
+  concurrency: 2,
+  connect_timeout_ms: 5_000,
+  first_byte_timeout_ms: 30_000,
+  idle_timeout_ms: 30_000,
+  max_attempts: 3,
+  retry_base_delay_ms: 250,
+  retry_max_delay_ms: 5_000,
+  total_timeout_ms: 60_000,
+};
+let providerProfiles = [{
   adapter: { id: "openai-compatible", version: "1.0.0" },
   credential_configured: false,
   display_name: "OpenAI-compatible Text",
   enabled: false,
-  limits: {
-    concurrency: 2,
-    connect_timeout_ms: 5_000,
-    first_byte_timeout_ms: 30_000,
-    idle_timeout_ms: 30_000,
-    max_attempts: 3,
-    retry_base_delay_ms: 250,
-    retry_max_delay_ms: 5_000,
-    total_timeout_ms: 60_000,
-  },
+  endpoint: { kind: "https", origin: "https://api.openai.com", proxy: null },
+  limits: providerLimits,
   models: [{
     adapter: { id: "openai-compatible", version: "1.0.0" },
     capabilities: ["text"],
@@ -49,11 +52,58 @@ let providerProfile = {
     verified: false,
     version: "2025-04-14",
   }],
-  origin: "https://api.openai.com",
   profile_id: "provider_profile_01j00000000000000000000000",
   provider_id: "openai-compatible",
-  proxy: null,
-};
+}, {
+  adapter: { id: "runninghub", version: "1.0.0" },
+  credential_configured: true,
+  display_name: `RunningHub Cloud Workflows ${"extended-provider-label-".repeat(4)}`,
+  enabled: false,
+  endpoint: {
+    kind: "https",
+    origin: "https://www.runninghub.cn",
+    proxy: { origin: "https://proxy.example.com" },
+  },
+  limits: { ...providerLimits, concurrency: 4 },
+  models: [{
+    adapter: { id: "runninghub", version: "1.0.0" },
+    capabilities: ["workflow"],
+    input_modalities: ["text", "image", "audio", "video"],
+    model_id: "workflow-runtime",
+    output_modalities: ["image", "audio", "video"],
+    parameter_schema: {},
+    provider_id: "runninghub",
+    verified: true,
+    version: "1.0.0",
+  }],
+  profile_id: "provider_profile_01j00000000000000000000001",
+  provider_id: "runninghub",
+}, {
+  adapter: { id: "comfyui", version: "1.0.0" },
+  credential_configured: false,
+  display_name: "Local ComfyUI",
+  enabled: true,
+  endpoint: {
+    kind: "comfyui-local",
+    origin: "http://127.0.0.1:8188",
+    progress: "http",
+    proxy: null,
+  },
+  limits: { ...providerLimits, concurrency: 1 },
+  models: [{
+    adapter: { id: "comfyui", version: "1.0.0" },
+    capabilities: ["workflow"],
+    input_modalities: ["text", "image", "audio", "video"],
+    model_id: "workflow-runtime",
+    output_modalities: ["image", "audio", "video"],
+    parameter_schema: {},
+    provider_id: "comfyui.local",
+    verified: true,
+    version: "1.0.0",
+  }],
+  profile_id: "provider_profile_01j00000000000000000000002",
+  provider_id: "comfyui.local",
+}];
 const webPreferences = Object.freeze({
   backgroundThrottling: false,
   contextIsolation: true,
@@ -68,9 +118,10 @@ Object.defineProperty(app, providerDiagnosticsKey, {
   value: Object.freeze({
     snapshot: () => ({
       credentialWrites,
-      profile: providerProfile,
+      profiles: providerProfiles,
       providerTests,
       providerUpserts,
+      workflowRefreshes,
     }),
   }),
 });
@@ -80,45 +131,84 @@ ipcMain.handle(providerFixtureChannel, (_event, request) => {
     case "catalog":
       return [];
     case "list":
-      return [providerProfile];
+      return providerProfiles;
     case "setCredential":
-      if (
-        request.profileId !== providerProfile.profile_id ||
-        typeof request.secret !== "string" ||
-        request.secret.length === 0
-      ) {
+      if (typeof request.secret !== "string" || request.secret.length === 0) {
         throw new Error("Invalid provider credential request");
       }
+      {
+        const index = providerProfiles.findIndex(({ profile_id }) =>
+          profile_id === request.profileId
+        );
+        if (index < 0) throw new Error("Invalid provider credential request");
+        providerProfiles = providerProfiles.map((profile, profileIndex) =>
+          profileIndex === index
+            ? { ...profile, credential_configured: true }
+            : profile
+        );
+      }
       credentialWrites += 1;
-      providerProfile = { ...providerProfile, credential_configured: true };
       return { credential_configured: true };
     case "test":
-      if (
-        request.profileId !== providerProfile.profile_id ||
-        !providerProfile.enabled ||
-        !providerProfile.credential_configured
-      ) {
-        throw new Error("Provider connection unavailable");
+      {
+        const profile = providerProfiles.find(({ profile_id }) =>
+          profile_id === request.profileId
+        );
+        if (
+          profile === undefined ||
+          !profile.enabled ||
+          (profile.endpoint.kind === "https" && !profile.credential_configured)
+        ) {
+          throw new Error("Provider connection unavailable");
+        }
+        providerTests += 1;
+        return {
+          model_id: profile.models[0].model_id,
+          provider_id: profile.provider_id,
+        };
       }
-      providerTests += 1;
-      return {
-        model_id: providerProfile.models[0].model_id,
-        provider_id: providerProfile.provider_id,
-      };
-    case "upsert":
+    case "refresh": {
+      const profile = providerProfiles.find(({ profile_id }) =>
+        profile_id === request.profileId
+      );
       if (
-        request.profile === null ||
-        typeof request.profile !== "object" ||
-        request.profile.profile_id !== providerProfile.profile_id
+        profile?.provider_id !== "runninghub" ||
+        !profile.credential_configured
       ) {
+        throw new Error("Provider workflow refresh unavailable");
+      }
+      workflowRefreshes += 1;
+      return {
+        profile_id: profile.profile_id,
+        workflow_availability: {
+          mapping_required: 0,
+          ready: 21,
+          total: 21,
+          unsupported_output: 0,
+        },
+      };
+    }
+    case "upsert": {
+      if (request.profile === null || typeof request.profile !== "object") {
         throw new Error("Invalid provider profile request");
       }
-      providerUpserts += 1;
-      providerProfile = {
+      const index = providerProfiles.findIndex(({ profile_id }) =>
+        profile_id === request.profile.profile_id
+      );
+      if (index < 0) {
+        throw new Error("Invalid provider profile request");
+      }
+      const current = providerProfiles[index];
+      const updated = {
         ...request.profile,
-        credential_configured: providerProfile.credential_configured,
+        credential_configured: current.credential_configured,
       };
-      return providerProfile;
+      providerUpserts += 1;
+      providerProfiles = providerProfiles.map((profile, profileIndex) =>
+        profileIndex === index ? updated : profile
+      );
+      return updated;
+    }
     default:
       throw new Error("Unknown provider fixture operation");
   }

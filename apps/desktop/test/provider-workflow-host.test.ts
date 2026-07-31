@@ -26,6 +26,7 @@ import {
   runningHubWorkflowBundleSchema,
   workflowCatalogSchema,
   type ProviderSemaphoreClock,
+  type RunningHubWorkflowBundle,
 } from "@onepix/provider-adapters";
 import type {
   ComfyUiTransportPort,
@@ -33,6 +34,7 @@ import type {
 } from "@onepix/provider-adapters";
 
 import { UtilityProviderHost } from "../src/utility/provider/host.js";
+import type { UtilityWorkflowCatalog } from "../src/utility/provider/workflow-catalog.js";
 
 const repositoryRoot = new URL("../../..", import.meta.url).pathname;
 const resourcesRoot = join(repositoryRoot, "resources");
@@ -168,17 +170,20 @@ async function runningHubFixture(
   return { descriptor, mapping, source };
 }
 
-function snapshot(profile: SafeProviderProfile): ProviderConfigSnapshot {
+function snapshot(
+  profile: SafeProviderProfile,
+  revision = 1,
+): ProviderConfigSnapshot {
   return createProviderConfigSnapshot({
-    defaults: {
+    defaults: profile.enabled ? {
       workflow: {
         model_id: "workflow-runtime",
         provider_id: profile.provider_id,
         workflow_id: "image-flux",
       },
-    },
+    } : {},
     profiles: [profile],
-    revision: 1,
+    revision,
     schema_version: 2,
   });
 }
@@ -215,6 +220,98 @@ const materializer: WorkflowResultMaterializer = {
     throw new Error("Workflow execution is not part of registry preparation");
   },
 };
+
+async function completeRunningHubFixtures(profile: SafeProviderProfile): Promise<{
+  readonly catalog: UtilityWorkflowCatalog;
+  readonly mappings: readonly RunningHubWorkflowBundle[];
+}> {
+  const userDataRoot = await mkdtemp(join(tmpdir(), "onepix-workflow-refresh-"));
+  roots.push(userDataRoot);
+  const { loadUtilityWorkflowCatalog } = await import(
+    "../src/utility/provider/workflow-catalog.js"
+  );
+  const catalog = await loadUtilityWorkflowCatalog({ resourcesRoot, userDataRoot });
+  const graph = comfyUiWorkflowBundleSchema.parse(JSON.parse(
+    await readFile(
+      join(resourcesRoot, "workflows", "compiled", "comfyui", "image-flux.json"),
+      "utf8",
+    ),
+  )).graph;
+  const descriptors = new Map(catalog.entries.map((entry) => [
+    entry.descriptor.workflow_id,
+    entry.descriptor,
+  ]));
+  const mappings: RunningHubWorkflowBundle[] = [];
+  for (const source of catalog.runningHubSources) {
+    const descriptor = descriptors.get(source.workflow_id);
+    if (descriptor === undefined) throw new Error("RunningHub fixture descriptor is missing");
+    mappings.push(await refreshRunningHubWorkflow(
+      profile,
+      source,
+      descriptor,
+      {
+        http: {
+          async request() {
+            return {
+              body: new TextEncoder().encode(JSON.stringify({
+                code: 0,
+                data: { prompt: JSON.stringify(graph) },
+                msg: "success",
+              })),
+              headers: {},
+              status: 200,
+            };
+          },
+        },
+      },
+      new AbortController().signal,
+    ));
+  }
+  return {
+    catalog: {
+      ...catalog,
+      runningHubMappings: Object.freeze([
+        mappings.find(({ descriptor }) =>
+          descriptor.workflow_id === "image-flux"
+        )!,
+      ]),
+    },
+    mappings: Object.freeze(mappings),
+  };
+}
+
+function createRunningHubRefreshHost(input: {
+  readonly catalog: UtilityWorkflowCatalog;
+  readonly profile: SafeProviderProfile;
+  readonly publish: (mappings: readonly RunningHubWorkflowBundle[]) => Promise<void>;
+  readonly refresh: typeof refreshRunningHubWorkflow;
+}): UtilityProviderHost {
+  let prepared = 0;
+  return new UtilityProviderHost({
+    clock: new Clock(),
+    credentialResolver,
+    ids: {
+      preparedProviderRegistryId: () =>
+        `provider_prepared_${(prepared++).toString(36).padStart(26, "0")}`,
+    },
+    workflows: {
+      bindings: new WorkflowTaskBindingStore(),
+      catalog: input.catalog,
+      clientId: () => "client_01j00000000000000000000000",
+      createComfyUiRuntime() {
+        throw new Error("ComfyUI runtime must not be created for RunningHub");
+      },
+      publishRunningHubMappings: input.publish,
+      refreshRunningHubWorkflow: input.refresh,
+      resources: {
+        async resolve() {
+          throw new Error("Workflow execution is not part of registry preparation");
+        },
+      },
+      runningHubMaterializer: materializer,
+    },
+  });
+}
 
 describe("Utility workflow provider composition", () => {
   it("loads only strict packaged workflow resources from the supplied package root", async () => {
@@ -425,6 +522,243 @@ describe("Utility workflow provider composition", () => {
     });
 
     await expect(host.applyStartupSnapshot(snapshot(profile))).rejects.toThrow();
+    host.dispose();
+  });
+
+  it("refreshes the complete source set with four workers, defers one publication, and retains the old lease", async () => {
+    const profile = {
+      ...runningHubProfile(),
+      limits: { ...runningHubProfile().limits, concurrency: 8 },
+    };
+    const fixtures = await completeRunningHubFixtures(profile);
+    const mappingsByWorkflow = new Map(fixtures.mappings.map((mapping) => [
+      mapping.descriptor.workflow_id,
+      mapping,
+    ]));
+    const published: Array<readonly RunningHubWorkflowBundle[]> = [];
+    let active = 0;
+    let calls = 0;
+    let maximumActive = 0;
+    const refresh: typeof refreshRunningHubWorkflow = async (
+      _profile,
+      source,
+      _descriptor,
+      _dependencies,
+      signal,
+    ) => {
+      calls += 1;
+      active += 1;
+      maximumActive = Math.max(maximumActive, active);
+      try {
+        await new Promise<void>((resolve) => setImmediate(resolve));
+        if (signal.aborted) throw signal.reason;
+        const mapping = mappingsByWorkflow.get(source.workflow_id);
+        if (mapping === undefined) throw new Error("Fixture mapping is missing");
+        return mapping;
+      } finally {
+        active -= 1;
+      }
+    };
+    const host = createRunningHubRefreshHost({
+      catalog: fixtures.catalog,
+      profile,
+      publish: async (mappings) => { published.push(mappings); },
+      refresh,
+    });
+    const currentSnapshot = snapshot(profile);
+    const candidateSnapshot = snapshot(profile, 2);
+    await host.applyStartupSnapshot(currentSnapshot);
+    const oldLease = host.retainCurrent();
+
+    const prepared = await host.prepareWorkflowRefresh(
+      profile.profile_id,
+      candidateSnapshot,
+      new AbortController().signal,
+    );
+
+    expect(calls).toBe(fixtures.catalog.runningHubSources.length);
+    expect(calls).toBe(21);
+    expect(maximumActive).toBe(4);
+    expect(published).toEqual([]);
+    expect(host.currentSnapshotId()).toBe(currentSnapshot.snapshot_id);
+    expect(oldLease.workflow_catalog.map(({ workflow_id }) => workflow_id))
+      .toEqual(["image-flux"]);
+    expect(prepared).toMatchObject({
+      profile_id: profile.profile_id,
+      snapshot_id: candidateSnapshot.snapshot_id,
+      workflow_availability: {
+        mapping_required: 0,
+        ready: 21,
+        total: 21,
+        unsupported_output: 0,
+      },
+    });
+
+    await host.activatePrepared(prepared.prepared_id);
+
+    expect(published).toHaveLength(1);
+    expect(published[0]).toHaveLength(21);
+    expect(host.currentSnapshotId()).toBe(candidateSnapshot.snapshot_id);
+    const newLease = host.retainCurrent();
+    expect(newLease.workflow_catalog).toHaveLength(21);
+    expect(oldLease.workflow_catalog.map(({ workflow_id }) => workflow_id))
+      .toEqual(["image-flux"]);
+    newLease.release();
+    oldLease.release();
+    host.dispose();
+  });
+
+  it("caps refresh at configured concurrency and discard leaves mapping and Registry current", async () => {
+    const profile = {
+      ...runningHubProfile(),
+      limits: { ...runningHubProfile().limits, concurrency: 2 },
+    };
+    const fixtures = await completeRunningHubFixtures(profile);
+    const mappingsByWorkflow = new Map(fixtures.mappings.map((mapping) => [
+      mapping.descriptor.workflow_id,
+      mapping,
+    ]));
+    let active = 0;
+    let maximumActive = 0;
+    let publications = 0;
+    const refresh: typeof refreshRunningHubWorkflow = async (
+      _profile,
+      source,
+      _descriptor,
+      _dependencies,
+      signal,
+    ) => {
+      active += 1;
+      maximumActive = Math.max(maximumActive, active);
+      try {
+        await new Promise<void>((resolve) => setImmediate(resolve));
+        if (signal.aborted) throw signal.reason;
+        return mappingsByWorkflow.get(source.workflow_id)!;
+      } finally {
+        active -= 1;
+      }
+    };
+    const host = createRunningHubRefreshHost({
+      catalog: fixtures.catalog,
+      profile,
+      publish: async () => { publications += 1; },
+      refresh,
+    });
+    const currentSnapshot = snapshot(profile);
+    await host.applyStartupSnapshot(currentSnapshot);
+    const oldLease = host.retainCurrent();
+    const prepared = await host.prepareWorkflowRefresh(
+      profile.profile_id,
+      snapshot(profile, 2),
+      new AbortController().signal,
+    );
+
+    expect(maximumActive).toBe(2);
+    expect(publications).toBe(0);
+    await host.discardPrepared(prepared.prepared_id);
+    expect(publications).toBe(0);
+    expect(host.currentSnapshotId()).toBe(currentSnapshot.snapshot_id);
+    const currentLease = host.retainCurrent();
+    expect(currentLease.workflow_catalog.map(({ workflow_id }) => workflow_id))
+      .toEqual(["image-flux"]);
+    expect(oldLease.workflow_catalog.map(({ workflow_id }) => workflow_id))
+      .toEqual(["image-flux"]);
+    currentLease.release();
+    oldLease.release();
+    host.dispose();
+  });
+
+  it("keeps the current mapping and Registry when any source refresh fails", async () => {
+    const profile = runningHubProfile();
+    const fixtures = await completeRunningHubFixtures(profile);
+    const mappingsByWorkflow = new Map(fixtures.mappings.map((mapping) => [
+      mapping.descriptor.workflow_id,
+      mapping,
+    ]));
+    let publications = 0;
+    const refresh: typeof refreshRunningHubWorkflow = async (
+      _profile,
+      source,
+      _descriptor,
+      _dependencies,
+      signal,
+    ) => {
+      await new Promise<void>((resolve) => setImmediate(resolve));
+      if (source.workflow_id === "image-sdxl") {
+        throw new Error("Fixture metadata failure");
+      }
+      if (signal.aborted) throw signal.reason;
+      return mappingsByWorkflow.get(source.workflow_id)!;
+    };
+    const host = createRunningHubRefreshHost({
+      catalog: fixtures.catalog,
+      profile,
+      publish: async () => { publications += 1; },
+      refresh,
+    });
+    const currentSnapshot = snapshot(profile);
+    await host.applyStartupSnapshot(currentSnapshot);
+
+    await expect(host.prepareWorkflowRefresh(
+      profile.profile_id,
+      snapshot(profile, 2),
+      new AbortController().signal,
+    )).rejects.toMatchObject({ code: "WORKFLOW_MAPPING_STALE" });
+
+    expect(publications).toBe(0);
+    expect(host.currentSnapshotId()).toBe(currentSnapshot.snapshot_id);
+    const currentLease = host.retainCurrent();
+    expect(currentLease.workflow_catalog.map(({ workflow_id }) => workflow_id))
+      .toEqual(["image-flux"]);
+    await expect(host.activatePrepared(
+      "provider_prepared_00000000000000000000000001",
+    )).rejects.toMatchObject({ code: "CONFIG_INVALID" });
+    currentLease.release();
+    host.dispose();
+  });
+
+  it("does not activate the candidate when atomic mapping publication fails", async () => {
+    const profile = runningHubProfile();
+    const fixtures = await completeRunningHubFixtures(profile);
+    const mappingsByWorkflow = new Map(fixtures.mappings.map((mapping) => [
+      mapping.descriptor.workflow_id,
+      mapping,
+    ]));
+    let publications = 0;
+    const refresh: typeof refreshRunningHubWorkflow = async (
+      _profile,
+      source,
+    ) => mappingsByWorkflow.get(source.workflow_id)!;
+    const host = createRunningHubRefreshHost({
+      catalog: fixtures.catalog,
+      profile,
+      publish: async () => {
+        publications += 1;
+        throw new Error("Atomic publication failed");
+      },
+      refresh,
+    });
+    const currentSnapshot = snapshot(profile);
+    await host.applyStartupSnapshot(currentSnapshot);
+    const oldLease = host.retainCurrent();
+    const prepared = await host.prepareWorkflowRefresh(
+      profile.profile_id,
+      snapshot(profile, 2),
+      new AbortController().signal,
+    );
+
+    await expect(host.activatePrepared(prepared.prepared_id))
+      .rejects.toMatchObject({ code: "CONFIG_INVALID" });
+
+    expect(publications).toBe(1);
+    expect(host.currentSnapshotId()).toBe(currentSnapshot.snapshot_id);
+    const currentLease = host.retainCurrent();
+    expect(currentLease.workflow_catalog.map(({ workflow_id }) => workflow_id))
+      .toEqual(["image-flux"]);
+    expect(oldLease.workflow_catalog.map(({ workflow_id }) => workflow_id))
+      .toEqual(["image-flux"]);
+    currentLease.release();
+    oldLease.release();
     host.dispose();
   });
 

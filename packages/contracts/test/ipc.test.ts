@@ -280,6 +280,7 @@ describe("ipcContract", () => {
       providerList: "provider:list",
       providerTest: "provider:test",
       providerUpsert: "provider:upsert",
+      providerWorkflowRefresh: "provider:workflow-refresh",
       resourceSelect: "resource:select",
       settingsGet: "settings:get",
       settingsUpdate: "settings:update",
@@ -300,6 +301,9 @@ describe("ipcContract", () => {
     expect(ipcChannels.providerCredentialSet).toBe("provider:credential-set");
     expect(ipcChannels.providerTest).toBe("provider:test");
     expect(ipcChannels.providerCatalog).toBe("provider:catalog");
+    expect(ipcChannels.providerWorkflowRefresh).toBe(
+      "provider:workflow-refresh",
+    );
 
     expect(ipcContract[ipcChannels.providerList].request.safeParse({}).success)
       .toBe(true);
@@ -331,6 +335,78 @@ describe("ipcContract", () => {
         }],
       },
     }).success).toBe(true);
+    expect(ipcContract[ipcChannels.providerWorkflowRefresh].request.safeParse({
+      profile_id: providerProfile.profile_id,
+    }).success).toBe(true);
+    expect(ipcContract[ipcChannels.providerWorkflowRefresh].response.safeParse({
+      ok: true,
+      value: {
+        profile_id: providerProfile.profile_id,
+        workflow_availability: {
+          mapping_required: 2,
+          ready: 18,
+          total: 21,
+          unsupported_output: 1,
+        },
+      },
+    }).success).toBe(true);
+  });
+
+  it("keeps workflow refresh profile-only and returns one safe aggregate", () => {
+    const request = ipcContract[ipcChannels.providerWorkflowRefresh].request;
+    const response = ipcContract[ipcChannels.providerWorkflowRefresh].response;
+    const summary = {
+      mapping_required: 2,
+      ready: 18,
+      total: 21,
+      unsupported_output: 1,
+    };
+
+    expect(request.safeParse({ profile_id: providerProfile.profile_id }).success)
+      .toBe(true);
+    for (const extra of [
+      { credential: "provider-secret" },
+      { mapping: {} },
+      { snapshot: { snapshot_id: `provider_snapshot_${"a".repeat(64)}` } },
+    ]) {
+      expect(request.safeParse({
+        profile_id: providerProfile.profile_id,
+        ...extra,
+      }).success).toBe(false);
+    }
+
+    expect(response.safeParse({
+      ok: true,
+      value: {
+        profile_id: providerProfile.profile_id,
+        workflow_availability: summary,
+      },
+    }).success).toBe(true);
+    expect(response.safeParse({
+      ok: true,
+      value: {
+        profile_id: providerProfile.profile_id,
+        workflow_availability: { ...summary, total: 20 },
+      },
+    }).success).toBe(false);
+    for (const value of [-1, 0.5, Number.MAX_SAFE_INTEGER + 1]) {
+      expect(response.safeParse({
+        ok: true,
+        value: {
+          profile_id: providerProfile.profile_id,
+          workflow_availability: { ...summary, ready: value },
+        },
+      }).success).toBe(false);
+    }
+    expect(response.safeParse({
+      ok: true,
+      value: {
+        prepared_id: "provider_prepared_01j00000000000000000000000",
+        profile_id: providerProfile.profile_id,
+        snapshot_id: `provider_snapshot_${"a".repeat(64)}`,
+        workflow_availability: summary,
+      },
+    }).success).toBe(false);
   });
 
   it("accepts a secret only for credential set and rejects unsafe provider data", () => {
@@ -388,6 +464,7 @@ describe("ipcContract", () => {
       ipcChannels.providerList,
       ipcChannels.providerTest,
       ipcChannels.providerUpsert,
+      ipcChannels.providerWorkflowRefresh,
     ] as const) {
       expect(ipcContract[channel].request.safeParse({ secret: "provider-secret" }).success)
         .toBe(false);
@@ -590,6 +667,10 @@ describe("ipcContract", () => {
     {
       channel: ipcChannels.providerUpsert,
       request: { profile: providerDraft },
+    },
+    {
+      channel: ipcChannels.providerWorkflowRefresh,
+      request: { profile_id: providerProfile.profile_id },
     },
     {
       channel: ipcChannels.resourceSelect,

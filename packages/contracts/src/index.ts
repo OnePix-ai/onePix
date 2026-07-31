@@ -9,6 +9,7 @@ export {
   templateParameterSummarySchema,
   templatePreviewRequestSchema,
   templateSummarySchema,
+  workflowAvailabilitySummarySchema,
   type IpcChannel,
   type IpcRequest,
   type IpcResponse,
@@ -16,6 +17,7 @@ export {
   type RendererProviderProfileDraft,
   type TemplateParameterSummary,
   type TemplateSummary,
+  type WorkflowAvailabilitySummary,
 } from "./ipc.js";
 export { taskIdSchema, type TaskId } from "@onepix/domain";
 export { progressEventSchema, type ProgressEvent } from "./progress-event.js";
@@ -50,6 +52,7 @@ export {
   utilityEventSchema,
   utilityStartupRequestId,
   type PreparedProviderRegistry,
+  type PreparedProviderWorkflowRefresh,
   type ProviderActivationResult,
   type ProviderConnectionTestResult,
   type ProviderUtilityClient,

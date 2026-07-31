@@ -131,6 +131,19 @@ function createHarness() {
       if (this.prepareFailure !== undefined) throw this.prepareFailure;
       return { prepared_id: "utility-candidate", snapshot_id: NEW_SNAPSHOT_ID };
     },
+    async prepareWorkflowRefresh() {
+      return {
+        prepared_id: "utility-candidate",
+        profile_id: PROFILE_ID,
+        snapshot_id: NEW_SNAPSHOT_ID,
+        workflow_availability: {
+          mapping_required: 0,
+          ready: 21,
+          total: 21,
+          unsupported_output: 0,
+        },
+      };
+    },
     async restartAndApply(value: ProviderConfigSnapshot) {
       events.push("utility.restart");
       if (this.recoveryFailure !== undefined) throw this.recoveryFailure;

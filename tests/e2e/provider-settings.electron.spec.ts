@@ -67,8 +67,10 @@ async function launch(
 async function assertProviderLayout(
   page: Page,
   minimumControlHeight: number,
+  expectation: { readonly actionCount: number; readonly modelControl: boolean },
 ): Promise<void> {
   expect(await page.locator("[data-provider-settings]").count()).toBe(1);
+  expect(await page.locator("[data-provider-editor]").count()).toBe(1);
   expect(await page.locator("[role=dialog]").count()).toBe(0);
   expect(
     await page.evaluate(() =>
@@ -76,18 +78,21 @@ async function assertProviderLayout(
     ),
   ).toBe(true);
   const geometry = await page.evaluate(() => {
-    const row = document.querySelector("[data-provider-row]")?.getBoundingClientRect();
-    const actions = document
-      .querySelector("[data-provider-actions]")
+    const editor = document.querySelector("[data-provider-editor]");
+    const row = editor?.closest("[data-provider-row]")?.getBoundingClientRect();
+    const actions = editor?.querySelector("[data-provider-actions]")
       ?.getBoundingClientRect();
     const buttons = [
-      ...document.querySelectorAll<HTMLElement>("[data-provider-actions] button"),
+      ...editor?.querySelectorAll<HTMLElement>("[data-provider-actions] button") ?? [],
     ].map((button) => button.getBoundingClientRect());
-    const overlap = buttons.length === 2 &&
-      Math.min(buttons[0]!.right, buttons[1]!.right) -
-        Math.max(buttons[0]!.left, buttons[1]!.left) > 0.5 &&
-      Math.min(buttons[0]!.bottom, buttons[1]!.bottom) -
-        Math.max(buttons[0]!.top, buttons[1]!.top) > 0.5;
+    const overlap = buttons.some((first, index) =>
+      buttons.slice(index + 1).some((second) =>
+        Math.min(first.right, second.right) -
+            Math.max(first.left, second.left) > 0.5 &&
+          Math.min(first.bottom, second.bottom) -
+            Math.max(first.top, second.top) > 0.5
+      )
+    );
     const modelControl = document.querySelector<
       HTMLInputElement | HTMLTextAreaElement
     >('[name="model_id"]');
@@ -95,6 +100,8 @@ async function assertProviderLayout(
       ...document.querySelectorAll<HTMLElement>(
         ".provider-row__trigger, .provider-actions button, " +
           ".provider-editor .field-label > input, " +
+          ".provider-editor .field-label > select, " +
+          ".provider-editor .field-label > textarea, " +
           ".provider-editor .secret-field",
       ),
     ];
@@ -105,9 +112,11 @@ async function assertProviderLayout(
         actions.left >= row.left &&
         actions.right <= row.right,
       buttonsOverlap: overlap,
+      actionCount: buttons.length,
       controlsOutside: [
         ...document.querySelectorAll<HTMLElement>(
-          "[data-provider-editor] button, [data-provider-editor] input",
+          "[data-provider-editor] button, [data-provider-editor] input, " +
+            "[data-provider-editor] select, [data-provider-editor] textarea",
         ),
       ].filter((control) => {
         const box = control.getBoundingClientRect();
@@ -134,6 +143,7 @@ async function assertProviderLayout(
     };
   });
   expect(geometry).toMatchObject({
+    actionCount: expectation.actionCount,
     actionsInsideRow: true,
     buttonsOverlap: false,
     controlsOutside: 0,
@@ -142,24 +152,28 @@ async function assertProviderLayout(
     geometry.minimumControlHeight,
     JSON.stringify(geometry.controlHeights),
   ).toBeGreaterThanOrEqual(minimumControlHeight);
-  expect(geometry.modelControl?.tagName).toBe("TEXTAREA");
-  expect(geometry.modelControl?.value).toBe(longProviderModelId);
-  expect(geometry.modelControl?.scrollWidth).toBeLessThanOrEqual(
-    (geometry.modelControl?.clientWidth ?? 0) + 1,
-  );
-  expect(geometry.modelControl?.scrollHeight).toBeLessThanOrEqual(
-    (geometry.modelControl?.clientHeight ?? 0) + 1,
-  );
+  if (expectation.modelControl) {
+    expect(geometry.modelControl?.tagName).toBe("TEXTAREA");
+    expect(geometry.modelControl?.value).toBe(longProviderModelId);
+    expect(geometry.modelControl?.scrollWidth).toBeLessThanOrEqual(
+      (geometry.modelControl?.clientWidth ?? 0) + 1,
+    );
+    expect(geometry.modelControl?.scrollHeight).toBeLessThanOrEqual(
+      (geometry.modelControl?.clientHeight ?? 0) + 1,
+    );
+  } else {
+    expect(geometry.modelControl).toBeUndefined();
+  }
 }
 
 async function expectScreenshot(
   path: string,
   width: number,
-  minimumHeight: number,
+  height: number,
 ): Promise<void> {
   const png = PNG.sync.read(await readFile(path));
   expect(png.width).toBe(width);
-  expect(png.height).toBeGreaterThanOrEqual(minimumHeight);
+  expect(png.height).toBe(height);
   const colors = new Set<string>();
   for (let offset = 0; offset < png.data.length; offset += 4) {
     colors.add(
@@ -191,9 +205,10 @@ async function providerDiagnostics(
   application: ElectronApplication,
 ): Promise<{
   credentialWrites: number;
-  profile: unknown;
+  profiles: unknown;
   providerTests: number;
   providerUpserts: number;
+  workflowRefreshes: number;
 }> {
   return application.evaluate(({ app: electronApp }) => {
     const hook = (
@@ -211,7 +226,7 @@ async function providerDiagnostics(
   });
 }
 
-test("saves and tests one provider without exposing its secret", async ({}, testInfo) => {
+test("keeps all provider kinds in one safe inline settings flow", async ({}, testInfo) => {
   let app: ElectronApplication | undefined;
   const profilePath = testInfo.outputPath("provider-profile");
   try {
@@ -219,9 +234,8 @@ test("saves and tests one provider without exposing its secret", async ({}, test
     app = runtime.app;
     const { page } = runtime;
     await expect(page.getByText("Utility ready")).toBeVisible();
-    const row = page.getByRole("button", { name: "OpenAI-compatible Text" });
-    await row.click();
-    await assertProviderLayout(page, 38);
+    await page.getByRole("button", { name: "OpenAI-compatible Text" }).click();
+    await assertProviderLayout(page, 38, { actionCount: 2, modelControl: true });
 
     await page.getByLabel("Model ID").fill(longProviderModelId);
     await page.getByLabel("API key").fill(secret);
@@ -233,14 +247,65 @@ test("saves and tests one provider without exposing its secret", async ({}, test
       "Connection successful",
     );
 
+    const runningHubRow = page.getByRole("button", {
+      name: /^RunningHub Cloud Workflows/u,
+    });
+    await runningHubRow.click();
+    await assertProviderLayout(page, 38, { actionCount: 3, modelControl: false });
+    await expect(page.getByLabel("Base URL")).toHaveValue("https://www.runninghub.cn");
+    await expect(page.getByLabel("Proxy URL (optional)")).toHaveValue(
+      "https://proxy.example.com",
+    );
+    await expect(page.getByLabel("API key")).toHaveValue("");
+    await expect(page.getByLabel("Model ID")).toHaveCount(0);
+    await expect(page.getByText("JSON response support")).toHaveCount(0);
+    await expect(page.getByText("Workflow mappings need refresh.")).toBeVisible();
+    await expect(page.getByRole("button", { name: "Refresh workflows" })).toBeEnabled();
+    await expect(page.getByRole("button", { name: "Test Connection" })).toBeDisabled();
+    await page.getByRole("button", { name: "Refresh workflows" }).click();
+    await expect(page.locator("[data-provider-status]")).toHaveText(
+      "Workflows refreshed",
+    );
+    await expect(page.locator("[data-provider-availability]")).toHaveText(
+      "21 ready, 0 mapping required, 0 unsupported",
+    );
+    await page.getByRole("button", { name: "Save Provider" }).click();
+    await expect(page.locator("[data-provider-status]")).toHaveText("Provider saved");
+    await expect(page.getByRole("button", { name: "Test Connection" })).toBeEnabled();
+    await page.getByRole("button", { name: "Test Connection" }).click();
+    await expect(page.locator("[data-provider-status]")).toHaveText(
+      "Connection successful",
+    );
+
+    await page.getByRole("button", { name: "Local ComfyUI" }).click();
+    await assertProviderLayout(page, 38, { actionCount: 2, modelControl: false });
+    await expect(page.getByLabel("ComfyUI URL")).toHaveValue(
+      "http://127.0.0.1:8188",
+    );
+    await expect(page.getByLabel("Progress mode")).toHaveValue("http");
+    await expect(page.getByLabel("API key")).toHaveCount(0);
+    await expect(page.getByLabel("Proxy URL (optional)")).toHaveCount(0);
+    await expect(page.getByLabel("Model ID")).toHaveCount(0);
+    await expect(page.getByText("JSON response support")).toHaveCount(0);
+    await expect(page.getByRole("button", { name: "Refresh workflows" })).toHaveCount(0);
+    await expect(page.getByText("Local workflows are ready.")).toBeVisible();
+    await page.getByLabel("Progress mode").selectOption("websocket");
+    await page.getByRole("button", { name: "Save Provider" }).click();
+    await expect(page.locator("[data-provider-status]")).toHaveText("Provider saved");
+    await page.getByRole("button", { name: "Test Connection" }).click();
+    await expect(page.locator("[data-provider-status]")).toHaveText(
+      "Connection successful",
+    );
+
     const rendererVisible = await rendererSecrecySnapshot(page);
     expect(rendererVisible).not.toContain(secret);
     const mainDiagnostics = await providerDiagnostics(app);
     expect(JSON.stringify(mainDiagnostics)).not.toContain(secret);
     expect(mainDiagnostics).toMatchObject({
       credentialWrites: 1,
-      providerTests: 1,
-      providerUpserts: 1,
+      providerTests: 3,
+      providerUpserts: 3,
+      workflowRefreshes: 1,
     });
 
     await page.reload({ waitUntil: "domcontentloaded" });
@@ -259,17 +324,26 @@ test("saves and tests one provider without exposing its secret", async ({}, test
     expect(JSON.stringify(reloadedDiagnostics)).not.toContain(secret);
     expect(reloadedDiagnostics).toMatchObject({
       credentialWrites: 1,
-      providerTests: 2,
-      providerUpserts: 1,
+      providerTests: 4,
+      providerUpserts: 3,
+      workflowRefreshes: 1,
     });
 
+    await page.getByRole("button", { name: /^RunningHub Cloud Workflows/u }).click();
+    await page.getByRole("button", { name: "Refresh workflows" }).click();
+    await expect(page.locator("[data-provider-availability]")).toHaveText(
+      "21 ready, 0 mapping required, 0 unsupported",
+    );
+    await page.locator("[data-provider-editor]").scrollIntoViewIfNeeded();
+    await assertProviderLayout(page, 38, { actionCount: 3, modelControl: false });
     const desktopScreenshot = testInfo.outputPath("provider-settings-1280x800.png");
-    await page.screenshot({ fullPage: true, path: desktopScreenshot, scale: "css" });
+    await page.screenshot({ path: desktopScreenshot, scale: "css" });
     await expectScreenshot(desktopScreenshot, 1280, 800);
     await page.setViewportSize({ height: 844, width: 390 });
-    await assertProviderLayout(page, 44);
+    await page.locator("[data-provider-editor]").scrollIntoViewIfNeeded();
+    await assertProviderLayout(page, 44, { actionCount: 3, modelControl: false });
     const mobileScreenshot = testInfo.outputPath("provider-settings-390x844.png");
-    await page.screenshot({ fullPage: true, path: mobileScreenshot, scale: "css" });
+    await page.screenshot({ path: mobileScreenshot, scale: "css" });
     await expectScreenshot(mobileScreenshot, 390, 844);
   } finally {
     await app?.close().catch(() => undefined);

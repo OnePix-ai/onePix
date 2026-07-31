@@ -13,7 +13,12 @@ import {
   type ProviderSnapshotId,
 } from "@onepix/model-ports";
 
-import { ipcErrorSchema, taskIdSchema } from "./ipc.js";
+import {
+  ipcErrorSchema,
+  taskIdSchema,
+  workflowAvailabilitySummarySchema,
+  type WorkflowAvailabilitySummary,
+} from "./ipc.js";
 import {
   previewCompletedPayloadSchema,
   previewCreateInputSchema,
@@ -99,6 +104,14 @@ export const utilityCommandSchema = z.discriminatedUnion("type", [
       ...providerUtilityEnvelope,
       profile_id: providerProfileIdSchema,
       type: z.literal("provider.test"),
+    })
+    .strict(),
+  z
+    .object({
+      ...providerUtilityEnvelope,
+      profile_id: providerProfileIdSchema,
+      snapshot: providerConfigSnapshotSchema,
+      type: z.literal("provider.workflow-refresh"),
     })
     .strict(),
   z.object({ ...utilityEnvelope, type: z.literal("utility.shutdown") }).strict(),
@@ -230,6 +243,16 @@ export const utilityEventSchema = z.discriminatedUnion("type", [
   z
     .object({
       ...providerUtilityEnvelope,
+      prepared_id: preparedProviderRegistryIdSchema,
+      profile_id: providerProfileIdSchema,
+      snapshot_id: providerSnapshotIdSchema,
+      type: z.literal("provider.workflow-refreshed"),
+      workflow_availability: workflowAvailabilitySummarySchema,
+    })
+    .strict(),
+  z
+    .object({
+      ...providerUtilityEnvelope,
       error: ipcErrorSchema,
       type: z.literal("provider.failed"),
     })
@@ -256,6 +279,12 @@ export interface ProviderConnectionTestResult {
   readonly provider_id: string;
 }
 
+export interface PreparedProviderWorkflowRefresh
+extends PreparedProviderRegistry {
+  readonly profile_id: ProviderProfileId;
+  readonly workflow_availability: WorkflowAvailabilitySummary;
+}
+
 export interface ProviderUtilityControl {
   prepareSnapshot(
     snapshot: ProviderConfigSnapshot,
@@ -271,6 +300,11 @@ export interface ProviderUtilityControl {
     profile_id: ProviderProfileId,
     signal: AbortSignal,
   ): Promise<ProviderConnectionTestResult>;
+  prepareWorkflowRefresh(
+    profile_id: ProviderProfileId,
+    snapshot: ProviderConfigSnapshot,
+    signal: AbortSignal,
+  ): Promise<PreparedProviderWorkflowRefresh>;
 }
 
 export interface ProviderUtilityClient extends ProviderUtilityControl {

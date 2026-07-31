@@ -183,6 +183,19 @@ function responseFor(channel: IpcChannel, request: unknown): unknown {
       };
     case ipcChannels.providerUpsert:
       return { ok: true, value: { profile: PROVIDER_PROFILE } };
+    case ipcChannels.providerWorkflowRefresh:
+      return {
+        ok: true,
+        value: {
+          profile_id: PROVIDER_PROFILE_ID,
+          workflow_availability: {
+            mapping_required: 0,
+            ready: 21,
+            total: 21,
+            unsupported_output: 0,
+          },
+        },
+      };
     case ipcChannels.resourceSelect:
       return {
         ok: true,
@@ -296,6 +309,7 @@ describe("createOnePixApi", () => {
       "setCredential",
       "test",
       "upsert",
+      "refreshWorkflows",
     ]);
     expect(Object.keys(api.task)).toEqual(["prepare", "start", "cancel", "resume", "subscribe"]);
     expect(Object.keys(api.resource)).toEqual(["select"]);
@@ -321,6 +335,7 @@ describe("createOnePixApi", () => {
       "setCredential",
       "test",
       "upsert",
+      "refreshWorkflows",
     ]);
     expect(Object.isFrozen(api.providers)).toBe(true);
   });
@@ -341,6 +356,15 @@ describe("createOnePixApi", () => {
       provider_id: "openai-compatible",
     });
     await expect(api.providers.upsert(PROVIDER_DRAFT)).resolves.toEqual(PROVIDER_PROFILE);
+    await expect(api.providers.refreshWorkflows(PROVIDER_PROFILE_ID)).resolves.toEqual({
+      profile_id: PROVIDER_PROFILE_ID,
+      workflow_availability: {
+        mapping_required: 0,
+        ready: 21,
+        total: 21,
+        unsupported_output: 0,
+      },
+    });
     await expect(api.task.prepare()).resolves.toEqual({ task_id: "task_1" });
     await expect(api.task.start("task_1", PIPELINE_REQUEST)).resolves.toEqual({ task_id: "task_1" });
     await expect(api.task.cancel("task_1")).resolves.toEqual({ task_id: "task_1" });
@@ -367,6 +391,10 @@ describe("createOnePixApi", () => {
       {
         channel: ipcChannels.providerUpsert,
         request: { profile: PROVIDER_DRAFT },
+      },
+      {
+        channel: ipcChannels.providerWorkflowRefresh,
+        request: { profile_id: PROVIDER_PROFILE_ID },
       },
       { channel: ipcChannels.taskPrepare, request: {} },
       {

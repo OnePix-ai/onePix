@@ -3,6 +3,7 @@ import {
   type ProviderActivationResult,
   type ProviderConnectionTestResult,
   type PreparedProviderRegistry,
+  type PreparedProviderWorkflowRefresh,
   type ProviderUtilityClient as ProviderUtilityClientContract,
   type UtilityCommand,
   type UtilityEvent,
@@ -197,6 +198,36 @@ export class ProviderUtilityClient implements ProviderUtilityClientContract {
     });
   }
 
+  async prepareWorkflowRefresh(
+    profileId: ProviderProfileId,
+    snapshot: ProviderConfigSnapshot,
+  ): Promise<PreparedProviderWorkflowRefresh> {
+    const event = await this.#request(
+      "provider.workflow-refreshed",
+      (metadata) => ({
+        ...metadata,
+        profile_id: profileId,
+        snapshot,
+        type: "provider.workflow-refresh",
+      }),
+      undefined,
+      Math.max(this.#dependencies.requestTimeoutMs * 12, 60_000),
+    );
+    if (
+      event.type !== "provider.workflow-refreshed" ||
+      event.profile_id !== profileId ||
+      event.snapshot_id !== snapshot.snapshot_id
+    ) {
+      throw clientError("PROVIDER_UTILITY_INVALID_RESPONSE");
+    }
+    return Object.freeze({
+      prepared_id: event.prepared_id,
+      profile_id: event.profile_id,
+      snapshot_id: event.snapshot_id,
+      workflow_availability: event.workflow_availability,
+    });
+  }
+
   restartAndApply(
     snapshot: ProviderConfigSnapshot,
   ): Promise<ProviderActivationResult> {
@@ -230,6 +261,7 @@ export class ProviderUtilityClient implements ProviderUtilityClientContract {
       metadata: Pick<UtilityCommand, "request_id" | "schema_version" | "timestamp">,
     ) => unknown,
     signal?: AbortSignal,
+    timeoutMs = this.#dependencies.requestTimeoutMs,
   ): Promise<UtilityEvent> {
     try {
       this.#assertAvailable();
@@ -266,7 +298,7 @@ export class ProviderUtilityClient implements ProviderUtilityClientContract {
           requestId,
           () => reject(clientError("PROVIDER_UTILITY_TIMEOUT")),
         ),
-        this.#dependencies.requestTimeoutMs,
+        timeoutMs,
       );
       this.#pending.set(requestId, {
         abortListener,

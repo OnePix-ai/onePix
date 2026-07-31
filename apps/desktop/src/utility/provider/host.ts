@@ -5,7 +5,9 @@ import {
   type PreparedProviderRegistry,
   type ProviderActivationResult,
   type ProviderConnectionTestResult,
+  type PreparedProviderWorkflowRefresh,
   type ProviderUtilityControl,
+  type WorkflowAvailabilitySummary,
 } from "@onepix/contracts";
 import {
   ProviderOperationError,
@@ -16,6 +18,7 @@ import {
   type ProviderRegistryLease,
   type ProviderSnapshotId,
   type SafeProviderProfile,
+  type WorkflowCatalogEntry,
 } from "@onepix/model-ports";
 import {
   createComfyUiRegistration,
@@ -26,12 +29,14 @@ import {
   ProviderConcurrencyRegistry,
   ProviderRegistryManager,
   runningHubProviderDigest,
+  refreshRunningHubWorkflow,
   verifyProviderConfigSnapshot,
   type ComfyUiTransportPort,
   type ComfyUiWorkflowResultMaterializer,
   type OpenAiCompatibleRegistration,
   type ProviderAdapterRegistration,
   type ProviderSemaphoreClock,
+  type RunningHubWorkflowBundle,
   type WorkflowResourceResolver,
   type WorkflowResultMaterializer,
   type WorkflowTaskBindingStore,
@@ -58,6 +63,10 @@ export interface UtilityProviderHostDependencies {
     };
     readonly resources: WorkflowResourceResolver;
     readonly runningHubMaterializer: WorkflowResultMaterializer;
+    readonly publishRunningHubMappings?: (
+      mappings: readonly RunningHubWorkflowBundle[],
+    ) => Promise<void>;
+    readonly refreshRunningHubWorkflow?: typeof refreshRunningHubWorkflow;
   };
 }
 
@@ -68,6 +77,9 @@ interface RegistryBundle {
 
 interface PreparedRegistry extends RegistryBundle {
   readonly prepared_id: string;
+  readonly profile_id?: ProviderProfileId;
+  readonly runningHubMappings?: readonly RunningHubWorkflowBundle[];
+  readonly workflow_availability?: WorkflowAvailabilitySummary;
 }
 
 export class UtilityProviderHostError extends Error {
@@ -84,6 +96,7 @@ export class UtilityProviderHost implements ProviderUtilityControl {
   readonly #dependencies: UtilityProviderHostDependencies;
   readonly #initial: RegistryBundle;
   readonly #manager: ProviderRegistryManager;
+  #currentMappings: readonly RunningHubWorkflowBundle[];
   #active: RegistryBundle | undefined;
   #disposed = false;
   #prepared: PreparedRegistry | undefined;
@@ -92,6 +105,8 @@ export class UtilityProviderHost implements ProviderUtilityControl {
     this.#dependencies = dependencies;
     this.#initial = buildRegistry(emptySnapshot(), dependencies);
     this.#manager = new ProviderRegistryManager(this.#initial.registry);
+    this.#currentMappings =
+      dependencies.workflows?.catalog.runningHubMappings ?? Object.freeze([]);
   }
 
   currentSnapshotId(): ProviderSnapshotId | null {
@@ -104,7 +119,11 @@ export class UtilityProviderHost implements ProviderUtilityControl {
     this.#assertAvailable();
     let candidate: RegistryBundle | undefined;
     try {
-      candidate = buildRegistry(snapshot, this.#dependencies);
+      candidate = buildRegistry(
+        snapshot,
+        this.#dependencies,
+        this.#currentMappings,
+      );
       const preparedId = preparedProviderRegistryIdSchema.parse(
         this.#dependencies.ids.preparedProviderRegistryId(),
       );
@@ -118,6 +137,83 @@ export class UtilityProviderHost implements ProviderUtilityControl {
     } catch (error) {
       candidate?.registry.retire();
       throw normalizeHostError(error, "CONFIG_INVALID");
+    }
+  }
+
+  async prepareWorkflowRefresh(
+    profileId: ProviderProfileId,
+    snapshot: ProviderConfigSnapshot,
+    signal: AbortSignal,
+  ): Promise<PreparedProviderWorkflowRefresh> {
+    this.#assertAvailable();
+    let candidate: RegistryBundle | undefined;
+    try {
+      const verified = verifyProviderConfigSnapshot(snapshot);
+      const profile = verified.profiles.find(
+        (value) => value.profile_id === profileId,
+      );
+      if (
+        profile === undefined ||
+        profile.provider_id !== "runninghub" ||
+        `${profile.adapter.id}@${profile.adapter.version}` !==
+          "runninghub@1.0.0" ||
+        profile.endpoint.kind !== "https" ||
+        profile.credential_ref === undefined
+      ) {
+        throw new TypeError("RunningHub workflow refresh profile is invalid");
+      }
+      if (signal.aborted) {
+        throw new UtilityProviderHostError("CANCELLED");
+      }
+      const workflows = requiredWorkflows(this.#dependencies);
+      const descriptors = new Map(
+        workflows.catalog.entries
+          .filter((entry) =>
+            entry.availability === "mapping-required" &&
+            entry.descriptor.adapter.id === "runninghub" &&
+            entry.descriptor.provider_id === profile.provider_id
+          )
+          .map((entry) => [entry.descriptor.workflow_id, entry.descriptor]),
+      );
+      if (
+        workflows.catalog.runningHubSources.length === 0 ||
+        descriptors.size !== workflows.catalog.runningHubSources.length
+      ) {
+        throw new TypeError("RunningHub workflow source set is incomplete");
+      }
+      const mappings = await refreshCompleteRunningHubSourceSet({
+        dependencies: this.#dependencies,
+        descriptors,
+        profile,
+        signal,
+        workflows,
+      });
+      candidate = buildRegistry(verified, this.#dependencies, mappings);
+      const preparedId = preparedProviderRegistryIdSchema.parse(
+        this.#dependencies.ids.preparedProviderRegistryId(),
+      );
+      const summary = availabilitySummary(
+        workflows.catalog.entries,
+        mappings,
+      );
+      const previous = this.#prepared;
+      this.#prepared = {
+        ...candidate,
+        prepared_id: preparedId,
+        profile_id: profile.profile_id,
+        runningHubMappings: mappings,
+        workflow_availability: summary,
+      };
+      previous?.registry.retire();
+      return Object.freeze({
+        prepared_id: preparedId,
+        profile_id: profile.profile_id,
+        snapshot_id: candidate.registry.snapshot_id,
+        workflow_availability: summary,
+      });
+    } catch (error) {
+      candidate?.registry.retire();
+      throw normalizeHostError(error, "WORKFLOW_MAPPING_STALE");
     }
   }
 
@@ -137,6 +233,15 @@ export class UtilityProviderHost implements ProviderUtilityControl {
     }
     this.#prepared = undefined;
     try {
+      if (candidate.runningHubMappings !== undefined) {
+        const publish = requiredWorkflows(this.#dependencies)
+          .publishRunningHubMappings;
+        if (publish === undefined) {
+          throw new TypeError("RunningHub mapping persistence is unavailable");
+        }
+        await publish(candidate.runningHubMappings);
+        this.#currentMappings = candidate.runningHubMappings;
+      }
       this.#manager.activate(candidate.registry);
       this.#active = candidate;
       return Object.freeze({ snapshot_id: candidate.registry.snapshot_id });
@@ -203,7 +308,11 @@ export class UtilityProviderHost implements ProviderUtilityControl {
     this.#assertAvailable();
     let candidate: RegistryBundle | undefined;
     try {
-      candidate = buildRegistry(snapshot, this.#dependencies);
+      candidate = buildRegistry(
+        snapshot,
+        this.#dependencies,
+        this.#currentMappings,
+      );
       if (candidate.registry.snapshot_id === this.currentSnapshotId()) {
         candidate.registry.retire();
         return this.#manager.retainCurrent();
@@ -229,26 +338,86 @@ export class UtilityProviderHost implements ProviderUtilityControl {
   }
 }
 
+async function refreshCompleteRunningHubSourceSet(input: {
+  readonly dependencies: UtilityProviderHostDependencies;
+  readonly descriptors: ReadonlyMap<
+    string,
+    WorkflowCatalogEntry["descriptor"]
+  >;
+  readonly profile: SafeProviderProfile;
+  readonly signal: AbortSignal;
+  readonly workflows: NonNullable<
+    UtilityProviderHostDependencies["workflows"]
+  >;
+}): Promise<readonly RunningHubWorkflowBundle[]> {
+  const sources = input.workflows.catalog.runningHubSources;
+  const mappings = new Array<RunningHubWorkflowBundle>(sources.length);
+  const refresh = input.workflows.refreshRunningHubWorkflow ??
+    refreshRunningHubWorkflow;
+  const refreshController = new AbortController();
+  const concurrency = Math.min(input.profile.limits.concurrency, 4);
+  let completed = 0;
+  let failure: { readonly reason: unknown } | undefined;
+  let nextIndex = 0;
+
+  const fail = (reason: unknown): void => {
+    failure ??= { reason };
+    if (!refreshController.signal.aborted) refreshController.abort(reason);
+  };
+  const abortRefresh = (): void => {
+    fail(new UtilityProviderHostError("CANCELLED"));
+  };
+  input.signal.addEventListener("abort", abortRefresh, { once: true });
+  try {
+    if (input.signal.aborted) abortRefresh();
+    const http = createHttpTransport(input.dependencies);
+    const worker = async (): Promise<void> => {
+      while (failure === undefined) {
+        const index = nextIndex;
+        if (index >= sources.length) return;
+        nextIndex += 1;
+        const source = sources[index]!;
+        const descriptor = input.descriptors.get(source.workflow_id);
+        if (descriptor === undefined) {
+          fail(new TypeError("RunningHub workflow descriptor is missing"));
+          return;
+        }
+        try {
+          mappings[index] = await refresh(
+            input.profile,
+            source,
+            descriptor,
+            { http },
+            refreshController.signal,
+          );
+          completed += 1;
+        } catch (error) {
+          fail(error);
+        }
+      }
+    };
+    await Promise.all(
+      Array.from({ length: concurrency }, () => worker()),
+    );
+    if (failure !== undefined) throw failure.reason;
+    if (completed !== sources.length) {
+      throw new TypeError("RunningHub workflow refresh was incomplete");
+    }
+    return Object.freeze(mappings);
+  } finally {
+    input.signal.removeEventListener("abort", abortRefresh);
+  }
+}
+
 function buildRegistry(
   snapshotValue: ProviderConfigSnapshot,
   dependencies: UtilityProviderHostDependencies,
+  runningHubMappings: readonly RunningHubWorkflowBundle[] =
+    dependencies.workflows?.catalog.runningHubMappings ?? Object.freeze([]),
 ): RegistryBundle {
   const snapshot = verifyProviderConfigSnapshot(snapshotValue);
   const concurrency = new ProviderConcurrencyRegistry(dependencies.clock);
-  const http = dependencies.createHttpTransport?.() ?? new ProviderHttpTransport({
-    credentialResolver: dependencies.credentialResolver,
-    endpointPolicy: new ProviderEndpointPolicy({
-      lookup: async (hostname) => {
-        const answers = await resolveHostname(hostname, { all: true, verbatim: true });
-        return answers.map(({ address, family }) => {
-          if (family !== 4 && family !== 6) {
-            throw new TypeError("Provider lookup returned an invalid family");
-          }
-          return { address, family };
-        });
-      },
-    }),
-  });
+  const http = createHttpTransport(dependencies);
   const connectionTests = new Map<string, OpenAiCompatibleRegistration>();
   const ordered = snapshot.profiles.map((profile) => {
     let registration: ProviderAdapterRegistration;
@@ -282,7 +451,7 @@ function buildRegistry(
     } else if (identity === "runninghub@1.0.0") {
       const workflows = requiredWorkflows(dependencies);
       const providerDigest = runningHubProviderDigest(profile);
-      const mappings = workflows.catalog.runningHubMappings;
+      const mappings = runningHubMappings;
       if (mappings.some((mapping) => mapping.provider_digest !== providerDigest)) {
         throw new TypeError("RunningHub workflow mapping provider digest is stale");
       }
@@ -314,6 +483,55 @@ function buildRegistry(
     snapshot,
   });
   return Object.freeze({ connectionTests, registry });
+}
+
+function createHttpTransport(
+  dependencies: UtilityProviderHostDependencies,
+): ProviderHttpTransport {
+  return dependencies.createHttpTransport?.() ?? new ProviderHttpTransport({
+    credentialResolver: dependencies.credentialResolver,
+    endpointPolicy: new ProviderEndpointPolicy({
+      lookup: async (hostname) => {
+        const answers = await resolveHostname(hostname, {
+          all: true,
+          verbatim: true,
+        });
+        return answers.map(({ address, family }) => {
+          if (family !== 4 && family !== 6) {
+            throw new TypeError("Provider lookup returned an invalid family");
+          }
+          return { address, family };
+        });
+      },
+    }),
+  });
+}
+
+function availabilitySummary(
+  entries: readonly WorkflowCatalogEntry[],
+  mappings: readonly RunningHubWorkflowBundle[],
+): WorkflowAvailabilitySummary {
+  const runningHubEntries = entries.filter(
+    (entry) => entry.descriptor.adapter.id === "runninghub",
+  );
+  const staticReady = runningHubEntries.filter(
+    (entry) => entry.availability === "ready",
+  ).length;
+  const unsupportedOutput = runningHubEntries.filter(
+    (entry) => entry.availability === "unsupported-output",
+  ).length;
+  const ready = staticReady + mappings.length;
+  const total = runningHubEntries.length;
+  const mappingRequired = total - ready - unsupportedOutput;
+  if (mappingRequired < 0) {
+    throw new TypeError("RunningHub workflow availability is invalid");
+  }
+  return Object.freeze({
+    mapping_required: mappingRequired,
+    ready,
+    total,
+    unsupported_output: unsupportedOutput,
+  });
 }
 
 function requiredWorkflows(

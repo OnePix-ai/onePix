@@ -21,6 +21,13 @@ const ENVELOPE = {
   timestamp: "2026-07-29T00:00:00.000Z",
 };
 const PREPARED_ID = "provider_prepared_01j00000000000000000000000";
+const PROFILE_ID = "provider_profile_01j00000000000000000000000";
+const WORKFLOW_AVAILABILITY = {
+  mapping_required: 2,
+  ready: 18,
+  total: 21,
+  unsupported_output: 1,
+} as const;
 
 describe("provider Utility contracts", () => {
   it("accepts only the exact bounded prepared Registry ID", () => {
@@ -41,8 +48,14 @@ describe("provider Utility contracts", () => {
     { ...ENVELOPE, prepared_id: PREPARED_ID, type: "provider.discard" },
     {
       ...ENVELOPE,
-      profile_id: "provider_profile_01j00000000000000000000000",
+      profile_id: PROFILE_ID,
       type: "provider.test",
+    },
+    {
+      ...ENVELOPE,
+      profile_id: PROFILE_ID,
+      snapshot: SNAPSHOT,
+      type: "provider.workflow-refresh",
     },
   ])("accepts the safe command $type", (command) => {
     expect(utilityCommandSchema.parse(command)).toEqual(command);
@@ -65,6 +78,14 @@ describe("provider Utility contracts", () => {
     },
     {
       ...ENVELOPE,
+      prepared_id: PREPARED_ID,
+      profile_id: PROFILE_ID,
+      snapshot_id: SNAPSHOT.snapshot_id,
+      type: "provider.workflow-refreshed",
+      workflow_availability: WORKFLOW_AVAILABILITY,
+    },
+    {
+      ...ENVELOPE,
       error: { code: "CONFIG_INVALID", message: "Provider operation failed" },
       type: "provider.failed",
     },
@@ -84,11 +105,41 @@ describe("provider Utility contracts", () => {
         provider_id: "fixture-provider",
         type: "provider.tested",
       },
+      {
+        ...ENVELOPE,
+        credential: "forbidden",
+        profile_id: PROFILE_ID,
+        snapshot: SNAPSHOT,
+        type: "provider.workflow-refresh",
+      },
+      {
+        ...ENVELOPE,
+        prepared_id: PREPARED_ID,
+        profile_id: PROFILE_ID,
+        remote_workflow_ref: "forbidden",
+        snapshot_id: SNAPSHOT.snapshot_id,
+        type: "provider.workflow-refreshed",
+        workflow_availability: WORKFLOW_AVAILABILITY,
+      },
+      {
+        ...ENVELOPE,
+        prepared_id: PREPARED_ID,
+        profile_id: PROFILE_ID,
+        snapshot_id: SNAPSHOT.snapshot_id,
+        type: "provider.workflow-refreshed",
+        workflow_availability: {
+          ...WORKFLOW_AVAILABILITY,
+          total: WORKFLOW_AVAILABILITY.total + 1,
+        },
+      },
     ];
     expect(utilityCommandSchema.safeParse(values[0]).success).toBe(false);
     expect(utilityCommandSchema.safeParse(values[1]).success).toBe(false);
     expect(utilityEventSchema.safeParse(values[2]).success).toBe(false);
     expect(utilityEventSchema.safeParse(values[3]).success).toBe(false);
+    expect(utilityCommandSchema.safeParse(values[4]).success).toBe(false);
+    expect(utilityEventSchema.safeParse(values[5]).success).toBe(false);
+    expect(utilityEventSchema.safeParse(values[6]).success).toBe(false);
   });
 
   it("exports the promised result shapes", () => {

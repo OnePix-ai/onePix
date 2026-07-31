@@ -6,7 +6,9 @@ import {
 } from "@onepix/contracts";
 import { playbackRefSchema, resourceRefSchema } from "@onepix/domain";
 import type {
+  ProviderConfigSnapshot,
   ProviderProfileDraft,
+  ProviderSnapshotId,
   SafeProviderProfile,
 } from "@onepix/model-ports";
 import { describe, expect, it, vi } from "vitest";
@@ -19,6 +21,8 @@ import {
   type IpcSender,
   type SenderLifecycleAdapter,
 } from "../src/main/ipc-handlers.js";
+import { ProviderConfigurationCoordinator } from
+  "../src/main/provider-configuration-coordinator.js";
 import type { CurrentFrameResolver, ResolvedFrame } from "../src/main/sender-policy.js";
 
 class FakeFrame implements ResolvedFrame {
@@ -323,6 +327,27 @@ const PROVIDER_DESCRIPTOR = {
   provider_id: "openai-compatible",
   transport_kinds: ["https" as const],
 };
+const RUNNINGHUB_PROFILE_ID =
+  "provider_profile_01j00000000000000000000002" as const;
+const RUNNINGHUB_PROFILE: SafeProviderProfile = {
+  ...PROVIDER_PROFILE,
+  adapter: { id: "runninghub", version: "1.0.0" },
+  display_name: "RunningHub Workflows",
+  models: [{
+    ...PROVIDER_PROFILE.models[0],
+    adapter: { id: "runninghub", version: "1.0.0" },
+    capabilities: ["workflow"],
+    input_modalities: ["text", "image", "video", "audio"],
+    model_id: "runninghub-workflows",
+    output_modalities: ["image", "video", "audio"],
+    parameter_schema: {},
+    provider_id: "runninghub",
+    verified: true,
+    version: "1.0.0",
+  }],
+  profile_id: RUNNINGHUB_PROFILE_ID,
+  provider_id: "runninghub",
+};
 
 const FINAL_VIDEO = {
   digest: "c".repeat(64),
@@ -438,7 +463,10 @@ const validTaskEvent = {
   type: "task.event" as const,
 };
 
-function createHarness(options: { ready?: boolean } = {}) {
+function createHarness(options: {
+  profile?: SafeProviderProfile;
+  ready?: boolean;
+} = {}) {
   const frame = new FakeFrame();
   const sender = new FakeSender();
   const senderLifecycle = new FakeSenderLifecycle();
@@ -450,6 +478,7 @@ function createHarness(options: { ready?: boolean } = {}) {
     previewAccess: [] as unknown[],
     providerApply: [] as unknown[],
     providerCredentialSet: [] as unknown[],
+    providerRefresh: [] as string[],
     providerTest: [] as Array<{ profileId: string; signal: AbortSignal }>,
     resourceCleanup: [] as string[],
     resourceSelect: [] as Array<{ kind: "audio"; signal: AbortSignal; taskId: string }>,
@@ -463,7 +492,8 @@ function createHarness(options: { ready?: boolean } = {}) {
   const resolver: CurrentFrameResolver = {
     resolveCurrent: (eventFrame) => (eventFrame === frame ? frame : undefined),
   };
-  let currentProviderProfile: SafeProviderProfile = PROVIDER_PROFILE;
+  let currentProviderProfile: SafeProviderProfile =
+    options.profile ?? PROVIDER_PROFILE;
   const dependencies: IpcHandlerDependencies = {
     appOrigin: "onepix://app",
     clock: { now: () => new Date(now) },
@@ -497,6 +527,18 @@ function createHarness(options: { ready?: boolean } = {}) {
           profile_id: draft.profile_id ?? PROVIDER_PROFILE_ID,
         };
         return currentProviderProfile;
+      },
+      refreshWorkflows: async (profileId) => {
+        effects.providerRefresh.push(profileId);
+        return {
+          profile_id: profileId,
+          workflow_availability: {
+            mapping_required: 0,
+            ready: 21,
+            total: 21,
+            unsupported_output: 0,
+          },
+        };
       },
     },
     providerCredentials: {
@@ -793,6 +835,153 @@ describe("registerIpcHandlers", () => {
     });
     expect(harness.effects.providerTest[0]?.signal.aborted).toBe(true);
     expect(JSON.stringify(await pending)).not.toMatch(/private|provider-secret|Utility/);
+  });
+
+  it("authorizes a profile-only workflow refresh and returns no internal state", async () => {
+    const harness = createHarness({
+      profile: { ...RUNNINGHUB_PROFILE, enabled: false },
+      ready: true,
+    });
+    registerIpcHandlers(harness.dependencies);
+    const refresh = handlerFor(
+      harness,
+      ipcChannels.providerWorkflowRefresh,
+    );
+
+    await expect(refresh(harness.event, {
+      profile_id: RUNNINGHUB_PROFILE_ID,
+      snapshot: harness.dependencies.providerSettings.current(),
+    })).resolves.toMatchObject({
+      error: { code: "M1_IPC_INVALID_REQUEST" },
+      ok: false,
+    });
+    await expect(refresh({ sender: harness.sender }, {
+      profile_id: RUNNINGHUB_PROFILE_ID,
+    })).resolves.toMatchObject({
+      error: { code: "M1_IPC_UNTRUSTED_SENDER" },
+      ok: false,
+    });
+    expect(harness.effects.providerRefresh).toEqual([]);
+
+    const response = await refresh(harness.event, {
+      profile_id: RUNNINGHUB_PROFILE_ID,
+    });
+    expect(harness.effects.providerRefresh).toEqual([RUNNINGHUB_PROFILE_ID]);
+    expect(response).toEqual({
+      ok: true,
+      value: {
+        profile_id: RUNNINGHUB_PROFILE_ID,
+        workflow_availability: {
+          mapping_required: 0,
+          ready: 21,
+          total: 21,
+          unsupported_output: 0,
+        },
+      },
+    });
+    expect(JSON.stringify(response)).not.toMatch(
+      /credential|digest|prepared|proxy|remote|snapshot|https?:/i,
+    );
+  });
+
+  it("prepares and activates refresh for a disabled credentialed RunningHub profile", async () => {
+    const oldSnapshotId = `provider_snapshot_${"c".repeat(64)}` as ProviderSnapshotId;
+    const newSnapshotId = `provider_snapshot_${"d".repeat(64)}` as ProviderSnapshotId;
+    const disabledProfile = { ...RUNNINGHUB_PROFILE, enabled: false };
+    const oldSnapshot: ProviderConfigSnapshot = {
+      defaults: {},
+      profiles: [disabledProfile],
+      revision: 4,
+      schema_version: 2,
+      snapshot_id: oldSnapshotId,
+    };
+    const newSnapshot: ProviderConfigSnapshot = {
+      ...oldSnapshot,
+      revision: 5,
+      snapshot_id: newSnapshotId,
+    };
+    const events: string[] = [];
+    let current = oldSnapshot;
+    let activeSnapshotId: ProviderSnapshotId | null = oldSnapshotId;
+    const coordinator = new ProviderConfigurationCoordinator({
+      initialSnapshotId: oldSnapshotId,
+      settings: {
+        async commitPrepared() {
+          events.push("settings.commit");
+          current = newSnapshot;
+          return {
+            prepared_settings_id: "settings-refresh",
+            profile: disabledProfile,
+            snapshot: newSnapshot,
+          };
+        },
+        current: () => current,
+        async discardPrepared() {
+          events.push("settings.discard");
+        },
+        async prepareUpsert(draft: ProviderProfileDraft) {
+          events.push("settings.prepare");
+          expect(draft).toMatchObject({ enabled: false });
+          return {
+            prepared_settings_id: "settings-refresh",
+            profile: disabledProfile,
+            snapshot: newSnapshot,
+          };
+        },
+      },
+      utility: {
+        activeSnapshotId: () => activeSnapshotId,
+        async activatePrepared() {
+          events.push("utility.activate");
+          activeSnapshotId = newSnapshotId;
+          return { snapshot_id: newSnapshotId };
+        },
+        async discardPrepared() {
+          events.push("utility.discard");
+        },
+        async prepareSnapshot() {
+          throw new Error("generic prepare is not used by refresh");
+        },
+        async prepareWorkflowRefresh(profileId, snapshotValue) {
+          events.push("utility.refresh");
+          expect(profileId).toBe(RUNNINGHUB_PROFILE_ID);
+          expect(snapshotValue).toBe(newSnapshot);
+          return {
+            prepared_id: "provider_prepared_01j00000000000000000000000",
+            profile_id: RUNNINGHUB_PROFILE_ID,
+            snapshot_id: newSnapshotId,
+            workflow_availability: {
+              mapping_required: 0,
+              ready: 21,
+              total: 21,
+              unsupported_output: 0,
+            },
+          };
+        },
+        async restartAndApply(snapshotValue) {
+          activeSnapshotId = snapshotValue.snapshot_id;
+          return { snapshot_id: snapshotValue.snapshot_id };
+        },
+      },
+    });
+
+    await expect(coordinator.refreshWorkflows(RUNNINGHUB_PROFILE_ID)).resolves
+      .toEqual({
+        profile_id: RUNNINGHUB_PROFILE_ID,
+        workflow_availability: {
+          mapping_required: 0,
+          ready: 21,
+          total: 21,
+          unsupported_output: 0,
+        },
+      });
+    expect(events).toEqual([
+      "settings.prepare",
+      "utility.refresh",
+      "settings.commit",
+      "utility.activate",
+    ]);
+    expect(coordinator.isReady(newSnapshotId)).toBe(true);
   });
 
   it("rejects destroyed provider-write senders before touching credentials or settings", async () => {

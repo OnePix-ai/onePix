@@ -545,7 +545,11 @@ export function createUtilityRuntime(
       return;
     }
     const state: ProviderRequestState = {
-      controller: command.type === "provider.test" ? new AbortController() : undefined,
+      controller:
+        command.type === "provider.test" ||
+          command.type === "provider.workflow-refresh"
+          ? new AbortController()
+          : undefined,
       terminal: false,
     };
     providerRequests.set(command.request_id, state);
@@ -613,6 +617,23 @@ export function createUtilityRuntime(
                 schema_version: 1,
                 timestamp: clock.now().toISOString(),
                 type: "provider.tested",
+              });
+            });
+            return;
+          }
+          case "provider.workflow-refresh": {
+            const refreshed = await host.prepareWorkflowRefresh(
+              command.profile_id,
+              command.snapshot as ProviderConfigSnapshot,
+              controller!.signal,
+            );
+            finishProviderRequest(state, () => {
+              post({
+                ...refreshed,
+                request_id: command.request_id,
+                schema_version: 1,
+                timestamp: clock.now().toISOString(),
+                type: "provider.workflow-refreshed",
               });
             });
             return;
@@ -754,6 +775,7 @@ export function createUtilityRuntime(
       case "provider.activate":
       case "provider.discard":
       case "provider.test":
+      case "provider.workflow-refresh":
         runProviderOperation(result.data);
         return;
       case "preview.create":

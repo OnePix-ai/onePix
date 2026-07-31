@@ -60,6 +60,7 @@ import {
   createUtilityWorkflowResourceResolver,
   createVerifiedProviderOutputDownloaderFactory,
   loadUtilityWorkflowCatalog,
+  publishUtilityWorkflowMappings,
 } from "./provider/index.js";
 import {
   createUtilitySpeechAdapters,
@@ -223,6 +224,8 @@ const providerHost = new UtilityProviderHost({
     },
     resources: workflowResourceResolver,
     runningHubMaterializer,
+    publishRunningHubMappings: (mappings) =>
+      publishUtilityWorkflowMappings(userDataRoot, mappings),
   },
 });
 const renderResourceResolver = {

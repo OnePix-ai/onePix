@@ -5,6 +5,7 @@ export {
 } from "./host.js";
 export {
   loadUtilityWorkflowCatalog,
+  publishUtilityWorkflowMappings,
   workflowMappingPath,
   type UtilityWorkflowCatalog,
   type UtilityWorkflowCatalogOptions,

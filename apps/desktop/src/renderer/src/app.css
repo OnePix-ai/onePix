@@ -637,8 +637,14 @@ h3 {
 .provider-editor__fields {
   display: grid;
   gap: 12px;
-  grid-template-columns: minmax(0, 1fr) minmax(160px, 0.5fr);
+  grid-template-columns: repeat(2, minmax(0, 1fr));
   min-width: 0;
+}
+
+.provider-editor .field-label select {
+  min-height: 38px;
+  min-width: 0;
+  width: 100%;
 }
 
 .provider-editor .provider-model-control {
@@ -681,8 +687,20 @@ h3 {
   overflow-wrap: anywhere;
 }
 
-.provider-secret-label {
-  grid-column: 1 / -1;
+.provider-availability {
+  font-size: 12px;
+  font-weight: 650;
+  line-height: 1.45;
+  margin: 12px 0 0;
+  overflow-wrap: anywhere;
+}
+
+.provider-availability--ready {
+  color: #157a43;
+}
+
+.provider-availability--stale {
+  color: #8a5a00;
 }
 
 .provider-actions {
@@ -700,6 +718,10 @@ h3 {
 
 .provider-test-button {
   min-width: 144px;
+}
+
+.provider-refresh-button {
+  min-width: 164px;
 }
 
 .provider-save-button {
@@ -1005,6 +1027,10 @@ h3 {
   .provider-actions button,
   .provider-editor .field-label input,
   .provider-editor .field-label textarea {
+    min-height: 44px;
+  }
+
+  .provider-editor .field-label select {
     min-height: 44px;
   }
 

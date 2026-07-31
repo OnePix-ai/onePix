@@ -1,5 +1,6 @@
 import {
   utilityEventSchema,
+  type PreparedProviderWorkflowRefresh,
   type UtilityEvent,
 } from "@onepix/contracts";
 import {
@@ -13,6 +14,7 @@ import {
 import { createProviderConfigSnapshot } from "@onepix/provider-adapters";
 import type {
   ProviderConfigSnapshot,
+  ProviderProfileId,
   ProviderRegistryLease,
 } from "@onepix/model-ports";
 import type { TaskCoordinator } from "@onepix/application";
@@ -43,6 +45,24 @@ const STANDARD_REQUEST: PipelineRequestV1 = {
 
 async function settleBackground(): Promise<void> {
   await new Promise<void>((resolve) => setImmediate(resolve));
+}
+
+async function unusedWorkflowRefresh(
+  profileId: ProviderProfileId,
+  snapshot: ProviderConfigSnapshot,
+  _signal: AbortSignal,
+): Promise<PreparedProviderWorkflowRefresh> {
+  return {
+    prepared_id: "provider_prepared_01j00000000000000000000000",
+    profile_id: profileId,
+    snapshot_id: snapshot.snapshot_id,
+    workflow_availability: {
+      mapping_required: 0,
+      ready: 21,
+      total: 21,
+      unsupported_output: 0,
+    },
+  };
 }
 
 class FakeCoordinator implements TaskCoordinator {
@@ -131,6 +151,7 @@ describe("createUtilityRuntime", () => {
         discardPrepared: async (preparedId) => {
           calls.push(`discard:${preparedId}`);
         },
+        prepareWorkflowRefresh: unusedWorkflowRefresh,
         prepareSnapshot: async (snapshot) => {
           calls.push(`prepare:${snapshot.snapshot_id}`);
           return {
@@ -198,6 +219,7 @@ describe("createUtilityRuntime", () => {
         activatePrepared: async () => ({ snapshot_id: providerSnapshot.snapshot_id }),
         applyStartupSnapshot: async () => ({ snapshot_id: providerSnapshot.snapshot_id }),
         discardPrepared: async () => undefined,
+        prepareWorkflowRefresh: unusedWorkflowRefresh,
         prepareSnapshot: () => new Promise((_resolve, reject) => {
           rejectPrepare = reject;
         }),
@@ -240,6 +262,7 @@ describe("createUtilityRuntime", () => {
         applyStartupSnapshot: async () => ({ snapshot_id: providerSnapshot.snapshot_id }),
         discardPrepared: async () => undefined,
         dispose: () => { hostDisposed += 1; },
+        prepareWorkflowRefresh: unusedWorkflowRefresh,
         prepareSnapshot: async () => ({
           prepared_id: "provider_prepared_01j00000000000000000000000",
           snapshot_id: providerSnapshot.snapshot_id,
@@ -275,6 +298,52 @@ describe("createUtilityRuntime", () => {
     expect(JSON.stringify(port.posted)).not.toMatch(/private\/provider|fixture\.example/iu);
   });
 
+  it("aborts an in-flight workflow refresh when Utility shuts down", async () => {
+    const port = new FakeUtilityPort();
+    let hostDisposed = 0;
+    let refreshSignal: AbortSignal | undefined;
+    createUtilityRuntime(port, clock, {
+      providerHost: {
+        activatePrepared: async () => ({ snapshot_id: providerSnapshot.snapshot_id }),
+        applyStartupSnapshot: async () => ({ snapshot_id: providerSnapshot.snapshot_id }),
+        discardPrepared: async () => undefined,
+        dispose: () => { hostDisposed += 1; },
+        prepareSnapshot: async () => ({
+          prepared_id: "provider_prepared_01j00000000000000000000000",
+          snapshot_id: providerSnapshot.snapshot_id,
+        }),
+        prepareWorkflowRefresh: (_profileId, _snapshot, signal) => {
+          refreshSignal = signal;
+          return new Promise((_resolve, reject) => {
+            signal.addEventListener("abort", () => reject(signal.reason), {
+              once: true,
+            });
+          });
+        },
+        testConnection: async () => ({ model_id: "unused", provider_id: "unused" }),
+      },
+    });
+    const requestId = "provider_request_01j00000000000000000000005";
+    port.emit({
+      profile_id: "provider_profile_01j00000000000000000000000",
+      request_id: requestId,
+      schema_version: 1,
+      snapshot: providerSnapshot,
+      timestamp: "2026-07-29T00:00:00.000Z",
+      type: "provider.workflow-refresh",
+    });
+    await settleBackground();
+    expect(refreshSignal?.aborted).toBe(false);
+
+    port.emit(shutdownCommand);
+    await settleBackground();
+
+    expect(refreshSignal?.aborted).toBe(true);
+    expect(hostDisposed).toBe(1);
+    expect(port.listenerCount()).toBe(0);
+    expect(port.posted.filter((event) => event.request_id === requestId)).toEqual([]);
+  });
+
   it("turns a digest-mismatched safe snapshot into a sanitized Provider failure", async () => {
     const port = new FakeUtilityPort();
     createUtilityRuntime(port, clock, {
@@ -282,6 +351,7 @@ describe("createUtilityRuntime", () => {
         activatePrepared: async () => ({ snapshot_id: providerSnapshot.snapshot_id }),
         applyStartupSnapshot: async () => ({ snapshot_id: providerSnapshot.snapshot_id }),
         discardPrepared: async () => undefined,
+        prepareWorkflowRefresh: unusedWorkflowRefresh,
         prepareSnapshot: async () => {
           throw Object.assign(new Error("digest mismatch /private/path"), {
             code: "CONFIG_INVALID",

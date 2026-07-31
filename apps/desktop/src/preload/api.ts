@@ -65,6 +65,11 @@ export interface OnePixApi {
     upsert(
       profile: IpcRequest<typeof ipcChannels.providerUpsert>["profile"],
     ): Promise<IpcSuccessValue<typeof ipcChannels.providerUpsert>["profile"]>;
+    refreshWorkflows(
+      profileId: IpcRequest<
+        typeof ipcChannels.providerWorkflowRefresh
+      >["profile_id"],
+    ): Promise<IpcSuccessValue<typeof ipcChannels.providerWorkflowRefresh>>;
   };
   task: {
     prepare(): Promise<IpcSuccessValue<typeof ipcChannels.taskPrepare>>;
@@ -418,6 +423,13 @@ export function createOnePixApi(port: IpcRendererPort): OnePixApi {
       upsert: async (
         profile: IpcRequest<typeof ipcChannels.providerUpsert>["profile"],
       ) => (await invoke(ipcChannels.providerUpsert, { profile })).profile,
+      refreshWorkflows: (
+        profileId: IpcRequest<
+          typeof ipcChannels.providerWorkflowRefresh
+        >["profile_id"],
+      ) => invoke(ipcChannels.providerWorkflowRefresh, {
+        profile_id: profileId,
+      }),
     }),
     task: Object.freeze({
       prepare: () => invoke(ipcChannels.taskPrepare, {}),

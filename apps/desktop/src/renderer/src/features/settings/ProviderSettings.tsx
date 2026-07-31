@@ -1,10 +1,19 @@
-import { ChevronDown, KeyRound, PlugZap, Save } from "lucide-react";
+import {
+  ChevronDown,
+  KeyRound,
+  PlugZap,
+  RefreshCw,
+  Save,
+} from "lucide-react";
 import { useEffect, useRef, useState } from "react";
 
 type Api = Window["onePix"];
 type RendererProviderProfile =
   Awaited<ReturnType<Api["providers"]["list"]>>[number];
 type RendererProviderDraft = Parameters<Api["providers"]["upsert"]>[0];
+type WorkflowAvailability = Awaited<
+  ReturnType<Api["providers"]["refreshWorkflows"]>
+>["workflow_availability"];
 
 interface ProviderSettingsProps {
   api: Api;
@@ -19,6 +28,7 @@ interface EditableProvider {
   concurrency: string;
   modelId: string;
   origin: string;
+  progress: "http" | "websocket";
   proxyOrigin: string;
   supportsJson: boolean;
   timeoutMs: string;
@@ -29,13 +39,35 @@ interface RowStatus {
   message: string;
 }
 
+type RowAction = "refresh" | "save" | "test";
+
+function isOpenAi(profile: RendererProviderProfile): boolean {
+  return `${profile.adapter.id}@${profile.adapter.version}` ===
+    "openai-compatible@1.0.0";
+}
+
+function isRunningHub(profile: RendererProviderProfile): boolean {
+  return `${profile.adapter.id}@${profile.adapter.version}` ===
+    "runninghub@1.0.0";
+}
+
+function isComfyUi(profile: RendererProviderProfile): boolean {
+  return `${profile.adapter.id}@${profile.adapter.version}` ===
+    "comfyui@1.0.0" && profile.endpoint.kind === "comfyui-local";
+}
+
 function editableProvider(profile: RendererProviderProfile): EditableProvider {
   const model = profile.models[0]!;
   return {
     concurrency: String(profile.limits.concurrency),
     modelId: model.model_id,
     origin: profile.endpoint.origin,
-    proxyOrigin: profile.endpoint.kind === "https" ? profile.endpoint.proxy?.origin ?? "" : "",
+    progress: profile.endpoint.kind === "comfyui-local"
+      ? profile.endpoint.progress
+      : "http",
+    proxyOrigin: profile.endpoint.kind === "https"
+      ? profile.endpoint.proxy?.origin ?? ""
+      : "",
     supportsJson: model.output_modalities.includes("json"),
     timeoutMs: String(profile.limits.total_timeout_ms),
   };
@@ -55,20 +87,35 @@ function exactHttpsOrigin(value: string): boolean {
   }
 }
 
+function exactComfyUiOrigin(value: string): boolean {
+  const match = /^http:\/\/127\.0\.0\.1:([1-9][0-9]{0,4})$/u.exec(value);
+  if (match === null) return false;
+  const port = Number(match[1]);
+  return Number.isSafeInteger(port) && port <= 65_535;
+}
+
 function positiveInteger(value: string): number | undefined {
   const parsed = Number(value);
   return Number.isSafeInteger(parsed) && parsed > 0 ? parsed : undefined;
 }
 
 function validationError(
+  profile: RendererProviderProfile,
   editable: EditableProvider,
   credentialConfigured: boolean,
   secret: string,
 ): string | undefined {
-  if (!exactHttpsOrigin(editable.origin)) {
+  if (isComfyUi(profile)) {
+    if (!exactComfyUiOrigin(editable.origin)) {
+      return "Enter an exact loopback ComfyUI URL.";
+    }
+  } else if (!exactHttpsOrigin(editable.origin)) {
     return "Enter an exact HTTPS origin.";
   }
-  if (editable.modelId.length === 0 || editable.modelId.length > 128) {
+  if (
+    isOpenAi(profile) &&
+    (editable.modelId.length === 0 || editable.modelId.length > 128)
+  ) {
     return "Enter a model ID.";
   }
   if (positiveInteger(editable.timeoutMs) === undefined) {
@@ -78,12 +125,13 @@ function validationError(
     return "Concurrency must be a positive integer.";
   }
   if (
+    !isComfyUi(profile) &&
     editable.proxyOrigin.length > 0 &&
     !exactHttpsOrigin(editable.proxyOrigin)
   ) {
     return "Enter an exact HTTPS proxy origin.";
   }
-  if (!credentialConfigured && secret.length === 0) {
+  if (!isComfyUi(profile) && !credentialConfigured && secret.length === 0) {
     return "Enter an API key.";
   }
   return undefined;
@@ -92,15 +140,18 @@ function validationError(
 function providerDraft(
   profile: RendererProviderProfile,
   editable: EditableProvider,
+  enabled: boolean,
 ): RendererProviderDraft {
   const model = profile.models[0]!;
-  const outputModalities = editable.supportsJson
-    ? [...new Set([...model.output_modalities, "json" as const])]
-    : model.output_modalities.filter((modality) => modality !== "json");
+  const outputModalities = !isOpenAi(profile)
+    ? model.output_modalities
+    : editable.supportsJson
+      ? [...new Set([...model.output_modalities, "json" as const])]
+      : model.output_modalities.filter((modality) => modality !== "json");
   return {
     adapter: profile.adapter,
     display_name: profile.display_name,
-    enabled: true,
+    enabled,
     limits: {
       ...profile.limits,
       concurrency: positiveInteger(editable.concurrency)!,
@@ -109,50 +160,62 @@ function providerDraft(
     models: [
       {
         ...model,
-        model_id: editable.modelId,
+        model_id: isOpenAi(profile) ? editable.modelId : model.model_id,
         output_modalities: outputModalities,
       },
       ...profile.models.slice(1),
     ],
-    endpoint: {
-      kind: "https",
-      origin: editable.origin,
-      proxy: editable.proxyOrigin.length === 0
-        ? null
-        : { origin: editable.proxyOrigin },
-    },
+    endpoint: isComfyUi(profile)
+      ? {
+          kind: "comfyui-local",
+          origin: editable.origin,
+          progress: editable.progress,
+          proxy: null,
+        }
+      : {
+          kind: "https",
+          origin: editable.origin,
+          proxy: editable.proxyOrigin.length === 0
+            ? null
+            : { origin: editable.proxyOrigin },
+        },
     profile_id: profile.profile_id,
     provider_id: profile.provider_id,
   };
+}
+
+function availabilityText(summary: WorkflowAvailability): string {
+  return `${summary.ready} ready, ${summary.mapping_required} mapping required, ` +
+    `${summary.unsupported_output} unsupported`;
 }
 
 function ProviderEditor({
   api,
   profile,
 }: ProviderEditorProps): React.JSX.Element {
+  const [action, setAction] = useState<RowAction | null>(null);
+  const [availability, setAvailability] = useState<
+    WorkflowAvailability | undefined
+  >();
   const [credentialConfigured, setCredentialConfigured] = useState(
     profile.credential_configured,
   );
   const [editable, setEditable] = useState(() => editableProvider(profile));
   const [enabled, setEnabled] = useState(profile.enabled);
-  const [saving, setSaving] = useState(false);
   const [secret, setSecret] = useState("");
   const [status, setStatus] = useState<RowStatus | undefined>();
-  const [testing, setTesting] = useState(false);
   const actionGeneration = useRef(0);
+  const actionInFlight = useRef(false);
   const editableRef = useRef(editable);
   const mounted = useRef(false);
-  const saveInFlight = useRef(false);
   const secretEditRevision = useRef(0);
-  const testInFlight = useRef(false);
 
   useEffect(() => {
     mounted.current = true;
     return () => {
       mounted.current = false;
       actionGeneration.current += 1;
-      saveInFlight.current = false;
-      testInFlight.current = false;
+      actionInFlight.current = false;
     };
   }, []);
 
@@ -164,12 +227,29 @@ function ProviderEditor({
     setEditable(next);
   };
 
+  const startAction = (next: RowAction, message: string): number | undefined => {
+    if (actionInFlight.current) return undefined;
+    actionInFlight.current = true;
+    const generation = ++actionGeneration.current;
+    setAction(next);
+    setStatus({ kind: "pending", message });
+    return generation;
+  };
+
+  const finishAction = (generation: number): void => {
+    if (mounted.current && generation === actionGeneration.current) {
+      actionInFlight.current = false;
+      setAction(null);
+    }
+  };
+
   const saveProvider = async (): Promise<void> => {
-    if (saveInFlight.current || testInFlight.current) return;
+    if (actionInFlight.current) return;
     const capturedEditable = editableRef.current;
     const capturedSecret = secret;
     const capturedSecretRevision = secretEditRevision.current;
     const error = validationError(
+      profile,
       capturedEditable,
       credentialConfigured,
       capturedSecret,
@@ -179,21 +259,28 @@ function ProviderEditor({
       return;
     }
 
-    const capturedDraft = providerDraft(profile, capturedEditable);
-    saveInFlight.current = true;
-    const generation = ++actionGeneration.current;
-    setSaving(true);
-    setStatus({ kind: "pending", message: "Saving provider" });
+    const canEnable = !isRunningHub(profile) ||
+      enabled ||
+      (availability !== undefined &&
+        availability.mapping_required === 0 &&
+        availability.ready > 0);
+    const capturedDraft = providerDraft(
+      profile,
+      capturedEditable,
+      canEnable,
+    );
+    const generation = startAction("save", "Saving provider");
+    if (generation === undefined) return;
     try {
-      if (capturedSecret.length > 0) {
+      if (!isComfyUi(profile) && capturedSecret.length > 0) {
         await api.providers.setCredential(profile.profile_id, capturedSecret);
       }
       await api.providers.upsert(capturedDraft);
       if (mounted.current && generation === actionGeneration.current) {
-        if (capturedSecret.length > 0) {
+        if (!isComfyUi(profile) && capturedSecret.length > 0) {
           setCredentialConfigured(true);
         }
-        setEnabled(true);
+        setEnabled(capturedDraft.enabled);
         if (secretEditRevision.current === capturedSecretRevision) {
           setSecret("");
         }
@@ -201,32 +288,23 @@ function ProviderEditor({
       }
     } catch {
       if (mounted.current && generation === actionGeneration.current) {
-        setStatus({
-          kind: "error",
-          message: "Provider could not be saved.",
-        });
+        setStatus({ kind: "error", message: "Provider could not be saved." });
       }
     } finally {
-      if (mounted.current && generation === actionGeneration.current) {
-        saveInFlight.current = false;
-        setSaving(false);
-      }
+      finishAction(generation);
     }
   };
 
   const testProvider = async (): Promise<void> => {
     if (
-      testInFlight.current ||
-      saveInFlight.current ||
-      !credentialConfigured ||
-      !enabled
+      actionInFlight.current ||
+      !enabled ||
+      (!isComfyUi(profile) && !credentialConfigured)
     ) {
       return;
     }
-    testInFlight.current = true;
-    const generation = ++actionGeneration.current;
-    setTesting(true);
-    setStatus({ kind: "pending", message: "Testing connection" });
+    const generation = startAction("test", "Testing connection");
+    if (generation === undefined) return;
     try {
       await api.providers.test(profile.profile_id);
       if (mounted.current && generation === actionGeneration.current) {
@@ -234,26 +312,50 @@ function ProviderEditor({
       }
     } catch {
       if (mounted.current && generation === actionGeneration.current) {
-        setStatus({
-          kind: "error",
-          message: "Connection test failed.",
-        });
+        setStatus({ kind: "error", message: "Connection test failed." });
       }
     } finally {
-      if (mounted.current && generation === actionGeneration.current) {
-        testInFlight.current = false;
-        setTesting(false);
-      }
+      finishAction(generation);
     }
   };
 
-  const busy = saving || testing;
+  const refreshWorkflows = async (): Promise<void> => {
+    if (
+      actionInFlight.current ||
+      !isRunningHub(profile) ||
+      !credentialConfigured
+    ) {
+      return;
+    }
+    const generation = startAction("refresh", "Refreshing workflows");
+    if (generation === undefined) return;
+    try {
+      const result = await api.providers.refreshWorkflows(profile.profile_id);
+      if (
+        mounted.current &&
+        generation === actionGeneration.current &&
+        result.profile_id === profile.profile_id
+      ) {
+        setAvailability(result.workflow_availability);
+        setStatus({ kind: "success", message: "Workflows refreshed" });
+      }
+    } catch {
+      if (mounted.current && generation === actionGeneration.current) {
+        setStatus({ kind: "error", message: "Workflow refresh failed." });
+      }
+    } finally {
+      finishAction(generation);
+    }
+  };
+
+  const busy = action !== null;
   const statusRole = status?.kind === "error" ? "alert" : "status";
 
   return (
     <form
       className="provider-editor"
       data-provider-editor
+      data-testid="provider-editor"
       noValidate
       onSubmit={(event) => {
         event.preventDefault();
@@ -261,8 +363,8 @@ function ProviderEditor({
       }}
     >
       <div className="provider-editor__fields">
-        <label className="field-label">
-          <span>Base URL</span>
+        <label className="field-label provider-origin-label">
+          <span>{isComfyUi(profile) ? "ComfyUI URL" : "Base URL"}</span>
           <input
             autoComplete="url"
             name="origin"
@@ -276,38 +378,60 @@ function ProviderEditor({
             value={editable.origin}
           />
         </label>
-        <label className="field-label">
-          <span>Model ID</span>
-          <textarea
-            autoComplete="off"
-            className="provider-model-control"
-            maxLength={128}
-            name="model_id"
-            onChange={(event) => {
-              updateEditable((current) => ({
-                ...current,
-                modelId: event.target.value,
-              }));
-            }}
-            rows={1}
-            value={editable.modelId}
-            wrap="soft"
-          />
-        </label>
-        <label className="provider-checkbox">
-          <input
-            checked={editable.supportsJson}
-            name="supports_json"
-            onChange={(event) => {
-              updateEditable((current) => ({
-                ...current,
-                supportsJson: event.target.checked,
-              }));
-            }}
-            type="checkbox"
-          />
-          <span>JSON response support</span>
-        </label>
+        {isComfyUi(profile) ? (
+          <label className="field-label">
+            <span>Progress mode</span>
+            <select
+              name="progress"
+              onChange={(event) => {
+                updateEditable((current) => ({
+                  ...current,
+                  progress: event.target.value as "http" | "websocket",
+                }));
+              }}
+              value={editable.progress}
+            >
+              <option value="http">HTTP</option>
+              <option value="websocket">WebSocket</option>
+            </select>
+          </label>
+        ) : null}
+        {isOpenAi(profile) ? (
+          <>
+            <label className="field-label">
+              <span>Model ID</span>
+              <textarea
+                autoComplete="off"
+                className="provider-model-control"
+                maxLength={128}
+                name="model_id"
+                onChange={(event) => {
+                  updateEditable((current) => ({
+                    ...current,
+                    modelId: event.target.value,
+                  }));
+                }}
+                rows={1}
+                value={editable.modelId}
+                wrap="soft"
+              />
+            </label>
+            <label className="provider-checkbox">
+              <input
+                checked={editable.supportsJson}
+                name="supports_json"
+                onChange={(event) => {
+                  updateEditable((current) => ({
+                    ...current,
+                    supportsJson: event.target.checked,
+                  }));
+                }}
+                type="checkbox"
+              />
+              <span>JSON response support</span>
+            </label>
+          </>
+        ) : null}
         <label className="field-label">
           <span>Timeout (ms)</span>
           <input
@@ -342,48 +466,85 @@ function ProviderEditor({
             value={editable.concurrency}
           />
         </label>
-        <label className="field-label">
-          <span>Proxy URL (optional)</span>
-          <input
-            autoComplete="url"
-            name="proxy_origin"
-            onChange={(event) => {
-              updateEditable((current) => ({
-                ...current,
-                proxyOrigin: event.target.value,
-              }));
-            }}
-            type="url"
-            value={editable.proxyOrigin}
-          />
-        </label>
-        <label className="field-label provider-secret-label">
-          <span>API key</span>
-          <span className="secret-field">
-            <KeyRound aria-hidden="true" size={16} />
-            <input
-              autoComplete="new-password"
-              maxLength={65_536}
-              name="api_key"
-              onChange={(event) => {
-                secretEditRevision.current += 1;
-                setSecret(event.target.value);
-              }}
-              type="password"
-              value={secret}
-            />
-          </span>
-        </label>
+        {!isComfyUi(profile) ? (
+          <>
+            <label className="field-label">
+              <span>Proxy URL (optional)</span>
+              <input
+                autoComplete="url"
+                name="proxy_origin"
+                onChange={(event) => {
+                  updateEditable((current) => ({
+                    ...current,
+                    proxyOrigin: event.target.value,
+                  }));
+                }}
+                type="url"
+                value={editable.proxyOrigin}
+              />
+            </label>
+            <label className="field-label provider-secret-label">
+              <span>API key</span>
+              <span className="secret-field">
+                <KeyRound aria-hidden="true" size={16} />
+                <input
+                  autoComplete="new-password"
+                  maxLength={65_536}
+                  name="api_key"
+                  onChange={(event) => {
+                    secretEditRevision.current += 1;
+                    setSecret(event.target.value);
+                  }}
+                  type="password"
+                  value={secret}
+                />
+              </span>
+            </label>
+          </>
+        ) : null}
       </div>
+      {isComfyUi(profile) ? (
+        <p className="provider-availability provider-availability--ready">
+          Local workflows are ready.
+        </p>
+      ) : isRunningHub(profile) ? (
+        <p
+          className={
+            availability === undefined
+              ? "provider-availability provider-availability--stale"
+              : "provider-availability provider-availability--ready"
+          }
+          data-provider-availability
+        >
+          {availability === undefined
+            ? "Workflow mappings need refresh."
+            : availabilityText(availability)}
+        </p>
+      ) : null}
       <div
         aria-busy={busy}
         className="provider-actions"
         data-provider-actions
       >
+        {isRunningHub(profile) ? (
+          <button
+            className="secondary-button provider-refresh-button"
+            disabled={busy || !credentialConfigured}
+            onClick={() => void refreshWorkflows()}
+            title="Refresh workflows"
+            type="button"
+          >
+            <RefreshCw aria-hidden="true" size={17} />
+            <span>Refresh workflows</span>
+          </button>
+        ) : null}
         <button
           className="secondary-button provider-test-button"
-          disabled={busy || !credentialConfigured || !enabled}
+          disabled={
+            busy || !enabled || (!isComfyUi(profile) && !credentialConfigured)
+          }
           onClick={() => void testProvider()}
+          title="Test connection"
           type="button"
         >
           <PlugZap aria-hidden="true" size={17} />
@@ -392,6 +553,7 @@ function ProviderEditor({
         <button
           className="action-button provider-save-button"
           disabled={busy}
+          title="Save provider"
           type="submit"
         >
           <Save aria-hidden="true" size={17} />
@@ -490,7 +652,7 @@ export function ProviderSettings({
                   }}
                   type="button"
                 >
-                  <span>{profile.display_name}</span>
+                  <span title={profile.display_name}>{profile.display_name}</span>
                   <ChevronDown aria-hidden="true" size={18} />
                 </button>
                 {expanded ? <ProviderEditor api={api} profile={profile} /> : null}
