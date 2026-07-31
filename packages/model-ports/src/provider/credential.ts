@@ -12,7 +12,8 @@ export interface CredentialLease {
 
 export type CredentialPlacement =
   | { readonly kind: "bearer" }
-  | { readonly field: "apiKey"; readonly kind: "json-string" };
+  | { readonly field: "apiKey"; readonly kind: "json-string" }
+  | { readonly field: "apiKey"; readonly kind: "multipart-string" };
 
 export interface CredentialRequest {
   readonly credential_ref: CredentialRef;

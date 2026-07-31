@@ -14,10 +14,21 @@ export interface ProviderHttpRequest {
   readonly json?: StrictJsonRecord;
   readonly limits: ProviderHttpLimits;
   readonly method: "GET" | "POST";
+  readonly multipart?: ProviderHttpMultipart;
   readonly operation: ProviderOperationSemantics;
   readonly origin: string;
   readonly path: string;
   readonly proxy: SafeProviderProxy | null;
+}
+
+export interface ProviderHttpMultipart {
+  readonly fields: Readonly<Record<string, string>>;
+  readonly file: {
+    readonly body: Uint8Array;
+    readonly content_type: string;
+    readonly field: string;
+    readonly filename: string;
+  };
 }
 
 export type ProviderHttpLimits = Pick<

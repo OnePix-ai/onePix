@@ -19,6 +19,7 @@ import { createProviderFailure } from "../core/failure.js";
 import { canonicalProviderJson } from "../core/canonical-json.js";
 import type {
   AuthorizedOrigin,
+  ProviderHttpMultipart,
   ProviderHttpRequest,
   ProviderHttpResponse,
 } from "../http/contracts.js";
@@ -39,6 +40,7 @@ export const MAX_PROVIDER_REDIRECTS = 3;
 export const MAX_PROVIDER_REQUEST_BODY_BYTES = 1024 * 1024;
 export const MAX_PROVIDER_REQUEST_HEADER_BYTES = 16 * 1024;
 export const MAX_PROVIDER_RESPONSE_BODY_BYTES = 8 * 1024 * 1024;
+const PROVIDER_MULTIPART_BOUNDARY = "onepix-provider-multipart-7MA4YWxkTrZu0gW";
 
 function isSafeProviderHeaderName(name: string): boolean {
   return ![
@@ -80,11 +82,11 @@ export class ProviderHttpTransport {
 
     try {
       const route = await this.#authorizeRoute(snapshot, scope.signal);
-      const send = (secret?: Uint8Array, body?: Uint8Array) =>
-        this.#send(snapshot, route, scope.signal, secret, body);
+      const send = (secret?: Uint8Array, encoded?: EncodedRequestBody) =>
+        this.#send(snapshot, route, scope.signal, secret, encoded?.body, encoded?.headers);
       let result: ProviderHttpResponse;
       if (snapshot.credential === undefined) {
-        result = await send(undefined, encodedJsonBody(snapshot).body);
+        result = await send(undefined, encodedRequestBody(snapshot));
       } else {
         const lease = await resolveCredentialLease(
           this.#credentialResolver,
@@ -93,11 +95,11 @@ export class ProviderHttpTransport {
         );
         if (scope.signal.aborted) throw new RequestAbortedError();
         result = await lease.use(async (secret) => {
-          const { body, credentialBearing } = encodedJsonBody(snapshot, secret);
+          const encoded = encodedRequestBody(snapshot, secret);
           try {
-            return await send(secret, body);
+            return await send(secret, encoded);
           } finally {
-            if (credentialBearing) body?.fill(0);
+            if (encoded.credentialBearing) encoded.body?.fill(0);
           }
         });
       }
@@ -116,6 +118,7 @@ export class ProviderHttpTransport {
     signal: AbortSignal,
     secret?: Uint8Array,
     requestBody?: Uint8Array,
+    requestHeaders: Readonly<Record<string, string>> = {},
   ): Promise<ProviderHttpResponse> {
     let redirectCount = 0;
     let route = initialRoute;
@@ -130,9 +133,10 @@ export class ProviderHttpTransport {
       let redirected = false;
 
       try {
+        const baseHeaders = { ...input.headers, ...requestHeaders };
         const headers = secret === undefined || !hasBearerPlacement(input.credential)
-          ? input.headers
-          : headersWithBearer(input.headers, secret);
+          ? baseHeaders
+          : headersWithBearer(baseHeaders, secret);
         const requestOptions = {
           ...((requestBody ?? input.body) === undefined
             ? {}
@@ -232,7 +236,7 @@ function snapshotRequest(input: ProviderHttpRequest): ProviderHttpRequest {
     idle_timeout_ms: validDuration(input.limits.idle_timeout_ms),
     total_timeout_ms: validDuration(input.limits.total_timeout_ms),
   };
-  if (input.body !== undefined && input.json !== undefined) {
+  if ([input.body, input.json, input.multipart].filter((value) => value !== undefined).length > 1) {
     throw configInvalid();
   }
   if (input.body !== undefined && (!(input.body instanceof Uint8Array) || input.body.byteLength > MAX_PROVIDER_REQUEST_BODY_BYTES)) {
@@ -240,6 +244,7 @@ function snapshotRequest(input: ProviderHttpRequest): ProviderHttpRequest {
   }
   const json = input.json === undefined ? undefined : strictJsonRecordSchema.safeParse(input.json);
   if (json !== undefined && !json.success) throw configInvalid();
+  const multipart = input.multipart === undefined ? undefined : snapshotMultipart(input.multipart);
 
   const headerEntries: Array<readonly [string, string]> = [];
   let headerBytes = 0;
@@ -249,6 +254,7 @@ function snapshotRequest(input: ProviderHttpRequest): ProviderHttpRequest {
       /[\r\n]/u.test(name) ||
       /[\r\n]/u.test(value) ||
       !isSafeProviderHeaderName(name) ||
+      (multipart !== undefined && name.toLowerCase() === "content-type") ||
       name.toLowerCase() === "cookie" ||
       name.toLowerCase() === "host" ||
       name.toLowerCase() === ":authority"
@@ -265,7 +271,7 @@ function snapshotRequest(input: ProviderHttpRequest): ProviderHttpRequest {
   const headers = Object.fromEntries(headerEntries);
 
   const jsonSnapshot = json === undefined ? undefined : cloneStrictJsonRecord(json.data);
-  const credential = snapshotCredential(input.credential, jsonSnapshot);
+  const credential = snapshotCredential(input.credential, jsonSnapshot, multipart);
 
   return Object.freeze({
     ...(credential === undefined ? {} : { credential }),
@@ -274,6 +280,7 @@ function snapshotRequest(input: ProviderHttpRequest): ProviderHttpRequest {
     ...(jsonSnapshot === undefined ? {} : { json: jsonSnapshot }),
     limits: Object.freeze(limits),
     method: input.method,
+    ...(multipart === undefined ? {} : { multipart }),
     operation: input.operation,
     origin: input.origin,
     path: input.path,
@@ -284,6 +291,7 @@ function snapshotRequest(input: ProviderHttpRequest): ProviderHttpRequest {
 function snapshotCredential(
   credential: ProviderHttpRequest["credential"],
   json: Readonly<Record<string, unknown>> | undefined,
+  multipart: ProviderHttpMultipart | undefined,
 ): ProviderHttpRequest["credential"] {
   if (credential === undefined) return undefined;
   if (!Array.isArray(credential.placements) || credential.placements.length === 0) {
@@ -297,7 +305,13 @@ function snapshotCredential(
       hasBearer = true;
       continue;
     }
-    if (placement.kind !== "json-string" || placement.field !== "apiKey" || hasApiKey || json?.apiKey !== undefined) {
+    if (
+      placement.field !== "apiKey" ||
+      hasApiKey ||
+      (placement.kind === "json-string" && (json === undefined || json.apiKey !== undefined)) ||
+      (placement.kind === "multipart-string" && (multipart === undefined || multipart.fields.apiKey !== undefined)) ||
+      (placement.kind !== "json-string" && placement.kind !== "multipart-string")
+    ) {
       throw configInvalid();
     }
     hasApiKey = true;
@@ -306,6 +320,60 @@ function snapshotCredential(
     credential_ref: credential.credential_ref,
     placements: Object.freeze(credential.placements.map((placement) => Object.freeze({ ...placement }))),
     purpose: Object.freeze({ ...credential.purpose }),
+  });
+}
+
+function snapshotMultipart(input: ProviderHttpMultipart): ProviderHttpMultipart {
+  const record = input as unknown;
+  if (
+    record === null ||
+    typeof record !== "object" ||
+    Array.isArray(record) ||
+    Object.keys(record).length !== 2
+  ) throw configInvalid();
+  const candidate = record as Record<string, unknown>;
+  const fieldsValue = candidate.fields;
+  const fileValue = candidate.file;
+  if (
+    fieldsValue === null ||
+    typeof fieldsValue !== "object" ||
+    Array.isArray(fieldsValue) ||
+    fileValue === null ||
+    typeof fileValue !== "object" ||
+    Array.isArray(fileValue)
+  ) throw configInvalid();
+  const file = fileValue as Record<string, unknown>;
+  if (
+    !(file.body instanceof Uint8Array) ||
+    file.body.byteLength > MAX_PROVIDER_REQUEST_BODY_BYTES ||
+    Object.keys(file).length !== 4 ||
+    file.field !== "file" ||
+    typeof file.filename !== "string" ||
+    !/^[A-Za-z0-9._-]{1,128}$/u.test(file.filename) ||
+    typeof file.content_type !== "string" ||
+    !/^[A-Za-z0-9][A-Za-z0-9.+-]{0,126}\/[A-Za-z0-9][A-Za-z0-9.+-]{0,126}$/u.test(file.content_type)
+  ) throw configInvalid();
+  const entries = Object.entries(fieldsValue);
+  if (entries.length > 16) throw configInvalid();
+  const fields: Record<string, string> = {};
+  for (const [name, value] of entries) {
+    if (
+      !/^[A-Za-z_][A-Za-z0-9_-]{0,63}$/u.test(name) ||
+      typeof value !== "string" ||
+      value.length > 4_096 ||
+      /[\r\n]/u.test(value) ||
+      name === "apiKey"
+    ) throw configInvalid();
+    fields[name] = value;
+  }
+  return Object.freeze({
+    fields: Object.freeze(fields),
+    file: Object.freeze({
+      body: file.body.slice(),
+      content_type: file.content_type,
+      field: file.field,
+      filename: file.filename,
+    }),
   });
 }
 
@@ -331,11 +399,27 @@ function cloneStrictJsonValue(value: StrictJsonValue): StrictJsonValue {
   return value;
 }
 
+interface EncodedRequestBody {
+  readonly body?: Uint8Array;
+  readonly credentialBearing: boolean;
+  readonly headers?: Readonly<Record<string, string>>;
+}
+
+function encodedRequestBody(
+  input: ProviderHttpRequest,
+  secret?: Uint8Array,
+): EncodedRequestBody {
+  if (input.multipart !== undefined) return encodedMultipartBody(input, secret);
+  return encodedJsonBody(input, secret);
+}
+
 function encodedJsonBody(
   input: ProviderHttpRequest,
   secret?: Uint8Array,
-): { readonly body?: Uint8Array; readonly credentialBearing: boolean } {
+): EncodedRequestBody {
   const hasJsonCredential = input.credential?.placements.some((placement) => placement.kind === "json-string") ?? false;
+  const hasMultipartCredential = input.credential?.placements.some((placement) => placement.kind === "multipart-string") ?? false;
+  if (hasMultipartCredential) throw configInvalid();
   if (input.json === undefined) {
     if (hasJsonCredential) throw configInvalid();
     return { credentialBearing: false };
@@ -355,6 +439,67 @@ function encodedJsonBody(
     throw configInvalid();
   }
   return { body: encoded, credentialBearing };
+}
+
+function encodedMultipartBody(
+  input: ProviderHttpRequest,
+  secret?: Uint8Array,
+): EncodedRequestBody {
+  const multipart = input.multipart;
+  if (multipart === undefined) throw configInvalid();
+  const hasJsonCredential = input.credential?.placements.some((placement) => placement.kind === "json-string") ?? false;
+  const hasMultipartCredential = input.credential?.placements.some((placement) => placement.kind === "multipart-string") ?? false;
+  if (hasJsonCredential) throw configInvalid();
+  const fields: Record<string, string> = { ...multipart.fields };
+  let credentialBearing = false;
+  if (hasMultipartCredential) {
+    if (secret === undefined) throw configInvalid();
+    const value = new TextDecoder().decode(secret);
+    if (/\r|\n/u.test(value)) throw configInvalid();
+    fields.apiKey = value;
+    credentialBearing = true;
+  }
+  const boundary = PROVIDER_MULTIPART_BOUNDARY;
+  const boundaryBytes = Buffer.from(boundary, "utf8");
+  if (
+    Object.values(fields).some((value) => value.includes(boundary)) ||
+    Buffer.from(multipart.file.body).includes(boundaryBytes)
+  ) throw configInvalid();
+  const chunks: Uint8Array[] = [];
+  const sensitiveChunks: Uint8Array[] = [];
+  for (const [name, value] of Object.entries(fields).sort(([left], [right]) => left.localeCompare(right, "en"))) {
+    const chunk = new TextEncoder().encode(
+      `--${boundary}\r\n` +
+      `Content-Disposition: form-data; name="${name}"\r\n\r\n` +
+      `${value}\r\n`,
+    );
+    chunks.push(chunk);
+    if (name === "apiKey") sensitiveChunks.push(chunk);
+  }
+  chunks.push(new TextEncoder().encode(
+    `--${boundary}\r\n` +
+    `Content-Disposition: form-data; name="${multipart.file.field}"; filename="${multipart.file.filename}"\r\n` +
+    `Content-Type: ${multipart.file.content_type}\r\n\r\n`,
+  ));
+  chunks.push(multipart.file.body);
+  chunks.push(new TextEncoder().encode(`\r\n--${boundary}--\r\n`));
+  try {
+    const bytes = chunks.reduce((total, chunk) => total + chunk.byteLength, 0);
+    if (bytes > MAX_PROVIDER_REQUEST_BODY_BYTES) throw configInvalid();
+    const body = new Uint8Array(bytes);
+    let offset = 0;
+    for (const chunk of chunks) {
+      body.set(chunk, offset);
+      offset += chunk.byteLength;
+    }
+    return {
+      body,
+      credentialBearing,
+      headers: Object.freeze({ "content-type": `multipart/form-data; boundary=${boundary}` }),
+    };
+  } finally {
+    for (const chunk of sensitiveChunks) chunk.fill(0);
+  }
 }
 
 function validDuration(value: number): number {
