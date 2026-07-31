@@ -221,7 +221,7 @@ resource root.
 
 The compiler performs two paths:
 
-- ComfyUI graphs are parsed locally. The existing `$parameter`, nested-field,
+- ComfyUI graphs are parsed locally. The existing `$parameter`, input-field,
   required `!`, upload `~`, and `$output` title conventions are converted into
   strict bindings and a safe parameter schema.
 - RunningHub wrappers provide stable source identity and remote workflow ID.
@@ -236,6 +236,12 @@ and cataloged as `unsupported-output` rather than coerced into a false media
 artifact. The six selfhost graphs with supported materializable output bindings
 are `ready`. All 21 RunningHub sources are `mapping-required` until explicit
 metadata refresh proves their bindings and output kind.
+
+Output readiness uses a fixed reviewed class-to-media map. In addition to the
+legacy ComfyKit names `SaveImage`, `SaveVideo`, `SaveAudio`, `VHS_SaveVideo`,
+and `VHS_SaveAudio`, the frozen sources require `SaveAudioMP3` as audio and
+`VHS_VideoCombine` as video. No filename heuristic or arbitrary custom output
+class may make a workflow executable.
 
 A workflow whose availability is not `ready` remains visible as safe metadata
 but cannot be enabled or executed. Registry construction does not perform

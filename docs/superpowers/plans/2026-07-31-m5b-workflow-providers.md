@@ -293,7 +293,7 @@ export interface WorkflowInputBinding {
 }
 ```
 
-Clone values before substitution, reject prototype keys, and build `parameter_schema` from parsed bindings. In the compatibility DSL, the segment after the first dot is one exact ComfyUI `inputs` key, not an arbitrary nested object path. RunningHub repository sources compile to `mapping-required` descriptors plus a digest-bound remote reference; they do not invent `nodeInfoList` mappings. The two selfhost analysis sources without an audio/image/video output binding compile to `unsupported-output` catalog entries and are not executable bundles.
+Clone values before substitution, reject prototype keys, and build `parameter_schema` from parsed bindings. In the compatibility DSL, the segment after the first dot is one exact ComfyUI `inputs` key, not an arbitrary nested object path. The reviewed output allowlist maps `SaveImage`, `SaveVideo`, `SaveAudio`, `VHS_SaveVideo`, `VHS_SaveAudio`, `SaveAudioMP3`, and `VHS_VideoCombine` to their fixed media kinds; filename heuristics and arbitrary custom output classes are rejected. RunningHub repository sources compile to `mapping-required` descriptors plus a digest-bound remote reference; they do not invent `nodeInfoList` mappings. The two selfhost analysis sources without an audio/image/video output binding compile to `unsupported-output` catalog entries and are not executable bundles.
 
 - [ ] **Step 4: Implement the importer and reproducible compiler scripts**
 
