@@ -728,6 +728,50 @@ describe("provider HTTP transport", () => {
     expect(lease.state()).toEqual({ active: false, releases: 1, uses: 1 });
   });
 
+  it("canonical-encodes and sends an ordinary structured JSON body", async () => {
+    let observedBody: Uint8Array | undefined;
+    const server = await startHttpServer(async (request, response) => {
+      observedBody = await readRequestBody(request);
+      response.end("accepted");
+    });
+
+    await transportFor(server.origin).request({
+      ...requestFor(server.origin),
+      json: { taskId: "remote-1", z: 1 },
+      method: "POST",
+    }, new AbortController().signal);
+
+    expect(new TextDecoder().decode(observedBody)).toBe(
+      '{"taskId":"remote-1","z":1}',
+    );
+  });
+
+  it("canonical-encodes and sends structured JSON with only Bearer credentials", async () => {
+    let observedAuthorization: string | undefined;
+    let observedBody: Uint8Array | undefined;
+    const server = await startHttpServer(async (request, response) => {
+      observedAuthorization = request.headers.authorization;
+      observedBody = await readRequestBody(request);
+      response.end("accepted");
+    });
+    const lease = observingLease("lease-secret");
+
+    await transportFor(server.origin, {
+      credentialResolver: { resolve: async () => lease },
+    }).request({
+      ...requestFor(server.origin),
+      credential: bearerCredential(),
+      json: { taskId: "remote-1" },
+      method: "POST",
+    }, new AbortController().signal);
+
+    expect(observedAuthorization).toBe("Bearer lease-secret");
+    expect(new TextDecoder().decode(observedBody)).toBe(
+      '{"taskId":"remote-1"}',
+    );
+    expect(lease.state()).toEqual({ active: false, releases: 1, uses: 1 });
+  });
+
   it("injects one leased secret as reviewed Bearer and apiKey JSON placements", async () => {
     let observedAuthorization: string | undefined;
     let observedBody: Uint8Array | undefined;
@@ -761,7 +805,49 @@ describe("provider HTTP transport", () => {
     expect(lease.state()).toEqual({ active: false, releases: 1, uses: 1 });
   });
 
-  it("rejects duplicate apiKey placements and fields before sending", async () => {
+  it("snapshots nested structured JSON before endpoint authorization awaits", async () => {
+    let observedBody: Uint8Array | undefined;
+    const server = await startHttpServer(async (request, response) => {
+      observedBody = await readRequestBody(request);
+      response.end("accepted");
+    });
+    let allowLookup!: () => void;
+    let resolveLookupStarted!: () => void;
+    const lookupStarted = new Promise<void>((resolve) => {
+      resolveLookupStarted = resolve;
+    });
+    const allow = new Promise<void>((resolve) => {
+      allowLookup = resolve;
+    });
+    const lookup: ProviderLookup = async () => {
+      resolveLookupStarted();
+      await allow;
+      return [{ address: "127.0.0.1", family: 4 as const }];
+    };
+    const json = {
+      nested: { value: "original" },
+      taskId: "remote-1",
+    };
+    const request = transportFor(server.origin, {
+      lookup,
+    }).request({
+      ...requestFor(server.origin),
+      json,
+      method: "POST",
+    }, new AbortController().signal);
+
+    await lookupStarted;
+    json.nested.value = "mutated";
+    allowLookup();
+
+    await request;
+
+    expect(new TextDecoder().decode(observedBody)).toBe(
+      '{"nested":{"value":"original"},"taskId":"remote-1"}',
+    );
+  });
+
+  it("rejects duplicate apiKey placements before sending", async () => {
     let requests = 0;
     const server = await startHttpServer((_request, response) => {
       requests += 1;
@@ -778,6 +864,30 @@ describe("provider HTTP transport", () => {
           { field: "apiKey", kind: "json-string" },
           { field: "apiKey", kind: "json-string" },
         ],
+        purpose: credentialPurpose,
+      },
+      json: { taskId: "remote-1" },
+      method: "POST",
+    }, new AbortController().signal)).rejects.toMatchObject({
+      failure: { code: "CONFIG_INVALID" },
+    });
+    expect(requests).toBe(0);
+  });
+
+  it("rejects a pre-existing apiKey field before sending", async () => {
+    let requests = 0;
+    const server = await startHttpServer((_request, response) => {
+      requests += 1;
+      response.end("unexpected");
+    });
+
+    await expect(transportFor(server.origin, {
+      credentialResolver: { resolve: async () => observingLease("lease-secret") },
+    }).request({
+      ...requestFor(server.origin),
+      credential: {
+        credential_ref: credentialRef,
+        placements: [{ field: "apiKey", kind: "json-string" }],
         purpose: credentialPurpose,
       },
       json: { apiKey: "caller-controlled", taskId: "remote-1" },

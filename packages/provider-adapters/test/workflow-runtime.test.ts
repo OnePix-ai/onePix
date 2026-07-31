@@ -27,6 +27,10 @@ describe("workflow runtime primitives", () => {
       external_task_ref: binding.external_task_ref,
       task_id: binding.task_id,
     })).toEqual(binding);
+    expect(() => bindings.complete({
+      external_task_ref: binding.external_task_ref,
+      task_id: binding.task_id,
+    })).toThrow(ProviderOperationError);
     expect(() => bindings.require({
       external_task_ref: binding.external_task_ref,
       task_id: binding.task_id,
