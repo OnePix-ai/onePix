@@ -244,16 +244,27 @@ export async function publishUtilityWorkflowMappings(
       await unlink(backup);
       await syncDirectory(root);
     }
-  } catch {
+    await assertPublicationArtifactsAbsent(temporary, backup);
+  } catch (publicationCause) {
     await handle?.close().catch(() => undefined);
-    await rollbackMappingPublication({
-      backup,
-      previousTarget,
-      staged,
-      target,
-      temporary,
-    }).catch(() => undefined);
-    throw new TypeError("RunningHub mapping persistence failed");
+    try {
+      await rollbackMappingPublication({
+        backup,
+        previousTarget,
+        staged,
+        target,
+        temporary,
+      });
+    } catch (rollbackCause) {
+      throw new AggregateError(
+        [publicationCause, rollbackCause],
+        "RunningHub mapping rollback failed",
+      );
+    }
+    throw new TypeError(
+      "RunningHub mapping persistence failed",
+      { cause: publicationCause },
+    );
   } finally {
     await directoryHandle?.close().catch(() => undefined);
   }
@@ -637,7 +648,7 @@ async function rollbackMappingPublication(options: {
   readonly target: string;
   readonly temporary: string;
 }): Promise<void> {
-  await unlink(options.temporary).catch(() => undefined);
+  await unlinkIfAbsent(options.temporary);
   const backupState = await optionalOwnedRegularFileState(
     options.backup,
     MAX_MAPPING_BYTES,
@@ -679,7 +690,7 @@ async function rollbackMappingPublication(options: {
     await unlink(options.backup);
   }
 
-  await unlink(options.temporary).catch(() => undefined);
+  await unlinkIfAbsent(options.temporary);
   const finalTarget = await optionalOwnedRegularFileState(
     options.target,
     MAX_MAPPING_BYTES,
@@ -688,11 +699,41 @@ async function rollbackMappingPublication(options: {
     options.backup,
     MAX_MAPPING_BYTES,
   );
+  const finalTemporary = await optionalOwnedRegularFileState(
+    options.temporary,
+    MAX_MAPPING_BYTES,
+  );
   const targetRestored = options.previousTarget === undefined
     ? finalTarget === undefined
     : finalTarget !== undefined && sameFileIdentity(options.previousTarget, finalTarget);
-  if (!targetRestored || finalBackup !== undefined) {
+  if (
+    !targetRestored ||
+    finalBackup !== undefined ||
+    finalTemporary !== undefined
+  ) {
     throw new TypeError("RunningHub mapping rollback is incomplete");
+  }
+}
+
+async function unlinkIfAbsent(path: string): Promise<void> {
+  try {
+    await unlink(path);
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === "ENOENT") return;
+    throw error;
+  }
+}
+
+async function assertPublicationArtifactsAbsent(
+  temporary: string,
+  backup: string,
+): Promise<void> {
+  const [temporaryState, backupState] = await Promise.all([
+    optionalOwnedRegularFileState(temporary, MAX_MAPPING_BYTES),
+    optionalOwnedRegularFileState(backup, MAX_MAPPING_BYTES),
+  ]);
+  if (temporaryState !== undefined || backupState !== undefined) {
+    throw new TypeError("RunningHub mapping publication cleanup is incomplete");
   }
 }
 

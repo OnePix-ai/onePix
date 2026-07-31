@@ -800,7 +800,7 @@ describe("Utility workflow provider composition", () => {
     host.dispose();
   });
 
-  it("does not activate the candidate when atomic mapping publication fails", async () => {
+  it("does not activate the candidate when mapping publication rollback fails", async () => {
     const profile = runningHubProfile();
     const fixtures = await completeRunningHubFixtures(profile);
     const mappingsByWorkflow = new Map(fixtures.mappings.map((mapping) => [
@@ -817,7 +817,10 @@ describe("Utility workflow provider composition", () => {
       profile,
       publish: async () => {
         publications += 1;
-        throw new Error("Atomic publication failed");
+        throw new AggregateError(
+          [new Error("Publication failed"), new Error("Rollback failed")],
+          "RunningHub mapping rollback failed",
+        );
       },
       refresh,
     });

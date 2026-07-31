@@ -30,6 +30,10 @@ const fsAudit = vi.hoisted(() => ({
   beforePublicationRename: undefined as (
     (temporary: string, target: string) => Promise<void>
   ) | undefined,
+  restoreRenameFailure: undefined as Error | undefined,
+  temporaryUnlinkCalls: 0,
+  temporaryUnlinkFailure: undefined as Error | undefined,
+  temporaryUnlinkFailureAt: undefined as number | undefined,
 }));
 
 vi.mock("node:fs/promises", async (importOriginal) => {
@@ -94,6 +98,14 @@ vi.mock("node:fs/promises", async (importOriginal) => {
       const temporary = String(args[0]);
       const target = String(args[1]);
       if (
+        fsAudit.restoreRenameFailure !== undefined &&
+        basename(temporary).startsWith(".workflow-mappings.") &&
+        basename(temporary).endsWith(".bak") &&
+        basename(target) === "workflow-mappings.json"
+      ) {
+        throw fsAudit.restoreRenameFailure;
+      }
+      if (
         fsAudit.beforePublicationRename !== undefined &&
         basename(temporary).startsWith(".workflow-mappings.") &&
         basename(temporary).endsWith(".tmp") &&
@@ -104,6 +116,22 @@ vi.mock("node:fs/promises", async (importOriginal) => {
         await callback(temporary, target);
       }
       return actual.rename(...args);
+    },
+    unlink: async (...args: Parameters<typeof actual.unlink>) => {
+      const path = String(args[0]);
+      if (
+        basename(path).startsWith(".workflow-mappings.") &&
+        basename(path).endsWith(".tmp")
+      ) {
+        fsAudit.temporaryUnlinkCalls += 1;
+        if (
+          fsAudit.temporaryUnlinkFailure !== undefined &&
+          fsAudit.temporaryUnlinkCalls === fsAudit.temporaryUnlinkFailureAt
+        ) {
+          throw fsAudit.temporaryUnlinkFailure;
+        }
+      }
+      return actual.unlink(...args);
     },
   };
 });
@@ -117,6 +145,10 @@ afterEach(async () => {
   fsAudit.afterReadPath = undefined;
   fsAudit.afterTemporarySync = undefined;
   fsAudit.beforePublicationRename = undefined;
+  fsAudit.restoreRenameFailure = undefined;
+  fsAudit.temporaryUnlinkCalls = 0;
+  fsAudit.temporaryUnlinkFailure = undefined;
+  fsAudit.temporaryUnlinkFailureAt = undefined;
   await Promise.all(roots.splice(0).map((root) =>
     rm(root, { force: true, recursive: true })
   ));
@@ -430,5 +462,64 @@ describe("Utility workflow mapping filesystem policy", () => {
     expect(fsAudit.beforePublicationRename).toBeUndefined();
     await expect(mappingIds(root)).resolves.toEqual(["image-flux"]);
     await expect(publicationArtifactFiles(root)).resolves.toEqual([]);
+  });
+
+  it("distinguishes a non-ENOENT temporary cleanup failure from publication failure", async () => {
+    const root = await tempRoot("onepix-mapping-rollback-unlink-");
+    const mapping = await currentMapping();
+    const originalParent = join(root, "original-onepix");
+    const replacementParent = join(root, "onepix");
+    const cleanupFailure = new Error("Injected temporary unlink failure");
+    const { publishUtilityWorkflowMappings } = await import(
+      "../src/utility/provider/workflow-catalog.js"
+    );
+    fsAudit.beforePublicationRename = async () => {
+      await rename(replacementParent, originalParent);
+      await mkdir(replacementParent);
+    };
+    fsAudit.temporaryUnlinkFailure = cleanupFailure;
+    fsAudit.temporaryUnlinkFailureAt = 2;
+
+    const failure = await publishUtilityWorkflowMappings(root, [mapping]).then(
+      () => undefined,
+      (error: unknown) => error,
+    );
+
+    expect(failure).toBeInstanceOf(AggregateError);
+    expect(failure).toMatchObject({ message: "RunningHub mapping rollback failed" });
+    expect((failure as AggregateError).errors).toHaveLength(2);
+    expect((failure as AggregateError).errors[1]).toBe(cleanupFailure);
+    await expect(mappingIds(root)).resolves.toEqual([]);
+    await expect(publicationArtifactFiles(root)).resolves.toEqual([]);
+  });
+
+  it("distinguishes prior-target restore failure and does not report publication success", async () => {
+    const root = await tempRoot("onepix-mapping-rollback-restore-");
+    const mapping = await currentMapping();
+    const originalParent = join(root, "original-onepix");
+    const replacementParent = join(root, "onepix");
+    const restoreFailure = new Error("Injected prior-target restore failure");
+    const { publishUtilityWorkflowMappings } = await import(
+      "../src/utility/provider/workflow-catalog.js"
+    );
+    await publishUtilityWorkflowMappings(root, [mapping]);
+    fsAudit.beforePublicationRename = async () => {
+      await rename(replacementParent, originalParent);
+      await mkdir(replacementParent);
+    };
+    fsAudit.restoreRenameFailure = restoreFailure;
+
+    const failure = await publishUtilityWorkflowMappings(root, []).then(
+      () => undefined,
+      (error: unknown) => error,
+    );
+
+    expect(failure).toBeInstanceOf(AggregateError);
+    expect(failure).toMatchObject({ message: "RunningHub mapping rollback failed" });
+    expect((failure as AggregateError).errors).toHaveLength(2);
+    expect((failure as AggregateError).errors[1]).toBe(restoreFailure);
+    await expect(mappingIds(root)).resolves.toEqual([]);
+    expect(await publicationArtifactFiles(root)).toHaveLength(1);
+    expect((await publicationArtifactFiles(root))[0]).toMatch(/\.bak$/u);
   });
 });
