@@ -1,13 +1,17 @@
 import type {
   ProviderConfigSnapshot,
   ProviderProfileDraft,
+  ProviderProfileId,
   ProviderSnapshotId,
   SafeProviderProfile,
 } from "@onepix/model-ports";
+import type { PreparedProviderWorkflowRefresh } from "@onepix/contracts";
 import { describe, expect, it } from "vitest";
 
 import { ProviderConfigurationCoordinator } from
   "../src/main/provider-configuration-coordinator.js";
+import type { PreparedProviderSettingsUpdate } from
+  "../src/main/provider-settings-service.js";
 
 const OLD_SNAPSHOT_ID = `provider_snapshot_${"a".repeat(64)}` as ProviderSnapshotId;
 const NEW_SNAPSHOT_ID = `provider_snapshot_${"b".repeat(64)}` as ProviderSnapshotId;
@@ -46,6 +50,29 @@ const PROFILE: SafeProviderProfile = {
 };
 
 const DRAFT: ProviderProfileDraft = { ...PROFILE };
+
+const RUNNINGHUB_PROFILE: SafeProviderProfile = {
+  ...PROFILE,
+  adapter: { id: "runninghub", version: "1.0.0" },
+  display_name: "RunningHub Workflows",
+  enabled: false,
+  endpoint: {
+    kind: "https",
+    origin: "https://www.runninghub.cn",
+    proxy: null,
+  },
+  models: [{
+    ...PROFILE.models[0]!,
+    adapter: { id: "runninghub", version: "1.0.0" },
+    capabilities: ["workflow"],
+    input_modalities: ["text", "image", "audio", "video"],
+    model_id: "runninghub-workflows",
+    output_modalities: ["image", "audio", "video"],
+    provider_id: "runninghub",
+    version: "1.0.0",
+  }],
+  provider_id: "runninghub",
+};
 
 function snapshot(
   snapshotId: ProviderSnapshotId,
@@ -143,6 +170,94 @@ function createHarness() {
           unsupported_output: 0,
         },
       };
+    },
+    async restartAndApply(value: ProviderConfigSnapshot) {
+      events.push("utility.restart");
+      if (this.recoveryFailure !== undefined) throw this.recoveryFailure;
+      activeSnapshotId = value.snapshot_id;
+      return { snapshot_id: value.snapshot_id };
+    },
+  };
+  const coordinator = new ProviderConfigurationCoordinator({
+    initialSnapshotId: OLD_SNAPSHOT_ID,
+    settings,
+    utility,
+  });
+  return { coordinator, events, newSnapshot, settings, utility };
+}
+
+function refreshSnapshot(
+  snapshotId: ProviderSnapshotId,
+  revision: number,
+  profile: SafeProviderProfile = RUNNINGHUB_PROFILE,
+): ProviderConfigSnapshot {
+  return {
+    defaults: {},
+    profiles: [profile],
+    revision,
+    schema_version: 2,
+    snapshot_id: snapshotId,
+  };
+}
+
+function createRefreshHarness() {
+  const events: string[] = [];
+  const oldSnapshot = refreshSnapshot(OLD_SNAPSHOT_ID, 7);
+  const newSnapshot = refreshSnapshot(NEW_SNAPSHOT_ID, 8);
+  let current = oldSnapshot;
+  let activeSnapshotId: ProviderSnapshotId | null = OLD_SNAPSHOT_ID;
+  const settings = {
+    candidate: {
+      prepared_settings_id: "refresh-settings-candidate",
+      profile: RUNNINGHUB_PROFILE,
+      snapshot: newSnapshot,
+    } as PreparedProviderSettingsUpdate,
+    commitFailure: undefined as Error | undefined,
+    async commitPrepared() {
+      events.push("settings.commit");
+      if (this.commitFailure !== undefined) throw this.commitFailure;
+      current = this.candidate.snapshot;
+      return this.candidate;
+    },
+    current: () => current,
+    async discardPrepared() {
+      events.push("settings.discard");
+    },
+    async prepareUpsert() {
+      events.push("settings.prepare");
+      return this.candidate;
+    },
+  };
+  const utility = {
+    activateFailure: undefined as Error | undefined,
+    candidate: {
+      prepared_id: "refresh-utility-candidate",
+      profile_id: PROFILE_ID,
+      snapshot_id: NEW_SNAPSHOT_ID,
+      workflow_availability: {
+        mapping_required: 0,
+        ready: 21,
+        total: 21,
+        unsupported_output: 0,
+      },
+    } as PreparedProviderWorkflowRefresh,
+    recoveryFailure: undefined as Error | undefined,
+    activeSnapshotId: () => activeSnapshotId,
+    async activatePrepared() {
+      events.push("utility.activate");
+      if (this.activateFailure !== undefined) throw this.activateFailure;
+      activeSnapshotId = this.candidate.snapshot_id;
+      return { snapshot_id: this.candidate.snapshot_id };
+    },
+    async discardPrepared() {
+      events.push("utility.discard");
+    },
+    async prepareSnapshot() {
+      throw new Error("Refresh does not use generic snapshot preparation");
+    },
+    async prepareWorkflowRefresh() {
+      events.push("utility.prepare-refresh");
+      return this.candidate;
     },
     async restartAndApply(value: ProviderConfigSnapshot) {
       events.push("utility.restart");
@@ -317,6 +432,128 @@ describe("ProviderConfigurationCoordinator", () => {
     await expect(harness.coordinator.apply(DRAFT)).rejects.toThrow(
       "Provider configuration update failed",
     );
+    expect(harness.coordinator.isReady(OLD_SNAPSHOT_ID)).toBe(false);
+    expect(harness.coordinator.isReady(NEW_SNAPSHOT_ID)).toBe(false);
+  });
+
+  it.each([
+    {
+      label: "revision",
+      mutate(candidate: PreparedProviderSettingsUpdate) {
+        return {
+          ...candidate,
+          snapshot: { ...candidate.snapshot, revision: 9 },
+        };
+      },
+    },
+    {
+      label: "prepared profile",
+      mutate(candidate: PreparedProviderSettingsUpdate) {
+        return {
+          ...candidate,
+          profile: { ...candidate.profile, display_name: "Mutated profile" },
+        };
+      },
+    },
+    {
+      label: "snapshot body",
+      mutate(candidate: PreparedProviderSettingsUpdate) {
+        return {
+          ...candidate,
+          snapshot: {
+            ...candidate.snapshot,
+            profiles: [{
+              ...candidate.snapshot.profiles[0]!,
+              display_name: "Mutated snapshot profile",
+            }],
+          },
+        };
+      },
+    },
+  ])("rejects a workflow refresh candidate with a mutated $label", async ({ mutate }) => {
+    const harness = createRefreshHarness();
+    harness.settings.candidate = mutate(harness.settings.candidate);
+
+    await expect(harness.coordinator.refreshWorkflows(PROFILE_ID))
+      .rejects.toThrow("Provider configuration update failed");
+
+    expect(harness.events).toEqual([
+      "settings.prepare",
+      "settings.discard",
+    ]);
+    expect(harness.coordinator.isReady(OLD_SNAPSHOT_ID)).toBe(true);
+  });
+
+  it.each(["profile", "snapshot"] as const)(
+    "rejects a workflow refresh Utility %s correlation mismatch",
+    async (mismatch) => {
+      const harness = createRefreshHarness();
+      harness.utility.candidate = {
+        ...harness.utility.candidate,
+        ...(mismatch === "profile"
+          ? {
+              profile_id:
+                "provider_profile_01j00000000000000000000001" as ProviderProfileId,
+            }
+          : { snapshot_id: OLD_SNAPSHOT_ID }),
+      };
+
+      await expect(harness.coordinator.refreshWorkflows(PROFILE_ID))
+        .rejects.toThrow("Provider configuration update failed");
+
+      expect(harness.events).toEqual([
+        "settings.prepare",
+        "utility.prepare-refresh",
+        "settings.discard",
+        "utility.discard",
+      ]);
+      expect(harness.coordinator.isReady(OLD_SNAPSHOT_ID)).toBe(true);
+    },
+  );
+
+  it("discards both workflow refresh candidates when settings commit fails", async () => {
+    const harness = createRefreshHarness();
+    harness.settings.commitFailure = new Error("persistence failed");
+
+    await expect(harness.coordinator.refreshWorkflows(PROFILE_ID))
+      .rejects.toThrow("Provider configuration update failed");
+
+    expect(harness.events).toEqual([
+      "settings.prepare",
+      "utility.prepare-refresh",
+      "settings.commit",
+      "settings.discard",
+      "utility.discard",
+    ]);
+    expect(harness.coordinator.isReady(OLD_SNAPSHOT_ID)).toBe(true);
+  });
+
+  it("recovers the persisted workflow refresh snapshot after activation fails", async () => {
+    const harness = createRefreshHarness();
+    harness.utility.activateFailure = new Error("activation failed");
+
+    await expect(harness.coordinator.refreshWorkflows(PROFILE_ID))
+      .rejects.toThrow("Provider configuration update failed");
+
+    expect(harness.events).toEqual([
+      "settings.prepare",
+      "utility.prepare-refresh",
+      "settings.commit",
+      "utility.activate",
+      "utility.restart",
+    ]);
+    expect(harness.coordinator.isReady(NEW_SNAPSHOT_ID)).toBe(true);
+  });
+
+  it("leaves the coordinator unready when workflow refresh recovery fails", async () => {
+    const harness = createRefreshHarness();
+    harness.utility.activateFailure = new Error("activation failed");
+    harness.utility.recoveryFailure = new Error("recovery failed");
+
+    await expect(harness.coordinator.refreshWorkflows(PROFILE_ID))
+      .rejects.toThrow("Provider configuration update failed");
+
+    expect(harness.events).toContain("utility.restart");
     expect(harness.coordinator.isReady(OLD_SNAPSHOT_ID)).toBe(false);
     expect(harness.coordinator.isReady(NEW_SNAPSHOT_ID)).toBe(false);
   });

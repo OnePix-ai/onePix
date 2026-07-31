@@ -21,6 +21,12 @@ interface ProviderSettingsProps {
 
 interface ProviderEditorProps {
   api: Api;
+  availability: WorkflowAvailability | undefined;
+  onAvailability(
+    profileId: string,
+    availability: WorkflowAvailability,
+  ): void;
+  onProfileCommitted(profile: RendererProviderProfile): void;
   profile: RendererProviderProfile;
 }
 
@@ -191,12 +197,12 @@ function availabilityText(summary: WorkflowAvailability): string {
 
 function ProviderEditor({
   api,
+  availability,
+  onAvailability,
+  onProfileCommitted,
   profile,
 }: ProviderEditorProps): React.JSX.Element {
   const [action, setAction] = useState<RowAction | null>(null);
-  const [availability, setAvailability] = useState<
-    WorkflowAvailability | undefined
-  >();
   const [credentialConfigured, setCredentialConfigured] = useState(
     profile.credential_configured,
   );
@@ -274,16 +280,18 @@ function ProviderEditor({
     try {
       if (!isComfyUi(profile) && capturedSecret.length > 0) {
         await api.providers.setCredential(profile.profile_id, capturedSecret);
-      }
-      await api.providers.upsert(capturedDraft);
-      if (mounted.current && generation === actionGeneration.current) {
-        if (!isComfyUi(profile) && capturedSecret.length > 0) {
+        if (mounted.current && generation === actionGeneration.current) {
           setCredentialConfigured(true);
+          if (secretEditRevision.current === capturedSecretRevision) {
+            setSecret("");
+          }
         }
-        setEnabled(capturedDraft.enabled);
-        if (secretEditRevision.current === capturedSecretRevision) {
-          setSecret("");
-        }
+      }
+      const committedProfile = await api.providers.upsert(capturedDraft);
+      onProfileCommitted(committedProfile);
+      if (mounted.current && generation === actionGeneration.current) {
+        setCredentialConfigured(committedProfile.credential_configured);
+        setEnabled(committedProfile.enabled);
         setStatus({ kind: "success", message: "Provider saved" });
       }
     } catch {
@@ -331,13 +339,11 @@ function ProviderEditor({
     if (generation === undefined) return;
     try {
       const result = await api.providers.refreshWorkflows(profile.profile_id);
-      if (
-        mounted.current &&
-        generation === actionGeneration.current &&
-        result.profile_id === profile.profile_id
-      ) {
-        setAvailability(result.workflow_availability);
-        setStatus({ kind: "success", message: "Workflows refreshed" });
+      if (result.profile_id === profile.profile_id) {
+        onAvailability(profile.profile_id, result.workflow_availability);
+        if (mounted.current && generation === actionGeneration.current) {
+          setStatus({ kind: "success", message: "Workflows refreshed" });
+        }
       }
     } catch {
       if (mounted.current && generation === actionGeneration.current) {
@@ -588,6 +594,9 @@ export function ProviderSettings({
   const [profiles, setProfiles] = useState<readonly RendererProviderProfile[]>(
     [],
   );
+  const [workflowAvailability, setWorkflowAvailability] = useState<
+    Readonly<Record<string, WorkflowAvailability | undefined>>
+  >({});
   const loadGeneration = useRef(0);
   const mounted = useRef(false);
 
@@ -655,7 +664,26 @@ export function ProviderSettings({
                   <span title={profile.display_name}>{profile.display_name}</span>
                   <ChevronDown aria-hidden="true" size={18} />
                 </button>
-                {expanded ? <ProviderEditor api={api} profile={profile} /> : null}
+                {expanded ? (
+                  <ProviderEditor
+                    api={api}
+                    availability={workflowAvailability[profile.profile_id]}
+                    onAvailability={(profileId, availability) => {
+                      setWorkflowAvailability((current) => ({
+                        ...current,
+                        [profileId]: availability,
+                      }));
+                    }}
+                    onProfileCommitted={(committedProfile) => {
+                      setProfiles((current) => current.map((candidate) =>
+                        candidate.profile_id === committedProfile.profile_id
+                          ? committedProfile
+                          : candidate
+                      ));
+                    }}
+                    profile={profile}
+                  />
+                ) : null}
               </li>
             );
           })}

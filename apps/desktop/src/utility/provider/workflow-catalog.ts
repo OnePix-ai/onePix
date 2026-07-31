@@ -155,13 +155,18 @@ export async function publishUtilityWorkflowMappings(
   }
 
   const temporary = join(
-    directory,
+    root,
     `.workflow-mappings.${randomUUID()}.tmp`,
   );
   let handle: FileHandle | undefined;
+  let directoryHandle: FileHandle | undefined;
   try {
     await mkdir(directory, { mode: 0o700, recursive: true });
-    await stableDirectoryChain(root, directory);
+    const originalDirectories = await stableDirectoryChain(root, directory);
+    directoryHandle = await openStableDirectoryHandle(
+      directory,
+      originalDirectories.at(-1)!,
+    );
     handle = await open(
       temporary,
       constants.O_CREAT |
@@ -172,15 +177,49 @@ export async function publishUtilityWorkflowMappings(
     );
     await handle.writeFile(encoded);
     await handle.sync();
+    const openedTemporary = await openedRegularFileState(handle, MAX_MAPPING_BYTES);
+    if (openedTemporary.size !== BigInt(encoded.byteLength)) {
+      throw new TypeError("RunningHub mapping staging file size changed");
+    }
+    await assertMappingPublicationState(
+      root,
+      directory,
+      originalDirectories,
+      directoryHandle,
+      temporary,
+      openedTemporary,
+    );
     await handle.close();
     handle = undefined;
+    await assertMappingPublicationState(
+      root,
+      directory,
+      originalDirectories,
+      directoryHandle,
+      temporary,
+      openedTemporary,
+    );
     await rename(temporary, target);
+    const publishedDirectories = await stableDirectoryChain(root, directory);
+    const published = await ownedRegularFileState(target, MAX_MAPPING_BYTES);
+    if (
+      !sameDirectoryIdentityChain(originalDirectories, publishedDirectories) ||
+      !sameFileIdentity(openedTemporary, published)
+    ) {
+      throw new TypeError("RunningHub mapping publication identity changed");
+    }
+    await assertOpenDirectoryIdentity(
+      directoryHandle,
+      originalDirectories.at(-1)!,
+    );
     await syncDirectory(directory);
-    await stableDirectoryChain(root, directory);
+    await syncDirectory(root);
   } catch {
     await handle?.close().catch(() => undefined);
     await unlink(temporary).catch(() => undefined);
     throw new TypeError("RunningHub mapping persistence failed");
+  } finally {
+    await directoryHandle?.close().catch(() => undefined);
   }
 }
 
@@ -454,6 +493,19 @@ function sameDirectoryChain(
   });
 }
 
+function sameDirectoryIdentityChain(
+  before: readonly StableDirectoryState[],
+  after: readonly StableDirectoryState[],
+): boolean {
+  return before.length === after.length && before.every((expected, index) => {
+    const current = after[index];
+    return current !== undefined &&
+      expected.path === current.path &&
+      expected.realPath === current.realPath &&
+      samePathIdentity(expected, current);
+  });
+}
+
 function samePathState(
   expected: StablePathState,
   actual: StablePathState,
@@ -465,6 +517,76 @@ function samePathState(
     expected.mtimeNs === actual.mtimeNs &&
     expected.nlink === actual.nlink &&
     expected.size === actual.size;
+}
+
+function samePathIdentity(
+  expected: StablePathState,
+  actual: StablePathState,
+): boolean {
+  return expected.dev === actual.dev &&
+    expected.ino === actual.ino &&
+    expected.mode === actual.mode;
+}
+
+function sameFileIdentity(
+  expected: StablePathState,
+  actual: StablePathState,
+): boolean {
+  return samePathIdentity(expected, actual) &&
+    expected.nlink === actual.nlink &&
+    expected.mtimeNs === actual.mtimeNs &&
+    expected.size === actual.size;
+}
+
+async function assertMappingPublicationState(
+  root: string,
+  directory: string,
+  expectedDirectories: readonly StableDirectoryState[],
+  directoryHandle: FileHandle | undefined,
+  temporary: string,
+  expectedTemporary: StablePathState,
+): Promise<void> {
+  const currentDirectories = await stableDirectoryChain(root, directory);
+  const currentTemporary = await ownedRegularFileState(temporary, MAX_MAPPING_BYTES);
+  if (!sameDirectoryIdentityChain(expectedDirectories, currentDirectories)) {
+    throw new TypeError("RunningHub mapping publication directory changed");
+  }
+  if (!samePathState(expectedTemporary, currentTemporary)) {
+    throw new TypeError("RunningHub mapping publication staging file changed");
+  }
+  await assertOpenDirectoryIdentity(
+    directoryHandle,
+    expectedDirectories.at(-1)!,
+  );
+}
+
+async function openStableDirectoryHandle(
+  path: string,
+  expected: StableDirectoryState,
+): Promise<FileHandle | undefined> {
+  if (process.platform === "win32") return undefined;
+  const handle = await open(
+    path,
+    constants.O_RDONLY | directoryFlag() | noFollowFlag(),
+  );
+  try {
+    await assertOpenDirectoryIdentity(handle, expected);
+    return handle;
+  } catch (error) {
+    await handle.close().catch(() => undefined);
+    throw error;
+  }
+}
+
+async function assertOpenDirectoryIdentity(
+  handle: FileHandle | undefined,
+  expected: StableDirectoryState,
+): Promise<void> {
+  if (handle === undefined) return;
+  const metadata = await handle.stat({ bigint: true });
+  if (!metadata.isDirectory() || !samePathIdentity(expected, pathState(metadata))) {
+    throw new TypeError("Workflow mapping directory identity changed");
+  }
 }
 
 async function containedRealPath(root: string, path: string): Promise<string> {
@@ -479,6 +601,10 @@ function noFollowFlag(): number {
   return process.platform === "win32" || typeof constants.O_NOFOLLOW !== "number"
     ? 0
     : constants.O_NOFOLLOW;
+}
+
+function directoryFlag(): number {
+  return typeof constants.O_DIRECTORY === "number" ? constants.O_DIRECTORY : 0;
 }
 
 async function syncDirectory(path: string): Promise<void> {

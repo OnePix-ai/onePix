@@ -28,7 +28,11 @@ export function runningHubMappingDigest(bundle: RunningHubWorkflowBundle): strin
 }
 
 export function runningHubProviderDigest(profile: SafeProviderProfile): string {
-  return sha256(canonicalProviderJson(profile));
+  const { enabled, ...mappingProfile } = profile;
+  void enabled;
+  return sha256(
+    `onepix-runninghub-provider-v2\0${canonicalProviderJson(mappingProfile)}`,
+  );
 }
 
 export function runningHubSourceWorkflowDigest(source: CompiledRunningHubWorkflowSource): string {

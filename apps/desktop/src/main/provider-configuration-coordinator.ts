@@ -11,6 +11,7 @@ import type {
   ProviderSnapshotId,
   SafeProviderProfile,
 } from "@onepix/model-ports";
+import { canonicalProviderJson } from "@onepix/provider-adapters";
 
 import type {
   PersistentProviderSettingsServiceContract,
@@ -137,7 +138,8 @@ export class ProviderConfigurationCoordinator {
       settingsCandidate = await this.#settings.prepareUpsert({ ...profile });
       if (
         settingsCandidate.snapshot.revision !== current.revision + 1 ||
-        settingsCandidate.snapshot.snapshot_id === current.snapshot_id
+        settingsCandidate.snapshot.snapshot_id === current.snapshot_id ||
+        !isUnchangedRefreshCandidate(current, profile, settingsCandidate)
       ) {
         throw providerConfigurationFailure();
       }
@@ -222,4 +224,23 @@ export class ProviderConfigurationCoordinator {
 
 function providerConfigurationFailure(): Error {
   return new Error("Provider configuration update failed");
+}
+
+function isUnchangedRefreshCandidate(
+  current: ProviderConfigSnapshot,
+  profile: SafeProviderProfile,
+  candidate: PreparedProviderSettingsUpdate,
+): boolean {
+  const currentBody = {
+    defaults: current.defaults,
+    profiles: current.profiles,
+    schema_version: current.schema_version,
+  };
+  const candidateBody = {
+    defaults: candidate.snapshot.defaults,
+    profiles: candidate.snapshot.profiles,
+    schema_version: candidate.snapshot.schema_version,
+  };
+  return canonicalProviderJson(candidate.profile) === canonicalProviderJson(profile) &&
+    canonicalProviderJson(candidateBody) === canonicalProviderJson(currentBody);
 }

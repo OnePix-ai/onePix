@@ -297,6 +297,21 @@ test("keeps all provider kinds in one safe inline settings flow", async ({}, tes
       "Connection successful",
     );
 
+    await runningHubRow.click();
+    await expect(page.getByLabel("Base URL")).toHaveValue(
+      "https://www.runninghub.cn",
+    );
+    await expect(page.getByLabel("Proxy URL (optional)")).toHaveValue(
+      "https://proxy.example.com",
+    );
+    await expect(page.getByLabel("API key")).toHaveValue("");
+    await expect(page.locator("[data-provider-availability]")).toHaveText(
+      "21 ready, 0 mapping required, 0 unsupported",
+    );
+    await expect(page.getByText("Workflow mappings need refresh.")).toHaveCount(0);
+    await expect(page.getByRole("button", { name: "Refresh workflows" })).toBeEnabled();
+    await expect(page.getByRole("button", { name: "Test Connection" })).toBeEnabled();
+
     const rendererVisible = await rendererSecrecySnapshot(page);
     expect(rendererVisible).not.toContain(secret);
     const mainDiagnostics = await providerDiagnostics(app);

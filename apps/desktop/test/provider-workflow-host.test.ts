@@ -35,6 +35,8 @@ import type {
 
 import { UtilityProviderHost } from "../src/utility/provider/host.js";
 import type { UtilityWorkflowCatalog } from "../src/utility/provider/workflow-catalog.js";
+import { ProviderConfigurationCoordinator } from
+  "../src/main/provider-configuration-coordinator.js";
 
 const repositoryRoot = new URL("../../..", import.meta.url).pathname;
 const resourcesRoot = join(repositoryRoot, "resources");
@@ -605,6 +607,87 @@ describe("Utility workflow provider composition", () => {
       .toEqual(["image-flux"]);
     newLease.release();
     oldLease.release();
+    host.dispose();
+  });
+
+  it("reuses mappings refreshed while disabled when coordinator apply enables the profile", async () => {
+    const disabledProfile = { ...runningHubProfile(), enabled: false };
+    const enabledProfile = { ...disabledProfile, enabled: true };
+    const fixtures = await completeRunningHubFixtures(disabledProfile);
+    const mappingsByWorkflow = new Map(fixtures.mappings.map((mapping) => [
+      mapping.descriptor.workflow_id,
+      mapping,
+    ]));
+    const host = createRunningHubRefreshHost({
+      catalog: fixtures.catalog,
+      profile: disabledProfile,
+      publish: async () => undefined,
+      refresh: async (_profile, source) =>
+        mappingsByWorkflow.get(source.workflow_id)!,
+    });
+    let current = snapshot(disabledProfile);
+    let settingsCandidate: {
+      readonly prepared_settings_id: string;
+      readonly profile: SafeProviderProfile;
+      readonly snapshot: ProviderConfigSnapshot;
+    } | undefined;
+    const settings = {
+      async commitPrepared(preparedSettingsId: string) {
+        if (settingsCandidate?.prepared_settings_id !== preparedSettingsId) {
+          throw new Error("Unexpected settings candidate");
+        }
+        current = settingsCandidate.snapshot;
+        const committed = settingsCandidate;
+        settingsCandidate = undefined;
+        return committed;
+      },
+      current: () => current,
+      async discardPrepared(preparedSettingsId: string) {
+        if (settingsCandidate?.prepared_settings_id === preparedSettingsId) {
+          settingsCandidate = undefined;
+        }
+      },
+      async prepareUpsert(draft: SafeProviderProfile) {
+        const nextProfile = { ...draft, profile_id: disabledProfile.profile_id };
+        const nextSnapshot = snapshot(nextProfile, current.revision + 1);
+        settingsCandidate = {
+          prepared_settings_id: `settings-${String(nextSnapshot.revision)}`,
+          profile: nextProfile,
+          snapshot: nextSnapshot,
+        };
+        return settingsCandidate;
+      },
+    };
+
+    await host.applyStartupSnapshot(current);
+    const coordinator = new ProviderConfigurationCoordinator({
+      initialSnapshotId: current.snapshot_id,
+      settings,
+      utility: {
+        activeSnapshotId: () => host.currentSnapshotId(),
+        activatePrepared: (preparedId) => host.activatePrepared(preparedId),
+        discardPrepared: (preparedId) => host.discardPrepared(preparedId),
+        prepareSnapshot: (value) => host.prepareSnapshot(value),
+        prepareWorkflowRefresh: (refreshProfileId, value) =>
+          host.prepareWorkflowRefresh(
+            refreshProfileId,
+            value,
+            new AbortController().signal,
+          ),
+        restartAndApply: (value) => host.applyStartupSnapshot(value),
+      },
+    });
+
+    await expect(coordinator.refreshWorkflows(disabledProfile.profile_id))
+      .resolves.toMatchObject({ profile_id: disabledProfile.profile_id });
+    await expect(coordinator.apply(enabledProfile)).resolves.toMatchObject({
+      enabled: true,
+      profile_id: enabledProfile.profile_id,
+    });
+    expect(coordinator.isReady(current.snapshot_id)).toBe(true);
+    const lease = host.retainCurrent();
+    expect(lease.workflow_catalog).toHaveLength(21);
+    lease.release();
     host.dispose();
   });
 

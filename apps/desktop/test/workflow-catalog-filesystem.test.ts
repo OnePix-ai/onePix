@@ -2,6 +2,7 @@ import {
   link,
   mkdir,
   mkdtemp,
+  readdir,
   realpath,
   rename,
   rm,
@@ -25,6 +26,7 @@ import {
 const fsAudit = vi.hoisted(() => ({
   afterRead: undefined as ((path: string) => Promise<void>) | undefined,
   afterReadPath: undefined as string | undefined,
+  afterTemporarySync: undefined as ((path: string) => Promise<void>) | undefined,
 }));
 
 vi.mock("node:fs/promises", async (importOriginal) => {
@@ -36,6 +38,7 @@ vi.mock("node:fs/promises", async (importOriginal) => {
       const handle = await actual.open(...args);
       const originalRead = handle.read.bind(handle);
       const originalReadFile = handle.readFile.bind(handle);
+      const originalSync = handle.sync.bind(handle);
       const afterRead = async () => {
         if (fsAudit.afterRead !== undefined && fsAudit.afterReadPath === path) {
           const callback = fsAudit.afterRead;
@@ -66,6 +69,21 @@ vi.mock("node:fs/promises", async (importOriginal) => {
             return result;
           },
         },
+        sync: {
+          configurable: true,
+          value: async () => {
+            await originalSync();
+            if (
+              fsAudit.afterTemporarySync !== undefined &&
+              basename(path).startsWith(".workflow-mappings.") &&
+              basename(path).endsWith(".tmp")
+            ) {
+              const callback = fsAudit.afterTemporarySync;
+              fsAudit.afterTemporarySync = undefined;
+              await callback(path);
+            }
+          },
+        },
       });
       return handle;
     },
@@ -79,6 +97,7 @@ const roots: string[] = [];
 afterEach(async () => {
   fsAudit.afterRead = undefined;
   fsAudit.afterReadPath = undefined;
+  fsAudit.afterTemporarySync = undefined;
   await Promise.all(roots.splice(0).map((root) =>
     rm(root, { force: true, recursive: true })
   ));
@@ -190,6 +209,26 @@ async function mappingIds(userDataRoot: string): Promise<string[]> {
   return catalog.runningHubMappings.map(({ descriptor }) => descriptor.workflow_id);
 }
 
+async function temporaryMappingFiles(root: string): Promise<string[]> {
+  const found: string[] = [];
+  const visit = async (directory: string): Promise<void> => {
+    for (const entry of await readdir(directory, { withFileTypes: true })) {
+      const path = join(directory, entry.name);
+      if (entry.isDirectory()) {
+        await visit(path);
+      } else if (
+        entry.isFile() &&
+        entry.name.startsWith(".workflow-mappings.") &&
+        entry.name.endsWith(".tmp")
+      ) {
+        found.push(path);
+      }
+    }
+  };
+  await visit(root);
+  return found;
+}
+
 describe("Utility workflow mapping filesystem policy", () => {
   it("rejects intermediate and final symlinks, sibling escapes, and multi-link files", async () => {
     const mapping = await currentMapping();
@@ -289,5 +328,44 @@ describe("Utility workflow mapping filesystem policy", () => {
     await overlayPath(root, text);
 
     await expect(mappingIds(root)).resolves.toEqual(["image-flux"]);
+  });
+
+  it("publishes a valid mapping atomically without leaving temporary files", async () => {
+    const root = await tempRoot("onepix-mapping-publish-");
+    const mapping = await currentMapping();
+    const { publishUtilityWorkflowMappings } = await import(
+      "../src/utility/provider/workflow-catalog.js"
+    );
+
+    await publishUtilityWorkflowMappings(root, [mapping]);
+
+    await expect(mappingIds(root)).resolves.toEqual(["image-flux"]);
+    await expect(temporaryMappingFiles(root)).resolves.toEqual([]);
+  });
+
+  it("fails closed and cleans staging when the publication parent becomes a symlink", async () => {
+    const root = await tempRoot("onepix-mapping-publish-race-");
+    const mapping = await currentMapping();
+    const originalParent = join(root, "original-onepix");
+    const replacementParent = join(root, "replacement-onepix");
+    const { publishUtilityWorkflowMappings } = await import(
+      "../src/utility/provider/workflow-catalog.js"
+    );
+    fsAudit.afterTemporarySync = async () => {
+      await rename(join(root, "onepix"), originalParent);
+      await mkdir(replacementParent);
+      await symlink(
+        replacementParent,
+        join(root, "onepix"),
+        process.platform === "win32" ? "junction" : "dir",
+      );
+    };
+
+    await expect(publishUtilityWorkflowMappings(root, [mapping]))
+      .rejects.toThrow("RunningHub mapping persistence failed");
+
+    expect(fsAudit.afterTemporarySync).toBeUndefined();
+    await expect(readdir(replacementParent)).resolves.toEqual([]);
+    await expect(temporaryMappingFiles(root)).resolves.toEqual([]);
   });
 });

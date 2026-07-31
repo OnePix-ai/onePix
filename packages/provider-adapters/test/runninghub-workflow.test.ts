@@ -19,6 +19,7 @@ import {
   compileRunningHubSource,
   createRunningHubRegistration,
   refreshRunningHubWorkflow,
+  runningHubProviderDigest,
   type CompiledRunningHubWorkflowSource,
   type ProviderSemaphoreClock,
   type ResolvedWorkflowResource,
@@ -397,6 +398,52 @@ afterEach(() => {
 });
 
 describe("RunningHub metadata refresh", () => {
+  it("binds mapping identity to every provider field except enabled", () => {
+    const digest = runningHubProviderDigest(PROFILE);
+    expect(runningHubProviderDigest({ ...PROFILE, enabled: false })).toBe(digest);
+
+    const changedProfiles: readonly SafeProviderProfile[] = [
+      { ...PROFILE, credential_ref: "credential_01j00000000000000000000001" },
+      { ...PROFILE, display_name: "RunningHub renamed" },
+      {
+        ...PROFILE,
+        endpoint: {
+          kind: "https",
+          origin: "https://api.runninghub.cn",
+          proxy: null,
+        },
+      },
+      {
+        ...PROFILE,
+        limits: { ...PROFILE.limits, concurrency: 2 },
+      },
+      {
+        ...PROFILE,
+        models: [{ ...MODEL, model_id: "workflow-runtime-v2" }],
+      },
+      {
+        ...PROFILE,
+        profile_id: "provider_profile_01j00000000000000000000001",
+      },
+      {
+        ...PROFILE,
+        adapter: { id: "runninghub", version: "1.0.1" },
+        models: [{
+          ...MODEL,
+          adapter: { id: "runninghub", version: "1.0.1" },
+        }],
+      },
+      {
+        ...PROFILE,
+        models: [{ ...MODEL, provider_id: "runninghub-alt" }],
+        provider_id: "runninghub-alt",
+      },
+    ];
+    for (const changed of changedProfiles) {
+      expect(runningHubProviderDigest(changed)).not.toBe(digest);
+    }
+  });
+
   it("refreshes only the documented endpoint and returns an immutable digest-bound candidate", async () => {
     const http = new FakeHttp();
     const bundle = await refreshedBundle(http);

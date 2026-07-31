@@ -879,6 +879,80 @@ describe("Standard Quick Create", () => {
     workbench.unmount();
   });
 
+  it("keeps the canonical profile and refreshed availability across row switches", async () => {
+    const savedRunningHub: RendererProviderProfile = {
+      ...RUNNINGHUB_PROFILE,
+      endpoint: {
+        kind: "https",
+        origin: "https://api.runninghub.example",
+        proxy: { origin: "https://saved-proxy.example" },
+      },
+      limits: {
+        ...RUNNINGHUB_PROFILE.limits,
+        concurrency: 4,
+        total_timeout_ms: 75_000,
+      },
+    };
+    const harness = createApiHarness();
+    harness.providerList.mockResolvedValueOnce([
+      RUNNINGHUB_PROFILE,
+      CONFIGURED_PROVIDER_PROFILE,
+    ]);
+    harness.providerUpsert.mockResolvedValueOnce(savedRunningHub);
+    const workbench = renderWorkbench(harness);
+
+    await userEvent.click(await screen.findByRole("button", {
+      name: "RunningHub Workflows",
+    }));
+    await userEvent.clear(screen.getByLabelText("Base URL"));
+    await userEvent.type(
+      screen.getByLabelText("Base URL"),
+      "https://api.runninghub.example",
+    );
+    await userEvent.clear(screen.getByLabelText("Timeout (ms)"));
+    await userEvent.type(screen.getByLabelText("Timeout (ms)"), "75000");
+    await userEvent.clear(screen.getByLabelText("Concurrency"));
+    await userEvent.type(screen.getByLabelText("Concurrency"), "4");
+    await userEvent.clear(screen.getByLabelText("Proxy URL (optional)"));
+    await userEvent.type(
+      screen.getByLabelText("Proxy URL (optional)"),
+      "https://saved-proxy.example",
+    );
+    await userEvent.click(screen.getByRole("button", { name: "Save Provider" }));
+    await screen.findByText("Provider saved");
+    await userEvent.click(screen.getByRole("button", {
+      name: "Refresh workflows",
+    }));
+    await screen.findByText("Workflows refreshed");
+
+    await userEvent.click(screen.getByRole("button", {
+      name: "OpenAI-compatible Text",
+    }));
+    await userEvent.click(screen.getByRole("button", {
+      name: "RunningHub Workflows",
+    }));
+
+    expect(screen.getByLabelText("Base URL")).toHaveProperty(
+      "value",
+      "https://api.runninghub.example",
+    );
+    expect(screen.getByLabelText("Timeout (ms)")).toHaveProperty(
+      "value",
+      "75000",
+    );
+    expect(screen.getByLabelText("Concurrency")).toHaveProperty("value", "4");
+    expect(screen.getByLabelText("Proxy URL (optional)")).toHaveProperty(
+      "value",
+      "https://saved-proxy.example",
+    );
+    expect(screen.getByText("21 ready, 0 mapping required, 0 unsupported"))
+      .toBeDefined();
+    expect(screen.queryByText("Workflow mappings need refresh.")).toBeNull();
+    expect(screen.getByRole("button", { name: "Test Connection" }))
+      .toHaveProperty("disabled", false);
+    workbench.unmount();
+  });
+
   it("uses one per-row busy state for refresh, test, and save", async () => {
     const refreshResult = deferred<Awaited<
       ReturnType<OnePixApi["providers"]["refreshWorkflows"]>
@@ -928,6 +1002,9 @@ describe("Standard Quick Create", () => {
     const disabledRunningHub = { ...RUNNINGHUB_PROFILE, enabled: false };
     const harness = createApiHarness();
     harness.providerList.mockResolvedValueOnce([disabledRunningHub]);
+    harness.providerUpsert
+      .mockResolvedValueOnce(disabledRunningHub)
+      .mockResolvedValueOnce(RUNNINGHUB_PROFILE);
     const workbench = renderWorkbench(harness);
     await userEvent.click(await screen.findByRole("button", {
       name: "RunningHub Workflows",
@@ -1201,7 +1278,7 @@ describe("Standard Quick Create", () => {
     );
     expect(screen.getByLabelText("API key")).toHaveProperty(
       "value",
-      "first-secret-newer",
+      "-newer",
     );
     expect(document.body.textContent).not.toContain("first-secret");
     workbench.unmount();
@@ -1240,17 +1317,18 @@ describe("Standard Quick Create", () => {
     expect(partialHarness.providerUpsert).toHaveBeenCalledTimes(1);
     expect(screen.getByLabelText("API key")).toHaveProperty(
       "value",
-      "retry-secret",
+      "",
     );
     expect(document.body.textContent).not.toContain("retry-secret");
     partialWorkbench.unmount();
   });
 
-  it("does not clear an API key changed away and back during an older save", async () => {
-    const saveResult = deferred<RendererProviderProfile>();
+  it("does not clear a newer API key edit after an older credential handoff", async () => {
+    const credentialResult = deferred<{ credential_configured: true }>();
     const harness = createApiHarness();
-    harness.providerUpsert.mockReset();
-    harness.providerUpsert.mockReturnValue(saveResult.promise);
+    harness.providerSetCredential.mockReset();
+    harness.providerSetCredential.mockReturnValue(credentialResult.promise);
+    harness.providerUpsert.mockRejectedValueOnce(new Error("upsert failed"));
     const workbench = renderWorkbench(harness);
     await userEvent.click(await screen.findByRole("button", {
       name: "OpenAI-compatible Text",
@@ -1258,14 +1336,16 @@ describe("Standard Quick Create", () => {
     const apiKey = screen.getByLabelText("API key");
     await userEvent.type(apiKey, "revision-secret");
     await userEvent.click(screen.getByRole("button", { name: "Save Provider" }));
-    await waitFor(() => expect(harness.providerUpsert).toHaveBeenCalledTimes(1));
+    await waitFor(() =>
+      expect(harness.providerSetCredential).toHaveBeenCalledTimes(1)
+    );
 
     await userEvent.clear(apiKey);
     await userEvent.type(apiKey, "temporary-secret");
     await userEvent.clear(apiKey);
     await userEvent.type(apiKey, "revision-secret");
-    saveResult.resolve(CONFIGURED_PROVIDER_PROFILE);
-    await screen.findByText("Provider saved");
+    credentialResult.resolve({ credential_configured: true });
+    await screen.findByText("Provider could not be saved.");
 
     expect(apiKey).toHaveProperty("value", "revision-secret");
     const nonSecretDom = document.documentElement.cloneNode(true) as HTMLElement;
