@@ -25,6 +25,7 @@ export const providerFailureCodeSchema = z.enum([
   "OUTPUT_INVALID",
   "DOWNLOAD_FAILED",
   "CANCELLED",
+  "CANCEL_UNSAFE",
 ]);
 export type ProviderFailureCode = z.infer<typeof providerFailureCodeSchema>;
 

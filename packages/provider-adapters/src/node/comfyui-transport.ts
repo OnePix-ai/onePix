@@ -1,0 +1,409 @@
+import { File } from "node:buffer";
+
+import {
+  ProviderOperationError,
+  providerExecutionLimitsSchema,
+  type ProviderExecutionLimits,
+} from "@onepix/model-ports";
+import type { LocalServiceCapability } from "@onepix/resources";
+import { isLocalServiceCapability } from "@onepix/resources/node";
+import { Agent, FormData, WebSocket, request as undiciRequest } from "undici";
+
+import {
+  ComfyUiTransportEventError,
+  type ComfyUiTransportPort,
+} from "../comfyui/adapter.js";
+import {
+  MAX_COMFYUI_EVENTS,
+  comfyUiClientIdSchema,
+  comfyUiOutputFileSchema,
+  comfyUiPromptIdSchema,
+  comfyUiPromptResponseSchema,
+  comfyUiUploadResponseSchema,
+  parseComfyUiHistory,
+  parseComfyUiQueue,
+  parseComfyUiTerminalEvent,
+  type ComfyUiHistory,
+  type ComfyUiOutputFile,
+  type ComfyUiQueueState,
+} from "../comfyui/schemas.js";
+import { canonicalProviderJson } from "../core/canonical-json.js";
+import { createProviderFailure } from "../core/failure.js";
+import { parseBoundedProviderJson } from "../openai-compatible/schemas.js";
+import type { ResolvedWorkflowResource } from "../workflow/contracts.js";
+
+const MAX_HTTP_BODY_BYTES = 8 * 1024 * 1024;
+const MAX_UPLOAD_BYTES = 64 * 1024 * 1024;
+const MAX_WEBSOCKET_FRAME_BYTES = 1024 * 1024;
+
+export interface ComfyUiLocalTransportOptions {
+  readonly capability: LocalServiceCapability;
+  readonly limits: ProviderExecutionLimits;
+  readonly origin: string;
+}
+
+export class ComfyUiLocalTransport implements ComfyUiTransportPort {
+  readonly #capability: LocalServiceCapability;
+  readonly #limits: ProviderExecutionLimits;
+  readonly #origin: string;
+
+  constructor(options: ComfyUiLocalTransportOptions) {
+    if (!isLocalServiceCapability(options.capability)) throw invalidConfiguration();
+    const origin = exactLoopbackOrigin(options.origin);
+    const parsed = new URL(origin);
+    if (
+      options.capability.protocol !== "http:" ||
+      options.capability.host !== "127.0.0.1" ||
+      options.capability.port !== Number(parsed.port) ||
+      !options.capability.allows(`${origin}/prompt`) ||
+      !options.capability.allows(`${origin}/ws`)
+    ) throw invalidConfiguration();
+    this.#capability = options.capability;
+    this.#limits = Object.freeze(providerExecutionLimitsSchema.parse(options.limits));
+    this.#origin = origin;
+  }
+
+  async submit(
+    prompt: Record<string, unknown>,
+    clientId: string,
+    signal: AbortSignal,
+  ): Promise<{ readonly prompt_id: string }> {
+    const parsedClientId = comfyUiClientIdSchema.parse(clientId);
+    const body = await this.#json("POST", "/prompt", { client_id: parsedClientId, prompt }, signal);
+    try {
+      return Object.freeze(comfyUiPromptResponseSchema.parse(parseBoundedProviderJson(body)));
+    } catch {
+      throw upstreamRejected();
+    }
+  }
+
+  async history(promptId: string, signal: AbortSignal): Promise<ComfyUiHistory | undefined> {
+    const parsedPromptId = comfyUiPromptIdSchema.parse(promptId);
+    const body = await this.#request("GET", `/history/${parsedPromptId}`, undefined, signal);
+    try {
+      return parseComfyUiHistory(body, parsedPromptId);
+    } catch {
+      throw upstreamRejected();
+    }
+  }
+
+  async queue(signal: AbortSignal): Promise<ComfyUiQueueState> {
+    const body = await this.#request("GET", "/queue", undefined, signal);
+    try {
+      return parseComfyUiQueue(body);
+    } catch {
+      throw upstreamRejected();
+    }
+  }
+
+  async deletePending(promptId: string, signal: AbortSignal): Promise<void> {
+    const parsedPromptId = comfyUiPromptIdSchema.parse(promptId);
+    await this.#json("POST", "/queue", { delete: [parsedPromptId] }, signal);
+  }
+
+  async interrupt(signal: AbortSignal): Promise<void> {
+    await this.#json("POST", "/interrupt", {}, signal);
+  }
+
+  async upload(
+    resource: ResolvedWorkflowResource,
+    signal: AbortSignal,
+  ): Promise<{ readonly name: string; readonly subfolder: string; readonly type: "input" }> {
+    const bytes = await consumeResource(resource, signal);
+    const form = new FormData();
+    form.append("image", new File([bytes], resource.filename, { type: resource.content_type }));
+    form.append("overwrite", "false");
+    form.append("type", "input");
+    const body = await this.#request("POST", "/upload/image", form, signal);
+    try {
+      return Object.freeze(comfyUiUploadResponseSchema.parse(parseBoundedProviderJson(body)));
+    } catch {
+      throw upstreamRejected();
+    }
+  }
+
+  viewUrl(untrusted: ComfyUiOutputFile): string {
+    let output: ComfyUiOutputFile;
+    try {
+      output = comfyUiOutputFileSchema.parse(untrusted);
+    } catch {
+      throw invalidConfiguration();
+    }
+    const query = new URLSearchParams({
+      filename: output.filename,
+      subfolder: output.subfolder,
+      type: output.type,
+    });
+    const url = `${this.#origin}/view?${query.toString()}`;
+    if (!this.#capability.allows(url)) throw invalidConfiguration();
+    return url;
+  }
+
+  waitForCompletion(clientId: string, promptId: string, signal: AbortSignal): Promise<"success"> {
+    const parsedClientId = comfyUiClientIdSchema.parse(clientId);
+    const parsedPromptId = comfyUiPromptIdSchema.parse(promptId);
+    const capabilityUrl = `${this.#origin}/ws?clientId=${encodeURIComponent(parsedClientId)}`;
+    if (!this.#capability.allows(capabilityUrl)) return Promise.reject(invalidConfiguration());
+    const webSocketUrl = `ws://${new URL(this.#origin).host}/ws?clientId=${encodeURIComponent(parsedClientId)}`;
+    const scope = createRequestScope(signal, this.#limits.total_timeout_ms);
+    const dispatcher = directAgent(this.#limits.connect_timeout_ms);
+
+    return new Promise<"success">((resolve, reject) => {
+      let socket: InstanceType<typeof WebSocket>;
+      let events = 0;
+      let settled = false;
+      const finish = (outcome: "success" | unknown) => {
+        if (settled) return;
+        settled = true;
+        scope.signal.removeEventListener("abort", onAbort);
+        try { socket.close(); } catch { /* Closing a failed handshake is best-effort. */ }
+        void dispatcher.destroy();
+        scope.close();
+        if (outcome === "success") resolve("success");
+        else reject(mapTransportError(outcome, scope));
+      };
+      const onAbort = () => finish(new RequestStoppedError());
+      try {
+        socket = new WebSocket(webSocketUrl, { dispatcher });
+        socket.binaryType = "arraybuffer";
+        socket.addEventListener("message", (event) => {
+          void messageFrame(event.data).then((frame) => {
+            if (settled) return;
+            events += 1;
+            if (events > MAX_COMFYUI_EVENTS) {
+              finish(new UpstreamRejectedError());
+              return;
+            }
+            if (!frame.text) return;
+            let terminal;
+            try {
+              terminal = parseComfyUiTerminalEvent(frame.bytes);
+            } catch {
+              finish(new UpstreamRejectedError());
+              return;
+            }
+            if (terminal === undefined || terminal.data.prompt_id !== parsedPromptId) return;
+            if (terminal.type === "execution_success") finish("success");
+            else finish(new ComfyUiTransportEventError(
+              terminal.type === "execution_interrupted" ? "interrupted" : "error",
+            ));
+          }, () => finish(new UpstreamRejectedError()));
+        });
+        socket.addEventListener("error", () => finish(new SocketLostError()));
+        socket.addEventListener("close", () => finish(new SocketLostError()));
+        scope.signal.addEventListener("abort", onAbort, { once: true });
+        if (scope.signal.aborted) onAbort();
+      } catch (value) {
+        void dispatcher.destroy();
+        scope.close();
+        reject(mapTransportError(value, scope));
+      }
+    });
+  }
+
+  async #json(
+    method: "POST",
+    path: "/interrupt" | "/prompt" | "/queue",
+    value: Record<string, unknown>,
+    signal: AbortSignal,
+  ): Promise<Uint8Array> {
+    let body: Uint8Array;
+    try {
+      body = new TextEncoder().encode(canonicalProviderJson(value));
+      if (body.byteLength > MAX_HTTP_BODY_BYTES) throw new TypeError();
+    } catch {
+      throw invalidConfiguration();
+    }
+    return this.#request(method, path, body, signal, { "content-type": "application/json" });
+  }
+
+  async #request(
+    method: "GET" | "POST",
+    path: string,
+    body: Uint8Array | FormData | undefined,
+    signal: AbortSignal,
+    headers: Readonly<Record<string, string>> = {},
+  ): Promise<Uint8Array> {
+    if (!isExactRoute(path)) throw invalidConfiguration();
+    const url = `${this.#origin}${path}`;
+    if (!this.#capability.allows(url)) throw invalidConfiguration();
+    const scope = createRequestScope(signal, this.#limits.total_timeout_ms);
+    const dispatcher = directAgent(this.#limits.connect_timeout_ms);
+    try {
+      const response = await undiciRequest(url, {
+        ...(body === undefined ? {} : { body }),
+        bodyTimeout: this.#limits.idle_timeout_ms,
+        dispatcher,
+        headers,
+        headersTimeout: this.#limits.first_byte_timeout_ms,
+        idempotent: method === "GET",
+        method,
+        signal: scope.signal,
+      });
+      const responseBody = await consumeBody(response.body);
+      if (response.statusCode < 200 || response.statusCode >= 300) throw new UpstreamRejectedError();
+      return responseBody;
+    } catch (value) {
+      throw mapTransportError(value, scope);
+    } finally {
+      await dispatcher.destroy();
+      scope.close();
+    }
+  }
+}
+
+function exactLoopbackOrigin(value: string): string {
+  if (!/^http:\/\/127\.0\.0\.1:(?:[1-9][0-9]{0,4})$/u.test(value)) throw invalidConfiguration();
+  const url = new URL(value);
+  const port = Number(url.port);
+  if (url.origin !== value || !Number.isSafeInteger(port) || port > 65_535) throw invalidConfiguration();
+  return value;
+}
+
+function isExactRoute(value: string): boolean {
+  return /^\/(?:prompt|queue|interrupt|upload\/image|history\/[A-Za-z0-9._-]+)$/u.test(value);
+}
+
+async function consumeResource(resource: ResolvedWorkflowResource, signal: AbortSignal): Promise<Uint8Array> {
+  if (
+    !Number.isSafeInteger(resource.size) ||
+    resource.size < 0 ||
+    resource.size > MAX_UPLOAD_BYTES ||
+    !validUploadFilename(resource.filename) ||
+    !/^[a-z0-9][a-z0-9.+-]{0,126}\/[a-z0-9][a-z0-9.+-]{0,126}$/u.test(resource.content_type)
+  ) throw invalidConfiguration();
+  const chunks: Uint8Array[] = [];
+  let size = 0;
+  try {
+    for await (const chunk of resource.stream) {
+      if (signal.aborted || !(chunk instanceof Uint8Array)) throw new RequestStoppedError();
+      size += chunk.byteLength;
+      if (size > resource.size || size > MAX_UPLOAD_BYTES) throw new UpstreamRejectedError();
+      chunks.push(new Uint8Array(chunk));
+    }
+  } catch (value) {
+    if (signal.aborted) throw cancelled();
+    if (value instanceof ProviderOperationError) throw value;
+    throw upstreamRejected();
+  }
+  if (size !== resource.size) throw upstreamRejected();
+  return new Uint8Array(Buffer.concat(chunks, size));
+}
+
+function validUploadFilename(value: string): boolean {
+  return value.length > 0 && value.length <= 255 && value !== "." && value !== ".." && !/[\\/\0]/u.test(value);
+}
+
+async function consumeBody(body: AsyncIterable<Uint8Array>): Promise<Uint8Array> {
+  const chunks: Uint8Array[] = [];
+  let size = 0;
+  for await (const chunk of body) {
+    size += chunk.byteLength;
+    if (size > MAX_HTTP_BODY_BYTES) throw new UpstreamRejectedError();
+    chunks.push(chunk);
+  }
+  return new Uint8Array(Buffer.concat(chunks, size));
+}
+
+async function messageFrame(value: unknown): Promise<{ readonly bytes: Uint8Array; readonly text: boolean }> {
+  let bytes: Uint8Array;
+  let text = false;
+  if (typeof value === "string") {
+    bytes = new TextEncoder().encode(value);
+    text = true;
+  } else if (value instanceof ArrayBuffer) {
+    bytes = new Uint8Array(value);
+  } else if (value instanceof Blob) {
+    bytes = new Uint8Array(await value.arrayBuffer());
+  } else {
+    throw new UpstreamRejectedError();
+  }
+  if (bytes.byteLength > MAX_WEBSOCKET_FRAME_BYTES) throw new UpstreamRejectedError();
+  return { bytes, text };
+}
+
+function directAgent(connectTimeoutMs: number): Agent {
+  return new Agent({
+    connect: { timeout: connectTimeoutMs },
+    maxHeaderSize: 16 * 1024,
+  });
+}
+
+interface RequestScope {
+  readonly callerSignal: AbortSignal;
+  readonly signal: AbortSignal;
+  readonly timedOut: () => boolean;
+  close(): void;
+}
+
+function createRequestScope(callerSignal: AbortSignal, timeoutMs: number): RequestScope {
+  const controller = new AbortController();
+  let expired = false;
+  const onAbort = () => controller.abort();
+  callerSignal.addEventListener("abort", onAbort, { once: true });
+  if (callerSignal.aborted) controller.abort();
+  const timer = setTimeout(() => {
+    expired = true;
+    controller.abort();
+  }, timeoutMs);
+  timer.unref();
+  return {
+    callerSignal,
+    signal: controller.signal,
+    timedOut: () => expired,
+    close() {
+      clearTimeout(timer);
+      callerSignal.removeEventListener("abort", onAbort);
+    },
+  };
+}
+
+function mapTransportError(value: unknown, scope: RequestScope): unknown {
+  if (value instanceof ComfyUiTransportEventError) return value;
+  if (value instanceof ProviderOperationError) return value;
+  if (scope.callerSignal.aborted) return cancelled();
+  if (scope.timedOut()) return timeout();
+  if (value instanceof UpstreamRejectedError) return upstreamRejected();
+  return networkUnavailable();
+}
+
+function invalidConfiguration(): ProviderOperationError {
+  return operationError("CONFIG_INVALID", "configure", false);
+}
+
+function cancelled(): ProviderOperationError {
+  return operationError("CANCELLED", "cancel", false);
+}
+
+function timeout(): ProviderOperationError {
+  return operationError("TIMEOUT", "connect", true);
+}
+
+function upstreamRejected(): ProviderOperationError {
+  return operationError("UPSTREAM_REJECTED", "decode", false);
+}
+
+function networkUnavailable(): ProviderOperationError {
+  return operationError("NETWORK_UNAVAILABLE", "connect", true);
+}
+
+function operationError(
+  code: "CANCELLED" | "CONFIG_INVALID" | "NETWORK_UNAVAILABLE" | "TIMEOUT" | "UPSTREAM_REJECTED",
+  phase: "cancel" | "configure" | "connect" | "decode",
+  retryable: boolean,
+): ProviderOperationError {
+  return new ProviderOperationError(createProviderFailure({
+    adapter: ADAPTER,
+    code,
+    correlation_id: "correlation_00000000000000000000000000",
+    detail: "ComfyUI local transport failed",
+    phase,
+    provider_id: "comfyui.local",
+    retryable,
+  }));
+}
+
+const ADAPTER = { id: "comfyui", version: "1.0.0" } as const;
+class RequestStoppedError extends Error {}
+class SocketLostError extends Error {}
+class UpstreamRejectedError extends Error {}

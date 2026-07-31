@@ -15,6 +15,7 @@ const neverRetry = new Set<ProviderFailureCode>([
   "SUBMISSION_UNKNOWN",
   "OUTPUT_INVALID",
   "CANCELLED",
+  "CANCEL_UNSAFE",
 ]);
 
 export type ProviderFailureContext = Omit<

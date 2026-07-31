@@ -1,0 +1,808 @@
+import { createHash } from "node:crypto";
+
+import { afterEach, describe, expect, it, vi } from "vitest";
+
+import {
+  generationArtifactRefSchema,
+  generationResourceRefSchema,
+  ProviderOperationError,
+  type GenerationArtifactRef,
+  type ModelDescriptor,
+  type SafeProviderProfile,
+  type WorkflowCancelRequest,
+  type WorkflowCollectRequest,
+  type WorkflowSubmitRequest,
+} from "@onepix/model-ports";
+import {
+  ComfyUiWorkflowAdapter,
+  ProviderConcurrencyRegistry,
+  WorkflowTaskBindingStore,
+  compileComfyUiBundle,
+  createComfyUiRegistration,
+  type ComfyUiHistory,
+  type ComfyUiOutputFile,
+  type ComfyUiQueueState,
+  type ComfyUiTransportPort,
+  type ComfyUiWorkflowBundle,
+  type ProviderSemaphoreClock,
+  type ResolvedWorkflowResource,
+  type WorkflowMaterializeRequest,
+} from "@onepix/provider-adapters";
+import { ComfyUiLocalTransport } from "@onepix/provider-adapters/node";
+import {
+  createLocalServiceCapability,
+} from "@onepix/resources/node";
+import type { LocalServiceCapability } from "@onepix/resources";
+import {
+  startProviderFixtureServer,
+  type ProviderFixtureServer,
+} from "@onepix/testing/provider-fixture";
+
+const ADAPTER = { id: "comfyui", version: "1.0.0" } as const;
+const SNAPSHOT_ID = `provider_snapshot_${"a".repeat(64)}` as const;
+const TASK_ID = "task_01j00000000000000000000000" as const;
+const OTHER_TASK_ID = "task_01j00000000000000000000001" as const;
+const CORRELATION_ID = "correlation_01j00000000000000000000000" as const;
+const PROMPT_ID = "prompt_01";
+const CLIENT_ID = "client_01j00000000000000000000000";
+
+const MODEL: ModelDescriptor = {
+  adapter: ADAPTER,
+  capabilities: ["workflow", "image"],
+  input_modalities: ["text", "image"],
+  model_id: "workflow-runtime",
+  output_modalities: ["image"],
+  parameter_schema: {},
+  provider_id: "comfyui.local",
+  verified: true,
+  version: "2026-07-31",
+};
+
+const PROFILE: SafeProviderProfile = {
+  adapter: ADAPTER,
+  display_name: "Local ComfyUI",
+  enabled: true,
+  endpoint: {
+    kind: "comfyui-local",
+    origin: "http://127.0.0.1:8188",
+    progress: "http",
+    proxy: null,
+  },
+  limits: {
+    concurrency: 1,
+    connect_timeout_ms: 100,
+    first_byte_timeout_ms: 100,
+    idle_timeout_ms: 100,
+    max_attempts: 1,
+    retry_base_delay_ms: 10,
+    retry_max_delay_ms: 100,
+    total_timeout_ms: 1_000,
+  },
+  models: [MODEL],
+  profile_id: "provider_profile_01j00000000000000000000000",
+  provider_id: "comfyui.local",
+};
+
+const BUNDLE = compileComfyUiBundle({
+  path: "selfhost/image_fixture.json",
+  text: JSON.stringify({
+    "1": {
+      _meta: { title: "$prompt.text!, $seed.value" },
+      class_type: "PromptNode",
+      inputs: { text: "original", value: 7 },
+    },
+    "2": {
+      _meta: { title: "$image.~image!" },
+      class_type: "LoadImage",
+      inputs: { image: "placeholder.png" },
+    },
+    "3": {
+      _meta: { title: "Reviewed output" },
+      class_type: "SaveImage",
+      inputs: { images: ["1", 0] },
+    },
+  }),
+});
+
+const RESOURCE = generationResourceRefSchema.parse({
+  digest: "b".repeat(64),
+  id: "res_01j00000000000000000000000",
+  schema_version: 1,
+  task_id: TASK_ID,
+});
+
+const ARTIFACT: GenerationArtifactRef = generationArtifactRefSchema.parse({
+  digest: "c".repeat(64),
+  id: "art_01j00000000000000000000000",
+  kind: "image",
+  schema_version: 1,
+  task_id: TASK_ID,
+});
+
+const OUTPUT: ComfyUiOutputFile = {
+  filename: "fixture.png",
+  subfolder: "outputs",
+  type: "output",
+};
+
+class TestClock implements ProviderSemaphoreClock {
+  nowMs = 1_752_000_000_000;
+
+  now(): number {
+    return this.nowMs;
+  }
+
+  setTimeout(callback: () => void, delayMs: number): unknown {
+    return setTimeout(callback, delayMs);
+  }
+
+  clearTimeout(handle: unknown): void {
+    clearTimeout(handle as ReturnType<typeof setTimeout>);
+  }
+}
+
+class FakeTransport implements ComfyUiTransportPort {
+  readonly deleted: string[] = [];
+  readonly prompts: Array<{ readonly client_id: string; readonly prompt: Record<string, unknown> }> = [];
+  readonly uploaded: ResolvedWorkflowResource[] = [];
+  historyResult: ComfyUiHistory | undefined = successfulHistory([OUTPUT]);
+  queueResult: ComfyUiQueueState = { pending_prompt_ids: [], running_prompt_ids: [] };
+  submitImplementation: ((signal: AbortSignal) => Promise<{ readonly prompt_id: string }>) | undefined;
+  waitImplementation: ((clientId: string, promptId: string, signal: AbortSignal) => Promise<"success">) | undefined;
+  interruptCalls = 0;
+
+  async deletePending(promptId: string, _signal: AbortSignal): Promise<void> {
+    this.deleted.push(promptId);
+  }
+
+  history(_promptId: string, _signal: AbortSignal): Promise<ComfyUiHistory | undefined> {
+    return Promise.resolve(this.historyResult);
+  }
+
+  interrupt(_signal: AbortSignal): Promise<void> {
+    this.interruptCalls += 1;
+    return Promise.resolve();
+  }
+
+  queue(_signal: AbortSignal): Promise<ComfyUiQueueState> {
+    return Promise.resolve(this.queueResult);
+  }
+
+  submit(
+    prompt: Record<string, unknown>,
+    clientId: string,
+    signal: AbortSignal,
+  ): Promise<{ readonly prompt_id: string }> {
+    this.prompts.push({ client_id: clientId, prompt });
+    return this.submitImplementation?.(signal) ?? Promise.resolve({ prompt_id: PROMPT_ID });
+  }
+
+  upload(resource: ResolvedWorkflowResource, _signal: AbortSignal): Promise<{ readonly name: string; readonly subfolder: string; readonly type: "input" }> {
+    this.uploaded.push(resource);
+    return Promise.resolve({ name: "uploaded.png", subfolder: "", type: "input" });
+  }
+
+  viewUrl(output: ComfyUiOutputFile): string {
+    const query = new URLSearchParams({
+      filename: output.filename,
+      subfolder: output.subfolder,
+      type: output.type,
+    });
+    return `http://127.0.0.1:8188/view?${query.toString()}`;
+  }
+
+  waitForCompletion(clientId: string, promptId: string, signal: AbortSignal): Promise<"success"> {
+    return this.waitImplementation?.(clientId, promptId, signal) ?? Promise.resolve("success");
+  }
+}
+
+function successfulHistory(files: readonly ComfyUiOutputFile[]): ComfyUiHistory {
+  return {
+    completed: true,
+    outputs: { "3": { images: files } },
+    status: "success",
+  };
+}
+
+function submitRequest(overrides: Partial<WorkflowSubmitRequest> = {}): WorkflowSubmitRequest {
+  return {
+    artifacts: [],
+    correlation_id: CORRELATION_ID,
+    parameters: { prompt: "A quiet city", seed: 42 },
+    resources: [RESOURCE],
+    selection: {
+      model_id: MODEL.model_id,
+      provider_id: MODEL.provider_id,
+      workflow_id: BUNDLE.descriptor.workflow_id,
+    },
+    task_id: TASK_ID,
+    ...overrides,
+  };
+}
+
+function collectRequest(overrides: Partial<WorkflowCollectRequest> = {}): WorkflowCollectRequest {
+  return {
+    correlation_id: CORRELATION_ID,
+    external_task_ref: PROMPT_ID,
+    task_id: TASK_ID,
+    ...overrides,
+  };
+}
+
+function cancelRequest(overrides: Partial<WorkflowCancelRequest> = {}): WorkflowCancelRequest {
+  return {
+    correlation_id: CORRELATION_ID,
+    external_task_ref: PROMPT_ID,
+    task_id: TASK_ID,
+    ...overrides,
+  };
+}
+
+function resource(): ResolvedWorkflowResource {
+  return {
+    content_type: "image/png",
+    filename: "source.png",
+    size: 4,
+    stream: (async function* () { yield new Uint8Array([1, 2, 3, 4]); })(),
+  };
+}
+
+function adapterFor(
+  transport: ComfyUiTransportPort,
+  options: {
+    readonly clock?: TestClock;
+    readonly materialize?: (input: WorkflowMaterializeRequest, signal: AbortSignal) => Promise<GenerationArtifactRef>;
+    readonly profile?: SafeProviderProfile;
+    readonly bindings?: WorkflowTaskBindingStore;
+    readonly bundle?: ComfyUiWorkflowBundle;
+    readonly concurrency?: ProviderConcurrencyRegistry;
+  } = {},
+): { readonly adapter: ComfyUiWorkflowAdapter; readonly clock: TestClock; readonly bindings: WorkflowTaskBindingStore } {
+  const clock = options.clock ?? new TestClock();
+  const bindings = options.bindings ?? new WorkflowTaskBindingStore();
+  return {
+    adapter: new ComfyUiWorkflowAdapter(options.profile ?? PROFILE, MODEL, options.bundle ?? BUNDLE, {
+      bindings,
+      clientId: () => CLIENT_ID,
+      clock,
+      concurrency: options.concurrency ?? new ProviderConcurrencyRegistry(clock),
+      materializer: {
+        materialize: options.materialize ?? (() => Promise.resolve(ARTIFACT)),
+      },
+      resources: {
+        resolve: vi.fn(() => Promise.resolve(resource())),
+      },
+      snapshot_id: SNAPSHOT_ID,
+      transport,
+    }),
+    bindings,
+    clock,
+  };
+}
+
+async function submittedAdapter(
+  transport: FakeTransport,
+  options: Parameters<typeof adapterFor>[1] = {},
+): Promise<ComfyUiWorkflowAdapter> {
+  const { adapter } = adapterFor(transport, options);
+  await adapter.submit(submitRequest(), new AbortController().signal);
+  return adapter;
+}
+
+async function expectFailure(promise: Promise<unknown>, code: string): Promise<ProviderOperationError> {
+  const error = await promise.then(
+    () => undefined,
+    (reason: unknown) => reason,
+  );
+  expect(error).toBeInstanceOf(ProviderOperationError);
+  expect(error).toMatchObject({ failure: { code } });
+  return error as ProviderOperationError;
+}
+
+function capabilityFor(origin: string): LocalServiceCapability {
+  const parsed = new URL(origin);
+  return createLocalServiceCapability({
+    host: parsed.hostname,
+    port: Number(parsed.port),
+    protocol: "http:",
+  });
+}
+
+function transportFor(server: ProviderFixtureServer): ComfyUiLocalTransport {
+  return new ComfyUiLocalTransport({
+    capability: capabilityFor(server.origin),
+    limits: PROFILE.limits,
+    origin: server.origin,
+  });
+}
+
+const servers: ProviderFixtureServer[] = [];
+
+afterEach(async () => {
+  await Promise.all(servers.splice(0).map((server) => server.close()));
+});
+
+describe("ComfyUI workflow adapter", () => {
+  it("registers the exact pinned local profile and ready workflow", () => {
+    const transport = new FakeTransport();
+    const clock = new TestClock();
+    const dependencies = {
+      bindings: new WorkflowTaskBindingStore(),
+      clientId: () => CLIENT_ID,
+      clock,
+      concurrency: new ProviderConcurrencyRegistry(clock),
+      materializer: { materialize: vi.fn(() => Promise.resolve(ARTIFACT)) },
+      resources: { resolve: vi.fn(() => Promise.resolve(resource())) },
+      snapshot_id: SNAPSHOT_ID,
+      transport,
+    };
+    const registration = createComfyUiRegistration(PROFILE, [BUNDLE], dependencies);
+
+    expect(registration.descriptor).toMatchObject({
+      adapter: ADAPTER,
+      capabilities: ["workflow"],
+      provider_id: PROFILE.provider_id,
+      transport_kinds: ["local-http", "websocket"],
+    });
+    expect(registration.workflows).toEqual([BUNDLE.descriptor]);
+    expect(registration.createWorkflow?.(MODEL, BUNDLE.descriptor, {
+      concurrency: dependencies.concurrency,
+      http: {} as never,
+      profile: PROFILE,
+      snapshot_id: SNAPSHOT_ID,
+    })).toBeInstanceOf(ComfyUiWorkflowAdapter);
+  });
+
+  it("clones the pinned graph, binds exact parameters and upload results, and submits once", async () => {
+    const transport = new FakeTransport();
+    const originalGraph = structuredClone(BUNDLE.graph);
+    const { adapter, bindings } = adapterFor(transport);
+
+    const submission = await adapter.submit(submitRequest(), new AbortController().signal);
+
+    expect(submission).toEqual({
+      adapter: ADAPTER,
+      external_task_ref: PROMPT_ID,
+      schema_version: 1,
+      submitted_at: new Date(1_752_000_000_000).toISOString(),
+    });
+    expect(transport.prompts).toHaveLength(1);
+    expect(transport.prompts[0]).toEqual({
+      client_id: CLIENT_ID,
+      prompt: {
+        ...BUNDLE.graph,
+        "1": expect.objectContaining({ inputs: { text: "A quiet city", value: 42 } }),
+        "2": expect.objectContaining({ inputs: { image: "uploaded.png" } }),
+      },
+    });
+    expect(BUNDLE.graph).toEqual(originalGraph);
+    expect(transport.uploaded).toHaveLength(1);
+    expect(bindings.require({ external_task_ref: PROMPT_ID, task_id: TASK_ID })).toMatchObject({
+      client_id: CLIENT_ID,
+      external_task_ref: PROMPT_ID,
+      snapshot_id: SNAPSHOT_ID,
+      task_id: TASK_ID,
+      workflow_digest: BUNDLE.descriptor.digest,
+    });
+  });
+
+  it("snapshots the reviewed bundle before later caller mutation", async () => {
+    const mutable = structuredClone(BUNDLE) as ComfyUiWorkflowBundle;
+    const transport = new FakeTransport();
+    const adapter = adapterFor(transport, { bundle: mutable }).adapter;
+    (mutable.graph["1"] as Record<string, unknown>).class_type = "MutatedNode";
+
+    await adapter.submit(submitRequest(), new AbortController().signal);
+
+    expect((transport.prompts[0]?.prompt["1"] as Record<string, unknown>).class_type).toBe("PromptNode");
+  });
+
+  it("rejects a missing required parameter or upload before POST /prompt", async () => {
+    const missingParameter = new FakeTransport();
+    const missingUpload = new FakeTransport();
+    const wrongParameterType = new FakeTransport();
+
+    await expectFailure(
+      adapterFor(missingParameter).adapter.submit(
+        submitRequest({ parameters: { seed: 42 } }),
+        new AbortController().signal,
+      ),
+      "CONFIG_INVALID",
+    );
+    await expectFailure(
+      adapterFor(missingUpload).adapter.submit(
+        submitRequest({ resources: [] }),
+        new AbortController().signal,
+      ),
+      "CONFIG_INVALID",
+    );
+    await expectFailure(
+      adapterFor(wrongParameterType).adapter.submit(
+        submitRequest({ parameters: { prompt: 42, seed: 42 } }),
+        new AbortController().signal,
+      ),
+      "CONFIG_INVALID",
+    );
+    expect(missingParameter.prompts).toEqual([]);
+    expect(missingUpload.prompts).toEqual([]);
+    expect(wrongParameterType.prompts).toEqual([]);
+  });
+
+  it("collects a matching HTTP history and materializes only validated bound outputs", async () => {
+    const transport = new FakeTransport();
+    const materialize = vi.fn(() => Promise.resolve(ARTIFACT));
+    const adapter = await submittedAdapter(transport, { materialize });
+
+    await expect(adapter.collect(collectRequest(), new AbortController().signal)).resolves.toEqual({
+      adapter: ADAPTER,
+      artifacts: [ARTIFACT],
+      diagnostics: [],
+      external_task_ref: PROMPT_ID,
+      task_id: TASK_ID,
+    });
+    expect(materialize).toHaveBeenCalledWith({
+      content_type: "image/png",
+      kind: "image",
+      task_id: TASK_ID,
+      url: "http://127.0.0.1:8188/view?filename=fixture.png&subfolder=outputs&type=output",
+    }, expect.any(AbortSignal));
+  });
+
+  it("accepts a matching WebSocket success and maps matching error and interruption events", async () => {
+    const websocketProfile = {
+      ...PROFILE,
+      endpoint: {
+        kind: "comfyui-local",
+        origin: PROFILE.endpoint.origin,
+        progress: "websocket",
+        proxy: null,
+      },
+    } satisfies SafeProviderProfile;
+
+    const success = new FakeTransport();
+    const successAdapter = await submittedAdapter(success, { profile: websocketProfile });
+    await expect(successAdapter.collect(collectRequest(), new AbortController().signal)).resolves.toMatchObject({
+      artifacts: [ARTIFACT],
+    });
+
+    for (const status of ["error", "interrupted"] as const) {
+      const transport = new FakeTransport();
+      transport.waitImplementation = () => Promise.reject(Object.assign(new Error("raw /private/path token=secret"), {
+        comfyui_status: status,
+      }));
+      const adapter = await submittedAdapter(transport, { profile: websocketProfile });
+      const failure = await expectFailure(
+        adapter.collect(collectRequest(), new AbortController().signal),
+        status === "interrupted" ? "CANCELLED" : "UPSTREAM_REJECTED",
+      );
+      expect(JSON.stringify(failure.failure)).not.toContain("private");
+      expect(JSON.stringify(failure.failure)).not.toContain("secret");
+    }
+  });
+
+  it("falls back to bounded history polling after socket loss without a second submit", async () => {
+    const profile = {
+      ...PROFILE,
+      endpoint: {
+        kind: "comfyui-local",
+        origin: PROFILE.endpoint.origin,
+        progress: "websocket",
+        proxy: null,
+      },
+    } satisfies SafeProviderProfile;
+    const transport = new FakeTransport();
+    transport.waitImplementation = () => Promise.reject(new Error("socket lost"));
+    const adapter = await submittedAdapter(transport, { profile });
+
+    await expect(adapter.collect(collectRequest(), new AbortController().signal)).resolves.toMatchObject({
+      artifacts: [ARTIFACT],
+    });
+    expect(transport.prompts).toHaveLength(1);
+  });
+
+  it("rejects unowned tasks, unbound output nodes, unsafe filenames, and excess outputs", async () => {
+    const unowned = new FakeTransport();
+    const unownedAdapter = await submittedAdapter(unowned);
+    await expectFailure(
+      unownedAdapter.collect(collectRequest({ task_id: OTHER_TASK_ID }), new AbortController().signal),
+      "CONFIG_INVALID",
+    );
+
+    for (const history of [
+      { completed: true, outputs: { "99": { images: [OUTPUT] } }, status: "success" },
+      successfulHistory([{ ...OUTPUT, filename: "../escape.png" }]),
+      successfulHistory(Array.from({ length: 65 }, (_value, index) => ({ ...OUTPUT, filename: `fixture-${index}.png` }))),
+    ] satisfies readonly ComfyUiHistory[]) {
+      const transport = new FakeTransport();
+      transport.historyResult = history;
+      const adapter = await submittedAdapter(transport);
+      await expectFailure(adapter.collect(collectRequest(), new AbortController().signal), "OUTPUT_INVALID");
+    }
+  });
+
+  it("deletes only the exact owned pending prompt", async () => {
+    const transport = new FakeTransport();
+    transport.queueResult = {
+      pending_prompt_ids: ["other_prompt", PROMPT_ID],
+      running_prompt_ids: [],
+    };
+    const adapter = await submittedAdapter(transport);
+
+    await expect(adapter.cancel(cancelRequest(), new AbortController().signal)).resolves.toBeUndefined();
+    expect(transport.deleted).toEqual([PROMPT_ID]);
+    expect(transport.interruptCalls).toBe(0);
+  });
+
+  it("interrupts only the exact owned sole running prompt at profile concurrency one", async () => {
+    const transport = new FakeTransport();
+    transport.queueResult = { pending_prompt_ids: [], running_prompt_ids: [PROMPT_ID] };
+    const adapter = await submittedAdapter(transport);
+
+    await expect(adapter.cancel(cancelRequest(), new AbortController().signal)).resolves.toBeUndefined();
+    expect(transport.deleted).toEqual([]);
+    expect(transport.interruptCalls).toBe(1);
+  });
+
+  it("returns CANCEL_UNSAFE without a mutation when interrupt ownership is not provable", async () => {
+    const cases: Array<{ readonly profile: SafeProviderProfile; readonly queue: ComfyUiQueueState }> = [
+      {
+        profile: PROFILE,
+        queue: { pending_prompt_ids: [], running_prompt_ids: [PROMPT_ID, "other_prompt"] },
+      },
+      {
+        profile: {
+          ...PROFILE,
+          limits: { ...PROFILE.limits, concurrency: 2 },
+        },
+        queue: { pending_prompt_ids: [], running_prompt_ids: [PROMPT_ID] },
+      },
+      {
+        profile: PROFILE,
+        queue: { pending_prompt_ids: [], running_prompt_ids: [] },
+      },
+      {
+        profile: PROFILE,
+        queue: { pending_prompt_ids: [PROMPT_ID], running_prompt_ids: [PROMPT_ID] },
+      },
+    ];
+
+    for (const { profile, queue } of cases) {
+      const transport = new FakeTransport();
+      transport.queueResult = queue;
+      const adapter = await submittedAdapter(transport, { profile });
+      await expectFailure(adapter.cancel(cancelRequest(), new AbortController().signal), "CANCEL_UNSAFE");
+      expect(transport.deleted).toEqual([]);
+      expect(transport.interruptCalls).toBe(0);
+    }
+  });
+
+  it("honors abort and total deadline with safe failures", async () => {
+    const abortTransport = new FakeTransport();
+    abortTransport.submitImplementation = (signal) => new Promise((_resolve, reject) => {
+      signal.addEventListener("abort", () => reject(new Error("cancelled with token=secret")), { once: true });
+    });
+    const controller = new AbortController();
+    const aborted = adapterFor(abortTransport).adapter.submit(submitRequest(), controller.signal);
+    controller.abort();
+    await expectFailure(aborted, "CANCELLED");
+
+    const server = await startProviderFixtureServer({
+      routes: [
+        { method: "POST", path: "/upload/image", responses: [{ json: { name: "uploaded.png", subfolder: "", type: "input" }, status: 200 }] },
+        {
+          method: "POST",
+          path: "/prompt",
+          responses: [{ delay_headers_ms: 75, json: { prompt_id: PROMPT_ID }, status: 200 }],
+        },
+      ],
+    });
+    servers.push(server);
+    const profile = {
+      ...PROFILE,
+      endpoint: { ...PROFILE.endpoint, origin: server.origin },
+      limits: { ...PROFILE.limits, total_timeout_ms: 25 },
+    } satisfies SafeProviderProfile;
+    const timeoutAdapter = adapterFor(transportFor(server), { profile }).adapter;
+    await expectFailure(
+      timeoutAdapter.submit(submitRequest(), new AbortController().signal),
+      "TIMEOUT",
+    );
+  });
+
+  it("serializes submissions through the shared profile workflow concurrency key", async () => {
+    let releaseFirst: ((value: { readonly prompt_id: string }) => void) | undefined;
+    const first = new FakeTransport();
+    first.submitImplementation = () => new Promise((resolve) => { releaseFirst = resolve; });
+    const second = new FakeTransport();
+    const clock = new TestClock();
+    const concurrency = new ProviderConcurrencyRegistry(clock);
+    const firstAdapter = adapterFor(first, { clock, concurrency }).adapter;
+    const secondAdapter = adapterFor(second, { clock, concurrency }).adapter;
+
+    const pendingFirst = firstAdapter.submit(submitRequest(), new AbortController().signal);
+    await vi.waitFor(() => expect(first.prompts).toHaveLength(1));
+    const pendingSecond = secondAdapter.submit(submitRequest(), new AbortController().signal);
+    await Promise.resolve();
+    expect(second.prompts).toHaveLength(0);
+    releaseFirst?.({ prompt_id: PROMPT_ID });
+    await pendingFirst;
+    await expect(pendingSecond).resolves.toMatchObject({ external_task_ref: PROMPT_ID });
+    expect(second.prompts).toHaveLength(1);
+  });
+
+  it("redacts thrown transport details and never exposes the graph in failures", async () => {
+    const transport = new FakeTransport();
+    transport.submitImplementation = () => Promise.reject(new Error(
+      `token=secret /private/workflow.json ${JSON.stringify(BUNDLE.graph)}`,
+    ));
+
+    const failure = await expectFailure(
+      adapterFor(transport).adapter.submit(submitRequest(), new AbortController().signal),
+      "SUBMISSION_UNKNOWN",
+    );
+    const serialized = JSON.stringify(failure.failure);
+    expect(serialized).not.toContain("secret");
+    expect(serialized).not.toContain("workflow.json");
+    expect(serialized).not.toContain("PromptNode");
+  });
+
+  it("returns SUBMISSION_UNKNOWN without resubmission when the returned prompt cannot be bound", async () => {
+    const bindings = new WorkflowTaskBindingStore();
+    bindings.bind({
+      adapter: ADAPTER,
+      client_id: "existing_client",
+      external_task_ref: PROMPT_ID,
+      snapshot_id: SNAPSHOT_ID,
+      submitted_at: new Date(1_752_000_000_000).toISOString(),
+      task_id: OTHER_TASK_ID,
+      workflow_digest: BUNDLE.descriptor.digest,
+    });
+    const transport = new FakeTransport();
+
+    await expectFailure(
+      adapterFor(transport, { bindings }).adapter.submit(submitRequest(), new AbortController().signal),
+      "SUBMISSION_UNKNOWN",
+    );
+    expect(transport.prompts).toHaveLength(1);
+  });
+});
+
+describe("ComfyUI exact-loopback transport", () => {
+  it("posts exactly once to /prompt and reads only the bound prompt history", async () => {
+    const server = await startProviderFixtureServer({
+      routes: [
+        { method: "POST", path: "/prompt", responses: [{ json: {
+          node_errors: {},
+          number: 1,
+          prompt_id: PROMPT_ID,
+        }, status: 200 }] },
+        { method: "GET", path: `/history/${PROMPT_ID}`, responses: [{ json: {
+          [PROMPT_ID]: {
+            outputs: { "3": { images: [OUTPUT] } },
+            prompt: [1, PROMPT_ID, {}, { client_id: CLIENT_ID }, ["3"]],
+            status: { completed: true, messages: [], status_str: "success" },
+          },
+        }, status: 200 }] },
+      ],
+    });
+    servers.push(server);
+    const transport = transportFor(server);
+
+    await expect(transport.submit({ "1": { inputs: { text: "hello" } } }, CLIENT_ID, new AbortController().signal))
+      .resolves.toEqual({ prompt_id: PROMPT_ID });
+    await expect(transport.history(PROMPT_ID, new AbortController().signal)).resolves.toEqual(successfulHistory([OUTPUT]));
+    expect(server.requests().map(({ method, path }) => `${method} ${path}`)).toEqual([
+      "POST /prompt",
+      `GET /history/${PROMPT_ID}`,
+    ]);
+  });
+
+  it("accepts only matching bounded WebSocket completion events and ignores another prompt", async () => {
+    const server = await startProviderFixtureServer({
+      routes: [{ method: "GET", path: "/queue", responses: [{ json: { queue_pending: [], queue_running: [] }, status: 200 }] }],
+      websocket_routes: [{
+        frames: [
+          { bytes: new Uint8Array([1, 2, 3]), delay_ms: 0 },
+          { delay_ms: 0, json: { data: { prompt_id: "other_prompt" }, type: "execution_success" } },
+          { delay_ms: 0, json: { data: { prompt_id: PROMPT_ID }, type: "execution_success" } },
+        ],
+        path: "/ws",
+      }],
+    });
+    servers.push(server);
+    const transport = transportFor(server);
+
+    await expect(transport.waitForCompletion(CLIENT_ID, PROMPT_ID, new AbortController().signal)).resolves.toBe("success");
+    expect(server.websocketRequests()).toEqual([{
+      path: "/ws",
+      query: [{ name: "clientId", value: CLIENT_ID }],
+    }]);
+  });
+
+  it.each([
+    ["execution_error", "error"],
+    ["execution_interrupted", "interrupted"],
+  ] as const)("surfaces a matching %s event as %s", async (type, status) => {
+    const server = await startProviderFixtureServer({
+      routes: [{ method: "GET", path: "/queue", responses: [{ json: { queue_pending: [], queue_running: [] }, status: 200 }] }],
+      websocket_routes: [{
+        frames: [{ delay_ms: 0, json: { data: { exception_message: "secret /private/path", prompt_id: PROMPT_ID }, type } }],
+        path: "/ws",
+      }],
+    });
+    servers.push(server);
+
+    const error = await transportFor(server).waitForCompletion(
+      CLIENT_ID,
+      PROMPT_ID,
+      new AbortController().signal,
+    ).then(() => undefined, (reason: unknown) => reason);
+    expect(error).toMatchObject({ comfyui_status: status });
+    expect(String(error)).not.toContain("secret");
+    expect(String(error)).not.toContain("private");
+  });
+
+  it("uses exact /queue mutation routes and creates a validated /view URL", async () => {
+    const server = await startProviderFixtureServer({
+      routes: [
+        { method: "GET", path: "/queue", responses: [{ json: {
+          queue_pending: [[2, PROMPT_ID, {}, {}, []]],
+          queue_running: [[1, "running_prompt", {}, {}, []]],
+        }, status: 200 }] },
+        { method: "POST", path: "/queue", responses: [{ json: {}, status: 200 }] },
+        { method: "POST", path: "/interrupt", responses: [{ json: {}, status: 200 }] },
+      ],
+    });
+    servers.push(server);
+    const transport = transportFor(server);
+
+    await expect(transport.queue(new AbortController().signal)).resolves.toEqual({
+      pending_prompt_ids: [PROMPT_ID],
+      running_prompt_ids: ["running_prompt"],
+    });
+    await transport.deletePending(PROMPT_ID, new AbortController().signal);
+    await transport.interrupt(new AbortController().signal);
+    expect(transport.viewUrl(OUTPUT)).toBe(
+      `${server.origin}/view?filename=fixture.png&subfolder=outputs&type=output`,
+    );
+    expect(server.requests().map(({ method, path }) => `${method} ${path}`)).toEqual([
+      "GET /queue",
+      "POST /queue",
+      "POST /interrupt",
+    ]);
+  });
+
+  it("rejects forged capabilities, origin mismatches, aliases, credentials, and redirects", async () => {
+    const server = await startProviderFixtureServer({
+      routes: [{ method: "POST", path: "/prompt", responses: [{ headers: { location: "/prompt-2" }, json: {}, status: 307 }] }],
+    });
+    servers.push(server);
+    const capability = capabilityFor(server.origin);
+
+    for (const options of [
+      { capability: { ...capability }, origin: server.origin },
+      { capability, origin: server.origin.replace("127.0.0.1", "localhost") },
+      { capability, origin: server.origin.replace("http://", "http://user:pass@") },
+      { capability, origin: `${server.origin}/api` },
+    ]) {
+      expect(() => new ComfyUiLocalTransport({ ...options, limits: PROFILE.limits })).toThrow();
+    }
+
+    await expect(transportFor(server).submit({}, CLIENT_ID, new AbortController().signal))
+      .rejects.toBeInstanceOf(ProviderOperationError);
+    expect(server.requests()).toHaveLength(1);
+  });
+
+  it("bounds prompt responses and does not read proxy environment variables", async () => {
+    const oversized = `prompt_${"a".repeat(300)}`;
+    const server = await startProviderFixtureServer({
+      routes: [{ method: "POST", path: "/prompt", responses: [{ json: { prompt_id: oversized }, status: 200 }] }],
+    });
+    servers.push(server);
+    const before = createHash("sha256").update(JSON.stringify(process.env)).digest("hex");
+
+    await expect(transportFor(server).submit({}, CLIENT_ID, new AbortController().signal))
+      .rejects.toBeInstanceOf(ProviderOperationError);
+    expect(createHash("sha256").update(JSON.stringify(process.env)).digest("hex")).toBe(before);
+  });
+});
