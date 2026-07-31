@@ -60,6 +60,10 @@ describe("Standard real-media Utility integration", () => {
   let tasksRoot: string;
   let runningHubInFlight = 0;
   let runningHubPeakInFlight = 0;
+  let releaseRunningHubOverlap!: () => void;
+  const runningHubOverlap = new Promise<void>((resolve) => {
+    releaseRunningHubOverlap = resolve;
+  });
   const externalIoAttempts: string[] = [];
   const localRenderRequests: unknown[] = [];
   const networkSpies: Array<{ mockRestore(): void }> = [];
@@ -142,10 +146,20 @@ describe("Standard real-media Utility integration", () => {
               runningHubPeakInFlight,
               runningHubInFlight,
             );
+            if (runningHubInFlight === 2) releaseRunningHubOverlap();
           }
           try {
             if (tracksConcurrency) {
-              await new Promise((resolve) => setTimeout(resolve, 50));
+              await new Promise<void>((resolve, reject) => {
+                const timeout = setTimeout(
+                  () => reject(new Error("RunningHub concurrency did not overlap")),
+                  5_000,
+                );
+                void runningHubOverlap.then(() => {
+                  clearTimeout(timeout);
+                  resolve();
+                }, reject);
+              });
             }
             const png = new PNG({
               height: request.expected_canvas.height,

@@ -1764,7 +1764,10 @@ async function inspectFilesystem(root, packageRoot, failures, inspectText) {
           );
         if (bytes === undefined) continue;
         assertNoProviderTestMaterial(label, bytes);
-        if (PYTHON_REFERENCE.test(bytes.toString("utf8"))) {
+        if (
+          !isLicenseDocument(label) &&
+          PYTHON_REFERENCE.test(bytes.toString("utf8"))
+        ) {
           failures.push(`${label}: forbidden Python invocation`);
         }
       } catch (error) {
@@ -1968,6 +1971,15 @@ function isForbiddenPythonPath(path) {
 function isTextPath(path) {
   const extension = path.slice(path.lastIndexOf(".")).toLowerCase();
   return TEXT_EXTENSIONS.has(extension);
+}
+
+function isLicenseDocument(path) {
+  const normalized = normalizeArchiveEntry(path).toLowerCase();
+  const name = basename(normalized);
+  return name === "licenses.chromium.html" ||
+    name === "license.electron.txt" ||
+    normalized.endsWith("/licenses/fonts/license.json") ||
+    normalized.endsWith("/licenses/fonts/ofl.txt");
 }
 
 async function fileContainsPython(path) {

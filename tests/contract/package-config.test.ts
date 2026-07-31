@@ -44,6 +44,11 @@ const windowsVisualWorkflowPath = join(
 const rootPackagePath = join(repositoryRoot, "package.json");
 const gitAttributesPath = join(repositoryRoot, ".gitattributes");
 const verifierPath = join(repositoryRoot, "scripts", "verify-package.mjs");
+const verifierRuntimePath = join(
+  repositoryRoot,
+  "scripts",
+  "verify-package.runtime.mjs",
+);
 const actionReferences = Object.freeze({
   "actions/attest": "36051bcae73b7c2a8a6945a48cbf80953c6baa35",
   "actions/checkout": "11d5960a326750d5838078e36cf38b85af677262",
@@ -263,6 +268,12 @@ interface ArchiveFixture {
   fixtureRoot: string;
 }
 
+function packagedResourcesRoot(packageRoot: string): string {
+  return process.platform === "win32"
+    ? join(packageRoot, "resources")
+    : join(packageRoot, "onePix.app", "Contents", "Resources");
+}
+
 async function buildInputManifest(
   omittedPaths: readonly string[] = [],
   additionalPaths: readonly string[] = [],
@@ -283,7 +294,7 @@ async function createArchiveFixture(
 ): Promise<ArchiveFixture> {
   const fixtureRoot = await mkdtemp(join(tmpdir(), "onepix-package-contract-"));
   const archiveSource = await mkdtemp(join(tmpdir(), "onepix-asar-contract-"));
-  const archivePath = join(fixtureRoot, "resources", "app.asar");
+  const archivePath = join(packagedResourcesRoot(fixtureRoot), "app.asar");
   await Promise.all([
     mkdir(join(archiveSource, "out", "main"), { recursive: true }),
     mkdir(join(archiveSource, "out", "preload"), { recursive: true }),
@@ -330,7 +341,7 @@ async function installPackagedResources(packageRoot: string): Promise<void> {
   if (!["darwin-arm64", "darwin-x64", "win32-x64"].includes(target)) {
     throw new Error(`Unsupported package fixture target: ${target}`);
   }
-  const packagedRoot = join(packageRoot, "resources");
+  const packagedRoot = packagedResourcesRoot(packageRoot);
   await cp(join(repositoryRoot, ".cache", "ffmpeg", target), join(packagedRoot, "ffmpeg"), {
     recursive: true,
   });
@@ -502,20 +513,19 @@ describe("desktop package configuration", () => {
         .map((step) => step.with?.["subject-path"]),
     ).toEqual([
       "test-results/m5a/trusted/contract.json",
-      "test-results/m5a/${{ github.event.pull_request.head.sha || github.sha }}/local/repeat-summary.json",
+      "test-results/m5a/${{ github.sha }}/local/repeat-summary.json",
     ]);
     expect(
       contract.steps.find((step) => step.name === "Write M5A contract record"),
     ).toMatchObject({
       env: {
-        ONEPIX_EVIDENCE_CANDIDATE:
-          "${{ github.event.pull_request.head.sha || github.sha }}",
+        ONEPIX_EVIDENCE_CANDIDATE: "${{ github.sha }}",
       },
       run:
         "node scripts/write-m5a-trusted-record.mjs " +
         "--lane contract " +
         "--output test-results/m5a/trusted/contract.json " +
-        "--subject test-results/m5a/${{ github.event.pull_request.head.sha || github.sha }}/local/repeat-summary.json",
+        "--subject test-results/m5a/${{ github.sha }}/local/repeat-summary.json",
     });
     expect(
       contract.steps.find((step) => step.name === "Upload M5A contract evidence"),
@@ -528,7 +538,7 @@ describe("desktop package configuration", () => {
           "onepix-m5a-contract-${{ github.run_id }}-${{ github.run_attempt }}",
         path:
           "apps/desktop/out/**\n" +
-          "test-results/m5a/${{ github.event.pull_request.head.sha || github.sha }}/local/**\n" +
+          "test-results/m5a/${{ github.sha }}/local/**\n" +
           "test-results/m5a/trusted/contract.json\n",
       },
     });
@@ -548,8 +558,7 @@ describe("desktop package configuration", () => {
       packageSteps.find((step) => step.name === "Verify M5A package"),
     ).toMatchObject({
       env: {
-        ONEPIX_EVIDENCE_CANDIDATE:
-          "${{ github.event.pull_request.head.sha || github.sha }}",
+        ONEPIX_EVIDENCE_CANDIDATE: "${{ github.sha }}",
       },
       run:
         "node scripts/verify-package.mjs release " +
@@ -559,8 +568,7 @@ describe("desktop package configuration", () => {
       packageSteps.find((step) => step.name === "Write M5A package record"),
     ).toMatchObject({
       env: {
-        ONEPIX_EVIDENCE_CANDIDATE:
-          "${{ github.event.pull_request.head.sha || github.sha }}",
+        ONEPIX_EVIDENCE_CANDIDATE: "${{ github.sha }}",
       },
       run:
         "node scripts/write-m5a-trusted-record.mjs " +
@@ -622,7 +630,11 @@ describe("desktop package configuration", () => {
     ]);
     const auditStep = audit.steps.find((step) => step.name === "Audit M5A evidence");
     expect(auditStep).toEqual({
-      env: { GH_TOKEN: "${{ github.token }}" },
+      env: {
+        GH_TOKEN: "${{ github.token }}",
+        ONEPIX_M5A_CONTRACT_RESULT: "${{ needs.m5a-contract.result }}",
+        ONEPIX_M5A_PACKAGE_RESULT: "${{ needs.package.result }}",
+      },
       name: "Audit M5A evidence",
       run: "pnpm m5a:audit -- --trusted trusted-evidence --require-trusted",
     });
@@ -741,7 +753,7 @@ describe("desktop package configuration", () => {
 
   it("loads resource validators without Node native TypeScript stripping", async () => {
     const [source, rootPackageSource] = await Promise.all([
-      readFile(verifierPath, "utf8"),
+      readFile(verifierRuntimePath, "utf8"),
       readFile(rootPackagePath, "utf8"),
     ]);
     const rootPackage = JSON.parse(rootPackageSource) as RootPackage;
@@ -754,7 +766,7 @@ describe("desktop package configuration", () => {
   it("extracts canonical entries from archives with Windows lookup separators", async () => {
     const fixtureRoot = await mkdtemp(join(tmpdir(), "onepix-package-contract-"));
     const archiveSource = await mkdtemp(join(tmpdir(), "onepix-asar-contract-"));
-    const archivePath = join(fixtureRoot, "resources", "app.asar");
+    const archivePath = join(packagedResourcesRoot(fixtureRoot), "app.asar");
     const entries = [
       ["out", "main", "index.js", "export {};"],
       ["out", "main", "utility.js", "export {};"],
@@ -845,7 +857,7 @@ describe("desktop package configuration", () => {
     const steps = workflow.jobs.package.steps;
     expect(steps.find((step) => step.uses === "actions/checkout@11d5960a326750d5838078e36cf38b85af677262")?.with).toEqual({
       "persist-credentials": false,
-      ref: "${{ github.event.pull_request.head.sha || github.sha }}",
+      ref: "${{ github.sha }}",
     });
     expect(
       steps.find((step) => step.name === "Checkout Python reference"),
@@ -914,8 +926,7 @@ describe("desktop package configuration", () => {
     );
     expect(packageGate).toMatchObject({
       env: {
-        ONEPIX_EVIDENCE_CANDIDATE:
-          "${{ github.event.pull_request.head.sha || github.sha }}",
+        ONEPIX_EVIDENCE_CANDIDATE: "${{ github.sha }}",
         ONEPIX_EVIDENCE_JOB_NAME: "${{ matrix.name }}",
       },
       run: "pnpm m3:gate -- package-${{ matrix.runtime-target }}",
@@ -956,7 +967,7 @@ describe("desktop package configuration", () => {
       expect(steps.find((step) => step.name === `M3 gate: ${id}`)).toMatchObject({
         env: {
           ONEPIX_EVIDENCE_CANDIDATE:
-            "${{ github.event.pull_request.head.sha || github.sha }}",
+            "${{ github.sha }}",
           ONEPIX_EVIDENCE_JOB_NAME: "macOS x64",
         },
         if: "matrix.runtime-target == 'darwin-x64'",
@@ -976,7 +987,7 @@ describe("desktop package configuration", () => {
     );
     expect(initializeEvidence?.run).toContain("test-results/package-context.txt");
     expect(initializeEvidence?.run).toContain(
-      "commit=${{ github.event.pull_request.head.sha || github.sha }}",
+      "commit=${{ github.sha }}",
     );
     const uploads = steps.filter((step) =>
       step.uses?.startsWith("actions/upload-artifact@")
@@ -1117,6 +1128,7 @@ describe("desktop package configuration", () => {
     expect(visual["runs-on"]).toBe("windows-2025");
     expect(visual.outputs).toEqual({
       "evidence-collected": "${{ steps.windows_evidence.outputs.collected }}",
+      "review-candidate": "${{ steps.review_candidate.outputs.sha }}",
     });
     expect(visual.if).toBeUndefined();
     expectWorkflowBootstrap(visual.steps);
@@ -1124,21 +1136,36 @@ describe("desktop package configuration", () => {
       (step) => step.uses === "actions/checkout@11d5960a326750d5838078e36cf38b85af677262",
     );
     expect(evidenceCheckout?.with).toEqual({
+      "fetch-depth": 0,
       "persist-credentials": false,
-      ref: "${{ github.event.pull_request.head.sha || github.sha }}",
+      ref: "${{ github.sha }}",
     });
     const detect = visual.steps.find(
       (step) => step.name === "Detect reviewed Windows baselines",
     );
     expect(detect).toMatchObject({ id: "reviewed_baseline", shell: "pwsh" });
     expect(detect?.run).toContain("resources/visual-baselines/windows/manifest.json");
+    const selectCandidate = visual.steps.find(
+      (step) => step.name === "Select Windows review candidate",
+    );
+    expect(selectCandidate).toMatchObject({
+      env: {
+        ONEPIX_MERGE_CANDIDATE: "${{ github.sha }}",
+        ONEPIX_PR_HEAD_CANDIDATE:
+          "${{ github.event.pull_request.head.sha }}",
+      },
+      id: "review_candidate",
+      shell: "pwsh",
+    });
+    expect(selectCandidate?.run).toContain("git checkout --detach");
+    expect(selectCandidate?.run).toContain('"sha=$candidate"');
+    expect(selectCandidate?.run).toContain("git rev-parse HEAD");
     const gate = visual.steps.find(
       (step) => step.name === "M3 gate: visual-windows",
     );
     expect(gate).toMatchObject({
       env: {
-        ONEPIX_EVIDENCE_CANDIDATE:
-          "${{ github.event.pull_request.head.sha || github.sha }}",
+        ONEPIX_EVIDENCE_CANDIDATE: "${{ github.sha }}",
         ONEPIX_EVIDENCE_JOB_NAME: "Windows visual comparison",
       },
       if: "steps.reviewed_baseline.outputs.present == 'true'",
@@ -1205,6 +1232,8 @@ describe("desktop package configuration", () => {
       "always() && " +
         "needs.visual.result == 'failure' && " +
         "needs.visual.outputs.evidence-collected == 'true' && " +
+        "needs.visual.outputs.review-candidate == " +
+        "github.event.pull_request.head.sha && " +
         "github.event.action == 'labeled' && " +
         "github.event.label.name == 'accept-windows-visuals' && " +
         "github.event.pull_request.head.repo.full_name == github.repository",
@@ -1216,7 +1245,7 @@ describe("desktop package configuration", () => {
     expect(acceptedCheckout?.with).toEqual({
       "fetch-depth": 0,
       "persist-credentials": false,
-      ref: "${{ github.event.pull_request.head.sha }}",
+      ref: "${{ needs.visual.outputs.review-candidate }}",
     });
     const update = accept.steps.find(
       (step) => step.name === "Generate reviewed Windows baselines",
@@ -1238,6 +1267,9 @@ describe("desktop package configuration", () => {
     );
     expect(bundle?.run).toContain("git bundle create");
     expect(bundle?.run).not.toContain("git push");
+    expect(bundle?.run).toContain(
+      '$baseSha = "${{ needs.visual.outputs.review-candidate }}"',
+    );
     const reviewedUpload = accept.steps.find(
       (step) => step.name === "Upload reviewed Windows baseline commit",
     );
@@ -1251,7 +1283,7 @@ describe("desktop package configuration", () => {
 
   it("accepts smoke only after the closed Preload API reports healthy isolation", async () => {
     const verifier = (await import(
-      `${pathToFileURL(verifierPath).href}?contract=${Date.now()}`
+      `${pathToFileURL(verifierRuntimePath).href}?contract=${Date.now()}`
     )) as {
       parseDevToolsPort(output: string): number | undefined;
       validateRendererProbe(
@@ -1313,7 +1345,7 @@ describe("desktop package configuration", () => {
 
   it("waits 250ms before evaluating a first-seen trusted renderer target", async () => {
     const verifier = (await import(
-      `${pathToFileURL(verifierPath).href}?renderer-settle=${Date.now()}`
+      `${pathToFileURL(verifierRuntimePath).href}?renderer-settle=${Date.now()}`
     )) as {
       settleRendererTarget(
         observation: unknown,
@@ -1344,7 +1376,7 @@ describe("desktop package configuration", () => {
 
   it("runs the smoke loop only after one trusted page remains stable", async () => {
     const verifier = (await import(
-      `${pathToFileURL(verifierPath).href}?renderer-loop=${Date.now()}`
+      `${pathToFileURL(verifierRuntimePath).href}?renderer-loop=${Date.now()}`
     )) as {
       waitForRendererHealth(
         child: { exitCode: number | null; signalCode: string | null },
@@ -1435,7 +1467,7 @@ describe("desktop package configuration", () => {
 
   it("restarts renderer settling when the trusted target disappears or changes", async () => {
     const verifier = (await import(
-      `${pathToFileURL(verifierPath).href}?renderer-settle-reset=${Date.now()}`
+      `${pathToFileURL(verifierRuntimePath).href}?renderer-settle-reset=${Date.now()}`
     )) as {
       settleRendererTarget(
         observation: unknown,
@@ -1489,7 +1521,7 @@ describe("desktop package configuration", () => {
 
   it("fails Windows cleanup when the final snapshot discovers a late descendant", async () => {
     const verifier = (await import(
-      `${pathToFileURL(verifierPath).href}?windows-cleanup=${Date.now()}`
+      `${pathToFileURL(verifierRuntimePath).href}?windows-cleanup=${Date.now()}`
     )) as {
       createWindowsCleanupScript(rootPid: number): string;
     };
@@ -1518,7 +1550,7 @@ describe("desktop package configuration", () => {
     "executes Windows cleanup fail-closed when a descendant appears in the final snapshot",
     async () => {
       const verifier = (await import(
-        `${pathToFileURL(verifierPath).href}?windows-runtime=${Date.now()}`
+        `${pathToFileURL(verifierRuntimePath).href}?windows-runtime=${Date.now()}`
       )) as {
         createWindowsCleanupScript(rootPid: number): string;
       };
@@ -1568,7 +1600,7 @@ ${cleanupScript}
   it("rejects Python invocation inside an allowed Main entry", async () => {
     const fixtureRoot = await mkdtemp(join(tmpdir(), "onepix-package-contract-"));
     const archiveSource = await mkdtemp(join(tmpdir(), "onepix-asar-contract-"));
-    const archivePath = join(fixtureRoot, "resources", "app.asar");
+    const archivePath = join(packagedResourcesRoot(fixtureRoot), "app.asar");
     await Promise.all([
       mkdir(join(archiveSource, "out", "main"), { recursive: true }),
       mkdir(join(archiveSource, "out", "preload"), { recursive: true }),
@@ -1934,7 +1966,7 @@ ${cleanupScript}
   it("does not treat third-party license prose as a Python invocation", async () => {
     const fixtureRoot = await mkdtemp(join(tmpdir(), "onepix-package-contract-"));
     const archiveSource = await mkdtemp(join(tmpdir(), "onepix-asar-contract-"));
-    const archivePath = join(fixtureRoot, "resources", "app.asar");
+    const archivePath = join(packagedResourcesRoot(fixtureRoot), "app.asar");
     await Promise.all([
       mkdir(join(archiveSource, "out", "main"), { recursive: true }),
       mkdir(join(archiveSource, "out", "preload"), { recursive: true }),
@@ -1995,7 +2027,7 @@ ${cleanupScript}
 
   it("rejects extra FFmpeg files and tampered third-party evidence", async () => {
     const fixture = await createArchiveFixture();
-    const packagedResources = join(fixture.fixtureRoot, "resources");
+    const packagedResources = packagedResourcesRoot(fixture.fixtureRoot);
     await installPackagedResources(fixture.fixtureRoot);
     const extraExecutable = join(
       packagedResources,
@@ -2034,8 +2066,7 @@ ${cleanupScript}
     const fixture = await createArchiveFixture();
     await installPackagedResources(fixture.fixtureRoot);
     const manifest = join(
-      fixture.fixtureRoot,
-      "resources",
+      packagedResourcesRoot(fixture.fixtureRoot),
       "templates",
       "builtin",
       "onepix.1080x1080.image-minimal-framed",
@@ -2060,7 +2091,7 @@ ${cleanupScript}
   it("rejects application files outside the sealed ASAR allowlist", async () => {
     const fixtureRoot = await mkdtemp(join(tmpdir(), "onepix-package-contract-"));
     const archiveSource = await mkdtemp(join(tmpdir(), "onepix-asar-contract-"));
-    const archivePath = join(fixtureRoot, "resources", "app.asar");
+    const archivePath = join(packagedResourcesRoot(fixtureRoot), "app.asar");
     await Promise.all([
       mkdir(join(archiveSource, "out", "main"), { recursive: true }),
       mkdir(join(archiveSource, "out", "preload"), { recursive: true }),

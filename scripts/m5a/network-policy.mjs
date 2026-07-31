@@ -934,14 +934,21 @@ function authorizeXattrArguments(context, boundary, args) {
         join(repositoryRoot, ".cache", "ffmpeg", target, executable))),
     ...context.mediaRuntimeExecutables.keys(),
   ]);
-  const target = typeof args?.[0] === "string"
+  const requestedTarget = typeof args?.[0] === "string"
     ? resolve(args[0])
     : undefined;
+  let target;
   let metadata;
   try {
-    metadata = target === undefined ? undefined : lstatSync(target);
+    metadata = requestedTarget === undefined
+      ? undefined
+      : lstatSync(requestedTarget);
+    target = requestedTarget === undefined
+      ? undefined
+      : realpathSync(requestedTarget);
   } catch {
     metadata = undefined;
+    target = undefined;
   }
   if (
     context.platform !== "darwin" ||

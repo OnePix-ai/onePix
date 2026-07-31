@@ -30,20 +30,13 @@ jobs:
       attestations: write
     outputs:
       evidence-collected: ${{ steps.windows_evidence.outputs.collected }}
+      review-candidate: ${{ steps.review_candidate.outputs.sha }}
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262  # v4
         with:
-          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          fetch-depth: 0
+          ref: ${{ github.sha }}
           persist-credentials: false
-      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020  # v4
-        with:
-          node-version: "24"
-      - name: Enable pnpm
-        run: corepack enable
-      - name: Install dependencies
-        run: pnpm install --frozen-lockfile
-      - name: Install Electron binary
-        run: pnpm electron:install
       - name: Detect reviewed Windows baselines
         id: reviewed_baseline
         shell: pwsh
@@ -53,10 +46,44 @@ jobs:
           } else {
             "present=false" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
           }
+      - name: Select Windows review candidate
+        id: review_candidate
+        shell: pwsh
+        env:
+          ONEPIX_MERGE_CANDIDATE: ${{ github.sha }}
+          ONEPIX_PR_HEAD_CANDIDATE: ${{ github.event.pull_request.head.sha }}
+        run: |
+          $candidate = $env:ONEPIX_MERGE_CANDIDATE
+          if (
+            "${{ steps.reviewed_baseline.outputs.present }}" -ne "true" -and
+            $env:GITHUB_EVENT_NAME -eq "pull_request"
+          ) {
+            $candidate = $env:ONEPIX_PR_HEAD_CANDIDATE
+          }
+          if ($candidate -notmatch '^[a-f0-9]{40}$') {
+            throw "Windows review candidate is invalid"
+          }
+          git checkout --detach $candidate
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $actual = (git rev-parse HEAD).Trim()
+          if ($actual -ne $candidate) {
+            throw "Windows review candidate checkout is mismatched"
+          }
+          "sha=$candidate" |
+            Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding ascii
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020  # v4
+        with:
+          node-version: "24"
+      - name: Enable pnpm
+        run: corepack enable
+      - name: Install dependencies
+        run: pnpm install --frozen-lockfile
+      - name: Install Electron binary
+        run: pnpm electron:install
       - name: "M3 gate: visual-windows"
         if: steps.reviewed_baseline.outputs.present == 'true'
         env:
-          ONEPIX_EVIDENCE_CANDIDATE: ${{ github.event.pull_request.head.sha || github.sha }}
+          ONEPIX_EVIDENCE_CANDIDATE: ${{ github.sha }}
           ONEPIX_EVIDENCE_JOB_NAME: Windows visual comparison
         run: pnpm m3:gate -- visual-windows
       - name: Collect Windows visual evidence
@@ -117,6 +144,7 @@ jobs:
       always() &&
       needs.visual.result == 'failure' &&
       needs.visual.outputs.evidence-collected == 'true' &&
+      needs.visual.outputs.review-candidate == github.event.pull_request.head.sha &&
       github.event.action == 'labeled' &&
       github.event.label.name == 'accept-windows-visuals' &&
       github.event.pull_request.head.repo.full_name == github.repository
@@ -127,7 +155,7 @@ jobs:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262  # v4
         with:
           fetch-depth: 0
-          ref: ${{ github.event.pull_request.head.sha }}
+          ref: ${{ needs.visual.outputs.review-candidate }}
           persist-credentials: false
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020  # v4
         with:
@@ -159,7 +187,7 @@ jobs:
       - name: Create Windows baseline commit bundle
         shell: pwsh
         run: |
-          $baseSha = "${{ github.event.pull_request.head.sha }}"
+          $baseSha = "${{ needs.visual.outputs.review-candidate }}"
           git config user.name "onePix Windows Visuals"
           git config user.email "windows-visuals@onepix.ai"
           git add -- resources/visual-baselines/windows

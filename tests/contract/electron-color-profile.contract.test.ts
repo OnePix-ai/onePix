@@ -53,7 +53,7 @@ const trackedElectronLaunchers = [
   {
     expectedLaunches: 1,
     kind: "package-smoke",
-    path: join(repositoryRoot, "scripts/verify-package.mjs"),
+    path: join(repositoryRoot, "scripts/verify-package.runtime.mjs"),
   },
 ] as const satisfies readonly {
   expectedLaunches: number;

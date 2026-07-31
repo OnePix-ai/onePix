@@ -214,6 +214,7 @@ async function createProvenance(env, candidate, gate, requiresGitHub, git) {
       provenance.jobName.length > 128 ||
       !isSourceRefForEvent(provenance.eventName, provenance.sourceRef) ||
       !candidatePattern.test(provenance.sourceSha ?? "") ||
+      provenance.sourceSha !== candidate ||
       !/^[1-9][0-9]*$/u.test(provenance.runAttempt ?? "") ||
       !/^[1-9][0-9]*$/u.test(provenance.runId ?? "") ||
       provenance.runnerEnvironment !== "github-hosted" ||

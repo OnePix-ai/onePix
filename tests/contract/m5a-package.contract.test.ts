@@ -281,6 +281,20 @@ describe("M5A production package contract", () => {
     }
   });
 
+  it("does not exempt an executable script whose name starts with LICENSE", async () => {
+    const packageRoot = await mkdtemp(join(tmpdir(), "onepix-m5a-license-script-"));
+    try {
+      await writeFile(
+        join(packageRoot, "LICENSE-launcher.js"),
+        'exec("python3 worker.py");\n',
+      );
+      await expect(validateM5AExternalPackageFiles(packageRoot))
+        .rejects.toThrow(/forbidden Python invocation/iu);
+    } finally {
+      await rm(packageRoot, { force: true, recursive: true });
+    }
+  });
+
   it("does not decode an extensionless binary as ordinary package text", async () => {
     const packageRoot = await mkdtemp(join(tmpdir(), "onepix-m5a-external-binary-"));
     try {

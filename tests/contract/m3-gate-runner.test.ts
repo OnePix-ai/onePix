@@ -9,7 +9,8 @@ import { afterEach, describe, expect, it } from "vitest";
 import { runM3Gate } from "../../scripts/run-m3-gate.mjs";
 
 const candidate = "a".repeat(40);
-const sourceSha = "b".repeat(40);
+const sourceSha = candidate;
+const mismatchedSourceSha = "b".repeat(40);
 const workflowSha = "c".repeat(40);
 const sourceRef = "refs/pull/2/merge";
 const workflowRevisionRef = "refs/heads/main";
@@ -242,6 +243,40 @@ describe("M3 gate evidence runner", () => {
       platform: "win32",
       repositoryRoot,
     })).resolves.toBe(0);
+  });
+
+  it("rejects a GitHub source SHA that differs from the checked-out candidate", async () => {
+    const repositoryRoot = await fixtureRoot();
+    await expect(runM3Gate("visual-windows", {
+      arch: "x64",
+      clock: sequenceClock([
+        "2026-07-22T06:00:00.000Z",
+        "2026-07-22T06:00:01.000Z",
+      ]),
+      env: {
+        ComSpec: "C:\\Windows\\System32\\cmd.exe",
+        GITHUB_ACTIONS: "true",
+        GITHUB_EVENT_NAME: "pull_request",
+        GITHUB_JOB: "visual",
+        GITHUB_REF: sourceRef,
+        GITHUB_REPOSITORY: "OnePix-ai/onePix",
+        GITHUB_RUN_ATTEMPT: "1",
+        GITHUB_RUN_ID: "42",
+        GITHUB_SHA: mismatchedSourceSha,
+        GITHUB_WORKFLOW_REF:
+          `OnePix-ai/onePix/.github/workflows/m3-visual-windows.yml@${workflowRevisionRef}`,
+        GITHUB_WORKFLOW_SHA: workflowSha,
+        ONEPIX_EVIDENCE_CANDIDATE: candidate,
+        ONEPIX_EVIDENCE_JOB_NAME: "Windows visual comparison",
+        RUNNER_ENVIRONMENT: "github-hosted",
+      },
+      execute: async () => {
+        throw new Error("mismatched candidate must not execute");
+      },
+      git: git(),
+      platform: "win32",
+      repositoryRoot,
+    })).rejects.toThrow(/GitHub Actions OIDC provenance.*mismatched/iu);
   });
 
   it("requires GitHub provenance for cross-platform gates", async () => {
