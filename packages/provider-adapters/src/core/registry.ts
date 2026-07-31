@@ -147,8 +147,9 @@ export class ImmutableProviderRegistrySnapshot implements ProviderRegistrySnapsh
     throw unavailable(selection, this.#resolve(selection));
   }
 
-  resolveWorkflow(selection: CapabilitySelection): WorkflowExecutionPort {
+  resolveWorkflow(selection: CapabilitySelection, workflowId: string): WorkflowExecutionPort {
     this.#assertUsable();
+    void workflowId;
     throw unavailable(selection, this.#resolve(selection));
   }
 
@@ -184,9 +185,9 @@ export class ImmutableProviderRegistrySnapshot implements ProviderRegistrySnapsh
         assertLeaseUsable();
         return this.resolveSpeech(selection);
       },
-      resolveWorkflow: (selection: CapabilitySelection) => {
+      resolveWorkflow: (selection: CapabilitySelection, workflowId: string) => {
         assertLeaseUsable();
-        return this.resolveWorkflow(selection);
+        return this.resolveWorkflow(selection, workflowId);
       },
       retain: () => {
         assertLeaseUsable();

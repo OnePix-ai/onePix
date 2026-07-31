@@ -268,7 +268,7 @@ describe("ImmutableProviderRegistrySnapshot", () => {
     expectCapabilityUnavailable(() => registry.resolveImage(selection));
     expectCapabilityUnavailable(() => registry.resolveVideo(selection));
     expectCapabilityUnavailable(() => registry.resolveSpeech(selection));
-    expectCapabilityUnavailable(() => registry.resolveWorkflow(selection));
+    expectCapabilityUnavailable(() => registry.resolveWorkflow(selection, "image-flux"));
   });
 
   it("rejects text defaults that registered capabilities or factories cannot resolve", () => {
@@ -306,7 +306,7 @@ describe("ImmutableProviderRegistrySnapshot", () => {
     expectUnavailableState(() => lease.resolveImage(selection));
     expectUnavailableState(() => lease.resolveVideo(selection));
     expectUnavailableState(() => lease.resolveSpeech(selection));
-    expectUnavailableState(() => lease.resolveWorkflow(selection));
+    expectUnavailableState(() => lease.resolveWorkflow(selection, "image-flux"));
     expectUnavailableState(() => lease.retain());
     expect(disposeCalls).toBe(1);
   });
@@ -330,7 +330,7 @@ describe("ImmutableProviderRegistrySnapshot", () => {
     expectUnavailableState(() => original.resolveImage(selection));
     expectUnavailableState(() => original.resolveVideo(selection));
     expectUnavailableState(() => original.resolveSpeech(selection));
-    expectUnavailableState(() => original.resolveWorkflow(selection));
+    expectUnavailableState(() => original.resolveWorkflow(selection, "image-flux"));
   });
 });
 
