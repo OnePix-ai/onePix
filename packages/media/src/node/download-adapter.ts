@@ -1,5 +1,12 @@
 import { createHash } from "node:crypto";
 import {
+  request as httpRequest,
+  type ClientRequest,
+  type IncomingMessage,
+  type RequestOptions,
+} from "node:http";
+import { request as httpsRequest } from "node:https";
+import {
   constants,
   lstat,
   open,
@@ -22,7 +29,7 @@ import type {
   M3Diagnostic,
   M3DiagnosticCode,
 } from "../contracts/diagnostic.js";
-import type { MediaJob } from "../contracts/media-job.js";
+import type { IntendedArtifact, MediaJob } from "../contracts/media-job.js";
 import type { NormalizedProbe } from "../contracts/probe.js";
 import type { ProbeContext } from "./probe-adapter.js";
 import {
@@ -145,6 +152,118 @@ export interface DownloadHttpPort {
   request(request: DownloadRequest): Promise<DownloadHttpResponse>;
 }
 
+export class NodeDownloadHttpPort implements DownloadHttpPort {
+  request(input: DownloadRequest): Promise<DownloadHttpResponse> {
+    const address = input.addresses[0];
+    const family = address === undefined ? 0 : isIP(address);
+    if (
+      input.method !== "GET" ||
+      input.automaticRedirects !== false ||
+      input.proxy !== false ||
+      (input.protocol !== "http:" && input.protocol !== "https:") ||
+      family === 0 ||
+      !Number.isSafeInteger(input.port) ||
+      input.port < 1 ||
+      input.port > 65_535 ||
+      typeof input.hostHeader !== "string" ||
+      input.hostHeader.length === 0 ||
+      typeof input.requestTarget !== "string" ||
+      !input.requestTarget.startsWith("/") ||
+      !(input.signal instanceof AbortSignal) ||
+      !Number.isSafeInteger(input.timeoutMs) ||
+      input.timeoutMs <= 0
+    ) return Promise.reject(new DownloadRequestError("transport"));
+
+    return new Promise((resolveRequest, rejectRequest) => {
+      let nativeRequest: ClientRequest | undefined;
+      let timedOut = false;
+      let settled = false;
+      const finishError = () => {
+        if (settled) return;
+        settled = true;
+        rejectRequest(new DownloadRequestError(
+          input.signal.aborted ? "cancelled" : timedOut ? "timeout" : "transport",
+        ));
+      };
+      const options: RequestOptions = {
+        agent: false,
+        family,
+        headers: { ...input.headers, host: input.hostHeader },
+        hostname: address,
+        method: "GET",
+        path: input.requestTarget,
+        port: input.port,
+        protocol: input.protocol,
+        signal: input.signal,
+        ...(input.protocol === "https:"
+          ? {
+              rejectUnauthorized: true,
+              servername: input.serverName,
+            }
+          : {}),
+      };
+      const receive = (response: IncomingMessage) => {
+        if (settled) {
+          response.destroy();
+          return;
+        }
+        const connectedAddress = response.socket.remoteAddress;
+        const connectedFamily = response.socket.remoteFamily;
+        if (
+          connectedAddress === undefined ||
+          (connectedFamily !== "IPv4" && connectedFamily !== "IPv6") ||
+          response.statusCode === undefined
+        ) {
+          response.destroy();
+          finishError();
+          return;
+        }
+        settled = true;
+        const rawHeaders: Array<readonly [string, string]> = [];
+        for (let index = 0; index < response.rawHeaders.length; index += 2) {
+          const name = response.rawHeaders[index];
+          const value = response.rawHeaders[index + 1];
+          if (name === undefined || value === undefined) {
+            response.destroy();
+            rejectRequest(new DownloadRequestError("transport"));
+            return;
+          }
+          rawHeaders.push(Object.freeze([name, value] as const));
+        }
+        let cancelled = false;
+        const cancel = () => {
+          if (cancelled) return;
+          cancelled = true;
+          response.destroy();
+          nativeRequest?.destroy();
+        };
+        resolveRequest(Object.freeze({
+          body: nativeResponseBody(response),
+          cancel,
+          connectedAddress,
+          connectedFamily,
+          rawHeaders: Object.freeze(rawHeaders),
+          status: response.statusCode,
+        }));
+      };
+      try {
+        nativeRequest = (input.protocol === "https:" ? httpsRequest : httpRequest)(
+          options,
+          receive,
+        );
+        nativeRequest.once("error", finishError);
+        nativeRequest.setTimeout(input.timeoutMs, () => {
+          timedOut = true;
+          nativeRequest?.destroy();
+        });
+        nativeRequest.end();
+      } catch {
+        finishError();
+      }
+    });
+  }
+}
+
 export interface DownloadTimerHandle {
   dispose(): void;
 }
@@ -204,6 +323,13 @@ export interface VerifiedDownloadAdapterOptions {
   ) => Promise<MediaWorkspace>;
 }
 
+export interface ProviderOutputMaterializationRequest {
+  readonly expectedMime: string;
+  readonly mediaKind: DownloadMediaKind;
+  readonly output: IntendedArtifact;
+  readonly source: string;
+}
+
 export class DownloadRequestError extends Error {
   readonly kind: DownloadRequestFailureKind;
 
@@ -227,11 +353,33 @@ export class DownloadExecutionError extends Error {
 }
 
 interface OwnedDownloadGrant extends DownloadGrant {
+  readonly expectedDigest: string;
   readonly requestHeaders: Readonly<Record<string, string>>;
+}
+
+interface OwnedRetrievalGrant {
+  readonly expectedDigest?: string;
+  readonly expectedMime: string;
+  readonly maxBytes: number;
+  readonly mediaKind: DownloadMediaKind;
+  readonly requestHeaders: Readonly<Record<string, string>>;
+  readonly source: string;
+  readonly timeoutMs: number;
 }
 
 interface OwnedDownloadResponse extends DownloadHttpResponse {
   cancel(): void;
+}
+
+async function* nativeResponseBody(
+  response: IncomingMessage,
+): AsyncIterable<Uint8Array> {
+  for await (const chunk of response) {
+    if (!(chunk instanceof Uint8Array)) {
+      throw new DownloadRequestError("transport");
+    }
+    yield new Uint8Array(chunk);
+  }
 }
 
 interface DownloadedCandidate {
@@ -277,7 +425,6 @@ export class VerifiedDownloadAdapter {
   async download(untrustedJob: MediaJob): Promise<ArtifactRef> {
     const context = this.#context;
     const scope = new DownloadOperationScope(context.signal);
-    let workspace: MediaWorkspace | undefined;
     try {
       scope.startTimer(
         this.#timer,
@@ -321,7 +468,103 @@ export class VerifiedDownloadAdapter {
         context.timeoutMs,
       );
       scope.throwIfInterrupted(context.correlationId);
+      return await this.#materializeOwned(job.output, grant, scope);
+    } catch (error) {
+      throw normalizeDownloadError(error, context.correlationId, scope);
+    } finally {
+      scope.dispose();
+    }
+  }
 
+  async materializeOutput(
+    untrusted: ProviderOutputMaterializationRequest,
+  ): Promise<ArtifactRef> {
+    const context = this.#context;
+    const scope = new DownloadOperationScope(context.signal);
+    try {
+      scope.startTimer(
+        this.#timer,
+        context.timeoutMs,
+        context.correlationId,
+      );
+      try {
+        await awaitInterruptible(
+          loadDownloadLimits(),
+          scope,
+          context.correlationId,
+        );
+      } catch (error) {
+        if (error instanceof DownloadExecutionError) throw error;
+        throw inputError(context.correlationId);
+      }
+      if (
+        untrusted === null ||
+        typeof untrusted !== "object" ||
+        Array.isArray(untrusted) ||
+        !onlyKeys(untrusted, ["expectedMime", "mediaKind", "output", "source"])
+      ) {
+        throw inputError(context.correlationId);
+      }
+      let expectedMimeValue: unknown;
+      let mediaKindValue: unknown;
+      let outputValue: unknown;
+      let sourceValue: unknown;
+      try {
+        ({
+          expectedMime: expectedMimeValue,
+          mediaKind: mediaKindValue,
+          output: outputValue,
+          source: sourceValue,
+        } = untrusted as unknown as Record<string, unknown>);
+      } catch {
+        throw inputError(context.correlationId);
+      }
+      const { intendedArtifactSchema } = await import("../contracts/media-job.js");
+      const output = intendedArtifactSchema.safeParse(outputValue);
+      const expectedMimeText = typeof expectedMimeValue === "string"
+        ? expectedMimeValue
+        : undefined;
+      const expectedMime = expectedMimeText === undefined
+        ? undefined
+        : parseMimeEssence(expectedMimeText);
+      if (
+        !output.success ||
+        output.data.task_id !== context.taskId ||
+        !isDownloadMediaKind(mediaKindValue) ||
+        output.data.kind !== mediaKindValue ||
+        typeof sourceValue !== "string" ||
+        expectedMime === undefined ||
+        expectedMimeText === undefined ||
+        expectedMime !== expectedMimeText.toLowerCase() ||
+        mediaKindForMime(expectedMime) !== mediaKindValue
+      ) {
+        throw inputError(context.correlationId);
+      }
+      const grant: OwnedRetrievalGrant = Object.freeze({
+        expectedMime,
+        maxBytes: currentDownloadLimits().bytes,
+        mediaKind: mediaKindValue,
+        requestHeaders: Object.freeze({}),
+        source: sourceValue,
+        timeoutMs: context.timeoutMs,
+      });
+      scope.throwIfInterrupted(context.correlationId);
+      return await this.#materializeOwned(output.data, grant, scope);
+    } catch (error) {
+      throw normalizeDownloadError(error, context.correlationId, scope);
+    } finally {
+      scope.dispose();
+    }
+  }
+
+  async #materializeOwned(
+    output: IntendedArtifact,
+    grant: OwnedRetrievalGrant,
+    scope: DownloadOperationScope,
+  ): Promise<ArtifactRef> {
+    const context = this.#context;
+    let workspace: MediaWorkspace | undefined;
+    try {
       let canonical;
       try {
         canonical = this.#policy.canonicalize(grant.source);
@@ -363,14 +606,15 @@ export class VerifiedDownloadAdapter {
       await this.#verifyMedia(
         candidate,
         grant,
-        job.output.kind,
+        output.kind,
         workspace,
         scope,
         context.correlationId,
       );
+      const expectedDigest = grant.expectedDigest ?? sha256(candidate.bytes);
       await verifyCandidateUnchanged(
         candidate,
-        grant.resource.digest,
+        expectedDigest,
         scope,
         context.correlationId,
       );
@@ -382,16 +626,16 @@ export class VerifiedDownloadAdapter {
         relativeArtifactPathSchema,
       } = await import("@onepix/domain");
       const artifactPath = relativeArtifactPathSchema.parse(
-        `media/${job.output.id}.${candidate.extension}`,
+        `media/${output.id}.${candidate.extension}`,
       );
       scope.beginCommit(context.correlationId);
       let recordValue;
       try {
         recordValue = await this.#artifactStore.put({
           bytes: candidate.bytes,
-          kind: job.output.kind,
+          kind: output.kind,
           path: artifactPath,
-          task_id: job.output.task_id,
+          task_id: output.task_id,
         });
       } catch {
         throw inputError(context.correlationId);
@@ -399,25 +643,27 @@ export class VerifiedDownloadAdapter {
       const record = artifactRecordSchema.safeParse(recordValue);
       if (
         !record.success ||
-        record.data.kind !== job.output.kind ||
+        record.data.kind !== output.kind ||
         record.data.path !== artifactPath ||
-        record.data.sha256 !== job.resource.digest ||
+        record.data.sha256 !== expectedDigest ||
         record.data.size !== candidate.bytes.byteLength ||
-        record.data.task_id !== job.output.task_id
+        record.data.task_id !== output.task_id
       ) {
         throw inputError(context.correlationId);
       }
       const artifact = artifactRefSchema.safeParse({
-        ...job.output,
+        ...output,
         digest: record.data.sha256,
       });
-      if (!artifact.success) {
-        throw inputError(context.correlationId);
-      }
+      if (!artifact.success) throw inputError(context.correlationId);
       await workspace.cleanup().catch(() => undefined);
       return Object.freeze(artifact.data);
     } catch (error) {
-      const ownedError = normalizeDownloadError(error, context.correlationId, scope);
+      const ownedError = normalizeDownloadError(
+        error,
+        context.correlationId,
+        scope,
+      );
       if (workspace !== undefined) {
         if (ownedError.preserveWorkspace) {
           await workspace.preserveForDeferredRecovery().catch(() => undefined);
@@ -426,8 +672,6 @@ export class VerifiedDownloadAdapter {
         }
       }
       throw ownedError;
-    } finally {
-      scope.dispose();
     }
   }
 
@@ -461,7 +705,7 @@ export class VerifiedDownloadAdapter {
   async #retrieve(
     initialTarget: ReviewedDownloadTarget,
     pinnedTarget: ReviewedDownloadTarget,
-    grant: OwnedDownloadGrant,
+    grant: OwnedRetrievalGrant,
     workspace: MediaWorkspace,
     scope: DownloadOperationScope,
     correlationId: string,
@@ -563,7 +807,7 @@ export class VerifiedDownloadAdapter {
 
   async #verifyMedia(
     candidate: DownloadedCandidate,
-    grant: OwnedDownloadGrant,
+    grant: OwnedRetrievalGrant,
     outputKind: DownloadMediaKind,
     workspace: MediaWorkspace,
     scope: DownloadOperationScope,
@@ -954,6 +1198,7 @@ function ownGrant(
     throw inputError(correlationId);
   }
   return Object.freeze({
+    expectedDigest: resource.digest,
     expectedMime,
     maxBytes,
     mediaKind: mediaKindValue,
@@ -1065,7 +1310,7 @@ function ownRequestHeaders(
 
 function downloadRequest(
   target: ReviewedDownloadTarget,
-  grant: OwnedDownloadGrant,
+  grant: OwnedRetrievalGrant,
   signal: AbortSignal,
 ): DownloadRequest {
   const headers = Object.freeze({
@@ -1184,7 +1429,7 @@ function connectedToReviewedTarget(
 
 async function consumeResponse(
   response: OwnedDownloadResponse,
-  grant: OwnedDownloadGrant,
+  grant: OwnedRetrievalGrant,
   workspace: MediaWorkspace,
   scope: DownloadOperationScope,
   correlationId: string,
@@ -1248,7 +1493,7 @@ async function consumeResponse(
     handle = undefined;
 
     const digest = hash.digest("hex");
-    if (digest !== grant.resource.digest) {
+    if (grant.expectedDigest !== undefined && digest !== grant.expectedDigest) {
       throw integrityError(correlationId);
     }
     const persisted = await readFile(candidate.path);
@@ -1275,7 +1520,7 @@ async function consumeResponse(
 
 function parseResponseHeaders(
   headers: readonly (readonly [string, string])[],
-  grant: OwnedDownloadGrant,
+  grant: OwnedRetrievalGrant,
   correlationId: string,
 ): {
   readonly contentLength?: number;

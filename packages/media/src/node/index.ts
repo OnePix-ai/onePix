@@ -81,6 +81,7 @@ export {
 export {
   DownloadExecutionError,
   DownloadRequestError,
+  NodeDownloadHttpPort,
   VerifiedDownloadAdapter,
   type CanonicalDownloadTarget,
   type DownloadDnsResolver,
@@ -95,6 +96,7 @@ export {
   type DownloadPolicyPort,
   type DownloadProbePort,
   type DownloadRequest,
+  type ProviderOutputMaterializationRequest,
   type DownloadTimer,
   type DownloadTimerHandle,
   type ReviewedDownloadTarget,

@@ -19,6 +19,13 @@ extraResources:
     filter:
       - LICENSE.json
       - OFL.txt
+  - from: ../../resources/workflows
+    to: workflows
+    filter:
+      - manifest.json
+      - compiled/catalog.json
+      - compiled/comfyui/*.json
+      - compiled/runninghub/*.json
 
 mac:
   identity: null

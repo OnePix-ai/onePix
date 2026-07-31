@@ -1,4 +1,5 @@
 import { createHash } from "node:crypto";
+import { createServer, type Server } from "node:http";
 
 import { afterEach, describe, expect, it, vi } from "vitest";
 
@@ -24,10 +25,10 @@ import {
   type ComfyUiOutputFile,
   type ComfyUiQueueState,
   type ComfyUiTransportPort,
+  type ComfyUiWorkflowMaterializeRequest,
   type ComfyUiWorkflowBundle,
   type ProviderSemaphoreClock,
   type ResolvedWorkflowResource,
-  type WorkflowMaterializeRequest,
 } from "@onepix/provider-adapters";
 import { ComfyUiLocalTransport } from "@onepix/provider-adapters/node";
 import {
@@ -259,7 +260,7 @@ function adapterFor(
   transport: ComfyUiTransportPort,
   options: {
     readonly clock?: TestClock;
-    readonly materialize?: (input: WorkflowMaterializeRequest, signal: AbortSignal) => Promise<GenerationArtifactRef>;
+    readonly materialize?: (input: ComfyUiWorkflowMaterializeRequest, signal: AbortSignal) => Promise<GenerationArtifactRef>;
     readonly profile?: SafeProviderProfile;
     readonly bindings?: WorkflowTaskBindingStore;
     readonly bundle?: ComfyUiWorkflowBundle;
@@ -325,10 +326,47 @@ function transportFor(server: ProviderFixtureServer): ComfyUiLocalTransport {
   });
 }
 
+async function startViewServer(
+  requests: string[],
+  responses: Array<{
+    readonly body: Uint8Array;
+    readonly headers: Readonly<Record<string, string>>;
+    readonly status: number;
+  }>,
+): Promise<string> {
+  const server = createServer((request, response) => {
+    requests.push(request.url ?? "");
+    const scripted = responses.shift();
+    if (scripted === undefined) {
+      response.writeHead(500).end();
+      return;
+    }
+    response.writeHead(scripted.status, scripted.headers);
+    response.end(scripted.body);
+  });
+  viewServers.push(server);
+  await new Promise<void>((resolve, reject) => {
+    server.once("error", reject);
+    server.listen(0, "127.0.0.1", () => {
+      server.off("error", reject);
+      resolve();
+    });
+  });
+  const address = server.address();
+  if (address === null || typeof address === "string") throw new TypeError("Expected TCP server address");
+  return `http://127.0.0.1:${address.port}`;
+}
+
 const servers: ProviderFixtureServer[] = [];
+const viewServers: Server[] = [];
 
 afterEach(async () => {
-  await Promise.all(servers.splice(0).map((server) => server.close()));
+  await Promise.all([
+    ...servers.splice(0).map((server) => server.close()),
+    ...viewServers.splice(0).map((server) => new Promise<void>((resolve, reject) => {
+      server.close((error) => error === undefined ? resolve() : reject(error));
+    })),
+  ]);
 });
 
 describe("ComfyUI workflow adapter", () => {
@@ -452,8 +490,8 @@ describe("ComfyUI workflow adapter", () => {
     expect(materialize).toHaveBeenCalledWith({
       content_type: "image/png",
       kind: "image",
+      output: OUTPUT,
       task_id: TASK_ID,
-      url: "http://127.0.0.1:8188/view?filename=fixture.png&subfolder=outputs&type=output",
     }, expect.any(AbortSignal));
   });
 
@@ -675,7 +713,7 @@ describe("ComfyUI workflow adapter", () => {
         {
           method: "POST",
           path: "/prompt",
-          responses: [{ delay_headers_ms: 75, json: { prompt_id: PROMPT_ID }, status: 200 }],
+          responses: [{ delay_headers_ms: 750, json: { prompt_id: PROMPT_ID }, status: 200 }],
         },
       ],
     });
@@ -683,7 +721,13 @@ describe("ComfyUI workflow adapter", () => {
     const profile = {
       ...PROFILE,
       endpoint: { ...PROFILE.endpoint, origin: server.origin },
-      limits: { ...PROFILE.limits, total_timeout_ms: 25 },
+      limits: {
+        ...PROFILE.limits,
+        connect_timeout_ms: 2_000,
+        first_byte_timeout_ms: 2_000,
+        idle_timeout_ms: 2_000,
+        total_timeout_ms: 500,
+      },
     } satisfies SafeProviderProfile;
     const timeoutAdapter = adapterFor(transportFor(server), { profile }).adapter;
     await expectFailure(
@@ -1017,6 +1061,62 @@ describe("ComfyUI exact-loopback transport", () => {
       "POST /queue",
       "POST /interrupt",
     ]);
+  });
+
+  it("reads a validated /view output through the exact local capability", async () => {
+    const bytes = new Uint8Array([0x89, 0x50, 0x4e, 0x47]);
+    const requests: string[] = [];
+    const origin = await startViewServer(requests, [{
+      body: bytes,
+      headers: { "content-type": "image/png" },
+      status: 200,
+    }]);
+    const transport = new ComfyUiLocalTransport({
+      capability: capabilityFor(origin),
+      limits: PROFILE.limits,
+      origin,
+    });
+
+    await expect(transport.readView(OUTPUT, new AbortController().signal))
+      .resolves.toEqual({
+        body: bytes,
+        content_type: "image/png",
+      });
+    expect(requests).toEqual([
+      "/view?filename=fixture.png&subfolder=outputs&type=output",
+    ]);
+  });
+
+  it("rejects invalid, redirected, and oversized /view output", async () => {
+    const requests: string[] = [];
+    const origin = await startViewServer(requests, [
+      { body: new Uint8Array(), headers: { location: "/view" }, status: 307 },
+      {
+        body: new Uint8Array(),
+        headers: {
+          "content-length": String((8 * 1024 * 1024) + 1),
+          "content-type": "image/png",
+        },
+        status: 200,
+      },
+    ]);
+    const transport = new ComfyUiLocalTransport({
+      capability: capabilityFor(origin),
+      limits: PROFILE.limits,
+      origin,
+    });
+
+    await expect(transport.readView({
+      ...OUTPUT,
+      filename: "../private.png",
+    }, new AbortController().signal)).rejects.toMatchObject({
+      failure: { code: "CONFIG_INVALID" },
+    });
+    await expect(transport.readView(OUTPUT, new AbortController().signal))
+      .rejects.toMatchObject({ failure: { code: "UPSTREAM_REJECTED" } });
+    await expect(transport.readView(OUTPUT, new AbortController().signal))
+      .rejects.toMatchObject({ failure: { code: "UPSTREAM_REJECTED" } });
+    expect(requests).toHaveLength(2);
   });
 
   it("rejects forged capabilities, origin mismatches, aliases, credentials, and redirects", async () => {

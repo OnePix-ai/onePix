@@ -10,6 +10,7 @@ import {
   workflowSubmissionSchema,
   workflowSubmitRequestSchema,
   type GenerationArtifactRef,
+  type GenerationTaskId,
   type ModelDescriptor,
   type ProviderFailureCode,
   type ProviderSnapshotId,
@@ -31,7 +32,6 @@ import type {
   ComfyUiWorkflowBundle,
   ResolvedWorkflowResource,
   WorkflowResourceResolver,
-  WorkflowResultMaterializer,
 } from "../workflow/contracts.js";
 import { comfyUiWorkflowBundleSchema } from "../workflow/contracts.js";
 import { WorkflowTaskBindingStore } from "../workflow/task-bindings.js";
@@ -70,12 +70,26 @@ export interface ComfyUiTransportPort {
   waitForCompletion(clientId: string, promptId: string, signal: AbortSignal): Promise<"success">;
 }
 
+export interface ComfyUiWorkflowMaterializeRequest {
+  readonly content_type: string;
+  readonly kind: GenerationArtifactRef["kind"];
+  readonly output: ComfyUiOutputFile;
+  readonly task_id: GenerationTaskId;
+}
+
+export interface ComfyUiWorkflowResultMaterializer {
+  materialize(
+    input: ComfyUiWorkflowMaterializeRequest,
+    signal: AbortSignal,
+  ): Promise<GenerationArtifactRef>;
+}
+
 export interface ComfyUiAdapterDependencies {
   readonly bindings: WorkflowTaskBindingStore;
   readonly clientId: () => string;
   readonly clock: ProviderSemaphoreClock;
   readonly concurrency: ProviderConcurrencyRegistry;
-  readonly materializer: WorkflowResultMaterializer;
+  readonly materializer: ComfyUiWorkflowResultMaterializer;
   readonly resources: WorkflowResourceResolver;
   readonly snapshot_id: ProviderSnapshotId;
   readonly transport: ComfyUiTransportPort;
@@ -421,8 +435,8 @@ export class ComfyUiWorkflowAdapter implements WorkflowExecutionPort {
         artifact = generationArtifactRefSchema.parse(await this.#dependencies.materializer.materialize({
           content_type: contentType(candidate.kind, candidate.file.filename),
           kind: candidate.kind,
+          output: candidate.file,
           task_id: request.task_id,
-          url: this.#dependencies.transport.viewUrl(candidate.file),
         }, signal));
       } catch (value) {
         if (value instanceof ProviderOperationError) throw value;

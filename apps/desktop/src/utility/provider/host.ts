@@ -15,16 +15,26 @@ import {
   type ProviderProfileId,
   type ProviderRegistryLease,
   type ProviderSnapshotId,
+  type SafeProviderProfile,
 } from "@onepix/model-ports";
 import {
+  createComfyUiRegistration,
   createOpenAiCompatibleRegistration,
   createProviderConfigSnapshot,
+  createRunningHubRegistration,
   ImmutableProviderRegistrySnapshot,
   ProviderConcurrencyRegistry,
   ProviderRegistryManager,
+  runningHubProviderDigest,
   verifyProviderConfigSnapshot,
+  type ComfyUiTransportPort,
+  type ComfyUiWorkflowResultMaterializer,
   type OpenAiCompatibleRegistration,
+  type ProviderAdapterRegistration,
   type ProviderSemaphoreClock,
+  type WorkflowResourceResolver,
+  type WorkflowResultMaterializer,
+  type WorkflowTaskBindingStore,
 } from "@onepix/provider-adapters";
 import {
   ProviderEndpointPolicy,
@@ -38,10 +48,21 @@ export interface UtilityProviderHostDependencies {
   readonly ids: {
     preparedProviderRegistryId(): string;
   };
+  readonly workflows?: {
+    readonly bindings: WorkflowTaskBindingStore;
+    readonly catalog: import("./workflow-catalog.js").UtilityWorkflowCatalog;
+    readonly clientId: () => string;
+    readonly createComfyUiRuntime: (profile: SafeProviderProfile) => {
+      readonly materializer: ComfyUiWorkflowResultMaterializer;
+      readonly transport: ComfyUiTransportPort;
+    };
+    readonly resources: WorkflowResourceResolver;
+    readonly runningHubMaterializer: WorkflowResultMaterializer;
+  };
 }
 
 interface RegistryBundle {
-  readonly registrations: ReadonlyMap<string, OpenAiCompatibleRegistration>;
+  readonly connectionTests: ReadonlyMap<string, OpenAiCompatibleRegistration>;
   readonly registry: ImmutableProviderRegistrySnapshot;
 }
 
@@ -154,7 +175,7 @@ export class UtilityProviderHost implements ProviderUtilityControl {
   ): Promise<ProviderConnectionTestResult> {
     this.#assertAvailable();
     const active = this.#active;
-    const registration = active?.registrations.get(profileId);
+    const registration = active?.connectionTests.get(profileId);
     const profile = active?.registry.snapshot.profiles.find(
       ({ profile_id }) => profile_id === profileId,
     );
@@ -228,21 +249,61 @@ function buildRegistry(
       },
     }),
   });
-  const registrations = new Map<string, OpenAiCompatibleRegistration>();
+  const connectionTests = new Map<string, OpenAiCompatibleRegistration>();
   const ordered = snapshot.profiles.map((profile) => {
-    if (
-      profile.adapter.id !== "openai-compatible" ||
-      profile.adapter.version !== "1.0.0"
-    ) {
+    let registration: ProviderAdapterRegistration;
+    const identity = `${profile.adapter.id}@${profile.adapter.version}`;
+    if (identity === "openai-compatible@1.0.0") {
+      const openAi = createOpenAiCompatibleRegistration(profile, {
+        clock: dependencies.clock,
+        concurrency,
+        http,
+        snapshot_id: snapshot.snapshot_id,
+      });
+      connectionTests.set(profile.profile_id, openAi);
+      registration = openAi;
+    } else if (identity === "comfyui@1.0.0") {
+      const workflows = requiredWorkflows(dependencies);
+      const runtime = workflows.createComfyUiRuntime(profile);
+      registration = createComfyUiRegistration(
+        profile,
+        workflows.catalog.comfyUiBundles,
+        {
+          bindings: workflows.bindings,
+          clientId: workflows.clientId,
+          clock: dependencies.clock,
+          concurrency,
+          materializer: runtime.materializer,
+          resources: workflows.resources,
+          snapshot_id: snapshot.snapshot_id,
+          transport: runtime.transport,
+        },
+      );
+    } else if (identity === "runninghub@1.0.0") {
+      const workflows = requiredWorkflows(dependencies);
+      const providerDigest = runningHubProviderDigest(profile);
+      const mappings = workflows.catalog.runningHubMappings.filter(
+        (mapping) => mapping.provider_digest === providerDigest,
+      );
+      const workflowIds = new Set(
+        mappings.map((mapping) => mapping.descriptor.workflow_id),
+      );
+      registration = createRunningHubRegistration(
+        profile,
+        mappings,
+        workflows.catalog.runningHubSources.filter(
+          (source) => workflowIds.has(source.workflow_id),
+        ),
+        {
+          bindings: workflows.bindings,
+          clock: dependencies.clock,
+          materializer: workflows.runningHubMaterializer,
+          resources: workflows.resources,
+        },
+      );
+    } else {
       throw new TypeError("Provider adapter is unsupported");
     }
-    const registration = createOpenAiCompatibleRegistration(profile, {
-      clock: dependencies.clock,
-      concurrency,
-      http,
-      snapshot_id: snapshot.snapshot_id,
-    });
-    registrations.set(profile.profile_id, registration);
     return registration;
   });
   const registry = new ImmutableProviderRegistrySnapshot({
@@ -251,7 +312,16 @@ function buildRegistry(
     registrations: ordered,
     snapshot,
   });
-  return Object.freeze({ registrations, registry });
+  return Object.freeze({ connectionTests, registry });
+}
+
+function requiredWorkflows(
+  dependencies: UtilityProviderHostDependencies,
+): NonNullable<UtilityProviderHostDependencies["workflows"]> {
+  if (dependencies.workflows === undefined) {
+    throw new TypeError("Workflow provider composition is unavailable");
+  }
+  return dependencies.workflows;
 }
 
 function emptySnapshot(): ProviderConfigSnapshot {

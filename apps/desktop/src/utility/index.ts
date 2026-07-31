@@ -1,5 +1,6 @@
 import { createHash, randomBytes } from "node:crypto";
 import { appendFileSync, readFileSync } from "node:fs";
+import { mkdir } from "node:fs/promises";
 import { isAbsolute, join, normalize } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 
@@ -22,11 +23,16 @@ import {
   FsTaskStore,
   TaskResourceStore,
 } from "@onepix/persistence";
-import { verifyProviderConfigSnapshot } from "@onepix/provider-adapters";
+import {
+  WorkflowTaskBindingStore,
+  verifyProviderConfigSnapshot,
+} from "@onepix/provider-adapters";
+import { ComfyUiLocalTransport } from "@onepix/provider-adapters/node";
 import { FfmpegRuntimeResolver } from "@onepix/media/node";
 import {
   ImmutableTemplateBundleLoader,
   ImmutableTemplateCatalog,
+  createLocalServiceCapability,
 } from "@onepix/resources/node";
 
 import {
@@ -49,6 +55,11 @@ import {
 import {
   ProviderCredentialBridgeClient,
   UtilityProviderHost,
+  createComfyUiWorkflowResultMaterializer,
+  createRunningHubWorkflowResultMaterializer,
+  createUtilityWorkflowResourceResolver,
+  createVerifiedProviderOutputDownloaderFactory,
+  loadUtilityWorkflowCatalog,
 } from "./provider/index.js";
 import {
   createUtilitySpeechAdapters,
@@ -101,12 +112,21 @@ if (!isTrustedAbsoluteRoot(resourcesRoot)) {
   throw new Error("Utility process started without a valid resources root");
 }
 const executionMode = parseUtilityExecutionMode(process.argv[4]);
+const isPackaged = executionMode === "packaged";
+const repositoryRoot = normalize(join(resourcesRoot, ".."));
+const ffmpegRuntimeResolver = new FfmpegRuntimeResolver();
+const resolveFfmpegRuntime = () => ffmpegRuntimeResolver.resolve(
+  isPackaged
+    ? { isPackaged: true as const, resourcesPath: resourcesRoot }
+    : { isPackaged: false as const, repositoryRoot },
+);
 
 void prewarmWindowsMediaLauncher();
 
 const clock = { now: () => new Date() };
 const tasksRoot = join(userDataRoot, "onepix", "tasks");
 const mediaRoot = join(userDataRoot, "onepix", "media-workspaces");
+await mkdir(mediaRoot, { mode: 0o700, recursive: true });
 const taskStore = new FsTaskStore(tasksRoot);
 const checkpointStore = new FsCheckpointStore(tasksRoot);
 const providerSnapshotStore = new FsProviderSnapshotStore(tasksRoot, {
@@ -133,17 +153,6 @@ const credentialBridge = new ProviderCredentialBridgeClient({
     setTimeout: (callback, delayMs) => setTimeout(callback, delayMs),
   },
 });
-const providerHost = new UtilityProviderHost({
-  clock: {
-    clearTimeout: (handle) => clearTimeout(handle as NodeJS.Timeout),
-    now: () => Date.now(),
-    setTimeout: (callback, delayMs) => setTimeout(callback, delayMs),
-  },
-  credentialResolver: credentialBridge,
-  ids: {
-    preparedProviderRegistryId: () => nextOpaqueId("provider_prepared"),
-  },
-});
 const standardIds = {
   nextArtifactId: () => nextOpaqueId("art"),
   nextCorrelationId: () => nextOpaqueId("correlation"),
@@ -156,6 +165,66 @@ const taskResourceResolver = {
     return taskResourceStore.resolve(reference, signal);
   },
 };
+const workflowResourceResolver = createUtilityWorkflowResourceResolver(
+  taskResourceResolver,
+);
+const workflowCatalog = await loadUtilityWorkflowCatalog({
+  resourcesRoot,
+  userDataRoot,
+});
+const workflowBindings = new WorkflowTaskBindingStore();
+const runningHubMaterializer = createRunningHubWorkflowResultMaterializer({
+  createDownloader: createVerifiedProviderOutputDownloaderFactory({
+    artifactStore,
+    resolveRuntime: resolveFfmpegRuntime,
+    utilityRoot: mediaRoot,
+  }),
+  ids: standardIds,
+});
+const providerClock = {
+  clearTimeout: (handle: unknown) => clearTimeout(handle as NodeJS.Timeout),
+  now: () => Date.now(),
+  setTimeout: (callback: () => void, delayMs: number) =>
+    setTimeout(callback, delayMs),
+};
+const providerHost = new UtilityProviderHost({
+  clock: providerClock,
+  credentialResolver: credentialBridge,
+  ids: {
+    preparedProviderRegistryId: () => nextOpaqueId("provider_prepared"),
+  },
+  workflows: {
+    bindings: workflowBindings,
+    catalog: workflowCatalog,
+    clientId: () => nextOpaqueId("client"),
+    createComfyUiRuntime(profile) {
+      if (profile.endpoint.kind !== "comfyui-local") {
+        throw new TypeError("ComfyUI endpoint is invalid");
+      }
+      const endpoint = new URL(profile.endpoint.origin);
+      const capability = createLocalServiceCapability({
+        host: endpoint.hostname,
+        port: Number(endpoint.port),
+        protocol: "http:",
+      });
+      const transport = new ComfyUiLocalTransport({
+        capability,
+        limits: profile.limits,
+        origin: profile.endpoint.origin,
+      });
+      return Object.freeze({
+        materializer: createComfyUiWorkflowResultMaterializer({
+          artifactStore,
+          ids: standardIds,
+          transport,
+        }),
+        transport,
+      });
+    },
+    resources: workflowResourceResolver,
+    runningHubMaterializer,
+  },
+});
 const renderResourceResolver = {
   async resolve(reference: Parameters<TaskResourceStore["resolve"]>[0], signal: AbortSignal) {
     const resolution = await taskResourceResolver.resolve(reference, signal);
@@ -199,7 +268,6 @@ const speech = createUtilitySpeechAdapters({
   artifactStore,
   selected: readUtilitySpeechAdapterSetting(process.env.ONEPIX_SPEECH_ADAPTER),
 });
-const isPackaged = executionMode === "packaged";
 const fixtureCapabilities = readUtilityFixtureCapabilitySetting(
   executionMode,
   process.env.ONEPIX_M4_FIXTURE_CAPABILITIES,
@@ -209,8 +277,6 @@ const fixtureCapabilityAuditPath = join(
   "onepix",
   "m4-fixture-capability-audit.jsonl",
 );
-const repositoryRoot = normalize(join(resourcesRoot, ".."));
-const ffmpegRuntimeResolver = new FfmpegRuntimeResolver();
 const standard = createUtilityStandardServices({
   artifactStore,
   bundleLoader,
@@ -245,11 +311,7 @@ const standard = createUtilityStandardServices({
       };
     },
   },
-  runtimeResolver: () => ffmpegRuntimeResolver.resolve(
-    isPackaged
-      ? { isPackaged: true, resourcesPath: resourcesRoot }
-      : { isPackaged: false, repositoryRoot },
-  ),
+  runtimeResolver: resolveFfmpegRuntime,
   speech,
   taskStore: fixtureCapabilities
     ? {
@@ -368,6 +430,7 @@ function isTrustedAbsoluteRoot(value: string | undefined): value is string {
 function nextOpaqueId(
   prefix:
     | "art"
+    | "client"
     | "correlation"
     | "credential_request"
     | "preview"

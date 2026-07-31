@@ -96,7 +96,11 @@ export const standardCapabilityDescriptorSchema = z.discriminatedUnion(
       });
     }
   }
-  if (value.selection !== null && value.selection.provider_id !== value.adapter.id) {
+  if (
+    value.execution === "direct" &&
+    value.selection !== null &&
+    value.selection.provider_id !== value.adapter.id
+  ) {
     context.addIssue({
       code: "custom",
       message: "Capability selection provider must match the resolved adapter",

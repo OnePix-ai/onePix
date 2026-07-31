@@ -43,6 +43,11 @@ export interface ComfyUiLocalTransportOptions {
   readonly origin: string;
 }
 
+export interface ComfyUiViewResponse {
+  readonly body: Uint8Array;
+  readonly content_type: string;
+}
+
 export class ComfyUiLocalTransport implements ComfyUiTransportPort {
   readonly #capability: LocalServiceCapability;
   readonly #limits: ProviderExecutionLimits;
@@ -136,20 +141,30 @@ export class ComfyUiLocalTransport implements ComfyUiTransportPort {
   }
 
   viewUrl(untrusted: ComfyUiOutputFile): string {
-    let output: ComfyUiOutputFile;
-    try {
-      output = comfyUiOutputFileSchema.parse(untrusted);
-    } catch {
-      throw invalidConfiguration();
-    }
-    const query = new URLSearchParams({
-      filename: output.filename,
-      subfolder: output.subfolder,
-      type: output.type,
-    });
-    const url = `${this.#origin}/view?${query.toString()}`;
+    const url = `${this.#origin}${this.#viewPath(untrusted)}`;
     if (!this.#capability.allows(url)) throw invalidConfiguration();
     return url;
+  }
+
+  async readView(
+    untrusted: ComfyUiOutputFile,
+    signal: AbortSignal,
+  ): Promise<ComfyUiViewResponse> {
+    const path = this.#viewPath(untrusted);
+    const response = await this.#requestResponse("GET", path, undefined, signal, {}, true);
+    const contentType = singleHeader(response.headers, "content-type");
+    const contentLength = singleHeader(response.headers, "content-length");
+    const contentEncoding = singleHeader(response.headers, "content-encoding");
+    const mime = contentType === undefined ? undefined : parseMimeEssence(contentType);
+    if (
+      mime === undefined ||
+      contentEncoding !== undefined ||
+      (contentLength !== undefined && !validContentLength(contentLength, response.body.byteLength))
+    ) throw upstreamRejected();
+    return Object.freeze({
+      body: new Uint8Array(response.body),
+      content_type: mime,
+    });
   }
 
   waitForCompletion(clientId: string, promptId: string, signal: AbortSignal): Promise<"success"> {
@@ -237,7 +252,21 @@ export class ComfyUiLocalTransport implements ComfyUiTransportPort {
     signal: AbortSignal,
     headers: Readonly<Record<string, string>> = {},
   ): Promise<Uint8Array> {
-    if (!isExactRoute(path)) throw invalidConfiguration();
+    return (await this.#requestResponse(method, path, body, signal, headers, false)).body;
+  }
+
+  async #requestResponse(
+    method: "GET" | "POST",
+    path: string,
+    body: Uint8Array | FormData | undefined,
+    signal: AbortSignal,
+    headers: Readonly<Record<string, string>>,
+    permitView: boolean,
+  ): Promise<{
+    readonly body: Uint8Array;
+    readonly headers: Readonly<Record<string, string | readonly string[] | undefined>>;
+  }> {
+    if (!(permitView ? isExactViewRoute(path) : isExactRoute(path))) throw invalidConfiguration();
     const url = `${this.#origin}${path}`;
     if (!this.#capability.allows(url)) throw invalidConfiguration();
     const scope = createRequestScope(signal, this.#limits.total_timeout_ms);
@@ -253,15 +282,38 @@ export class ComfyUiLocalTransport implements ComfyUiTransportPort {
         method,
         signal: scope.signal,
       });
+      const contentLength = singleHeader(response.headers, "content-length");
+      if (
+        response.statusCode < 200 ||
+        response.statusCode >= 300 ||
+        (contentLength !== undefined && !validDeclaredContentLength(contentLength))
+      ) throw new UpstreamRejectedError();
       const responseBody = await consumeBody(response.body);
-      if (response.statusCode < 200 || response.statusCode >= 300) throw new UpstreamRejectedError();
-      return responseBody;
+      return Object.freeze({
+        body: responseBody,
+        headers: Object.freeze({ ...response.headers }),
+      });
     } catch (value) {
       throw mapTransportError(value, scope);
     } finally {
       await dispatcher.destroy();
       scope.close();
     }
+  }
+
+  #viewPath(untrusted: ComfyUiOutputFile): string {
+    let output: ComfyUiOutputFile;
+    try {
+      output = comfyUiOutputFileSchema.parse(untrusted);
+    } catch {
+      throw invalidConfiguration();
+    }
+    const query = new URLSearchParams({
+      filename: output.filename,
+      subfolder: output.subfolder,
+      type: output.type,
+    });
+    return `/view?${query.toString()}`;
   }
 }
 
@@ -275,6 +327,49 @@ function exactLoopbackOrigin(value: string): string {
 
 function isExactRoute(value: string): boolean {
   return /^\/(?:prompt|queue|interrupt|upload\/image|history\/[A-Za-z0-9._-]+)$/u.test(value);
+}
+
+function isExactViewRoute(value: string): boolean {
+  const parsed = new URL(value, "http://127.0.0.1");
+  if (parsed.pathname !== "/view" || parsed.hash !== "") return false;
+  const keys = [...parsed.searchParams.keys()];
+  return keys.length === 3 &&
+    keys[0] === "filename" &&
+    keys[1] === "subfolder" &&
+    keys[2] === "type" &&
+    parsed.searchParams.getAll("filename").length === 1 &&
+    parsed.searchParams.getAll("subfolder").length === 1 &&
+    parsed.searchParams.getAll("type").length === 1;
+}
+
+function singleHeader(
+  headers: Readonly<Record<string, string | readonly string[] | undefined>>,
+  name: string,
+): string | undefined {
+  const value = headers[name];
+  if (value === undefined) return undefined;
+  if (typeof value !== "string" || value.includes(",")) throw new UpstreamRejectedError();
+  return value;
+}
+
+function validDeclaredContentLength(value: string): boolean {
+  if (!/^(?:0|[1-9][0-9]*)$/u.test(value)) return false;
+  const size = Number(value);
+  return Number.isSafeInteger(size) && size <= MAX_HTTP_BODY_BYTES;
+}
+
+function validContentLength(value: string, observed: number): boolean {
+  return validDeclaredContentLength(value) && Number(value) === observed;
+}
+
+function parseMimeEssence(value: string): string | undefined {
+  const [essence, ...parameters] = value.split(";");
+  if (
+    essence === undefined ||
+    parameters.some((parameter) => parameter.trim() === "") ||
+    !/^[A-Za-z0-9][A-Za-z0-9!#$&^_.+-]{0,126}\/[A-Za-z0-9][A-Za-z0-9!#$&^_.+-]{0,126}$/u.test(essence.trim())
+  ) return undefined;
+  return essence.trim().toLowerCase();
 }
 
 async function consumeResource(resource: ResolvedWorkflowResource, signal: AbortSignal): Promise<Uint8Array> {

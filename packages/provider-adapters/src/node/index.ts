@@ -3,6 +3,7 @@ export * from "../http/index.js";
 export {
   ComfyUiLocalTransport,
   type ComfyUiLocalTransportOptions,
+  type ComfyUiViewResponse,
 } from "./comfyui-transport.js";
 export {
   MAX_PROVIDER_REDIRECTS,

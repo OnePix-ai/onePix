@@ -11,6 +11,7 @@ import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 
 import { createStandardInput } from "@onepix/application";
 import {
+  artifactRefSchema,
   templateBundleRefSchema,
   type TaskId,
 } from "@onepix/domain";
@@ -23,6 +24,13 @@ import {
   type VerifiedFfmpegRuntime,
 } from "@onepix/media/node";
 import { PipelineRunner } from "@onepix/pipelines";
+import type {
+  ProviderRegistryLease,
+  TextGenerationPort,
+  WorkflowDescriptor,
+  WorkflowExecutionPort,
+} from "@onepix/model-ports";
+import { workflowSubmitRequestSchema } from "@onepix/model-ports";
 import {
   FsArtifactStore,
   FsCheckpointStore,
@@ -393,6 +401,108 @@ describe("Standard real-media Utility integration", () => {
       "task_00000000000000000000000002",
       "task_00000000000000000000000003",
     ]);
+  });
+
+  it("publishes a lease-resolved workflow artifact without provider-specific Standard branching", async () => {
+    const taskId = "task_00000000000000000000000005" as TaskId;
+    const bytes = Uint8Array.from(PNG.sync.write(new PNG({ height: 2, width: 2 })));
+    const workflow: WorkflowDescriptor = {
+      adapter: { id: "comfyui", version: "1.0.0" },
+      capabilities: ["image"],
+      digest: "e".repeat(64),
+      display_name: "ComfyUI image",
+      model_id: "workflow-runtime",
+      parameter_schema: { type: "object" },
+      provider_id: "comfyui.local",
+      supports_cancel: true,
+      version: "1.0.0",
+      workflow_id: "image-comfyui",
+    };
+    const artifact = artifactRefSchema.parse({
+      digest: createHash("sha256").update(bytes).digest("hex"),
+      id: "art_00000000000000000000000005",
+      kind: "image",
+      schema_version: 1,
+      task_id: taskId,
+    });
+    const workflowPort: WorkflowExecutionPort = {
+      async cancel() {},
+      async collect(request) {
+        await artifactStore.put({
+          bytes,
+          kind: "image",
+          path: "workflow/image-comfyui.png",
+          task_id: taskId,
+        });
+        return {
+          adapter: workflow.adapter,
+          artifacts: [artifact],
+          diagnostics: [],
+          external_task_ref: request.external_task_ref,
+          task_id: request.task_id,
+        };
+      },
+      async submit() {
+        return {
+          adapter: workflow.adapter,
+          external_task_ref: "prompt_05",
+          schema_version: 1,
+          submitted_at: "2026-07-26T00:00:00.000Z",
+        };
+      },
+    };
+    const text: TextGenerationPort = {
+      async generate() {
+        throw new Error("Text generation is not used by this workflow publication test");
+      },
+    };
+    const lease = {
+      catalog: [],
+      defaults: { text: { model_id: "text", provider_id: "text" } },
+      release() {},
+      resolveImage() { throw new Error("unused"); },
+      resolveSpeech() { throw new Error("unused"); },
+      resolveText: () => text,
+      resolveVideo() { throw new Error("unused"); },
+      resolveVision() { throw new Error("unused"); },
+      resolveWorkflow: () => workflowPort,
+      retain() { return this; },
+      snapshot: {
+        defaults: {},
+        profiles: [],
+        revision: 1,
+        schema_version: 2,
+        snapshot_id: `provider_snapshot_${"f".repeat(64)}`,
+      },
+      snapshot_id: `provider_snapshot_${"f".repeat(64)}`,
+      workflow_catalog: [workflow],
+    } satisfies ProviderRegistryLease;
+    const task = assembly.taskServices.create(lease);
+    const request = workflowSubmitRequestSchema.parse({
+      artifacts: [],
+      correlation_id: "correlation_00000000000000000000000005",
+      parameters: { operation: "image" },
+      resources: [],
+      selection: {
+        model_id: "workflow-runtime",
+        provider_id: "comfyui.local",
+        workflow_id: "image-comfyui",
+      },
+      task_id: taskId,
+    });
+
+    const submission = await task.services.assets.submitWorkflow(
+      request,
+      new AbortController().signal,
+    );
+    await expect(task.services.assets.collectWorkflow({
+      external_task_ref: submission.external_task_ref,
+      request,
+    }, new AbortController().signal)).resolves.toMatchObject({
+      artifact,
+      path: "workflow/image-comfyui.png",
+      size: bytes.byteLength,
+    });
   });
 });
 

@@ -28,6 +28,7 @@ import {
   ProviderOperationError,
   providerSnapshotIdSchema,
   speechSynthesisResultSchema,
+  workflowDescriptorSchema,
   type ProviderConfigSnapshot,
   type ProviderRegistryLease,
   type SpeechSynthesisPort,
@@ -38,6 +39,7 @@ import {
   parseStandardTemplateDescriptor,
   PipelineRegistry,
   type StandardDefinition,
+  type StandardCapabilityDescriptor,
   type StandardProviderSnapshotTrace,
   type StandardAssetPort,
   type StandardServices,
@@ -315,6 +317,24 @@ export function createUtilityStandardServices(
         }
         throw error;
       }
+      const taskCapabilityRegistry = new UtilityStandardCapabilityRegistry([
+        ...registrations,
+        ...workflowRegistrations(lease),
+      ]);
+      const taskVisual = new StandardVisualService({
+        artifactManifest,
+        artifactStore: dependencies.artifactStore,
+        registry: taskCapabilityRegistry,
+      });
+      const taskAssets = createAssets({
+        artifactManifest,
+        artifactStore: dependencies.artifactStore,
+        frameRenderer,
+        ids: dependencies.ids,
+        media,
+        speech,
+        visual: taskVisual,
+      });
       const providerSnapshot = providerSnapshotTrace(lease.snapshot_id);
       const taskContext: ProviderTaskContext = {
         definition: createStandardDefinition({
@@ -323,6 +343,8 @@ export function createUtilityStandardServices(
         lease,
         services: Object.freeze({
           ...standardServices,
+          assets: taskAssets,
+          capabilities: taskCapabilityRegistry,
           content: new StandardContentService({
             ids: dependencies.ids,
             selection,
@@ -349,6 +371,45 @@ export function createUtilityStandardServices(
     services,
     taskServices,
   });
+}
+
+function workflowRegistrations(
+  lease: ProviderRegistryLease,
+): readonly UtilityStandardCapabilityRegistration[] {
+  const registrations: UtilityStandardCapabilityRegistration[] = [];
+  for (const value of lease.workflow_catalog) {
+    const workflow = workflowDescriptorSchema.parse(value);
+    const selection = Object.freeze({
+      model_id: workflow.model_id,
+      provider_id: workflow.provider_id,
+      workflow_id: workflow.workflow_id,
+    });
+    let port;
+    try {
+      port = lease.resolveWorkflow(selection, workflow.workflow_id);
+    } catch (error) {
+      if (error instanceof ProviderOperationError) {
+        throw mapProviderFailure(error.failure);
+      }
+      throw error;
+    }
+    for (const capability of workflow.capabilities) {
+      const descriptor: StandardCapabilityDescriptor = {
+        adapter: workflow.adapter,
+        execution: "workflow",
+        media_kind: capability === "speech" ? "audio" : capability,
+        registry_identity: workflow.workflow_id,
+        runninghub_eligible: workflow.adapter.id === "runninghub",
+        selection,
+        supports_cancel: workflow.supports_cancel,
+      };
+      registrations.push(Object.freeze({
+        descriptor,
+        workflow: port,
+      }));
+    }
+  }
+  return Object.freeze(registrations);
 }
 
 const providerCapabilityMissing = Object.freeze(onePixErrorRecordSchema.parse({

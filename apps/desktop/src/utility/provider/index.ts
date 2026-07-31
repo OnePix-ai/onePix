@@ -4,6 +4,24 @@ export {
   type UtilityProviderHostDependencies,
 } from "./host.js";
 export {
+  loadUtilityWorkflowCatalog,
+  workflowMappingPath,
+  type UtilityWorkflowCatalog,
+  type UtilityWorkflowCatalogOptions,
+} from "./workflow-catalog.js";
+export {
+  createComfyUiWorkflowResultMaterializer,
+  createRunningHubWorkflowResultMaterializer,
+  createUtilityWorkflowResourceResolver,
+  createVerifiedProviderOutputDownloaderFactory,
+  type ComfyUiWorkflowResultMaterializerOptions,
+  type RunningHubProviderOutputDownloader,
+  type RunningHubWorkflowResultMaterializerOptions,
+  type UtilityTaskResourceResolution,
+  type UtilityTaskResourceStorePort,
+  type VerifiedProviderOutputDownloaderFactoryOptions,
+} from "./workflow-resources.js";
+export {
   ProviderCredentialBridgeClient,
   ProviderCredentialBridgeError,
   type CredentialBridgeClientTimer,

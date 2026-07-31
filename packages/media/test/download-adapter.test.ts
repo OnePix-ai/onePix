@@ -1,4 +1,5 @@
 import { createHash } from "node:crypto";
+import { createServer, type Server } from "node:http";
 import {
   access,
   chmod,
@@ -22,6 +23,7 @@ import {
 import { m3Limits, type MediaJob, type NormalizedProbe } from "@onepix/media";
 import {
   DownloadRequestError,
+  NodeDownloadHttpPort,
   TaskMediaWorkspace,
   VerifiedDownloadAdapter,
   type DownloadGrant,
@@ -51,9 +53,15 @@ const webp = Buffer.from(
 );
 
 const roots: string[] = [];
+const httpServers: Server[] = [];
 
 afterEach(async () => {
-  await Promise.all(roots.splice(0).map((root) => rm(root, { force: true, recursive: true })));
+  await Promise.all([
+    ...roots.splice(0).map((root) => rm(root, { force: true, recursive: true })),
+    ...httpServers.splice(0).map((server) => new Promise<void>((resolve, reject) => {
+      server.close((error) => error === undefined ? resolve() : reject(error));
+    })),
+  ]);
 });
 
 function digest(bytes: Uint8Array): string {
@@ -291,6 +299,148 @@ async function expectDiagnostic(
 }
 
 describe("VerifiedDownloadAdapter policy and transport", () => {
+  it("uses reviewed addresses directly and exposes exact connection evidence without redirects", async () => {
+    const requests: string[] = [];
+    const server = createServer((request, response) => {
+      requests.push(request.url ?? "");
+      response.writeHead(302, [
+        "content-type", "image/png",
+        "location", "/redirected",
+        "x-evidence", "first",
+        "x-evidence", "second",
+      ]);
+      response.end(png);
+    });
+    httpServers.push(server);
+    await new Promise<void>((resolve, reject) => {
+      server.once("error", reject);
+      server.listen(0, "127.0.0.1", () => {
+        server.off("error", reject);
+        resolve();
+      });
+    });
+    const address = server.address();
+    if (address === null || typeof address === "string") throw new TypeError("Expected TCP server");
+
+    const response = await new NodeDownloadHttpPort().request({
+      addresses: ["127.0.0.1"],
+      automaticRedirects: false,
+      headers: { "accept-encoding": "identity" },
+      hostHeader: `fixture.invalid:${address.port}`,
+      hostname: "fixture.invalid",
+      method: "GET",
+      port: address.port,
+      protocol: "http:",
+      proxy: false,
+      requestTarget: "/source.png",
+      serverName: "fixture.invalid",
+      signal: new AbortController().signal,
+      timeoutMs: 1_000,
+    });
+    const chunks: Uint8Array[] = [];
+    for await (const chunk of response.body) chunks.push(chunk);
+
+    expect(response).toMatchObject({
+      connectedAddress: "127.0.0.1",
+      connectedFamily: "IPv4",
+      status: 302,
+    });
+    expect(response.rawHeaders.filter(([name]) => name.toLowerCase() === "x-evidence"))
+      .toEqual([["x-evidence", "first"], ["x-evidence", "second"]]);
+    expect(Buffer.concat(chunks)).toEqual(png);
+    expect(requests).toEqual(["/source.png"]);
+  });
+
+  it("materializes a digest-unknown provider output through the verified download pipeline", async () => {
+    const setup = await fixture({
+      grantResolver: {
+        async resolve() {
+          throw new Error("Provider output materialization must not resolve a ResourceRef grant");
+        },
+      },
+    });
+
+    const artifact = await setup.adapter.materializeOutput({
+      expectedMime: "image/png",
+      mediaKind: "image",
+      output: job().output,
+      source: "https://media.example.test/provider-output.png",
+    });
+
+    expect(artifactRefSchema.parse(artifact)).toEqual({
+      digest: digest(png),
+      id: outputId,
+      kind: "image",
+      schema_version: 1,
+      task_id: taskId,
+    });
+    expect(setup.requests).toHaveLength(1);
+    expect(setup.requests[0]).toMatchObject({
+      automaticRedirects: false,
+      headers: { "accept-encoding": "identity" },
+      hostname: "media.example.test",
+      requestTarget: "/provider-output.png",
+    });
+    expect(setup.requests[0]?.headers).not.toHaveProperty("authorization");
+    expect(setup.artifacts.puts).toEqual([
+      expect.objectContaining({
+        bytes: png,
+        kind: "image",
+        path: `media/${outputId}.png`,
+        task_id: taskId,
+      }),
+    ]);
+  });
+
+  it("rejects provider output publication for another task before transport", async () => {
+    const setup = await fixture();
+
+    await expectDiagnostic(setup.adapter.materializeOutput({
+      expectedMime: "image/png",
+      mediaKind: "image",
+      output: {
+        ...job().output,
+        task_id: "task_01j00000000000000000000001",
+      },
+      source: "https://media.example.test/provider-output.png",
+    }), "MEDIA_INPUT_INVALID");
+
+    expect(setup.requests).toEqual([]);
+    expect(setup.artifacts.puts).toEqual([]);
+  });
+
+  it("snapshots every provider output materialization field once", async () => {
+    const setup = await fixture();
+    const reads = new Map<string, number>();
+    const values = {
+      expectedMime: "image/png",
+      mediaKind: "image",
+      output: job().output,
+      source: "https://media.example.test/provider-output.png",
+    } as const;
+    const input = Object.create(null) as Record<string, unknown>;
+    for (const [name, value] of Object.entries(values)) {
+      Object.defineProperty(input, name, {
+        enumerable: true,
+        get() {
+          reads.set(name, (reads.get(name) ?? 0) + 1);
+          return value;
+        },
+      });
+    }
+
+    await setup.adapter.materializeOutput(
+      input as unknown as Parameters<VerifiedDownloadAdapter["materializeOutput"]>[0],
+    );
+
+    expect(Object.fromEntries(reads)).toEqual({
+      expectedMime: 1,
+      mediaKind: 1,
+      output: 1,
+      source: 1,
+    });
+  });
+
   it("pins all reviewed addresses and publishes only verified opaque output", async () => {
     const setup = await fixture();
 

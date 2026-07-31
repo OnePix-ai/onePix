@@ -271,6 +271,39 @@ describe("M4 version, ownership, and architecture boundaries", () => {
       /from\s+["'](?:electron|react|@onepix\/agent-contracts|@onepix\/tools|replicate|openai|runninghub-sdk)["']/u,
     );
   });
+
+  it("keeps workflow provider identity in Utility composition and packages only approved workflow assets", async () => {
+    const runtime = await readFile("apps/desktop/src/utility/runtime.ts", "utf8");
+    const visual = await readFile(
+      "apps/desktop/src/utility/standard/visual-service.ts",
+      "utf8",
+    );
+    const services = await readFile(
+      "apps/desktop/src/utility/standard/services.ts",
+      "utf8",
+    );
+    expect(`${runtime}\n${visual}`).not.toMatch(/comfyui|runninghub/iu);
+    expect(services).toContain(
+      "lease.resolveWorkflow(selection, workflow.workflow_id)",
+    );
+
+    const packaging = await readFile("electron-builder.yml", "utf8");
+    expect(packaging).toContain("- from: ../../resources/workflows");
+    expect(packaging).toContain("- manifest.json");
+    expect(packaging).toContain("- compiled/catalog.json");
+    expect(packaging).toContain("- compiled/comfyui/*.json");
+    expect(packaging).toContain("- compiled/runninghub/*.json");
+    expect(packaging).not.toContain("source/runninghub");
+    expect(packaging).not.toContain("source/selfhost");
+
+    const rendererSources: string[] = [];
+    for (const path of await sourceFiles("apps/desktop/src/renderer")) {
+      rendererSources.push(await readFile(path, "utf8"));
+    }
+    expect(rendererSources.join("\n")).not.toMatch(
+      /remote_workflow_ref|"class_type"|"kind"\s*:\s*"comfyui"/u,
+    );
+  });
 });
 
 describe("M4 focused runner", () => {
@@ -846,7 +879,7 @@ async function sourceFiles(root: string): Promise<string[]> {
     const path = join(root, entry.name);
     if (entry.isDirectory()) {
       paths.push(...await sourceFiles(path));
-    } else if (entry.name.endsWith(".ts")) {
+    } else if (entry.name.endsWith(".ts") || entry.name.endsWith(".tsx")) {
       paths.push(path);
     }
   }

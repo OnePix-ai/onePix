@@ -25,6 +25,10 @@ import type {
   CredentialResolverPort,
   ProviderConfigSnapshot,
   ProviderProfileId,
+  ProviderRegistryLease,
+  TextGenerationPort,
+  WorkflowDescriptor,
+  WorkflowExecutionPort,
 } from "@onepix/model-ports";
 import { ProviderOperationError } from "@onepix/model-ports";
 import { PipelineRunner, type PipelineCheckpointV1 } from "@onepix/pipelines";
@@ -323,6 +327,100 @@ describe("Standard Provider filesystem integration", () => {
     await Promise.all(roots.splice(0).map((root) =>
       rm(root, { force: true, recursive: true })
     ));
+  });
+
+  it("derives workflow capability descriptors only from the retained provider lease", async () => {
+    const root = await mkdtemp(join(tmpdir(), "onepix-provider-workflow-capability-"));
+    roots.push(root);
+    const tasksRoot = join(root, "tasks");
+    const artifactStore = new FsArtifactStore(tasksRoot, pipelineClock);
+    const taskStore = new FsTaskStore(tasksRoot);
+    let sequence = 0;
+    const assembly = createUtilityStandardServices({
+      artifactStore,
+      bundleLoader: new ImmutableTemplateBundleLoader(resourcesRoot),
+      clock: pipelineClock,
+      fixtureCapabilities: false,
+      ids: {
+        nextArtifactId: () => `art_${(sequence++).toString(36).padStart(26, "0")}`,
+        nextCorrelationId: () => `correlation_${(sequence++).toString(36).padStart(26, "0")}`,
+        nextExternalTaskRef: () => `workflow.${(sequence++).toString(36).padStart(26, "0")}`,
+        nextRenderRequestId: () => `render_${(sequence++).toString(36).padStart(26, "0")}`,
+      },
+      renderBridge: {
+        async render() {
+          throw new Error("Rendering is not used by this capability test");
+        },
+      },
+      runtimeResolver: async () => runtime,
+      taskStore,
+      templateCatalog: new ImmutableTemplateCatalog(resourcesRoot),
+      utilityRoot: join(root, "media"),
+    });
+    const workflow: WorkflowDescriptor = {
+      adapter: { id: "comfyui", version: "1.0.0" },
+      capabilities: ["image"],
+      digest: "d".repeat(64),
+      display_name: "Lease image workflow",
+      model_id: "workflow-runtime",
+      parameter_schema: { type: "object" },
+      provider_id: "comfyui.local",
+      supports_cancel: true,
+      version: "1.0.0",
+      workflow_id: "image-lease",
+    };
+    const text: TextGenerationPort = {
+      async generate() {
+        throw new Error("Text generation is not used by this capability test");
+      },
+    };
+    const workflowPort = {} as WorkflowExecutionPort;
+    const lease = {
+      catalog: [],
+      defaults: { text: { model_id: "text", provider_id: "text" } },
+      release() {},
+      resolveImage() { throw new Error("unused"); },
+      resolveSpeech() { throw new Error("unused"); },
+      resolveText: () => text,
+      resolveVideo() { throw new Error("unused"); },
+      resolveVision() { throw new Error("unused"); },
+      resolveWorkflow(selection, workflowId) {
+        expect(selection).toEqual({
+          model_id: "workflow-runtime",
+          provider_id: "comfyui.local",
+          workflow_id: "image-lease",
+        });
+        expect(workflowId).toBe("image-lease");
+        return workflowPort;
+      },
+      retain() { return this; },
+      snapshot: snapshotWithoutCapability,
+      snapshot_id: snapshotWithoutCapability.snapshot_id,
+      workflow_catalog: [workflow],
+    } satisfies ProviderRegistryLease;
+
+    const task = assembly.taskServices.create(lease);
+    await expect(task.services.capabilities.resolve({
+      media_kind: "image",
+      registry_identity: "image-lease",
+      selection: {
+        model_id: "workflow-runtime",
+        provider_id: "comfyui.local",
+        workflow_id: "image-lease",
+      },
+    }, new AbortController().signal)).resolves.toEqual({
+      adapter: workflow.adapter,
+      execution: "workflow",
+      media_kind: "image",
+      registry_identity: "image-lease",
+      runninghub_eligible: false,
+      selection: {
+        model_id: "workflow-runtime",
+        provider_id: "comfyui.local",
+        workflow_id: "image-lease",
+      },
+      supports_cancel: true,
+    });
   });
 
   it("persists, pins, restores, fails closed, and cleans terminal snapshots", async () => {

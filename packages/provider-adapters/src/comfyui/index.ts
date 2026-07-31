@@ -3,6 +3,8 @@ export {
   ComfyUiTransportEventError,
   ComfyUiWorkflowAdapter,
   type ComfyUiAdapterDependencies,
+  type ComfyUiWorkflowMaterializeRequest,
+  type ComfyUiWorkflowResultMaterializer,
   type ComfyUiTransportPort,
 } from "./adapter.js";
 export {

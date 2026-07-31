@@ -8,6 +8,11 @@ export {
   type RunningHubMetadataDependencies,
 } from "./metadata.js";
 export {
+  runningHubMappingDigest,
+  runningHubProviderDigest,
+  runningHubSourceWorkflowDigest,
+} from "./mapping.js";
+export {
   createRunningHubRegistration,
   type RunningHubRegistration,
   type RunningHubRegistrationDependencies,
