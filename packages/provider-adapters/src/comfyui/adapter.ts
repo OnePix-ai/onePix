@@ -1,4 +1,5 @@
 import {
+  correlationIdSchema,
   generationArtifactRefSchema,
   modelDescriptorSchema,
   ProviderOperationError,
@@ -43,6 +44,10 @@ import {
   type ComfyUiOutputFile,
   type ComfyUiQueueState,
 } from "./schemas.js";
+import {
+  taskStateFor,
+  type ComfyUiTaskStateStore,
+} from "./task-state.js";
 
 const ADAPTER = { id: "comfyui", version: "1.0.0" } as const;
 const POLL_INTERVAL_MS = 25;
@@ -86,11 +91,19 @@ export class ComfyUiTransportEventError extends Error {
   }
 }
 
+export class ComfyUiConnectionLostError extends Error {
+  constructor() {
+    super("ComfyUI WebSocket connection lost");
+    this.name = "ComfyUiConnectionLostError";
+  }
+}
+
 export class ComfyUiWorkflowAdapter implements WorkflowExecutionPort {
   readonly #bundle: ComfyUiWorkflowBundle;
   readonly #dependencies: ComfyUiAdapterDependencies;
   readonly #model: ModelDescriptor;
   readonly #profile: SafeProviderProfile;
+  readonly #tasks: ComfyUiTaskStateStore;
 
   constructor(
     profile: SafeProviderProfile,
@@ -102,78 +115,103 @@ export class ComfyUiWorkflowAdapter implements WorkflowExecutionPort {
     this.#model = freezeValue(modelDescriptorSchema.parse(model)) as ModelDescriptor;
     this.#bundle = freezeValue(comfyUiWorkflowBundleSchema.parse(bundle)) as ComfyUiWorkflowBundle;
     this.#dependencies = dependencies;
+    this.#tasks = taskStateFor(dependencies.bindings);
   }
 
   async submit(untrusted: WorkflowSubmitRequest, signal: AbortSignal): Promise<WorkflowSubmission> {
+    const correlationId = safeCorrelationId(untrusted);
     let request: WorkflowSubmitRequest;
     try {
       request = workflowSubmitRequestSchema.parse(untrusted);
       this.#assertRequestSelection(request);
     } catch {
-      throw this.#failure("CONFIG_INVALID", untrusted.correlation_id, "configure", false);
+      throw this.#failure("CONFIG_INVALID", correlationId, "configure", false);
     }
     const scope = this.#scope(signal, request.correlation_id);
+    const submission = deferred<WorkflowSubmission>();
+    let promptStarted = false;
     try {
-      return await this.#dependencies.concurrency.run(
+      const permit = this.#dependencies.concurrency.run(
         this.#concurrencyKey(),
         this.#profile.limits.concurrency,
         { deadline_at_ms: scope.deadlineAtMs, signal: scope.signal },
         async () => {
-          const prompt = await this.#bindPrompt(request, scope.signal);
-          const clientId = this.#clientId(request.correlation_id);
-          this.#throwIfStopped(scope, request.correlation_id);
-          let submitted: { readonly prompt_id: string };
           try {
-            submitted = await this.#dependencies.transport.submit(prompt, clientId, scope.signal);
-          } catch (value) {
+            const prompt = await this.#bindPrompt(request, scope.signal);
+            const clientId = this.#clientId(request.correlation_id);
             this.#throwIfStopped(scope, request.correlation_id);
-            if (value instanceof ProviderOperationError && value.failure.code === "CONFIG_INVALID") {
-              throw this.#failure("CONFIG_INVALID", request.correlation_id, "configure", false);
+            promptStarted = true;
+            let submitted: { readonly prompt_id: string };
+            try {
+              submitted = await this.#dependencies.transport.submit(prompt, clientId, scope.signal);
+            } catch {
+              throw this.#failure("SUBMISSION_UNKNOWN", request.correlation_id, "submit", false);
             }
-            throw this.#failure("SUBMISSION_UNKNOWN", request.correlation_id, "submit", false);
-          }
-          this.#throwIfStopped(scope, request.correlation_id);
-          const promptId = comfyUiPromptIdSchema.safeParse(submitted.prompt_id);
-          if (!promptId.success) throw this.#failure("SUBMISSION_UNKNOWN", request.correlation_id, "submit", false);
-          const submittedAt = new Date(this.#dependencies.clock.now()).toISOString();
-          try {
-            this.#dependencies.bindings.bind({
+            const promptId = comfyUiPromptIdSchema.safeParse(submitted.prompt_id);
+            if (!promptId.success) {
+              throw this.#failure("SUBMISSION_UNKNOWN", request.correlation_id, "submit", false);
+            }
+            const submittedAt = new Date(this.#dependencies.clock.now()).toISOString();
+            const result = workflowSubmissionSchema.parse({
               adapter: ADAPTER,
-              client_id: clientId,
               external_task_ref: promptId.data,
-              snapshot_id: this.#dependencies.snapshot_id,
+              schema_version: 1,
               submitted_at: submittedAt,
-              task_id: request.task_id,
-              workflow_digest: this.#bundle.descriptor.digest,
             });
-          } catch {
-            throw this.#failure("SUBMISSION_UNKNOWN", request.correlation_id, "submit", false);
+            const terminal = this.#tasks.register({
+              external_task_ref: promptId.data,
+              task_id: request.task_id,
+            });
+            try {
+              this.#dependencies.bindings.bind({
+                adapter: ADAPTER,
+                client_id: clientId,
+                external_task_ref: promptId.data,
+                snapshot_id: this.#dependencies.snapshot_id,
+                submitted_at: submittedAt,
+                task_id: request.task_id,
+                workflow_digest: this.#bundle.descriptor.digest,
+              });
+            } catch {
+              this.#tasks.abandon({ external_task_ref: promptId.data, task_id: request.task_id });
+              throw this.#failure("SUBMISSION_UNKNOWN", request.correlation_id, "submit", false);
+            }
+            submission.resolve(result);
+            await terminal;
+          } catch (value) {
+            submission.reject(promptStarted
+              ? this.#failure("SUBMISSION_UNKNOWN", request.correlation_id, "submit", false)
+              : this.#stoppedOrNormalized(value, scope, request.correlation_id, "submit"));
           }
-          return workflowSubmissionSchema.parse({
-            adapter: ADAPTER,
-            external_task_ref: promptId.data,
-            schema_version: 1,
-            submitted_at: submittedAt,
-          });
         },
       );
-    } catch (value) {
-      this.#throwIfStopped(scope, request.correlation_id);
-      throw this.#normalize(value, request.correlation_id, "submit");
+      void permit.catch((value: unknown) => {
+        submission.reject(promptStarted
+          ? this.#failure("SUBMISSION_UNKNOWN", request.correlation_id, "submit", false)
+          : this.#stoppedOrNormalized(value, scope, request.correlation_id, "submit"));
+      });
+      return await submission.promise;
     } finally {
       scope.close();
     }
   }
 
   async collect(untrusted: WorkflowCollectRequest, signal: AbortSignal): Promise<WorkflowExecutionResult> {
+    const correlationId = safeCorrelationId(untrusted);
     let request: WorkflowCollectRequest;
     try {
       request = workflowCollectRequestSchema.parse(untrusted);
       this.#owned(request);
     } catch {
-      throw this.#failure("CONFIG_INVALID", untrusted.correlation_id, "configure", false);
+      throw this.#failure("CONFIG_INVALID", correlationId, "configure", false);
     }
     const scope = this.#scope(signal, request.correlation_id);
+    const claim = this.#tasks.claim(request, "collect");
+    if (claim === undefined) {
+      scope.close();
+      throw this.#failure("CONFIG_INVALID", request.correlation_id, "configure", false);
+    }
+    let providerTerminal = false;
     try {
       const binding = this.#owned(request);
       if (this.#profile.endpoint.kind === "comfyui-local" && this.#profile.endpoint.progress === "websocket") {
@@ -186,15 +224,26 @@ export class ComfyUiWorkflowAdapter implements WorkflowExecutionPort {
         } catch (value) {
           this.#throwIfStopped(scope, request.correlation_id);
           const status = eventStatus(value);
-          if (status === "error") throw this.#failure("UPSTREAM_REJECTED", request.correlation_id, "poll", false);
-          if (status === "interrupted") throw this.#failure("CANCELLED", request.correlation_id, "cancel", false);
-          // Socket loss is not terminal; the exact prompt continues through history polling.
+          if (status === "error") {
+            providerTerminal = true;
+            throw this.#failure("UPSTREAM_REJECTED", request.correlation_id, "poll", false);
+          }
+          if (status === "interrupted") {
+            providerTerminal = true;
+            throw this.#failure("CANCELLED", request.correlation_id, "cancel", false);
+          }
+          if (!(value instanceof ComfyUiConnectionLostError)) {
+            providerTerminal = true;
+            throw value;
+          }
         }
       }
 
       const history = await this.#pollHistory(binding.external_task_ref, request.correlation_id, scope);
+      providerTerminal = true;
       const artifacts = await this.#materialize(history, request, scope.signal);
       this.#dependencies.bindings.complete(request);
+      this.#tasks.settle(claim);
       return workflowExecutionResultSchema.parse({
         adapter: ADAPTER,
         artifacts,
@@ -203,22 +252,38 @@ export class ComfyUiWorkflowAdapter implements WorkflowExecutionPort {
         task_id: request.task_id,
       });
     } catch (value) {
-      this.#throwIfStopped(scope, request.correlation_id);
-      throw this.#normalize(value, request.correlation_id, "poll");
+      const terminal = value instanceof ComfyUiTerminalError;
+      const error = terminal
+        ? value.error
+        : this.#stoppedOrNormalized(value, scope, request.correlation_id, "poll");
+      if (providerTerminal || terminal || isTerminalFailure(error)) {
+        this.#completeBestEffort(request);
+        this.#tasks.settle(claim);
+      } else {
+        this.#tasks.release(claim);
+      }
+      throw error;
     } finally {
       scope.close();
     }
   }
 
   async cancel(untrusted: WorkflowCancelRequest, signal: AbortSignal): Promise<void> {
+    const correlationId = safeCorrelationId(untrusted);
     let request: WorkflowCancelRequest;
     try {
       request = workflowCancelRequestSchema.parse(untrusted);
       this.#owned(request);
     } catch {
-      throw this.#failure("CONFIG_INVALID", untrusted.correlation_id, "configure", false);
+      throw this.#failure("CONFIG_INVALID", correlationId, "configure", false);
     }
     const scope = this.#scope(signal, request.correlation_id);
+    const claim = this.#tasks.claim(request, "cancel");
+    if (claim === undefined) {
+      scope.close();
+      throw this.#failure("CANCEL_UNSAFE", request.correlation_id, "cancel", false);
+    }
+    let mutationComplete = false;
     try {
       const queue = await this.#dependencies.transport.queue(scope.signal);
       if (
@@ -227,22 +292,33 @@ export class ComfyUiWorkflowAdapter implements WorkflowExecutionPort {
       ) throw this.#failure("CANCEL_UNSAFE", request.correlation_id, "cancel", false);
       if (queue.pending_prompt_ids.includes(request.external_task_ref)) {
         await this.#dependencies.transport.deletePending(request.external_task_ref, scope.signal);
+        mutationComplete = true;
         this.#dependencies.bindings.complete(request);
+        this.#tasks.settle(claim);
         return;
       }
       if (
         this.#profile.limits.concurrency === 1 &&
+        queue.pending_prompt_ids.length === 0 &&
         queue.running_prompt_ids.length === 1 &&
         queue.running_prompt_ids[0] === request.external_task_ref
       ) {
         await this.#dependencies.transport.interrupt(scope.signal);
+        mutationComplete = true;
         this.#dependencies.bindings.complete(request);
+        this.#tasks.settle(claim);
         return;
       }
       throw this.#failure("CANCEL_UNSAFE", request.correlation_id, "cancel", false);
     } catch (value) {
-      this.#throwIfStopped(scope, request.correlation_id);
-      throw this.#normalize(value, request.correlation_id, "cancel");
+      const error = this.#stoppedOrNormalized(value, scope, request.correlation_id, "cancel");
+      if (mutationComplete) {
+        this.#completeBestEffort(request);
+        this.#tasks.settle(claim);
+      } else {
+        this.#tasks.release(claim);
+      }
+      throw error;
     } finally {
       scope.close();
     }
@@ -307,8 +383,10 @@ export class ComfyUiWorkflowAdapter implements WorkflowExecutionPort {
       this.#throwIfStopped(scope, correlationId);
       if (history !== undefined && history.completed) {
         if (history.status === "success") return history;
-        if (history.status === "interrupted") throw this.#failure("CANCELLED", correlationId, "cancel", false);
-        throw this.#failure("UPSTREAM_REJECTED", correlationId, "poll", false);
+        if (history.status === "interrupted") {
+          throw new ComfyUiTerminalError(this.#failure("CANCELLED", correlationId, "cancel", false));
+        }
+        throw new ComfyUiTerminalError(this.#failure("UPSTREAM_REJECTED", correlationId, "poll", false));
       }
       await sleep(POLL_INTERVAL_MS, scope.signal, this.#dependencies.clock);
     }
@@ -422,6 +500,28 @@ export class ComfyUiWorkflowAdapter implements WorkflowExecutionPort {
     return this.#failure("UPSTREAM_UNAVAILABLE", correlationId, phase, true);
   }
 
+  #stoppedOrNormalized(
+    value: unknown,
+    scope: OperationScope,
+    correlationId: string,
+    phase: "cancel" | "poll" | "submit",
+  ): ProviderOperationError {
+    try {
+      this.#throwIfStopped(scope, correlationId);
+    } catch (stopped) {
+      return stopped as ProviderOperationError;
+    }
+    return this.#normalize(value, correlationId, phase);
+  }
+
+  #completeBestEffort(request: { readonly external_task_ref: string; readonly task_id: string }): void {
+    try {
+      this.#dependencies.bindings.complete(request);
+    } catch {
+      // The local terminal state still owns permit release exactly once.
+    }
+  }
+
   #failure(
     code: ProviderFailureCode,
     correlationId: string,
@@ -451,6 +551,63 @@ interface OperationScope {
   readonly signal: AbortSignal;
   readonly timedOut: () => boolean;
   close(): void;
+}
+
+class ComfyUiTerminalError extends Error {
+  readonly error: ProviderOperationError;
+
+  constructor(error: ProviderOperationError) {
+    super("ComfyUI workflow reached a terminal failure");
+    this.name = "ComfyUiTerminalError";
+    this.error = error;
+  }
+}
+
+interface Deferred<T> {
+  readonly promise: Promise<T>;
+  readonly reject: (reason: unknown) => void;
+  readonly resolve: (value: T) => void;
+}
+
+function deferred<T>(): Deferred<T> {
+  let settled = false;
+  let rejectPromise: ((reason: unknown) => void) | undefined;
+  let resolvePromise: ((value: T) => void) | undefined;
+  const promise = new Promise<T>((resolve, reject) => {
+    rejectPromise = reject;
+    resolvePromise = resolve;
+  });
+  return {
+    promise,
+    reject(reason) {
+      if (settled) return;
+      settled = true;
+      rejectPromise?.(reason);
+    },
+    resolve(value) {
+      if (settled) return;
+      settled = true;
+      resolvePromise?.(value);
+    },
+  };
+}
+
+function safeCorrelationId(value: unknown): string {
+  if (value === null || typeof value !== "object") return "correlation_00000000000000000000000000";
+  try {
+    const descriptor = Object.getOwnPropertyDescriptor(value, "correlation_id");
+    if (descriptor === undefined || !("value" in descriptor)) return "correlation_00000000000000000000000000";
+    const parsed = correlationIdSchema.safeParse(descriptor.value);
+    return parsed.success ? parsed.data : "correlation_00000000000000000000000000";
+  } catch {
+    return "correlation_00000000000000000000000000";
+  }
+}
+
+function isTerminalFailure(error: ProviderOperationError): boolean {
+  return !error.failure.retryable &&
+    error.failure.code !== "CANCELLED" &&
+    error.failure.code !== "CANCEL_UNSAFE";
 }
 
 function createOperationScope(

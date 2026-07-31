@@ -10,6 +10,7 @@ import { isLocalServiceCapability } from "@onepix/resources/node";
 import { Agent, FormData, WebSocket, request as undiciRequest } from "undici";
 
 import {
+  ComfyUiConnectionLostError,
   ComfyUiTransportEventError,
   type ComfyUiTransportPort,
 } from "../comfyui/adapter.js";
@@ -109,15 +110,27 @@ export class ComfyUiLocalTransport implements ComfyUiTransportPort {
     resource: ResolvedWorkflowResource,
     signal: AbortSignal,
   ): Promise<{ readonly name: string; readonly subfolder: string; readonly type: "input" }> {
-    const bytes = await consumeResource(resource, signal);
-    const form = new FormData();
-    form.append("image", new File([bytes], resource.filename, { type: resource.content_type }));
-    form.append("overwrite", "false");
-    form.append("type", "input");
-    const body = await this.#request("POST", "/upload/image", form, signal);
     try {
-      return Object.freeze(comfyUiUploadResponseSchema.parse(parseBoundedProviderJson(body)));
-    } catch {
+      const scope = createRequestScope(signal, this.#limits.total_timeout_ms);
+      try {
+        const bytes = await consumeResource(resource, scope.signal);
+        const form = new FormData();
+        form.append("image", new File([bytes], resource.filename, { type: resource.content_type }));
+        form.append("overwrite", "false");
+        form.append("type", "input");
+        const body = await this.#request("POST", "/upload/image", form, scope.signal);
+        try {
+          return Object.freeze(comfyUiUploadResponseSchema.parse(parseBoundedProviderJson(body)));
+        } catch {
+          throw upstreamRejected();
+        }
+      } catch (value) {
+        throw mapTransportError(value, scope);
+      } finally {
+        scope.close();
+      }
+    } catch (value) {
+      if (value instanceof ProviderOperationError) throw value;
       throw upstreamRejected();
     }
   }
@@ -189,8 +202,8 @@ export class ComfyUiLocalTransport implements ComfyUiTransportPort {
             ));
           }, () => finish(new UpstreamRejectedError()));
         });
-        socket.addEventListener("error", () => finish(new SocketLostError()));
-        socket.addEventListener("close", () => finish(new SocketLostError()));
+        socket.addEventListener("error", () => finish(new ComfyUiConnectionLostError()));
+        socket.addEventListener("close", () => finish(new ComfyUiConnectionLostError()));
         scope.signal.addEventListener("abort", onAbort, { once: true });
         if (scope.signal.aborted) onAbort();
       } catch (value) {
@@ -274,8 +287,13 @@ async function consumeResource(resource: ResolvedWorkflowResource, signal: Abort
   ) throw invalidConfiguration();
   const chunks: Uint8Array[] = [];
   let size = 0;
+  let iterator: AsyncIterator<Uint8Array> | undefined;
   try {
-    for await (const chunk of resource.stream) {
+    iterator = resource.stream[Symbol.asyncIterator]();
+    for (;;) {
+      const next = await iteratorNext(iterator, signal);
+      if (next.done) break;
+      const chunk = next.value;
       if (signal.aborted || !(chunk instanceof Uint8Array)) throw new RequestStoppedError();
       size += chunk.byteLength;
       if (size > resource.size || size > MAX_UPLOAD_BYTES) throw new UpstreamRejectedError();
@@ -285,9 +303,38 @@ async function consumeResource(resource: ResolvedWorkflowResource, signal: Abort
     if (signal.aborted) throw cancelled();
     if (value instanceof ProviderOperationError) throw value;
     throw upstreamRejected();
+  } finally {
+    if (iterator?.return !== undefined) {
+      try {
+        void Promise.resolve(iterator.return()).catch(() => undefined);
+      } catch {
+        // Iterator cleanup is best-effort after the transport outcome is fixed.
+      }
+    }
   }
   if (size !== resource.size) throw upstreamRejected();
   return new Uint8Array(Buffer.concat(chunks, size));
+}
+
+function iteratorNext<T>(iterator: AsyncIterator<T>, signal: AbortSignal): Promise<IteratorResult<T>> {
+  if (signal.aborted) return Promise.reject(new RequestStoppedError());
+  return new Promise((resolve, reject) => {
+    let settled = false;
+    const finish = (outcome: "resolve" | "reject", value: IteratorResult<T> | unknown) => {
+      if (settled) return;
+      settled = true;
+      signal.removeEventListener("abort", onAbort);
+      if (outcome === "resolve") resolve(value as IteratorResult<T>);
+      else reject(value);
+    };
+    const onAbort = () => finish("reject", new RequestStoppedError());
+    signal.addEventListener("abort", onAbort, { once: true });
+    void Promise.resolve().then(() => iterator.next()).then(
+      (value) => finish("resolve", value),
+      (value: unknown) => finish("reject", value),
+    );
+    if (signal.aborted) onAbort();
+  });
 }
 
 function validUploadFilename(value: string): boolean {
@@ -360,9 +407,10 @@ function createRequestScope(callerSignal: AbortSignal, timeoutMs: number): Reque
 
 function mapTransportError(value: unknown, scope: RequestScope): unknown {
   if (value instanceof ComfyUiTransportEventError) return value;
-  if (value instanceof ProviderOperationError) return value;
   if (scope.callerSignal.aborted) return cancelled();
   if (scope.timedOut()) return timeout();
+  if (value instanceof ComfyUiConnectionLostError) return value;
+  if (value instanceof ProviderOperationError) return value;
   if (value instanceof UpstreamRejectedError) return upstreamRejected();
   return networkUnavailable();
 }
@@ -405,5 +453,4 @@ function operationError(
 
 const ADAPTER = { id: "comfyui", version: "1.0.0" } as const;
 class RequestStoppedError extends Error {}
-class SocketLostError extends Error {}
 class UpstreamRejectedError extends Error {}

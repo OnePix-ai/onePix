@@ -1,4 +1,5 @@
 export {
+  ComfyUiConnectionLostError,
   ComfyUiTransportEventError,
   ComfyUiWorkflowAdapter,
   type ComfyUiAdapterDependencies,

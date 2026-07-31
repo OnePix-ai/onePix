@@ -14,6 +14,7 @@ import {
   type WorkflowSubmitRequest,
 } from "@onepix/model-ports";
 import {
+  ComfyUiConnectionLostError,
   ComfyUiWorkflowAdapter,
   ProviderConcurrencyRegistry,
   WorkflowTaskBindingStore,
@@ -146,17 +147,23 @@ class FakeTransport implements ComfyUiTransportPort {
   readonly prompts: Array<{ readonly client_id: string; readonly prompt: Record<string, unknown> }> = [];
   readonly uploaded: ResolvedWorkflowResource[] = [];
   historyResult: ComfyUiHistory | undefined = successfulHistory([OUTPUT]);
+  historyImplementation: ((promptId: string, signal: AbortSignal) => Promise<ComfyUiHistory | undefined>) | undefined;
+  promptId = PROMPT_ID;
   queueResult: ComfyUiQueueState = { pending_prompt_ids: [], running_prompt_ids: [] };
+  queueImplementation: ((signal: AbortSignal) => Promise<ComfyUiQueueState>) | undefined;
   submitImplementation: ((signal: AbortSignal) => Promise<{ readonly prompt_id: string }>) | undefined;
   waitImplementation: ((clientId: string, promptId: string, signal: AbortSignal) => Promise<"success">) | undefined;
+  historyCalls = 0;
   interruptCalls = 0;
+  queueCalls = 0;
 
   async deletePending(promptId: string, _signal: AbortSignal): Promise<void> {
     this.deleted.push(promptId);
   }
 
-  history(_promptId: string, _signal: AbortSignal): Promise<ComfyUiHistory | undefined> {
-    return Promise.resolve(this.historyResult);
+  history(promptId: string, signal: AbortSignal): Promise<ComfyUiHistory | undefined> {
+    this.historyCalls += 1;
+    return this.historyImplementation?.(promptId, signal) ?? Promise.resolve(this.historyResult);
   }
 
   interrupt(_signal: AbortSignal): Promise<void> {
@@ -164,8 +171,9 @@ class FakeTransport implements ComfyUiTransportPort {
     return Promise.resolve();
   }
 
-  queue(_signal: AbortSignal): Promise<ComfyUiQueueState> {
-    return Promise.resolve(this.queueResult);
+  queue(signal: AbortSignal): Promise<ComfyUiQueueState> {
+    this.queueCalls += 1;
+    return this.queueImplementation?.(signal) ?? Promise.resolve(this.queueResult);
   }
 
   submit(
@@ -174,7 +182,7 @@ class FakeTransport implements ComfyUiTransportPort {
     signal: AbortSignal,
   ): Promise<{ readonly prompt_id: string }> {
     this.prompts.push({ client_id: clientId, prompt });
-    return this.submitImplementation?.(signal) ?? Promise.resolve({ prompt_id: PROMPT_ID });
+    return this.submitImplementation?.(signal) ?? Promise.resolve({ prompt_id: this.promptId });
   }
 
   upload(resource: ResolvedWorkflowResource, _signal: AbortSignal): Promise<{ readonly name: string; readonly subfolder: string; readonly type: "input" }> {
@@ -256,6 +264,7 @@ function adapterFor(
     readonly bindings?: WorkflowTaskBindingStore;
     readonly bundle?: ComfyUiWorkflowBundle;
     readonly concurrency?: ProviderConcurrencyRegistry;
+    readonly resolveResource?: () => Promise<ResolvedWorkflowResource>;
   } = {},
 ): { readonly adapter: ComfyUiWorkflowAdapter; readonly clock: TestClock; readonly bindings: WorkflowTaskBindingStore } {
   const clock = options.clock ?? new TestClock();
@@ -270,7 +279,7 @@ function adapterFor(
         materialize: options.materialize ?? (() => Promise.resolve(ARTIFACT)),
       },
       resources: {
-        resolve: vi.fn(() => Promise.resolve(resource())),
+        resolve: vi.fn(options.resolveResource ?? (() => Promise.resolve(resource()))),
       },
       snapshot_id: SNAPSHOT_ID,
       transport,
@@ -491,13 +500,39 @@ describe("ComfyUI workflow adapter", () => {
       },
     } satisfies SafeProviderProfile;
     const transport = new FakeTransport();
-    transport.waitImplementation = () => Promise.reject(new Error("socket lost"));
+    transport.waitImplementation = () => Promise.reject(new ComfyUiConnectionLostError());
     const adapter = await submittedAdapter(transport, { profile });
 
     await expect(adapter.collect(collectRequest(), new AbortController().signal)).resolves.toMatchObject({
       artifacts: [ARTIFACT],
     });
     expect(transport.prompts).toHaveLength(1);
+  });
+
+  it("does not fall back to history for malformed or oversized WebSocket failures", async () => {
+    const profile = {
+      ...PROFILE,
+      endpoint: {
+        kind: "comfyui-local",
+        origin: PROFILE.endpoint.origin,
+        progress: "websocket",
+        proxy: null,
+      },
+    } satisfies SafeProviderProfile;
+    const transport = new FakeTransport();
+    transport.waitImplementation = () => Promise.reject(new ProviderOperationError({
+      adapter: ADAPTER,
+      code: "UPSTREAM_REJECTED",
+      correlation_id: "correlation_00000000000000000000000000",
+      detail: "ComfyUI local transport failed",
+      phase: "decode",
+      provider_id: "comfyui.local",
+      retryable: false,
+    }));
+    const adapter = await submittedAdapter(transport, { profile });
+
+    await expectFailure(adapter.collect(collectRequest(), new AbortController().signal), "UPSTREAM_REJECTED");
+    expect(transport.historyCalls).toBe(0);
   });
 
   it("rejects unowned tasks, unbound output nodes, unsafe filenames, and excess outputs", async () => {
@@ -543,6 +578,50 @@ describe("ComfyUI workflow adapter", () => {
     expect(transport.interruptCalls).toBe(1);
   });
 
+  it("atomically claims duplicate cancellation so only one queue mutation can run", async () => {
+    let releaseQueue: ((value: ComfyUiQueueState) => void) | undefined;
+    const transport = new FakeTransport();
+    transport.queueResult = { pending_prompt_ids: [PROMPT_ID], running_prompt_ids: [] };
+    transport.queueImplementation = () => transport.queueCalls === 1
+      ? new Promise((resolve) => { releaseQueue = resolve; })
+      : Promise.resolve(transport.queueResult);
+    const adapter = await submittedAdapter(transport);
+
+    const first = adapter.cancel(cancelRequest(), new AbortController().signal);
+    await vi.waitFor(() => expect(transport.queueCalls).toBe(1));
+    const second = adapter.cancel(cancelRequest(), new AbortController().signal);
+    const secondOutcome = await second.then(() => undefined, (reason: unknown) => reason);
+    releaseQueue?.(transport.queueResult);
+    const firstOutcome = await first.then(() => undefined, (reason: unknown) => reason);
+
+    expect(secondOutcome).toBeInstanceOf(ProviderOperationError);
+    expect(secondOutcome).toMatchObject({ failure: { code: "CANCEL_UNSAFE" } });
+    expect(firstOutcome).toBeUndefined();
+    expect(transport.queueCalls).toBe(1);
+    expect(transport.deleted).toEqual([PROMPT_ID]);
+  });
+
+  it("prevents cancel from mutating while collect owns the terminal claim", async () => {
+    let releaseHistory: ((value: ComfyUiHistory) => void) | undefined;
+    const transport = new FakeTransport();
+    transport.queueResult = { pending_prompt_ids: [PROMPT_ID], running_prompt_ids: [] };
+    transport.historyImplementation = () => new Promise((resolve) => { releaseHistory = resolve; });
+    const adapter = await submittedAdapter(transport);
+
+    const collecting = adapter.collect(collectRequest(), new AbortController().signal);
+    await vi.waitFor(() => expect(transport.historyCalls).toBe(1));
+    const cancelOutcome = await adapter.cancel(cancelRequest(), new AbortController().signal)
+      .then(() => undefined, (reason: unknown) => reason);
+    releaseHistory?.(successfulHistory([OUTPUT]));
+    const collectOutcome = await collecting.then(() => undefined, (reason: unknown) => reason);
+
+    expect(cancelOutcome).toBeInstanceOf(ProviderOperationError);
+    expect(cancelOutcome).toMatchObject({ failure: { code: "CANCEL_UNSAFE" } });
+    expect(collectOutcome).toBeUndefined();
+    expect(transport.queueCalls).toBe(0);
+    expect(transport.deleted).toEqual([]);
+  });
+
   it("returns CANCEL_UNSAFE without a mutation when interrupt ownership is not provable", async () => {
     const cases: Array<{ readonly profile: SafeProviderProfile; readonly queue: ComfyUiQueueState }> = [
       {
@@ -563,6 +642,10 @@ describe("ComfyUI workflow adapter", () => {
       {
         profile: PROFILE,
         queue: { pending_prompt_ids: [PROMPT_ID], running_prompt_ids: [PROMPT_ID] },
+      },
+      {
+        profile: PROFILE,
+        queue: { pending_prompt_ids: ["other_prompt"], running_prompt_ids: [PROMPT_ID] },
       },
     ];
 
@@ -605,19 +688,79 @@ describe("ComfyUI workflow adapter", () => {
     const timeoutAdapter = adapterFor(transportFor(server), { profile }).adapter;
     await expectFailure(
       timeoutAdapter.submit(submitRequest(), new AbortController().signal),
-      "TIMEOUT",
+      "SUBMISSION_UNKNOWN",
     );
   });
 
-  it("serializes submissions through the shared profile workflow concurrency key", async () => {
+  it("returns non-retryable SUBMISSION_UNKNOWN when abort arrives after POST /prompt starts", async () => {
+    let enteredSubmit: (() => void) | undefined;
+    const entered = new Promise<void>((resolve) => { enteredSubmit = resolve; });
+    const transport = new FakeTransport();
+    transport.submitImplementation = (signal) => new Promise((_resolve, reject) => {
+      enteredSubmit?.();
+      const stop = () => reject(new Error("ambiguous abort token=secret"));
+      signal.addEventListener("abort", stop, { once: true });
+      if (signal.aborted) stop();
+    });
+    const controller = new AbortController();
+    const submission = adapterFor(transport).adapter.submit(submitRequest(), controller.signal);
+    await entered;
+
+    controller.abort();
+
+    const failure = await expectFailure(submission, "SUBMISSION_UNKNOWN");
+    expect(failure.failure.retryable).toBe(false);
+    expect(transport.prompts).toHaveLength(1);
+  });
+
+  it("returns SUBMISSION_UNKNOWN for a malformed response after exactly one prompt POST", async () => {
+    const transport = new FakeTransport();
+    transport.submitImplementation = () => Promise.resolve({ prompt_id: "invalid/prompt" });
+
+    const failure = await expectFailure(
+      adapterFor(transport).adapter.submit(submitRequest(), new AbortController().signal),
+      "SUBMISSION_UNKNOWN",
+    );
+
+    expect(failure.failure.retryable).toBe(false);
+    expect(transport.prompts).toHaveLength(1);
+  });
+
+  it("normalizes null and malformed runtime requests with a safe correlation fallback", async () => {
+    const transport = new FakeTransport();
+    const adapter = adapterFor(transport).adapter;
+    const operations = [
+      adapter.submit(null as never, new AbortController().signal),
+      adapter.collect(undefined as never, new AbortController().signal),
+      adapter.cancel({ correlation_id: "token=secret /private/path" } as never, new AbortController().signal),
+    ];
+
+    for (const operation of operations) {
+      const failure = await expectFailure(operation, "CONFIG_INVALID");
+      expect(failure.failure).toMatchObject({
+        correlation_id: "correlation_00000000000000000000000000",
+        detail: "ComfyUI workflow operation failed",
+      });
+      expect(JSON.stringify(failure.failure)).not.toContain("secret");
+      expect(JSON.stringify(failure.failure)).not.toContain("private");
+    }
+    expect(transport.prompts).toHaveLength(0);
+  });
+
+  it("holds workflow concurrency until terminal collection releases it", async () => {
     let releaseFirst: ((value: { readonly prompt_id: string }) => void) | undefined;
     const first = new FakeTransport();
     first.submitImplementation = () => new Promise((resolve) => { releaseFirst = resolve; });
     const second = new FakeTransport();
+    second.promptId = "prompt_02";
+    const third = new FakeTransport();
+    third.promptId = "prompt_03";
     const clock = new TestClock();
     const concurrency = new ProviderConcurrencyRegistry(clock);
-    const firstAdapter = adapterFor(first, { clock, concurrency }).adapter;
-    const secondAdapter = adapterFor(second, { clock, concurrency }).adapter;
+    const bindings = new WorkflowTaskBindingStore();
+    const firstAdapter = adapterFor(first, { bindings, clock, concurrency }).adapter;
+    const secondAdapter = adapterFor(second, { bindings, clock, concurrency }).adapter;
+    const thirdAdapter = adapterFor(third, { bindings, clock, concurrency }).adapter;
 
     const pendingFirst = firstAdapter.submit(submitRequest(), new AbortController().signal);
     await vi.waitFor(() => expect(first.prompts).toHaveLength(1));
@@ -626,7 +769,37 @@ describe("ComfyUI workflow adapter", () => {
     expect(second.prompts).toHaveLength(0);
     releaseFirst?.({ prompt_id: PROMPT_ID });
     await pendingFirst;
-    await expect(pendingSecond).resolves.toMatchObject({ external_task_ref: PROMPT_ID });
+    await Promise.resolve();
+    expect(second.prompts).toHaveLength(0);
+    await firstAdapter.collect(collectRequest(), new AbortController().signal);
+    await expect(pendingSecond).resolves.toMatchObject({ external_task_ref: "prompt_02" });
+    expect(second.prompts).toHaveLength(1);
+    const pendingThird = thirdAdapter.submit(submitRequest(), new AbortController().signal);
+    await expectFailure(firstAdapter.cancel(cancelRequest(), new AbortController().signal), "CONFIG_INVALID");
+    await Promise.resolve();
+    expect(third.prompts).toHaveLength(0);
+    await secondAdapter.collect(collectRequest({ external_task_ref: "prompt_02" }), new AbortController().signal);
+    await expect(pendingThird).resolves.toMatchObject({ external_task_ref: "prompt_03" });
+    expect(third.prompts).toHaveLength(1);
+  });
+
+  it("releases owned capacity after a terminal collect failure", async () => {
+    const first = new FakeTransport();
+    first.historyResult = successfulHistory([{ ...OUTPUT, filename: "invalid.txt" }]);
+    const second = new FakeTransport();
+    second.promptId = "prompt_02";
+    const clock = new TestClock();
+    const concurrency = new ProviderConcurrencyRegistry(clock);
+    const bindings = new WorkflowTaskBindingStore();
+    const firstAdapter = adapterFor(first, { bindings, clock, concurrency }).adapter;
+    const secondAdapter = adapterFor(second, { bindings, clock, concurrency }).adapter;
+
+    await firstAdapter.submit(submitRequest(), new AbortController().signal);
+    const pendingSecond = secondAdapter.submit(submitRequest(), new AbortController().signal);
+    await Promise.resolve();
+    expect(second.prompts).toHaveLength(0);
+    await expectFailure(firstAdapter.collect(collectRequest(), new AbortController().signal), "OUTPUT_INVALID");
+    await expect(pendingSecond).resolves.toMatchObject({ external_task_ref: "prompt_02" });
     expect(second.prompts).toHaveLength(1);
   });
 
@@ -668,6 +841,80 @@ describe("ComfyUI workflow adapter", () => {
 });
 
 describe("ComfyUI exact-loopback transport", () => {
+  it("aborts stalled resource iteration, calls return, and never reaches upload or prompt", async () => {
+    const server = await startProviderFixtureServer({
+      routes: [{ method: "POST", path: "/upload/image", responses: [{ json: { name: "unused.png", subfolder: "", type: "input" }, status: 200 }] }],
+    });
+    servers.push(server);
+    let enteredNext: (() => void) | undefined;
+    const entered = new Promise<void>((resolve) => { enteredNext = resolve; });
+    const returned = vi.fn(() => Promise.resolve({ done: true as const, value: undefined }));
+    const stalled: ResolvedWorkflowResource = {
+      content_type: "image/png",
+      filename: "stalled.png",
+      size: 4,
+      stream: {
+        [Symbol.asyncIterator]() {
+          return {
+            next: () => {
+              enteredNext?.();
+              return new Promise<IteratorResult<Uint8Array>>(() => undefined);
+            },
+            return: returned,
+          };
+        },
+      },
+    };
+    const controller = new AbortController();
+    const upload = transportFor(server).upload(stalled, controller.signal);
+    await entered;
+
+    controller.abort();
+
+    await expectFailure(upload, "CANCELLED");
+    expect(returned).toHaveBeenCalledTimes(1);
+    expect(server.requests()).toEqual([]);
+  }, 1_000);
+
+  it("applies the workflow deadline while a resource iterator next call is stalled", async () => {
+    const server = await startProviderFixtureServer({
+      routes: [{ method: "POST", path: "/upload/image", responses: [{ json: { name: "unused.png", subfolder: "", type: "input" }, status: 200 }] }],
+    });
+    servers.push(server);
+    const returned = vi.fn(() => Promise.resolve({ done: true as const, value: undefined }));
+    const stalled: ResolvedWorkflowResource = {
+      content_type: "image/png",
+      filename: "stalled.png",
+      size: 4,
+      stream: {
+        [Symbol.asyncIterator]() {
+          return {
+            next: () => new Promise<IteratorResult<Uint8Array>>(() => undefined),
+            return: returned,
+          };
+        },
+      },
+    };
+    const profile = {
+      ...PROFILE,
+      endpoint: { ...PROFILE.endpoint, origin: server.origin },
+      limits: { ...PROFILE.limits, total_timeout_ms: 25 },
+    } satisfies SafeProviderProfile;
+    const transport = new ComfyUiLocalTransport({
+      capability: capabilityFor(server.origin),
+      limits: profile.limits,
+      origin: server.origin,
+    });
+    const adapter = adapterFor(transport, {
+      profile,
+      resolveResource: () => Promise.resolve(stalled),
+    }).adapter;
+
+    await expectFailure(adapter.submit(submitRequest(), new AbortController().signal), "TIMEOUT");
+    expect(returned).toHaveBeenCalledTimes(1);
+    expect(server.requests()).toEqual([]);
+  }, 1_000);
+
   it("posts exactly once to /prompt and reads only the bound prompt history", async () => {
     const server = await startProviderFixtureServer({
       routes: [
