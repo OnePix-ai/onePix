@@ -70,13 +70,19 @@ export async function consumeResource(
     if (bytes !== resource.size) throw failure("CONFIG_INVALID", "configure", false, correlationId);
     return new Uint8Array(Buffer.concat(chunks, bytes));
   } finally {
-    if (!complete && iterator.return !== undefined) {
-      try {
-        await iterator.return();
-      } catch {
-        // Preserve the operation failure that caused cleanup.
-      }
-    }
+    if (!complete) closeIteratorBestEffort(iterator);
+  }
+}
+
+function closeIteratorBestEffort(iterator: AsyncIterator<Uint8Array>): void {
+  if (iterator.return === undefined) return;
+  try {
+    void Promise.resolve(iterator.return()).then(
+      () => undefined,
+      () => undefined,
+    );
+  } catch {
+    // Preserve the operation failure that caused cleanup.
   }
 }
 

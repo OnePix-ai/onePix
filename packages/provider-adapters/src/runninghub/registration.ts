@@ -11,9 +11,18 @@ import type {
   ProviderAdapterRegistration,
 } from "../core/registry.js";
 import {
+  compiledRunningHubWorkflowSourceSchema,
+  type CompiledRunningHubWorkflowSource,
+} from "../workflow/contracts.js";
+import {
   RunningHubWorkflowAdapter,
   type RunningHubAdapterDependencies,
 } from "./adapter.js";
+import {
+  runningHubMappingDigest,
+  runningHubProviderDigest,
+  runningHubSourceWorkflowDigest,
+} from "./mapping.js";
 import {
   runningHubWorkflowBundleSchema,
   type RunningHubWorkflowBundle,
@@ -23,7 +32,7 @@ const ADAPTER = { id: "runninghub", version: "1.0.0" } as const;
 
 export type RunningHubRegistrationDependencies = Omit<
   RunningHubAdapterDependencies,
-  "concurrency" | "snapshot_id"
+  "concurrency" | "http" | "snapshot_id"
 >;
 
 export interface RunningHubRegistration extends ProviderAdapterRegistration {
@@ -33,10 +42,12 @@ export interface RunningHubRegistration extends ProviderAdapterRegistration {
 export function createRunningHubRegistration(
   profile: SafeProviderProfile,
   bundles: readonly RunningHubWorkflowBundle[],
+  sources: readonly CompiledRunningHubWorkflowSource[],
   dependencies: RunningHubRegistrationDependencies,
 ): RunningHubRegistration {
   const pinnedProfile = pinProfile(profile);
-  const pinnedBundles = pinBundles(bundles, pinnedProfile);
+  const pinnedSources = pinSources(sources);
+  const pinnedBundles = pinBundles(bundles, pinnedProfile, pinnedSources);
   const profileJson = canonicalProviderJson(pinnedProfile);
 
   return Object.freeze({
@@ -74,6 +85,21 @@ export function createRunningHubRegistration(
   });
 }
 
+function pinSources(
+  sources: readonly CompiledRunningHubWorkflowSource[],
+): readonly CompiledRunningHubWorkflowSource[] {
+  try {
+    const pinned = sources.map((source) => freezeValue(
+      compiledRunningHubWorkflowSourceSchema.parse(source),
+    ) as CompiledRunningHubWorkflowSource);
+    const keys = new Set(pinned.map(({ workflow_id }) => workflow_id));
+    if (pinned.length === 0 || keys.size !== pinned.length) throw invalidRegistration();
+    return Object.freeze(pinned);
+  } catch {
+    throw invalidRegistration();
+  }
+}
+
 function pinProfile(profile: SafeProviderProfile): SafeProviderProfile {
   try {
     const parsed = safeProviderProfileSchema.parse(profile) as SafeProviderProfile;
@@ -100,21 +126,34 @@ function pinProfile(profile: SafeProviderProfile): SafeProviderProfile {
 function pinBundles(
   bundles: readonly RunningHubWorkflowBundle[],
   profile: SafeProviderProfile,
+  sources: readonly CompiledRunningHubWorkflowSource[],
 ): readonly RunningHubWorkflowBundle[] {
   try {
+    const providerDigest = runningHubProviderDigest(profile);
     const pinned = bundles.map((bundle) => {
       const parsed = runningHubWorkflowBundleSchema.parse(bundle) as RunningHubWorkflowBundle;
+      const source = sources.find(({ workflow_id }) => workflow_id === parsed.descriptor.workflow_id);
       if (
+        source === undefined ||
         parsed.descriptor.adapter.id !== ADAPTER.id ||
         parsed.descriptor.adapter.version !== ADAPTER.version ||
         parsed.descriptor.provider_id !== profile.provider_id ||
         parsed.descriptor.supports_cancel ||
-        !profile.models.some(({ model_id }) => model_id === parsed.descriptor.model_id)
+        !profile.models.some(({ model_id }) => model_id === parsed.descriptor.model_id) ||
+        parsed.provider_digest !== providerDigest ||
+        parsed.remote_workflow_ref !== source.source.workflow_id ||
+        parsed.source_sha256 !== source.source_sha256 ||
+        parsed.source_workflow_digest !== runningHubSourceWorkflowDigest(source) ||
+        parsed.descriptor.digest !== runningHubMappingDigest(parsed)
       ) throw invalidRegistration();
       return freezeValue(parsed) as RunningHubWorkflowBundle;
     });
     const keys = new Set(pinned.map(({ descriptor }) => descriptor.workflow_id));
-    if (pinned.length === 0 || keys.size !== pinned.length) throw invalidRegistration();
+    if (
+      pinned.length === 0 ||
+      pinned.length !== sources.length ||
+      keys.size !== pinned.length
+    ) throw invalidRegistration();
     return Object.freeze(pinned);
   } catch {
     throw invalidRegistration();

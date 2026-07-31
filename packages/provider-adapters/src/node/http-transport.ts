@@ -162,6 +162,7 @@ export class ProviderHttpTransport {
         if (response.statusCode >= 300 && response.statusCode < 400) {
           await consumeBounded(response.body);
           if (
+            input.operation === "non-idempotent-submit" ||
             (response.statusCode !== 307 && response.statusCode !== 308) ||
             redirectCount >= MAX_PROVIDER_REDIRECTS ||
             !isAuthorizedProviderRedirect(

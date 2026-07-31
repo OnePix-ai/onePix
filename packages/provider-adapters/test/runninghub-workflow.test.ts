@@ -194,6 +194,66 @@ function prompt(options: {
   });
 }
 
+const BUNDLE_TAMPERS: readonly {
+  readonly apply: (bundle: RunningHubWorkflowBundle) => RunningHubWorkflowBundle;
+  readonly label: string;
+}[] = [
+  {
+    apply: (bundle) => ({ ...bundle, remote_workflow_ref: "1910246754753896451" }),
+    label: "remote workflow reference",
+  },
+  {
+    apply: (bundle) => ({
+      ...bundle,
+      inputs: bundle.inputs.map((input, index) => index === 0 ? { ...input, node_id: "99" } : input),
+    }),
+    label: "input node binding",
+  },
+  {
+    apply: (bundle) => ({
+      ...bundle,
+      outputs: bundle.outputs.map((output, index) => index === 0 ? { ...output, node_id: "99" } : output),
+    }),
+    label: "output mapping",
+  },
+  {
+    apply: (bundle) => ({ ...bundle, provider_digest: "d".repeat(64) }),
+    label: "provider binding",
+  },
+  {
+    apply: (bundle) => ({ ...bundle, source_sha256: "d".repeat(64) }),
+    label: "source hash binding",
+  },
+  {
+    apply: (bundle) => ({ ...bundle, source_workflow_digest: "d".repeat(64) }),
+    label: "source workflow digest binding",
+  },
+  {
+    apply: (bundle) => ({
+      ...bundle,
+      descriptor: {
+        ...bundle.descriptor,
+        parameter_schema: { properties: { injected: { type: "string" } }, type: "object" },
+      },
+    }),
+    label: "parameter mapping",
+  },
+  {
+    apply: (bundle) => ({
+      ...bundle,
+      descriptor: { ...bundle.descriptor, capabilities: ["video"] },
+    }),
+    label: "capability mapping",
+  },
+  {
+    apply: (bundle) => ({
+      ...bundle,
+      descriptor: { ...bundle.descriptor, workflow_id: "tampered-workflow" },
+    }),
+    label: "local workflow identity",
+  },
+];
+
 async function refreshedBundle(
   http: FakeHttp,
   options: Parameters<typeof prompt>[0] = {},
@@ -292,6 +352,16 @@ async function adapterFor(
     bindings,
     bundle,
     clock,
+  };
+}
+
+function registrationDependencies() {
+  const clock = new TestClock();
+  return {
+    bindings: new WorkflowTaskBindingStore(),
+    clock,
+    materializer: { materialize: () => Promise.resolve(ARTIFACT) },
+    resources: { resolve: () => Promise.resolve(resource()) },
   };
 }
 
@@ -577,6 +647,56 @@ describe("RunningHub workflow execution", () => {
     expect(http.requests.filter(({ path }) => path === "/task/openapi/create")).toHaveLength(1);
   });
 
+  it.each([307, 308])("maps create redirect $status to SUBMISSION_UNKNOWN after one executor call", async (status) => {
+    const { withProviderHttpTransportRequestExecutor } = await import(
+      "../src/internal/provider-http-transport-test-seam.js"
+    );
+    const metadataHttp = new FakeHttp();
+    const bundle = await refreshedBundle(metadataHttp, { includeResource: false });
+    let executorCalls = 0;
+    const lease: CredentialLease = {
+      async use(consumer) {
+        const secret = new TextEncoder().encode("redirect-secret");
+        try {
+          return await consumer(secret);
+        } finally {
+          secret.fill(0);
+        }
+      },
+    };
+    const transport = new ProviderHttpTransport(withProviderHttpTransportRequestExecutor({
+      credentialResolver: { resolve: async () => lease },
+      endpointPolicy: new ProviderEndpointPolicy({
+        lookup: async () => [{ address: "93.184.216.34", family: 4 }],
+      }),
+    }, async () => {
+      executorCalls += 1;
+      return {
+        body: (async function* () {})(),
+        headers: { location: "/task/openapi/create" },
+        statusCode: status,
+      } as never;
+    }));
+    const clock = new TestClock();
+    const adapter = new RunningHubWorkflowAdapter(PROFILE, MODEL, bundle, {
+      bindings: new WorkflowTaskBindingStore(),
+      clock,
+      concurrency: new ProviderConcurrencyRegistry(clock),
+      http: transport,
+      materializer: { materialize: () => Promise.resolve(ARTIFACT) },
+      resources: { resolve: () => Promise.resolve(resource()) },
+      snapshot_id: SNAPSHOT_ID,
+    });
+
+    const failure = await expectFailure(adapter.submit(
+      submitRequest({ resources: [] }),
+      new AbortController().signal,
+    ), "SUBMISSION_UNKNOWN");
+
+    expect(failure.failure.retryable).toBe(false);
+    expect(executorCalls).toBe(1);
+  });
+
   it("submits exactly once and maps transmitted failures or malformed success to non-retryable SUBMISSION_UNKNOWN", async () => {
     for (const outcome of [
       new Error("disconnect bearer secret /private/path"),
@@ -658,23 +778,72 @@ describe("RunningHub workflow execution", () => {
       jsonResponse({ code: 0, data: { taskId: REMOTE_TASK_ID }, msg: "success" }),
       jsonResponse({ code: 0, data: [{ fileType: "png", fileUrl: "https://evil.example/output.png?token=secret" }], msg: "success" }),
     );
+    const dependencyError = new ProviderOperationError({
+      adapter: { id: "materializer-adapter", version: "1.0.0" },
+      code: "DOWNLOAD_FAILED",
+      correlation_id: "correlation_01j00000000000000000000001",
+      detail: "materializer-sensitive-marker evil.example private-file-name",
+      model_id: "materializer-private-model",
+      phase: "download",
+      provider_id: "materializer-provider",
+      retryable: true,
+    });
     const { adapter } = await adapterFor(http, {
       bundle,
-      materialize: () => Promise.reject(new ProviderOperationError({
-        adapter: ADAPTER,
-        code: "DOWNLOAD_FAILED",
-        correlation_id: CORRELATION_ID,
-        detail: "RunningHub output download failed",
-        phase: "download",
-        provider_id: "runninghub",
-        retryable: false,
-      })),
+      materialize: () => Promise.reject(dependencyError),
     });
     await adapter.submit(submitRequest({ resources: [] }), new AbortController().signal);
 
     const failure = await expectFailure(adapter.collect(collectRequest(), new AbortController().signal), "DOWNLOAD_FAILED");
+    expect(failure).not.toBe(dependencyError);
+    expect(failure.failure).toMatchObject({
+      adapter: ADAPTER,
+      correlation_id: CORRELATION_ID,
+      detail: "RunningHub workflow operation failed",
+      model_id: MODEL.model_id,
+      phase: "download",
+      provider_id: "runninghub",
+      retryable: true,
+    });
     expect(JSON.stringify(failure.failure)).not.toContain("evil.example");
-    expect(JSON.stringify(failure.failure)).not.toContain("secret");
+    expect(JSON.stringify(failure.failure)).not.toContain("materializer-sensitive-marker");
+    expect(JSON.stringify(failure.failure)).not.toContain("materializer-private-model");
+  });
+
+  it("downgrades a non-allowlisted materializer failure tuple to a redacted download failure", async () => {
+    const http = new FakeHttp();
+    const bundle = await refreshedBundle(http, { includeResource: false });
+    http.responses.push(
+      jsonResponse({ code: 0, data: { taskId: REMOTE_TASK_ID }, msg: "success" }),
+      jsonResponse({ code: 0, data: [{ fileType: "png", fileUrl: "https://signed.example/output.png" }], msg: "success" }),
+    );
+    const dependencyError = new ProviderOperationError({
+      adapter: { id: "materializer-adapter", version: "1.0.0" },
+      code: "AUTHENTICATION_FAILED",
+      correlation_id: "correlation_01j00000000000000000000001",
+      detail: "materializer-sensitive-marker",
+      phase: "submit",
+      provider_id: "materializer-provider",
+      retryable: true,
+    });
+    const { adapter } = await adapterFor(http, {
+      bundle,
+      materialize: () => Promise.reject(dependencyError),
+    });
+    await adapter.submit(submitRequest({ resources: [] }), new AbortController().signal);
+
+    const failure = await expectFailure(adapter.collect(collectRequest(), new AbortController().signal), "DOWNLOAD_FAILED");
+    expect(failure).not.toBe(dependencyError);
+    expect(failure.failure).toMatchObject({
+      adapter: ADAPTER,
+      correlation_id: CORRELATION_ID,
+      detail: "RunningHub workflow operation failed",
+      model_id: MODEL.model_id,
+      phase: "download",
+      provider_id: "runninghub",
+      retryable: false,
+    });
+    expect(JSON.stringify(failure.failure)).not.toContain("materializer-sensitive-marker");
   });
 
   it("bounds output polling by the workflow deadline", async () => {
@@ -768,6 +937,61 @@ describe("RunningHub workflow execution", () => {
     await expect(retry).resolves.toMatchObject({ task_id: TASK_ID });
   });
 
+  it("releases a reconciliation claim when blocked semaphore acquisition is aborted", async () => {
+    const http = new FakeHttp();
+    const bundle = await refreshedBundle(http, { includeResource: false });
+    const clock = new TestClock();
+    const concurrency = new ProviderConcurrencyRegistry(clock);
+    const bindings = new WorkflowTaskBindingStore();
+    const secondExternalTaskRef = "1910246754753896451";
+    bindings.bind({
+      adapter: ADAPTER,
+      external_task_ref: secondExternalTaskRef,
+      snapshot_id: SNAPSHOT_ID,
+      submitted_at: new Date(clock.now()).toISOString(),
+      task_id: OTHER_TASK_ID,
+      workflow_digest: bundle.descriptor.digest,
+    });
+    http.responses.push(
+      jsonResponse({ code: 0, data: { taskId: REMOTE_TASK_ID }, msg: "success" }),
+      jsonResponse({ code: 0, data: [{ fileType: "png", fileUrl: "https://signed.example/first.png" }], msg: "success" }),
+      jsonResponse({ code: 0, data: [{ fileType: "png", fileUrl: "https://signed.example/second.png" }], msg: "success" }),
+    );
+    const first = await adapterFor(http, {
+      bindings,
+      bundle,
+      clock,
+      concurrency,
+      materialize: (input) => Promise.resolve({ ...ARTIFACT, task_id: input.task_id }),
+    });
+    const second = await adapterFor(http, {
+      bindings,
+      bundle,
+      clock,
+      concurrency,
+      materialize: (input) => Promise.resolve({ ...ARTIFACT, task_id: input.task_id }),
+    });
+    await first.adapter.submit(submitRequest({ resources: [] }), new AbortController().signal);
+    const controller = new AbortController();
+    const blocked = second.adapter.collect(collectRequest({
+      external_task_ref: secondExternalTaskRef,
+      task_id: OTHER_TASK_ID,
+    }), controller.signal);
+    await Promise.resolve();
+
+    controller.abort();
+
+    await expectFailure(blocked, "CANCELLED");
+    await first.adapter.collect(collectRequest(), new AbortController().signal);
+    await expect(second.adapter.collect(collectRequest({
+      external_task_ref: secondExternalTaskRef,
+      task_id: OTHER_TASK_ID,
+    }), new AbortController().signal)).resolves.toMatchObject({
+      external_task_ref: secondExternalTaskRef,
+      task_id: OTHER_TASK_ID,
+    });
+  });
+
   it("rejects stale or forged mapping ownership before network I/O", async () => {
     const http = new FakeHttp();
     const bundle = await refreshedBundle(http);
@@ -834,6 +1058,76 @@ describe("RunningHub workflow execution", () => {
     expect(http.requests.filter(({ path }) => path === "/task/openapi/create")).toHaveLength(0);
   });
 
+  it("does not await stalled iterator cleanup or retain the provider permit", async () => {
+    const http = new FakeHttp();
+    const bundle = await refreshedBundle(http);
+    const clock = new TestClock();
+    const concurrency = new ProviderConcurrencyRegistry(clock);
+    const bindings = new WorkflowTaskBindingStore();
+    let enteredNext: (() => void) | undefined;
+    const entered = new Promise<void>((resolve) => { enteredNext = resolve; });
+    const returned = vi.fn(() => new Promise<IteratorResult<Uint8Array>>(() => undefined));
+    const stalled: ResolvedWorkflowResource = {
+      content_type: "image/png",
+      filename: "stalled.png",
+      size: 4,
+      stream: {
+        [Symbol.asyncIterator]() {
+          return {
+            next: () => {
+              enteredNext?.();
+              return new Promise<IteratorResult<Uint8Array>>(() => undefined);
+            },
+            return: returned,
+          };
+        },
+      },
+    };
+    const first = await adapterFor(http, {
+      bindings,
+      bundle,
+      clock,
+      concurrency,
+      resolveResource: () => Promise.resolve(stalled),
+    });
+    const second = await adapterFor(http, { bindings, bundle, clock, concurrency });
+    const controller = new AbortController();
+    const submission = first.adapter.submit(submitRequest(), controller.signal);
+    await entered;
+
+    controller.abort();
+
+    const outcome = await Promise.race([
+      submission.then(
+        () => ({ kind: "resolved" as const }),
+        (error: unknown) => ({ error, kind: "rejected" as const }),
+      ),
+      new Promise<{ readonly kind: "stalled" }>((resolve) => {
+        setTimeout(() => resolve({ kind: "stalled" }), 75);
+      }),
+    ]);
+    expect(outcome.kind).toBe("rejected");
+    if (outcome.kind !== "rejected") return;
+    expect(outcome.error).toBeInstanceOf(ProviderOperationError);
+    expect(outcome.error).toMatchObject({ failure: { code: "CANCELLED" } });
+    expect(returned).toHaveBeenCalledTimes(1);
+
+    http.responses.push(
+      jsonResponse({ code: 0, data: { fileName: "api/opaque-provider-name.bin", fileType: "input" }, msg: "success" }),
+      jsonResponse({ code: 0, data: { taskId: "1910246754753896451" }, msg: "success" }),
+    );
+    const otherResource = generationResourceRefSchema.parse({
+      ...RESOURCE,
+      id: "res_01j00000000000000000000001",
+      task_id: OTHER_TASK_ID,
+    });
+    await expect(second.adapter.submit(submitRequest({
+      resources: [otherResource],
+      task_id: OTHER_TASK_ID,
+    }), new AbortController().signal))
+      .resolves.toMatchObject({ external_task_ref: "1910246754753896451" });
+  });
+
   it("holds provider concurrency until terminal collection and then starts the next submission", async () => {
     const http = new FakeHttp();
     const bundle = await refreshedBundle(http, { includeResource: false });
@@ -859,19 +1153,81 @@ describe("RunningHub workflow execution", () => {
     expect(http.requests.filter(({ path }) => path === "/task/openapi/create")).toHaveLength(2);
   });
 
-  it("registers only immutable non-cancellable RunningHub descriptors without network I/O", async () => {
+  it.each(BUNDLE_TAMPERS)("rejects tampered $label before network at registration and adapter construction", async ({ apply }) => {
     const http = new FakeHttp();
     const bundle = await refreshedBundle(http);
-    const clock = new TestClock();
+    const tampered = apply(bundle);
     const before = http.requests.length;
 
-    const registration = createRunningHubRegistration(PROFILE, [bundle], {
+    expect(() => createRunningHubRegistration(
+      PROFILE,
+      [tampered],
+      [SOURCE],
+      registrationDependencies(),
+    )).toThrow("RunningHub registration configuration is invalid");
+
+    const clock = new TestClock();
+    expect(() => new RunningHubWorkflowAdapter(PROFILE, MODEL, tampered, {
       bindings: new WorkflowTaskBindingStore(),
       clock,
+      concurrency: new ProviderConcurrencyRegistry(clock),
       http,
       materializer: { materialize: () => Promise.resolve(ARTIFACT) },
       resources: { resolve: () => Promise.resolve(resource()) },
+      snapshot_id: SNAPSHOT_ID,
+    })).toThrow("RunningHub workflow adapter configuration is invalid");
+    expect(http.requests).toHaveLength(before);
+  });
+
+  it("rejects a candidate when the currently approved source hash or workflow identity changed", async () => {
+    const http = new FakeHttp();
+    const bundle = await refreshedBundle(http);
+    const changedHashResult = compileRunningHubSource({
+      path: "runninghub/image_fixture.json",
+      text: `{ "source": "runninghub", "workflow_id": "${SOURCE.source.workflow_id}" }`,
     });
+    const changedIdentityResult = compileRunningHubSource({
+      path: "runninghub/replacement_fixture.json",
+      text: JSON.stringify(SOURCE.source),
+    });
+    const approvedSources: readonly CompiledRunningHubWorkflowSource[] = [
+      {
+        kind: changedHashResult.kind,
+        source: changedHashResult.source,
+        source_sha256: changedHashResult.source_sha256,
+        workflow_id: changedHashResult.workflow_id,
+      },
+      {
+        kind: changedIdentityResult.kind,
+        source: changedIdentityResult.source,
+        source_sha256: changedIdentityResult.source_sha256,
+        workflow_id: changedIdentityResult.workflow_id,
+      },
+    ];
+    const before = http.requests.length;
+
+    for (const approvedSource of approvedSources) {
+      expect(() => createRunningHubRegistration(
+        PROFILE,
+        [bundle],
+        [approvedSource],
+        registrationDependencies(),
+      )).toThrow("RunningHub registration configuration is invalid");
+    }
+    expect(http.requests).toHaveLength(before);
+  });
+
+  it("registers only immutable non-cancellable RunningHub descriptors without network I/O", async () => {
+    const http = new FakeHttp();
+    const bundle = await refreshedBundle(http);
+    const before = http.requests.length;
+
+    const registration = createRunningHubRegistration(
+      PROFILE,
+      [bundle],
+      [SOURCE],
+      registrationDependencies(),
+    );
 
     expect(registration.workflows).toHaveLength(1);
     expect(registration.workflows[0]).toMatchObject({ supports_cancel: false });

@@ -421,6 +421,27 @@ describe("provider HTTP transport", () => {
     expect(requests).toBe(2);
   });
 
+  it.each([307, 308])("never retransmits non-idempotent submission after redirect $status", async (status) => {
+    let requests = 0;
+    const server = await startHttpServer((_request, response) => {
+      requests += 1;
+      response.writeHead(status, { location: "/same" });
+      response.end();
+    });
+
+    await expect(
+      transportFor(server.origin).request({
+        ...requestFor(server.origin),
+        method: "POST",
+        operation: "non-idempotent-submit",
+        path: "/same",
+      }, new AbortController().signal),
+    ).rejects.toMatchObject({
+      failure: { code: "UPSTREAM_REJECTED" },
+    });
+    expect(requests).toBe(1);
+  });
+
   it.each([
     { location: "/different", status: 307 },
     { location: "/same", status: 302 },

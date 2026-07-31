@@ -1,5 +1,3 @@
-import { createHash } from "node:crypto";
-
 import {
   generationArtifactRefSchema,
   modelDescriptorSchema,
@@ -24,7 +22,6 @@ import {
   type WorkflowSubmitRequest,
 } from "@onepix/model-ports";
 
-import { canonicalProviderJson } from "../core/canonical-json.js";
 import { executeProviderOperation } from "../core/operation.js";
 import {
   ProviderConcurrencyRegistry,
@@ -46,6 +43,10 @@ import {
   throwForHttpStatus,
   type RunningHubHttpTransportPort,
 } from "./metadata.js";
+import {
+  runningHubMappingDigest,
+  runningHubProviderDigest,
+} from "./mapping.js";
 import {
   RUNNINGHUB_POLL_INTERVAL_MS,
   parseBoundedRunningHubJson,
@@ -77,6 +78,14 @@ import {
 } from "./task-state.js";
 
 const ADAPTER = { id: "runninghub", version: "1.0.0" } as const;
+const MATERIALIZER_FAILURE_ALLOWLIST = new Set([
+  "CANCELLED:cancel:false",
+  "DOWNLOAD_FAILED:download:false",
+  "DOWNLOAD_FAILED:download:true",
+  "NETWORK_UNAVAILABLE:download:true",
+  "TIMEOUT:download:true",
+  "UPSTREAM_UNAVAILABLE:download:true",
+]);
 
 export interface RunningHubAdapterDependencies {
   readonly bindings: WorkflowTaskBindingStore;
@@ -203,15 +212,21 @@ export class RunningHubWorkflowAdapter implements WorkflowExecutionPort {
     if (reconciliationClaim === undefined) {
       throw this.#failure("CONFIG_INVALID", request.correlation_id, "configure", false);
     }
+    let callbackStarted = false;
     try {
       return await this.#dependencies.concurrency.run(
         this.#concurrencyKey(),
         this.#profile.limits.concurrency,
         { deadline_at_ms: deadlineAtMs, signal },
-        () => this.#collectClaim(request, reconciliationClaim, signal, deadlineAtMs),
+        () => {
+          callbackStarted = true;
+          return this.#collectClaim(request, reconciliationClaim, signal, deadlineAtMs);
+        },
       );
     } catch (value) {
       throw this.#stoppedOrNormalized(value, signal, deadlineAtMs, request.correlation_id, "poll");
+    } finally {
+      if (!callbackStarted) this.#tasks.release(reconciliationClaim);
     }
   }
 
@@ -509,10 +524,7 @@ export class RunningHubWorkflowAdapter implements WorkflowExecutionPort {
           }, signal),
         );
       } catch (value) {
-        if (value instanceof ProviderOperationError) throw new TerminalRunningHubError(value);
-        throw new TerminalRunningHubError(
-          this.#failure("DOWNLOAD_FAILED", request.correlation_id, "download", false),
-        );
+        throw new TerminalRunningHubError(this.#materializerFailure(value, request.correlation_id));
       }
       if (artifact.task_id !== request.task_id || artifact.kind !== media.kind) {
         throw new TerminalRunningHubError(
@@ -586,6 +598,21 @@ export class RunningHubWorkflowAdapter implements WorkflowExecutionPort {
     return this.#failure("UPSTREAM_REJECTED", correlationId, phase, false);
   }
 
+  #materializerFailure(value: unknown, correlationId: string): ProviderOperationError {
+    if (value instanceof ProviderOperationError) {
+      const key = `${value.failure.code}:${value.failure.phase}:${String(value.failure.retryable)}`;
+      if (MATERIALIZER_FAILURE_ALLOWLIST.has(key)) {
+        return this.#failure(
+          value.failure.code,
+          correlationId,
+          value.failure.phase,
+          value.failure.retryable,
+        );
+      }
+    }
+    return this.#failure("DOWNLOAD_FAILED", correlationId, "download", false);
+  }
+
   #owned(
     request: { readonly external_task_ref: string; readonly task_id: string },
     correlationId: string,
@@ -605,9 +632,7 @@ export class RunningHubWorkflowAdapter implements WorkflowExecutionPort {
   }
 
   #assertPinnedConfiguration(): void {
-    const providerDigest = createHash("sha256")
-      .update(canonicalProviderJson(this.#profile), "utf8")
-      .digest("hex");
+    const providerDigest = runningHubProviderDigest(this.#profile);
     if (
       this.#profile.adapter.id !== ADAPTER.id ||
       this.#profile.adapter.version !== ADAPTER.version ||
@@ -619,6 +644,7 @@ export class RunningHubWorkflowAdapter implements WorkflowExecutionPort {
       this.#model.provider_id !== this.#profile.provider_id ||
       !this.#model.capabilities.includes("workflow") ||
       this.#bundle.provider_digest !== providerDigest ||
+      this.#bundle.descriptor.digest !== runningHubMappingDigest(this.#bundle) ||
       this.#bundle.descriptor.adapter.id !== ADAPTER.id ||
       this.#bundle.descriptor.adapter.version !== ADAPTER.version ||
       this.#bundle.descriptor.provider_id !== this.#profile.provider_id ||

@@ -1,5 +1,3 @@
-import { createHash } from "node:crypto";
-
 import {
   ProviderOperationError,
   safeProviderProfileSchema,
@@ -9,7 +7,6 @@ import {
   type WorkflowDescriptor,
 } from "@onepix/model-ports";
 
-import { canonicalProviderJson } from "../core/canonical-json.js";
 import { createProviderFailure } from "../core/failure.js";
 import type { ProviderHttpRequest, ProviderHttpResponse } from "../http/contracts.js";
 import {
@@ -20,6 +17,11 @@ import {
   compiledRunningHubWorkflowSourceSchema,
   type CompiledRunningHubWorkflowSource,
 } from "../workflow/contracts.js";
+import {
+  runningHubMappingDigest,
+  runningHubProviderDigest,
+  runningHubSourceWorkflowDigest,
+} from "./mapping.js";
 import {
   parseBoundedRunningHubJson,
   runningHubMetadataResponseSchema,
@@ -97,21 +99,11 @@ export async function refreshRunningHubWorkflow(
       if (left.source !== right.source) return left.source === "resource" ? -1 : 1;
       return `${left.node_id}:${left.input_field}`.localeCompare(`${right.node_id}:${right.input_field}`, "en");
     });
-    const providerDigest = sha256(canonicalProviderJson(profile));
-    const mapping = {
-      inputs,
-      outputs: compiled.outputs,
-      parameter_schema: compiled.descriptor.parameter_schema,
-      provider_digest: providerDigest,
-      remote_workflow_ref: source.source.workflow_id,
-      source_sha256: source.source_sha256,
-      source_workflow_digest: descriptor.digest,
-    };
-    const candidate: RunningHubWorkflowBundle = {
+    const providerDigest = runningHubProviderDigest(profile);
+    const provisionalCandidate: RunningHubWorkflowBundle = {
       descriptor: {
         ...descriptor,
         capabilities: compiled.descriptor.capabilities,
-        digest: sha256(`onepix-runninghub-mapping-v1\0${canonicalProviderJson(mapping)}`),
         parameter_schema: compiled.descriptor.parameter_schema,
         supports_cancel: false,
       },
@@ -122,6 +114,13 @@ export async function refreshRunningHubWorkflow(
       remote_workflow_ref: source.source.workflow_id,
       source_sha256: source.source_sha256,
       source_workflow_digest: descriptor.digest,
+    };
+    const candidate: RunningHubWorkflowBundle = {
+      ...provisionalCandidate,
+      descriptor: {
+        ...provisionalCandidate.descriptor,
+        digest: runningHubMappingDigest(provisionalCandidate),
+      },
     };
     return freezeValue(
       runningHubWorkflowBundleSchema.parse(candidate),
@@ -136,12 +135,7 @@ function assertRefreshSelection(
   source: CompiledRunningHubWorkflowSource,
   descriptor: WorkflowDescriptor,
 ): void {
-  const expectedSourceDigest = sha256(
-    `onepix-runninghub-workflow-v1\0${canonicalProviderJson({
-      source_sha256: source.source_sha256,
-      workflow_id: source.workflow_id,
-    })}`,
-  );
+  const expectedSourceDigest = runningHubSourceWorkflowDigest(source);
   if (
     profile.adapter.id !== ADAPTER.id ||
     profile.adapter.version !== ADAPTER.version ||
@@ -265,10 +259,6 @@ export function failure(
     provider_id: "runninghub",
     retryable,
   }));
-}
-
-function sha256(value: string): string {
-  return createHash("sha256").update(value, "utf8").digest("hex");
 }
 
 export function freezeValue(value: unknown): unknown {
