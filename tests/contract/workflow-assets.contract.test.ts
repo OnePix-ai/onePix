@@ -4,11 +4,13 @@ import { promisify } from "node:util";
 import { mkdtemp, mkdir, readFile, readdir, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join, relative } from "node:path";
+import { pathToFileURL } from "node:url";
 
 import { describe, expect, it } from "vitest";
 
 import { verifyCommittedImport } from "../../scripts/import-workflows.mjs";
 import { readVerifiedFile, requireVerifiedDirectory } from "../../scripts/workflow-file-guard.mjs";
+import { resolve as resolveTypeScriptRelative } from "../../scripts/typescript-relative-loader.mjs";
 
 const run = promisify(execFile);
 const repositoryRoot = join(import.meta.dirname, "../..");
@@ -80,5 +82,43 @@ describe("reviewed workflow assets", () => {
     expect(await readdir(root)).toEqual(before);
     await expect(requireVerifiedDirectory(join(root, "manifest.json"), "manifest")).rejects.toThrow("symlink");
     await expect(readVerifiedFile(root, "manifest.json", "manifest")).rejects.toThrow("symlink");
+  });
+
+  it("limits TypeScript import fallback to relative repository-contained candidates", async () => {
+    const parentURL = pathToFileURL(join(repositoryRoot, "scripts", "entry.mjs")).href;
+    const original = new Error("original resolution failure");
+    const calls: string[] = [];
+    const resolved = await resolveTypeScriptRelative(
+      "../packages/provider-adapters/src/workflow/contracts.js",
+      { parentURL },
+      async (specifier: string) => {
+        calls.push(specifier);
+        if (calls.length === 1) throw original;
+        return { url: specifier };
+      },
+    );
+
+    expect(resolved).toEqual({
+      url: pathToFileURL(join(repositoryRoot, "packages/provider-adapters/src/workflow/contracts.ts")).href,
+    });
+    for (const specifier of ["zod", "node:fs", "/tmp/other.js", "https://example.test/other.js"]) {
+      const rejected = new Error(`unresolved ${specifier}`);
+      let attempts = 0;
+      const nextResolve = async () => {
+        attempts += 1;
+        throw rejected;
+      };
+      await expect(resolveTypeScriptRelative(specifier, { parentURL }, nextResolve)).rejects.toBe(rejected);
+      expect(attempts).toBe(1);
+    }
+    const outside = new Error("outside repository");
+    let outsideAttempts = 0;
+    await expect(resolveTypeScriptRelative("./other.js", {
+      parentURL: pathToFileURL(join(tmpdir(), "outside.mjs")).href,
+    }, async () => {
+      outsideAttempts += 1;
+      throw outside;
+    })).rejects.toBe(outside);
+    expect(outsideAttempts).toBe(1);
   });
 });
