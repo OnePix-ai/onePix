@@ -140,6 +140,37 @@ describe("provider contracts", () => {
     })).toThrow();
   });
 
+  it.each([1, 80, 65_535])(
+    "accepts an explicit local ComfyUI port %i",
+    (port) => {
+      expect(providerEndpointSchema.parse({
+        kind: "comfyui-local",
+        origin: `http://127.0.0.1:${port}`,
+        progress: "http",
+        proxy: null,
+      })).toMatchObject({ origin: `http://127.0.0.1:${port}` });
+    },
+  );
+
+  it.each([
+    "http://127.0.0.1",
+    "http://127.0.0.1:0",
+    "http://127.0.0.1:65536",
+    "http://127.0.0.1:08188",
+    "http://127.0.0.1:8188/",
+    "http://127.0.0.1:8188?queue=1",
+    "http://127.0.0.1:8188#status",
+    "http://user:pass@127.0.0.1:8188",
+    "http://localhost:8188",
+  ])("rejects an unsafe local ComfyUI origin %s", (origin) => {
+    expect(() => providerEndpointSchema.parse({
+      kind: "comfyui-local",
+      origin,
+      progress: "http",
+      proxy: null,
+    })).toThrow();
+  });
+
   it("parses a complete workflow descriptor without freezing it", () => {
     const descriptor = workflowDescriptorSchema.parse({
       adapter: { id: "comfyui", version: "1.0.0" },

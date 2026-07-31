@@ -30,23 +30,10 @@ const exactHttpsOriginSchema = z.string().refine(
 );
 
 function isExactLocalComfyUiOrigin(value: string): boolean {
-  try {
-    const url = new URL(value);
-    const port = Number(url.port);
-    return url.protocol === "http:" &&
-      url.hostname === "127.0.0.1" &&
-      url.username === "" &&
-      url.password === "" &&
-      url.pathname === "/" &&
-      url.search === "" &&
-      url.hash === "" &&
-      Number.isSafeInteger(port) &&
-      port >= 1 &&
-      port <= 65_535 &&
-      value === url.origin;
-  } catch {
-    return false;
-  }
+  const match = /^http:\/\/127\.0\.0\.1:([1-9][0-9]{0,4})$/u.exec(value);
+  if (match === null) return false;
+  const port = Number(match[1]);
+  return Number.isSafeInteger(port) && port <= 65_535;
 }
 
 const exactLocalComfyUiOriginSchema = z.string().refine(
