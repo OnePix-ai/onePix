@@ -235,6 +235,8 @@ git commit -m "feat: version provider endpoint profiles"
 ### Task 3: Auditable Workflow Source Import And Compiler
 
 **Files:**
+- Modify: `packages/model-ports/src/provider/workflow-descriptor.ts`
+- Modify: `packages/model-ports/test/provider-contracts.test.ts`
 - Create: `scripts/import-workflows.mjs`
 - Create: `scripts/compile-workflows.mjs`
 - Create: `packages/provider-adapters/src/workflow/contracts.ts`
@@ -253,15 +255,19 @@ git commit -m "feat: version provider endpoint profiles"
 **Interfaces:**
 - Consumes: frozen inventory `reference/python/tests/fixtures/workflows/expected-inventory.json` and development-only source `../Pixelle-Video/workflows`.
 - Produces: strict `WorkflowBundle` unions, `compileComfyUiBundle(source)`, `compileRunningHubSource(source)`, and reproducible `workflow:import:check` / `workflow:compile:check` scripts.
+- Produces: exported `WorkflowCatalogEntry` / `workflowCatalogEntrySchema` safe metadata with exactly six `ready` selfhost entries, 21 `mapping-required` RunningHub entries, and two selfhost `unsupported-output` analysis entries.
 
 - [ ] **Step 1: Write source inventory and compiler tests**
 
-Assert exactly 29 sorted entries, 21 RunningHub wrappers, eight selfhost graphs, byte-size/digest equality, duplicate-key rejection, depth/count/string bounds, required/nested/upload/output title mapping, stable IDs, and deterministic canonical digests:
+Assert exactly 29 sorted entries, 21 RunningHub wrappers, eight selfhost graphs, byte-size/digest equality, duplicate-key rejection, depth/count/string bounds, required/input-field/upload/output title mapping, stable IDs, honest availability counts, and deterministic canonical digests:
 
 ```ts
 expect(manifest.entries).toHaveLength(29);
 expect(manifest.entries.filter(({ provider }) => provider === "runninghub")).toHaveLength(21);
 expect(manifest.entries.filter(({ provider }) => provider === "selfhost")).toHaveLength(8);
+expect(catalog.entries.filter(({ availability }) => availability === "ready")).toHaveLength(6);
+expect(catalog.entries.filter(({ availability }) => availability === "mapping-required")).toHaveLength(21);
+expect(catalog.entries.filter(({ availability }) => availability === "unsupported-output")).toHaveLength(2);
 expect(compileComfyUiBundle(graph).descriptor.workflow_id).toBe("image-flux");
 ```
 
@@ -279,7 +285,7 @@ Define discriminated bundles and explicit bindings:
 export type WorkflowBundle = ComfyUiWorkflowBundle | RunningHubWorkflowBundle;
 
 export interface WorkflowInputBinding {
-  readonly field_path: readonly string[];
+  readonly input_field: string;
   readonly node_id: string;
   readonly parameter: string;
   readonly required: boolean;
@@ -287,7 +293,7 @@ export interface WorkflowInputBinding {
 }
 ```
 
-Clone values before substitution, reject prototype keys, and build `parameter_schema` from parsed bindings. RunningHub repository sources compile to unavailable descriptors plus a digest-bound remote reference; they do not invent `nodeInfoList` mappings.
+Clone values before substitution, reject prototype keys, and build `parameter_schema` from parsed bindings. In the compatibility DSL, the segment after the first dot is one exact ComfyUI `inputs` key, not an arbitrary nested object path. RunningHub repository sources compile to `mapping-required` descriptors plus a digest-bound remote reference; they do not invent `nodeInfoList` mappings. The two selfhost analysis sources without an audio/image/video output binding compile to `unsupported-output` catalog entries and are not executable bundles.
 
 - [ ] **Step 4: Implement the importer and reproducible compiler scripts**
 

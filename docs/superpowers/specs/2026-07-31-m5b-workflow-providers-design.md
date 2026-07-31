@@ -121,6 +121,19 @@ The public descriptor must not include raw graph nodes, remote IDs, endpoint
 paths, uploaded filenames, output URLs, credentials, task state, or proxy
 configuration.
 
+The safe catalog wraps descriptors with an explicit availability state:
+
+```ts
+interface WorkflowCatalogEntry {
+  readonly availability: "mapping-required" | "ready" | "unsupported-output";
+  readonly descriptor: WorkflowDescriptor;
+}
+```
+
+`capabilities` identifies the media domain used by the workflow; it does not
+promise that every legacy output fits `WorkflowExecutionResult`. An entry is
+resolvable only when availability is `ready`.
+
 ### 5.2 Registry Registration
 
 `ProviderAdapterRegistration` gains:
@@ -216,10 +229,18 @@ The compiler performs two paths:
   credentialed metadata refresh, parsed under the same bounds, bound to the
   source workflow digest, and persisted atomically as a local compiled bundle.
 
-A RunningHub workflow without a current compiled mapping remains visible as
-`unavailable` metadata but cannot be enabled or executed. Registry construction
-does not perform network I/O. Refresh creates a new candidate snapshot; it does
-not mutate an active snapshot in place.
+The frozen inventory contains two selfhost analysis graphs whose output is
+text from custom display nodes. The current `WorkflowExecutionPort` returns
+only task-owned audio, image, or video artifacts, so these sources are retained
+and cataloged as `unsupported-output` rather than coerced into a false media
+artifact. The six selfhost graphs with supported materializable output bindings
+are `ready`. All 21 RunningHub sources are `mapping-required` until explicit
+metadata refresh proves their bindings and output kind.
+
+A workflow whose availability is not `ready` remains visible as safe metadata
+but cannot be enabled or executed. Registry construction does not perform
+network I/O. Refresh creates a new candidate snapshot; it does not mutate an
+active snapshot in place.
 
 ## 7. ComfyUI Adapter
 
