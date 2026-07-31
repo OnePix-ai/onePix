@@ -154,15 +154,18 @@ export async function publishUtilityWorkflowMappings(
     throw new TypeError("RunningHub mapping overlay is too large");
   }
 
-  const temporary = join(
-    root,
-    `.workflow-mappings.${randomUUID()}.tmp`,
-  );
+  // The canonical user-data root is the portable trust anchor for staging and rollback.
+  const publicationId = randomUUID();
+  const temporary = join(root, `.workflow-mappings.${publicationId}.tmp`);
+  const backup = join(root, `.workflow-mappings.${publicationId}.bak`);
   let handle: FileHandle | undefined;
   let directoryHandle: FileHandle | undefined;
+  let previousTarget: StablePathState | undefined;
+  let staged: StablePathState | undefined;
   try {
     await mkdir(directory, { mode: 0o700, recursive: true });
     const originalDirectories = await stableDirectoryChain(root, directory);
+    previousTarget = await optionalOwnedRegularFileState(target, MAX_MAPPING_BYTES);
     directoryHandle = await openStableDirectoryHandle(
       directory,
       originalDirectories.at(-1)!,
@@ -177,8 +180,8 @@ export async function publishUtilityWorkflowMappings(
     );
     await handle.writeFile(encoded);
     await handle.sync();
-    const openedTemporary = await openedRegularFileState(handle, MAX_MAPPING_BYTES);
-    if (openedTemporary.size !== BigInt(encoded.byteLength)) {
+    staged = await openedRegularFileState(handle, MAX_MAPPING_BYTES);
+    if (staged.size !== BigInt(encoded.byteLength)) {
       throw new TypeError("RunningHub mapping staging file size changed");
     }
     await assertMappingPublicationState(
@@ -187,7 +190,7 @@ export async function publishUtilityWorkflowMappings(
       originalDirectories,
       directoryHandle,
       temporary,
-      openedTemporary,
+      staged,
     );
     await handle.close();
     handle = undefined;
@@ -197,26 +200,59 @@ export async function publishUtilityWorkflowMappings(
       originalDirectories,
       directoryHandle,
       temporary,
-      openedTemporary,
+      staged,
     );
-    await rename(temporary, target);
-    const publishedDirectories = await stableDirectoryChain(root, directory);
-    const published = await ownedRegularFileState(target, MAX_MAPPING_BYTES);
-    if (
-      !sameDirectoryIdentityChain(originalDirectories, publishedDirectories) ||
-      !sameFileIdentity(openedTemporary, published)
-    ) {
-      throw new TypeError("RunningHub mapping publication identity changed");
+    if (previousTarget !== undefined) {
+      await rename(target, backup);
+      const backedUp = await ownedRegularFileState(backup, MAX_MAPPING_BYTES);
+      if (!sameFileIdentity(previousTarget, backedUp)) {
+        throw new TypeError("RunningHub mapping backup identity changed");
+      }
+      await assertMappingPublicationState(
+        root,
+        directory,
+        originalDirectories,
+        directoryHandle,
+        temporary,
+        staged,
+      );
     }
-    await assertOpenDirectoryIdentity(
+    await rename(temporary, target);
+    await assertPublishedMappingState(
+      root,
+      directory,
+      originalDirectories,
       directoryHandle,
-      originalDirectories.at(-1)!,
+      target,
+      staged,
     );
     await syncDirectory(directory);
     await syncDirectory(root);
+    await assertPublishedMappingState(
+      root,
+      directory,
+      originalDirectories,
+      directoryHandle,
+      target,
+      staged,
+    );
+    if (previousTarget !== undefined) {
+      const backedUp = await ownedRegularFileState(backup, MAX_MAPPING_BYTES);
+      if (!sameFileIdentity(previousTarget, backedUp)) {
+        throw new TypeError("RunningHub mapping backup identity changed");
+      }
+      await unlink(backup);
+      await syncDirectory(root);
+    }
   } catch {
     await handle?.close().catch(() => undefined);
-    await unlink(temporary).catch(() => undefined);
+    await rollbackMappingPublication({
+      backup,
+      previousTarget,
+      staged,
+      target,
+      temporary,
+    }).catch(() => undefined);
     throw new TypeError("RunningHub mapping persistence failed");
   } finally {
     await directoryHandle?.close().catch(() => undefined);
@@ -404,6 +440,18 @@ async function ownedRegularFileState(
   return boundedPathState(metadata, maxBytes);
 }
 
+async function optionalOwnedRegularFileState(
+  path: string,
+  maxBytes: number,
+): Promise<StablePathState | undefined> {
+  try {
+    return await ownedRegularFileState(path, maxBytes);
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === "ENOENT") return undefined;
+    throw error;
+  }
+}
+
 async function openedRegularFileState(
   handle: FileHandle,
   maxBytes: number,
@@ -558,6 +606,94 @@ async function assertMappingPublicationState(
     directoryHandle,
     expectedDirectories.at(-1)!,
   );
+}
+
+async function assertPublishedMappingState(
+  root: string,
+  directory: string,
+  expectedDirectories: readonly StableDirectoryState[],
+  directoryHandle: FileHandle | undefined,
+  target: string,
+  staged: StablePathState,
+): Promise<void> {
+  const currentDirectories = await stableDirectoryChain(root, directory);
+  const published = await ownedRegularFileState(target, MAX_MAPPING_BYTES);
+  if (
+    !sameDirectoryIdentityChain(expectedDirectories, currentDirectories) ||
+    !sameFileIdentity(staged, published)
+  ) {
+    throw new TypeError("RunningHub mapping publication identity changed");
+  }
+  await assertOpenDirectoryIdentity(
+    directoryHandle,
+    expectedDirectories.at(-1)!,
+  );
+}
+
+async function rollbackMappingPublication(options: {
+  readonly backup: string;
+  readonly previousTarget: StablePathState | undefined;
+  readonly staged: StablePathState | undefined;
+  readonly target: string;
+  readonly temporary: string;
+}): Promise<void> {
+  await unlink(options.temporary).catch(() => undefined);
+  const backupState = await optionalOwnedRegularFileState(
+    options.backup,
+    MAX_MAPPING_BYTES,
+  );
+  if (
+    backupState !== undefined &&
+    (options.previousTarget === undefined ||
+      !sameFileIdentity(options.previousTarget, backupState))
+  ) {
+    throw new TypeError("RunningHub mapping rollback backup changed");
+  }
+
+  const targetState = await optionalOwnedRegularFileState(
+    options.target,
+    MAX_MAPPING_BYTES,
+  );
+  const targetIsStaged =
+    targetState !== undefined &&
+    options.staged !== undefined &&
+    sameFileIdentity(options.staged, targetState);
+  if (targetIsStaged) {
+    if (options.previousTarget !== undefined && backupState !== undefined) {
+      await rename(options.backup, options.target);
+    } else {
+      await unlink(options.target);
+    }
+  } else if (
+    targetState === undefined &&
+    options.previousTarget !== undefined &&
+    backupState !== undefined
+  ) {
+    await rename(options.backup, options.target);
+  } else if (
+    targetState !== undefined &&
+    options.previousTarget !== undefined &&
+    backupState !== undefined &&
+    sameFileIdentity(options.previousTarget, targetState)
+  ) {
+    await unlink(options.backup);
+  }
+
+  await unlink(options.temporary).catch(() => undefined);
+  const finalTarget = await optionalOwnedRegularFileState(
+    options.target,
+    MAX_MAPPING_BYTES,
+  );
+  const finalBackup = await optionalOwnedRegularFileState(
+    options.backup,
+    MAX_MAPPING_BYTES,
+  );
+  const targetRestored = options.previousTarget === undefined
+    ? finalTarget === undefined
+    : finalTarget !== undefined && sameFileIdentity(options.previousTarget, finalTarget);
+  if (!targetRestored || finalBackup !== undefined) {
+    throw new TypeError("RunningHub mapping rollback is incomplete");
+  }
 }
 
 async function openStableDirectoryHandle(

@@ -1105,6 +1105,15 @@ describe("Standard Quick Create", () => {
   it("accepts only exact loopback ComfyUI endpoints and saves its progress mode", async () => {
     const harness = createApiHarness();
     harness.providerList.mockResolvedValueOnce([COMFYUI_PROFILE]);
+    harness.providerUpsert.mockResolvedValueOnce({
+      ...COMFYUI_PROFILE,
+      endpoint: {
+        kind: "comfyui-local",
+        origin: "http://127.0.0.1:8188",
+        progress: "http",
+        proxy: null,
+      },
+    });
     const workbench = renderWorkbench(harness);
     await userEvent.click(await screen.findByRole("button", {
       name: "Local ComfyUI",
@@ -1253,6 +1262,153 @@ describe("Standard Quick Create", () => {
     expect(screen.getByText("Saving provider")).toBeDefined();
     saveResult.resolve(CONFIGURED_PROVIDER_PROFILE);
     await screen.findByText("Provider saved");
+    workbench.unmount();
+  });
+
+  it("keeps save ownership across row switches and retains the newest canonical result", async () => {
+    const firstSave = deferred<RendererProviderProfile>();
+    const secondSave = deferred<RendererProviderProfile>();
+    const firstCanonical: RendererProviderProfile = {
+      ...CONFIGURED_PROVIDER_PROFILE,
+      endpoint: {
+        kind: "https",
+        origin: "https://first-saved.example",
+        proxy: null,
+      },
+    };
+    const secondCanonical: RendererProviderProfile = {
+      ...CONFIGURED_PROVIDER_PROFILE,
+      endpoint: {
+        kind: "https",
+        origin: "https://newest-saved.example",
+        proxy: null,
+      },
+    };
+    const harness = createApiHarness();
+    harness.providerList.mockResolvedValueOnce([
+      CONFIGURED_PROVIDER_PROFILE,
+      SECOND_PROVIDER_PROFILE,
+    ]);
+    harness.providerUpsert.mockReset();
+    harness.providerUpsert
+      .mockReturnValueOnce(firstSave.promise)
+      .mockReturnValueOnce(secondSave.promise);
+    const workbench = renderWorkbench(harness);
+    const primaryRow = await screen.findByRole("button", {
+      name: "OpenAI-compatible Text",
+    });
+    const backupRow = screen.getByRole("button", { name: "Backup Text" });
+
+    await userEvent.click(primaryRow);
+    await userEvent.click(screen.getByRole("button", { name: "Save Provider" }));
+    await userEvent.click(backupRow);
+    await userEvent.click(primaryRow);
+
+    const pendingSave = screen.getByRole("button", { name: "Save Provider" });
+    expect(pendingSave).toHaveProperty("disabled", true);
+    fireEvent.click(pendingSave);
+    expect(harness.providerUpsert).toHaveBeenCalledTimes(1);
+
+    firstSave.resolve(firstCanonical);
+    await waitFor(() => expect(pendingSave).toHaveProperty("disabled", false));
+    await waitFor(() =>
+      expect(screen.getByLabelText("Base URL")).toHaveProperty(
+        "value",
+        "https://first-saved.example",
+      )
+    );
+    await userEvent.click(backupRow);
+    await userEvent.click(primaryRow);
+    expect(screen.getByLabelText("Base URL")).toHaveProperty(
+      "value",
+      "https://first-saved.example",
+    );
+
+    await userEvent.clear(screen.getByLabelText("Base URL"));
+    await userEvent.type(
+      screen.getByLabelText("Base URL"),
+      "https://newest-saved.example",
+    );
+    await userEvent.click(screen.getByRole("button", { name: "Save Provider" }));
+    secondSave.resolve(secondCanonical);
+    await screen.findByText("Provider saved");
+    await userEvent.click(backupRow);
+    await userEvent.click(primaryRow);
+
+    expect(screen.getByLabelText("Base URL")).toHaveProperty(
+      "value",
+      "https://newest-saved.example",
+    );
+    expect(harness.providerUpsert).toHaveBeenCalledTimes(2);
+    workbench.unmount();
+  });
+
+  it("keeps refresh ownership across row switches and retains the newest availability", async () => {
+    const firstRefresh = deferred<Awaited<
+      ReturnType<OnePixApi["providers"]["refreshWorkflows"]>
+    >>();
+    const secondRefresh = deferred<Awaited<
+      ReturnType<OnePixApi["providers"]["refreshWorkflows"]>
+    >>();
+    const harness = createApiHarness();
+    harness.providerList.mockResolvedValueOnce([
+      RUNNINGHUB_PROFILE,
+      CONFIGURED_PROVIDER_PROFILE,
+    ]);
+    harness.providerRefresh.mockReset();
+    harness.providerRefresh
+      .mockReturnValueOnce(firstRefresh.promise)
+      .mockReturnValueOnce(secondRefresh.promise);
+    const workbench = renderWorkbench(harness);
+    const runningHubRow = await screen.findByRole("button", {
+      name: "RunningHub Workflows",
+    });
+    const openAiRow = screen.getByRole("button", {
+      name: "OpenAI-compatible Text",
+    });
+
+    await userEvent.click(runningHubRow);
+    await userEvent.click(screen.getByRole("button", {
+      name: "Refresh workflows",
+    }));
+    await userEvent.click(openAiRow);
+    await userEvent.click(runningHubRow);
+
+    const pendingRefresh = screen.getByRole("button", {
+      name: "Refresh workflows",
+    });
+    expect(pendingRefresh).toHaveProperty("disabled", true);
+    fireEvent.click(pendingRefresh);
+    expect(harness.providerRefresh).toHaveBeenCalledTimes(1);
+
+    firstRefresh.resolve({
+      profile_id: RUNNINGHUB_PROFILE.profile_id,
+      workflow_availability: {
+        mapping_required: 1,
+        ready: 19,
+        total: 21,
+        unsupported_output: 1,
+      },
+    });
+    await screen.findByText("19 ready, 1 mapping required, 1 unsupported");
+    await waitFor(() => expect(pendingRefresh).toHaveProperty("disabled", false));
+    await userEvent.click(pendingRefresh);
+    secondRefresh.resolve({
+      profile_id: RUNNINGHUB_PROFILE.profile_id,
+      workflow_availability: {
+        mapping_required: 0,
+        ready: 21,
+        total: 21,
+        unsupported_output: 0,
+      },
+    });
+    await screen.findByText("21 ready, 0 mapping required, 0 unsupported");
+    await userEvent.click(openAiRow);
+    await userEvent.click(runningHubRow);
+
+    expect(screen.getByText("21 ready, 0 mapping required, 0 unsupported"))
+      .toBeDefined();
+    expect(harness.providerRefresh).toHaveBeenCalledTimes(2);
     workbench.unmount();
   });
 

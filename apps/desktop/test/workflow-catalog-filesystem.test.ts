@@ -27,6 +27,9 @@ const fsAudit = vi.hoisted(() => ({
   afterRead: undefined as ((path: string) => Promise<void>) | undefined,
   afterReadPath: undefined as string | undefined,
   afterTemporarySync: undefined as ((path: string) => Promise<void>) | undefined,
+  beforePublicationRename: undefined as (
+    (temporary: string, target: string) => Promise<void>
+  ) | undefined,
 }));
 
 vi.mock("node:fs/promises", async (importOriginal) => {
@@ -87,6 +90,21 @@ vi.mock("node:fs/promises", async (importOriginal) => {
       });
       return handle;
     },
+    rename: async (...args: Parameters<typeof actual.rename>) => {
+      const temporary = String(args[0]);
+      const target = String(args[1]);
+      if (
+        fsAudit.beforePublicationRename !== undefined &&
+        basename(temporary).startsWith(".workflow-mappings.") &&
+        basename(temporary).endsWith(".tmp") &&
+        basename(target) === "workflow-mappings.json"
+      ) {
+        const callback = fsAudit.beforePublicationRename;
+        fsAudit.beforePublicationRename = undefined;
+        await callback(temporary, target);
+      }
+      return actual.rename(...args);
+    },
   };
 });
 
@@ -98,6 +116,7 @@ afterEach(async () => {
   fsAudit.afterRead = undefined;
   fsAudit.afterReadPath = undefined;
   fsAudit.afterTemporarySync = undefined;
+  fsAudit.beforePublicationRename = undefined;
   await Promise.all(roots.splice(0).map((root) =>
     rm(root, { force: true, recursive: true })
   ));
@@ -209,7 +228,7 @@ async function mappingIds(userDataRoot: string): Promise<string[]> {
   return catalog.runningHubMappings.map(({ descriptor }) => descriptor.workflow_id);
 }
 
-async function temporaryMappingFiles(root: string): Promise<string[]> {
+async function publicationArtifactFiles(root: string): Promise<string[]> {
   const found: string[] = [];
   const visit = async (directory: string): Promise<void> => {
     for (const entry of await readdir(directory, { withFileTypes: true })) {
@@ -219,7 +238,7 @@ async function temporaryMappingFiles(root: string): Promise<string[]> {
       } else if (
         entry.isFile() &&
         entry.name.startsWith(".workflow-mappings.") &&
-        entry.name.endsWith(".tmp")
+        (entry.name.endsWith(".tmp") || entry.name.endsWith(".bak"))
       ) {
         found.push(path);
       }
@@ -340,7 +359,7 @@ describe("Utility workflow mapping filesystem policy", () => {
     await publishUtilityWorkflowMappings(root, [mapping]);
 
     await expect(mappingIds(root)).resolves.toEqual(["image-flux"]);
-    await expect(temporaryMappingFiles(root)).resolves.toEqual([]);
+    await expect(publicationArtifactFiles(root)).resolves.toEqual([]);
   });
 
   it("fails closed and cleans staging when the publication parent becomes a symlink", async () => {
@@ -366,6 +385,50 @@ describe("Utility workflow mapping filesystem policy", () => {
 
     expect(fsAudit.afterTemporarySync).toBeUndefined();
     await expect(readdir(replacementParent)).resolves.toEqual([]);
-    await expect(temporaryMappingFiles(root)).resolves.toEqual([]);
+    await expect(publicationArtifactFiles(root)).resolves.toEqual([]);
+  });
+
+  it("removes a staged mapping when the destination parent changes at rename", async () => {
+    const root = await tempRoot("onepix-mapping-rename-race-empty-");
+    const mapping = await currentMapping();
+    const originalParent = join(root, "original-onepix");
+    const replacementParent = join(root, "onepix");
+    const { publishUtilityWorkflowMappings } = await import(
+      "../src/utility/provider/workflow-catalog.js"
+    );
+    fsAudit.beforePublicationRename = async () => {
+      await rename(replacementParent, originalParent);
+      await mkdir(replacementParent);
+    };
+
+    await expect(publishUtilityWorkflowMappings(root, [mapping]))
+      .rejects.toThrow("RunningHub mapping persistence failed");
+
+    expect(fsAudit.beforePublicationRename).toBeUndefined();
+    await expect(readdir(replacementParent)).resolves.toEqual([]);
+    await expect(mappingIds(root)).resolves.toEqual([]);
+    await expect(publicationArtifactFiles(root)).resolves.toEqual([]);
+  });
+
+  it("restores the prior mapping when the destination parent changes at rename", async () => {
+    const root = await tempRoot("onepix-mapping-rename-race-prior-");
+    const mapping = await currentMapping();
+    const originalParent = join(root, "original-onepix");
+    const replacementParent = join(root, "onepix");
+    const { publishUtilityWorkflowMappings } = await import(
+      "../src/utility/provider/workflow-catalog.js"
+    );
+    await publishUtilityWorkflowMappings(root, [mapping]);
+    fsAudit.beforePublicationRename = async () => {
+      await rename(replacementParent, originalParent);
+      await mkdir(replacementParent);
+    };
+
+    await expect(publishUtilityWorkflowMappings(root, []))
+      .rejects.toThrow("RunningHub mapping persistence failed");
+
+    expect(fsAudit.beforePublicationRename).toBeUndefined();
+    await expect(mappingIds(root)).resolves.toEqual(["image-flux"]);
+    await expect(publicationArtifactFiles(root)).resolves.toEqual([]);
   });
 });

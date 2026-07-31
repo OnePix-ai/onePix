@@ -22,12 +22,22 @@ interface ProviderSettingsProps {
 interface ProviderEditorProps {
   api: Api;
   availability: WorkflowAvailability | undefined;
+  beginOperation(profileId: string, action: RowAction): number | undefined;
+  finishOperation(profileId: string, token: number): void;
+  isOperationCurrent(profileId: string, token: number): boolean;
   onAvailability(
     profileId: string,
+    token: number,
     availability: WorkflowAvailability,
   ): void;
-  onProfileCommitted(profile: RendererProviderProfile): void;
+  onProfileCommitted(
+    profileId: string,
+    token: number,
+    profile: RendererProviderProfile,
+  ): void;
+  operation: ProviderOperation | undefined;
   profile: RendererProviderProfile;
+  profileResultToken: number | undefined;
 }
 
 interface EditableProvider {
@@ -46,6 +56,11 @@ interface RowStatus {
 }
 
 type RowAction = "refresh" | "save" | "test";
+
+interface ProviderOperation {
+  readonly action: RowAction;
+  readonly token: number;
+}
 
 function isOpenAi(profile: RendererProviderProfile): boolean {
   return `${profile.adapter.id}@${profile.adapter.version}` ===
@@ -195,14 +210,29 @@ function availabilityText(summary: WorkflowAvailability): string {
     `${summary.unsupported_output} unsupported`;
 }
 
+function pendingActionMessage(action: RowAction): string {
+  switch (action) {
+    case "refresh":
+      return "Refreshing workflows";
+    case "save":
+      return "Saving provider";
+    case "test":
+      return "Testing connection";
+  }
+}
+
 function ProviderEditor({
   api,
   availability,
+  beginOperation,
+  finishOperation,
+  isOperationCurrent,
   onAvailability,
   onProfileCommitted,
+  operation,
   profile,
+  profileResultToken,
 }: ProviderEditorProps): React.JSX.Element {
-  const [action, setAction] = useState<RowAction | null>(null);
   const [credentialConfigured, setCredentialConfigured] = useState(
     profile.credential_configured,
   );
@@ -210,20 +240,31 @@ function ProviderEditor({
   const [enabled, setEnabled] = useState(profile.enabled);
   const [secret, setSecret] = useState("");
   const [status, setStatus] = useState<RowStatus | undefined>();
-  const actionGeneration = useRef(0);
-  const actionInFlight = useRef(false);
   const editableRef = useRef(editable);
   const mounted = useRef(false);
+  const ownedOperationTokens = useRef(new Set<number>());
   const secretEditRevision = useRef(0);
 
   useEffect(() => {
     mounted.current = true;
     return () => {
       mounted.current = false;
-      actionGeneration.current += 1;
-      actionInFlight.current = false;
     };
   }, []);
+
+  useEffect(() => {
+    if (
+      profileResultToken === undefined ||
+      ownedOperationTokens.current.has(profileResultToken)
+    ) {
+      return;
+    }
+    const canonicalEditable = editableProvider(profile);
+    editableRef.current = canonicalEditable;
+    setEditable(canonicalEditable);
+    setCredentialConfigured(profile.credential_configured);
+    setEnabled(profile.enabled);
+  }, [profile, profileResultToken]);
 
   const updateEditable = (
     update: (current: EditableProvider) => EditableProvider,
@@ -234,23 +275,19 @@ function ProviderEditor({
   };
 
   const startAction = (next: RowAction, message: string): number | undefined => {
-    if (actionInFlight.current) return undefined;
-    actionInFlight.current = true;
-    const generation = ++actionGeneration.current;
-    setAction(next);
+    const token = beginOperation(profile.profile_id, next);
+    if (token === undefined) return undefined;
+    ownedOperationTokens.current.add(token);
     setStatus({ kind: "pending", message });
-    return generation;
+    return token;
   };
 
-  const finishAction = (generation: number): void => {
-    if (mounted.current && generation === actionGeneration.current) {
-      actionInFlight.current = false;
-      setAction(null);
-    }
+  const finishAction = (token: number): void => {
+    finishOperation(profile.profile_id, token);
   };
 
   const saveProvider = async (): Promise<void> => {
-    if (actionInFlight.current) return;
+    if (operation !== undefined) return;
     const capturedEditable = editableRef.current;
     const capturedSecret = secret;
     const capturedSecretRevision = secretEditRevision.current;
@@ -275,12 +312,12 @@ function ProviderEditor({
       capturedEditable,
       canEnable,
     );
-    const generation = startAction("save", "Saving provider");
-    if (generation === undefined) return;
+    const token = startAction("save", "Saving provider");
+    if (token === undefined) return;
     try {
       if (!isComfyUi(profile) && capturedSecret.length > 0) {
         await api.providers.setCredential(profile.profile_id, capturedSecret);
-        if (mounted.current && generation === actionGeneration.current) {
+        if (mounted.current && isOperationCurrent(profile.profile_id, token)) {
           setCredentialConfigured(true);
           if (secretEditRevision.current === capturedSecretRevision) {
             setSecret("");
@@ -288,74 +325,81 @@ function ProviderEditor({
         }
       }
       const committedProfile = await api.providers.upsert(capturedDraft);
-      onProfileCommitted(committedProfile);
-      if (mounted.current && generation === actionGeneration.current) {
+      onProfileCommitted(profile.profile_id, token, committedProfile);
+      if (
+        mounted.current &&
+        committedProfile.profile_id === profile.profile_id &&
+        isOperationCurrent(profile.profile_id, token)
+      ) {
         setCredentialConfigured(committedProfile.credential_configured);
         setEnabled(committedProfile.enabled);
         setStatus({ kind: "success", message: "Provider saved" });
       }
     } catch {
-      if (mounted.current && generation === actionGeneration.current) {
+      if (mounted.current && isOperationCurrent(profile.profile_id, token)) {
         setStatus({ kind: "error", message: "Provider could not be saved." });
       }
     } finally {
-      finishAction(generation);
+      finishAction(token);
     }
   };
 
   const testProvider = async (): Promise<void> => {
     if (
-      actionInFlight.current ||
+      operation !== undefined ||
       !enabled ||
       (!isComfyUi(profile) && !credentialConfigured)
     ) {
       return;
     }
-    const generation = startAction("test", "Testing connection");
-    if (generation === undefined) return;
+    const token = startAction("test", "Testing connection");
+    if (token === undefined) return;
     try {
       await api.providers.test(profile.profile_id);
-      if (mounted.current && generation === actionGeneration.current) {
+      if (mounted.current && isOperationCurrent(profile.profile_id, token)) {
         setStatus({ kind: "success", message: "Connection successful" });
       }
     } catch {
-      if (mounted.current && generation === actionGeneration.current) {
+      if (mounted.current && isOperationCurrent(profile.profile_id, token)) {
         setStatus({ kind: "error", message: "Connection test failed." });
       }
     } finally {
-      finishAction(generation);
+      finishAction(token);
     }
   };
 
   const refreshWorkflows = async (): Promise<void> => {
     if (
-      actionInFlight.current ||
+      operation !== undefined ||
       !isRunningHub(profile) ||
       !credentialConfigured
     ) {
       return;
     }
-    const generation = startAction("refresh", "Refreshing workflows");
-    if (generation === undefined) return;
+    const token = startAction("refresh", "Refreshing workflows");
+    if (token === undefined) return;
     try {
       const result = await api.providers.refreshWorkflows(profile.profile_id);
       if (result.profile_id === profile.profile_id) {
-        onAvailability(profile.profile_id, result.workflow_availability);
-        if (mounted.current && generation === actionGeneration.current) {
+        onAvailability(profile.profile_id, token, result.workflow_availability);
+        if (mounted.current && isOperationCurrent(profile.profile_id, token)) {
           setStatus({ kind: "success", message: "Workflows refreshed" });
         }
       }
     } catch {
-      if (mounted.current && generation === actionGeneration.current) {
+      if (mounted.current && isOperationCurrent(profile.profile_id, token)) {
         setStatus({ kind: "error", message: "Workflow refresh failed." });
       }
     } finally {
-      finishAction(generation);
+      finishAction(token);
     }
   };
 
-  const busy = action !== null;
-  const statusRole = status?.kind === "error" ? "alert" : "status";
+  const busy = operation !== undefined;
+  const visibleStatus = status ?? (operation === undefined
+    ? undefined
+    : { kind: "pending", message: pendingActionMessage(operation.action) } as const);
+  const statusRole = visibleStatus?.kind === "error" ? "alert" : "status";
 
   return (
     <form
@@ -565,19 +609,19 @@ function ProviderEditor({
           <Save aria-hidden="true" size={17} />
           <span>Save Provider</span>
         </button>
-        {status !== undefined ? (
+        {visibleStatus !== undefined ? (
           <span
             className={
-              status.kind === "error"
+              visibleStatus.kind === "error"
                 ? "error-text provider-status"
-                : status.kind === "success"
+                : visibleStatus.kind === "success"
                   ? "success-text provider-status"
                   : "quiet-text provider-status"
             }
             data-provider-status
             role={statusRole}
           >
-            {status.message}
+            {visibleStatus.message}
           </span>
         ) : null}
       </div>
@@ -597,8 +641,46 @@ export function ProviderSettings({
   const [workflowAvailability, setWorkflowAvailability] = useState<
     Readonly<Record<string, WorkflowAvailability | undefined>>
   >({});
+  const [providerOperations, setProviderOperations] = useState<
+    Readonly<Record<string, ProviderOperation | undefined>>
+  >({});
+  const [profileResultTokens, setProfileResultTokens] = useState<
+    Readonly<Record<string, number | undefined>>
+  >({});
   const loadGeneration = useRef(0);
   const mounted = useRef(false);
+  const operationCounter = useRef(0);
+  const providerOperationsRef = useRef<
+    Readonly<Record<string, ProviderOperation | undefined>>
+  >({});
+
+  const beginOperation = (
+    profileId: string,
+    action: RowAction,
+  ): number | undefined => {
+    if (providerOperationsRef.current[profileId] !== undefined) {
+      return undefined;
+    }
+    const operation = Object.freeze({
+      action,
+      token: ++operationCounter.current,
+    });
+    const next = { ...providerOperationsRef.current, [profileId]: operation };
+    providerOperationsRef.current = next;
+    setProviderOperations(next);
+    return operation.token;
+  };
+
+  const isOperationCurrent = (profileId: string, token: number): boolean =>
+    providerOperationsRef.current[profileId]?.token === token;
+
+  const finishOperation = (profileId: string, token: number): void => {
+    if (!isOperationCurrent(profileId, token)) return;
+    const next = { ...providerOperationsRef.current };
+    delete next[profileId];
+    providerOperationsRef.current = next;
+    if (mounted.current) setProviderOperations(next);
+  };
 
   useEffect(() => {
     let active = true;
@@ -668,20 +750,36 @@ export function ProviderSettings({
                   <ProviderEditor
                     api={api}
                     availability={workflowAvailability[profile.profile_id]}
-                    onAvailability={(profileId, availability) => {
+                    beginOperation={beginOperation}
+                    finishOperation={finishOperation}
+                    isOperationCurrent={isOperationCurrent}
+                    onAvailability={(profileId, token, availability) => {
+                      if (!isOperationCurrent(profileId, token)) return;
                       setWorkflowAvailability((current) => ({
                         ...current,
                         [profileId]: availability,
                       }));
                     }}
-                    onProfileCommitted={(committedProfile) => {
+                    onProfileCommitted={(profileId, token, committedProfile) => {
+                      if (
+                        committedProfile.profile_id !== profileId ||
+                        !isOperationCurrent(profileId, token)
+                      ) {
+                        return;
+                      }
                       setProfiles((current) => current.map((candidate) =>
-                        candidate.profile_id === committedProfile.profile_id
+                        candidate.profile_id === profileId
                           ? committedProfile
                           : candidate
                       ));
+                      setProfileResultTokens((current) => ({
+                        ...current,
+                        [profileId]: token,
+                      }));
                     }}
+                    operation={providerOperations[profile.profile_id]}
                     profile={profile}
+                    profileResultToken={profileResultTokens[profile.profile_id]}
                   />
                 ) : null}
               </li>
