@@ -436,6 +436,106 @@ describe("ImmutableProviderRegistrySnapshot", () => {
     expectCapabilityUnavailable(() => build(capabilityMismatched, [registrationWithWorkflow]).resolveWorkflow(selection, ready.workflow_id));
   });
 
+  it("includes only fully ready workflows in the catalog", () => {
+    const configured = model({ capabilities: ["workflow"], model_id: "workflow-runtime" });
+    const ready = workflow(configured);
+    const readyRegistration = registration(configured, {
+      createWorkflow: () => ({} as WorkflowExecutionPort),
+      workflows: [ready],
+    });
+    const safe = snapshot([configured]);
+    const disabled = {
+      ...safe,
+      profiles: safe.profiles.map((profile) => ({ ...profile, enabled: false })),
+    } as ProviderConfigSnapshot;
+    const unverified = {
+      ...safe,
+      profiles: safe.profiles.map((profile) => ({
+        ...profile,
+        models: profile.models.map((entry) => ({ ...entry, verified: false })),
+      })),
+    } as ProviderConfigSnapshot;
+    const capabilityMismatched = {
+      ...safe,
+      profiles: safe.profiles.map((profile) => ({
+        ...profile,
+        models: profile.models.map((entry) => ({ ...entry, capabilities: ["image"] })),
+      })),
+    } as ProviderConfigSnapshot;
+    const deferred = registration(configured, {
+      descriptor: descriptor({ capabilities: ["workflow"] }),
+    });
+
+    expect(build(disabled, [readyRegistration]).workflow_catalog).toEqual([]);
+    expect(build(unverified, [readyRegistration]).workflow_catalog).toEqual([]);
+    expect(build(capabilityMismatched, [readyRegistration]).workflow_catalog).toEqual([]);
+    expect(build(disabled, [deferred]).workflow_catalog).toEqual([]);
+    expect(build(unverified, [deferred]).workflow_catalog).toEqual([]);
+  });
+
+  it("rejects active workflow-capable models without a ready workflow", () => {
+    const configured = model({ capabilities: ["workflow"], model_id: "workflow-runtime" });
+    const ready = workflow(configured);
+    const factory = () => ({} as WorkflowExecutionPort);
+
+    expect(() => build(snapshot([configured]), [registration(configured, {
+      descriptor: descriptor({ capabilities: ["workflow"] }),
+    })])).toThrow();
+    expect(() => build(snapshot([configured]), [registration(configured, {
+      createWorkflow: factory,
+      workflows: [],
+    })])).toThrow();
+    expect(() => build(snapshot([configured]), [registration(configured, {
+      workflows: [ready],
+    })])).toThrow();
+  });
+
+  it("indexes the same workflow ID independently for each provider and model", () => {
+    const alpha = model({ capabilities: ["workflow"], model_id: "alpha", provider_id: "provider-a" });
+    const beta = model({ capabilities: ["workflow"], model_id: "beta", provider_id: "provider-a" });
+    const gamma = model({
+      adapter: { id: "adapter-b", version: "1.0.0" },
+      capabilities: ["workflow"],
+      model_id: "alpha",
+      provider_id: "provider-b",
+    });
+    const workflowId = "image-shared";
+    const alphaPort = {} as WorkflowExecutionPort;
+    const betaPort = {} as WorkflowExecutionPort;
+    const gammaPort = {} as WorkflowExecutionPort;
+    const registry = build(snapshot([gamma, beta, alpha]), [
+      {
+        createWorkflow: (registered) => registered.model_id === alpha.model_id ? alphaPort : betaPort,
+        descriptor: descriptor({ capabilities: ["workflow"], provider_id: alpha.provider_id }),
+        dispose: () => undefined,
+        models: [alpha, beta],
+        workflows: [workflow(alpha, workflowId), workflow(beta, workflowId)],
+      },
+      registration(gamma, {
+        createWorkflow: () => gammaPort,
+        workflows: [workflow(gamma, workflowId)],
+      }),
+    ]);
+
+    expect(registry.workflow_catalog.map((entry) => `${entry.provider_id}:${entry.model_id}:${entry.workflow_id}`))
+      .toEqual(["provider-a:alpha:image-shared", "provider-a:beta:image-shared", "provider-b:alpha:image-shared"]);
+    expect(registry.resolveWorkflow({
+      model_id: alpha.model_id,
+      provider_id: alpha.provider_id,
+      workflow_id: workflowId,
+    }, workflowId)).toBe(alphaPort);
+    expect(registry.resolveWorkflow({
+      model_id: beta.model_id,
+      provider_id: beta.provider_id,
+      workflow_id: workflowId,
+    }, workflowId)).toBe(betaPort);
+    expect(registry.resolveWorkflow({
+      model_id: gamma.model_id,
+      provider_id: gamma.provider_id,
+      workflow_id: workflowId,
+    }, workflowId)).toBe(gammaPort);
+  });
+
   it("rejects text defaults that registered capabilities or factories cannot resolve", () => {
     const configured = model();
     const withTextDefault = snapshot([configured], {

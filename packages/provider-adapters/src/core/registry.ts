@@ -124,6 +124,7 @@ export class ImmutableProviderRegistrySnapshot implements ProviderRegistrySnapsh
     const registrations = createRegistrations(options.registrations);
     const models = createModels(this.snapshot, registrations);
     const workflows = createWorkflows(models);
+    validateWorkflowReadiness(models, workflows);
     validateDefaults(this.defaults, models, workflows);
     const ownerships = acquireRegistrationOwnerships(registrations);
 
@@ -315,6 +316,9 @@ function createRegistrations(
     }
     const descriptor = freezeValue(providerDescriptorSchema.parse(registration.descriptor)) as ProviderDescriptor;
     if (registrations[descriptor.provider_id] !== undefined) throw invalidConfiguration();
+    if ((registration.workflows?.length ?? 0) !== 0 && registration.createWorkflow === undefined) {
+      throw invalidConfiguration();
+    }
 
     const models = Object.create(null) as Record<string, ModelDescriptor>;
     for (const rawModel of registration.models) {
@@ -341,11 +345,11 @@ function createRegistrations(
         !sameAdapter(workflow.adapter, registeredModel.adapter) ||
         !registeredModel.capabilities.includes("workflow") ||
         !descriptor.capabilities.includes("workflow") ||
-        workflows[workflow.workflow_id] !== undefined
+        workflows[workflowKey(workflow.provider_id, workflow.model_id, workflow.workflow_id)] !== undefined
       ) {
         throw invalidConfiguration();
       }
-      workflows[workflow.workflow_id] = workflow;
+      workflows[workflowKey(workflow.provider_id, workflow.model_id, workflow.workflow_id)] = workflow;
     }
 
     registrations[descriptor.provider_id] = Object.freeze({
@@ -396,10 +400,29 @@ function createWorkflows(
       if (workflow.model_id !== model.model.model_id) continue;
       const key = workflowKey(workflow.provider_id, workflow.model_id, workflow.workflow_id);
       if (workflows[key] !== undefined) throw invalidConfiguration();
-      workflows[key] = Object.freeze({ ...model, workflow });
+      const resolved = Object.freeze({ ...model, workflow });
+      if (canResolveWorkflow(resolved)) workflows[key] = resolved;
     }
   }
   return Object.freeze(workflows);
+}
+
+function validateWorkflowReadiness(
+  models: Readonly<Record<string, ResolvedModel>>,
+  workflows: Readonly<Record<string, ResolvedWorkflow>>,
+): void {
+  for (const model of Object.values(models)) {
+    if (
+      !model.profile.enabled ||
+      !model.model.verified ||
+      !model.model.capabilities.includes("workflow")
+    ) continue;
+    const hasReadyWorkflow = Object.values(workflows).some((workflow) =>
+      workflow.model.provider_id === model.model.provider_id &&
+      workflow.model.model_id === model.model.model_id
+    );
+    if (!hasReadyWorkflow) throw invalidConfiguration();
+  }
 }
 
 function validateDefaults(
@@ -441,7 +464,10 @@ function canResolveWorkflow(workflow: ResolvedWorkflow | undefined): workflow is
     workflow.registeredModel.capabilities.includes("workflow") &&
     workflow.registration.descriptor.capabilities.includes("workflow") &&
     sameAdapter(workflow.profile.adapter, workflow.registration.descriptor.adapter) &&
+    workflow.workflow.provider_id === workflow.model.provider_id &&
+    workflow.workflow.model_id === workflow.model.model_id &&
     sameAdapter(workflow.workflow.adapter, workflow.registration.descriptor.adapter) &&
+    sameAdapter(workflow.workflow.adapter, workflow.model.adapter) &&
     workflow.registration.createWorkflow !== undefined
   );
 }
