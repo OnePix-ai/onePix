@@ -282,9 +282,10 @@ function buildRegistry(
     } else if (identity === "runninghub@1.0.0") {
       const workflows = requiredWorkflows(dependencies);
       const providerDigest = runningHubProviderDigest(profile);
-      const mappings = workflows.catalog.runningHubMappings.filter(
-        (mapping) => mapping.provider_digest === providerDigest,
-      );
+      const mappings = workflows.catalog.runningHubMappings;
+      if (mappings.some((mapping) => mapping.provider_digest !== providerDigest)) {
+        throw new TypeError("RunningHub workflow mapping provider digest is stale");
+      }
       const workflowIds = new Set(
         mappings.map((mapping) => mapping.descriptor.workflow_id),
       );

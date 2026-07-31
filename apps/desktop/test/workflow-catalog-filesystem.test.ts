@@ -1,0 +1,293 @@
+import {
+  link,
+  mkdir,
+  mkdtemp,
+  realpath,
+  rename,
+  rm,
+  symlink,
+  truncate,
+  writeFile,
+} from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { basename, join, sep } from "node:path";
+
+import { afterEach, describe, expect, it, vi } from "vitest";
+
+import type { SafeProviderProfile } from "@onepix/model-ports";
+import {
+  comfyUiWorkflowBundleSchema,
+  compiledRunningHubWorkflowSourceSchema,
+  refreshRunningHubWorkflow,
+  workflowCatalogSchema,
+} from "@onepix/provider-adapters";
+
+const fsAudit = vi.hoisted(() => ({
+  afterRead: undefined as ((path: string) => Promise<void>) | undefined,
+  afterReadPath: undefined as string | undefined,
+}));
+
+vi.mock("node:fs/promises", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("node:fs/promises")>();
+  return {
+    ...actual,
+    open: async (...args: Parameters<typeof actual.open>) => {
+      const path = String(args[0]);
+      const handle = await actual.open(...args);
+      const originalRead = handle.read.bind(handle);
+      const originalReadFile = handle.readFile.bind(handle);
+      const afterRead = async () => {
+        if (fsAudit.afterRead !== undefined && fsAudit.afterReadPath === path) {
+          const callback = fsAudit.afterRead;
+          fsAudit.afterRead = undefined;
+          fsAudit.afterReadPath = undefined;
+          await callback(path);
+        }
+      };
+      Object.defineProperties(handle, {
+        read: {
+          configurable: true,
+          value: async (
+            buffer: Uint8Array,
+            offset: number,
+            length: number,
+            position: number,
+          ) => {
+            const result = await originalRead(buffer, offset, length, position);
+            await afterRead();
+            return result;
+          },
+        },
+        readFile: {
+          configurable: true,
+          value: async (...readArgs: Parameters<typeof handle.readFile>) => {
+            const result = await originalReadFile(...readArgs);
+            await afterRead();
+            return result;
+          },
+        },
+      });
+      return handle;
+    },
+  };
+});
+
+const repositoryRoot = new URL("../../..", import.meta.url).pathname;
+const resourcesRoot = join(repositoryRoot, "resources");
+const roots: string[] = [];
+
+afterEach(async () => {
+  fsAudit.afterRead = undefined;
+  fsAudit.afterReadPath = undefined;
+  await Promise.all(roots.splice(0).map((root) =>
+    rm(root, { force: true, recursive: true })
+  ));
+});
+
+function runningHubProfile(): SafeProviderProfile {
+  const adapter = { id: "runninghub", version: "1.0.0" } as const;
+  return {
+    adapter,
+    credential_ref: "credential_01j00000000000000000000000",
+    display_name: "RunningHub",
+    enabled: true,
+    endpoint: { kind: "https", origin: "https://www.runninghub.cn", proxy: null },
+    limits: {
+      concurrency: 1,
+      connect_timeout_ms: 100,
+      first_byte_timeout_ms: 100,
+      idle_timeout_ms: 100,
+      max_attempts: 1,
+      retry_base_delay_ms: 1,
+      retry_max_delay_ms: 1,
+      total_timeout_ms: 1_000,
+    },
+    models: [{
+      adapter,
+      capabilities: ["workflow"],
+      input_modalities: ["text", "image", "audio", "video"],
+      model_id: "workflow-runtime",
+      output_modalities: ["image", "audio", "video"],
+      parameter_schema: {},
+      provider_id: "runninghub",
+      verified: true,
+      version: "1.0.0",
+    }],
+    profile_id: "provider_profile_01j00000000000000000000000",
+    provider_id: "runninghub",
+  };
+}
+
+async function currentMapping() {
+  const catalog = workflowCatalogSchema.parse(JSON.parse(
+    await import("node:fs/promises").then(({ readFile }) =>
+      readFile(join(resourcesRoot, "workflows", "compiled", "catalog.json"), "utf8")
+    ),
+  ));
+  const descriptor = catalog.entries.find((entry) =>
+    entry.descriptor.provider_id === "runninghub" &&
+    entry.descriptor.workflow_id === "image-flux"
+  )?.descriptor;
+  if (descriptor === undefined) throw new Error("RunningHub fixture descriptor is missing");
+  const source = compiledRunningHubWorkflowSourceSchema.parse(JSON.parse(
+    await import("node:fs/promises").then(({ readFile }) =>
+      readFile(
+        join(resourcesRoot, "workflows", "compiled", "runninghub", "image-flux.json"),
+        "utf8",
+      )
+    ),
+  ));
+  const graph = comfyUiWorkflowBundleSchema.parse(JSON.parse(
+    await import("node:fs/promises").then(({ readFile }) =>
+      readFile(
+        join(resourcesRoot, "workflows", "compiled", "comfyui", "image-flux.json"),
+        "utf8",
+      )
+    ),
+  )).graph;
+  return refreshRunningHubWorkflow(
+    runningHubProfile(),
+    source,
+    descriptor,
+    {
+      http: {
+        async request() {
+          return {
+            body: new TextEncoder().encode(JSON.stringify({
+              code: 0,
+              data: { prompt: JSON.stringify(graph) },
+              msg: "success",
+            })),
+            headers: {},
+            status: 200,
+          };
+        },
+      },
+    },
+    new AbortController().signal,
+  );
+}
+
+async function tempRoot(prefix: string): Promise<string> {
+  const root = await mkdtemp(join(tmpdir(), prefix));
+  roots.push(root);
+  return root;
+}
+
+async function overlayPath(root: string, text: string | Uint8Array): Promise<string> {
+  const directory = join(root, "onepix");
+  await mkdir(directory, { recursive: true });
+  const path = join(directory, "workflow-mappings.json");
+  await writeFile(path, text);
+  return path;
+}
+
+async function mappingIds(userDataRoot: string): Promise<string[]> {
+  const { loadUtilityWorkflowCatalog } = await import(
+    "../src/utility/provider/workflow-catalog.js"
+  );
+  const catalog = await loadUtilityWorkflowCatalog({ resourcesRoot, userDataRoot });
+  return catalog.runningHubMappings.map(({ descriptor }) => descriptor.workflow_id);
+}
+
+describe("Utility workflow mapping filesystem policy", () => {
+  it("rejects intermediate and final symlinks, sibling escapes, and multi-link files", async () => {
+    const mapping = await currentMapping();
+    const value = JSON.stringify({ bundles: [mapping], schema_version: 1 });
+
+    const intermediateRoot = await tempRoot("onepix-mapping-intermediate-");
+    const realDirectory = join(intermediateRoot, "real-onepix");
+    await mkdir(realDirectory);
+    await writeFile(join(realDirectory, "workflow-mappings.json"), value);
+    await symlink(
+      realDirectory,
+      join(intermediateRoot, "onepix"),
+      process.platform === "win32" ? "junction" : "dir",
+    );
+    await expect(mappingIds(intermediateRoot)).resolves.toEqual([]);
+
+    const siblingRoot = await tempRoot("onepix-mapping-escape-root-");
+    const sibling = await tempRoot("onepix-mapping-escape-sibling-");
+    await writeFile(join(sibling, "workflow-mappings.json"), value);
+    await symlink(
+      sibling,
+      join(siblingRoot, "onepix"),
+      process.platform === "win32" ? "junction" : "dir",
+    );
+    await expect(mappingIds(siblingRoot)).resolves.toEqual([]);
+
+    const finalRoot = await tempRoot("onepix-mapping-final-");
+    const finalDirectory = join(finalRoot, "onepix");
+    await mkdir(finalDirectory);
+    const finalTarget = join(finalDirectory, "owned-mapping.json");
+    await writeFile(finalTarget, value);
+    await symlink(finalTarget, join(finalDirectory, "workflow-mappings.json"), "file");
+    await expect(mappingIds(finalRoot)).resolves.toEqual([]);
+
+    const linkedRoot = await tempRoot("onepix-mapping-linked-");
+    const linkedPath = await overlayPath(linkedRoot, value);
+    await link(linkedPath, join(linkedRoot, "onepix", "mapping-copy.json"));
+    await expect(mappingIds(linkedRoot)).resolves.toEqual([]);
+  });
+
+  it("rejects malformed, duplicate-key, oversized, and non-UTF8 overlays", async () => {
+    const root = await tempRoot("onepix-mapping-invalid-");
+    const invalidValues = [
+      "{",
+      '{"bundles":[],"bundles":[],"schema_version":1}',
+      new Uint8Array([0xc3, 0x28]),
+      new Uint8Array((4 * 1024 * 1024) + 1).fill(0x20),
+    ] as const;
+
+    for (const value of invalidValues) {
+      await overlayPath(root, value);
+      await expect(mappingIds(root)).resolves.toEqual([]);
+    }
+  });
+
+  it.each([
+    "identity replacement",
+    "size change",
+    "same-size rewrite",
+  ] as const)("rejects a mapping file changed during read by %s", async (mutation) => {
+    const root = await tempRoot(`onepix-mapping-race-${mutation.replaceAll(" ", "-")}-`);
+    const mapping = await currentMapping();
+    const valid = JSON.stringify({ bundles: [mapping], schema_version: 1 });
+    const invalid = valid.replace('"schema_version":1', '"schema_version":2');
+    expect(Buffer.byteLength(invalid)).toBe(Buffer.byteLength(valid));
+    const path = await overlayPath(root, valid);
+    fsAudit.afterReadPath = await realpath(path);
+    fsAudit.afterRead = async () => {
+      if (mutation === "identity replacement") {
+        const replacement = join(root, "onepix", "replacement.json");
+        await writeFile(replacement, invalid);
+        await rename(replacement, path);
+      } else if (mutation === "size change") {
+        await truncate(path, Buffer.byteLength(valid) - 1);
+      } else {
+        await writeFile(path, invalid);
+      }
+    };
+
+    await expect(mappingIds(root)).resolves.toEqual([]);
+    expect(fsAudit.afterRead).toBeUndefined();
+  });
+
+  it("does not interpret an exact sibling path as the approved user-data root", async () => {
+    const root = await tempRoot("onepix-mapping-root-");
+    const mapping = await currentMapping();
+    await overlayPath(root, JSON.stringify({ bundles: [mapping], schema_version: 1 }));
+    const escapedRoot = `${root}${sep}..${sep}${basename(root)}`;
+
+    await expect(mappingIds(escapedRoot)).rejects.toThrow();
+  });
+
+  it("accepts a valid bounded regular mapping file", async () => {
+    const root = await tempRoot("onepix-mapping-valid-");
+    const mapping = await currentMapping();
+    const text = JSON.stringify({ bundles: [mapping], schema_version: 1 });
+    await overlayPath(root, text);
+
+    await expect(mappingIds(root)).resolves.toEqual(["image-flux"]);
+  });
+});

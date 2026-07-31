@@ -1,6 +1,6 @@
-import { constants } from "node:fs";
-import { open, realpath } from "node:fs/promises";
-import { dirname, isAbsolute, join, relative, resolve } from "node:path";
+import { constants, type BigIntStats } from "node:fs";
+import { lstat, open, realpath, type FileHandle } from "node:fs/promises";
+import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 
 import {
   canonicalProviderJson,
@@ -21,6 +21,21 @@ import { z } from "zod";
 const MAX_CATALOG_BYTES = 512 * 1024;
 const MAX_BUNDLE_BYTES = 4 * 1024 * 1024;
 const MAX_MAPPING_BYTES = 4 * 1024 * 1024;
+
+interface StablePathState {
+  readonly ctimeNs: bigint;
+  readonly dev: bigint;
+  readonly ino: bigint;
+  readonly mode: bigint;
+  readonly mtimeNs: bigint;
+  readonly nlink: bigint;
+  readonly size: bigint;
+}
+
+interface StableDirectoryState extends StablePathState {
+  readonly path: string;
+  readonly realPath: string;
+}
 
 const storedMappingsSchema = z.object({
   bundles: z.array(runningHubWorkflowBundleSchema).max(256),
@@ -115,12 +130,19 @@ async function loadCurrentMappings(
   let text: string;
   try {
     const canonicalUserDataRoot = await realpath(userDataRoot);
-    const path = workflowMappingPath(userDataRoot);
-    const parent = await realpath(dirname(path));
-    if (!containedBy(canonicalUserDataRoot, parent)) {
-      throw new TypeError("RunningHub mapping parent escaped user data");
+    const path = workflowMappingPath(canonicalUserDataRoot);
+    const beforeDirectories = await stableDirectoryChain(
+      canonicalUserDataRoot,
+      dirname(path),
+    );
+    text = await readOwnedFile(path, MAX_MAPPING_BYTES, canonicalUserDataRoot);
+    const afterDirectories = await stableDirectoryChain(
+      canonicalUserDataRoot,
+      dirname(path),
+    );
+    if (!sameDirectoryChain(beforeDirectories, afterDirectories)) {
+      throw new TypeError("RunningHub mapping directory changed while reading");
     }
-    text = await readOwnedFile(path, MAX_MAPPING_BYTES);
   } catch {
     return Object.freeze([]);
   }
@@ -139,7 +161,7 @@ async function loadCurrentMappings(
         candidate.descriptor.workflow_id === workflowId
       );
       if (source === undefined || entry === undefined || !mappingMatches(mapping, source, entry)) {
-        continue;
+        throw new TypeError("RunningHub mapping does not match current compiled sources");
       }
       mappings.push(freezeValue(mapping) as RunningHubWorkflowBundle);
     }
@@ -178,22 +200,223 @@ async function readPackagedFile(
   if (!containedBy(root, candidate)) throw new TypeError("Packaged workflow path escaped its root");
   const resolved = await realpath(candidate);
   if (!containedBy(root, resolved)) throw new TypeError("Packaged workflow symlink escaped its root");
-  return readOwnedFile(resolved, maxBytes);
+  return readOwnedFile(resolved, maxBytes, root);
 }
 
-async function readOwnedFile(path: string, maxBytes: number): Promise<string> {
-  const handle = await open(path, constants.O_RDONLY | constants.O_NOFOLLOW);
+async function readOwnedFile(
+  path: string,
+  maxBytes: number,
+  containmentRoot: string,
+): Promise<string> {
+  const before = await ownedRegularFileState(path, maxBytes);
+  const beforeRealPath = await containedRealPath(containmentRoot, path);
+  let handle: FileHandle | undefined;
   try {
-    const stat = await handle.stat();
-    if (!stat.isFile() || stat.nlink !== 1 || stat.size < 1 || stat.size > maxBytes) {
-      throw new TypeError("Workflow resource is not an owned bounded file");
+    handle = await open(path, constants.O_RDONLY | noFollowFlag());
+    await assertStableOpenFile(
+      path,
+      handle,
+      before,
+      beforeRealPath,
+      maxBytes,
+      containmentRoot,
+    );
+    const size = Number(before.size);
+    const first = await readHandleSnapshot(handle, size);
+    await assertStableOpenFile(
+      path,
+      handle,
+      before,
+      beforeRealPath,
+      maxBytes,
+      containmentRoot,
+    );
+    const second = await readHandleSnapshot(handle, size);
+    await assertStableOpenFile(
+      path,
+      handle,
+      before,
+      beforeRealPath,
+      maxBytes,
+      containmentRoot,
+    );
+    if (!first.equals(second)) {
+      throw new TypeError("Workflow resource changed while reading");
     }
-    const bytes = await handle.readFile();
-    if (bytes.byteLength !== stat.size) throw new TypeError("Workflow resource changed while reading");
-    return new TextDecoder("utf-8", { fatal: true }).decode(bytes);
+    return new TextDecoder("utf-8", { fatal: true }).decode(first);
   } finally {
-    await handle.close();
+    await handle?.close();
   }
+}
+
+async function assertStableOpenFile(
+  path: string,
+  handle: FileHandle,
+  expected: StablePathState,
+  expectedRealPath: string,
+  maxBytes: number,
+  containmentRoot: string,
+): Promise<void> {
+  const opened = await openedRegularFileState(handle, maxBytes);
+  const current = await ownedRegularFileState(path, maxBytes);
+  const currentRealPath = await containedRealPath(containmentRoot, path);
+  if (
+    !samePathState(expected, opened) ||
+    !samePathState(expected, current) ||
+    currentRealPath !== expectedRealPath
+  ) {
+    throw new TypeError("Workflow resource identity changed while reading");
+  }
+}
+
+async function readHandleSnapshot(
+  handle: FileHandle,
+  size: number,
+): Promise<Buffer> {
+  const bytes = Buffer.allocUnsafe(size);
+  let position = 0;
+  while (position < size) {
+    const result = await handle.read(bytes, position, size - position, position);
+    if (result.bytesRead === 0) break;
+    position += result.bytesRead;
+  }
+  const probe = Buffer.allocUnsafe(1);
+  const extra = await handle.read(probe, 0, 1, size);
+  if (position !== size || extra.bytesRead !== 0) {
+    throw new TypeError("Workflow resource size changed while reading");
+  }
+  return bytes;
+}
+
+async function ownedRegularFileState(
+  path: string,
+  maxBytes: number,
+): Promise<StablePathState> {
+  const metadata = await lstat(path, { bigint: true });
+  if (
+    metadata.isSymbolicLink() ||
+    !metadata.isFile() ||
+    metadata.nlink !== 1n
+  ) {
+    throw new TypeError("Workflow resource is not an owned regular file");
+  }
+  return boundedPathState(metadata, maxBytes);
+}
+
+async function openedRegularFileState(
+  handle: FileHandle,
+  maxBytes: number,
+): Promise<StablePathState> {
+  const metadata = await handle.stat({ bigint: true });
+  if (!metadata.isFile() || metadata.nlink !== 1n) {
+    throw new TypeError("Workflow resource handle is not an owned regular file");
+  }
+  return boundedPathState(metadata, maxBytes);
+}
+
+function boundedPathState(
+  metadata: BigIntStats,
+  maxBytes: number,
+): StablePathState {
+  if (
+    !Number.isSafeInteger(maxBytes) ||
+    maxBytes < 1 ||
+    metadata.size < 1n ||
+    metadata.size > BigInt(maxBytes) ||
+    metadata.size > BigInt(Number.MAX_SAFE_INTEGER)
+  ) {
+    throw new TypeError("Workflow resource is not bounded");
+  }
+  return pathState(metadata);
+}
+
+function pathState(metadata: BigIntStats): StablePathState {
+  return Object.freeze({
+    ctimeNs: metadata.ctimeNs,
+    dev: metadata.dev,
+    ino: metadata.ino,
+    mode: metadata.mode,
+    mtimeNs: metadata.mtimeNs,
+    nlink: metadata.nlink,
+    size: metadata.size,
+  });
+}
+
+async function stableDirectoryChain(
+  root: string,
+  directory: string,
+): Promise<readonly StableDirectoryState[]> {
+  const descendant = relative(root, directory);
+  if (
+    descendant === "" ||
+    isAbsolute(descendant) ||
+    descendant === ".." ||
+    descendant.startsWith(`..${sep}`)
+  ) {
+    throw new TypeError("Workflow mapping directory escaped user data");
+  }
+  const paths = [root];
+  let current = root;
+  for (const part of descendant.split(sep)) {
+    if (part.length === 0 || part === "." || part === "..") {
+      throw new TypeError("Workflow mapping directory is invalid");
+    }
+    current = join(current, part);
+    paths.push(current);
+  }
+  const states: StableDirectoryState[] = [];
+  for (const path of paths) {
+    const metadata = await lstat(path, { bigint: true });
+    if (metadata.isSymbolicLink() || !metadata.isDirectory()) {
+      throw new TypeError("Workflow mapping directory is not owned");
+    }
+    const realPath = await realpath(path);
+    if (!containedBy(root, realPath)) {
+      throw new TypeError("Workflow mapping directory escaped user data");
+    }
+    states.push(Object.freeze({ ...pathState(metadata), path, realPath }));
+  }
+  return Object.freeze(states);
+}
+
+function sameDirectoryChain(
+  before: readonly StableDirectoryState[],
+  after: readonly StableDirectoryState[],
+): boolean {
+  return before.length === after.length && before.every((expected, index) => {
+    const current = after[index];
+    return current !== undefined &&
+      expected.path === current.path &&
+      expected.realPath === current.realPath &&
+      samePathState(expected, current);
+  });
+}
+
+function samePathState(
+  expected: StablePathState,
+  actual: StablePathState,
+): boolean {
+  return expected.ctimeNs === actual.ctimeNs &&
+    expected.dev === actual.dev &&
+    expected.ino === actual.ino &&
+    expected.mode === actual.mode &&
+    expected.mtimeNs === actual.mtimeNs &&
+    expected.nlink === actual.nlink &&
+    expected.size === actual.size;
+}
+
+async function containedRealPath(root: string, path: string): Promise<string> {
+  const resolved = await realpath(path);
+  if (!containedBy(root, resolved)) {
+    throw new TypeError("Workflow resource escaped its root");
+  }
+  return resolved;
+}
+
+function noFollowFlag(): number {
+  return process.platform === "win32" || typeof constants.O_NOFOLLOW !== "number"
+    ? 0
+    : constants.O_NOFOLLOW;
 }
 
 function parseStrictJson(text: string, label: string): unknown {

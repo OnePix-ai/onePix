@@ -22,6 +22,8 @@ import {
   compiledRunningHubWorkflowSourceSchema,
   createProviderConfigSnapshot,
   refreshRunningHubWorkflow,
+  runningHubMappingDigest,
+  runningHubWorkflowBundleSchema,
   workflowCatalogSchema,
   type ProviderSemaphoreClock,
 } from "@onepix/provider-adapters";
@@ -101,6 +103,69 @@ function comfyProfile(): SafeProviderProfile {
     profile_id: profileId,
     provider_id: "comfyui.local",
   };
+}
+
+function runningHubProfile(): SafeProviderProfile {
+  return {
+    ...comfyProfile(),
+    adapter: { id: "runninghub", version: "1.0.0" },
+    credential_ref: "credential_01j00000000000000000000000",
+    endpoint: { kind: "https", origin: "https://www.runninghub.cn", proxy: null },
+    models: [{
+      ...comfyProfile().models[0]!,
+      adapter: { id: "runninghub", version: "1.0.0" },
+      provider_id: "runninghub",
+    }],
+    provider_id: "runninghub",
+  };
+}
+
+async function runningHubFixture(
+  workflowId: "image-flux" | "image-sdxl",
+  profile = runningHubProfile(),
+) {
+  const catalog = workflowCatalogSchema.parse(JSON.parse(
+    await readFile(join(resourcesRoot, "workflows", "compiled", "catalog.json"), "utf8"),
+  ));
+  const descriptor = catalog.entries.find((entry) =>
+    entry.descriptor.provider_id === "runninghub" &&
+    entry.descriptor.workflow_id === workflowId
+  )?.descriptor;
+  if (descriptor === undefined) throw new Error("RunningHub fixture descriptor is missing");
+  const source = compiledRunningHubWorkflowSourceSchema.parse(JSON.parse(
+    await readFile(
+      join(resourcesRoot, "workflows", "compiled", "runninghub", `${workflowId}.json`),
+      "utf8",
+    ),
+  ));
+  const graph = comfyUiWorkflowBundleSchema.parse(JSON.parse(
+    await readFile(
+      join(resourcesRoot, "workflows", "compiled", "comfyui", "image-flux.json"),
+      "utf8",
+    ),
+  )).graph;
+  const mapping = await refreshRunningHubWorkflow(
+    profile,
+    source,
+    descriptor,
+    {
+      http: {
+        async request() {
+          return {
+            body: new TextEncoder().encode(JSON.stringify({
+              code: 0,
+              data: { prompt: JSON.stringify(graph) },
+              msg: "success",
+            })),
+            headers: {},
+            status: 200,
+          };
+        },
+      },
+    },
+    new AbortController().signal,
+  );
+  return { descriptor, mapping, source };
 }
 
 function snapshot(profile: SafeProviderProfile): ProviderConfigSnapshot {
@@ -268,6 +333,99 @@ describe("Utility workflow provider composition", () => {
     }));
     const stale = await loadUtilityWorkflowCatalog({ resourcesRoot, userDataRoot });
     expect(stale.runningHubMappings).toEqual([]);
+  });
+
+  it("rejects the complete overlay when one present mapping is stale", async () => {
+    const userDataRoot = await mkdtemp(join(tmpdir(), "onepix-workflow-mixed-overlay-"));
+    roots.push(userDataRoot);
+    const { loadUtilityWorkflowCatalog, workflowMappingPath } = await import(
+      "../src/utility/provider/workflow-catalog.js"
+    );
+    const first = await runningHubFixture("image-flux");
+    const second = await runningHubFixture("image-sdxl");
+    const mappingPath = workflowMappingPath(userDataRoot);
+    await mkdir(join(userDataRoot, "onepix"), { recursive: true });
+    await writeFile(mappingPath, JSON.stringify({
+      bundles: [
+        first.mapping,
+        { ...second.mapping, source_sha256: "0".repeat(64) },
+      ],
+      schema_version: 1,
+    }));
+
+    const catalog = await loadUtilityWorkflowCatalog({ resourcesRoot, userDataRoot });
+
+    expect(catalog.runningHubMappings).toEqual([]);
+  });
+
+  it("allows a valid partial overlay to omit unmapped workflows", async () => {
+    const userDataRoot = await mkdtemp(join(tmpdir(), "onepix-workflow-partial-overlay-"));
+    roots.push(userDataRoot);
+    const { loadUtilityWorkflowCatalog, workflowMappingPath } = await import(
+      "../src/utility/provider/workflow-catalog.js"
+    );
+    const fixture = await runningHubFixture("image-flux");
+    const mappingPath = workflowMappingPath(userDataRoot);
+    await mkdir(join(userDataRoot, "onepix"), { recursive: true });
+    await writeFile(mappingPath, JSON.stringify({
+      bundles: [fixture.mapping],
+      schema_version: 1,
+    }));
+
+    const catalog = await loadUtilityWorkflowCatalog({ resourcesRoot, userDataRoot });
+
+    expect(catalog.runningHubMappings).toEqual([fixture.mapping]);
+  });
+
+  it("rejects activation when any present mapping has a stale provider digest", async () => {
+    const profile = runningHubProfile();
+    const first = await runningHubFixture("image-flux", profile);
+    const second = await runningHubFixture("image-sdxl", profile);
+    const staleProvisional = runningHubWorkflowBundleSchema.parse({
+      ...second.mapping,
+      descriptor: { ...second.mapping.descriptor, digest: "0".repeat(64) },
+      provider_digest: "f".repeat(64),
+    });
+    const stale = runningHubWorkflowBundleSchema.parse({
+      ...staleProvisional,
+      descriptor: {
+        ...staleProvisional.descriptor,
+        digest: runningHubMappingDigest(staleProvisional),
+      },
+    });
+    const host = new UtilityProviderHost({
+      clock: new Clock(),
+      credentialResolver,
+      ids: {
+        preparedProviderRegistryId: () =>
+          "provider_prepared_01j00000000000000000000000",
+      },
+      workflows: {
+        bindings: new WorkflowTaskBindingStore(),
+        catalog: {
+          comfyUiBundles: [],
+          entries: [
+            { availability: "mapping-required", descriptor: first.descriptor },
+            { availability: "mapping-required", descriptor: second.descriptor },
+          ],
+          runningHubMappings: [first.mapping, stale],
+          runningHubSources: [first.source, second.source],
+        },
+        clientId: () => "client_01j00000000000000000000000",
+        createComfyUiRuntime() {
+          throw new Error("ComfyUI runtime must not be created for RunningHub");
+        },
+        resources: {
+          async resolve() {
+            throw new Error("Workflow execution is not part of registry preparation");
+          },
+        },
+        runningHubMaterializer: materializer,
+      },
+    });
+
+    await expect(host.applyStartupSnapshot(snapshot(profile))).rejects.toThrow();
+    host.dispose();
   });
 
   it("resolves only request-owned workflow resource refs", async () => {

@@ -63,6 +63,7 @@ describe("Standard real-media Utility integration", () => {
   let taskStore: FsTaskStore;
   let assembly: ReturnType<typeof createUtilityStandardServices>;
   let bgmBytes: Uint8Array;
+  let fixtureVideoBytes: Uint8Array;
   let fixtureVideoProbe: NormalizedProbe;
   let runtime: VerifiedFfmpegRuntime;
   let tasksRoot: string;
@@ -124,7 +125,7 @@ describe("Standard real-media Utility integration", () => {
     taskStore = new FsTaskStore(tasksRoot);
     const bundleLoader = new ImmutableTemplateBundleLoader(resourcesRoot);
     const fixtureVideoPath = join(fixtureRoot, "square-input.mp4");
-    const fixtureVideoBytes = await readFile(fixtureVideoPath);
+    fixtureVideoBytes = new Uint8Array(await readFile(fixtureVideoPath));
     fixtureVideoProbe = await probeFixture(fixtureVideoPath, runtime);
     bgmBytes = new Uint8Array(await readFile(join(fixtureRoot, "bgm.wav")));
     let sequence = 0;
@@ -502,6 +503,123 @@ describe("Standard real-media Utility integration", () => {
       artifact,
       path: "workflow/image-comfyui.png",
       size: bytes.byteLength,
+    });
+  });
+
+  it("publishes a fresh task-owned lease-resolved MP4 with its exact probe", async () => {
+    const taskId = "task_00000000000000000000000006" as TaskId;
+    const digest = createHash("sha256").update(fixtureVideoBytes).digest("hex");
+    const workflow: WorkflowDescriptor = {
+      adapter: { id: "runninghub", version: "1.0.0" },
+      capabilities: ["video"],
+      digest: "c".repeat(64),
+      display_name: "Lease video workflow",
+      model_id: "workflow-runtime",
+      parameter_schema: { type: "object" },
+      provider_id: "runninghub",
+      supports_cancel: false,
+      version: "1.0.0",
+      workflow_id: "video-lease",
+    };
+    const artifact = artifactRefSchema.parse({
+      digest,
+      id: "art_00000000000000000000000006",
+      kind: "video",
+      schema_version: 1,
+      task_id: taskId,
+    });
+    await artifactStore.put({
+      bytes: fixtureVideoBytes,
+      kind: "video",
+      path: "workflow/stale-video.mp4",
+      task_id: taskId,
+    });
+    const workflowPort: WorkflowExecutionPort = {
+      async cancel() {},
+      async collect(request) {
+        await artifactStore.put({
+          bytes: fixtureVideoBytes,
+          kind: "video",
+          path: "workflow/video-lease.mp4",
+          task_id: taskId,
+        });
+        return {
+          adapter: workflow.adapter,
+          artifacts: [artifact],
+          diagnostics: [],
+          external_task_ref: request.external_task_ref,
+          task_id: request.task_id,
+        };
+      },
+      async submit() {
+        return {
+          adapter: workflow.adapter,
+          external_task_ref: "video_prompt_06",
+          schema_version: 1,
+          submitted_at: "2026-07-26T00:00:00.000Z",
+        };
+      },
+    };
+    const text: TextGenerationPort = {
+      async generate() {
+        throw new Error("Text generation is not used by this workflow publication test");
+      },
+    };
+    const lease = {
+      catalog: [],
+      defaults: { text: { model_id: "text", provider_id: "text" } },
+      release() {},
+      resolveImage() { throw new Error("unused"); },
+      resolveSpeech() { throw new Error("unused"); },
+      resolveText: () => text,
+      resolveVideo() { throw new Error("unused"); },
+      resolveVision() { throw new Error("unused"); },
+      resolveWorkflow(selection, workflowId) {
+        expect(selection).toEqual({
+          model_id: "workflow-runtime",
+          provider_id: "runninghub",
+          workflow_id: "video-lease",
+        });
+        expect(workflowId).toBe("video-lease");
+        return workflowPort;
+      },
+      retain() { return this; },
+      snapshot: {
+        defaults: {},
+        profiles: [],
+        revision: 1,
+        schema_version: 2,
+        snapshot_id: `provider_snapshot_${"b".repeat(64)}`,
+      },
+      snapshot_id: `provider_snapshot_${"b".repeat(64)}`,
+      workflow_catalog: [workflow],
+    } satisfies ProviderRegistryLease;
+    const task = assembly.taskServices.create(lease);
+    const request = workflowSubmitRequestSchema.parse({
+      artifacts: [],
+      correlation_id: "correlation_00000000000000000000000006",
+      parameters: { operation: "video" },
+      resources: [],
+      selection: {
+        model_id: "workflow-runtime",
+        provider_id: "runninghub",
+        workflow_id: "video-lease",
+      },
+      task_id: taskId,
+    });
+
+    const submission = await task.services.assets.submitWorkflow(
+      request,
+      new AbortController().signal,
+    );
+    await expect(task.services.assets.collectWorkflow({
+      external_task_ref: submission.external_task_ref,
+      request,
+    }, new AbortController().signal)).resolves.toEqual({
+      artifact,
+      path: "workflow/video-lease.mp4",
+      probe: fixtureVideoProbe,
+      size: fixtureVideoBytes.byteLength,
     });
   });
 });
