@@ -530,10 +530,14 @@ missing, duplicate, cross-attempt, and cross-candidate lanes.
 
 Trusted status requires:
 
-- clean candidate checkout;
+- a clean `${{ github.sha }}` checkout for both push and pull-request
+  workflows, using the synthetic merge commit for pull requests;
 - frozen dependency installation;
 - required local M5A commands;
 - platform/package lanes required by the release plan;
+- exact successful `m5a-contract` and `package` producer results;
+- matching source digest, workflow SHA, run ID, run attempt, invocation ID,
+  exact producer job, and workflow ref;
 - exact evidence subject digests;
 - successful attestation verification.
 

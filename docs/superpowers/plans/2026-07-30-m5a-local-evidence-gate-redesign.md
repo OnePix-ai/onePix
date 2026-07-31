@@ -1134,14 +1134,19 @@ Add an `m5a-contract` macOS x64 job that performs:
     node scripts/write-m5a-trusted-record.mjs
     --lane contract
     --output test-results/m5a/trusted/contract.json
-    --subject test-results/m5a/${{ github.event.pull_request.head.sha || github.sha }}/local/repeat-summary.json
+    --subject test-results/m5a/${{ github.sha }}/local/repeat-summary.json
   env:
-    ONEPIX_EVIDENCE_CANDIDATE: ${{ github.event.pull_request.head.sha || github.sha }}
+    ONEPIX_EVIDENCE_CANDIDATE: ${{ github.sha }}
+    ONEPIX_M5A_PRODUCER_RESULT: ${{ job.status }}
 ```
 
-The record binds candidate, workflow, `run_id`, `run_attempt`, job, platform,
-local summary digest, and PASS. Attest both the wrapper and repeat summary, then
-upload both as:
+For both `pull_request` and `push`, the checkout ref and trusted candidate are
+`${{ github.sha }}`. On pull requests this is GitHub's synthetic merge commit,
+which is also the workflow provenance identity. The record binds candidate,
+source digest, workflow ref and workflow SHA, invocation ID, `run_id`,
+`run_attempt`, exact job, successful producer result, platform, local summary
+digest, and PASS. Attest both the wrapper and repeat summary, then upload both
+as:
 
 ```text
 onepix-m5a-contract-${run_id}-${run_attempt}
@@ -1160,8 +1165,9 @@ node scripts/write-m5a-trusted-record.mjs \
   --subject "test-results/m5a/package-${{ matrix.runtime-target }}-scan.json"
 ```
 
-Set `ONEPIX_EVIDENCE_CANDIDATE` to
-`${{ github.event.pull_request.head.sha || github.sha }}` for both commands.
+Set `ONEPIX_EVIDENCE_CANDIDATE` to `${{ github.sha }}` for both commands and
+set `ONEPIX_M5A_PRODUCER_RESULT` to `${{ job.status }}` when writing the
+trusted package record.
 
 The scan record contains the exact packaged archive/directory digest and
 inventory digest. Attest the trusted wrapper, scan record, and exact package
@@ -1177,6 +1183,9 @@ Download only exact current-attempt names and run:
 ```bash
 pnpm m5a:audit -- --trusted trusted-evidence --require-trusted
 ```
+
+Pass `needs.m5a-contract.result` and `needs.package.result` into the audit. A
+trusted PASS requires both exact producer results to be `success`.
 
 Give `m5a-contract` only `contents: read`, `id-token: write`, and
 `attestations: write`. Give `m5a-audit` only `actions: read`,
