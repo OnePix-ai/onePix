@@ -163,6 +163,26 @@ describe("workflow compiler", () => {
     }))).toThrow("unsupported-output");
   });
 
+  it.each(["input", "output"] as const)("enforces the shared 128-character %s node binding limit", (kind) => {
+    const compile = (length: number) => compileComfyUiSource(source("selfhost/image_flux.json", {
+      ["i".repeat(length)]: { _meta: { title: "$prompt" }, class_type: "Input", inputs: { prompt: "hello" } },
+      ["o".repeat(length)]: { _meta: { title: "$output.image" }, class_type: "SaveImage", inputs: {} },
+    }));
+
+    expect(compile(128)).toMatchObject({ availability: "ready" });
+    if (kind === "input") {
+      expect(() => compileComfyUiSource(source("selfhost/image_flux.json", {
+        ["i".repeat(129)]: { _meta: { title: "$prompt" }, class_type: "Input", inputs: { prompt: "hello" } },
+        output: { _meta: { title: "$output.image" }, class_type: "SaveImage", inputs: {} },
+      }))).toThrow();
+    } else {
+      expect(() => compileComfyUiSource(source("selfhost/image_flux.json", {
+        input: { _meta: { title: "$prompt" }, class_type: "Input", inputs: { prompt: "hello" } },
+        ["o".repeat(129)]: { _meta: { title: "$output.image" }, class_type: "SaveImage", inputs: {} },
+      }))).toThrow();
+    }
+  });
+
   it("infers media capabilities from safe workflow identity or validated output media", () => {
     expect(compileComfyUiBundle(source("selfhost/tts_edge.json", {
       "1": { _meta: { title: "$output.audio" }, class_type: "SaveAudioMP3", inputs: {} },
@@ -213,6 +233,9 @@ describe("workflow compiler", () => {
     expect(catalog.entries.every(({ descriptor }) => !/^\d+$/u.test(descriptor.workflow_id))).toBe(true);
     expect(catalog.entries.find(({ descriptor }) => descriptor.provider_id === "comfyui.local" && descriptor.workflow_id === "tts-edge")?.descriptor.capabilities).toEqual(["speech"]);
     expect(catalog.entries.find(({ descriptor }) => descriptor.provider_id === "comfyui.local" && descriptor.workflow_id === "video-wan2-1-fusionx")?.descriptor.capabilities).toEqual(["video"]);
+    expect(catalog.entries.find(({ descriptor }) => descriptor.provider_id === "comfyui.local" && descriptor.workflow_id === "analyse-video")?.descriptor.capabilities).toEqual(["video"]);
+    expect(catalog.entries.find(({ descriptor }) => descriptor.provider_id === "comfyui.local" && descriptor.workflow_id === "analyse-image")?.descriptor.capabilities).toEqual(["image"]);
+    expect(catalog.entries.find(({ descriptor }) => descriptor.provider_id === "runninghub" && descriptor.workflow_id === "video-understanding")?.descriptor.capabilities).toEqual(["video"]);
     expect([...catalog.entries].map(({ descriptor }) =>
       `${descriptor.provider_id}:${descriptor.model_id}:${descriptor.workflow_id}`,
     )).toEqual([...catalog.entries].map(({ descriptor }) =>

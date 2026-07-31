@@ -1,10 +1,10 @@
 import { createHash } from "node:crypto";
 
 import { parse as parseWithoutDuplicateKeys } from "json-dup-key-validator";
-import { z } from "zod";
 
 import { canonicalProviderJson } from "../core/canonical-json.mjs";
 import type { StrictJsonRecord, StrictJsonValue, WorkflowDescriptor } from "@onepix/model-ports";
+import { comfyUiWorkflowBundleSchema } from "./contracts.js";
 import type {
   ComfyUiCompileResult,
   ComfyUiWorkflowBundle,
@@ -48,29 +48,6 @@ const outputClasses: Readonly<Record<string, WorkflowOutputBinding["media_kind"]
   VHS_SaveVideo: "video",
   VHS_VideoCombine: "video",
 };
-const comfyUiWorkflowBundleSchema = z.object({
-  descriptor: z.object({
-    adapter: z.object({ id: z.string(), version: z.string() }).strict(),
-    capabilities: z.array(z.enum(["image", "video", "speech"])).min(1),
-    digest: z.string().regex(/^[a-f0-9]{64}$/u),
-    display_name: z.string().min(1),
-    model_id: z.string().min(1),
-    parameter_schema: z.record(z.string(), z.unknown()),
-    provider_id: z.string().min(1),
-    supports_cancel: z.boolean(),
-    version: z.string().min(1),
-    workflow_id: z.string().regex(/^[a-z][a-z0-9-]{0,127}$/u),
-  }).strict(),
-  graph: z.record(z.string(), z.unknown()),
-  inputs: z.array(z.object({
-    input_field: z.string(), node_id: z.string(), parameter: z.string(), required: z.boolean(),
-    source: z.enum(["artifact", "parameter", "resource"]),
-  }).strict()),
-  kind: z.literal("comfyui"),
-  outputs: z.array(z.object({
-    media_kind: z.enum(["image", "video", "audio"]), node_id: z.string(), output: z.string(),
-  }).strict()).min(1),
-}).strict();
 
 export interface WorkflowSource {
   readonly path: string;
@@ -157,8 +134,8 @@ function displayName(path: string): string {
 }
 
 function capabilityFromIdentity(identity: string): "image" | "video" | "speech" {
-  if (/^(?:tts|audio)(?:-|$)/u.test(identity)) return "speech";
-  if (/^(?:video|i2v)(?:-|$)/u.test(identity)) return "video";
+  if (/(?:^|-)(?:tts|audio)(?:-|$)/u.test(identity)) return "speech";
+  if (/(?:^|-)(?:video|i2v)(?:-|$)/u.test(identity)) return "video";
   return "image";
 }
 
