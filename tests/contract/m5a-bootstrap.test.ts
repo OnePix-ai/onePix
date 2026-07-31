@@ -1,9 +1,16 @@
 import { execFile } from "node:child_process";
 import { EventEmitter } from "node:events";
-import { mkdtemp, readFile, realpath, rm, writeFile } from "node:fs/promises";
+import {
+  mkdir,
+  mkdtemp,
+  readFile,
+  realpath,
+  rm,
+  writeFile,
+} from "node:fs/promises";
 import { PassThrough } from "node:stream";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { pathToFileURL } from "node:url";
 import { promisify } from "node:util";
 
@@ -1217,6 +1224,259 @@ describe("M5A guarded child dispatch", () => {
         name,
         nativeCalls: valid ? 1 : 0,
       })),
+    });
+  }, 30_000);
+
+  it("selects exact Windows esbuild identities during live installed-policy expansion", async () => {
+    const root = await mkdtemp(join(tmpdir(), "onepix-m5a-win-esbuild-"));
+    temporaryRoots.push(root);
+    const repositoryRoot = join(root, "repository");
+    const probePath = join(root, "probe.mjs");
+    const rootEsbuild = join(repositoryRoot, "node_modules", "esbuild");
+    const electronVite = join(
+      repositoryRoot,
+      "node_modules",
+      "electron-vite",
+    );
+    const nestedEsbuild = join(electronVite, "node_modules", "esbuild");
+    const rootPlatform = join(
+      rootEsbuild,
+      "node_modules",
+      "@esbuild",
+      "win32-x64",
+    );
+    const nestedPlatform = join(
+      nestedEsbuild,
+      "node_modules",
+      "@esbuild",
+      "win32-x64",
+    );
+    const writePackage = async (
+      packageRoot: string,
+      manifest: Readonly<Record<string, unknown>>,
+      files: readonly string[] = [],
+    ) => {
+      await mkdir(packageRoot, { recursive: true });
+      await writeFile(
+        join(packageRoot, "package.json"),
+        JSON.stringify(manifest),
+        "utf8",
+      );
+      for (const file of files) {
+        const path = join(packageRoot, file);
+        await mkdir(dirname(path), { recursive: true });
+        await writeFile(path, "owned-esbuild", "utf8");
+      }
+    };
+    const lockfile = `
+lockfileVersion: '9.0'
+importers:
+  .:
+    devDependencies:
+      electron-vite:
+        specifier: 5.0.0
+        version: 5.0.0
+      esbuild:
+        specifier: 0.28.1
+        version: 0.28.1
+packages:
+  '@esbuild/win32-x64@0.25.12':
+    resolution: {integrity: sha512-d2luZG93czI1}
+  '@esbuild/win32-x64@0.28.1':
+    resolution: {integrity: sha512-d2luZG93czI4}
+  electron-vite@5.0.0:
+    resolution: {integrity: sha512-ZWxlY3Ryb24=}
+  esbuild@0.25.12:
+    resolution: {integrity: sha512-ZXNiMjU=}
+  esbuild@0.28.1:
+    resolution: {integrity: sha512-ZXNiMjg=}
+snapshots:
+  '@esbuild/win32-x64@0.25.12': {}
+  '@esbuild/win32-x64@0.28.1': {}
+  electron-vite@5.0.0:
+    dependencies:
+      esbuild: 0.25.12
+  esbuild@0.25.12:
+    optionalDependencies:
+      '@esbuild/win32-x64': 0.25.12
+  esbuild@0.28.1:
+    optionalDependencies:
+      '@esbuild/win32-x64': 0.28.1
+`;
+    await mkdir(join(repositoryRoot, "node_modules", ".pnpm"), {
+      recursive: true,
+    });
+    await writeFile(
+      join(repositoryRoot, "package.json"),
+      JSON.stringify({
+        devDependencies: {
+          "electron-vite": "5.0.0",
+          esbuild: "0.28.1",
+        },
+      }),
+      "utf8",
+    );
+    await writeFile(
+      join(repositoryRoot, "pnpm-lock.yaml"),
+      lockfile,
+      "utf8",
+    );
+    await writeFile(
+      join(repositoryRoot, "node_modules", ".pnpm", "lock.yaml"),
+      lockfile,
+      "utf8",
+    );
+    await writePackage(rootEsbuild, {
+      name: "esbuild",
+      version: "0.28.1",
+    });
+    await writePackage(electronVite, {
+      name: "electron-vite",
+      version: "5.0.0",
+    });
+    await writePackage(nestedEsbuild, {
+      name: "esbuild",
+      version: "0.25.12",
+    });
+    await writePackage(rootPlatform, {
+      name: "@esbuild/win32-x64",
+      version: "0.28.1",
+    }, ["esbuild.exe", "bin/esbuild.exe"]);
+    await writePackage(nestedPlatform, {
+      name: "@esbuild/win32-x64",
+      version: "0.25.12",
+    }, ["esbuild.exe"]);
+    const desktopRoot = join(repositoryRoot, "apps", "desktop");
+    const fixturePath = join(
+      desktopRoot,
+      "test",
+      "fixtures",
+      "renderer-layout-electron-main.cjs",
+    );
+    await mkdir(dirname(fixturePath), { recursive: true });
+    await writeFile(fixturePath, "", "utf8");
+    const expected = await Promise.all([
+      {
+        executable: join(rootPlatform, "esbuild.exe"),
+        version: "0.28.1",
+      },
+      {
+        executable: join(nestedPlatform, "esbuild.exe"),
+        version: "0.25.12",
+      },
+    ].map(async (row) => ({
+      ...row,
+      executable: await realpath(row.executable),
+    })));
+    const wrongOwnedPath = await realpath(
+      join(rootPlatform, "bin", "esbuild.exe"),
+    );
+    const nonOwnedSource = join(repositoryRoot, "tools", "esbuild.exe");
+    await mkdir(dirname(nonOwnedSource), { recursive: true });
+    await writeFile(nonOwnedSource, "not-package-owned", "utf8");
+    const nonOwnedPath = await realpath(nonOwnedSource);
+    await writeFile(probePath, `
+      import { createRequire } from "node:module";
+      import { realpathSync } from "node:fs";
+
+      const require = createRequire(${JSON.stringify(join(process.cwd(), "package.json"))});
+      const childProcess = require("node:child_process");
+      const policy = await import(${JSON.stringify(
+        pathToFileURL(join(process.cwd(), "scripts", "m5a", "network-policy.mjs")).href,
+      )});
+      const execution = await import(${JSON.stringify(
+        pathToFileURL(join(process.cwd(), "scripts", "m5a", "execution-context.mjs")).href,
+      )});
+      const nodeExecutable = realpathSync(process.execPath);
+      const snapshot = execution.captureM5ABootstrapSnapshot({
+        arch: "x64",
+        argv: [nodeExecutable, realpathSync(${JSON.stringify(probePath)})],
+        execArgv: [],
+        execPath: nodeExecutable,
+        env: { PATH: process.env.PATH ?? "" },
+        pid: process.pid,
+        platform: "win32",
+      });
+      const context = await execution.createM5AExecutionContext({
+        repositoryRoot: realpathSync(${JSON.stringify(repositoryRoot)}),
+        snapshot,
+      }, {
+        resolveGitExecutable: async () => realpathSync("/usr/bin/git"),
+      });
+      const nativeCalls = [];
+      childProcess.spawnSync = (command, args, options) => {
+        nativeCalls.push({ args, command, options });
+        return Object.freeze({ pid: 1234, status: 0 });
+      };
+      const externalRecords = [];
+      const stop = policy.installM5ANetworkGuard({
+        bind() {},
+        external(boundary, host, port) {
+          externalRecords.push({ boundary, host, port });
+        },
+        loopback() {},
+      }, {
+        allowedExecutablesJson: JSON.stringify([nodeExecutable]),
+        allowedNodeEntrypointsJson: JSON.stringify([
+          realpathSync(${JSON.stringify(probePath)}),
+        ]),
+        auditPath: ${JSON.stringify(join(root, "audit.jsonl"))},
+        authKey: "c".repeat(64),
+        context,
+        electronFixtureLauncher: realpathSync(${JSON.stringify(fixturePath)}),
+        electronFixtureWorkingDirectory: realpathSync(${JSON.stringify(desktopRoot)}),
+        expandInstalledPolicy: true,
+        phase: "test",
+        session: "m5a-live-win-esbuild",
+      });
+      const results = [];
+      const invoke = (name, executable, args) => {
+        try {
+          childProcess.spawnSync(realpathSync(executable), args, { shell: false });
+          results.push({ allowed: true, name });
+        } catch (error) {
+          results.push({
+            allowed: false,
+            denied: error instanceof TypeError &&
+              error.message === policy.M5A_CHILD_DENIAL_MESSAGE,
+            name,
+          });
+        }
+      };
+      for (const row of ${JSON.stringify(expected)}) {
+        invoke(row.version, row.executable, ["--service=" + row.version]);
+      }
+      invoke("wrong-owned", ${JSON.stringify(wrongOwnedPath)}, ["--service=0.28.1"]);
+      invoke("non-owned", ${JSON.stringify(nonOwnedPath)}, ["--service=0.28.1"]);
+      stop();
+      process.stdout.write(JSON.stringify({
+        externalRecords,
+        nativeCalls: nativeCalls.map(({ command }) => command),
+        results,
+      }));
+    `, "utf8");
+
+    const result = await execFileAsync(process.execPath, [probePath]);
+    expect(JSON.parse(result.stdout)).toEqual({
+      externalRecords: [
+        {
+          boundary: "child_process.spawnSync",
+          host: wrongOwnedPath,
+          port: 0,
+        },
+        {
+          boundary: "child_process.spawnSync",
+          host: nonOwnedPath,
+          port: 0,
+        },
+      ],
+      nativeCalls: expected.map(({ executable }) => executable),
+      results: [
+        { allowed: true, name: "0.28.1" },
+        { allowed: true, name: "0.25.12" },
+        { allowed: false, denied: true, name: "wrong-owned" },
+        { allowed: false, denied: true, name: "non-owned" },
+      ],
     });
   }, 30_000);
 

@@ -1,11 +1,14 @@
+import { execFile } from "node:child_process";
 import {
   access,
   link as linkFile,
+  lstat,
   mkdir,
   mkdtemp,
   open as openFile,
   readFile,
   readdir,
+  rename,
   symlink,
   unlink as unlinkFile,
   writeFile,
@@ -13,6 +16,8 @@ import {
 import { createHash } from "node:crypto";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { pathToFileURL } from "node:url";
+import { promisify } from "node:util";
 
 import { afterEach, describe, expect, it } from "vitest";
 
@@ -48,6 +53,7 @@ const identity = Object.freeze({
   generationId: "m5a-generation-12345678-1234-1234-1234-123456789abc",
 });
 const cleanup: string[] = [];
+const execFileAsync = promisify(execFile);
 
 afterEach(async () => {
   await Promise.all(cleanup.splice(0).map(async (root) => {
@@ -801,6 +807,31 @@ function generation(
   };
 }
 
+function transitionOwnerRecord(
+  current: Readonly<Record<string, unknown>>,
+  next: Readonly<Record<string, unknown>>,
+  overrides: Record<string, unknown> = {},
+) {
+  return {
+    candidate: current.candidate,
+    createdAtMs: 1,
+    expectedSha256: sha256(Buffer.from(`${canonicalJson(current)}\n`)),
+    generationId: current.generation_id,
+    nextSha256: sha256(Buffer.from(`${canonicalJson(next)}\n`)),
+    ownerToken: "crashed-owner",
+    pid: 44,
+    ...overrides,
+  };
+}
+
+function transitionOwnerTemporaryName(
+  record: Readonly<Record<string, unknown>>,
+) {
+  return `..generation-transition.lock.${String(record.pid)}.${
+    sha256(String(record.ownerToken))
+  }.tmp`;
+}
+
 function versionOfLength(length: number) {
   return `1.2.3-${"a".repeat(length - 6)}`;
 }
@@ -1253,6 +1284,246 @@ describe("M5A schema-2 evidence lifecycle", () => {
     const contender = await createM5AEvidenceStore(evidenceRoot);
     await expect(transitionM5AGeneration(contender, current, next))
       .resolves.toEqual(next);
+  });
+
+  it("recovers a complete stale owner temporary left by actual process death", async () => {
+    const directory = await root();
+    const evidenceRoot = join(directory, "local");
+    const crashPath = join(directory, "crash-before-publication.mjs");
+    await mkdir(evidenceRoot);
+    const current = parseM5AGenerationRecord(generation("canonical-running"));
+    const next = parseM5AGenerationRecord(generation("canonical-passed", {
+      updated_at: "2026-07-30T01:00:01.000Z",
+    }));
+    const initialStore = await createM5AEvidenceStore(evidenceRoot);
+    await writeM5AEvidenceAtomic(initialStore, "generation.json", current);
+    await writeFile(crashPath, `
+      const storeModule = await import(${JSON.stringify(
+        pathToFileURL(join(process.cwd(), "scripts", "m5a", "evidence-store.mjs")).href,
+      )});
+      const schemaModule = await import(${JSON.stringify(
+        pathToFileURL(join(process.cwd(), "scripts", "m5a", "evidence-schema.mjs")).href,
+      )});
+      const current = schemaModule.parseM5AGenerationRecord(${JSON.stringify(current)});
+      const next = schemaModule.parseM5AGenerationRecord(${JSON.stringify(next)});
+      const store = await storeModule.createM5AEvidenceStore(${JSON.stringify(evidenceRoot)}, {
+        link: async () => process.exit(86),
+        now: () => 1,
+        ownerToken: () => "subprocess-owner",
+        pid: process.pid,
+      });
+      await storeModule.transitionM5AGeneration(store, current, next);
+      process.exit(87);
+    `, "utf8");
+    const crash = async () => {
+      await expect(execFileAsync(process.execPath, [crashPath]))
+        .rejects.toMatchObject({ code: 86 });
+      const names = await readdir(evidenceRoot);
+      expect(names.filter((name) =>
+        name.startsWith("..generation-transition.lock.")
+      )).toHaveLength(1);
+    };
+
+    await crash();
+    const auditStore = await createM5AEvidenceStore(evidenceRoot, {
+      now: () => 2 + M5A_GENERATION_TRANSITION_LOCK_STALE_MS,
+    });
+    await expect(auditStore.listRegularFilesBounded()).resolves.toEqual([
+      expect.objectContaining({ relativePath: "generation.json" }),
+    ]);
+    expect((await readdir(evidenceRoot)).filter((name) =>
+      name.startsWith("..generation-transition.lock.")
+    )).toEqual([]);
+
+    await crash();
+    const transitionStore = await createM5AEvidenceStore(evidenceRoot, {
+      now: () => 2 + M5A_GENERATION_TRANSITION_LOCK_STALE_MS,
+    });
+    await expect(transitionM5AGeneration(transitionStore, current, next))
+      .resolves.toEqual(next);
+    expect((await readdir(evidenceRoot)).filter((name) =>
+      name.startsWith("..generation-transition.lock.")
+    )).toEqual([]);
+  }, 30_000);
+
+  it.each([
+    "live",
+    "malformed",
+    "young",
+    "foreign",
+    "unrelated",
+  ] as const)("leaves a %s transition owner temporary untouched and blocks", async (kind) => {
+    const directory = await root();
+    const evidenceRoot = join(directory, "local");
+    await mkdir(evidenceRoot);
+    const current = parseM5AGenerationRecord(generation("canonical-running"));
+    const next = parseM5AGenerationRecord(generation("canonical-passed", {
+      updated_at: "2026-07-30T01:00:01.000Z",
+    }));
+    const initialStore = await createM5AEvidenceStore(evidenceRoot);
+    await writeM5AEvidenceAtomic(initialStore, "generation.json", current);
+    const record = transitionOwnerRecord(current, next, {
+      ...(kind === "young" ? { createdAtMs: 2 } : {}),
+      ...(kind === "foreign" ? { candidate: "f".repeat(40) } : {}),
+    });
+    const name = kind === "unrelated"
+      ? "..generation-transition.lock.unrelated.tmp"
+      : transitionOwnerTemporaryName(record);
+    const source = kind === "malformed"
+      ? "{\"candidate\":"
+      : canonicalJson(record);
+    const temporary = join(evidenceRoot, name);
+    await writeFile(temporary, source, "utf8");
+    const store = await createM5AEvidenceStore(evidenceRoot, {
+      isProcessActive: () => kind === "live",
+      now: () => 2 + M5A_GENERATION_TRANSITION_LOCK_STALE_MS,
+      ownerToken: () => "replacement-owner",
+      pid: 1234,
+    });
+
+    await expect(transitionM5AGeneration(store, current, next))
+      .rejects.toThrow(/generation transition/iu);
+    await expect(readFile(temporary, "utf8")).resolves.toBe(source);
+    await expect(readM5AEvidenceRecord(
+      store,
+      "generation.json",
+      parseM5AGenerationRecord,
+    )).resolves.toEqual(current);
+  });
+
+  it("leaves a non-regular transition owner temporary untouched and blocks", async () => {
+    const directory = await root();
+    const evidenceRoot = join(directory, "local");
+    await mkdir(evidenceRoot);
+    const current = parseM5AGenerationRecord(generation("canonical-running"));
+    const next = parseM5AGenerationRecord(generation("canonical-passed", {
+      updated_at: "2026-07-30T01:00:01.000Z",
+    }));
+    const initialStore = await createM5AEvidenceStore(evidenceRoot);
+    await writeM5AEvidenceAtomic(initialStore, "generation.json", current);
+    const record = transitionOwnerRecord(current, next);
+    const temporary = join(
+      evidenceRoot,
+      transitionOwnerTemporaryName(record),
+    );
+    await mkdir(temporary);
+    const store = await createM5AEvidenceStore(evidenceRoot, {
+      isProcessActive: () => false,
+      now: () => 2 + M5A_GENERATION_TRANSITION_LOCK_STALE_MS,
+    });
+
+    await expect(transitionM5AGeneration(store, current, next))
+      .rejects.toThrow(/generation transition/iu);
+    expect((await lstat(temporary)).isDirectory()).toBe(true);
+  });
+
+  it("preserves a replaced transition owner temporary during recovery", async () => {
+    const directory = await root();
+    const evidenceRoot = join(directory, "local");
+    const displaced = join(directory, "displaced-owner.tmp");
+    await mkdir(evidenceRoot);
+    const current = parseM5AGenerationRecord(generation("canonical-running"));
+    const next = parseM5AGenerationRecord(generation("canonical-passed", {
+      updated_at: "2026-07-30T01:00:01.000Z",
+    }));
+    const initialStore = await createM5AEvidenceStore(evidenceRoot);
+    await writeM5AEvidenceAtomic(initialStore, "generation.json", current);
+    const record = transitionOwnerRecord(current, next);
+    const source = canonicalJson(record);
+    const temporary = join(
+      evidenceRoot,
+      transitionOwnerTemporaryName(record),
+    );
+    await writeFile(temporary, source, "utf8");
+    let replacementPublished = false;
+    const store = await createM5AEvidenceStore(evidenceRoot, {
+      beforeOrphanedTransitionRecovery: async () => {
+        await rename(temporary, displaced);
+        await writeFile(temporary, source, "utf8");
+        replacementPublished = true;
+      },
+      isProcessActive: () => false,
+      now: () => 2 + M5A_GENERATION_TRANSITION_LOCK_STALE_MS,
+    });
+
+    await expect(transitionM5AGeneration(store, current, next))
+      .rejects.toThrow(/generation transition/iu);
+    expect(replacementPublished).toBe(true);
+    await expect(readFile(temporary, "utf8")).resolves.toBe(source);
+  });
+
+  it("preserves an orphan when its evidence parent identity changes", async () => {
+    const directory = await root();
+    const evidenceRoot = join(directory, "local");
+    await mkdir(evidenceRoot);
+    const current = parseM5AGenerationRecord(generation("canonical-running"));
+    const next = parseM5AGenerationRecord(generation("canonical-passed", {
+      updated_at: "2026-07-30T01:00:01.000Z",
+    }));
+    const initialStore = await createM5AEvidenceStore(evidenceRoot);
+    await writeM5AEvidenceAtomic(initialStore, "generation.json", current);
+    const record = transitionOwnerRecord(current, next);
+    const source = canonicalJson(record);
+    const temporary = join(
+      evidenceRoot,
+      transitionOwnerTemporaryName(record),
+    );
+    await writeFile(temporary, source, "utf8");
+    let identityChanged = false;
+    const store = await createM5AEvidenceStore(evidenceRoot, {
+      beforeOrphanedTransitionRecovery: async () => {
+        identityChanged = true;
+      },
+      identifyPath: async (
+        path: string,
+        identify: (path: string) => Promise<Record<string, unknown>>,
+      ) => {
+        const identified = await identify(path);
+        if (identityChanged && path === evidenceRoot) {
+          return {
+            ...identified,
+            ino: Number(identified.ino) + 1,
+          };
+        }
+        return identified;
+      },
+      isProcessActive: () => false,
+      now: () => 2 + M5A_GENERATION_TRANSITION_LOCK_STALE_MS,
+    });
+
+    await expect(transitionM5AGeneration(store, current, next))
+      .rejects.toThrow(/generation transition|path identity/iu);
+    await expect(readFile(temporary, "utf8")).resolves.toBe(source);
+  });
+
+  it("bounds transition owner temporary recovery before mutation", async () => {
+    const directory = await root();
+    const evidenceRoot = join(directory, "local");
+    await mkdir(evidenceRoot);
+    const current = parseM5AGenerationRecord(generation("canonical-running"));
+    const next = parseM5AGenerationRecord(generation("canonical-passed", {
+      updated_at: "2026-07-30T01:00:01.000Z",
+    }));
+    const initialStore = await createM5AEvidenceStore(evidenceRoot);
+    await writeM5AEvidenceAtomic(initialStore, "generation.json", current);
+    const record = transitionOwnerRecord(current, next);
+    const temporary = join(
+      evidenceRoot,
+      transitionOwnerTemporaryName(record),
+    );
+    const source = canonicalJson(record);
+    await writeFile(temporary, source, "utf8");
+    await Promise.all(Array.from({ length: 511 }, (_value, index) =>
+      writeFile(join(evidenceRoot, `bounded-${String(index)}`), "x", "utf8")
+    ));
+    const store = await createM5AEvidenceStore(evidenceRoot, {
+      isProcessActive: () => false,
+      now: () => 2 + M5A_GENERATION_TRANSITION_LOCK_STALE_MS,
+    });
+
+    await expect(transitionM5AGeneration(store, current, next))
+      .rejects.toThrow("M5A evidence set exceeds bounds");
+    await expect(readFile(temporary, "utf8")).resolves.toBe(source);
   });
 
   it("preserves a replacement transition owner during stale recovery", async () => {

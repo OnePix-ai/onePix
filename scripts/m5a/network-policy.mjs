@@ -362,11 +362,16 @@ function defaultAllowedExecutables(
   nodeExecutable = process.execPath,
   platform = process.platform,
   architecture = process.arch,
+  policyRoot = repositoryRoot,
 ) {
   const candidates = [
     nodeExecutable,
     ...additional,
-    ...installedEsbuildExecutables({ architecture, platform }).keys(),
+    ...installedEsbuildExecutables({
+      architecture,
+      platform,
+      repositoryRoot: policyRoot,
+    }).keys(),
     ...provisionedMediaRuntimeExecutables(platform, architecture).keys(),
   ];
   if (platform === "darwin") {
@@ -1353,12 +1358,13 @@ const esbuildExecutableCache = new Map();
 function installedEsbuildExecutables({
   architecture = process.arch,
   platform = process.platform,
+  repositoryRoot: requestedRepositoryRoot = repositoryRoot,
 } = {}) {
-  const cacheKey = `${platform}-${architecture}`;
+  const root = realpathSync(requestedRepositoryRoot);
+  const cacheKey = `${root}\0${platform}\0${architecture}`;
   if (esbuildExecutableCache.has(cacheKey)) {
     return esbuildExecutableCache.get(cacheKey);
   }
-  const root = repositoryRoot;
   const policy = readForkToolingRepositoryPolicy(root);
   const platformPackage = platform === "darwin"
     ? `@esbuild/darwin-${architecture}`
@@ -1413,7 +1419,7 @@ function installedEsbuildExecutables({
     ) {
       throw new TypeError("M5A esbuild package identity is invalid");
     }
-    const platform = addLockedPackageIdentity(
+    const platformIdentity = addLockedPackageIdentity(
       identities,
       policy,
       root,
@@ -1422,7 +1428,7 @@ function installedEsbuildExecutables({
       createRequire(esbuild.manifestPath),
     );
     const executable = join(
-      platform.identity.root,
+      platformIdentity.identity.root,
       ...(platform === "win32"
         ? ["esbuild.exe"]
         : ["bin", "esbuild"]),
@@ -2329,6 +2335,7 @@ export function installM5ANetworkGuard(audit, options = {}) {
       context.nodeExecutable,
       context.platform,
       context.architecture,
+      context.repositoryRoot,
     )) {
       context.allowedExecutables.add(executable);
     }
