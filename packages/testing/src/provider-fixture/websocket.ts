@@ -13,6 +13,7 @@ export const MAX_FIXTURE_WEBSOCKET_FRAMES_PER_ROUTE = 64;
 export const MAX_FIXTURE_WEBSOCKET_INDIVIDUAL_BYTES = 1024 * 1024;
 export const MAX_FIXTURE_WEBSOCKET_BYTES = 8 * 1024 * 1024;
 export const MAX_FIXTURE_WEBSOCKET_CLIENTS = 64;
+export const MAX_FIXTURE_WEBSOCKET_REQUESTS = 64;
 export const MAX_FIXTURE_WEBSOCKET_MESSAGES = 10_000;
 export const MAX_FIXTURE_WEBSOCKET_WAITERS = 64;
 const MAX_FIXTURE_WEBSOCKET_QUERY_PARAMETERS = 16;
@@ -159,7 +160,7 @@ export function createWebSocketFixture(server: Server, routes: ReadonlyMap<strin
       return Object.freeze([...messages]);
     },
     waitForRequests(count: number, options: FixtureWebSocketWaitOptions): Promise<void> {
-      if (!Number.isSafeInteger(count) || count < 1 || count > MAX_FIXTURE_WEBSOCKET_MESSAGES) {
+      if (!Number.isSafeInteger(count) || count < 1 || count > MAX_FIXTURE_WEBSOCKET_REQUESTS) {
         throw new TypeError("Provider fixture WebSocket wait count is invalid");
       }
       if (
@@ -205,7 +206,12 @@ export function createWebSocketFixture(server: Server, routes: ReadonlyMap<strin
 
   function upgrade(request: IncomingMessage, socket: Socket, head: Buffer): void {
     const upgradeRequest = parseUpgradeRequest(request.url);
-    if (closed || upgradeRequest === undefined || clients.size >= MAX_FIXTURE_WEBSOCKET_CLIENTS) {
+    if (
+      closed ||
+      upgradeRequest === undefined ||
+      clients.size >= MAX_FIXTURE_WEBSOCKET_CLIENTS ||
+      requests.length >= MAX_FIXTURE_WEBSOCKET_REQUESTS
+    ) {
       socket.destroy();
       return;
     }
@@ -333,11 +339,13 @@ function snapshotFrame(frame: z.infer<typeof frameSchema>): RuntimeFrame {
 function parseUpgradeRequest(value: string | undefined): { readonly path: string; readonly query: readonly Readonly<{ readonly name: string; readonly value: string }>[] } | undefined {
   if (value === undefined || Buffer.byteLength(value) > 2_048 + MAX_FIXTURE_WEBSOCKET_QUERY_BYTES + 1) return undefined;
   try {
-    const url = new URL(value, "http://127.0.0.1");
-    const path = canonicalExactPath(url.pathname);
-    if (path === undefined || Buffer.byteLength(url.search) > MAX_FIXTURE_WEBSOCKET_QUERY_BYTES) return undefined;
+    const separator = value.indexOf("?");
+    const rawPath = separator === -1 ? value : value.slice(0, separator);
+    const rawQuery = separator === -1 ? "" : value.slice(separator + 1);
+    const path = canonicalExactPath(rawPath);
+    if (path === undefined || Buffer.byteLength(rawQuery) > MAX_FIXTURE_WEBSOCKET_QUERY_BYTES) return undefined;
     const query: Array<Readonly<{ readonly name: string; readonly value: string }>> = [];
-    for (const [name, queryValue] of url.searchParams) {
+    for (const [name, queryValue] of new URLSearchParams(rawQuery)) {
       if (
         query.length >= MAX_FIXTURE_WEBSOCKET_QUERY_PARAMETERS ||
         Buffer.byteLength(name) > MAX_FIXTURE_WEBSOCKET_QUERY_COMPONENT_BYTES ||
@@ -354,12 +362,8 @@ function parseUpgradeRequest(value: string | undefined): { readonly path: string
 }
 
 function canonicalExactPath(value: string): string | undefined {
-  try {
-    const path = new URL(value, "http://127.0.0.1").pathname;
-    return path === value ? path : undefined;
-  } catch {
-    return undefined;
-  }
+  if (!/^\/[^\s?#]*$/u.test(value) || Buffer.byteLength(value) > 2_048 || value.includes("%")) return undefined;
+  return value.split("/").some((segment) => segment === "." || segment === "..") ? undefined : value;
 }
 
 function messageBuffer(value: unknown): Buffer | undefined {

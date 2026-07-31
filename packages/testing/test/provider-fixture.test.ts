@@ -1,5 +1,6 @@
 import { once } from "node:events";
 import { request as httpRequest, type IncomingMessage } from "node:http";
+import { createConnection } from "node:net";
 import { setTimeout as delay } from "node:timers/promises";
 
 import { afterEach, describe, expect, it, vi } from "vitest";
@@ -151,6 +152,36 @@ describe("scripted provider fixture server", () => {
     }]);
     await expect(webSocketCloses(`${webSocketOrigin(server.origin)}/ws/`)).resolves.toBe(1006);
     client.terminate();
+  });
+
+  it("bounds total captured WebSocket connections across sequential clients", async () => {
+    const server = await start({
+      routes: [{ method: "GET", path: "/health", responses: [{ json: { ok: true }, status: 200 }] }],
+      websocket_routes: [{ path: "/ws", frames: [] }],
+    });
+
+    for (let index = 0; index < 64; index += 1) {
+      await openAndTerminateWebSocket(`${webSocketOrigin(server.origin)}/ws`);
+    }
+
+    expect(server.websocketRequests()).toHaveLength(64);
+    await expect(webSocketCloses(`${webSocketOrigin(server.origin)}/ws`)).resolves.toBe(1006);
+    expect(server.websocketRequests()).toHaveLength(64);
+    expect(() => server.waitForWebSocketRequests(65, { timeoutMs: 1_000 }))
+      .toThrow("Provider fixture WebSocket wait count is invalid");
+  });
+
+  it("rejects raw WebSocket path aliases before route matching", async () => {
+    const server = await start({
+      routes: [{ method: "GET", path: "/health", responses: [{ json: { ok: true }, status: 200 }] }],
+      websocket_routes: [{ path: "/ws", frames: [] }],
+    });
+
+    for (const path of ["/ws/../ws", "/%77s", "/ws%2f..%2fws"]) {
+      await expect(rawWebSocketRejected(server.origin, path)).resolves.toBeUndefined();
+    }
+
+    expect(server.websocketRequests()).toEqual([]);
   });
 
   it("cancels delayed WebSocket frames when the client aborts", async () => {
@@ -1125,6 +1156,14 @@ function connectWebSocket(target: string): WebSocket {
   return new WebSocket(target);
 }
 
+async function openAndTerminateWebSocket(target: string): Promise<void> {
+  const client = connectWebSocket(target);
+  await once(client, "open");
+  const closed = once(client, "close");
+  client.terminate();
+  await closed;
+}
+
 function nextWebSocketMessage(client: WebSocket): Promise<{ bytes: Buffer; isBinary: boolean }> {
   return new Promise((resolve, reject) => {
     client.once("message", (data, isBinary) => {
@@ -1147,6 +1186,34 @@ function webSocketCloses(target: string): Promise<number> {
     client.once("error", () => undefined);
     client.once("unexpected-response", () => client.terminate());
     client.once("open", () => reject(new Error("Unexpected WebSocket connection")));
+  });
+}
+
+function rawWebSocketRejected(origin: string, path: string): Promise<void> {
+  const target = new URL(origin);
+  return new Promise((resolve, reject) => {
+    const socket = createConnection({
+      host: target.hostname,
+      port: Number(target.port),
+    });
+    socket.once("connect", () => {
+      socket.write([
+        `GET ${path} HTTP/1.1`,
+        `Host: ${target.host}`,
+        "Connection: Upgrade",
+        "Upgrade: websocket",
+        `Sec-WebSocket-Key: ${Buffer.from("fixture-key").toString("base64")}`,
+        "Sec-WebSocket-Version: 13",
+        "",
+        "",
+      ].join("\r\n"));
+    });
+    socket.once("data", () => {
+      socket.destroy();
+      reject(new Error("Unexpected WebSocket upgrade"));
+    });
+    socket.once("error", () => resolve());
+    socket.once("close", () => resolve());
   });
 }
 
