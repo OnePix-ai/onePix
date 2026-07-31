@@ -1,20 +1,22 @@
-import { mkdir, readFile, readdir, rename, rm, writeFile } from "node:fs/promises";
+import { mkdir, rename, rm, writeFile } from "node:fs/promises";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
 import { canonicalProviderJson } from "../packages/provider-adapters/src/core/canonical-json.ts";
 import {
-  compileComfyUiBundle,
+  compileComfyUiSource,
   compileRunningHubSource,
   parseJsonWithoutDuplicateKeys,
 } from "../packages/provider-adapters/src/workflow/compiler.ts";
+import {
+  readVerifiedFile,
+  requireVerifiedDirectory,
+  resolveVerifiedDirectory,
+  verifiedFilesBelow,
+} from "./workflow-file-guard.mjs";
 
 const scriptPath = fileURLToPath(import.meta.url);
 const repositoryRoot = resolve(dirname(scriptPath), "..");
-const workflowsRoot = join(repositoryRoot, "resources", "workflows");
-const sourceRoot = join(workflowsRoot, "source");
-const compiledRoot = join(workflowsRoot, "compiled");
-const encoder = new TextEncoder();
 
 function compareUtf8(left, right) {
   return Buffer.compare(Buffer.from(left, "utf8"), Buffer.from(right, "utf8"));
@@ -28,8 +30,8 @@ function canonicalBytes(value) {
   return Buffer.from(`${canonicalProviderJson(value)}\n`, "utf8");
 }
 
-async function manifestEntries() {
-  const parsed = parseJson(await readFile(join(workflowsRoot, "manifest.json"), "utf8"), "Workflow manifest");
+async function manifestEntries(workflowsRoot) {
+  const parsed = parseJson((await readVerifiedFile(workflowsRoot, "manifest.json", "Workflow manifest")).toString("utf8"), "Workflow manifest");
   if (parsed === null || typeof parsed !== "object" || Array.isArray(parsed) || parsed.schema_version !== 1 || !Array.isArray(parsed.entries)) {
     throw new TypeError("Workflow manifest has an invalid shape");
   }
@@ -46,23 +48,27 @@ async function manifestEntries() {
   return entries;
 }
 
-async function build() {
-  const entries = await manifestEntries();
+async function build(workflowsRoot, sourceRoot) {
+  const entries = await manifestEntries(workflowsRoot);
   const catalogEntries = [];
   const files = new Map();
   for (const entry of entries) {
-    const text = await readFile(join(sourceRoot, entry.path), "utf8");
-    const source = { path: entry.path, text };
+    const source = { path: entry.path, text: (await readVerifiedFile(sourceRoot, entry.path, `Committed workflow ${entry.path}`)).toString("utf8") };
     if (entry.path.startsWith("runninghub/")) {
       const compiled = compileRunningHubSource(source);
       catalogEntries.push({ availability: "mapping-required", descriptor: compiled.descriptor });
+      files.set(`runninghub/${compiled.workflow_id}.json`, canonicalBytes({
+        kind: compiled.kind,
+        source: compiled.source,
+        source_sha256: compiled.source_sha256,
+        workflow_id: compiled.workflow_id,
+      }));
       continue;
     }
-    const compiled = compileComfyUiBundle(source);
-    const availability = compiled.outputs.length === 0 ? "unsupported-output" : "ready";
-    catalogEntries.push({ availability, descriptor: compiled.descriptor });
-    if (availability === "ready") {
-      files.set(`comfyui/${compiled.descriptor.workflow_id}.json`, canonicalBytes(compiled));
+    const compiled = compileComfyUiSource(source);
+    catalogEntries.push({ availability: compiled.availability, descriptor: compiled.availability === "ready" ? compiled.bundle.descriptor : compiled.descriptor });
+    if (compiled.availability === "ready") {
+      files.set(`comfyui/${compiled.bundle.descriptor.workflow_id}.json`, canonicalBytes(compiled.bundle));
     }
   }
   catalogEntries.sort((left, right) => compareUtf8(
@@ -81,32 +87,19 @@ async function build() {
   return { catalog, files };
 }
 
-async function filesBelow(root, prefix = "") {
-  const entries = await readdir(root, { withFileTypes: true });
-  const files = [];
-  for (const entry of entries.sort((left, right) => compareUtf8(left.name, right.name))) {
-    if (entry.isSymbolicLink()) throw new TypeError(`Compiled workflows reject symlink ${entry.name}`);
-    const path = prefix.length === 0 ? entry.name : `${prefix}/${entry.name}`;
-    if (entry.isDirectory()) files.push(...await filesBelow(join(root, entry.name), path));
-    else if (entry.isFile()) files.push(path);
-    else throw new TypeError(`Compiled workflows reject non-file ${path}`);
-  }
-  return files;
-}
-
-async function check(files) {
-  const actualFiles = await filesBelow(compiledRoot);
+async function check(files, compiledRoot) {
+  const actualFiles = (await verifiedFilesBelow(compiledRoot)).sort(compareUtf8);
   const expectedFiles = [...files.keys()].sort(compareUtf8);
   if (actualFiles.length !== expectedFiles.length || actualFiles.some((path, index) => path !== expectedFiles[index])) {
     throw new TypeError("Committed compiled workflow file set differs from canonical output");
   }
   for (const path of expectedFiles) {
-    const actual = await readFile(join(compiledRoot, path));
+    const actual = await readVerifiedFile(compiledRoot, path, `Compiled workflow ${path}`);
     if (!actual.equals(files.get(path))) throw new TypeError(`Committed compiled workflow differs: ${path}`);
   }
 }
 
-async function write(files) {
+async function write(files, compiledRoot, workflowsRoot) {
   const stagingRoot = join(workflowsRoot, `.compiled-build-${process.pid}`);
   const backupRoot = join(workflowsRoot, `.compiled-backup-${process.pid}`);
   await rm(stagingRoot, { force: true, recursive: true });
@@ -116,11 +109,11 @@ async function write(files) {
       await mkdir(dirname(target), { recursive: true });
       await writeFile(target, bytes, { flag: "wx", mode: 0o644 });
     }
-    await rename(compiledRoot, backupRoot).catch((error) => { if (error.code !== "ENOENT") throw error; });
+    await rename(compiledRoot, backupRoot);
     try {
       await rename(stagingRoot, compiledRoot);
     } catch (error) {
-      await rename(backupRoot, compiledRoot).catch(() => undefined);
+      await rename(backupRoot, compiledRoot);
       throw error;
     }
     await rm(backupRoot, { force: true, recursive: true });
@@ -141,9 +134,13 @@ function parseArguments() {
 
 async function main() {
   const mode = parseArguments();
-  const result = await build();
-  if (mode === "--check") await check(result.files);
-  else await write(result.files);
+  const verifiedRepositoryRoot = await requireVerifiedDirectory(repositoryRoot, "Repository root");
+  const workflowsRoot = await resolveVerifiedDirectory(verifiedRepositoryRoot, "resources/workflows", "Workflow root");
+  const sourceRoot = await resolveVerifiedDirectory(workflowsRoot, "source", "Committed workflow source root");
+  const compiledRoot = await resolveVerifiedDirectory(workflowsRoot, "compiled", "Compiled workflow root");
+  const result = await build(workflowsRoot, sourceRoot);
+  if (mode === "--check") await check(result.files, compiledRoot);
+  else await write(result.files, compiledRoot, workflowsRoot);
   process.stdout.write(`${result.catalog.entries.length} workflow catalog entries verified\n`);
 }
 

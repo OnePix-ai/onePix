@@ -45,23 +45,31 @@ export interface ComfyUiWorkflowBundle {
   readonly outputs: readonly WorkflowOutputBinding[];
 }
 
-export interface RunningHubInputBinding {
-  readonly parameter: string;
+export interface RunningHubWorkflowSource {
+  readonly source: "runninghub";
+  readonly workflow_id: string;
 }
 
-export interface RunningHubOutputBinding {
-  readonly output: string;
+export const runningHubWorkflowSourceSchema = z.object({
+  source: z.literal("runninghub"),
+  workflow_id: z.string().regex(/^[1-9][0-9]{0,19}$/u),
+}).strict();
+
+export interface CompiledRunningHubWorkflowSource {
+  readonly kind: "runninghub-source";
+  readonly source: RunningHubWorkflowSource;
+  readonly source_sha256: string;
+  readonly workflow_id: string;
 }
 
-export interface RunningHubWorkflowBundle {
-  readonly descriptor: WorkflowDescriptor;
-  readonly inputs: readonly RunningHubInputBinding[];
-  readonly kind: "runninghub";
-  readonly outputs: readonly RunningHubOutputBinding[];
-  readonly remote_workflow_ref: string;
-}
+export const compiledRunningHubWorkflowSourceSchema = z.object({
+  kind: z.literal("runninghub-source"),
+  source: runningHubWorkflowSourceSchema,
+  source_sha256: z.string().regex(/^[a-f0-9]{64}$/u),
+  workflow_id: z.string().regex(/^[a-z][a-z0-9-]{0,127}$/u),
+}).strict();
 
-export type WorkflowBundle = ComfyUiWorkflowBundle | RunningHubWorkflowBundle;
+export type WorkflowBundle = ComfyUiWorkflowBundle;
 
 const jsonRecordSchema = z.record(z.string(), z.unknown());
 
@@ -73,18 +81,11 @@ export const comfyUiWorkflowBundleSchema = z.object({
   outputs: z.array(workflowOutputBindingSchema).min(1),
 }).strict();
 
-export const runningHubWorkflowBundleSchema = z.object({
-  descriptor: workflowDescriptorSchema,
-  inputs: z.array(z.object({ parameter: bindingIdentifierSchema }).strict()),
-  kind: z.literal("runninghub"),
-  outputs: z.array(z.object({ output: bindingIdentifierSchema }).strict()),
-  remote_workflow_ref: z.string().regex(/^[a-f0-9]{64}$/u),
-}).strict();
+export const workflowBundleSchema = comfyUiWorkflowBundleSchema;
 
-export const workflowBundleSchema = z.discriminatedUnion("kind", [
-  comfyUiWorkflowBundleSchema,
-  runningHubWorkflowBundleSchema,
-]);
+export type ComfyUiCompileResult =
+  | { readonly availability: "ready"; readonly bundle: ComfyUiWorkflowBundle }
+  | { readonly availability: "unsupported-output"; readonly descriptor: WorkflowDescriptor };
 
 export interface WorkflowCatalog {
   readonly entries: readonly WorkflowCatalogEntry[];

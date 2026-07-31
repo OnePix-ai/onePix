@@ -1,22 +1,43 @@
 import { createHash } from "node:crypto";
 
 import { parse as parseWithoutDuplicateKeys } from "json-dup-key-validator";
+import { z } from "zod";
 
 import { canonicalProviderJson } from "../core/canonical-json.mjs";
 import type { StrictJsonRecord, StrictJsonValue, WorkflowDescriptor } from "@onepix/model-ports";
 import type {
+  ComfyUiCompileResult,
   ComfyUiWorkflowBundle,
-  RunningHubWorkflowBundle,
+  CompiledRunningHubWorkflowSource,
+  RunningHubWorkflowSource,
   WorkflowInputBinding,
   WorkflowOutputBinding,
 } from "./contracts.js";
 
-const MAX_DEPTH = 64;
-const MAX_GRAPH_NODES = 256;
-const MAX_SOURCE_BYTES = 4 * 1024 * 1024;
-const MAX_STRING_LENGTH = 65_536;
+export interface WorkflowJsonLimits {
+  readonly max_depth: number;
+  readonly max_record_properties: number;
+  readonly max_source_bytes: number;
+  readonly max_string_length: number;
+  readonly top_level_graph_nodes: number;
+  readonly total_array_items: number;
+  readonly total_record_properties: number;
+  readonly total_values: number;
+}
+
+export const workflowJsonLimits: WorkflowJsonLimits = Object.freeze({
+  max_depth: 64,
+  max_record_properties: 1_024,
+  max_source_bytes: 4 * 1024 * 1024,
+  max_string_length: 65_536,
+  top_level_graph_nodes: 256,
+  total_array_items: 40_000,
+  total_record_properties: 40_000,
+  total_values: 40_000,
+});
+
 const forbiddenKeys = new Set(["__proto__", "constructor", "prototype"]);
-const markerPattern = /^\$(~)?([A-Za-z_][A-Za-z0-9_-]*)(?:\.([A-Za-z_][A-Za-z0-9_-]*))?(~)?(!)?(?::.*)?$/u;
+const markerPattern = /^\$(~)?([A-Za-z_][A-Za-z0-9_-]*)(?:\.(~)?([A-Za-z_][A-Za-z0-9_-]*))?(!)?(?::.*)?$/u;
 const outputPattern = /^\$output\.([A-Za-z_][A-Za-z0-9_-]*)$/u;
 const outputClasses: Readonly<Record<string, WorkflowOutputBinding["media_kind"]>> = {
   SaveAudio: "audio",
@@ -27,10 +48,39 @@ const outputClasses: Readonly<Record<string, WorkflowOutputBinding["media_kind"]
   VHS_SaveVideo: "video",
   VHS_VideoCombine: "video",
 };
+const comfyUiWorkflowBundleSchema = z.object({
+  descriptor: z.object({
+    adapter: z.object({ id: z.string(), version: z.string() }).strict(),
+    capabilities: z.array(z.enum(["image", "video", "speech"])).min(1),
+    digest: z.string().regex(/^[a-f0-9]{64}$/u),
+    display_name: z.string().min(1),
+    model_id: z.string().min(1),
+    parameter_schema: z.record(z.string(), z.unknown()),
+    provider_id: z.string().min(1),
+    supports_cancel: z.boolean(),
+    version: z.string().min(1),
+    workflow_id: z.string().regex(/^[a-z][a-z0-9-]{0,127}$/u),
+  }).strict(),
+  graph: z.record(z.string(), z.unknown()),
+  inputs: z.array(z.object({
+    input_field: z.string(), node_id: z.string(), parameter: z.string(), required: z.boolean(),
+    source: z.enum(["artifact", "parameter", "resource"]),
+  }).strict()),
+  kind: z.literal("comfyui"),
+  outputs: z.array(z.object({
+    media_kind: z.enum(["image", "video", "audio"]), node_id: z.string(), output: z.string(),
+  }).strict()).min(1),
+}).strict();
 
 export interface WorkflowSource {
   readonly path: string;
   readonly text: string;
+}
+
+interface WorkflowJsonCounters {
+  array_items: number;
+  record_properties: number;
+  values: number;
 }
 
 export function parseJsonWithoutDuplicateKeys(text: string, label: string): unknown {
@@ -41,39 +91,58 @@ export function parseJsonWithoutDuplicateKeys(text: string, label: string): unkn
   }
 }
 
-function sha256(value: string): string {
-  return createHash("sha256").update(value, "utf8").digest("hex");
+export function assertWorkflowSourceBytes(text: string, maxBytes = workflowJsonLimits.max_source_bytes): void {
+  if (Buffer.byteLength(text, "utf8") > maxBytes) throw new TypeError("Workflow source exceeds byte bound");
 }
 
-function assertBoundedJson(value: unknown, depth = 0): void {
-  if (depth > MAX_DEPTH) throw new TypeError("Workflow source exceeds nesting depth bound");
-  if (typeof value === "string") {
-    if (value.length > MAX_STRING_LENGTH) throw new TypeError("Workflow source exceeds string length bound");
-    return;
-  }
-  if (value === null || typeof value === "boolean" || typeof value === "number") return;
-  if (typeof value !== "object") throw new TypeError("Workflow source contains a non-JSON value");
-  if (Array.isArray(value)) {
-    for (const item of value) assertBoundedJson(item, depth + 1);
-    return;
-  }
-  for (const [key, nested] of Object.entries(value)) {
-    if (forbiddenKeys.has(key)) throw new TypeError(`Workflow source rejects prototype key ${key}`);
-    if (key.length > 256) throw new TypeError("Workflow source exceeds key length bound");
-    assertBoundedJson(nested, depth + 1);
-  }
+export function assertWorkflowJsonBounds(
+  value: unknown,
+  limits: WorkflowJsonLimits = workflowJsonLimits,
+): void {
+  const counters: WorkflowJsonCounters = { array_items: 0, record_properties: 0, values: 0 };
+  const visit = (nested: unknown, depth: number): void => {
+    counters.values += 1;
+    if (counters.values > limits.total_values) throw new TypeError("Workflow source exceeds total values bound");
+    if (depth > limits.max_depth) throw new TypeError("Workflow source exceeds nesting depth bound");
+    if (typeof nested === "string") {
+      if (nested.length > limits.max_string_length) throw new TypeError("Workflow source exceeds string length bound");
+      return;
+    }
+    if (nested === null || typeof nested === "boolean" || typeof nested === "number") return;
+    if (typeof nested !== "object") throw new TypeError("Workflow source contains a non-JSON value");
+    if (Array.isArray(nested)) {
+      counters.array_items += nested.length;
+      if (counters.array_items > limits.total_array_items) throw new TypeError("Workflow source exceeds total array items bound");
+      for (const item of nested) visit(item, depth + 1);
+      return;
+    }
+    const entries = Object.entries(nested);
+    if (entries.length > limits.max_record_properties) throw new TypeError("Workflow source exceeds record properties bound");
+    counters.record_properties += entries.length;
+    if (counters.record_properties > limits.total_record_properties) {
+      throw new TypeError("Workflow source exceeds total record properties bound");
+    }
+    for (const [key, item] of entries) {
+      if (forbiddenKeys.has(key)) throw new TypeError(`Workflow source rejects prototype key ${key}`);
+      if (key.length > 256) throw new TypeError("Workflow source exceeds key length bound");
+      visit(item, depth + 1);
+    }
+  };
+  visit(value, 0);
 }
 
 export function parseWorkflowSourceJson(text: string): Record<string, unknown> {
-  if (Buffer.byteLength(text, "utf8") > MAX_SOURCE_BYTES) {
-    throw new TypeError("Workflow source exceeds byte bound");
-  }
+  assertWorkflowSourceBytes(text);
   const parsed = parseJsonWithoutDuplicateKeys(text, "Workflow source");
   if (parsed === null || Array.isArray(parsed) || typeof parsed !== "object") {
     throw new TypeError("Workflow source must be a JSON object");
   }
-  assertBoundedJson(parsed);
+  assertWorkflowJsonBounds(parsed);
   return parsed as Record<string, unknown>;
+}
+
+function sha256(value: string): string {
+  return createHash("sha256").update(value, "utf8").digest("hex");
 }
 
 function sourceIdentity(path: string): string {
@@ -87,13 +156,28 @@ function displayName(path: string): string {
   return sourceIdentity(path).split("-").map((part) => part[0]?.toUpperCase() + part.slice(1)).join(" ");
 }
 
-function capability(path: string): "image" | "video" | "speech" {
-  if (/(?:^|[-_])(?:tts|audio)(?:[-_]|$)/iu.test(path)) return "speech";
-  if (/(?:^|[-_])(?:video|i2v|wan)(?:[-_]|$)/iu.test(path)) return "video";
+function capabilityFromIdentity(identity: string): "image" | "video" | "speech" {
+  if (/^(?:tts|audio)(?:-|$)/u.test(identity)) return "speech";
+  if (/^(?:video|i2v)(?:-|$)/u.test(identity)) return "video";
   return "image";
 }
 
+function capabilityFromOutputs(
+  identity: string,
+  outputs: readonly WorkflowOutputBinding[],
+): "image" | "video" | "speech" {
+  const kinds = new Set(outputs.map(({ media_kind }) => media_kind));
+  if (kinds.size !== 1) return capabilityFromIdentity(identity);
+  switch (outputs[0]?.media_kind) {
+    case "audio": return "speech";
+    case "video": return "video";
+    case "image": return "image";
+    default: return capabilityFromIdentity(identity);
+  }
+}
+
 function descriptor(input: {
+  readonly capability: "image" | "video" | "speech";
   readonly digest: string;
   readonly path: string;
   readonly provider_id: "comfyui.local" | "runninghub";
@@ -102,7 +186,7 @@ function descriptor(input: {
 }): WorkflowDescriptor {
   return {
     adapter: { id: input.provider_id === "runninghub" ? "runninghub" : "comfyui", version: "1.0.0" },
-    capabilities: [capability(input.path)],
+    capabilities: [input.capability],
     digest: input.digest,
     display_name: displayName(input.path),
     model_id: "workflow-runtime",
@@ -130,8 +214,7 @@ function scalarDefault(value: unknown): string | number | boolean {
 function scalarSchema(value: string | number | boolean): StrictJsonRecord {
   if (typeof value === "string") return { type: "string" };
   if (typeof value === "number") return { type: "number" };
-  if (typeof value === "boolean") return { type: "boolean" };
-  throw new TypeError("Workflow scalar type is unsupported");
+  return { type: "boolean" };
 }
 
 function title(node: Record<string, unknown>): string | undefined {
@@ -150,11 +233,15 @@ function inputs(node: Record<string, unknown>, nodeId: string): Record<string, u
   return value as Record<string, unknown>;
 }
 
-export function compileComfyUiBundle(source: WorkflowSource): ComfyUiWorkflowBundle {
+function compileComfyGraph(source: WorkflowSource): {
+  readonly descriptor: WorkflowDescriptor;
+  readonly graph: Record<string, unknown>;
+  readonly inputs: readonly WorkflowInputBinding[];
+  readonly outputs: readonly WorkflowOutputBinding[];
+} {
   const graph = parseWorkflowSourceJson(source.text);
   const nodeIds = Object.keys(graph).sort();
-  if (nodeIds.length > MAX_GRAPH_NODES) throw new TypeError("Workflow source exceeds node count bound");
-
+  if (nodeIds.length > workflowJsonLimits.top_level_graph_nodes) throw new TypeError("Workflow source exceeds node count bound");
   const bindings: WorkflowInputBinding[] = [];
   const outputs: WorkflowOutputBinding[] = [];
   const properties: Record<string, StrictJsonValue> = {};
@@ -173,26 +260,21 @@ export function compileComfyUiBundle(source: WorkflowSource): ComfyUiWorkflowBun
     for (const token of tokens) {
       if (outputPattern.test(token)) continue;
       const marker = markerPattern.exec(token);
-      if (marker === null) continue;
-      const parameter = marker[2]!;
-      const inputField = marker[3] ?? parameter;
-      const upload = marker[1] === "~" || marker[4] === "~";
-      const isRequired = marker[5] === "!";
-      if (!(inputField in nodeInputs)) {
-        throw new TypeError(`Workflow marker ${token} does not name an exact inputs key`);
+      if (marker === null) {
+        if (token.startsWith("$")) throw new TypeError(`Workflow marker ${token} is invalid`);
+        continue;
       }
+      const parameter = marker[2]!;
+      const inputField = marker[4] ?? parameter;
+      const upload = marker[1] === "~" || marker[3] === "~";
+      const isRequired = marker[5] === "!";
+      if (!(inputField in nodeInputs)) throw new TypeError(`Workflow marker ${token} does not name an exact inputs key`);
       if (properties[parameter] !== undefined) throw new TypeError(`Workflow parameter ${parameter} is duplicated`);
       const defaultValue = scalarDefault(nodeInputs[inputField]);
       const schema = upload ? { type: "string" } : scalarSchema(defaultValue);
       properties[parameter] = isRequired ? schema : { ...schema, default: defaultValue };
       if (isRequired) required.push(parameter);
-      bindings.push({
-        input_field: inputField,
-        node_id: nodeId,
-        parameter,
-        required: isRequired,
-        source: upload ? "resource" : "parameter",
-      });
+      bindings.push({ input_field: inputField, node_id: nodeId, parameter, required: isRequired, source: upload ? "resource" : "parameter" });
     }
   }
   bindings.sort((left, right) => `${left.node_id}:${left.input_field}`.localeCompare(`${right.node_id}:${right.input_field}`, "en"));
@@ -203,31 +285,75 @@ export function compileComfyUiBundle(source: WorkflowSource): ComfyUiWorkflowBun
     ...(required.length === 0 ? {} : { required }),
     type: "object",
   };
+  const identity = sourceIdentity(source.path);
   const digest = sha256(`onepix-comfyui-workflow-v1\0${canonicalProviderJson({ graph, inputs: bindings, outputs, parameter_schema })}`);
   return {
-    descriptor: descriptor({ digest, parameter_schema, path: source.path, provider_id: "comfyui.local", supports_cancel: true }),
+    descriptor: descriptor({
+      capability: capabilityFromOutputs(identity, outputs),
+      digest,
+      parameter_schema,
+      path: source.path,
+      provider_id: "comfyui.local",
+      supports_cancel: true,
+    }),
     graph,
     inputs: bindings,
-    kind: "comfyui",
     outputs,
   };
 }
 
-export function compileRunningHubSource(source: WorkflowSource): RunningHubWorkflowBundle & { readonly availability: "mapping-required" } {
-  parseWorkflowSourceJson(source.text);
-  const remote_workflow_ref = sha256(source.text);
+export function compileComfyUiSource(source: WorkflowSource): ComfyUiCompileResult {
+  const compiled = compileComfyGraph(source);
+  if (compiled.outputs.length === 0) {
+    return { availability: "unsupported-output", descriptor: compiled.descriptor };
+  }
+  const bundle: ComfyUiWorkflowBundle = {
+    descriptor: compiled.descriptor,
+    graph: compiled.graph,
+    inputs: compiled.inputs,
+    kind: "comfyui",
+    outputs: compiled.outputs,
+  };
+  return { availability: "ready", bundle: comfyUiWorkflowBundleSchema.parse(bundle) as ComfyUiWorkflowBundle };
+}
+
+export function compileComfyUiBundle(source: WorkflowSource): ComfyUiWorkflowBundle {
+  const result = compileComfyUiSource(source);
+  if (result.availability !== "ready") throw new TypeError("ComfyUI workflow has unsupported-output availability");
+  return result.bundle;
+}
+
+function parseRunningHubWorkflowSource(source: WorkflowSource): RunningHubWorkflowSource {
+  const parsed = parseWorkflowSourceJson(source.text);
+  if (
+    Object.keys(parsed).length !== 2 ||
+    parsed.source !== "runninghub" ||
+    typeof parsed.workflow_id !== "string" ||
+    !/^[1-9][0-9]{0,19}$/u.test(parsed.workflow_id)
+  ) throw new TypeError("RunningHub workflow source must be exactly {source:\"runninghub\", workflow_id:<nonzero decimal string>}");
+  return { source: "runninghub", workflow_id: parsed.workflow_id };
+}
+
+export function compileRunningHubSource(source: WorkflowSource): {
+  readonly availability: "mapping-required";
+  readonly descriptor: WorkflowDescriptor;
+} & CompiledRunningHubWorkflowSource {
+  const runningHubSource = parseRunningHubWorkflowSource(source);
+  const source_sha256 = sha256(source.text);
+  const workflow_id = sourceIdentity(source.path);
   return {
     availability: "mapping-required",
     descriptor: descriptor({
-      digest: sha256(`onepix-runninghub-workflow-v1\0${remote_workflow_ref}`),
+      capability: capabilityFromIdentity(workflow_id),
+      digest: sha256(`onepix-runninghub-workflow-v1\0${canonicalProviderJson({ source_sha256, workflow_id })}`),
       parameter_schema: { properties: {}, type: "object" },
       path: source.path,
       provider_id: "runninghub",
       supports_cancel: false,
     }),
-    inputs: [],
-    kind: "runninghub",
-    outputs: [],
-    remote_workflow_ref,
+    kind: "runninghub-source",
+    source: runningHubSource,
+    source_sha256,
+    workflow_id,
   };
 }

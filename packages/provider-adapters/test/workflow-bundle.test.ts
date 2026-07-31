@@ -6,8 +6,13 @@ import { describe, expect, it } from "vitest";
 
 import {
   compileComfyUiBundle,
+  compileComfyUiSource,
   compileRunningHubSource,
+  assertWorkflowJsonBounds,
+  assertWorkflowSourceBytes,
   parseWorkflowSourceJson,
+  runningHubWorkflowSourceSchema,
+  workflowJsonLimits,
   workflowBundleSchema,
   workflowCatalogSchema,
 } from "@onepix/provider-adapters";
@@ -19,6 +24,33 @@ function source(path: string, value: unknown): { readonly path: string; readonly
 }
 
 describe("workflow compiler", () => {
+  it("accepts only the reviewed strict RunningHub wrapper and preserves its internal identity", () => {
+    const compiled = compileRunningHubSource(source("runninghub/image_flux.json", {
+      source: "runninghub",
+      workflow_id: "1983427617984585729",
+    }));
+
+    expect(runningHubWorkflowSourceSchema.parse(compiled.source)).toEqual({
+      source: "runninghub",
+      workflow_id: "1983427617984585729",
+    });
+    expect(compiled.workflow_id).toBe("image-flux");
+    expect(compiled.source_sha256).toMatch(/^[a-f0-9]{64}$/u);
+    expect(() => compileRunningHubSource(source("runninghub/image_flux.json", {
+      source: "runninghub",
+      workflow_id: 1983427617984585729,
+    }))).toThrow("RunningHub");
+    expect(() => compileRunningHubSource(source("runninghub/image_flux.json", {
+      source: "runninghub",
+      workflow_id: "0",
+    }))).toThrow("RunningHub");
+    expect(() => compileRunningHubSource(source("runninghub/image_flux.json", {
+      source: "runninghub",
+      workflow_id: "1",
+      workflow_name: "Flux",
+    }))).toThrow("RunningHub");
+  });
+
   it("parses the ComfyKit title DSL into required, exact-input, and upload bindings", () => {
     const bundle = compileComfyUiBundle(source("selfhost/image_flux.json", {
       "1": {
@@ -27,7 +59,7 @@ describe("workflow compiler", () => {
         inputs: { text: "hello", value: 42 },
       },
       "2": {
-        _meta: { title: "$~image.image~" },
+        _meta: { title: "$~image" },
         class_type: "LoadImage",
         inputs: { image: "placeholder.png" },
       },
@@ -57,6 +89,26 @@ describe("workflow compiler", () => {
       { media_kind: "image", node_id: "3", output: "image" },
     ]);
     expect(workflowBundleSchema.parse(bundle)).toEqual(bundle);
+  });
+
+  it("accepts both ComfyKit upload positions, required markers, descriptions, shorthand, and exact fields", () => {
+    const bundle = compileComfyUiBundle(source("selfhost/image_flux.json", {
+      "1": { _meta: { title: "$image.~image!, $prompt.text!: prompt text" }, class_type: "Input", inputs: { image: "input.png", text: "hello" } },
+      "2": { _meta: { title: "$seed" }, class_type: "Input", inputs: { seed: 7 } },
+      "3": { _meta: { title: "$output.image" }, class_type: "SaveImage", inputs: {} },
+    }));
+
+    expect(bundle.inputs).toEqual([
+      { input_field: "image", node_id: "1", parameter: "image", required: true, source: "resource" },
+      { input_field: "text", node_id: "1", parameter: "prompt", required: true, source: "parameter" },
+      { input_field: "seed", node_id: "2", parameter: "seed", required: false, source: "parameter" },
+    ]);
+    expect(() => compileComfyUiBundle(source("selfhost/image_flux.json", {
+      "1": { _meta: { title: "$image.image~" }, class_type: "Input", inputs: { image: "input.png" } },
+    }))).toThrow("marker");
+    expect(() => compileComfyUiBundle(source("selfhost/image_flux.json", {
+      "1": { _meta: { title: "$image.missing" }, class_type: "Input", inputs: { image: "input.png" } },
+    }))).toThrow("exact inputs key");
   });
 
   it("keeps shorthand fields exact and rejects optional markers without scalar defaults", () => {
@@ -100,12 +152,28 @@ describe("workflow compiler", () => {
   });
 
   it("does not turn arbitrary custom output classes into executable bindings", () => {
-    const bundle = compileComfyUiBundle(source("selfhost/analysis.json", {
+    const result = compileComfyUiSource(source("selfhost/analysis.json", {
       "1": { _meta: { title: "$output.result" }, class_type: "CustomDisplayText", inputs: {} },
     }));
 
-    expect(bundle.outputs).toEqual([]);
-    expect(() => workflowBundleSchema.parse(bundle)).toThrow();
+    expect(result).toMatchObject({ availability: "unsupported-output", descriptor: { workflow_id: "analysis" } });
+    expect("bundle" in result).toBe(false);
+    expect(() => compileComfyUiBundle(source("selfhost/analysis.json", {
+      "1": { _meta: { title: "$output.result" }, class_type: "CustomDisplayText", inputs: {} },
+    }))).toThrow("unsupported-output");
+  });
+
+  it("infers media capabilities from safe workflow identity or validated output media", () => {
+    expect(compileComfyUiBundle(source("selfhost/tts_edge.json", {
+      "1": { _meta: { title: "$output.audio" }, class_type: "SaveAudioMP3", inputs: {} },
+    })).descriptor.capabilities).toEqual(["speech"]);
+    expect(compileComfyUiBundle(source("selfhost/video_wan2.1_fusionx.json", {
+      "1": { _meta: { title: "$output.video" }, class_type: "VHS_VideoCombine", inputs: {} },
+    })).descriptor.capabilities).toEqual(["video"]);
+    expect(compileRunningHubSource(source("runninghub/tts_edge.json", {
+      source: "runninghub",
+      workflow_id: "1",
+    })).descriptor.capabilities).toEqual(["speech"]);
   });
 
   it("rejects duplicate keys and bounded-invalid graph sources before compilation", () => {
@@ -119,17 +187,15 @@ describe("workflow compiler", () => {
     }))).toThrow("string");
   });
 
-  it("makes RunningHub sources visible but mapping-required without invented bindings", () => {
-    const bundle = compileRunningHubSource(source("runninghub/image_flux.json", {
-      workflowId: 123456,
-      workflowName: "Flux image",
-    }));
-
-    expect(bundle.descriptor.workflow_id).toBe("image-flux");
-    expect(bundle.availability).toBe("mapping-required");
-    expect(bundle.inputs).toEqual([]);
-    expect(bundle.outputs).toEqual([]);
-    expect(bundle.remote_workflow_ref).toMatch(/^[a-f0-9]{64}$/u);
+  it("enforces each aggregate JSON bound independently with small helper fixtures", () => {
+    const limits = workflowJsonLimits;
+    expect(() => assertWorkflowJsonBounds({ a: { b: 1 } }, { ...limits, max_depth: 1 })).toThrow("depth");
+    expect(() => assertWorkflowJsonBounds({ a: 1, b: 2 }, { ...limits, max_record_properties: 1 })).toThrow("record properties");
+    expect(() => assertWorkflowJsonBounds({ a: 1, b: 2 }, { ...limits, total_values: 2 })).toThrow("total values");
+    expect(() => assertWorkflowJsonBounds({ a: 1, b: 2 }, { ...limits, total_record_properties: 1 })).toThrow("total record properties");
+    expect(() => assertWorkflowJsonBounds([1, 2], { ...limits, total_array_items: 1 })).toThrow("total array items");
+    expect(() => assertWorkflowJsonBounds("abcd", { ...limits, max_string_length: 3 })).toThrow("string");
+    expect(() => assertWorkflowSourceBytes("12345", 4)).toThrow("byte");
   });
 
   it("loads the committed catalog as the honest sorted safe metadata boundary", async () => {
@@ -145,6 +211,8 @@ describe("workflow compiler", () => {
     expect(catalog.entries.filter(({ availability }) => availability === "mapping-required")).toHaveLength(21);
     expect(catalog.entries.filter(({ availability }) => availability === "unsupported-output")).toHaveLength(2);
     expect(catalog.entries.every(({ descriptor }) => !/^\d+$/u.test(descriptor.workflow_id))).toBe(true);
+    expect(catalog.entries.find(({ descriptor }) => descriptor.provider_id === "comfyui.local" && descriptor.workflow_id === "tts-edge")?.descriptor.capabilities).toEqual(["speech"]);
+    expect(catalog.entries.find(({ descriptor }) => descriptor.provider_id === "comfyui.local" && descriptor.workflow_id === "video-wan2-1-fusionx")?.descriptor.capabilities).toEqual(["video"]);
     expect([...catalog.entries].map(({ descriptor }) =>
       `${descriptor.provider_id}:${descriptor.model_id}:${descriptor.workflow_id}`,
     )).toEqual([...catalog.entries].map(({ descriptor }) =>
