@@ -32,6 +32,11 @@ const defaultMaximumFileBytes = 16 * 1_024 * 1_024;
 const defaultMaximumFiles = 512;
 const defaultMaximumTotalBytes = 64 * 1_024 * 1_024;
 export const M5A_EVIDENCE_MAXIMUM_DEPTH = 64;
+export const M5A_GENERATION_TRANSITION_LOCK_STALE_MS = 86_400_000;
+
+const candidatePattern = /^[a-f0-9]{40}$/u;
+const digestPattern = /^[a-f0-9]{64}$/u;
+const generationPattern = /^m5a-generation-[a-f0-9-]{36}$/u;
 
 function invalidPath() {
   throw new TypeError("M5A evidence path is invalid");
@@ -99,6 +104,15 @@ function isAlreadyExists(error) {
   return error !== null &&
     typeof error === "object" &&
     error.code === "EEXIST";
+}
+
+function defaultIsProcessActive(pid) {
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch (error) {
+    return !(error && typeof error === "object" && error.code === "ESRCH");
+  }
 }
 
 async function identifyExisting(path) {
@@ -169,6 +183,61 @@ async function assertResetPathComponents(root, target) {
   }
 }
 
+async function createTrustedDirectoryPath(root, target, api) {
+  const child = relative(root, target);
+  if (
+    child === "" ||
+    child === ".." ||
+    child.startsWith(`..${sep}`) ||
+    isAbsolute(child)
+  ) {
+    invalidPath();
+  }
+  const chain = [{
+    identity: await assertDirectory(root, api.identifyPath),
+    path: root,
+  }];
+  let current = root;
+  for (const segment of child.split(sep).filter(Boolean)) {
+    const parent = chain.at(-1);
+    const beforeParent = await api.identifyPath(
+      parent.path,
+      identifyExisting,
+    );
+    if (!sameIdentity(parent.identity, beforeParent)) {
+      throw new Error("M5A evidence path identity changed");
+    }
+    current = join(current, segment);
+    try {
+      await api.mkdir(current, { mode: 0o700 });
+    } catch (error) {
+      if (!isAlreadyExists(error)) throw error;
+    }
+    const currentIdentity = await assertDirectory(
+      current,
+      api.identifyPath,
+    );
+    const afterParent = await api.identifyPath(
+      parent.path,
+      identifyExisting,
+    );
+    if (!sameIdentity(beforeParent, afterParent)) {
+      throw new Error("M5A evidence path identity changed");
+    }
+    chain.push({ identity: currentIdentity, path: current });
+  }
+  for (const entry of chain) {
+    const currentIdentity = await api.identifyPath(
+      entry.path,
+      identifyExisting,
+    );
+    if (!sameIdentity(entry.identity, currentIdentity)) {
+      throw new Error("M5A evidence path identity changed");
+    }
+  }
+  return Object.freeze(chain.map(Object.freeze));
+}
+
 async function removeOwnedTemporary(path, expected, api) {
   if (expected === undefined) return;
   let current;
@@ -182,27 +251,173 @@ async function removeOwnedTemporary(path, expected, api) {
   await api.unlink(path);
 }
 
+function exactTransitionLock(value) {
+  if (
+    value === null ||
+    typeof value !== "object" ||
+    JSON.stringify(Object.keys(value).sort()) !== JSON.stringify([
+      "candidate",
+      "createdAtMs",
+      "expectedSha256",
+      "generationId",
+      "nextSha256",
+      "ownerToken",
+      "pid",
+    ]) ||
+    !candidatePattern.test(value.candidate) ||
+    !Number.isSafeInteger(value.createdAtMs) ||
+    value.createdAtMs < 0 ||
+    !digestPattern.test(value.expectedSha256) ||
+    !generationPattern.test(value.generationId) ||
+    !digestPattern.test(value.nextSha256) ||
+    typeof value.ownerToken !== "string" ||
+    value.ownerToken.length < 1 ||
+    value.ownerToken.length > 256 ||
+    !Number.isSafeInteger(value.pid) ||
+    value.pid < 1
+  ) {
+    throw new TypeError("M5A evidence generation transition lock is invalid");
+  }
+  return Object.freeze(value);
+}
+
 export async function createM5AEvidenceStore(root, dependencies = {}) {
   if (typeof root !== "string" || !isAbsolute(root)) invalidPath();
   const absoluteRoot = resolve(root);
   const api = {
     beforeRename: dependencies.beforeRename,
+    beforeStaleTransitionRecovery:
+      dependencies.beforeStaleTransitionRecovery,
     identifyPath: dependencies.identifyPath ??
       (async (path, identify) => identify(path)),
+    isProcessActive:
+      dependencies.isProcessActive ?? defaultIsProcessActive,
     mkdir: dependencies.mkdir ?? mkdir,
+    now: dependencies.now ?? Date.now,
     open: dependencies.open ?? open,
+    ownerToken: dependencies.ownerToken ?? randomUUID,
+    pid: dependencies.pid ?? process.pid,
     readFile: dependencies.readFile ?? readFile,
     readdir: dependencies.readdir ?? readdir,
     rename: dependencies.rename ?? rename,
     unlink: dependencies.unlink ?? unlink,
   };
-  await api.mkdir(absoluteRoot, { mode: 0o700, recursive: true });
-  const rootIdentity = await assertDirectory(absoluteRoot, identifyExisting);
+  let trustedChain;
+  if (dependencies.trustedRoot === undefined) {
+    await api.mkdir(absoluteRoot, { mode: 0o700, recursive: true });
+  } else {
+    if (
+      typeof dependencies.trustedRoot !== "string" ||
+      !isAbsolute(dependencies.trustedRoot)
+    ) {
+      invalidPath();
+    }
+    trustedChain = await createTrustedDirectoryPath(
+      resolve(dependencies.trustedRoot),
+      absoluteRoot,
+      api,
+    );
+  }
+  const rootIdentity = trustedChain?.at(-1)?.identity ??
+    await assertDirectory(absoluteRoot, identifyExisting);
+
+  const assertTrustedPath = async () => {
+    if (trustedChain === undefined) return;
+    for (const entry of trustedChain) {
+      const current = await api.identifyPath(
+        entry.path,
+        identifyExisting,
+      );
+      if (current.type === "symlink") symbolicLinkPath();
+      if (!sameIdentity(entry.identity, current)) {
+        throw new Error("M5A evidence path identity changed");
+      }
+    }
+  };
 
   const resolvePath = (value) => relativePath(absoluteRoot, value);
 
-  const withGenerationTransitionLock = async (operation) => {
+  const readExactState = async (path, maximumBytes) => {
+    const before = await api.identifyPath(path, identifyExisting);
+    if (
+      before.type !== "file" ||
+      before.size < 1 ||
+      before.size > maximumBytes
+    ) {
+      throw new TypeError("M5A evidence generation transition lock is invalid");
+    }
+    const bytes = Buffer.from(await api.readFile(path));
+    const after = await api.identifyPath(path, identifyExisting);
+    if (
+      !sameIdentity(before, after) ||
+      bytes.length !== before.size
+    ) {
+      throw new Error("M5A evidence path identity changed");
+    }
+    return Object.freeze({ bytes, metadata: before });
+  };
+
+  const recoverStaleTransitionLock = async (
+    lockPath,
+    expected,
+  ) => {
+    const firstLock = await readExactState(lockPath, 4_096);
+    let staleLock;
+    try {
+      staleLock = exactTransitionLock(
+        JSON.parse(firstLock.bytes.toString("utf8")),
+      );
+    } catch {
+      throw new TypeError(
+        "M5A evidence generation transition lock is invalid",
+      );
+    }
+    if (
+      staleLock.candidate !== expected.candidate ||
+      staleLock.generationId !== expected.generation_id ||
+      api.now() - staleLock.createdAtMs <=
+        M5A_GENERATION_TRANSITION_LOCK_STALE_MS ||
+      api.isProcessActive(staleLock.pid)
+    ) {
+      throw new Error("M5A evidence generation transition is locked");
+    }
+    const generationPath = resolvePath("generation.json");
+    const firstGeneration = await readExactState(
+      generationPath,
+      defaultMaximumFileBytes,
+    );
+    const generationDigest = sha256(firstGeneration.bytes);
+    if (
+      generationDigest !== staleLock.expectedSha256 &&
+      generationDigest !== staleLock.nextSha256
+    ) {
+      throw new Error("M5A evidence generation transition is locked");
+    }
+    await api.beforeStaleTransitionRecovery?.(lockPath);
+    await assertTrustedPath();
+    const secondLock = await readExactState(lockPath, 4_096);
+    const secondGeneration = await readExactState(
+      generationPath,
+      defaultMaximumFileBytes,
+    );
+    if (
+      !sameIdentity(firstLock.metadata, secondLock.metadata) ||
+      !firstLock.bytes.equals(secondLock.bytes) ||
+      !sameIdentity(firstGeneration.metadata, secondGeneration.metadata) ||
+      !firstGeneration.bytes.equals(secondGeneration.bytes)
+    ) {
+      throw new Error("M5A evidence generation transition is locked");
+    }
+    await api.unlink(lockPath);
+  };
+
+  const withGenerationTransitionLock = async (
+    expected,
+    next,
+    operation,
+  ) => {
     if (typeof operation !== "function") invalidPath();
+    await assertTrustedPath();
     const lockPath = resolvePath(".generation-transition.lock");
     await assertPathComponents(
       absoluteRoot,
@@ -219,12 +434,45 @@ export async function createM5AEvidenceStore(root, dependencies = {}) {
     let acquired = false;
     let handle;
     let lockIdentity;
+    const ownerToken = api.ownerToken();
+    if (
+      typeof ownerToken !== "string" ||
+      ownerToken.length < 1 ||
+      ownerToken.length > 256
+    ) {
+      throw new TypeError(
+        "M5A evidence generation transition lock is invalid",
+      );
+    }
+    const lockBytes = Buffer.from(canonicalJson(exactTransitionLock({
+      candidate: expected.candidate,
+      createdAtMs: api.now(),
+      expectedSha256: sha256(
+        Buffer.from(`${canonicalJson(expected)}\n`, "utf8"),
+      ),
+      generationId: expected.generation_id,
+      nextSha256: sha256(
+        Buffer.from(`${canonicalJson(next)}\n`, "utf8"),
+      ),
+      ownerToken,
+      pid: api.pid,
+    })), "utf8");
     try {
-      handle = await api.open(lockPath, "wx", 0o600);
-      acquired = true;
+      let recovered = false;
+      for (;;) {
+        try {
+          handle = await api.open(lockPath, "wx", 0o600);
+          acquired = true;
+          break;
+        } catch (error) {
+          if (!isAlreadyExists(error) || recovered) throw error;
+          await recoverStaleTransitionLock(lockPath, expected);
+          recovered = true;
+        }
+      }
       lockIdentity = await api.identifyPath(lockPath, identifyExisting);
       if (lockIdentity.type !== "file") invalidPath();
-      await handle.writeFile(`${randomUUID()}\n`);
+      await handle.writeFile(lockBytes);
       await handle.sync();
       return await operation();
     } catch (error) {
@@ -245,6 +493,7 @@ export async function createM5AEvidenceStore(root, dependencies = {}) {
   };
 
   const writeAtomic = async (value, bytes) => {
+    await assertTrustedPath();
     const target = resolvePath(value);
     const parent = dirname(target);
     await api.mkdir(parent, { mode: 0o700, recursive: true });
@@ -337,6 +586,7 @@ export async function createM5AEvidenceStore(root, dependencies = {}) {
     value,
     maximumBytes = defaultMaximumFileBytes,
   ) => {
+    await assertTrustedPath();
     const target = resolvePath(value);
     await assertPathComponents(
       absoluteRoot,
@@ -365,6 +615,7 @@ export async function createM5AEvidenceStore(root, dependencies = {}) {
   };
 
   const listRegularFilesBounded = async (options = {}) => {
+    await assertTrustedPath();
     const maximumFiles = options.maximumFiles ?? defaultMaximumFiles;
     const maximumDepth =
       options.maximumDepth ?? M5A_EVIDENCE_MAXIMUM_DEPTH;
@@ -420,6 +671,7 @@ export async function createM5AEvidenceStore(root, dependencies = {}) {
   };
 
   return Object.freeze({
+    assertTrustedPath,
     listRegularFilesBounded,
     readRegularBounded,
     root: absoluteRoot,
@@ -444,14 +696,14 @@ export async function readM5AEvidenceRecord(
 }
 
 export async function transitionM5AGeneration(store, expected, next) {
-  return store.withGenerationTransitionLock(async () => {
+  const validated = assertM5AGenerationTransition(expected, next);
+  return store.withGenerationTransitionLock(expected, validated, async () => {
     const current = await readM5AEvidenceRecord(
       store,
       "generation.json",
       parseM5AGenerationRecord,
     );
     assertM5AExpectedGeneration(current, expected);
-    const validated = assertM5AGenerationTransition(current, next);
     await writeM5AEvidenceAtomic(store, "generation.json", validated);
     return validated;
   });
@@ -504,5 +756,7 @@ export async function resetM5AEvidenceRoot(root, trustedRoot) {
     await rm(absoluteRoot, { force: true, recursive: true });
   }
   await mkdir(absoluteRoot, { mode: 0o700, recursive: true });
-  return createM5AEvidenceStore(absoluteRoot);
+  return createM5AEvidenceStore(absoluteRoot, {
+    trustedRoot: absoluteTrustedRoot,
+  });
 }

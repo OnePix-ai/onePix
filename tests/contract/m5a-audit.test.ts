@@ -7,15 +7,15 @@ import { fileURLToPath } from "node:url";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 // @ts-expect-error Executable Node scripts intentionally have no declaration files.
-import * as m5aAuditModule from "../../scripts/m5a-audit.mjs";
+import * as m5aAuditModule from "../../scripts/m5a-audit.runtime.mjs";
 // @ts-expect-error Executable Node scripts intentionally have no declaration files.
 import * as evidenceSchemaModule from "../../scripts/m5a/evidence-schema.mjs";
 // @ts-expect-error Executable Node scripts intentionally have no declaration files.
 import * as sensitiveSourcePolicyModule from "../../scripts/m5a/sensitive-source-policy.mjs";
 // @ts-expect-error Executable Node scripts intentionally have no declaration files.
-import * as packageVerifierModule from "../../scripts/verify-package.mjs";
-// @ts-ignore Executable Node scripts intentionally have no declaration files.
-import { M5A_CANONICAL_COMMANDS, canonicalCommandSetSha256 } from "../../scripts/run-m5a-canonical.mjs";
+import * as packageVerifierModule from "../../scripts/verify-package.runtime.mjs";
+// @ts-expect-error Executable Node scripts intentionally have no declaration files.
+import { M5A_CANONICAL_COMMANDS, canonicalCommandSetSha256 } from "../../scripts/run-m5a-canonical.runtime.mjs";
 
 const {
   auditM5A,
@@ -50,6 +50,10 @@ const summaryStartedMs = Date.parse("2026-07-29T01:09:59.000Z");
 const attemptSpacingMs = 20_000;
 const now = new Date("2026-07-29T02:00:00.000Z");
 const roots: string[] = [];
+const trustedWorkflowRef =
+  "OnePix-ai/onePix/.github/workflows/desktop-build.yml@refs/heads/main";
+const trustedInvocation =
+  "https://github.com/OnePix-ai/onePix/actions/runs/424242/attempts/2";
 const repositoryToolchainPolicy = Object.freeze({
   actionSetupSha: "f40ffcd9367d9f12939873eb1018b921a783ffaa",
   candidate,
@@ -400,19 +404,22 @@ async function writeTrustedEvidence(root: string) {
     candidate,
     created_at: "2026-07-30T01:00:00.000Z",
     job: "m5a-contract",
+    invocation_id: trustedInvocation,
     lane: "contract",
     platform: "darwin-x64",
+    producer_result: "success",
     repository: "OnePix-ai/onePix",
     run_attempt: "2",
     run_id: "424242",
     runtime_target: null,
     schema_version: 2,
+    source_digest: candidate,
     status: "PASS",
     subject_path: summaryPath,
     subject_sha256: sha256(summaryBytes),
     trust_scope: "github-actions-attested-v1",
-    workflow_ref:
-      "OnePix-ai/onePix/.github/workflows/desktop-build.yml@refs/heads/main",
+    workflow_ref: trustedWorkflowRef,
+    workflow_sha: candidate,
   });
   records.push(contract);
   for (const runtimeTarget of [
@@ -443,19 +450,22 @@ async function writeTrustedEvidence(root: string) {
       candidate,
       created_at: "2026-07-30T01:00:00.000Z",
       job: "package",
+      invocation_id: trustedInvocation,
       lane: "package",
       platform: runtimeTarget,
+      producer_result: "success",
       repository: "OnePix-ai/onePix",
       run_attempt: "2",
       run_id: "424242",
       runtime_target: runtimeTarget,
       schema_version: 2,
+      source_digest: candidate,
       status: "PASS",
       subject_path: scanPath,
       subject_sha256: sha256(scanBytes),
       trust_scope: "github-actions-attested-v1",
-      workflow_ref:
-        "OnePix-ai/onePix/.github/workflows/desktop-build.yml@refs/heads/main",
+      workflow_ref: trustedWorkflowRef,
+      workflow_sha: candidate,
     }));
   }
   const wrapperRoot = join(root, "test-results", "m5a", "trusted");
@@ -505,20 +515,24 @@ describe("M5A evidence audit", () => {
       candidate,
       created_at: "2026-07-30T01:00:00.000Z",
       job: "m5a-contract",
+      invocation_id:
+        "https://github.com/OnePix-ai/onePix/actions/runs/424242/attempts/1",
       lane: "contract",
       platform: "darwin-x64",
+      producer_result: "success",
       repository: "OnePix-ai/onePix",
       run_attempt: "1",
       run_id: "424242",
       runtime_target: null,
       schema_version: 2,
+      source_digest: candidate,
       status: "PASS",
       subject_path:
         `test-results/m5a/${candidate}/local/repeat-summary.json`,
       subject_sha256: "f".repeat(64),
       trust_scope: "github-actions-attested-v1",
-      workflow_ref:
-        "OnePix-ai/onePix/.github/workflows/desktop-build.yml@refs/heads/main",
+      workflow_ref: trustedWorkflowRef,
+      workflow_sha: candidate,
     });
     const calls: unknown[] = [];
     const verified = await verifyM5AAttestation(
@@ -533,10 +547,22 @@ describe("M5A evidence audit", () => {
               verificationResult: {
                 signature: {
                   certificate: {
+                    githubWorkflowRef: trustedWorkflowRef,
                     githubWorkflowRepository: "OnePix-ai/onePix",
+                    githubWorkflowRunAttempt: "1",
+                    githubWorkflowRunID: "424242",
+                    githubWorkflowSha: candidate,
                   },
                 },
                 statement: {
+                  predicate: {
+                    runDetails: {
+                      metadata: {
+                        invocationId:
+                          "https://github.com/OnePix-ai/onePix/actions/runs/424242/attempts/1",
+                      },
+                    },
+                  },
                   subject: [{
                     digest: { sha256: record.subject_sha256 },
                     name: "repeat-summary.json",
@@ -560,6 +586,8 @@ describe("M5A evidence audit", () => {
         "OnePix-ai/onePix",
         "--signer-workflow",
         "github.com/OnePix-ai/onePix/.github/workflows/desktop-build.yml",
+        "--signer-digest",
+        candidate,
         "--source-digest",
         candidate,
         "--deny-self-hosted-runners",
@@ -601,7 +629,10 @@ describe("M5A evidence audit", () => {
       repository: "OnePix-ai/onePix",
       runAttempt: "2",
       runId: "424242",
+      producerResults: { contract: "success", package: "success" },
       trustedRoot,
+      workflowRef: trustedWorkflowRef,
+      workflowSha: candidate,
       verifyAttestation: async (path: string) => {
         verifiedPaths.push(path);
         return true;
@@ -626,13 +657,40 @@ describe("M5A evidence audit", () => {
       repository: "OnePix-ai/onePix",
       runAttempt: "2",
       runId: "424242",
+      producerResults: { contract: "success", package: "success" },
       trustedRoot,
+      workflowRef: trustedWorkflowRef,
+      workflowSha: candidate,
       verifyAttestation: async () => {
         calls += 1;
         return calls !== 4;
       },
     })).resolves.toBe("attestation-invalid");
   });
+
+  it.each(["contract", "package"] as const)(
+    "blocks trusted PASS when the %s producer result is not success",
+    async (producer) => {
+      const root = await mkdtemp(join(tmpdir(), "onepix-m5a-producer-result-"));
+      roots.push(root);
+      const { trustedRoot } = await writeTrustedEvidence(root);
+
+      await expect(validateM5ATrustedEvidence({
+        candidate,
+        repository: "OnePix-ai/onePix",
+        runAttempt: "2",
+        runId: "424242",
+        producerResults: {
+          contract: producer === "contract" ? "failure" : "success",
+          package: producer === "package" ? "cancelled" : "success",
+        },
+        trustedRoot,
+        workflowRef: trustedWorkflowRef,
+        workflowSha: candidate,
+        verifyAttestation: async () => true,
+      })).resolves.toBe("invalid");
+    },
+  );
 
   it("derives audit policy from the repository root when evidence is elsewhere", async () => {
     const repositoryRoot = await mkdtemp(join(tmpdir(), "onepix-m5a-repository-"));
@@ -662,6 +720,48 @@ describe("M5A evidence audit", () => {
     }
 
     expect(observedRepositoryRoot).toBe(await realpath(repositoryRoot));
+  });
+
+  it("passes the one frozen execution context into candidate policy derivation", async () => {
+    const repositoryRoot = await mkdtemp(join(tmpdir(), "onepix-m5a-frozen-audit-"));
+    const evidenceRoot = await mkdtemp(join(tmpdir(), "onepix-m5a-frozen-evidence-"));
+    roots.push(repositoryRoot, evidenceRoot);
+    const executionContext = Object.freeze({
+      environment: Object.freeze({ PATH: "/captured/path" }),
+      gitEnvironment: Object.freeze({ LANG: "C", LC_ALL: "C" }),
+      gitExecutable: "/captured/git",
+      nodeExecutable: "/captured/node",
+      repositoryRoot,
+    });
+    let observed: Record<string, unknown> | undefined;
+    const previousExitCode = process.exitCode;
+    const consoleSpy = vi.spyOn(console, "log").mockImplementation(() => undefined);
+    try {
+      await runM5AAudit({
+        evidenceRoot,
+        executionContext,
+        packageOutputRoot: join(repositoryRoot, "missing-output"),
+        readCandidateToolchainPolicy: async (options: Record<string, unknown>) => {
+          observed = options;
+          return { policy: repositoryToolchainPolicy };
+        },
+        runGit: async ({ args }: { args: readonly string[] }) => {
+          if (args.includes("rev-parse")) return Buffer.from(candidate);
+          if (args.includes("status")) return Buffer.from("");
+          return Buffer.from(gitIndexFixture);
+        },
+      });
+    } finally {
+      process.exitCode = previousExitCode;
+      consoleSpy.mockRestore();
+    }
+
+    expect(observed).toMatchObject({
+      candidate,
+      gitEnvironment: executionContext.gitEnvironment,
+      gitExecutable: executionContext.gitExecutable,
+      repositoryRoot,
+    });
   });
 
   it("audits both dimensions from a downloaded trusted artifact bundle", async () => {
@@ -694,8 +794,11 @@ describe("M5A evidence audit", () => {
         repositoryRoot,
         runAttempt: "2",
         runId: "424242",
+        producerResults: { contract: "success", package: "success" },
         trustedRoot: bundleRoot,
         verifyAttestation: async () => true,
+        workflowRef: trustedWorkflowRef,
+        workflowSha: candidate,
       })).resolves.toEqual({
         blockers: [],
         local_status: "LOCAL_PASS",

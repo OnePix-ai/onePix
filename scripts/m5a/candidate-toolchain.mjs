@@ -1,83 +1,53 @@
-import { spawn } from "node:child_process";
-import { lstat } from "node:fs/promises";
-import { dirname, resolve } from "node:path";
-import { fileURLToPath } from "node:url";
-
 import {
   deriveM5AToolchainPolicy,
   readM5ACandidatePolicySource as readPolicySource,
 } from "./toolchain-policy.mjs";
+import { runM5ABoundedProcess } from "./bounded-process.mjs";
 
-const repositoryRootDefault = dirname(
-  dirname(dirname(fileURLToPath(import.meta.url))),
-);
 const candidatePattern = /^[a-f0-9]{40}$/u;
+const maximumPolicyInputBytes = 12 * 1024 * 1024;
 
 function invalidSource() {
   throw new TypeError("M5A candidate policy source is invalid");
 }
 
-async function exactGitExecutable() {
-  const candidates = process.platform === "win32"
-    ? [
-        "C:\\Program Files\\Git\\cmd\\git.exe",
-        "C:\\Program Files\\Git\\bin\\git.exe",
-      ]
-    : ["/usr/bin/git", "/usr/local/bin/git", "/opt/homebrew/bin/git"];
-  for (const candidate of candidates) {
-    try {
-      const metadata = await lstat(candidate);
-      if (metadata.isFile() && !metadata.isSymbolicLink()) return candidate;
-    } catch {
-      // Continue through the fixed platform-owned executable list.
-    }
-  }
-  throw new TypeError("M5A candidate policy Git executable is unavailable");
-}
-
-function runGitBytes({ args, env, executable }) {
-  return new Promise((resolvePromise, reject) => {
-    const child = spawn(executable, args, {
-      env,
-      shell: false,
-      stdio: ["ignore", "pipe", "pipe"],
-    });
-    const stdout = [];
-    const stderr = [];
-    child.stdout.on("data", (chunk) => stdout.push(Buffer.from(chunk)));
-    child.stderr.on("data", (chunk) => stderr.push(Buffer.from(chunk)));
-    child.once("error", reject);
-    child.once("close", (code) => {
-      if (code === 0) {
-        resolvePromise(Buffer.concat(stdout));
-      } else {
-        reject(new Error(
-          Buffer.concat(stderr).toString("utf8") ||
-          "M5A policy Git command failed",
-        ));
-      }
-    });
+async function runGitBytes(
+  { args, env, executable },
+  dependencies = {},
+) {
+  const result = await runM5ABoundedProcess(executable, args, {
+    env,
+    maxStderrBytes: 64 * 1024,
+    maxStdoutBytes: 16 * 1024 * 1024,
+    maxTotalBytes: 16 * 1024 * 1024 + 64 * 1024,
+    spawnProcess: dependencies.spawnProcess,
   });
+  if (result.code !== 0 || result.signal !== null) {
+    throw new Error(
+      result.stderr.toString("utf8") ||
+      "M5A policy Git command failed",
+    );
+  }
+  return result.stdout;
 }
 
-async function contextFor(options) {
-  const repositoryRoot = resolve(
-    options.repositoryRoot ?? repositoryRootDefault,
-  );
-  const candidate = options.candidate;
-  if (!candidatePattern.test(candidate ?? "")) invalidSource();
+function contextFor(options) {
+  if (
+    options === null ||
+    typeof options !== "object" ||
+    !candidatePattern.test(options.candidate ?? "") ||
+    typeof options.repositoryRoot !== "string" ||
+    typeof options.gitExecutable !== "string" ||
+    options.gitEnvironment === null ||
+    typeof options.gitEnvironment !== "object"
+  ) {
+    invalidSource();
+  }
   return Object.freeze({
-    candidate,
-    gitEnvironment: Object.freeze({
-      GIT_CONFIG_COUNT: "1",
-      GIT_CONFIG_KEY_0: "core.autocrlf",
-      GIT_CONFIG_VALUE_0: "false",
-      GIT_NO_REPLACE_OBJECTS: "1",
-      HOME: process.env.HOME,
-      SYSTEMROOT: process.env.SYSTEMROOT,
-    }),
-    gitExecutable: await exactGitExecutable(),
-    repositoryRoot,
+    candidate: options.candidate,
+    gitEnvironment: options.gitEnvironment,
+    gitExecutable: options.gitExecutable,
+    repositoryRoot: options.repositoryRoot,
   });
 }
 
@@ -85,13 +55,11 @@ export async function readM5ACandidatePolicySource(
   options = {},
   dependencies = {},
 ) {
-  const context = options.gitExecutable === undefined
-    ? await contextFor(options)
-    : options;
+  const context = contextFor(options);
   const gitBytes = dependencies.gitBytes ?? options.gitBytes;
   const runGit = dependencies.runGit ?? options.runGit ??
     (gitBytes === undefined
-      ? runGitBytes
+      ? (call) => runGitBytes(call, dependencies)
       : ({ args, env, executable }) => gitBytes(args, env, executable));
   return readPolicySource(context, { ...dependencies, runGit });
 }
@@ -106,27 +74,21 @@ export async function readM5ACandidateToolchainPolicy(options = {}) {
 }
 
 export async function readM5AToolchainPolicy(options = {}) {
-  let candidate = options.candidate;
-  if (candidate === undefined) {
-    const repositoryRoot = resolve(
-      options.repositoryRoot ?? repositoryRootDefault,
-    );
-    const executable = await exactGitExecutable();
-    candidate = (await runGitBytes({
-      args: ["-C", repositoryRoot, "rev-parse", "HEAD"],
-      env: Object.freeze({ ...process.env }),
-      executable,
-    })).toString("utf8").trim();
-  }
-  return (
-    await readM5ACandidateToolchainPolicy({ ...options, candidate })
-  ).policy;
+  return (await readM5ACandidateToolchainPolicy(options)).policy;
 }
 
 async function readStdin(input) {
   const chunks = [];
-  for await (const chunk of input) chunks.push(Buffer.from(chunk));
-  const text = Buffer.concat(chunks).toString("utf8");
+  let size = 0;
+  for await (const chunk of input) {
+    const bytes = Buffer.from(chunk);
+    size += bytes.length;
+    if (size > maximumPolicyInputBytes) {
+      throw new RangeError("M5A candidate policy input exceeds byte limit");
+    }
+    chunks.push(bytes);
+  }
+  const text = Buffer.concat(chunks, size).toString("utf8");
   if (!text.endsWith("\n") || text.slice(0, -1).includes("\n")) {
     invalidSource();
   }

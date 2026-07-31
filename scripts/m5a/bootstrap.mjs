@@ -15,8 +15,14 @@ export async function bootstrapM5AGuard(options, dependencies = {}) {
     repositoryRoot: options.repositoryRoot,
     snapshot,
   }, dependencies);
-  const installedAudit = install(options.audit, { ...options, context }, dependencies);
-  const audit = installedAudit ?? options.audit;
+  install(options.audit, {
+    ...options,
+    allowedExecutablesJson: options.allowedExecutablesJson ??
+      JSON.stringify([context.nodeExecutable, context.gitExecutable]),
+    context,
+    nodeExecutable: context.nodeExecutable,
+  }, dependencies);
+  const audit = options.audit;
   if (dependencies.loadRuntime === undefined) {
     return Object.freeze({ audit, context });
   }

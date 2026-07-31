@@ -1,7 +1,7 @@
 import { defineConfig } from "vitest/config";
 
 // @ts-expect-error The executable runner intentionally has no declaration file.
-import { M5A_TESTS } from "./scripts/run-m5a-tests.mjs";
+import { M5A_TESTS } from "./scripts/run-m5a-tests.runtime.mjs";
 
 export const M5A_COVERAGE_INCLUDE = Object.freeze([
   "packages/provider-adapters/src/**/*.ts",

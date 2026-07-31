@@ -553,19 +553,23 @@ export function parseM5ATrustedRecord(value) {
   const keys = [
     "candidate",
     "created_at",
+    "invocation_id",
     "job",
     "lane",
     "platform",
+    "producer_result",
     "repository",
     "run_attempt",
     "run_id",
     "runtime_target",
     "schema_version",
+    "source_digest",
     "status",
     "subject_path",
     "subject_sha256",
     "trust_scope",
     "workflow_ref",
+    "workflow_sha",
   ];
   const workflowPattern =
     /^([A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+)\/\.github\/workflows\/desktop-build\.yml@([^\0\s]{1,256})$/u;
@@ -580,23 +584,34 @@ export function parseM5ATrustedRecord(value) {
     : value?.lane === "package" &&
       M5A_RUNTIME_TARGETS.includes(value.runtime_target) &&
       value.platform === value.runtime_target;
+  const expectedJob = value?.lane === "contract"
+    ? "m5a-contract"
+    : value?.lane === "package" ? "package" : undefined;
+  const invocation = typeof value?.repository === "string"
+    ? `https://github.com/${value.repository}/actions/runs/${value.run_id}/attempts/${value.run_attempt}`
+    : undefined;
   if (
     !hasExactKeys(value, keys) ||
     !exactCandidate(value.candidate) ||
     !exactIsoTimestamp(value.created_at) ||
-    !boundedString(value.job, 256) ||
+    value.job !== expectedJob ||
+    value.invocation_id !== invocation ||
     !["contract", "package"].includes(value.lane) ||
     !runtimeTargetValid ||
+    value.producer_result !== "success" ||
     workflow === null ||
     !boundedString(value.repository, maximumRepositoryLength) ||
     value.repository !== workflow[1] ||
     !exactDecimal(value.run_attempt) ||
     !exactDecimal(value.run_id) ||
     value.schema_version !== M5A_EVIDENCE_SCHEMA_VERSION ||
+    value.source_digest !== value.candidate ||
     value.status !== "PASS" ||
     !relativeEvidencePath(value.subject_path) ||
     !exactSha256(value.subject_sha256) ||
-    value.trust_scope !== M5A_TRUSTED_TRUST_SCOPE
+    value.trust_scope !== M5A_TRUSTED_TRUST_SCOPE ||
+    !exactCandidate(value.workflow_sha) ||
+    value.workflow_sha !== value.candidate
   ) {
     invalid("trusted evidence record");
   }

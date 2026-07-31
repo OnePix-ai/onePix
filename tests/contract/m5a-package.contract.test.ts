@@ -1,4 +1,14 @@
-import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import {
+  chmod,
+  mkdir,
+  mkdtemp,
+  readFile,
+  realpath,
+  rm,
+  symlink,
+  truncate,
+  writeFile,
+} from "node:fs/promises";
 import { createHash } from "node:crypto";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -7,14 +17,18 @@ import { pathToFileURL } from "node:url";
 import { describe, expect, it } from "vitest";
 
 // @ts-expect-error Executable Node scripts intentionally have no declaration files.
-import * as packageVerifierModule from "../../scripts/verify-package.mjs";
-// @ts-ignore Executable Node scripts intentionally have no declaration files.
+import * as packageVerifierModule from "../../scripts/verify-package.runtime.mjs";
+// @ts-expect-error Executable Node scripts intentionally have no declaration files.
+import { resolveM5APackageBootstrapPolicy } from "../../scripts/verify-package.mjs";
+// @ts-expect-error Executable Node scripts intentionally have no declaration files.
 import { assertNoSensitiveProviderSource, M5A_PROVIDER_SOURCE_ALLOWLIST } from "../../scripts/m5a/sensitive-source-policy.mjs";
 
 const {
   assertNoProviderTestMaterial,
   createM5APackageEvidenceRecord,
   parseM5APackageEvidenceRecord,
+  runtimeTargetForContext,
+  validateM5AExternalPackageFiles,
 } = packageVerifierModule;
 
 interface DesktopConfig {
@@ -47,6 +61,72 @@ function staticConcatenation(value: string, association: "left" | "right") {
 }
 
 describe("M5A production package contract", () => {
+  async function createMacFrameworkLinks(packageRoot: string) {
+    const frameworks = join(
+      packageRoot,
+      "mac",
+      "onePix.app",
+      "Contents",
+      "Frameworks",
+    );
+    const definitions = [
+      ["Electron Framework.framework", "Electron Framework", "file"],
+      ["Electron Framework.framework", "Resources", "directory"],
+      ["Electron Framework.framework", "Libraries", "directory"],
+      ["Electron Framework.framework", "Helpers", "directory"],
+      ["ReactiveObjC.framework", "ReactiveObjC", "file"],
+      ["ReactiveObjC.framework", "Resources", "directory"],
+      ["Squirrel.framework", "Squirrel", "file"],
+      ["Squirrel.framework", "Resources", "directory"],
+      ["Mantle.framework", "Mantle", "file"],
+      ["Mantle.framework", "Resources", "directory"],
+    ] as const;
+    for (const [framework, name, type] of definitions) {
+      const versionRoot = join(frameworks, framework, "Versions", "A");
+      await mkdir(versionRoot, { recursive: true });
+      if (type === "file") {
+        await writeFile(join(versionRoot, name), `${name}\n`);
+      } else {
+        await mkdir(join(versionRoot, name), { recursive: true });
+      }
+      await symlink(
+        `Versions/Current/${name}`,
+        join(frameworks, framework, name),
+      );
+    }
+    for (const framework of [
+      "Electron Framework.framework",
+      "ReactiveObjC.framework",
+      "Squirrel.framework",
+      "Mantle.framework",
+    ]) {
+      await symlink(
+        "A",
+        join(frameworks, framework, "Versions", "Current"),
+      );
+    }
+    const resources = join(
+      packageRoot,
+      "mac",
+      "onePix.app",
+      "Contents",
+      "Resources",
+    );
+    await mkdir(resources, { recursive: true });
+    await writeFile(join(resources, "app.asar"), "sealed archive\n");
+  }
+
+  it("derives the package target only from the immutable bootstrap context", () => {
+    expect(runtimeTargetForContext({
+      architecture: "x64",
+      platform: "darwin",
+    })).toBe("darwin-x64");
+    expect(() => runtimeTargetForContext({
+      architecture: "arm64",
+      platform: "win32",
+    })).toThrow("Unsupported packaged FFmpeg target");
+  });
+
   it("writes an exact candidate-bound package archive and inventory digest", async () => {
     const packageRoot = await mkdtemp(join(tmpdir(), "onepix-m5a-package-evidence-"));
     try {
@@ -99,6 +179,114 @@ describe("M5A production package contract", () => {
         ...record,
         runtime_target: "linux-x64",
       })).toThrow("M5A package evidence record is invalid");
+    } finally {
+      await rm(packageRoot, { force: true, recursive: true });
+    }
+  });
+
+  it("models and hashes the exact contained macOS framework symlink topology", async () => {
+    const packageRoot = await mkdtemp(join(tmpdir(), "onepix-m5a-mac-links-"));
+    try {
+      await createMacFrameworkLinks(packageRoot);
+      await expect(createM5APackageEvidenceRecord({
+        candidate: "a".repeat(40),
+        completedAt: new Date("2026-07-30T01:00:00.000Z"),
+        packageRoot,
+        repositoryRoot: packageRoot,
+        runtimeTarget: "darwin-x64",
+      })).resolves.toMatchObject({
+        package_path: "mac/onePix.app/Contents/Resources/app.asar",
+        runtime_target: "darwin-x64",
+      });
+      await symlink(
+        "/tmp",
+        join(packageRoot, "mac", "onePix.app", "Contents", "escape"),
+      );
+      await expect(createM5APackageEvidenceRecord({
+        candidate: "a".repeat(40),
+        completedAt: new Date("2026-07-30T01:00:00.000Z"),
+        packageRoot,
+        repositoryRoot: packageRoot,
+        runtimeTarget: "darwin-x64",
+      })).rejects.toThrow("M5A package evidence inventory is invalid");
+    } finally {
+      await rm(packageRoot, { force: true, recursive: true });
+    }
+  });
+
+  it("derives only exact contained macOS package runtime identities before bootstrap", async () => {
+    const packageRoot = await mkdtemp(join(tmpdir(), "onepix-m5a-package-policy-"));
+    try {
+      const appRoot = join(packageRoot, "mac", "onePix.app", "Contents");
+      const resourcesRoot = join(appRoot, "Resources");
+      const mediaRoot = join(resourcesRoot, "ffmpeg");
+      const application = join(appRoot, "MacOS", "onePix");
+      await mkdir(mediaRoot, { recursive: true });
+      await mkdir(join(appRoot, "MacOS"), { recursive: true });
+      await Promise.all([
+        writeFile(join(resourcesRoot, "app.asar"), "archive\n"),
+        writeFile(join(mediaRoot, "ffmpeg"), "ffmpeg\n"),
+        writeFile(join(mediaRoot, "ffprobe"), "ffprobe\n"),
+        writeFile(application, "application\n"),
+      ]);
+      await Promise.all([
+        chmod(join(mediaRoot, "ffmpeg"), 0o755),
+        chmod(join(mediaRoot, "ffprobe"), 0o755),
+        chmod(application, 0o755),
+      ]);
+      const ffmpeg = await realpath(join(mediaRoot, "ffmpeg"));
+      const ffprobe = await realpath(join(mediaRoot, "ffprobe"));
+      const exactApplication = await realpath(application);
+
+      expect(resolveM5APackageBootstrapPolicy(
+        ["node", "scripts/verify-package.mjs", packageRoot],
+        "darwin",
+        "x64",
+      )).toEqual({
+        mediaRuntimeExecutables: {
+          [ffmpeg]: "ffmpeg",
+          [ffprobe]: "ffprobe",
+        },
+        packageSmokeExecutable: undefined,
+      });
+      expect(resolveM5APackageBootstrapPolicy(
+        ["node", "scripts/verify-package.mjs", "--smoke", packageRoot],
+        "darwin",
+        "x64",
+      )).toMatchObject({
+        mediaRuntimeExecutables: {
+          [ffmpeg]: "ffmpeg",
+          [ffprobe]: "ffprobe",
+        },
+        packageSmokeExecutable: exactApplication,
+      });
+    } finally {
+      await rm(packageRoot, { force: true, recursive: true });
+    }
+  });
+
+  it.each([
+    ["credential", 'const header = "Authorization: Bearer packaged-secret-value";'],
+    ["fixture capability", "const provider_fixture = true;"],
+  ])("scans bounded ordinary text outside ASAR for %s material", async (_name, source) => {
+    const packageRoot = await mkdtemp(join(tmpdir(), "onepix-m5a-external-text-"));
+    try {
+      await writeFile(join(packageRoot, "injected.js"), source);
+      await expect(validateM5AExternalPackageFiles(packageRoot))
+        .rejects.toThrow(/provider|credential|authorization|fixture|test material/iu);
+    } finally {
+      await rm(packageRoot, { force: true, recursive: true });
+    }
+  });
+
+  it("rejects an external text file one byte above the scan bound", async () => {
+    const packageRoot = await mkdtemp(join(tmpdir(), "onepix-m5a-external-bound-"));
+    try {
+      const oversizedPath = join(packageRoot, "oversized.txt");
+      await writeFile(oversizedPath, "");
+      await truncate(oversizedPath, (4 * 1024 * 1024) + 1);
+      await expect(validateM5AExternalPackageFiles(packageRoot))
+        .rejects.toThrow("ordinary text file exceeds package scan bound");
     } finally {
       await rm(packageRoot, { force: true, recursive: true });
     }

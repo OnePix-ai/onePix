@@ -96,6 +96,13 @@ function defaultIsProcessActive(pid) {
   }
 }
 
+function guardedFilesystemOperation(assertPath, operation) {
+  return async (...args) => {
+    await assertPath();
+    return operation(...args);
+  };
+}
+
 function claimMatchesIdentity(claim, identity) {
   return claim.candidate === identity.candidate && claim.generationId === identity.generationId;
 }
@@ -302,10 +309,21 @@ export async function releaseM5ARepeatClaim(localRoot, ownerToken, dependencies 
   if (typeof localRoot !== "string" || !isAbsolute(localRoot) || typeof ownerToken !== "string") {
     invalidClaim();
   }
+  const assertPath = dependencies.assertPath ?? (async () => {});
+  if (typeof assertPath !== "function") invalidClaim();
   const api = {
-    lstat: dependencies.lstat ?? lstat,
-    readFile: dependencies.readFile ?? readFile,
-    unlink: dependencies.unlink ?? unlink,
+    lstat: guardedFilesystemOperation(
+      assertPath,
+      dependencies.lstat ?? lstat,
+    ),
+    readFile: guardedFilesystemOperation(
+      assertPath,
+      dependencies.readFile ?? readFile,
+    ),
+    unlink: guardedFilesystemOperation(
+      assertPath,
+      dependencies.unlink ?? unlink,
+    ),
   };
   const path = join(localRoot, claimName);
   const first = await readCurrentClaim(path, api);
@@ -334,19 +352,46 @@ export async function releaseM5ARepeatClaim(localRoot, ownerToken, dependencies 
 export async function acquireM5ARepeatClaim(localRoot, identity, dependencies = {}) {
   if (typeof localRoot !== "string" || !isAbsolute(localRoot)) invalidClaim();
   assertIdentity(identity);
+  const assertPath = dependencies.assertPath ?? (async () => {});
+  if (typeof assertPath !== "function") invalidClaim();
   const api = {
+    assertPath,
     isProcessActive: dependencies.isProcessActive ?? defaultIsProcessActive,
-    link: dependencies.link ?? link,
-    lstat: dependencies.lstat ?? lstat,
+    link: guardedFilesystemOperation(
+      assertPath,
+      dependencies.link ?? link,
+    ),
+    lstat: guardedFilesystemOperation(
+      assertPath,
+      dependencies.lstat ?? lstat,
+    ),
     now: dependencies.now ?? Date.now,
     ownerToken: dependencies.ownerToken ?? randomUUID,
     pid: dependencies.pid ?? process.pid,
-    readFile: dependencies.readFile ?? readFile,
-    readdir: dependencies.readdir ?? readdir,
-    unlink: dependencies.unlink ?? unlink,
-    unlinkRecoveryState: dependencies.unlinkRecoveryState ?? unlink,
-    unlinkTemporary: dependencies.unlinkTemporary ?? unlink,
-    writeFile: dependencies.writeFile ?? writeFile,
+    readFile: guardedFilesystemOperation(
+      assertPath,
+      dependencies.readFile ?? readFile,
+    ),
+    readdir: guardedFilesystemOperation(
+      assertPath,
+      dependencies.readdir ?? readdir,
+    ),
+    unlink: guardedFilesystemOperation(
+      assertPath,
+      dependencies.unlink ?? unlink,
+    ),
+    unlinkRecoveryState: guardedFilesystemOperation(
+      assertPath,
+      dependencies.unlinkRecoveryState ?? unlink,
+    ),
+    unlinkTemporary: guardedFilesystemOperation(
+      assertPath,
+      dependencies.unlinkTemporary ?? unlink,
+    ),
+    writeFile: guardedFilesystemOperation(
+      assertPath,
+      dependencies.writeFile ?? writeFile,
+    ),
   };
   const ownerToken = api.ownerToken();
   if (typeof ownerToken !== "string" || ownerToken.length < 1 || ownerToken.length > 256) invalidClaim();

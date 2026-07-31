@@ -1,5 +1,7 @@
 import { execFile } from "node:child_process";
-import { mkdtemp, rm, writeFile } from "node:fs/promises";
+import { EventEmitter } from "node:events";
+import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { PassThrough } from "node:stream";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { pathToFileURL } from "node:url";
@@ -7,17 +9,19 @@ import { promisify } from "node:util";
 
 import { afterEach, describe, expect, it, vi } from "vitest";
 
-// @ts-ignore Executable Node scripts intentionally have no declarations.
+// @ts-expect-error Executable Node scripts intentionally have no declarations.
 import { bootstrapM5AGuard, captureM5ABootstrapSnapshot } from "../../scripts/m5a/bootstrap.mjs";
-// @ts-ignore Executable Node scripts intentionally have no declarations.
+// @ts-expect-error Executable Node scripts intentionally have no declarations.
 import { createM5AExecutionContext } from "../../scripts/m5a/execution-context.mjs";
-// @ts-ignore Executable Node scripts intentionally have no declarations.
+// @ts-expect-error Executable Node scripts intentionally have no declarations.
 import { captureM5AGitSnapshot } from "../../scripts/m5a/git-snapshot.mjs";
-// @ts-ignore Executable Node scripts intentionally have no declarations.
+// @ts-expect-error Executable Node scripts intentionally have no declarations.
+import { runM5ABoundedProcess } from "../../scripts/m5a/bounded-process.mjs";
+// @ts-expect-error Executable Node scripts intentionally have no declarations.
 import { createM5AGuardedChildProcessApi } from "../../scripts/m5a/process-policy.mjs";
-// @ts-ignore Executable Node scripts intentionally have no declarations.
+// @ts-expect-error Executable Node scripts intentionally have no declarations.
 import * as m5aNetworkGuard from "../../scripts/m5a-network-guard.mjs";
-// @ts-ignore Executable Node scripts intentionally have no declarations.
+// @ts-expect-error Executable Node scripts intentionally have no declarations.
 import * as networkPolicy from "../../scripts/m5a/network-policy.mjs";
 
 const execFileAsync = promisify(execFile);
@@ -34,6 +38,7 @@ describe("M5A bootstrap", () => {
   it("reads the Node executable once and freezes the forwarded value", () => {
     let reads = 0;
     const runtime = {
+      arch: "arm64",
       argv: ["node", "gate"],
       execArgv: [],
       get execPath() {
@@ -48,6 +53,7 @@ describe("M5A bootstrap", () => {
     const snapshot = captureM5ABootstrapSnapshot(runtime);
 
     expect(reads).toBe(1);
+    expect(snapshot.architecture).toBe("arm64");
     expect(snapshot.nodeExecutable).not.toBe("/usr/bin/true");
     expect(Object.isFrozen(snapshot)).toBe(true);
   });
@@ -163,6 +169,82 @@ describe("M5A bootstrap", () => {
     expect(m5aNetworkGuard.installM5ANetworkGuard)
       .toBe(networkPolicy.installM5ANetworkGuard);
   });
+
+  it("routes every public M5A CLI through the built-in-only bootstrap launcher", async () => {
+    for (const path of [
+      "scripts/run-m5a-tests.mjs",
+      "scripts/run-m5a-coverage.mjs",
+      "scripts/run-m5a-canonical.mjs",
+      "scripts/run-m5a-repeat.mjs",
+      "scripts/m5a-audit.mjs",
+      "scripts/verify-package.mjs",
+    ]) {
+      const source = await readFile(join(process.cwd(), path), "utf8");
+      expect(source, path).toContain("./m5a/public-entrypoint.mjs");
+      expect(source, path).toContain("runM5APublicEntrypoint");
+      expect(source, path).not.toMatch(
+        /(?:^|\n)import\s+(?!.*["']node:)(?!.*["']\.\/m5a\/public-entrypoint\.mjs)/u,
+      );
+    }
+  });
+
+  it("loads the actual package scanner only after root controls are installed", async () => {
+    const root = await mkdtemp(join(tmpdir(), "onepix-m5a-package-cli-order-"));
+    temporaryRoots.push(root);
+    const logPath = join(root, "loads.jsonl");
+    const preloadPath = join(root, "preload.cjs");
+    await writeFile(preloadPath, `
+      const fs = require("node:fs");
+      const Module = require("node:module");
+      const childProcess = require("node:child_process");
+      const net = require("node:net");
+      const originalLoad = Module._load;
+      const originalSpawn = childProcess.spawn;
+      const originalConnect = net.Socket.prototype.connect;
+      Module._load = function guardedLoad(request, ...args) {
+        const name = String(request);
+        const packageName = [
+          "@electron/asar",
+          "@babel/parser",
+          "esbuild",
+        ].find((candidate) => name.includes(candidate));
+        if (packageName !== undefined) {
+          fs.appendFileSync(${JSON.stringify(logPath)}, JSON.stringify({
+            controlsInstalled:
+              childProcess.spawn !== originalSpawn &&
+              net.Socket.prototype.connect !== originalConnect,
+            packageName,
+          }) + "\\n");
+        }
+        return Reflect.apply(originalLoad, this, [request, ...args]);
+      };
+    `, "utf8");
+
+    await expect(execFileAsync(
+      process.execPath,
+      [join(process.cwd(), "scripts", "verify-package.mjs")],
+      {
+        env: {
+          ...process.env,
+          NODE_OPTIONS: `--require=${preloadPath}`,
+        },
+      },
+    )).rejects.toMatchObject({
+      code: 1,
+      stderr: expect.stringContaining(
+        "Usage: node scripts/verify-package.mjs",
+      ),
+    });
+    const loads = (await readFile(logPath, "utf8"))
+      .trim()
+      .split("\n")
+      .map((line) => JSON.parse(line));
+    expect(new Set(loads.map(({ packageName }) => packageName))).toEqual(
+      new Set(["@electron/asar", "@babel/parser", "esbuild"]),
+    );
+    expect(loads.every(({ controlsInstalled }) => controlsInstalled))
+      .toBe(true);
+  });
 });
 
 describe("M5A immutable execution context", () => {
@@ -178,6 +260,7 @@ describe("M5A immutable execution context", () => {
     });
 
     expect(() => captureM5ABootstrapSnapshot({
+      arch: process.arch,
       argv: ["node", "gate"],
       execArgv: [],
       execPath: process.execPath,
@@ -221,6 +304,7 @@ describe("M5A immutable execution context", () => {
     });
 
     const snapshot = captureM5ABootstrapSnapshot({
+      arch: process.arch,
       argv,
       execArgv,
       execPath: process.execPath,
@@ -247,6 +331,7 @@ describe("M5A immutable execution context", () => {
     class PrototypeArray extends Array<string> {}
 
     expect(() => captureM5ABootstrapSnapshot({
+      arch: process.arch,
       argv,
       execArgv: [],
       execPath: process.execPath,
@@ -256,6 +341,7 @@ describe("M5A immutable execution context", () => {
     })).toThrow("M5A execution context is invalid");
     expect(iteratorReads).toBe(0);
     expect(() => captureM5ABootstrapSnapshot({
+      arch: process.arch,
       argv: new PrototypeArray("node", "gate"),
       execArgv: [],
       execPath: process.execPath,
@@ -279,6 +365,7 @@ describe("M5A immutable execution context", () => {
     inheritedEnvironment.SAFE = "1";
 
     expect(captureM5ABootstrapSnapshot({
+      arch: process.arch,
       argv: ["node", "gate"],
       execArgv: [],
       execPath: process.execPath,
@@ -288,6 +375,7 @@ describe("M5A immutable execution context", () => {
     }).environment).toEqual({ PATH: process.env.PATH ?? "" });
     expect(toJsonReads).toBe(0);
     expect(() => captureM5ABootstrapSnapshot({
+      arch: process.arch,
       argv: ["node", "gate"],
       execArgv: [],
       execPath: process.execPath,
@@ -297,10 +385,15 @@ describe("M5A immutable execution context", () => {
     })).toThrow("M5A bootstrap environment is invalid");
   });
 
-  it("captures pid and platform exactly once before validation", () => {
+  it("captures architecture, pid, and platform exactly once before validation", () => {
     let pidReads = 0;
     let platformReads = 0;
+    let architectureReads = 0;
     const runtime = {
+      get arch() {
+        architectureReads += 1;
+        return architectureReads === 1 ? "first-architecture" : "second-architecture";
+      },
       argv: ["node", "gate"],
       execArgv: [],
       execPath: process.execPath,
@@ -319,7 +412,12 @@ describe("M5A immutable execution context", () => {
 
     expect(pidReads).toBe(1);
     expect(platformReads).toBe(1);
-    expect(snapshot).toMatchObject({ pid: 123, platform: "first-platform" });
+    expect(architectureReads).toBe(1);
+    expect(snapshot).toMatchObject({
+      architecture: "first-architecture",
+      pid: 123,
+      platform: "first-platform",
+    });
   });
 
   it.each([
@@ -336,6 +434,7 @@ describe("M5A immutable execution context", () => {
     },
   ])("rejects hostile $name environment descriptors without observing values", ({ environment }) => {
     expect(() => captureM5ABootstrapSnapshot({
+      arch: process.arch,
       argv: ["node", "gate"],
       execArgv: [],
       execPath: process.execPath,
@@ -694,11 +793,262 @@ describe("M5A guarded child dispatch", () => {
       expect(invoke).toThrow("M5A child process denied");
     }
   });
+
+  it("pins the live preload fork authorization and native dispatch to one Node snapshot", async () => {
+    const root = await mkdtemp(join(tmpdir(), "onepix-m5a-live-fork-"));
+    temporaryRoots.push(root);
+    const workerPath = join(root, "worker.mjs");
+    const probePath = join(root, "probe.mjs");
+    await writeFile(workerPath, "process.exitCode = 0;\n", "utf8");
+    await writeFile(probePath, `
+      import { realpathSync } from "node:fs";
+      import { createRequire } from "node:module";
+
+      const require = createRequire(import.meta.url);
+      const childProcess = require("node:child_process");
+      const policy = await import(${JSON.stringify(
+        pathToFileURL(join(process.cwd(), "scripts", "m5a", "network-policy.mjs")).href,
+      )});
+      const nodeExecutable = realpathSync(process.execPath);
+      const workerPath = realpathSync(${JSON.stringify(workerPath)});
+      let nativeOptions;
+      childProcess.fork = (_modulePath, _args, options) => {
+        nativeOptions = options;
+        return Object.freeze({ pid: 1234 });
+      };
+      let reads = 0;
+      Object.defineProperty(process, "execPath", {
+        configurable: true,
+        enumerable: true,
+        get() {
+          reads += 1;
+          return reads === 1 ? nodeExecutable : "/usr/bin/true";
+        },
+      });
+      const audit = {
+        bind() {},
+        external() {
+          throw new Error("live fork was denied");
+        },
+        loopback() {},
+      };
+      policy.installM5ANetworkGuard(audit, {
+        allowedExecutablesJson: JSON.stringify([nodeExecutable]),
+        allowedNodeEntrypointsJson: JSON.stringify([workerPath]),
+        auditPath: ${JSON.stringify(join(root, "audit.jsonl"))},
+        authKey: "a".repeat(64),
+        session: "m5a-live-fork",
+      });
+      childProcess.fork(workerPath, [], { execArgv: [] });
+      process.stdout.write(JSON.stringify({
+        dispatchedExecPath: nativeOptions?.execPath,
+        reads,
+      }));
+    `, "utf8");
+
+    const result = await execFileAsync(process.execPath, [probePath]);
+    expect(JSON.parse(result.stdout)).toEqual({
+      dispatchedExecPath: process.execPath,
+      reads: 1,
+    });
+  });
+
+  it("uses the strict Electron E2E tuple in the live preload path", async () => {
+    const root = await mkdtemp(join(tmpdir(), "onepix-m5a-live-electron-"));
+    temporaryRoots.push(root);
+    const probePath = join(root, "probe.mjs");
+    const fixturePath = join(
+      process.cwd(),
+      "apps",
+      "desktop",
+      "test",
+      "fixtures",
+      "renderer-layout-electron-main.cjs",
+    );
+    const otherEntrypoint = join(process.cwd(), "scripts", "run-m5a-tests.mjs");
+    const desktopRoot = join(process.cwd(), "apps", "desktop");
+    await writeFile(probePath, `
+      import { createRequire } from "node:module";
+      import { realpathSync } from "node:fs";
+
+      const require = createRequire(${JSON.stringify(join(process.cwd(), "package.json"))});
+      const childProcess = require("node:child_process");
+      const electronExecutable = realpathSync(require("electron"));
+      const nodeExecutable = realpathSync(process.execPath);
+      const policy = await import(${JSON.stringify(
+        pathToFileURL(join(process.cwd(), "scripts", "m5a", "network-policy.mjs")).href,
+      )});
+      const nativeCalls = [];
+      childProcess.spawn = (command, args, options) => {
+        nativeCalls.push({ args, command, options });
+        return Object.freeze({ pid: 1234 });
+      };
+      let external = 0;
+      const audit = {
+        bind() {},
+        external() {
+          external += 1;
+        },
+        loopback() {},
+      };
+      policy.installM5ANetworkGuard(audit, {
+        allowedExecutablesJson: JSON.stringify([nodeExecutable, electronExecutable]),
+        allowedNodeEntrypointsJson: JSON.stringify([
+          realpathSync(${JSON.stringify(fixturePath)}),
+          realpathSync(${JSON.stringify(otherEntrypoint)}),
+        ]),
+        auditPath: ${JSON.stringify(join(root, "audit.jsonl"))},
+        authKey: "b".repeat(64),
+        electronFixtureLauncher: realpathSync(${JSON.stringify(fixturePath)}),
+        electronFixtureWorkingDirectory: realpathSync(${JSON.stringify(desktopRoot)}),
+        phase: "e2e",
+        session: "m5a-live-electron",
+      });
+      const validArgs = [
+        "--inspect=0",
+        "--remote-debugging-port=0",
+        realpathSync(${JSON.stringify(fixturePath)}),
+        "http://127.0.0.1:4173",
+        ${JSON.stringify(root)},
+        "1280",
+        "800",
+      ];
+      childProcess.spawn(electronExecutable, validArgs, {
+        cwd: realpathSync(${JSON.stringify(desktopRoot)}),
+        shell: false,
+      });
+      let denied = false;
+      try {
+        childProcess.spawn(electronExecutable, [
+          ...validArgs.slice(0, 2),
+          realpathSync(${JSON.stringify(otherEntrypoint)}),
+          ...validArgs.slice(3),
+        ], {
+          cwd: realpathSync(${JSON.stringify(desktopRoot)}),
+          shell: false,
+        });
+      } catch (error) {
+        denied = error instanceof TypeError &&
+          error.message === policy.M5A_CHILD_DENIAL_MESSAGE;
+      }
+      process.stdout.write(JSON.stringify({ denied, external, nativeCalls: nativeCalls.length }));
+    `, "utf8");
+
+    const result = await execFileAsync(process.execPath, [probePath]);
+    expect(JSON.parse(result.stdout)).toEqual({
+      denied: true,
+      external: 1,
+      nativeCalls: 1,
+    });
+  });
+
+  it("denies and accounts for external WebSocket construction in a guarded child", async () => {
+    const root = await mkdtemp(join(tmpdir(), "onepix-m5a-websocket-"));
+    temporaryRoots.push(root);
+    const probePath = join(root, "probe.mjs");
+    await writeFile(probePath, `
+      import { realpathSync } from "node:fs";
+      const policy = await import(${JSON.stringify(
+        pathToFileURL(join(process.cwd(), "scripts", "m5a", "network-policy.mjs")).href,
+      )});
+      const constructed = [];
+      globalThis.WebSocket = class FakeWebSocket {
+        constructor(url) {
+          constructed.push(String(url));
+        }
+      };
+      let external = 0;
+      let loopback = 0;
+      const audit = {
+        bind() {},
+        external() {
+          external += 1;
+        },
+        loopback() {
+          loopback += 1;
+        },
+      };
+      const nodeExecutable = realpathSync(process.execPath);
+      policy.installM5ANetworkGuard(audit, {
+        allowedExecutablesJson: JSON.stringify([nodeExecutable]),
+        allowedNodeEntrypointsJson: JSON.stringify([
+          realpathSync(${JSON.stringify(join(process.cwd(), "scripts", "run-m5a-tests.mjs"))}),
+        ]),
+        auditPath: ${JSON.stringify(join(root, "audit.jsonl"))},
+        authKey: "c".repeat(64),
+        session: "m5a-websocket",
+      });
+      let denied = false;
+      try {
+        new WebSocket("ws://example.com/socket");
+      } catch (error) {
+        denied = error instanceof TypeError &&
+          error.message === policy.M5A_NETWORK_DENIAL_MESSAGE;
+      }
+      new WebSocket("ws://127.0.0.1:4242/socket");
+      process.stdout.write(JSON.stringify({ constructed, denied, external, loopback }));
+    `, "utf8");
+
+    const result = await execFileAsync(process.execPath, [probePath]);
+    expect(JSON.parse(result.stdout)).toEqual({
+      constructed: ["ws://127.0.0.1:4242/socket"],
+      denied: true,
+      external: 1,
+      loopback: 1,
+    });
+  });
 });
 
 describe("M5A frozen Git snapshot", () => {
+  it("kills a child at max-plus-one without retaining the overflow chunk", async () => {
+    const child = new EventEmitter() as EventEmitter & {
+      kill: ReturnType<typeof vi.fn>;
+      stderr: PassThrough;
+      stdin: PassThrough;
+      stdout: PassThrough;
+    };
+    child.stdin = new PassThrough();
+    child.stdout = new PassThrough();
+    child.stderr = new PassThrough();
+    child.kill = vi.fn(() => {
+      queueMicrotask(() => child.emit("close", null, "SIGKILL"));
+      return true;
+    });
+
+    const pending = runM5ABoundedProcess("/captured/git", ["status"], {
+      maxStderrBytes: 4,
+      maxStdoutBytes: 4,
+      maxTotalBytes: 4,
+      spawnProcess: () => child,
+    });
+    child.stdout.write(Buffer.alloc(5, 0x61));
+
+    await expect(pending).rejects.toThrow("M5A child output exceeds limit");
+    expect(child.kill).toHaveBeenCalledWith("SIGKILL");
+  });
+
+  it("rejects invalid child input before conversion or process creation", () => {
+    let coercions = 0;
+    const spawnProcess = vi.fn();
+    const input = {
+      valueOf() {
+        coercions += 1;
+        return Buffer.alloc(5);
+      },
+    };
+
+    expect(() => runM5ABoundedProcess("/captured/git", ["cat-file"], {
+      input,
+      maxInputBytes: 4,
+      spawnProcess,
+    })).toThrow("M5A child input is invalid");
+    expect(coercions).toBe(0);
+    expect(spawnProcess).not.toHaveBeenCalled();
+  });
+
   it("removes inherited Git overrides before the runner receives the frozen environment", async () => {
     const snapshot = captureM5ABootstrapSnapshot({
+      arch: process.arch,
       argv: ["node", "gate"],
       execArgv: [],
       execPath: process.execPath,
@@ -718,7 +1068,10 @@ describe("M5A frozen Git snapshot", () => {
       snapshot,
     }, {
       realpathSync: (path: string) => path,
-      resolveGitExecutable: async () => "/trusted/bin/git",
+      resolveGitExecutable: async (platform: string) => {
+        expect(platform).toBe(process.platform);
+        return "/trusted/bin/git";
+      },
     });
     const calls: Array<Record<string, unknown>> = [];
 

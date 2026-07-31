@@ -74,9 +74,14 @@ export async function writeM5ATrustedRecord(options, dependencies = {}) {
     "ONEPIX_EVIDENCE_CANDIDATE",
   );
   const workflowRef = requiredEnvironment(environment, "GITHUB_WORKFLOW_REF");
+  const workflowSha = requiredEnvironment(environment, "GITHUB_WORKFLOW_SHA");
   const runId = requiredEnvironment(environment, "GITHUB_RUN_ID");
   const runAttempt = requiredEnvironment(environment, "GITHUB_RUN_ATTEMPT");
   const job = requiredEnvironment(environment, "GITHUB_JOB");
+  const producerResult = requiredEnvironment(
+    environment,
+    "ONEPIX_M5A_PRODUCER_RESULT",
+  );
   const lane = options?.lane;
   const selectedRuntimeTarget = options?.runtimeTarget;
   const platform = dependencies.platform ?? hostPlatform();
@@ -93,7 +98,10 @@ export async function writeM5ATrustedRecord(options, dependencies = {}) {
         !M5A_RUNTIME_TARGETS.includes(selectedRuntimeTarget) ||
         selectedRuntimeTarget !== actualRuntimeTarget
       )
-    )
+    ) ||
+    job !== (lane === "contract" ? "m5a-contract" : "package") ||
+    producerResult !== "success" ||
+    workflowSha !== candidate
   ) {
     invalidTrustedEvidence();
   }
@@ -117,19 +125,24 @@ export async function writeM5ATrustedRecord(options, dependencies = {}) {
   const record = parseM5ATrustedRecord({
     candidate,
     created_at: (dependencies.now?.() ?? new Date()).toISOString(),
+    invocation_id:
+      `https://github.com/${repository}/actions/runs/${runId}/attempts/${runAttempt}`,
     job,
     lane,
     platform: actualRuntimeTarget,
+    producer_result: producerResult,
     repository,
     run_attempt: runAttempt,
     run_id: runId,
     runtime_target: lane === "package" ? selectedRuntimeTarget : null,
     schema_version: 2,
+    source_digest: candidate,
     status: "PASS",
     subject_path: subject.relativePath,
     subject_sha256: sha256(subjectBytes),
     trust_scope: "github-actions-attested-v1",
     workflow_ref: workflowRef,
+    workflow_sha: workflowSha,
   });
   await writeM5AEvidenceAtomic(store, output.relativePath, record);
   return record;

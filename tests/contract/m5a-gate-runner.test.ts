@@ -2,7 +2,18 @@ import { execFile } from "node:child_process";
 import { createHash, createHmac } from "node:crypto";
 import { EventEmitter } from "node:events";
 import { createRequire } from "node:module";
-import { chmod, mkdir, mkdtemp, readFile, realpath, rename, rm, symlink, writeFile } from "node:fs/promises";
+import {
+  access,
+  chmod,
+  mkdir,
+  mkdtemp,
+  readFile,
+  realpath,
+  rename,
+  rm,
+  symlink,
+  writeFile,
+} from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
@@ -10,24 +21,26 @@ import { promisify } from "node:util";
 
 import { afterEach, describe, expect, it, vi } from "vitest";
 
-// @ts-ignore Executable Node scripts intentionally have no declaration files.
+// @ts-expect-error Executable Node scripts intentionally have no declaration files.
 import * as m5aNetworkGuard from "../../scripts/m5a-network-guard.mjs";
-// @ts-ignore Executable Node scripts intentionally have no declaration files.
+// @ts-expect-error Executable Node scripts intentionally have no declaration files.
 import { M5A_NETWORK_AUDIT_ENV, M5A_NETWORK_SESSION_ENV, assertM5ANetworkAudit, authorizeTestTarget, createM5ANetworkEnvironment, readM5ANetworkAudit, resolveNodeCliInvocation, runWithM5ANetworkAudit } from "../../scripts/m5a-network-guard.mjs";
-// @ts-ignore Executable Node scripts intentionally have no declaration files.
-import { M5A_TESTS, runM5ATests } from "../../scripts/run-m5a-tests.mjs";
-// @ts-ignore Executable Node scripts intentionally have no declaration files.
-import { M5A_COVERAGE_ARGS, runM5ACoverage } from "../../scripts/run-m5a-coverage.mjs";
-// @ts-ignore Executable Node scripts intentionally have no declaration files.
-import { M5A_CANONICAL_COMMANDS, canonicalCommandSetSha256, normalizeColorEnvironment, resolveM5ACanonicalInvocation, runM5ACanonical } from "../../scripts/run-m5a-canonical.mjs";
 // @ts-expect-error Executable Node scripts intentionally have no declaration files.
-import * as m5aRepeatRunner from "../../scripts/run-m5a-repeat.mjs";
+import { M5A_TESTS, runM5ATests } from "../../scripts/run-m5a-tests.runtime.mjs";
 // @ts-expect-error Executable Node scripts intentionally have no declaration files.
-import { acquireM5ARepeatClaim } from "../../scripts/m5a/repeat-claim.mjs";
-// @ts-ignore Executable Node scripts intentionally have no declaration files.
-import { auditM5A, validateM5AEvidence } from "../../scripts/m5a-audit.mjs";
+import { M5A_COVERAGE_ARGS, runM5ACoverage } from "../../scripts/run-m5a-coverage.runtime.mjs";
+// @ts-expect-error Executable Node scripts intentionally have no declaration files.
+import { M5A_CANONICAL_COMMANDS, canonicalCommandSetSha256, normalizeColorEnvironment, resolveM5ACanonicalInvocation, runM5ACanonical } from "../../scripts/run-m5a-canonical.runtime.mjs";
+// @ts-expect-error Executable Node scripts intentionally have no declaration files.
+import * as m5aRepeatRunner from "../../scripts/run-m5a-repeat.runtime.mjs";
+// @ts-expect-error Executable Node scripts intentionally have no declaration files.
+import { acquireM5ARepeatClaim, M5A_REPEAT_CLAIM_STALE_MS } from "../../scripts/m5a/repeat-claim.mjs";
+// @ts-expect-error Executable Node scripts intentionally have no declaration files.
+import { auditM5A, validateM5AEvidence } from "../../scripts/m5a-audit.runtime.mjs";
 // @ts-expect-error Executable Node scripts intentionally have no declaration files.
 import { writeM5ATrustedRecord } from "../../scripts/write-m5a-trusted-record.mjs";
+// @ts-expect-error Executable Node scripts intentionally have no declaration files.
+import { createM5AGitEnvironment } from "../../scripts/m5a/execution-context.mjs";
 import {
   M5A_ADAPTER_THRESHOLDS,
   M5A_COVERAGE_EXCLUDE,
@@ -260,6 +273,51 @@ describe("M5A gate contract", () => {
     expect(M5A_REPEAT_ATTEMPTS).toBe(20);
   });
 
+  it("binds PR and push trusted producers and audit to one GitHub SHA", async () => {
+    const workflow = await readFile(
+      new URL("../../.github/workflows/desktop-build.yml", import.meta.url),
+      "utf8",
+    );
+    const packageJob = workflow.match(
+      /\n  package:\n([\s\S]*?)\n  m5a-contract:/u,
+    )?.[1];
+    const contractJob = workflow.match(
+      /\n  m5a-contract:\n([\s\S]*?)\n  m5a-audit:/u,
+    )?.[1];
+    const auditJob = workflow.match(
+      /\n  m5a-audit:\n([\s\S]*?)\n  m3-visual-windows:/u,
+    )?.[1];
+    const candidateAssignments = [
+      ...workflow.matchAll(/ONEPIX_EVIDENCE_CANDIDATE:\s*(.+)$/gmu),
+    ].map((match) => match[1]!.trim());
+
+    expect(workflow).toContain("  pull_request:\n");
+    expect(workflow).toContain("  push:\n");
+    expect(workflow).not.toContain("github.event.pull_request.head.sha");
+    expect(candidateAssignments.length).toBeGreaterThan(0);
+    expect(new Set(candidateAssignments)).toEqual(
+      new Set(["${{ github.sha }}"]),
+    );
+    expect(packageJob).toContain("ref: ${{ github.sha }}");
+    expect(packageJob).toContain(
+      "ONEPIX_M5A_PRODUCER_RESULT: ${{ job.status }}",
+    );
+    expect(contractJob).toContain("ref: ${{ github.sha }}");
+    expect(contractJob).toContain(
+      "ONEPIX_M5A_PRODUCER_RESULT: ${{ job.status }}",
+    );
+    expect(contractJob).toContain(
+      "test-results/m5a/${{ github.sha }}/local/repeat-summary.json",
+    );
+    expect(auditJob).toContain("ref: ${{ github.sha }}");
+    expect(auditJob).toContain(
+      "ONEPIX_M5A_CONTRACT_RESULT: ${{ needs.m5a-contract.result }}",
+    );
+    expect(auditJob).toContain(
+      "ONEPIX_M5A_PACKAGE_RESULT: ${{ needs.package.result }}",
+    );
+  });
+
   it("writes one exact contract wrapper without serializing ambient environment", async () => {
     const root = await mkdtemp(join(tmpdir(), "onepix-m5a-trusted-writer-"));
     temporaryRoots.push(root);
@@ -278,7 +336,9 @@ describe("M5A gate contract", () => {
         GITHUB_RUN_ID: "424242",
         GITHUB_WORKFLOW_REF:
           "OnePix-ai/onePix/.github/workflows/desktop-build.yml@refs/heads/main",
+        GITHUB_WORKFLOW_SHA: "a".repeat(40),
         ONEPIX_EVIDENCE_CANDIDATE: "a".repeat(40),
+        ONEPIX_M5A_PRODUCER_RESULT: "success",
         SECRET_SHOULD_NOT_APPEAR: "never serialize this",
       },
       gitHead: async () => "a".repeat(40),
@@ -291,13 +351,17 @@ describe("M5A gate contract", () => {
       candidate: "a".repeat(40),
       created_at: "2026-07-30T01:00:00.000Z",
       job: "m5a-contract",
+      invocation_id:
+        "https://github.com/OnePix-ai/onePix/actions/runs/424242/attempts/2",
       lane: "contract",
       platform: "darwin-x64",
+      producer_result: "success",
       repository: "OnePix-ai/onePix",
       run_attempt: "2",
       run_id: "424242",
       runtime_target: null,
       schema_version: 2,
+      source_digest: "a".repeat(40),
       status: "PASS",
       subject_path: "repeat-summary.json",
       subject_sha256: createHash("sha256")
@@ -306,6 +370,7 @@ describe("M5A gate contract", () => {
       trust_scope: "github-actions-attested-v1",
       workflow_ref:
         "OnePix-ai/onePix/.github/workflows/desktop-build.yml@refs/heads/main",
+      workflow_sha: "a".repeat(40),
     });
     expect(await readFile(output, "utf8")).not.toContain(
       "SECRET_SHOULD_NOT_APPEAR",
@@ -319,6 +384,7 @@ describe("M5A gate contract", () => {
     ["missing run id", { GITHUB_RUN_ID: undefined }],
     ["non-decimal run id", { GITHUB_RUN_ID: "run-42" }],
     ["zero run attempt", { GITHUB_RUN_ATTEMPT: "0" }],
+    ["arbitrary producer job", { GITHUB_JOB: "other-job" }],
     ["candidate mismatch", {}, "b".repeat(40)],
   ])("rejects trusted wrapper %s", async (_name, environmentOverride, head?: string) => {
     const root = await mkdtemp(join(tmpdir(), "onepix-m5a-trusted-invalid-"));
@@ -331,7 +397,9 @@ describe("M5A gate contract", () => {
       GITHUB_RUN_ID: "424242",
       GITHUB_WORKFLOW_REF:
         "OnePix-ai/onePix/.github/workflows/desktop-build.yml@refs/heads/main",
+      GITHUB_WORKFLOW_SHA: "a".repeat(40),
       ONEPIX_EVIDENCE_CANDIDATE: "a".repeat(40),
+      ONEPIX_M5A_PRODUCER_RESULT: "success",
       ...environmentOverride,
     };
 
@@ -373,7 +441,9 @@ describe("M5A gate contract", () => {
         GITHUB_RUN_ID: "424242",
         GITHUB_WORKFLOW_REF:
           "OnePix-ai/onePix/.github/workflows/desktop-build.yml@refs/heads/main",
+        GITHUB_WORKFLOW_SHA: "a".repeat(40),
         ONEPIX_EVIDENCE_CANDIDATE: "a".repeat(40),
+        ONEPIX_M5A_PRODUCER_RESULT: "success",
       },
       gitHead: async () => "a".repeat(40),
       platform: "darwin",
@@ -547,6 +617,10 @@ jobs:
       pnpmVersion: "11.7.0",
       schemaVersion: 1,
       workflows: [{
+        actions: [{
+          count: 1,
+          uses: `pnpm/action-setup@${actionSha}`,
+        }],
         path: workflowPath,
         setupCount: 1,
         sha256: createHash("sha256").update(workflow).digest("hex"),
@@ -623,6 +697,10 @@ jobs:
     const nestedWithManifest = `${JSON.stringify({
       ...JSON.parse(policyManifest),
       workflows: [{
+        actions: [{
+          count: 1,
+          uses: `pnpm/action-setup@${actionSha}`,
+        }],
         path: workflowPath,
         setupCount: 1,
         sha256: createHash("sha256").update(nestedWithWorkflow).digest("hex"),
@@ -670,10 +748,13 @@ jobs:
 
     await expect(readM5ACandidatePolicySource({
       candidate: "a".repeat(40),
+      gitEnvironment: Object.freeze({ LANG: "C" }),
+      gitExecutable: "/usr/bin/git",
       gitBytes: async (args: readonly string[]) =>
         args.includes("ls-tree")
           ? tree
           : Buffer.from(args[2] === largeBlob ? large : small),
+      repositoryRoot: "/controlled/repository",
     })).rejects.toThrow("M5A candidate policy source exceeds byte limit");
   });
 
@@ -722,6 +803,8 @@ jobs:
 
     const source = await readM5ACandidatePolicySource({
       candidate,
+      gitEnvironment: createM5AGitEnvironment(process.env),
+      gitExecutable: (await realpath("/usr/bin/git")),
       repositoryRoot: root,
     });
     const packageJson = source.files.find(
@@ -806,6 +889,96 @@ jobs:
       policySourceSha256: repositoryToolchainPolicy.policySourceSha256,
       workflowSetupCount: 6,
     }));
+  });
+
+  it("uses the frozen execution context for canonical host identity and subprocesses", async () => {
+    const root = await mkdtemp(join(tmpdir(), "onepix-m5a-frozen-context-"));
+    temporaryRoots.push(root);
+    const capturedNode = join(root, "captured-node");
+    await writeFile(capturedNode, "#!/bin/sh\nexit 0\n", "utf8");
+    await chmod(capturedNode, 0o755);
+    const capturedEnvironment = Object.freeze({
+      CAPTURED_ONLY: "yes",
+      PATH: "/captured/bin",
+    });
+    const executables: string[] = [];
+    const environments: NodeJS.ProcessEnv[] = [];
+    const record = await runM5ACanonical({
+      evidenceRoot: root,
+      runId: "canonical-frozen-context",
+    }, {
+      executionContext: Object.freeze({
+        architecture: "x64",
+        argv: Object.freeze([]),
+        environment: capturedEnvironment,
+        execArgv: Object.freeze([]),
+        gitEnvironment: Object.freeze({}),
+        gitExecutable: "/captured/git",
+        nodeExecutable: capturedNode,
+        pid: 4242,
+        platform: "linux",
+        repositoryRoot,
+      }),
+      execute: async (
+        executable: string,
+        args: readonly string[],
+        options: { readonly env: NodeJS.ProcessEnv },
+      ) => {
+        executables.push(executable);
+        environments.push(options.env);
+        return {
+          exitCode: 0,
+          output: args[0]?.endsWith("m5a-toolchain-policy.mjs")
+            ? repositoryToolchainPolicyOutput()
+            : "ok\n",
+        };
+      },
+      git: async (args: readonly string[]) => cleanCandidateGit(args),
+      readCandidateToolchainPolicy: async () => ({
+        policy: repositoryToolchainPolicy,
+        source: repositoryToolchainSource,
+      }),
+      runNetworkAudit: async (run: any, context: any) => ({
+        audit: auditSummary(
+          context.kind === "command" && context.commandIndex < 2 ? 1 : 0,
+        ),
+        value: await run(context.env),
+      }),
+    });
+
+    expect(record).toMatchObject({
+      architecture: "x64",
+      platform: "linux",
+    });
+    expect(executables).toEqual(Array(8).fill(capturedNode));
+    expect(environments).toHaveLength(8);
+    for (const environment of environments) {
+      expect(environment).toMatchObject(capturedEnvironment);
+    }
+  });
+
+  it("blocks canonical evidence for an untracked influencing file", async () => {
+    const root = await mkdtemp(join(tmpdir(), "onepix-m5a-untracked-gate-"));
+    temporaryRoots.push(root);
+    const execute = vi.fn();
+    const readCandidateToolchainPolicy = vi.fn();
+
+    await expect(runM5ACanonical({
+      evidenceRoot: root,
+      runId: "canonical-untracked-gate",
+    }, {
+      execute,
+      git: async (args: readonly string[]) => {
+        if (args[0] === "status") {
+          return "?? scripts/influencing-gate.mjs\0";
+        }
+        return cleanCandidateGit(args);
+      },
+      readCandidateToolchainPolicy,
+    })).rejects.toThrow("dirty");
+
+    expect(readCandidateToolchainPolicy).not.toHaveBeenCalled();
+    expect(execute).not.toHaveBeenCalled();
   });
 
   it("requires nested audit evidence from canonical test and coverage commands", async () => {
@@ -1033,6 +1206,125 @@ jobs:
     },
   );
 
+  it.each(["test-results", "candidate-directory"] as const)(
+    "rejects a symlinked repeat %s ancestor without touching its outside target",
+    async (replaced) => {
+      const root = await mkdtemp(join(tmpdir(), "onepix-m5a-repeat-ancestor-"));
+      temporaryRoots.push(root);
+      const candidate = "a".repeat(40);
+      await runM5ACanonical({
+        evidenceRoot: root,
+        runId: "canonical-repeat-ancestor",
+      }, {
+        ...candidateToolchainDependency,
+        auditRecords: [{
+          kind: "ready",
+          pid: 1,
+          session: "session-repeat-ancestor",
+        }],
+        execute: async (_executable: string, args: readonly string[]) => ({
+          exitCode: 0,
+          output: args[0]?.endsWith("m5a-toolchain-policy.mjs")
+            ? repositoryToolchainPolicyOutput()
+            : "ok\n",
+        }),
+        git: async (args: readonly string[]) => cleanCandidateGit(args),
+        runNetworkAudit: async (run: any, context: any) => ({
+          audit: auditSummary(
+            context.kind === "command" && context.commandIndex < 2 ? 1 : 0,
+          ),
+          value: await run({}),
+        }),
+      });
+      const replacedPath = replaced === "test-results"
+        ? join(root, "test-results")
+        : join(root, "test-results", "m5a", candidate);
+      const target = join(root, `outside-${replaced}`);
+      await rename(replacedPath, target);
+      await symlink(target, replacedPath, "dir");
+      const sentinel = join(target, "outside-sentinel.txt");
+      await writeFile(sentinel, "keep\n");
+      let callbacks = 0;
+
+      await expect(runM5ARepeat({
+        evidenceRoot: root,
+        git: async (args: readonly string[]) => cleanCandidateGit(args),
+        nonce: "ancestorlink",
+        runCanonical: async () => {
+          callbacks += 1;
+          throw new Error("repeat callback must not run");
+        },
+      })).rejects.toThrow("M5A evidence path cannot contain symbolic links");
+
+      expect(callbacks).toBe(0);
+      await expect(readFile(sentinel, "utf8")).resolves.toBe("keep\n");
+      const preservedGeneration = replaced === "test-results"
+        ? join(target, "m5a", candidate, "local", "generation.json")
+        : join(target, "local", "generation.json");
+      await expect(readFile(preservedGeneration, "utf8"))
+        .resolves.toContain('"status":"canonical-passed"');
+    },
+  );
+
+  it("recovers a stale repeat claim before validating canonical shape", async () => {
+    const root = await mkdtemp(join(tmpdir(), "onepix-m5a-repeat-stale-entry-"));
+    temporaryRoots.push(root);
+    const candidate = "a".repeat(40);
+    await runM5ACanonical({
+      evidenceRoot: root,
+      runId: "canonical-stale-entry",
+    }, {
+      ...candidateToolchainDependency,
+      auditRecords: [{
+        kind: "ready",
+        pid: 1,
+        session: "session-stale-entry",
+      }],
+      execute: async (_executable: string, args: readonly string[]) => ({
+        exitCode: 0,
+        output: args[0]?.endsWith("m5a-toolchain-policy.mjs")
+          ? repositoryToolchainPolicyOutput()
+          : "ok\n",
+      }),
+      git: async (args: readonly string[]) => cleanCandidateGit(args),
+      runNetworkAudit: async (run: any, context: any) => ({
+        audit: auditSummary(
+          context.kind === "command" && context.commandIndex < 2 ? 1 : 0,
+        ),
+        value: await run({}),
+      }),
+    });
+    const localRoot = join(root, "test-results", "m5a", candidate, "local");
+    const generation = JSON.parse(
+      await readFile(join(localRoot, "generation.json"), "utf8"),
+    );
+    await writeFile(join(localRoot, "repeat-claim.json"), JSON.stringify({
+      candidate,
+      createdAtMs: 1,
+      generationId: generation.generation_id,
+      ownerToken: "crashed-repeat-owner",
+      pid: 44,
+    }));
+
+    await expect(runM5ARepeat({
+      claimDependencies: {
+        isProcessActive: () => false,
+        now: () => 2 + M5A_REPEAT_CLAIM_STALE_MS,
+        ownerToken: () => "replacement-repeat-owner",
+        pid: 1234,
+      },
+      evidenceRoot: root,
+      git: async (args: readonly string[]) => cleanCandidateGit(args),
+      nonce: "stalerecovery",
+      now: () => new Date("2030-07-30T02:00:00.000Z"),
+      runCanonical: async () => {
+        throw new Error("stale repeat recovery reached attempt");
+      },
+    })).rejects.toThrow("stale repeat recovery reached attempt");
+    await expect(access(join(localRoot, "repeat-claim.json")))
+      .rejects.toMatchObject({ code: "ENOENT" });
+  });
+
   it("rejects repeat before canonical without deleting stale evidence", async () => {
     const root = await mkdtemp(join(tmpdir(), "onepix-m5a-repeat-generation-"));
     temporaryRoots.push(root);
@@ -1067,7 +1359,7 @@ jobs:
 
     expect(calls).toEqual([
       ["rev-parse", "HEAD"],
-      ["status", "--porcelain=v1", "-z", "--untracked-files=no"],
+      ["status", "--porcelain=v1", "-z", "--untracked-files=all"],
       ["ls-files", "-s", "-z"],
       ["rev-parse", "HEAD"],
     ]);
@@ -2690,13 +2982,19 @@ snapshots:
 
       const electron = ${JSON.stringify(electronExecutable)};
       const inspectorPort = 43123;
+      let attemptIndex = 0;
       const deny = (attempt) => {
+        const index = ++attemptIndex;
         try {
           const child = attempt();
           child?.kill?.();
+          console.error("unexpectedly allowed child attempt " + index);
           process.exitCode = 81;
         } catch (error) {
           if (error.message !== "M5A child process denied") {
+            console.error(
+              "unexpected child error at attempt " + index + ": " + error.message,
+            );
             process.exitCode = 82;
           }
         }
@@ -2755,14 +3053,27 @@ snapshots:
         server.close((error) => error ? reject(error) : resolve()));
     `, "utf8");
 
-    await execFileAsync(process.execPath, [parentPath], {
-      env: createM5ANetworkEnvironment({
-        allowedNodeEntrypoints: [workerPath],
-        auditPath,
-        baseEnv: process.env,
-        session: "session-child-hooks",
-      }),
-    });
+    try {
+      await execFileAsync(process.execPath, [parentPath], {
+        env: createM5ANetworkEnvironment({
+          allowedNodeEntrypoints: [workerPath],
+          auditPath,
+          baseEnv: process.env,
+          session: "session-child-hooks",
+        }),
+      });
+    } catch (error) {
+      const failure = error as {
+        readonly code?: number;
+        readonly stderr?: string;
+        readonly stdout?: string;
+      };
+      throw new Error(
+        `guarded child hook probe failed with exit ${failure.code ?? "unknown"}\n` +
+          `stdout:\n${failure.stdout ?? ""}\nstderr:\n${failure.stderr ?? ""}`,
+        { cause: error },
+      );
+    }
     await expect(readFile(markerPath, "utf8")).rejects.toMatchObject({
       code: "ENOENT",
     });

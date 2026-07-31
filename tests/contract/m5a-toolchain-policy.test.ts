@@ -3,7 +3,7 @@ import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 
 // @ts-expect-error Executable Node scripts intentionally have no declaration files.
-import { deriveM5AToolchainPolicy, POLICY_ROOTS, readM5ACandidatePolicySource } from "../../scripts/m5a/toolchain-policy.mjs";
+import { deriveM5AToolchainPolicy, parseBoundedTree, POLICY_ROOTS, readM5ACandidatePolicySource } from "../../scripts/m5a/toolchain-policy.mjs";
 // @ts-expect-error Task 2 provides repository-scoped installed tooling identity.
 import { resolveInstalledToolingIdentity } from "../../scripts/m5a/installed-tooling.mjs";
 
@@ -37,6 +37,11 @@ function policyFiles(workflow: string) {
         pnpmVersion: "11.7.0",
         schemaVersion: 1,
         workflows: [{
+          actions: [{
+            count: 1,
+            uses:
+              "pnpm/action-setup@f40ffcd9367d9f12939873eb1018b921a783ffaa",
+          }],
           path: ".github/workflows/gate.yml",
           setupCount: 1,
           sha256: createHash("sha256").update(workflow).digest("hex"),
@@ -77,6 +82,14 @@ function recordingGit(
 }
 
 describe("M5A semantic toolchain policy", () => {
+  it.each([
+    ["a missing terminal NUL", "100644 blob " + "a".repeat(40) + " 1\tpackage.json"],
+    ["an empty internal record", "100644 blob " + "a".repeat(40) + " 1\tpackage.json\0\0"],
+  ])("rejects ls-tree output with %s", (_name, listing) => {
+    expect(() => parseBoundedTree(Buffer.from(listing)))
+      .toThrow("M5A candidate policy source is invalid");
+  });
+
   it("enforces entry bounds before one batch blob read", async () => {
     const calls: Array<{
       readonly args: readonly string[];
@@ -122,6 +135,42 @@ describe("M5A semantic toolchain policy", () => {
       candidate,
       workflowSetupCount: 1,
     });
+  });
+
+  it.each([
+    [
+      "unknown",
+      "      - uses: actions/checkout@" + "1".repeat(40),
+    ],
+    [
+      "duplicate",
+      "      - uses: pnpm/action-setup@f40ffcd9367d9f12939873eb1018b921a783ffaa\n        with: { version: \"11.7.0\" }",
+    ],
+  ])("rejects an %s full-SHA Action outside the exact manifest multiset", async (_name, extraStep) => {
+    const workflow = [
+      "jobs:",
+      "  verify:",
+      "    steps:",
+      "      - uses: \"pnp\\u006d/action-setup@f40ffcd9367d9f12939873eb1018b921a783ffaa\"",
+      "        with: { version: \"11.7.0\" }",
+      extraStep,
+    ].join("\n");
+    await expect(deriveM5AToolchainPolicy(Object.freeze({
+      candidate,
+      files: policyFiles(workflow),
+      kind: "m5a-candidate-policy-source",
+      schemaVersion: 2,
+    }))).rejects.toThrow(/M5A.*policy|M5A.*workflow/iu);
+  });
+
+  it("rejects a missing Action from the exact manifest multiset", async () => {
+    const workflow = "jobs:\n  verify:\n    steps: []\n";
+    await expect(deriveM5AToolchainPolicy(Object.freeze({
+      candidate,
+      files: policyFiles(workflow),
+      kind: "m5a-candidate-policy-source",
+      schemaVersion: 2,
+    }))).rejects.toThrow(/M5A.*policy|M5A.*workflow/iu);
   });
 
   it.each([

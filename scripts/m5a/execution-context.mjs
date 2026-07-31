@@ -103,6 +103,7 @@ export function deepFreeze(value) {
 
 export function captureM5ABootstrapSnapshot(runtime = process, dependencies = {}) {
   const resolveRealpath = dependencies.realpathSync ?? realpathSync;
+  const architectureValue = runtime.arch;
   const nodeExecutableValue = runtime.execPath;
   const argvValue = snapshotStringArray(runtime.argv, invalidExecutionContext);
   const execArgvValue = snapshotStringArray(runtime.execArgv, invalidExecutionContext);
@@ -110,6 +111,7 @@ export function captureM5ABootstrapSnapshot(runtime = process, dependencies = {}
   const pidValue = runtime.pid;
   const platformValue = runtime.platform;
   if (
+    typeof architectureValue !== "string" ||
     typeof nodeExecutableValue !== "string" ||
     !isAbsolute(nodeExecutableValue) ||
     !Number.isInteger(pidValue) ||
@@ -118,6 +120,7 @@ export function captureM5ABootstrapSnapshot(runtime = process, dependencies = {}
     invalidExecutionContext();
   }
   return deepFreeze({
+    architecture: architectureValue,
     argv: argvValue,
     execArgv: execArgvValue,
     environment: environmentValue,
@@ -136,6 +139,7 @@ export function createM5AGitEnvironment(environment, platform = process.platform
     GIT_CONFIG_KEY_0: "color.ui",
     GIT_CONFIG_NOSYSTEM: "1",
     GIT_CONFIG_VALUE_0: "false",
+    GIT_NO_REPLACE_OBJECTS: "1",
     GIT_OPTIONAL_LOCKS: "0",
     GIT_TERMINAL_PROMPT: "0",
     LANG: "C",
@@ -178,14 +182,14 @@ export async function createM5AExecutionContext(input, dependencies = {}) {
     invalidExecutionContext();
   }
   const repositoryRoot = resolveRealpath(repositoryRootValue);
-  const gitExecutableValue = await resolveGit();
+  const environment = dataProperty(snapshot, "environment", invalidExecutionContext);
+  const platform = dataProperty(snapshot, "platform", invalidExecutionContext);
+  if (typeof platform !== "string") invalidExecutionContext();
+  const gitExecutableValue = await resolveGit(platform);
   if (typeof gitExecutableValue !== "string" || !isAbsolute(gitExecutableValue)) {
     invalidExecutionContext();
   }
   const gitExecutable = resolveRealpath(gitExecutableValue);
-  const environment = dataProperty(snapshot, "environment", invalidExecutionContext);
-  const platform = dataProperty(snapshot, "platform", invalidExecutionContext);
-  if (typeof platform !== "string") invalidExecutionContext();
   return deepFreeze({
     ...snapshot,
     gitEnvironment: createM5AGitEnvironment(environment, platform),

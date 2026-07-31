@@ -1,5 +1,6 @@
-import { spawn } from "node:child_process";
 import { createHash } from "node:crypto";
+
+import { runM5ABoundedProcess } from "./bounded-process.mjs";
 
 const candidatePattern = /^[a-f0-9]{40}$/u;
 
@@ -21,29 +22,28 @@ function safeSnapshotIdentity(indexBytes) {
   };
 }
 
-function runGitBytes({ args, env, executable }) {
-  return new Promise((resolve, reject) => {
-    const child = spawn(executable, args, {
-      env,
-      stdio: ["ignore", "pipe", "pipe"],
-    });
-    const stdout = [];
-    const stderr = [];
-    child.stdout.on("data", (chunk) => stdout.push(Buffer.from(chunk)));
-    child.stderr.on("data", (chunk) => stderr.push(Buffer.from(chunk)));
-    child.once("error", reject);
-    child.once("close", (code) => {
-      if (code === 0) {
-        resolve(Buffer.concat(stdout));
-        return;
-      }
-      reject(new Error(`M5A Git command failed: ${Buffer.concat(stderr).toString("utf8").trim()}`));
-    });
+export async function runM5AGitCommand(
+  { args, env, executable },
+  dependencies = {},
+) {
+  const result = await runM5ABoundedProcess(executable, args, {
+    env,
+    maxStderrBytes: 64 * 1024,
+    maxStdoutBytes: 16 * 1024 * 1024,
+    maxTotalBytes: 16 * 1024 * 1024 + 64 * 1024,
+    spawnProcess: dependencies.spawnProcess,
   });
+  if (result.code !== 0 || result.signal !== null) {
+    throw new Error(
+      `M5A Git command failed: ${result.stderr.toString("utf8").trim()}`,
+    );
+  }
+  return result.stdout;
 }
 
 export async function captureM5AGitSnapshot(context, dependencies = {}) {
-  const runGit = dependencies.runGit ?? runGitBytes;
+  const runGit = dependencies.runGit ??
+    ((call) => runM5AGitCommand(call, dependencies));
   const untrackedFiles = dependencies.untrackedFiles ?? "all";
   if (!["all", "no"].includes(untrackedFiles)) {
     throw new TypeError("M5A Git snapshot untracked policy is invalid");

@@ -1,5 +1,6 @@
-import { spawn } from "node:child_process";
 import { createHash } from "node:crypto";
+
+import { runM5ABoundedProcess } from "./bounded-process.mjs";
 
 export const POLICY_ROOTS = Object.freeze([
   "package.json",
@@ -46,9 +47,12 @@ export function parseBoundedTree(listing, options = {}) {
   const maximumBytes = options.maxBytes ?? maxBytes;
   const source = Buffer.from(listing);
   if (source.length > maximumBytes * 2) invalidSource();
+  if (source.length === 0 || source[source.length - 1] !== 0) invalidSource();
+  const records = source.subarray(0, -1).toString("utf8").split("\0");
+  if (records.some((record) => record === "")) invalidSource();
   const entries = [];
   let bytes = 0;
-  for (const record of source.toString("utf8").split("\0").filter(Boolean)) {
+  for (const record of records) {
     const match = /^(100644|100755) blob ([a-f0-9]{40}) +([0-9]+)\t([^\0]+)$/u.exec(record);
     if (match === null || !allowedPath(match[4])) invalidSource();
     const size = Number(match[3]);
@@ -68,41 +72,37 @@ export function parseBoundedTree(listing, options = {}) {
   return Object.freeze(entries);
 }
 
-function spawnBatch(context, entries) {
-  return new Promise((resolvePromise, reject) => {
-    const child = spawn(context.gitExecutable, [
+async function spawnBatch(context, entries, spawnProcess) {
+  const result = await runM5ABoundedProcess(
+    context.gitExecutable,
+    [
       "-C",
       context.repositoryRoot,
       "cat-file",
       "--batch",
-    ], {
+    ],
+    {
       env: context.gitEnvironment,
-      shell: false,
-      stdio: ["pipe", "pipe", "pipe"],
-    });
-    const output = [];
-    const errors = [];
-    let size = 0;
-    child.stdout.on("data", (chunk) => {
-      size += chunk.length;
-      if (size > maxBytes + entries.length * 128) child.kill();
-      else output.push(Buffer.from(chunk));
-    });
-    child.stderr.on("data", (chunk) => errors.push(Buffer.from(chunk)));
-    child.once("error", reject);
-    child.once("close", (code) => {
-      if (code !== 0 || size > maxBytes + entries.length * 128) {
-        reject(new Error(Buffer.concat(errors).toString("utf8") || "M5A policy blob batch failed"));
-        return;
-      }
-      resolvePromise(Buffer.concat(output));
-    });
-    child.stdin.end(entries.map(({ blobId }) => `${blobId}\n`).join(""));
-  });
+      input: entries.map(({ blobId }) => `${blobId}\n`).join(""),
+      maxInputBytes: maxFiles * 41,
+      maxStderrBytes: 64 * 1024,
+      maxStdoutBytes: maxBytes + entries.length * 128,
+      maxTotalBytes: maxBytes + entries.length * 128 + 64 * 1024,
+      spawnProcess,
+    },
+  );
+  if (result.code !== 0 || result.signal !== null) {
+    throw new Error(
+      result.stderr.toString("utf8") || "M5A policy blob batch failed",
+    );
+  }
+  return result.stdout;
 }
 
-export async function readBatch({ context, entries }) {
-  const output = Buffer.from(await spawnBatch(context, entries));
+export async function readBatch({ context, entries, spawnProcess }) {
+  const output = Buffer.from(
+    await spawnBatch(context, entries, spawnProcess),
+  );
   let offset = 0;
   const files = [];
   for (const entry of entries) {
@@ -155,7 +155,11 @@ export async function readM5ACandidatePolicySource(context, dependencies = {}) {
   });
   const entries = parseBoundedTree(listing, { maxBytes, maxFiles });
   const batch = dependencies.readBatch ?? readBatch;
-  const files = await batch({ context, entries });
+  const files = await batch({
+    context,
+    entries,
+    spawnProcess: dependencies.spawnProcess,
+  });
   return Object.freeze({
     candidate: context.candidate,
     files: Object.freeze([...files]),
@@ -205,10 +209,34 @@ function validateManifest(value) {
   }
   let previous = "";
   for (const workflow of value.workflows) {
-    if (!exactKeys(workflow, ["path", "setupCount", "sha256"]) || !workflowPathPattern.test(workflow.path) ||
+    if (!exactKeys(workflow, ["actions", "path", "setupCount", "sha256"]) || !workflowPathPattern.test(workflow.path) ||
       workflow.path <= previous || !Number.isSafeInteger(workflow.setupCount) || workflow.setupCount < 0 || workflow.setupCount > maxFiles || !sha256Pattern.test(workflow.sha256)) {
       invalidSource();
     }
+    if (
+      !Array.isArray(workflow.actions) ||
+      workflow.actions.length < 1 ||
+      workflow.actions.length > maxFiles
+    ) {
+      invalidSource();
+    }
+    let previousAction = "";
+    let totalActions = 0;
+    for (const action of workflow.actions) {
+      if (
+        !exactKeys(action, ["count", "uses"]) ||
+        !actionPattern.test(action.uses) ||
+        action.uses <= previousAction ||
+        !Number.isSafeInteger(action.count) ||
+        action.count < 1 ||
+        action.count > maxFiles
+      ) {
+        invalidSource();
+      }
+      previousAction = action.uses;
+      totalActions += action.count;
+    }
+    if (totalActions > maxFiles) invalidSource();
     previous = workflow.path;
   }
   return value;
@@ -269,13 +297,24 @@ export async function deriveM5AToolchainPolicy(source) {
     if (file.sha256 !== expected.sha256) invalidSource();
     const steps = collectSteps(await parseWorkflow(file.bytes.toString("utf8")));
     let setups = 0;
+    const observedActions = new Map();
     for (const step of steps) {
       if (typeof step.uses !== "string" || !actionPattern.test(step.uses)) invalidSource();
+      observedActions.set(
+        step.uses,
+        (observedActions.get(step.uses) ?? 0) + 1,
+      );
       const [action, sha] = step.uses.split("@");
       if (action !== "pnpm/action-setup") continue;
       if (sha !== manifest.actionSetupSha || step.with === null || typeof step.with !== "object" || Array.isArray(step.with) ||
         typeof step.with.version !== "string" || step.with.version !== manifest.pnpmVersion) invalidSource();
       setups += 1;
+    }
+    const normalizedActions = [...observedActions]
+      .sort(([left], [right]) => left.localeCompare(right))
+      .map(([uses, count]) => ({ count, uses }));
+    if (JSON.stringify(normalizedActions) !== JSON.stringify(expected.actions)) {
+      invalidSource();
     }
     if (setups !== expected.setupCount) invalidSource();
     workflowSetupCount += setups;

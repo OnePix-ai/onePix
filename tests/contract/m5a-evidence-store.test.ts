@@ -36,6 +36,7 @@ const {
 } = evidenceSchemaModule;
 const {
   createM5AEvidenceStore,
+  M5A_GENERATION_TRANSITION_LOCK_STALE_MS,
   readM5AEvidenceRecord,
   transitionM5AGeneration,
   writeM5AEvidenceAtomic,
@@ -908,20 +909,25 @@ function trustedRecord(repository: string, workflowRef?: string) {
   return {
     candidate: schemaIdentity.candidate,
     created_at: "2026-07-30T01:00:00.000Z",
+    invocation_id:
+      `https://github.com/${repository}/actions/runs/424242/attempts/1`,
     job: "m5a-contract",
     lane: "contract",
     platform: "darwin-x64",
+    producer_result: "success",
     repository,
     run_attempt: "1",
     run_id: "424242",
     runtime_target: null,
     schema_version: 2,
+    source_digest: schemaIdentity.candidate,
     status: "PASS",
     subject_path: "test-results/m5a/subject.json",
     subject_sha256: "f".repeat(64),
     trust_scope: "github-actions-attested-v1",
     workflow_ref: workflowRef ??
       `${repository}/.github/workflows/desktop-build.yml@refs/heads/main`,
+    workflow_sha: schemaIdentity.candidate,
   };
 }
 
@@ -1120,10 +1126,18 @@ describe("M5A schema-2 evidence lifecycle", () => {
       () => ({ status: "fulfilled" as const }),
       (error: unknown) => ({ error, status: "rejected" as const }),
     );
-    await expect(readFile(
+    const activeLock = JSON.parse(await readFile(
       join(evidenceRoot, ".generation-transition.lock"),
       "utf8",
-    )).resolves.toMatch(/^[a-f0-9-]{36}\n$/u);
+    ));
+    expect(activeLock).toMatchObject({
+      candidate: schemaIdentity.candidate,
+      generationId: schemaIdentity.generation_id,
+      pid: process.pid,
+    });
+    expect(activeLock.ownerToken).toMatch(/^[a-f0-9-]{36}$/u);
+    expect(activeLock.expectedSha256).toMatch(/^[a-f0-9]{64}$/u);
+    expect(activeLock.nextSha256).toMatch(/^[a-f0-9]{64}$/u);
     allowFirstTransition();
 
     await expect(first).resolves.toEqual(audited);
@@ -1140,6 +1154,169 @@ describe("M5A schema-2 evidence lifecycle", () => {
       evidenceRoot,
       ".generation-transition.lock",
     ))).rejects.toMatchObject({ code: "ENOENT" });
+  });
+
+  it.each(["before", "after"] as const)(
+    "recovers a crashed stale generation transition %s its state write",
+    async (crashPoint) => {
+      const directory = await root();
+      const evidenceRoot = join(directory, "local");
+      await mkdir(evidenceRoot);
+      const canonicalRunning = parseM5AGenerationRecord(generation(
+        "canonical-running",
+      ));
+      const canonicalPassed = parseM5AGenerationRecord(generation(
+        "canonical-passed",
+        { updated_at: "2026-07-30T01:00:01.000Z" },
+      ));
+      const repeatRunning = parseM5AGenerationRecord(generation(
+        "repeat-running",
+        { updated_at: "2026-07-30T01:00:02.000Z" },
+      ));
+      const initial = crashPoint === "before"
+        ? canonicalRunning
+        : canonicalPassed;
+      const initialStore = await createM5AEvidenceStore(evidenceRoot);
+      await writeM5AEvidenceAtomic(initialStore, "generation.json", initial);
+      await writeFile(
+        join(evidenceRoot, ".generation-transition.lock"),
+        JSON.stringify({
+          candidate: schemaIdentity.candidate,
+          createdAtMs: 1,
+          expectedSha256: sha256(
+            Buffer.from(`${canonicalJson(canonicalRunning)}\n`),
+          ),
+          generationId: schemaIdentity.generation_id,
+          nextSha256: sha256(
+            Buffer.from(`${canonicalJson(canonicalPassed)}\n`),
+          ),
+          ownerToken: "crashed-owner",
+          pid: 44,
+        }),
+      );
+      const store = await createM5AEvidenceStore(evidenceRoot, {
+        isProcessActive: () => false,
+        now: () => 2 + M5A_GENERATION_TRANSITION_LOCK_STALE_MS,
+        ownerToken: () => "replacement-owner",
+        pid: 1234,
+      });
+      const expected = crashPoint === "before"
+        ? canonicalRunning
+        : canonicalPassed;
+      const next = crashPoint === "before"
+        ? canonicalPassed
+        : repeatRunning;
+
+      await expect(transitionM5AGeneration(store, expected, next))
+        .resolves.toEqual(next);
+      await expect(access(join(
+        evidenceRoot,
+        ".generation-transition.lock",
+      ))).rejects.toMatchObject({ code: "ENOENT" });
+    },
+  );
+
+  it("preserves a replacement transition owner during stale recovery", async () => {
+    const directory = await root();
+    const evidenceRoot = join(directory, "local");
+    await mkdir(evidenceRoot);
+    const current = parseM5AGenerationRecord(generation("canonical-running"));
+    const next = parseM5AGenerationRecord(generation("canonical-passed", {
+      updated_at: "2026-07-30T01:00:01.000Z",
+    }));
+    const initialStore = await createM5AEvidenceStore(evidenceRoot);
+    await writeM5AEvidenceAtomic(initialStore, "generation.json", current);
+    const lockPath = join(evidenceRoot, ".generation-transition.lock");
+    const lock = (ownerToken: string, pid: number) => JSON.stringify({
+      candidate: schemaIdentity.candidate,
+      createdAtMs: 1,
+      expectedSha256: sha256(Buffer.from(`${canonicalJson(current)}\n`)),
+      generationId: schemaIdentity.generation_id,
+      nextSha256: sha256(Buffer.from(`${canonicalJson(next)}\n`)),
+      ownerToken,
+      pid,
+    });
+    await writeFile(lockPath, lock("stale-owner", 44));
+    const replacement = lock("replacement-owner", 45);
+    const store = await createM5AEvidenceStore(evidenceRoot, {
+      beforeStaleTransitionRecovery: async () => {
+        await unlinkFile(lockPath);
+        await writeFile(lockPath, replacement);
+      },
+      isProcessActive: () => false,
+      now: () => 2 + M5A_GENERATION_TRANSITION_LOCK_STALE_MS,
+    });
+
+    await expect(transitionM5AGeneration(store, current, next))
+      .rejects.toThrow("M5A evidence generation transition is locked");
+    await expect(readFile(lockPath, "utf8")).resolves.toBe(replacement);
+    await expect(readM5AEvidenceRecord(
+      store,
+      "generation.json",
+      parseM5AGenerationRecord,
+    )).resolves.toEqual(current);
+  });
+
+  it("does not recover a stale-aged generation transition from a live owner", async () => {
+    const directory = await root();
+    const evidenceRoot = join(directory, "local");
+    await mkdir(evidenceRoot);
+    const current = parseM5AGenerationRecord(generation("canonical-running"));
+    const next = parseM5AGenerationRecord(generation("canonical-passed", {
+      updated_at: "2026-07-30T01:00:01.000Z",
+    }));
+    const store = await createM5AEvidenceStore(evidenceRoot, {
+      isProcessActive: () => true,
+      now: () => 2 + M5A_GENERATION_TRANSITION_LOCK_STALE_MS,
+    });
+    await writeM5AEvidenceAtomic(store, "generation.json", current);
+    const lock = JSON.stringify({
+      candidate: schemaIdentity.candidate,
+      createdAtMs: 1,
+      expectedSha256: sha256(
+        Buffer.from(`${canonicalJson(current)}\n`),
+      ),
+      generationId: schemaIdentity.generation_id,
+      nextSha256: sha256(Buffer.from(`${canonicalJson(next)}\n`)),
+      ownerToken: "live-owner",
+      pid: 44,
+    });
+    const lockPath = join(evidenceRoot, ".generation-transition.lock");
+    await writeFile(lockPath, lock);
+
+    await expect(transitionM5AGeneration(store, current, next))
+      .rejects.toThrow("M5A evidence generation transition is locked");
+    await expect(readFile(lockPath, "utf8")).resolves.toBe(lock);
+  });
+
+  it("does not recover a stale transition lock for unrelated generation state", async () => {
+    const directory = await root();
+    const evidenceRoot = join(directory, "local");
+    await mkdir(evidenceRoot);
+    const current = parseM5AGenerationRecord(generation("canonical-passed"));
+    const next = parseM5AGenerationRecord(generation("repeat-running", {
+      updated_at: "2026-07-30T01:00:01.000Z",
+    }));
+    const store = await createM5AEvidenceStore(evidenceRoot, {
+      isProcessActive: () => false,
+      now: () => 2 + M5A_GENERATION_TRANSITION_LOCK_STALE_MS,
+    });
+    await writeM5AEvidenceAtomic(store, "generation.json", current);
+    const lockPath = join(evidenceRoot, ".generation-transition.lock");
+    const lock = JSON.stringify({
+      candidate: schemaIdentity.candidate,
+      createdAtMs: 1,
+      expectedSha256: "1".repeat(64),
+      generationId: schemaIdentity.generation_id,
+      nextSha256: "2".repeat(64),
+      ownerToken: "unrelated-owner",
+      pid: 44,
+    });
+    await writeFile(lockPath, lock);
+
+    await expect(transitionM5AGeneration(store, current, next))
+      .rejects.toThrow("M5A evidence generation transition is locked");
+    await expect(readFile(lockPath, "utf8")).resolves.toBe(lock);
   });
 
   it("rejects a changed parent identity immediately before rename", async () => {
