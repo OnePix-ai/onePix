@@ -1367,6 +1367,7 @@ function providerTaskLease(
     },
     snapshot,
     snapshot_id: snapshot.snapshot_id,
+    workflow_catalog: [],
   } as ProviderRegistryLease;
   return lease;
 }

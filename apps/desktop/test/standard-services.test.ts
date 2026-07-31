@@ -550,6 +550,7 @@ function providerLease(revision: number, title: string): {
     },
     snapshot,
     snapshot_id: snapshot.snapshot_id,
+    workflow_catalog: [],
   } as ProviderRegistryLease;
   return { lease, selections };
 }

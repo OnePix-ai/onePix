@@ -3,9 +3,12 @@ import { describe, expect, it } from "vitest";
 import {
   ProviderOperationError,
   type ModelDescriptor,
+  type ProviderCapability,
   type ProviderConfigSnapshot,
   type ProviderDescriptor,
   type TextGenerationPort,
+  type WorkflowDescriptor,
+  type WorkflowExecutionPort,
 } from "@onepix/model-ports";
 
 import {
@@ -28,7 +31,7 @@ const HTTP = {} as never;
 
 function model(input: {
   readonly adapter?: { readonly id: string; readonly version: string };
-  readonly capabilities?: readonly ("image" | "text")[];
+  readonly capabilities?: readonly ProviderCapability[];
   readonly model_id?: string;
   readonly provider_id?: string;
   readonly verified?: boolean;
@@ -49,7 +52,7 @@ function model(input: {
 
 function descriptor(input: {
   readonly adapter?: { readonly id: string; readonly version: string };
-  readonly capabilities?: readonly ("image" | "text")[];
+  readonly capabilities?: readonly ProviderCapability[];
   readonly provider_id?: string;
 } = {}): ProviderDescriptor {
   return {
@@ -100,12 +103,18 @@ function registration(
     readonly descriptor?: ProviderDescriptor;
     readonly dispose?: () => void;
     readonly createText?: (model: ModelDescriptor, context: ProviderAdapterContext) => TextGenerationPort;
+    readonly createWorkflow?: (
+      model: ModelDescriptor,
+      workflow: WorkflowDescriptor,
+      context: ProviderAdapterContext,
+    ) => WorkflowExecutionPort;
+    readonly workflows?: readonly WorkflowDescriptor[];
   } = {},
 ): ProviderAdapterRegistration {
   return {
     descriptor: options.descriptor ?? descriptor({
       adapter: entry.adapter,
-      capabilities: entry.capabilities as readonly ("image" | "text")[],
+      capabilities: entry.capabilities as readonly ProviderCapability[],
       provider_id: entry.provider_id,
     }),
     models: [entry],
@@ -113,6 +122,27 @@ function registration(
       ? () => ({ generate: async () => { throw new Error("not used"); } })
       : (registered, context) => options.createText!(registered, context),
     dispose: options.dispose ?? (() => undefined),
+    ...(options.createWorkflow === undefined ? {} : { createWorkflow: options.createWorkflow }),
+    ...(options.workflows === undefined ? {} : { workflows: options.workflows }),
+  };
+}
+
+function workflow(
+  entry: ModelDescriptor,
+  workflow_id = "image-flux",
+  adapter = entry.adapter,
+): WorkflowDescriptor {
+  return {
+    adapter,
+    capabilities: ["image"],
+    digest: "a".repeat(64),
+    display_name: workflow_id,
+    model_id: entry.model_id,
+    parameter_schema: {},
+    provider_id: entry.provider_id,
+    supports_cancel: true,
+    version: "1.0.0",
+    workflow_id,
   };
 }
 
@@ -270,6 +300,142 @@ describe("ImmutableProviderRegistrySnapshot", () => {
     expectCapabilityUnavailable(() => registry.resolveWorkflow(selection, "image-flux"));
   });
 
+  it("resolves only exact ready workflow registrations and exposes a frozen sorted catalog", () => {
+    const alpha = model({ capabilities: ["workflow"], model_id: "workflow-runtime", provider_id: "provider-a" });
+    const beta = model({
+      adapter: { id: "adapter-b", version: "1.0.0" },
+      capabilities: ["workflow"],
+      model_id: "workflow-runtime",
+      provider_id: "provider-b",
+    });
+    const alphaWorkflow = workflow(alpha, "image-alpha");
+    const betaWorkflow = workflow(beta, "image-beta");
+    const alphaPort = {} as WorkflowExecutionPort;
+    let created: {
+      readonly model: ModelDescriptor;
+      readonly profile: ProviderConfigSnapshot["profiles"][number];
+      readonly workflow: WorkflowDescriptor;
+    } | undefined;
+    const registry = build(snapshot([beta, alpha]), [
+      registration(beta, { createWorkflow: () => ({} as WorkflowExecutionPort), workflows: [betaWorkflow] }),
+      registration(alpha, {
+        createWorkflow: (registered, registeredWorkflow, context) => {
+          created = { model: registered, profile: context.profile, workflow: registeredWorkflow };
+          return alphaPort;
+        },
+        workflows: [alphaWorkflow],
+      }),
+    ]);
+
+    expect(registry.workflow_catalog.map((entry) => `${entry.provider_id}:${entry.model_id}:${entry.workflow_id}`))
+      .toEqual(["provider-a:workflow-runtime:image-alpha", "provider-b:workflow-runtime:image-beta"]);
+    expect(Object.isFrozen(registry.workflow_catalog)).toBe(true);
+    expect(Object.isFrozen(registry.workflow_catalog[0])).toBe(true);
+    expect(registry.resolveWorkflow({
+      model_id: alpha.model_id,
+      provider_id: alpha.provider_id,
+      workflow_id: alphaWorkflow.workflow_id,
+    }, alphaWorkflow.workflow_id)).toBe(alphaPort);
+    expect(created).toEqual({
+      model: registry.catalog[0],
+      profile: registry.snapshot.profiles.find(({ provider_id }) => provider_id === alpha.provider_id),
+      workflow: registry.workflow_catalog[0],
+    });
+
+    expectCapabilityUnavailable(() => registry.resolveWorkflow({
+      model_id: alpha.model_id,
+      provider_id: alpha.provider_id,
+    }, alphaWorkflow.workflow_id));
+    expectCapabilityUnavailable(() => registry.resolveWorkflow({
+      model_id: alpha.model_id,
+      provider_id: alpha.provider_id,
+      workflow_id: betaWorkflow.workflow_id,
+    }, alphaWorkflow.workflow_id));
+    expectCapabilityUnavailable(() => registry.resolveWorkflow({
+      model_id: alpha.model_id,
+      provider_id: alpha.provider_id,
+      workflow_id: "missing-workflow",
+    }, "missing-workflow"));
+  });
+
+  it("rejects invalid workflow registrations and workflow defaults", () => {
+    const configured = model({ capabilities: ["workflow"], model_id: "workflow-runtime" });
+    const ready = workflow(configured);
+    const defaults = snapshot([configured], {
+      workflow: {
+        model_id: configured.model_id,
+        provider_id: configured.provider_id,
+        workflow_id: ready.workflow_id,
+      },
+    });
+    const factory = () => ({} as WorkflowExecutionPort);
+
+    expect(() => build(snapshot([configured]), [registration(configured, {
+      createWorkflow: factory,
+      workflows: [ready, ready],
+    })])).toThrow();
+    expect(() => build(snapshot([configured]), [registration(configured, {
+      createWorkflow: factory,
+      workflows: [{ ...ready, provider_id: "provider-b" }],
+    })])).toThrow();
+    expect(() => build(snapshot([configured]), [registration(configured, {
+      createWorkflow: factory,
+      workflows: [{ ...ready, model_id: "other" }],
+    })])).toThrow();
+    expect(() => build(snapshot([configured]), [registration(configured, {
+      createWorkflow: factory,
+      workflows: [{ ...ready, adapter: { id: "adapter-b", version: "1.0.0" } }],
+    })])).toThrow();
+    expect(() => build(defaults, [registration(configured, { workflows: [ready] })])).toThrow();
+    expect(() => build(snapshot([configured], {
+      workflow: { model_id: configured.model_id, provider_id: configured.provider_id },
+    }), [registration(configured, { createWorkflow: factory, workflows: [ready] })])).toThrow();
+    expect(() => build(snapshot([configured], {
+      workflow: {
+        model_id: configured.model_id,
+        provider_id: configured.provider_id,
+        workflow_id: "missing-workflow",
+      },
+    }), [registration(configured, { createWorkflow: factory, workflows: [ready] })])).toThrow();
+  });
+
+  it("fails closed for disabled, unverified, or capability-mismatched workflow models", () => {
+    const configured = model({ capabilities: ["workflow"], model_id: "workflow-runtime" });
+    const ready = workflow(configured);
+    const registrationWithWorkflow = registration(configured, {
+      createWorkflow: () => ({} as WorkflowExecutionPort),
+      workflows: [ready],
+    });
+    const safe = snapshot([configured]);
+    const disabled = {
+      ...safe,
+      profiles: safe.profiles.map((profile) => ({ ...profile, enabled: false })),
+    } as ProviderConfigSnapshot;
+    const unverified = {
+      ...safe,
+      profiles: safe.profiles.map((profile) => ({
+        ...profile,
+        models: profile.models.map((entry) => ({ ...entry, verified: false })),
+      })),
+    } as ProviderConfigSnapshot;
+    const capabilityMismatched = {
+      ...safe,
+      profiles: safe.profiles.map((profile) => ({
+        ...profile,
+        models: profile.models.map((entry) => ({ ...entry, capabilities: ["image"] })),
+      })),
+    } as ProviderConfigSnapshot;
+    const selection = {
+      model_id: configured.model_id,
+      provider_id: configured.provider_id,
+      workflow_id: ready.workflow_id,
+    };
+
+    expectCapabilityUnavailable(() => build(disabled, [registrationWithWorkflow]).resolveWorkflow(selection, ready.workflow_id));
+    expectCapabilityUnavailable(() => build(unverified, [registrationWithWorkflow]).resolveWorkflow(selection, ready.workflow_id));
+    expectCapabilityUnavailable(() => build(capabilityMismatched, [registrationWithWorkflow]).resolveWorkflow(selection, ready.workflow_id));
+  });
+
   it("rejects text defaults that registered capabilities or factories cannot resolve", () => {
     const configured = model();
     const withTextDefault = snapshot([configured], {
@@ -330,6 +496,37 @@ describe("ImmutableProviderRegistrySnapshot", () => {
     expectUnavailableState(() => original.resolveVideo(selection));
     expectUnavailableState(() => original.resolveSpeech(selection));
     expectUnavailableState(() => original.resolveWorkflow(selection, "image-flux"));
+  });
+
+  it("keeps a retired workflow factory usable through its retained lease until release", () => {
+    const configured = model({ capabilities: ["workflow"], model_id: "workflow-runtime" });
+    const ready = workflow(configured);
+    const workflowPort = {} as WorkflowExecutionPort;
+    let disposeCalls = 0;
+    const original = build(snapshot([configured]), [registration(configured, {
+      createWorkflow: () => workflowPort,
+      dispose: () => { disposeCalls += 1; },
+      workflows: [ready],
+    })]);
+    const manager = new ProviderRegistryManager(original);
+    const oldLease = manager.retainCurrent();
+
+    manager.activate(build(snapshot([model({ model_id: "next" })], {}, 2)));
+
+    expect(oldLease.resolveWorkflow({
+      model_id: configured.model_id,
+      provider_id: configured.provider_id,
+      workflow_id: ready.workflow_id,
+    }, ready.workflow_id)).toBe(workflowPort);
+    expect(disposeCalls).toBe(0);
+
+    oldLease.release();
+    expect(disposeCalls).toBe(1);
+    expectUnavailableState(() => oldLease.resolveWorkflow({
+      model_id: configured.model_id,
+      provider_id: configured.provider_id,
+      workflow_id: ready.workflow_id,
+    }, ready.workflow_id));
   });
 });
 

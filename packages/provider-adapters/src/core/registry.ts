@@ -3,6 +3,7 @@ import {
   modelDescriptorSchema,
   providerConfigSnapshotSchema,
   providerDescriptorSchema,
+  workflowDescriptorSchema,
   ProviderOperationError,
   type ImageGenerationPort,
   type ModelDescriptor,
@@ -19,6 +20,7 @@ import {
   type VideoGenerationPort,
   type VisionAnalysisPort,
   type WorkflowExecutionPort,
+  type WorkflowDescriptor,
 } from "@onepix/model-ports";
 
 import { createProviderFailure } from "./failure.js";
@@ -28,10 +30,16 @@ import type { ProviderHttpTransport } from "../node/http-transport.js";
 export interface ProviderAdapterRegistration {
   readonly descriptor: ProviderDescriptor;
   readonly models: readonly ModelDescriptor[];
+  readonly workflows?: readonly WorkflowDescriptor[];
   createText?(
     model: ModelDescriptor,
     context: ProviderAdapterContext,
   ): TextGenerationPort;
+  createWorkflow?(
+    model: ModelDescriptor,
+    workflow: WorkflowDescriptor,
+    context: ProviderAdapterContext,
+  ): WorkflowExecutionPort;
   dispose(): void;
 }
 
@@ -51,10 +59,12 @@ export interface ImmutableProviderRegistrySnapshotOptions {
 
 interface FrozenRegistration {
   readonly createText: ProviderAdapterRegistration["createText"];
+  readonly createWorkflow: ProviderAdapterRegistration["createWorkflow"];
   readonly descriptor: ProviderDescriptor;
   readonly dispose: () => void;
   readonly models: Readonly<Record<string, ModelDescriptor>>;
   readonly source: ProviderAdapterRegistration;
+  readonly workflows: Readonly<Record<string, WorkflowDescriptor>>;
 }
 
 interface RegistrationOwnership {
@@ -68,6 +78,10 @@ interface ResolvedModel {
   readonly profile: ProviderConfigSnapshot["profiles"][number];
   readonly registration: FrozenRegistration;
   readonly registeredModel: ModelDescriptor;
+}
+
+interface ResolvedWorkflow extends ResolvedModel {
+  readonly workflow: WorkflowDescriptor;
 }
 
 const CORE_ADAPTER = { id: "provider-core", version: "1.0.0" } as const;
@@ -85,6 +99,7 @@ const registrationOwnerships = new WeakMap<ProviderAdapterRegistration, Registra
 export class ImmutableProviderRegistrySnapshot implements ProviderRegistrySnapshot {
   readonly #context: Omit<ProviderAdapterContext, "profile">;
   readonly #models: Readonly<Record<string, ResolvedModel>>;
+  readonly #workflows: Readonly<Record<string, ResolvedWorkflow>>;
   readonly #ownerships: readonly RegistrationOwnership[];
   #disposed = false;
   #retained = 0;
@@ -94,6 +109,7 @@ export class ImmutableProviderRegistrySnapshot implements ProviderRegistrySnapsh
   readonly defaults: ProviderCapabilityDefaults;
   readonly snapshot: ProviderConfigSnapshot;
   readonly snapshot_id: ProviderSnapshotId;
+  readonly workflow_catalog: readonly WorkflowDescriptor[];
 
   constructor(options: ImmutableProviderRegistrySnapshotOptions) {
     this.snapshot = freezeValue(providerConfigSnapshotSchema.parse(options.snapshot)) as ProviderConfigSnapshot;
@@ -107,14 +123,19 @@ export class ImmutableProviderRegistrySnapshot implements ProviderRegistrySnapsh
 
     const registrations = createRegistrations(options.registrations);
     const models = createModels(this.snapshot, registrations);
-    validateDefaults(this.defaults, models);
+    const workflows = createWorkflows(models);
+    validateDefaults(this.defaults, models, workflows);
     const ownerships = acquireRegistrationOwnerships(registrations);
 
     this.#models = models;
+    this.#workflows = workflows;
     this.#ownerships = ownerships;
     this.catalog = Object.freeze(Object.values(models)
       .map((entry) => entry.model)
       .sort(compareModels));
+    this.workflow_catalog = Object.freeze(Object.values(workflows)
+      .map((entry) => entry.workflow)
+      .sort(compareWorkflows));
   }
 
   resolveText(selection: CapabilitySelection): TextGenerationPort {
@@ -149,8 +170,15 @@ export class ImmutableProviderRegistrySnapshot implements ProviderRegistrySnapsh
 
   resolveWorkflow(selection: CapabilitySelection, workflowId: string): WorkflowExecutionPort {
     this.#assertUsable();
-    void workflowId;
-    throw unavailable(selection, this.#resolve(selection));
+    const resolved = this.#resolve(selection);
+    const workflow = selection.workflow_id === workflowId && selection.workflow_id !== undefined
+      ? this.#workflows[workflowKey(selection.provider_id, selection.model_id, workflowId)]
+      : undefined;
+    if (!canResolveWorkflow(workflow)) throw unavailable(selection, resolved);
+    return workflow.registration.createWorkflow(workflow.model, workflow.workflow, Object.freeze({
+      ...this.#context,
+      profile: workflow.profile,
+    }));
   }
 
   retain(): ProviderRegistryLease {
@@ -165,6 +193,7 @@ export class ImmutableProviderRegistrySnapshot implements ProviderRegistrySnapsh
       defaults: this.defaults,
       snapshot: this.snapshot,
       snapshot_id: this.snapshot_id,
+      workflow_catalog: this.workflow_catalog,
       resolveText: (selection: CapabilitySelection) => {
         assertLeaseUsable();
         return this.resolveText(selection);
@@ -279,7 +308,8 @@ function createRegistrations(
   for (const registration of input) {
     if (
       typeof registration.dispose !== "function" ||
-      (registration.createText !== undefined && typeof registration.createText !== "function")
+      (registration.createText !== undefined && typeof registration.createText !== "function") ||
+      (registration.createWorkflow !== undefined && typeof registration.createWorkflow !== "function")
     ) {
       throw invalidConfiguration();
     }
@@ -300,12 +330,32 @@ function createRegistrations(
       models[model.model_id] = model;
     }
 
+    const workflows = Object.create(null) as Record<string, WorkflowDescriptor>;
+    for (const rawWorkflow of registration.workflows ?? []) {
+      const workflow = freezeValue(workflowDescriptorSchema.parse(rawWorkflow)) as WorkflowDescriptor;
+      const registeredModel = models[workflow.model_id];
+      if (
+        workflow.provider_id !== descriptor.provider_id ||
+        !sameAdapter(workflow.adapter, descriptor.adapter) ||
+        registeredModel === undefined ||
+        !sameAdapter(workflow.adapter, registeredModel.adapter) ||
+        !registeredModel.capabilities.includes("workflow") ||
+        !descriptor.capabilities.includes("workflow") ||
+        workflows[workflow.workflow_id] !== undefined
+      ) {
+        throw invalidConfiguration();
+      }
+      workflows[workflow.workflow_id] = workflow;
+    }
+
     registrations[descriptor.provider_id] = Object.freeze({
       createText: registration.createText,
+      createWorkflow: registration.createWorkflow,
       descriptor,
       dispose: registration.dispose,
       models: Object.freeze(models),
       source: registration,
+      workflows: Object.freeze(workflows),
     });
   }
   return Object.freeze(registrations);
@@ -337,14 +387,37 @@ function createModels(
   return Object.freeze(models);
 }
 
+function createWorkflows(
+  models: Readonly<Record<string, ResolvedModel>>,
+): Readonly<Record<string, ResolvedWorkflow>> {
+  const workflows = Object.create(null) as Record<string, ResolvedWorkflow>;
+  for (const model of Object.values(models)) {
+    for (const workflow of Object.values(model.registration.workflows)) {
+      if (workflow.model_id !== model.model.model_id) continue;
+      const key = workflowKey(workflow.provider_id, workflow.model_id, workflow.workflow_id);
+      if (workflows[key] !== undefined) throw invalidConfiguration();
+      workflows[key] = Object.freeze({ ...model, workflow });
+    }
+  }
+  return Object.freeze(workflows);
+}
+
 function validateDefaults(
   defaults: ProviderCapabilityDefaults,
   models: Readonly<Record<string, ResolvedModel>>,
+  workflows: Readonly<Record<string, ResolvedWorkflow>>,
 ): void {
   for (const capability of CAPABILITIES) {
     const selection = defaults[capability];
     if (selection === undefined) continue;
     const resolved = models[selectionKey(selection.provider_id, selection.model_id)];
+    if (capability === "workflow") {
+      const workflow = selection.workflow_id === undefined
+        ? undefined
+        : workflows[workflowKey(selection.provider_id, selection.model_id, selection.workflow_id)];
+      if (!canResolveWorkflow(workflow)) throw invalidConfiguration();
+      continue;
+    }
     if (
       resolved === undefined ||
       !resolved.profile.enabled ||
@@ -355,6 +428,22 @@ function validateDefaults(
       throw invalidConfiguration();
     }
   }
+}
+
+function canResolveWorkflow(workflow: ResolvedWorkflow | undefined): workflow is ResolvedWorkflow & {
+  readonly registration: FrozenRegistration & { readonly createWorkflow: NonNullable<ProviderAdapterRegistration["createWorkflow"]> };
+} {
+  return (
+    workflow !== undefined &&
+    workflow.profile.enabled &&
+    workflow.model.verified &&
+    workflow.model.capabilities.includes("workflow") &&
+    workflow.registeredModel.capabilities.includes("workflow") &&
+    workflow.registration.descriptor.capabilities.includes("workflow") &&
+    sameAdapter(workflow.profile.adapter, workflow.registration.descriptor.adapter) &&
+    sameAdapter(workflow.workflow.adapter, workflow.registration.descriptor.adapter) &&
+    workflow.registration.createWorkflow !== undefined
+  );
 }
 
 function canResolveText(resolved: ResolvedModel | undefined): resolved is ResolvedModel & {
@@ -429,6 +518,10 @@ function selectionKey(providerId: string, modelId: string): string {
   return `${providerId}\u0000${modelId}`;
 }
 
+function workflowKey(providerId: string, modelId: string, workflowId: string): string {
+  return `${providerId}\u0000${modelId}\u0000${workflowId}`;
+}
+
 function sameAdapter(
   left: { readonly id: string; readonly version: string },
   right: { readonly id: string; readonly version: string },
@@ -452,6 +545,14 @@ function compareModels(left: ModelDescriptor, right: ModelDescriptor): number {
     left.version.localeCompare(right.version) ||
     left.adapter.id.localeCompare(right.adapter.id) ||
     left.adapter.version.localeCompare(right.adapter.version)
+  );
+}
+
+function compareWorkflows(left: WorkflowDescriptor, right: WorkflowDescriptor): number {
+  return (
+    left.provider_id.localeCompare(right.provider_id) ||
+    left.model_id.localeCompare(right.model_id) ||
+    left.workflow_id.localeCompare(right.workflow_id)
   );
 }
 

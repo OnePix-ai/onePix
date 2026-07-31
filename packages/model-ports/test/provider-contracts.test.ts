@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 
 import {
   type ProviderRegistrySnapshot,
+  type WorkflowDescriptor,
   type WorkflowExecutionPort,
   modelDescriptorSchema,
   migrateProviderSnapshotBody,
@@ -263,18 +264,35 @@ describe("provider contracts", () => {
 
   it("compiles a registry snapshot with a workflow ID resolver", () => {
     const workflowPort = {} as WorkflowExecutionPort;
+    const workflow: WorkflowDescriptor = {
+      adapter: { id: "comfyui", version: "1.0.0" },
+      capabilities: ["image"],
+      digest: "a".repeat(64),
+      display_name: "Flux image",
+      model_id: "workflow-runtime",
+      parameter_schema: {},
+      provider_id: "comfyui.local",
+      supports_cancel: true,
+      version: "1.0.0",
+      workflow_id: "image-flux",
+    };
     const registry: ProviderRegistrySnapshot = {
       catalog: [],
       defaults: {},
       snapshot: {} as ProviderRegistrySnapshot["snapshot"],
       snapshot_id: "provider_snapshot_" + "a".repeat(64),
+      workflow_catalog: [workflow],
       resolveText: () => { throw new Error("unused"); },
       resolveVision: () => { throw new Error("unused"); },
       resolveImage: () => { throw new Error("unused"); },
       resolveVideo: () => { throw new Error("unused"); },
       resolveSpeech: () => { throw new Error("unused"); },
       resolveWorkflow: (selection, workflowId) => {
-        expect(selection).toEqual({ model_id: "workflow-runtime", provider_id: "comfyui.local" });
+        expect(selection).toEqual({
+          model_id: "workflow-runtime",
+          provider_id: "comfyui.local",
+          workflow_id: "image-flux",
+        });
         expect(workflowId).toBe("image-flux");
         return workflowPort;
       },
@@ -282,9 +300,10 @@ describe("provider contracts", () => {
     };
 
     expect(registry.resolveWorkflow(
-      { model_id: "workflow-runtime", provider_id: "comfyui.local" },
+      { model_id: "workflow-runtime", provider_id: "comfyui.local", workflow_id: "image-flux" },
       "image-flux",
     )).toBe(workflowPort);
+    expect(registry.workflow_catalog).toEqual([workflow]);
   });
 
   it("parses one safe provider snapshot and rejects secrets or unresolved defaults", () => {
