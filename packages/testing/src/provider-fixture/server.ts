@@ -4,6 +4,21 @@ import type { Socket } from "node:net";
 
 import { z } from "zod";
 
+import {
+  MAX_FIXTURE_WEBSOCKET_BYTES,
+  MAX_FIXTURE_WEBSOCKET_FRAMES_PER_ROUTE,
+  MAX_FIXTURE_WEBSOCKET_INDIVIDUAL_BYTES,
+  MAX_FIXTURE_WEBSOCKET_ROUTES,
+  createWebSocketFixture,
+  parseWebSocketRoutes,
+  type FixtureWebSocketFrame,
+  type FixtureWebSocketWaitOptions,
+  type ProviderFixtureWebSocketMessage,
+  type ProviderFixtureWebSocketRequest,
+  type ProviderFixtureWebSocketRoute,
+  websocketRoutesSchema,
+} from "./websocket.js";
+
 const statusSchema = z.number().int().min(100).max(599);
 const delaySchema = z.number().int().min(0).max(30_000);
 const headerNameSchema = z.string().max(256).regex(/^[!#$%&'*+.^_`|~0-9A-Za-z-]+$/u);
@@ -86,6 +101,7 @@ const scriptSchema = z.strictObject({
     path: pathSchema,
     responses: z.array(responseSchema).min(1),
   })).min(1),
+  websocket_routes: websocketRoutesSchema,
 }).superRefine((script, context) => {
   const routes = new Set<string>();
   for (const [index, route] of script.routes.entries()) {
@@ -116,6 +132,14 @@ export type FixtureChunk = Readonly<{
   readonly delay_ms: number;
 }>;
 
+export type {
+  FixtureWebSocketFrame,
+  FixtureWebSocketWaitOptions,
+  ProviderFixtureWebSocketMessage,
+  ProviderFixtureWebSocketRequest,
+  ProviderFixtureWebSocketRoute,
+};
+
 export type ProviderFixtureResponse =
   | Readonly<{ readonly status: number; readonly json: unknown; readonly headers?: Readonly<Record<string, string>>; readonly delay_headers_ms?: number }>
   | Readonly<{ readonly status: number; readonly raw: Uint8Array; readonly headers?: Readonly<Record<string, string>>; readonly delay_headers_ms?: number }>
@@ -128,6 +152,7 @@ export interface ProviderFixtureScript {
     readonly path: string;
     readonly responses: readonly ProviderFixtureResponse[];
   }>[];
+  readonly websocket_routes?: readonly ProviderFixtureWebSocketRoute[];
 }
 
 export interface ProviderFixtureRequest {
@@ -144,6 +169,9 @@ export interface ProviderFixtureServer {
   close(): Promise<void>;
   requests(): readonly ProviderFixtureRequest[];
   waitForRequests(count: number, options: FixtureRequestWaitOptions): Promise<void>;
+  websocketMessages(): readonly ProviderFixtureWebSocketMessage[];
+  websocketRequests(): readonly ProviderFixtureWebSocketRequest[];
+  waitForWebSocketRequests(count: number, options: FixtureWebSocketWaitOptions): Promise<void>;
 }
 
 export interface FixtureRequestWaitOptions {
@@ -180,7 +208,7 @@ interface RequestWaiter {
 }
 
 export async function startProviderFixtureServer(script: ProviderFixtureScript): Promise<ProviderFixtureServer> {
-  const routes = parseScript(script);
+  const parsedScript = parseScript(script);
   const requests: ProviderFixtureRequest[] = [];
   const requestWaiters = new Set<RequestWaiter>();
   const sockets = new Set<Socket>();
@@ -197,6 +225,7 @@ export async function startProviderFixtureServer(script: ProviderFixtureScript):
     sockets.add(socket);
     socket.once("close", () => sockets.delete(socket));
   });
+  const webSocketFixture = createWebSocketFixture(server, parsedScript.websocketRoutes);
 
   await listen(server);
   const address = server.address();
@@ -207,6 +236,7 @@ export async function startProviderFixtureServer(script: ProviderFixtureScript):
     address.port < 1 ||
     address.port > 65_535
   ) {
+    await webSocketFixture.close();
     await closeServer(server, sockets);
     throw new Error("Provider fixture did not bind an IPv4 loopback origin");
   }
@@ -221,11 +251,20 @@ export async function startProviderFixtureServer(script: ProviderFixtureScript):
       for (const waiter of [...requestWaiters]) {
         waiter.reject(new Error("Provider fixture closed before the requested request count"));
       }
-      closePromise = closeServer(server, sockets);
+      closePromise = webSocketFixture.close().then(async () => closeServer(server, sockets));
       return closePromise;
     },
     requests(): readonly ProviderFixtureRequest[] {
       return Object.freeze([...requests]);
+    },
+    websocketMessages(): readonly ProviderFixtureWebSocketMessage[] {
+      return webSocketFixture.messages();
+    },
+    websocketRequests(): readonly ProviderFixtureWebSocketRequest[] {
+      return webSocketFixture.requests();
+    },
+    waitForWebSocketRequests(count: number, options: FixtureWebSocketWaitOptions): Promise<void> {
+      return webSocketFixture.waitForRequests(count, options);
     },
     waitForRequests(count: number, options: FixtureRequestWaitOptions): Promise<void> {
       if (!Number.isSafeInteger(count) || count < 1 || count > MAX_FIXTURE_REQUEST_WAIT_COUNT) {
@@ -291,7 +330,7 @@ export async function startProviderFixtureServer(script: ProviderFixtureScript):
     }
     const responseScript = exactPath === undefined
       ? undefined
-      : routes.get(routeKey(read.metadata.method, exactPath))?.shift();
+      : parsedScript.routes.get(routeKey(read.metadata.method, exactPath))?.shift();
     if (responseScript === undefined) {
       response.writeHead(500, { "content-type": "text/plain; charset=utf-8" });
       response.end("Provider fixture request was not scripted");
@@ -360,7 +399,7 @@ export async function startProviderFixtureServer(script: ProviderFixtureScript):
   }
 }
 
-function parseScript(script: ProviderFixtureScript): Map<string, RuntimeResponse[]> {
+function parseScript(script: ProviderFixtureScript): { readonly routes: Map<string, RuntimeResponse[]>; readonly websocketRoutes: ReturnType<typeof parseWebSocketRoutes> } {
   try {
     const snapshot = cloneScriptGraph(script);
     preflightScript(snapshot);
@@ -372,7 +411,7 @@ function parseScript(script: ProviderFixtureScript): Map<string, RuntimeResponse
       if (path === undefined) throw new TypeError("Provider fixture script is invalid");
       routes.set(routeKey(route.method, path), route.responses.map(snapshotResponse));
     }
-    return routes;
+    return Object.freeze({ routes, websocketRoutes: parseWebSocketRoutes(parsed.data.websocket_routes) });
   } catch {
     throw new TypeError("Provider fixture script is invalid");
   }
@@ -485,6 +524,26 @@ function preflightScript(script: unknown): void {
       }
       if (Object.hasOwn(response, "json")) {
         responseBytes = checkedAdd(responseBytes, jsonByteLength(response.json), MAX_FIXTURE_RESPONSE_BYTES);
+      }
+    }
+  }
+  if (script.websocket_routes === undefined) return;
+  if (!Array.isArray(script.websocket_routes) || script.websocket_routes.length > MAX_FIXTURE_WEBSOCKET_ROUTES) {
+    throw new TypeError("Provider fixture script is invalid");
+  }
+  let webSocketBytes = 0;
+  for (const route of script.websocket_routes) {
+    if (!isRecord(route) || !Array.isArray(route.frames) || route.frames.length > MAX_FIXTURE_WEBSOCKET_FRAMES_PER_ROUTE) {
+      throw new TypeError("Provider fixture script is invalid");
+    }
+    for (const frame of route.frames) {
+      if (!isRecord(frame)) throw new TypeError("Provider fixture script is invalid");
+      if (frame.bytes !== undefined) {
+        const bytes = nativeByteArrayLength(frame.bytes, MAX_FIXTURE_WEBSOCKET_INDIVIDUAL_BYTES);
+        webSocketBytes = checkedAdd(webSocketBytes, bytes, MAX_FIXTURE_WEBSOCKET_BYTES);
+      }
+      if (Object.hasOwn(frame, "json")) {
+        webSocketBytes = checkedAdd(webSocketBytes, jsonByteLength(frame.json), MAX_FIXTURE_WEBSOCKET_BYTES);
       }
     }
   }

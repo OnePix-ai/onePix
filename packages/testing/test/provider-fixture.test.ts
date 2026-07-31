@@ -3,6 +3,7 @@ import { request as httpRequest, type IncomingMessage } from "node:http";
 import { setTimeout as delay } from "node:timers/promises";
 
 import { afterEach, describe, expect, it, vi } from "vitest";
+import WebSocket, { type RawData } from "ws";
 
 import * as publicTesting from "../src/index.js";
 import {
@@ -93,6 +94,138 @@ describe("scripted provider fixture server", () => {
     await server.close();
 
     await expect(receipt).rejects.toThrow("Provider fixture closed before the requested request count");
+  });
+
+  it("scripts ordered delayed JSON and binary WebSocket frames", async () => {
+    const server = await start({
+      routes: [{ method: "GET", path: "/health", responses: [{ json: { ok: true }, status: 200 }] }],
+      websocket_routes: [{
+        path: "/ws",
+        frames: [
+          { delay_ms: 0, json: { type: "execution_start", data: { prompt_id: "unrelated" } } },
+          { delay_ms: 25, json: { type: "execution_success", data: { prompt_id: "p1" } } },
+          { bytes: Buffer.from([1, 2, 3]), delay_ms: 25 },
+        ],
+      }],
+    });
+    const connected = server.waitForWebSocketRequests(1, { timeoutMs: 1_000 });
+    const client = connectWebSocket(`${webSocketOrigin(server.origin)}/ws`);
+    const firstFrame = nextWebSocketMessage(client);
+
+    await expect(connected).resolves.toBeUndefined();
+    await expect(firstFrame).resolves.toEqual({
+      bytes: Buffer.from(JSON.stringify({ type: "execution_start", data: { prompt_id: "unrelated" } })),
+      isBinary: false,
+    });
+    await expect(nextWebSocketMessage(client)).resolves.toEqual({
+      bytes: Buffer.from(JSON.stringify({ type: "execution_success", data: { prompt_id: "p1" } })),
+      isBinary: false,
+    });
+
+    await expect(nextWebSocketMessage(client)).resolves.toEqual({ bytes: Buffer.from([1, 2, 3]), isBinary: true });
+    client.terminate();
+  });
+
+  it("matches WebSocket paths exactly and captures bounded connection and client-message metadata", async () => {
+    const server = await start({
+      routes: [{ method: "GET", path: "/health", responses: [{ json: { ok: true }, status: 200 }] }],
+      websocket_routes: [{ path: "/ws", frames: [] }],
+    });
+    const connected = server.waitForWebSocketRequests(1, { timeoutMs: 1_000 });
+    const client = connectWebSocket(`${webSocketOrigin(server.origin)}/ws?clientId=fixture-client`);
+
+    await expect(connected).resolves.toBeUndefined();
+    await once(client, "open");
+    client.send("fixture-client-message");
+    await waitForWebSocketMessages(server, 1);
+
+    expect(server.websocketRequests()).toEqual([{
+      path: "/ws",
+      query: [{ name: "clientId", value: "fixture-client" }],
+    }]);
+    expect(server.websocketMessages()).toEqual([{
+      body_sha256: expect.stringMatching(/^[a-f0-9]{64}$/u),
+      body_size: 22,
+      is_binary: false,
+      path: "/ws",
+    }]);
+    await expect(webSocketCloses(`${webSocketOrigin(server.origin)}/ws/`)).resolves.toBe(1006);
+    client.terminate();
+  });
+
+  it("cancels delayed WebSocket frames when the client aborts", async () => {
+    const server = await start({
+      routes: [{ method: "GET", path: "/health", responses: [{ json: { ok: true }, status: 200 }] }],
+      websocket_routes: [{ path: "/ws", frames: [{ delay_ms: 50, json: { late: true } }] }],
+    });
+    const connected = server.waitForWebSocketRequests(1, { timeoutMs: 1_000 });
+    const client = connectWebSocket(`${webSocketOrigin(server.origin)}/ws`);
+    let messages = 0;
+    client.on("message", () => { messages += 1; });
+
+    await expect(connected).resolves.toBeUndefined();
+    await once(client, "open");
+    client.terminate();
+    await once(client, "close");
+    await delay(60);
+
+    expect(messages).toBe(0);
+  });
+
+  it("abruptly closes a WebSocket after its scripted frame", async () => {
+    const server = await start({
+      routes: [{ method: "GET", path: "/health", responses: [{ json: { ok: true }, status: 200 }] }],
+      websocket_routes: [{
+        path: "/ws",
+        frames: [{ close_after: true, delay_ms: 0, json: { type: "execution_error" } }],
+      }],
+    });
+    const client = connectWebSocket(`${webSocketOrigin(server.origin)}/ws`);
+
+    await expect(nextWebSocketMessage(client)).resolves.toEqual({
+      bytes: Buffer.from(JSON.stringify({ type: "execution_error" })),
+      isBinary: false,
+    });
+    await expect(once(client, "close")).resolves.toEqual([1006, expect.any(Buffer)]);
+  });
+
+  it("rejects oversized WebSocket route, frame, and byte scripts", async () => {
+    const invalidScripts: unknown[] = [
+      {
+        routes: [{ method: "GET", path: "/health", responses: [{ json: { ok: true }, status: 200 }] }],
+        websocket_routes: Array.from({ length: 33 }, (_value, index) => ({ path: `/ws-${index}`, frames: [] })),
+      },
+      {
+        routes: [{ method: "GET", path: "/health", responses: [{ json: { ok: true }, status: 200 }] }],
+        websocket_routes: [{ path: "/ws", frames: Array.from({ length: 65 }, () => ({ delay_ms: 0, json: {} })) }],
+      },
+      {
+        routes: [{ method: "GET", path: "/health", responses: [{ json: { ok: true }, status: 200 }] }],
+        websocket_routes: [{ path: "/ws", frames: [{ bytes: Buffer.alloc((1024 * 1024) + 1), delay_ms: 0 }] }],
+      },
+    ];
+
+    for (const script of invalidScripts) {
+      await expect(startProviderFixtureServer(script as never)).rejects.toThrow("Provider fixture script is invalid");
+    }
+  });
+
+  it("cleans WebSocket waiters when the fixture closes live sockets", async () => {
+    const server = await start({
+      routes: [{ method: "GET", path: "/health", responses: [{ json: { ok: true }, status: 200 }] }],
+      websocket_routes: [{ path: "/ws", frames: [] }],
+    });
+    const client = connectWebSocket(`${webSocketOrigin(server.origin)}/ws`);
+    await once(client, "open");
+    vi.useFakeTimers();
+    const waiter = server.waitForWebSocketRequests(2, { timeoutMs: 1_000 });
+    const clientClosed = once(client, "close");
+
+    await server.close();
+
+    await expect(waiter).rejects.toThrow("Provider fixture closed before the requested WebSocket count");
+    await expect(clientClosed).resolves.toEqual([1006, expect.any(Buffer)]);
+    expect(vi.getTimerCount()).toBe(0);
   });
 
   it("rejects a receipt waiter at its explicit timeout and cleans its timer", async () => {
@@ -982,6 +1115,47 @@ function stalledRequest(origin: string, path: string) {
   });
   request.write("partial");
   return request;
+}
+
+function webSocketOrigin(origin: string): string {
+  return origin.replace(/^http:/u, "ws:");
+}
+
+function connectWebSocket(target: string): WebSocket {
+  return new WebSocket(target);
+}
+
+function nextWebSocketMessage(client: WebSocket): Promise<{ bytes: Buffer; isBinary: boolean }> {
+  return new Promise((resolve, reject) => {
+    client.once("message", (data, isBinary) => {
+      resolve({ bytes: webSocketMessageBuffer(data), isBinary });
+    });
+    client.once("error", reject);
+  });
+}
+
+function webSocketMessageBuffer(data: RawData): Buffer {
+  if (Array.isArray(data)) return Buffer.concat(data);
+  if (Buffer.isBuffer(data)) return Buffer.from(data);
+  return Buffer.from(new Uint8Array(data));
+}
+
+function webSocketCloses(target: string): Promise<number> {
+  return new Promise((resolve, reject) => {
+    const client = connectWebSocket(target);
+    client.once("close", (code) => resolve(code));
+    client.once("error", () => undefined);
+    client.once("unexpected-response", () => client.terminate());
+    client.once("open", () => reject(new Error("Unexpected WebSocket connection")));
+  });
+}
+
+async function waitForWebSocketMessages(server: ProviderFixtureServer, count: number): Promise<void> {
+  for (let attempt = 0; attempt < 100; attempt += 1) {
+    if (server.websocketMessages().length >= count) return;
+    await delay(1);
+  }
+  throw new Error("Timed out waiting for WebSocket fixture messages");
 }
 
 async function scriptError(script: unknown): Promise<string> {
