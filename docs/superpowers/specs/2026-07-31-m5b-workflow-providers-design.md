@@ -279,7 +279,7 @@ This follows the documented route behavior at
 
 M5B uses the current documented lifecycle:
 
-- explicit metadata refresh for workflow parameter mappings;
+- `POST /api/openapi/getJsonApiFormat` for explicit metadata refresh;
 - `POST /task/openapi/upload` for task-scoped resources;
 - `POST /task/openapi/create` for submission;
 - `POST /task/openapi/outputs` for both progress and final output polling.
@@ -288,9 +288,10 @@ The deprecated `/task/openapi/status` endpoint is not used. Current protocol
 behavior is based on the official documentation at
 `https://www.runninghub.cn/runninghub-api-doc-cn/`.
 
-The credential resolver injects the API key into the reviewed JSON field at the
-transport boundary. The adapter receives no plaintext credential and cannot
-log, persist, return, or compare it.
+The credential resolver uses one single-use lease to inject the API key into
+the reviewed JSON field and, where the documented operation requires it, the
+Bearer header at the transport boundary. The adapter receives no plaintext
+credential and cannot log, persist, return, or compare it.
 
 ### 8.2 Retry And Reconciliation
 

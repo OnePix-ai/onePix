@@ -207,7 +207,7 @@ export type ProviderEndpoint =
   | { readonly kind: "comfyui-local"; readonly origin: string; readonly progress: "http" | "websocket"; readonly proxy: null };
 ```
 
-Keep a strict legacy v1 input schema private to migration. Make `createProviderConfigSnapshot` hash only the canonical v2 body. Require credentials only for enabled HTTPS profiles and require local profile concurrency `1` when `supports_cancel` is enabled by its bundled workflows.
+Keep a strict legacy v1 input schema private to migration. Make `createProviderConfigSnapshot` hash only the canonical v2 body. Require credentials only for enabled HTTPS profiles. ComfyUI registration in Task 7, where workflow capabilities are available, requires concurrency `1` before advertising safe running-task cancellation.
 
 - [ ] **Step 4: Migrate Main persistence and renderer-safe IPC**
 
@@ -291,7 +291,7 @@ Clone values before substitution, reject prototype keys, and build `parameter_sc
 
 - [ ] **Step 4: Implement the importer and reproducible compiler scripts**
 
-`import-workflows.mjs --check` compares source bytes to the frozen inventory and never writes. `--write --accept-reviewed-output` copies only listed relative files and emits a sorted manifest. `compile-workflows.mjs --check` compares generated canonical JSON to committed output; its write mode requires the same acceptance flag.
+`import-workflows.mjs --check` compares committed onePix source bytes to the frozen inventory and never reads the sibling repository or writes. `--write --accept-reviewed-output` is the only mode that reads `../Pixelle-Video/workflows`; it copies only listed relative files and emits a sorted manifest. `compile-workflows.mjs --check` compares generated canonical JSON to committed output; its write mode requires the same acceptance flag.
 
 - [ ] **Step 5: Import and compile the reviewed assets**
 
@@ -307,7 +307,7 @@ Expected: the safe catalog and local bundles are generated deterministically.
 
 Run: `pnpm workflow:import:check && pnpm workflow:compile:check && pnpm vitest run packages/provider-adapters/test/workflow-bundle.test.ts tests/contract/workflow-assets.contract.test.ts`
 
-Expected: PASS without writing files or reading the sibling repository during compile check.
+Expected: PASS without writing files or reading the sibling repository in either check command.
 
 - [ ] **Step 7: Commit workflow assets and compiler**
 
@@ -402,8 +402,10 @@ Cover `Bearer` preservation, `apiKey` JSON injection, duplicate `apiKey` rejecti
 await http.request({
   credential: {
     credential_ref: "credential_00000000000000000000000000",
-    field: "apiKey",
-    placement: "json-string",
+    placements: [
+      { kind: "bearer" },
+      { field: "apiKey", kind: "json-string" },
+    ],
     purpose,
   },
   json: { taskId: "remote-1" },
@@ -419,7 +421,7 @@ Expected: FAIL because structured JSON secret placement and task bindings are ab
 
 - [ ] **Step 3: Implement structured JSON credential injection at the transport boundary**
 
-Make raw `body` and structured `json` mutually exclusive. Permit only the reviewed field name `apiKey`, reject a pre-existing field, inject inside `CredentialLease.use`, canonical-encode after injection, send, then overwrite the encoded byte buffer. Observers receive method/idempotency metadata only.
+Make raw `body` and structured `json` mutually exclusive. Permit only the reviewed JSON field name `apiKey` and the Bearer scheme, reject duplicate placements or a pre-existing field, inject every requested placement from one `CredentialLease.use`, canonical-encode after injection, send, then overwrite the encoded byte buffer. Observers receive method/idempotency metadata only.
 
 - [ ] **Step 4: Implement shared task-scoped runtime contracts**
 
@@ -608,11 +610,11 @@ Expected: FAIL because metadata refresh and the RunningHub adapter are absent.
 
 - [ ] **Step 3: Implement explicit metadata refresh**
 
-Fetch only on the explicit refresh call, parse bounded node metadata, compile `nodeInfoList` bindings, bind the result to provider/source/workflow digests, and return an immutable candidate bundle. Do not mutate Registry state or persist inside the adapter.
+Call only `POST /api/openapi/getJsonApiFormat` on the explicit refresh action, parse bounded node metadata, compile `nodeInfoList` bindings, bind the result to provider/source/workflow digests, and return an immutable candidate bundle. Do not mutate Registry state or persist inside the adapter.
 
 - [ ] **Step 4: Implement upload, one-shot submission, and output polling**
 
-Use `/task/openapi/upload`, `/task/openapi/create`, and `/task/openapi/outputs`. Inject `apiKey` only at the HTTP transport boundary. Mark create as `non-idempotent-submit`; map a transmitted timeout/disconnect/malformed response to `SUBMISSION_UNKNOWN` and make no second create request.
+Use `/task/openapi/upload`, `/task/openapi/create`, and `/task/openapi/outputs`. Inject the documented `apiKey` JSON field and any required Bearer header only at the HTTP transport boundary from one credential lease. Mark create as `non-idempotent-submit`; map a transmitted timeout/disconnect/malformed response to `SUBMISSION_UNKNOWN` and make no second create request.
 
 - [ ] **Step 5: Implement reconciliation and materialization**
 
