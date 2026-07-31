@@ -327,21 +327,23 @@ git commit -m "feat: import and compile reviewed workflows"
 ### Task 4: Exact Workflow Registry Resolution
 
 **Files:**
+- Modify: `packages/model-ports/src/provider/registry.ts`
+- Modify: `packages/model-ports/test/provider-contracts.test.ts`
 - Modify: `packages/provider-adapters/src/core/registry.ts`
 - Modify: `packages/provider-adapters/src/core/index.ts`
 - Test: `packages/provider-adapters/test/registry.test.ts`
 
 **Interfaces:**
 - Consumes: `WorkflowDescriptor`, `ProviderAdapterRegistration.workflows`, `createWorkflow(model, workflow, context)`, and two-argument `resolveWorkflow` from Tasks 1 and 3.
-- Produces: immutable workflow catalog indexing and exact Provider Registry workflow resolution.
+- Produces: `ProviderRegistrySnapshot.workflow_catalog`, immutable ready-workflow indexing, and exact Provider Registry workflow resolution.
 
 - [ ] **Step 1: Write exact-resolution and lease-lifetime tests**
 
-Cover sorted catalog output, duplicate workflow rejection, provider/model/adapter mismatch, missing factory, disabled profile, unverified model, capability mismatch, unknown workflow, released lease, and old-snapshot retention after activation.
+Cover sorted ready-only `workflow_catalog` output, duplicate workflow rejection, provider/model/adapter mismatch, missing factory, disabled profile, unverified model, capability mismatch, unknown workflow, missing or mismatched `selection.workflow_id`, exact workflow default validation, released lease, and old-snapshot retention after activation.
 
 ```ts
 const port = registry.resolveWorkflow(
-  { provider_id: "comfyui.local", model_id: "workflow-runtime" },
+  { provider_id: "comfyui.local", model_id: "workflow-runtime", workflow_id: "image-flux" },
   "image-flux",
 );
 expect(port).toBe(workflowPort);
@@ -363,11 +365,11 @@ function workflowKey(providerId: string, modelId: string, workflowId: string): s
 }
 ```
 
-Never fall back to another model or workflow. Add the safe workflow catalog separately from the model catalog so M5A model consumers remain stable.
+Never fall back to another model or workflow. Add the safe `workflow_catalog` separately from the model catalog so M5A model consumers remain stable. Require `selection.workflow_id` to exist and equal the explicit `workflowId` argument.
 
 - [ ] **Step 4: Implement lease forwarding and capability validation**
 
-Forward both resolver arguments through retained leases and require `createWorkflow`, enabled profile, verified model, model `workflow` capability, and an exact descriptor match.
+Forward both resolver arguments through retained leases and require `createWorkflow`, enabled profile, verified model, model `workflow` capability, and an exact descriptor match. A configured workflow default must include `workflow_id` and resolve to exactly one ready workflow descriptor.
 
 - [ ] **Step 5: Run Registry tests and verify GREEN**
 

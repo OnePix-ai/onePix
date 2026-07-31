@@ -153,6 +153,12 @@ verified provider/model/workflow tuple. Provider, model, workflow, and adapter
 identities must all agree. Missing, duplicate, disabled, unverified, or
 mismatched records fail closed with a safe provider failure.
 
+`CapabilitySelection.workflow_id` is mandatory for workflow resolution and
+must equal the explicit `workflowId` argument. The duplicate value is treated
+as a cross-boundary consistency assertion, not as a fallback source. The
+Registry exposes ready descriptors in a separate `workflow_catalog`; non-ready
+safe catalog entries remain outside the executable Registry.
+
 ### 5.3 Profile Schema Version 2
 
 The safe profile becomes a discriminated transport union while snapshot
