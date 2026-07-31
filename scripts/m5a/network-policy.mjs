@@ -26,6 +26,7 @@ import {
   createM5AExecutionContext,
 } from "./execution-context.mjs";
 import { resolveInstalledToolingIdentity } from "./installed-tooling.mjs";
+import { isM5AElectronInspectionPhase } from "./process-policy.mjs";
 import { POLICY_ROOTS } from "./toolchain-policy.mjs";
 
 export {
@@ -470,7 +471,7 @@ function authorizeElectronArguments(
     denyChild(context, boundary, "<electron arguments>");
   }
   if (
-    context.phase !== "e2e" ||
+    !isM5AElectronInspectionPhase(context.phase) ||
     args.length !== 7 ||
     args[0] !== "--inspect=0" ||
     args[1] !== "--remote-debugging-port=0" ||
@@ -2094,7 +2095,7 @@ export function installM5ANetworkGuard(audit, options = {}) {
   if (
     electronFixtureLauncher === undefined ||
     (
-      options.phase === "e2e" &&
+      isM5AElectronInspectionPhase(options.phase) &&
       !allowedNodeEntrypoints.has(electronFixtureLauncher)
     )
   ) {

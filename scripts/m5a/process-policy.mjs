@@ -2,6 +2,10 @@ import { isAbsolute } from "node:path";
 
 export const M5A_CHILD_DENIAL_MESSAGE = "M5A child process denied";
 
+export function isM5AElectronInspectionPhase(phase) {
+  return phase === "renderer-layout" || phase === "e2e";
+}
+
 function denyChild() {
   throw new TypeError(M5A_CHILD_DENIAL_MESSAGE);
 }
@@ -99,7 +103,7 @@ function authorizeExecutable(context, executable, options) {
 
 function authorizeElectron(context, args, options) {
   if (
-    context.phase !== "e2e" ||
+    !isM5AElectronInspectionPhase(context.phase) ||
     args.length !== 7 ||
     args[0] !== "--inspect=0" ||
     args[1] !== "--remote-debugging-port=0" ||

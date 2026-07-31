@@ -865,6 +865,21 @@ describe("M5A guarded child dispatch", () => {
         "9223",
       ],
       cwd: "/allowed/apps/desktop",
+      phase: "renderer-layout",
+      shell: false,
+      valid: true,
+    },
+    {
+      args: [
+        "--inspect=0",
+        "--remote-debugging-port=0",
+        "/allowed/fixture.cjs",
+        "http://127.0.0.1:4173",
+        "/allowed/results",
+        "9222",
+        "9223",
+      ],
+      cwd: "/allowed/apps/desktop",
       phase: "e2e",
       shell: false,
       valid: true,
@@ -960,7 +975,7 @@ describe("M5A guarded child dispatch", () => {
       shell: false,
       valid: false,
     },
-  ])("allows Electron inspection only for the exact E2E fixture tuple", ({ args, cwd, phase, shell, valid }) => {
+  ])("allows Electron inspection only for an exact reviewed fixture tuple", ({ args, cwd, phase, shell, valid }) => {
     const nativeSpawn = vi.fn(() => Object.freeze({ pid: 456 }));
     const context = Object.freeze({
       allowedExecutables: Object.freeze(["/allowed/electron"]),
@@ -1049,7 +1064,7 @@ describe("M5A guarded child dispatch", () => {
     });
   });
 
-  it("uses the strict Electron E2E tuple in the live preload path", async () => {
+  it("uses the strict renderer-layout and E2E Electron tuples in the live preload path", async () => {
     const root = await mkdtemp(join(tmpdir(), "onepix-m5a-live-electron-"));
     temporaryRoots.push(root);
     const probePath = join(root, "probe.mjs");
@@ -1063,6 +1078,42 @@ describe("M5A guarded child dispatch", () => {
     );
     const otherEntrypoint = join(process.cwd(), "scripts", "run-m5a-tests.mjs");
     const desktopRoot = join(process.cwd(), "apps", "desktop");
+    const cases = [
+      { name: "renderer-layout", phase: "renderer-layout", valid: true },
+      { name: "e2e", phase: "e2e", valid: true },
+      ...[
+        "repository-policy",
+        "test",
+        "coverage",
+        "integration",
+        "renderer",
+        "build",
+      ].map((phase) => ({ name: `denied-${phase}`, phase, valid: false })),
+      {
+        name: "wrong-launcher",
+        phase: "renderer-layout",
+        valid: false,
+        variant: "wrong-launcher",
+      },
+      {
+        name: "wrong-cwd",
+        phase: "e2e",
+        valid: false,
+        variant: "wrong-cwd",
+      },
+      {
+        name: "wrong-args",
+        phase: "renderer-layout",
+        valid: false,
+        variant: "wrong-args",
+      },
+      {
+        name: "non-loopback-origin",
+        phase: "e2e",
+        valid: false,
+        variant: "non-loopback-origin",
+      },
+    ];
     await writeFile(probePath, `
       import { createRequire } from "node:module";
       import { realpathSync } from "node:fs";
@@ -1082,69 +1133,92 @@ describe("M5A guarded child dispatch", () => {
         snapshot: execution.captureM5ABootstrapSnapshot(),
       });
       const nativeCalls = [];
+      const externalRecords = [];
       childProcess.spawn = (command, args, options) => {
         nativeCalls.push({ args, command, options });
         return Object.freeze({ pid: 1234 });
       };
-      let external = 0;
       const audit = {
         bind() {},
-        external() {
-          external += 1;
+        external(boundary, host, port) {
+          externalRecords.push({ boundary, host, port });
         },
         loopback() {},
       };
-      policy.installM5ANetworkGuard(audit, {
-        allowedExecutablesJson: JSON.stringify([nodeExecutable, electronExecutable]),
-        allowedNodeEntrypointsJson: JSON.stringify([
-          realpathSync(${JSON.stringify(fixturePath)}),
-          realpathSync(${JSON.stringify(otherEntrypoint)}),
-        ]),
-        auditPath: ${JSON.stringify(join(root, "audit.jsonl"))},
-        authKey: "b".repeat(64),
-        context,
-        electronFixtureLauncher: realpathSync(${JSON.stringify(fixturePath)}),
-        electronFixtureWorkingDirectory: realpathSync(${JSON.stringify(desktopRoot)}),
-        phase: "e2e",
-        session: "m5a-live-electron",
-      });
-      const validArgs = [
+      const fixturePath = realpathSync(${JSON.stringify(fixturePath)});
+      const otherEntrypoint = realpathSync(${JSON.stringify(otherEntrypoint)});
+      const desktopRoot = realpathSync(${JSON.stringify(desktopRoot)});
+      const baseArgs = [
         "--inspect=0",
         "--remote-debugging-port=0",
-        realpathSync(${JSON.stringify(fixturePath)}),
+        fixturePath,
         "http://127.0.0.1:4173",
         ${JSON.stringify(root)},
         "1280",
         "800",
       ];
-      childProcess.spawn(electronExecutable, validArgs, {
-        cwd: realpathSync(${JSON.stringify(desktopRoot)}),
-        shell: false,
-      });
-      let denied = false;
-      try {
-        childProcess.spawn(electronExecutable, [
-          ...validArgs.slice(0, 2),
-          realpathSync(${JSON.stringify(otherEntrypoint)}),
-          ...validArgs.slice(3),
-        ], {
-          cwd: realpathSync(${JSON.stringify(desktopRoot)}),
-          shell: false,
+      const results = [];
+      for (const [index, testCase] of ${JSON.stringify(cases)}.entries()) {
+        const args = [...baseArgs];
+        let cwd = desktopRoot;
+        if (testCase.variant === "wrong-launcher") args[2] = otherEntrypoint;
+        if (testCase.variant === "wrong-cwd") cwd = realpathSync(process.cwd());
+        if (testCase.variant === "wrong-args") args.push("--extra");
+        if (testCase.variant === "non-loopback-origin") {
+          args[3] = "http://0.0.0.0:4173";
+        }
+        const externalBefore = externalRecords.length;
+        const nativeBefore = nativeCalls.length;
+        const stop = policy.installM5ANetworkGuard(audit, {
+          allowedExecutablesJson: JSON.stringify([nodeExecutable, electronExecutable]),
+          allowedNodeEntrypointsJson: JSON.stringify([fixturePath, otherEntrypoint]),
+          auditPath: ${JSON.stringify(join(root, "audit.jsonl"))},
+          authKey: "b".repeat(64),
+          context,
+          electronFixtureLauncher: fixturePath,
+          electronFixtureWorkingDirectory: desktopRoot,
+          phase: testCase.phase,
+          session: "m5a-live-electron-" + String(index),
         });
-      } catch (error) {
-        denied = error instanceof TypeError &&
-          error.message === policy.M5A_CHILD_DENIAL_MESSAGE;
+        let denied = false;
+        try {
+          childProcess.spawn(electronExecutable, args, { cwd, shell: false });
+        } catch (error) {
+          denied = error instanceof TypeError &&
+            error.message === policy.M5A_CHILD_DENIAL_MESSAGE;
+        } finally {
+          stop();
+        }
+        results.push({
+          denied,
+          external: externalRecords.length - externalBefore,
+          name: testCase.name,
+          nativeCalls: nativeCalls.length - nativeBefore,
+        });
       }
-      process.stdout.write(JSON.stringify({ denied, external, nativeCalls: nativeCalls.length }));
+      process.stdout.write(JSON.stringify({
+        externalRecords,
+        nativeCalls: nativeCalls.length,
+        results,
+      }));
     `, "utf8");
 
     const result = await execFileAsync(process.execPath, [probePath]);
     expect(JSON.parse(result.stdout)).toEqual({
-      denied: true,
-      external: 1,
-      nativeCalls: 1,
+      externalRecords: cases.filter(({ valid }) => !valid).map(() => ({
+        boundary: "child_process.spawn",
+        host: "<electron arguments>",
+        port: 0,
+      })),
+      nativeCalls: 2,
+      results: cases.map(({ name, valid }) => ({
+        denied: !valid,
+        external: valid ? 0 : 1,
+        name,
+        nativeCalls: valid ? 1 : 0,
+      })),
     });
-  });
+  }, 30_000);
 
   it("denies and accounts for external WebSocket construction in a guarded child", async () => {
     const root = await mkdtemp(join(tmpdir(), "onepix-m5a-websocket-"));
