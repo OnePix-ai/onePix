@@ -1,8 +1,21 @@
+import { execFile } from "node:child_process";
 import { createHash } from "node:crypto";
-import { cp, mkdir, mkdtemp, readFile, realpath, rm, symlink, writeFile } from "node:fs/promises";
+import {
+  cp,
+  mkdir,
+  mkdtemp,
+  readFile,
+  readdir,
+  realpath,
+  rename,
+  rm,
+  symlink,
+  writeFile,
+} from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
-import { fileURLToPath } from "node:url";
+import { fileURLToPath, pathToFileURL } from "node:url";
+import { promisify } from "node:util";
 
 import { afterEach, describe, expect, it, vi } from "vitest";
 
@@ -10,6 +23,8 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import * as m5aAuditModule from "../../scripts/m5a-audit.runtime.mjs";
 // @ts-expect-error Executable Node scripts intentionally have no declaration files.
 import * as evidenceSchemaModule from "../../scripts/m5a/evidence-schema.mjs";
+// @ts-expect-error Executable Node scripts intentionally have no declaration files.
+import * as evidenceStoreModule from "../../scripts/m5a/evidence-store.mjs";
 // @ts-expect-error Executable Node scripts intentionally have no declaration files.
 import * as sensitiveSourcePolicyModule from "../../scripts/m5a/sensitive-source-policy.mjs";
 // @ts-expect-error Executable Node scripts intentionally have no declaration files.
@@ -35,8 +50,10 @@ const {
   parseM5ARepeatSummaryRecord,
   parseM5ATrustedRecord,
 } = evidenceSchemaModule;
+const { M5A_GENERATION_TRANSITION_LOCK_STALE_MS } = evidenceStoreModule;
 const { M5A_PROVIDER_SOURCE_ALLOWLIST } = sensitiveSourcePolicyModule;
 const { assertNoProviderTestMaterial } = packageVerifierModule;
+const execFileAsync = promisify(execFile);
 
 const repositoryRoot = resolve(dirname(fileURLToPath(import.meta.url)), "../..");
 const candidate = "a".repeat(40);
@@ -295,6 +312,114 @@ async function writeCompleteEvidence(root: string) {
     }),
   )}\n`, "utf8");
   return { path, summary };
+}
+
+function auditedGeneration(
+  current: Readonly<Record<string, unknown>>,
+) {
+  return parseM5AGenerationRecord({
+    ...current,
+    status: "audited",
+    updated_at: new Date(
+      Date.parse(String(current.updated_at)) + 1_000,
+    ).toISOString(),
+  });
+}
+
+function transitionOwnerRecord(
+  current: Readonly<Record<string, unknown>>,
+  next: Readonly<Record<string, unknown>>,
+  overrides: Record<string, unknown> = {},
+) {
+  return {
+    candidate: current.candidate,
+    createdAtMs: 1,
+    expectedSha256: sha256(
+      Buffer.from(`${canonicalJson(current)}\n`, "utf8"),
+    ),
+    generationId: current.generation_id,
+    nextSha256: sha256(
+      Buffer.from(`${canonicalJson(next)}\n`, "utf8"),
+    ),
+    ownerToken: "audit-orphan-owner",
+    pid: 44,
+    ...overrides,
+  };
+}
+
+function transitionOwnerTemporaryName(
+  record: Readonly<Record<string, unknown>>,
+) {
+  return `..generation-transition.lock.${String(record.pid)}.${
+    sha256(String(record.ownerToken))
+  }.tmp`;
+}
+
+async function auditGeneration(root: string) {
+  const localRoot = join(
+    root,
+    "test-results",
+    "m5a",
+    candidate,
+    "local",
+  );
+  const current = parseM5AGenerationRecord(JSON.parse(await readFile(
+    join(localRoot, "generation.json"),
+    "utf8",
+  )));
+  return {
+    current,
+    localRoot,
+    next: auditedGeneration(current),
+  };
+}
+
+async function leaveAuditOwnerTemporaryByProcessDeath(root: string) {
+  const { current, localRoot, next } = await auditGeneration(root);
+  const crashPath = join(root, "crash-before-audit-lock-publication.mjs");
+  await writeFile(crashPath, `
+    const storeModule = await import(${JSON.stringify(
+      pathToFileURL(join(
+        repositoryRoot,
+        "scripts",
+        "m5a",
+        "evidence-store.mjs",
+      )).href,
+    )});
+    const schemaModule = await import(${JSON.stringify(
+      pathToFileURL(join(
+        repositoryRoot,
+        "scripts",
+        "m5a",
+        "evidence-schema.mjs",
+      )).href,
+    )});
+    const current = schemaModule.parseM5AGenerationRecord(
+      ${JSON.stringify(current)}
+    );
+    const next = schemaModule.parseM5AGenerationRecord(
+      ${JSON.stringify(next)}
+    );
+    const store = await storeModule.createM5AEvidenceStore(
+      ${JSON.stringify(localRoot)},
+      {
+        link: async () => process.exit(86),
+        now: () => 1,
+        ownerToken: () => "audit-process-death-owner",
+        pid: process.pid,
+      },
+    );
+    await storeModule.transitionM5AGeneration(store, current, next);
+    process.exit(87);
+  `, "utf8");
+
+  await expect(execFileAsync(process.execPath, [crashPath], {
+    cwd: repositoryRoot,
+  })).rejects.toMatchObject({ code: 86 });
+  const names = (await readdir(localRoot)).filter((name) =>
+    name.startsWith("..generation-transition.lock."));
+  expect(names).toHaveLength(1);
+  return join(localRoot, names[0]!);
 }
 
 async function validBuildInputManifest(): Promise<Buffer> {
@@ -868,6 +993,125 @@ describe("M5A evidence audit", () => {
       trusted_evidence_status: "TRUSTED_EVIDENCE_BLOCKED",
     });
   });
+
+  it("recovers a process-death owner temporary through the exported repository audit", async () => {
+    const root = await mkdtemp(join(tmpdir(), "onepix-m5a-audit-orphan-"));
+    roots.push(root);
+    await writeCompleteEvidence(root);
+    const temporary = await leaveAuditOwnerTemporaryByProcessDeath(root);
+
+    await expect(validateM5AEvidence({
+      candidate,
+      evidenceRoot: root,
+      evidenceStoreDependencies: {
+        now: () => 2 + M5A_GENERATION_TRANSITION_LOCK_STALE_MS,
+      },
+      now,
+      safeSnapshotId,
+    })).resolves.toBe("pass");
+    await expect(readFile(temporary))
+      .rejects.toMatchObject({ code: "ENOENT" });
+  }, 30_000);
+
+  it.each([
+    "live",
+    "malformed",
+    "young",
+    "foreign",
+    "replaced",
+    "identity-changed",
+    "over-bound",
+    "unrelated",
+  ] as const)(
+    "keeps the %s audit entry untouched and fails closed",
+    async (kind) => {
+      const root = await mkdtemp(
+        join(tmpdir(), `onepix-m5a-audit-orphan-${kind}-`),
+      );
+      roots.push(root);
+      await writeCompleteEvidence(root);
+      const { current, localRoot, next } = await auditGeneration(root);
+      const record = transitionOwnerRecord(current, next, {
+        ...(kind === "young" ? { createdAtMs: 2 } : {}),
+        ...(kind === "foreign"
+          ? { candidate: "f".repeat(40) }
+          : {}),
+      });
+      const name = kind === "unrelated"
+        ? "unrelated-audit-entry.txt"
+        : transitionOwnerTemporaryName(record);
+      const source = kind === "malformed"
+        ? "{\"candidate\":"
+        : kind === "unrelated"
+          ? "unrelated audit entry\n"
+          : canonicalJson(record);
+      const temporary = join(localRoot, name);
+      await writeFile(temporary, source, "utf8");
+
+      let recoveryHookRan = false;
+      const evidenceStoreDependencies: Record<string, unknown> = {
+        isProcessActive: () => kind === "live",
+        now: () => 2 + M5A_GENERATION_TRANSITION_LOCK_STALE_MS,
+      };
+      if (kind === "replaced") {
+        const displaced = join(root, "displaced-audit-owner.tmp");
+        evidenceStoreDependencies.beforeOrphanedTransitionRecovery =
+          async () => {
+            await rename(temporary, displaced);
+            await writeFile(temporary, source, "utf8");
+            recoveryHookRan = true;
+          };
+      }
+      if (kind === "identity-changed") {
+        evidenceStoreDependencies.beforeOrphanedTransitionRecovery =
+          async () => {
+            recoveryHookRan = true;
+          };
+        evidenceStoreDependencies.identifyPath = async (
+          path: string,
+          identify: (
+            path: string,
+          ) => Promise<Record<string, unknown>>,
+        ) => {
+          const identified = await identify(path);
+          if (recoveryHookRan && path === localRoot) {
+            return {
+              ...identified,
+              ino: Number(identified.ino) + 1,
+            };
+          }
+          return identified;
+        };
+      }
+      if (kind === "over-bound") {
+        const names = await readdir(localRoot);
+        expect(names.length).toBeLessThan(513);
+        await Promise.all(Array.from(
+          { length: 513 - names.length },
+          (_value, index) => writeFile(
+            join(
+              localRoot,
+              `over-bound-${String(index).padStart(3, "0")}.txt`,
+            ),
+            "x",
+            "utf8",
+          ),
+        ));
+      }
+
+      await expect(validateM5AEvidence({
+        candidate,
+        evidenceRoot: root,
+        evidenceStoreDependencies,
+        now,
+        safeSnapshotId,
+      })).resolves.toBe("invalid");
+      await expect(readFile(temporary, "utf8")).resolves.toBe(source);
+      if (kind === "replaced" || kind === "identity-changed") {
+        expect(recoveryHookRan).toBe(true);
+      }
+    },
+  );
 
   it.each([
     ["more than 512 empty directories", "entries"],

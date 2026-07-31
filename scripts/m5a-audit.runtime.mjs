@@ -337,7 +337,11 @@ export async function validateM5AEvidence(options) {
     if (localMetadata.isSymbolicLink() || !localMetadata.isDirectory()) {
       throw new Error("M5A evidence root is invalid");
     }
-    const store = await createM5AEvidenceStore(localRoot);
+    const store = await createM5AEvidenceStore(
+      localRoot,
+      options.evidenceStoreDependencies,
+    );
+    await store.recoverOrphanedTransitionTemporaries();
     const tree = await collectM5AEvidenceTree(localRoot);
     const files = tree.files.map((file) => ({
       ...file,

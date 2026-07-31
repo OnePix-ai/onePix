@@ -899,6 +899,7 @@ export async function createM5AEvidenceStore(root, dependencies = {}) {
     assertTrustedPath,
     listRegularFilesBounded,
     readRegularBounded,
+    recoverOrphanedTransitionTemporaries,
     root: absoluteRoot,
     withGenerationTransitionLock,
     writeAtomic,
