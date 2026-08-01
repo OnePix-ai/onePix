@@ -664,11 +664,11 @@ describe("Standard planning stages", () => {
       ...runningHubWorkflowDescriptor,
       selection: null,
     }],
-    ["a provider and adapter mismatch", {
-      ...runningHubWorkflowDescriptor,
+    ["a direct provider and adapter mismatch", {
+      ...providerDirectDescriptor,
       selection: {
-        ...runningHubWorkflowDescriptor.selection,
-        provider_id: "replicate",
+        ...providerDirectDescriptor.selection,
+        provider_id: "openai",
       },
     }],
     ["a registry and selection mismatch", {

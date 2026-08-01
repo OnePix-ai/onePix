@@ -97,6 +97,7 @@ export const standardCapabilityDescriptorSchema = z.discriminatedUnion(
     }
   }
   if (
+    value.execution === "direct" &&
     value.selection !== null &&
     value.selection.provider_id !== value.adapter.id
   ) {
