@@ -28,6 +28,21 @@ const WORKFLOW_AVAILABILITY = {
   total: 21,
   unsupported_output: 1,
 } as const;
+const WORKFLOW_CATALOG = [{
+  availability: "ready" as const,
+  descriptor: {
+    adapter: { id: "comfyui", version: "1.0.0" },
+    capabilities: ["image" as const],
+    digest: "f".repeat(64),
+    display_name: "Flux image",
+    model_id: "workflow-runtime",
+    parameter_schema: {},
+    provider_id: "comfyui.local",
+    supports_cancel: true,
+    version: "1.0.0",
+    workflow_id: "image-flux",
+  },
+}];
 
 class ManualTimer implements ProviderUtilityClientTimer {
   readonly scheduled: Array<{ callback: () => void; cleared: boolean; id: number }> = [];
@@ -237,6 +252,27 @@ describe("ProviderUtilityClient", () => {
       code: "PROVIDER_UTILITY_INVALID_RESPONSE",
       message: "Provider Utility request failed",
     });
+  });
+
+  it("lists the active safe workflow catalog through one correlated Utility request", async () => {
+    const { client, supervisor } = harness();
+    const listing = client.listWorkflowCatalog();
+    const command = supervisor.commands.at(-1)!;
+    expect(command).toEqual({
+      request_id: "provider_request_01j00000000000000000000000",
+      schema_version: 1,
+      timestamp: "2026-07-29T00:00:00.000Z",
+      type: "provider.workflow-catalog",
+    });
+    supervisor.emit({
+      request_id: command.request_id,
+      schema_version: 1,
+      timestamp: "2026-07-29T00:00:00.000Z",
+      type: "provider.workflow-cataloged",
+      workflows: WORKFLOW_CATALOG,
+    });
+
+    await expect(listing).resolves.toEqual(WORKFLOW_CATALOG);
   });
 
   it("rejects duplicate request IDs, times out, and sanitizes Utility failures", async () => {

@@ -6,6 +6,7 @@ import {
   type IpcResponse,
   type TaskActivity,
 } from "@onepix/contracts";
+import type { WorkflowCatalogEntry } from "@onepix/model-ports";
 
 import { sanitizeSettingsForRenderer } from "../shared/settings-sanitizer.js";
 
@@ -65,6 +66,7 @@ export interface OnePixApi {
     upsert(
       profile: IpcRequest<typeof ipcChannels.providerUpsert>["profile"],
     ): Promise<IpcSuccessValue<typeof ipcChannels.providerUpsert>["profile"]>;
+    workflowCatalog(): Promise<readonly WorkflowCatalogEntry[]>;
     refreshWorkflows(
       profileId: IpcRequest<
         typeof ipcChannels.providerWorkflowRefresh
@@ -423,6 +425,8 @@ export function createOnePixApi(port: IpcRendererPort): OnePixApi {
       upsert: async (
         profile: IpcRequest<typeof ipcChannels.providerUpsert>["profile"],
       ) => (await invoke(ipcChannels.providerUpsert, { profile })).profile,
+      workflowCatalog: async () =>
+        (await invoke(ipcChannels.providerWorkflowCatalog, {})).workflows,
       refreshWorkflows: (
         profileId: IpcRequest<
           typeof ipcChannels.providerWorkflowRefresh

@@ -119,6 +119,23 @@ export class UtilityProviderHost implements ProviderUtilityControl {
     return this.#active?.registry.snapshot_id ?? null;
   }
 
+  listWorkflowCatalog(): readonly WorkflowCatalogEntry[] {
+    this.#assertAvailable();
+    const catalog = this.#dependencies.workflows?.catalog;
+    const active = this.#active?.registry.workflow_catalog;
+    if (catalog === undefined || active === undefined) return Object.freeze([]);
+
+    const activeDescriptors = new Map(
+      active.map((descriptor) => [workflowIdentity(descriptor), descriptor]),
+    );
+    return Object.freeze(catalog.entries.flatMap((entry) => {
+      const descriptor = activeDescriptors.get(workflowIdentity(entry.descriptor));
+      return descriptor === undefined
+        ? []
+        : [Object.freeze({ availability: "ready" as const, descriptor })];
+    }));
+  }
+
   async prepareSnapshot(
     snapshot: ProviderConfigSnapshot,
   ): Promise<PreparedProviderRegistry> {
@@ -701,6 +718,16 @@ function emptySnapshot(): ProviderConfigSnapshot {
     revision: 0,
     schema_version: 2,
   });
+}
+
+function workflowIdentity(
+  descriptor: WorkflowCatalogEntry["descriptor"],
+): string {
+  return JSON.stringify([
+    descriptor.provider_id,
+    descriptor.model_id,
+    descriptor.workflow_id,
+  ]);
 }
 
 function normalizeHostError(

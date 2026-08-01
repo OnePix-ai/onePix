@@ -11,6 +11,7 @@ import {
   providerDescriptorSchema,
   providerProfileIdSchema,
   safeProviderProfileSchema,
+  workflowCatalogEntrySchema,
 } from "@onepix/model-ports";
 
 import { taskActivitySchema } from "./task-activity.js";
@@ -24,6 +25,7 @@ export const ipcChannels = {
   providerList: "provider:list",
   providerTest: "provider:test",
   providerUpsert: "provider:upsert",
+  providerWorkflowCatalog: "provider:workflow-catalog",
   providerWorkflowRefresh: "provider:workflow-refresh",
   resourceSelect: "resource:select",
   settingsGet: "settings:get",
@@ -397,6 +399,12 @@ export const ipcContract = {
   [ipcChannels.providerUpsert]: {
     request: providerProfileRequestSchema,
     response: responseSchema(providerProfileValueSchema),
+  },
+  [ipcChannels.providerWorkflowCatalog]: {
+    request: emptyRequestSchema,
+    response: responseSchema(
+      z.object({ workflows: z.array(workflowCatalogEntrySchema) }).strict(),
+    ),
   },
   [ipcChannels.providerWorkflowRefresh]: {
     request: providerProfileIdRequestSchema,

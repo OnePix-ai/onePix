@@ -12,6 +12,7 @@ import type {
   ProviderConfigSnapshot,
   ProviderProfileId,
   ProviderSnapshotId,
+  WorkflowCatalogEntry,
 } from "@onepix/model-ports";
 
 const MAX_ISSUED_REQUEST_IDS = 4_096;
@@ -196,6 +197,17 @@ export class ProviderUtilityClient implements ProviderUtilityClientContract {
       model_id: event.model_id,
       provider_id: event.provider_id,
     });
+  }
+
+  async listWorkflowCatalog(): Promise<readonly WorkflowCatalogEntry[]> {
+    const event = await this.#request(
+      "provider.workflow-cataloged",
+      (metadata) => ({ ...metadata, type: "provider.workflow-catalog" }),
+    );
+    if (event.type !== "provider.workflow-cataloged") {
+      throw clientError("PROVIDER_UTILITY_INVALID_RESPONSE");
+    }
+    return Object.freeze(event.workflows);
   }
 
   async prepareWorkflowRefresh(

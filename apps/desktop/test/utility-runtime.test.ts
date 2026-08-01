@@ -159,6 +159,21 @@ describe("createUtilityRuntime", () => {
         discardPrepared: async (preparedId) => {
           calls.push(`discard:${preparedId}`);
         },
+        listWorkflowCatalog: () => [{
+          availability: "ready" as const,
+          descriptor: {
+            adapter: { id: "comfyui", version: "1.0.0" },
+            capabilities: ["image" as const],
+            digest: "f".repeat(64),
+            display_name: "Flux image",
+            model_id: "workflow-runtime",
+            parameter_schema: {},
+            provider_id: "comfyui.local",
+            supports_cancel: true,
+            version: "1.0.0",
+            workflow_id: "image-flux",
+          },
+        }],
         prepareWorkflowRefresh: unusedWorkflowRefresh,
         prepareSnapshot: async (snapshot) => {
           calls.push(`prepare:${snapshot.snapshot_id}`);
@@ -187,6 +202,25 @@ describe("createUtilityRuntime", () => {
       prepared_id: "provider_prepared_01j00000000000000000000000",
       snapshot_id: providerSnapshot.snapshot_id,
       type: "provider.prepared",
+    });
+
+    port.emit({
+      request_id: "provider_request_01j00000000000000000000004",
+      schema_version: 1,
+      timestamp: "2026-07-29T00:00:00.000Z",
+      type: "provider.workflow-catalog",
+    });
+    await settleBackground();
+    expect(port.posted.at(-1)).toMatchObject({
+      type: "provider.workflow-cataloged",
+      workflows: [{
+        availability: "ready",
+        descriptor: {
+          model_id: "workflow-runtime",
+          provider_id: "comfyui.local",
+          workflow_id: "image-flux",
+        },
+      }],
     });
 
     port.emit({

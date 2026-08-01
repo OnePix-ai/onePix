@@ -11,6 +11,9 @@ import { Music, Play, Upload } from "lucide-react";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 
 type Api = Window["onePix"];
+type WorkflowCatalogEntry = Awaited<
+  ReturnType<Api["providers"]["workflowCatalog"]>
+>[number];
 
 interface SelectedAudio {
   readonly displayName: string;
@@ -26,17 +29,6 @@ export interface QuickCreateFormProps {
   readonly prepareCycle: number;
   readonly utilityReady: boolean;
 }
-
-const speechWorkflow = Object.freeze({
-  model_id: "voice-reviewed",
-  provider_id: "runninghub",
-  workflow_id: "workflow.speech.reviewed",
-});
-const visualWorkflow = Object.freeze({
-  model_id: "image-reviewed",
-  provider_id: "runninghub",
-  workflow_id: "workflow.image.reviewed",
-});
 
 export function QuickCreateForm({
   active,
@@ -63,6 +55,7 @@ export function QuickCreateForm({
   const [recoveryCycle, setRecoveryCycle] = useState(0);
   const [selectionKey, setSelectionKey] = useState("");
   const [speechMode, setSpeechMode] = useState<"local" | "workflow">("local");
+  const [speechWorkflowKey, setSpeechWorkflowKey] = useState("");
   const [speechSpeed, setSpeechSpeed] = useState(1.2);
   const [splitMode, setSplitMode] = useState<"line" | "paragraph" | "sentence">("paragraph");
   const [starting, setStarting] = useState(false);
@@ -70,12 +63,15 @@ export function QuickCreateForm({
   const [text, setText] = useState("");
   const [title, setTitle] = useState("");
   const [visualMode, setVisualMode] = useState<"deterministic" | "registered">("deterministic");
+  const [visualWorkflowKey, setVisualWorkflowKey] = useState("");
+  const [workflowCatalog, setWorkflowCatalog] = useState<readonly WorkflowCatalogEntry[]>([]);
   const importGeneration = useRef({ bgm: 0, reference: 0 });
   const mounted = useRef(false);
   const prepareGeneration = useRef(0);
   const startGeneration = useRef(0);
   const startInFlight = useRef(false);
   const templateGeneration = useRef(0);
+  const workflowGeneration = useRef(0);
 
   useEffect(() => {
     mounted.current = true;
@@ -84,6 +80,7 @@ export function QuickCreateForm({
       prepareGeneration.current += 1;
       startGeneration.current += 1;
       templateGeneration.current += 1;
+      workflowGeneration.current += 1;
       importGeneration.current.bgm += 1;
       importGeneration.current.reference += 1;
       startInFlight.current = false;
@@ -141,9 +138,47 @@ export function QuickCreateForm({
     );
   }, [api, prepareCycle, recoveryCycle]);
 
+  useEffect(() => {
+    const generation = ++workflowGeneration.current;
+    if (!utilityReady) {
+      setWorkflowCatalog([]);
+      return;
+    }
+    void api.providers.workflowCatalog().then(
+      (entries) => {
+        if (!mounted.current || generation !== workflowGeneration.current) return;
+        const speech = workflowOptions(entries, "speech");
+        const visual = workflowOptions(entries, "image");
+        setWorkflowCatalog(entries);
+        setSpeechWorkflowKey((current) => retainedWorkflowKey(current, speech));
+        setVisualWorkflowKey((current) => retainedWorkflowKey(current, visual));
+      },
+      () => {
+        if (!mounted.current || generation !== workflowGeneration.current) return;
+        setWorkflowCatalog([]);
+        setSpeechWorkflowKey("");
+        setVisualWorkflowKey("");
+      },
+    );
+  }, [api, prepareCycle, recoveryCycle, utilityReady]);
+
   const selectedTemplate = useMemo(
     () => templates.find((template) => templateKey(template) === selectionKey),
     [selectionKey, templates],
+  );
+  const speechWorkflows = useMemo(
+    () => workflowOptions(workflowCatalog, "speech"),
+    [workflowCatalog],
+  );
+  const visualWorkflows = useMemo(
+    () => workflowOptions(workflowCatalog, "image"),
+    [workflowCatalog],
+  );
+  const selectedSpeechWorkflow = speechWorkflows.find(
+    (entry) => workflowKey(entry) === speechWorkflowKey,
+  );
+  const selectedVisualWorkflow = visualWorkflows.find(
+    (entry) => workflowKey(entry) === visualWorkflowKey,
   );
 
   const selectAudio = useCallback(async (slot: "bgm" | "reference") => {
@@ -194,6 +229,13 @@ export function QuickCreateForm({
       setError("Enter script text");
       return;
     }
+    if (
+      (speechMode === "workflow" && selectedSpeechWorkflow === undefined) ||
+      (visualMode === "registered" && selectedVisualWorkflow === undefined)
+    ) {
+      setError("Selected workflow is unavailable");
+      return;
+    }
     setError(undefined);
     let request: PipelineRequestV1;
     try {
@@ -207,7 +249,7 @@ export function QuickCreateForm({
           ? {
               mode: "workflow" as const,
               reference_audio: referenceAudio?.resource,
-              selection: speechWorkflow,
+              selection: workflowSelection(selectedSpeechWorkflow!),
               speed: speechSpeed,
             }
           : {
@@ -221,7 +263,7 @@ export function QuickCreateForm({
         video_fps: fps,
         visual: visualMode === "registered"
           ? {
-              ...visualWorkflow,
+              ...workflowSelection(selectedVisualWorkflow!),
               max_prompt_words: maxPromptWords,
               min_prompt_words: minPromptWords,
             }
@@ -349,16 +391,40 @@ export function QuickCreateForm({
           <span>Speech</span>
           <select disabled={controlsDisabled} onChange={(event) => setSpeechMode(event.currentTarget.value as typeof speechMode)} value={speechMode}>
             <option value="local">Local</option>
-            <option value="workflow">Workflow</option>
+            <option disabled={speechWorkflows.length === 0} value="workflow">
+              {speechWorkflows.length === 0 ? "Workflow unavailable" : "Workflow"}
+            </option>
           </select>
         </label>
+        {speechMode === "workflow" && speechWorkflows.length > 1 ? (
+          <WorkflowSelect
+            disabled={controlsDisabled}
+            entries={speechWorkflows}
+            label="Speech workflow"
+            onChange={setSpeechWorkflowKey}
+            value={speechWorkflowKey}
+          />
+        ) : null}
         <label className="field-label">
           <span>Visual</span>
           <select disabled={controlsDisabled} onChange={(event) => setVisualMode(event.currentTarget.value as typeof visualMode)} value={visualMode}>
             <option value="deterministic">Deterministic</option>
-            <option value="registered">Registered workflow</option>
+            <option disabled={visualWorkflows.length === 0} value="registered">
+              {visualWorkflows.length === 0
+                ? "Registered workflow unavailable"
+                : "Registered workflow"}
+            </option>
           </select>
         </label>
+        {visualMode === "registered" && visualWorkflows.length > 1 ? (
+          <WorkflowSelect
+            disabled={controlsDisabled}
+            entries={visualWorkflows}
+            label="Visual workflow"
+            onChange={setVisualWorkflowKey}
+            value={visualWorkflowKey}
+          />
+        ) : null}
         <div className="field-label audio-field">
           <span>BGM</span>
           <button className="secondary-button" disabled={preparedTaskId === undefined || controlsDisabled} onClick={() => void selectAudio("bgm")} type="button">
@@ -461,6 +527,73 @@ function NumberField({
       />
     </label>
   );
+}
+
+function WorkflowSelect({
+  disabled,
+  entries,
+  label,
+  onChange,
+  value,
+}: {
+  readonly disabled: boolean;
+  readonly entries: readonly WorkflowCatalogEntry[];
+  readonly label: string;
+  readonly onChange: (value: string) => void;
+  readonly value: string;
+}): React.JSX.Element {
+  return (
+    <label className="field-label">
+      <span>{label}</span>
+      <select
+        disabled={disabled}
+        onChange={(event) => onChange(event.currentTarget.value)}
+        value={value}
+      >
+        {entries.map((entry) => (
+          <option key={workflowKey(entry)} value={workflowKey(entry)}>
+            {entry.descriptor.display_name} ({entry.descriptor.provider_id})
+          </option>
+        ))}
+      </select>
+    </label>
+  );
+}
+
+function workflowOptions(
+  entries: readonly WorkflowCatalogEntry[],
+  capability: "image" | "speech",
+): readonly WorkflowCatalogEntry[] {
+  return entries.filter(
+    (entry) =>
+      entry.availability === "ready" &&
+      entry.descriptor.capabilities.includes(capability),
+  );
+}
+
+function retainedWorkflowKey(
+  current: string,
+  entries: readonly WorkflowCatalogEntry[],
+): string {
+  return entries.some((entry) => workflowKey(entry) === current)
+    ? current
+    : entries[0] === undefined
+      ? ""
+      : workflowKey(entries[0]);
+}
+
+function workflowKey(entry: WorkflowCatalogEntry): string {
+  const { model_id, provider_id, workflow_id } = entry.descriptor;
+  return JSON.stringify([provider_id, model_id, workflow_id]);
+}
+
+function workflowSelection(entry: WorkflowCatalogEntry): {
+  readonly model_id: string;
+  readonly provider_id: string;
+  readonly workflow_id: string;
+} {
+  const { model_id, provider_id, workflow_id } = entry.descriptor;
+  return { model_id, provider_id, workflow_id };
 }
 
 function templateKey(template: TemplateSummary): string {

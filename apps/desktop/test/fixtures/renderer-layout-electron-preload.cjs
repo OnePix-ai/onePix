@@ -62,6 +62,9 @@ contextBridge.exposeInMainWorld("onePix", {
       operation: "upsert",
       profile,
     }),
+    workflowCatalog: async () => ipcRenderer.invoke(providerFixtureChannel, {
+      operation: "workflowCatalog",
+    }),
   },
   resource: {
     select: async (taskId) => ({

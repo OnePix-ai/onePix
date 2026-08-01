@@ -8,6 +8,7 @@ import {
   providerConfigSnapshotSchema,
   providerProfileIdSchema,
   providerSnapshotIdSchema,
+  workflowCatalogEntrySchema,
   type ProviderConfigSnapshot,
   type ProviderProfileId,
   type ProviderSnapshotId,
@@ -106,6 +107,10 @@ export const utilityCommandSchema = z.discriminatedUnion("type", [
       type: z.literal("provider.test"),
     })
     .strict(),
+  z.object({
+    ...providerUtilityEnvelope,
+    type: z.literal("provider.workflow-catalog"),
+  }).strict(),
   z
     .object({
       ...providerUtilityEnvelope,
@@ -240,6 +245,11 @@ export const utilityEventSchema = z.discriminatedUnion("type", [
       type: z.literal("provider.tested"),
     })
     .strict(),
+  z.object({
+    ...providerUtilityEnvelope,
+    type: z.literal("provider.workflow-cataloged"),
+    workflows: z.array(workflowCatalogEntrySchema),
+  }).strict(),
   z
     .object({
       ...providerUtilityEnvelope,

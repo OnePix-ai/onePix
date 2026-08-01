@@ -128,6 +128,7 @@ export interface IpcHandlerDependencies {
     list(): readonly SafeProviderProfile[];
   };
   providerUtility: {
+    listWorkflowCatalog(): Promise<unknown> | unknown;
     testConnection(
       profileId: ProviderProfileId,
       signal: AbortSignal,
@@ -507,6 +508,11 @@ class HandlerRegistration implements Registration {
       case ipcChannels.providerCatalog:
         this.#requireActive();
         return { providers: await this.#dependencies.providerCatalog.list() };
+      case ipcChannels.providerWorkflowCatalog:
+        this.#requireUtilityReady();
+        return {
+          workflows: await this.#dependencies.providerUtility.listWorkflowCatalog(),
+        };
       case ipcChannels.providerCredentialSet:
         return this.#serializeProviderWrite(async () => {
           const entry = this.#getOrCreateEntry(sender, frame, send);

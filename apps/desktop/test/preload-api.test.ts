@@ -92,6 +92,21 @@ const PROVIDER_DESCRIPTOR = {
   provider_id: "openai-compatible",
   transport_kinds: ["https" as const],
 };
+const WORKFLOW_CATALOG = [{
+  availability: "ready" as const,
+  descriptor: {
+    adapter: { id: "comfyui", version: "1.0.0" },
+    capabilities: ["speech" as const],
+    digest: "c".repeat(64),
+    display_name: "Edge speech",
+    model_id: "workflow-runtime",
+    parameter_schema: {},
+    provider_id: "comfyui.local",
+    supports_cancel: true,
+    version: "1.0.0",
+    workflow_id: "tts-edge",
+  },
+}];
 
 interface Deferred<Value> {
   promise: Promise<Value>;
@@ -183,6 +198,8 @@ function responseFor(channel: IpcChannel, request: unknown): unknown {
       };
     case ipcChannels.providerUpsert:
       return { ok: true, value: { profile: PROVIDER_PROFILE } };
+    case ipcChannels.providerWorkflowCatalog:
+      return { ok: true, value: { workflows: WORKFLOW_CATALOG } };
     case ipcChannels.providerWorkflowRefresh:
       return {
         ok: true,
@@ -309,6 +326,7 @@ describe("createOnePixApi", () => {
       "setCredential",
       "test",
       "upsert",
+      "workflowCatalog",
       "refreshWorkflows",
     ]);
     expect(Object.keys(api.task)).toEqual(["prepare", "start", "cancel", "resume", "subscribe"]);
@@ -335,6 +353,7 @@ describe("createOnePixApi", () => {
       "setCredential",
       "test",
       "upsert",
+      "workflowCatalog",
       "refreshWorkflows",
     ]);
     expect(Object.isFrozen(api.providers)).toBe(true);
@@ -356,6 +375,7 @@ describe("createOnePixApi", () => {
       provider_id: "openai-compatible",
     });
     await expect(api.providers.upsert(PROVIDER_DRAFT)).resolves.toEqual(PROVIDER_PROFILE);
+    await expect(api.providers.workflowCatalog()).resolves.toEqual(WORKFLOW_CATALOG);
     await expect(api.providers.refreshWorkflows(PROVIDER_PROFILE_ID)).resolves.toEqual({
       profile_id: PROVIDER_PROFILE_ID,
       workflow_availability: {
@@ -392,6 +412,7 @@ describe("createOnePixApi", () => {
         channel: ipcChannels.providerUpsert,
         request: { profile: PROVIDER_DRAFT },
       },
+      { channel: ipcChannels.providerWorkflowCatalog, request: {} },
       {
         channel: ipcChannels.providerWorkflowRefresh,
         request: { profile_id: PROVIDER_PROFILE_ID },
@@ -472,6 +493,28 @@ describe("createOnePixApi", () => {
         return true;
       },
     );
+  });
+
+  it("rejects workflow catalog responses with sensitive descriptor fields", async () => {
+    const port = new FakeIpcRendererPort();
+    const api = createOnePixApi(port);
+    port.nextResponse = {
+      ok: true,
+      value: {
+        workflows: [{
+          ...WORKFLOW_CATALOG[0],
+          descriptor: {
+            ...WORKFLOW_CATALOG[0]!.descriptor,
+            output_url: "https://private.example/output.png?token=secret",
+          },
+        }],
+      },
+    };
+
+    await expect(api.providers.workflowCatalog()).rejects.toMatchObject({
+      code: "M1_PRELOAD_INVALID_RESPONSE",
+      message: "Request failed",
+    });
   });
 
   it("rejects invalid and hostile caller values before any port side effect", async () => {

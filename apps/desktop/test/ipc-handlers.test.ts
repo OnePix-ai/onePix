@@ -482,6 +482,21 @@ const validTaskEvent = {
   timestamp: "2026-07-12T00:00:00.000Z",
   type: "task.event" as const,
 };
+const WORKFLOW_CATALOG = [{
+  availability: "ready" as const,
+  descriptor: {
+    adapter: { id: "comfyui", version: "1.0.0" },
+    capabilities: ["image" as const],
+    digest: "f".repeat(64),
+    display_name: "Flux image",
+    model_id: "workflow-runtime",
+    parameter_schema: {},
+    provider_id: "comfyui.local",
+    supports_cancel: true,
+    version: "1.0.0",
+    workflow_id: "image-flux",
+  },
+}];
 
 function createHarness(options: {
   profile?: SafeProviderProfile;
@@ -500,6 +515,7 @@ function createHarness(options: {
     providerCredentialSet: [] as unknown[],
     providerRefresh: [] as string[],
     providerTest: [] as Array<{ profileId: string; signal: AbortSignal }>,
+    providerWorkflowCatalog: 0,
     resourceCleanup: [] as string[],
     resourceSelect: [] as Array<{ kind: "audio"; signal: AbortSignal; taskId: string }>,
     settingsGet: 0,
@@ -583,6 +599,10 @@ function createHarness(options: {
       list: () => [currentProviderProfile],
     },
     providerUtility: {
+      listWorkflowCatalog: async () => {
+        effects.providerWorkflowCatalog += 1;
+        return WORKFLOW_CATALOG;
+      },
       testConnection: async (profileId: string, signal: AbortSignal) => {
         effects.providerTest.push({ profileId, signal });
         return { model_id: "gpt-4.1-mini", provider_id: "openai-compatible" };
@@ -763,6 +783,25 @@ describe("registerIpcHandlers", () => {
     });
     expect(JSON.stringify({ catalog, listed })).not.toMatch(
       /credential_ref|provider-secret|snapshot_id|MessagePort/,
+    );
+  });
+
+  it("lists the active Utility workflow catalog on its fixed safe channel", async () => {
+    const harness = createHarness({ ready: true });
+    registerIpcHandlers(harness.dependencies);
+
+    const catalog = await handlerFor(
+      harness,
+      ipcChannels.providerWorkflowCatalog,
+    )(harness.event, {});
+
+    expect(catalog).toEqual({
+      ok: true,
+      value: { workflows: WORKFLOW_CATALOG },
+    });
+    expect(harness.effects.providerWorkflowCatalog).toBe(1);
+    expect(JSON.stringify(catalog)).not.toMatch(
+      /graph|mapping|remote_workflow|endpoint|filename|output_url|credential|task_state|proxy/,
     );
   });
 

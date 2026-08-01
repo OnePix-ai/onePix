@@ -133,6 +133,8 @@ ipcMain.handle(providerFixtureChannel, (_event, request) => {
       return [];
     case "list":
       return providerProfiles;
+    case "workflowCatalog":
+      return [];
     case "setCredential":
       if (typeof request.secret !== "string" || request.secret.length === 0) {
         throw new Error("Invalid provider credential request");

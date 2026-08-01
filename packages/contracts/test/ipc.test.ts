@@ -218,6 +218,38 @@ describe("ipcContract", () => {
     schema_version: 1,
     task_id: preparedTaskId,
   } as const;
+  const workflowCatalogEntries = [
+    {
+      availability: "ready",
+      descriptor: {
+        adapter: { id: "comfyui", version: "1.0.0" },
+        capabilities: ["speech"],
+        digest: "c".repeat(64),
+        display_name: "Edge speech",
+        model_id: "workflow-runtime",
+        parameter_schema: {},
+        provider_id: "comfyui.local",
+        supports_cancel: true,
+        version: "1.0.0",
+        workflow_id: "tts-edge",
+      },
+    },
+    {
+      availability: "mapping-required",
+      descriptor: {
+        adapter: { id: "runninghub", version: "1.0.0" },
+        capabilities: ["image"],
+        digest: "d".repeat(64),
+        display_name: "Flux image",
+        model_id: "runninghub-workflows",
+        parameter_schema: {},
+        provider_id: "runninghub",
+        supports_cancel: true,
+        version: "1.0.0",
+        workflow_id: "image-flux",
+      },
+    },
+  ] as const;
 
   it("defines prepared-task and opaque audio-import contracts without path fields", () => {
     expect(ipcChannels.taskPrepare).toBe("task:prepare");
@@ -280,6 +312,7 @@ describe("ipcContract", () => {
       providerList: "provider:list",
       providerTest: "provider:test",
       providerUpsert: "provider:upsert",
+      providerWorkflowCatalog: "provider:workflow-catalog",
       providerWorkflowRefresh: "provider:workflow-refresh",
       resourceSelect: "resource:select",
       settingsGet: "settings:get",
@@ -301,6 +334,9 @@ describe("ipcContract", () => {
     expect(ipcChannels.providerCredentialSet).toBe("provider:credential-set");
     expect(ipcChannels.providerTest).toBe("provider:test");
     expect(ipcChannels.providerCatalog).toBe("provider:catalog");
+    expect(ipcChannels.providerWorkflowCatalog).toBe(
+      "provider:workflow-catalog",
+    );
     expect(ipcChannels.providerWorkflowRefresh).toBe(
       "provider:workflow-refresh",
     );
@@ -350,6 +386,26 @@ describe("ipcContract", () => {
         },
       },
     }).success).toBe(true);
+  });
+
+  it("accepts only safe ready or mapping-required workflow catalog entries", () => {
+    const response = ipcContract[ipcChannels.providerWorkflowCatalog].response;
+
+    expect(response.safeParse({
+      ok: true,
+      value: { workflows: workflowCatalogEntries },
+    }).success).toBe(true);
+    for (const descriptor of [
+      { ...workflowCatalogEntries[0].descriptor, graph: { nodes: [] } },
+      { ...workflowCatalogEntries[0].descriptor, remote_workflow_id: "1983427617984585729" },
+      { ...workflowCatalogEntries[0].descriptor, endpoint_path: "/task/openapi/create" },
+      { ...workflowCatalogEntries[0].descriptor, workflow_id: "workflow.speech.reviewed" },
+    ]) {
+      expect(response.safeParse({
+        ok: true,
+        value: { workflows: [{ availability: "ready", descriptor }] },
+      }).success).toBe(false);
+    }
   });
 
   it("keeps workflow refresh profile-only and returns one safe aggregate", () => {
@@ -464,6 +520,7 @@ describe("ipcContract", () => {
       ipcChannels.providerList,
       ipcChannels.providerTest,
       ipcChannels.providerUpsert,
+      ipcChannels.providerWorkflowCatalog,
       ipcChannels.providerWorkflowRefresh,
     ] as const) {
       expect(ipcContract[channel].request.safeParse({ secret: "provider-secret" }).success)
@@ -668,6 +725,7 @@ describe("ipcContract", () => {
       channel: ipcChannels.providerUpsert,
       request: { profile: providerDraft },
     },
+    { channel: ipcChannels.providerWorkflowCatalog, request: {} },
     {
       channel: ipcChannels.providerWorkflowRefresh,
       request: { profile_id: providerProfile.profile_id },
@@ -866,6 +924,21 @@ describe("utility schemas", () => {
     schema_version: 1,
     task_id: "task_7f3e",
   };
+  const workflowCatalogEntry = {
+    availability: "ready",
+    descriptor: {
+      adapter: { id: "comfyui", version: "1.0.0" },
+      capabilities: ["image"],
+      digest: "e".repeat(64),
+      display_name: "Flux image",
+      model_id: "workflow-runtime",
+      parameter_schema: {},
+      provider_id: "comfyui.local",
+      supports_cancel: true,
+      version: "1.0.0",
+      workflow_id: "image-flux",
+    },
+  } as const;
 
   it.each([
     { ...envelope, type: "health.check" },
@@ -905,6 +978,34 @@ describe("utility schemas", () => {
     },
   ])("accepts the utility event %s", (event) => {
     expect(utilityEventSchema.safeParse(event).success).toBe(true);
+  });
+
+  it("carries only strict safe workflow catalog entries across Utility", () => {
+    const providerEnvelope = {
+      request_id: "provider_request_01j00000000000000000000000",
+      schema_version: 1,
+      timestamp: envelope.timestamp,
+    } as const;
+    expect(utilityCommandSchema.safeParse({
+      ...providerEnvelope,
+      type: "provider.workflow-catalog",
+    }).success).toBe(true);
+    expect(utilityEventSchema.safeParse({
+      ...providerEnvelope,
+      type: "provider.workflow-cataloged",
+      workflows: [workflowCatalogEntry],
+    }).success).toBe(true);
+    expect(utilityEventSchema.safeParse({
+      ...providerEnvelope,
+      type: "provider.workflow-cataloged",
+      workflows: [{
+        ...workflowCatalogEntry,
+        descriptor: {
+          ...workflowCatalogEntry.descriptor,
+          uploaded_filename: "private-input.png",
+        },
+      }],
+    }).success).toBe(false);
   });
 
   it.each([

@@ -176,6 +176,44 @@ const COMFYUI_PROFILE: RendererProviderProfile = {
   provider_id: "comfyui",
 };
 const LONG_MODEL_ID = `model_${"x".repeat(120)}`;
+const SPEECH_WORKFLOW = {
+  availability: "ready" as const,
+  descriptor: {
+    adapter: { id: "comfyui", version: "1.0.0" },
+    capabilities: ["speech" as const],
+    digest: "1".repeat(64),
+    display_name: "Edge speech",
+    model_id: "workflow-runtime",
+    parameter_schema: {},
+    provider_id: "comfyui.local",
+    supports_cancel: true,
+    version: "1.0.0",
+    workflow_id: "tts-edge",
+  },
+};
+const VISUAL_WORKFLOW = {
+  availability: "ready" as const,
+  descriptor: {
+    ...SPEECH_WORKFLOW.descriptor,
+    capabilities: ["image" as const],
+    digest: "2".repeat(64),
+    display_name: "Flux image",
+    workflow_id: "image-flux",
+  },
+};
+const SECOND_SPEECH_WORKFLOW = {
+  availability: "ready" as const,
+  descriptor: {
+    ...SPEECH_WORKFLOW.descriptor,
+    adapter: { id: "runninghub", version: "1.0.0" },
+    digest: "3".repeat(64),
+    display_name: "Studio speech",
+    model_id: "runninghub-workflows",
+    provider_id: "runninghub",
+    workflow_id: "voice-studio",
+  },
+};
+const DEFAULT_WORKFLOW_CATALOG = [SPEECH_WORKFLOW, VISUAL_WORKFLOW] as const;
 
 interface Deferred<Value> {
   promise: Promise<Value>;
@@ -189,6 +227,9 @@ interface ApiHarness {
   readonly listTemplates: ReturnType<typeof vi.fn<OnePixApi["templates"]["list"]>>;
   readonly prepare: ReturnType<typeof vi.fn<OnePixApi["task"]["prepare"]>>;
   readonly providerList: ReturnType<typeof vi.fn<OnePixApi["providers"]["list"]>>;
+  readonly workflowCatalog: ReturnType<
+    typeof vi.fn<OnePixApi["providers"]["workflowCatalog"]>
+  >;
   readonly providerRefresh: ReturnType<
     typeof vi.fn<OnePixApi["providers"]["refreshWorkflows"]>
   >;
@@ -217,7 +258,10 @@ function deferred<Value>(): Deferred<Value> {
   return { promise, reject, resolve };
 }
 
-function createApiHarness(): ApiHarness {
+function createApiHarness(
+  workflows: Awaited<ReturnType<OnePixApi["providers"]["workflowCatalog"]>> =
+    [...DEFAULT_WORKFLOW_CATALOG],
+): ApiHarness {
   const subscriptions: ApiHarness["subscriptions"] = [];
   const prepare = vi.fn<OnePixApi["task"]["prepare"]>()
     .mockResolvedValueOnce({ task_id: "task_quick_a" })
@@ -234,6 +278,8 @@ function createApiHarness(): ApiHarness {
     .mockResolvedValue({ display_name: "audio.wav", resource: BGM });
   const providerList = vi.fn<OnePixApi["providers"]["list"]>()
     .mockResolvedValue([PROVIDER_PROFILE]);
+  const workflowCatalog = vi.fn<OnePixApi["providers"]["workflowCatalog"]>()
+    .mockResolvedValue(workflows);
   const providerRefresh = vi.fn<OnePixApi["providers"]["refreshWorkflows"]>()
     .mockResolvedValue({
       profile_id: RUNNINGHUB_PROFILE.profile_id,
@@ -262,6 +308,7 @@ function createApiHarness(): ApiHarness {
       setCredential: providerSetCredential,
       test: providerTest,
       upsert: providerUpsert,
+      workflowCatalog,
     },
     resource: { select: resourceSelect },
     settings: {
@@ -296,6 +343,7 @@ function createApiHarness(): ApiHarness {
     providerSetCredential,
     providerTest,
     providerUpsert,
+    workflowCatalog,
     resourceSelect,
     resume,
     start,
@@ -354,6 +402,17 @@ afterEach(() => {
   cleanup();
   vi.restoreAllMocks();
 });
+
+function workflowKey(entry: {
+  readonly descriptor: {
+    readonly model_id: string;
+    readonly provider_id: string;
+    readonly workflow_id: string;
+  };
+}): string {
+  const { model_id, provider_id, workflow_id } = entry.descriptor;
+  return JSON.stringify([provider_id, model_id, workflow_id]);
+}
 
 describe("Standard Quick Create", () => {
   it("loads one prepared document and switches generate/fixed conditional controls", async () => {
@@ -464,9 +523,9 @@ describe("Standard Quick Create", () => {
         mode: "workflow",
         reference_audio: REFERENCE_AUDIO,
         selection: {
-          model_id: "voice-reviewed",
-          provider_id: "runninghub",
-          workflow_id: "workflow.speech.reviewed",
+          model_id: "workflow-runtime",
+          provider_id: "comfyui.local",
+          workflow_id: "tts-edge",
         },
         speed: 1.5,
       },
@@ -477,9 +536,9 @@ describe("Standard Quick Create", () => {
       visual: {
         max_prompt_words: 20,
         min_prompt_words: 10,
-        model_id: "image-reviewed",
-        provider_id: "runninghub",
-        workflow_id: "workflow.image.reviewed",
+        model_id: "workflow-runtime",
+        provider_id: "comfyui.local",
+        workflow_id: "image-flux",
       },
     }, { defaultTemplate: TEMPLATE_REF });
     await waitFor(() =>
@@ -491,6 +550,149 @@ describe("Standard Quick Create", () => {
       }),
     );
     workbench.unmount();
+  });
+
+  it("filters catalog options by ready capability and submits the selected exact tuple", async () => {
+    const mappingRequired = {
+      ...SPEECH_WORKFLOW,
+      availability: "mapping-required" as const,
+      descriptor: {
+        ...SPEECH_WORKFLOW.descriptor,
+        digest: "4".repeat(64),
+        display_name: "Pending speech",
+        workflow_id: "speech-pending",
+      },
+    };
+    const videoOnly = {
+      ...VISUAL_WORKFLOW,
+      descriptor: {
+        ...VISUAL_WORKFLOW.descriptor,
+        capabilities: ["video" as const],
+        digest: "5".repeat(64),
+        display_name: "Video only",
+        workflow_id: "video-only",
+      },
+    };
+    const workbench = renderWorkbench(createApiHarness([
+      mappingRequired,
+      videoOnly,
+      SPEECH_WORKFLOW,
+      VISUAL_WORKFLOW,
+      SECOND_SPEECH_WORKFLOW,
+    ]));
+    await readyForm();
+    await userEvent.type(screen.getByRole("textbox", { name: "Script" }), "Exact catalog selection.");
+    await userEvent.selectOptions(screen.getByRole("combobox", { name: "Speech" }), "workflow");
+    const selector = await screen.findByRole("combobox", { name: "Speech workflow" });
+    expect([...selector.querySelectorAll("option")].map(({ textContent }) => textContent)).toEqual([
+      "Edge speech (comfyui.local)",
+      "Studio speech (runninghub)",
+    ]);
+    await userEvent.selectOptions(selector, workflowKey(SECOND_SPEECH_WORKFLOW));
+    await userEvent.selectOptions(screen.getByRole("combobox", { name: "Visual" }), "registered");
+    expect(screen.queryByRole("combobox", { name: "Visual workflow" })).toBeNull();
+
+    await userEvent.click(screen.getByRole("button", { name: "Create video" }));
+
+    await waitFor(() => expect(workbench.harness.start).toHaveBeenCalledTimes(1));
+    expect(workbench.harness.start.mock.calls[0]?.[1]).toMatchObject({
+      input: {
+        speech: {
+          mode: "workflow",
+          selection: {
+            model_id: "runninghub-workflows",
+            provider_id: "runninghub",
+            workflow_id: "voice-studio",
+          },
+        },
+        visual: {
+          model_id: "workflow-runtime",
+          provider_id: "comfyui.local",
+          workflow_id: "image-flux",
+        },
+      },
+    });
+    workbench.unmount();
+  });
+
+  it("marks unavailable workflow modes and never starts a missing exact selection", async () => {
+    const workbench = renderWorkbench(createApiHarness([{
+      ...SPEECH_WORKFLOW,
+      availability: "mapping-required",
+    }]));
+    await readyForm();
+    const speech = screen.getByRole("combobox", { name: "Speech" });
+    const visual = screen.getByRole("combobox", { name: "Visual" });
+    expect(screen.getByRole("option", { name: "Workflow unavailable" })).toHaveProperty(
+      "disabled",
+      true,
+    );
+    expect(screen.getByRole("option", { name: "Registered workflow unavailable" }))
+      .toHaveProperty("disabled", true);
+    fireEvent.change(speech, { target: { value: "workflow" } });
+    fireEvent.change(visual, { target: { value: "registered" } });
+    await userEvent.type(screen.getByRole("textbox", { name: "Script" }), "Unavailable workflow.");
+
+    await userEvent.click(screen.getByRole("button", { name: "Create video" }));
+
+    expect((await screen.findByRole("alert")).textContent).toBe(
+      "Selected workflow is unavailable",
+    );
+    expect(workbench.harness.start).not.toHaveBeenCalled();
+    workbench.unmount();
+  });
+
+  it("preserves an exact workflow selection across catalog refresh and falls back in catalog order", async () => {
+    const harness = createApiHarness();
+    harness.workflowCatalog.mockReset()
+      .mockResolvedValueOnce([SPEECH_WORKFLOW, SECOND_SPEECH_WORKFLOW, VISUAL_WORKFLOW])
+      .mockResolvedValueOnce([VISUAL_WORKFLOW, SECOND_SPEECH_WORKFLOW, SPEECH_WORKFLOW])
+      .mockResolvedValueOnce([SPEECH_WORKFLOW, VISUAL_WORKFLOW]);
+    const workbench = renderWorkbench(harness);
+    await readyForm();
+    await userEvent.selectOptions(screen.getByRole("combobox", { name: "Speech" }), "workflow");
+    const selector = await screen.findByRole("combobox", { name: "Speech workflow" });
+    await userEvent.selectOptions(selector, workflowKey(SECOND_SPEECH_WORKFLOW));
+    await userEvent.type(screen.getByRole("textbox", { name: "Script" }), "Stable exact selection.");
+    await userEvent.click(screen.getByRole("button", { name: "Create video" }));
+    await waitFor(() => expect(harness.start).toHaveBeenCalledTimes(1));
+
+    emit(harness, {
+      action: "Pipeline completed",
+      event_type: "completed",
+      output: { warnings: [] },
+      progress: 1,
+    });
+    await waitFor(() => expect(harness.workflowCatalog).toHaveBeenCalledTimes(2));
+    expect(screen.getByRole("combobox", { name: "Speech workflow" })).toHaveProperty(
+      "value",
+      workflowKey(SECOND_SPEECH_WORKFLOW),
+    );
+
+    await waitFor(() =>
+      expect(screen.getByRole("button", { name: "Create video" })).not.toHaveProperty(
+        "disabled",
+        true,
+      ),
+    );
+    await userEvent.click(screen.getByRole("button", { name: "Create video" }));
+    await waitFor(() => expect(harness.start).toHaveBeenCalledTimes(2));
+    emit(harness, {
+      action: "Pipeline completed",
+      event_type: "completed",
+      output: { warnings: [] },
+      progress: 1,
+    });
+    await waitFor(() => expect(harness.workflowCatalog).toHaveBeenCalledTimes(3));
+    expect(screen.queryByRole("combobox", { name: "Speech workflow" })).toBeNull();
+    workbench.unmount();
+  });
+
+  it("contains no invented legacy workflow tuple", () => {
+    expect(quickCreateSource).not.toContain("voice-reviewed");
+    expect(quickCreateSource).not.toContain("workflow.speech.reviewed");
+    expect(quickCreateSource).not.toContain("image-reviewed");
+    expect(quickCreateSource).not.toContain("workflow.image.reviewed");
   });
 
   it("keeps validation stable and never starts blank input", async () => {

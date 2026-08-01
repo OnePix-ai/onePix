@@ -1861,20 +1861,26 @@ describe("Utility workflow provider composition", () => {
     });
 
     await host.applyStartupSnapshot(snapshot(comfyProfile()));
+    const activeCatalog = host.listWorkflowCatalog();
+    expect(activeCatalog).toEqual([{
+      availability: "ready",
+      descriptor: bundle.descriptor,
+    }]);
+    expect(Object.isFrozen(activeCatalog)).toBe(true);
+    expect(Object.isFrozen(activeCatalog[0])).toBe(true);
     const retained = host.retainCurrent();
     expect(retained.workflow_catalog.map(({ workflow_id }) => workflow_id)).toContain("image-flux");
-    const port = retained.resolveWorkflow({
-      model_id: "workflow-runtime",
-      provider_id: "comfyui.local",
-      workflow_id: "image-flux",
-    }, "image-flux");
+    const selected = activeCatalog[0]!.descriptor;
+    const exactSelection = {
+      model_id: selected.model_id,
+      provider_id: selected.provider_id,
+      workflow_id: selected.workflow_id,
+    };
+    const port = retained.resolveWorkflow(exactSelection, selected.workflow_id);
 
     await host.applyStartupSnapshot(emptySnapshot());
-    expect(() => retained.resolveWorkflow({
-      model_id: "workflow-runtime",
-      provider_id: "comfyui.local",
-      workflow_id: "image-flux",
-    }, "image-flux")).not.toThrow();
+    expect(host.listWorkflowCatalog()).toEqual([]);
+    expect(() => retained.resolveWorkflow(exactSelection, selected.workflow_id)).not.toThrow();
     expect(port).toBeDefined();
     retained.release();
     host.dispose();
