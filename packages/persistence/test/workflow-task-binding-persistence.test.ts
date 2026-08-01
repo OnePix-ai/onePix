@@ -95,7 +95,7 @@ describe("FsWorkflowTaskBindingPersistence", () => {
     const document = JSON.parse(
       await readFile(join(tasksRoot, BINDINGS_FILE), "utf8"),
     ) as { bindings: unknown[]; schema_version: number };
-    expect(document.schema_version).toBe(1);
+    expect(document.schema_version).toBe(2);
     expect(document.bindings).toHaveLength(1);
     expect(JSON.stringify(document)).not.toMatch(
       /api.?key|authorization|credential|provider-secret/iu,
@@ -118,7 +118,7 @@ describe("FsWorkflowTaskBindingPersistence", () => {
     const path = join(tasksRoot, BINDINGS_FILE);
     const valid = JSON.parse(await readFile(path, "utf8")) as {
       bindings: Array<{ binding: Record<string, unknown>; identity_key: string }>;
-      schema_version: 1;
+      schema_version: 2;
     };
     const record = valid.bindings[0]!;
     const invalidDocuments: readonly unknown[] = [
@@ -191,5 +191,20 @@ describe("FsWorkflowTaskBindingPersistence", () => {
 
     expect(results.filter(({ status }) => status === "fulfilled")).toHaveLength(1);
     expect(results.filter(({ status }) => status === "rejected")).toHaveLength(1);
+  });
+
+  it("migrates a legacy binding document when terminal cleanup removes its task", async () => {
+    const path = join(tasksRoot, BINDINGS_FILE);
+    await writeFile(path, `${JSON.stringify({
+      bindings: [{ binding, identity_key: identityKey }],
+      schema_version: 1,
+    })}\n`, "utf8");
+
+    await store(tasksRoot).completeTask(binding.task_id);
+
+    expect(JSON.parse(await readFile(path, "utf8"))).toEqual({
+      bindings: [],
+      schema_version: 2,
+    });
   });
 });

@@ -11,7 +11,13 @@ import {
   type TaskId,
   type TaskRunV1,
 } from "@onepix/domain";
-import { createProviderConfigSnapshot } from "@onepix/provider-adapters";
+import { ProviderOperationError } from "@onepix/model-ports";
+import {
+  createProviderConfigSnapshot,
+  WorkflowTaskBindingStore,
+  type WorkflowTaskBinding,
+  type WorkflowTaskOwnership,
+} from "@onepix/provider-adapters";
 import type {
   ProviderConfigSnapshot,
   ProviderProfileId,
@@ -1227,6 +1233,7 @@ describe("UtilityPipelineExecutionAdapter", () => {
         },
       }),
       providerTasks: {
+        bindings: new WorkflowTaskBindingStore(),
         providers: {
           restore: async () => {
             throw new TypeError("Unexpected restore");
@@ -1399,6 +1406,104 @@ describe("UtilityPipelineExecutionAdapter", () => {
       expect(lifecycle.at(-1)).toBe("remove");
     }
   });
+
+  it("keeps bindings while Runner retry work is active and removes only the exhausted task", async () => {
+    const lifecycle: string[] = [];
+    const bindings = new WorkflowTaskBindingStore();
+    const failed = providerTaskBinding("task_provider_retry_exhausted", "shared-remote");
+    const concurrent = {
+      ...providerTaskBinding("task_provider_concurrent", "shared-remote"),
+      adapter: { id: "runninghub", version: "1.0.0" },
+    } as const;
+    await bindings.bind(failed);
+    await bindings.bind(concurrent);
+    let rejectRunner!: (error: unknown) => void;
+    let runnerStarted!: () => void;
+    const started = new Promise<void>((resolve) => { runnerStarted = resolve; });
+    const adapter = providerExecutionAdapter({
+      bindings,
+      execute: () => new Promise((_resolve, reject) => {
+        rejectRunner = reject;
+        runnerStarted();
+      }),
+      lifecycle,
+    });
+
+    const pending = adapter.start(
+      failed.task_id,
+      STANDARD_REQUEST,
+      { onEvent: async () => undefined },
+    );
+    await started;
+    await expect(bindings.require(providerTaskOwnership(failed))).resolves.toEqual(failed);
+    await expect(bindings.require(providerTaskOwnership(concurrent))).resolves.toEqual(concurrent);
+
+    rejectRunner(new Error("retry budget exhausted"));
+    await expect(pending).resolves.toMatchObject({ status: "failed" });
+    await expect(bindings.require(providerTaskOwnership(failed)))
+      .rejects.toBeInstanceOf(ProviderOperationError);
+    await expect(bindings.require(providerTaskOwnership(concurrent))).resolves.toEqual(concurrent);
+  });
+
+  it("removes only the cancelled task binding after cancellation becomes terminal", async () => {
+    const lifecycle: string[] = [];
+    const bindings = new WorkflowTaskBindingStore();
+    const cancelled = providerTaskBinding("task_provider_cancel_terminal", "shared-cancel");
+    const concurrent = {
+      ...providerTaskBinding("task_provider_cancel_concurrent", "shared-cancel"),
+      adapter: { id: "runninghub", version: "1.0.0" },
+    } as const;
+    await bindings.bind(cancelled);
+    await bindings.bind(concurrent);
+    let finishSave!: () => void;
+    const saveBlocked = new Promise<void>((resolve) => { finishSave = resolve; });
+    const adapter = providerExecutionAdapter({
+      bindings,
+      lifecycle,
+      save: async () => { await saveBlocked; },
+    });
+
+    const pending = adapter.start(
+      cancelled.task_id,
+      STANDARD_REQUEST,
+      { onEvent: async () => undefined },
+    );
+    await Promise.resolve();
+    await adapter.cancel(cancelled.task_id);
+    await expect(bindings.require(providerTaskOwnership(cancelled))).resolves.toEqual(cancelled);
+    finishSave();
+
+    await expect(pending).resolves.toMatchObject({ status: "cancelled" });
+    await expect(bindings.require(providerTaskOwnership(cancelled)))
+      .rejects.toBeInstanceOf(ProviderOperationError);
+    await expect(bindings.require(providerTaskOwnership(concurrent))).resolves.toEqual(concurrent);
+  });
+
+  it.each([
+    ["timeout", "PROVIDER_TRANSIENT"],
+    ["rate-limit", "PROVIDER_RATE_LIMITED"],
+    ["upstream", "PROVIDER_TRANSIENT"],
+  ] as const)("removes bindings after exhausted %s failure", async (label, code) => {
+    const taskId = `task_provider_terminal_${label.replace("-", "_")}`;
+    const binding = providerTaskBinding(taskId, `remote-${label}`);
+    const bindings = new WorkflowTaskBindingStore();
+    await bindings.bind(binding);
+    const adapter = providerExecutionAdapter({
+      bindings,
+      execute: async () => {
+        throw { code, message: "Provider retry budget exhausted", retryable: true };
+      },
+      lifecycle: [],
+    });
+
+    await expect(adapter.start(
+      binding.task_id,
+      STANDARD_REQUEST,
+      { onEvent: async () => undefined },
+    )).resolves.toMatchObject({ error: { code }, status: "failed" });
+    await expect(bindings.require(providerTaskOwnership(binding)))
+      .rejects.toBeInstanceOf(ProviderOperationError);
+  });
 });
 
 function providerTaskSnapshot(revision: number): ProviderConfigSnapshot {
@@ -1408,6 +1513,30 @@ function providerTaskSnapshot(revision: number): ProviderConfigSnapshot {
     revision,
     schema_version: 2,
   });
+}
+
+function providerTaskBinding(
+  taskId: string,
+  externalTaskRef: string,
+): WorkflowTaskBinding {
+  return {
+    adapter: { id: "comfyui", version: "1.0.0" },
+    external_task_ref: externalTaskRef,
+    snapshot_id: providerTaskSnapshot(14).snapshot_id,
+    submitted_at: "2026-08-01T00:00:00.000Z",
+    task_id: taskId,
+    workflow_digest: "a".repeat(64),
+  } as WorkflowTaskBinding;
+}
+
+function providerTaskOwnership(binding: WorkflowTaskBinding): WorkflowTaskOwnership {
+  return {
+    adapter: binding.adapter,
+    external_task_ref: binding.external_task_ref,
+    snapshot_id: binding.snapshot_id,
+    task_id: binding.task_id,
+    workflow_digest: binding.workflow_digest,
+  };
 }
 
 function providerTaskLease(
@@ -1443,6 +1572,8 @@ function providerTaskLease(
 }
 
 function providerExecutionAdapter(options: {
+  readonly bindings?: WorkflowTaskBindingStore;
+  readonly execute?: () => Promise<{ readonly output: null }>;
   readonly failureAt?: "factory" | "runner" | "save";
   readonly lease?: ProviderRegistryLease;
   readonly lifecycle: string[];
@@ -1466,6 +1597,7 @@ function providerExecutionAdapter(options: {
     createRunner: () => ({
       run: async () => {
         options.lifecycle.push(`run:${taskSnapshotId}`);
+        if (options.execute !== undefined) return options.execute();
         if (options.failureAt === "runner") {
           throw new Error("raw Runner failure");
         }
@@ -1477,6 +1609,7 @@ function providerExecutionAdapter(options: {
       },
     }),
     providerTasks: {
+      bindings: options.bindings ?? new WorkflowTaskBindingStore(),
       providers: {
         restore: options.restore ?? (async () => lease),
         retainCurrent: () => {

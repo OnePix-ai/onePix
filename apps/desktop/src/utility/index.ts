@@ -373,6 +373,7 @@ const execution = new UtilityPipelineExecutionAdapter({
   providerTasks: fixtureCapabilities
     ? undefined
     : {
+        bindings: workflowBindings,
         providers: providerHost,
         snapshots: providerSnapshotStore,
         standardTaskServices: standard.taskServices,

@@ -32,11 +32,17 @@ import type {
   ComfyUiTransportPort,
   WorkflowResultMaterializer,
 } from "@onepix/provider-adapters";
+import {
+  ProviderEndpointPolicy,
+  ProviderHttpTransport,
+} from "@onepix/provider-adapters/node";
 
 import { UtilityProviderHost } from "../src/utility/provider/host.js";
 import type { UtilityWorkflowCatalog } from "../src/utility/provider/workflow-catalog.js";
 import { ProviderConfigurationCoordinator } from
   "../src/main/provider-configuration-coordinator.js";
+import { withProviderHttpTransportRequestExecutor } from
+  "../../../packages/provider-adapters/src/internal/provider-http-transport-test-seam.js";
 
 const repositoryRoot = new URL("../../..", import.meta.url).pathname;
 const resourcesRoot = join(repositoryRoot, "resources");
@@ -474,6 +480,169 @@ describe("Utility workflow provider composition", () => {
     const catalog = await loadUtilityWorkflowCatalog({ resourcesRoot, userDataRoot });
 
     expect(catalog.runningHubMappings).toEqual([fixture.mapping]);
+  });
+
+  it("restores a task-owned RunningHub mapping after a fresh host activates a newer digest", async () => {
+    const profile = runningHubProfile();
+    const fixture = await runningHubFixture("image-flux", profile);
+    const provisional = runningHubWorkflowBundleSchema.parse({
+      ...fixture.mapping,
+      descriptor: { ...fixture.mapping.descriptor, digest: "0".repeat(64) },
+      outputs: fixture.mapping.outputs.map((output, index) => index === 0
+        ? { ...output, output: `${output.output}-v2` }
+        : output),
+    });
+    const newerMapping = runningHubWorkflowBundleSchema.parse({
+      ...provisional,
+      descriptor: {
+        ...provisional.descriptor,
+        digest: runningHubMappingDigest(provisional),
+      },
+    });
+    expect(newerMapping.descriptor.digest).not.toBe(fixture.mapping.descriptor.digest);
+
+    let document: unknown;
+    const persistence = {
+      async load(): Promise<unknown> {
+        return structuredClone(document);
+      },
+      async update(transform: (current: unknown) => unknown): Promise<void> {
+        document = structuredClone(transform(structuredClone(document)));
+      },
+    };
+    const paths: string[] = [];
+    const requestExecutor = async (url: string | URL) => {
+      const path = new URL(String(url)).pathname;
+      paths.push(path);
+      const body = path === "/task/openapi/create"
+        ? { code: 0, data: { taskId: "123456789" }, msg: "success" }
+        : {
+            code: 0,
+            data: [{ fileType: "png", fileUrl: "https://media.example.test/output.png" }],
+            msg: "success",
+          };
+      return {
+        body: (async function* () {
+          yield new TextEncoder().encode(JSON.stringify(body));
+        })(),
+        headers: {},
+        statusCode: 200,
+      } as never;
+    };
+    const executionCredentialResolver: CredentialResolverPort = {
+      async resolve() {
+        return {
+          async use(consumer) {
+            const secret = new TextEncoder().encode("fixture-secret");
+            try {
+              return await consumer(secret);
+            } finally {
+              secret.fill(0);
+            }
+          },
+        };
+      },
+    };
+    const createHost = (
+      bindings: WorkflowTaskBindingStore,
+      mapping: RunningHubWorkflowBundle,
+    ) => new UtilityProviderHost({
+      clock: new Clock(),
+      createHttpTransport: () => new ProviderHttpTransport(
+        withProviderHttpTransportRequestExecutor({
+          credentialResolver: executionCredentialResolver,
+          endpointPolicy: new ProviderEndpointPolicy({
+            lookup: async () => [{ address: "93.184.216.34", family: 4 }],
+          }),
+        }, requestExecutor as never),
+      ),
+      credentialResolver: executionCredentialResolver,
+      ids: {
+        preparedProviderRegistryId: () =>
+          "provider_prepared_01j00000000000000000000000",
+      },
+      workflows: {
+        bindings,
+        catalog: {
+          comfyUiBundles: [],
+          entries: [{ availability: "ready", descriptor: mapping.descriptor }],
+          runningHubMappings: [mapping],
+          runningHubSources: [fixture.source],
+        },
+        clientId: () => "client_01j00000000000000000000000",
+        createComfyUiRuntime() {
+          throw new Error("ComfyUI runtime must not be created for RunningHub");
+        },
+        resources: {
+          async resolve() {
+            return {
+              content_type: "image/png",
+              filename: "input.png",
+              size: 3,
+              stream: (async function* () { yield new Uint8Array([1, 2, 3]); })(),
+            };
+          },
+        },
+        runningHubMaterializer: {
+          async materialize(input) {
+            return generationArtifactRefSchema.parse({
+              digest: "d".repeat(64),
+              id: "art_01j00000000000000000000000",
+              kind: input.kind,
+              schema_version: 1,
+              task_id: input.task_id,
+            });
+          },
+        },
+      },
+    });
+    const providerSnapshot = snapshot(profile);
+    const selection = {
+      model_id: "workflow-runtime",
+      provider_id: "runninghub",
+      workflow_id: "image-flux",
+    } as const;
+    const parameters = Object.fromEntries(fixture.mapping.inputs
+      .filter(({ source }) => source === "parameter")
+      .map(({ parameter }) => [parameter, parameter === "seed" ? 42 : "fixture"]));
+    const hostA = createHost(new WorkflowTaskBindingStore(persistence), fixture.mapping);
+    await hostA.applyStartupSnapshot(providerSnapshot);
+    const leaseA = hostA.retainCurrent();
+    const workflowA = leaseA.resolveWorkflow(selection, "image-flux");
+    const submission = await workflowA.submit({
+      artifacts: [],
+      correlation_id: "correlation_01j00000000000000000000000",
+      parameters,
+      resources: [],
+      selection,
+      task_id: taskId,
+    }, new AbortController().signal);
+    leaseA.release();
+
+    const hostB = createHost(new WorkflowTaskBindingStore(persistence), newerMapping);
+    await hostB.applyStartupSnapshot(providerSnapshot);
+    const current = hostB.retainCurrent();
+    expect(current.workflow_catalog[0]?.digest).toBe(newerMapping.descriptor.digest);
+    current.release();
+
+    const restored = await hostB.restore(providerSnapshot, taskId);
+    expect(restored.workflow_catalog[0]?.digest).toBe(fixture.mapping.descriptor.digest);
+    const workflowRestored = restored.resolveWorkflow(selection, "image-flux");
+    await expect(workflowRestored.collect({
+      correlation_id: "correlation_01j00000000000000000000001",
+      external_task_ref: submission.external_task_ref,
+      task_id: taskId,
+    }, new AbortController().signal)).resolves.toMatchObject({
+      artifacts: [expect.objectContaining({ task_id: taskId })],
+      external_task_ref: "123456789",
+      task_id: taskId,
+    });
+    restored.release();
+
+    expect(paths.filter((path) => path === "/task/openapi/create")).toHaveLength(1);
+    expect(paths.filter((path) => path === "/task/openapi/outputs")).toHaveLength(1);
+    hostA.dispose();
+    hostB.dispose();
   });
 
   it("rejects activation when any present mapping has a stale provider digest", async () => {

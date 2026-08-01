@@ -998,6 +998,19 @@ describe("RunningHub workflow execution", () => {
       submitRequest({ resources: [] }),
       new AbortController().signal,
     );
+    expect(value).toMatchObject({
+      bindings: [{
+        binding: { workflow_digest: bundle.descriptor.digest },
+        recovery: {
+          kind: "runninghub",
+          mapping: { descriptor: { digest: bundle.descriptor.digest } },
+        },
+      }],
+      schema_version: 2,
+    });
+    expect(JSON.stringify(value)).not.toMatch(
+      /api.?key|authorization|credential_ref|secret/iu,
+    );
     const resumed = await adapterFor(http, {
       bindings: new WorkflowTaskBindingStore(persistence),
       bundle,

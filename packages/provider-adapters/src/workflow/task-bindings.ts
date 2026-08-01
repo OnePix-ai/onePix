@@ -8,12 +8,18 @@ import {
 import { z } from "zod";
 
 import { createProviderFailure } from "../core/failure.js";
+import { runningHubMappingDigest } from "../runninghub/mapping.js";
+import {
+  runningHubWorkflowBundleSchema,
+  type RunningHubWorkflowBundle,
+} from "../runninghub/schemas.js";
 import type { WorkflowTaskBinding } from "./contracts.js";
 
 const CORE_ADAPTER = { id: "provider-core", version: "1.0.0" } as const;
 const CORRELATION_ID = "correlation_01j00000000000000000000000";
 const MAX_BINDINGS = 4_096;
-const SCHEMA_VERSION = 1 as const;
+const LEGACY_SCHEMA_VERSION = 1 as const;
+const SCHEMA_VERSION = 2 as const;
 
 export interface WorkflowTaskIdentity {
   readonly adapter: WorkflowTaskBinding["adapter"];
@@ -31,6 +37,11 @@ export interface WorkflowTaskBindingPersistence {
   update(transform: (current: unknown | undefined) => unknown): Promise<void>;
 }
 
+export interface RunningHubTaskRecovery {
+  readonly kind: "runninghub";
+  readonly mapping: RunningHubWorkflowBundle;
+}
+
 interface BindingDocument {
   readonly bindings: readonly BindingRecord[];
   readonly schema_version: typeof SCHEMA_VERSION;
@@ -39,6 +50,7 @@ interface BindingDocument {
 interface BindingRecord {
   readonly binding: WorkflowTaskBinding;
   readonly identity_key: string;
+  readonly recovery?: RunningHubTaskRecovery;
 }
 
 const workflowTaskBindingSchema = z.object({
@@ -51,9 +63,23 @@ const workflowTaskBindingSchema = z.object({
   workflow_digest: z.string().regex(/^[a-f0-9]{64}$/u),
 }).strict();
 
-const bindingRecordSchema = z.object({
+const legacyBindingRecordSchema = z.object({
   binding: workflowTaskBindingSchema,
   identity_key: z.string().min(1).max(1_024),
+}).strict();
+
+const runningHubTaskRecoverySchema = z.object({
+  kind: z.literal("runninghub"),
+  mapping: runningHubWorkflowBundleSchema,
+}).strict();
+
+const bindingRecordSchema = legacyBindingRecordSchema.extend({
+  recovery: runningHubTaskRecoverySchema.optional(),
+}).strict();
+
+const legacyBindingDocumentSchema = z.object({
+  bindings: z.array(legacyBindingRecordSchema).max(MAX_BINDINGS),
+  schema_version: z.literal(LEGACY_SCHEMA_VERSION),
 }).strict();
 
 const bindingDocumentSchema = z.object({
@@ -68,8 +94,12 @@ export class WorkflowTaskBindingStore {
     this.#persistence = persistence;
   }
 
-  async bind(binding: WorkflowTaskBinding): Promise<void> {
+  async bind(
+    binding: WorkflowTaskBinding,
+    recovery?: RunningHubTaskRecovery,
+  ): Promise<void> {
     const snapshot = snapshotBinding(binding);
+    const recoverySnapshot = snapshotRecovery(snapshot, recovery);
     const identityKey = workflowTaskIdentityKey(snapshot);
     await this.#persistence.update((current) => {
       const document = parseDocument(current);
@@ -78,7 +108,11 @@ export class WorkflowTaskBindingStore {
       }
       return snapshotDocument([
         ...document.bindings,
-        { binding: snapshot, identity_key: identityKey },
+        {
+          binding: snapshot,
+          identity_key: identityKey,
+          ...(recoverySnapshot === undefined ? {} : { recovery: recoverySnapshot }),
+        },
       ]);
     });
   }
@@ -99,6 +133,52 @@ export class WorkflowTaskBindingStore {
     });
     if (completed === undefined) throw invalidBinding();
     return completed;
+  }
+
+  async completeTask(taskIdValue: string): Promise<void> {
+    const taskId = generationTaskIdSchema.safeParse(taskIdValue);
+    if (!taskId.success) throw invalidBinding();
+    await this.#persistence.update((current) => {
+      const document = parseDocument(current);
+      return snapshotDocument(
+        document.bindings.filter(({ binding }) => binding.task_id !== taskId.data),
+      );
+    });
+  }
+
+  async runningHubMappingsForTask(
+    taskIdValue: string,
+    snapshotIdValue: string,
+  ): Promise<readonly RunningHubWorkflowBundle[]> {
+    const taskId = generationTaskIdSchema.safeParse(taskIdValue);
+    const snapshotId = providerSnapshotIdSchema.safeParse(snapshotIdValue);
+    if (!taskId.success || !snapshotId.success) throw invalidBinding();
+    const taskRecords = parseDocument(await this.#persistence.load()).bindings.filter(
+      ({ binding }) =>
+        binding.task_id === taskId.data && binding.adapter.id === "runninghub",
+    );
+    if (taskRecords.some(({ binding, recovery }) =>
+      binding.snapshot_id !== snapshotId.data || recovery === undefined
+    )) {
+      throw invalidBinding();
+    }
+    const mappings = new Map<string, RunningHubWorkflowBundle>();
+    for (const record of taskRecords) {
+      const recovery = record.recovery;
+      if (recovery === undefined) throw invalidBinding();
+      const workflowId = recovery.mapping.descriptor.workflow_id;
+      const existing = mappings.get(workflowId);
+      if (
+        existing !== undefined &&
+        existing.descriptor.digest !== recovery.mapping.descriptor.digest
+      ) {
+        throw invalidBinding();
+      }
+      mappings.set(workflowId, recovery.mapping);
+    }
+    return Object.freeze([...mappings.values()].sort((left, right) =>
+      left.descriptor.workflow_id.localeCompare(right.descriptor.workflow_id)
+    ));
   }
 
   #owned(
@@ -165,20 +245,55 @@ function snapshotBinding(binding: unknown): WorkflowTaskBinding {
   });
 }
 
+function snapshotRecovery(
+  binding: WorkflowTaskBinding,
+  recovery: unknown,
+): RunningHubTaskRecovery | undefined {
+  if (recovery === undefined) return undefined;
+  const parsed = runningHubTaskRecoverySchema.safeParse(recovery);
+  if (
+    !parsed.success ||
+    binding.adapter.id !== "runninghub" ||
+    binding.adapter.version !== "1.0.0" ||
+    parsed.data.mapping.descriptor.adapter.id !== binding.adapter.id ||
+    parsed.data.mapping.descriptor.adapter.version !== binding.adapter.version ||
+    parsed.data.mapping.descriptor.digest !== binding.workflow_digest ||
+    runningHubMappingDigest(parsed.data.mapping) !== binding.workflow_digest
+  ) {
+    throw invalidBinding();
+  }
+  return freezeValue(parsed.data) as RunningHubTaskRecovery;
+}
+
 function parseDocument(value: unknown | undefined): BindingDocument {
   if (value === undefined) return snapshotDocument([]);
-  const parsed = bindingDocumentSchema.safeParse(value);
-  if (!parsed.success) throw invalidBinding();
+  const current = bindingDocumentSchema.safeParse(value);
+  let parsedBindings;
+  if (current.success) {
+    parsedBindings = current.data.bindings;
+  } else {
+    const legacy = legacyBindingDocumentSchema.safeParse(value);
+    if (!legacy.success) throw invalidBinding();
+    parsedBindings = legacy.data.bindings;
+  }
   const records: BindingRecord[] = [];
   const keys = new Set<string>();
-  for (const record of parsed.data.bindings) {
+  for (const record of parsedBindings) {
     const binding = snapshotBinding(record.binding);
     const identityKey = workflowTaskIdentityKey(binding);
     if (record.identity_key !== identityKey || keys.has(identityKey)) {
       throw invalidBinding();
     }
     keys.add(identityKey);
-    records.push(Object.freeze({ binding, identity_key: identityKey }));
+    const recovery = snapshotRecovery(
+      binding,
+      "recovery" in record ? record.recovery : undefined,
+    );
+    records.push(Object.freeze({
+      binding,
+      identity_key: identityKey,
+      ...(recovery === undefined ? {} : { recovery }),
+    }));
   }
   return snapshotDocument(records);
 }
@@ -220,4 +335,14 @@ function invalidBinding(): ProviderOperationError {
     provider_id: "provider-core",
     retryable: false,
   }));
+}
+
+function freezeValue(value: unknown): unknown {
+  if (Array.isArray(value)) return Object.freeze(value.map(freezeValue));
+  if (value !== null && typeof value === "object") {
+    return Object.freeze(Object.fromEntries(
+      Object.entries(value).map(([key, nested]) => [key, freezeValue(nested)]),
+    ));
+  }
+  return value;
 }

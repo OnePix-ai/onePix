@@ -117,4 +117,44 @@ describe("workflow runtime primitives", () => {
       task_id: "task_01j00000000000000000000001",
     })).rejects.toBeInstanceOf(ProviderOperationError);
   });
+
+  it("completes every exact identity owned by one terminal task and keeps concurrent owners", async () => {
+    const bindings = new WorkflowTaskBindingStore();
+    const sameTaskOtherWorkflow = {
+      ...binding,
+      external_task_ref: "remote-2",
+      workflow_digest: "c".repeat(64),
+    } as const;
+    const concurrent = {
+      ...binding,
+      adapter: { id: "runninghub", version: "1.0.0" },
+      task_id: "task_01j00000000000000000000001",
+    } as const;
+    await bindings.bind(binding);
+    await bindings.bind(sameTaskOtherWorkflow);
+    await bindings.bind(concurrent);
+
+    await bindings.completeTask(binding.task_id);
+
+    await expect(bindings.require(ownership(binding)))
+      .rejects.toBeInstanceOf(ProviderOperationError);
+    await expect(bindings.require(ownership(sameTaskOtherWorkflow)))
+      .rejects.toBeInstanceOf(ProviderOperationError);
+    await expect(bindings.require(ownership(concurrent))).resolves.toEqual(concurrent);
+  });
+
+  it("reuses bounded binding capacity across repeated terminal tasks", async () => {
+    const bindings = new WorkflowTaskBindingStore();
+    for (let index = 0; index < 4_097; index += 1) {
+      const terminal = {
+        ...binding,
+        external_task_ref: `remote-${index}`,
+        task_id: `task_${index.toString(36).padStart(26, "0")}`,
+      } as const;
+      await bindings.bind(terminal);
+      await bindings.completeTask(terminal.task_id);
+    }
+
+    await expect(bindings.bind(binding)).resolves.toBeUndefined();
+  });
 });

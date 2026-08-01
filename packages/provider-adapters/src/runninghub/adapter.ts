@@ -165,14 +165,17 @@ export class RunningHubWorkflowAdapter implements WorkflowExecutionPort {
           });
           const terminal = this.#tasks.register(ownership);
           try {
-            await this.#dependencies.bindings.bind({
-              adapter: ADAPTER,
-              external_task_ref: externalTaskRef,
-              snapshot_id: this.#dependencies.snapshot_id,
-              submitted_at: submittedAt,
-              task_id: request.task_id,
-              workflow_digest: this.#bundle.descriptor.digest,
-            });
+            await this.#dependencies.bindings.bind(
+              {
+                adapter: ADAPTER,
+                external_task_ref: externalTaskRef,
+                snapshot_id: this.#dependencies.snapshot_id,
+                submitted_at: submittedAt,
+                task_id: request.task_id,
+                workflow_digest: this.#bundle.descriptor.digest,
+              },
+              { kind: "runninghub", mapping: this.#bundle },
+            );
           } catch {
             this.#tasks.abandon(ownership);
             throw this.#failure("SUBMISSION_UNKNOWN", request.correlation_id, "submit", false);

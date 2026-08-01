@@ -42,6 +42,7 @@ import {
   createProviderConfigSnapshot,
   createProviderFailure,
   verifyProviderConfigSnapshot,
+  WorkflowTaskBindingStore,
   type ProviderSemaphoreClock,
 } from "@onepix/provider-adapters";
 import {
@@ -826,6 +827,7 @@ async function createHarness(
       };
     },
     providerTasks: {
+      bindings: new WorkflowTaskBindingStore(),
       providers: host,
       snapshots: snapshotStore,
       standardTaskServices: assembly.taskServices,

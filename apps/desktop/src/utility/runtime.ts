@@ -116,9 +116,15 @@ export interface UtilityPipelineExecutionDependencies {
 }
 
 export interface UtilityProviderTaskExecutionDependencies {
+  readonly bindings: {
+    completeTask(taskId: TaskId): Promise<void>;
+  };
   readonly providers: {
     retainCurrent(): ProviderRegistryLease;
-    restore(snapshot: ProviderConfigSnapshot): Promise<ProviderRegistryLease>;
+    restore(
+      snapshot: ProviderConfigSnapshot,
+      taskId: TaskId,
+    ): Promise<ProviderRegistryLease>;
   };
   readonly snapshots: {
     loadForTask(taskId: TaskId): Promise<ProviderConfigSnapshot | undefined>;
@@ -251,7 +257,7 @@ export class UtilityPipelineExecutionAdapter implements PipelineExecutionPort {
           const snapshot = await providerTasks.snapshots.loadForTask(taskId);
           throwIfExecutionCancelled(controller.signal);
           if (snapshot === undefined) throw pipelineFailure;
-          lease = await providerTasks.providers.restore(snapshot);
+          lease = await providerTasks.providers.restore(snapshot, taskId);
         } else {
           lease = providerTasks.providers.retainCurrent();
           throwIfExecutionCancelled(controller.signal);
@@ -308,6 +314,7 @@ export class UtilityPipelineExecutionAdapter implements PipelineExecutionPort {
       } finally {
         try {
           if (providerTasks !== undefined && terminal) {
+            await providerTasks.bindings.completeTask(taskId);
             await providerTasks.snapshots.removeForTask(taskId);
           }
         } finally {

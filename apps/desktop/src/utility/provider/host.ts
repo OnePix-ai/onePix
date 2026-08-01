@@ -29,8 +29,10 @@ import {
   ProviderConcurrencyRegistry,
   ProviderRegistryManager,
   runningHubProviderDigest,
+  runningHubSourceWorkflowDigest,
   refreshRunningHubWorkflow,
   verifyProviderConfigSnapshot,
+  type CompiledRunningHubWorkflowSource,
   type ComfyUiTransportPort,
   type ComfyUiWorkflowResultMaterializer,
   type OpenAiCompatibleRegistration,
@@ -304,16 +306,32 @@ export class UtilityProviderHost implements ProviderUtilityControl {
     return this.#manager.retainCurrent();
   }
 
-  async restore(snapshot: ProviderConfigSnapshot): Promise<ProviderRegistryLease> {
+  async restore(
+    snapshot: ProviderConfigSnapshot,
+    taskId?: string,
+  ): Promise<ProviderRegistryLease> {
     this.#assertAvailable();
     let candidate: RegistryBundle | undefined;
     try {
+      const recoveredMappings = taskId === undefined || this.#dependencies.workflows === undefined
+        ? Object.freeze([])
+        : await this.#dependencies.workflows.bindings.runningHubMappingsForTask(
+          taskId,
+          snapshot.snapshot_id,
+        );
+      const mappings = mergeRunningHubMappings(
+        this.#currentMappings,
+        recoveredMappings,
+      );
       candidate = buildRegistry(
         snapshot,
         this.#dependencies,
-        this.#currentMappings,
+        mappings,
       );
-      if (candidate.registry.snapshot_id === this.currentSnapshotId()) {
+      if (
+        recoveredMappings.length === 0 &&
+        candidate.registry.snapshot_id === this.currentSnapshotId()
+      ) {
         candidate.registry.retire();
         return this.#manager.retainCurrent();
       }
@@ -461,8 +479,11 @@ function buildRegistry(
       registration = createRunningHubRegistration(
         profile,
         mappings,
-        workflows.catalog.runningHubSources.filter(
-          (source) => workflowIds.has(source.workflow_id),
+        runningHubSourcesForMappings(
+          workflows.catalog.runningHubSources.filter(
+            (source) => workflowIds.has(source.workflow_id),
+          ),
+          mappings,
         ),
         {
           bindings: workflows.bindings,
@@ -483,6 +504,48 @@ function buildRegistry(
     snapshot,
   });
   return Object.freeze({ connectionTests, registry });
+}
+
+function mergeRunningHubMappings(
+  current: readonly RunningHubWorkflowBundle[],
+  recovered: readonly RunningHubWorkflowBundle[],
+): readonly RunningHubWorkflowBundle[] {
+  const mappings = new Map(
+    current.map((mapping) => [mapping.descriptor.workflow_id, mapping]),
+  );
+  for (const mapping of recovered) {
+    mappings.set(mapping.descriptor.workflow_id, mapping);
+  }
+  return Object.freeze([...mappings.values()].sort((left, right) =>
+    left.descriptor.workflow_id.localeCompare(right.descriptor.workflow_id)
+  ));
+}
+
+function runningHubSourcesForMappings(
+  current: readonly CompiledRunningHubWorkflowSource[],
+  mappings: readonly RunningHubWorkflowBundle[],
+): readonly CompiledRunningHubWorkflowSource[] {
+  return Object.freeze(mappings.map((mapping) => {
+    const source = current.find((candidate) =>
+      candidate.workflow_id === mapping.descriptor.workflow_id &&
+      candidate.source_sha256 === mapping.source_sha256 &&
+      runningHubSourceWorkflowDigest(candidate) === mapping.source_workflow_digest
+    );
+    if (source !== undefined) return source;
+    const recovered = Object.freeze({
+      kind: "runninghub-source" as const,
+      source: Object.freeze({
+        source: "runninghub" as const,
+        workflow_id: mapping.remote_workflow_ref,
+      }),
+      source_sha256: mapping.source_sha256,
+      workflow_id: mapping.descriptor.workflow_id,
+    });
+    if (runningHubSourceWorkflowDigest(recovered) !== mapping.source_workflow_digest) {
+      throw new TypeError("RunningHub workflow recovery mapping is invalid");
+    }
+    return recovered;
+  }));
 }
 
 function createHttpTransport(
