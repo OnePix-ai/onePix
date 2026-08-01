@@ -12,6 +12,7 @@ import {
   type ProviderConfigSnapshot,
   type ProviderProfileId,
   type ProviderSnapshotId,
+  type WorkflowCatalogEntry,
 } from "@onepix/model-ports";
 
 import {
@@ -296,6 +297,7 @@ extends PreparedProviderRegistry {
 }
 
 export interface ProviderUtilityControl {
+  listWorkflowCatalog(): Promise<readonly WorkflowCatalogEntry[]>;
   prepareSnapshot(
     snapshot: ProviderConfigSnapshot,
   ): Promise<PreparedProviderRegistry>;

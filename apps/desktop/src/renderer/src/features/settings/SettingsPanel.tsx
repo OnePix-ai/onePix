@@ -4,9 +4,13 @@ import { ProviderSettings } from "./ProviderSettings.js";
 
 interface SettingsPanelProps {
   api: Window["onePix"];
+  onWorkflowCatalogChanged(): void;
 }
 
-export function SettingsPanel({ api }: SettingsPanelProps): React.JSX.Element {
+export function SettingsPanel({
+  api,
+  onWorkflowCatalogChanged,
+}: SettingsPanelProps): React.JSX.Element {
   return (
     <section className="workbench-band settings-band" id="settings" aria-labelledby="settings-heading">
       <div className="band-content settings-content">
@@ -17,7 +21,10 @@ export function SettingsPanel({ api }: SettingsPanelProps): React.JSX.Element {
           </div>
           <Settings aria-hidden="true" className="section-icon" size={20} />
         </div>
-        <ProviderSettings api={api} />
+        <ProviderSettings
+          api={api}
+          onWorkflowCatalogChanged={onWorkflowCatalogChanged}
+        />
       </div>
     </section>
   );

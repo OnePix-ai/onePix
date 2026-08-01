@@ -1861,7 +1861,7 @@ describe("Utility workflow provider composition", () => {
     });
 
     await host.applyStartupSnapshot(snapshot(comfyProfile()));
-    const activeCatalog = host.listWorkflowCatalog();
+    const activeCatalog = await host.listWorkflowCatalog();
     expect(activeCatalog).toEqual([{
       availability: "ready",
       descriptor: bundle.descriptor,
@@ -1879,7 +1879,7 @@ describe("Utility workflow provider composition", () => {
     const port = retained.resolveWorkflow(exactSelection, selected.workflow_id);
 
     await host.applyStartupSnapshot(emptySnapshot());
-    expect(host.listWorkflowCatalog()).toEqual([]);
+    await expect(host.listWorkflowCatalog()).resolves.toEqual([]);
     expect(() => retained.resolveWorkflow(exactSelection, selected.workflow_id)).not.toThrow();
     expect(port).toBeDefined();
     retained.release();

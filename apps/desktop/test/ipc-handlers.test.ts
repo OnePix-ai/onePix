@@ -1,16 +1,30 @@
+import { mkdtemp, rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+
 import {
   ipcChannels,
   ipcContract,
   utilityCommandSchema,
   type UtilityCommand,
+  type UtilityEvent,
 } from "@onepix/contracts";
 import { playbackRefSchema, resourceRefSchema } from "@onepix/domain";
 import type {
+  CredentialLease,
+  CredentialResolverPort,
   ProviderConfigSnapshot,
   ProviderProfileDraft,
   ProviderSnapshotId,
   SafeProviderProfile,
+  WorkflowDescriptor,
 } from "@onepix/model-ports";
+import {
+  createProviderConfigSnapshot,
+  WorkflowTaskBindingStore,
+  type ComfyUiTransportPort,
+  type ProviderSemaphoreClock,
+} from "@onepix/provider-adapters";
 import { describe, expect, it, vi } from "vitest";
 
 import {
@@ -23,6 +37,22 @@ import {
 } from "../src/main/ipc-handlers.js";
 import { ProviderConfigurationCoordinator } from
   "../src/main/provider-configuration-coordinator.js";
+import {
+  ProviderUtilityClient,
+  type ProviderUtilityClientSupervisor,
+} from "../src/main/provider-utility-client.js";
+import {
+  createOnePixApi,
+  type IpcRendererPort,
+} from "../src/preload/api.js";
+import {
+  UtilityProviderHost,
+  loadUtilityWorkflowCatalog,
+} from "../src/utility/provider/index.js";
+import {
+  createUtilityRuntime,
+  type UtilityPort,
+} from "../src/utility/runtime.js";
 import type { CurrentFrameResolver, ResolvedFrame } from "../src/main/sender-policy.js";
 
 class FakeFrame implements ResolvedFrame {
@@ -242,6 +272,18 @@ const STANDARD_PIPELINE_REQUEST = {
   pipeline_version: "1.0.0",
   schema_version: 1 as const,
 };
+
+function workflowTuple(descriptor: WorkflowDescriptor): {
+  readonly model_id: string;
+  readonly provider_id: string;
+  readonly workflow_id: string;
+} {
+  return {
+    model_id: descriptor.model_id,
+    provider_id: descriptor.provider_id,
+    workflow_id: descriptor.workflow_id,
+  };
+}
 const TEMPLATE_SUMMARY = {
   agentMetadata: {
     compatibleInputs: ["image" as const],
@@ -360,9 +402,11 @@ const COMFYUI_PROFILE: SafeProviderProfile = {
     progress: "http",
     proxy: null,
   },
+  limits: { ...CREDENTIAL_FREE_WORKFLOW.limits, concurrency: 1 },
   models: [{
     ...RUNNINGHUB_PROFILE.models[0]!,
     adapter: { id: "comfyui", version: "1.0.0" },
+    model_id: "workflow-runtime",
     provider_id: "comfyui.local",
   }],
   profile_id: "provider_profile_01j00000000000000000000003",
@@ -803,6 +847,191 @@ describe("registerIpcHandlers", () => {
     expect(JSON.stringify(catalog)).not.toMatch(
       /graph|mapping|remote_workflow|endpoint|filename|output_url|credential|task_state|proxy/,
     );
+  });
+
+  it("composes a real Registry catalog through Utility, Main, preload, and exact task start", async () => {
+    const userDataRoot = await mkdtemp(join(tmpdir(), "onepix-workflow-boundary-"));
+    const catalog = await loadUtilityWorkflowCatalog({
+      resourcesRoot: join(process.cwd(), "resources"),
+      userDataRoot,
+    });
+    const unused = async (): Promise<never> => {
+      throw new Error("Workflow execution is outside this boundary test");
+    };
+    const transport: ComfyUiTransportPort = {
+      deletePending: unused,
+      history: unused,
+      interrupt: unused,
+      queue: unused,
+      submit: unused,
+      upload: unused,
+      viewUrl() {
+        throw new Error("Workflow execution is outside this boundary test");
+      },
+      waitForCompletion: unused,
+    };
+    const clock: ProviderSemaphoreClock = {
+      clearTimeout: (handle) => clearTimeout(handle as NodeJS.Timeout),
+      now: () => 0,
+      setTimeout: (callback, delayMs) => setTimeout(callback, delayMs),
+    };
+    const credentialResolver: CredentialResolverPort = {
+      async resolve(): Promise<CredentialLease> {
+        throw new Error("Registry activation must remain offline");
+      },
+    };
+    const host = new UtilityProviderHost({
+      clock,
+      credentialResolver,
+      ids: {
+        preparedProviderRegistryId: () =>
+          "provider_prepared_01j00000000000000000000000",
+      },
+      workflows: {
+        bindings: new WorkflowTaskBindingStore(),
+        catalog,
+        clientId: () => "client_01j00000000000000000000000",
+        createComfyUiRuntime: () => ({
+          materializer: { materialize: unused },
+          transport,
+        }),
+        resources: { resolve: unused },
+        runningHubMaterializer: { materialize: unused },
+      },
+    });
+    const activeSnapshot = createProviderConfigSnapshot({
+      defaults: {},
+      profiles: [COMFYUI_PROFILE],
+      revision: 1,
+      schema_version: 2,
+    });
+    await host.applyStartupSnapshot(activeSnapshot);
+    const oldLease = host.retainCurrent();
+
+    let receiveUtilityCommand:
+      | Parameters<UtilityPort["onMessage"]>[0]
+      | undefined;
+    const utilityEventListeners = new Set<(event: UtilityEvent) => void>();
+    const utilityPort: UtilityPort = {
+      onMessage(listener) {
+        receiveUtilityCommand = listener;
+        return () => {
+          receiveUtilityCommand = undefined;
+        };
+      },
+      postMessage(event) {
+        for (const listener of [...utilityEventListeners]) listener(event);
+      },
+    };
+    const runtime = createUtilityRuntime(utilityPort, {
+      now: () => new Date("2026-08-02T00:00:00.000Z"),
+    }, { providerHost: host });
+    const supervisor: ProviderUtilityClientSupervisor = {
+      onGenerationDisposed: () => () => undefined,
+      onGenerationReady: () => () => undefined,
+      request(command) {
+        receiveUtilityCommand?.(command, []);
+      },
+      restart() {
+        throw new Error("Restart is outside this boundary test");
+      },
+      subscribe(listener) {
+        utilityEventListeners.add(listener);
+        return () => utilityEventListeners.delete(listener);
+      },
+    };
+    let requestSequence = 0;
+    const providerClient = new ProviderUtilityClient({
+      clock: { now: () => new Date("2026-08-02T00:00:00.000Z") },
+      currentSnapshot: () => activeSnapshot,
+      nextRequestId: () =>
+        `provider_request_${(requestSequence++).toString(36).padStart(26, "0")}`,
+      requestTimeoutMs: 5_000,
+      supervisor,
+      timer: {
+        clearTimeout: (handle) => clearTimeout(handle as NodeJS.Timeout),
+        setTimeout: (callback, delayMs) => setTimeout(callback, delayMs),
+      },
+    });
+    const harness = createHarness({ ready: true });
+    harness.dependencies.providerUtility = providerClient;
+    registerIpcHandlers(harness.dependencies);
+    const rendererPort: IpcRendererPort = {
+      invoke: (channel, request) =>
+        handlerFor(harness, channel)(harness.event, request),
+      subscribe: () => () => undefined,
+    };
+    const api = createOnePixApi(rendererPort);
+
+    try {
+      const activeCatalog = await api.providers.workflowCatalog();
+      const selected = Object.fromEntries(["image", "video", "speech"].map((capability) => {
+        const entry = activeCatalog.find(({ descriptor }) =>
+          descriptor.capabilities.includes(capability as "image" | "video" | "speech")
+        );
+        if (entry === undefined) throw new Error(`Missing ${capability} workflow`);
+        return [capability, entry.descriptor];
+      })) as Record<"image" | "video" | "speech", (typeof activeCatalog)[number]["descriptor"]>;
+      for (const capability of ["image", "video", "speech"] as const) {
+        const descriptor = selected[capability];
+        expect(() => oldLease.resolveWorkflow({
+          model_id: descriptor.model_id,
+          provider_id: descriptor.provider_id,
+          workflow_id: descriptor.workflow_id,
+        }, descriptor.workflow_id)).not.toThrow();
+      }
+
+      const prepared = await api.task.prepare();
+      const request = {
+        ...STANDARD_PIPELINE_REQUEST,
+        input: {
+          ...STANDARD_PIPELINE_REQUEST.input,
+          speech: {
+            ...STANDARD_PIPELINE_REQUEST.input.speech,
+            mode: "workflow" as const,
+            selection: workflowTuple(selected.speech),
+          },
+          visual: {
+            ...STANDARD_PIPELINE_REQUEST.input.visual,
+            ...workflowTuple(selected.image),
+          },
+        },
+      };
+      await api.task.start(prepared.task_id, request);
+      const started = harness.utility.commands.find(({ type }) => type === "task.start");
+      expect(started).toMatchObject({ input: request, type: "task.start" });
+
+      await host.applyStartupSnapshot(createProviderConfigSnapshot({
+        defaults: {},
+        profiles: [],
+        revision: 2,
+        schema_version: 2,
+      }));
+      await expect(api.providers.workflowCatalog()).resolves.toEqual([]);
+      expect(harness.utility.commands.filter(({ type }) => type === "task.start"))
+        .toHaveLength(1);
+      expect(started).toMatchObject({
+        input: {
+          input: {
+            speech: { selection: workflowTuple(selected.speech) },
+            visual: workflowTuple(selected.image),
+          },
+        },
+      });
+      for (const capability of ["image", "video", "speech"] as const) {
+        const descriptor = selected[capability];
+        expect(() => oldLease.resolveWorkflow({
+          model_id: descriptor.model_id,
+          provider_id: descriptor.provider_id,
+          workflow_id: descriptor.workflow_id,
+        }, descriptor.workflow_id)).not.toThrow();
+      }
+    } finally {
+      oldLease.release();
+      providerClient.dispose();
+      runtime.dispose();
+      await rm(userDataRoot, { force: true, recursive: true });
+    }
   });
 
   it("merges only the current credential reference for a strict provider upsert", async () => {

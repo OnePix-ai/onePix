@@ -1,4 +1,5 @@
 import { describe, expect, expectTypeOf, it } from "vitest";
+import type { WorkflowCatalogEntry } from "@onepix/model-ports";
 
 import {
   ipcErrorSchema,
@@ -9,6 +10,8 @@ import {
   taskActivitySchema,
   type IpcRequest,
   type IpcResponse,
+  type ProviderUtilityClient,
+  type ProviderUtilityControl,
   utilityCommandSchema,
   utilityEventSchema,
 } from "../src/index.js";
@@ -1006,6 +1009,14 @@ describe("utility schemas", () => {
         },
       }],
     }).success).toBe(false);
+  });
+
+  it("types workflow catalog listing on Provider Utility control and client", () => {
+    type ListWorkflowCatalog = () => Promise<readonly WorkflowCatalogEntry[]>;
+    expectTypeOf<ProviderUtilityControl["listWorkflowCatalog"]>()
+      .toEqualTypeOf<ListWorkflowCatalog>();
+    expectTypeOf<ProviderUtilityClient["listWorkflowCatalog"]>()
+      .toEqualTypeOf<ListWorkflowCatalog>();
   });
 
   it.each([

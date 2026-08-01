@@ -28,6 +28,7 @@ export interface QuickCreateFormProps {
   readonly onStarting: () => void;
   readonly prepareCycle: number;
   readonly utilityReady: boolean;
+  readonly workflowCatalogRevision: number;
 }
 
 export function QuickCreateForm({
@@ -38,6 +39,7 @@ export function QuickCreateForm({
   onStarting,
   prepareCycle,
   utilityReady,
+  workflowCatalogRevision,
 }: QuickCreateFormProps): React.JSX.Element {
   const [bgm, setBgm] = useState<SelectedAudio>();
   const [bgmMode, setBgmMode] = useState<"loop" | "truncate">("loop");
@@ -140,6 +142,7 @@ export function QuickCreateForm({
 
   useEffect(() => {
     const generation = ++workflowGeneration.current;
+    if (active) return;
     if (!utilityReady) {
       setWorkflowCatalog([]);
       return;
@@ -148,10 +151,8 @@ export function QuickCreateForm({
       (entries) => {
         if (!mounted.current || generation !== workflowGeneration.current) return;
         const speech = workflowOptions(entries, "speech");
-        const visual = workflowOptions(entries, "image");
         setWorkflowCatalog(entries);
         setSpeechWorkflowKey((current) => retainedWorkflowKey(current, speech));
-        setVisualWorkflowKey((current) => retainedWorkflowKey(current, visual));
       },
       () => {
         if (!mounted.current || generation !== workflowGeneration.current) return;
@@ -160,7 +161,7 @@ export function QuickCreateForm({
         setVisualWorkflowKey("");
       },
     );
-  }, [api, prepareCycle, recoveryCycle, utilityReady]);
+  }, [active, api, prepareCycle, recoveryCycle, utilityReady, workflowCatalogRevision]);
 
   const selectedTemplate = useMemo(
     () => templates.find((template) => templateKey(template) === selectionKey),
@@ -170,10 +171,20 @@ export function QuickCreateForm({
     () => workflowOptions(workflowCatalog, "speech"),
     [workflowCatalog],
   );
+  const visualCapability = selectedTemplate?.category === "image" ||
+      selectedTemplate?.category === "video"
+    ? selectedTemplate.category
+    : undefined;
   const visualWorkflows = useMemo(
-    () => workflowOptions(workflowCatalog, "image"),
-    [workflowCatalog],
+    () => visualCapability === undefined
+      ? []
+      : workflowOptions(workflowCatalog, visualCapability),
+    [visualCapability, workflowCatalog],
   );
+  useEffect(() => {
+    setVisualWorkflowKey((current) => retainedWorkflowKey(current, visualWorkflows));
+    if (visualWorkflows.length === 0) setVisualMode("deterministic");
+  }, [visualWorkflows]);
   const selectedSpeechWorkflow = speechWorkflows.find(
     (entry) => workflowKey(entry) === speechWorkflowKey,
   );
@@ -562,7 +573,7 @@ function WorkflowSelect({
 
 function workflowOptions(
   entries: readonly WorkflowCatalogEntry[],
-  capability: "image" | "speech",
+  capability: "image" | "speech" | "video",
 ): readonly WorkflowCatalogEntry[] {
   return entries.filter(
     (entry) =>

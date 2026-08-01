@@ -159,7 +159,7 @@ describe("createUtilityRuntime", () => {
         discardPrepared: async (preparedId) => {
           calls.push(`discard:${preparedId}`);
         },
-        listWorkflowCatalog: () => [{
+        listWorkflowCatalog: async () => [{
           availability: "ready" as const,
           descriptor: {
             adapter: { id: "comfyui", version: "1.0.0" },
@@ -261,6 +261,7 @@ describe("createUtilityRuntime", () => {
         activatePrepared: async () => ({ snapshot_id: providerSnapshot.snapshot_id }),
         applyStartupSnapshot: async () => ({ snapshot_id: providerSnapshot.snapshot_id }),
         discardPrepared: async () => undefined,
+        listWorkflowCatalog: async () => [],
         prepareWorkflowRefresh: unusedWorkflowRefresh,
         prepareSnapshot: () => new Promise((_resolve, reject) => {
           rejectPrepare = reject;
@@ -304,6 +305,7 @@ describe("createUtilityRuntime", () => {
         applyStartupSnapshot: async () => ({ snapshot_id: providerSnapshot.snapshot_id }),
         discardPrepared: async () => undefined,
         dispose: () => { hostDisposed += 1; },
+        listWorkflowCatalog: async () => [],
         prepareWorkflowRefresh: unusedWorkflowRefresh,
         prepareSnapshot: async () => ({
           prepared_id: "provider_prepared_01j00000000000000000000000",
@@ -350,6 +352,7 @@ describe("createUtilityRuntime", () => {
         applyStartupSnapshot: async () => ({ snapshot_id: providerSnapshot.snapshot_id }),
         discardPrepared: async () => undefined,
         dispose: () => { hostDisposed += 1; },
+        listWorkflowCatalog: async () => [],
         prepareSnapshot: async () => ({
           prepared_id: "provider_prepared_01j00000000000000000000000",
           snapshot_id: providerSnapshot.snapshot_id,
@@ -393,6 +396,7 @@ describe("createUtilityRuntime", () => {
         activatePrepared: async () => ({ snapshot_id: providerSnapshot.snapshot_id }),
         applyStartupSnapshot: async () => ({ snapshot_id: providerSnapshot.snapshot_id }),
         discardPrepared: async () => undefined,
+        listWorkflowCatalog: async () => [],
         prepareWorkflowRefresh: unusedWorkflowRefresh,
         prepareSnapshot: async () => {
           throw Object.assign(new Error("digest mismatch /private/path"), {

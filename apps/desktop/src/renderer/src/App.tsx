@@ -13,6 +13,7 @@ export default function App(): React.JSX.Element {
   const api = window.onePix;
   const [health, setHealth] = useState<HealthState>("loading");
   const [layout, setLayout] = useState(() => layoutFor(window.innerWidth));
+  const [workflowCatalogRevision, setWorkflowCatalogRevision] = useState(0);
   const healthGeneration = useRef(0);
   const mounted = useRef(false);
 
@@ -48,6 +49,10 @@ export default function App(): React.JSX.Element {
     return () => window.removeEventListener("resize", updateLayout);
   }, []);
 
+  const workflowCatalogChanged = useCallback(() => {
+    setWorkflowCatalogRevision((revision) => revision + 1);
+  }, []);
+
   return (
     <main aria-label="onePix workbench" className="app-shell" data-layout={layout}>
       <header className="app-header">
@@ -70,8 +75,15 @@ export default function App(): React.JSX.Element {
         </div>
       </header>
       <SystemStatus onRetry={() => void refreshHealth()} state={health} />
-      <TaskWorkspace api={api} utilityReady={health === "ready"} />
-      <SettingsPanel api={api} />
+      <TaskWorkspace
+        api={api}
+        utilityReady={health === "ready"}
+        workflowCatalogRevision={workflowCatalogRevision}
+      />
+      <SettingsPanel
+        api={api}
+        onWorkflowCatalogChanged={workflowCatalogChanged}
+      />
     </main>
   );
 }

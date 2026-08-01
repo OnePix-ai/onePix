@@ -60,6 +60,24 @@ const SECOND_TEMPLATE = templateSummarySchema.parse({
   displayName: "Landscape",
   id: "onepix.1920x1080.image-landscape",
 });
+const VIDEO_TEMPLATE = templateSummarySchema.parse({
+  ...TEMPLATE,
+  agentMetadata: {
+    ...TEMPLATE.agentMetadata,
+    compatibleInputs: ["video"],
+  },
+  category: "video",
+  digest: "6".repeat(64),
+  displayName: "Video captions",
+  id: "onepix.1920x1080.video-captions",
+});
+const STATIC_TEMPLATE = templateSummarySchema.parse({
+  ...TEMPLATE,
+  category: "static",
+  digest: "7".repeat(64),
+  displayName: "Static quote",
+  id: "onepix.1080x1920.static-quote",
+});
 const TEMPLATE_REF = templateBundleRefSchema.parse({
   digest: TEMPLATE.digest,
   id: TEMPLATE.id,
@@ -211,6 +229,25 @@ const SECOND_SPEECH_WORKFLOW = {
     model_id: "runninghub-workflows",
     provider_id: "runninghub",
     workflow_id: "voice-studio",
+  },
+};
+const SECOND_VISUAL_WORKFLOW = {
+  availability: "ready" as const,
+  descriptor: {
+    ...VISUAL_WORKFLOW.descriptor,
+    digest: "8".repeat(64),
+    display_name: "Editorial image",
+    workflow_id: "image-editorial",
+  },
+};
+const VIDEO_WORKFLOW = {
+  availability: "ready" as const,
+  descriptor: {
+    ...VISUAL_WORKFLOW.descriptor,
+    capabilities: ["video" as const],
+    digest: "9".repeat(64),
+    display_name: "Wan video",
+    workflow_id: "video-wan2-1-fusionx",
   },
 };
 const DEFAULT_WORKFLOW_CATALOG = [SPEECH_WORKFLOW, VISUAL_WORKFLOW] as const;
@@ -615,6 +652,76 @@ describe("Standard Quick Create", () => {
     workbench.unmount();
   });
 
+  it("derives registered visual workflows from the selected template category", async () => {
+    const harness = createApiHarness([
+      SPEECH_WORKFLOW,
+      VISUAL_WORKFLOW,
+      SECOND_VISUAL_WORKFLOW,
+      VIDEO_WORKFLOW,
+    ]);
+    harness.listTemplates.mockResolvedValueOnce([
+      TEMPLATE,
+      VIDEO_TEMPLATE,
+      STATIC_TEMPLATE,
+    ]);
+    const workbench = renderWorkbench(harness);
+    await readyForm();
+    await userEvent.type(screen.getByRole("textbox", { name: "Script" }), "Template capability.");
+    await userEvent.selectOptions(screen.getByRole("combobox", { name: "Visual" }), "registered");
+    const imageSelector = await screen.findByRole("combobox", { name: "Visual workflow" });
+    expect([...imageSelector.querySelectorAll("option")].map(({ textContent }) => textContent))
+      .toEqual([
+        "Flux image (comfyui.local)",
+        "Editorial image (comfyui.local)",
+      ]);
+    await userEvent.selectOptions(imageSelector, workflowKey(SECOND_VISUAL_WORKFLOW));
+
+    await userEvent.selectOptions(
+      screen.getByRole("combobox", { name: "Template" }),
+      JSON.stringify([VIDEO_TEMPLATE.id, VIDEO_TEMPLATE.version, VIDEO_TEMPLATE.digest]),
+    );
+    await waitFor(() =>
+      expect(screen.queryByRole("combobox", { name: "Visual workflow" })).toBeNull(),
+    );
+    await userEvent.click(screen.getByRole("button", { name: "Create video" }));
+    await waitFor(() => expect(harness.start).toHaveBeenCalledTimes(1));
+    expect(harness.start.mock.calls[0]?.[1]).toMatchObject({
+      input: {
+        visual: {
+          model_id: "workflow-runtime",
+          provider_id: "comfyui.local",
+          workflow_id: "video-wan2-1-fusionx",
+        },
+      },
+    });
+
+    emit(harness, {
+      action: "Pipeline completed",
+      event_type: "completed",
+      output: { warnings: [] },
+      progress: 1,
+    });
+    await waitFor(() =>
+      expect(screen.getByRole("button", { name: "Create video" })).not.toHaveProperty(
+        "disabled",
+        true,
+      ),
+    );
+    await userEvent.selectOptions(
+      screen.getByRole("combobox", { name: "Template" }),
+      JSON.stringify([STATIC_TEMPLATE.id, STATIC_TEMPLATE.version, STATIC_TEMPLATE.digest]),
+    );
+    await waitFor(() =>
+      expect(screen.getByRole("combobox", { name: "Visual" })).toHaveProperty(
+        "value",
+        "deterministic",
+      ),
+    );
+    expect(screen.getByRole("option", { name: "Registered workflow unavailable" }))
+      .toHaveProperty("disabled", true);
+    workbench.unmount();
+  });
+
   it("marks unavailable workflow modes and never starts a missing exact selection", async () => {
     const workbench = renderWorkbench(createApiHarness([{
       ...SPEECH_WORKFLOW,
@@ -685,6 +792,79 @@ describe("Standard Quick Create", () => {
     });
     await waitFor(() => expect(harness.workflowCatalog).toHaveBeenCalledTimes(3));
     expect(screen.queryByRole("combobox", { name: "Speech workflow" })).toBeNull();
+    workbench.unmount();
+  });
+
+  it("propagates provider catalog revisions only to idle Quick Create requests", async () => {
+    const harness = createApiHarness();
+    harness.providerList.mockResolvedValueOnce([RUNNINGHUB_PROFILE]);
+    harness.providerUpsert.mockResolvedValueOnce(RUNNINGHUB_PROFILE);
+    harness.workflowCatalog.mockReset()
+      .mockResolvedValueOnce([SPEECH_WORKFLOW, SECOND_SPEECH_WORKFLOW, VISUAL_WORKFLOW])
+      .mockResolvedValueOnce([SECOND_SPEECH_WORKFLOW, SPEECH_WORKFLOW, VISUAL_WORKFLOW])
+      .mockResolvedValueOnce([SECOND_SPEECH_WORKFLOW, VISUAL_WORKFLOW])
+      .mockResolvedValueOnce([SECOND_SPEECH_WORKFLOW, VISUAL_WORKFLOW]);
+    const workbench = renderWorkbench(harness);
+    await readyForm();
+    await userEvent.selectOptions(screen.getByRole("combobox", { name: "Speech" }), "workflow");
+    const speechSelector = await screen.findByRole("combobox", { name: "Speech workflow" });
+    await userEvent.selectOptions(speechSelector, workflowKey(SPEECH_WORKFLOW));
+
+    await userEvent.click(await screen.findByRole("button", {
+      name: "RunningHub Workflows",
+    }));
+    await userEvent.click(screen.getByRole("button", { name: "Save Provider" }));
+    await screen.findByText("Provider saved");
+    await waitFor(() => expect(harness.workflowCatalog).toHaveBeenCalledTimes(2));
+    expect(screen.getByRole("combobox", { name: "Speech workflow" })).toHaveProperty(
+      "value",
+      workflowKey(SPEECH_WORKFLOW),
+    );
+
+    await userEvent.type(screen.getByRole("textbox", { name: "Script" }), "Immutable in-flight tuple.");
+    await userEvent.click(screen.getByRole("button", { name: "Create video" }));
+    await waitFor(() => expect(harness.start).toHaveBeenCalledTimes(1));
+    expect(harness.start.mock.calls[0]?.[1]).toMatchObject({
+      input: {
+        speech: {
+          selection: {
+            model_id: "workflow-runtime",
+            provider_id: "comfyui.local",
+            workflow_id: "tts-edge",
+          },
+        },
+      },
+    });
+
+    await userEvent.click(screen.getByRole("button", { name: "Refresh workflows" }));
+    await screen.findByText("Workflows refreshed");
+    expect(harness.workflowCatalog).toHaveBeenCalledTimes(2);
+
+    emit(harness, {
+      action: "Pipeline completed",
+      event_type: "completed",
+      output: { warnings: [] },
+      progress: 1,
+    });
+    await waitFor(() => expect(harness.workflowCatalog).toHaveBeenCalledTimes(3));
+    expect(screen.queryByRole("combobox", { name: "Speech workflow" })).toBeNull();
+
+    await userEvent.click(screen.getByRole("button", { name: "Refresh workflows" }));
+    await screen.findByText("Workflows refreshed");
+    await waitFor(() => expect(harness.workflowCatalog).toHaveBeenCalledTimes(4));
+    await userEvent.click(screen.getByRole("button", { name: "Create video" }));
+    await waitFor(() => expect(harness.start).toHaveBeenCalledTimes(2));
+    expect(harness.start.mock.calls[1]?.[1]).toMatchObject({
+      input: {
+        speech: {
+          selection: {
+            model_id: "runninghub-workflows",
+            provider_id: "runninghub",
+            workflow_id: "voice-studio",
+          },
+        },
+      },
+    });
     workbench.unmount();
   });
 

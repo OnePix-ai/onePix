@@ -30,7 +30,6 @@ import {
 import type {
   ProviderConfigSnapshot,
   ProviderRegistryLease,
-  WorkflowCatalogEntry,
 } from "@onepix/model-ports";
 import { m3Limits } from "@onepix/media";
 
@@ -74,7 +73,6 @@ export interface UtilityRuntimeOptions {
   };
   providerHost?: ProviderUtilityControl & {
     dispose?(): void;
-    listWorkflowCatalog?(): readonly WorkflowCatalogEntry[];
   };
   renderBridge?: {
     attach(command: UtilityCommand, port: UtilityBridgeMessagePort): void;
@@ -633,12 +631,7 @@ export function createUtilityRuntime(
             return;
           }
           case "provider.workflow-catalog": {
-            if (host.listWorkflowCatalog === undefined) {
-              throw Object.assign(new Error("Provider workflow catalog unavailable"), {
-                code: "PROVIDER_UNAVAILABLE",
-              });
-            }
-            const workflows = host.listWorkflowCatalog();
+            const workflows = await host.listWorkflowCatalog();
             finishProviderRequest(state, () => {
               post({
                 request_id: command.request_id,

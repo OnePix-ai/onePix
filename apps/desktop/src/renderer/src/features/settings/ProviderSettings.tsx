@@ -17,6 +17,7 @@ type WorkflowAvailability = Awaited<
 
 interface ProviderSettingsProps {
   api: Api;
+  onWorkflowCatalogChanged(): void;
 }
 
 interface ProviderEditorProps {
@@ -634,6 +635,7 @@ function ProviderEditor({
 
 export function ProviderSettings({
   api,
+  onWorkflowCatalogChanged,
 }: ProviderSettingsProps): React.JSX.Element {
   const [error, setError] = useState(false);
   const [expandedId, setExpandedId] = useState<string | null>(null);
@@ -757,14 +759,19 @@ export function ProviderSettings({
                     finishOperation={finishOperation}
                     isOperationCurrent={isOperationCurrent}
                     onAvailability={(profileId, token, availability) => {
-                      if (!isOperationCurrent(profileId, token)) return;
+                      if (
+                        !mounted.current ||
+                        !isOperationCurrent(profileId, token)
+                      ) return;
                       setWorkflowAvailability((current) => ({
                         ...current,
                         [profileId]: availability,
                       }));
+                      onWorkflowCatalogChanged();
                     }}
                     onProfileCommitted={(profileId, token, committedProfile) => {
                       if (
+                        !mounted.current ||
                         committedProfile.profile_id !== profileId ||
                         !isOperationCurrent(profileId, token)
                       ) {
@@ -779,6 +786,7 @@ export function ProviderSettings({
                         ...current,
                         [profileId]: token,
                       }));
+                      onWorkflowCatalogChanged();
                     }}
                     operation={providerOperations[profile.profile_id]}
                     profile={profile}

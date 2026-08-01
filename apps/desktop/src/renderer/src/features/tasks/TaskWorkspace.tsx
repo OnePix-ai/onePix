@@ -14,6 +14,7 @@ type Api = Window["onePix"];
 interface TaskWorkspaceProps {
   readonly api: Api;
   readonly utilityReady: boolean;
+  readonly workflowCatalogRevision: number;
 }
 
 interface SubscriptionOwner {
@@ -24,7 +25,11 @@ interface SubscriptionOwner {
   readonly taskId: string;
 }
 
-export function TaskWorkspace({ api, utilityReady }: TaskWorkspaceProps): React.JSX.Element {
+export function TaskWorkspace({
+  api,
+  utilityReady,
+  workflowCatalogRevision,
+}: TaskWorkspaceProps): React.JSX.Element {
   const [activity, setActivity] = useState<TaskActivityState>();
   const [prepareCycle, setPrepareCycle] = useState(0);
   const activityRef = useRef<TaskActivityState | undefined>(undefined);
@@ -244,6 +249,7 @@ export function TaskWorkspace({ api, utilityReady }: TaskWorkspaceProps): React.
           })}
           prepareCycle={prepareCycle}
           utilityReady={utilityReady}
+          workflowCatalogRevision={workflowCatalogRevision}
         />
         <TaskActivity
           {...(activity === undefined ? {} : { activity })}

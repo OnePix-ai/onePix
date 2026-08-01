@@ -119,7 +119,7 @@ export class UtilityProviderHost implements ProviderUtilityControl {
     return this.#active?.registry.snapshot_id ?? null;
   }
 
-  listWorkflowCatalog(): readonly WorkflowCatalogEntry[] {
+  async listWorkflowCatalog(): Promise<readonly WorkflowCatalogEntry[]> {
     this.#assertAvailable();
     const catalog = this.#dependencies.workflows?.catalog;
     const active = this.#active?.registry.workflow_catalog;

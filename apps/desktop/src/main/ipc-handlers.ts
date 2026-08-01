@@ -11,6 +11,7 @@ import {
   type IpcChannel,
   type IpcRequest,
   type ProviderConnectionTestResult,
+  type ProviderUtilityClient,
   type RendererProviderProfileDraft,
   type TaskActivity,
   type TemplateSummary,
@@ -127,13 +128,10 @@ export interface IpcHandlerDependencies {
     current(): ProviderConfigSnapshot;
     list(): readonly SafeProviderProfile[];
   };
-  providerUtility: {
-    listWorkflowCatalog(): Promise<unknown> | unknown;
-    testConnection(
-      profileId: ProviderProfileId,
-      signal: AbortSignal,
-    ): Promise<ProviderConnectionTestResult>;
-  };
+  providerUtility: Pick<
+    ProviderUtilityClient,
+    "listWorkflowCatalog" | "testConnection"
+  >;
   resourceImport: {
     remove(taskId: string): Promise<void>;
     select(
