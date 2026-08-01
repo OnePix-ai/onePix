@@ -341,7 +341,7 @@ export class UtilityProviderHost implements ProviderUtilityControl {
           snapshot.snapshot_id,
         );
       const mappings = mergeRunningHubMappings(
-        this.#currentMappings,
+        compatibleRunningHubMappings(snapshot, this.#currentMappings),
         recoveredMappings,
       );
       candidate = buildRegistry(
@@ -623,6 +623,22 @@ function mergeRunningHubMappings(
   }
   return Object.freeze([...mappings.values()].sort((left, right) =>
     left.descriptor.workflow_id.localeCompare(right.descriptor.workflow_id)
+  ));
+}
+
+function compatibleRunningHubMappings(
+  snapshot: ProviderConfigSnapshot,
+  current: readonly RunningHubWorkflowBundle[],
+): readonly RunningHubWorkflowBundle[] {
+  const profile = snapshot.profiles.find(({ adapter, provider_id }) =>
+    adapter.id === "runninghub" &&
+    adapter.version === "1.0.0" &&
+    provider_id === "runninghub"
+  );
+  if (profile === undefined) return Object.freeze([]);
+  const providerDigest = runningHubProviderDigest(profile);
+  return Object.freeze(current.filter((mapping) =>
+    mapping.provider_digest === providerDigest
   ));
 }
 

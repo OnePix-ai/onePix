@@ -502,23 +502,16 @@ describe("Utility workflow provider composition", () => {
   });
 
   it("restores a task-owned RunningHub mapping after a fresh host activates a newer digest", async () => {
-    const profile = runningHubProfile();
-    const fixture = await runningHubFixture("image-flux", profile);
-    const provisional = runningHubWorkflowBundleSchema.parse({
-      ...fixture.mapping,
-      descriptor: { ...fixture.mapping.descriptor, digest: "0".repeat(64) },
-      outputs: fixture.mapping.outputs.map((output, index) => index === 0
-        ? { ...output, output: `${output.output}-v2` }
-        : output),
-    });
-    const newerMapping = runningHubWorkflowBundleSchema.parse({
-      ...provisional,
-      descriptor: {
-        ...provisional.descriptor,
-        digest: runningHubMappingDigest(provisional),
-      },
-    });
-    expect(newerMapping.descriptor.digest).not.toBe(fixture.mapping.descriptor.digest);
+    const profileA = runningHubProfile();
+    const profileB: SafeProviderProfile = {
+      ...profileA,
+      credential_ref: "credential_01j00000000000000000000001",
+    };
+    const fixtureA = await runningHubFixture("image-flux", profileA);
+    const secondaryA = await runningHubFixture("image-sdxl", profileA);
+    const fixtureB = await runningHubFixture("image-flux", profileB);
+    const secondaryB = await runningHubFixture("image-sdxl", profileB);
+    expect(fixtureB.mapping.provider_digest).not.toBe(fixtureA.mapping.provider_digest);
 
     let document: unknown;
     const persistence = {
@@ -564,7 +557,8 @@ describe("Utility workflow provider composition", () => {
     };
     const createHost = (
       bindings: WorkflowTaskBindingStore,
-      mapping: RunningHubWorkflowBundle,
+      mappings: readonly RunningHubWorkflowBundle[],
+      sources: readonly (typeof fixtureA.source)[],
     ) => new UtilityProviderHost({
       clock: new Clock(),
       createHttpTransport: () => new ProviderHttpTransport(
@@ -584,9 +578,12 @@ describe("Utility workflow provider composition", () => {
         bindings,
         catalog: {
           comfyUiBundles: [],
-          entries: [{ availability: "ready", descriptor: mapping.descriptor }],
-          runningHubMappings: [mapping],
-          runningHubSources: [fixture.source],
+          entries: mappings.map((mapping) => ({
+            availability: "ready" as const,
+            descriptor: mapping.descriptor,
+          })),
+          runningHubMappings: mappings,
+          runningHubSources: sources,
         },
         clientId: () => "client_01j00000000000000000000000",
         createComfyUiRuntime() {
@@ -615,17 +612,22 @@ describe("Utility workflow provider composition", () => {
         },
       },
     });
-    const providerSnapshot = snapshot(profile);
+    const providerSnapshotA = snapshot(profileA);
+    const providerSnapshotB = snapshot(profileB);
     const selection = {
       model_id: "workflow-runtime",
       provider_id: "runninghub",
       workflow_id: "image-flux",
     } as const;
-    const parameters = Object.fromEntries(fixture.mapping.inputs
+    const parameters = Object.fromEntries(fixtureA.mapping.inputs
       .filter(({ source }) => source === "parameter")
       .map(({ parameter }) => [parameter, parameter === "seed" ? 42 : "fixture"]));
-    const hostA = createHost(new WorkflowTaskBindingStore(persistence), fixture.mapping);
-    await hostA.applyStartupSnapshot(providerSnapshot);
+    const hostA = createHost(
+      new WorkflowTaskBindingStore(persistence),
+      [fixtureA.mapping, secondaryA.mapping],
+      [fixtureA.source, secondaryA.source],
+    );
+    await hostA.applyStartupSnapshot(providerSnapshotA);
     const leaseA = hostA.retainCurrent();
     const workflowA = leaseA.resolveWorkflow(selection, "image-flux");
     const submission = await workflowA.submit({
@@ -638,14 +640,21 @@ describe("Utility workflow provider composition", () => {
     }, new AbortController().signal);
     leaseA.release();
 
-    const hostB = createHost(new WorkflowTaskBindingStore(persistence), newerMapping);
-    await hostB.applyStartupSnapshot(providerSnapshot);
+    const hostB = createHost(
+      new WorkflowTaskBindingStore(persistence),
+      [fixtureB.mapping, secondaryB.mapping],
+      [fixtureB.source, secondaryB.source],
+    );
+    await hostB.applyStartupSnapshot(providerSnapshotB);
     const current = hostB.retainCurrent();
-    expect(current.workflow_catalog[0]?.digest).toBe(newerMapping.descriptor.digest);
+    expect(current.workflow_catalog.map(({ digest }) => digest)).toEqual([
+      fixtureB.mapping.descriptor.digest,
+      secondaryB.mapping.descriptor.digest,
+    ]);
     current.release();
 
-    const restored = await hostB.restore(providerSnapshot, taskId);
-    expect(restored.workflow_catalog[0]?.digest).toBe(fixture.mapping.descriptor.digest);
+    const restored = await hostB.restore(providerSnapshotA, taskId);
+    expect(restored.workflow_catalog).toEqual([fixtureA.mapping.descriptor]);
     const workflowRestored = restored.resolveWorkflow(selection, "image-flux");
     await expect(workflowRestored.collect({
       correlation_id: "correlation_01j00000000000000000000001",
