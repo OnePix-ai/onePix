@@ -1,7 +1,10 @@
 import { createHash } from "node:crypto";
 import { chmod, mkdir, mkdtemp, readFile, readdir, rm, writeFile } from "node:fs/promises";
+import { createServer as createHttpServer, type IncomingMessage, type ServerResponse } from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+
+import { request as undiciRequest } from "undici";
 
 import { afterEach, describe, expect, it, vi } from "vitest";
 
@@ -59,6 +62,7 @@ import { withProviderHttpTransportRequestExecutor } from
 const repositoryRoot = new URL("../../..", import.meta.url).pathname;
 const resourcesRoot = join(repositoryRoot, "resources");
 const roots: string[] = [];
+const providerServers: Array<{ close(): Promise<void> }> = [];
 const profileId = "provider_profile_01j00000000000000000000000" as ProviderProfileId;
 const taskId = "task_01j00000000000000000000000" as const;
 const otherTaskId = "task_01j00000000000000000000001" as const;
@@ -66,6 +70,7 @@ const otherTaskId = "task_01j00000000000000000000001" as const;
 afterEach(async () => {
   vi.restoreAllMocks();
   downloadLookup.mockReset();
+  await Promise.all(providerServers.splice(0).map((server) => server.close()));
   await Promise.all(roots.splice(0).map((root) =>
     rm(root, { force: true, recursive: true })
   ));
@@ -1143,6 +1148,7 @@ describe("Utility workflow provider composition", () => {
       method: "POST",
       operation: "read",
       path: "/api/openapi/getJsonApiFormat",
+      redirectPolicy: "reject",
     });
     expect(requests[0]?.headers).not.toHaveProperty("authorization");
     expect(publications).toBe(0);
@@ -1152,6 +1158,148 @@ describe("Utility workflow provider composition", () => {
     after.release();
     host.dispose();
   });
+
+  it.each([307, 308])(
+    "rejects RunningHub connection-test redirect $status after one authenticated wire request",
+    async (status) => {
+      const profile = runningHubProfile();
+      const fixture = await runningHubFixture("image-flux", profile);
+      const secretValue = "connection-test-secret";
+      const wireRequests: Array<{
+        readonly authorization: string | undefined;
+        readonly body: unknown;
+        readonly method: string | undefined;
+        readonly path: string | undefined;
+      }> = [];
+      const server = await startProviderHttpServer(async (request, response) => {
+        wireRequests.push({
+          authorization: request.headers.authorization,
+          body: JSON.parse(new TextDecoder().decode(await readProviderRequestBody(request))),
+          method: request.method,
+          path: request.url,
+        });
+        response.writeHead(status, { location: "/api/openapi/getJsonApiFormat" });
+        response.end();
+      });
+      let bindingDocument: unknown;
+      let bindingUpdates = 0;
+      const bindings = new WorkflowTaskBindingStore({
+        async load() {
+          return structuredClone(bindingDocument);
+        },
+        async update(transform) {
+          bindingUpdates += 1;
+          bindingDocument = structuredClone(transform(structuredClone(bindingDocument)));
+        },
+      });
+      let publications = 0;
+      let preparedIds = 0;
+      const executionCredentialResolver: CredentialResolverPort = {
+        async resolve() {
+          return {
+            async use(consumer) {
+              const secret = new TextEncoder().encode(secretValue);
+              try {
+                return await consumer(secret);
+              } finally {
+                secret.fill(0);
+              }
+            },
+          };
+        },
+      };
+      const providerSnapshot = snapshot(profile);
+      const host = new UtilityProviderHost({
+        clock: new Clock(),
+        createHttpTransport: () => new ProviderHttpTransport(
+          withProviderHttpTransportRequestExecutor({
+            credentialResolver: executionCredentialResolver,
+            endpointPolicy: new ProviderEndpointPolicy({
+              lookup: async () => [{ address: "93.184.216.34", family: 4 }],
+            }),
+          }, async (url, options) => {
+            const localOptions = { ...options };
+            delete localOptions.dispatcher;
+            return undiciRequest(
+              `${server.origin}${new URL(String(url)).pathname}`,
+              localOptions,
+            );
+          }),
+        ),
+        credentialResolver: executionCredentialResolver,
+        ids: {
+          preparedProviderRegistryId: () => {
+            preparedIds += 1;
+            return "provider_prepared_01j00000000000000000000000";
+          },
+        },
+        workflows: {
+          bindings,
+          catalog: {
+            comfyUiBundles: [],
+            entries: [{ availability: "mapping-required", descriptor: fixture.descriptor }],
+            runningHubMappings: [fixture.mapping],
+            runningHubSources: [fixture.source],
+          },
+          clientId: () => "client_01j00000000000000000000000",
+          createComfyUiRuntime() {
+            throw new Error("ComfyUI runtime must not be created for RunningHub");
+          },
+          publishRunningHubMappings: async () => {
+            publications += 1;
+          },
+          resources: {
+            async resolve() {
+              throw new Error("Workflow execution is not part of connection testing");
+            },
+          },
+          runningHubMaterializer: materializer,
+        },
+      });
+      await host.applyStartupSnapshot(providerSnapshot);
+      const before = host.retainCurrent();
+      const beforeWorkflows = before.workflow_catalog;
+      before.release();
+      const preparedIdsBeforeTest = preparedIds;
+
+      const failure = await host.testConnection(
+        profileId,
+        new AbortController().signal,
+      ).catch((error: unknown) => error);
+
+      expect(failure).toMatchObject({
+        code: "UPSTREAM_REJECTED",
+        message: "Provider operation failed",
+      });
+      const safeFailure = failure as { readonly code: string; readonly message: string };
+      expect(JSON.stringify({
+        code: safeFailure.code,
+        message: safeFailure.message,
+      })).not.toMatch(
+        /connection-test-secret|runninghub\.cn|getJsonApiFormat|workflowId/u,
+      );
+      expect(wireRequests).toEqual([{
+        authorization: `Bearer ${secretValue}`,
+        body: {
+          apiKey: secretValue,
+          workflowId: fixture.source.source.workflow_id,
+        },
+        method: "POST",
+        path: "/api/openapi/getJsonApiFormat",
+      }]);
+      expect({ bindingDocument, bindingUpdates, preparedIds, publications }).toEqual({
+        bindingDocument: undefined,
+        bindingUpdates: 0,
+        preparedIds: preparedIdsBeforeTest,
+        publications: 0,
+      });
+      expect(host.currentSnapshotId()).toBe(providerSnapshot.snapshot_id);
+      const after = host.retainCurrent();
+      expect(after.workflow_catalog).toEqual(beforeWorkflows);
+      after.release();
+      host.dispose();
+    },
+  );
 
   it("caps refresh at configured concurrency and discard leaves mapping and Registry current", async () => {
     const profile = {
@@ -1732,3 +1880,43 @@ describe("Utility workflow provider composition", () => {
     host.dispose();
   });
 });
+
+async function startProviderHttpServer(
+  handler: (
+    request: IncomingMessage,
+    response: ServerResponse,
+  ) => void | Promise<void>,
+): Promise<{ close(): Promise<void>; origin: string }> {
+  const server = createHttpServer((request, response) => {
+    void Promise.resolve(handler(request, response)).catch(() => {
+      response.destroy();
+    });
+  });
+  await new Promise<void>((resolve, reject) => {
+    server.listen(0, "127.0.0.1", resolve);
+    server.once("error", reject);
+  });
+  const address = server.address();
+  if (address === null || typeof address === "string") {
+    throw new Error("Provider HTTP fixture did not expose an address");
+  }
+  const fixture = {
+    async close() {
+      server.closeAllConnections();
+      await new Promise<void>((resolve, reject) => {
+        server.close((error) => error === undefined ? resolve() : reject(error));
+      });
+    },
+    origin: `http://127.0.0.1:${address.port}`,
+  };
+  providerServers.push(fixture);
+  return fixture;
+}
+
+async function readProviderRequestBody(request: IncomingMessage): Promise<Uint8Array> {
+  const chunks: Uint8Array[] = [];
+  for await (const chunk of request) {
+    chunks.push(typeof chunk === "string" ? Buffer.from(chunk) : chunk);
+  }
+  return Buffer.concat(chunks);
+}

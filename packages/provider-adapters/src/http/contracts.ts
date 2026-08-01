@@ -19,6 +19,7 @@ export interface ProviderHttpRequest {
   readonly origin: string;
   readonly path: string;
   readonly proxy: SafeProviderProxy | null;
+  readonly redirectPolicy?: "reject";
 }
 
 export interface ProviderHttpMultipart {

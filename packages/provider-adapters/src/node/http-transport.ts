@@ -162,6 +162,7 @@ export class ProviderHttpTransport {
         if (response.statusCode >= 300 && response.statusCode < 400) {
           await consumeBounded(response.body);
           if (
+            input.redirectPolicy === "reject" ||
             input.operation === "non-idempotent-submit" ||
             (response.statusCode !== 307 && response.statusCode !== 308) ||
             redirectCount >= MAX_PROVIDER_REDIRECTS ||
@@ -231,6 +232,12 @@ function snapshotRequest(input: ProviderHttpRequest): ProviderHttpRequest {
   ) {
     throw configInvalid();
   }
+  if (
+    input.redirectPolicy !== undefined &&
+    input.redirectPolicy !== "reject"
+  ) {
+    throw configInvalid();
+  }
   const limits = {
     connect_timeout_ms: validDuration(input.limits.connect_timeout_ms),
     first_byte_timeout_ms: validDuration(input.limits.first_byte_timeout_ms),
@@ -288,6 +295,9 @@ function snapshotRequest(input: ProviderHttpRequest): ProviderHttpRequest {
     origin: input.origin,
     path: input.path,
     proxy: input.proxy,
+    ...(input.redirectPolicy === undefined
+      ? {}
+      : { redirectPolicy: input.redirectPolicy }),
   });
 }
 

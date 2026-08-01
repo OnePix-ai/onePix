@@ -37,6 +37,7 @@ import {
   type ComfyUiWorkflowResultMaterializer,
   type ProviderAdapterRegistration,
   type ProviderSemaphoreClock,
+  type RunningHubHttpTransportPort,
   type RunningHubWorkflowBundle,
   type WorkflowResourceResolver,
   type WorkflowResultMaterializer,
@@ -512,7 +513,7 @@ function buildRegistry(
             profile,
             probe.source,
             probe.descriptor,
-            { http },
+            { http: oneShotRunningHubConnectionHttp(http) },
             signal,
           );
         },
@@ -529,6 +530,22 @@ function buildRegistry(
     snapshot,
   });
   return Object.freeze({ connectionTests, registry });
+}
+
+function oneShotRunningHubConnectionHttp(
+  http: ProviderHttpTransport,
+): RunningHubHttpTransportPort {
+  let requested = false;
+  const connectionHttp: RunningHubHttpTransportPort = {
+    request(input, signal) {
+      if (requested) {
+        throw new TypeError("RunningHub connection test attempted multiple requests");
+      }
+      requested = true;
+      return http.request({ ...input, redirectPolicy: "reject" }, signal);
+    },
+  };
+  return Object.freeze(connectionHttp);
 }
 
 function createDormantWorkflowRegistration(
