@@ -34,6 +34,7 @@ const directMediaUrlPattern = /\b(?:https?|wss?|data|file):(?:\/\/)?[^\s,;|'"<>]
 const relativePathPattern =
   /(^|[\s'"(=]|:)(?:\.\.?[\\/]|(?:[A-Za-z0-9][A-Za-z0-9._-]*[\\/])+[A-Za-z0-9][A-Za-z0-9._-]*)/u;
 const timestampedTaskIdPattern = /^[0-9]{8}_[0-9]{6}_[a-z0-9]+$/u;
+const legacyTaskIdPattern = /^task[_-]+[a-z0-9][a-z0-9_-]*$/u;
 const secretKeySuffixes = [
   "authorization",
   "apikey",
@@ -167,7 +168,8 @@ function isDirectMediaParameterValue(value: unknown): value is StrictJsonValue {
     return !isUnsafeContractString(value) &&
       !directMediaUrlPattern.test(value) &&
       !relativePathPattern.test(value) &&
-      !timestampedTaskIdPattern.test(value);
+      !timestampedTaskIdPattern.test(value) &&
+      !legacyTaskIdPattern.test(value);
   }
   if (Array.isArray(value)) return value.every(isDirectMediaParameterValue);
   if (typeof value !== "object") return false;

@@ -402,6 +402,7 @@ describe("provider-neutral generation contracts", () => {
       { source: "frames\\input.png" },
       { source: "frames/input.png" },
       { source: taskId },
+      { settings: [{ value: "task_fixture" }, { value: "task-fixture" }] },
       { task_id: taskId },
       { model_id: selection.model_id },
       { provider_ref: "provider:jobs/fixture" },
