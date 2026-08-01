@@ -1209,20 +1209,28 @@ export function runtimeImportsFromSource(source, options = {}) {
     changed = false;
     for (const node of nodes) {
       const binding = staticBinding(node);
+      const destructuringBinding = binding ?? (
+        node.type === "AssignmentPattern" && node.left.type === "ObjectPattern"
+          ? { target: node.left, value: node.right }
+          : undefined
+      );
+      if (
+        destructuringBinding?.target.type === "ObjectPattern" &&
+        isNodeProcessReference(
+          destructuringBinding.value,
+          nodeProcessObjects,
+          scopeBindings,
+          parents,
+        ) &&
+        hasProcessLoaderBinding(destructuringBinding.target)
+      ) {
+        throw new TypeError("Process loader destructuring is forbidden");
+      }
       if (binding === undefined) continue;
       if (binding.target.type === "ObjectPattern") {
         if (
-          isNodeProcessReference(
-            binding.value,
-            nodeProcessObjects,
-            scopeBindings,
-            parents,
-          ) &&
-          hasProcessLoaderBinding(binding.target)
+          hasRuntimeRequireBinding(binding.target)
         ) {
-          throw new TypeError("Process loader destructuring is forbidden");
-        }
-        if (hasRuntimeRequireBinding(binding.target)) {
           throw new TypeError("Runtime loader destructuring is forbidden");
         }
         if (hasNestedCreateRequireBinding(binding.target)) {
@@ -1587,9 +1595,17 @@ function hasRuntimeRequireBinding(pattern) {
 }
 
 function hasProcessLoaderBinding(pattern) {
-  return patternProperties(pattern).some(({ name }) =>
-    name === "mainModule" || name === "getBuiltinModule"
-  );
+  for (const property of pattern.properties) {
+    if (property.type === "RestElement") return true;
+    const name = property.computed
+      ? staticString(property.key)
+      : importedName(property.key);
+    if (name === "mainModule" || name === "getBuiltinModule") return true;
+    if (property.computed && name === undefined) return true;
+    const nested = nestedObjectPattern(property.value);
+    if (nested !== undefined && hasProcessLoaderBinding(nested)) return true;
+  }
+  return false;
 }
 
 function patternProperties(pattern) {
@@ -1625,6 +1641,16 @@ function isFunctionScope(node) {
     node?.type === "ClassMethod" ||
     node?.type === "ClassPrivateMethod" ||
     node?.type === "TSDeclareMethod";
+}
+
+function functionScopeContains(scope, descendant) {
+  if (
+    scope.type !== "ObjectMethod" &&
+    scope.type !== "ClassMethod" &&
+    scope.type !== "ClassPrivateMethod" &&
+    scope.type !== "TSDeclareMethod"
+  ) return true;
+  return scope.body === descendant || scope.params.includes(descendant);
 }
 
 function nearestScope(node, parents, predicate = isLexicalScope) {
@@ -1700,11 +1726,16 @@ function buildScopeBindings(nodes, parents) {
 
 function resolveBinding(identifier, scopeBindings, parents) {
   let current = identifier;
+  let descendant;
   while (current !== undefined) {
-    if (isLexicalScope(current)) {
+    if (
+      isLexicalScope(current) &&
+      functionScopeContains(current, descendant)
+    ) {
       const binding = scopeBindings.get(current)?.get(identifier.name);
       if (binding !== undefined) return binding;
     }
+    descendant = current;
     current = parents.get(current);
   }
   return `global:${identifier.name}`;

@@ -198,7 +198,7 @@ export async function terminateM5AProcessTree(child, options = {}) {
   }
   const pid = child.pid;
   if (platform === "win32") {
-    if (rootExited) return;
+    if (childExited(child, rootExited)) return;
     await forceWindowsTree(pid, { ...options, forceTerminationMs });
     if (!(await waitForClose(child, forceTerminationMs))) {
       throw new Error(`M5A Windows process tree ${pid} did not exit`);

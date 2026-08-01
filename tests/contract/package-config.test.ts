@@ -1731,6 +1731,32 @@ ${cleanupScript}
     ].join("\n"))).toThrow(/process.*destructur/iu);
   });
 
+  it("fails closed for ambiguous process-loader destructuring forms", () => {
+    expect(() => runtimeImportsFromSource([
+      "function load({ mainModule } = process) {",
+      '  return mainModule.require("zod");',
+      "}",
+    ].join("\n"))).toThrow(/process.*destructur/iu);
+    expect(() => runtimeImportsFromSource([
+      "const { ...loader } = process;",
+      'loader.mainModule.require("zod");',
+    ].join("\n"))).toThrow(/process.*destructur/iu);
+    expect(() => runtimeImportsFromSource([
+      'const key = "mainModule";',
+      "const { [key]: loader } = process;",
+      'loader.require("zod");',
+    ].join("\n"))).toThrow(/process.*destructur/iu);
+  });
+
+  it("resolves computed method keys outside method parameter scope", () => {
+    expect(runtimeImportsFromSource(
+      'const object = { [require("zod")](require) {} };',
+    )).toEqual(["zod"]);
+    expect(runtimeImportsFromSource(
+      'class Example { [module.require("electron")](module) {} }',
+    )).toEqual(["electron"]);
+  });
+
   it("ignores specifier-level type-only imports without hiding runtime imports", () => {
     expect(runtimeImportsFromSource(
       'import { type Stats } from "node:fs";',

@@ -2369,6 +2369,38 @@ describe("M5A frozen Git snapshot", () => {
     expect(child.kill).not.toHaveBeenCalled();
   });
 
+  it("does not start Windows PID cleanup after observing root exit state", async () => {
+    const child = new EventEmitter() as EventEmitter & {
+      exitCode: number | null;
+      kill: ReturnType<typeof vi.fn>;
+      pid: number;
+      signalCode: NodeJS.Signals | null;
+    };
+    child.pid = 4242;
+    child.exitCode = 0;
+    child.signalCode = null;
+    child.kill = vi.fn(() => true);
+    const cleanup = new EventEmitter() as EventEmitter & {
+      exitCode: number;
+      kill: ReturnType<typeof vi.fn>;
+      signalCode: NodeJS.Signals | null;
+    };
+    cleanup.exitCode = 0;
+    cleanup.signalCode = null;
+    cleanup.kill = vi.fn(() => true);
+    const spawnProcess = vi.fn(() => cleanup);
+
+    await terminateM5AProcessTree(child, {
+      forceTerminationMs: 25,
+      gracefulTerminationMs: 10,
+      platform: "win32",
+      spawnProcess,
+      windowsCleanupExecutable: "/trusted/powershell.exe",
+    });
+
+    expect(spawnProcess).not.toHaveBeenCalled();
+  });
+
   it("terminates a child that shares its caller's POSIX process group by PID", async () => {
     const child = new EventEmitter() as EventEmitter & {
       exitCode: number | null;
