@@ -675,6 +675,16 @@ describe("desktop package configuration", () => {
         from: "../../resources/fonts",
         to: "licenses/fonts",
       },
+      {
+        filter: [
+          "manifest.json",
+          "compiled/catalog.json",
+          "compiled/comfyui/*.json",
+          "compiled/runninghub/*.json",
+        ],
+        from: "../../resources/workflows",
+        to: "workflows",
+      },
     ]);
     expect(config.mac.extraResources).toEqual([
       { from: "../../.cache/ffmpeg/darwin-${arch}", to: "ffmpeg" },
@@ -700,7 +710,7 @@ describe("desktop package configuration", () => {
     expect(rootPackage.scripts).toMatchObject({
       "electron:install": "install-electron --no",
       "m3:gate": "node scripts/run-m3-gate.mjs",
-      "package:current": "pnpm --filter @onepix/desktop package --dir",
+      "package:current": "pnpm --filter @onepix/desktop package --dir && node scripts/verify-package.mjs release && node scripts/verify-package.mjs --smoke release",
       "package:mac:arm64": "pnpm --filter @onepix/desktop package --mac --arm64",
       "package:mac:x64": "pnpm --filter @onepix/desktop package --mac --x64",
       "package:win:x64": "pnpm --filter @onepix/desktop package --win --x64",

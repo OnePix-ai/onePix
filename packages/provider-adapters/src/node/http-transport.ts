@@ -250,12 +250,14 @@ function snapshotRequest(input: ProviderHttpRequest): ProviderHttpRequest {
   const headerEntries: Array<readonly [string, string]> = [];
   let headerBytes = 0;
   for (const [name, value] of Object.entries(input.headers)) {
+    if (multipart !== undefined && name.toLowerCase() === "content-type") {
+      throw configInvalid();
+    }
     if (
       typeof value !== "string" ||
       /[\r\n]/u.test(name) ||
       /[\r\n]/u.test(value) ||
       !isSafeProviderHeaderName(name) ||
-      (multipart !== undefined && name.toLowerCase() === "content-type") ||
       name.toLowerCase() === "cookie" ||
       name.toLowerCase() === "host" ||
       name.toLowerCase() === ":authority"
