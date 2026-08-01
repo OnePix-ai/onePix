@@ -67,6 +67,8 @@ export function QuickCreateForm({
   const [visualMode, setVisualMode] = useState<"deterministic" | "registered">("deterministic");
   const [visualWorkflowKey, setVisualWorkflowKey] = useState("");
   const [workflowCatalog, setWorkflowCatalog] = useState<readonly WorkflowCatalogEntry[]>([]);
+  const [workflowCatalogLoadedRevision, setWorkflowCatalogLoadedRevision] =
+    useState<number>();
   const importGeneration = useRef({ bgm: 0, reference: 0 });
   const mounted = useRef(false);
   const prepareGeneration = useRef(0);
@@ -145,6 +147,7 @@ export function QuickCreateForm({
     if (active) return;
     if (!utilityReady) {
       setWorkflowCatalog([]);
+      setWorkflowCatalogLoadedRevision(undefined);
       return;
     }
     void api.providers.workflowCatalog().then(
@@ -152,11 +155,13 @@ export function QuickCreateForm({
         if (!mounted.current || generation !== workflowGeneration.current) return;
         const speech = workflowOptions(entries, "speech");
         setWorkflowCatalog(entries);
+        setWorkflowCatalogLoadedRevision(workflowCatalogRevision);
         setSpeechWorkflowKey((current) => retainedWorkflowKey(current, speech));
       },
       () => {
         if (!mounted.current || generation !== workflowGeneration.current) return;
         setWorkflowCatalog([]);
+        setWorkflowCatalogLoadedRevision(undefined);
         setSpeechWorkflowKey("");
         setVisualWorkflowKey("");
       },
@@ -241,8 +246,14 @@ export function QuickCreateForm({
       return;
     }
     if (
-      (speechMode === "workflow" && selectedSpeechWorkflow === undefined) ||
-      (visualMode === "registered" && selectedVisualWorkflow === undefined)
+      (speechMode === "workflow" && (
+        workflowCatalogLoadedRevision !== workflowCatalogRevision ||
+        selectedSpeechWorkflow === undefined
+      )) ||
+      (visualMode === "registered" && (
+        workflowCatalogLoadedRevision !== workflowCatalogRevision ||
+        selectedVisualWorkflow === undefined
+      ))
     ) {
       setError("Selected workflow is unavailable");
       return;

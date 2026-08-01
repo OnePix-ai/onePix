@@ -868,6 +868,47 @@ describe("Standard Quick Create", () => {
     workbench.unmount();
   });
 
+  it("blocks stale workflow submission until the revised catalog settles", async () => {
+    const harness = createApiHarness();
+    const revisedCatalog = deferred<
+      Awaited<ReturnType<OnePixApi["providers"]["workflowCatalog"]>>
+    >();
+    harness.providerList.mockResolvedValueOnce([RUNNINGHUB_PROFILE]);
+    harness.providerUpsert.mockResolvedValueOnce(RUNNINGHUB_PROFILE);
+    harness.workflowCatalog.mockReset()
+      .mockResolvedValueOnce([SPEECH_WORKFLOW, VISUAL_WORKFLOW])
+      .mockReturnValueOnce(revisedCatalog.promise);
+    const workbench = renderWorkbench(harness);
+    await readyForm();
+    await userEvent.selectOptions(
+      screen.getByRole("combobox", { name: "Speech" }),
+      "workflow",
+    );
+    await userEvent.type(
+      screen.getByRole("textbox", { name: "Script" }),
+      "Do not submit a stale workflow.",
+    );
+
+    await userEvent.click(await screen.findByRole("button", {
+      name: "RunningHub Workflows",
+    }));
+    await userEvent.click(screen.getByRole("button", { name: "Save Provider" }));
+    await screen.findByText("Provider saved");
+    await waitFor(() => expect(harness.workflowCatalog).toHaveBeenCalledTimes(2));
+
+    await userEvent.click(screen.getByRole("button", { name: "Create video" }));
+    expect(harness.start).not.toHaveBeenCalled();
+
+    revisedCatalog.resolve([]);
+    await waitFor(() =>
+      expect(screen.getByRole("option", { name: "Workflow unavailable" }))
+        .toHaveProperty("disabled", true),
+    );
+    await userEvent.click(screen.getByRole("button", { name: "Create video" }));
+    expect(harness.start).not.toHaveBeenCalled();
+    workbench.unmount();
+  });
+
   it("contains no invented legacy workflow tuple", () => {
     expect(quickCreateSource).not.toContain("voice-reviewed");
     expect(quickCreateSource).not.toContain("workflow.speech.reviewed");
