@@ -105,10 +105,20 @@ implements PersistentProviderSettingsServiceContract {
 
     let starter: ProviderConfigSnapshot;
     try {
-      const profileId = providerProfileIdSchema.parse(options.nextProfileId());
+      const profiles = [
+        createOpenAiStarterProfile(providerProfileIdSchema.parse(
+          options.nextProfileId(),
+        )),
+        createComfyUiStarterProfile(providerProfileIdSchema.parse(
+          options.nextProfileId(),
+        )),
+        createRunningHubStarterProfile(providerProfileIdSchema.parse(
+          options.nextProfileId(),
+        )),
+      ];
       starter = deepFreeze(options.createSnapshot({
         defaults: {},
-        profiles: [createStarterProfile(profileId)],
+        profiles,
         revision: 0,
         schema_version: 2,
       }));
@@ -267,23 +277,25 @@ implements PersistentProviderSettingsServiceContract {
   }
 }
 
-function createStarterProfile(
+const STARTER_LIMITS = Object.freeze({
+  concurrency: 2,
+  connect_timeout_ms: 5_000,
+  first_byte_timeout_ms: 30_000,
+  idle_timeout_ms: 30_000,
+  max_attempts: 3,
+  retry_base_delay_ms: 250,
+  retry_max_delay_ms: 5_000,
+  total_timeout_ms: 60_000,
+});
+
+function createOpenAiStarterProfile(
   profileId: ProviderProfileId,
 ): SafeProviderProfile {
   return {
     adapter: { id: "openai-compatible", version: "1.0.0" },
     display_name: "OpenAI-compatible Text",
     enabled: false,
-    limits: {
-      concurrency: 2,
-      connect_timeout_ms: 5_000,
-      first_byte_timeout_ms: 30_000,
-      idle_timeout_ms: 30_000,
-      max_attempts: 3,
-      retry_base_delay_ms: 250,
-      retry_max_delay_ms: 5_000,
-      total_timeout_ms: 60_000,
-    },
+    limits: STARTER_LIMITS,
     models: [
       {
         adapter: { id: "openai-compatible", version: "1.0.0" },
@@ -304,6 +316,67 @@ function createStarterProfile(
     },
     profile_id: profileId,
     provider_id: "openai-compatible",
+  };
+}
+
+function createComfyUiStarterProfile(
+  profileId: ProviderProfileId,
+): SafeProviderProfile {
+  const adapter = { id: "comfyui", version: "1.0.0" } as const;
+  return {
+    adapter,
+    display_name: "Local ComfyUI",
+    enabled: false,
+    endpoint: {
+      kind: "comfyui-local",
+      origin: "http://127.0.0.1:8188",
+      progress: "http",
+      proxy: null,
+    },
+    limits: { ...STARTER_LIMITS, concurrency: 1 },
+    models: [{
+      adapter,
+      capabilities: ["workflow"],
+      input_modalities: ["text", "image", "audio", "video"],
+      model_id: "workflow-runtime",
+      output_modalities: ["image", "audio", "video"],
+      parameter_schema: {},
+      provider_id: "comfyui.local",
+      verified: false,
+      version: "1.0.0",
+    }],
+    profile_id: profileId,
+    provider_id: "comfyui.local",
+  };
+}
+
+function createRunningHubStarterProfile(
+  profileId: ProviderProfileId,
+): SafeProviderProfile {
+  const adapter = { id: "runninghub", version: "1.0.0" } as const;
+  return {
+    adapter,
+    display_name: "RunningHub Workflows",
+    enabled: false,
+    endpoint: {
+      kind: "https",
+      origin: "https://www.runninghub.cn",
+      proxy: null,
+    },
+    limits: { ...STARTER_LIMITS, concurrency: 4 },
+    models: [{
+      adapter,
+      capabilities: ["workflow"],
+      input_modalities: ["text", "image", "audio", "video"],
+      model_id: "workflow-runtime",
+      output_modalities: ["image", "audio", "video"],
+      parameter_schema: {},
+      provider_id: "runninghub",
+      verified: false,
+      version: "1.0.0",
+    }],
+    profile_id: profileId,
+    provider_id: "runninghub",
   };
 }
 

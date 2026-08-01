@@ -348,6 +348,26 @@ const RUNNINGHUB_PROFILE: SafeProviderProfile = {
   profile_id: RUNNINGHUB_PROFILE_ID,
   provider_id: "runninghub",
 };
+const { credential_ref: _runningHubCredential, ...CREDENTIAL_FREE_WORKFLOW } =
+  RUNNINGHUB_PROFILE;
+const COMFYUI_PROFILE: SafeProviderProfile = {
+  ...CREDENTIAL_FREE_WORKFLOW,
+  adapter: { id: "comfyui", version: "1.0.0" },
+  display_name: "Local ComfyUI",
+  endpoint: {
+    kind: "comfyui-local",
+    origin: "http://127.0.0.1:8188",
+    progress: "http",
+    proxy: null,
+  },
+  models: [{
+    ...RUNNINGHUB_PROFILE.models[0]!,
+    adapter: { id: "comfyui", version: "1.0.0" },
+    provider_id: "comfyui.local",
+  }],
+  profile_id: "provider_profile_01j00000000000000000000003",
+  provider_id: "comfyui.local",
+};
 
 const FINAL_VIDEO = {
   digest: "c".repeat(64),
@@ -835,6 +855,40 @@ describe("registerIpcHandlers", () => {
     });
     expect(harness.effects.providerTest[0]?.signal.aborted).toBe(true);
     expect(JSON.stringify(await pending)).not.toMatch(/private|provider-secret|Utility/);
+  });
+
+  it("forwards enabled credential-free ComfyUI tests but rejects credential-free HTTPS", async () => {
+    const comfyUi = createHarness({ profile: COMFYUI_PROFILE, ready: true });
+    registerIpcHandlers(comfyUi.dependencies);
+
+    await expect(handlerFor(comfyUi, ipcChannels.providerTest)(
+      comfyUi.event,
+      { profile_id: COMFYUI_PROFILE.profile_id },
+    )).resolves.toEqual({
+      ok: true,
+      value: {
+        model_id: "gpt-4.1-mini",
+        provider_id: "openai-compatible",
+      },
+    });
+    expect(comfyUi.effects.providerTest).toHaveLength(1);
+    expect(comfyUi.effects.providerTest[0]?.profileId).toBe(COMFYUI_PROFILE.profile_id);
+
+    const { credential_ref: _httpsCredential, ...credentialFreeHttps } =
+      PROVIDER_PROFILE;
+    const https = createHarness({
+      profile: { ...credentialFreeHttps, enabled: true },
+      ready: true,
+    });
+    registerIpcHandlers(https.dependencies);
+    await expect(handlerFor(https, ipcChannels.providerTest)(
+      https.event,
+      { profile_id: PROVIDER_PROFILE_ID },
+    )).resolves.toMatchObject({
+      error: { code: "M1_IPC_INVALID_REQUEST" },
+      ok: false,
+    });
+    expect(https.effects.providerTest).toEqual([]);
   });
 
   it("authorizes a profile-only workflow refresh and returns no internal state", async () => {

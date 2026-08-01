@@ -999,12 +999,26 @@ describe("Standard Quick Create", () => {
   });
 
   it("keeps a disabled RunningHub profile disabled until refresh proves readiness", async () => {
-    const disabledRunningHub = { ...RUNNINGHUB_PROFILE, enabled: false };
+    const disabledRunningHub = {
+      ...RUNNINGHUB_PROFILE,
+      enabled: false,
+      models: RUNNINGHUB_PROFILE.models.map((model) => ({
+        ...model,
+        verified: false,
+      })),
+    };
+    const enabledRunningHub = {
+      ...RUNNINGHUB_PROFILE,
+      models: RUNNINGHUB_PROFILE.models.map((model) => ({
+        ...model,
+        verified: true,
+      })),
+    };
     const harness = createApiHarness();
     harness.providerList.mockResolvedValueOnce([disabledRunningHub]);
     harness.providerUpsert
       .mockResolvedValueOnce(disabledRunningHub)
-      .mockResolvedValueOnce(RUNNINGHUB_PROFILE);
+      .mockResolvedValueOnce(enabledRunningHub);
     const workbench = renderWorkbench(harness);
     await userEvent.click(await screen.findByRole("button", {
       name: "RunningHub Workflows",
@@ -1014,6 +1028,7 @@ describe("Standard Quick Create", () => {
     await screen.findByText("Provider saved");
     expect(harness.providerUpsert.mock.calls[0]![0]).toMatchObject({
       enabled: false,
+      models: [expect.objectContaining({ verified: false })],
     });
     expect(screen.getByRole("button", { name: "Test Connection" }))
       .toHaveProperty("disabled", true);
@@ -1025,6 +1040,7 @@ describe("Standard Quick Create", () => {
     await userEvent.click(screen.getByRole("button", { name: "Save Provider" }));
     expect(harness.providerUpsert.mock.calls[1]![0]).toMatchObject({
       enabled: true,
+      models: [expect.objectContaining({ verified: true })],
     });
     expect(screen.getByRole("button", { name: "Test Connection" }))
       .toHaveProperty("disabled", false);
@@ -1103,10 +1119,22 @@ describe("Standard Quick Create", () => {
   });
 
   it("accepts only exact loopback ComfyUI endpoints and saves its progress mode", async () => {
+    const starterComfyUi = {
+      ...COMFYUI_PROFILE,
+      enabled: false,
+      models: COMFYUI_PROFILE.models.map((model) => ({
+        ...model,
+        verified: false,
+      })),
+    };
     const harness = createApiHarness();
-    harness.providerList.mockResolvedValueOnce([COMFYUI_PROFILE]);
+    harness.providerList.mockResolvedValueOnce([starterComfyUi]);
     harness.providerUpsert.mockResolvedValueOnce({
       ...COMFYUI_PROFILE,
+      models: COMFYUI_PROFILE.models.map((model) => ({
+        ...model,
+        verified: true,
+      })),
       endpoint: {
         kind: "comfyui-local",
         origin: "http://127.0.0.1:8188",
@@ -1137,12 +1165,14 @@ describe("Standard Quick Create", () => {
     await screen.findByText("Provider saved");
     expect(harness.providerSetCredential).not.toHaveBeenCalled();
     expect(harness.providerUpsert).toHaveBeenCalledWith(expect.objectContaining({
+      enabled: true,
       endpoint: {
         kind: "comfyui-local",
         origin: "http://127.0.0.1:8188",
         progress: "http",
         proxy: null,
       },
+      models: [expect.objectContaining({ verified: true })],
     }));
     workbench.unmount();
   });

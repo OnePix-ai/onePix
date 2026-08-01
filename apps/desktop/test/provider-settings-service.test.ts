@@ -22,6 +22,11 @@ import {
 
 const PROFILE_ID =
   "provider_profile_01j00000000000000000000000" as ProviderProfileId;
+const PROFILE_IDS = [
+  PROFILE_ID,
+  "provider_profile_01j00000000000000000000001" as ProviderProfileId,
+  "provider_profile_01j00000000000000000000002" as ProviderProfileId,
+] as const;
 const CREDENTIAL_REF =
   "credential_01j00000000000000000000000" as CredentialRef;
 const LIMITS = {
@@ -115,19 +120,28 @@ describe("PersistentProviderSettingsService", () => {
       body: ProviderConfigSnapshotBody,
     ) => ProviderConfigSnapshot = createProviderConfigSnapshot,
   ): Promise<PersistentProviderSettingsService> {
+    let profileSequence = 0;
     return PersistentProviderSettingsService.create({
       createSnapshot,
       credentials,
       file,
       nextPreparedSettingsId: () =>
         `prepared_provider_settings_${++preparedSequence}`,
-      nextProfileId: () => PROFILE_ID,
+      nextProfileId: () => PROFILE_IDS[profileSequence++]!,
     });
   }
 
-  it("creates and durably persists one disabled starter profile without credentials, defaults, or network work", async () => {
+  it("creates and reopens exactly three deterministic disabled starter profiles", async () => {
     const credentials = new CredentialIndex();
-    const service = await createService(credentials);
+    const file = createAtomicFileAdapter(root, "providers.json");
+    let profileSequence = 0;
+    const service = await PersistentProviderSettingsService.create({
+      createSnapshot: createProviderConfigSnapshot,
+      credentials,
+      file,
+      nextPreparedSettingsId: () => "prepared_provider_settings_unused",
+      nextProfileId: () => PROFILE_IDS[profileSequence++]!,
+    });
 
     expect(service.current()).toMatchObject({
       defaults: {},
@@ -138,17 +152,63 @@ describe("PersistentProviderSettingsService", () => {
           profile_id: PROFILE_ID,
           provider_id: "openai-compatible",
         },
+        {
+          adapter: { id: "comfyui", version: "1.0.0" },
+          display_name: "Local ComfyUI",
+          enabled: false,
+          endpoint: {
+            kind: "comfyui-local",
+            origin: "http://127.0.0.1:8188",
+            progress: "http",
+            proxy: null,
+          },
+          profile_id: PROFILE_IDS[1],
+          provider_id: "comfyui.local",
+        },
+        {
+          adapter: { id: "runninghub", version: "1.0.0" },
+          display_name: "RunningHub Workflows",
+          enabled: false,
+          endpoint: {
+            kind: "https",
+            origin: "https://www.runninghub.cn",
+            proxy: null,
+          },
+          profile_id: PROFILE_IDS[2],
+          provider_id: "runninghub",
+        },
       ],
       revision: 0,
       schema_version: 2,
     });
-    expect(service.current().profiles[0]).not.toHaveProperty("credential_ref");
+    expect(service.current().profiles).toHaveLength(3);
+    expect(new Set(service.current().profiles.map(({ profile_id }) => profile_id)))
+      .toHaveLength(3);
+    expect(service.current().profiles.every((profile) => !profile.enabled)).toBe(true);
+    expect(service.current().profiles.every(
+      (profile) => profile.credential_ref === undefined,
+    )).toBe(true);
+    expect(service.current().profiles.slice(1).every(
+      (profile) => profile.models.every((model) => !model.verified),
+    )).toBe(true);
+    expect(profileSequence).toBe(3);
     expect(credentials.checks).toEqual([]);
-    const persisted = JSON.parse(
-      await readFile(join(root, "providers.json"), "utf8"),
-    ) as ProviderConfigSnapshotBody;
+    const persistedBytes = await readFile(join(root, "providers.json"));
+    const persisted = JSON.parse(persistedBytes.toString("utf8")) as ProviderConfigSnapshotBody;
     expect(persisted).not.toHaveProperty("snapshot_id");
     expect(persisted.defaults).toEqual({});
+
+    const reopened = await PersistentProviderSettingsService.create({
+      createSnapshot: createProviderConfigSnapshot,
+      credentials,
+      file,
+      nextPreparedSettingsId: () => "prepared_provider_settings_unused",
+      nextProfileId: () => {
+        throw new Error("Persisted snapshots must not allocate starter IDs");
+      },
+    });
+    expect(reopened.current()).toEqual(service.current());
+    expect(await readFile(join(root, "providers.json"))).toEqual(persistedBytes);
   });
 
   it("loads a v1 body losslessly and writes canonical v2 only after a prepared commit", async () => {
@@ -194,6 +254,7 @@ describe("PersistentProviderSettingsService", () => {
   it("prepares a canonical monotonic snapshot without persisting or publishing it", async () => {
     const service = await createService();
     const before = await readFile(join(root, "providers.json"), "utf8");
+    const dormantProfiles = service.current().profiles.slice(1);
 
     const prepared = await service.prepareUpsert(draft());
 
@@ -212,7 +273,7 @@ describe("PersistentProviderSettingsService", () => {
             provider_id: MODEL.provider_id,
           },
         },
-        profiles: [prepared.profile],
+        profiles: [prepared.profile, ...dormantProfiles],
         revision: 1,
         schema_version: 2,
       }),

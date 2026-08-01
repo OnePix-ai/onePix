@@ -25,6 +25,8 @@ import {
 const ADAPTER = { id: "openai-compatible", version: "1.0.0" } as const;
 const PROFILE_ID =
   "provider_profile_01j00000000000000000000000" as ProviderProfileId;
+const DORMANT_PROFILE_ID =
+  "provider_profile_01j00000000000000000000001" as ProviderProfileId;
 const PREPARED_IDS = [
   "provider_prepared_01j00000000000000000000000",
   "provider_prepared_01j00000000000000000000001",
@@ -78,6 +80,36 @@ const INVALID_SNAPSHOT = {
   ...SNAPSHOT_B,
   snapshot_id: SNAPSHOT_A.snapshot_id,
 } as ProviderConfigSnapshot;
+
+const { credential_ref: _fixtureCredential, ...DORMANT_BASE_PROFILE } =
+  SNAPSHOT_A.profiles[0]!;
+const DORMANT_RUNNINGHUB_PROFILE = {
+  ...DORMANT_BASE_PROFILE,
+  adapter: { id: "runninghub", version: "1.0.0" },
+  display_name: "RunningHub Workflows",
+  enabled: false,
+  endpoint: { kind: "https", origin: "https://www.runninghub.cn", proxy: null },
+  models: [{
+    ...SNAPSHOT_A.profiles[0]!.models[0]!,
+    adapter: { id: "runninghub", version: "1.0.0" },
+    capabilities: ["workflow"],
+    input_modalities: ["text", "image", "audio", "video"],
+    model_id: "workflow-runtime",
+    output_modalities: ["image", "audio", "video"],
+    provider_id: "runninghub",
+    verified: false,
+    version: "1.0.0",
+  }],
+  profile_id: DORMANT_PROFILE_ID,
+  provider_id: "runninghub",
+} as const;
+
+const SNAPSHOT_WITH_DORMANT_RUNNINGHUB = createProviderConfigSnapshot({
+  defaults: SNAPSHOT_A.defaults,
+  profiles: [...SNAPSHOT_A.profiles, DORMANT_RUNNINGHUB_PROFILE],
+  revision: 3,
+  schema_version: 2,
+});
 
 class ManualClock implements ProviderSemaphoreClock {
   nowMs = 0;
@@ -201,6 +233,29 @@ describe("UtilityProviderHost", () => {
     await host.prepareSnapshot(SNAPSHOT_A);
     expect(transportConstructions()).toBeGreaterThan(0);
     expect(http.requests).toEqual([]);
+  });
+
+  it("activates unrelated providers beside dormant RunningHub without I/O or workflow execution", async () => {
+    const { host, http } = hostHarness();
+
+    await expect(host.applyStartupSnapshot(SNAPSHOT_WITH_DORMANT_RUNNINGHUB))
+      .resolves.toEqual({
+        snapshot_id: SNAPSHOT_WITH_DORMANT_RUNNINGHUB.snapshot_id,
+      });
+
+    expect(http.requests).toEqual([]);
+    const lease = host.retainCurrent();
+    expect(lease.catalog.map(({ provider_id }) => provider_id)).toEqual([
+      "fixture-provider",
+      "runninghub",
+    ]);
+    expect(lease.workflow_catalog).toEqual([]);
+    expect(() => lease.resolveWorkflow({
+      model_id: "workflow-runtime",
+      provider_id: "runninghub",
+      workflow_id: "image-flux",
+    }, "image-flux")).toThrow(ProviderOperationError);
+    lease.release();
   });
 
   it("restores an old snapshot lease without replacing the active snapshot", async () => {

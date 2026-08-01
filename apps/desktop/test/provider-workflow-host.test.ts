@@ -44,6 +44,7 @@ import type {
   WorkflowResultMaterializer,
 } from "@onepix/provider-adapters";
 import {
+  type ProviderHttpRequest,
   ProviderEndpointPolicy,
   ProviderHttpTransport,
 } from "@onepix/provider-adapters/node";
@@ -793,21 +794,23 @@ describe("Utility workflow provider composition", () => {
   });
 
   it("reuses mappings refreshed while disabled when coordinator apply enables the profile", async () => {
-    const disabledProfile = { ...runningHubProfile(), enabled: false };
-    const enabledProfile = { ...disabledProfile, enabled: true };
-    const fixtures = await completeRunningHubFixtures(disabledProfile);
+    const configuredProfile = { ...runningHubProfile(), enabled: false };
+    const { credential_ref: _configuredCredential, ...starterProfile } =
+      configuredProfile;
+    const enabledProfile = { ...configuredProfile, enabled: true };
+    const fixtures = await completeRunningHubFixtures(configuredProfile);
     const mappingsByWorkflow = new Map(fixtures.mappings.map((mapping) => [
       mapping.descriptor.workflow_id,
       mapping,
     ]));
     const host = createRunningHubRefreshHost({
       catalog: fixtures.catalog,
-      profile: disabledProfile,
+      profile: configuredProfile,
       publish: async () => undefined,
       refresh: async (_profile, source) =>
         mappingsByWorkflow.get(source.workflow_id)!,
     });
-    let current = snapshot(disabledProfile);
+    let current = snapshot(starterProfile);
     let settingsCandidate: {
       readonly prepared_settings_id: string;
       readonly profile: SafeProviderProfile;
@@ -830,7 +833,7 @@ describe("Utility workflow provider composition", () => {
         }
       },
       async prepareUpsert(draft: SafeProviderProfile) {
-        const nextProfile = { ...draft, profile_id: disabledProfile.profile_id };
+        const nextProfile = { ...draft, profile_id: starterProfile.profile_id };
         const nextSnapshot = snapshot(nextProfile, current.revision + 1);
         settingsCandidate = {
           prepared_settings_id: `settings-${String(nextSnapshot.revision)}`,
@@ -860,8 +863,13 @@ describe("Utility workflow provider composition", () => {
       },
     });
 
-    await expect(coordinator.refreshWorkflows(disabledProfile.profile_id))
-      .resolves.toMatchObject({ profile_id: disabledProfile.profile_id });
+    await expect(coordinator.apply(configuredProfile)).resolves.toMatchObject({
+      credential_ref: configuredProfile.credential_ref,
+      enabled: false,
+      profile_id: configuredProfile.profile_id,
+    });
+    await expect(coordinator.refreshWorkflows(configuredProfile.profile_id))
+      .resolves.toMatchObject({ profile_id: configuredProfile.profile_id });
     await expect(coordinator.apply(enabledProfile)).resolves.toMatchObject({
       enabled: true,
       profile_id: enabledProfile.profile_id,
@@ -870,6 +878,278 @@ describe("Utility workflow provider composition", () => {
     const lease = host.retainCurrent();
     expect(lease.workflow_catalog).toHaveLength(21);
     lease.release();
+    host.dispose();
+  });
+
+  it("enables credential-free ComfyUI through the coordinator once packaged workflows register", async () => {
+    const bundle = comfyUiWorkflowBundleSchema.parse(JSON.parse(
+      await readFile(
+        join(resourcesRoot, "workflows", "compiled", "comfyui", "image-flux.json"),
+        "utf8",
+      ),
+    ));
+    const disabledProfile = { ...comfyProfile(), enabled: false };
+    const enabledProfile = comfyProfile();
+    let current = snapshot(disabledProfile);
+    let settingsCandidate: {
+      readonly prepared_settings_id: string;
+      readonly profile: SafeProviderProfile;
+      readonly snapshot: ProviderConfigSnapshot;
+    } | undefined;
+    let runtimeCreations = 0;
+    let prepared = 0;
+    const host = new UtilityProviderHost({
+      clock: new Clock(),
+      credentialResolver,
+      ids: {
+        preparedProviderRegistryId: () =>
+          `provider_prepared_${(prepared++).toString(36).padStart(26, "0")}`,
+      },
+      workflows: {
+        bindings: new WorkflowTaskBindingStore(),
+        catalog: {
+          comfyUiBundles: [bundle],
+          entries: [{ availability: "ready", descriptor: bundle.descriptor }],
+          runningHubMappings: [],
+          runningHubSources: [],
+        },
+        clientId: () => "client_01j00000000000000000000000",
+        createComfyUiRuntime: () => {
+          runtimeCreations += 1;
+          return {
+            materializer: {
+              async materialize() {
+                throw new Error("Workflow execution is not part of configuration");
+              },
+            },
+            transport: inertTransport(),
+          };
+        },
+        resources: {
+          async resolve() {
+            throw new Error("Workflow execution is not part of configuration");
+          },
+        },
+        runningHubMaterializer: materializer,
+      },
+    });
+    const settings = {
+      async commitPrepared(preparedSettingsId: string) {
+        if (settingsCandidate?.prepared_settings_id !== preparedSettingsId) {
+          throw new Error("Unexpected settings candidate");
+        }
+        current = settingsCandidate.snapshot;
+        const committed = settingsCandidate;
+        settingsCandidate = undefined;
+        return committed;
+      },
+      current: () => current,
+      async discardPrepared(preparedSettingsId: string) {
+        if (settingsCandidate?.prepared_settings_id === preparedSettingsId) {
+          settingsCandidate = undefined;
+        }
+      },
+      async prepareUpsert(draft: SafeProviderProfile) {
+        const nextProfile = { ...draft, profile_id: disabledProfile.profile_id };
+        settingsCandidate = {
+          prepared_settings_id: "settings-comfyui-enable",
+          profile: nextProfile,
+          snapshot: snapshot(nextProfile, current.revision + 1),
+        };
+        return settingsCandidate;
+      },
+    };
+
+    await host.applyStartupSnapshot(current);
+    expect(runtimeCreations).toBe(0);
+    const coordinator = new ProviderConfigurationCoordinator({
+      initialSnapshotId: current.snapshot_id,
+      settings,
+      utility: {
+        activeSnapshotId: () => host.currentSnapshotId(),
+        activatePrepared: (preparedId) => host.activatePrepared(preparedId),
+        discardPrepared: (preparedId) => host.discardPrepared(preparedId),
+        prepareSnapshot: (value) => host.prepareSnapshot(value),
+        prepareWorkflowRefresh: (refreshProfileId, value) =>
+          host.prepareWorkflowRefresh(
+            refreshProfileId,
+            value,
+            new AbortController().signal,
+          ),
+        restartAndApply: (value) => host.applyStartupSnapshot(value),
+      },
+    });
+
+    await expect(coordinator.apply(enabledProfile)).resolves.toMatchObject({
+      enabled: true,
+      profile_id: enabledProfile.profile_id,
+    });
+    expect(runtimeCreations).toBe(1);
+    const lease = host.retainCurrent();
+    expect(lease.workflow_catalog.map(({ workflow_id }) => workflow_id))
+      .toContain("image-flux");
+    lease.release();
+    host.dispose();
+  });
+
+  it("tests ComfyUI with exactly one bounded queue request and sanitizes failures", async () => {
+    const bundle = comfyUiWorkflowBundleSchema.parse(JSON.parse(
+      await readFile(
+        join(resourcesRoot, "workflows", "compiled", "comfyui", "image-flux.json"),
+        "utf8",
+      ),
+    ));
+    let queueCalls = 0;
+    let failQueue = false;
+    const transport: ComfyUiTransportPort = {
+      ...inertTransport(),
+      async queue() {
+        queueCalls += 1;
+        if (failQueue) {
+          throw new Error("http://127.0.0.1:8188 private queue response");
+        }
+        return { pending_prompt_ids: [], running_prompt_ids: [] };
+      },
+    };
+    const host = new UtilityProviderHost({
+      clock: new Clock(),
+      credentialResolver,
+      ids: {
+        preparedProviderRegistryId: () =>
+          "provider_prepared_01j00000000000000000000000",
+      },
+      workflows: {
+        bindings: new WorkflowTaskBindingStore(),
+        catalog: {
+          comfyUiBundles: [bundle],
+          entries: [{ availability: "ready", descriptor: bundle.descriptor }],
+          runningHubMappings: [],
+          runningHubSources: [],
+        },
+        clientId: () => "client_01j00000000000000000000000",
+        createComfyUiRuntime: () => ({
+          materializer: {
+            async materialize() {
+              throw new Error("Workflow execution is not part of connection testing");
+            },
+          },
+          transport,
+        }),
+        resources: {
+          async resolve() {
+            throw new Error("Workflow execution is not part of connection testing");
+          },
+        },
+        runningHubMaterializer: materializer,
+      },
+    });
+    await host.applyStartupSnapshot(snapshot(comfyProfile()));
+
+    await expect(host.testConnection(profileId, new AbortController().signal))
+      .resolves.toEqual({
+        model_id: "workflow-runtime",
+        provider_id: "comfyui.local",
+      });
+    expect(queueCalls).toBe(1);
+
+    failQueue = true;
+    const failure = await host.testConnection(
+      profileId,
+      new AbortController().signal,
+    ).catch((error: unknown) => error);
+    expect(failure).toMatchObject({
+      code: "UPSTREAM_UNAVAILABLE",
+      message: "Provider operation failed",
+    });
+    expect(JSON.stringify(failure)).not.toMatch(/127\.0\.0\.1|private|queue response/u);
+    expect(queueCalls).toBe(2);
+    host.dispose();
+  });
+
+  it("tests RunningHub with one authenticated metadata probe and mutates no active state", async () => {
+    const profile = runningHubProfile();
+    const fixture = await runningHubFixture("image-flux", profile);
+    const graph = comfyUiWorkflowBundleSchema.parse(JSON.parse(
+      await readFile(
+        join(resourcesRoot, "workflows", "compiled", "comfyui", "image-flux.json"),
+        "utf8",
+      ),
+    )).graph;
+    const requests: ProviderHttpRequest[] = [];
+    let publications = 0;
+    const providerSnapshot = snapshot(profile);
+    const host = new UtilityProviderHost({
+      clock: new Clock(),
+      createHttpTransport: () => ({
+        async request(request: ProviderHttpRequest) {
+          requests.push(request);
+          return {
+            body: new TextEncoder().encode(JSON.stringify({
+              code: 0,
+              data: { prompt: JSON.stringify(graph) },
+              msg: "success",
+            })),
+            headers: {},
+            status: 200,
+          };
+        },
+      }) as unknown as ProviderHttpTransport,
+      credentialResolver,
+      ids: {
+        preparedProviderRegistryId: () =>
+          "provider_prepared_01j00000000000000000000000",
+      },
+      workflows: {
+        bindings: new WorkflowTaskBindingStore(),
+        catalog: {
+          comfyUiBundles: [],
+          entries: [{ availability: "mapping-required", descriptor: fixture.descriptor }],
+          runningHubMappings: [fixture.mapping],
+          runningHubSources: [fixture.source],
+        },
+        clientId: () => "client_01j00000000000000000000000",
+        createComfyUiRuntime() {
+          throw new Error("ComfyUI runtime must not be created for RunningHub");
+        },
+        publishRunningHubMappings: async () => {
+          publications += 1;
+        },
+        resources: {
+          async resolve() {
+            throw new Error("Workflow execution is not part of connection testing");
+          },
+        },
+        runningHubMaterializer: materializer,
+      },
+    });
+    await host.applyStartupSnapshot(providerSnapshot);
+    const before = host.retainCurrent();
+    const beforeWorkflows = before.workflow_catalog;
+    before.release();
+
+    await expect(host.testConnection(profileId, new AbortController().signal))
+      .resolves.toEqual({
+        model_id: "workflow-runtime",
+        provider_id: "runninghub",
+      });
+
+    expect(requests).toHaveLength(1);
+    expect(requests[0]).toMatchObject({
+      credential: {
+        credential_ref: profile.credential_ref,
+        placements: [{ kind: "bearer" }, { field: "apiKey", kind: "json-string" }],
+      },
+      json: { workflowId: fixture.source.source.workflow_id },
+      method: "POST",
+      operation: "read",
+      path: "/api/openapi/getJsonApiFormat",
+    });
+    expect(requests[0]?.headers).not.toHaveProperty("authorization");
+    expect(publications).toBe(0);
+    expect(host.currentSnapshotId()).toBe(providerSnapshot.snapshot_id);
+    const after = host.retainCurrent();
+    expect(after.workflow_catalog).toEqual(beforeWorkflows);
+    after.release();
     host.dispose();
   });
 

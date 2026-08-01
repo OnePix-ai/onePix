@@ -35,7 +35,6 @@ import {
   type CompiledRunningHubWorkflowSource,
   type ComfyUiTransportPort,
   type ComfyUiWorkflowResultMaterializer,
-  type OpenAiCompatibleRegistration,
   type ProviderAdapterRegistration,
   type ProviderSemaphoreClock,
   type RunningHubWorkflowBundle,
@@ -73,8 +72,12 @@ export interface UtilityProviderHostDependencies {
 }
 
 interface RegistryBundle {
-  readonly connectionTests: ReadonlyMap<string, OpenAiCompatibleRegistration>;
+  readonly connectionTests: ReadonlyMap<string, ProviderConnectionTest>;
   readonly registry: ImmutableProviderRegistrySnapshot;
+}
+
+interface ProviderConnectionTest {
+  testConnection(signal: AbortSignal): Promise<void>;
 }
 
 interface PreparedRegistry extends RegistryBundle {
@@ -436,11 +439,16 @@ function buildRegistry(
   const snapshot = verifyProviderConfigSnapshot(snapshotValue);
   const concurrency = new ProviderConcurrencyRegistry(dependencies.clock);
   const http = createHttpTransport(dependencies);
-  const connectionTests = new Map<string, OpenAiCompatibleRegistration>();
+  const connectionTests = new Map<string, ProviderConnectionTest>();
   const ordered = snapshot.profiles.map((profile) => {
     let registration: ProviderAdapterRegistration;
     const identity = `${profile.adapter.id}@${profile.adapter.version}`;
-    if (identity === "openai-compatible@1.0.0") {
+    if (
+      !profile.enabled &&
+      (identity === "comfyui@1.0.0" || identity === "runninghub@1.0.0")
+    ) {
+      registration = createDormantWorkflowRegistration(profile);
+    } else if (identity === "openai-compatible@1.0.0") {
       const openAi = createOpenAiCompatibleRegistration(profile, {
         clock: dependencies.clock,
         concurrency,
@@ -466,6 +474,11 @@ function buildRegistry(
           transport: runtime.transport,
         },
       );
+      connectionTests.set(profile.profile_id, Object.freeze({
+        async testConnection(signal: AbortSignal) {
+          await runtime.transport.queue(signal);
+        },
+      }));
     } else if (identity === "runninghub@1.0.0") {
       const workflows = requiredWorkflows(dependencies);
       const providerDigest = runningHubProviderDigest(profile);
@@ -492,6 +505,18 @@ function buildRegistry(
           resources: workflows.resources,
         },
       );
+      connectionTests.set(profile.profile_id, Object.freeze({
+        async testConnection(signal: AbortSignal) {
+          const probe = runningHubConnectionProbe(workflows.catalog);
+          await (workflows.refreshRunningHubWorkflow ?? refreshRunningHubWorkflow)(
+            profile,
+            probe.source,
+            probe.descriptor,
+            { http },
+            signal,
+          );
+        },
+      }));
     } else {
       throw new TypeError("Provider adapter is unsupported");
     }
@@ -504,6 +529,52 @@ function buildRegistry(
     snapshot,
   });
   return Object.freeze({ connectionTests, registry });
+}
+
+function createDormantWorkflowRegistration(
+  profile: SafeProviderProfile,
+): ProviderAdapterRegistration {
+  const transportKinds = profile.endpoint.kind === "comfyui-local"
+    ? ["local-http", "websocket"] as const
+    : ["https"] as const;
+  return Object.freeze({
+    descriptor: Object.freeze({
+      adapter: profile.adapter,
+      capabilities: Object.freeze(["workflow"] as const),
+      config_schema_version: 1 as const,
+      display_name: profile.display_name,
+      provider_id: profile.provider_id,
+      transport_kinds: Object.freeze(transportKinds),
+    }),
+    dispose() {},
+    models: profile.models,
+  });
+}
+
+function runningHubConnectionProbe(
+  catalog: import("./workflow-catalog.js").UtilityWorkflowCatalog,
+): {
+  readonly descriptor: WorkflowCatalogEntry["descriptor"];
+  readonly source: CompiledRunningHubWorkflowSource;
+} {
+  const candidates = catalog.runningHubSources.map((source) => ({
+    descriptor: catalog.entries.find((entry) =>
+      entry.availability === "mapping-required" &&
+      entry.descriptor.adapter.id === "runninghub" &&
+      entry.descriptor.workflow_id === source.workflow_id
+    )?.descriptor,
+    source,
+  })).filter((candidate): candidate is {
+    readonly descriptor: WorkflowCatalogEntry["descriptor"];
+    readonly source: CompiledRunningHubWorkflowSource;
+  } => candidate.descriptor !== undefined).sort((left, right) =>
+    left.source.workflow_id.localeCompare(right.source.workflow_id, "en")
+  );
+  const selected = candidates[0];
+  if (selected === undefined) {
+    throw new TypeError("RunningHub connection test source is unavailable");
+  }
+  return Object.freeze(selected);
 }
 
 function mergeRunningHubMappings(

@@ -821,7 +821,10 @@ class HandlerRegistration implements Registration {
     this.#requireUtilityReady();
     const entry = this.#getOrCreateEntry(sender, frame, send);
     const profile = this.#findProviderProfile(request.profile_id);
-    if (!profile.enabled || profile.credential_ref === undefined) {
+    if (
+      !profile.enabled ||
+      (profile.endpoint.kind === "https" && profile.credential_ref === undefined)
+    ) {
       throw new IpcFailure("M1_IPC_INVALID_REQUEST", "Invalid request");
     }
     const controller = new AbortController();

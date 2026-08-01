@@ -234,6 +234,27 @@ test("keeps all provider kinds in one safe inline settings flow", async ({}, tes
     app = runtime.app;
     const { page } = runtime;
     await expect(page.getByText("Utility ready")).toBeVisible();
+    const initialDiagnostics = await providerDiagnostics(app);
+    expect(initialDiagnostics).toMatchObject({
+      credentialWrites: 0,
+      providerTests: 0,
+      providerUpserts: 0,
+      workflowRefreshes: 0,
+    });
+    expect(initialDiagnostics.profiles).toEqual(expect.arrayContaining([
+      expect.objectContaining({
+        adapter: { id: "comfyui", version: "1.0.0" },
+        credential_configured: false,
+        enabled: false,
+        models: [expect.objectContaining({ verified: false })],
+      }),
+      expect.objectContaining({
+        adapter: { id: "runninghub", version: "1.0.0" },
+        credential_configured: false,
+        enabled: false,
+        models: [expect.objectContaining({ verified: false })],
+      }),
+    ]));
     await page.getByRole("button", { name: "OpenAI-compatible Text" }).click();
     await assertProviderLayout(page, 38, { actionCount: 2, modelControl: true });
 
@@ -248,18 +269,22 @@ test("keeps all provider kinds in one safe inline settings flow", async ({}, tes
     );
 
     const runningHubRow = page.getByRole("button", {
-      name: /^RunningHub Cloud Workflows/u,
+      name: /^RunningHub Workflows/u,
     });
     await runningHubRow.click();
     await assertProviderLayout(page, 38, { actionCount: 3, modelControl: false });
     await expect(page.getByLabel("Base URL")).toHaveValue("https://www.runninghub.cn");
-    await expect(page.getByLabel("Proxy URL (optional)")).toHaveValue(
-      "https://proxy.example.com",
-    );
+    await expect(page.getByLabel("Proxy URL (optional)")).toHaveValue("");
     await expect(page.getByLabel("API key")).toHaveValue("");
     await expect(page.getByLabel("Model ID")).toHaveCount(0);
     await expect(page.getByText("JSON response support")).toHaveCount(0);
     await expect(page.getByText("Workflow mappings need refresh.")).toBeVisible();
+    await expect(page.getByRole("button", { name: "Refresh workflows" })).toBeDisabled();
+    await expect(page.getByRole("button", { name: "Test Connection" })).toBeDisabled();
+    await page.getByLabel("API key").fill(secret);
+    await page.getByRole("button", { name: "Save Provider" }).click();
+    await expect(page.locator("[data-provider-status]")).toHaveText("Provider saved");
+    await expect(page.getByLabel("API key")).toHaveValue("");
     await expect(page.getByRole("button", { name: "Refresh workflows" })).toBeEnabled();
     await expect(page.getByRole("button", { name: "Test Connection" })).toBeDisabled();
     await page.getByRole("button", { name: "Refresh workflows" }).click();
@@ -275,6 +300,10 @@ test("keeps all provider kinds in one safe inline settings flow", async ({}, tes
     await page.getByRole("button", { name: "Test Connection" }).click();
     await expect(page.locator("[data-provider-status]")).toHaveText(
       "Connection successful",
+    );
+    await page.getByRole("button", { name: "Test Connection" }).click();
+    await expect(page.locator("[data-provider-status]")).toHaveText(
+      "Connection test failed.",
     );
 
     await page.getByRole("button", { name: "Local ComfyUI" }).click();
@@ -296,14 +325,16 @@ test("keeps all provider kinds in one safe inline settings flow", async ({}, tes
     await expect(page.locator("[data-provider-status]")).toHaveText(
       "Connection successful",
     );
+    await page.getByRole("button", { name: "Test Connection" }).click();
+    await expect(page.locator("[data-provider-status]")).toHaveText(
+      "Connection test failed.",
+    );
 
     await runningHubRow.click();
     await expect(page.getByLabel("Base URL")).toHaveValue(
       "https://www.runninghub.cn",
     );
-    await expect(page.getByLabel("Proxy URL (optional)")).toHaveValue(
-      "https://proxy.example.com",
-    );
+    await expect(page.getByLabel("Proxy URL (optional)")).toHaveValue("");
     await expect(page.getByLabel("API key")).toHaveValue("");
     await expect(page.locator("[data-provider-availability]")).toHaveText(
       "21 ready, 0 mapping required, 0 unsupported",
@@ -314,12 +345,15 @@ test("keeps all provider kinds in one safe inline settings flow", async ({}, tes
 
     const rendererVisible = await rendererSecrecySnapshot(page);
     expect(rendererVisible).not.toContain(secret);
+    expect(rendererVisible).not.toMatch(
+      /Authorization|Bearer|private\.example|remote-workflow|raw response body/u,
+    );
     const mainDiagnostics = await providerDiagnostics(app);
     expect(JSON.stringify(mainDiagnostics)).not.toContain(secret);
     expect(mainDiagnostics).toMatchObject({
-      credentialWrites: 1,
-      providerTests: 3,
-      providerUpserts: 3,
+      credentialWrites: 2,
+      providerTests: 5,
+      providerUpserts: 4,
       workflowRefreshes: 1,
     });
 
@@ -335,16 +369,19 @@ test("keeps all provider kinds in one safe inline settings flow", async ({}, tes
     await expect(page.getByLabel("API key")).toHaveValue("");
     const reloadedRendererVisible = await rendererSecrecySnapshot(page);
     expect(reloadedRendererVisible).not.toContain(secret);
+    expect(reloadedRendererVisible).not.toMatch(
+      /Authorization|Bearer|private\.example|remote-workflow|raw response body/u,
+    );
     const reloadedDiagnostics = await providerDiagnostics(app);
     expect(JSON.stringify(reloadedDiagnostics)).not.toContain(secret);
     expect(reloadedDiagnostics).toMatchObject({
-      credentialWrites: 1,
-      providerTests: 4,
-      providerUpserts: 3,
+      credentialWrites: 2,
+      providerTests: 6,
+      providerUpserts: 4,
       workflowRefreshes: 1,
     });
 
-    await page.getByRole("button", { name: /^RunningHub Cloud Workflows/u }).click();
+    await page.getByRole("button", { name: /^RunningHub Workflows/u }).click();
     await page.getByRole("button", { name: "Refresh workflows" }).click();
     await expect(page.locator("[data-provider-availability]")).toHaveText(
       "21 ready, 0 mapping required, 0 unsupported",

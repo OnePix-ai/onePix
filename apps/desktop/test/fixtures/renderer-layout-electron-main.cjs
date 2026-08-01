@@ -24,6 +24,7 @@ let credentialWrites = 0;
 let providerTests = 0;
 let providerUpserts = 0;
 let workflowRefreshes = 0;
+const workflowProviderTestAttempts = new Map();
 const providerLimits = {
   concurrency: 2,
   connect_timeout_ms: 5_000,
@@ -56,13 +57,13 @@ let providerProfiles = [{
   provider_id: "openai-compatible",
 }, {
   adapter: { id: "runninghub", version: "1.0.0" },
-  credential_configured: true,
-  display_name: `RunningHub Cloud Workflows ${"extended-provider-label-".repeat(4)}`,
+  credential_configured: false,
+  display_name: `RunningHub Workflows ${"extended-provider-label-".repeat(4)}`,
   enabled: false,
   endpoint: {
     kind: "https",
     origin: "https://www.runninghub.cn",
-    proxy: { origin: "https://proxy.example.com" },
+    proxy: null,
   },
   limits: { ...providerLimits, concurrency: 4 },
   models: [{
@@ -73,7 +74,7 @@ let providerProfiles = [{
     output_modalities: ["image", "audio", "video"],
     parameter_schema: {},
     provider_id: "runninghub",
-    verified: true,
+    verified: false,
     version: "1.0.0",
   }],
   profile_id: "provider_profile_01j00000000000000000000001",
@@ -82,7 +83,7 @@ let providerProfiles = [{
   adapter: { id: "comfyui", version: "1.0.0" },
   credential_configured: false,
   display_name: "Local ComfyUI",
-  enabled: true,
+  enabled: false,
   endpoint: {
     kind: "comfyui-local",
     origin: "http://127.0.0.1:8188",
@@ -98,7 +99,7 @@ let providerProfiles = [{
     output_modalities: ["image", "audio", "video"],
     parameter_schema: {},
     provider_id: "comfyui.local",
-    verified: true,
+    verified: false,
     version: "1.0.0",
   }],
   profile_id: "provider_profile_01j00000000000000000000002",
@@ -162,6 +163,16 @@ ipcMain.handle(providerFixtureChannel, (_event, request) => {
           throw new Error("Provider connection unavailable");
         }
         providerTests += 1;
+        if (profile.adapter.id === "comfyui" || profile.adapter.id === "runninghub") {
+          const attempts = (workflowProviderTestAttempts.get(profile.profile_id) ?? 0) + 1;
+          workflowProviderTestAttempts.set(profile.profile_id, attempts);
+          if (attempts === 2) {
+            throw new Error(
+              "Authorization: Bearer provider-fixture-secret " +
+                "https://private.example/remote-workflow-123 raw response body",
+            );
+          }
+        }
         return {
           model_id: profile.models[0].model_id,
           provider_id: profile.provider_id,

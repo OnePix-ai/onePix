@@ -183,6 +183,9 @@ function providerDraft(
         ...model,
         model_id: isOpenAi(profile) ? editable.modelId : model.model_id,
         output_modalities: outputModalities,
+        verified: (isComfyUi(profile) || isRunningHub(profile)) && enabled
+          ? true
+          : model.verified,
       },
       ...profile.models.slice(1),
     ],
