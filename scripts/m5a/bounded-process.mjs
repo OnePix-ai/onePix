@@ -129,17 +129,39 @@ export function runM5ABoundedProcess(executable, args, options = {}) {
     child.once("close", (code, signal) => {
       if (settled || terminating) return;
       clearTimeout(deadline);
-      settled = true;
       if (overflow !== undefined) {
+        settled = true;
         rejectPromise(overflow);
         return;
       }
-      resolvePromise(Object.freeze({
+      const result = Object.freeze({
         code,
         signal,
         stderr: Buffer.concat(stderr, stderrBytes),
         stdout: Buffer.concat(stdout, stdoutBytes),
-      }));
+      });
+      if (child.pid === undefined) {
+        settled = true;
+        resolvePromise(result);
+        return;
+      }
+      terminating = true;
+      void (async () => {
+        try {
+          await (options.terminateProcessTree ?? terminateM5AProcessTree)(child, {
+            forceTerminationMs,
+            gracefulTerminationMs,
+            platform: options.platform ?? process.platform,
+            rootExited: true,
+          });
+        } catch (cleanupError) {
+          settled = true;
+          rejectPromise(cleanupError);
+          return;
+        }
+        settled = true;
+        resolvePromise(result);
+      })();
     });
     const deadline = setTimeout(() => {
       void terminate(new Error("M5A child phase deadline exceeded"));

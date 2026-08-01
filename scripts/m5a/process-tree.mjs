@@ -16,18 +16,29 @@ function processGroupExists(pid, platform, killProcess) {
   }
 }
 
-function childExited(child) {
-  return child.exitCode !== null && child.exitCode !== undefined ||
+function childExited(child, rootExited = false) {
+  return rootExited || child.exitCode !== null && child.exitCode !== undefined ||
     child.signalCode !== null && child.signalCode !== undefined;
 }
 
-async function waitForPosixTree(child, pid, timeoutMs, platform, killProcess) {
+async function waitForPosixTree(
+  child,
+  pid,
+  timeoutMs,
+  platform,
+  killProcess,
+  rootExited = false,
+) {
   const deadline = Date.now() + timeoutMs;
   while (Date.now() < deadline) {
-    if (childExited(child) && !processGroupExists(pid, platform, killProcess)) return true;
+    if (
+      childExited(child, rootExited) &&
+      !processGroupExists(pid, platform, killProcess)
+    ) return true;
     await delay(25);
   }
-  return childExited(child) && !processGroupExists(pid, platform, killProcess);
+  return childExited(child, rootExited) &&
+    !processGroupExists(pid, platform, killProcess);
 }
 
 function waitForClose(child, timeoutMs) {
@@ -177,7 +188,9 @@ export async function terminateM5AProcessTree(child, options = {}) {
   const gracefulTerminationMs = options.gracefulTerminationMs ?? 1_500;
   const forceTerminationMs = options.forceTerminationMs ?? 5_000;
   const immediate = options.immediate === true;
+  const rootExited = options.rootExited === true;
   if (child.pid === undefined) {
+    if (rootExited) return;
     child.kill(immediate ? "SIGKILL" : "SIGTERM");
     if (!immediate && !(await waitForClose(child, gracefulTerminationMs))) {
       child.kill("SIGKILL");
@@ -187,11 +200,34 @@ export async function terminateM5AProcessTree(child, options = {}) {
   }
   const pid = child.pid;
   if (platform === "win32") {
-    child.kill();
-    if (!immediate) await waitForClose(child, gracefulTerminationMs);
+    if (!rootExited) {
+      child.kill();
+      if (!immediate) await waitForClose(child, gracefulTerminationMs);
+    }
     await forceWindowsTree(pid, { ...options, forceTerminationMs });
-    if (!(await waitForClose(child, forceTerminationMs))) {
+    if (!rootExited && !(await waitForClose(child, forceTerminationMs))) {
       throw new Error(`M5A Windows process tree ${pid} did not exit`);
+    }
+    return;
+  }
+  if (options.ownedProcessGroup === false) {
+    const signal = immediate ? "SIGKILL" : "SIGTERM";
+    if (!child.kill(signal) && !childExited(child, rootExited)) {
+      throw new Error(`M5A cannot send ${signal} to owned process ${pid}`);
+    }
+    if (
+      !rootExited &&
+      !(await waitForClose(
+        child,
+        immediate ? forceTerminationMs : gracefulTerminationMs,
+      ))
+    ) {
+      if (!child.kill("SIGKILL")) {
+        throw new Error(`M5A cannot send SIGKILL to owned process ${pid}`);
+      }
+      if (!(await waitForClose(child, forceTerminationMs))) {
+        throw new Error(`M5A POSIX process ${pid} did not exit after SIGKILL`);
+      }
     }
     return;
   }
@@ -204,6 +240,7 @@ export async function terminateM5AProcessTree(child, options = {}) {
       gracefulTerminationMs,
       platform,
       killProcess,
+      rootExited,
     )) return;
   }
   signalPosixGroup(child, pid, "SIGKILL", killProcess);
@@ -213,5 +250,6 @@ export async function terminateM5AProcessTree(child, options = {}) {
     forceTerminationMs,
     platform,
     killProcess,
+    rootExited,
   ))) throw new Error(`M5A POSIX process group ${pid} did not exit after SIGKILL`);
 }

@@ -3074,6 +3074,7 @@ async function terminateProcessTree(child, platform) {
   await terminateM5AProcessTree(child, {
     forceTerminationMs: PROCESS_EXIT_TIMEOUT_MS,
     gracefulTerminationMs: PROCESS_EXIT_TIMEOUT_MS,
+    ownedProcessGroup: false,
     platform,
   });
 }

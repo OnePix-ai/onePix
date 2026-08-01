@@ -2344,6 +2344,73 @@ describe("M5A frozen Git snapshot", () => {
     );
   });
 
+  it("terminates a child that shares its caller's POSIX process group by PID", async () => {
+    const child = new EventEmitter() as EventEmitter & {
+      exitCode: number | null;
+      kill: ReturnType<typeof vi.fn>;
+      pid: number;
+      signalCode: NodeJS.Signals | null;
+    };
+    child.pid = 4242;
+    child.exitCode = null;
+    child.signalCode = null;
+    child.kill = vi.fn((signal: NodeJS.Signals) => {
+      child.signalCode = signal;
+      queueMicrotask(() => child.emit("close", null, signal));
+      return true;
+    });
+    const killProcess = vi.fn(() => {
+      const error = new Error("no owned group") as NodeJS.ErrnoException;
+      error.code = "ESRCH";
+      throw error;
+    });
+
+    await terminateM5AProcessTree(child, {
+      forceTerminationMs: 25,
+      gracefulTerminationMs: 10,
+      killProcess,
+      ownedProcessGroup: false,
+      platform: "darwin",
+    });
+
+    expect(killProcess).not.toHaveBeenCalled();
+    expect(child.kill).toHaveBeenCalledWith("SIGTERM");
+  });
+
+  it("cleans a successful bounded child's owned group before resolving", async () => {
+    const child = new EventEmitter() as EventEmitter & {
+      exitCode: number | null;
+      kill: ReturnType<typeof vi.fn>;
+      pid: number;
+      signalCode: NodeJS.Signals | null;
+      stderr: PassThrough;
+      stdin: PassThrough;
+      stdout: PassThrough;
+    };
+    child.pid = 4242;
+    child.exitCode = null;
+    child.signalCode = null;
+    child.stdin = new PassThrough();
+    child.stdout = new PassThrough();
+    child.stderr = new PassThrough();
+    child.kill = vi.fn(() => true);
+    const terminateProcessTree = vi.fn(async () => {});
+
+    const pending = runM5ABoundedProcess("/captured/node", ["fixture.mjs"], {
+      spawnProcess: () => child,
+      terminateProcessTree,
+      timeoutMs: 100,
+    });
+    child.exitCode = 0;
+    child.emit("close", 0, null);
+
+    await expect(pending).resolves.toMatchObject({ code: 0, signal: null });
+    expect(terminateProcessTree).toHaveBeenCalledWith(
+      child,
+      expect.objectContaining({ rootExited: true }),
+    );
+  });
+
   it.runIf(process.platform !== "win32")(
     "reaps a real TERM-resistant descendant when the phase deadline expires",
     async () => {
