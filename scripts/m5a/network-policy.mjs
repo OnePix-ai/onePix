@@ -1820,44 +1820,46 @@ function installedForkPackageIdentities(options = {}) {
   const electronBuilderVersion =
     policy.manifest.dependencies?.["electron-builder"] ??
     policy.manifest.devDependencies?.["electron-builder"];
-  if (
-    typeof electronBuilderVersion !== "string" ||
-    !/^[0-9]+\.[0-9]+\.[0-9]+(?:-[A-Za-z0-9.-]+)?$/u.test(
-      electronBuilderVersion,
-    )
-  ) {
-    throw new TypeError("M5A fork tooling repository policy is invalid");
-  }
-  const electronBuilder = addLockedPackageIdentity(
-    identities,
-    policy,
-    root,
-    "electron-builder",
-    rootLockedReference(
+  if (electronBuilderVersion !== undefined) {
+    if (
+      typeof electronBuilderVersion !== "string" ||
+      !/^[0-9]+\.[0-9]+\.[0-9]+(?:-[A-Za-z0-9.-]+)?$/u.test(
+        electronBuilderVersion,
+      )
+    ) {
+      throw new TypeError("M5A fork tooling repository policy is invalid");
+    }
+    const electronBuilder = addLockedPackageIdentity(
+      identities,
       policy,
+      root,
       "electron-builder",
-      electronBuilderVersion,
-    ),
-    rootRequire,
-  );
-  const appBuilderVersion =
-    electronBuilder.manifest.dependencies?.["app-builder-lib"];
-  const appBuilderReference =
-    electronBuilder.identity.snapshot.dependencies?.["app-builder-lib"];
-  if (
-    typeof appBuilderVersion !== "string" ||
-    exactLockedVersion(appBuilderReference) !== appBuilderVersion
-  ) {
-    throw new TypeError("M5A fork tooling repository policy is invalid");
+      rootLockedReference(
+        policy,
+        "electron-builder",
+        electronBuilderVersion,
+      ),
+      rootRequire,
+    );
+    const appBuilderVersion =
+      electronBuilder.manifest.dependencies?.["app-builder-lib"];
+    const appBuilderReference =
+      electronBuilder.identity.snapshot.dependencies?.["app-builder-lib"];
+    if (
+      typeof appBuilderVersion !== "string" ||
+      exactLockedVersion(appBuilderReference) !== appBuilderVersion
+    ) {
+      throw new TypeError("M5A fork tooling repository policy is invalid");
+    }
+    addLockedPackageIdentity(
+      identities,
+      policy,
+      root,
+      "app-builder-lib",
+      appBuilderReference,
+      createRequire(electronBuilder.manifestPath),
+    );
   }
-  addLockedPackageIdentity(
-    identities,
-    policy,
-    root,
-    "app-builder-lib",
-    appBuilderReference,
-    createRequire(electronBuilder.manifestPath),
-  );
   if (useCache) installedForkPackages = identities;
   return identities;
 }
