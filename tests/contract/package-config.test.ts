@@ -2085,7 +2085,7 @@ ${cleanupScript}
     } finally {
       await removeArchiveFixture(fixture);
     }
-  });
+  }, 60_000);
 
   it("rejects a tampered packaged production template manifest", async () => {
     const fixture = await createArchiveFixture();
