@@ -1,6 +1,9 @@
 import { spawn } from "node:child_process";
 import { lstatSync, realpathSync } from "node:fs";
-import { isAbsolute, join } from "node:path";
+import { isAbsolute, win32 } from "node:path";
+
+const windowsCleanupExecutable =
+  "C:\\Windows\\System32\\WindowsPowerShell\\v1.0\\powershell.exe";
 
 function delay(milliseconds) {
   return new Promise((resolveDelay) => setTimeout(resolveDelay, milliseconds));
@@ -97,26 +100,21 @@ exit 0
 }
 
 export function resolveM5AWindowsCleanupExecutable(
-  environment = process.env,
+  _environment = process.env,
   dependencies = {},
 ) {
-  const systemRoot = environment?.SystemRoot ?? environment?.SYSTEMROOT;
-  if (typeof systemRoot !== "string" || !isAbsolute(systemRoot)) {
-    throw new TypeError("M5A Windows cleanup executable is invalid");
-  }
-  const candidate = join(
-    systemRoot,
-    "System32",
-    "WindowsPowerShell",
-    "v1.0",
-    "powershell.exe",
-  );
+  const candidate = windowsCleanupExecutable;
   const metadata = (dependencies.lstatSync ?? lstatSync)(candidate);
   if (!metadata.isFile() || metadata.isSymbolicLink()) {
     throw new TypeError("M5A Windows cleanup executable is invalid");
   }
   const executable = (dependencies.realpathSync ?? realpathSync)(candidate);
-  if (typeof executable !== "string" || !isAbsolute(executable)) {
+  if (
+    typeof executable !== "string" ||
+    !win32.isAbsolute(executable) ||
+    win32.normalize(executable).toLowerCase() !==
+      win32.normalize(candidate).toLowerCase()
+  ) {
     throw new TypeError("M5A Windows cleanup executable is invalid");
   }
   return executable;
@@ -200,12 +198,9 @@ export async function terminateM5AProcessTree(child, options = {}) {
   }
   const pid = child.pid;
   if (platform === "win32") {
-    if (!rootExited) {
-      child.kill();
-      if (!immediate) await waitForClose(child, gracefulTerminationMs);
-    }
+    if (rootExited) return;
     await forceWindowsTree(pid, { ...options, forceTerminationMs });
-    if (!rootExited && !(await waitForClose(child, forceTerminationMs))) {
+    if (!(await waitForClose(child, forceTerminationMs))) {
       throw new Error(`M5A Windows process tree ${pid} did not exit`);
     }
     return;

@@ -1705,6 +1705,43 @@ ${cleanupScript}
     ]);
   });
 
+  it("keeps method-local loader shadows out of the program scope", () => {
+    expect(runtimeImportsFromSource([
+      "const object = { method() { var process; } };",
+      "class Example { method() { var require; var module; } }",
+      'process.mainModule.require("left-pad");',
+      'require("electron");',
+      'module.require("zod");',
+    ].join("\n"))).toEqual([
+      "electron",
+      "left-pad",
+      "zod",
+    ]);
+  });
+
+  it("fails closed for destructured aliases of global process loaders", () => {
+    expect(() => runtimeImportsFromSource([
+      "const processAlias = process;",
+      "const { mainModule: loader } = processAlias;",
+      'loader.require("zod");',
+    ].join("\n"))).toThrow(/process.*destructur/iu);
+    expect(() => runtimeImportsFromSource([
+      "const { getBuiltinModule } = process;",
+      'getBuiltinModule("node:fs");',
+    ].join("\n"))).toThrow(/process.*destructur/iu);
+  });
+
+  it("ignores specifier-level type-only imports without hiding runtime imports", () => {
+    expect(runtimeImportsFromSource(
+      'import { type Stats } from "node:fs";',
+      { parserPlugins: ["typescript"] },
+    )).toEqual([]);
+    expect(runtimeImportsFromSource(
+      'import { type Stats, readFile } from "node:fs";',
+      { parserPlugins: ["typescript"] },
+    )).toEqual(["node:fs"]);
+  });
+
   it("rejects relative runtime imports whose sealed target is absent", async () => {
     const fixture = await createArchiveFixture();
 

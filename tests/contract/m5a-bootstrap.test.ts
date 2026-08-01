@@ -26,7 +26,7 @@ import { captureM5AGitSnapshot } from "../../scripts/m5a/git-snapshot.mjs";
 // @ts-expect-error Executable Node scripts intentionally have no declarations.
 import { runM5ABoundedProcess } from "../../scripts/m5a/bounded-process.mjs";
 // @ts-expect-error Executable Node scripts intentionally have no declarations.
-import { createM5AWindowsCleanupScript, terminateM5AProcessTree } from "../../scripts/m5a/process-tree.mjs";
+import { createM5AWindowsCleanupScript, resolveM5AWindowsCleanupExecutable, terminateM5AProcessTree } from "../../scripts/m5a/process-tree.mjs";
 // @ts-expect-error Executable Node scripts intentionally have no declarations.
 import { createM5AGuardedChildProcessApi } from "../../scripts/m5a/process-policy.mjs";
 // @ts-expect-error Executable Node scripts intentionally have no declarations.
@@ -2297,6 +2297,24 @@ describe("M5A frozen Git snapshot", () => {
     expect(source).not.toMatch(/taskkill|cmd(?:\.exe)?/iu);
   });
 
+  it("resolves Windows cleanup from a fixed OS path, not ambient SystemRoot", () => {
+    const inspected: string[] = [];
+    const executable = resolveM5AWindowsCleanupExecutable({
+      SystemRoot: "/attacker-controlled-root",
+    }, {
+      lstatSync: (path: string) => {
+        inspected.push(path);
+        return { isFile: () => true, isSymbolicLink: () => false };
+      },
+      realpathSync: (path: string) => path,
+    });
+
+    expect(executable).toBe(
+      "C:\\Windows\\System32\\WindowsPowerShell\\v1.0\\powershell.exe",
+    );
+    expect(inspected).toEqual([executable]);
+  });
+
   it("launches Windows process-tree cleanup through one absolute trusted executable", async () => {
     const child = new EventEmitter() as EventEmitter & {
       exitCode: number | null;
@@ -2320,7 +2338,13 @@ describe("M5A frozen Git snapshot", () => {
     cleanup.exitCode = 0;
     cleanup.signalCode = null;
     cleanup.kill = vi.fn(() => true);
-    const spawnProcess = vi.fn(() => cleanup);
+    const spawnProcess = vi.fn(() => {
+      queueMicrotask(() => {
+        child.exitCode = 0;
+        child.emit("close", 0, null);
+      });
+      return cleanup;
+    });
 
     await terminateM5AProcessTree(child, {
       forceTerminationMs: 25,
@@ -2342,6 +2366,7 @@ describe("M5A frozen Git snapshot", () => {
       ],
       { shell: false, stdio: "ignore", windowsHide: true },
     );
+    expect(child.kill).not.toHaveBeenCalled();
   });
 
   it("terminates a child that shares its caller's POSIX process group by PID", async () => {
@@ -2409,6 +2434,38 @@ describe("M5A frozen Git snapshot", () => {
       child,
       expect.objectContaining({ rootExited: true }),
     );
+  });
+
+  it("does not start numeric PID cleanup after a Windows root has exited", async () => {
+    const child = new EventEmitter() as EventEmitter & {
+      exitCode: number | null;
+      kill: ReturnType<typeof vi.fn>;
+      pid: number;
+      signalCode: NodeJS.Signals | null;
+      stderr: PassThrough;
+      stdin: PassThrough;
+      stdout: PassThrough;
+    };
+    child.pid = 4242;
+    child.exitCode = null;
+    child.signalCode = null;
+    child.stdin = new PassThrough();
+    child.stdout = new PassThrough();
+    child.stderr = new PassThrough();
+    child.kill = vi.fn(() => true);
+    const terminateProcessTree = vi.fn(async () => {});
+
+    const pending = runM5ABoundedProcess("C:\\trusted\\node.exe", ["fixture.mjs"], {
+      platform: "win32",
+      spawnProcess: () => child,
+      terminateProcessTree,
+      timeoutMs: 100,
+    });
+    child.exitCode = 0;
+    child.emit("close", 0, null);
+
+    await expect(pending).resolves.toMatchObject({ code: 0, signal: null });
+    expect(terminateProcessTree).not.toHaveBeenCalled();
   });
 
   it.runIf(process.platform !== "win32")(

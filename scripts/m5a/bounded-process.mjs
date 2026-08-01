@@ -145,6 +145,11 @@ export function runM5ABoundedProcess(executable, args, options = {}) {
         resolvePromise(result);
         return;
       }
+      if ((options.platform ?? process.platform) === "win32") {
+        settled = true;
+        resolvePromise(result);
+        return;
+      }
       terminating = true;
       void (async () => {
         try {

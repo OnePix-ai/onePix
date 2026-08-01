@@ -1119,7 +1119,7 @@ export function runtimeImportsFromSource(source, options = {}) {
     const node = pending.pop();
     nodes.push(node);
     if (
-      (node.type === "ImportDeclaration" && node.importKind !== "type") ||
+      (node.type === "ImportDeclaration" && hasRuntimeImport(node)) ||
       (node.type === "ExportAllDeclaration" && node.exportKind !== "type")
     ) {
       imports.add(node.source.value);
@@ -1211,6 +1211,17 @@ export function runtimeImportsFromSource(source, options = {}) {
       const binding = staticBinding(node);
       if (binding === undefined) continue;
       if (binding.target.type === "ObjectPattern") {
+        if (
+          isNodeProcessReference(
+            binding.value,
+            nodeProcessObjects,
+            scopeBindings,
+            parents,
+          ) &&
+          hasProcessLoaderBinding(binding.target)
+        ) {
+          throw new TypeError("Process loader destructuring is forbidden");
+        }
         if (hasRuntimeRequireBinding(binding.target)) {
           throw new TypeError("Runtime loader destructuring is forbidden");
         }
@@ -1374,6 +1385,13 @@ export function runtimeImportsFromSource(source, options = {}) {
 
 function importedName(node) {
   return node.type === "Identifier" ? node.name : staticString(node);
+}
+
+function hasRuntimeImport(node) {
+  if (node.importKind === "type" || node.importKind === "typeof") return false;
+  return node.specifiers.length === 0 || node.specifiers.some((specifier) =>
+    specifier.importKind !== "type" && specifier.importKind !== "typeof"
+  );
 }
 
 function memberPropertyName(node) {
@@ -1568,6 +1586,12 @@ function hasRuntimeRequireBinding(pattern) {
   return patternProperties(pattern).some(({ name }) => name === "require");
 }
 
+function hasProcessLoaderBinding(pattern) {
+  return patternProperties(pattern).some(({ name }) =>
+    name === "mainModule" || name === "getBuiltinModule"
+  );
+}
+
 function patternProperties(pattern) {
   const properties = [];
   for (const property of pattern.properties) {
@@ -1590,15 +1614,17 @@ function isLexicalScope(node) {
   return node?.type === "Program" ||
     node?.type === "BlockStatement" ||
     node?.type === "CatchClause" ||
-    node?.type === "FunctionDeclaration" ||
-    node?.type === "FunctionExpression" ||
-    node?.type === "ArrowFunctionExpression";
+    isFunctionScope(node);
 }
 
 function isFunctionScope(node) {
   return node?.type === "FunctionDeclaration" ||
     node?.type === "FunctionExpression" ||
-    node?.type === "ArrowFunctionExpression";
+    node?.type === "ArrowFunctionExpression" ||
+    node?.type === "ObjectMethod" ||
+    node?.type === "ClassMethod" ||
+    node?.type === "ClassPrivateMethod" ||
+    node?.type === "TSDeclareMethod";
 }
 
 function nearestScope(node, parents, predicate = isLexicalScope) {
