@@ -14,6 +14,8 @@ import {
 import { ProviderOperationError } from "@onepix/model-ports";
 import {
   createProviderConfigSnapshot,
+  runningHubMappingDigest,
+  runningHubWorkflowBundleSchema,
   WorkflowTaskBindingStore,
   type WorkflowTaskBinding,
   type WorkflowTaskOwnership,
@@ -1321,6 +1323,128 @@ describe("UtilityPipelineExecutionAdapter", () => {
     ]);
   });
 
+  it("retains durable recovery when restore fails before Runner and recovers on retry", async () => {
+    const lifecycle: string[] = [];
+    const oldSnapshot = providerTaskSnapshot(15);
+    const oldLease = providerTaskLease(oldSnapshot, lifecycle);
+    const taskId = "task_provider_restore_retry";
+    const provisionalMapping = runningHubWorkflowBundleSchema.parse({
+      descriptor: {
+        adapter: { id: "runninghub", version: "1.0.0" },
+        capabilities: ["image"],
+        digest: "0".repeat(64),
+        display_name: "Recovery Fixture",
+        model_id: "workflow-runtime",
+        parameter_schema: { properties: {}, type: "object" },
+        provider_id: "runninghub",
+        supports_cancel: false,
+        version: "1.0.0",
+        workflow_id: "image-flux",
+      },
+      inputs: [],
+      kind: "runninghub",
+      outputs: [{ media_kind: "image", node_id: "1", output: "images" }],
+      provider_digest: "b".repeat(64),
+      remote_workflow_ref: "1983427617984585729",
+      source_sha256: "c".repeat(64),
+      source_workflow_digest: "d".repeat(64),
+    });
+    const mapping = runningHubWorkflowBundleSchema.parse({
+      ...provisionalMapping,
+      descriptor: {
+        ...provisionalMapping.descriptor,
+        digest: runningHubMappingDigest(provisionalMapping),
+      },
+    });
+    const binding = {
+      ...providerTaskBinding(taskId, "123456789"),
+      adapter: { id: "runninghub", version: "1.0.0" },
+      snapshot_id: oldSnapshot.snapshot_id,
+      workflow_digest: mapping.descriptor.digest,
+    } as const;
+    let bindingDocument: unknown;
+    const bindingPersistence = {
+      async load(): Promise<unknown> {
+        return structuredClone(bindingDocument);
+      },
+      async update(transform: (current: unknown) => unknown): Promise<void> {
+        bindingDocument = structuredClone(
+          transform(structuredClone(bindingDocument)),
+        );
+      },
+    };
+    await new WorkflowTaskBindingStore(bindingPersistence).bind(
+      binding,
+      { kind: "runninghub", mapping },
+    );
+    let storedSnapshot: ProviderConfigSnapshot | undefined = oldSnapshot;
+    let restoreAttempts = 0;
+    const run = {
+      ...failedRun,
+      pipeline_id: "standard",
+      pipeline_version: "1.0.0",
+      task_id: taskId,
+    } as TaskRunV1;
+    const adapter = providerExecutionAdapter({
+      bindings: {
+        async completeTask(completedTaskId) {
+          lifecycle.push(`complete:${completedTaskId}`);
+          await new WorkflowTaskBindingStore(bindingPersistence)
+            .completeTask(completedTaskId);
+        },
+      },
+      lease: oldLease,
+      lifecycle,
+      load: async () => storedSnapshot,
+      remove: async (removedTaskId) => {
+        lifecycle.push(`remove:${removedTaskId}`);
+        storedSnapshot = undefined;
+      },
+      restore: async (snapshot) => {
+        restoreAttempts += 1;
+        lifecycle.push(`restore:${snapshot.snapshot_id}:${restoreAttempts}`);
+        if (restoreAttempts === 1) {
+          throw {
+            code: "PROVIDER_TRANSIENT",
+            message: "Provider restore temporarily unavailable",
+            retryable: true,
+          };
+        }
+        return oldLease;
+      },
+      run,
+    });
+
+    await expect(adapter.resume(
+      run.task_id,
+      { onEvent: async () => undefined },
+    )).resolves.toMatchObject({
+      error: { code: "PROVIDER_TRANSIENT", retryable: true },
+      status: "failed",
+    });
+    expect(lifecycle.filter((entry) => entry.startsWith("resume:"))).toEqual([]);
+    await expect(new WorkflowTaskBindingStore(bindingPersistence).require(
+      providerTaskOwnership(binding),
+    )).resolves.toEqual(binding);
+    expect(storedSnapshot).toEqual(oldSnapshot);
+
+    await expect(adapter.resume(
+      run.task_id,
+      { onEvent: async () => undefined },
+    )).resolves.toMatchObject({ status: "completed" });
+    expect(lifecycle.filter((entry) => entry.startsWith("resume:")))
+      .toEqual([`resume:${oldSnapshot.snapshot_id}`]);
+    await expect(new WorkflowTaskBindingStore(bindingPersistence).require(
+      providerTaskOwnership(binding),
+    )).rejects.toBeInstanceOf(ProviderOperationError);
+    expect(storedSnapshot).toBeUndefined();
+    expect(lifecycle.slice(-3)).toEqual([
+      "release",
+      `complete:${taskId}`,
+      `remove:${taskId}`,
+    ]);
+  });
+
   it("fails closed on a missing resume snapshot and still applies terminal cleanup", async () => {
     const lifecycle: string[] = [];
     const run = {
@@ -1572,7 +1696,9 @@ function providerTaskLease(
 }
 
 function providerExecutionAdapter(options: {
-  readonly bindings?: WorkflowTaskBindingStore;
+  readonly bindings?: {
+    completeTask(taskId: TaskId): Promise<void>;
+  };
   readonly execute?: () => Promise<{ readonly output: null }>;
   readonly failureAt?: "factory" | "runner" | "save";
   readonly lease?: ProviderRegistryLease;
@@ -1580,6 +1706,7 @@ function providerExecutionAdapter(options: {
   readonly load?: (
     taskId: TaskId,
   ) => Promise<ProviderConfigSnapshot | undefined>;
+  readonly remove?: (taskId: TaskId) => Promise<void>;
   readonly restore?: (
     snapshot: ProviderConfigSnapshot,
   ) => Promise<ProviderRegistryLease>;
@@ -1622,9 +1749,9 @@ function providerExecutionAdapter(options: {
           options.lifecycle.push(`load:${taskId}`);
           return options.load?.(taskId);
         },
-        removeForTask: async () => {
+        removeForTask: options.remove ?? (async () => {
           options.lifecycle.push("remove");
-        },
+        }),
         saveForTask: options.save ?? (async () => {
           options.lifecycle.push("save");
           if (options.failureAt === "save") {

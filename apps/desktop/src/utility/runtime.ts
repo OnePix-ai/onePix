@@ -247,7 +247,7 @@ export class UtilityPipelineExecutionAdapter implements PipelineExecutionPort {
     const trackingObserver = trackExecutionObserver(observer, state);
     const providerTasks = this.#dependencies.providerTasks;
     let lease: ProviderRegistryLease | undefined;
-    let terminal = false;
+    let cleanupRecovery = !resume;
 
     try {
       let taskDefinition = definition;
@@ -256,8 +256,12 @@ export class UtilityPipelineExecutionAdapter implements PipelineExecutionPort {
         if (resume) {
           const snapshot = await providerTasks.snapshots.loadForTask(taskId);
           throwIfExecutionCancelled(controller.signal);
-          if (snapshot === undefined) throw pipelineFailure;
+          if (snapshot === undefined) {
+            cleanupRecovery = true;
+            throw pipelineFailure;
+          }
           lease = await providerTasks.providers.restore(snapshot, taskId);
+          cleanupRecovery = true;
         } else {
           lease = providerTasks.providers.retainCurrent();
           throwIfExecutionCancelled(controller.signal);
@@ -282,13 +286,12 @@ export class UtilityPipelineExecutionAdapter implements PipelineExecutionPort {
         signal: controller.signal,
         taskId,
       };
+      cleanupRecovery = true;
       const result = resume
         ? await runner.resume(request)
         : await runner.run(request);
-      terminal = true;
       return Object.freeze({ output: result.output, status: "completed" });
     } catch (error) {
-      terminal = true;
       const normalized = normalizePipelineFailure(error, controller.signal);
       if (!state.terminalSeen) {
         await trackingObserver.onEvent({
@@ -313,7 +316,7 @@ export class UtilityPipelineExecutionAdapter implements PipelineExecutionPort {
         lease?.release();
       } finally {
         try {
-          if (providerTasks !== undefined && terminal) {
+          if (providerTasks !== undefined && cleanupRecovery) {
             await providerTasks.bindings.completeTask(taskId);
             await providerTasks.snapshots.removeForTask(taskId);
           }
