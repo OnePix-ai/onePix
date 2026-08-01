@@ -63,6 +63,7 @@ function profileFor(
 ): SafeProviderProfile {
   return {
     adapter: ADAPTER,
+    credential_kind: "bearer",
     credential_ref: "credential_01j00000000000000000000000",
     display_name: "Fixture Text",
     enabled: true,
@@ -81,6 +82,7 @@ function profileFor(
     endpoint: { kind: "https", origin, proxy: null },
     profile_id: "provider_profile_01j00000000000000000000000",
     provider_id: MODEL.provider_id,
+    result_origins: [origin],
   } as SafeProviderProfile;
 }
 

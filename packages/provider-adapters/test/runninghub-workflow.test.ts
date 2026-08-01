@@ -56,6 +56,7 @@ const MODEL: ModelDescriptor = {
 
 const PROFILE: SafeProviderProfile = {
   adapter: ADAPTER,
+  credential_kind: "bearer",
   credential_ref: "credential_01j00000000000000000000000",
   display_name: "RunningHub",
   enabled: true,
@@ -77,6 +78,7 @@ const PROFILE: SafeProviderProfile = {
   models: [MODEL],
   profile_id: "provider_profile_01j00000000000000000000000",
   provider_id: "runninghub",
+  result_origins: ["https://www.runninghub.cn"],
 };
 
 const SOURCE_RESULT = compileRunningHubSource({

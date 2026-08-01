@@ -143,7 +143,7 @@ describe("createUtilityRuntime", () => {
     defaults: {},
     profiles: [],
     revision: 1,
-    schema_version: 2,
+    schema_version: 3,
   });
 
   it("routes Provider controls, ignores completed duplicate IDs, and emits sanitized strict events", async () => {
@@ -1680,7 +1680,7 @@ function providerTaskSnapshot(revision: number): ProviderConfigSnapshot {
     defaults: {},
     profiles: [],
     revision,
-    schema_version: 2,
+    schema_version: 3,
   });
 }
 

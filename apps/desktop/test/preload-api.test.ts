@@ -53,6 +53,7 @@ const PREVIEW_REF = {
 const PROVIDER_PROFILE_ID = "provider_profile_01j00000000000000000000000" as const;
 const PROVIDER_PROFILE = {
   adapter: { id: "openai-compatible", version: "1.0.0" },
+  credential_kind: "bearer" as const,
   credential_configured: true,
   display_name: "OpenAI-compatible Text",
   enabled: true,
@@ -80,6 +81,7 @@ const PROVIDER_PROFILE = {
   endpoint: { kind: "https" as const, origin: "https://api.openai.com", proxy: null },
   profile_id: PROVIDER_PROFILE_ID,
   provider_id: "openai-compatible",
+  result_origins: ["https://api.openai.com"],
 };
 const PROVIDER_DRAFT = (({ credential_configured: _, ...draft }) => draft)(
   PROVIDER_PROFILE,

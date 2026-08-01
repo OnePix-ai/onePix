@@ -20,6 +20,7 @@ const CREDENTIAL_REF = "credential_01j00000000000000000000000" as const;
 
 const PROFILE: SafeProviderProfile = {
   adapter: { id: "openai-compatible", version: "1.0.0" },
+  credential_kind: "bearer",
   credential_ref: CREDENTIAL_REF,
   display_name: "OpenAI-compatible Text",
   enabled: true,
@@ -47,6 +48,7 @@ const PROFILE: SafeProviderProfile = {
   endpoint: { kind: "https", origin: "https://api.openai.com", proxy: null },
   profile_id: PROFILE_ID,
   provider_id: "openai-compatible",
+  result_origins: ["https://api.openai.com"],
 };
 
 const DRAFT: ProviderProfileDraft = { ...PROFILE };
@@ -72,6 +74,7 @@ const RUNNINGHUB_PROFILE: SafeProviderProfile = {
     version: "1.0.0",
   }],
   provider_id: "runninghub",
+  result_origins: ["https://www.runninghub.cn"],
 };
 
 function snapshot(
@@ -84,7 +87,7 @@ function snapshot(
     },
     profiles: [profile],
     revision: snapshotId === OLD_SNAPSHOT_ID ? 1 : 2,
-    schema_version: 2,
+    schema_version: 3,
     snapshot_id: snapshotId,
   };
 }
@@ -195,7 +198,7 @@ function refreshSnapshot(
     defaults: {},
     profiles: [profile],
     revision,
-    schema_version: 2,
+    schema_version: 3,
     snapshot_id: snapshotId,
   };
 }

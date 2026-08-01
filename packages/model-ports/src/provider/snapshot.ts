@@ -3,7 +3,12 @@ import { z } from "zod";
 import { capabilitySelectionSchema, type CapabilitySelection } from "@onepix/application";
 
 import { adapterIdentitySchema, type AdapterIdentity } from "../generation/common.js";
-import { credentialRefSchema, type CredentialRef } from "./credential.js";
+import {
+  credentialRefSchema,
+  providerCredentialKindSchema,
+  type CredentialRef,
+  type ProviderCredentialKind,
+} from "./credential.js";
 import { modelDescriptorSchema, type ModelDescriptor } from "./descriptor.js";
 
 const providerIdSchema = z.string().regex(/^[a-z][a-z0-9.-]{0,63}$/u);
@@ -16,6 +21,7 @@ function isExactHttpsOrigin(value: string): boolean {
     return url.protocol === "https:" &&
       url.username === "" &&
       url.password === "" &&
+      !url.hostname.includes("*") &&
       url.pathname === "/" &&
       url.search === "" &&
       url.hash === "";
@@ -28,6 +34,14 @@ const exactHttpsOriginSchema = z.string().refine(
   isExactHttpsOrigin,
   "Expected an exact HTTPS origin",
 );
+
+const resultOriginsSchema = z.array(exactHttpsOriginSchema).max(8)
+  .refine(
+    (items) => items.every(
+      (item, index) => index === 0 || items[index - 1]! < item,
+    ),
+    "Result origins must be unique and sorted",
+  );
 
 function isExactLocalComfyUiOrigin(value: string): boolean {
   const match = /^http:\/\/127\.0\.0\.1:([1-9][0-9]{0,4})$/u.exec(value);
@@ -116,6 +130,7 @@ export const providerEndpointSchema = z.discriminatedUnion("kind", [
 
 export interface SafeProviderProfile {
   readonly adapter: AdapterIdentity;
+  readonly credential_kind: ProviderCredentialKind;
   readonly credential_ref?: CredentialRef;
   readonly display_name: string;
   readonly endpoint: ProviderEndpoint;
@@ -124,10 +139,12 @@ export interface SafeProviderProfile {
   readonly models: readonly ModelDescriptor[];
   readonly profile_id: ProviderProfileId;
   readonly provider_id: string;
+  readonly result_origins: readonly string[];
 }
 
 const safeProviderProfileObjectSchema = z.object({
   adapter: adapterIdentitySchema,
+  credential_kind: providerCredentialKindSchema,
   credential_ref: credentialRefSchema.optional(),
   display_name: displayNameSchema,
   endpoint: providerEndpointSchema,
@@ -136,22 +153,50 @@ const safeProviderProfileObjectSchema = z.object({
   models: z.array(modelDescriptorSchema).min(1),
   profile_id: providerProfileIdSchema,
   provider_id: providerIdSchema,
+  result_origins: resultOriginsSchema,
 }).strict();
 
 function refineSafeProviderProfile(
   profile: Omit<z.infer<typeof safeProviderProfileObjectSchema>, "profile_id">,
   context: z.RefinementCtx,
 ): void {
-  if (
-    profile.enabled &&
-    profile.endpoint.kind === "https" &&
-    profile.credential_ref === undefined
-  ) {
-    context.addIssue({
-      code: z.ZodIssueCode.custom,
-      message: "Enabled provider profiles require a credential reference",
-      path: ["credential_ref"],
-    });
+  if (profile.endpoint.kind === "https") {
+    if (profile.credential_kind === "none") {
+      context.addIssue({
+        code: z.ZodIssueCode.custom,
+        message: "HTTPS provider profiles require a credential kind",
+        path: ["credential_kind"],
+      });
+    }
+    if (profile.enabled && profile.credential_ref === undefined) {
+      context.addIssue({
+        code: z.ZodIssueCode.custom,
+        message: "Enabled provider profiles require a credential reference",
+        path: ["credential_ref"],
+      });
+    }
+  } else {
+    if (profile.credential_kind !== "none") {
+      context.addIssue({
+        code: z.ZodIssueCode.custom,
+        message: "Local provider profiles must not declare credentials",
+        path: ["credential_kind"],
+      });
+    }
+    if (profile.credential_ref !== undefined) {
+      context.addIssue({
+        code: z.ZodIssueCode.custom,
+        message: "Local provider profiles reject credential references",
+        path: ["credential_ref"],
+      });
+    }
+    if (profile.result_origins.length !== 0) {
+      context.addIssue({
+        code: z.ZodIssueCode.custom,
+        message: "Local provider profiles reject result origins",
+        path: ["result_origins"],
+      });
+    }
   }
   for (const [index, model] of profile.models.entries()) {
     if (model.provider_id !== profile.provider_id) {
@@ -205,13 +250,17 @@ export interface ProviderConfigSnapshotBody {
   readonly defaults: ProviderCapabilityDefaults;
   readonly profiles: readonly SafeProviderProfile[];
   readonly revision: number;
-  readonly schema_version: 2;
+  readonly schema_version: 3;
 }
 
 function validateDefault(
   capability: keyof ProviderCapabilityDefaults,
   selection: CapabilitySelection | undefined,
-  profiles: readonly z.infer<typeof safeProviderProfileSchema>[],
+  profiles: readonly {
+    readonly enabled: boolean;
+    readonly models: readonly ModelDescriptor[];
+    readonly provider_id: string;
+  }[],
   context: z.RefinementCtx,
 ): void {
   if (selection === undefined) return;
@@ -233,12 +282,21 @@ function validateDefault(
   }
 }
 
-export const providerConfigSnapshotBodySchema = z.object({
-  defaults: providerCapabilityDefaultsSchema,
-  profiles: z.array(safeProviderProfileSchema),
-  revision: z.number().int().safe().nonnegative(),
-  schema_version: z.literal(2),
-}).strict().superRefine((snapshot, context) => {
+function refineProviderSnapshot(
+  snapshot: {
+    readonly defaults: {
+      readonly [Key in keyof ProviderCapabilityDefaults]?:
+        ProviderCapabilityDefaults[Key] | undefined;
+    };
+    readonly profiles: readonly {
+      readonly enabled: boolean;
+      readonly models: readonly ModelDescriptor[];
+      readonly profile_id: string;
+      readonly provider_id: string;
+    }[];
+  },
+  context: z.RefinementCtx,
+): void {
   const profileIds = new Set<string>();
   for (const [index, profile] of snapshot.profiles.entries()) {
     if (profileIds.has(profile.profile_id)) {
@@ -256,7 +314,14 @@ export const providerConfigSnapshotBodySchema = z.object({
   validateDefault("video", snapshot.defaults.video, snapshot.profiles, context);
   validateDefault("vision", snapshot.defaults.vision, snapshot.profiles, context);
   validateDefault("workflow", snapshot.defaults.workflow, snapshot.profiles, context);
-});
+}
+
+export const providerConfigSnapshotBodySchema = z.object({
+  defaults: providerCapabilityDefaultsSchema,
+  profiles: z.array(safeProviderProfileSchema),
+  revision: z.number().int().safe().nonnegative(),
+  schema_version: z.literal(3),
+}).strict().superRefine(refineProviderSnapshot);
 
 export interface ProviderConfigSnapshot extends ProviderConfigSnapshotBody {
   readonly snapshot_id: ProviderSnapshotId;
@@ -266,7 +331,96 @@ export const providerConfigSnapshotSchema = providerConfigSnapshotBodySchema.ext
   snapshot_id: providerSnapshotIdSchema,
 });
 
-const legacySafeProviderProfileSchema = z.object({
+function refineLegacyProviderProfile(
+  profile: {
+    readonly adapter: AdapterIdentity;
+    readonly credential_ref?: CredentialRef | undefined;
+    readonly enabled: boolean;
+    readonly models: readonly ModelDescriptor[];
+    readonly provider_id: string;
+  },
+  context: z.RefinementCtx,
+): void {
+  if (profile.enabled && profile.credential_ref === undefined) {
+    context.addIssue({
+      code: z.ZodIssueCode.custom,
+      message: "Enabled provider profiles require a credential reference",
+      path: ["credential_ref"],
+    });
+  }
+  refineLegacyModelIdentity(profile, context);
+}
+
+function refineLegacyV2ProviderProfile(
+  profile: z.infer<typeof legacyV2SafeProviderProfileObjectSchema>,
+  context: z.RefinementCtx,
+): void {
+  if (
+    profile.enabled &&
+    profile.endpoint.kind === "https" &&
+    profile.credential_ref === undefined
+  ) {
+    context.addIssue({
+      code: z.ZodIssueCode.custom,
+      message: "Enabled provider profiles require a credential reference",
+      path: ["credential_ref"],
+    });
+  }
+  refineLegacyModelIdentity(profile, context);
+}
+
+function refineLegacyModelIdentity(
+  profile: {
+    readonly adapter: AdapterIdentity;
+    readonly models: readonly ModelDescriptor[];
+    readonly provider_id: string;
+  },
+  context: z.RefinementCtx,
+): void {
+  for (const [index, model] of profile.models.entries()) {
+    if (model.provider_id !== profile.provider_id) {
+      context.addIssue({
+        code: z.ZodIssueCode.custom,
+        message: "Model provider ID must match its profile",
+        path: ["models", index, "provider_id"],
+      });
+    }
+    if (
+      model.adapter.id !== profile.adapter.id ||
+      model.adapter.version !== profile.adapter.version
+    ) {
+      context.addIssue({
+        code: z.ZodIssueCode.custom,
+        message: "Model adapter must match its profile",
+        path: ["models", index, "adapter"],
+      });
+    }
+  }
+}
+
+const legacyV2SafeProviderProfileObjectSchema = z.object({
+  adapter: adapterIdentitySchema,
+  credential_ref: credentialRefSchema.optional(),
+  display_name: displayNameSchema,
+  endpoint: providerEndpointSchema,
+  enabled: z.boolean(),
+  limits: providerExecutionLimitsSchema,
+  models: z.array(modelDescriptorSchema).min(1),
+  profile_id: providerProfileIdSchema,
+  provider_id: providerIdSchema,
+}).strict();
+
+const legacyV2SafeProviderProfileSchema = legacyV2SafeProviderProfileObjectSchema
+  .superRefine(refineLegacyV2ProviderProfile);
+
+const legacyV2ProviderConfigSnapshotBodySchema = z.object({
+  defaults: providerCapabilityDefaultsSchema,
+  profiles: z.array(legacyV2SafeProviderProfileSchema),
+  revision: z.number().int().safe().nonnegative(),
+  schema_version: z.literal(2),
+}).strict().superRefine(refineProviderSnapshot);
+
+const legacyV1SafeProviderProfileSchema = z.object({
   adapter: adapterIdentitySchema,
   credential_ref: credentialRefSchema.optional(),
   display_name: displayNameSchema,
@@ -277,35 +431,11 @@ const legacySafeProviderProfileSchema = z.object({
   profile_id: providerProfileIdSchema,
   provider_id: providerIdSchema,
   proxy: safeProviderProxySchema.nullable(),
-}).strict().superRefine((profile, context) => {
-  if (profile.enabled && profile.credential_ref === undefined) {
-    context.addIssue({
-      code: z.ZodIssueCode.custom,
-      message: "Enabled provider profiles require a credential reference",
-      path: ["credential_ref"],
-    });
-  }
-  for (const [index, model] of profile.models.entries()) {
-    if (model.provider_id !== profile.provider_id) {
-      context.addIssue({
-        code: z.ZodIssueCode.custom,
-        message: "Model provider ID must match its profile",
-        path: ["models", index, "provider_id"],
-      });
-    }
-    if (model.adapter.id !== profile.adapter.id || model.adapter.version !== profile.adapter.version) {
-      context.addIssue({
-        code: z.ZodIssueCode.custom,
-        message: "Model adapter must match its profile",
-        path: ["models", index, "adapter"],
-      });
-    }
-  }
-});
+}).strict().superRefine(refineLegacyProviderProfile);
 
-const legacyProviderConfigSnapshotBodySchema = z.object({
+const legacyV1ProviderConfigSnapshotBodySchema = z.object({
   defaults: providerCapabilityDefaultsSchema,
-  profiles: z.array(legacySafeProviderProfileSchema),
+  profiles: z.array(legacyV1SafeProviderProfileSchema),
   revision: z.number().int().safe().nonnegative(),
   schema_version: z.literal(1),
 }).strict().superRefine((snapshot, context) => {
@@ -326,14 +456,43 @@ export function migrateProviderSnapshotBody(value: unknown): ProviderConfigSnaps
   const canonical = providerConfigSnapshotBodySchema.safeParse(value);
   if (canonical.success) return canonical.data as ProviderConfigSnapshotBody;
 
-  const legacy = legacyProviderConfigSnapshotBodySchema.parse(value);
-  return providerConfigSnapshotBodySchema.parse({
-    defaults: legacy.defaults,
-    profiles: legacy.profiles.map(({ origin, proxy, ...profile }) => ({
+  const v2 = legacyV2ProviderConfigSnapshotBodySchema.safeParse(value);
+  if (v2.success) return migrateV2ProviderSnapshotBody(v2.data);
+
+  const v1 = legacyV1ProviderConfigSnapshotBodySchema.parse(value);
+  const migratedV2 = legacyV2ProviderConfigSnapshotBodySchema.parse({
+    defaults: v1.defaults,
+    profiles: v1.profiles.map(({ origin, proxy, ...profile }) => ({
       ...profile,
       endpoint: { kind: "https", origin, proxy },
     })),
-    revision: legacy.revision,
+    revision: v1.revision,
     schema_version: 2,
+  });
+  return migrateV2ProviderSnapshotBody(migratedV2);
+}
+
+function migrateV2ProviderSnapshotBody(
+  legacy: z.infer<typeof legacyV2ProviderConfigSnapshotBodySchema>,
+): ProviderConfigSnapshotBody {
+  return providerConfigSnapshotBodySchema.parse({
+    defaults: legacy.defaults,
+    profiles: legacy.profiles.map((profile) => {
+      if (profile.endpoint.kind === "https") {
+        return {
+          ...profile,
+          credential_kind: "bearer",
+          result_origins: [profile.endpoint.origin],
+        };
+      }
+      const { credential_ref: _credentialRef, ...credentialFreeProfile } = profile;
+      return {
+        ...credentialFreeProfile,
+        credential_kind: "none",
+        result_origins: [],
+      };
+    }),
+    revision: legacy.revision,
+    schema_version: 3,
   }) as ProviderConfigSnapshotBody;
 }

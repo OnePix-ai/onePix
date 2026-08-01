@@ -180,6 +180,7 @@ describe("ipcContract", () => {
   const preparedTaskId = "task_quick_create";
   const providerProfile = {
     adapter: { id: "openai-compatible", version: "1.0.0" },
+    credential_kind: "bearer",
     credential_configured: true,
     display_name: "OpenAI-compatible Text",
     enabled: true,
@@ -211,6 +212,7 @@ describe("ipcContract", () => {
     },
     profile_id: "provider_profile_01j00000000000000000000000",
     provider_id: "openai-compatible",
+    result_origins: ["https://api.openai.com"],
   } as const;
   const providerDraft = (({ credential_configured: _, ...draft }) => draft)(
     providerProfile,
@@ -350,6 +352,10 @@ describe("ipcContract", () => {
       ok: true,
       value: { profiles: [providerProfile] },
     }).success).toBe(true);
+    expect(providerProfile).toMatchObject({
+      credential_kind: "bearer",
+      result_origins: ["https://api.openai.com"],
+    });
     expect(ipcContract[ipcChannels.providerUpsert].request.safeParse({
       profile: providerDraft,
     }).success).toBe(true);
@@ -474,6 +480,22 @@ describe("ipcContract", () => {
       {
         schema: ipcContract[ipcChannels.providerUpsert].request,
         value: { profile: { ...providerDraft, credential_ref: credentialRef } },
+      },
+      {
+        schema: ipcContract[ipcChannels.providerUpsert].request,
+        value: { profile: { ...providerDraft, connection_mode: "direct" } },
+      },
+      {
+        schema: ipcContract[ipcChannels.providerUpsert].request,
+        value: {
+          profile: {
+            ...providerDraft,
+            result_origins: [
+              "https://results.example",
+              "https://api.openai.com",
+            ],
+          },
+        },
       },
       {
         schema: ipcContract[ipcChannels.providerList].response,

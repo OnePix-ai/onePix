@@ -101,26 +101,42 @@ const settingsRequestSchema = z.object({ settings: settingsUpdateSchema }).stric
 const settingsValueSchema = z.object({ settings: settingsSchema }).strict();
 const providerProfileFields = {
   adapter: safeProviderProfileSchema.shape.adapter,
+  credential_kind: safeProviderProfileSchema.shape.credential_kind,
   display_name: safeProviderProfileSchema.shape.display_name,
   enabled: safeProviderProfileSchema.shape.enabled,
   limits: safeProviderProfileSchema.shape.limits,
   models: safeProviderProfileSchema.shape.models,
   endpoint: safeProviderProfileSchema.shape.endpoint,
   provider_id: safeProviderProfileSchema.shape.provider_id,
+  result_origins: safeProviderProfileSchema.shape.result_origins,
 };
 
 function refineRendererProviderProfile(
   profile: {
     readonly adapter: { readonly id: string; readonly version: string };
+    readonly credential_kind: "none" | "bearer" | "kling-access-secret";
     readonly endpoint: { readonly kind: "https" | "comfyui-local" };
     readonly models: readonly {
       readonly adapter: { readonly id: string; readonly version: string };
       readonly provider_id: string;
     }[];
     readonly provider_id: string;
+    readonly result_origins: readonly string[];
   },
   context: z.RefinementCtx,
 ): void {
+  if (
+    (profile.endpoint.kind === "https" && profile.credential_kind === "none") ||
+    (profile.endpoint.kind === "comfyui-local" && (
+      profile.credential_kind !== "none" || profile.result_origins.length !== 0
+    ))
+  ) {
+    context.addIssue({
+      code: "custom",
+      message: "Provider credential kind must match its endpoint",
+      path: ["credential_kind"],
+    });
+  }
   for (const [index, model] of profile.models.entries()) {
     if (model.provider_id !== profile.provider_id) {
       context.addIssue({
@@ -156,6 +172,16 @@ export const rendererProviderProfileSchema = z.object({
     context.addIssue({
       code: "custom",
       message: "Enabled provider profiles require a configured credential",
+      path: ["credential_configured"],
+    });
+  }
+  if (
+    profile.endpoint.kind === "comfyui-local" &&
+    profile.credential_configured
+  ) {
+    context.addIssue({
+      code: "custom",
+      message: "Local provider profiles reject configured credentials",
       path: ["credential_configured"],
     });
   }

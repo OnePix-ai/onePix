@@ -236,6 +236,7 @@ function snapshot(
     },
     profiles: [{
       adapter,
+      credential_kind: "bearer",
       credential_ref: credentialRef,
       display_name: `Fixture ${modelId}`,
       enabled: true,
@@ -263,9 +264,10 @@ function snapshot(
       endpoint: { kind: "https", origin, proxy: null },
       profile_id: profileId,
       provider_id: "fixture-provider",
+      result_origins: [origin],
     }],
     revision,
-    schema_version: 2,
+    schema_version: 3,
   });
 }
 
@@ -273,7 +275,7 @@ const snapshotWithoutCapability = createProviderConfigSnapshot({
   defaults: {},
   profiles: [],
   revision: 103,
-  schema_version: 2,
+  schema_version: 3,
 });
 
 function taskRun(taskId: TaskId) {

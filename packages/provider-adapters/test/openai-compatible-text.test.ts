@@ -36,6 +36,7 @@ const MODEL: ModelDescriptor = {
 };
 const PROFILE: SafeProviderProfile = {
   adapter: ADAPTER,
+  credential_kind: "bearer",
   credential_ref: "credential_01j00000000000000000000000",
   display_name: "Fixture Text",
   enabled: true,
@@ -53,6 +54,7 @@ const PROFILE: SafeProviderProfile = {
   endpoint: { kind: "https", origin: "https://fixture.invalid", proxy: null },
   profile_id: "provider_profile_01j00000000000000000000000",
   provider_id: "fixture-provider",
+  result_origins: ["https://fixture.invalid"],
 };
 const TEXT_REQUEST: TextGenerationRequest = {
   correlation_id: "correlation_01j00000000000000000000000",
@@ -815,7 +817,7 @@ describe("registration and models probe", () => {
       defaults: { text: TEXT_REQUEST.selection },
       profiles: [PROFILE],
       revision: 1,
-      schema_version: 2,
+      schema_version: 3,
     });
     const registry = new ImmutableProviderRegistrySnapshot({
       concurrency,

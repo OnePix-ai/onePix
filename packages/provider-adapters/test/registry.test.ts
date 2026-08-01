@@ -74,6 +74,7 @@ function snapshot(
     defaults,
     profiles: profiles.map((entry, index) => ({
       adapter: entry.adapter,
+      credential_kind: "bearer" as const,
       credential_ref: `credential_01j0000000000000000000000${index}`,
       display_name: entry.provider_id,
       enabled: true,
@@ -91,9 +92,10 @@ function snapshot(
       endpoint: { kind: "https", origin: `https://${entry.provider_id}.example`, proxy: null },
       profile_id: `provider_profile_01j0000000000000000000000${index}`,
       provider_id: entry.provider_id,
+      result_origins: [`https://${entry.provider_id}.example`],
     })),
     revision,
-    schema_version: 2,
+    schema_version: 3,
   });
 }
 

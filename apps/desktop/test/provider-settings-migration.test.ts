@@ -48,6 +48,7 @@ const PURPOSE: CredentialPurpose = {
 };
 const STARTER_PROFILE: SafeProviderProfile = {
   adapter: { id: "openai-compatible", version: "1.0.0" },
+  credential_kind: "bearer",
   display_name: "OpenAI-compatible Text",
   enabled: false,
   limits: {
@@ -76,24 +77,26 @@ const STARTER_PROFILE: SafeProviderProfile = {
   endpoint: { kind: "https", origin: "https://starter.example", proxy: null },
   profile_id: PROFILE_ID,
   provider_id: "openai-compatible",
+  result_origins: ["https://starter.example"],
 };
 const INITIAL_SNAPSHOT = createProviderConfigSnapshot({
   defaults: {},
   profiles: [STARTER_PROFILE],
   revision: 0,
-  schema_version: 2,
+  schema_version: 3,
 });
 const MIGRATED_PROFILE: SafeProviderProfile = {
   ...STARTER_PROFILE,
   credential_ref:
     "credential_01j00000000000000000000000" as CredentialRef,
   endpoint: { kind: "https", origin: "https://legacy.example", proxy: null },
+  result_origins: ["https://legacy.example"],
 };
 const MIGRATED_SNAPSHOT = createProviderConfigSnapshot({
   defaults: {},
   profiles: [MIGRATED_PROFILE],
   revision: 1,
-  schema_version: 2,
+  schema_version: 3,
 });
 
 class FakeSafeStorage implements SafeStorageAdapter {
@@ -259,10 +262,12 @@ describe("migrateLegacyProviderSettings", () => {
     expect(result).toMatchObject({ migrated: true });
     const [profile] = fixture.providers.current().profiles;
     expect(profile).toMatchObject({
+      credential_kind: "bearer",
       enabled: false,
       endpoint: { kind: "https", origin: "https://legacy.example", proxy: null },
       profile_id: PROFILE_ID,
       provider_id: "openai-compatible",
+      result_origins: ["https://legacy.example"],
     });
     expect(profile?.credential_ref).toBeDefined();
     expect(fixture.providers.current().defaults).toEqual({});
@@ -337,9 +342,11 @@ describe("migrateLegacyProviderSettings", () => {
         async prepareUpsert(value: ProviderProfileDraft) {
           events.push("profile-prepare");
           expect(value).toMatchObject({
+            credential_kind: "bearer",
             credential_ref: candidateRef,
             enabled: false,
             endpoint: { kind: "https", origin: "https://legacy.example", proxy: null },
+            result_origins: ["https://legacy.example"],
           });
           return {
             prepared_settings_id: "prepared_provider_settings_1",

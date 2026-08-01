@@ -732,7 +732,7 @@ function emptySnapshot(): ProviderConfigSnapshot {
     defaults: {},
     profiles: [],
     revision: 0,
-    schema_version: 2,
+    schema_version: 3,
   });
 }
 

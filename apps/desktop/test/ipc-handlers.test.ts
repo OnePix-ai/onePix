@@ -322,6 +322,7 @@ const PROVIDER_PROFILE_ID = "provider_profile_01j00000000000000000000000" as con
 const PROVIDER_CREDENTIAL_REF = "credential_01j00000000000000000000000" as const;
 const PROVIDER_PROFILE = {
   adapter: { id: "openai-compatible", version: "1.0.0" },
+  credential_kind: "bearer" as const,
   credential_ref: PROVIDER_CREDENTIAL_REF,
   display_name: "OpenAI-compatible Text",
   enabled: true,
@@ -349,6 +350,7 @@ const PROVIDER_PROFILE = {
   endpoint: { kind: "https" as const, origin: "https://api.openai.com", proxy: null },
   profile_id: PROVIDER_PROFILE_ID,
   provider_id: "openai-compatible",
+  result_origins: ["https://api.openai.com"],
 };
 const PROVIDER_RENDERER_PROFILE = {
   ...PROVIDER_PROFILE,
@@ -389,12 +391,14 @@ const RUNNINGHUB_PROFILE: SafeProviderProfile = {
   }],
   profile_id: RUNNINGHUB_PROFILE_ID,
   provider_id: "runninghub",
+  result_origins: ["https://www.runninghub.cn"],
 };
 const { credential_ref: _runningHubCredential, ...CREDENTIAL_FREE_WORKFLOW } =
   RUNNINGHUB_PROFILE;
 const COMFYUI_PROFILE: SafeProviderProfile = {
   ...CREDENTIAL_FREE_WORKFLOW,
   adapter: { id: "comfyui", version: "1.0.0" },
+  credential_kind: "none",
   display_name: "Local ComfyUI",
   endpoint: {
     kind: "comfyui-local",
@@ -411,6 +415,7 @@ const COMFYUI_PROFILE: SafeProviderProfile = {
   }],
   profile_id: "provider_profile_01j00000000000000000000003",
   provider_id: "comfyui.local",
+  result_origins: [],
 };
 
 const FINAL_VIDEO = {
@@ -637,7 +642,7 @@ function createHarness(options: {
         },
         profiles: [currentProviderProfile],
         revision: 1,
-        schema_version: 2 as const,
+        schema_version: 3 as const,
         snapshot_id: `provider_snapshot_${"a".repeat(64)}` as const,
       }),
       list: () => [currentProviderProfile],
@@ -903,7 +908,7 @@ describe("registerIpcHandlers", () => {
       defaults: {},
       profiles: [COMFYUI_PROFILE],
       revision: 1,
-      schema_version: 2,
+      schema_version: 3,
     });
     await host.applyStartupSnapshot(activeSnapshot);
     const oldLease = host.retainCurrent();
@@ -1005,7 +1010,7 @@ describe("registerIpcHandlers", () => {
         defaults: {},
         profiles: [],
         revision: 2,
-        schema_version: 2,
+        schema_version: 3,
       }));
       await expect(api.providers.workflowCatalog()).resolves.toEqual([]);
       expect(harness.utility.commands.filter(({ type }) => type === "task.start"))
@@ -1214,7 +1219,7 @@ describe("registerIpcHandlers", () => {
       defaults: {},
       profiles: [disabledProfile],
       revision: 4,
-      schema_version: 2,
+      schema_version: 3,
       snapshot_id: oldSnapshotId,
     };
     const newSnapshot: ProviderConfigSnapshot = {

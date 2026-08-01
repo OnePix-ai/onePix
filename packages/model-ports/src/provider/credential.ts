@@ -6,6 +6,15 @@ export const credentialRefSchema = z.string()
   .regex(/^credential_[a-z0-9]{26}$/u);
 export type CredentialRef = z.infer<typeof credentialRefSchema>;
 
+export const providerCredentialKindSchema = z.enum([
+  "none",
+  "bearer",
+  "kling-access-secret",
+]);
+export type ProviderCredentialKind = z.infer<
+  typeof providerCredentialKindSchema
+>;
+
 export interface CredentialLease {
   use<T>(consumer: (secret: Uint8Array) => Promise<T>): Promise<T>;
 }

@@ -120,7 +120,7 @@ implements PersistentProviderSettingsServiceContract {
         defaults: {},
         profiles,
         revision: 0,
-        schema_version: 2,
+        schema_version: 3,
       }));
       await options.file.writeAtomic(encodeSnapshotBody(starter));
     } catch {
@@ -204,7 +204,7 @@ implements PersistentProviderSettingsServiceContract {
         defaults: updateDefaults(this.#current.defaults, profile),
         profiles,
         revision: this.#current.revision + 1,
-        schema_version: 2,
+        schema_version: 3,
       }));
       const canonicalProfile = snapshot.profiles.find(
         (candidate) => candidate.profile_id === profile.profile_id,
@@ -293,6 +293,7 @@ function createOpenAiStarterProfile(
 ): SafeProviderProfile {
   return {
     adapter: { id: "openai-compatible", version: "1.0.0" },
+    credential_kind: "bearer",
     display_name: "OpenAI-compatible Text",
     enabled: false,
     limits: STARTER_LIMITS,
@@ -316,6 +317,7 @@ function createOpenAiStarterProfile(
     },
     profile_id: profileId,
     provider_id: "openai-compatible",
+    result_origins: ["https://api.openai.com"],
   };
 }
 
@@ -325,6 +327,7 @@ function createComfyUiStarterProfile(
   const adapter = { id: "comfyui", version: "1.0.0" } as const;
   return {
     adapter,
+    credential_kind: "none",
     display_name: "Local ComfyUI",
     enabled: false,
     endpoint: {
@@ -347,6 +350,7 @@ function createComfyUiStarterProfile(
     }],
     profile_id: profileId,
     provider_id: "comfyui.local",
+    result_origins: [],
   };
 }
 
@@ -356,6 +360,7 @@ function createRunningHubStarterProfile(
   const adapter = { id: "runninghub", version: "1.0.0" } as const;
   return {
     adapter,
+    credential_kind: "bearer",
     display_name: "RunningHub Workflows",
     enabled: false,
     endpoint: {
@@ -377,6 +382,7 @@ function createRunningHubStarterProfile(
     }],
     profile_id: profileId,
     provider_id: "runninghub",
+    result_origins: ["https://www.runninghub.cn"],
   };
 }
 
@@ -419,7 +425,7 @@ function snapshotBody(
     defaults: snapshot.defaults,
     profiles: snapshot.profiles,
     revision: snapshot.revision,
-    schema_version: 2,
+    schema_version: 3,
   };
 }
 

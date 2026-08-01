@@ -89,7 +89,11 @@ export async function migrateLegacyProviderSettings(
       profile.provider_id === PROVIDER_ID &&
       profile.profile_id === target.profile_id &&
       (legacySecret === undefined || profile.credential_ref !== undefined) &&
-      (legacyOrigin === undefined || profile.endpoint.origin === legacyOrigin)
+      (legacyOrigin === undefined || (
+        profile.endpoint.origin === legacyOrigin &&
+        profile.result_origins.length === 1 &&
+        profile.result_origins[0] === legacyOrigin
+      ))
     );
 
     if (durableMigration === undefined) {
@@ -103,6 +107,7 @@ export async function migrateLegacyProviderSettings(
       }
       const draft: ProviderProfileDraft = {
         ...target,
+        credential_kind: "bearer",
         enabled: false,
         endpoint: target.endpoint.kind === "https"
           ? {
@@ -113,6 +118,9 @@ export async function migrateLegacyProviderSettings(
         ...(credentialRef === undefined
           ? {}
           : { credential_ref: credentialRef }),
+        result_origins: legacyOrigin === undefined
+          ? target.result_origins
+          : [legacyOrigin],
       };
       const prepared = await dependencies.providers.prepareUpsert(draft);
       try {

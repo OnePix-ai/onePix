@@ -100,6 +100,7 @@ function comfyProfile(): SafeProviderProfile {
   const adapter = { id: "comfyui", version: "1.0.0" } as const;
   return {
     adapter,
+    credential_kind: "none",
     display_name: "Local ComfyUI",
     enabled: true,
     endpoint: {
@@ -131,6 +132,7 @@ function comfyProfile(): SafeProviderProfile {
     }],
     profile_id: profileId,
     provider_id: "comfyui.local",
+    result_origins: [],
   };
 }
 
@@ -138,6 +140,7 @@ function runningHubProfile(): SafeProviderProfile {
   return {
     ...comfyProfile(),
     adapter: { id: "runninghub", version: "1.0.0" },
+    credential_kind: "bearer",
     credential_ref: "credential_01j00000000000000000000000",
     endpoint: { kind: "https", origin: "https://www.runninghub.cn", proxy: null },
     models: [{
@@ -146,6 +149,7 @@ function runningHubProfile(): SafeProviderProfile {
       provider_id: "runninghub",
     }],
     provider_id: "runninghub",
+    result_origins: ["https://www.runninghub.cn"],
   };
 }
 
@@ -211,7 +215,7 @@ function snapshot(
     } : {},
     profiles: [profile],
     revision,
-    schema_version: 2,
+    schema_version: 3,
   });
 }
 
@@ -220,7 +224,7 @@ function emptySnapshot(): ProviderConfigSnapshot {
     defaults: {},
     profiles: [],
     revision: 2,
-    schema_version: 2,
+    schema_version: 3,
   });
 }
 
@@ -383,6 +387,7 @@ describe("Utility workflow provider composition", () => {
     const profile: SafeProviderProfile = {
       ...comfyProfile(),
       adapter: { id: "runninghub", version: "1.0.0" },
+      credential_kind: "bearer",
       credential_ref: "credential_01j00000000000000000000000",
       endpoint: { kind: "https", origin: "https://www.runninghub.cn", proxy: null },
       models: [{
@@ -391,6 +396,7 @@ describe("Utility workflow provider composition", () => {
         provider_id: "runninghub",
       }],
       provider_id: "runninghub",
+      result_origins: ["https://www.runninghub.cn"],
     };
     const graph = comfyUiWorkflowBundleSchema.parse(JSON.parse(
       await readFile(join(resourcesRoot, "workflows", "compiled", "comfyui", "image-flux.json"), "utf8"),

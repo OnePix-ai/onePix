@@ -71,6 +71,7 @@ export async function runLiveTextSmoke(
   } as const;
   const profile: SafeProviderProfile = {
     adapter: ADAPTER,
+    credential_kind: "bearer",
     credential_ref: "credential_01j00000000000000000000000",
     display_name: "Live Text smoke",
     enabled: true,
@@ -88,6 +89,7 @@ export async function runLiveTextSmoke(
     endpoint: { kind: "https", origin: environment.origin, proxy: null },
     profile_id: "provider_profile_01j00000000000000000000000",
     provider_id: model.provider_id,
+    result_origins: [environment.origin],
   };
   const credentialResolver: CredentialResolverPort = {
     async resolve() {

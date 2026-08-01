@@ -172,6 +172,7 @@ function providerDraft(
       : model.output_modalities.filter((modality) => modality !== "json");
   return {
     adapter: profile.adapter,
+    credential_kind: profile.credential_kind,
     display_name: profile.display_name,
     enabled,
     limits: {
@@ -206,6 +207,7 @@ function providerDraft(
         },
     profile_id: profile.profile_id,
     provider_id: profile.provider_id,
+    result_origins: isComfyUi(profile) ? [] : [editable.origin],
   };
 }
 

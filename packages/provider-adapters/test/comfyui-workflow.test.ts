@@ -62,6 +62,7 @@ const MODEL: ModelDescriptor = {
 
 const PROFILE: SafeProviderProfile = {
   adapter: ADAPTER,
+  credential_kind: "none",
   display_name: "Local ComfyUI",
   enabled: true,
   endpoint: {
@@ -83,6 +84,7 @@ const PROFILE: SafeProviderProfile = {
   models: [MODEL],
   profile_id: "provider_profile_01j00000000000000000000000",
   provider_id: "comfyui.local",
+  result_origins: [],
 };
 
 const BUNDLE = compileComfyUiBundle({

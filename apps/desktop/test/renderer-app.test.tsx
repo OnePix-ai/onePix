@@ -111,6 +111,7 @@ const PLAYBACK = playbackRefSchema.parse({
 });
 const PROVIDER_PROFILE: RendererProviderProfile = {
   adapter: { id: "openai-compatible", version: "1.0.0" },
+  credential_kind: "bearer",
   credential_configured: false,
   display_name: "OpenAI-compatible Text",
   enabled: false,
@@ -138,6 +139,7 @@ const PROVIDER_PROFILE: RendererProviderProfile = {
   endpoint: { kind: "https", origin: "https://api.openai.com", proxy: null },
   profile_id: "provider_profile_01j00000000000000000000000",
   provider_id: "openai-compatible",
+  result_origins: ["https://api.openai.com"],
 };
 const CONFIGURED_PROVIDER_PROFILE: RendererProviderProfile = {
   ...PROVIDER_PROFILE,
@@ -169,10 +171,12 @@ const RUNNINGHUB_PROFILE: RendererProviderProfile = {
   },
   profile_id: "provider_profile_01j00000000000000000000002",
   provider_id: "runninghub",
+  result_origins: ["https://www.runninghub.cn"],
 };
 const COMFYUI_PROFILE: RendererProviderProfile = {
   ...CONFIGURED_PROVIDER_PROFILE,
   adapter: { id: "comfyui", version: "1.0.0" },
+  credential_kind: "none",
   credential_configured: false,
   display_name: "Local ComfyUI",
   models: [{
@@ -192,6 +196,7 @@ const COMFYUI_PROFILE: RendererProviderProfile = {
   },
   profile_id: "provider_profile_01j00000000000000000000003",
   provider_id: "comfyui",
+  result_origins: [],
 };
 const LONG_MODEL_ID = `model_${"x".repeat(120)}`;
 const SPEECH_WORKFLOW = {

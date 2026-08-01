@@ -41,6 +41,7 @@ function snapshot(revision: number, modelId = `fixture-text-${revision}`): Provi
     },
     profiles: [{
       adapter: ADAPTER,
+      credential_kind: "bearer",
       credential_ref: "credential_01j00000000000000000000000",
       display_name: "Fixture Text",
       enabled: true,
@@ -68,9 +69,10 @@ function snapshot(revision: number, modelId = `fixture-text-${revision}`): Provi
       endpoint: { kind: "https", origin: "https://fixture.example", proxy: null },
       profile_id: PROFILE_ID,
       provider_id: "fixture-provider",
+      result_origins: ["https://fixture.example"],
     }],
     revision,
-    schema_version: 2,
+    schema_version: 3,
   });
 }
 
@@ -102,13 +104,14 @@ const DORMANT_RUNNINGHUB_PROFILE = {
   }],
   profile_id: DORMANT_PROFILE_ID,
   provider_id: "runninghub",
+  result_origins: ["https://www.runninghub.cn"],
 } as const;
 
 const SNAPSHOT_WITH_DORMANT_RUNNINGHUB = createProviderConfigSnapshot({
   defaults: SNAPSHOT_A.defaults,
   profiles: [...SNAPSHOT_A.profiles, DORMANT_RUNNINGHUB_PROFILE],
   revision: 3,
-  schema_version: 2,
+  schema_version: 3,
 });
 
 class ManualClock implements ProviderSemaphoreClock {
