@@ -37,6 +37,7 @@ import {
   writeM5AEvidenceAtomic,
 } from "./m5a/evidence-store.mjs";
 import { assertNoM5BWorkflowPackageMaterial } from "./m5b/package-material.mjs";
+import { M5B_PROVIDER_SOURCE_PATHS } from "./m5b/provider-source-paths.mjs";
 
 const REQUIRED_ASAR_ENTRIES = [
   "package.json",
@@ -72,7 +73,10 @@ const AUTHORIZATION_VALUE =
   /(?:["'`]authorization\s*:\s*(?:basic|bearer)\s+[A-Za-z0-9._~+/=-]{4,}|authorization\s*=\s*["'`]\s*(?:basic|bearer)\s+[A-Za-z0-9._~+/=-]{4,})/iu;
 const KNOWN_PROVIDER_KEY =
   /(?:sk-(?:proj-)?[A-Za-z0-9_-]{20,}|AIzaSy[A-Za-z0-9_-]{24,}|(?:AKIA|ASIA)[A-Z0-9]{16})/u;
-const GOVERNED_PROVIDER_SOURCE_PATHS = new Set(M5A_PROVIDER_SOURCE_ALLOWLIST);
+const GOVERNED_PROVIDER_SOURCE_PATHS = new Set([
+  ...M5A_PROVIDER_SOURCE_ALLOWLIST,
+  ...M5B_PROVIDER_SOURCE_PATHS,
+]);
 const SENSITIVE_RAW_PROPERTY = new Set([
   "rawbody",
   "rawproviderresponse",
@@ -296,6 +300,7 @@ async function validatePackageResourceRoot(resourcesRoot, failures) {
     "licenses",
     "templates",
     "third-party",
+    "workflows",
   ]);
   const required = [
     "app.asar",
@@ -303,6 +308,7 @@ async function validatePackageResourceRoot(resourcesRoot, failures) {
     "licenses",
     "templates",
     "third-party",
+    "workflows",
   ];
   const entries = await readM5ABoundedPackageDirectory(resourcesRoot);
   const names = new Set(entries.map(({ name }) => name));
@@ -1093,7 +1099,7 @@ function assertNoSensitiveProviderProperties(path, source) {
   }
 }
 
-function runtimeImportsFromSource(source) {
+export function runtimeImportsFromSource(source) {
   // This guards trusted build output against accidental externalization. The
   // sealed ASAR inventory is the authority boundary; this is not a JavaScript
   // sandbox or a proof over adversarial, dynamically computed programs.
@@ -1427,10 +1433,16 @@ function isRuntimeLoaderExpression(node, loaders, factories, namespaces) {
   const reference = unwrapSequenceTail(node);
   return (
     (reference?.type === "Identifier" && loaders.has(reference.name)) ||
-    (reference?.type === "MemberExpression" &&
-      memberPropertyName(reference) === "require") ||
+    (reference?.type === "MemberExpression" && isModuleRequireMember(reference)) ||
     isCreateRequireCall(reference, factories, namespaces)
   );
+}
+
+function isModuleRequireMember(node) {
+  return isMemberLike(node) &&
+    memberPropertyName(node) === "require" &&
+    node.object.type === "Identifier" &&
+    node.object.name === "module";
 }
 
 function staticBinding(node) {
@@ -1515,7 +1527,7 @@ function validateLoaderUsage({ factories, loaders, namespaces, nodes, parents })
       }
     }
 
-    if (isMemberLike(node) && memberPropertyName(node) === "require") {
+    if (isModuleRequireMember(node)) {
       if (node.type !== "MemberExpression" || !isDirectCapabilityUse(node, parents)) {
         throw new TypeError("Runtime loader call adapters are forbidden");
       }
@@ -1566,6 +1578,8 @@ function isIdentifierReference(node, parents) {
   if (
     (isMemberLike(parent) && parent.property === node && !parent.computed) ||
     (parent.type === "ObjectProperty" && parent.key === node && !parent.computed) ||
+    ((parent.type === "ClassMethod" || parent.type === "ObjectMethod") &&
+      parent.key === node && !parent.computed) ||
     parent.type === "ImportSpecifier" ||
     parent.type === "ImportDefaultSpecifier" ||
     parent.type === "ImportNamespaceSpecifier"
@@ -2003,6 +2017,7 @@ async function verifyPackagedM3Resources(packagedResourcesRoot, target) {
   await verifyPackagedFfmpegFiles(packagedResourcesRoot, target);
   await verifyPackagedTask16Resources(packagedResourcesRoot);
   await verifyPackagedTemplateCatalog(join(packagedResourcesRoot, "templates"));
+  await verifyPackagedM5BWorkflows(packagedResourcesRoot);
   const packagedEvidenceRoot = join(packagedResourcesRoot, "third-party", "ffmpeg");
   await compareResourceTrees(
     join(sourceResourcesRoot, "third-party", "ffmpeg"),
@@ -2015,6 +2030,56 @@ async function verifyPackagedM3Resources(packagedResourcesRoot, target) {
     "third-party FFmpeg evidence",
   );
   await executePackagedFfmpegVerification(packagedResourcesRoot, target);
+}
+
+async function verifyPackagedM5BWorkflows(packagedResourcesRoot) {
+  const sourceRoot = join(sourceResourcesRoot, "workflows");
+  const packagedRoot = join(packagedResourcesRoot, "workflows");
+  const sourceCompiledRoot = join(sourceRoot, "compiled");
+  const packagedCompiledRoot = join(packagedRoot, "compiled");
+  const compiledEntries = await findFilesystemEntries(sourceCompiledRoot);
+  if (compiledEntries.some((entry) => entry.type !== "file")) {
+    throw new Error("Reviewed workflow catalog must contain only real files");
+  }
+  const compiledFiles = compiledEntries
+    .map((entry) => normalizeArchiveEntry(relative(sourceCompiledRoot, entry.path)))
+    .sort(compareUtf8);
+  if (compiledFiles.length !== 28) {
+    throw new Error("Reviewed workflow compiled catalog must contain exactly 28 files");
+  }
+  await assertExactRegularFileSet(
+    packagedRoot,
+    ["manifest.json", ...compiledFiles.map((path) => `compiled/${path}`)],
+    "packaged workflows",
+  );
+  await compareResourceTrees(
+    sourceCompiledRoot,
+    packagedCompiledRoot,
+    "workflow compiled catalog",
+  );
+  const [sourceManifest, packagedManifest] = await Promise.all([
+    readFile(join(sourceRoot, "manifest.json")),
+    readFile(join(packagedRoot, "manifest.json")),
+  ]);
+  if (!sourceManifest.equals(packagedManifest)) {
+    throw new Error("Packaged workflow manifest differs from source");
+  }
+  let manifest;
+  let catalog;
+  try {
+    manifest = JSON.parse(packagedManifest.toString("utf8"));
+    catalog = JSON.parse(await readFile(join(packagedCompiledRoot, "catalog.json"), "utf8"));
+  } catch (error) {
+    throw new Error(`Packaged workflow inventory is invalid: ${errorMessage(error)}`);
+  }
+  if (
+    !Array.isArray(manifest?.entries) ||
+    manifest.entries.length !== 29 ||
+    !Array.isArray(catalog?.entries) ||
+    catalog.entries.length !== 29
+  ) {
+    throw new Error("Packaged workflow inventory must contain exactly 29 entries");
+  }
 }
 
 export function runtimeTargetForContext(context) {

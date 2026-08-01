@@ -5,7 +5,7 @@ import { describe, expect, it } from "vitest";
 // @ts-expect-error Executable package policy intentionally has no declaration file.
 import { assertNoM5BProductionMaterial, assertNoM5BSourceMaterial } from "../../scripts/m5b/package-policy.mjs";
 // @ts-expect-error Executable package verifier intentionally has no declaration file.
-import { assertNoProviderTestMaterial } from "../../scripts/verify-package.runtime.mjs";
+import { assertNoProviderTestMaterial, runtimeImportsFromSource } from "../../scripts/verify-package.runtime.mjs";
 
 describe("M5B production package policy", () => {
   it.each([
@@ -33,6 +33,29 @@ describe("M5B production package policy", () => {
       "out/renderer/assets/index.js",
       Buffer.from("const field={label:'API key',name:'api_key',type:'password'}"),
     )).not.toThrow();
+    expect(() => assertNoM5BProductionMaterial(
+      "out/renderer/index.html",
+      Buffer.from("<label>API key<input name='api_key' type='password'></label>"),
+    )).not.toThrow();
+  });
+
+  it("allows credential redaction dictionaries but rejects sensitive Renderer properties", () => {
+    expect(() => assertNoM5BProductionMaterial(
+      "out/renderer/assets/index.js",
+      Buffer.from("const redacted=['authorization','credential','password']"),
+    )).not.toThrow();
+    expect(() => assertNoM5BProductionMaterial(
+      "out/renderer/assets/index.js",
+      Buffer.from("const value=profile['credential_ref']"),
+    )).toThrow(/Renderer workflow material/iu);
+  });
+
+  it("does not treat domain methods named require as runtime loader adapters", () => {
+    expect(runtimeImportsFromSource(
+      "class Store { require(input) { return input; } } const store=new Store(); store.require('owned-task')",
+    )).toEqual([]);
+    expect(() => runtimeImportsFromSource("const load=require; load(specifier)"))
+      .toThrow(/string literals/iu);
   });
 
   it("integrates M5B sibling and Renderer rejection into the package verifier", () => {

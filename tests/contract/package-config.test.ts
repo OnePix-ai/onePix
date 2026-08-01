@@ -23,6 +23,8 @@ import { parse } from "yaml";
 import { describe, expect, it } from "vitest";
 
 import { productionTemplateCatalog } from "../../resources/template-sources/catalog.js";
+// @ts-expect-error Executable package policy intentionally has no declaration file.
+import { M5B_PROVIDER_SOURCE_PATHS } from "../../scripts/m5b/provider-source-paths.mjs";
 
 const execFileAsync = promisify(execFile);
 const repositoryRoot = resolve(dirname(fileURLToPath(import.meta.url)), "../..");
@@ -91,6 +93,7 @@ const governedProviderSourcePaths = Object.freeze([
   "packages/provider-adapters/src/openai-compatible/registration.ts",
   "packages/provider-adapters/src/openai-compatible/schemas.ts",
   "packages/provider-adapters/src/openai-compatible/text-adapter.ts",
+  ...M5B_PROVIDER_SOURCE_PATHS,
 ]);
 
 interface BuilderConfig {
@@ -348,6 +351,18 @@ async function installPackagedResources(packageRoot: string): Promise<void> {
   await cp(join(repositoryRoot, "resources", "templates"), join(packagedRoot, "templates"), {
     recursive: true,
   });
+  await mkdir(join(packagedRoot, "workflows"), { recursive: true });
+  await Promise.all([
+    cp(
+      join(repositoryRoot, "resources", "workflows", "manifest.json"),
+      join(packagedRoot, "workflows", "manifest.json"),
+    ),
+    cp(
+      join(repositoryRoot, "resources", "workflows", "compiled"),
+      join(packagedRoot, "workflows", "compiled"),
+      { recursive: true },
+    ),
+  ]);
   await cp(
     join(repositoryRoot, "resources", "third-party", "ffmpeg"),
     join(packagedRoot, "third-party", "ffmpeg"),
