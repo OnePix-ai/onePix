@@ -179,7 +179,15 @@ expect(() => imageGenerationRequestSchema.parse({
 })).toThrow();
 ```
 
-Also reject more than 16 items, duplicate singular roles, duplicate resource identities, unknown fields, and missing `inputs`. Actual stored media kind is verified by the Utility resolver in Task 6 because `ResourceRef` intentionally carries no media metadata.
+Also reject more than 16 items, duplicate singular roles, duplicate resource
+identities, unknown fields, and missing `inputs`. `first_frame`, `last_frame`,
+`first_clip`, and `driving_audio` are singular. `reference_image`,
+`reference_video`, and `reference_audio` may repeat with distinct resources so
+OpenAI Image can preserve up to 16 ordered edits; the selected protocol binding
+later applies its exact per-role count and combination limits. Add a positive test
+with two distinct ordered image references. Actual stored media kind is verified by
+the Utility resolver in Task 6 because `ResourceRef` intentionally carries no media
+metadata.
 
 - [ ] **Step 2: Run focused contract tests and verify RED**
 
@@ -211,7 +219,8 @@ export const videoGenerationInputSchema = z.discriminatedUnion("kind", [
 ]);
 ```
 
-Add `inputs: z.array(...).max(16)` and a `superRefine` that checks task ownership, resource identity uniqueness, and singular-role uniqueness.
+Add `inputs: z.array(...).max(16)` and a `superRefine` that checks task ownership,
+resource identity uniqueness, and uniqueness only for the four singular roles.
 
 - [ ] **Step 4: Update all direct callers to pass empty inputs and run GREEN**
 
