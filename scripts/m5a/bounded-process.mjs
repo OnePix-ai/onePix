@@ -1,5 +1,7 @@
 import { spawn } from "node:child_process";
 
+import { terminateM5AProcessTree } from "./process-tree.mjs";
+
 const defaultMaximumBytes = 16 * 1024 * 1024;
 
 function validBound(value) {
@@ -21,7 +23,18 @@ export function runM5ABoundedProcess(executable, args, options = {}) {
     throw new TypeError("M5A child output limit is invalid");
   }
   const maxInputBytes = options.maxInputBytes ?? defaultMaximumBytes;
-  if (!validBound(maxInputBytes)) {
+  const timeoutMs = options.timeoutMs ?? 15 * 60 * 1_000;
+  const gracefulTerminationMs = options.gracefulTerminationMs ?? 1_500;
+  const forceTerminationMs = options.forceTerminationMs ?? 5_000;
+  if (
+    !validBound(maxInputBytes) ||
+    !Number.isSafeInteger(timeoutMs) ||
+    timeoutMs < 1 ||
+    !Number.isSafeInteger(gracefulTerminationMs) ||
+    gracefulTerminationMs < 0 ||
+    !Number.isSafeInteger(forceTerminationMs) ||
+    forceTerminationMs < 1
+  ) {
     throw new TypeError("M5A child input limit is invalid");
   }
   const inputValue = options.input;
@@ -46,9 +59,11 @@ export function runM5ABoundedProcess(executable, args, options = {}) {
   const spawnProcess = options.spawnProcess ?? spawn;
   const child = spawnProcess(executable, args, {
     cwd: options.cwd,
+    detached: (options.platform ?? process.platform) !== "win32",
     env: options.env,
     shell: false,
     stdio: [input === undefined ? "ignore" : "pipe", "pipe", "pipe"],
+    windowsHide: true,
   });
   const stdout = [];
   const stderr = [];
@@ -58,10 +73,32 @@ export function runM5ABoundedProcess(executable, args, options = {}) {
   let settled = false;
 
   return new Promise((resolvePromise, rejectPromise) => {
+    let terminating = false;
+    const terminate = async (error, immediate = false) => {
+      if (terminating || settled) return;
+      terminating = true;
+      clearTimeout(deadline);
+      try {
+        await (options.terminateProcessTree ?? terminateM5AProcessTree)(child, {
+          forceTerminationMs,
+          gracefulTerminationMs,
+          immediate,
+          platform: options.platform ?? process.platform,
+        });
+      } catch (cleanupError) {
+        settled = true;
+        rejectPromise(new AggregateError([error, cleanupError], error.message));
+        return;
+      }
+      if (!settled) {
+        settled = true;
+        rejectPromise(error);
+      }
+    };
     const terminateForOverflow = () => {
       if (overflow !== undefined) return;
       overflow = new RangeError("M5A child output exceeds limit");
-      child.kill("SIGKILL");
+      void terminate(overflow, true);
     };
     const collect = (target, kind, chunk) => {
       if (overflow !== undefined) return;
@@ -84,12 +121,14 @@ export function runM5ABoundedProcess(executable, args, options = {}) {
     child.stdout.on("data", (chunk) => collect(stdout, "stdout", chunk));
     child.stderr.on("data", (chunk) => collect(stderr, "stderr", chunk));
     child.once("error", (error) => {
-      if (settled) return;
+      if (settled || terminating) return;
+      clearTimeout(deadline);
       settled = true;
       rejectPromise(error);
     });
     child.once("close", (code, signal) => {
-      if (settled) return;
+      if (settled || terminating) return;
+      clearTimeout(deadline);
       settled = true;
       if (overflow !== undefined) {
         rejectPromise(overflow);
@@ -102,6 +141,9 @@ export function runM5ABoundedProcess(executable, args, options = {}) {
         stdout: Buffer.concat(stdout, stdoutBytes),
       }));
     });
+    const deadline = setTimeout(() => {
+      void terminate(new Error("M5A child phase deadline exceeded"));
+    }, timeoutMs);
     if (input !== undefined) child.stdin.end(input);
   });
 }

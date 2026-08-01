@@ -1,4 +1,5 @@
-import { randomUUID } from "node:crypto";
+import { mkdtemp, readFile, rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 
 import {
@@ -7,11 +8,14 @@ import {
   writeM5AEvidenceAtomic,
 } from "./m5a/evidence-store.mjs";
 import { acquireM5ARepeatClaim } from "./m5a/repeat-claim.mjs";
+import { sha256 } from "./m5a/evidence-schema.mjs";
 import {
   M5B_REPEAT_ATTEMPTS,
   M5B_REPEAT_SCENARIOS,
+  M5B_REPEAT_TEST_NAMES,
   createM5BGenerationRecord,
   createM5BRepeatRecord,
+  parseM5BRepeatReport,
   parseM5BGenerationRecord,
   parseM5BCoverageRecord,
 } from "./m5b/evidence.mjs";
@@ -29,22 +33,50 @@ const repeatNamePattern = [
   "submits exactly once and maps transmitted failures or malformed success to non-retryable SUBMISSION_UNKNOWN",
 ].join("|");
 
-async function defaultRunAttempt(attempt, context, dependencies) {
-  const audit = await runM5BNodeCli(
-    context,
-    "vitest",
-    "vitest",
-    [
-      "run",
-      "packages/provider-adapters/test/comfyui-workflow.test.ts",
-      "packages/provider-adapters/test/runninghub-workflow.test.ts",
-      "--testNamePattern",
-      repeatNamePattern,
-      "--reporter=dot",
-    ],
-    { ...dependencies, phase: `repeat-${String(attempt).padStart(2, "0")}` },
-  );
-  return { externalConnections: audit.externalConnections };
+export { M5B_REPEAT_TEST_NAMES };
+
+export function validateM5BRepeatTests(tests) {
+  if (!Array.isArray(tests) || tests.length !== M5B_REPEAT_TEST_NAMES.length) {
+    throw new Error("M5B repeat must pass all four exact scenarios once");
+  }
+  for (const expected of M5B_REPEAT_TEST_NAMES) {
+    const matches = tests.filter(({ name, status }) =>
+      name === expected && status === "passed");
+    if (matches.length !== 1) {
+      throw new Error("M5B repeat must pass all four exact scenarios once");
+    }
+  }
+  return Object.freeze(tests.map((test) => Object.freeze({ ...test })));
+}
+
+export async function runM5BRepeatAttempt(attempt, context, dependencies = {}) {
+  const temporaryRoot = await mkdtemp(join(tmpdir(), "onepix-m5b-repeat-result-"));
+  const outputPath = join(temporaryRoot, "result.json");
+  try {
+    const audit = await runM5BNodeCli(
+      context,
+      "vitest",
+      "vitest",
+      [
+        "run",
+        "packages/provider-adapters/test/comfyui-workflow.test.ts",
+        "packages/provider-adapters/test/runninghub-workflow.test.ts",
+        "--testNamePattern",
+        repeatNamePattern,
+        "--reporter=json",
+        `--outputFile=${outputPath}`,
+      ],
+      { ...dependencies, phase: `repeat-${String(attempt).padStart(2, "0")}` },
+    );
+    const report = await readFile(outputPath);
+    return {
+      externalConnections: audit.externalConnections,
+      report,
+      tests: parseM5BRepeatReport(report),
+    };
+  } finally {
+    await rm(temporaryRoot, { force: true, recursive: true });
+  }
 }
 
 export async function runM5BRepeat(dependencies = {}) {
@@ -66,17 +98,26 @@ export async function runM5BRepeat(dependencies = {}) {
   }
   if (
     generation.candidate !== initial.candidate ||
-    generation.status !== "coverage-passed"
+    generation.status !== "coverage-passed" ||
+    generation.generation_id !== coverage.generation_id ||
+    generation.safe_snapshot_id !== initial.safeSnapshotId ||
+    generation.safe_snapshot_sha256 !== initial.safeSnapshotSha256
   ) throw new Error("M5B repeat generation is not coverage-passed");
+  const identity = {
+    candidate: initial.candidate,
+    generationId: generation.generation_id,
+    safeSnapshotId: initial.safeSnapshotId,
+    safeSnapshotSha256: initial.safeSnapshotSha256,
+  };
   const now = dependencies.now ?? (() => new Date());
   const claim = await (dependencies.acquireClaim ?? acquireM5ARepeatClaim)(localRoot, {
     candidate: initial.candidate,
-    generationId: `m5a-generation-${randomUUID()}`,
+    generationId: generation.generation_id,
   }, { assertPath: store.assertTrustedPath });
   let failure;
   try {
     await writeM5AEvidenceAtomic(store, "generation.json", createM5BGenerationRecord({
-      candidate: initial.candidate,
+      ...identity,
       status: "repeat-running",
       updatedAt: now().toISOString(),
     }));
@@ -88,10 +129,18 @@ export async function runM5BRepeat(dependencies = {}) {
       );
       const outcome = await (
         dependencies.runAttempt?.(attempt, context) ??
-        defaultRunAttempt(attempt, context, dependencies)
+        runM5BRepeatAttempt(attempt, context, dependencies)
       );
       if (outcome.externalConnections !== 0) {
         throw new Error("M5B repeat recorded an external provider connection");
+      }
+      if (!Buffer.isBuffer(outcome.report)) {
+        throw new Error("M5B repeat JSON result is invalid");
+      }
+      const tests = validateM5BRepeatTests(outcome.tests);
+      const reportTests = parseM5BRepeatReport(outcome.report);
+      if (JSON.stringify(tests) !== JSON.stringify(reportTests)) {
+        throw new Error("M5B repeat machine report and declared tests disagree");
       }
       requireCleanM5BSnapshot(
         await captureM5BRunnerSnapshot(context, dependencies),
@@ -100,24 +149,39 @@ export async function runM5BRepeat(dependencies = {}) {
       const record = Object.freeze({
         attempt,
         external_connections: 0,
+        output_path: `attempt-${String(attempt).padStart(2, "0")}-result.json`,
+        output_sha256: sha256(outcome.report),
         scenarios: M5B_REPEAT_SCENARIOS,
         status: "PASS",
+        tests,
       });
       attempts.push(record);
+      await store.writeAtomic(record.output_path, outcome.report);
       await writeM5AEvidenceAtomic(
         store,
         `attempt-${String(attempt).padStart(2, "0")}.json`,
-        { candidate: initial.candidate, ...record },
+        {
+          candidate: initial.candidate,
+          generation_id: generation.generation_id,
+          safe_snapshot_id: initial.safeSnapshotId,
+          safe_snapshot_sha256: initial.safeSnapshotSha256,
+          ...record,
+        },
       );
     }
     const summary = createM5BRepeatRecord({
-      attempts,
-      candidate: initial.candidate,
+      ...identity,
+      attempts: attempts.map(({ attempt, external_connections, scenarios, status }) => ({
+        attempt,
+        external_connections,
+        scenarios,
+        status,
+      })),
       completedAt: now().toISOString(),
     });
     await writeM5AEvidenceAtomic(store, "repeat-summary.json", summary);
     await writeM5AEvidenceAtomic(store, "generation.json", createM5BGenerationRecord({
-      candidate: initial.candidate,
+      ...identity,
       status: "repeat-passed",
       updatedAt: now().toISOString(),
     }));
@@ -125,7 +189,7 @@ export async function runM5BRepeat(dependencies = {}) {
   } catch (error) {
     failure = error;
     await writeM5AEvidenceAtomic(store, "generation.json", createM5BGenerationRecord({
-      candidate: initial.candidate,
+      ...identity,
       status: "failed",
       updatedAt: now().toISOString(),
     }));

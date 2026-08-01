@@ -25,6 +25,8 @@ import { captureM5AGitSnapshot } from "../../scripts/m5a/git-snapshot.mjs";
 // @ts-expect-error Executable Node scripts intentionally have no declarations.
 import { runM5ABoundedProcess } from "../../scripts/m5a/bounded-process.mjs";
 // @ts-expect-error Executable Node scripts intentionally have no declarations.
+import { createM5AWindowsCleanupScript } from "../../scripts/m5a/process-tree.mjs";
+// @ts-expect-error Executable Node scripts intentionally have no declarations.
 import { createM5AGuardedChildProcessApi } from "../../scripts/m5a/process-policy.mjs";
 // @ts-expect-error Executable Node scripts intentionally have no declarations.
 import * as m5aNetworkGuard from "../../scripts/m5a-network-guard.mjs";
@@ -365,7 +367,7 @@ describe("M5A bootstrap", () => {
           stderr: expect.stringContaining("M5A child process denied"),
         });
     }
-  });
+  }, 15_000);
 
   it("reuses one authenticated preload context in a nested public wrapper", async () => {
     const root = await mkdtemp(join(tmpdir(), "onepix-m5a-nested-wrapper-"));
@@ -1913,6 +1915,82 @@ snapshots:
 });
 
 describe("M5A frozen Git snapshot", () => {
+  it("builds Windows cleanup from the owned parent-child closure", () => {
+    const source = createM5AWindowsCleanupScript(4242);
+    expect(source).toMatch(/Get-CimInstance Win32_Process/u);
+    expect(source).toMatch(/ParentProcessId/u);
+    expect(source).toMatch(/Stop-Process/u);
+    expect(source).not.toMatch(/taskkill|cmd(?:\.exe)?/iu);
+  });
+
+  it.runIf(process.platform !== "win32")(
+    "reaps a real TERM-resistant descendant when the phase deadline expires",
+    async () => {
+      const root = await mkdtemp(join(tmpdir(), "onepix-m5a-bounded-tree-"));
+      temporaryRoots.push(root);
+      const pidFile = join(root, "descendant.pid");
+      const fixture = join(
+        process.cwd(),
+        "packages",
+        "media",
+        "test",
+        "fixtures",
+        "process-tree-child.mjs",
+      );
+
+      await expect(runM5ABoundedProcess(process.execPath, [
+        fixture,
+        "tree",
+        pidFile,
+      ], {
+        forceTerminationMs: 3_000,
+        gracefulTerminationMs: 100,
+        timeoutMs: 1_000,
+      })).rejects.toThrow(/deadline/iu);
+
+      const descendantPid = Number(await readFile(pidFile, "utf8"));
+      expect(Number.isSafeInteger(descendantPid)).toBe(true);
+      expect(processExists(descendantPid)).toBe(false);
+    },
+    10_000,
+  );
+
+  it("enforces a deadline and terminates the owned process tree", async () => {
+    const child = new EventEmitter() as EventEmitter & {
+      kill: ReturnType<typeof vi.fn>;
+      pid: number;
+      stderr: PassThrough;
+      stdin: PassThrough;
+      stdout: PassThrough;
+    };
+    child.pid = 4242;
+    child.stdin = new PassThrough();
+    child.stdout = new PassThrough();
+    child.stderr = new PassThrough();
+    child.kill = vi.fn(() => true);
+    let spawnOptions: Record<string, unknown> | undefined;
+    const terminateProcessTree = vi.fn(async () => {
+      child.emit("close", null, "SIGKILL");
+    });
+    setTimeout(() => child.emit("close", 0, null), 50);
+
+    await expect(runM5ABoundedProcess("/captured/git", ["status"], {
+      forceTerminationMs: 25,
+      gracefulTerminationMs: 10,
+      spawnProcess: (_executable: string, _args: readonly string[], options: Record<string, unknown>) => {
+        spawnOptions = options;
+        return child;
+      },
+      terminateProcessTree,
+      timeoutMs: 5,
+    })).rejects.toThrow(/deadline/iu);
+    expect(terminateProcessTree).toHaveBeenCalledOnce();
+    expect(spawnOptions).toMatchObject({
+      detached: process.platform !== "win32",
+      shell: false,
+    });
+  });
+
   it("kills a child at max-plus-one without retaining the overflow chunk", async () => {
     const child = new EventEmitter() as EventEmitter & {
       kill: ReturnType<typeof vi.fn>;
@@ -2053,3 +2131,12 @@ describe("M5A frozen Git snapshot", () => {
     })).rejects.toThrow("M5A candidate changed during guarded execution");
   });
 });
+
+function processExists(pid: number): boolean {
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch (error) {
+    return (error as NodeJS.ErrnoException).code !== "ESRCH";
+  }
+}

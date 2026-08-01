@@ -4,6 +4,7 @@ import { fileURLToPath } from "node:url";
 
 import {
   createM5AEvidenceStore,
+  readM5AEvidenceRecord,
   writeM5AEvidenceAtomic,
 } from "./m5a/evidence-store.mjs";
 import {
@@ -17,10 +18,18 @@ import {
 } from "./m5a/evidence-schema.mjs";
 import {
   M5B_EVIDENCE_SCHEMA_VERSION,
+  M5B_GATE_PHASES,
+  M5B_REPEAT_ATTEMPTS,
+  parseM5BAttemptRecord,
+  parseM5BAuditRecord,
   createM5BGenerationRecord,
   parseM5BCoverageRecord,
+  parseM5BGateRecord,
   parseM5BGenerationRecord,
+  parseM5BPhaseRecord,
+  parseM5BRepeatReport,
   parseM5BRepeatRecord,
+  sameM5BIdentity,
 } from "./m5b/evidence.mjs";
 import { assertNoM5BSourceMaterial } from "./m5b/package-policy.mjs";
 
@@ -41,6 +50,7 @@ export async function validateM5BLocalEvidence(options) {
   );
   let coverage;
   let generation;
+  let gate;
   let repeat;
   try {
     coverage = await exactEvidence(join(localRoot, "coverage.json"), parseM5BCoverageRecord);
@@ -50,13 +60,98 @@ export async function validateM5BLocalEvidence(options) {
     if (error?.code === "ENOENT") return "missing";
     throw error;
   }
+  try {
+    gate = await exactEvidence(join(localRoot, "gate.json"), parseM5BGateRecord);
+  } catch (error) {
+    if (error?.code === "ENOENT") {
+      throw new Error("M5B full gate package phase evidence is missing");
+    }
+    throw error;
+  }
   if (
     coverage.record.candidate !== options.candidate ||
+    gate.record.candidate !== options.candidate ||
     generation.record.candidate !== options.candidate ||
     repeat.record.candidate !== options.candidate
   ) throw new Error("M5B local evidence candidate binding is invalid");
-  if (!["repeat-passed", "audited"].includes(generation.record.status)) {
-    throw new Error("M5B local evidence generation is not repeat-passed");
+  if (
+    !sameM5BIdentity(gate.record, coverage.record) ||
+    !sameM5BIdentity(gate.record, generation.record) ||
+    !sameM5BIdentity(gate.record, repeat.record)
+  ) throw new Error("M5B local evidence generation binding is invalid");
+  if (!["gate-passed", "audited"].includes(generation.record.status)) {
+    throw new Error("M5B local evidence generation is not gate-passed");
+  }
+  const store = await createM5AEvidenceStore(localRoot, {
+    trustedRoot: resolve(options.evidenceRoot),
+  });
+  const files = await store.listRegularFilesBounded({
+    maximumFiles: 128,
+    maximumTotalBytes: 128 * 1024 * 1024,
+  });
+  const names = files.map(({ relativePath }) => relativePath).sort();
+  const expected = [
+    "coverage.json",
+    "gate.json",
+    "generation.json",
+    "repeat-summary.json",
+    ...M5B_GATE_PHASES.flatMap((_phase, index) => {
+      const number = String(index + 1).padStart(2, "0");
+      return [`phase-${number}.json`, `phase-${number}.log`];
+    }),
+    ...Array.from({ length: M5B_REPEAT_ATTEMPTS }, (_value, index) => {
+      const number = String(index + 1).padStart(2, "0");
+      return [`attempt-${number}.json`, `attempt-${number}-result.json`];
+    }).flat(),
+  ];
+  const hasAudit = names.includes("audit.json");
+  if (hasAudit) expected.push("audit.json");
+  expected.sort();
+  if (JSON.stringify(names) !== JSON.stringify(expected)) {
+    throw new Error("M5B local evidence set contains missing or unexpected files");
+  }
+  let previousCompleted = Date.parse(gate.record.started_at);
+  for (const [index, reference] of gate.record.phases.entries()) {
+    const phase = await exactEvidence(join(localRoot, reference.path), parseM5BPhaseRecord);
+    if (
+      sha256(phase.bytes) !== reference.sha256 ||
+      !sameM5BIdentity(gate.record, phase.record) ||
+      phase.record.index !== index + 1 ||
+      Date.parse(phase.record.started_at) < previousCompleted ||
+      Date.parse(phase.record.completed_at) > Date.parse(gate.record.completed_at)
+    ) throw new Error("M5B phase order, identity, time, or hash is invalid");
+    const output = await readFile(join(localRoot, phase.record.output_path));
+    if (sha256(output) !== phase.record.output_sha256) {
+      throw new Error("M5B phase output hash is invalid");
+    }
+    previousCompleted = Date.parse(phase.record.completed_at);
+  }
+  if (previousCompleted > Date.parse(gate.record.completed_at)) {
+    throw new Error("M5B gate completion time is invalid");
+  }
+  for (let index = 0; index < M5B_REPEAT_ATTEMPTS; index += 1) {
+    const number = String(index + 1).padStart(2, "0");
+    const attempt = await exactEvidence(
+      join(localRoot, `attempt-${number}.json`),
+      parseM5BAttemptRecord,
+    );
+    const output = await readFile(join(localRoot, attempt.record.output_path));
+    if (
+      attempt.record.attempt !== index + 1 ||
+      !sameM5BIdentity(gate.record, attempt.record) ||
+      sha256(output) !== attempt.record.output_sha256
+    ) throw new Error("M5B repeat attempt identity or output hash is invalid");
+    const tests = parseM5BRepeatReport(output);
+    if (JSON.stringify(tests) !== JSON.stringify(attempt.record.tests)) {
+      throw new Error("M5B repeat attempt report and evidence disagree");
+    }
+  }
+  if (hasAudit) {
+    const audit = await exactEvidence(join(localRoot, "audit.json"), parseM5BAuditRecord);
+    if (
+      !sameM5BIdentity(gate.record, audit.record) ||
+      Date.parse(audit.record.completed_at) < Date.parse(gate.record.completed_at)
+    ) throw new Error("M5B audit identity or time is invalid");
   }
   return "pass";
 }
@@ -146,17 +241,28 @@ export async function runM5BAudit(options = {}) {
     const store = await createM5AEvidenceStore(localRoot, {
       trustedRoot: resolve(options.evidenceRoot ?? repositoryRoot),
     });
+    const gate = await readM5AEvidenceRecord(
+      store,
+      "gate.json",
+      parseM5BGateRecord,
+    );
     await writeM5AEvidenceAtomic(store, "audit.json", {
-      candidate: snapshot.candidate,
+      candidate: gate.candidate,
       completed_at: new Date().toISOString(),
+      generation_id: gate.generation_id,
       kind: "audit",
       local_status: "LOCAL_PASS",
+      safe_snapshot_id: gate.safe_snapshot_id,
+      safe_snapshot_sha256: gate.safe_snapshot_sha256,
       schema_version: M5B_EVIDENCE_SCHEMA_VERSION,
       status: "PASS",
       trusted_ci_status: "DEFERRED_NOT_RUN",
     });
     await writeM5AEvidenceAtomic(store, "generation.json", createM5BGenerationRecord({
-      candidate: snapshot.candidate,
+      candidate: gate.candidate,
+      generationId: gate.generation_id,
+      safeSnapshotId: gate.safe_snapshot_id,
+      safeSnapshotSha256: gate.safe_snapshot_sha256,
       status: "audited",
       updatedAt: new Date().toISOString(),
     }));

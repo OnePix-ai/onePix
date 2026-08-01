@@ -13,6 +13,7 @@ import {
 import { captureM5AGitSnapshot } from "../m5a/git-snapshot.mjs";
 
 export const M5B_REPOSITORY_ROOT = dirname(dirname(dirname(fileURLToPath(import.meta.url))));
+const defaultPhaseDeadlineMs = 300_000;
 
 export async function createM5BRunnerContext(dependencies = {}) {
   return dependencies.executionContext ?? createM5AExecutionContext({
@@ -53,12 +54,13 @@ export async function runM5BNodeCli(context, packageName, binName, args, options
   const { audit, value: result } = await (
     options.runWithNetworkAudit ?? runWithM5ANetworkAudit
   )(
-    (environment) => runM5ABoundedProcess(invocation.executable, invocation.args, {
+    (environment) => (options.runBoundedProcess ?? runM5ABoundedProcess)(invocation.executable, invocation.args, {
       cwd: options.cwd ?? context.repositoryRoot,
       env: environment,
       maxStderrBytes: 32 * 1024 * 1024,
       maxStdoutBytes: 64 * 1024 * 1024,
       maxTotalBytes: 64 * 1024 * 1024,
+      timeoutMs: options.timeoutMs ?? defaultPhaseDeadlineMs,
       onChunk(kind, chunk) {
         (kind === "stderr" ? process.stderr : process.stdout).write(chunk);
       },
@@ -67,11 +69,12 @@ export async function runM5BNodeCli(context, packageName, binName, args, options
       allowedNodeEntrypoints: [invocation.args[0]],
       env: context.environment,
       executionContext: context,
+      packageSmokeExecutable: options.packageSmokeExecutable,
       phase: options.phase,
     },
   );
   if (result.code !== 0 || result.signal !== null) {
     throw new Error(`M5B ${options.phase ?? "child"} failed with exit ${result.code ?? result.signal}`);
   }
-  return audit;
+  return Object.freeze({ ...audit, result });
 }

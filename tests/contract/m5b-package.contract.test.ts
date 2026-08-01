@@ -50,12 +50,57 @@ describe("M5B production package policy", () => {
     )).toThrow(/Renderer workflow material/iu);
   });
 
+  it.each([
+    [
+      "optional computed credential property",
+      "out/renderer/assets/index.js",
+      "const value=profile?.['credential_ref']",
+    ],
+    [
+      "bounded computed credential property",
+      "out/renderer/assets/index.js",
+      "const value=profile['credential'+'_'+'ref']",
+    ],
+    [
+      "render-window remote workflow property",
+      "out/renderer/render-window/host.js",
+      "const value=bundle.remote_workflow_ref",
+    ],
+  ])("rejects the verified Renderer bypass: %s", (_label, path, source) => {
+    expect(() => assertNoM5BProductionMaterial(path, Buffer.from(source)))
+      .toThrow(/Renderer workflow material/iu);
+  });
+
   it("does not treat domain methods named require as runtime loader adapters", () => {
     expect(runtimeImportsFromSource(
       "class Store { require(input) { return input; } } const store=new Store(); store.require('owned-task')",
     )).toEqual([]);
     expect(() => runtimeImportsFromSource("const load=require; load(specifier)"))
       .toThrow(/string literals/iu);
+  });
+
+  it("tracks unshadowed Node loader roots and aliases without rejecting domain require methods", () => {
+    expect(runtimeImportsFromSource(
+      'process.mainModule.require("left-pad")',
+    )).toEqual(["left-pad"]);
+    expect(runtimeImportsFromSource(
+      'const m=module; m.require("left-pad")',
+    )).toEqual(["left-pad"]);
+    expect(runtimeImportsFromSource(
+      "const process={mainModule:{require(){}}}; process.mainModule.require('owned-task')",
+    )).toEqual([]);
+    expect(runtimeImportsFromSource(
+      "function load(require) { return require('owned-task'); }",
+    )).toEqual([]);
+    expect(runtimeImportsFromSource(
+      "function inspect(process) { return process.getBuiltinModule('owned-task'); }",
+    )).toEqual([]);
+    expect(runtimeImportsFromSource(
+      "const m=module; function load(m) { return m.require('owned-task'); }",
+    )).toEqual([]);
+    expect(runtimeImportsFromSource(
+      "class Store { require(input) { return input; } } new Store().require('owned-task')",
+    )).toEqual([]);
   });
 
   it("integrates M5B sibling and Renderer rejection into the package verifier", () => {
@@ -88,6 +133,7 @@ describe("M5B production package policy", () => {
     expect(manifest.scripts["package:current"]).toContain("scripts/verify-package.mjs release");
     expect(manifest.scripts["package:current"]).toContain("scripts/verify-package.mjs --smoke release");
     expect(manifest.scripts).toMatchObject({
+      "m5b:gate": "node scripts/run-m5b-gate.mjs",
       "m5b:audit": "node scripts/m5b-audit.mjs",
       "test:m5b": "node scripts/run-m5b-tests.mjs",
       "test:m5b:coverage": "node scripts/run-m5b-coverage.mjs",

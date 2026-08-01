@@ -103,21 +103,26 @@ provider response. A skipped or incomplete smoke is not trusted audit evidence.
 ### M5B workflow provider candidate gate
 
 M5B is locally complete only for the exact clean, already committed candidate
-that passes this complete sequence in one controlled checkout:
+that passes the consolidated gate in one controlled checkout:
 
 ```bash
-pnpm check
-pnpm test:m5b
-pnpm --filter @onepix/desktop build
-pnpm package:current
+pnpm m5b:gate
 ```
+
+The gate owns one fresh generation claim and runs the retained component
+commands represented by `pnpm check`, `pnpm test:m5b`,
+`pnpm --filter @onepix/desktop build`, and `pnpm package:current`. Running a
+component or `pnpm m5b:audit` alone cannot promote pre-package evidence to
+`LOCAL_PASS`.
 
 `pnpm test:m5b` verifies the reviewed 29-workflow inventory, focused contracts,
 Electron settings flow, at least 85% workflow-provider line coverage and 80%
 branch coverage, and exactly 20 offline submit/collect/cancel/ambiguous-submit
-attempts with zero external provider connections. Its ignored evidence is bound
-to `test-results/m5b/<candidate>/local`; it is invalid for a dirty or different
-HEAD. `LOCAL_PASS` is local evidence only. Cross-platform GitHub Actions and
+attempts with zero external provider connections. The consolidated gate resets
+and binds its ignored evidence to `test-results/m5b/<candidate>/local`, the
+generation claim, and the exact safe snapshot; stale, extra, symlinked, dirty,
+or different-HEAD evidence is invalid. `LOCAL_PASS` is local evidence only and
+is written only after package verification and native smoke. Cross-platform GitHub Actions and
 trusted CI evidence remain deferred, and M5 remains incomplete until M5C-M5E
 also pass.
 

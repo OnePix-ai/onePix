@@ -36,6 +36,10 @@ import {
   createM5AEvidenceStore,
   writeM5AEvidenceAtomic,
 } from "./m5a/evidence-store.mjs";
+import {
+  createM5AWindowsCleanupScript,
+  terminateM5AProcessTree,
+} from "./m5a/process-tree.mjs";
 import { assertNoM5BWorkflowPackageMaterial } from "./m5b/package-material.mjs";
 import { M5B_PROVIDER_SOURCE_PATHS } from "./m5b/provider-source-paths.mjs";
 
@@ -104,7 +108,6 @@ const SMOKE_TIMEOUT_MS = 20_000;
 const CDP_TIMEOUT_MS = 3_000;
 const RENDERER_SETTLE_MS = 250;
 const PROCESS_EXIT_TIMEOUT_MS = 5_000;
-const WINDOWS_CLEANUP_TIMEOUT_MS = 20_000;
 const TRUSTED_APP_URL = "onepix://app/index.html";
 const MAXIMUM_EXTERNAL_TEXT_BYTES = 4 * 1024 * 1024;
 const MAXIMUM_PACKAGE_ENTRIES = 32_768;
@@ -1144,6 +1147,12 @@ export function runtimeImportsFromSource(source) {
     }
   }
 
+  const scopeBindings = buildScopeBindings(nodes, parents);
+  const nodeLoaderObjects = new Set([
+    "global:module",
+    "global:process.mainModule",
+  ]);
+
   const createRequireFactories = new Set();
   const nodeModuleNamespaces = new Set();
   for (const node of nodes) {
@@ -1156,21 +1165,21 @@ export function runtimeImportsFromSource(source) {
           specifier.type === "ImportSpecifier" &&
           importedName(specifier.imported) === "createRequire"
         ) {
-          createRequireFactories.add(specifier.local.name);
+          createRequireFactories.add(resolveBinding(specifier.local, scopeBindings, parents));
         } else if (
           specifier.type === "ImportDefaultSpecifier" ||
           specifier.type === "ImportNamespaceSpecifier"
         ) {
-          nodeModuleNamespaces.add(specifier.local.name);
+          nodeModuleNamespaces.add(resolveBinding(specifier.local, scopeBindings, parents));
         }
       }
     }
     if (
       node.type === "VariableDeclarator" &&
-      isNodeModuleRequire(node.init)
+      isNodeModuleRequire(node.init, scopeBindings, parents)
     ) {
       if (node.id.type === "Identifier") {
-        nodeModuleNamespaces.add(node.id.name);
+        nodeModuleNamespaces.add(resolveBinding(node.id, scopeBindings, parents));
       } else if (node.id.type === "ObjectPattern") {
         for (const property of node.id.properties) {
           if (
@@ -1178,14 +1187,14 @@ export function runtimeImportsFromSource(source) {
             importedName(property.key) === "createRequire" &&
             property.value.type === "Identifier"
           ) {
-            createRequireFactories.add(property.value.name);
+            createRequireFactories.add(resolveBinding(property.value, scopeBindings, parents));
           }
         }
       }
     }
   }
 
-  const runtimeLoaders = new Set(["require"]);
+  const runtimeLoaders = new Set(["global:require"]);
   let changed = true;
   while (changed) {
     changed = false;
@@ -1206,22 +1215,48 @@ export function runtimeImportsFromSource(source) {
         const knownNamespace = isNodeModuleNamespaceReference(
           binding.value,
           nodeModuleNamespaces,
+          scopeBindings,
+          parents,
         );
         if (hasCreateRequire && !knownNamespace) {
           throw new TypeError("Unresolved createRequire namespace is forbidden");
         }
         if (knownNamespace) {
           changed =
-            addCreateRequireBindings(binding.target, createRequireFactories) || changed;
+            addCreateRequireBindings(
+              binding.target,
+              createRequireFactories,
+              scopeBindings,
+              parents,
+            ) || changed;
         }
         continue;
       }
       if (binding.target.type !== "Identifier") continue;
       if (
-        isNodeModuleNamespaceReference(binding.value, nodeModuleNamespaces) &&
-        !nodeModuleNamespaces.has(binding.target.name)
+        isNodeLoaderObjectReference(
+          binding.value,
+          nodeLoaderObjects,
+          scopeBindings,
+          parents,
+        )
       ) {
-        nodeModuleNamespaces.add(binding.target.name);
+        const target = resolveBinding(binding.target, scopeBindings, parents);
+        if (!nodeLoaderObjects.has(target)) {
+          nodeLoaderObjects.add(target);
+          changed = true;
+        }
+      }
+      if (
+        isNodeModuleNamespaceReference(
+          binding.value,
+          nodeModuleNamespaces,
+          scopeBindings,
+          parents,
+        ) &&
+        !nodeModuleNamespaces.has(resolveBinding(binding.target, scopeBindings, parents))
+      ) {
+        nodeModuleNamespaces.add(resolveBinding(binding.target, scopeBindings, parents));
         changed = true;
       }
       if (
@@ -1229,10 +1264,12 @@ export function runtimeImportsFromSource(source) {
           binding.value,
           createRequireFactories,
           nodeModuleNamespaces,
+          scopeBindings,
+          parents,
         ) &&
-        !createRequireFactories.has(binding.target.name)
+        !createRequireFactories.has(resolveBinding(binding.target, scopeBindings, parents))
       ) {
-        createRequireFactories.add(binding.target.name);
+        createRequireFactories.add(resolveBinding(binding.target, scopeBindings, parents));
         changed = true;
       }
       if (
@@ -1241,10 +1278,13 @@ export function runtimeImportsFromSource(source) {
           runtimeLoaders,
           createRequireFactories,
           nodeModuleNamespaces,
+          nodeLoaderObjects,
+          scopeBindings,
+          parents,
         ) &&
-        !runtimeLoaders.has(binding.target.name)
+        !runtimeLoaders.has(resolveBinding(binding.target, scopeBindings, parents))
       ) {
-        runtimeLoaders.add(binding.target.name);
+        runtimeLoaders.add(resolveBinding(binding.target, scopeBindings, parents));
         changed = true;
       }
     }
@@ -1253,9 +1293,11 @@ export function runtimeImportsFromSource(source) {
   validateLoaderUsage({
     factories: createRequireFactories,
     loaders: runtimeLoaders,
+    loaderObjects: nodeLoaderObjects,
     namespaces: nodeModuleNamespaces,
     nodes,
     parents,
+    scopeBindings,
   });
 
   for (const node of nodes) {
@@ -1269,6 +1311,9 @@ export function runtimeImportsFromSource(source) {
       runtimeLoaders,
       createRequireFactories,
       nodeModuleNamespaces,
+      nodeLoaderObjects,
+      scopeBindings,
+      parents,
     );
     if (!isDynamicImport && !isRuntimeLoad) {
       continue;
@@ -1312,14 +1357,14 @@ function staticString(node) {
   return undefined;
 }
 
-function isNodeModuleRequire(node) {
+function isNodeModuleRequire(node, scopeBindings, parents) {
   const callee = node?.type === "CallExpression"
     ? unwrapSequenceTail(node.callee)
     : undefined;
   return (
     node?.type === "CallExpression" &&
     callee?.type === "Identifier" &&
-    callee.name === "require" &&
+    resolveBinding(callee, scopeBindings, parents) === "global:require" &&
     node.arguments.length === 1 &&
     node.arguments[0]?.type === "StringLiteral" &&
     isNodeModuleSpecifier(node.arguments[0].value)
@@ -1330,55 +1375,104 @@ function isNodeModuleSpecifier(value) {
   return value === "module" || value === "node:module";
 }
 
-function isCreateRequireCall(node, factories, namespaces) {
+function isCreateRequireCall(
+  node,
+  factories,
+  namespaces,
+  scopeBindings,
+  parents,
+) {
   if (node?.type !== "CallExpression") {
     return false;
   }
   const callee = unwrapSequenceTail(node.callee);
-  return isCreateRequireFactoryExpression(callee, factories, namespaces);
-}
-
-function isCreateRequireFactoryExpression(node, factories, namespaces) {
-  const reference = unwrapSequenceTail(node);
-  return (
-    (reference?.type === "Identifier" && factories.has(reference.name)) ||
-    (reference?.type === "MemberExpression" &&
-      memberPropertyName(reference) === "createRequire" &&
-      isNodeModuleNamespaceReference(reference.object, namespaces))
+  return isCreateRequireFactoryExpression(
+    callee,
+    factories,
+    namespaces,
+    scopeBindings,
+    parents,
   );
 }
 
-function isNodeModuleNamespaceReference(node, namespaces) {
+function isCreateRequireFactoryExpression(
+  node,
+  factories,
+  namespaces,
+  scopeBindings,
+  parents,
+) {
+  const reference = unwrapSequenceTail(node);
+  return (
+    (reference?.type === "Identifier" &&
+      factories.has(resolveBinding(reference, scopeBindings, parents))) ||
+    (reference?.type === "MemberExpression" &&
+      memberPropertyName(reference) === "createRequire" &&
+      isNodeModuleNamespaceReference(
+        reference.object,
+        namespaces,
+        scopeBindings,
+        parents,
+      ))
+  );
+}
+
+function isNodeModuleNamespaceReference(node, namespaces, scopeBindings, parents) {
   const reference = unwrapSequenceTail(node);
   if (reference?.type === "AwaitExpression") {
-    return isNodeModuleNamespaceReference(reference.argument, namespaces);
+    return isNodeModuleNamespaceReference(
+      reference.argument,
+      namespaces,
+      scopeBindings,
+      parents,
+    );
   }
-  if (reference?.type === "Identifier") return namespaces.has(reference.name);
-  if (isNodeModuleRequire(reference) || isNodeModuleImport(reference)) return true;
-  if (isProcessGetBuiltinModuleCall(reference)) return true;
+  if (reference?.type === "Identifier") {
+    return namespaces.has(resolveBinding(reference, scopeBindings, parents));
+  }
+  if (
+    isNodeModuleRequire(reference, scopeBindings, parents) ||
+    isNodeModuleImport(reference)
+  ) return true;
+  if (isProcessGetBuiltinModuleCall(reference, scopeBindings, parents)) return true;
   if (
     reference?.type === "MemberExpression" &&
     memberPropertyName(reference) === "default"
   ) {
-    return isNodeModuleNamespaceReference(reference.object, namespaces);
+    return isNodeModuleNamespaceReference(
+      reference.object,
+      namespaces,
+      scopeBindings,
+      parents,
+    );
   }
   return (
     reference?.type === "CallExpression" &&
     isModuleInteropWrapper(reference.callee) &&
-    isNodeModuleNamespaceReference(reference.arguments[0], namespaces)
+    isNodeModuleNamespaceReference(
+      reference.arguments[0],
+      namespaces,
+      scopeBindings,
+      parents,
+    )
   );
 }
 
-function addCreateRequireBindings(pattern, factories) {
+function addCreateRequireBindings(
+  pattern,
+  factories,
+  scopeBindings,
+  parents,
+) {
   let changed = false;
   for (const property of pattern.properties) {
     if (
       property.type === "ObjectProperty" &&
       importedName(property.key) === "createRequire" &&
       property.value.type === "Identifier" &&
-      !factories.has(property.value.name)
+      !factories.has(resolveBinding(property.value, scopeBindings, parents))
     ) {
-      factories.add(property.value.name);
+      factories.add(resolveBinding(property.value, scopeBindings, parents));
       changed = true;
     }
   }
@@ -1429,20 +1523,159 @@ function nestedObjectPattern(node) {
     : undefined;
 }
 
-function isRuntimeLoaderExpression(node, loaders, factories, namespaces) {
+function isLexicalScope(node) {
+  return node?.type === "Program" ||
+    node?.type === "BlockStatement" ||
+    node?.type === "CatchClause" ||
+    node?.type === "FunctionDeclaration" ||
+    node?.type === "FunctionExpression" ||
+    node?.type === "ArrowFunctionExpression";
+}
+
+function isFunctionScope(node) {
+  return node?.type === "FunctionDeclaration" ||
+    node?.type === "FunctionExpression" ||
+    node?.type === "ArrowFunctionExpression";
+}
+
+function nearestScope(node, parents, predicate = isLexicalScope) {
+  let current = node;
+  while (current !== undefined) {
+    if (predicate(current)) return current;
+    current = parents.get(current);
+  }
+  return undefined;
+}
+
+function patternIdentifiers(pattern) {
+  if (pattern?.type === "Identifier") return [pattern];
+  if (pattern?.type === "AssignmentPattern") return patternIdentifiers(pattern.left);
+  if (pattern?.type === "RestElement") return patternIdentifiers(pattern.argument);
+  if (pattern?.type === "ArrayPattern") {
+    return pattern.elements.flatMap((element) => patternIdentifiers(element));
+  }
+  if (pattern?.type === "ObjectPattern") {
+    return pattern.properties.flatMap((property) =>
+      property.type === "RestElement"
+        ? patternIdentifiers(property.argument)
+        : patternIdentifiers(property.value));
+  }
+  return [];
+}
+
+function buildScopeBindings(nodes, parents) {
+  const bindings = new WeakMap();
+  const bind = (scope, pattern) => {
+    if (scope === undefined) return;
+    let names = bindings.get(scope);
+    if (names === undefined) {
+      names = new Map();
+      bindings.set(scope, names);
+    }
+    for (const identifier of patternIdentifiers(pattern)) {
+      if (!names.has(identifier.name)) names.set(identifier.name, identifier);
+    }
+  };
+  for (const node of nodes) {
+    if (node.type === "ImportDeclaration") {
+      const scope = nearestScope(node, parents, (value) => value?.type === "Program");
+      for (const specifier of node.specifiers) bind(scope, specifier.local);
+      continue;
+    }
+    if (node.type === "VariableDeclarator") {
+      const declaration = parents.get(node);
+      const scope = declaration?.kind === "var"
+        ? nearestScope(declaration, parents, (value) =>
+          value?.type === "Program" || isFunctionScope(value))
+        : nearestScope(declaration, parents);
+      bind(scope, node.id);
+      continue;
+    }
+    if (isFunctionScope(node)) {
+      if (node.type === "FunctionDeclaration" && node.id !== null) {
+        bind(nearestScope(parents.get(node), parents), node.id);
+      } else if (node.type === "FunctionExpression" && node.id !== null) {
+        bind(node, node.id);
+      }
+      for (const parameter of node.params) bind(node, parameter);
+      continue;
+    }
+    if (node.type === "ClassDeclaration" && node.id !== null) {
+      bind(nearestScope(parents.get(node), parents), node.id);
+      continue;
+    }
+    if (node.type === "CatchClause" && node.param !== null) bind(node, node.param);
+  }
+  return bindings;
+}
+
+function resolveBinding(identifier, scopeBindings, parents) {
+  let current = identifier;
+  while (current !== undefined) {
+    if (isLexicalScope(current)) {
+      const binding = scopeBindings.get(current)?.get(identifier.name);
+      if (binding !== undefined) return binding;
+    }
+    current = parents.get(current);
+  }
+  return `global:${identifier.name}`;
+}
+
+function isNodeLoaderObjectReference(
+  node,
+  loaderObjects,
+  scopeBindings,
+  parents,
+) {
+  const reference = unwrapSequenceTail(node);
+  if (reference?.type === "Identifier") {
+    return loaderObjects.has(resolveBinding(reference, scopeBindings, parents));
+  }
+  return isMemberLike(reference) &&
+    memberPropertyName(reference) === "mainModule" &&
+    reference.object.type === "Identifier" &&
+    resolveBinding(reference.object, scopeBindings, parents) === "global:process" &&
+    loaderObjects.has("global:process.mainModule");
+}
+
+function isRuntimeLoaderExpression(
+  node,
+  loaders,
+  factories,
+  namespaces,
+  loaderObjects,
+  scopeBindings,
+  parents,
+) {
   const reference = unwrapSequenceTail(node);
   return (
-    (reference?.type === "Identifier" && loaders.has(reference.name)) ||
-    (reference?.type === "MemberExpression" && isModuleRequireMember(reference)) ||
-    isCreateRequireCall(reference, factories, namespaces)
+    (reference?.type === "Identifier" &&
+      loaders.has(resolveBinding(reference, scopeBindings, parents))) ||
+    (isMemberLike(reference) && isModuleRequireMember(
+      reference,
+      loaderObjects,
+      scopeBindings,
+      parents,
+    )) ||
+    isCreateRequireCall(
+      reference,
+      factories,
+      namespaces,
+      scopeBindings,
+      parents,
+    )
   );
 }
 
-function isModuleRequireMember(node) {
+function isModuleRequireMember(node, loaderObjects, scopeBindings, parents) {
   return isMemberLike(node) &&
     memberPropertyName(node) === "require" &&
-    node.object.type === "Identifier" &&
-    node.object.name === "module";
+    isNodeLoaderObjectReference(
+      node.object,
+      loaderObjects,
+      scopeBindings,
+      parents,
+    );
 }
 
 function staticBinding(node) {
@@ -1468,19 +1701,23 @@ function isNodeModuleImport(node) {
   );
 }
 
-function isProcessGetBuiltinModuleAccess(node) {
+function isProcessGetBuiltinModuleAccess(node, scopeBindings, parents) {
   return (
-    node?.type === "MemberExpression" &&
+    isMemberLike(node) &&
     node.object.type === "Identifier" &&
-    node.object.name === "process" &&
+    resolveBinding(node.object, scopeBindings, parents) === "global:process" &&
     memberPropertyName(node) === "getBuiltinModule"
   );
 }
 
-function isProcessGetBuiltinModuleCall(node) {
+function isProcessGetBuiltinModuleCall(node, scopeBindings, parents) {
   return (
     node?.type === "CallExpression" &&
-    isProcessGetBuiltinModuleAccess(unwrapSequenceTail(node.callee)) &&
+    isProcessGetBuiltinModuleAccess(
+      unwrapSequenceTail(node.callee),
+      scopeBindings,
+      parents,
+    ) &&
     node.arguments.length === 1 &&
     node.arguments[0]?.type === "StringLiteral" &&
     isNodeModuleSpecifier(node.arguments[0].value)
@@ -1503,9 +1740,17 @@ function isModuleInteropWrapper(node) {
     name === "interopRequireDefault";
 }
 
-function validateLoaderUsage({ factories, loaders, namespaces, nodes, parents }) {
+function validateLoaderUsage({
+  factories,
+  loaderObjects,
+  loaders,
+  namespaces,
+  nodes,
+  parents,
+  scopeBindings,
+}) {
   for (const node of nodes) {
-    if (isProcessGetBuiltinModuleAccess(node)) {
+    if (isProcessGetBuiltinModuleAccess(node, scopeBindings, parents)) {
       const parent = parents.get(node);
       const [specifier] = parent?.type === "CallExpression" && parent.callee === node
         ? parent.arguments
@@ -1518,7 +1763,12 @@ function validateLoaderUsage({ factories, loaders, namespaces, nodes, parents })
     if (isMemberLike(node) && memberPropertyName(node) === "createRequire") {
       if (
         node.type !== "MemberExpression" ||
-        !isNodeModuleNamespaceReference(node.object, namespaces)
+        !isNodeModuleNamespaceReference(
+          node.object,
+          namespaces,
+          scopeBindings,
+          parents,
+        )
       ) {
         throw new TypeError("Unresolved createRequire namespace is forbidden");
       }
@@ -1527,7 +1777,7 @@ function validateLoaderUsage({ factories, loaders, namespaces, nodes, parents })
       }
     }
 
-    if (isModuleRequireMember(node)) {
+    if (isModuleRequireMember(node, loaderObjects, scopeBindings, parents)) {
       if (node.type !== "MemberExpression" || !isDirectCapabilityUse(node, parents)) {
         throw new TypeError("Runtime loader call adapters are forbidden");
       }
@@ -1535,7 +1785,13 @@ function validateLoaderUsage({ factories, loaders, namespaces, nodes, parents })
 
     if (
       node.type === "CallExpression" &&
-      isCreateRequireCall(node, factories, namespaces) &&
+      isCreateRequireCall(
+        node,
+        factories,
+        namespaces,
+        scopeBindings,
+        parents,
+      ) &&
       !isDirectCapabilityUse(node, parents)
     ) {
       throw new TypeError("Runtime loader call adapters are forbidden");
@@ -1544,10 +1800,16 @@ function validateLoaderUsage({ factories, loaders, namespaces, nodes, parents })
     if (node.type !== "Identifier" || !isIdentifierReference(node, parents)) {
       continue;
     }
-    if (factories.has(node.name) && !isDirectCapabilityUse(node, parents)) {
+    if (
+      factories.has(resolveBinding(node, scopeBindings, parents)) &&
+      !isDirectCapabilityUse(node, parents)
+    ) {
       throw new TypeError("createRequire call adapters are forbidden");
     }
-    if (loaders.has(node.name) && !isDirectCapabilityUse(node, parents)) {
+    if (
+      loaders.has(resolveBinding(node, scopeBindings, parents)) &&
+      !isDirectCapabilityUse(node, parents)
+    ) {
       throw new TypeError("Runtime loader call adapters are forbidden");
     }
   }
@@ -2700,148 +2962,14 @@ export function validateRendererProbe(probe, expectedTemplates) {
 }
 
 async function terminateProcessTree(child, platform) {
-  if (child.pid === undefined) {
-    return;
-  }
-  const pid = child.pid;
-  if (platform === "win32") {
-    await runWindowsProcessTreeCleanup(pid);
-    if ((await waitForChildClose(child, PROCESS_EXIT_TIMEOUT_MS)) === undefined) {
-      throw new Error(`Windows Electron parent ${pid} did not report exit after cleanup`);
-    }
-    return;
-  }
-
-  signalProcessGroup(child, pid, "SIGTERM");
-  if (
-    await waitForPosixProcessTreeExit(
-      child,
-      pid,
-      PROCESS_EXIT_TIMEOUT_MS,
-      platform,
-    )
-  ) {
-    return;
-  }
-  signalProcessGroup(child, pid, "SIGKILL");
-  if (
-    !(await waitForPosixProcessTreeExit(
-      child,
-      pid,
-      PROCESS_EXIT_TIMEOUT_MS,
-      platform,
-    ))
-  ) {
-    throw new Error(`POSIX process group ${pid} did not exit after SIGKILL`);
-  }
+  await terminateM5AProcessTree(child, {
+    forceTerminationMs: PROCESS_EXIT_TIMEOUT_MS,
+    gracefulTerminationMs: PROCESS_EXIT_TIMEOUT_MS,
+    platform,
+  });
 }
 
-async function runWindowsProcessTreeCleanup(pid) {
-  const cleanup = spawn(
-    "pwsh",
-    [
-      "-NoLogo",
-      "-NoProfile",
-      "-NonInteractive",
-      "-Command",
-      createWindowsCleanupScript(pid),
-    ],
-    { stdio: "ignore" },
-  );
-  const result = await waitForChildClose(cleanup, WINDOWS_CLEANUP_TIMEOUT_MS);
-  if (result === undefined) {
-    cleanup.kill();
-    await waitForChildClose(cleanup, PROCESS_EXIT_TIMEOUT_MS);
-    throw new Error(`Windows process-tree cleanup timed out for root ${pid}`);
-  }
-  if (result !== 0) {
-    throw new Error(
-      `Windows process-tree cleanup exited with code ${result} for root ${pid}`,
-    );
-  }
-}
-
-export function createWindowsCleanupScript(rootPid) {
-  if (!Number.isSafeInteger(rootPid) || rootPid <= 0) {
-    throw new Error("Invalid Windows process-tree root PID");
-  }
-  return `
-$ErrorActionPreference = 'Stop'
-$owned = [System.Collections.Generic.HashSet[uint32]]::new()
-[void]$owned.Add([uint32]${rootPid})
-
-function Expand-OwnedProcesses($processes, $owned) {
-  do {
-    $changed = $false
-    foreach ($candidate in $processes) {
-      if ($owned.Contains([uint32]$candidate.ParentProcessId)) {
-        if ($owned.Add([uint32]$candidate.ProcessId)) { $changed = $true }
-      }
-    }
-  } while ($changed)
-}
-
-for ($round = 0; $round -lt 8; $round++) {
-  $processes = @(Get-CimInstance Win32_Process)
-  Expand-OwnedProcesses $processes $owned
-  foreach ($target in @($processes | Where-Object { $owned.Contains([uint32]$_.ProcessId) })) {
-    Stop-Process -Id $target.ProcessId -Force -ErrorAction SilentlyContinue
-  }
-  Start-Sleep -Milliseconds 100
-}
-$finalProcesses = @(Get-CimInstance Win32_Process)
-$ownedCountBeforeFinal = $owned.Count
-Expand-OwnedProcesses $finalProcesses $owned
-$remaining = @($finalProcesses | Where-Object { $owned.Contains([uint32]$_.ProcessId) })
-foreach ($target in $remaining) {
-  Stop-Process -Id $target.ProcessId -Force -ErrorAction SilentlyContinue
-}
-if (($owned.Count -ne $ownedCountBeforeFinal) -or ($remaining.Count -gt 0)) { exit 1 }
-exit 0
-`.trim();
-}
-
-function signalProcessGroup(child, pid, signal) {
-  try {
-    process.kill(-pid, signal);
-  } catch (error) {
-    if (error?.code !== "ESRCH" && !child.kill(signal)) {
-      throw new Error(`Unable to send ${signal} to process group ${pid}`);
-    }
-  }
-}
-
-async function waitForPosixProcessTreeExit(child, pid, timeoutMs, platform) {
-  const deadline = Date.now() + timeoutMs;
-  while (Date.now() < deadline) {
-    if (
-      child.exitCode !== null &&
-      !posixProcessGroupExists(pid, platform)
-    ) {
-      return true;
-    }
-    if (
-      child.signalCode !== null &&
-      !posixProcessGroupExists(pid, platform)
-    ) {
-      return true;
-    }
-    await delay(50);
-  }
-  return false;
-}
-
-function posixProcessGroupExists(pid, platform) {
-  if (platform === "win32") {
-    return false;
-  }
-  try {
-    process.kill(-pid, 0);
-    return true;
-  } catch (error) {
-    return error?.code !== "ESRCH";
-  }
-}
+export const createWindowsCleanupScript = createM5AWindowsCleanupScript;
 
 async function waitForChildClose(child, timeoutMs) {
   if (child.exitCode !== null) {

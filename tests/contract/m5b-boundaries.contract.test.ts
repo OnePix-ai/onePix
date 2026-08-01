@@ -1,10 +1,13 @@
-import { readFile, readdir } from "node:fs/promises";
+import { mkdtemp, readFile, readdir, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
 import { join } from "node:path";
 
 import { parse } from "@babel/parser";
 import { describe, expect, it } from "vitest";
 
 const repositoryRoot = process.cwd();
+const providerSdkSpecifier =
+  /^(?:openai|dashscope|runninghub|comfyui|@(?:aws-sdk|openai|runninghub|comfyui))(?:\/|$)/u;
 
 const expectedWorkflowPaths = Object.freeze([
   "runninghub/af_scail.json",
@@ -56,11 +59,13 @@ async function moduleSpecifiers(root: string): Promise<string[]> {
       plugins: ["typescript", "jsx"],
       sourceType: "module",
     });
+    const nodes: Array<Record<string, any>> = [];
     const pending: unknown[] = [tree.program];
     while (pending.length > 0) {
       const node = pending.pop();
       if (node === null || typeof node !== "object") continue;
       const record = node as { source?: { value?: unknown }; type?: string };
+      nodes.push(node as Record<string, any>);
       if (
         ["ImportDeclaration", "ExportAllDeclaration", "ExportNamedDeclaration"].includes(record.type ?? "") &&
         typeof record.source?.value === "string"
@@ -70,8 +75,66 @@ async function moduleSpecifiers(root: string): Promise<string[]> {
         else if (value !== null && typeof value === "object") pending.push(value);
       }
     }
+    const factories = new Set<string>();
+    const loaders = new Set<string>(["require"]);
+    for (const node of nodes) {
+      if (node.type === "ImportDeclaration" && ["module", "node:module"].includes(node.source.value)) {
+        for (const specifier of node.specifiers) {
+          if (specifier.imported?.name === "createRequire") factories.add(specifier.local.name);
+        }
+      }
+      if (
+        node.type === "VariableDeclarator" &&
+        node.id.type === "ObjectPattern" &&
+        node.init?.type === "CallExpression" &&
+        node.init.callee?.type === "Identifier" &&
+        node.init.callee.name === "require" &&
+        ["module", "node:module"].includes(node.init.arguments[0]?.value)
+      ) {
+        for (const property of node.id.properties) {
+          if (property.key?.name === "createRequire" && property.value?.type === "Identifier") {
+            factories.add(property.value.name);
+          }
+        }
+      }
+    }
+    let changed = true;
+    while (changed) {
+      changed = false;
+      for (const node of nodes) {
+        if (
+          node.type === "VariableDeclarator" &&
+          node.id.type === "Identifier" &&
+          node.init?.type === "CallExpression" &&
+          node.init.callee?.type === "Identifier" &&
+          factories.has(node.init.callee.name) &&
+          !loaders.has(node.id.name)
+        ) {
+          loaders.add(node.id.name);
+          changed = true;
+        }
+      }
+    }
+    for (const node of nodes) {
+      if (node.type === "ImportExpression" && node.source?.type === "StringLiteral") {
+        modules.push(node.source.value);
+      }
+      if (node.type !== "CallExpression") continue;
+      const argument = node.arguments[0];
+      if (argument?.type !== "StringLiteral") continue;
+      if (node.callee?.type === "Import") modules.push(argument.value);
+      if (node.callee?.type === "Identifier" && loaders.has(node.callee.name)) {
+        modules.push(argument.value);
+      }
+      if (
+        node.callee?.type === "MemberExpression" &&
+        node.callee.object?.type === "Identifier" &&
+        node.callee.object.name === "process" &&
+        node.callee.property?.name === "getBuiltinModule"
+      ) modules.push(argument.value);
+    }
   }
-  return modules;
+  return [...new Set(modules)].sort();
 }
 
 async function syntaxNames(root: string): Promise<string[]> {
@@ -98,20 +161,48 @@ async function syntaxNames(root: string): Promise<string[]> {
 }
 
 describe("M5B workflow provider boundaries", () => {
+  it("detects dynamic Node and package loader capabilities in boundary sources", async () => {
+    const root = await mkdtemp(join(tmpdir(), "onepix-m5b-boundary-loaders-"));
+    try {
+      await writeFile(join(root, "probe.ts"), [
+        'void import("node:fs")',
+        'require("electron")',
+        'const { createRequire } = require("node:module")',
+        'const load = createRequire(import.meta.url)',
+        'load("@runninghub/sdk")',
+        'process.getBuiltinModule("node:child_process")',
+      ].join("\n"), "utf8");
+
+      await expect(moduleSpecifiers(root)).resolves.toEqual([
+        "@runninghub/sdk",
+        "electron",
+        "node:child_process",
+        "node:fs",
+        "node:module",
+      ]);
+      expect(providerSdkSpecifier.test("@runninghub/sdk")).toBe(true);
+    } finally {
+      await rm(root, { force: true, recursive: true });
+    }
+  });
+
   it("keeps stable workflow contracts independent of desktop and provider SDKs", async () => {
     const modules = await moduleSpecifiers(join(repositoryRoot, "packages", "model-ports", "src", "provider"));
     expect(modules).not.toContain("electron");
     expect(modules).not.toContain("react");
     expect(modules).not.toContain("@onepix/provider-adapters");
-    expect(modules.some((value) => /^(?:openai|@aws-sdk|dashscope|runninghub|comfyui)(?:\/|$)/u.test(value))).toBe(false);
+    expect(modules.some((value) => providerSdkSpecifier.test(value))).toBe(false);
   });
 
   it("keeps Renderer source outside Node and executable workflow material", async () => {
-    const root = join(repositoryRoot, "apps", "desktop", "src", "renderer");
-    const modules = await moduleSpecifiers(root);
+    const roots = [
+      join(repositoryRoot, "apps", "desktop", "src", "renderer"),
+      join(repositoryRoot, "apps", "desktop", "src", "render-window"),
+    ];
+    const modules = (await Promise.all(roots.map(moduleSpecifiers))).flat();
     expect(modules.some((value) => value.startsWith("node:") || value === "electron")).toBe(false);
     expect(modules.some((value) => value.startsWith("@onepix/provider-adapters"))).toBe(false);
-    const names = new Set(await syntaxNames(root));
+    const names = new Set((await Promise.all(roots.map(syntaxNames))).flat());
     for (const sensitive of [
       "Authorization",
       "credential_ref",
