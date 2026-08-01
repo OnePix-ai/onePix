@@ -261,7 +261,6 @@ export class UtilityPipelineExecutionAdapter implements PipelineExecutionPort {
             throw pipelineFailure;
           }
           lease = await providerTasks.providers.restore(snapshot, taskId);
-          cleanupRecovery = true;
         } else {
           lease = providerTasks.providers.retainCurrent();
           throwIfExecutionCancelled(controller.signal);

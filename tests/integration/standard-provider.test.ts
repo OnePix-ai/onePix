@@ -689,7 +689,7 @@ describe("Standard Provider filesystem integration", () => {
       expect(transportDispatches).toHaveLength(callsBeforeCapability);
       expect(
         await recovery.snapshotStore.loadForTask(taskMissingCapability),
-      ).toBeUndefined();
+      ).toEqual(snapshotWithoutCapability);
 
       await recovery.taskStore.saveRun(taskRun(taskMissingSnapshot));
       const callsBeforeMissing = transportDispatches.length;

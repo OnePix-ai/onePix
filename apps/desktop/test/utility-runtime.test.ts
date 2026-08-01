@@ -1323,11 +1323,17 @@ describe("UtilityPipelineExecutionAdapter", () => {
     ]);
   });
 
-  it("retains durable recovery when restore fails before Runner and recovers on retry", async () => {
+  it.each([
+    ["Registry restore", "restore", "task_provider_restore_retry"],
+    ["service creation", "service", "task_provider_service_retry"],
+    ["Runner creation", "runner", "task_provider_runner_retry"],
+  ] as const)("retains durable recovery when %s fails before Runner and recovers on retry", async (
+    _label,
+    failureAt,
+    taskId,
+  ) => {
     const lifecycle: string[] = [];
     const oldSnapshot = providerTaskSnapshot(15);
-    const oldLease = providerTaskLease(oldSnapshot, lifecycle);
-    const taskId = "task_provider_restore_retry";
     const provisionalMapping = runningHubWorkflowBundleSchema.parse({
       descriptor: {
         adapter: { id: "runninghub", version: "1.0.0" },
@@ -1393,9 +1399,10 @@ describe("UtilityPipelineExecutionAdapter", () => {
             .completeTask(completedTaskId);
         },
       },
-      lease: oldLease,
+      lease: providerTaskLease(oldSnapshot, lifecycle),
       lifecycle,
       load: async () => storedSnapshot,
+      ...(failureAt === "restore" ? {} : { preRunnerFailure: failureAt }),
       remove: async (removedTaskId) => {
         lifecycle.push(`remove:${removedTaskId}`);
         storedSnapshot = undefined;
@@ -1403,14 +1410,14 @@ describe("UtilityPipelineExecutionAdapter", () => {
       restore: async (snapshot) => {
         restoreAttempts += 1;
         lifecycle.push(`restore:${snapshot.snapshot_id}:${restoreAttempts}`);
-        if (restoreAttempts === 1) {
+        if (failureAt === "restore" && restoreAttempts === 1) {
           throw {
             code: "PROVIDER_TRANSIENT",
             message: "Provider restore temporarily unavailable",
             retryable: true,
           };
         }
-        return oldLease;
+        return providerTaskLease(oldSnapshot, lifecycle);
       },
       run,
     });
@@ -1706,6 +1713,7 @@ function providerExecutionAdapter(options: {
   readonly load?: (
     taskId: TaskId,
   ) => Promise<ProviderConfigSnapshot | undefined>;
+  readonly preRunnerFailure?: "runner" | "service";
   readonly remove?: (taskId: TaskId) => Promise<void>;
   readonly restore?: (
     snapshot: ProviderConfigSnapshot,
@@ -1719,22 +1727,35 @@ function providerExecutionAdapter(options: {
   const snapshot = options.lease?.snapshot ?? providerTaskSnapshot(14);
   const lease = options.lease ?? providerTaskLease(snapshot, options.lifecycle);
   let taskSnapshotId = snapshot.snapshot_id;
+  let preRunnerFailureThrown = false;
+  const throwPreRunnerFailure = (phase: "runner" | "service") => {
+    if (options.preRunnerFailure !== phase || preRunnerFailureThrown) return;
+    preRunnerFailureThrown = true;
+    throw {
+      code: "PROVIDER_TRANSIENT",
+      message: "Provider setup temporarily unavailable",
+      retryable: true,
+    };
+  };
   return new UtilityPipelineExecutionAdapter({
     clock: { now: () => new Date("2026-07-11T12:34:56.000Z") },
-    createRunner: () => ({
-      run: async () => {
-        options.lifecycle.push(`run:${taskSnapshotId}`);
-        if (options.execute !== undefined) return options.execute();
-        if (options.failureAt === "runner") {
-          throw new Error("raw Runner failure");
-        }
-        return { output: null };
-      },
-      resume: async () => {
-        options.lifecycle.push(`resume:${taskSnapshotId}`);
-        return { output: null };
-      },
-    }),
+    createRunner: () => {
+      throwPreRunnerFailure("runner");
+      return {
+        run: async () => {
+          options.lifecycle.push(`run:${taskSnapshotId}`);
+          if (options.execute !== undefined) return options.execute();
+          if (options.failureAt === "runner") {
+            throw new Error("raw Runner failure");
+          }
+          return { output: null };
+        },
+        resume: async () => {
+          options.lifecycle.push(`resume:${taskSnapshotId}`);
+          return { output: null };
+        },
+      };
+    },
     providerTasks: {
       bindings: options.bindings ?? new WorkflowTaskBindingStore(),
       providers: {
@@ -1763,6 +1784,7 @@ function providerExecutionAdapter(options: {
         create(candidate: ProviderRegistryLease) {
           taskSnapshotId = candidate.snapshot_id;
           options.lifecycle.push(`factory:${candidate.snapshot_id}`);
+          throwPreRunnerFailure("service");
           if (options.failureAt === "factory") {
             throw new Error("raw factory failure");
           }
