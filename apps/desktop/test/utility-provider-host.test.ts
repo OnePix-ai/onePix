@@ -7,7 +7,6 @@ import {
 } from "@onepix/model-ports";
 import {
   createProviderConfigSnapshot,
-  createProviderFailure,
   type ProviderSemaphoreClock,
 } from "@onepix/provider-adapters";
 import type {
@@ -173,18 +172,6 @@ function hostHarness(options: { clock?: ManualClock; http?: ScriptedHttp } = {})
   };
 }
 
-function providerError(code: "NETWORK_UNAVAILABLE" | "UPSTREAM_REJECTED") {
-  return new ProviderOperationError(createProviderFailure({
-    adapter: { id: "provider-core", version: "1.0.0" },
-    code,
-    correlation_id: "correlation_00000000000000000000000000",
-    detail: "Provider operation failed",
-    phase: "connect",
-    provider_id: "provider-core",
-    retryable: code === "NETWORK_UNAVAILABLE",
-  }));
-}
-
 describe("UtilityProviderHost", () => {
   it("prepares without activation and activates only the selected token", async () => {
     const { host } = hostHarness();
@@ -272,7 +259,7 @@ describe("UtilityProviderHost", () => {
     restored.release();
   });
 
-  it("runs one bounded authenticated models probe and returns only safe identity", async () => {
+  it("runs zero-request local validation and returns only safe identity", async () => {
     const { host, http } = hostHarness();
     await host.applyStartupSnapshot(SNAPSHOT_A);
 
@@ -281,54 +268,18 @@ describe("UtilityProviderHost", () => {
         model_id: SNAPSHOT_A.profiles[0]!.models[0]!.model_id,
         provider_id: "fixture-provider",
       });
-    expect(http.requests).toHaveLength(1);
-    expect(http.requests[0]).toMatchObject({
-      credential: {
-        credential_ref: "credential_01j00000000000000000000000",
-        placements: [{ kind: "bearer" }],
-        purpose: {
-          authorization: "bearer",
-          kind: "provider-http",
-          profile_id: PROFILE_ID,
-          provider_id: "fixture-provider",
-        },
-      },
-      method: "GET",
-      operation: "read",
-      path: "/v1/models",
-    });
-    expect(http.requests[0]).not.toHaveProperty("body");
+    expect(http.requests).toHaveLength(0);
   });
 
-  it("sanitizes probe failure, cancellation, and timeout", async () => {
-    const failure = hostHarness();
-    failure.http.operation = async () => { throw providerError("UPSTREAM_REJECTED"); };
-    await failure.host.applyStartupSnapshot(SNAPSHOT_A);
-    await expect(failure.host.testConnection(PROFILE_ID, new AbortController().signal))
-      .rejects.toMatchObject({ code: "UPSTREAM_REJECTED", message: "Provider operation failed" });
-
+  it("rejects pre-aborted local validation without HTTP", async () => {
     const cancelled = hostHarness();
-    cancelled.http.operation = async (_request, signal) => new Promise((_resolve, reject) => {
-      signal.addEventListener("abort", () => reject(new Error("private cancellation detail")), {
-        once: true,
-      });
-    });
     await cancelled.host.applyStartupSnapshot(SNAPSHOT_A);
     const controller = new AbortController();
-    const pending = cancelled.host.testConnection(PROFILE_ID, controller.signal);
     controller.abort();
-    await expect(pending).rejects.toMatchObject({
+    await expect(cancelled.host.testConnection(PROFILE_ID, controller.signal)).rejects.toMatchObject({
       code: "CANCELLED",
       message: "Provider operation failed",
     });
-
-    const timedOut = hostHarness();
-    timedOut.http.operation = async () => {
-      timedOut.clock.nowMs = 100;
-      throw providerError("NETWORK_UNAVAILABLE");
-    };
-    await timedOut.host.applyStartupSnapshot(SNAPSHOT_A);
-    await expect(timedOut.host.testConnection(PROFILE_ID, new AbortController().signal))
-      .rejects.toMatchObject({ code: "TIMEOUT", message: "Provider operation failed" });
+    expect(cancelled.http.requests).toHaveLength(0);
   });
 });

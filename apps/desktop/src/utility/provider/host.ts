@@ -36,6 +36,7 @@ import {
   type ComfyUiTransportPort,
   type ComfyUiWorkflowResultMaterializer,
   type ProviderAdapterRegistration,
+  type ProviderConnectionCapability,
   type ProviderSemaphoreClock,
   type RunningHubHttpTransportPort,
   type RunningHubWorkflowBundle,
@@ -73,12 +74,8 @@ export interface UtilityProviderHostDependencies {
 }
 
 interface RegistryBundle {
-  readonly connectionTests: ReadonlyMap<string, ProviderConnectionTest>;
+  readonly connectionTests: ReadonlyMap<string, ProviderConnectionCapability>;
   readonly registry: ImmutableProviderRegistrySnapshot;
-}
-
-interface ProviderConnectionTest {
-  testConnection(signal: AbortSignal): Promise<void>;
 }
 
 interface PreparedRegistry extends RegistryBundle {
@@ -312,7 +309,10 @@ export class UtilityProviderHost implements ProviderUtilityControl {
       throw new UtilityProviderHostError("CONFIG_INVALID");
     }
     try {
-      await registration.testConnection(signal);
+      if (signal.aborted) throw new UtilityProviderHostError("CANCELLED");
+      if (registration.mode === "remote-safe") {
+        await registration.probe(signal);
+      }
       return Object.freeze({
         model_id: model.model_id,
         provider_id: profile.provider_id,
@@ -457,7 +457,7 @@ function buildRegistry(
   const snapshot = verifyProviderConfigSnapshot(snapshotValue);
   const concurrency = new ProviderConcurrencyRegistry(dependencies.clock);
   const http = createHttpTransport(dependencies);
-  const connectionTests = new Map<string, ProviderConnectionTest>();
+  const connectionTests = new Map<string, ProviderConnectionCapability>();
   const ordered = snapshot.profiles.map((profile) => {
     let registration: ProviderAdapterRegistration;
     const identity = `${profile.adapter.id}@${profile.adapter.version}`;
@@ -473,7 +473,7 @@ function buildRegistry(
         http,
         snapshot_id: snapshot.snapshot_id,
       });
-      connectionTests.set(profile.profile_id, openAi);
+      connectionTests.set(profile.profile_id, openAi.connection);
       registration = openAi;
     } else if (identity === "comfyui@1.0.0") {
       const workflows = requiredWorkflows(dependencies);
@@ -492,11 +492,7 @@ function buildRegistry(
           transport: runtime.transport,
         },
       );
-      connectionTests.set(profile.profile_id, Object.freeze({
-        async testConnection(signal: AbortSignal) {
-          await runtime.transport.queue(signal);
-        },
-      }));
+      connectionTests.set(profile.profile_id, registration.connection);
     } else if (identity === "runninghub@1.0.0") {
       const workflows = requiredWorkflows(dependencies);
       const providerDigest = runningHubProviderDigest(profile);
@@ -519,22 +515,21 @@ function buildRegistry(
         {
           bindings: workflows.bindings,
           clock: dependencies.clock,
+          async connectionProbe(signal: AbortSignal): Promise<void> {
+            const probe = runningHubConnectionProbe(workflows.catalog);
+            await (workflows.refreshRunningHubWorkflow ?? refreshRunningHubWorkflow)(
+              profile,
+              probe.source,
+              probe.descriptor,
+              { http: oneShotRunningHubConnectionHttp(http) },
+              signal,
+            );
+          },
           materializer: workflows.runningHubMaterializer,
           resources: workflows.resources,
         },
       );
-      connectionTests.set(profile.profile_id, Object.freeze({
-        async testConnection(signal: AbortSignal) {
-          const probe = runningHubConnectionProbe(workflows.catalog);
-          await (workflows.refreshRunningHubWorkflow ?? refreshRunningHubWorkflow)(
-            profile,
-            probe.source,
-            probe.descriptor,
-            { http: oneShotRunningHubConnectionHttp(http) },
-            signal,
-          );
-        },
-      }));
+      connectionTests.set(profile.profile_id, registration.connection);
     } else {
       throw new TypeError("Provider adapter is unsupported");
     }
@@ -572,6 +567,12 @@ function createDormantWorkflowRegistration(
     ? ["local-http", "websocket"] as const
     : ["https"] as const;
   return Object.freeze({
+    connection: Object.freeze({
+      mode: "remote-safe" as const,
+      probe(): Promise<void> {
+        return Promise.reject(new TypeError("Dormant workflow connection probe is unavailable"));
+      },
+    }),
     descriptor: Object.freeze({
       adapter: profile.adapter,
       capabilities: Object.freeze(["workflow"] as const),

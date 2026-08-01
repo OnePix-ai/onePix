@@ -33,7 +33,9 @@ const ADAPTER = { id: "runninghub", version: "1.0.0" } as const;
 export type RunningHubRegistrationDependencies = Omit<
   RunningHubAdapterDependencies,
   "concurrency" | "http" | "snapshot_id"
->;
+> & {
+  readonly connectionProbe: (signal: AbortSignal) => Promise<void>;
+};
 
 export interface RunningHubRegistration extends ProviderAdapterRegistration {
   readonly workflows: readonly WorkflowDescriptor[];
@@ -45,12 +47,19 @@ export function createRunningHubRegistration(
   sources: readonly CompiledRunningHubWorkflowSource[],
   dependencies: RunningHubRegistrationDependencies,
 ): RunningHubRegistration {
+  if (typeof dependencies.connectionProbe !== "function") throw invalidRegistration();
   const pinnedProfile = pinProfile(profile);
   const pinnedSources = pinSources(sources);
   const pinnedBundles = pinBundles(bundles, pinnedProfile, pinnedSources);
   const profileJson = canonicalProviderJson(pinnedProfile);
 
   return Object.freeze({
+    connection: Object.freeze({
+      mode: "remote-safe" as const,
+      probe(signal: AbortSignal): Promise<void> {
+        return dependencies.connectionProbe(signal);
+      },
+    }),
     createWorkflow(model: ModelDescriptor, workflow: WorkflowDescriptor, context: ProviderAdapterContext) {
       assertOperationalContext(
         context.profile,

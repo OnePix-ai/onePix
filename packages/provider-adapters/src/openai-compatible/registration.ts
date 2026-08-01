@@ -16,9 +16,7 @@ import {
 
 const ADAPTER = { id: "openai-compatible", version: "1.0.0" } as const;
 
-export interface OpenAiCompatibleRegistration extends ProviderAdapterRegistration {
-  testConnection(signal: AbortSignal): Promise<void>;
-}
+export type OpenAiCompatibleRegistration = ProviderAdapterRegistration;
 
 export function createOpenAiCompatibleRegistration(
   profile: SafeProviderProfile,
@@ -27,10 +25,9 @@ export function createOpenAiCompatibleRegistration(
   const pinnedProfile = pinProfile(profile);
   const pinnedProfileJson = canonicalProviderJson(pinnedProfile);
   const models = pinnedProfile.models;
-  const probeModel = models[0];
-  if (probeModel === undefined) throw invalidRegistration();
 
   return Object.freeze({
+    connection: Object.freeze({ mode: "local-validation" as const }),
     createText(model: ModelDescriptor, context: ProviderAdapterContext) {
       assertOperationalProfile(context.profile, model, pinnedProfileJson);
       return new OpenAiCompatibleTextAdapter(context.profile, model, {
@@ -50,13 +47,6 @@ export function createOpenAiCompatibleRegistration(
     }),
     dispose() {},
     models,
-    testConnection(signal: AbortSignal) {
-      return new OpenAiCompatibleTextAdapter(
-        pinnedProfile,
-        probeModel,
-        dependencies,
-      ).testConnection(signal);
-    },
   });
 }
 

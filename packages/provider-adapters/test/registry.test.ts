@@ -2,22 +2,32 @@ import { describe, expect, it } from "vitest";
 
 import {
   ProviderOperationError,
+  type ImageGenerationPort,
   type ModelDescriptor,
   type ProviderCapability,
   type ProviderConfigSnapshot,
   type ProviderDescriptor,
+  type SpeechSynthesisPort,
+  type StrictJsonRecord,
   type TextGenerationPort,
+  type VideoGenerationPort,
+  type VisionAnalysisPort,
   type WorkflowDescriptor,
   type WorkflowExecutionPort,
 } from "@onepix/model-ports";
 
 import {
+  createDirectMediaModelBinding,
+  createDirectMediaParameterValidator,
+  createDirectMediaProtocolBinding,
   createProviderConfigSnapshot,
   ImmutableProviderRegistrySnapshot,
   ProviderConcurrencyRegistry,
   ProviderRegistryManager,
+  type DirectMediaModelBinding,
   type ProviderAdapterContext,
   type ProviderAdapterRegistration,
+  type ProviderConnectionCapability,
   type ProviderSemaphoreClock,
 } from "@onepix/provider-adapters";
 
@@ -33,6 +43,7 @@ function model(input: {
   readonly adapter?: { readonly id: string; readonly version: string };
   readonly capabilities?: readonly ProviderCapability[];
   readonly model_id?: string;
+  readonly parameter_schema?: StrictJsonRecord;
   readonly provider_id?: string;
   readonly verified?: boolean;
   readonly version?: string;
@@ -43,7 +54,7 @@ function model(input: {
     input_modalities: ["text"],
     model_id: input.model_id ?? "model-a",
     output_modalities: ["text"],
-    parameter_schema: {},
+    parameter_schema: input.parameter_schema ?? {},
     provider_id: input.provider_id ?? "provider-a",
     verified: input.verified ?? true,
     version: input.version ?? "2026-07-28",
@@ -103,8 +114,14 @@ function registration(
   entry = model(),
   options: {
     readonly descriptor?: ProviderDescriptor;
+    readonly connection?: ProviderConnectionCapability;
+    readonly directMediaBindings?: readonly DirectMediaModelBinding[];
     readonly dispose?: () => void;
+    readonly createImage?: (model: ModelDescriptor, context: ProviderAdapterContext) => ImageGenerationPort;
+    readonly createSpeech?: (model: ModelDescriptor, context: ProviderAdapterContext) => SpeechSynthesisPort;
     readonly createText?: (model: ModelDescriptor, context: ProviderAdapterContext) => TextGenerationPort;
+    readonly createVideo?: (model: ModelDescriptor, context: ProviderAdapterContext) => VideoGenerationPort;
+    readonly createVision?: (model: ModelDescriptor, context: ProviderAdapterContext) => VisionAnalysisPort;
     readonly createWorkflow?: (
       model: ModelDescriptor,
       workflow: WorkflowDescriptor,
@@ -114,17 +131,28 @@ function registration(
   } = {},
 ): ProviderAdapterRegistration {
   return {
+    connection: options.connection ?? Object.freeze({ mode: "local-validation" as const }),
     descriptor: options.descriptor ?? descriptor({
       adapter: entry.adapter,
       capabilities: entry.capabilities as readonly ProviderCapability[],
       provider_id: entry.provider_id,
     }),
     models: [entry],
-    createText: options.createText === undefined
-      ? () => ({ generate: async () => { throw new Error("not used"); } })
-      : (registered, context) => options.createText!(registered, context),
     dispose: options.dispose ?? (() => undefined),
+    ...(entry.capabilities.includes("text")
+      ? {
+          createText: options.createText === undefined
+            ? () => ({ generate: async () => { throw new Error("not used"); } })
+            : (registered: ModelDescriptor, context: ProviderAdapterContext) =>
+                options.createText!(registered, context),
+        }
+      : {}),
+    ...(options.createImage === undefined ? {} : { createImage: options.createImage }),
+    ...(options.createSpeech === undefined ? {} : { createSpeech: options.createSpeech }),
+    ...(options.createVideo === undefined ? {} : { createVideo: options.createVideo }),
+    ...(options.createVision === undefined ? {} : { createVision: options.createVision }),
     ...(options.createWorkflow === undefined ? {} : { createWorkflow: options.createWorkflow }),
+    ...(options.directMediaBindings === undefined ? {} : { directMediaBindings: options.directMediaBindings }),
     ...(options.workflows === undefined ? {} : { workflows: options.workflows }),
   };
 }
@@ -300,6 +328,181 @@ describe("ImmutableProviderRegistrySnapshot", () => {
     expectCapabilityUnavailable(() => registry.resolveVideo(selection));
     expectCapabilityUnavailable(() => registry.resolveSpeech(selection));
     expectCapabilityUnavailable(() => registry.resolveWorkflow(selection, "image-flux"));
+  });
+
+  it("resolves Vision, Image, Video, and Speech only through their exact factories", () => {
+    const parameters = createDirectMediaParameterValidator({
+      quality: { kind: "enum", values: ["standard", "high"] },
+    });
+    const configured = model({
+      adapter: { id: "dashscope-media", version: "1.0.0" },
+      capabilities: ["vision", "image", "video", "speech"],
+      model_id: "exact-media-model",
+      parameter_schema: parameters.parameter_schema,
+      provider_id: "dashscope",
+      version: "2026-08-01",
+    });
+    const protocol = (input: {
+      readonly capability: "vision" | "image" | "video";
+      readonly operation: "dashscope-vision" | "dashscope-image" | "dashscope-video";
+      readonly protocol: string;
+      readonly submission: "synchronous" | "async-task";
+    }) => createDirectMediaModelBinding({
+      model: configured,
+      parameters,
+      protocol: createDirectMediaProtocolBinding({
+        adapter: configured.adapter,
+        capability: input.capability,
+        input_roles: input.capability === "image" ? ["reference_image"] : [],
+        model_id: configured.model_id,
+        model_version: configured.version,
+        operation: input.operation,
+        output_policy: input.capability === "vision" ? "none" : "dashscope-managed",
+        protocol: input.protocol,
+        provider_id: configured.provider_id,
+        submission: input.submission,
+        supports_cancel: false,
+        version: "1.0.0",
+      }),
+    });
+    const visionPort = {} as VisionAnalysisPort;
+    const imagePort = {} as ImageGenerationPort;
+    const videoPort = {} as VideoGenerationPort;
+    const speechPort = {} as SpeechSynthesisPort;
+    const registry = build(snapshot([configured], {
+      image: { model_id: configured.model_id, provider_id: configured.provider_id },
+      speech: { model_id: configured.model_id, provider_id: configured.provider_id },
+      video: { model_id: configured.model_id, provider_id: configured.provider_id },
+      vision: { model_id: configured.model_id, provider_id: configured.provider_id },
+    }), [registration(configured, {
+      createImage: () => imagePort,
+      createSpeech: () => speechPort,
+      createVideo: () => videoPort,
+      createVision: () => visionPort,
+      directMediaBindings: [
+        protocol({ capability: "vision", operation: "dashscope-vision", protocol: "dashscope-vl-sync", submission: "synchronous" }),
+        protocol({ capability: "image", operation: "dashscope-image", protocol: "dashscope-image-sync", submission: "synchronous" }),
+        protocol({ capability: "video", operation: "dashscope-video", protocol: "dashscope-video-async", submission: "async-task" }),
+      ],
+    })]);
+    const selection = { model_id: configured.model_id, provider_id: configured.provider_id };
+
+    expect(registry.resolveVision(selection)).toBe(visionPort);
+    expect(registry.resolveImage(selection)).toBe(imagePort);
+    expect(registry.resolveVideo(selection)).toBe(videoPort);
+    expect(registry.resolveSpeech(selection)).toBe(speechPort);
+  });
+
+  it("rejects missing, duplicate, or identity-mismatched direct-media bindings and factories", () => {
+    const parameters = createDirectMediaParameterValidator({});
+    const configured = model({
+      adapter: { id: "dashscope-media", version: "1.0.0" },
+      capabilities: ["image"],
+      model_id: "wan2.7-image",
+      parameter_schema: parameters.parameter_schema,
+      provider_id: "dashscope",
+      version: "2026-01-01",
+    });
+    const exact = createDirectMediaModelBinding({
+      model: configured,
+      parameters,
+      protocol: createDirectMediaProtocolBinding({
+        adapter: configured.adapter,
+        capability: "image",
+        input_roles: ["reference_image"],
+        model_id: configured.model_id,
+        model_version: configured.version,
+        operation: "dashscope-image",
+        output_policy: "dashscope-managed",
+        protocol: "dashscope-image-2.7-sync",
+        provider_id: configured.provider_id,
+        submission: "synchronous",
+        supports_cancel: false,
+        version: "1.0.0",
+      }),
+    });
+    const otherModel = { ...configured, model_id: "wan2.7-image-pro" };
+    const { digest: _digest, ...otherProtocolBody } = exact.protocol;
+    const other = createDirectMediaModelBinding({
+      model: otherModel,
+      parameters,
+      protocol: createDirectMediaProtocolBinding({
+        ...otherProtocolBody,
+        model_id: otherModel.model_id,
+      }),
+    });
+    const factory = () => ({} as ImageGenerationPort);
+
+    expect(() => build(snapshot([configured]), [registration(configured, {
+      createImage: factory,
+    })])).toThrow();
+    expect(() => build(snapshot([configured]), [registration(configured, {
+      directMediaBindings: [exact],
+    })])).toThrow();
+    expect(() => build(snapshot([configured]), [registration(configured, {
+      createImage: factory,
+      directMediaBindings: [exact, exact],
+    })])).toThrow();
+    expect(() => build(snapshot([configured]), [registration(configured, {
+      createImage: factory,
+      directMediaBindings: [other],
+    })])).toThrow();
+  });
+
+  it("rejects an unverified direct-media default even when its exact binding exists", () => {
+    const parameters = createDirectMediaParameterValidator({});
+    const registered = model({
+      adapter: { id: "dashscope-media", version: "1.0.0" },
+      capabilities: ["image"],
+      model_id: "wan2.7-image",
+      parameter_schema: parameters.parameter_schema,
+      provider_id: "dashscope",
+      version: "2026-01-01",
+    });
+    const binding = createDirectMediaModelBinding({
+      model: registered,
+      parameters,
+      protocol: createDirectMediaProtocolBinding({
+        adapter: registered.adapter,
+        capability: "image",
+        input_roles: [],
+        model_id: registered.model_id,
+        model_version: registered.version,
+        operation: "dashscope-image",
+        output_policy: "dashscope-managed",
+        protocol: "dashscope-image-text-sync",
+        provider_id: registered.provider_id,
+        submission: "synchronous",
+        supports_cancel: false,
+        version: "1.0.0",
+      }),
+    });
+    const unverified = { ...registered, verified: false };
+
+    expect(() => build(snapshot([unverified], {
+      image: { model_id: registered.model_id, provider_id: registered.provider_id },
+    }), [registration(registered, {
+      createImage: () => ({} as ImageGenerationPort),
+      directMediaBindings: [binding],
+    })])).toThrow();
+  });
+
+  it("requires an exact immutable registration-owned connection capability", () => {
+    const configured = model();
+    const base = registration(configured);
+
+    expect(() => build(snapshot([configured]), [{
+      ...base,
+      connection: undefined,
+    } as never])).toThrow();
+    expect(() => build(snapshot([configured]), [{
+      ...base,
+      connection: { mode: "remote-safe" },
+    } as never])).toThrow();
+    expect(() => build(snapshot([configured]), [{
+      ...base,
+      connection: { mode: "local-validation", probe: async () => undefined },
+    } as never])).toThrow();
   });
 
   it("resolves only exact ready workflow registrations and exposes a frozen sorted catalog", () => {
@@ -507,6 +710,7 @@ describe("ImmutableProviderRegistrySnapshot", () => {
     const gammaPort = {} as WorkflowExecutionPort;
     const registry = build(snapshot([gamma, beta, alpha]), [
       {
+        connection: Object.freeze({ mode: "local-validation" as const }),
         createWorkflow: (registered) => registered.model_id === alpha.model_id ? alphaPort : betaPort,
         descriptor: descriptor({ capabilities: ["workflow"], provider_id: alpha.provider_id }),
         dispose: () => undefined,
@@ -546,6 +750,7 @@ describe("ImmutableProviderRegistrySnapshot", () => {
     const registeredWithoutText = model({ capabilities: ["image"] });
     const registered = registration(configured);
     const withoutTextFactory: ProviderAdapterRegistration = {
+      connection: registered.connection,
       descriptor: registered.descriptor,
       dispose: registered.dispose,
       models: registered.models,

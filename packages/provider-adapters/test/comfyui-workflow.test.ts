@@ -373,7 +373,7 @@ afterEach(async () => {
 });
 
 describe("ComfyUI workflow adapter", () => {
-  it("registers the exact pinned local profile and ready workflow", () => {
+  it("registers the exact pinned local profile and a one-request non-executing queue probe", async () => {
     const transport = new FakeTransport();
     const clock = new TestClock();
     const dependencies = {
@@ -395,6 +395,14 @@ describe("ComfyUI workflow adapter", () => {
       transport_kinds: ["local-http", "websocket"],
     });
     expect(registration.workflows).toEqual([BUNDLE.descriptor]);
+    expect(registration.connection.mode).toBe("remote-safe");
+    expect(Object.isFrozen(registration.connection)).toBe(true);
+    if (registration.connection.mode !== "remote-safe") throw new Error("Expected remote-safe connection");
+    await expect(registration.connection.probe(new AbortController().signal)).resolves.toBeUndefined();
+    expect(transport.queueCalls).toBe(1);
+    expect(transport.prompts).toHaveLength(0);
+    expect(transport.uploaded).toHaveLength(0);
+    expect(transport.historyCalls).toBe(0);
     expect(registration.createWorkflow?.(MODEL, BUNDLE.descriptor, {
       concurrency: dependencies.concurrency,
       http: {} as never,

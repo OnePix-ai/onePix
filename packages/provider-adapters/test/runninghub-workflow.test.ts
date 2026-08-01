@@ -358,11 +358,14 @@ async function adapterFor(
   };
 }
 
-function registrationDependencies() {
+function registrationDependencies(
+  connectionProbe: (signal: AbortSignal) => Promise<void> = () => Promise.resolve(),
+) {
   const clock = new TestClock();
   return {
     bindings: new WorkflowTaskBindingStore(),
     clock,
+    connectionProbe,
     materializer: { materialize: () => Promise.resolve(ARTIFACT) },
     resources: { resolve: () => Promise.resolve(resource()) },
   };
@@ -1359,21 +1362,46 @@ describe("RunningHub workflow execution", () => {
     expect(http.requests).toHaveLength(before);
   });
 
-  it("registers only immutable non-cancellable RunningHub descriptors without network I/O", async () => {
+  it("registers immutable descriptors and a one-request non-executing metadata probe", async () => {
     const http = new FakeHttp();
     const bundle = await refreshedBundle(http);
     const before = http.requests.length;
+    const connectionProbe = async (signal: AbortSignal): Promise<void> => {
+      await refreshRunningHubWorkflow(
+        PROFILE,
+        SOURCE,
+        SOURCE_DESCRIPTOR,
+        { http },
+        signal,
+      );
+    };
+    http.responses.push(jsonResponse({
+      code: 0,
+      data: { prompt: prompt() },
+      msg: "SUCCESS",
+    }));
 
     const registration = createRunningHubRegistration(
       PROFILE,
       [bundle],
       [SOURCE],
-      registrationDependencies(),
+      registrationDependencies(connectionProbe),
     );
 
     expect(registration.workflows).toHaveLength(1);
     expect(registration.workflows[0]).toMatchObject({ supports_cancel: false });
     expect(Object.isFrozen(registration.workflows)).toBe(true);
-    expect(http.requests).toHaveLength(before);
+    expect(registration.connection.mode).toBe("remote-safe");
+    expect(Object.isFrozen(registration.connection)).toBe(true);
+    if (registration.connection.mode !== "remote-safe") throw new Error("Expected remote-safe connection");
+    await expect(registration.connection.probe(new AbortController().signal)).resolves.toBeUndefined();
+    expect(http.requests).toHaveLength(before + 1);
+    expect(http.requests.at(-1)).toMatchObject({
+      json: { workflowId: SOURCE.source.workflow_id },
+      method: "POST",
+      operation: "read",
+      path: "/api/openapi/getJsonApiFormat",
+    });
+    expect(http.requests.some(({ path }) => path === "/task/openapi/create")).toBe(false);
   });
 });

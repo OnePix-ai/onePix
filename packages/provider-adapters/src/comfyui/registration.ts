@@ -36,6 +36,12 @@ export function createComfyUiRegistration(
   const models = pinnedProfile.models;
 
   return Object.freeze({
+    connection: Object.freeze({
+      mode: "remote-safe" as const,
+      async probe(signal: AbortSignal): Promise<void> {
+        await dependencies.transport.queue(signal);
+      },
+    }),
     createWorkflow(model: ModelDescriptor, workflow: WorkflowDescriptor, context: ProviderAdapterContext) {
       assertOperationalContext(context.profile, model, workflow, pinnedProfile, pinnedBundles, profileJson);
       const bundle = pinnedBundles.find(({ descriptor }) => descriptor.workflow_id === workflow.workflow_id);

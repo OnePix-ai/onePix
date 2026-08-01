@@ -27,4 +27,5 @@ export {
   type ImmutableProviderRegistrySnapshotOptions,
   type ProviderAdapterContext,
   type ProviderAdapterRegistration,
+  type ProviderConnectionCapability,
 } from "./registry.js";

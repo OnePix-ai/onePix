@@ -740,6 +740,8 @@ describe("registration and models probe", () => {
       transport_kinds: ["https"],
     });
     expect(registration.models).toEqual(PROFILE.models);
+    expect(registration.connection).toEqual({ mode: "local-validation" });
+    expect(Object.isFrozen(registration.connection)).toBe(true);
     expect(registration.createText?.(MODEL, {
       concurrency: new ProviderConcurrencyRegistry(clock),
       http: http as never,
@@ -774,12 +776,8 @@ describe("registration and models probe", () => {
     expect(Object.isFrozen(registration.models[0])).toBe(true);
     expect(Object.isFrozen(registration.models[0]!.adapter)).toBe(true);
     expect(Object.isFrozen(registration.models[0]!.parameter_schema)).toBe(true);
-    await expect(registration.testConnection(new AbortController().signal)).resolves.toBeUndefined();
-    expect(http.requests[0]).toMatchObject({
-      credential: { credential_ref: original.credential_ref, placements: [{ kind: "bearer" }] },
-      limits: { total_timeout_ms: original.limits.total_timeout_ms },
-      origin: original.endpoint.origin,
-    });
+    expect(registration.connection).toEqual({ mode: "local-validation" });
+    expect(http.requests).toHaveLength(0);
   });
 
   it.each([
@@ -829,12 +827,9 @@ describe("registration and models probe", () => {
     expect(registry.resolveText(TEXT_REQUEST.selection)).toBeInstanceOf(OpenAiCompatibleTextAdapter);
   });
 
-  it("performs one authenticated Models GET and accepts exact configured model presence", async () => {
+  it("declares zero-request local validation instead of a generation-capable connection probe", () => {
     const clock = new ManualClock();
-    const http = new ScriptedHttp(response({
-      data: [{ id: MODEL.model_id, object: "model" }],
-      object: "list",
-    }));
+    const http = new ScriptedHttp();
     const registration = createOpenAiCompatibleRegistration(PROFILE, {
       clock,
       concurrency: new ProviderConcurrencyRegistry(clock),
@@ -842,57 +837,8 @@ describe("registration and models probe", () => {
       snapshot_id: SNAPSHOT_ID,
     });
 
-    await expect(registration.testConnection(new AbortController().signal)).resolves.toBeUndefined();
-    expect(http.requests).toHaveLength(1);
-    expect(http.requests[0]).toMatchObject({
-      credential: { credential_ref: PROFILE.credential_ref, placements: [{ kind: "bearer" }] },
-      method: "GET",
-      operation: "read",
-      path: "/v1/models",
-    });
-    expect(http.requests[0]).not.toHaveProperty("body");
-  });
-
-  it("rejects a strict Models list without the exact configured model and does not generate", async () => {
-    const clock = new ManualClock();
-    const http = new ScriptedHttp(response({
-      data: [{ id: `${MODEL.model_id}-other`, object: "model" }],
-      object: "list",
-    }));
-    const registration = createOpenAiCompatibleRegistration(PROFILE, {
-      clock,
-      concurrency: new ProviderConcurrencyRegistry(clock),
-      http,
-      snapshot_id: SNAPSHOT_ID,
-    });
-
-    await expectFailure(
-      registration.testConnection(new AbortController().signal),
-      "CAPABILITY_UNAVAILABLE",
-      false,
-    );
-    expect(http.requests.map(({ method, path }) => ({ method, path }))).toEqual([
-      { method: "GET", path: "/v1/models" },
-    ]);
-  });
-
-  it.each([
-    { data: [{ id: MODEL.model_id, object: "model", vendor: true }], object: "list" },
-    { data: [{ id: MODEL.model_id, object: "engine" }], object: "list" },
-    { data: [{ id: MODEL.model_id, object: "model" }], object: "list", vendor: true },
-  ])("rejects malformed or extended Models payloads", async (body) => {
-    const clock = new ManualClock();
-    const registration = createOpenAiCompatibleRegistration(PROFILE, {
-      clock,
-      concurrency: new ProviderConcurrencyRegistry(clock),
-      http: new ScriptedHttp(response(body)),
-      snapshot_id: SNAPSHOT_ID,
-    });
-
-    await expectFailure(
-      registration.testConnection(new AbortController().signal),
-      "OUTPUT_INVALID",
-      false,
-    );
+    expect(registration.connection).toEqual({ mode: "local-validation" });
+    expect(Object.keys(registration.connection)).toEqual(["mode"]);
+    expect(http.requests).toHaveLength(0);
   });
 });

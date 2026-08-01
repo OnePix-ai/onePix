@@ -25,16 +25,49 @@ import {
 
 import { createProviderFailure } from "./failure.js";
 import { ProviderConcurrencyRegistry } from "./semaphore.js";
+import {
+  directMediaModelBindingKey,
+  directMediaModelBindingKeyForModel,
+  directMediaModelBindingMatchesModel,
+  verifyDirectMediaModelBinding,
+  type DirectMediaCapability,
+  type DirectMediaModelBinding,
+} from "../direct-media/index.js";
 import type { ProviderHttpTransport } from "../node/http-transport.js";
 
+export type ProviderConnectionCapability =
+  | { readonly mode: "local-validation" }
+  | {
+      readonly mode: "remote-safe";
+      probe(signal: AbortSignal): Promise<void>;
+    };
+
 export interface ProviderAdapterRegistration {
+  readonly connection: ProviderConnectionCapability;
   readonly descriptor: ProviderDescriptor;
+  readonly directMediaBindings?: readonly DirectMediaModelBinding[];
   readonly models: readonly ModelDescriptor[];
   readonly workflows?: readonly WorkflowDescriptor[];
+  createImage?(
+    model: ModelDescriptor,
+    context: ProviderAdapterContext,
+  ): ImageGenerationPort;
+  createSpeech?(
+    model: ModelDescriptor,
+    context: ProviderAdapterContext,
+  ): SpeechSynthesisPort;
   createText?(
     model: ModelDescriptor,
     context: ProviderAdapterContext,
   ): TextGenerationPort;
+  createVideo?(
+    model: ModelDescriptor,
+    context: ProviderAdapterContext,
+  ): VideoGenerationPort;
+  createVision?(
+    model: ModelDescriptor,
+    context: ProviderAdapterContext,
+  ): VisionAnalysisPort;
   createWorkflow?(
     model: ModelDescriptor,
     workflow: WorkflowDescriptor,
@@ -58,9 +91,15 @@ export interface ImmutableProviderRegistrySnapshotOptions {
 }
 
 interface FrozenRegistration {
+  readonly connection: ProviderConnectionCapability;
+  readonly createImage: ProviderAdapterRegistration["createImage"];
+  readonly createSpeech: ProviderAdapterRegistration["createSpeech"];
   readonly createText: ProviderAdapterRegistration["createText"];
+  readonly createVideo: ProviderAdapterRegistration["createVideo"];
+  readonly createVision: ProviderAdapterRegistration["createVision"];
   readonly createWorkflow: ProviderAdapterRegistration["createWorkflow"];
   readonly descriptor: ProviderDescriptor;
+  readonly directMediaBindings: Readonly<Record<string, DirectMediaModelBinding>>;
   readonly dispose: () => void;
   readonly models: Readonly<Record<string, ModelDescriptor>>;
   readonly source: ProviderAdapterRegistration;
@@ -142,8 +181,9 @@ export class ImmutableProviderRegistrySnapshot implements ProviderRegistrySnapsh
   resolveText(selection: CapabilitySelection): TextGenerationPort {
     this.#assertUsable();
     const resolved = this.#resolve(selection);
-    if (!canResolveText(resolved)) throw unavailable(selection, resolved);
-    return resolved.registration.createText(resolved.model, Object.freeze({
+    const factory = resolved?.registration.createText;
+    if (!canResolveCapability(resolved, "text", factory)) throw unavailable(selection, resolved);
+    return factory!(resolved.model, Object.freeze({
       ...this.#context,
       profile: resolved.profile,
     }));
@@ -151,22 +191,46 @@ export class ImmutableProviderRegistrySnapshot implements ProviderRegistrySnapsh
 
   resolveVision(selection: CapabilitySelection): VisionAnalysisPort {
     this.#assertUsable();
-    throw unavailable(selection, this.#resolve(selection));
+    const resolved = this.#resolve(selection);
+    const factory = resolved?.registration.createVision;
+    if (!canResolveCapability(resolved, "vision", factory)) throw unavailable(selection, resolved);
+    return factory!(resolved.model, Object.freeze({
+      ...this.#context,
+      profile: resolved.profile,
+    }));
   }
 
   resolveImage(selection: CapabilitySelection): ImageGenerationPort {
     this.#assertUsable();
-    throw unavailable(selection, this.#resolve(selection));
+    const resolved = this.#resolve(selection);
+    const factory = resolved?.registration.createImage;
+    if (!canResolveCapability(resolved, "image", factory)) throw unavailable(selection, resolved);
+    return factory!(resolved.model, Object.freeze({
+      ...this.#context,
+      profile: resolved.profile,
+    }));
   }
 
   resolveVideo(selection: CapabilitySelection): VideoGenerationPort {
     this.#assertUsable();
-    throw unavailable(selection, this.#resolve(selection));
+    const resolved = this.#resolve(selection);
+    const factory = resolved?.registration.createVideo;
+    if (!canResolveCapability(resolved, "video", factory)) throw unavailable(selection, resolved);
+    return factory!(resolved.model, Object.freeze({
+      ...this.#context,
+      profile: resolved.profile,
+    }));
   }
 
   resolveSpeech(selection: CapabilitySelection): SpeechSynthesisPort {
     this.#assertUsable();
-    throw unavailable(selection, this.#resolve(selection));
+    const resolved = this.#resolve(selection);
+    const factory = resolved?.registration.createSpeech;
+    if (!canResolveCapability(resolved, "speech", factory)) throw unavailable(selection, resolved);
+    return factory!(resolved.model, Object.freeze({
+      ...this.#context,
+      profile: resolved.profile,
+    }));
   }
 
   resolveWorkflow(selection: CapabilitySelection, workflowId: string): WorkflowExecutionPort {
@@ -309,11 +373,16 @@ function createRegistrations(
   for (const registration of input) {
     if (
       typeof registration.dispose !== "function" ||
+      (registration.createImage !== undefined && typeof registration.createImage !== "function") ||
+      (registration.createSpeech !== undefined && typeof registration.createSpeech !== "function") ||
       (registration.createText !== undefined && typeof registration.createText !== "function") ||
+      (registration.createVideo !== undefined && typeof registration.createVideo !== "function") ||
+      (registration.createVision !== undefined && typeof registration.createVision !== "function") ||
       (registration.createWorkflow !== undefined && typeof registration.createWorkflow !== "function")
     ) {
       throw invalidConfiguration();
     }
+    const connection = freezeConnectionCapability(registration.connection);
     const descriptor = freezeValue(providerDescriptorSchema.parse(registration.descriptor)) as ProviderDescriptor;
     if (registrations[descriptor.provider_id] !== undefined) throw invalidConfiguration();
     if ((registration.workflows?.length ?? 0) !== 0 && registration.createWorkflow === undefined) {
@@ -352,10 +421,40 @@ function createRegistrations(
       workflows[workflowKey(workflow.provider_id, workflow.model_id, workflow.workflow_id)] = workflow;
     }
 
+    const directMediaBindings = Object.create(null) as Record<string, DirectMediaModelBinding>;
+    for (const rawBinding of registration.directMediaBindings ?? []) {
+      const binding = verifyDirectMediaModelBinding(rawBinding);
+      const registeredModel = models[binding.protocol.model_id];
+      const key = directMediaModelBindingKey(binding);
+      if (
+        registeredModel === undefined ||
+        directMediaBindings[key] !== undefined ||
+        binding.protocol.provider_id !== descriptor.provider_id ||
+        !sameAdapter(binding.protocol.adapter, descriptor.adapter) ||
+        !descriptor.capabilities.includes(binding.protocol.capability) ||
+        !directMediaModelBindingMatchesModel(binding, registeredModel)
+      ) {
+        throw invalidConfiguration();
+      }
+      directMediaBindings[key] = binding;
+    }
+    validateDirectMediaReadiness(
+      descriptor,
+      models,
+      directMediaBindings,
+      registration,
+    );
+
     registrations[descriptor.provider_id] = Object.freeze({
+      connection,
+      createImage: registration.createImage,
+      createSpeech: registration.createSpeech,
       createText: registration.createText,
+      createVideo: registration.createVideo,
+      createVision: registration.createVision,
       createWorkflow: registration.createWorkflow,
       descriptor,
+      directMediaBindings: Object.freeze(directMediaBindings),
       dispose: registration.dispose,
       models: Object.freeze(models),
       source: registration,
@@ -442,11 +541,11 @@ function validateDefaults(
       continue;
     }
     if (
-      resolved === undefined ||
-      !resolved.profile.enabled ||
-      !resolved.model.verified ||
-      !resolved.model.capabilities.includes(capability) ||
-      (capability === "text" && !canResolveText(resolved))
+      !canResolveCapability(
+        resolved,
+        capability,
+        capabilityFactory(resolved?.registration, capability),
+      )
     ) {
       throw invalidConfiguration();
     }
@@ -472,19 +571,131 @@ function canResolveWorkflow(workflow: ResolvedWorkflow | undefined): workflow is
   );
 }
 
-function canResolveText(resolved: ResolvedModel | undefined): resolved is ResolvedModel & {
-  readonly registration: FrozenRegistration & { readonly createText: NonNullable<ProviderAdapterRegistration["createText"]> };
-} {
+type CapabilityFactory =
+  | ProviderAdapterRegistration["createImage"]
+  | ProviderAdapterRegistration["createSpeech"]
+  | ProviderAdapterRegistration["createText"]
+  | ProviderAdapterRegistration["createVideo"]
+  | ProviderAdapterRegistration["createVision"];
+
+function canResolveCapability(
+  resolved: ResolvedModel | undefined,
+  capability: Exclude<ProviderCapability, "workflow">,
+  factory: CapabilityFactory,
+): resolved is ResolvedModel {
   return (
     resolved !== undefined &&
     resolved.profile.enabled &&
     resolved.model.verified &&
-    resolved.model.capabilities.includes("text") &&
-    resolved.registeredModel.capabilities.includes("text") &&
-    resolved.registration.descriptor.capabilities.includes("text") &&
+    resolved.model.capabilities.includes(capability) &&
+    resolved.registeredModel.capabilities.includes(capability) &&
+    resolved.registration.descriptor.capabilities.includes(capability) &&
     sameAdapter(resolved.profile.adapter, resolved.registration.descriptor.adapter) &&
-    resolved.registration.createText !== undefined
+    factory !== undefined &&
+    (!isDirectMediaCapability(capability) || hasExactDirectMediaBinding(resolved, capability))
   );
+}
+
+function capabilityFactory(
+  registration: FrozenRegistration | undefined,
+  capability: Exclude<ProviderCapability, "workflow">,
+): CapabilityFactory {
+  if (registration === undefined) return undefined;
+  switch (capability) {
+    case "image": return registration.createImage;
+    case "speech": return registration.createSpeech;
+    case "text": return registration.createText;
+    case "video": return registration.createVideo;
+    case "vision": return registration.createVision;
+  }
+}
+
+function hasExactDirectMediaBinding(
+  resolved: ResolvedModel,
+  capability: DirectMediaCapability,
+): boolean {
+  const binding = resolved.registration.directMediaBindings[
+    directMediaModelBindingKeyForModel(resolved.model, capability)
+  ];
+  return binding !== undefined &&
+    directMediaModelBindingMatchesModel(binding, resolved.model) &&
+    directMediaModelBindingMatchesModel(binding, resolved.registeredModel);
+}
+
+function validateDirectMediaReadiness(
+  descriptor: ProviderDescriptor,
+  models: Readonly<Record<string, ModelDescriptor>>,
+  bindings: Readonly<Record<string, DirectMediaModelBinding>>,
+  registration: ProviderAdapterRegistration,
+): void {
+  for (const capability of ["vision", "image", "video"] as const) {
+    const factory = capabilityFactoryFromRegistration(registration, capability);
+    const declared = descriptor.capabilities.includes(capability);
+    const capableModels = Object.values(models).filter((model) =>
+      model.capabilities.includes(capability)
+    );
+    if ((factory !== undefined) !== declared || (capableModels.length > 0) !== declared) {
+      throw invalidConfiguration();
+    }
+    for (const model of capableModels) {
+      const binding = bindings[directMediaModelBindingKeyForModel(model, capability)];
+      if (binding === undefined || !directMediaModelBindingMatchesModel(binding, model)) {
+        throw invalidConfiguration();
+      }
+    }
+  }
+  const speechDeclared = descriptor.capabilities.includes("speech");
+  const speechModels = Object.values(models).some((model) => model.capabilities.includes("speech"));
+  if (
+    (registration.createSpeech !== undefined) !== speechDeclared ||
+    speechModels !== speechDeclared
+  ) {
+    throw invalidConfiguration();
+  }
+}
+
+function capabilityFactoryFromRegistration(
+  registration: ProviderAdapterRegistration,
+  capability: DirectMediaCapability,
+): ProviderAdapterRegistration["createImage"] |
+  ProviderAdapterRegistration["createVideo"] |
+  ProviderAdapterRegistration["createVision"] {
+  switch (capability) {
+    case "image": return registration.createImage;
+    case "video": return registration.createVideo;
+    case "vision": return registration.createVision;
+  }
+}
+
+function isDirectMediaCapability(
+  capability: ProviderCapability,
+): capability is DirectMediaCapability {
+  return capability === "vision" || capability === "image" || capability === "video";
+}
+
+function freezeConnectionCapability(value: unknown): ProviderConnectionCapability {
+  if (value === null || typeof value !== "object") throw invalidConfiguration();
+  const mode = (value as { readonly mode?: unknown }).mode;
+  if (mode === "local-validation" && hasExactOwnKeys(value, ["mode"])) {
+    return Object.freeze({ mode });
+  }
+  const probe = (value as { readonly probe?: unknown }).probe;
+  if (
+    mode === "remote-safe" &&
+    typeof probe === "function" &&
+    hasExactOwnKeys(value, ["mode", "probe"])
+  ) {
+    return Object.freeze({
+      mode,
+      probe: probe as (signal: AbortSignal) => Promise<void>,
+    });
+  }
+  throw invalidConfiguration();
+}
+
+function hasExactOwnKeys(value: object, expected: readonly string[]): boolean {
+  const keys = Reflect.ownKeys(value);
+  return keys.length === expected.length && expected.every((key) => keys.includes(key));
 }
 
 function acquireRegistrationOwnerships(

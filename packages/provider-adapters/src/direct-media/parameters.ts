@@ -1,0 +1,290 @@
+import {
+  strictJsonRecordSchema,
+  type StrictJsonRecord,
+  type StrictJsonValue,
+} from "@onepix/model-ports";
+import { z } from "zod";
+
+export type DirectMediaEnumValue = string | number | boolean;
+
+export type DirectMediaParameterDefinition =
+  | {
+      readonly default?: boolean;
+      readonly kind: "boolean";
+      readonly required?: boolean;
+    }
+  | {
+      readonly default?: DirectMediaEnumValue;
+      readonly kind: "enum";
+      readonly required?: boolean;
+      readonly values: readonly DirectMediaEnumValue[];
+    }
+  | {
+      readonly default?: number;
+      readonly kind: "integer" | "number";
+      readonly maximum: number;
+      readonly minimum: number;
+      readonly required?: boolean;
+    };
+
+export type DirectMediaParameterDefinitions = Readonly<
+  Record<string, DirectMediaParameterDefinition>
+>;
+
+export interface DirectMediaParameterValidator {
+  readonly parameter_schema: StrictJsonRecord;
+  parse(value: unknown): StrictJsonRecord;
+}
+
+const parameterNameSchema = z.string().regex(/^[a-z][a-z0-9_]{0,63}$/u);
+const enumValueSchema = z.union([
+  z.string().max(1_024),
+  z.number().finite(),
+  z.boolean(),
+]);
+const requiredSchema = z.boolean().optional();
+
+const booleanDefinitionSchema = z.object({
+  default: z.boolean().optional(),
+  kind: z.literal("boolean"),
+  required: requiredSchema,
+}).strict();
+
+const enumDefinitionSchema = z.object({
+  default: enumValueSchema.optional(),
+  kind: z.literal("enum"),
+  required: requiredSchema,
+  values: z.array(enumValueSchema).min(1).max(128),
+}).strict().superRefine((value, context) => {
+  const keys = value.values.map(enumValueKey);
+  if (new Set(keys).size !== keys.length) {
+    context.addIssue({
+      code: "custom",
+      message: "Direct media enum values must be unique",
+      path: ["values"],
+    });
+  }
+  if (
+    value.default !== undefined &&
+    !value.values.some((candidate) => sameEnumValue(candidate, value.default!))
+  ) {
+    context.addIssue({
+      code: "custom",
+      message: "Direct media enum default must be declared",
+      path: ["default"],
+    });
+  }
+});
+
+const numericDefinitionSchema = z.object({
+  default: z.number().finite().optional(),
+  kind: z.enum(["integer", "number"]),
+  maximum: z.number().finite(),
+  minimum: z.number().finite(),
+  required: requiredSchema,
+}).strict().superRefine((value, context) => {
+  if (value.minimum > value.maximum) {
+    context.addIssue({
+      code: "custom",
+      message: "Direct media numeric minimum cannot exceed maximum",
+      path: ["minimum"],
+    });
+  }
+  if (value.kind === "integer" && (
+    !Number.isSafeInteger(value.minimum) ||
+    !Number.isSafeInteger(value.maximum) ||
+    (value.default !== undefined && !Number.isSafeInteger(value.default))
+  )) {
+    context.addIssue({
+      code: "custom",
+      message: "Direct media integer bounds and defaults must be safe integers",
+      path: ["kind"],
+    });
+  }
+  if (
+    value.default !== undefined &&
+    (value.default < value.minimum || value.default > value.maximum)
+  ) {
+    context.addIssue({
+      code: "custom",
+      message: "Direct media numeric default is outside its range",
+      path: ["default"],
+    });
+  }
+});
+
+const parameterDefinitionSchema = z.discriminatedUnion("kind", [
+  booleanDefinitionSchema,
+  enumDefinitionSchema,
+  numericDefinitionSchema,
+]);
+const parameterDefinitionsSchema = z.record(parameterNameSchema, parameterDefinitionSchema)
+  .refine((value) => Object.keys(value).length <= 64, "Too many direct media parameters");
+const validators = new WeakSet<object>();
+const providerControlledParameterNames = new Set([
+  "endpoint",
+  "headers",
+  "method",
+  "operation",
+  "origin",
+  "output_policy",
+  "protocol",
+  "proxy",
+  "submission",
+  "supports_cancel",
+]);
+
+export function createDirectMediaParameterValidator(
+  value: DirectMediaParameterDefinitions,
+): DirectMediaParameterValidator {
+  const parsed = parameterDefinitionsSchema.parse(value) as Record<
+    string,
+    DirectMediaParameterDefinition
+  >;
+  const names = Object.keys(parsed).sort(compareStrings);
+  for (const name of names) {
+    if (isProviderControlledParameter(name)) {
+      throw new TypeError("Direct media parameter definition is invalid");
+    }
+    strictJsonRecordSchema.parse({ [name]: null });
+    const definition = parsed[name]!;
+    for (const candidate of definitionValues(definition)) {
+      strictJsonRecordSchema.parse({ value: candidate });
+    }
+  }
+
+  const definitions = Object.freeze(Object.fromEntries(
+    names.map((name) => [name, freezeValue(parsed[name])]),
+  )) as DirectMediaParameterDefinitions;
+  const required = names.filter((name) =>
+    definitions[name]?.required === true && definitions[name]?.default === undefined
+  );
+  const properties = Object.fromEntries(names.map((name) => [
+    name,
+    definitionDescriptor(definitions[name]!),
+  ]));
+  const parameterSchema = freezeValue({
+    additionalProperties: false,
+    properties,
+    ...(required.length === 0 ? {} : { required }),
+    type: "object",
+  }) as StrictJsonRecord;
+
+  const validator: DirectMediaParameterValidator = Object.freeze({
+    parameter_schema: parameterSchema,
+    parse(input: unknown): StrictJsonRecord {
+      const neutral = strictJsonRecordSchema.parse(input);
+      const inputNames = Object.keys(neutral);
+      if (inputNames.some((name) => definitions[name] === undefined)) {
+        throw new TypeError("Direct media parameters are invalid");
+      }
+      const result: Record<string, StrictJsonValue> = {};
+      for (const name of names) {
+        const definition = definitions[name]!;
+        const candidate = Object.prototype.hasOwnProperty.call(neutral, name)
+          ? neutral[name]
+          : definition.default;
+        if (candidate === undefined) {
+          if (definition.required === true) {
+            throw new TypeError("Direct media parameters are invalid");
+          }
+          continue;
+        }
+        if (!matchesDefinition(candidate, definition)) {
+          throw new TypeError("Direct media parameters are invalid");
+        }
+        result[name] = candidate;
+      }
+      return freezeValue(result) as StrictJsonRecord;
+    },
+  });
+  validators.add(validator);
+  return validator;
+}
+
+export function isDirectMediaParameterValidator(
+  value: unknown,
+): value is DirectMediaParameterValidator {
+  return value !== null && typeof value === "object" && validators.has(value);
+}
+
+function matchesDefinition(
+  value: StrictJsonValue,
+  definition: DirectMediaParameterDefinition,
+): value is DirectMediaEnumValue {
+  switch (definition.kind) {
+    case "boolean":
+      return typeof value === "boolean";
+    case "enum":
+      return (typeof value === "string" || typeof value === "number" || typeof value === "boolean") &&
+        definition.values.some((candidate) => sameEnumValue(candidate, value));
+    case "integer":
+      return typeof value === "number" && Number.isSafeInteger(value) &&
+        value >= definition.minimum && value <= definition.maximum;
+    case "number":
+      return typeof value === "number" && Number.isFinite(value) &&
+        value >= definition.minimum && value <= definition.maximum;
+  }
+}
+
+function definitionDescriptor(definition: DirectMediaParameterDefinition): StrictJsonRecord {
+  switch (definition.kind) {
+    case "boolean":
+      return freezeValue({
+        ...(definition.default === undefined ? {} : { default: definition.default }),
+        type: "boolean",
+      }) as StrictJsonRecord;
+    case "enum":
+      return freezeValue({
+        ...(definition.default === undefined ? {} : { default: definition.default }),
+        enum: [...definition.values],
+      }) as StrictJsonRecord;
+    case "integer":
+    case "number":
+      return freezeValue({
+        ...(definition.default === undefined ? {} : { default: definition.default }),
+        maximum: definition.maximum,
+        minimum: definition.minimum,
+        type: definition.kind,
+      }) as StrictJsonRecord;
+  }
+}
+
+function definitionValues(
+  definition: DirectMediaParameterDefinition,
+): readonly DirectMediaEnumValue[] {
+  if (definition.kind === "enum") {
+    return definition.default === undefined
+      ? definition.values
+      : [...definition.values, definition.default];
+  }
+  return definition.default === undefined ? [] : [definition.default];
+}
+
+function enumValueKey(value: DirectMediaEnumValue): string {
+  return `${typeof value}:${JSON.stringify(value)}`;
+}
+
+function sameEnumValue(left: DirectMediaEnumValue, right: DirectMediaEnumValue): boolean {
+  return typeof left === typeof right && Object.is(left, right);
+}
+
+function isProviderControlledParameter(name: string): boolean {
+  return providerControlledParameterNames.has(name) || name.split("_").some((segment) =>
+    ["model", "path", "provider", "resource", "route", "task", "url"].includes(segment)
+  );
+}
+
+function compareStrings(left: string, right: string): number {
+  return left < right ? -1 : left > right ? 1 : 0;
+}
+
+function freezeValue(value: unknown): unknown {
+  if (Array.isArray(value)) return Object.freeze(value.map(freezeValue));
+  if (value !== null && typeof value === "object") {
+    return Object.freeze(Object.fromEntries(
+      Object.entries(value).map(([key, nested]) => [key, freezeValue(nested)]),
+    ));
+  }
+  return value;
+}
