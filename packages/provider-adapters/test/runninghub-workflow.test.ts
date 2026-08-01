@@ -847,7 +847,7 @@ describe("RunningHub workflow execution", () => {
     expect(http.requests.filter(({ path }) => path === "/task/openapi/outputs")).toHaveLength(1);
   });
 
-  it("propagates provider-specific signed URL rejection without exposing the URL", async () => {
+  it("maps a rejected output URL through OUTPUT_REJECTED without resubmitting or exposing it", async () => {
     const http = new FakeHttp();
     const bundle = await refreshedBundle(http, { includeResource: false });
     http.responses.push(
@@ -856,21 +856,22 @@ describe("RunningHub workflow execution", () => {
     );
     const dependencyError = new ProviderOperationError({
       adapter: { id: "materializer-adapter", version: "1.0.0" },
-      code: "DOWNLOAD_FAILED",
+      code: "OUTPUT_REJECTED",
       correlation_id: "correlation_01j00000000000000000000001",
       detail: "materializer-sensitive-marker evil.example private-file-name",
       model_id: "materializer-private-model",
       phase: "download",
       provider_id: "materializer-provider",
-      retryable: true,
+      retryable: false,
     });
+    const materialize = vi.fn(() => Promise.reject(dependencyError));
     const { adapter } = await adapterFor(http, {
       bundle,
-      materialize: () => Promise.reject(dependencyError),
+      materialize,
     });
     await adapter.submit(submitRequest({ resources: [] }), new AbortController().signal);
 
-    const failure = await expectFailure(adapter.collect(collectRequest(), new AbortController().signal), "DOWNLOAD_FAILED");
+    const failure = await expectFailure(adapter.collect(collectRequest(), new AbortController().signal), "OUTPUT_REJECTED");
     expect(failure).not.toBe(dependencyError);
     expect(failure.failure).toMatchObject({
       adapter: ADAPTER,
@@ -879,8 +880,10 @@ describe("RunningHub workflow execution", () => {
       model_id: MODEL.model_id,
       phase: "download",
       provider_id: "runninghub",
-      retryable: true,
+      retryable: false,
     });
+    expect(http.requests.filter(({ path }) => path === "/task/openapi/create")).toHaveLength(1);
+    expect(materialize).toHaveBeenCalledTimes(1);
     expect(JSON.stringify(failure.failure)).not.toContain("evil.example");
     expect(JSON.stringify(failure.failure)).not.toContain("materializer-sensitive-marker");
     expect(JSON.stringify(failure.failure)).not.toContain("materializer-private-model");

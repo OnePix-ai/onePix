@@ -23,6 +23,7 @@ export const providerFailureCodeSchema = z.enum([
   "UPSTREAM_REJECTED",
   "SUBMISSION_UNKNOWN",
   "OUTPUT_INVALID",
+  "OUTPUT_REJECTED",
   "DOWNLOAD_FAILED",
   "CANCELLED",
   "CANCEL_UNSAFE",

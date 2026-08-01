@@ -14,6 +14,7 @@ const neverRetry = new Set<ProviderFailureCode>([
   "QUOTA_EXCEEDED",
   "SUBMISSION_UNKNOWN",
   "OUTPUT_INVALID",
+  "OUTPUT_REJECTED",
   "CANCELLED",
   "CANCEL_UNSAFE",
 ]);

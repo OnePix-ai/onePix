@@ -4,7 +4,9 @@ export * from "./legacy-template-import/index.js";
 export * from "./template-bundle/index.js";
 export {
   GenericDownloadPolicy,
+  RunningHubOutputDownloadPolicy,
   classifyDownloadTarget,
+  runningHubReviewedOutputOrigins,
   type CanonicalDownloadTarget,
   type DownloadPolicyDenialReason,
   type DownloadTargetClassification,

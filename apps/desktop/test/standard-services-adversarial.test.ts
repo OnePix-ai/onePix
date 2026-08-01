@@ -309,6 +309,7 @@ describe("Standard content adversaries", () => {
     ["UPSTREAM_REJECTED", "PROVIDER_REJECTED", "Text provider rejected the request"],
     ["SUBMISSION_UNKNOWN", "PROVIDER_REJECTED", "Text provider rejected the request"],
     ["OUTPUT_INVALID", "PROVIDER_REJECTED", "Text provider rejected the request"],
+    ["OUTPUT_REJECTED", "PROVIDER_REJECTED", "Text provider rejected the request"],
     ["DOWNLOAD_FAILED", "PROVIDER_TRANSIENT", "Text provider is temporarily unavailable"],
     ["CANCELLED", "TASK_CANCELLED", "Task cancelled"],
   ] as const)(

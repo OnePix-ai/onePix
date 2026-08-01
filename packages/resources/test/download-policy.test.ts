@@ -11,6 +11,26 @@ import {
   isLocalServiceCapability,
 } from "@onepix/resources/node";
 
+function runningHubOutputPolicy(): {
+  canonicalize(source: string): ReturnType<GenericDownloadPolicy["canonicalize"]>;
+  canonicalizeRedirect(
+    initial: ReturnType<GenericDownloadPolicy["review"]>,
+    current: ReturnType<GenericDownloadPolicy["review"]>,
+    location: string,
+  ): ReturnType<GenericDownloadPolicy["canonicalize"]>;
+  review(
+    source: string,
+    addresses: readonly string[],
+  ): ReturnType<GenericDownloadPolicy["review"]>;
+} {
+  expect(browserResources).toHaveProperty("RunningHubOutputDownloadPolicy");
+  const Policy = (browserResources as {
+    readonly RunningHubOutputDownloadPolicy?: new () => ReturnType<typeof runningHubOutputPolicy>;
+  }).RunningHubOutputDownloadPolicy;
+  if (Policy === undefined) throw new Error("RunningHub output policy is missing");
+  return new Policy();
+}
+
 describe("generic download target classification", () => {
   it.each([
     ["ftp://media.example.test/file.mp4", ["93.184.216.34"], "protocol"],
@@ -164,6 +184,48 @@ describe("generic download target classification", () => {
         ["93.184.216.34"],
       ),
     ).toThrow("Download target denied");
+  });
+});
+
+describe("RunningHub reviewed output origin policy", () => {
+  it("accepts only the normalized reviewed HTTPS result origin", () => {
+    const policy = runningHubOutputPolicy();
+    const target = policy.review(
+      "HTTPS://RH-IMAGES.XIAOYAOYOU.COM:443/outputs/../outputs/result.png?signature=opaque",
+      ["93.184.216.34"],
+    );
+
+    expect(target).toMatchObject({
+      normalizedUrl: "https://rh-images.xiaoyaoyou.com/outputs/result.png?signature=opaque",
+      origin: "https://rh-images.xiaoyaoyou.com",
+      protocol: "https:",
+    });
+  });
+
+  it.each([
+    "http://rh-images.xiaoyaoyou.com/outputs/result.png",
+    "https://unreviewed.example/outputs/result.png",
+    "https://cdn.rh-images.xiaoyaoyou.com/outputs/result.png",
+    "https://rh-images.xiaoyaoyou.com.evil.example/outputs/result.png",
+    "https://rh-images.xiaoyaoyou.com:8443/outputs/result.png",
+    "https://user:secret@rh-images.xiaoyaoyou.com/outputs/result.png",
+  ])("rejects %s before transport review", (source) => {
+    expect(() => runningHubOutputPolicy().canonicalize(source))
+      .toThrow("Download target denied");
+  });
+
+  it("rejects a cross-origin redirect before it can be followed", () => {
+    const policy = runningHubOutputPolicy();
+    const initial = policy.review(
+      "https://rh-images.xiaoyaoyou.com/outputs/start.png",
+      ["93.184.216.34"],
+    );
+
+    expect(() => policy.canonicalizeRedirect(
+      initial,
+      initial,
+      "https://unreviewed.example/outputs/result.png?signature=secret",
+    )).toThrow("Download target denied");
   });
 });
 

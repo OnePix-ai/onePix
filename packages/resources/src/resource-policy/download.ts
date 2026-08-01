@@ -235,6 +235,76 @@ export class GenericDownloadPolicy {
   }
 }
 
+// Versioned against official RunningHub workflow result examples.
+export const runningHubReviewedOutputOrigins = Object.freeze([
+  "https://rh-images.xiaoyaoyou.com",
+] as const);
+
+export class RunningHubOutputDownloadPolicy {
+  readonly #generic = new GenericDownloadPolicy();
+
+  acceptsConnectedAddress(
+    target: ReviewedDownloadTarget,
+    address: string,
+  ): boolean {
+    return this.#generic.acceptsConnectedAddress(target, address);
+  }
+
+  canonicalize(source: string): CanonicalDownloadTarget {
+    const target = this.#generic.canonicalize(source);
+    this.#assertReviewedOrigin(target);
+    return target;
+  }
+
+  canonicalizeRedirect(
+    initial: ReviewedDownloadTarget,
+    current: ReviewedDownloadTarget,
+    location: string,
+  ): CanonicalDownloadTarget {
+    const target = this.#generic.canonicalizeRedirect(initial, current, location);
+    this.#assertReviewedOrigin(target);
+    return target;
+  }
+
+  review(
+    source: string,
+    addresses: readonly string[],
+  ): ReviewedDownloadTarget {
+    const target = this.#generic.review(source, addresses);
+    this.#assertReviewedOrigin(target);
+    return target;
+  }
+
+  reviewCanonical(
+    canonical: CanonicalDownloadTarget,
+    addresses: readonly string[],
+  ): ReviewedDownloadTarget {
+    this.#assertReviewedOrigin(canonical);
+    return this.#generic.reviewCanonical(canonical, addresses);
+  }
+
+  reviewRedirect(
+    initial: ReviewedDownloadTarget,
+    source: string,
+    addresses: readonly string[],
+  ): ReviewedDownloadTarget {
+    const target = this.#generic.reviewRedirect(initial, source, addresses);
+    this.#assertReviewedOrigin(target);
+    return target;
+  }
+
+  #assertReviewedOrigin(target: CanonicalDownloadTarget): void {
+    if (
+      target.protocol !== "https:" ||
+      !runningHubReviewedOutputOrigins.includes(
+        target.origin as (typeof runningHubReviewedOutputOrigins)[number],
+      )
+    ) {
+      throw policyDenied();
+    }
+  }
+}
+
 function denied(reason: DownloadPolicyDenialReason): DownloadTargetClassification {
   return Object.freeze({ allowed: false, reason });
 }

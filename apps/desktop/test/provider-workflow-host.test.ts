@@ -1136,7 +1136,7 @@ describe("Utility workflow provider composition", () => {
       content_type: "video/mp4",
       kind: "video",
       task_id: taskId,
-      url: "https://media.example.test/output.mp4",
+      url: "https://rh-images.xiaoyaoyou.com/output.mp4",
     }, new AbortController().signal)).resolves.toEqual({
       digest,
       id: "art_01j00000000000000000000001",
@@ -1153,8 +1153,40 @@ describe("Utility workflow provider composition", () => {
         schema_version: 1,
         task_id: taskId,
       },
-      source: "https://media.example.test/output.mp4",
+      source: "https://rh-images.xiaoyaoyou.com/output.mp4",
     }]);
+  });
+
+  it("rejects an unreviewed RunningHub output before creating a downloader", async () => {
+    const { createRunningHubWorkflowResultMaterializer } = await import(
+      "../src/utility/provider/workflow-resources.js"
+    );
+    let downloaderCreations = 0;
+    const materializer = createRunningHubWorkflowResultMaterializer({
+      createDownloader() {
+        downloaderCreations += 1;
+        throw new Error("Unreviewed output must not create a downloader");
+      },
+      ids: {
+        nextArtifactId: () => "art_01j00000000000000000000001",
+        nextCorrelationId: () => "correlation_01j00000000000000000000000",
+      },
+    });
+
+    await expect(materializer.materialize({
+      content_type: "image/png",
+      kind: "image",
+      task_id: taskId,
+      url: "https://unreviewed.example/output.png?signature=secret",
+    }, new AbortController().signal)).rejects.toMatchObject({
+      failure: {
+        code: "OUTPUT_REJECTED",
+        correlation_id: "correlation_01j00000000000000000000000",
+        phase: "download",
+        retryable: false,
+      },
+    });
+    expect(downloaderCreations).toBe(0);
   });
 
   it("builds ComfyUI registrations by adapter identity and keeps an active task lease after activation", async () => {

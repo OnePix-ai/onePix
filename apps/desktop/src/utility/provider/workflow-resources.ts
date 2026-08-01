@@ -27,6 +27,7 @@ import {
   generationArtifactRefSchema,
   generationResourceRefSchema,
   generationTaskIdSchema,
+  ProviderOperationError,
   type GenerationResourceRef,
 } from "@onepix/model-ports";
 import type {
@@ -37,7 +38,7 @@ import type {
 } from "@onepix/provider-adapters";
 import { comfyUiOutputFileSchema } from "@onepix/provider-adapters";
 import type { ComfyUiViewResponse } from "@onepix/provider-adapters/node";
-import { GenericDownloadPolicy } from "@onepix/resources";
+import { RunningHubOutputDownloadPolicy } from "@onepix/resources";
 
 const MAX_WORKFLOW_RESOURCE_BYTES = 64 * 1024 * 1024;
 
@@ -98,7 +99,7 @@ export function createVerifiedProviderOutputDownloaderFactory(
   options: VerifiedProviderOutputDownloaderFactoryOptions,
 ): RunningHubWorkflowResultMaterializerOptions["createDownloader"] {
   const http = new NodeDownloadHttpPort();
-  const policy = new GenericDownloadPolicy();
+  const policy = new RunningHubOutputDownloadPolicy();
   const timeoutMs = options.timeoutMs ?? 120_000;
   return ({ correlationId, signal, taskId }) => new VerifiedDownloadAdapter({
     artifactStore: options.artifactStore,
@@ -179,13 +180,18 @@ export function createRunningHubWorkflowResultMaterializer(
       if (typeof input.url !== "string" || input.url.length < 1 || input.url.length > 4_096) {
         throw new TypeError("RunningHub output URL is invalid");
       }
+      const correlationId = correlationIdSchema.parse(options.ids.nextCorrelationId());
+      try {
+        new RunningHubOutputDownloadPolicy().canonicalize(input.url);
+      } catch {
+        throw runningHubOutputRejected(correlationId);
+      }
       const output = intendedArtifactSchema.parse({
         id: options.ids.nextArtifactId(),
         kind: input.kind,
         schema_version: 1,
         task_id: taskId,
       });
-      const correlationId = correlationIdSchema.parse(options.ids.nextCorrelationId());
       const downloader = options.createDownloader({ correlationId, signal, taskId });
       const artifact = generationArtifactRefSchema.parse(await downloader.materializeOutput({
         expectedMime: input.content_type,
@@ -196,6 +202,18 @@ export function createRunningHubWorkflowResultMaterializer(
       assertArtifactMatchesOutput(artifact, output);
       return artifact;
     },
+  });
+}
+
+function runningHubOutputRejected(correlationId: string): ProviderOperationError {
+  return new ProviderOperationError({
+    adapter: { id: "runninghub", version: "1.0.0" },
+    code: "OUTPUT_REJECTED",
+    correlation_id: correlationId,
+    detail: "RunningHub output rejected",
+    phase: "download",
+    provider_id: "runninghub",
+    retryable: false,
   });
 }
 

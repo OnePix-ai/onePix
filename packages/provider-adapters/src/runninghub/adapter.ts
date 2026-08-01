@@ -85,6 +85,7 @@ const MATERIALIZER_FAILURE_ALLOWLIST = new Set([
   "CANCELLED:cancel:false",
   "DOWNLOAD_FAILED:download:false",
   "DOWNLOAD_FAILED:download:true",
+  "OUTPUT_REJECTED:download:false",
   "NETWORK_UNAVAILABLE:download:true",
   "TIMEOUT:download:true",
   "UPSTREAM_UNAVAILABLE:download:true",
