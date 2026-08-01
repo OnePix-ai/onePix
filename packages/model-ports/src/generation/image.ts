@@ -6,6 +6,7 @@ import {
   generationArtifactRefSchema,
   generationCapabilitySelectionSchema,
   generationDiagnosticSchema,
+  generationResourceRefSchema,
   generationTaskIdSchema,
   strictJsonRecordSchema,
 } from "./common.js";
@@ -23,15 +24,41 @@ export const imageMimeTypeSchema = z.string()
   .regex(/^image\/[a-z0-9][a-z0-9!#$&^_.+-]*$/u);
 export type ImageMimeType = z.infer<typeof imageMimeTypeSchema>;
 
+export const imageGenerationInputSchema = z.object({
+  kind: z.literal("reference_image"),
+  resource: generationResourceRefSchema,
+}).strict();
+export type ImageGenerationInput = z.infer<typeof imageGenerationInputSchema>;
+
 export const imageGenerationRequestSchema = z.object({
   correlation_id: correlationIdSchema,
   height: dimensionSchema,
+  inputs: z.array(imageGenerationInputSchema).max(16),
   parameters: strictJsonRecordSchema,
   prompt: z.string().min(1).max(maxPromptCharacters),
   selection: generationCapabilitySelectionSchema,
   task_id: generationTaskIdSchema,
   width: dimensionSchema,
-}).strict();
+}).strict().superRefine((request, context) => {
+  const resourceIds = new Set<string>();
+  for (const [index, input] of request.inputs.entries()) {
+    if (input.resource.task_id !== request.task_id) {
+      context.addIssue({
+        code: z.ZodIssueCode.custom,
+        message: "Image input resource must belong to the generation task",
+        path: ["inputs", index, "resource", "task_id"],
+      });
+    }
+    if (resourceIds.has(input.resource.id)) {
+      context.addIssue({
+        code: z.ZodIssueCode.custom,
+        message: "Image input resources must be distinct",
+        path: ["inputs", index, "resource", "id"],
+      });
+    }
+    resourceIds.add(input.resource.id);
+  }
+});
 export type ImageGenerationRequest = z.infer<typeof imageGenerationRequestSchema>;
 
 export const imageGenerationResultSchema = z.object({

@@ -124,12 +124,13 @@ function imageRequest() {
   return {
     correlation_id: "correlation_01k00000000000000000000000",
     height: 32,
+    inputs: [],
     parameters: {},
     prompt: "Review fixture.",
     selection: directSelection,
     task_id: taskId,
     width: 32,
-  } as const;
+  };
 }
 
 function workflowRequest(): WorkflowSubmitRequest {

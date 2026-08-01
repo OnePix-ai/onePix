@@ -463,6 +463,7 @@ async function visualForFrame(
   const requestValue = {
     correlation_id: correlationId(frame.index, kind),
     height: context.template.canvas.height,
+    inputs: [],
     parameters,
     prompt: frame.image_prompt,
     selection: descriptor.selection,

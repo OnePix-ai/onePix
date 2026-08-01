@@ -379,6 +379,7 @@ class DeterministicWorkflowPort implements WorkflowExecutionPort {
       const result = await this.#image.generate({
         correlation_id: submitted.correlation_id,
         height: Number(submitted.parameters.height),
+        inputs: [],
         parameters: submitted.parameters,
         prompt: String(submitted.parameters.prompt),
         selection: submitted.selection,
@@ -390,6 +391,7 @@ class DeterministicWorkflowPort implements WorkflowExecutionPort {
       const result = await this.#video.generate({
         correlation_id: submitted.correlation_id,
         height: Number(submitted.parameters.height),
+        inputs: [],
         parameters: submitted.parameters,
         prompt: String(submitted.parameters.prompt),
         selection: submitted.selection,

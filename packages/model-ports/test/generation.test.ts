@@ -63,6 +63,7 @@ const validTextRequest = {
 const validImageRequest = {
   correlation_id: correlationId,
   height: 1_024,
+  inputs: [],
   parameters: { guidance_scale: 7 },
   prompt: "A bounded image prompt",
   selection,
@@ -73,6 +74,7 @@ const validImageRequest = {
 const validVideoRequest = {
   correlation_id: correlationId,
   height: 576,
+  inputs: [],
   parameters: { enabled: true, nested: { seed: 7 } },
   prompt: "A bounded video prompt",
   selection,
@@ -158,6 +160,81 @@ const validWorkflowSubmitRequest = {
 };
 
 describe("provider-neutral generation contracts", () => {
+  it("requires strictly-shaped ordered task-owned image inputs with distinct resources", () => {
+    const firstReference = {
+      kind: "reference_image" as const,
+      resource: resource(),
+    };
+    const secondReference = {
+      kind: "reference_image" as const,
+      resource: {
+        ...resource(),
+        id: "res_01k00000000000000000000004",
+      },
+    };
+
+    expect(imageGenerationRequestSchema.parse({
+      ...validImageRequest,
+      inputs: [firstReference, secondReference],
+    }).inputs).toEqual([firstReference, secondReference]);
+    expect(() => imageGenerationRequestSchema.parse({
+      ...validImageRequest,
+      inputs: [firstReference, firstReference],
+    })).toThrow();
+    expect(() => imageGenerationRequestSchema.parse({
+      ...validImageRequest,
+      inputs: [{
+        kind: "reference_image",
+        resource: { ...resource(), task_id: otherTaskId },
+      }],
+    })).toThrow();
+    expect(() => imageGenerationRequestSchema.parse({
+      ...validImageRequest,
+      inputs: Array.from({ length: 17 }, (_, index) => ({
+        kind: "reference_image",
+        resource: {
+          ...resource(),
+          id: `res_01k000000000000000000000${String(index).padStart(2, "0")}`,
+        },
+      })),
+    })).toThrow();
+    expect(() => imageGenerationRequestSchema.parse({
+      ...validImageRequest,
+      inputs: [{ ...firstReference, unexpected: true }],
+    })).toThrow();
+    const { inputs: _inputs, ...requestWithoutInputs } = validImageRequest;
+    expect(() => imageGenerationRequestSchema.parse(requestWithoutInputs)).toThrow();
+  });
+
+  it("rejects duplicate video input identities and singular roles", () => {
+    const firstFrame = {
+      kind: "first_frame" as const,
+      resource: resource(),
+    };
+
+    expect(videoGenerationRequestSchema.parse({
+      ...validVideoRequest,
+      inputs: [firstFrame],
+    }).inputs).toEqual([firstFrame]);
+    expect(() => videoGenerationRequestSchema.parse({
+      ...validVideoRequest,
+      inputs: [firstFrame, firstFrame],
+    })).toThrow();
+    expect(() => videoGenerationRequestSchema.parse({
+      ...validVideoRequest,
+      inputs: [
+        firstFrame,
+        {
+          kind: "first_frame",
+          resource: {
+            ...resource(),
+            id: "res_01k00000000000000000000004",
+          },
+        },
+      ],
+    })).toThrow();
+  });
+
   it("defines bounded Vision requests and strict shared token usage", () => {
     expect(visionAnalysisRequestSchema.parse({
       correlation_id: "correlation_01j00000000000000000000000",
@@ -192,6 +269,7 @@ describe("provider-neutral generation contracts", () => {
     expect(() => imageGenerationRequestSchema.parse({
       correlation_id: correlationId,
       height: Number.POSITIVE_INFINITY,
+      inputs: [],
       parameters: { guidance: 7 },
       prompt: "A bounded image prompt",
       selection,
@@ -204,6 +282,7 @@ describe("provider-neutral generation contracts", () => {
     expect(() => videoGenerationRequestSchema.parse({
       correlation_id: correlationId,
       height: 576,
+      inputs: [],
       parameters: { started_at: new Date() },
       prompt: "A bounded video prompt",
       selection,
@@ -213,6 +292,7 @@ describe("provider-neutral generation contracts", () => {
     expect(() => videoGenerationRequestSchema.parse({
       correlation_id: correlationId,
       height: 576,
+      inputs: [],
       parameters: { output: "C:\\private\\render.mp4" },
       prompt: "A bounded video prompt",
       selection,
@@ -222,6 +302,7 @@ describe("provider-neutral generation contracts", () => {
     expect(() => videoGenerationRequestSchema.parse({
       correlation_id: correlationId,
       height: 576,
+      inputs: [],
       parameters: { provider: { apiKey: "must-not-cross" } },
       prompt: "A bounded video prompt",
       selection,
@@ -231,6 +312,7 @@ describe("provider-neutral generation contracts", () => {
     expect(() => videoGenerationRequestSchema.parse({
       correlation_id: correlationId,
       height: 576,
+      inputs: [],
       parameters: { output: "/private/render.mp4" },
       prompt: "A bounded video prompt",
       selection,

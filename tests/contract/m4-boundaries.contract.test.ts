@@ -160,6 +160,7 @@ describe("M4 version, ownership, and architecture boundaries", () => {
       imageGenerationRequestSchema.parse({
         correlation_id: "correlation_01j00000000000000000000000",
         height: 1920,
+        inputs: [],
         parameters: {},
         prompt: "Prompt",
         selection: { model_id: "fixture", provider_id: "deterministic" },

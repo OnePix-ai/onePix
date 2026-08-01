@@ -21,10 +21,12 @@ export {
   type StrictJsonValue,
 } from "./common.js";
 export {
+  imageGenerationInputSchema,
   imageGenerationRequestSchema,
   imageGenerationResultSchema,
   imageMimeTypeSchema,
   type ImageGenerationPort,
+  type ImageGenerationInput,
   type ImageGenerationRequest,
   type ImageGenerationResult,
   type ImageMimeType,
@@ -41,10 +43,12 @@ export {
   type TextTokenUsage,
 } from "./text.js";
 export {
+  videoGenerationInputSchema,
   videoGenerationRequestSchema,
   videoGenerationResultSchema,
   videoMimeTypeSchema,
   type VideoGenerationPort,
+  type VideoGenerationInput,
   type VideoGenerationRequest,
   type VideoGenerationResult,
   type VideoMimeType,

@@ -247,6 +247,7 @@ describe("Utility Standard service assembly", () => {
     const request = {
       correlation_id: "correlation_01k00000000000000000000000",
       height: 32,
+      inputs: [],
       parameters: {},
       prompt: "A deterministic fixture image.",
       selection: {
@@ -255,7 +256,7 @@ describe("Utility Standard service assembly", () => {
       },
       task_id: taskId,
       width: 32,
-    } as const;
+    };
     const [left, right] = await Promise.all([
       first.services.assets.generateImage(
         request,
