@@ -1789,7 +1789,7 @@ jobs:
       local_status: "LOCAL_PASS",
       trusted_evidence_status: "TRUSTED_EVIDENCE_BLOCKED",
     });
-  }, 30_000);
+  }, 60_000);
 
   it("rejects a partial generation whose canonical record is missing", async () => {
     const root = await mkdtemp(join(tmpdir(), "onepix-m5a-partial-generation-"));

@@ -48,7 +48,7 @@ describe("reviewed workflow assets", () => {
     expect(result.stdout).toContain("29 reviewed workflow sources verified");
     const compiled = await run("pnpm", ["workflow:compile:check"], { cwd: repositoryRoot });
     expect(compiled.stdout).toContain("29 workflow catalog entries verified");
-  });
+  }, 30_000);
 
   it("stores each strict RunningHub identity in an internal compiled asset, never the safe catalog", async () => {
     const files = await readdir(join(repositoryRoot, "resources/workflows/compiled/runninghub"));

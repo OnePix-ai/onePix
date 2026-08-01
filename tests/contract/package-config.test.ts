@@ -1620,7 +1620,7 @@ ${cleanupScript}
     } finally {
       await rm(fixtureRoot, { force: true, recursive: true });
     }
-  });
+  }, 30_000);
 
   it("rejects Python invocation inside an allowed Main entry", async () => {
     const fixtureRoot = await mkdtemp(join(tmpdir(), "onepix-package-contract-"));

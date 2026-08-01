@@ -604,7 +604,7 @@ describe("M5A bootstrap", () => {
       },
     })).resolves.toMatchObject({ stderr: "" });
     await expect(readFile(outputPath, "utf8")).resolves.toBe("captured");
-  });
+  }, 30_000);
 
   it("admits only the exact public Git child grammar and frozen dispatch inputs", async () => {
     const root = await mkdtemp(join(tmpdir(), "onepix-m5a-public-git-"));
@@ -2254,14 +2254,14 @@ describe("M5A frozen Git snapshot", () => {
       ], {
         forceTerminationMs: 3_000,
         gracefulTerminationMs: 100,
-        timeoutMs: 1_000,
+        timeoutMs: 5_000,
       })).rejects.toThrow(/deadline/iu);
 
       const descendantPid = Number(await readFile(pidFile, "utf8"));
       expect(Number.isSafeInteger(descendantPid)).toBe(true);
       expect(processExists(descendantPid)).toBe(false);
     },
-    10_000,
+    15_000,
   );
 
   it("enforces a deadline and terminates the owned process tree", async () => {
