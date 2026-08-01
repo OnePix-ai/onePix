@@ -48,10 +48,10 @@ describe("provider contracts", () => {
           total_timeout_ms: 60_000,
         },
         models: [textModel],
-        origin: "https://provider.example",
+        origin: " https://PROVIDER.example:443/ ",
         profile_id: "provider_profile_01j00000000000000000000000",
         provider_id: "openai-compatible",
-        proxy: { origin: "https://proxy.example" },
+        proxy: { origin: "https://PROXY.example:443/" },
       }],
       revision: 7,
       schema_version: 1,
@@ -146,6 +146,54 @@ describe("provider contracts", () => {
       schema_version: 3,
     });
     expect(migrated.profiles[1]).not.toHaveProperty("credential_ref");
+  });
+
+  it.each([
+    ["https://provider.example/", "https://provider.example"],
+    ["https://provider.example:443", "https://provider.example"],
+    [" https://provider.example ", "https://provider.example"],
+    ["https://PROVIDER.example", "https://provider.example"],
+    ["https://example.com%2e", "https://example.com."],
+    ["https://éxample.com", "https://xn--xample-9ua.com"],
+    ["https://127.1", "https://127.0.0.1"],
+  ])("canonicalizes legacy v2 HTTPS origin %s during migration", (origin, canonicalOrigin) => {
+    const migrated = migrateProviderSnapshotBody({
+      defaults: {},
+      profiles: [{
+        adapter: textModel.adapter,
+        credential_ref: "credential_01j00000000000000000000000",
+        display_name: "Remote",
+        enabled: true,
+        endpoint: {
+          kind: "https",
+          origin,
+          proxy: { origin: "https://PROXY.example:443/" },
+        },
+        limits: {
+          concurrency: 1,
+          connect_timeout_ms: 5_000,
+          first_byte_timeout_ms: 30_000,
+          idle_timeout_ms: 30_000,
+          max_attempts: 1,
+          retry_base_delay_ms: 250,
+          retry_max_delay_ms: 250,
+          total_timeout_ms: 60_000,
+        },
+        models: [textModel],
+        profile_id: "provider_profile_01j00000000000000000000000",
+        provider_id: "openai-compatible",
+      }],
+      revision: 2,
+      schema_version: 2,
+    });
+
+    expect(migrated.profiles[0]).toMatchObject({
+      endpoint: {
+        origin: canonicalOrigin,
+        proxy: { origin: "https://proxy.example" },
+      },
+      result_origins: [canonicalOrigin],
+    });
   });
 
   it("accepts credential-free local ComfyUI endpoints and rejects unsafe endpoint combinations", () => {
@@ -262,6 +310,65 @@ describe("provider contracts", () => {
       revision: 1,
       schema_version: 3,
     })).toThrow();
+  });
+
+  it("requires canonical URL serialization for current HTTPS endpoints and result origins", () => {
+    const profile = {
+      adapter: { id: "openai-compatible", version: "1.0.0" },
+      credential_kind: "bearer" as const,
+      display_name: "Remote",
+      enabled: false,
+      endpoint: { kind: "https" as const, origin: "https://provider.example", proxy: null },
+      limits: {
+        concurrency: 1,
+        connect_timeout_ms: 5_000,
+        first_byte_timeout_ms: 30_000,
+        idle_timeout_ms: 30_000,
+        max_attempts: 1,
+        retry_base_delay_ms: 250,
+        retry_max_delay_ms: 250,
+        total_timeout_ms: 60_000,
+      },
+      models: [textModel],
+      profile_id: "provider_profile_01j00000000000000000000000",
+      provider_id: "openai-compatible",
+      result_origins: ["https://provider.example"],
+    };
+    const nonCanonicalOrigins = [
+      "https://provider.example/",
+      "https://provider.example:443",
+      " https://provider.example ",
+      "https://PROVIDER.example",
+      "https://example.com%2e",
+      "https://éxample.com",
+      "https://127.1",
+      "https://[2001:DB8:0:0::1]",
+    ];
+
+    for (const origin of nonCanonicalOrigins) {
+      expect(() => providerEndpointSchema.parse({
+        kind: "https",
+        origin,
+        proxy: null,
+      })).toThrow();
+      expect(() => safeProviderProfileSchema.parse({
+        ...profile,
+        result_origins: [origin],
+      })).toThrow();
+    }
+
+    for (const origin of ["https://127.0.0.1", "https://[2001:db8::1]"]) {
+      expect(providerEndpointSchema.parse({
+        kind: "https",
+        origin,
+        proxy: null,
+      })).toMatchObject({ origin });
+      expect(safeProviderProfileSchema.parse({
+        ...profile,
+        endpoint: { ...profile.endpoint, origin },
+        result_origins: [origin],
+      }).result_origins).toEqual([origin]);
+    }
   });
 
   it("enforces HTTPS and local credential-kind invariants", () => {

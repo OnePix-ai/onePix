@@ -99,11 +99,8 @@ function exactHttpsOrigin(value: string): boolean {
   try {
     const url = new URL(value);
     return url.protocol === "https:" &&
-      url.username === "" &&
-      url.password === "" &&
-      url.pathname === "/" &&
-      url.search === "" &&
-      url.hash === "";
+      !url.hostname.includes("*") &&
+      value === url.origin;
   } catch {
     return false;
   }
@@ -119,6 +116,16 @@ function exactComfyUiOrigin(value: string): boolean {
 function positiveInteger(value: string): number | undefined {
   const parsed = Number(value);
   return Number.isSafeInteger(parsed) && parsed > 0 ? parsed : undefined;
+}
+
+function resultOriginsForDraft(
+  profile: RendererProviderProfile,
+  editedOrigin: string,
+): string[] {
+  if (profile.endpoint.kind === "comfyui-local") return [];
+  const endpointCoupled = profile.result_origins.length === 1 &&
+    profile.result_origins[0] === profile.endpoint.origin;
+  return endpointCoupled ? [editedOrigin] : [...profile.result_origins];
 }
 
 function validationError(
@@ -207,7 +214,7 @@ function providerDraft(
         },
     profile_id: profile.profile_id,
     provider_id: profile.provider_id,
-    result_origins: isComfyUi(profile) ? [] : [editable.origin],
+    result_origins: resultOriginsForDraft(profile, editable.origin),
   };
 }
 

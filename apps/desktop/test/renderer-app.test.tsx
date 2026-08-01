@@ -1212,6 +1212,97 @@ describe("Standard Quick Create", () => {
     workbench.unmount();
   });
 
+  it("preserves a multi-origin result policy when the endpoint changes", async () => {
+    const policyProfile: RendererProviderProfile = {
+      ...CONFIGURED_PROVIDER_PROFILE,
+      result_origins: ["https://api.openai.com", "https://results.example"],
+    };
+    const harness = createApiHarness();
+    harness.providerList.mockResolvedValueOnce([policyProfile]);
+    harness.providerUpsert.mockResolvedValueOnce({
+      ...policyProfile,
+      endpoint: {
+        kind: "https",
+        origin: "https://new-api.example",
+        proxy: null,
+      },
+    });
+    const workbench = renderWorkbench(harness);
+
+    await userEvent.click(await screen.findByRole("button", {
+      name: policyProfile.display_name,
+    }));
+    await userEvent.clear(screen.getByLabelText("Base URL"));
+    await userEvent.type(
+      screen.getByLabelText("Base URL"),
+      "https://new-api.example",
+    );
+    await userEvent.click(screen.getByRole("button", { name: "Save Provider" }));
+
+    await screen.findByText("Provider saved");
+    expect(harness.providerUpsert.mock.calls[0]![0].result_origins).toEqual([
+      "https://api.openai.com",
+      "https://results.example",
+    ]);
+    workbench.unmount();
+  });
+
+  it("updates an endpoint-coupled result policy when the endpoint changes", async () => {
+    const harness = createApiHarness();
+    harness.providerList.mockResolvedValueOnce([CONFIGURED_PROVIDER_PROFILE]);
+    harness.providerUpsert.mockResolvedValueOnce({
+      ...CONFIGURED_PROVIDER_PROFILE,
+      endpoint: {
+        kind: "https",
+        origin: "https://new-api.example",
+        proxy: null,
+      },
+      result_origins: ["https://new-api.example"],
+    });
+    const workbench = renderWorkbench(harness);
+
+    await userEvent.click(await screen.findByRole("button", {
+      name: CONFIGURED_PROVIDER_PROFILE.display_name,
+    }));
+    await userEvent.clear(screen.getByLabelText("Base URL"));
+    await userEvent.type(
+      screen.getByLabelText("Base URL"),
+      "https://new-api.example",
+    );
+    await userEvent.click(screen.getByRole("button", { name: "Save Provider" }));
+
+    await screen.findByText("Provider saved");
+    expect(harness.providerUpsert.mock.calls[0]![0].result_origins).toEqual([
+      "https://new-api.example",
+    ]);
+    workbench.unmount();
+  });
+
+  it("preserves the existing result policy on an unrelated save", async () => {
+    const policyProfile: RendererProviderProfile = {
+      ...CONFIGURED_PROVIDER_PROFILE,
+      result_origins: ["https://api.openai.com", "https://results.example"],
+    };
+    const harness = createApiHarness();
+    harness.providerList.mockResolvedValueOnce([policyProfile]);
+    harness.providerUpsert.mockResolvedValueOnce(policyProfile);
+    const workbench = renderWorkbench(harness);
+
+    await userEvent.click(await screen.findByRole("button", {
+      name: policyProfile.display_name,
+    }));
+    await userEvent.clear(screen.getByLabelText("Concurrency"));
+    await userEvent.type(screen.getByLabelText("Concurrency"), "4");
+    await userEvent.click(screen.getByRole("button", { name: "Save Provider" }));
+
+    await screen.findByText("Provider saved");
+    expect(harness.providerUpsert.mock.calls[0]![0]).toMatchObject({
+      limits: { concurrency: 4 },
+      result_origins: ["https://api.openai.com", "https://results.example"],
+    });
+    workbench.unmount();
+  });
+
   it("reports provider load failure and permits exactly one expanded row", async () => {
     const failedHarness = createApiHarness();
     failedHarness.providerList.mockRejectedValueOnce(

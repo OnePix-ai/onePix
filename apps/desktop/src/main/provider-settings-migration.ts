@@ -88,6 +88,8 @@ export async function migrateLegacyProviderSettings(
     const durableMigration = snapshot.profiles.find((profile) =>
       profile.provider_id === PROVIDER_ID &&
       profile.profile_id === target.profile_id &&
+      profile.endpoint.kind === "https" &&
+      profile.credential_kind === "bearer" &&
       (legacySecret === undefined || profile.credential_ref !== undefined) &&
       (legacyOrigin === undefined || (
         profile.endpoint.origin === legacyOrigin &&

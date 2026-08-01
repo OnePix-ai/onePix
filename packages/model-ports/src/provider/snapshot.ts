@@ -19,9 +19,19 @@ function isExactHttpsOrigin(value: string): boolean {
   try {
     const url = new URL(value);
     return url.protocol === "https:" &&
+      !url.hostname.includes("*") &&
+      value === url.origin;
+  } catch {
+    return false;
+  }
+}
+
+function isLegacyHttpsOrigin(value: string): boolean {
+  try {
+    const url = new URL(value);
+    return url.protocol === "https:" &&
       url.username === "" &&
       url.password === "" &&
-      !url.hostname.includes("*") &&
       url.pathname === "/" &&
       url.search === "" &&
       url.hash === "";
@@ -34,6 +44,15 @@ const exactHttpsOriginSchema = z.string().refine(
   isExactHttpsOrigin,
   "Expected an exact HTTPS origin",
 );
+
+const legacyHttpsOriginSchema = z.string().refine(
+  isLegacyHttpsOrigin,
+  "Expected a legacy HTTPS origin",
+);
+
+const legacySafeProviderProxySchema = z.object({
+  origin: legacyHttpsOriginSchema,
+}).strict();
 
 const resultOriginsSchema = z.array(exactHttpsOriginSchema).max(8)
   .refine(
@@ -119,6 +138,20 @@ export const providerEndpointSchema = z.discriminatedUnion("kind", [
     kind: z.literal("https"),
     origin: exactHttpsOriginSchema,
     proxy: safeProviderProxySchema.nullable(),
+  }).strict(),
+  z.object({
+    kind: z.literal("comfyui-local"),
+    origin: exactLocalComfyUiOriginSchema,
+    progress: z.enum(["http", "websocket"]),
+    proxy: z.null(),
+  }).strict(),
+]);
+
+const legacyProviderEndpointSchema = z.discriminatedUnion("kind", [
+  z.object({
+    kind: z.literal("https"),
+    origin: legacyHttpsOriginSchema,
+    proxy: legacySafeProviderProxySchema.nullable(),
   }).strict(),
   z.object({
     kind: z.literal("comfyui-local"),
@@ -402,7 +435,7 @@ const legacyV2SafeProviderProfileObjectSchema = z.object({
   adapter: adapterIdentitySchema,
   credential_ref: credentialRefSchema.optional(),
   display_name: displayNameSchema,
-  endpoint: providerEndpointSchema,
+  endpoint: legacyProviderEndpointSchema,
   enabled: z.boolean(),
   limits: providerExecutionLimitsSchema,
   models: z.array(modelDescriptorSchema).min(1),
@@ -427,10 +460,10 @@ const legacyV1SafeProviderProfileSchema = z.object({
   enabled: z.boolean(),
   limits: providerExecutionLimitsSchema,
   models: z.array(modelDescriptorSchema).min(1),
-  origin: exactHttpsOriginSchema,
+  origin: legacyHttpsOriginSchema,
   profile_id: providerProfileIdSchema,
   provider_id: providerIdSchema,
-  proxy: safeProviderProxySchema.nullable(),
+  proxy: legacySafeProviderProxySchema.nullable(),
 }).strict().superRefine(refineLegacyProviderProfile);
 
 const legacyV1ProviderConfigSnapshotBodySchema = z.object({
@@ -479,10 +512,18 @@ function migrateV2ProviderSnapshotBody(
     defaults: legacy.defaults,
     profiles: legacy.profiles.map((profile) => {
       if (profile.endpoint.kind === "https") {
+        const origin = new URL(profile.endpoint.origin).origin;
         return {
           ...profile,
           credential_kind: "bearer",
-          result_origins: [profile.endpoint.origin],
+          endpoint: {
+            ...profile.endpoint,
+            origin,
+            proxy: profile.endpoint.proxy === null
+              ? null
+              : { origin: new URL(profile.endpoint.proxy.origin).origin },
+          },
+          result_origins: [origin],
         };
       }
       const { credential_ref: _credentialRef, ...credentialFreeProfile } = profile;

@@ -379,6 +379,116 @@ describe("migrateLegacyProviderSettings", () => {
     ]);
   });
 
+  it("replaces a mismatched credential kind before clearing the bearer legacy secret", async () => {
+    const oldCredentialRef =
+      "credential_01j00000000000000000000000" as CredentialRef;
+    const bearerCredentialRef =
+      "credential_01j00000000000000000000001" as CredentialRef;
+    const mismatchedProfile: SafeProviderProfile = {
+      ...MIGRATED_PROFILE,
+      credential_kind: "kling-access-secret",
+      credential_ref: oldCredentialRef,
+    };
+    const correctedProfile: SafeProviderProfile = {
+      ...mismatchedProfile,
+      credential_kind: "bearer",
+      credential_ref: bearerCredentialRef,
+    };
+    const mismatchedSnapshot = createProviderConfigSnapshot({
+      defaults: {},
+      profiles: [mismatchedProfile],
+      revision: 1,
+      schema_version: 3,
+    });
+    const correctedSnapshot = createProviderConfigSnapshot({
+      defaults: {},
+      profiles: [correctedProfile],
+      revision: 2,
+      schema_version: 3,
+    });
+    const events: string[] = [];
+    let currentSnapshot = mismatchedSnapshot;
+    const dependencies: LegacyProviderSettingsMigrationDependencies = {
+      credentials: {
+        async set(profileId, providerId, secret): Promise<CredentialRef> {
+          expect([profileId, providerId, secret]).toEqual([
+            PROFILE_ID,
+            "openai-compatible",
+            "legacy-secret",
+          ]);
+          events.push("bearer-credential");
+          return bearerCredentialRef;
+        },
+      },
+      legacyCredentials: {
+        async load(): Promise<string> {
+          return JSON.stringify({ api_key: "legacy-secret" });
+        },
+        async save(value): Promise<void> {
+          expect(value).toBe("{}");
+          expect(currentSnapshot.profiles[0]).toMatchObject({
+            credential_kind: "bearer",
+            credential_ref: bearerCredentialRef,
+          });
+          events.push("legacy-zero");
+        },
+      },
+      ordinarySettings: {
+        async get(): Promise<Record<string, unknown>> {
+          return { provider_url: "https://legacy.example", theme: "dark" };
+        },
+        async readLegacyProviderSettings(): Promise<Record<string, unknown>> {
+          return { provider_url: "https://legacy.example", theme: "dark" };
+        },
+        async update(value): Promise<Record<string, unknown>> {
+          expect(value).toEqual({ theme: "dark" });
+          events.push("ordinary");
+          return value as Record<string, unknown>;
+        },
+      },
+      providers: {
+        current: () => currentSnapshot,
+        async prepareUpsert(draft) {
+          expect(draft).toMatchObject({
+            credential_kind: "bearer",
+            credential_ref: bearerCredentialRef,
+            endpoint: { kind: "https", origin: "https://legacy.example" },
+            result_origins: ["https://legacy.example"],
+          });
+          events.push("profile-prepare");
+          return {
+            prepared_settings_id: "prepared_provider_settings_1",
+            profile: correctedProfile,
+            snapshot: correctedSnapshot,
+          };
+        },
+        async commitPrepared() {
+          events.push("profile-commit");
+          currentSnapshot = correctedSnapshot;
+          return {
+            prepared_settings_id: "prepared_provider_settings_1",
+            profile: correctedProfile,
+            snapshot: correctedSnapshot,
+          };
+        },
+        discardPrepared(): void {
+          events.push("profile-discard");
+        },
+      },
+    };
+
+    await migrateLegacyProviderSettings(dependencies);
+
+    expect(currentSnapshot).toBe(correctedSnapshot);
+    expect(events).toEqual([
+      "bearer-credential",
+      "profile-prepare",
+      "profile-commit",
+      "legacy-zero",
+      "ordinary",
+    ]);
+  });
+
   it("accepts and rejects legacy multibyte secrets at exact UTF-8 byte boundaries", async () => {
     const ordinaryFile = createAtomicFileAdapter(root, "settings.json");
     const accepted = await createFixture(ordinaryFile);
