@@ -50,7 +50,9 @@ export async function runM5BNodeCli(context, packageName, binName, args, options
       execPath: context.nodeExecutable,
       repositoryRoot: context.repositoryRoot,
     });
-  const { audit, value: result } = await runWithM5ANetworkAudit(
+  const { audit, value: result } = await (
+    options.runWithNetworkAudit ?? runWithM5ANetworkAudit
+  )(
     (environment) => runM5ABoundedProcess(invocation.executable, invocation.args, {
       cwd: options.cwd ?? context.repositoryRoot,
       env: environment,
@@ -63,6 +65,7 @@ export async function runM5BNodeCli(context, packageName, binName, args, options
     }),
     {
       allowedNodeEntrypoints: [invocation.args[0]],
+      env: context.environment,
       executionContext: context,
       phase: options.phase,
     },

@@ -12,6 +12,8 @@ import { auditM5B, validateM5BLocalEvidence } from "../../scripts/m5b-audit.runt
 import { M5B_TESTS, verifyM5BWorkflowArtifacts } from "../../scripts/run-m5b-tests.runtime.mjs";
 // @ts-expect-error Executable runner intentionally has no declaration file.
 import { runM5BRepeat } from "../../scripts/run-m5b-repeat.runtime.mjs";
+// @ts-ignore Executable runner intentionally has no declaration file.
+import { runM5BNodeCli } from "../../scripts/m5b/runner.mjs";
 import {
   M5B_COVERAGE_INCLUDE,
   M5B_COVERAGE_TESTS,
@@ -118,6 +120,27 @@ describe("M5B local evidence", () => {
 });
 
 describe("M5B local gate runners", () => {
+  it("passes the frozen candidate environment into nested network sessions", async () => {
+    const environment = Object.freeze({ PATH: "/captured/toolchain" });
+    let observedEnvironment: unknown;
+    await runM5BNodeCli({
+      environment,
+      nodeExecutable: process.execPath,
+      repositoryRoot: process.cwd(),
+    }, "vitest", "vitest", ["run"], {
+      nodeCliInvocation: () => ({ args: ["/locked/vitest.mjs", "run"], executable: process.execPath }),
+      phase: "test",
+      runWithNetworkAudit: async (_run: unknown, options: { env?: unknown }) => {
+        observedEnvironment = options.env;
+        return {
+          audit: { externalConnections: 0 },
+          value: { code: 0, signal: null },
+        };
+      },
+    });
+    expect(observedEnvironment).toBe(environment);
+  });
+
   it("covers only the workflow provider implementation at the required thresholds", () => {
     expect(M5B_COVERAGE_INCLUDE).toEqual([
       "packages/provider-adapters/src/workflow/**/*.ts",
