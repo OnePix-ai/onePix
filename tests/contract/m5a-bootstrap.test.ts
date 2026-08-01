@@ -167,7 +167,10 @@ describe("M5A bootstrap", () => {
         context,
         session: "lazy-yaml-session",
       });
-      const vitestRoot = dirname(require.resolve("vitest"));
+      const repositoryRequire = originalCreateRequire(
+        join(realpathSync(process.cwd()), "package.json"),
+      );
+      const vitestRoot = dirname(repositoryRequire.resolve("vitest"));
       const worker = realpathSync(join(vitestRoot, "dist", "workers", "forks.js"));
       const preload = realpathSync(join(vitestRoot, "suppress-warnings.cjs"));
       policy.assertM5AForkToolingOwnership(worker, preload);
@@ -175,7 +178,9 @@ describe("M5A bootstrap", () => {
       if (resolvedBeforeControls || !yamlResolved) process.exitCode = 1;
     `, "utf8");
 
-    await expect(execFileAsync(process.execPath, [scriptPath])).resolves.toMatchObject({
+    await expect(execFileAsync(process.execPath, [scriptPath], {
+      env: { ...process.env, NODE_PATH: "" },
+    })).resolves.toMatchObject({
       stderr: "",
     });
   });
