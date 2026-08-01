@@ -1018,16 +1018,31 @@ function exactGitArguments(context, args) {
 
 function authorizeGitArguments(context, boundary, args, options) {
   const optionKeys = Object.keys(options).sort();
-  const allowedKeys = new Set(["cwd", "encoding", "env", "shell", "stdio"]);
+  const allowedKeys = new Set([
+    "cwd",
+    "detached",
+    "encoding",
+    "env",
+    "shell",
+    "stdio",
+    "windowsHide",
+  ]);
   const validStdio = options.stdio === undefined ||
     sameArguments(options.stdio, ["ignore", "pipe", "pipe"]) ||
     sameArguments(options.stdio, ["pipe", "pipe", "pipe"]);
+  const validProcessTreeOptions =
+    (options.detached === undefined && options.windowsHide === undefined) ||
+    (
+      options.detached === (context.platform !== "win32") &&
+      options.windowsHide === true
+    );
   if (
     optionKeys.some((key) => !allowedKeys.has(key)) ||
     !exactRepositoryCwd(context, options) ||
     !sameEnvironment(options.env, context.gitEnvironment) ||
     ![undefined, false].includes(options.shell) ||
     ![undefined, "utf8"].includes(options.encoding) ||
+    !validProcessTreeOptions ||
     !validStdio ||
     !exactGitArguments(context, args)
   ) {

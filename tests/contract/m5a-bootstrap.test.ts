@@ -345,6 +345,18 @@ describe("M5A bootstrap", () => {
                 ? { ...context.gitEnvironment, M5A_UNTRUSTED: "1" }
                 : context.gitEnvironment,
               shell: false,
+              ...(mode === "bounded-options" ? {
+                detached: process.platform !== "win32",
+                windowsHide: true,
+              } : {}),
+              ...(mode === "detached" ? {
+                detached: process.platform === "win32",
+                windowsHide: true,
+              } : {}),
+              ...(mode === "windows-hide" ? {
+                detached: process.platform !== "win32",
+                windowsHide: false,
+              } : {}),
             };
             const result = spawnSync(context.gitExecutable, gitArgs, options);
             if (result.error !== undefined) throw result.error;
@@ -360,7 +372,15 @@ describe("M5A bootstrap", () => {
 
     const allowed = await execFileAsync(process.execPath, [entryPath, "allowed"]);
     expect(allowed.stdout.trim()).toMatch(/^[a-f0-9]{40}$/u);
-    for (const mode of ["arguments", "cwd", "environment"]) {
+    const bounded = await execFileAsync(process.execPath, [entryPath, "bounded-options"]);
+    expect(bounded.stdout.trim()).toMatch(/^[a-f0-9]{40}$/u);
+    for (const mode of [
+      "arguments",
+      "cwd",
+      "detached",
+      "environment",
+      "windows-hide",
+    ]) {
       await expect(execFileAsync(process.execPath, [entryPath, mode]))
         .rejects.toMatchObject({
           code: 1,
