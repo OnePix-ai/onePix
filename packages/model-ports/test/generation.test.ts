@@ -387,27 +387,72 @@ describe("provider-neutral generation contracts", () => {
     }
   });
 
-  it("keeps provider-neutral JSON values without credential or path syntax", () => {
+  it("rejects media and routing data hidden in direct-generation parameters", () => {
+    const unsafeParameters = [
+      { source: "http://provider.invalid/media.png" },
+      { source: "https://provider.invalid/media.png" },
+      { nested: { endpoint: "ws://provider.invalid/jobs/fixture" } },
+      { nested: { endpoint: "wss://provider.invalid/jobs/fixture" } },
+      { payload: ["data:image/png;base64,AAAA"] },
+      { source: "file:///private/render.mp4" },
+      { source: "/private/render.mp4" },
+      { source: "C:\\private\\render.mp4" },
+      { source: "./frames/input.png" },
+      { source: "../frames/input.png" },
+      { source: "frames\\input.png" },
+      { source: "frames/input.png" },
+      { source: taskId },
+      { task_id: taskId },
+      { model_id: selection.model_id },
+      { provider_ref: "provider:jobs/fixture" },
+      { output_route: "direct" },
+      { nested: resource() },
+    ] as const;
+
+    for (const parameters of unsafeParameters) {
+      expect(() => imageGenerationRequestSchema.parse({
+        ...validImageRequest,
+        parameters,
+      }), JSON.stringify(parameters)).toThrow();
+      expect(() => videoGenerationRequestSchema.parse({
+        ...validVideoRequest,
+        parameters,
+      }), JSON.stringify(parameters)).toThrow();
+    }
+  });
+
+  it("keeps scalar direct-media parameters provider-neutral", () => {
     expect(videoGenerationRequestSchema.parse({
       ...validVideoRequest,
       parameters: {
-        callback_http: "http://provider.invalid/jobs/fixture",
-        callback_https: "https://provider.invalid/jobs/fixture",
-        callback_ws: "ws://provider.invalid/jobs/fixture",
-        callback_wss: "wss://provider.invalid/jobs/fixture",
-        enabled: true,
-        guidance_scale: 7,
-        output_role: "relative/render.mp4",
+        duration: 4,
+        negative_prompt: "watermark, text",
+        output_format: "mp4",
+        quality: "high",
+        ratio: "16:9",
+        seed: 7,
+      },
+    }).parameters).toEqual({
+      duration: 4,
+      negative_prompt: "watermark, text",
+      output_format: "mp4",
+      quality: "high",
+      ratio: "16:9",
+      seed: 7,
+    });
+  });
+
+  it("keeps workflow parameter pass-through separate from direct media", () => {
+    expect(workflowSubmitRequestSchema.parse({
+      ...validWorkflowSubmitRequest,
+      parameters: {
+        callback: "https://provider.invalid/jobs/fixture",
+        output_path: "relative/render.mp4",
         provider_ref: "provider:jobs/fixture",
       },
     }).parameters).toEqual({
-      callback_http: "http://provider.invalid/jobs/fixture",
-      callback_https: "https://provider.invalid/jobs/fixture",
-      callback_ws: "ws://provider.invalid/jobs/fixture",
-      callback_wss: "wss://provider.invalid/jobs/fixture",
-      enabled: true,
-      guidance_scale: 7,
-      output_role: "relative/render.mp4",
+      callback: "https://provider.invalid/jobs/fixture",
+      output_path: "relative/render.mp4",
       provider_ref: "provider:jobs/fixture",
     });
   });

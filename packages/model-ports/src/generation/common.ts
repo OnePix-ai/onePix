@@ -30,6 +30,10 @@ const windowsAbsolutePathPattern =
 const uriShapePattern =
   /\b([a-z][a-z0-9+.-]*):\/\/[^\s,;|'"<>]*/giu;
 const urlShapePattern = /\b[a-z][a-z0-9+.-]*:\/\//iu;
+const directMediaUrlPattern = /\b(?:https?|wss?|data|file):(?:\/\/)?[^\s,;|'"<>]*/iu;
+const relativePathPattern =
+  /(^|[\s'"(=]|:)(?:\.\.?[\\/]|(?:[A-Za-z0-9][A-Za-z0-9._-]*[\\/])+[A-Za-z0-9][A-Za-z0-9._-]*)/u;
+const timestampedTaskIdPattern = /^[0-9]{8}_[0-9]{6}_[a-z0-9]+$/u;
 const secretKeySuffixes = [
   "authorization",
   "apikey",
@@ -52,6 +56,22 @@ function isCredentialKey(key: string): boolean {
     normalized === "bearer" ||
     normalized === "key" ||
     secretKeySuffixes.some((suffix) => normalized.endsWith(suffix))
+  );
+}
+
+function isDirectMediaParameterKey(key: string): boolean {
+  const segments = key
+    .replaceAll(/([a-z0-9])([A-Z])/g, "$1 $2")
+    .toLowerCase()
+    .split(/[^a-z0-9]+/u);
+  return segments.some((segment) =>
+    ["task", "model", "provider", "route", "url", "path", "resource"].includes(segment)
+  );
+}
+
+function isResourceShapedObject(value: object): boolean {
+  return ["digest", "id", "schema_version", "task_id"].every((key) =>
+    Object.prototype.hasOwnProperty.call(value, key)
   );
 }
 
@@ -140,6 +160,32 @@ function isStrictJsonValue(value: unknown): value is StrictJsonValue {
     );
 }
 
+function isDirectMediaParameterValue(value: unknown): value is StrictJsonValue {
+  if (value === null || typeof value === "boolean") return true;
+  if (typeof value === "number") return Number.isFinite(value);
+  if (typeof value === "string") {
+    return !isUnsafeContractString(value) &&
+      !directMediaUrlPattern.test(value) &&
+      !relativePathPattern.test(value) &&
+      !timestampedTaskIdPattern.test(value);
+  }
+  if (Array.isArray(value)) return value.every(isDirectMediaParameterValue);
+  if (typeof value !== "object") return false;
+  const prototype = Object.getPrototypeOf(value);
+  if (
+    (prototype !== Object.prototype && prototype !== null) ||
+    isResourceShapedObject(value)
+  ) {
+    return false;
+  }
+  return Object.entries(value).every(
+    ([key, nested]) =>
+      !isCredentialKey(key) &&
+      !isDirectMediaParameterKey(key) &&
+      isDirectMediaParameterValue(nested),
+  );
+}
+
 export const strictJsonValueSchema = z.custom<StrictJsonValue>(isStrictJsonValue, {
   message: "Expected strict JSON",
 });
@@ -152,6 +198,15 @@ export const strictJsonRecordSchema = z.custom<{ readonly [key: string]: StrictJ
   { message: "Expected a strict JSON record" },
 );
 export type StrictJsonRecord = z.infer<typeof strictJsonRecordSchema>;
+
+export const directMediaParametersSchema = z.custom<StrictJsonRecord>(
+  (value): value is StrictJsonRecord =>
+    value !== null &&
+    typeof value === "object" &&
+    !Array.isArray(value) &&
+    isDirectMediaParameterValue(value),
+  { message: "Expected provider-neutral direct media parameters" },
+);
 
 export const generationTaskIdSchema = taskIdSchema;
 export const generationArtifactRefSchema = artifactRefSchema;

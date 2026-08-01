@@ -3,12 +3,12 @@ import { z } from "zod";
 import {
   adapterIdentitySchema,
   correlationIdSchema,
+  directMediaParametersSchema,
   generationArtifactRefSchema,
   generationCapabilitySelectionSchema,
   generationDiagnosticSchema,
   generationResourceRefSchema,
   generationTaskIdSchema,
-  strictJsonRecordSchema,
 } from "./common.js";
 
 const maxPromptCharacters = 20_000;
@@ -34,7 +34,7 @@ export const imageGenerationRequestSchema = z.object({
   correlation_id: correlationIdSchema,
   height: dimensionSchema,
   inputs: z.array(imageGenerationInputSchema).max(16),
-  parameters: strictJsonRecordSchema,
+  parameters: directMediaParametersSchema,
   prompt: z.string().min(1).max(maxPromptCharacters),
   selection: generationCapabilitySelectionSchema,
   task_id: generationTaskIdSchema,
