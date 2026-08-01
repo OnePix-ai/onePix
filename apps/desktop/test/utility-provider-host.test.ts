@@ -77,6 +77,15 @@ function snapshot(revision: number, modelId = `fixture-text-${revision}`): Provi
 
 const SNAPSHOT_A = snapshot(1);
 const SNAPSHOT_B = snapshot(2);
+const INCOMPATIBLE_CREDENTIAL_SNAPSHOT = createProviderConfigSnapshot({
+  defaults: SNAPSHOT_A.defaults,
+  profiles: [{
+    ...SNAPSHOT_A.profiles[0]!,
+    credential_kind: "kling-access-secret",
+  }],
+  revision: 3,
+  schema_version: 3,
+});
 const INVALID_SNAPSHOT = {
   ...SNAPSHOT_B,
   snapshot_id: SNAPSHOT_A.snapshot_id,
@@ -281,5 +290,16 @@ describe("UtilityProviderHost", () => {
       message: "Provider operation failed",
     });
     expect(cancelled.http.requests).toHaveLength(0);
+  });
+
+  it("cannot activate or locally validate an OpenAI-compatible non-bearer profile", async () => {
+    const { host, http } = hostHarness();
+
+    await expect(host.applyStartupSnapshot(INCOMPATIBLE_CREDENTIAL_SNAPSHOT))
+      .rejects.toMatchObject({ code: "CONFIG_INVALID" });
+    await expect(host.testConnection(PROFILE_ID, new AbortController().signal))
+      .rejects.toMatchObject({ code: "CONFIG_INVALID" });
+    expect(host.currentSnapshotId()).toBeNull();
+    expect(http.requests).toHaveLength(0);
   });
 });

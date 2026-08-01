@@ -841,4 +841,22 @@ describe("registration and models probe", () => {
     expect(Object.keys(registration.connection)).toEqual(["mode"]);
     expect(http.requests).toHaveLength(0);
   });
+
+  it("rejects a non-bearer HTTPS profile before local validation", () => {
+    const clock = new ManualClock();
+    const http = new ScriptedHttp();
+
+    expect(() => createOpenAiCompatibleRegistration({
+      ...PROFILE,
+      credential_kind: "kling-access-secret",
+    }, {
+      clock,
+      concurrency: new ProviderConcurrencyRegistry(clock),
+      http,
+      snapshot_id: SNAPSHOT_ID,
+    })).toThrowError(new TypeError(
+      "OpenAI-compatible registration configuration is invalid",
+    ));
+    expect(http.requests).toHaveLength(0);
+  });
 });

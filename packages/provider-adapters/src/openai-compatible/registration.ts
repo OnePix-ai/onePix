@@ -86,6 +86,7 @@ function assertCompatibleProfile(profile: SafeProviderProfile): void {
     profile.adapter.id !== ADAPTER.id ||
     profile.adapter.version !== ADAPTER.version ||
     profile.endpoint.kind !== "https" ||
+    profile.credential_kind !== "bearer" ||
     profile.models.length === 0 ||
     profile.models.some((model) =>
       model.adapter.id !== ADAPTER.id ||

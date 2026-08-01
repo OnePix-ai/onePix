@@ -23,6 +23,7 @@ import type {
   CredentialResolverPort,
   ProviderConfigSnapshot,
   ProviderProfileId,
+  ProviderRegistryLease,
   SafeProviderProfile,
 } from "@onepix/model-ports";
 import {
@@ -35,6 +36,7 @@ import {
   comfyUiWorkflowBundleSchema,
   compiledRunningHubWorkflowSourceSchema,
   createProviderConfigSnapshot,
+  ImmutableProviderRegistrySnapshot,
   refreshRunningHubWorkflow,
   runningHubMappingDigest,
   runningHubWorkflowBundleSchema,
@@ -251,6 +253,29 @@ const materializer: WorkflowResultMaterializer = {
     throw new Error("Workflow execution is not part of registry preparation");
   },
 };
+
+function trackRegistryLeases(): {
+  readonly leases: ProviderRegistryLease[];
+  readonly releaseCalls: () => number;
+} {
+  const originalRetain = ImmutableProviderRegistrySnapshot.prototype.retain;
+  const leases: ProviderRegistryLease[] = [];
+  let releases = 0;
+  vi.spyOn(ImmutableProviderRegistrySnapshot.prototype, "retain")
+    .mockImplementation(function (this: ImmutableProviderRegistrySnapshot) {
+      const lease = originalRetain.call(this);
+      const tracked = Object.freeze({
+        ...lease,
+        release() {
+          releases += 1;
+          lease.release();
+        },
+      });
+      leases.push(tracked);
+      return tracked;
+    });
+  return { leases, releaseCalls: () => releases };
+}
 
 async function completeRunningHubFixtures(profile: SafeProviderProfile): Promise<{
   readonly catalog: UtilityWorkflowCatalog;
@@ -1013,6 +1038,7 @@ describe("Utility workflow provider composition", () => {
   });
 
   it("tests ComfyUI with exactly one bounded queue request and sanitizes failures", async () => {
+    const tracked = trackRegistryLeases();
     const bundle = comfyUiWorkflowBundleSchema.parse(JSON.parse(
       await readFile(
         join(resourcesRoot, "workflows", "compiled", "comfyui", "image-flux.json"),
@@ -1071,6 +1097,8 @@ describe("Utility workflow provider composition", () => {
         provider_id: "comfyui.local",
       });
     expect(queueCalls).toBe(1);
+    expect(tracked.leases).toHaveLength(1);
+    expect(tracked.releaseCalls()).toBe(1);
 
     failQueue = true;
     const failure = await host.testConnection(
@@ -1083,6 +1111,111 @@ describe("Utility workflow provider composition", () => {
     });
     expect(JSON.stringify(failure)).not.toMatch(/127\.0\.0\.1|private|queue response/u);
     expect(queueCalls).toBe(2);
+    expect(tracked.leases).toHaveLength(2);
+    expect(tracked.releaseCalls()).toBe(2);
+
+    const controller = new AbortController();
+    controller.abort();
+    await expect(host.testConnection(profileId, controller.signal))
+      .rejects.toMatchObject({ code: "CANCELLED" });
+    expect(queueCalls).toBe(2);
+    expect(tracked.leases).toHaveLength(3);
+    expect(tracked.releaseCalls()).toBe(3);
+    host.dispose();
+  });
+
+  it("retains the probed Registry across concurrent activation until the probe completes", async () => {
+    const tracked = trackRegistryLeases();
+    const profile = comfyProfile();
+    const bundle = comfyUiWorkflowBundleSchema.parse(JSON.parse(
+      await readFile(
+        join(resourcesRoot, "workflows", "compiled", "comfyui", "image-flux.json"),
+        "utf8",
+      ),
+    ));
+    let completeProbe = (): void => {
+      throw new Error("Probe completion is unavailable");
+    };
+    let markProbeStarted = (): void => {
+      throw new Error("Probe start is unavailable");
+    };
+    const probeStarted = new Promise<void>((resolve) => {
+      markProbeStarted = resolve;
+    });
+    const probeCompletion = new Promise<void>((resolve) => {
+      completeProbe = resolve;
+    });
+    const transport: ComfyUiTransportPort = {
+      ...inertTransport(),
+      async queue() {
+        markProbeStarted();
+        await probeCompletion;
+        return { pending_prompt_ids: [], running_prompt_ids: [] };
+      },
+    };
+    const preparedIds = [
+      "provider_prepared_01j00000000000000000000000",
+      "provider_prepared_01j00000000000000000000001",
+    ];
+    let preparedId = 0;
+    const host = new UtilityProviderHost({
+      clock: new Clock(),
+      credentialResolver,
+      ids: {
+        preparedProviderRegistryId: () => preparedIds[preparedId++]!,
+      },
+      workflows: {
+        bindings: new WorkflowTaskBindingStore(),
+        catalog: {
+          comfyUiBundles: [bundle],
+          entries: [{ availability: "ready", descriptor: bundle.descriptor }],
+          runningHubMappings: [],
+          runningHubSources: [],
+        },
+        clientId: () => "client_01j00000000000000000000000",
+        createComfyUiRuntime: () => ({
+          materializer: {
+            async materialize() {
+              throw new Error("Workflow execution is not part of connection testing");
+            },
+          },
+          transport,
+        }),
+        resources: {
+          async resolve() {
+            throw new Error("Workflow execution is not part of connection testing");
+          },
+        },
+        runningHubMaterializer: materializer,
+      },
+    });
+    await host.applyStartupSnapshot(snapshot(profile));
+
+    const pendingProbe = host.testConnection(profileId, new AbortController().signal);
+    await probeStarted;
+    expect(tracked.leases).toHaveLength(1);
+    expect(tracked.releaseCalls()).toBe(0);
+    const probedRegistry = tracked.leases[0]!;
+
+    await host.applyStartupSnapshot(snapshot(profile, 2));
+    expect(tracked.releaseCalls()).toBe(0);
+    expect(() => probedRegistry.resolveWorkflow({
+      model_id: "workflow-runtime",
+      provider_id: "comfyui.local",
+      workflow_id: "image-flux",
+    }, "image-flux")).not.toThrow();
+
+    completeProbe();
+    await expect(pendingProbe).resolves.toEqual({
+      model_id: "workflow-runtime",
+      provider_id: "comfyui.local",
+    });
+    expect(tracked.releaseCalls()).toBe(1);
+    expect(() => probedRegistry.resolveWorkflow({
+      model_id: "workflow-runtime",
+      provider_id: "comfyui.local",
+      workflow_id: "image-flux",
+    }, "image-flux")).toThrow("Provider registry is unavailable");
     host.dispose();
   });
 

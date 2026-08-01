@@ -644,13 +644,17 @@ function validateDirectMediaReadiness(
       }
     }
   }
-  const speechDeclared = descriptor.capabilities.includes("speech");
-  const speechModels = Object.values(models).some((model) => model.capabilities.includes("speech"));
-  if (
-    (registration.createSpeech !== undefined) !== speechDeclared ||
-    speechModels !== speechDeclared
-  ) {
-    throw invalidConfiguration();
+  for (const capability of ["text", "speech"] as const) {
+    const declared = descriptor.capabilities.includes(capability);
+    const capableModels = Object.values(models).some((model) =>
+      model.capabilities.includes(capability)
+    );
+    const factory = capability === "text"
+      ? registration.createText
+      : registration.createSpeech;
+    if ((factory !== undefined) !== declared || capableModels !== declared) {
+      throw invalidConfiguration();
+    }
   }
 }
 

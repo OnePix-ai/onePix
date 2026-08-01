@@ -124,6 +124,59 @@ describe("exact direct media parameters", () => {
       operation: { kind: "enum", values: ["override"] },
     })).toThrow();
   });
+
+  it.each([
+    "constructor",
+    "__proto__",
+    "prototype",
+    "transport",
+    "capability",
+    "adapter",
+  ])("rejects the reserved definition name %s", (name) => {
+    const definitions = JSON.parse(JSON.stringify({
+      [name]: { kind: "boolean" },
+    })) as Parameters<typeof createDirectMediaParameterValidator>[0];
+
+    expect(() => createDirectMediaParameterValidator(definitions)).toThrow();
+  });
+
+  it.each([
+    "constructor",
+    "__proto__",
+    "prototype",
+    "transport",
+    "capability",
+    "adapter",
+    "unknown",
+  ])("rejects the unknown supplied key %s instead of discarding it", (name) => {
+    const validator = createDirectMediaParameterValidator({
+      transport_strength: { kind: "number", maximum: 1, minimum: 0 },
+    });
+    const supplied = JSON.parse(JSON.stringify({
+      [name]: true,
+      transport_strength: 0.5,
+    })) as Record<string, unknown>;
+
+    expect(() => validator.parse(supplied)).toThrow();
+  });
+
+  it("preserves legitimate names adjacent to reserved control names", () => {
+    const validator = createDirectMediaParameterValidator({
+      adapter_strength: { kind: "number", maximum: 1, minimum: 0 },
+      capability_hint: { kind: "enum", values: ["image", "video"] },
+      transport_mode: { kind: "enum", values: ["quality", "speed"] },
+    });
+
+    expect(validator.parse({
+      adapter_strength: 0.75,
+      capability_hint: "image",
+      transport_mode: "quality",
+    })).toEqual({
+      adapter_strength: 0.75,
+      capability_hint: "image",
+      transport_mode: "quality",
+    });
+  });
 });
 
 describe("direct media model bindings", () => {

@@ -319,6 +319,28 @@ describe("ImmutableProviderRegistrySnapshot", () => {
     }));
   });
 
+  it("rejects non-default Text declarations without a Text factory", () => {
+    const configured = model({ model_id: "non-default-text" });
+    const { createText: _createText, ...withoutTextFactory } = registration(configured);
+
+    expect(() => build(snapshot([configured]), [withoutTextFactory])).toThrow();
+  });
+
+  it("rejects a Text factory when the registration does not declare Text", () => {
+    const configured = model({
+      capabilities: ["speech"],
+      model_id: "speech-only",
+    });
+    const speechRegistration = registration(configured, {
+      createSpeech: () => ({} as SpeechSynthesisPort),
+    });
+
+    expect(() => build(snapshot([configured]), [{
+      ...speechRegistration,
+      createText: () => ({} as TextGenerationPort),
+    }])).toThrow();
+  });
+
   it("returns typed capability failures for every non-Text registry resolver", () => {
     const registry = build(snapshot([model()]));
     const selection = { model_id: "model-a", provider_id: "provider-a" };

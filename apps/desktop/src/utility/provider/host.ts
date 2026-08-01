@@ -300,15 +300,20 @@ export class UtilityProviderHost implements ProviderUtilityControl {
   ): Promise<ProviderConnectionTestResult> {
     this.#assertAvailable();
     const active = this.#active;
-    const registration = active?.connectionTests.get(profileId);
-    const profile = active?.registry.snapshot.profiles.find(
-      ({ profile_id }) => profile_id === profileId,
-    );
-    const model = profile?.models[0];
-    if (registration === undefined || profile === undefined || model === undefined) {
+    if (active === undefined) {
       throw new UtilityProviderHostError("CONFIG_INVALID");
     }
+    let lease: ProviderRegistryLease | undefined;
     try {
+      lease = active.registry.retain();
+      const registration = active.connectionTests.get(profileId);
+      const profile = lease.snapshot.profiles.find(
+        ({ profile_id }) => profile_id === profileId,
+      );
+      const model = profile?.models[0];
+      if (registration === undefined || profile === undefined || model === undefined) {
+        throw new UtilityProviderHostError("CONFIG_INVALID");
+      }
       if (signal.aborted) throw new UtilityProviderHostError("CANCELLED");
       if (registration.mode === "remote-safe") {
         await registration.probe(signal);
@@ -319,6 +324,8 @@ export class UtilityProviderHost implements ProviderUtilityControl {
       });
     } catch (error) {
       throw normalizeHostError(error, "UPSTREAM_UNAVAILABLE");
+    } finally {
+      lease?.release();
     }
   }
 
