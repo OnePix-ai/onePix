@@ -100,6 +100,27 @@ Its result contains only provider/model/adapter identity, PASS/FAIL phase,
 token counts, and duration. It does not retain the prompt, output, key, or full
 provider response. A skipped or incomplete smoke is not trusted audit evidence.
 
+### M5B workflow provider candidate gate
+
+M5B is locally complete only for the exact clean, already committed candidate
+that passes this complete sequence in one controlled checkout:
+
+```bash
+pnpm check
+pnpm test:m5b
+pnpm --filter @onepix/desktop build
+pnpm package:current
+```
+
+`pnpm test:m5b` verifies the reviewed 29-workflow inventory, focused contracts,
+Electron settings flow, at least 85% workflow-provider line coverage and 80%
+branch coverage, and exactly 20 offline submit/collect/cancel/ambiguous-submit
+attempts with zero external provider connections. Its ignored evidence is bound
+to `test-results/m5b/<candidate>/local`; it is invalid for a dirty or different
+HEAD. `LOCAL_PASS` is local evidence only. Cross-platform GitHub Actions and
+trusted CI evidence remain deferred, and M5 remains incomplete until M5C-M5E
+also pass.
+
 ## Packaging
 
 Unsigned M1 desktop packages are built from the Electron output only. The current-host

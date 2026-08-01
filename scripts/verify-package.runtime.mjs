@@ -36,6 +36,7 @@ import {
   createM5AEvidenceStore,
   writeM5AEvidenceAtomic,
 } from "./m5a/evidence-store.mjs";
+import { assertNoM5BWorkflowPackageMaterial } from "./m5b/package-material.mjs";
 
 const REQUIRED_ASAR_ENTRIES = [
   "package.json",
@@ -725,6 +726,7 @@ export function assertNoProviderTestMaterial(path, bytes) {
   const source = Buffer.isBuffer(bytes)
     ? bytes.toString("utf8")
     : Buffer.from(bytes).toString("utf8");
+  assertNoM5BWorkflowPackageMaterial(normalizedPath, bytes);
   if (
     PROVIDER_TEST_CAPABILITY.test(normalizedPath) ||
     PROVIDER_TEST_CAPABILITY.test(source) ||

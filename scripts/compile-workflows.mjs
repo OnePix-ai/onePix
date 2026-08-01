@@ -99,6 +99,16 @@ async function check(files, compiledRoot) {
   }
 }
 
+export async function verifyCompiledWorkflows({ repositoryRoot: root }) {
+  const verifiedRepositoryRoot = await requireVerifiedDirectory(root, "Repository root");
+  const workflowsRoot = await resolveVerifiedDirectory(verifiedRepositoryRoot, "resources/workflows", "Workflow root");
+  const sourceRoot = await resolveVerifiedDirectory(workflowsRoot, "source", "Committed workflow source root");
+  const compiledRoot = await resolveVerifiedDirectory(workflowsRoot, "compiled", "Compiled workflow root");
+  const result = await build(workflowsRoot, sourceRoot);
+  await check(result.files, compiledRoot);
+  return result.catalog.entries;
+}
+
 async function write(files, compiledRoot, workflowsRoot) {
   const stagingRoot = join(workflowsRoot, `.compiled-build-${process.pid}`);
   const backupRoot = join(workflowsRoot, `.compiled-backup-${process.pid}`);

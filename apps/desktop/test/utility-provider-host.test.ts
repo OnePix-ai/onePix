@@ -225,9 +225,15 @@ describe("UtilityProviderHost", () => {
       });
     expect(http.requests).toHaveLength(1);
     expect(http.requests[0]).toMatchObject({
-      authorization: {
+      credential: {
         credential_ref: "credential_01j00000000000000000000000",
-        scheme: "bearer",
+        placements: [{ kind: "bearer" }],
+        purpose: {
+          authorization: "bearer",
+          kind: "provider-http",
+          profile_id: PROFILE_ID,
+          provider_id: "fixture-provider",
+        },
       },
       method: "GET",
       operation: "read",

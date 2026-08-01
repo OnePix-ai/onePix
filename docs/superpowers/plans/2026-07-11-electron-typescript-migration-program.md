@@ -283,6 +283,12 @@ Agent Trace 必须记录模型、Prompt 版本、Skill 版本、Tool 参数、�
 
 **Exit gate:** Adapter 行覆盖率 >= 85%、分支覆盖率 >= 80%；Fixture Server 错误矩阵全绿；RC 至少一个真实 Provider 完成鉴权、提交、轮询、下载和解码。
 
+**M5B local candidate rule:** M5B 仅在同一受控 checkout 中，干净且已提交的精确
+`HEAD` 依次通过 `pnpm check`、`pnpm test:m5b`、desktop build 和
+`pnpm package:current` 后 locally complete。M5B 证据只绑定该 commit，不代表 trusted
+GitHub CI；跨平台 GitHub Actions 继续延后。M5 整体仍未完成，直到 M5C-M5E 的门禁也
+全部通过。
+
 ### M6: Advanced Pipelines
 
 **Input:** M4 Pipeline 内核和 M5 Provider 能力。
