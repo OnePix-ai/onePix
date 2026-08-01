@@ -321,6 +321,7 @@ describe("M5A bootstrap", () => {
     await writeFile(probePath, `
       import { createRequire } from "node:module";
       import { realpathSync } from "node:fs";
+      import { delimiter } from "node:path";
 
       const require = createRequire(${JSON.stringify(join(process.cwd(), "package.json"))});
       const childProcess = require("node:child_process");
@@ -362,7 +363,74 @@ describe("M5A bootstrap", () => {
         phase,
         session: "m5a-package-probes",
       });
+      const pwdEnvironment = Object.freeze({
+        ...environment,
+        PATH: "./node_modules/.bin" + delimiter + context.repositoryRoot +
+          "/node_modules/.bin" + delimiter + environment.PATH,
+        PNPM_PACKAGE_NAME: "onepix",
+        npm_command: "exec",
+        pnpm_config_verify_deps_before_run: "false",
+      });
+      const pwdOptions = Object.freeze({
+        all: false,
+        buffer: [true, true, true, true],
+        cleanup: true,
+        cwd: context.repositoryRoot,
+        encoding: "utf8",
+        env: pwdEnvironment,
+        extendEnv: true,
+        forceKillAfterDelay: 5_000,
+        gracefulCancel: false,
+        ipc: false,
+        ipcInput: undefined,
+        killSignal: "SIGTERM",
+        lines: [false, false, false, false],
+        localDirectory: context.repositoryRoot,
+        maxBuffer: [100_000_000, 100_000_000, 100_000_000, 100_000_000],
+        node: false,
+        nodePath: context.nodeExecutable,
+        preferLocal: false,
+        reject: true,
+        serialization: "advanced",
+        shell: false,
+        stdio: ["inherit", "inherit", "inherit"],
+        stripFinalNewline: [true, true, true, true],
+        timeoutDuration: undefined,
+        verbose: ["none", "none", "none", "none"],
+        windowsHide: true,
+      });
       const cases = [
+        {
+          args: [],
+          command: "pwd",
+          options: pwdOptions,
+          phase: "package-build",
+          valid: true,
+        },
+        {
+          args: ["-A", "-o", "ppid,pid"],
+          command: "ps",
+          options: undefined,
+          phase: "package-build",
+          valid: true,
+        },
+        {
+          args: [],
+          command: "pwd",
+          options: { ...pwdOptions, forceKillAfterDelay: 1 },
+          phase: "package-build",
+          valid: false,
+        },
+        {
+          args: [],
+          command: "pwd",
+          options: {
+            ...pwdOptions,
+            env: { ...pwdEnvironment, DYLD_INSERT_LIBRARIES: "/tmp/poison" },
+          },
+          phase: "package-build",
+          valid: false,
+        },
         {
           args: [],
           command: "pwd",
@@ -373,14 +441,7 @@ describe("M5A bootstrap", () => {
             stdio: "inherit",
           },
           phase: "package-build",
-          valid: true,
-        },
-        {
-          args: ["-A", "-o", "ppid,pid"],
-          command: "ps",
-          options: undefined,
-          phase: "package-build",
-          valid: true,
+          valid: false,
         },
         {
           args: ["--version"],
@@ -399,7 +460,7 @@ describe("M5A bootstrap", () => {
         {
           args: [],
           command: "pwd",
-          options: { cwd: context.repositoryRoot },
+          options: pwdOptions,
           phase: "focused-tests",
           valid: false,
         },
@@ -435,6 +496,9 @@ describe("M5A bootstrap", () => {
       results: [
         { denied: false, externalDelta: 0, nativeDelta: 1, valid: true },
         { denied: false, externalDelta: 0, nativeDelta: 1, valid: true },
+        { denied: true, externalDelta: 1, nativeDelta: 0, valid: false },
+        { denied: true, externalDelta: 1, nativeDelta: 0, valid: false },
+        { denied: true, externalDelta: 1, nativeDelta: 0, valid: false },
         { denied: true, externalDelta: 1, nativeDelta: 0, valid: false },
         { denied: true, externalDelta: 1, nativeDelta: 0, valid: false },
         { denied: true, externalDelta: 1, nativeDelta: 0, valid: false },

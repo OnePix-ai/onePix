@@ -1018,6 +1018,118 @@ function authorizePackageManagerArguments(context, boundary, args, options) {
   ) denyChild(context, boundary, "<package manager arguments>");
 }
 
+const packagePwdOptionKeys = Object.freeze([
+  "all",
+  "buffer",
+  "cleanup",
+  "cwd",
+  "encoding",
+  "env",
+  "extendEnv",
+  "forceKillAfterDelay",
+  "gracefulCancel",
+  "ipc",
+  "ipcInput",
+  "killSignal",
+  "lines",
+  "localDirectory",
+  "maxBuffer",
+  "node",
+  "nodePath",
+  "preferLocal",
+  "reject",
+  "serialization",
+  "shell",
+  "stdio",
+  "stripFinalNewline",
+  "timeoutDuration",
+  "verbose",
+  "windowsHide",
+]);
+const packagePwdExtraOptionKeys = Object.freeze([
+  "all",
+  "buffer",
+  "cleanup",
+  "extendEnv",
+  "forceKillAfterDelay",
+  "gracefulCancel",
+  "ipc",
+  "ipcInput",
+  "lines",
+  "localDirectory",
+  "node",
+  "nodePath",
+  "preferLocal",
+  "reject",
+  "stripFinalNewline",
+  "timeoutDuration",
+  "verbose",
+]);
+const packagePwdArrayOptionKeys = new Set([
+  "buffer",
+  "lines",
+  "maxBuffer",
+  "stdio",
+  "stripFinalNewline",
+  "verbose",
+]);
+
+function exactPackagePwdEnvironment(context, environment) {
+  if (typeof context.environment.PATH !== "string") return false;
+  const prefix = [
+    `.${sep}node_modules${sep}.bin`,
+    join(context.repositoryRoot, "node_modules", ".bin"),
+  ].join(delimiter) + delimiter;
+  const path = context.environment.PATH.startsWith(prefix)
+    ? context.environment.PATH
+    : `${prefix}${context.environment.PATH}`;
+  return sameEnvironment(environment, {
+    ...context.environment,
+    PATH: path,
+    PNPM_PACKAGE_NAME: "onepix",
+    npm_command: "exec",
+    pnpm_config_verify_deps_before_run: "false",
+  });
+}
+
+function exactPackagePwdOptions(context, options) {
+  const ownKeys = options[childOptionOwnKeys];
+  return Array.isArray(ownKeys) &&
+    ownKeys.every((key) => typeof key === "string") &&
+    sameArguments([...ownKeys].sort(), packagePwdOptionKeys) &&
+    exactRepositoryCwd(context, options) &&
+    exactRepositoryCwd(context, { cwd: options.localDirectory }) &&
+    exactPackagePwdEnvironment(context, options.env) &&
+    options.all === false &&
+    sameArguments(options.buffer, [true, true, true, true]) &&
+    options.cleanup === true &&
+    options.encoding === "utf8" &&
+    options.extendEnv === true &&
+    options.forceKillAfterDelay === 5_000 &&
+    options.gracefulCancel === false &&
+    options.ipc === false &&
+    options.ipcInput === undefined &&
+    options.killSignal === "SIGTERM" &&
+    sameArguments(options.lines, [false, false, false, false]) &&
+    sameArguments(options.maxBuffer, [
+      100_000_000,
+      100_000_000,
+      100_000_000,
+      100_000_000,
+    ]) &&
+    options.node === false &&
+    options.nodePath === context.nodeExecutable &&
+    options.preferLocal === false &&
+    options.reject === true &&
+    options.serialization === "advanced" &&
+    options.shell === false &&
+    sameArguments(options.stdio, ["inherit", "inherit", "inherit"]) &&
+    sameArguments(options.stripFinalNewline, [true, true, true, true]) &&
+    options.timeoutDuration === undefined &&
+    sameArguments(options.verbose, ["none", "none", "none", "none"]) &&
+    options.windowsHide === true;
+}
+
 function authorizePackageProbeArguments(
   context,
   boundary,
@@ -1027,14 +1139,9 @@ function authorizePackageProbeArguments(
 ) {
   const role = context.packageProbeExecutables.get(executable);
   const optionKeys = Object.keys(options).sort();
-  const pwdOptions = new Set(["cwd", "env", "shell", "stdio"]);
   const validPwd = role === "pwd" &&
     args.length === 0 &&
-    optionKeys.every((key) => pwdOptions.has(key)) &&
-    exactRepositoryCwd(context, options) &&
-    sameEnvironment(options.env, context.environment) &&
-    options.shell === false &&
-    options.stdio === "inherit";
+    exactPackagePwdOptions(context, options);
   const validPs = role === "ps" &&
     sameArguments(args, ["-A", "-o", "ppid,pid"]) &&
     optionKeys.length === 0;
@@ -2040,8 +2147,9 @@ function snapshotChildOptions(context, boundary, source) {
   }
   const snapshot = {};
   try {
+    const ownKeys = Reflect.ownKeys(source);
     Object.defineProperty(snapshot, childOptionOwnKeys, {
-      value: Object.freeze(Reflect.ownKeys(source)),
+      value: Object.freeze(ownKeys),
     });
     for (const key of childOptionKeys) {
       const value = source[key];
@@ -2058,11 +2166,19 @@ function snapshotChildOptions(context, boundary, source) {
           value,
           "execArgv",
         );
-      } else if (key === "stdio" && Array.isArray(value)) {
-        snapshot.stdio = Object.freeze(Array.from(value));
+      } else if (packagePwdArrayOptionKeys.has(key) && Array.isArray(value)) {
+        snapshot[key] = Object.freeze(Array.from(value));
       } else {
         snapshot[key] = value;
       }
+    }
+    for (const key of packagePwdExtraOptionKeys) {
+      if (!ownKeys.includes(key)) continue;
+      const value = source[key];
+      if (value === undefined) continue;
+      snapshot[key] = packagePwdArrayOptionKeys.has(key) && Array.isArray(value)
+        ? Object.freeze(Array.from(value))
+        : value;
     }
   } catch {
     denyChild(context, boundary, "<invalid child options>");
