@@ -1,0 +1,18 @@
+{
+  "submit": {
+    "code": 0,
+    "data": {"task_id": "task-fixture"}
+  },
+  "poll": [
+    {"task_status": "submitted"},
+    {"task_status": "processing"},
+    {
+      "task_status": "succeed",
+      "task_result": {
+        "videos": [
+          {"url": "https://fixture.invalid/video.mp4?signature=fixture-signature"}
+        ]
+      }
+    }
+  ]
+}

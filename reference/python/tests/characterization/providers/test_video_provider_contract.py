@@ -1,11 +1,16 @@
 import json
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 import requests
 
 from pixelle_video.services.api_services import video_seedance
 from pixelle_video.services.api_services.video_seedance import SeedanceVideoClient
+from pixelle_video.services.api_services import video_dashscope, video_kling
+from pixelle_video.services.api_services.video_client import VideoClient
+from pixelle_video.services.api_services.video_dashscope import DashscopeVideoClient
+from pixelle_video.services.api_services.video_kling import KlingVideoClient
 
 from ..support.provider_trace import ProviderTraceCapture, provider_trace_entries
 from ..support.trace import TraceRecorder
@@ -462,3 +467,263 @@ def test_seedance_cancelled_is_repolled_then_times_out_not_immediately_cancelled
     ]
     assert [poll["sleep"] for poll in entry["polling"]] == [4, 4]
     assert entry["error"].startswith("TimeoutError:")
+
+
+def test_dashscope_video_routes_model_families_and_records_async_task_statuses(
+    monkeypatch, tmp_path
+):
+    fixture = load_fixture("dashscope-video-success.json")
+    recorder = TraceRecorder.for_root(tmp_path)
+    capture = ProviderTraceCapture(
+        recorder, capability="video", provider="dashscope", operation="generate_video"
+    )
+
+    class FakeVideoSynthesis:
+        @classmethod
+        def call(cls, **kwargs):
+            capture.request.setdefault("calls", []).append(kwargs)
+            return SimpleNamespace(status_code=200, code="OK", message="", output=fixture["submitted"])
+
+        @classmethod
+        def wait(cls, **kwargs):
+            capture.polling.append({"status": fixture["submitted"]["task_status"]})
+            capture.polling.append({"status": fixture["completed"]["task_status"]})
+            return SimpleNamespace(status_code=200, code="OK", message="", output=fixture["completed"])
+
+    class FakeDownload:
+        status_code = 200
+
+        @staticmethod
+        def iter_content(chunk_size):
+            yield b"video"
+
+    monkeypatch.setattr(video_dashscope, "VideoSynthesis", FakeVideoSynthesis)
+    monkeypatch.setattr(video_dashscope.requests, "get", lambda *args, **kwargs: FakeDownload())
+    monkeypatch.setattr(video_dashscope.os.path, "exists", lambda _: True)
+    client = DashscopeVideoClient(api_key="fixture-secret")
+    output = tmp_path / "video.mp4"
+    result = client.generate_video(
+        prompt="motion", image_path="data:image/png;base64,input", save_path=str(output),
+        model="wan2.7-i2v", duration=5, last_image_path="data:image/png;base64,last",
+        audio_path="data:audio/wav;base64,audio",
+    )
+    capture.succeed(result)
+
+    trace = provider_trace_entries(recorder)[0]
+    assert trace["request"]["calls"] == [{
+        "api_key": "$REDACTED", "model": "wan2.7-i2v", "prompt": "motion",
+        "media": [
+            {"type": "first_frame", "url": "$MEDIA"},
+            {"type": "last_frame", "url": "$MEDIA"},
+            {"type": "driving_audio", "url": "data:audio/wav;base64,audio"},
+        ], "duration": 5, "watermark": False,
+    }]
+    assert trace["polling"] == [{"status": "submitted"}, {"status": "succeeded"}]
+    assert trace["result"] == "https://fixture.invalid/video.mp4?$REDACTED"
+
+
+@pytest.mark.parametrize(
+    ("model", "kwargs", "expected"),
+    [
+        ("wan2.7-t2v", {}, {"prompt": "motion", "duration": 5, "watermark": False}),
+        (
+            "wan2.7-r2v",
+            {
+                "image_path": "data:image/png;base64,input",
+                "reference_image_paths": ["data:image/png;base64,reference"],
+                "reference_video_paths": ["data:video/mp4;base64,reference-video"],
+                "reference_audio_path": "data:audio/wav;base64,voice",
+            },
+            {
+                "media": [
+                    {"type": "reference_image", "url": "$MEDIA", "reference_voice": "data:audio/wav;base64,voice"},
+                    {"type": "reference_image", "url": "$MEDIA"},
+                    {"type": "reference_video", "url": "$MEDIA"},
+                ]
+            },
+        ),
+        (
+            "wan2.7-videoedit",
+            {
+                "first_clip_path": "data:video/mp4;base64,clip",
+                "reference_image_path": "data:image/png;base64,reference",
+            },
+            {"media": [{"type": "video", "url": "$MEDIA"}, {"type": "reference_image", "url": "$MEDIA"}]},
+        ),
+        (
+            "wan2.6-i2v",
+            {"image_path": "data:image/png;base64,input", "shot_type": "single"},
+            {"img_url": "$MEDIA", "shot_type": "single"},
+        ),
+    ],
+)
+def test_dashscope_video_model_families_build_exact_input_shapes(
+    monkeypatch, tmp_path, model, kwargs, expected
+):
+    recorder = TraceRecorder.for_root(tmp_path)
+    capture = ProviderTraceCapture(
+        recorder, capability="video", provider="dashscope", operation="submit"
+    )
+
+    class FakeVideoSynthesis:
+        @classmethod
+        def call(cls, **call_kwargs):
+            capture.request["sdk_call"] = call_kwargs
+            return SimpleNamespace(
+                status_code=200,
+                code="OK",
+                message="",
+                output={"video_url": "https://fixture.invalid/video.mp4"},
+            )
+
+    class FakeDownload:
+        status_code = 200
+
+        @staticmethod
+        def iter_content(chunk_size):
+            yield b"video"
+
+    monkeypatch.setattr(video_dashscope, "VideoSynthesis", FakeVideoSynthesis)
+    monkeypatch.setattr(video_dashscope.requests, "get", lambda *args, **kwargs: FakeDownload())
+    monkeypatch.setattr(video_dashscope.os.path, "exists", lambda _: True)
+    client = DashscopeVideoClient(api_key="fixture-secret")
+    call_kwargs = {
+        "prompt": "motion",
+        "image_path": None,
+        "save_path": str(tmp_path / "video.mp4"),
+        "model": model,
+        "duration": 5,
+        **kwargs,
+    }
+    result = client.generate_video(**call_kwargs)
+    capture.succeed(result)
+
+    request = provider_trace_entries(recorder)[0]["request"]["sdk_call"]
+    assert request["api_key"] == "$REDACTED"
+    assert request["model"] == model
+    assert request["prompt"] == "motion"
+    assert request["duration"] == 5
+    assert request["watermark"] is False
+    assert {key: request[key] for key in expected} == expected
+
+
+def test_kling_records_jwt_claims_image_request_and_polling_statuses(
+    monkeypatch, tmp_path
+):
+    fixture = load_fixture("kling-video-success.json")
+    recorder = TraceRecorder.for_root(tmp_path)
+    capture = ProviderTraceCapture(
+        recorder, capability="video", provider="kling", operation="submit"
+    )
+
+    class FakeResponse:
+        ok = True
+        status_code = 200
+        text = ""
+
+        @staticmethod
+        def json():
+            return fixture["submit"]
+
+    class FakeSession:
+        def post(self, url, **kwargs):
+            capture.request.update(
+                {"endpoint": url.split(".invalid")[-1], **kwargs["json"]}
+            )
+            return FakeResponse()
+
+    monkeypatch.setattr(video_kling, "_build_session", lambda max_retries=3: FakeSession())
+    monkeypatch.setattr(video_kling.time, "time", lambda: 1_720_000_000)
+    monkeypatch.setattr(video_kling.jwt, "encode", lambda payload, key, algorithm: capture.request.update({"jwt": payload}) or "fixture-jwt")
+    monkeypatch.setattr(KlingVideoClient, "_encode_image", staticmethod(lambda _: "data:image/png;base64,input"))
+    monkeypatch.setattr(video_kling.os.path, "exists", lambda _: True)
+    client = KlingVideoClient(access_key="fixture-access", secret_key="fixture-secret", base_url="https://fixture.invalid")
+    statuses = iter(fixture["poll"])
+    monkeypatch.setattr(video_kling.time, "sleep", lambda _: None)
+    monkeypatch.setattr(
+        client,
+        "_query_task",
+        lambda task_id, endpoint: capture.polling.append(
+            {"status": (status := next(statuses))["task_status"]}
+        ) or status,
+    )
+    monkeypatch.setattr(client, "_download_video", lambda url, path: None)
+    result = client.generate_video("camera move", "image.png", str(tmp_path / "video.mp4"), duration=1, sound="on")
+    capture.succeed(result)
+
+    trace = provider_trace_entries(recorder)[0]
+    assert trace["request"] == {
+        "endpoint": "/v1/videos/image2video", "model_name": "kling-v3", "mode": "pro",
+        "duration": "3", "sound": "on", "prompt": "camera move", "image": "$MEDIA",
+        "jwt": {"iss": "$REDACTED", "iat": 1720000000, "exp": 1720001800, "nbf": 1719999995},
+    }
+    assert trace["polling"] == [
+        {"status": "submitted"}, {"status": "processing"}, {"status": "succeed"},
+    ]
+    assert trace["result"] == "https://fixture.invalid/video.mp4?$REDACTED"
+
+
+@pytest.mark.parametrize(
+    ("model", "duration", "sound", "mode", "expected"),
+    [
+        ("kling-v2-6", "9", "on", "std", {"endpoint": "/v1/videos/text2video", "duration": "10", "mode": "pro", "sound": "on", "aspect_ratio": "9:16"}),
+        ("kling-v2-5-turbo", "9", "on", "std", {"endpoint": "/v1/videos/text2video", "duration": "10", "mode": "std", "aspect_ratio": "9:16"}),
+    ],
+)
+def test_kling_text_endpoint_clamps_duration_and_applies_model_sound_rules(
+    monkeypatch, tmp_path, model, duration, sound, mode, expected
+):
+    fixture = load_fixture("kling-video-success.json")
+    recorder = TraceRecorder.for_root(tmp_path)
+    capture = ProviderTraceCapture(
+        recorder, capability="video", provider="kling", operation="submit"
+    )
+
+    class FakeResponse:
+        ok = True
+        status_code = 200
+
+        @staticmethod
+        def json():
+            return fixture["submit"]
+
+    class FakeSession:
+        def post(self, url, **kwargs):
+            capture.request.update({"endpoint": url.split(".invalid")[-1], **kwargs["json"]})
+            return FakeResponse()
+
+    monkeypatch.setattr(video_kling, "_build_session", lambda max_retries=3: FakeSession())
+    monkeypatch.setattr(video_kling.jwt, "encode", lambda *args, **kwargs: "fixture-jwt")
+    client = KlingVideoClient(access_key="fixture-access", secret_key="fixture-secret", base_url="https://fixture.invalid")
+    task_id = client._submit_task(None, prompt="camera move", model_name=model, duration=duration, sound=sound, mode=mode, aspect_ratio="9:16")
+    capture.succeed(task_id)
+
+    request = provider_trace_entries(recorder)[0]["request"]
+    for key, value in expected.items():
+        assert request[key] == value
+    assert request["model_name"] == model
+    assert request["prompt"] == "camera move"
+
+
+@pytest.mark.parametrize(
+    ("model", "expected"),
+    [
+        ("kling-v3", "kling"),
+        ("doubao-seedance-2-0", "seedance"),
+        ("wan2.7-i2v", "dashscope"),
+    ],
+)
+def test_video_client_routes_models_to_exact_direct_media_client(monkeypatch, model, expected):
+    calls = []
+
+    class FakeProvider:
+        def generate_video(self, **kwargs):
+            calls.append(kwargs)
+            return "https://fixture.invalid/video.mp4"
+
+    client = VideoClient(dashscope_api_key="dash", kling_access_key="access", kling_secret_key="secret", ark_api_key="ark")
+    client._dashscope_client = FakeProvider()
+    client._kling_client = FakeProvider()
+    client._seedance_client = FakeProvider()
+    assert client.generate_video("route", None, "output.mp4", model=model) == "https://fixture.invalid/video.mp4"
+    assert calls
