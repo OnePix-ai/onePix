@@ -1,9 +1,19 @@
 import { createHash } from "node:crypto";
-import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { chmod, mkdir, mkdtemp, readFile, readdir, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
+
+const downloadLookup = vi.hoisted(() => vi.fn());
+
+vi.mock("node:dns/promises", async (importOriginal) => ({
+  ...await importOriginal<typeof import("node:dns/promises")>(),
+  lookup: downloadLookup,
+}));
+
+import { NodeDownloadHttpPort, type DownloadRequest } from "@onepix/media/node";
+import { FsArtifactStore } from "@onepix/persistence";
 
 import type {
   CredentialLease,
@@ -15,6 +25,7 @@ import type {
 import {
   generationArtifactRefSchema,
   generationResourceRefSchema,
+  ProviderOperationError,
 } from "@onepix/model-ports";
 import {
   WorkflowTaskBindingStore,
@@ -52,6 +63,8 @@ const taskId = "task_01j00000000000000000000000" as const;
 const otherTaskId = "task_01j00000000000000000000001" as const;
 
 afterEach(async () => {
+  vi.restoreAllMocks();
+  downloadLookup.mockReset();
   await Promise.all(roots.splice(0).map((root) =>
     rm(root, { force: true, recursive: true })
   ));
@@ -1187,6 +1200,198 @@ describe("Utility workflow provider composition", () => {
       },
     });
     expect(downloaderCreations).toBe(0);
+  });
+
+  it("maps a production downloader cross-origin redirect denial to safe OUTPUT_REJECTED", async () => {
+    const approvedUrl =
+      "https://rh-images.xiaoyaoyou.com/output.png?signature=approved-secret";
+    const redirectUrl =
+      "https://redirect.evil.example/output.png?signature=redirect-secret";
+    const redirectBody = "private redirect response body";
+    const publicAddress = "93.184.216.34";
+    const providerPaths: string[] = [];
+    const downloadRequests: DownloadRequest[] = [];
+    const mediaRoot = await mkdtemp(join(tmpdir(), "onepix-runninghub-media-"));
+    const tasksRoot = await mkdtemp(join(tmpdir(), "onepix-runninghub-artifacts-"));
+    roots.push(mediaRoot, tasksRoot);
+    await Promise.all([chmod(mediaRoot, 0o700), chmod(tasksRoot, 0o700)]);
+
+    downloadLookup.mockResolvedValue([{ address: publicAddress, family: 4 }]);
+    vi.spyOn(NodeDownloadHttpPort.prototype, "request").mockImplementation(
+      async (request) => {
+        downloadRequests.push(request);
+        if (request.hostname !== "rh-images.xiaoyaoyou.com") {
+          throw new Error("Cross-origin redirect target was fetched");
+        }
+        return {
+          body: (async function* () {
+            yield new TextEncoder().encode(redirectBody);
+          })(),
+          cancel: () => undefined,
+          connectedAddress: publicAddress,
+          connectedFamily: "IPv4",
+          rawHeaders: [["location", redirectUrl]],
+          status: 302,
+        };
+      },
+    );
+
+    const profile = runningHubProfile();
+    const fixture = await runningHubFixture("image-flux", profile);
+    const artifactStore = new FsArtifactStore(tasksRoot, {
+      now: () => new Date("2026-08-01T00:00:00.000Z"),
+    });
+    const {
+      createRunningHubWorkflowResultMaterializer,
+      createVerifiedProviderOutputDownloaderFactory,
+    } = await import("../src/utility/provider/workflow-resources.js");
+    const runningHubMaterializer = createRunningHubWorkflowResultMaterializer({
+      createDownloader: createVerifiedProviderOutputDownloaderFactory({
+        artifactStore,
+        resolveRuntime: async () => {
+          throw new Error("Redirect rejection must not resolve FFmpeg");
+        },
+        timeoutMs: 1_000,
+        utilityRoot: mediaRoot,
+      }),
+      ids: {
+        nextArtifactId: () => "art_01j00000000000000000000001",
+        nextCorrelationId: () => "correlation_01j00000000000000000000002",
+      },
+    });
+    const executionCredentialResolver: CredentialResolverPort = {
+      async resolve() {
+        return {
+          async use(consumer) {
+            const secret = new TextEncoder().encode("fixture-secret");
+            try {
+              return await consumer(secret);
+            } finally {
+              secret.fill(0);
+            }
+          },
+        };
+      },
+    };
+    const providerExecutor = async (url: string | URL) => {
+      const path = new URL(String(url)).pathname;
+      providerPaths.push(path);
+      let body: unknown;
+      if (path === "/task/openapi/create") {
+        body = { code: 0, data: { taskId: "123456789" }, msg: "success" };
+      } else if (path === "/task/openapi/outputs") {
+        body = {
+          code: 0,
+          data: [{ fileType: "png", fileUrl: approvedUrl }],
+          msg: "success",
+        };
+      } else {
+        throw new Error("Unexpected RunningHub request");
+      }
+      return {
+        body: (async function* () {
+          yield new TextEncoder().encode(JSON.stringify(body));
+        })(),
+        headers: {},
+        statusCode: 200,
+      } as never;
+    };
+    const host = new UtilityProviderHost({
+      clock: new Clock(),
+      createHttpTransport: () => new ProviderHttpTransport(
+        withProviderHttpTransportRequestExecutor({
+          credentialResolver: executionCredentialResolver,
+          endpointPolicy: new ProviderEndpointPolicy({
+            lookup: async () => [{ address: publicAddress, family: 4 }],
+          }),
+        }, providerExecutor as never),
+      ),
+      credentialResolver: executionCredentialResolver,
+      ids: {
+        preparedProviderRegistryId: () =>
+          "provider_prepared_01j00000000000000000000000",
+      },
+      workflows: {
+        bindings: new WorkflowTaskBindingStore(),
+        catalog: {
+          comfyUiBundles: [],
+          entries: [{ availability: "ready", descriptor: fixture.mapping.descriptor }],
+          runningHubMappings: [fixture.mapping],
+          runningHubSources: [fixture.source],
+        },
+        clientId: () => "client_01j00000000000000000000000",
+        createComfyUiRuntime() {
+          throw new Error("ComfyUI runtime must not be created for RunningHub");
+        },
+        resources: {
+          async resolve() {
+            throw new Error("RunningHub fixture has no resource input");
+          },
+        },
+        runningHubMaterializer,
+      },
+    });
+    await host.applyStartupSnapshot(snapshot(profile));
+    const retained = host.retainCurrent();
+    const selection = {
+      model_id: "workflow-runtime",
+      provider_id: "runninghub",
+      workflow_id: "image-flux",
+    } as const;
+    const workflow = retained.resolveWorkflow(selection, "image-flux");
+    const parameters = Object.fromEntries(fixture.mapping.inputs
+      .filter(({ source }) => source === "parameter")
+      .map(({ parameter }) => [parameter, parameter === "seed" ? 42 : "fixture"]));
+    const submission = await workflow.submit({
+      artifacts: [],
+      correlation_id: "correlation_01j00000000000000000000000",
+      parameters,
+      resources: [],
+      selection,
+      task_id: taskId,
+    }, new AbortController().signal);
+
+    const failure = await workflow.collect({
+      correlation_id: "correlation_01j00000000000000000000001",
+      external_task_ref: submission.external_task_ref,
+      task_id: taskId,
+    }, new AbortController().signal).catch((error: unknown) => error);
+
+    expect(failure).toBeInstanceOf(ProviderOperationError);
+    expect(failure).toMatchObject({
+      failure: {
+        code: "OUTPUT_REJECTED",
+        correlation_id: "correlation_01j00000000000000000000001",
+        detail: "RunningHub workflow operation failed",
+        phase: "download",
+        provider_id: "runninghub",
+        retryable: false,
+      },
+    });
+    expect(providerPaths.filter((path) => path === "/task/openapi/create"))
+      .toHaveLength(1);
+    expect(providerPaths.filter((path) => path === "/task/openapi/outputs"))
+      .toHaveLength(1);
+    expect(downloadRequests).toHaveLength(1);
+    expect(downloadRequests[0]).toMatchObject({
+      hostname: "rh-images.xiaoyaoyou.com",
+      requestTarget: "/output.png?signature=approved-secret",
+    });
+    expect(await artifactStore.list(taskId)).toEqual([]);
+    expect(await readdir(tasksRoot)).toEqual([]);
+    expect(await readdir(mediaRoot)).toEqual([]);
+    const diagnostics = JSON.stringify((failure as ProviderOperationError).failure);
+    for (const sensitive of [
+      "rh-images.xiaoyaoyou.com",
+      "approved-secret",
+      "redirect.evil.example",
+      "redirect-secret",
+      redirectBody,
+    ]) {
+      expect(diagnostics).not.toContain(sensitive);
+    }
+    retained.release();
+    host.dispose();
   });
 
   it("builds ComfyUI registrations by adapter identity and keeps an active task lease after activation", async () => {

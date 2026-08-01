@@ -14,6 +14,7 @@ import {
   type IntendedArtifact,
 } from "@onepix/media";
 import {
+  DownloadExecutionError,
   FfmpegProbeAdapter,
   MediaProcessSupervisor,
   NodeDownloadHttpPort,
@@ -193,16 +194,35 @@ export function createRunningHubWorkflowResultMaterializer(
         task_id: taskId,
       });
       const downloader = options.createDownloader({ correlationId, signal, taskId });
-      const artifact = generationArtifactRefSchema.parse(await downloader.materializeOutput({
-        expectedMime: input.content_type,
-        mediaKind: input.kind,
-        output,
-        source: input.url,
-      }));
+      let artifactValue: Awaited<ReturnType<RunningHubProviderOutputDownloader["materializeOutput"]>>;
+      try {
+        artifactValue = await downloader.materializeOutput({
+          expectedMime: input.content_type,
+          mediaKind: input.kind,
+          output,
+          source: input.url,
+        });
+      } catch (error) {
+        if (isRunningHubOutputPolicyDenial(error, correlationId)) {
+          throw runningHubOutputRejected(correlationId);
+        }
+        throw error;
+      }
+      const artifact = generationArtifactRefSchema.parse(artifactValue);
       assertArtifactMatchesOutput(artifact, output);
       return artifact;
     },
   });
+}
+
+function isRunningHubOutputPolicyDenial(
+  error: unknown,
+  correlationId: string,
+): boolean {
+  return error instanceof DownloadExecutionError &&
+    error.diagnostic.code === "DOWNLOAD_POLICY_DENIED" &&
+    error.diagnostic.correlation_id === correlationId &&
+    error.diagnostic.stage === "download";
 }
 
 function runningHubOutputRejected(correlationId: string): ProviderOperationError {
