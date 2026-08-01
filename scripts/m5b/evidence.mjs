@@ -281,7 +281,7 @@ export function parseM5BPhaseRecord(value) {
     value.index > M5B_GATE_PHASES.length ||
     value.name !== M5B_GATE_PHASES[value.index - 1] ||
     value.kind !== "phase" ||
-    value.external_connections !== 0 ||
+    value.external_connections !== (value.name === "check" ? null : 0) ||
     value.output_path !== `phase-${String(value.index).padStart(2, "0")}.log` ||
     !sha256Pattern.test(value.output_sha256) ||
     value.details === null ||

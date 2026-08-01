@@ -121,7 +121,10 @@ branch coverage, and exactly 20 offline submit/collect/cancel/ambiguous-submit
 attempts with zero external provider connections. The consolidated gate resets
 and binds its ignored evidence to `test-results/m5b/<candidate>/local`, the
 generation claim, and the exact safe snapshot; stale, extra, symlinked, dirty,
-or different-HEAD evidence is invalid. `LOCAL_PASS` is local evidence only and
+or different-HEAD evidence is invalid. The bounded full-regression phase is
+recorded without a network-count claim because it includes contracts that
+exercise child-process and network-guard behavior; the guarded M5B phases carry
+the zero-external-connection evidence. `LOCAL_PASS` is local evidence only and
 is written only after package verification and native smoke. Cross-platform GitHub Actions and
 trusted CI evidence remain deferred, and M5 remains incomplete until M5C-M5E
 also pass.

@@ -6,6 +6,7 @@ import {
   captureM5BRunnerSnapshot,
   createM5BRunnerContext,
   requireCleanM5BSnapshot,
+  runM5BBoundedNodeCli,
   runM5BNodeCli,
 } from "./m5b/runner.mjs";
 import { runM5BCoverage } from "./run-m5b-coverage.runtime.mjs";
@@ -162,11 +163,12 @@ function childOutput(run) {
 }
 
 function combineRuns(runs) {
+  const measured = runs.every(({ externalConnections }) =>
+    Number.isSafeInteger(externalConnections));
   return {
-    externalConnections: runs.reduce(
-      (total, run) => total + run.externalConnections,
-      0,
-    ),
+    externalConnections: measured
+      ? runs.reduce((total, run) => total + run.externalConnections, 0)
+      : null,
     output: Buffer.concat(runs.map(childOutput)),
   };
 }
@@ -200,14 +202,15 @@ async function defaultRunM5BPhase(phase, session, dependencies) {
   const { context } = session;
   const timeoutMs = M5B_PHASE_DEADLINE_MS[phase];
   if (phase === "check") {
-    const typecheck = await runM5BNodeCli(context, "typescript", "tsc", [
+    const runLocalNodeCli = dependencies.runLocalNodeCli ?? runM5BBoundedNodeCli;
+    const typecheck = await runLocalNodeCli(context, "typescript", "tsc", [
       "-p",
       "tsconfig.json",
       "--noEmit",
       "--pretty",
       "false",
     ], { ...dependencies, phase: "check-typecheck", timeoutMs });
-    const tests = await runM5BNodeCli(context, "vitest", "vitest", ["run"], {
+    const tests = await runLocalNodeCli(context, "vitest", "vitest", ["run"], {
       ...dependencies,
       phase: "check-tests",
       timeoutMs,
@@ -372,8 +375,9 @@ export async function runM5BGate(dependencies = {}) {
         localRoot,
         store,
       }, dependencies);
+      const expectedExternalConnections = phase === "check" ? null : 0;
       if (
-        outcome?.externalConnections !== 0 ||
+        outcome?.externalConnections !== expectedExternalConnections ||
         !Buffer.isBuffer(outcome?.output)
       ) throw new Error(`M5B gate phase is invalid: ${phase}`);
       const phaseCompletedAt = now().toISOString();
@@ -384,7 +388,7 @@ export async function runM5BGate(dependencies = {}) {
         ...identity,
         completed_at: phaseCompletedAt,
         details: phaseEvidenceDetails(phase, outcome.details),
-        external_connections: 0,
+        external_connections: expectedExternalConnections,
         index: index + 1,
         kind: "phase",
         name: phase,

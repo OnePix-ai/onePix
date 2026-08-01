@@ -9,7 +9,7 @@ import { afterEach, describe, expect, it } from "vitest";
 import { canonicalJson } from "../../scripts/m5a/evidence-schema.mjs";
 
 // @ts-ignore Executable evidence policy intentionally has no declaration file.
-import { createM5BCoverageRecord, createM5BGenerationRecord, createM5BRepeatRecord, parseM5BAttemptRecord, parseM5BCoverageRecord, parseM5BRepeatRecord } from "../../scripts/m5b/evidence.mjs";
+import { createM5BCoverageRecord, createM5BGenerationRecord, createM5BRepeatRecord, parseM5BAttemptRecord, parseM5BCoverageRecord, parseM5BPhaseRecord, parseM5BRepeatRecord } from "../../scripts/m5b/evidence.mjs";
 // @ts-ignore Executable audit runtime intentionally has no declaration file.
 import { auditM5B, scanM5BProductionSources, validateM5BLocalEvidence } from "../../scripts/m5b-audit.runtime.mjs";
 // @ts-ignore Executable runner intentionally has no declaration file.
@@ -19,7 +19,7 @@ import * as m5bTestsModule from "../../scripts/run-m5b-tests.runtime.mjs";
 // @ts-expect-error Executable runner intentionally has no declaration file.
 import { M5B_REPEAT_TEST_NAMES, runM5BRepeat } from "../../scripts/run-m5b-repeat.runtime.mjs";
 // @ts-ignore Executable runner intentionally has no declaration file.
-import { runM5BNodeCli } from "../../scripts/m5b/runner.mjs";
+import { runM5BBoundedNodeCli, runM5BNodeCli } from "../../scripts/m5b/runner.mjs";
 import {
   M5B_COVERAGE_INCLUDE,
   M5B_COVERAGE_TESTS,
@@ -133,7 +133,7 @@ function gatePhaseOutcome(phase: string) {
         : phase === "workflow-checks"
           ? { catalogEntries: 29, sourceEntries: 29 }
           : {},
-    externalConnections: 0,
+    externalConnections: phase === "check" ? null : 0,
     output: Buffer.from(`${phase}:PASS\n`),
   };
 }
@@ -145,6 +145,37 @@ async function writeEvidence(root: string, name: string, value: unknown) {
 }
 
 describe("M5B local evidence", () => {
+  it("records the full regression honestly without claiming network evidence", () => {
+    const phase = {
+      candidate,
+      completed_at: "2026-08-01T00:00:01.000Z",
+      details: {},
+      external_connections: null,
+      generation_id: evidenceGenerationId,
+      index: 1,
+      kind: "phase",
+      name: "check",
+      output_path: "phase-01.log",
+      output_sha256: "d".repeat(64),
+      safe_snapshot_id: snapshot.safeSnapshotId,
+      safe_snapshot_sha256: snapshot.safeSnapshotSha256,
+      schema_version: 2,
+      started_at: "2026-08-01T00:00:00.000Z",
+      status: "PASS",
+      trust_scope: "local-controlled-checkout-v1",
+    };
+    expect(parseM5BPhaseRecord(phase)).toMatchObject({
+      external_connections: null,
+      name: "check",
+    });
+    expect(() => parseM5BPhaseRecord({
+      ...phase,
+      index: 3,
+      name: "focused-tests",
+      output_path: "phase-03.log",
+    })).toThrow(/phase|network|evidence/iu);
+  });
+
   it("exact-parses candidate-bound coverage and exactly 20 repeat attempts", () => {
     expect(parseM5BCoverageRecord(coverage())).toMatchObject({ candidate, status: "PASS" });
     expect(parseM5BRepeatRecord(repeat()).attempts).toHaveLength(20);
@@ -409,6 +440,40 @@ describe("M5B local gate runners", () => {
       },
     });
     expect(observedEnvironment).toBe(environment);
+  });
+
+  it("runs the full regression with a bounded child and no network claim", async () => {
+    const environment = Object.freeze({ PATH: "/captured/toolchain" });
+    let observedOptions: Record<string, unknown> | undefined;
+    const result = await runM5BBoundedNodeCli({
+      environment,
+      nodeExecutable: process.execPath,
+      repositoryRoot: process.cwd(),
+    }, "vitest", "vitest", ["run"], {
+      nodeCliInvocation: () => ({
+        args: ["/locked/vitest.mjs", "run"],
+        executable: process.execPath,
+      }),
+      runBoundedProcess: async (
+        _executable: string,
+        _args: readonly string[],
+        options: Record<string, unknown>,
+      ) => {
+        observedOptions = options;
+        return {
+          code: 0,
+          signal: null,
+          stderr: Buffer.alloc(0),
+          stdout: Buffer.from("passed\n"),
+        };
+      },
+    });
+    expect(observedOptions).toMatchObject({
+      cwd: process.cwd(),
+      env: environment,
+      timeoutMs: 300_000,
+    });
+    expect(result).toMatchObject({ networkEvidence: "NOT_MEASURED" });
   });
 
   it("covers only the workflow provider implementation at the required thresholds", () => {

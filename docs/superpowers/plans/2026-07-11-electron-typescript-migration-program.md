@@ -288,6 +288,8 @@ Agent Trace 必须记录模型、Prompt 版本、Skill 版本、Tool 参数、�
 generation claim 编排并保留 `pnpm check`、`pnpm test:m5b`、desktop build 和
 `pnpm package:current` 四层语义；单独运行 component 或 `pnpm m5b:audit` 不得把
 pre-package 证据提升为 `LOCAL_PASS`。M5B 证据绑定 commit、safe snapshot 和 generation，
+全量回归阶段因包含子进程与网络守卫自身的 contract，仅记录 bounded/candidate-bound
+结果而不宣称网络计数；受守卫的 M5B 阶段提供零外网证据。
 只有 package verification/native smoke 完成后才写入 `LOCAL_PASS`。这不代表 trusted
 GitHub CI；跨平台 GitHub Actions 继续延后。M5 整体仍未完成，直到 M5C-M5E 的门禁也
 全部通过。

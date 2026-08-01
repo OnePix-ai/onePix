@@ -44,27 +44,58 @@ export function requireCleanM5BSnapshot(snapshot, expected) {
   return snapshot;
 }
 
-export async function runM5BNodeCli(context, packageName, binName, args, options = {}) {
-  const invocation = options.nodeCliInvocation?.(packageName, binName, args, context) ??
+function resolveM5BNodeCli(context, packageName, binName, args, options) {
+  return options.nodeCliInvocation?.(packageName, binName, args, context) ??
     resolveNodeCliInvocation(packageName, binName, args, {
       ...options,
       execPath: context.nodeExecutable,
       repositoryRoot: context.repositoryRoot,
     });
+}
+
+function boundedM5BOptions(context, options, environment) {
+  return {
+    cwd: options.cwd ?? context.repositoryRoot,
+    env: environment,
+    maxStderrBytes: 32 * 1024 * 1024,
+    maxStdoutBytes: 64 * 1024 * 1024,
+    maxTotalBytes: 64 * 1024 * 1024,
+    timeoutMs: options.timeoutMs ?? defaultPhaseDeadlineMs,
+    onChunk(kind, chunk) {
+      (kind === "stderr" ? process.stderr : process.stdout).write(chunk);
+    },
+  };
+}
+
+export async function runM5BBoundedNodeCli(
+  context,
+  packageName,
+  binName,
+  args,
+  options = {},
+) {
+  const invocation = resolveM5BNodeCli(context, packageName, binName, args, options);
+  const result = await (options.runBoundedProcess ?? runM5ABoundedProcess)(
+    invocation.executable,
+    invocation.args,
+    boundedM5BOptions(context, options, context.environment),
+  );
+  if (result.code !== 0 || result.signal !== null) {
+    throw new Error(`M5B ${options.phase ?? "child"} failed with exit ${result.code ?? result.signal}`);
+  }
+  return Object.freeze({ networkEvidence: "NOT_MEASURED", result });
+}
+
+export async function runM5BNodeCli(context, packageName, binName, args, options = {}) {
+  const invocation = resolveM5BNodeCli(context, packageName, binName, args, options);
   const { audit, value: result } = await (
     options.runWithNetworkAudit ?? runWithM5ANetworkAudit
   )(
-    (environment) => (options.runBoundedProcess ?? runM5ABoundedProcess)(invocation.executable, invocation.args, {
-      cwd: options.cwd ?? context.repositoryRoot,
-      env: environment,
-      maxStderrBytes: 32 * 1024 * 1024,
-      maxStdoutBytes: 64 * 1024 * 1024,
-      maxTotalBytes: 64 * 1024 * 1024,
-      timeoutMs: options.timeoutMs ?? defaultPhaseDeadlineMs,
-      onChunk(kind, chunk) {
-        (kind === "stderr" ? process.stderr : process.stdout).write(chunk);
-      },
-    }),
+    (environment) => (options.runBoundedProcess ?? runM5ABoundedProcess)(
+      invocation.executable,
+      invocation.args,
+      boundedM5BOptions(context, options, environment),
+    ),
     {
       allowedNodeEntrypoints: [invocation.args[0]],
       env: context.environment,
