@@ -70,6 +70,50 @@ export const M5B_PHASE_DEADLINE_MS = Object.freeze({
   "workflow-checks": 60_000,
 });
 
+function createM5BPhaseBudget(phase, dependencies) {
+  const clock = dependencies.phaseClock ?? Date.now;
+  const durationMs = M5B_PHASE_DEADLINE_MS[phase];
+  const startedAt = clock();
+  if (
+    !Number.isSafeInteger(durationMs) ||
+    durationMs < 1 ||
+    !Number.isFinite(startedAt)
+  ) throw new TypeError(`M5B ${phase} phase deadline is invalid`);
+  const deadlineAt = startedAt + durationMs;
+  const deadlineError = () =>
+    new Error(`M5B ${phase} phase deadline exceeded`);
+  const remaining = () => {
+    const value = Math.ceil(deadlineAt - clock());
+    if (!Number.isSafeInteger(value) || value < 1) throw deadlineError();
+    return value;
+  };
+  const run = (operation) => new Promise((resolveRun, rejectRun) => {
+    let settled = false;
+    const timer = setTimeout(() => {
+      if (settled) return;
+      settled = true;
+      rejectRun(deadlineError());
+    }, remaining());
+    Promise.resolve()
+      .then(operation)
+      .then(
+        (value) => {
+          if (settled) return;
+          settled = true;
+          clearTimeout(timer);
+          resolveRun(value);
+        },
+        (error) => {
+          if (settled) return;
+          settled = true;
+          clearTimeout(timer);
+          rejectRun(error);
+        },
+      );
+  });
+  return Object.freeze({ remaining, run });
+}
+
 export async function verifyM5BWorkflowArtifacts(repositoryRoot) {
   await import("./register-typescript-relative-loader.mjs");
   const [{ verifyCommittedImport }, { verifyCompiledWorkflows }] = await Promise.all([
@@ -211,9 +255,8 @@ function packageBootstrapPolicy(context, args) {
   );
 }
 
-async function defaultRunM5BPhase(phase, session, dependencies) {
+async function defaultRunM5BPhase(phase, session, dependencies, budget) {
   const { context } = session;
-  const timeoutMs = M5B_PHASE_DEADLINE_MS[phase];
   if (phase === "check") {
     const runLocalNodeCli = dependencies.runLocalNodeCli ?? runM5BBoundedNodeCli;
     const typecheck = await runLocalNodeCli(context, "typescript", "tsc", [
@@ -222,16 +265,18 @@ async function defaultRunM5BPhase(phase, session, dependencies) {
       "--noEmit",
       "--pretty",
       "false",
-    ], { ...dependencies, phase: "check-typecheck", timeoutMs });
+    ], { ...dependencies, phase: "check-typecheck", timeoutMs: budget.remaining() });
     const tests = await runLocalNodeCli(context, "vitest", "vitest", ["run"], {
       ...dependencies,
       phase: "check-tests",
-      timeoutMs,
+      timeoutMs: budget.remaining(),
     });
     return { ...combineRuns([typecheck, tests]), details: {} };
   }
   if (phase === "workflow-checks") {
-    const details = await verifyM5BWorkflowArtifacts(context.repositoryRoot);
+    const details = await (
+      dependencies.verifyWorkflowArtifacts ?? verifyM5BWorkflowArtifacts
+    )(context.repositoryRoot);
     return {
       details,
       externalConnections: 0,
@@ -242,7 +287,7 @@ async function defaultRunM5BPhase(phase, session, dependencies) {
     const run = await runM5BNodeCli(context, "vitest", "vitest", [
       "run",
       ...M5B_TESTS,
-    ], { ...dependencies, phase, timeoutMs });
+    ], { ...dependencies, phase, timeoutMs: budget.remaining() });
     return { ...combineRuns([run]), details: {} };
   }
   if (phase === "coverage") {
@@ -250,7 +295,7 @@ async function defaultRunM5BPhase(phase, session, dependencies) {
       "run",
       "--config",
       "vitest.m5b-coverage.config.ts",
-    ], { ...dependencies, phase, timeoutMs });
+    ], { ...dependencies, phase, timeoutMs: budget.remaining() });
     const summary = JSON.parse(await readFile(
       join(context.repositoryRoot, "coverage", "m5b", "coverage-summary.json"),
       "utf8",
@@ -266,9 +311,11 @@ async function defaultRunM5BPhase(phase, session, dependencies) {
   if (phase === "repeat") {
     const attempts = [];
     for (let attempt = 1; attempt <= 20; attempt += 1) {
-      attempts.push(await runM5BRepeatAttempt(attempt, context, {
+      attempts.push(await (
+        dependencies.runRepeatAttempt ?? runM5BRepeatAttempt
+      )(attempt, context, {
         ...dependencies,
-        timeoutMs,
+        timeoutMs: budget.remaining(),
       }));
     }
     return {
@@ -292,7 +339,7 @@ async function defaultRunM5BPhase(phase, session, dependencies) {
       "@playwright/test",
       "playwright",
       ["test", "tests/e2e/provider-settings.electron.spec.ts"],
-      { ...dependencies, phase, timeoutMs },
+      { ...dependencies, phase, timeoutMs: budget.remaining() },
     );
     return { ...combineRuns([run]), details: {} };
   }
@@ -303,7 +350,7 @@ async function defaultRunM5BPhase(phase, session, dependencies) {
       ...dependencies,
       cwd: join(context.repositoryRoot, "apps", "desktop"),
       phase,
-      timeoutMs,
+      timeoutMs: budget.remaining(),
     });
     return { ...combineRuns([run]), details: {} };
   }
@@ -317,7 +364,7 @@ async function defaultRunM5BPhase(phase, session, dependencies) {
         ...dependencies,
         cwd: join(context.repositoryRoot, "apps", "desktop"),
         phase: "package-build",
-        timeoutMs,
+        timeoutMs: budget.remaining(),
       },
     );
     const verifyPolicy = packageBootstrapPolicy(context, ["release"]);
@@ -327,7 +374,7 @@ async function defaultRunM5BPhase(phase, session, dependencies) {
       ...dependencies,
       mediaRuntimeExecutables: verifyPolicy.mediaRuntimeExecutables,
       phase: "package-verify",
-      timeoutMs,
+      timeoutMs: budget.remaining(),
     });
     const smokePolicy = packageBootstrapPolicy(context, ["--smoke", "release"]);
     const expectedSmokeExecutable = packageSmokeExecutable(context);
@@ -342,11 +389,27 @@ async function defaultRunM5BPhase(phase, session, dependencies) {
       mediaRuntimeExecutables: smokePolicy.mediaRuntimeExecutables,
       packageSmokeExecutable: expectedSmokeExecutable,
       phase: "package-smoke",
-      timeoutMs,
+      timeoutMs: budget.remaining(),
     });
     return { ...combineRuns([packaged, verified, smoked]), details: {} };
   }
   throw new TypeError(`Unknown M5B gate phase: ${phase}`);
+}
+
+export async function runM5BPhase(phase, session, dependencies = {}) {
+  const budget = createM5BPhaseBudget(phase, dependencies);
+  if (phase === "workflow-checks") {
+    return budget.run(() =>
+      defaultRunM5BPhase(phase, session, dependencies, budget));
+  }
+  const outcome = await defaultRunM5BPhase(
+    phase,
+    session,
+    dependencies,
+    budget,
+  );
+  budget.remaining();
+  return outcome;
 }
 
 export async function runM5BGate(dependencies = {}) {
@@ -394,7 +457,7 @@ export async function runM5BGate(dependencies = {}) {
         initial,
       );
       const phaseStartedAt = now().toISOString();
-      const outcome = await (dependencies.runPhase ?? defaultRunM5BPhase)(phase, {
+      const outcome = await (dependencies.runPhase ?? runM5BPhase)(phase, {
         context,
         identity,
         localRoot,

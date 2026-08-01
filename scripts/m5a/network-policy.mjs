@@ -28,6 +28,10 @@ import {
 } from "./execution-context.mjs";
 import { resolveInstalledToolingIdentity } from "./installed-tooling.mjs";
 import { isM5AElectronInspectionPhase } from "./process-policy.mjs";
+import {
+  isM5AWindowsCleanupInvocation,
+  resolveM5AWindowsCleanupExecutable,
+} from "./process-tree.mjs";
 import { POLICY_ROOTS } from "./toolchain-policy.mjs";
 
 export {
@@ -944,7 +948,7 @@ function authorizeMediaRuntimeArguments(
   }
 }
 
-function authorizePackageSmokeArguments(context, boundary, args) {
+function authorizePackageSmokeArguments(context, boundary, args, options) {
   const profileArgument = args?.[2];
   const profilePath = typeof profileArgument === "string" &&
       profileArgument.startsWith("--user-data-dir=")
@@ -960,6 +964,7 @@ function authorizePackageSmokeArguments(context, boundary, args) {
   }
   if (
     args.length !== 3 ||
+    options.detached !== false ||
     args[0] !== "--force-color-profile=srgb" ||
     args[1] !== "--remote-debugging-port=0" ||
     profilePath === undefined ||
@@ -1428,7 +1433,13 @@ function authorizeChildExecutable(
     return resolved;
   }
   if (resolved === context.packageSmokeExecutable) {
-    authorizePackageSmokeArguments(context, boundary, nodeArgs);
+    authorizePackageSmokeArguments(context, boundary, nodeArgs, options);
+    return resolved;
+  }
+  if (resolved === context.processTreeCleanupExecutable) {
+    if (!isM5AWindowsCleanupInvocation(nodeArgs, options)) {
+      denyChild(context, boundary, "<Windows cleanup arguments>");
+    }
     return resolved;
   }
   if (resolved === context.packageManagerExecutable) {
@@ -2625,6 +2636,7 @@ export function installM5ANetworkGuard(audit, options = {}) {
     pid: executionContext.pid,
     platform: executionContext.platform,
     packageSmokeExecutable: undefined,
+    processTreeCleanupExecutable: undefined,
     repositoryRoot: executionContext.repositoryRoot,
     session: options.session,
     usedHandoffs: new Set(),
@@ -2635,6 +2647,14 @@ export function installM5ANetworkGuard(audit, options = {}) {
     !sessionPattern.test(context.session ?? "")
   ) {
     throw new TypeError("M5A authenticated network session is invalid");
+  }
+  if (context.platform === "win32" && process.platform === "win32") {
+    context.processTreeCleanupExecutable =
+      resolveM5AWindowsCleanupExecutable(context.environment);
+    context.allowedExecutables.add(context.processTreeCleanupExecutable);
+    context.allowedExecutablesJson = JSON.stringify(
+      [...context.allowedExecutables].sort(),
+    );
   }
   const packageMediaRuntimeExecutables = new Map();
   const packageMediaPolicy = options.mediaRuntimeExecutables ?? {};

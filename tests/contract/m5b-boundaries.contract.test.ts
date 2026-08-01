@@ -5,6 +5,9 @@ import { join } from "node:path";
 import { parse } from "@babel/parser";
 import { describe, expect, it } from "vitest";
 
+// @ts-expect-error Executable package verifier intentionally has no declaration file.
+import { runtimeImportsFromSource } from "../../scripts/verify-package.runtime.mjs";
+
 const repositoryRoot = process.cwd();
 const providerSdkSpecifier =
   /^(?:openai|dashscope|runninghub|comfyui|@(?:aws-sdk|openai|runninghub|comfyui))(?:\/|$)/u;
@@ -47,7 +50,7 @@ async function sourceFiles(root: string): Promise<string[]> {
   for (const entry of entries) {
     const path = join(root, entry.name);
     if (entry.isDirectory()) paths.push(...await sourceFiles(path));
-    else if (/\.tsx?$/u.test(entry.name)) paths.push(path);
+    else if (/\.(?:c|m)?(?:j|t)sx?$/u.test(entry.name)) paths.push(path);
   }
   return paths.sort();
 }
@@ -55,84 +58,9 @@ async function sourceFiles(root: string): Promise<string[]> {
 async function moduleSpecifiers(root: string): Promise<string[]> {
   const modules: string[] = [];
   for (const path of await sourceFiles(root)) {
-    const tree = parse(await readFile(path, "utf8"), {
-      plugins: ["typescript", "jsx"],
-      sourceType: "module",
-    });
-    const nodes: Array<Record<string, any>> = [];
-    const pending: unknown[] = [tree.program];
-    while (pending.length > 0) {
-      const node = pending.pop();
-      if (node === null || typeof node !== "object") continue;
-      const record = node as { source?: { value?: unknown }; type?: string };
-      nodes.push(node as Record<string, any>);
-      if (
-        ["ImportDeclaration", "ExportAllDeclaration", "ExportNamedDeclaration"].includes(record.type ?? "") &&
-        typeof record.source?.value === "string"
-      ) modules.push(record.source.value);
-      for (const value of Object.values(record)) {
-        if (Array.isArray(value)) pending.push(...value);
-        else if (value !== null && typeof value === "object") pending.push(value);
-      }
-    }
-    const factories = new Set<string>();
-    const loaders = new Set<string>(["require"]);
-    for (const node of nodes) {
-      if (node.type === "ImportDeclaration" && ["module", "node:module"].includes(node.source.value)) {
-        for (const specifier of node.specifiers) {
-          if (specifier.imported?.name === "createRequire") factories.add(specifier.local.name);
-        }
-      }
-      if (
-        node.type === "VariableDeclarator" &&
-        node.id.type === "ObjectPattern" &&
-        node.init?.type === "CallExpression" &&
-        node.init.callee?.type === "Identifier" &&
-        node.init.callee.name === "require" &&
-        ["module", "node:module"].includes(node.init.arguments[0]?.value)
-      ) {
-        for (const property of node.id.properties) {
-          if (property.key?.name === "createRequire" && property.value?.type === "Identifier") {
-            factories.add(property.value.name);
-          }
-        }
-      }
-    }
-    let changed = true;
-    while (changed) {
-      changed = false;
-      for (const node of nodes) {
-        if (
-          node.type === "VariableDeclarator" &&
-          node.id.type === "Identifier" &&
-          node.init?.type === "CallExpression" &&
-          node.init.callee?.type === "Identifier" &&
-          factories.has(node.init.callee.name) &&
-          !loaders.has(node.id.name)
-        ) {
-          loaders.add(node.id.name);
-          changed = true;
-        }
-      }
-    }
-    for (const node of nodes) {
-      if (node.type === "ImportExpression" && node.source?.type === "StringLiteral") {
-        modules.push(node.source.value);
-      }
-      if (node.type !== "CallExpression") continue;
-      const argument = node.arguments[0];
-      if (argument?.type !== "StringLiteral") continue;
-      if (node.callee?.type === "Import") modules.push(argument.value);
-      if (node.callee?.type === "Identifier" && loaders.has(node.callee.name)) {
-        modules.push(argument.value);
-      }
-      if (
-        node.callee?.type === "MemberExpression" &&
-        node.callee.object?.type === "Identifier" &&
-        node.callee.object.name === "process" &&
-        node.callee.property?.name === "getBuiltinModule"
-      ) modules.push(argument.value);
-    }
+    modules.push(...runtimeImportsFromSource(await readFile(path, "utf8"), {
+      parserPlugins: ["typescript", "jsx"],
+    }));
   }
   return [...new Set(modules)].sort();
 }
@@ -173,18 +101,36 @@ describe("M5B workflow provider boundaries", () => {
       await writeFile(join(root, "probe.ts"), [
         'void import("node:fs")',
         'require("electron")',
+        'const directLoader = require',
+        'directLoader("node:crypto")',
+        'const moduleAlias = module',
+        'moduleAlias.require("node:path")',
+        'const processAlias = process',
+        'processAlias.mainModule.require("node:os")',
         'const { createRequire } = require("node:module")',
         'const load = createRequire(import.meta.url)',
         'load("@runninghub/sdk")',
         'process.getBuiltinModule("node:child_process")',
+      ].join("\n"), "utf8");
+      await writeFile(join(root, "probe.mjs"), 'void import("node:worker_threads")\n', "utf8");
+      await writeFile(join(root, "shadowed.ts"), [
+        "function safe(require, process, module) {",
+        '  require("@shadowed/sdk")',
+        '  process.mainModule.require("node:cluster")',
+        '  module.require("node:vm")',
+        "}",
       ].join("\n"), "utf8");
 
       await expect(moduleSpecifiers(root)).resolves.toEqual([
         "@runninghub/sdk",
         "electron",
         "node:child_process",
+        "node:crypto",
         "node:fs",
         "node:module",
+        "node:os",
+        "node:path",
+        "node:worker_threads",
       ]);
       expect(providerSdkSpecifier.test("@runninghub/sdk")).toBe(true);
     } finally {

@@ -111,6 +111,7 @@ export async function validateM5BLocalEvidence(options) {
     throw new Error("M5B local evidence set contains missing or unexpected files");
   }
   let previousCompleted = Date.parse(gate.record.started_at);
+  const validatedPhases = [];
   for (const [index, reference] of gate.record.phases.entries()) {
     const phase = await exactEvidence(join(localRoot, reference.path), parseM5BPhaseRecord);
     if (
@@ -124,11 +125,27 @@ export async function validateM5BLocalEvidence(options) {
     if (sha256(output) !== phase.record.output_sha256) {
       throw new Error("M5B phase output hash is invalid");
     }
+    validatedPhases.push(phase.record);
     previousCompleted = Date.parse(phase.record.completed_at);
   }
   if (previousCompleted > Date.parse(gate.record.completed_at)) {
     throw new Error("M5B gate completion time is invalid");
   }
+  const coveragePhase = validatedPhases[3];
+  if (
+    coveragePhase?.name !== "coverage" ||
+    coverage.record.completed_at !== coveragePhase.completed_at ||
+    coverage.record.external_connections !== coveragePhase.external_connections ||
+    coverage.record.lines !== coveragePhase.details.lines ||
+    coverage.record.branches !== coveragePhase.details.branches
+  ) throw new Error("M5B coverage phase binding is invalid");
+  const repeatPhase = validatedPhases[4];
+  if (
+    repeatPhase?.name !== "repeat" ||
+    repeat.record.completed_at !== repeatPhase.completed_at ||
+    repeat.record.external_connections !== repeatPhase.external_connections ||
+    repeat.record.attempts.length !== repeatPhase.details.attempts
+  ) throw new Error("M5B repeat phase binding is invalid");
   for (let index = 0; index < M5B_REPEAT_ATTEMPTS; index += 1) {
     const number = String(index + 1).padStart(2, "0");
     const attempt = await exactEvidence(

@@ -1,4 +1,6 @@
 import { spawn } from "node:child_process";
+import { lstatSync, realpathSync } from "node:fs";
+import { isAbsolute, join } from "node:path";
 
 function delay(milliseconds) {
   return new Promise((resolveDelay) => setTimeout(resolveDelay, milliseconds));
@@ -83,9 +85,64 @@ exit 0
 `.trim();
 }
 
+export function resolveM5AWindowsCleanupExecutable(
+  environment = process.env,
+  dependencies = {},
+) {
+  const systemRoot = environment?.SystemRoot ?? environment?.SYSTEMROOT;
+  if (typeof systemRoot !== "string" || !isAbsolute(systemRoot)) {
+    throw new TypeError("M5A Windows cleanup executable is invalid");
+  }
+  const candidate = join(
+    systemRoot,
+    "System32",
+    "WindowsPowerShell",
+    "v1.0",
+    "powershell.exe",
+  );
+  const metadata = (dependencies.lstatSync ?? lstatSync)(candidate);
+  if (!metadata.isFile() || metadata.isSymbolicLink()) {
+    throw new TypeError("M5A Windows cleanup executable is invalid");
+  }
+  const executable = (dependencies.realpathSync ?? realpathSync)(candidate);
+  if (typeof executable !== "string" || !isAbsolute(executable)) {
+    throw new TypeError("M5A Windows cleanup executable is invalid");
+  }
+  return executable;
+}
+
+export function isM5AWindowsCleanupInvocation(args, options) {
+  if (
+    !Array.isArray(args) ||
+    args.length !== 5 ||
+    args[0] !== "-NoLogo" ||
+    args[1] !== "-NoProfile" ||
+    args[2] !== "-NonInteractive" ||
+    args[3] !== "-Command" ||
+    typeof args[4] !== "string" ||
+    options === null ||
+    typeof options !== "object" ||
+    JSON.stringify(Object.keys(options).sort()) !==
+      JSON.stringify(["shell", "stdio", "windowsHide"]) ||
+    options.shell !== false ||
+    options.stdio !== "ignore" ||
+    options.windowsHide !== true
+  ) return false;
+  const match = args[4].match(/\[void\]\$owned\.Add\(\[uint32\]([1-9][0-9]{0,15})\)/u);
+  if (match === null) return false;
+  const rootPid = Number(match[1]);
+  return Number.isSafeInteger(rootPid) &&
+    args[4] === createM5AWindowsCleanupScript(rootPid);
+}
+
 async function forceWindowsTree(pid, options) {
+  const executable = options.windowsCleanupExecutable ??
+    resolveM5AWindowsCleanupExecutable(options.environment);
+  if (typeof executable !== "string" || !isAbsolute(executable)) {
+    throw new TypeError("M5A Windows cleanup executable is invalid");
+  }
   const cleanup = (options.spawnProcess ?? spawn)(
-    "pwsh",
+    executable,
     [
       "-NoLogo",
       "-NoProfile",
@@ -93,7 +150,7 @@ async function forceWindowsTree(pid, options) {
       "-Command",
       createM5AWindowsCleanupScript(pid),
     ],
-    { stdio: "ignore", windowsHide: true },
+    { shell: false, stdio: "ignore", windowsHide: true },
   );
   if (!(await waitForClose(cleanup, options.forceTerminationMs))) {
     cleanup.kill("SIGKILL");

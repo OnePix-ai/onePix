@@ -25,6 +25,8 @@ import { describe, expect, it } from "vitest";
 import { productionTemplateCatalog } from "../../resources/template-sources/catalog.js";
 // @ts-expect-error Executable package policy intentionally has no declaration file.
 import { M5B_PROVIDER_SOURCE_PATHS } from "../../scripts/m5b/provider-source-paths.mjs";
+// @ts-expect-error Executable package verifier intentionally has no declaration file.
+import { runtimeImportsFromSource } from "../../scripts/verify-package.runtime.mjs";
 
 const execFileAsync = promisify(execFile);
 const repositoryRoot = resolve(dirname(fileURLToPath(import.meta.url)), "../..");
@@ -1690,6 +1692,19 @@ ${cleanupScript}
     }
   }, 60_000);
 
+  it("resolves aliases of the global process loader root", () => {
+    expect(runtimeImportsFromSource([
+      "const processAlias = process;",
+      "const processAlias2 = processAlias;",
+      'processAlias2.mainModule.require("left-pad");',
+      'processAlias2.getBuiltinModule("node:module").createRequire(__filename)("zod");',
+    ].join("\n"))).toEqual([
+      "left-pad",
+      "node:module",
+      "zod",
+    ]);
+  });
+
   it("rejects relative runtime imports whose sealed target is absent", async () => {
     const fixture = await createArchiveFixture();
 
@@ -1718,6 +1733,17 @@ ${cleanupScript}
 
   it.each([
     ['module.require("zod");\n', "module.require"],
+    [
+      'const processAlias = process;\n' +
+        'processAlias.mainModule.require("zod");\n',
+      "aliased process.mainModule.require",
+    ],
+    [
+      'const processAlias = process;\n' +
+        'const processAlias2 = processAlias;\n' +
+        'processAlias2.getBuiltinModule("node:module").createRequire(__filename)("zod");\n',
+      "aliased process.getBuiltinModule",
+    ],
     [
       'import { createRequire } from "node:module";\n' +
         'const load = createRequire(import.meta.url);\n' +

@@ -26,7 +26,7 @@ import { captureM5AGitSnapshot } from "../../scripts/m5a/git-snapshot.mjs";
 // @ts-expect-error Executable Node scripts intentionally have no declarations.
 import { runM5ABoundedProcess } from "../../scripts/m5a/bounded-process.mjs";
 // @ts-expect-error Executable Node scripts intentionally have no declarations.
-import { createM5AWindowsCleanupScript } from "../../scripts/m5a/process-tree.mjs";
+import { createM5AWindowsCleanupScript, terminateM5AProcessTree } from "../../scripts/m5a/process-tree.mjs";
 // @ts-expect-error Executable Node scripts intentionally have no declarations.
 import { createM5AGuardedChildProcessApi } from "../../scripts/m5a/process-policy.mjs";
 // @ts-expect-error Executable Node scripts intentionally have no declarations.
@@ -2295,6 +2295,53 @@ describe("M5A frozen Git snapshot", () => {
     expect(source).toMatch(/ParentProcessId/u);
     expect(source).toMatch(/Stop-Process/u);
     expect(source).not.toMatch(/taskkill|cmd(?:\.exe)?/iu);
+  });
+
+  it("launches Windows process-tree cleanup through one absolute trusted executable", async () => {
+    const child = new EventEmitter() as EventEmitter & {
+      exitCode: number | null;
+      kill: ReturnType<typeof vi.fn>;
+      pid: number;
+      signalCode: NodeJS.Signals | null;
+    };
+    child.pid = 4242;
+    child.exitCode = null;
+    child.signalCode = null;
+    child.kill = vi.fn(() => {
+      child.exitCode = 0;
+      queueMicrotask(() => child.emit("close", 0, null));
+      return true;
+    });
+    const cleanup = new EventEmitter() as EventEmitter & {
+      exitCode: number;
+      kill: ReturnType<typeof vi.fn>;
+      signalCode: NodeJS.Signals | null;
+    };
+    cleanup.exitCode = 0;
+    cleanup.signalCode = null;
+    cleanup.kill = vi.fn(() => true);
+    const spawnProcess = vi.fn(() => cleanup);
+
+    await terminateM5AProcessTree(child, {
+      forceTerminationMs: 25,
+      gracefulTerminationMs: 10,
+      platform: "win32",
+      spawnProcess,
+      windowsCleanupExecutable: "/trusted/powershell.exe",
+    });
+
+    expect(spawnProcess).toHaveBeenCalledOnce();
+    expect(spawnProcess).toHaveBeenCalledWith(
+      "/trusted/powershell.exe",
+      [
+        "-NoLogo",
+        "-NoProfile",
+        "-NonInteractive",
+        "-Command",
+        createM5AWindowsCleanupScript(4242),
+      ],
+      { shell: false, stdio: "ignore", windowsHide: true },
+    );
   });
 
   it.runIf(process.platform !== "win32")(

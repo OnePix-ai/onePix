@@ -1102,13 +1102,14 @@ function assertNoSensitiveProviderProperties(path, source) {
   }
 }
 
-export function runtimeImportsFromSource(source) {
+export function runtimeImportsFromSource(source, options = {}) {
   // This guards trusted build output against accidental externalization. The
   // sealed ASAR inventory is the authority boundary; this is not a JavaScript
   // sandbox or a proof over adversarial, dynamically computed programs.
   const imports = new Set();
   const parsed = parseJavaScript(source, {
     attachComment: false,
+    plugins: options.parserPlugins ?? [],
     sourceType: "unambiguous",
   });
   const nodes = [];
@@ -1117,9 +1118,16 @@ export function runtimeImportsFromSource(source) {
   while (pending.length > 0) {
     const node = pending.pop();
     nodes.push(node);
-    if (node.type === "ImportDeclaration" || node.type === "ExportAllDeclaration") {
+    if (
+      (node.type === "ImportDeclaration" && node.importKind !== "type") ||
+      (node.type === "ExportAllDeclaration" && node.exportKind !== "type")
+    ) {
       imports.add(node.source.value);
-    } else if (node.type === "ExportNamedDeclaration" && node.source !== null) {
+    } else if (
+      node.type === "ExportNamedDeclaration" &&
+      node.exportKind !== "type" &&
+      node.source !== null
+    ) {
       imports.add(node.source.value);
     } else if (node.type === "ImportExpression") {
       if (node.source.type !== "StringLiteral") {
@@ -1152,6 +1160,7 @@ export function runtimeImportsFromSource(source) {
     "global:module",
     "global:process.mainModule",
   ]);
+  const nodeProcessObjects = new Set(["global:process"]);
 
   const createRequireFactories = new Set();
   const nodeModuleNamespaces = new Set();
@@ -1215,6 +1224,7 @@ export function runtimeImportsFromSource(source) {
         const knownNamespace = isNodeModuleNamespaceReference(
           binding.value,
           nodeModuleNamespaces,
+          nodeProcessObjects,
           scopeBindings,
           parents,
         );
@@ -1234,9 +1244,22 @@ export function runtimeImportsFromSource(source) {
       }
       if (binding.target.type !== "Identifier") continue;
       if (
+        isNodeProcessReference(
+          binding.value,
+          nodeProcessObjects,
+          scopeBindings,
+          parents,
+        ) &&
+        !nodeProcessObjects.has(resolveBinding(binding.target, scopeBindings, parents))
+      ) {
+        nodeProcessObjects.add(resolveBinding(binding.target, scopeBindings, parents));
+        changed = true;
+      }
+      if (
         isNodeLoaderObjectReference(
           binding.value,
           nodeLoaderObjects,
+          nodeProcessObjects,
           scopeBindings,
           parents,
         )
@@ -1251,6 +1274,7 @@ export function runtimeImportsFromSource(source) {
         isNodeModuleNamespaceReference(
           binding.value,
           nodeModuleNamespaces,
+          nodeProcessObjects,
           scopeBindings,
           parents,
         ) &&
@@ -1264,6 +1288,7 @@ export function runtimeImportsFromSource(source) {
           binding.value,
           createRequireFactories,
           nodeModuleNamespaces,
+          nodeProcessObjects,
           scopeBindings,
           parents,
         ) &&
@@ -1279,6 +1304,7 @@ export function runtimeImportsFromSource(source) {
           createRequireFactories,
           nodeModuleNamespaces,
           nodeLoaderObjects,
+          nodeProcessObjects,
           scopeBindings,
           parents,
         ) &&
@@ -1297,6 +1323,7 @@ export function runtimeImportsFromSource(source) {
     namespaces: nodeModuleNamespaces,
     nodes,
     parents,
+    processObjects: nodeProcessObjects,
     scopeBindings,
   });
 
@@ -1305,6 +1332,21 @@ export function runtimeImportsFromSource(source) {
       continue;
     }
     const callee = unwrapSequenceTail(node.callee);
+    if (
+      isProcessGetBuiltinModuleAccess(
+        callee,
+        nodeProcessObjects,
+        scopeBindings,
+        parents,
+      )
+    ) {
+      const [specifier] = node.arguments;
+      if (specifier?.type !== "StringLiteral") {
+        throw new TypeError("process.getBuiltinModule must use a string literal");
+      }
+      imports.add(specifier.value);
+      continue;
+    }
     const isDynamicImport = callee.type === "Import";
     const isRuntimeLoad = isRuntimeLoaderExpression(
       callee,
@@ -1312,6 +1354,7 @@ export function runtimeImportsFromSource(source) {
       createRequireFactories,
       nodeModuleNamespaces,
       nodeLoaderObjects,
+      nodeProcessObjects,
       scopeBindings,
       parents,
     );
@@ -1379,6 +1422,7 @@ function isCreateRequireCall(
   node,
   factories,
   namespaces,
+  processObjects,
   scopeBindings,
   parents,
 ) {
@@ -1390,6 +1434,7 @@ function isCreateRequireCall(
     callee,
     factories,
     namespaces,
+    processObjects,
     scopeBindings,
     parents,
   );
@@ -1399,6 +1444,7 @@ function isCreateRequireFactoryExpression(
   node,
   factories,
   namespaces,
+  processObjects,
   scopeBindings,
   parents,
 ) {
@@ -1411,18 +1457,26 @@ function isCreateRequireFactoryExpression(
       isNodeModuleNamespaceReference(
         reference.object,
         namespaces,
+        processObjects,
         scopeBindings,
         parents,
       ))
   );
 }
 
-function isNodeModuleNamespaceReference(node, namespaces, scopeBindings, parents) {
+function isNodeModuleNamespaceReference(
+  node,
+  namespaces,
+  processObjects,
+  scopeBindings,
+  parents,
+) {
   const reference = unwrapSequenceTail(node);
   if (reference?.type === "AwaitExpression") {
     return isNodeModuleNamespaceReference(
       reference.argument,
       namespaces,
+      processObjects,
       scopeBindings,
       parents,
     );
@@ -1434,7 +1488,14 @@ function isNodeModuleNamespaceReference(node, namespaces, scopeBindings, parents
     isNodeModuleRequire(reference, scopeBindings, parents) ||
     isNodeModuleImport(reference)
   ) return true;
-  if (isProcessGetBuiltinModuleCall(reference, scopeBindings, parents)) return true;
+  if (
+    isProcessGetBuiltinModuleCall(
+      reference,
+      processObjects,
+      scopeBindings,
+      parents,
+    )
+  ) return true;
   if (
     reference?.type === "MemberExpression" &&
     memberPropertyName(reference) === "default"
@@ -1442,6 +1503,7 @@ function isNodeModuleNamespaceReference(node, namespaces, scopeBindings, parents
     return isNodeModuleNamespaceReference(
       reference.object,
       namespaces,
+      processObjects,
       scopeBindings,
       parents,
     );
@@ -1452,6 +1514,7 @@ function isNodeModuleNamespaceReference(node, namespaces, scopeBindings, parents
     isNodeModuleNamespaceReference(
       reference.arguments[0],
       namespaces,
+      processObjects,
       scopeBindings,
       parents,
     )
@@ -1621,9 +1684,16 @@ function resolveBinding(identifier, scopeBindings, parents) {
   return `global:${identifier.name}`;
 }
 
+function isNodeProcessReference(node, processObjects, scopeBindings, parents) {
+  const reference = unwrapSequenceTail(node);
+  return reference?.type === "Identifier" &&
+    processObjects.has(resolveBinding(reference, scopeBindings, parents));
+}
+
 function isNodeLoaderObjectReference(
   node,
   loaderObjects,
+  processObjects,
   scopeBindings,
   parents,
 ) {
@@ -1634,7 +1704,7 @@ function isNodeLoaderObjectReference(
   return isMemberLike(reference) &&
     memberPropertyName(reference) === "mainModule" &&
     reference.object.type === "Identifier" &&
-    resolveBinding(reference.object, scopeBindings, parents) === "global:process" &&
+    processObjects.has(resolveBinding(reference.object, scopeBindings, parents)) &&
     loaderObjects.has("global:process.mainModule");
 }
 
@@ -1644,6 +1714,7 @@ function isRuntimeLoaderExpression(
   factories,
   namespaces,
   loaderObjects,
+  processObjects,
   scopeBindings,
   parents,
 ) {
@@ -1654,6 +1725,7 @@ function isRuntimeLoaderExpression(
     (isMemberLike(reference) && isModuleRequireMember(
       reference,
       loaderObjects,
+      processObjects,
       scopeBindings,
       parents,
     )) ||
@@ -1661,18 +1733,26 @@ function isRuntimeLoaderExpression(
       reference,
       factories,
       namespaces,
+      processObjects,
       scopeBindings,
       parents,
     )
   );
 }
 
-function isModuleRequireMember(node, loaderObjects, scopeBindings, parents) {
+function isModuleRequireMember(
+  node,
+  loaderObjects,
+  processObjects,
+  scopeBindings,
+  parents,
+) {
   return isMemberLike(node) &&
     memberPropertyName(node) === "require" &&
     isNodeLoaderObjectReference(
       node.object,
       loaderObjects,
+      processObjects,
       scopeBindings,
       parents,
     );
@@ -1701,20 +1781,31 @@ function isNodeModuleImport(node) {
   );
 }
 
-function isProcessGetBuiltinModuleAccess(node, scopeBindings, parents) {
+function isProcessGetBuiltinModuleAccess(
+  node,
+  processObjects,
+  scopeBindings,
+  parents,
+) {
   return (
     isMemberLike(node) &&
     node.object.type === "Identifier" &&
-    resolveBinding(node.object, scopeBindings, parents) === "global:process" &&
+    processObjects.has(resolveBinding(node.object, scopeBindings, parents)) &&
     memberPropertyName(node) === "getBuiltinModule"
   );
 }
 
-function isProcessGetBuiltinModuleCall(node, scopeBindings, parents) {
+function isProcessGetBuiltinModuleCall(
+  node,
+  processObjects,
+  scopeBindings,
+  parents,
+) {
   return (
     node?.type === "CallExpression" &&
     isProcessGetBuiltinModuleAccess(
       unwrapSequenceTail(node.callee),
+      processObjects,
       scopeBindings,
       parents,
     ) &&
@@ -1747,10 +1838,18 @@ function validateLoaderUsage({
   namespaces,
   nodes,
   parents,
+  processObjects,
   scopeBindings,
 }) {
   for (const node of nodes) {
-    if (isProcessGetBuiltinModuleAccess(node, scopeBindings, parents)) {
+    if (
+      isProcessGetBuiltinModuleAccess(
+        node,
+        processObjects,
+        scopeBindings,
+        parents,
+      )
+    ) {
       const parent = parents.get(node);
       const [specifier] = parent?.type === "CallExpression" && parent.callee === node
         ? parent.arguments
@@ -1766,6 +1865,7 @@ function validateLoaderUsage({
         !isNodeModuleNamespaceReference(
           node.object,
           namespaces,
+          processObjects,
           scopeBindings,
           parents,
         )
@@ -1777,7 +1877,15 @@ function validateLoaderUsage({
       }
     }
 
-    if (isModuleRequireMember(node, loaderObjects, scopeBindings, parents)) {
+    if (
+      isModuleRequireMember(
+        node,
+        loaderObjects,
+        processObjects,
+        scopeBindings,
+        parents,
+      )
+    ) {
       if (node.type !== "MemberExpression" || !isDirectCapabilityUse(node, parents)) {
         throw new TypeError("Runtime loader call adapters are forbidden");
       }
@@ -1789,6 +1897,7 @@ function validateLoaderUsage({
         node,
         factories,
         namespaces,
+        processObjects,
         scopeBindings,
         parents,
       ) &&
@@ -2514,7 +2623,7 @@ async function smokeUnpackedApplication(packageRoot, context, runtimeTarget) {
         `--user-data-dir=${profilePath}`,
       ],
       {
-        detached: context.platform !== "win32",
+        detached: false,
         env: {
           ...(context.environment ?? context.env),
           ELECTRON_ENABLE_LOGGING: "1",

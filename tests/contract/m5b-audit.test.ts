@@ -3,7 +3,7 @@ import { mkdir, mkdtemp, readFile, readdir, rm, symlink, writeFile } from "node:
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 
 // @ts-ignore Executable evidence policy intentionally has no declaration file.
 import { canonicalJson } from "../../scripts/m5a/evidence-schema.mjs";
@@ -351,6 +351,34 @@ describe("M5B local gate runners", () => {
       sha256: expect.stringMatching(/^[a-f0-9]{64}$/u),
     })));
 
+    const originalCoverage = await readFile(join(localRoot, "coverage.json"));
+    const originalCoverageRecord = JSON.parse(originalCoverage.toString("utf8"));
+    await writeEvidence(root, "coverage.json", {
+      ...originalCoverageRecord,
+      lines: 90,
+    });
+    await expect(validateM5BLocalEvidence({ candidate, evidenceRoot: root }))
+      .rejects.toThrow(/coverage|phase|binding/iu);
+    await writeFile(join(localRoot, "coverage.json"), originalCoverage);
+
+    await writeEvidence(root, "coverage.json", {
+      ...originalCoverageRecord,
+      completed_at: "2026-08-01T00:02:30.000Z",
+    });
+    await expect(validateM5BLocalEvidence({ candidate, evidenceRoot: root }))
+      .rejects.toThrow(/coverage|phase|time|binding/iu);
+    await writeFile(join(localRoot, "coverage.json"), originalCoverage);
+
+    const originalRepeat = await readFile(join(localRoot, "repeat-summary.json"));
+    const originalRepeatRecord = JSON.parse(originalRepeat.toString("utf8"));
+    await writeEvidence(root, "repeat-summary.json", {
+      ...originalRepeatRecord,
+      completed_at: "2026-08-01T00:02:30.000Z",
+    });
+    await expect(validateM5BLocalEvidence({ candidate, evidenceRoot: root }))
+      .rejects.toThrow(/repeat|phase|time|binding/iu);
+    await writeFile(join(localRoot, "repeat-summary.json"), originalRepeat);
+
     await writeFile(join(localRoot, "unexpected.json"), "{}\n", "utf8");
     await expect(validateM5BLocalEvidence({ candidate, evidenceRoot: root }))
       .rejects.toThrow(/extra|unexpected|evidence set/iu);
@@ -503,6 +531,68 @@ describe("M5B local gate runners", () => {
         "repeat": 180_000,
         "workflow-checks": 60_000,
       });
+  });
+
+  it("spends one shared repeat-phase deadline across all 20 attempts", async () => {
+    const runM5BPhase = (m5bTestsModule as {
+      runM5BPhase?: (
+        phase: string,
+        session: Record<string, unknown>,
+        dependencies: Record<string, unknown>,
+      ) => Promise<Record<string, unknown>>;
+    }).runM5BPhase;
+    expect(typeof runM5BPhase).toBe("function");
+    let elapsedMs = 0;
+    const observedTimeouts: number[] = [];
+    const result = await runM5BPhase!("repeat", {
+      context: { repositoryRoot: process.cwd() },
+    }, {
+      phaseClock: () => elapsedMs,
+      runRepeatAttempt: async (
+        _attempt: number,
+        _context: unknown,
+        options: { timeoutMs: number },
+      ) => {
+        observedTimeouts.push(options.timeoutMs);
+        elapsedMs += 1_000;
+        return {
+          externalConnections: 0,
+          report: repeatReport(),
+          tests: M5B_REPEAT_TEST_NAMES.map((name: string) => ({
+            name,
+            status: "passed",
+          })),
+        };
+      },
+    });
+    expect(observedTimeouts).toHaveLength(20);
+    expect(observedTimeouts[0]).toBe(180_000);
+    expect(observedTimeouts[19]).toBe(161_000);
+    expect(result).toMatchObject({ externalConnections: 0 });
+  });
+
+  it("rejects an in-process workflow phase at its shared deadline", async () => {
+    vi.useFakeTimers();
+    try {
+      const runM5BPhase = (m5bTestsModule as {
+        runM5BPhase?: (
+          phase: string,
+          session: Record<string, unknown>,
+          dependencies: Record<string, unknown>,
+        ) => Promise<Record<string, unknown>>;
+      }).runM5BPhase;
+      expect(typeof runM5BPhase).toBe("function");
+      const pending = runM5BPhase!("workflow-checks", {
+        context: { repositoryRoot: process.cwd() },
+      }, {
+        verifyWorkflowArtifacts: () => new Promise(() => {}),
+      });
+      const rejection = expect(pending).rejects.toThrow(/workflow-checks.*deadline/iu);
+      await vi.advanceTimersByTimeAsync(60_000);
+      await rejection;
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it("includes the focused workflow suites and M5B contracts", () => {

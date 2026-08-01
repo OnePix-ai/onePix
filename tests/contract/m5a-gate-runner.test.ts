@@ -3197,8 +3197,22 @@ snapshots:
             "--remote-debugging-port=0",
             "--user-data-dir=${smokeProfile}",
           ],
-          { shell: false, stdio: "ignore" },
+          { detached: false, shell: false, stdio: "ignore" },
         );
+        try {
+          await execFileAsync(
+            ${JSON.stringify(exactSmokeExecutable)},
+            [
+              "--force-color-profile=srgb",
+              "--remote-debugging-port=0",
+              "--user-data-dir=${smokeProfile}",
+            ],
+            { detached: true, shell: false, stdio: "ignore" },
+          );
+          process.exitCode = 75;
+        } catch (error) {
+          if (error.message !== "M5A child process denied") process.exitCode = 76;
+        }
       `, "utf8");
 
       await execFileAsync(process.execPath, [scriptPath], {
@@ -3214,7 +3228,12 @@ snapshots:
       });
       const records = await readM5ANetworkAudit(auditPath);
       expect(records.filter((record: any) => record.kind === "external"))
-        .toHaveLength(0);
+        .toEqual([
+          expect.objectContaining({
+            boundary: "child_process.execFile",
+            host: "<package smoke arguments>",
+          }),
+        ]);
     },
     30_000,
   );
