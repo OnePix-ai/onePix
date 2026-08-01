@@ -552,6 +552,7 @@ describe("M5A bootstrap", () => {
       expect(allowed).toEqual(expect.arrayContaining([
         ...entrypoints,
         join(process.cwd(), "scripts", "verify-package.mjs"),
+        join(process.cwd(), "scripts", "verify-package.runtime.mjs"),
       ]));
     });
   });

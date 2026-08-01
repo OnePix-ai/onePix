@@ -28,6 +28,7 @@ import {
   parseM5BRepeatReport,
 } from "./m5b/evidence.mjs";
 import { validateM5BRepeatTests } from "./run-m5b-repeat.runtime.mjs";
+import { resolveM5APackageBootstrapPolicy } from "./verify-package.mjs";
 import {
   auditM5B,
   scanM5BProductionSources,
@@ -198,6 +199,18 @@ function packageSmokeExecutable(context) {
   );
 }
 
+function packageBootstrapPolicy(context, args) {
+  return resolveM5APackageBootstrapPolicy(
+    [
+      context.nodeExecutable,
+      resolve(context.repositoryRoot, "scripts", "verify-package.mjs"),
+      ...args,
+    ],
+    context.platform,
+    context.architecture,
+  );
+}
+
 async function defaultRunM5BPhase(phase, session, dependencies) {
   const { context } = session;
   const timeoutMs = M5B_PHASE_DEADLINE_MS[phase];
@@ -307,15 +320,27 @@ async function defaultRunM5BPhase(phase, session, dependencies) {
         timeoutMs,
       },
     );
+    const verifyPolicy = packageBootstrapPolicy(context, ["release"]);
     const verified = await runNodeScript(context, "scripts/verify-package.mjs", [
       "release",
-    ], { ...dependencies, phase: "package-verify", timeoutMs });
+    ], {
+      ...dependencies,
+      mediaRuntimeExecutables: verifyPolicy.mediaRuntimeExecutables,
+      phase: "package-verify",
+      timeoutMs,
+    });
+    const smokePolicy = packageBootstrapPolicy(context, ["--smoke", "release"]);
+    const expectedSmokeExecutable = packageSmokeExecutable(context);
+    if (smokePolicy.packageSmokeExecutable !== expectedSmokeExecutable) {
+      throw new Error("M5B package smoke executable policy is invalid");
+    }
     const smoked = await runNodeScript(context, "scripts/verify-package.mjs", [
       "--smoke",
       "release",
     ], {
       ...dependencies,
-      packageSmokeExecutable: packageSmokeExecutable(context),
+      mediaRuntimeExecutables: smokePolicy.mediaRuntimeExecutables,
+      packageSmokeExecutable: expectedSmokeExecutable,
       phase: "package-smoke",
       timeoutMs,
     });

@@ -48,6 +48,10 @@ const M5A_NETWORK_PARENT_SESSION_ENV = "ONEPIX_M5A_NETWORK_PARENT_SESSION";
 const M5A_ALLOWED_EXECUTABLES_ENV = "ONEPIX_M5A_ALLOWED_EXECUTABLES";
 const M5A_ALLOWED_NODE_ENTRYPOINTS_ENV =
   "ONEPIX_M5A_ALLOWED_NODE_ENTRYPOINTS";
+const M5A_MEDIA_RUNTIME_EXECUTABLES_ENV =
+  "ONEPIX_M5A_MEDIA_RUNTIME_EXECUTABLES";
+const M5A_PACKAGE_SMOKE_EXECUTABLE_ENV =
+  "ONEPIX_M5A_PACKAGE_SMOKE_EXECUTABLE";
 const xattrExecutablePath = "/usr/bin/xattr";
 const packageProbeExecutablePaths = Object.freeze({
   ps: "/bin/ps",
@@ -565,6 +569,7 @@ function defaultAllowedNodeEntrypoints(
     join(repositoryRoot, "scripts", "run-m5a-tests.mjs"),
     join(repositoryRoot, "scripts", "run-m5a-tests.runtime.mjs"),
     join(repositoryRoot, "scripts", "verify-package.mjs"),
+    join(repositoryRoot, "scripts", "verify-package.runtime.mjs"),
     join(
       repositoryRoot,
       "apps",
@@ -2920,6 +2925,8 @@ export function createM5ANetworkEnvironment({
   authKey,
   baseEnv = process.env,
   executionContext,
+  mediaRuntimeExecutables,
+  packageSmokeExecutable,
   phase,
   session,
 }) {
@@ -2964,6 +2971,32 @@ export function createM5ANetworkEnvironment({
     [M5A_NETWORK_AUTH_ENV]: activeAuth,
     [M5A_NETWORK_SESSION_ENV]: session,
   };
+  if (mediaRuntimeExecutables === undefined) {
+    delete environment[M5A_MEDIA_RUNTIME_EXECUTABLES_ENV];
+  } else if (
+    mediaRuntimeExecutables === null ||
+    typeof mediaRuntimeExecutables !== "object" ||
+    Array.isArray(mediaRuntimeExecutables) ||
+    Object.getPrototypeOf(mediaRuntimeExecutables) !== Object.prototype ||
+    Object.keys(mediaRuntimeExecutables).length > 2 ||
+    Object.entries(mediaRuntimeExecutables).some(([path, role]) =>
+      !isAbsolute(path) || !["ffmpeg", "ffprobe"].includes(role))
+  ) {
+    throw new TypeError("M5A packaged media runtime policy is invalid");
+  } else {
+    environment[M5A_MEDIA_RUNTIME_EXECUTABLES_ENV] =
+      JSON.stringify(mediaRuntimeExecutables);
+  }
+  if (packageSmokeExecutable === undefined) {
+    delete environment[M5A_PACKAGE_SMOKE_EXECUTABLE_ENV];
+  } else if (
+    typeof packageSmokeExecutable !== "string" ||
+    !isAbsolute(packageSmokeExecutable)
+  ) {
+    throw new TypeError("M5A package smoke executable is invalid");
+  } else {
+    environment[M5A_PACKAGE_SMOKE_EXECUTABLE_ENV] = packageSmokeExecutable;
+  }
   const activePhase = phase ?? baseEnv[M5A_PHASE_ENV];
   if (activePhase === undefined) {
     delete environment[M5A_PHASE_ENV];
@@ -3293,6 +3326,8 @@ export async function runWithM5ANetworkAudit(run, options = {}) {
     authKey: options.authKey,
     baseEnv: options.env ?? process.env,
     executionContext: options.context ?? options.executionContext,
+    mediaRuntimeExecutables: options.mediaRuntimeExecutables,
+    packageSmokeExecutable: options.packageSmokeExecutable,
     phase: options.phase,
     session,
   });
@@ -3403,6 +3438,16 @@ export async function activateM5APreload() {
       context.gitExecutable,
     ]),
   ].sort());
+  let mediaRuntimeExecutables;
+  try {
+    mediaRuntimeExecutables = snapshot.environment[
+      M5A_MEDIA_RUNTIME_EXECUTABLES_ENV
+    ] === undefined
+      ? undefined
+      : JSON.parse(snapshot.environment[M5A_MEDIA_RUNTIME_EXECUTABLES_ENV]);
+  } catch {
+    throw new TypeError("M5A packaged media runtime policy is invalid");
+  }
   appendRecord(activeAuditPath, {
     kind: "ready",
     pid: context.pid,
@@ -3417,7 +3462,10 @@ export async function activateM5APreload() {
       auditPath: activeAuditPath,
       authKey: snapshot.environment[M5A_NETWORK_AUTH_ENV],
       context,
+      mediaRuntimeExecutables,
       nodeOptions: snapshot.environment.NODE_OPTIONS ?? guardImport,
+      packageSmokeExecutable:
+        snapshot.environment[M5A_PACKAGE_SMOKE_EXECUTABLE_ENV],
       phase: snapshot.environment[M5A_PHASE_ENV],
       session: activeSession,
     },

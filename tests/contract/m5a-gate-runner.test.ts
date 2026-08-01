@@ -3157,6 +3157,68 @@ snapshots:
     30_000,
   );
 
+  it.skipIf(process.platform !== "darwin")(
+    "hands exact packaged media and smoke executables through the preload policy",
+    async () => {
+      const root = await mkdtemp(join(tmpdir(), "onepix-m5a-package-handoff-"));
+      temporaryRoots.push(root);
+      const auditPath = join(root, "audit.jsonl");
+      const mediaRuntime = join(root, "ffmpeg");
+      const smokeExecutable = join(root, "onePix");
+      const smokeProfile = join(root, "onepix-package-smoke-profile");
+      const scriptPath = join(root, "package-handoff.mjs");
+      await writeFile(mediaRuntime, "packaged media runtime\n", "utf8");
+      await writeFile(smokeExecutable, "#!/bin/sh\nexit 0\n", "utf8");
+      await chmod(smokeExecutable, 0o755);
+      await mkdir(smokeProfile);
+      const exactMediaRuntime = await realpath(mediaRuntime);
+      const exactSmokeExecutable = await realpath(smokeExecutable);
+      await writeFile(scriptPath, `
+        import { execFile } from "node:child_process";
+        import { promisify } from "node:util";
+        const execFileAsync = promisify(execFile);
+        const queryOptions = {
+          encoding: "utf8",
+          env: { LANG: "C", LC_ALL: "C" },
+          maxBuffer: 4096,
+          shell: false,
+          timeout: 5000,
+          windowsHide: true,
+        };
+        await execFileAsync(
+          "/usr/bin/xattr",
+          [${JSON.stringify(exactMediaRuntime)}],
+          queryOptions,
+        );
+        await execFileAsync(
+          ${JSON.stringify(exactSmokeExecutable)},
+          [
+            "--force-color-profile=srgb",
+            "--remote-debugging-port=0",
+            "--user-data-dir=${smokeProfile}",
+          ],
+          { shell: false, stdio: "ignore" },
+        );
+      `, "utf8");
+
+      await execFileAsync(process.execPath, [scriptPath], {
+        env: createM5ANetworkEnvironment({
+          allowedNodeEntrypoints: [scriptPath],
+          auditPath,
+          baseEnv: process.env,
+          mediaRuntimeExecutables: { [exactMediaRuntime]: "ffmpeg" },
+          packageSmokeExecutable: exactSmokeExecutable,
+          phase: "package-smoke",
+          session: "session-package-handoff",
+        }),
+      });
+      const records = await readM5ANetworkAudit(auditPath);
+      expect(records.filter((record: any) => record.kind === "external"))
+        .toHaveLength(0);
+    },
+    30_000,
+  );
+
 
   it("denies Node and Electron pre-entry hooks through every child API", async () => {
     const root = await mkdtemp(join(tmpdir(), "onepix-m5a-child-hooks-"));

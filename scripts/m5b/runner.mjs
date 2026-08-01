@@ -100,6 +100,7 @@ export async function runM5BNodeCli(context, packageName, binName, args, options
       allowedNodeEntrypoints: [invocation.args[0]],
       env: context.environment,
       executionContext: context,
+      mediaRuntimeExecutables: options.mediaRuntimeExecutables,
       packageSmokeExecutable: options.packageSmokeExecutable,
       phase: options.phase,
     },
