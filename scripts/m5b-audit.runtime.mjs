@@ -22,7 +22,7 @@ import {
   parseM5BGenerationRecord,
   parseM5BRepeatRecord,
 } from "./m5b/evidence.mjs";
-import { assertNoM5BProductionMaterial } from "./m5b/package-policy.mjs";
+import { assertNoM5BSourceMaterial } from "./m5b/package-policy.mjs";
 
 const repositoryRootDefault = dirname(dirname(fileURLToPath(import.meta.url)));
 
@@ -81,7 +81,7 @@ export function auditM5B(options = {}) {
   });
 }
 
-async function scanProductionSources(repositoryRoot) {
+export async function scanM5BProductionSources(repositoryRoot) {
   const roots = [
     join(repositoryRoot, "apps", "desktop", "src"),
     join(repositoryRoot, "packages", "provider-adapters", "src"),
@@ -104,7 +104,7 @@ async function scanProductionSources(repositoryRoot) {
       if (files > 4_096 || bytes > 64 * 1024 * 1024) {
         throw new RangeError("M5B production source scan exceeds bounds");
       }
-      assertNoM5BProductionMaterial(
+      assertNoM5BSourceMaterial(
         entry.path.slice(repositoryRoot.length + 1),
         source,
       );
@@ -127,7 +127,7 @@ export async function runM5BAudit(options = {}) {
       candidate: snapshot.candidate,
       evidenceRoot: options.evidenceRoot ?? repositoryRoot,
     });
-    packageScan = await scanProductionSources(repositoryRoot);
+    packageScan = await scanM5BProductionSources(repositoryRoot);
   }
   const completed = await captureM5AGitSnapshot(context, { untrackedFiles: "all" });
   const candidateClean = !snapshot.dirty &&

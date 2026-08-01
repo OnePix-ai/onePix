@@ -3,7 +3,7 @@ import { readFile } from "node:fs/promises";
 import { describe, expect, it } from "vitest";
 
 // @ts-expect-error Executable package policy intentionally has no declaration file.
-import { assertNoM5BProductionMaterial } from "../../scripts/m5b/package-policy.mjs";
+import { assertNoM5BProductionMaterial, assertNoM5BSourceMaterial } from "../../scripts/m5b/package-policy.mjs";
 // @ts-expect-error Executable package verifier intentionally has no declaration file.
 import { assertNoProviderTestMaterial } from "../../scripts/verify-package.runtime.mjs";
 
@@ -44,6 +44,18 @@ describe("M5B production package policy", () => {
       "out/renderer/assets/index.js",
       Buffer.from("const value=bundle.remote_workflow_ref"),
     )).toThrow(/Renderer workflow material/iu);
+  });
+
+  it("allows controlled test seams only in source while rejecting them from output", () => {
+    const source = Buffer.from("import { createTestOnlyProviderHttpGrant } from './internal/test-seam.js'");
+    expect(() => assertNoM5BSourceMaterial(
+      "packages/provider-adapters/src/http/endpoint-policy.ts",
+      source,
+    )).not.toThrow();
+    expect(() => assertNoM5BProductionMaterial(
+      "out/main/index.js",
+      source,
+    )).toThrow(/test material/iu);
   });
 
   it("makes package:current verify and launch-smoke the current package", async () => {

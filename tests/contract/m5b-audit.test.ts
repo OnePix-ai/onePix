@@ -7,7 +7,7 @@ import { afterEach, describe, expect, it } from "vitest";
 // @ts-ignore Executable evidence policy intentionally has no declaration file.
 import { createM5BCoverageRecord, createM5BGenerationRecord, createM5BRepeatRecord, parseM5BCoverageRecord, parseM5BRepeatRecord } from "../../scripts/m5b/evidence.mjs";
 // @ts-ignore Executable audit runtime intentionally has no declaration file.
-import { auditM5B, validateM5BLocalEvidence } from "../../scripts/m5b-audit.runtime.mjs";
+import { auditM5B, scanM5BProductionSources, validateM5BLocalEvidence } from "../../scripts/m5b-audit.runtime.mjs";
 // @ts-ignore Executable runner intentionally has no declaration file.
 import { M5B_TESTS, verifyM5BWorkflowArtifacts } from "../../scripts/run-m5b-tests.runtime.mjs";
 // @ts-expect-error Executable runner intentionally has no declaration file.
@@ -120,6 +120,10 @@ describe("M5B local evidence", () => {
 });
 
 describe("M5B local gate runners", () => {
+  it("bounded-scans the current production source trees without applying output-only rules", async () => {
+    await expect(scanM5BProductionSources(process.cwd())).resolves.toBe("pass");
+  });
+
   it("passes the frozen candidate environment into nested network sessions", async () => {
     const environment = Object.freeze({ PATH: "/captured/toolchain" });
     let observedEnvironment: unknown;
