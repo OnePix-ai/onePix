@@ -767,6 +767,35 @@ describe("RunningHub workflow execution", () => {
     }
   });
 
+  it("keeps a post-create persistence failure ambiguous without submitting again", async () => {
+    const http = new FakeHttp();
+    const bundle = await refreshedBundle(http, { includeResource: false });
+    http.responses.push(jsonResponse({
+      code: 0,
+      data: { taskId: REMOTE_TASK_ID },
+      msg: "success",
+    }));
+    const persistence = {
+      async load(): Promise<undefined> {
+        return undefined;
+      },
+      async update(transform: (current: unknown) => unknown): Promise<void> {
+        transform(undefined);
+        throw new Error("disk unavailable");
+      },
+    };
+    const bindings = new WorkflowTaskBindingStore(persistence);
+    const { adapter } = await adapterFor(http, { bindings, bundle });
+
+    await expectFailure(adapter.submit(
+      submitRequest({ resources: [] }),
+      new AbortController().signal,
+    ), "SUBMISSION_UNKNOWN");
+
+    expect(http.requests.filter(({ path }) => path === "/task/openapi/create"))
+      .toHaveLength(1);
+  });
+
   it("polls queued 813 and running 804 until strict success, then materializes only through the injected port", async () => {
     const http = new FakeHttp();
     const bundle = await refreshedBundle(http, { includeResource: false });
@@ -925,7 +954,7 @@ describe("RunningHub workflow execution", () => {
     const http = new FakeHttp();
     const bundle = await refreshedBundle(http, { includeResource: false });
     const bindings = new WorkflowTaskBindingStore();
-    bindings.bind({
+    await bindings.bind({
       adapter: ADAPTER,
       external_task_ref: REMOTE_TASK_ID,
       snapshot_id: SNAPSHOT_ID,
@@ -941,13 +970,61 @@ describe("RunningHub workflow execution", () => {
     expect(http.requests.filter(({ path }) => path === "/task/openapi/outputs")).toHaveLength(1);
   });
 
+  it("reconciles from a fresh durable store and adapter without creating again", async () => {
+    const http = new FakeHttp();
+    const bundle = await refreshedBundle(http, { includeResource: false });
+    http.responses.push(
+      jsonResponse({ code: 0, data: { taskId: REMOTE_TASK_ID }, msg: "success" }),
+      jsonResponse({
+        code: 0,
+        data: [{ fileType: "png", fileUrl: "https://signed.example/output.png" }],
+        msg: "success",
+      }),
+    );
+    let value: unknown;
+    const persistence = {
+      async load(): Promise<unknown> {
+        return structuredClone(value);
+      },
+      async update(transform: (current: unknown) => unknown): Promise<void> {
+        value = structuredClone(transform(structuredClone(value)));
+      },
+    };
+    const submitted = await adapterFor(http, {
+      bindings: new WorkflowTaskBindingStore(persistence),
+      bundle,
+    });
+    await submitted.adapter.submit(
+      submitRequest({ resources: [] }),
+      new AbortController().signal,
+    );
+    const resumed = await adapterFor(http, {
+      bindings: new WorkflowTaskBindingStore(persistence),
+      bundle,
+    });
+
+    await expect(resumed.adapter.collect(
+      collectRequest(),
+      new AbortController().signal,
+    )).resolves.toMatchObject({
+      artifacts: [ARTIFACT],
+      external_task_ref: REMOTE_TASK_ID,
+      task_id: TASK_ID,
+    });
+
+    expect(http.requests.filter(({ path }) => path === "/task/openapi/create"))
+      .toHaveLength(1);
+    expect(http.requests.filter(({ path }) => path === "/task/openapi/outputs"))
+      .toHaveLength(1);
+  });
+
   it("reacquires concurrency when persisted reconciliation retries after a transient failure", async () => {
     const http = new FakeHttp();
     const bundle = await refreshedBundle(http, { includeResource: false });
     const clock = new TestClock();
     const concurrency = new ProviderConcurrencyRegistry(clock);
     const bindings = new WorkflowTaskBindingStore();
-    bindings.bind({
+    await bindings.bind({
       adapter: ADAPTER,
       external_task_ref: REMOTE_TASK_ID,
       snapshot_id: SNAPSHOT_ID,
@@ -991,7 +1068,7 @@ describe("RunningHub workflow execution", () => {
     const concurrency = new ProviderConcurrencyRegistry(clock);
     const bindings = new WorkflowTaskBindingStore();
     const secondExternalTaskRef = "1910246754753896451";
-    bindings.bind({
+    await bindings.bind({
       adapter: ADAPTER,
       external_task_ref: secondExternalTaskRef,
       snapshot_id: SNAPSHOT_ID,
@@ -1043,7 +1120,7 @@ describe("RunningHub workflow execution", () => {
     const http = new FakeHttp();
     const bundle = await refreshedBundle(http);
     const bindings = new WorkflowTaskBindingStore();
-    bindings.bind({
+    await bindings.bind({
       adapter: ADAPTER,
       external_task_ref: REMOTE_TASK_ID,
       snapshot_id: SNAPSHOT_ID,

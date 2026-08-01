@@ -21,6 +21,7 @@ import {
   FsEventStore,
   FsProviderSnapshotStore,
   FsTaskStore,
+  FsWorkflowTaskBindingPersistence,
   TaskResourceStore,
 } from "@onepix/persistence";
 import {
@@ -173,7 +174,9 @@ const workflowCatalog = await loadUtilityWorkflowCatalog({
   resourcesRoot,
   userDataRoot,
 });
-const workflowBindings = new WorkflowTaskBindingStore();
+const workflowBindings = new WorkflowTaskBindingStore(
+  new FsWorkflowTaskBindingPersistence(tasksRoot),
+);
 const runningHubMaterializer = createRunningHubWorkflowResultMaterializer({
   createDownloader: createVerifiedProviderOutputDownloaderFactory({
     artifactStore,

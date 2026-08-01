@@ -180,6 +180,11 @@ function workflowRegistration(
       supports_cancel: true,
     },
     workflow,
+    workflow_identity: {
+      adapter: { id: "provider", version: "1.0.0" },
+      snapshot_id: `provider_snapshot_${"a".repeat(64)}`,
+      workflow_digest: "b".repeat(64),
+    },
   };
 }
 
@@ -994,6 +999,113 @@ describe("Standard visual publication adversaries", () => {
       request,
     }, new AbortController().signal);
     expect(calls).toEqual(["submit", "collect", "submit", "cancel"]);
+  });
+
+  it("tracks identical raw workflow refs from two exact provider identities independently", async () => {
+    const artifacts = memoryArtifacts();
+    const sharedRef = "provider.shared.ref";
+    const firstRequest = workflowRequest();
+    const secondRequest: WorkflowSubmitRequest = {
+      ...workflowRequest(),
+      correlation_id: "correlation_01k00000000000000000000002",
+      selection: {
+        model_id: "model-other",
+        provider_id: "provider-other",
+        workflow_id: "workflow.image.other",
+      },
+      task_id: otherTaskId,
+    };
+    const registration = (
+      adapterId: string,
+      request: WorkflowSubmitRequest,
+      snapshotByte: string,
+      artifactId: string,
+      bytes: Uint8Array,
+    ): UtilityStandardCapabilityRegistration => ({
+      descriptor: {
+        adapter: { id: adapterId, version: "1.0.0" },
+        execution: "workflow",
+        media_kind: "image",
+        registry_identity: request.selection.workflow_id!,
+        runninghub_eligible: false,
+        selection: request.selection as typeof workflowSelection,
+        supports_cancel: true,
+      },
+      workflow: {
+        async cancel() {},
+        async collect(input) {
+          const record = await artifacts.store.put({
+            bytes,
+            kind: "image",
+            path: `generated/image/${adapterId}.png`,
+            task_id: input.task_id,
+          });
+          return {
+            adapter: { id: adapterId, version: "1.0.0" },
+            artifacts: [artifactRefSchema.parse({
+              digest: record.sha256,
+              id: artifactId,
+              kind: "image",
+              schema_version: 1,
+              task_id: input.task_id,
+            })],
+            diagnostics: [],
+            external_task_ref: input.external_task_ref,
+            task_id: input.task_id,
+          };
+        },
+        async submit() {
+          return {
+            adapter: { id: adapterId, version: "1.0.0" },
+            external_task_ref: sharedRef,
+            schema_version: 1,
+            submitted_at: fixedNow,
+          };
+        },
+      },
+      workflow_identity: {
+        adapter: { id: adapterId, version: "1.0.0" },
+        snapshot_id: `provider_snapshot_${snapshotByte.repeat(64)}`,
+        workflow_digest: snapshotByte.repeat(64),
+      },
+    } as UtilityStandardCapabilityRegistration);
+    const service = new StandardVisualService({
+      artifactManifest: new StandardArtifactManifestRegistry(),
+      artifactStore: artifacts.store,
+      registry: new UtilityStandardCapabilityRegistry([
+        registration(
+          "provider",
+          firstRequest,
+          "a",
+          "art_00000000000000000000000010",
+          new Uint8Array([1, 2, 3]),
+        ),
+        registration(
+          "provider-other",
+          secondRequest,
+          "b",
+          "art_00000000000000000000000011",
+          new Uint8Array([4, 5, 6]),
+        ),
+      ]),
+    });
+
+    await expect(service.submitWorkflow(firstRequest, new AbortController().signal))
+      .resolves.toMatchObject({ external_task_ref: sharedRef });
+    await expect(service.submitWorkflow(secondRequest, new AbortController().signal))
+      .resolves.toMatchObject({ external_task_ref: sharedRef });
+    await expect(service.collectWorkflow({
+      external_task_ref: sharedRef,
+      request: firstRequest,
+    }, new AbortController().signal)).resolves.toMatchObject({
+      artifact: { task_id: taskId },
+    });
+    await expect(service.collectWorkflow({
+      external_task_ref: sharedRef,
+      request: secondRequest,
+    }, new AbortController().signal)).resolves.toMatchObject({
+      artifact: { task_id: otherTaskId },
+    });
   });
 });
 

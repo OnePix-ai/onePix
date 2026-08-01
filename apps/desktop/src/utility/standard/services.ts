@@ -406,6 +406,11 @@ function workflowRegistrations(
       registrations.push(Object.freeze({
         descriptor,
         workflow: port,
+        workflow_identity: Object.freeze({
+          adapter: workflow.adapter,
+          snapshot_id: lease.snapshot_id,
+          workflow_digest: workflow.digest,
+        }),
       }));
     }
   }

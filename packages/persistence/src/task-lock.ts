@@ -34,6 +34,18 @@ export async function withProcessTaskLocks<T>(
   return acquire(0);
 }
 
+export async function withProcessRootLock<T>(
+  tasksRoot: string,
+  scope: string,
+  operation: () => Promise<T>,
+): Promise<T> {
+  if (!/^[a-z][a-z0-9-]{0,63}$/u.test(scope)) {
+    throw new TypeError("Storage lock scope is invalid");
+  }
+  const key = `${processTaskLockKeyRoot(tasksRoot)}\u0000.root:${scope}`;
+  return enqueue(key, operation);
+}
+
 function enqueue<T>(key: string, operation: () => Promise<T>): Promise<T> {
   const previous = processTaskQueues.get(key) ?? Promise.resolve();
   const result = previous.catch(() => undefined).then(operation);

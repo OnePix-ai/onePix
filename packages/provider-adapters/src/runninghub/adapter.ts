@@ -33,7 +33,10 @@ import type {
   WorkflowResourceResolver,
   WorkflowResultMaterializer,
 } from "../workflow/contracts.js";
-import { WorkflowTaskBindingStore } from "../workflow/task-bindings.js";
+import {
+  WorkflowTaskBindingStore,
+  type WorkflowTaskOwnership,
+} from "../workflow/task-bindings.js";
 import {
   credentialFor,
   failure,
@@ -156,12 +159,13 @@ export class RunningHubWorkflowAdapter implements WorkflowExecutionPort {
             schema_version: 1,
             submitted_at: submittedAt,
           });
-          const terminal = this.#tasks.register({
+          const ownership = this.#ownership({
             external_task_ref: externalTaskRef,
             task_id: request.task_id,
           });
+          const terminal = this.#tasks.register(ownership);
           try {
-            this.#dependencies.bindings.bind({
+            await this.#dependencies.bindings.bind({
               adapter: ADAPTER,
               external_task_ref: externalTaskRef,
               snapshot_id: this.#dependencies.snapshot_id,
@@ -170,7 +174,7 @@ export class RunningHubWorkflowAdapter implements WorkflowExecutionPort {
               workflow_digest: this.#bundle.descriptor.digest,
             });
           } catch {
-            this.#tasks.abandon({ external_task_ref: externalTaskRef, task_id: request.task_id });
+            this.#tasks.abandon(ownership);
             throw this.#failure("SUBMISSION_UNKNOWN", request.correlation_id, "submit", false);
           }
           submission.resolve(result);
@@ -199,16 +203,17 @@ export class RunningHubWorkflowAdapter implements WorkflowExecutionPort {
     let request: WorkflowCollectRequest;
     try {
       request = workflowCollectRequestSchema.parse(untrusted);
-      this.#owned(request, correlationId);
+      await this.#owned(request, correlationId);
     } catch {
       throw this.#failure("CONFIG_INVALID", correlationId, "configure", false);
     }
     const deadlineAtMs = this.#deadlineAtMs(request.correlation_id);
-    const localClaim = this.#tasks.claim(request);
+    const ownership = this.#ownership(request);
+    const localClaim = this.#tasks.claim(ownership);
     if (localClaim !== undefined) {
       return this.#collectClaim(request, localClaim, signal, deadlineAtMs);
     }
-    const reconciliationClaim = this.#tasks.claimReconciliation(request);
+    const reconciliationClaim = this.#tasks.claimReconciliation(ownership);
     if (reconciliationClaim === undefined) {
       throw this.#failure("CONFIG_INVALID", request.correlation_id, "configure", false);
     }
@@ -256,7 +261,7 @@ export class RunningHubWorkflowAdapter implements WorkflowExecutionPort {
       );
       terminal = true;
       const artifacts = await this.#materialize(files, request, signal, deadlineAtMs);
-      this.#dependencies.bindings.complete(request);
+      await this.#dependencies.bindings.complete(this.#ownership(request));
       this.#tasks.settle(claim);
       return workflowExecutionResultSchema.parse({
         adapter: ADAPTER,
@@ -270,7 +275,7 @@ export class RunningHubWorkflowAdapter implements WorkflowExecutionPort {
         ? value.error
         : this.#stoppedOrNormalized(value, signal, deadlineAtMs, request.correlation_id, "poll");
       if (terminal || value instanceof TerminalRunningHubError || isTerminalFailure(error)) {
-        this.#completeBestEffort(request);
+        await this.#completeBestEffort(this.#ownership(request));
         this.#tasks.settle(claim);
       } else {
         this.#tasks.release(claim);
@@ -613,13 +618,13 @@ export class RunningHubWorkflowAdapter implements WorkflowExecutionPort {
     return this.#failure("DOWNLOAD_FAILED", correlationId, "download", false);
   }
 
-  #owned(
+  async #owned(
     request: { readonly external_task_ref: string; readonly task_id: string },
     correlationId: string,
   ) {
     const taskId = runningHubTaskIdSchema.safeParse(request.external_task_ref);
     if (!taskId.success) throw this.#failure("CONFIG_INVALID", correlationId, "configure", false);
-    const binding = this.#dependencies.bindings.require(request);
+    const binding = await this.#dependencies.bindings.require(this.#ownership(request));
     if (
       binding.adapter.id !== ADAPTER.id ||
       binding.adapter.version !== ADAPTER.version ||
@@ -629,6 +634,18 @@ export class RunningHubWorkflowAdapter implements WorkflowExecutionPort {
       throw this.#failure("CONFIG_INVALID", correlationId, "configure", false);
     }
     return binding;
+  }
+
+  #ownership(
+    request: { readonly external_task_ref: string; readonly task_id: string },
+  ): WorkflowTaskOwnership {
+    return {
+      adapter: ADAPTER,
+      external_task_ref: request.external_task_ref,
+      snapshot_id: this.#dependencies.snapshot_id,
+      task_id: request.task_id,
+      workflow_digest: this.#bundle.descriptor.digest,
+    };
   }
 
   #assertPinnedConfiguration(): void {
@@ -665,9 +682,9 @@ export class RunningHubWorkflowAdapter implements WorkflowExecutionPort {
     }
   }
 
-  #completeBestEffort(request: { readonly external_task_ref: string; readonly task_id: string }): void {
+  async #completeBestEffort(request: WorkflowTaskOwnership): Promise<void> {
     try {
-      this.#dependencies.bindings.complete(request);
+      await this.#dependencies.bindings.complete(request);
     } catch {
       // The terminal failure remains authoritative.
     }

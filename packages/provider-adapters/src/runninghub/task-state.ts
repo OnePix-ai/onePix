@@ -1,16 +1,18 @@
-import { WorkflowTaskBindingStore } from "../workflow/task-bindings.js";
+import {
+  WorkflowTaskBindingStore,
+  workflowTaskIdentityKey,
+  type WorkflowTaskOwnership,
+} from "../workflow/task-bindings.js";
 
-export interface RunningHubTaskClaim {
-  readonly external_task_ref: string;
-  readonly task_id: string;
+export interface RunningHubTaskClaim extends WorkflowTaskOwnership {
   readonly token: object;
 }
 
 interface RunningHubTaskRecord {
-  readonly external_task_ref: string;
+  readonly identity_key: string;
+  readonly ownership: WorkflowTaskOwnership;
   readonly reconciliation: boolean;
   readonly resolveTerminal: () => void;
-  readonly task_id: string;
   readonly terminal: Promise<void>;
   claim: object | undefined;
 }
@@ -18,12 +20,14 @@ interface RunningHubTaskRecord {
 export class RunningHubTaskStateStore {
   readonly #records = new Map<string, RunningHubTaskRecord>();
 
-  register(input: { readonly external_task_ref: string; readonly task_id: string }): Promise<void> {
-    if (this.#records.has(input.external_task_ref)) throw new TypeError("RunningHub task state already exists");
+  register(input: WorkflowTaskOwnership): Promise<void> {
+    const identityKey = workflowTaskIdentityKey(input);
+    if (this.#records.has(identityKey)) throw new TypeError("RunningHub task state already exists");
     let resolveTerminal: (() => void) | undefined;
     const terminal = new Promise<void>((resolve) => { resolveTerminal = resolve; });
-    this.#records.set(input.external_task_ref, {
-      ...input,
+    this.#records.set(identityKey, {
+      identity_key: identityKey,
+      ownership: input,
       reconciliation: false,
       terminal,
       resolveTerminal: resolveTerminal ?? (() => undefined),
@@ -32,14 +36,14 @@ export class RunningHubTaskStateStore {
     return terminal;
   }
 
-  abandon(input: { readonly external_task_ref: string; readonly task_id: string }): void {
+  abandon(input: WorkflowTaskOwnership): void {
     const record = this.#matching(input);
     if (record === undefined) return;
-    this.#records.delete(record.external_task_ref);
+    this.#records.delete(record.identity_key);
     record.resolveTerminal();
   }
 
-  claim(input: { readonly external_task_ref: string; readonly task_id: string }): RunningHubTaskClaim | undefined {
+  claim(input: WorkflowTaskOwnership): RunningHubTaskClaim | undefined {
     const record = this.#matching(input);
     if (record === undefined || record.claim !== undefined) return undefined;
     const token = {};
@@ -47,14 +51,16 @@ export class RunningHubTaskStateStore {
     return Object.freeze({ ...input, token });
   }
 
-  claimReconciliation(input: { readonly external_task_ref: string; readonly task_id: string }): RunningHubTaskClaim | undefined {
-    const existing = this.#records.get(input.external_task_ref);
+  claimReconciliation(input: WorkflowTaskOwnership): RunningHubTaskClaim | undefined {
+    const identityKey = workflowTaskIdentityKey(input);
+    const existing = this.#records.get(identityKey);
     if (existing !== undefined) return undefined;
     let resolveTerminal: (() => void) | undefined;
     const terminal = new Promise<void>((resolve) => { resolveTerminal = resolve; });
     const token = {};
-    this.#records.set(input.external_task_ref, {
-      ...input,
+    this.#records.set(identityKey, {
+      identity_key: identityKey,
+      ownership: input,
       reconciliation: true,
       terminal,
       resolveTerminal: resolveTerminal ?? (() => undefined),
@@ -67,7 +73,7 @@ export class RunningHubTaskStateStore {
     const record = this.#matching(claim);
     if (record?.claim !== claim.token) return;
     if (record.reconciliation) {
-      this.#records.delete(record.external_task_ref);
+      this.#records.delete(record.identity_key);
       record.resolveTerminal();
       return;
     }
@@ -77,13 +83,13 @@ export class RunningHubTaskStateStore {
   settle(claim: RunningHubTaskClaim): void {
     const record = this.#matching(claim);
     if (record?.claim !== claim.token) return;
-    this.#records.delete(record.external_task_ref);
+    this.#records.delete(record.identity_key);
     record.resolveTerminal();
   }
 
-  #matching(input: { readonly external_task_ref: string; readonly task_id: string }): RunningHubTaskRecord | undefined {
-    const record = this.#records.get(input.external_task_ref);
-    return record?.task_id === input.task_id ? record : undefined;
+  #matching(input: WorkflowTaskOwnership): RunningHubTaskRecord | undefined {
+    const record = this.#records.get(workflowTaskIdentityKey(input));
+    return record?.ownership.task_id === input.task_id ? record : undefined;
   }
 }
 

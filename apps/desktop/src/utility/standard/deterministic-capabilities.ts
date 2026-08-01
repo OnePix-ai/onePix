@@ -64,21 +64,29 @@ export function createDeterministicStandardCapabilities(
   const registration = (
     mediaKind: "image" | "video",
     workflowId: string,
+    workflowAdapter: { readonly id: string; readonly version: string } = adapter,
+    providerId = workflowAdapter.id,
+    runningHubEligible = false,
   ): UtilityStandardCapabilityRegistration => ({
     descriptor: {
-      adapter,
+      adapter: workflowAdapter,
       execution: "workflow",
       media_kind: mediaKind,
       registry_identity: workflowId,
-      runninghub_eligible: false,
+      runninghub_eligible: runningHubEligible,
       selection: {
         model_id: "fixture",
-        provider_id: "deterministic",
+        provider_id: providerId,
         workflow_id: workflowId,
       },
       supports_cancel: true,
     },
     workflow,
+    workflow_identity: {
+      adapter: workflowAdapter,
+      snapshot_id: `provider_snapshot_${"0".repeat(64)}`,
+      workflow_digest: createHash("sha256").update(workflowId).digest("hex"),
+    },
   });
   const registrations: UtilityStandardCapabilityRegistration[] = [
       {
@@ -124,22 +132,13 @@ export function createDeterministicStandardCapabilities(
       },
       registration("image", "workflow.image.default"),
       registration("video", "workflow.video.default"),
-      {
-        descriptor: {
-          adapter: { id: "runninghub", version: "1.0.0" },
-          execution: "workflow",
-          media_kind: "image",
-          registry_identity: "workflow.image.runninghub",
-          runninghub_eligible: true,
-          selection: {
-            model_id: "fixture",
-            provider_id: "runninghub",
-            workflow_id: "workflow.image.runninghub",
-          },
-          supports_cancel: true,
-        },
-        workflow,
-      },
+      registration(
+        "image",
+        "workflow.image.runninghub",
+        { id: "runninghub", version: "1.0.0" },
+        "runninghub",
+        true,
+      ),
     ];
   return Object.freeze({
     registrations: Object.freeze(registrations),

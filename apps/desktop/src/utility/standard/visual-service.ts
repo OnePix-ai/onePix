@@ -31,6 +31,10 @@ import {
   type StandardWorkflowCollectRequest,
   type StandardWorkflowPublishedArtifact,
 } from "@onepix/pipelines";
+import {
+  workflowTaskIdentityKey,
+  type WorkflowTaskIdentity,
+} from "@onepix/provider-adapters";
 
 import type {
   StandardArtifactManifestRegistry,
@@ -41,6 +45,7 @@ export interface UtilityStandardCapabilityRegistration {
   readonly image?: ImageGenerationPort | undefined;
   readonly video?: VideoGenerationPort | undefined;
   readonly workflow?: WorkflowExecutionPort | undefined;
+  readonly workflow_identity?: Omit<WorkflowTaskIdentity, "external_task_ref"> | undefined;
 }
 
 const capabilityMissing = Object.freeze(onePixErrorRecordSchema.parse({
@@ -199,10 +204,14 @@ export class StandardVisualService {
     ) {
       throw generationFailure;
     }
-    if (this.#workflowPublications.has(submission.external_task_ref)) {
+    const identityKey = workflowPublicationKey(
+      registration,
+      submission.external_task_ref,
+    );
+    if (this.#workflowPublications.has(identityKey)) {
       throw generationFailure;
     }
-    this.#workflowPublications.set(submission.external_task_ref, {
+    this.#workflowPublications.set(identityKey, {
       before,
       request: workflowRequestIdentity(request),
     });
@@ -214,8 +223,12 @@ export class StandardVisualService {
     signal: AbortSignal,
   ): Promise<StandardWorkflowPublishedArtifact> {
     const registration = this.#workflowRegistration(input.request);
-    const publication = this.#workflowPublications.get(
+    const identityKey = workflowPublicationKey(
+      registration,
       input.external_task_ref,
+    );
+    const publication = this.#workflowPublications.get(
+      identityKey,
     );
     if (
       publication !== undefined &&
@@ -251,7 +264,7 @@ export class StandardVisualService {
       before,
       signal,
     );
-    this.#workflowPublications.delete(input.external_task_ref);
+    this.#workflowPublications.delete(identityKey);
     return { ...published, probe: null };
   }
 
@@ -264,8 +277,12 @@ export class StandardVisualService {
     if (descriptor.execution !== "workflow" || !descriptor.supports_cancel) {
       throw generationFailure;
     }
-    const publication = this.#workflowPublications.get(
+    const identityKey = workflowPublicationKey(
+      registration,
       input.external_task_ref,
+    );
+    const publication = this.#workflowPublications.get(
+      identityKey,
     );
     if (
       publication !== undefined &&
@@ -279,7 +296,7 @@ export class StandardVisualService {
       external_task_ref: input.external_task_ref,
       task_id: input.request.task_id,
     }, signal);
-    this.#workflowPublications.delete(input.external_task_ref);
+    this.#workflowPublications.delete(identityKey);
   }
 
   #workflowRegistration(
@@ -365,6 +382,28 @@ function workflowMediaKind(
 
 function workflowRequestIdentity(request: WorkflowSubmitRequest): string {
   return JSON.stringify(workflowSubmitRequestSchema.parse(request));
+}
+
+function workflowPublicationKey(
+  registration: UtilityStandardCapabilityRegistration,
+  externalTaskRef: string,
+): string {
+  try {
+    const identity = registration.workflow_identity;
+    if (
+      identity === undefined ||
+      identity.adapter.id !== registration.descriptor.adapter.id ||
+      identity.adapter.version !== registration.descriptor.adapter.version
+    ) {
+      throw generationFailure;
+    }
+    return workflowTaskIdentityKey({
+      ...identity,
+      external_task_ref: externalTaskRef,
+    });
+  } catch {
+    throw generationFailure;
+  }
 }
 
 function artifactRecordIdentity(record: ArtifactRecord): string {

@@ -34,7 +34,10 @@ import type {
   WorkflowResourceResolver,
 } from "../workflow/contracts.js";
 import { comfyUiWorkflowBundleSchema } from "../workflow/contracts.js";
-import { WorkflowTaskBindingStore } from "../workflow/task-bindings.js";
+import {
+  WorkflowTaskBindingStore,
+  type WorkflowTaskOwnership,
+} from "../workflow/task-bindings.js";
 import {
   MAX_COMFYUI_OUTPUTS,
   comfyUiClientIdSchema,
@@ -172,12 +175,13 @@ export class ComfyUiWorkflowAdapter implements WorkflowExecutionPort {
               schema_version: 1,
               submitted_at: submittedAt,
             });
-            const terminal = this.#tasks.register({
+            const ownership = this.#ownership({
               external_task_ref: promptId.data,
               task_id: request.task_id,
             });
+            const terminal = this.#tasks.register(ownership);
             try {
-              this.#dependencies.bindings.bind({
+              await this.#dependencies.bindings.bind({
                 adapter: ADAPTER,
                 client_id: clientId,
                 external_task_ref: promptId.data,
@@ -187,7 +191,7 @@ export class ComfyUiWorkflowAdapter implements WorkflowExecutionPort {
                 workflow_digest: this.#bundle.descriptor.digest,
               });
             } catch {
-              this.#tasks.abandon({ external_task_ref: promptId.data, task_id: request.task_id });
+              this.#tasks.abandon(ownership);
               throw this.#failure("SUBMISSION_UNKNOWN", request.correlation_id, "submit", false);
             }
             submission.resolve(result);
@@ -215,19 +219,20 @@ export class ComfyUiWorkflowAdapter implements WorkflowExecutionPort {
     let request: WorkflowCollectRequest;
     try {
       request = workflowCollectRequestSchema.parse(untrusted);
-      this.#owned(request);
+      await this.#owned(request);
     } catch {
       throw this.#failure("CONFIG_INVALID", correlationId, "configure", false);
     }
     const scope = this.#scope(signal, request.correlation_id);
-    const claim = this.#tasks.claim(request, "collect");
+    const ownership = this.#ownership(request);
+    const claim = this.#tasks.claim(ownership, "collect");
     if (claim === undefined) {
       scope.close();
       throw this.#failure("CONFIG_INVALID", request.correlation_id, "configure", false);
     }
     let providerTerminal = false;
     try {
-      const binding = this.#owned(request);
+      const binding = await this.#owned(request);
       if (this.#profile.endpoint.kind === "comfyui-local" && this.#profile.endpoint.progress === "websocket") {
         try {
           await this.#dependencies.transport.waitForCompletion(
@@ -256,7 +261,7 @@ export class ComfyUiWorkflowAdapter implements WorkflowExecutionPort {
       const history = await this.#pollHistory(binding.external_task_ref, request.correlation_id, scope);
       providerTerminal = true;
       const artifacts = await this.#materialize(history, request, scope.signal);
-      this.#dependencies.bindings.complete(request);
+      await this.#dependencies.bindings.complete(ownership);
       this.#tasks.settle(claim);
       return workflowExecutionResultSchema.parse({
         adapter: ADAPTER,
@@ -271,7 +276,7 @@ export class ComfyUiWorkflowAdapter implements WorkflowExecutionPort {
         ? value.error
         : this.#stoppedOrNormalized(value, scope, request.correlation_id, "poll");
       if (providerTerminal || terminal || isTerminalFailure(error)) {
-        this.#completeBestEffort(request);
+        await this.#completeBestEffort(ownership);
         this.#tasks.settle(claim);
       } else {
         this.#tasks.release(claim);
@@ -287,12 +292,13 @@ export class ComfyUiWorkflowAdapter implements WorkflowExecutionPort {
     let request: WorkflowCancelRequest;
     try {
       request = workflowCancelRequestSchema.parse(untrusted);
-      this.#owned(request);
+      await this.#owned(request);
     } catch {
       throw this.#failure("CONFIG_INVALID", correlationId, "configure", false);
     }
     const scope = this.#scope(signal, request.correlation_id);
-    const claim = this.#tasks.claim(request, "cancel");
+    const ownership = this.#ownership(request);
+    const claim = this.#tasks.claim(ownership, "cancel");
     if (claim === undefined) {
       scope.close();
       throw this.#failure("CANCEL_UNSAFE", request.correlation_id, "cancel", false);
@@ -307,7 +313,7 @@ export class ComfyUiWorkflowAdapter implements WorkflowExecutionPort {
       if (queue.pending_prompt_ids.includes(request.external_task_ref)) {
         await this.#dependencies.transport.deletePending(request.external_task_ref, scope.signal);
         mutationComplete = true;
-        this.#dependencies.bindings.complete(request);
+        await this.#dependencies.bindings.complete(ownership);
         this.#tasks.settle(claim);
         return;
       }
@@ -319,7 +325,7 @@ export class ComfyUiWorkflowAdapter implements WorkflowExecutionPort {
       ) {
         await this.#dependencies.transport.interrupt(scope.signal);
         mutationComplete = true;
-        this.#dependencies.bindings.complete(request);
+        await this.#dependencies.bindings.complete(ownership);
         this.#tasks.settle(claim);
         return;
       }
@@ -327,7 +333,7 @@ export class ComfyUiWorkflowAdapter implements WorkflowExecutionPort {
     } catch (value) {
       const error = this.#stoppedOrNormalized(value, scope, request.correlation_id, "cancel");
       if (mutationComplete) {
-        this.#completeBestEffort(request);
+        await this.#completeBestEffort(ownership);
         this.#tasks.settle(claim);
       } else {
         this.#tasks.release(claim);
@@ -467,8 +473,8 @@ export class ComfyUiWorkflowAdapter implements WorkflowExecutionPort {
     ) throw new TypeError("ComfyUI workflow selection is invalid");
   }
 
-  #owned(request: { readonly external_task_ref: string; readonly task_id: string }) {
-    const binding = this.#dependencies.bindings.require(request);
+  async #owned(request: { readonly external_task_ref: string; readonly task_id: string }) {
+    const binding = await this.#dependencies.bindings.require(this.#ownership(request));
     if (
       binding.adapter.id !== ADAPTER.id ||
       binding.adapter.version !== ADAPTER.version ||
@@ -476,6 +482,18 @@ export class ComfyUiWorkflowAdapter implements WorkflowExecutionPort {
       binding.workflow_digest !== this.#bundle.descriptor.digest
     ) throw this.#failure("CONFIG_INVALID", "correlation_00000000000000000000000000", "configure", false);
     return binding;
+  }
+
+  #ownership(
+    request: { readonly external_task_ref: string; readonly task_id: string },
+  ): WorkflowTaskOwnership {
+    return {
+      adapter: ADAPTER,
+      external_task_ref: request.external_task_ref,
+      snapshot_id: this.#dependencies.snapshot_id,
+      task_id: request.task_id,
+      workflow_digest: this.#bundle.descriptor.digest,
+    };
   }
 
   #clientId(correlationId: string): string {
@@ -528,9 +546,9 @@ export class ComfyUiWorkflowAdapter implements WorkflowExecutionPort {
     return this.#normalize(value, correlationId, phase);
   }
 
-  #completeBestEffort(request: { readonly external_task_ref: string; readonly task_id: string }): void {
+  async #completeBestEffort(request: WorkflowTaskOwnership): Promise<void> {
     try {
-      this.#dependencies.bindings.complete(request);
+      await this.#dependencies.bindings.complete(request);
     } catch {
       // The local terminal state still owns permit release exactly once.
     }

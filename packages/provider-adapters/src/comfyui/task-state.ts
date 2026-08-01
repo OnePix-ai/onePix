@@ -1,32 +1,35 @@
-import { WorkflowTaskBindingStore } from "../workflow/task-bindings.js";
+import {
+  WorkflowTaskBindingStore,
+  workflowTaskIdentityKey,
+  type WorkflowTaskOwnership,
+} from "../workflow/task-bindings.js";
 
 type TaskOperation = "cancel" | "collect";
 
 interface TaskRecord {
-  readonly external_task_ref: string;
-  readonly task_id: string;
+  readonly identity_key: string;
+  readonly ownership: WorkflowTaskOwnership;
   readonly terminal: Promise<void>;
   readonly resolveTerminal: () => void;
   claim: { readonly operation: TaskOperation; readonly token: object } | undefined;
 }
 
-export interface ComfyUiTaskClaim {
-  readonly external_task_ref: string;
+export interface ComfyUiTaskClaim extends WorkflowTaskOwnership {
   readonly operation: TaskOperation;
-  readonly task_id: string;
   readonly token: object;
 }
 
 export class ComfyUiTaskStateStore {
   readonly #records = new Map<string, TaskRecord>();
 
-  register(input: { readonly external_task_ref: string; readonly task_id: string }): Promise<void> {
-    if (this.#records.has(input.external_task_ref)) throw new TypeError("ComfyUI task state already exists");
+  register(input: WorkflowTaskOwnership): Promise<void> {
+    const identityKey = workflowTaskIdentityKey(input);
+    if (this.#records.has(identityKey)) throw new TypeError("ComfyUI task state already exists");
     let resolveTerminal: (() => void) | undefined;
     const terminal = new Promise<void>((resolve) => { resolveTerminal = resolve; });
-    this.#records.set(input.external_task_ref, {
-      external_task_ref: input.external_task_ref,
-      task_id: input.task_id,
+    this.#records.set(identityKey, {
+      identity_key: identityKey,
+      ownership: input,
       terminal,
       resolveTerminal: resolveTerminal ?? (() => undefined),
       claim: undefined,
@@ -34,15 +37,15 @@ export class ComfyUiTaskStateStore {
     return terminal;
   }
 
-  abandon(input: { readonly external_task_ref: string; readonly task_id: string }): void {
+  abandon(input: WorkflowTaskOwnership): void {
     const record = this.#matching(input);
     if (record === undefined) return;
-    this.#records.delete(record.external_task_ref);
+    this.#records.delete(record.identity_key);
     record.resolveTerminal();
   }
 
   claim(
-    input: { readonly external_task_ref: string; readonly task_id: string },
+    input: WorkflowTaskOwnership,
     operation: TaskOperation,
   ): ComfyUiTaskClaim | undefined {
     const record = this.#matching(input);
@@ -60,14 +63,14 @@ export class ComfyUiTaskStateStore {
   settle(claim: ComfyUiTaskClaim): boolean {
     const record = this.#matching(claim);
     if (record?.claim?.token !== claim.token) return false;
-    this.#records.delete(record.external_task_ref);
+    this.#records.delete(record.identity_key);
     record.resolveTerminal();
     return true;
   }
 
-  #matching(input: { readonly external_task_ref: string; readonly task_id: string }): TaskRecord | undefined {
-    const record = this.#records.get(input.external_task_ref);
-    return record?.task_id === input.task_id ? record : undefined;
+  #matching(input: WorkflowTaskOwnership): TaskRecord | undefined {
+    const record = this.#records.get(workflowTaskIdentityKey(input));
+    return record?.ownership.task_id === input.task_id ? record : undefined;
   }
 }
 

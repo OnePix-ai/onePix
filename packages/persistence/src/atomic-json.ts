@@ -351,6 +351,26 @@ export async function ensureTaskDirectory(
   }
 }
 
+export async function ensureTasksRoot(
+  tasksRoot: string,
+): Promise<TasksRootReference> {
+  const validatedRoot = assertTasksRootPath(tasksRoot);
+  let guard: DirectoryGuard | undefined;
+  try {
+    guard = await ensureDirectoryEntry(validatedRoot);
+    const reference = {
+      identity: guard.identityToken(),
+      path: validatedRoot,
+    };
+    await guard.close();
+    guard = undefined;
+    return reference;
+  } catch (error) {
+    await guard?.close().catch(() => undefined);
+    throw asStorageFailure(error);
+  }
+}
+
 export async function getExistingTasksRoot(
   tasksRoot: string,
 ): Promise<TasksRootReference | undefined> {

@@ -266,6 +266,7 @@ function adapterFor(
     readonly bundle?: ComfyUiWorkflowBundle;
     readonly concurrency?: ProviderConcurrencyRegistry;
     readonly resolveResource?: () => Promise<ResolvedWorkflowResource>;
+    readonly snapshot_id?: typeof SNAPSHOT_ID;
   } = {},
 ): { readonly adapter: ComfyUiWorkflowAdapter; readonly clock: TestClock; readonly bindings: WorkflowTaskBindingStore } {
   const clock = options.clock ?? new TestClock();
@@ -282,7 +283,7 @@ function adapterFor(
       resources: {
         resolve: vi.fn(options.resolveResource ?? (() => Promise.resolve(resource()))),
       },
-      snapshot_id: SNAPSHOT_ID,
+      snapshot_id: options.snapshot_id ?? SNAPSHOT_ID,
       transport,
     }),
     bindings,
@@ -424,7 +425,13 @@ describe("ComfyUI workflow adapter", () => {
     });
     expect(BUNDLE.graph).toEqual(originalGraph);
     expect(transport.uploaded).toHaveLength(1);
-    expect(bindings.require({ external_task_ref: PROMPT_ID, task_id: TASK_ID })).toMatchObject({
+    await expect(bindings.require({
+      adapter: ADAPTER,
+      external_task_ref: PROMPT_ID,
+      snapshot_id: SNAPSHOT_ID,
+      task_id: TASK_ID,
+      workflow_digest: BUNDLE.descriptor.digest,
+    })).resolves.toMatchObject({
       client_id: CLIENT_ID,
       external_task_ref: PROMPT_ID,
       snapshot_id: SNAPSHOT_ID,
@@ -442,6 +449,27 @@ describe("ComfyUI workflow adapter", () => {
     await adapter.submit(submitRequest(), new AbortController().signal);
 
     expect((transport.prompts[0]?.prompt["1"] as Record<string, unknown>).class_type).toBe("PromptNode");
+  });
+
+  it("isolates identical prompt IDs owned by different provider snapshots", async () => {
+    const bindings = new WorkflowTaskBindingStore();
+    const oldTransport = new FakeTransport();
+    const newTransport = new FakeTransport();
+    const oldAdapter = adapterFor(oldTransport, { bindings }).adapter;
+    const newAdapter = adapterFor(newTransport, {
+      bindings,
+      snapshot_id: `provider_snapshot_${"f".repeat(64)}`,
+    }).adapter;
+
+    await expect(oldAdapter.submit(submitRequest(), new AbortController().signal))
+      .resolves.toMatchObject({ external_task_ref: PROMPT_ID });
+    await expect(newAdapter.submit(submitRequest(), new AbortController().signal))
+      .resolves.toMatchObject({ external_task_ref: PROMPT_ID });
+
+    await expect(oldAdapter.collect(collectRequest(), new AbortController().signal))
+      .resolves.toMatchObject({ external_task_ref: PROMPT_ID });
+    await expect(newAdapter.collect(collectRequest(), new AbortController().signal))
+      .resolves.toMatchObject({ external_task_ref: PROMPT_ID });
   });
 
   it("rejects a missing required parameter or upload before POST /prompt", async () => {
@@ -865,7 +893,7 @@ describe("ComfyUI workflow adapter", () => {
 
   it("returns SUBMISSION_UNKNOWN without resubmission when the returned prompt cannot be bound", async () => {
     const bindings = new WorkflowTaskBindingStore();
-    bindings.bind({
+    await bindings.bind({
       adapter: ADAPTER,
       client_id: "existing_client",
       external_task_ref: PROMPT_ID,

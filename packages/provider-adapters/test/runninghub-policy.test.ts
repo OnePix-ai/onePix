@@ -211,7 +211,13 @@ describe("RunningHub provider boundary policy", () => {
 describe("RunningHub runtime boundary helpers", () => {
   it("abandons only the matching task record and resolves its terminal wait", async () => {
     const store = new RunningHubTaskStateStore();
-    const task = { external_task_ref: "1910246754753896450", task_id: "task-a" };
+    const task = {
+      adapter: { id: "runninghub", version: "1.0.0" },
+      external_task_ref: "1910246754753896450",
+      snapshot_id: `provider_snapshot_${"a".repeat(64)}`,
+      task_id: "task-a",
+      workflow_digest: "b".repeat(64),
+    } as const;
     const terminal = store.register(task);
     store.abandon({ ...task, task_id: "task-b" });
     const claim = store.claim(task);
