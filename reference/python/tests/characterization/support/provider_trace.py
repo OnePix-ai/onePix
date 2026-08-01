@@ -70,7 +70,7 @@ def redact_provider_value(value: object) -> object:
 
 
 def redact_media_value(value: object) -> object:
-    if isinstance(value, str) and value.startswith(("data:image/", "data:video/")):
+    if isinstance(value, str) and value.startswith("data:"):
         return MEDIA
     if isinstance(value, Mapping):
         return {

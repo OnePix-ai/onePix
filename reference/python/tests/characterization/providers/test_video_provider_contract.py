@@ -515,7 +515,7 @@ def test_dashscope_video_routes_model_families_and_records_async_task_statuses(
         "media": [
             {"type": "first_frame", "url": "$MEDIA"},
             {"type": "last_frame", "url": "$MEDIA"},
-            {"type": "driving_audio", "url": "data:audio/wav;base64,audio"},
+            {"type": "driving_audio", "url": "$MEDIA"},
         ], "duration": 5, "watermark": False,
     }]
     assert trace["polling"] == [{"status": "submitted"}, {"status": "succeeded"}]
@@ -536,7 +536,7 @@ def test_dashscope_video_routes_model_families_and_records_async_task_statuses(
             },
             {
                 "media": [
-                    {"type": "reference_image", "url": "$MEDIA", "reference_voice": "data:audio/wav;base64,voice"},
+                    {"type": "reference_image", "url": "$MEDIA", "reference_voice": "$MEDIA"},
                     {"type": "reference_image", "url": "$MEDIA"},
                     {"type": "reference_video", "url": "$MEDIA"},
                 ]
@@ -607,6 +607,19 @@ def test_dashscope_video_model_families_build_exact_input_shapes(
     assert {key: request[key] for key in expected} == expected
 
 
+def test_provider_trace_redacts_audio_data_urls(tmp_path):
+    recorder = TraceRecorder.for_root(tmp_path)
+    capture = ProviderTraceCapture(
+        recorder, capability="video", provider="dashscope", operation="submit"
+    )
+    capture.request["audio"] = "data:audio/wav;base64,fixture-audio"
+    capture.succeed({"audio": "data:audio/wav;base64,fixture-audio"})
+
+    trace = provider_trace_entries(recorder)[0]
+    assert trace["request"]["audio"] == "$MEDIA"
+    assert trace["result"] == {"audio": "$MEDIA"}
+
+
 def test_kling_records_jwt_claims_image_request_and_polling_statuses(
     monkeypatch, tmp_path
 ):
@@ -648,13 +661,13 @@ def test_kling_records_jwt_claims_image_request_and_polling_statuses(
         ) or status,
     )
     monkeypatch.setattr(client, "_download_video", lambda url, path: None)
-    result = client.generate_video("camera move", "image.png", str(tmp_path / "video.mp4"), duration=1, sound="on")
+    result = client.generate_video("camera move", "image.png", str(tmp_path / "video.mp4"), duration=5, sound="on")
     capture.succeed(result)
 
     trace = provider_trace_entries(recorder)[0]
     assert trace["request"] == {
         "endpoint": "/v1/videos/image2video", "model_name": "kling-v3", "mode": "pro",
-        "duration": "3", "sound": "on", "prompt": "camera move", "image": "$MEDIA",
+        "duration": "5", "sound": "on", "prompt": "camera move", "image": "$MEDIA",
         "jwt": {"iss": "$REDACTED", "iat": 1720000000, "exp": 1720001800, "nbf": 1719999995},
     }
     assert trace["polling"] == [
@@ -666,6 +679,7 @@ def test_kling_records_jwt_claims_image_request_and_polling_statuses(
 @pytest.mark.parametrize(
     ("model", "duration", "sound", "mode", "expected"),
     [
+        ("kling-v3", "1", "on", "pro", {"endpoint": "/v1/videos/text2video", "duration": "3", "mode": "pro", "sound": "on", "aspect_ratio": "9:16"}),
         ("kling-v2-6", "9", "on", "std", {"endpoint": "/v1/videos/text2video", "duration": "10", "mode": "pro", "sound": "on", "aspect_ratio": "9:16"}),
         ("kling-v2-5-turbo", "9", "on", "std", {"endpoint": "/v1/videos/text2video", "duration": "10", "mode": "std", "aspect_ratio": "9:16"}),
     ],
@@ -716,14 +730,25 @@ def test_kling_text_endpoint_clamps_duration_and_applies_model_sound_rules(
 def test_video_client_routes_models_to_exact_direct_media_client(monkeypatch, model, expected):
     calls = []
 
-    class FakeProvider:
+    class FakeDashscope:
         def generate_video(self, **kwargs):
-            calls.append(kwargs)
-            return "https://fixture.invalid/video.mp4"
+            calls.append(("dashscope", kwargs))
+            return "https://fixture.invalid/dashscope.mp4"
+
+    class FakeKling:
+        def generate_video(self, **kwargs):
+            calls.append(("kling", kwargs))
+            return "https://fixture.invalid/kling.mp4"
+
+    class FakeSeedance:
+        def generate_video(self, **kwargs):
+            calls.append(("seedance", kwargs))
+            return "https://fixture.invalid/seedance.mp4"
 
     client = VideoClient(dashscope_api_key="dash", kling_access_key="access", kling_secret_key="secret", ark_api_key="ark")
-    client._dashscope_client = FakeProvider()
-    client._kling_client = FakeProvider()
-    client._seedance_client = FakeProvider()
-    assert client.generate_video("route", None, "output.mp4", model=model) == "https://fixture.invalid/video.mp4"
-    assert calls
+    client._dashscope_client = FakeDashscope()
+    client._kling_client = FakeKling()
+    client._seedance_client = FakeSeedance()
+    assert client.generate_video("route", None, "output.mp4", model=model) == f"https://fixture.invalid/{expected}.mp4"
+    assert calls[0][0] == expected
+    assert calls[0][1]["model"] == model
