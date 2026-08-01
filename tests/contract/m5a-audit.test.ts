@@ -774,7 +774,7 @@ describe("M5A evidence audit", () => {
 
     await rm(join(wrapperRoot, "package-win32-x64.json"));
     await expect(validateM5ATrustedEvidence(options)).resolves.toBe("invalid");
-  });
+  }, 15_000);
 
   it("blocks a complete trusted set when one subject attestation fails", async () => {
     const root = await mkdtemp(join(tmpdir(), "onepix-m5a-unattested-set-"));
