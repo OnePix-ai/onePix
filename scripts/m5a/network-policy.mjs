@@ -526,6 +526,7 @@ function defaultAllowedNodeEntrypoints(
     join(repositoryRoot, "scripts", "run-m5a-coverage.runtime.mjs"),
     join(repositoryRoot, "scripts", "run-m5a-tests.mjs"),
     join(repositoryRoot, "scripts", "run-m5a-tests.runtime.mjs"),
+    join(repositoryRoot, "scripts", "verify-package.mjs"),
     join(
       repositoryRoot,
       "apps",
@@ -537,9 +538,11 @@ function defaultAllowedNodeEntrypoints(
     ...additional,
   ];
   for (const [packageName, binName] of [
+    ["typescript", "tsc"],
     ["vitest", "vitest"],
     ["electron-vite", "electron-vite"],
     ["@playwright/test", "playwright"],
+    ["electron-builder", "electron-builder"],
   ]) {
     try {
       candidates.push(

@@ -203,6 +203,33 @@ describe("M5A bootstrap", () => {
     }
   });
 
+  it("admits the exact installed Node CLIs required by the consolidated M5B gate", () => {
+    const environment = networkPolicy.createM5ANetworkEnvironment({
+      auditPath: join(tmpdir(), "onepix-m5b-cli-policy.jsonl"),
+      baseEnv: process.env,
+      session: "m5b-cli-policy-session",
+    });
+    const allowed = JSON.parse(
+      environment.ONEPIX_M5A_ALLOWED_NODE_ENTRYPOINTS,
+    ) as string[];
+    const expected = [
+      ["typescript", "tsc"],
+      ["vitest", "vitest"],
+      ["@playwright/test", "playwright"],
+      ["electron-vite", "electron-vite"],
+      ["electron-builder", "electron-builder"],
+    ].map(([packageName, binName]) => realpath(
+      networkPolicy.resolveNodeCliInvocation(packageName, binName, []).args[0],
+    ));
+
+    return Promise.all(expected).then((entrypoints) => {
+      expect(allowed).toEqual(expect.arrayContaining([
+        ...entrypoints,
+        join(process.cwd(), "scripts", "verify-package.mjs"),
+      ]));
+    });
+  });
+
   it("loads the actual package scanner only after root controls are installed", async () => {
     const root = await mkdtemp(join(tmpdir(), "onepix-m5a-package-cli-order-"));
     temporaryRoots.push(root);
