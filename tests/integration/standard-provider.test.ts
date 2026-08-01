@@ -450,7 +450,7 @@ describe("Standard Provider filesystem integration", () => {
     const credentialResolver = new RevocableCredentialResolver();
     const transportDispatches: Array<{
       readonly idempotent: boolean;
-      readonly method: "GET" | "POST";
+      readonly method: "DELETE" | "GET" | "POST";
     }> = [];
     let preparedSequence = 0;
     const host = new UtilityProviderHost({

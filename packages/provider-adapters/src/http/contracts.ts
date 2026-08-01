@@ -13,7 +13,7 @@ export interface ProviderHttpRequest {
   readonly headers: Readonly<Record<string, string>>;
   readonly json?: StrictJsonRecord;
   readonly limits: ProviderHttpLimits;
-  readonly method: "GET" | "POST";
+  readonly method: "DELETE" | "GET" | "POST";
   readonly multipart?: ProviderHttpMultipart;
   readonly operation: ProviderOperationSemantics;
   readonly origin: string;

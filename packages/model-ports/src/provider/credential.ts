@@ -21,6 +21,7 @@ export interface CredentialLease {
 
 export type CredentialPlacement =
   | { readonly kind: "bearer" }
+  | { readonly kind: "kling-jwt-hs256" }
   | { readonly field: "apiKey"; readonly kind: "json-string" }
   | { readonly field: "apiKey"; readonly kind: "multipart-string" };
 

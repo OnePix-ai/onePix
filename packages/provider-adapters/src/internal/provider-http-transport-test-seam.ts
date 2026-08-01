@@ -15,7 +15,7 @@ export type ProviderHttpTransportTestObserver = (
 
 export interface ProviderHttpTransportRequestObservation {
   readonly idempotent: boolean;
-  readonly method: "GET" | "POST";
+  readonly method: "DELETE" | "GET" | "POST";
 }
 
 export type ProviderHttpTransportRequestObserver = (

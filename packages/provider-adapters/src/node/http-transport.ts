@@ -1,4 +1,6 @@
 import type { LookupFunction } from "node:net";
+import { Readable } from "node:stream";
+import { finished } from "node:stream/promises";
 
 import {
   ProviderOperationError,
@@ -35,6 +37,11 @@ import {
   type ProviderHttpTransportRequestObserver,
   type ProviderHttpTransportTestObserver,
 } from "../internal/provider-http-transport-test-seam.js";
+import {
+  assertSafeKlingJwtClock,
+  KlingCredentialError,
+  withKlingJwtAuthorization,
+} from "./kling-jwt.js";
 
 export const MAX_PROVIDER_REDIRECTS = 3;
 export const MAX_PROVIDER_REQUEST_BODY_BYTES = 1024 * 1024;
@@ -53,11 +60,50 @@ function isSafeProviderHeaderName(name: string): boolean {
 }
 
 export interface ProviderHttpTransportOptions {
+  readonly clock?: ProviderTransportClock;
   readonly credentialResolver: CredentialResolverPort;
   readonly endpointPolicy: ProviderEndpointPolicy;
 }
 
+export interface ProviderTransportClock {
+  now(): number;
+}
+
+export type ProviderHttpRequestBody = AsyncIterable<Uint8Array> | Uint8Array;
+
+export interface PreparedProviderHttpRequestBody {
+  readonly body?: ProviderHttpRequestBody;
+  readonly headers?: Readonly<Record<string, string>>;
+  cleanup?(): Promise<void> | void;
+}
+
+export type ProviderHttpRequestBodyFactory = (
+  secret: Uint8Array | undefined,
+  signal: AbortSignal,
+) => PreparedProviderHttpRequestBody;
+
 export class ProviderHttpTransport {
+  readonly #runtime: ProviderHttpTransportRuntime;
+
+  constructor(options: ProviderHttpTransportOptions) {
+    this.#runtime = new ProviderHttpTransportRuntime(options);
+  }
+
+  async request(
+    input: ProviderHttpRequest,
+    signal: AbortSignal,
+  ): Promise<ProviderHttpResponse> {
+    const snapshot = snapshotProviderHttpRequest(input);
+    return await this.#runtime.request(
+      snapshot,
+      signal,
+      (secret) => encodedRequestBody(snapshot, secret),
+    );
+  }
+}
+
+export class ProviderHttpTransportRuntime {
+  readonly #clock: ProviderTransportClock;
   readonly #credentialResolver: CredentialResolverPort;
   readonly #endpointPolicy: ProviderEndpointPolicy;
   readonly #requestExecutor: ProviderHttpTransportRequestExecutor;
@@ -65,6 +111,7 @@ export class ProviderHttpTransport {
   readonly #testObserver: ProviderHttpTransportTestObserver | undefined;
 
   constructor(options: ProviderHttpTransportOptions) {
+    this.#clock = options.clock ?? { now: Date.now };
     this.#credentialResolver = options.credentialResolver;
     this.#endpointPolicy = options.endpointPolicy;
     this.#requestExecutor =
@@ -76,32 +123,59 @@ export class ProviderHttpTransport {
   async request(
     input: ProviderHttpRequest,
     signal: AbortSignal,
+    bodyFactory: ProviderHttpRequestBodyFactory,
   ): Promise<ProviderHttpResponse> {
-    const snapshot = snapshotRequest(input);
-    const scope = createRequestScope(signal, snapshot.limits.total_timeout_ms);
+    const scope = createRequestScope(signal, input.limits.total_timeout_ms);
 
     try {
-      const route = await this.#authorizeRoute(snapshot, scope.signal);
-      const send = (secret?: Uint8Array, encoded?: EncodedRequestBody) =>
-        this.#send(snapshot, route, scope.signal, secret, encoded?.body, encoded?.headers);
+      const issuedAtSeconds = hasKlingPlacement(input.credential)
+        ? assertSafeKlingJwtClock(this.#clock.now())
+        : undefined;
+      const route = await this.#authorizeRoute(input, scope.signal);
+      const send = async (secret?: Uint8Array): Promise<ProviderHttpResponse> => {
+        const encoded = bodyFactory(secret, scope.signal);
+        try {
+          if (issuedAtSeconds !== undefined) {
+            if (secret === undefined) throw configInvalid();
+            return await withKlingJwtAuthorization(
+              secret,
+              issuedAtSeconds,
+              (authorization) => this.#send(
+                input,
+                route,
+                scope.signal,
+                encoded.body,
+                encoded.headers,
+                authorization,
+              ),
+            );
+          }
+          const authorization = secret !== undefined && hasBearerPlacement(input.credential)
+            ? bearerAuthorization(secret)
+            : undefined;
+          return await this.#send(
+            input,
+            route,
+            scope.signal,
+            encoded.body,
+            encoded.headers,
+            authorization,
+          );
+        } finally {
+          await encoded.cleanup?.();
+        }
+      };
       let result: ProviderHttpResponse;
-      if (snapshot.credential === undefined) {
-        result = await send(undefined, encodedRequestBody(snapshot));
+      if (input.credential === undefined) {
+        result = await send();
       } else {
         const lease = await resolveCredentialLease(
           this.#credentialResolver,
-          snapshot.credential,
+          input.credential,
           scope.signal,
         );
         if (scope.signal.aborted) throw new RequestAbortedError();
-        result = await lease.use(async (secret) => {
-          const encoded = encodedRequestBody(snapshot, secret);
-          try {
-            return await send(secret, encoded);
-          } finally {
-            if (encoded.credentialBearing) encoded.body?.fill(0);
-          }
-        });
+        result = await lease.use(send);
       }
       throwIfStopped(scope);
       return result;
@@ -116,9 +190,9 @@ export class ProviderHttpTransport {
     input: ProviderHttpRequest,
     initialRoute: AuthorizedRoute,
     signal: AbortSignal,
-    secret?: Uint8Array,
-    requestBody?: Uint8Array,
+    requestBody?: ProviderHttpRequestBody,
     requestHeaders: Readonly<Record<string, string>> = {},
+    authorization?: string,
   ): Promise<ProviderHttpResponse> {
     let redirectCount = 0;
     let route = initialRoute;
@@ -131,16 +205,19 @@ export class ProviderHttpTransport {
         this.#testObserver,
       );
       let redirected = false;
+      const dispatchedBody = requestBody === undefined || requestBody instanceof Uint8Array
+        ? requestBody
+        : Readable.from(requestBody, { highWaterMark: 0 });
 
       try {
         const baseHeaders = { ...input.headers, ...requestHeaders };
-        const headers = secret === undefined || !hasBearerPlacement(input.credential)
+        const headers = authorization === undefined
           ? baseHeaders
-          : headersWithBearer(baseHeaders, secret);
+          : headersWithAuthorization(baseHeaders, authorization);
         const requestOptions = {
-          ...((requestBody ?? input.body) === undefined
+          ...(dispatchedBody === undefined
             ? {}
-            : { body: requestBody ?? input.body }),
+            : { body: dispatchedBody }),
           bodyTimeout: input.limits.idle_timeout_ms,
           dispatcher,
           headers,
@@ -185,6 +262,12 @@ export class ProviderHttpTransport {
           });
         }
       } finally {
+        if (dispatchedBody instanceof Readable && !dispatchedBody.destroyed) {
+          dispatchedBody.destroy();
+        }
+        if (dispatchedBody instanceof Readable) {
+          await finished(dispatchedBody).catch(() => undefined);
+        }
         await dispatcher.destroy();
       }
       if (redirected) {
@@ -218,8 +301,9 @@ interface AuthorizedRoute {
   readonly target: AuthorizedOrigin;
 }
 
-function snapshotRequest(input: ProviderHttpRequest): ProviderHttpRequest {
+export function snapshotProviderHttpRequest(input: ProviderHttpRequest): ProviderHttpRequest {
   if (
+    input.method !== "DELETE" &&
     input.method !== "GET" &&
     input.method !== "POST"
   ) {
@@ -245,6 +329,12 @@ function snapshotRequest(input: ProviderHttpRequest): ProviderHttpRequest {
     total_timeout_ms: validDuration(input.limits.total_timeout_ms),
   };
   if ([input.body, input.json, input.multipart].filter((value) => value !== undefined).length > 1) {
+    throw configInvalid();
+  }
+  if (
+    input.method === "DELETE" &&
+    (input.body !== undefined || input.json !== undefined || input.multipart !== undefined)
+  ) {
     throw configInvalid();
   }
   if (input.body !== undefined && (!(input.body instanceof Uint8Array) || input.body.byteLength > MAX_PROVIDER_REQUEST_BODY_BYTES)) {
@@ -311,11 +401,17 @@ function snapshotCredential(
     throw configInvalid();
   }
   let hasBearer = false;
+  let hasKling = false;
   let hasApiKey = false;
   for (const placement of credential.placements) {
     if (placement.kind === "bearer") {
       if (hasBearer) throw configInvalid();
       hasBearer = true;
+      continue;
+    }
+    if (placement.kind === "kling-jwt-hs256") {
+      if (hasKling) throw configInvalid();
+      hasKling = true;
       continue;
     }
     if (
@@ -329,6 +425,7 @@ function snapshotCredential(
     }
     hasApiKey = true;
   }
+  if (hasKling && credential.placements.length !== 1) throw configInvalid();
   return Object.freeze({
     credential_ref: credential.credential_ref,
     placements: Object.freeze(credential.placements.map((placement) => Object.freeze({ ...placement }))),
@@ -394,6 +491,10 @@ function hasBearerPlacement(credential: ProviderHttpRequest["credential"]): bool
   return credential?.placements.some((placement) => placement.kind === "bearer") ?? false;
 }
 
+function hasKlingPlacement(credential: ProviderHttpRequest["credential"]): boolean {
+  return credential?.placements.some((placement) => placement.kind === "kling-jwt-hs256") ?? false;
+}
+
 function cloneStrictJsonRecord(record: StrictJsonRecord): StrictJsonRecord {
   return Object.freeze(Object.fromEntries(
     Object.entries(record).map(([key, value]) => [key, cloneStrictJsonValue(value)]),
@@ -412,30 +513,27 @@ function cloneStrictJsonValue(value: StrictJsonValue): StrictJsonValue {
   return value;
 }
 
-interface EncodedRequestBody {
-  readonly body?: Uint8Array;
-  readonly credentialBearing: boolean;
-  readonly headers?: Readonly<Record<string, string>>;
-}
-
 function encodedRequestBody(
   input: ProviderHttpRequest,
   secret?: Uint8Array,
-): EncodedRequestBody {
+): PreparedProviderHttpRequestBody {
   if (input.multipart !== undefined) return encodedMultipartBody(input, secret);
+  if (input.json === undefined) {
+    return input.body === undefined ? {} : { body: input.body };
+  }
   return encodedJsonBody(input, secret);
 }
 
 function encodedJsonBody(
   input: ProviderHttpRequest,
   secret?: Uint8Array,
-): EncodedRequestBody {
+): PreparedProviderHttpRequestBody {
   const hasJsonCredential = input.credential?.placements.some((placement) => placement.kind === "json-string") ?? false;
   const hasMultipartCredential = input.credential?.placements.some((placement) => placement.kind === "multipart-string") ?? false;
   if (hasMultipartCredential) throw configInvalid();
   if (input.json === undefined) {
     if (hasJsonCredential) throw configInvalid();
-    return { credentialBearing: false };
+    return {};
   }
   const json = { ...input.json } as Record<string, unknown>;
   let credentialBearing = false;
@@ -451,13 +549,16 @@ function encodedJsonBody(
     encoded.fill(0);
     throw configInvalid();
   }
-  return { body: encoded, credentialBearing };
+  return {
+    body: encoded,
+    ...(credentialBearing ? { cleanup: () => { encoded.fill(0); } } : {}),
+  };
 }
 
 function encodedMultipartBody(
   input: ProviderHttpRequest,
   secret?: Uint8Array,
-): EncodedRequestBody {
+): PreparedProviderHttpRequestBody {
   const multipart = input.multipart;
   if (multipart === undefined) throw configInvalid();
   const hasJsonCredential = input.credential?.placements.some((placement) => placement.kind === "json-string") ?? false;
@@ -507,7 +608,7 @@ function encodedMultipartBody(
     }
     return {
       body,
-      credentialBearing,
+      ...(credentialBearing ? { cleanup: () => { body.fill(0); } } : {}),
       headers: Object.freeze({ "content-type": `multipart/form-data; boundary=${boundary}` }),
     };
   } finally {
@@ -522,11 +623,18 @@ function validDuration(value: number): number {
   return value;
 }
 
-function headersWithBearer(
-  headers: Readonly<Record<string, string>>,
+function bearerAuthorization(
   secret: Uint8Array,
-): Readonly<Record<string, string>> {
+): string {
   const authorization = `Bearer ${new TextDecoder().decode(secret)}`;
+  if (/\r|\n/u.test(authorization)) throw configInvalid();
+  return authorization;
+}
+
+function headersWithAuthorization(
+  headers: Readonly<Record<string, string>>,
+  authorization: string,
+): Readonly<Record<string, string>> {
   if (
     /[\r\n]/u.test(authorization) ||
     headerByteLength(headers) +
@@ -771,6 +879,7 @@ function mapTransportError(
   if (scope.callerSignal.aborted) return cancelled();
   if (scope.timedOut()) return timeout();
   if (value instanceof ProviderOperationError) return value;
+  if (value instanceof KlingCredentialError) return configInvalid();
   if (
     value instanceof ConnectPhaseTimeoutError ||
     undiciErrorCode(value) === "UND_ERR_CONNECT_TIMEOUT" ||
@@ -781,6 +890,9 @@ function mapTransportError(
   }
   if (value instanceof ResponseLimitError || value instanceof RedirectRejectedError) {
     return operationError("UPSTREAM_REJECTED", "connect", false);
+  }
+  if (undiciErrorCode(value) === "UND_ERR_REQ_CONTENT_LENGTH_MISMATCH") {
+    return configInvalid();
   }
   if (undiciErrorCode(value) === "UND_ERR_HEADERS_OVERFLOW") {
     return operationError("UPSTREAM_REJECTED", "connect", false);
@@ -794,7 +906,7 @@ function undiciErrorCode(value: unknown): string | undefined {
     : undefined;
 }
 
-function configInvalid(): ProviderOperationError {
+export function configInvalid(): ProviderOperationError {
   return operationError("CONFIG_INVALID", "configure", false);
 }
 
@@ -802,7 +914,7 @@ function cancelled(): ProviderOperationError {
   return operationError("CANCELLED", "cancel", false);
 }
 
-function timeout(): ProviderOperationError {
+export function timeout(): ProviderOperationError {
   return operationError("TIMEOUT", "connect", true);
 }
 

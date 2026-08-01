@@ -41,7 +41,10 @@ const MAX_FIXTURE_RECORD_PROPERTIES = 1_024;
 const MAX_FIXTURE_REQUEST_WAIT_COUNT = 10_000;
 const MAX_FIXTURE_REQUEST_WAITERS = 64;
 const MAX_PROVIDER_REQUEST_BODY_BYTES = 1024 * 1024;
+const MAX_PROVIDER_MEDIA_REQUEST_BODY_BYTES = (160 * 1024 * 1024) + (1024 * 1024);
+const MAX_PROVIDER_MEDIA_REQUEST_PREVIEW_BYTES = 4 * 1024;
 const REQUEST_READ_DEADLINE_MS = 100;
+const MEDIA_REQUEST_READ_DEADLINE_MS = 30_000;
 
 const isArrayBufferView = ArrayBuffer.isView;
 const nativeGetPrototypeOf = Object.getPrototypeOf;
@@ -99,6 +102,7 @@ const scriptSchema = z.strictObject({
   routes: z.array(z.strictObject({
     method: methodSchema,
     path: pathSchema,
+    request_body_kind: z.enum(["control", "media"]).optional(),
     responses: z.array(responseSchema).min(1),
   })).min(1),
   websocket_routes: websocketRoutesSchema,
@@ -150,6 +154,7 @@ export interface ProviderFixtureScript {
   readonly routes: readonly Readonly<{
     readonly method: "DELETE" | "GET" | "HEAD" | "OPTIONS" | "PATCH" | "POST" | "PUT";
     readonly path: string;
+    readonly request_body_kind?: ProviderFixtureRequestBodyKind;
     readonly responses: readonly ProviderFixtureResponse[];
   }>[];
   readonly websocket_routes?: readonly ProviderFixtureWebSocketRoute[];
@@ -157,12 +162,16 @@ export interface ProviderFixtureScript {
 
 export interface ProviderFixtureRequest {
   readonly authorization_configured: boolean;
+  readonly body_preview_sha256?: string;
+  readonly body_preview_size?: number;
   readonly body_sha256: string;
   readonly body_size: number;
   readonly content_type?: string;
   readonly method: string;
   readonly path: string;
 }
+
+export type ProviderFixtureRequestBodyKind = "control" | "media";
 
 export interface ProviderFixtureServer {
   readonly origin: string;
@@ -205,6 +214,11 @@ interface RequestWaiter {
   readonly count: number;
   reject(reason: Error): void;
   resolve(): void;
+}
+
+interface RuntimeRoute {
+  readonly requestBodyKind: ProviderFixtureRequestBodyKind;
+  readonly responses: RuntimeResponse[];
 }
 
 export async function startProviderFixtureServer(script: ProviderFixtureScript): Promise<ProviderFixtureServer> {
@@ -318,7 +332,15 @@ export async function startProviderFixtureServer(script: ProviderFixtureScript):
 
   async function handleRequest(request: IncomingMessage, response: ServerResponse): Promise<void> {
     const exactPath = canonicalExactPath(request.url);
-    const read = await requestMetadata(request, exactPath ?? "/", timers);
+    const route = exactPath === undefined
+      ? undefined
+      : parsedScript.routes.get(routeKey(request.method ?? "UNKNOWN", exactPath));
+    const read = await requestMetadata(
+      request,
+      exactPath ?? "/",
+      timers,
+      route?.requestBodyKind ?? "control",
+    );
     requests.push(read.metadata);
     for (const waiter of [...requestWaiters]) {
       if (requests.length < waiter.count) continue;
@@ -328,9 +350,7 @@ export async function startProviderFixtureServer(script: ProviderFixtureScript):
       response.destroy();
       return;
     }
-    const responseScript = exactPath === undefined
-      ? undefined
-      : parsedScript.routes.get(routeKey(read.metadata.method, exactPath))?.shift();
+    const responseScript = route?.responses.shift();
     if (responseScript === undefined) {
       response.writeHead(500, { "content-type": "text/plain; charset=utf-8" });
       response.end("Provider fixture request was not scripted");
@@ -399,17 +419,20 @@ export async function startProviderFixtureServer(script: ProviderFixtureScript):
   }
 }
 
-function parseScript(script: ProviderFixtureScript): { readonly routes: Map<string, RuntimeResponse[]>; readonly websocketRoutes: ReturnType<typeof parseWebSocketRoutes> } {
+function parseScript(script: ProviderFixtureScript): { readonly routes: Map<string, RuntimeRoute>; readonly websocketRoutes: ReturnType<typeof parseWebSocketRoutes> } {
   try {
     const snapshot = cloneScriptGraph(script);
     preflightScript(snapshot);
     const parsed = scriptSchema.safeParse(snapshot);
     if (!parsed.success) throw new TypeError("Provider fixture script is invalid");
-    const routes = new Map<string, RuntimeResponse[]>();
+    const routes = new Map<string, RuntimeRoute>();
     for (const route of parsed.data.routes) {
       const path = canonicalExactPath(route.path);
       if (path === undefined) throw new TypeError("Provider fixture script is invalid");
-      routes.set(routeKey(route.method, path), route.responses.map(snapshotResponse));
+      routes.set(routeKey(route.method, path), Object.freeze({
+        requestBodyKind: route.request_body_kind ?? "control",
+        responses: route.responses.map(snapshotResponse),
+      }));
     }
     return Object.freeze({ routes, websocketRoutes: parseWebSocketRoutes(parsed.data.websocket_routes) });
   } catch {
@@ -828,24 +851,40 @@ async function requestMetadata(
   request: IncomingMessage,
   path: string,
   timers: Set<FixtureTimer>,
+  requestBodyKind: ProviderFixtureRequestBodyKind,
 ): Promise<{ readonly metadata: ProviderFixtureRequest; readonly outcome: "closed" | "complete" | "oversized" | "timed-out" }> {
   const hash = createHash("sha256");
+  const previewHash = createHash("sha256");
+  const maxBodyBytes = requestBodyKind === "media"
+    ? MAX_PROVIDER_MEDIA_REQUEST_BODY_BYTES
+    : MAX_PROVIDER_REQUEST_BODY_BYTES;
   let bodySize = 0;
+  let previewSize = 0;
   let outcome: "closed" | "complete" | "oversized" | "timed-out" = "complete";
-  const deadline = scheduleRequestDeadline(request, timers, () => { outcome = "timed-out"; }, () => { outcome = "closed"; });
+  const deadline = scheduleRequestDeadline(
+    request,
+    timers,
+    requestBodyKind === "media" ? MEDIA_REQUEST_READ_DEADLINE_MS : REQUEST_READ_DEADLINE_MS,
+    () => { outcome = "timed-out"; },
+    () => { outcome = "closed"; },
+  );
   try {
     for await (const chunk of request) {
       const bytes = typeof chunk === "string" ? Buffer.from(chunk) : chunk;
-      const remaining = MAX_PROVIDER_REQUEST_BODY_BYTES - bodySize;
+      const remaining = maxBodyBytes - bodySize;
       if (bytes.byteLength > remaining) {
-        if (remaining > 0) hash.update(bytes.subarray(0, remaining));
-        bodySize = MAX_PROVIDER_REQUEST_BODY_BYTES;
+        if (remaining > 0) {
+          hash.update(bytes.subarray(0, remaining));
+          previewSize = updateRequestPreview(previewHash, previewSize, bytes.subarray(0, remaining));
+        }
+        bodySize = maxBodyBytes;
         outcome = "oversized";
         request.destroy();
         break;
       }
       bodySize += bytes.byteLength;
       hash.update(bytes);
+      previewSize = updateRequestPreview(previewHash, previewSize, bytes);
     }
   } catch {
     if (outcome === "complete") outcome = "closed";
@@ -856,6 +895,10 @@ async function requestMetadata(
   return Object.freeze({
     metadata: Object.freeze({
       authorization_configured: hasHeader(request.headers.authorization),
+      ...(requestBodyKind === "media" ? {
+        body_preview_sha256: previewHash.digest("hex"),
+        body_preview_size: previewSize,
+      } : {}),
       body_sha256: hash.digest("hex"),
       body_size: bodySize,
       ...(contentType === undefined ? {} : { content_type: contentType }),
@@ -869,6 +912,7 @@ async function requestMetadata(
 function scheduleRequestDeadline(
   request: IncomingMessage,
   timers: Set<FixtureTimer>,
+  deadlineMs: number,
   timedOut: () => void,
   closed: () => void,
 ): FixtureTimer {
@@ -890,7 +934,7 @@ function scheduleRequestDeadline(
       timedOut();
       request.destroy();
     }
-  }, REQUEST_READ_DEADLINE_MS);
+  }, deadlineMs);
   handle.unref();
   timers.add(timer);
   return timer;
@@ -902,6 +946,18 @@ function scheduleRequestDeadline(
     timers.delete(timer);
     return true;
   }
+}
+
+function updateRequestPreview(
+  hash: ReturnType<typeof createHash>,
+  currentSize: number,
+  bytes: Uint8Array,
+): number {
+  const remaining = MAX_PROVIDER_MEDIA_REQUEST_PREVIEW_BYTES - currentSize;
+  if (remaining <= 0) return currentSize;
+  const previewBytes = Math.min(remaining, bytes.byteLength);
+  hash.update(bytes.subarray(0, previewBytes));
+  return currentSize + previewBytes;
 }
 
 function hasHeader(value: string | string[] | undefined): boolean {
@@ -917,6 +973,7 @@ function safeContentType(value: string | string[] | undefined): string | undefin
     "application/json",
     "application/octet-stream",
     "application/x-ndjson",
+    "multipart/form-data",
     "text/event-stream",
     "text/plain",
   ]).has(normalized) ? normalized : undefined;

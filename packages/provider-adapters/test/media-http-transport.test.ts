@@ -1,0 +1,745 @@
+import { createHmac } from "node:crypto";
+
+import { describe, expect, it, vi } from "vitest";
+
+import type {
+  CredentialLease,
+  CredentialRef,
+  CredentialResolverPort,
+} from "@onepix/model-ports";
+import * as publicProviderAdapters from "@onepix/provider-adapters";
+import {
+  createDirectMediaUploadGrantIssuer,
+  ProviderEndpointPolicy,
+  ProviderMediaHttpTransport,
+  type DirectMediaUploadGrant,
+  type DirectMediaUploadGrantIssuer,
+  type ProviderMediaHttpRequest,
+} from "@onepix/provider-adapters/node";
+
+import {
+  withProviderHttpTransportRequestExecutor,
+  withProviderHttpTransportRequestObserver,
+} from "../src/internal/provider-http-transport-test-seam.js";
+import { withProviderMediaHttpTransportTestLimits } from "../src/internal/provider-media-http-transport-test-seam.js";
+
+const MIB = 1024 * 1024;
+const NOW_MS = 1_700_000_000_000;
+const credentialRef = "credential_01j00000000000000000000000" as CredentialRef;
+
+describe("provider media HTTP transport", () => {
+  it("keeps grant issuance outside the root adapter API and rejects forged or copied grants", async () => {
+    expect(publicProviderAdapters).not.toHaveProperty("createDirectMediaUploadGrantIssuer");
+
+    let executorCalls = 0;
+    const transport = transportFor(async () => {
+      executorCalls += 1;
+      return emptyResponse();
+    });
+    const forged = {
+      byte_length: 1,
+      content_type: "image/png",
+      filename: "forged.png",
+      async *open() {
+        yield Uint8Array.of(1);
+      },
+    } as unknown as DirectMediaUploadGrant;
+    const authentic = grantFor({ bytes: [Uint8Array.of(1)] }).grant;
+    const copied = { ...authentic } as DirectMediaUploadGrant;
+
+    for (const grant of [forged, copied]) {
+      await expect(transport.request({
+        ...requestFor(),
+        multipart: {
+          fields: {},
+          files: [{ field: "image", grant }],
+        },
+      }, new AbortController().signal)).rejects.toMatchObject({
+        failure: { code: "CONFIG_INVALID" },
+      });
+    }
+    expect(executorCalls).toBe(0);
+  });
+
+  it("streams deterministic multipart once with an exact content length", async () => {
+    let observedBody: Uint8Array | undefined;
+    let observedHeaders: Readonly<Record<string, string>> | undefined;
+    const upload = grantFor({
+      bytes: [new TextEncoder().encode("ab"), new TextEncoder().encode("cd")],
+      contentType: "image/png",
+      filename: "input.png",
+      kind: "image",
+    });
+    const transport = transportFor(async (_url, options) => {
+      const candidate = options as {
+        readonly body?: AsyncIterable<Uint8Array>;
+        readonly headers?: Readonly<Record<string, string>>;
+      };
+      observedHeaders = candidate.headers;
+      observedBody = await consumeBody(candidate.body);
+      return emptyResponse(201);
+    });
+
+    const response = await transport.request({
+      ...requestFor(),
+      multipart: {
+        fields: { model: "image-1", prompt: "safe" },
+        files: [{ field: "image", grant: upload.grant }],
+      },
+    }, new AbortController().signal);
+
+    const contentType = observedHeaders?.["content-type"];
+    const boundary = contentType?.match(/^multipart\/form-data; boundary=([A-Za-z0-9-]+)$/u)?.[1];
+    expect(boundary).toBeDefined();
+    expect(observedHeaders?.["content-length"]).toBe(String(observedBody?.byteLength));
+    expect(new TextDecoder().decode(observedBody)).toBe(
+      `--${boundary}\r\n` +
+      "Content-Disposition: form-data; name=\"model\"\r\n\r\n" +
+      "image-1\r\n" +
+      `--${boundary}\r\n` +
+      "Content-Disposition: form-data; name=\"prompt\"\r\n\r\n" +
+      "safe\r\n" +
+      `--${boundary}\r\n` +
+      "Content-Disposition: form-data; name=\"image\"; filename=\"input.png\"\r\n" +
+      "Content-Type: image/png\r\n\r\n" +
+      "abcd\r\n" +
+      `--${boundary}--\r\n`,
+    );
+    expect(upload.state()).toEqual({ opens: 1, returns: 0 });
+    expect(response.status).toBe(201);
+  });
+
+  it.each([
+    { declared: 4, label: "underflow", payload: "abc" },
+    { declared: 2, label: "overflow", payload: "abc" },
+  ])("rejects actual multipart $label against the declared grant length", async ({ declared, payload }) => {
+    const upload = grantFor({
+      bytes: [new TextEncoder().encode(payload)],
+      byteLength: declared,
+    });
+    const transport = transportFor(async (_url, options) => {
+      await consumeBody((options as { readonly body?: AsyncIterable<Uint8Array> }).body);
+      return emptyResponse();
+    });
+
+    await expect(transport.request({
+      ...requestFor(),
+      multipart: { fields: {}, files: [{ field: "image", grant: upload.grant }] },
+    }, new AbortController().signal)).rejects.toMatchObject({
+      failure: { code: "CONFIG_INVALID" },
+    });
+    if (payload.length > declared) expect(upload.state().returns).toBe(1);
+  });
+
+  it("rejects extra multipart structure, unsafe names, and more than sixteen files before opening a stream", async () => {
+    let executorCalls = 0;
+    const transport = transportFor(async () => {
+      executorCalls += 1;
+      return emptyResponse();
+    });
+    const uploads = Array.from({ length: 17 }, (_value, index) => grantFor({
+      bytes: [Uint8Array.of(index)],
+      filename: `image-${index}.png`,
+    }));
+
+    await expect(transport.request({
+      ...requestFor(),
+      multipart: {
+        fields: {},
+        files: uploads.map(({ grant }, index) => ({ field: `image_${index}`, grant })),
+      },
+    }, new AbortController().signal)).rejects.toMatchObject({
+      failure: { code: "CONFIG_INVALID" },
+    });
+    await expect(transport.request({
+      ...requestFor(),
+      multipart: {
+        extra: "part",
+        fields: {},
+        files: [{ field: "image", grant: uploads[0]!.grant }],
+      } as never,
+    }, new AbortController().signal)).rejects.toMatchObject({
+      failure: { code: "CONFIG_INVALID" },
+    });
+    await expect(transport.request({
+      ...requestFor(),
+      multipart: {
+        fields: { "unsafe\r\nname": "value" },
+        files: [{ field: "image", grant: uploads[0]!.grant }],
+      },
+    }, new AbortController().signal)).rejects.toMatchObject({
+      failure: { code: "CONFIG_INVALID" },
+    });
+    expect(executorCalls).toBe(0);
+    expect(uploads.every((upload) => upload.state().opens === 0)).toBe(true);
+  });
+
+  it("rejects unsafe grant filenames and unsupported MIME-kind combinations at issuance", () => {
+    const issuer = createDirectMediaUploadGrantIssuer();
+    const open = async function* () { yield Uint8Array.of(1); };
+
+    expect(() => issuer.issue({
+      byte_length: 1,
+      content_type: "image/png",
+      filename: "unsafe\r\nname.png",
+      kind: "image",
+      open,
+    })).toThrow();
+    expect(() => issuer.issue({
+      byte_length: 1,
+      content_type: "video/mp4",
+      filename: "mismatch.mp4",
+      kind: "image",
+      open,
+    })).toThrow();
+    expect(() => issuer.issue({
+      byte_length: 1,
+      content_type: "application/octet-stream",
+      filename: "unknown.bin",
+      kind: "video",
+      open,
+    })).toThrow();
+  });
+
+  it.each([
+    {
+      grants: [{ byteLength: (20 * MIB) + 1, kind: "image" as const }],
+      label: "20 MiB per image",
+    },
+    {
+      grants: Array.from({ length: 4 }, () => ({ byteLength: (16 * MIB) + 1, kind: "image" as const })),
+      label: "64 MiB aggregate images",
+    },
+    {
+      grants: [{ byteLength: (20 * MIB) + 1, kind: "audio" as const }],
+      label: "20 MiB per audio",
+    },
+    {
+      grants: [{ byteLength: (128 * MIB) + 1, kind: "video" as const }],
+      label: "128 MiB per video",
+    },
+    {
+      grants: [
+        { byteLength: 120 * MIB, kind: "video" as const },
+        { byteLength: 20 * MIB, kind: "image" as const },
+        { byteLength: 20 * MIB, kind: "audio" as const },
+        { byteLength: 1, kind: "image" as const },
+      ],
+      label: "160 MiB aggregate media",
+    },
+  ])("enforces the $label limit from declared lengths without allocating it", async ({ grants, label: _label }) => {
+    let executorCalls = 0;
+    const uploads = grants.map(({ byteLength, kind }, index) => grantFor({
+      byteLength,
+      bytes: [Uint8Array.of(index)],
+      contentType: contentTypeFor(kind),
+      filename: `part-${index}${extensionFor(kind)}`,
+      kind,
+    }));
+    const transport = transportFor(async () => {
+      executorCalls += 1;
+      return emptyResponse();
+    });
+
+    await expect(transport.request({
+      ...requestFor(),
+      multipart: {
+        fields: {},
+        files: uploads.map(({ grant }, index) => ({ field: `part_${index}`, grant })),
+      },
+    }, new AbortController().signal)).rejects.toMatchObject({
+      failure: { code: "CONFIG_INVALID" },
+    });
+    expect(executorCalls).toBe(0);
+    expect(uploads.every((upload) => upload.state().opens === 0)).toBe(true);
+  });
+
+  it("sends bounded canonical JSON media with a known content length", async () => {
+    let observedBody: Uint8Array | undefined;
+    let sentBody: Uint8Array | undefined;
+    let observedHeaders: Readonly<Record<string, string>> | undefined;
+    const transport = transportFor(async (_url, options) => {
+      const candidate = options as {
+        readonly body?: Uint8Array;
+        readonly headers?: Readonly<Record<string, string>>;
+      };
+      sentBody = candidate.body;
+      observedBody = candidate.body?.slice();
+      observedHeaders = candidate.headers;
+      return emptyResponse();
+    });
+
+    await transport.request({
+      ...requestFor(),
+      json: { z: 1, image: "data:image/png;base64,AQ==" },
+    }, new AbortController().signal);
+
+    expect(new TextDecoder().decode(observedBody)).toBe(
+      "{\"image\":\"data:image/png;base64,AQ==\",\"z\":1}",
+    );
+    expect(observedHeaders).toMatchObject({
+      "content-length": String(observedBody?.byteLength),
+      "content-type": "application/json; charset=utf-8",
+    });
+    expect(sentBody).toBeDefined();
+    expect([...sentBody!]).toEqual(Array(sentBody!.byteLength).fill(0));
+  });
+
+  it("enforces decoded data URL and encoded JSON media bounds before send with small test limits", async () => {
+    let executorCalls = 0;
+    const transport = transportFor(async () => {
+      executorCalls += 1;
+      return emptyResponse();
+    }, {
+      mediaLimits: {
+        max_data_url_decoded_bytes: 2,
+        max_json_body_bytes: 64,
+      },
+    });
+
+    await expect(transport.request({
+      ...requestFor(),
+      json: { image: "data:image/png;base64,AQID" },
+    }, new AbortController().signal)).rejects.toMatchObject({
+      failure: { code: "CONFIG_INVALID" },
+    });
+    await expect(transport.request({
+      ...requestFor(),
+      json: {
+        first: "data:image/png;base64,AQ==",
+        second: "data:image/png;base64,Ag==",
+      },
+    }, new AbortController().signal)).rejects.toMatchObject({
+      failure: { code: "CONFIG_INVALID" },
+    });
+    await expect(transport.request({
+      ...requestFor(),
+      json: { image: "data:image/png;base64,Af==" },
+    }, new AbortController().signal)).rejects.toMatchObject({
+      failure: { code: "CONFIG_INVALID" },
+    });
+    expect(executorCalls).toBe(0);
+  });
+
+  it("supports bodyless DELETE while rejecting any DELETE body before send", async () => {
+    const observations: unknown[] = [];
+    let executorCalls = 0;
+    const transport = transportFor(async () => {
+      executorCalls += 1;
+      return emptyResponse(204);
+    }, { observations });
+
+    const response = await transport.request({
+      ...requestFor(),
+      method: "DELETE",
+      operation: "read",
+    }, new AbortController().signal);
+    await expect(transport.request({
+      ...requestFor(),
+      json: { task: "remote" },
+      method: "DELETE",
+      operation: "read",
+    }, new AbortController().signal)).rejects.toMatchObject({
+      failure: { code: "CONFIG_INVALID" },
+    });
+
+    expect(response.status).toBe(204);
+    expect(executorCalls).toBe(1);
+    expect(observations).toEqual([{ idempotent: true, method: "DELETE" }]);
+  });
+
+  it("rejects every submit redirect without replaying a media request", async () => {
+    let executorCalls = 0;
+    const upload = grantFor({ bytes: [Uint8Array.of(1)] });
+    const transport = transportFor(async () => {
+      executorCalls += 1;
+      return {
+        body: (async function* () {})(),
+        headers: { location: "/submit" },
+        statusCode: 307,
+      } as never;
+    });
+
+    await expect(transport.request({
+      ...requestFor(),
+      multipart: { fields: {}, files: [{ field: "image", grant: upload.grant }] },
+      operation: "idempotent-submit",
+    }, new AbortController().signal)).rejects.toMatchObject({
+      failure: { code: "UPSTREAM_REJECTED" },
+    });
+    expect(executorCalls).toBe(1);
+    expect(upload.state().opens).toBeLessThanOrEqual(1);
+  });
+
+  it("rejects an expired absolute deadline before route authorization or stream use", async () => {
+    const lookup = vi.fn(async () => [{ address: "93.184.216.34", family: 4 as const }]);
+    const upload = grantFor({ bytes: [Uint8Array.of(1)] });
+    let executorCalls = 0;
+    const transport = transportFor(async () => {
+      executorCalls += 1;
+      return emptyResponse();
+    }, { lookup });
+
+    await expect(transport.request({
+      ...requestFor(),
+      deadline_at_ms: NOW_MS,
+      multipart: { fields: {}, files: [{ field: "image", grant: upload.grant }] },
+    }, new AbortController().signal)).rejects.toMatchObject({
+      failure: { code: "TIMEOUT" },
+    });
+    expect(lookup).not.toHaveBeenCalled();
+    expect(executorCalls).toBe(0);
+    expect(upload.state().opens).toBe(0);
+  });
+
+  it("returns the active source iterator on abort and never calls it again", async () => {
+    const controller = new AbortController();
+    let nextCalls = 0;
+    let returnCalls = 0;
+    const issuer = createDirectMediaUploadGrantIssuer();
+    const grant = issuer.issue({
+      byte_length: 2,
+      content_type: "image/png",
+      filename: "abort.png",
+      kind: "image",
+      open() {
+        const iterator: AsyncIterableIterator<Uint8Array> = {
+          [Symbol.asyncIterator]() { return iterator; },
+          async next() {
+            nextCalls += 1;
+            return { done: false as const, value: Uint8Array.of(nextCalls) };
+          },
+          async return() {
+            returnCalls += 1;
+            return { done: true as const, value: undefined };
+          },
+        };
+        return iterator;
+      },
+    });
+    const transport = transportFor(async (_url, options) => {
+      for await (const chunk of (options as { body: AsyncIterable<Uint8Array> }).body) {
+        if (chunk.byteLength === 1) controller.abort();
+      }
+      return emptyResponse();
+    });
+
+    await expect(transport.request({
+      ...requestFor(),
+      multipart: { fields: {}, files: [{ field: "image", grant }] },
+    }, controller.signal)).rejects.toMatchObject({
+      failure: { code: "CANCELLED" },
+    });
+    expect(nextCalls).toBe(1);
+    expect(returnCalls).toBe(1);
+  });
+
+  it("returns the active source iterator when request execution fails", async () => {
+    const upload = grantFor({ bytes: [Uint8Array.of(1), Uint8Array.of(2)] });
+    const transport = transportFor(async (_url, options) => {
+      for await (const chunk of (options as { body: AsyncIterable<Uint8Array> }).body) {
+        if (chunk.byteLength === 1) throw new Error("simulated send failure");
+      }
+      return emptyResponse();
+    });
+
+    await expect(transport.request({
+      ...requestFor(),
+      multipart: { fields: {}, files: [{ field: "image", grant: upload.grant }] },
+    }, new AbortController().signal)).rejects.toMatchObject({
+      failure: { code: "NETWORK_UNAVAILABLE" },
+    });
+    expect(upload.state()).toEqual({ opens: 1, returns: 1 });
+  });
+
+  it("creates the exact request-scoped Kling HS256 JWT without exposing it to diagnostics", async () => {
+    const diagnostics: unknown[] = [];
+    let authorization: string | undefined;
+    const transport = transportFor(async (_url, options) => {
+      authorization = (options as { readonly headers?: Readonly<Record<string, string>> })
+        .headers?.authorization;
+      return emptyResponse();
+    }, {
+      credentialResolver: resolverForEnvelope(JSON.stringify({
+        access_key: "access-key",
+        kind: "kling-access-secret",
+        schema_version: 1,
+        secret_key: "secret-key",
+      })),
+      observations: diagnostics,
+    });
+
+    await transport.request({
+      ...requestFor(),
+      credential: klingCredential(),
+      method: "GET",
+      operation: "read",
+    }, new AbortController().signal);
+
+    expect(authorization).toMatch(/^Bearer [^.]+\.[^.]+\.[^.]+$/u);
+    const token = authorization!.slice("Bearer ".length);
+    const [encodedHeader, encodedPayload, signature] = token.split(".");
+    expect(decodeJwtPart(encodedHeader!)).toEqual({ alg: "HS256", typ: "JWT" });
+    expect(decodeJwtPart(encodedPayload!)).toEqual({
+      iss: "access-key",
+      iat: 1_700_000_000,
+      nbf: 1_699_999_995,
+      exp: 1_700_001_800,
+    });
+    expect(signature).toBe(createHmac("sha256", "secret-key")
+      .update(`${encodedHeader}.${encodedPayload}`)
+      .digest("base64url"));
+    const serializedDiagnostics = JSON.stringify(diagnostics);
+    expect(serializedDiagnostics).not.toContain("access-key");
+    expect(serializedDiagnostics).not.toContain("secret-key");
+    expect(serializedDiagnostics).not.toContain(token);
+  });
+
+  it.each([
+    {
+      envelope: "{\"access_key\":\"access-key\",\"access_key\":\"other\",\"kind\":\"kling-access-secret\",\"schema_version\":1,\"secret_key\":\"secret-key\"}",
+      label: "duplicate JSON keys",
+    },
+    {
+      envelope: JSON.stringify({ access_key: "access-key", kind: "bearer", schema_version: 1, secret_key: "secret-key" }),
+      label: "credential kind mismatch",
+    },
+    {
+      envelope: JSON.stringify({ access_key: "access key", kind: "kling-access-secret", schema_version: 1, secret_key: "secret-key" }),
+      label: "invalid access-key characters",
+    },
+    {
+      envelope: JSON.stringify({ access_key: "access-key", kind: "kling-access-secret", schema_version: 1, secret_key: "x".repeat(257) }),
+      label: "invalid secret-key bounds",
+    },
+  ])("rejects Kling $label before sending", async ({ envelope }) => {
+    let executorCalls = 0;
+    const transport = transportFor(async () => {
+      executorCalls += 1;
+      return emptyResponse();
+    }, { credentialResolver: resolverForEnvelope(envelope) });
+
+    await expect(transport.request({
+      ...requestFor(),
+      credential: klingCredential(),
+      method: "GET",
+      operation: "read",
+    }, new AbortController().signal)).rejects.toMatchObject({
+      failure: { code: "CONFIG_INVALID" },
+    });
+    expect(executorCalls).toBe(0);
+  });
+
+  it("preserves network failure normalization after request-scoped Kling signing", async () => {
+    const transport = transportFor(async () => {
+      throw new Error("simulated upstream failure");
+    }, {
+      credentialResolver: resolverForEnvelope(JSON.stringify({
+        access_key: "access-key",
+        kind: "kling-access-secret",
+        schema_version: 1,
+        secret_key: "secret-key",
+      })),
+    });
+
+    const failure = await transport.request({
+      ...requestFor(),
+      credential: klingCredential(),
+      method: "GET",
+      operation: "read",
+    }, new AbortController().signal).catch((error: unknown) => error);
+
+    expect(failure).toMatchObject({ failure: { code: "NETWORK_UNAVAILABLE" } });
+    expect(JSON.stringify(failure)).not.toMatch(/access-key|secret-key|eyJ/u);
+  });
+
+  it("rejects an unsafe JWT clock before resolving a credential", async () => {
+    const resolve = vi.fn(async () => observingLease("unused"));
+    const transport = transportFor(async () => emptyResponse(), {
+      clock: { now: () => Number.NaN },
+      credentialResolver: { resolve },
+    });
+
+    await expect(transport.request({
+      ...requestFor(),
+      credential: klingCredential(),
+      deadline_at_ms: NOW_MS + 1_000,
+      method: "GET",
+      operation: "read",
+    }, new AbortController().signal)).rejects.toMatchObject({
+      failure: { code: "CONFIG_INVALID" },
+    });
+    expect(resolve).not.toHaveBeenCalled();
+  });
+});
+
+function requestFor(): ProviderMediaHttpRequest {
+  return {
+    deadline_at_ms: NOW_MS + 1_000,
+    headers: {},
+    limits: {
+      connect_timeout_ms: 200,
+      first_byte_timeout_ms: 200,
+      idle_timeout_ms: 200,
+      total_timeout_ms: 500,
+    },
+    method: "POST",
+    operation: "non-idempotent-submit",
+    origin: "https://provider.example",
+    path: "/submit",
+    proxy: null,
+  };
+}
+
+function transportFor(
+  executor: Parameters<typeof withProviderHttpTransportRequestExecutor>[1],
+  options: {
+    readonly clock?: { now(): number };
+    readonly credentialResolver?: CredentialResolverPort;
+    readonly lookup?: ConstructorParameters<typeof ProviderEndpointPolicy>[0]["lookup"];
+    readonly mediaLimits?: {
+      readonly max_data_url_decoded_bytes: number;
+      readonly max_json_body_bytes: number;
+    };
+    readonly observations?: unknown[];
+  } = {},
+): ProviderMediaHttpTransport {
+  let transportOptions = withProviderHttpTransportRequestExecutor({
+    clock: options.clock ?? { now: () => NOW_MS },
+    credentialResolver: options.credentialResolver ?? {
+      async resolve() {
+        throw new Error("Credential resolution was not expected");
+      },
+    },
+    endpointPolicy: new ProviderEndpointPolicy({
+      lookup: options.lookup ?? (async () => [{ address: "93.184.216.34", family: 4 as const }]),
+    }),
+  }, executor);
+  if (options.observations !== undefined) {
+    transportOptions = withProviderHttpTransportRequestObserver(
+      transportOptions,
+      (observation) => options.observations!.push(observation),
+    );
+  }
+  if (options.mediaLimits !== undefined) {
+    transportOptions = withProviderMediaHttpTransportTestLimits(
+      transportOptions,
+      options.mediaLimits,
+    );
+  }
+  return new ProviderMediaHttpTransport(transportOptions);
+}
+
+function grantFor(options: {
+  readonly byteLength?: number;
+  readonly bytes: readonly Uint8Array[];
+  readonly contentType?: string;
+  readonly filename?: string;
+  readonly kind?: "audio" | "image" | "video";
+  readonly issuer?: DirectMediaUploadGrantIssuer;
+}): {
+  readonly grant: DirectMediaUploadGrant;
+  state(): { readonly opens: number; readonly returns: number };
+} {
+  let opens = 0;
+  let returns = 0;
+  const issuer = options.issuer ?? createDirectMediaUploadGrantIssuer();
+  const grant = issuer.issue({
+    byte_length: options.byteLength ?? options.bytes.reduce((total, chunk) => total + chunk.byteLength, 0),
+    content_type: options.contentType ?? "image/png",
+    filename: options.filename ?? "input.png",
+    kind: options.kind ?? "image",
+    open() {
+      opens += 1;
+      let index = 0;
+      let done = false;
+      const iterator: AsyncIterableIterator<Uint8Array> = {
+        [Symbol.asyncIterator]() { return iterator; },
+        async next() {
+          if (done || index >= options.bytes.length) {
+            done = true;
+            return { done: true as const, value: undefined };
+          }
+          const value = options.bytes[index++]!;
+          return { done: false as const, value };
+        },
+        async return() {
+          if (!done) returns += 1;
+          done = true;
+          return { done: true as const, value: undefined };
+        },
+      };
+      return iterator;
+    },
+  });
+  return { grant, state: () => ({ opens, returns }) };
+}
+
+function contentTypeFor(kind: "audio" | "image" | "video"): string {
+  if (kind === "audio") return "audio/mpeg";
+  if (kind === "video") return "video/mp4";
+  return "image/png";
+}
+
+function extensionFor(kind: "audio" | "image" | "video"): string {
+  if (kind === "audio") return ".mp3";
+  if (kind === "video") return ".mp4";
+  return ".png";
+}
+
+async function consumeBody(body: AsyncIterable<Uint8Array> | undefined): Promise<Uint8Array> {
+  if (body === undefined) return new Uint8Array();
+  const chunks: Uint8Array[] = [];
+  let bytes = 0;
+  for await (const chunk of body) {
+    chunks.push(chunk);
+    bytes += chunk.byteLength;
+  }
+  return new Uint8Array(Buffer.concat(chunks, bytes));
+}
+
+function emptyResponse(statusCode = 200) {
+  return {
+    body: (async function* () {})(),
+    headers: {},
+    statusCode,
+  } as never;
+}
+
+function klingCredential() {
+  return {
+    credential_ref: credentialRef,
+    placements: [{ kind: "kling-jwt-hs256" }] as const,
+    purpose: {
+      authorization: "bearer" as const,
+      kind: "provider-http" as const,
+      profile_id: "provider_profile_01j00000000000000000000000" as const,
+      provider_id: "kling",
+    },
+  };
+}
+
+function resolverForEnvelope(envelope: string): CredentialResolverPort {
+  return {
+    async resolve() {
+      return observingLease(envelope);
+    },
+  };
+}
+
+function observingLease(value: string): CredentialLease {
+  return {
+    async use<T>(consumer: (secret: Uint8Array) => Promise<T>): Promise<T> {
+      const bytes = new TextEncoder().encode(value);
+      try {
+        return await consumer(bytes);
+      } finally {
+        bytes.fill(0);
+      }
+    },
+  };
+}
+
+function decodeJwtPart(value: string): unknown {
+  return JSON.parse(Buffer.from(value, "base64url").toString("utf8"));
+}

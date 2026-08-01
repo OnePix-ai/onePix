@@ -98,6 +98,29 @@ describe("provider HTTP transport", () => {
     expect(Object.isFrozen(result.headers)).toBe(true);
   });
 
+  it("supports bodyless DELETE and rejects a DELETE body before sending", async () => {
+    const methods: Array<string | undefined> = [];
+    const server = await startHttpServer((request, response) => {
+      methods.push(request.method);
+      response.writeHead(204);
+      response.end();
+    });
+    const transport = transportFor(server.origin);
+
+    await expect(transport.request({
+      ...requestFor(server.origin),
+      method: "DELETE",
+    }, new AbortController().signal)).resolves.toMatchObject({ status: 204 });
+    await expect(transport.request({
+      ...requestFor(server.origin),
+      body: Uint8Array.of(1),
+      method: "DELETE",
+    }, new AbortController().signal)).rejects.toMatchObject({
+      failure: { code: "CONFIG_INVALID" },
+    });
+    expect(methods).toEqual(["DELETE"]);
+  });
+
   it("sends a safe provider header created from entries", async () => {
     let observedHeaders: IncomingMessage["headers"] | undefined;
     const server = await startHttpServer((request, response) => {

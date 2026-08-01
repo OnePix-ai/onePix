@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import { once } from "node:events";
 import { request as httpRequest, type IncomingMessage } from "node:http";
 import { createConnection } from "node:net";
@@ -5,6 +6,11 @@ import { setTimeout as delay } from "node:timers/promises";
 
 import { afterEach, describe, expect, it, vi } from "vitest";
 import WebSocket, { type RawData } from "ws";
+
+import {
+  createDirectMediaUploadGrantIssuer,
+  ProviderMediaHttpTransport,
+} from "@onepix/provider-adapters/node";
 
 import * as publicTesting from "../src/index.js";
 import {
@@ -662,6 +668,99 @@ describe("scripted provider fixture server", () => {
       body: JSON.stringify({ ok: true }),
       statusCode: 200,
     });
+  });
+
+  it("incrementally hashes an opted-in media request and retains only a bounded preview hash", async () => {
+    const server = await start({
+      routes: [{
+        method: "POST",
+        path: "/media",
+        request_body_kind: "media",
+        responses: [{ json: { ok: true }, status: 200 }],
+      }],
+    });
+    const body = Buffer.alloc((1024 * 1024) + 257, 7);
+
+    await expect(request(`${server.origin}/media`, {
+      body,
+      headers: { "content-type": "multipart/form-data; boundary=test" },
+      method: "POST",
+    })).resolves.toMatchObject({ statusCode: 200 });
+
+    expect(server.requests()).toEqual([expect.objectContaining({
+      body_preview_sha256: createHash("sha256").update(body.subarray(0, 4_096)).digest("hex"),
+      body_preview_size: 4_096,
+      body_sha256: createHash("sha256").update(body).digest("hex"),
+      body_size: body.byteLength,
+      method: "POST",
+      path: "/media",
+    })]);
+    expect(JSON.stringify(server.requests())).not.toContain(body.subarray(0, 32).toString("base64"));
+  });
+
+  it("receives a real bounded provider media multipart stream without buffering it", async () => {
+    const server = await start({
+      routes: [{
+        method: "POST",
+        path: "/upload",
+        request_body_kind: "media",
+        responses: [{ json: { ok: true }, status: 201 }],
+      }],
+    });
+    const issuer = createDirectMediaUploadGrantIssuer();
+    const transport = new ProviderMediaHttpTransport({
+      clock: { now: () => 1_700_000_000_000 },
+      credentialResolver: {
+        async resolve() {
+          throw new Error("Credential resolution was not expected");
+        },
+      },
+      endpointPolicy: createFixtureEndpointPolicy(server.origin),
+    });
+
+    const response = await transport.request({
+      deadline_at_ms: 1_700_000_001_000,
+      headers: {},
+      limits: {
+        connect_timeout_ms: 200,
+        first_byte_timeout_ms: 200,
+        idle_timeout_ms: 200,
+        total_timeout_ms: 500,
+      },
+      method: "POST",
+      multipart: {
+        fields: { model: "fixture-model" },
+        files: [{
+          field: "image",
+          grant: issuer.issue({
+            byte_length: 4,
+            content_type: "image/png",
+            filename: "fixture.png",
+            kind: "image",
+            open: async function* () {
+              yield Uint8Array.of(1, 2);
+              yield Uint8Array.of(3, 4);
+            },
+          }),
+        }],
+      },
+      operation: "non-idempotent-submit",
+      origin: server.origin,
+      path: "/upload",
+      proxy: null,
+    }, new AbortController().signal);
+
+    expect(response.status).toBe(201);
+    expect(server.requests()).toEqual([expect.objectContaining({
+      authorization_configured: false,
+      body_preview_size: expect.any(Number),
+      body_sha256: expect.stringMatching(/^[a-f0-9]{64}$/u),
+      body_size: expect.any(Number),
+      content_type: "multipart/form-data",
+      method: "POST",
+      path: "/upload",
+    })]);
+    expect(server.requests()[0]!.body_size).toBeGreaterThan(4);
   });
 
   it("terminates a request body that never finishes without consuming its scripted response", async () => {

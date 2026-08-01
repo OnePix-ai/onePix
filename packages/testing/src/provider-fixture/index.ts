@@ -5,6 +5,7 @@ export {
   type FixtureWebSocketFrame,
   type FixtureWebSocketWaitOptions,
   type ProviderFixtureRequest,
+  type ProviderFixtureRequestBodyKind,
   type ProviderFixtureResponse,
   type ProviderFixtureScript,
   type ProviderFixtureServer,
