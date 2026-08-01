@@ -765,10 +765,20 @@ describe("MediaProcessSupervisor", () => {
       const candidate = join(candidateRoot, "candidate.mp4");
       await mkdir(cwd);
       await mkdir(candidateRoot, { mode: 0o700 });
-      const supervisor = new MediaProcessSupervisor({
-        runtime: runtimeUsingNode(),
-        workspaceRoot,
-      });
+      let processGroupPid: number | undefined;
+      const supervisor = new MediaProcessSupervisor(
+        { runtime: runtimeUsingNode(), workspaceRoot },
+        {
+          spawn: (executable, argv, options) => {
+            const child = spawnChild(executable, [...argv], {
+              ...options,
+              stdio: ["ignore", "pipe", "pipe"],
+            }) as ReturnType<MediaProcessSpawn>;
+            processGroupPid = child.pid;
+            return child;
+          },
+        },
+      );
       const controller = new AbortController();
       const startedAt = Date.now();
       const run = supervisor.run({
@@ -791,8 +801,9 @@ describe("MediaProcessSupervisor", () => {
       expect(result.diagnostic.code).toBe("MEDIA_CANCELLED");
       expect(Date.now() - startedAt).toBeGreaterThanOrEqual(1_400);
       await expect(access(candidate)).rejects.toThrow();
-      await waitForProcessExit(descendantPid, 10_000);
-      expect(processExists(descendantPid)).toBe(false);
+      expect(descendantPid).toBeGreaterThan(0);
+      expect(processGroupPid).toBeDefined();
+      expect(posixProcessGroupExists(processGroupPid ?? 0)).toBe(false);
     },
     15_000,
   );
@@ -1941,6 +1952,15 @@ async function waitForProcessExit(
 function processExists(pid: number): boolean {
   try {
     process.kill(pid, 0);
+    return true;
+  } catch (error) {
+    return (error as NodeJS.ErrnoException).code !== "ESRCH";
+  }
+}
+
+function posixProcessGroupExists(pid: number): boolean {
+  try {
+    process.kill(-pid, 0);
     return true;
   } catch (error) {
     return (error as NodeJS.ErrnoException).code !== "ESRCH";
