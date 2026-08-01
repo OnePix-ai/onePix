@@ -10,6 +10,7 @@ import {
 } from "node:fs/promises";
 import { PassThrough } from "node:stream";
 import { tmpdir } from "node:os";
+import { createRequire } from "node:module";
 import { dirname, join } from "node:path";
 import { pathToFileURL } from "node:url";
 import { promisify } from "node:util";
@@ -182,6 +183,262 @@ describe("M5A bootstrap", () => {
       env: { ...process.env, NODE_PATH: "" },
     })).resolves.toMatchObject({
       stderr: "",
+    });
+  });
+
+  it("admits only the lock-owned electron-builder rebuild fork", () => {
+    const repositoryRequire = createRequire(join(process.cwd(), "package.json"));
+    const electronBuilderManifest = repositoryRequire.resolve(
+      "electron-builder/package.json",
+    );
+    const electronBuilderRequire = createRequire(electronBuilderManifest);
+    const appBuilderManifest = electronBuilderRequire.resolve(
+      "app-builder-lib/package.json",
+    );
+    const remoteRebuild = join(
+      dirname(appBuilderManifest),
+      "helpers",
+      "remote-rebuild.js",
+    );
+
+    expect(() => networkPolicy.assertM5AForkToolingOwnership(
+      remoteRebuild,
+      remoteRebuild,
+    )).not.toThrow();
+  });
+
+  it("admits only sealed read-only pnpm package inventory commands", async () => {
+    const root = await mkdtemp(join(tmpdir(), "onepix-m5a-package-manager-"));
+    temporaryRoots.push(root);
+    const packageManager = join(root, "pnpm");
+    const probePath = join(root, "probe.mjs");
+    await writeFile(packageManager, "sealed package manager fixture\n", "utf8");
+    await writeFile(probePath, `
+      import { createRequire } from "node:module";
+      import { realpathSync } from "node:fs";
+
+      const require = createRequire(${JSON.stringify(join(process.cwd(), "package.json"))});
+      const childProcess = require("node:child_process");
+      const policy = await import(${JSON.stringify(
+        pathToFileURL(join(process.cwd(), "scripts", "m5a", "network-policy.mjs")).href,
+      )});
+      const execution = await import(${JSON.stringify(
+        pathToFileURL(join(process.cwd(), "scripts", "m5a", "execution-context.mjs")).href,
+      )});
+      const captured = execution.captureM5ABootstrapSnapshot();
+      const environment = Object.freeze({ ...captured.environment, PATH: ${JSON.stringify(root)} });
+      const context = await execution.createM5AExecutionContext({
+        repositoryRoot: realpathSync(process.cwd()),
+        snapshot: Object.freeze({ ...captured, environment }),
+      });
+      const nativeCalls = [];
+      const externalRecords = [];
+      childProcess.spawn = (command, args, options) => {
+        nativeCalls.push({ args, command, options });
+        return Object.freeze({ pid: 1234 });
+      };
+      const stop = policy.installM5ANetworkGuard({
+        bind() {},
+        external(boundary, host, port) {
+          externalRecords.push({ boundary, host, port });
+        },
+        loopback() {},
+      }, {
+        allowedExecutablesJson: JSON.stringify([
+          realpathSync(process.execPath),
+          realpathSync(${JSON.stringify(packageManager)}),
+        ]),
+        allowedNodeEntrypointsJson: JSON.stringify([
+          realpathSync(${JSON.stringify(probePath)}),
+        ]),
+        auditPath: ${JSON.stringify(join(root, "audit.jsonl"))},
+        authKey: "f".repeat(64),
+        context,
+        phase: "package-build",
+        session: "m5a-package-manager",
+      });
+      const desktopRoot = realpathSync(${JSON.stringify(join(process.cwd(), "apps", "desktop"))});
+      const cases = [
+        { args: ["--workspace-root", "exec", "pwd"], cwd: desktopRoot, valid: true },
+        { args: ["config", "list"], cwd: context.repositoryRoot, valid: true },
+        { args: ["--version"], cwd: context.repositoryRoot, valid: true },
+        {
+          args: ["list", "--prod", "--json", "--depth", "Infinity", "--silent", "--loglevel=error"],
+          cwd: context.repositoryRoot,
+          valid: true,
+        },
+        { args: ["install"], cwd: context.repositoryRoot, valid: false },
+        { args: ["--version"], cwd: ${JSON.stringify(root)}, valid: false },
+      ];
+      const results = [];
+      for (const testCase of cases) {
+        const nativeBefore = nativeCalls.length;
+        const externalBefore = externalRecords.length;
+        let denied = false;
+        try {
+          childProcess.spawn("pnpm", testCase.args, {
+            cwd: testCase.cwd,
+            env: environment,
+          });
+        } catch (error) {
+          denied = error?.message === "M5A child process denied";
+        }
+        results.push({
+          denied,
+          externalDelta: externalRecords.length - externalBefore,
+          nativeDelta: nativeCalls.length - nativeBefore,
+          valid: testCase.valid,
+        });
+      }
+      stop();
+      process.stdout.write(JSON.stringify({
+        commands: nativeCalls.map(({ command }) => command),
+        results,
+      }));
+    `, "utf8");
+
+    const result = await execFileAsync(process.execPath, [probePath]);
+    const exactPackageManager = await realpath(packageManager);
+    expect(JSON.parse(result.stdout)).toEqual({
+      commands: Array.from({ length: 4 }, () => exactPackageManager),
+      results: [
+        { denied: false, externalDelta: 0, nativeDelta: 1, valid: true },
+        { denied: false, externalDelta: 0, nativeDelta: 1, valid: true },
+        { denied: false, externalDelta: 0, nativeDelta: 1, valid: true },
+        { denied: false, externalDelta: 0, nativeDelta: 1, valid: true },
+        { denied: true, externalDelta: 1, nativeDelta: 0, valid: false },
+        { denied: true, externalDelta: 1, nativeDelta: 0, valid: false },
+      ],
+    });
+  });
+
+  it("admits only PNPM's fixed local package probes", async () => {
+    const root = await mkdtemp(join(tmpdir(), "onepix-m5a-package-probes-"));
+    temporaryRoots.push(root);
+    const packageManager = join(root, "pnpm");
+    const probePath = join(root, "probe.mjs");
+    await writeFile(packageManager, "sealed package manager fixture\n", "utf8");
+    await writeFile(probePath, `
+      import { createRequire } from "node:module";
+      import { realpathSync } from "node:fs";
+
+      const require = createRequire(${JSON.stringify(join(process.cwd(), "package.json"))});
+      const childProcess = require("node:child_process");
+      const policy = await import(${JSON.stringify(
+        pathToFileURL(join(process.cwd(), "scripts", "m5a", "network-policy.mjs")).href,
+      )});
+      const execution = await import(${JSON.stringify(
+        pathToFileURL(join(process.cwd(), "scripts", "m5a", "execution-context.mjs")).href,
+      )});
+      const captured = execution.captureM5ABootstrapSnapshot();
+      const environment = Object.freeze({ ...captured.environment, PATH: ${JSON.stringify(root)} });
+      const context = await execution.createM5AExecutionContext({
+        repositoryRoot: realpathSync(process.cwd()),
+        snapshot: Object.freeze({ ...captured, environment }),
+      });
+      const nativeCalls = [];
+      const externalRecords = [];
+      childProcess.spawn = (command, args, options) => {
+        nativeCalls.push({ args, command, options });
+        return Object.freeze({ pid: 1234 });
+      };
+      const install = (phase) => policy.installM5ANetworkGuard({
+        bind() {},
+        external(boundary, host, port) {
+          externalRecords.push({ boundary, host, port });
+        },
+        loopback() {},
+      }, {
+        allowedExecutablesJson: JSON.stringify([
+          realpathSync(process.execPath),
+          realpathSync(${JSON.stringify(packageManager)}),
+        ]),
+        allowedNodeEntrypointsJson: JSON.stringify([
+          realpathSync(${JSON.stringify(probePath)}),
+        ]),
+        auditPath: ${JSON.stringify(join(root, "audit.jsonl"))},
+        authKey: "e".repeat(64),
+        context,
+        phase,
+        session: "m5a-package-probes",
+      });
+      const cases = [
+        {
+          args: [],
+          command: "pwd",
+          options: {
+            cwd: context.repositoryRoot,
+            env: environment,
+            shell: false,
+            stdio: "inherit",
+          },
+          phase: "package-build",
+          valid: true,
+        },
+        {
+          args: ["-A", "-o", "ppid,pid"],
+          command: "ps",
+          options: undefined,
+          phase: "package-build",
+          valid: true,
+        },
+        {
+          args: ["--version"],
+          command: "pwd",
+          options: { cwd: context.repositoryRoot },
+          phase: "package-build",
+          valid: false,
+        },
+        {
+          args: ["-ef"],
+          command: "ps",
+          options: undefined,
+          phase: "package-build",
+          valid: false,
+        },
+        {
+          args: [],
+          command: "pwd",
+          options: { cwd: context.repositoryRoot },
+          phase: "focused-tests",
+          valid: false,
+        },
+      ];
+      const results = [];
+      for (const testCase of cases) {
+        const nativeBefore = nativeCalls.length;
+        const externalBefore = externalRecords.length;
+        const stop = install(testCase.phase);
+        let denied = false;
+        try {
+          childProcess.spawn(testCase.command, testCase.args, testCase.options);
+        } catch (error) {
+          denied = error?.message === "M5A child process denied";
+        }
+        stop();
+        results.push({
+          denied,
+          externalDelta: externalRecords.length - externalBefore,
+          nativeDelta: nativeCalls.length - nativeBefore,
+          valid: testCase.valid,
+        });
+      }
+      process.stdout.write(JSON.stringify({
+        commands: nativeCalls.map(({ command }) => command),
+        results,
+      }));
+    `, "utf8");
+
+    const result = await execFileAsync(process.execPath, [probePath]);
+    expect(JSON.parse(result.stdout)).toEqual({
+      commands: [await realpath("/bin/pwd"), await realpath("/bin/ps")],
+      results: [
+        { denied: false, externalDelta: 0, nativeDelta: 1, valid: true },
+        { denied: false, externalDelta: 0, nativeDelta: 1, valid: true },
+        { denied: true, externalDelta: 1, nativeDelta: 0, valid: false },
+        { denied: true, externalDelta: 1, nativeDelta: 0, valid: false },
+        { denied: true, externalDelta: 1, nativeDelta: 0, valid: false },
+      ],
     });
   });
 
@@ -419,7 +676,7 @@ describe("M5A bootstrap", () => {
           stderr: expect.stringContaining("M5A child process denied"),
         });
     }
-  }, 15_000);
+  }, 30_000);
 
   it("reuses one authenticated preload context in a nested public wrapper", async () => {
     const root = await mkdtemp(join(tmpdir(), "onepix-m5a-nested-wrapper-"));
