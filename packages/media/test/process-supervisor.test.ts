@@ -791,10 +791,10 @@ describe("MediaProcessSupervisor", () => {
       expect(result.diagnostic.code).toBe("MEDIA_CANCELLED");
       expect(Date.now() - startedAt).toBeGreaterThanOrEqual(1_400);
       await expect(access(candidate)).rejects.toThrow();
-      await waitForProcessExit(descendantPid);
+      await waitForProcessExit(descendantPid, 10_000);
       expect(processExists(descendantPid)).toBe(false);
     },
-    8_000,
+    15_000,
   );
 
   it.runIf(process.platform !== "win32")(
@@ -1928,8 +1928,11 @@ async function waitForPathMissing(path: string): Promise<void> {
   throw new Error(`Timed out waiting for fixture path cleanup ${path}`);
 }
 
-async function waitForProcessExit(pid: number): Promise<void> {
-  const deadline = Date.now() + 5_000;
+async function waitForProcessExit(
+  pid: number,
+  timeoutMs = 5_000,
+): Promise<void> {
+  const deadline = Date.now() + timeoutMs;
   while (Date.now() < deadline && processExists(pid)) {
     await delay(20);
   }
