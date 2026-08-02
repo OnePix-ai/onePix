@@ -77,6 +77,10 @@ const REQUEST = visionAnalysisRequestSchema.parse({
   task_id: "task_01j00000000000000000000000",
   temperature: 0.2,
 });
+const SINGLE_INPUT_REQUEST = visionAnalysisRequestSchema.parse({
+  ...REQUEST,
+  inputs: [REQUEST.inputs[0]],
+});
 
 class ManualClock implements ProviderSemaphoreClock {
   nowMs = 0;
@@ -197,6 +201,16 @@ function immediateGrant(kind: "image" | "video") {
     kind,
     async *open() { yield bytes; },
   });
+}
+
+function emptyAsyncIterable(): AsyncIterable<Uint8Array> {
+  return {
+    [Symbol.asyncIterator]() {
+      return {
+        next: async (): Promise<IteratorResult<Uint8Array>> => ({ done: true, value: undefined }),
+      };
+    },
+  };
 }
 
 function imageThenVideoResolver(imageGrant: ReturnType<typeof mediaBoundary.grantIssuer.issue>): DirectMediaResourceResolver {
@@ -420,6 +434,7 @@ describe("DashScope Vision", () => {
     const http = new ScriptedMediaHttp(completion());
     const { adapter } = adapterFor(http, { resources });
     const pending = adapter.analyze(REQUEST, controller.signal);
+    await vi.waitFor(() => expect(childSignal).toBeDefined());
     controller.abort();
     const outcome = await Promise.race([
       pending.then(() => undefined, (error: unknown) => error),
@@ -552,22 +567,36 @@ describe("DashScope Vision", () => {
     await expectFailure(adapter.analyze(REQUEST, controller.signal), "CANCELLED", false);
   });
 
-  it("maps an expired grant scope to TIMEOUT before calling grant open", async () => {
+  it("skips an ordinary grant open when a single-input scope is already expired", async () => {
     const clock = new ManualClock();
-    let opens = 0;
+    const open = vi.fn(() => emptyAsyncIterable());
     const grant = mediaBoundary.grantIssuer.issue({
       byte_length: 1, content_type: "image/png", filename: "input.png", kind: "image",
-      async *open() { opens += 1; yield Uint8Array.of(1); },
+      open,
     });
     const resources: DirectMediaResourceResolver = {
-      resolve: async ({ expected_kind }) => {
+      resolve: async () => {
         clock.nowMs = PROFILE.limits.total_timeout_ms;
-        return resolvedResource(expected_kind === "image" ? grant : immediateGrant("video"));
+        return resolvedResource(grant);
       },
     };
     const { adapter } = adapterFor(new ScriptedMediaHttp(completion()), { clock, resources });
-    await expectFailure(adapter.analyze(REQUEST, new AbortController().signal), "TIMEOUT", true);
-    expect(opens).toBe(0);
+    await expectFailure(adapter.analyze(SINGLE_INPUT_REQUEST, new AbortController().signal), "TIMEOUT", true);
+    expect(open).not.toHaveBeenCalled();
+  });
+
+  it("skips an ordinary grant open for an already-aborted single-input request", async () => {
+    const open = vi.fn(() => emptyAsyncIterable());
+    const grant = mediaBoundary.grantIssuer.issue({
+      byte_length: 1, content_type: "image/png", filename: "input.png", kind: "image", open,
+    });
+    const controller = new AbortController();
+    controller.abort();
+    const { adapter } = adapterFor(new ScriptedMediaHttp(completion()), {
+      resources: { resolve: async () => resolvedResource(grant) },
+    });
+    await expectFailure(adapter.analyze(SINGLE_INPUT_REQUEST, controller.signal), "CANCELLED", false);
+    expect(open).not.toHaveBeenCalled();
   });
 
   it("maps a stalled grant next call to TIMEOUT and aborts its child scope", async () => {

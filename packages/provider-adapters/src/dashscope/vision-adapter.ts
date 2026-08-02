@@ -227,7 +227,7 @@ export class DashScopeVisionAdapter implements VisionAnalysisPort {
   ): Promise<T> {
     const scope = createMediaStopScope(signal, deadlineAtMs, this.#dependencies.clock);
     try {
-      return await raceWithMediaStop(scope.stop, () => operation(scope.signal));
+      return await raceWithMediaStop(scope, () => operation(scope.signal));
     } finally {
       scope.cleanup();
     }
@@ -416,11 +416,11 @@ async function readGrant(
   const chunks: Uint8Array[] = [];
   let total = 0;
   try {
-    const iterable = await raceWithMediaStop(scope.stop, () => grant.open(scope.signal));
-    iterator = await raceWithMediaStop(scope.stop, () => iterable[Symbol.asyncIterator]());
+    const iterable = await raceWithMediaStop(scope, () => grant.open(scope.signal));
+    iterator = await raceWithMediaStop(scope, () => iterable[Symbol.asyncIterator]());
     if (iterator === null || typeof iterator !== "object" || typeof iterator.next !== "function") throw new TypeError();
     while (true) {
-      const next = await raceWithMediaStop(scope.stop, () => iterator!.next());
+      const next = await raceWithMediaStop(scope, () => iterator!.next());
       if (next === null || typeof next !== "object" || typeof next.done !== "boolean") throw new TypeError();
       if (next.done) {
         completed = true;
@@ -455,17 +455,24 @@ function createMediaStopScope(
   parentSignal: AbortSignal,
   deadlineAtMs: number,
   clock: ProviderSemaphoreClock,
-): { cleanup(): void; readonly signal: AbortSignal; readonly stop: Promise<never> } {
+): {
+  cleanup(): void;
+  readonly signal: AbortSignal;
+  readonly stop: Promise<never>;
+  stopError(): MediaStopError | undefined;
+} {
   const controller = new AbortController();
   let rejectStop!: (reason: MediaStopError) => void;
   const stop = new Promise<never>((_resolve, reject) => { rejectStop = reject; });
   void stop.catch(() => undefined);
   let reason: "cancel" | "timeout" | undefined;
+  let stopError: MediaStopError | undefined;
   let timer: unknown;
   const finish = (next: "cancel" | "timeout") => {
     if (reason !== undefined) return;
     reason = next;
-    rejectStop(new MediaStopError(next));
+    stopError = new MediaStopError(next);
+    rejectStop(stopError);
     controller.abort();
   };
   const abort = () => finish("cancel");
@@ -480,6 +487,7 @@ function createMediaStopScope(
   return {
     signal: controller.signal,
     stop,
+    stopError: () => stopError,
     cleanup() {
       parentSignal.removeEventListener("abort", abort);
       if (timer !== undefined) clock.clearTimeout(timer);
@@ -488,10 +496,17 @@ function createMediaStopScope(
 }
 
 function raceWithMediaStop<T>(
-  stop: Promise<never>,
+  scope: ReturnType<typeof createMediaStopScope>,
   operation: () => T | Promise<T>,
 ): Promise<T> {
-  return Promise.race([stop, Promise.resolve().then(operation)]);
+  return Promise.race([
+    scope.stop,
+    Promise.resolve().then(() => {
+      const stopError = scope.stopError();
+      if (stopError !== undefined) throw stopError;
+      return operation();
+    }),
+  ]);
 }
 
 const IMAGE_MIME_TYPES = new Set(["image/gif", "image/jpeg", "image/png", "image/webp"]);
