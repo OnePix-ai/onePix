@@ -151,6 +151,11 @@ describe("direct media materialization contracts", () => {
       resource,
       task_id: "task_01j00000000000000000000001",
     })).toThrow();
+    expect(directMediaResourceResolutionRequestSchema.parse({
+      expected_kind: "audio",
+      resource,
+      task_id: taskId,
+    })).toMatchObject({ expected_kind: "audio", task_id: taskId });
     expectTypeOf<Parameters<DirectMediaResourceResolver["resolve"]>>().toEqualTypeOf<[
       request: DirectMediaResourceResolutionRequest,
       signal: AbortSignal,

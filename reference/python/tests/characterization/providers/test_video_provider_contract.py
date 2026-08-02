@@ -527,7 +527,7 @@ def test_dashscope_video_routes_model_families_and_records_async_task_statuses(
     [
         ("wan2.7-t2v", {}, {"prompt": "motion", "duration": 5, "watermark": False}),
         (
-            "wan2.7-r2v",
+            "wan2.7-r2v-2026-06-12",
             {
                 "image_path": "data:image/png;base64,input",
                 "reference_image_paths": ["data:image/png;base64,reference"],

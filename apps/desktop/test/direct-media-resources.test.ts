@@ -333,6 +333,35 @@ describe("direct media task resources", () => {
     expect(JSON.stringify(resolved)).not.toContain("1,2,3,4");
   });
 
+  it("rejects a wrong expected kind and resolves an exact audio resource", async () => {
+    const bytes = Uint8Array.of(1, 2, 3, 4);
+    const ref = resource(bytes);
+    const { resolver } = resolverFor(async () => resolution(bytes, {
+      displayName: "voice.wav",
+      mediaType: "audio/wav",
+    }));
+
+    await expect(resolver.resolve({
+      expected_kind: "video",
+      resource: ref,
+      task_id: taskId,
+    }, new AbortController().signal)).rejects.toThrow(
+      "Direct media resource resolution is invalid",
+    );
+
+    const resolved = await resolver.resolve({
+      expected_kind: "audio",
+      resource: ref,
+      task_id: taskId,
+    }, new AbortController().signal);
+    expect(resolved).toMatchObject({
+      content_type: "audio/wav",
+      filename: "voice.wav",
+      size: bytes.byteLength,
+    });
+    expect(await readGrant(resolved.grant)).toEqual([bytes]);
+  });
+
   it("rejects a cross-task request before consulting storage", async () => {
     const bytes = Uint8Array.of(1);
     const resolve = vi.fn(async () => resolution(bytes));

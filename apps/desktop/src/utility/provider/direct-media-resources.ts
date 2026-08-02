@@ -8,11 +8,13 @@ import {
   verifyDirectMediaMaterializedResult,
   type DirectMediaMaterializationRequest,
   type DirectMediaResultMaterializer,
+  type DirectMediaResourceKind,
   type DirectMediaResourceResolver,
   type DirectMediaResourceResolutionRequest,
   type DirectMediaResolvedResource,
 } from "@onepix/provider-adapters";
 import {
+  MAX_PROVIDER_MEDIA_AUDIO_BYTES,
   MAX_PROVIDER_MEDIA_IMAGE_BYTES,
   MAX_PROVIDER_MEDIA_VIDEO_BYTES,
 } from "@onepix/provider-adapters/node";
@@ -37,6 +39,7 @@ import {
 
 const SAFE_FILENAME = /^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/u;
 const GRANT_CHUNK_BYTES = 64 * 1024;
+const AUDIO_MIME_TYPES = new Set(["audio/aac", "audio/mp4", "audio/mpeg", "audio/ogg", "audio/wav", "audio/webm", "audio/x-wav"]);
 const IMAGE_MIME_TYPES = new Set(["image/gif", "image/jpeg", "image/png", "image/webp"]);
 const VIDEO_MIME_TYPES = new Set(["video/mp4", "video/quicktime", "video/webm"]);
 const reflectApply = Reflect.apply;
@@ -516,9 +519,11 @@ function verifyResolution(
   const returnedReference = generationResourceRefSchema.parse(snapshotReference(record.reference));
   const expectedReference = generationResourceRefSchema.parse(request.resource);
   const contentType = strictMimeEssence(record.mediaType);
-  const maxBytes = request.expected_kind === "image"
-    ? MAX_PROVIDER_MEDIA_IMAGE_BYTES
-    : MAX_PROVIDER_MEDIA_VIDEO_BYTES;
+  const maxBytes = request.expected_kind === "audio"
+    ? MAX_PROVIDER_MEDIA_AUDIO_BYTES
+    : request.expected_kind === "image"
+      ? MAX_PROVIDER_MEDIA_IMAGE_BYTES
+      : MAX_PROVIDER_MEDIA_VIDEO_BYTES;
   if (
     returnedReference.id !== expectedReference.id ||
     returnedReference.digest !== expectedReference.digest ||
@@ -603,7 +608,8 @@ function strictMimeEssence(value: unknown): string | undefined {
   return /^[a-z0-9!#$&^_.+-]+\/[a-z0-9!#$&^_.+-]+$/u.test(value) ? value : undefined;
 }
 
-function mimeMatchesKind(contentType: string, kind: "image" | "video"): boolean {
+function mimeMatchesKind(contentType: string, kind: DirectMediaResourceKind): boolean {
+  if (kind === "audio") return AUDIO_MIME_TYPES.has(contentType);
   return kind === "image" ? IMAGE_MIME_TYPES.has(contentType) : VIDEO_MIME_TYPES.has(contentType);
 }
 

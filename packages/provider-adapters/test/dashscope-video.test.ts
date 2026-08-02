@@ -46,12 +46,14 @@ const CREDENTIAL_REF = "credential_01j00000000000000000000000" as const;
 const PROFILE_ID = "provider_profile_01j00000000000000000000000" as const;
 const TASK_ID = "task_01j00000000000000000000000" as const;
 const CORRELATION_ID = "correlation_01j00000000000000000000000" as const;
-const VERSION = "2026-01-01";
+const DEFAULT_VERSION = "2026-01-01";
+const R2V_MODEL_ID = "wan2.7-r2v-2026-06-12" as const;
+const R2V_VERSION = "2026-06-12";
 
 type VideoModelId =
   | "wan2.6-i2v"
   | "wan2.7-i2v"
-  | "wan2.7-r2v"
+  | typeof R2V_MODEL_ID
   | "wan2.7-t2v"
   | "wan2.7-videoedit";
 
@@ -78,7 +80,7 @@ function parameters(modelId: VideoModelId = "wan2.7-t2v") {
       shot_type: { default: "multi", kind: "enum", values: ["single", "multi"] },
     });
   }
-  if (modelId === "wan2.7-t2v" || modelId === "wan2.7-r2v") {
+  if (modelId === "wan2.7-t2v" || modelId === R2V_MODEL_ID) {
     return createDirectMediaParameterValidator({ ...common, audio: { kind: "boolean" } });
   }
   return createDirectMediaParameterValidator(common);
@@ -88,7 +90,7 @@ function model(modelId: VideoModelId = "wan2.7-t2v"): ModelDescriptor {
   const validator = parameters(modelId);
   const inputModalities = modelId === "wan2.7-t2v"
     ? ["text" as const]
-    : modelId === "wan2.7-r2v" || modelId === "wan2.7-videoedit"
+    : modelId === R2V_MODEL_ID || modelId === "wan2.7-videoedit"
       ? ["text" as const, "image" as const, "video" as const, "audio" as const]
       : ["text" as const, "image" as const, "video" as const, "audio" as const];
   return {
@@ -100,7 +102,7 @@ function model(modelId: VideoModelId = "wan2.7-t2v"): ModelDescriptor {
     parameter_schema: validator.parameter_schema,
     provider_id: "dashscope",
     verified: true,
-    version: VERSION,
+    version: modelId === R2V_MODEL_ID ? R2V_VERSION : DEFAULT_VERSION,
   };
 }
 
@@ -144,7 +146,7 @@ function protocolFor(modelId: VideoModelId): VideoProtocol {
   switch (modelId) {
     case "wan2.6-i2v": return "dashscope-video-legacy-first-frame";
     case "wan2.7-i2v": return "dashscope-video-wan-media";
-    case "wan2.7-r2v": return "dashscope-video-reference";
+    case R2V_MODEL_ID: return "dashscope-video-reference";
     case "wan2.7-t2v": return "dashscope-video-text";
     case "wan2.7-videoedit": return "dashscope-video-edit";
   }
@@ -154,7 +156,7 @@ function inputRoles(modelId: VideoModelId) {
   switch (modelId) {
     case "wan2.6-i2v": return ["first_frame"] as const;
     case "wan2.7-i2v": return ["first_frame", "last_frame", "first_clip", "driving_audio"] as const;
-    case "wan2.7-r2v": return ["reference_image", "reference_video", "reference_audio"] as const;
+    case R2V_MODEL_ID: return ["reference_image", "reference_video", "reference_audio"] as const;
     case "wan2.7-t2v": return [] as const;
     case "wan2.7-videoedit": return ["first_clip", "reference_image"] as const;
   }
@@ -171,7 +173,7 @@ function binding(selectedModel: ModelDescriptor) {
       capability: "video",
       input_roles: inputRoles(modelId),
       model_id: modelId,
-      model_version: VERSION,
+      model_version: selectedModel.version,
       operation: "dashscope-video",
       output_policy: "dashscope-managed",
       protocol: protocolFor(modelId),
@@ -269,18 +271,36 @@ class RecordingMaterializer {
 class PolicyMaterializer extends RecordingMaterializer {
   published = 0;
 
-  constructor(
-    readonly policy: DirectMediaOutputDownloadPolicy,
-    readonly retrievalStatus?: 403,
-  ) { super(); }
+  constructor(readonly policy: DirectMediaOutputDownloadPolicy) { super(); }
 
   override async materialize(input: DirectMediaMaterializationRequest): Promise<DirectMediaMaterializedResult> {
     this.requests.push(input);
     if (input.source.kind !== "url") throw new TypeError("materialization denied");
     this.policy.review(input.source.url, ["93.184.216.34"]);
-    if (this.retrievalStatus === 403) throw new TypeError(`retrieval denied for ${input.source.url}`);
     this.published += 1;
     return materializedVideo(input);
+  }
+}
+
+class FailsOnceMaterializer extends RecordingMaterializer {
+  attempts = 0;
+
+  constructor(readonly firstFailure: ProviderOperationError) { super(); }
+
+  override async materialize(input: DirectMediaMaterializationRequest): Promise<DirectMediaMaterializedResult> {
+    this.requests.push(input);
+    this.attempts += 1;
+    if (this.attempts === 1) throw this.firstFailure;
+    return materializedVideo(input);
+  }
+}
+
+class RejectingMaterializer extends RecordingMaterializer {
+  constructor(readonly rejection: unknown) { super(); }
+
+  override async materialize(input: DirectMediaMaterializationRequest): Promise<DirectMediaMaterializedResult> {
+    this.requests.push(input);
+    throw this.rejection;
   }
 }
 
@@ -310,10 +330,11 @@ const mediaBoundary = createProviderMediaHttpBoundary();
 
 function resources(): DirectMediaResourceResolver {
   return {
-    async resolve({ resource, task_id }) {
+    async resolve({ expected_kind, resource, task_id }) {
       if (resource.task_id !== task_id) throw new Error("wrong task");
       const suffix = resource.id.at(-1);
       const kind = suffix === "a" ? "audio" : suffix === "v" ? "video" : "image";
+      if (expected_kind !== kind) throw new Error("wrong expected kind");
       const bytes = new Uint8Array([kind === "audio" ? 3 : kind === "video" ? 2 : 1]);
       const contentType = kind === "audio" ? "audio/wav" : kind === "video" ? "video/mp4" : "image/png";
       const filename = `input.${kind === "audio" ? "wav" : kind === "video" ? "mp4" : "png"}`;
@@ -409,6 +430,22 @@ async function failure(promise: Promise<unknown>, code: string): Promise<Provide
   return error as ProviderOperationError;
 }
 
+function materializerFailure(
+  code: "DOWNLOAD_FAILED" | "OUTPUT_INVALID" | "OUTPUT_REJECTED",
+  retryable: boolean,
+): ProviderOperationError {
+  return new ProviderOperationError({
+    adapter: { id: "direct-media-materializer", version: "1.0.0" },
+    code,
+    correlation_id: CORRELATION_ID,
+    detail: "materializer-sensitive-marker",
+    model_id: "materializer-private-model",
+    phase: "download",
+    provider_id: "provider-media",
+    retryable,
+  });
+}
+
 function outputPolicy(selectedBinding: ReturnType<typeof binding>): DirectMediaOutputDownloadPolicy {
   return new DirectMediaOutputDownloadPolicy({
     endpoint_origin: "https://dashscope.aliyuncs.com",
@@ -444,7 +481,7 @@ describe("DashScope Video adapter", () => {
     const selectedModels = [
       model("wan2.6-i2v"),
       model("wan2.7-i2v"),
-      model("wan2.7-r2v"),
+      model(R2V_MODEL_ID),
       model("wan2.7-t2v"),
       model("wan2.7-videoedit"),
     ];
@@ -465,6 +502,55 @@ describe("DashScope Video adapter", () => {
       selectedBindings.slice(0, -1),
       { video: {} } as never,
     )).toThrow(TypeError);
+  });
+
+  it("rejects the mutable and wrongly versioned R2V model identity", () => {
+    const validator = parameters(R2V_MODEL_ID);
+    const selectedModel: ModelDescriptor = {
+      ...model(R2V_MODEL_ID),
+      model_id: "wan2.7-r2v",
+      parameter_schema: validator.parameter_schema,
+      version: DEFAULT_VERSION,
+    };
+    const selectedBinding = createDirectMediaModelBinding({
+      model: selectedModel,
+      parameters: validator,
+      protocol: createDirectMediaProtocolBinding({
+        adapter: ADAPTER,
+        capability: "video",
+        input_roles: inputRoles(R2V_MODEL_ID),
+        model_id: selectedModel.model_id,
+        model_version: selectedModel.version,
+        operation: "dashscope-video",
+        output_policy: "dashscope-managed",
+        protocol: protocolFor(R2V_MODEL_ID),
+        provider_id: "dashscope",
+        submission: "async-task",
+        supports_cancel: true,
+        version: "1.0.0",
+      }),
+    });
+
+    expect(() => createDashScopeRegistration(
+      profile(selectedModel),
+      [selectedBinding],
+      { video: {} } as never,
+    )).toThrow(TypeError);
+  });
+
+  it("rejects the mutable r2v alias before resource resolution or network", async () => {
+    const selectedModel = model(R2V_MODEL_ID);
+    const resolver = { resolve: vi.fn(async () => { throw new Error("must not resolve"); }) };
+    const http = new ScriptedHttp();
+    const { adapter } = adapterFor(selectedModel, http, { resourceResolver: resolver });
+
+    await failure(adapter.generate(request(selectedModel, {
+      inputs: [input("reference_image", "i")],
+      selection: { model_id: "wan2.7-r2v", provider_id: "dashscope" },
+    }), new AbortController().signal), "CONFIG_INVALID");
+
+    expect(resolver.resolve).not.toHaveBeenCalled();
+    expect(http.requests).toHaveLength(0);
   });
 
   it("submits, persists, polls, and materializes wan2.7-t2v exactly once", async () => {
@@ -565,8 +651,21 @@ describe("DashScope Video adapter", () => {
     });
   });
 
-  it("attaches r2v reference voice to the first reference image", async () => {
-    const selectedModel = model("wan2.7-r2v");
+  it("requires the resolver expected kind to match the resource role", async () => {
+    const resolver = resources();
+    const audio = request(model("wan2.7-i2v"), {
+      inputs: [input("driving_audio", "a")],
+    }).inputs[0]!.resource;
+
+    await expect(resolver.resolve({
+      expected_kind: "video",
+      resource: audio,
+      task_id: TASK_ID,
+    }, new AbortController().signal)).rejects.toThrow("wrong expected kind");
+  });
+
+  it("associates each exact R2V reference voice with its preceding image or video", async () => {
+    const selectedModel = model(R2V_MODEL_ID);
     const http = new ScriptedHttp(
       reply({ output: { task_id: "task-video-1", task_status: "PENDING" } }),
       succeeded(),
@@ -577,8 +676,8 @@ describe("DashScope Video adapter", () => {
       inputs: [
         input("reference_image", "i", 0),
         input("reference_audio", "a", 1),
-        input("reference_image", "i", 2),
-        input("reference_video", "v", 3),
+        input("reference_video", "v", 2),
+        input("reference_audio", "a", 3),
       ],
     }), new AbortController().signal);
 
@@ -590,12 +689,15 @@ describe("DashScope Video adapter", () => {
             type: "reference_image",
             url: "data:image/png;base64,AQ==",
           },
-          { type: "reference_image", url: "data:image/png;base64,AQ==" },
-          { type: "reference_video", url: "data:video/mp4;base64,Ag==" },
+          {
+            reference_voice: "data:audio/wav;base64,Aw==",
+            type: "reference_video",
+            url: "data:video/mp4;base64,Ag==",
+          },
         ],
         prompt: "motion",
       },
-      model: "wan2.7-r2v",
+      model: R2V_MODEL_ID,
       parameters: { duration: 5, watermark: false },
     });
   });
@@ -647,12 +749,11 @@ describe("DashScope Video adapter", () => {
     }), new AbortController().signal);
 
     expect(http.requests[0]!.json).toEqual({
-      input: { prompt: "motion" },
+      input: { negative_prompt: "low quality", prompt: "motion" },
       model: "wan2.7-t2v",
       parameters: {
         audio: true,
         duration: 10,
-        negative_prompt: "low quality",
         prompt_extend: true,
         ratio: "16:9",
         resolution: "1080p",
@@ -775,7 +876,7 @@ describe("DashScope Video adapter", () => {
     ["wan media without a source", "wan2.7-i2v", []],
     ["wan media with both frame and clip", "wan2.7-i2v", [input("first_frame", "i", 0), input("first_clip", "v", 1)]],
     ["wan clip with driving audio", "wan2.7-i2v", [input("first_clip", "v", 0), input("driving_audio", "a", 1)]],
-    ["reference audio without an image", "wan2.7-r2v", [input("reference_video", "v", 0), input("reference_audio", "a", 1)]],
+    ["orphan reference audio", R2V_MODEL_ID, [input("reference_audio", "a", 0), input("reference_video", "v", 1)]],
     ["video edit without a clip", "wan2.7-videoedit", [input("reference_image", "i", 0)]],
   ] as const)("rejects %s before resource resolution or network", async (_label, modelId, inputs) => {
     const selectedModel = model(modelId);
@@ -837,24 +938,101 @@ describe("DashScope Video adapter", () => {
     expect(materializer.requests[0]!.source).toEqual({ kind: "url", url: signedUrl });
   });
 
-  it("keeps an expired 24-hour signed output recoverable and redacts its credentials", async () => {
+  it.each([
+    ["OUTPUT_REJECTED", materializerFailure("OUTPUT_REJECTED", false), "OUTPUT_REJECTED"],
+    ["OUTPUT_INVALID", materializerFailure("OUTPUT_INVALID", false), "OUTPUT_INVALID"],
+    ["DOWNLOAD_FAILED", materializerFailure("DOWNLOAD_FAILED", false), "DOWNLOAD_FAILED"],
+    ["untyped failure", new TypeError("materializer-sensitive-marker"), "DOWNLOAD_FAILED"],
+  ] as const)("preserves permanent %s materialization classification and completes the binding", async (
+    _label,
+    rejection,
+    expectedCode,
+  ) => {
     const selectedModel = model();
     const selectedBinding = binding(selectedModel);
-    const materializer = new PolicyMaterializer(outputPolicy(selectedBinding), 403);
-    const expiredUrl = "https://result-01.oss-cn-beijing.aliyuncs.com/video.mp4?Expires=1&OSSAccessKeyId=expired-key&Signature=expired-secret";
+    const materializer = new RejectingMaterializer(rejection);
     const http = new ScriptedHttp(
+      reply({ output: { task_id: "task-video-1", task_status: "PENDING" } }),
+      succeeded(),
+    );
+    const { adapter, observeFailure, store } = adapterFor(selectedModel, http, { materializer, selectedBinding });
+
+    const error = await failure(adapter.generate(request(selectedModel), new AbortController().signal), expectedCode);
+
+    expect(error.failure).toMatchObject({
+      adapter: ADAPTER,
+      code: expectedCode,
+      model_id: selectedModel.model_id,
+      phase: "download",
+      provider_id: "dashscope",
+      retryable: false,
+    });
+    expect(JSON.stringify(error)).not.toContain("materializer-sensitive-marker");
+    expect(JSON.stringify(error)).not.toContain("materializer-private-model");
+    expect(observeFailure).toHaveBeenCalledOnce();
+    expect(store.current).toBeUndefined();
+    expect(store.completions).toHaveLength(1);
+  });
+
+  it("retains a retryable materialization failure and rematerializes on recovery", async () => {
+    const selectedModel = model();
+    const selectedBinding = binding(selectedModel);
+    const materializer = new FailsOnceMaterializer(materializerFailure("DOWNLOAD_FAILED", true));
+    const expiredUrl = "https://result-01.oss-cn-beijing.aliyuncs.com/video.mp4?Expires=1&OSSAccessKeyId=expired-key&Signature=expired-secret";
+    const freshUrl = "https://result-01.oss-cn-beijing.aliyuncs.com/video.mp4?Expires=1785686400&OSSAccessKeyId=fresh-key&Signature=fresh-secret";
+    const firstHttp = new ScriptedHttp(
       reply({ output: { task_id: "task-video-1", task_status: "PENDING" } }),
       succeeded("task-video-1", expiredUrl),
     );
-    const { adapter, store } = adapterFor(selectedModel, http, { materializer, selectedBinding });
+    const first = adapterFor(selectedModel, firstHttp, { materializer, selectedBinding });
 
-    const error = await failure(adapter.generate(request(selectedModel), new AbortController().signal), "UPSTREAM_UNAVAILABLE");
+    const firstError = await failure(first.adapter.generate(
+      request(selectedModel),
+      new AbortController().signal,
+    ), "DOWNLOAD_FAILED");
 
-    expect(error.failure).toMatchObject({ phase: "download", retryable: true });
-    expect(JSON.stringify(error)).not.toContain("expired-key");
-    expect(JSON.stringify(error)).not.toContain("expired-secret");
-    expect(materializer.published).toBe(0);
-    expect(store.current?.state).toBe("polling");
-    expect(store.completions).toHaveLength(0);
+    expect(firstError.failure).toMatchObject({ phase: "download", retryable: true });
+    expect(JSON.stringify(firstError)).not.toContain("expired-key");
+    expect(first.store.current?.state).toBe("polling");
+    expect(first.store.completions).toHaveLength(0);
+    const persisted = first.store.current!;
+    const recoveryHttp = new ScriptedHttp(succeeded("task-video-1", freshUrl));
+    const recovered = adapterFor(selectedModel, recoveryHttp, {
+      materializer,
+      recovery: persisted,
+      selectedBinding,
+      store: first.store,
+    });
+
+    await recovered.adapter.generate(request(selectedModel), new AbortController().signal);
+
+    expect(firstHttp.requests.map(({ method }) => method)).toEqual(["POST", "GET"]);
+    expect(recoveryHttp.requests.map(({ method }) => method)).toEqual(["GET"]);
+    expect(materializer.attempts).toBe(2);
+    expect(materializer.requests.map(({ source }) => source)).toEqual([
+      { kind: "url", url: expiredUrl },
+      { kind: "url", url: freshUrl },
+    ]);
+    expect(first.store.current).toBeUndefined();
+    expect(first.store.completions).toHaveLength(1);
+  });
+
+  it("classifies provider UNKNOWN after the 24-hour task window as terminal", async () => {
+    const selectedModel = model();
+    const http = new ScriptedHttp(
+      reply({ output: { task_id: "task-video-1", task_status: "PENDING" } }),
+      reply({ output: { task_id: "task-video-1", task_status: "UNKNOWN" } }),
+    );
+    const { adapter, observeFailure, store } = adapterFor(selectedModel, http);
+
+    const error = await failure(
+      adapter.generate(request(selectedModel), new AbortController().signal),
+      "UPSTREAM_REJECTED",
+    );
+
+    expect(error.failure).toMatchObject({ phase: "poll", retryable: false });
+    expect(observeFailure).toHaveBeenCalledOnce();
+    expect(store.current).toBeUndefined();
+    expect(store.completions).toHaveLength(1);
   });
 });

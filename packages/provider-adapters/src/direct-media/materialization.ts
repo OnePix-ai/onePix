@@ -13,6 +13,8 @@ import type { DirectMediaUploadGrant } from "../node/media-http-transport.js";
 
 export const directMediaKindSchema = z.enum(["image", "video"]);
 export type DirectMediaKind = z.infer<typeof directMediaKindSchema>;
+export const directMediaResourceKindSchema = z.enum(["audio", "image", "video"]);
+export type DirectMediaResourceKind = z.infer<typeof directMediaResourceKindSchema>;
 
 const maxBase64EncodedBytes = 89_478_488;
 const strictBase64Schema = z.string()
@@ -59,7 +61,7 @@ export type DirectMediaMaterializationRequest = z.infer<
 >;
 
 export const directMediaResourceResolutionRequestSchema = z.object({
-  expected_kind: directMediaKindSchema,
+  expected_kind: directMediaResourceKindSchema,
   resource: generationResourceRefSchema,
   task_id: generationTaskIdSchema,
 }).strict().superRefine((value, context) => {
