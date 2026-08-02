@@ -14,13 +14,15 @@ const KLING_JWT_ENCODED_HEADER = Buffer.from(
 ).toString("base64url");
 const reflectApply = Reflect.apply;
 const uint8ArrayFill = Uint8Array.prototype.fill;
-const keySchema = z.string().min(1).max(256)
+const accessKeySchema = z.string().min(1).max(256)
+  .regex(/^[A-Za-z0-9._~+/=-]+$/u);
+const secretKeySchema = z.string().min(1).max(512)
   .regex(/^[A-Za-z0-9._~+/=-]+$/u);
 const klingCredentialEnvelopeSchema = z.object({
-  access_key: keySchema,
+  access_key: accessKeySchema,
   kind: z.literal("kling-access-secret"),
   schema_version: z.literal(1),
-  secret_key: keySchema,
+  secret_key: secretKeySchema,
 }).strict();
 
 export class KlingCredentialError extends Error {}

@@ -1,0 +1,1196 @@
+import { createHash, createHmac } from "node:crypto";
+
+import {
+  ProviderOperationError,
+  videoGenerationRequestSchema,
+  type CredentialPurpose,
+  type CredentialRef,
+  type ModelDescriptor,
+  type ProviderConfigSnapshot,
+  type SafeProviderProfile,
+} from "@onepix/model-ports";
+import {
+  createDirectMediaModelBinding,
+  createDirectMediaProtocolBinding,
+  createDirectMediaTaskRecovery,
+  createKlingExternalTaskId,
+  createKlingRegistration,
+  createProviderConfigSnapshot,
+  directMediaMaterializedResultSchema,
+  directMediaTaskIdentityKey,
+  KlingVideoAdapter,
+  klingVideoParameterValidator,
+  ProviderConcurrencyRegistry,
+  transitionDirectMediaTaskRecovery,
+  type DirectMediaMaterializationRequest,
+  type DirectMediaMaterializedResult,
+  type DirectMediaResourceResolver,
+  type DirectMediaResultMaterializer,
+  type DirectMediaTaskBindInput,
+  type DirectMediaTaskBindingStore,
+  type DirectMediaTaskCompletion,
+  type DirectMediaTaskIdentity,
+  type DirectMediaTaskRecovery,
+  type DirectMediaTaskTransition,
+  type KlingVideoHttpTransport,
+  type ProviderSemaphoreClock,
+} from "@onepix/provider-adapters";
+import type {
+  ProviderHttpRequest,
+  ProviderHttpResponse,
+  ProviderMediaHttpRequest,
+  ProviderMediaHttpTransport,
+} from "@onepix/provider-adapters/node";
+import { ProviderEndpointPolicy } from "@onepix/provider-adapters/node";
+import { createProviderMediaHttpBoundary } from "@onepix/provider-adapters/node/utility-media-http-boundary";
+import { DirectMediaOutputDownloadPolicy } from "@onepix/resources";
+import { describe, expect, it, vi } from "vitest";
+
+import { withProviderHttpTransportRequestExecutor } from "../src/internal/provider-http-transport-test-seam.js";
+import { snapshotProviderHttpRequest } from "../src/node/http-transport.js";
+
+const ADAPTER = { id: "kling-video", version: "1.0.0" } as const;
+const CREDENTIAL_REF = "credential_01j00000000000000000000000" as const;
+const PROFILE_ID = "provider_profile_01j00000000000000000000000" as const;
+const TASK_ID = "task_01j00000000000000000000000" as const;
+const CORRELATION_ID = "correlation_01j00000000000000000000000" as const;
+const MODEL_VERSION = "2026-01-01";
+const RESULT_URL = "https://cdn.klingai.com/results/video.mp4?signature=private";
+
+type KlingModelId = "kling-v2-5-turbo" | "kling-v2-6" | "kling-v3";
+
+class TestClock implements ProviderSemaphoreClock {
+  nowMs = 1_700_000_000_000;
+  readonly timers = new Map<number, () => void>();
+  #next = 1;
+
+  clearTimeout(handle: unknown): void { this.timers.delete(handle as number); }
+  fireNext(): void {
+    const entry = this.timers.entries().next().value as
+      | [number, () => void]
+      | undefined;
+    if (entry === undefined) throw new Error("Expected a timer");
+    this.timers.delete(entry[0]);
+    entry[1]();
+  }
+  now(): number { return this.nowMs; }
+  setTimeout(callback: () => void, _delayMs: number): unknown {
+    const handle = this.#next++;
+    this.timers.set(handle, callback);
+    return handle;
+  }
+}
+
+class ScriptedHttp implements ProviderMediaHttpTransport {
+  readonly requests: ProviderMediaHttpRequest[] = [];
+  readonly scripts: Array<
+    | ProviderHttpResponse
+    | ((input: ProviderMediaHttpRequest, signal: AbortSignal) => Promise<ProviderHttpResponse>)
+  >;
+
+  constructor(...scripts: ScriptedHttp["scripts"]) { this.scripts = [...scripts]; }
+
+  async request(
+    input: ProviderMediaHttpRequest,
+    signal: AbortSignal,
+  ): Promise<ProviderHttpResponse> {
+    this.requests.push(input);
+    const script = this.scripts.shift();
+    if (script === undefined) throw new Error("Unexpected HTTP request");
+    return typeof script === "function" ? script(input, signal) : script;
+  }
+}
+
+class MemoryStore implements DirectMediaTaskBindingStore {
+  current: DirectMediaTaskRecovery | undefined;
+  readonly completions: DirectMediaTaskCompletion[] = [];
+  readonly events: string[] = [];
+
+  constructor(current?: DirectMediaTaskRecovery) { this.current = current; }
+
+  async bind(input: DirectMediaTaskBindInput): Promise<DirectMediaTaskRecovery> {
+    this.events.push("bind");
+    this.current = createDirectMediaTaskRecovery(input);
+    return this.current;
+  }
+
+  async complete(input: DirectMediaTaskCompletion): Promise<DirectMediaTaskRecovery> {
+    this.events.push("complete");
+    if (this.current === undefined) throw new Error("missing");
+    this.completions.push(input);
+    const completed = this.current;
+    this.current = undefined;
+    return completed;
+  }
+
+  async require(identity: DirectMediaTaskIdentity): Promise<DirectMediaTaskRecovery> {
+    this.events.push("require");
+    if (
+      this.current === undefined ||
+      directMediaTaskIdentityKey(this.current) !== directMediaTaskIdentityKey(identity)
+    ) throw new Error("missing");
+    return this.current;
+  }
+
+  async transition(input: DirectMediaTaskTransition): Promise<DirectMediaTaskRecovery> {
+    this.events.push(`state:${input.next_state}`);
+    if (this.current === undefined) throw new Error("missing");
+    this.current = transitionDirectMediaTaskRecovery(this.current, input);
+    return this.current;
+  }
+}
+
+class RecordingMaterializer implements DirectMediaResultMaterializer {
+  readonly requests: DirectMediaMaterializationRequest[] = [];
+
+  async materialize(
+    input: DirectMediaMaterializationRequest,
+    _signal: AbortSignal,
+  ): Promise<DirectMediaMaterializedResult> {
+    this.requests.push(input);
+    return materializedVideo(input);
+  }
+}
+
+class PolicyMaterializer extends RecordingMaterializer {
+  published = 0;
+  constructor(
+    readonly policy: DirectMediaOutputDownloadPolicy,
+    readonly options: { redirect?: string; retrieval_status?: 403 } = {},
+  ) { super(); }
+
+  override async materialize(
+    input: DirectMediaMaterializationRequest,
+    signal: AbortSignal,
+  ): Promise<DirectMediaMaterializedResult> {
+    this.requests.push(input);
+    if (signal.aborted || input.source.kind !== "url") throw new TypeError("denied");
+    const initial = this.policy.review(input.source.url, ["93.184.216.34"]);
+    if (this.options.redirect !== undefined) {
+      const redirect = this.policy.canonicalizeRedirect(
+        initial,
+        initial,
+        this.options.redirect,
+      );
+      this.policy.reviewRedirect(initial, redirect.normalizedUrl, ["93.184.216.35"]);
+    }
+    if (this.options.retrieval_status === 403) {
+      throw new TypeError(`retrieval denied ${input.source.url}`);
+    }
+    this.published += 1;
+    return materializedVideo(input);
+  }
+}
+
+const mediaBoundary = createProviderMediaHttpBoundary();
+
+describe("Kling Video protocol", () => {
+  it("validates the characterized mode, duration, sound, aspect, and negative prompt fields", () => {
+    expect(klingVideoParameterValidator.parse({})).toEqual({
+      aspect_ratio: "16:9",
+      duration: 5,
+      mode: "pro",
+      negative_prompt: "",
+      sound: "on",
+    });
+    expect(klingVideoParameterValidator.parse({
+      aspect_ratio: "9:16",
+      duration: 10,
+      mode: "std",
+      negative_prompt: "",
+      sound: "off",
+    })).toEqual({
+      aspect_ratio: "9:16",
+      duration: 10,
+      mode: "std",
+      negative_prompt: "",
+      sound: "off",
+    });
+    expect(() => klingVideoParameterValidator.parse({ duration: 0 })).toThrow();
+    expect(() => klingVideoParameterValidator.parse({ sound: "yes" })).toThrow();
+    expect(() => klingVideoParameterValidator.parse({ unknown: true })).toThrow();
+  });
+
+  it("derives a stable lowercase base32 external task ID without prompt or local data", () => {
+    const input = {
+      correlation_id: CORRELATION_ID,
+      operation: "kling-image-video" as const,
+      protocol_digest: "a".repeat(64),
+      task_id: TASK_ID,
+    };
+    const expected = independentExternalTaskId(input);
+
+    expect(createKlingExternalTaskId(input)).toBe(expected);
+    expect(createKlingExternalTaskId(input)).toMatch(/^[a-z2-7]{52}$/u);
+    expect(createKlingExternalTaskId({
+      ...input,
+      operation: "kling-text-video",
+    })).not.toBe(expected);
+    expect(expected).not.toContain("prompt");
+    expect(expected).not.toContain("private");
+  });
+
+  it("submits and polls the exact v3 text route before materializing one owned video", async () => {
+    const selectedModel = model("kling-v3");
+    const http = new ScriptedHttp(
+      accepted(),
+      poll("submitted"),
+      poll("processing"),
+      poll("succeed"),
+    );
+    const harness = adapterFor(selectedModel, http);
+    const generation = request(selectedModel, {
+      parameters: {
+        aspect_ratio: "9:16",
+        duration: 7,
+        mode: "std",
+        negative_prompt: "no camera shake",
+        sound: "on",
+      },
+    });
+
+    const result = await harness.adapter.generate(
+      generation,
+      new AbortController().signal,
+    );
+
+    const externalTaskId = createKlingExternalTaskId({
+      correlation_id: CORRELATION_ID,
+      operation: "kling-text-video",
+      protocol_digest: harness.selectedBinding.protocol.digest,
+      task_id: TASK_ID,
+    });
+    expect(http.requests.map(({ method, path }) => `${method} ${path}`)).toEqual([
+      "POST /v1/videos/text2video",
+      "GET /v1/videos/text2video/kling-task-1",
+      "GET /v1/videos/text2video/kling-task-1",
+      "GET /v1/videos/text2video/kling-task-1",
+    ]);
+    expect(http.requests[0]).toMatchObject({
+      credential: {
+        credential_ref: CREDENTIAL_REF,
+        placements: [{ kind: "kling-jwt-hs256" }],
+        purpose: { provider_id: "kling" },
+      },
+      operation: "non-idempotent-submit",
+    });
+    expect(http.requests[0]!.json).toEqual({
+      aspect_ratio: "9:16",
+      duration: "7",
+      external_task_id: externalTaskId,
+      mode: "std",
+      model_name: "kling-v3",
+      negative_prompt: "no camera shake",
+      prompt: "camera move",
+      sound: "on",
+    });
+    expect(harness.store.events).toEqual([
+      "bind",
+      "state:polling",
+      "complete",
+    ]);
+    expect(harness.materializer.requests).toEqual([{
+      expected_kind: "video",
+      source: { kind: "url", url: RESULT_URL },
+      task_id: TASK_ID,
+    }]);
+    expect(result).toMatchObject({
+      adapter: ADAPTER,
+      duration_seconds: 5,
+      height: 1080,
+      mime_type: "video/mp4",
+      task_id: TASK_ID,
+      width: 1920,
+    });
+  });
+
+  it("uses the image route with one task-owned bare JPEG Base64 value", async () => {
+    const selectedModel = model("kling-v3");
+    const http = new ScriptedHttp(accepted(), poll("succeed"));
+    const resolver = resources();
+    const harness = adapterFor(selectedModel, http, { resources: resolver });
+
+    await harness.adapter.generate(request(selectedModel, {
+      inputs: [firstFrame()],
+      parameters: {
+        aspect_ratio: "16:9",
+        duration: 5,
+        mode: "pro",
+        negative_prompt: "",
+        sound: "off",
+      },
+    }), new AbortController().signal);
+
+    expect(http.requests.map(({ method, path }) => `${method} ${path}`)).toEqual([
+      "POST /v1/videos/image2video",
+      "GET /v1/videos/image2video/kling-task-1",
+    ]);
+    expect(http.requests[0]!.json).toMatchObject({
+      duration: "5",
+      image: "/9j/2Q==",
+      mode: "pro",
+      model_name: "kling-v3",
+      prompt: "camera move",
+      sound: "off",
+    });
+    expect((http.requests[0]!.json as { image: string }).image).not.toMatch(/^data:/u);
+    expect(http.requests[0]!.json).not.toHaveProperty("aspect_ratio");
+    expect(resolver.resolve).toHaveBeenCalledTimes(1);
+  });
+
+  it("runs the adapter through real media transport with request-scoped signed JWTs", async () => {
+    const selectedModel = model("kling-v3");
+    const clock = new TestClock();
+    const envelope = JSON.stringify({
+      access_key: "fixture-access",
+      kind: "kling-access-secret",
+      schema_version: 1,
+      secret_key: "fixture-secret",
+    });
+    let leaseCalls = 0;
+    let lookupCalls = 0;
+    const authorizations: string[] = [];
+    const bodies: string[] = [];
+    const urls: string[] = [];
+    const responses = [accepted(), poll("succeed")];
+    const options = withProviderHttpTransportRequestExecutor({
+      clock,
+      credentialResolver: {
+        async resolve(_reference: CredentialRef, purpose: CredentialPurpose) {
+          expect(purpose.provider_id).toBe("kling");
+          leaseCalls += 1;
+          return {
+            async use<T>(consumer: (secret: Uint8Array) => Promise<T>): Promise<T> {
+              const bytes = new TextEncoder().encode(envelope);
+              try { return await consumer(bytes); }
+              finally {
+                expect([...bytes]).toEqual(new Array(bytes.byteLength).fill(0));
+                bytes.fill(0);
+              }
+            },
+          };
+        },
+      },
+      endpointPolicy: new ProviderEndpointPolicy({
+        lookup: async () => {
+          lookupCalls += 1;
+          return [{ address: "93.184.216.34", family: 4 as const }];
+        },
+      }),
+    }, async (url, requestOptions) => {
+      urls.push(String(url));
+      const candidate = requestOptions as {
+        readonly body?: AsyncIterable<Uint8Array> | Uint8Array;
+        readonly headers?: Readonly<Record<string, string>>;
+      };
+      authorizations.push(candidate.headers?.authorization ?? "");
+      bodies.push(new TextDecoder().decode(await consumeTransportBody(candidate.body)));
+      const response = responses.shift();
+      if (response === undefined) throw new Error("unexpected request");
+      return {
+        body: (async function* () { yield response.body; })(),
+        headers: response.headers,
+        statusCode: response.status,
+      } as never;
+    });
+    const transport = mediaBoundary.createTransport(options);
+    let capturedInput: ProviderMediaHttpRequest | undefined;
+    let controlSnapshot = "not-called";
+    let snapshotWithoutCredential = "not-called";
+    let snapshotWithoutJson = "not-called";
+    const observedTransport: KlingVideoHttpTransport = {
+      request(input, signal) {
+        capturedInput = input;
+        controlSnapshot = (() => {
+          try {
+            snapshotProviderHttpRequest(input);
+            return "ok";
+          } catch (error) {
+            return error instanceof ProviderOperationError ? error.failure.code : "unknown";
+          }
+        })();
+        const { credential: _credential, ...withoutCredential } = input;
+        snapshotWithoutCredential = snapshotOutcome(withoutCredential);
+        const { json: _json, ...withoutJson } = input;
+        snapshotWithoutJson = snapshotOutcome(withoutJson);
+        return transport.request(input, signal);
+      },
+    };
+    const harness = adapterFor(selectedModel, observedTransport, { clock });
+
+    const transportOutcome = await harness.adapter.generate(
+      request(selectedModel, { inputs: [firstFrame()] }),
+      new AbortController().signal,
+    ).then(() => "ok", (error: unknown) =>
+      error instanceof ProviderOperationError ? error.failure.code : error
+    );
+    expect({
+      bodies,
+      capturedInput,
+      controlSnapshot,
+      leaseCalls,
+      lookupCalls,
+      snapshotWithoutCredential,
+      snapshotWithoutJson,
+      transportOutcome,
+      urls,
+    }).toEqual({
+      bodies: [expect.any(String), ""],
+      capturedInput: expect.any(Object),
+      controlSnapshot: "ok",
+      leaseCalls: 2,
+      lookupCalls: 2,
+      snapshotWithoutCredential: "ok",
+      snapshotWithoutJson: "ok",
+      transportOutcome: "ok",
+      urls: [
+        "https://api-beijing.klingai.com/v1/videos/image2video",
+        "https://api-beijing.klingai.com/v1/videos/image2video/kling-task-1",
+      ],
+    });
+
+    expect(urls).toEqual([
+      "https://api-beijing.klingai.com/v1/videos/image2video",
+      "https://api-beijing.klingai.com/v1/videos/image2video/kling-task-1",
+    ]);
+    expect(leaseCalls).toBe(2);
+    expect(authorizations).toHaveLength(2);
+    for (const authorization of authorizations) {
+      expect(authorization).toMatch(/^Bearer [^.]+\.[^.]+\.[^.]+$/u);
+      const [header, payload, signature] = authorization.slice(7).split(".");
+      expect(JSON.parse(Buffer.from(header!, "base64url").toString("utf8")))
+        .toEqual({ alg: "HS256", typ: "JWT" });
+      expect(JSON.parse(Buffer.from(payload!, "base64url").toString("utf8")))
+        .toEqual({
+          exp: 1_700_001_800,
+          iat: 1_700_000_000,
+          iss: "fixture-access",
+          nbf: 1_699_999_995,
+        });
+      expect(signature).toBe(createHmac("sha256", "fixture-secret")
+        .update(`${header}.${payload}`)
+        .digest("base64url"));
+    }
+    const submit = JSON.parse(bodies[0]!) as { image: string };
+    expect(submit.image).toBe("/9j/2Q==");
+    expect(submit.image).not.toMatch(/^data:/u);
+    expect(JSON.stringify({ bodies, urls })).not.toContain("fixture-secret");
+  });
+
+  it("rejects non-JPEG image input before submission", async () => {
+    const selectedModel = model("kling-v3");
+    const bytes = Uint8Array.of(0x89, 0x50, 0x4e, 0x47);
+    const png: DirectMediaResourceResolver = {
+      async resolve() {
+        return {
+          content_type: "image/png",
+          filename: "frame.png",
+          grant: mediaBoundary.grantIssuer.issue({
+            byte_length: bytes.byteLength,
+            content_type: "image/png",
+            filename: "frame.png",
+            kind: "image",
+            async *open() { yield bytes; },
+          }),
+          size: bytes.byteLength,
+        };
+      },
+    };
+    const http = new ScriptedHttp();
+
+    await failure(adapterFor(selectedModel, http, { resources: png }).adapter.generate(
+      request(selectedModel, { inputs: [firstFrame()] }),
+      new AbortController().signal,
+    ), "CONFIG_INVALID");
+
+    expect(http.requests).toHaveLength(0);
+  });
+
+  it("rejects forged JPEG metadata when the resolved bytes are not JPEG", async () => {
+    const selectedModel = model("kling-v3");
+    const bytes = Uint8Array.of(0x89, 0x50, 0x4e, 0x47);
+    const forged: DirectMediaResourceResolver = {
+      async resolve() {
+        return {
+          content_type: "image/jpeg",
+          filename: "frame.jpg",
+          grant: mediaBoundary.grantIssuer.issue({
+            byte_length: bytes.byteLength,
+            content_type: "image/jpeg",
+            filename: "frame.jpg",
+            kind: "image",
+            async *open() { yield bytes; },
+          }),
+          size: bytes.byteLength,
+        };
+      },
+    };
+    const http = new ScriptedHttp();
+
+    await failure(adapterFor(selectedModel, http, { resources: forged }).adapter.generate(
+      request(selectedModel, { inputs: [firstFrame()] }),
+      new AbortController().signal,
+    ), "CONFIG_INVALID");
+
+    expect(http.requests).toHaveLength(0);
+  });
+
+  it.each([
+    ["kling-v3", 1, "on", "pro", "3", "pro", "on"],
+    ["kling-v2-6", 9, "on", "std", "10", "pro", "on"],
+    ["kling-v2-5-turbo", 9, "on", "std", "10", "std", undefined],
+  ] as const)(
+    "applies exact model duration, mode, and sound rules for %s",
+    async (modelId, duration, sound, mode, expectedDuration, expectedMode, expectedSound) => {
+      const selectedModel = model(modelId);
+      const http = new ScriptedHttp(accepted(), poll("succeed"));
+      const { adapter } = adapterFor(selectedModel, http);
+
+      await adapter.generate(request(selectedModel, {
+        parameters: {
+          aspect_ratio: "9:16",
+          duration,
+          mode,
+          negative_prompt: "",
+          sound,
+        },
+      }), new AbortController().signal);
+
+      expect(http.requests[0]!.json).toMatchObject({
+        aspect_ratio: "9:16",
+        duration: expectedDuration,
+        mode: expectedMode,
+        model_name: modelId,
+      });
+      if (expectedSound === undefined) {
+        expect(http.requests[0]!.json).not.toHaveProperty("sound");
+      } else {
+        expect(http.requests[0]!.json).toHaveProperty("sound", expectedSound);
+      }
+    },
+  );
+
+  it("reconciles one ambiguous v3 submission by exact external ID without resubmitting", async () => {
+    const selectedModel = model("kling-v3");
+    const http = new ScriptedHttp(
+      async () => { throw new TypeError("ambiguous transport failure"); },
+      reconcile("kling-task-1"),
+      poll("succeed"),
+    );
+    const harness = adapterFor(selectedModel, http);
+
+    await harness.adapter.generate(
+      request(selectedModel),
+      new AbortController().signal,
+    );
+
+    const externalTaskId = createKlingExternalTaskId({
+      correlation_id: CORRELATION_ID,
+      operation: "kling-text-video",
+      protocol_digest: harness.selectedBinding.protocol.digest,
+      task_id: TASK_ID,
+    });
+    expect(http.requests.map(({ method, path }) => `${method} ${path}`)).toEqual([
+      "POST /v1/videos/text2video",
+      `GET /v1/videos/text2video?external_task_id=${externalTaskId}`,
+      "GET /v1/videos/text2video/kling-task-1",
+    ]);
+    expect(http.requests.filter(({ method }) => method === "POST")).toHaveLength(1);
+  });
+
+  it("returns SUBMISSION_UNKNOWN for ambiguous legacy submissions without reconciliation", async () => {
+    const selectedModel = model("kling-v2-6");
+    const http = new ScriptedHttp(
+      async () => { throw new TypeError("ambiguous transport failure"); },
+    );
+    const harness = adapterFor(selectedModel, http);
+
+    const error = await failure(
+      harness.adapter.generate(request(selectedModel), new AbortController().signal),
+      "SUBMISSION_UNKNOWN",
+    );
+
+    expect(http.requests).toHaveLength(1);
+    expect(JSON.stringify(error)).not.toMatch(/camera move|ambiguous transport|private/u);
+  });
+
+  it("recovers an accepted task without resolving input or submitting again", async () => {
+    const selectedModel = model("kling-v3");
+    const selectedProfile = profile(selectedModel);
+    const selectedBinding = binding(selectedModel);
+    const selectedSnapshot = snapshot(selectedProfile);
+    const recovery = createDirectMediaTaskRecovery({
+      credential_ref: CREDENTIAL_REF,
+      external_task_ref: "kling-task-1",
+      model: selectedModel,
+      profile: selectedProfile,
+      protocol: selectedBinding.protocol,
+      snapshot: selectedSnapshot,
+      task_id: TASK_ID,
+    });
+    const store = new MemoryStore(recovery);
+    const resolver = { resolve: vi.fn(async () => { throw new Error("must not resolve"); }) };
+    const http = new ScriptedHttp(poll("succeed"));
+    const harness = adapterFor(selectedModel, http, {
+      recovery,
+      resources: resolver,
+      selectedBinding,
+      snapshot: selectedSnapshot,
+      store,
+    });
+
+    await harness.adapter.generate(request(selectedModel, {
+      inputs: [firstFrame()],
+    }), new AbortController().signal);
+
+    expect(http.requests.map(({ method, path }) => `${method} ${path}`)).toEqual([
+      "GET /v1/videos/image2video/kling-task-1",
+    ]);
+    expect(resolver.resolve).not.toHaveBeenCalled();
+    expect(store.events).toEqual(["require", "state:polling", "complete"]);
+  });
+
+  it("detaches local cancellation without claiming a remote cancel endpoint", async () => {
+    const selectedModel = model("kling-v3");
+    const abort = new AbortController();
+    const http = new ScriptedHttp(
+      accepted(),
+      async () => {
+        abort.abort();
+        return poll("submitted");
+      },
+    );
+    const harness = adapterFor(selectedModel, http);
+
+    await failure(harness.adapter.generate(request(selectedModel), abort.signal), "CANCELLED");
+
+    expect(http.requests).toHaveLength(2);
+    expect(http.requests.some(({ method }) => method === "DELETE")).toBe(false);
+    expect(harness.store.events).toContain("state:detached");
+    expect(harness.store.current?.state).toBe("detached");
+  });
+
+  it("marks cancellation unsafe after processing starts and still never calls remote cancel", async () => {
+    const selectedModel = model("kling-v3");
+    const abort = new AbortController();
+    const http = new ScriptedHttp(
+      accepted(),
+      async () => {
+        abort.abort();
+        return poll("processing");
+      },
+    );
+    const harness = adapterFor(selectedModel, http);
+
+    await failure(
+      harness.adapter.generate(request(selectedModel), abort.signal),
+      "CANCEL_UNSAFE",
+    );
+
+    expect(http.requests).toHaveLength(2);
+    expect(http.requests.some(({ method }) => method === "DELETE")).toBe(false);
+    expect(harness.store.current?.state).toBe("detached");
+  });
+
+  it("stops abort and deadline expiry before submit or binding", async () => {
+    const selectedModel = model("kling-v3");
+    const alreadyAborted = new AbortController();
+    alreadyAborted.abort();
+    const initialHttp = new ScriptedHttp();
+    await failure(
+      adapterFor(selectedModel, initialHttp).adapter.generate(
+        request(selectedModel),
+        alreadyAborted.signal,
+      ),
+      "CANCELLED",
+    );
+    expect(initialHttp.requests).toHaveLength(0);
+
+    const clock = new TestClock();
+    let childSignal: AbortSignal | undefined;
+    const stalled: DirectMediaResourceResolver = {
+      async resolve(_input, signal) {
+        childSignal = signal;
+        return new Promise(() => undefined);
+      },
+    };
+    const http = new ScriptedHttp();
+    const store = new MemoryStore();
+    const harness = adapterFor(selectedModel, http, {
+      clock,
+      resources: stalled,
+      store,
+    });
+    const pending = harness.adapter.generate(
+      request(selectedModel, { inputs: [firstFrame()] }),
+      new AbortController().signal,
+    );
+    await vi.waitFor(() => expect(childSignal).toBeDefined());
+    clock.fireNext();
+
+    await failure(pending, "TIMEOUT");
+    expect(childSignal?.aborted).toBe(true);
+    expect(http.requests).toHaveLength(0);
+    expect(store.events).toHaveLength(0);
+  });
+
+  it("fails closed on malformed status, task failure, and task ownership violations", async () => {
+    const selectedModel = model("kling-v3");
+    await failure(
+      adapterFor(selectedModel, new ScriptedHttp(
+        accepted(),
+        reply({ code: 0, data: { task_status: "unknown" } }),
+      )).adapter.generate(request(selectedModel), new AbortController().signal),
+      "OUTPUT_INVALID",
+    );
+    await failure(
+      adapterFor(selectedModel, new ScriptedHttp(accepted(), poll("failed")))
+        .adapter.generate(request(selectedModel), new AbortController().signal),
+      "UPSTREAM_REJECTED",
+    );
+    const wrongTask = firstFrame();
+    const invalid = {
+      ...request(selectedModel),
+      inputs: [{
+        ...wrongTask,
+        resource: {
+          ...wrongTask.resource,
+          task_id: "task_01j00000000000000000000999",
+        },
+      }],
+    };
+    const http = new ScriptedHttp();
+    await failure(
+      adapterFor(selectedModel, http).adapter.generate(invalid as never, new AbortController().signal),
+      "CONFIG_INVALID",
+    );
+    expect(http.requests).toHaveLength(0);
+  });
+
+  it("materializes only the first validated video when Kling returns several", async () => {
+    const selectedModel = model("kling-v3");
+    const first = RESULT_URL;
+    const second = "https://cdn.klingai.com/results/second.mp4?signature=private";
+    const http = new ScriptedHttp(accepted(), reply({
+      code: 0,
+      data: {
+        task_result: { videos: [{ url: first }, { url: second }] },
+        task_status: "succeed",
+      },
+    }));
+    const harness = adapterFor(selectedModel, http);
+
+    await harness.adapter.generate(request(selectedModel), new AbortController().signal);
+
+    expect(harness.materializer.requests).toHaveLength(1);
+    expect(harness.materializer.requests[0]!.source).toEqual({
+      kind: "url",
+      url: first,
+    });
+  });
+
+  it("applies kling-managed output policy before publishing redirects or expired URLs", async () => {
+    const selectedModel = model("kling-v3");
+    const selectedBinding = binding(selectedModel);
+    const selectedProfile = profile(selectedModel);
+    const policy = new DirectMediaOutputDownloadPolicy({
+      endpoint_origin: selectedProfile.endpoint.kind === "https"
+        ? selectedProfile.endpoint.origin
+        : "https://api-beijing.klingai.com",
+      policy_id: selectedBinding.protocol.output_policy,
+      result_origins: selectedProfile.result_origins,
+    });
+    const acceptedMaterializer = new PolicyMaterializer(policy);
+    await adapterFor(selectedModel, new ScriptedHttp(accepted(), poll("succeed")), {
+      materializer: acceptedMaterializer,
+      selectedBinding,
+    }).adapter.generate(request(selectedModel), new AbortController().signal);
+    expect(acceptedMaterializer.published).toBe(1);
+
+    const redirecting = new PolicyMaterializer(policy, {
+      redirect: "https://evil.invalid/video.mp4",
+    });
+    const redirectError = await failure(
+      adapterFor(selectedModel, new ScriptedHttp(accepted(), poll("succeed")), {
+        materializer: redirecting,
+        selectedBinding,
+      }).adapter.generate(request(selectedModel), new AbortController().signal),
+      "UPSTREAM_UNAVAILABLE",
+    );
+    expect(redirecting.published).toBe(0);
+    expect(JSON.stringify(redirectError)).not.toContain(RESULT_URL);
+
+    const expired = new PolicyMaterializer(policy, { retrieval_status: 403 });
+    await failure(
+      adapterFor(selectedModel, new ScriptedHttp(accepted(), poll("succeed")), {
+        materializer: expired,
+        selectedBinding,
+      }).adapter.generate(request(selectedModel), new AbortController().signal),
+      "UPSTREAM_UNAVAILABLE",
+    );
+    expect(expired.published).toBe(0);
+  });
+
+  it("pins the registry to exact Kling identities and rejects tampered bindings", () => {
+    const selectedModel = model("kling-v3");
+    const selectedProfile = profile(selectedModel);
+    const selectedBinding = binding(selectedModel);
+    const http = new ScriptedHttp();
+    const dependencies = adapterDependencies(selectedModel, http, {
+      selectedBinding,
+      snapshot: snapshot(selectedProfile),
+    });
+    const registration = createKlingRegistration(
+      selectedProfile,
+      [selectedBinding],
+      dependencies,
+    );
+
+    expect(registration.connection).toEqual({ mode: "local-validation" });
+    expect(registration.descriptor).toMatchObject({
+      adapter: ADAPTER,
+      capabilities: ["video"],
+      provider_id: "kling",
+    });
+    expect(Object.isFrozen(registration.directMediaBindings)).toBe(true);
+    expect(() => createKlingRegistration(selectedProfile, [{
+      ...selectedBinding,
+      protocol: { ...selectedBinding.protocol, digest: "0".repeat(64) },
+    }] as never, dependencies)).toThrow();
+    expect(() => createKlingRegistration({
+      ...selectedProfile,
+      credential_kind: "bearer",
+    }, [selectedBinding], dependencies)).toThrow();
+  });
+});
+
+function model(modelId: KlingModelId): ModelDescriptor {
+  return {
+    adapter: ADAPTER,
+    capabilities: ["video"],
+    input_modalities: ["text", "image"],
+    model_id: modelId,
+    output_modalities: ["video"],
+    parameter_schema: klingVideoParameterValidator.parameter_schema,
+    provider_id: "kling",
+    verified: true,
+    version: MODEL_VERSION,
+  };
+}
+
+function profile(selectedModel: ModelDescriptor): SafeProviderProfile {
+  return {
+    adapter: ADAPTER,
+    credential_kind: "kling-access-secret",
+    credential_ref: CREDENTIAL_REF,
+    display_name: "Kling Video",
+    enabled: true,
+    endpoint: {
+      kind: "https",
+      origin: "https://api-beijing.klingai.com",
+      proxy: null,
+    },
+    limits: {
+      concurrency: 2,
+      connect_timeout_ms: 100,
+      first_byte_timeout_ms: 100,
+      idle_timeout_ms: 100,
+      max_attempts: 2,
+      retry_base_delay_ms: 1,
+      retry_max_delay_ms: 10,
+      total_timeout_ms: 1_000,
+    },
+    models: [selectedModel],
+    profile_id: PROFILE_ID,
+    provider_id: "kling",
+    result_origins: ["https://cdn.klingai.com"],
+  };
+}
+
+function snapshot(selectedProfile: SafeProviderProfile): ProviderConfigSnapshot {
+  return createProviderConfigSnapshot({
+    defaults: {
+      video: {
+        model_id: selectedProfile.models[0]!.model_id,
+        provider_id: selectedProfile.provider_id,
+      },
+    },
+    profiles: [selectedProfile],
+    revision: 15,
+    schema_version: 3,
+  });
+}
+
+function binding(selectedModel: ModelDescriptor) {
+  const externalId = selectedModel.model_id === "kling-v3";
+  return createDirectMediaModelBinding({
+    model: selectedModel,
+    parameters: klingVideoParameterValidator,
+    protocol: createDirectMediaProtocolBinding({
+      adapter: ADAPTER,
+      capability: "video",
+      input_roles: ["first_frame"],
+      model_id: selectedModel.model_id,
+      model_version: selectedModel.version,
+      operation: "kling-image-video",
+      output_policy: "kling-managed",
+      protocol: externalId
+        ? "kling-video-v3-external-id"
+        : selectedModel.model_id === "kling-v2-6"
+          ? "kling-video-v2.6-task"
+          : "kling-video-v2.5-turbo-task",
+      provider_id: selectedModel.provider_id,
+      submission: externalId ? "async-external-id" : "async-task",
+      supports_cancel: false,
+      version: "1.0.0",
+    }),
+  });
+}
+
+function request(selectedModel: ModelDescriptor, overrides: Record<string, unknown> = {}) {
+  return videoGenerationRequestSchema.parse({
+    correlation_id: CORRELATION_ID,
+    height: 1080,
+    inputs: [],
+    parameters: {},
+    prompt: "camera move",
+    selection: {
+      model_id: selectedModel.model_id,
+      provider_id: selectedModel.provider_id,
+    },
+    task_id: TASK_ID,
+    width: 1920,
+    ...overrides,
+  });
+}
+
+function firstFrame() {
+  return {
+    kind: "first_frame" as const,
+    resource: {
+      digest: "b".repeat(64),
+      id: "res_01j00000000000000000000000",
+      schema_version: 1 as const,
+      task_id: TASK_ID,
+    },
+  };
+}
+
+function resources(): DirectMediaResourceResolver & { resolve: ReturnType<typeof vi.fn> } {
+  return {
+    resolve: vi.fn(async ({ resource, task_id }) => {
+      if (resource.task_id !== task_id) throw new TypeError("wrong task");
+      const bytes = Uint8Array.of(0xff, 0xd8, 0xff, 0xd9);
+      return {
+        content_type: "image/jpeg",
+        filename: "frame.jpg",
+        grant: mediaBoundary.grantIssuer.issue({
+          byte_length: bytes.byteLength,
+          content_type: "image/jpeg",
+          filename: "frame.jpg",
+          kind: "image",
+          async *open() { yield bytes; },
+        }),
+        size: bytes.byteLength,
+      };
+    }),
+  };
+}
+
+function adapterFor(
+  selectedModel: ModelDescriptor,
+  http: KlingVideoHttpTransport,
+  options: {
+    clock?: TestClock;
+    materializer?: DirectMediaResultMaterializer;
+    recovery?: DirectMediaTaskRecovery;
+    resources?: DirectMediaResourceResolver;
+    selectedBinding?: ReturnType<typeof binding>;
+    snapshot?: ProviderConfigSnapshot;
+    store?: MemoryStore;
+  } = {},
+) {
+  const selectedProfile = profile(selectedModel);
+  const selectedBinding = options.selectedBinding ?? binding(selectedModel);
+  const selectedSnapshot = options.snapshot ?? snapshot(selectedProfile);
+  const dependencies = adapterDependencies(selectedModel, http, {
+    ...options,
+    selectedBinding,
+    snapshot: selectedSnapshot,
+  });
+  return {
+    adapter: new KlingVideoAdapter(
+      selectedProfile,
+      selectedModel,
+      selectedBinding,
+      dependencies,
+    ),
+    materializer: dependencies.materializer as RecordingMaterializer,
+    selectedBinding,
+    store: dependencies.store as MemoryStore,
+  };
+}
+
+function adapterDependencies(
+  _selectedModel: ModelDescriptor,
+  http: KlingVideoHttpTransport,
+  options: {
+    clock?: TestClock;
+    materializer?: DirectMediaResultMaterializer;
+    recovery?: DirectMediaTaskRecovery;
+    resources?: DirectMediaResourceResolver;
+    selectedBinding: ReturnType<typeof binding>;
+    snapshot: ProviderConfigSnapshot;
+    store?: MemoryStore;
+  },
+) {
+  const clock = options.clock ?? new TestClock();
+  return {
+    clock,
+    concurrency: new ProviderConcurrencyRegistry(clock),
+    control: http,
+    materializer: options.materializer ?? new RecordingMaterializer(),
+    media: http,
+    observe_failure: vi.fn(async ({ recovery }: { recovery: DirectMediaTaskRecovery }) => ({
+      digest: "f".repeat(64),
+      kind: "safe-failure" as const,
+      task_id: recovery.identity.task_id,
+    })),
+    poll_interval_ms: 1,
+    ...(options.recovery === undefined ? {} : { recovery: options.recovery }),
+    resources: options.resources ?? resources(),
+    sleeper: {
+      sleep: async (delayMs: number, signal: AbortSignal) => {
+        if (signal.aborted) throw new Error("aborted");
+        clock.nowMs += delayMs;
+      },
+    },
+    snapshot: options.snapshot,
+    store: options.store ?? new MemoryStore(options.recovery),
+  };
+}
+
+async function consumeTransportBody(
+  body: AsyncIterable<Uint8Array> | Uint8Array | undefined,
+): Promise<Uint8Array> {
+  if (body === undefined) return new Uint8Array();
+  if (body instanceof Uint8Array) return body;
+  const chunks: Uint8Array[] = [];
+  let length = 0;
+  for await (const chunk of body) {
+    chunks.push(chunk);
+    length += chunk.byteLength;
+  }
+  const result = new Uint8Array(length);
+  let offset = 0;
+  for (const chunk of chunks) {
+    result.set(chunk, offset);
+    offset += chunk.byteLength;
+  }
+  return result;
+}
+
+function snapshotOutcome(input: ProviderMediaHttpRequest): string {
+  try {
+    snapshotProviderHttpRequest(input as unknown as ProviderHttpRequest);
+    return "ok";
+  } catch (error) {
+    return error instanceof ProviderOperationError ? error.failure.code : "unknown";
+  }
+}
+
+function accepted(taskId = "kling-task-1"): ProviderHttpResponse {
+  return reply({ code: 0, data: { task_id: taskId } });
+}
+
+function reconcile(taskId: string): ProviderHttpResponse {
+  return reply({
+    code: 0,
+    data: { task_id: taskId },
+  });
+}
+
+function poll(
+  status: "failed" | "processing" | "submitted" | "succeed",
+): ProviderHttpResponse {
+  return reply({
+    code: 0,
+    data: {
+      task_status: status,
+      ...(status === "failed" ? { task_status_msg: "provider rejected" } : {}),
+      ...(status === "succeed"
+        ? { task_result: { videos: [{ url: RESULT_URL }] } }
+        : {}),
+    },
+  });
+}
+
+function reply(body: unknown, status = 200): ProviderHttpResponse {
+  return {
+    body: new TextEncoder().encode(JSON.stringify(body)),
+    headers: {},
+    status,
+  };
+}
+
+function materializedVideo(
+  input: DirectMediaMaterializationRequest,
+): DirectMediaMaterializedResult {
+  return directMediaMaterializedResultSchema.parse({
+    artifact: {
+      digest: "d".repeat(64),
+      id: "art_01j00000000000000000000000",
+      kind: "video",
+      schema_version: 1,
+      task_id: input.task_id,
+    },
+    duration_seconds: 5,
+    height: 1080,
+    kind: "video",
+    mime_type: "video/mp4",
+    task_id: input.task_id,
+    width: 1920,
+  });
+}
+
+async function failure(
+  promise: Promise<unknown>,
+  code: string,
+): Promise<ProviderOperationError> {
+  const error = await promise.then(() => undefined, (reason: unknown) => reason);
+  expect(error).toBeInstanceOf(ProviderOperationError);
+  expect(error).toMatchObject({ failure: { code } });
+  return error as ProviderOperationError;
+}
+
+function independentExternalTaskId(input: {
+  readonly correlation_id: string;
+  readonly operation: "kling-image-video" | "kling-text-video";
+  readonly protocol_digest: string;
+  readonly task_id: string;
+}): string {
+  const canonical = JSON.stringify({
+    correlation_id: input.correlation_id,
+    operation: input.operation,
+    protocol_digest: input.protocol_digest,
+    task_id: input.task_id,
+  });
+  return base32Lower(createHash("sha256").update(canonical, "utf8").digest());
+}
+
+function base32Lower(bytes: Uint8Array): string {
+  const alphabet = "abcdefghijklmnopqrstuvwxyz234567";
+  let bits = 0;
+  let value = 0;
+  let result = "";
+  for (const byte of bytes) {
+    value = (value << 8) | byte;
+    bits += 8;
+    while (bits >= 5) {
+      result += alphabet[(value >>> (bits - 5)) & 31];
+      bits -= 5;
+    }
+  }
+  if (bits > 0) result += alphabet[(value << (5 - bits)) & 31];
+  return result;
+}

@@ -1,0 +1,238 @@
+import {
+  safeProviderProfileSchema,
+  type ModelDescriptor,
+  type SafeProviderProfile,
+} from "@onepix/model-ports";
+
+import { canonicalProviderJson } from "../core/canonical-json.js";
+import type {
+  ProviderAdapterContext,
+  ProviderAdapterRegistration,
+} from "../core/registry.js";
+import {
+  directMediaModelBindingKey,
+  directMediaModelBindingMatchesModel,
+  verifyDirectMediaModelBinding,
+  type DirectMediaModelBinding,
+} from "../direct-media/index.js";
+import {
+  KlingVideoAdapter,
+  type KlingVideoAdapterDependencies,
+} from "./adapter.js";
+import { klingVideoParameterValidator } from "./schemas.js";
+
+const ADAPTER = { id: "kling-video", version: "1.0.0" } as const;
+const MODEL_VERSION = "2026-01-01";
+
+export type KlingRegistration = ProviderAdapterRegistration;
+export type KlingRegistrationDependencies = Omit<
+  KlingVideoAdapterDependencies,
+  "concurrency"
+>;
+
+export function createKlingRegistration(
+  profile: SafeProviderProfile,
+  bindings: readonly DirectMediaModelBinding[],
+  dependencies: KlingRegistrationDependencies,
+): KlingRegistration {
+  assertDependencies(dependencies);
+  const pinnedBindings = pinBindings(bindings);
+  const pinned = pinProfile(profile, pinnedBindings);
+  const profileJson = canonicalProviderJson(pinned);
+  return Object.freeze({
+    connection: Object.freeze({ mode: "local-validation" as const }),
+    createVideo(model: ModelDescriptor, context: ProviderAdapterContext) {
+      assertOperational(
+        context.profile,
+        model,
+        pinned,
+        pinnedBindings,
+        profileJson,
+      );
+      if (context.snapshot_id !== dependencies.snapshot.snapshot_id) {
+        throw invalidRegistration();
+      }
+      const selected = bindingFor(pinnedBindings, model);
+      if (selected === undefined) throw invalidRegistration();
+      return new KlingVideoAdapter(context.profile, model, selected, {
+        ...dependencies,
+        concurrency: context.concurrency,
+      });
+    },
+    descriptor: Object.freeze({
+      adapter: ADAPTER,
+      capabilities: Object.freeze(["video"] as const),
+      config_schema_version: 1 as const,
+      display_name: pinned.display_name,
+      provider_id: pinned.provider_id,
+      transport_kinds: Object.freeze(["https"] as const),
+    }),
+    directMediaBindings: pinnedBindings,
+    dispose() {},
+    models: pinned.models,
+  });
+}
+
+function pinBindings(
+  bindings: readonly DirectMediaModelBinding[],
+): readonly DirectMediaModelBinding[] {
+  try {
+    const pinned = bindings.map((binding) => verifyDirectMediaModelBinding(binding));
+    const keys = pinned.map(directMediaModelBindingKey);
+    if (new Set(keys).size !== keys.length) throw invalidRegistration();
+    return Object.freeze(pinned);
+  } catch {
+    throw invalidRegistration();
+  }
+}
+
+function pinProfile(
+  profile: SafeProviderProfile,
+  bindings: readonly DirectMediaModelBinding[],
+): SafeProviderProfile {
+  try {
+    const parsed = safeProviderProfileSchema.parse(profile) as SafeProviderProfile;
+    if (
+      parsed.adapter.id !== ADAPTER.id ||
+      parsed.adapter.version !== ADAPTER.version ||
+      parsed.provider_id !== "kling" ||
+      parsed.endpoint.kind !== "https" ||
+      parsed.credential_kind !== "kling-access-secret" ||
+      parsed.credential_ref === undefined ||
+      parsed.models.length < 1 ||
+      parsed.models.some((model) => !validModel(parsed, model, bindings)) ||
+      bindings.length !== parsed.models.length
+    ) throw invalidRegistration();
+    return freezeValue(parsed) as SafeProviderProfile;
+  } catch {
+    throw invalidRegistration();
+  }
+}
+
+function validModel(
+  profile: SafeProviderProfile,
+  model: ModelDescriptor,
+  bindings: readonly DirectMediaModelBinding[],
+): boolean {
+  const selected = bindingFor(bindings, model);
+  const expected = protocolFor(model.model_id);
+  if (selected === undefined || expected === undefined) return false;
+  try {
+    const defaults = selected.parameters.parse({});
+    return (
+      model.adapter.id === ADAPTER.id &&
+      model.adapter.version === ADAPTER.version &&
+      model.provider_id === profile.provider_id &&
+      model.version === MODEL_VERSION &&
+      model.capabilities.length === 1 &&
+      model.capabilities[0] === "video" &&
+      model.input_modalities.length === 2 &&
+      model.input_modalities[0] === "text" &&
+      model.input_modalities[1] === "image" &&
+      model.output_modalities.length === 1 &&
+      model.output_modalities[0] === "video" &&
+      model.verified &&
+      directMediaModelBindingMatchesModel(selected, model) &&
+      selected.protocol.operation === "kling-image-video" &&
+      selected.protocol.output_policy === "kling-managed" &&
+      selected.protocol.protocol === expected.protocol &&
+      selected.protocol.submission === expected.submission &&
+      !selected.protocol.supports_cancel &&
+      canonicalProviderJson(selected.protocol.input_roles) ===
+        canonicalProviderJson(["first_frame"]) &&
+      canonicalProviderJson(defaults) === canonicalProviderJson(
+        klingVideoParameterValidator.parse({}),
+      )
+    );
+  } catch {
+    return false;
+  }
+}
+
+function assertOperational(
+  profile: SafeProviderProfile,
+  model: ModelDescriptor,
+  pinned: SafeProviderProfile,
+  bindings: readonly DirectMediaModelBinding[],
+  profileJson: string,
+): void {
+  try {
+    const parsed = safeProviderProfileSchema.parse(profile) as SafeProviderProfile;
+    if (
+      canonicalProviderJson(parsed) !== profileJson ||
+      !pinned.models.some((entry) =>
+        canonicalProviderJson(entry) === canonicalProviderJson(model)
+      ) ||
+      !validModel(parsed, model, bindings)
+    ) throw invalidRegistration();
+  } catch {
+    throw invalidRegistration();
+  }
+}
+
+function bindingFor(
+  bindings: readonly DirectMediaModelBinding[],
+  model: ModelDescriptor,
+): DirectMediaModelBinding | undefined {
+  return bindings.find((entry) =>
+    entry.protocol.model_id === model.model_id &&
+    entry.protocol.model_version === model.version &&
+    entry.protocol.capability === "video"
+  );
+}
+
+function protocolFor(modelId: string): {
+  readonly protocol: string;
+  readonly submission: "async-external-id" | "async-task";
+} | undefined {
+  switch (modelId) {
+    case "kling-v3":
+      return {
+        protocol: "kling-video-v3-external-id",
+        submission: "async-external-id",
+      };
+    case "kling-v2-6":
+      return { protocol: "kling-video-v2.6-task", submission: "async-task" };
+    case "kling-v2-5-turbo":
+      return {
+        protocol: "kling-video-v2.5-turbo-task",
+        submission: "async-task",
+      };
+    default:
+      return undefined;
+  }
+}
+
+function assertDependencies(dependencies: KlingRegistrationDependencies): void {
+  if (
+    dependencies === null ||
+    typeof dependencies !== "object" ||
+    dependencies.clock === null ||
+    typeof dependencies.clock !== "object" ||
+    typeof dependencies.clock.now !== "function" ||
+    dependencies.control === null ||
+    typeof dependencies.control !== "object" ||
+    dependencies.media === null ||
+    typeof dependencies.media !== "object" ||
+    dependencies.materializer === null ||
+    typeof dependencies.materializer !== "object" ||
+    dependencies.resources === null ||
+    typeof dependencies.resources !== "object" ||
+    dependencies.store === null ||
+    typeof dependencies.store !== "object"
+  ) throw invalidRegistration();
+}
+
+function invalidRegistration(): TypeError {
+  return new TypeError("Kling registration configuration is invalid");
+}
+
+function freezeValue(value: unknown): unknown {
+  if (Array.isArray(value)) return Object.freeze(value.map(freezeValue));
+  if (value !== null && typeof value === "object") {
+    return Object.freeze(Object.fromEntries(
+      Object.entries(value).map(([key, nested]) => [key, freezeValue(nested)]),
+    ));
+  }
+  return value;
+}

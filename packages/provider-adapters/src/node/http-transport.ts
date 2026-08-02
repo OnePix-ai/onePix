@@ -45,6 +45,7 @@ import {
 
 export const MAX_PROVIDER_REDIRECTS = 3;
 export const MAX_PROVIDER_REQUEST_BODY_BYTES = 1024 * 1024;
+const MAX_KLING_IMAGE_BYTES = 10 * 1024 * 1024;
 export const MAX_PROVIDER_REQUEST_HEADER_BYTES = 16 * 1024;
 export const MAX_PROVIDER_RESPONSE_BODY_BYTES = 8 * 1024 * 1024;
 const MAX_PROVIDER_MEDIA_RESPONSE_BODY_BYTES = 64 * 1024 * 1024;
@@ -353,8 +354,9 @@ export function snapshotProviderHttpRequest(input: ProviderHttpRequest): Provide
   if (input.body !== undefined && (!(input.body instanceof Uint8Array) || input.body.byteLength > MAX_PROVIDER_REQUEST_BODY_BYTES)) {
     throw configInvalid();
   }
-  const json = input.json === undefined ? undefined : strictJsonRecordSchema.safeParse(input.json);
-  if (json !== undefined && !json.success) throw configInvalid();
+  const json = input.json === undefined
+    ? undefined
+    : snapshotProviderJson(input.method, input.path, input.json);
   const multipart = input.multipart === undefined ? undefined : snapshotMultipart(input.multipart);
 
   const headerEntries: Array<readonly [string, string]> = [];
@@ -383,7 +385,7 @@ export function snapshotProviderHttpRequest(input: ProviderHttpRequest): Provide
 
   const headers = Object.fromEntries(headerEntries);
 
-  const jsonSnapshot = json === undefined ? undefined : cloneStrictJsonRecord(json.data);
+  const jsonSnapshot = json === undefined ? undefined : cloneStrictJsonRecord(json);
   const credential = snapshotCredential(input.credential, jsonSnapshot, multipart);
 
   return Object.freeze({
@@ -402,6 +404,63 @@ export function snapshotProviderHttpRequest(input: ProviderHttpRequest): Provide
       ? {}
       : { redirectPolicy: input.redirectPolicy }),
   });
+}
+
+function snapshotProviderJson(
+  method: ProviderHttpRequest["method"],
+  path: string,
+  value: StrictJsonRecord,
+): StrictJsonRecord {
+  const parsed = strictJsonRecordSchema.safeParse(value);
+  if (parsed.success) return parsed.data;
+  if (method !== "POST" || path !== "/v1/videos/image2video") throw configInvalid();
+
+  const prototype = Object.getPrototypeOf(value);
+  if (prototype !== Object.prototype && prototype !== null) throw configInvalid();
+  const descriptors = Object.getOwnPropertyDescriptors(value);
+  const imageDescriptor = descriptors.image;
+  if (
+    imageDescriptor === undefined ||
+    !("value" in imageDescriptor) ||
+    !imageDescriptor.enumerable ||
+    typeof imageDescriptor.value !== "string" ||
+    !isCanonicalKlingJpegBase64(imageDescriptor.value)
+  ) throw configInvalid();
+
+  const candidate: Record<string, unknown> = {};
+  for (const [name, descriptor] of Object.entries(descriptors)) {
+    if (!("value" in descriptor) || !descriptor.enumerable) throw configInvalid();
+    candidate[name] = name === "image" ? "" : descriptor.value;
+  }
+  const safeCandidate = strictJsonRecordSchema.safeParse(candidate);
+  if (!safeCandidate.success) throw configInvalid();
+  return Object.freeze({
+    ...safeCandidate.data,
+    image: imageDescriptor.value,
+  });
+}
+
+function isCanonicalKlingJpegBase64(value: string): boolean {
+  if (
+    value.length < 8 ||
+    value.length > Math.ceil(MAX_KLING_IMAGE_BYTES / 3) * 4 ||
+    value.length % 4 !== 0 ||
+    !/^[A-Za-z0-9+/]+={0,2}$/u.test(value)
+  ) return false;
+
+  let decoded: Buffer | undefined;
+  try {
+    decoded = Buffer.from(value, "base64");
+    return decoded.byteLength >= 4 &&
+      decoded.byteLength <= MAX_KLING_IMAGE_BYTES &&
+      decoded[0] === 0xff &&
+      decoded[1] === 0xd8 &&
+      decoded[decoded.byteLength - 2] === 0xff &&
+      decoded[decoded.byteLength - 1] === 0xd9 &&
+      decoded.toString("base64") === value;
+  } finally {
+    decoded?.fill(0);
+  }
 }
 
 function snapshotCredential(

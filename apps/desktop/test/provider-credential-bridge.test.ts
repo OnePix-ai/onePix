@@ -31,6 +31,12 @@ const PURPOSE: CredentialPurpose = {
   profile_id: PROFILE_ID,
   provider_id: "openai-compatible",
 };
+const KLING_PURPOSE: CredentialPurpose = {
+  authorization: "bearer",
+  kind: "provider-http",
+  profile_id: PROFILE_ID,
+  provider_id: "kling",
+};
 const BRIDGE_COMMAND = createCredentialBridgeCommand(
   "credential_bridge_01j00000000000000000000000",
   { now: () => new Date("2026-07-29T00:00:00.000Z") },
@@ -191,6 +197,11 @@ describe("provider credential bridge protocol", () => {
       type: "credential.resolved",
       unexpected: true,
     })).toThrow();
+    expect(() => credentialBridgeResponseSchema.parse({
+      request_id: REQUEST_IDS[0],
+      secret: Uint8Array.of(0xc3, 0x28),
+      type: "credential.resolved",
+    })).toThrow();
     expect(() => createCredentialBridgeCommand(
       "credential_bridge_unbounded",
       { now: () => new Date("2026-07-29T00:00:00.000Z") },
@@ -228,6 +239,42 @@ describe("provider credential bridge protocol", () => {
     expect([...source]).toEqual(new Array(source.byteLength).fill(0));
     expect(JSON.stringify([BRIDGE_COMMAND])).not.toContain("provider-secret");
     expect(JSON.stringify(events)).not.toContain("provider-secret");
+    client.dispose();
+    host.dispose();
+  });
+
+  it("transfers a Kling envelope as opaque lease bytes and wipes every bridge copy", async () => {
+    const envelope = new TextEncoder().encode(
+      '{"access_key":"fixture-access","kind":"kling-access-secret","schema_version":1,"secret_key":"fixture-secret"}',
+    );
+    const ports = channel();
+    const host = new ProviderCredentialBridgeHost({
+      async resolve(_reference, purpose) {
+        expect(purpose).toEqual(KLING_PURPOSE);
+        return envelope;
+      },
+    });
+    host.attach(ports.hostPort);
+    const client = createClient(ports.utilityPort);
+
+    const lease = await client.resolve(
+      CREDENTIAL_REF,
+      KLING_PURPOSE,
+      new AbortController().signal,
+    );
+    let leased: Uint8Array | undefined;
+    await lease.use(async (bytes) => {
+      leased = bytes;
+      expect(new TextDecoder("utf-8", { fatal: true }).decode(bytes)).toContain(
+        '"kind":"kling-access-secret"',
+      );
+    });
+
+    expect([...envelope]).toEqual(new Array(envelope.byteLength).fill(0));
+    expect([...(leased ?? [])]).toEqual(new Array(leased?.byteLength ?? 0).fill(0));
+    expect(JSON.stringify([BRIDGE_COMMAND, ports.hostPort.posted])).not.toMatch(
+      /fixture-access|fixture-secret/u,
+    );
     client.dispose();
     host.dispose();
   });

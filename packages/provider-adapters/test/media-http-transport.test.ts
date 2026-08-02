@@ -1057,7 +1057,7 @@ describe("provider media HTTP transport", () => {
       label: "invalid access-key characters",
     },
     {
-      envelope: JSON.stringify({ access_key: "access-key", kind: "kling-access-secret", schema_version: 1, secret_key: "x".repeat(257) }),
+      envelope: JSON.stringify({ access_key: "access-key", kind: "kling-access-secret", schema_version: 1, secret_key: "x".repeat(513) }),
       label: "invalid secret-key bounds",
     },
     {

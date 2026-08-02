@@ -32,6 +32,12 @@ const PURPOSE: CredentialPurpose = {
   profile_id: PROFILE_ID,
   provider_id: PROVIDER_ID,
 };
+const KLING_PURPOSE: CredentialPurpose = {
+  authorization: "bearer",
+  kind: "provider-http",
+  profile_id: PROFILE_ID,
+  provider_id: "kling",
+};
 
 class FakeSafeStorage implements SafeStorageAdapter {
   available = true;
@@ -136,6 +142,103 @@ describe("PersistentProviderCredentialService", () => {
     ).toBe("first-secret");
     expect(await readFile(join(root, "provider-credentials.bin"), "utf8"))
       .not.toMatch(/first-secret|second-secret/);
+  });
+
+  it("stores a strict versioned Kling access/secret envelope only inside encrypted storage", async () => {
+    const storage = new FakeSafeStorage();
+    const service = createService(storage);
+    const reference = await service.set(PROFILE_ID, "kling", {
+      access_key: "fixture-access",
+      kind: "kling-access-secret",
+      secret_key: "fixture-secret",
+    });
+
+    const resolved = await service.resolve(reference, KLING_PURPOSE);
+    expect(new TextDecoder("utf-8", { fatal: true }).decode(resolved)).toBe(
+      '{"access_key":"fixture-access","kind":"kling-access-secret","schema_version":1,"secret_key":"fixture-secret"}',
+    );
+    expect(JSON.stringify(await service.summary())).not.toMatch(
+      /fixture-access|fixture-secret/u,
+    );
+    expect(await readFile(join(root, "provider-credentials.bin"), "utf8"))
+      .not.toMatch(/fixture-access|fixture-secret|kling-access-secret/u);
+
+    const reconstructed = createService(storage);
+    const reconstructedBytes = await reconstructed.resolve(reference, KLING_PURPOSE);
+    expect(new TextDecoder().decode(reconstructedBytes)).toBe(
+      new TextDecoder().decode(resolved),
+    );
+    resolved.fill(0);
+    reconstructedBytes.fill(0);
+  });
+
+  it("rejects malformed Kling envelopes, unknown fields, wrong kinds, and exact key bounds", async () => {
+    const service = createService(new FakeSafeStorage(), [
+      "credential_01j00000000000000000000000",
+      "credential_01j00000000000000000000001",
+      "credential_01j00000000000000000000002",
+      "credential_01j00000000000000000000003",
+    ]);
+    const valid = {
+      access_key: "a",
+      kind: "kling-access-secret" as const,
+      secret_key: "s",
+    };
+
+    await expect(service.set(PROFILE_ID, "kling", {
+      ...valid,
+      kind: "bearer",
+    } as never)).rejects.toMatchObject({ code: "CREDENTIAL_INVALID" });
+    await expect(service.set(PROFILE_ID, "kling", {
+      ...valid,
+      unknown: true,
+    } as never)).rejects.toMatchObject({ code: "CREDENTIAL_INVALID" });
+    await expect(service.set(PROFILE_ID, "kling", {
+      ...valid,
+      access_key: "x".repeat(257),
+    })).rejects.toMatchObject({ code: "CREDENTIAL_INVALID" });
+    await expect(service.set(PROFILE_ID, "kling", {
+      ...valid,
+      secret_key: "x".repeat(513),
+    })).rejects.toMatchObject({ code: "CREDENTIAL_INVALID" });
+    await expect(service.set(PROFILE_ID, "kling", {
+      ...valid,
+      access_key: "access key",
+    })).rejects.toMatchObject({ code: "CREDENTIAL_INVALID" });
+    await expect(service.set(PROFILE_ID, "kling", {
+      ...valid,
+      access_key: "x".repeat(256),
+      secret_key: "y".repeat(512),
+    })).resolves.toMatch(/^credential_/u);
+  });
+
+  it("fails closed when encrypted storage reconstructs a malformed Kling envelope", async () => {
+    const storage = new FakeSafeStorage();
+    const file = createAtomicFileAdapter(root, "corrupt-kling-credentials.bin");
+    const encrypted = new CredentialService(storage, file);
+    await encrypted.save(JSON.stringify({
+      records: {
+        credential_01j00000000000000000000000: {
+          credential_kind: "kling-access-secret",
+          profile_id: PROFILE_ID,
+          provider_id: "kling",
+          secret: '{"access_key":"fixture-access","kind":"kling-access-secret","schema_version":1,"secret_key":"fixture-secret","unknown":true}',
+        },
+      },
+      schema_version: 1,
+    }));
+    const service = new PersistentProviderCredentialService(
+      encrypted,
+      () => "credential_01j00000000000000000000001",
+    );
+
+    await expect(service.summary()).rejects.toMatchObject({
+      code: "CREDENTIAL_PERSISTENCE_FAILED",
+      message: "Provider credential operation failed",
+    });
+    await expect(service.summary()).rejects.not.toThrow(
+      /fixture-access|fixture-secret|unknown/u,
+    );
   });
 
   it("binds refs to exact profile and provider identity", async () => {

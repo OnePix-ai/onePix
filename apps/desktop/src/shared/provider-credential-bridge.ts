@@ -64,7 +64,10 @@ export const credentialBridgeResponseSchema = z.discriminatedUnion("type", [
   z.object({
     request_id: credentialBridgeRequestIdSchema,
     secret: z.instanceof(Uint8Array).refine(
-      (secret) => secret.byteLength > 0 && secret.byteLength <= MAX_SECRET_BYTES,
+      (secret) =>
+        secret.byteLength > 0 &&
+        secret.byteLength <= MAX_SECRET_BYTES &&
+        isValidUtf8(secret),
     ),
     type: z.literal("credential.resolved"),
   }).strict(),
@@ -77,6 +80,15 @@ export const credentialBridgeResponseSchema = z.discriminatedUnion("type", [
     type: z.literal("credential.failed"),
   }).strict(),
 ]);
+
+function isValidUtf8(value: Uint8Array): boolean {
+  try {
+    new TextDecoder("utf-8", { fatal: true }).decode(value);
+    return true;
+  } catch {
+    return false;
+  }
+}
 
 export type CredentialBridgeRequest = z.infer<
   typeof credentialBridgeRequestSchema

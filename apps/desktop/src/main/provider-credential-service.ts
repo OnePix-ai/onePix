@@ -5,9 +5,11 @@ import {
   type CredentialRef,
   type ProviderProfileId,
 } from "@onepix/model-ports";
+import { parse as parseWithoutDuplicateKeys } from "json-dup-key-validator";
 
 const MAX_SECRET_BYTES = 65_536;
 const PROVIDER_ID_PATTERN = /^[a-z][a-z0-9.-]{0,63}$/u;
+const KLING_KEY_PATTERN = /^[A-Za-z0-9._~+/=-]+$/u;
 
 interface CredentialStore {
   loadStrict(): Promise<string | undefined>;
@@ -15,10 +17,19 @@ interface CredentialStore {
 }
 
 interface ProviderCredentialRecordV1 {
+  readonly credential_kind?: "kling-access-secret";
   readonly profile_id: ProviderProfileId;
   readonly provider_id: string;
   readonly secret: string;
 }
+
+export type ProviderCredentialInput =
+  | string
+  | {
+      readonly access_key: string;
+      readonly kind: "kling-access-secret";
+      readonly secret_key: string;
+    };
 
 interface ProviderCredentialBundleV1 {
   readonly records: Readonly<Record<CredentialRef, ProviderCredentialRecordV1>>;
@@ -62,10 +73,10 @@ export class PersistentProviderCredentialService {
   set(
     profileId: ProviderProfileId,
     providerId: string,
-    secret: string,
+    credential: ProviderCredentialInput,
   ): Promise<CredentialRef> {
     const operation = this.#writes.then(() =>
-      this.#performSet(profileId, providerId, secret)
+      this.#performSet(profileId, providerId, credential)
     );
     this.#writes = operation.then(
       () => undefined,
@@ -122,17 +133,11 @@ export class PersistentProviderCredentialService {
   async #performSet(
     profileId: ProviderProfileId,
     providerId: string,
-    secret: string,
+    credential: ProviderCredentialInput,
   ): Promise<CredentialRef> {
     const parsedProfileId = parseProfileId(profileId);
     const parsedProviderId = parseProviderId(providerId);
-    if (
-      typeof secret !== "string" ||
-      secret.length === 0 ||
-      utf8ByteLength(secret) > MAX_SECRET_BYTES
-    ) {
-      throw failure("CREDENTIAL_INVALID");
-    }
+    const parsedCredential = parseCredentialInput(credential);
 
     const bundle = await this.#loadBundle();
     const reference = parseCredentialRef(this.#nextCredentialRef());
@@ -143,9 +148,12 @@ export class PersistentProviderCredentialService {
       records: {
         ...bundle.records,
         [reference]: {
+          ...(parsedCredential.kind === undefined
+            ? {}
+            : { credential_kind: parsedCredential.kind }),
           profile_id: parsedProfileId,
           provider_id: parsedProviderId,
-          secret,
+          secret: parsedCredential.secret,
         },
       },
       schema_version: 1,
@@ -204,7 +212,18 @@ function parseBundle(value: unknown): ProviderCredentialBundleV1 {
     value.records,
   )) {
     const reference = parseCredentialRef(candidateReference);
-    if (!hasExactKeys(candidateRecord, ["profile_id", "provider_id", "secret"])) {
+    const bearer = hasExactKeys(candidateRecord, [
+      "profile_id",
+      "provider_id",
+      "secret",
+    ]);
+    const kling = hasExactKeys(candidateRecord, [
+      "credential_kind",
+      "profile_id",
+      "provider_id",
+      "secret",
+    ]);
+    if (!bearer && !kling) {
       throw new TypeError("Invalid bundle");
     }
     const secret = candidateRecord.secret;
@@ -215,13 +234,97 @@ function parseBundle(value: unknown): ProviderCredentialBundleV1 {
     ) {
       throw new TypeError("Invalid bundle");
     }
+    const credentialKind = candidateRecord.credential_kind;
+    if (kling) {
+      if (credentialKind !== "kling-access-secret") {
+        throw new TypeError("Invalid bundle");
+      }
+      parseKlingEnvelope(secret);
+    }
     records[reference] = {
+      ...(credentialKind === "kling-access-secret"
+        ? { credential_kind: credentialKind }
+        : {}),
       profile_id: parseProfileId(candidateRecord.profile_id),
       provider_id: parseProviderId(candidateRecord.provider_id),
       secret,
     };
   }
   return { records, schema_version: 1 };
+}
+
+function parseCredentialInput(input: unknown): {
+  readonly kind?: "kling-access-secret";
+  readonly secret: string;
+} {
+  if (typeof input === "string") {
+    if (input.length === 0 || utf8ByteLength(input) > MAX_SECRET_BYTES) {
+      throw failure("CREDENTIAL_INVALID");
+    }
+    return { secret: input };
+  }
+  if (!hasExactKeys(input, ["access_key", "kind", "secret_key"])) {
+    throw failure("CREDENTIAL_INVALID");
+  }
+  const accessKey = input.access_key;
+  const secretKey = input.secret_key;
+  if (
+    input.kind !== "kling-access-secret" ||
+    typeof accessKey !== "string" ||
+    typeof secretKey !== "string" ||
+    accessKey.length < 1 ||
+    accessKey.length > 256 ||
+    !KLING_KEY_PATTERN.test(accessKey) ||
+    secretKey.length < 1 ||
+    secretKey.length > 512 ||
+    !KLING_KEY_PATTERN.test(secretKey)
+  ) {
+    throw failure("CREDENTIAL_INVALID");
+  }
+  const serialized = JSON.stringify({
+    access_key: accessKey,
+    kind: "kling-access-secret",
+    schema_version: 1,
+    secret_key: secretKey,
+  });
+  const temporary = new TextEncoder().encode(serialized);
+  try {
+    if (temporary.byteLength > 2_048) throw failure("CREDENTIAL_INVALID");
+  } finally {
+    temporary.fill(0);
+  }
+  return { kind: "kling-access-secret", secret: serialized };
+}
+
+function parseKlingEnvelope(serialized: string): void {
+  let parsed: unknown;
+  try {
+    parsed = parseWithoutDuplicateKeys(serialized, false);
+  } catch {
+    throw new TypeError("Invalid bundle");
+  }
+  if (!hasExactKeys(parsed, [
+    "access_key",
+    "kind",
+    "schema_version",
+    "secret_key",
+  ])) {
+    throw new TypeError("Invalid bundle");
+  }
+  if (
+    parsed.kind !== "kling-access-secret" ||
+    parsed.schema_version !== 1 ||
+    typeof parsed.access_key !== "string" ||
+    typeof parsed.secret_key !== "string" ||
+    parsed.access_key.length < 1 ||
+    parsed.access_key.length > 256 ||
+    !KLING_KEY_PATTERN.test(parsed.access_key) ||
+    parsed.secret_key.length < 1 ||
+    parsed.secret_key.length > 512 ||
+    !KLING_KEY_PATTERN.test(parsed.secret_key)
+  ) {
+    throw new TypeError("Invalid bundle");
+  }
 }
 
 function parsePurpose(value: unknown): CredentialPurpose {
