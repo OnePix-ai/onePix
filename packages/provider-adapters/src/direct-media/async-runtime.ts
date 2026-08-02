@@ -45,15 +45,21 @@ export async function executeAsyncDirectMedia<Result>(
       status = await poll(request, polling, signal);
     } catch (value) {
       if (signal.aborted) return detachAndThrowCancelled(request, polling);
-      return completeFailureAndThrow(request, polling, asFailure(request, value, "poll"));
+      return throwOrCompleteFailure(request, polling, asFailure(request, value, "poll"));
     }
 
     if (status.kind === "pending") {
       if (signal.aborted) await cancelOrDetach(request, polling, status.status);
+      try {
+        await waitForPendingPoll(request, signal);
+      } catch (value) {
+        if (signal.aborted) return cancelOrDetach(request, polling, status.status);
+        throw new ProviderOperationError(asFailure(request, value, "poll"));
+      }
       continue;
     }
     if (status.kind === "failed") {
-      return completeFailureAndThrow(request, polling, status.failure);
+      return throwOrCompleteFailure(request, polling, status.failure);
     }
     return completeOutput(request, polling, status.result, signal);
   }
@@ -174,7 +180,9 @@ async function completeOutput<Result>(
   try {
     materialized = await request.materialize(result, recovery, signal);
   } catch (value) {
-    return completeFailureAndThrow(request, recovery, asFailure(request, value, "download"));
+    const materializationFailure = asFailure(request, value, "download");
+    if (materializationFailure.retryable) throw new ProviderOperationError(materializationFailure);
+    return completeFailureAndThrow(request, recovery, materializationFailure);
   }
   if (!isTaskOwnedMaterialization(materialized, recovery)) {
     return completeFailureAndThrow(request, recovery, failureValue(request, "OUTPUT_INVALID", "download", false));
@@ -186,6 +194,45 @@ async function completeOutput<Result>(
     observation: { artifact: materialized.artifact, kind: "output" },
   });
   return materialized;
+}
+
+async function waitForPendingPoll<Result>(
+  request: AsyncDirectMediaRequest<Result>,
+  signal: AbortSignal,
+): Promise<void> {
+  const intervalMs = pendingPollInterval(request);
+  const remainingMs = request.retry.policy.deadline_at_ms - request.retry.clock.now();
+  if (remainingMs <= 0 || intervalMs >= remainingMs) {
+    throw failure(request, "TIMEOUT", "poll", true);
+  }
+  await request.retry.sleeper.sleep(intervalMs, signal);
+  if (signal.aborted) throw failure(request, "CANCELLED", "cancel", false);
+  if (request.retry.clock.now() >= request.retry.policy.deadline_at_ms) {
+    throw failure(request, "TIMEOUT", "poll", true);
+  }
+}
+
+function pendingPollInterval<Result>(request: AsyncDirectMediaRequest<Result>): number {
+  const value = request.poll_interval_ms;
+  const maxDelayMs = request.retry.policy.max_delay_ms;
+  if (
+    !Number.isSafeInteger(value) ||
+    value <= 0 ||
+    !Number.isSafeInteger(maxDelayMs) ||
+    maxDelayMs <= 0
+  ) {
+    throw failure(request, "CONFIG_INVALID", "configure", false);
+  }
+  return Math.min(value, maxDelayMs);
+}
+
+function throwOrCompleteFailure<Result>(
+  request: AsyncDirectMediaRequest<Result>,
+  recovery: DirectMediaTaskRecovery,
+  providerFailure: ProviderFailure,
+): Promise<never> {
+  if (providerFailure.retryable) throw new ProviderOperationError(providerFailure);
+  return completeFailureAndThrow(request, recovery, providerFailure);
 }
 
 async function completeFailureAndThrow<Result>(
@@ -232,10 +279,13 @@ async function cancelOrDetach<Result>(
           failureValue(request, "CANCELLED", "cancel", false),
         );
       }
+      return detachAndThrow(request, recovery, "CANCEL_UNSAFE");
     } catch (value) {
       if (value instanceof ProviderOperationError && value.failure.code === "CANCELLED") throw value;
+      return detachAndThrow(request, recovery, "CANCEL_UNSAFE");
     }
   }
+  if (status === "running") return detachAndThrow(request, recovery, "CANCEL_UNSAFE");
   return detachAndThrowCancelled(request, recovery);
 }
 
@@ -243,8 +293,16 @@ async function detachAndThrowCancelled<Result>(
   request: AsyncDirectMediaRequest<Result>,
   recovery: DirectMediaTaskRecovery,
 ): Promise<never> {
+  return detachAndThrow(request, recovery, "CANCELLED");
+}
+
+async function detachAndThrow<Result>(
+  request: AsyncDirectMediaRequest<Result>,
+  recovery: DirectMediaTaskRecovery,
+  code: "CANCELLED" | "CANCEL_UNSAFE",
+): Promise<never> {
   await detach(request, recovery);
-  throw failure(request, "CANCELLED", "cancel", false);
+  throw failure(request, code, "cancel", false);
 }
 
 async function detach<Result>(

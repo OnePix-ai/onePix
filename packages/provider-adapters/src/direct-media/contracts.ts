@@ -97,6 +97,8 @@ export interface AsyncDirectMediaRequest<Result> {
   readonly observe_failure: (
     input: AsyncDirectMediaFailureObservationInput,
   ) => Promise<AsyncDirectMediaFailureObservation>;
+  /** Bounded delay between successful pending poll observations. */
+  readonly poll_interval_ms: number;
   readonly protocol: AsyncDirectMediaProtocol<Result>;
   readonly retry: AsyncDirectMediaRetry;
   readonly store: DirectMediaTaskBindingStore;

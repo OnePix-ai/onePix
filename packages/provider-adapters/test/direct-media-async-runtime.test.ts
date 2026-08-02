@@ -4,6 +4,7 @@ import type {
   ModelDescriptor,
   ProviderConfigSnapshot,
   ProviderFailureCode,
+  ProviderFailurePhase,
   SafeProviderProfile,
 } from "@onepix/model-ports";
 import { ProviderOperationError } from "@onepix/model-ports";
@@ -146,7 +147,7 @@ function recovery(overrides: Partial<DirectMediaTaskBindInput> = {}): DirectMedi
 function providerError(
   code: ProviderFailureCode,
   retryable: boolean,
-  phase: "poll" | "submit" = "poll",
+  phase: ProviderFailurePhase = "poll",
 ): ProviderOperationError {
   return new ProviderOperationError({
     ...FAILURE_CONTEXT,
@@ -244,6 +245,7 @@ function newExecution(store: DirectMediaTaskBindingStore) {
       kind: "safe-failure" as const,
       task_id: TASK_ID,
     }),
+    poll_interval_ms: 1,
     retry: retry(),
     store,
   };
@@ -262,6 +264,7 @@ function recoveryExecution(
       kind: "safe-failure" as const,
       task_id: TASK_ID,
     }),
+    poll_interval_ms: 1,
     retry: retry(),
     store,
   };
@@ -402,6 +405,132 @@ describe("async direct media runtime", () => {
     expect(result.artifact.task_id).toBe(TASK_ID);
   });
 
+  it("paces a successful pending poll before polling again", async () => {
+    const store = new MemoryStore();
+    const delays: number[] = [];
+    let polls = 0;
+    const result = await executeAsyncDirectMedia({
+      ...newExecution(store),
+      poll_interval_ms: 4,
+      protocol: protocol({
+        poll: async () => {
+          polls += 1;
+          return polls === 1
+            ? { kind: "pending", status: "queued" }
+            : { kind: "succeeded", result: "result" };
+        },
+      }),
+      retry: { ...retry(), sleeper: { sleep: async (delay: number) => { delays.push(delay); } } },
+    }, new AbortController().signal);
+
+    expect(polls).toBe(2);
+    expect(delays).toEqual([4]);
+    expect(result.artifact.task_id).toBe(TASK_ID);
+  });
+
+  it("stops before a second pending poll when its interval reaches the deadline", async () => {
+    const store = new MemoryStore();
+    let polls = 0;
+
+    await expect(executeAsyncDirectMedia({
+      ...newExecution(store),
+      poll_interval_ms: 10,
+      protocol: protocol({
+        poll: async () => {
+          polls += 1;
+          return polls === 1
+            ? { kind: "pending", status: "queued" }
+            : { kind: "succeeded", result: "result" };
+        },
+      }),
+      retry: {
+        ...retry(),
+        policy: { ...retry().policy, deadline_at_ms: 10, max_delay_ms: 10 },
+      },
+    }, new AbortController().signal)).rejects.toMatchObject({ failure: { code: "TIMEOUT" } });
+
+    expect(polls).toBe(1);
+    expect(store.current?.state).toBe("polling");
+    expect(store.events).toEqual(["bind:submitted", "state:polling"]);
+  });
+
+  it("honors abort during pending pacing by cancelling the last owned queued task", async () => {
+    const store = new MemoryStore();
+    const controller = new AbortController();
+    let cancels = 0;
+    let polls = 0;
+    const result = executeAsyncDirectMedia({
+      ...newExecution(store),
+      poll_interval_ms: 4,
+      protocol: protocol({
+        cancel: async () => { cancels += 1; return "cancelled"; },
+        poll: async () => {
+          polls += 1;
+          return polls === 1
+            ? { kind: "pending", status: "queued" }
+            : { kind: "succeeded", result: "result" };
+        },
+      }),
+      retry: {
+        ...retry(),
+        sleeper: {
+          sleep: async () => {
+            controller.abort();
+            throw providerError("CANCELLED", false, "poll");
+          },
+        },
+      },
+    }, controller.signal);
+
+    await expect(result).rejects.toMatchObject({ failure: { code: "CANCELLED" } });
+    expect(cancels).toBe(1);
+    expect(store.events).toEqual(["bind:submitted", "state:polling", "complete"]);
+  });
+
+  it("keeps a polling binding recoverable after exhausted retryable poll failures", async () => {
+    const store = new MemoryStore();
+    let observed = 0;
+
+    await expect(executeAsyncDirectMedia({
+      ...newExecution(store),
+      observe_failure: async () => {
+        observed += 1;
+        return { digest: "b".repeat(64), kind: "safe-failure", task_id: TASK_ID };
+      },
+      protocol: protocol({
+        poll: async () => { throw providerError("NETWORK_UNAVAILABLE", true); },
+      }),
+      retry: { ...retry(), policy: { ...retry().policy, max_attempts: 1 } },
+    }, new AbortController().signal)).rejects.toMatchObject({
+      failure: { code: "NETWORK_UNAVAILABLE", retryable: true },
+    });
+
+    expect(observed).toBe(0);
+    expect(store.current?.state).toBe("polling");
+    expect(store.events).toEqual(["bind:submitted", "state:polling"]);
+  });
+
+  it("keeps a polling binding recoverable after retryable materialization failure", async () => {
+    const store = new MemoryStore();
+    let observed = 0;
+
+    await expect(executeAsyncDirectMedia({
+      ...newExecution(store),
+      materialize: async () => { throw providerError("DOWNLOAD_FAILED", true, "download"); },
+      observe_failure: async () => {
+        observed += 1;
+        return { digest: "b".repeat(64), kind: "safe-failure", task_id: TASK_ID };
+      },
+      protocol: protocol(),
+    }, new AbortController().signal)).rejects.toMatchObject({
+      failure: { code: "DOWNLOAD_FAILED", retryable: true },
+    });
+
+    expect(observed).toBe(0);
+    expect(store.current?.state).toBe("polling");
+    expect(store.events).toEqual(["bind:submitted", "state:polling"]);
+  });
+
   it("cancels an owned queued task and completes only after a durable safe failure", async () => {
     const store = new MemoryStore();
     const controller = new AbortController();
@@ -433,7 +562,7 @@ describe("async direct media runtime", () => {
     });
   });
 
-  it("detaches a running task when cancellation is no longer safe", async () => {
+  it("detaches a running task and reports CANCEL_UNSAFE", async () => {
     const store = new MemoryStore();
     const controller = new AbortController();
     let cancels = 0;
@@ -447,9 +576,27 @@ describe("async direct media runtime", () => {
           return { kind: "pending", status: "running" };
         },
       }),
-    }, controller.signal)).rejects.toMatchObject({ failure: { code: "CANCELLED" } });
+    }, controller.signal)).rejects.toMatchObject({ failure: { code: "CANCEL_UNSAFE" } });
 
     expect(cancels).toBe(0);
+    expect(store.events).toEqual(["bind:submitted", "state:polling", "state:detached"]);
+  });
+
+  it("detaches and reports CANCEL_UNSAFE when queued cancellation rejects the exact target", async () => {
+    const store = new MemoryStore();
+    const controller = new AbortController();
+
+    await expect(executeAsyncDirectMedia({
+      ...newExecution(store),
+      protocol: protocol({
+        cancel: async () => "unsafe",
+        poll: async () => {
+          controller.abort();
+          return { kind: "pending", status: "queued" };
+        },
+      }),
+    }, controller.signal)).rejects.toMatchObject({ failure: { code: "CANCEL_UNSAFE" } });
+
     expect(store.events).toEqual(["bind:submitted", "state:polling", "state:detached"]);
   });
 
