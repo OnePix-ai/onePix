@@ -42,6 +42,8 @@ import {
 } from "./m5a/process-tree.mjs";
 import { assertNoM5BWorkflowPackageMaterial } from "./m5b/package-material.mjs";
 import { M5B_PROVIDER_SOURCE_PATHS } from "./m5b/provider-source-paths.mjs";
+import { assertNoM5CPackageMaterial } from "./m5c/package-material.mjs";
+import { M5C_PROVIDER_SOURCE_PATHS } from "./m5c/provider-source-paths.mjs";
 
 const REQUIRED_ASAR_ENTRIES = [
   "package.json",
@@ -80,6 +82,7 @@ const KNOWN_PROVIDER_KEY =
 const GOVERNED_PROVIDER_SOURCE_PATHS = new Set([
   ...M5A_PROVIDER_SOURCE_ALLOWLIST,
   ...M5B_PROVIDER_SOURCE_PATHS,
+  ...M5C_PROVIDER_SOURCE_PATHS,
 ]);
 const SENSITIVE_RAW_PROPERTY = new Set([
   "rawbody",
@@ -736,6 +739,7 @@ export function assertNoProviderTestMaterial(path, bytes) {
     ? bytes.toString("utf8")
     : Buffer.from(bytes).toString("utf8");
   assertNoM5BWorkflowPackageMaterial(normalizedPath, bytes);
+  assertNoM5CPackageMaterial(normalizedPath, bytes);
   if (
     PROVIDER_TEST_CAPABILITY.test(normalizedPath) ||
     PROVIDER_TEST_CAPABILITY.test(source) ||

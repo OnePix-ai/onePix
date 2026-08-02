@@ -129,6 +129,31 @@ is written only after package verification and native smoke. Cross-platform GitH
 trusted CI evidence remain deferred, and M5 remains incomplete until M5C-M5E
 also pass.
 
+### M5C direct-media provider candidate gate
+
+M5C consolidates the seven direct Vision, Image, and Video provider mappings
+into one clean-candidate local gate:
+
+```bash
+pnpm m5c:gate
+pnpm m5c:audit
+```
+
+The gate records eleven candidate-bound phases under
+`test-results/m5c/<candidate>/local`: full check, pinned Python provider
+characterization, provider contracts, focused integration tests, coverage,
+20 async lifecycle repeats, Electron settings E2E, desktop build, package
+verification, native smoke, and production scan. Evidence is valid only for a
+clean committed `HEAD`, one safe snapshot and generation, exact phase/output
+hashes, and a maximum age of 24 hours. M5C requires at least 85% direct-provider
+lines and 80% branches and rejects Python runtime material, vendor SDK imports,
+test grants/fixtures, credentials, signed URLs, and sibling-repository paths
+from production output.
+
+`LOCAL_PASS / DEFERRED_NOT_RUN` is intentionally local-only. The M5C gate never
+pushes, dispatches a workflow, or claims trusted CI; cross-platform GitHub
+Actions remain deferred until the consolidated migration candidate is ready.
+
 ## Packaging
 
 Unsigned M1 desktop packages are built from the Electron output only. The current-host

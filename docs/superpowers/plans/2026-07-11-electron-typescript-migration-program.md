@@ -294,6 +294,17 @@ pre-package 证据提升为 `LOCAL_PASS`。M5B 证据绑定 commit、safe snapsh
 GitHub CI；跨平台 GitHub Actions 继续延后。M5 整体仍未完成，直到 M5C-M5E 的门禁也
 全部通过。
 
+**M5C local candidate rule:** M5C direct-media 只接受唯一入口 `pnpm m5c:gate`
+从干净、已提交的精确 `HEAD` 生成的本地证据。该入口按顺序隔离记录 check、Python
+provider characterization、provider contracts、focused tests、coverage、20 次 async
+lifecycle repeat、Electron settings E2E、desktop build、package verification、native
+smoke 与 production scan。每个 phase JSON、日志和 repeat machine report 都绑定同一
+candidate、safe snapshot、generation、SHA-256 与 24 小时新鲜度；任一缺失、额外、过期、
+软链、错序或不同 SHA 证据都失败。覆盖率不得低于 Adapter 行 85% 与分支 80%，生产扫描
+拒绝 Python/runtime、vendor SDK、fixture/test grant、凭据、signed URL 及兄弟仓库路径。
+`pnpm m5c:audit` 只可报告 `LOCAL_PASS / DEFERRED_NOT_RUN`，M5C gate 不执行 push、workflow
+dispatch 或 GitHub Actions；跨平台 CI 继续按本地开发全部完成后集中运行的策略延后。
+
 ### M6: Advanced Pipelines
 
 **Input:** M4 Pipeline 内核和 M5 Provider 能力。

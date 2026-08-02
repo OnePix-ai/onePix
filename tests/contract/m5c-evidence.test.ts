@@ -1,0 +1,267 @@
+import { mkdir, mkdtemp, readdir, rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+
+import { afterEach, describe, expect, it } from "vitest";
+
+// @ts-ignore Executable evidence policy intentionally has no declaration file.
+import { M5C_GATE_PHASES, M5C_REPEAT_ATTEMPTS, createM5CCoverageRecord, createM5CRepeatRecord, parseM5CCoverageRecord, parseM5CGateRecord, parseM5CPhaseRecord, parseM5CRepeatRecord } from "../../scripts/m5c/evidence.mjs";
+// @ts-ignore Executable audit runtime intentionally has no declaration file.
+import { auditM5C, assertFreshM5CEvidence } from "../../scripts/m5c-audit.runtime.mjs";
+// @ts-ignore Executable audit runtime intentionally has no declaration file.
+import * as m5cAuditModule from "../../scripts/m5c-audit.runtime.mjs";
+// @ts-ignore Executable runner intentionally has no declaration file.
+import * as m5cTestsModule from "../../scripts/run-m5c-tests.runtime.mjs";
+
+const candidate = "a".repeat(40);
+const identity = Object.freeze({
+  candidate,
+  generationId: "m5a-generation-11111111-1111-4111-8111-111111111111",
+  safeSnapshotId: `m5a_safe_snapshot_${"c".repeat(64)}`,
+  safeSnapshotSha256: "c".repeat(64),
+});
+const roots: string[] = [];
+const snapshot = Object.freeze({
+  candidate,
+  dirty: false,
+  safeSnapshotId: identity.safeSnapshotId,
+  safeSnapshotSha256: identity.safeSnapshotSha256,
+});
+
+afterEach(async () => {
+  await Promise.all(roots.splice(0).map((root) => rm(root, { force: true, recursive: true })));
+});
+
+function coverage(overrides: Record<string, unknown> = {}) {
+  return createM5CCoverageRecord({
+    ...identity,
+    branches: 80,
+    completedAt: "2026-08-03T00:00:00.000Z",
+    externalConnections: 0,
+    lines: 85,
+    ...overrides,
+  });
+}
+
+function repeat(overrides: Record<string, unknown> = {}) {
+  return createM5CRepeatRecord({
+    ...identity,
+    attempts: Array.from({ length: M5C_REPEAT_ATTEMPTS }, (_value, index) => ({
+      attempt: index + 1,
+      external_connections: 0,
+      scenarios: ["submit", "recover", "poll", "cancel"],
+      status: "PASS",
+    })),
+    completedAt: "2026-08-03T00:01:00.000Z",
+    ...overrides,
+  });
+}
+
+describe("M5C candidate-bound local evidence", () => {
+  it("requires all eleven phase-isolated local gates in their exact order", () => {
+    expect(M5C_GATE_PHASES).toEqual([
+      "check",
+      "python-characterization",
+      "provider-contracts",
+      "focused-tests",
+      "coverage",
+      "repeat",
+      "e2e",
+      "desktop-build",
+      "package-verification",
+      "native-smoke",
+      "production-scan",
+    ]);
+    const gate = {
+      candidate,
+      completed_at: "2026-08-03T00:12:00.000Z",
+      generation_id: identity.generationId,
+      kind: "gate",
+      phases: M5C_GATE_PHASES.map((_phase: string, index: number) => ({
+        path: `phase-${String(index + 1).padStart(2, "0")}.json`,
+        sha256: "d".repeat(64),
+      })),
+      safe_snapshot_id: identity.safeSnapshotId,
+      safe_snapshot_sha256: identity.safeSnapshotSha256,
+      schema_version: 1,
+      started_at: "2026-08-03T00:00:00.000Z",
+      status: "PASS",
+      trust_scope: "local-controlled-checkout-v1",
+    };
+    expect(parseM5CGateRecord(gate).phases).toHaveLength(11);
+    expect(() => parseM5CGateRecord({ ...gate, phases: gate.phases.slice(0, 10) }))
+      .toThrow(/full gate|phase/iu);
+  });
+
+  it("rejects wrong-SHA and expired phase evidence", () => {
+    const phase = {
+      candidate,
+      completed_at: "2026-08-03T00:01:00.000Z",
+      details: {},
+      external_connections: null,
+      generation_id: identity.generationId,
+      index: 1,
+      kind: "phase",
+      name: "check",
+      output_path: "phase-01.log",
+      output_sha256: "d".repeat(64),
+      safe_snapshot_id: identity.safeSnapshotId,
+      safe_snapshot_sha256: identity.safeSnapshotSha256,
+      schema_version: 1,
+      started_at: "2026-08-03T00:00:00.000Z",
+      status: "PASS",
+      trust_scope: "local-controlled-checkout-v1",
+    };
+    expect(parseM5CPhaseRecord(phase).candidate).toBe(candidate);
+    expect(() => assertFreshM5CEvidence(
+      phase.completed_at,
+      new Date("2026-08-04T00:01:00.001Z"),
+    )).toThrow(/expired/iu);
+    expect(auditM5C({
+      candidate,
+      candidateClean: true,
+      evidence: "pass",
+      evidenceCandidate: "b".repeat(40),
+      packageScan: "pass",
+    }).blockers).toContain("M5C_EVIDENCE_CANDIDATE_MISMATCH");
+  });
+
+  it("enforces at least 85 percent lines and 80 percent branches", () => {
+    expect(parseM5CCoverageRecord(coverage())).toMatchObject({
+      branches: 80,
+      lines: 85,
+      status: "PASS",
+    });
+    expect(() => parseM5CCoverageRecord(coverage({ lines: 84.99 }))).toThrow(/coverage/iu);
+    expect(() => parseM5CCoverageRecord(coverage({ branches: 79.99 }))).toThrow(/coverage/iu);
+  });
+
+  it("requires exactly twenty complete async lifecycle attempts", () => {
+    expect(parseM5CRepeatRecord(repeat()).attempts).toHaveLength(20);
+    expect(() => parseM5CRepeatRecord(repeat({
+      attempts: repeat().attempts.slice(0, 19),
+    }))).toThrow(/20/iu);
+  });
+
+  it("reports local pass without claiming deferred trusted CI", () => {
+    expect(auditM5C({
+      candidate,
+      candidateClean: true,
+      evidence: "pass",
+      evidenceCandidate: candidate,
+      packageScan: "pass",
+    })).toEqual({
+      blockers: [],
+      local_status: "LOCAL_PASS",
+      trusted_ci_status: "DEFERRED_NOT_RUN",
+    });
+  });
+
+  it("writes and revalidates one exact clean full-gate lifecycle", async () => {
+    const root = await mkdtemp(join(tmpdir(), "onepix-m5c-gate-"));
+    roots.push(root);
+    await mkdir(join(root, "test-results"), { recursive: true });
+    const phases: string[] = [];
+    const runM5CGate = (m5cTestsModule as {
+      runM5CGate?: (dependencies: Record<string, unknown>) => Promise<unknown>;
+    }).runM5CGate;
+    const validateM5CLocalEvidence = (m5cAuditModule as {
+      validateM5CLocalEvidence?: (options: Record<string, unknown>) => Promise<unknown>;
+    }).validateM5CLocalEvidence;
+    expect(typeof runM5CGate).toBe("function");
+    expect(typeof validateM5CLocalEvidence).toBe("function");
+
+    const repeatReport = Buffer.from(JSON.stringify({
+      success: true,
+      testResults: [{
+        assertionResults: [
+          "async direct media runtime submits once, persists the accepted task, then materializes a terminal result",
+          "async direct media runtime restarts from the persisted recovery envelope without submitting again",
+          "async direct media runtime retries transient polling but never the accepted submission",
+          "async direct media runtime cancels an owned queued task and completes only after a durable safe failure",
+        ].map((fullName) => ({ fullName, status: "passed" })),
+      }],
+    }));
+    const tests = JSON.parse(repeatReport.toString("utf8"))
+      .testResults[0].assertionResults.map(({ fullName, status }: Record<string, string>) => ({
+        name: fullName,
+        status,
+      }));
+    let tick = 0;
+    const result = await runM5CGate!({
+      evidenceRoot: root,
+      executionContext: { repositoryRoot: root },
+      generationId: "m5a-generation-22222222-2222-4222-8222-222222222222",
+      now: () => new Date(Date.parse("2026-08-03T00:00:00.000Z") + tick++ * 1_000),
+      runPhase: async (phase: string) => {
+        phases.push(phase);
+        return {
+          details: phase === "coverage"
+            ? { branches: 80, lines: 85 }
+            : phase === "repeat"
+              ? {
+                  attempts: Array.from({ length: 20 }, (_value, index) => ({
+                    attempt: index + 1,
+                    externalConnections: 0,
+                    report: repeatReport,
+                    tests,
+                  })),
+                }
+              : {},
+          externalConnections: phase === "check" ? null : 0,
+          output: Buffer.from(`${phase}:PASS\n`),
+        };
+      },
+      scanProduction: async () => "pass",
+      snapshot: async () => snapshot,
+    });
+    expect(phases).toEqual(M5C_GATE_PHASES);
+    expect(result).toMatchObject({
+      local_status: "LOCAL_PASS",
+      trusted_ci_status: "DEFERRED_NOT_RUN",
+    });
+    await expect(validateM5CLocalEvidence!({
+      candidate,
+      evidenceRoot: root,
+      now: new Date("2026-08-03T01:00:00.000Z"),
+    })).resolves.toBe("pass");
+    const names = await readdir(join(root, "test-results", "m5c", candidate, "local"));
+    expect(names).toEqual(expect.arrayContaining([
+      "audit.json",
+      "coverage.json",
+      "gate.json",
+      "generation.json",
+      "repeat-summary.json",
+      "attempt-01.json",
+      "attempt-20.json",
+      "phase-01.json",
+      "phase-11.json",
+    ]));
+    await expect(validateM5CLocalEvidence!({
+      candidate,
+      evidenceRoot: root,
+      now: new Date("2026-08-04T00:00:12.001Z"),
+    })).rejects.toThrow(/expired/iu);
+  });
+
+  it("fails the standalone repeat runner closed on external connections", async () => {
+    const runM5CRepeat = (m5cTestsModule as {
+      runM5CRepeat?: (dependencies: Record<string, unknown>) => Promise<unknown>;
+    }).runM5CRepeat;
+    expect(typeof runM5CRepeat).toBe("function");
+    let attempts = 0;
+    await expect(runM5CRepeat!({
+      executionContext: { repositoryRoot: process.cwd() },
+      runAttempt: async () => {
+        attempts += 1;
+        return {
+          externalConnections: 1,
+          report: Buffer.from("{}"),
+          tests: [],
+        };
+      },
+      snapshot: async () => snapshot,
+    })).rejects.toThrow(/external|network/iu);
+    expect(attempts).toBe(1);
+  });
+});
