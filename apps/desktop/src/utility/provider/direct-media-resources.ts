@@ -272,19 +272,22 @@ function snapshotOwnDataValue(value: unknown, key: string): unknown {
 
 function decodeStrictBase64(value: string, kind: "image" | "video"): Uint8Array {
   const maxBytes = kind === "image" ? maxImageBytes : maxVideoBytes;
-  const maxEncoded = 4 * Math.ceil(maxBytes / 3);
-  if (value.length === 0 || value.length > maxEncoded) throw new TypeError("Base64 size");
+  const decodedLength = decodedBase64Length(value);
+  if (decodedLength <= 0 || decodedLength > maxBytes) throw new TypeError("Base64 size");
   const decoded = Buffer.from(value, "base64");
   try {
-    if (
-      decoded.byteLength === 0 ||
-      decoded.byteLength > maxBytes ||
-      decoded.toString("base64") !== value
-    ) throw new TypeError("Base64 encoding");
+    if (decoded.byteLength !== decodedLength) throw new TypeError("Base64 encoding");
     return new Uint8Array(decoded);
   } finally {
-    decoded.fill(0);
+    zeroOwnedBytes(decoded);
   }
+}
+
+export function decodedBase64Length(value: string): number {
+  const padding = value.endsWith("==") ? 2 : value.endsWith("=") ? 1 : 0;
+  const decodedLength = (value.length / 4) * 3 - padding;
+  if (!Number.isSafeInteger(decodedLength)) throw new TypeError("Base64 size");
+  return decodedLength;
 }
 
 function snapshotMethod(value: object, name: string): unknown {

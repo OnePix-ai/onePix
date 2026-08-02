@@ -17,6 +17,7 @@ const extensionPattern = /^[a-z0-9]{1,8}$/u;
 const taskIdPattern = /^task_[a-z0-9]{26}$/u;
 const authenticMediaCandidates = new WeakSet<object>();
 const authenticMediaWorkspaces = new WeakSet<object>();
+const authenticMediaWorkspaceTasks = new WeakMap<object, TaskId>();
 
 export interface MediaCandidate {
   readonly path: string;
@@ -61,6 +62,7 @@ export class TaskMediaWorkspace implements MediaWorkspace {
     this.temporary = join(root, ".tmp");
     this.work = join(root, "work");
     authenticMediaWorkspaces.add(this);
+    authenticMediaWorkspaceTasks.set(this, marker.task_id);
   }
 
   static async create(
@@ -183,6 +185,16 @@ export function isTaskMediaWorkspace(
     typeof value === "object" &&
     value !== null &&
     authenticMediaWorkspaces.has(value)
+  );
+}
+
+export function isTaskMediaWorkspaceForTask(
+  value: unknown,
+  taskId: TaskId,
+): value is TaskMediaWorkspace {
+  return (
+    isTaskMediaWorkspace(value) &&
+    authenticMediaWorkspaceTasks.get(value) === taskId
   );
 }
 

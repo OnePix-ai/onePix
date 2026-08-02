@@ -1,5 +1,5 @@
 import { PNG } from "pngjs";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 
 import { inspectPng } from "../src/node/png-inspection.js";
 
@@ -40,5 +40,25 @@ describe("PNG inspection", () => {
         width: 3,
       }),
     ).toThrow(/PNG/iu);
+  });
+
+  it("rejects a compressed PNG with a hostile huge IHDR before pngjs allocation", () => {
+    const hostile = Buffer.from(png(255));
+    hostile.writeUInt32BE(50_000, 16);
+    hostile.writeUInt32BE(50_000, 20);
+    const decode = vi.spyOn(PNG.sync, "read").mockImplementation(() => {
+      throw new Error("PNG.sync.read must not be reached");
+    });
+
+    try {
+      expect(() => inspectPng(hostile, {
+        height: 50_000,
+        maxBytes: 10_000,
+        width: 50_000,
+      })).toThrow();
+      expect(decode).not.toHaveBeenCalled();
+    } finally {
+      decode.mockRestore();
+    }
   });
 });

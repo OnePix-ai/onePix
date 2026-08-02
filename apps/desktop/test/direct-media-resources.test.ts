@@ -42,16 +42,16 @@ async function directMediaMaterializerFor(options: {
   const executions: string[] = [];
   const artifactStore: Pick<ArtifactStore, "put"> = {
     put: vi.fn(async (input: ArtifactPutRequest) => {
-      puts.push(input);
-      const bytes = input.bytes as Uint8Array;
+      const stored = { ...input, bytes: new Uint8Array(input.bytes) };
+      puts.push(stored);
       return {
         created_at: "2026-08-02T00:00:00.000Z",
-        kind: input.kind,
-        path: input.path,
+        kind: stored.kind,
+        path: stored.path,
         schema_version: 1 as const,
-        sha256: digest(bytes),
-        size: bytes.byteLength,
-        task_id: options.artifactTaskId ?? input.task_id,
+        sha256: digest(stored.bytes),
+        size: stored.bytes.byteLength,
+        task_id: options.artifactTaskId ?? stored.task_id,
       };
     }),
   };
@@ -600,8 +600,22 @@ describe("direct media result materialization", () => {
 
   it("bounds oversized Base64 before decoding or creating staging", async () => {
     const fixture = await directMediaMaterializerFor();
+    const originalFill = Buffer.prototype.fill;
+    let decodedBufferZeroes = 0;
     try {
       const oversized = Buffer.alloc(20 * 1024 * 1024 + 1).toString("base64");
+      Object.defineProperty(Buffer.prototype, "fill", {
+        configurable: true,
+        value: function (
+          this: Buffer,
+          value: string | number | Uint8Array,
+          ...args: unknown[]
+        ): Buffer {
+          if (value === 0) decodedBufferZeroes += 1;
+          return Reflect.apply(originalFill, this, [value, ...args]) as Buffer;
+        },
+        writable: true,
+      });
       await expect(fixture.materializer.materialize({
         expected_kind: "image",
         source: { data: oversized, kind: "base64" },
@@ -610,9 +624,64 @@ describe("direct media result materialization", () => {
       expect(fixture.executions).toEqual([]);
       expect(fixture.puts).toEqual([]);
       expect(await readdir(fixture.utilityRoot)).toEqual([]);
+      expect(decodedBufferZeroes).toBe(0);
     } finally {
+      Object.defineProperty(Buffer.prototype, "fill", {
+        configurable: true,
+        value: originalFill,
+        writable: true,
+      });
       await fixture.cleanup();
     }
+  });
+
+  it("decodes schema-canonical Base64 without re-encoding the full decoded buffer", async () => {
+    const fixture = await directMediaMaterializerFor();
+    const originalToString = Buffer.prototype.toString;
+    let fullBase64Encodes = 0;
+    Object.defineProperty(Buffer.prototype, "toString", {
+      configurable: true,
+      value: function (
+        this: Buffer,
+        encoding?: BufferEncoding,
+        start?: number,
+        end?: number,
+      ): string {
+        if (encoding === "base64") fullBase64Encodes += 1;
+        return Reflect.apply(originalToString, this, [encoding, start, end]);
+      },
+      writable: true,
+    });
+
+    try {
+      await fixture.materializer.materialize({
+        expected_kind: "image",
+        source: { data: tinyPngBase64, kind: "base64" },
+        task_id: taskId,
+      }, new AbortController().signal);
+      expect(fullBase64Encodes).toBe(0);
+    } finally {
+      Object.defineProperty(Buffer.prototype, "toString", {
+        configurable: true,
+        value: originalToString,
+        writable: true,
+      });
+      await fixture.cleanup();
+    }
+  });
+
+  it("derives exact decoded lengths from canonical Base64 padding before decoder allocation", async () => {
+    type DecodedBase64Length = (value: string) => number;
+    const module = await import("../src/utility/provider/direct-media-resources.js") as unknown as {
+      readonly decodedBase64Length?: DecodedBase64Length;
+    };
+    const decodedBase64Length = module.decodedBase64Length;
+
+    expect(decodedBase64Length).toBeTypeOf("function");
+    if (decodedBase64Length === undefined) return;
+    expect(decodedBase64Length("AQ==")).toBe(1);
+    expect(decodedBase64Length("AQI=")).toBe(2);
+    expect(decodedBase64Length("AQID")).toBe(3);
   });
 
   it("rejects wrong kinds, corrupt probes, hostile input, and cross-task publication", async () => {

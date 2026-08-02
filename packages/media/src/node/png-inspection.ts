@@ -1,5 +1,7 @@
 import { PNG } from "pngjs";
 
+import { m3Limits } from "../contracts/policy.js";
+
 export interface ExpectedPng {
   readonly height: number;
   readonly maxBytes: number;
@@ -35,7 +37,8 @@ export function inspectPng(
     !Number.isSafeInteger(expected.height) ||
     expected.height <= 0 ||
     !Number.isSafeInteger(expected.maxBytes) ||
-    expected.maxBytes <= 0
+    expected.maxBytes <= 0 ||
+    exceedsCanvasPixelLimit(expected.width, expected.height)
   ) {
     throw new TypeError("Invalid PNG inspection input");
   }
@@ -59,7 +62,8 @@ export function inspectPng(
   const claimedHeight = bytes.readUInt32BE(20);
   if (
     claimedWidth !== expected.width ||
-    claimedHeight !== expected.height
+    claimedHeight !== expected.height ||
+    exceedsCanvasPixelLimit(claimedWidth, claimedHeight)
   ) {
     throw new TypeError("PNG dimensions are invalid");
   }
@@ -89,4 +93,11 @@ export function inspectPng(
     height: decoded.height,
     width: decoded.width,
   });
+}
+
+function exceedsCanvasPixelLimit(width: number, height: number): boolean {
+  return (
+    height > m3Limits.maxCanvasPixels ||
+    width > Math.floor(m3Limits.maxCanvasPixels / height)
+  );
 }

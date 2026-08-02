@@ -1,7 +1,7 @@
 import { createHash } from "node:crypto";
-import { constants } from "node:fs";
+import { constants, type Stats } from "node:fs";
 import { lstat, open, realpath } from "node:fs/promises";
-import { dirname, isAbsolute, resolve } from "node:path";
+import { dirname, isAbsolute, join, resolve } from "node:path";
 import { isProxy as nodeIsProxy } from "node:util/types";
 
 import type { ArtifactStore } from "@onepix/application";
@@ -13,13 +13,14 @@ import {
 } from "@onepix/domain";
 
 import { intendedArtifactSchema, type IntendedArtifact } from "../contracts/media-job.js";
+import { m3Limits } from "../contracts/policy.js";
 import { FfmpegProbeAdapter, type MediaProcessRunner } from "./probe-adapter.js";
 import { MediaProcessSupervisor } from "./process-supervisor.js";
 import { inspectPng } from "./png-inspection.js";
 import type { VerifiedFfmpegRuntime } from "./runtime-verifier.js";
 import {
   isTaskMediaCandidate,
-  isTaskMediaWorkspace,
+  isTaskMediaWorkspaceForTask,
   TaskMediaWorkspace,
   type MediaCandidate,
   type MediaWorkspace,
@@ -29,8 +30,15 @@ const maxImageBytes = 20 * 1024 * 1024;
 const maxVideoBytes = 128 * 1024 * 1024;
 const decodeTimeoutMs = 15_000;
 const processLogBytes = 256 * 1024;
+const workspaceCleanupAttempts = 2;
 const isProxy = nodeIsProxy;
 const uint8ArrayFill = Uint8Array.prototype.fill;
+const typedArrayPrototype = Object.getPrototypeOf(Uint8Array.prototype) as object;
+const typedArrayBuffer = Object.getOwnPropertyDescriptor(typedArrayPrototype, "buffer")?.get;
+const typedArrayByteLength = Object.getOwnPropertyDescriptor(typedArrayPrototype, "byteLength")?.get;
+
+/** Maximum verified duration accepted for direct provider video output. */
+export const MAX_DIRECT_MEDIA_VIDEO_DURATION_SECONDS = 2 * 60 * 60;
 
 export interface VerifiedLocalMediaOutput {
   readonly artifact: ArtifactRef;
@@ -81,6 +89,22 @@ interface IdentifiedMedia {
   readonly width?: number;
 }
 
+interface CandidateFileIdentity {
+  readonly dev: number;
+  readonly ino: number;
+  readonly nlink: 1;
+  readonly size: number;
+}
+
+interface CandidateEvidence {
+  readonly digest: string;
+  readonly identity: CandidateFileIdentity;
+}
+
+interface PersistedCandidate extends CandidateEvidence {
+  readonly bytes: Uint8Array;
+}
+
 export class VerifiedLocalMediaOutputMaterializer {
   readonly #dependencies: Dependencies;
 
@@ -92,34 +116,46 @@ export class VerifiedLocalMediaOutputMaterializer {
     input: VerifiedLocalMediaOutputRequest,
     context: VerifiedLocalMediaOutputContext,
   ): Promise<VerifiedLocalMediaOutput> {
-    const request = snapshotRequest(input);
-    const ownedContext = snapshotContext(context);
+    let ownedContext: VerifiedLocalMediaOutputContext;
+    let request: OwnedRequest;
+    try {
+      ownedContext = snapshotContext(context);
+      request = snapshotRequest(input);
+    } catch {
+      throw invalidMaterialization();
+    }
     let workspace: MediaWorkspace | undefined;
-    let persisted: Uint8Array | undefined;
+    let persisted: PersistedCandidate | undefined;
+    let result: VerifiedLocalMediaOutput | undefined;
+    let failed = false;
+    let failure: unknown;
     let commitStarted = false;
-    let committed = false;
     try {
       assertLive(ownedContext.signal);
       const identified = identifyMedia(request.bytes);
       if (identified.kind !== request.output.kind) throw new TypeError("kind mismatch");
       const maxBytes = identified.kind === "image" ? maxImageBytes : maxVideoBytes;
-      if (request.bytes.byteLength === 0 || request.bytes.byteLength > maxBytes) {
-        throw new TypeError("byte limit");
-      }
-      workspace = await awaitAbortable(
+      const path = relativeArtifactPathSchema.parse(
+        `media/${request.output.id}.${identified.extension}`,
+      );
+      const candidateWorkspace = await awaitAbortable(
         Reflect.apply(this.#dependencies.workspaceFactory, undefined, [
           this.#dependencies.utilityRoot,
           request.output.task_id,
         ]),
         ownedContext.signal,
-        async (lateWorkspace) => lateWorkspace.cleanup().catch(() => undefined),
+        (lateWorkspace) => cleanupLateWorkspace(lateWorkspace, request.output.task_id),
       );
-      await validateWorkspace(workspace, this.#dependencies.utilityRoot);
+      if (!isTaskMediaWorkspaceForTask(candidateWorkspace, request.output.task_id)) {
+        throw new TypeError("workspace task");
+      }
+      workspace = candidateWorkspace;
+      await validateWorkspace(workspace, this.#dependencies.utilityRoot, request.output.task_id);
       assertLive(ownedContext.signal);
       const candidate = await workspace.createCandidate(identified.extension);
       await validateCandidate(candidate, workspace, identified.extension);
-      await writeCandidate(candidate, request.bytes);
-      persisted = await readCandidate(candidate, request.bytes);
+      const written = await writeCandidate(candidate, request.bytes, maxBytes);
+      persisted = await readCandidate(candidate, request.bytes, written, maxBytes);
       const runtime = await awaitAbortable(
         Reflect.apply(this.#dependencies.resolveRuntime, undefined, []),
         ownedContext.signal,
@@ -129,14 +165,12 @@ export class VerifiedLocalMediaOutputMaterializer {
         ? await verifyImage(candidate, workspace, runner, identified, ownedContext)
         : await verifyVideo(candidate, workspace, runner, identified, ownedContext);
       assertLive(ownedContext.signal);
-      const digest = hash(persisted);
-      const path = relativeArtifactPathSchema.parse(
-        `media/${request.output.id}.${identified.extension}`,
-      );
+      await verifyCandidateForPublication(candidate, persisted, maxBytes);
+      assertLive(ownedContext.signal);
       // Publication is the non-cancellable commit point.
       commitStarted = true;
       const recordValue = await Reflect.apply(this.#dependencies.put, this.#dependencies.artifactStore, [{
-        bytes: persisted,
+        bytes: persisted.bytes,
         kind: request.output.kind,
         path,
         task_id: request.output.task_id,
@@ -146,23 +180,33 @@ export class VerifiedLocalMediaOutputMaterializer {
         !record.success ||
         record.data.kind !== request.output.kind ||
         record.data.path !== path ||
-        record.data.sha256 !== digest ||
-        record.data.size !== persisted.byteLength ||
+        record.data.sha256 !== persisted.digest ||
+        record.data.size !== persisted.bytes.byteLength ||
         record.data.task_id !== request.output.task_id
       ) {
         throw new TypeError("artifact publication");
       }
-      const artifact = artifactRefSchema.parse({ ...request.output, digest });
-      committed = true;
-      return Object.freeze({ artifact, ...evidence });
+      const artifact = artifactRefSchema.parse({ ...request.output, digest: persisted.digest });
+      result = Object.freeze({ artifact, ...evidence });
     } catch (error) {
-      if (!commitStarted && ownedContext.signal.aborted) throw abortReason(ownedContext.signal);
-      throw new TypeError("Direct media output materialization is invalid");
+      failed = true;
+      failure = !commitStarted && ownedContext.signal.aborted
+        ? abortReason(ownedContext.signal)
+        : invalidMaterialization();
     } finally {
       zero(request.bytes);
-      if (!committed && persisted !== undefined) zero(persisted);
-      await workspace?.cleanup().catch(() => undefined);
+      if (persisted !== undefined) zero(persisted.bytes);
+      if (workspace !== undefined) {
+        const cleaned = await cleanupWorkspace(workspace);
+        if (!cleaned && !failed) {
+          failed = true;
+          failure = invalidMaterialization();
+        }
+      }
     }
+    if (failed) throw failure;
+    if (result === undefined) throw invalidMaterialization();
+    return result;
   }
 }
 
@@ -203,9 +247,26 @@ function snapshotDependencies(value: unknown): Dependencies {
 
 function snapshotRequest(value: unknown): OwnedRequest {
   const record = exactDataRecord(value, ["bytes", "output"]);
-  if (!ownedBytes(record.bytes)) throw new TypeError("request bytes");
   const output = intendedArtifactSchema.parse(snapshotArtifact(record.output));
+  if (
+    !ownedBytes(record.bytes) ||
+    typedArrayBuffer === undefined ||
+    typedArrayByteLength === undefined
+  ) throw new TypeError("request bytes");
+  const buffer = Reflect.apply(typedArrayBuffer, record.bytes, []) as ArrayBufferLike;
+  const byteLength = Reflect.apply(typedArrayByteLength, record.bytes, []) as unknown;
+  const maxBytes = output.kind === "image" ? maxImageBytes : maxVideoBytes;
+  if (
+    buffer instanceof SharedArrayBuffer ||
+    !Number.isSafeInteger(byteLength) ||
+    (byteLength as number) <= 0 ||
+    (byteLength as number) > maxBytes
+  ) throw new TypeError("request bytes");
   const bytes = new Uint8Array(record.bytes);
+  if (bytes.byteLength !== byteLength) {
+    zero(bytes);
+    throw new TypeError("request bytes");
+  }
   return Object.freeze({ bytes, output });
 }
 
@@ -235,7 +296,13 @@ function identifyMedia(bytes: Uint8Array): IdentifiedMedia {
   if (isPng(bytes)) {
     const width = readUint32(bytes, 16);
     const height = readUint32(bytes, 20);
-    if (width === undefined || height === undefined || width <= 0 || height <= 0) throw new TypeError("PNG header");
+    if (
+      width === undefined ||
+      height === undefined ||
+      width <= 0 ||
+      height <= 0 ||
+      exceedsCanvasPixelLimit(width, height)
+    ) throw new TypeError("PNG header");
     const decoded = inspectPng(bytes, { height, maxBytes: maxImageBytes, width });
     return Object.freeze({
       extension: "png",
@@ -291,7 +358,11 @@ async function verifyVideo(
   const inspection = await inspect(candidate, workspace, runner, context);
   const formats = inspection.probe.format.format_name.split(",");
   const requiredFormat = media.mimeType === "video/mp4" ? "mp4" : "webm";
-  if (!formats.includes(requiredFormat) || inspection.probe.format.duration <= 0) {
+  if (
+    !formats.includes(requiredFormat) ||
+    inspection.probe.format.duration <= 0 ||
+    inspection.probe.format.duration > MAX_DIRECT_MEDIA_VIDEO_DURATION_SECONDS
+  ) {
     throw new TypeError("video format");
   }
   const stream = oneVideoStream(inspection.probe.streams);
@@ -327,8 +398,16 @@ function oneVideoStream(streams: readonly { readonly codec_type: string }[]) {
   return { height: stream.height as number, width: stream.width as number };
 }
 
-async function validateWorkspace(workspace: MediaWorkspace, utilityRoot: string): Promise<void> {
-  if (!isTaskMediaWorkspace(workspace) || !isAbsolute(workspace.root) || !isAbsolute(workspace.work)) {
+async function validateWorkspace(
+  workspace: MediaWorkspace,
+  utilityRoot: string,
+  taskId: IntendedArtifact["task_id"],
+): Promise<void> {
+  if (
+    !isTaskMediaWorkspaceForTask(workspace, taskId) ||
+    !isAbsolute(workspace.root) ||
+    !isAbsolute(workspace.work)
+  ) {
     throw new TypeError("workspace");
   }
   const [canonicalUtilityRoot, canonicalRoot, metadata] = await Promise.all([
@@ -357,17 +436,28 @@ async function validateCandidate(candidate: MediaCandidate, workspace: MediaWork
     !metadata.isDirectory() ||
     metadata.isSymbolicLink() ||
     (process.platform !== "win32" && (metadata.mode & 0o777) !== 0o700) ||
-    candidate.path !== `${candidate.root}/output.${extension}`
+    candidate.path !== buildCandidateOutputPath(candidate.root, extension)
   ) throw new TypeError("candidate");
 }
 
-async function writeCandidate(candidate: MediaCandidate, bytes: Uint8Array): Promise<void> {
+export function buildCandidateOutputPath(
+  candidateRoot: string,
+  extension: string,
+  pathJoin: (...paths: string[]) => string = join,
+): string {
+  return pathJoin(candidateRoot, `output.${extension}`);
+}
+
+async function writeCandidate(
+  candidate: MediaCandidate,
+  bytes: Uint8Array,
+  maxBytes: number,
+): Promise<CandidateEvidence> {
   const noFollow = typeof constants.O_NOFOLLOW === "number" ? constants.O_NOFOLLOW : 0;
   let handle;
   try {
     handle = await open(candidate.path, constants.O_CREAT | constants.O_EXCL | constants.O_WRONLY | noFollow, 0o600);
-    const metadata = await handle.stat();
-    if (!metadata.isFile() || metadata.nlink !== 1) throw new TypeError("candidate");
+    const initialIdentity = candidateIdentity(await handle.stat(), 0, maxBytes, true);
     let offset = 0;
     while (offset < bytes.byteLength) {
       const { bytesWritten } = await handle.write(bytes, offset, bytes.byteLength - offset, null);
@@ -375,27 +465,144 @@ async function writeCandidate(candidate: MediaCandidate, bytes: Uint8Array): Pro
       offset += bytesWritten;
     }
     await handle.sync();
+    const identity = candidateIdentity(await handle.stat(), bytes.byteLength, maxBytes);
+    if (!sameCandidateFile(initialIdentity, identity)) throw new TypeError("candidate mutation");
+    return Object.freeze({ digest: hash(bytes), identity });
   } finally {
     await handle?.close().catch(() => undefined);
   }
 }
 
-async function readCandidate(candidate: MediaCandidate, expected: Uint8Array): Promise<Uint8Array> {
+async function readCandidate(
+  candidate: MediaCandidate,
+  expected: Uint8Array,
+  written: CandidateEvidence,
+  maxBytes: number,
+): Promise<PersistedCandidate> {
   const noFollow = typeof constants.O_NOFOLLOW === "number" ? constants.O_NOFOLLOW : 0;
   let handle;
+  let diskBytes: Uint8Array | undefined;
+  let bytes: Uint8Array | undefined;
   try {
     handle = await open(candidate.path, constants.O_RDONLY | noFollow);
-    const metadata = await handle.stat();
-    if (!metadata.isFile() || metadata.nlink !== 1) throw new TypeError("candidate");
-    const bytes = new Uint8Array(await handle.readFile());
-    if (bytes.byteLength !== expected.byteLength || hash(bytes) !== hash(expected)) {
-      zero(bytes);
+    const beforeRead = candidateIdentity(
+      await handle.stat(),
+      expected.byteLength,
+      maxBytes,
+    );
+    if (!sameCandidateIdentity(beforeRead, written.identity)) {
       throw new TypeError("candidate mutation");
     }
-    return bytes;
+    diskBytes = await handle.readFile();
+    if (
+      !Number.isSafeInteger(diskBytes.byteLength) ||
+      diskBytes.byteLength !== expected.byteLength ||
+      diskBytes.byteLength > maxBytes
+    ) throw new TypeError("candidate mutation");
+    bytes = new Uint8Array(diskBytes);
+    const afterRead = candidateIdentity(
+      await handle.stat(),
+      expected.byteLength,
+      maxBytes,
+    );
+    const digest = hash(bytes);
+    if (
+      !sameCandidateIdentity(beforeRead, afterRead) ||
+      digest !== written.digest ||
+      digest !== hash(expected)
+    ) throw new TypeError("candidate mutation");
+    return Object.freeze({ bytes, digest, identity: afterRead });
+  } catch (error) {
+    if (bytes !== undefined) zero(bytes);
+    throw error;
   } finally {
+    if (diskBytes !== undefined) zero(diskBytes);
     await handle?.close().catch(() => undefined);
   }
+}
+
+async function verifyCandidateForPublication(
+  candidate: MediaCandidate,
+  persisted: PersistedCandidate,
+  maxBytes: number,
+): Promise<void> {
+  const noFollow = typeof constants.O_NOFOLLOW === "number" ? constants.O_NOFOLLOW : 0;
+  let handle;
+  let diskBytes: Uint8Array | undefined;
+  let comparison: Uint8Array | undefined;
+  try {
+    handle = await open(candidate.path, constants.O_RDONLY | noFollow);
+    const beforeRead = candidateIdentity(
+      await handle.stat(),
+      persisted.bytes.byteLength,
+      maxBytes,
+    );
+    if (!sameCandidateIdentity(beforeRead, persisted.identity)) {
+      throw new TypeError("candidate mutation");
+    }
+    diskBytes = await handle.readFile();
+    if (
+      diskBytes.byteLength !== persisted.bytes.byteLength ||
+      diskBytes.byteLength > maxBytes
+    ) throw new TypeError("candidate mutation");
+    comparison = new Uint8Array(diskBytes);
+    const afterRead = candidateIdentity(
+      await handle.stat(),
+      persisted.bytes.byteLength,
+      maxBytes,
+    );
+    const persistedDigest = hash(persisted.bytes);
+    if (
+      !sameCandidateIdentity(beforeRead, afterRead) ||
+      hash(comparison) !== persistedDigest ||
+      persistedDigest !== persisted.digest
+    ) throw new TypeError("candidate mutation");
+  } finally {
+    if (comparison !== undefined) zero(comparison);
+    if (diskBytes !== undefined) zero(diskBytes);
+    await handle?.close().catch(() => undefined);
+  }
+}
+
+function candidateIdentity(
+  metadata: Stats,
+  expectedSize: number,
+  maxBytes: number,
+  allowEmpty = false,
+): CandidateFileIdentity {
+  if (
+    !metadata.isFile() ||
+    !Number.isSafeInteger(metadata.dev) ||
+    metadata.dev < 0 ||
+    !Number.isSafeInteger(metadata.ino) ||
+    metadata.ino < 0 ||
+    metadata.nlink !== 1 ||
+    !Number.isSafeInteger(metadata.size) ||
+    metadata.size !== expectedSize ||
+    metadata.size < 0 ||
+    metadata.size > maxBytes ||
+    (!allowEmpty && metadata.size === 0)
+  ) throw new TypeError("candidate");
+  return Object.freeze({
+    dev: metadata.dev,
+    ino: metadata.ino,
+    nlink: 1,
+    size: metadata.size,
+  });
+}
+
+function sameCandidateFile(
+  left: CandidateFileIdentity,
+  right: CandidateFileIdentity,
+): boolean {
+  return left.dev === right.dev && left.ino === right.ino && left.nlink === right.nlink;
+}
+
+function sameCandidateIdentity(
+  left: CandidateFileIdentity,
+  right: CandidateFileIdentity,
+): boolean {
+  return sameCandidateFile(left, right) && left.size === right.size;
 }
 
 function exactDataRecord(
@@ -482,6 +689,13 @@ function readUint32(bytes: Uint8Array, offset: number): number | undefined {
   return ((bytes[offset]! << 24) >>> 0) + (bytes[offset + 1]! << 16) + (bytes[offset + 2]! << 8) + bytes[offset + 3]!;
 }
 
+function exceedsCanvasPixelLimit(width: number, height: number): boolean {
+  return (
+    height > m3Limits.maxCanvasPixels ||
+    width > Math.floor(m3Limits.maxCanvasPixels / height)
+  );
+}
+
 function hash(bytes: Uint8Array): string {
   return createHash("sha256").update(bytes).digest("hex");
 }
@@ -500,6 +714,30 @@ function abortReason(signal: unknown): unknown {
     : new DOMException("The operation was aborted", "AbortError");
 }
 
+function invalidMaterialization(): TypeError {
+  return new TypeError("Direct media output materialization is invalid");
+}
+
+async function cleanupLateWorkspace(
+  workspace: MediaWorkspace,
+  taskId: IntendedArtifact["task_id"],
+): Promise<void> {
+  if (!isTaskMediaWorkspaceForTask(workspace, taskId)) return;
+  await cleanupWorkspace(workspace);
+}
+
+async function cleanupWorkspace(workspace: MediaWorkspace): Promise<boolean> {
+  for (let attempt = 0; attempt < workspaceCleanupAttempts; attempt += 1) {
+    try {
+      await Promise.resolve().then(() => workspace.cleanup());
+      return true;
+    } catch {
+      // A second bounded attempt handles transient filesystem cleanup failures.
+    }
+  }
+  return false;
+}
+
 function awaitAbortable<T>(
   promise: Promise<T>,
   signal: AbortSignal,
@@ -514,10 +752,12 @@ function awaitAbortable<T>(
       rejectPromise(abortReason(signal));
     };
     signal.addEventListener("abort", onAbort, { once: true });
-    void promise.then(
+    const continuation = promise.then(
       (value) => {
         if (settled) {
-          void Promise.resolve(onLateValue?.(value)).catch(() => undefined);
+          void Promise.resolve()
+            .then(() => onLateValue?.(value))
+            .catch(() => undefined);
           return;
         }
         settled = true;
@@ -531,5 +771,6 @@ function awaitAbortable<T>(
         rejectPromise(abortReason(signal));
       },
     );
+    void continuation.catch(() => undefined);
   });
 }

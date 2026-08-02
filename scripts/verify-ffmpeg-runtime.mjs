@@ -3,17 +3,17 @@ import { registerHooks } from "node:module";
 import { isAbsolute, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
-const mediaNodeSourceRoot = new URL("../packages/media/src/node/", import.meta.url);
+const packageSourceRoot = new URL("../packages/", import.meta.url);
 
 registerHooks({
   resolve(specifier, context, nextResolve) {
     if (
-      context.parentURL?.startsWith(mediaNodeSourceRoot.href) &&
-      specifier.startsWith("./") &&
+      context.parentURL?.startsWith(packageSourceRoot.href) &&
+      (specifier.startsWith("./") || specifier.startsWith("../")) &&
       specifier.endsWith(".js")
     ) {
       const sourceUrl = new URL(specifier.replace(/\.js$/u, ".ts"), context.parentURL);
-      if (existsSync(sourceUrl)) {
+      if (sourceUrl.href.startsWith(packageSourceRoot.href) && existsSync(sourceUrl)) {
         return nextResolve(sourceUrl.href, context);
       }
     }

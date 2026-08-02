@@ -103,6 +103,7 @@ export {
   type VerifiedDownloadAdapterOptions,
 } from "./download-adapter.js";
 export {
+  MAX_DIRECT_MEDIA_VIDEO_DURATION_SECONDS,
   VerifiedLocalMediaOutputMaterializer,
   type VerifiedLocalMediaOutput,
   type VerifiedLocalMediaOutputContext,
