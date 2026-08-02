@@ -159,6 +159,7 @@ export class GenericDownloadPolicy {
     initial: ReviewedDownloadTarget,
     current: ReviewedDownloadTarget,
     location: string,
+    allowOrigin?: (origin: string) => boolean,
   ): CanonicalDownloadTarget {
     if (
       !isAuthenticReviewedTarget(initial) ||
@@ -173,7 +174,10 @@ export class GenericDownloadPolicy {
       throw policyDenied();
     }
     const target = this.canonicalize(source);
-    if (target.origin !== initial.origin) {
+    if (
+      target.origin !== initial.origin &&
+      (allowOrigin === undefined || !allowOrigin(target.origin))
+    ) {
       throw policyDenied();
     }
     return target;
@@ -205,15 +209,17 @@ export class GenericDownloadPolicy {
     initial: ReviewedDownloadTarget,
     source: string,
     addresses: readonly string[],
+    allowOrigin?: (origin: string) => boolean,
   ): ReviewedDownloadTarget {
     if (!isAuthenticReviewedTarget(initial)) {
       throw policyDenied();
     }
     const target = this.review(source, addresses);
-    if (
-      target.origin !== initial.origin ||
-      !sameStrings(target.addresses, initial.addresses)
-    ) {
+    if (target.origin === initial.origin) {
+      if (!sameStrings(target.addresses, initial.addresses)) {
+        throw policyDenied();
+      }
+    } else if (allowOrigin === undefined || !allowOrigin(target.origin)) {
       throw policyDenied();
     }
     return target;
@@ -233,6 +239,414 @@ export class GenericDownloadPolicy {
       target.addresses.includes(parsed.canonical)
     );
   }
+}
+
+export type DirectMediaOutputPolicyId =
+  | "none"
+  | "base64-only"
+  | "same-origin"
+  | "dashscope-managed"
+  | "ark-managed"
+  | "kling-managed";
+
+export interface DirectMediaOutputPolicyInput {
+  readonly endpoint_origin: string;
+  readonly policy_id: DirectMediaOutputPolicyId;
+  readonly result_origins: readonly string[];
+}
+
+export interface DirectMediaOutputHostRule {
+  readonly host_pattern: string;
+  readonly port: 443;
+}
+
+export interface DirectMediaOutputPolicyRule {
+  readonly allow_configured_origins: boolean;
+  readonly allow_endpoint_origin: boolean;
+  readonly host_rules: readonly DirectMediaOutputHostRule[];
+  readonly version: 1;
+}
+
+type DirectMediaOutputPolicyRuleManifest = Readonly<
+  Record<DirectMediaOutputPolicyId, DirectMediaOutputPolicyRule>
+>;
+
+const directMediaOutputPolicyRuleManifestValue: DirectMediaOutputPolicyRuleManifest = {
+  "none": {
+    allow_configured_origins: false,
+    allow_endpoint_origin: false,
+    host_rules: [],
+    version: 1,
+  },
+  "base64-only": {
+    allow_configured_origins: false,
+    allow_endpoint_origin: false,
+    host_rules: [],
+    version: 1,
+  },
+  "same-origin": {
+    allow_configured_origins: true,
+    allow_endpoint_origin: true,
+    host_rules: [],
+    version: 1,
+  },
+  "dashscope-managed": {
+    allow_configured_origins: true,
+    allow_endpoint_origin: true,
+    host_rules: [
+      {
+        host_pattern: "^result-[a-z0-9]{1,32}\\.oss-cn-beijing\\.aliyuncs\\.com$",
+        port: 443,
+      },
+    ],
+    version: 1,
+  },
+  "ark-managed": {
+    allow_configured_origins: true,
+    allow_endpoint_origin: true,
+    host_rules: [
+      {
+        host_pattern: "^result-[a-z0-9]{1,32}\\.tos-cn-beijing\\.volces\\.com$",
+        port: 443,
+      },
+    ],
+    version: 1,
+  },
+  "kling-managed": {
+    allow_configured_origins: true,
+    allow_endpoint_origin: true,
+    host_rules: [
+      {
+        host_pattern: "^cdn-[a-z0-9]{1,32}\\.klingai\\.com$",
+        port: 443,
+      },
+    ],
+    version: 1,
+  },
+};
+
+export const directMediaOutputPolicyRuleManifest = deepFreeze(
+  directMediaOutputPolicyRuleManifestValue,
+) as DirectMediaOutputPolicyRuleManifest;
+
+const authenticDirectMediaOutputPolicies = new WeakSet<object>();
+const directMediaOutputPolicyStates = new WeakMap<object, DirectMediaOutputPolicyState>();
+
+interface DirectMediaOutputPolicyState {
+  readonly allowed_origins: readonly string[];
+  readonly endpoint_origin: string;
+  readonly policy_id: DirectMediaOutputPolicyId;
+  readonly result_origins: readonly string[];
+  readonly rule: DirectMediaOutputPolicyRule;
+}
+
+export class DirectMediaOutputDownloadPolicy {
+  readonly endpoint_origin: string;
+  readonly policy_id: DirectMediaOutputPolicyId;
+  readonly result_origins: readonly string[];
+  readonly version: 1;
+
+  constructor(input: DirectMediaOutputPolicyInput) {
+    const snapshot = snapshotDirectMediaOutputPolicyInput(input);
+    const rule = directMediaOutputPolicyRuleManifest[snapshot.policy_id];
+    if (
+      (!rule.allow_configured_origins && snapshot.result_origins.length > 0) ||
+      snapshot.result_origins.includes(snapshot.endpoint_origin)
+    ) {
+      throw directMediaPolicyInvalid();
+    }
+
+    const allowedOrigins = rule.allow_endpoint_origin
+      ? [snapshot.endpoint_origin, ...snapshot.result_origins]
+      : [];
+    const state: DirectMediaOutputPolicyState = Object.freeze({
+      allowed_origins: Object.freeze(allowedOrigins),
+      endpoint_origin: snapshot.endpoint_origin,
+      policy_id: snapshot.policy_id,
+      result_origins: Object.freeze([...snapshot.result_origins]),
+      rule,
+    });
+    this.endpoint_origin = state.endpoint_origin;
+    this.policy_id = state.policy_id;
+    this.result_origins = state.result_origins;
+    this.version = rule.version;
+    directMediaOutputPolicyStates.set(this, state);
+    authenticDirectMediaOutputPolicies.add(this);
+    Object.freeze(this);
+  }
+
+  canonicalize(source: string): CanonicalDownloadTarget {
+    const state = directMediaOutputPolicyState(this);
+    const target = new GenericDownloadPolicy().canonicalize(source);
+    assertDirectMediaTargetAllowed(target, state);
+    return target;
+  }
+
+  canonicalizeRedirect(
+    initial: ReviewedDownloadTarget,
+    current: ReviewedDownloadTarget,
+    location: string,
+  ): CanonicalDownloadTarget {
+    const state = directMediaOutputPolicyState(this);
+    const target = new GenericDownloadPolicy().canonicalizeRedirect(
+      initial,
+      current,
+      location,
+      (origin) => state.allowed_origins.includes(origin) || originMatchesRule(origin, state.rule),
+    );
+    assertDirectMediaTargetAllowed(target, state);
+    return target;
+  }
+
+  review(source: string, addresses: readonly string[]): ReviewedDownloadTarget {
+    const state = directMediaOutputPolicyState(this);
+    const target = new GenericDownloadPolicy().review(source, addresses);
+    assertDirectMediaTargetAllowed(target, state);
+    return target;
+  }
+
+  reviewCanonical(
+    canonical: CanonicalDownloadTarget,
+    addresses: readonly string[],
+  ): ReviewedDownloadTarget {
+    const state = directMediaOutputPolicyState(this);
+    assertDirectMediaTargetAllowed(canonical, state);
+    return new GenericDownloadPolicy().reviewCanonical(canonical, addresses);
+  }
+
+  reviewRedirect(
+    initial: ReviewedDownloadTarget,
+    source: string,
+    addresses: readonly string[],
+  ): ReviewedDownloadTarget {
+    const state = directMediaOutputPolicyState(this);
+    const target = new GenericDownloadPolicy().reviewRedirect(
+      initial,
+      source,
+      addresses,
+      (origin) => state.allowed_origins.includes(origin) || originMatchesRule(origin, state.rule),
+    );
+    assertDirectMediaTargetAllowed(target, state);
+    return target;
+  }
+
+  acceptsConnectedAddress(target: ReviewedDownloadTarget, address: string): boolean {
+    if (!isAuthenticDirectMediaOutputPolicy(this)) return false;
+    return new GenericDownloadPolicy().acceptsConnectedAddress(target, address);
+  }
+}
+
+export async function computeDirectMediaOutputPolicyDigest(
+  input: DirectMediaOutputPolicyInput,
+): Promise<string> {
+  const policy = new DirectMediaOutputDownloadPolicy(input);
+  const state = directMediaOutputPolicyState(policy);
+  const descriptor = JSON.stringify({
+    code_rules: state.rule,
+    endpoint_origin: state.endpoint_origin,
+    policy_id: state.policy_id,
+    result_origins: [...state.result_origins].sort(compareText),
+    version: state.rule.version,
+  });
+  const bytes = new TextEncoder().encode(
+    `onepix-direct-media-output-policy-v${state.rule.version}\0${descriptor}`,
+  );
+  const digest = await globalThis.crypto.subtle.digest("SHA-256", bytes);
+  return Array.from(new Uint8Array(digest), (byte) => byte.toString(16).padStart(2, "0")).join("");
+}
+
+function snapshotDirectMediaOutputPolicyInput(
+  value: unknown,
+): DirectMediaOutputPolicyInput {
+  if (
+    value === null ||
+    typeof value !== "object" ||
+    Array.isArray(value) ||
+    Object.getPrototypeOf(value) !== Object.prototype ||
+    Object.getOwnPropertySymbols(value).length > 0
+  ) {
+    throw directMediaPolicyInvalid();
+  }
+  const descriptors = Object.getOwnPropertyDescriptors(value);
+  const keys = Object.getOwnPropertyNames(descriptors).sort(compareText);
+  if (keys.join("\0") !== "endpoint_origin\0policy_id\0result_origins") {
+    throw directMediaPolicyInvalid();
+  }
+  for (const key of keys) {
+    const descriptor = descriptors[key];
+    if (descriptor === undefined || !("value" in descriptor)) {
+      throw directMediaPolicyInvalid();
+    }
+  }
+
+  const endpointOrigin = normalizeExactHttpsOrigin(descriptors.endpoint_origin!.value);
+  const policyId = descriptors.policy_id!.value;
+  if (
+    typeof policyId !== "string" ||
+    !Object.hasOwn(directMediaOutputPolicyRuleManifest, policyId)
+  ) {
+    throw directMediaPolicyInvalid();
+  }
+  const resultOrigins = snapshotExactOriginList(descriptors.result_origins!.value);
+  for (let index = 1; index < resultOrigins.length; index += 1) {
+    if (compareText(resultOrigins[index - 1]!, resultOrigins[index]!) >= 0) {
+      throw directMediaPolicyInvalid();
+    }
+  }
+  return {
+    endpoint_origin: endpointOrigin,
+    policy_id: policyId as DirectMediaOutputPolicyId,
+    result_origins: resultOrigins,
+  };
+}
+
+function snapshotExactOriginList(value: unknown): readonly string[] {
+  if (
+    !Array.isArray(value) ||
+    Object.getPrototypeOf(value) !== Array.prototype ||
+    Object.getOwnPropertySymbols(value).length > 0
+  ) {
+    throw directMediaPolicyInvalid();
+  }
+  const descriptors = Object.getOwnPropertyDescriptors(value);
+  const lengthDescriptor = Object.getOwnPropertyDescriptor(value, "length");
+  if (lengthDescriptor === undefined || !("value" in lengthDescriptor)) {
+    throw directMediaPolicyInvalid();
+  }
+  const lengthValue = lengthDescriptor.value;
+  if (typeof lengthValue !== "number" || !Number.isInteger(lengthValue) || lengthValue < 0) {
+    throw directMediaPolicyInvalid();
+  }
+  const length = lengthValue;
+  for (const key of Object.getOwnPropertyNames(descriptors)) {
+    if (key === "length") continue;
+    const index = Number(key);
+    const descriptor = descriptors[key];
+    if (
+      !Number.isInteger(index) ||
+      index < 0 ||
+      index >= length ||
+      String(index) !== key ||
+      descriptor === undefined ||
+      !("value" in descriptor) ||
+      !descriptor.enumerable
+    ) {
+      throw directMediaPolicyInvalid();
+    }
+  }
+  const origins: string[] = [];
+  for (let index = 0; index < length; index += 1) {
+    const descriptor = descriptors[String(index)];
+    if (descriptor === undefined || !("value" in descriptor)) {
+      throw directMediaPolicyInvalid();
+    }
+    origins.push(normalizeExactHttpsOrigin(descriptor.value));
+  }
+  return origins;
+}
+
+function normalizeExactHttpsOrigin(value: unknown): string {
+  if (typeof value !== "string") throw directMediaPolicyInvalid();
+  let url: URL;
+  try {
+    url = new URL(value);
+  } catch {
+    throw directMediaPolicyInvalid();
+  }
+  if (
+    url.protocol !== "https:" ||
+    url.username !== "" ||
+    url.password !== "" ||
+    url.pathname !== "/" ||
+    url.search !== "" ||
+    url.hash !== "" ||
+    value !== url.origin ||
+    parseAddress(unbracket(url.hostname)) !== undefined ||
+    !isDnsOriginHostname(url.hostname)
+  ) {
+    throw directMediaPolicyInvalid();
+  }
+  return url.origin;
+}
+
+function isDnsOriginHostname(hostname: string): boolean {
+  const labels = hostname.split(".");
+  return (
+    labels.length >= 2 &&
+    labels.every((label) => /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/u.test(label)) &&
+    /^[a-z]{2,63}$/u.test(labels.at(-1) ?? "")
+  );
+}
+
+function directMediaOutputPolicyState(
+  value: unknown,
+): DirectMediaOutputPolicyState {
+  if (!isAuthenticDirectMediaOutputPolicy(value)) {
+    throw policyDenied();
+  }
+  const state = directMediaOutputPolicyStates.get(value);
+  if (state === undefined) throw policyDenied();
+  return state;
+}
+
+function isAuthenticDirectMediaOutputPolicy(value: unknown): value is object {
+  return typeof value === "object" && value !== null && authenticDirectMediaOutputPolicies.has(value);
+}
+
+function assertDirectMediaTargetAllowed(
+  target: CanonicalDownloadTarget,
+  state: DirectMediaOutputPolicyState,
+): void {
+  if (
+    target.protocol !== "https:" ||
+    target.port !== 443 ||
+    (!state.allowed_origins.includes(target.origin) && !hostMatchesRule(target, state.rule))
+  ) {
+    throw policyDenied();
+  }
+}
+
+function hostMatchesRule(
+  target: CanonicalDownloadTarget,
+  rule: DirectMediaOutputPolicyRule,
+): boolean {
+  return rule.host_rules.some(
+    (hostRule) =>
+      target.port === hostRule.port && new RegExp(hostRule.host_pattern, "u").test(target.hostname),
+  );
+}
+
+function originMatchesRule(
+  origin: string,
+  rule: DirectMediaOutputPolicyRule,
+): boolean {
+  try {
+    const url = new URL(origin);
+    if (url.protocol !== "https:") return false;
+    return hostMatchesRule({
+      hostHeader: url.host,
+      hostname: unbracket(url.hostname),
+      normalizedUrl: url.toString(),
+      origin: url.origin,
+      port: url.port === "" ? 443 : Number(url.port),
+      protocol: url.protocol as "http:" | "https:",
+      requestTarget: `${url.pathname}${url.search}`,
+    }, rule);
+  } catch {
+    return false;
+  }
+}
+
+function directMediaPolicyInvalid(): TypeError {
+  return new TypeError("Direct media output policy is invalid");
+}
+
+function deepFreeze<T>(value: T): T {
+  if (value !== null && typeof value === "object" && !Object.isFrozen(value)) {
+    for (const nested of Object.values(value)) deepFreeze(nested);
+    Object.freeze(value);
+  }
+  return value;
 }
 
 // Versioned against official RunningHub workflow result examples.

@@ -2,8 +2,11 @@ import * as browserResources from "@onepix/resources";
 import { describe, expect, expectTypeOf, it } from "vitest";
 
 import {
+  DirectMediaOutputDownloadPolicy,
   GenericDownloadPolicy,
   classifyDownloadTarget,
+  computeDirectMediaOutputPolicyDigest,
+  directMediaOutputPolicyRuleManifest,
   type LocalServiceCapability,
 } from "@onepix/resources";
 import {
@@ -290,3 +293,145 @@ describe("local service capability", () => {
 });
 
 const publicAddressV6 = "2606:2800:220:1:248:1893:25c8:1946";
+
+function directMediaPolicy(
+  policy_id: "none" | "base64-only" | "same-origin" | "dashscope-managed" | "ark-managed" | "kling-managed",
+  result_origins: readonly string[] = [],
+): DirectMediaOutputDownloadPolicy {
+  return new DirectMediaOutputDownloadPolicy({
+    endpoint_origin: "https://api.example.test",
+    policy_id,
+    result_origins,
+  });
+}
+
+describe("direct media output origin policies", () => {
+  it.each([
+    ["none", "https://api.example.test/result.png", false],
+    ["base64-only", "https://api.example.test/result.png", false],
+    ["same-origin", "https://api.example.test/result.png", true],
+    ["dashscope-managed", "https://result-01.oss-cn-beijing.aliyuncs.com/result.png", true],
+    ["ark-managed", "https://result-01.tos-cn-beijing.volces.com/result.png", true],
+    ["kling-managed", "https://cdn-01.klingai.com/result.png", true],
+  ] as const)("applies the immutable %s host rule", (policy_id, source, accepted) => {
+    const policy = directMediaPolicy(policy_id);
+    if (accepted) {
+      expect(policy.canonicalize(source)).toMatchObject({ protocol: "https:" });
+    } else {
+      expect(() => policy.canonicalize(source)).toThrow("Download target denied");
+    }
+  });
+
+  it.each([
+    ["dashscope-managed", "https://result-01.oss-cn-beijing.aliyuncs.com.evil.test/result.png"],
+    ["dashscope-managed", "https://result-01.oss-cn-chengdu.aliyuncs.com/result.png"],
+    ["ark-managed", "https://result-01.tos-cn-beijing.volces.com.evil.test/result.png"],
+    ["ark-managed", "https://result-01.tos-cn-beijing.object.example.test/result.png"],
+    ["kling-managed", "https://cdn-01.klingai.com.evil.test/result.png"],
+    ["kling-managed", "https://cdn.klingai.com/result.png"],
+  ] as const)("rejects a host outside the %s code-owned grammar", (policy_id, source) => {
+    expect(() => directMediaPolicy(policy_id).canonicalize(source))
+      .toThrow("Download target denied");
+  });
+
+  it("admits only canonical exact HTTPS settings origins", () => {
+    const policy = directMediaPolicy("same-origin", ["https://outputs.example.test"]);
+    expect(policy.canonicalize("https://outputs.example.test/final.png").origin)
+      .toBe("https://outputs.example.test");
+
+    for (const origin of [
+      "https://outputs.example.test/",
+      "HTTPS://outputs.example.test",
+      "https://user:secret@outputs.example.test",
+      "https://outputs.example.test?signature=opaque",
+      "https://*.example.test",
+      "https://127.0.0.1",
+    ]) {
+      expect(() => directMediaPolicy("same-origin", [origin]))
+        .toThrow("Direct media output policy is invalid");
+    }
+  });
+
+  it("reviews every redirect with fresh DNS and its connected address", () => {
+    const policy = directMediaPolicy("dashscope-managed");
+    const initial = policy.review(
+      "https://result-01.oss-cn-beijing.aliyuncs.com/start.png",
+      ["93.184.216.34"],
+    );
+    const redirect = policy.canonicalizeRedirect(
+      initial,
+      initial,
+      "https://result-02.oss-cn-beijing.aliyuncs.com/final.png",
+    );
+    const reviewed = policy.reviewRedirect(
+      initial,
+      redirect.normalizedUrl,
+      ["93.184.216.35"],
+    );
+
+    expect(reviewed.hostname).toBe("result-02.oss-cn-beijing.aliyuncs.com");
+    expect(policy.acceptsConnectedAddress(reviewed, "93.184.216.35")).toBe(true);
+    expect(policy.acceptsConnectedAddress(reviewed, "93.184.216.34")).toBe(false);
+    expect(() => policy.reviewRedirect(initial, redirect.normalizedUrl, ["10.0.0.1"]))
+      .toThrow("Download target denied");
+  });
+
+  it("freezes code-owned rules and derives a deterministic policy digest", async () => {
+    expect(Object.isFrozen(directMediaOutputPolicyRuleManifest)).toBe(true);
+    expect(Object.isFrozen(directMediaOutputPolicyRuleManifest["dashscope-managed"])).toBe(true);
+    expect(Object.isFrozen(directMediaOutputPolicyRuleManifest["dashscope-managed"].host_rules)).toBe(true);
+
+    const first = await computeDirectMediaOutputPolicyDigest({
+      endpoint_origin: "https://api.example.test",
+      policy_id: "same-origin",
+      result_origins: ["https://outputs.example.test"],
+    });
+    const second = await computeDirectMediaOutputPolicyDigest({
+      endpoint_origin: "https://api.example.test",
+      policy_id: "same-origin",
+      result_origins: ["https://outputs.example.test"],
+    });
+    const changed = await computeDirectMediaOutputPolicyDigest({
+      endpoint_origin: "https://api.example.test",
+      policy_id: "dashscope-managed",
+      result_origins: ["https://outputs.example.test"],
+    });
+
+    expect(first).toMatch(/^[a-f0-9]{64}$/u);
+    expect(first).toBe(second);
+    expect(first).not.toBe(changed);
+  });
+
+  it("rejects prototype, accessor, duplicate, and unsorted policy inputs", () => {
+    const accessor = Object.defineProperty({}, "endpoint_origin", {
+      enumerable: true,
+      get: () => "https://api.example.test",
+    });
+    Object.defineProperties(accessor, {
+      policy_id: { enumerable: true, value: "same-origin" },
+      result_origins: { enumerable: true, value: [] },
+    });
+
+    for (const input of [
+      Object.assign(Object.create({}), {
+        endpoint_origin: "https://api.example.test",
+        policy_id: "same-origin",
+        result_origins: [],
+      }),
+      accessor,
+      {
+        endpoint_origin: "https://api.example.test",
+        policy_id: "same-origin",
+        result_origins: ["https://z.example.test", "https://a.example.test"],
+      },
+      {
+        endpoint_origin: "https://api.example.test",
+        policy_id: "same-origin",
+        result_origins: ["https://a.example.test", "https://a.example.test"],
+      },
+    ]) {
+      expect(() => new DirectMediaOutputDownloadPolicy(input as never))
+        .toThrow("Direct media output policy is invalid");
+    }
+  });
+});

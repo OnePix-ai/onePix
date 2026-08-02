@@ -1,4 +1,23 @@
 export {
+  directMediaKindSchema,
+  directMediaMaterializationRequestSchema,
+  directMediaMaterializedResultSchema,
+  directMediaResourceResolutionRequestSchema,
+  directMediaResultSourceSchema,
+  type DirectMediaImageMaterializedResult,
+  type DirectMediaImageMimeType,
+  type DirectMediaKind,
+  type DirectMediaMaterializationRequest,
+  type DirectMediaMaterializedResult,
+  type DirectMediaResolvedResource,
+  type DirectMediaResourceResolutionRequest,
+  type DirectMediaResourceResolver,
+  type DirectMediaResultMaterializer,
+  type DirectMediaResultSource,
+  type DirectMediaVideoMaterializedResult,
+  type DirectMediaVideoMimeType,
+} from "./materialization.js";
+export {
   createDirectMediaProtocolBinding,
   directMediaCapabilitySchema,
   directMediaInputRoleSchema,
