@@ -224,11 +224,12 @@ function completion(text = "scene", usage = { input_tokens: 4, output_tokens: 2,
 
 function adapterFor(
   http: ProviderMediaHttpTransport,
-  options: { clock?: ManualClock; profile?: SafeProviderProfile; protocol?: ReturnType<typeof binding>; resources?: DirectMediaResourceResolver } = {},
+  options: { clock?: ManualClock; model?: ModelDescriptor; profile?: SafeProviderProfile; protocol?: ReturnType<typeof binding>; resources?: DirectMediaResourceResolver } = {},
 ): { adapter: DashScopeVisionAdapter; clock: ManualClock } {
   const clock = options.clock ?? new ManualClock();
+  const model = options.model ?? MODEL;
   return {
-    adapter: new DashScopeVisionAdapter(options.profile ?? PROFILE, MODEL, options.protocol ?? binding(), {
+    adapter: new DashScopeVisionAdapter(options.profile ?? PROFILE, model, options.protocol ?? binding(), {
       clock,
       concurrency: new ProviderConcurrencyRegistry(clock),
       http,
@@ -298,6 +299,21 @@ describe("DashScope Vision", () => {
       output: { choices: [{ finish_reason: "stop", message: { content: [{ text: "scene" }], role: "assistant" } }] },
       request_id: "dashscope-request-01",
     })));
+    await expect(adapter.analyze(REQUEST, new AbortController().signal)).resolves.toEqual({
+      adapter: ADAPTER, diagnostics: [], response: "scene", response_format: "text",
+    });
+  });
+
+  it("accepts and discards bounded reasoning content for a thinking-enabled binding", async () => {
+    const protocol = binding(true);
+    const model = { ...MODEL, parameter_schema: protocol.parameters.parameter_schema };
+    const profile = { ...PROFILE, models: [model] };
+    const { adapter } = adapterFor(new ScriptedMediaHttp(reply({
+      output: { choices: [{
+        finish_reason: "stop",
+        message: { content: [{ text: "scene" }], reasoning_content: "private chain", role: "assistant" },
+      }] },
+    })), { model, profile, protocol });
     await expect(adapter.analyze(REQUEST, new AbortController().signal)).resolves.toEqual({
       adapter: ADAPTER, diagnostics: [], response: "scene", response_format: "text",
     });
@@ -431,6 +447,33 @@ describe("DashScope Vision", () => {
     await expectFailure(pending, "CANCELLED", false);
   });
 
+  it("preserves CANCELLED when resolver invocation aborts and throws synchronously", async () => {
+    const controller = new AbortController();
+    const resources = {
+      get resolve() {
+        controller.abort();
+        throw new Error("resolver invocation failed");
+      },
+    } as unknown as DirectMediaResourceResolver;
+    const { adapter } = adapterFor(new ScriptedMediaHttp(completion()), { resources });
+    await expectFailure(adapter.analyze(REQUEST, controller.signal), "CANCELLED", false);
+  });
+
+  it("does not read a synchronous-throwing resolver when already aborted", async () => {
+    const controller = new AbortController();
+    let resolveReads = 0;
+    const resources = {
+      get resolve() {
+        resolveReads += 1;
+        throw new Error("must not read");
+      },
+    } as unknown as DirectMediaResourceResolver;
+    controller.abort();
+    const { adapter } = adapterFor(new ScriptedMediaHttp(completion()), { resources });
+    await expectFailure(adapter.analyze(REQUEST, controller.signal), "CANCELLED", false);
+    expect(resolveReads).toBe(0);
+  });
+
   it("maps a stalled grant next call to CANCELLED and invokes iterator return", async () => {
     const controller = new AbortController();
     const iterator = {
@@ -461,6 +504,70 @@ describe("DashScope Vision", () => {
     controller.abort();
     await expectFailure(pending, "CANCELLED", false);
     expect(iterator.return).toHaveBeenCalledOnce();
+  });
+
+  it("preserves CANCELLED when the iterator return property getter throws", async () => {
+    const controller = new AbortController();
+    const iterator = {
+      next: vi.fn(async () => new Promise<IteratorResult<Uint8Array>>(() => undefined)),
+    } as AsyncIterator<Uint8Array>;
+    Object.defineProperty(iterator, "return", { get: () => { throw new Error("return getter failed"); } });
+    const { adapter } = adapterFor(new ScriptedMediaHttp(completion()), {
+      resources: imageThenVideoResolver(iteratorGrant(iterator)),
+    });
+    const pending = adapter.analyze(REQUEST, controller.signal);
+    await vi.waitFor(() => expect(iterator.next).toHaveBeenCalledOnce());
+    controller.abort();
+    await expectFailure(pending, "CANCELLED", false);
+  });
+
+  it("preserves CANCELLED when iterator next invocation aborts and throws synchronously", async () => {
+    const controller = new AbortController();
+    const iterator = {
+      next: () => { controller.abort(); throw new Error("next failed"); },
+      return: vi.fn(async () => ({ done: true, value: undefined })),
+    } as AsyncIterator<Uint8Array>;
+    const { adapter } = adapterFor(new ScriptedMediaHttp(completion()), {
+      resources: imageThenVideoResolver(iteratorGrant(iterator)),
+    });
+    await expectFailure(adapter.analyze(REQUEST, controller.signal), "CANCELLED", false);
+    expect(iterator.return).toHaveBeenCalledOnce();
+  });
+
+  it("preserves CANCELLED when async iterator acquisition aborts and throws synchronously", async () => {
+    const controller = new AbortController();
+    const grant = mediaBoundary.grantIssuer.issue({
+      byte_length: 1, content_type: "image/png", filename: "input.png", kind: "image",
+      open() {
+        const iterable = {} as AsyncIterable<Uint8Array>;
+        Object.defineProperty(iterable, Symbol.asyncIterator, {
+          get() { controller.abort(); throw new Error("iterator acquisition failed"); },
+        });
+        return iterable;
+      },
+    });
+    const { adapter } = adapterFor(new ScriptedMediaHttp(completion()), {
+      resources: imageThenVideoResolver(grant),
+    });
+    await expectFailure(adapter.analyze(REQUEST, controller.signal), "CANCELLED", false);
+  });
+
+  it("maps an expired grant scope to TIMEOUT before calling grant open", async () => {
+    const clock = new ManualClock();
+    let opens = 0;
+    const grant = mediaBoundary.grantIssuer.issue({
+      byte_length: 1, content_type: "image/png", filename: "input.png", kind: "image",
+      async *open() { opens += 1; yield Uint8Array.of(1); },
+    });
+    const resources: DirectMediaResourceResolver = {
+      resolve: async ({ expected_kind }) => {
+        clock.nowMs = PROFILE.limits.total_timeout_ms;
+        return resolvedResource(expected_kind === "image" ? grant : immediateGrant("video"));
+      },
+    };
+    const { adapter } = adapterFor(new ScriptedMediaHttp(completion()), { clock, resources });
+    await expectFailure(adapter.analyze(REQUEST, new AbortController().signal), "TIMEOUT", true);
+    expect(opens).toBe(0);
   });
 
   it("maps a stalled grant next call to TIMEOUT and aborts its child scope", async () => {
@@ -538,9 +645,14 @@ describe("DashScope Vision", () => {
       })),
     });
     const http = new ScriptedMediaHttp(completion());
-    const { adapter } = adapterFor(http, { resources: { resolve: async () => resolvedResource(grant) } });
+    let resolveCalls = 0;
+    const { adapter } = adapterFor(http, { resources: { resolve: async () => {
+      resolveCalls += 1;
+      return resolvedResource(grant);
+    } } });
     await expectFailure(adapter.analyze(oversized, new AbortController().signal), "CONFIG_INVALID", false);
     expect(opens).toBe(0);
+    expect(resolveCalls).toBe(3);
     expect(http.requests).toHaveLength(0);
   });
 });

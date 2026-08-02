@@ -44,6 +44,7 @@ export const dashScopeVisionResponseSchema = z.object({
       finish_reason: z.enum(["stop", "length"]).optional(),
       message: z.object({
         content: z.array(z.object({ text: z.string() }).strict()).length(1),
+        reasoning_content: z.string().max(200_000).optional(),
         role: z.literal("assistant"),
       }).strict(),
     }).strict()).length(1),

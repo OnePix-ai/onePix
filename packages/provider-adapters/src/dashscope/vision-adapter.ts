@@ -172,6 +172,7 @@ export class DashScopeVisionAdapter implements VisionAnalysisPort {
     deadlineAtMs: number,
   ): Promise<Array<{ text: string } | { image: string } | { video: string }>> {
     const resolvedInputs: Array<{ kind: "image" | "video"; resolved: DirectMediaResolvedResource }> = [];
+    let content: Array<{ text: string } | { image: string } | { video: string }> = [{ text: request.prompt }];
     for (const input of request.inputs) {
       this.#throwIfStopped(signal, deadlineAtMs, request.correlation_id);
       try {
@@ -186,18 +187,17 @@ export class DashScopeVisionAdapter implements VisionAnalysisPort {
         );
         if (!matchesResource(input.kind, resolved)) throw new TypeError();
         resolvedInputs.push({ kind: input.kind, resolved });
+        content = [
+          { text: request.prompt },
+          ...resolvedInputs.map(({ kind }) => kind === "image" ? { image: "" } : { video: "" }),
+        ];
+        if (!fitsJsonBudget(request, parameters, content, resolvedInputs)) {
+          throw this.#failure("CONFIG_INVALID", request.correlation_id, "configure", false);
+        }
       } catch (value) {
         if (value instanceof MediaStopError) throw this.#stopFailure(value, request.correlation_id);
         throw this.#failure("CONFIG_INVALID", request.correlation_id, "configure", false);
       }
-    }
-
-    const content: Array<{ text: string } | { image: string } | { video: string }> = [
-      { text: request.prompt },
-      ...resolvedInputs.map(({ kind }) => kind === "image" ? { image: "" } : { video: "" }),
-    ];
-    if (!fitsJsonBudget(request, parameters, content, resolvedInputs)) {
-      throw this.#failure("CONFIG_INVALID", request.correlation_id, "configure", false);
     }
 
     for (let index = 0; index < resolvedInputs.length; index += 1) {
@@ -227,7 +227,7 @@ export class DashScopeVisionAdapter implements VisionAnalysisPort {
   ): Promise<T> {
     const scope = createMediaStopScope(signal, deadlineAtMs, this.#dependencies.clock);
     try {
-      return await Promise.race([operation(scope.signal), scope.stop]);
+      return await raceWithMediaStop(scope.stop, () => operation(scope.signal));
     } finally {
       scope.cleanup();
     }
@@ -416,11 +416,11 @@ async function readGrant(
   const chunks: Uint8Array[] = [];
   let total = 0;
   try {
-    const iterable = grant.open(scope.signal);
-    iterator = iterable[Symbol.asyncIterator]();
+    const iterable = await raceWithMediaStop(scope.stop, () => grant.open(scope.signal));
+    iterator = await raceWithMediaStop(scope.stop, () => iterable[Symbol.asyncIterator]());
     if (iterator === null || typeof iterator !== "object" || typeof iterator.next !== "function") throw new TypeError();
     while (true) {
-      const next = await Promise.race([Promise.resolve(iterator.next()), scope.stop]);
+      const next = await raceWithMediaStop(scope.stop, () => iterator!.next());
       if (next === null || typeof next !== "object" || typeof next.done !== "boolean") throw new TypeError();
       if (next.done) {
         completed = true;
@@ -437,9 +437,12 @@ async function readGrant(
     for (const chunk of chunks) { bytes.set(chunk, offset); offset += chunk.byteLength; }
     return bytes;
   } finally {
-    if (!completed && iterator !== undefined && typeof iterator.return === "function") {
+    if (!completed && iterator !== undefined) {
       try {
-        void Promise.resolve(iterator.return()).catch(() => undefined);
+        const iteratorReturn = iterator.return;
+        if (typeof iteratorReturn === "function") {
+          void Promise.resolve().then(() => iteratorReturn.call(iterator)).catch(() => undefined);
+        }
       } catch {
         // Iterator cleanup is best effort and cannot alter the primary outcome.
       }
@@ -456,6 +459,7 @@ function createMediaStopScope(
   const controller = new AbortController();
   let rejectStop!: (reason: MediaStopError) => void;
   const stop = new Promise<never>((_resolve, reject) => { rejectStop = reject; });
+  void stop.catch(() => undefined);
   let reason: "cancel" | "timeout" | undefined;
   let timer: unknown;
   const finish = (next: "cancel" | "timeout") => {
@@ -481,6 +485,13 @@ function createMediaStopScope(
       if (timer !== undefined) clock.clearTimeout(timer);
     },
   };
+}
+
+function raceWithMediaStop<T>(
+  stop: Promise<never>,
+  operation: () => T | Promise<T>,
+): Promise<T> {
+  return Promise.race([stop, Promise.resolve().then(operation)]);
 }
 
 const IMAGE_MIME_TYPES = new Set(["image/gif", "image/jpeg", "image/png", "image/webp"]);
