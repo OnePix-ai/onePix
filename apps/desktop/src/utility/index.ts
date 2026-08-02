@@ -71,6 +71,7 @@ import {
   createUtilityProviderMediaHttpBoundary,
   createUtilityDirectMediaResourceResolver,
   createUtilityDirectMediaResultMaterializer,
+  createUtilityDirectMediaTaskResourceStoreAdapter,
   createUtilityWorkflowResourceResolver,
   createVerifiedDirectMediaOutputRetriever,
   createVerifiedProviderOutputDownloaderFactory,
@@ -231,7 +232,7 @@ const directMediaTransport = directMediaBoundary.createTransport({
 });
 const directMediaResources = createUtilityDirectMediaResourceResolver({
   grantIssuer: directMediaBoundary.grantIssuer,
-  store: taskResourceStore,
+  store: createUtilityDirectMediaTaskResourceStoreAdapter(taskResourceStore),
 });
 const directMediaObservations = new UtilityDirectMediaTerminalObservationService({
   artifactStore,

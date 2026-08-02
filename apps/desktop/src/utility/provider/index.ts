@@ -28,6 +28,7 @@ export {
   createUtilityProviderMediaHttpBoundary,
   createUtilityDirectMediaResourceResolver,
   createUtilityDirectMediaResultMaterializer,
+  createUtilityDirectMediaTaskResourceStoreAdapter,
   type UtilityDirectMediaResultMaterializerOptions,
   type UtilityDirectMediaOutputRetrieval,
   type UtilityDirectMediaOutputRetrievalContext,

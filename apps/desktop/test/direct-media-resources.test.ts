@@ -20,6 +20,7 @@ import type {
 import { TaskMediaWorkspace } from "@onepix/media/node";
 
 import {
+  createUtilityDirectMediaTaskResourceStoreAdapter,
   createUtilityDirectMediaResourceResolver,
   createUtilityDirectMediaResultMaterializer,
   type UtilityDirectMediaOutputRetriever,
@@ -153,6 +154,26 @@ async function readGrant(grant: { open(signal: AbortSignal): AsyncIterable<Uint8
 }
 
 describe("direct media task resources", () => {
+  it("adapts a class-backed task resource store to an immutable plain boundary", async () => {
+    const bytes = Uint8Array.of(1, 2, 3);
+    class ClassBackedStore {
+      calls = 0;
+
+      async resolve() {
+        this.calls += 1;
+        return resolution(bytes);
+      }
+    }
+    const source = new ClassBackedStore();
+    const store = createUtilityDirectMediaTaskResourceStoreAdapter(source);
+
+    expect(Object.isFrozen(store)).toBe(true);
+    expect(Object.getPrototypeOf(store)).toBe(Object.prototype);
+    await expect(store.resolve(resource(bytes), new AbortController().signal))
+      .resolves.toEqual(resolution(bytes));
+    expect(source.calls).toBe(1);
+  });
+
   it("accepts bounded BMP resources at the provider input boundary", async () => {
     const bytes = Uint8Array.of(1, 2, 3);
     const ref = resource(bytes);

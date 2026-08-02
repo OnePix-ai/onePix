@@ -110,6 +110,23 @@ export interface UtilityDirectMediaTaskResourceStore {
   ): Promise<UtilityDirectMediaTaskResourceResolution>;
 }
 
+export function createUtilityDirectMediaTaskResourceStoreAdapter(
+  source: UtilityDirectMediaTaskResourceStore,
+): UtilityDirectMediaTaskResourceStore {
+  if (!isObject(source) || isProxy(source)) {
+    throw new TypeError("Direct media task resource store is invalid");
+  }
+  const resolve = snapshotMethod(source, "resolve");
+  if (typeof resolve !== "function") {
+    throw new TypeError("Direct media task resource store is invalid");
+  }
+  return Object.freeze({
+    resolve(reference: GenerationResourceRef, signal: AbortSignal) {
+      return reflectApply(resolve, source, [reference, signal]);
+    },
+  });
+}
+
 export interface UtilityDirectMediaResourceResolverOptions {
   readonly grantIssuer: DirectMediaUploadGrantIssuer;
   readonly store: UtilityDirectMediaTaskResourceStore;
