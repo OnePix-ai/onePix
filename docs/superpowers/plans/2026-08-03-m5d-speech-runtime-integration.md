@@ -169,7 +169,7 @@ export function upgradeBuiltInProviderCatalog(
 ): ProviderCatalogUpgrade;
 ```
 
-- [ ] **Step 1: Write failing catalog-upgrade tests**
+- [x] **Step 1: Write failing catalog-upgrade tests**
 
 Cover new install, existing M5C snapshot, enabled ComfyUI, an existing Speech
 default, ambiguous Edge identities, and a second identical upgrade. Assert:
@@ -192,7 +192,7 @@ expect(nextProfileId).toHaveBeenCalledTimes(1);
 Verify an existing `defaults.speech` is unchanged and one uniquely enabled
 Speech model becomes the default only when no default exists.
 
-- [ ] **Step 2: Run the focused tests and confirm RED**
+- [x] **Step 2: Run the focused tests and confirm RED**
 
 ```bash
 pnpm vitest run apps/desktop/test/provider-settings-catalog.test.ts apps/desktop/test/provider-settings-service.test.ts apps/desktop/test/provider-settings-migration.test.ts
@@ -200,7 +200,7 @@ pnpm vitest run apps/desktop/test/provider-settings-catalog.test.ts apps/desktop
 
 Expected: FAIL because the catalog upgrade module is missing.
 
-- [ ] **Step 3: Implement pure catalog upgrade logic**
+- [x] **Step 3: Implement pure catalog upgrade logic**
 
 Create the exact disabled Edge profile with a verified
 `edge-read-aloud` Speech model. Canonicalize model capabilities in Provider
@@ -220,7 +220,7 @@ if (edgeMatches.length > 1 || edgeMatches.some((profile) =>
 Increment revision exactly once when changed. Do not inspect or modify secret
 records; preserve `credential_ref` values as opaque references.
 
-- [ ] **Step 4: Integrate startup persistence**
+- [x] **Step 4: Integrate startup persistence**
 
 After `migrateProviderSnapshotBody(parsed)`, call the upgrade before
 `createSnapshot`. When `changed` is true, atomically write the canonical body
@@ -238,7 +238,7 @@ if (upgraded.changed) await options.file.writeAtomic(encodeSnapshotBody(snapshot
 Use the same Edge starter helper for a brand-new settings file so first startup
 does not require a second migration pass.
 
-- [ ] **Step 5: Run tests, restart-idempotence check, and typecheck**
+- [x] **Step 5: Run tests, restart-idempotence check, and typecheck**
 
 ```bash
 pnpm vitest run apps/desktop/test/provider-settings-catalog.test.ts apps/desktop/test/provider-settings-service.test.ts apps/desktop/test/provider-settings-migration.test.ts
@@ -248,10 +248,10 @@ pnpm typecheck
 Expected: PASS; the mocked atomic writer records one upgrade write and zero
 writes on the second startup.
 
-- [ ] **Step 6: Commit the settings catalog upgrade**
+- [x] **Step 6: Commit the settings catalog upgrade**
 
 ```bash
-git add apps/desktop/src/main/provider-settings-catalog.ts apps/desktop/src/main/provider-settings-service.ts apps/desktop/test/provider-settings-catalog.test.ts apps/desktop/test/provider-settings-service.test.ts apps/desktop/test/provider-settings-migration.test.ts
+git add apps/desktop/src/main/provider-settings-catalog.ts apps/desktop/src/main/provider-settings-service.ts apps/desktop/test/provider-settings-catalog.test.ts apps/desktop/test/provider-settings-service.test.ts apps/desktop/test/provider-settings-migration.test.ts docs/superpowers/plans/2026-08-03-m5d-speech-runtime-integration.md
 git commit -m "feat: upgrade built-in speech providers"
 ```
 

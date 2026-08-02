@@ -23,6 +23,10 @@ import {
 } from "@onepix/provider-adapters";
 
 import type { AtomicFileAdapter } from "./credential-service.js";
+import {
+  createEdgeSpeechStarterProfile,
+  upgradeBuiltInProviderCatalog,
+} from "./provider-settings-catalog.js";
 
 interface CredentialIndex {
   configured(reference: CredentialRef): Promise<boolean>;
@@ -99,18 +103,28 @@ implements PersistentProviderSettingsServiceContract {
     }
 
     if (encoded !== undefined) {
+      let upgraded: ReturnType<typeof upgradeBuiltInProviderCatalog>;
+      let snapshot: ProviderConfigSnapshot;
       try {
         const parsed: unknown = JSON.parse(
           new TextDecoder("utf-8", { fatal: true }).decode(encoded),
         );
-        const body = migrateProviderSnapshotBody(parsed);
-        return new PersistentProviderSettingsService(
-          options,
-          deepFreeze(options.createSnapshot(body)),
+        upgraded = upgradeBuiltInProviderCatalog(
+          migrateProviderSnapshotBody(parsed),
+          options.nextProfileId,
         );
+        snapshot = deepFreeze(options.createSnapshot(upgraded.body));
       } catch {
-        throw persistenceFailure();
+        throw invalidSettings();
       }
+      if (upgraded.changed) {
+        try {
+          await options.file.writeAtomic(encodeSnapshotBody(snapshot));
+        } catch {
+          throw persistenceFailure();
+        }
+      }
+      return new PersistentProviderSettingsService(options, snapshot);
     }
 
     let starter: ProviderConfigSnapshot;
@@ -135,6 +149,9 @@ implements PersistentProviderSettingsServiceContract {
           options.nextProfileId(),
         )),
         createKlingVideoStarterProfile(providerProfileIdSchema.parse(
+          options.nextProfileId(),
+        )),
+        createEdgeSpeechStarterProfile(providerProfileIdSchema.parse(
           options.nextProfileId(),
         )),
       ];
@@ -361,7 +378,7 @@ function createComfyUiStarterProfile(
     limits: { ...STARTER_LIMITS, concurrency: 1 },
     models: [{
       adapter,
-      capabilities: ["workflow"],
+      capabilities: ["speech", "workflow"],
       input_modalities: ["text", "image", "audio", "video"],
       model_id: "workflow-runtime",
       output_modalities: ["image", "audio", "video"],

@@ -37,6 +37,7 @@ const PROFILE_IDS = [
   "provider_profile_01j00000000000000000000004" as ProviderProfileId,
   "provider_profile_01j00000000000000000000005" as ProviderProfileId,
   "provider_profile_01j00000000000000000000006" as ProviderProfileId,
+  "provider_profile_01j00000000000000000000007" as ProviderProfileId,
 ] as const;
 const CREDENTIAL_REF =
   "credential_01j00000000000000000000000" as CredentialRef;
@@ -132,8 +133,9 @@ describe("PersistentProviderSettingsService", () => {
     createSnapshot: (
       body: ProviderConfigSnapshotBody,
     ) => ProviderConfigSnapshot = createProviderConfigSnapshot,
+    profileStart = 0,
   ): Promise<PersistentProviderSettingsService> {
-    let profileSequence = 0;
+    let profileSequence = profileStart;
     return PersistentProviderSettingsService.create({
       createSnapshot,
       credentials,
@@ -144,7 +146,7 @@ describe("PersistentProviderSettingsService", () => {
     });
   }
 
-  it("creates and reopens exactly seven deterministic disabled starter profiles", async () => {
+  it("creates and reopens exactly eight deterministic disabled starter profiles", async () => {
     const credentials = new CredentialIndex();
     const file = createAtomicFileAdapter(root, "providers.json");
     let profileSequence = 0;
@@ -229,13 +231,27 @@ describe("PersistentProviderSettingsService", () => {
           profile_id: PROFILE_IDS[6],
           provider_id: "kling",
         },
+        {
+          adapter: { id: "edge-speech", version: "1.0.0" },
+          credential_kind: "none",
+          display_name: "Edge Speech",
+          enabled: false,
+          endpoint: {
+            kind: "edge-speech",
+            origin: "https://speech.platform.bing.com",
+            proxy: null,
+          },
+          profile_id: PROFILE_IDS[7],
+          provider_id: "edge-speech",
+          result_origins: [],
+        },
       ],
       revision: 0,
       schema_version: 3,
     });
-    expect(service.current().profiles).toHaveLength(7);
+    expect(service.current().profiles).toHaveLength(8);
     expect(new Set(service.current().profiles.map(({ profile_id }) => profile_id)))
-      .toHaveLength(7);
+      .toHaveLength(8);
     expect(service.current().profiles.every((profile) => !profile.enabled)).toBe(true);
     expect(service.current().profiles.every(
       (profile) => profile.credential_ref === undefined,
@@ -243,6 +259,10 @@ describe("PersistentProviderSettingsService", () => {
     expect(service.current().profiles.slice(1, 3).every(
       (profile) => profile.models.every((model) => !model.verified),
     )).toBe(true);
+    expect(service.current().profiles[1]?.models[0]?.capabilities).toEqual([
+      "speech",
+      "workflow",
+    ]);
     expect(service.current().profiles.slice(3).every(
       (profile) => profile.models.every((model) => model.verified),
     )).toBe(true);
@@ -263,6 +283,7 @@ describe("PersistentProviderSettingsService", () => {
       ["gpt-image-2"],
       ["doubao-seedream-5-0-260128", "doubao-seedance-2-0-260128"],
       ["kling-v3"],
+      ["edge-read-aloud"],
     ]);
     const [dashScope, openAiImage, ark, kling] =
       service.current().profiles.slice(3);
@@ -270,7 +291,7 @@ describe("PersistentProviderSettingsService", () => {
     expect(createOpenAiImageBindings(openAiImage!)).toHaveLength(1);
     expect(createVolcengineArkBindings(ark!)).toHaveLength(2);
     expect(createKlingBindings(kling!)).toHaveLength(1);
-    expect(profileSequence).toBe(7);
+    expect(profileSequence).toBe(8);
     expect(credentials.checks).toEqual([]);
     expect(sanitizeProviderProfileForRenderer(service.current().profiles[0]!))
       .toMatchObject({
@@ -285,6 +306,13 @@ describe("PersistentProviderSettingsService", () => {
         credential_configured: false,
         credential_kind: "none",
         result_origins: [],
+      });
+    expect(sanitizeProviderProfileForRenderer(service.current().profiles[7]!))
+      .toMatchObject({
+        credential_configured: false,
+        credential_kind: "none",
+        enabled: false,
+        endpoint: { kind: "edge-speech" },
       });
     const persistedBytes = await readFile(join(root, "providers.json"));
     const persisted = JSON.parse(persistedBytes.toString("utf8")) as ProviderConfigSnapshotBody;
@@ -338,7 +366,7 @@ describe("PersistentProviderSettingsService", () => {
     expect(disabled.snapshot.defaults).toEqual({});
   });
 
-  it("loads a v1 body losslessly and writes canonical v3 only after a prepared commit", async () => {
+  it("upgrades and persists a v1 body before publishing it", async () => {
     const file = createAtomicFileAdapter(root, "providers.json");
     const v1Body = {
       defaults: {},
@@ -358,18 +386,31 @@ describe("PersistentProviderSettingsService", () => {
     };
     await file.writeAtomic(new TextEncoder().encode(JSON.stringify(v1Body)));
 
-    const service = await createService(new CredentialIndex(), file);
+    const service = await createService(
+      new CredentialIndex(),
+      file,
+      createProviderConfigSnapshot,
+      1,
+    );
 
     expect(service.current()).toMatchObject({
       profiles: [{
         credential_kind: "bearer",
         endpoint: { kind: "https", origin: "https://api.example", proxy: null },
         result_origins: ["https://api.example"],
+      }, {
+        credential_kind: "none",
+        enabled: false,
+        provider_id: "edge-speech",
       }],
-      revision: 7,
+      revision: 8,
       schema_version: 3,
     });
-    expect(JSON.parse(await readFile(join(root, "providers.json"), "utf8"))).toEqual(v1Body);
+    expect(JSON.parse(await readFile(join(root, "providers.json"), "utf8"))).toMatchObject({
+      profiles: [{ provider_id: "openai-compatible" }, { provider_id: "edge-speech" }],
+      revision: 8,
+      schema_version: 3,
+    });
 
     const prepared = await service.prepareUpsert({
       ...service.current().profiles[0]!,
@@ -380,6 +421,71 @@ describe("PersistentProviderSettingsService", () => {
     expect(JSON.parse(await readFile(join(root, "providers.json"), "utf8"))).toMatchObject({
       schema_version: 3,
     });
+  });
+
+  it("writes one existing-catalog upgrade and no restart rewrite", async () => {
+    const file = new GateFile();
+    file.value = new TextEncoder().encode(JSON.stringify({
+      defaults: {},
+      profiles: [{
+        adapter: { id: "comfyui", version: "1.0.0" },
+        credential_kind: "none",
+        display_name: "Local ComfyUI",
+        enabled: false,
+        endpoint: {
+          kind: "comfyui-local",
+          origin: "http://127.0.0.1:8188",
+          progress: "http",
+          proxy: null,
+        },
+        limits: LIMITS,
+        models: [{
+          adapter: { id: "comfyui", version: "1.0.0" },
+          capabilities: ["workflow"],
+          input_modalities: ["text", "image", "audio", "video"],
+          model_id: "workflow-runtime",
+          output_modalities: ["image", "audio", "video"],
+          parameter_schema: {},
+          provider_id: "comfyui.local",
+          verified: false,
+          version: "1.0.0",
+        }],
+        profile_id: PROFILE_ID,
+        provider_id: "comfyui.local",
+        result_origins: [],
+      }],
+      revision: 4,
+      schema_version: 3,
+    }));
+    let allocations = 0;
+    const options = {
+      createSnapshot: createProviderConfigSnapshot,
+      credentials: new CredentialIndex(),
+      file,
+      nextPreparedSettingsId: () => "prepared_provider_settings_unused",
+      nextProfileId: () => {
+        allocations += 1;
+        return PROFILE_IDS[1]!;
+      },
+    };
+
+    const upgraded = await PersistentProviderSettingsService.create(options);
+    const reopened = await PersistentProviderSettingsService.create({
+      ...options,
+      nextProfileId: () => {
+        throw new Error("Restart must not allocate a profile ID");
+      },
+    });
+
+    expect(upgraded.current()).toEqual(reopened.current());
+    expect(upgraded.current()).toMatchObject({
+      profiles: [{ models: [{ capabilities: ["speech", "workflow"] }] }, {
+        provider_id: "edge-speech",
+      }],
+      revision: 5,
+    });
+    expect(file.writes).toHaveLength(1);
+    expect(allocations).toBe(1);
   });
 
   it("prepares a canonical monotonic snapshot without persisting or publishing it", async () => {

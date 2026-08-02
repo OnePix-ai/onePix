@@ -41,9 +41,10 @@ const STARTER_PROFILE_IDS = [
   "provider_profile_01j00000000000000000000004" as ProviderProfileId,
   "provider_profile_01j00000000000000000000005" as ProviderProfileId,
   "provider_profile_01j00000000000000000000006" as ProviderProfileId,
+  "provider_profile_01j00000000000000000000007" as ProviderProfileId,
 ] as const;
 const OTHER_PROFILE_ID =
-  "provider_profile_01j00000000000000000000007" as ProviderProfileId;
+  "provider_profile_01j00000000000000000000008" as ProviderProfileId;
 const PURPOSE: CredentialPurpose = {
   authorization: "bearer",
   kind: "provider-http",
@@ -600,7 +601,7 @@ describe("migrateLegacyProviderSettings", () => {
     ).rejects.toMatchObject({
       message: "Provider settings migration failed",
     });
-    expect(fixture.providers.current().profiles).toHaveLength(8);
+    expect(fixture.providers.current().profiles).toHaveLength(9);
     const migratedBeforeRetry = fixture.providers.current().profiles.find(
       (profile) => profile.profile_id === OTHER_PROFILE_ID,
     );
@@ -617,7 +618,7 @@ describe("migrateLegacyProviderSettings", () => {
       ordinarySettings: new PersistentSettingsService(baseOrdinaryFile),
     });
     expect(resumed).toMatchObject({ migrated: true });
-    expect(fixture.providers.current().profiles).toHaveLength(8);
+    expect(fixture.providers.current().profiles).toHaveLength(9);
     expect(await fixture.legacyCredentials.load()).toBe("{}");
     expect((await fixture.credentials.summary()).records).toHaveLength(1);
     expect(
@@ -639,7 +640,7 @@ describe("migrateLegacyProviderSettings", () => {
       migrated: false,
       snapshot: fixture.providers.current(),
     });
-    expect(fixture.providers.current().profiles).toHaveLength(8);
+    expect(fixture.providers.current().profiles).toHaveLength(9);
   });
 
   it("leaves ordinary settings and the legacy blob intact when provider commit fails", async () => {
