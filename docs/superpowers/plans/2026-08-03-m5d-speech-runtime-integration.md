@@ -295,7 +295,7 @@ export class VerifiedSpeechAudioProcessor {
 }
 ```
 
-- [ ] **Step 1: Write failing processor tests with fake supervisor and workspace**
+- [x] **Step 1: Write failing processor tests with fake supervisor and workspace**
 
 Assert the exact closed FFmpeg argv for WAV and MP3, copied input bytes,
 64 MiB maximum, cancellation, process failure, empty candidate, wrong probe,
@@ -314,7 +314,7 @@ must be equivalent to:
 The MP3 branch uses `libmp3lame`, `96k`, one channel, and 24 kHz. Both run
 with `shell: false` through `MediaProcessSupervisor` and re-probe the candidate.
 
-- [ ] **Step 2: Run the processor test and confirm RED**
+- [x] **Step 2: Run the processor test and confirm RED**
 
 ```bash
 pnpm vitest run packages/media/test/speech-audio-processor.test.ts
@@ -322,7 +322,7 @@ pnpm vitest run packages/media/test/speech-audio-processor.test.ts
 
 Expected: FAIL because `VerifiedSpeechAudioProcessor` is missing.
 
-- [ ] **Step 3: Implement owned processing**
+- [x] **Step 3: Implement owned processing**
 
 Snapshot and copy the plain request, validate task/correlation IDs and bounds,
 create one `TaskMediaWorkspace`, pass source bytes as bounded binary stdin,
@@ -333,7 +333,7 @@ deferred recovery.
 Return only copied final bytes and measured metadata. Convert even when the
 source may already match so the final container and codec are deterministic.
 
-- [ ] **Step 4: Run focused media regression and typecheck**
+- [x] **Step 4: Run focused media regression and typecheck**
 
 ```bash
 pnpm vitest run packages/media/test/speech-audio-processor.test.ts packages/media/test/media-executor.test.ts packages/media/test/process-supervisor.test.ts
@@ -342,10 +342,10 @@ pnpm typecheck
 
 Expected: PASS with no real process spawn in the unit suite.
 
-- [ ] **Step 5: Commit the audio processor**
+- [x] **Step 5: Commit the audio processor**
 
 ```bash
-git add packages/media/src/node/speech-audio-processor.ts packages/media/src/node/index.ts packages/media/test/speech-audio-processor.test.ts
+git add packages/media/src/node/speech-audio-processor.ts packages/media/src/node/index.ts packages/media/test/speech-audio-processor.test.ts docs/superpowers/plans/2026-08-03-m5d-speech-runtime-integration.md
 git commit -m "feat: verify speech audio outputs"
 ```
 

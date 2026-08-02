@@ -120,3 +120,11 @@ export {
   type ExpectedPng,
   type PngInspection,
 } from "./png-inspection.js";
+export {
+  MAX_SPEECH_AUDIO_BYTES,
+  MAX_SPEECH_AUDIO_DURATION_SECONDS,
+  VerifiedSpeechAudioProcessor,
+  type SpeechAudioProcessRequest,
+  type VerifiedSpeechAudio,
+  type VerifiedSpeechAudioProcessorOptions,
+} from "./speech-audio-processor.js";
