@@ -166,6 +166,66 @@ export const dashScopeImageCancelResponseSchema = z.object({
   request_id: z.string().min(1).max(256),
 }).strict();
 
+export const dashScopeVideoAsyncAcceptedResponseSchema = z.object({
+  output: z.object({
+    task_id: z.string().min(1).max(512),
+    task_status: z.literal("PENDING"),
+  }).strict(),
+  request_id: z.string().min(1).max(256).optional(),
+}).strict();
+
+const pendingVideoTaskSchema = z.object({
+  output: z.object({
+    scheduled_time: z.string().min(1).max(64).optional(),
+    submit_time: z.string().min(1).max(64).optional(),
+    task_id: z.string().min(1).max(512),
+    task_status: z.enum(["PENDING", "RUNNING"]),
+  }).strict(),
+  request_id: z.string().min(1).max(256).optional(),
+}).strict();
+
+const successfulVideoTaskSchema = z.object({
+  output: z.object({
+    end_time: z.string().min(1).max(64).optional(),
+    scheduled_time: z.string().min(1).max(64).optional(),
+    submit_time: z.string().min(1).max(64).optional(),
+    task_id: z.string().min(1).max(512),
+    task_status: z.literal("SUCCEEDED"),
+    video_url: z.string().min(1).max(8_192),
+  }).strict(),
+  request_id: z.string().min(1).max(256).optional(),
+}).strict();
+
+const failedVideoTaskSchema = z.object({
+  output: z.object({
+    code: z.string().min(1).max(256),
+    message: z.string().min(1).max(4_096),
+    task_id: z.string().min(1).max(512),
+    task_status: z.literal("FAILED"),
+  }).strict(),
+  request_id: z.string().min(1).max(256),
+}).strict();
+
+const unsuccessfulVideoTaskSchema = z.object({
+  output: z.object({
+    end_time: z.string().min(1).max(64).optional(),
+    task_id: z.string().min(1).max(512),
+    task_status: z.enum(["CANCELED", "UNKNOWN"]),
+  }).strict(),
+  request_id: z.string().min(1).max(256).optional(),
+}).strict();
+
+export const dashScopeVideoAsyncPollResponseSchema = z.union([
+  pendingVideoTaskSchema,
+  successfulVideoTaskSchema,
+  failedVideoTaskSchema,
+  unsuccessfulVideoTaskSchema,
+]);
+
+export const dashScopeVideoCancelResponseSchema = z.object({
+  request_id: z.string().min(1).max(256),
+}).strict();
+
 export function parseDashScopeProviderJson(body: Uint8Array): unknown {
   try {
     if (!(body instanceof Uint8Array) || body.byteLength > MAX_PROVIDER_JSON_BYTES) throw new TypeError();

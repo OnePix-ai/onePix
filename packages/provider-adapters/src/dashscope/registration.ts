@@ -9,17 +9,23 @@ import {
   type DirectMediaModelBinding,
 } from "../direct-media/index.js";
 import { DashScopeImageAdapter, type DashScopeImageAdapterDependencies } from "./image-adapter.js";
+import { DashScopeVideoAdapter, type DashScopeVideoAdapterDependencies } from "./video-adapter.js";
 import { DashScopeVisionAdapter, type DashScopeVisionAdapterDependencies } from "./vision-adapter.js";
 
 const ADAPTER = { id: "dashscope-media", version: "1.0.0" } as const;
 const VISION_MODEL_ID = "qwen3.5-plus-2026-02-15";
 const VISION_MODEL_VERSION = "2026-02-15";
 const IMAGE_MODEL_VERSION = "2026-01-01";
+const VIDEO_MODEL_VERSION = "2026-01-01";
 
 export type DashScopeRegistration = ProviderAdapterRegistration;
 export type DashScopeRegistrationDependencies = Omit<DashScopeVisionAdapterDependencies, "concurrency" | "snapshot_id"> & {
   readonly image?: Omit<
     DashScopeImageAdapterDependencies,
+    "clock" | "concurrency" | "control" | "media"
+  >;
+  readonly video?: Omit<
+    DashScopeVideoAdapterDependencies,
     "clock" | "concurrency" | "control" | "media"
   >;
 };
@@ -29,6 +35,7 @@ export function createDashScopeRegistration(profile: SafeProviderProfile, bindin
   const pinned = pinProfile(profile, pinnedBindings);
   const capabilities = capabilitiesFor(pinned);
   if (capabilities.includes("image") && dependencies.image === undefined) throw invalidRegistration();
+  if (capabilities.includes("video") && dependencies.video === undefined) throw invalidRegistration();
   const profileJson = canonicalProviderJson(pinned);
   return Object.freeze({
     connection: Object.freeze({ mode: "local-validation" as const }),
@@ -39,6 +46,19 @@ export function createDashScopeRegistration(profile: SafeProviderProfile, bindin
       if (context.snapshot_id !== dependencies.image.snapshot.snapshot_id) throw invalidRegistration();
       return new DashScopeImageAdapter(context.profile, model, binding, {
         ...dependencies.image,
+        clock: dependencies.clock,
+        concurrency: context.concurrency,
+        control: context.http,
+        media: dependencies.http,
+      });
+    } } : {}),
+    ...(capabilities.includes("video") ? { createVideo(model: ModelDescriptor, context: ProviderAdapterContext) {
+      assertOperational(context.profile, model, pinned, pinnedBindings, profileJson, "video");
+      const binding = bindingFor(pinnedBindings, model, "video");
+      if (binding === undefined || dependencies.video === undefined) throw invalidRegistration();
+      if (context.snapshot_id !== dependencies.video.snapshot.snapshot_id) throw invalidRegistration();
+      return new DashScopeVideoAdapter(context.profile, model, binding, {
+        ...dependencies.video,
         clock: dependencies.clock,
         concurrency: context.concurrency,
         control: context.http,
@@ -78,12 +98,29 @@ function pinProfile(profile: SafeProviderProfile, bindings: readonly DirectMedia
 
 function validModel(profile: SafeProviderProfile, model: ModelDescriptor, bindings: readonly DirectMediaModelBinding[]): boolean {
   const capability = model.capabilities.length === 1 ? model.capabilities[0] : undefined;
-  const binding = capability === "vision" || capability === "image"
+  const binding = capability === "vision" || capability === "image" || capability === "video"
     ? bindingFor(bindings, model, capability)
     : undefined;
   if (model.adapter.id !== ADAPTER.id || model.adapter.version !== ADAPTER.version || model.provider_id !== profile.provider_id || !model.verified || binding === undefined || !directMediaModelBindingMatchesModel(binding, model)) return false;
   if (capability === "vision") {
     return model.model_id === VISION_MODEL_ID && model.version === VISION_MODEL_VERSION && binding.protocol.operation === "dashscope-vision" && binding.protocol.protocol === "dashscope-vl-sync" && binding.protocol.output_policy === "none" && binding.protocol.submission === "synchronous" && !binding.protocol.supports_cancel;
+  }
+  if (capability === "video") {
+    if (model.version !== VIDEO_MODEL_VERSION || binding.protocol.operation !== "dashscope-video" || binding.protocol.output_policy !== "dashscope-managed") return false;
+    const expected = videoProtocol(model.model_id);
+    if (expected === undefined || binding.protocol.protocol !== expected.protocol || binding.protocol.submission !== "async-task" || !binding.protocol.supports_cancel || canonicalProviderJson(binding.protocol.input_roles) !== canonicalProviderJson(expected.inputRoles)) return false;
+    try {
+      const defaults = binding.parameters.parse({});
+      const properties = binding.parameters.parameter_schema.properties;
+      if (properties === null || Array.isArray(properties) || typeof properties !== "object") return false;
+      return canonicalProviderJson(Object.keys(defaults).sort()) === canonicalProviderJson(expected.defaultNames) &&
+        canonicalProviderJson(Object.keys(properties).sort()) === canonicalProviderJson(expected.parameterNames) &&
+        Number.isSafeInteger(defaults.duration) &&
+        typeof defaults.watermark === "boolean" &&
+        (model.model_id !== "wan2.6-i2v" || ["single", "multi"].includes(defaults.shot_type as string));
+    } catch {
+      return false;
+    }
   }
   if (capability !== "image" || model.version !== IMAGE_MODEL_VERSION || binding.protocol.operation !== "dashscope-image" || binding.protocol.output_policy !== "dashscope-managed") return false;
   const expected = imageProtocol(model.model_id);
@@ -98,14 +135,14 @@ function validModel(profile: SafeProviderProfile, model: ModelDescriptor, bindin
   }
 }
 
-function assertOperational(profile: SafeProviderProfile, model: ModelDescriptor, pinned: SafeProviderProfile, bindings: readonly DirectMediaModelBinding[], profileJson: string, capability: "image" | "vision"): void {
+function assertOperational(profile: SafeProviderProfile, model: ModelDescriptor, pinned: SafeProviderProfile, bindings: readonly DirectMediaModelBinding[], profileJson: string, capability: "image" | "video" | "vision"): void {
   try {
     const parsed = safeProviderProfileSchema.parse(profile) as SafeProviderProfile;
     if (model.capabilities.length !== 1 || model.capabilities[0] !== capability || canonicalProviderJson(parsed) !== profileJson || !pinned.models.some((entry) => canonicalProviderJson(entry) === canonicalProviderJson(model)) || !validModel(parsed, model, bindings)) throw invalidRegistration();
   } catch { throw invalidRegistration(); }
 }
 
-function bindingFor(bindings: readonly DirectMediaModelBinding[], model: ModelDescriptor, capability: "image" | "vision"): DirectMediaModelBinding | undefined {
+function bindingFor(bindings: readonly DirectMediaModelBinding[], model: ModelDescriptor, capability: "image" | "video" | "vision"): DirectMediaModelBinding | undefined {
   return bindings.find((entry) => entry.protocol.model_id === model.model_id && entry.protocol.model_version === model.version && entry.protocol.capability === capability);
 }
 
@@ -118,10 +155,62 @@ function imageProtocol(modelId: string): { readonly inputRoles: readonly "refere
   }
 }
 
-function capabilitiesFor(profile: SafeProviderProfile): readonly ("vision" | "image")[] {
-  const values: Array<"vision" | "image"> = [];
+const VIDEO_COMMON_PARAMETER_NAMES = Object.freeze([
+  "duration",
+  "negative_prompt",
+  "prompt_extend",
+  "ratio",
+  "resolution",
+  "seed",
+  "watermark",
+] as const);
+
+function videoProtocol(modelId: string): {
+  readonly defaultNames: readonly string[];
+  readonly inputRoles: readonly ("driving_audio" | "first_clip" | "first_frame" | "last_frame" | "reference_audio" | "reference_image" | "reference_video")[];
+  readonly parameterNames: readonly string[];
+  readonly protocol: string;
+} | undefined {
+  switch (modelId) {
+    case "wan2.6-i2v": return {
+      defaultNames: ["duration", "shot_type", "watermark"],
+      inputRoles: ["first_frame"],
+      parameterNames: [...VIDEO_COMMON_PARAMETER_NAMES, "shot_type"].sort(),
+      protocol: "dashscope-video-legacy-first-frame",
+    };
+    case "wan2.7-i2v": return {
+      defaultNames: ["duration", "watermark"],
+      inputRoles: ["first_frame", "last_frame", "first_clip", "driving_audio"],
+      parameterNames: VIDEO_COMMON_PARAMETER_NAMES,
+      protocol: "dashscope-video-wan-media",
+    };
+    case "wan2.7-r2v": return {
+      defaultNames: ["duration", "watermark"],
+      inputRoles: ["reference_image", "reference_video", "reference_audio"],
+      parameterNames: ["audio", ...VIDEO_COMMON_PARAMETER_NAMES].sort(),
+      protocol: "dashscope-video-reference",
+    };
+    case "wan2.7-t2v": return {
+      defaultNames: ["duration", "watermark"],
+      inputRoles: [],
+      parameterNames: ["audio", ...VIDEO_COMMON_PARAMETER_NAMES].sort(),
+      protocol: "dashscope-video-text",
+    };
+    case "wan2.7-videoedit": return {
+      defaultNames: ["duration", "watermark"],
+      inputRoles: ["first_clip", "reference_image"],
+      parameterNames: VIDEO_COMMON_PARAMETER_NAMES,
+      protocol: "dashscope-video-edit",
+    };
+    default: return undefined;
+  }
+}
+
+function capabilitiesFor(profile: SafeProviderProfile): readonly ("vision" | "image" | "video")[] {
+  const values: Array<"vision" | "image" | "video"> = [];
   if (profile.models.some((model) => model.capabilities.includes("vision"))) values.push("vision");
   if (profile.models.some((model) => model.capabilities.includes("image"))) values.push("image");
+  if (profile.models.some((model) => model.capabilities.includes("video"))) values.push("video");
   return Object.freeze(values);
 }
 
