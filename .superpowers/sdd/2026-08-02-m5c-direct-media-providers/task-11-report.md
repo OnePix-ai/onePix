@@ -83,12 +83,67 @@ exit_code=0
 
 ## Residual Risk
 
-- The pre-existing shared `ProviderMediaHttpTransport` part-name whitelist
-  currently accepts identifier-shaped names but not the OpenAI wire spelling
-  `image[]`. The adapter emits the required repeated `image[]` descriptors,
-  and its tests lock their order, filename, MIME, and bytes. Production wire
-  encoding still requires a narrowly reviewed shared-transport change owned
-  outside this task's explicit write set. No workaround using `FormData`, a
-  manual body, or a non-contract field was introduced.
 - No live provider request was made; verification is fixture/local only as
   required.
+
+## Independent Review Fixes
+
+The first independent review returned Spec/Quality FAIL with three findings.
+The approved follow-up expanded the write set only to the shared media and
+HTTP runtime boundaries required by those findings.
+
+Review RED command:
+
+```text
+NODE_OPTIONS=--unhandled-rejections=strict ./node_modules/.bin/vitest run packages/provider-adapters/test/openai-image.test.ts packages/provider-adapters/test/media-http-transport.test.ts
+```
+
+Observed before the fixes:
+
+```text
+Test Files  2 failed (2)
+Tests       9 failed | 101 passed (110)
+```
+
+The failures reproduced all three review findings: real transport rejection
+of `image[]`, modality/protocol-version tampering being accepted, and media
+responses being stopped by the ordinary 8 MiB runtime cap.
+
+Review GREEN command after the fixes:
+
+```text
+NODE_OPTIONS=--unhandled-rejections=strict ./node_modules/.bin/vitest run packages/provider-adapters/test/openai-image.test.ts packages/provider-adapters/test/media-http-transport.test.ts
+```
+
+Observed:
+
+```text
+Test Files  2 passed (2)
+Tests       110 passed (110)
+```
+
+The fixes now provide:
+
+- Exact repeated `image[]` wire parts only after an authentic image grant is
+  resolved; unsafe array spellings and non-image grants remain rejected.
+- A real adapter edit through `ProviderMediaHttpTransport`, with ordered MIME,
+  filename, bytes, exact content length, and one executor dispatch.
+- Exact model input/output modalities and protocol contract version pinning in
+  both registration and direct adapter construction.
+- The unchanged 8 MiB ordinary control response limit plus a constructor-fixed
+  64 MiB media response limit, with over-limit responses safely rejected.
+
+Final required verification after all review fixes:
+
+```text
+NODE_OPTIONS=--unhandled-rejections=strict ./node_modules/.bin/vitest run packages/provider-adapters/test/openai-image.test.ts packages/provider-adapters/test/media-http-transport.test.ts packages/provider-adapters/test/registry.test.ts
+
+Test Files  3 passed (3)
+Tests       139 passed (139)
+
+./node_modules/.bin/tsc --noEmit --pretty false
+exit_code=0
+
+git diff --check
+exit_code=0
+```

@@ -149,6 +149,11 @@ function validModel(
     model.version === MODEL_VERSION &&
     model.capabilities.length === 1 &&
     model.capabilities[0] === "image" &&
+    model.input_modalities.length === 2 &&
+    model.input_modalities[0] === "text" &&
+    model.input_modalities[1] === "image" &&
+    model.output_modalities.length === 1 &&
+    model.output_modalities[0] === "image" &&
     model.verified &&
     canonicalProviderJson(model.parameter_schema) ===
       canonicalProviderJson(openAiImageParameterValidator.parameter_schema) &&
@@ -157,6 +162,7 @@ function validModel(
     binding.protocol.capability === "image" &&
     binding.protocol.operation === "openai-image" &&
     binding.protocol.protocol === "openai-image-v1-sync" &&
+    binding.protocol.version === "1.0.0" &&
     binding.protocol.output_policy === "base64-only" &&
     binding.protocol.submission === "synchronous" &&
     !binding.protocol.supports_cancel &&

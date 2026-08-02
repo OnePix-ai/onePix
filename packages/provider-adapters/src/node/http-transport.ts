@@ -47,6 +47,7 @@ export const MAX_PROVIDER_REDIRECTS = 3;
 export const MAX_PROVIDER_REQUEST_BODY_BYTES = 1024 * 1024;
 export const MAX_PROVIDER_REQUEST_HEADER_BYTES = 16 * 1024;
 export const MAX_PROVIDER_RESPONSE_BODY_BYTES = 8 * 1024 * 1024;
+const MAX_PROVIDER_MEDIA_RESPONSE_BODY_BYTES = 64 * 1024 * 1024;
 const PROVIDER_MULTIPART_BOUNDARY = "onepix-provider-multipart-7MA4YWxkTrZu0gW";
 
 function isSafeProviderHeaderName(name: string): boolean {
@@ -106,14 +107,24 @@ export class ProviderHttpTransportRuntime {
   readonly #clock: ProviderTransportClock;
   readonly #credentialResolver: CredentialResolverPort;
   readonly #endpointPolicy: ProviderEndpointPolicy;
+  readonly #maxResponseBodyBytes: number;
   readonly #requestExecutor: ProviderHttpTransportRequestExecutor;
   readonly #requestObserver: ProviderHttpTransportRequestObserver | undefined;
   readonly #testObserver: ProviderHttpTransportTestObserver | undefined;
 
-  constructor(options: ProviderHttpTransportOptions) {
+  constructor(
+    options: ProviderHttpTransportOptions,
+    maxResponseBodyBytes = MAX_PROVIDER_RESPONSE_BODY_BYTES,
+  ) {
+    if (
+      !Number.isSafeInteger(maxResponseBodyBytes) ||
+      maxResponseBodyBytes < 1 ||
+      maxResponseBodyBytes > MAX_PROVIDER_MEDIA_RESPONSE_BODY_BYTES
+    ) throw configInvalid();
     this.#clock = options.clock ?? { now: Date.now };
     this.#credentialResolver = options.credentialResolver;
     this.#endpointPolicy = options.endpointPolicy;
+    this.#maxResponseBodyBytes = maxResponseBodyBytes;
     this.#requestExecutor =
       readProviderHttpTransportRequestExecutor(options) ?? undiciRequest;
     this.#requestObserver = readProviderHttpTransportRequestObserver(options);
@@ -238,7 +249,7 @@ export class ProviderHttpTransportRuntime {
         );
 
         if (response.statusCode >= 300 && response.statusCode < 400) {
-          await consumeBounded(response.body);
+          await consumeBounded(response.body, this.#maxResponseBodyBytes);
           if (
             input.redirectPolicy === "reject" ||
             hasRequestBody ||
@@ -256,7 +267,7 @@ export class ProviderHttpTransportRuntime {
           redirectCount += 1;
           redirected = true;
         } else {
-          const body = await consumeBounded(response.body);
+          const body = await consumeBounded(response.body, this.#maxResponseBodyBytes);
           return Object.freeze({
             body,
             headers: freezeResponseHeaders(response.headers),
@@ -745,12 +756,13 @@ function pinnedLookup(authorized: AuthorizedOrigin): LookupFunction {
 
 async function consumeBounded(
   body: AsyncIterable<Uint8Array>,
+  maxBytes: number,
 ): Promise<Uint8Array> {
   const chunks: Uint8Array[] = [];
   let bytes = 0;
   for await (const chunk of body) {
     bytes += chunk.byteLength;
-    if (bytes > MAX_PROVIDER_RESPONSE_BODY_BYTES) {
+    if (bytes > maxBytes) {
       throw new ResponseLimitError();
     }
     chunks.push(chunk);

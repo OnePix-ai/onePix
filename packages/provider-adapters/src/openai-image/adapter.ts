@@ -399,6 +399,11 @@ export class OpenAiImageAdapter implements ImageGenerationPort {
       this.#model.version !== MODEL_VERSION ||
       this.#model.capabilities.length !== 1 ||
       this.#model.capabilities[0] !== "image" ||
+      this.#model.input_modalities.length !== 2 ||
+      this.#model.input_modalities[0] !== "text" ||
+      this.#model.input_modalities[1] !== "image" ||
+      this.#model.output_modalities.length !== 1 ||
+      this.#model.output_modalities[0] !== "image" ||
       !this.#model.verified ||
       canonicalProviderJson(this.#model.parameter_schema) !==
         canonicalProviderJson(openAiImageParameterValidator.parameter_schema) ||
@@ -409,6 +414,7 @@ export class OpenAiImageAdapter implements ImageGenerationPort {
       this.#binding.protocol.submission !== "synchronous" ||
       this.#binding.protocol.supports_cancel ||
       this.#binding.protocol.protocol !== PROTOCOL ||
+      this.#binding.protocol.version !== "1.0.0" ||
       this.#binding.protocol.input_roles.length !== 1 ||
       this.#binding.protocol.input_roles[0] !== "reference_image" ||
       !this.#profile.models.some((model) =>

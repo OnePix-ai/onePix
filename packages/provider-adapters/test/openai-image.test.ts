@@ -23,12 +23,14 @@ import {
   type DirectMediaResultMaterializer,
   type ProviderSemaphoreClock,
 } from "@onepix/provider-adapters";
-import type {
-  ProviderHttpResponse,
-  ProviderMediaHttpRequest,
-  ProviderMediaHttpTransport,
+import {
+  ProviderEndpointPolicy,
+  type ProviderHttpResponse,
+  type ProviderMediaHttpRequest,
+  type ProviderMediaHttpTransport,
 } from "@onepix/provider-adapters/node";
 import { createProviderMediaHttpBoundary } from "@onepix/provider-adapters/node/utility-media-http-boundary";
+import { withProviderHttpTransportRequestExecutor } from "../src/internal/provider-http-transport-test-seam.js";
 
 const ADAPTER = { id: "openai-image", version: "1.0.0" } as const;
 const SNAPSHOT_ID = `provider_snapshot_${"a".repeat(64)}` as const;
@@ -143,7 +145,7 @@ class ScriptedMediaHttp implements ProviderMediaHttpTransport {
 
 const mediaBoundary = createProviderMediaHttpBoundary();
 
-function binding(sourceModel = MODEL) {
+function binding(sourceModel = MODEL, protocolVersion = "1.0.0") {
   return createDirectMediaModelBinding({
     model: sourceModel,
     parameters: PARAMETERS,
@@ -159,7 +161,7 @@ function binding(sourceModel = MODEL) {
       provider_id: sourceModel.provider_id,
       submission: "synchronous",
       supports_cancel: false,
-      version: "1.0.0",
+      version: protocolVersion,
     }),
   });
 }
@@ -370,6 +372,55 @@ describe("OpenAI Image registration", () => {
     expect(() => createOpenAiImageRegistration(PROFILE, [], dependencies)).toThrowError(TypeError);
   });
 
+  it.each([
+    ["reordered inputs", { ...MODEL, input_modalities: ["image", "text"] }],
+    ["missing image input", { ...MODEL, input_modalities: ["text"] }],
+    ["extra video input", { ...MODEL, input_modalities: ["text", "image", "video"] }],
+    ["video output", { ...MODEL, output_modalities: ["video"] }],
+    ["extra video output", { ...MODEL, output_modalities: ["image", "video"] }],
+  ] as const)("rejects %s model modalities before resources or network", (_label, model) => {
+    let resolves = 0;
+    const http = new ScriptedMediaHttp(imageReply());
+    const resources: DirectMediaResourceResolver = {
+      async resolve() { resolves += 1; throw new Error("unreachable"); },
+    };
+    const profile = { ...PROFILE, models: [model] } as SafeProviderProfile;
+    const exactBinding = binding(model as ModelDescriptor);
+    const dependencies = {
+      clock: new ManualClock(), http, materializer: materializer().value, resources,
+    };
+    expect(() => createOpenAiImageRegistration(profile, [exactBinding], dependencies))
+      .toThrowError(TypeError);
+    expect(() => new OpenAiImageAdapter(profile, model as ModelDescriptor, exactBinding, {
+      ...dependencies,
+      concurrency: new ProviderConcurrencyRegistry(dependencies.clock),
+      snapshot_id: SNAPSHOT_ID,
+    })).toThrowError(TypeError);
+    expect(resolves).toBe(0);
+    expect(http.requests).toHaveLength(0);
+  });
+
+  it("rejects direct-media protocol version 2.0.0 before resources or network", () => {
+    let resolves = 0;
+    const http = new ScriptedMediaHttp(imageReply());
+    const resources: DirectMediaResourceResolver = {
+      async resolve() { resolves += 1; throw new Error("unreachable"); },
+    };
+    const exactBinding = binding(MODEL, "2.0.0");
+    const dependencies = {
+      clock: new ManualClock(), http, materializer: materializer().value, resources,
+    };
+    expect(() => createOpenAiImageRegistration(PROFILE, [exactBinding], dependencies))
+      .toThrowError(TypeError);
+    expect(() => new OpenAiImageAdapter(PROFILE, MODEL, exactBinding, {
+      ...dependencies,
+      concurrency: new ProviderConcurrencyRegistry(dependencies.clock),
+      snapshot_id: SNAPSHOT_ID,
+    })).toThrowError(TypeError);
+    expect(resolves).toBe(0);
+    expect(http.requests).toHaveLength(0);
+  });
+
   it("pins caller-owned profile and binding values", () => {
     const callerProfile = structuredClone(PROFILE);
     const callerBinding = { ...binding() };
@@ -404,6 +455,19 @@ describe("OpenAI Image registration", () => {
     expect(registry.resolveImage(REQUEST.selection)).toBeInstanceOf(OpenAiImageAdapter);
   });
 });
+
+async function consumeTransportBody(
+  body: AsyncIterable<Uint8Array> | undefined,
+): Promise<Uint8Array> {
+  if (body === undefined) return new Uint8Array();
+  const chunks: Uint8Array[] = [];
+  let bytes = 0;
+  for await (const chunk of body) {
+    chunks.push(chunk);
+    bytes += chunk.byteLength;
+  }
+  return new Uint8Array(Buffer.concat(chunks, bytes));
+}
 
 describe("OpenAI Image generation", () => {
   it("sends the exact strict JSON payload and materializes one base64 image", async () => {
@@ -585,6 +649,62 @@ describe("OpenAI Image edits", () => {
       for await (const chunk of grant.open(new AbortController().signal)) hash.update(chunk);
     }
     expect(hash.digest("hex")).toBe("639ff2ff6a717d18d9582c00e6af93de11f89752ae6e40b0711cc27c462942f6");
+  });
+
+  it("sends an adapter edit through the real media transport as repeated image[] parts", async () => {
+    let executorCalls = 0;
+    let observedBody: Uint8Array | undefined;
+    let observedHeaders: Readonly<Record<string, string>> | undefined;
+    let observedUrl: string | undefined;
+    const options = withProviderHttpTransportRequestExecutor({
+      clock: { now: () => 0 },
+      credentialResolver: {
+        async resolve() {
+          return {
+            async use<T>(consumer: (secret: Uint8Array) => Promise<T>): Promise<T> {
+              const secret = new TextEncoder().encode("sk-test-not-real-secret");
+              try { return await consumer(secret); }
+              finally { secret.fill(0); }
+            },
+          };
+        },
+      },
+      endpointPolicy: new ProviderEndpointPolicy({
+        lookup: async () => [{ address: "93.184.216.34", family: 4 as const }],
+      }),
+    }, async (url, requestOptions) => {
+      executorCalls += 1;
+      observedUrl = String(url);
+      const candidate = requestOptions as {
+        readonly body?: AsyncIterable<Uint8Array>;
+        readonly headers?: Readonly<Record<string, string>>;
+      };
+      observedHeaders = candidate.headers;
+      observedBody = await consumeTransportBody(candidate.body);
+      return {
+        body: (async function* () {
+          yield new TextEncoder().encode(JSON.stringify({ data: [{ b64_json: PNG_BASE64 }] }));
+        })(),
+        headers: {},
+        statusCode: 200,
+      } as never;
+    });
+    const http = mediaBoundary.createTransport(options);
+    const { adapter } = adapterFor(http);
+
+    await expect(adapter.generate(editRequest(2), new AbortController().signal))
+      .resolves.toMatchObject({ task_id: TASK_ID });
+
+    expect(executorCalls).toBe(1);
+    expect(observedUrl).toBe("https://api.openai.com/v1/images/edits");
+    expect(observedHeaders?.["content-length"]).toBe(String(observedBody?.byteLength));
+    const body = new TextDecoder().decode(observedBody);
+    expect(body.match(/name="image\[\]"/gu)).toHaveLength(2);
+    expect(body.indexOf("filename=\"reference-0.png\"")).toBeLessThan(
+      body.indexOf("filename=\"reference-1.jpg\""),
+    );
+    expect(body).toContain("Content-Type: image/png\r\n\r\nimage-0");
+    expect(body).toContain("Content-Type: image/jpeg\r\n\r\nimage-1");
   });
 
   it("rejects resolver metadata disagreement before networking", async () => {

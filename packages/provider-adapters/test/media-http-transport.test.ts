@@ -10,8 +10,12 @@ import type {
 import * as publicProviderAdapters from "@onepix/provider-adapters";
 import * as publicNodeProviderAdapters from "@onepix/provider-adapters/node";
 import {
+  MAX_PROVIDER_MEDIA_JSON_BODY_BYTES,
+  MAX_PROVIDER_RESPONSE_BODY_BYTES,
   ProviderEndpointPolicy,
+  ProviderHttpTransport,
   type DirectMediaUploadGrant,
+  type ProviderHttpRequest,
   type ProviderMediaHttpRequest,
   type ProviderMediaHttpTransport,
 } from "@onepix/provider-adapters/node";
@@ -269,6 +273,142 @@ describe("provider media HTTP transport", () => {
     );
     expect(upload.state()).toEqual({ opens: 1, returns: 0 });
     expect(response.status).toBe(201);
+  });
+
+  it("streams repeated image[] files in order with exact wire bytes and content length", async () => {
+    let executorCalls = 0;
+    let observedBody: Uint8Array | undefined;
+    let observedHeaders: Readonly<Record<string, string>> | undefined;
+    const first = grantFor({
+      bytes: [new TextEncoder().encode("first-image")],
+      contentType: "image/png",
+      filename: "first.png",
+    });
+    const second = grantFor({
+      bytes: [new TextEncoder().encode("second-image")],
+      contentType: "image/jpeg",
+      filename: "second.jpg",
+    });
+    const transport = transportFor(async (_url, options) => {
+      executorCalls += 1;
+      const candidate = options as {
+        readonly body?: AsyncIterable<Uint8Array>;
+        readonly headers?: Readonly<Record<string, string>>;
+      };
+      observedHeaders = candidate.headers;
+      observedBody = await consumeBody(candidate.body);
+      return emptyResponse(200);
+    });
+
+    await expect(transport.request({
+      ...requestFor(),
+      multipart: {
+        fields: { model: "gpt-image-2", prompt: "edit" },
+        files: [
+          { field: "image[]", grant: first.grant },
+          { field: "image[]", grant: second.grant },
+        ],
+      },
+    }, new AbortController().signal)).resolves.toMatchObject({ status: 200 });
+
+    const contentType = observedHeaders?.["content-type"];
+    const boundary = contentType?.match(/^multipart\/form-data; boundary=([A-Za-z0-9-]+)$/u)?.[1];
+    expect(boundary).toBeDefined();
+    expect(executorCalls).toBe(1);
+    expect(observedHeaders?.["content-length"]).toBe(String(observedBody?.byteLength));
+    expect(new TextDecoder().decode(observedBody)).toBe(
+      `--${boundary}\r\n` +
+      "Content-Disposition: form-data; name=\"model\"\r\n\r\n" +
+      "gpt-image-2\r\n" +
+      `--${boundary}\r\n` +
+      "Content-Disposition: form-data; name=\"prompt\"\r\n\r\n" +
+      "edit\r\n" +
+      `--${boundary}\r\n` +
+      "Content-Disposition: form-data; name=\"image[]\"; filename=\"first.png\"\r\n" +
+      "Content-Type: image/png\r\n\r\n" +
+      "first-image\r\n" +
+      `--${boundary}\r\n` +
+      "Content-Disposition: form-data; name=\"image[]\"; filename=\"second.jpg\"\r\n" +
+      "Content-Type: image/jpeg\r\n\r\n" +
+      "second-image\r\n" +
+      `--${boundary}--\r\n`,
+    );
+    expect(first.state()).toEqual({ opens: 1, returns: 0 });
+    expect(second.state()).toEqual({ opens: 1, returns: 0 });
+  });
+
+  it("allows image[] only for authentic image grants and rejects other array spellings", async () => {
+    let executorCalls = 0;
+    const transport = transportFor(async () => {
+      executorCalls += 1;
+      return emptyResponse();
+    });
+    const invalid = ["other[]", "image[0]", "image[][]", "image\r\n[]"];
+    for (const field of invalid) {
+      const upload = grantFor({ bytes: [Uint8Array.of(1)] });
+      await expect(transport.request({
+        ...requestFor(),
+        multipart: { fields: {}, files: [{ field, grant: upload.grant }] },
+      }, new AbortController().signal)).rejects.toMatchObject({
+        failure: { code: "CONFIG_INVALID" },
+      });
+      expect(upload.state().opens).toBe(0);
+    }
+    const video = grantFor({
+      bytes: [Uint8Array.of(1)],
+      contentType: "video/mp4",
+      filename: "clip.mp4",
+      kind: "video",
+    });
+    await expect(transport.request({
+      ...requestFor(),
+      multipart: { fields: {}, files: [{ field: "image[]", grant: video.grant }] },
+    }, new AbortController().signal)).rejects.toMatchObject({
+      failure: { code: "CONFIG_INVALID" },
+    });
+    expect(video.state().opens).toBe(0);
+    expect(executorCalls).toBe(0);
+  });
+
+  it("expands only media response bodies beyond the ordinary eight MiB cap", async () => {
+    const ordinaryBytes = MAX_PROVIDER_RESPONSE_BODY_BYTES + 1;
+    const plainRequest = requestFor();
+    const controlRequest: ProviderHttpRequest = {
+      headers: plainRequest.headers,
+      limits: plainRequest.limits,
+      method: plainRequest.method,
+      operation: plainRequest.operation,
+      origin: plainRequest.origin,
+      path: plainRequest.path,
+      proxy: plainRequest.proxy,
+    };
+    const control = new ProviderHttpTransport(runtimeOptionsFor(async () =>
+      responseWithBytes(ordinaryBytes, "control-body-must-not-leak")
+    ));
+    const controlError = await control.request(
+      controlRequest,
+      new AbortController().signal,
+    ).catch((error: unknown) => error);
+    expect(controlError).toMatchObject({ failure: { code: "UPSTREAM_REJECTED" } });
+    expect(JSON.stringify(controlError)).not.toContain("control-body-must-not-leak");
+
+    const media = mediaBoundary.createTransport(runtimeOptionsFor(async () =>
+      responseWithBytes(ordinaryBytes, "media-body")
+    ));
+    await expect(media.request(requestFor(), new AbortController().signal)).resolves.toMatchObject({
+      body: expect.objectContaining({ byteLength: ordinaryBytes }),
+      status: 200,
+    });
+
+    const oversizedMedia = mediaBoundary.createTransport(runtimeOptionsFor(async () =>
+      responseWithBytes(MAX_PROVIDER_MEDIA_JSON_BODY_BYTES + 1, "media-body-must-not-leak")
+    ));
+    const mediaError = await oversizedMedia.request(
+      requestFor(),
+      new AbortController().signal,
+    ).catch((error: unknown) => error);
+    expect(mediaError).toMatchObject({ failure: { code: "UPSTREAM_REJECTED" } });
+    expect(JSON.stringify(mediaError)).not.toContain("media-body-must-not-leak");
   });
 
   it.each([
@@ -1082,6 +1222,39 @@ function transportFor(
     );
   }
   return (options.boundary ?? mediaBoundary).createTransport(transportOptions);
+}
+
+function runtimeOptionsFor(
+  executor: Parameters<typeof withProviderHttpTransportRequestExecutor>[1],
+) {
+  return withProviderHttpTransportRequestExecutor({
+    clock: { now: () => NOW_MS },
+    credentialResolver: {
+      async resolve() {
+        throw new Error("Credential resolution was not expected");
+      },
+    },
+    endpointPolicy: new ProviderEndpointPolicy({
+      lookup: async () => [{ address: "93.184.216.34", family: 4 as const }],
+    }),
+  }, executor);
+}
+
+function responseWithBytes(byteLength: number, prefix: string) {
+  return {
+    body: (async function* () {
+      const first = new TextEncoder().encode(prefix);
+      yield first;
+      let remaining = byteLength - first.byteLength;
+      while (remaining > 0) {
+        const size = Math.min(MIB, remaining);
+        yield new Uint8Array(size);
+        remaining -= size;
+      }
+    })(),
+    headers: {},
+    statusCode: 200,
+  } as never;
 }
 
 function grantFor(options: {

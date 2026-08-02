@@ -222,7 +222,10 @@ class ProviderMediaHttpTransportImpl implements ProviderMediaHttpTransport {
     this.#clock = options.clock ?? { now: Date.now };
     this.#grants = grants;
     this.#limits = mediaLimitsFor(options);
-    this.#runtime = new ProviderHttpTransportRuntime(options);
+    this.#runtime = new ProviderHttpTransportRuntime(
+      options,
+      MAX_PROVIDER_MEDIA_JSON_BODY_BYTES,
+    );
     this.#bodyObserver = readProviderMediaHttpTransportBodyObserver(options);
   }
 
@@ -706,13 +709,17 @@ function snapshotMultipart(
     const file = snapshotExactOwnDataRecord(filesInput[index], ["field", "grant"]);
     const field = file.field;
     const grantValue = file.grant;
-    if (typeof field !== "string" || !SAFE_PART_NAME.test(field) || grantValue === null || typeof grantValue !== "object") {
+    if (typeof field !== "string" || grantValue === null || typeof grantValue !== "object") {
       throw configInvalid();
     }
     const state = reflectApply(weakMapGet, grants, [grantValue]) as
       | DirectMediaUploadGrantState
       | undefined;
     if (state === undefined) throw configInvalid();
+    if (
+      !SAFE_PART_NAME.test(field) &&
+      !(field === "image[]" && state.kind === "image")
+    ) throw configInvalid();
     for (let seenIndex = 0; seenIndex < seenGrants.length; seenIndex += 1) {
       if (seenGrants[seenIndex] === grantValue) throw configInvalid();
     }
