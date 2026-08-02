@@ -3,6 +3,7 @@ import { describe, expect, expectTypeOf, it } from "vitest";
 import {
   directMediaMaterializationRequestSchema,
   directMediaMaterializedResultSchema,
+  directMediaResultSourceSchema,
   directMediaResourceResolutionRequestSchema,
   verifyDirectMediaMaterializedResult,
   type DirectMediaResourceResolutionRequest,
@@ -25,6 +26,30 @@ const resource = {
 } as const;
 
 describe("direct media materialization contracts", () => {
+  it.each([
+    ["AQID", true],
+    ["AQ==", true],
+    ["AQI=", true],
+    ["", false],
+    ["AQID\n", false],
+    ["data:image/png;base64,AQID", false],
+    ["AQID=", false],
+    ["AQI_", false],
+    ["AQI-", false],
+    ["AR==", false],
+    ["AQJ=", false],
+    ["=", false],
+    ["==", false],
+    ["A=", false],
+    ["A==", false],
+    ["A?==", false],
+    ["A?=", false],
+  ])("safeParse never throws for Base64 vector %j", (data, expectedSuccess) => {
+    expect(() => directMediaResultSourceSchema.safeParse({ data, kind: "base64" })).not.toThrow();
+    expect(directMediaResultSourceSchema.safeParse({ data, kind: "base64" }).success)
+      .toBe(expectedSuccess);
+  });
+
   it("accepts only exact base64 or HTTPS URL result sources", () => {
     expect(directMediaMaterializationRequestSchema.parse({
       expected_kind: "image",

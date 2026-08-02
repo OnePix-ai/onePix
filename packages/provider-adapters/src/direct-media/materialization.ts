@@ -165,18 +165,23 @@ export type DirectMediaVideoMimeType = VideoMimeType;
 
 function hasCanonicalBase64PadBits(value: string): boolean {
   if (value.endsWith("==")) {
-    return (base64Value(value[value.length - 3]!) & 0x0f) === 0;
+    const characterValue = base64Value(value[value.length - 3]);
+    return characterValue !== false && (characterValue & 0x0f) === 0;
   }
   if (value.endsWith("=")) {
-    return (base64Value(value[value.length - 2]!) & 0x03) === 0;
+    const characterValue = base64Value(value[value.length - 2]);
+    return characterValue !== false && (characterValue & 0x03) === 0;
   }
   return true;
 }
 
-function base64Value(value: string): number {
+function base64Value(value: string | undefined): number | false {
+  if (value === undefined || value.length !== 1) return false;
   const code = value.charCodeAt(0);
   if (code >= 0x41 && code <= 0x5a) return code - 0x41;
   if (code >= 0x61 && code <= 0x7a) return code - 0x61 + 26;
   if (code >= 0x30 && code <= 0x39) return code - 0x30 + 52;
-  return value === "+" ? 62 : 63;
+  if (value === "+") return 62;
+  if (value === "/") return 63;
+  return false;
 }
