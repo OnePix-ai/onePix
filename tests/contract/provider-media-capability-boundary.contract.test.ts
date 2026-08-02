@@ -1,17 +1,37 @@
-import { readFile, readdir, stat } from "node:fs/promises";
-import { dirname, join, relative, resolve } from "node:path";
+import { realpathSync } from "node:fs";
+import { mkdir, mkdtemp, rm, stat, symlink, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { basename, dirname, isAbsolute, join, relative, sep } from "node:path";
 import { fileURLToPath } from "node:url";
 
-import { createScanner, SyntaxKind, type Scanner } from "typescript/unstable/ast";
-import { describe, expect, it } from "vitest";
+import {
+  isCallExpression,
+  isExportDeclaration,
+  isExternalModuleReference,
+  isIdentifier,
+  isImportDeclaration,
+  isImportEqualsDeclaration,
+  isImportExpression,
+  isImportTypeNode,
+  isLiteralTypeNode,
+  isNoSubstitutionTemplateLiteral,
+  isPropertyAccessExpression,
+  isStringLiteral,
+  type Node,
+  type SourceFile,
+  type StringLiteralLikeNode,
+} from "typescript/unstable/ast";
+import { API, type Project, type Snapshot } from "typescript/unstable/sync";
+import { afterAll, beforeAll, describe, expect, it } from "vitest";
 
 const repositoryRoot = fileURLToPath(new URL("../../", import.meta.url));
+const repositoryTsconfig = join(repositoryRoot, "tsconfig.json");
 const capabilitySpecifier =
   "@onepix/provider-adapters/node/utility-media-http-boundary";
-const capabilityModule = join(
+const capabilityFile = realpathSync(join(
   repositoryRoot,
-  "packages/provider-adapters/src/node/utility-media-http-boundary",
-);
+  "packages/provider-adapters/src/node/utility-media-http-boundary.ts",
+));
 const plannedProductionConsumers = Object.freeze([
   "apps/desktop/src/utility/provider/direct-media-resources.ts",
 ]);
@@ -27,10 +47,50 @@ const productionRoots = Object.freeze([
   "packages/provider-adapters/src",
 ]);
 
-interface ScannedToken {
-  readonly kind: SyntaxKind;
-  readonly value: string;
+interface OpenCompilerProject {
+  readonly api: API;
+  readonly project: Project;
+  readonly snapshot: Snapshot;
 }
+
+interface ModuleReference {
+  readonly literal: StringLiteralLikeNode;
+  readonly specifier: string;
+}
+
+interface FixtureProject extends OpenCompilerProject {
+  readonly root: string;
+}
+
+let repositoryCompiler: OpenCompilerProject;
+let fixtureCompiler: FixtureProject;
+const resolutionIndexes = new Map<string, ReadonlyMap<string, readonly string[]>>();
+
+beforeAll(async () => {
+  repositoryCompiler = openCompilerProject(repositoryTsconfig);
+  fixtureCompiler = await createFixtureProject();
+  const repositorySources = productionSourceFiles(repositoryCompiler.project);
+  resolutionIndexes.set(
+    projectKey(repositoryCompiler.project),
+    await buildResolutionIndex(repositoryCompiler.project, repositorySources),
+  );
+  const fixtureSources = fixtureSourceFiles(fixtureCompiler).filter(
+    (sourceFile) => !basename(sourceFile.fileName).startsWith("invalid-"),
+  );
+  resolutionIndexes.set(
+    projectKey(fixtureCompiler.project),
+    await buildResolutionIndex(fixtureCompiler.project, fixtureSources),
+  );
+});
+
+afterAll(async () => {
+  resolutionIndexes.clear();
+  closeCompilerProject(fixtureCompiler);
+  closeCompilerProject(repositoryCompiler);
+  if (fixtureCompiler !== undefined) {
+    await rm(fixtureCompiler.root, { force: true, recursive: true });
+  }
+});
 
 describe("provider media capability import boundary", () => {
   it("fixes the only planned production consumer to the Task 6 Utility composition path", () => {
@@ -43,22 +103,11 @@ describe("provider media capability import boundary", () => {
   });
 
   it("rejects every current production import or re-export outside that exact path", async () => {
-    const consumers: string[] = [];
-    for (let rootIndex = 0; rootIndex < productionRoots.length; rootIndex += 1) {
-      const sourceRoot = join(repositoryRoot, productionRoots[rootIndex]!);
-      const files = await sourceFiles(sourceRoot);
-      for (let fileIndex = 0; fileIndex < files.length; fileIndex += 1) {
-        const path = files[fileIndex]!;
-        const specifiers = importsFromSource(await readFile(path, "utf8"));
-        for (let importIndex = 0; importIndex < specifiers.length; importIndex += 1) {
-          if (isCapabilityImport(path, specifiers[importIndex]!)) {
-            consumers.push(relative(repositoryRoot, path));
-          }
-        }
-      }
-    }
+    const consumers = capabilityConsumers(
+      repositoryCompiler.project,
+      productionSourceFiles(repositoryCompiler.project),
+    );
 
-    consumers.sort();
     expect(unauthorizedConsumers(consumers)).toEqual([]);
 
     const plannedPath = join(repositoryRoot, plannedProductionConsumers[0]!);
@@ -69,125 +118,457 @@ describe("provider media capability import boundary", () => {
     if (!task6Exists) expect(consumers).toEqual([]);
   });
 
-  it("classifies provider and vendor consumers as violations", () => {
+  it("keeps the production and test-seam allowlists exact", () => {
     expect(unauthorizedConsumers([
       plannedProductionConsumers[0]!,
       allowedTestSeams[0]!,
       "packages/provider-adapters/src/runninghub/adapter.ts",
-    ])).toEqual(["packages/provider-adapters/src/runninghub/adapter.ts"]);
+      "packages/provider-adapters/src/internal/nested/provider-media-http-transport-test-seam.ts",
+    ])).toEqual([
+      "packages/provider-adapters/src/runninghub/adapter.ts",
+      "packages/provider-adapters/src/internal/nested/provider-media-http-transport-test-seam.ts",
+    ]);
   });
 
-  it("detects static, dynamic, type-only, and re-export capability references", () => {
-    expect(importsFromSource(`
-      import { createProviderMediaHttpBoundary } from "${capabilitySpecifier}";
-      export type { ProviderMediaHttpBoundary } from "${capabilitySpecifier}";
-      type Boundary = import("${capabilitySpecifier}").ProviderMediaHttpBoundary;
-      const lazy = import("${capabilitySpecifier}");
-    `)).toEqual([capabilitySpecifier]);
+  it.each([
+    ["static import", "package-import.ts", 2],
+    ["re-export", "package-reexport.ts", 1],
+    ["import type node", "package-import-type.ts", 1],
+    ["dynamic import", "package-dynamic.ts", 2],
+    ["CommonJS require", "package-require.ts", 2],
+    ["import equals require", "package-import-equals.ts", 1],
+  ])("detects %s capability references", (_syntax, fileName, expectedCount) => {
+    const references = fixtureReferences(fileName);
+
+    expect(references).toHaveLength(expectedCount);
+    expect(references.every((reference) =>
+      isCapabilityReference(fixtureCompiler.project, reference)
+    )).toBe(true);
+  });
+
+  it.each([
+    ["relative path", "relative.ts"],
+    ["tsconfig alias", "alias.ts"],
+    ["relative CommonJS path", "relative-require.ts"],
+    ["tsconfig CommonJS alias", "alias-require.ts"],
+  ])("resolves a %s to the real capability module", (_syntax, fileName) => {
+    const references = fixtureReferences(fileName);
+
+    expect(references).toHaveLength(1);
+    if (fileName.includes("require")) {
+      const resolutionIndex = resolutionIndexes.get(projectKey(fixtureCompiler.project));
+      expect([...resolutionIndex?.keys() ?? []]).toContain(referenceKey(references[0]!));
+      expect(
+        resolutionIndex?.get(referenceKey(references[0]!)),
+      ).toContain(capabilityFile);
+    }
+    expect(resolvedModuleFiles(fixtureCompiler.project, references[0]!)).toContain(
+      capabilityFile,
+    );
+    expect(isCapabilityReference(fixtureCompiler.project, references[0]!)).toBe(true);
+  });
+
+  it.each([
+    ["dynamic import concatenation", "invalid-dynamic-concatenation.ts"],
+    ["dynamic import interpolation", "invalid-dynamic-interpolation.ts"],
+    ["dynamic import identifier", "invalid-dynamic-identifier.ts"],
+    ["dynamic import conditional", "invalid-dynamic-conditional.ts"],
+    ["dynamic import extra argument", "invalid-dynamic-extra-argument.ts"],
+    ["require concatenation", "invalid-require-concatenation.ts"],
+    ["module.require interpolation", "invalid-module-require-interpolation.ts"],
+    ["require identifier", "invalid-require-identifier.ts"],
+    ["require conditional", "invalid-require-conditional.ts"],
+    ["module.require extra argument", "invalid-module-require-extra-argument.ts"],
+  ])("fails closed for %s", (_syntax, fileName) => {
+    expect(() => fixtureReferences(fileName)).toThrow(TypeError);
+  });
+
+  it("does not mistake ordinary class methods named import for dynamic imports", () => {
+    expect(fixtureReferences("ordinary-import-method.ts")).toEqual([]);
   });
 });
 
-async function sourceFiles(directory: string): Promise<readonly string[]> {
-  const entries = await readdir(directory, { withFileTypes: true });
-  const nested = await Promise.all(entries.map(async (entry) => {
-    const path = join(directory, entry.name);
-    if (entry.isDirectory()) return sourceFiles(path);
-    return entry.isFile() && /\.tsx?$/u.test(entry.name) ? [path] : [];
-  }));
-  return nested.flat();
+function openCompilerProject(configPath: string): OpenCompilerProject {
+  const api = new API({ cwd: repositoryRoot });
+  try {
+    const parsed = api.parseConfigFile(configPath);
+    if (parsed.fileNames.length === 0) {
+      throw new TypeError(`TypeScript project has no source files: ${configPath}`);
+    }
+    const snapshot = api.updateSnapshot({ openProjects: [configPath] });
+    const project = snapshot.getProject(configPath) ?? snapshot.getProjects().find(
+      (candidate) => realpathSync(candidate.configFileName) === realpathSync(configPath),
+    );
+    if (project === undefined) {
+      snapshot.dispose();
+      throw new TypeError(`TypeScript project could not be opened: ${configPath}`);
+    }
+    return { api, project, snapshot };
+  } catch (error) {
+    api.close();
+    throw error;
+  }
 }
 
-function importsFromSource(source: string): readonly string[] {
-  const imports = new Set<string>();
-  const tokens = scanTokens(source);
-  for (let index = 0; index < tokens.length; index += 1) {
-    const token = tokens[index]!;
-    if (
-      (token.kind !== SyntaxKind.ImportKeyword && token.kind !== SyntaxKind.ExportKeyword) ||
-      tokens[index - 1]?.kind === SyntaxKind.DotToken
-    ) {
-      continue;
-    }
-    const next = tokens[index + 1];
-    const following = tokens[index + 2];
-    if (token.kind === SyntaxKind.ImportKeyword && next?.kind === SyntaxKind.OpenParenToken) {
-      if (following?.kind !== SyntaxKind.StringLiteral) {
-        if (isMethodNamedImport(tokens, index + 1)) continue;
-        throw new TypeError("Dynamic imports must use string literals");
+function closeCompilerProject(compiler: OpenCompilerProject | undefined): void {
+  if (compiler === undefined) return;
+  compiler.snapshot.dispose();
+  compiler.api.close();
+}
+
+async function createFixtureProject(): Promise<FixtureProject> {
+  const root = realpathSync(
+    await mkdtemp(join(tmpdir(), "onepix-media-capability-boundary-")),
+  );
+  const fixtureTarget = join(root, "utility-media-http-boundary.ts");
+  const targetFromFixture = "utility-media-http-boundary.ts";
+  const relativeSpecifier = asModuleSpecifier(targetFromFixture.replace(/\.ts$/u, ""));
+  const packagePrefix = capabilitySpecifier.slice(0, -"media-http-boundary".length);
+  const sources = {
+    "alias.ts": 'import type { ProviderMediaHttpBoundary } from "@fixture/utility-boundary";\n',
+    "alias-require.ts": 'void require("@fixture/utility-boundary");\n',
+    "invalid-dynamic-concatenation.ts":
+      `void import("${packagePrefix}" + "media-http-boundary");\n`,
+    "invalid-dynamic-conditional.ts":
+      `void import(enabled ? "${capabilitySpecifier}" : "node:path");\n`,
+    "invalid-dynamic-extra-argument.ts":
+      `void import("${capabilitySpecifier}", {});\n`,
+    "invalid-dynamic-identifier.ts": "void import(specifier);\n",
+    "invalid-dynamic-interpolation.ts":
+      "void import(`@onepix/provider-adapters/node/utility-${suffix}`);\n",
+    "invalid-module-require-extra-argument.ts":
+      `void module.require("${capabilitySpecifier}", {});\n`,
+    "invalid-module-require-interpolation.ts":
+      "void module.require(`@onepix/provider-adapters/node/utility-${suffix}`);\n",
+    "invalid-require-concatenation.ts":
+      `void require("${packagePrefix}" + "media-http-boundary");\n`,
+    "invalid-require-conditional.ts":
+      `void require(enabled ? "${capabilitySpecifier}" : "node:path");\n`,
+    "invalid-require-identifier.ts": "void require(specifier);\n",
+    "ordinary-import-method.ts": `
+      class Loader {
+        import(value: string) { return value; }
       }
-      imports.add(following.value);
-      continue;
+      new Loader().import("${capabilitySpecifier}");
+    `,
+    "package-dynamic.ts":
+      `void import("${capabilitySpecifier}");\nvoid import(\`${capabilitySpecifier}\`);\n`,
+    "package-import-equals.ts":
+      `import boundary = require("${capabilitySpecifier}");\nvoid boundary;\n`,
+    "package-import-type.ts":
+      `type Boundary = import("${capabilitySpecifier}").ProviderMediaHttpBoundary;\n`,
+    "package-import.ts": `
+      import "${capabilitySpecifier}";
+      import type { ProviderMediaHttpBoundary } from "${capabilitySpecifier}";
+    `,
+    "package-reexport.ts":
+      `export type { ProviderMediaHttpBoundary } from "${capabilitySpecifier}";\n`,
+    "package-require.ts":
+      `void require("${capabilitySpecifier}");\nvoid module.require(\`${capabilitySpecifier}\`);\n`,
+    "relative.ts":
+      `import type { ProviderMediaHttpBoundary } from "${relativeSpecifier}";\n`,
+    "relative-require.ts": `void require("${relativeSpecifier}");\n`,
+  } as const;
+  const configPath = join(root, "tsconfig.json");
+
+  try {
+    await symlink(capabilityFile, fixtureTarget, "file");
+    for (const [fileName, source] of Object.entries(sources)) {
+      await writeFile(join(root, fileName), source, "utf8");
     }
-    if (token.kind === SyntaxKind.ImportKeyword && next?.kind === SyntaxKind.StringLiteral) {
-      imports.add(next.value);
-      continue;
+    await writeFile(configPath, JSON.stringify({
+      compilerOptions: {
+        baseUrl: ".",
+        module: "ESNext",
+        moduleResolution: "Bundler",
+        noEmit: true,
+        paths: {
+          "@fixture/utility-boundary": [targetFromFixture],
+        },
+        skipLibCheck: true,
+        strict: true,
+        target: "ES2024",
+        types: [],
+      },
+      files: Object.keys(sources),
+    }), "utf8");
+    return { ...openCompilerProject(configPath), root };
+  } catch (error) {
+    await rm(root, { force: true, recursive: true });
+    throw error;
+  }
+}
+
+function fixtureReferences(fileName: string): readonly ModuleReference[] {
+  const path = join(fixtureCompiler.root, fileName);
+  const sourceFile = fixtureCompiler.project.program.getSourceFile(path);
+  if (sourceFile === undefined) throw new TypeError(`Fixture source is missing: ${fileName}`);
+  return moduleReferencesFromSource(sourceFile);
+}
+
+function fixtureSourceFiles(compiler: FixtureProject): readonly SourceFile[] {
+  return compiler.project.program.getSourceFileNames().filter((fileName) => {
+    const realFile = tryRealpath(fileName);
+    return realFile !== undefined && isWithin(realFile, compiler.root) && /\.tsx?$/u.test(fileName);
+  }).map((fileName) => compiler.project.program.getSourceFile(fileName)).filter(
+    (sourceFile): sourceFile is SourceFile => sourceFile !== undefined,
+  );
+}
+
+function productionSourceFiles(project: Project): readonly SourceFile[] {
+  const roots = productionRoots.map((root) => realpathSync(join(repositoryRoot, root)));
+  return project.program.getSourceFileNames().filter((fileName) => {
+    if (!/\.tsx?$/u.test(fileName) || /\.d\.ts$/u.test(fileName)) return false;
+    const realFile = tryRealpath(fileName);
+    return realFile !== undefined && roots.some((root) => isWithin(realFile, root));
+  }).map((fileName) => project.program.getSourceFile(fileName)).filter(
+    (sourceFile): sourceFile is SourceFile => sourceFile !== undefined,
+  );
+}
+
+function capabilityConsumers(
+  project: Project,
+  sourceFiles: readonly SourceFile[],
+): readonly string[] {
+  const consumers = new Set<string>();
+  for (let fileIndex = 0; fileIndex < sourceFiles.length; fileIndex += 1) {
+    const sourceFile = sourceFiles[fileIndex]!;
+    const references = moduleReferencesFromSource(sourceFile);
+    for (let referenceIndex = 0; referenceIndex < references.length; referenceIndex += 1) {
+      if (isCapabilityReference(project, references[referenceIndex]!)) {
+        consumers.add(normalizePath(relative(repositoryRoot, realpathSync(sourceFile.fileName))));
+      }
     }
-    for (let cursor = index + 1; cursor < tokens.length; cursor += 1) {
-      const current = tokens[cursor]!;
-      if (current.kind === SyntaxKind.SemicolonToken) break;
+  }
+  return [...consumers].sort();
+}
+
+function moduleReferencesFromSource(sourceFile: SourceFile): readonly ModuleReference[] {
+  const references: ModuleReference[] = [];
+  const visit = (node: Node): void => {
+    if (isImportDeclaration(node)) {
+      references.push(moduleReference(node.moduleSpecifier, sourceFile, "static import"));
+    } else if (isExportDeclaration(node) && node.moduleSpecifier !== undefined) {
+      references.push(moduleReference(node.moduleSpecifier, sourceFile, "export from"));
+    } else if (
+      isImportEqualsDeclaration(node) &&
+      isExternalModuleReference(node.moduleReference)
+    ) {
+      references.push(moduleReference(
+        node.moduleReference.expression,
+        sourceFile,
+        "import equals require",
+      ));
+    } else if (isImportTypeNode(node)) {
+      if (!isLiteralTypeNode(node.argument)) {
+        throw invalidModuleArgument(sourceFile, "import type");
+      }
+      references.push(moduleReference(node.argument.literal, sourceFile, "import type"));
+    } else if (isCallExpression(node) && isImportExpression(node.expression)) {
+      references.push(callModuleReference(node.arguments, sourceFile, "dynamic import"));
+    } else if (isCallExpression(node) && isCommonJsRequire(node.expression)) {
+      references.push(callModuleReference(node.arguments, sourceFile, "CommonJS require"));
+    }
+    node.forEachChild(visit);
+  };
+  visit(sourceFile);
+  return references;
+}
+
+function callModuleReference(
+  argumentsList: readonly Node[],
+  sourceFile: SourceFile,
+  syntax: string,
+): ModuleReference {
+  if (argumentsList.length !== 1) throw invalidModuleArgument(sourceFile, syntax);
+  return moduleReference(argumentsList[0]!, sourceFile, syntax);
+}
+
+function moduleReference(
+  node: Node,
+  sourceFile: SourceFile,
+  syntax: string,
+): ModuleReference {
+  if (!isStringLiteral(node) && !isNoSubstitutionTemplateLiteral(node)) {
+    throw invalidModuleArgument(sourceFile, syntax);
+  }
+  return Object.freeze({ literal: node, specifier: node.text });
+}
+
+function invalidModuleArgument(sourceFile: SourceFile, syntax: string): TypeError {
+  return new TypeError(
+    `${normalizePath(relative(repositoryRoot, sourceFile.fileName))}: ` +
+    `${syntax} must use exactly one string literal or no-substitution template`,
+  );
+}
+
+function isCommonJsRequire(node: Node): boolean {
+  if (isIdentifier(node)) return node.text === "require";
+  return isPropertyAccessExpression(node) &&
+    isIdentifier(node.expression) &&
+    node.expression.text === "module" &&
+    isIdentifier(node.name) &&
+    node.name.text === "require";
+}
+
+function isCapabilityReference(project: Project, reference: ModuleReference): boolean {
+  const resolved = resolvedModuleFiles(project, reference);
+  return resolved.includes(capabilityFile) || reference.specifier === capabilitySpecifier;
+}
+
+function resolvedModuleFiles(
+  project: Project,
+  reference: ModuleReference,
+): readonly string[] {
+  const files = new Set(directResolvedModuleFiles(project, reference));
+  const indexed = resolutionIndexes.get(projectKey(project))?.get(referenceKey(reference)) ?? [];
+  for (let fileIndex = 0; fileIndex < indexed.length; fileIndex += 1) {
+    files.add(indexed[fileIndex]!);
+  }
+  return [...files];
+}
+
+function directResolvedModuleFiles(
+  project: Project,
+  reference: ModuleReference,
+): readonly string[] {
+  const symbol = project.checker.getSymbolAtLocation(reference.literal);
+  if (symbol === undefined) return [];
+  const files = new Set<string>();
+  for (
+    let declarationIndex = 0;
+    declarationIndex < symbol.declarations.length;
+    declarationIndex += 1
+  ) {
+    const declaration = symbol.declarations[declarationIndex]!.resolve(project);
+    if (declaration === undefined) continue;
+    const realFile = tryRealpath(declaration.getSourceFile().fileName);
+    if (realFile !== undefined) files.add(realFile);
+  }
+  return [...files];
+}
+
+async function buildResolutionIndex(
+  project: Project,
+  sourceFiles: readonly SourceFile[],
+): Promise<ReadonlyMap<string, readonly string[]>> {
+  const projectRoot = dirname(project.configFileName);
+  const root = await mkdtemp(join(tmpdir(), "onepix-media-module-resolution-"));
+  const probeRoot = join(root, "sources");
+  const probes: Array<{
+    readonly path: string;
+    readonly references: readonly ModuleReference[];
+  }> = [];
+  let probeCompiler: OpenCompilerProject | undefined;
+
+  try {
+    await symlink(join(repositoryRoot, "node_modules"), join(root, "node_modules"), "dir");
+    for (let sourceIndex = 0; sourceIndex < sourceFiles.length; sourceIndex += 1) {
+      const sourceFile = sourceFiles[sourceIndex]!;
+      const unresolved = moduleReferencesFromSource(sourceFile).filter(
+        (reference) => directResolvedModuleFiles(project, reference).length === 0,
+      );
+      if (unresolved.length === 0) continue;
+      const sourceRelative = relative(projectRoot, sourceFile.fileName);
       if (
-        current.kind === SyntaxKind.FromKeyword &&
-        tokens[cursor + 1]?.kind === SyntaxKind.StringLiteral
+        sourceRelative === ".." ||
+        sourceRelative.startsWith(`..${sep}`) ||
+        isAbsolute(sourceRelative)
       ) {
-        imports.add(tokens[cursor + 1]!.value);
-        break;
+        throw new TypeError(
+          `Resolution probe source is outside its TypeScript project: ${sourceRelative}`,
+        );
+      }
+      const probePath = join(
+        probeRoot,
+        dirname(sourceRelative),
+        `${basename(sourceRelative)}.module-resolution-probe.ts`,
+      );
+      await mkdir(dirname(probePath), { recursive: true });
+      await writeFile(
+        probePath,
+        unresolved.map((reference) => `import ${JSON.stringify(reference.specifier)};`).join("\n"),
+        "utf8",
+      );
+      probes.push({ path: probePath, references: unresolved });
+    }
+
+    if (probes.length === 0) return new Map();
+    const configPath = join(root, "tsconfig.json");
+    await writeFile(configPath, JSON.stringify({
+      compilerOptions: {
+        noEmit: true,
+        rootDirs: [probeRoot, projectRoot],
+      },
+      extends: project.configFileName,
+      files: probes.map((probe) => probe.path),
+      include: [],
+    }), "utf8");
+    probeCompiler = openCompilerProject(configPath);
+    const index = new Map<string, readonly string[]>();
+    for (let probeIndex = 0; probeIndex < probes.length; probeIndex += 1) {
+      const probe = probes[probeIndex]!;
+      const sourceFile = probeCompiler.project.program.getSourceFile(probe.path);
+      if (sourceFile === undefined) {
+        throw new TypeError(`TypeScript resolution probe is missing: ${probe.path}`);
+      }
+      const imports = sourceFile.statements.filter(isImportDeclaration);
+      if (imports.length !== probe.references.length) {
+        throw new TypeError(`TypeScript resolution probe count mismatch: ${probe.path}`);
+      }
+      for (let importIndex = 0; importIndex < imports.length; importIndex += 1) {
+        const probeReference = moduleReference(
+          imports[importIndex]!.moduleSpecifier,
+          sourceFile,
+          "resolution probe import",
+        );
+        index.set(
+          referenceKey(probe.references[importIndex]!),
+          directResolvedModuleFiles(probeCompiler.project, probeReference),
+        );
       }
     }
-  }
-  return [...imports];
-}
-
-function scanTokens(source: string): readonly ScannedToken[] {
-  const scanner: Scanner = createScanner(true, undefined, source);
-  const tokens: ScannedToken[] = [];
-  const expressionEndTokens = new Set<SyntaxKind>([
-    SyntaxKind.CloseBraceToken,
-    SyntaxKind.CloseBracketToken,
-    SyntaxKind.CloseParenToken,
-    SyntaxKind.Identifier,
-    SyntaxKind.NumericLiteral,
-    SyntaxKind.StringLiteral,
-    SyntaxKind.ThisKeyword,
-  ]);
-  let previous: SyntaxKind | undefined;
-  for (;;) {
-    let kind = scanner.scan();
-    if (
-      (kind === SyntaxKind.SlashToken || kind === SyntaxKind.SlashEqualsToken) &&
-      (previous === undefined || !expressionEndTokens.has(previous))
-    ) {
-      kind = scanner.reScanSlashToken();
-    }
-    if (kind === SyntaxKind.EndOfFile) return tokens;
-    tokens.push({ kind, value: scanner.getTokenValue() });
-    previous = kind;
+    return index;
+  } finally {
+    closeCompilerProject(probeCompiler);
+    await rm(root, { force: true, recursive: true });
   }
 }
 
-function isMethodNamedImport(tokens: readonly ScannedToken[], openParen: number): boolean {
-  let depth = 0;
-  for (let index = openParen; index < tokens.length; index += 1) {
-    const kind = tokens[index]!.kind;
-    if (kind === SyntaxKind.OpenParenToken) depth += 1;
-    if (kind !== SyntaxKind.CloseParenToken) continue;
-    depth -= 1;
-    if (depth !== 0) continue;
-    const next = tokens[index + 1]?.kind;
-    return next === SyntaxKind.ColonToken || next === SyntaxKind.OpenBraceToken;
-  }
-  return false;
+function projectKey(project: Project): string {
+  return realpathSync(project.configFileName);
 }
 
-function isCapabilityImport(sourcePath: string, specifier: string): boolean {
-  if (specifier === capabilitySpecifier) return true;
-  if (!specifier.startsWith(".")) return false;
-  return stripModuleExtension(resolve(dirname(sourcePath), specifier)) === capabilityModule;
-}
-
-function stripModuleExtension(path: string): string {
-  return path.replace(/\.(?:js|mjs|cjs|ts|mts|cts)$/u, "");
+function referenceKey(reference: ModuleReference): string {
+  return [
+    realpathSync(reference.literal.getSourceFile().fileName),
+    reference.literal.getStart(),
+    reference.literal.getEnd(),
+  ].join(":");
 }
 
 function unauthorizedConsumers(consumers: readonly string[]): readonly string[] {
   return consumers.filter((path) => !allowedConsumers.includes(path));
+}
+
+function isWithin(path: string, root: string): boolean {
+  const child = relative(root, path);
+  return child !== "" && child !== ".." && !child.startsWith(`..${sep}`) && !isAbsolute(child);
+}
+
+function tryRealpath(path: string): string | undefined {
+  try {
+    return realpathSync(path);
+  } catch {
+    return undefined;
+  }
+}
+
+function normalizePath(path: string): string {
+  return path.split(sep).join("/");
+}
+
+function asModuleSpecifier(path: string): string {
+  const normalized = normalizePath(path);
+  return normalized.startsWith(".") ? normalized : `./${normalized}`;
 }
