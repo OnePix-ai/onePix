@@ -953,7 +953,7 @@ git commit -m "feat: bind standard speech to task leases"
 
 **Files:**
 - Modify: `apps/desktop/src/renderer/src/features/settings/ProviderSettings.tsx`
-- Modify: `apps/desktop/src/renderer/src/styles.css`
+- Modify: `apps/desktop/src/renderer/src/app.css`
 - Modify: `apps/desktop/test/provider-settings.test.tsx`
 - Modify: `apps/desktop/test/renderer-app.test.tsx`
 - Modify: `apps/desktop/test/fixtures/renderer-layout-electron-main.cjs`
@@ -964,7 +964,7 @@ git commit -m "feat: bind standard speech to task leases"
 - Produces: one inline Edge editor with enable, timeout, concurrency, test,
   save, and status controls.
 
-- [ ] **Step 1: Write failing component tests**
+- [x] **Step 1: Write failing component tests**
 
 Assert Edge displays a read-only `Microsoft Edge Speech` service value and
 does not render `origin`, `proxy_origin`, `result_origins`, `api_key`, access
@@ -974,7 +974,7 @@ provider row now has one explicit checkbox/toggle bound to `enabled`.
 Exercise disabled-to-enabled save, failed save, connection pending/success,
 concurrent row operations, and canonical committed profile replacement.
 
-- [ ] **Step 2: Run component tests and confirm RED**
+- [x] **Step 2: Run component tests and confirm RED**
 
 ```bash
 pnpm vitest run apps/desktop/test/provider-settings.test.tsx apps/desktop/test/renderer-app.test.tsx
@@ -983,7 +983,7 @@ pnpm vitest run apps/desktop/test/provider-settings.test.tsx apps/desktop/test/r
 Expected: FAIL because Edge is treated as generic HTTPS and no enabled control
 is rendered.
 
-- [ ] **Step 3: Implement Edge-specific compact editing**
+- [x] **Step 3: Implement Edge-specific compact editing**
 
 Add `isEdgeSpeech(profile)`. Make validation, credential handling, test-button
 availability, and draft creation treat Edge like a closed credential-free
@@ -1006,14 +1006,14 @@ Render the enabled control as the existing compact checkbox/toggle style:
 Do not add a modal, wizard, nested card, separate Speech page, or explanatory
 feature copy.
 
-- [ ] **Step 4: Add layout constraints and E2E assertions**
+- [x] **Step 4: Add layout constraints and E2E assertions**
 
 Use existing spacing, <=8px radii, stable action dimensions, wrapping labels,
 and a constrained read-only service value. In Playwright, expand Edge, enable,
 save, test, collapse, and verify no overlap at desktop and narrow viewport.
 Network calls remain fixture-controlled.
 
-- [ ] **Step 5: Run component, E2E, build, and typecheck**
+- [x] **Step 5: Run component, E2E, build, and typecheck**
 
 ```bash
 pnpm vitest run apps/desktop/test/provider-settings.test.tsx apps/desktop/test/renderer-app.test.tsx
@@ -1024,10 +1024,10 @@ pnpm --filter @onepix/desktop build
 
 Expected: PASS with no console or page errors.
 
-- [ ] **Step 6: Commit the settings flow**
+- [x] **Step 6: Commit the settings flow**
 
 ```bash
-git add apps/desktop/src/renderer/src/features/settings/ProviderSettings.tsx apps/desktop/src/renderer/src/styles.css apps/desktop/test/provider-settings.test.tsx apps/desktop/test/renderer-app.test.tsx apps/desktop/test/fixtures/renderer-layout-electron-main.cjs tests/e2e/provider-settings.electron.spec.ts
+git add apps/desktop/src/renderer/src/features/settings/ProviderSettings.tsx apps/desktop/src/renderer/src/app.css apps/desktop/test/provider-settings.test.tsx apps/desktop/test/renderer-app.test.tsx apps/desktop/test/fixtures/renderer-layout-electron-main.cjs tests/e2e/provider-settings.electron.spec.ts
 git commit -m "feat: add compact edge speech settings"
 ```
 

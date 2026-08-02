@@ -191,6 +191,33 @@ let providerProfiles = [{
   profile_id: "provider_profile_01j00000000000000000000006",
   provider_id: "kling",
   result_origins: ["https://cdn.klingai.com"],
+}, {
+  adapter: { id: "edge-speech", version: "1.0.0" },
+  connection_mode: "remote-safe",
+  credential_kind: "none",
+  credential_configured: false,
+  display_name: "Edge Speech",
+  enabled: false,
+  endpoint: {
+    kind: "edge-speech",
+    origin: "https://speech.platform.bing.com",
+    proxy: null,
+  },
+  limits: { ...providerLimits, concurrency: 1 },
+  models: [{
+    adapter: { id: "edge-speech", version: "1.0.0" },
+    capabilities: ["speech"],
+    input_modalities: ["text"],
+    model_id: "edge-tts",
+    output_modalities: ["audio"],
+    parameter_schema: {},
+    provider_id: "edge-speech",
+    verified: true,
+    version: "1.0.0",
+  }],
+  profile_id: "provider_profile_01j00000000000000000000007",
+  provider_id: "edge-speech",
+  result_origins: [],
 }];
 const webPreferences = Object.freeze({
   backgroundThrottling: false,

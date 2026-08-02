@@ -82,14 +82,22 @@ function isComfyUi(profile: RendererProviderProfile): boolean {
     "comfyui@1.0.0" && profile.endpoint.kind === "comfyui-local";
 }
 
+function isEdgeSpeech(profile: RendererProviderProfile): boolean {
+  return `${profile.adapter.id}@${profile.adapter.version}` ===
+      "edge-speech@1.0.0" &&
+    profile.provider_id === "edge-speech" &&
+    profile.endpoint.kind === "edge-speech";
+}
+
 function isKling(profile: RendererProviderProfile): boolean {
   return profile.credential_kind === "kling-access-secret";
 }
 
 function isDirectProvider(profile: RendererProviderProfile): boolean {
-  return !isOpenAi(profile) && profile.models.some((model) =>
-    !model.capabilities.includes("workflow")
-  );
+  return !isOpenAi(profile) && !isEdgeSpeech(profile) &&
+    profile.models.some((model) =>
+      !model.capabilities.includes("workflow")
+    );
 }
 
 function isRemoteSafe(profile: RendererProviderProfile): boolean {
@@ -156,12 +164,14 @@ function validationError(
   accessKey: string,
   secret: string,
 ): string | undefined {
-  if (isComfyUi(profile)) {
-    if (!exactComfyUiOrigin(editable.origin)) {
-      return "Enter an exact loopback ComfyUI URL.";
+  if (!isEdgeSpeech(profile)) {
+    if (isComfyUi(profile)) {
+      if (!exactComfyUiOrigin(editable.origin)) {
+        return "Enter an exact loopback ComfyUI URL.";
+      }
+    } else if (!exactHttpsOrigin(editable.origin)) {
+      return "Enter an exact HTTPS origin.";
     }
-  } else if (!exactHttpsOrigin(editable.origin)) {
-    return "Enter an exact HTTPS origin.";
   }
   if (
     isOpenAi(profile) &&
@@ -177,6 +187,7 @@ function validationError(
   }
   if (
     !isComfyUi(profile) &&
+    !isEdgeSpeech(profile) &&
     editable.proxyOrigin.length > 0 &&
     !exactHttpsOrigin(editable.proxyOrigin)
   ) {
@@ -184,6 +195,7 @@ function validationError(
   }
   if (
     !isComfyUi(profile) &&
+    !isEdgeSpeech(profile) &&
     parsedResultOrigins(editable.resultOrigins) === undefined
   ) {
     return "Enter up to 8 exact HTTPS result origins.";
@@ -197,6 +209,7 @@ function validationError(
   }
   if (
     !isComfyUi(profile) &&
+    !isEdgeSpeech(profile) &&
     !isKling(profile) &&
     !credentialConfigured &&
     secret.length === 0
@@ -238,7 +251,9 @@ function providerDraft(
       },
       ...profile.models.slice(1),
     ],
-    endpoint: isComfyUi(profile)
+    endpoint: profile.endpoint.kind === "edge-speech"
+      ? profile.endpoint
+      : isComfyUi(profile)
       ? {
           kind: "comfyui-local",
           origin: editable.origin,
@@ -254,7 +269,7 @@ function providerDraft(
         },
     profile_id: profile.profile_id,
     provider_id: profile.provider_id,
-    result_origins: isComfyUi(profile)
+    result_origins: isComfyUi(profile) || isEdgeSpeech(profile)
       ? []
       : parsedResultOrigins(editable.resultOrigins)!,
   };
@@ -286,7 +301,7 @@ function credentialForSave(
   accessKey: string,
   secret: string,
 ): ProviderCredentialInput | undefined {
-  if (isComfyUi(profile)) return undefined;
+  if (isComfyUi(profile) || isEdgeSpeech(profile)) return undefined;
   if (isKling(profile)) {
     return accessKey.length === 0 || secret.length === 0
       ? undefined
@@ -323,6 +338,7 @@ function ProviderEditor({
   const mounted = useRef(false);
   const ownedOperationTokens = useRef(new Set<number>());
   const credentialEditRevision = useRef(0);
+  const editableRevision = useRef(0);
 
   useEffect(() => {
     mounted.current = true;
@@ -348,6 +364,7 @@ function ProviderEditor({
   const updateEditable = (
     update: (current: EditableProvider) => EditableProvider,
   ): void => {
+    editableRevision.current += 1;
     const next = update(editableRef.current);
     editableRef.current = next;
     setEditable(next);
@@ -371,6 +388,7 @@ function ProviderEditor({
     const capturedAccessKey = accessKey;
     const capturedSecret = secret;
     const capturedCredentialRevision = credentialEditRevision.current;
+    const capturedEditableRevision = editableRevision.current;
     const error = validationError(
       profile,
       capturedEditable,
@@ -383,15 +401,10 @@ function ProviderEditor({
       return;
     }
 
-    const canEnable = !isRunningHub(profile) ||
-      enabled ||
-      (availability !== undefined &&
-        availability.mapping_required === 0 &&
-        availability.ready > 0);
     const capturedDraft = providerDraft(
       profile,
       capturedEditable,
-      canEnable,
+      enabled,
     );
     const token = startAction("save", "Saving provider");
     if (token === undefined) return;
@@ -418,6 +431,11 @@ function ProviderEditor({
         committedProfile.profile_id === profile.profile_id &&
         isOperationCurrent(profile.profile_id, token)
       ) {
+        if (editableRevision.current === capturedEditableRevision) {
+          const canonicalEditable = editableProvider(committedProfile);
+          editableRef.current = canonicalEditable;
+          setEditable(canonicalEditable);
+        }
         setCredentialConfigured(committedProfile.credential_configured);
         setEnabled(committedProfile.enabled);
         setStatus({ kind: "success", message: "Provider saved" });
@@ -435,7 +453,9 @@ function ProviderEditor({
     if (
       operation !== undefined ||
       !enabled ||
-      (!isComfyUi(profile) && !credentialConfigured)
+      (!isComfyUi(profile) &&
+        !isEdgeSpeech(profile) &&
+        !credentialConfigured)
     ) {
       return;
     }
@@ -516,20 +536,43 @@ function ProviderEditor({
       }}
     >
       <div className="provider-editor__fields">
-        <label className="field-label provider-origin-label">
-          <span>{isComfyUi(profile) ? "ComfyUI URL" : "Base URL"}</span>
+        {isEdgeSpeech(profile) ? (
+          <label className="field-label provider-service-label">
+            <span>Service</span>
+            <input
+              className="provider-service-control"
+              name="service"
+              readOnly
+              type="text"
+              value="Microsoft Edge Speech"
+            />
+          </label>
+        ) : (
+          <label className="field-label provider-origin-label">
+            <span>{isComfyUi(profile) ? "ComfyUI URL" : "Base URL"}</span>
+            <input
+              autoComplete="url"
+              name="origin"
+              onChange={(event) => {
+                updateEditable((current) => ({
+                  ...current,
+                  origin: event.target.value,
+                }));
+              }}
+              type="url"
+              value={editable.origin}
+            />
+          </label>
+        )}
+        <label className="provider-checkbox provider-enabled-control">
           <input
-            autoComplete="url"
-            name="origin"
-            onChange={(event) => {
-              updateEditable((current) => ({
-                ...current,
-                origin: event.target.value,
-              }));
-            }}
-            type="url"
-            value={editable.origin}
+            checked={enabled}
+            disabled={busy}
+            name="enabled"
+            onChange={(event) => setEnabled(event.currentTarget.checked)}
+            type="checkbox"
           />
+          <span>Enabled</span>
         </label>
         {isComfyUi(profile) ? (
           <label className="field-label">
@@ -629,7 +672,7 @@ function ProviderEditor({
             value={editable.concurrency}
           />
         </label>
-        {!isComfyUi(profile) ? (
+        {!isComfyUi(profile) && !isEdgeSpeech(profile) ? (
           <>
             <label className="field-label">
               <span>Proxy URL (optional)</span>
@@ -760,7 +803,11 @@ function ProviderEditor({
           aria-label={`${isRemoteSafe(profile) ? "Test" : "Validate"} ${profile.display_name}`}
           className="secondary-button provider-test-button"
           disabled={
-            busy || !enabled || (!isComfyUi(profile) && !credentialConfigured)
+            busy ||
+            !enabled ||
+            (!isComfyUi(profile) &&
+              !isEdgeSpeech(profile) &&
+              !credentialConfigured)
           }
           onClick={() => void testProvider()}
           title={isRemoteSafe(profile) ? "Test connection" : "Validate configuration"}

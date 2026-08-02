@@ -101,6 +101,7 @@ async function assertProviderLayout(
     const measuredControls = [
       ...document.querySelectorAll<HTMLElement>(
         ".provider-row__trigger, .provider-actions button, " +
+          ".provider-checkbox, " +
           ".provider-editor .field-label > input, " +
           ".provider-editor .field-label > select, " +
           ".provider-editor .field-label > textarea, " +
@@ -243,7 +244,7 @@ test("keeps all provider kinds in one safe inline settings flow", async ({}, tes
       providerUpserts: 0,
       workflowRefreshes: 0,
     });
-    expect(initialDiagnostics.profiles).toHaveLength(7);
+    expect(initialDiagnostics.profiles).toHaveLength(8);
     expect(initialDiagnostics.profiles).toEqual(expect.arrayContaining([
       expect.objectContaining({
         adapter: { id: "comfyui", version: "1.0.0" },
@@ -273,12 +274,23 @@ test("keeps all provider kinds in one safe inline settings flow", async ({}, tes
         adapter: { id: "kling-video", version: "1.0.0" },
         credential_kind: "kling-access-secret",
       }),
+      expect.objectContaining({
+        adapter: { id: "edge-speech", version: "1.0.0" },
+        credential_kind: "none",
+        enabled: false,
+        endpoint: {
+          kind: "edge-speech",
+          origin: "https://speech.platform.bing.com",
+          proxy: null,
+        },
+      }),
     ]));
     await page.getByRole("button", { name: "OpenAI-compatible Text" }).click();
     await assertProviderLayout(page, 38, { actionCount: 2, modelControl: true });
 
     await page.getByLabel("Model ID").fill(longProviderModelId);
     await page.getByLabel("API key").fill(secret);
+    await page.getByRole("checkbox", { name: "Enabled" }).check();
     await page.getByRole("button", { name: "Save Provider" }).click();
     await expect(page.locator("[data-provider-status]")).toHaveText("Provider saved");
     await expect(page.getByLabel("API key")).toHaveValue("");
@@ -319,6 +331,7 @@ test("keeps all provider kinds in one safe inline settings flow", async ({}, tes
     await expect(page.locator("[data-provider-availability]")).toHaveText(
       "21 ready, 0 mapping required, 0 unsupported",
     );
+    await page.getByRole("checkbox", { name: "Enabled" }).check();
     await page.getByRole("button", { name: "Save Provider" }).click();
     await expect(page.locator("[data-provider-status]")).toHaveText("Provider saved");
     await expect(page.getByRole("button", {
@@ -350,6 +363,7 @@ test("keeps all provider kinds in one safe inline settings flow", async ({}, tes
     await expect(page.getByRole("button", { name: "Refresh workflows" })).toHaveCount(0);
     await expect(page.getByText("Local workflows are ready.")).toBeVisible();
     await page.getByLabel("Progress mode").selectOption("websocket");
+    await page.getByRole("checkbox", { name: "Enabled" }).check();
     await page.getByRole("button", { name: "Save Provider" }).click();
     await expect(page.locator("[data-provider-status]")).toHaveText("Provider saved");
     await page.getByRole("button", { name: "Test Local ComfyUI" }).click();
@@ -360,6 +374,32 @@ test("keeps all provider kinds in one safe inline settings flow", async ({}, tes
     await expect(page.locator("[data-provider-status]")).toHaveText(
       "Connection test failed.",
     );
+
+    const edgeRow = page.getByRole("button", {
+      exact: true,
+      name: "Edge Speech",
+    });
+    await edgeRow.click();
+    await assertProviderLayout(page, 38, { actionCount: 2, modelControl: false });
+    await expect(page.getByLabel("Service")).toHaveValue("Microsoft Edge Speech");
+    await expect(page.getByLabel("Service")).toHaveAttribute("readonly", "");
+    await expect(page.getByRole("checkbox", { name: "Enabled" })).not.toBeChecked();
+    await expect(page.getByLabel("Base URL")).toHaveCount(0);
+    await expect(page.getByLabel("Proxy URL (optional)")).toHaveCount(0);
+    await expect(page.getByLabel("Result origins")).toHaveCount(0);
+    await expect(page.getByLabel("API key")).toHaveCount(0);
+    await expect(page.getByLabel("Access Key")).toHaveCount(0);
+    await expect(page.getByLabel("Secret Key")).toHaveCount(0);
+    await expect(page.getByRole("button", { name: "Refresh workflows" })).toHaveCount(0);
+    await page.getByRole("checkbox", { name: "Enabled" }).check();
+    await page.getByRole("button", { name: "Save Provider" }).click();
+    await expect(page.locator("[data-provider-status]")).toHaveText("Provider saved");
+    await page.getByRole("button", { name: "Test Edge Speech" }).click();
+    await expect(page.locator("[data-provider-status]")).toHaveText(
+      "Connection successful",
+    );
+    await edgeRow.click();
+    await expect(page.locator("[data-provider-editor]")).toHaveCount(0);
 
     await runningHubRow.click();
     await expect(page.getByLabel("Base URL")).toHaveValue(
@@ -388,6 +428,7 @@ test("keeps all provider kinds in one safe inline settings flow", async ({}, tes
     await page.getByRole("button", { name: "OpenAI Image" }).click();
     await expect(page.getByText("gpt-image-2")).toBeVisible();
     await page.getByLabel("API key").fill(secret);
+    await page.getByRole("checkbox", { name: "Enabled" }).check();
     await page.getByRole("button", { name: "Save Provider" }).click();
     await expect(page.getByLabel("API key")).toHaveValue("");
     await page.getByRole("button", { name: "Test OpenAI Image" }).click();
@@ -399,6 +440,7 @@ test("keeps all provider kinds in one safe inline settings flow", async ({}, tes
     await expect(page.getByText("kling-v3")).toBeVisible();
     await page.getByLabel("Access Key").fill(klingAccessKey);
     await page.getByLabel("Secret Key").fill(klingSecretKey);
+    await page.getByRole("checkbox", { name: "Enabled" }).check();
     await page.getByRole("button", { name: "Save Provider" }).click();
     await expect(page.getByLabel("Access Key")).toHaveValue("");
     await expect(page.getByLabel("Secret Key")).toHaveValue("");
@@ -418,8 +460,8 @@ test("keeps all provider kinds in one safe inline settings flow", async ({}, tes
     expect(JSON.stringify(mainDiagnostics)).not.toContain(secret);
     expect(mainDiagnostics).toMatchObject({
       credentialWrites: 4,
-      providerTests: 7,
-      providerUpserts: 6,
+      providerTests: 8,
+      providerUpserts: 7,
       workflowRefreshes: 1,
     });
 
@@ -448,8 +490,8 @@ test("keeps all provider kinds in one safe inline settings flow", async ({}, tes
     expect(JSON.stringify(reloadedDiagnostics)).not.toContain(secret);
     expect(reloadedDiagnostics).toMatchObject({
       credentialWrites: 4,
-      providerTests: 8,
-      providerUpserts: 6,
+      providerTests: 9,
+      providerUpserts: 7,
       workflowRefreshes: 1,
     });
 
@@ -458,7 +500,10 @@ test("keeps all provider kinds in one safe inline settings flow", async ({}, tes
     await expect(page.locator("[data-provider-availability]")).toHaveText(
       "21 ready, 0 mapping required, 0 unsupported",
     );
-    await page.getByRole("button", { name: "Kling Video" }).click();
+    await page.getByRole("button", {
+      exact: true,
+      name: "Edge Speech",
+    }).click();
     await page.locator("[data-provider-editor]").scrollIntoViewIfNeeded();
     await assertProviderLayout(page, 38, { actionCount: 2, modelControl: false });
     const desktopScreenshot = testInfo.outputPath("provider-settings-1280x800.png");

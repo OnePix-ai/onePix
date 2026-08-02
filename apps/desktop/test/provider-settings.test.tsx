@@ -13,6 +13,19 @@ type RendererProviderProfile =
 
 const PROFILE_ID = "provider_profile_01j00000000000000000000000";
 
+interface Deferred<Value> {
+  promise: Promise<Value>;
+  resolve(value: Value): void;
+}
+
+function deferred<Value>(): Deferred<Value> {
+  let resolve!: (value: Value) => void;
+  const promise = new Promise<Value>((resolvePromise) => {
+    resolve = resolvePromise;
+  });
+  return { promise, resolve };
+}
+
 function profile(
   overrides: Partial<RendererProviderProfile> &
     Pick<RendererProviderProfile, "display_name" | "profile_id" | "provider_id">,
@@ -54,6 +67,32 @@ function profile(
     ...overrides,
   };
 }
+
+const EDGE_PROFILE = profile({
+  adapter: { id: "edge-speech", version: "1.0.0" },
+  connection_mode: "remote-safe",
+  credential_kind: "none",
+  display_name: "Edge Speech",
+  endpoint: {
+    kind: "edge-speech",
+    origin: "https://speech.platform.bing.com",
+    proxy: null,
+  },
+  models: [{
+    adapter: { id: "edge-speech", version: "1.0.0" },
+    capabilities: ["speech"],
+    input_modalities: ["text"],
+    model_id: "edge-tts",
+    output_modalities: ["audio"],
+    parameter_schema: {},
+    provider_id: "edge-speech",
+    verified: true,
+    version: "1.0.0",
+  }],
+  profile_id: `${PROFILE_ID.slice(0, -1)}7`,
+  provider_id: "edge-speech",
+  result_origins: [],
+});
 
 const PROFILES: RendererProviderProfile[] = [
   profile({
@@ -132,6 +171,7 @@ const PROFILES: RendererProviderProfile[] = [
     provider_id: "kling",
     result_origins: ["https://cdn.klingai.com"],
   }),
+  EDGE_PROFILE,
 ];
 
 function harness(profiles: RendererProviderProfile[] = PROFILES): {
@@ -217,7 +257,7 @@ function harness(profiles: RendererProviderProfile[] = PROFILES): {
 afterEach(cleanup);
 
 describe("ProviderSettings direct media profiles", () => {
-  it("lists seven starters and shows fixed direct models in one inline editor", async () => {
+  it("lists eight starters and shows fixed direct models in one inline editor", async () => {
     const fixture = harness();
     render(<ProviderSettings api={fixture.api} onWorkflowCatalogChanged={vi.fn()} />);
 
@@ -297,6 +337,128 @@ describe("ProviderSettings direct media profiles", () => {
     await waitFor(() => {
       expect(screen.getByLabelText("Access Key")).toHaveProperty("value", "");
       expect(screen.getByLabelText("Secret Key")).toHaveProperty("value", "");
+    });
+  });
+
+  it("renders Edge as one closed credential-free editor with an explicit enabled control", async () => {
+    const fixture = harness();
+    render(<ProviderSettings api={fixture.api} onWorkflowCatalogChanged={vi.fn()} />);
+
+    for (const candidate of PROFILES) {
+      await userEvent.click(await screen.findByRole("button", {
+        name: candidate.display_name,
+      }));
+      expect(screen.getByRole("checkbox", { name: "Enabled" })).toHaveProperty(
+        "checked",
+        candidate.enabled,
+      );
+    }
+
+    expect(screen.getByLabelText("Service")).toHaveProperty(
+      "value",
+      "Microsoft Edge Speech",
+    );
+    expect(screen.getByLabelText("Service")).toHaveProperty("readOnly", true);
+    expect(screen.getByLabelText("Timeout (ms)")).toBeDefined();
+    expect(screen.getByLabelText("Concurrency")).toBeDefined();
+    expect(screen.queryByLabelText("Base URL")).toBeNull();
+    expect(screen.queryByLabelText("ComfyUI URL")).toBeNull();
+    expect(screen.queryByLabelText("Proxy URL (optional)")).toBeNull();
+    expect(screen.queryByLabelText("Result origins")).toBeNull();
+    expect(screen.queryByLabelText("API key")).toBeNull();
+    expect(screen.queryByLabelText("Access Key")).toBeNull();
+    expect(screen.queryByLabelText("Secret Key")).toBeNull();
+    expect(screen.queryByRole("button", { name: "Refresh workflows" })).toBeNull();
+    expect(document.querySelector("dialog")).toBeNull();
+    expect(document.querySelector("[data-provider-editor] details")).toBeNull();
+  });
+
+  it("enables, saves, tests, and adopts the canonical Edge profile without credentials", async () => {
+    const fixture = harness([EDGE_PROFILE]);
+    const testResult = deferred<Awaited<ReturnType<OnePixApi["providers"]["test"]>>>();
+    const canonical: RendererProviderProfile = {
+      ...EDGE_PROFILE,
+      enabled: true,
+      limits: {
+        ...EDGE_PROFILE.limits,
+        concurrency: 4,
+        total_timeout_ms: 75_000,
+      },
+    };
+    fixture.upsert.mockResolvedValueOnce(canonical);
+    fixture.test.mockReturnValueOnce(testResult.promise);
+    render(<ProviderSettings api={fixture.api} onWorkflowCatalogChanged={vi.fn()} />);
+
+    await userEvent.click(await screen.findByRole("button", { name: "Edge Speech" }));
+    await userEvent.click(screen.getByRole("checkbox", { name: "Enabled" }));
+    await userEvent.clear(screen.getByLabelText("Timeout (ms)"));
+    await userEvent.type(screen.getByLabelText("Timeout (ms)"), "70000");
+    await userEvent.clear(screen.getByLabelText("Concurrency"));
+    await userEvent.type(screen.getByLabelText("Concurrency"), "3");
+    await userEvent.click(screen.getByRole("button", { name: "Save Provider" }));
+
+    await screen.findByText("Provider saved");
+    expect(fixture.setCredential).not.toHaveBeenCalled();
+    expect(fixture.upsert).toHaveBeenCalledWith(expect.objectContaining({
+      enabled: true,
+      endpoint: {
+        kind: "edge-speech",
+        origin: "https://speech.platform.bing.com",
+        proxy: null,
+      },
+      result_origins: [],
+    }));
+    expect(screen.getByLabelText("Timeout (ms)")).toHaveProperty(
+      "value",
+      "75000",
+    );
+    expect(screen.getByLabelText("Concurrency")).toHaveProperty("value", "4");
+
+    const testButton = screen.getByRole("button", { name: "Test Edge Speech" });
+    await userEvent.click(testButton);
+    expect(testButton).toHaveProperty("disabled", true);
+    expect(screen.getByText("Testing connection")).toBeDefined();
+    testResult.resolve({
+      mode: "remote-safe",
+      model_id: "edge-tts",
+      provider_id: "edge-speech",
+    });
+    await screen.findByText("Connection successful");
+  });
+
+  it("keeps Edge test pending while another row saves and reports a safe save failure", async () => {
+    const enabledEdge = { ...EDGE_PROFILE, enabled: true };
+    const configuredText = { ...PROFILES[0]!, credential_configured: true, enabled: true };
+    const fixture = harness([enabledEdge, configuredText]);
+    const testResult = deferred<Awaited<ReturnType<OnePixApi["providers"]["test"]>>>();
+    fixture.test.mockReturnValueOnce(testResult.promise);
+    fixture.upsert.mockRejectedValueOnce(
+      new Error("/private/provider.json Authorization: Bearer secret"),
+    );
+    render(<ProviderSettings api={fixture.api} onWorkflowCatalogChanged={vi.fn()} />);
+
+    await userEvent.click(await screen.findByRole("button", { name: "Edge Speech" }));
+    await userEvent.click(screen.getByRole("button", { name: "Test Edge Speech" }));
+    await userEvent.click(screen.getByRole("button", {
+      name: "OpenAI-compatible Text",
+    }));
+    await userEvent.click(screen.getByRole("button", { name: "Save Provider" }));
+
+    await screen.findByText("Provider could not be saved.");
+    expect(fixture.test).toHaveBeenCalledTimes(1);
+    expect(fixture.upsert).toHaveBeenCalledTimes(1);
+    expect(document.body.textContent).not.toMatch(/private|Authorization|secret/u);
+
+    await userEvent.click(screen.getByRole("button", { name: "Edge Speech" }));
+    expect(screen.getByText("Testing connection")).toBeDefined();
+    testResult.resolve({
+      mode: "remote-safe",
+      model_id: "edge-tts",
+      provider_id: "edge-speech",
+    });
+    await waitFor(() => {
+      expect(screen.getByRole("button", { name: "Test Edge Speech" }))
+        .toHaveProperty("disabled", false);
     });
   });
 });

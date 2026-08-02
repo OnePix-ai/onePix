@@ -199,6 +199,33 @@ const COMFYUI_PROFILE: RendererProviderProfile = {
   provider_id: "comfyui",
   result_origins: [],
 };
+const EDGE_PROFILE: RendererProviderProfile = {
+  ...PROVIDER_PROFILE,
+  adapter: { id: "edge-speech", version: "1.0.0" },
+  connection_mode: "remote-safe",
+  credential_kind: "none",
+  credential_configured: false,
+  display_name: "Edge Speech",
+  endpoint: {
+    kind: "edge-speech",
+    origin: "https://speech.platform.bing.com",
+    proxy: null,
+  },
+  models: [{
+    ...PROVIDER_PROFILE.models[0]!,
+    adapter: { id: "edge-speech", version: "1.0.0" },
+    capabilities: ["speech"],
+    input_modalities: ["text"],
+    model_id: "edge-tts",
+    output_modalities: ["audio"],
+    provider_id: "edge-speech",
+    verified: true,
+    version: "1.0.0",
+  }],
+  profile_id: "provider_profile_01j00000000000000000000004",
+  provider_id: "edge-speech",
+  result_origins: [],
+};
 const LONG_MODEL_ID = `model_${"x".repeat(120)}`;
 const SPEECH_WORKFLOW = {
   availability: "ready" as const,
@@ -1179,6 +1206,7 @@ describe("Standard Quick Create", () => {
       "https://proxy.example",
     );
     await userEvent.type(screen.getByLabelText("API key"), "provider-secret");
+    await userEvent.click(screen.getByRole("checkbox", { name: "Enabled" }));
     await userEvent.click(screen.getByRole("button", { name: "Save Provider" }));
 
     await screen.findByText("Provider saved");
@@ -1348,6 +1376,7 @@ describe("Standard Quick Create", () => {
       COMFYUI_PROFILE,
       RUNNINGHUB_PROFILE,
       CONFIGURED_PROVIDER_PROFILE,
+      EDGE_PROFILE,
     ]);
     const workbench = renderWorkbench(harness);
 
@@ -1402,6 +1431,24 @@ describe("Standard Quick Create", () => {
     expect(screen.getByRole("checkbox", { name: "JSON response support" }))
       .toBeDefined();
     expect(screen.queryByRole("button", { name: "Refresh workflows" })).toBeNull();
+
+    await userEvent.click(screen.getByRole("button", { name: "Edge Speech" }));
+    expect(screen.getByLabelText("Service")).toHaveProperty(
+      "value",
+      "Microsoft Edge Speech",
+    );
+    expect(screen.getByLabelText("Service")).toHaveProperty("readOnly", true);
+    expect(screen.getByRole("checkbox", { name: "Enabled" })).toHaveProperty(
+      "checked",
+      false,
+    );
+    expect(screen.queryByLabelText("Base URL")).toBeNull();
+    expect(screen.queryByLabelText("Proxy URL (optional)")).toBeNull();
+    expect(screen.queryByLabelText("Result origins")).toBeNull();
+    expect(screen.queryByLabelText("API key")).toBeNull();
+    expect(screen.queryByRole("button", { name: "Refresh workflows" })).toBeNull();
+    expect(screen.getByRole("button", { name: "Test Edge Speech" }))
+      .toHaveProperty("disabled", true);
     workbench.unmount();
   });
 
@@ -1565,6 +1612,7 @@ describe("Standard Quick Create", () => {
       name: "Refresh workflows",
     }));
     await screen.findByText("Workflows refreshed");
+    await userEvent.click(screen.getByRole("checkbox", { name: "Enabled" }));
     await userEvent.click(screen.getByRole("button", { name: "Save Provider" }));
     expect(harness.providerUpsert.mock.calls[1]![0]).toMatchObject({
       enabled: true,
@@ -1689,6 +1737,7 @@ describe("Standard Quick Create", () => {
       screen.getByRole("combobox", { name: "Progress mode" }),
       "http",
     );
+    await userEvent.click(screen.getByRole("checkbox", { name: "Enabled" }));
     await userEvent.click(save);
     await screen.findByText("Provider saved");
     expect(harness.providerSetCredential).not.toHaveBeenCalled();
@@ -1717,6 +1766,7 @@ describe("Standard Quick Create", () => {
 
     const orderedControls = [
       screen.getByLabelText("Base URL"),
+      screen.getByRole("checkbox", { name: "Enabled" }),
       screen.getByLabelText("Model ID"),
       screen.getByRole("checkbox", { name: "JSON response support" }),
       screen.getByLabelText("Timeout (ms)"),
@@ -1745,6 +1795,7 @@ describe("Standard Quick Create", () => {
 
     const orderedControls = [
       screen.getByLabelText("Base URL"),
+      screen.getByRole("checkbox", { name: "Enabled" }),
       screen.getByLabelText("Timeout (ms)"),
       screen.getByLabelText("Concurrency"),
       screen.getByLabelText("Proxy URL (optional)"),

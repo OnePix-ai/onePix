@@ -722,6 +722,20 @@ h3 {
   overflow-wrap: anywhere;
 }
 
+.provider-enabled-control {
+  align-self: end;
+}
+
+.provider-service-control[readonly] {
+  background: #f4f6f7;
+  color: #39464c;
+  cursor: default;
+  font-weight: 650;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
 .provider-availability {
   font-size: 12px;
   font-weight: 650;
