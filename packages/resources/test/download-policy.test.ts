@@ -188,6 +188,39 @@ describe("generic download target classification", () => {
       ),
     ).toThrow("Download target denied");
   });
+
+  it("keeps redirect APIs same-origin even when callers pass runtime extras", () => {
+    const policy = new GenericDownloadPolicy();
+    const initial = policy.review(
+      "https://media.example.test/start",
+      ["93.184.216.34"],
+    );
+    const canonicalizeRedirect = policy.canonicalizeRedirect as (...args: unknown[]) => unknown;
+    const reviewRedirect = policy.reviewRedirect as (...args: unknown[]) => unknown;
+
+    expect(() => canonicalizeRedirect.call(policy,
+      initial,
+      initial,
+      "https://cdn.example.test/final",
+      () => true,
+    )).toThrow("Download target denied");
+    expect(() => reviewRedirect.call(policy,
+      initial,
+      "https://cdn.example.test/final",
+      ["93.184.216.34"],
+      () => true,
+    )).toThrow("Download target denied");
+    expectTypeOf<Parameters<GenericDownloadPolicy["canonicalizeRedirect"]>>().toEqualTypeOf<[
+      initial: ReturnType<GenericDownloadPolicy["review"]>,
+      current: ReturnType<GenericDownloadPolicy["review"]>,
+      location: string,
+    ]>();
+    expectTypeOf<Parameters<GenericDownloadPolicy["reviewRedirect"]>>().toEqualTypeOf<[
+      initial: ReturnType<GenericDownloadPolicy["review"]>,
+      source: string,
+      addresses: readonly string[],
+    ]>();
+  });
 });
 
 describe("RunningHub reviewed output origin policy", () => {
@@ -374,6 +407,61 @@ describe("direct media output origin policies", () => {
     expect(policy.acceptsConnectedAddress(reviewed, "93.184.216.34")).toBe(false);
     expect(() => policy.reviewRedirect(initial, redirect.normalizedUrl, ["10.0.0.1"]))
       .toThrow("Download target denied");
+  });
+
+  it("revalidates the current reviewed target on every managed redirect hop", () => {
+    const policy = directMediaPolicy("dashscope-managed");
+    const initial = policy.review(
+      "https://api.example.test/start.png",
+      ["93.184.216.34"],
+    );
+    const unrelatedPolicy = new GenericDownloadPolicy();
+    const unauthorizedCurrent = unrelatedPolicy.review(
+      "https://unreviewed.example/current.png",
+      ["93.184.216.35"],
+    );
+
+    expect(() => policy.canonicalizeRedirect(
+      initial,
+      unauthorizedCurrent,
+      "https://result-02.oss-cn-beijing.aliyuncs.com/final.png",
+    )).toThrow("Download target denied");
+  });
+
+  it("accepts migrated v3 endpoint-origin overlap and deduplicates authorization", async () => {
+    const endpointOrigin = "https://api.example.test";
+    const policy = new DirectMediaOutputDownloadPolicy({
+      endpoint_origin: endpointOrigin,
+      policy_id: "same-origin",
+      result_origins: [endpointOrigin],
+    });
+
+    expect(policy.canonicalize("https://api.example.test/result.png").origin)
+      .toBe(endpointOrigin);
+    expect(policy.result_origins).toEqual([endpointOrigin]);
+    expect(await computeDirectMediaOutputPolicyDigest({
+      endpoint_origin: endpointOrigin,
+      policy_id: "same-origin",
+      result_origins: [],
+    })).not.toBe(await computeDirectMediaOutputPolicyDigest({
+      endpoint_origin: endpointOrigin,
+      policy_id: "same-origin",
+      result_origins: [endpointOrigin],
+    }));
+  });
+
+  it("allows exact configured HTTPS ports but keeps managed host rules on 443", () => {
+    const policy = new DirectMediaOutputDownloadPolicy({
+      endpoint_origin: "https://api.example.test:8443",
+      policy_id: "same-origin",
+      result_origins: ["https://outputs.example.test:9443"],
+    });
+
+    expect(policy.canonicalize("https://api.example.test:8443/result.png").port).toBe(8443);
+    expect(policy.canonicalize("https://outputs.example.test:9443/result.png").port).toBe(9443);
+    expect(() => directMediaPolicy("dashscope-managed").canonicalize(
+      "https://result-01.oss-cn-beijing.aliyuncs.com:8443/result.png",
+    )).toThrow("Download target denied");
   });
 
   it("freezes code-owned rules and derives a deterministic policy digest", async () => {

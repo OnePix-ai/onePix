@@ -159,7 +159,6 @@ export class GenericDownloadPolicy {
     initial: ReviewedDownloadTarget,
     current: ReviewedDownloadTarget,
     location: string,
-    allowOrigin?: (origin: string) => boolean,
   ): CanonicalDownloadTarget {
     if (
       !isAuthenticReviewedTarget(initial) ||
@@ -174,10 +173,7 @@ export class GenericDownloadPolicy {
       throw policyDenied();
     }
     const target = this.canonicalize(source);
-    if (
-      target.origin !== initial.origin &&
-      (allowOrigin === undefined || !allowOrigin(target.origin))
-    ) {
+    if (target.origin !== initial.origin) {
       throw policyDenied();
     }
     return target;
@@ -209,17 +205,15 @@ export class GenericDownloadPolicy {
     initial: ReviewedDownloadTarget,
     source: string,
     addresses: readonly string[],
-    allowOrigin?: (origin: string) => boolean,
   ): ReviewedDownloadTarget {
     if (!isAuthenticReviewedTarget(initial)) {
       throw policyDenied();
     }
     const target = this.review(source, addresses);
-    if (target.origin === initial.origin) {
-      if (!sameStrings(target.addresses, initial.addresses)) {
-        throw policyDenied();
-      }
-    } else if (allowOrigin === undefined || !allowOrigin(target.origin)) {
+    if (
+      target.origin !== initial.origin ||
+      !sameStrings(target.addresses, initial.addresses)
+    ) {
       throw policyDenied();
     }
     return target;
@@ -349,15 +343,12 @@ export class DirectMediaOutputDownloadPolicy {
   constructor(input: DirectMediaOutputPolicyInput) {
     const snapshot = snapshotDirectMediaOutputPolicyInput(input);
     const rule = directMediaOutputPolicyRuleManifest[snapshot.policy_id];
-    if (
-      (!rule.allow_configured_origins && snapshot.result_origins.length > 0) ||
-      snapshot.result_origins.includes(snapshot.endpoint_origin)
-    ) {
+    if (!rule.allow_configured_origins && snapshot.result_origins.length > 0) {
       throw directMediaPolicyInvalid();
     }
 
     const allowedOrigins = rule.allow_endpoint_origin
-      ? [snapshot.endpoint_origin, ...snapshot.result_origins]
+      ? [...new Set([snapshot.endpoint_origin, ...snapshot.result_origins])]
       : [];
     const state: DirectMediaOutputPolicyState = Object.freeze({
       allowed_origins: Object.freeze(allowedOrigins),
@@ -388,14 +379,7 @@ export class DirectMediaOutputDownloadPolicy {
     location: string,
   ): CanonicalDownloadTarget {
     const state = directMediaOutputPolicyState(this);
-    const target = new GenericDownloadPolicy().canonicalizeRedirect(
-      initial,
-      current,
-      location,
-      (origin) => state.allowed_origins.includes(origin) || originMatchesRule(origin, state.rule),
-    );
-    assertDirectMediaTargetAllowed(target, state);
-    return target;
+    return canonicalizeDirectMediaRedirect(state, initial, current, location);
   }
 
   review(source: string, addresses: readonly string[]): ReviewedDownloadTarget {
@@ -420,18 +404,18 @@ export class DirectMediaOutputDownloadPolicy {
     addresses: readonly string[],
   ): ReviewedDownloadTarget {
     const state = directMediaOutputPolicyState(this);
-    const target = new GenericDownloadPolicy().reviewRedirect(
-      initial,
-      source,
-      addresses,
-      (origin) => state.allowed_origins.includes(origin) || originMatchesRule(origin, state.rule),
-    );
-    assertDirectMediaTargetAllowed(target, state);
-    return target;
+    return reviewDirectMediaRedirect(state, initial, source, addresses);
   }
 
   acceptsConnectedAddress(target: ReviewedDownloadTarget, address: string): boolean {
     if (!isAuthenticDirectMediaOutputPolicy(this)) return false;
+    const state = directMediaOutputPolicyState(this);
+    if (!isAuthenticReviewedTarget(target)) return false;
+    try {
+      assertDirectMediaTargetAllowed(target, state);
+    } catch {
+      return false;
+    }
     return new GenericDownloadPolicy().acceptsConnectedAddress(target, address);
   }
 }
@@ -599,11 +583,58 @@ function assertDirectMediaTargetAllowed(
 ): void {
   if (
     target.protocol !== "https:" ||
-    target.port !== 443 ||
     (!state.allowed_origins.includes(target.origin) && !hostMatchesRule(target, state.rule))
   ) {
     throw policyDenied();
   }
+}
+
+function canonicalizeDirectMediaRedirect(
+  state: DirectMediaOutputPolicyState,
+  initial: ReviewedDownloadTarget,
+  current: ReviewedDownloadTarget,
+  location: string,
+): CanonicalDownloadTarget {
+  if (
+    !isAuthenticReviewedTarget(initial) ||
+    !isAuthenticReviewedTarget(current)
+  ) {
+    throw policyDenied();
+  }
+  assertDirectMediaTargetAllowed(initial, state);
+  assertDirectMediaTargetAllowed(current, state);
+
+  let source: string;
+  try {
+    source = new URL(location, current.normalizedUrl).toString();
+  } catch {
+    throw policyDenied();
+  }
+  const target = new GenericDownloadPolicy().canonicalize(source);
+  assertDirectMediaTargetAllowed(target, state);
+  return target;
+}
+
+function reviewDirectMediaRedirect(
+  state: DirectMediaOutputPolicyState,
+  initial: ReviewedDownloadTarget,
+  source: string,
+  addresses: readonly string[],
+): ReviewedDownloadTarget {
+  if (!isAuthenticReviewedTarget(initial)) {
+    throw policyDenied();
+  }
+  assertDirectMediaTargetAllowed(initial, state);
+
+  const target = new GenericDownloadPolicy().review(source, addresses);
+  assertDirectMediaTargetAllowed(target, state);
+  if (
+    target.origin === initial.origin &&
+    !sameStrings(target.addresses, initial.addresses)
+  ) {
+    throw policyDenied();
+  }
+  return target;
 }
 
 function hostMatchesRule(
@@ -614,27 +645,6 @@ function hostMatchesRule(
     (hostRule) =>
       target.port === hostRule.port && new RegExp(hostRule.host_pattern, "u").test(target.hostname),
   );
-}
-
-function originMatchesRule(
-  origin: string,
-  rule: DirectMediaOutputPolicyRule,
-): boolean {
-  try {
-    const url = new URL(origin);
-    if (url.protocol !== "https:") return false;
-    return hostMatchesRule({
-      hostHeader: url.host,
-      hostname: unbracket(url.hostname),
-      normalizedUrl: url.toString(),
-      origin: url.origin,
-      port: url.port === "" ? 443 : Number(url.port),
-      protocol: url.protocol as "http:" | "https:",
-      requestTarget: `${url.pathname}${url.search}`,
-    }, rule);
-  } catch {
-    return false;
-  }
 }
 
 function directMediaPolicyInvalid(): TypeError {

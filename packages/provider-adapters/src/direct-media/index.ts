@@ -4,6 +4,7 @@ export {
   directMediaMaterializedResultSchema,
   directMediaResourceResolutionRequestSchema,
   directMediaResultSourceSchema,
+  verifyDirectMediaMaterializedResult,
   type DirectMediaImageMaterializedResult,
   type DirectMediaImageMimeType,
   type DirectMediaKind,

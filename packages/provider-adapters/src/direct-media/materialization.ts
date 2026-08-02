@@ -5,7 +5,6 @@ import {
   imageMimeTypeSchema,
   videoMimeTypeSchema,
   type GenerationArtifactRef,
-  type GenerationResourceRef,
   type ImageMimeType,
   type VideoMimeType,
 } from "@onepix/model-ports";
@@ -18,7 +17,8 @@ const maxBase64EncodedBytes = 89_478_488;
 const strictBase64Schema = z.string()
   .min(4)
   .max(maxBase64EncodedBytes)
-  .regex(/^(?:[A-Za-z0-9+/]{4})*(?:[A-Za-z0-9+/]{2}==|[A-Za-z0-9+/]{3}=)?$/u);
+  .regex(/^(?:[A-Za-z0-9+/]{4})*(?:[A-Za-z0-9+/]{2}==|[A-Za-z0-9+/]{3}=)?$/u)
+  .refine(hasCanonicalBase64PadBits, "Expected canonical Base64 padding");
 
 const httpsResultUrlSchema = z.string().refine((value) => {
   try {
@@ -60,7 +60,16 @@ export type DirectMediaMaterializationRequest = z.infer<
 export const directMediaResourceResolutionRequestSchema = z.object({
   expected_kind: directMediaKindSchema,
   resource: generationResourceRefSchema,
-}).strict();
+  task_id: generationTaskIdSchema,
+}).strict().superRefine((value, context) => {
+  if (value.resource.task_id !== value.task_id) {
+    context.addIssue({
+      code: "custom",
+      message: "Resource task ID must match the resolution request",
+      path: ["resource", "task_id"],
+    });
+  }
+});
 export type DirectMediaResourceResolutionRequest = z.infer<
   typeof directMediaResourceResolutionRequestSchema
 >;
@@ -74,8 +83,7 @@ export interface DirectMediaResolvedResource {
 
 export interface DirectMediaResourceResolver {
   resolve(
-    resource: GenerationResourceRef,
-    expected_kind: DirectMediaKind,
+    request: DirectMediaResourceResolutionRequest,
     signal: AbortSignal,
   ): Promise<DirectMediaResolvedResource>;
 }
@@ -86,10 +94,14 @@ const imageMaterializedResultSchema = z.object({
   height: dimensionSchema,
   kind: z.literal("image"),
   mime_type: imageMimeTypeSchema,
+  task_id: generationTaskIdSchema,
   width: dimensionSchema,
 }).strict().superRefine((value, context) => {
   if (value.artifact.kind !== "image") {
     context.addIssue({ code: "custom", message: "Expected an image artifact", path: ["artifact", "kind"] });
+  }
+  if (value.artifact.task_id !== value.task_id) {
+    context.addIssue({ code: "custom", message: "Artifact task ID must match the materialized result", path: ["artifact", "task_id"] });
   }
 });
 
@@ -99,10 +111,14 @@ const videoMaterializedResultSchema = z.object({
   height: dimensionSchema,
   kind: z.literal("video"),
   mime_type: videoMimeTypeSchema,
+  task_id: generationTaskIdSchema,
   width: dimensionSchema,
 }).strict().superRefine((value, context) => {
   if (value.artifact.kind !== "video") {
     context.addIssue({ code: "custom", message: "Expected a video artifact", path: ["artifact", "kind"] });
+  }
+  if (value.artifact.task_id !== value.task_id) {
+    context.addIssue({ code: "custom", message: "Artifact task ID must match the materialized result", path: ["artifact", "task_id"] });
   }
 });
 
@@ -113,6 +129,21 @@ export const directMediaMaterializedResultSchema = z.discriminatedUnion("kind", 
 export type DirectMediaMaterializedResult = z.infer<
   typeof directMediaMaterializedResultSchema
 >;
+
+export function verifyDirectMediaMaterializedResult(
+  request: DirectMediaMaterializationRequest,
+  result: unknown,
+): DirectMediaMaterializedResult {
+  const parsedRequest = directMediaMaterializationRequestSchema.parse(request);
+  const parsedResult = directMediaMaterializedResultSchema.parse(result);
+  if (
+    parsedResult.task_id !== parsedRequest.task_id ||
+    parsedResult.kind !== parsedRequest.expected_kind
+  ) {
+    throw new TypeError("Materialized result does not match its request");
+  }
+  return parsedResult;
+}
 
 export interface DirectMediaResultMaterializer {
   materialize(
@@ -131,3 +162,21 @@ export type DirectMediaVideoMaterializedResult = Extract<
 > & { readonly artifact: GenerationArtifactRef };
 export type DirectMediaImageMimeType = ImageMimeType;
 export type DirectMediaVideoMimeType = VideoMimeType;
+
+function hasCanonicalBase64PadBits(value: string): boolean {
+  if (value.endsWith("==")) {
+    return (base64Value(value[value.length - 3]!) & 0x0f) === 0;
+  }
+  if (value.endsWith("=")) {
+    return (base64Value(value[value.length - 2]!) & 0x03) === 0;
+  }
+  return true;
+}
+
+function base64Value(value: string): number {
+  const code = value.charCodeAt(0);
+  if (code >= 0x41 && code <= 0x5a) return code - 0x41;
+  if (code >= 0x61 && code <= 0x7a) return code - 0x61 + 26;
+  if (code >= 0x30 && code <= 0x39) return code - 0x30 + 52;
+  return value === "+" ? 62 : 63;
+}

@@ -1,8 +1,12 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, expectTypeOf, it } from "vitest";
 
 import {
   directMediaMaterializationRequestSchema,
   directMediaMaterializedResultSchema,
+  directMediaResourceResolutionRequestSchema,
+  verifyDirectMediaMaterializedResult,
+  type DirectMediaResourceResolutionRequest,
+  type DirectMediaResourceResolver,
 } from "@onepix/provider-adapters";
 
 const taskId = "task_01j00000000000000000000000";
@@ -10,6 +14,12 @@ const imageArtifact = {
   digest: "a".repeat(64),
   id: "art_01j00000000000000000000000",
   kind: "image",
+  schema_version: 1,
+  task_id: taskId,
+} as const;
+const resource = {
+  digest: "b".repeat(64),
+  id: "res_01j00000000000000000000000",
   schema_version: 1,
   task_id: taskId,
 } as const;
@@ -39,12 +49,24 @@ describe("direct media materialization contracts", () => {
     "AQID=",
     "AQI_",
     "AQI-",
+    "AR==",
+    "AQJ=",
   ])("rejects a non-canonical base64 result source", (data) => {
     expect(() => directMediaMaterializationRequestSchema.parse({
       expected_kind: "image",
       source: { data, kind: "base64" },
       task_id: taskId,
     })).toThrow();
+  });
+
+  it("accepts canonical Base64 padding without decoding the payload", () => {
+    for (const data of ["AQ==", "AQI="]) {
+      expect(directMediaMaterializationRequestSchema.parse({
+        expected_kind: "image",
+        source: { data, kind: "base64" },
+        task_id: taskId,
+      }).source).toEqual({ data, kind: "base64" });
+    }
   });
 
   it.each([
@@ -66,6 +88,7 @@ describe("direct media materialization contracts", () => {
       height: 2,
       kind: "image",
       mime_type: "image/png",
+      task_id: taskId,
       width: 3,
     })).toMatchObject({ kind: "image", width: 3, height: 2 });
 
@@ -75,6 +98,70 @@ describe("direct media materialization contracts", () => {
       height: 2,
       kind: "video",
       mime_type: "video/mp4",
+      task_id: taskId,
+      width: 3,
+    })).toThrow();
+    expect(() => directMediaMaterializedResultSchema.parse({
+      artifact: { ...imageArtifact, task_id: "task_01j00000000000000000000001" },
+      height: 2,
+      kind: "image",
+      mime_type: "image/png",
+      task_id: taskId,
+      width: 3,
+    })).toThrow();
+  });
+
+  it("binds resource resolution to the requested task and uses an object-form resolver", () => {
+    expect(directMediaResourceResolutionRequestSchema.parse({
+      expected_kind: "image",
+      resource,
+      task_id: taskId,
+    })).toEqual({
+      expected_kind: "image",
+      resource,
+      task_id: taskId,
+    });
+    expect(() => directMediaResourceResolutionRequestSchema.parse({
+      expected_kind: "image",
+      resource,
+      task_id: "task_01j00000000000000000000001",
+    })).toThrow();
+    expectTypeOf<Parameters<DirectMediaResourceResolver["resolve"]>>().toEqualTypeOf<[
+      request: DirectMediaResourceResolutionRequest,
+      signal: AbortSignal,
+    ]>();
+  });
+
+  it("verifies that materialization results stay on the requested task and kind", () => {
+    const request = directMediaMaterializationRequestSchema.parse({
+      expected_kind: "image",
+      source: { data: "AQID", kind: "base64" },
+      task_id: taskId,
+    });
+    const result = verifyDirectMediaMaterializedResult(request, {
+      artifact: imageArtifact,
+      height: 2,
+      kind: "image",
+      mime_type: "image/png",
+      task_id: taskId,
+      width: 3,
+    });
+
+    expect(result.task_id).toBe(taskId);
+    expect(() => verifyDirectMediaMaterializedResult(request, {
+      artifact: { ...imageArtifact, task_id: "task_01j00000000000000000000001" },
+      height: 2,
+      kind: "image",
+      mime_type: "image/png",
+      task_id: "task_01j00000000000000000000001",
+      width: 3,
+    })).toThrow();
+    expect(() => verifyDirectMediaMaterializedResult(request, {
+      artifact: imageArtifact,
+      height: 2,
+      kind: "video",
+      mime_type: "video/mp4",
+      task_id: taskId,
       width: 3,
     })).toThrow();
   });
