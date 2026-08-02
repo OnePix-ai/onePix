@@ -7,6 +7,7 @@ import {
 import { canonicalProviderJson } from "../core/canonical-json.js";
 import type { ProviderAdapterContext, ProviderAdapterRegistration } from "../core/registry.js";
 import {
+  directMediaModelBindingKey,
   directMediaModelBindingMatchesModel,
   verifyDirectMediaModelBinding,
   type DirectMediaModelBinding,
@@ -15,17 +16,28 @@ import {
   SeedreamImageAdapter,
   type SeedreamImageAdapterDependencies,
 } from "./image-adapter.js";
-import { seedreamImageParameterValidator } from "./schemas.js";
+import {
+  SeedanceVideoAdapter,
+  type SeedanceVideoAdapterDependencies,
+} from "./video-adapter.js";
+import { seedanceVideoParameterValidator, seedreamImageParameterValidator } from "./schemas.js";
 
 const ADAPTER = { id: "volcengine-ark-media", version: "1.0.0" } as const;
 const MODEL_ID = "doubao-seedream-5-0-260128";
 const MODEL_VERSION = "260128";
+const VIDEO_MODEL_ID = "doubao-seedance-2-0-260128";
+const VIDEO_PROTOCOL = "ark-video-v3-async";
 
 export type VolcengineArkRegistration = ProviderAdapterRegistration;
 export type VolcengineArkRegistrationDependencies = Omit<
   SeedreamImageAdapterDependencies,
   "concurrency" | "snapshot_id"
->;
+> & {
+  readonly video?: Omit<
+    SeedanceVideoAdapterDependencies,
+    "clock" | "concurrency" | "materializer" | "media" | "resources"
+  >;
+};
 
 export function createVolcengineArkRegistration(
   profile: SafeProviderProfile,
@@ -35,24 +47,40 @@ export function createVolcengineArkRegistration(
   assertDependencies(dependencies);
   const pinnedBindings = pinBindings(bindings);
   const pinnedProfile = pinProfile(profile, pinnedBindings);
+  const capabilities = capabilitiesFor(pinnedProfile);
+  if (capabilities.includes("video") && dependencies.video === undefined) throw invalidRegistration();
   const profileJson = canonicalProviderJson(pinnedProfile);
   const pinnedDependencies = Object.freeze({ ...dependencies });
 
   return Object.freeze({
     connection: Object.freeze({ mode: "local-validation" as const }),
-    createImage(model: ModelDescriptor, context: ProviderAdapterContext) {
+    ...(capabilities.includes("image") ? { createImage(model: ModelDescriptor, context: ProviderAdapterContext) {
       assertOperational(context.profile, model, pinnedProfile, pinnedBindings, profileJson);
-      const binding = pinnedBindings.find((entry) => entry.protocol.model_id === model.model_id);
+      const binding = bindingFor(pinnedBindings, model, "image");
       if (binding === undefined) throw invalidRegistration();
       return new SeedreamImageAdapter(context.profile, model, binding, {
         ...pinnedDependencies,
         concurrency: context.concurrency,
         snapshot_id: context.snapshot_id,
       });
-    },
+    } } : {}),
+    ...(capabilities.includes("video") ? { createVideo(model: ModelDescriptor, context: ProviderAdapterContext) {
+      assertOperational(context.profile, model, pinnedProfile, pinnedBindings, profileJson);
+      const binding = bindingFor(pinnedBindings, model, "video");
+      if (binding === undefined || pinnedDependencies.video === undefined) throw invalidRegistration();
+      if (context.snapshot_id !== pinnedDependencies.video.snapshot.snapshot_id) throw invalidRegistration();
+      return new SeedanceVideoAdapter(context.profile, model, binding, {
+        ...pinnedDependencies.video,
+        clock: pinnedDependencies.clock,
+        concurrency: context.concurrency,
+        materializer: pinnedDependencies.materializer,
+        media: pinnedDependencies.media,
+        resources: pinnedDependencies.resources,
+      });
+    } } : {}),
     descriptor: Object.freeze({
       adapter: ADAPTER,
-      capabilities: Object.freeze(["image"] as const),
+      capabilities,
       config_schema_version: 1 as const,
       display_name: pinnedProfile.display_name,
       provider_id: pinnedProfile.provider_id,
@@ -73,12 +101,25 @@ function assertDependencies(dependencies: VolcengineArkRegistrationDependencies)
     dependencies.materializer === null || typeof dependencies.materializer !== "object" ||
     dependencies.resources === null || typeof dependencies.resources !== "object"
   ) throw invalidRegistration();
+  const video = dependencies.video;
+  if (video !== undefined && (
+    video === null || typeof video !== "object" ||
+    typeof video.observe_failure !== "function" ||
+    !Number.isSafeInteger(video.poll_interval_ms) || video.poll_interval_ms <= 0 ||
+    video.snapshot === null || typeof video.snapshot !== "object" ||
+    video.sleeper === null || typeof video.sleeper !== "object" || typeof video.sleeper.sleep !== "function" ||
+    video.store === null || typeof video.store !== "object" ||
+    typeof video.store.bind !== "function" || typeof video.store.require !== "function" ||
+    typeof video.store.transition !== "function" || typeof video.store.complete !== "function"
+  )) throw invalidRegistration();
 }
 
 function pinBindings(bindings: readonly DirectMediaModelBinding[]): readonly DirectMediaModelBinding[] {
   try {
-    if (bindings.length !== 1) throw invalidRegistration();
-    return Object.freeze(bindings.map((binding) => verifyDirectMediaModelBinding(binding)));
+    if (bindings.length === 0) throw invalidRegistration();
+    const pinned = bindings.map((binding) => verifyDirectMediaModelBinding(binding));
+    if (new Set(pinned.map(directMediaModelBindingKey)).size !== pinned.length) throw invalidRegistration();
+    return Object.freeze(pinned);
   } catch {
     throw invalidRegistration();
   }
@@ -97,8 +138,9 @@ function pinProfile(
       parsed.endpoint.kind !== "https" ||
       parsed.credential_kind !== "bearer" ||
       parsed.credential_ref === undefined ||
-      parsed.models.length !== 1 ||
-      !validModel(parsed, parsed.models[0]!, bindings)
+      parsed.models.length === 0 ||
+      parsed.models.some((model) => !validModel(parsed, model, bindings)) ||
+      bindings.length !== parsed.models.length
     ) throw invalidRegistration();
     return freezeValue(parsed) as SafeProviderProfile;
   } catch {
@@ -111,7 +153,32 @@ function validModel(
   model: ModelDescriptor,
   bindings: readonly DirectMediaModelBinding[],
 ): boolean {
-  const binding = bindings.find((entry) => entry.protocol.model_id === model.model_id);
+  const capability = model.capabilities.length === 1 ? model.capabilities[0] : undefined;
+  const binding = capability === "image" || capability === "video"
+    ? bindingFor(bindings, model, capability)
+    : undefined;
+  if (binding === undefined) return false;
+  if (capability === "video") {
+    return (
+      model.adapter.id === ADAPTER.id &&
+      model.adapter.version === ADAPTER.version &&
+      model.provider_id === profile.provider_id &&
+      model.model_id === VIDEO_MODEL_ID &&
+      model.version === MODEL_VERSION &&
+      canonicalProviderJson(model.input_modalities) === canonicalProviderJson(["text", "image"]) &&
+      canonicalProviderJson(model.output_modalities) === canonicalProviderJson(["video"]) &&
+      model.verified &&
+      canonicalProviderJson(model.parameter_schema) === canonicalProviderJson(seedanceVideoParameterValidator.parameter_schema) &&
+      directMediaModelBindingMatchesModel(binding, model) &&
+      binding.protocol.operation === "ark-video" &&
+      binding.protocol.output_policy === "ark-managed" &&
+      binding.protocol.protocol === VIDEO_PROTOCOL &&
+      binding.protocol.version === "1.0.0" &&
+      binding.protocol.submission === "async-task" &&
+      binding.protocol.supports_cancel &&
+      canonicalProviderJson(binding.protocol.input_roles) === canonicalProviderJson(["first_frame"])
+    );
+  }
   return (
     model.adapter.id === ADAPTER.id &&
     model.adapter.version === ADAPTER.version &&
@@ -134,6 +201,25 @@ function validModel(
     !binding.protocol.supports_cancel &&
     canonicalProviderJson(binding.protocol.input_roles) === canonicalProviderJson(["reference_image"])
   );
+}
+
+function bindingFor(
+  bindings: readonly DirectMediaModelBinding[],
+  model: ModelDescriptor,
+  capability: "image" | "video",
+): DirectMediaModelBinding | undefined {
+  return bindings.find((entry) =>
+    entry.protocol.model_id === model.model_id &&
+    entry.protocol.model_version === model.version &&
+    entry.protocol.capability === capability
+  );
+}
+
+function capabilitiesFor(profile: SafeProviderProfile): readonly ("image" | "video")[] {
+  const capabilities: Array<"image" | "video"> = [];
+  if (profile.models.some((model) => model.capabilities.includes("image"))) capabilities.push("image");
+  if (profile.models.some((model) => model.capabilities.includes("video"))) capabilities.push("video");
+  return Object.freeze(capabilities);
 }
 
 function assertOperational(
