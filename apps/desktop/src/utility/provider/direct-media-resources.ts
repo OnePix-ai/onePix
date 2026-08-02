@@ -1,8 +1,13 @@
 import { createHash } from "node:crypto";
 import { isProxy as nodeIsProxy } from "node:util/types";
 
+import type { ArtifactStore } from "@onepix/application";
 import {
+  directMediaMaterializationRequestSchema,
   directMediaResourceResolutionRequestSchema,
+  verifyDirectMediaMaterializedResult,
+  type DirectMediaMaterializationRequest,
+  type DirectMediaResultMaterializer,
   type DirectMediaResourceResolver,
   type DirectMediaResourceResolutionRequest,
   type DirectMediaResolvedResource,
@@ -17,8 +22,16 @@ import {
 } from "@onepix/provider-adapters/node/utility-media-http-boundary";
 import {
   generationResourceRefSchema,
+  correlationIdSchema,
   type GenerationResourceRef,
 } from "@onepix/model-ports";
+import { intendedArtifactSchema } from "@onepix/media";
+import {
+  VerifiedLocalMediaOutputMaterializer,
+  type MediaProcessRunner,
+  type MediaWorkspace,
+  type VerifiedFfmpegRuntime,
+} from "@onepix/media/node";
 
 const SAFE_FILENAME = /^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/u;
 const GRANT_CHUNK_BYTES = 64 * 1024;
@@ -27,6 +40,23 @@ const VIDEO_MIME_TYPES = new Set(["video/mp4", "video/quicktime", "video/webm"])
 const reflectApply = Reflect.apply;
 const uint8ArrayFill = Uint8Array.prototype.fill;
 const isProxy = nodeIsProxy;
+const maxImageBytes = 20 * 1024 * 1024;
+const maxVideoBytes = 128 * 1024 * 1024;
+
+export interface UtilityDirectMediaResultMaterializerOptions {
+  readonly artifactStore: Pick<ArtifactStore, "put">;
+  readonly ids: {
+    nextArtifactId(): string;
+    nextCorrelationId(): string;
+  };
+  readonly resolveRuntime: () => Promise<VerifiedFfmpegRuntime>;
+  readonly supervisorFactory?: (workspaceRoot: string, runtime: VerifiedFfmpegRuntime) => MediaProcessRunner;
+  readonly utilityRoot: string;
+  readonly workspaceFactory?: (
+    utilityRoot: string,
+    taskId: ReturnType<typeof intendedArtifactSchema.parse>["task_id"],
+  ) => Promise<MediaWorkspace>;
+}
 
 export interface UtilityDirectMediaTaskResourceResolution {
   readonly bytes: Uint8Array;
@@ -95,6 +125,180 @@ export function createUtilityDirectMediaResourceResolver(
       }
     },
   });
+}
+
+export function createUtilityDirectMediaResultMaterializer(
+  options: UtilityDirectMediaResultMaterializerOptions,
+): DirectMediaResultMaterializer {
+  const dependencies = snapshotMaterializerOptions(options);
+  const verifier = new VerifiedLocalMediaOutputMaterializer({
+    artifactStore: dependencies.artifactStore,
+    resolveRuntime: dependencies.resolveRuntime,
+    ...(dependencies.supervisorFactory === undefined
+      ? {}
+      : { supervisorFactory: dependencies.supervisorFactory }),
+    utilityRoot: dependencies.utilityRoot,
+    ...(dependencies.workspaceFactory === undefined
+      ? {}
+      : { workspaceFactory: dependencies.workspaceFactory }),
+  });
+  return Object.freeze({
+    async materialize(input: DirectMediaMaterializationRequest, signal: AbortSignal) {
+      let bytes: Uint8Array | undefined;
+      try {
+        assertLiveSignal(signal);
+        const request = snapshotMaterializationRequest(input);
+        if (request.source.kind !== "base64") throw new TypeError("URL output is not implemented");
+        bytes = decodeStrictBase64(request.source.data, request.expected_kind);
+        const output = intendedArtifactSchema.parse({
+          id: reflectApply(dependencies.nextArtifactId, dependencies.ids, []),
+          kind: request.expected_kind,
+          schema_version: 1,
+          task_id: request.task_id,
+        });
+        const correlationId = correlationIdSchema.parse(
+          reflectApply(dependencies.nextCorrelationId, dependencies.ids, []),
+        );
+        const verified = await verifier.materialize({ bytes, output }, { correlationId, signal });
+        const result = verified.kind === "image"
+          ? {
+              artifact: verified.artifact,
+              height: verified.height,
+              kind: "image" as const,
+              mime_type: verified.mimeType,
+              task_id: request.task_id,
+              width: verified.width,
+            }
+          : {
+              artifact: verified.artifact,
+              duration_seconds: verified.durationSeconds,
+              height: verified.height,
+              kind: "video" as const,
+              mime_type: verified.mimeType,
+              task_id: request.task_id,
+              width: verified.width,
+            };
+        return verifyDirectMediaMaterializedResult(request, result);
+      } catch (error) {
+        if (isAbortFailure(error, signal)) throw abortReason(signal);
+        throw invalidMaterialization();
+      } finally {
+        if (bytes !== undefined) zeroOwnedBytes(bytes);
+      }
+    },
+  });
+}
+
+function snapshotMaterializerOptions(
+  value: UtilityDirectMediaResultMaterializerOptions,
+): Readonly<{
+  readonly artifactStore: Pick<ArtifactStore, "put">;
+  readonly ids: UtilityDirectMediaResultMaterializerOptions["ids"];
+  readonly nextArtifactId: () => string;
+  readonly nextCorrelationId: () => string;
+  readonly resolveRuntime: () => Promise<VerifiedFfmpegRuntime>;
+  readonly supervisorFactory?: UtilityDirectMediaResultMaterializerOptions["supervisorFactory"];
+  readonly utilityRoot: string;
+  readonly workspaceFactory?: UtilityDirectMediaResultMaterializerOptions["workspaceFactory"];
+}> {
+  const record = snapshotExactDataRecord(value, [
+    "artifactStore",
+    "ids",
+    "resolveRuntime",
+    "supervisorFactory",
+    "utilityRoot",
+    "workspaceFactory",
+  ], ["supervisorFactory", "workspaceFactory"]);
+  const ids = snapshotExactDataRecord(record.ids, ["nextArtifactId", "nextCorrelationId"]);
+  if (
+    !isObject(record.artifactStore) ||
+    isProxy(record.artifactStore) ||
+    typeof record.resolveRuntime !== "function" ||
+    (record.supervisorFactory !== undefined && typeof record.supervisorFactory !== "function") ||
+    (record.workspaceFactory !== undefined && typeof record.workspaceFactory !== "function") ||
+    typeof record.utilityRoot !== "string" ||
+    typeof ids.nextArtifactId !== "function" ||
+    typeof ids.nextCorrelationId !== "function"
+  ) {
+    throw new TypeError("Direct media result materializer dependencies are invalid");
+  }
+  const put = snapshotMethod(record.artifactStore, "put");
+  if (put === undefined) {
+    throw new TypeError("Direct media result materializer dependencies are invalid");
+  }
+  return Object.freeze({
+    artifactStore: record.artifactStore as Pick<ArtifactStore, "put">,
+    ids: record.ids as UtilityDirectMediaResultMaterializerOptions["ids"],
+    nextArtifactId: ids.nextArtifactId as () => string,
+    nextCorrelationId: ids.nextCorrelationId as () => string,
+    resolveRuntime: record.resolveRuntime as () => Promise<VerifiedFfmpegRuntime>,
+    supervisorFactory: record.supervisorFactory as UtilityDirectMediaResultMaterializerOptions["supervisorFactory"],
+    utilityRoot: record.utilityRoot,
+    workspaceFactory: record.workspaceFactory as UtilityDirectMediaResultMaterializerOptions["workspaceFactory"],
+  });
+}
+
+function snapshotMaterializationRequest(value: unknown): DirectMediaMaterializationRequest {
+  const record = snapshotExactDataRecord(value, ["expected_kind", "source", "task_id"]);
+  const kind = snapshotOwnDataValue(record.source, "kind");
+  const source = kind === "base64"
+    ? snapshotExactDataRecord(record.source, ["data", "kind"])
+    : snapshotExactDataRecord(record.source, ["kind", "url"]);
+  return directMediaMaterializationRequestSchema.parse(Object.freeze({
+    expected_kind: record.expected_kind,
+    source: Object.freeze(kind === "base64"
+      ? { data: source.data, kind: source.kind }
+      : { kind: source.kind, url: source.url }),
+    task_id: record.task_id,
+  }));
+}
+
+function snapshotOwnDataValue(value: unknown, key: string): unknown {
+  if (!isObject(value) || isProxy(value) || Object.getPrototypeOf(value) !== Object.prototype) {
+    throw new TypeError("Expected a plain object");
+  }
+  const descriptor = Object.getOwnPropertyDescriptor(value, key);
+  if (
+    descriptor === undefined ||
+    !("value" in descriptor) ||
+    !descriptor.enumerable ||
+    descriptor.get !== undefined ||
+    descriptor.set !== undefined
+  ) {
+    throw new TypeError("Expected own data property");
+  }
+  return descriptor.value;
+}
+
+function decodeStrictBase64(value: string, kind: "image" | "video"): Uint8Array {
+  const maxBytes = kind === "image" ? maxImageBytes : maxVideoBytes;
+  const maxEncoded = 4 * Math.ceil(maxBytes / 3);
+  if (value.length === 0 || value.length > maxEncoded) throw new TypeError("Base64 size");
+  const decoded = Buffer.from(value, "base64");
+  try {
+    if (
+      decoded.byteLength === 0 ||
+      decoded.byteLength > maxBytes ||
+      decoded.toString("base64") !== value
+    ) throw new TypeError("Base64 encoding");
+    return new Uint8Array(decoded);
+  } finally {
+    decoded.fill(0);
+  }
+}
+
+function snapshotMethod(value: object, name: string): unknown {
+  let current: object | null = value;
+  while (current !== null) {
+    const descriptor = Object.getOwnPropertyDescriptor(current, name);
+    if (descriptor !== undefined) {
+      return "value" in descriptor && typeof descriptor.value === "function"
+        ? descriptor.value
+        : undefined;
+    }
+    current = Object.getPrototypeOf(current);
+  }
+  return undefined;
 }
 
 function snapshotOptions(
@@ -202,18 +406,25 @@ function snapshotReference(value: unknown): Readonly<Record<string, unknown>> {
 function snapshotExactDataRecord(
   value: unknown,
   expectedKeys: readonly string[],
+  optionalKeys: readonly string[] = [],
 ): Readonly<Record<string, unknown>> {
   if (!isObject(value) || isProxy(value) || Object.getPrototypeOf(value) !== Object.prototype) {
     throw new TypeError("Expected a plain object");
   }
   const descriptors = Object.getOwnPropertyDescriptors(value);
   const keys = Reflect.ownKeys(descriptors);
-  if (keys.length !== expectedKeys.length) throw new TypeError("Unexpected properties");
+  if (
+    keys.length < expectedKeys.length - optionalKeys.length ||
+    keys.length > expectedKeys.length
+  ) throw new TypeError("Unexpected properties");
   const result: Record<string, unknown> = {};
   for (const key of expectedKeys) {
     const descriptor = descriptors[key];
+    if (descriptor === undefined) {
+      if (optionalKeys.includes(key)) continue;
+      throw new TypeError("Expected own data properties");
+    }
     if (
-      descriptor === undefined ||
       !("value" in descriptor) ||
       !descriptor.enumerable ||
       typeof descriptor.get === "function" ||
@@ -296,6 +507,17 @@ function abortReason(signal: unknown): unknown {
     : new DOMException("The operation was aborted", "AbortError");
 }
 
+function isAbortFailure(error: unknown, signal: unknown): boolean {
+  return signal instanceof AbortSignal && signal.aborted && (
+    error === signal.reason ||
+    error instanceof DOMException && error.name === "AbortError"
+  );
+}
+
 function invalidResolution(): TypeError {
   return new TypeError("Direct media resource resolution is invalid");
+}
+
+function invalidMaterialization(): TypeError {
+  return new TypeError("Direct media result materialization is invalid");
 }

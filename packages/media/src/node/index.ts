@@ -103,6 +103,13 @@ export {
   type VerifiedDownloadAdapterOptions,
 } from "./download-adapter.js";
 export {
+  VerifiedLocalMediaOutputMaterializer,
+  type VerifiedLocalMediaOutput,
+  type VerifiedLocalMediaOutputContext,
+  type VerifiedLocalMediaOutputMaterializerOptions,
+  type VerifiedLocalMediaOutputRequest,
+} from "./local-output-materializer.js";
+export {
   inspectPng,
   type ExpectedPng,
   type PngInspection,

@@ -1,14 +1,26 @@
 import { createHash } from "node:crypto";
+import { mkdtemp, readFile, readdir, rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 
 import { describe, expect, it, vi } from "vitest";
 
+import type { ArtifactPutRequest, ArtifactStore } from "@onepix/application";
 import {
   createProviderMediaHttpBoundary,
 } from "@onepix/provider-adapters/node/utility-media-http-boundary";
 import { generationResourceRefSchema } from "@onepix/model-ports";
+import type {
+  MediaProcessResult,
+  MediaProcessRunner,
+  MediaWorkspace,
+  VerifiedFfmpegRuntime,
+} from "@onepix/media/node";
+import { TaskMediaWorkspace } from "@onepix/media/node";
 
 import {
   createUtilityDirectMediaResourceResolver,
+  createUtilityDirectMediaResultMaterializer,
   type UtilityDirectMediaTaskResourceStore,
 } from "../src/utility/provider/direct-media-resources.js";
 
@@ -16,6 +28,78 @@ const taskId = "task_01j00000000000000000000000";
 const otherTaskId = "task_01j00000000000000000000001";
 const resourceId = "res_01j00000000000000000000000";
 const chunkSize = 64 * 1024;
+const tinyPngBase64 = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=";
+
+async function directMediaMaterializerFor(options: {
+  readonly artifactTaskId?: ArtifactPutRequest["task_id"];
+  readonly probe?: () => unknown;
+  readonly resolveRuntime?: () => Promise<VerifiedFfmpegRuntime>;
+  readonly run?: (request: { readonly executable: string }) => Promise<MediaProcessResult>;
+  readonly workspaceFactory?: (utilityRoot: string, taskId: string) => Promise<MediaWorkspace>;
+} = {}) {
+  const utilityRoot = await mkdtemp(join(tmpdir(), "onepix-direct-media-"));
+  const puts: ArtifactPutRequest[] = [];
+  const executions: string[] = [];
+  const artifactStore: Pick<ArtifactStore, "put"> = {
+    put: vi.fn(async (input: ArtifactPutRequest) => {
+      puts.push(input);
+      const bytes = input.bytes as Uint8Array;
+      return {
+        created_at: "2026-08-02T00:00:00.000Z",
+        kind: input.kind,
+        path: input.path,
+        schema_version: 1 as const,
+        sha256: digest(bytes),
+        size: bytes.byteLength,
+        task_id: options.artifactTaskId ?? input.task_id,
+      };
+    }),
+  };
+  return {
+    artifactStore,
+    materializer: createUtilityDirectMediaResultMaterializer({
+      artifactStore,
+      ids: {
+        nextArtifactId: () => "art_01j00000000000000000000000",
+        nextCorrelationId: () => "correlation_01j00000000000000000000000",
+      },
+      resolveRuntime: options.resolveRuntime ?? (async () => ({} as VerifiedFfmpegRuntime)),
+    supervisorFactory: (): MediaProcessRunner => ({
+      run: vi.fn(async (request: Parameters<MediaProcessRunner["run"]>[0]): Promise<MediaProcessResult> => {
+        executions.push(request.executable);
+        if (options.run !== undefined) return options.run(request);
+          if (request.executable === "ffmpeg") {
+            return { exitCode: 0, ok: true, stderr: "", stdout: "" };
+          }
+          return {
+            exitCode: 0,
+            ok: true,
+            stderr: "",
+            stdout: JSON.stringify(options.probe?.() ?? {
+              format: { duration: "1.000", format_name: "mov,mp4" },
+              streams: [{
+                codec_name: "h264",
+                codec_type: "video",
+                height: 360,
+                index: 0,
+                pix_fmt: "yuv420p",
+                r_frame_rate: "30/1",
+                width: 640,
+              }],
+            }),
+          };
+        }),
+      }),
+      utilityRoot,
+      workspaceFactory: options.workspaceFactory ?? ((root, ownedTaskId) =>
+        TaskMediaWorkspace.create(root, ownedTaskId)),
+    }),
+    cleanup: () => rm(utilityRoot, { force: true, recursive: true }),
+    executions,
+    puts,
+    utilityRoot,
+  };
+}
 
 function digest(bytes: Uint8Array): string {
   return createHash("sha256").update(bytes).digest("hex");
@@ -431,5 +515,224 @@ describe("direct media task resources", () => {
     opening.abort(new DOMException("open cancelled", "AbortError"));
     const iterator = resolved.grant.open(opening.signal)[Symbol.asyncIterator]();
     await expect(iterator.next()).rejects.toThrow("open cancelled");
+  });
+});
+
+describe("direct media result materialization", () => {
+  it("materializes strict Base64 PNG output with trusted dimensions", async () => {
+    const fixture = await directMediaMaterializerFor();
+    try {
+      const result = await fixture.materializer.materialize({
+        expected_kind: "image",
+        source: { data: tinyPngBase64, kind: "base64" },
+        task_id: taskId,
+      }, new AbortController().signal);
+
+      expect(result).toMatchObject({
+        artifact: {
+          id: "art_01j00000000000000000000000",
+          kind: "image",
+          task_id: taskId,
+        },
+        height: 1,
+        kind: "image",
+        mime_type: "image/png",
+        task_id: taskId,
+        width: 1,
+      });
+      expect(fixture.executions).toEqual(["ffmpeg"]);
+      expect(fixture.puts).toHaveLength(1);
+    } finally {
+      await fixture.cleanup();
+    }
+  });
+
+  it("materializes Base64 MP4 output with ffprobe-derived metadata", async () => {
+    const fixture = await directMediaMaterializerFor();
+    try {
+      const source = await readFile(new URL("../../../tests/fixtures/media/input.mp4", import.meta.url));
+      const result = await fixture.materializer.materialize({
+        expected_kind: "video",
+        source: { data: source.toString("base64"), kind: "base64" },
+        task_id: taskId,
+      }, new AbortController().signal);
+
+      expect(result).toMatchObject({
+        height: 360,
+        kind: "video",
+        mime_type: "video/mp4",
+        task_id: taskId,
+        width: 640,
+      });
+      if (result.kind !== "video") throw new Error("Expected video materialization");
+      expect(result.duration_seconds).toBe(1);
+      expect(fixture.executions).toEqual(["ffprobe"]);
+      expect(fixture.artifactStore.put).toHaveBeenCalledTimes(1);
+    } finally {
+      await fixture.cleanup();
+    }
+  });
+
+  it.each([
+    ["a URL source", { kind: "url", url: "https://media.example.test/signed?token=secret" }],
+    ["a data URL", { data: `data:image/png;base64,${tinyPngBase64}`, kind: "base64" }],
+    ["whitespace", { data: `${tinyPngBase64}\n`, kind: "base64" }],
+    ["alternate Base64 pad bits", { data: "AR==", kind: "base64" }],
+    ["empty Base64", { data: "", kind: "base64" }],
+  ])("rejects %s without publishing or leaking source data", async (_label, source) => {
+    const fixture = await directMediaMaterializerFor();
+    try {
+      const error = await fixture.materializer.materialize({
+        expected_kind: "image",
+        source,
+        task_id: taskId,
+      } as never, new AbortController().signal).catch((reason: unknown) => reason);
+
+      expect(String(error)).toBe("TypeError: Direct media result materialization is invalid");
+      expect(String(error)).not.toContain("token=secret");
+      expect(String(error)).not.toContain(tinyPngBase64);
+      expect(fixture.puts).toEqual([]);
+      expect(fixture.executions).toEqual([]);
+    } finally {
+      await fixture.cleanup();
+    }
+  });
+
+  it("bounds oversized Base64 before decoding or creating staging", async () => {
+    const fixture = await directMediaMaterializerFor();
+    try {
+      const oversized = Buffer.alloc(20 * 1024 * 1024 + 1).toString("base64");
+      await expect(fixture.materializer.materialize({
+        expected_kind: "image",
+        source: { data: oversized, kind: "base64" },
+        task_id: taskId,
+      }, new AbortController().signal)).rejects.toThrow("Direct media result materialization is invalid");
+      expect(fixture.executions).toEqual([]);
+      expect(fixture.puts).toEqual([]);
+      expect(await readdir(fixture.utilityRoot)).toEqual([]);
+    } finally {
+      await fixture.cleanup();
+    }
+  });
+
+  it("rejects wrong kinds, corrupt probes, hostile input, and cross-task publication", async () => {
+    const pngAsVideo = await directMediaMaterializerFor();
+    const badProbe = await directMediaMaterializerFor({
+      probe: () => ({ format: { duration: "1", format_name: "mov,mp4" }, streams: [] }),
+    });
+    const crossTask = await directMediaMaterializerFor({ artifactTaskId: otherTaskId });
+    try {
+      await expect(pngAsVideo.materializer.materialize({
+        expected_kind: "video",
+        source: { data: tinyPngBase64, kind: "base64" },
+        task_id: taskId,
+      }, new AbortController().signal)).rejects.toThrow("Direct media result materialization is invalid");
+      expect(pngAsVideo.puts).toEqual([]);
+
+      await expect(pngAsVideo.materializer.materialize({
+        expected_kind: "image",
+        source: { data: tinyPngBase64.slice(0, -4), kind: "base64" },
+        task_id: taskId,
+      }, new AbortController().signal)).rejects.toThrow("Direct media result materialization is invalid");
+
+      const source = await readFile(new URL("../../../tests/fixtures/media/input.mp4", import.meta.url));
+      await expect(badProbe.materializer.materialize({
+        expected_kind: "video",
+        source: { data: source.subarray(0, 16).toString("base64"), kind: "base64" },
+        task_id: taskId,
+      }, new AbortController().signal)).rejects.toThrow("Direct media result materialization is invalid");
+      expect(badProbe.puts).toEqual([]);
+
+      await expect(crossTask.materializer.materialize({
+        expected_kind: "image",
+        source: { data: tinyPngBase64, kind: "base64" },
+        task_id: taskId,
+      }, new AbortController().signal)).rejects.toThrow("Direct media result materialization is invalid");
+      expect(crossTask.puts).toHaveLength(1);
+
+      const hostile = new Proxy({
+        expected_kind: "image",
+        source: { data: tinyPngBase64, kind: "base64" },
+        task_id: taskId,
+      }, {});
+      await expect(pngAsVideo.materializer.materialize(hostile as never, new AbortController().signal))
+        .rejects.toThrow("Direct media result materialization is invalid");
+
+      const accessor = {
+        expected_kind: "image",
+        task_id: taskId,
+      } as Record<string, unknown>;
+      Object.defineProperty(accessor, "source", {
+        enumerable: true,
+        get: () => ({ data: tinyPngBase64, kind: "base64" }),
+      });
+      await expect(pngAsVideo.materializer.materialize(accessor as never, new AbortController().signal))
+        .rejects.toThrow("Direct media result materialization is invalid");
+    } finally {
+      await Promise.all([pngAsVideo.cleanup(), badProbe.cleanup(), crossTask.cleanup()]);
+    }
+  });
+
+  it("uses isolated staging and removes it after success, verification failure, and abort", async () => {
+    let rejectRuntime!: (reason: unknown) => void;
+    const pendingRuntime = new Promise<VerifiedFfmpegRuntime>((_resolve, reject) => { rejectRuntime = reject; });
+    let runtimeStarted!: () => void;
+    const runtimeStartedPromise = new Promise<void>((resolve) => { runtimeStarted = resolve; });
+    const stagingRoots: string[] = [];
+    const success = await directMediaMaterializerFor({
+      workspaceFactory: async (utilityRoot, ownedTaskId) => {
+        const workspace = await TaskMediaWorkspace.create(utilityRoot, ownedTaskId);
+        stagingRoots.push(workspace.root);
+        return workspace;
+      },
+    });
+    const failure = await directMediaMaterializerFor({
+      probe: () => ({ format: { duration: "0", format_name: "mov,mp4" }, streams: [] }),
+    });
+    const aborted = await directMediaMaterializerFor({
+      resolveRuntime: () => {
+        runtimeStarted();
+        return pendingRuntime;
+      },
+    });
+    try {
+      await success.materializer.materialize({
+        expected_kind: "image",
+        source: { data: tinyPngBase64, kind: "base64" },
+        task_id: taskId,
+      }, new AbortController().signal);
+      await success.materializer.materialize({
+        expected_kind: "image",
+        source: { data: tinyPngBase64, kind: "base64" },
+        task_id: taskId,
+      }, new AbortController().signal);
+      expect(stagingRoots).toHaveLength(2);
+      expect(new Set(stagingRoots).size).toBe(2);
+      expect(await readdir(success.utilityRoot)).toEqual([]);
+
+      const source = await readFile(new URL("../../../tests/fixtures/media/input.mp4", import.meta.url));
+      await expect(failure.materializer.materialize({
+        expected_kind: "video",
+        source: { data: source.toString("base64"), kind: "base64" },
+        task_id: taskId,
+      }, new AbortController().signal)).rejects.toThrow("Direct media result materialization is invalid");
+      expect(await readdir(failure.utilityRoot)).toEqual([]);
+
+      const controller = new AbortController();
+      const operation = aborted.materializer.materialize({
+        expected_kind: "image",
+        source: { data: tinyPngBase64, kind: "base64" },
+        task_id: taskId,
+      }, controller.signal);
+      await runtimeStartedPromise;
+      controller.abort(new DOMException("stop", "AbortError"));
+      await expect(operation).rejects.toThrow("stop");
+      rejectRuntime(new Error("late runtime failure"));
+      await Promise.resolve();
+      await Promise.resolve();
+      expect(await readdir(aborted.utilityRoot)).toEqual([]);
+    } finally {
+      await Promise.all([success.cleanup(), failure.cleanup(), aborted.cleanup()]);
+    }
   });
 });

@@ -24,6 +24,8 @@ export {
 } from "./workflow-resources.js";
 export {
   createUtilityDirectMediaResourceResolver,
+  createUtilityDirectMediaResultMaterializer,
+  type UtilityDirectMediaResultMaterializerOptions,
   type UtilityDirectMediaResourceResolverOptions,
   type UtilityDirectMediaTaskResourceResolution,
   type UtilityDirectMediaTaskResourceStore,
