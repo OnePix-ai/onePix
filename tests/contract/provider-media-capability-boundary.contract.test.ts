@@ -1,5 +1,5 @@
 import { realpathSync } from "node:fs";
-import { mkdir, mkdtemp, rm, stat, symlink, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readdir, rm, stat, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { basename, dirname, isAbsolute, join, relative, sep } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -17,6 +17,7 @@ import {
   isNoSubstitutionTemplateLiteral,
   isPropertyAccessExpression,
   isStringLiteral,
+  ScriptKind,
   type Node,
   type SourceFile,
   type StringLiteralLikeNode,
@@ -46,6 +47,27 @@ const productionRoots = Object.freeze([
   "apps/desktop/src",
   "packages/provider-adapters/src",
 ]);
+const executableModuleExtensions = Object.freeze([
+  ".ts",
+  ".tsx",
+  ".mts",
+  ".cts",
+  ".js",
+  ".jsx",
+  ".mjs",
+  ".cjs",
+]);
+const declarationModuleSuffixes = Object.freeze([".d.ts", ".d.mts", ".d.cts"]);
+const ignoredSourceDirectories = new Set([
+  "build",
+  "coverage",
+  "dist",
+  "node_modules",
+  "out",
+  "playwright-report",
+  "release",
+  "test-results",
+]);
 
 interface OpenCompilerProject {
   readonly api: API;
@@ -58,28 +80,36 @@ interface ModuleReference {
   readonly specifier: string;
 }
 
-interface FixtureProject extends OpenCompilerProject {
+interface SourceCompilerProject extends OpenCompilerProject {
   readonly root: string;
+  readonly sourceFileNames: readonly string[];
+  readonly temporaryRoot: string;
 }
 
-let repositoryCompiler: OpenCompilerProject;
+type FixtureProject = SourceCompilerProject;
+
+let repositoryCompiler: SourceCompilerProject;
 let fixtureCompiler: FixtureProject;
 const resolutionIndexes = new Map<string, ReadonlyMap<string, readonly string[]>>();
 
 beforeAll(async () => {
-  repositoryCompiler = openCompilerProject(repositoryTsconfig);
+  repositoryCompiler = await createRepositoryProject();
   fixtureCompiler = await createFixtureProject();
-  const repositorySources = productionSourceFiles(repositoryCompiler.project);
+  const repositorySources = productionSourceFiles(repositoryCompiler);
   resolutionIndexes.set(
     projectKey(repositoryCompiler.project),
-    await buildResolutionIndex(repositoryCompiler.project, repositorySources),
+    await buildResolutionIndex(
+      repositoryCompiler.project,
+      repositorySources,
+      repositoryCompiler.root,
+    ),
   );
   const fixtureSources = fixtureSourceFiles(fixtureCompiler).filter(
     (sourceFile) => !basename(sourceFile.fileName).startsWith("invalid-"),
   );
   resolutionIndexes.set(
     projectKey(fixtureCompiler.project),
-    await buildResolutionIndex(fixtureCompiler.project, fixtureSources),
+    await buildResolutionIndex(fixtureCompiler.project, fixtureSources, fixtureCompiler.root),
   );
 });
 
@@ -88,7 +118,10 @@ afterAll(async () => {
   closeCompilerProject(fixtureCompiler);
   closeCompilerProject(repositoryCompiler);
   if (fixtureCompiler !== undefined) {
-    await rm(fixtureCompiler.root, { force: true, recursive: true });
+    await rm(fixtureCompiler.temporaryRoot, { force: true, recursive: true });
+  }
+  if (repositoryCompiler !== undefined) {
+    await rm(repositoryCompiler.temporaryRoot, { force: true, recursive: true });
   }
 });
 
@@ -105,7 +138,7 @@ describe("provider media capability import boundary", () => {
   it("rejects every current production import or re-export outside that exact path", async () => {
     const consumers = capabilityConsumers(
       repositoryCompiler.project,
-      productionSourceFiles(repositoryCompiler.project),
+      productionSourceFiles(repositoryCompiler),
     );
 
     expect(unauthorizedConsumers(consumers)).toEqual([]);
@@ -122,12 +155,81 @@ describe("provider media capability import boundary", () => {
     expect(unauthorizedConsumers([
       plannedProductionConsumers[0]!,
       allowedTestSeams[0]!,
+      "apps/desktop/src/utility/provider/direct-media-resources.mts",
+      "packages/provider-adapters/src/internal/provider-media-http-transport-test-seam.cts",
       "packages/provider-adapters/src/runninghub/adapter.ts",
       "packages/provider-adapters/src/internal/nested/provider-media-http-transport-test-seam.ts",
     ])).toEqual([
+      "apps/desktop/src/utility/provider/direct-media-resources.mts",
+      "packages/provider-adapters/src/internal/provider-media-http-transport-test-seam.cts",
       "packages/provider-adapters/src/runninghub/adapter.ts",
       "packages/provider-adapters/src/internal/nested/provider-media-http-transport-test-seam.ts",
     ]);
+  });
+
+  it("discovers and rejects forbidden loaders in every executable module extension", () => {
+    const protectedRoot = join(fixtureCompiler.root, "protected");
+    const sourceFiles = fixtureSourceFiles(fixtureCompiler).filter((sourceFile) => {
+      const realFile = tryRealpath(sourceFile.fileName);
+      return realFile !== undefined && isWithin(realFile, protectedRoot);
+    });
+    const consumers = capabilityConsumers(fixtureCompiler.project, sourceFiles);
+
+    expect({
+      discovered: sourceFiles.map((sourceFile) =>
+        normalizePath(relative(protectedRoot, sourceFile.fileName))
+      ).sort(),
+      rejected: consumers.map((consumer) => basename(consumer)).sort(),
+    }).toEqual({
+      discovered: [
+        "forbidden.cjs",
+        "forbidden.cts",
+        "forbidden.js",
+        "forbidden.jsx",
+        "forbidden.mjs",
+        "forbidden.mts",
+        "forbidden.ts",
+        "forbidden.tsx",
+      ],
+      rejected: [
+        "forbidden.cjs",
+        "forbidden.cts",
+        "forbidden.js",
+        "forbidden.jsx",
+        "forbidden.mjs",
+        "forbidden.mts",
+        "forbidden.ts",
+        "forbidden.tsx",
+      ],
+    });
+    expect(unauthorizedConsumers(consumers)).toEqual(consumers);
+  });
+
+  it.each([
+    ["forbidden.ts", ScriptKind.TS],
+    ["forbidden.tsx", ScriptKind.TSX],
+    ["forbidden.mts", ScriptKind.TS],
+    ["forbidden.cts", ScriptKind.TS],
+    ["forbidden.js", ScriptKind.JS],
+    ["forbidden.jsx", ScriptKind.JSX],
+    ["forbidden.mjs", ScriptKind.JS],
+    ["forbidden.cjs", ScriptKind.JS],
+  ])("parses and resolves a protected %s loader with its extension script kind", (
+    fileName,
+    expectedScriptKind,
+  ) => {
+    const sourceFile = fixtureCompiler.project.program.getSourceFile(
+      join(fixtureCompiler.root, "protected", fileName),
+    );
+    expect(sourceFile?.scriptKind).toBe(expectedScriptKind);
+    if (sourceFile === undefined) throw new TypeError(`Fixture source is missing: ${fileName}`);
+
+    const references = moduleReferencesFromSource(sourceFile);
+    expect(references).toHaveLength(1);
+    expect(resolvedModuleFiles(fixtureCompiler.project, references[0]!)).toContain(
+      capabilityFile,
+    );
+    expect(isCapabilityReference(fixtureCompiler.project, references[0]!)).toBe(true);
   });
 
   it.each([
@@ -179,6 +281,10 @@ describe("provider media capability import boundary", () => {
     ["require identifier", "invalid-require-identifier.ts"],
     ["require conditional", "invalid-require-conditional.ts"],
     ["module.require extra argument", "invalid-module-require-extra-argument.ts"],
+    ["dynamic import concatenation in mts", "invalid-dynamic-concatenation.mts"],
+    ["dynamic import interpolation in mjs", "invalid-dynamic-interpolation.mjs"],
+    ["require conditional in cts", "invalid-require-conditional.cts"],
+    ["module.require extra argument in cjs", "invalid-module-require-extra-argument.cjs"],
   ])("fails closed for %s", (_syntax, fileName) => {
     expect(() => fixtureReferences(fileName)).toThrow(TypeError);
   });
@@ -216,6 +322,37 @@ function closeCompilerProject(compiler: OpenCompilerProject | undefined): void {
   compiler.api.close();
 }
 
+async function createRepositoryProject(): Promise<SourceCompilerProject> {
+  const sourceRoots = productionRoots.map((root) => realpathSync(join(repositoryRoot, root)));
+  const sourceFileNames = await executableSourceFileNames(sourceRoots);
+  const temporaryRoot = realpathSync(
+    await mkdtemp(join(tmpdir(), "onepix-media-repository-compiler-")),
+  );
+  const configPath = join(temporaryRoot, "tsconfig.json");
+
+  try {
+    await writeFile(configPath, JSON.stringify({
+      compilerOptions: {
+        allowJs: true,
+        checkJs: false,
+        noEmit: true,
+      },
+      extends: repositoryTsconfig,
+      files: sourceFileNames,
+      include: [],
+    }), "utf8");
+    return {
+      ...openCompilerProject(configPath),
+      root: repositoryRoot,
+      sourceFileNames,
+      temporaryRoot,
+    };
+  } catch (error) {
+    await rm(temporaryRoot, { force: true, recursive: true });
+    throw error;
+  }
+}
+
 async function createFixtureProject(): Promise<FixtureProject> {
   const root = realpathSync(
     await mkdtemp(join(tmpdir(), "onepix-media-capability-boundary-")),
@@ -223,11 +360,14 @@ async function createFixtureProject(): Promise<FixtureProject> {
   const fixtureTarget = join(root, "utility-media-http-boundary.ts");
   const targetFromFixture = "utility-media-http-boundary.ts";
   const relativeSpecifier = asModuleSpecifier(targetFromFixture.replace(/\.ts$/u, ""));
+  const protectedRelativeSpecifier = `../${relativeSpecifier.slice(2)}`;
   const packagePrefix = capabilitySpecifier.slice(0, -"media-http-boundary".length);
   const sources = {
     "alias.ts": 'import type { ProviderMediaHttpBoundary } from "@fixture/utility-boundary";\n',
     "alias-require.ts": 'void require("@fixture/utility-boundary");\n',
     "invalid-dynamic-concatenation.ts":
+      `void import("${packagePrefix}" + "media-http-boundary");\n`,
+    "invalid-dynamic-concatenation.mts":
       `void import("${packagePrefix}" + "media-http-boundary");\n`,
     "invalid-dynamic-conditional.ts":
       `void import(enabled ? "${capabilitySpecifier}" : "node:path");\n`,
@@ -236,6 +376,10 @@ async function createFixtureProject(): Promise<FixtureProject> {
     "invalid-dynamic-identifier.ts": "void import(specifier);\n",
     "invalid-dynamic-interpolation.ts":
       "void import(`@onepix/provider-adapters/node/utility-${suffix}`);\n",
+    "invalid-dynamic-interpolation.mjs":
+      "void import(`@onepix/provider-adapters/node/utility-${suffix}`);\n",
+    "invalid-module-require-extra-argument.cjs":
+      `void module.require("${capabilitySpecifier}", {});\n`,
     "invalid-module-require-extra-argument.ts":
       `void module.require("${capabilitySpecifier}", {});\n`,
     "invalid-module-require-interpolation.ts":
@@ -243,6 +387,8 @@ async function createFixtureProject(): Promise<FixtureProject> {
     "invalid-require-concatenation.ts":
       `void require("${packagePrefix}" + "media-http-boundary");\n`,
     "invalid-require-conditional.ts":
+      `void require(enabled ? "${capabilitySpecifier}" : "node:path");\n`,
+    "invalid-require-conditional.cts":
       `void require(enabled ? "${capabilitySpecifier}" : "node:path");\n`,
     "invalid-require-identifier.ts": "void require(specifier);\n",
     "ordinary-import-method.ts": `
@@ -265,6 +411,30 @@ async function createFixtureProject(): Promise<FixtureProject> {
       `export type { ProviderMediaHttpBoundary } from "${capabilitySpecifier}";\n`,
     "package-require.ts":
       `void require("${capabilitySpecifier}");\nvoid module.require(\`${capabilitySpecifier}\`);\n`,
+    "protected/build/forbidden.cts": `void require("${capabilitySpecifier}");\n`,
+    "protected/coverage/forbidden.cjs": `void require("${capabilitySpecifier}");\n`,
+    "protected/declared.d.cts":
+      `export type { ProviderMediaHttpBoundary } from "${capabilitySpecifier}";\n`,
+    "protected/declared.d.mts":
+      `export type { ProviderMediaHttpBoundary } from "${capabilitySpecifier}";\n`,
+    "protected/declared.d.ts":
+      `export type { ProviderMediaHttpBoundary } from "${capabilitySpecifier}";\n`,
+    "protected/dist/forbidden.js": `import "${capabilitySpecifier}";\n`,
+    "protected/forbidden.cjs": `void module.require("${protectedRelativeSpecifier}");\n`,
+    "protected/forbidden.cts": `void require("${protectedRelativeSpecifier}");\n`,
+    "protected/forbidden.js": `import "${protectedRelativeSpecifier}";\n`,
+    "protected/forbidden.js.map": "{}\n",
+    "protected/forbidden.jsx": `export * from "${protectedRelativeSpecifier}";\n`,
+    "protected/forbidden.mjs": `void import("${protectedRelativeSpecifier}");\n`,
+    "protected/forbidden.mts": `void import("${protectedRelativeSpecifier}");\n`,
+    "protected/forbidden.ts": `import "${protectedRelativeSpecifier}";\n`,
+    "protected/forbidden.tsx": `export * from "${protectedRelativeSpecifier}";\n`,
+    "protected/node_modules/dependency/forbidden.ts":
+      `import "${capabilitySpecifier}";\n`,
+    "protected/out/forbidden.mjs": `import "${capabilitySpecifier}";\n`,
+    "protected/playwright-report/forbidden.js": `import "${capabilitySpecifier}";\n`,
+    "protected/release/forbidden.jsx": `import "${capabilitySpecifier}";\n`,
+    "protected/test-results/forbidden.mts": `import "${capabilitySpecifier}";\n`,
     "relative.ts":
       `import type { ProviderMediaHttpBoundary } from "${relativeSpecifier}";\n`,
     "relative-require.ts": `void require("${relativeSpecifier}");\n`,
@@ -274,11 +444,16 @@ async function createFixtureProject(): Promise<FixtureProject> {
   try {
     await symlink(capabilityFile, fixtureTarget, "file");
     for (const [fileName, source] of Object.entries(sources)) {
-      await writeFile(join(root, fileName), source, "utf8");
+      const sourcePath = join(root, fileName);
+      await mkdir(dirname(sourcePath), { recursive: true });
+      await writeFile(sourcePath, source, "utf8");
     }
+    const sourceFileNames = await executableSourceFileNames([root]);
     await writeFile(configPath, JSON.stringify({
       compilerOptions: {
         baseUrl: ".",
+        allowJs: true,
+        checkJs: false,
         module: "ESNext",
         moduleResolution: "Bundler",
         noEmit: true,
@@ -290,9 +465,15 @@ async function createFixtureProject(): Promise<FixtureProject> {
         target: "ES2024",
         types: [],
       },
-      files: Object.keys(sources),
+      files: sourceFileNames,
+      include: [],
     }), "utf8");
-    return { ...openCompilerProject(configPath), root };
+    return {
+      ...openCompilerProject(configPath),
+      root,
+      sourceFileNames,
+      temporaryRoot: root,
+    };
   } catch (error) {
     await rm(root, { force: true, recursive: true });
     throw error;
@@ -307,23 +488,74 @@ function fixtureReferences(fileName: string): readonly ModuleReference[] {
 }
 
 function fixtureSourceFiles(compiler: FixtureProject): readonly SourceFile[] {
-  return compiler.project.program.getSourceFileNames().filter((fileName) => {
-    const realFile = tryRealpath(fileName);
-    return realFile !== undefined && isWithin(realFile, compiler.root) && /\.tsx?$/u.test(fileName);
-  }).map((fileName) => compiler.project.program.getSourceFile(fileName)).filter(
-    (sourceFile): sourceFile is SourceFile => sourceFile !== undefined,
-  );
+  return compilerSourceFiles(compiler);
 }
 
-function productionSourceFiles(project: Project): readonly SourceFile[] {
-  const roots = productionRoots.map((root) => realpathSync(join(repositoryRoot, root)));
-  return project.program.getSourceFileNames().filter((fileName) => {
-    if (!/\.tsx?$/u.test(fileName) || /\.d\.ts$/u.test(fileName)) return false;
-    const realFile = tryRealpath(fileName);
-    return realFile !== undefined && roots.some((root) => isWithin(realFile, root));
-  }).map((fileName) => project.program.getSourceFile(fileName)).filter(
-    (sourceFile): sourceFile is SourceFile => sourceFile !== undefined,
-  );
+function productionSourceFiles(compiler: SourceCompilerProject): readonly SourceFile[] {
+  return compilerSourceFiles(compiler);
+}
+
+function compilerSourceFiles(compiler: SourceCompilerProject): readonly SourceFile[] {
+  return compiler.sourceFileNames.map((fileName) => {
+    const sourceFile = compiler.project.program.getSourceFile(fileName);
+    if (sourceFile === undefined) {
+      throw new TypeError(`Compiler source is missing: ${fileName}`);
+    }
+    const expectedScriptKind = scriptKindForModule(fileName);
+    if (sourceFile.scriptKind !== expectedScriptKind) {
+      throw new TypeError(`Compiler source has the wrong script kind: ${fileName}`);
+    }
+    return sourceFile;
+  });
+}
+
+async function executableSourceFileNames(
+  roots: readonly string[],
+): Promise<readonly string[]> {
+  const nested = await Promise.all(roots.map(executableSourceFilesInDirectory));
+  return nested.flat().sort();
+}
+
+async function executableSourceFilesInDirectory(
+  directory: string,
+): Promise<readonly string[]> {
+  const entries = await readdir(directory, { withFileTypes: true });
+  const nested = await Promise.all(entries.map(async (entry) => {
+    const path = join(directory, entry.name);
+    if (entry.isDirectory()) {
+      return ignoredSourceDirectories.has(entry.name)
+        ? []
+        : executableSourceFilesInDirectory(path);
+    }
+    return entry.isFile() && moduleExtension(path) !== undefined ? [path] : [];
+  }));
+  return nested.flat();
+}
+
+function moduleExtension(fileName: string): string | undefined {
+  if (declarationModuleSuffixes.some((suffix) => fileName.endsWith(suffix))) {
+    return undefined;
+  }
+  return executableModuleExtensions.find((extension) => fileName.endsWith(extension));
+}
+
+function scriptKindForModule(fileName: string): ScriptKind {
+  switch (moduleExtension(fileName)) {
+    case ".ts":
+    case ".mts":
+    case ".cts":
+      return ScriptKind.TS;
+    case ".tsx":
+      return ScriptKind.TSX;
+    case ".js":
+    case ".mjs":
+    case ".cjs":
+      return ScriptKind.JS;
+    case ".jsx":
+      return ScriptKind.JSX;
+    default:
+      throw new TypeError(`Unsupported compiler source extension: ${fileName}`);
+  }
 }
 
 function capabilityConsumers(
@@ -451,8 +683,8 @@ function directResolvedModuleFiles(
 async function buildResolutionIndex(
   project: Project,
   sourceFiles: readonly SourceFile[],
+  sourceRoot: string,
 ): Promise<ReadonlyMap<string, readonly string[]>> {
-  const projectRoot = dirname(project.configFileName);
   const root = await mkdtemp(join(tmpdir(), "onepix-media-module-resolution-"));
   const probeRoot = join(root, "sources");
   const probes: Array<{
@@ -469,20 +701,24 @@ async function buildResolutionIndex(
         (reference) => directResolvedModuleFiles(project, reference).length === 0,
       );
       if (unresolved.length === 0) continue;
-      const sourceRelative = relative(projectRoot, sourceFile.fileName);
+      const sourceRelative = relative(sourceRoot, sourceFile.fileName);
       if (
         sourceRelative === ".." ||
         sourceRelative.startsWith(`..${sep}`) ||
         isAbsolute(sourceRelative)
       ) {
         throw new TypeError(
-          `Resolution probe source is outside its TypeScript project: ${sourceRelative}`,
+          `Resolution probe source is outside its protected root: ${sourceRelative}`,
         );
+      }
+      const extension = moduleExtension(sourceRelative);
+      if (extension === undefined) {
+        throw new TypeError(`Resolution probe source extension is unsupported: ${sourceRelative}`);
       }
       const probePath = join(
         probeRoot,
         dirname(sourceRelative),
-        `${basename(sourceRelative)}.module-resolution-probe.ts`,
+        `${basename(sourceRelative, extension)}.module-resolution-probe${extension}`,
       );
       await mkdir(dirname(probePath), { recursive: true });
       await writeFile(
@@ -497,8 +733,10 @@ async function buildResolutionIndex(
     const configPath = join(root, "tsconfig.json");
     await writeFile(configPath, JSON.stringify({
       compilerOptions: {
+        allowJs: true,
+        checkJs: false,
         noEmit: true,
-        rootDirs: [probeRoot, projectRoot],
+        rootDirs: [probeRoot, sourceRoot],
       },
       extends: project.configFileName,
       files: probes.map((probe) => probe.path),
@@ -511,6 +749,9 @@ async function buildResolutionIndex(
       const sourceFile = probeCompiler.project.program.getSourceFile(probe.path);
       if (sourceFile === undefined) {
         throw new TypeError(`TypeScript resolution probe is missing: ${probe.path}`);
+      }
+      if (sourceFile.scriptKind !== scriptKindForModule(probe.path)) {
+        throw new TypeError(`TypeScript resolution probe has the wrong script kind: ${probe.path}`);
       }
       const imports = sourceFile.statements.filter(isImportDeclaration);
       if (imports.length !== probe.references.length) {
