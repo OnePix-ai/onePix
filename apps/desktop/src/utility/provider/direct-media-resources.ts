@@ -40,7 +40,8 @@ import {
 const SAFE_FILENAME = /^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/u;
 const GRANT_CHUNK_BYTES = 64 * 1024;
 const AUDIO_MIME_TYPES = new Set(["audio/aac", "audio/mp4", "audio/mpeg", "audio/ogg", "audio/wav", "audio/webm", "audio/x-wav"]);
-const IMAGE_MIME_TYPES = new Set(["image/gif", "image/jpeg", "image/png", "image/webp"]);
+const INPUT_IMAGE_MIME_TYPES = new Set(["image/bmp", "image/gif", "image/jpeg", "image/png", "image/webp"]);
+const OUTPUT_IMAGE_MIME_TYPES = new Set(["image/gif", "image/jpeg", "image/png", "image/webp"]);
 const VIDEO_MIME_TYPES = new Set(["video/mp4", "video/quicktime", "video/webm"]);
 const reflectApply = Reflect.apply;
 const uint8ArrayFill = Uint8Array.prototype.fill;
@@ -332,7 +333,7 @@ function verifyOutputRetrieval(
       record.bytes.byteLength <= 0 ||
       record.bytes.byteLength > maxBytes ||
       mimeType === undefined ||
-      !mimeMatchesKind(mimeType, expectedKind)
+      !outputMimeMatchesKind(mimeType, expectedKind)
     ) {
       throw new TypeError("Invalid direct media output retrieval");
     }
@@ -537,7 +538,7 @@ function verifyResolution(
     typeof record.displayName !== "string" ||
     !SAFE_FILENAME.test(record.displayName) ||
     contentType === undefined ||
-    !mimeMatchesKind(contentType, request.expected_kind)
+    !inputMimeMatchesKind(contentType, request.expected_kind)
   ) {
     throw new TypeError("invalid resource");
   }
@@ -608,9 +609,13 @@ function strictMimeEssence(value: unknown): string | undefined {
   return /^[a-z0-9!#$&^_.+-]+\/[a-z0-9!#$&^_.+-]+$/u.test(value) ? value : undefined;
 }
 
-function mimeMatchesKind(contentType: string, kind: DirectMediaResourceKind): boolean {
+function inputMimeMatchesKind(contentType: string, kind: DirectMediaResourceKind): boolean {
   if (kind === "audio") return AUDIO_MIME_TYPES.has(contentType);
-  return kind === "image" ? IMAGE_MIME_TYPES.has(contentType) : VIDEO_MIME_TYPES.has(contentType);
+  return kind === "image" ? INPUT_IMAGE_MIME_TYPES.has(contentType) : VIDEO_MIME_TYPES.has(contentType);
+}
+
+function outputMimeMatchesKind(contentType: string, kind: "image" | "video"): boolean {
+  return kind === "image" ? OUTPUT_IMAGE_MIME_TYPES.has(contentType) : VIDEO_MIME_TYPES.has(contentType);
 }
 
 function digest(bytes: Uint8Array): string {

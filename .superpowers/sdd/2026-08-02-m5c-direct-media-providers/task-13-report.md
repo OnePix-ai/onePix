@@ -158,3 +158,52 @@ Additional files in this correction:
 
 - `packages/provider-adapters/src/direct-media/parameters.ts`
 - `packages/provider-adapters/test/direct-media-bindings.test.ts`
+
+## Independent Re-review Media Corrections
+
+- Added optional task-owned `reference_audio` to the immutable `wan2.7-t2v-2026-06-12` protocol. It resolves as audio and maps to `input.audio_url`; no-input automatic dubbing remains valid, while repeats and other roles fail before resource or provider I/O.
+- Enforced the T2V custom-audio WAV/MP3 allowlist and 15 MiB provider ceiling without widening the shared product data-URL budget.
+- Replaced coarse media-kind checks with protocol-and-role validation. Wan 2.7 image inputs accept JPEG, PNG, BMP, and WEBP; audio inputs accept WAV and MP3; video inputs accept MP4 and MOV. GIF, AAC, WebM, and other unsupported formats fail before submission for I2V, R2V, and video-edit roles.
+- Added bounded BMP recognition only to input resource and provider HTTP transport gates. Generated image output schemas and materialization MIME unions remain unchanged.
+
+### Media Re-review RED
+
+The focused DashScope video, desktop resource, and media transport run initially reported:
+
+```text
+Test Files  3 failed (3)
+Tests       30 failed | 122 passed (152)
+```
+
+The failures proved that T2V still had an empty immutable role binding, official custom audio could not be mapped, coarse media-kind allowlists reached provider submission for GIF/WebM/AAC, the 15 MiB T2V ceiling was absent, and BMP was independently rejected by resource and transport gates.
+
+### Media Re-review GREEN
+
+Focused affected run:
+
+```text
+Test Files  3 passed (3)
+Tests       153 passed (153)
+```
+
+Requested DashScope video/image/vision, direct-media data URL/materialization/async runtime, desktop resources, and media transport run:
+
+```text
+Test Files  7 passed (7)
+Tests       313 passed (313)
+```
+
+TypeScript verification:
+
+```text
+./node_modules/.bin/tsc -p tsconfig.json --noEmit --pretty false
+exit 0
+
+git diff --check
+exit 0
+```
+
+Additional files in this correction:
+
+- `packages/provider-adapters/src/node/media-http-transport.ts`
+- `packages/provider-adapters/test/media-http-transport.test.ts`

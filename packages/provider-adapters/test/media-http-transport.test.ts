@@ -587,6 +587,28 @@ describe("provider media HTTP transport", () => {
     expect([...sentBody!]).toEqual(Array(sentBody!.byteLength).fill(0));
   });
 
+  it("accepts bounded BMP inputs at grant issuance and JSON transport", async () => {
+    let executorCalls = 0;
+    const transport = transportFor(async () => {
+      executorCalls += 1;
+      return emptyResponse();
+    });
+    const upload = grantFor({
+      bytes: [Uint8Array.of(1)],
+      contentType: "image/bmp",
+      filename: "input.bmp",
+      kind: "image",
+    });
+
+    await transport.request({
+      ...requestFor(),
+      json: { image: "data:image/bmp;base64,AQ==" },
+    }, new AbortController().signal);
+
+    expect(upload.grant.content_type).toBe("image/bmp");
+    expect(executorCalls).toBe(1);
+  });
+
   it("enforces decoded data URL and encoded JSON media bounds before send with small test limits", async () => {
     let executorCalls = 0;
     const transport = transportFor(async () => {

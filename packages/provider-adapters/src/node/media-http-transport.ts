@@ -66,7 +66,7 @@ const SAFE_PART_NAME = /^[A-Za-z_][A-Za-z0-9_-]{0,63}$/u;
 const SAFE_FILENAME = /^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/u;
 const MIME_BY_KIND = Object.freeze({
   audio: new Set(["audio/aac", "audio/mp4", "audio/mpeg", "audio/ogg", "audio/wav", "audio/webm", "audio/x-wav"]),
-  image: new Set(["image/gif", "image/jpeg", "image/png", "image/webp"]),
+  image: new Set(["image/bmp", "image/gif", "image/jpeg", "image/png", "image/webp"]),
   video: new Set(["video/mp4", "video/quicktime", "video/webm"]),
 });
 

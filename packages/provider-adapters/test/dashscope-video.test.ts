@@ -120,7 +120,7 @@ function parameters(modelId: VideoModelId = T2V_MODEL_ID) {
 function model(modelId: VideoModelId = T2V_MODEL_ID): ModelDescriptor {
   const validator = parameters(modelId);
   const inputModalities = modelId === T2V_MODEL_ID
-    ? ["text" as const]
+    ? ["text" as const, "audio" as const]
     : modelId === R2V_MODEL_ID || modelId === "wan2.7-videoedit"
       ? ["text" as const, "image" as const, "video" as const, "audio" as const]
       : ["text" as const, "image" as const, "video" as const, "audio" as const];
@@ -194,7 +194,7 @@ function inputRoles(modelId: VideoModelId) {
     case "wan2.6-i2v": return ["first_frame"] as const;
     case I2V_MODEL_ID: return ["first_frame", "last_frame", "first_clip", "driving_audio"] as const;
     case R2V_MODEL_ID: return ["first_frame", "reference_image", "reference_video", "reference_audio"] as const;
-    case T2V_MODEL_ID: return [] as const;
+    case T2V_MODEL_ID: return ["reference_audio"] as const;
     case "wan2.7-videoedit": return ["first_clip", "reference_image"] as const;
   }
 }
@@ -391,6 +391,43 @@ function resources(): DirectMediaResourceResolver {
       };
     },
   };
+}
+
+function resourcesWithMediaTypes(
+  mediaTypes: Partial<Readonly<Record<"audio" | "image" | "video", string>>>,
+  sizes: Partial<Readonly<Record<"audio" | "image" | "video", number>>> = {},
+) {
+  let opens = 0;
+  const resolver: DirectMediaResourceResolver = {
+    async resolve({ expected_kind, resource, task_id }) {
+      if (resource.task_id !== task_id) throw new Error("wrong task");
+      const contentType = mediaTypes[expected_kind] ?? (
+        expected_kind === "audio"
+          ? "audio/wav"
+          : expected_kind === "video"
+            ? "video/mp4"
+            : "image/png"
+      );
+      const size = sizes[expected_kind] ?? 1;
+      const filename = `input.${expected_kind}`;
+      return {
+        content_type: contentType,
+        filename,
+        grant: mediaBoundary.grantIssuer.issue({
+          byte_length: size,
+          content_type: contentType,
+          filename,
+          kind: expected_kind,
+          async *open() {
+            opens += 1;
+            yield Uint8Array.of(1);
+          },
+        }),
+        size,
+      };
+    },
+  };
+  return { opens: () => opens, resolver };
 }
 
 function input(kind: "driving_audio" | "first_clip" | "first_frame" | "last_frame" | "reference_audio" | "reference_image" | "reference_video", suffix: "a" | "i" | "v", index = 0) {
@@ -634,6 +671,7 @@ describe("DashScope Video adapter", () => {
 
     expect(registration.descriptor.capabilities).toEqual(["video"]);
     expect(registration.createVideo).toBeTypeOf("function");
+    expect(selectedBinding.protocol.input_roles).toEqual(["reference_audio"]);
   });
 
   it("registers all and only the characterized DashScope video model bindings", () => {
@@ -841,6 +879,98 @@ describe("DashScope Video adapter", () => {
     }]);
     expect(result).toMatchObject({ duration_seconds: 5, height: 720, width: 1280 });
     expect(store.completions[0]!.observation).toMatchObject({ kind: "output" });
+  });
+
+  it("maps one task-owned T2V reference audio resource to input.audio_url", async () => {
+    const selectedModel = model(T2V_MODEL_ID);
+    const http = new ScriptedHttp(
+      reply({ output: { task_id: "task-video-1", task_status: "PENDING" } }),
+      succeeded(),
+    );
+    const { adapter } = adapterFor(selectedModel, http);
+
+    await adapter.generate(request(selectedModel, {
+      inputs: [input("reference_audio", "a")],
+    }), new AbortController().signal);
+
+    expect(http.requests[0]!.json).toEqual({
+      input: {
+        audio_url: "data:audio/wav;base64,Aw==",
+        prompt: "motion",
+      },
+      model: T2V_MODEL_ID,
+      parameters: {
+        duration: 5,
+        prompt_extend: true,
+        ratio: "16:9",
+        resolution: "1080P",
+        watermark: false,
+      },
+    });
+  });
+
+  it("accepts BMP for a Wan 2.7 image input through resource preparation", async () => {
+    const selectedModel = model(I2V_MODEL_ID);
+    const media = resourcesWithMediaTypes({ image: "image/bmp" });
+    const http = new ScriptedHttp(
+      reply({ output: { task_id: "task-video-1", task_status: "PENDING" } }),
+      succeeded(),
+    );
+    const { adapter } = adapterFor(selectedModel, http, { resourceResolver: media.resolver });
+
+    await adapter.generate(request(selectedModel, {
+      inputs: [input("first_frame", "i")],
+    }), new AbortController().signal);
+
+    expect(http.requests[0]!.json).toMatchObject({
+      input: {
+        media: [{ type: "first_frame", url: "data:image/bmp;base64,AQ==" }],
+      },
+    });
+    expect(media.opens()).toBe(1);
+  });
+
+  it.each([
+    ["T2V custom AAC audio", T2V_MODEL_ID, [input("reference_audio", "a", 0)], { audio: "audio/aac" }],
+    ["I2V GIF frame", I2V_MODEL_ID, [input("first_frame", "i", 0)], { image: "image/gif" }],
+    ["I2V WebM clip", I2V_MODEL_ID, [input("first_clip", "v", 0)], { video: "video/webm" }],
+    ["I2V AAC driving audio", I2V_MODEL_ID, [input("first_frame", "i", 0), input("driving_audio", "a", 1)], { audio: "audio/aac" }],
+    ["R2V GIF reference", R2V_MODEL_ID, [input("reference_image", "i", 0)], { image: "image/gif" }],
+    ["R2V WebM reference", R2V_MODEL_ID, [input("reference_video", "v", 0)], { video: "video/webm" }],
+    ["R2V AAC reference voice", R2V_MODEL_ID, [input("reference_image", "i", 0), input("reference_audio", "a", 1)], { audio: "audio/aac" }],
+    ["video-edit WebM clip", "wan2.7-videoedit", [input("first_clip", "v", 0)], { video: "video/webm" }],
+    ["video-edit GIF reference", "wan2.7-videoedit", [input("first_clip", "v", 0), input("reference_image", "i", 1)], { image: "image/gif" }],
+  ] as const)("rejects %s during resource preparation before provider network I/O", async (
+    _label,
+    modelId,
+    inputs,
+    mediaTypes,
+  ) => {
+    const selectedModel = model(modelId);
+    const media = resourcesWithMediaTypes(mediaTypes);
+    const http = new ScriptedHttp();
+    const { adapter } = adapterFor(selectedModel, http, { resourceResolver: media.resolver });
+
+    await failure(adapter.generate(request(selectedModel, { inputs }), new AbortController().signal), "CONFIG_INVALID");
+
+    expect(http.requests).toHaveLength(0);
+  });
+
+  it("rejects T2V custom audio above the provider 15 MiB ceiling before opening it", async () => {
+    const selectedModel = model(T2V_MODEL_ID);
+    const media = resourcesWithMediaTypes(
+      { audio: "audio/mpeg" },
+      { audio: (15 * 1024 * 1024) + 1 },
+    );
+    const http = new ScriptedHttp();
+    const { adapter } = adapterFor(selectedModel, http, { resourceResolver: media.resolver });
+
+    await failure(adapter.generate(request(selectedModel, {
+      inputs: [input("reference_audio", "a")],
+    }), new AbortController().signal), "CONFIG_INVALID");
+
+    expect(media.opens()).toBe(0);
+    expect(http.requests).toHaveLength(0);
   });
 
   it("builds the characterized wan2.6-i2v legacy img_url payload", async () => {
@@ -1217,6 +1347,8 @@ describe("DashScope Video adapter", () => {
   });
 
   it.each([
+    ["text video with an unsupported image role", T2V_MODEL_ID, [input("first_frame", "i", 0)]],
+    ["text video with repeated custom audio", T2V_MODEL_ID, [input("reference_audio", "a", 0), input("reference_audio", "a", 1)]],
     ["wan media without a source", I2V_MODEL_ID, []],
     ["wan media with both frame and clip", I2V_MODEL_ID, [input("first_frame", "i", 0), input("first_clip", "v", 1)]],
     ["wan clip with driving audio", I2V_MODEL_ID, [input("first_clip", "v", 0), input("driving_audio", "a", 1)]],

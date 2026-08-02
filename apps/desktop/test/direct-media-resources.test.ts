@@ -153,6 +153,25 @@ async function readGrant(grant: { open(signal: AbortSignal): AsyncIterable<Uint8
 }
 
 describe("direct media task resources", () => {
+  it("accepts bounded BMP resources at the provider input boundary", async () => {
+    const bytes = Uint8Array.of(1, 2, 3);
+    const ref = resource(bytes);
+    const { resolver } = resolverFor(async () => resolution(bytes, {
+      displayName: "reference.bmp",
+      mediaType: "image/bmp",
+      reference: ref,
+    }));
+
+    const resolved = await resolver.resolve({
+      expected_kind: "image",
+      resource: ref,
+      task_id: taskId,
+    }, new AbortController().signal);
+
+    expect(resolved.content_type).toBe("image/bmp");
+    expect(await readGrant(resolved.grant)).toEqual([bytes]);
+  });
+
   it("rejects a forged issuer before consulting storage", () => {
     const resolve = vi.fn(async () => resolution(Uint8Array.of(1)));
     const forgedIssuer = {
@@ -744,6 +763,35 @@ describe("direct media result materialization", () => {
 
       expect(String(error)).toBe("TypeError: Direct media result materialization is invalid");
       expect(String(error)).not.toContain("signature=private");
+      expect(fixture.executions).toEqual([]);
+      expect(fixture.puts).toEqual([]);
+      expect([...sourceBytes]).toEqual(new Array(sourceBytes.byteLength).fill(0));
+    } finally {
+      await fixture.cleanup();
+    }
+  });
+
+  it("keeps BMP excluded from generated image output MIME validation", async () => {
+    const sourceBytes = new Uint8Array(Buffer.from(tinyPngBase64, "base64"));
+    const fixture = await directMediaMaterializerFor({
+      urlRetriever: Object.freeze({
+        async retrieve() {
+          return Object.freeze({ bytes: sourceBytes, mime_type: "image/bmp" }) as never;
+        },
+      }),
+    });
+    try {
+      await expect(fixture.materializer.materialize({
+        expected_kind: "image",
+        source: {
+          kind: "url",
+          url: "https://media.example.test/result.bmp?signature=private",
+        },
+        task_id: taskId,
+      }, new AbortController().signal)).rejects.toThrow(
+        "Direct media result materialization is invalid",
+      );
+
       expect(fixture.executions).toEqual([]);
       expect(fixture.puts).toEqual([]);
       expect([...sourceBytes]).toEqual(new Array(sourceBytes.byteLength).fill(0));

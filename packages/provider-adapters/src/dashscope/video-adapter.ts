@@ -348,6 +348,7 @@ export class DashScopeVideoAdapter implements VideoGenerationPort {
         clock: this.#dependencies.clock,
         deadline_at_ms: deadlineAtMs,
         inputs: request.inputs,
+        protocol: this.#protocol(),
         resources: this.#dependencies.resources,
         signal,
         task_id: request.task_id,
@@ -678,7 +679,7 @@ function expectedProtocol(modelId: string): {
       version: "2026-06-12",
     };
     case "wan2.7-t2v-2026-06-12": return {
-      inputRoles: [],
+      inputRoles: ["reference_audio"],
       protocol: "dashscope-video-text",
       version: "2026-06-12",
     };
@@ -705,8 +706,12 @@ function buildTextVideo(
   inputs: readonly PreparedVideoInput[],
   parameters: StrictJsonRecord,
 ): StrictJsonRecord {
-  if (inputs.length !== 0) throw new TypeError();
-  return providerBody(modelId, { prompt }, parameters);
+  const audio = items(inputs, "reference_audio");
+  if (inputs.length !== audio.length || audio.length > 1) throw new TypeError();
+  return providerBody(modelId, {
+    ...(audio.length === 0 ? {} : { audio_url: audio[0]!.url }),
+    prompt,
+  }, parameters);
 }
 
 function buildLegacyFirstFrame(
@@ -808,7 +813,7 @@ function assertInputCombination(
   const count = (kind: PreparedVideoInput["kind"]) => kinds.filter((candidate) => candidate === kind).length;
   switch (protocol) {
     case "dashscope-video-text":
-      if (kinds.length !== 0) throw new TypeError();
+      if (kinds.length > 1 || kinds.some((kind) => kind !== "reference_audio")) throw new TypeError();
       return;
     case "dashscope-video-legacy-first-frame":
       if (kinds.length !== 1 || count("first_frame") !== 1) throw new TypeError();
@@ -845,6 +850,7 @@ interface PrepareDashScopeVideoDataUrlsInput {
   readonly clock: ProviderSemaphoreClock;
   readonly deadline_at_ms: number;
   readonly inputs: VideoGenerationRequest["inputs"];
+  readonly protocol: DashScopeVideoProtocol;
   readonly resources: DirectMediaResourceResolver;
   readonly signal: AbortSignal;
   readonly task_id: VideoGenerationRequest["task_id"];
@@ -873,7 +879,7 @@ async function prepareDashScopeVideoDataUrls(
         resource: item.resource,
         task_id: input.task_id,
       }, scope.signal));
-      if (!validResolvedInput(expectedKind, resolved)) throw new TypeError();
+      if (!validResolvedInput(input.protocol, item.kind, resolved)) throw new TypeError();
       const bytes = await readResolvedInput(resolved, scope);
       dataUrls.push(`data:${resolved.content_type};base64,${Buffer.from(bytes).toString("base64")}`);
       const placeholders = Array.from(
@@ -896,21 +902,69 @@ function inputKind(kind: PreparedVideoInput["kind"]): "audio" | "image" | "video
 }
 
 function validResolvedInput(
-  kind: "audio" | "image" | "video",
+  protocol: DashScopeVideoProtocol,
+  role: PreparedVideoInput["kind"],
   resolved: Awaited<ReturnType<DirectMediaResourceResolver["resolve"]>>,
 ): boolean {
-  const mimeTypes = kind === "audio"
-    ? ["audio/aac", "audio/mp4", "audio/mpeg", "audio/ogg", "audio/wav", "audio/webm", "audio/x-wav"]
-    : kind === "image"
-      ? ["image/gif", "image/jpeg", "image/png", "image/webp"]
-      : ["video/mp4", "video/quicktime", "video/webm"];
+  const constraints = mediaConstraints(protocol, role);
+  if (constraints === undefined) return false;
   return Number.isSafeInteger(resolved.size) &&
     resolved.size > 0 &&
-    resolved.size <= MAX_PROVIDER_MEDIA_DATA_URL_DECODED_BYTES &&
+    resolved.size <= Math.min(MAX_PROVIDER_MEDIA_DATA_URL_DECODED_BYTES, constraints.maxBytes) &&
     resolved.size === resolved.grant.byte_length &&
     resolved.content_type === resolved.grant.content_type &&
     resolved.filename === resolved.grant.filename &&
-    mimeTypes.includes(resolved.content_type);
+    constraints.mimeTypes.has(resolved.content_type);
+}
+
+const WAN27_IMAGE_MIME_TYPES = new Set(["image/bmp", "image/jpeg", "image/png", "image/webp"]);
+const WAN27_AUDIO_MIME_TYPES = new Set(["audio/mpeg", "audio/wav", "audio/x-wav"]);
+const WAN27_VIDEO_MIME_TYPES = new Set(["video/mp4", "video/quicktime"]);
+const LEGACY_IMAGE_MIME_TYPES = new Set(["image/gif", "image/jpeg", "image/png", "image/webp"]);
+const T2V_AUDIO_MAX_BYTES = 15 * 1024 * 1024;
+
+function mediaConstraints(
+  protocol: DashScopeVideoProtocol,
+  role: PreparedVideoInput["kind"],
+): { readonly maxBytes: number; readonly mimeTypes: ReadonlySet<string> } | undefined {
+  if (protocol === "dashscope-video-text") {
+    return role === "reference_audio"
+      ? { maxBytes: T2V_AUDIO_MAX_BYTES, mimeTypes: WAN27_AUDIO_MIME_TYPES }
+      : undefined;
+  }
+  if (protocol === "dashscope-video-legacy-first-frame") {
+    return role === "first_frame"
+      ? { maxBytes: MAX_PROVIDER_MEDIA_DATA_URL_DECODED_BYTES, mimeTypes: LEGACY_IMAGE_MIME_TYPES }
+      : undefined;
+  }
+  if (protocol === "dashscope-video-wan-media") {
+    if (role === "first_frame" || role === "last_frame") {
+      return { maxBytes: MAX_PROVIDER_MEDIA_DATA_URL_DECODED_BYTES, mimeTypes: WAN27_IMAGE_MIME_TYPES };
+    }
+    if (role === "first_clip") {
+      return { maxBytes: MAX_PROVIDER_MEDIA_DATA_URL_DECODED_BYTES, mimeTypes: WAN27_VIDEO_MIME_TYPES };
+    }
+    return role === "driving_audio"
+      ? { maxBytes: MAX_PROVIDER_MEDIA_DATA_URL_DECODED_BYTES, mimeTypes: WAN27_AUDIO_MIME_TYPES }
+      : undefined;
+  }
+  if (protocol === "dashscope-video-reference") {
+    if (role === "first_frame" || role === "reference_image") {
+      return { maxBytes: MAX_PROVIDER_MEDIA_DATA_URL_DECODED_BYTES, mimeTypes: WAN27_IMAGE_MIME_TYPES };
+    }
+    if (role === "reference_video") {
+      return { maxBytes: MAX_PROVIDER_MEDIA_DATA_URL_DECODED_BYTES, mimeTypes: WAN27_VIDEO_MIME_TYPES };
+    }
+    return role === "reference_audio"
+      ? { maxBytes: MAX_PROVIDER_MEDIA_DATA_URL_DECODED_BYTES, mimeTypes: WAN27_AUDIO_MIME_TYPES }
+      : undefined;
+  }
+  if (role === "reference_image") {
+    return { maxBytes: MAX_PROVIDER_MEDIA_DATA_URL_DECODED_BYTES, mimeTypes: WAN27_IMAGE_MIME_TYPES };
+  }
+  return role === "first_clip"
+    ? { maxBytes: MAX_PROVIDER_MEDIA_DATA_URL_DECODED_BYTES, mimeTypes: WAN27_VIDEO_MIME_TYPES }
+    : undefined;
 }
 
 async function readResolvedInput(

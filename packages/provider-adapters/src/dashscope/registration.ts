@@ -168,7 +168,7 @@ function videoProtocol(modelId: string): {
       version: "2026-06-12",
     };
     case "wan2.7-t2v-2026-06-12": return {
-      inputRoles: [],
+      inputRoles: ["reference_audio"],
       protocol: "dashscope-video-text",
       version: "2026-06-12",
     };
