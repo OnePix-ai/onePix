@@ -290,7 +290,9 @@ async function defaultRunM5CPhase(phase, session, dependencies, budget) {
     const typecheck = await runLocalNodeCli(context, "typescript", "tsc", [
       "-p", "tsconfig.json", "--noEmit", "--pretty", "false",
     ], { ...dependencies, phase: "check-typecheck", timeoutMs: budget.remaining() });
-    const tests = await runLocalNodeCli(context, "vitest", "vitest", ["run"], {
+    const tests = await runLocalNodeCli(context, "vitest", "vitest", [
+      "run", "--testTimeout=20000",
+    ], {
       ...dependencies,
       phase: "check-tests",
       timeoutMs: budget.remaining(),

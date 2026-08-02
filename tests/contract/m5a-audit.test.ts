@@ -31,6 +31,8 @@ import * as sensitiveSourcePolicyModule from "../../scripts/m5a/sensitive-source
 import * as packageVerifierModule from "../../scripts/verify-package.runtime.mjs";
 // @ts-expect-error Executable package policy intentionally has no declaration file.
 import { M5B_PROVIDER_SOURCE_PATHS } from "../../scripts/m5b/provider-source-paths.mjs";
+// @ts-expect-error Executable package policy intentionally has no declaration file.
+import { M5C_PROVIDER_SOURCE_PATHS } from "../../scripts/m5c/provider-source-paths.mjs";
 // @ts-expect-error Executable Node scripts intentionally have no declaration files.
 import { M5A_CANONICAL_COMMANDS, canonicalCommandSetSha256 } from "../../scripts/run-m5a-canonical.runtime.mjs";
 
@@ -426,7 +428,11 @@ async function leaveAuditOwnerTemporaryByProcessDeath(root: string) {
 
 async function validBuildInputManifest(): Promise<Buffer> {
   const inputs: Array<{ path: string; sha256: string }> = await Promise.all(
-    [...M5A_PROVIDER_SOURCE_ALLOWLIST, ...M5B_PROVIDER_SOURCE_PATHS].map(
+    [
+      ...M5A_PROVIDER_SOURCE_ALLOWLIST,
+      ...M5B_PROVIDER_SOURCE_PATHS,
+      ...M5C_PROVIDER_SOURCE_PATHS,
+    ].map(
       async (path: string) => ({
         path,
         sha256: sha256(await readFile(join(repositoryRoot, path))),
