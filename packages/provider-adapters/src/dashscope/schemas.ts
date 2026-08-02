@@ -12,6 +12,36 @@ const MAX_PROVIDER_JSON_DEPTH = 64;
 
 const tokenCountSchema = z.number().int().safe().nonnegative();
 
+const dashScopeVisionParameters = createDirectMediaParameterValidator({
+  enable_thinking: { default: false, kind: "boolean" },
+});
+const dashScopeLegacyImageParameters = createDirectMediaParameterValidator({
+  watermark: { default: false, kind: "boolean" },
+});
+const dashScopeWan27ImageParameters = createDirectMediaParameterValidator({
+  thinking_mode: { default: true, kind: "boolean" },
+  watermark: { default: false, kind: "boolean" },
+});
+
+export function dashScopeImageParameterValidator(
+  modelId: string,
+): DirectMediaParameterValidator | undefined {
+  switch (modelId) {
+    case "wan2.6-t2i": return dashScopeLegacyImageParameters;
+    case "wan2.7-image":
+    case "wan2.7-image-pro": return dashScopeWan27ImageParameters;
+    default: return undefined;
+  }
+}
+
+export function dashScopeVisionParameterValidator(
+  modelId: string,
+): DirectMediaParameterValidator | undefined {
+  return modelId === "qwen3.5-plus-2026-02-15"
+    ? dashScopeVisionParameters
+    : undefined;
+}
+
 const VIDEO_RATIOS = ["16:9", "9:16", "1:1", "4:3", "3:4"] as const;
 const legacyVideoParameters = createDirectMediaParameterValidator({
   duration: { default: 5, kind: "integer", maximum: 10, minimum: 5 },

@@ -1,4 +1,5 @@
 import { createHash, randomBytes } from "node:crypto";
+import { lookup as resolveHostname } from "node:dns/promises";
 import { appendFileSync, readFileSync } from "node:fs";
 import { mkdir } from "node:fs/promises";
 import { isAbsolute, join, normalize } from "node:path";
@@ -18,6 +19,7 @@ import { PipelineRunner } from "@onepix/pipelines";
 import {
   FsArtifactStore,
   FsCheckpointStore,
+  FsDirectMediaTaskBindingPersistence,
   FsEventStore,
   FsProviderSnapshotStore,
   FsTaskStore,
@@ -25,10 +27,16 @@ import {
   TaskResourceStore,
 } from "@onepix/persistence";
 import {
+  DefaultDirectMediaTaskBindingStore,
   WorkflowTaskBindingStore,
   verifyProviderConfigSnapshot,
 } from "@onepix/provider-adapters";
-import { ComfyUiLocalTransport } from "@onepix/provider-adapters/node";
+import {
+  ComfyUiLocalTransport,
+  ProviderEndpointPolicy,
+  ProviderHttpTransport,
+} from "@onepix/provider-adapters/node";
+import { createProviderMediaHttpBoundary } from "@onepix/provider-adapters/node/utility-media-http-boundary";
 import { FfmpegRuntimeResolver } from "@onepix/media/node";
 import {
   ImmutableTemplateBundleLoader,
@@ -56,9 +64,15 @@ import {
 import {
   ProviderCredentialBridgeClient,
   UtilityProviderHost,
+  UtilityDirectMediaRecoveryService,
+  UtilityDirectMediaTerminalObservationService,
   createComfyUiWorkflowResultMaterializer,
   createRunningHubWorkflowResultMaterializer,
+  createUtilityDirectMediaComposition,
+  createUtilityDirectMediaResourceResolver,
+  createUtilityDirectMediaResultMaterializer,
   createUtilityWorkflowResourceResolver,
+  createVerifiedDirectMediaOutputRetriever,
   createVerifiedProviderOutputDownloaderFactory,
   loadUtilityWorkflowCatalog,
   publishUtilityWorkflowMappings,
@@ -131,6 +145,7 @@ const mediaRoot = join(userDataRoot, "onepix", "media-workspaces");
 await mkdir(mediaRoot, { mode: 0o700, recursive: true });
 const taskStore = new FsTaskStore(tasksRoot);
 const checkpointStore = new FsCheckpointStore(tasksRoot);
+const eventJournal = new FsEventStore(tasksRoot);
 const providerSnapshotStore = new FsProviderSnapshotStore(tasksRoot, {
   verify: verifyProviderConfigSnapshot,
 });
@@ -191,9 +206,83 @@ const providerClock = {
   setTimeout: (callback: () => void, delayMs: number) =>
     setTimeout(callback, delayMs),
 };
+const providerEndpointPolicy = new ProviderEndpointPolicy({
+  lookup: async (hostname) => {
+    const answers = await resolveHostname(hostname, {
+      all: true,
+      verbatim: true,
+    });
+    return answers.map(({ address, family }) => {
+      if (family !== 4 && family !== 6) {
+        throw new TypeError("Provider lookup returned an invalid family");
+      }
+      return { address, family };
+    });
+  },
+});
+const createProviderHttpTransport = () => new ProviderHttpTransport({
+  credentialResolver: credentialBridge,
+  endpointPolicy: providerEndpointPolicy,
+});
+const directMediaBoundary = createProviderMediaHttpBoundary();
+const directMediaTransport = directMediaBoundary.createTransport({
+  credentialResolver: credentialBridge,
+  endpointPolicy: providerEndpointPolicy,
+});
+const directMediaResources = createUtilityDirectMediaResourceResolver({
+  grantIssuer: directMediaBoundary.grantIssuer,
+  store: taskResourceStore,
+});
+const directMediaObservations = new UtilityDirectMediaTerminalObservationService({
+  artifactStore,
+  clock,
+  eventJournal,
+});
+const directMediaBindings = new DefaultDirectMediaTaskBindingStore(
+  new FsDirectMediaTaskBindingPersistence(tasksRoot),
+  directMediaObservations,
+);
+const directMediaRecovery = new UtilityDirectMediaRecoveryService({
+  bindings: directMediaBindings,
+});
+const directMedia = createUtilityDirectMediaComposition({
+  bindings: directMediaBindings,
+  clock: providerClock,
+  createMaterializer(profile, policyId) {
+    const urlRetriever = policyId === "base64-only" || policyId === "none"
+      ? undefined
+      : createVerifiedDirectMediaOutputRetriever({
+          outputPolicy: {
+            endpoint_origin: profile.endpoint.origin,
+            policy_id: policyId,
+            result_origins: profile.result_origins,
+          },
+          utilityRoot: mediaRoot,
+        });
+    return createUtilityDirectMediaResultMaterializer({
+      artifactStore,
+      ids: standardIds,
+      resolveRuntime: resolveFfmpegRuntime,
+      utilityRoot: mediaRoot,
+      ...(urlRetriever === undefined ? {} : { urlRetriever }),
+    });
+  },
+  media: directMediaTransport,
+  observations: directMediaObservations,
+  poll_interval_ms: 1_000,
+  recovery: directMediaRecovery,
+  resources: directMediaResources,
+  sleeper: {
+    async sleep(delayMs, signal) {
+      await delay(delayMs, undefined, { signal });
+    },
+  },
+});
 const providerHost = new UtilityProviderHost({
   clock: providerClock,
+  createHttpTransport: createProviderHttpTransport,
   credentialResolver: credentialBridge,
+  directMedia,
   ids: {
     preparedProviderRegistryId: () => nextOpaqueId("provider_prepared"),
   },
@@ -373,7 +462,15 @@ const execution = new UtilityPipelineExecutionAdapter({
   providerTasks: fixtureCapabilities
     ? undefined
     : {
-        bindings: workflowBindings,
+        bindings: {
+          completeTask: (taskId) => workflowBindings.completeTask(taskId),
+          async hasRecoverableTask(taskId, snapshot) {
+            return (await directMediaRecovery.discoverForTaskSnapshot({
+              snapshot,
+              task_id: taskId,
+            })) !== undefined;
+          },
+        },
         providers: providerHost,
         snapshots: providerSnapshotStore,
         standardTaskServices: standard.taskServices,
@@ -384,7 +481,7 @@ const execution = new UtilityPipelineExecutionAdapter({
 });
 const coordinator = new DefaultTaskCoordinator({
   clock,
-  eventJournal: new FsEventStore(tasksRoot),
+  eventJournal,
   execution,
   publisher: createUtilityTaskEventPublisher(utilityPort, clock),
   taskStore,

@@ -4,9 +4,15 @@ import {
   type CredentialResolverPort,
   type ProviderConfigSnapshot,
   type ProviderProfileId,
+  type SafeProviderProfile,
 } from "@onepix/model-ports";
 import {
+  createDirectMediaModelBinding,
+  createDirectMediaParameterValidator,
+  createDirectMediaProtocolBinding,
   createProviderConfigSnapshot,
+  type DirectMediaTaskRecovery,
+  type ProviderAdapterRegistration,
   type ProviderSemaphoreClock,
 } from "@onepix/provider-adapters";
 import type {
@@ -77,6 +83,61 @@ function snapshot(revision: number, modelId = `fixture-text-${revision}`): Provi
 
 const SNAPSHOT_A = snapshot(1);
 const SNAPSHOT_B = snapshot(2);
+const DIRECT_PARAMETERS = createDirectMediaParameterValidator({});
+const DIRECT_MODEL = Object.freeze({
+  adapter: { id: "openai-image", version: "1.0.0" },
+  capabilities: ["image" as const],
+  input_modalities: ["text" as const, "image" as const],
+  model_id: "gpt-image-2",
+  output_modalities: ["image" as const],
+  parameter_schema: DIRECT_PARAMETERS.parameter_schema,
+  provider_id: "openai-image",
+  verified: true,
+  version: "2026-04-21",
+});
+const DIRECT_BINDING = createDirectMediaModelBinding({
+  model: DIRECT_MODEL,
+  parameters: DIRECT_PARAMETERS,
+  protocol: createDirectMediaProtocolBinding({
+    adapter: DIRECT_MODEL.adapter,
+    capability: "image",
+    input_roles: ["reference_image"],
+    model_id: DIRECT_MODEL.model_id,
+    model_version: DIRECT_MODEL.version,
+    operation: "openai-image",
+    output_policy: "base64-only",
+    protocol: "openai-image-v1-sync",
+    provider_id: DIRECT_MODEL.provider_id,
+    submission: "synchronous",
+    supports_cancel: false,
+    version: "1.0.0",
+  }),
+});
+const DIRECT_PROFILE = Object.freeze({
+  adapter: DIRECT_MODEL.adapter,
+  credential_kind: "bearer" as const,
+  credential_ref: "credential_01j00000000000000000000001",
+  display_name: "OpenAI Image",
+  enabled: true,
+  endpoint: { kind: "https" as const, origin: "https://api.openai.com", proxy: null },
+  limits: SNAPSHOT_A.profiles[0]!.limits,
+  models: [DIRECT_MODEL],
+  profile_id: "provider_profile_01j00000000000000000000002",
+  provider_id: "openai-image",
+  result_origins: [],
+});
+const DIRECT_SNAPSHOT_A = createProviderConfigSnapshot({
+  defaults: { image: { model_id: DIRECT_MODEL.model_id, provider_id: DIRECT_MODEL.provider_id } },
+  profiles: [DIRECT_PROFILE],
+  revision: 20,
+  schema_version: 3,
+});
+const DIRECT_SNAPSHOT_B = createProviderConfigSnapshot({
+  defaults: DIRECT_SNAPSHOT_A.defaults,
+  profiles: DIRECT_SNAPSHOT_A.profiles,
+  revision: 21,
+  schema_version: 3,
+});
 const INCOMPATIBLE_CREDENTIAL_SNAPSHOT = createProviderConfigSnapshot({
   defaults: SNAPSHOT_A.defaults,
   profiles: [{
@@ -179,6 +240,57 @@ function hostHarness(options: { clock?: ManualClock; http?: ScriptedHttp } = {})
     http,
     transportConstructions: () => transportConstructions,
   };
+}
+
+function directRegistration(profile: SafeProviderProfile): ProviderAdapterRegistration {
+  return Object.freeze({
+    connection: Object.freeze({ mode: "local-validation" as const }),
+    createImage() {
+      throw new TypeError("Direct image execution is outside this host test");
+    },
+    descriptor: Object.freeze({
+      adapter: profile.adapter,
+      capabilities: Object.freeze(["image" as const]),
+      config_schema_version: 1 as const,
+      display_name: profile.display_name,
+      provider_id: profile.provider_id,
+      transport_kinds: Object.freeze(["https" as const]),
+    }),
+    directMediaBindings: Object.freeze([DIRECT_BINDING]),
+    dispose() {},
+    models: profile.models,
+  });
+}
+
+function directHostHarness() {
+  const clock = new ManualClock();
+  const http = new ScriptedHttp();
+  const lifecycle: string[] = [];
+  let idIndex = 0;
+  let recovered: DirectMediaTaskRecovery | undefined;
+  const host = new UtilityProviderHost({
+    clock,
+    credentialResolver,
+    createHttpTransport: () => http as unknown as ProviderHttpTransport,
+    directMedia: {
+      createRegistration(input) {
+        lifecycle.push(`register:${input.snapshot.snapshot_id}:${input.profile.profile_id}`);
+        recovered = input.recovery;
+        return directRegistration(input.profile);
+      },
+      async recover(taskId, snapshotValue) {
+        lifecycle.push(`recover:${taskId}:${snapshotValue.snapshot_id}`);
+        return undefined;
+      },
+      validate(profile, snapshotValue) {
+        lifecycle.push(`validate:${snapshotValue.snapshot_id}:${profile.profile_id}`);
+      },
+    },
+    ids: {
+      preparedProviderRegistryId: () => PREPARED_IDS[idIndex++]!,
+    },
+  });
+  return { host, http, lifecycle, recovered: () => recovered };
 }
 
 describe("UtilityProviderHost", () => {
@@ -284,6 +396,53 @@ describe("UtilityProviderHost", () => {
         provider_id: "fixture-provider",
       });
     expect(http.requests).toHaveLength(0);
+  });
+
+  it("composes direct media without construction I/O and validates locally", async () => {
+    const { host, http, lifecycle } = directHostHarness();
+
+    await host.applyStartupSnapshot(DIRECT_SNAPSHOT_A);
+    await expect(host.listConnectionCapabilities()).resolves.toEqual([{
+      mode: "local-validation",
+      profile_id: DIRECT_PROFILE.profile_id,
+    }]);
+    await expect(host.testConnection(
+      DIRECT_PROFILE.profile_id,
+      new AbortController().signal,
+    )).resolves.toEqual({
+      mode: "local-validation",
+      model_id: DIRECT_MODEL.model_id,
+      provider_id: DIRECT_MODEL.provider_id,
+    });
+
+    expect(http.requests).toEqual([]);
+    expect(lifecycle).toContain(
+      `validate:${DIRECT_SNAPSHOT_A.snapshot_id}:${DIRECT_PROFILE.profile_id}`,
+    );
+  });
+
+  it("retains old direct leases and requests recovery from the original snapshot", async () => {
+    const { host, lifecycle, recovered } = directHostHarness();
+    await host.applyStartupSnapshot(DIRECT_SNAPSHOT_A);
+    const oldLease = host.retainCurrent();
+    await host.applyStartupSnapshot(DIRECT_SNAPSHOT_B);
+
+    expect(oldLease.snapshot_id).toBe(DIRECT_SNAPSHOT_A.snapshot_id);
+    expect(oldLease.catalog.map(({ model_id }) => model_id)).toEqual([
+      DIRECT_MODEL.model_id,
+    ]);
+    const restored = await host.restore(
+      DIRECT_SNAPSHOT_A,
+      "task_direct_media_host_recovery",
+    );
+    expect(restored.snapshot_id).toBe(DIRECT_SNAPSHOT_A.snapshot_id);
+    expect(recovered()).toBeUndefined();
+    expect(lifecycle).toContain(
+      `recover:task_direct_media_host_recovery:${DIRECT_SNAPSHOT_A.snapshot_id}`,
+    );
+
+    restored.release();
+    oldLease.release();
   });
 
   it("rejects pre-aborted local validation without HTTP", async () => {

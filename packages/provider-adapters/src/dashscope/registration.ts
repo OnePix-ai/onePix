@@ -3,13 +3,19 @@ import { safeProviderProfileSchema, type ModelDescriptor, type SafeProviderProfi
 import { canonicalProviderJson } from "../core/canonical-json.js";
 import type { ProviderAdapterContext, ProviderAdapterRegistration } from "../core/registry.js";
 import {
+  createDirectMediaModelBinding,
+  createDirectMediaProtocolBinding,
   directMediaModelBindingKey,
   directMediaModelBindingMatchesModel,
   verifyDirectMediaModelBinding,
   type DirectMediaModelBinding,
 } from "../direct-media/index.js";
 import { DashScopeImageAdapter, type DashScopeImageAdapterDependencies } from "./image-adapter.js";
-import { dashScopeVideoParameterValidator } from "./schemas.js";
+import {
+  dashScopeImageParameterValidator,
+  dashScopeVideoParameterValidator,
+  dashScopeVisionParameterValidator,
+} from "./schemas.js";
 import { DashScopeVideoAdapter, type DashScopeVideoAdapterDependencies } from "./video-adapter.js";
 import { DashScopeVisionAdapter, type DashScopeVisionAdapterDependencies } from "./vision-adapter.js";
 
@@ -29,6 +35,40 @@ export type DashScopeRegistrationDependencies = Omit<DashScopeVisionAdapterDepen
     "clock" | "concurrency" | "control" | "media"
   >;
 };
+
+export function createDashScopeBindings(
+  profile: SafeProviderProfile,
+): readonly DirectMediaModelBinding[] {
+  try {
+    const parsed = safeProviderProfileSchema.parse(profile) as SafeProviderProfile;
+    if (
+      parsed.adapter.id !== ADAPTER.id ||
+      parsed.adapter.version !== ADAPTER.version ||
+      parsed.provider_id !== "dashscope" ||
+      parsed.endpoint.kind !== "https" ||
+      parsed.credential_kind !== "bearer" ||
+      parsed.models.length === 0
+    ) throw invalidCatalog();
+
+    const expectedModels = dashScopeModels();
+    const selected = new Set<string>();
+    for (const model of parsed.models) {
+      const expected = expectedModels.find((entry) => entry.model_id === model.model_id);
+      if (
+        expected === undefined ||
+        selected.has(model.model_id) ||
+        canonicalProviderJson(model) !== canonicalProviderJson(expected)
+      ) throw invalidCatalog();
+      selected.add(model.model_id);
+    }
+
+    return Object.freeze(expectedModels
+      .filter((model) => selected.has(model.model_id))
+      .map(createDashScopeBinding));
+  } catch {
+    throw invalidCatalog();
+  }
+}
 
 export function createDashScopeRegistration(profile: SafeProviderProfile, bindings: readonly DirectMediaModelBinding[], dependencies: DashScopeRegistrationDependencies): DashScopeRegistration {
   const pinnedBindings = pinBindings(bindings);
@@ -190,4 +230,118 @@ function capabilitiesFor(profile: SafeProviderProfile): readonly ("vision" | "im
 }
 
 function invalidRegistration(): TypeError { return new TypeError("DashScope registration configuration is invalid"); }
+function invalidCatalog(): TypeError { return new TypeError("DashScope binding catalog is invalid"); }
+
+function createDashScopeBinding(model: ModelDescriptor): DirectMediaModelBinding {
+  const capability = model.capabilities[0];
+  if (capability === "vision") {
+    const parameters = dashScopeVisionParameterValidator(model.model_id);
+    if (parameters === undefined) throw invalidCatalog();
+    return createDirectMediaModelBinding({
+      model,
+      parameters,
+      protocol: createDirectMediaProtocolBinding({
+        adapter: ADAPTER,
+        capability: "vision",
+        input_roles: ["reference_image", "reference_video"],
+        model_id: model.model_id,
+        model_version: model.version,
+        operation: "dashscope-vision",
+        output_policy: "none",
+        protocol: "dashscope-vl-sync",
+        provider_id: "dashscope",
+        submission: "synchronous",
+        supports_cancel: false,
+        version: "1.0.0",
+      }),
+    });
+  }
+  if (capability === "image") {
+    const parameters = dashScopeImageParameterValidator(model.model_id);
+    const expected = imageProtocol(model.model_id);
+    if (parameters === undefined || expected === undefined) throw invalidCatalog();
+    return createDirectMediaModelBinding({
+      model,
+      parameters,
+      protocol: createDirectMediaProtocolBinding({
+        adapter: ADAPTER,
+        capability: "image",
+        input_roles: expected.inputRoles,
+        model_id: model.model_id,
+        model_version: model.version,
+        operation: "dashscope-image",
+        output_policy: "dashscope-managed",
+        protocol: expected.protocol,
+        provider_id: "dashscope",
+        submission: expected.submission,
+        supports_cancel: expected.supportsCancel,
+        version: "1.0.0",
+      }),
+    });
+  }
+  if (capability === "video") {
+    const parameters = dashScopeVideoParameterValidator(model.model_id);
+    const expected = videoProtocol(model.model_id);
+    if (parameters === undefined || expected === undefined) throw invalidCatalog();
+    return createDirectMediaModelBinding({
+      model,
+      parameters,
+      protocol: createDirectMediaProtocolBinding({
+        adapter: ADAPTER,
+        capability: "video",
+        input_roles: expected.inputRoles,
+        model_id: model.model_id,
+        model_version: model.version,
+        operation: "dashscope-video",
+        output_policy: "dashscope-managed",
+        protocol: expected.protocol,
+        provider_id: "dashscope",
+        submission: "async-task",
+        supports_cancel: true,
+        version: "1.0.0",
+      }),
+    });
+  }
+  throw invalidCatalog();
+}
+
+function dashScopeModels(): readonly ModelDescriptor[] {
+  const model = (
+    modelId: string,
+    version: string,
+    capabilities: readonly ("image" | "video" | "vision")[],
+    inputModalities: ModelDescriptor["input_modalities"],
+    outputModalities: ModelDescriptor["output_modalities"],
+    parameterSchema: ModelDescriptor["parameter_schema"],
+  ): ModelDescriptor => Object.freeze({
+    adapter: ADAPTER,
+    capabilities: Object.freeze([...capabilities]),
+    input_modalities: Object.freeze([...inputModalities]),
+    model_id: modelId,
+    output_modalities: Object.freeze([...outputModalities]),
+    parameter_schema: parameterSchema,
+    provider_id: "dashscope",
+    verified: true,
+    version,
+  });
+  const visionParameters = dashScopeVisionParameterValidator(VISION_MODEL_ID)!;
+  const legacyImageParameters = dashScopeImageParameterValidator("wan2.6-t2i")!;
+  const wan27ImageParameters = dashScopeImageParameterValidator("wan2.7-image")!;
+  const video = (modelId: string, version: string, inputModalities: ModelDescriptor["input_modalities"]) => {
+    const parameters = dashScopeVideoParameterValidator(modelId);
+    if (parameters === undefined) throw invalidCatalog();
+    return model(modelId, version, ["video"], inputModalities, ["video"], parameters.parameter_schema);
+  };
+  return Object.freeze([
+    model(VISION_MODEL_ID, VISION_MODEL_VERSION, ["vision"], ["text", "image", "video"], ["text", "json"], visionParameters.parameter_schema),
+    model("wan2.6-t2i", IMAGE_MODEL_VERSION, ["image"], ["text"], ["image"], legacyImageParameters.parameter_schema),
+    model("wan2.7-image", IMAGE_MODEL_VERSION, ["image"], ["text", "image"], ["image"], wan27ImageParameters.parameter_schema),
+    model("wan2.7-image-pro", IMAGE_MODEL_VERSION, ["image"], ["text", "image"], ["image"], wan27ImageParameters.parameter_schema),
+    video("wan2.6-i2v", "2026-01-01", ["text", "image", "video", "audio"]),
+    video("wan2.7-i2v-2026-04-25", "2026-04-25", ["text", "image", "video", "audio"]),
+    video("wan2.7-r2v-2026-06-12", "2026-06-12", ["text", "image", "video", "audio"]),
+    video("wan2.7-t2v-2026-06-12", "2026-06-12", ["text", "audio"]),
+    video("wan2.7-videoedit", "2026-01-01", ["text", "image", "video", "audio"]),
+  ]);
+}
 function freezeValue(value: unknown): unknown { if (Array.isArray(value)) return Object.freeze(value.map(freezeValue)); if (value !== null && typeof value === "object") return Object.freeze(Object.fromEntries(Object.entries(value).map(([key, nested]) => [key, freezeValue(nested)]))); return value; }

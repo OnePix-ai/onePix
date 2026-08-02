@@ -14,6 +14,7 @@ import {
   createDirectMediaProtocolBinding,
   createDirectMediaTaskRecovery,
   createProviderConfigSnapshot,
+  createVolcengineArkBindings as volcengineArkCatalog,
   createVolcengineArkRegistration,
   directMediaMaterializedResultSchema,
   directMediaTaskIdentityKey,
@@ -24,6 +25,7 @@ import {
   seedanceVideoParameterValidator,
   seedanceVideoPollResponseSchema,
   seedanceVideoRequestSchema,
+  seedreamImageParameterValidator,
   transitionDirectMediaTaskRecovery,
   type DirectMediaMaterializationRequest,
   type DirectMediaMaterializedResult,
@@ -74,6 +76,20 @@ const PROFILE: SafeProviderProfile = {
   models: [MODEL], profile_id: "provider_profile_01j00000000000000000000000",
   provider_id: "volcengine-ark", result_origins: [],
 };
+
+function seedreamModel(): ModelDescriptor {
+  return {
+    adapter: ADAPTER,
+    capabilities: ["image"],
+    input_modalities: ["text", "image"],
+    model_id: "doubao-seedream-5-0-260128",
+    output_modalities: ["image"],
+    parameter_schema: seedreamImageParameterValidator.parameter_schema,
+    provider_id: "volcengine-ark",
+    verified: true,
+    version: VERSION,
+  };
+}
 
 function binding(model = MODEL, overrides: Record<string, unknown> = {}) {
   return createDirectMediaModelBinding({
@@ -223,6 +239,51 @@ async function fails(promise: Promise<unknown>, code: string, retryable?: boolea
   expect(error).toMatchObject({ failure: { code, ...(retryable === undefined ? {} : { retryable }) } });
   return error as ProviderOperationError;
 }
+
+describe("Volcengine Ark binding catalog", () => {
+  it("builds exact Seedream and Seedance bindings in provider order", () => {
+    const catalog = volcengineArkCatalog({
+      ...PROFILE,
+      models: [MODEL, seedreamModel()],
+    });
+
+    expect(catalog.map((entry) => entry.protocol.model_id)).toEqual([
+      "doubao-seedream-5-0-260128",
+      MODEL_ID,
+    ]);
+    expect(catalog.map((entry) => entry.parameters)).toEqual([
+      seedreamImageParameterValidator,
+      seedanceVideoParameterValidator,
+    ]);
+    expect(catalog.map((entry) => ({
+      input_roles: entry.protocol.input_roles,
+      operation: entry.protocol.operation,
+      output_policy: entry.protocol.output_policy,
+      protocol: entry.protocol.protocol,
+      submission: entry.protocol.submission,
+      supports_cancel: entry.protocol.supports_cancel,
+    }))).toEqual([
+      { input_roles: ["reference_image"], operation: "ark-image", output_policy: "base64-only", protocol: "ark-image-v3-sync", submission: "synchronous", supports_cancel: false },
+      { input_roles: ["first_frame"], operation: "ark-video", output_policy: "ark-managed", protocol: "ark-video-v3-async", submission: "async-task", supports_cancel: true },
+    ]);
+    expect(catalog.every((entry) => Object.isFrozen(entry))).toBe(true);
+  });
+
+  it("rejects unknown models, duplicates, and wrong adapter/provider identity", () => {
+    const invalidProfiles: SafeProviderProfile[] = [
+      { ...PROFILE, models: [{ ...MODEL, model_id: "doubao-seedance-unknown" }] },
+      { ...PROFILE, models: [MODEL, MODEL] },
+      { ...PROFILE, adapter: { id: "volcengine-other", version: "1.0.0" } },
+      { ...PROFILE, provider_id: "volcengine-other" },
+      { ...PROFILE, models: [{ ...MODEL, adapter: { id: "volcengine-other", version: "1.0.0" } }] },
+      { ...PROFILE, models: [{ ...MODEL, provider_id: "volcengine-other" }] },
+    ];
+
+    for (const invalid of invalidProfiles) {
+      expect(() => volcengineArkCatalog(invalid)).toThrow(TypeError);
+    }
+  });
+});
 
 describe("Seedance Video", () => {
   it("exports strict Ark schemas and registers the exact Seedance binding", () => {

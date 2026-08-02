@@ -15,6 +15,7 @@ import {
   createDirectMediaProtocolBinding,
   createDirectMediaTaskRecovery,
   createKlingExternalTaskId,
+  createKlingBindings as klingCatalog,
   createKlingRegistration,
   createProviderConfigSnapshot,
   directMediaMaterializedResultSchema,
@@ -211,6 +212,62 @@ class PolicyMaterializer extends RecordingMaterializer {
 }
 
 const mediaBoundary = createProviderMediaHttpBoundary();
+
+describe("Kling binding catalog", () => {
+  it("builds all exact Kling bindings in provider order", () => {
+    const models = [model("kling-v3"), model("kling-v2-5-turbo"), model("kling-v2-6")];
+    const catalog = klingCatalog({ ...profile(models[0]!), models });
+
+    expect(Object.isFrozen(catalog)).toBe(true);
+    expect(catalog.map((entry) => entry.protocol.model_id)).toEqual([
+      "kling-v2-5-turbo",
+      "kling-v2-6",
+      "kling-v3",
+    ]);
+    expect(catalog.map((entry) => entry.parameters)).toEqual([
+      klingVideoParameterValidator,
+      klingVideoParameterValidator,
+      klingVideoParameterValidator,
+    ]);
+    expect(catalog.map((entry) => ({
+      input_roles: entry.protocol.input_roles,
+      operation: entry.protocol.operation,
+      output_policy: entry.protocol.output_policy,
+      protocol: entry.protocol.protocol,
+      submission: entry.protocol.submission,
+      supports_cancel: entry.protocol.supports_cancel,
+    }))).toEqual([
+      { input_roles: ["first_frame"], operation: "kling-image-video", output_policy: "kling-managed", protocol: "kling-video-v2.5-turbo-task", submission: "async-task", supports_cancel: false },
+      { input_roles: ["first_frame"], operation: "kling-image-video", output_policy: "kling-managed", protocol: "kling-video-v2.6-task", submission: "async-task", supports_cancel: false },
+      { input_roles: ["first_frame"], operation: "kling-image-video", output_policy: "kling-managed", protocol: "kling-video-v3-external-id", submission: "async-external-id", supports_cancel: false },
+    ]);
+    expect(catalog.every((entry) => Object.isFrozen(entry))).toBe(true);
+  });
+
+  it("rejects schema, version, modality, unknown, duplicate, adapter, and provider drift", () => {
+    const exact = model("kling-v3");
+    const base = profile(exact);
+    const invalidProfiles: SafeProviderProfile[] = [
+      { ...base, models: [{ ...exact, parameter_schema: {} }] },
+      { ...base, models: [{ ...exact, version: "2026-01-02" }] },
+      { ...base, models: [{ ...exact, input_modalities: ["text"] }] },
+      { ...base, models: [{ ...exact, model_id: "kling-v4" }] },
+      { ...base, models: [exact, exact] },
+      { ...base, adapter: { id: "kling-other", version: "1.0.0" } },
+      { ...base, provider_id: "kling-other" },
+    ];
+
+    for (const invalid of invalidProfiles) {
+      expect(() => klingCatalog(invalid)).toThrow(TypeError);
+    }
+  });
+
+  it("builds a disabled catalog without a credential reference", () => {
+    const { credential_ref: _credentialRef, ...selectedProfile } = profile(model("kling-v2-6"));
+
+    expect(klingCatalog({ ...selectedProfile, enabled: false })).toHaveLength(1);
+  });
+});
 
 describe("Kling Video protocol", () => {
   it.each([

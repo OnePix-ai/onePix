@@ -29,6 +29,7 @@ import {
   type DirectMediaTaskCompletion,
   type DirectMediaTaskIdentity,
   type DirectMediaTaskRecovery,
+  type DirectMediaTaskRecoveryQuery,
   type DirectMediaTaskTransition,
 } from "@onepix/provider-adapters";
 
@@ -446,6 +447,7 @@ describe("direct media task state and store port", () => {
         verifyDirectMediaTaskCompletion(input);
         return value;
       },
+      findRecoverableByTaskSnapshot: async () => Object.freeze([value]),
       require: async (input) => requireDirectMediaTaskRecovery(
         createDirectMediaTaskBindingDocument([value]),
         input,
@@ -530,5 +532,99 @@ describe("direct media task state and store port", () => {
     await expect(store.require(bound.identity)).rejects.toMatchObject({
       failure: { code: "CONFIG_INVALID" },
     });
+  });
+
+  it("loads and revalidates fresh recoverable records for one task and snapshot", async () => {
+    const submitted = recovery();
+    const pollingBase = createDirectMediaTaskRecovery(bindInput({
+      external_task_ref: "dashscope/task-0002",
+    }));
+    const polling = transitionDirectMediaTaskRecovery(pollingBase, {
+      expected_state: "submitted",
+      identity: pollingBase.identity,
+      next_state: "polling",
+    });
+    const detachedBase = createDirectMediaTaskRecovery(bindInput({
+      external_task_ref: "dashscope/task-detached",
+    }));
+    const detached = transitionDirectMediaTaskRecovery(detachedBase, {
+      expected_state: "submitted",
+      identity: detachedBase.identity,
+      next_state: "detached",
+    });
+    const crossSnapshotProfile = profile(model(), { display_name: "Other snapshot" });
+    const crossSnapshot = createDirectMediaTaskRecovery(bindInput({
+      external_task_ref: "dashscope/task-cross-snapshot",
+      profile: crossSnapshotProfile,
+      snapshot: snapshot(crossSnapshotProfile),
+    }));
+    const documents = [
+      createDirectMediaTaskBindingDocument([]),
+      createDirectMediaTaskBindingDocument([
+        submitted,
+        polling,
+        detached,
+        crossSnapshot,
+      ]),
+    ];
+    let loads = 0;
+    const store = new DefaultDirectMediaTaskBindingStore({
+      load: async () => structuredClone(documents[Math.min(loads++, 1)]),
+      update: async () => undefined,
+    }, { isDurable: async () => true });
+    const query: DirectMediaTaskRecoveryQuery = {
+      snapshot_id: submitted.identity.snapshot_id,
+      task_id: TASK_ID,
+    };
+
+    const empty = await store.findRecoverableByTaskSnapshot(query);
+    const matches = await store.findRecoverableByTaskSnapshot(query);
+
+    expect(empty).toEqual([]);
+    expect(Object.isFrozen(empty)).toBe(true);
+    expect(matches).toHaveLength(2);
+    expect(matches.map((candidate) => candidate.state)).toEqual([
+      "submitted",
+      "polling",
+    ]);
+    expect(Object.isFrozen(matches)).toBe(true);
+    expect(matches.every(Object.isFrozen)).toBe(true);
+    expect(loads).toBe(2);
+  });
+
+  it("fails closed on malformed or duplicate persisted recovery documents", async () => {
+    const value = recovery();
+    let getterCalls = 0;
+    const accessor = structuredClone(value) as object;
+    Object.defineProperty(accessor, "state", {
+      enumerable: true,
+      get() {
+        getterCalls += 1;
+        return "submitted";
+      },
+    });
+    const malformedDocuments: unknown[] = [
+      { bindings: [accessor], schema_version: 1 },
+      { bindings: [new Proxy(structuredClone(value), {})], schema_version: 1 },
+      Object.assign({ bindings: [value], schema_version: 1 }, {
+        [Symbol("hidden")]: true,
+      }),
+      { bindings: [value, structuredClone(value)], schema_version: 1 },
+    ];
+    const query = {
+      snapshot_id: value.identity.snapshot_id,
+      task_id: TASK_ID,
+    };
+
+    for (const document of malformedDocuments) {
+      const store = new DefaultDirectMediaTaskBindingStore({
+        load: async () => document,
+        update: async () => undefined,
+      }, { isDurable: async () => true });
+      await expect(
+        store.findRecoverableByTaskSnapshot(query),
+      ).rejects.toMatchObject({ failure: { code: "CONFIG_INVALID" } });
+    }
+    expect(getterCalls).toBe(0);
   });
 });

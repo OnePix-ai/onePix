@@ -10,6 +10,8 @@ import type {
   ProviderAdapterRegistration,
 } from "../core/registry.js";
 import {
+  createDirectMediaModelBinding,
+  createDirectMediaProtocolBinding,
   directMediaModelBindingKey,
   directMediaModelBindingMatchesModel,
   verifyDirectMediaModelBinding,
@@ -29,6 +31,61 @@ export type KlingRegistrationDependencies = Omit<
   KlingVideoAdapterDependencies,
   "concurrency"
 >;
+
+export function createKlingBindings(
+  profile: SafeProviderProfile,
+): readonly DirectMediaModelBinding[] {
+  try {
+    const parsed = safeProviderProfileSchema.parse(profile) as SafeProviderProfile;
+    if (
+      parsed.adapter.id !== ADAPTER.id ||
+      parsed.adapter.version !== ADAPTER.version ||
+      parsed.provider_id !== "kling" ||
+      parsed.endpoint.kind !== "https" ||
+      parsed.credential_kind !== "kling-access-secret" ||
+      parsed.models.length === 0
+    ) throw invalidCatalog();
+
+    const expectedModels = klingModels();
+    const selected = new Set<string>();
+    for (const model of parsed.models) {
+      const expected = expectedModels.find((entry) => entry.model_id === model.model_id);
+      if (
+        expected === undefined ||
+        selected.has(model.model_id) ||
+        canonicalProviderJson(model) !== canonicalProviderJson(expected)
+      ) throw invalidCatalog();
+      selected.add(model.model_id);
+    }
+
+    return Object.freeze(expectedModels
+      .filter((model) => selected.has(model.model_id))
+      .map((model) => {
+        const expected = protocolFor(model.model_id);
+        if (expected === undefined) throw invalidCatalog();
+        return createDirectMediaModelBinding({
+          model,
+          parameters: klingVideoParameterValidator,
+          protocol: createDirectMediaProtocolBinding({
+            adapter: ADAPTER,
+            capability: "video",
+            input_roles: ["first_frame"],
+            model_id: model.model_id,
+            model_version: MODEL_VERSION,
+            operation: "kling-image-video",
+            output_policy: "kling-managed",
+            protocol: expected.protocol,
+            provider_id: "kling",
+            submission: expected.submission,
+            supports_cancel: false,
+            version: "1.0.0",
+          }),
+        });
+      }));
+  } catch {
+    throw invalidCatalog();
+  }
+}
 
 export function createKlingRegistration(
   profile: SafeProviderProfile,
@@ -228,6 +285,28 @@ function assertDependencies(dependencies: KlingRegistrationDependencies): void {
 
 function invalidRegistration(): TypeError {
   return new TypeError("Kling registration configuration is invalid");
+}
+
+function invalidCatalog(): TypeError {
+  return new TypeError("Kling binding catalog is invalid");
+}
+
+function klingModels(): readonly ModelDescriptor[] {
+  return Object.freeze([
+    "kling-v2-5-turbo",
+    "kling-v2-6",
+    "kling-v3",
+  ].map((modelId) => Object.freeze({
+    adapter: ADAPTER,
+    capabilities: Object.freeze(["video"] as const),
+    input_modalities: Object.freeze(["text", "image"] as const),
+    model_id: modelId,
+    output_modalities: Object.freeze(["video"] as const),
+    parameter_schema: klingVideoParameterValidator.parameter_schema,
+    provider_id: "kling",
+    verified: true,
+    version: MODEL_VERSION,
+  })));
 }
 
 function freezeValue(value: unknown): unknown {

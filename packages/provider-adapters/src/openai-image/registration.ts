@@ -10,6 +10,8 @@ import type {
   ProviderAdapterRegistration,
 } from "../core/registry.js";
 import {
+  createDirectMediaModelBinding,
+  createDirectMediaProtocolBinding,
   directMediaModelBindingMatchesModel,
   verifyDirectMediaModelBinding,
   type DirectMediaModelBinding,
@@ -31,6 +33,45 @@ export type OpenAiImageRegistrationDependencies = Omit<
   OpenAiImageAdapterDependencies,
   "concurrency" | "snapshot_id"
 > & { readonly control: Pick<ProviderHttpTransport, "request"> };
+
+export function createOpenAiImageBindings(
+  profile: SafeProviderProfile,
+): readonly DirectMediaModelBinding[] {
+  try {
+    const parsed = safeProviderProfileSchema.parse(profile) as SafeProviderProfile;
+    if (
+      parsed.adapter.id !== ADAPTER.id ||
+      parsed.adapter.version !== ADAPTER.version ||
+      parsed.provider_id !== "openai-image" ||
+      parsed.endpoint.kind !== "https" ||
+      parsed.credential_kind !== "bearer" ||
+      parsed.models.length !== 1
+    ) throw invalidCatalog();
+    const model = parsed.models[0]!;
+    const binding = createDirectMediaModelBinding({
+      model,
+      parameters: openAiImageParameterValidator,
+      protocol: createDirectMediaProtocolBinding({
+        adapter: ADAPTER,
+        capability: "image",
+        input_roles: ["reference_image"],
+        model_id: MODEL_ID,
+        model_version: MODEL_VERSION,
+        operation: "openai-image",
+        output_policy: "base64-only",
+        protocol: "openai-image-v1-sync",
+        provider_id: "openai-image",
+        submission: "synchronous",
+        supports_cancel: false,
+        version: "1.0.0",
+      }),
+    });
+    if (!validModel(parsed, model, [binding])) throw invalidCatalog();
+    return Object.freeze([binding]);
+  } catch {
+    throw invalidCatalog();
+  }
+}
 
 export function createOpenAiImageRegistration(
   profile: SafeProviderProfile,
@@ -204,6 +245,10 @@ function assertOperational(
 
 function invalidRegistration(): TypeError {
   return new TypeError("OpenAI Image registration configuration is invalid");
+}
+
+function invalidCatalog(): TypeError {
+  return new TypeError("OpenAI Image binding catalog is invalid");
 }
 
 function freezeValue(value: unknown): unknown {

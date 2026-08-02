@@ -12,6 +12,7 @@ import {
   createDirectMediaParameterValidator,
   createDirectMediaProtocolBinding,
   createProviderConfigSnapshot,
+  createVolcengineArkBindings as volcengineArkCatalog,
   createVolcengineArkRegistration,
   directMediaMaterializedResultSchema,
   ImmutableProviderRegistrySnapshot,
@@ -353,6 +354,47 @@ describe("Seedream Image registration", () => {
       registrations: [registration], snapshot,
     });
     expect(registry.resolveImage(REQUEST.selection)).toBeInstanceOf(SeedreamImageAdapter);
+  });
+});
+
+describe("Volcengine Ark Image binding catalog", () => {
+  it("builds the exact frozen Seedream binding from provider metadata", () => {
+    const catalog = volcengineArkCatalog(PROFILE);
+
+    expect(Object.isFrozen(catalog)).toBe(true);
+    expect(catalog).toHaveLength(1);
+    expect(catalog[0]?.parameters).toBe(seedreamImageParameterValidator);
+    expect(catalog[0]?.protocol).toMatchObject({
+      adapter: ADAPTER,
+      capability: "image",
+      input_roles: ["reference_image"],
+      model_id: MODEL_ID,
+      model_version: MODEL_VERSION,
+      operation: "ark-image",
+      output_policy: "base64-only",
+      protocol: "ark-image-v3-sync",
+      provider_id: "volcengine-ark",
+      submission: "synchronous",
+      supports_cancel: false,
+      version: "1.0.0",
+    });
+  });
+
+  it("rejects Seedream schema, version, and modality drift", () => {
+    const invalidProfiles: SafeProviderProfile[] = [
+      { ...PROFILE, models: [{ ...MODEL, parameter_schema: {} }] },
+      { ...PROFILE, models: [{ ...MODEL, version: "260129" }] },
+      { ...PROFILE, models: [{ ...MODEL, input_modalities: ["text"] }] },
+    ];
+    for (const invalid of invalidProfiles) {
+      expect(() => volcengineArkCatalog(invalid)).toThrow(TypeError);
+    }
+  });
+
+  it("builds a disabled Seedream catalog without a credential reference", () => {
+    const { credential_ref: _credentialRef, ...profile } = PROFILE;
+
+    expect(volcengineArkCatalog({ ...profile, enabled: false })).toHaveLength(1);
   });
 });
 

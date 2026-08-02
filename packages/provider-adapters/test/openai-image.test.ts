@@ -13,11 +13,13 @@ import {
   createDirectMediaModelBinding,
   createDirectMediaParameterValidator,
   createDirectMediaProtocolBinding,
+  createOpenAiImageBindings as openAiImageCatalog,
   createOpenAiImageRegistration,
   createProviderConfigSnapshot,
   directMediaMaterializedResultSchema,
   ImmutableProviderRegistrySnapshot,
   OpenAiImageAdapter,
+  openAiImageParameterValidator,
   ProviderConcurrencyRegistry,
   type DirectMediaResourceResolver,
   type DirectMediaResultMaterializer,
@@ -300,6 +302,54 @@ async function expectFailure(
   expect(error).toMatchObject({ failure: { code, retryable } });
   return error as ProviderOperationError;
 }
+
+describe("OpenAI Image binding catalog", () => {
+  it("builds the exact frozen gpt-image-2 binding from provider-owned metadata", () => {
+    const catalog = openAiImageCatalog(PROFILE);
+
+    expect(Object.isFrozen(catalog)).toBe(true);
+    expect(catalog).toHaveLength(1);
+    expect(catalog[0]?.parameters).toBe(openAiImageParameterValidator);
+    expect(catalog[0]?.protocol).toMatchObject({
+      adapter: ADAPTER,
+      capability: "image",
+      input_roles: ["reference_image"],
+      model_id: "gpt-image-2",
+      model_version: "2026-04-21",
+      operation: "openai-image",
+      output_policy: "base64-only",
+      protocol: "openai-image-v1-sync",
+      provider_id: "openai-image",
+      submission: "synchronous",
+      supports_cancel: false,
+      version: "1.0.0",
+    });
+    expect(Object.isFrozen(catalog[0])).toBe(true);
+    expect(Object.isFrozen(catalog[0]?.protocol.input_roles)).toBe(true);
+  });
+
+  it("rejects model schema, version, modality, identity, and duplicate drift", () => {
+    const invalidProfiles: SafeProviderProfile[] = [
+      { ...PROFILE, models: [{ ...MODEL, parameter_schema: {} }] },
+      { ...PROFILE, models: [{ ...MODEL, version: "2026-04-22" }] },
+      { ...PROFILE, models: [{ ...MODEL, input_modalities: ["text"] }] },
+      { ...PROFILE, models: [{ ...MODEL, model_id: "gpt-image-unknown" }] },
+      { ...PROFILE, models: [MODEL, MODEL] },
+      { ...PROFILE, adapter: { id: "openai-compatible", version: "1.0.0" } },
+      { ...PROFILE, provider_id: "openai" },
+    ];
+
+    for (const invalid of invalidProfiles) {
+      expect(() => openAiImageCatalog(invalid)).toThrow(TypeError);
+    }
+  });
+
+  it("builds a disabled catalog without a credential reference", () => {
+    const { credential_ref: _credentialRef, ...profile } = PROFILE;
+
+    expect(openAiImageCatalog({ ...profile, enabled: false })).toHaveLength(1);
+  });
+});
 
 describe("OpenAI Image registration", () => {
   it("keeps the model probe on the ordinary eight MiB control boundary", async () => {

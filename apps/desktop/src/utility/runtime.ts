@@ -118,6 +118,10 @@ export interface UtilityPipelineExecutionDependencies {
 export interface UtilityProviderTaskExecutionDependencies {
   readonly bindings: {
     completeTask(taskId: TaskId): Promise<void>;
+    hasRecoverableTask?(
+      taskId: TaskId,
+      snapshot: ProviderConfigSnapshot,
+    ): Promise<boolean>;
   };
   readonly providers: {
     retainCurrent(): ProviderRegistryLease;
@@ -247,6 +251,7 @@ export class UtilityPipelineExecutionAdapter implements PipelineExecutionPort {
     const trackingObserver = trackExecutionObserver(observer, state);
     const providerTasks = this.#dependencies.providerTasks;
     let lease: ProviderRegistryLease | undefined;
+    let leasedSnapshot: ProviderConfigSnapshot | undefined;
     let cleanupRecovery = !resume;
 
     try {
@@ -261,8 +266,10 @@ export class UtilityPipelineExecutionAdapter implements PipelineExecutionPort {
             throw pipelineFailure;
           }
           lease = await providerTasks.providers.restore(snapshot, taskId);
+          leasedSnapshot = lease.snapshot;
         } else {
           lease = providerTasks.providers.retainCurrent();
+          leasedSnapshot = lease.snapshot;
           throwIfExecutionCancelled(controller.signal);
           await providerTasks.snapshots.saveForTask(taskId, lease.snapshot);
         }
@@ -317,7 +324,16 @@ export class UtilityPipelineExecutionAdapter implements PipelineExecutionPort {
         try {
           if (providerTasks !== undefined && cleanupRecovery) {
             await providerTasks.bindings.completeTask(taskId);
-            await providerTasks.snapshots.removeForTask(taskId);
+            const preserveSnapshot = leasedSnapshot === undefined
+              ? false
+              : await hasRecoverableProviderTask(
+                  providerTasks.bindings,
+                  taskId,
+                  leasedSnapshot,
+                );
+            if (!preserveSnapshot) {
+              await providerTasks.snapshots.removeForTask(taskId);
+            }
           }
         } finally {
           if (this.#active.get(taskId) === controller) {
@@ -340,6 +356,20 @@ export class UtilityPipelineExecutionAdapter implements PipelineExecutionPort {
     observer: PipelineExecutionObserver,
   ): Promise<PipelineExecutionOutcome> {
     return this.#failedBeforeRunner(observer, pipelineNotFound);
+  }
+}
+
+async function hasRecoverableProviderTask(
+  bindings: UtilityProviderTaskExecutionDependencies["bindings"],
+  taskId: TaskId,
+  snapshot: ProviderConfigSnapshot,
+): Promise<boolean> {
+  if (bindings.hasRecoverableTask === undefined) return false;
+  try {
+    return await bindings.hasRecoverableTask(taskId, snapshot);
+  } catch {
+    // Recovery cleanup is fail-closed: an unreadable binding keeps its snapshot.
+    return true;
   }
 }
 

@@ -41,6 +41,7 @@ import {
   type ProviderSemaphoreClock,
   type RunningHubHttpTransportPort,
   type RunningHubWorkflowBundle,
+  type DirectMediaTaskRecovery,
   type WorkflowResourceResolver,
   type WorkflowResultMaterializer,
   type WorkflowTaskBindingStore,
@@ -54,6 +55,7 @@ export interface UtilityProviderHostDependencies {
   readonly clock: ProviderSemaphoreClock;
   readonly credentialResolver: CredentialResolverPort;
   readonly createHttpTransport?: () => ProviderHttpTransport;
+  readonly directMedia?: UtilityDirectMediaHostDependencies;
   readonly ids: {
     preparedProviderRegistryId(): string;
   };
@@ -72,6 +74,28 @@ export interface UtilityProviderHostDependencies {
     ) => Promise<void>;
     readonly refreshRunningHubWorkflow?: typeof refreshRunningHubWorkflow;
   };
+}
+
+export interface UtilityDirectMediaRegistrationInput {
+  readonly concurrency: ProviderConcurrencyRegistry;
+  readonly http: ProviderHttpTransport;
+  readonly profile: SafeProviderProfile;
+  readonly recovery?: DirectMediaTaskRecovery;
+  readonly snapshot: ProviderConfigSnapshot;
+}
+
+export interface UtilityDirectMediaHostDependencies {
+  createRegistration(
+    input: UtilityDirectMediaRegistrationInput,
+  ): ProviderAdapterRegistration;
+  recover(
+    taskId: string,
+    snapshot: ProviderConfigSnapshot,
+  ): Promise<DirectMediaTaskRecovery | undefined>;
+  validate(
+    profile: SafeProviderProfile,
+    snapshot: ProviderConfigSnapshot,
+  ): void;
 }
 
 interface RegistryBundle {
@@ -334,6 +358,12 @@ export class UtilityProviderHost implements ProviderUtilityControl {
       if (signal.aborted) throw new UtilityProviderHostError("CANCELLED");
       if (registration.mode === "remote-safe") {
         await registration.probe(signal);
+      } else if (isDirectMediaAdapter(profile.adapter.id, profile.adapter.version)) {
+        const directMedia = this.#dependencies.directMedia;
+        if (directMedia === undefined) {
+          throw new UtilityProviderHostError("CONFIG_INVALID");
+        }
+        directMedia.validate(profile, lease.snapshot);
       }
       return Object.freeze({
         mode: registration.mode,
@@ -359,23 +389,29 @@ export class UtilityProviderHost implements ProviderUtilityControl {
     this.#assertAvailable();
     let candidate: RegistryBundle | undefined;
     try {
+      const verifiedSnapshot = verifyProviderConfigSnapshot(snapshot);
       const recoveredMappings = taskId === undefined || this.#dependencies.workflows === undefined
         ? Object.freeze([])
         : await this.#dependencies.workflows.bindings.runningHubMappingsForTask(
           taskId,
-          snapshot.snapshot_id,
+          verifiedSnapshot.snapshot_id,
         );
+      const directRecovery = taskId === undefined || this.#dependencies.directMedia === undefined
+        ? undefined
+        : await this.#dependencies.directMedia.recover(taskId, verifiedSnapshot);
       const mappings = mergeRunningHubMappings(
-        compatibleRunningHubMappings(snapshot, this.#currentMappings),
+        compatibleRunningHubMappings(verifiedSnapshot, this.#currentMappings),
         recoveredMappings,
       );
       candidate = buildRegistry(
-        snapshot,
+        verifiedSnapshot,
         this.#dependencies,
         mappings,
+        directRecovery,
       );
       if (
         recoveredMappings.length === 0 &&
+        directRecovery === undefined &&
         candidate.registry.snapshot_id === this.currentSnapshotId()
       ) {
         candidate.registry.retire();
@@ -478,6 +514,7 @@ function buildRegistry(
   dependencies: UtilityProviderHostDependencies,
   runningHubMappings: readonly RunningHubWorkflowBundle[] =
     dependencies.workflows?.catalog.runningHubMappings ?? Object.freeze([]),
+  directRecovery?: DirectMediaTaskRecovery,
 ): RegistryBundle {
   const snapshot = verifyProviderConfigSnapshot(snapshotValue);
   const concurrency = new ProviderConcurrencyRegistry(dependencies.clock);
@@ -555,6 +592,19 @@ function buildRegistry(
         },
       );
       connectionTests.set(profile.profile_id, registration.connection);
+    } else if (isDirectMediaAdapter(profile.adapter.id, profile.adapter.version)) {
+      const directMedia = dependencies.directMedia;
+      if (directMedia === undefined) {
+        throw new TypeError("Direct media provider composition is unavailable");
+      }
+      registration = directMedia.createRegistration({
+        concurrency,
+        http,
+        profile,
+        ...(directRecovery === undefined ? {} : { recovery: directRecovery }),
+        snapshot,
+      });
+      connectionTests.set(profile.profile_id, registration.connection);
     } else {
       throw new TypeError("Provider adapter is unsupported");
     }
@@ -567,6 +617,14 @@ function buildRegistry(
     snapshot,
   });
   return Object.freeze({ connectionTests, registry });
+}
+
+function isDirectMediaAdapter(id: string, version: string): boolean {
+  if (version !== "1.0.0") return false;
+  return id === "dashscope-media" ||
+    id === "openai-image" ||
+    id === "volcengine-ark-media" ||
+    id === "kling-video";
 }
 
 function oneShotRunningHubConnectionHttp(

@@ -8,6 +8,7 @@ import {
   type SafeProviderProfile,
 } from "@onepix/model-ports";
 import {
+  createDashScopeBindings as dashScopeCatalog,
   createDashScopeRegistration,
   createDirectMediaModelBinding,
   createDirectMediaParameterValidator,
@@ -102,6 +103,23 @@ function profile(selectedModels: readonly ModelDescriptor[]): SafeProviderProfil
     profile_id: PROFILE_ID,
     provider_id: "dashscope",
     result_origins: ["https://dashscope-result.oss-cn-hangzhou.aliyuncs.com"],
+  };
+}
+
+function visionModel(): ModelDescriptor {
+  const parameters = createDirectMediaParameterValidator({
+    enable_thinking: { default: false, kind: "boolean" },
+  });
+  return {
+    adapter: ADAPTER,
+    capabilities: ["vision"],
+    input_modalities: ["text", "image", "video"],
+    model_id: "qwen3.5-plus-2026-02-15",
+    output_modalities: ["text", "json"],
+    parameter_schema: parameters.parameter_schema,
+    provider_id: "dashscope",
+    verified: true,
+    version: "2026-02-15",
   };
 }
 
@@ -541,6 +559,69 @@ async function failure(promise: Promise<unknown>, code: string): Promise<Provide
   expect(error).toMatchObject({ failure: { code } });
   return error as ProviderOperationError;
 }
+
+describe("DashScope binding catalog", () => {
+  it("builds exact Vision and Image bindings in provider order", () => {
+    const selectedModels = [
+      model("wan2.7-image-pro"),
+      model("wan2.6-t2i"),
+      visionModel(),
+      model("wan2.7-image"),
+    ];
+    const catalog = dashScopeCatalog(profile(selectedModels));
+
+    expect(Object.isFrozen(catalog)).toBe(true);
+    expect(catalog.map((entry) => entry.protocol.model_id)).toEqual([
+      "qwen3.5-plus-2026-02-15",
+      "wan2.6-t2i",
+      "wan2.7-image",
+      "wan2.7-image-pro",
+    ]);
+    expect(catalog.map((entry) => ({
+      input_roles: entry.protocol.input_roles,
+      operation: entry.protocol.operation,
+      output_policy: entry.protocol.output_policy,
+      protocol: entry.protocol.protocol,
+      submission: entry.protocol.submission,
+      supports_cancel: entry.protocol.supports_cancel,
+    }))).toEqual([
+      { input_roles: ["reference_image", "reference_video"], operation: "dashscope-vision", output_policy: "none", protocol: "dashscope-vl-sync", submission: "synchronous", supports_cancel: false },
+      { input_roles: [], operation: "dashscope-image", output_policy: "dashscope-managed", protocol: "dashscope-image-2.6-sync", submission: "synchronous", supports_cancel: false },
+      { input_roles: ["reference_image"], operation: "dashscope-image", output_policy: "dashscope-managed", protocol: "dashscope-image-2.7-sync", submission: "synchronous", supports_cancel: false },
+      { input_roles: ["reference_image"], operation: "dashscope-image", output_policy: "dashscope-managed", protocol: "dashscope-image-2.7-async", submission: "async-task", supports_cancel: true },
+    ]);
+    expect(catalog.map((entry) => entry.parameters.parse({}))).toEqual([
+      { enable_thinking: false },
+      { watermark: false },
+      { thinking_mode: true, watermark: false },
+      { thinking_mode: true, watermark: false },
+    ]);
+    expect(catalog.every((entry) => Object.isFrozen(entry))).toBe(true);
+  });
+
+  it("rejects Image schema, version, modalities, unknown models, duplicates, and wrong identity", () => {
+    const exact = model("wan2.7-image");
+    const invalidProfiles: SafeProviderProfile[] = [
+      profile([{ ...exact, parameter_schema: {} }]),
+      profile([{ ...exact, version: "2026-01-02" }]),
+      profile([{ ...exact, input_modalities: ["text"] }]),
+      profile([{ ...exact, model_id: "wan2.8-image" }]),
+      profile([exact, exact]),
+      { ...profile([exact]), adapter: { id: "dashscope-other", version: "1.0.0" } },
+      { ...profile([exact]), provider_id: "dashscope-other" },
+    ];
+
+    for (const invalid of invalidProfiles) {
+      expect(() => dashScopeCatalog(invalid)).toThrow(TypeError);
+    }
+  });
+
+  it("builds a disabled Image catalog without a credential reference", () => {
+    const { credential_ref: _credentialRef, ...selectedProfile } = profile([model("wan2.6-t2i")]);
+
+    expect(dashScopeCatalog({ ...selectedProfile, enabled: false })).toHaveLength(1);
+  });
+});
 
 describe("DashScope Image adapter", () => {
   it("routes wan2.6-t2i through its exact synchronous binding and maps one output", async () => {

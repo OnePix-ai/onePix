@@ -8,6 +8,7 @@ import {
   type SafeProviderProfile,
 } from "@onepix/model-ports";
 import {
+  createDashScopeBindings as dashScopeCatalog,
   createDashScopeRegistration,
   createDirectMediaModelBinding,
   createDirectMediaParameterValidator,
@@ -537,6 +538,66 @@ function outputPolicy(selectedBinding: ReturnType<typeof binding>): DirectMediaO
     result_origins: [],
   });
 }
+
+describe("DashScope Video binding catalog", () => {
+  it("builds all exact Video bindings in provider order", () => {
+    const models = [
+      model("wan2.7-videoedit"),
+      model(T2V_MODEL_ID),
+      model("wan2.6-i2v"),
+      model(R2V_MODEL_ID),
+      model(I2V_MODEL_ID),
+    ];
+    const catalog = dashScopeCatalog(profile(models));
+
+    expect(catalog.map((entry) => entry.protocol.model_id)).toEqual([
+      "wan2.6-i2v",
+      I2V_MODEL_ID,
+      R2V_MODEL_ID,
+      T2V_MODEL_ID,
+      "wan2.7-videoedit",
+    ]);
+    expect(catalog.map((entry) => entry.protocol.input_roles)).toEqual([
+      ["first_frame"],
+      ["first_frame", "last_frame", "first_clip", "driving_audio"],
+      ["first_frame", "reference_image", "reference_video", "reference_audio"],
+      ["reference_audio"],
+      ["first_clip", "reference_image"],
+    ]);
+    expect(catalog.map((entry) => entry.protocol.protocol)).toEqual([
+      "dashscope-video-legacy-first-frame",
+      "dashscope-video-wan-media",
+      "dashscope-video-reference",
+      "dashscope-video-text",
+      "dashscope-video-edit",
+    ]);
+    expect(catalog.every((entry) =>
+      entry.protocol.operation === "dashscope-video" &&
+      entry.protocol.output_policy === "dashscope-managed" &&
+      entry.protocol.submission === "async-task" &&
+      entry.protocol.supports_cancel
+    )).toBe(true);
+    expect(catalog.map((entry) => entry.parameters.parameter_schema)).toEqual([
+      parameters("wan2.6-i2v").parameter_schema,
+      parameters(I2V_MODEL_ID).parameter_schema,
+      parameters(R2V_MODEL_ID).parameter_schema,
+      parameters(T2V_MODEL_ID).parameter_schema,
+      parameters("wan2.7-videoedit").parameter_schema,
+    ]);
+  });
+
+  it("rejects Video schema, version, and reviewed input-role drift", () => {
+    const exact = model(T2V_MODEL_ID);
+
+    for (const invalid of [
+      profile({ ...exact, parameter_schema: {} }),
+      profile({ ...exact, version: "2026-06-13" }),
+      profile({ ...exact, input_modalities: ["text"] }),
+    ]) {
+      expect(() => dashScopeCatalog(invalid)).toThrow(TypeError);
+    }
+  });
+});
 
 describe("DashScope Video adapter", () => {
   it("exports the strict DashScope video adapter and lifecycle schemas", () => {

@@ -1362,6 +1362,56 @@ describe("UtilityPipelineExecutionAdapter", () => {
     ]);
   });
 
+  it("preserves the provider snapshot while a direct-media recovery remains durable", async () => {
+    const lifecycle: string[] = [];
+    const snapshot = providerTaskSnapshot(16);
+    const adapter = providerExecutionAdapter({
+      hasRecoverableTask: async (taskId, leasedSnapshot) => {
+        expect(leasedSnapshot).toEqual(snapshot);
+        lifecycle.push(`recoverable:${taskId}:${leasedSnapshot.snapshot_id}`);
+        return true;
+      },
+      lease: providerTaskLease(snapshot, lifecycle),
+      lifecycle,
+    });
+
+    await expect(adapter.start(
+      "task_provider_direct_recovery",
+      STANDARD_REQUEST,
+      { onEvent: async () => undefined },
+    )).resolves.toMatchObject({ status: "completed" });
+
+    expect(lifecycle).toEqual([
+      "retain",
+      "save",
+      `factory:${snapshot.snapshot_id}`,
+      `run:${snapshot.snapshot_id}`,
+      "release",
+      `recoverable:task_provider_direct_recovery:${snapshot.snapshot_id}`,
+    ]);
+  });
+
+  it("fails closed by preserving the snapshot when recovery discovery is unreadable", async () => {
+    const lifecycle: string[] = [];
+    const snapshot = providerTaskSnapshot(17);
+    const adapter = providerExecutionAdapter({
+      hasRecoverableTask: async () => {
+        lifecycle.push("recoverable:error");
+        throw new Error("binding persistence unavailable");
+      },
+      lease: providerTaskLease(snapshot, lifecycle),
+      lifecycle,
+    });
+
+    await expect(adapter.start(
+      "task_provider_direct_recovery_error",
+      STANDARD_REQUEST,
+      { onEvent: async () => undefined },
+    )).resolves.toMatchObject({ status: "completed" });
+    expect(lifecycle.at(-1)).toBe("recoverable:error");
+    expect(lifecycle).not.toContain("remove");
+  });
+
   it("resumes only the exact persisted snapshot and never falls back to current", async () => {
     const lifecycle: string[] = [];
     const oldSnapshot = providerTaskSnapshot(12);
@@ -1781,6 +1831,10 @@ function providerExecutionAdapter(options: {
   };
   readonly execute?: () => Promise<{ readonly output: null }>;
   readonly failureAt?: "factory" | "runner" | "save";
+  readonly hasRecoverableTask?: (
+    taskId: TaskId,
+    snapshot: ProviderConfigSnapshot,
+  ) => Promise<boolean>;
   readonly lease?: ProviderRegistryLease;
   readonly lifecycle: string[];
   readonly load?: (
@@ -1799,6 +1853,7 @@ function providerExecutionAdapter(options: {
 }): UtilityPipelineExecutionAdapter {
   const snapshot = options.lease?.snapshot ?? providerTaskSnapshot(14);
   const lease = options.lease ?? providerTaskLease(snapshot, options.lifecycle);
+  const bindings = options.bindings ?? new WorkflowTaskBindingStore();
   let taskSnapshotId = snapshot.snapshot_id;
   let preRunnerFailureThrown = false;
   const throwPreRunnerFailure = (phase: "runner" | "service") => {
@@ -1830,7 +1885,12 @@ function providerExecutionAdapter(options: {
       };
     },
     providerTasks: {
-      bindings: options.bindings ?? new WorkflowTaskBindingStore(),
+      bindings: {
+        completeTask: bindings.completeTask.bind(bindings),
+        ...(options.hasRecoverableTask === undefined
+          ? {}
+          : { hasRecoverableTask: options.hasRecoverableTask }),
+      },
       providers: {
         restore: options.restore ?? (async () => lease),
         retainCurrent: () => {

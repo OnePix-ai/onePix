@@ -5,6 +5,7 @@ export {
   type OpenAiImageProbeDependencies,
 } from "./adapter.js";
 export {
+  createOpenAiImageBindings,
   createOpenAiImageRegistration,
   type OpenAiImageRegistration,
   type OpenAiImageRegistrationDependencies,

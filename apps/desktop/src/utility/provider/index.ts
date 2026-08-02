@@ -37,6 +37,20 @@ export {
   type UtilityDirectMediaTaskResourceStore,
 } from "./direct-media-resources.js";
 export {
+  createUtilityDirectMediaComposition,
+  type UtilityDirectMediaCompositionDependencies,
+} from "./direct-media-composition.js";
+export {
+  UtilityDirectMediaRecoveryError,
+  UtilityDirectMediaRecoveryService,
+  type UtilityDirectMediaRecoveryDependencies,
+  type UtilityDirectMediaRecoveryDiscovery,
+} from "./direct-media-recovery.js";
+export {
+  UtilityDirectMediaTerminalObservationService,
+  type UtilityDirectMediaTerminalObservationDependencies,
+} from "./direct-media-observations.js";
+export {
   ProviderCredentialBridgeClient,
   ProviderCredentialBridgeError,
   type CredentialBridgeClientTimer,

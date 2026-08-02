@@ -113,6 +113,11 @@ export interface DirectMediaTaskTransition {
   readonly next_state: DirectMediaTaskBindingState;
 }
 
+export interface DirectMediaTaskRecoveryQuery {
+  readonly snapshot_id: ProviderSnapshotId;
+  readonly task_id: GenerationTaskId;
+}
+
 export type DirectMediaTaskTerminalObservation =
   | {
       readonly artifact: GenerationArtifactRef;
@@ -133,6 +138,9 @@ export interface DirectMediaTaskCompletion {
 
 export interface DirectMediaTaskBindingStore {
   bind(input: DirectMediaTaskBindInput): Promise<DirectMediaTaskRecovery>;
+  findRecoverableByTaskSnapshot?(
+    input: DirectMediaTaskRecoveryQuery,
+  ): Promise<readonly DirectMediaTaskRecovery[]>;
   require(input: DirectMediaTaskIdentity): Promise<DirectMediaTaskRecovery>;
   transition(input: DirectMediaTaskTransition): Promise<DirectMediaTaskRecovery>;
   complete(input: DirectMediaTaskCompletion): Promise<DirectMediaTaskRecovery>;
@@ -177,6 +185,22 @@ implements DirectMediaTaskBindingStore {
         ]);
       });
       return recovery;
+    });
+  }
+
+  async findRecoverableByTaskSnapshot(
+    input: DirectMediaTaskRecoveryQuery,
+  ): Promise<readonly DirectMediaTaskRecovery[]> {
+    return storeOperation(async () => {
+      const query = verifyDirectMediaTaskRecoveryQuery(input);
+      const document = parsePersistedDocumentFresh(
+        await this.#persistence.load(),
+      );
+      return Object.freeze(document.bindings.filter((candidate) =>
+        candidate.identity.task_id === query.task_id &&
+        candidate.identity.snapshot_id === query.snapshot_id &&
+        (candidate.state === "submitted" || candidate.state === "polling")
+      ));
     });
   }
 
@@ -302,6 +326,11 @@ const transitionObjectSchema = z.object({
   expected_state: directMediaTaskBindingStateSchema,
   identity: identityObjectSchema,
   next_state: directMediaTaskBindingStateSchema,
+}).strict();
+
+const recoveryQueryObjectSchema = z.object({
+  snapshot_id: providerSnapshotIdSchema,
+  task_id: generationTaskIdSchema,
 }).strict();
 
 const terminalObservationObjectSchema = z.discriminatedUnion("kind", [
@@ -454,6 +483,14 @@ function parseDocument(
     : verifyDirectMediaTaskBindingDocument(value);
 }
 
+function parsePersistedDocumentFresh(
+  value: unknown | undefined,
+): DirectMediaTaskBindingDocument {
+  return value === undefined
+    ? createDirectMediaTaskBindingDocument([])
+    : verifyDirectMediaTaskBindingDocument(snapshotData(value));
+}
+
 function replaceRecovery(
   document: DirectMediaTaskBindingDocument,
   replacement: DirectMediaTaskRecovery,
@@ -505,6 +542,14 @@ export function verifyDirectMediaTaskTransition(
   value: unknown,
 ): DirectMediaTaskTransition {
   return guardBinding(() => verifyTransitionInternal(value));
+}
+
+export function verifyDirectMediaTaskRecoveryQuery(
+  value: unknown,
+): DirectMediaTaskRecoveryQuery {
+  return guardBinding(() => freezeValue(
+    recoveryQueryObjectSchema.parse(snapshotData(value)),
+  ) as DirectMediaTaskRecoveryQuery);
 }
 
 export function transitionDirectMediaTaskRecovery(
@@ -567,6 +612,11 @@ export const directMediaTaskBindingDocumentSchema = verifierSchema(
 export const directMediaTaskTransitionSchema = verifierSchema(
   verifyDirectMediaTaskTransition,
   "Direct media task transition is invalid",
+);
+
+export const directMediaTaskRecoveryQuerySchema = verifierSchema(
+  verifyDirectMediaTaskRecoveryQuery,
+  "Direct media task recovery query is invalid",
 );
 
 export const directMediaTaskCompletionSchema = verifierSchema(

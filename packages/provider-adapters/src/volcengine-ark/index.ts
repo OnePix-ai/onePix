@@ -8,6 +8,7 @@ export {
   type SeedanceVideoHttpTransport,
 } from "./video-adapter.js";
 export {
+  createVolcengineArkBindings,
   createVolcengineArkRegistration,
   type VolcengineArkRegistration,
   type VolcengineArkRegistrationDependencies,

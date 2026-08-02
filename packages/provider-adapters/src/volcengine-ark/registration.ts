@@ -7,6 +7,8 @@ import {
 import { canonicalProviderJson } from "../core/canonical-json.js";
 import type { ProviderAdapterContext, ProviderAdapterRegistration } from "../core/registry.js";
 import {
+  createDirectMediaModelBinding,
+  createDirectMediaProtocolBinding,
   directMediaModelBindingKey,
   directMediaModelBindingMatchesModel,
   verifyDirectMediaModelBinding,
@@ -38,6 +40,77 @@ export type VolcengineArkRegistrationDependencies = Omit<
     "clock" | "concurrency" | "materializer" | "media" | "resources"
   >;
 };
+
+export function createVolcengineArkBindings(
+  profile: SafeProviderProfile,
+): readonly DirectMediaModelBinding[] {
+  try {
+    const parsed = safeProviderProfileSchema.parse(profile) as SafeProviderProfile;
+    if (
+      parsed.adapter.id !== ADAPTER.id ||
+      parsed.adapter.version !== ADAPTER.version ||
+      parsed.provider_id !== "volcengine-ark" ||
+      parsed.endpoint.kind !== "https" ||
+      parsed.credential_kind !== "bearer" ||
+      parsed.models.length === 0
+    ) throw invalidCatalog();
+
+    const expectedModels = volcengineArkModels();
+    const selected = new Set<string>();
+    for (const model of parsed.models) {
+      const expected = expectedModels.find((entry) => entry.model_id === model.model_id);
+      if (
+        expected === undefined ||
+        selected.has(model.model_id) ||
+        canonicalProviderJson(model) !== canonicalProviderJson(expected)
+      ) throw invalidCatalog();
+      selected.add(model.model_id);
+    }
+
+    const bindings = expectedModels
+      .filter((model) => selected.has(model.model_id))
+      .map((model) => model.model_id === MODEL_ID
+        ? createDirectMediaModelBinding({
+          model,
+          parameters: seedreamImageParameterValidator,
+          protocol: createDirectMediaProtocolBinding({
+            adapter: ADAPTER,
+            capability: "image",
+            input_roles: ["reference_image"],
+            model_id: MODEL_ID,
+            model_version: MODEL_VERSION,
+            operation: "ark-image",
+            output_policy: "base64-only",
+            protocol: "ark-image-v3-sync",
+            provider_id: "volcengine-ark",
+            submission: "synchronous",
+            supports_cancel: false,
+            version: "1.0.0",
+          }),
+        })
+        : createDirectMediaModelBinding({
+          model,
+          parameters: seedanceVideoParameterValidator,
+          protocol: createDirectMediaProtocolBinding({
+            adapter: ADAPTER,
+            capability: "video",
+            input_roles: ["first_frame"],
+            model_id: VIDEO_MODEL_ID,
+            model_version: MODEL_VERSION,
+            operation: "ark-video",
+            output_policy: "ark-managed",
+            protocol: VIDEO_PROTOCOL,
+            provider_id: "volcengine-ark",
+            submission: "async-task",
+            supports_cancel: true,
+            version: "1.0.0",
+          }),
+        }));
+    return Object.freeze(bindings);
+  } catch {
+    throw invalidCatalog();
+  }
+}
 
 export function createVolcengineArkRegistration(
   profile: SafeProviderProfile,
@@ -243,6 +316,37 @@ function assertOperational(
 
 function invalidRegistration(): TypeError {
   return new TypeError("Volcengine Ark registration configuration is invalid");
+}
+
+function invalidCatalog(): TypeError {
+  return new TypeError("Volcengine Ark binding catalog is invalid");
+}
+
+function volcengineArkModels(): readonly ModelDescriptor[] {
+  return Object.freeze([
+    Object.freeze({
+      adapter: ADAPTER,
+      capabilities: Object.freeze(["image"] as const),
+      input_modalities: Object.freeze(["text", "image"] as const),
+      model_id: MODEL_ID,
+      output_modalities: Object.freeze(["image"] as const),
+      parameter_schema: seedreamImageParameterValidator.parameter_schema,
+      provider_id: "volcengine-ark",
+      verified: true,
+      version: MODEL_VERSION,
+    }),
+    Object.freeze({
+      adapter: ADAPTER,
+      capabilities: Object.freeze(["video"] as const),
+      input_modalities: Object.freeze(["text", "image"] as const),
+      model_id: VIDEO_MODEL_ID,
+      output_modalities: Object.freeze(["video"] as const),
+      parameter_schema: seedanceVideoParameterValidator.parameter_schema,
+      provider_id: "volcengine-ark",
+      verified: true,
+      version: MODEL_VERSION,
+    }),
+  ]);
 }
 
 function freezeValue(value: unknown): unknown {
