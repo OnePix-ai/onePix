@@ -217,6 +217,18 @@ class MemoryStore implements DirectMediaTaskBindingStore {
   }
 }
 
+class SubstitutingBindStore extends MemoryStore {
+  constructor(private readonly replacement: DirectMediaTaskRecovery) {
+    super();
+  }
+
+  override async bind(_input: DirectMediaTaskBindInput): Promise<DirectMediaTaskRecovery> {
+    this.events.push("bind:submitted");
+    this.current = this.replacement;
+    return this.replacement;
+  }
+}
+
 function retry() {
   return {
     clock: { now: () => 0 },
@@ -314,6 +326,95 @@ describe("async direct media runtime", () => {
     expect(store.events).toEqual(["require", "state:polling", "complete"]);
     expect(result.artifact.task_id).toBe(TASK_ID);
   });
+
+  it.each([
+    ["a missing operation", undefined],
+    ["a different operation", "dashscope-video"],
+  ] as const)(
+    "rejects persisted recovery substitution with %s before polling",
+    async (_label, persistedOperation) => {
+      const expected = recovery({ operation: "dashscope-image" });
+      const persisted = persistedOperation === undefined
+        ? recovery()
+        : recovery({ operation: persistedOperation });
+      const store = new MemoryStore(persisted);
+      let materializations = 0;
+      let polls = 0;
+
+      await expect(executeAsyncDirectMedia({
+        ...recoveryExecution(store, expected),
+        materialize: async () => {
+          materializations += 1;
+          return materialized();
+        },
+        protocol: protocol({ poll: async () => {
+          polls += 1;
+          return { kind: "succeeded", result: "result" };
+        } }),
+      }, new AbortController().signal)).rejects.toMatchObject({
+        failure: { code: "CANCEL_UNSAFE", retryable: false },
+      });
+
+      expect(store.events).toEqual(["require"]);
+      expect(polls).toBe(0);
+      expect(materializations).toBe(0);
+    },
+  );
+
+  it("keeps legacy recovery compatibility when no operation was expected", async () => {
+    const expected = recovery();
+    const persisted = recovery({ operation: "dashscope-image" });
+    const store = new MemoryStore(persisted);
+
+    const result = await executeAsyncDirectMedia({
+      ...recoveryExecution(store, expected),
+      protocol: protocol(),
+    }, new AbortController().signal);
+
+    expect(store.events).toEqual(["require", "state:polling", "complete"]);
+    expect(result.artifact.task_id).toBe(TASK_ID);
+  });
+
+  it.each([
+    ["a missing operation", undefined],
+    ["a different operation", "dashscope-video"],
+  ] as const)(
+    "rejects a newly bound recovery with %s before polling",
+    async (_label, persistedOperation) => {
+      const persisted = persistedOperation === undefined
+        ? recovery()
+        : recovery({ operation: persistedOperation });
+      const store = new SubstitutingBindStore(persisted);
+      const execution = newExecution(store);
+      let materializations = 0;
+      let polls = 0;
+
+      await expect(executeAsyncDirectMedia({
+        ...execution,
+        execution: {
+          ...execution.execution,
+          bind_input: (accepted) => bindInput({
+            external_task_ref: accepted.external_task_ref,
+            operation: "dashscope-image",
+          }),
+        },
+        materialize: async () => {
+          materializations += 1;
+          return materialized();
+        },
+        protocol: protocol({ poll: async () => {
+          polls += 1;
+          return { kind: "succeeded", result: "result" };
+        } }),
+      }, new AbortController().signal)).rejects.toMatchObject({
+        failure: { code: "SUBMISSION_UNKNOWN", retryable: false },
+      });
+
+      expect(store.events).toEqual(["bind:submitted"]);
+      expect(polls).toBe(0);
+      expect(materializations).toBe(0);
+    },
+  );
 
   it("returns non-retryable SUBMISSION_UNKNOWN after a transmitted submit times out", async () => {
     const store = new MemoryStore();

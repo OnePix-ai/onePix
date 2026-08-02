@@ -318,9 +318,11 @@ function jpegScanEnd(
   offset: number,
   decodedBytes: number,
 ): number {
+  let entropyBytes = 0;
   let cursor = offset;
   while (cursor < decodedBytes) {
     if (decodedBase64ByteAt(value, cursor) !== 0xff) {
+      entropyBytes += 1;
       cursor += 1;
       continue;
     }
@@ -334,10 +336,16 @@ function jpegScanEnd(
     }
     if (cursor >= decodedBytes) throw new TypeError();
     const code = decodedBase64ByteAt(value, cursor);
-    if (code === 0x00 || (code >= 0xd0 && code <= 0xd7)) {
+    if (code === 0x00) {
+      entropyBytes += 1;
       cursor += 1;
       continue;
     }
+    if (code >= 0xd0 && code <= 0xd7) {
+      cursor += 1;
+      continue;
+    }
+    if (entropyBytes === 0) throw new TypeError();
     return markerOffset;
   }
   throw new TypeError();

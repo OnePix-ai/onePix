@@ -70,7 +70,10 @@ async function resolveRecovery<Result>(
 ): Promise<DirectMediaTaskRecovery> {
   if (request.execution.kind === "recovery") {
     const persisted = await request.store.require(request.execution.recovery.identity);
-    if (!sameIdentity(persisted, request.execution.recovery)) {
+    if (
+      !sameIdentity(persisted, request.execution.recovery) ||
+      !matchesExpectedOperation(request.execution.recovery, persisted)
+    ) {
       throw failure(request, "CANCEL_UNSAFE", "cancel", false);
     }
     return persisted;
@@ -113,8 +116,11 @@ async function resolveRecovery<Result>(
 
   try {
     const recovery = await request.store.bind(bindInput);
-    if (recovery.identity.external_task_ref !== accepted.external_task_ref) {
-      throw new Error("Unexpected persisted external task reference");
+    if (
+      recovery.identity.external_task_ref !== accepted.external_task_ref ||
+      !matchesExpectedOperation(bindInput, recovery)
+    ) {
+      throw new Error("Unexpected persisted task binding");
     }
     return recovery;
   } catch {
@@ -335,6 +341,14 @@ function sameIdentity(
   } catch {
     return false;
   }
+}
+
+function matchesExpectedOperation(
+  expected: { readonly operation?: DirectMediaTaskRecovery["operation"] },
+  persisted: DirectMediaTaskRecovery,
+): boolean {
+  return expected.operation === undefined ||
+    persisted.operation === expected.operation;
 }
 
 function isTaskOwnedMaterialization(

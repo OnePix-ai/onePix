@@ -65,9 +65,20 @@ const RESULT_URL = "https://cdn.klingai.com/results/video.mp4?signature=private"
 const MIB = 1024 * 1024;
 const MAX_KLING_IMAGE_BYTES = 10 * MIB;
 const VALID_JPEG = Buffer.from(
-  "/9j/4AAQSkZJRgABAQAAAQABAAD/2wBDAP//////////////////////////////////////////////////////////////////////////////////////2wBDAf//////////////////////////////////////////////////////////////////////////////////////wAARCAABAAEDASIAAhEBAxEB/8QAFQABAQAAAAAAAAAAAAAAAAAAAAX/xAAUEAEAAAAAAAAAAAAAAAAAAAAA/9oADAMBAAIQAxAAAAF//8QAFBABAAAAAAAAAAAAAAAAAAAAAP/aAAgBAQABBQJ//8QAFBEBAAAAAAAAAAAAAAAAAAAAAP/aAAgBAwEBPwF//8QAFBEBAAAAAAAAAAAAAAAAAAAAAP/aAAgBAgEBPwF//8QAFBABAAAAAAAAAAAAAAAAAAAAAP/aAAgBAQAGPwJ//8QAFBABAAAAAAAAAAAAAAAAAAAAAP/aAAgBAQABPyF//9oADAMBAAIAAwAAABD/xAAUEQEAAAAAAAAAAAAAAAAAAAAA/9oACAEDAQE/EH//xAAUEQEAAAAAAAAAAAAAAAAAAAAA/9oACAECAQE/EH//xAAUEAEAAAAAAAAAAAAAAAAAAAAA/9oACAEBAAE/EH//2Q==",
+  "/9j/4AAQSkZJRgABAgAAAQABAAD//gAQTGF2YzYyLjExLjEwMAD/2wBDAAgEBAQEBAUFBQUFBQYGBgYGBgYGBgYGBgYHBwcICAgHBwcGBgcHCAgICAkJCQgICAgJCQoKCgwMCwsODg4RERT/xABLAAEBAAAAAAAAAAAAAAAAAAAABwEBAAAAAAAAAAAAAAAAAAAAABABAAAAAAAAAAAAAAAAAAAAABEBAAAAAAAAAAAAAAAAAAAAAP/AABEIAAEAAQMBEgACEgADEgD/2gAMAwEAAhEDEQA/AL+AD//Z",
   "base64",
 );
+
+function structuralJpegWithScan(scan: readonly number[]): readonly number[] {
+  return [
+    0xff, 0xd8,
+    0xff, 0xc0, 0x00, 0x0b, 0x08, 0x00, 0x01, 0x00, 0x01,
+    0x01, 0x01, 0x11, 0x00,
+    0xff, 0xda, 0x00, 0x08, 0x01, 0x01, 0x00, 0x00, 0x3f, 0x00,
+    ...scan,
+    0xff, 0xd9,
+  ];
+}
 
 type KlingModelId = "kling-v2-5-turbo" | "kling-v2-6" | "kling-v3";
 
@@ -216,10 +227,24 @@ describe("Kling Video protocol", () => {
       0xff, 0xda, 0x00, 0x08, 0x01, 0x02, 0x00, 0x00, 0x3f, 0x00,
       0xff, 0xd9,
     ]],
+    ["no entropy-coded scan data", structuralJpegWithScan([])],
+    ["only a restart marker in the scan", structuralJpegWithScan([
+      0xff, 0xd0,
+    ])],
   ] as const)("rejects structurally invalid JPEG with %s", (_label, bytes) => {
     const encoded = Buffer.from(bytes).toString("base64");
 
     expect(() => assertCanonicalKlingJpegBase64(encoded)).toThrow();
+  });
+
+  it.each([
+    ["an ordinary entropy byte", [0x01]],
+    ["a stuffed ff entropy byte", [0xff, 0x00]],
+    ["entropy surrounding restart markers", [0x01, 0xff, 0xd0, 0x02]],
+  ] as const)("accepts a bounded structural scan with %s", (_label, scan) => {
+    const encoded = Buffer.from(structuralJpegWithScan(scan)).toString("base64");
+
+    expect(() => assertCanonicalKlingJpegBase64(encoded)).not.toThrow();
   });
 
   it("validates the characterized mode, duration, sound, aspect, and negative prompt fields", () => {
