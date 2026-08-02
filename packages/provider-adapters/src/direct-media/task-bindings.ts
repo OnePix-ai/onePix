@@ -139,12 +139,21 @@ export interface DirectMediaTaskBindingPersistence {
   update(transform: (current: unknown | undefined) => unknown): Promise<void>;
 }
 
+export interface DirectMediaTaskTerminalObservationVerifier {
+  isDurable(observation: DirectMediaTaskTerminalObservation): Promise<boolean>;
+}
+
 export class DefaultDirectMediaTaskBindingStore
 implements DirectMediaTaskBindingStore {
   readonly #persistence: DirectMediaTaskBindingPersistence;
+  readonly #terminalObservations: DirectMediaTaskTerminalObservationVerifier;
 
-  constructor(persistence: DirectMediaTaskBindingPersistence) {
+  constructor(
+    persistence: DirectMediaTaskBindingPersistence,
+    terminalObservations: DirectMediaTaskTerminalObservationVerifier,
+  ) {
     this.#persistence = persistence;
+    this.#terminalObservations = terminalObservations;
   }
 
   async bind(input: DirectMediaTaskBindInput): Promise<DirectMediaTaskRecovery> {
@@ -199,6 +208,15 @@ implements DirectMediaTaskBindingStore {
   ): Promise<DirectMediaTaskRecovery> {
     return storeOperation(async () => {
       const completion = verifyDirectMediaTaskCompletion(input);
+      let durable = false;
+      try {
+        durable = await this.#terminalObservations.isDurable(
+          completion.observation,
+        );
+      } catch {
+        throw invalidBinding();
+      }
+      if (!durable) throw invalidBinding();
       let completed: DirectMediaTaskRecovery | undefined;
       await this.#persistence.update((current) => {
         const document = parseDocument(current);
@@ -667,8 +685,7 @@ function digestModel(value: ModelDescriptor): string {
 }
 
 function digestRecoveryBody(value: DirectMediaTaskRecoveryBody): string {
-  const { state: _state, ...binding } = value;
-  return digestCanonical("onepix-direct-media-task-binding-v1", binding);
+  return digestCanonical("onepix-direct-media-task-binding-v1", value);
 }
 
 function digestCanonical(domain: string, value: unknown): string {

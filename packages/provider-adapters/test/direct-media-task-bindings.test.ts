@@ -186,6 +186,8 @@ describe("direct media task recovery records", () => {
     (registryTamper.registry_snapshot as { digest: string }).digest = "a".repeat(64);
     const bindingTamper = clone(value);
     (bindingTamper.identity as { task_id: string }).task_id = "task_direct_media_b";
+    const stateTamper = clone(value);
+    (stateTamper as { state: string }).state = "polling";
 
     for (const candidate of [
       profileTamper,
@@ -193,6 +195,7 @@ describe("direct media task recovery records", () => {
       protocolTamper,
       registryTamper,
       bindingTamper,
+      stateTamper,
     ]) {
       expect(() => verifyDirectMediaTaskRecovery(candidate)).toThrow();
     }
@@ -345,7 +348,8 @@ describe("direct media task state and store port", () => {
 
     expect(polling.state).toBe("polling");
     expect(detached.state).toBe("detached");
-    expect(detached.binding_digest).toBe(value.binding_digest);
+    expect(detached.binding_digest).not.toBe(value.binding_digest);
+    expect(detached.binding_digest).toBe(directMediaTaskBindingDigest(detached));
     expect(Object.isFrozen(detached)).toBe(true);
     expect(verifyDirectMediaTaskTransition({
       expected_state: "submitted",
@@ -466,7 +470,10 @@ describe("direct media task state and store port", () => {
     }
 
     const persistence = new MemoryPersistence();
-    const store = new DefaultDirectMediaTaskBindingStore(persistence);
+    let terminalObservationIsDurable = false;
+    const store = new DefaultDirectMediaTaskBindingStore(persistence, {
+      isDurable: async () => terminalObservationIsDurable,
+    });
     const input = bindInput();
     const bound = await store.bind(input);
 
@@ -484,7 +491,7 @@ describe("direct media task state and store port", () => {
       identity: bound.identity,
       next_state: "detached",
     })).rejects.toMatchObject({ failure: { code: "CONFIG_INVALID" } });
-    await expect(store.complete({
+    const completion: DirectMediaTaskCompletion = {
       expected_state: "polling",
       identity: polling.identity,
       observation: {
@@ -492,7 +499,17 @@ describe("direct media task state and store port", () => {
         kind: "safe-failure",
         task_id: TASK_ID,
       },
-    })).resolves.toMatchObject({ state: "polling" });
+    };
+    await expect(store.complete(completion)).rejects.toMatchObject({
+      failure: { code: "CONFIG_INVALID" },
+    });
+    await expect(store.require(bound.identity)).resolves.toMatchObject({
+      state: "polling",
+    });
+    terminalObservationIsDurable = true;
+    await expect(store.complete(completion)).resolves.toMatchObject({
+      state: "polling",
+    });
     await expect(store.require(bound.identity)).rejects.toMatchObject({
       failure: { code: "CONFIG_INVALID" },
     });

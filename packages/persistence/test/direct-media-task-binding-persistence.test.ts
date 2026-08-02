@@ -176,6 +176,7 @@ describe("FsDirectMediaTaskBindingPersistence", () => {
     const inputs = Array.from({ length: 20 }, (_, index) => bindInput(index));
     const createStore = () => new DefaultDirectMediaTaskBindingStore(
       new FsDirectMediaTaskBindingPersistence(tasksRoot),
+      { isDurable: async () => true },
     );
 
     const submitted = await Promise.all(inputs.map((input) => createStore().bind(input)));

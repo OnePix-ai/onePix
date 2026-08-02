@@ -86,5 +86,6 @@ export {
   type DirectMediaTaskProfileSnapshot,
   type DirectMediaTaskRecovery,
   type DirectMediaTaskTerminalObservation,
+  type DirectMediaTaskTerminalObservationVerifier,
   type DirectMediaTaskTransition,
 } from "./task-bindings.js";
