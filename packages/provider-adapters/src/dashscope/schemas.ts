@@ -53,6 +53,113 @@ export const dashScopeVisionResponseSchema = z.object({
   usage: usageSchema.optional(),
 }).strict();
 
+const imageContentSchema = z.object({
+  image: z.string().min(1).max(8_192),
+  type: z.literal("image").optional(),
+}).strict();
+
+const imageChoiceSchema = z.object({
+  finish_reason: z.literal("stop").optional(),
+  message: z.object({
+    content: z.array(imageContentSchema).length(1),
+    role: z.literal("assistant"),
+  }).strict(),
+}).strict();
+
+const imageUsageSchema = z.object({
+  height: z.number().int().positive().max(16_384).optional(),
+  image_count: z.literal(1),
+  input_tokens: tokenCountSchema.optional(),
+  output_tokens: tokenCountSchema.optional(),
+  size: z.string().regex(/^[1-9][0-9]{0,4}\*[1-9][0-9]{0,4}$/u).optional(),
+  total_tokens: tokenCountSchema.optional(),
+  width: z.number().int().positive().max(16_384).optional(),
+}).strict().superRefine((usage, context) => {
+  if ((usage.width === undefined) !== (usage.height === undefined)) {
+    context.addIssue({ code: z.ZodIssueCode.custom, message: "Image usage dimensions are incomplete" });
+  }
+  const tokens = [usage.input_tokens, usage.output_tokens, usage.total_tokens];
+  if (tokens.some((value) => value !== undefined) && tokens.some((value) => value === undefined)) {
+    context.addIssue({ code: z.ZodIssueCode.custom, message: "Image usage tokens are incomplete" });
+  } else if (
+    usage.input_tokens !== undefined &&
+    usage.output_tokens !== undefined &&
+    usage.total_tokens !== usage.input_tokens + usage.output_tokens
+  ) {
+    context.addIssue({ code: z.ZodIssueCode.custom, message: "Image usage total is invalid" });
+  }
+});
+
+export const dashScopeImageSyncResponseSchema = z.object({
+  output: z.object({
+    choices: z.array(imageChoiceSchema).length(1),
+    finished: z.literal(true).optional(),
+  }).strict(),
+  request_id: z.string().min(1).max(256).optional(),
+  usage: imageUsageSchema.optional(),
+}).strict();
+
+export const dashScopeImageAsyncAcceptedResponseSchema = z.object({
+  output: z.object({
+    task_id: z.string().min(1).max(512),
+    task_status: z.literal("PENDING"),
+  }).strict(),
+  request_id: z.string().min(1).max(256).optional(),
+}).strict();
+
+const pendingImageTaskSchema = z.object({
+  output: z.object({
+    finished: z.literal(false).optional(),
+    scheduled_time: z.string().min(1).max(64).optional(),
+    submit_time: z.string().min(1).max(64).optional(),
+    task_id: z.string().min(1).max(512),
+    task_status: z.enum(["PENDING", "RUNNING"]),
+  }).strict(),
+  request_id: z.string().min(1).max(256).optional(),
+}).strict();
+
+const successfulImageTaskSchema = z.object({
+  output: z.object({
+    choices: z.array(imageChoiceSchema).length(1),
+    end_time: z.string().min(1).max(64).optional(),
+    finished: z.literal(true).optional(),
+    scheduled_time: z.string().min(1).max(64).optional(),
+    submit_time: z.string().min(1).max(64).optional(),
+    task_id: z.string().min(1).max(512),
+    task_status: z.literal("SUCCEEDED"),
+  }).strict(),
+  request_id: z.string().min(1).max(256).optional(),
+  usage: imageUsageSchema.optional(),
+}).strict();
+
+const failedImageTaskSchema = z.object({
+  code: z.string().min(1).max(256).optional(),
+  message: z.string().min(1).max(4_096).optional(),
+  output: z.object({
+    end_time: z.string().min(1).max(64).optional(),
+    finished: z.boolean().optional(),
+    scheduled_time: z.string().min(1).max(64).optional(),
+    submit_time: z.string().min(1).max(64).optional(),
+    task_id: z.string().min(1).max(512),
+    task_status: z.enum(["FAILED", "CANCELED", "UNKNOWN"]),
+  }).strict(),
+  request_id: z.string().min(1).max(256).optional(),
+}).strict();
+
+export const dashScopeImageAsyncPollResponseSchema = z.union([
+  pendingImageTaskSchema,
+  successfulImageTaskSchema,
+  failedImageTaskSchema,
+]);
+
+export const dashScopeImageCancelResponseSchema = z.object({
+  output: z.object({
+    task_id: z.string().min(1).max(512),
+    task_status: z.literal("CANCELED"),
+  }).strict(),
+  request_id: z.string().min(1).max(256).optional(),
+}).strict();
+
 export function parseDashScopeProviderJson(body: Uint8Array): unknown {
   try {
     if (!(body instanceof Uint8Array) || body.byteLength > MAX_PROVIDER_JSON_BYTES) throw new TypeError();

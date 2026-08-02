@@ -3,32 +3,55 @@ import { safeProviderProfileSchema, type ModelDescriptor, type SafeProviderProfi
 import { canonicalProviderJson } from "../core/canonical-json.js";
 import type { ProviderAdapterContext, ProviderAdapterRegistration } from "../core/registry.js";
 import {
+  directMediaModelBindingKey,
   directMediaModelBindingMatchesModel,
   verifyDirectMediaModelBinding,
   type DirectMediaModelBinding,
 } from "../direct-media/index.js";
+import { DashScopeImageAdapter, type DashScopeImageAdapterDependencies } from "./image-adapter.js";
 import { DashScopeVisionAdapter, type DashScopeVisionAdapterDependencies } from "./vision-adapter.js";
 
 const ADAPTER = { id: "dashscope-media", version: "1.0.0" } as const;
 const VISION_MODEL_ID = "qwen3.5-plus-2026-02-15";
 const VISION_MODEL_VERSION = "2026-02-15";
+const IMAGE_MODEL_VERSION = "2026-01-01";
 
 export type DashScopeRegistration = ProviderAdapterRegistration;
-export type DashScopeRegistrationDependencies = Omit<DashScopeVisionAdapterDependencies, "concurrency" | "snapshot_id">;
+export type DashScopeRegistrationDependencies = Omit<DashScopeVisionAdapterDependencies, "concurrency" | "snapshot_id"> & {
+  readonly image?: Omit<
+    DashScopeImageAdapterDependencies,
+    "clock" | "concurrency" | "control" | "media"
+  >;
+};
 
 export function createDashScopeRegistration(profile: SafeProviderProfile, bindings: readonly DirectMediaModelBinding[], dependencies: DashScopeRegistrationDependencies): DashScopeRegistration {
   const pinnedBindings = pinBindings(bindings);
   const pinned = pinProfile(profile, pinnedBindings);
+  const capabilities = capabilitiesFor(pinned);
+  if (capabilities.includes("image") && dependencies.image === undefined) throw invalidRegistration();
   const profileJson = canonicalProviderJson(pinned);
   return Object.freeze({
     connection: Object.freeze({ mode: "local-validation" as const }),
-    createVision(model: ModelDescriptor, context: ProviderAdapterContext) {
-      assertOperational(context.profile, model, pinned, pinnedBindings, profileJson);
-      const binding = pinnedBindings.find((entry) => entry.protocol.model_id === model.model_id);
+    ...(capabilities.includes("image") ? { createImage(model: ModelDescriptor, context: ProviderAdapterContext) {
+      assertOperational(context.profile, model, pinned, pinnedBindings, profileJson, "image");
+      const binding = bindingFor(pinnedBindings, model, "image");
+      if (binding === undefined || dependencies.image === undefined) throw invalidRegistration();
+      if (context.snapshot_id !== dependencies.image.snapshot.snapshot_id) throw invalidRegistration();
+      return new DashScopeImageAdapter(context.profile, model, binding, {
+        ...dependencies.image,
+        clock: dependencies.clock,
+        concurrency: context.concurrency,
+        control: context.http,
+        media: dependencies.http,
+      });
+    } } : {}),
+    ...(capabilities.includes("vision") ? { createVision(model: ModelDescriptor, context: ProviderAdapterContext) {
+      assertOperational(context.profile, model, pinned, pinnedBindings, profileJson, "vision");
+      const binding = bindingFor(pinnedBindings, model, "vision");
       if (binding === undefined) throw invalidRegistration();
       return new DashScopeVisionAdapter(context.profile, model, binding, { ...dependencies, concurrency: context.concurrency, snapshot_id: context.snapshot_id });
-    },
-    descriptor: Object.freeze({ adapter: ADAPTER, capabilities: Object.freeze(["vision"] as const), config_schema_version: 1 as const, display_name: pinned.display_name, provider_id: pinned.provider_id, transport_kinds: Object.freeze(["https"] as const) }),
+    } } : {}),
+    descriptor: Object.freeze({ adapter: ADAPTER, capabilities, config_schema_version: 1 as const, display_name: pinned.display_name, provider_id: pinned.provider_id, transport_kinds: Object.freeze(["https"] as const) }),
     directMediaBindings: pinnedBindings,
     dispose() {},
     models: pinned.models,
@@ -37,7 +60,10 @@ export function createDashScopeRegistration(profile: SafeProviderProfile, bindin
 
 function pinBindings(bindings: readonly DirectMediaModelBinding[]): readonly DirectMediaModelBinding[] {
   try {
-    return Object.freeze(bindings.map((binding) => verifyDirectMediaModelBinding(binding)));
+    const pinned = bindings.map((binding) => verifyDirectMediaModelBinding(binding));
+    const keys = pinned.map(directMediaModelBindingKey);
+    if (new Set(keys).size !== keys.length) throw invalidRegistration();
+    return Object.freeze(pinned);
   } catch { throw invalidRegistration(); }
 }
 
@@ -51,15 +77,52 @@ function pinProfile(profile: SafeProviderProfile, bindings: readonly DirectMedia
 }
 
 function validModel(profile: SafeProviderProfile, model: ModelDescriptor, bindings: readonly DirectMediaModelBinding[]): boolean {
-  const binding = bindings.find((entry) => entry.protocol.model_id === model.model_id);
-  return model.adapter.id === ADAPTER.id && model.adapter.version === ADAPTER.version && model.provider_id === profile.provider_id && model.model_id === VISION_MODEL_ID && model.version === VISION_MODEL_VERSION && model.capabilities.length === 1 && model.capabilities[0] === "vision" && model.verified && binding !== undefined && directMediaModelBindingMatchesModel(binding, model) && binding.protocol.capability === "vision" && binding.protocol.operation === "dashscope-vision" && binding.protocol.protocol === "dashscope-vl-sync" && binding.protocol.output_policy === "none" && binding.protocol.submission === "synchronous" && !binding.protocol.supports_cancel;
+  const capability = model.capabilities.length === 1 ? model.capabilities[0] : undefined;
+  const binding = capability === "vision" || capability === "image"
+    ? bindingFor(bindings, model, capability)
+    : undefined;
+  if (model.adapter.id !== ADAPTER.id || model.adapter.version !== ADAPTER.version || model.provider_id !== profile.provider_id || !model.verified || binding === undefined || !directMediaModelBindingMatchesModel(binding, model)) return false;
+  if (capability === "vision") {
+    return model.model_id === VISION_MODEL_ID && model.version === VISION_MODEL_VERSION && binding.protocol.operation === "dashscope-vision" && binding.protocol.protocol === "dashscope-vl-sync" && binding.protocol.output_policy === "none" && binding.protocol.submission === "synchronous" && !binding.protocol.supports_cancel;
+  }
+  if (capability !== "image" || model.version !== IMAGE_MODEL_VERSION || binding.protocol.operation !== "dashscope-image" || binding.protocol.output_policy !== "dashscope-managed") return false;
+  const expected = imageProtocol(model.model_id);
+  if (expected === undefined || binding.protocol.protocol !== expected.protocol || binding.protocol.submission !== expected.submission || binding.protocol.supports_cancel !== expected.supportsCancel || canonicalProviderJson(binding.protocol.input_roles) !== canonicalProviderJson(expected.inputRoles)) return false;
+  try {
+    const defaults = binding.parameters.parse({});
+    const keys = Object.keys(defaults).sort();
+    const expectedKeys = expected.inputRoles.length === 0 ? ["watermark"] : ["thinking_mode", "watermark"];
+    return canonicalProviderJson(keys) === canonicalProviderJson(expectedKeys) && typeof defaults.watermark === "boolean" && (expected.inputRoles.length === 0 || typeof defaults.thinking_mode === "boolean");
+  } catch {
+    return false;
+  }
 }
 
-function assertOperational(profile: SafeProviderProfile, model: ModelDescriptor, pinned: SafeProviderProfile, bindings: readonly DirectMediaModelBinding[], profileJson: string): void {
+function assertOperational(profile: SafeProviderProfile, model: ModelDescriptor, pinned: SafeProviderProfile, bindings: readonly DirectMediaModelBinding[], profileJson: string, capability: "image" | "vision"): void {
   try {
     const parsed = safeProviderProfileSchema.parse(profile) as SafeProviderProfile;
-    if (canonicalProviderJson(parsed) !== profileJson || !pinned.models.some((entry) => canonicalProviderJson(entry) === canonicalProviderJson(model)) || !validModel(parsed, model, bindings)) throw invalidRegistration();
+    if (model.capabilities.length !== 1 || model.capabilities[0] !== capability || canonicalProviderJson(parsed) !== profileJson || !pinned.models.some((entry) => canonicalProviderJson(entry) === canonicalProviderJson(model)) || !validModel(parsed, model, bindings)) throw invalidRegistration();
   } catch { throw invalidRegistration(); }
+}
+
+function bindingFor(bindings: readonly DirectMediaModelBinding[], model: ModelDescriptor, capability: "image" | "vision"): DirectMediaModelBinding | undefined {
+  return bindings.find((entry) => entry.protocol.model_id === model.model_id && entry.protocol.model_version === model.version && entry.protocol.capability === capability);
+}
+
+function imageProtocol(modelId: string): { readonly inputRoles: readonly "reference_image"[]; readonly protocol: string; readonly submission: "async-task" | "synchronous"; readonly supportsCancel: boolean } | undefined {
+  switch (modelId) {
+    case "wan2.6-t2i": return { inputRoles: [], protocol: "dashscope-image-2.6-sync", submission: "synchronous", supportsCancel: false };
+    case "wan2.7-image": return { inputRoles: ["reference_image"], protocol: "dashscope-image-2.7-sync", submission: "synchronous", supportsCancel: false };
+    case "wan2.7-image-pro": return { inputRoles: ["reference_image"], protocol: "dashscope-image-2.7-async", submission: "async-task", supportsCancel: true };
+    default: return undefined;
+  }
+}
+
+function capabilitiesFor(profile: SafeProviderProfile): readonly ("vision" | "image")[] {
+  const values: Array<"vision" | "image"> = [];
+  if (profile.models.some((model) => model.capabilities.includes("vision"))) values.push("vision");
+  if (profile.models.some((model) => model.capabilities.includes("image"))) values.push("image");
+  return Object.freeze(values);
 }
 
 function invalidRegistration(): TypeError { return new TypeError("DashScope registration configuration is invalid"); }

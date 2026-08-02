@@ -48,6 +48,12 @@ export {
 } from "./contracts.js";
 export { executeAsyncDirectMedia } from "./async-runtime.js";
 export {
+  DirectMediaDataUrlStopError,
+  prepareDirectMediaDataUrls,
+  type DirectMediaDataUrlInput,
+  type PrepareDirectMediaDataUrlsInput,
+} from "./data-url.js";
+export {
   createDirectMediaModelBinding,
   directMediaModelBindingKey,
   directMediaModelBindingKeyForModel,

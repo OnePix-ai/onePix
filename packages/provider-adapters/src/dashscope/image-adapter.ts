@@ -1,0 +1,776 @@
+import {
+  imageGenerationRequestSchema,
+  imageGenerationResultSchema,
+  modelDescriptorSchema,
+  ProviderOperationError,
+  safeProviderProfileSchema,
+  type ImageGenerationPort,
+  type ImageGenerationRequest,
+  type ImageGenerationResult,
+  type ModelDescriptor,
+  type ProviderConfigSnapshot,
+  type ProviderFailure,
+  type ProviderFailureCode,
+  type ProviderFailurePhase,
+  type SafeProviderProfile,
+  type StrictJsonRecord,
+} from "@onepix/model-ports";
+
+import { canonicalProviderJson } from "../core/canonical-json.js";
+import { createProviderFailure } from "../core/failure.js";
+import { executeProviderOperation } from "../core/operation.js";
+import { ProviderConcurrencyRegistry, type ProviderSemaphoreClock } from "../core/semaphore.js";
+import { verifyProviderConfigSnapshot } from "../core/snapshot.js";
+import {
+  DirectMediaDataUrlStopError,
+  directMediaModelBindingMatchesModel,
+  directMediaMaterializationRequestSchema,
+  executeAsyncDirectMedia,
+  prepareDirectMediaDataUrls,
+  verifyDirectMediaMaterializedResult,
+  type AsyncDirectMediaFailureObservationInput,
+  type AsyncDirectMediaFailureObservation,
+  type AsyncDirectMediaPollResult,
+  type AsyncDirectMediaRetry,
+  type DirectMediaModelBinding,
+  type DirectMediaResourceResolver,
+  type DirectMediaResultMaterializer,
+  type DirectMediaTaskBindingStore,
+  type DirectMediaTaskRecovery,
+} from "../direct-media/index.js";
+import type { ProviderHttpResponse } from "../http/contracts.js";
+import type {
+  ProviderMediaHttpRequest,
+} from "../node/media-http-transport.js";
+import {
+  dashScopeImageAsyncAcceptedResponseSchema,
+  dashScopeImageAsyncPollResponseSchema,
+  dashScopeImageCancelResponseSchema,
+  dashScopeImageSyncResponseSchema,
+  parseDashScopeProviderJson,
+} from "./schemas.js";
+
+const ADAPTER = { id: "dashscope-media", version: "1.0.0" } as const;
+const CORE_ADAPTER = { id: "provider-core", version: "1.0.0" } as const;
+const CORE_PROVIDER_ID = "provider-core";
+const SYNC_PATH = "/api/v1/services/aigc/multimodal-generation/generation";
+const ASYNC_PATH = "/api/v1/services/aigc/image-generation/generation";
+const FALLBACK_CORRELATION_ID = "correlation_00000000000000000000000000";
+const MODEL_VERSION = "2026-01-01";
+
+type DashScopeImageProtocol =
+  | "dashscope-image-2.6-sync"
+  | "dashscope-image-2.7-sync"
+  | "dashscope-image-2.7-async";
+
+type DashScopeImageParameters = {
+  readonly thinking_mode?: boolean;
+  readonly watermark: boolean;
+};
+
+type DashScopeImageProviderResult = {
+  readonly url: string;
+};
+
+export interface DashScopeImageAdapterDependencies {
+  readonly clock: ProviderSemaphoreClock;
+  readonly concurrency: ProviderConcurrencyRegistry;
+  readonly control: DashScopeImageHttpTransport;
+  readonly materializer: DirectMediaResultMaterializer;
+  readonly media: DashScopeImageHttpTransport;
+  readonly observe_failure: (
+    input: AsyncDirectMediaFailureObservationInput,
+  ) => Promise<AsyncDirectMediaFailureObservation>;
+  readonly poll_interval_ms: number;
+  readonly recovery?: DirectMediaTaskRecovery;
+  readonly resources: DirectMediaResourceResolver;
+  readonly sleeper: AsyncDirectMediaRetry["sleeper"];
+  readonly snapshot: ProviderConfigSnapshot;
+  readonly store: DirectMediaTaskBindingStore;
+}
+
+export interface DashScopeImageHttpTransport {
+  request(
+    input: Omit<ProviderMediaHttpRequest, "multipart">,
+    signal: AbortSignal,
+  ): Promise<ProviderHttpResponse>;
+}
+
+export class DashScopeImageAdapter implements ImageGenerationPort {
+  readonly #binding: DirectMediaModelBinding;
+  readonly #dependencies: DashScopeImageAdapterDependencies;
+  readonly #model: ModelDescriptor;
+  readonly #profile: SafeProviderProfile;
+  readonly #snapshot: ProviderConfigSnapshot;
+
+  constructor(
+    profile: SafeProviderProfile,
+    model: ModelDescriptor,
+    binding: DirectMediaModelBinding,
+    dependencies: DashScopeImageAdapterDependencies,
+  ) {
+    try {
+      this.#profile = safeProviderProfileSchema.parse(profile) as SafeProviderProfile;
+      this.#model = modelDescriptorSchema.parse(model) as ModelDescriptor;
+      this.#binding = binding;
+      this.#dependencies = dependencies;
+      this.#snapshot = verifyProviderConfigSnapshot(dependencies.snapshot);
+      this.#assertConfiguration();
+    } catch {
+      throw new TypeError("DashScope Image adapter configuration is invalid");
+    }
+  }
+
+  async generate(
+    untrusted: ImageGenerationRequest,
+    signal: AbortSignal,
+  ): Promise<ImageGenerationResult> {
+    const correlationId = safeCorrelationId(untrusted);
+    let request: ImageGenerationRequest;
+    let parameters: DashScopeImageParameters;
+    try {
+      request = imageGenerationRequestSchema.parse(untrusted);
+      this.#assertSelection(request);
+      parameters = this.#parameters(request);
+      this.#assertRequest(request);
+    } catch {
+      throw this.#failure("CONFIG_INVALID", correlationId, "configure", false);
+    }
+    if (signal.aborted) throw this.#failure("CANCELLED", request.correlation_id, "cancel", false);
+    const deadlineAtMs = this.#deadlineAtMs(request.correlation_id);
+    try {
+      return await this.#dependencies.concurrency.run(
+        `${this.#snapshot.snapshot_id}:${this.#profile.provider_id}:image`,
+        this.#profile.limits.concurrency,
+        { deadline_at_ms: deadlineAtMs, signal },
+        () => this.#generate(request, parameters, signal, deadlineAtMs),
+      );
+    } catch (value) {
+      throw this.#remapFailure(value, request.correlation_id);
+    }
+  }
+
+  async #generate(
+    request: ImageGenerationRequest,
+    parameters: DashScopeImageParameters,
+    signal: AbortSignal,
+    deadlineAtMs: number,
+  ): Promise<ImageGenerationResult> {
+    switch (this.#protocol()) {
+      case "dashscope-image-2.6-sync":
+      case "dashscope-image-2.7-sync":
+        return this.#generateSynchronous(request, parameters, signal, deadlineAtMs);
+      case "dashscope-image-2.7-async":
+        return this.#generateAsynchronous(request, parameters, signal, deadlineAtMs);
+    }
+  }
+
+  async #generateSynchronous(
+    request: ImageGenerationRequest,
+    parameters: DashScopeImageParameters,
+    signal: AbortSignal,
+    deadlineAtMs: number,
+  ): Promise<ImageGenerationResult> {
+    const result = await executeProviderOperation({
+      clock: this.#dependencies.clock,
+      operation: async () => {
+        const json = await this.#requestBody(request, parameters, signal, deadlineAtMs);
+        const response = await this.#request(
+          this.#dependencies.media,
+          this.#httpRequest({
+            headers: { accept: "application/json" },
+            json,
+            method: "POST",
+            operation: "non-idempotent-submit",
+            path: SYNC_PATH,
+          }, deadlineAtMs, request.correlation_id),
+          signal,
+          request.correlation_id,
+          "submit",
+        );
+        this.#throwForStatus(response, request.correlation_id, "submit");
+        try {
+          const parsed = dashScopeImageSyncResponseSchema.parse(parseDashScopeProviderJson(response.body));
+          return { url: parsed.output.choices[0]!.message.content[0]!.image };
+        } catch {
+          throw this.#failure("OUTPUT_INVALID", request.correlation_id, "decode", false);
+        }
+      },
+      policy: this.#retryPolicy(deadlineAtMs),
+      semantics: "non-idempotent-submit",
+      signal,
+      sleeper: this.#dependencies.sleeper,
+    });
+    return this.#materialize(result, request, signal);
+  }
+
+  async #generateAsynchronous(
+    request: ImageGenerationRequest,
+    parameters: DashScopeImageParameters,
+    signal: AbortSignal,
+    deadlineAtMs: number,
+  ): Promise<ImageGenerationResult> {
+    const recovery = this.#dependencies.recovery;
+    if (recovery !== undefined && !this.#recoveryMatches(recovery, request)) {
+      throw this.#failure("CONFIG_INVALID", request.correlation_id, "configure", false);
+    }
+    const materialized = await executeAsyncDirectMedia<DashScopeImageProviderResult>({
+      execution: recovery === undefined ? {
+        bind_input: (accepted) => ({
+          credential_ref: this.#profile.credential_ref!,
+          external_task_ref: accepted.external_task_ref,
+          model: this.#model,
+          profile: this.#profile,
+          protocol: this.#binding.protocol,
+          snapshot: this.#snapshot,
+          task_id: request.task_id,
+        }),
+        kind: "new",
+      } : {
+        kind: "recovery",
+        recovery,
+      },
+      failure_context: {
+        adapter: ADAPTER,
+        correlation_id: request.correlation_id,
+        model_id: this.#model.model_id,
+        provider_id: this.#profile.provider_id,
+      },
+      materialize: async (result, persisted, operationSignal) => this.#materializeProviderResult(
+        result,
+        persisted.identity.task_id,
+        request.correlation_id,
+        operationSignal,
+      ),
+      observe_failure: this.#dependencies.observe_failure,
+      poll_interval_ms: this.#dependencies.poll_interval_ms,
+      protocol: {
+        submit: async (operationSignal) => {
+          const json = await this.#requestBody(request, parameters, operationSignal, deadlineAtMs);
+          const response = await this.#request(
+            this.#dependencies.media,
+            this.#httpRequest({
+              headers: { accept: "application/json", "x-dashscope-async": "enable" },
+              json,
+              method: "POST",
+              operation: "non-idempotent-submit",
+              path: ASYNC_PATH,
+            }, deadlineAtMs, request.correlation_id),
+            operationSignal,
+            request.correlation_id,
+            "submit",
+          );
+          this.#throwForStatus(response, request.correlation_id, "submit");
+          try {
+            const parsed = dashScopeImageAsyncAcceptedResponseSchema.parse(parseDashScopeProviderJson(response.body));
+            return { external_task_ref: parsed.output.task_id };
+          } catch {
+            throw this.#failure("OUTPUT_INVALID", request.correlation_id, "decode", false);
+          }
+        },
+        poll: async (externalTaskRef, operationSignal) => this.#poll(
+          externalTaskRef,
+          request.correlation_id,
+          operationSignal,
+          deadlineAtMs,
+        ),
+        cancel: async (externalTaskRef, operationSignal) => this.#cancel(
+          externalTaskRef,
+          request.correlation_id,
+          operationSignal,
+          deadlineAtMs,
+        ),
+      },
+      retry: {
+        clock: this.#dependencies.clock,
+        policy: this.#retryPolicy(deadlineAtMs),
+        sleeper: this.#dependencies.sleeper,
+      },
+      store: this.#dependencies.store,
+    }, signal);
+    if (materialized.kind !== "image") {
+      throw this.#failure("OUTPUT_INVALID", request.correlation_id, "download", false);
+    }
+    return imageGenerationResultSchema.parse({
+      adapter: ADAPTER,
+      artifact: materialized.artifact,
+      diagnostics: [],
+      height: materialized.height,
+      mime_type: materialized.mime_type,
+      task_id: materialized.task_id,
+      width: materialized.width,
+    });
+  }
+
+  async #poll(
+    externalTaskRef: string,
+    correlationId: string,
+    signal: AbortSignal,
+    deadlineAtMs: number,
+  ): Promise<AsyncDirectMediaPollResult<DashScopeImageProviderResult>> {
+    const response = await this.#request(
+      this.#dependencies.control,
+      this.#httpRequest({
+        headers: { accept: "application/json" },
+        method: "GET",
+        operation: "read",
+        path: `/api/v1/tasks/${encodeURIComponent(externalTaskRef)}`,
+      }, deadlineAtMs, correlationId),
+      signal,
+      correlationId,
+      "poll",
+    );
+    this.#throwForStatus(response, correlationId, "poll");
+    try {
+      const parsed = dashScopeImageAsyncPollResponseSchema.parse(parseDashScopeProviderJson(response.body));
+      if (parsed.output.task_id !== externalTaskRef) throw new TypeError();
+      switch (parsed.output.task_status) {
+        case "PENDING":
+          return { kind: "pending", status: "queued" };
+        case "RUNNING":
+          return { kind: "pending", status: "running" };
+        case "SUCCEEDED":
+          return {
+            kind: "succeeded",
+            result: { url: parsed.output.choices[0]!.message.content[0]!.image },
+          };
+        case "CANCELED":
+          return { failure: this.#failureValue("CANCELLED", correlationId, "poll", false), kind: "failed" };
+        case "FAILED":
+        case "UNKNOWN":
+          return { failure: this.#failureValue("UPSTREAM_REJECTED", correlationId, "poll", false), kind: "failed" };
+      }
+    } catch (value) {
+      if (value instanceof ProviderOperationError) throw value;
+      throw this.#failure("OUTPUT_INVALID", correlationId, "decode", false);
+    }
+  }
+
+  async #cancel(
+    externalTaskRef: string,
+    correlationId: string,
+    signal: AbortSignal,
+    deadlineAtMs: number,
+  ): Promise<"cancelled" | "unsafe"> {
+    const response = await this.#request(
+      this.#dependencies.control,
+      this.#httpRequest({
+        headers: { accept: "application/json" },
+        method: "POST",
+        operation: "non-idempotent-submit",
+        path: `/api/v1/tasks/${encodeURIComponent(externalTaskRef)}/cancel`,
+      }, deadlineAtMs, correlationId),
+      signal,
+      correlationId,
+      "cancel",
+    );
+    if (response.status === 409) return "unsafe";
+    this.#throwForStatus(response, correlationId, "cancel");
+    try {
+      const parsed = dashScopeImageCancelResponseSchema.parse(parseDashScopeProviderJson(response.body));
+      return parsed.output.task_id === externalTaskRef ? "cancelled" : "unsafe";
+    } catch {
+      return "unsafe";
+    }
+  }
+
+  async #requestBody(
+    request: ImageGenerationRequest,
+    parameters: DashScopeImageParameters,
+    signal: AbortSignal,
+    deadlineAtMs: number,
+  ): Promise<StrictJsonRecord> {
+    try {
+      const buildJson = (dataUrls: readonly string[]) => this.#providerBody(request, parameters, dataUrls);
+      const dataUrls = await prepareDirectMediaDataUrls({
+        build_json: buildJson,
+        clock: this.#dependencies.clock,
+        deadline_at_ms: deadlineAtMs,
+        inputs: request.inputs.map((entry) => ({
+          expected_kind: "image" as const,
+          resource: entry.resource,
+        })),
+        resources: this.#dependencies.resources,
+        signal,
+        task_id: request.task_id,
+      });
+      return buildJson(dataUrls);
+    } catch (value) {
+      if (value instanceof DirectMediaDataUrlStopError) {
+        throw this.#failure(
+          value.reason === "cancel" ? "CANCELLED" : "TIMEOUT",
+          request.correlation_id,
+          value.reason === "cancel" ? "cancel" : "connect",
+          value.reason !== "cancel",
+        );
+      }
+      throw this.#failure("CONFIG_INVALID", request.correlation_id, "configure", false);
+    }
+  }
+
+  #providerBody(
+    request: ImageGenerationRequest,
+    parameters: DashScopeImageParameters,
+    dataUrls: readonly string[],
+  ): StrictJsonRecord {
+    const content = [
+      ...dataUrls.map((image) => ({ image })),
+      { text: request.prompt },
+    ];
+    return {
+      input: { messages: [{ content, role: "user" }] },
+      model: this.#model.model_id,
+      parameters: this.#protocol() === "dashscope-image-2.6-sync" ? {
+        n: 1,
+        size: `${request.width}*${request.height}`,
+        watermark: parameters.watermark,
+      } : {
+        enable_sequential: false,
+        n: 1,
+        size: `${request.width}*${request.height}`,
+        thinking_mode: parameters.thinking_mode!,
+        watermark: parameters.watermark,
+      },
+    };
+  }
+
+  async #materialize(
+    providerResult: DashScopeImageProviderResult,
+    request: ImageGenerationRequest,
+    signal: AbortSignal,
+  ): Promise<ImageGenerationResult> {
+    const materialized = await this.#materializeProviderResult(
+      providerResult,
+      request.task_id,
+      request.correlation_id,
+      signal,
+    );
+    if (materialized.kind !== "image") throw this.#failure("OUTPUT_INVALID", request.correlation_id, "download", false);
+    return imageGenerationResultSchema.parse({
+      adapter: ADAPTER,
+      artifact: materialized.artifact,
+      diagnostics: [],
+      height: materialized.height,
+      mime_type: materialized.mime_type,
+      task_id: materialized.task_id,
+      width: materialized.width,
+    });
+  }
+
+  async #materializeProviderResult(
+    providerResult: DashScopeImageProviderResult,
+    taskId: ImageGenerationRequest["task_id"],
+    correlationId: string,
+    signal: AbortSignal,
+  ) {
+    try {
+      const materializationRequest = directMediaMaterializationRequestSchema.parse({
+        expected_kind: "image",
+        source: { kind: "url", url: providerResult.url },
+        task_id: taskId,
+      });
+      return verifyDirectMediaMaterializedResult(
+        materializationRequest,
+        await this.#dependencies.materializer.materialize(materializationRequest, signal),
+      );
+    } catch (value) {
+      if (value instanceof ProviderOperationError) throw value;
+      throw this.#failure("OUTPUT_INVALID", correlationId, "download", false);
+    }
+  }
+
+  async #request(
+    transport: DashScopeImageHttpTransport,
+    input: Omit<ProviderMediaHttpRequest, "multipart">,
+    signal: AbortSignal,
+    correlationId: string,
+    phase: ProviderFailurePhase,
+  ): Promise<ProviderHttpResponse> {
+    try {
+      return await transport.request(input, signal);
+    } catch (value) {
+      if (value instanceof ProviderOperationError && value.failure.adapter.id === ADAPTER.id) throw value;
+      if (signal.aborted) throw this.#failure("CANCELLED", correlationId, "cancel", false);
+      if (value instanceof ProviderOperationError) {
+        throw this.#failure(transportFailureCode(value.failure.code), correlationId, phase, value.failure.retryable);
+      }
+      throw this.#failure("UPSTREAM_UNAVAILABLE", correlationId, phase, true);
+    }
+  }
+
+  #httpRequest(
+    input: Pick<ProviderMediaHttpRequest, "headers" | "method" | "operation" | "path"> &
+      Partial<Pick<ProviderMediaHttpRequest, "json">>,
+    deadlineAtMs: number,
+    correlationId: string,
+  ): Omit<ProviderMediaHttpRequest, "multipart"> {
+    return {
+      credential: {
+        credential_ref: this.#profile.credential_ref!,
+        placements: [{ kind: "bearer" }],
+        purpose: {
+          authorization: "bearer",
+          kind: "provider-http",
+          profile_id: this.#profile.profile_id,
+          provider_id: this.#profile.provider_id,
+        },
+      },
+      deadline_at_ms: deadlineAtMs,
+      headers: input.headers,
+      ...(input.json === undefined ? {} : { json: input.json }),
+      limits: this.#limits(deadlineAtMs, correlationId),
+      method: input.method,
+      operation: input.operation,
+      origin: this.#profile.endpoint.origin,
+      path: input.path,
+      proxy: this.#profile.endpoint.proxy,
+      redirectPolicy: "reject",
+    };
+  }
+
+  #throwForStatus(
+    response: ProviderHttpResponse,
+    correlationId: string,
+    phase: ProviderFailurePhase,
+  ): void {
+    if (response.status >= 200 && response.status < 300) return;
+    if (response.status === 401) throw this.#failure("AUTHENTICATION_FAILED", correlationId, phase, false);
+    if (response.status === 403) throw this.#failure("PERMISSION_DENIED", correlationId, phase, false);
+    if (response.status === 429) {
+      throw this.#failure(
+        "RATE_LIMITED",
+        correlationId,
+        phase,
+        true,
+        retryAfter(response.headers["retry-after"]),
+      );
+    }
+    if (response.status >= 500 && response.status < 600) {
+      throw this.#failure("UPSTREAM_UNAVAILABLE", correlationId, phase, true);
+    }
+    throw this.#failure("UPSTREAM_REJECTED", correlationId, phase, false);
+  }
+
+  #assertConfiguration(): void {
+    const expected = expectedProtocol(this.#model.model_id);
+    if (
+      this.#profile.adapter.id !== ADAPTER.id ||
+      this.#profile.adapter.version !== ADAPTER.version ||
+      this.#profile.provider_id !== "dashscope" ||
+      this.#profile.endpoint.kind !== "https" ||
+      this.#profile.credential_kind !== "bearer" ||
+      this.#profile.credential_ref === undefined ||
+      this.#model.adapter.id !== ADAPTER.id ||
+      this.#model.adapter.version !== ADAPTER.version ||
+      this.#model.provider_id !== this.#profile.provider_id ||
+      this.#model.version !== MODEL_VERSION ||
+      this.#model.capabilities.length !== 1 ||
+      this.#model.capabilities[0] !== "image" ||
+      !this.#model.verified ||
+      expected === undefined ||
+      !directMediaModelBindingMatchesModel(this.#binding, this.#model) ||
+      this.#binding.protocol.capability !== "image" ||
+      this.#binding.protocol.operation !== "dashscope-image" ||
+      this.#binding.protocol.output_policy !== "dashscope-managed" ||
+      this.#binding.protocol.protocol !== expected.protocol ||
+      this.#binding.protocol.submission !== expected.submission ||
+      this.#binding.protocol.supports_cancel !== expected.supportsCancel ||
+      !snapshotContainsProfile(this.#snapshot, this.#profile) ||
+      !this.#profile.models.some((entry) => canonicalProviderJson(entry) === canonicalProviderJson(this.#model))
+    ) throw new TypeError();
+    const inputRoles = this.#binding.protocol.input_roles;
+    if (expected.references ? canonicalProviderJson(inputRoles) !== canonicalProviderJson(["reference_image"]) : inputRoles.length !== 0) throw new TypeError();
+    const defaults = this.#binding.parameters.parse({});
+    const expectedKeys = expected.references ? ["thinking_mode", "watermark"] : ["watermark"];
+    if (canonicalProviderJson(Object.keys(defaults).sort()) !== canonicalProviderJson(expectedKeys)) throw new TypeError();
+    if (typeof defaults.watermark !== "boolean" || (expected.references && typeof defaults.thinking_mode !== "boolean")) throw new TypeError();
+    if (!Number.isSafeInteger(this.#dependencies.poll_interval_ms) || this.#dependencies.poll_interval_ms <= 0) throw new TypeError();
+  }
+
+  #assertSelection(request: ImageGenerationRequest): void {
+    if (
+      request.selection.provider_id !== this.#profile.provider_id ||
+      request.selection.model_id !== this.#model.model_id
+    ) throw new TypeError();
+  }
+
+  #assertRequest(request: ImageGenerationRequest): void {
+    const protocol = this.#protocol();
+    const maxPromptLength = protocol === "dashscope-image-2.6-sync" ? 2_100 : 5_000;
+    if (request.prompt.length > maxPromptLength) throw new TypeError();
+    const width = request.width;
+    const height = request.height;
+    const pixels = width * height;
+    if (!Number.isSafeInteger(pixels)) throw new TypeError();
+    if (protocol === "dashscope-image-2.6-sync") {
+      if (request.inputs.length !== 0 || pixels < 1280 * 1280 || pixels > 1440 * 1440 || !ratioWithin(width, height, 4)) throw new TypeError();
+      return;
+    }
+    if (request.inputs.length > 9 || pixels < 768 * 768 || !ratioWithin(width, height, 8)) throw new TypeError();
+    const maxPixels = protocol === "dashscope-image-2.7-async" && request.inputs.length === 0
+      ? 4096 * 4096
+      : 2048 * 2048;
+    if (pixels > maxPixels) throw new TypeError();
+  }
+
+  #parameters(request: ImageGenerationRequest): DashScopeImageParameters {
+    const parsed = this.#binding.parameters.parse(request.parameters);
+    const allowed = this.#protocol() === "dashscope-image-2.6-sync"
+      ? ["watermark"]
+      : ["thinking_mode", "watermark"];
+    if (canonicalProviderJson(Object.keys(parsed).sort()) !== canonicalProviderJson(allowed)) throw new TypeError();
+    if (typeof parsed.watermark !== "boolean") throw new TypeError();
+    if (this.#protocol() === "dashscope-image-2.6-sync") return { watermark: parsed.watermark };
+    if (typeof parsed.thinking_mode !== "boolean") throw new TypeError();
+    return { thinking_mode: parsed.thinking_mode, watermark: parsed.watermark };
+  }
+
+  #recoveryMatches(recovery: DirectMediaTaskRecovery, request: ImageGenerationRequest): boolean {
+    return recovery.identity.task_id === request.task_id &&
+      recovery.identity.model_id === this.#model.model_id &&
+      recovery.identity.model_version === this.#model.version &&
+      recovery.identity.profile_id === this.#profile.profile_id &&
+      recovery.identity.provider_id === this.#profile.provider_id &&
+      recovery.identity.snapshot_id === this.#snapshot.snapshot_id &&
+      recovery.identity.protocol_digest === this.#binding.protocol.digest &&
+      recovery.protocol.digest === this.#binding.protocol.digest;
+  }
+
+  #protocol(): DashScopeImageProtocol {
+    return this.#binding.protocol.protocol as DashScopeImageProtocol;
+  }
+
+  #retryPolicy(deadlineAtMs: number) {
+    return {
+      deadline_at_ms: deadlineAtMs,
+      initial_delay_ms: this.#profile.limits.retry_base_delay_ms,
+      max_attempts: this.#profile.limits.max_attempts,
+      max_delay_ms: this.#profile.limits.retry_max_delay_ms,
+    };
+  }
+
+  #limits(deadlineAtMs: number, correlationId: string) {
+    const remainingMs = deadlineAtMs - this.#dependencies.clock.now();
+    if (!Number.isSafeInteger(remainingMs) || remainingMs <= 0) {
+      throw this.#failure("TIMEOUT", correlationId, "connect", true);
+    }
+    return {
+      connect_timeout_ms: Math.min(this.#profile.limits.connect_timeout_ms, remainingMs),
+      first_byte_timeout_ms: Math.min(this.#profile.limits.first_byte_timeout_ms, remainingMs),
+      idle_timeout_ms: Math.min(this.#profile.limits.idle_timeout_ms, remainingMs),
+      total_timeout_ms: remainingMs,
+    };
+  }
+
+  #deadlineAtMs(correlationId: string): number {
+    const value = this.#dependencies.clock.now() + this.#profile.limits.total_timeout_ms;
+    if (!Number.isSafeInteger(value)) throw this.#failure("CONFIG_INVALID", correlationId, "configure", false);
+    return value;
+  }
+
+  #failure(
+    code: ProviderFailureCode,
+    correlationId: string,
+    phase: ProviderFailurePhase,
+    retryable: boolean,
+    retryAfterMs?: number,
+  ): ProviderOperationError {
+    return new ProviderOperationError(this.#failureValue(code, correlationId, phase, retryable, retryAfterMs));
+  }
+
+  #failureValue(
+    code: ProviderFailureCode,
+    correlationId: string,
+    phase: ProviderFailurePhase,
+    retryable: boolean,
+    retryAfterMs?: number,
+  ): ProviderFailure {
+    return createProviderFailure({
+      adapter: ADAPTER,
+      code,
+      correlation_id: correlationId,
+      detail: "DashScope image operation failed",
+      model_id: this.#model.model_id,
+      phase,
+      provider_id: this.#profile.provider_id,
+      retryable,
+      ...(retryAfterMs === undefined ? {} : { retry_after_ms: retryAfterMs }),
+    });
+  }
+
+  #remapFailure(value: unknown, correlationId: string): ProviderOperationError {
+    if (
+      value instanceof ProviderOperationError &&
+      value.failure.adapter.id === ADAPTER.id &&
+      value.failure.adapter.version === ADAPTER.version
+    ) return value;
+    if (
+      value instanceof ProviderOperationError &&
+      value.failure.adapter.id === CORE_ADAPTER.id &&
+      value.failure.provider_id === CORE_PROVIDER_ID
+    ) {
+      const cancelled = value.failure.code === "CANCELLED";
+      return this.#failure(cancelled ? "CANCELLED" : "TIMEOUT", correlationId, cancelled ? "cancel" : "connect", !cancelled);
+    }
+    return this.#failure("UPSTREAM_UNAVAILABLE", correlationId, "connect", true);
+  }
+}
+
+function expectedProtocol(modelId: string): {
+  readonly protocol: DashScopeImageProtocol;
+  readonly references: boolean;
+  readonly submission: "async-task" | "synchronous";
+  readonly supportsCancel: boolean;
+} | undefined {
+  switch (modelId) {
+    case "wan2.6-t2i":
+      return { protocol: "dashscope-image-2.6-sync", references: false, submission: "synchronous", supportsCancel: false };
+    case "wan2.7-image":
+      return { protocol: "dashscope-image-2.7-sync", references: true, submission: "synchronous", supportsCancel: false };
+    case "wan2.7-image-pro":
+      return { protocol: "dashscope-image-2.7-async", references: true, submission: "async-task", supportsCancel: true };
+    default:
+      return undefined;
+  }
+}
+
+function snapshotContainsProfile(
+  snapshot: ProviderConfigSnapshot,
+  profile: SafeProviderProfile,
+): boolean {
+  const matches = snapshot.profiles.filter((candidate) => candidate.profile_id === profile.profile_id);
+  return matches.length === 1 && canonicalProviderJson(matches[0]) === canonicalProviderJson(profile);
+}
+
+function ratioWithin(width: number, height: number, maximum: number): boolean {
+  return width <= height * maximum && height <= width * maximum;
+}
+
+function safeCorrelationId(value: unknown): string {
+  const candidate = value !== null && typeof value === "object"
+    ? (value as { correlation_id?: unknown }).correlation_id
+    : undefined;
+  return typeof candidate === "string" && /^correlation_[a-z0-9]{26}$/u.test(candidate)
+    ? candidate
+    : FALLBACK_CORRELATION_ID;
+}
+
+function retryAfter(value: string | undefined): number | undefined {
+  if (value === undefined || !/^(?:0|[1-9][0-9]{0,14})$/u.test(value)) return undefined;
+  const result = Number(value) * 1_000;
+  return Number.isSafeInteger(result) ? result : undefined;
+}
+
+function transportFailureCode(code: ProviderFailureCode): ProviderFailureCode {
+  switch (code) {
+    case "AUTHENTICATION_FAILED":
+    case "CANCELLED":
+    case "CONFIG_INVALID":
+    case "NETWORK_UNAVAILABLE":
+    case "TIMEOUT":
+    case "UPSTREAM_REJECTED":
+      return code;
+    default:
+      return "UPSTREAM_UNAVAILABLE";
+  }
+}
