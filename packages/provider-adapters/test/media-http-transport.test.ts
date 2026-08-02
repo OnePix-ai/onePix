@@ -18,6 +18,7 @@ import {
 import {
   createProviderMediaHttpBoundary,
   type DirectMediaUploadGrantIssuer,
+  type ProviderMediaHttpBoundary,
 } from "@onepix/provider-adapters/node/utility-media-http-boundary";
 
 import {
@@ -114,6 +115,41 @@ describe("provider media HTTP transport", () => {
       WeakMap.prototype.get = originalGet;
     }
     expect(failure).toMatchObject({ failure: { code: "CONFIG_INVALID" } });
+    expect(executorCalls).toBe(0);
+  });
+
+  it("uses the captured WeakMap constructor for every later boundary", async () => {
+    const NativeWeakMap = globalThis.WeakMap;
+    const shared = new NativeWeakMap<object, unknown>();
+    const sharedConstructor = function SharedWeakMap() {
+      return shared;
+    } as unknown as typeof WeakMap;
+    let firstBoundary: ProviderMediaHttpBoundary;
+    let secondBoundary: ProviderMediaHttpBoundary;
+    try {
+      globalThis.WeakMap = sharedConstructor;
+      firstBoundary = createProviderMediaHttpBoundary();
+      secondBoundary = createProviderMediaHttpBoundary();
+    } finally {
+      globalThis.WeakMap = NativeWeakMap;
+    }
+
+    let executorCalls = 0;
+    const transport = transportFor(async () => {
+      executorCalls += 1;
+      return emptyResponse();
+    }, { boundary: secondBoundary });
+    const grant = grantFor({
+      bytes: [Uint8Array.of(1)],
+      issuer: firstBoundary.grantIssuer,
+    }).grant;
+
+    await expect(transport.request({
+      ...requestFor(),
+      multipart: { fields: {}, files: [{ field: "image", grant }] },
+    }, new AbortController().signal)).rejects.toMatchObject({
+      failure: { code: "CONFIG_INVALID" },
+    });
     expect(executorCalls).toBe(0);
   });
 
@@ -744,6 +780,64 @@ describe("provider media HTTP transport", () => {
     },
   );
 
+  it("zeroes JSON bytes with captured fill intrinsics after post-load prototype patches", async () => {
+    const observedBodies: Uint8Array[] = [];
+    const typedArrayFillDescriptor = Object.getOwnPropertyDescriptor(
+      Uint8Array.prototype,
+      "fill",
+    );
+    const bufferFillDescriptor = Object.getOwnPropertyDescriptor(Buffer.prototype, "fill");
+    const noOpFill = function <T extends Uint8Array>(this: T): T {
+      return this;
+    };
+    const outcomes: unknown[] = [];
+    try {
+      Object.defineProperty(Uint8Array.prototype, "fill", {
+        configurable: true,
+        value: noOpFill,
+        writable: true,
+      });
+      Object.defineProperty(Buffer.prototype, "fill", {
+        configurable: true,
+        enumerable: bufferFillDescriptor?.enumerable ?? true,
+        value: noOpFill,
+        writable: true,
+      });
+
+      for (const exit of ["endpoint", "cancel", "success"] as const) {
+        const transport = transportFor(async () => emptyResponse(), {
+          bodyObserver: (body) => { observedBodies.push(body); },
+          ...(exit === "endpoint"
+            ? { lookup: async () => { throw new Error("endpoint failed"); } }
+            : {}),
+        });
+        const controller = new AbortController();
+        if (exit === "cancel") controller.abort();
+        outcomes.push(await transport.request({
+          ...requestFor(),
+          json: { image: "data:image/png;base64,AQ==" },
+        }, controller.signal).catch((error: unknown) => error));
+      }
+    } finally {
+      if (typedArrayFillDescriptor === undefined) {
+        delete (Uint8Array.prototype as { fill?: unknown }).fill;
+      } else {
+        Object.defineProperty(Uint8Array.prototype, "fill", typedArrayFillDescriptor);
+      }
+      if (bufferFillDescriptor !== undefined) {
+        Object.defineProperty(Buffer.prototype, "fill", bufferFillDescriptor);
+      }
+    }
+
+    expect(outcomes[0]).toBeDefined();
+    expect(outcomes[1]).toBeDefined();
+    expect(outcomes[2]).toMatchObject({ status: 200 });
+    expect(observedBodies).toHaveLength(3);
+    for (const body of observedBodies) {
+      expect([...body]).toEqual(Array(body.byteLength).fill(0));
+    }
+  });
+
   it("creates the exact request-scoped Kling HS256 JWT without exposing it to diagnostics", async () => {
     const diagnostics: unknown[] = [];
     let authorization: string | undefined;
@@ -946,6 +1040,7 @@ function requestFor(): ProviderMediaHttpRequest {
 function transportFor(
   executor: Parameters<typeof withProviderHttpTransportRequestExecutor>[1],
   options: {
+    readonly boundary?: ProviderMediaHttpBoundary;
     readonly clock?: { now(): number };
     readonly credentialResolver?: CredentialResolverPort;
     readonly lookup?: ConstructorParameters<typeof ProviderEndpointPolicy>[0]["lookup"];
@@ -986,7 +1081,7 @@ function transportFor(
       options.bodyObserver,
     );
   }
-  return mediaBoundary.createTransport(transportOptions);
+  return (options.boundary ?? mediaBoundary).createTransport(transportOptions);
 }
 
 function grantFor(options: {

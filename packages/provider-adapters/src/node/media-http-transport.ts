@@ -37,7 +37,9 @@ import {
 } from "./untrusted-snapshot.js";
 
 const directMediaUploadGrantBrand = Symbol("directMediaUploadGrant");
+const NativeWeakMap = WeakMap;
 const reflectApply = Reflect.apply;
+const uint8ArrayFill = Uint8Array.prototype.fill;
 const weakMapGet = WeakMap.prototype.get;
 const weakMapSet = WeakMap.prototype.set;
 
@@ -232,7 +234,7 @@ class ProviderMediaHttpTransportImpl implements ProviderMediaHttpTransport {
 }
 
 export function createProviderMediaHttpBoundary(): ProviderMediaHttpBoundary {
-  const grants = new WeakMap<object, DirectMediaUploadGrantState>();
+  const grants = new NativeWeakMap<object, DirectMediaUploadGrantState>();
   const grantIssuer = Object.freeze(new DirectMediaUploadGrantIssuerImpl(grants));
   return Object.freeze({
     grantIssuer,
@@ -385,19 +387,23 @@ function encodeMediaJson(
     ? MAX_PROVIDER_REQUEST_BODY_BYTES
     : limits.maxJsonBodyBytes;
   if (body.byteLength > bodyLimit) {
-    body.fill(0);
+    zeroOwnedMediaJson(body);
     throw configInvalid();
   }
   return Object.freeze({
     body,
     cleanup() {
-      body.fill(0);
+      zeroOwnedMediaJson(body);
     },
     headers: Object.freeze({
       "content-length": String(body.byteLength),
       "content-type": "application/json; charset=utf-8",
     }),
   });
+}
+
+function zeroOwnedMediaJson(body: Uint8Array): void {
+  reflectApply(uint8ArrayFill, body, [0]);
 }
 
 function snapshotStringRecord(value: unknown): Readonly<Record<string, string>> {
