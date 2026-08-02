@@ -1,6 +1,6 @@
 import { createHash } from "node:crypto";
 import { constants, type Stats } from "node:fs";
-import { lstat, open, realpath } from "node:fs/promises";
+import { lstat, open, realpath, type FileHandle } from "node:fs/promises";
 import { dirname, isAbsolute, join, resolve } from "node:path";
 import { isProxy as nodeIsProxy } from "node:util/types";
 
@@ -15,7 +15,10 @@ import {
 import { intendedArtifactSchema, type IntendedArtifact } from "../contracts/media-job.js";
 import { m3Limits } from "../contracts/policy.js";
 import { FfmpegProbeAdapter, type MediaProcessRunner } from "./probe-adapter.js";
-import { MediaProcessSupervisor } from "./process-supervisor.js";
+import {
+  MediaProcessSupervisor,
+  type MediaProcessBinaryInput,
+} from "./process-supervisor.js";
 import { inspectPng } from "./png-inspection.js";
 import type { VerifiedFfmpegRuntime } from "./runtime-verifier.js";
 import {
@@ -103,6 +106,12 @@ interface CandidateEvidence {
 
 interface PersistedCandidate extends CandidateEvidence {
   readonly bytes: Uint8Array;
+  readonly storage: Uint8Array;
+}
+
+interface CandidateByteCapture {
+  readonly bytes: Uint8Array;
+  readonly storage: Uint8Array;
 }
 
 export class VerifiedLocalMediaOutputMaterializer {
@@ -156,14 +165,36 @@ export class VerifiedLocalMediaOutputMaterializer {
       await validateCandidate(candidate, workspace, identified.extension);
       const written = await writeCandidate(candidate, request.bytes, maxBytes);
       persisted = await readCandidate(candidate, request.bytes, written, maxBytes);
+      const persistedMedia = identifyMedia(persisted.bytes);
+      if (
+        persistedMedia.extension !== identified.extension ||
+        persistedMedia.kind !== identified.kind ||
+        persistedMedia.mimeType !== identified.mimeType
+      ) throw new TypeError("persisted media mismatch");
       const runtime = await awaitAbortable(
         Reflect.apply(this.#dependencies.resolveRuntime, undefined, []),
         ownedContext.signal,
       );
       const runner = this.#dependencies.supervisorFactory(workspace.root, runtime);
-      const evidence = identified.kind === "image"
-        ? await verifyImage(candidate, workspace, runner, identified, ownedContext)
-        : await verifyVideo(candidate, workspace, runner, identified, ownedContext);
+      const evidence = persistedMedia.kind === "image"
+        ? await verifyImage(
+          candidate,
+          workspace,
+          runner,
+          persisted,
+          maxBytes,
+          persistedMedia,
+          ownedContext,
+        )
+        : await verifyVideo(
+          candidate,
+          workspace,
+          runner,
+          persisted,
+          maxBytes,
+          persistedMedia,
+          ownedContext,
+        );
       assertLive(ownedContext.signal);
       await verifyCandidateForPublication(candidate, persisted, maxBytes);
       assertLive(ownedContext.signal);
@@ -195,7 +226,7 @@ export class VerifiedLocalMediaOutputMaterializer {
         : invalidMaterialization();
     } finally {
       zero(request.bytes);
-      if (persisted !== undefined) zero(persisted.bytes);
+      if (persisted !== undefined) zero(persisted.storage);
       if (workspace !== undefined) {
         const cleaned = await cleanupWorkspace(workspace);
         if (!cleaned && !failed) {
@@ -324,11 +355,14 @@ async function verifyImage(
   candidate: MediaCandidate,
   workspace: MediaWorkspace,
   runner: MediaProcessRunner,
+  persisted: PersistedCandidate,
+  maxBytes: number,
   media: IdentifiedMedia,
   context: VerifiedLocalMediaOutputContext,
 ): Promise<Omit<VerifiedLocalMediaOutput, "artifact">> {
   const result = await runner.run({
-    argv: ["-v", "error", "-i", candidate.path, "-f", "null", "-"],
+    argv: ["-v", "error", "-i", "pipe:0", "-f", "null", "-"],
+    binaryInput: processBinaryInput(persisted, maxBytes),
     candidatePaths: [candidate.path],
     candidateRoot: candidate.root,
     correlationId: context.correlationId,
@@ -341,7 +375,14 @@ async function verifyImage(
   if (!result.ok) throw new TypeError("image decode");
   if (media.width === undefined || media.height === undefined) {
     // JPEG, WebP, and GIF dimensions are derived by ffprobe after complete decode.
-    const inspection = await inspect(candidate, workspace, runner, context);
+    const inspection = await inspect(
+      candidate,
+      workspace,
+      runner,
+      persisted,
+      maxBytes,
+      context,
+    );
     const stream = oneVideoStream(inspection.probe.streams);
     return Object.freeze({ height: stream.height, kind: "image", mimeType: media.mimeType, width: stream.width });
   }
@@ -352,10 +393,19 @@ async function verifyVideo(
   candidate: MediaCandidate,
   workspace: MediaWorkspace,
   runner: MediaProcessRunner,
+  persisted: PersistedCandidate,
+  maxBytes: number,
   media: IdentifiedMedia,
   context: VerifiedLocalMediaOutputContext,
 ): Promise<Omit<VerifiedLocalMediaOutput, "artifact">> {
-  const inspection = await inspect(candidate, workspace, runner, context);
+  const inspection = await inspect(
+    candidate,
+    workspace,
+    runner,
+    persisted,
+    maxBytes,
+    context,
+  );
   const formats = inspection.probe.format.format_name.split(",");
   const requiredFormat = media.mimeType === "video/mp4" ? "mp4" : "webm";
   if (
@@ -379,15 +429,25 @@ async function inspect(
   candidate: MediaCandidate,
   workspace: MediaWorkspace,
   runner: MediaProcessRunner,
+  persisted: PersistedCandidate,
+  maxBytes: number,
   context: VerifiedLocalMediaOutputContext,
 ) {
   return new FfmpegProbeAdapter(runner).inspect(candidate.path, {
+    binaryInput: processBinaryInput(persisted, maxBytes),
     candidatePath: candidate.path,
     candidateRoot: candidate.root,
     correlationId: context.correlationId,
     cwd: workspace.work,
     signal: context.signal,
   });
+}
+
+function processBinaryInput(
+  persisted: PersistedCandidate,
+  maxBytes: number,
+): MediaProcessBinaryInput {
+  return Object.freeze({ bytes: persisted.bytes, maxBytes });
 }
 
 function oneVideoStream(streams: readonly { readonly codec_type: string }[]) {
@@ -481,8 +541,7 @@ async function readCandidate(
 ): Promise<PersistedCandidate> {
   const noFollow = typeof constants.O_NOFOLLOW === "number" ? constants.O_NOFOLLOW : 0;
   let handle;
-  let diskBytes: Uint8Array | undefined;
-  let bytes: Uint8Array | undefined;
+  let capture: CandidateByteCapture | undefined;
   try {
     handle = await open(candidate.path, constants.O_RDONLY | noFollow);
     const beforeRead = candidateIdentity(
@@ -493,30 +552,32 @@ async function readCandidate(
     if (!sameCandidateIdentity(beforeRead, written.identity)) {
       throw new TypeError("candidate mutation");
     }
-    diskBytes = await handle.readFile();
-    if (
-      !Number.isSafeInteger(diskBytes.byteLength) ||
-      diskBytes.byteLength !== expected.byteLength ||
-      diskBytes.byteLength > maxBytes
-    ) throw new TypeError("candidate mutation");
-    bytes = new Uint8Array(diskBytes);
+    capture = await readBoundedCandidate(
+      handle,
+      expected.byteLength,
+      maxBytes,
+    );
     const afterRead = candidateIdentity(
       await handle.stat(),
       expected.byteLength,
       maxBytes,
     );
-    const digest = hash(bytes);
+    const digest = hash(capture.bytes);
     if (
       !sameCandidateIdentity(beforeRead, afterRead) ||
       digest !== written.digest ||
       digest !== hash(expected)
     ) throw new TypeError("candidate mutation");
-    return Object.freeze({ bytes, digest, identity: afterRead });
+    return Object.freeze({
+      bytes: capture.bytes,
+      digest,
+      identity: afterRead,
+      storage: capture.storage,
+    });
   } catch (error) {
-    if (bytes !== undefined) zero(bytes);
+    if (capture !== undefined) zero(capture.storage);
     throw error;
   } finally {
-    if (diskBytes !== undefined) zero(diskBytes);
     await handle?.close().catch(() => undefined);
   }
 }
@@ -528,8 +589,7 @@ async function verifyCandidateForPublication(
 ): Promise<void> {
   const noFollow = typeof constants.O_NOFOLLOW === "number" ? constants.O_NOFOLLOW : 0;
   let handle;
-  let diskBytes: Uint8Array | undefined;
-  let comparison: Uint8Array | undefined;
+  let capture: CandidateByteCapture | undefined;
   try {
     handle = await open(candidate.path, constants.O_RDONLY | noFollow);
     const beforeRead = candidateIdentity(
@@ -540,12 +600,11 @@ async function verifyCandidateForPublication(
     if (!sameCandidateIdentity(beforeRead, persisted.identity)) {
       throw new TypeError("candidate mutation");
     }
-    diskBytes = await handle.readFile();
-    if (
-      diskBytes.byteLength !== persisted.bytes.byteLength ||
-      diskBytes.byteLength > maxBytes
-    ) throw new TypeError("candidate mutation");
-    comparison = new Uint8Array(diskBytes);
+    capture = await readBoundedCandidate(
+      handle,
+      persisted.bytes.byteLength,
+      maxBytes,
+    );
     const afterRead = candidateIdentity(
       await handle.stat(),
       persisted.bytes.byteLength,
@@ -554,13 +613,53 @@ async function verifyCandidateForPublication(
     const persistedDigest = hash(persisted.bytes);
     if (
       !sameCandidateIdentity(beforeRead, afterRead) ||
-      hash(comparison) !== persistedDigest ||
+      hash(capture.bytes) !== persistedDigest ||
       persistedDigest !== persisted.digest
     ) throw new TypeError("candidate mutation");
   } finally {
-    if (comparison !== undefined) zero(comparison);
-    if (diskBytes !== undefined) zero(diskBytes);
+    if (capture !== undefined) zero(capture.storage);
     await handle?.close().catch(() => undefined);
+  }
+}
+
+async function readBoundedCandidate(
+  handle: FileHandle,
+  expectedSize: number,
+  maxBytes: number,
+): Promise<CandidateByteCapture> {
+  if (
+    !Number.isSafeInteger(expectedSize) ||
+    expectedSize <= 0 ||
+    !Number.isSafeInteger(maxBytes) ||
+    maxBytes <= 0 ||
+    expectedSize > maxBytes
+  ) {
+    throw new TypeError("candidate mutation");
+  }
+  const storage = new Uint8Array(expectedSize + 1);
+  let offset = 0;
+  try {
+    while (offset < storage.byteLength) {
+      const remaining = storage.byteLength - offset;
+      const result = await handle.read(storage, offset, remaining, offset);
+      if (
+        !Number.isSafeInteger(result.bytesRead) ||
+        result.bytesRead < 0 ||
+        result.bytesRead > remaining
+      ) {
+        throw new TypeError("candidate mutation");
+      }
+      if (result.bytesRead === 0) break;
+      offset += result.bytesRead;
+    }
+    if (offset !== expectedSize) throw new TypeError("candidate mutation");
+    return Object.freeze({
+      bytes: storage.subarray(0, expectedSize),
+      storage,
+    });
+  } catch (error) {
+    zero(storage);
+    throw error;
   }
 }
 

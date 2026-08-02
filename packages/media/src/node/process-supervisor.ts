@@ -24,7 +24,9 @@ import {
   sep,
   win32 as windowsPath,
 } from "node:path";
-import type { Readable } from "node:stream";
+import { Readable, type Writable } from "node:stream";
+import { pipeline } from "node:stream/promises";
+import { isProxy } from "node:util/types";
 
 import type {
   M3Diagnostic,
@@ -41,14 +43,26 @@ const maxArgumentBytes = 4_096;
 const maxArgvItems = 256;
 const maxCandidatePaths = 64;
 const maxUserTextItems = 64;
+const maxBinaryInputBytes = 128 * 1_024 * 1_024;
+const binaryInputChunkBytes = 64 * 1_024;
 const maxWindowsJobAssemblyBytes = 4 * 1_024 * 1_024;
 const maxWindowsJobProcessEnvelopeCharacters = 16 * 1_024 * 1_024;
 const windowsJobAssemblyCompileTimeoutMs = 120_000;
 const windowsJobAssemblyRootPrefix = "onepix-windows-job-";
-const windowsJobInputChunkDelayMs = 25;
 const windowsJobReadyMarker = "onepix-job-ready";
 const textEncoder = new TextEncoder();
 const windowsJobProcess = Symbol("onepix.windows-job-process");
+const mediaProcessInputCompletion = Symbol("onepix.media-process-input");
+const uint8ArrayFill = Uint8Array.prototype.fill;
+const typedArrayPrototype = Object.getPrototypeOf(Uint8Array.prototype) as object;
+const typedArrayBuffer = Object.getOwnPropertyDescriptor(
+  typedArrayPrototype,
+  "buffer",
+)?.get;
+const typedArrayByteLength = Object.getOwnPropertyDescriptor(
+  typedArrayPrototype,
+  "byteLength",
+)?.get;
 
 export type MediaProcessExecutable = "ffmpeg" | "ffprobe";
 
@@ -68,7 +82,7 @@ export interface MediaProcessSpawnOptions {
   readonly detached: boolean;
   readonly env: Readonly<Record<string, string>>;
   readonly shell: false;
-  readonly stdio: readonly ["ignore", "pipe", "pipe"];
+  readonly stdio: readonly ["ignore" | "pipe", "pipe", "pipe"];
   readonly windowsHide: true;
 }
 
@@ -91,6 +105,7 @@ export type MediaProcessSpawn = (
   argv: readonly string[],
   options: MediaProcessSpawnOptions,
   preparation: MediaProcessSpawnPreparation,
+  binaryInput: Uint8Array | null,
 ) => SupervisedChild;
 
 export interface MediaProcessSupervisorDependencies {
@@ -177,6 +192,7 @@ export class WindowsJobAssemblyCache {
 
 export interface MediaProcessRunRequest {
   readonly argv: readonly string[];
+  readonly binaryInput?: MediaProcessBinaryInput;
   readonly candidatePaths?: readonly string[];
   readonly candidateRoot?: string;
   readonly correlationId: string;
@@ -186,6 +202,11 @@ export interface MediaProcessRunRequest {
   readonly signal: AbortSignal;
   readonly timeoutMs: number;
   readonly userText?: readonly string[];
+}
+
+export interface MediaProcessBinaryInput {
+  readonly bytes: Uint8Array;
+  readonly maxBytes: number;
 }
 
 export interface MediaProcessSuccess {
@@ -204,6 +225,7 @@ export type MediaProcessResult = MediaProcessFailure | MediaProcessSuccess;
 
 interface OwnedMediaProcessRequest {
   readonly argv: readonly string[];
+  readonly binaryInput: OwnedMediaProcessBinaryInput | null;
   readonly candidatePaths: readonly string[];
   readonly candidateRoot: string | null;
   readonly correlationId: string;
@@ -213,6 +235,11 @@ interface OwnedMediaProcessRequest {
   readonly signal: AbortSignal;
   readonly timeoutMs: number;
   readonly userText: readonly string[];
+}
+
+interface OwnedMediaProcessBinaryInput {
+  readonly bytes: Uint8Array;
+  readonly maxBytes: number;
 }
 
 interface ValidatedCandidates {
@@ -235,6 +262,10 @@ interface ProcessInterruption {
   readonly reason: "cancelled" | "timeout";
 }
 
+interface ProcessInputFailure {
+  readonly kind: "input-failure";
+}
+
 interface InterruptionRace {
   dispose(): void;
   readonly promise: Promise<ProcessInterruption>;
@@ -248,7 +279,9 @@ type SpawnPreparationOutcome =
   | { readonly kind: "cancelled" }
   | { readonly kind: "failed" };
 
-export type SupervisedChild = ChildProcessByStdio<null, Readable, Readable>;
+export type SupervisedChild =
+  | ChildProcessByStdio<null, Readable, Readable>
+  | ChildProcessByStdio<Writable, Readable, Readable>;
 
 export class MediaProcessSupervisor {
   readonly #ffmpegPath: string;
@@ -295,6 +328,7 @@ export class MediaProcessSupervisor {
 
   async run(request: MediaProcessRunRequest): Promise<MediaProcessResult> {
     const ownedRequest = ownRequest(request);
+    try {
     const workspaceRoot = await validateWorkspaceRoot(this.#workspaceRoot);
     const cwd = await validateOwnedDirectory(
       ownedRequest.cwd,
@@ -424,10 +458,15 @@ export class MediaProcessSupervisor {
           detached: process.platform !== "win32",
           env: controlledEnvironment(temporaryRoot),
           shell: false,
-          stdio: Object.freeze(["ignore", "pipe", "pipe"] as const),
+          stdio: Object.freeze([
+            ownedRequest.binaryInput === null ? "ignore" : "pipe",
+            "pipe",
+            "pipe",
+          ] as const),
           windowsHide: true,
         }),
         spawnPreparation,
+        ownedRequest.binaryInput?.bytes ?? null,
       );
     } catch {
       if (
@@ -447,8 +486,13 @@ export class MediaProcessSupervisor {
       );
     }
 
-    return superviseChild(
+    const inputCompletion = mediaInputCompletionForChild(
       child,
+      ownedRequest.binaryInput?.bytes ?? null,
+    );
+    return await superviseChild(
+      child,
+      inputCompletion,
       ownedRequest,
       candidates,
       workspaceRoot,
@@ -457,6 +501,11 @@ export class MediaProcessSupervisor {
       this.#persistQuarantineRename,
       this.#terminateProcessTree,
     );
+    } finally {
+      if (ownedRequest.binaryInput !== null) {
+        zeroBytes(ownedRequest.binaryInput.bytes);
+      }
+    }
   }
 }
 
@@ -841,19 +890,26 @@ function Write-OnePixJobTrace([string]$stage) {
 }
 Write-OnePixJobTrace 'onepix-job-stage:script-started'
 [Console]::Error.WriteLine('${windowsJobReadyMarker}')
-$frame = [Console]::In.ReadLine()
-if ($null -eq $frame -or $frame.Length -lt 9) {
-  throw 'Incomplete onePix Windows Job Object input'
+function Read-OnePixExact([System.IO.Stream]$stream, [int]$count) {
+  $buffer = [byte[]]::new($count)
+  $offset = 0
+  while ($offset -lt $count) {
+    $read = $stream.Read($buffer, $offset, $count - $offset)
+    if ($read -le 0) {
+      throw 'Incomplete onePix Windows Job Object input'
+    }
+    $offset += $read
+  }
+  return $buffer
 }
-$envelopeLengthHex = $frame.Substring(0, 8)
+$inputStream = [Console]::OpenStandardInput()
+$ascii = [System.Text.Encoding]::ASCII
+$envelopeLengthHex = $ascii.GetString((Read-OnePixExact $inputStream 8)).Substring(0, 8)
 $envelopeLength = [Convert]::ToInt32($envelopeLengthHex, 16)
 if ($envelopeLength -le 0 -or $envelopeLength -gt 16777216) {
   throw 'Invalid onePix Windows Job Object envelope length'
 }
-if ($frame.Length -ne $envelopeLength + 8) {
-  throw 'Incomplete onePix Windows Job Object input'
-}
-$envelopeBase64 = $frame.Substring(8, $envelopeLength)
+$envelopeBase64 = $ascii.GetString((Read-OnePixExact $inputStream $envelopeLength))
 $envelopeBytes = [Convert]::FromBase64String($envelopeBase64)
 $utf8 = [System.Text.UTF8Encoding]::new($false, $true)
 $envelope = $utf8.GetString($envelopeBytes) | ConvertFrom-Json
@@ -866,6 +922,10 @@ $assemblyBytes = [Convert]::FromBase64String($assemblyBase64)
 Write-OnePixJobTrace 'onepix-job-stage:assembly-loaded'
 
 $payload = $envelope.payload
+$stdinLength = [long]$payload.stdinLength
+if ($stdinLength -lt 0 -or $stdinLength -gt ${maxBinaryInputBytes}) {
+  throw 'Invalid onePix Windows Job Object stdin length'
+}
 Write-OnePixJobTrace 'onepix-job-stage:payload-decoded'
 $environmentEntries = @(
   $payload.environment.PSObject.Properties |
@@ -1163,6 +1223,7 @@ const defaultMediaProcessSpawn: MediaProcessSpawn = (
   argv,
   options,
   preparation,
+  binaryInput,
 ) => {
   if (process.platform === "win32") {
     return spawnWindowsJobProcess(
@@ -1170,16 +1231,26 @@ const defaultMediaProcessSpawn: MediaProcessSpawn = (
       argv,
       options,
       preparation,
+      binaryInput,
     );
   }
-  return nodeSpawn(executable, argv, {
+  const child = nodeSpawn(executable, argv, {
     cwd: options.cwd,
     detached: options.detached,
     env: options.env,
     shell: options.shell,
-    stdio: ["ignore", "pipe", "pipe"],
+    stdio: [...options.stdio],
     windowsHide: options.windowsHide,
-  });
+  }) as SupervisedChild;
+  attachMediaInputCompletion(
+    child,
+    binaryInput === null
+      ? Promise.resolve(true)
+      : child.stdin === null
+        ? Promise.resolve(false)
+        : streamOwnedBinaryInput(child.stdin, binaryInput),
+  );
+  return child;
 };
 
 function spawnWindowsJobProcess(
@@ -1187,6 +1258,7 @@ function spawnWindowsJobProcess(
   argv: readonly string[],
   options: MediaProcessSpawnOptions,
   preparation: MediaProcessSpawnPreparation,
+  binaryInput: Uint8Array | null,
 ): SupervisedChild {
   const assembly = preparation.assembly;
   if (assembly === undefined) {
@@ -1231,84 +1303,86 @@ function spawnWindowsJobProcess(
     value: true,
     writable: false,
   });
-  child.stdin.on("error", () => {});
-  sendWindowsJobProcessInputAfterReady(
+  const inputCompletion = sendWindowsJobProcessInputAfterReady(
     child,
     createWindowsJobProcessInput(
       assembly,
       executable,
       argv,
       options,
+      binaryInput?.byteLength ?? 0,
     ),
+    binaryInput,
     traceWindowsJob
       ? (stage) => process.stderr.write(`${stage}\n`)
       : undefined,
   );
-  return child as unknown as SupervisedChild;
+  const supervisedChild = child as unknown as SupervisedChild;
+  attachMediaInputCompletion(supervisedChild, inputCompletion);
+  return supervisedChild;
 }
 
-export function sendWindowsJobProcessInputAfterReady(
-  child: {
-    readonly stderr: {
-      off(
-        event: "data",
-        listener: (chunk: Buffer | string) => void,
-      ): unknown;
-      on(
-        event: "data",
-        listener: (chunk: Buffer | string) => void,
-      ): unknown;
-    };
-    readonly stdin: {
-      write(
-        input: string,
-        encoding: "ascii",
-        callback: (error?: Error | null) => void,
-      ): boolean;
-    };
-  },
+export async function sendWindowsJobProcessInputAfterReady(
+  child: ChildProcessByStdio<Writable, Readable, Readable>,
   input: string,
+  binaryInput: Uint8Array | null,
   trace?: (stage: string) => void,
-): void {
+): Promise<boolean> {
+  if (!(await waitForWindowsJobReady(child))) {
+    child.stdin.destroy();
+    trace?.("onepix-job-input:failed");
+    return false;
+  }
+  trace?.("onepix-job-input:ready");
+  const control = Buffer.from(input, "ascii");
+  try {
+    const completed = await streamOwnedInput(
+      child.stdin,
+      control,
+      binaryInput,
+    );
+    trace?.(
+      completed
+        ? "onepix-job-input:completed"
+        : "onepix-job-input:failed",
+    );
+    return completed;
+  } finally {
+    control.fill(0);
+  }
+}
+
+function waitForWindowsJobReady(
+  child: ChildProcessByStdio<Writable, Readable, Readable>,
+): Promise<boolean> {
   let pending = "";
-  const onData = (chunk: Buffer | string): void => {
-    pending += typeof chunk === "string" ? chunk : chunk.toString("utf8");
-    if (!pending.includes(windowsJobReadyMarker)) {
-      pending = pending.slice(-(windowsJobReadyMarker.length - 1));
-      return;
-    }
-    child.stderr.off("data", onData);
-    trace?.("onepix-job-input:ready");
-    const chunks = [
-      input.slice(0, 3),
-      input.slice(3, 11),
-      input.slice(11),
-    ];
-    let nextChunk = 0;
-    const writeNextChunk = (): void => {
-      const chunkNumber = nextChunk + 1;
-      trace?.(`onepix-job-input:chunk-${chunkNumber}-dispatched`);
-      const accepted = child.stdin.write(chunks[nextChunk]!, "ascii", (error) => {
-        trace?.(
-          error === undefined || error === null
-            ? `onepix-job-input:chunk-${chunkNumber}-written`
-            : `onepix-job-input:chunk-${chunkNumber}-failed`,
-        );
-        nextChunk += 1;
-        if (
-          (error === undefined || error === null) &&
-          nextChunk < chunks.length
-        ) {
-          setTimeout(writeNextChunk, windowsJobInputChunkDelayMs);
-        }
-      });
-      if (!accepted) {
-        trace?.(`onepix-job-input:chunk-${chunkNumber}-backpressure`);
+  return new Promise<boolean>((resolveReady) => {
+    let settled = false;
+    const finish = (ready: boolean): void => {
+      if (settled) return;
+      settled = true;
+      child.stderr.off("data", onData);
+      child.off("close", onClose);
+      child.off("error", onError);
+      child.stdin.off("close", onInputClose);
+      resolveReady(ready);
+    };
+    const onClose = (): void => finish(false);
+    const onError = (): void => finish(false);
+    const onInputClose = (): void => finish(false);
+    const onData = (chunk: Buffer | string): void => {
+      pending += typeof chunk === "string" ? chunk : chunk.toString("utf8");
+      if (pending.includes(windowsJobReadyMarker)) {
+        finish(true);
+      } else {
+        pending = pending.slice(-(windowsJobReadyMarker.length - 1));
       }
     };
-    queueMicrotask(writeNextChunk);
-  };
-  child.stderr.on("data", onData);
+    child.stderr.on("data", onData);
+    child.once("close", onClose);
+    child.once("error", onError);
+    child.stdin.once("close", onInputClose);
+  });
 }
 
 export function createWindowsJobProcessInput(
@@ -1316,7 +1390,15 @@ export function createWindowsJobProcessInput(
   executable: string,
   argv: readonly string[],
   options: MediaProcessSpawnOptions,
+  stdinLength = 0,
 ): string {
+  if (
+    !Number.isSafeInteger(stdinLength) ||
+    stdinLength < 0 ||
+    stdinLength > maxBinaryInputBytes
+  ) {
+    throw new Error("Windows media launcher stdin length is invalid");
+  }
   const encodedEnvelope = Buffer.from(
     JSON.stringify({
       assembly: assembly.base64,
@@ -1325,6 +1407,7 @@ export function createWindowsJobProcessInput(
         cwd: options.cwd,
         environment: options.env,
         executable,
+        stdinLength,
       },
     }),
     "utf8",
@@ -1332,7 +1415,75 @@ export function createWindowsJobProcessInput(
   if (encodedEnvelope.length > maxWindowsJobProcessEnvelopeCharacters) {
     throw new Error("Windows media launcher input is too large");
   }
-  return `${encodedEnvelope.length.toString(16).padStart(8, "0")}${encodedEnvelope}\n`;
+  return `${encodedEnvelope.length.toString(16).padStart(8, "0")}${encodedEnvelope}`;
+}
+
+function attachMediaInputCompletion(
+  child: SupervisedChild,
+  completion: Promise<boolean>,
+): void {
+  Object.defineProperty(child, mediaProcessInputCompletion, {
+    configurable: false,
+    enumerable: false,
+    value: completion,
+    writable: false,
+  });
+}
+
+function mediaInputCompletionForChild(
+  child: SupervisedChild,
+  binaryInput: Uint8Array | null,
+): Promise<boolean> {
+  const attached = (
+    child as SupervisedChild & {
+      readonly [mediaProcessInputCompletion]?: Promise<boolean>;
+    }
+  )[mediaProcessInputCompletion];
+  if (attached !== undefined) return attached;
+  if (binaryInput === null) return Promise.resolve(true);
+  if (child.stdin === null) return Promise.resolve(false);
+  return streamOwnedBinaryInput(child.stdin, binaryInput);
+}
+
+function streamOwnedBinaryInput(
+  destination: Writable,
+  binaryInput: Uint8Array,
+): Promise<boolean> {
+  return streamOwnedInput(destination, null, binaryInput);
+}
+
+async function streamOwnedInput(
+  destination: Writable,
+  control: Uint8Array | null,
+  binaryInput: Uint8Array | null,
+): Promise<boolean> {
+  destination.on("error", () => {});
+  try {
+    await pipeline(
+      Readable.from(ownedInputChunks(control, binaryInput), {
+        objectMode: false,
+      }),
+      destination,
+    );
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+async function* ownedInputChunks(
+  control: Uint8Array | null,
+  binaryInput: Uint8Array | null,
+): AsyncGenerator<Uint8Array> {
+  for (const bytes of [control, binaryInput]) {
+    if (bytes === null) continue;
+    for (let offset = 0; offset < bytes.byteLength; offset += binaryInputChunkBytes) {
+      yield bytes.subarray(
+        offset,
+        Math.min(offset + binaryInputChunkBytes, bytes.byteLength),
+      );
+    }
+  }
 }
 
 function isWindowsJobProcess(child: ChildProcess): boolean {
@@ -1360,6 +1511,7 @@ export function stripWindowsJobReadyMarker(stderr: string): string {
 
 async function superviseChild(
   child: SupervisedChild,
+  inputCompletion: Promise<boolean>,
   request: OwnedMediaProcessRequest,
   candidates: ValidatedCandidates,
   workspaceRoot: string,
@@ -1387,11 +1539,21 @@ async function superviseChild(
     request.signal,
     request.timeoutMs,
   );
-  const first = await Promise.race([exit, interruption.promise]);
+  const inputFailure = inputCompletion.then<ProcessInputFailure | never>(
+    (completed) => completed
+      ? new Promise<never>(() => {})
+      : Object.freeze({ kind: "input-failure" }),
+  );
+  const first = await Promise.race([
+    exit,
+    interruption.promise,
+    inputFailure,
+  ]);
   interruption.dispose();
   acceptingOutput = false;
 
-  if (first.kind === "interruption") {
+  if (first.kind === "input-failure") {
+    child.stdin?.destroy();
     let terminationFailed = false;
     try {
       await terminateOwnedProcessTree(child);
@@ -1435,6 +1597,59 @@ async function superviseChild(
     if (!cleanupComplete) {
       return candidateCleanupFailure(request.correlationId);
     }
+    return diagnosticFailure(
+      request.correlationId,
+      "MEDIA_PROCESS_FAILED",
+      "Media process input failed",
+    );
+  }
+
+  if (first.kind === "interruption") {
+    child.stdin?.destroy();
+    let terminationFailed = false;
+    try {
+      await terminateOwnedProcessTree(child);
+    } catch {
+      terminationFailed = true;
+    }
+    if (
+      terminationFailed &&
+      !(await waitForExitSettlement(
+        exit,
+        failedTerminationSettlementMs,
+      ))
+    ) {
+      deferCandidateCleanup(
+        exit,
+        candidates,
+        workspaceRoot,
+        renameCandidateRoot,
+        persistRename,
+      );
+      return diagnosticFailure(
+        request.correlationId,
+        "MEDIA_PROCESS_FAILED",
+        "Media process termination failed",
+      );
+    }
+    await exit;
+    await inputCompletion;
+    const cleanupComplete = await cleanupCandidates(
+      candidates,
+      workspaceRoot,
+      renameCandidateRoot,
+      persistRename,
+    );
+    if (terminationFailed) {
+      return diagnosticFailure(
+        request.correlationId,
+        "MEDIA_PROCESS_FAILED",
+        "Media process termination failed",
+      );
+    }
+    if (!cleanupComplete) {
+      return candidateCleanupFailure(request.correlationId);
+    }
     return interruptionFailure(
       request.correlationId,
       first.reason,
@@ -1461,7 +1676,8 @@ async function superviseChild(
     ),
     stdout: stdout.toString(),
   };
-  if (!first.spawnError && first.exitCode === 0) {
+  const inputCompleted = await inputCompletion;
+  if (!first.spawnError && first.exitCode === 0 && inputCompleted) {
     return Object.freeze({
       exitCode: 0,
       ok: true,
@@ -1474,6 +1690,24 @@ async function superviseChild(
         request.logBudgetBytes,
       ),
     });
+  }
+
+  if (!first.spawnError && first.exitCode === 0) {
+    if (
+      !(await cleanupCandidates(
+        candidates,
+        workspaceRoot,
+        renameCandidateRoot,
+        persistRename,
+      ))
+    ) {
+      return candidateCleanupFailure(request.correlationId);
+    }
+    return diagnosticFailure(
+      request.correlationId,
+      "MEDIA_PROCESS_FAILED",
+      "Media process input failed",
+    );
   }
 
   if (
@@ -1523,20 +1757,97 @@ function ownRequest(request: MediaProcessRunRequest): OwnedMediaProcessRequest {
     "user text",
     maxUserTextItems,
   );
-  const owned = Object.freeze({
-    argv,
-    candidatePaths,
-    candidateRoot,
-    correlationId: request.correlationId,
-    cwd: request.cwd,
-    executable: request.executable,
-    logBudgetBytes: request.logBudgetBytes,
-    signal: request.signal,
-    timeoutMs: request.timeoutMs,
-    userText,
-  });
-  validateRequest(owned);
-  return owned;
+  const binaryInput = ownBinaryInput(request.binaryInput);
+  try {
+    const owned = Object.freeze({
+      argv,
+      binaryInput,
+      candidatePaths,
+      candidateRoot,
+      correlationId: request.correlationId,
+      cwd: request.cwd,
+      executable: request.executable,
+      logBudgetBytes: request.logBudgetBytes,
+      signal: request.signal,
+      timeoutMs: request.timeoutMs,
+      userText,
+    });
+    validateRequest(owned);
+    return owned;
+  } catch (error) {
+    if (binaryInput !== null) zeroBytes(binaryInput.bytes);
+    throw error;
+  }
+}
+
+function ownBinaryInput(
+  value: MediaProcessBinaryInput | undefined,
+): OwnedMediaProcessBinaryInput | null {
+  if (value === undefined) return null;
+  if (
+    typeof value !== "object" ||
+    value === null ||
+    isProxy(value) ||
+    Object.getPrototypeOf(value) !== Object.prototype
+  ) {
+    throw new Error("Media process binary input is invalid");
+  }
+  const descriptors = Object.getOwnPropertyDescriptors(value);
+  const keys = Reflect.ownKeys(descriptors);
+  const bytesDescriptor = descriptors.bytes;
+  const maxBytesDescriptor = descriptors.maxBytes;
+  if (
+    keys.length !== 2 ||
+    bytesDescriptor === undefined ||
+    maxBytesDescriptor === undefined ||
+    !("value" in bytesDescriptor) ||
+    !("value" in maxBytesDescriptor) ||
+    !bytesDescriptor.enumerable ||
+    !maxBytesDescriptor.enumerable
+  ) {
+    throw new Error("Media process binary input is invalid");
+  }
+  const bytes = bytesDescriptor.value as unknown;
+  const maxBytes = maxBytesDescriptor.value as unknown;
+  if (
+    typeof maxBytes !== "number" ||
+    !Number.isSafeInteger(maxBytes) ||
+    maxBytes <= 0 ||
+    maxBytes > maxBinaryInputBytes ||
+    isProxy(bytes) ||
+    !(bytes instanceof Uint8Array) ||
+    Object.getPrototypeOf(bytes) !== Uint8Array.prototype ||
+    typedArrayBuffer === undefined ||
+    typedArrayByteLength === undefined
+  ) {
+    throw new Error("Media process binary input is invalid");
+  }
+  const buffer = Reflect.apply(
+    typedArrayBuffer,
+    bytes,
+    [],
+  ) as ArrayBufferLike;
+  const byteLength = Reflect.apply(
+    typedArrayByteLength,
+    bytes,
+    [],
+  ) as unknown;
+  if (
+    (typeof SharedArrayBuffer === "function" &&
+      buffer instanceof SharedArrayBuffer) ||
+    typeof byteLength !== "number" ||
+    !Number.isSafeInteger(byteLength) ||
+    byteLength <= 0 ||
+    byteLength > maxBytes
+  ) {
+    throw new Error("Media process binary input is invalid");
+  }
+  const ownedBytes = new Uint8Array(bytes);
+  if (ownedBytes.byteLength !== byteLength) {
+    zeroBytes(ownedBytes);
+    throw new Error("Media process binary input is invalid");
+  }
+  return Object.freeze({ bytes: ownedBytes, maxBytes });
 }
 
 function ownMediaProcessSpawnPreparation(
@@ -1660,6 +1971,19 @@ function validateRequest(request: OwnedMediaProcessRequest): void {
   if (!(request.signal instanceof AbortSignal)) {
     throw new Error("Media process AbortSignal is invalid");
   }
+  if (request.binaryInput !== null) {
+    const pipeInputs = request.argv.filter((argument) => argument === "pipe:0");
+    if (
+      pipeInputs.length !== 1 ||
+      request.candidatePaths.some((path) => request.argv.includes(path))
+    ) {
+      throw new Error("Media process binary input must use only pipe:0");
+    }
+  }
+}
+
+function zeroBytes(bytes: Uint8Array): void {
+  Reflect.apply(uint8ArrayFill, bytes, [0]);
 }
 
 async function validateWorkspaceRoot(path: string): Promise<string> {

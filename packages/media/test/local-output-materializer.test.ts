@@ -2,6 +2,7 @@ import { createHash } from "node:crypto";
 import { existsSync } from "node:fs";
 import {
   access,
+  lstat,
   mkdtemp,
   open,
   readFile,
@@ -85,6 +86,7 @@ async function setup(options: {
   const utilityRoot = await mkdtemp(join(tmpdir(), "onepix-local-media-"));
   roots.push(utilityRoot);
   const puts: ArtifactPutRequest[] = [];
+  const binaryInputs: Uint8Array[] = [];
   const artifactStore: Pick<ArtifactStore, "put"> = {
     put: vi.fn(async (input: ArtifactPutRequest) => {
       const stored = { ...input, bytes: new Uint8Array(input.bytes) };
@@ -102,6 +104,9 @@ async function setup(options: {
   };
   const run = vi.fn(async (request: Parameters<MediaProcessRunner["run"]>[0]): Promise<MediaProcessResult> => {
     expect(puts).toEqual([]);
+    if (request.binaryInput !== undefined) {
+      binaryInputs.push(new Uint8Array(request.binaryInput.bytes));
+    }
     if (options.run !== undefined) return options.run(request);
     if (request.executable === "ffprobe") {
       return { exitCode: 0, ok: true, stderr: "", stdout: videoProbe(1) };
@@ -117,7 +122,7 @@ async function setup(options: {
       ? {}
       : { workspaceFactory: options.workspaceFactory }),
   });
-  return { artifactStore, materializer, puts, run, utilityRoot };
+  return { artifactStore, binaryInputs, materializer, puts, run, utilityRoot };
 }
 
 describe("VerifiedLocalMediaOutputMaterializer", () => {
@@ -144,6 +149,11 @@ describe("VerifiedLocalMediaOutputMaterializer", () => {
     expect(request?.candidatePaths).toEqual([
       join(request?.candidateRoot ?? "", "output.png"),
     ]);
+    expect(request?.argv).toEqual([
+      "-v", "error", "-i", "pipe:0", "-f", "null", "-",
+    ]);
+    expect(fixture.binaryInputs).toEqual([new Uint8Array(tinyPng)]);
+    expect(request?.binaryInput?.maxBytes).toBe(20 * 1024 * 1024);
     expect(await readdir(fixture.utilityRoot)).toEqual([]);
   });
 
@@ -225,7 +235,69 @@ describe("VerifiedLocalMediaOutputMaterializer", () => {
     expect(fixture.artifactStore.put).not.toHaveBeenCalled();
   });
 
-  it("rejects a candidate raced above its byte limit before any whole-file read", async () => {
+  it("binds swap-in and swap-back probe evidence to the persisted bytes", async () => {
+    const source = await readFile(new URL("../../../tests/fixtures/media/input.mp4", import.meta.url));
+    const replacement = Buffer.from(source);
+    replacement[replacement.byteLength - 1] = replacement[replacement.byteLength - 1]! ^ 0xff;
+    let observedInput: Buffer | undefined;
+    let observedPathBytes: Buffer | undefined;
+    let observedArgv: readonly string[] | undefined;
+    const fixture = await setup({
+      run: async (request) => {
+        if (request.executable !== "ffprobe") throw new Error("Expected ffprobe");
+        const candidatePath = request.candidatePaths?.[0];
+        if (candidatePath === undefined) throw new Error("Expected candidate path");
+        const originalPath = join(dirname(candidatePath), "original.mp4");
+        await rename(candidatePath, originalPath);
+        await writeFile(candidatePath, replacement);
+        try {
+          observedPathBytes = await readFile(candidatePath);
+          observedInput = request.binaryInput === undefined
+            ? undefined
+            : Buffer.from(request.binaryInput.bytes);
+          observedArgv = request.argv;
+          const boundToSource = observedInput?.equals(source) === true;
+          return {
+            exitCode: 0,
+            ok: true,
+            stderr: "",
+            stdout: boundToSource
+              ? videoProbe(2, 1_920, 1_080)
+              : videoProbe(9, 17, 19),
+          };
+        } finally {
+          await rm(candidatePath, { force: true });
+          await rename(originalPath, candidatePath);
+        }
+      },
+    });
+
+    const result = await fixture.materializer.materialize({
+      bytes: new Uint8Array(source),
+      output: {
+        id: "art_01j00000000000000000000000",
+        kind: "video",
+        schema_version: 1,
+        task_id: taskId,
+      },
+    }, {
+      correlationId: "correlation_01j00000000000000000000000",
+      signal: new AbortController().signal,
+    });
+
+    expect(observedPathBytes).toEqual(replacement);
+    expect(observedInput).toEqual(source);
+    expect(observedArgv?.at(-1)).toBe("pipe:0");
+    expect(result).toMatchObject({
+      durationSeconds: 2,
+      height: 1_080,
+      kind: "video",
+      width: 1_920,
+    });
+    expect(fixture.puts[0]?.bytes).toEqual(new Uint8Array(source));
+  });
+
+  it("rejects same-inode growth after reading at most expected size plus one", async () => {
     let candidatePath: string | undefined;
     const fixture = await setup({
       workspaceFactory: async (utilityRoot, ownedTaskId) => {
@@ -245,33 +317,42 @@ describe("VerifiedLocalMediaOutputMaterializer", () => {
     const prototypePath = join(fixture.utilityRoot, "file-handle-prototype");
     const prototypeHandle = await open(prototypePath, "w+");
     const fileHandlePrototype = Object.getPrototypeOf(prototypeHandle) as {
-      readFile(this: unknown, ...args: unknown[]): Promise<unknown>;
-      stat(this: unknown, ...args: unknown[]): Promise<unknown>;
+      read(this: unknown, ...args: unknown[]): Promise<unknown>;
     };
-    const originalReadFile = fileHandlePrototype.readFile;
-    const originalStat = fileHandlePrototype.stat;
-    let candidateStats = 0;
+    const originalRead = fileHandlePrototype.read;
+    const capturedBuffers: Uint8Array[] = [];
+    let bytesRead = 0;
+    let maxBufferBytes = 0;
+    let maxRequestedBytes = 0;
     let raced = false;
-    let wholeFileReads = 0;
+    let retainedInode = false;
     await prototypeHandle.close();
     await rm(prototypePath);
-    fileHandlePrototype.stat = async function (
+    fileHandlePrototype.read = async function (
       this: unknown,
       ...args: unknown[]
     ): Promise<unknown> {
-      const metadata = await Reflect.apply(originalStat, this, args);
-      if (candidatePath !== undefined) {
-        candidateStats += 1;
-        if (candidateStats === 2) {
-          await truncate(candidatePath, 20 * 1024 * 1024 + 1);
-          raced = true;
-        }
+      const target = args[0];
+      const requested = args[2];
+      if (target instanceof Uint8Array) {
+        capturedBuffers.push(target);
+        maxBufferBytes = Math.max(maxBufferBytes, target.byteLength);
       }
-      return metadata;
-    };
-    fileHandlePrototype.readFile = async function (): Promise<never> {
-      wholeFileReads += 1;
-      throw new Error("Whole-file read must not be reached");
+      if (typeof requested === "number") {
+        maxRequestedBytes = Math.max(maxRequestedBytes, requested);
+      }
+      const result = await Reflect.apply(originalRead, this, args) as {
+        readonly bytesRead: number;
+      };
+      bytesRead += result.bytesRead;
+      if (!raced && result.bytesRead > 0 && candidatePath !== undefined) {
+        const before = await lstat(candidatePath);
+        await truncate(candidatePath, tinyPng.byteLength + 4_096);
+        const after = await lstat(candidatePath);
+        retainedInode = before.dev === after.dev && before.ino === after.ino;
+        raced = true;
+      }
+      return result;
     };
 
     try {
@@ -288,11 +369,64 @@ describe("VerifiedLocalMediaOutputMaterializer", () => {
         signal: new AbortController().signal,
       })).rejects.toThrow("Direct media output materialization is invalid");
       expect(raced).toBe(true);
-      expect(wholeFileReads).toBe(0);
+      expect(retainedInode).toBe(true);
+      expect(bytesRead).toBeLessThanOrEqual(tinyPng.byteLength + 1);
+      expect(maxRequestedBytes).toBeLessThanOrEqual(tinyPng.byteLength + 1);
+      expect(maxBufferBytes).toBeLessThanOrEqual(tinyPng.byteLength + 1);
+      expect(maxBufferBytes).toBeLessThanOrEqual(20 * 1024 * 1024 + 1);
+      expect(capturedBuffers.length).toBeGreaterThan(0);
+      for (const buffer of capturedBuffers) {
+        expect([...buffer]).toEqual(new Array(buffer.byteLength).fill(0));
+      }
       expect(fixture.artifactStore.put).not.toHaveBeenCalled();
     } finally {
-      fileHandlePrototype.readFile = originalReadFile;
-      fileHandlePrototype.stat = originalStat;
+      fileHandlePrototype.read = originalRead;
+    }
+  });
+
+  it("assembles partial candidate reads through exact EOF and zeroes their storage", async () => {
+    const fixture = await setup();
+    const prototypePath = join(fixture.utilityRoot, "partial-read-prototype");
+    const prototypeHandle = await open(prototypePath, "w+");
+    const fileHandlePrototype = Object.getPrototypeOf(prototypeHandle) as {
+      read(this: unknown, ...args: unknown[]): Promise<unknown>;
+    };
+    const originalRead = fileHandlePrototype.read;
+    const capturedBuffers: Uint8Array[] = [];
+    let readCalls = 0;
+    await prototypeHandle.close();
+    await rm(prototypePath);
+    fileHandlePrototype.read = async function (
+      this: unknown,
+      ...args: unknown[]
+    ): Promise<unknown> {
+      const target = args[0];
+      if (target instanceof Uint8Array) capturedBuffers.push(target);
+      if (typeof args[2] === "number") args[2] = Math.min(args[2], 7);
+      readCalls += 1;
+      return Reflect.apply(originalRead, this, args);
+    };
+
+    try {
+      await expect(fixture.materializer.materialize({
+        bytes: new Uint8Array(tinyPng),
+        output: {
+          id: "art_01j00000000000000000000000",
+          kind: "image",
+          schema_version: 1,
+          task_id: taskId,
+        },
+      }, {
+        correlationId: "correlation_01j00000000000000000000000",
+        signal: new AbortController().signal,
+      })).resolves.toMatchObject({ height: 1, kind: "image", width: 1 });
+      expect(readCalls).toBeGreaterThan(2);
+      expect(capturedBuffers.length).toBeGreaterThan(0);
+      for (const buffer of capturedBuffers) {
+        expect([...buffer]).toEqual(new Array(buffer.byteLength).fill(0));
+      }
+    } finally {
+      fileHandlePrototype.read = originalRead;
     }
   });
 

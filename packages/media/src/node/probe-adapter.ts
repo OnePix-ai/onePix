@@ -1,5 +1,6 @@
 import type { NormalizedProbe } from "../contracts/probe.js";
 import type {
+  MediaProcessBinaryInput,
   MediaProcessResult,
   MediaProcessRunRequest,
 } from "./process-supervisor.js";
@@ -13,6 +14,7 @@ export interface MediaProcessRunner {
 }
 
 export interface ProbeContext {
+  readonly binaryInput?: MediaProcessBinaryInput;
   readonly candidatePath?: string;
   readonly candidateRoot?: string;
   readonly correlationId: string;
@@ -61,8 +63,11 @@ export class FfmpegProbeAdapter {
         "format=duration,format_name:stream=index,codec_type,codec_name,width,height,pix_fmt,r_frame_rate,sample_rate,channels,duration",
         "-of",
         "json",
-        path,
+        context.binaryInput === undefined ? path : "pipe:0",
       ],
+      ...(context.binaryInput === undefined
+        ? {}
+        : { binaryInput: context.binaryInput }),
       ...candidate,
       correlationId: context.correlationId,
       cwd: context.cwd,

@@ -3,6 +3,7 @@ import {
   type ChildProcessWithoutNullStreams,
 } from "node:child_process";
 import { createHash } from "node:crypto";
+import { EventEmitter } from "node:events";
 import {
   access,
   chmod,
@@ -18,7 +19,7 @@ import {
 } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
-import type { Writable } from "node:stream";
+import { PassThrough, Writable } from "node:stream";
 
 import { afterEach, beforeAll, describe, expect, it } from "vitest";
 
@@ -134,6 +135,110 @@ describe("MediaProcessSupervisor", () => {
       stdout: result.stdout,
     });
     expect(Object.isFrozen(result)).toBe(true);
+  });
+
+  it("snapshots and streams bounded opt-in binary input to the child", async () => {
+    const workspaceRoot = await makeWorkspace();
+    const cwd = join(workspaceRoot, "work");
+    await mkdir(cwd);
+    const supervisor = new MediaProcessSupervisor({
+      runtime: runtimeUsingNode(),
+      workspaceRoot,
+    });
+    const expected = Buffer.from([
+      0x00, 0x01, 0x0a, 0x0d, 0x7f, 0x80, 0xfe, 0xff,
+    ]);
+    const callerBytes = new Uint8Array(expected);
+
+    const operation = supervisor.run({
+      argv: [fixturePath, "stdin", "pipe:0"],
+      binaryInput: Object.freeze({
+        bytes: callerBytes,
+        maxBytes: expected.byteLength,
+      }),
+      correlationId,
+      cwd,
+      executable: "ffmpeg",
+      logBudgetBytes: 4_096,
+      signal: new AbortController().signal,
+      timeoutMs: 2_000,
+    });
+    callerBytes.fill(0x55);
+    const result = await operation;
+
+    expect(result.ok).toBe(true);
+    if (!result.ok) throw new Error("Expected successful stdin fixture");
+    expect(JSON.parse(result.stdout)).toEqual({
+      base64: expected.toString("base64"),
+      byteLength: expected.byteLength,
+    });
+    expect([...callerBytes]).toEqual(new Array(expected.byteLength).fill(0x55));
+  });
+
+  it("zeroes its private binary input snapshot after the child settles", async () => {
+    const workspaceRoot = await makeWorkspace();
+    const cwd = join(workspaceRoot, "work");
+    await mkdir(cwd);
+    let ownedInput: Uint8Array | null | undefined;
+    const spawnProbe: MediaProcessSpawn = (
+      executable,
+      argv,
+      options,
+      _preparation,
+      binaryInput,
+    ) => {
+      ownedInput = binaryInput;
+      return spawnChild(executable, [...argv], {
+        ...options,
+        stdio: [...options.stdio],
+      }) as ReturnType<MediaProcessSpawn>;
+    };
+    const supervisor = new MediaProcessSupervisor(
+      { runtime: runtimeUsingNode(), workspaceRoot },
+      { spawn: spawnProbe },
+    );
+    const callerBytes = new Uint8Array([1, 2, 3, 4, 5]);
+
+    const result = await supervisor.run({
+      ...validRequest(cwd),
+      argv: [fixturePath, "stdin", "pipe:0"],
+      binaryInput: { bytes: callerBytes, maxBytes: callerBytes.byteLength },
+    });
+
+    expect(result.ok).toBe(true);
+    expect(ownedInput).toBeInstanceOf(Uint8Array);
+    expect(ownedInput === undefined || ownedInput === null ? [] : [...ownedInput])
+      .toEqual(new Array(callerBytes.byteLength).fill(0));
+    expect([...callerBytes]).toEqual([1, 2, 3, 4, 5]);
+  });
+
+  it("rejects unbounded or path-consuming binary input combinations before spawn", async () => {
+    const workspaceRoot = await makeWorkspace();
+    const cwd = join(workspaceRoot, "work");
+    await mkdir(cwd);
+    let spawnCalls = 0;
+    const supervisor = new MediaProcessSupervisor(
+      { runtime: runtimeUsingNode(), workspaceRoot },
+      {
+        spawn: () => {
+          spawnCalls += 1;
+          throw new Error("must not spawn");
+        },
+      },
+    );
+    const bytes = new Uint8Array([1, 2, 3]);
+
+    await expect(supervisor.run({
+      ...validRequest(cwd),
+      argv: [fixturePath, "stdin", "pipe:0"],
+      binaryInput: { bytes, maxBytes: 2 },
+    })).rejects.toThrow(/binary input/iu);
+    await expect(supervisor.run({
+      ...validRequest(cwd),
+      argv: [fixturePath, "stdin", join(cwd, "mutable.mp4")],
+      binaryInput: { bytes, maxBytes: 3 },
+    })).rejects.toThrow(/binary input|pipe:0/iu);
+    expect(spawnCalls).toBe(0);
   });
 
   it("passes an exact frozen spawn request with fixed descriptors and selector-owned executable", async () => {
@@ -1162,21 +1267,21 @@ describe("MediaProcessSupervisor", () => {
     expect(typeDefinition).toContain("ResumeThread");
 
     expect(processScript).toContain("[System.Reflection.Assembly]::Load");
-    expect(processScript.match(/\[Console\]::In\.ReadLine\(\)/gu)).toHaveLength(1);
+    expect(processScript).not.toContain("[Console]::In");
+    expect(processScript).toContain("[Console]::OpenStandardInput()");
+    expect(processScript).toContain("Read-OnePixExact");
     expect(processScript.indexOf("onepix-job-ready")).toBeGreaterThanOrEqual(0);
     expect(processScript.indexOf("onepix-job-stage:script-started")).toBeLessThan(
       processScript.indexOf("onepix-job-ready"),
     );
     expect(processScript.indexOf("onepix-job-ready")).toBeLessThan(
-      processScript.indexOf("[Console]::In.ReadLine()"),
+      processScript.indexOf("[Console]::OpenStandardInput()"),
     );
     expect(processScript).not.toContain("ReadToEnd");
     expect(processScript).not.toContain("Add-Type");
     expect(processScript).not.toContain("ONEPIX_WINDOWS_JOB_ASSEMBLY");
     expect(processScript).not.toContain("CreateJobObject");
-    expect(processScript).not.toContain("OpenStandardInput");
     expect(processScript).toContain("Substring(0, 8)");
-    expect(processScript).toContain("$frame.Length -ne $envelopeLength + 8");
     expect(processScript).toContain("[Convert]::FromBase64String");
     expect(processScript).toContain("UTF8Encoding");
     expect(processScript).toContain("$envelope.assembly");
@@ -1220,11 +1325,12 @@ describe("MediaProcessSupervisor", () => {
       "C:\\工具\\ffmpeg.exe",
       Object.freeze(["-i", "输入.mp4"]),
       options,
+      5,
     );
 
     expect(input).toEqual(expect.any(String));
-    expect(input.endsWith("\n")).toBe(true);
-    const frame = input.slice(0, -1);
+    expect(input.endsWith("\n")).toBe(false);
+    const frame = input;
     expect(frame).not.toContain("\n");
     const encodedLength = Number.parseInt(frame.slice(0, 8), 16);
     const encodedEnvelope = frame.slice(8);
@@ -1238,6 +1344,7 @@ describe("MediaProcessSupervisor", () => {
         cwd: "C:\\工作目录",
         environment: { ONEPIX_VALUE: "一素" },
         executable: "C:\\工具\\ffmpeg.exe",
+        stdinLength: 5,
       },
     });
   });
@@ -1262,77 +1369,69 @@ describe("MediaProcessSupervisor", () => {
     });
   });
 
-  it("waits for Windows launcher readiness and flushes a chunked stdin frame without EOF", async () => {
+  it("waits for Windows readiness then streams one framed binary payload and EOF", async () => {
     const sendInput = (
       processSupervisorModule as unknown as {
         sendWindowsJobProcessInputAfterReady?: (
           child: unknown,
           input: string,
+          binaryInput: Uint8Array,
           trace?: (stage: string) => void,
-        ) => void;
+        ) => Promise<boolean>;
       }
     ).sendWindowsJobProcessInputAfterReady;
-    const writes: Array<{ encoding: string; input: string }> = [];
     const stages: string[] = [];
-    let ends = 0;
-    let onData: ((chunk: Buffer) => void) | undefined;
-    const child = {
-      stderr: {
-        off(event: string, listener: (chunk: Buffer) => void) {
-          expect(event).toBe("data");
-          expect(listener).toBe(onData);
-          onData = undefined;
-          return this;
-        },
-        on(event: string, listener: (chunk: Buffer) => void) {
-          expect(event).toBe("data");
-          onData = listener;
-          return this;
-        },
-      },
-      stdin: {
-        end() {
-          ends += 1;
-        },
-        write(
-          input: string,
-          encoding: string,
-          callback: (error?: Error | null) => void,
-        ) {
-          writes.push({ encoding, input });
-          callback();
-          return true;
-        },
-      },
-    };
+    const stderr = new EventEmitter();
+    const stdin = new PassThrough({ highWaterMark: 4 });
+    const observed: Buffer[] = [];
+    stdin.on("data", (chunk: Buffer) => observed.push(Buffer.from(chunk)));
+    const child = Object.assign(new EventEmitter(), { stderr, stdin });
 
     expect(sendInput).toBeTypeOf("function");
-    const input = "00000004dGVzdA==\n";
-    sendInput?.(child, input, (stage) => stages.push(stage));
-    expect(writes).toEqual([]);
+    const input = "00000008dGVzdA==";
+    const binary = new Uint8Array([0x00, 0xff, 0x0a, 0x41, 0x42]);
+    const sent = sendInput?.(child, input, binary, (stage) => stages.push(stage));
+    expect(observed).toEqual([]);
 
-    onData?.(Buffer.from("onepix-job-"));
-    expect(writes).toEqual([]);
-    onData?.(Buffer.from("ready\r\n"));
-    expect(writes).toEqual([]);
-    await delay(75);
-    expect(writes).toEqual([
-      { encoding: "ascii", input: input.slice(0, 3) },
-      { encoding: "ascii", input: input.slice(3, 11) },
-      { encoding: "ascii", input: input.slice(11) },
-    ]);
-    expect(ends).toBe(0);
-    expect(onData).toBeUndefined();
-    expect(stages).toEqual([
-      "onepix-job-input:ready",
-      "onepix-job-input:chunk-1-dispatched",
-      "onepix-job-input:chunk-1-written",
-      "onepix-job-input:chunk-2-dispatched",
-      "onepix-job-input:chunk-2-written",
-      "onepix-job-input:chunk-3-dispatched",
-      "onepix-job-input:chunk-3-written",
-    ]);
+    stderr.emit("data", Buffer.from("onepix-job-"));
+    expect(observed).toEqual([]);
+    stderr.emit("data", Buffer.from("ready\r\n"));
+    await expect(sent).resolves.toBe(true);
+    expect(Buffer.concat(observed)).toEqual(
+      Buffer.concat([Buffer.from(input, "ascii"), Buffer.from(binary)]),
+    );
+    expect(stdin.writableEnded).toBe(true);
+    expect(stages).toContain("onepix-job-input:ready");
+    expect(stages).toContain("onepix-job-input:completed");
   }, 1_000);
+
+  it("consumes a framed Windows stdin write error", async () => {
+    const sendInput = (
+      processSupervisorModule as unknown as {
+        sendWindowsJobProcessInputAfterReady?: (
+          child: unknown,
+          input: string,
+          binaryInput: Uint8Array,
+        ) => Promise<boolean>;
+      }
+    ).sendWindowsJobProcessInputAfterReady;
+    const stderr = new EventEmitter();
+    const stdin = new Writable({
+      write(_chunk, _encoding, callback) {
+        callback(new Error("private injected write failure"));
+      },
+    });
+    const child = Object.assign(new EventEmitter(), { stderr, stdin });
+
+    const sent = sendInput?.(
+      child,
+      "00000008dGVzdA==",
+      new Uint8Array([1, 2, 3]),
+    );
+    stderr.emit("data", Buffer.from("onepix-job-ready\n"));
+
+    await expect(sent).resolves.toBe(false);
+  });
 
   it("removes only the internal Windows launcher readiness line", () => {
     const stripReady = (

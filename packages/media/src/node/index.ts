@@ -35,6 +35,7 @@ export {
   prepareWindowsJobLauncher,
   terminateProcessTree,
   type MediaProcessExecutable,
+  type MediaProcessBinaryInput,
   type MediaProcessFailure,
   type MediaProcessPersistCandidateRoot,
   type MediaProcessPersistQuarantineRename,

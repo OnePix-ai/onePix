@@ -12,6 +12,18 @@ switch (mode) {
     }));
     break;
   }
+  case "stdin": {
+    const chunks = [];
+    for await (const chunk of process.stdin) {
+      chunks.push(Buffer.from(chunk));
+    }
+    const bytes = Buffer.concat(chunks);
+    process.stdout.write(JSON.stringify({
+      base64: bytes.toString("base64"),
+      byteLength: bytes.byteLength,
+    }));
+    break;
+  }
   case "fail": {
     process.stdout.write(values[0] ?? "");
     process.stderr.write(values[1] ?? "");
