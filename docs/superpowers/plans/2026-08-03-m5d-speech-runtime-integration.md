@@ -603,7 +603,7 @@ export function createEdgeSpeechRegistration(
 ): ProviderAdapterRegistration;
 ```
 
-- [ ] **Step 1: Write failing registration matrix tests**
+- [x] **Step 1: Write failing registration matrix tests**
 
 Assert the exact descriptor, model catalog, remote-safe probe, `createSpeech`,
 retry values from profile limits, result adapter identity, and disposal.
@@ -611,7 +611,7 @@ Reject every drift dimension: provider ID, adapter version, endpoint kind or
 origin, credential, result origin, unverified model, wrong capability,
 duplicate model, output modality, and parameter schema.
 
-- [ ] **Step 2: Run tests and confirm RED**
+- [x] **Step 2: Run tests and confirm RED**
 
 ```bash
 pnpm vitest run packages/provider-adapters/test/edge-speech-registration.test.ts packages/provider-adapters/test/registry.test.ts
@@ -619,7 +619,7 @@ pnpm vitest run packages/provider-adapters/test/edge-speech-registration.test.ts
 
 Expected: FAIL because `createEdgeSpeechRegistration` is missing.
 
-- [ ] **Step 3: Implement pinned registration and Provider wrapper**
+- [x] **Step 3: Implement pinned registration and Provider wrapper**
 
 Build `EdgeSpeechAdapter` only from captured own dependencies. Use profile
 limits exactly:
@@ -636,7 +636,7 @@ Wrap it in `ProviderSpeechAdapter` so operation failures cross the Registry
 boundary only as safe Provider errors. The registration owns no credential and
 performs no I/O during construction.
 
-- [ ] **Step 4: Run focused tests and typecheck**
+- [x] **Step 4: Run focused tests and typecheck**
 
 ```bash
 pnpm vitest run packages/provider-adapters/test/edge-speech-registration.test.ts packages/provider-adapters/test/registry.test.ts packages/model-ports/test/speech.test.ts
@@ -645,7 +645,7 @@ pnpm typecheck
 
 Expected: PASS.
 
-- [ ] **Step 5: Commit Edge registration**
+- [x] **Step 5: Commit Edge registration**
 
 ```bash
 git add packages/provider-adapters/src/speech/edge-registration.ts packages/provider-adapters/src/speech/index.ts packages/provider-adapters/test/edge-speech-registration.test.ts packages/provider-adapters/test/registry.test.ts
