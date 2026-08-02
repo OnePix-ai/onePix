@@ -46,6 +46,7 @@ import {
   type CurrentFrameResolver,
   type TrustedSenderSnapshot,
 } from "./sender-policy.js";
+import type { ProviderCredentialInput } from "./provider-credential-service.js";
 import {
   sanitizeProviderProfileForRenderer,
   sanitizeSettingsForRenderer,
@@ -121,7 +122,7 @@ export interface IpcHandlerDependencies {
     set(
       profileId: ProviderProfileId,
       providerId: string,
-      secret: string,
+      credential: ProviderCredentialInput,
     ): Promise<CredentialRef>;
   };
   providerSettings: {
@@ -130,7 +131,7 @@ export interface IpcHandlerDependencies {
   };
   providerUtility: Pick<
     ProviderUtilityClient,
-    "listWorkflowCatalog" | "testConnection"
+    "listConnectionCapabilities" | "listWorkflowCatalog" | "testConnection"
   >;
   resourceImport: {
     remove(taskId: string): Promise<void>;
@@ -518,10 +519,14 @@ class HandlerRegistration implements Registration {
             typeof ipcChannels.providerCredentialSet
           >;
           const current = this.#findProviderProfile(providerRequest.profile_id);
+          const credential = credentialForProfile(
+            current,
+            providerRequest.credential,
+          );
           const credentialRef = await this.#dependencies.providerCredentials.set(
             current.profile_id,
             current.provider_id,
-            providerRequest.secret,
+            credential,
           );
           this.#requireLiveEntry(entry);
           const latest = this.#findProviderProfile(providerRequest.profile_id);
@@ -534,9 +539,13 @@ class HandlerRegistration implements Registration {
         });
       case ipcChannels.providerList:
         this.#requireActive();
+        const connectionModes = await this.#connectionModes();
         return {
           profiles: this.#dependencies.providerSettings.list().map(
-            sanitizeProviderProfileForRenderer,
+            (profile) => sanitizeProviderProfileForRenderer(
+              profile,
+              connectionModes.get(profile.profile_id),
+            ),
           ),
         };
       case ipcChannels.providerTest:
@@ -557,7 +566,14 @@ class HandlerRegistration implements Registration {
             internalDraft,
           );
           this.#requireLiveEntry(entry);
-          return { profile: sanitizeProviderProfileForRenderer(profile) };
+          const modes = await this.#connectionModes();
+          this.#requireLiveEntry(entry);
+          return {
+            profile: sanitizeProviderProfileForRenderer(
+              profile,
+              modes.get(profile.profile_id),
+            ),
+          };
         });
       case ipcChannels.providerWorkflowRefresh:
         return this.#serializeProviderWrite(async () => {
@@ -814,6 +830,31 @@ class HandlerRegistration implements Registration {
     return current.credential_ref === undefined
       ? identifiedDraft
       : { ...identifiedDraft, credential_ref: current.credential_ref };
+  }
+
+  async #connectionModes(): Promise<ReadonlyMap<ProviderProfileId, "local-validation" | "remote-safe">> {
+    try {
+      const capabilities = await this.#dependencies.providerUtility
+        .listConnectionCapabilities();
+      const counts = new Map<ProviderProfileId, number>();
+      const modes = new Map<
+        ProviderProfileId,
+        "local-validation" | "remote-safe"
+      >();
+      for (const capability of capabilities) {
+        counts.set(
+          capability.profile_id,
+          (counts.get(capability.profile_id) ?? 0) + 1,
+        );
+        modes.set(capability.profile_id, capability.mode);
+      }
+      for (const [profileId, count] of counts) {
+        if (count !== 1) modes.delete(profileId);
+      }
+      return modes;
+    } catch {
+      return new Map();
+    }
   }
 
   async #testProviderConnection(
@@ -1596,6 +1637,27 @@ class HandlerRegistration implements Registration {
       this.#deferredCleanup.add(disposer);
     }
   }
+}
+
+function credentialForProfile(
+  profile: SafeProviderProfile,
+  credential: IpcRequest<
+    typeof ipcChannels.providerCredentialSet
+  >["credential"],
+): ProviderCredentialInput {
+  if (
+    profile.credential_kind === "bearer" &&
+    credential.kind === "bearer"
+  ) {
+    return credential.secret;
+  }
+  if (
+    profile.credential_kind === "kling-access-secret" &&
+    credential.kind === "kling-access-secret"
+  ) {
+    return credential;
+  }
+  throw new IpcFailure("M1_IPC_INVALID_REQUEST", "Invalid request");
 }
 
 function terminalKind(

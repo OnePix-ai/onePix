@@ -53,6 +53,7 @@ const PREVIEW_REF = {
 const PROVIDER_PROFILE_ID = "provider_profile_01j00000000000000000000000" as const;
 const PROVIDER_PROFILE = {
   adapter: { id: "openai-compatible", version: "1.0.0" },
+  connection_mode: "local-validation" as const,
   credential_kind: "bearer" as const,
   credential_configured: true,
   display_name: "OpenAI-compatible Text",
@@ -83,7 +84,11 @@ const PROVIDER_PROFILE = {
   provider_id: "openai-compatible",
   result_origins: ["https://api.openai.com"],
 };
-const PROVIDER_DRAFT = (({ credential_configured: _, ...draft }) => draft)(
+const PROVIDER_DRAFT = (({
+  connection_mode: _connectionMode,
+  credential_configured: _credentialConfigured,
+  ...draft
+}) => draft)(
   PROVIDER_PROFILE,
 );
 const PROVIDER_DESCRIPTOR = {
@@ -196,7 +201,11 @@ function responseFor(channel: IpcChannel, request: unknown): unknown {
     case ipcChannels.providerTest:
       return {
         ok: true,
-        value: { model_id: "gpt-4.1-mini", provider_id: "openai-compatible" },
+        value: {
+          mode: "local-validation",
+          model_id: "gpt-4.1-mini",
+          provider_id: "openai-compatible",
+        },
       };
     case ipcChannels.providerUpsert:
       return { ok: true, value: { profile: PROVIDER_PROFILE } };
@@ -345,7 +354,10 @@ describe("createOnePixApi", () => {
     const port = new FakeIpcRendererPort();
     const api = createOnePixApi(port);
 
-    await expect(api.providers.setCredential(PROVIDER_PROFILE_ID, "provider-secret"))
+    await expect(api.providers.setCredential(PROVIDER_PROFILE_ID, {
+      kind: "bearer",
+      secret: "provider-secret",
+    }))
       .resolves.toEqual({ credential_configured: true });
     expect(JSON.stringify(port.invocations.at(-1))).toContain("provider-secret");
     expect(JSON.stringify(await api.providers.list())).not.toContain("provider-secret");
@@ -370,9 +382,13 @@ describe("createOnePixApi", () => {
     await expect(api.health.get()).resolves.toEqual({});
     await expect(api.providers.catalog()).resolves.toEqual([PROVIDER_DESCRIPTOR]);
     await expect(api.providers.list()).resolves.toEqual([PROVIDER_PROFILE]);
-    await expect(api.providers.setCredential(PROVIDER_PROFILE_ID, "provider-secret"))
+    await expect(api.providers.setCredential(PROVIDER_PROFILE_ID, {
+      kind: "bearer",
+      secret: "provider-secret",
+    }))
       .resolves.toEqual({ credential_configured: true });
     await expect(api.providers.test(PROVIDER_PROFILE_ID)).resolves.toEqual({
+      mode: "local-validation",
       model_id: "gpt-4.1-mini",
       provider_id: "openai-compatible",
     });
@@ -404,7 +420,10 @@ describe("createOnePixApi", () => {
       { channel: ipcChannels.providerList, request: {} },
       {
         channel: ipcChannels.providerCredentialSet,
-        request: { profile_id: PROVIDER_PROFILE_ID, secret: "provider-secret" },
+        request: {
+          credential: { kind: "bearer", secret: "provider-secret" },
+          profile_id: PROVIDER_PROFILE_ID,
+        },
       },
       {
         channel: ipcChannels.providerTest,

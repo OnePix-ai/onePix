@@ -160,6 +160,7 @@ function refineRendererProviderProfile(
 
 export const rendererProviderProfileSchema = z.object({
   ...providerProfileFields,
+  connection_mode: z.enum(["local-validation", "remote-safe"]).optional(),
   credential_configured: z.boolean(),
   profile_id: providerProfileIdSchema,
 }).strict().superRefine((profile, context) => {
@@ -201,10 +202,22 @@ const providerProfileValueSchema = z.object({
 const providerProfileIdRequestSchema = z.object({
   profile_id: providerProfileIdSchema,
 }).strict();
+const providerCredentialInputSchema = z.discriminatedUnion("kind", [
+  z.object({
+    kind: z.literal("bearer"),
+    secret: z.string().min(1).max(65_536),
+  }).strict(),
+  z.object({
+    access_key: z.string().min(1).max(256).regex(/^[A-Za-z0-9._~+/=-]+$/u),
+    kind: z.literal("kling-access-secret"),
+    secret_key: z.string().min(1).max(512).regex(/^[A-Za-z0-9._~+/=-]+$/u),
+  }).strict(),
+]);
 const providerCredentialSetRequestSchema = providerProfileIdRequestSchema.extend({
-  secret: z.string().min(1).max(65_536),
+  credential: providerCredentialInputSchema,
 }).strict();
 const providerConnectionTestValueSchema = z.object({
+  mode: z.enum(["local-validation", "remote-safe"]),
   model_id: z.string().min(1).max(128),
   provider_id: safeProviderProfileSchema.shape.provider_id,
 }).strict();
@@ -496,6 +509,9 @@ export type RendererProviderProfile = z.infer<
 >;
 export type RendererProviderProfileDraft = z.infer<
   typeof rendererProviderProfileDraftSchema
+>;
+export type ProviderCredentialInput = z.infer<
+  typeof providerCredentialInputSchema
 >;
 export type WorkflowAvailabilitySummary = z.infer<
   typeof workflowAvailabilitySummarySchema

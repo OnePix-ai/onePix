@@ -47,6 +47,7 @@ interface EditableProvider {
   origin: string;
   progress: "http" | "websocket";
   proxyOrigin: string;
+  resultOrigins: string;
   supportsJson: boolean;
   timeoutMs: string;
 }
@@ -57,6 +58,9 @@ interface RowStatus {
 }
 
 type RowAction = "refresh" | "save" | "test";
+type ProviderCredentialInput = Parameters<
+  Api["providers"]["setCredential"]
+>[1];
 
 interface ProviderOperation {
   readonly action: RowAction;
@@ -78,6 +82,20 @@ function isComfyUi(profile: RendererProviderProfile): boolean {
     "comfyui@1.0.0" && profile.endpoint.kind === "comfyui-local";
 }
 
+function isKling(profile: RendererProviderProfile): boolean {
+  return profile.credential_kind === "kling-access-secret";
+}
+
+function isDirectProvider(profile: RendererProviderProfile): boolean {
+  return !isOpenAi(profile) && profile.models.some((model) =>
+    !model.capabilities.includes("workflow")
+  );
+}
+
+function isRemoteSafe(profile: RendererProviderProfile): boolean {
+  return profile.connection_mode === "remote-safe";
+}
+
 function editableProvider(profile: RendererProviderProfile): EditableProvider {
   const model = profile.models[0]!;
   return {
@@ -90,6 +108,7 @@ function editableProvider(profile: RendererProviderProfile): EditableProvider {
     proxyOrigin: profile.endpoint.kind === "https"
       ? profile.endpoint.proxy?.origin ?? ""
       : "",
+    resultOrigins: profile.result_origins.join("\n"),
     supportsJson: model.output_modalities.includes("json"),
     timeoutMs: String(profile.limits.total_timeout_ms),
   };
@@ -118,20 +137,23 @@ function positiveInteger(value: string): number | undefined {
   return Number.isSafeInteger(parsed) && parsed > 0 ? parsed : undefined;
 }
 
-function resultOriginsForDraft(
-  profile: RendererProviderProfile,
-  editedOrigin: string,
-): string[] {
-  if (profile.endpoint.kind === "comfyui-local") return [];
-  const endpointCoupled = profile.result_origins.length === 1 &&
-    profile.result_origins[0] === profile.endpoint.origin;
-  return endpointCoupled ? [editedOrigin] : [...profile.result_origins];
+function parsedResultOrigins(value: string): string[] | undefined {
+  const origins = value
+    .split(/\r?\n/u)
+    .map((origin) => origin.trim())
+    .filter((origin) => origin.length > 0);
+  const unique = [...new Set(origins)];
+  if (unique.length > 8 || unique.some((origin) => !exactHttpsOrigin(origin))) {
+    return undefined;
+  }
+  return unique.sort();
 }
 
 function validationError(
   profile: RendererProviderProfile,
   editable: EditableProvider,
   credentialConfigured: boolean,
+  accessKey: string,
   secret: string,
 ): string | undefined {
   if (isComfyUi(profile)) {
@@ -160,7 +182,25 @@ function validationError(
   ) {
     return "Enter an exact HTTPS proxy origin.";
   }
-  if (!isComfyUi(profile) && !credentialConfigured && secret.length === 0) {
+  if (
+    !isComfyUi(profile) &&
+    parsedResultOrigins(editable.resultOrigins) === undefined
+  ) {
+    return "Enter up to 8 exact HTTPS result origins.";
+  }
+  if (
+    isKling(profile) &&
+    ((accessKey.length === 0) !== (secret.length === 0) ||
+      (!credentialConfigured && (accessKey.length === 0 || secret.length === 0)))
+  ) {
+    return "Enter both Kling access and secret keys.";
+  }
+  if (
+    !isComfyUi(profile) &&
+    !isKling(profile) &&
+    !credentialConfigured &&
+    secret.length === 0
+  ) {
     return "Enter an API key.";
   }
   return undefined;
@@ -214,7 +254,9 @@ function providerDraft(
         },
     profile_id: profile.profile_id,
     provider_id: profile.provider_id,
-    result_origins: resultOriginsForDraft(profile, editable.origin),
+    result_origins: isComfyUi(profile)
+      ? []
+      : parsedResultOrigins(editable.resultOrigins)!,
   };
 }
 
@@ -223,15 +265,38 @@ function availabilityText(summary: WorkflowAvailability): string {
     `${summary.unsupported_output} unsupported`;
 }
 
-function pendingActionMessage(action: RowAction): string {
+function pendingActionMessage(
+  action: RowAction,
+  profile: RendererProviderProfile,
+): string {
   switch (action) {
     case "refresh":
       return "Refreshing workflows";
     case "save":
       return "Saving provider";
     case "test":
-      return "Testing connection";
+      return isRemoteSafe(profile)
+        ? "Testing connection"
+        : "Validating configuration";
   }
+}
+
+function credentialForSave(
+  profile: RendererProviderProfile,
+  accessKey: string,
+  secret: string,
+): ProviderCredentialInput | undefined {
+  if (isComfyUi(profile)) return undefined;
+  if (isKling(profile)) {
+    return accessKey.length === 0 || secret.length === 0
+      ? undefined
+      : {
+          access_key: accessKey,
+          kind: "kling-access-secret",
+          secret_key: secret,
+        };
+  }
+  return secret.length === 0 ? undefined : { kind: "bearer", secret };
 }
 
 function ProviderEditor({
@@ -251,12 +316,13 @@ function ProviderEditor({
   );
   const [editable, setEditable] = useState(() => editableProvider(profile));
   const [enabled, setEnabled] = useState(profile.enabled);
+  const [accessKey, setAccessKey] = useState("");
   const [secret, setSecret] = useState("");
   const [status, setStatus] = useState<RowStatus | undefined>();
   const editableRef = useRef(editable);
   const mounted = useRef(false);
   const ownedOperationTokens = useRef(new Set<number>());
-  const secretEditRevision = useRef(0);
+  const credentialEditRevision = useRef(0);
 
   useEffect(() => {
     mounted.current = true;
@@ -302,12 +368,14 @@ function ProviderEditor({
   const saveProvider = async (): Promise<void> => {
     if (operation !== undefined) return;
     const capturedEditable = editableRef.current;
+    const capturedAccessKey = accessKey;
     const capturedSecret = secret;
-    const capturedSecretRevision = secretEditRevision.current;
+    const capturedCredentialRevision = credentialEditRevision.current;
     const error = validationError(
       profile,
       capturedEditable,
       credentialConfigured,
+      capturedAccessKey,
       capturedSecret,
     );
     if (error !== undefined) {
@@ -328,11 +396,17 @@ function ProviderEditor({
     const token = startAction("save", "Saving provider");
     if (token === undefined) return;
     try {
-      if (!isComfyUi(profile) && capturedSecret.length > 0) {
-        await api.providers.setCredential(profile.profile_id, capturedSecret);
+      const credential = credentialForSave(
+        profile,
+        capturedAccessKey,
+        capturedSecret,
+      );
+      if (credential !== undefined) {
+        await api.providers.setCredential(profile.profile_id, credential);
         if (mounted.current && isOperationCurrent(profile.profile_id, token)) {
           setCredentialConfigured(true);
-          if (secretEditRevision.current === capturedSecretRevision) {
+          if (credentialEditRevision.current === capturedCredentialRevision) {
+            setAccessKey("");
             setSecret("");
           }
         }
@@ -365,16 +439,29 @@ function ProviderEditor({
     ) {
       return;
     }
-    const token = startAction("test", "Testing connection");
+    const token = startAction(
+      "test",
+      isRemoteSafe(profile) ? "Testing connection" : "Validating configuration",
+    );
     if (token === undefined) return;
     try {
-      await api.providers.test(profile.profile_id);
+      const result = await api.providers.test(profile.profile_id);
       if (mounted.current && isOperationCurrent(profile.profile_id, token)) {
-        setStatus({ kind: "success", message: "Connection successful" });
+        setStatus({
+          kind: "success",
+          message: result.mode === "remote-safe"
+            ? "Connection successful"
+            : "Configuration valid",
+        });
       }
     } catch {
       if (mounted.current && isOperationCurrent(profile.profile_id, token)) {
-        setStatus({ kind: "error", message: "Connection test failed." });
+        setStatus({
+          kind: "error",
+          message: isRemoteSafe(profile)
+            ? "Connection test failed."
+            : "Configuration validation failed.",
+        });
       }
     } finally {
       finishAction(token);
@@ -411,7 +498,10 @@ function ProviderEditor({
   const busy = operation !== undefined;
   const visibleStatus = status ?? (operation === undefined
     ? undefined
-    : { kind: "pending", message: pendingActionMessage(operation.action) } as const);
+    : {
+        kind: "pending",
+        message: pendingActionMessage(operation.action, profile),
+      } as const);
   const statusRole = visibleStatus?.kind === "error" ? "alert" : "status";
 
   return (
@@ -495,6 +585,16 @@ function ProviderEditor({
             </label>
           </>
         ) : null}
+        {isDirectProvider(profile) ? (
+          <div className="provider-models" data-provider-models>
+            <span className="provider-models__label">Models</span>
+            <ul>
+              {profile.models.map((model) => (
+                <li key={model.model_id}>{model.model_id}</li>
+              ))}
+            </ul>
+          </div>
+        ) : null}
         <label className="field-label">
           <span>Timeout (ms)</span>
           <input
@@ -546,23 +646,78 @@ function ProviderEditor({
                 value={editable.proxyOrigin}
               />
             </label>
-            <label className="field-label provider-secret-label">
-              <span>API key</span>
-              <span className="secret-field">
-                <KeyRound aria-hidden="true" size={16} />
-                <input
-                  autoComplete="new-password"
-                  maxLength={65_536}
-                  name="api_key"
-                  onChange={(event) => {
-                    secretEditRevision.current += 1;
-                    setSecret(event.target.value);
-                  }}
-                  type="password"
-                  value={secret}
-                />
-              </span>
+            <label className="field-label provider-result-origins-label">
+              <span>Result origins</span>
+              <textarea
+                autoComplete="off"
+                name="result_origins"
+                onChange={(event) => {
+                  updateEditable((current) => ({
+                    ...current,
+                    resultOrigins: event.target.value,
+                  }));
+                }}
+                rows={2}
+                value={editable.resultOrigins}
+                wrap="soft"
+              />
             </label>
+            {isKling(profile) ? (
+              <>
+                <label className="field-label provider-secret-label">
+                  <span>Access Key</span>
+                  <span className="secret-field">
+                    <KeyRound aria-hidden="true" size={16} />
+                    <input
+                      autoComplete="new-password"
+                      maxLength={256}
+                      name="access_key"
+                      onChange={(event) => {
+                        credentialEditRevision.current += 1;
+                        setAccessKey(event.target.value);
+                      }}
+                      type="password"
+                      value={accessKey}
+                    />
+                  </span>
+                </label>
+                <label className="field-label provider-secret-label">
+                  <span>Secret Key</span>
+                  <span className="secret-field">
+                    <KeyRound aria-hidden="true" size={16} />
+                    <input
+                      autoComplete="new-password"
+                      maxLength={512}
+                      name="secret_key"
+                      onChange={(event) => {
+                        credentialEditRevision.current += 1;
+                        setSecret(event.target.value);
+                      }}
+                      type="password"
+                      value={secret}
+                    />
+                  </span>
+                </label>
+              </>
+            ) : (
+              <label className="field-label provider-secret-label">
+                <span>API key</span>
+                <span className="secret-field">
+                  <KeyRound aria-hidden="true" size={16} />
+                  <input
+                    autoComplete="new-password"
+                    maxLength={65_536}
+                    name="api_key"
+                    onChange={(event) => {
+                      credentialEditRevision.current += 1;
+                      setSecret(event.target.value);
+                    }}
+                    type="password"
+                    value={secret}
+                  />
+                </span>
+              </label>
+            )}
           </>
         ) : null}
       </div>
@@ -602,16 +757,17 @@ function ProviderEditor({
           </button>
         ) : null}
         <button
+          aria-label={`${isRemoteSafe(profile) ? "Test" : "Validate"} ${profile.display_name}`}
           className="secondary-button provider-test-button"
           disabled={
             busy || !enabled || (!isComfyUi(profile) && !credentialConfigured)
           }
           onClick={() => void testProvider()}
-          title="Test connection"
+          title={isRemoteSafe(profile) ? "Test connection" : "Validate configuration"}
           type="button"
         >
           <PlugZap aria-hidden="true" size={17} />
-          <span>Test Connection</span>
+          <span>{isRemoteSafe(profile) ? "Test" : "Validate"}</span>
         </button>
         <button
           className="action-button provider-save-button"

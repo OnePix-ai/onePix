@@ -20,6 +20,8 @@ const electronMain = join(
 );
 const longProviderModelId = `model_${"x".repeat(120)}`;
 const secret = "provider-e2e-secret";
+const klingAccessKey = "kling-e2e-access";
+const klingSecretKey = "kling-e2e-secret";
 
 let origin: string;
 let server: ViteDevServer | undefined;
@@ -241,6 +243,7 @@ test("keeps all provider kinds in one safe inline settings flow", async ({}, tes
       providerUpserts: 0,
       workflowRefreshes: 0,
     });
+    expect(initialDiagnostics.profiles).toHaveLength(7);
     expect(initialDiagnostics.profiles).toEqual(expect.arrayContaining([
       expect.objectContaining({
         adapter: { id: "comfyui", version: "1.0.0" },
@@ -254,6 +257,22 @@ test("keeps all provider kinds in one safe inline settings flow", async ({}, tes
         enabled: false,
         models: [expect.objectContaining({ verified: false })],
       }),
+      expect.objectContaining({
+        adapter: { id: "dashscope-media", version: "1.0.0" },
+        connection_mode: "local-validation",
+      }),
+      expect.objectContaining({
+        adapter: { id: "openai-image", version: "1.0.0" },
+        connection_mode: "remote-safe",
+      }),
+      expect.objectContaining({
+        adapter: { id: "volcengine-ark-media", version: "1.0.0" },
+        connection_mode: "local-validation",
+      }),
+      expect.objectContaining({
+        adapter: { id: "kling-video", version: "1.0.0" },
+        credential_kind: "kling-access-secret",
+      }),
     ]));
     await page.getByRole("button", { name: "OpenAI-compatible Text" }).click();
     await assertProviderLayout(page, 38, { actionCount: 2, modelControl: true });
@@ -263,9 +282,11 @@ test("keeps all provider kinds in one safe inline settings flow", async ({}, tes
     await page.getByRole("button", { name: "Save Provider" }).click();
     await expect(page.locator("[data-provider-status]")).toHaveText("Provider saved");
     await expect(page.getByLabel("API key")).toHaveValue("");
-    await page.getByRole("button", { name: "Test Connection" }).click();
+    await page.getByRole("button", {
+      name: "Validate OpenAI-compatible Text",
+    }).click();
     await expect(page.locator("[data-provider-status]")).toHaveText(
-      "Connection successful",
+      "Configuration valid",
     );
 
     const runningHubRow = page.getByRole("button", {
@@ -280,13 +301,17 @@ test("keeps all provider kinds in one safe inline settings flow", async ({}, tes
     await expect(page.getByText("JSON response support")).toHaveCount(0);
     await expect(page.getByText("Workflow mappings need refresh.")).toBeVisible();
     await expect(page.getByRole("button", { name: "Refresh workflows" })).toBeDisabled();
-    await expect(page.getByRole("button", { name: "Test Connection" })).toBeDisabled();
+    await expect(page.getByRole("button", {
+      name: /^Test RunningHub Workflows/u,
+    })).toBeDisabled();
     await page.getByLabel("API key").fill(secret);
     await page.getByRole("button", { name: "Save Provider" }).click();
     await expect(page.locator("[data-provider-status]")).toHaveText("Provider saved");
     await expect(page.getByLabel("API key")).toHaveValue("");
     await expect(page.getByRole("button", { name: "Refresh workflows" })).toBeEnabled();
-    await expect(page.getByRole("button", { name: "Test Connection" })).toBeDisabled();
+    await expect(page.getByRole("button", {
+      name: /^Test RunningHub Workflows/u,
+    })).toBeDisabled();
     await page.getByRole("button", { name: "Refresh workflows" }).click();
     await expect(page.locator("[data-provider-status]")).toHaveText(
       "Workflows refreshed",
@@ -296,12 +321,18 @@ test("keeps all provider kinds in one safe inline settings flow", async ({}, tes
     );
     await page.getByRole("button", { name: "Save Provider" }).click();
     await expect(page.locator("[data-provider-status]")).toHaveText("Provider saved");
-    await expect(page.getByRole("button", { name: "Test Connection" })).toBeEnabled();
-    await page.getByRole("button", { name: "Test Connection" }).click();
+    await expect(page.getByRole("button", {
+      name: /^Test RunningHub Workflows/u,
+    })).toBeEnabled();
+    await page.getByRole("button", {
+      name: /^Test RunningHub Workflows/u,
+    }).click();
     await expect(page.locator("[data-provider-status]")).toHaveText(
       "Connection successful",
     );
-    await page.getByRole("button", { name: "Test Connection" }).click();
+    await page.getByRole("button", {
+      name: /^Test RunningHub Workflows/u,
+    }).click();
     await expect(page.locator("[data-provider-status]")).toHaveText(
       "Connection test failed.",
     );
@@ -321,11 +352,11 @@ test("keeps all provider kinds in one safe inline settings flow", async ({}, tes
     await page.getByLabel("Progress mode").selectOption("websocket");
     await page.getByRole("button", { name: "Save Provider" }).click();
     await expect(page.locator("[data-provider-status]")).toHaveText("Provider saved");
-    await page.getByRole("button", { name: "Test Connection" }).click();
+    await page.getByRole("button", { name: "Test Local ComfyUI" }).click();
     await expect(page.locator("[data-provider-status]")).toHaveText(
       "Connection successful",
     );
-    await page.getByRole("button", { name: "Test Connection" }).click();
+    await page.getByRole("button", { name: "Test Local ComfyUI" }).click();
     await expect(page.locator("[data-provider-status]")).toHaveText(
       "Connection test failed.",
     );
@@ -341,19 +372,54 @@ test("keeps all provider kinds in one safe inline settings flow", async ({}, tes
     );
     await expect(page.getByText("Workflow mappings need refresh.")).toHaveCount(0);
     await expect(page.getByRole("button", { name: "Refresh workflows" })).toBeEnabled();
-    await expect(page.getByRole("button", { name: "Test Connection" })).toBeEnabled();
+    await expect(page.getByRole("button", {
+      name: /^Test RunningHub Workflows/u,
+    })).toBeEnabled();
+
+    await page.getByRole("button", { name: "DashScope Direct Media" }).click();
+    await assertProviderLayout(page, 38, { actionCount: 2, modelControl: false });
+    await expect(page.locator("[data-provider-models] li")).toHaveCount(9);
+    await expect(page.getByText("wan2.7-t2v-2026-06-12")).toBeVisible();
+
+    await page.getByRole("button", { name: "Volcengine Ark" }).click();
+    await expect(page.locator("[data-provider-models] li")).toHaveCount(2);
+    await expect(page.getByText("doubao-seedance-2-0-260128")).toBeVisible();
+
+    await page.getByRole("button", { name: "OpenAI Image" }).click();
+    await expect(page.getByText("gpt-image-2")).toBeVisible();
+    await page.getByLabel("API key").fill(secret);
+    await page.getByRole("button", { name: "Save Provider" }).click();
+    await expect(page.getByLabel("API key")).toHaveValue("");
+    await page.getByRole("button", { name: "Test OpenAI Image" }).click();
+    await expect(page.locator("[data-provider-status]")).toHaveText(
+      "Connection successful",
+    );
+
+    await page.getByRole("button", { name: "Kling Video" }).click();
+    await expect(page.getByText("kling-v3")).toBeVisible();
+    await page.getByLabel("Access Key").fill(klingAccessKey);
+    await page.getByLabel("Secret Key").fill(klingSecretKey);
+    await page.getByRole("button", { name: "Save Provider" }).click();
+    await expect(page.getByLabel("Access Key")).toHaveValue("");
+    await expect(page.getByLabel("Secret Key")).toHaveValue("");
+    await page.getByRole("button", { name: "Validate Kling Video" }).click();
+    await expect(page.locator("[data-provider-status]")).toHaveText(
+      "Configuration valid",
+    );
 
     const rendererVisible = await rendererSecrecySnapshot(page);
     expect(rendererVisible).not.toContain(secret);
+    expect(rendererVisible).not.toContain(klingAccessKey);
+    expect(rendererVisible).not.toContain(klingSecretKey);
     expect(rendererVisible).not.toMatch(
       /Authorization|Bearer|private\.example|remote-workflow|raw response body/u,
     );
     const mainDiagnostics = await providerDiagnostics(app);
     expect(JSON.stringify(mainDiagnostics)).not.toContain(secret);
     expect(mainDiagnostics).toMatchObject({
-      credentialWrites: 2,
-      providerTests: 5,
-      providerUpserts: 4,
+      credentialWrites: 4,
+      providerTests: 7,
+      providerUpserts: 6,
       workflowRefreshes: 1,
     });
 
@@ -361,23 +427,29 @@ test("keeps all provider kinds in one safe inline settings flow", async ({}, tes
     await page.getByRole("button", { name: "OpenAI-compatible Text" }).click();
     await expect(page.getByLabel("Model ID")).toHaveValue(longProviderModelId);
     await expect(page.getByLabel("API key")).toHaveValue("");
-    await expect(page.getByRole("button", { name: "Test Connection" })).toBeEnabled();
-    await page.getByRole("button", { name: "Test Connection" }).click();
+    await expect(page.getByRole("button", {
+      name: "Validate OpenAI-compatible Text",
+    })).toBeEnabled();
+    await page.getByRole("button", {
+      name: "Validate OpenAI-compatible Text",
+    }).click();
     await expect(page.locator("[data-provider-status]")).toHaveText(
-      "Connection successful",
+      "Configuration valid",
     );
     await expect(page.getByLabel("API key")).toHaveValue("");
     const reloadedRendererVisible = await rendererSecrecySnapshot(page);
     expect(reloadedRendererVisible).not.toContain(secret);
+    expect(reloadedRendererVisible).not.toContain(klingAccessKey);
+    expect(reloadedRendererVisible).not.toContain(klingSecretKey);
     expect(reloadedRendererVisible).not.toMatch(
       /Authorization|Bearer|private\.example|remote-workflow|raw response body/u,
     );
     const reloadedDiagnostics = await providerDiagnostics(app);
     expect(JSON.stringify(reloadedDiagnostics)).not.toContain(secret);
     expect(reloadedDiagnostics).toMatchObject({
-      credentialWrites: 2,
-      providerTests: 6,
-      providerUpserts: 4,
+      credentialWrites: 4,
+      providerTests: 8,
+      providerUpserts: 6,
       workflowRefreshes: 1,
     });
 
@@ -386,14 +458,15 @@ test("keeps all provider kinds in one safe inline settings flow", async ({}, tes
     await expect(page.locator("[data-provider-availability]")).toHaveText(
       "21 ready, 0 mapping required, 0 unsupported",
     );
+    await page.getByRole("button", { name: "Kling Video" }).click();
     await page.locator("[data-provider-editor]").scrollIntoViewIfNeeded();
-    await assertProviderLayout(page, 38, { actionCount: 3, modelControl: false });
+    await assertProviderLayout(page, 38, { actionCount: 2, modelControl: false });
     const desktopScreenshot = testInfo.outputPath("provider-settings-1280x800.png");
     await page.screenshot({ path: desktopScreenshot, scale: "css" });
     await expectScreenshot(desktopScreenshot, 1280, 800);
     await page.setViewportSize({ height: 844, width: 390 });
     await page.locator("[data-provider-editor]").scrollIntoViewIfNeeded();
-    await assertProviderLayout(page, 44, { actionCount: 3, modelControl: false });
+    await assertProviderLayout(page, 44, { actionCount: 2, modelControl: false });
     const mobileScreenshot = testInfo.outputPath("provider-settings-390x844.png");
     await page.screenshot({ path: mobileScreenshot, scale: "css" });
     await expectScreenshot(mobileScreenshot, 390, 844);

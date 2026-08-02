@@ -111,6 +111,7 @@ const PLAYBACK = playbackRefSchema.parse({
 });
 const PROVIDER_PROFILE: RendererProviderProfile = {
   adapter: { id: "openai-compatible", version: "1.0.0" },
+  connection_mode: "local-validation",
   credential_kind: "bearer",
   credential_configured: false,
   display_name: "OpenAI-compatible Text",
@@ -336,6 +337,7 @@ function createApiHarness(
     .mockResolvedValue({ credential_configured: true });
   const providerTest = vi.fn<OnePixApi["providers"]["test"]>()
     .mockResolvedValue({
+      mode: "local-validation",
       model_id: "gpt-4.1-mini",
       provider_id: "openai-compatible",
     });
@@ -1182,7 +1184,7 @@ describe("Standard Quick Create", () => {
     await screen.findByText("Provider saved");
     expect(workbench.harness.providerSetCredential).toHaveBeenCalledWith(
       PROVIDER_PROFILE.profile_id,
-      "provider-secret",
+      { kind: "bearer", secret: "provider-secret" },
     );
     expect(workbench.harness.providerUpsert).toHaveBeenCalledTimes(1);
     const savedDraft = workbench.harness.providerUpsert.mock.calls[0]![0];
@@ -1247,7 +1249,7 @@ describe("Standard Quick Create", () => {
     workbench.unmount();
   });
 
-  it("updates an endpoint-coupled result policy when the endpoint changes", async () => {
+  it("saves an explicitly edited result policy when the endpoint changes", async () => {
     const harness = createApiHarness();
     harness.providerList.mockResolvedValueOnce([CONFIGURED_PROVIDER_PROFILE]);
     harness.providerUpsert.mockResolvedValueOnce({
@@ -1267,6 +1269,11 @@ describe("Standard Quick Create", () => {
     await userEvent.clear(screen.getByLabelText("Base URL"));
     await userEvent.type(
       screen.getByLabelText("Base URL"),
+      "https://new-api.example",
+    );
+    await userEvent.clear(screen.getByLabelText("Result origins"));
+    await userEvent.type(
+      screen.getByLabelText("Result origins"),
       "https://new-api.example",
     );
     await userEvent.click(screen.getByRole("button", { name: "Save Provider" }));
@@ -1467,7 +1474,7 @@ describe("Standard Quick Create", () => {
     expect(screen.getByText("21 ready, 0 mapping required, 0 unsupported"))
       .toBeDefined();
     expect(screen.queryByText("Workflow mappings need refresh.")).toBeNull();
-    expect(screen.getByRole("button", { name: "Test Connection" }))
+    expect(screen.getByRole("button", { name: "Validate RunningHub Workflows" }))
       .toHaveProperty("disabled", false);
     workbench.unmount();
   });
@@ -1486,7 +1493,9 @@ describe("Standard Quick Create", () => {
     }));
 
     const refresh = screen.getByRole("button", { name: "Refresh workflows" });
-    const test = screen.getByRole("button", { name: "Test Connection" });
+    const test = screen.getByRole("button", {
+      name: "Validate RunningHub Workflows",
+    });
     const save = screen.getByRole("button", { name: "Save Provider" });
     fireEvent.click(refresh);
     fireEvent.click(refresh);
@@ -1549,7 +1558,7 @@ describe("Standard Quick Create", () => {
       enabled: false,
       models: [expect.objectContaining({ verified: false })],
     });
-    expect(screen.getByRole("button", { name: "Test Connection" }))
+    expect(screen.getByRole("button", { name: "Validate RunningHub Workflows" }))
       .toHaveProperty("disabled", true);
 
     await userEvent.click(screen.getByRole("button", {
@@ -1561,7 +1570,7 @@ describe("Standard Quick Create", () => {
       enabled: true,
       models: [expect.objectContaining({ verified: true })],
     });
-    expect(screen.getByRole("button", { name: "Test Connection" }))
+    expect(screen.getByRole("button", { name: "Validate RunningHub Workflows" }))
       .toHaveProperty("disabled", false);
     workbench.unmount();
   });
@@ -1713,8 +1722,9 @@ describe("Standard Quick Create", () => {
       screen.getByLabelText("Timeout (ms)"),
       screen.getByLabelText("Concurrency"),
       screen.getByLabelText("Proxy URL (optional)"),
+      screen.getByLabelText("Result origins"),
       screen.getByLabelText("API key"),
-      screen.getByRole("button", { name: "Test Connection" }),
+      screen.getByRole("button", { name: "Validate OpenAI-compatible Text" }),
       screen.getByRole("button", { name: "Save Provider" }),
     ];
     for (const control of orderedControls) {
@@ -1738,9 +1748,10 @@ describe("Standard Quick Create", () => {
       screen.getByLabelText("Timeout (ms)"),
       screen.getByLabelText("Concurrency"),
       screen.getByLabelText("Proxy URL (optional)"),
+      screen.getByLabelText("Result origins"),
       screen.getByLabelText("API key"),
       screen.getByRole("button", { name: "Refresh workflows" }),
-      screen.getByRole("button", { name: "Test Connection" }),
+      screen.getByRole("button", { name: "Validate RunningHub Workflows" }),
       screen.getByRole("button", { name: "Save Provider" }),
     ];
     for (const control of orderedControls) {
@@ -1777,6 +1788,7 @@ describe("Standard Quick Create", () => {
   it("prevents duplicate provider saves and connection tests while pending", async () => {
     const saveResult = deferred<RendererProviderProfile>();
     const testResult = deferred<{
+      mode: "local-validation" | "remote-safe";
       model_id: string;
       provider_id: string;
     }>();
@@ -1791,17 +1803,20 @@ describe("Standard Quick Create", () => {
       name: "OpenAI-compatible Text",
     }));
 
-    const testButton = screen.getByRole("button", { name: "Test Connection" });
+    const testButton = screen.getByRole("button", {
+      name: "Validate OpenAI-compatible Text",
+    });
     fireEvent.click(testButton);
     fireEvent.click(testButton);
     expect(harness.providerTest).toHaveBeenCalledTimes(1);
     expect(testButton).toHaveProperty("disabled", true);
-    expect(screen.getByText("Testing connection")).toBeDefined();
+    expect(screen.getByText("Validating configuration")).toBeDefined();
     testResult.resolve({
+      mode: "local-validation",
       model_id: "gpt-4.1-mini",
       provider_id: "openai-compatible",
     });
-    await screen.findByText("Connection successful");
+    await screen.findByText("Configuration valid");
 
     const saveButton = screen.getByRole("button", { name: "Save Provider" });
     fireEvent.click(saveButton);
@@ -2000,8 +2015,10 @@ describe("Standard Quick Create", () => {
     await userEvent.click(await screen.findByRole("button", {
       name: "OpenAI-compatible Text",
     }));
-    await userEvent.click(screen.getByRole("button", { name: "Test Connection" }));
-    await screen.findByText("Connection test failed.");
+    await userEvent.click(screen.getByRole("button", {
+      name: "Validate OpenAI-compatible Text",
+    }));
+    await screen.findByText("Configuration validation failed.");
     await userEvent.click(screen.getByRole("button", { name: "Save Provider" }));
     await screen.findByText("Provider could not be saved.");
     expect(document.body.textContent).not.toMatch(/\/private|provider-secret/);

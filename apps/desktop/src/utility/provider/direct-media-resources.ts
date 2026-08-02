@@ -19,6 +19,7 @@ import {
   MAX_PROVIDER_MEDIA_VIDEO_BYTES,
 } from "@onepix/provider-adapters/node";
 import {
+  createProviderMediaHttpBoundary,
   isAuthenticDirectMediaUploadGrantIssuer,
   type DirectMediaUploadGrantIssuer,
 } from "@onepix/provider-adapters/node/utility-media-http-boundary";
@@ -48,6 +49,12 @@ const uint8ArrayFill = Uint8Array.prototype.fill;
 const isProxy = nodeIsProxy;
 const maxImageBytes = 20 * 1024 * 1024;
 const maxVideoBytes = 128 * 1024 * 1024;
+
+export function createUtilityProviderMediaHttpBoundary(): ReturnType<
+  typeof createProviderMediaHttpBoundary
+> {
+  return createProviderMediaHttpBoundary();
+}
 
 export interface UtilityDirectMediaResultMaterializerOptions {
   readonly artifactStore: Pick<ArtifactStore, "put">;

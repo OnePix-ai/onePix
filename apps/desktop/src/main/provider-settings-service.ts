@@ -7,10 +7,20 @@ import {
   type ProviderCapabilityDefaults,
   type ProviderConfigSnapshot,
   type ProviderConfigSnapshotBody,
+  type ModelDescriptor,
   type ProviderProfileDraft,
   type ProviderProfileId,
   type SafeProviderProfile,
 } from "@onepix/model-ports";
+import {
+  dashScopeImageParameterValidator,
+  dashScopeVideoParameterValidator,
+  dashScopeVisionParameterValidator,
+  klingVideoParameterValidator,
+  openAiImageParameterValidator,
+  seedanceVideoParameterValidator,
+  seedreamImageParameterValidator,
+} from "@onepix/provider-adapters";
 
 import type { AtomicFileAdapter } from "./credential-service.js";
 
@@ -113,6 +123,18 @@ implements PersistentProviderSettingsServiceContract {
           options.nextProfileId(),
         )),
         createRunningHubStarterProfile(providerProfileIdSchema.parse(
+          options.nextProfileId(),
+        )),
+        createDashScopeMediaStarterProfile(providerProfileIdSchema.parse(
+          options.nextProfileId(),
+        )),
+        createOpenAiImageStarterProfile(providerProfileIdSchema.parse(
+          options.nextProfileId(),
+        )),
+        createVolcengineArkStarterProfile(providerProfileIdSchema.parse(
+          options.nextProfileId(),
+        )),
+        createKlingVideoStarterProfile(providerProfileIdSchema.parse(
           options.nextProfileId(),
         )),
       ];
@@ -386,6 +408,205 @@ function createRunningHubStarterProfile(
   };
 }
 
+function createDashScopeMediaStarterProfile(
+  profileId: ProviderProfileId,
+): SafeProviderProfile {
+  const adapter = { id: "dashscope-media", version: "1.0.0" } as const;
+  const model = (
+    modelId: string,
+    version: string,
+    capability: "image" | "video" | "vision",
+    inputModalities: ModelDescriptor["input_modalities"],
+    outputModalities: ModelDescriptor["output_modalities"],
+    parameterSchema: ModelDescriptor["parameter_schema"],
+  ): ModelDescriptor => ({
+    adapter,
+    capabilities: [capability],
+    input_modalities: inputModalities,
+    model_id: modelId,
+    output_modalities: outputModalities,
+    parameter_schema: parameterSchema,
+    provider_id: "dashscope",
+    verified: true,
+    version,
+  });
+  const image = (
+    modelId: "wan2.6-t2i" | "wan2.7-image" | "wan2.7-image-pro",
+    inputModalities: ModelDescriptor["input_modalities"],
+  ): ModelDescriptor => model(
+    modelId,
+    "2026-01-01",
+    "image",
+    inputModalities,
+    ["image"],
+    requiredParameterSchema(dashScopeImageParameterValidator(modelId)),
+  );
+  const video = (
+    modelId: string,
+    version: string,
+    inputModalities: ModelDescriptor["input_modalities"],
+  ): ModelDescriptor => model(
+    modelId,
+    version,
+    "video",
+    inputModalities,
+    ["video"],
+    requiredParameterSchema(dashScopeVideoParameterValidator(modelId)),
+  );
+  return {
+    adapter,
+    credential_kind: "bearer",
+    display_name: "DashScope Direct Media",
+    enabled: false,
+    endpoint: {
+      kind: "https",
+      origin: "https://dashscope.aliyuncs.com",
+      proxy: null,
+    },
+    limits: STARTER_LIMITS,
+    models: [
+      model(
+        "qwen3.5-plus-2026-02-15",
+        "2026-02-15",
+        "vision",
+        ["text", "image", "video"],
+        ["text", "json"],
+        requiredParameterSchema(
+          dashScopeVisionParameterValidator("qwen3.5-plus-2026-02-15"),
+        ),
+      ),
+      image("wan2.6-t2i", ["text"]),
+      image("wan2.7-image", ["text", "image"]),
+      image("wan2.7-image-pro", ["text", "image"]),
+      video("wan2.6-i2v", "2026-01-01", ["text", "image", "video", "audio"]),
+      video("wan2.7-i2v-2026-04-25", "2026-04-25", ["text", "image", "video", "audio"]),
+      video("wan2.7-r2v-2026-06-12", "2026-06-12", ["text", "image", "video", "audio"]),
+      video("wan2.7-t2v-2026-06-12", "2026-06-12", ["text", "audio"]),
+      video("wan2.7-videoedit", "2026-01-01", ["text", "image", "video", "audio"]),
+    ],
+    profile_id: profileId,
+    provider_id: "dashscope",
+    result_origins: [
+      "https://dashscope-result.oss-cn-hangzhou.aliyuncs.com",
+    ],
+  };
+}
+
+function createOpenAiImageStarterProfile(
+  profileId: ProviderProfileId,
+): SafeProviderProfile {
+  const adapter = { id: "openai-image", version: "1.0.0" } as const;
+  return {
+    adapter,
+    credential_kind: "bearer",
+    display_name: "OpenAI Image",
+    enabled: false,
+    endpoint: {
+      kind: "https",
+      origin: "https://api.openai.com",
+      proxy: null,
+    },
+    limits: STARTER_LIMITS,
+    models: [{
+      adapter,
+      capabilities: ["image"],
+      input_modalities: ["text", "image"],
+      model_id: "gpt-image-2",
+      output_modalities: ["image"],
+      parameter_schema: openAiImageParameterValidator.parameter_schema,
+      provider_id: "openai-image",
+      verified: true,
+      version: "2026-04-21",
+    }],
+    profile_id: profileId,
+    provider_id: "openai-image",
+    result_origins: [],
+  };
+}
+
+function createVolcengineArkStarterProfile(
+  profileId: ProviderProfileId,
+): SafeProviderProfile {
+  const adapter = { id: "volcengine-ark-media", version: "1.0.0" } as const;
+  return {
+    adapter,
+    credential_kind: "bearer",
+    display_name: "Volcengine Ark",
+    enabled: false,
+    endpoint: {
+      kind: "https",
+      origin: "https://ark.cn-beijing.volces.com",
+      proxy: null,
+    },
+    limits: STARTER_LIMITS,
+    models: [{
+      adapter,
+      capabilities: ["image"],
+      input_modalities: ["text", "image"],
+      model_id: "doubao-seedream-5-0-260128",
+      output_modalities: ["image"],
+      parameter_schema: seedreamImageParameterValidator.parameter_schema,
+      provider_id: "volcengine-ark",
+      verified: true,
+      version: "260128",
+    }, {
+      adapter,
+      capabilities: ["video"],
+      input_modalities: ["text", "image"],
+      model_id: "doubao-seedance-2-0-260128",
+      output_modalities: ["video"],
+      parameter_schema: seedanceVideoParameterValidator.parameter_schema,
+      provider_id: "volcengine-ark",
+      verified: true,
+      version: "260128",
+    }],
+    profile_id: profileId,
+    provider_id: "volcengine-ark",
+    result_origins: [],
+  };
+}
+
+function createKlingVideoStarterProfile(
+  profileId: ProviderProfileId,
+): SafeProviderProfile {
+  const adapter = { id: "kling-video", version: "1.0.0" } as const;
+  return {
+    adapter,
+    credential_kind: "kling-access-secret",
+    display_name: "Kling Video",
+    enabled: false,
+    endpoint: {
+      kind: "https",
+      origin: "https://api-beijing.klingai.com",
+      proxy: null,
+    },
+    limits: STARTER_LIMITS,
+    models: [{
+      adapter,
+      capabilities: ["video"],
+      input_modalities: ["text", "image"],
+      model_id: "kling-v3",
+      output_modalities: ["video"],
+      parameter_schema: klingVideoParameterValidator.parameter_schema,
+      provider_id: "kling",
+      verified: true,
+      version: "2026-01-01",
+    }],
+    profile_id: profileId,
+    provider_id: "kling",
+    result_origins: ["https://cdn.klingai.com"],
+  };
+}
+
+function requiredParameterSchema(
+  validator: { readonly parameter_schema: ModelDescriptor["parameter_schema"] } | undefined,
+): ModelDescriptor["parameter_schema"] {
+  if (validator === undefined) {
+    throw new TypeError("Built-in provider parameter schema is unavailable");
+  }
+  return validator.parameter_schema;
+}
+
 function updateDefaults(
   current: ProviderCapabilityDefaults,
   profile: SafeProviderProfile,
@@ -394,22 +615,21 @@ function updateDefaults(
     -readonly [Key in keyof ProviderCapabilityDefaults]:
       ProviderCapabilityDefaults[Key];
   } = { ...current };
-  if (
-    defaults.text?.provider_id === profile.provider_id ||
-    profile.provider_id === "openai-compatible"
-  ) {
-    delete (defaults as { text?: unknown }).text;
-  }
-  const textModels = profile.enabled
-    ? profile.models.filter(
-      (model) => model.verified && model.capabilities.includes("text"),
-    )
-    : [];
-  if (textModels.length === 1) {
-    defaults.text = {
-      model_id: textModels[0]!.model_id,
-      provider_id: textModels[0]!.provider_id,
-    };
+  const capabilities = ["image", "speech", "text", "video", "vision"] as const;
+  for (const capability of capabilities) {
+    if (defaults[capability]?.provider_id === profile.provider_id) {
+      delete defaults[capability];
+    }
+    if (!profile.enabled) continue;
+    const model = profile.models.find((candidate) =>
+      candidate.verified && candidate.capabilities.includes(capability)
+    );
+    if (model !== undefined) {
+      defaults[capability] = {
+        model_id: model.model_id,
+        provider_id: model.provider_id,
+      };
+    }
   }
   return defaults;
 }

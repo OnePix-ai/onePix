@@ -11,7 +11,13 @@ import {
   type ProviderProfileDraft,
   type ProviderProfileId,
 } from "@onepix/model-ports";
-import { createProviderConfigSnapshot } from "@onepix/provider-adapters";
+import {
+  createDashScopeBindings,
+  createKlingBindings,
+  createOpenAiImageBindings,
+  createProviderConfigSnapshot,
+  createVolcengineArkBindings,
+} from "@onepix/provider-adapters";
 
 import { createAtomicFileAdapter } from "../src/main/atomic-file-adapter.js";
 import type { AtomicFileAdapter } from "../src/main/credential-service.js";
@@ -27,6 +33,10 @@ const PROFILE_IDS = [
   PROFILE_ID,
   "provider_profile_01j00000000000000000000001" as ProviderProfileId,
   "provider_profile_01j00000000000000000000002" as ProviderProfileId,
+  "provider_profile_01j00000000000000000000003" as ProviderProfileId,
+  "provider_profile_01j00000000000000000000004" as ProviderProfileId,
+  "provider_profile_01j00000000000000000000005" as ProviderProfileId,
+  "provider_profile_01j00000000000000000000006" as ProviderProfileId,
 ] as const;
 const CREDENTIAL_REF =
   "credential_01j00000000000000000000000" as CredentialRef;
@@ -134,7 +144,7 @@ describe("PersistentProviderSettingsService", () => {
     });
   }
 
-  it("creates and reopens exactly three deterministic disabled starter profiles", async () => {
+  it("creates and reopens exactly seven deterministic disabled starter profiles", async () => {
     const credentials = new CredentialIndex();
     const file = createAtomicFileAdapter(root, "providers.json");
     let profileSequence = 0;
@@ -186,21 +196,81 @@ describe("PersistentProviderSettingsService", () => {
           provider_id: "runninghub",
           result_origins: ["https://www.runninghub.cn"],
         },
+        {
+          adapter: { id: "dashscope-media", version: "1.0.0" },
+          credential_kind: "bearer",
+          display_name: "DashScope Direct Media",
+          enabled: false,
+          profile_id: PROFILE_IDS[3],
+          provider_id: "dashscope",
+        },
+        {
+          adapter: { id: "openai-image", version: "1.0.0" },
+          credential_kind: "bearer",
+          display_name: "OpenAI Image",
+          enabled: false,
+          profile_id: PROFILE_IDS[4],
+          provider_id: "openai-image",
+          result_origins: [],
+        },
+        {
+          adapter: { id: "volcengine-ark-media", version: "1.0.0" },
+          credential_kind: "bearer",
+          display_name: "Volcengine Ark",
+          enabled: false,
+          profile_id: PROFILE_IDS[5],
+          provider_id: "volcengine-ark",
+        },
+        {
+          adapter: { id: "kling-video", version: "1.0.0" },
+          credential_kind: "kling-access-secret",
+          display_name: "Kling Video",
+          enabled: false,
+          profile_id: PROFILE_IDS[6],
+          provider_id: "kling",
+        },
       ],
       revision: 0,
       schema_version: 3,
     });
-    expect(service.current().profiles).toHaveLength(3);
+    expect(service.current().profiles).toHaveLength(7);
     expect(new Set(service.current().profiles.map(({ profile_id }) => profile_id)))
-      .toHaveLength(3);
+      .toHaveLength(7);
     expect(service.current().profiles.every((profile) => !profile.enabled)).toBe(true);
     expect(service.current().profiles.every(
       (profile) => profile.credential_ref === undefined,
     )).toBe(true);
-    expect(service.current().profiles.slice(1).every(
+    expect(service.current().profiles.slice(1, 3).every(
       (profile) => profile.models.every((model) => !model.verified),
     )).toBe(true);
-    expect(profileSequence).toBe(3);
+    expect(service.current().profiles.slice(3).every(
+      (profile) => profile.models.every((model) => model.verified),
+    )).toBe(true);
+    expect(service.current().profiles.slice(3).map((profile) =>
+      profile.models.map(({ model_id }) => model_id)
+    )).toEqual([
+      [
+        "qwen3.5-plus-2026-02-15",
+        "wan2.6-t2i",
+        "wan2.7-image",
+        "wan2.7-image-pro",
+        "wan2.6-i2v",
+        "wan2.7-i2v-2026-04-25",
+        "wan2.7-r2v-2026-06-12",
+        "wan2.7-t2v-2026-06-12",
+        "wan2.7-videoedit",
+      ],
+      ["gpt-image-2"],
+      ["doubao-seedream-5-0-260128", "doubao-seedance-2-0-260128"],
+      ["kling-v3"],
+    ]);
+    const [dashScope, openAiImage, ark, kling] =
+      service.current().profiles.slice(3);
+    expect(createDashScopeBindings(dashScope!)).toHaveLength(9);
+    expect(createOpenAiImageBindings(openAiImage!)).toHaveLength(1);
+    expect(createVolcengineArkBindings(ark!)).toHaveLength(2);
+    expect(createKlingBindings(kling!)).toHaveLength(1);
+    expect(profileSequence).toBe(7);
     expect(credentials.checks).toEqual([]);
     expect(sanitizeProviderProfileForRenderer(service.current().profiles[0]!))
       .toMatchObject({
@@ -232,6 +302,40 @@ describe("PersistentProviderSettingsService", () => {
     });
     expect(reopened.current()).toEqual(service.current());
     expect(await readFile(join(root, "providers.json"))).toEqual(persistedBytes);
+  });
+
+  it("selects and clears deterministic direct-media defaults when a profile is toggled", async () => {
+    const service = await createService();
+    const dashScope = service.current().profiles.find(
+      (profile) => profile.provider_id === "dashscope",
+    )!;
+
+    const enabled = await service.prepareUpsert({
+      ...dashScope,
+      credential_ref: CREDENTIAL_REF,
+      enabled: true,
+    });
+    expect(enabled.snapshot.defaults).toEqual({
+      image: {
+        model_id: "wan2.6-t2i",
+        provider_id: "dashscope",
+      },
+      video: {
+        model_id: "wan2.6-i2v",
+        provider_id: "dashscope",
+      },
+      vision: {
+        model_id: "qwen3.5-plus-2026-02-15",
+        provider_id: "dashscope",
+      },
+    });
+    await service.commitPrepared(enabled.prepared_settings_id);
+
+    const disabled = await service.prepareUpsert({
+      ...enabled.profile,
+      enabled: false,
+    });
+    expect(disabled.snapshot.defaults).toEqual({});
   });
 
   it("loads a v1 body losslessly and writes canonical v3 only after a prepared commit", async () => {
@@ -326,7 +430,7 @@ describe("PersistentProviderSettingsService", () => {
       new TextDecoder().decode(file.writes[1]),
     ) as Record<string, unknown>;
     expect(pendingBody).not.toHaveProperty("snapshot_id");
-    expect(JSON.stringify(pendingBody)).not.toContain("secret");
+    expect(JSON.stringify(pendingBody)).not.toMatch(/"(?:secret|secret_key)"\s*:/);
 
     releaseWrite?.();
     await expect(committing).resolves.toEqual(prepared);

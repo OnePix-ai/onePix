@@ -508,9 +508,10 @@ test("persists provider settings and encrypted credentials without echo", async 
       }
       const credential = await window.onePix.providers.setCredential(
         profile.profile_id,
-        apiKey,
+        { kind: "bearer", secret: apiKey },
       );
       const {
+        connection_mode: _connectionMode,
         credential_configured: _credentialConfigured,
         ...draft
       } = profile;

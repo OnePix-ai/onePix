@@ -24,10 +24,12 @@ export { isSensitiveSettingKey };
 
 export function sanitizeProviderProfileForRenderer(
   profile: SafeProviderProfile,
+  connectionMode?: "local-validation" | "remote-safe",
 ): RendererProviderProfile {
   const { credential_ref: credentialRef, ...safeFields } = profile;
   return rendererProviderProfileSchema.parse({
     ...safeFields,
+    ...(connectionMode === undefined ? {} : { connection_mode: connectionMode }),
     credential_configured: credentialRef !== undefined,
   });
 }

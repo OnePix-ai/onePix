@@ -36,7 +36,6 @@ import {
   ProviderEndpointPolicy,
   ProviderHttpTransport,
 } from "@onepix/provider-adapters/node";
-import { createProviderMediaHttpBoundary } from "@onepix/provider-adapters/node/utility-media-http-boundary";
 import { FfmpegRuntimeResolver } from "@onepix/media/node";
 import {
   ImmutableTemplateBundleLoader,
@@ -69,6 +68,7 @@ import {
   createComfyUiWorkflowResultMaterializer,
   createRunningHubWorkflowResultMaterializer,
   createUtilityDirectMediaComposition,
+  createUtilityProviderMediaHttpBoundary,
   createUtilityDirectMediaResourceResolver,
   createUtilityDirectMediaResultMaterializer,
   createUtilityWorkflowResourceResolver,
@@ -224,7 +224,7 @@ const createProviderHttpTransport = () => new ProviderHttpTransport({
   credentialResolver: credentialBridge,
   endpointPolicy: providerEndpointPolicy,
 });
-const directMediaBoundary = createProviderMediaHttpBoundary();
+const directMediaBoundary = createUtilityProviderMediaHttpBoundary();
 const directMediaTransport = directMediaBoundary.createTransport({
   credentialResolver: credentialBridge,
   endpointPolicy: providerEndpointPolicy,

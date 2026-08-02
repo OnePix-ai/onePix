@@ -25,6 +25,7 @@ export {
   type VerifiedProviderOutputDownloaderFactoryOptions,
 } from "./workflow-resources.js";
 export {
+  createUtilityProviderMediaHttpBoundary,
   createUtilityDirectMediaResourceResolver,
   createUtilityDirectMediaResultMaterializer,
   type UtilityDirectMediaResultMaterializerOptions,

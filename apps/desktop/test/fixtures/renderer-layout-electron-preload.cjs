@@ -48,11 +48,11 @@ contextBridge.exposeInMainWorld("onePix", {
         operation: "refresh",
         profileId,
       }),
-    setCredential: async (profileId, secret) =>
+    setCredential: async (profileId, credential) =>
       ipcRenderer.invoke(providerFixtureChannel, {
+        credential,
         operation: "setCredential",
         profileId,
-        secret,
       }),
     test: async (profileId) => ipcRenderer.invoke(providerFixtureChannel, {
       operation: "test",

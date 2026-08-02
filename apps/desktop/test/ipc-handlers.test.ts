@@ -354,14 +354,17 @@ const PROVIDER_PROFILE = {
 };
 const PROVIDER_RENDERER_PROFILE = {
   ...PROVIDER_PROFILE,
+  connection_mode: "local-validation" as const,
   credential_configured: true,
   credential_ref: undefined,
 };
 delete (PROVIDER_RENDERER_PROFILE as { credential_ref?: unknown }).credential_ref;
 const PROVIDER_DRAFT = {
   ...PROVIDER_RENDERER_PROFILE,
+  connection_mode: undefined,
   credential_configured: undefined,
 };
+delete (PROVIDER_DRAFT as { connection_mode?: unknown }).connection_mode;
 delete (PROVIDER_DRAFT as { credential_configured?: unknown }).credential_configured;
 const PROVIDER_DESCRIPTOR = {
   adapter: { id: "openai-compatible", version: "1.0.0" },
@@ -561,6 +564,7 @@ function createHarness(options: {
     playbackRevocations: [] as unknown[],
     previewAccess: [] as unknown[],
     providerApply: [] as unknown[],
+    providerCapabilities: 0,
     providerCredentialSet: [] as unknown[],
     providerRefresh: [] as string[],
     providerTest: [] as Array<{ profileId: string; signal: AbortSignal }>,
@@ -648,6 +652,13 @@ function createHarness(options: {
       list: () => [currentProviderProfile],
     },
     providerUtility: {
+      listConnectionCapabilities: async () => {
+        effects.providerCapabilities += 1;
+        return [{
+          mode: "local-validation" as const,
+          profile_id: currentProviderProfile.profile_id,
+        }];
+      },
       listWorkflowCatalog: async () => {
         effects.providerWorkflowCatalog += 1;
         return WORKFLOW_CATALOG;
@@ -837,6 +848,7 @@ describe("registerIpcHandlers", () => {
     expect(JSON.stringify({ catalog, listed })).not.toMatch(
       /credential_ref|provider-secret|snapshot_id|MessagePort/,
     );
+    expect(harness.effects.providerCapabilities).toBe(1);
   });
 
   it("lists the active Utility workflow catalog on its fixed safe channel", async () => {
@@ -1073,8 +1085,8 @@ describe("registerIpcHandlers", () => {
       harness,
       ipcChannels.providerCredentialSet,
     )(harness.event, {
+      credential: { kind: "bearer", secret: "provider-secret" },
       profile_id: PROVIDER_PROFILE_ID,
-      secret: "provider-secret",
     });
 
     expect(harness.effects.providerCredentialSet).toEqual([[
@@ -1144,6 +1156,7 @@ describe("registerIpcHandlers", () => {
     )).resolves.toEqual({
       ok: true,
       value: {
+        mode: "local-validation",
         model_id: "gpt-4.1-mini",
         provider_id: "openai-compatible",
       },
@@ -1324,8 +1337,8 @@ describe("registerIpcHandlers", () => {
       harness,
       ipcChannels.providerCredentialSet,
     )(harness.event, {
+      credential: { kind: "bearer", secret: "provider-secret" },
       profile_id: PROVIDER_PROFILE_ID,
-      secret: "provider-secret",
     });
 
     expect(response).toMatchObject({

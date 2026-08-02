@@ -1093,6 +1093,7 @@ describe("Utility workflow provider composition", () => {
 
     await expect(host.testConnection(profileId, new AbortController().signal))
       .resolves.toEqual({
+        mode: "remote-safe",
         model_id: "workflow-runtime",
         provider_id: "comfyui.local",
       });
@@ -1207,6 +1208,7 @@ describe("Utility workflow provider composition", () => {
 
     completeProbe();
     await expect(pendingProbe).resolves.toEqual({
+      mode: "remote-safe",
       model_id: "workflow-runtime",
       provider_id: "comfyui.local",
     });
@@ -1282,6 +1284,7 @@ describe("Utility workflow provider composition", () => {
 
     await expect(host.testConnection(profileId, new AbortController().signal))
       .resolves.toEqual({
+        mode: "remote-safe",
         model_id: "workflow-runtime",
         provider_id: "runninghub",
       });

@@ -58,7 +58,9 @@ export interface OnePixApi {
       profileId: IpcRequest<
         typeof ipcChannels.providerCredentialSet
       >["profile_id"],
-      secret: IpcRequest<typeof ipcChannels.providerCredentialSet>["secret"],
+      credential: IpcRequest<
+        typeof ipcChannels.providerCredentialSet
+      >["credential"],
     ): Promise<IpcSuccessValue<typeof ipcChannels.providerCredentialSet>>;
     test(
       profileId: IpcRequest<typeof ipcChannels.providerTest>["profile_id"],
@@ -414,10 +416,12 @@ export function createOnePixApi(port: IpcRendererPort): OnePixApi {
         profileId: IpcRequest<
           typeof ipcChannels.providerCredentialSet
         >["profile_id"],
-        secret: IpcRequest<typeof ipcChannels.providerCredentialSet>["secret"],
+        credential: IpcRequest<
+          typeof ipcChannels.providerCredentialSet
+        >["credential"],
       ) => invoke(ipcChannels.providerCredentialSet, {
+        credential,
         profile_id: profileId,
-        secret,
       }),
       test: (
         profileId: IpcRequest<typeof ipcChannels.providerTest>["profile_id"],

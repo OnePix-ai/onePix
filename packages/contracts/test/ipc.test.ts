@@ -180,6 +180,7 @@ describe("ipcContract", () => {
   const preparedTaskId = "task_quick_create";
   const providerProfile = {
     adapter: { id: "openai-compatible", version: "1.0.0" },
+    connection_mode: "local-validation" as const,
     credential_kind: "bearer",
     credential_configured: true,
     display_name: "OpenAI-compatible Text",
@@ -214,9 +215,11 @@ describe("ipcContract", () => {
     provider_id: "openai-compatible",
     result_origins: ["https://api.openai.com"],
   } as const;
-  const providerDraft = (({ credential_configured: _, ...draft }) => draft)(
-    providerProfile,
-  );
+  const providerDraft = (({
+    connection_mode: _connectionMode,
+    credential_configured: _credentialConfigured,
+    ...draft
+  }) => draft)(providerProfile);
   const resource = {
     digest: "b".repeat(64),
     id: "res_01j00000000000000000000000",
@@ -360,12 +363,24 @@ describe("ipcContract", () => {
       profile: providerDraft,
     }).success).toBe(true);
     expect(ipcContract[ipcChannels.providerCredentialSet].request.safeParse({
+      credential: { kind: "bearer", secret: "provider-secret" },
       profile_id: providerProfile.profile_id,
-      secret: "provider-secret",
+    }).success).toBe(true);
+    expect(ipcContract[ipcChannels.providerCredentialSet].request.safeParse({
+      credential: {
+        access_key: "kling-access-key",
+        kind: "kling-access-secret",
+        secret_key: "kling-secret-key",
+      },
+      profile_id: providerProfile.profile_id,
     }).success).toBe(true);
     expect(ipcContract[ipcChannels.providerTest].response.safeParse({
       ok: true,
-      value: { model_id: "gpt-4.1-mini", provider_id: "openai-compatible" },
+      value: {
+        mode: "local-validation",
+        model_id: "gpt-4.1-mini",
+        provider_id: "openai-compatible",
+      },
     }).success).toBe(true);
     expect(ipcContract[ipcChannels.providerCatalog].response.safeParse({
       ok: true,
@@ -474,7 +489,7 @@ describe("ipcContract", () => {
     }).success).toBe(false);
   });
 
-  it("accepts a secret only for credential set and rejects unsafe provider data", () => {
+  it("accepts typed credentials only for credential set and rejects unsafe provider data", () => {
     const credentialRef = "credential_01j00000000000000000000000";
     const unsafeValues = [
       {
@@ -483,7 +498,17 @@ describe("ipcContract", () => {
       },
       {
         schema: ipcContract[ipcChannels.providerUpsert].request,
-        value: { profile: { ...providerDraft, connection_mode: "direct" } },
+        value: { profile: { ...providerDraft, connection_mode: "remote-safe" } },
+      },
+      {
+        schema: ipcContract[ipcChannels.providerCredentialSet].request,
+        value: {
+          credential: {
+            access_key: "kling-access-key",
+            kind: "kling-access-secret",
+          },
+          profile_id: providerProfile.profile_id,
+        },
       },
       {
         schema: ipcContract[ipcChannels.providerUpsert].request,
@@ -739,7 +764,10 @@ describe("ipcContract", () => {
     { channel: ipcChannels.providerCatalog, request: {} },
     {
       channel: ipcChannels.providerCredentialSet,
-      request: { profile_id: providerProfile.profile_id, secret: "provider-secret" },
+      request: {
+        credential: { kind: "bearer", secret: "provider-secret" },
+        profile_id: providerProfile.profile_id,
+      },
     },
     { channel: ipcChannels.providerList, request: {} },
     {

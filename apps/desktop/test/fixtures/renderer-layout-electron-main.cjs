@@ -35,8 +35,23 @@ const providerLimits = {
   retry_max_delay_ms: 5_000,
   total_timeout_ms: 60_000,
 };
+function directModel(adapterId, providerId, modelId, capability) {
+  return {
+    adapter: { id: adapterId, version: "1.0.0" },
+    capabilities: [capability],
+    input_modalities: capability === "video" ? ["text", "image"] : ["text"],
+    model_id: modelId,
+    output_modalities: [capability],
+    parameter_schema: {},
+    provider_id: providerId,
+    verified: true,
+    version: "1.0.0",
+  };
+}
 let providerProfiles = [{
   adapter: { id: "openai-compatible", version: "1.0.0" },
+  connection_mode: "local-validation",
+  credential_kind: "bearer",
   credential_configured: false,
   display_name: "OpenAI-compatible Text",
   enabled: false,
@@ -55,8 +70,11 @@ let providerProfiles = [{
   }],
   profile_id: "provider_profile_01j00000000000000000000000",
   provider_id: "openai-compatible",
+  result_origins: ["https://api.openai.com"],
 }, {
   adapter: { id: "runninghub", version: "1.0.0" },
+  connection_mode: "remote-safe",
+  credential_kind: "bearer",
   credential_configured: false,
   display_name: `RunningHub Workflows ${"extended-provider-label-".repeat(4)}`,
   enabled: false,
@@ -79,8 +97,11 @@ let providerProfiles = [{
   }],
   profile_id: "provider_profile_01j00000000000000000000001",
   provider_id: "runninghub",
+  result_origins: ["https://www.runninghub.cn"],
 }, {
   adapter: { id: "comfyui", version: "1.0.0" },
+  connection_mode: "remote-safe",
+  credential_kind: "none",
   credential_configured: false,
   display_name: "Local ComfyUI",
   enabled: false,
@@ -104,6 +125,72 @@ let providerProfiles = [{
   }],
   profile_id: "provider_profile_01j00000000000000000000002",
   provider_id: "comfyui.local",
+  result_origins: [],
+}, {
+  adapter: { id: "dashscope-media", version: "1.0.0" },
+  connection_mode: "local-validation",
+  credential_kind: "bearer",
+  credential_configured: false,
+  display_name: "DashScope Direct Media",
+  enabled: false,
+  endpoint: { kind: "https", origin: "https://dashscope.aliyuncs.com", proxy: null },
+  limits: providerLimits,
+  models: [
+    directModel("dashscope-media", "dashscope", "qwen3.5-plus-2026-02-15", "vision"),
+    directModel("dashscope-media", "dashscope", "wan2.6-t2i", "image"),
+    directModel("dashscope-media", "dashscope", "wan2.7-image", "image"),
+    directModel("dashscope-media", "dashscope", "wan2.7-image-pro", "image"),
+    directModel("dashscope-media", "dashscope", "wan2.6-i2v", "video"),
+    directModel("dashscope-media", "dashscope", "wan2.7-i2v-2026-04-25", "video"),
+    directModel("dashscope-media", "dashscope", "wan2.7-r2v-2026-06-12", "video"),
+    directModel("dashscope-media", "dashscope", "wan2.7-t2v-2026-06-12", "video"),
+    directModel("dashscope-media", "dashscope", "wan2.7-videoedit", "video"),
+  ],
+  profile_id: "provider_profile_01j00000000000000000000003",
+  provider_id: "dashscope",
+  result_origins: ["https://dashscope-result.oss-cn-hangzhou.aliyuncs.com"],
+}, {
+  adapter: { id: "openai-image", version: "1.0.0" },
+  connection_mode: "remote-safe",
+  credential_kind: "bearer",
+  credential_configured: false,
+  display_name: "OpenAI Image",
+  enabled: false,
+  endpoint: { kind: "https", origin: "https://api.openai.com", proxy: null },
+  limits: providerLimits,
+  models: [directModel("openai-image", "openai-image", "gpt-image-2", "image")],
+  profile_id: "provider_profile_01j00000000000000000000004",
+  provider_id: "openai-image",
+  result_origins: [],
+}, {
+  adapter: { id: "volcengine-ark-media", version: "1.0.0" },
+  connection_mode: "local-validation",
+  credential_kind: "bearer",
+  credential_configured: false,
+  display_name: "Volcengine Ark",
+  enabled: false,
+  endpoint: { kind: "https", origin: "https://ark.cn-beijing.volces.com", proxy: null },
+  limits: providerLimits,
+  models: [
+    directModel("volcengine-ark-media", "volcengine-ark", "doubao-seedream-5-0-260128", "image"),
+    directModel("volcengine-ark-media", "volcengine-ark", "doubao-seedance-2-0-260128", "video"),
+  ],
+  profile_id: "provider_profile_01j00000000000000000000005",
+  provider_id: "volcengine-ark",
+  result_origins: [],
+}, {
+  adapter: { id: "kling-video", version: "1.0.0" },
+  connection_mode: "local-validation",
+  credential_kind: "kling-access-secret",
+  credential_configured: false,
+  display_name: "Kling Video",
+  enabled: false,
+  endpoint: { kind: "https", origin: "https://api-beijing.klingai.com", proxy: null },
+  limits: providerLimits,
+  models: [directModel("kling-video", "kling", "kling-v3", "video")],
+  profile_id: "provider_profile_01j00000000000000000000006",
+  provider_id: "kling",
+  result_origins: ["https://cdn.klingai.com"],
 }];
 const webPreferences = Object.freeze({
   backgroundThrottling: false,
@@ -136,14 +223,27 @@ ipcMain.handle(providerFixtureChannel, (_event, request) => {
     case "workflowCatalog":
       return [];
     case "setCredential":
-      if (typeof request.secret !== "string" || request.secret.length === 0) {
-        throw new Error("Invalid provider credential request");
-      }
       {
         const index = providerProfiles.findIndex(({ profile_id }) =>
           profile_id === request.profileId
         );
         if (index < 0) throw new Error("Invalid provider credential request");
+        const profile = providerProfiles[index];
+        const bearerValid =
+          profile.credential_kind === "bearer" &&
+          request.credential?.kind === "bearer" &&
+          typeof request.credential.secret === "string" &&
+          request.credential.secret.length > 0;
+        const klingValid =
+          profile.credential_kind === "kling-access-secret" &&
+          request.credential?.kind === "kling-access-secret" &&
+          typeof request.credential.access_key === "string" &&
+          request.credential.access_key.length > 0 &&
+          typeof request.credential.secret_key === "string" &&
+          request.credential.secret_key.length > 0;
+        if (!bearerValid && !klingValid) {
+          throw new Error("Invalid provider credential request");
+        }
         providerProfiles = providerProfiles.map((profile, profileIndex) =>
           profileIndex === index
             ? { ...profile, credential_configured: true }
@@ -176,6 +276,7 @@ ipcMain.handle(providerFixtureChannel, (_event, request) => {
           }
         }
         return {
+          mode: profile.connection_mode,
           model_id: profile.models[0].model_id,
           provider_id: profile.provider_id,
         };
@@ -214,6 +315,7 @@ ipcMain.handle(providerFixtureChannel, (_event, request) => {
       const current = providerProfiles[index];
       const updated = {
         ...request.profile,
+        connection_mode: current.connection_mode,
         credential_configured: current.credential_configured,
       };
       providerUpserts += 1;
