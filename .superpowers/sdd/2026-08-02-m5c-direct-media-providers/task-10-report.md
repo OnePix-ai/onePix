@@ -87,6 +87,35 @@ exit 0
 
 No shared async-runtime production change was needed: its existing retryable materialization path already preserves accepted bindings and skips failure observation/completion.
 
+## Second Review Evidence
+
+The second review identified one evidence gap: the signed-output tests did not prove that an otherwise policy-valid but expired OSS URL cannot publish after retrieval rejects it.
+
+The added adapter/materializer boundary test sends an `Expires=1` DashScope OSS URL through the real `dashscope-managed` origin and public-DNS review, then simulates the materializer's HTTP retrieval returning 403 by throwing a safe `TypeError` before publication. It verifies a terminal generic download failure, redaction of the access key and signature, and zero published artifacts. The production policy intentionally does not parse provider-specific expiry query parameters; actual expiry remains the retrieval boundary's responsibility.
+
+### Second Review RED
+
+```text
+Test Files  1 failed (1)
+Tests       1 failed | 48 skipped (49)
+AssertionError: expected published 1 to be 0
+```
+
+### Second Review GREEN
+
+```text
+Test Files  1 passed (1)
+Tests       1 passed | 48 skipped (49)
+
+Test Files  5 passed (5)
+Tests       197 passed (197)
+
+./node_modules/.bin/tsc --noEmit --pretty false
+exit 0
+```
+
+No production adapter or output-policy change was required.
+
 ## Implementation Notes
 
 - Protocol selection switches only on the verified immutable binding protocol. Model identifiers are used only to fail closed during exact registration/configuration validation.

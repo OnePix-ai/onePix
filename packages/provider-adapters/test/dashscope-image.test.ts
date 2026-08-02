@@ -273,15 +273,25 @@ class FailsOnceMaterializer extends RecordingMaterializer {
   }
 }
 
+type PolicyMaterializerOptions = {
+  readonly redirect?: string;
+  readonly retrieval_status?: 403;
+};
+
 class PolicyMaterializer extends RecordingMaterializer {
   published = 0;
   readonly #policy: DirectMediaOutputDownloadPolicy;
   readonly #redirect: string | undefined;
+  readonly #retrievalStatus: 403 | undefined;
 
-  constructor(policy: DirectMediaOutputDownloadPolicy, redirect?: string) {
+  constructor(
+    policy: DirectMediaOutputDownloadPolicy,
+    options: PolicyMaterializerOptions = {},
+  ) {
     super();
     this.#policy = policy;
-    this.#redirect = redirect;
+    this.#redirect = options.redirect;
+    this.#retrievalStatus = options.retrieval_status;
   }
 
   override async materialize(input: DirectMediaMaterializationRequest, signal: AbortSignal): Promise<DirectMediaMaterializedResult> {
@@ -291,6 +301,9 @@ class PolicyMaterializer extends RecordingMaterializer {
     if (this.#redirect !== undefined) {
       const redirect = this.#policy.canonicalizeRedirect(initial, initial, this.#redirect);
       this.#policy.reviewRedirect(initial, redirect.normalizedUrl, ["93.184.216.35"]);
+    }
+    if (this.#retrievalStatus === 403) {
+      throw new TypeError(`retrieval denied for ${input.source.url}`);
     }
     this.published += 1;
     return materializedImage(input);
@@ -1038,6 +1051,30 @@ describe("DashScope Image adapter", () => {
     expect(materializer.requests[0]!.source).toEqual({ kind: "url", url: signedUrl });
   });
 
+  it("does not publish an otherwise valid signed OSS URL when retrieval rejects an expired signature", async () => {
+    const selectedModel = model("wan2.7-image");
+    const selectedBinding = binding(selectedModel);
+    const materializer = new PolicyMaterializer(directMediaPolicy(selectedBinding), {
+      retrieval_status: 403,
+    });
+    const expiredUrl = "https://result-01.oss-cn-beijing.aliyuncs.com/image.png?Expires=1&OSSAccessKeyId=expired-key&Signature=expired-secret";
+    const { adapter } = adapterFor(selectedModel, new ScriptedHttp(syncSuccess(expiredUrl)), {
+      materializer,
+      selectedBinding,
+    });
+
+    const error = await failure(adapter.generate(
+      request(selectedModel, { height: 768, width: 768 }),
+      new AbortController().signal,
+    ), "UPSTREAM_UNAVAILABLE");
+
+    expect(error.failure).toMatchObject({ phase: "download", retryable: false });
+    expect(JSON.stringify(error)).not.toContain("expired-key");
+    expect(JSON.stringify(error)).not.toContain("expired-secret");
+    expect(materializer.requests[0]!.source).toEqual({ kind: "url", url: expiredUrl });
+    expect(materializer.published).toBe(0);
+  });
+
   it.each([
     ["evil suffix", "https://result-01.oss-cn-beijing.aliyuncs.com.evil.test/image.png"],
     ["unsupported region", "https://result-01.oss-cn-chengdu.aliyuncs.com/image.png"],
@@ -1063,7 +1100,7 @@ describe("DashScope Image adapter", () => {
     const selectedBinding = binding(selectedModel);
     const materializer = new PolicyMaterializer(
       directMediaPolicy(selectedBinding),
-      "https://evil.test/final.png",
+      { redirect: "https://evil.test/final.png" },
     );
     const { adapter } = adapterFor(selectedModel, new ScriptedHttp(syncSuccess(
       "https://result-01.oss-cn-beijing.aliyuncs.com/start.png",
