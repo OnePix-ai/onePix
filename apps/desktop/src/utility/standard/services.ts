@@ -63,7 +63,7 @@ import {
 import type {
   UtilityRenderBridgePort,
 } from "../media/preview-service.js";
-import { createUtilitySpeechAdapters } from "../speech/adapters.js";
+import { createUtilityDeterministicSpeechAdapter } from "../speech/adapters.js";
 import {
   mapProviderFailure,
   StandardContentService,
@@ -133,7 +133,6 @@ export interface UtilityStandardServiceDependencies {
     ): Promise<StandardResourceBytesResolution | undefined>;
   } | undefined;
   readonly runtimeResolver: () => Promise<VerifiedFfmpegRuntime>;
-  readonly speech?: SpeechSynthesisPort | undefined;
   readonly taskStore: Pick<TaskStore, "saveMetadata" | "saveStoryboard">;
   readonly templateCatalog: {
     list(
@@ -186,15 +185,14 @@ export function createUtilityStandardServices(
         videoBytes: new Uint8Array(dependencies.fixtureVideoBytes ?? []),
       })
     : undefined;
-  const speech = dependencies.speech ??
-    (dependencies.fixtureCapabilities
-      ? createUtilitySpeechAdapters({
-          artifactStore: dependencies.artifactStore,
-          selected: "deterministic",
-        })
-      : unavailableSpeech());
+  const speech = dependencies.fixtureCapabilities
+    ? createUtilityDeterministicSpeechAdapter({
+        artifactStore: dependencies.artifactStore,
+        onCall: dependencies.fixtureCapabilityAudit,
+      })
+    : unavailableSpeech();
   const registrations = [
-    ...(deterministic?.registrations ?? [localSpeechRegistration()]),
+    ...(deterministic?.registrations ?? []),
     ...(dependencies.capabilities ?? []),
   ];
   const capabilityRegistry = new UtilityStandardCapabilityRegistry(
@@ -317,8 +315,14 @@ export function createUtilityStandardServices(
         }
         throw error;
       }
+      const taskSpeech = dependencies.fixtureCapabilities
+        ? speech
+        : resolveTaskSpeech(lease);
       const taskCapabilityRegistry = new UtilityStandardCapabilityRegistry([
         ...registrations,
+        ...(dependencies.fixtureCapabilities
+          ? []
+          : [taskSpeechRegistration()]),
         ...directMediaRegistrations(lease),
         ...workflowRegistrations(lease),
       ]);
@@ -333,7 +337,7 @@ export function createUtilityStandardServices(
         frameRenderer,
         ids: dependencies.ids,
         media,
-        speech,
+        speech: taskSpeech,
         visual: taskVisual,
       });
       const providerSnapshot = providerSnapshotTrace(lease.snapshot_id);
@@ -423,6 +427,21 @@ function directMediaRegistrations(
   return Object.freeze(registrations);
 }
 
+function resolveTaskSpeech(
+  lease: ProviderRegistryLease,
+): SpeechSynthesisPort {
+  const selection = lease.defaults.speech;
+  if (selection === undefined) return unavailableSpeech();
+  try {
+    return lease.resolveSpeech(selection);
+  } catch (error) {
+    if (error instanceof ProviderOperationError) {
+      throw mapProviderFailure(error.failure, "Speech");
+    }
+    throw new Error("Speech provider resolution failed");
+  }
+}
+
 function workflowRegistrations(
   lease: ProviderRegistryLease,
 ): readonly UtilityStandardCapabilityRegistration[] {
@@ -470,6 +489,11 @@ function workflowRegistrations(
 const providerCapabilityMissing = Object.freeze(onePixErrorRecordSchema.parse({
   code: "CONFIG_MISSING",
   message: "Text provider is not configured",
+  retryable: false,
+}));
+const speechProviderMissing = Object.freeze(onePixErrorRecordSchema.parse({
+  code: "CONFIG_MISSING",
+  message: "Speech provider is not configured",
   retryable: false,
 }));
 
@@ -559,8 +583,19 @@ function createAssets(dependencies: {
   const assets: StandardAssetPort = {
     async synthesizeSpeech(request, signal) {
       throwIfAborted(signal);
+      let providerResult: unknown;
+      try {
+        providerResult = await dependencies.speech.synthesize(request, signal);
+      } catch (error) {
+        if (error === speechProviderMissing) throw error;
+        if (error instanceof ProviderOperationError) {
+          throw mapProviderFailure(error.failure, "Speech");
+        }
+        throwIfAborted(signal);
+        throw new Error("Speech provider operation failed");
+      }
       const result = speechSynthesisResultSchema.parse(
-        await dependencies.speech.synthesize(request, signal),
+        providerResult,
       );
       if (
         result.artifact.task_id !== request.task_id ||
@@ -742,7 +777,7 @@ async function exactArtifactRecord(
   return matches[0]!;
 }
 
-function localSpeechRegistration(): UtilityStandardCapabilityRegistration {
+function taskSpeechRegistration(): UtilityStandardCapabilityRegistration {
   return {
     descriptor: {
       adapter: { id: "local", version: "1.0.0" },
@@ -759,11 +794,7 @@ function localSpeechRegistration(): UtilityStandardCapabilityRegistration {
 function unavailableSpeech(): SpeechSynthesisPort {
   return Object.freeze({
     async synthesize() {
-      throw Object.freeze({
-        code: "CONFIG_MISSING",
-        message: "Standard capability is not configured",
-        retryable: false,
-      });
+      throw speechProviderMissing;
     },
   });
 }

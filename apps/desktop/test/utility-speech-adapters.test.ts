@@ -1,19 +1,27 @@
+import { createHash } from "node:crypto";
+
 import type { ArtifactStore } from "@onepix/application";
-import type {
-  SpeechSynthesisPort,
-  SpeechSynthesisRequest,
-} from "@onepix/model-ports";
+import type { SpeechSynthesisRequest } from "@onepix/model-ports";
 import { describe, expect, it, vi } from "vitest";
 
 import {
-  createUtilitySpeechAdapters,
-  readUtilitySpeechAdapterSetting,
+  createUtilityDeterministicSpeechAdapter,
 } from "../src/utility/speech/adapters.js";
 
-const unusedArtifactStore = {
+const artifactStore = {
   get: vi.fn(),
   list: vi.fn(),
-  put: vi.fn(),
+  async put(input) {
+    return {
+      created_at: "2026-07-19T12:00:00.000Z",
+      kind: input.kind,
+      path: input.path,
+      schema_version: 1 as const,
+      sha256: createHash("sha256").update(input.bytes).digest("hex"),
+      size: input.bytes.byteLength,
+      task_id: input.task_id,
+    };
+  },
 } satisfies ArtifactStore;
 
 const speechRequest: SpeechSynthesisRequest = {
@@ -26,50 +34,21 @@ const speechRequest: SpeechSynthesisRequest = {
   voice: "fixture-voice",
 };
 
-describe("utility speech adapter settings", () => {
-  it("defaults required offline runs to the deterministic adapter", () => {
-    expect(readUtilitySpeechAdapterSetting(undefined)).toBe("deterministic");
-    expect(readUtilitySpeechAdapterSetting("")).toBe("deterministic");
+describe("utility deterministic speech fixture", () => {
+  it("requires explicit construction and records fixture use", async () => {
+    const onCall = vi.fn();
+    const adapter = createUtilityDeterministicSpeechAdapter({
+      artifactStore,
+      onCall,
+    });
+
+    await expect(adapter.synthesize(
+      speechRequest,
+      new AbortController().signal,
+    )).resolves.toMatchObject({
+      adapter: { id: "deterministic" },
+      artifact: { kind: "audio", task_id: speechRequest.task_id },
+    });
+    expect(onCall).toHaveBeenCalledExactlyOnceWith("speech.synthesize");
   });
-
-  it("rejects unknown adapter settings", () => {
-    expect(() => readUtilitySpeechAdapterSetting("automatic")).toThrow(
-      "Utility speech adapter setting is invalid",
-    );
-  });
-
-  it.each(["comfyui", "edge"] as const)(
-    "keeps an explicitly selected %s adapter without fallback",
-    (selected) => {
-      const optionalAdapter = { synthesize: vi.fn() } as SpeechSynthesisPort;
-
-      const result = createUtilitySpeechAdapters({
-        artifactStore: unusedArtifactStore,
-        selected,
-        [selected]: optionalAdapter,
-      });
-
-      expect(result).toBe(optionalAdapter);
-    },
-  );
-
-  it.each([
-    ["edge", "Edge speech network capability is unavailable"],
-    ["comfyui", "comfyui speech adapter is unavailable"],
-  ] as const)(
-    "constructs the selected %s adapter with a denied offline capability",
-    async (selected, detail) => {
-      const adapter = createUtilitySpeechAdapters({
-        artifactStore: unusedArtifactStore,
-        selected,
-      });
-
-      await expect(adapter.synthesize(
-        speechRequest,
-        new AbortController().signal,
-      )).rejects.toMatchObject({
-        diagnostic: expect.objectContaining({ detail }),
-      });
-    },
-  );
 });

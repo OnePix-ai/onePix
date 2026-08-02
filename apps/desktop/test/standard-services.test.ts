@@ -17,7 +17,9 @@ import {
 import type {
   ProviderRegistryLease,
   SpeechSynthesisPort,
+  SpeechSynthesisRequest,
   TextGenerationPort,
+  WorkflowExecutionPort,
 } from "@onepix/model-ports";
 import { ProviderOperationError } from "@onepix/model-ports";
 import {
@@ -84,6 +86,7 @@ function memoryArtifacts(clock: Clock): ArtifactStore {
 function utilityStandardFixture(options: {
   readonly audit?: (operation: string) => void;
   readonly fixtureCapabilities: boolean;
+  readonly speech?: SpeechSynthesisPort;
   readonly text?: TextGenerationPort;
 } = { fixtureCapabilities: true }) {
   const clock = { now: () => new Date("2026-07-26T00:00:00.000Z") };
@@ -149,11 +152,6 @@ function utilityStandardFixture(options: {
     runtimeResolver: async () => {
       throw new TypeError("FFmpeg is not used by this fixture");
     },
-    speech: {
-      async synthesize() {
-        throw new TypeError("Speech is not used by this fixture");
-      },
-    } satisfies SpeechSynthesisPort,
     taskStore: {
       async saveMetadata() {},
       async saveStoryboard() {},
@@ -171,6 +169,7 @@ function utilityStandardFixture(options: {
       },
     },
     utilityRoot: "/tmp/onepix-standard-unit",
+    ...(options.speech === undefined ? {} : { speech: options.speech }),
     ...(options.text === undefined ? {} : { text: options.text }),
   };
   return {
@@ -178,6 +177,52 @@ function utilityStandardFixture(options: {
     artifactStore,
     externalRequests,
   };
+}
+
+function speechRequest(text: string): SpeechSynthesisRequest {
+  return {
+    budget: { max_duration_seconds: 60, max_text_characters: 1_000 },
+    correlation_id: "correlation_01k00000000000000000000000",
+    format: "wav",
+    speed: 1,
+    task_id: taskId,
+    text,
+    voice: "fixture-voice",
+  };
+}
+
+function publishingSpeech(
+  artifactStore: ArtifactStore,
+  identity: string,
+  calls: SpeechSynthesisRequest[],
+): SpeechSynthesisPort {
+  return Object.freeze({
+    async synthesize(request: SpeechSynthesisRequest) {
+      calls.push(request);
+      const bytes = new TextEncoder().encode(`speech:${identity}:${request.text}`);
+      const record = await artifactStore.put({
+        bytes,
+        kind: "audio",
+        path: `speech/${identity}.wav`,
+        task_id: request.task_id,
+      });
+      return {
+        adapter: { id: identity, version: "1.0.0" },
+        artifact: {
+          digest: record.sha256,
+          id: `art_${identity.padEnd(26, "0").slice(0, 26)}`,
+          kind: "audio" as const,
+          schema_version: 1 as const,
+          task_id: request.task_id,
+        },
+        channels: 1,
+        diagnostics: [],
+        duration_seconds: 0.25,
+        format: request.format,
+        sample_rate: 24_000,
+      };
+    },
+  });
 }
 
 describe("Utility Standard service assembly", () => {
@@ -424,6 +469,206 @@ describe("Utility Standard service assembly", () => {
     expect(taskA.lease).toBe(first.lease);
   });
 
+  it("binds direct Speech to each exact task lease after a later snapshot is active", async () => {
+    const globalSpeech = vi.fn(async () => {
+      throw new TypeError("Process-global Speech must not run");
+    });
+    const fixture = utilityStandardFixture({
+      fixtureCapabilities: false,
+      speech: { synthesize: globalSpeech },
+    });
+    const requestsA: SpeechSynthesisRequest[] = [];
+    const requestsB: SpeechSynthesisRequest[] = [];
+    const first = providerLease(21, "Snapshot A", publishingSpeech(
+      fixture.artifactStore,
+      "speecha",
+      requestsA,
+    ));
+    const taskA = fixture.taskServices.create(first.lease);
+    const second = providerLease(22, "Snapshot B", publishingSpeech(
+      fixture.artifactStore,
+      "speechb",
+      requestsB,
+    ));
+    const taskB = fixture.taskServices.create(second.lease);
+
+    const [resultA, resultB] = await Promise.all([
+      taskA.services.assets.synthesizeSpeech(
+        speechRequest("Task A"),
+        new AbortController().signal,
+      ),
+      taskB.services.assets.synthesizeSpeech(
+        speechRequest("Task B"),
+        new AbortController().signal,
+      ),
+    ]);
+
+    expect(resultA.path).toBe("speech/speecha.wav");
+    expect(resultB.path).toBe("speech/speechb.wav");
+    expect(requestsA.map(({ text }) => text)).toEqual(["Task A"]);
+    expect(requestsB.map(({ text }) => text)).toEqual(["Task B"]);
+    expect(first.speechSelections).toEqual([{
+      model_id: "speech-21",
+      provider_id: "provider-21",
+    }]);
+    expect(second.speechSelections).toEqual([{
+      model_id: "speech-22",
+      provider_id: "provider-22",
+    }]);
+    expect(globalSpeech).not.toHaveBeenCalled();
+  });
+
+  it("defers a missing direct Speech default until the first local Speech call", async () => {
+    const fixture = utilityStandardFixture({ fixtureCapabilities: false });
+    const task = fixture.taskServices.create(providerLease(23, "Text only").lease);
+
+    await expect(task.services.capabilities.resolve({
+      media_kind: "audio",
+      registry_identity: null,
+      selection: null,
+    }, new AbortController().signal)).resolves.toMatchObject({
+      execution: "direct",
+      media_kind: "audio",
+    });
+    await expect(task.services.assets.synthesizeSpeech(
+      speechRequest("No direct provider"),
+      new AbortController().signal,
+    )).rejects.toEqual({
+      code: "CONFIG_MISSING",
+      message: "Speech provider is not configured",
+      retryable: false,
+    });
+  });
+
+  it("maps Speech resolution and operation failures without exposing Provider detail", async () => {
+    const fixture = utilityStandardFixture({ fixtureCapabilities: false });
+    const secret = "Authorization: Bearer speech-secret";
+    const failure = (code: "AUTHENTICATION_FAILED" | "UPSTREAM_UNAVAILABLE") =>
+      new ProviderOperationError(createProviderFailure({
+        adapter: { id: "fixture-speech", version: "1.0.0" },
+        code,
+        correlation_id: "correlation_01k00000000000000000000000",
+        detail: `${secret} https://private.example/speech`,
+        model_id: "speech-24",
+        phase: "submit",
+        provider_id: "provider-24",
+        retryable: code === "UPSTREAM_UNAVAILABLE",
+      }));
+    const resolving = providerLease(24, "Resolve failure", {
+      async synthesize() {
+        throw new TypeError("unused");
+      },
+    });
+    const resolvingLease = {
+      ...resolving.lease,
+      resolveSpeech() {
+        throw failure("AUTHENTICATION_FAILED");
+      },
+    } as ProviderRegistryLease;
+
+    let resolutionError: unknown;
+    try {
+      fixture.taskServices.create(resolvingLease);
+    } catch (error) {
+      resolutionError = error;
+    }
+    expect(resolutionError).toMatchObject({
+      code: "AUTH_FAILED",
+      message: "Speech provider authentication failed",
+      retryable: false,
+    });
+    expect(JSON.stringify(resolutionError)).not.toContain(secret);
+
+    const operating = providerLease(25, "Operation failure", {
+      async synthesize() {
+        throw failure("UPSTREAM_UNAVAILABLE");
+      },
+    });
+    const task = fixture.taskServices.create(operating.lease);
+    const operationError = await task.services.assets.synthesizeSpeech(
+      speechRequest("Provider operation"),
+      new AbortController().signal,
+    ).catch((error: unknown) => error);
+    expect(operationError).toMatchObject({
+      code: "PROVIDER_TRANSIENT",
+      message: "Speech provider is temporarily unavailable",
+      retryable: true,
+    });
+    expect(JSON.stringify(operationError)).not.toContain(secret);
+  });
+
+  it("keeps Workflow Speech available without a direct Speech default", async () => {
+    const fixture = utilityStandardFixture({ fixtureCapabilities: false });
+    const base = providerLease(26, "Workflow Speech");
+    const selection = {
+      model_id: "workflow-runtime",
+      provider_id: "comfyui.local",
+      workflow_id: "tts-edge",
+    };
+    const workflow: WorkflowExecutionPort = {
+      async submit() {
+        return {
+          adapter: { id: "comfyui", version: "1.0.0" },
+          external_task_ref: "speech.workflow.26",
+          schema_version: 1,
+          submitted_at: "2026-08-03T00:00:00.000Z",
+        };
+      },
+      async collect() {
+        throw new TypeError("collect is outside this focused test");
+      },
+      async cancel() {},
+    };
+    const lease = {
+      ...base.lease,
+      resolveWorkflow(candidate: unknown, workflowId: string) {
+        expect(candidate).toEqual(selection);
+        expect(workflowId).toBe("tts-edge");
+        return workflow;
+      },
+      workflow_catalog: [{
+        adapter: { id: "comfyui", version: "1.0.0" },
+        capabilities: ["speech"],
+        digest: "d".repeat(64),
+        display_name: "Reviewed Speech",
+        model_id: selection.model_id,
+        parameter_schema: { type: "object" },
+        provider_id: selection.provider_id,
+        supports_cancel: true,
+        version: "1.0.0",
+        workflow_id: selection.workflow_id,
+      }],
+    } as ProviderRegistryLease;
+    const task = fixture.taskServices.create(lease);
+
+    await expect(task.services.assets.submitWorkflow({
+      artifacts: [],
+      correlation_id: "correlation_01k00000000000000000000000",
+      parameters: { operation: "speech" },
+      resources: [],
+      selection,
+      task_id: taskId,
+    }, new AbortController().signal)).resolves.toMatchObject({
+      external_task_ref: "speech.workflow.26",
+    });
+  });
+
+  it("uses deterministic Speech only for fixture composition and records its audit", async () => {
+    const operations: string[] = [];
+    const fixture = utilityStandardFixture({
+      audit: (operation) => operations.push(operation),
+      fixtureCapabilities: true,
+    });
+
+    await expect(fixture.services.assets.synthesizeSpeech(
+      speechRequest("Deterministic fixture"),
+      new AbortController().signal,
+    )).resolves.toMatchObject({
+      artifact: { kind: "audio", task_id: taskId },
+    });
+    expect(operations).toEqual(["speech.synthesize"]);
+  });
+
   it("routes direct image and video through the exact task lease defaults", async () => {
     const fixture = utilityStandardFixture({ fixtureCapabilities: false });
     const text = providerLease(4, "Snapshot Direct");
@@ -660,9 +905,14 @@ describe("Utility Standard service assembly", () => {
   });
 });
 
-function providerLease(revision: number, title: string): {
+function providerLease(
+  revision: number,
+  title: string,
+  speech?: SpeechSynthesisPort,
+): {
   readonly lease: ProviderRegistryLease;
   readonly selections: unknown[];
+  readonly speechSelections: unknown[];
 } {
   const snapshot = createProviderConfigSnapshot({
     defaults: {},
@@ -674,16 +924,28 @@ function providerLease(revision: number, title: string): {
     model_id: `text-${revision}`,
     provider_id: `provider-${revision}`,
   };
+  const speechSelection = {
+    model_id: `speech-${revision}`,
+    provider_id: `provider-${revision}`,
+  };
   const selections: unknown[] = [];
+  const speechSelections: unknown[] = [];
   const unsupported = () => {
     throw new TypeError("Unexpected non-Text capability resolution");
   };
   const lease = {
     catalog: [],
-    defaults: { text: selection },
+    defaults: {
+      text: selection,
+      ...(speech === undefined ? {} : { speech: speechSelection }),
+    },
     release() {},
     resolveImage: unsupported,
-    resolveSpeech: unsupported,
+    resolveSpeech(candidate) {
+      if (speech === undefined) return unsupported();
+      speechSelections.push(candidate);
+      return speech;
+    },
     resolveText(candidate) {
       selections.push(candidate);
       return {
@@ -707,5 +969,5 @@ function providerLease(revision: number, title: string): {
     snapshot_id: snapshot.snapshot_id,
     workflow_catalog: [],
   } as ProviderRegistryLease;
-  return { lease, selections };
+  return { lease, selections, speechSelections };
 }

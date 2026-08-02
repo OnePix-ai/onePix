@@ -82,10 +82,6 @@ import {
   publishUtilityWorkflowMappings,
 } from "./provider/index.js";
 import {
-  createUtilitySpeechAdapters,
-  readUtilitySpeechAdapterSetting,
-} from "./speech/adapters.js";
-import {
   createUtilityEdgeSpeechProbe,
   createUtilitySpeechArtifactWriter,
   createUtilityWorkflowSpeechFinalizer,
@@ -397,10 +393,6 @@ const previewService = new PreviewService({
   resourceResolver: renderResourceResolver,
   templateRenderer,
 });
-const speech = createUtilitySpeechAdapters({
-  artifactStore,
-  selected: readUtilitySpeechAdapterSetting(process.env.ONEPIX_SPEECH_ADAPTER),
-});
 const fixtureCapabilities = readUtilityFixtureCapabilitySetting(
   executionMode,
   process.env.ONEPIX_M4_FIXTURE_CAPABILITIES,
@@ -445,7 +437,6 @@ const standard = createUtilityStandardServices({
     },
   },
   runtimeResolver: resolveFfmpegRuntime,
-  speech,
   taskStore: fixtureCapabilities
     ? {
         async saveMetadata() {

@@ -1295,7 +1295,13 @@ describe("UtilityPipelineExecutionAdapter", () => {
   it("saves the retained snapshot before task construction and removes it after completion", async () => {
     const lifecycle: string[] = [];
     const snapshot = providerTaskSnapshot(11);
-    const lease = providerTaskLease(snapshot, lifecycle);
+    const speechSelection = {
+      model_id: "speech-snapshot-11",
+      provider_id: "speech-provider-11",
+    };
+    const lease = providerTaskLease(snapshot, lifecycle, {
+      speech: speechSelection,
+    });
     const adapter = new UtilityPipelineExecutionAdapter({
       clock: { now: () => new Date("2026-07-11T12:34:56.000Z") },
       createRunner: () => ({
@@ -1329,6 +1335,7 @@ describe("UtilityPipelineExecutionAdapter", () => {
         },
         standardTaskServices: {
           create(candidate) {
+            expect(candidate.defaults.speech).toEqual(speechSelection);
             lifecycle.push(`factory:${candidate.snapshot_id}`);
             return {
               definition: { id: "provider-standard" },
@@ -1796,6 +1803,7 @@ function providerTaskOwnership(binding: WorkflowTaskBinding): WorkflowTaskOwners
 function providerTaskLease(
   snapshot: ProviderConfigSnapshot,
   lifecycle: string[],
+  defaults: ProviderRegistryLease["defaults"] = {},
 ): ProviderRegistryLease {
   const unsupported = () => {
     throw new TypeError("Capability resolution is not part of this test");
@@ -1803,7 +1811,7 @@ function providerTaskLease(
   let released = false;
   const lease = {
     catalog: [],
-    defaults: {},
+    defaults,
     release() {
       if (released) throw new Error("Lease released more than once");
       released = true;

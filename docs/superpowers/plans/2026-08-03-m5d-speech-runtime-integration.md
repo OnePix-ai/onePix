@@ -867,18 +867,21 @@ git commit -m "feat: compose speech provider snapshots"
 
 **Files:**
 - Modify: `apps/desktop/src/utility/standard/services.ts`
+- Modify: `apps/desktop/src/utility/standard/content-service.ts`
 - Modify: `apps/desktop/src/utility/index.ts`
+- Modify: `apps/desktop/src/utility/speech/adapters.ts`
 - Modify: `apps/desktop/test/standard-services.test.ts`
+- Modify: `apps/desktop/test/utility-speech-adapters.test.ts`
 - Modify: `apps/desktop/test/utility-runtime.test.ts`
-- Modify: `tests/integration/standard-pipeline.test.ts`
-- Delete: obsolete production selector code from `apps/desktop/src/utility/speech/adapters.ts`
+- Modify: `tests/integration/standard-provider.test.ts`
+- Modify: `tests/integration/standard-media.test.ts`
 
 **Interfaces:**
 - Consumes: `lease.defaults.speech` and `lease.resolveSpeech()`.
 - Produces: a task-local `StandardAssetPort` whose direct Speech port belongs to
   the same lease as Text, direct media, and Workflow capabilities.
 
-- [ ] **Step 1: Write failing two-snapshot Speech tests**
+- [x] **Step 1: Write failing two-snapshot Speech tests**
 
 Create leases A and B with distinct Speech ports and defaults. Start Task A,
 activate B, start Task B, and assert exact results/selections. Add cases for:
@@ -891,15 +894,15 @@ activate B, start Task B, and assert exact results/selections. Add cases for:
 - fixture mode: deterministic Speech works and writes the fixture audit;
 - production mode: deterministic factory and old selector are never called.
 
-- [ ] **Step 2: Run Standard tests and confirm RED**
+- [x] **Step 2: Run Standard tests and confirm RED**
 
 ```bash
-pnpm vitest run apps/desktop/test/standard-services.test.ts apps/desktop/test/utility-runtime.test.ts tests/integration/standard-pipeline.test.ts
+pnpm vitest run apps/desktop/test/standard-services.test.ts apps/desktop/test/utility-runtime.test.ts tests/integration/standard-provider.test.ts
 ```
 
 Expected: FAIL because task assets still close over process-global Speech.
 
-- [ ] **Step 3: Replace the shared production Speech port**
+- [x] **Step 3: Replace the shared production Speech port**
 
 Keep deterministic Speech only in the fixture branch. In task creation:
 
@@ -915,7 +918,7 @@ Create task assets with `taskSpeech`; do not include
 operation-time `ProviderOperationError` uses `mapProviderFailure()` before it
 crosses the Pipeline boundary.
 
-- [ ] **Step 4: Remove the production environment selector**
+- [x] **Step 4: Remove the production environment selector**
 
 Delete `readUtilitySpeechAdapterSetting` use and any process startup read of
 `ONEPIX_SPEECH_ADAPTER`. Retain only an explicit deterministic factory used by
@@ -928,19 +931,19 @@ rg -n 'ONEPIX_SPEECH_ADAPTER|localSpeechRegistration' apps packages scripts elec
 
 Expected: no match outside tests that assert its rejection/removal.
 
-- [ ] **Step 5: Run focused tests, integration, and typecheck**
+- [x] **Step 5: Run focused tests, integration, and typecheck**
 
 ```bash
-pnpm vitest run apps/desktop/test/standard-services.test.ts apps/desktop/test/utility-runtime.test.ts tests/integration/standard-pipeline.test.ts packages/model-ports/test/speech.test.ts
+pnpm vitest run apps/desktop/test/standard-services.test.ts apps/desktop/test/utility-runtime.test.ts tests/integration/standard-provider.test.ts packages/model-ports/test/speech.test.ts
 pnpm typecheck
 ```
 
 Expected: PASS.
 
-- [ ] **Step 6: Commit task-bound Standard Speech**
+- [x] **Step 6: Commit task-bound Standard Speech**
 
 ```bash
-git add apps/desktop/src/utility/standard/services.ts apps/desktop/src/utility/index.ts apps/desktop/src/utility/speech/adapters.ts apps/desktop/test/standard-services.test.ts apps/desktop/test/utility-runtime.test.ts tests/integration/standard-pipeline.test.ts
+git add apps/desktop/src/utility/standard/services.ts apps/desktop/src/utility/standard/content-service.ts apps/desktop/src/utility/index.ts apps/desktop/src/utility/speech/adapters.ts apps/desktop/test/standard-services.test.ts apps/desktop/test/utility-speech-adapters.test.ts apps/desktop/test/utility-runtime.test.ts tests/integration/standard-provider.test.ts tests/integration/standard-media.test.ts
 git commit -m "feat: bind standard speech to task leases"
 ```
 

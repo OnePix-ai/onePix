@@ -26,6 +26,7 @@ import type {
   ProviderConfigSnapshot,
   ProviderProfileId,
   ProviderRegistryLease,
+  SpeechSynthesisPort,
   TextGenerationPort,
   WorkflowDescriptor,
   WorkflowExecutionPort,
@@ -424,6 +425,111 @@ describe("Standard Provider filesystem integration", () => {
       },
       supports_cancel: true,
     });
+  });
+
+  it("publishes direct Speech through the exact retained lease on the task filesystem", async () => {
+    const root = await mkdtemp(join(tmpdir(), "onepix-provider-speech-lease-"));
+    roots.push(root);
+    const tasksRoot = join(root, "tasks");
+    const artifactStore = new FsArtifactStore(tasksRoot, pipelineClock);
+    const taskStore = new FsTaskStore(tasksRoot);
+    let sequence = 0;
+    const assembly = createUtilityStandardServices({
+      artifactStore,
+      bundleLoader: new ImmutableTemplateBundleLoader(resourcesRoot),
+      clock: pipelineClock,
+      fixtureCapabilities: false,
+      ids: {
+        nextArtifactId: () => `art_${(sequence++).toString(36).padStart(26, "0")}`,
+        nextCorrelationId: () => `correlation_${(sequence++).toString(36).padStart(26, "0")}`,
+        nextExternalTaskRef: () => `workflow.${(sequence++).toString(36).padStart(26, "0")}`,
+        nextRenderRequestId: () => `render_${(sequence++).toString(36).padStart(26, "0")}`,
+      },
+      renderBridge: {
+        async render() {
+          throw new Error("Rendering is not used by this Speech test");
+        },
+      },
+      runtimeResolver: async () => runtime,
+      taskStore,
+      templateCatalog: new ImmutableTemplateCatalog(resourcesRoot),
+      utilityRoot: join(root, "media"),
+    });
+    const speechSelection = {
+      model_id: "speech-exact",
+      provider_id: "speech-provider",
+    };
+    const resolvedSelections: unknown[] = [];
+    const speech: SpeechSynthesisPort = {
+      async synthesize(request) {
+        const bytes = new TextEncoder().encode("exact retained speech");
+        const record = await artifactStore.put({
+          bytes,
+          kind: "audio",
+          path: "speech/exact-retained.wav",
+          task_id: request.task_id,
+        });
+        return {
+          adapter: { id: "fixture-speech", version: "1.0.0" },
+          artifact: {
+            digest: record.sha256,
+            id: "art_01k00000000000000000000031",
+            kind: "audio",
+            schema_version: 1,
+            task_id: request.task_id,
+          },
+          channels: 1,
+          diagnostics: [],
+          duration_seconds: 0.5,
+          format: request.format,
+          sample_rate: 24_000,
+        };
+      },
+    };
+    const unsupported = () => {
+      throw new Error("Unexpected capability resolution");
+    };
+    const lease = {
+      catalog: [],
+      defaults: {
+        speech: speechSelection,
+        text: { model_id: "text", provider_id: "text" },
+      },
+      release() {},
+      resolveImage: unsupported,
+      resolveSpeech(selection: unknown) {
+        resolvedSelections.push(selection);
+        return speech;
+      },
+      resolveText: () => ({
+        async generate() {
+          throw new Error("Text generation is not used by this Speech test");
+        },
+      }),
+      resolveVideo: unsupported,
+      resolveVision: unsupported,
+      resolveWorkflow: unsupported,
+      retain() { return this; },
+      snapshot: snapshotWithoutCapability,
+      snapshot_id: snapshotWithoutCapability.snapshot_id,
+      workflow_catalog: [],
+    } satisfies ProviderRegistryLease;
+
+    const task = assembly.taskServices.create(lease);
+    await expect(task.services.assets.synthesizeSpeech({
+      budget: { max_duration_seconds: 60, max_text_characters: 1_000 },
+      correlation_id: "correlation_01k00000000000000000000031",
+      format: "wav",
+      speed: 1,
+      task_id: taskA,
+      text: "Exact retained Speech.",
+      voice: "fixture-voice",
+    }, new AbortController().signal)).resolves.toMatchObject({
+      artifact: { kind: "audio", task_id: taskA },
+      path: "speech/exact-retained.wav",
+    });
+    expect(resolvedSelections).toEqual([speechSelection]);
+    await expect(artifactStore.list(taskA)).resolves.toHaveLength(1);
   });
 
   it("persists, pins, restores, fails closed, and cleans terminal snapshots", async () => {

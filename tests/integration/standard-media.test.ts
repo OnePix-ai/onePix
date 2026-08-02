@@ -217,7 +217,6 @@ describe("Standard real-media Utility integration", () => {
         },
       },
       runtimeResolver: async () => runtime,
-      speech: undefined,
       taskStore,
       templateCatalog: new ImmutableTemplateCatalog(resourcesRoot),
       utilityRoot: join(root, "media"),
