@@ -9,6 +9,7 @@
   "dependencies": {
     "@onepix/application": "workspace:*",
     "@onepix/domain": "workspace:*",
-    "@onepix/model-ports": "workspace:*"
+    "@onepix/model-ports": "workspace:*",
+    "json-dup-key-validator": "1.0.3"
   }
 }

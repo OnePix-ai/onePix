@@ -21,6 +21,7 @@ export {
   type LegacyDiagnosticCallback,
 } from "./legacy-history.js";
 export { FsTaskStore } from "./task-store.js";
+export { FsDirectMediaTaskBindingPersistence } from "./direct-media-task-binding-persistence.js";
 export { FsWorkflowTaskBindingPersistence } from "./workflow-task-binding-persistence.js";
 export {
   MAX_TASK_RESOURCE_BYTES,

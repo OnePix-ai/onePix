@@ -31,6 +31,7 @@ import {
   type OnePixErrorRecord,
   type TaskId,
 } from "@onepix/domain";
+import { parse as parseWithoutDuplicateKeys } from "json-dup-key-validator";
 
 export const MAX_JSON_BYTES = 1_048_576;
 export const STORAGE_FAILURE_MESSAGE = "Storage operation failed";
@@ -489,7 +490,7 @@ async function readAtomicJsonFile<T>(
       await guard.assertStable();
       await assertOpenRegularFile(target, handle, before);
       const decoded = UTF8_DECODER.decode(bytes);
-      const parsed = parse(JSON.parse(decoded));
+      const parsed = parse(parseWithoutDuplicateKeys(decoded, false));
       await handle.close();
       handle = undefined;
       return parsed;

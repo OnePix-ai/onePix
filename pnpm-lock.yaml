@@ -269,6 +269,9 @@ importers:
       '@onepix/model-ports':
         specifier: workspace:*
         version: link:../model-ports
+      json-dup-key-validator:
+        specifier: 1.0.3
+        version: 1.0.3
 
   packages/pipelines:
     dependencies:
