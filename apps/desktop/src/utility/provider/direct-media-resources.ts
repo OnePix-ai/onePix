@@ -344,7 +344,6 @@ function awaitUrlRetrieval(
   promise: Promise<UtilityDirectMediaOutputRetrieval>,
   signal: AbortSignal,
 ): Promise<UtilityDirectMediaOutputRetrieval> {
-  assertLiveSignal(signal);
   return new Promise((resolve, reject) => {
     let settled = false;
     const onAbort = () => {
@@ -353,6 +352,7 @@ function awaitUrlRetrieval(
       reject(abortReason(signal));
     };
     signal.addEventListener("abort", onAbort, { once: true });
+    if (signal.aborted) onAbort();
     void Promise.resolve(promise).then(
       (value) => {
         signal.removeEventListener("abort", onAbort);

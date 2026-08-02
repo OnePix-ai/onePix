@@ -723,6 +723,53 @@ describe("direct media result materialization", () => {
     }
   });
 
+  it("zeroes a URL retrieval that fulfills after cancellation", async () => {
+    let resolveRetrieval!: (value: {
+      readonly bytes: Uint8Array;
+      readonly mime_type: "image/png";
+    }) => void;
+    const pending = new Promise<{
+      readonly bytes: Uint8Array;
+      readonly mime_type: "image/png";
+    }>((resolve) => {
+      resolveRetrieval = resolve;
+    });
+    let retrievalStarted!: () => void;
+    const started = new Promise<void>((resolve) => {
+      retrievalStarted = resolve;
+    });
+    const fixture = await directMediaMaterializerFor({
+      urlRetriever: Object.freeze({
+        retrieve() {
+          retrievalStarted();
+          return pending;
+        },
+      }),
+    });
+    const lateBytes = new Uint8Array(Buffer.from(tinyPngBase64, "base64"));
+    const controller = new AbortController();
+    try {
+      const operation = fixture.materializer.materialize({
+        expected_kind: "image",
+        source: { kind: "url", url: "https://media.example.test/result.png" },
+        task_id: taskId,
+      }, controller.signal);
+      await started;
+      controller.abort(new DOMException("stop", "AbortError"));
+      await expect(operation).rejects.toThrow("stop");
+      resolveRetrieval({ bytes: lateBytes, mime_type: "image/png" });
+      await Promise.resolve();
+      await Promise.resolve();
+
+      expect([...lateBytes]).toEqual(new Array(lateBytes.byteLength).fill(0));
+      expect(fixture.executions).toEqual([]);
+      expect(fixture.puts).toEqual([]);
+    } finally {
+      resolveRetrieval({ bytes: lateBytes, mime_type: "image/png" });
+      await fixture.cleanup();
+    }
+  });
+
   it.each([
     ["a URL source without a retriever", { kind: "url", url: "https://media.example.test/signed?token=secret" }],
     ["a data URL", { data: `data:image/png;base64,${tinyPngBase64}`, kind: "base64" }],

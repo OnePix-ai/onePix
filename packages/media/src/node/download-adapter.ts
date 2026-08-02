@@ -684,6 +684,7 @@ export class VerifiedDownloadAdapter {
       scope.throwIfInterrupted(context.correlationId);
       await workspace.cleanup();
       workspace = undefined;
+      scope.throwIfInterrupted(context.correlationId);
       const bytes = new Uint8Array(candidate.bytes);
       candidate.bytes.fill(0);
       return Object.freeze({
