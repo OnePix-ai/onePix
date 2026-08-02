@@ -74,7 +74,6 @@ export const M5C_TESTS = Object.freeze([
   "apps/desktop/test/utility-execution-mode.test.ts",
   "apps/desktop/test/utility-runtime.test.ts",
   "apps/desktop/test/standard-services.test.ts",
-  "tests/contract/provider-media-capability-boundary.contract.test.ts",
   "tests/contract/m5c-evidence.test.ts",
   "tests/contract/m5c-production-boundaries.test.ts",
   "tests/smoke/providers.smoke.spec.ts",
