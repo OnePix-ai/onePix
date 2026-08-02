@@ -115,7 +115,9 @@ function refineRendererProviderProfile(
   profile: {
     readonly adapter: { readonly id: string; readonly version: string };
     readonly credential_kind: "none" | "bearer" | "kling-access-secret";
-    readonly endpoint: { readonly kind: "https" | "comfyui-local" };
+    readonly endpoint: {
+      readonly kind: "https" | "comfyui-local" | "edge-speech";
+    };
     readonly models: readonly {
       readonly adapter: { readonly id: string; readonly version: string };
       readonly provider_id: string;
@@ -127,7 +129,7 @@ function refineRendererProviderProfile(
 ): void {
   if (
     (profile.endpoint.kind === "https" && profile.credential_kind === "none") ||
-    (profile.endpoint.kind === "comfyui-local" && (
+    (profile.endpoint.kind !== "https" && (
       profile.credential_kind !== "none" || profile.result_origins.length !== 0
     ))
   ) {
@@ -177,12 +179,12 @@ export const rendererProviderProfileSchema = z.object({
     });
   }
   if (
-    profile.endpoint.kind === "comfyui-local" &&
+    profile.endpoint.kind !== "https" &&
     profile.credential_configured
   ) {
     context.addIssue({
       code: "custom",
-      message: "Local provider profiles reject configured credentials",
+      message: "Credential-free provider profiles reject configured credentials",
       path: ["credential_configured"],
     });
   }

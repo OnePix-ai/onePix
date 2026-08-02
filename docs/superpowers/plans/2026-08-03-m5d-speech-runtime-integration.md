@@ -6,7 +6,7 @@
 
 **Architecture:** Stable Speech contracts remain in `@onepix/model-ports`; `@onepix/provider-adapters` owns Registry registrations, Workflow-to-Speech orchestration, and Provider failure normalization. `@onepix/media/node` owns closed FFmpeg audio processing, while Electron Utility owns Edge runtime isolation, task artifact publication, ProviderHost composition, and Standard task overlays.
 
-**Tech Stack:** TypeScript 7, Zod 4, Electron Utility Process, React 19, Vitest 4, Playwright, `msedge-tts@2.0.7`, FFmpeg/ffprobe, pnpm 10.
+**Tech Stack:** TypeScript 7, Zod 4, Electron Utility Process, React 19, Vitest 4, Playwright, `msedge-tts@2.0.7`, FFmpeg/ffprobe, pnpm 11.
 
 ## Global Constraints
 
@@ -63,15 +63,14 @@
 **Files:**
 - Modify: `packages/model-ports/src/provider/snapshot.ts`
 - Modify: `packages/contracts/src/ipc.ts`
-- Modify: `packages/model-ports/test/provider.test.ts`
+- Modify: `packages/model-ports/test/provider-contracts.test.ts`
 - Modify: `packages/contracts/test/ipc.test.ts`
-- Modify: `tests/contract/provider-snapshot-migration.contract.test.ts`
 
 **Interfaces:**
 - Produces: `ProviderEndpoint` variant `{ kind: "edge-speech"; origin: "https://speech.platform.bing.com"; proxy: null }`.
 - Preserves: schema version 3 and every existing HTTPS/ComfyUI credential invariant.
 
-- [ ] **Step 1: Write failing endpoint and IPC tests**
+- [x] **Step 1: Write failing endpoint and IPC tests**
 
 Add table-driven assertions that parse the exact Edge profile and reject a changed host, path, port, proxy, result origin, `credential_kind !== "none"`, or any `credential_ref`:
 
@@ -93,17 +92,17 @@ for (const endpoint of [
 Assert an enabled Edge Renderer profile is valid with
 `credential_configured: false`, while enabled generic HTTPS still rejects it.
 
-- [ ] **Step 2: Run the focused tests and confirm RED**
+- [x] **Step 2: Run the focused tests and confirm RED**
 
 Run:
 
 ```bash
-pnpm vitest run packages/model-ports/test/provider.test.ts packages/contracts/test/ipc.test.ts tests/contract/provider-snapshot-migration.contract.test.ts
+pnpm vitest run packages/model-ports/test/provider-contracts.test.ts packages/contracts/test/ipc.test.ts
 ```
 
 Expected: FAIL because `edge-speech` is not in `providerEndpointSchema`.
 
-- [ ] **Step 3: Implement the exact endpoint refinement**
+- [x] **Step 3: Implement the exact endpoint refinement**
 
 Add a literal schema and branch endpoint-specific credential validation:
 
@@ -125,21 +124,21 @@ Keep the generic HTTPS and exact-loopback ComfyUI branches byte-for-byte
 equivalent in behavior. Update Renderer refinement to reject configured
 credentials for both `comfyui-local` and `edge-speech`.
 
-- [ ] **Step 4: Run focused tests and typecheck**
+- [x] **Step 4: Run focused tests and typecheck**
 
 Run:
 
 ```bash
-pnpm vitest run packages/model-ports/test/provider.test.ts packages/contracts/test/ipc.test.ts tests/contract/provider-snapshot-migration.contract.test.ts
+pnpm vitest run packages/model-ports/test/provider-contracts.test.ts packages/contracts/test/ipc.test.ts
 pnpm typecheck
 ```
 
 Expected: all selected tests PASS and typecheck exits 0.
 
-- [ ] **Step 5: Commit the endpoint contract**
+- [x] **Step 5: Commit the endpoint contract**
 
 ```bash
-git add packages/model-ports/src/provider/snapshot.ts packages/contracts/src/ipc.ts packages/model-ports/test/provider.test.ts packages/contracts/test/ipc.test.ts tests/contract/provider-snapshot-migration.contract.test.ts
+git add packages/model-ports/src/provider/snapshot.ts packages/contracts/src/ipc.ts packages/model-ports/test/provider-contracts.test.ts packages/contracts/test/ipc.test.ts packages/provider-adapters/test/comfyui-workflow.test.ts packages/provider-adapters/test/openai-compatible-text.test.ts docs/superpowers/plans/2026-08-03-m5d-speech-runtime-integration.md
 git commit -m "feat: add closed edge speech endpoint"
 ```
 

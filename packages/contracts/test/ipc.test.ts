@@ -220,6 +220,43 @@ describe("ipcContract", () => {
     credential_configured: _credentialConfigured,
     ...draft
   }) => draft)(providerProfile);
+  const edgeSpeechProfile = {
+    adapter: { id: "edge-speech", version: "1.0.0" },
+    connection_mode: "remote-safe" as const,
+    credential_configured: false,
+    credential_kind: "none" as const,
+    display_name: "Edge Speech",
+    enabled: true,
+    endpoint: {
+      kind: "edge-speech" as const,
+      origin: "https://speech.platform.bing.com" as const,
+      proxy: null,
+    },
+    limits: {
+      concurrency: 1,
+      connect_timeout_ms: 5_000,
+      first_byte_timeout_ms: 30_000,
+      idle_timeout_ms: 30_000,
+      max_attempts: 1,
+      retry_base_delay_ms: 250,
+      retry_max_delay_ms: 250,
+      total_timeout_ms: 60_000,
+    },
+    models: [{
+      adapter: { id: "edge-speech", version: "1.0.0" },
+      capabilities: ["speech"],
+      input_modalities: ["text"],
+      model_id: "edge-read-aloud",
+      output_modalities: ["audio"],
+      parameter_schema: {},
+      provider_id: "edge-speech",
+      verified: true,
+      version: "1.0.0",
+    }],
+    profile_id: "provider_profile_01j00000000000000000000008",
+    provider_id: "edge-speech",
+    result_origins: [],
+  } as const;
   const resource = {
     digest: "b".repeat(64),
     id: "res_01j00000000000000000000000",
@@ -410,6 +447,27 @@ describe("ipcContract", () => {
         },
       },
     }).success).toBe(true);
+  });
+
+  it("allows enabled Edge Speech without credentials and keeps HTTPS credential-bound", () => {
+    const response = ipcContract[ipcChannels.providerList].response;
+
+    expect(response.safeParse({
+      ok: true,
+      value: { profiles: [edgeSpeechProfile] },
+    }).success).toBe(true);
+    expect(response.safeParse({
+      ok: true,
+      value: {
+        profiles: [{ ...edgeSpeechProfile, credential_configured: true }],
+      },
+    }).success).toBe(false);
+    expect(response.safeParse({
+      ok: true,
+      value: {
+        profiles: [{ ...providerProfile, credential_configured: false }],
+      },
+    }).success).toBe(false);
   });
 
   it("accepts only safe ready or mapping-required workflow catalog entries", () => {

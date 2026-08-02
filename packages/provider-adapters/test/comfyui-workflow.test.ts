@@ -60,7 +60,7 @@ const MODEL: ModelDescriptor = {
   version: "2026-07-31",
 };
 
-const PROFILE: SafeProviderProfile = {
+const PROFILE = {
   adapter: ADAPTER,
   credential_kind: "none",
   display_name: "Local ComfyUI",
@@ -85,7 +85,7 @@ const PROFILE: SafeProviderProfile = {
   profile_id: "provider_profile_01j00000000000000000000000",
   provider_id: "comfyui.local",
   result_origins: [],
-};
+} satisfies SafeProviderProfile;
 
 const BUNDLE = compileComfyUiBundle({
   path: "selfhost/image_fixture.json",

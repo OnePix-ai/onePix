@@ -34,7 +34,7 @@ const MODEL: ModelDescriptor = {
   verified: true,
   version: "2026-07-28",
 };
-const PROFILE: SafeProviderProfile = {
+const PROFILE = {
   adapter: ADAPTER,
   credential_kind: "bearer",
   credential_ref: "credential_01j00000000000000000000000",
@@ -55,7 +55,7 @@ const PROFILE: SafeProviderProfile = {
   profile_id: "provider_profile_01j00000000000000000000000",
   provider_id: "fixture-provider",
   result_origins: ["https://fixture.invalid"],
-};
+} satisfies SafeProviderProfile;
 const TEXT_REQUEST: TextGenerationRequest = {
   correlation_id: "correlation_01j00000000000000000000000",
   max_output_tokens: 128,

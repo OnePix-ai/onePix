@@ -261,6 +261,81 @@ describe("provider contracts", () => {
     })).toThrow();
   });
 
+  it("accepts only the closed credential-free Edge Speech endpoint", () => {
+    const endpoint = {
+      kind: "edge-speech" as const,
+      origin: "https://speech.platform.bing.com" as const,
+      proxy: null,
+    };
+    const profile = {
+      adapter: { id: "edge-speech", version: "1.0.0" },
+      credential_kind: "none" as const,
+      display_name: "Edge Speech",
+      enabled: true,
+      endpoint,
+      limits: {
+        concurrency: 1,
+        connect_timeout_ms: 5_000,
+        first_byte_timeout_ms: 30_000,
+        idle_timeout_ms: 30_000,
+        max_attempts: 1,
+        retry_base_delay_ms: 250,
+        retry_max_delay_ms: 250,
+        total_timeout_ms: 60_000,
+      },
+      models: [{
+        adapter: { id: "edge-speech", version: "1.0.0" },
+        capabilities: ["speech"],
+        input_modalities: ["text"],
+        model_id: "edge-read-aloud",
+        output_modalities: ["audio"],
+        parameter_schema: {},
+        provider_id: "edge-speech",
+        verified: true,
+        version: "1.0.0",
+      }],
+      profile_id: "provider_profile_01j00000000000000000000008",
+      provider_id: "edge-speech",
+      result_origins: [],
+    } as const;
+
+    expect(providerEndpointSchema.parse(endpoint)).toEqual(endpoint);
+    expect(safeProviderProfileSchema.parse(profile)).toMatchObject({
+      credential_kind: "none",
+      enabled: true,
+      endpoint,
+      result_origins: [],
+    });
+    for (const candidate of [
+      { ...endpoint, origin: "https://example.com" },
+      { ...endpoint, origin: "https://speech.platform.bing.com/v1" },
+      { ...endpoint, origin: "https://speech.platform.bing.com:8443" },
+      { ...endpoint, proxy: { origin: "https://proxy.example" } },
+      { ...endpoint, progress: "websocket" },
+    ]) {
+      expect(() => providerEndpointSchema.parse(candidate)).toThrow();
+    }
+    for (const candidate of [
+      { ...profile, credential_kind: "bearer" },
+      {
+        ...profile,
+        credential_ref: "credential_01j00000000000000000000000",
+      },
+      { ...profile, result_origins: ["https://speech.platform.bing.com"] },
+    ]) {
+      expect(() => safeProviderProfileSchema.parse(candidate)).toThrow();
+    }
+    expect(() => safeProviderProfileSchema.parse({
+      ...profile,
+      credential_kind: "none",
+      endpoint: {
+        kind: "https",
+        origin: "https://speech.platform.bing.com",
+        proxy: null,
+      },
+    })).toThrow();
+  });
+
   it("strictly validates v3 result origins and rejects runtime registration metadata", () => {
     const profile = {
       adapter: { id: "openai-compatible", version: "1.0.0" },

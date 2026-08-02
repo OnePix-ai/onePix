@@ -73,6 +73,7 @@ const exactLocalComfyUiOriginSchema = z.string().refine(
   isExactLocalComfyUiOrigin,
   "Expected an exact local ComfyUI origin",
 );
+const edgeSpeechOrigin = "https://speech.platform.bing.com" as const;
 
 export const providerProfileIdSchema = z.string()
   .regex(/^provider_profile_[a-z0-9]{26}$/u);
@@ -131,6 +132,11 @@ export type ProviderEndpoint =
       readonly origin: string;
       readonly progress: "http" | "websocket";
       readonly proxy: null;
+    }
+  | {
+      readonly kind: "edge-speech";
+      readonly origin: typeof edgeSpeechOrigin;
+      readonly proxy: null;
     };
 
 export const providerEndpointSchema = z.discriminatedUnion("kind", [
@@ -143,6 +149,11 @@ export const providerEndpointSchema = z.discriminatedUnion("kind", [
     kind: z.literal("comfyui-local"),
     origin: exactLocalComfyUiOriginSchema,
     progress: z.enum(["http", "websocket"]),
+    proxy: z.null(),
+  }).strict(),
+  z.object({
+    kind: z.literal("edge-speech"),
+    origin: z.literal(edgeSpeechOrigin),
     proxy: z.null(),
   }).strict(),
 ]);
@@ -208,7 +219,7 @@ function refineSafeProviderProfile(
         path: ["credential_ref"],
       });
     }
-  } else {
+  } else if (profile.endpoint.kind === "comfyui-local") {
     if (profile.credential_kind !== "none") {
       context.addIssue({
         code: z.ZodIssueCode.custom,
@@ -227,6 +238,28 @@ function refineSafeProviderProfile(
       context.addIssue({
         code: z.ZodIssueCode.custom,
         message: "Local provider profiles reject result origins",
+        path: ["result_origins"],
+      });
+    }
+  } else {
+    if (profile.credential_kind !== "none") {
+      context.addIssue({
+        code: z.ZodIssueCode.custom,
+        message: "Edge Speech profiles must not declare credentials",
+        path: ["credential_kind"],
+      });
+    }
+    if (profile.credential_ref !== undefined) {
+      context.addIssue({
+        code: z.ZodIssueCode.custom,
+        message: "Edge Speech profiles reject credential references",
+        path: ["credential_ref"],
+      });
+    }
+    if (profile.result_origins.length !== 0) {
+      context.addIssue({
+        code: z.ZodIssueCode.custom,
+        message: "Edge Speech profiles reject result origins",
         path: ["result_origins"],
       });
     }
