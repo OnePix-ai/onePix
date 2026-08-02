@@ -19,6 +19,15 @@ export {
   type DirectMediaVideoMimeType,
 } from "./materialization.js";
 export {
+  type AsyncDirectMediaAcceptedTask,
+  type AsyncDirectMediaExecution,
+  type AsyncDirectMediaFailureContext,
+  type AsyncDirectMediaFailureObservation,
+  type AsyncDirectMediaFailureObservationInput,
+  type AsyncDirectMediaPollResult,
+  type AsyncDirectMediaProtocol,
+  type AsyncDirectMediaRequest,
+  type AsyncDirectMediaRetry,
   createDirectMediaProtocolBinding,
   directMediaCapabilitySchema,
   directMediaInputRoleSchema,
@@ -37,6 +46,7 @@ export {
   type DirectMediaProtocolBindingBody,
   type DirectMediaSubmission,
 } from "./contracts.js";
+export { executeAsyncDirectMedia } from "./async-runtime.js";
 export {
   createDirectMediaModelBinding,
   directMediaModelBindingKey,

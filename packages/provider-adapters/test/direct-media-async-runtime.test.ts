@@ -1,0 +1,542 @@
+import { describe, expect, it } from "vitest";
+
+import type {
+  ModelDescriptor,
+  ProviderConfigSnapshot,
+  ProviderFailureCode,
+  SafeProviderProfile,
+} from "@onepix/model-ports";
+import { ProviderOperationError } from "@onepix/model-ports";
+import {
+  createDirectMediaParameterValidator,
+  createDirectMediaProtocolBinding,
+  createDirectMediaTaskRecovery,
+  createProviderConfigSnapshot,
+  directMediaMaterializedResultSchema,
+  directMediaTaskIdentityKey,
+  executeAsyncDirectMedia,
+  transitionDirectMediaTaskRecovery,
+  type AsyncDirectMediaProtocol,
+  type DirectMediaTaskBindInput,
+  type DirectMediaTaskBindingStore,
+  type DirectMediaTaskCompletion,
+  type DirectMediaTaskIdentity,
+  type DirectMediaTaskRecovery,
+  type DirectMediaTaskTransition,
+  type DirectMediaMaterializedResult,
+} from "@onepix/provider-adapters";
+
+const ADAPTER = { id: "dashscope-media", version: "1.0.0" } as const;
+const CREDENTIAL_REF = "credential_01j00000000000000000000000" as const;
+const PROFILE_ID = "provider_profile_01j00000000000000000000000" as const;
+const TASK_ID = "task_direct_media_a" as const;
+const FAILURE_CONTEXT = {
+  adapter: ADAPTER,
+  correlation_id: "correlation_0123456789abcdefghijklmnop",
+  model_id: "wan2.7-image",
+  provider_id: "dashscope",
+} as const;
+
+function model(overrides: Partial<ModelDescriptor> = {}): ModelDescriptor {
+  const parameters = createDirectMediaParameterValidator({
+    quality: { kind: "enum", values: ["standard", "high"] },
+  });
+  return {
+    adapter: ADAPTER,
+    capabilities: ["image"],
+    input_modalities: ["text", "image"],
+    model_id: "wan2.7-image",
+    output_modalities: ["image"],
+    parameter_schema: parameters.parameter_schema,
+    provider_id: "dashscope",
+    verified: true,
+    version: "2026-01-01",
+    ...overrides,
+  };
+}
+
+function profile(
+  selectedModel: ModelDescriptor = model(),
+  overrides: Partial<SafeProviderProfile> = {},
+): SafeProviderProfile {
+  return {
+    adapter: ADAPTER,
+    credential_kind: "bearer",
+    credential_ref: CREDENTIAL_REF,
+    display_name: "DashScope",
+    enabled: true,
+    endpoint: {
+      kind: "https",
+      origin: "https://dashscope.aliyuncs.com",
+      proxy: null,
+    },
+    limits: {
+      concurrency: 2,
+      connect_timeout_ms: 5_000,
+      first_byte_timeout_ms: 30_000,
+      idle_timeout_ms: 30_000,
+      max_attempts: 3,
+      retry_base_delay_ms: 250,
+      retry_max_delay_ms: 2_000,
+      total_timeout_ms: 120_000,
+    },
+    models: [selectedModel],
+    profile_id: PROFILE_ID,
+    provider_id: "dashscope",
+    result_origins: ["https://dashscope-result.oss-cn-hangzhou.aliyuncs.com"],
+    ...overrides,
+  };
+}
+
+function snapshot(selectedProfile: SafeProviderProfile = profile()): ProviderConfigSnapshot {
+  return createProviderConfigSnapshot({
+    defaults: {
+      image: {
+        model_id: selectedProfile.models[0]!.model_id,
+        provider_id: selectedProfile.provider_id,
+      },
+    },
+    profiles: [selectedProfile],
+    revision: 7,
+    schema_version: 3,
+  });
+}
+
+function bindInput(
+  overrides: Partial<DirectMediaTaskBindInput> = {},
+): DirectMediaTaskBindInput {
+  const selectedModel = model();
+  const selectedProfile = profile(selectedModel);
+  return {
+    credential_ref: CREDENTIAL_REF,
+    external_task_ref: "dashscope/task-0001",
+    model: selectedModel,
+    profile: selectedProfile,
+    protocol: asyncProtocolBinding(selectedModel),
+    snapshot: snapshot(selectedProfile),
+    task_id: TASK_ID,
+    ...overrides,
+  };
+}
+
+function asyncProtocolBinding(
+  selectedModel: ModelDescriptor = model(),
+  supportsCancel = true,
+) {
+  return createDirectMediaProtocolBinding({
+    adapter: ADAPTER,
+    capability: "image",
+    input_roles: ["reference_image"],
+    model_id: selectedModel.model_id,
+    model_version: selectedModel.version,
+    operation: "dashscope-image",
+    output_policy: "dashscope-managed",
+    protocol: "dashscope-image-2.7-async",
+    provider_id: selectedModel.provider_id,
+    submission: "async-task",
+    supports_cancel: supportsCancel,
+    version: "1.0.0",
+  });
+}
+
+function recovery(overrides: Partial<DirectMediaTaskBindInput> = {}): DirectMediaTaskRecovery {
+  return createDirectMediaTaskRecovery(bindInput(overrides));
+}
+
+function providerError(
+  code: ProviderFailureCode,
+  retryable: boolean,
+  phase: "poll" | "submit" = "poll",
+): ProviderOperationError {
+  return new ProviderOperationError({
+    ...FAILURE_CONTEXT,
+    code,
+    detail: "Async direct media operation failed",
+    phase,
+    retryable,
+  });
+}
+
+function materialized(): DirectMediaMaterializedResult {
+  return directMediaMaterializedResultSchema.parse({
+    artifact: {
+      digest: "a".repeat(64),
+      id: "art_01j00000000000000000000000",
+      kind: "image",
+      schema_version: 1,
+      task_id: TASK_ID,
+    },
+    height: 2,
+    kind: "image",
+    mime_type: "image/png",
+    task_id: TASK_ID,
+    width: 3,
+  });
+}
+
+class MemoryStore implements DirectMediaTaskBindingStore {
+  current: DirectMediaTaskRecovery | undefined;
+  readonly events: string[] = [];
+  readonly completions: DirectMediaTaskCompletion[] = [];
+
+  constructor(current?: DirectMediaTaskRecovery) {
+    this.current = current;
+  }
+
+  async bind(input: DirectMediaTaskBindInput): Promise<DirectMediaTaskRecovery> {
+    this.events.push("bind:submitted");
+    const value = createDirectMediaTaskRecovery(input);
+    this.current = value;
+    return value;
+  }
+
+  async require(input: DirectMediaTaskIdentity): Promise<DirectMediaTaskRecovery> {
+    this.events.push("require");
+    if (
+      this.current === undefined ||
+      directMediaTaskIdentityKey(this.current) !== directMediaTaskIdentityKey(input)
+    ) throw providerError("CONFIG_INVALID", false);
+    return this.current;
+  }
+
+  async transition(input: DirectMediaTaskTransition): Promise<DirectMediaTaskRecovery> {
+    this.events.push(`state:${input.next_state}`);
+    if (this.current === undefined) throw providerError("CONFIG_INVALID", false);
+    this.current = transitionDirectMediaTaskRecovery(this.current, input);
+    return this.current;
+  }
+
+  async complete(input: DirectMediaTaskCompletion): Promise<DirectMediaTaskRecovery> {
+    this.events.push("complete");
+    if (this.current === undefined) throw providerError("CONFIG_INVALID", false);
+    this.completions.push(input);
+    const completed = this.current;
+    this.current = undefined;
+    return completed;
+  }
+}
+
+function retry() {
+  return {
+    clock: { now: () => 0 },
+    policy: {
+      deadline_at_ms: 10_000,
+      initial_delay_ms: 1,
+      max_attempts: 3,
+      max_delay_ms: 4,
+    },
+    sleeper: { sleep: async () => undefined },
+  } as const;
+}
+
+function newExecution(store: DirectMediaTaskBindingStore) {
+  return {
+    execution: {
+      bind_input: (accepted: { readonly external_task_ref: string }) => bindInput({
+        external_task_ref: accepted.external_task_ref,
+      }),
+      kind: "new" as const,
+    },
+    failure_context: FAILURE_CONTEXT,
+    materialize: async () => materialized(),
+    observe_failure: async () => ({
+      digest: "b".repeat(64),
+      kind: "safe-failure" as const,
+      task_id: TASK_ID,
+    }),
+    retry: retry(),
+    store,
+  };
+}
+
+function recoveryExecution(
+  store: DirectMediaTaskBindingStore,
+  persisted: DirectMediaTaskRecovery,
+) {
+  return {
+    execution: { kind: "recovery" as const, recovery: persisted },
+    failure_context: FAILURE_CONTEXT,
+    materialize: async () => materialized(),
+    observe_failure: async () => ({
+      digest: "b".repeat(64),
+      kind: "safe-failure" as const,
+      task_id: TASK_ID,
+    }),
+    retry: retry(),
+    store,
+  };
+}
+
+function protocol(
+  overrides: Partial<AsyncDirectMediaProtocol<"result">> = {},
+): AsyncDirectMediaProtocol<"result"> {
+  return {
+    poll: async () => ({ kind: "succeeded", result: "result" }),
+    submit: async () => ({ external_task_ref: "dashscope/task-0001" }),
+    ...overrides,
+  };
+}
+
+describe("async direct media runtime", () => {
+  it("submits once, persists the accepted task, then materializes a terminal result", async () => {
+    const store = new MemoryStore();
+    let submissions = 0;
+    const result = await executeAsyncDirectMedia({
+      ...newExecution(store),
+      protocol: protocol({ submit: async () => {
+        submissions += 1;
+        return { external_task_ref: "dashscope/task-0001" };
+      } }),
+    }, new AbortController().signal);
+
+    expect(submissions).toBe(1);
+    expect(store.events).toEqual(["bind:submitted", "state:polling", "complete"]);
+    expect(result.artifact.task_id).toBe(TASK_ID);
+    expect(store.completions[0]?.observation).toMatchObject({ kind: "output" });
+  });
+
+  it("restarts from the persisted recovery envelope without submitting again", async () => {
+    const persisted = recovery();
+    const store = new MemoryStore(persisted);
+    let submissions = 0;
+    const result = await executeAsyncDirectMedia({
+      ...recoveryExecution(store, persisted),
+      protocol: protocol({ submit: async () => {
+        submissions += 1;
+        throw new Error("recovery must never submit");
+      } }),
+    }, new AbortController().signal);
+
+    expect(submissions).toBe(0);
+    expect(store.events).toEqual(["require", "state:polling", "complete"]);
+    expect(result.artifact.task_id).toBe(TASK_ID);
+  });
+
+  it("returns non-retryable SUBMISSION_UNKNOWN after a transmitted submit times out", async () => {
+    const store = new MemoryStore();
+    let submissions = 0;
+
+    await expect(executeAsyncDirectMedia({
+      ...newExecution(store),
+      protocol: protocol({ submit: async () => {
+        submissions += 1;
+        throw providerError("TIMEOUT", true, "submit");
+      } }),
+    }, new AbortController().signal)).rejects.toMatchObject({
+      failure: { code: "SUBMISSION_UNKNOWN", retryable: false },
+    });
+
+    expect(submissions).toBe(1);
+    expect(store.events).toEqual([]);
+  });
+
+  it("preserves a definite pre-acceptance rejection without binding or reconciliation", async () => {
+    const store = new MemoryStore();
+    let reconciliations = 0;
+
+    await expect(executeAsyncDirectMedia({
+      ...newExecution(store),
+      protocol: protocol({
+        reconcile: async () => {
+          reconciliations += 1;
+          return { external_task_ref: "dashscope/task-0001" };
+        },
+        submit: async () => { throw providerError("UPSTREAM_REJECTED", false, "submit"); },
+      }),
+    }, new AbortController().signal)).rejects.toMatchObject({
+      failure: { code: "UPSTREAM_REJECTED" },
+    });
+
+    expect(reconciliations).toBe(0);
+    expect(store.events).toEqual([]);
+  });
+
+  it("uses exact external-ID reconciliation after an ambiguous submit without resubmitting", async () => {
+    const store = new MemoryStore();
+    let submissions = 0;
+    let reconciliations = 0;
+    const result = await executeAsyncDirectMedia({
+      ...newExecution(store),
+      protocol: protocol({
+        reconcile: async () => {
+          reconciliations += 1;
+          return { external_task_ref: "dashscope/task-0001" };
+        },
+        submit: async () => {
+          submissions += 1;
+          throw providerError("NETWORK_UNAVAILABLE", true, "submit");
+        },
+      }),
+    }, new AbortController().signal);
+
+    expect(submissions).toBe(1);
+    expect(reconciliations).toBe(1);
+    expect(store.events).toEqual(["bind:submitted", "state:polling", "complete"]);
+    expect(result.artifact.task_id).toBe(TASK_ID);
+  });
+
+  it("retries transient polling but never the accepted submission", async () => {
+    const store = new MemoryStore();
+    let submissions = 0;
+    let polls = 0;
+    const delays: number[] = [];
+    const result = await executeAsyncDirectMedia({
+      ...newExecution(store),
+      protocol: protocol({
+        poll: async () => {
+          polls += 1;
+          if (polls === 1) throw providerError("RATE_LIMITED", true);
+          return { kind: "succeeded", result: "result" };
+        },
+        submit: async () => {
+          submissions += 1;
+          return { external_task_ref: "dashscope/task-0001" };
+        },
+      }),
+      retry: { ...retry(), sleeper: { sleep: async (delay: number) => { delays.push(delay); } } },
+    }, new AbortController().signal);
+
+    expect(submissions).toBe(1);
+    expect(polls).toBe(2);
+    expect(delays).toEqual([1]);
+    expect(result.artifact.task_id).toBe(TASK_ID);
+  });
+
+  it("cancels an owned queued task and completes only after a durable safe failure", async () => {
+    const store = new MemoryStore();
+    const controller = new AbortController();
+    const cancels: string[] = [];
+    const observed: ProviderFailureCode[] = [];
+
+    await expect(executeAsyncDirectMedia({
+      ...newExecution(store),
+      observe_failure: async ({ failure }) => {
+        observed.push(failure.code);
+        return { digest: "b".repeat(64), kind: "safe-failure", task_id: TASK_ID };
+      },
+      protocol: protocol({
+        cancel: async (ref) => { cancels.push(ref); return "cancelled"; },
+        poll: async () => {
+          controller.abort();
+          return { kind: "pending", status: "queued" };
+        },
+      }),
+    }, controller.signal)).rejects.toMatchObject({ failure: { code: "CANCELLED" } });
+
+    expect(cancels).toEqual(["dashscope/task-0001"]);
+    expect(observed).toEqual(["CANCELLED"]);
+    expect(store.events).toEqual(["bind:submitted", "state:polling", "complete"]);
+    expect(store.completions[0]?.observation).toEqual({
+      digest: "b".repeat(64),
+      kind: "safe-failure",
+      task_id: TASK_ID,
+    });
+  });
+
+  it("detaches a running task when cancellation is no longer safe", async () => {
+    const store = new MemoryStore();
+    const controller = new AbortController();
+    let cancels = 0;
+
+    await expect(executeAsyncDirectMedia({
+      ...newExecution(store),
+      protocol: protocol({
+        cancel: async () => { cancels += 1; return "unsafe"; },
+        poll: async () => {
+          controller.abort();
+          return { kind: "pending", status: "running" };
+        },
+      }),
+    }, controller.signal)).rejects.toMatchObject({ failure: { code: "CANCELLED" } });
+
+    expect(cancels).toBe(0);
+    expect(store.events).toEqual(["bind:submitted", "state:polling", "state:detached"]);
+  });
+
+  it("detaches an owned queued task when the protocol has no characterized cancellation", async () => {
+    const persisted = recovery({ protocol: asyncProtocolBinding(model(), false) });
+    const store = new MemoryStore(persisted);
+    const controller = new AbortController();
+
+    await expect(executeAsyncDirectMedia({
+      ...recoveryExecution(store, persisted),
+      protocol: protocol({
+        poll: async () => {
+          controller.abort();
+          return { kind: "pending", status: "queued" };
+        },
+      }),
+    }, controller.signal)).rejects.toMatchObject({ failure: { code: "CANCELLED" } });
+
+    expect(store.events).toEqual(["require", "state:polling", "state:detached"]);
+  });
+
+  it("prevents submission when cancellation arrives before the request", async () => {
+    const store = new MemoryStore();
+    const controller = new AbortController();
+    controller.abort();
+    let submissions = 0;
+
+    await expect(executeAsyncDirectMedia({
+      ...newExecution(store),
+      protocol: protocol({ submit: async () => {
+        submissions += 1;
+        return { external_task_ref: "dashscope/task-0001" };
+      } }),
+    }, controller.signal)).rejects.toMatchObject({ failure: { code: "CANCELLED" } });
+
+    expect(submissions).toBe(0);
+    expect(store.events).toEqual([]);
+  });
+
+  it("fails closed without polling or cancelling when stored ownership differs from recovery", async () => {
+    const owned = recovery();
+    const different = recovery({ task_id: "task_direct_media_b" });
+    const store = new MemoryStore(different);
+    store.require = async () => {
+      store.events.push("require");
+      return different;
+    };
+    let polls = 0;
+    let cancels = 0;
+
+    await expect(executeAsyncDirectMedia({
+      ...recoveryExecution(store, owned),
+      protocol: protocol({
+        cancel: async () => { cancels += 1; return "cancelled"; },
+        poll: async () => { polls += 1; return { kind: "pending", status: "queued" }; },
+      }),
+    }, new AbortController().signal)).rejects.toMatchObject({ failure: { code: "CANCEL_UNSAFE" } });
+
+    expect(polls).toBe(0);
+    expect(cancels).toBe(0);
+    expect(store.events).toEqual(["require"]);
+  });
+
+  it.each(Array.from({ length: 20 }, (_, index) => index + 1))(
+    "never duplicates a transmitted non-reconcilable submit in deterministic case %i",
+    async (caseNumber) => {
+      const store = new MemoryStore();
+      let submissions = 0;
+      const causes: readonly ProviderFailureCode[] = [
+        "TIMEOUT",
+        "NETWORK_UNAVAILABLE",
+        "UPSTREAM_UNAVAILABLE",
+        "RATE_LIMITED",
+      ];
+
+      await expect(executeAsyncDirectMedia({
+        ...newExecution(store),
+        protocol: protocol({ submit: async () => {
+          submissions += 1;
+          throw providerError(causes[(caseNumber - 1) % causes.length]!, true, "submit");
+        } }),
+      }, new AbortController().signal)).rejects.toMatchObject({
+        failure: { code: "SUBMISSION_UNKNOWN", retryable: false },
+      });
+
+      expect(submissions).toBe(1);
+      expect(store.events).toEqual([]);
+    },
+  );
+});

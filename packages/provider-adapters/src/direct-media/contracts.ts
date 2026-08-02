@@ -5,9 +5,102 @@ import {
   adapterIdentitySchema,
   type AdapterIdentity,
 } from "@onepix/model-ports";
+import type { ProviderFailure } from "@onepix/model-ports";
 import { z } from "zod";
 
 import { canonicalProviderJson } from "../core/canonical-json.js";
+import type { ProviderFailureContext } from "../core/failure.js";
+import type { ProviderRetryPolicy } from "../core/operation.js";
+import type { DirectMediaMaterializedResult } from "./materialization.js";
+import type {
+  DirectMediaTaskBindInput,
+  DirectMediaTaskBindingStore,
+  DirectMediaTaskRecovery,
+  DirectMediaTaskTerminalObservation,
+} from "./task-bindings.js";
+
+export interface AsyncDirectMediaAcceptedTask {
+  readonly external_task_ref: string;
+}
+
+export type AsyncDirectMediaPollResult<Result> =
+  | {
+      readonly kind: "pending";
+      readonly status: "queued" | "running";
+    }
+  | {
+      readonly kind: "succeeded";
+      readonly result: Result;
+    }
+  | {
+      readonly failure: ProviderFailure;
+      readonly kind: "failed";
+    };
+
+export interface AsyncDirectMediaProtocol<Result> {
+  submit(signal: AbortSignal): Promise<AsyncDirectMediaAcceptedTask>;
+  poll(
+    externalTaskRef: string,
+    signal: AbortSignal,
+  ): Promise<AsyncDirectMediaPollResult<Result>>;
+  cancel?(
+    externalTaskRef: string,
+    signal: AbortSignal,
+  ): Promise<"cancelled" | "unsafe">;
+  reconcile?(signal: AbortSignal): Promise<AsyncDirectMediaAcceptedTask | "unknown">;
+}
+
+export type AsyncDirectMediaExecution =
+  | {
+      /** Called only after the provider has accepted and returned an external task reference. */
+      readonly bind_input: (accepted: AsyncDirectMediaAcceptedTask) => DirectMediaTaskBindInput;
+      readonly kind: "new";
+    }
+  | {
+      /** An already persisted binding; recovery never invokes `submit`. */
+      readonly kind: "recovery";
+      readonly recovery: DirectMediaTaskRecovery;
+    };
+
+export interface AsyncDirectMediaRetry {
+  readonly clock: { now(): number };
+  readonly policy: ProviderRetryPolicy;
+  readonly sleeper: {
+    sleep(delayMs: number, signal: AbortSignal): Promise<void>;
+  };
+}
+
+export interface AsyncDirectMediaFailureObservationInput {
+  readonly failure: ProviderFailure;
+  readonly recovery: DirectMediaTaskRecovery;
+}
+
+export type AsyncDirectMediaFailureContext = Omit<
+  ProviderFailureContext,
+  "phase"
+>;
+
+export type AsyncDirectMediaFailureObservation = Extract<
+  DirectMediaTaskTerminalObservation,
+  { readonly kind: "safe-failure" }
+>;
+
+export interface AsyncDirectMediaRequest<Result> {
+  readonly execution: AsyncDirectMediaExecution;
+  readonly failure_context: AsyncDirectMediaFailureContext;
+  readonly materialize: (
+    result: Result,
+    recovery: DirectMediaTaskRecovery,
+    signal: AbortSignal,
+  ) => Promise<DirectMediaMaterializedResult>;
+  /** Persists a task-owned safe failure before the binding store may complete it. */
+  readonly observe_failure: (
+    input: AsyncDirectMediaFailureObservationInput,
+  ) => Promise<AsyncDirectMediaFailureObservation>;
+  readonly protocol: AsyncDirectMediaProtocol<Result>;
+  readonly retry: AsyncDirectMediaRetry;
+  readonly store: DirectMediaTaskBindingStore;
+}
 
 export const directMediaInputRoleSchema = z.enum([
   "reference_image",
