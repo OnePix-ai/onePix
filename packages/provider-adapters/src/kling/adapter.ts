@@ -47,6 +47,7 @@ import type { ProviderMediaHttpRequest } from "../node/media-http-transport.js";
 import {
   createKlingExternalTaskId,
   klingVideoAcceptedResponseSchema,
+  klingVideoParameterValidator,
   klingVideoPollResponseSchema,
   klingVideoReconcileResponseSchema,
   parseKlingProviderJson,
@@ -178,18 +179,21 @@ export class KlingVideoAdapter implements VideoGenerationPort {
     deadlineAtMs: number,
   ): Promise<VideoGenerationResult> {
     const recovery = this.#dependencies.recovery;
-    if (recovery !== undefined && !this.#recoveryMatches(recovery, request)) {
-      throw this.#failure("CONFIG_INVALID", request.correlation_id, "configure", false);
-    }
     const endpoint = endpointFor(request);
     const operation = operationFor(endpoint);
+    if (
+      recovery !== undefined &&
+      !this.#recoveryMatches(recovery, request, operation)
+    ) {
+      throw this.#failure("CONFIG_INVALID", request.correlation_id, "configure", false);
+    }
     const externalTaskId = createKlingExternalTaskId({
       correlation_id: request.correlation_id,
       operation,
       protocol_digest: this.#binding.protocol.digest,
       task_id: request.task_id,
     });
-    const submitBody = recovery === undefined
+    let submitBody = recovery === undefined
       ? await this.#submitBody(
         request,
         parameters,
@@ -207,6 +211,7 @@ export class KlingVideoAdapter implements VideoGenerationPort {
               credential_ref: this.#profile.credential_ref!,
               external_task_ref: accepted.external_task_ref,
               model: this.#model,
+              operation,
               profile: this.#profile,
               protocol: this.#binding.protocol,
               snapshot: this.#snapshot,
@@ -235,22 +240,29 @@ export class KlingVideoAdapter implements VideoGenerationPort {
           if (submitBody === undefined) {
             throw this.#failure("CONFIG_INVALID", request.correlation_id, "configure", false);
           }
-          const response = await this.#request(
-            this.#dependencies.media,
-            this.#httpRequest({
-              headers: { accept: "application/json" },
-              json: submitBody,
-              ...(endpoint === "image2video"
-                ? { klingMediaSubmission: this.#mediaSubmissionGrant }
-                : {}),
-              method: "POST",
-              operation: "non-idempotent-submit",
-              path: `/v1/videos/${endpoint}`,
-            }, deadlineAtMs, request.correlation_id),
-            operationSignal,
-            request.correlation_id,
-            "submit",
-          );
+          const body = submitBody;
+          let response: ProviderHttpResponse;
+          try {
+            response = await this.#request(
+              this.#dependencies.media,
+              this.#httpRequest({
+                headers: { accept: "application/json" },
+                json: body,
+                ...(endpoint === "image2video"
+                  ? { klingMediaSubmission: this.#mediaSubmissionGrant }
+                  : {}),
+                method: "POST",
+                operation: "non-idempotent-submit",
+                path: `/v1/videos/${endpoint}`,
+              }, deadlineAtMs, request.correlation_id),
+              operationSignal,
+              request.correlation_id,
+              "submit",
+            );
+          } finally {
+            releaseKlingSubmitBody(body);
+            submitBody = undefined;
+          }
           this.#throwForStatus(response, request.correlation_id, "submit");
           try {
             const parsed = klingVideoAcceptedResponseSchema.parse(
@@ -437,7 +449,8 @@ export class KlingVideoAdapter implements VideoGenerationPort {
         headers: { accept: "application/json" },
         method: "GET",
         operation: "read",
-        path: `/v1/videos/${endpoint}?external_task_id=${externalTaskId}`,
+        path: `/v1/videos/${endpoint}`,
+        query: { external_task_id: externalTaskId },
       }, deadlineAtMs, correlationId),
       signal,
       correlationId,
@@ -526,7 +539,10 @@ export class KlingVideoAdapter implements VideoGenerationPort {
     input: Pick<
       ProviderMediaHttpRequest,
       "headers" | "method" | "operation" | "path"
-    > & Partial<Pick<ProviderMediaHttpRequest, "json" | "klingMediaSubmission">>,
+    > & Partial<Pick<
+      ProviderMediaHttpRequest,
+      "json" | "klingMediaSubmission" | "query"
+    >>,
     deadlineAtMs: number,
     correlationId: string,
   ): Omit<ProviderMediaHttpRequest, "multipart"> {
@@ -557,6 +573,7 @@ export class KlingVideoAdapter implements VideoGenerationPort {
       proxy: this.#profile.endpoint.kind === "https"
         ? this.#profile.endpoint.proxy
         : null,
+      ...(input.query === undefined ? {} : { query: input.query }),
       redirectPolicy: "reject",
     };
   }
@@ -611,8 +628,11 @@ export class KlingVideoAdapter implements VideoGenerationPort {
       this.#binding.protocol.protocol !== expected.protocol ||
       this.#binding.protocol.submission !== expected.submission ||
       this.#binding.protocol.supports_cancel ||
+      this.#binding.protocol.version !== "1.0.0" ||
       canonicalProviderJson(this.#binding.protocol.input_roles) !==
         canonicalProviderJson(["first_frame"]) ||
+      canonicalProviderJson(this.#binding.parameters.parameter_schema) !==
+        canonicalProviderJson(klingVideoParameterValidator.parameter_schema) ||
       !snapshotContainsProfile(this.#snapshot, this.#profile) ||
       !this.#profile.models.some((entry) =>
         canonicalProviderJson(entry) === canonicalProviderJson(this.#model)
@@ -640,26 +660,19 @@ export class KlingVideoAdapter implements VideoGenerationPort {
 
   #parameters(request: VideoGenerationRequest): KlingVideoParameters {
     const values = request.parameters as Readonly<Record<string, unknown>>;
-    const negativePrompt = values.negative_prompt ?? "";
-    if (
-      typeof negativePrompt !== "string" ||
-      negativePrompt.length > MAX_PROMPT_CHARACTERS
-    ) throw new TypeError();
-    const parsed = this.#binding.parameters.parse({
-      ...values,
-      negative_prompt: "",
-    });
+    const parsed = this.#binding.parameters.parse(values);
     if (
       typeof parsed.aspect_ratio !== "string" ||
       typeof parsed.duration !== "number" ||
       typeof parsed.mode !== "string" ||
+      typeof parsed.negative_prompt !== "string" ||
       typeof parsed.sound !== "string"
     ) throw new TypeError();
     return {
       aspect_ratio: parsed.aspect_ratio as KlingVideoParameters["aspect_ratio"],
       duration: parsed.duration,
       mode: parsed.mode as KlingVideoParameters["mode"],
-      negative_prompt: negativePrompt,
+      negative_prompt: parsed.negative_prompt,
       sound: parsed.sound as KlingVideoParameters["sound"],
     };
   }
@@ -667,6 +680,7 @@ export class KlingVideoAdapter implements VideoGenerationPort {
   #recoveryMatches(
     recovery: DirectMediaTaskRecovery,
     request: VideoGenerationRequest,
+    operation: "kling-image-video" | "kling-text-video",
   ): boolean {
     return recovery.identity.task_id === request.task_id &&
       recovery.identity.model_id === this.#model.model_id &&
@@ -675,7 +689,8 @@ export class KlingVideoAdapter implements VideoGenerationPort {
       recovery.identity.provider_id === this.#profile.provider_id &&
       recovery.identity.snapshot_id === this.#snapshot.snapshot_id &&
       recovery.identity.protocol_digest === this.#binding.protocol.digest &&
-      recovery.protocol.digest === this.#binding.protocol.digest;
+      recovery.protocol.digest === this.#binding.protocol.digest &&
+      recovery.operation === operation;
   }
 
   #retryPolicy(deadlineAtMs: number) {
@@ -851,6 +866,11 @@ function modelRules(
     };
   }
   return { duration, mode: parameters.mode };
+}
+
+function releaseKlingSubmitBody(body: StrictJsonRecord): void {
+  if (typeof body.image !== "string") return;
+  (body as Record<string, unknown>).image = "";
 }
 
 function decodedBase64Length(value: string): number {

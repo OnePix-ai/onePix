@@ -27,6 +27,7 @@ import {
   type ProviderLookup,
 } from "@onepix/provider-adapters/node";
 import { createTestOnlyProviderHttpGrant } from "../src/internal/test-only-provider-http-grant.js";
+import { withProviderHttpTransportRequestExecutor } from "../src/internal/provider-http-transport-test-seam.js";
 
 const openServers: Array<{ close(): Promise<void> }> = [];
 const credentialRef = "credential_01j00000000000000000000000" as CredentialRef;
@@ -96,6 +97,156 @@ describe("provider HTTP transport", () => {
     });
     expect(Object.isFrozen(result)).toBe(true);
     expect(Object.isFrozen(result.headers)).toBe(true);
+  });
+
+  it("canonicalizes one bounded structured query through the real executor", async () => {
+    const urls: string[] = [];
+    const origin = "https://provider.example";
+    const transport = new ProviderHttpTransport(
+      withProviderHttpTransportRequestExecutor({
+        credentialResolver: {
+          async resolve() {
+            throw new Error("Credential resolution was not expected");
+          },
+        },
+        endpointPolicy: new ProviderEndpointPolicy({
+          lookup: async () => [{ address: "93.184.216.34", family: 4 as const }],
+        }),
+      }, async (url) => {
+        urls.push(String(url));
+        return {
+          body: (async function* () { yield new TextEncoder().encode("accepted"); })(),
+          headers: {},
+          statusCode: 200,
+        } as never;
+      }),
+    );
+
+    await transport.request({
+      ...requestFor(origin),
+      path: "/v1/videos/text2video",
+      query: {
+        z: "space and / slash",
+        external_task_id: "abc234",
+      },
+    }, new AbortController().signal);
+
+    expect(urls).toEqual([
+      "https://provider.example/v1/videos/text2video" +
+        "?external_task_id=abc234&z=space%20and%20%2F%20slash",
+    ]);
+  });
+
+  it("rejects unbounded or malformed structured queries before sending", async () => {
+    let requests = 0;
+    const origin = "https://provider.example";
+    const transport = new ProviderHttpTransport(
+      withProviderHttpTransportRequestExecutor({
+        credentialResolver: {
+          async resolve() {
+            throw new Error("Credential resolution was not expected");
+          },
+        },
+        endpointPolicy: new ProviderEndpointPolicy({
+          lookup: async () => [{ address: "93.184.216.34", family: 4 as const }],
+        }),
+      }, async () => {
+        requests += 1;
+        throw new Error("Unexpected request");
+      }),
+    );
+    const invalidQueries = [
+      { "unsafe key": "value" },
+      { key: "x".repeat(4_097) },
+      Object.fromEntries(Array.from({ length: 17 }, (_, index) => [
+        "key_" + String(index),
+        "x",
+      ])),
+    ];
+
+    for (const query of invalidQueries) {
+      await expect(transport.request({
+        ...requestFor(origin),
+        query,
+      }, new AbortController().signal)).rejects.toMatchObject({
+        failure: { code: "CONFIG_INVALID" },
+      });
+    }
+    expect(requests).toBe(0);
+  });
+
+  it("rejects query getters, proxies, symbols, and non-enumerable fields with zero execution", async () => {
+    let executorCalls = 0;
+    let getterCalls = 0;
+    let proxyTraps = 0;
+    const origin = "https://provider.example";
+    const transport = new ProviderHttpTransport(
+      withProviderHttpTransportRequestExecutor({
+        credentialResolver: {
+          async resolve() {
+            throw new Error("Credential resolution was not expected");
+          },
+        },
+        endpointPolicy: new ProviderEndpointPolicy({
+          lookup: async () => [{ address: "93.184.216.34", family: 4 as const }],
+        }),
+      }, async () => {
+        executorCalls += 1;
+        throw new Error("Unexpected request");
+      }),
+    );
+    const getterQuery: Record<string, string> = {};
+    Object.defineProperty(getterQuery, "key", {
+      enumerable: true,
+      get() {
+        getterCalls += 1;
+        return "value";
+      },
+    });
+    const proxyQuery = new Proxy({ key: "value" }, {
+      ownKeys(target) {
+        proxyTraps += 1;
+        return Reflect.ownKeys(target);
+      },
+    });
+    const symbolQuery = {
+      key: "value",
+      [Symbol("hidden")]: "value",
+    };
+    const nonEnumerableQuery: Record<string, string> = {};
+    Object.defineProperty(nonEnumerableQuery, "key", {
+      enumerable: false,
+      value: "value",
+    });
+    const outcomes: string[] = [];
+
+    for (const query of [
+      getterQuery,
+      proxyQuery,
+      symbolQuery,
+      nonEnumerableQuery,
+    ]) {
+      outcomes.push(await transport.request({
+        ...requestFor(origin),
+        query,
+      }, new AbortController().signal).then(
+        () => "sent",
+        (error: unknown) =>
+          error instanceof ProviderOperationError ? error.failure.code : "unknown",
+      ));
+    }
+
+    expect(outcomes).toEqual([
+      "CONFIG_INVALID",
+      "CONFIG_INVALID",
+      "CONFIG_INVALID",
+      "CONFIG_INVALID",
+    ]);
+    expect({ executorCalls, getterCalls, proxyTraps }).toEqual({
+      executorCalls: 0,
+      getterCalls: 0,
+      proxyTraps: 0,
+    });
   });
 
   it("supports bodyless DELETE and rejects a DELETE body before sending", async () => {

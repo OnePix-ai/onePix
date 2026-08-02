@@ -26,8 +26,10 @@ import { canonicalProviderJson } from "../core/canonical-json.js";
 import { createProviderFailure } from "../core/failure.js";
 import { verifyProviderConfigSnapshot } from "../core/snapshot.js";
 import {
+  directMediaOperationSchema,
   directMediaProtocolBindingSchema,
   verifyDirectMediaProtocolBinding,
+  type DirectMediaOperation,
   type DirectMediaProtocolBinding,
 } from "./contracts.js";
 
@@ -81,6 +83,7 @@ export interface DirectMediaTaskRecovery {
   readonly credential_ref: CredentialRef;
   readonly identity: DirectMediaTaskIdentity;
   readonly model: DirectMediaTaskModelSnapshot;
+  readonly operation?: DirectMediaOperation;
   readonly profile: DirectMediaTaskProfileSnapshot;
   readonly protocol: DirectMediaProtocolBinding;
   readonly registry_snapshot: DirectMediaRegistrySnapshotIdentity;
@@ -97,6 +100,7 @@ export interface DirectMediaTaskBindInput {
   readonly credential_ref: CredentialRef;
   readonly external_task_ref: string;
   readonly model: ModelDescriptor;
+  readonly operation?: DirectMediaOperation;
   readonly profile: SafeProviderProfile;
   readonly protocol: DirectMediaProtocolBinding;
   readonly snapshot: ProviderConfigSnapshot;
@@ -270,6 +274,7 @@ const recoveryObjectSchema = z.object({
   credential_ref: credentialRefSchema,
   identity: identityObjectSchema,
   model: taskModelSnapshotObjectSchema,
+  operation: directMediaOperationSchema.optional(),
   profile: taskProfileSnapshotObjectSchema,
   protocol: directMediaProtocolBindingSchema,
   registry_snapshot: registrySnapshotIdentityObjectSchema,
@@ -281,6 +286,7 @@ const bindInputObjectSchema = z.object({
   credential_ref: credentialRefSchema,
   external_task_ref: opaqueExternalTaskRefSchema,
   model: modelDescriptorSchema,
+  operation: directMediaOperationSchema.optional(),
   profile: safeProviderProfileSchema,
   protocol: directMediaProtocolBindingSchema,
   snapshot: z.unknown(),
@@ -357,6 +363,7 @@ export function createDirectMediaTaskRecovery(
         task_id: input.task_id,
       },
       model: { digest: modelDigest, value: model },
+      ...(input.operation === undefined ? {} : { operation: input.operation }),
       profile: { digest: profileDigest, value: profile },
       protocol,
       registry_snapshot: {
@@ -624,6 +631,7 @@ function verifyRecoveryInternal(value: unknown): DirectMediaTaskRecovery {
     credential_ref: recovery.credential_ref,
     identity,
     model: { digest: modelDigest, value: model },
+    ...(recovery.operation === undefined ? {} : { operation: recovery.operation }),
     profile: { digest: profileDigest, value: profile },
     protocol,
     registry_snapshot: {
@@ -668,6 +676,7 @@ function recoveryBody(
     credential_ref: recovery.credential_ref,
     identity: recovery.identity,
     model: recovery.model as DirectMediaTaskModelSnapshot,
+    ...(recovery.operation === undefined ? {} : { operation: recovery.operation }),
     profile: recovery.profile as DirectMediaTaskProfileSnapshot,
     protocol: recovery.protocol,
     registry_snapshot: recovery.registry_snapshot,

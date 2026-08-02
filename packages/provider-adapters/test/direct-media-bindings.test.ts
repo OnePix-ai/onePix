@@ -145,6 +145,33 @@ describe("exact direct media parameters", () => {
     expect(() => validator.parse({ duration: 5, frames: 33 })).toThrow();
   });
 
+  it("publishes and enforces bounded string parameters", () => {
+    const validator = createDirectMediaParameterValidator({
+      negative_prompt: {
+        default: "",
+        kind: "string",
+        maximum_length: 2_500,
+        minimum_length: 0,
+      },
+    });
+
+    expect(validator.parameter_schema).toMatchObject({
+      properties: {
+        negative_prompt: {
+          default: "",
+          maxLength: 2_500,
+          minLength: 0,
+          type: "string",
+        },
+      },
+    });
+    expect(validator.parse({ negative_prompt: "no camera shake" })).toEqual({
+      negative_prompt: "no camera shake",
+    });
+    expect(() => validator.parse({ negative_prompt: "x".repeat(2_501) })).toThrow();
+    expect(() => validator.parse({ negative_prompt: 1 })).toThrow();
+  });
+
   it("rejects invalid definitions and provider-controlled parameter keys", () => {
     expect(() => createDirectMediaParameterValidator({
       quality: { kind: "enum", values: ["high", "high"] },
@@ -160,6 +187,9 @@ describe("exact direct media parameters", () => {
     })).toThrow();
     expect(() => createDirectMediaParameterValidator({
       operation: { kind: "enum", values: ["override"] },
+    })).toThrow();
+    expect(() => createDirectMediaParameterValidator({
+      prompt: { kind: "string", maximum_length: 1, minimum_length: 2 },
     })).toThrow();
   });
 

@@ -138,8 +138,11 @@ function validModel(
       selected.protocol.protocol === expected.protocol &&
       selected.protocol.submission === expected.submission &&
       !selected.protocol.supports_cancel &&
+      selected.protocol.version === "1.0.0" &&
       canonicalProviderJson(selected.protocol.input_roles) ===
         canonicalProviderJson(["first_frame"]) &&
+      canonicalProviderJson(selected.parameters.parameter_schema) ===
+        canonicalProviderJson(klingVideoParameterValidator.parameter_schema) &&
       canonicalProviderJson(defaults) === canonicalProviderJson(
         klingVideoParameterValidator.parse({}),
       )

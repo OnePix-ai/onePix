@@ -119,6 +119,7 @@ export interface ProviderMediaHttpRequest {
   readonly origin: string;
   readonly path: string;
   readonly proxy: SafeProviderProxy | null;
+  readonly query?: ProviderHttpRequest["query"];
   readonly redirectPolicy?: "reject";
 }
 
@@ -317,7 +318,7 @@ function snapshotMediaRequest(
     const candidate = snapshotExactOwnDataRecord(
       input,
       ["deadline_at_ms", "headers", "limits", "method", "operation", "origin", "path", "proxy"],
-      ["credential", "json", "klingMediaSubmission", "multipart", "redirectPolicy"],
+      ["credential", "json", "klingMediaSubmission", "multipart", "query", "redirectPolicy"],
     );
     if (
       (candidate.method !== "DELETE" && candidate.method !== "GET" && candidate.method !== "POST") ||
@@ -396,6 +397,9 @@ function snapshotMediaRequest(
       origin: candidate.origin as string,
       path: candidate.path as string,
       proxy,
+      ...(candidate.query === undefined
+        ? {}
+        : { query: candidate.query as NonNullable<ProviderHttpRequest["query"]> }),
       ...((candidate.redirectPolicy === "reject" || candidate.operation !== "read" || hasEncodedBody)
         ? { redirectPolicy: "reject" as const }
         : {}),

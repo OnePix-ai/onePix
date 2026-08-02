@@ -42,12 +42,17 @@ import {
   KlingCredentialError,
   withKlingJwtAuthorization,
 } from "./kling-jwt.js";
+import { snapshotOwnDataEntries } from "./untrusted-snapshot.js";
 
 export const MAX_PROVIDER_REDIRECTS = 3;
 export const MAX_PROVIDER_REQUEST_BODY_BYTES = 1024 * 1024;
 export const MAX_PROVIDER_REQUEST_HEADER_BYTES = 16 * 1024;
 export const MAX_PROVIDER_RESPONSE_BODY_BYTES = 8 * 1024 * 1024;
 const MAX_PROVIDER_MEDIA_RESPONSE_BODY_BYTES = 64 * 1024 * 1024;
+const MAX_PROVIDER_QUERY_FIELDS = 16;
+const MAX_PROVIDER_QUERY_NAME_LENGTH = 64;
+const MAX_PROVIDER_QUERY_VALUE_LENGTH = 4_096;
+const MAX_PROVIDER_QUERY_BYTES = 8_192;
 const PROVIDER_MULTIPART_BOUNDARY = "onepix-provider-multipart-7MA4YWxkTrZu0gW";
 
 function isSafeProviderHeaderName(name: string): boolean {
@@ -243,8 +248,9 @@ export class ProviderHttpTransportRuntime {
           idempotent: requestOptions.idempotent,
           method: input.method,
         });
+        const requestTarget = providerRequestTarget(input);
         const response = await this.#requestExecutor(
-          `${route.target.origin}${input.path}`,
+          `${route.target.origin}${requestTarget}`,
           requestOptions,
         );
 
@@ -259,7 +265,7 @@ export class ProviderHttpTransportRuntime {
             !isAuthorizedProviderRedirect(
               headerValue(response.headers.location),
               route.target.origin,
-              input.path,
+              requestTarget,
             )
           ) {
             throw new RedirectRejectedError();
@@ -357,6 +363,7 @@ export function snapshotProviderHttpRequest(input: ProviderHttpRequest): Provide
     ? undefined
     : snapshotProviderJson(input.json);
   const multipart = input.multipart === undefined ? undefined : snapshotMultipart(input.multipart);
+  const query = input.query === undefined ? undefined : snapshotProviderQuery(input.query);
 
   const headerEntries: Array<readonly [string, string]> = [];
   let headerBytes = 0;
@@ -399,10 +406,62 @@ export function snapshotProviderHttpRequest(input: ProviderHttpRequest): Provide
     origin: input.origin,
     path: input.path,
     proxy: input.proxy,
+    ...(query === undefined ? {} : { query }),
     ...(input.redirectPolicy === undefined
       ? {}
       : { redirectPolicy: input.redirectPolicy }),
   });
+}
+
+function snapshotProviderQuery(
+  value: Readonly<Record<string, string>>,
+): Readonly<Record<string, string>> {
+  let entries: Array<readonly [string, unknown]>;
+  try {
+    entries = [...snapshotOwnDataEntries(value)];
+  } catch {
+    throw configInvalid();
+  }
+  if (entries.length > MAX_PROVIDER_QUERY_FIELDS) throw configInvalid();
+  entries.sort(([left], [right]) => left < right ? -1 : left > right ? 1 : 0);
+  const query: Record<string, string> = {};
+  for (const [name, entryValue] of entries) {
+    if (
+      !/^[A-Za-z][A-Za-z0-9._~-]*$/u.test(name) ||
+      name.length > MAX_PROVIDER_QUERY_NAME_LENGTH ||
+      typeof entryValue !== "string" ||
+      entryValue.length > MAX_PROVIDER_QUERY_VALUE_LENGTH
+    ) {
+      throw configInvalid();
+    }
+    query[name] = entryValue;
+  }
+  const snapshot = Object.freeze(query);
+  if (Buffer.byteLength(canonicalProviderQuery(snapshot)) > MAX_PROVIDER_QUERY_BYTES) {
+    throw configInvalid();
+  }
+  return snapshot;
+}
+
+function providerRequestTarget(input: ProviderHttpRequest): string {
+  if (input.query === undefined || Object.keys(input.query).length === 0) {
+    return input.path;
+  }
+  return `${input.path}?${canonicalProviderQuery(input.query)}`;
+}
+
+function canonicalProviderQuery(
+  query: Readonly<Record<string, string>>,
+): string {
+  return Object.entries(query).map(([name, value]) =>
+    `${encodeQueryComponent(name)}=${encodeQueryComponent(value)}`
+  ).join("&");
+}
+
+function encodeQueryComponent(value: string): string {
+  return encodeURIComponent(value).replace(/[!'()*]/gu, (character) =>
+    `%${character.charCodeAt(0).toString(16).toUpperCase()}`
+  );
 }
 
 function snapshotProviderJson(

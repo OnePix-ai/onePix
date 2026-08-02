@@ -19,8 +19,11 @@ export interface ProviderHttpRequest {
   readonly origin: string;
   readonly path: string;
   readonly proxy: SafeProviderProxy | null;
+  readonly query?: ProviderHttpQuery | undefined;
   readonly redirectPolicy?: "reject";
 }
+
+export type ProviderHttpQuery = Readonly<Record<string, string>>;
 
 export interface ProviderHttpMultipart {
   readonly fields: Readonly<Record<string, string>>;

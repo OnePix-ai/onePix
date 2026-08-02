@@ -174,6 +174,23 @@ describe("direct media task recovery records", () => {
     expect(Object.isFrozen(value.protocol.adapter)).toBe(true);
   });
 
+  it("persists an exact execution operation while accepting legacy bindings without one", () => {
+    const exact = createDirectMediaTaskRecovery({
+      ...bindInput(),
+      operation: "dashscope-image",
+    });
+    const legacy = recovery();
+
+    expect(exact.operation).toBe("dashscope-image");
+    expect(verifyDirectMediaTaskRecovery(structuredClone(exact)).operation).toBe(
+      "dashscope-image",
+    );
+    expect(legacy).not.toHaveProperty("operation");
+    expect(verifyDirectMediaTaskRecovery(structuredClone(legacy))).not.toHaveProperty(
+      "operation",
+    );
+  });
+
   it("verifies all immutable digests and rejects modified profile, model, protocol, registry, or binding data", () => {
     const value = recovery();
     const profileTamper = clone(value);

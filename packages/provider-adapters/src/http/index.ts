@@ -8,6 +8,7 @@ export {
 export {
   type AuthorizedOrigin,
   type ProviderHttpLimits,
+  type ProviderHttpQuery,
   type ProviderHttpRequest,
   type ProviderHttpResponse,
 } from "./contracts.js";

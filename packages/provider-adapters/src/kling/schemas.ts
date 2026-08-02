@@ -19,7 +19,12 @@ export const klingVideoParameterValidator = createDirectMediaParameterValidator(
   },
   duration: { default: 5, kind: "integer", maximum: 15, minimum: 1 },
   mode: { default: "pro", kind: "enum", values: ["std", "pro"] },
-  negative_prompt: { default: "", kind: "enum", values: ["" ] },
+  negative_prompt: {
+    default: "",
+    kind: "string",
+    maximum_length: 2_500,
+    minimum_length: 0,
+  },
   sound: { default: "on", kind: "enum", values: ["on", "off"] },
 });
 

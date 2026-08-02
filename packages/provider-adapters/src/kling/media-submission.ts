@@ -132,14 +132,222 @@ export function assertCanonicalKlingJpegBase64(value: string): void {
     if (value[index] !== "=") throw new TypeError();
   }
   if (!hasCanonicalBase64PaddingBits(value, padding)) throw new TypeError();
+  assertStructurallyValidJpeg(value, decodedBytes);
+}
+
+function assertStructurallyValidJpeg(
+  value: string,
+  decodedBytes: number,
+): void {
   if (
     decodedBase64ByteAt(value, 0) !== 0xff ||
-    decodedBase64ByteAt(value, 1) !== 0xd8 ||
-    decodedBase64ByteAt(value, decodedBytes - 2) !== 0xff ||
-    decodedBase64ByteAt(value, decodedBytes - 1) !== 0xd9
+    decodedBase64ByteAt(value, 1) !== 0xd8
   ) {
     throw new TypeError();
   }
+  let offset = 2;
+  let frameComponents: ReadonlySet<number> | undefined;
+  let sawScan = false;
+  while (offset < decodedBytes) {
+    const marker = jpegMarkerAt(value, offset, decodedBytes);
+    if (marker.code === 0xd9) {
+      if (
+        frameComponents === undefined ||
+        !sawScan ||
+        marker.nextOffset !== decodedBytes
+      ) {
+        throw new TypeError();
+      }
+      return;
+    }
+    if (marker.code === 0x00 || marker.code === 0xd8) throw new TypeError();
+    if (
+      marker.code === 0x01 ||
+      (marker.code >= 0xd0 && marker.code <= 0xd7)
+    ) {
+      offset = marker.nextOffset;
+      continue;
+    }
+    const segmentEnd = jpegSegmentEnd(
+      value,
+      marker.nextOffset,
+      decodedBytes,
+    );
+    if (isJpegStartOfFrame(marker.code)) {
+      if (frameComponents !== undefined) throw new TypeError();
+      frameComponents = jpegFrameComponents(
+        value,
+        marker.nextOffset,
+        segmentEnd,
+      );
+    }
+    if (marker.code === 0xda) {
+      if (frameComponents === undefined) throw new TypeError();
+      assertJpegScanHeader(
+        value,
+        marker.nextOffset,
+        segmentEnd,
+        frameComponents,
+      );
+      sawScan = true;
+      offset = jpegScanEnd(value, segmentEnd, decodedBytes);
+      continue;
+    }
+    offset = segmentEnd;
+  }
+  throw new TypeError();
+}
+
+function jpegMarkerAt(
+  value: string,
+  offset: number,
+  decodedBytes: number,
+): { readonly code: number; readonly nextOffset: number } {
+  if (decodedBase64ByteAt(value, offset) !== 0xff) throw new TypeError();
+  let cursor = offset + 1;
+  while (
+    cursor < decodedBytes &&
+    decodedBase64ByteAt(value, cursor) === 0xff
+  ) {
+    cursor += 1;
+  }
+  if (cursor >= decodedBytes) throw new TypeError();
+  return {
+    code: decodedBase64ByteAt(value, cursor),
+    nextOffset: cursor + 1,
+  };
+}
+
+function jpegSegmentEnd(
+  value: string,
+  offset: number,
+  decodedBytes: number,
+): number {
+  if (offset + 2 > decodedBytes) throw new TypeError();
+  const length = (decodedBase64ByteAt(value, offset) << 8) |
+    decodedBase64ByteAt(value, offset + 1);
+  const end = offset + length;
+  if (length < 2 || end > decodedBytes) throw new TypeError();
+  return end;
+}
+
+function jpegFrameComponents(
+  value: string,
+  offset: number,
+  segmentEnd: number,
+): ReadonlySet<number> {
+  if (segmentEnd - offset < 11) throw new TypeError();
+  const precision = decodedBase64ByteAt(value, offset + 2);
+  const height = decodedBase64Uint16At(value, offset + 3);
+  const width = decodedBase64Uint16At(value, offset + 5);
+  const componentCount = decodedBase64ByteAt(value, offset + 7);
+  if (
+    precision < 1 ||
+    precision > 16 ||
+    height === 0 ||
+    width === 0 ||
+    componentCount < 1 ||
+    componentCount > 4 ||
+    segmentEnd - offset !== 8 + (3 * componentCount)
+  ) {
+    throw new TypeError();
+  }
+  const components = new Set<number>();
+  for (let index = 0; index < componentCount; index += 1) {
+    const componentOffset = offset + 8 + (index * 3);
+    const componentId = decodedBase64ByteAt(value, componentOffset);
+    const sampling = decodedBase64ByteAt(value, componentOffset + 1);
+    const horizontalSampling = sampling >>> 4;
+    const verticalSampling = sampling & 0x0f;
+    const quantizationTable = decodedBase64ByteAt(value, componentOffset + 2);
+    if (
+      components.has(componentId) ||
+      horizontalSampling < 1 ||
+      horizontalSampling > 4 ||
+      verticalSampling < 1 ||
+      verticalSampling > 4 ||
+      quantizationTable > 3
+    ) {
+      throw new TypeError();
+    }
+    components.add(componentId);
+  }
+  return components;
+}
+
+function assertJpegScanHeader(
+  value: string,
+  offset: number,
+  segmentEnd: number,
+  frameComponents: ReadonlySet<number>,
+): void {
+  if (segmentEnd - offset < 8) throw new TypeError();
+  const componentCount = decodedBase64ByteAt(value, offset + 2);
+  if (
+    componentCount < 1 ||
+    componentCount > 4 ||
+    componentCount > frameComponents.size ||
+    segmentEnd - offset !== 6 + (2 * componentCount)
+  ) {
+    throw new TypeError();
+  }
+  const scanComponents = new Set<number>();
+  for (let index = 0; index < componentCount; index += 1) {
+    const componentOffset = offset + 3 + (index * 2);
+    const componentId = decodedBase64ByteAt(value, componentOffset);
+    const tables = decodedBase64ByteAt(value, componentOffset + 1);
+    if (
+      !frameComponents.has(componentId) ||
+      scanComponents.has(componentId) ||
+      (tables >>> 4) > 3 ||
+      (tables & 0x0f) > 3
+    ) {
+      throw new TypeError();
+    }
+    scanComponents.add(componentId);
+  }
+}
+
+function decodedBase64Uint16At(value: string, offset: number): number {
+  return (decodedBase64ByteAt(value, offset) << 8) |
+    decodedBase64ByteAt(value, offset + 1);
+}
+
+function jpegScanEnd(
+  value: string,
+  offset: number,
+  decodedBytes: number,
+): number {
+  let cursor = offset;
+  while (cursor < decodedBytes) {
+    if (decodedBase64ByteAt(value, cursor) !== 0xff) {
+      cursor += 1;
+      continue;
+    }
+    const markerOffset = cursor;
+    cursor += 1;
+    while (
+      cursor < decodedBytes &&
+      decodedBase64ByteAt(value, cursor) === 0xff
+    ) {
+      cursor += 1;
+    }
+    if (cursor >= decodedBytes) throw new TypeError();
+    const code = decodedBase64ByteAt(value, cursor);
+    if (code === 0x00 || (code >= 0xd0 && code <= 0xd7)) {
+      cursor += 1;
+      continue;
+    }
+    return markerOffset;
+  }
+  throw new TypeError();
+}
+
+function isJpegStartOfFrame(code: number): boolean {
+  return code >= 0xc0 && code <= 0xcf &&
+    code !== 0xc4 &&
+    code !== 0xc8 &&
+    code !== 0xcc;
 }
 
 function decodedBase64ByteAt(value: string, byteIndex: number): number {
