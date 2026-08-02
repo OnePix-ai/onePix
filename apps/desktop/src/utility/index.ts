@@ -36,7 +36,10 @@ import {
   ProviderEndpointPolicy,
   ProviderHttpTransport,
 } from "@onepix/provider-adapters/node";
-import { FfmpegRuntimeResolver } from "@onepix/media/node";
+import {
+  FfmpegRuntimeResolver,
+  VerifiedSpeechAudioProcessor,
+} from "@onepix/media/node";
 import {
   ImmutableTemplateBundleLoader,
   ImmutableTemplateCatalog,
@@ -82,6 +85,12 @@ import {
   createUtilitySpeechAdapters,
   readUtilitySpeechAdapterSetting,
 } from "./speech/adapters.js";
+import {
+  createUtilityEdgeSpeechProbe,
+  createUtilitySpeechArtifactWriter,
+  createUtilityWorkflowSpeechFinalizer,
+} from "./speech/artifacts.js";
+import { createUtilityEdgeSpeechRuntime } from "./speech/edge-runtime.js";
 import { createUtilityStandardServices } from "./standard/services.js";
 import { prewarmWindowsMediaLauncher } from "./windows-media-launcher.js";
 import {
@@ -178,6 +187,19 @@ const standardIds = {
     `fixture.${randomBytes(16).toString("hex").slice(0, 26)}`,
   nextRenderRequestId: () => nextOpaqueId("render"),
 };
+const speechAudioProcessor = new VerifiedSpeechAudioProcessor({
+  resolveRuntime: resolveFfmpegRuntime,
+  utilityRoot: mediaRoot,
+});
+const speechArtifactWriter = createUtilitySpeechArtifactWriter(
+  artifactStore,
+  standardIds,
+);
+const workflowSpeechFinalizer = createUtilityWorkflowSpeechFinalizer({
+  artifactStore,
+  ids: standardIds,
+  processor: speechAudioProcessor,
+});
 const taskResourceResolver = {
   async resolve(reference: Parameters<TaskResourceStore["resolve"]>[0], signal: AbortSignal) {
     return taskResourceStore.resolve(reference, signal);
@@ -286,6 +308,21 @@ const providerHost = new UtilityProviderHost({
   directMedia,
   ids: {
     preparedProviderRegistryId: () => nextOpaqueId("provider_prepared"),
+  },
+  speech: {
+    artifactWriter: speechArtifactWriter,
+    createEdgeRuntime(profile) {
+      if (profile.endpoint.kind !== "edge-speech") {
+        throw new TypeError("Edge Speech endpoint is invalid");
+      }
+      return createUtilityEdgeSpeechRuntime({
+        authorizeOrigin: (origin, signal) =>
+          providerEndpointPolicy.authorize(origin, signal),
+        limits: profile.limits,
+      });
+    },
+    probe: createUtilityEdgeSpeechProbe(speechAudioProcessor),
+    workflowFinalizer: workflowSpeechFinalizer,
   },
   workflows: {
     bindings: workflowBindings,

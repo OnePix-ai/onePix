@@ -799,7 +799,7 @@ git commit -m "feat: compose verified edge speech runtime"
 - Produces: `UtilityProviderHostDependencies.speech` with factories captured by
   each immutable Registry build.
 
-- [ ] **Step 1: Write failing ProviderHost composition tests**
+- [x] **Step 1: Write failing ProviderHost composition tests**
 
 Add enabled and disabled Edge profiles and Speech-capable ComfyUI profiles.
 Assert preparation is side-effect free, connection test is explicit, Edge
@@ -808,7 +808,7 @@ runtime is not created for other adapters, dormant Edge does not open a socket,
 registrations only after their last lease, and restore rebuilds the persisted
 snapshot.
 
-- [ ] **Step 2: Run host tests and confirm RED**
+- [x] **Step 2: Run host tests and confirm RED**
 
 ```bash
 pnpm vitest run apps/desktop/test/provider-workflow-host.test.ts apps/desktop/test/utility-runtime.test.ts
@@ -817,7 +817,7 @@ pnpm vitest run apps/desktop/test/provider-workflow-host.test.ts apps/desktop/te
 Expected: FAIL with unsupported `edge-speech@1.0.0` or missing ComfyUI Speech
 dependencies.
 
-- [ ] **Step 3: Extend ProviderHost dependency shape**
+- [x] **Step 3: Extend ProviderHost dependency shape**
 
 Add closed injected factories:
 
@@ -827,6 +827,7 @@ readonly speech: {
   readonly createEdgeRuntime: (
     profile: SafeProviderProfile,
   ) => UtilityEdgeSpeechRuntime;
+  readonly probe: VerifiedEdgeSpeechProbePort;
   readonly workflowFinalizer: WorkflowSpeechArtifactFinalizerPort;
 };
 ```
@@ -835,7 +836,7 @@ Build `createEdgeSpeechRegistration()` for exact Edge identities. Extend
 dormant registration so descriptor capabilities match model capabilities and
 factory readiness validation remains exact.
 
-- [ ] **Step 4: Compose real Utility dependencies**
+- [x] **Step 4: Compose real Utility dependencies**
 
 Create one shared `VerifiedSpeechAudioProcessor` factory over the verified
 FFmpeg runtime and Utility media root. Pass its probe to Edge and its
@@ -843,7 +844,7 @@ artifact-backed finalizer to ComfyUI. Authorize Edge through the existing
 `ProviderEndpointPolicy` and never through global `fetch` or environment proxy
 variables.
 
-- [ ] **Step 5: Run host tests, build, and typecheck**
+- [x] **Step 5: Run host tests, build, and typecheck**
 
 ```bash
 pnpm vitest run apps/desktop/test/provider-workflow-host.test.ts apps/desktop/test/utility-runtime.test.ts apps/desktop/test/utility-edge-speech-runtime.test.ts
@@ -853,7 +854,7 @@ pnpm --filter @onepix/desktop build
 
 Expected: PASS.
 
-- [ ] **Step 6: Commit ProviderHost Speech composition**
+- [x] **Step 6: Commit ProviderHost Speech composition**
 
 ```bash
 git add apps/desktop/src/utility/provider/host.ts apps/desktop/src/utility/provider/index.ts apps/desktop/src/utility/index.ts apps/desktop/test/provider-workflow-host.test.ts apps/desktop/test/utility-runtime.test.ts

@@ -2,11 +2,18 @@ import { createHash } from "node:crypto";
 
 import type { ArtifactStore } from "@onepix/application";
 import type { ArtifactRecord } from "@onepix/domain";
-import { MAX_SPEECH_AUDIO_BYTES, type VerifiedSpeechAudioProcessor } from "@onepix/media/node";
+import {
+  MAX_SPEECH_AUDIO_BYTES,
+  MAX_SPEECH_AUDIO_DURATION_SECONDS,
+  type VerifiedSpeechAudioProcessor,
+} from "@onepix/media/node";
 import type { GenerationArtifactRef } from "@onepix/model-ports";
 import { describe, expect, it, vi } from "vitest";
 
-import { createUtilityWorkflowSpeechFinalizer } from
+import {
+  createUtilityEdgeSpeechProbe,
+  createUtilityWorkflowSpeechFinalizer,
+} from
   "../src/utility/speech/artifacts.js";
 
 const TASK_ID = "task_01j00000000000000000000000";
@@ -72,6 +79,39 @@ function input(overrides: Partial<Parameters<ReturnType<
 }
 
 describe("Utility Workflow Speech artifact finalizer", () => {
+  it("adapts the verified processor to a bounded Edge media probe", async () => {
+    const bytes = new Uint8Array([82, 73, 70, 70]);
+    const process = vi.fn(async (request: Parameters<VerifiedSpeechAudioProcessor["process"]>[0]) => {
+      expect(request).toMatchObject({
+        budget: {
+          max_bytes: MAX_SPEECH_AUDIO_BYTES,
+          max_duration_seconds: MAX_SPEECH_AUDIO_DURATION_SECONDS,
+        },
+        correlation_id: "correlation_00000000000000000000000000",
+        format: "wav",
+        task_id: "task_00000000000000000000000000",
+      });
+      expect(request.bytes).not.toBe(bytes);
+      return {
+        bytes: new Uint8Array(request.bytes),
+        channels: 1,
+        duration_seconds: 0.5,
+        format: "wav" as const,
+        sample_rate: 24_000,
+      };
+    });
+    const probe = createUtilityEdgeSpeechProbe(
+      { process } as unknown as VerifiedSpeechAudioProcessor,
+    );
+
+    await expect(probe(bytes, "wav", new AbortController().signal)).resolves.toEqual({
+      channels: 1,
+      duration_seconds: 0.5,
+      sample_rate: 24_000,
+    });
+    expect(bytes).toEqual(new Uint8Array([82, 73, 70, 70]));
+  });
+
   it("correlates one source, owns bytes, processes bounded audio, and publishes the final artifact", async () => {
     const artifactStore = store();
     const verified = new Uint8Array([82, 73, 70, 70, 1, 2, 3]);

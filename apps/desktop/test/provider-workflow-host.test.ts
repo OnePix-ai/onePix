@@ -30,6 +30,7 @@ import {
   generationArtifactRefSchema,
   generationResourceRefSchema,
   ProviderOperationError,
+  type SpeechArtifactWriterPort,
 } from "@onepix/model-ports";
 import {
   WorkflowTaskBindingStore,
@@ -40,6 +41,7 @@ import {
   refreshRunningHubWorkflow,
   runningHubMappingDigest,
   runningHubWorkflowBundleSchema,
+  WorkflowSpeechAdapter,
   workflowCatalogSchema,
   type ProviderSemaphoreClock,
   type RunningHubWorkflowBundle,
@@ -55,6 +57,7 @@ import {
 } from "@onepix/provider-adapters/node";
 
 import { UtilityProviderHost } from "../src/utility/provider/host.js";
+import type { UtilityEdgeSpeechRuntime } from "../src/utility/speech/edge-runtime.js";
 import type { UtilityWorkflowCatalog } from "../src/utility/provider/workflow-catalog.js";
 import { ProviderConfigurationCoordinator } from
   "../src/main/provider-configuration-coordinator.js";
@@ -134,6 +137,45 @@ function comfyProfile(): SafeProviderProfile {
     }],
     profile_id: profileId,
     provider_id: "comfyui.local",
+    result_origins: [],
+  };
+}
+
+function edgeProfile(enabled = true): SafeProviderProfile {
+  const adapter = { id: "edge-speech", version: "1.0.0" } as const;
+  return {
+    adapter,
+    credential_kind: "none",
+    display_name: "Edge Speech",
+    enabled,
+    endpoint: {
+      kind: "edge-speech",
+      origin: "https://speech.platform.bing.com",
+      proxy: null,
+    },
+    limits: {
+      concurrency: 1,
+      connect_timeout_ms: 100,
+      first_byte_timeout_ms: 100,
+      idle_timeout_ms: 100,
+      max_attempts: 3,
+      retry_base_delay_ms: 1,
+      retry_max_delay_ms: 10,
+      total_timeout_ms: 1_000,
+    },
+    models: [{
+      adapter,
+      capabilities: ["speech"],
+      input_modalities: ["text"],
+      model_id: "edge-read-aloud",
+      output_modalities: ["audio"],
+      parameter_schema: {},
+      provider_id: "edge-speech",
+      verified: true,
+      version: "1.0.0",
+    }],
+    profile_id: "provider_profile_01j00000000000000000000001",
+    provider_id: "edge-speech",
     result_origins: [],
   };
 }
@@ -220,6 +262,29 @@ function snapshot(
     schema_version: 3,
   });
 }
+
+function edgeSnapshot(
+  profile: SafeProviderProfile,
+  revision = 1,
+): ProviderConfigSnapshot {
+  return createProviderConfigSnapshot({
+    defaults: profile.enabled ? {
+      speech: {
+        model_id: "edge-read-aloud",
+        provider_id: "edge-speech",
+      },
+    } : {},
+    profiles: [profile],
+    revision,
+    schema_version: 3,
+  });
+}
+
+const speechArtifactWriter: SpeechArtifactWriterPort = {
+  async write(): Promise<never> {
+    throw new Error("Speech execution is not part of ProviderHost composition");
+  },
+};
 
 function emptySnapshot(): ProviderConfigSnapshot {
   return createProviderConfigSnapshot({
@@ -1066,6 +1131,203 @@ describe("Utility workflow provider composition", () => {
       model_id: "workflow-runtime",
       provider_id: "comfyui.local",
     })).toThrowError(ProviderOperationError);
+    lease.release();
+    host.dispose();
+  });
+
+  it("composes enabled Edge Speech without probing and retires its runtime after the last old lease", async () => {
+    const probes: Array<ReturnType<typeof vi.fn>> = [];
+    const disposals: Array<ReturnType<typeof vi.fn>> = [];
+    const createEdgeRuntime = vi.fn((_profile: SafeProviderProfile): UtilityEdgeSpeechRuntime => {
+      const connectionProbe = vi.fn(async () => undefined);
+      const dispose = vi.fn();
+      probes.push(connectionProbe);
+      disposals.push(dispose);
+      return {
+        connectionProbe,
+        dispose,
+        network: { probe: vi.fn(async () => true) },
+        transport: {
+          async synthesize(input) {
+            return { bytes: new Uint8Array([1]), format: input.format };
+          },
+        },
+      };
+    });
+    const host = new UtilityProviderHost({
+      clock: new Clock(),
+      credentialResolver,
+      ids: {
+        preparedProviderRegistryId: () =>
+          "provider_prepared_01j00000000000000000000000",
+      },
+      speech: {
+        artifactWriter: speechArtifactWriter,
+        createEdgeRuntime,
+        probe: vi.fn(async () => ({
+          channels: 1,
+          duration_seconds: 1,
+          sample_rate: 24_000,
+        })),
+        workflowFinalizer: {
+          async finalize(): Promise<never> {
+            throw new Error("Workflow Speech is not part of this test");
+          },
+        },
+      },
+    });
+
+    const originalSnapshot = edgeSnapshot(edgeProfile());
+    await host.applyStartupSnapshot(originalSnapshot);
+    expect(createEdgeRuntime).toHaveBeenCalledOnce();
+    expect(probes[0]).not.toHaveBeenCalled();
+    const oldLease = host.retainCurrent();
+    expect(oldLease.resolveSpeech({
+      model_id: "edge-read-aloud",
+      provider_id: "edge-speech",
+    })).toBeDefined();
+    await expect(host.testConnection(
+      edgeProfile().profile_id,
+      new AbortController().signal,
+    )).resolves.toMatchObject({
+      model_id: "edge-read-aloud",
+      provider_id: "edge-speech",
+    });
+    expect(probes[0]).toHaveBeenCalledOnce();
+
+    await host.applyStartupSnapshot(edgeSnapshot({
+      ...edgeProfile(),
+      display_name: "Edge Speech Updated",
+    }, 2));
+    expect(createEdgeRuntime).toHaveBeenCalledTimes(2);
+    expect(disposals[0]).not.toHaveBeenCalled();
+    oldLease.release();
+    expect(disposals[0]).toHaveBeenCalledOnce();
+    expect(disposals[1]).not.toHaveBeenCalled();
+
+    const restored = await host.restore(originalSnapshot, taskId);
+    expect(createEdgeRuntime).toHaveBeenCalledTimes(3);
+    expect(restored.resolveSpeech({
+      model_id: "edge-read-aloud",
+      provider_id: "edge-speech",
+    })).toBeDefined();
+    restored.release();
+    expect(disposals[2]).toHaveBeenCalledOnce();
+    expect(disposals[1]).not.toHaveBeenCalled();
+    host.dispose();
+    expect(disposals[1]).toHaveBeenCalledOnce();
+  });
+
+  it("keeps disabled Edge and non-Edge profiles from creating an Edge runtime", async () => {
+    const createEdgeRuntime = vi.fn();
+    const host = new UtilityProviderHost({
+      clock: new Clock(),
+      credentialResolver,
+      ids: {
+        preparedProviderRegistryId: () =>
+          "provider_prepared_01j00000000000000000000000",
+      },
+      speech: {
+        artifactWriter: speechArtifactWriter,
+        createEdgeRuntime,
+        probe: vi.fn(async () => ({
+          channels: 1,
+          duration_seconds: 1,
+          sample_rate: 24_000,
+        })),
+        workflowFinalizer: {
+          async finalize(): Promise<never> {
+            throw new Error("Workflow Speech is unavailable");
+          },
+        },
+      },
+    });
+
+    await host.applyStartupSnapshot(snapshot({ ...comfyProfile(), enabled: false }));
+    await host.applyStartupSnapshot(edgeSnapshot(edgeProfile(false), 2));
+    expect(createEdgeRuntime).not.toHaveBeenCalled();
+    const lease = host.retainCurrent();
+    expect(() => lease.resolveSpeech({
+      model_id: "edge-read-aloud",
+      provider_id: "edge-speech",
+    })).toThrowError(ProviderOperationError);
+    lease.release();
+    host.dispose();
+  });
+
+  it("resolves Speech-capable ComfyUI from the shared workflow finalizer dependency", async () => {
+    const bundles = await Promise.all(["image-flux", "tts-edge"].map(async (workflowId) =>
+      comfyUiWorkflowBundleSchema.parse(JSON.parse(await readFile(
+        join(resourcesRoot, "workflows", "compiled", "comfyui", `${workflowId}.json`),
+        "utf8",
+      )))
+    ));
+    const legacy = comfyProfile();
+    const profile: SafeProviderProfile = {
+      ...legacy,
+      models: legacy.models.map((model) => ({
+        ...model,
+        capabilities: ["speech", "workflow"],
+      })),
+    };
+    const createEdgeRuntime = vi.fn();
+    const host = new UtilityProviderHost({
+      clock: new Clock(),
+      credentialResolver,
+      ids: {
+        preparedProviderRegistryId: () =>
+          "provider_prepared_01j00000000000000000000000",
+      },
+      speech: {
+        artifactWriter: speechArtifactWriter,
+        createEdgeRuntime,
+        probe: vi.fn(async () => ({
+          channels: 1,
+          duration_seconds: 1,
+          sample_rate: 24_000,
+        })),
+        workflowFinalizer: {
+          async finalize(): Promise<never> {
+            throw new Error("Speech execution is not part of composition");
+          },
+        },
+      },
+      workflows: {
+        bindings: new WorkflowTaskBindingStore(),
+        catalog: {
+          comfyUiBundles: bundles,
+          entries: bundles.map((bundle) => ({
+            availability: "ready" as const,
+            descriptor: bundle.descriptor,
+          })),
+          runningHubMappings: [],
+          runningHubSources: [],
+        },
+        clientId: () => "client_01j00000000000000000000000",
+        createComfyUiRuntime: () => ({
+          materializer: {
+            async materialize(): Promise<never> {
+              throw new Error("Workflow execution is not part of composition");
+            },
+          },
+          transport: inertTransport(),
+        }),
+        resources: {
+          async resolve(): Promise<never> {
+            throw new Error("Workflow execution is not part of composition");
+          },
+        },
+        runningHubMaterializer: materializer,
+      },
+    });
+
+    await host.applyStartupSnapshot(snapshot(profile));
+    const lease = host.retainCurrent();
+    expect(lease.resolveSpeech({
+      model_id: "workflow-runtime",
+      provider_id: "comfyui.local",
+    })).toBeInstanceOf(WorkflowSpeechAdapter);
+    expect(createEdgeRuntime).not.toHaveBeenCalled();
     lease.release();
     host.dispose();
   });

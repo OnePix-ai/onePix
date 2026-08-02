@@ -19,10 +19,13 @@ import {
   type ProviderRegistryLease,
   type ProviderSnapshotId,
   type SafeProviderProfile,
+  type SpeechArtifactWriterPort,
+  type VerifiedEdgeSpeechProbePort,
   type WorkflowCatalogEntry,
 } from "@onepix/model-ports";
 import {
   createComfyUiRegistration,
+  createEdgeSpeechRegistration,
   createOpenAiCompatibleRegistration,
   createProviderConfigSnapshot,
   createRunningHubRegistration,
@@ -51,6 +54,7 @@ import {
   ProviderEndpointPolicy,
   ProviderHttpTransport,
 } from "@onepix/provider-adapters/node";
+import type { UtilityEdgeSpeechRuntime } from "../speech/edge-runtime.js";
 
 export interface UtilityProviderHostDependencies {
   readonly clock: ProviderSemaphoreClock;
@@ -59,6 +63,14 @@ export interface UtilityProviderHostDependencies {
   readonly directMedia?: UtilityDirectMediaHostDependencies;
   readonly ids: {
     preparedProviderRegistryId(): string;
+  };
+  readonly speech?: {
+    readonly artifactWriter: SpeechArtifactWriterPort;
+    readonly createEdgeRuntime: (
+      profile: SafeProviderProfile,
+    ) => UtilityEdgeSpeechRuntime;
+    readonly probe: VerifiedEdgeSpeechProbePort;
+    readonly workflowFinalizer: WorkflowSpeechArtifactFinalizerPort;
   };
   readonly workflows?: {
     readonly bindings: WorkflowTaskBindingStore;
@@ -70,7 +82,6 @@ export interface UtilityProviderHostDependencies {
     };
     readonly resources: WorkflowResourceResolver;
     readonly runningHubMaterializer: WorkflowResultMaterializer;
-    readonly speechFinalizer?: WorkflowSpeechArtifactFinalizerPort;
     readonly publishRunningHubMappings?: (
       mappings: readonly RunningHubWorkflowBundle[],
     ) => Promise<void>;
@@ -525,11 +536,13 @@ function buildRegistry(
   const ordered = snapshot.profiles.map((profile) => {
     let registration: ProviderAdapterRegistration;
     const identity = `${profile.adapter.id}@${profile.adapter.version}`;
-    if (
+    if (!profile.enabled && identity === "edge-speech@1.0.0") {
+      registration = createDormantEdgeRegistration(profile);
+    } else if (
       !profile.enabled &&
       (identity === "comfyui@1.0.0" || identity === "runninghub@1.0.0")
     ) {
-      registration = createDormantWorkflowRegistration(profile);
+      registration = createDormantProviderRegistration(profile);
     } else if (identity === "openai-compatible@1.0.0") {
       const openAi = createOpenAiCompatibleRegistration(profile, {
         clock: dependencies.clock,
@@ -539,6 +552,23 @@ function buildRegistry(
       });
       connectionTests.set(profile.profile_id, openAi.connection);
       registration = openAi;
+    } else if (identity === "edge-speech@1.0.0") {
+      const speech = requiredSpeech(dependencies);
+      const runtime = speech.createEdgeRuntime(profile);
+      try {
+        const edge = createEdgeSpeechRegistration(profile, {
+          artifactWriter: speech.artifactWriter,
+          connectionProbe: runtime.connectionProbe,
+          network: runtime.network,
+          probe: speech.probe,
+          transport: runtime.transport,
+        });
+        registration = ownEdgeRuntime(edge, runtime);
+      } catch (error) {
+        runtime.dispose();
+        throw error;
+      }
+      connectionTests.set(profile.profile_id, registration.connection);
     } else if (identity === "comfyui@1.0.0") {
       const workflows = requiredWorkflows(dependencies);
       const runtime = workflows.createComfyUiRuntime(profile);
@@ -553,7 +583,9 @@ function buildRegistry(
           materializer: runtime.materializer,
           resources: workflows.resources,
           snapshot_id: snapshot.snapshot_id,
-          speechFinalizer: workflows.speechFinalizer ?? unavailableSpeechFinalizer,
+          ...(profile.models.some(({ capabilities }) => capabilities.includes("speech"))
+            ? { speechFinalizer: requiredSpeech(dependencies).workflowFinalizer }
+            : {}),
           transport: runtime.transport,
         },
       );
@@ -622,6 +654,34 @@ function buildRegistry(
   return Object.freeze({ connectionTests, registry });
 }
 
+function requiredSpeech(
+  dependencies: UtilityProviderHostDependencies,
+): NonNullable<UtilityProviderHostDependencies["speech"]> {
+  if (dependencies.speech === undefined) {
+    throw new TypeError("Provider Speech dependencies are unavailable");
+  }
+  return dependencies.speech;
+}
+
+function ownEdgeRuntime(
+  registration: ProviderAdapterRegistration,
+  runtime: UtilityEdgeSpeechRuntime,
+): ProviderAdapterRegistration {
+  let disposed = false;
+  return Object.freeze({
+    ...registration,
+    dispose() {
+      if (disposed) return;
+      disposed = true;
+      try {
+        registration.dispose();
+      } finally {
+        runtime.dispose();
+      }
+    },
+  });
+}
+
 function isDirectMediaAdapter(id: string, version: string): boolean {
   if (version !== "1.0.0") return false;
   return id === "dashscope-media" ||
@@ -646,7 +706,31 @@ function oneShotRunningHubConnectionHttp(
   return Object.freeze(connectionHttp);
 }
 
-function createDormantWorkflowRegistration(
+function createDormantEdgeRegistration(
+  profile: SafeProviderProfile,
+): ProviderAdapterRegistration {
+  return createEdgeSpeechRegistration(profile, {
+    artifactWriter: {
+      async write(): Promise<never> {
+        throw new TypeError("Dormant Edge Speech artifact writer is unavailable");
+      },
+    },
+    connectionProbe: async (): Promise<never> => {
+      throw new TypeError("Dormant Edge Speech connection probe is unavailable");
+    },
+    network: { probe: async () => false },
+    probe: async (): Promise<never> => {
+      throw new TypeError("Dormant Edge Speech media probe is unavailable");
+    },
+    transport: {
+      async synthesize(): Promise<never> {
+        throw new TypeError("Dormant Edge Speech transport is unavailable");
+      },
+    },
+  });
+}
+
+function createDormantProviderRegistration(
   profile: SafeProviderProfile,
 ): ProviderAdapterRegistration {
   const capabilities = Object.freeze(Array.from(new Set(
@@ -662,7 +746,7 @@ function createDormantWorkflowRegistration(
     connection: Object.freeze({
       mode: "remote-safe" as const,
       probe(): Promise<void> {
-        return Promise.reject(new TypeError("Dormant workflow connection probe is unavailable"));
+        return Promise.reject(new TypeError("Dormant provider connection probe is unavailable"));
       },
     }),
     descriptor: Object.freeze({
@@ -683,11 +767,6 @@ function createDormantWorkflowRegistration(
   });
 }
 
-const unavailableSpeechFinalizer: WorkflowSpeechArtifactFinalizerPort = Object.freeze({
-  async finalize(): Promise<never> {
-    throw new TypeError("Workflow Speech artifact finalizer is unavailable");
-  },
-});
 
 function runningHubConnectionProbe(
   catalog: import("./workflow-catalog.js").UtilityWorkflowCatalog,

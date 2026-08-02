@@ -8,6 +8,7 @@ import {
 } from "@onepix/domain";
 import {
   MAX_SPEECH_AUDIO_BYTES,
+  MAX_SPEECH_AUDIO_DURATION_SECONDS,
   type VerifiedSpeechAudioProcessor,
 } from "@onepix/media/node";
 import {
@@ -15,12 +16,77 @@ import {
   speechBudgetSchema,
   speechFormatSchema,
   type SpeechArtifactWriterPort,
+  type VerifiedEdgeSpeechProbePort,
 } from "@onepix/model-ports";
 import type { WorkflowSpeechArtifactFinalizerPort } from "@onepix/provider-adapters";
 
 import type { UtilityStandardIds } from "../standard/services.js";
 
 const FINALIZATION_FAILED = "Workflow Speech artifact finalization failed";
+const EDGE_PROBE_CORRELATION_ID = "correlation_00000000000000000000000000";
+const EDGE_PROBE_TASK_ID = "task_00000000000000000000000000";
+
+export function createUtilityEdgeSpeechProbe(
+  processor: VerifiedSpeechAudioProcessor,
+): VerifiedEdgeSpeechProbePort {
+  if (
+    processor === null ||
+    typeof processor !== "object" ||
+    typeof processor.process !== "function"
+  ) {
+    throw new TypeError("Edge Speech probe processor is invalid");
+  }
+  const process = processor.process;
+  return async (bytes, expectedFormat, signal) => {
+    let owned: Uint8Array | undefined;
+    try {
+      throwIfAborted(signal);
+      if (
+        !(bytes instanceof Uint8Array) ||
+        bytes.byteLength === 0 ||
+        bytes.byteLength > MAX_SPEECH_AUDIO_BYTES ||
+        !speechFormatSchema.safeParse(expectedFormat).success
+      ) {
+        throw new TypeError("Edge Speech media probe failed");
+      }
+      owned = new Uint8Array(bytes);
+      const verified = await Reflect.apply(process, processor, [{
+        budget: {
+          max_bytes: MAX_SPEECH_AUDIO_BYTES,
+          max_duration_seconds: MAX_SPEECH_AUDIO_DURATION_SECONDS,
+        },
+        bytes: owned,
+        correlation_id: EDGE_PROBE_CORRELATION_ID,
+        format: expectedFormat,
+        task_id: EDGE_PROBE_TASK_ID,
+      }, signal]);
+      throwIfAborted(signal);
+      if (
+        verified.format !== expectedFormat ||
+        verified.channels !== 1 ||
+        verified.sample_rate !== 24_000 ||
+        !Number.isFinite(verified.duration_seconds) ||
+        verified.duration_seconds <= 0 ||
+        verified.duration_seconds > MAX_SPEECH_AUDIO_DURATION_SECONDS
+      ) {
+        throw new TypeError("Edge Speech media probe failed");
+      }
+      return Object.freeze({
+        channels: verified.channels,
+        duration_seconds: verified.duration_seconds,
+        sample_rate: verified.sample_rate,
+      });
+    } catch (error) {
+      if (signal instanceof AbortSignal && signal.aborted) {
+        throw signal.reason ?? new DOMException("Cancelled", "AbortError");
+      }
+      void error;
+      throw new TypeError("Edge Speech media probe failed");
+    } finally {
+      owned?.fill(0);
+    }
+  };
+}
 
 export function createUtilitySpeechArtifactWriter(
   artifactStore: ArtifactStore,
