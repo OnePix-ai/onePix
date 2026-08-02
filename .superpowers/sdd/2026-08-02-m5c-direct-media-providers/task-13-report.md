@@ -207,3 +207,60 @@ Additional files in this correction:
 
 - `packages/provider-adapters/src/node/media-http-transport.ts`
 - `packages/provider-adapters/test/media-http-transport.test.ts`
+
+## Quality Re-review Allowlist Coverage
+
+- Added table-driven accepted provider-payload coverage for `image/jpeg`, `image/webp`, `video/quicktime` (MOV), and `audio/mpeg` (MP3). Existing BMP, PNG, WAV, MP4, size-boundary, and unsupported-format tests remain unchanged.
+- Each case resolves an authentic task-owned grant, reads it through DashScope resource preparation, completes submission/polling, and asserts the literal provider input data URL.
+- No production implementation changed in this correction.
+
+### Mutation RED
+
+After adding the positive cases, each supported entry was deleted from its provider-owned allowlist one at a time. The matching focused command was run before restoring the entry:
+
+```text
+image/jpeg mutation:
+./node_modules/.bin/vitest run packages/provider-adapters/test/dashscope-video.test.ts -t "accepts official JPEG image/jpeg input through resource preparation"
+Test Files  1 failed (1)
+Tests       1 failed | 67 skipped (68)
+
+image/webp mutation:
+./node_modules/.bin/vitest run packages/provider-adapters/test/dashscope-video.test.ts -t "accepts official WEBP image/webp input through resource preparation"
+Test Files  1 failed (1)
+Tests       1 failed | 67 skipped (68)
+
+video/quicktime mutation:
+./node_modules/.bin/vitest run packages/provider-adapters/test/dashscope-video.test.ts -t "accepts official MOV video/quicktime input through resource preparation"
+Test Files  1 failed (1)
+Tests       1 failed | 67 skipped (68)
+
+audio/mpeg mutation:
+./node_modules/.bin/vitest run packages/provider-adapters/test/dashscope-video.test.ts -t "accepts official MP3 audio/mpeg input through resource preparation"
+Test Files  1 failed (1)
+Tests       1 failed | 67 skipped (68)
+```
+
+Each mutation failed during DashScope request-body preparation with `ProviderOperationError`; no mutation was retained.
+
+### Restored GREEN
+
+```text
+./node_modules/.bin/vitest run packages/provider-adapters/test/dashscope-video.test.ts
+Test Files  1 passed (1)
+Tests       68 passed (68)
+
+Requested seven-suite DashScope/direct-media run:
+Test Files  7 passed (7)
+Tests       317 passed (317)
+
+./node_modules/.bin/tsc -p tsconfig.json --noEmit --pretty false
+exit 0
+
+git diff --check
+exit 0
+```
+
+Changed files in this correction:
+
+- `packages/provider-adapters/test/dashscope-video.test.ts`
+- `.superpowers/sdd/2026-08-02-m5c-direct-media-providers/task-13-report.md`

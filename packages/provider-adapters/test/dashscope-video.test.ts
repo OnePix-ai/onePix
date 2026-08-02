@@ -931,6 +931,68 @@ describe("DashScope Video adapter", () => {
   });
 
   it.each([
+    [
+      "JPEG image/jpeg",
+      I2V_MODEL_ID,
+      [input("first_frame", "i", 0)],
+      { image: "image/jpeg" },
+      {
+        media: [{ type: "first_frame", url: "data:image/jpeg;base64,AQ==" }],
+        prompt: "motion",
+      },
+    ],
+    [
+      "WEBP image/webp",
+      R2V_MODEL_ID,
+      [input("reference_image", "i", 0)],
+      { image: "image/webp" },
+      {
+        media: [{ type: "reference_image", url: "data:image/webp;base64,AQ==" }],
+        prompt: "motion",
+      },
+    ],
+    [
+      "MOV video/quicktime",
+      "wan2.7-videoedit",
+      [input("first_clip", "v", 0)],
+      { video: "video/quicktime" },
+      {
+        media: [{ type: "video", url: "data:video/quicktime;base64,AQ==" }],
+        prompt: "motion",
+      },
+    ],
+    [
+      "MP3 audio/mpeg",
+      T2V_MODEL_ID,
+      [input("reference_audio", "a", 0)],
+      { audio: "audio/mpeg" },
+      {
+        audio_url: "data:audio/mpeg;base64,AQ==",
+        prompt: "motion",
+      },
+    ],
+  ] as const)("accepts official %s input through resource preparation", async (
+    _label,
+    modelId,
+    inputs,
+    mediaTypes,
+    expectedInput,
+  ) => {
+    const selectedModel = model(modelId);
+    const media = resourcesWithMediaTypes(mediaTypes);
+    const http = new ScriptedHttp(
+      reply({ output: { task_id: "task-video-1", task_status: "PENDING" } }),
+      succeeded(),
+    );
+    const { adapter } = adapterFor(selectedModel, http, { resourceResolver: media.resolver });
+
+    await adapter.generate(request(selectedModel, { inputs }), new AbortController().signal);
+
+    expect(http.requests[0]!.json).toMatchObject({ input: expectedInput });
+    expect(media.opens()).toBe(1);
+  });
+
+  it.each([
     ["T2V custom AAC audio", T2V_MODEL_ID, [input("reference_audio", "a", 0)], { audio: "audio/aac" }],
     ["I2V GIF frame", I2V_MODEL_ID, [input("first_frame", "i", 0)], { image: "image/gif" }],
     ["I2V WebM clip", I2V_MODEL_ID, [input("first_clip", "v", 0)], { video: "video/webm" }],
