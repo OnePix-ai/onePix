@@ -404,7 +404,7 @@ export class WorkflowSpeechAdapter implements SpeechSynthesisPort {
 }
 ```
 
-- [ ] **Step 1: Write failing Provider normalization tests**
+- [x] **Step 1: Write failing Provider normalization tests**
 
 For every `SpeechDiagnostic.code`, cancellation state, retry flag, malformed
 result, unknown thrown value, and secret-bearing detail, assert exact
@@ -428,7 +428,7 @@ await expect(adapter.synthesize(request, signal)).rejects.toMatchObject({
 Assert the serialized failure excludes source text, bearer strings, URLs,
 paths, and the original exception message.
 
-- [ ] **Step 2: Write failing Workflow Speech lifecycle tests**
+- [x] **Step 2: Write failing Workflow Speech lifecycle tests**
 
 Assert exact submit parameters `text`, `voice`, `speed`, empty artifacts,
 optional resource ownership, submit/collect correlation, exactly one audio
@@ -445,7 +445,7 @@ expect(port.cancel).toHaveBeenCalledWith({
 }, expect.any(AbortSignal));
 ```
 
-- [ ] **Step 3: Run both tests and confirm RED**
+- [x] **Step 3: Run both tests and confirm RED**
 
 ```bash
 pnpm vitest run packages/provider-adapters/test/provider-speech-adapter.test.ts packages/provider-adapters/test/workflow-speech-adapter.test.ts
@@ -453,14 +453,14 @@ pnpm vitest run packages/provider-adapters/test/provider-speech-adapter.test.ts 
 
 Expected: FAIL because the Speech modules do not exist.
 
-- [ ] **Step 4: Implement strict failure normalization**
+- [x] **Step 4: Implement strict failure normalization**
 
 Parse the request first to obtain a safe correlation ID, call the inner port,
 parse its result, and convert only recognized Speech diagnostics. Unknown
 values become fixed `UPSTREAM_UNAVAILABLE` or `OUTPUT_INVALID` summaries; an
 aborted signal always wins and maps to `CANCELLED`.
 
-- [ ] **Step 5: Implement Workflow submit/collect/finalize/cancel**
+- [x] **Step 5: Implement Workflow submit/collect/finalize/cancel**
 
 Keep the external task reference in method-local state only. Use
 `AbortSignal.timeout(5_000)` for best-effort cancellation, preserve an existing
@@ -468,7 +468,7 @@ Keep the external task reference in method-local state only. Use
 Require one audio artifact owned by the request task and an empty diagnostics
 array before finalization.
 
-- [ ] **Step 6: Run focused tests, registry regression, and typecheck**
+- [x] **Step 6: Run focused tests, registry regression, and typecheck**
 
 ```bash
 pnpm vitest run packages/provider-adapters/test/provider-speech-adapter.test.ts packages/provider-adapters/test/workflow-speech-adapter.test.ts packages/provider-adapters/test/registry.test.ts
@@ -477,10 +477,10 @@ pnpm typecheck
 
 Expected: PASS.
 
-- [ ] **Step 7: Commit Provider Speech core**
+- [x] **Step 7: Commit Provider Speech core**
 
 ```bash
-git add packages/provider-adapters/src/speech packages/provider-adapters/src/index.ts packages/provider-adapters/test/provider-speech-adapter.test.ts packages/provider-adapters/test/workflow-speech-adapter.test.ts
+git add packages/provider-adapters/src/speech packages/provider-adapters/src/index.ts packages/provider-adapters/test/provider-speech-adapter.test.ts packages/provider-adapters/test/workflow-speech-adapter.test.ts docs/superpowers/plans/2026-08-03-m5d-speech-runtime-integration.md
 git commit -m "feat: add provider speech adapters"
 ```
 
