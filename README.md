@@ -126,8 +126,8 @@ recorded without a network-count claim because it includes contracts that
 exercise child-process and network-guard behavior; the guarded M5B phases carry
 the zero-external-connection evidence. `LOCAL_PASS` is local evidence only and
 is written only after package verification and native smoke. Cross-platform GitHub Actions and
-trusted CI evidence remain deferred, and M5 remains incomplete until M5C-M5E
-also pass.
+trusted CI evidence remain deferred, and M5 remains incomplete until M5E and
+deferred trusted evidence pass.
 
 ### M5C direct-media provider candidate gate
 
@@ -153,6 +153,30 @@ from production output.
 `LOCAL_PASS / DEFERRED_NOT_RUN` is intentionally local-only. The M5C gate never
 pushes, dispatches a workflow, or claims trusted CI; cross-platform GitHub
 Actions remain deferred until the consolidated migration candidate is ready.
+
+### M5D Speech runtime candidate gate
+
+M5D binds Edge and reviewed ComfyUI Speech to immutable task Provider leases
+and seals the complete offline desktop path behind one clean-candidate gate:
+
+```bash
+pnpm m5d:gate
+pnpm m5d:audit
+```
+
+The gate records ten exact phases under `test-results/m5d/<candidate>/local`:
+full check, Speech contracts, focused runtime tests, coverage, 20 repeats,
+Provider settings plus Quick Create E2E, desktop build, package verification,
+native smoke, and production scan. Coverage must reach at least 80% branches
+and 85% functions, lines, and statements. Every repeat records zero external
+connections, zero paid operations, and the exact safe-result digest.
+
+Evidence is bound to one committed `HEAD`, safe snapshot, generation, phase
+order, output SHA-256, and 24-hour freshness. The package gate also verifies
+the reviewed `ws@8.21.0` source/license material and rejects an unbundled `ws`
+runtime import. `LOCAL_PASS / DEFERRED_NOT_RUN` remains local-only: M5D never
+pushes or dispatches GitHub Actions, and M5 remains incomplete until M5E and
+deferred trusted evidence pass.
 
 ## Packaging
 

@@ -748,6 +748,8 @@ describe("desktop package configuration", () => {
       "package:win:x64": "pnpm --filter @onepix/desktop package --win --x64",
       "m3:audit": "node scripts/m3-audit.mjs",
       "m5a:audit": "node scripts/m5a-audit.mjs",
+      "m5d:audit": "node scripts/m5d-audit.mjs",
+      "m5d:gate": "node scripts/run-m5d-gate.mjs",
       "test:m3":
         "pnpm test:m3:unit && pnpm test:m3:coverage && pnpm media:fixtures:check && pnpm templates:check",
       "test:m3:coverage": "vitest run --config vitest.m3-coverage.config.ts",
@@ -757,6 +759,9 @@ describe("desktop package configuration", () => {
       "test:m5a:canonical": "node scripts/run-m5a-canonical.mjs",
       "test:m5a:coverage": "node scripts/run-m5a-coverage.mjs",
       "test:m5a:repeat": "node scripts/run-m5a-repeat.mjs",
+      "test:m5d": "node scripts/run-m5d-tests.mjs",
+      "test:m5d:coverage": "node scripts/run-m5d-coverage.mjs",
+      "test:m5d:repeat": "node scripts/run-m5d-repeat.mjs",
       "test:e2e": "playwright test tests/e2e",
       "test:m3:visual":
         "playwright test tests/visual/templates.electron.spec.ts",

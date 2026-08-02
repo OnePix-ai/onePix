@@ -1,5 +1,6 @@
 import { existsSync } from "node:fs";
-import { readdir } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, readdir, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 
@@ -11,6 +12,8 @@ import { M5A_PROVIDER_SOURCE_ALLOWLIST } from "../../scripts/m5a/sensitive-sourc
 import { M5B_PROVIDER_SOURCE_PATHS } from "../../scripts/m5b/provider-source-paths.mjs";
 // @ts-expect-error Executable source inventories intentionally have no declarations.
 import { M5C_PROVIDER_SOURCE_PATHS } from "../../scripts/m5c/provider-source-paths.mjs";
+// @ts-expect-error Executable process policy intentionally has no declaration file.
+import { isM5AMediaRuntimeInvocationAllowed, isM5AQuickCreateElectronInvocationAllowed } from "../../scripts/m5a/network-policy.mjs";
 
 const repositoryRoot = resolve(import.meta.dirname, "../..");
 const packagePolicyPath = join(repositoryRoot, "scripts", "m5d", "package-policy.mjs");
@@ -78,5 +81,188 @@ describe("M5D production boundaries", () => {
     ]);
 
     expect(files.filter((path) => !governed.has(path))).toEqual([]);
+  });
+
+  it("keeps every M5D gate entrypoint local-only", async () => {
+    const paths = [
+      "scripts/m5d-audit.mjs",
+      "scripts/m5d-audit.runtime.mjs",
+      "scripts/run-m5d-tests.mjs",
+      "scripts/run-m5d-tests.runtime.mjs",
+      "scripts/run-m5d-coverage.mjs",
+      "scripts/run-m5d-repeat.mjs",
+      "scripts/run-m5d-gate.mjs",
+      "scripts/run-m5d-check.runtime.mjs",
+    ];
+    const source = (await Promise.all(paths.map((path) =>
+      readFile(join(repositoryRoot, path), "utf8")
+    ))).join("\n");
+
+    expect(source).not.toMatch(/\bgh\b|git\s+push|workflow[_ -]?dispatch/iu);
+    expect(source).not.toContain("../Pixelle-Video");
+  });
+
+  it("allows only the closed Speech FFmpeg and ffprobe command shapes", async () => {
+    const root = await mkdtemp(join(tmpdir(), "onepix-m5d-media-policy-"));
+    try {
+      const wav = join(root, "output.wav");
+      const conversion = [
+        "-nostdin", "-hide_banner", "-loglevel", "error",
+        "-i", "pipe:0", "-map_metadata", "-1", "-vn", "-sn", "-dn",
+        "-ac", "1", "-ar", "24000", "-c:a", "pcm_s16le", wav,
+      ];
+      const duration = [
+        "-nostdin", "-hide_banner", "-loglevel", "error",
+        "-i", "pipe:0", "-map", "0:a:0", "-f", "null", "-",
+        "-progress", "pipe:1", "-nostats",
+      ];
+      const probe = [
+        "-v", "error", "-show_entries",
+        "format=duration,format_name:stream=index,codec_type,codec_name,width,height,pix_fmt,r_frame_rate,sample_rate,channels,duration",
+        "-of", "json", "pipe:0",
+      ];
+
+      expect(isM5AMediaRuntimeInvocationAllowed("ffmpeg", conversion)).toBe(true);
+      expect(isM5AMediaRuntimeInvocationAllowed("ffmpeg", duration)).toBe(true);
+      expect(isM5AMediaRuntimeInvocationAllowed("ffprobe", probe)).toBe(true);
+      expect(isM5AMediaRuntimeInvocationAllowed("ffmpeg", [
+        ...conversion.slice(0, 5),
+        "https://speech.invalid/audio.wav",
+        ...conversion.slice(6),
+      ])).toBe(false);
+      expect(isM5AMediaRuntimeInvocationAllowed("ffmpeg", [...conversion, "-y"]))
+        .toBe(false);
+      expect(isM5AMediaRuntimeInvocationAllowed("ffprobe", [
+        ...probe.slice(0, -1),
+        "https://speech.invalid/audio.wav",
+      ])).toBe(false);
+    } finally {
+      await rm(root, { force: true, recursive: true });
+    }
+  });
+
+  it("allows only bounded segment encoding inside the owned Quick Create workspace", async () => {
+    const playwrightRoot = join(repositoryRoot, "test-results", "playwright");
+    await mkdir(playwrightRoot, { recursive: true });
+    const outputRoot = await mkdtemp(join(playwrightRoot, "m5d-media-policy-"));
+    try {
+      const workspace = join(
+        outputRoot,
+        "quick-create-profile",
+        "onepix",
+        "media-workspaces",
+        "media-task-00000000-0000-4000-8000-000000000001",
+      );
+      const inputs = join(workspace, "inputs");
+      const candidate = join(
+        workspace,
+        "candidate-00000000-0000-4000-8000-000000000002",
+      );
+      await mkdir(inputs, { recursive: true });
+      await mkdir(candidate, { recursive: true });
+      const visual = join(inputs, "000-visual.png");
+      const speech = join(inputs, "001-speech.audio");
+      const output = join(candidate, "output.mp4");
+      await writeFile(visual, "visual");
+      await writeFile(speech, "speech");
+      const segment = [
+        "-hide_banner", "-loglevel", "error", "-y", "-loop", "1", "-i", visual,
+        "-i", speech, "-t", "1.083", "-map", "0:v:0", "-map", "1:a:0",
+        "-vf", "scale=640:360:force_original_aspect_ratio=decrease,pad=640:360:(ow-iw)/2:(oh-ih)/2,fps=30,format=yuv420p",
+        "-af", "aresample=48000,aformat=sample_rates=48000:channel_layouts=mono,apad",
+        "-c:v", "libx264", "-preset", "medium", "-crf", "23", "-pix_fmt", "yuv420p",
+        "-r", "30", "-c:a", "aac", "-ar", "48000", "-ac", "1",
+        "-movflags", "+faststart", output,
+      ];
+      const context = { phase: "e2e", repositoryRoot };
+
+      expect(isM5AMediaRuntimeInvocationAllowed("ffmpeg", segment, context)).toBe(true);
+      expect(isM5AMediaRuntimeInvocationAllowed("ffmpeg", [
+        ...segment.slice(0, 11), "7200.001", ...segment.slice(12),
+      ], context)).toBe(false);
+      expect(isM5AMediaRuntimeInvocationAllowed("ffmpeg", [
+        ...segment.slice(0, 11), "1e3", ...segment.slice(12),
+      ], context)).toBe(false);
+      expect(isM5AMediaRuntimeInvocationAllowed("ffmpeg", [
+        ...segment.slice(0, -1), join(workspace, "output.mp4"),
+      ], context)).toBe(false);
+
+      const video = join(inputs, "002-video.mp4");
+      const music = join(inputs, "003-music.media");
+      await writeFile(video, "video");
+      await writeFile(music, "music");
+      const mixFilter = "[0:a:0]aresample=48000,aformat=sample_rates=48000:channel_layouts=stereo,apad,atrim=duration=1.083,asetpts=PTS-STARTPTS[base];[1:a:0]aresample=48000,aformat=sample_rates=48000:channel_layouts=stereo,volume=0.2[music];[base][music]amix=inputs=2:duration=first:dropout_transition=0,atrim=duration=1.083[a]";
+      const bgm = [
+        "-hide_banner", "-loglevel", "error", "-y", "-i", video,
+        "-stream_loop", "-1", "-i", music,
+        "-filter_complex", mixFilter,
+        "-map", "0:v:0", "-map", "[a]", "-t", "1.083",
+        "-c:v", "copy", "-c:a", "aac", "-ar", "48000", "-ac", "2",
+        "-movflags", "+faststart", output,
+      ];
+      expect(isM5AMediaRuntimeInvocationAllowed("ffmpeg", bgm, context)).toBe(true);
+      expect(isM5AMediaRuntimeInvocationAllowed("ffmpeg", [
+        ...bgm.slice(0, 11), mixFilter.replace("volume=0.2", "volume=1"), ...bgm.slice(12),
+      ], context)).toBe(false);
+      expect(isM5AMediaRuntimeInvocationAllowed("ffmpeg", [
+        ...bgm.slice(0, 17), "1.084", ...bgm.slice(18),
+      ], context)).toBe(false);
+
+      await writeFile(output, "candidate video");
+      const candidateProbe = [
+        "-v", "error", "-show_entries",
+        "format=duration,format_name:stream=index,codec_type,codec_name,width,height,pix_fmt,r_frame_rate,sample_rate,channels,duration",
+        "-of", "json", output,
+      ];
+      expect(isM5AMediaRuntimeInvocationAllowed("ffprobe", candidateProbe, context))
+        .toBe(true);
+      expect(isM5AMediaRuntimeInvocationAllowed("ffprobe", [
+        ...candidateProbe.slice(0, -1), join(candidate, "other.mp4"),
+      ], context)).toBe(false);
+    } finally {
+      await rm(outputRoot, { force: true, recursive: true });
+    }
+  });
+
+  it("allows only the owned Quick Create Electron E2E profile", async () => {
+    const playwrightRoot = join(repositoryRoot, "test-results", "playwright");
+    await mkdir(playwrightRoot, { recursive: true });
+    const profile = await mkdtemp(join(playwrightRoot, "m5d-electron-policy-"));
+    try {
+      const args = [
+        "--inspect=0",
+        "--remote-debugging-port=0",
+        "--force-color-profile=srgb",
+        join(repositoryRoot, "apps", "desktop"),
+        `--user-data-dir=${profile}`,
+      ];
+      const context = { phase: "e2e", repositoryRoot };
+      const options = {
+        cwd: repositoryRoot,
+        env: {
+          ONEPIX_E2E_TEST_MODE: "1",
+          ONEPIX_M4_FIXTURE_CAPABILITIES: "1",
+        },
+      };
+
+      expect(isM5AQuickCreateElectronInvocationAllowed(context, args, options)).toBe(true);
+      expect(isM5AQuickCreateElectronInvocationAllowed(
+        context,
+        [...args.slice(0, 3), join(repositoryRoot, "apps"), ...args.slice(4)],
+        options,
+      )).toBe(false);
+      expect(isM5AQuickCreateElectronInvocationAllowed(
+        context,
+        [...args.slice(0, 4), `--user-data-dir=${tmpdir()}`],
+        options,
+      )).toBe(false);
+      expect(isM5AQuickCreateElectronInvocationAllowed(
+        { ...context, phase: "desktop-build" },
+        args,
+        options,
+      )).toBe(false);
+    } finally {
+      await rm(profile, { force: true, recursive: true });
+    }
   });
 });

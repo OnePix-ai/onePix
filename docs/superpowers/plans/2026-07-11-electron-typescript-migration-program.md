@@ -291,7 +291,7 @@ pre-package 证据提升为 `LOCAL_PASS`。M5B 证据绑定 commit、safe snapsh
 全量回归阶段因包含子进程与网络守卫自身的 contract，仅记录 bounded/candidate-bound
 结果而不宣称网络计数；受守卫的 M5B 阶段提供零外网证据。
 只有 package verification/native smoke 完成后才写入 `LOCAL_PASS`。这不代表 trusted
-GitHub CI；跨平台 GitHub Actions 继续延后。M5 整体仍未完成，直到 M5C-M5E 的门禁也
+GitHub CI；跨平台 GitHub Actions 继续延后。M5 整体仍未完成，直到 M5E 与延期可信证据
 全部通过。
 
 **M5C local candidate rule:** M5C direct-media 只接受唯一入口 `pnpm m5c:gate`
@@ -304,6 +304,16 @@ candidate、safe snapshot、generation、SHA-256 与 24 小时新鲜度；任一
 拒绝 Python/runtime、vendor SDK、fixture/test grant、凭据、signed URL 及兄弟仓库路径。
 `pnpm m5c:audit` 只可报告 `LOCAL_PASS / DEFERRED_NOT_RUN`，M5C gate 不执行 push、workflow
 dispatch 或 GitHub Actions；跨平台 CI 继续按本地开发全部完成后集中运行的策略延后。
+
+**M5D local candidate rule:** M5D Speech runtime 只接受 `pnpm m5d:gate` 从干净、
+已提交的精确 `HEAD` 生成的本地证据。该入口依次记录 check、speech contracts、focused
+tests、coverage、20 次 repeat、Provider settings 与 Quick Create E2E、desktop build、
+package verification、native smoke 和 production scan。覆盖率不得低于分支 80% 及函数、
+行、语句 85%；每次 repeat 必须记录零外部连接、零付费操作和同一安全结果摘要。证据绑定
+candidate、safe snapshot、generation、阶段顺序、输出 SHA-256 和 24 小时新鲜度，并拒绝
+缺失、额外、过期、软链、错序、dirty 或不同候选证据。`pnpm m5d:audit` 只可报告
+`LOCAL_PASS / DEFERRED_NOT_RUN`，不得执行 push、workflow dispatch 或 GitHub Actions。
+M5 仍需完成 M5E 和延期可信证据。
 
 ### M6: Advanced Pipelines
 

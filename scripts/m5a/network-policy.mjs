@@ -665,6 +665,9 @@ function authorizeElectronArguments(
   args,
   options,
 ) {
+  if (isM5AQuickCreateElectronInvocationAllowed(context, args, options)) {
+    return;
+  }
   let entrypoint;
   let cwd;
   try {
@@ -689,6 +692,45 @@ function authorizeElectronArguments(
     !/^[1-9][0-9]{1,4}$/u.test(args[6])
   ) {
     denyChild(context, boundary, "<electron arguments>");
+  }
+}
+
+export function isM5AQuickCreateElectronInvocationAllowed(context, args, options) {
+  if (
+    context?.phase !== "e2e" ||
+    !Array.isArray(args) ||
+    args.length !== 5 ||
+    args[0] !== "--inspect=0" ||
+    args[1] !== "--remote-debugging-port=0" ||
+    args[2] !== "--force-color-profile=srgb" ||
+    options?.env?.ONEPIX_E2E_TEST_MODE !== "1" ||
+    options?.env?.ONEPIX_M4_FIXTURE_CAPABILITIES !== "1"
+  ) {
+    return false;
+  }
+  const profileArgument = args[4];
+  if (typeof profileArgument !== "string" || !profileArgument.startsWith("--user-data-dir=")) {
+    return false;
+  }
+  try {
+    const repository = realpathSync(context.repositoryRoot);
+    const appRoot = realpathSync(args[3]);
+    const cwd = realpathSync(options.cwd);
+    const profile = profileArgument.slice("--user-data-dir=".length);
+    const profileRoot = realpathSync(join(repository, "test-results", "playwright"));
+    const exactProfile = realpathSync(profile);
+    const profileMetadata = lstatSync(profile);
+    const profileChild = relative(profileRoot, exactProfile);
+    return appRoot === realpathSync(join(repository, "apps", "desktop")) &&
+      cwd === repository &&
+      profileMetadata.isDirectory() &&
+      !profileMetadata.isSymbolicLink() &&
+      profileChild !== "" &&
+      profileChild !== ".." &&
+      !profileChild.startsWith(`..${sep}`) &&
+      !isAbsolute(profileChild);
+  } catch {
+    return false;
   }
 }
 
@@ -799,6 +841,82 @@ function temporaryOutput(path, expectedBasename) {
   }
 }
 
+function ownedE2EMediaPath(context, path, options = {}) {
+  if (context?.phase !== "e2e" || typeof path !== "string" || !isAbsolute(path)) {
+    return false;
+  }
+  try {
+    const root = realpathSync(join(
+      context.repositoryRoot,
+      "test-results",
+      "playwright",
+    ));
+    const candidate = options.output === true || options.candidate === true;
+    const exact = options.output === true
+      ? join(realpathSync(dirname(path)), basename(path))
+      : realpathSync(path);
+    const child = relative(root, exact);
+    const segments = child.split(sep);
+    const uuid = /^[a-f0-9]{8}-[a-f0-9]{4}-[1-5][a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/u;
+    if (
+      child === "" ||
+      child === ".." ||
+      child.startsWith(`..${sep}`) ||
+      isAbsolute(child) ||
+      segments.length !== 7 ||
+      segments[1] !== "quick-create-profile" ||
+      segments[2] !== "onepix" ||
+      segments[3] !== "media-workspaces" ||
+      !segments[4]?.startsWith("media-task-") ||
+      !uuid.test(segments[4].slice("media-task-".length))
+    ) {
+      return false;
+    }
+    if (candidate) {
+      if (
+        !segments[5]?.startsWith("candidate-") ||
+        !uuid.test(segments[5].slice("candidate-".length)) ||
+        basename(path) !== options.basename
+      ) {
+        return false;
+      }
+      if (options.candidate === true) {
+        const target = lstatSync(path);
+        return target.isFile() && !target.isSymbolicLink();
+      }
+      try {
+        const target = lstatSync(path);
+        return target.isFile() && !target.isSymbolicLink();
+      } catch (error) {
+        return error?.code === "ENOENT";
+      }
+    }
+    if (segments[5] !== "inputs") return false;
+    const metadata = lstatSync(path);
+    return metadata.isFile() && !metadata.isSymbolicLink();
+  } catch {
+    return false;
+  }
+}
+
+function existingOwnedMediaFile(path, context) {
+  return existingTemporaryFile(path) || ownedE2EMediaPath(context, path);
+}
+
+function existingOwnedProbeFile(path, context) {
+  return existingOwnedMediaFile(path, context) || ownedE2EMediaPath(context, path, {
+    basename: "output.mp4",
+    candidate: true,
+  });
+}
+
+function ownedMediaOutput(path, basename, context) {
+  return temporaryOutput(path, basename) || ownedE2EMediaPath(context, path, {
+    basename,
+    output: true,
+  });
+}
+
 const ffprobeMediaArguments = Object.freeze([
   "-v",
   "error",
@@ -808,7 +926,7 @@ const ffprobeMediaArguments = Object.freeze([
   "json",
 ]);
 
-function authorizedFfprobeArguments(args) {
+function authorizedFfprobeArguments(args, context) {
   if (sameArguments(args, ["-version"])) return true;
   if (
     args.length === 8 &&
@@ -829,7 +947,56 @@ function authorizedFfprobeArguments(args) {
   return (
     args.length === ffprobeMediaArguments.length + 1 &&
     sameArguments(args.slice(0, -1), ffprobeMediaArguments) &&
-    existingTemporaryFile(args.at(-1))
+    (args.at(-1) === "pipe:0" || existingOwnedProbeFile(args.at(-1), context))
+  );
+}
+
+const ffmpegSpeechDurationArguments = Object.freeze([
+  "-nostdin",
+  "-hide_banner",
+  "-loglevel",
+  "error",
+  "-i",
+  "pipe:0",
+  "-map",
+  "0:a:0",
+  "-f",
+  "null",
+  "-",
+  "-progress",
+  "pipe:1",
+  "-nostats",
+]);
+const ffmpegSpeechPrefix = Object.freeze([
+  "-nostdin",
+  "-hide_banner",
+  "-loglevel",
+  "error",
+  "-i",
+  "pipe:0",
+  "-map_metadata",
+  "-1",
+  "-vn",
+  "-sn",
+  "-dn",
+]);
+const ffmpegSpeechWavCodec = Object.freeze([
+  "-ac", "1", "-ar", "24000", "-c:a", "pcm_s16le",
+]);
+const ffmpegSpeechMp3Codec = Object.freeze([
+  "-ac", "1", "-ar", "24000", "-c:a", "libmp3lame", "-b:a", "96k",
+]);
+
+function authorizedFfmpegSpeechConversion(args, context) {
+  if (!sameArguments(args.slice(0, ffmpegSpeechPrefix.length), ffmpegSpeechPrefix)) {
+    return false;
+  }
+  const output = args.at(-1);
+  const codec = args.slice(ffmpegSpeechPrefix.length, -1);
+  return (
+    sameArguments(codec, ffmpegSpeechWavCodec) && ownedMediaOutput(output, "output.wav", context)
+  ) || (
+    sameArguments(codec, ffmpegSpeechMp3Codec) && ownedMediaOutput(output, "output.mp3", context)
   );
 }
 
@@ -842,9 +1009,7 @@ const ffmpegSegmentArgumentsBeforeInputs = Object.freeze([
   "1",
   "-i",
 ]);
-const ffmpegSegmentArgumentsAfterInputs = Object.freeze([
-  "-t",
-  "1.250",
+const ffmpegSegmentArgumentsAfterDuration = Object.freeze([
   "-map",
   "0:v:0",
   "-map",
@@ -873,27 +1038,62 @@ const ffmpegSegmentArgumentsAfterInputs = Object.freeze([
   "+faststart",
 ]);
 
-function authorizedFfmpegSegment(args) {
+function boundedMediaDuration(value) {
+  if (typeof value !== "string" || !/^(?:0|[1-9]\d{0,3})\.\d{3}$/u.test(value)) {
+    return false;
+  }
+  const duration = Number(value);
+  return duration >= 0.001 && duration <= 7_200;
+}
+
+function authorizedFfmpegSegment(args, context) {
   return (
     args.length ===
       ffmpegSegmentArgumentsBeforeInputs.length +
-        ffmpegSegmentArgumentsAfterInputs.length + 4 &&
+        ffmpegSegmentArgumentsAfterDuration.length + 6 &&
     sameArguments(
       args.slice(0, ffmpegSegmentArgumentsBeforeInputs.length),
       ffmpegSegmentArgumentsBeforeInputs,
     ) &&
-    existingTemporaryFile(args[7]) &&
+    existingOwnedMediaFile(args[7], context) &&
     args[8] === "-i" &&
-    existingTemporaryFile(args[9]) &&
+    existingOwnedMediaFile(args[9], context) &&
+    args[10] === "-t" &&
+    boundedMediaDuration(args[11]) &&
     sameArguments(
-      args.slice(10, -1),
-      ffmpegSegmentArgumentsAfterInputs,
+      args.slice(12, -1),
+      ffmpegSegmentArgumentsAfterDuration,
     ) &&
-    temporaryOutput(args.at(-1), "output.mp4")
+    ownedMediaOutput(args.at(-1), "output.mp4", context)
   );
 }
 
-function authorizedFfmpegArguments(args) {
+function authorizedFfmpegBgm(args, context) {
+  const duration = args[17];
+  if (
+    !boundedMediaDuration(duration) ||
+    !existingOwnedMediaFile(args[5], context) ||
+    !existingOwnedMediaFile(args[9], context) ||
+    !ownedMediaOutput(args.at(-1), "output.mp4", context)
+  ) {
+    return false;
+  }
+  const filter = [
+    `[0:a:0]aresample=48000,aformat=sample_rates=48000:channel_layouts=stereo,apad,atrim=duration=${duration},asetpts=PTS-STARTPTS[base]`,
+    "[1:a:0]aresample=48000,aformat=sample_rates=48000:channel_layouts=stereo,volume=0.2[music]",
+    `[base][music]amix=inputs=2:duration=first:dropout_transition=0,atrim=duration=${duration}[a]`,
+  ].join(";");
+  return sameArguments(args, [
+    "-hide_banner", "-loglevel", "error", "-y", "-i", args[5],
+    "-stream_loop", "-1", "-i", args[9],
+    "-filter_complex", filter,
+    "-map", "0:v:0", "-map", "[a]", "-t", duration,
+    "-c:v", "copy", "-c:a", "aac", "-ar", "48000", "-ac", "2",
+    "-movflags", "+faststart", args.at(-1),
+  ]);
+}
+
+function authorizedFfmpegArguments(args, context) {
   if (
     sameArguments(args, ["-version"]) ||
     [
@@ -929,7 +1129,16 @@ function authorizedFfmpegArguments(args) {
   ) {
     return true;
   }
-  return authorizedFfmpegSegment(args);
+  return sameArguments(args, ffmpegSpeechDurationArguments) ||
+    authorizedFfmpegSpeechConversion(args, context) ||
+    authorizedFfmpegSegment(args, context) ||
+    authorizedFfmpegBgm(args, context);
+}
+
+export function isM5AMediaRuntimeInvocationAllowed(role, args, context) {
+  return role === "ffmpeg"
+    ? authorizedFfmpegArguments(args, context)
+    : role === "ffprobe" && authorizedFfprobeArguments(args, context);
 }
 
 function authorizeMediaRuntimeArguments(
@@ -939,10 +1148,7 @@ function authorizeMediaRuntimeArguments(
   args,
 ) {
   const role = context.mediaRuntimeExecutables.get(executable);
-  const authorized =
-    role === "ffmpeg"
-      ? authorizedFfmpegArguments(args)
-      : role === "ffprobe" && authorizedFfprobeArguments(args);
+  const authorized = isM5AMediaRuntimeInvocationAllowed(role, args, context);
   if (!authorized) {
     denyChild(context, boundary, "<media runtime arguments>");
   }

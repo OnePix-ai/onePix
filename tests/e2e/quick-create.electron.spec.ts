@@ -252,6 +252,7 @@ test("runs Quick Create through the production desktop pipeline", async ({}, tes
       env: {
         ...process.env,
         ONEPIX_E2E_TEST_MODE: "1",
+        ONEPIX_M4_FIXTURE_CAPABILITIES: "1",
       },
       timeout: 20_000,
     });

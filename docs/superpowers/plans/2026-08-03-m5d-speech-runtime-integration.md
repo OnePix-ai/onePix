@@ -1146,7 +1146,7 @@ git commit -m "test: prove m5d speech runtime boundaries"
 - Produces: `pnpm m5d:gate` and `pnpm m5d:audit` with exact candidate-local
   status.
 
-- [ ] **Step 1: Write failing evidence and production-material tests**
+- [x] **Step 1: Write failing evidence and production-material tests**
 
 Extend M5C evidence tests or add M5D cases proving rejection of missing,
 extra, stale, symlinked, wrong-order, wrong-generation, wrong-safe-snapshot,
@@ -1170,15 +1170,15 @@ Require exact phase order:
 ]
 ```
 
-- [ ] **Step 2: Run evidence tests and confirm RED**
+- [x] **Step 2: Run evidence tests and confirm RED**
 
 ```bash
-pnpm vitest run tests/contract/m5c-evidence.test.ts tests/contract/m5d-production-boundaries.test.ts tests/contract/package-config.test.ts
+pnpm vitest run tests/contract/m5d-evidence.test.ts tests/contract/m5d-production-boundaries.test.ts tests/contract/package-config.test.ts
 ```
 
 Expected: FAIL because M5D gate scripts and source lists are absent.
 
-- [ ] **Step 3: Implement the focused suite and coverage gate**
+- [x] **Step 3: Implement the focused suite and coverage gate**
 
 Include model Speech tests, Provider Speech/Registry/ComfyUI/Edge tests,
 Utility runtime/artifact/host/Standard tests, settings tests, and M5D
@@ -1197,11 +1197,15 @@ The repeat runner emits twenty machine-readable reports with
 `external_connections: 0`, `paid_operations: 0`, exact safe result digest, and
 candidate metadata.
 
-- [ ] **Step 4: Implement the consolidated gate and audit**
+- [x] **Step 4: Implement the consolidated gate and audit**
 
 Reuse M5C canonical JSON, SHA-256, safe snapshot, generation claim, freshness,
 and exact-file-set validation. `m5d:gate` must reject a dirty worktree and bind
-all phase records to exact committed HEAD. `m5d:audit` may report only:
+all phase records to exact committed HEAD. Run the bounded full-regression
+`check` before installing the M5A root preload, capture clean snapshots before
+and after it, and require the guarded gate to consume that exact in-memory
+result as phase 1. The remaining nine phases stay under M5A network audit.
+`m5d:audit` may report only:
 
 ```json
 {
@@ -1212,20 +1216,20 @@ all phase records to exact committed HEAD. `m5d:audit` may report only:
 
 It must never call `gh`, `git push`, or a workflow dispatch command.
 
-- [ ] **Step 5: Update documentation without overstating M5**
+- [x] **Step 5: Update documentation without overstating M5**
 
 Document M5D local completion criteria and exact commands. State that M5
 remains incomplete until M5E and deferred trusted evidence pass. Record the
 standing local-first CI strategy and leave all GitHub workflows untouched.
 
-- [ ] **Step 6: Commit the gate before generating final evidence**
+- [x] **Step 6: Commit the gate before generating final evidence**
 
 ```bash
-git add scripts/m5d scripts/m5d-audit.mjs scripts/m5d-audit.runtime.mjs scripts/run-m5d-tests.mjs scripts/run-m5d-tests.runtime.mjs scripts/run-m5d-coverage.mjs scripts/run-m5d-repeat.mjs scripts/run-m5d-gate.mjs vitest.m5d-coverage.config.ts docs/migration/m5d-completion-audit.md package.json scripts/verify-package.mjs tests/contract/package-config.test.ts README.md docs/superpowers/plans/2026-07-11-electron-typescript-migration-program.md .superpowers/sdd/progress.md tests/contract/m5c-evidence.test.ts tests/contract/m5d-production-boundaries.test.ts
+git add scripts/m5d scripts/m5d-audit.mjs scripts/m5d-audit.runtime.mjs scripts/run-m5d-check.runtime.mjs scripts/run-m5d-tests.mjs scripts/run-m5d-tests.runtime.mjs scripts/run-m5d-coverage.mjs scripts/run-m5d-repeat.mjs scripts/run-m5d-gate.mjs vitest.m5d-coverage.config.ts docs/migration/m5d-completion-audit.md package.json tests/contract/package-config.test.ts README.md docs/superpowers/plans/2026-07-11-electron-typescript-migration-program.md docs/superpowers/plans/2026-08-03-m5d-speech-runtime-integration.md .superpowers/sdd/progress.md tests/contract/m5a-audit.test.ts tests/contract/m5c-production-boundaries.test.ts tests/contract/m5d-evidence.test.ts tests/contract/m5d-production-boundaries.test.ts tests/unit/toolchain-config.test.ts apps/desktop/test/utility-edge-speech-websocket.test.ts tests/e2e/quick-create.electron.spec.ts
 git commit -m "test: seal m5d speech runtime integration"
 ```
 
-- [ ] **Step 7: Run the exact consolidated local gate**
+- [x] **Step 7: Run the exact consolidated local gate**
 
 From a clean committed checkout:
 
@@ -1238,7 +1242,7 @@ git status --short --branch
 Expected:
 
 - every exact phase passes on the same HEAD;
-- coverage is at least 85% lines and 80% branches;
+- coverage is at least 80% branches and 85% functions, lines, and statements;
 - all twenty repeats report zero external connections and paid operations;
 - build, package verification, native smoke, and production scan pass;
 - audit reports `LOCAL_PASS / DEFERRED_NOT_RUN`;

@@ -33,6 +33,8 @@ import * as packageVerifierModule from "../../scripts/verify-package.runtime.mjs
 import { M5B_PROVIDER_SOURCE_PATHS } from "../../scripts/m5b/provider-source-paths.mjs";
 // @ts-expect-error Executable package policy intentionally has no declaration file.
 import { M5C_PROVIDER_SOURCE_PATHS } from "../../scripts/m5c/provider-source-paths.mjs";
+// @ts-expect-error Executable package policy intentionally has no declaration file.
+import { M5D_PROVIDER_SOURCE_PATHS } from "../../scripts/m5d/provider-source-paths.mjs";
 // @ts-expect-error Executable Node scripts intentionally have no declaration files.
 import { M5A_CANONICAL_COMMANDS, canonicalCommandSetSha256 } from "../../scripts/run-m5a-canonical.runtime.mjs";
 
@@ -432,6 +434,7 @@ async function validBuildInputManifest(): Promise<Buffer> {
       ...M5A_PROVIDER_SOURCE_ALLOWLIST,
       ...M5B_PROVIDER_SOURCE_PATHS,
       ...M5C_PROVIDER_SOURCE_PATHS,
+      ...M5D_PROVIDER_SOURCE_PATHS,
     ].map(
       async (path: string) => ({
         path,

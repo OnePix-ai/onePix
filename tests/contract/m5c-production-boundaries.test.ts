@@ -13,6 +13,8 @@ import { M5C_PROVIDER_SOURCE_PATHS } from "../../scripts/m5c/provider-source-pat
 import { M5A_PROVIDER_SOURCE_ALLOWLIST } from "../../scripts/m5a/sensitive-source-policy.mjs";
 // @ts-ignore Executable source inventory intentionally has no declaration file.
 import { M5B_PROVIDER_SOURCE_PATHS } from "../../scripts/m5b/provider-source-paths.mjs";
+// @ts-ignore Executable source inventory intentionally has no declaration file.
+import { M5D_PROVIDER_SOURCE_PATHS } from "../../scripts/m5d/provider-source-paths.mjs";
 
 describe("M5C production boundaries", () => {
   it.each([
@@ -67,6 +69,7 @@ describe("M5C production boundaries", () => {
       ...M5A_PROVIDER_SOURCE_ALLOWLIST,
       ...M5B_PROVIDER_SOURCE_PATHS,
       ...M5C_PROVIDER_SOURCE_PATHS,
+      ...M5D_PROVIDER_SOURCE_PATHS,
     ]);
     expect(files.filter((path) => !governed.has(path))).toEqual([]);
   });

@@ -105,6 +105,7 @@ describe("desktop toolchain", () => {
       "json-dup-key-validator",
       "pngjs",
       "undici",
+      "ws",
       "zod",
     ]);
     expect(externalizeExcludes(electronViteConfig.preload?.build?.externalizeDeps)).toEqual([
