@@ -25,6 +25,13 @@ export type DirectMediaParameterDefinition =
       readonly maximum: number;
       readonly minimum: number;
       readonly required?: boolean;
+    }
+  | {
+      readonly default?: string;
+      readonly kind: "string";
+      readonly maximum_length: number;
+      readonly minimum_length: number;
+      readonly required?: boolean;
     };
 
 export type DirectMediaParameterDefinitions = Readonly<
@@ -117,10 +124,37 @@ const numericDefinitionSchema = z.object({
   }
 });
 
+const stringDefinitionSchema = z.object({
+  default: z.string().optional(),
+  kind: z.literal("string"),
+  maximum_length: z.number().int().safe().nonnegative().max(1_000_000),
+  minimum_length: z.number().int().safe().nonnegative().max(1_000_000),
+  required: requiredSchema,
+}).strict().superRefine((value, context) => {
+  if (value.minimum_length > value.maximum_length) {
+    context.addIssue({
+      code: "custom",
+      message: "Direct media string minimum length cannot exceed maximum length",
+      path: ["minimum_length"],
+    });
+  }
+  if (
+    value.default !== undefined &&
+    (value.default.length < value.minimum_length || value.default.length > value.maximum_length)
+  ) {
+    context.addIssue({
+      code: "custom",
+      message: "Direct media string default is outside its length range",
+      path: ["default"],
+    });
+  }
+});
+
 const parameterDefinitionSchema = z.discriminatedUnion("kind", [
   booleanDefinitionSchema,
   enumDefinitionSchema,
   numericDefinitionSchema,
+  stringDefinitionSchema,
 ]);
 const parameterDefinitionsSchema = z.record(parameterNameSchema, parameterDefinitionSchema)
   .refine((value) => Object.keys(value).length <= 64, "Too many direct media parameters");
@@ -269,6 +303,9 @@ function matchesDefinition(
     case "number":
       return typeof value === "number" && Number.isFinite(value) &&
         value >= definition.minimum && value <= definition.maximum;
+    case "string":
+      return typeof value === "string" &&
+        value.length >= definition.minimum_length && value.length <= definition.maximum_length;
   }
 }
 
@@ -291,6 +328,13 @@ function definitionDescriptor(definition: DirectMediaParameterDefinition): Stric
         maximum: definition.maximum,
         minimum: definition.minimum,
         type: definition.kind,
+      }) as StrictJsonRecord;
+    case "string":
+      return freezeValue({
+        ...(definition.default === undefined ? {} : { default: definition.default }),
+        maxLength: definition.maximum_length,
+        minLength: definition.minimum_length,
+        type: "string",
       }) as StrictJsonRecord;
   }
 }

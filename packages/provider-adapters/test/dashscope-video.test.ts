@@ -24,6 +24,7 @@ import {
   transitionDirectMediaTaskRecovery,
   type DirectMediaMaterializationRequest,
   type DirectMediaMaterializedResult,
+  type DirectMediaParameterDefinitions,
   type DirectMediaResourceResolver,
   type DirectMediaTaskBindInput,
   type DirectMediaTaskBindingStore,
@@ -47,14 +48,19 @@ const PROFILE_ID = "provider_profile_01j00000000000000000000000" as const;
 const TASK_ID = "task_01j00000000000000000000000" as const;
 const CORRELATION_ID = "correlation_01j00000000000000000000000" as const;
 const DEFAULT_VERSION = "2026-01-01";
+const I2V_MODEL_ID = "wan2.7-i2v-2026-04-25" as const;
+const I2V_VERSION = "2026-04-25";
 const R2V_MODEL_ID = "wan2.7-r2v-2026-06-12" as const;
 const R2V_VERSION = "2026-06-12";
+const T2V_MODEL_ID = "wan2.7-t2v-2026-06-12" as const;
+const T2V_VERSION = "2026-06-12";
+const VIDEO_RATIOS = ["16:9", "9:16", "1:1", "4:3", "3:4"] as const;
 
 type VideoModelId =
   | "wan2.6-i2v"
-  | "wan2.7-i2v"
+  | typeof I2V_MODEL_ID
   | typeof R2V_MODEL_ID
-  | "wan2.7-t2v"
+  | typeof T2V_MODEL_ID
   | "wan2.7-videoedit";
 
 type VideoProtocol =
@@ -64,10 +70,10 @@ type VideoProtocol =
   | "dashscope-video-text"
   | "dashscope-video-wan-media";
 
-function parameters(modelId: VideoModelId = "wan2.7-t2v") {
-  const common = {
+function parameterDefinitions(modelId: VideoModelId): DirectMediaParameterDefinitions {
+  const legacy = {
     duration: { default: 5, kind: "integer", maximum: 10, minimum: 5 },
-    negative_prompt: { kind: "enum", values: ["low quality"] },
+    negative_prompt: { kind: "string", maximum_length: 500, minimum_length: 0 },
     prompt_extend: { kind: "boolean" },
     ratio: { kind: "enum", values: ["1:1", "9:16", "16:9"] },
     resolution: { kind: "enum", values: ["720p", "1080p"] },
@@ -75,20 +81,45 @@ function parameters(modelId: VideoModelId = "wan2.7-t2v") {
     watermark: { default: false, kind: "boolean" },
   } as const;
   if (modelId === "wan2.6-i2v") {
-    return createDirectMediaParameterValidator({
-      ...common,
+    return {
+      ...legacy,
       shot_type: { default: "multi", kind: "enum", values: ["single", "multi"] },
-    });
+    };
   }
-  if (modelId === "wan2.7-t2v" || modelId === R2V_MODEL_ID) {
-    return createDirectMediaParameterValidator({ ...common, audio: { kind: "boolean" } });
+  const common = {
+    duration: { default: 5, kind: "integer", maximum: 15, minimum: 2 },
+    negative_prompt: { kind: "string", maximum_length: 500, minimum_length: 0 },
+    prompt_extend: { default: true, kind: "boolean" },
+    resolution: { default: "1080P", kind: "enum", values: ["720P", "1080P"] },
+    seed: { kind: "integer", maximum: 2_147_483_647, minimum: 0 },
+    watermark: { default: false, kind: "boolean" },
+  } as const;
+  if (modelId === I2V_MODEL_ID) return common;
+  if (modelId === T2V_MODEL_ID || modelId === R2V_MODEL_ID) {
+    return {
+      ...common,
+      ratio: { default: "16:9", kind: "enum", values: VIDEO_RATIOS },
+    };
   }
-  return createDirectMediaParameterValidator(common);
+  return {
+    audio_setting: { default: "auto", kind: "enum", values: ["auto", "origin"] },
+    duration: { default: 0, kind: "enum", values: [0, 2, 3, 4, 5, 6, 7, 8, 9, 10] },
+    negative_prompt: { kind: "string", maximum_length: 500, minimum_length: 0 },
+    prompt_extend: { default: true, kind: "boolean" },
+    ratio: { kind: "enum", values: VIDEO_RATIOS },
+    resolution: { default: "1080P", kind: "enum", values: ["720P", "1080P"] },
+    seed: { kind: "integer", maximum: 2_147_483_647, minimum: 0 },
+    watermark: { default: false, kind: "boolean" },
+  };
 }
 
-function model(modelId: VideoModelId = "wan2.7-t2v"): ModelDescriptor {
+function parameters(modelId: VideoModelId = T2V_MODEL_ID) {
+  return createDirectMediaParameterValidator(parameterDefinitions(modelId));
+}
+
+function model(modelId: VideoModelId = T2V_MODEL_ID): ModelDescriptor {
   const validator = parameters(modelId);
-  const inputModalities = modelId === "wan2.7-t2v"
+  const inputModalities = modelId === T2V_MODEL_ID
     ? ["text" as const]
     : modelId === R2V_MODEL_ID || modelId === "wan2.7-videoedit"
       ? ["text" as const, "image" as const, "video" as const, "audio" as const]
@@ -102,7 +133,13 @@ function model(modelId: VideoModelId = "wan2.7-t2v"): ModelDescriptor {
     parameter_schema: validator.parameter_schema,
     provider_id: "dashscope",
     verified: true,
-    version: modelId === R2V_MODEL_ID ? R2V_VERSION : DEFAULT_VERSION,
+    version: modelId === I2V_MODEL_ID
+      ? I2V_VERSION
+      : modelId === R2V_MODEL_ID
+        ? R2V_VERSION
+        : modelId === T2V_MODEL_ID
+          ? T2V_VERSION
+          : DEFAULT_VERSION,
   };
 }
 
@@ -145,9 +182,9 @@ function snapshot(selectedProfile: SafeProviderProfile): ProviderConfigSnapshot 
 function protocolFor(modelId: VideoModelId): VideoProtocol {
   switch (modelId) {
     case "wan2.6-i2v": return "dashscope-video-legacy-first-frame";
-    case "wan2.7-i2v": return "dashscope-video-wan-media";
+    case I2V_MODEL_ID: return "dashscope-video-wan-media";
     case R2V_MODEL_ID: return "dashscope-video-reference";
-    case "wan2.7-t2v": return "dashscope-video-text";
+    case T2V_MODEL_ID: return "dashscope-video-text";
     case "wan2.7-videoedit": return "dashscope-video-edit";
   }
 }
@@ -155,16 +192,18 @@ function protocolFor(modelId: VideoModelId): VideoProtocol {
 function inputRoles(modelId: VideoModelId) {
   switch (modelId) {
     case "wan2.6-i2v": return ["first_frame"] as const;
-    case "wan2.7-i2v": return ["first_frame", "last_frame", "first_clip", "driving_audio"] as const;
-    case R2V_MODEL_ID: return ["reference_image", "reference_video", "reference_audio"] as const;
-    case "wan2.7-t2v": return [] as const;
+    case I2V_MODEL_ID: return ["first_frame", "last_frame", "first_clip", "driving_audio"] as const;
+    case R2V_MODEL_ID: return ["first_frame", "reference_image", "reference_video", "reference_audio"] as const;
+    case T2V_MODEL_ID: return [] as const;
     case "wan2.7-videoedit": return ["first_clip", "reference_image"] as const;
   }
 }
 
-function binding(selectedModel: ModelDescriptor) {
+function binding(
+  selectedModel: ModelDescriptor,
+  validator = parameters(selectedModel.model_id as VideoModelId),
+) {
   const modelId = selectedModel.model_id as VideoModelId;
-  const validator = parameters(modelId);
   return createDirectMediaModelBinding({
     model: { ...selectedModel, parameter_schema: validator.parameter_schema },
     parameters: validator,
@@ -372,11 +411,19 @@ function succeeded(
 ) {
   return reply({
     output: {
+      orig_prompt: "motion",
       task_id: taskId,
       task_status: "SUCCEEDED",
       video_url: url,
     },
     request_id: "request-video-1",
+    usage: {
+      duration: 5,
+      input_video_duration: 0,
+      output_video_duration: 5,
+      SR: 720,
+      video_count: 1,
+    },
   });
 }
 
@@ -462,7 +509,119 @@ describe("DashScope Video adapter", () => {
     expect(dashScopeVideoCancelResponseSchema).toBeDefined();
   });
 
-  it("registers the exact wan2.7-t2v async video binding", () => {
+  it.each([
+    ["text-to-video", {
+      duration: 10,
+      input_video_duration: 0,
+      output_video_duration: 10,
+      ratio: "16:9",
+      SR: 720,
+      video_count: 1,
+    }],
+    ["image-to-video", {
+      duration: 15,
+      input_video_duration: 0,
+      output_video_duration: 15,
+      SR: 720,
+      video_count: 1,
+    }],
+    ["reference-to-video", {
+      duration: 15,
+      input_video_duration: 5,
+      output_video_duration: 10,
+      ratio: "3:4",
+      SR: 1080,
+      video_count: 1,
+    }],
+    ["video-edit", {
+      duration: 10.04,
+      input_video_duration: 5.02,
+      output_video_duration: 5.02,
+      SR: 720,
+      video_count: 1,
+    }],
+  ] as const)("accepts the official Wan 2.7 %s successful poll shape", (_label, usage) => {
+    expect(() => dashScopeVideoAsyncPollResponseSchema.parse({
+      output: {
+        end_time: "2026-04-03 00:11:57.286",
+        orig_prompt: "motion",
+        scheduled_time: "2026-04-03 00:08:13.408",
+        submit_time: "2026-04-03 00:08:03.576",
+        task_id: "task-video-1",
+        task_status: "SUCCEEDED",
+        video_url: "https://dashscope-result.example/video.mp4",
+      },
+      request_id: "request-video-1",
+      usage,
+    })).not.toThrow();
+  });
+
+  it.each([
+    ["unknown output field", { output: { extra: true } }],
+    ["unknown usage field", { usage: { extra: true } }],
+    ["invalid duration", { usage: { duration: -1 } }],
+    ["invalid video count", { usage: { video_count: 2 } }],
+    ["invalid resolution tier", { usage: { SR: 721 } }],
+    ["invalid ratio", { usage: { ratio: "2:1" } }],
+  ] as const)("rejects an official success shape with %s", (_label, patch) => {
+    const official = {
+      output: {
+        orig_prompt: "motion",
+        task_id: "task-video-1",
+        task_status: "SUCCEEDED",
+        video_url: "https://dashscope-result.example/video.mp4",
+      },
+      request_id: "request-video-1",
+      usage: {
+        duration: 10,
+        input_video_duration: 0,
+        output_video_duration: 10,
+        ratio: "16:9",
+        SR: 720,
+        video_count: 1,
+      },
+    };
+    const outputPatch = "output" in patch ? patch.output : {};
+    const usagePatch = "usage" in patch ? patch.usage : {};
+    expect(() => dashScopeVideoAsyncPollResponseSchema.parse({
+      ...official,
+      output: { ...official.output, ...outputPatch },
+      usage: { ...official.usage, ...usagePatch },
+    })).toThrow();
+  });
+
+  it("keeps pending, failed, and successful poll envelopes disjoint", () => {
+    expect(() => dashScopeVideoAsyncPollResponseSchema.parse({
+      output: { task_id: "task-video-1", task_status: "PENDING" },
+      usage: {
+        duration: 5,
+        input_video_duration: 0,
+        output_video_duration: 5,
+        SR: 720,
+        video_count: 1,
+      },
+    })).toThrow();
+    expect(() => dashScopeVideoAsyncPollResponseSchema.parse({
+      output: {
+        code: "InvalidParameter",
+        message: "failed",
+        orig_prompt: "motion",
+        task_id: "task-video-1",
+        task_status: "FAILED",
+      },
+      request_id: "request-video-1",
+    })).toThrow();
+    expect(() => dashScopeVideoAsyncPollResponseSchema.parse({
+      output: {
+        task_id: "task-video-1",
+        task_status: "SUCCEEDED",
+        video_url: "https://dashscope-result.example/video.mp4",
+      },
+      request_id: "request-video-1",
+    })).toThrow();
+  });
+
+  it("registers the exact immutable wan2.7-t2v async video binding", () => {
     const selectedModel = model();
     const selectedBinding = binding(selectedModel);
     const selectedProfile = profile(selectedModel);
@@ -480,9 +639,9 @@ describe("DashScope Video adapter", () => {
   it("registers all and only the characterized DashScope video model bindings", () => {
     const selectedModels = [
       model("wan2.6-i2v"),
-      model("wan2.7-i2v"),
+      model(I2V_MODEL_ID),
       model(R2V_MODEL_ID),
-      model("wan2.7-t2v"),
+      model(T2V_MODEL_ID),
       model("wan2.7-videoedit"),
     ];
     const selectedProfile = profile(selectedModels);
@@ -504,11 +663,49 @@ describe("DashScope Video adapter", () => {
     )).toThrow(TypeError);
   });
 
-  it("rejects the mutable and wrongly versioned R2V model identity", () => {
-    const validator = parameters(R2V_MODEL_ID);
+  it("rejects widened and narrowed provider parameter schemas by canonical equality", () => {
+    const t2v = parameterDefinitions(T2V_MODEL_ID);
+    const i2v = parameterDefinitions(I2V_MODEL_ID);
+    const r2v = parameterDefinitions(R2V_MODEL_ID);
+    const edit = parameterDefinitions("wan2.7-videoedit");
+    const cases: readonly [VideoModelId, DirectMediaParameterDefinitions][] = [
+      [T2V_MODEL_ID, { ...t2v, duration: { default: 5, kind: "integer", maximum: 16, minimum: 2 } }],
+      [T2V_MODEL_ID, { ...t2v, duration: { default: 5, kind: "integer", maximum: 15, minimum: 3 } }],
+      [T2V_MODEL_ID, { ...t2v, resolution: { default: "1080P", kind: "enum", values: ["720P", "1080P", "2160P"] } }],
+      [T2V_MODEL_ID, { ...t2v, ratio: { default: "16:9", kind: "enum", values: ["16:9", "9:16", "1:1", "4:3"] } }],
+      [I2V_MODEL_ID, { ...i2v, ratio: { kind: "enum", values: VIDEO_RATIOS } }],
+      [I2V_MODEL_ID, { ...i2v, resolution: { default: "1080P", kind: "enum", values: ["1080P"] } }],
+      [R2V_MODEL_ID, { ...r2v, duration: { default: 5, kind: "integer", maximum: 10, minimum: 2 } }],
+      ["wan2.7-videoedit", { ...edit, duration: { default: 0, kind: "enum", values: [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10] } }],
+    ];
+
+    for (const [modelId, definitions] of cases) {
+      const validator = createDirectMediaParameterValidator(definitions);
+      const selectedModel = {
+        ...model(modelId),
+        parameter_schema: validator.parameter_schema,
+      };
+      expect(() => createDashScopeRegistration(
+        profile(selectedModel),
+        [binding(selectedModel, validator)],
+        { video: {} } as never,
+      )).toThrow(TypeError);
+    }
+  });
+
+  it.each([
+    [I2V_MODEL_ID, "wan2.7-i2v", I2V_VERSION],
+    [R2V_MODEL_ID, "wan2.7-r2v", R2V_VERSION],
+    [T2V_MODEL_ID, "wan2.7-t2v", T2V_VERSION],
+  ] as const)("rejects mutable and synthetic identities for %s before adapter creation", (
+    exactModelId,
+    mutableModelId,
+    exactVersion,
+  ) => {
+    const validator = parameters(exactModelId);
     const selectedModel: ModelDescriptor = {
-      ...model(R2V_MODEL_ID),
-      model_id: "wan2.7-r2v",
+      ...model(exactModelId),
+      model_id: mutableModelId,
       parameter_schema: validator.parameter_schema,
       version: DEFAULT_VERSION,
     };
@@ -518,12 +715,12 @@ describe("DashScope Video adapter", () => {
       protocol: createDirectMediaProtocolBinding({
         adapter: ADAPTER,
         capability: "video",
-        input_roles: inputRoles(R2V_MODEL_ID),
+        input_roles: inputRoles(exactModelId),
         model_id: selectedModel.model_id,
         model_version: selectedModel.version,
         operation: "dashscope-video",
         output_policy: "dashscope-managed",
-        protocol: protocolFor(R2V_MODEL_ID),
+        protocol: protocolFor(exactModelId),
         provider_id: "dashscope",
         submission: "async-task",
         supports_cancel: true,
@@ -534,6 +731,36 @@ describe("DashScope Video adapter", () => {
     expect(() => createDashScopeRegistration(
       profile(selectedModel),
       [selectedBinding],
+      { video: {} } as never,
+    )).toThrow(TypeError);
+
+    const syntheticModel = {
+      ...model(exactModelId),
+      version: DEFAULT_VERSION,
+    };
+    const exactProtocol = binding(model(exactModelId)).protocol;
+    const syntheticBinding = createDirectMediaModelBinding({
+      model: syntheticModel,
+      parameters: validator,
+      protocol: createDirectMediaProtocolBinding({
+        adapter: exactProtocol.adapter,
+        capability: exactProtocol.capability,
+        input_roles: exactProtocol.input_roles,
+        model_id: exactProtocol.model_id,
+        model_version: DEFAULT_VERSION,
+        operation: exactProtocol.operation,
+        output_policy: exactProtocol.output_policy,
+        protocol: exactProtocol.protocol,
+        provider_id: exactProtocol.provider_id,
+        submission: exactProtocol.submission,
+        supports_cancel: exactProtocol.supports_cancel,
+        version: exactProtocol.version,
+      }),
+    });
+    expect(exactVersion).not.toBe(DEFAULT_VERSION);
+    expect(() => createDashScopeRegistration(
+      profile(syntheticModel),
+      [syntheticBinding],
       { video: {} } as never,
     )).toThrow(TypeError);
   });
@@ -553,7 +780,7 @@ describe("DashScope Video adapter", () => {
     expect(http.requests).toHaveLength(0);
   });
 
-  it("submits, persists, polls, and materializes wan2.7-t2v exactly once", async () => {
+  it("submits, persists, polls, and materializes immutable wan2.7-t2v exactly once", async () => {
     const selectedModel = model();
     const http = new ScriptedHttp(
       reply({ output: { task_id: "task-video-1", task_status: "PENDING" }, request_id: "request-video-1" }),
@@ -561,12 +788,21 @@ describe("DashScope Video adapter", () => {
       reply({
         output: {
           end_time: "2026-08-02 18:00:02.000",
+          orig_prompt: "motion",
           submit_time: "2026-08-02 18:00:00.000",
           task_id: "task-video-1",
           task_status: "SUCCEEDED",
           video_url: "https://dashscope-result.oss-cn-hangzhou.aliyuncs.com/video.mp4?signature=secret",
         },
         request_id: "request-video-1",
+        usage: {
+          duration: 5,
+          input_video_duration: 0,
+          output_video_duration: 5,
+          ratio: "16:9",
+          SR: 1080,
+          video_count: 1,
+        },
       }),
     );
     const { adapter, materializer, store } = adapterFor(selectedModel, http);
@@ -582,8 +818,14 @@ describe("DashScope Video adapter", () => {
       headers: { accept: "application/json", "x-dashscope-async": "enable" },
       json: {
         input: { prompt: "motion" },
-        model: "wan2.7-t2v",
-        parameters: { duration: 5, watermark: false },
+        model: T2V_MODEL_ID,
+        parameters: {
+          duration: 5,
+          prompt_extend: true,
+          ratio: "16:9",
+          resolution: "1080P",
+          watermark: false,
+        },
       },
       method: "POST",
       operation: "non-idempotent-submit",
@@ -621,8 +863,8 @@ describe("DashScope Video adapter", () => {
     });
   });
 
-  it("builds wan2.7-i2v media roles in characterized order", async () => {
-    const selectedModel = model("wan2.7-i2v");
+  it("builds immutable wan2.7-i2v media roles in characterized order", async () => {
+    const selectedModel = model(I2V_MODEL_ID);
     const http = new ScriptedHttp(
       reply({ output: { task_id: "task-video-1", task_status: "PENDING" } }),
       succeeded(),
@@ -646,14 +888,19 @@ describe("DashScope Video adapter", () => {
         ],
         prompt: "motion",
       },
-      model: "wan2.7-i2v",
-      parameters: { duration: 5, watermark: false },
+      model: I2V_MODEL_ID,
+      parameters: {
+        duration: 5,
+        prompt_extend: true,
+        resolution: "1080P",
+        watermark: false,
+      },
     });
   });
 
   it("requires the resolver expected kind to match the resource role", async () => {
     const resolver = resources();
-    const audio = request(model("wan2.7-i2v"), {
+    const audio = request(model(I2V_MODEL_ID), {
       inputs: [input("driving_audio", "a")],
     }).inputs[0]!.resource;
 
@@ -698,11 +945,72 @@ describe("DashScope Video adapter", () => {
         prompt: "motion",
       },
       model: R2V_MODEL_ID,
-      parameters: { duration: 5, watermark: false },
+      parameters: {
+        duration: 5,
+        prompt_extend: true,
+        ratio: "16:9",
+        resolution: "1080P",
+        watermark: false,
+      },
     });
   });
 
-  it("maps video-edit first_clip to video and keeps the reference image", async () => {
+  it("accepts one R2V first frame plus five visual references without counting voices as subjects", async () => {
+    const selectedModel = model(R2V_MODEL_ID);
+    const http = new ScriptedHttp(
+      reply({ output: { task_id: "task-video-1", task_status: "PENDING" } }),
+      succeeded(),
+    );
+    const { adapter } = adapterFor(selectedModel, http);
+
+    await adapter.generate(request(selectedModel, {
+      inputs: [
+        input("first_frame", "i", 0),
+        input("reference_image", "i", 1),
+        input("reference_audio", "a", 2),
+        input("reference_image", "i", 3),
+        input("reference_image", "i", 4),
+        input("reference_image", "i", 5),
+        input("reference_image", "i", 6),
+      ],
+      parameters: { duration: 15 },
+    }), new AbortController().signal);
+
+    expect(http.requests[0]!.json).toMatchObject({
+      input: {
+        media: [
+          { type: "first_frame", url: "data:image/png;base64,AQ==" },
+          {
+            reference_voice: "data:audio/wav;base64,Aw==",
+            type: "reference_image",
+            url: "data:image/png;base64,AQ==",
+          },
+          { type: "reference_image", url: "data:image/png;base64,AQ==" },
+          { type: "reference_image", url: "data:image/png;base64,AQ==" },
+          { type: "reference_image", url: "data:image/png;base64,AQ==" },
+          { type: "reference_image", url: "data:image/png;base64,AQ==" },
+        ],
+      },
+      parameters: { duration: 15 },
+    });
+  });
+
+  it("rejects R2V duration above ten when a reference video is present before I/O", async () => {
+    const selectedModel = model(R2V_MODEL_ID);
+    const resolver = { resolve: vi.fn(async () => { throw new Error("must not resolve"); }) };
+    const http = new ScriptedHttp();
+    const { adapter } = adapterFor(selectedModel, http, { resourceResolver: resolver });
+
+    await failure(adapter.generate(request(selectedModel, {
+      inputs: [input("reference_video", "v")],
+      parameters: { duration: 15 },
+    }), new AbortController().signal), "CONFIG_INVALID");
+
+    expect(resolver.resolve).not.toHaveBeenCalled();
+    expect(http.requests).toHaveLength(0);
+  });
+
+  it("maps one video-edit clip and up to four reference images", async () => {
     const selectedModel = model("wan2.7-videoedit");
     const http = new ScriptedHttp(
       reply({ output: { task_id: "task-video-1", task_status: "PENDING" } }),
@@ -711,7 +1019,13 @@ describe("DashScope Video adapter", () => {
     const { adapter } = adapterFor(selectedModel, http);
 
     await adapter.generate(request(selectedModel, {
-      inputs: [input("first_clip", "v", 0), input("reference_image", "i", 1)],
+      inputs: [
+        input("first_clip", "v", 0),
+        input("reference_image", "i", 1),
+        input("reference_image", "i", 2),
+        input("reference_image", "i", 3),
+        input("reference_image", "i", 4),
+      ],
     }), new AbortController().signal);
 
     expect(http.requests[0]!.json).toEqual({
@@ -719,16 +1033,48 @@ describe("DashScope Video adapter", () => {
         media: [
           { type: "video", url: "data:video/mp4;base64,Ag==" },
           { type: "reference_image", url: "data:image/png;base64,AQ==" },
+          { type: "reference_image", url: "data:image/png;base64,AQ==" },
+          { type: "reference_image", url: "data:image/png;base64,AQ==" },
+          { type: "reference_image", url: "data:image/png;base64,AQ==" },
         ],
         prompt: "motion",
       },
       model: "wan2.7-videoedit",
-      parameters: { duration: 5, watermark: false },
+      parameters: {
+        audio_setting: "auto",
+        duration: 0,
+        prompt_extend: true,
+        resolution: "1080P",
+        watermark: false,
+      },
+    });
+  });
+
+  it("preserves the official first-clip plus last-frame I2V combination", async () => {
+    const selectedModel = model(I2V_MODEL_ID);
+    const http = new ScriptedHttp(
+      reply({ output: { task_id: "task-video-1", task_status: "PENDING" } }),
+      succeeded(),
+    );
+    const { adapter } = adapterFor(selectedModel, http);
+
+    await adapter.generate(request(selectedModel, {
+      inputs: [input("first_clip", "v", 0), input("last_frame", "i", 1)],
+    }), new AbortController().signal);
+
+    expect(http.requests[0]!.json).toMatchObject({
+      input: {
+        media: [
+          { type: "first_clip", url: "data:video/mp4;base64,Ag==" },
+          { type: "last_frame", url: "data:image/png;base64,AQ==" },
+        ],
+      },
+      model: I2V_MODEL_ID,
     });
   });
 
   it("forwards characterized optional t2v parameters without renaming", async () => {
-    const selectedModel = model("wan2.7-t2v");
+    const selectedModel = model(T2V_MODEL_ID);
     const http = new ScriptedHttp(
       reply({ output: { task_id: "task-video-1", task_status: "PENDING" } }),
       succeeded(),
@@ -737,12 +1083,11 @@ describe("DashScope Video adapter", () => {
 
     await adapter.generate(request(selectedModel, {
       parameters: {
-        audio: true,
-        duration: 10,
+        duration: 15,
         negative_prompt: "low quality",
         prompt_extend: true,
         ratio: "16:9",
-        resolution: "1080p",
+        resolution: "1080P",
         seed: 42,
         watermark: true,
       },
@@ -750,13 +1095,12 @@ describe("DashScope Video adapter", () => {
 
     expect(http.requests[0]!.json).toEqual({
       input: { negative_prompt: "low quality", prompt: "motion" },
-      model: "wan2.7-t2v",
+      model: T2V_MODEL_ID,
       parameters: {
-        audio: true,
-        duration: 10,
+        duration: 15,
         prompt_extend: true,
         ratio: "16:9",
-        resolution: "1080p",
+        resolution: "1080P",
         seed: 42,
         watermark: true,
       },
@@ -764,7 +1108,7 @@ describe("DashScope Video adapter", () => {
   });
 
   it("recovers a persisted task without resolving inputs or submitting again", async () => {
-    const selectedModel = model("wan2.7-i2v");
+    const selectedModel = model(I2V_MODEL_ID);
     const selectedProfile = profile(selectedModel);
     const selectedBinding = binding(selectedModel);
     const persisted = createDirectMediaTaskRecovery({
@@ -873,11 +1217,29 @@ describe("DashScope Video adapter", () => {
   });
 
   it.each([
-    ["wan media without a source", "wan2.7-i2v", []],
-    ["wan media with both frame and clip", "wan2.7-i2v", [input("first_frame", "i", 0), input("first_clip", "v", 1)]],
-    ["wan clip with driving audio", "wan2.7-i2v", [input("first_clip", "v", 0), input("driving_audio", "a", 1)]],
+    ["wan media without a source", I2V_MODEL_ID, []],
+    ["wan media with both frame and clip", I2V_MODEL_ID, [input("first_frame", "i", 0), input("first_clip", "v", 1)]],
+    ["wan clip with driving audio", I2V_MODEL_ID, [input("first_clip", "v", 0), input("driving_audio", "a", 1)]],
+    ["reference model without a visual reference", R2V_MODEL_ID, [input("first_frame", "i", 0)]],
     ["orphan reference audio", R2V_MODEL_ID, [input("reference_audio", "a", 0), input("reference_video", "v", 1)]],
+    ["reference voice attached to a first frame", R2V_MODEL_ID, [input("first_frame", "i", 0), input("reference_audio", "a", 1), input("reference_image", "i", 2)]],
+    ["more than five R2V visual references", R2V_MODEL_ID, [
+      input("reference_image", "i", 0),
+      input("reference_image", "i", 1),
+      input("reference_image", "i", 2),
+      input("reference_video", "v", 3),
+      input("reference_video", "v", 4),
+      input("reference_video", "v", 5),
+    ]],
     ["video edit without a clip", "wan2.7-videoedit", [input("reference_image", "i", 0)]],
+    ["video edit with more than four reference images", "wan2.7-videoedit", [
+      input("first_clip", "v", 0),
+      input("reference_image", "i", 1),
+      input("reference_image", "i", 2),
+      input("reference_image", "i", 3),
+      input("reference_image", "i", 4),
+      input("reference_image", "i", 5),
+    ]],
   ] as const)("rejects %s before resource resolution or network", async (_label, modelId, inputs) => {
     const selectedModel = model(modelId);
     const resolver = { resolve: vi.fn(async () => { throw new Error("must not resolve"); }) };

@@ -9,6 +9,7 @@ import {
   type DirectMediaModelBinding,
 } from "../direct-media/index.js";
 import { DashScopeImageAdapter, type DashScopeImageAdapterDependencies } from "./image-adapter.js";
+import { dashScopeVideoParameterValidator } from "./schemas.js";
 import { DashScopeVideoAdapter, type DashScopeVideoAdapterDependencies } from "./video-adapter.js";
 import { DashScopeVisionAdapter, type DashScopeVisionAdapterDependencies } from "./vision-adapter.js";
 
@@ -106,19 +107,11 @@ function validModel(profile: SafeProviderProfile, model: ModelDescriptor, bindin
   }
   if (capability === "video") {
     const expected = videoProtocol(model.model_id);
+    const expectedParameters = dashScopeVideoParameterValidator(model.model_id);
     if (expected === undefined || model.version !== expected.version || binding.protocol.operation !== "dashscope-video" || binding.protocol.output_policy !== "dashscope-managed" || binding.protocol.protocol !== expected.protocol || binding.protocol.submission !== "async-task" || !binding.protocol.supports_cancel || canonicalProviderJson(binding.protocol.input_roles) !== canonicalProviderJson(expected.inputRoles)) return false;
-    try {
-      const defaults = binding.parameters.parse({});
-      const properties = binding.parameters.parameter_schema.properties;
-      if (properties === null || Array.isArray(properties) || typeof properties !== "object") return false;
-      return canonicalProviderJson(Object.keys(defaults).sort()) === canonicalProviderJson(expected.defaultNames) &&
-        canonicalProviderJson(Object.keys(properties).sort()) === canonicalProviderJson(expected.parameterNames) &&
-        Number.isSafeInteger(defaults.duration) &&
-        typeof defaults.watermark === "boolean" &&
-        (model.model_id !== "wan2.6-i2v" || ["single", "multi"].includes(defaults.shot_type as string));
-    } catch {
-      return false;
-    }
+    return expectedParameters !== undefined &&
+      canonicalProviderJson(model.parameter_schema) === canonicalProviderJson(expectedParameters.parameter_schema) &&
+      canonicalProviderJson(binding.parameters.parameter_schema) === canonicalProviderJson(expectedParameters.parameter_schema);
   }
   if (capability !== "image" || model.version !== IMAGE_MODEL_VERSION || binding.protocol.operation !== "dashscope-image" || binding.protocol.output_policy !== "dashscope-managed") return false;
   const expected = imageProtocol(model.model_id);
@@ -153,56 +146,34 @@ function imageProtocol(modelId: string): { readonly inputRoles: readonly "refere
   }
 }
 
-const VIDEO_COMMON_PARAMETER_NAMES = Object.freeze([
-  "duration",
-  "negative_prompt",
-  "prompt_extend",
-  "ratio",
-  "resolution",
-  "seed",
-  "watermark",
-] as const);
-
 function videoProtocol(modelId: string): {
-  readonly defaultNames: readonly string[];
   readonly inputRoles: readonly ("driving_audio" | "first_clip" | "first_frame" | "last_frame" | "reference_audio" | "reference_image" | "reference_video")[];
-  readonly parameterNames: readonly string[];
   readonly protocol: string;
   readonly version: string;
 } | undefined {
   switch (modelId) {
     case "wan2.6-i2v": return {
-      defaultNames: ["duration", "shot_type", "watermark"],
       inputRoles: ["first_frame"],
-      parameterNames: [...VIDEO_COMMON_PARAMETER_NAMES, "shot_type"].sort(),
       protocol: "dashscope-video-legacy-first-frame",
       version: "2026-01-01",
     };
-    case "wan2.7-i2v": return {
-      defaultNames: ["duration", "watermark"],
+    case "wan2.7-i2v-2026-04-25": return {
       inputRoles: ["first_frame", "last_frame", "first_clip", "driving_audio"],
-      parameterNames: VIDEO_COMMON_PARAMETER_NAMES,
       protocol: "dashscope-video-wan-media",
-      version: "2026-01-01",
+      version: "2026-04-25",
     };
     case "wan2.7-r2v-2026-06-12": return {
-      defaultNames: ["duration", "watermark"],
-      inputRoles: ["reference_image", "reference_video", "reference_audio"],
-      parameterNames: ["audio", ...VIDEO_COMMON_PARAMETER_NAMES].sort(),
+      inputRoles: ["first_frame", "reference_image", "reference_video", "reference_audio"],
       protocol: "dashscope-video-reference",
       version: "2026-06-12",
     };
-    case "wan2.7-t2v": return {
-      defaultNames: ["duration", "watermark"],
+    case "wan2.7-t2v-2026-06-12": return {
       inputRoles: [],
-      parameterNames: ["audio", ...VIDEO_COMMON_PARAMETER_NAMES].sort(),
       protocol: "dashscope-video-text",
-      version: "2026-01-01",
+      version: "2026-06-12",
     };
     case "wan2.7-videoedit": return {
-      defaultNames: ["duration", "watermark"],
       inputRoles: ["first_clip", "reference_image"],
-      parameterNames: VIDEO_COMMON_PARAMETER_NAMES,
       protocol: "dashscope-video-edit",
       version: "2026-01-01",
     };

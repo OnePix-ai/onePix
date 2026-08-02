@@ -73,7 +73,7 @@ exit 0
 
 ## Coverage
 
-- Exact model registration for `wan2.6-i2v`, `wan2.7-i2v`, `wan2.7-r2v-2026-06-12`, `wan2.7-t2v`, and `wan2.7-videoedit`.
+- Exact model registration for `wan2.6-i2v`, `wan2.7-i2v-2026-04-25`, `wan2.7-r2v-2026-06-12`, `wan2.7-t2v-2026-06-12`, and `wan2.7-videoedit`.
 - Exact legacy `img_url`, wan2.7 media roles, r2v reference voice, video-edit media, and optional Wan parameter payloads.
 - Async submit/bind/poll/materialize, restart recovery without resubmit, queued cancel, running detach, and strict nested `FAILED` parsing.
 - Role-combination rejection before resource or network work, bounded data URLs, signed DashScope output policy, 24-hour expiry recovery, and secret redaction.
@@ -92,3 +92,69 @@ exit 0
 - `apps/desktop/test/direct-media-resources.test.ts`
 - `reference/python/tests/characterization/providers/test_video_provider_contract.py`
 - `.superpowers/sdd/2026-08-02-m5c-direct-media-providers/task-13-report.md`
+
+## Final Independent Review Corrections
+
+- Added strict official Wan 2.7 success polling fields: `output.orig_prompt` and top-level `usage` with duration accounting, `video_count`, `SR`, and optional documented ratio. Pending, failed, canceled/unknown, and successful envelopes remain separate strict schemas.
+- Replaced mutable `wan2.7-i2v` and `wan2.7-t2v` registration with `wan2.7-i2v-2026-04-25` / `2026-04-25` and `wan2.7-t2v-2026-06-12` / `2026-06-12`. Mutable names and synthetic versions fail registration.
+- Added provider-owned parameter validators and canonical schema equality checks. Exact Wan 2.7 resolution literals, ratios, duration rules, video-edit audio setting, and bounded negative prompts reject widened or narrowed registration schemas.
+- Enforced R2V's optional first frame and one-to-five visual references without counting associated reference voices as subjects. Reference-video duration is capped at 10 seconds before resource resolution.
+- Enforced exactly one video-edit input video and no more than four reference images, while preserving all documented I2V first/last/clip/driving-audio combinations.
+
+### Second Review RED
+
+Bounded string parameter support initially failed as expected:
+
+```text
+Test Files  1 failed (1)
+Tests       1 failed | 25 passed (26)
+```
+
+The provider validator rejected `kind: "string"`, proving the old enum placeholder could not represent a documented free-form negative prompt.
+
+The first official protocol run then reported:
+
+```text
+Test Files  1 failed (1)
+Tests       41 failed | 9 passed (50)
+```
+
+Official success responses failed on unknown `orig_prompt` and `usage`; immutable I2V/T2V registrations failed because only mutable aliases and key-name checks were recognized.
+
+### Second Review GREEN
+
+Focused DashScope video run:
+
+```text
+Test Files  1 passed (1)
+Tests       50 passed (50)
+```
+
+DashScope video, image, and vision run:
+
+```text
+Test Files  3 passed (3)
+Tests       139 passed (139)
+```
+
+Direct-media materialization, desktop resource resolution, async runtime, DashScope output download policy, and parameter binding run:
+
+```text
+Test Files  5 passed (5)
+Tests       217 passed (217)
+```
+
+TypeScript and whitespace verification:
+
+```text
+./node_modules/.bin/tsc -p tsconfig.json --noEmit --pretty false
+exit 0
+
+git diff --check
+exit 0
+```
+
+Additional files in this correction:
+
+- `packages/provider-adapters/src/direct-media/parameters.ts`
+- `packages/provider-adapters/test/direct-media-bindings.test.ts`

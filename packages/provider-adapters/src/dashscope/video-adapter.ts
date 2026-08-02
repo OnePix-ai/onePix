@@ -47,6 +47,7 @@ import {
   dashScopeVideoAsyncAcceptedResponseSchema,
   dashScopeVideoAsyncPollResponseSchema,
   dashScopeVideoCancelResponseSchema,
+  dashScopeVideoParameterValidator,
   parseDashScopeProviderJson,
 } from "./schemas.js";
 
@@ -148,7 +149,7 @@ export class DashScopeVideoAdapter implements VideoGenerationPort {
       request = videoGenerationRequestSchema.parse(untrusted);
       this.#assertSelection(request);
       parameters = this.#parameters(request);
-      this.#assertRequest(request);
+      this.#assertRequest(request, parameters);
     } catch {
       throw this.#failure("CONFIG_INVALID", correlationId, "configure", false);
     }
@@ -474,6 +475,7 @@ export class DashScopeVideoAdapter implements VideoGenerationPort {
 
   #assertConfiguration(): void {
     const expected = expectedProtocol(this.#model.model_id);
+    const expectedParameters = dashScopeVideoParameterValidator(this.#model.model_id);
     if (
       this.#profile.adapter.id !== ADAPTER.id ||
       this.#profile.adapter.version !== ADAPTER.version ||
@@ -489,6 +491,7 @@ export class DashScopeVideoAdapter implements VideoGenerationPort {
       !this.#model.verified ||
       expected === undefined ||
       this.#model.version !== expected.version ||
+      expectedParameters === undefined ||
       !directMediaModelBindingMatchesModel(this.#binding, this.#model) ||
       this.#binding.protocol.capability !== "video" ||
       this.#binding.protocol.operation !== "dashscope-video" ||
@@ -497,30 +500,28 @@ export class DashScopeVideoAdapter implements VideoGenerationPort {
       this.#binding.protocol.submission !== "async-task" ||
       !this.#binding.protocol.supports_cancel ||
       canonicalProviderJson(this.#binding.protocol.input_roles) !== canonicalProviderJson(expected.inputRoles) ||
+      canonicalProviderJson(this.#model.parameter_schema) !== canonicalProviderJson(expectedParameters.parameter_schema) ||
+      canonicalProviderJson(this.#binding.parameters.parameter_schema) !== canonicalProviderJson(expectedParameters.parameter_schema) ||
       !snapshotContainsProfile(this.#snapshot, this.#profile) ||
       !this.#profile.models.some((entry) => canonicalProviderJson(entry) === canonicalProviderJson(this.#model)) ||
       !Number.isSafeInteger(this.#dependencies.poll_interval_ms) ||
       this.#dependencies.poll_interval_ms <= 0
     ) throw new TypeError();
-    const defaults = this.#binding.parameters.parse({});
-    const expectedDefaults = expected.protocol === "dashscope-video-legacy-first-frame"
-      ? ["duration", "shot_type", "watermark"]
-      : ["duration", "watermark"];
-    if (canonicalProviderJson(Object.keys(defaults).sort()) !== canonicalProviderJson(expectedDefaults)) throw new TypeError();
-    if (!Number.isSafeInteger(defaults.duration) || typeof defaults.watermark !== "boolean") throw new TypeError();
-    if (expected.protocol === "dashscope-video-legacy-first-frame" && !["single", "multi"].includes(defaults.shot_type as string)) throw new TypeError();
-    const properties = this.#binding.parameters.parameter_schema.properties;
-    if (properties === null || Array.isArray(properties) || typeof properties !== "object") throw new TypeError();
-    if (canonicalProviderJson(Object.keys(properties).sort()) !== canonicalProviderJson(expected.parameterNames)) throw new TypeError();
   }
 
   #assertSelection(request: VideoGenerationRequest): void {
     if (request.selection.provider_id !== this.#profile.provider_id || request.selection.model_id !== this.#model.model_id) throw new TypeError();
   }
 
-  #assertRequest(request: VideoGenerationRequest): void {
+  #assertRequest(request: VideoGenerationRequest, parameters: StrictJsonRecord): void {
     if (request.prompt.length > 5_000) throw new TypeError();
     assertInputCombination(this.#protocol(), request.inputs.map((entry) => entry.kind));
+    if (
+      this.#protocol() === "dashscope-video-reference" &&
+      request.inputs.some((entry) => entry.kind === "reference_video") &&
+      typeof parameters.duration === "number" &&
+      parameters.duration > 10
+    ) throw new TypeError();
   }
 
   #parameters(request: VideoGenerationRequest): StrictJsonRecord {
@@ -655,50 +656,34 @@ function transportFailureCode(code: ProviderFailureCode): ProviderFailureCode {
   }
 }
 
-const COMMON_PARAMETER_NAMES = Object.freeze([
-  "duration",
-  "negative_prompt",
-  "prompt_extend",
-  "ratio",
-  "resolution",
-  "seed",
-  "watermark",
-] as const);
-
 function expectedProtocol(modelId: string): {
   readonly inputRoles: readonly VideoGenerationRequest["inputs"][number]["kind"][];
-  readonly parameterNames: readonly string[];
   readonly protocol: DashScopeVideoProtocol;
   readonly version: string;
 } | undefined {
   switch (modelId) {
     case "wan2.6-i2v": return {
       inputRoles: ["first_frame"],
-      parameterNames: [...COMMON_PARAMETER_NAMES, "shot_type"].sort(),
       protocol: "dashscope-video-legacy-first-frame",
       version: "2026-01-01",
     };
-    case "wan2.7-i2v": return {
+    case "wan2.7-i2v-2026-04-25": return {
       inputRoles: ["first_frame", "last_frame", "first_clip", "driving_audio"],
-      parameterNames: COMMON_PARAMETER_NAMES,
       protocol: "dashscope-video-wan-media",
-      version: "2026-01-01",
+      version: "2026-04-25",
     };
     case "wan2.7-r2v-2026-06-12": return {
-      inputRoles: ["reference_image", "reference_video", "reference_audio"],
-      parameterNames: ["audio", ...COMMON_PARAMETER_NAMES].sort(),
+      inputRoles: ["first_frame", "reference_image", "reference_video", "reference_audio"],
       protocol: "dashscope-video-reference",
       version: "2026-06-12",
     };
-    case "wan2.7-t2v": return {
+    case "wan2.7-t2v-2026-06-12": return {
       inputRoles: [],
-      parameterNames: ["audio", ...COMMON_PARAMETER_NAMES].sort(),
       protocol: "dashscope-video-text",
-      version: "2026-01-01",
+      version: "2026-06-12",
     };
     case "wan2.7-videoedit": return {
       inputRoles: ["first_clip", "reference_image"],
-      parameterNames: COMMON_PARAMETER_NAMES,
       protocol: "dashscope-video-edit",
       version: "2026-01-01",
     };
@@ -759,6 +744,10 @@ function buildReferenceVideo(
   const media: StrictJsonRecord[] = [];
   for (let index = 0; index < inputs.length; index += 1) {
     const reference = inputs[index]!;
+    if (reference.kind === "first_frame") {
+      media.push({ type: "first_frame", url: reference.url });
+      continue;
+    }
     if (reference.kind !== "reference_image" && reference.kind !== "reference_video") throw new TypeError();
     const voice = inputs[index + 1];
     const referenceVoice = voice?.kind === "reference_audio" ? voice.url : undefined;
@@ -834,9 +823,10 @@ function assertInputCombination(
       return;
     }
     case "dashscope-video-reference": {
-      const allowed = new Set(["reference_image", "reference_video", "reference_audio"]);
+      const allowed = new Set(["first_frame", "reference_image", "reference_video", "reference_audio"]);
       if (kinds.some((kind) => !allowed.has(kind))) throw new TypeError();
-      if (count("reference_image") + count("reference_video") === 0) throw new TypeError();
+      const references = count("reference_image") + count("reference_video");
+      if (count("first_frame") > 1 || references < 1 || references > 5) throw new TypeError();
       for (let index = 0; index < kinds.length; index += 1) {
         if (kinds[index] !== "reference_audio") continue;
         if (kinds[index - 1] !== "reference_image" && kinds[index - 1] !== "reference_video") throw new TypeError();
@@ -845,7 +835,7 @@ function assertInputCombination(
     }
     case "dashscope-video-edit": {
       const allowed = new Set(["first_clip", "reference_image"]);
-      if (kinds.some((kind) => !allowed.has(kind)) || count("first_clip") !== 1 || count("reference_image") > 1) throw new TypeError();
+      if (kinds.some((kind) => !allowed.has(kind)) || count("first_clip") !== 1 || count("reference_image") > 4) throw new TypeError();
     }
   }
 }

@@ -2,10 +2,67 @@ import { strictJsonValueSchema, textTokenUsageSchema } from "@onepix/model-ports
 import { parse as parseWithoutDuplicateKeys } from "json-dup-key-validator";
 import { z } from "zod";
 
+import {
+  createDirectMediaParameterValidator,
+  type DirectMediaParameterValidator,
+} from "../direct-media/parameters.js";
+
 const MAX_PROVIDER_JSON_BYTES = 1024 * 1024;
 const MAX_PROVIDER_JSON_DEPTH = 64;
 
 const tokenCountSchema = z.number().int().safe().nonnegative();
+
+const VIDEO_RATIOS = ["16:9", "9:16", "1:1", "4:3", "3:4"] as const;
+const legacyVideoParameters = createDirectMediaParameterValidator({
+  duration: { default: 5, kind: "integer", maximum: 10, minimum: 5 },
+  negative_prompt: { kind: "string", maximum_length: 500, minimum_length: 0 },
+  prompt_extend: { kind: "boolean" },
+  ratio: { kind: "enum", values: ["1:1", "9:16", "16:9"] },
+  resolution: { kind: "enum", values: ["720p", "1080p"] },
+  seed: { kind: "integer", maximum: 2_147_483_647, minimum: 0 },
+  shot_type: { default: "multi", kind: "enum", values: ["single", "multi"] },
+  watermark: { default: false, kind: "boolean" },
+});
+const wan27I2vParameters = createDirectMediaParameterValidator({
+  duration: { default: 5, kind: "integer", maximum: 15, minimum: 2 },
+  negative_prompt: { kind: "string", maximum_length: 500, minimum_length: 0 },
+  prompt_extend: { default: true, kind: "boolean" },
+  resolution: { default: "1080P", kind: "enum", values: ["720P", "1080P"] },
+  seed: { kind: "integer", maximum: 2_147_483_647, minimum: 0 },
+  watermark: { default: false, kind: "boolean" },
+});
+const wan27T2vAndR2vParameters = createDirectMediaParameterValidator({
+  duration: { default: 5, kind: "integer", maximum: 15, minimum: 2 },
+  negative_prompt: { kind: "string", maximum_length: 500, minimum_length: 0 },
+  prompt_extend: { default: true, kind: "boolean" },
+  ratio: { default: "16:9", kind: "enum", values: VIDEO_RATIOS },
+  resolution: { default: "1080P", kind: "enum", values: ["720P", "1080P"] },
+  seed: { kind: "integer", maximum: 2_147_483_647, minimum: 0 },
+  watermark: { default: false, kind: "boolean" },
+});
+const wan27VideoEditParameters = createDirectMediaParameterValidator({
+  audio_setting: { default: "auto", kind: "enum", values: ["auto", "origin"] },
+  duration: { default: 0, kind: "enum", values: [0, 2, 3, 4, 5, 6, 7, 8, 9, 10] },
+  negative_prompt: { kind: "string", maximum_length: 500, minimum_length: 0 },
+  prompt_extend: { default: true, kind: "boolean" },
+  ratio: { kind: "enum", values: VIDEO_RATIOS },
+  resolution: { default: "1080P", kind: "enum", values: ["720P", "1080P"] },
+  seed: { kind: "integer", maximum: 2_147_483_647, minimum: 0 },
+  watermark: { default: false, kind: "boolean" },
+});
+
+export function dashScopeVideoParameterValidator(
+  modelId: string,
+): DirectMediaParameterValidator | undefined {
+  switch (modelId) {
+    case "wan2.6-i2v": return legacyVideoParameters;
+    case "wan2.7-i2v-2026-04-25": return wan27I2vParameters;
+    case "wan2.7-r2v-2026-06-12": return wan27T2vAndR2vParameters;
+    case "wan2.7-t2v-2026-06-12": return wan27T2vAndR2vParameters;
+    case "wan2.7-videoedit": return wan27VideoEditParameters;
+    default: return undefined;
+  }
+}
 const inputTokenDetailsSchema = z.object({
   cached_tokens: tokenCountSchema.optional(),
   image_tokens: tokenCountSchema.optional(),
@@ -184,9 +241,25 @@ const pendingVideoTaskSchema = z.object({
   request_id: z.string().min(1).max(256).optional(),
 }).strict();
 
+const videoUsageDurationSchema = z.number().finite().nonnegative();
+const videoUsageSchema = z.object({
+  duration: videoUsageDurationSchema.positive(),
+  input_video_duration: videoUsageDurationSchema,
+  output_video_duration: videoUsageDurationSchema.positive(),
+  ratio: z.enum(VIDEO_RATIOS).optional(),
+  SR: z.union([z.literal(480), z.literal(720), z.literal(1080)]),
+  video_count: z.literal(1),
+}).strict().superRefine((usage, context) => {
+  const measured = usage.input_video_duration + usage.output_video_duration;
+  if (!Number.isFinite(measured) || Math.abs(usage.duration - measured) > 1e-6) {
+    context.addIssue({ code: z.ZodIssueCode.custom, message: "Video usage duration is invalid" });
+  }
+});
+
 const successfulVideoTaskSchema = z.object({
   output: z.object({
     end_time: z.string().min(1).max(64).optional(),
+    orig_prompt: z.string().min(1).max(5_000),
     scheduled_time: z.string().min(1).max(64).optional(),
     submit_time: z.string().min(1).max(64).optional(),
     task_id: z.string().min(1).max(512),
@@ -194,6 +267,7 @@ const successfulVideoTaskSchema = z.object({
     video_url: z.string().min(1).max(8_192),
   }).strict(),
   request_id: z.string().min(1).max(256).optional(),
+  usage: videoUsageSchema,
 }).strict();
 
 const failedVideoTaskSchema = z.object({

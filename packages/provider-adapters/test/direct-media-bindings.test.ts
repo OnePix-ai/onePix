@@ -75,6 +75,23 @@ describe("direct media protocol bindings", () => {
 });
 
 describe("exact direct media parameters", () => {
+  it("accepts bounded strings and rejects values outside the declared length", () => {
+    const validator = createDirectMediaParameterValidator({
+      negative_prompt: { kind: "string", maximum_length: 500, minimum_length: 0 },
+    });
+
+    expect(validator.parse({ negative_prompt: "low quality" })).toEqual({
+      negative_prompt: "low quality",
+    });
+    expect(validator.parameter_schema).toMatchObject({
+      properties: {
+        negative_prompt: { maxLength: 500, minLength: 0, type: "string" },
+      },
+    });
+    expect(() => validator.parse({ negative_prompt: "x".repeat(501) })).toThrow();
+    expect(() => validator.parse({ negative_prompt: 1 })).toThrow();
+  });
+
   it("accepts only declared keys, exact enums, and configured numeric ranges", () => {
     const validator = createDirectMediaParameterValidator({
       guidance: { kind: "number", maximum: 20, minimum: 0, required: true },
