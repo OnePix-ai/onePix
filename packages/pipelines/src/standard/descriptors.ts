@@ -96,17 +96,6 @@ export const standardCapabilityDescriptorSchema = z.discriminatedUnion(
       });
     }
   }
-  if (
-    value.execution === "direct" &&
-    value.selection !== null &&
-    value.selection.provider_id !== value.adapter.id
-  ) {
-    context.addIssue({
-      code: "custom",
-      message: "Capability selection provider must match the resolved adapter",
-      path: ["selection", "provider_id"],
-    });
-  }
   if (value.execution === "direct") {
     if (value.selection?.workflow_id !== undefined) {
       context.addIssue({

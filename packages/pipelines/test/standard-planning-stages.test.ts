@@ -664,13 +664,6 @@ describe("Standard planning stages", () => {
       ...runningHubWorkflowDescriptor,
       selection: null,
     }],
-    ["a direct provider and adapter mismatch", {
-      ...providerDirectDescriptor,
-      selection: {
-        ...providerDirectDescriptor.selection,
-        provider_id: "openai",
-      },
-    }],
     ["a registry and selection mismatch", {
       ...runningHubWorkflowDescriptor,
       registry_identity: "workflow.video.other",
@@ -681,6 +674,19 @@ describe("Standard planning stages", () => {
     }],
   ] as const)("rejects %s in a capability descriptor", (_name, descriptor) => {
     expect(() => parseStandardCapabilityDescriptor(descriptor)).toThrow();
+  });
+
+  it("preserves distinct direct provider and adapter identities", () => {
+    const descriptor = {
+      ...providerDirectDescriptor,
+      adapter: { id: "dashscope-media", version: "1.0.0" },
+      selection: {
+        ...providerDirectDescriptor.selection,
+        provider_id: "dashscope",
+      },
+    } as const;
+
+    expect(parseStandardCapabilityDescriptor(descriptor)).toEqual(descriptor);
   });
 
   it("rejects unsafe and contradictory capability resolve identities", () => {

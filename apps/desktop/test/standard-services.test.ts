@@ -424,6 +424,81 @@ describe("Utility Standard service assembly", () => {
     expect(taskA.lease).toBe(first.lease);
   });
 
+  it("routes direct image and video through the exact task lease defaults", async () => {
+    const fixture = utilityStandardFixture({ fixtureCapabilities: false });
+    const text = providerLease(4, "Snapshot Direct");
+    const imageSelection = {
+      model_id: "image-4",
+      provider_id: "provider-4",
+    };
+    const videoSelection = {
+      model_id: "video-4",
+      provider_id: "provider-4",
+    };
+    const imageFailure = new Error("selected image lease");
+    const videoFailure = new Error("selected video lease");
+    const resolved: unknown[] = [];
+    const directModel = (
+      capability: "image" | "video",
+      modelId: string,
+    ) => ({
+      adapter: { id: "fixture-direct", version: "1.0.0" },
+      capabilities: [capability],
+      input_modalities: ["text"],
+      model_id: modelId,
+      output_modalities: [capability],
+      parameter_schema: {},
+      provider_id: "provider-4",
+      verified: true,
+      version: "2026-08-02",
+    });
+    const lease = {
+      ...text.lease,
+      catalog: [
+        ...text.lease.catalog,
+        directModel("image", imageSelection.model_id),
+        directModel("video", videoSelection.model_id),
+      ],
+      defaults: {
+        ...text.lease.defaults,
+        image: imageSelection,
+        video: videoSelection,
+      },
+      resolveImage(selection: unknown) {
+        resolved.push(selection);
+        return { async generate() { throw imageFailure; } };
+      },
+      resolveVideo(selection: unknown) {
+        resolved.push(selection);
+        return { async generate() { throw videoFailure; } };
+      },
+    } as ProviderRegistryLease;
+    const task = fixture.taskServices.create(lease);
+    const signal = new AbortController().signal;
+
+    await expect(task.services.assets.generateImage({
+      correlation_id: "correlation_01k00000000000000000000001",
+      height: 32,
+      inputs: [],
+      parameters: {},
+      prompt: "Direct image.",
+      selection: imageSelection,
+      task_id: taskId,
+      width: 32,
+    }, signal)).rejects.toBe(imageFailure);
+    await expect(task.services.assets.generateVideo({
+      correlation_id: "correlation_01k00000000000000000000002",
+      height: 32,
+      inputs: [],
+      parameters: {},
+      prompt: "Direct video.",
+      selection: videoSelection,
+      task_id: taskId,
+      width: 32,
+    }, signal)).rejects.toBe(videoFailure);
+    expect(resolved).toEqual([imageSelection, videoSelection]);
+  });
+
   it("fails closed when a task lease has no Text default", () => {
     const fixture = utilityStandardFixture({ fixtureCapabilities: false });
     const missing = providerLease(3, "Unused");
