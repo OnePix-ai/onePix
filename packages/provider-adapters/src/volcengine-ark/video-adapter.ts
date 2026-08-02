@@ -153,8 +153,11 @@ export class SeedanceVideoAdapter implements VideoGenerationPort {
     signal: AbortSignal,
     deadlineAtMs: number,
   ): Promise<VideoGenerationResult> {
-    const unknownPolls = { count: 0 };
     const recovery = this.#dependencies.recovery;
+    const unknownPolls = {
+      count: 0,
+      limit: recovery === undefined ? this.#profile.limits.max_attempts : 1,
+    };
     if (recovery !== undefined && !this.#recoveryMatches(recovery, request)) {
       throw this.#failure("CONFIG_INVALID", request.correlation_id, "configure", false);
     }
@@ -259,7 +262,7 @@ export class SeedanceVideoAdapter implements VideoGenerationPort {
     correlationId: string,
     signal: AbortSignal,
     deadlineAtMs: number,
-    unknownPolls: { count: number },
+    unknownPolls: { count: number; limit: number },
   ): Promise<AsyncDirectMediaPollResult<SeedanceVideoProviderResult>> {
     const response = await this.#request(
       this.#dependencies.media,
@@ -288,7 +291,7 @@ export class SeedanceVideoAdapter implements VideoGenerationPort {
         case "failed": return { failure: this.#failureValue("UPSTREAM_REJECTED", correlationId, "poll", false), kind: "failed" };
         default:
           unknownPolls.count += 1;
-          return unknownPolls.count < this.#profile.limits.max_attempts
+          return unknownPolls.count < unknownPolls.limit
             ? { kind: "pending", status: "running" }
             : { failure: this.#failureValue("OUTPUT_INVALID", correlationId, "decode", false), kind: "failed" };
       }

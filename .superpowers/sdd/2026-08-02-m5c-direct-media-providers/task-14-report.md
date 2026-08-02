@@ -32,9 +32,18 @@
 - Combined focused check: six files passed 236/236: Seedance, Seedream, direct-media bindings, media HTTP transport, registry, and shared async runtime.
 - Type check after the final status-narrowing guard: `./node_modules/.bin/tsc -p tsconfig.json --noEmit` exited 0.
 
+## Recovery Unknown-State Follow-Up
+
+- Cross-restart rule: a newly submitted task may observe unknown statuses up to the profile's in-process `max_attempts` bound; the final allowed observation completes through durable safe `OUTPUT_INVALID` failure.
+- Recovery rule: the persistence envelope intentionally has no unknown-status counter, so a recovery session uses a conservative limit of one. Its first unknown status completes through durable safe `OUTPUT_INVALID` failure after one GET, with no POST, no second poll, and no materialization.
+- RED: the focused recovery test resolved successfully through a scripted second `succeeded` response, proving the unknown counter reset to zero on recovery.
+- GREEN: the focused recovery test passed 1/1, and the complete Seedance suite passed 28/28 while retaining the initial new-submission `max_attempts` tolerance test.
+
 ## Final Verification
 
 - Five Task 14 suites: `./node_modules/.bin/vitest run packages/provider-adapters/test/seedance-video.test.ts packages/provider-adapters/test/seedream-image.test.ts packages/provider-adapters/test/direct-media-bindings.test.ts packages/provider-adapters/test/media-http-transport.test.ts packages/provider-adapters/test/registry.test.ts` passed 192/192 across 5 files.
 - Shared async runtime: `./node_modules/.bin/vitest run packages/provider-adapters/test/direct-media-async-runtime.test.ts` passed 44/44.
 - Type gate: `./node_modules/.bin/tsc -p tsconfig.json --noEmit` exited 0 with no output.
 - Diff gate: `git diff --check` exited 0 with no output.
+- Recovery follow-up suites: Seedance, shared async runtime, and direct-media bindings passed 98/98 across 3 files.
+- Recovery follow-up type and diff gates: `./node_modules/.bin/tsc -p tsconfig.json --noEmit` and `git diff --check` both exited 0 with no output.

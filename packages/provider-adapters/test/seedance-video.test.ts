@@ -347,6 +347,34 @@ describe("Seedance Video", () => {
     expect(JSON.stringify(error)).not.toContain("processing");
   });
 
+  it("fails a recovered task on its first unknown state without submitting or polling again", async () => {
+    const selectedBinding = binding();
+    const recovery = createDirectMediaTaskRecovery({
+      credential_ref: CREDENTIAL_REF,
+      external_task_ref: "cgt-1",
+      model: MODEL,
+      profile: PROFILE,
+      protocol: selectedBinding.protocol,
+      snapshot: snapshot(),
+      task_id: TASK_ID,
+    });
+    const store = new Store(recovery);
+    const unknown = { created_at: 1, id: "cgt-1", model: MODEL_ID, status: "processing", updated_at: 2 };
+    const http = new Http([response(unknown), succeeded()]);
+    const result = adapterFor(http, { recovery, selectedBinding, store });
+
+    await fails(
+      result.adapter.generate(request(), new AbortController().signal),
+      "OUTPUT_INVALID",
+      false,
+    );
+
+    expect(http.requests.map(({ method }) => method)).toEqual(["GET"]);
+    expect(result.materializer.requests).toHaveLength(0);
+    expect(result.observeFailure).toHaveBeenCalledOnce();
+    expect(store.events).toEqual(["require", "state:polling", "complete"]);
+  });
+
   it.each([[401, "AUTHENTICATION_FAILED", false], [403, "PERMISSION_DENIED", false], [429, "RATE_LIMITED", true], [500, "SUBMISSION_UNKNOWN", false]] as const)
   ("maps HTTP %i safely without resubmission", async (status, code, retryable) => {
     const http = new Http([response({ message: "provider-secret" }, status)]);
