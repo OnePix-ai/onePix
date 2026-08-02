@@ -51,6 +51,11 @@ import {
   klingVideoReconcileResponseSchema,
   parseKlingProviderJson,
 } from "./schemas.js";
+import {
+  assertCanonicalKlingJpegBase64,
+  issueKlingMediaSubmissionGrant,
+  type KlingMediaSubmissionGrant,
+} from "./media-submission.js";
 
 const ADAPTER = { id: "kling-video", version: "1.0.0" } as const;
 const CORE_ADAPTER = { id: "provider-core", version: "1.0.0" } as const;
@@ -98,6 +103,7 @@ export interface KlingVideoAdapterDependencies {
 export class KlingVideoAdapter implements VideoGenerationPort {
   readonly #binding: DirectMediaModelBinding;
   readonly #dependencies: KlingVideoAdapterDependencies;
+  readonly #mediaSubmissionGrant: KlingMediaSubmissionGrant;
   readonly #model: ModelDescriptor;
   readonly #profile: SafeProviderProfile;
   readonly #snapshot: ProviderConfigSnapshot;
@@ -115,6 +121,20 @@ export class KlingVideoAdapter implements VideoGenerationPort {
       this.#dependencies = dependencies;
       this.#snapshot = verifyProviderConfigSnapshot(dependencies.snapshot);
       this.#assertConfiguration();
+      this.#mediaSubmissionGrant = issueKlingMediaSubmissionGrant({
+        adapter_id: this.#model.adapter.id,
+        adapter_version: this.#model.adapter.version,
+        credential_ref: this.#profile.credential_ref!,
+        model_id: this.#model.model_id,
+        model_version: this.#model.version,
+        origin: this.#profile.endpoint.kind === "https"
+          ? this.#profile.endpoint.origin
+          : "",
+        profile_id: this.#profile.profile_id,
+        protocol: this.#binding.protocol.protocol,
+        protocol_digest: this.#binding.protocol.digest,
+        provider_id: this.#profile.provider_id,
+      });
     } catch {
       throw new TypeError("Kling Video adapter configuration is invalid");
     }
@@ -220,6 +240,9 @@ export class KlingVideoAdapter implements VideoGenerationPort {
             this.#httpRequest({
               headers: { accept: "application/json" },
               json: submitBody,
+              ...(endpoint === "image2video"
+                ? { klingMediaSubmission: this.#mediaSubmissionGrant }
+                : {}),
               method: "POST",
               operation: "non-idempotent-submit",
               path: `/v1/videos/${endpoint}`,
@@ -301,6 +324,7 @@ export class KlingVideoAdapter implements VideoGenerationPort {
             expected_kind: "image",
             resource: request.inputs[0]!.resource,
           }],
+          max_decoded_bytes: MAX_KLING_IMAGE_BYTES,
           resources: this.#dependencies.resources,
           signal,
           task_id: request.task_id,
@@ -502,7 +526,7 @@ export class KlingVideoAdapter implements VideoGenerationPort {
     input: Pick<
       ProviderMediaHttpRequest,
       "headers" | "method" | "operation" | "path"
-    > & Partial<Pick<ProviderMediaHttpRequest, "json">>,
+    > & Partial<Pick<ProviderMediaHttpRequest, "json" | "klingMediaSubmission">>,
     deadlineAtMs: number,
     correlationId: string,
   ): Omit<ProviderMediaHttpRequest, "multipart"> {
@@ -520,6 +544,9 @@ export class KlingVideoAdapter implements VideoGenerationPort {
       deadline_at_ms: deadlineAtMs,
       headers: input.headers,
       ...(input.json === undefined ? {} : { json: input.json }),
+      ...(input.klingMediaSubmission === undefined
+        ? {}
+        : { klingMediaSubmission: input.klingMediaSubmission }),
       limits: this.#limits(deadlineAtMs, correlationId),
       method: input.method,
       operation: input.operation,
@@ -833,18 +860,11 @@ function decodedBase64Length(value: string): number {
 }
 
 function isJpegBase64(value: string): boolean {
-  let decoded: Buffer | undefined;
   try {
-    decoded = Buffer.from(value, "base64");
-    return decoded.byteLength >= 4 &&
-      decoded[0] === 0xff &&
-      decoded[1] === 0xd8 &&
-      decoded[decoded.byteLength - 2] === 0xff &&
-      decoded[decoded.byteLength - 1] === 0xd9;
+    assertCanonicalKlingJpegBase64(value);
+    return true;
   } catch {
     return false;
-  } finally {
-    decoded?.fill(0);
   }
 }
 

@@ -40,6 +40,29 @@ const credentialRef = "credential_01j00000000000000000000000" as CredentialRef;
 const mediaBoundary = createProviderMediaHttpBoundary();
 
 describe("provider media HTTP transport", () => {
+  it("does not relax generic StrictJson for the Kling image route", async () => {
+    let executorCalls = 0;
+    const transport = new ProviderHttpTransport(runtimeOptionsFor(async () => {
+      executorCalls += 1;
+      return emptyResponse();
+    }));
+    const ordinary = requestFor();
+
+    await expect(transport.request({
+      headers: ordinary.headers,
+      json: { image: "/9j/2Q==" },
+      limits: ordinary.limits,
+      method: "POST",
+      operation: ordinary.operation,
+      origin: "https://api-beijing.klingai.com",
+      path: "/v1/videos/image2video",
+      proxy: ordinary.proxy,
+    }, new AbortController().signal)).rejects.toMatchObject({
+      failure: { code: "CONFIG_INVALID" },
+    });
+    expect(executorCalls).toBe(0);
+  });
+
   it("keeps grant authority outside public adapter APIs and binds grants to one boundary", async () => {
     expect(publicProviderAdapters).not.toHaveProperty("createDirectMediaUploadGrantIssuer");
     expect(publicNodeProviderAdapters).not.toHaveProperty("createDirectMediaUploadGrantIssuer");

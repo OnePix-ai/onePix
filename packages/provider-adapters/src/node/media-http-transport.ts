@@ -22,6 +22,10 @@ import {
   readProviderMediaHttpTransportTestLimits,
 } from "../internal/provider-media-http-transport-test-seam.js";
 import {
+  assertCanonicalKlingJpegBase64,
+  isAuthorizedKlingMediaSubmission,
+} from "../kling/media-submission.js";
+import {
   MAX_PROVIDER_REQUEST_BODY_BYTES,
   ProviderHttpTransportRuntime,
   configInvalid,
@@ -107,6 +111,7 @@ export interface ProviderMediaHttpRequest {
   readonly deadline_at_ms: number;
   readonly headers: Readonly<Record<string, string>>;
   readonly json?: StrictJsonRecord;
+  readonly klingMediaSubmission?: object;
   readonly limits: ProviderHttpLimits;
   readonly method: "DELETE" | "GET" | "POST";
   readonly multipart?: ProviderMediaHttpMultipart;
@@ -162,6 +167,11 @@ interface SnapshotMediaRequest {
   body(signal: AbortSignal): PreparedProviderHttpRequestBody;
   cleanup(): Promise<void> | void;
   readonly request: ProviderHttpRequest;
+}
+
+interface PreparedKlingMediaJson {
+  readonly controlJson: StrictJsonRecord;
+  readonly image: string;
 }
 
 class DirectMediaUploadGrantIssuerImpl implements DirectMediaUploadGrantIssuer {
@@ -307,7 +317,7 @@ function snapshotMediaRequest(
     const candidate = snapshotExactOwnDataRecord(
       input,
       ["deadline_at_ms", "headers", "limits", "method", "operation", "origin", "path", "proxy"],
-      ["credential", "json", "multipart", "redirectPolicy"],
+      ["credential", "json", "klingMediaSubmission", "multipart", "redirectPolicy"],
     );
     if (
       (candidate.method !== "DELETE" && candidate.method !== "GET" && candidate.method !== "POST") ||
@@ -334,6 +344,9 @@ function snapshotMediaRequest(
       : snapshotStrictMediaJson(candidate.json);
     const multipartValue = candidate.multipart;
     if (json !== undefined && multipartValue !== undefined) throw configInvalid();
+    if (candidate.klingMediaSubmission !== undefined && json === undefined) {
+      throw configInvalid();
+    }
     if (candidate.method === "DELETE" && (json !== undefined || multipartValue !== undefined)) {
       throw configInvalid();
     }
@@ -355,10 +368,23 @@ function snapshotMediaRequest(
       throw configInvalid();
     }
 
-    const request = snapshotProviderHttpRequest({
+    const preparedKlingJson = candidate.klingMediaSubmission === undefined
+      ? undefined
+      : prepareKlingMediaJson({
+          credential,
+          grant: candidate.klingMediaSubmission,
+          json: json!,
+          method: candidate.method,
+          operation: candidate.operation,
+          origin: candidate.origin,
+          path: candidate.path,
+        });
+    const requestSnapshot = snapshotProviderHttpRequest({
       ...(credential === undefined ? {} : { credential }),
       headers,
-      ...(json === undefined ? {} : { json }),
+      ...(json === undefined
+        ? {}
+        : { json: preparedKlingJson?.controlJson ?? json }),
       limits: {
         connect_timeout_ms: Math.min(requestLimits.connect_timeout_ms, remainingMs),
         first_byte_timeout_ms: Math.min(requestLimits.first_byte_timeout_ms, remainingMs),
@@ -374,8 +400,15 @@ function snapshotMediaRequest(
         ? { redirectPolicy: "reject" as const }
         : {}),
     });
+    const request = preparedKlingJson === undefined
+      ? requestSnapshot
+      : restoreKlingMediaJson(requestSnapshot, preparedKlingJson, limits);
     if (multipartValue === undefined) {
-      const encodedJson = encodeMediaJson(request.json, limits);
+      const encodedJson = encodeMediaJson(
+        request.json,
+        limits,
+        preparedKlingJson !== undefined,
+      );
       if (encodedJson.body instanceof Uint8Array) {
         observeProviderMediaHttpTransportBody(bodyObserver, encodedJson.body);
       }
@@ -397,14 +430,117 @@ function snapshotMediaRequest(
   }
 }
 
+function prepareKlingMediaJson(input: {
+  readonly credential: CredentialRequest | undefined;
+  readonly grant: unknown;
+  readonly json: StrictJsonRecord;
+  readonly method: unknown;
+  readonly operation: unknown;
+  readonly origin: unknown;
+  readonly path: unknown;
+}): PreparedKlingMediaJson {
+  const credential = input.credential;
+  if (
+    input.method !== "POST" ||
+    input.operation !== "non-idempotent-submit" ||
+    typeof input.origin !== "string" ||
+    input.path !== "/v1/videos/image2video" ||
+    credential === undefined ||
+    credential.placements.length !== 1 ||
+    credential.placements[0]?.kind !== "kling-jwt-hs256"
+  ) {
+    throw configInvalid();
+  }
+  const entries = snapshotOwnDataEntries(input.json);
+  const control: Record<string, StrictJsonValue> = {};
+  let image: string | undefined;
+  let modelId: string | undefined;
+  for (let index = 0; index < entries.length; index += 1) {
+    const [name, value] = entries[index]!;
+    if (name === "image") {
+      if (typeof value !== "string") throw configInvalid();
+      image = value;
+      Object.defineProperty(control, name, {
+        enumerable: true,
+        value: "",
+        writable: true,
+      });
+      continue;
+    }
+    if (name === "model_name") {
+      if (typeof value !== "string") throw configInvalid();
+      modelId = value;
+    }
+    Object.defineProperty(control, name, {
+      enumerable: true,
+      value: value as StrictJsonValue,
+      writable: true,
+    });
+  }
+  if (
+    image === undefined ||
+    modelId === undefined ||
+    !isAuthorizedKlingMediaSubmission(input.grant, {
+      credential_ref: credential.credential_ref,
+      model_id: modelId,
+      origin: input.origin,
+      path: input.path,
+      profile_id: credential.purpose.profile_id,
+      provider_id: credential.purpose.provider_id,
+    })
+  ) {
+    throw configInvalid();
+  }
+  assertCanonicalKlingJpegBase64(image);
+  return Object.freeze({
+    controlJson: Object.freeze(control) as StrictJsonRecord,
+    image,
+  });
+}
+
+function restoreKlingMediaJson(
+  request: ProviderHttpRequest,
+  prepared: PreparedKlingMediaJson,
+  limits: MediaLimits,
+): ProviderHttpRequest {
+  if (request.json === undefined) throw configInvalid();
+  const scaffold = new TextEncoder().encode(canonicalProviderJson(request.json));
+  const scaffoldByteLength = scaffold.byteLength;
+  zeroOwnedMediaJson(scaffold);
+  if (
+    scaffoldByteLength > MAX_PROVIDER_REQUEST_BODY_BYTES ||
+    scaffoldByteLength > limits.maxJsonBodyBytes - prepared.image.length
+  ) {
+    throw configInvalid();
+  }
+  const entries = snapshotOwnDataEntries(request.json);
+  const json: Record<string, StrictJsonValue> = {};
+  let restored = false;
+  for (let index = 0; index < entries.length; index += 1) {
+    const [name, value] = entries[index]!;
+    Object.defineProperty(json, name, {
+      enumerable: true,
+      value: name === "image" ? prepared.image : value,
+      writable: true,
+    });
+    if (name === "image") restored = true;
+  }
+  if (!restored) throw configInvalid();
+  return Object.freeze({
+    ...request,
+    json: Object.freeze(json) as StrictJsonRecord,
+  });
+}
+
 function encodeMediaJson(
   json: StrictJsonRecord | undefined,
   limits: MediaLimits,
+  authorizedKlingMedia = false,
 ): PreparedProviderHttpRequestBody {
   if (json === undefined) return {};
   const dataUrlCount = assertDataUrls(json, limits.maxDataUrlDecodedBytes);
   const body = new TextEncoder().encode(canonicalProviderJson(json));
-  const bodyLimit = dataUrlCount === 0
+  const bodyLimit = dataUrlCount === 0 && !authorizedKlingMedia
     ? MAX_PROVIDER_REQUEST_BODY_BYTES
     : limits.maxJsonBodyBytes;
   if (body.byteLength > bodyLimit) {

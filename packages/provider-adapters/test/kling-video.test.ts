@@ -47,6 +47,10 @@ import { DirectMediaOutputDownloadPolicy } from "@onepix/resources";
 import { describe, expect, it, vi } from "vitest";
 
 import { withProviderHttpTransportRequestExecutor } from "../src/internal/provider-http-transport-test-seam.js";
+import {
+  withProviderMediaHttpTransportBodyObserver,
+  withProviderMediaHttpTransportTestLimits,
+} from "../src/internal/provider-media-http-transport-test-seam.js";
 import { snapshotProviderHttpRequest } from "../src/node/http-transport.js";
 
 const ADAPTER = { id: "kling-video", version: "1.0.0" } as const;
@@ -56,6 +60,8 @@ const TASK_ID = "task_01j00000000000000000000000" as const;
 const CORRELATION_ID = "correlation_01j00000000000000000000000" as const;
 const MODEL_VERSION = "2026-01-01";
 const RESULT_URL = "https://cdn.klingai.com/results/video.mp4?signature=private";
+const MIB = 1024 * 1024;
+const MAX_KLING_IMAGE_BYTES = 10 * MIB;
 
 type KlingModelId = "kling-v2-5-turbo" | "kling-v2-6" | "kling-v3";
 
@@ -333,6 +339,7 @@ describe("Kling Video protocol", () => {
       prompt: "camera move",
       sound: "off",
     });
+    expect(http.requests[0]).toHaveProperty("klingMediaSubmission", expect.any(Object));
     expect((http.requests[0]!.json as { image: string }).image).not.toMatch(/^data:/u);
     expect(http.requests[0]!.json).not.toHaveProperty("aspect_ratio");
     expect(resolver.resolve).toHaveBeenCalledTimes(1);
@@ -400,19 +407,21 @@ describe("Kling Video protocol", () => {
     let snapshotWithoutJson = "not-called";
     const observedTransport: KlingVideoHttpTransport = {
       request(input, signal) {
-        capturedInput = input;
-        controlSnapshot = (() => {
-          try {
-            snapshotProviderHttpRequest(input);
-            return "ok";
-          } catch (error) {
-            return error instanceof ProviderOperationError ? error.failure.code : "unknown";
-          }
-        })();
-        const { credential: _credential, ...withoutCredential } = input;
-        snapshotWithoutCredential = snapshotOutcome(withoutCredential);
-        const { json: _json, ...withoutJson } = input;
-        snapshotWithoutJson = snapshotOutcome(withoutJson);
+        if (capturedInput === undefined) {
+          capturedInput = input;
+          controlSnapshot = (() => {
+            try {
+              snapshotProviderHttpRequest(input);
+              return "ok";
+            } catch (error) {
+              return error instanceof ProviderOperationError ? error.failure.code : "unknown";
+            }
+          })();
+          const { credential: _credential, ...withoutCredential } = input;
+          snapshotWithoutCredential = snapshotOutcome(withoutCredential);
+          const { json: _json, ...withoutJson } = input;
+          snapshotWithoutJson = snapshotOutcome(withoutJson);
+        }
         return transport.request(input, signal);
       },
     };
@@ -437,10 +446,10 @@ describe("Kling Video protocol", () => {
     }).toEqual({
       bodies: [expect.any(String), ""],
       capturedInput: expect.any(Object),
-      controlSnapshot: "ok",
+      controlSnapshot: "CONFIG_INVALID",
       leaseCalls: 2,
       lookupCalls: 2,
-      snapshotWithoutCredential: "ok",
+      snapshotWithoutCredential: "CONFIG_INVALID",
       snapshotWithoutJson: "ok",
       transportOutcome: "ok",
       urls: [
@@ -475,6 +484,248 @@ describe("Kling Video protocol", () => {
     expect(submit.image).toBe("/9j/2Q==");
     expect(submit.image).not.toMatch(/^data:/u);
     expect(JSON.stringify({ bodies, urls })).not.toContain("fixture-secret");
+  });
+
+  it("does not let absent, forged, copied, proxied, or mismatched grants bypass StrictJson", async () => {
+    const selectedModel = model("kling-v3");
+    const scripted = new ScriptedHttp(accepted(), poll("succeed"));
+    await adapterFor(selectedModel, scripted).adapter.generate(
+      request(selectedModel, { inputs: [firstFrame()] }),
+      new AbortController().signal,
+    );
+    const captured = scripted.requests[0]! as ProviderMediaHttpRequest & {
+      readonly klingMediaSubmission: object;
+    };
+    expect(captured.klingMediaSubmission).toEqual(expect.any(Object));
+    const largeImage = jpegBase64(MIB + 1);
+    const authorized = {
+      ...captured,
+      json: { ...captured.json, image: largeImage },
+    };
+    const credential = captured.credential!;
+    const copiedGrant = { ...captured.klingMediaSubmission };
+    const descriptorCopy = Object.defineProperties(
+      {},
+      Object.getOwnPropertyDescriptors(captured.klingMediaSubmission),
+    );
+    const proxiedGrant = new Proxy(captured.klingMediaSubmission, {});
+    const { klingMediaSubmission: _absent, ...withoutGrant } = authorized;
+    const cases: Array<readonly [string, unknown]> = [
+      ["absent grant", withoutGrant],
+      ["forged grant", { ...authorized, klingMediaSubmission: {} }],
+      ["copied grant", { ...authorized, klingMediaSubmission: copiedGrant }],
+      ["descriptor-copied grant", {
+        ...authorized,
+        klingMediaSubmission: descriptorCopy,
+      }],
+      ["proxied grant", { ...authorized, klingMediaSubmission: proxiedGrant }],
+      ["wrong provider", {
+        ...authorized,
+        credential: {
+          ...credential,
+          purpose: { ...credential.purpose, provider_id: "other-provider" },
+        },
+      }],
+      ["wrong origin", { ...authorized, origin: "https://provider.example" }],
+      ["wrong path", { ...authorized, path: "/v1/videos/text2video" }],
+      ["wrong credential", {
+        ...authorized,
+        credential: {
+          ...credential,
+          credential_ref: "credential_01j00000000000000000000001",
+        },
+      }],
+      ["wrong credential profile", {
+        ...authorized,
+        credential: {
+          ...credential,
+          purpose: {
+            ...credential.purpose,
+            profile_id: "provider_profile_01j00000000000000000000001",
+          },
+        },
+      }],
+      ["wrong model", {
+        ...authorized,
+        json: { ...authorized.json, model_name: "kling-v2-6" },
+      }],
+      ["noncanonical base64", {
+        ...authorized,
+        json: { ...authorized.json, image: "/9j/2R==" },
+      }],
+      ["non-JPEG base64", {
+        ...authorized,
+        json: { ...authorized.json, image: "iVBORw==" },
+      }],
+    ];
+    let grantGetterCalls = 0;
+    const grantGetter = { ...authorized } as Record<string, unknown>;
+    Object.defineProperty(grantGetter, "klingMediaSubmission", {
+      enumerable: true,
+      get() {
+        grantGetterCalls += 1;
+        return captured.klingMediaSubmission;
+      },
+    });
+    cases.push(["grant getter", grantGetter]);
+
+    let executorCalls = 0;
+    let leaseCalls = 0;
+    let lookupCalls = 0;
+    const transport = mediaBoundary.createTransport(withProviderHttpTransportRequestExecutor({
+      clock: new TestClock(),
+      credentialResolver: {
+        async resolve() {
+          leaseCalls += 1;
+          throw new Error("credential resolution was not expected");
+        },
+      },
+      endpointPolicy: new ProviderEndpointPolicy({
+        lookup: async () => {
+          lookupCalls += 1;
+          return [{ address: "93.184.216.34", family: 4 as const }];
+        },
+      }),
+    }, async () => {
+      executorCalls += 1;
+      return accepted() as never;
+    }));
+
+    for (const [_label, candidate] of cases) {
+      await expect(transport.request(
+        candidate as ProviderMediaHttpRequest,
+        new AbortController().signal,
+      )).rejects.toMatchObject({ failure: { code: "CONFIG_INVALID" } });
+    }
+    expect({ executorCalls, grantGetterCalls, leaseCalls, lookupCalls }).toEqual({
+      executorCalls: 0,
+      grantGetterCalls: 0,
+      leaseCalls: 0,
+      lookupCalls: 0,
+    });
+  });
+
+  it.each([
+    ["over one MiB", MIB + 1],
+    ["the ten MiB boundary", MAX_KLING_IMAGE_BYTES],
+  ] as const)("submits a valid JPEG at %s only through the authorized Kling channel", async (
+    _label,
+    byteLength,
+  ) => {
+    const selectedModel = model("kling-v3");
+    const clock = new TestClock();
+    const resolved = sizedJpegResource(byteLength);
+    const wireBodies: Uint8Array[] = [];
+    const ownedBodies: Uint8Array[] = [];
+    const responses = [accepted(), poll("succeed")];
+    let transportOptions = withProviderHttpTransportRequestExecutor({
+      clock,
+      credentialResolver: klingCredentialResolver(),
+      endpointPolicy: new ProviderEndpointPolicy({
+        lookup: async () => [{ address: "93.184.216.34", family: 4 as const }],
+      }),
+    }, async (_url, requestOptions) => {
+      const body = await consumeTransportBody((requestOptions as {
+        readonly body?: AsyncIterable<Uint8Array> | Uint8Array;
+      }).body);
+      wireBodies.push(body.slice());
+      const response = responses.shift();
+      if (response === undefined) throw new Error("unexpected request");
+      return {
+        body: (async function* () { yield response.body; })(),
+        headers: response.headers,
+        statusCode: response.status,
+      } as never;
+    });
+    transportOptions = withProviderMediaHttpTransportBodyObserver(
+      transportOptions,
+      (body) => ownedBodies.push(body),
+    );
+    const transport = mediaBoundary.createTransport(transportOptions);
+    const harness = adapterFor(selectedModel, transport, {
+      clock,
+      resources: resolved.resolver,
+    });
+
+    await harness.adapter.generate(
+      request(selectedModel, { inputs: [firstFrame()] }),
+      new AbortController().signal,
+    );
+
+    const submit = JSON.parse(new TextDecoder().decode(wireBodies[0])) as { image: string };
+    expect(wireBodies[0]!.byteLength).toBeGreaterThan(MIB);
+    expect(decodedBase64ByteLength(submit.image)).toBe(byteLength);
+    expect(jpegEdges(submit.image)).toEqual([0xff, 0xd8, 0xff, 0xd9]);
+    expect(resolved.state()).toEqual({ opens: 1 });
+    expect(ownedBodies).toHaveLength(1);
+    expect(ownedBodies[0]!.every((byte) => byte === 0)).toBe(true);
+  });
+
+  it("rejects the decoded Kling JPEG overflow before opening its grant", async () => {
+    const selectedModel = model("kling-v3");
+    const resolved = sizedJpegResource(MAX_KLING_IMAGE_BYTES + 1, false);
+    const http = new ScriptedHttp();
+
+    await failure(adapterFor(selectedModel, http, {
+      resources: resolved.resolver,
+    }).adapter.generate(
+      request(selectedModel, { inputs: [firstFrame()] }),
+      new AbortController().signal,
+    ), "CONFIG_INVALID");
+
+    expect(resolved.state()).toEqual({ opens: 0 });
+    expect(http.requests).toHaveLength(0);
+  });
+
+  it("rejects authorized encoded overflow before allocating an encoded body", async () => {
+    const selectedModel = model("kling-v3");
+    const clock = new TestClock();
+    const resolved = sizedJpegResource(128);
+    const observedBodies: Uint8Array[] = [];
+    let executorCalls = 0;
+    let transportOptions = withProviderHttpTransportRequestExecutor({
+      clock,
+      credentialResolver: klingCredentialResolver(),
+      endpointPolicy: new ProviderEndpointPolicy({
+        lookup: async () => [{ address: "93.184.216.34", family: 4 as const }],
+      }),
+    }, async () => {
+      executorCalls += 1;
+      return accepted() as never;
+    });
+    transportOptions = withProviderMediaHttpTransportTestLimits(transportOptions, {
+      max_data_url_decoded_bytes: MAX_KLING_IMAGE_BYTES,
+      max_json_body_bytes: 64,
+    });
+    transportOptions = withProviderMediaHttpTransportBodyObserver(
+      transportOptions,
+      (body) => observedBodies.push(body),
+    );
+    const transport = mediaBoundary.createTransport(transportOptions);
+    let hasSubmissionGrant = false;
+    const observedTransport: KlingVideoHttpTransport = {
+      request(input, signal) {
+        hasSubmissionGrant = Object.getOwnPropertyDescriptor(
+          input,
+          "klingMediaSubmission",
+        )?.value !== undefined;
+        return transport.request(input, signal);
+      },
+    };
+
+    await failure(adapterFor(selectedModel, observedTransport, {
+      clock,
+      resources: resolved.resolver,
+    }).adapter.generate(
+      request(selectedModel, { inputs: [firstFrame()] }),
+      new AbortController().signal,
+    ), "CONFIG_INVALID");
+
+    expect({ executorCalls, hasSubmissionGrant, observedBodies }).toEqual({
+      executorCalls: 0,
+      hasSubmissionGrant: true,
+      observedBodies: [],
+    });
   });
 
   it("rejects non-JPEG image input before submission", async () => {
@@ -994,6 +1245,97 @@ function resources(): DirectMediaResourceResolver & { resolve: ReturnType<typeof
         size: bytes.byteLength,
       };
     }),
+  };
+}
+
+function sizedJpegResource(
+  byteLength: number,
+  allocate = true,
+): {
+  readonly resolver: DirectMediaResourceResolver;
+  state(): { readonly opens: number };
+} {
+  let opens = 0;
+  const bytes = allocate ? jpegBytes(byteLength) : Uint8Array.of(0xff, 0xd8, 0xff, 0xd9);
+  return {
+    resolver: {
+      async resolve() {
+        return {
+          content_type: "image/jpeg",
+          filename: "frame.jpg",
+          grant: mediaBoundary.grantIssuer.issue({
+            byte_length: byteLength,
+            content_type: "image/jpeg",
+            filename: "frame.jpg",
+            kind: "image",
+            async *open() {
+              opens += 1;
+              yield bytes;
+            },
+          }),
+          size: byteLength,
+        };
+      },
+    },
+    state: () => ({ opens }),
+  };
+}
+
+function jpegBytes(byteLength: number): Uint8Array {
+  if (!Number.isSafeInteger(byteLength) || byteLength < 4) throw new TypeError();
+  const bytes = new Uint8Array(byteLength);
+  bytes[0] = 0xff;
+  bytes[1] = 0xd8;
+  bytes[byteLength - 2] = 0xff;
+  bytes[byteLength - 1] = 0xd9;
+  return bytes;
+}
+
+function jpegBase64(byteLength: number): string {
+  const bytes = jpegBytes(byteLength);
+  try {
+    return Buffer.from(bytes.buffer, bytes.byteOffset, bytes.byteLength).toString("base64");
+  } finally {
+    bytes.fill(0);
+  }
+}
+
+function decodedBase64ByteLength(value: string): number {
+  const padding = value.endsWith("==") ? 2 : value.endsWith("=") ? 1 : 0;
+  return (value.length / 4) * 3 - padding;
+}
+
+function jpegEdges(value: string): readonly number[] {
+  const first = Buffer.from(value.slice(0, 8), "base64");
+  const last = Buffer.from(value.slice(-8), "base64");
+  try {
+    return [first[0]!, first[1]!, last[last.byteLength - 2]!, last[last.byteLength - 1]!];
+  } finally {
+    first.fill(0);
+    last.fill(0);
+  }
+}
+
+function klingCredentialResolver() {
+  const envelope = JSON.stringify({
+    access_key: "fixture-access",
+    kind: "kling-access-secret",
+    schema_version: 1,
+    secret_key: "fixture-secret",
+  });
+  return {
+    async resolve() {
+      return {
+        async use<T>(consumer: (secret: Uint8Array) => Promise<T>): Promise<T> {
+          const bytes = new TextEncoder().encode(envelope);
+          try {
+            return await consumer(bytes);
+          } finally {
+            bytes.fill(0);
+          }
+        },
+      };
+    },
   };
 }
 
