@@ -27,6 +27,8 @@ import {
 } from "@onepix/model-ports";
 import { intendedArtifactSchema } from "@onepix/media";
 import {
+  MAX_DIRECT_MEDIA_IMAGE_BYTES,
+  MAX_DIRECT_MEDIA_VIDEO_BYTES,
   VerifiedLocalMediaOutputMaterializer,
   type MediaProcessRunner,
   type MediaWorkspace,
@@ -52,10 +54,34 @@ export interface UtilityDirectMediaResultMaterializerOptions {
   readonly resolveRuntime: () => Promise<VerifiedFfmpegRuntime>;
   readonly supervisorFactory?: (workspaceRoot: string, runtime: VerifiedFfmpegRuntime) => MediaProcessRunner;
   readonly utilityRoot: string;
+  readonly urlRetriever?: UtilityDirectMediaOutputRetriever;
   readonly workspaceFactory?: (
     utilityRoot: string,
     taskId: ReturnType<typeof intendedArtifactSchema.parse>["task_id"],
   ) => Promise<MediaWorkspace>;
+}
+
+export interface UtilityDirectMediaOutputRetrievalRequest {
+  readonly expected_kind: "image" | "video";
+  readonly source: string;
+}
+
+export interface UtilityDirectMediaOutputRetrievalContext {
+  readonly correlation_id: string;
+  readonly signal: AbortSignal;
+  readonly task_id: DirectMediaMaterializationRequest["task_id"];
+}
+
+export interface UtilityDirectMediaOutputRetrieval {
+  readonly bytes: Uint8Array;
+  readonly mime_type: "image/gif" | "image/jpeg" | "image/png" | "image/webp" | "video/mp4" | "video/webm";
+}
+
+export interface UtilityDirectMediaOutputRetriever {
+  retrieve(
+    request: UtilityDirectMediaOutputRetrievalRequest,
+    context: UtilityDirectMediaOutputRetrievalContext,
+  ): Promise<UtilityDirectMediaOutputRetrieval>;
 }
 
 export interface UtilityDirectMediaTaskResourceResolution {
@@ -148,8 +174,6 @@ export function createUtilityDirectMediaResultMaterializer(
       try {
         assertLiveSignal(signal);
         const request = snapshotMaterializationRequest(input);
-        if (request.source.kind !== "base64") throw new TypeError("URL output is not implemented");
-        bytes = decodeStrictBase64(request.source.data, request.expected_kind);
         const output = intendedArtifactSchema.parse({
           id: reflectApply(dependencies.nextArtifactId, dependencies.ids, []),
           kind: request.expected_kind,
@@ -159,7 +183,46 @@ export function createUtilityDirectMediaResultMaterializer(
         const correlationId = correlationIdSchema.parse(
           reflectApply(dependencies.nextCorrelationId, dependencies.ids, []),
         );
-        const verified = await verifier.materialize({ bytes, output }, { correlationId, signal });
+        let expectedMime: string | undefined;
+        if (request.source.kind === "base64") {
+          bytes = decodeStrictBase64(request.source.data, request.expected_kind);
+        } else {
+          if (
+            dependencies.urlRetriever === undefined ||
+            dependencies.retrieveUrl === undefined
+          ) {
+            throw new TypeError("URL output retriever is unavailable");
+          }
+          const retrieved = await awaitUrlRetrieval(
+            Reflect.apply(
+              dependencies.retrieveUrl,
+              dependencies.urlRetriever,
+              [
+                Object.freeze({
+                  expected_kind: request.expected_kind,
+                  source: request.source.url,
+                }),
+                Object.freeze({
+                  correlation_id: correlationId,
+                  signal,
+                  task_id: request.task_id,
+                }),
+              ],
+            ),
+            signal,
+          );
+          const verifiedRetrieval = verifyOutputRetrieval(
+            retrieved,
+            request.expected_kind,
+          );
+          bytes = verifiedRetrieval.bytes;
+          expectedMime = verifiedRetrieval.mimeType;
+        }
+        const verified = await verifier.materialize({
+          bytes,
+          ...(expectedMime === undefined ? {} : { expectedMime }),
+          output,
+        }, { correlationId, signal });
         const result = verified.kind === "image"
           ? {
               artifact: verified.artifact,
@@ -197,8 +260,10 @@ function snapshotMaterializerOptions(
   readonly nextArtifactId: () => string;
   readonly nextCorrelationId: () => string;
   readonly resolveRuntime: () => Promise<VerifiedFfmpegRuntime>;
+  readonly retrieveUrl?: UtilityDirectMediaOutputRetriever["retrieve"];
   readonly supervisorFactory?: UtilityDirectMediaResultMaterializerOptions["supervisorFactory"];
   readonly utilityRoot: string;
+  readonly urlRetriever?: UtilityDirectMediaOutputRetriever;
   readonly workspaceFactory?: UtilityDirectMediaResultMaterializerOptions["workspaceFactory"];
 }> {
   const record = snapshotExactDataRecord(value, [
@@ -207,14 +272,16 @@ function snapshotMaterializerOptions(
     "resolveRuntime",
     "supervisorFactory",
     "utilityRoot",
+    "urlRetriever",
     "workspaceFactory",
-  ], ["supervisorFactory", "workspaceFactory"]);
+  ], ["supervisorFactory", "urlRetriever", "workspaceFactory"]);
   const ids = snapshotExactDataRecord(record.ids, ["nextArtifactId", "nextCorrelationId"]);
   if (
     !isObject(record.artifactStore) ||
     isProxy(record.artifactStore) ||
     typeof record.resolveRuntime !== "function" ||
     (record.supervisorFactory !== undefined && typeof record.supervisorFactory !== "function") ||
+    (record.urlRetriever !== undefined && (!isObject(record.urlRetriever) || isProxy(record.urlRetriever))) ||
     (record.workspaceFactory !== undefined && typeof record.workspaceFactory !== "function") ||
     typeof record.utilityRoot !== "string" ||
     typeof ids.nextArtifactId !== "function" ||
@@ -223,6 +290,9 @@ function snapshotMaterializerOptions(
     throw new TypeError("Direct media result materializer dependencies are invalid");
   }
   const put = snapshotMethod(record.artifactStore, "put");
+  const retrieveUrl = record.urlRetriever === undefined
+    ? undefined
+    : snapshotMethod(record.urlRetriever, "retrieve");
   if (put === undefined) {
     throw new TypeError("Direct media result materializer dependencies are invalid");
   }
@@ -232,10 +302,87 @@ function snapshotMaterializerOptions(
     nextArtifactId: ids.nextArtifactId as () => string,
     nextCorrelationId: ids.nextCorrelationId as () => string,
     resolveRuntime: record.resolveRuntime as () => Promise<VerifiedFfmpegRuntime>,
+    ...(retrieveUrl === undefined
+      ? {}
+      : {
+          retrieveUrl: retrieveUrl as UtilityDirectMediaOutputRetriever["retrieve"],
+          urlRetriever: record.urlRetriever as UtilityDirectMediaOutputRetriever,
+        }),
     supervisorFactory: record.supervisorFactory as UtilityDirectMediaResultMaterializerOptions["supervisorFactory"],
     utilityRoot: record.utilityRoot,
     workspaceFactory: record.workspaceFactory as UtilityDirectMediaResultMaterializerOptions["workspaceFactory"],
   });
+}
+
+function verifyOutputRetrieval(
+  value: unknown,
+  expectedKind: "image" | "video",
+): { readonly bytes: Uint8Array; readonly mimeType: string } {
+  try {
+    const record = snapshotExactDataRecord(value, ["bytes", "mime_type"]);
+    const mimeType = strictMimeEssence(record.mime_type);
+    const maxBytes = expectedKind === "image"
+      ? MAX_DIRECT_MEDIA_IMAGE_BYTES
+      : MAX_DIRECT_MEDIA_VIDEO_BYTES;
+    if (
+      !isOwnedUint8Array(record.bytes) ||
+      record.bytes.byteLength <= 0 ||
+      record.bytes.byteLength > maxBytes ||
+      mimeType === undefined ||
+      !mimeMatchesKind(mimeType, expectedKind)
+    ) {
+      throw new TypeError("Invalid direct media output retrieval");
+    }
+    return Object.freeze({ bytes: record.bytes, mimeType });
+  } catch (error) {
+    zeroLateOutputRetrieval(value);
+    throw error;
+  }
+}
+
+function awaitUrlRetrieval(
+  promise: Promise<UtilityDirectMediaOutputRetrieval>,
+  signal: AbortSignal,
+): Promise<UtilityDirectMediaOutputRetrieval> {
+  assertLiveSignal(signal);
+  return new Promise((resolve, reject) => {
+    let settled = false;
+    const onAbort = () => {
+      if (settled) return;
+      settled = true;
+      reject(abortReason(signal));
+    };
+    signal.addEventListener("abort", onAbort, { once: true });
+    void Promise.resolve(promise).then(
+      (value) => {
+        signal.removeEventListener("abort", onAbort);
+        if (settled) {
+          zeroLateOutputRetrieval(value);
+          return;
+        }
+        settled = true;
+        resolve(value);
+      },
+      () => {
+        signal.removeEventListener("abort", onAbort);
+        if (settled) return;
+        settled = true;
+        reject(invalidMaterialization());
+      },
+    );
+  });
+}
+
+function zeroLateOutputRetrieval(value: unknown): void {
+  try {
+    if (!isObject(value) || isProxy(value)) return;
+    const descriptor = Object.getOwnPropertyDescriptor(value, "bytes");
+    if (descriptor !== undefined && "value" in descriptor && isOwnedUint8Array(descriptor.value)) {
+      zeroOwnedBytes(descriptor.value);
+    }
+  } catch {
+    // A late untrusted result cannot replace the cancellation outcome.
+  }
 }
 
 function snapshotMaterializationRequest(value: unknown): DirectMediaMaterializationRequest {

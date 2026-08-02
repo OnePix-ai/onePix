@@ -19,7 +19,9 @@ import {
   MediaProcessSupervisor,
   NodeDownloadHttpPort,
   VerifiedDownloadAdapter,
+  type DownloadDnsResolver,
   type DownloadImageDecodeContext,
+  type DownloadHttpPort,
   type ProviderOutputMaterializationRequest,
   type VerifiedFfmpegRuntime,
 } from "@onepix/media/node";
@@ -39,7 +41,15 @@ import type {
 } from "@onepix/provider-adapters";
 import { comfyUiOutputFileSchema } from "@onepix/provider-adapters";
 import type { ComfyUiViewResponse } from "@onepix/provider-adapters/node";
-import { RunningHubOutputDownloadPolicy } from "@onepix/resources";
+import {
+  DirectMediaOutputDownloadPolicy,
+  RunningHubOutputDownloadPolicy,
+  type DirectMediaOutputPolicyInput,
+} from "@onepix/resources";
+
+import type {
+  UtilityDirectMediaOutputRetriever,
+} from "./direct-media-resources.js";
 
 const MAX_WORKFLOW_RESOURCE_BYTES = 64 * 1024 * 1024;
 
@@ -95,6 +105,119 @@ export interface VerifiedProviderOutputDownloaderFactoryOptions {
   readonly timeoutMs?: number;
   readonly utilityRoot: string;
 }
+
+export interface VerifiedDirectMediaOutputRetrieverOptions {
+  readonly http?: DownloadHttpPort;
+  readonly outputPolicy: DirectMediaOutputPolicyInput;
+  readonly resolver?: DownloadDnsResolver;
+  readonly timeoutMs?: number;
+  readonly utilityRoot: string;
+}
+
+export function createVerifiedDirectMediaOutputRetriever(
+  options: VerifiedDirectMediaOutputRetrieverOptions,
+): UtilityDirectMediaOutputRetriever {
+  const policy = new DirectMediaOutputDownloadPolicy(options.outputPolicy);
+  const http = options.http ?? new NodeDownloadHttpPort();
+  const resolver = options.resolver ?? {
+    async resolve(hostname: string, lookupSignal: AbortSignal) {
+      if (lookupSignal.aborted) throw abortReason(lookupSignal);
+      const answers = await resolveHostname(hostname, { all: true, verbatim: true });
+      if (lookupSignal.aborted) throw abortReason(lookupSignal);
+      return Object.freeze(answers.map(({ address }) => address));
+    },
+  };
+  const requestHttp = http.request;
+  const resolveDownloadHost = resolver.resolve;
+  const timeoutMs = options.timeoutMs ?? 120_000;
+  if (
+    typeof options.utilityRoot !== "string" ||
+    !Number.isSafeInteger(timeoutMs) ||
+    timeoutMs <= 0 ||
+    timeoutMs > 120_000 ||
+    typeof requestHttp !== "function" ||
+    typeof resolveDownloadHost !== "function"
+  ) {
+    throw new TypeError("Direct media output retriever options are invalid");
+  }
+  const retriever: UtilityDirectMediaOutputRetriever = {
+    async retrieve(request, context) {
+      const taskId = generationTaskIdSchema.parse(context.task_id);
+      const correlationId = correlationIdSchema.parse(context.correlation_id);
+      if (
+        !(context.signal instanceof AbortSignal) ||
+        (request.expected_kind !== "image" && request.expected_kind !== "video") ||
+        typeof request.source !== "string"
+      ) {
+        throw new TypeError("Direct media output retrieval is invalid");
+      }
+      const adapter = new VerifiedDownloadAdapter({
+        artifactStore: unusedDirectMediaArtifactStore,
+        context: {
+          correlationId,
+          signal: context.signal,
+          taskId,
+          timeoutMs,
+        },
+        grantResolver: {
+          async resolve() {
+            throw new TypeError("Direct media output retrieval has no ResourceRef grant");
+          },
+        },
+        http: {
+          request(input) {
+            return Reflect.apply(requestHttp, http, [input]);
+          },
+        },
+        imageDecoder: {
+          async decodeComplete() {
+            throw new TypeError("Direct media output retrieval does not decode paths");
+          },
+        },
+        policy,
+        probeAdapter: {
+          async probe() {
+            throw new TypeError("Direct media output retrieval does not probe paths");
+          },
+        },
+        resolver: {
+          async resolve(hostname, lookupSignal) {
+            return Reflect.apply(resolveDownloadHost, resolver, [hostname, lookupSignal]);
+          },
+        },
+        timer: {
+          start(delayMs, expire) {
+            const handle = setTimeout(expire, delayMs);
+            handle.unref();
+            return Object.freeze({ dispose: () => clearTimeout(handle) });
+          },
+        },
+        utilityRoot: options.utilityRoot,
+      });
+      const retrieved = await adapter.retrieveOutput({
+        mediaKind: request.expected_kind,
+        source: request.source,
+      });
+      return Object.freeze({
+        bytes: retrieved.bytes,
+        mime_type: retrieved.mimeType,
+      });
+    },
+  };
+  return Object.freeze(retriever);
+}
+
+const unusedDirectMediaArtifactStore: ArtifactStore = Object.freeze({
+  async get() {
+    throw new TypeError("Direct media output retrieval cannot read artifacts");
+  },
+  async list() {
+    throw new TypeError("Direct media output retrieval cannot list artifacts");
+  },
+  async put() {
+    throw new TypeError("Direct media output retrieval cannot publish artifacts");
+  },
+});
 
 export function createVerifiedProviderOutputDownloaderFactory(
   options: VerifiedProviderOutputDownloaderFactoryOptions,

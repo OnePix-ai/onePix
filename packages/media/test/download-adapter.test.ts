@@ -2,6 +2,7 @@ import { createHash } from "node:crypto";
 import { createServer, type Server } from "node:http";
 import {
   access,
+  appendFile,
   chmod,
   mkdtemp,
   readFile,
@@ -390,6 +391,104 @@ describe("VerifiedDownloadAdapter policy and transport", () => {
         task_id: taskId,
       }),
     ]);
+  });
+
+  it("keeps legacy provider-output MIME support narrow before transport", async () => {
+    const setup = await fixture();
+
+    await expectDiagnostic(setup.adapter.materializeOutput({
+      expectedMime: "image/gif",
+      mediaKind: "image",
+      output: job().output,
+      source: "https://media.example.test/provider-output.gif",
+    }), "MEDIA_INPUT_INVALID");
+
+    expect(setup.requests).toEqual([]);
+    expect(setup.artifacts.puts).toEqual([]);
+  });
+
+  it("retrieves bounded provider output bytes without publishing an artifact", async () => {
+    const setup = await fixture();
+
+    const retrieved = await setup.adapter.retrieveOutput({
+      mediaKind: "image",
+      source: "https://media.example.test/provider-output.png?signature=private",
+    });
+
+    expect(retrieved).toMatchObject({ mimeType: "image/png" });
+    expect(Buffer.from(retrieved.bytes)).toEqual(png);
+    expect(Object.isFrozen(retrieved)).toBe(true);
+    expect(setup.requests).toHaveLength(1);
+    expect(setup.requests[0]).toMatchObject({
+      automaticRedirects: false,
+      requestTarget: "/provider-output.png?signature=private",
+    });
+    expect(setup.artifacts.puts).toEqual([]);
+    expect(await readdir(setup.root)).toEqual([]);
+  });
+
+  it("rejects a retrieved MIME from another media kind before returning bytes", async () => {
+    const setup = await fixture({
+      http: {
+        async request() {
+          return response([png], {
+            rawHeaders: [
+              ["content-length", String(png.byteLength)],
+              ["content-type", "video/mp4"],
+            ],
+          });
+        },
+      },
+    });
+
+    await expectDiagnostic(setup.adapter.retrieveOutput({
+      mediaKind: "image",
+      source: "https://media.example.test/provider-output.png?signature=private",
+    }), "MEDIA_INPUT_INVALID", ["signature=private"]);
+    expect(setup.artifacts.puts).toEqual([]);
+    expect(await readdir(setup.root)).toEqual([]);
+  });
+
+  it("rejects same-inode growth after a bounded provider output response", async () => {
+    let candidatePath: string | undefined;
+    const setup = await fixture({
+      http: {
+        async request() {
+          return response([], {
+            body: {
+              async *[Symbol.asyncIterator]() {
+                yield png;
+                if (candidatePath === undefined) throw new Error("Expected candidate path");
+                await appendFile(candidatePath, Uint8Array.of(0));
+              },
+            },
+            rawHeaders: [
+              ["content-type", "image/png"],
+            ],
+          });
+        },
+      },
+      workspaceFactory: async (root, ownedTaskId) => {
+        const workspace = await TaskMediaWorkspace.create(root, ownedTaskId);
+        const createCandidate = workspace.createCandidate.bind(workspace);
+        Object.defineProperty(workspace, "createCandidate", {
+          configurable: true,
+          value: async (extension: string) => {
+            const candidate = await createCandidate(extension);
+            candidatePath = candidate.path;
+            return candidate;
+          },
+        });
+        return workspace;
+      },
+    });
+
+    await expectDiagnostic(setup.adapter.retrieveOutput({
+      mediaKind: "image",
+      source: "https://media.example.test/provider-output.png",
+    }), "MEDIA_INPUT_INVALID");
+    expect(setup.artifacts.puts).toEqual([]);
+    expect(await readdir(setup.root)).toEqual([]);
   });
 
   it("rejects provider output publication for another task before transport", async () => {

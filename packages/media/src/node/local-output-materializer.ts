@@ -29,8 +29,8 @@ import {
   type MediaWorkspace,
 } from "./workspace.js";
 
-const maxImageBytes = 20 * 1024 * 1024;
-const maxVideoBytes = 128 * 1024 * 1024;
+export const MAX_DIRECT_MEDIA_IMAGE_BYTES = 20 * 1024 * 1024;
+export const MAX_DIRECT_MEDIA_VIDEO_BYTES = 128 * 1024 * 1024;
 const decodeTimeoutMs = 15_000;
 const processLogBytes = 256 * 1024;
 const workspaceCleanupAttempts = 2;
@@ -67,6 +67,7 @@ export interface VerifiedLocalMediaOutputContext {
 
 export interface VerifiedLocalMediaOutputRequest {
   readonly bytes: Uint8Array;
+  readonly expectedMime?: string;
   readonly output: IntendedArtifact;
 }
 
@@ -81,6 +82,7 @@ interface Dependencies {
 
 interface OwnedRequest {
   readonly bytes: Uint8Array;
+  readonly expectedMime: string | null;
   readonly output: IntendedArtifact;
 }
 
@@ -142,8 +144,13 @@ export class VerifiedLocalMediaOutputMaterializer {
     try {
       assertLive(ownedContext.signal);
       const identified = identifyMedia(request.bytes);
-      if (identified.kind !== request.output.kind) throw new TypeError("kind mismatch");
-      const maxBytes = identified.kind === "image" ? maxImageBytes : maxVideoBytes;
+      if (
+        identified.kind !== request.output.kind ||
+        (request.expectedMime !== null && identified.mimeType !== request.expectedMime)
+      ) throw new TypeError("media mismatch");
+      const maxBytes = identified.kind === "image"
+        ? MAX_DIRECT_MEDIA_IMAGE_BYTES
+        : MAX_DIRECT_MEDIA_VIDEO_BYTES;
       const path = relativeArtifactPathSchema.parse(
         `media/${request.output.id}.${identified.extension}`,
       );
@@ -277,8 +284,11 @@ function snapshotDependencies(value: unknown): Dependencies {
 }
 
 function snapshotRequest(value: unknown): OwnedRequest {
-  const record = exactDataRecord(value, ["bytes", "output"]);
+  const record = exactDataRecord(value, ["bytes", "expectedMime", "output"], ["expectedMime"]);
   const output = intendedArtifactSchema.parse(snapshotArtifact(record.output));
+  const expectedMime = record.expectedMime === undefined
+    ? null
+    : snapshotExpectedMime(record.expectedMime, output.kind);
   if (
     !ownedBytes(record.bytes) ||
     typedArrayBuffer === undefined ||
@@ -286,7 +296,9 @@ function snapshotRequest(value: unknown): OwnedRequest {
   ) throw new TypeError("request bytes");
   const buffer = Reflect.apply(typedArrayBuffer, record.bytes, []) as ArrayBufferLike;
   const byteLength = Reflect.apply(typedArrayByteLength, record.bytes, []) as unknown;
-  const maxBytes = output.kind === "image" ? maxImageBytes : maxVideoBytes;
+  const maxBytes = output.kind === "image"
+    ? MAX_DIRECT_MEDIA_IMAGE_BYTES
+    : MAX_DIRECT_MEDIA_VIDEO_BYTES;
   if (
     buffer instanceof SharedArrayBuffer ||
     !Number.isSafeInteger(byteLength) ||
@@ -298,7 +310,19 @@ function snapshotRequest(value: unknown): OwnedRequest {
     zero(bytes);
     throw new TypeError("request bytes");
   }
-  return Object.freeze({ bytes, output });
+  return Object.freeze({ bytes, expectedMime, output });
+}
+
+function snapshotExpectedMime(value: unknown, kind: IntendedArtifact["kind"]): string {
+  const imageMimes = new Set(["image/gif", "image/jpeg", "image/png", "image/webp"]);
+  const videoMimes = new Set(["video/mp4", "video/webm"]);
+  if (
+    typeof value !== "string" ||
+    !(kind === "image" ? imageMimes : videoMimes).has(value)
+  ) {
+    throw new TypeError("expected MIME");
+  }
+  return value;
 }
 
 function snapshotArtifact(value: unknown): Readonly<Record<string, unknown>> {
@@ -334,7 +358,11 @@ function identifyMedia(bytes: Uint8Array): IdentifiedMedia {
       height <= 0 ||
       exceedsCanvasPixelLimit(width, height)
     ) throw new TypeError("PNG header");
-    const decoded = inspectPng(bytes, { height, maxBytes: maxImageBytes, width });
+    const decoded = inspectPng(bytes, {
+      height,
+      maxBytes: MAX_DIRECT_MEDIA_IMAGE_BYTES,
+      width,
+    });
     return Object.freeze({
       extension: "png",
       height: decoded.height,

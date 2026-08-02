@@ -98,12 +98,16 @@ export {
   type DownloadProbePort,
   type DownloadRequest,
   type ProviderOutputMaterializationRequest,
+  type ProviderOutputRetrievalRequest,
+  type RetrievedProviderOutput,
   type DownloadTimer,
   type DownloadTimerHandle,
   type ReviewedDownloadTarget,
   type VerifiedDownloadAdapterOptions,
 } from "./download-adapter.js";
 export {
+  MAX_DIRECT_MEDIA_IMAGE_BYTES,
+  MAX_DIRECT_MEDIA_VIDEO_BYTES,
   MAX_DIRECT_MEDIA_VIDEO_DURATION_SECONDS,
   VerifiedLocalMediaOutputMaterializer,
   type VerifiedLocalMediaOutput,

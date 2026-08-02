@@ -10,7 +10,6 @@ import {
   constants,
   lstat,
   open,
-  readFile,
   realpath,
   type FileHandle,
 } from "node:fs/promises";
@@ -32,6 +31,10 @@ import type {
 import type { IntendedArtifact, MediaJob } from "../contracts/media-job.js";
 import type { NormalizedProbe } from "../contracts/probe.js";
 import type { ProbeContext } from "./probe-adapter.js";
+import {
+  MAX_DIRECT_MEDIA_IMAGE_BYTES,
+  MAX_DIRECT_MEDIA_VIDEO_BYTES,
+} from "./local-output-materializer.js";
 import {
   isTaskMediaCandidate,
   isTaskMediaWorkspace,
@@ -330,6 +333,22 @@ export interface ProviderOutputMaterializationRequest {
   readonly source: string;
 }
 
+export interface ProviderOutputRetrievalRequest {
+  readonly mediaKind: "image" | "video";
+  readonly source: string;
+}
+
+export interface RetrievedProviderOutput {
+  readonly bytes: Uint8Array;
+  readonly mimeType:
+    | "image/gif"
+    | "image/jpeg"
+    | "image/png"
+    | "image/webp"
+    | "video/mp4"
+    | "video/webm";
+}
+
 export class DownloadRequestError extends Error {
   readonly kind: DownloadRequestFailureKind;
 
@@ -359,7 +378,7 @@ interface OwnedDownloadGrant extends DownloadGrant {
 
 interface OwnedRetrievalGrant {
   readonly expectedDigest?: string;
-  readonly expectedMime: string;
+  readonly expectedMime: string | null;
   readonly maxBytes: number;
   readonly mediaKind: DownloadMediaKind;
   readonly requestHeaders: Readonly<Record<string, string>>;
@@ -554,6 +573,127 @@ export class VerifiedDownloadAdapter {
       throw normalizeDownloadError(error, context.correlationId, scope);
     } finally {
       scope.dispose();
+    }
+  }
+
+  async retrieveOutput(
+    untrusted: ProviderOutputRetrievalRequest,
+  ): Promise<RetrievedProviderOutput> {
+    const context = this.#context;
+    const scope = new DownloadOperationScope(context.signal);
+    try {
+      scope.startTimer(
+        this.#timer,
+        context.timeoutMs,
+        context.correlationId,
+      );
+      try {
+        await awaitInterruptible(
+          loadDownloadLimits(),
+          scope,
+          context.correlationId,
+        );
+      } catch (error) {
+        if (error instanceof DownloadExecutionError) throw error;
+        throw inputError(context.correlationId);
+      }
+      if (
+        untrusted === null ||
+        typeof untrusted !== "object" ||
+        Array.isArray(untrusted) ||
+        !onlyKeys(untrusted, ["mediaKind", "source"])
+      ) {
+        throw inputError(context.correlationId);
+      }
+      let mediaKind: unknown;
+      let source: unknown;
+      try {
+        ({ mediaKind, source } = untrusted as unknown as Record<string, unknown>);
+      } catch {
+        throw inputError(context.correlationId);
+      }
+      if (
+        (mediaKind !== "image" && mediaKind !== "video") ||
+        typeof source !== "string"
+      ) {
+        throw inputError(context.correlationId);
+      }
+      const grant: OwnedRetrievalGrant = Object.freeze({
+        expectedMime: null,
+        maxBytes: mediaKind === "image"
+          ? MAX_DIRECT_MEDIA_IMAGE_BYTES
+          : MAX_DIRECT_MEDIA_VIDEO_BYTES,
+        mediaKind,
+        requestHeaders: Object.freeze({}),
+        source,
+        timeoutMs: context.timeoutMs,
+      });
+      scope.throwIfInterrupted(context.correlationId);
+      return await this.#retrieveOwnedOutput(grant, scope);
+    } catch (error) {
+      throw normalizeDownloadError(error, context.correlationId, scope);
+    } finally {
+      scope.dispose();
+    }
+  }
+
+  async #retrieveOwnedOutput(
+    grant: OwnedRetrievalGrant,
+    scope: DownloadOperationScope,
+  ): Promise<RetrievedProviderOutput> {
+    const context = this.#context;
+    let candidate: DownloadedCandidate | undefined;
+    let workspace: MediaWorkspace | undefined;
+    try {
+      let canonical;
+      try {
+        canonical = this.#policy.canonicalize(grant.source);
+      } catch {
+        throw policyError(context.correlationId);
+      }
+      const initialAddresses = await this.#resolveAddresses(
+        canonical.hostname,
+        scope,
+        context.correlationId,
+      );
+      let target: ReviewedDownloadTarget;
+      try {
+        target = this.#policy.reviewCanonical(canonical, initialAddresses);
+      } catch {
+        throw policyError(context.correlationId);
+      }
+      const initialTarget = target;
+      workspace = await awaitInterruptible(
+        this.#workspaceFactory(this.#utilityRoot, context.taskId),
+        scope,
+        context.correlationId,
+        async (lateWorkspace) => {
+          await lateWorkspace.cleanup().catch(() => undefined);
+        },
+      );
+      await validateWorkspace(workspace, this.#utilityRoot);
+      scope.throwIfInterrupted(context.correlationId);
+      candidate = await this.#retrieve(
+        target,
+        initialTarget,
+        grant,
+        workspace,
+        scope,
+        context.correlationId,
+      );
+      scope.throwIfInterrupted(context.correlationId);
+      await workspace.cleanup();
+      workspace = undefined;
+      const bytes = new Uint8Array(candidate.bytes);
+      candidate.bytes.fill(0);
+      return Object.freeze({
+        bytes,
+        mimeType: candidate.mime as RetrievedProviderOutput["mimeType"],
+      });
+    } catch (error) {
+      if (candidate !== undefined) candidate.bytes.fill(0);
+      await workspace?.cleanup().catch(() => undefined);
+      throw error;
     }
   }
 
@@ -1496,11 +1636,16 @@ async function consumeResponse(
     if (grant.expectedDigest !== undefined && digest !== grant.expectedDigest) {
       throw integrityError(correlationId);
     }
-    const persisted = await readFile(candidate.path);
+    const persisted = await readCandidateExactly(
+      candidate.path,
+      observed,
+      grant.maxBytes,
+    );
     if (
       persisted.byteLength !== observed ||
       sha256(persisted) !== digest
     ) {
+      persisted.fill(0);
       throw integrityError(correlationId);
     }
     return Object.freeze({
@@ -1564,7 +1709,12 @@ function parseResponseHeaders(
     }
   }
   const mime = parseMimeEssence(contentTypes[0]!);
-  if (mime === undefined || mime !== grant.expectedMime) {
+  if (
+    mime === undefined ||
+    (grant.expectedMime === null
+      ? directOutputKindForMime(mime) !== grant.mediaKind
+      : mime !== grant.expectedMime)
+  ) {
     throw inputError(correlationId);
   }
   return Object.freeze({
@@ -1693,7 +1843,11 @@ async function verifyCandidateUnchanged(
     if (!metadata.isFile() || metadata.nlink !== 1) {
       throw new TypeError("Invalid media candidate");
     }
-    const bytes = await handle.readFile();
+    const bytes = await readHandleExactly(
+      handle,
+      candidate.bytes.byteLength,
+      candidate.bytes.byteLength,
+    );
     scope.throwIfInterrupted(correlationId);
     if (
       bytes.byteLength !== candidate.bytes.byteLength ||
@@ -1725,6 +1879,68 @@ async function writeAll(handle: FileHandle, bytes: Uint8Array): Promise<void> {
       throw new Error("Candidate write failed");
     }
     offset += result.bytesWritten;
+  }
+}
+
+async function readCandidateExactly(
+  path: string,
+  expectedSize: number,
+  maxBytes: number,
+): Promise<Buffer> {
+  const noFollow =
+    typeof constants.O_NOFOLLOW === "number" ? constants.O_NOFOLLOW : 0;
+  let handle: FileHandle | undefined;
+  try {
+    handle = await open(path, constants.O_RDONLY | noFollow);
+    const metadata = await handle.stat();
+    if (
+      !metadata.isFile() ||
+      metadata.nlink !== 1 ||
+      metadata.size !== expectedSize
+    ) {
+      throw new TypeError("Invalid media candidate");
+    }
+    return await readHandleExactly(handle, expectedSize, maxBytes);
+  } finally {
+    await handle?.close().catch(() => undefined);
+  }
+}
+
+async function readHandleExactly(
+  handle: FileHandle,
+  expectedSize: number,
+  maxBytes: number,
+): Promise<Buffer> {
+  if (
+    !Number.isSafeInteger(expectedSize) ||
+    expectedSize <= 0 ||
+    !Number.isSafeInteger(maxBytes) ||
+    maxBytes <= 0 ||
+    expectedSize > maxBytes
+  ) {
+    throw new TypeError("Invalid media candidate");
+  }
+  const storage = Buffer.alloc(expectedSize + 1);
+  let offset = 0;
+  try {
+    while (offset < storage.byteLength) {
+      const remaining = storage.byteLength - offset;
+      const result = await handle.read(storage, offset, remaining, offset);
+      if (
+        !Number.isSafeInteger(result.bytesRead) ||
+        result.bytesRead < 0 ||
+        result.bytesRead > remaining
+      ) {
+        throw new TypeError("Invalid media candidate");
+      }
+      if (result.bytesRead === 0) break;
+      offset += result.bytesRead;
+    }
+    if (offset !== expectedSize) throw new TypeError("Invalid media candidate");
+    return storage.subarray(0, expectedSize);
+  } catch (error) {
+    storage.fill(0);
+    throw error;
   }
 }
 
@@ -2171,10 +2387,29 @@ function mediaKindForMime(mime: string): DownloadMediaKind | undefined {
   }
 }
 
+function directOutputKindForMime(
+  mime: string,
+): "image" | "video" | undefined {
+  switch (mime) {
+    case "image/gif":
+    case "image/jpeg":
+    case "image/png":
+    case "image/webp":
+      return "image";
+    case "video/mp4":
+    case "video/webm":
+      return "video";
+    default:
+      return undefined;
+  }
+}
+
 function extensionForMime(mime: string): string {
   switch (mime) {
     case "audio/mpeg":
       return "mp3";
+    case "image/gif":
+      return "gif";
     case "image/jpeg":
       return "jpg";
     case "image/png":
@@ -2183,6 +2418,8 @@ function extensionForMime(mime: string): string {
       return "webp";
     case "video/mp4":
       return "mp4";
+    case "video/webm":
+      return "webm";
     default:
       throw new TypeError("Unsupported media MIME");
   }

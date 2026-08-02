@@ -11,6 +11,7 @@ import {
 } from "@onepix/provider-adapters/node/utility-media-http-boundary";
 import { generationResourceRefSchema } from "@onepix/model-ports";
 import type {
+  DownloadHttpPort,
   MediaProcessResult,
   MediaProcessRunner,
   MediaWorkspace,
@@ -21,8 +22,12 @@ import { TaskMediaWorkspace } from "@onepix/media/node";
 import {
   createUtilityDirectMediaResourceResolver,
   createUtilityDirectMediaResultMaterializer,
+  type UtilityDirectMediaOutputRetriever,
   type UtilityDirectMediaTaskResourceStore,
 } from "../src/utility/provider/direct-media-resources.js";
+import {
+  createVerifiedDirectMediaOutputRetriever,
+} from "../src/utility/provider/workflow-resources.js";
 
 const taskId = "task_01j00000000000000000000000";
 const otherTaskId = "task_01j00000000000000000000001";
@@ -35,6 +40,7 @@ async function directMediaMaterializerFor(options: {
   readonly probe?: () => unknown;
   readonly resolveRuntime?: () => Promise<VerifiedFfmpegRuntime>;
   readonly run?: (request: { readonly executable: string }) => Promise<MediaProcessResult>;
+  readonly urlRetriever?: UtilityDirectMediaOutputRetriever;
   readonly workspaceFactory?: (utilityRoot: string, taskId: string) => Promise<MediaWorkspace>;
 } = {}) {
   const utilityRoot = await mkdtemp(join(tmpdir(), "onepix-direct-media-"));
@@ -64,10 +70,10 @@ async function directMediaMaterializerFor(options: {
         nextCorrelationId: () => "correlation_01j00000000000000000000000",
       },
       resolveRuntime: options.resolveRuntime ?? (async () => ({} as VerifiedFfmpegRuntime)),
-    supervisorFactory: (): MediaProcessRunner => ({
-      run: vi.fn(async (request: Parameters<MediaProcessRunner["run"]>[0]): Promise<MediaProcessResult> => {
-        executions.push(request.executable);
-        if (options.run !== undefined) return options.run(request);
+      supervisorFactory: (): MediaProcessRunner => ({
+        run: vi.fn(async (request: Parameters<MediaProcessRunner["run"]>[0]): Promise<MediaProcessResult> => {
+          executions.push(request.executable);
+          if (options.run !== undefined) return options.run(request);
           if (request.executable === "ffmpeg") {
             return { exitCode: 0, ok: true, stderr: "", stdout: "" };
           }
@@ -91,6 +97,7 @@ async function directMediaMaterializerFor(options: {
         }),
       }),
       utilityRoot,
+      ...(options.urlRetriever === undefined ? {} : { urlRetriever: options.urlRetriever }),
       workspaceFactory: options.workspaceFactory ?? ((root, ownedTaskId) =>
         TaskMediaWorkspace.create(root, ownedTaskId)),
     }),
@@ -519,6 +526,78 @@ describe("direct media task resources", () => {
 });
 
 describe("direct media result materialization", () => {
+  it("binds URL retrieval to the exact direct-media output policy", async () => {
+    const utilityRoot = await mkdtemp(join(tmpdir(), "onepix-direct-output-retriever-"));
+    const requests: Parameters<DownloadHttpPort["request"]>[0][] = [];
+    const request = vi.fn<DownloadHttpPort["request"]>(async (input) => {
+      requests.push(input);
+      return Object.freeze({
+        body: Object.freeze({
+          async *[Symbol.asyncIterator]() {
+            yield new Uint8Array(Buffer.from(tinyPngBase64, "base64"));
+          },
+        }),
+        cancel: vi.fn(),
+        connectedAddress: "93.184.216.34",
+        connectedFamily: "IPv4" as const,
+        rawHeaders: Object.freeze([
+          Object.freeze(["content-type", "image/png"] as const),
+        ]),
+        status: 200,
+      });
+    });
+    const retriever = createVerifiedDirectMediaOutputRetriever({
+      http: { request },
+      outputPolicy: {
+        endpoint_origin: "https://media.example.test",
+        policy_id: "same-origin",
+        result_origins: [],
+      },
+      resolver: {
+        async resolve() {
+          return Object.freeze(["93.184.216.34"]);
+        },
+      },
+      utilityRoot,
+    });
+
+    try {
+      const retrieved = await retriever.retrieve({
+        expected_kind: "image",
+        source: "https://media.example.test/result.png?signature=private",
+      }, {
+        correlation_id: "correlation_01j00000000000000000000000",
+        signal: new AbortController().signal,
+        task_id: taskId,
+      });
+
+      expect(Buffer.from(retrieved.bytes).toString("base64")).toBe(tinyPngBase64);
+      expect(retrieved.mime_type).toBe("image/png");
+      expect(requests).toHaveLength(1);
+      expect(requests[0]).toMatchObject({
+        addresses: ["93.184.216.34"],
+        automaticRedirects: false,
+        hostname: "media.example.test",
+        requestTarget: "/result.png?signature=private",
+      });
+
+      await expect(retriever.retrieve({
+        expected_kind: "image",
+        source: "https://evil.example.test/result.png?signature=secret",
+      }, {
+        correlation_id: "correlation_01j00000000000000000000000",
+        signal: new AbortController().signal,
+        task_id: taskId,
+      })).rejects.toMatchObject({
+        diagnostic: { code: "DOWNLOAD_POLICY_DENIED" },
+      });
+      expect(request).toHaveBeenCalledTimes(1);
+      retrieved.bytes.fill(0);
+    } finally {
+      await rm(utilityRoot, { force: true, recursive: true });
+    }
+  });
+
   it("materializes strict Base64 PNG output with trusted dimensions", async () => {
     const fixture = await directMediaMaterializerFor();
     try {
@@ -573,8 +652,79 @@ describe("direct media result materialization", () => {
     }
   });
 
+  it("materializes a URL output only after bounded retrieval and local byte verification", async () => {
+    const retrieve = vi.fn<UtilityDirectMediaOutputRetriever["retrieve"]>(async (request, context) => {
+      expect(request).toEqual({
+        expected_kind: "image",
+        source: "https://media.example.test/signed.png?token=private",
+      });
+      expect(context).toMatchObject({ task_id: taskId });
+      expect(context.correlation_id).toMatch(/^correlation_/u);
+      expect(context.signal).toBeInstanceOf(AbortSignal);
+      return Object.freeze({
+        bytes: new Uint8Array(Buffer.from(tinyPngBase64, "base64")),
+        mime_type: "image/png" as const,
+      });
+    });
+    const fixture = await directMediaMaterializerFor({
+      urlRetriever: Object.freeze({ retrieve }),
+    });
+    try {
+      const result = await fixture.materializer.materialize({
+        expected_kind: "image",
+        source: {
+          kind: "url",
+          url: "https://media.example.test/signed.png?token=private",
+        },
+        task_id: taskId,
+      }, new AbortController().signal);
+
+      expect(result).toMatchObject({
+        height: 1,
+        kind: "image",
+        mime_type: "image/png",
+        task_id: taskId,
+        width: 1,
+      });
+      expect(retrieve).toHaveBeenCalledTimes(1);
+      expect(fixture.executions).toEqual(["ffmpeg"]);
+      expect(fixture.puts).toHaveLength(1);
+    } finally {
+      await fixture.cleanup();
+    }
+  });
+
+  it("rejects URL response MIME disagreement before probing or publication", async () => {
+    const sourceBytes = new Uint8Array(Buffer.from(tinyPngBase64, "base64"));
+    const fixture = await directMediaMaterializerFor({
+      urlRetriever: Object.freeze({
+        async retrieve() {
+          return Object.freeze({ bytes: sourceBytes, mime_type: "image/jpeg" as const });
+        },
+      }),
+    });
+    try {
+      const error = await fixture.materializer.materialize({
+        expected_kind: "image",
+        source: {
+          kind: "url",
+          url: "https://media.example.test/result.png?signature=private",
+        },
+        task_id: taskId,
+      }, new AbortController().signal).catch((reason: unknown) => reason);
+
+      expect(String(error)).toBe("TypeError: Direct media result materialization is invalid");
+      expect(String(error)).not.toContain("signature=private");
+      expect(fixture.executions).toEqual([]);
+      expect(fixture.puts).toEqual([]);
+      expect([...sourceBytes]).toEqual(new Array(sourceBytes.byteLength).fill(0));
+    } finally {
+      await fixture.cleanup();
+    }
+  });
+
   it.each([
-    ["a URL source", { kind: "url", url: "https://media.example.test/signed?token=secret" }],
+    ["a URL source without a retriever", { kind: "url", url: "https://media.example.test/signed?token=secret" }],
     ["a data URL", { data: `data:image/png;base64,${tinyPngBase64}`, kind: "base64" }],
     ["whitespace", { data: `${tinyPngBase64}\n`, kind: "base64" }],
     ["alternate Base64 pad bits", { data: "AR==", kind: "base64" }],
