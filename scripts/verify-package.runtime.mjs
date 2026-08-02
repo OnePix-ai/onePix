@@ -44,6 +44,8 @@ import { assertNoM5BWorkflowPackageMaterial } from "./m5b/package-material.mjs";
 import { M5B_PROVIDER_SOURCE_PATHS } from "./m5b/provider-source-paths.mjs";
 import { assertNoM5CPackageMaterial } from "./m5c/package-material.mjs";
 import { M5C_PROVIDER_SOURCE_PATHS } from "./m5c/provider-source-paths.mjs";
+import { assertNoM5DPackageMaterial } from "./m5d/package-material.mjs";
+import { M5D_PROVIDER_SOURCE_PATHS } from "./m5d/provider-source-paths.mjs";
 
 const REQUIRED_ASAR_ENTRIES = [
   "package.json",
@@ -83,6 +85,7 @@ const GOVERNED_PROVIDER_SOURCE_PATHS = new Set([
   ...M5A_PROVIDER_SOURCE_ALLOWLIST,
   ...M5B_PROVIDER_SOURCE_PATHS,
   ...M5C_PROVIDER_SOURCE_PATHS,
+  ...M5D_PROVIDER_SOURCE_PATHS,
 ]);
 const SENSITIVE_RAW_PROPERTY = new Set([
   "rawbody",
@@ -155,6 +158,11 @@ const REQUIRED_FFMPEG_EVIDENCE_FILES = Object.freeze([
   "build/macos-405af6c.json",
   "build/windows-gyan-8.0.1.json",
   "source-manifest.json",
+]);
+const REQUIRED_WS_EVIDENCE_FILES = Object.freeze([
+  "LICENSE",
+  "NOTICE.md",
+  "SOURCE.json",
 ]);
 
 async function loadResourceValidators() {
@@ -740,6 +748,7 @@ export function assertNoProviderTestMaterial(path, bytes) {
     : Buffer.from(bytes).toString("utf8");
   assertNoM5BWorkflowPackageMaterial(normalizedPath, bytes);
   assertNoM5CPackageMaterial(normalizedPath, bytes);
+  assertNoM5DPackageMaterial(normalizedPath, bytes);
   if (
     PROVIDER_TEST_CAPABILITY.test(normalizedPath) ||
     PROVIDER_TEST_CAPABILITY.test(source) ||
@@ -2460,6 +2469,17 @@ async function verifyPackagedM3Resources(packagedResourcesRoot, target) {
     packagedEvidenceRoot,
     REQUIRED_FFMPEG_EVIDENCE_FILES,
     "third-party FFmpeg evidence",
+  );
+  const packagedWsEvidenceRoot = join(packagedResourcesRoot, "third-party", "ws");
+  await compareResourceTrees(
+    join(sourceResourcesRoot, "third-party", "ws"),
+    packagedWsEvidenceRoot,
+    "third-party ws evidence",
+  );
+  await assertExactRegularFileSet(
+    packagedWsEvidenceRoot,
+    REQUIRED_WS_EVIDENCE_FILES,
+    "third-party ws evidence",
   );
   await executePackagedFfmpegVerification(packagedResourcesRoot, target);
 }

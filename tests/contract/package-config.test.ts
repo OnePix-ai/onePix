@@ -27,6 +27,8 @@ import { productionTemplateCatalog } from "../../resources/template-sources/cata
 import { M5B_PROVIDER_SOURCE_PATHS } from "../../scripts/m5b/provider-source-paths.mjs";
 // @ts-expect-error Executable package policy intentionally has no declaration file.
 import { M5C_PROVIDER_SOURCE_PATHS } from "../../scripts/m5c/provider-source-paths.mjs";
+// @ts-expect-error Executable package policy intentionally has no declaration file.
+import { M5D_PROVIDER_SOURCE_PATHS } from "../../scripts/m5d/provider-source-paths.mjs";
 // @ts-expect-error Executable package verifier intentionally has no declaration file.
 import { runtimeImportsFromSource } from "../../scripts/verify-package.runtime.mjs";
 
@@ -99,6 +101,7 @@ const governedProviderSourcePaths = Object.freeze([
   "packages/provider-adapters/src/openai-compatible/text-adapter.ts",
   ...M5B_PROVIDER_SOURCE_PATHS,
   ...M5C_PROVIDER_SOURCE_PATHS,
+  ...M5D_PROVIDER_SOURCE_PATHS,
 ]);
 
 interface BuilderConfig {
@@ -371,6 +374,11 @@ async function installPackagedResources(packageRoot: string): Promise<void> {
   await cp(
     join(repositoryRoot, "resources", "third-party", "ffmpeg"),
     join(packagedRoot, "third-party", "ffmpeg"),
+    { recursive: true },
+  );
+  await cp(
+    join(repositoryRoot, "resources", "third-party", "ws"),
+    join(packagedRoot, "third-party", "ws"),
     { recursive: true },
   );
   await cp(
@@ -704,6 +712,10 @@ describe("desktop package configuration", () => {
         ],
         from: "../../resources/workflows",
         to: "workflows",
+      },
+      {
+        from: "../../resources/third-party/ws",
+        to: "third-party/ws",
       },
     ]);
     expect(config.mac.extraResources).toEqual([
@@ -2173,6 +2185,41 @@ ${cleanupScript}
         }),
       ).rejects.toMatchObject({
         stderr: expect.stringMatching(/third-party FFmpeg|NOTICE|evidence/iu),
+      });
+    } finally {
+      await removeArchiveFixture(fixture);
+    }
+  }, 60_000);
+
+  it("requires the exact packaged ws license evidence", async () => {
+    const fixture = await createArchiveFixture();
+    const packagedEvidence = join(
+      packagedResourcesRoot(fixture.fixtureRoot),
+      "third-party",
+      "ws",
+    );
+    await installPackagedResources(fixture.fixtureRoot);
+    try {
+      await writeFile(join(packagedEvidence, "NOTICE.md"), "tampered notice\n", "utf8");
+      await expect(
+        execFileAsync(process.execPath, [verifierPath, fixture.fixtureRoot], {
+          cwd: repositoryRoot,
+        }),
+      ).rejects.toMatchObject({
+        stderr: expect.stringMatching(/third-party ws|NOTICE|evidence/iu),
+      });
+
+      await cp(
+        join(repositoryRoot, "resources", "third-party", "ws", "NOTICE.md"),
+        join(packagedEvidence, "NOTICE.md"),
+      );
+      await writeFile(join(packagedEvidence, "unexpected.txt"), "extra\n", "utf8");
+      await expect(
+        execFileAsync(process.execPath, [verifierPath, fixture.fixtureRoot], {
+          cwd: repositoryRoot,
+        }),
+      ).rejects.toMatchObject({
+        stderr: expect.stringMatching(/third-party ws|file set|unexpected/iu),
       });
     } finally {
       await removeArchiveFixture(fixture);

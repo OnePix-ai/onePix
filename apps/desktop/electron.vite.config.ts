@@ -135,6 +135,7 @@ export default defineConfig({
           "json-dup-key-validator",
           "pngjs",
           "undici",
+          "ws",
           "zod",
         ],
       },

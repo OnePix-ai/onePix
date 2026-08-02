@@ -1,4 +1,4 @@
-import { mkdir, readFile, readdir } from "node:fs/promises";
+import { mkdir, readFile, readdir, rm } from "node:fs/promises";
 import type { Dirent } from "node:fs";
 import { createRequire } from "node:module";
 import { dirname, join, resolve } from "node:path";
@@ -12,6 +12,7 @@ import {
   type Page,
 } from "@playwright/test";
 import { PNG } from "pngjs";
+import { createProviderConfigSnapshot } from "@onepix/provider-adapters";
 
 const require = createRequire(import.meta.url);
 const electronExecutable = require("electron") as string;
@@ -35,6 +36,7 @@ interface MainDiagnostics {
     readonly mode: string;
     readonly pipelineId: string;
     readonly pipelineVersion: string;
+    readonly providerSnapshotId: string;
     readonly speechMode: string;
     readonly taskId: string;
     readonly visualProvider: string | null;
@@ -235,6 +237,7 @@ test("runs Quick Create through the production desktop pipeline", async ({}, tes
   test.setTimeout(240_000);
   let electronApp: ElectronApplication | undefined;
   const profilePath = testInfo.outputPath("quick-create-profile");
+  await rm(profilePath, { force: true, recursive: true });
   await mkdir(profilePath, { recursive: true });
   try {
     const app = await _electron.launch({
@@ -269,12 +272,36 @@ test("runs Quick Create through the production desktop pipeline", async ({}, tes
       "templates",
     ]);
     await page.getByRole("spinbutton", { name: "Scenes" }).fill("1");
-
     await page.getByRole("textbox", { name: "Script" }).fill(
       "Production deterministic warning success.",
     );
     await page.getByRole("button", { name: "Select BGM" }).click();
     await expect(page.getByText("bgm.wav")).toBeVisible();
+    const configuredSpeech = await page.evaluate(async () => {
+      const edge = (await window.onePix.providers.list()).find(
+        ({ provider_id: providerId }) => providerId === "edge-speech",
+      );
+      if (edge === undefined) throw new Error("Edge Speech profile is missing");
+      const {
+        connection_mode: _connectionMode,
+        credential_configured: _credentialConfigured,
+        ...draft
+      } = edge;
+      return window.onePix.providers.upsert({ ...draft, enabled: true });
+    });
+    expect(configuredSpeech).toMatchObject({
+      enabled: true,
+      provider_id: "edge-speech",
+    });
+    const providerSettingsBody = JSON.parse(await readFile(
+      join(profilePath, "providers.json"),
+      "utf8",
+    ));
+    const configuredSnapshot = createProviderConfigSnapshot(providerSettingsBody);
+    expect(configuredSnapshot.defaults.speech).toEqual({
+      model_id: "edge-read-aloud",
+      provider_id: "edge-speech",
+    });
     await page.getByRole("button", { name: "Create video" }).click();
     expect(await terminalStatus(page)).toBe("completed");
     await expect(page.getByRole("list", { name: "Task warnings" })).toContainText(
@@ -401,6 +428,7 @@ test("runs Quick Create through the production desktop pipeline", async ({}, tes
       expect(start).toMatchObject({
         pipelineId: "standard",
         pipelineVersion: "1.0.0",
+        providerSnapshotId: configuredSnapshot.snapshot_id,
         speechMode: "local",
         visualProvider: null,
       });
@@ -442,6 +470,20 @@ test("runs Quick Create through the production desktop pipeline", async ({}, tes
     expect(audit.every(({ network, paid }) => !network && !paid)).toBe(true);
     expect(audit.some(({ operation }) => operation === "text.generate")).toBe(true);
     expect(audit.some(({ operation }) => operation === "image.generate")).toBe(true);
+    expect(audit.some(({ operation }) => operation === "speech.synthesize")).toBe(true);
+
+    const firstTaskArtifacts = JSON.parse(await readFile(
+      join(
+        profilePath,
+        "onepix",
+        "tasks",
+        snapshot.taskStarts[0]!.taskId,
+        "artifacts.json",
+      ),
+      "utf8",
+    )) as { readonly artifacts: readonly { readonly kind: string }[] };
+    expect(new Set(firstTaskArtifacts.artifacts.map(({ kind }) => kind)))
+      .toEqual(new Set(["audio", "image", "video"]));
 
     const utilityAuditText = await readFile(
       join(profilePath, "onepix", "m4-fixture-utility-events.jsonl"),

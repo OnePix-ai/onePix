@@ -137,6 +137,7 @@ const e2eNavigationState = {
     mode: string;
     pipelineId: string;
     pipelineVersion: string;
+    providerSnapshotId: string;
     speechMode: string;
     taskId: string;
     visualProvider: string | null;
@@ -535,6 +536,7 @@ async function bootstrap(): Promise<void> {
                 mode: input.mode,
                 pipelineId: command.input.pipeline_id,
                 pipelineVersion: command.input.pipeline_version,
+                providerSnapshotId: providerSettings.current().snapshot_id,
                 speechMode: input.speech.mode,
                 taskId: command.task_id,
                 visualProvider: "provider_id" in input.visual
@@ -834,6 +836,7 @@ function snapshotDesktopDiagnostics(): {
     mode: string;
     pipelineId: string;
     pipelineVersion: string;
+    providerSnapshotId: string;
     speechMode: string;
     taskId: string;
     visualProvider: string | null;

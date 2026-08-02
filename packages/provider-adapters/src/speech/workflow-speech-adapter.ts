@@ -18,6 +18,8 @@ import {
 
 import { createProviderFailure } from "../core/failure.js";
 import type { WorkflowSpeechArtifactFinalizerPort } from "./contracts.js";
+// Keep the type-only finalizer contract in sealed build-input provenance.
+import "./contracts.js";
 
 export interface WorkflowSpeechAdapterOptions {
   readonly adapter: AdapterIdentity;

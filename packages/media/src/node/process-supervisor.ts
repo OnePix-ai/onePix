@@ -1973,9 +1973,16 @@ function validateRequest(request: OwnedMediaProcessRequest): void {
   }
   if (request.binaryInput !== null) {
     const pipeInputs = request.argv.filter((argument) => argument === "pipe:0");
+    const candidateOutputIsClosed = request.candidatePaths.length === 0 || (
+      request.executable === "ffmpeg" &&
+      request.candidatePaths.length === 1 &&
+      request.argv.at(-1) === request.candidatePaths[0] &&
+      request.argv.at(-2) !== "-i" &&
+      request.argv.filter((argument) => argument === request.candidatePaths[0]).length === 1
+    );
     if (
       pipeInputs.length !== 1 ||
-      request.candidatePaths.some((path) => request.argv.includes(path))
+      !candidateOutputIsClosed
     ) {
       throw new Error("Media process binary input must use only pipe:0");
     }

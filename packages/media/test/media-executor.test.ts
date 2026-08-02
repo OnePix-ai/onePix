@@ -1391,4 +1391,33 @@ describe("FfmpegProbeAdapter", () => {
       },
     });
   });
+
+  it("uses a measured duration fallback only when pipe probing omits duration", async () => {
+    const run = vi.fn(async () => ({
+      exitCode: 0 as const,
+      ok: true as const,
+      stderr: "",
+      stdout: JSON.stringify({
+        format: { format_name: "wav" },
+        streams: [{
+          channels: 1,
+          codec_name: "pcm_s16le",
+          codec_type: "audio",
+          index: 0,
+          sample_rate: "24000",
+        }],
+      }),
+    }));
+    const adapter = new FfmpegProbeAdapter({ run });
+
+    await expect(adapter.probe("pipe:0", {
+      binaryInput: { bytes: new Uint8Array([1, 2, 3]), maxBytes: 3 },
+      correlationId,
+      cwd: "/owned/work",
+      durationFallbackSeconds: 0.4,
+      signal: new AbortController().signal,
+    })).resolves.toMatchObject({
+      format: { duration: 0.4, format_name: "wav" },
+    });
+  });
 });

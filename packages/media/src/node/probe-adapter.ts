@@ -19,6 +19,7 @@ export interface ProbeContext {
   readonly candidateRoot?: string;
   readonly correlationId: string;
   readonly cwd: string;
+  readonly durationFallbackSeconds?: number;
   readonly signal: AbortSignal;
 }
 
@@ -94,8 +95,12 @@ export class FfmpegProbeAdapter {
     try {
       const { normalizeProbe } = await import("../planning/probe.js");
       const raw = JSON.parse(result.stdout) as unknown;
+      const normalizedInput = withDurationFallback(
+        raw,
+        context.durationFallbackSeconds,
+      );
       return Object.freeze({
-        probe: normalizeProbe(raw),
+        probe: normalizeProbe(normalizedInput),
         timing: streamTiming(raw),
       });
     } catch {
@@ -108,6 +113,33 @@ export class FfmpegProbeAdapter {
       );
     }
   }
+}
+
+function withDurationFallback(
+  raw: unknown,
+  durationFallbackSeconds: number | undefined,
+): unknown {
+  if (durationFallbackSeconds === undefined) return raw;
+  if (
+    !Number.isFinite(durationFallbackSeconds) ||
+    durationFallbackSeconds <= 0 ||
+    raw === null ||
+    typeof raw !== "object" ||
+    Array.isArray(raw)
+  ) {
+    throw new TypeError("FFprobe duration fallback is invalid");
+  }
+  const format = (raw as { readonly format?: unknown }).format;
+  if (format === null || typeof format !== "object" || Array.isArray(format)) {
+    throw new TypeError("FFprobe duration fallback is invalid");
+  }
+  if ((format as { readonly duration?: unknown }).duration !== undefined) {
+    return raw;
+  }
+  return {
+    ...raw,
+    format: { ...format, duration: durationFallbackSeconds },
+  };
 }
 
 function streamTiming(raw: unknown): MediaStreamTiming {

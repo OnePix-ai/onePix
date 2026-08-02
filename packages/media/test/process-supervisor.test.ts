@@ -212,6 +212,26 @@ describe("MediaProcessSupervisor", () => {
     expect([...callerBytes]).toEqual([1, 2, 3, 4, 5]);
   });
 
+  it("allows one final candidate output while binary input remains pipe-only", async () => {
+    const workspaceRoot = await makeWorkspace();
+    const cwd = join(workspaceRoot, "work");
+    const candidateRoot = join(workspaceRoot, "candidate-output");
+    const candidatePath = join(candidateRoot, "output.wav");
+    await Promise.all([mkdir(cwd), mkdir(candidateRoot, { mode: 0o700 })]);
+    const supervisor = new MediaProcessSupervisor({
+      runtime: runtimeUsingNode(),
+      workspaceRoot,
+    });
+
+    await expect(supervisor.run({
+      ...validRequest(cwd),
+      argv: [fixturePath, "stdin", "pipe:0", candidatePath],
+      binaryInput: { bytes: new Uint8Array([1, 2, 3]), maxBytes: 3 },
+      candidatePaths: [candidatePath],
+      candidateRoot,
+    })).resolves.toMatchObject({ ok: true });
+  });
+
   it("rejects unbounded or path-consuming binary input combinations before spawn", async () => {
     const workspaceRoot = await makeWorkspace();
     const cwd = join(workspaceRoot, "work");
@@ -238,6 +258,16 @@ describe("MediaProcessSupervisor", () => {
       argv: [fixturePath, "stdin", join(cwd, "mutable.mp4")],
       binaryInput: { bytes, maxBytes: 3 },
     })).rejects.toThrow(/binary input|pipe:0/iu);
+    const candidateRoot = join(workspaceRoot, "candidate-input");
+    const candidatePath = join(candidateRoot, "input.wav");
+    await mkdir(candidateRoot, { mode: 0o700 });
+    await expect(supervisor.run({
+      ...validRequest(cwd),
+      argv: [fixturePath, "stdin", "pipe:0", "-i", candidatePath],
+      binaryInput: { bytes, maxBytes: 3 },
+      candidatePaths: [candidatePath],
+      candidateRoot,
+    })).rejects.toThrow(/binary input|candidate/iu);
     expect(spawnCalls).toBe(0);
   });
 

@@ -26,6 +26,8 @@ extraResources:
       - compiled/catalog.json
       - compiled/comfyui/*.json
       - compiled/runninghub/*.json
+  - from: ../../resources/third-party/ws
+    to: third-party/ws
 
 mac:
   identity: null

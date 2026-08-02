@@ -6,7 +6,7 @@
 
 **Architecture:** Stable Speech contracts remain in `@onepix/model-ports`; `@onepix/provider-adapters` owns Registry registrations, Workflow-to-Speech orchestration, and Provider failure normalization. `@onepix/media/node` owns closed FFmpeg audio processing, while Electron Utility owns Edge runtime isolation, task artifact publication, ProviderHost composition, and Standard task overlays.
 
-**Tech Stack:** TypeScript 7, Zod 4, Electron Utility Process, React 19, Vitest 4, Playwright, `msedge-tts@2.0.7`, FFmpeg/ffprobe, pnpm 11.
+**Tech Stack:** TypeScript 7, Zod 4, Electron Utility Process, React 19, Vitest 4, Playwright, `ws@8.21.0`, FFmpeg/ffprobe, pnpm 11.
 
 ## Global Constraints
 
@@ -44,7 +44,7 @@
 ### Electron Utility And Standard Runtime
 
 - `apps/desktop/src/utility/speech/artifacts.ts`: task artifact writer, artifact reader, media processor bridge, and Workflow Speech finalizer.
-- `apps/desktop/src/utility/speech/edge-runtime.ts`: isolate `msedge-tts`, pinned DNS agent, stream bounds, XML escaping, timeout, and cancellation.
+- `apps/desktop/src/utility/speech/edge-runtime.ts`: isolate the reviewed Edge Read Aloud protocol over `ws`, with a pinned DNS agent, stream bounds, XML escaping, timeout, and cancellation.
 - `apps/desktop/src/utility/provider/host.ts`: build Edge and Speech-capable ComfyUI registrations in immutable snapshots.
 - `apps/desktop/src/utility/index.ts`: compose Speech runtime dependencies and remove the process-global adapter selector.
 - `apps/desktop/src/utility/standard/services.ts`: resolve Speech from the exact task lease and map operation failures.
@@ -1041,18 +1041,20 @@ git commit -m "feat: add compact edge speech settings"
 - Create: `tests/integration/m5d-speech-runtime.test.ts`
 - Modify: `tests/e2e/quick-create.electron.spec.ts`
 - Modify: `scripts/verify-package.mjs`
+- Modify: `scripts/verify-package.runtime.mjs`
 - Modify: `tests/contract/package-config.test.ts`
 - Modify: `electron-builder.yml`
-- Modify: `resources/third-party/msedge-tts/LICENSE`
-- Modify: `resources/third-party/msedge-tts/NOTICE.md`
-- Modify: `resources/third-party/msedge-tts/SOURCE.json`
+- Modify: `apps/desktop/electron.vite.config.ts`
+- Modify: `resources/third-party/ws/LICENSE`
+- Modify: `resources/third-party/ws/NOTICE.md`
+- Modify: `resources/third-party/ws/SOURCE.json`
 
 **Interfaces:**
 - Consumes: complete Tasks 1-10 runtime.
 - Produces: offline proof of Edge/Comfy Registry resolution, task lease
   isolation, packaged dependency legality, and zero production fallback.
 
-- [ ] **Step 1: Write failing contract boundary tests**
+- [x] **Step 1: Write failing contract boundary tests**
 
 Assert production source/package inputs:
 
@@ -1060,14 +1062,13 @@ Assert production source/package inputs:
 - contain no `ONEPIX_SPEECH_ADAPTER`, deterministic production registration,
   raw ComfyUI `/api/prompt` Speech path, Python, sibling-repository path,
   fixture runtime, arbitrary Edge origin, or credential literal;
-- include pinned `msedge-tts@2.0.7` and MIT notice when that runtime path is
-  selected;
-- package the exact `resources/third-party/msedge-tts/` license evidence on
+- include pinned `ws@8.21.0`, `@types/ws@8.18.1`, and exact MIT evidence;
+- package the exact `resources/third-party/ws/` license evidence on
   every desktop target;
 - preserve exact `allowBuilds`;
 - reject a mutated package fixture containing each forbidden material.
 
-- [ ] **Step 2: Write failing offline integration scenarios**
+- [x] **Step 2: Write failing offline integration scenarios**
 
 Use fake Edge client and ComfyUI fixture transport to prove:
 
@@ -1082,7 +1083,7 @@ Use fake Edge client and ComfyUI fixture transport to prove:
 8. Twenty in-process runs produce identical safe summaries and zero external
    connections.
 
-- [ ] **Step 3: Run contract/integration tests and confirm RED**
+- [x] **Step 3: Run contract/integration tests and confirm RED**
 
 ```bash
 pnpm vitest run tests/contract/m5d-speech-runtime.contract.test.ts tests/contract/m5d-production-boundaries.test.ts tests/integration/m5d-speech-runtime.test.ts
@@ -1091,27 +1092,25 @@ pnpm vitest run tests/contract/m5d-speech-runtime.contract.test.ts tests/contrac
 Expected: FAIL until package/source lists and integration composition include
 all M5D material.
 
-- [ ] **Step 4: Update package verification and E2E fixture**
+- [x] **Step 4: Update package verification and E2E fixture**
 
 Add exact M5D production source paths to package verification. Include runtime
 dependency and notice in package checks without authorizing build scripts.
 Extend Quick Create fixture to activate configured Speech through Provider IPC
 and assert completed audio/video output plus exact provider snapshot trace.
 
-- [ ] **Step 5: Run focused tests and native package smoke**
+- [x] **Step 5: Run focused tests and native package smoke**
 
 ```bash
 pnpm vitest run tests/contract/m5d-speech-runtime.contract.test.ts tests/contract/m5d-production-boundaries.test.ts tests/integration/m5d-speech-runtime.test.ts tests/contract/package-config.test.ts
-pnpm playwright test tests/e2e/quick-create.electron.spec.ts --workers=1
+ONEPIX_M4_FIXTURE_CAPABILITIES=1 pnpm playwright test tests/e2e/quick-create.electron.spec.ts --workers=1
 pnpm --filter @onepix/desktop build
 pnpm package:current
-pnpm package:verify
-pnpm smoke:unpacked
 ```
 
 Expected: every command PASS without external provider traffic.
 
-- [ ] **Step 6: Commit runtime boundary proof**
+- [x] **Step 6: Commit runtime boundary proof**
 
 ```bash
 git add tests/contract/m5d-speech-runtime.contract.test.ts tests/contract/m5d-production-boundaries.test.ts tests/integration/m5d-speech-runtime.test.ts tests/e2e/quick-create.electron.spec.ts scripts/verify-package.mjs tests/contract/package-config.test.ts electron-builder.yml

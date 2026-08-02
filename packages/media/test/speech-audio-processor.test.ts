@@ -88,6 +88,7 @@ class FakeRunner implements MediaProcessRunner {
   outputBytes = WAV_BYTES;
   processFailure: MediaProcessResult | undefined;
   probe: unknown = rawProbe("wav", "pcm_s16le", 1.25);
+  measuredDuration = 1.25;
   symlinkCandidate = false;
   sourceWasCopied = false;
 
@@ -108,7 +109,12 @@ class FakeRunner implements MediaProcessRunner {
       this.sourceWasCopied = request.binaryInput?.bytes !== this.originalInput;
       if (this.processFailure !== undefined) return this.processFailure;
       const candidate = request.candidatePaths?.[0];
-      if (candidate === undefined) throw new Error("missing candidate");
+      if (candidate === undefined) {
+        return {
+          ...success(),
+          stdout: `out_time_us=${Math.round(this.measuredDuration * 1_000_000)}\nprogress=end\n`,
+        };
+      }
       if (this.symlinkCandidate) {
         const outside = join(request.cwd, "outside.wav");
         await writeFile(outside, this.outputBytes);
@@ -230,6 +236,15 @@ describe("VerifiedSpeechAudioProcessor", () => {
       signal: expect.any(AbortSignal),
     });
     expect(runner.calls[1]).toMatchObject({
+      argv: [
+        "-nostdin", "-hide_banner", "-loglevel", "error",
+        "-i", "pipe:0", "-map", "0:a:0", "-f", "null", "-",
+        "-progress", "pipe:1", "-nostats",
+      ],
+      binaryInput: { bytes: expectedBytes, maxBytes: 1_024 },
+      executable: "ffmpeg",
+    });
+    expect(runner.calls[2]).toMatchObject({
       binaryInput: { bytes: expectedBytes, maxBytes: 1_024 },
       executable: "ffprobe",
     });

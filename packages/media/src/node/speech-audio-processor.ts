@@ -261,12 +261,21 @@ async function verifyCandidate(
 ): Promise<VerifiedSpeechAudio> {
   let first: CandidateCapture | undefined;
   let second: CandidateCapture | undefined;
+  let durationBytes: Uint8Array | undefined;
   let probeBytes: Uint8Array | undefined;
   try {
     first = await readCandidate(candidate, request.budget.max_bytes);
     if (!matchesMagic(first.bytes, request.format)) {
       throw outputError(request.correlation_id);
     }
+    durationBytes = new Uint8Array(first.bytes);
+    const duration = await measureSpeechDuration(
+      runner,
+      durationBytes,
+      workspace,
+      request,
+      signal,
+    );
     probeBytes = new Uint8Array(first.bytes);
     let probe: NormalizedProbe;
     try {
@@ -277,6 +286,7 @@ async function verifyCandidate(
         },
         correlationId: request.correlation_id,
         cwd: workspace.work,
+        durationFallbackSeconds: duration,
         signal,
       });
     } catch {
@@ -317,10 +327,73 @@ async function verifyCandidate(
     if (error instanceof MediaExecutionError) throw error;
     throw outputError(request.correlation_id);
   } finally {
+    if (durationBytes !== undefined) zero(durationBytes);
     if (probeBytes !== undefined) zero(probeBytes);
     if (first !== undefined) zero(first.storage);
     if (second !== undefined) zero(second.storage);
   }
+}
+
+async function measureSpeechDuration(
+  runner: MediaProcessRunner,
+  bytes: Uint8Array,
+  workspace: MediaWorkspace,
+  request: OwnedSpeechAudioProcessRequest,
+  signal: AbortSignal,
+): Promise<number> {
+  const result = await runner.run({
+    argv: [
+      "-nostdin", "-hide_banner", "-loglevel", "error",
+      "-i", "pipe:0", "-map", "0:a:0", "-f", "null", "-",
+      "-progress", "pipe:1", "-nostats",
+    ],
+    binaryInput: {
+      bytes,
+      maxBytes: request.budget.max_bytes,
+    },
+    correlationId: request.correlation_id,
+    cwd: workspace.work,
+    executable: "ffmpeg",
+    logBudgetBytes: PROCESS_LOG_BYTES,
+    signal,
+    timeoutMs: PROCESS_TIMEOUT_MS,
+  });
+  if (!result.ok) throw outputError(request.correlation_id);
+  const duration = parseSpeechDurationProgress(result.stdout);
+  if (duration > request.budget.max_duration_seconds) {
+    throw outputError(request.correlation_id);
+  }
+  return duration;
+}
+
+function parseSpeechDurationProgress(value: string): number {
+  let currentMicroseconds: number | undefined;
+  let finalMicroseconds: number | undefined;
+  let completed = 0;
+  for (const line of value.split(/\r?\n/u)) {
+    const duration = /^out_time_us=([0-9]+)$/u.exec(line);
+    if (duration !== null) {
+      currentMicroseconds = Number(duration[1]);
+      continue;
+    }
+    if (line === "progress=continue") {
+      currentMicroseconds = undefined;
+      continue;
+    }
+    if (line === "progress=end") {
+      completed += 1;
+      finalMicroseconds = currentMicroseconds;
+    }
+  }
+  if (
+    completed !== 1 ||
+    finalMicroseconds === undefined ||
+    !Number.isSafeInteger(finalMicroseconds) ||
+    finalMicroseconds <= 0
+  ) {
+    throw new TypeError("Speech audio duration measurement is invalid");
+  }
+  return finalMicroseconds / 1_000_000;
 }
 
 function ffmpegArgv(
