@@ -27,6 +27,20 @@ Tests       52 passed (52)
 
 Additional boundary assertions for parameter defaults and oversized Base64 output increased the focused suite to 54 tests.
 
+Follow-up RED for official usage metadata:
+
+```text
+Test Files  1 failed (1)
+Tests       1 failed | 64 passed (65)
+```
+
+Follow-up GREEN after adding the strict usage whitelist:
+
+```text
+Test Files  1 passed (1)
+Tests       65 passed (65)
+```
+
 ## Exact Binding
 
 - Provider: `volcengine-ark`
@@ -48,6 +62,7 @@ The immutable initial binding accepts only `1920x1080`, `1080x1920`, and `2048x2
 - Undeclared `quality`, `style`, aliases, route controls, and provider-owned fields fail before resources or network.
 - The single non-idempotent POST is never retried after transmission.
 - Responses require the exact model, creation timestamp, and one canonical Base64 result. URL, mixed, empty, multiple, malformed, oversized, duplicate-key, deeply nested, and unknown-field responses fail closed.
+- Optional official `usage` metadata is accepted only with required non-negative safe integer `generated_images`, `output_tokens`, and `total_tokens`. It is ignored when deriving the returned artifact, MIME type, and dimensions.
 - Failures expose neither bearer material, prompts, data URLs, output bytes, nor provider response details.
 
 ## Residual Risk

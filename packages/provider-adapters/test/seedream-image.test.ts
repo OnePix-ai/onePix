@@ -541,6 +541,52 @@ describe("Seedream Image request mapping", () => {
 });
 
 describe("Seedream Image output and failure boundaries", () => {
+  it("accepts strict official usage metadata without trusting it for the returned artifact", async () => {
+    const http = new ScriptedMediaHttp(reply({
+      created: 1_775_000_000,
+      data: [{ b64_json: PNG_BASE64, size: "4096x4096" }],
+      model: MODEL_ID,
+      usage: { generated_images: 1, output_tokens: 4096, total_tokens: 4096 },
+    }));
+    const { adapter, materializerState } = adapterFor(http);
+
+    await expect(adapter.generate(REQUEST, new AbortController().signal)).resolves.toEqual({
+      adapter: ADAPTER,
+      artifact: MATERIALIZED.artifact,
+      diagnostics: [],
+      height: MATERIALIZED.height,
+      mime_type: MATERIALIZED.mime_type,
+      task_id: TASK_ID,
+      width: MATERIALIZED.width,
+    });
+    expect(materializerState.calls).toEqual([{
+      expected_kind: "image",
+      source: { data: PNG_BASE64, kind: "base64" },
+      task_id: TASK_ID,
+    }]);
+  });
+
+  it.each([
+    ["missing generated_images", { output_tokens: 4096, total_tokens: 4096 }],
+    ["missing output_tokens", { generated_images: 1, total_tokens: 4096 }],
+    ["missing total_tokens", { generated_images: 1, output_tokens: 4096 }],
+    ["negative generated_images", { generated_images: -1, output_tokens: 4096, total_tokens: 4096 }],
+    ["negative output_tokens", { generated_images: 1, output_tokens: -1, total_tokens: 4096 }],
+    ["negative total_tokens", { generated_images: 1, output_tokens: 4096, total_tokens: -1 }],
+    ["non-integer generated_images", { generated_images: 1.5, output_tokens: 4096, total_tokens: 4096 }],
+    ["non-integer output_tokens", { generated_images: 1, output_tokens: 4096.5, total_tokens: 4096 }],
+    ["non-integer total_tokens", { generated_images: 1, output_tokens: 4096, total_tokens: 4096.5 }],
+    ["unknown nested field", { generated_images: 1, output_tokens: 4096, secret_tokens: 1, total_tokens: 4096 }],
+  ])("rejects usage with %s", async (_label, usage) => {
+    const { adapter } = adapterFor(new ScriptedMediaHttp(reply({
+      created: 1_775_000_000,
+      data: [{ b64_json: PNG_BASE64 }],
+      model: MODEL_ID,
+      usage,
+    })));
+    await expectFailure(adapter.generate(REQUEST, new AbortController().signal), "OUTPUT_INVALID", false);
+  });
+
   it("accepts only the strict single Base64 result and ignores provider size metadata", async () => {
     const http = new ScriptedMediaHttp(reply({
       created: 1_775_000_000,

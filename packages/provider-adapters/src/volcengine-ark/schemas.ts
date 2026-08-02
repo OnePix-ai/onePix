@@ -17,6 +17,13 @@ const imageDataUrlSchema = z.string()
   .max(MAX_PROVIDER_JSON_BYTES)
   .regex(/^data:image\/(?:gif|jpeg|png|webp);base64,[A-Za-z0-9+/]+={0,2}$/u);
 
+const usageCountSchema = z.number().int().safe().nonnegative();
+const seedreamImageUsageSchema = z.object({
+  generated_images: usageCountSchema,
+  output_tokens: usageCountSchema,
+  total_tokens: usageCountSchema,
+}).strict();
+
 export const seedreamImageParameterValidator = createDirectMediaParameterValidator({
   guidance_scale: { kind: "number", minimum: 1, maximum: 10 },
   seed: { kind: "integer", minimum: -2_147_483_648, maximum: 2_147_483_647 },
@@ -43,6 +50,7 @@ export const seedreamImageResponseSchema = z.object({
     size: z.string().regex(/^[1-9][0-9]{0,4}x[1-9][0-9]{0,4}$/u).optional(),
   }).strict()).length(1),
   model: z.literal(MODEL_ID),
+  usage: seedreamImageUsageSchema.optional(),
 }).strict();
 
 export function parseSeedreamProviderJson(body: Uint8Array): unknown {
