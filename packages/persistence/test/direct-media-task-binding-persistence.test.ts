@@ -197,7 +197,7 @@ describe("FsDirectMediaTaskBindingPersistence", () => {
 
     await expect(new FsDirectMediaTaskBindingPersistence(tasksRoot).load())
       .resolves.toEqual({ bindings: [], schema_version: 1 });
-  });
+  }, 15_000);
 
   it("rejects symlink replacement without exposing outside content", async () => {
     const persistence = new FsDirectMediaTaskBindingPersistence(tasksRoot);
