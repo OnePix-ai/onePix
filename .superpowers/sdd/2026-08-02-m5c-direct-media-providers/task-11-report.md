@@ -216,3 +216,45 @@ exit_code=0
 git diff --check
 exit_code=0
 ```
+
+## Verified Third-Review Fixes
+
+The third independent review found that the model probe still shared the
+64 MiB media transport, provider-core `CONFIG_INVALID` semaphore failures were
+rewritten as retryable `TIMEOUT`, and the real multipart test did not explicitly
+assert the two intentionally unsupported fields were absent from wire bytes.
+
+The regression RED run was:
+
+```text
+NODE_OPTIONS=--unhandled-rejections=strict ./node_modules/.bin/vitest run packages/provider-adapters/test/openai-image.test.ts
+
+Test Files  1 failed (1)
+Tests       2 failed | 71 passed (73)
+```
+
+The failures proved that the old registration rejected separate control/media
+dependencies and that a real provider-core `CONFIG_INVALID` concurrency error
+was returned as retryable `TIMEOUT`.
+
+The final implementation now:
+
+- accepts an ordinary control transport for the non-generative model probe and
+  a distinct media transport for generation/edit;
+- proves the probe rejects a response above the ordinary 8 MiB cap;
+- strictly recognizes the provider-core adapter identity and preserves
+  `CANCELLED`, `TIMEOUT`, and nonretryable `CONFIG_INVALID` semantics; and
+- asserts encoded edit multipart bytes contain neither `response_format` nor
+  `input_fidelity`.
+
+Final verification after the third-review fixes:
+
+```text
+NODE_OPTIONS=--unhandled-rejections=strict ./node_modules/.bin/vitest run packages/provider-adapters/test/openai-image.test.ts packages/provider-adapters/test/media-http-transport.test.ts packages/provider-adapters/test/registry.test.ts
+
+Test Files  3 passed (3)
+Tests       147 passed (147)
+
+./node_modules/.bin/tsc --noEmit --pretty false
+exit_code=0
+```

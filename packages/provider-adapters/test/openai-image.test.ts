@@ -24,7 +24,10 @@ import {
   type ProviderSemaphoreClock,
 } from "@onepix/provider-adapters";
 import {
+  MAX_PROVIDER_RESPONSE_BODY_BYTES,
   ProviderEndpointPolicy,
+  ProviderHttpTransport,
+  type ProviderHttpRequest,
   type ProviderHttpResponse,
   type ProviderMediaHttpRequest,
   type ProviderMediaHttpTransport,
@@ -143,6 +146,23 @@ class ScriptedMediaHttp implements ProviderMediaHttpTransport {
   }
 }
 
+class ScriptedControlHttp implements Pick<ProviderHttpTransport, "request"> {
+  readonly requests: ProviderHttpRequest[] = [];
+  readonly scripts: Array<
+    ProviderHttpResponse |
+    ((input: ProviderHttpRequest, signal: AbortSignal) => Promise<ProviderHttpResponse>)
+  >;
+
+  constructor(...scripts: ScriptedControlHttp["scripts"]) { this.scripts = [...scripts]; }
+
+  async request(input: ProviderHttpRequest, signal: AbortSignal): Promise<ProviderHttpResponse> {
+    this.requests.push(input);
+    const script = this.scripts.shift();
+    if (script === undefined) throw new Error("Unexpected HTTP request");
+    return typeof script === "function" ? script(input, signal) : script;
+  }
+}
+
 const mediaBoundary = createProviderMediaHttpBoundary();
 
 function binding(sourceModel = MODEL, protocolVersion = "1.0.0") {
@@ -242,6 +262,7 @@ function adapterFor(
   http: ProviderMediaHttpTransport,
   options: {
     readonly clock?: ManualClock;
+    readonly concurrency?: ProviderConcurrencyRegistry;
     readonly model?: ModelDescriptor;
     readonly profile?: SafeProviderProfile;
     readonly protocol?: ReturnType<typeof binding>;
@@ -259,9 +280,9 @@ function adapterFor(
     options.protocol ?? binding(),
     {
       clock,
-      concurrency: new ProviderConcurrencyRegistry(clock),
-      http,
+      concurrency: options.concurrency ?? new ProviderConcurrencyRegistry(clock),
       materializer: options.resultMaterializer ?? materializerState.value,
+      media: http,
       resources: options.resources ?? resourceState.resolver,
       snapshot_id: options.snapshot_id ?? SNAPSHOT_ID,
     },
@@ -281,11 +302,52 @@ async function expectFailure(
 }
 
 describe("OpenAI Image registration", () => {
+  it("keeps the model probe on the ordinary eight MiB control boundary", async () => {
+    const control = new ProviderHttpTransport(withProviderHttpTransportRequestExecutor({
+      clock: { now: () => 0 },
+      credentialResolver: {
+        async resolve() {
+          return {
+            async use<T>(consumer: (secret: Uint8Array) => Promise<T>): Promise<T> {
+              const secret = new TextEncoder().encode("sk-test-not-real-secret");
+              try { return await consumer(secret); }
+              finally { secret.fill(0); }
+            },
+          };
+        },
+      },
+      endpointPolicy: new ProviderEndpointPolicy({
+        lookup: async () => [{ address: "93.184.216.34", family: 4 as const }],
+      }),
+    }, async () => ({
+      body: (async function* () {
+        yield new Uint8Array(MAX_PROVIDER_RESPONSE_BODY_BYTES + 1);
+      })(),
+      headers: {},
+      statusCode: 200,
+    } as never)));
+    const registration = createOpenAiImageRegistration(PROFILE, [binding()], {
+      clock: new ManualClock(),
+      control,
+      materializer: materializer().value,
+      media: new ScriptedMediaHttp(imageReply()),
+      resources: resourceResolver().resolver,
+    });
+    if (registration.connection.mode !== "remote-safe") throw new Error("Expected remote-safe probe");
+
+    await expectFailure(
+      registration.connection.probe(new AbortController().signal),
+      "UPSTREAM_REJECTED",
+      false,
+    );
+  });
+
   it("pins the exact gpt-image-2 synchronous base64 binding", () => {
     const registration = createOpenAiImageRegistration(PROFILE, [binding()], {
       clock: new ManualClock(),
-      http: new ScriptedMediaHttp(reply({ id: MODEL.model_id })),
+      control: new ScriptedControlHttp(reply({ id: MODEL.model_id })),
       materializer: materializer().value,
+      media: new ScriptedMediaHttp(imageReply()),
       resources: resourceResolver().resolver,
     });
 
@@ -311,14 +373,15 @@ describe("OpenAI Image registration", () => {
   });
 
   it("performs one remote-safe non-generative exact model GET", async () => {
-    const http = new ScriptedMediaHttp(reply({
+    const control = new ScriptedControlHttp(reply({
       created: 1_775_000_000,
       id: MODEL.model_id,
       object: "model",
       owned_by: "openai",
     }));
     const registration = createOpenAiImageRegistration(PROFILE, [binding()], {
-      clock: new ManualClock(), http, materializer: materializer().value,
+      clock: new ManualClock(), control, materializer: materializer().value,
+      media: new ScriptedMediaHttp(imageReply()),
       resources: resourceResolver().resolver,
     });
 
@@ -327,8 +390,8 @@ describe("OpenAI Image registration", () => {
     if (registration.connection.mode !== "remote-safe") throw new Error("Expected remote-safe probe");
     await expect(registration.connection.probe(new AbortController().signal)).resolves.toBeUndefined();
 
-    expect(http.requests).toHaveLength(1);
-    expect(http.requests[0]).toMatchObject({
+    expect(control.requests).toHaveLength(1);
+    expect(control.requests[0]).toMatchObject({
       credential: { credential_ref: PROFILE.credential_ref, placements: [{ kind: "bearer" }] },
       headers: { accept: "application/json" },
       method: "GET",
@@ -338,25 +401,27 @@ describe("OpenAI Image registration", () => {
       proxy: null,
       redirectPolicy: "reject",
     });
-    expect(http.requests[0]).not.toHaveProperty("json");
-    expect(http.requests[0]).not.toHaveProperty("multipart");
-    expect(http.requests.some(({ path }) => path.includes("/images/"))).toBe(false);
+    expect(control.requests[0]).not.toHaveProperty("json");
+    expect(control.requests[0]).not.toHaveProperty("multipart");
+    expect(control.requests.some(({ path }) => path.includes("/images/"))).toBe(false);
   });
 
   it("rejects a model probe response with a different exact ID", async () => {
-    const http = new ScriptedMediaHttp(reply({ id: "gpt-image-1", object: "model" }));
+    const control = new ScriptedControlHttp(reply({ id: "gpt-image-1", object: "model" }));
     const registration = createOpenAiImageRegistration(PROFILE, [binding()], {
-      clock: new ManualClock(), http, materializer: materializer().value,
+      clock: new ManualClock(), control, materializer: materializer().value,
+      media: new ScriptedMediaHttp(imageReply()),
       resources: resourceResolver().resolver,
     });
     if (registration.connection.mode !== "remote-safe") throw new Error("Expected remote-safe probe");
     await expectFailure(registration.connection.probe(new AbortController().signal), "OUTPUT_INVALID", false);
-    expect(http.requests).toHaveLength(1);
+    expect(control.requests).toHaveLength(1);
   });
 
   it("rejects profile, model, binding, and protocol tampering", () => {
     const dependencies = {
-      clock: new ManualClock(), http: new ScriptedMediaHttp(imageReply()),
+      clock: new ManualClock(), control: new ScriptedControlHttp(imageReply()),
+      media: new ScriptedMediaHttp(imageReply()),
       materializer: materializer().value, resources: resourceResolver().resolver,
     };
     const { credential_ref: _credentialRef, ...profileWithoutCredential } = PROFILE;
@@ -387,7 +452,8 @@ describe("OpenAI Image registration", () => {
     const profile = { ...PROFILE, models: [model] } as SafeProviderProfile;
     const exactBinding = binding(model as ModelDescriptor);
     const dependencies = {
-      clock: new ManualClock(), http, materializer: materializer().value, resources,
+      clock: new ManualClock(), control: new ScriptedControlHttp(imageReply()),
+      materializer: materializer().value, media: http, resources,
     };
     expect(() => createOpenAiImageRegistration(profile, [exactBinding], dependencies))
       .toThrowError(TypeError);
@@ -408,7 +474,8 @@ describe("OpenAI Image registration", () => {
     };
     const exactBinding = binding(MODEL, "2.0.0");
     const dependencies = {
-      clock: new ManualClock(), http, materializer: materializer().value, resources,
+      clock: new ManualClock(), control: new ScriptedControlHttp(imageReply()),
+      materializer: materializer().value, media: http, resources,
     };
     expect(() => createOpenAiImageRegistration(PROFILE, [exactBinding], dependencies))
       .toThrowError(TypeError);
@@ -425,8 +492,9 @@ describe("OpenAI Image registration", () => {
     const callerProfile = structuredClone(PROFILE);
     const callerBinding = { ...binding() };
     const registration = createOpenAiImageRegistration(callerProfile, [callerBinding], {
-      clock: new ManualClock(), http: new ScriptedMediaHttp(imageReply()),
-      materializer: materializer().value, resources: resourceResolver().resolver,
+      clock: new ManualClock(), control: new ScriptedControlHttp(imageReply()),
+      materializer: materializer().value, media: new ScriptedMediaHttp(imageReply()),
+      resources: resourceResolver().resolver,
     });
     (callerProfile as unknown as { display_name: string }).display_name = "tampered";
     callerBinding.protocol = { ...callerBinding.protocol, protocol: "tampered" } as never;
@@ -437,7 +505,8 @@ describe("OpenAI Image registration", () => {
   it("resolves the exact image port through the immutable registry", () => {
     const clock = new ManualClock();
     const registration = createOpenAiImageRegistration(PROFILE, [binding()], {
-      clock, http: new ScriptedMediaHttp(imageReply()), materializer: materializer().value,
+      clock, control: new ScriptedControlHttp(imageReply()), materializer: materializer().value,
+      media: new ScriptedMediaHttp(imageReply()),
       resources: resourceResolver().resolver,
     });
     const snapshot = createProviderConfigSnapshot({
@@ -565,7 +634,7 @@ describe("OpenAI Image generation", () => {
     const http = new ScriptedMediaHttp(async () => firstResponse, imageReply());
     const concurrency = new ProviderConcurrencyRegistry(clock);
     const dependencies = {
-      clock, concurrency, http, materializer: materializer().value,
+      clock, concurrency, materializer: materializer().value, media: http,
       resources: resourceResolver().resolver, snapshot_id: SNAPSHOT_ID,
     };
     const first = new OpenAiImageAdapter(PROFILE, MODEL, binding(), dependencies);
@@ -734,6 +803,8 @@ describe("OpenAI Image edits", () => {
     );
     expect(body).toContain("Content-Type: image/png\r\n\r\nimage-0");
     expect(body).toContain("Content-Type: image/jpeg\r\n\r\nimage-1");
+    expect(body).not.toContain('name="response_format"');
+    expect(body).not.toContain('name="input_fidelity"');
   });
 
   it("rejects resolver metadata disagreement before networking", async () => {
@@ -809,6 +880,30 @@ describe("OpenAI Image input validation", () => {
 });
 
 describe("OpenAI Image output and failure boundaries", () => {
+  it("preserves provider-core CONFIG_INVALID semantics", async () => {
+    const clock = new ManualClock();
+    const concurrency = new ProviderConcurrencyRegistry(clock);
+    const concurrencyKey = `${SNAPSHOT_ID}:${PROFILE.provider_id}:image` as const;
+    await concurrency.run(
+      concurrencyKey,
+      2,
+      { deadline_at_ms: PROFILE.limits.total_timeout_ms, signal: new AbortController().signal },
+      async () => undefined,
+    );
+    const { adapter } = adapterFor(new ScriptedMediaHttp(imageReply()), {
+      clock,
+      concurrency,
+    });
+
+    const error = await expectFailure(
+      adapter.generate(REQUEST, new AbortController().signal),
+      "CONFIG_INVALID",
+      false,
+    );
+    expect(error.failure.phase).toBe("configure");
+    expect(error.failure.correlation_id).toBe(REQUEST.correlation_id);
+  });
+
   it("accepts the strict official ImagesResponse whitelist and ignores provider media metadata", async () => {
     const http = new ScriptedMediaHttp(reply({
       background: "opaque",

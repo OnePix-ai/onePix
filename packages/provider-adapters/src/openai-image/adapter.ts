@@ -29,6 +29,7 @@ import {
   type DirectMediaResultMaterializer,
 } from "../direct-media/index.js";
 import type { ProviderHttpResponse } from "../http/contracts.js";
+import type { ProviderHttpTransport } from "../node/http-transport.js";
 import {
   MAX_PROVIDER_MEDIA_IMAGE_BYTES,
   MAX_PROVIDER_MEDIA_IMAGE_TOTAL_BYTES,
@@ -69,15 +70,15 @@ type OpenAiImageParameters = {
 export interface OpenAiImageAdapterDependencies {
   readonly clock: ProviderSemaphoreClock;
   readonly concurrency: ProviderConcurrencyRegistry;
-  readonly http: ProviderMediaHttpTransport;
   readonly materializer: DirectMediaResultMaterializer;
+  readonly media: ProviderMediaHttpTransport;
   readonly resources: DirectMediaResourceResolver;
   readonly snapshot_id: ProviderSnapshotId;
 }
 
 export interface OpenAiImageProbeDependencies {
   readonly clock: ProviderSemaphoreClock;
-  readonly http: ProviderMediaHttpTransport;
+  readonly control: Pick<ProviderHttpTransport, "request">;
 }
 
 export class OpenAiImageAdapter implements ImageGenerationPort {
@@ -100,8 +101,8 @@ export class OpenAiImageAdapter implements ImageGenerationPort {
       this.#dependencies = Object.freeze({
         clock: dependencies.clock,
         concurrency: dependencies.concurrency,
-        http: dependencies.http,
         materializer: dependencies.materializer,
+        media: dependencies.media,
         resources: dependencies.resources,
         snapshot_id: dependencies.snapshot_id,
       });
@@ -327,7 +328,7 @@ export class OpenAiImageAdapter implements ImageGenerationPort {
   ): Promise<ProviderHttpResponse> {
     try {
       return await this.#withStop(
-        (childSignal) => this.#dependencies.http.request(input, childSignal),
+        (childSignal) => this.#dependencies.media.request(input, childSignal),
         signal,
         deadlineAtMs,
       );
@@ -428,8 +429,8 @@ export class OpenAiImageAdapter implements ImageGenerationPort {
       typeof this.#dependencies.clock !== "object" ||
       typeof this.#dependencies.clock.now !== "function" ||
       !(this.#dependencies.concurrency instanceof ProviderConcurrencyRegistry) ||
-      this.#dependencies.http === null ||
-      typeof this.#dependencies.http !== "object" ||
+      this.#dependencies.media === null ||
+      typeof this.#dependencies.media !== "object" ||
       this.#dependencies.resources === null ||
       typeof this.#dependencies.resources !== "object" ||
       this.#dependencies.materializer === null ||
@@ -515,14 +516,19 @@ export class OpenAiImageAdapter implements ImageGenerationPort {
     if (
       value instanceof ProviderOperationError &&
       value.failure.adapter.id === CORE_ADAPTER.id &&
+      value.failure.adapter.version === CORE_ADAPTER.version &&
       value.failure.provider_id === CORE_PROVIDER_ID
     ) {
-      return this.#failure(
-        value.failure.code === "CANCELLED" ? "CANCELLED" : "TIMEOUT",
-        correlationId,
-        value.failure.code === "CANCELLED" ? "cancel" : "connect",
-        value.failure.code !== "CANCELLED",
-      );
+      switch (value.failure.code) {
+        case "CANCELLED":
+          return this.#failure("CANCELLED", correlationId, "cancel", false);
+        case "CONFIG_INVALID":
+          return this.#failure("CONFIG_INVALID", correlationId, "configure", false);
+        case "TIMEOUT":
+          return this.#failure("TIMEOUT", correlationId, "connect", true);
+        default:
+          break;
+      }
     }
     return this.#failure("UPSTREAM_UNAVAILABLE", correlationId, "connect", true);
   }
@@ -560,9 +566,8 @@ export async function probeOpenAiImageModel(
   const scope = createMediaStopScope(signal, deadlineAtMs, dependencies.clock);
   let response: ProviderHttpResponse;
   try {
-    response = await raceWithMediaStop(scope, () => dependencies.http.request({
+    response = await raceWithMediaStop(scope, () => dependencies.control.request({
       credential: providerCredential(profile),
-      deadline_at_ms: deadlineAtMs,
       headers: { accept: "application/json" },
       limits: {
         connect_timeout_ms: Math.min(profile.limits.connect_timeout_ms, remainingMs),

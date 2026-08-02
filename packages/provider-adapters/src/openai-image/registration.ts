@@ -19,6 +19,7 @@ import {
   probeOpenAiImageModel,
   type OpenAiImageAdapterDependencies,
 } from "./adapter.js";
+import type { ProviderHttpTransport } from "../node/http-transport.js";
 import { openAiImageParameterValidator } from "./schemas.js";
 
 const ADAPTER = { id: "openai-image", version: "1.0.0" } as const;
@@ -29,7 +30,7 @@ export type OpenAiImageRegistration = ProviderAdapterRegistration;
 export type OpenAiImageRegistrationDependencies = Omit<
   OpenAiImageAdapterDependencies,
   "concurrency" | "snapshot_id"
->;
+> & { readonly control: Pick<ProviderHttpTransport, "request"> };
 
 export function createOpenAiImageRegistration(
   profile: SafeProviderProfile,
@@ -42,8 +43,9 @@ export function createOpenAiImageRegistration(
   const profileJson = canonicalProviderJson(pinnedProfile);
   const pinnedDependencies = Object.freeze({
     clock: dependencies.clock,
-    http: dependencies.http,
+    control: dependencies.control,
     materializer: dependencies.materializer,
+    media: dependencies.media,
     resources: dependencies.resources,
   });
 
@@ -51,7 +53,10 @@ export function createOpenAiImageRegistration(
     connection: Object.freeze({
       mode: "remote-safe" as const,
       probe(signal: AbortSignal): Promise<void> {
-        return probeOpenAiImageModel(pinnedProfile, pinnedDependencies, signal);
+        return probeOpenAiImageModel(pinnedProfile, {
+          clock: pinnedDependencies.clock,
+          control: pinnedDependencies.control,
+        }, signal);
       },
     }),
     createImage(model: ModelDescriptor, context: ProviderAdapterContext) {
@@ -67,8 +72,11 @@ export function createOpenAiImageRegistration(
       );
       if (binding === undefined) throw invalidRegistration();
       return new OpenAiImageAdapter(context.profile, model, binding, {
-        ...pinnedDependencies,
+        clock: pinnedDependencies.clock,
         concurrency: context.concurrency,
+        materializer: pinnedDependencies.materializer,
+        media: pinnedDependencies.media,
+        resources: pinnedDependencies.resources,
         snapshot_id: context.snapshot_id,
       });
     },
@@ -93,8 +101,10 @@ function assertDependencies(dependencies: OpenAiImageRegistrationDependencies): 
     dependencies.clock === null ||
     typeof dependencies.clock !== "object" ||
     typeof dependencies.clock.now !== "function" ||
-    dependencies.http === null ||
-    typeof dependencies.http !== "object" ||
+    dependencies.control === null ||
+    typeof dependencies.control !== "object" ||
+    dependencies.media === null ||
+    typeof dependencies.media !== "object" ||
     dependencies.materializer === null ||
     typeof dependencies.materializer !== "object" ||
     dependencies.resources === null ||
