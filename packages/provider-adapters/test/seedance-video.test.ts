@@ -5,6 +5,7 @@ import {
   videoGenerationRequestSchema,
   type ModelDescriptor,
   type ProviderConfigSnapshot,
+  type ProviderFailureCode,
   type SafeProviderProfile,
 } from "@onepix/model-ports";
 import {
@@ -40,6 +41,7 @@ import { createProviderMediaHttpBoundary } from "@onepix/provider-adapters/node/
 import { DirectMediaOutputDownloadPolicy } from "@onepix/resources";
 
 const ADAPTER = { id: "volcengine-ark-media", version: "1.0.0" } as const;
+const MATERIALIZER_ADAPTER = { id: "direct-media-materializer", version: "1.0.0" } as const;
 const MODEL_ID = "doubao-seedance-2-0-260128";
 const VERSION = "260128";
 const TASK_ID = "task_01j00000000000000000000000" as const;
@@ -55,7 +57,7 @@ const PARAMETERS = createDirectMediaParameterValidator({
   return_last_frame: { default: false, kind: "boolean" },
   seed: { kind: "integer", maximum: 4_294_967_295, minimum: -1 },
   watermark: { default: false, kind: "boolean" },
-});
+}, { exactly_one_of: ["duration", "frames"] });
 
 const MODEL: ModelDescriptor = {
   adapter: ADAPTER, capabilities: ["video"], input_modalities: ["text", "image"],
@@ -94,7 +96,7 @@ function snapshot(profile = PROFILE): ProviderConfigSnapshot {
 
 function request(overrides: Record<string, unknown> = {}) {
   return videoGenerationRequestSchema.parse({
-    correlation_id: CORRELATION_ID, height: 720, inputs: [], parameters: {},
+    correlation_id: CORRELATION_ID, height: 720, inputs: [], parameters: { duration: 5 },
     prompt: "A paper kite rises into a clear sky",
     selection: { model_id: MODEL_ID, provider_id: PROFILE.provider_id },
     task_id: TASK_ID, width: 1280, ...overrides,
@@ -153,11 +155,15 @@ class Store implements DirectMediaTaskBindingStore {
 
 class Materializer {
   readonly requests: DirectMediaMaterializationRequest[] = [];
-  constructor(readonly events: string[] = [], readonly policy?: DirectMediaOutputDownloadPolicy, readonly deny = false) {}
+  constructor(
+    readonly events: string[] = [],
+    readonly policy?: DirectMediaOutputDownloadPolicy,
+    readonly rejection?: ProviderOperationError,
+  ) {}
   async materialize(input: DirectMediaMaterializationRequest): Promise<DirectMediaMaterializedResult> {
     this.events.push("materialize"); this.requests.push(input);
     if (this.policy !== undefined && input.source.kind === "url") this.policy.review(input.source.url, ["93.184.216.34"]);
-    if (this.deny) throw new Error(`denied ${input.source.kind === "url" ? input.source.url : "output"}`);
+    if (this.rejection !== undefined) throw this.rejection;
     return directMediaMaterializedResultSchema.parse({
       artifact: { digest: "d".repeat(64), id: "art_01j00000000000000000000000", kind: "video", schema_version: 1, task_id: input.task_id },
       duration_seconds: 5, height: 720, kind: "video", mime_type: "video/mp4", task_id: input.task_id, width: 1280,
@@ -183,6 +189,14 @@ function succeeded(url = "https://result-01.tos-cn-beijing.volces.com/video.mp4?
   return response({ content: { video_url: url }, created_at: 1, duration: 5, framespersecond: 24,
     generate_audio: false, id: "cgt-1", model: MODEL_ID, ratio: "16:9", resolution: "720p", seed: 42,
     status: "succeeded", updated_at: 2, usage: { completion_tokens: 1000, total_tokens: 1000 } });
+}
+
+function materializerError(code: ProviderFailureCode, retryable: boolean): ProviderOperationError {
+  return new ProviderOperationError({
+    adapter: MATERIALIZER_ADAPTER, code, correlation_id: CORRELATION_ID,
+    detail: "Direct media materializer failed", phase: "download",
+    provider_id: "provider-core", retryable,
+  });
 }
 
 function adapterFor(http: Http, options: { clock?: Clock; materializer?: Materializer; recovery?: DirectMediaTaskRecovery;
@@ -218,6 +232,13 @@ describe("Seedance Video", () => {
     expect(seedanceVideoCancelResponseSchema).toBeDefined();
     expect(seedanceVideoRequestSchema).toBeDefined();
     expect(seedanceVideoParameterValidator.parameter_schema).toEqual(PARAMETERS.parameter_schema);
+    expect(seedanceVideoParameterValidator.parameter_schema).toMatchObject({
+      oneOf: [{ required: ["duration"] }, { required: ["frames"] }],
+    });
+    expect(seedanceVideoParameterValidator.parse({ duration: 5 })).toMatchObject({ duration: 5 });
+    expect(seedanceVideoParameterValidator.parse({ frames: 33 })).toMatchObject({ frames: 33 });
+    expect(() => seedanceVideoParameterValidator.parse({})).toThrow();
+    expect(() => seedanceVideoParameterValidator.parse({ duration: 5, frames: 33 })).toThrow();
     const registration = createVolcengineArkRegistration(PROFILE, [binding()], {
       clock: new Clock(), materializer: new Materializer(), media: new Http(), resources,
       video: { observe_failure: async ({ recovery }) => ({ digest: "f".repeat(64), kind: "safe-failure", task_id: recovery.identity.task_id }),
@@ -255,11 +276,11 @@ describe("Seedance Video", () => {
     });
   });
 
-  it.each([["duration plus frames", { duration: 5, frames: 33 }], ["invalid frame cadence", { frames: 30 }]])
+  it.each([["neither duration nor frames", {}], ["duration plus frames", { duration: 5, frames: 33 }], ["invalid frame cadence", { frames: 30 }]])
   ("rejects %s before resources or network", async (_label, parameters) => {
     const resolver = { resolve: vi.fn(async () => { throw new Error("must not resolve"); }) };
     const http = new Http();
-    await fails(adapterFor(http, { resolver }).adapter.generate(request({ parameters }), new AbortController().signal), "CONFIG_INVALID", false);
+    await fails(adapterFor(http, { resolver }).adapter.generate(request({ inputs: [firstFrame()], parameters }), new AbortController().signal), "CONFIG_INVALID", false);
     expect(resolver.resolve).not.toHaveBeenCalled(); expect(http.requests).toHaveLength(0);
   });
 
@@ -290,16 +311,16 @@ describe("Seedance Video", () => {
   it.each([
     ["cancelled", { created_at: 1, id: "cgt-1", model: MODEL_ID, status: "cancelled", updated_at: 2 }, "CANCELLED"],
     ["failed", { created_at: 1, error: { code: "Rejected", message: "secret failure" }, id: "cgt-1", model: MODEL_ID, status: "failed", updated_at: 2 }, "UPSTREAM_REJECTED"],
+    ["expired", { created_at: 1, error: { message: "secret expiry" }, id: "cgt-1", model: MODEL_ID, status: "expired", updated_at: 2 }, "UPSTREAM_REJECTED"],
   ])("accepts strict %s terminal schema", async (_label, terminal, code) => {
     const result = adapterFor(new Http([accepted(), response(terminal)]));
     const error = await fails(result.adapter.generate(request(), new AbortController().signal), code, false);
     expect(result.observeFailure).toHaveBeenCalledOnce(); expect(result.store.completions).toHaveLength(1);
-    expect(JSON.stringify(error)).not.toContain("secret failure");
+    expect(JSON.stringify(error)).not.toContain("secret");
   });
 
   it.each([
     ["missing accepted id", [{}]],
-    ["unknown status", [{ id: "cgt-1" }, { created_at: 1, id: "cgt-1", model: MODEL_ID, status: "processing", updated_at: 2 }]],
     ["mismatched id", [{ id: "cgt-1" }, { created_at: 1, id: "other", model: MODEL_ID, status: "queued", updated_at: 2 }]],
     ["success without content", [{ id: "cgt-1" }, { created_at: 1, id: "cgt-1", model: MODEL_ID, status: "succeeded", updated_at: 2 }]],
     ["unknown success field", [{ id: "cgt-1" }, { content: { video_url: "https://secret.invalid/v", extra: true }, created_at: 1, id: "cgt-1", model: MODEL_ID, status: "succeeded", updated_at: 2 }]],
@@ -309,7 +330,24 @@ describe("Seedance Video", () => {
     expect(JSON.stringify(error)).not.toContain("secret.invalid");
   });
 
-  it.each([[401, "AUTHENTICATION_FAILED", false], [403, "PERMISSION_DENIED", false], [429, "SUBMISSION_UNKNOWN", false], [500, "SUBMISSION_UNKNOWN", false]] as const)
+  it("bounds unknown task states before completing a redacted safe failure", async () => {
+    const unknown = { created_at: 1, id: "cgt-1", model: MODEL_ID, status: "processing", updated_at: 2 };
+    const http = new Http([accepted(), response(unknown), response(unknown)]);
+    const result = adapterFor(http);
+
+    const error = await fails(
+      result.adapter.generate(request(), new AbortController().signal),
+      "OUTPUT_INVALID",
+      false,
+    );
+
+    expect(http.requests.map(({ method }) => method)).toEqual(["POST", "GET", "GET"]);
+    expect(result.store.events).toEqual(["bind", "state:polling", "complete"]);
+    expect(result.observeFailure).toHaveBeenCalledOnce();
+    expect(JSON.stringify(error)).not.toContain("processing");
+  });
+
+  it.each([[401, "AUTHENTICATION_FAILED", false], [403, "PERMISSION_DENIED", false], [429, "RATE_LIMITED", true], [500, "SUBMISSION_UNKNOWN", false]] as const)
   ("maps HTTP %i safely without resubmission", async (status, code, retryable) => {
     const http = new Http([response({ message: "provider-secret" }, status)]);
     const error = await fails(adapterFor(http).adapter.generate(request(), new AbortController().signal), code, retryable);
@@ -323,12 +361,65 @@ describe("Seedance Video", () => {
     expect(http.requests.filter(({ method }) => method === "POST")).toHaveLength(1);
   });
 
-  it("uses ark-managed output policy first and keeps denied signed output recoverable", async () => {
+  it("DELETE-cancels an owned task aborted after binding and before its first poll", async () => {
+    const controller = new AbortController();
+    const store = new Store();
+    const bind = store.bind.bind(store);
+    store.bind = async (input) => {
+      const persisted = await bind(input);
+      controller.abort();
+      return persisted;
+    };
+    const http = new Http([accepted(), response({})]);
+    const result = adapterFor(http, { store });
+
+    await fails(result.adapter.generate(request(), controller.signal), "CANCELLED", false);
+
+    expect(http.requests.map(({ method, path }) => `${method} ${path}`)).toEqual([
+      "POST /api/v3/contents/generations/tasks",
+      "DELETE /api/v3/contents/generations/tasks/cgt-1",
+    ]);
+    expect(store.events).toEqual(["bind", "state:polling", "complete"]);
+  });
+
+  it("does not DELETE an accepted task when its ownership binding fails", async () => {
+    const controller = new AbortController();
+    const store = new Store();
+    store.bind = async () => {
+      controller.abort();
+      throw new Error("binding failed");
+    };
+    const http = new Http([accepted()]);
+
+    await fails(adapterFor(http, { store }).adapter.generate(request(), controller.signal), "SUBMISSION_UNKNOWN", false);
+
+    expect(http.requests.map(({ method }) => method)).toEqual(["POST"]);
+    expect(store.events).toEqual([]);
+  });
+
+  it("uses ark-managed output policy first and preserves retryable DOWNLOAD_FAILED", async () => {
     const policy = new DirectMediaOutputDownloadPolicy({ endpoint_origin: PROFILE.endpoint.origin, policy_id: "ark-managed", result_origins: [] });
     const url = "https://result-01.tos-cn-beijing.volces.com/video.mp4?X-Tos-Credential=key&X-Tos-Signature=secret";
-    const denied = new Materializer([], policy, true); const result = adapterFor(new Http([accepted(), succeeded(url)]), { materializer: denied });
-    const error = await fails(result.adapter.generate(request(), new AbortController().signal), "UPSTREAM_UNAVAILABLE", true);
+    const source = materializerError("DOWNLOAD_FAILED", true);
+    const denied = new Materializer([], policy, source); const result = adapterFor(new Http([accepted(), succeeded(url)]), { materializer: denied });
+    const error = await fails(result.adapter.generate(request(), new AbortController().signal), "DOWNLOAD_FAILED", true);
     expect(error.failure.phase).toBe("download"); expect(JSON.stringify(error)).not.toContain("Signature=secret");
     expect(result.store.current?.state).toBe("polling"); expect(result.store.completions).toHaveLength(0);
+  });
+
+  it.each(["DOWNLOAD_FAILED", "OUTPUT_REJECTED", "OUTPUT_INVALID"] as const)
+  ("durably completes and preserves nonretryable materializer %s", async (code) => {
+    const source = materializerError(code, false);
+    const store = new Store();
+    const result = adapterFor(new Http([accepted(), succeeded()]), {
+      materializer: new Materializer(store.events, undefined, source),
+      store,
+    });
+
+    const error = await fails(result.adapter.generate(request(), new AbortController().signal), code, false);
+
+    expect(error.failure).toEqual(source.failure);
+    expect(result.observeFailure).toHaveBeenCalledOnce();
+    expect(result.store.events).toEqual(["bind", "state:polling", "materialize", "complete"]);
   });
 });

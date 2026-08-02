@@ -63,7 +63,7 @@ export const seedanceVideoParameterValidator = createDirectMediaParameterValidat
   return_last_frame: { default: false, kind: "boolean" },
   seed: { kind: "integer", minimum: -1, maximum: 4_294_967_295 },
   watermark: { default: false, kind: "boolean" },
-});
+}, { exactly_one_of: ["duration", "frames"] });
 
 const seedanceTextContentSchema = z.object({
   text: z.string().min(1).max(20_000),
@@ -129,6 +129,15 @@ const seedanceFailedTaskSchema = z.object({
   status: z.literal("failed"),
 }).strict();
 
+const seedanceExpiredTaskSchema = z.object({
+  ...seedanceTaskBase,
+  error: z.object({
+    code: z.string().min(1).max(256).optional(),
+    message: z.string().min(1).max(4_096),
+  }).strict(),
+  status: z.literal("expired"),
+}).strict();
+
 const seedanceSucceededTaskSchema = z.object({
   ...seedanceTaskBase,
   content: z.object({
@@ -153,11 +162,29 @@ const seedanceSucceededTaskSchema = z.object({
   }
 });
 
+const seedanceKnownStatuses = new Set([
+  "cancelled",
+  "expired",
+  "failed",
+  "queued",
+  "running",
+  "succeeded",
+]);
+const seedanceUnknownTaskSchema = z.object({
+  ...seedanceTaskBase,
+  status: z.string().min(1).max(256).refine(
+    (status) => !seedanceKnownStatuses.has(status),
+    "Expected an unrecognized task status",
+  ),
+}).strict();
+
 export const seedanceVideoPollResponseSchema = z.union([
   seedancePendingTaskSchema,
   seedanceCancelledTaskSchema,
   seedanceSucceededTaskSchema,
   seedanceFailedTaskSchema,
+  seedanceExpiredTaskSchema,
+  seedanceUnknownTaskSchema,
 ]);
 
 export const seedanceVideoCancelResponseSchema = z.object({}).strict();

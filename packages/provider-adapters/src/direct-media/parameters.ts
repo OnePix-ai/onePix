@@ -36,6 +36,10 @@ export interface DirectMediaParameterValidator {
   parse(value: unknown): StrictJsonRecord;
 }
 
+export interface DirectMediaParameterValidatorOptions {
+  readonly exactly_one_of?: readonly [string, string];
+}
+
 const parameterNameSchema = z.string().regex(/^[a-z][a-z0-9_]{0,63}$/u);
 const enumValueSchema = z.union([
   z.string().max(1_024),
@@ -120,6 +124,9 @@ const parameterDefinitionSchema = z.discriminatedUnion("kind", [
 ]);
 const parameterDefinitionsSchema = z.record(parameterNameSchema, parameterDefinitionSchema)
   .refine((value) => Object.keys(value).length <= 64, "Too many direct media parameters");
+const parameterValidatorOptionsSchema = z.object({
+  exactly_one_of: z.tuple([parameterNameSchema, parameterNameSchema]).optional(),
+}).strict();
 const validators = new WeakSet<object>();
 const providerControlledParameterNames = new Set([
   "__proto__",
@@ -142,6 +149,7 @@ const providerControlledParameterNames = new Set([
 
 export function createDirectMediaParameterValidator(
   value: DirectMediaParameterDefinitions,
+  options: DirectMediaParameterValidatorOptions = {},
 ): DirectMediaParameterValidator {
   assertDefinitionRecord(value);
   const parsed = parameterDefinitionsSchema.parse(value) as Record<
@@ -168,6 +176,22 @@ export function createDirectMediaParameterValidator(
     mutableDefinitions[name] = freezeValue(parsed[name]) as DirectMediaParameterDefinition;
   }
   const definitions = Object.freeze(mutableDefinitions) as DirectMediaParameterDefinitions;
+  const parsedOptions = parameterValidatorOptionsSchema.parse(options);
+  const exactlyOneOf = parsedOptions.exactly_one_of;
+  if (exactlyOneOf !== undefined) {
+    const [left, right] = exactlyOneOf;
+    if (
+      left === right ||
+      !Object.prototype.hasOwnProperty.call(definitions, left) ||
+      !Object.prototype.hasOwnProperty.call(definitions, right) ||
+      definitions[left]?.default !== undefined ||
+      definitions[right]?.default !== undefined ||
+      definitions[left]?.required === true ||
+      definitions[right]?.required === true
+    ) {
+      throw new TypeError("Direct media parameter constraint is invalid");
+    }
+  }
   const required = names.filter((name) =>
     definitions[name]?.required === true && definitions[name]?.default === undefined
   );
@@ -177,6 +201,9 @@ export function createDirectMediaParameterValidator(
   ]));
   const parameterSchema = freezeValue({
     additionalProperties: false,
+    ...(exactlyOneOf === undefined ? {} : {
+      oneOf: exactlyOneOf.map((name) => ({ required: [name] })),
+    }),
     properties,
     ...(required.length === 0 ? {} : { required }),
     type: "object",
@@ -188,6 +215,12 @@ export function createDirectMediaParameterValidator(
       const neutral = strictJsonRecordSchema.parse(input);
       const inputNames = Object.keys(neutral);
       if (inputNames.some((name) => !Object.prototype.hasOwnProperty.call(definitions, name))) {
+        throw new TypeError("Direct media parameters are invalid");
+      }
+      if (
+        exactlyOneOf !== undefined &&
+        exactlyOneOf.filter((name) => Object.prototype.hasOwnProperty.call(neutral, name)).length !== 1
+      ) {
         throw new TypeError("Direct media parameters are invalid");
       }
       const result: Record<string, StrictJsonValue> = {};

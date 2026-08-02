@@ -153,6 +153,7 @@ export class SeedanceVideoAdapter implements VideoGenerationPort {
     signal: AbortSignal,
     deadlineAtMs: number,
   ): Promise<VideoGenerationResult> {
+    const unknownPolls = { count: 0 };
     const recovery = this.#dependencies.recovery;
     if (recovery !== undefined && !this.#recoveryMatches(recovery, request)) {
       throw this.#failure("CONFIG_INVALID", request.correlation_id, "configure", false);
@@ -221,6 +222,7 @@ export class SeedanceVideoAdapter implements VideoGenerationPort {
           request.correlation_id,
           operationSignal,
           deadlineAtMs,
+          unknownPolls,
         ),
         cancel: async (externalTaskRef, operationSignal) => this.#cancel(
           externalTaskRef,
@@ -257,6 +259,7 @@ export class SeedanceVideoAdapter implements VideoGenerationPort {
     correlationId: string,
     signal: AbortSignal,
     deadlineAtMs: number,
+    unknownPolls: { count: number },
   ): Promise<AsyncDirectMediaPollResult<SeedanceVideoProviderResult>> {
     const response = await this.#request(
       this.#dependencies.media,
@@ -277,9 +280,17 @@ export class SeedanceVideoAdapter implements VideoGenerationPort {
       switch (parsed.status) {
         case "queued": return { kind: "pending", status: "queued" };
         case "running": return { kind: "pending", status: "running" };
-        case "succeeded": return { kind: "succeeded", result: { url: parsed.content.video_url } };
+        case "succeeded":
+          if (!("content" in parsed)) throw new TypeError();
+          return { kind: "succeeded", result: { url: parsed.content.video_url } };
         case "cancelled": return { failure: this.#failureValue("CANCELLED", correlationId, "poll", false), kind: "failed" };
+        case "expired": return { failure: this.#failureValue("UPSTREAM_REJECTED", correlationId, "poll", false), kind: "failed" };
         case "failed": return { failure: this.#failureValue("UPSTREAM_REJECTED", correlationId, "poll", false), kind: "failed" };
+        default:
+          unknownPolls.count += 1;
+          return unknownPolls.count < this.#profile.limits.max_attempts
+            ? { kind: "pending", status: "running" }
+            : { failure: this.#failureValue("OUTPUT_INVALID", correlationId, "decode", false), kind: "failed" };
       }
     } catch (value) {
       if (value instanceof ProviderOperationError) throw value;
@@ -360,7 +371,7 @@ export class SeedanceVideoAdapter implements VideoGenerationPort {
     }
     const body = {
       content,
-      ...(parameters.frames === undefined ? { duration: parameters.duration ?? 5 } : { frames: parameters.frames }),
+      ...(parameters.frames === undefined ? { duration: parameters.duration } : { frames: parameters.frames }),
       generate_audio: parameters.generate_audio,
       model: MODEL_ID,
       ratio: parameters.ratio,
@@ -394,13 +405,14 @@ export class SeedanceVideoAdapter implements VideoGenerationPort {
       if (signal.aborted) throw new TypeError();
       materialized = await this.#dependencies.materializer.materialize(materializationRequest, signal);
       if (signal.aborted) throw new TypeError();
-    } catch {
+    } catch (value) {
       if (signal.aborted) {
         throw new ProviderOperationError({
           ...this.#failureValue("CANCELLED", correlationId, "cancel", false),
           retryable: true,
         });
       }
+      if (value instanceof ProviderOperationError) throw value;
       throw this.#failure("UPSTREAM_UNAVAILABLE", correlationId, "download", true);
     }
 
@@ -501,8 +513,14 @@ export class SeedanceVideoAdapter implements VideoGenerationPort {
       !Number.isSafeInteger(this.#dependencies.poll_interval_ms) ||
       this.#dependencies.poll_interval_ms <= 0
     ) throw new TypeError();
-    const defaults = this.#binding.parameters.parse({});
-    if (canonicalProviderJson(Object.keys(defaults).sort()) !== canonicalProviderJson(["generate_audio", "ratio", "resolution", "return_last_frame", "watermark"])) throw new TypeError();
+    const durationParameters = this.#binding.parameters.parse({ duration: 5 });
+    const framesParameters = this.#binding.parameters.parse({ frames: 29 });
+    if (
+      canonicalProviderJson(Object.keys(durationParameters).sort()) !== canonicalProviderJson(["duration", "generate_audio", "ratio", "resolution", "return_last_frame", "watermark"]) ||
+      canonicalProviderJson(Object.keys(framesParameters).sort()) !== canonicalProviderJson(["frames", "generate_audio", "ratio", "resolution", "return_last_frame", "watermark"]) ||
+      !parameterParsingFails(this.#binding, {}) ||
+      !parameterParsingFails(this.#binding, { duration: 5, frames: 29 })
+    ) throw new TypeError();
     const properties = this.#binding.parameters.parameter_schema.properties;
     if (properties === null || Array.isArray(properties) || typeof properties !== "object") throw new TypeError();
     if (canonicalProviderJson(Object.keys(properties).sort()) !== canonicalProviderJson(["duration", "frames", "generate_audio", "ratio", "resolution", "return_last_frame", "seed", "watermark"])) throw new TypeError();
@@ -594,6 +612,11 @@ export class SeedanceVideoAdapter implements VideoGenerationPort {
 
   #remapFailure(value: unknown, correlationId: string): ProviderOperationError {
     if (value instanceof ProviderOperationError && value.failure.adapter.id === ADAPTER.id && value.failure.adapter.version === ADAPTER.version) return value;
+    if (
+      value instanceof ProviderOperationError &&
+      value.failure.phase === "download" &&
+      ["DOWNLOAD_FAILED", "OUTPUT_REJECTED", "OUTPUT_INVALID"].includes(value.failure.code)
+    ) return value;
     if (value instanceof ProviderOperationError && value.failure.adapter.id === CORE_ADAPTER.id && value.failure.provider_id === CORE_PROVIDER_ID) {
       const cancelled = value.failure.code === "CANCELLED";
       return this.#failure(cancelled ? "CANCELLED" : "TIMEOUT", correlationId, cancelled ? "cancel" : "connect", !cancelled);
@@ -605,6 +628,18 @@ export class SeedanceVideoAdapter implements VideoGenerationPort {
 function snapshotContainsProfile(snapshot: ProviderConfigSnapshot, profile: SafeProviderProfile): boolean {
   const matches = snapshot.profiles.filter((candidate) => candidate.profile_id === profile.profile_id);
   return matches.length === 1 && canonicalProviderJson(matches[0]) === canonicalProviderJson(profile);
+}
+
+function parameterParsingFails(
+  binding: DirectMediaModelBinding,
+  parameters: StrictJsonRecord,
+): boolean {
+  try {
+    binding.parameters.parse(parameters);
+    return false;
+  } catch {
+    return true;
+  }
 }
 
 function safeCorrelationId(value: unknown): string {

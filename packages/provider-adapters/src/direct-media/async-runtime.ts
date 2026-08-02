@@ -27,8 +27,6 @@ export async function executeAsyncDirectMedia<Result>(
   const recovery = await resolveRecovery(request, signal);
 
   if (recovery.state === "detached") throw failure(request, "CANCELLED", "cancel", false);
-  if (signal.aborted) await detachAndThrowCancelled(request, recovery);
-
   const polling = recovery.state === "submitted"
     ? await request.store.transition({
       expected_state: "submitted",
@@ -36,9 +34,10 @@ export async function executeAsyncDirectMedia<Result>(
       next_state: "polling",
     })
     : recovery;
+  if (signal.aborted) await cancelOwnedOrDetach(request, polling);
 
   for (;;) {
-    if (signal.aborted) await detachAndThrowCancelled(request, polling);
+    if (signal.aborted) await cancelOwnedOrDetach(request, polling);
 
     let status: AsyncDirectMediaPollResult<Result>;
     try {
@@ -262,8 +261,15 @@ async function cancelOrDetach<Result>(
   recovery: DirectMediaTaskRecovery,
   status: "queued" | "running",
 ): Promise<never> {
+  if (status === "queued") return cancelOwnedOrDetach(request, recovery);
+  return detachAndThrow(request, recovery, "CANCEL_UNSAFE");
+}
+
+async function cancelOwnedOrDetach<Result>(
+  request: AsyncDirectMediaRequest<Result>,
+  recovery: DirectMediaTaskRecovery,
+): Promise<never> {
   if (
-    status === "queued" &&
     recovery.protocol.supports_cancel &&
     request.protocol.cancel !== undefined
   ) {
@@ -285,7 +291,6 @@ async function cancelOrDetach<Result>(
       return detachAndThrow(request, recovery, "CANCEL_UNSAFE");
     }
   }
-  if (status === "running") return detachAndThrow(request, recovery, "CANCEL_UNSAFE");
   return detachAndThrowCancelled(request, recovery);
 }
 
@@ -357,6 +362,7 @@ function isDefinitePreAcceptanceFailure(failure: ProviderFailure): boolean {
     "AUTHENTICATION_FAILED",
     "PERMISSION_DENIED",
     "QUOTA_EXCEEDED",
+    "RATE_LIMITED",
     "UPSTREAM_REJECTED",
   ].includes(failure.code);
 }

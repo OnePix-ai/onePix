@@ -354,6 +354,27 @@ describe("async direct media runtime", () => {
     expect(store.events).toEqual([]);
   });
 
+  it("preserves a definite submit-side rate limit without binding or reconciliation", async () => {
+    const store = new MemoryStore();
+    let reconciliations = 0;
+
+    await expect(executeAsyncDirectMedia({
+      ...newExecution(store),
+      protocol: protocol({
+        reconcile: async () => {
+          reconciliations += 1;
+          return { external_task_ref: "dashscope/task-0001" };
+        },
+        submit: async () => { throw providerError("RATE_LIMITED", true, "submit"); },
+      }),
+    }, new AbortController().signal)).rejects.toMatchObject({
+      failure: { code: "RATE_LIMITED", phase: "submit", retryable: true },
+    });
+
+    expect(reconciliations).toBe(0);
+    expect(store.events).toEqual([]);
+  });
+
   it("uses exact external-ID reconciliation after an ambiguous submit without resubmitting", async () => {
     const store = new MemoryStore();
     let submissions = 0;
@@ -531,6 +552,106 @@ describe("async direct media runtime", () => {
     expect(store.events).toEqual(["bind:submitted", "state:polling"]);
   });
 
+  it.each([
+    ["DOWNLOAD_FAILED", false],
+    ["OUTPUT_REJECTED", false],
+    ["OUTPUT_INVALID", false],
+  ] as const)("durably completes and preserves nonretryable %s materialization failure", async (code, retryable) => {
+    const store = new MemoryStore();
+    const sourceFailure = providerError(code, retryable, "download").failure;
+    const observed: ProviderFailureCode[] = [];
+
+    const error = await executeAsyncDirectMedia({
+      ...newExecution(store),
+      materialize: async () => { throw new ProviderOperationError(sourceFailure); },
+      observe_failure: async ({ failure }) => {
+        observed.push(failure.code);
+        return { digest: "b".repeat(64), kind: "safe-failure" as const, task_id: TASK_ID };
+      },
+      protocol: protocol(),
+    }, new AbortController().signal).then(() => undefined, (value: unknown) => value);
+
+    expect(error).toBeInstanceOf(ProviderOperationError);
+    expect((error as ProviderOperationError).failure).toEqual(sourceFailure);
+    expect(observed).toEqual([code]);
+    expect(store.events).toEqual(["bind:submitted", "state:polling", "complete"]);
+  });
+
+  it("cancels a task aborted after its accepted binding and before the first poll", async () => {
+    const store = new MemoryStore();
+    const controller = new AbortController();
+    const bind = store.bind.bind(store);
+    store.bind = async (input) => {
+      const persisted = await bind(input);
+      controller.abort();
+      return persisted;
+    };
+    const cancels: string[] = [];
+    let polls = 0;
+
+    await expect(executeAsyncDirectMedia({
+      ...newExecution(store),
+      protocol: protocol({
+        cancel: async (ref) => { cancels.push(ref); return "cancelled"; },
+        poll: async () => { polls += 1; return { kind: "succeeded", result: "result" }; },
+      }),
+    }, controller.signal)).rejects.toMatchObject({ failure: { code: "CANCELLED" } });
+
+    expect(cancels).toEqual(["dashscope/task-0001"]);
+    expect(polls).toBe(0);
+    expect(store.events).toEqual(["bind:submitted", "state:polling", "complete"]);
+  });
+
+  it("detaches an unsafe task aborted after binding without polling it", async () => {
+    const store = new MemoryStore();
+    const controller = new AbortController();
+    const bind = store.bind.bind(store);
+    store.bind = async (input) => {
+      const persisted = await bind(input);
+      controller.abort();
+      return persisted;
+    };
+    const cancels: string[] = [];
+    let polls = 0;
+
+    await expect(executeAsyncDirectMedia({
+      ...newExecution(store),
+      protocol: protocol({
+        cancel: async (ref) => { cancels.push(ref); return "unsafe"; },
+        poll: async () => { polls += 1; return { kind: "succeeded", result: "result" }; },
+      }),
+    }, controller.signal)).rejects.toMatchObject({ failure: { code: "CANCEL_UNSAFE" } });
+
+    expect(cancels).toEqual(["dashscope/task-0001"]);
+    expect(polls).toBe(0);
+    expect(store.events).toEqual(["bind:submitted", "state:polling", "state:detached"]);
+  });
+
+  it("never cancels an accepted task whose ownership binding failed", async () => {
+    const store = new MemoryStore();
+    const controller = new AbortController();
+    store.bind = async () => {
+      controller.abort();
+      throw providerError("CONFIG_INVALID", false, "configure");
+    };
+    let cancels = 0;
+    let polls = 0;
+
+    await expect(executeAsyncDirectMedia({
+      ...newExecution(store),
+      protocol: protocol({
+        cancel: async () => { cancels += 1; return "cancelled"; },
+        poll: async () => { polls += 1; return { kind: "succeeded", result: "result" }; },
+      }),
+    }, controller.signal)).rejects.toMatchObject({
+      failure: { code: "SUBMISSION_UNKNOWN", retryable: false },
+    });
+
+    expect(cancels).toBe(0);
+    expect(polls).toBe(0);
+    expect(store.events).toEqual([]);
+  });
+
   it("cancels an owned queued task and completes only after a durable safe failure", async () => {
     const store = new MemoryStore();
     const controller = new AbortController();
@@ -669,7 +790,6 @@ describe("async direct media runtime", () => {
         "TIMEOUT",
         "NETWORK_UNAVAILABLE",
         "UPSTREAM_UNAVAILABLE",
-        "RATE_LIMITED",
       ];
 
       await expect(executeAsyncDirectMedia({

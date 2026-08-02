@@ -107,6 +107,27 @@ describe("exact direct media parameters", () => {
     }
   });
 
+  it("publishes and enforces exact-one parameter groups", () => {
+    const validator = createDirectMediaParameterValidator({
+      duration: { kind: "integer", maximum: 15, minimum: 4 },
+      frames: { kind: "integer", maximum: 289, minimum: 29 },
+      watermark: { default: false, kind: "boolean" },
+    }, {
+      exactly_one_of: ["duration", "frames"],
+    });
+
+    expect(validator.parameter_schema).toMatchObject({
+      oneOf: [
+        { required: ["duration"] },
+        { required: ["frames"] },
+      ],
+    });
+    expect(validator.parse({ duration: 5 })).toEqual({ duration: 5, watermark: false });
+    expect(validator.parse({ frames: 33 })).toEqual({ frames: 33, watermark: false });
+    expect(() => validator.parse({})).toThrow();
+    expect(() => validator.parse({ duration: 5, frames: 33 })).toThrow();
+  });
+
   it("rejects invalid definitions and provider-controlled parameter keys", () => {
     expect(() => createDirectMediaParameterValidator({
       quality: { kind: "enum", values: ["high", "high"] },
