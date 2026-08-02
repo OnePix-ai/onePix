@@ -5,4 +5,5 @@ export * from "./direct-media/index.js";
 export * from "./openai-image/index.js";
 export * from "./openai-compatible/index.js";
 export * from "./runninghub/index.js";
+export * from "./volcengine-ark/index.js";
 export * from "./workflow/index.js";
