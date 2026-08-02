@@ -3,9 +3,17 @@ import { createHmac } from "node:crypto";
 import { parse as parseWithoutDuplicateKeys } from "json-dup-key-validator";
 import { z } from "zod";
 
+import { snapshotExactOwnDataRecord } from "./untrusted-snapshot.js";
+
 const MAX_KLING_CREDENTIAL_ENVELOPE_BYTES = 2 * 1024;
 const KLING_JWT_TTL_SECONDS = 1_800;
 const KLING_JWT_NBF_ALLOWANCE_SECONDS = 5;
+const KLING_JWT_ENCODED_HEADER = Buffer.from(
+  '{"alg":"HS256","typ":"JWT"}',
+  "utf8",
+).toString("base64url");
+const reflectApply = Reflect.apply;
+const uint8ArrayFill = Uint8Array.prototype.fill;
 const keySchema = z.string().min(1).max(256)
   .regex(/^[A-Za-z0-9._~+/=-]+$/u);
 const klingCredentialEnvelopeSchema = z.object({
@@ -51,59 +59,68 @@ function createKlingAuthorization(
   envelope: Uint8Array,
   issuedAtSeconds: number,
 ): string {
-  const envelopeBytes = envelope.slice();
-  let accessKeyBytes: Uint8Array | undefined;
   let secretKeyBytes: Uint8Array | undefined;
-  let headerBytes: Uint8Array | undefined;
   let payloadBytes: Uint8Array | undefined;
-  let signingBytes: Uint8Array | undefined;
   let signatureBytes: Uint8Array | undefined;
-  let tokenBytes: Uint8Array | undefined;
   try {
-    if (envelopeBytes.byteLength > MAX_KLING_CREDENTIAL_ENVELOPE_BYTES) {
+    if (envelope.byteLength > MAX_KLING_CREDENTIAL_ENVELOPE_BYTES) {
       throw new KlingCredentialError();
     }
-    const text = new TextDecoder("utf-8", { fatal: true }).decode(envelopeBytes);
+    const text = new TextDecoder("utf-8", { fatal: true }).decode(envelope);
     let parsed: unknown;
     try {
       parsed = parseWithoutDuplicateKeys(text, false);
     } catch {
       throw new KlingCredentialError();
     }
-    const credential = klingCredentialEnvelopeSchema.safeParse(parsed);
+    let snapshot: Readonly<Record<string, unknown>>;
+    try {
+      snapshot = snapshotExactOwnDataRecord(parsed, [
+        "access_key",
+        "kind",
+        "schema_version",
+        "secret_key",
+      ]);
+    } catch {
+      throw new KlingCredentialError();
+    }
+    const credential = klingCredentialEnvelopeSchema.safeParse(snapshot);
     if (!credential.success) throw new KlingCredentialError();
 
-    accessKeyBytes = new TextEncoder().encode(credential.data.access_key);
     secretKeyBytes = new TextEncoder().encode(credential.data.secret_key);
-    headerBytes = new TextEncoder().encode('{"alg":"HS256","typ":"JWT"}');
     payloadBytes = new TextEncoder().encode(JSON.stringify({
       iss: credential.data.access_key,
       iat: issuedAtSeconds,
       nbf: issuedAtSeconds - KLING_JWT_NBF_ALLOWANCE_SECONDS,
       exp: issuedAtSeconds + KLING_JWT_TTL_SECONDS,
     }));
-    const encodedHeader = Buffer.from(headerBytes).toString("base64url");
-    const encodedPayload = Buffer.from(payloadBytes).toString("base64url");
-    signingBytes = new TextEncoder().encode(`${encodedHeader}.${encodedPayload}`);
-    signatureBytes = new Uint8Array(
-      createHmac("sha256", secretKeyBytes).update(signingBytes).digest(),
-    );
-    const encodedSignature = Buffer.from(signatureBytes).toString("base64url");
-    tokenBytes = new TextEncoder().encode(
-      `${encodedHeader}.${encodedPayload}.${encodedSignature}`,
-    );
-    return `Bearer ${new TextDecoder().decode(tokenBytes)}`;
+    const encodedPayload = Buffer.from(
+      payloadBytes.buffer,
+      payloadBytes.byteOffset,
+      payloadBytes.byteLength,
+    ).toString("base64url");
+    signatureBytes = createHmac("sha256", secretKeyBytes)
+      .update(KLING_JWT_ENCODED_HEADER, "ascii")
+      .update(".", "ascii")
+      .update(encodedPayload, "ascii")
+      .digest();
+    const encodedSignature = Buffer.from(
+      signatureBytes.buffer,
+      signatureBytes.byteOffset,
+      signatureBytes.byteLength,
+    ).toString("base64url");
+    return `Bearer ${KLING_JWT_ENCODED_HEADER}.${encodedPayload}.${encodedSignature}`;
   } catch (error) {
     if (error instanceof KlingCredentialError) throw error;
     throw new KlingCredentialError();
   } finally {
-    envelopeBytes.fill(0);
-    accessKeyBytes?.fill(0);
-    secretKeyBytes?.fill(0);
-    headerBytes?.fill(0);
-    payloadBytes?.fill(0);
-    signingBytes?.fill(0);
-    signatureBytes?.fill(0);
-    tokenBytes?.fill(0);
+    zeroBytes(envelope);
+    if (secretKeyBytes !== undefined) zeroBytes(secretKeyBytes);
+    if (payloadBytes !== undefined) zeroBytes(payloadBytes);
+    if (signatureBytes !== undefined) zeroBytes(signatureBytes);
   }
+}
+
+function zeroBytes(bytes: Uint8Array): void {
+  reflectApply(uint8ArrayFill, bytes, [0]);
 }

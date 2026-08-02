@@ -14,7 +14,6 @@ export {
   type ProviderHttpTransportOptions,
 } from "./http-transport.js";
 export {
-  createDirectMediaUploadGrantIssuer,
   MAX_PROVIDER_MEDIA_AUDIO_BYTES,
   MAX_PROVIDER_MEDIA_DATA_URL_DECODED_BYTES,
   MAX_PROVIDER_MEDIA_FILES,
@@ -23,13 +22,10 @@ export {
   MAX_PROVIDER_MEDIA_JSON_BODY_BYTES,
   MAX_PROVIDER_MEDIA_TOTAL_BYTES,
   MAX_PROVIDER_MEDIA_VIDEO_BYTES,
-  ProviderMediaHttpTransport,
   type DirectMediaUploadGrant,
-  type DirectMediaUploadGrantIssuer,
-  type DirectMediaUploadGrantSource,
-  type DirectMediaUploadKind,
   type ProviderMediaHttpMultipart,
   type ProviderMediaHttpMultipartFile,
   type ProviderMediaHttpRequest,
+  type ProviderMediaHttpTransport,
   type ProviderMediaHttpTransportOptions,
 } from "./media-http-transport.js";

@@ -7,10 +7,7 @@ import { setTimeout as delay } from "node:timers/promises";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import WebSocket, { type RawData } from "ws";
 
-import {
-  createDirectMediaUploadGrantIssuer,
-  ProviderMediaHttpTransport,
-} from "@onepix/provider-adapters/node";
+import { createProviderMediaHttpBoundary } from "@onepix/provider-adapters/node/utility-media-http-boundary";
 
 import * as publicTesting from "../src/index.js";
 import {
@@ -707,8 +704,9 @@ describe("scripted provider fixture server", () => {
         responses: [{ json: { ok: true }, status: 201 }],
       }],
     });
-    const issuer = createDirectMediaUploadGrantIssuer();
-    const transport = new ProviderMediaHttpTransport({
+    const boundary = createProviderMediaHttpBoundary();
+    const issuer = boundary.grantIssuer;
+    const transport = boundary.createTransport({
       clock: { now: () => 1_700_000_000_000 },
       credentialResolver: {
         async resolve() {

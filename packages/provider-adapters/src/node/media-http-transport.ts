@@ -16,6 +16,8 @@ import type {
   ProviderHttpResponse,
 } from "../http/contracts.js";
 import {
+  observeProviderMediaHttpTransportBody,
+  readProviderMediaHttpTransportBodyObserver,
   readProviderMediaHttpTransportTestLimits,
 } from "../internal/provider-media-http-transport-test-seam.js";
 import {
@@ -28,9 +30,16 @@ import {
   type ProviderHttpTransportOptions,
   type ProviderTransportClock,
 } from "./http-transport.js";
+import {
+  snapshotExactOwnDataArray,
+  snapshotExactOwnDataRecord,
+  snapshotOwnDataEntries,
+} from "./untrusted-snapshot.js";
 
 const directMediaUploadGrantBrand = Symbol("directMediaUploadGrant");
-const authenticGrants = new WeakMap<object, DirectMediaUploadGrantState>();
+const reflectApply = Reflect.apply;
+const weakMapGet = WeakMap.prototype.get;
+const weakMapSet = WeakMap.prototype.set;
 
 export const MAX_PROVIDER_MEDIA_FILES = 16;
 export const MAX_PROVIDER_MEDIA_IMAGE_BYTES = 20 * 1024 * 1024;
@@ -102,6 +111,18 @@ export interface ProviderMediaHttpRequest {
 
 export type ProviderMediaHttpTransportOptions = ProviderHttpTransportOptions;
 
+export interface ProviderMediaHttpTransport {
+  request(
+    input: ProviderMediaHttpRequest,
+    signal: AbortSignal,
+  ): Promise<ProviderHttpResponse>;
+}
+
+export interface ProviderMediaHttpBoundary {
+  readonly grantIssuer: DirectMediaUploadGrantIssuer;
+  createTransport(options: ProviderMediaHttpTransportOptions): ProviderMediaHttpTransport;
+}
+
 interface DirectMediaUploadGrantState {
   readonly byteLength: number;
   readonly contentType: string;
@@ -131,10 +152,17 @@ interface SnapshotMultipart {
 
 interface SnapshotMediaRequest {
   body(signal: AbortSignal): PreparedProviderHttpRequestBody;
+  cleanup(): Promise<void> | void;
   readonly request: ProviderHttpRequest;
 }
 
 class DirectMediaUploadGrantIssuerImpl implements DirectMediaUploadGrantIssuer {
+  readonly #grants: WeakMap<object, DirectMediaUploadGrantState>;
+
+  constructor(grants: WeakMap<object, DirectMediaUploadGrantState>) {
+    this.#grants = grants;
+  }
+
   issue(source: DirectMediaUploadGrantSource): DirectMediaUploadGrant {
     const snapshot = snapshotGrantSource(source);
     const state: DirectMediaUploadGrantState = Object.freeze({
@@ -156,47 +184,69 @@ class DirectMediaUploadGrantIssuerImpl implements DirectMediaUploadGrantIssuer {
         return state.open(signal);
       },
     });
-    authenticGrants.set(grant, state);
+    reflectApply(weakMapSet, this.#grants, [grant, state]);
     return grant;
   }
 }
 
-export function createDirectMediaUploadGrantIssuer(): DirectMediaUploadGrantIssuer {
-  return Object.freeze(new DirectMediaUploadGrantIssuerImpl());
-}
-
-export class ProviderMediaHttpTransport {
+class ProviderMediaHttpTransportImpl implements ProviderMediaHttpTransport {
   readonly #clock: ProviderTransportClock;
+  readonly #grants: WeakMap<object, DirectMediaUploadGrantState>;
   readonly #limits: MediaLimits;
   readonly #runtime: ProviderHttpTransportRuntime;
+  readonly #bodyObserver: ((body: Uint8Array) => void) | undefined;
 
-  constructor(options: ProviderMediaHttpTransportOptions) {
+  constructor(
+    options: ProviderMediaHttpTransportOptions,
+    grants: WeakMap<object, DirectMediaUploadGrantState>,
+  ) {
     this.#clock = options.clock ?? { now: Date.now };
+    this.#grants = grants;
     this.#limits = mediaLimitsFor(options);
     this.#runtime = new ProviderHttpTransportRuntime(options);
+    this.#bodyObserver = readProviderMediaHttpTransportBodyObserver(options);
   }
 
   async request(
     input: ProviderMediaHttpRequest,
     signal: AbortSignal,
   ): Promise<ProviderHttpResponse> {
-    const snapshot = snapshotMediaRequest(input, this.#clock, this.#limits);
-    return await this.#runtime.request(
-      snapshot.request,
-      signal,
-      (_secret, scopeSignal) => snapshot.body(scopeSignal),
-    );
+    let snapshot: SnapshotMediaRequest | undefined;
+    try {
+      snapshot = snapshotMediaRequest(
+        input,
+        this.#clock,
+        this.#limits,
+        this.#grants,
+        this.#bodyObserver,
+      );
+      return await this.#runtime.request(
+        snapshot.request,
+        signal,
+        (_secret, scopeSignal) => snapshot!.body(scopeSignal),
+      );
+    } finally {
+      await snapshot?.cleanup();
+    }
   }
 }
 
+export function createProviderMediaHttpBoundary(): ProviderMediaHttpBoundary {
+  const grants = new WeakMap<object, DirectMediaUploadGrantState>();
+  const grantIssuer = Object.freeze(new DirectMediaUploadGrantIssuerImpl(grants));
+  return Object.freeze({
+    grantIssuer,
+    createTransport(options: ProviderMediaHttpTransportOptions): ProviderMediaHttpTransport {
+      return new ProviderMediaHttpTransportImpl(options, grants);
+    },
+  });
+}
+
 function snapshotGrantSource(source: DirectMediaUploadGrantSource): DirectMediaUploadGrantSource {
-  if (
-    !isPlainRecord(source) ||
-    !hasExactKeys(source, ["byte_length", "content_type", "filename", "kind", "open"])
-  ) {
-    throw new TypeError("Media upload grant source is invalid");
-  }
-  const values = Object.fromEntries(dataEntries(source));
+  const values = snapshotExactOwnDataRecord(
+    source,
+    ["byte_length", "content_type", "filename", "kind", "open"],
+  );
   const byteLength = values.byte_length;
   const contentType = values.content_type;
   const filename = values.filename;
@@ -227,60 +277,95 @@ function snapshotMediaRequest(
   input: ProviderMediaHttpRequest,
   clock: ProviderTransportClock,
   limits: MediaLimits,
+  grants: WeakMap<object, DirectMediaUploadGrantState>,
+  bodyObserver: ((body: Uint8Array) => void) | undefined,
 ): SnapshotMediaRequest {
   try {
-    if (!isPlainRecord(input)) throw configInvalid();
-    const nowMs = clock.now();
-    if (!Number.isSafeInteger(nowMs) || nowMs < 0) throw configInvalid();
-    if (!Number.isSafeInteger(input.deadline_at_ms) || input.deadline_at_ms <= 0) {
-      throw configInvalid();
-    }
-    if (input.deadline_at_ms <= nowMs) throw timeout();
-    const remainingMs = input.deadline_at_ms - nowMs;
-    if (!Number.isSafeInteger(remainingMs) || remainingMs <= 0) throw timeout();
-    if (input.json !== undefined && input.multipart !== undefined) throw configInvalid();
-    if (input.method === "DELETE" && (input.json !== undefined || input.multipart !== undefined)) {
-      throw configInvalid();
-    }
+    const candidate = snapshotExactOwnDataRecord(
+      input,
+      ["deadline_at_ms", "headers", "limits", "method", "operation", "origin", "path", "proxy"],
+      ["credential", "json", "multipart", "redirectPolicy"],
+    );
     if (
-      input.credential?.placements.some((placement) =>
-        placement.kind !== "bearer" && placement.kind !== "kling-jwt-hs256"
-      )
+      (candidate.method !== "DELETE" && candidate.method !== "GET" && candidate.method !== "POST") ||
+      (candidate.operation !== "read" &&
+        candidate.operation !== "idempotent-submit" &&
+        candidate.operation !== "non-idempotent-submit") ||
+      typeof candidate.origin !== "string" ||
+      typeof candidate.path !== "string" ||
+      (candidate.redirectPolicy !== undefined && candidate.redirectPolicy !== "reject")
     ) {
       throw configInvalid();
     }
-    const hasEncodedBody = input.json !== undefined || input.multipart !== undefined;
-    if (hasEncodedBody && hasHeader(input.headers, "content-type")) throw configInvalid();
-    if (hasHeader(input.headers, "content-length") || hasHeader(input.headers, "transfer-encoding")) {
+    const nowMs = clock.now();
+    if (!Number.isSafeInteger(nowMs) || nowMs < 0) throw configInvalid();
+    const deadlineAtMs = candidate.deadline_at_ms;
+    if (!Number.isSafeInteger(deadlineAtMs) || (deadlineAtMs as number) <= 0) {
+      throw configInvalid();
+    }
+    if ((deadlineAtMs as number) <= nowMs) throw timeout();
+    const remainingMs = (deadlineAtMs as number) - nowMs;
+    if (!Number.isSafeInteger(remainingMs) || remainingMs <= 0) throw timeout();
+    const json = candidate.json === undefined
+      ? undefined
+      : snapshotStrictMediaJson(candidate.json);
+    const multipartValue = candidate.multipart;
+    if (json !== undefined && multipartValue !== undefined) throw configInvalid();
+    if (candidate.method === "DELETE" && (json !== undefined || multipartValue !== undefined)) {
+      throw configInvalid();
+    }
+    const credential = candidate.credential === undefined
+      ? undefined
+      : snapshotMediaCredential(candidate.credential);
+    if (credential !== undefined) {
+      for (let index = 0; index < credential.placements.length; index += 1) {
+        const kind = credential.placements[index]!.kind;
+        if (kind !== "bearer" && kind !== "kling-jwt-hs256") throw configInvalid();
+      }
+    }
+    const headers = snapshotStringRecord(candidate.headers);
+    const requestLimits = snapshotMediaLimits(candidate.limits);
+    const proxy = snapshotMediaProxy(candidate.proxy);
+    const hasEncodedBody = json !== undefined || multipartValue !== undefined;
+    if (hasEncodedBody && hasHeader(headers, "content-type")) throw configInvalid();
+    if (hasHeader(headers, "content-length") || hasHeader(headers, "transfer-encoding")) {
       throw configInvalid();
     }
 
     const request = snapshotProviderHttpRequest({
-      ...(input.credential === undefined ? {} : { credential: input.credential }),
-      headers: input.headers,
-      ...(input.json === undefined ? {} : { json: input.json }),
+      ...(credential === undefined ? {} : { credential }),
+      headers,
+      ...(json === undefined ? {} : { json }),
       limits: {
-        connect_timeout_ms: Math.min(input.limits.connect_timeout_ms, remainingMs),
-        first_byte_timeout_ms: Math.min(input.limits.first_byte_timeout_ms, remainingMs),
-        idle_timeout_ms: Math.min(input.limits.idle_timeout_ms, remainingMs),
-        total_timeout_ms: Math.min(input.limits.total_timeout_ms, remainingMs),
+        connect_timeout_ms: Math.min(requestLimits.connect_timeout_ms, remainingMs),
+        first_byte_timeout_ms: Math.min(requestLimits.first_byte_timeout_ms, remainingMs),
+        idle_timeout_ms: Math.min(requestLimits.idle_timeout_ms, remainingMs),
+        total_timeout_ms: Math.min(requestLimits.total_timeout_ms, remainingMs),
       },
-      method: input.method,
-      operation: input.operation,
-      origin: input.origin,
-      path: input.path,
-      proxy: input.proxy,
-      ...((input.redirectPolicy === "reject" || input.operation !== "read")
+      method: candidate.method as ProviderHttpRequest["method"],
+      operation: candidate.operation as ProviderHttpRequest["operation"],
+      origin: candidate.origin as string,
+      path: candidate.path as string,
+      proxy,
+      ...((candidate.redirectPolicy === "reject" || candidate.operation !== "read" || hasEncodedBody)
         ? { redirectPolicy: "reject" as const }
         : {}),
     });
-    if (input.multipart === undefined) {
+    if (multipartValue === undefined) {
       const encodedJson = encodeMediaJson(request.json, limits);
-      return Object.freeze({ body: () => encodedJson, request });
+      if (encodedJson.body instanceof Uint8Array) {
+        observeProviderMediaHttpTransportBody(bodyObserver, encodedJson.body);
+      }
+      return Object.freeze({
+        body: () => encodedJson,
+        cleanup: () => encodedJson.cleanup?.(),
+        request,
+      });
     }
-    const multipart = snapshotMultipart(input.multipart);
+    const multipart = snapshotMultipart(multipartValue, grants);
     return Object.freeze({
       body: (signal: AbortSignal) => encodeMediaMultipart(multipart, signal),
+      cleanup() {},
       request,
     });
   } catch (error) {
@@ -313,6 +398,149 @@ function encodeMediaJson(
       "content-type": "application/json; charset=utf-8",
     }),
   });
+}
+
+function snapshotStringRecord(value: unknown): Readonly<Record<string, string>> {
+  const entries = snapshotOwnDataEntries(value);
+  const snapshot: Record<string, string> = {};
+  for (let index = 0; index < entries.length; index += 1) {
+    const [name, entryValue] = entries[index]!;
+    if (typeof entryValue !== "string") throw configInvalid();
+    Object.defineProperty(snapshot, name, {
+      enumerable: true,
+      value: entryValue,
+      writable: true,
+    });
+  }
+  return Object.freeze(snapshot);
+}
+
+function snapshotMediaLimits(value: unknown): ProviderHttpLimits {
+  const limits = snapshotExactOwnDataRecord(value, [
+    "connect_timeout_ms",
+    "first_byte_timeout_ms",
+    "idle_timeout_ms",
+    "total_timeout_ms",
+  ]);
+  return Object.freeze({
+    connect_timeout_ms: limits.connect_timeout_ms as number,
+    first_byte_timeout_ms: limits.first_byte_timeout_ms as number,
+    idle_timeout_ms: limits.idle_timeout_ms as number,
+    total_timeout_ms: limits.total_timeout_ms as number,
+  });
+}
+
+function snapshotMediaProxy(value: unknown): SafeProviderProxy | null {
+  if (value === null) return null;
+  const proxy = snapshotExactOwnDataRecord(value, ["origin"]);
+  if (typeof proxy.origin !== "string") throw configInvalid();
+  return Object.freeze({ origin: proxy.origin }) as SafeProviderProxy;
+}
+
+function snapshotMediaCredential(value: unknown): CredentialRequest {
+  const credential = snapshotExactOwnDataRecord(
+    value,
+    ["credential_ref", "placements", "purpose"],
+  );
+  const placementValues = snapshotExactOwnDataArray(credential.placements);
+  const placements: CredentialRequest["placements"][number][] = [];
+  for (let index = 0; index < placementValues.length; index += 1) {
+    const placement = snapshotExactOwnDataRecord(
+      placementValues[index],
+      ["kind"],
+      ["field"],
+    );
+    if (placement.kind === "bearer" || placement.kind === "kling-jwt-hs256") {
+      if (placement.field !== undefined) throw configInvalid();
+      placements.push(Object.freeze({ kind: placement.kind }));
+      continue;
+    }
+    if (
+      (placement.kind !== "json-string" && placement.kind !== "multipart-string") ||
+      placement.field !== "apiKey"
+    ) {
+      throw configInvalid();
+    }
+    placements.push(Object.freeze({ field: "apiKey", kind: placement.kind }));
+  }
+  const purpose = snapshotExactOwnDataRecord(credential.purpose, [
+    "authorization",
+    "kind",
+    "profile_id",
+    "provider_id",
+  ]);
+  if (
+    typeof credential.credential_ref !== "string" ||
+    !/^credential_[a-z0-9]{26}$/u.test(credential.credential_ref) ||
+    purpose.authorization !== "bearer" ||
+    purpose.kind !== "provider-http" ||
+    typeof purpose.profile_id !== "string" ||
+    !/^provider_profile_[a-z0-9]{26}$/u.test(purpose.profile_id) ||
+    typeof purpose.provider_id !== "string" ||
+    purpose.provider_id.length === 0
+  ) {
+    throw configInvalid();
+  }
+  return Object.freeze({
+    credential_ref: credential.credential_ref as CredentialRequest["credential_ref"],
+    placements: Object.freeze(placements),
+    purpose: Object.freeze({
+      authorization: purpose.authorization as "bearer",
+      kind: purpose.kind as "provider-http",
+      profile_id: purpose.profile_id as CredentialRequest["purpose"]["profile_id"],
+      provider_id: purpose.provider_id as string,
+    }),
+  });
+}
+
+function snapshotStrictMediaJson(value: unknown): StrictJsonRecord {
+  const state = { values: 0 };
+  return cloneStrictMediaRecord(value, state, 0);
+}
+
+function cloneStrictMediaRecord(
+  value: unknown,
+  state: { values: number },
+  depth: number,
+): StrictJsonRecord {
+  if (depth > 128) throw configInvalid();
+  const entries = snapshotOwnDataEntries(value);
+  const snapshot: Record<string, StrictJsonValue> = {};
+  for (let index = 0; index < entries.length; index += 1) {
+    const [name, entryValue] = entries[index]!;
+    Object.defineProperty(snapshot, name, {
+      enumerable: true,
+      value: cloneStrictMediaValue(entryValue, state, depth + 1),
+      writable: true,
+    });
+  }
+  return Object.freeze(snapshot) as StrictJsonRecord;
+}
+
+function cloneStrictMediaValue(
+  value: unknown,
+  state: { values: number },
+  depth: number,
+): StrictJsonValue {
+  state.values += 1;
+  if (state.values > MAX_MEDIA_JSON_VALUES || depth > 128) throw configInvalid();
+  if (
+    value === null ||
+    typeof value === "boolean" ||
+    typeof value === "string" ||
+    (typeof value === "number" && Number.isFinite(value))
+  ) {
+    return value as StrictJsonValue;
+  }
+  if (Array.isArray(value)) {
+    const values = snapshotExactOwnDataArray(value);
+    const snapshot: StrictJsonValue[] = [];
+    for (let index = 0; index < values.length; index += 1) {
+      snapshot.push(cloneStrictMediaValue(values[index], state, depth + 1));
+    }
+    return Object.freeze(snapshot);
+  }
+  return cloneStrictMediaRecord(value, state, depth);
 }
 
 function encodeMediaMultipart(
@@ -354,6 +582,7 @@ async function* streamGrant(
   signal: AbortSignal,
 ): AsyncIterable<Uint8Array> {
   let iterator: AsyncIterator<Uint8Array> | undefined;
+  let iteratorReturn: AsyncIterator<Uint8Array>["return"];
   let completed = false;
   let bytes = 0;
   try {
@@ -364,9 +593,11 @@ async function* streamGrant(
     if (iterator === null || typeof iterator !== "object" || typeof iterator.next !== "function") {
       throw configInvalid();
     }
+    const iteratorNext = iterator.next;
+    iteratorReturn = iterator.return;
     for (;;) {
       throwIfMediaStopped(signal);
-      const next = await iterator.next();
+      const next = await nextWithMediaSignal(iterator, iteratorNext, signal);
       throwIfMediaStopped(signal);
       if (next.done) {
         completed = true;
@@ -378,9 +609,13 @@ async function* streamGrant(
     }
     if (bytes !== state.byteLength) throw configInvalid();
   } finally {
-    if (!completed && iterator?.return !== undefined) {
+    if (!completed && iterator !== undefined && iteratorReturn !== undefined) {
       try {
-        await iterator.return();
+        const returned = reflectApply(iteratorReturn, iterator, []);
+        void Promise.resolve(returned).then(
+          () => undefined,
+          () => undefined,
+        );
       } catch {
         // The primary transport failure remains normalized and secret-free.
       }
@@ -388,19 +623,42 @@ async function* streamGrant(
   }
 }
 
-function snapshotMultipart(input: ProviderMediaHttpMultipart): SnapshotMultipart {
-  if (
-    !isPlainRecord(input) ||
-    !hasExactKeys(input, ["fields", "files"]) ||
-    !isPlainRecord(input.fields) ||
-    !Array.isArray(input.files) ||
-    input.files.length < 1 ||
-    input.files.length > MAX_PROVIDER_MEDIA_FILES ||
-    Object.keys(input.files).length !== input.files.length
-  ) {
+async function nextWithMediaSignal(
+  iterator: AsyncIterator<Uint8Array>,
+  next: AsyncIterator<Uint8Array>["next"],
+  signal: AbortSignal,
+): Promise<IteratorResult<Uint8Array>> {
+  let onAbort: (() => void) | undefined;
+  const operation = Promise.resolve().then(() => reflectApply(next, iterator, []));
+  void operation.then(
+    () => undefined,
+    () => undefined,
+  );
+  const aborted = new Promise<never>((_resolve, reject) => {
+    onAbort = () => reject(configInvalid());
+    signal.addEventListener("abort", onAbort, { once: true });
+  });
+  try {
+    throwIfMediaStopped(signal);
+    return await Promise.race([operation, aborted]);
+  } finally {
+    if (onAbort !== undefined) signal.removeEventListener("abort", onAbort);
+  }
+}
+
+function snapshotMultipart(
+  input: unknown,
+  grants: WeakMap<object, DirectMediaUploadGrantState>,
+): SnapshotMultipart {
+  const multipart = snapshotExactOwnDataRecord(input, ["fields", "files"]);
+  const filesInput = snapshotExactOwnDataArray(multipart.files);
+  if (filesInput.length < 1 || filesInput.length > MAX_PROVIDER_MEDIA_FILES) {
     throw configInvalid();
   }
-  const fieldEntries = dataEntries(input.fields).map(([name, value]): [string, string] => {
+  const rawFieldEntries = snapshotOwnDataEntries(multipart.fields);
+  const fieldEntries: Array<[string, string]> = [];
+  for (let index = 0; index < rawFieldEntries.length; index += 1) {
+    const [name, value] = rawFieldEntries[index]!;
     if (
       !SAFE_PART_NAME.test(name) ||
       typeof value !== "string" ||
@@ -409,57 +667,60 @@ function snapshotMultipart(input: ProviderMediaHttpMultipart): SnapshotMultipart
     ) {
       throw configInvalid();
     }
-    return [name, value];
-  });
+    fieldEntries.push([name, value]);
+  }
   if (fieldEntries.length > MAX_MEDIA_FIELDS) throw configInvalid();
 
   let imageBytes = 0;
   let totalBytes = 0;
-  const seenGrants = new Set<object>();
-  const rawFiles = input.files.map((file) => {
-    if (!isPlainRecord(file) || !hasExactKeys(file, ["field", "grant"])) {
-      throw configInvalid();
-    }
+  const seenGrants: object[] = [];
+  const rawFiles: Array<{
+    readonly field: string;
+    readonly state: DirectMediaUploadGrantState;
+  }> = [];
+  for (let index = 0; index < filesInput.length; index += 1) {
+    const file = snapshotExactOwnDataRecord(filesInput[index], ["field", "grant"]);
     const field = file.field;
     const grantValue = file.grant;
     if (typeof field !== "string" || !SAFE_PART_NAME.test(field) || grantValue === null || typeof grantValue !== "object") {
       throw configInvalid();
     }
-    const state = authenticGrants.get(grantValue);
-    const grant = grantValue as DirectMediaUploadGrant;
-    if (
-      state === undefined ||
-      seenGrants.has(grantValue) ||
-      grant.byte_length !== state.byteLength ||
-      grant.content_type !== state.contentType ||
-      grant.filename !== state.filename
-    ) {
-      throw configInvalid();
+    const state = reflectApply(weakMapGet, grants, [grantValue]) as
+      | DirectMediaUploadGrantState
+      | undefined;
+    if (state === undefined) throw configInvalid();
+    for (let seenIndex = 0; seenIndex < seenGrants.length; seenIndex += 1) {
+      if (seenGrants[seenIndex] === grantValue) throw configInvalid();
     }
-    seenGrants.add(grantValue);
+    seenGrants.push(grantValue);
     assertPerKindLimit(state);
     totalBytes = checkedAdd(totalBytes, state.byteLength, MAX_PROVIDER_MEDIA_TOTAL_BYTES);
     if (state.kind === "image") {
       imageBytes = checkedAdd(imageBytes, state.byteLength, MAX_PROVIDER_MEDIA_IMAGE_TOTAL_BYTES);
     }
-    return Object.freeze({ field, state });
-  });
+    rawFiles.push(Object.freeze({ field, state }));
+  }
   const boundary = multipartBoundary(rawFiles);
-  if (fieldEntries.some(([_name, value]) => value.includes(boundary))) throw configInvalid();
+  for (let index = 0; index < fieldEntries.length; index += 1) {
+    if (fieldEntries[index]![1].includes(boundary)) throw configInvalid();
+  }
 
   let contentLength = 0;
-  const fields = fieldEntries
-    .sort(([left], [right]) => left < right ? -1 : left > right ? 1 : 0)
-    .map(([name, value]) => {
-      const bytes = new TextEncoder().encode(
-        `--${boundary}\r\n` +
-        `Content-Disposition: form-data; name="${name}"\r\n\r\n` +
-        `${value}\r\n`,
-      );
-      contentLength = checkedAdd(contentLength, bytes.byteLength, MAX_PROVIDER_MEDIA_MULTIPART_BODY_BYTES);
-      return bytes;
-    });
-  const files = rawFiles.map(({ field, state }) => {
+  sortFieldEntries(fieldEntries);
+  const fields: Uint8Array[] = [];
+  for (let index = 0; index < fieldEntries.length; index += 1) {
+    const [name, value] = fieldEntries[index]!;
+    const bytes = new TextEncoder().encode(
+      `--${boundary}\r\n` +
+      `Content-Disposition: form-data; name="${name}"\r\n\r\n` +
+      `${value}\r\n`,
+    );
+    contentLength = checkedAdd(contentLength, bytes.byteLength, MAX_PROVIDER_MEDIA_MULTIPART_BODY_BYTES);
+    fields.push(bytes);
+  }
+  const files: SnapshotMultipartFile[] = [];
+  for (let index = 0; index < rawFiles.length; index += 1) {
+    const { field, state } = rawFiles[index]!;
     const header = new TextEncoder().encode(
       `--${boundary}\r\n` +
       `Content-Disposition: form-data; name="${field}"; filename="${state.filename}"\r\n` +
@@ -468,8 +729,8 @@ function snapshotMultipart(input: ProviderMediaHttpMultipart): SnapshotMultipart
     contentLength = checkedAdd(contentLength, header.byteLength, MAX_PROVIDER_MEDIA_MULTIPART_BODY_BYTES);
     contentLength = checkedAdd(contentLength, state.byteLength, MAX_PROVIDER_MEDIA_MULTIPART_BODY_BYTES);
     contentLength = checkedAdd(contentLength, CRLF.byteLength, MAX_PROVIDER_MEDIA_MULTIPART_BODY_BYTES);
-    return Object.freeze({ header, state });
-  });
+    files.push(Object.freeze({ header, state }));
+  }
   const closing = new TextEncoder().encode(`--${boundary}--\r\n`);
   contentLength = checkedAdd(contentLength, closing.byteLength, MAX_PROVIDER_MEDIA_MULTIPART_BODY_BYTES);
   return Object.freeze({
@@ -479,6 +740,18 @@ function snapshotMultipart(input: ProviderMediaHttpMultipart): SnapshotMultipart
     fields: Object.freeze(fields),
     files: Object.freeze(files),
   });
+}
+
+function sortFieldEntries(entries: Array<[string, string]>): void {
+  for (let index = 1; index < entries.length; index += 1) {
+    const current = entries[index]!;
+    let insertion = index;
+    while (insertion > 0 && entries[insertion - 1]![0] > current[0]) {
+      entries[insertion] = entries[insertion - 1]!;
+      insertion -= 1;
+    }
+    entries[insertion] = current;
+  }
 }
 
 function multipartBoundary(
@@ -519,11 +792,16 @@ function assertDataUrls(value: StrictJsonValue, maxDecodedBytes: number): number
       continue;
     }
     if (Array.isArray(current)) {
-      stack.push(...current);
+      for (let index = 0; index < current.length; index += 1) {
+        stack.push(current[index]!);
+      }
       continue;
     }
     if (current !== null && typeof current === "object") {
-      stack.push(...Object.values(current));
+      const entries = snapshotOwnDataEntries(current);
+      for (let index = 0; index < entries.length; index += 1) {
+        stack.push(entries[index]![1] as StrictJsonValue);
+      }
     }
   }
   return count;
@@ -572,7 +850,11 @@ function isSupportedMediaMime(contentType: string): boolean {
 }
 
 function hasHeader(headers: Readonly<Record<string, string>>, expected: string): boolean {
-  return Object.keys(headers).some((name) => name.toLowerCase() === expected);
+  const entries = snapshotOwnDataEntries(headers);
+  for (let index = 0; index < entries.length; index += 1) {
+    if (entries[index]![0].toLowerCase() === expected) return true;
+  }
+  return false;
 }
 
 function checkedAdd(total: number, addition: number, max: number): number {
@@ -586,20 +868,6 @@ function throwIfMediaStopped(signal: AbortSignal): void {
   if (signal.aborted) throw configInvalid();
 }
 
-function isPlainRecord(value: unknown): value is Record<string, unknown> {
-  if (value === null || typeof value !== "object" || Array.isArray(value)) return false;
-  const prototype = Object.getPrototypeOf(value);
-  return prototype === Object.prototype || prototype === null;
-}
-
-function hasExactKeys(value: object, expected: readonly string[]): boolean {
-  if (Object.getOwnPropertySymbols(value).length !== 0) return false;
-  const keys = Object.keys(value).sort();
-  const expectedKeys = [...expected].sort();
-  return keys.length === expected.length &&
-    keys.every((key, index) => key === expectedKeys[index]);
-}
-
 function hasCanonicalBase64PaddingBits(payload: string, padding: number): boolean {
   if (padding === 0) return true;
   const alphabet = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
@@ -608,16 +876,4 @@ function hasCanonicalBase64PaddingBits(payload: string, padding: number): boolea
   const value = alphabet.indexOf(significantCharacter);
   if (value < 0) return false;
   return padding === 2 ? (value & 0x0f) === 0 : (value & 0x03) === 0;
-}
-
-function dataEntries(value: Readonly<Record<string, unknown>>): Array<[string, unknown]> {
-  const entries: Array<[string, unknown]> = [];
-  for (const name of Object.keys(value)) {
-    const descriptor = Object.getOwnPropertyDescriptor(value, name);
-    if (descriptor === undefined || !descriptor.enumerable || !("value" in descriptor)) {
-      throw configInvalid();
-    }
-    entries.push([name, descriptor.value]);
-  }
-  return entries;
 }

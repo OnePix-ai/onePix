@@ -196,6 +196,7 @@ export class ProviderHttpTransportRuntime {
   ): Promise<ProviderHttpResponse> {
     let redirectCount = 0;
     let route = initialRoute;
+    const hasRequestBody = requestBody !== undefined;
 
     for (;;) {
       const dispatcher = dispatcherFor(
@@ -222,7 +223,7 @@ export class ProviderHttpTransportRuntime {
           dispatcher,
           headers,
           headersTimeout: input.limits.first_byte_timeout_ms,
-          idempotent: input.operation !== "non-idempotent-submit",
+          idempotent: !hasRequestBody && input.operation !== "non-idempotent-submit",
           maxRedirections: 0 as const,
           method: input.method,
           signal,
@@ -240,6 +241,7 @@ export class ProviderHttpTransportRuntime {
           await consumeBounded(response.body);
           if (
             input.redirectPolicy === "reject" ||
+            hasRequestBody ||
             input.operation === "non-idempotent-submit" ||
             (response.statusCode !== 307 && response.statusCode !== 308) ||
             redirectCount >= MAX_PROVIDER_REDIRECTS ||
@@ -811,6 +813,10 @@ async function withPhaseTimeout<T>(
   timeoutMs: number,
   signal: AbortSignal,
 ): Promise<T> {
+  void operation.then(
+    () => undefined,
+    () => undefined,
+  );
   let timer: ReturnType<typeof setTimeout> | undefined;
   let onAbort: (() => void) | undefined;
   const timeout = new Promise<never>((_resolve, reject) => {

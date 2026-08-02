@@ -8,28 +8,38 @@ import type {
   CredentialResolverPort,
 } from "@onepix/model-ports";
 import * as publicProviderAdapters from "@onepix/provider-adapters";
+import * as publicNodeProviderAdapters from "@onepix/provider-adapters/node";
 import {
-  createDirectMediaUploadGrantIssuer,
   ProviderEndpointPolicy,
-  ProviderMediaHttpTransport,
   type DirectMediaUploadGrant,
-  type DirectMediaUploadGrantIssuer,
   type ProviderMediaHttpRequest,
+  type ProviderMediaHttpTransport,
 } from "@onepix/provider-adapters/node";
+import {
+  createProviderMediaHttpBoundary,
+  type DirectMediaUploadGrantIssuer,
+} from "@onepix/provider-adapters/node/utility-media-http-boundary";
 
 import {
   withProviderHttpTransportRequestExecutor,
   withProviderHttpTransportRequestObserver,
 } from "../src/internal/provider-http-transport-test-seam.js";
-import { withProviderMediaHttpTransportTestLimits } from "../src/internal/provider-media-http-transport-test-seam.js";
+import {
+  withProviderMediaHttpTransportBodyObserver,
+  withProviderMediaHttpTransportTestLimits,
+} from "../src/internal/provider-media-http-transport-test-seam.js";
 
 const MIB = 1024 * 1024;
 const NOW_MS = 1_700_000_000_000;
 const credentialRef = "credential_01j00000000000000000000000" as CredentialRef;
+const mediaBoundary = createProviderMediaHttpBoundary();
 
 describe("provider media HTTP transport", () => {
-  it("keeps grant issuance outside the root adapter API and rejects forged or copied grants", async () => {
+  it("keeps grant authority outside public adapter APIs and binds grants to one boundary", async () => {
     expect(publicProviderAdapters).not.toHaveProperty("createDirectMediaUploadGrantIssuer");
+    expect(publicNodeProviderAdapters).not.toHaveProperty("createDirectMediaUploadGrantIssuer");
+    expect(publicNodeProviderAdapters).not.toHaveProperty("createProviderMediaHttpBoundary");
+    expect(publicNodeProviderAdapters).not.toHaveProperty("ProviderMediaHttpTransport");
 
     let executorCalls = 0;
     const transport = transportFor(async () => {
@@ -46,8 +56,18 @@ describe("provider media HTTP transport", () => {
     } as unknown as DirectMediaUploadGrant;
     const authentic = grantFor({ bytes: [Uint8Array.of(1)] }).grant;
     const copied = { ...authentic } as DirectMediaUploadGrant;
+    const descriptorCopy = Object.defineProperties(
+      {},
+      Object.getOwnPropertyDescriptors(authentic),
+    ) as DirectMediaUploadGrant;
+    const proxied = new Proxy(authentic, {});
+    const otherBoundary = createProviderMediaHttpBoundary();
+    const crossBoundary = grantFor({
+      bytes: [Uint8Array.of(1)],
+      issuer: otherBoundary.grantIssuer,
+    }).grant;
 
-    for (const grant of [forged, copied]) {
+    for (const grant of [forged, copied, descriptorCopy, proxied, crossBoundary]) {
       await expect(transport.request({
         ...requestFor(),
         multipart: {
@@ -58,6 +78,112 @@ describe("provider media HTTP transport", () => {
         failure: { code: "CONFIG_INVALID" },
       });
     }
+    expect(executorCalls).toBe(0);
+  });
+
+  it("does not trust a post-load WeakMap prototype monkeypatch", async () => {
+    let executorCalls = 0;
+    const transport = transportFor(async () => {
+      executorCalls += 1;
+      return emptyResponse();
+    });
+    const forged = {
+      byte_length: 1,
+      content_type: "image/png",
+      filename: "forged.png",
+      async *open() { yield Uint8Array.of(1); },
+    } as unknown as DirectMediaUploadGrant;
+    const originalGet = WeakMap.prototype.get;
+    WeakMap.prototype.get = function () {
+      return {
+        byteLength: 1,
+        contentType: "image/png",
+        filename: "forged.png",
+        kind: "image",
+        nonce: new Uint8Array(16),
+        open: forged.open,
+      };
+    };
+    let failure: unknown;
+    try {
+      failure = await transport.request({
+        ...requestFor(),
+        multipart: { fields: {}, files: [{ field: "image", grant: forged }] },
+      }, new AbortController().signal).catch((error: unknown) => error);
+    } finally {
+      WeakMap.prototype.get = originalGet;
+    }
+    expect(failure).toMatchObject({ failure: { code: "CONFIG_INVALID" } });
+    expect(executorCalls).toBe(0);
+  });
+
+  it("rejects hostile request, multipart, file, array, and proxy shapes before dispatch", async () => {
+    let executorCalls = 0;
+    let methodGetterCalls = 0;
+    let filesGetterCalls = 0;
+    const transport = transportFor(async () => {
+      executorCalls += 1;
+      return emptyResponse();
+    });
+    const grant = grantFor({ bytes: [Uint8Array.of(1)] }).grant;
+    const file = { field: "image", grant };
+
+    const methodGetter = { ...requestFor() } as Record<string, unknown>;
+    Object.defineProperty(methodGetter, "method", {
+      enumerable: true,
+      get() {
+        methodGetterCalls += 1;
+        return methodGetterCalls === 1 ? "POST" : "DELETE";
+      },
+    });
+
+    const filesGetter = { fields: {} } as Record<string, unknown>;
+    Object.defineProperty(filesGetter, "files", {
+      enumerable: true,
+      get() {
+        filesGetterCalls += 1;
+        return [file];
+      },
+    });
+
+    const filesWithOwnMap = [file];
+    Object.defineProperty(filesWithOwnMap, "map", {
+      enumerable: false,
+      value: () => [],
+    });
+    const sparseFiles = new Array(2);
+    sparseFiles[0] = file;
+    const accessorFiles = [file];
+    Object.defineProperty(accessorFiles, "0", {
+      enumerable: true,
+      get: () => file,
+    });
+    const customPrototypeFile = Object.assign(Object.create({ inherited: true }), file);
+    const proxyRequest = new Proxy(requestFor(), {});
+    const proxyConfig = { ...requestFor(), proxy: new Proxy({ origin: "https://proxy.example" }, {}) };
+    const unexpected = { ...requestFor(), surprise: true };
+    Object.defineProperty(unexpected, Symbol("surprise"), { value: true });
+
+    const hostileRequests = [
+      methodGetter,
+      { ...requestFor(), multipart: filesGetter },
+      { ...requestFor(), multipart: { fields: {}, files: filesWithOwnMap } },
+      { ...requestFor(), multipart: { fields: {}, files: sparseFiles } },
+      { ...requestFor(), multipart: { fields: {}, files: accessorFiles } },
+      { ...requestFor(), multipart: { fields: {}, files: [customPrototypeFile] } },
+      proxyRequest,
+      proxyConfig,
+      unexpected,
+    ];
+
+    for (const request of hostileRequests) {
+      await expect(transport.request(
+        request as unknown as ProviderMediaHttpRequest,
+        new AbortController().signal,
+      )).rejects.toMatchObject({ failure: { code: "CONFIG_INVALID" } });
+    }
+    expect(methodGetterCalls).toBe(0);
+    expect(filesGetterCalls).toBe(0);
     expect(executorCalls).toBe(0);
   });
 
@@ -175,7 +301,7 @@ describe("provider media HTTP transport", () => {
   });
 
   it("rejects unsafe grant filenames and unsupported MIME-kind combinations at issuance", () => {
-    const issuer = createDirectMediaUploadGrantIssuer();
+    const issuer = mediaBoundary.grantIssuer;
     const open = async function* () { yield Uint8Array.of(1); };
 
     expect(() => issuer.issue({
@@ -371,6 +497,32 @@ describe("provider media HTTP transport", () => {
     expect(upload.state().opens).toBeLessThanOrEqual(1);
   });
 
+  it.each([307, 308])("rejects a %s redirect for a read-labeled body without replay", async (statusCode) => {
+    let executorCalls = 0;
+    const observations: unknown[] = [];
+    const upload = grantFor({ bytes: [Uint8Array.of(1)] });
+    const transport = transportFor(async (_url, options) => {
+      executorCalls += 1;
+      await consumeBody((options as { readonly body?: AsyncIterable<Uint8Array> }).body);
+      return {
+        body: (async function* () {})(),
+        headers: { location: "/submit" },
+        statusCode,
+      } as never;
+    }, { observations });
+
+    await expect(transport.request({
+      ...requestFor(),
+      multipart: { fields: {}, files: [{ field: "image", grant: upload.grant }] },
+      operation: "read",
+    }, new AbortController().signal)).rejects.toMatchObject({
+      failure: { code: "UPSTREAM_REJECTED" },
+    });
+    expect(executorCalls).toBe(1);
+    expect(upload.state().opens).toBe(1);
+    expect(observations).toEqual([{ idempotent: false, method: "POST" }]);
+  });
+
   it("rejects an expired absolute deadline before route authorization or stream use", async () => {
     const lookup = vi.fn(async () => [{ address: "93.184.216.34", family: 4 as const }]);
     const upload = grantFor({ bytes: [Uint8Array.of(1)] });
@@ -396,7 +548,7 @@ describe("provider media HTTP transport", () => {
     const controller = new AbortController();
     let nextCalls = 0;
     let returnCalls = 0;
-    const issuer = createDirectMediaUploadGrantIssuer();
+    const issuer = mediaBoundary.grantIssuer;
     const grant = issuer.issue({
       byte_length: 2,
       content_type: "image/png",
@@ -451,6 +603,146 @@ describe("provider media HTTP transport", () => {
     });
     expect(upload.state()).toEqual({ opens: 1, returns: 1 });
   });
+
+  it("interrupts a pending source next on caller abort and releases the credential lease", async () => {
+    const controller = new AbortController();
+    let nextCalls = 0;
+    let returnCalls = 0;
+    let leaseReleased = false;
+    let rejectLateNext: ((reason?: unknown) => void) | undefined;
+    const lateNext = new Promise<IteratorResult<Uint8Array>>((_resolve, reject) => {
+      rejectLateNext = reject;
+    });
+    const grant = mediaBoundary.grantIssuer.issue({
+      byte_length: 1,
+      content_type: "image/png",
+      filename: "pending.png",
+      kind: "image",
+      open() {
+        const iterator: AsyncIterableIterator<Uint8Array> = {
+          [Symbol.asyncIterator]() { return iterator; },
+          next() {
+            nextCalls += 1;
+            return lateNext;
+          },
+          return() {
+            returnCalls += 1;
+            return new Promise(() => {});
+          },
+        };
+        return iterator;
+      },
+    });
+    const transport = transportFor(async (_url, options) => {
+      await consumeBody((options as { readonly body?: AsyncIterable<Uint8Array> }).body);
+      return emptyResponse();
+    }, {
+      credentialResolver: resolverWithRelease("lease-secret", () => { leaseReleased = true; }),
+    });
+    const request = transport.request({
+      ...requestFor(),
+      credential: bearerCredential(),
+      multipart: { fields: {}, files: [{ field: "image", grant }] },
+    }, controller.signal);
+
+    await waitUntil(() => nextCalls === 1);
+    controller.abort();
+    const settled = await Promise.race([
+      request.catch((error: unknown) => error),
+      delayFor(150).then(() => "still-pending" as const),
+    ]);
+    expect(settled).not.toBe("still-pending");
+    expect(settled).toMatchObject({ failure: { code: "CANCELLED" } });
+    expect(returnCalls).toBe(1);
+    expect(leaseReleased).toBe(true);
+
+    rejectLateNext?.(new Error("late secret source failure"));
+    await delayFor(0);
+    expect(nextCalls).toBe(1);
+  });
+
+  it("interrupts a pending source next at the absolute total deadline", async () => {
+    let nextCalls = 0;
+    let returnCalls = 0;
+    const grant = mediaBoundary.grantIssuer.issue({
+      byte_length: 1,
+      content_type: "image/png",
+      filename: "deadline.png",
+      kind: "image",
+      open() {
+        const iterator: AsyncIterableIterator<Uint8Array> = {
+          [Symbol.asyncIterator]() { return iterator; },
+          next() {
+            nextCalls += 1;
+            return new Promise(() => {});
+          },
+          return() {
+            returnCalls += 1;
+            return new Promise(() => {});
+          },
+        };
+        return iterator;
+      },
+    });
+    const transport = transportFor(async (_url, options) => {
+      await consumeBody((options as { readonly body?: AsyncIterable<Uint8Array> }).body);
+      return emptyResponse();
+    });
+    const request = transport.request({
+      ...requestFor(),
+      deadline_at_ms: NOW_MS + 30,
+      limits: { ...requestFor().limits, total_timeout_ms: 30 },
+      multipart: { fields: {}, files: [{ field: "image", grant }] },
+    }, new AbortController().signal);
+
+    const settled = await Promise.race([
+      request.catch((error: unknown) => error),
+      delayFor(180).then(() => "still-pending" as const),
+    ]);
+    expect(settled).not.toBe("still-pending");
+    expect(settled).toMatchObject({ failure: { code: "TIMEOUT" } });
+    expect(nextCalls).toBe(1);
+    expect(returnCalls).toBe(1);
+  });
+
+  it.each(["endpoint", "proxy", "cancel", "credential", "executor"] as const)(
+    "zeroes owned JSON media bytes after a pre-dispatch %s failure",
+    async (failureAt) => {
+      let observedBody: Uint8Array | undefined;
+      let lookupCalls = 0;
+      const transport = transportFor(async () => {
+        if (failureAt === "executor") throw new Error("executor failed");
+        return emptyResponse();
+      }, {
+        bodyObserver: (body) => { observedBody = body; },
+        ...(failureAt === "credential"
+          ? { credentialResolver: { async resolve() { throw new Error("credential failed"); } } }
+          : {}),
+        ...(failureAt === "endpoint" || failureAt === "proxy"
+          ? { lookup: async () => {
+              lookupCalls += 1;
+              if (failureAt === "endpoint" || lookupCalls === 2) {
+                throw new Error(`${failureAt} failed`);
+              }
+              return [{ address: "93.184.216.34", family: 4 as const }];
+            } }
+          : {}),
+      });
+      const credential = failureAt === "credential" ? bearerCredential() : undefined;
+      const controller = new AbortController();
+      if (failureAt === "cancel") controller.abort();
+
+      await expect(transport.request({
+        ...requestFor(),
+        ...(credential === undefined ? {} : { credential }),
+        json: { image: "data:image/png;base64,AQ==" },
+        ...(failureAt === "proxy" ? { proxy: { origin: "https://proxy.example" } } : {}),
+      }, controller.signal)).rejects.toBeDefined();
+
+      expect(observedBody).toBeDefined();
+      expect([...observedBody!]).toEqual(Array(observedBody!.byteLength).fill(0));
+    },
+  );
 
   it("creates the exact request-scoped Kling HS256 JWT without exposing it to diagnostics", async () => {
     const diagnostics: unknown[] = [];
@@ -512,6 +804,18 @@ describe("provider media HTTP transport", () => {
       envelope: JSON.stringify({ access_key: "access-key", kind: "kling-access-secret", schema_version: 1, secret_key: "x".repeat(257) }),
       label: "invalid secret-key bounds",
     },
+    {
+      envelope: "{\"__proto__\":{\"access_key\":\"access-key\",\"kind\":\"kling-access-secret\",\"schema_version\":1,\"secret_key\":\"secret-key\"}}",
+      label: "prototype-only required fields",
+    },
+    {
+      envelope: JSON.stringify({ access_key: "access-key", extra: true, kind: "kling-access-secret", schema_version: 1, secret_key: "secret-key" }),
+      label: "extra envelope fields",
+    },
+    {
+      envelope: "{\"access_key\":\"access-key\",\"constructor\":{},\"kind\":\"kling-access-secret\",\"schema_version\":1,\"secret_key\":\"secret-key\"}",
+      label: "constructor pollution",
+    },
   ])("rejects Kling $label before sending", async ({ envelope }) => {
     let executorCalls = 0;
     const transport = transportFor(async () => {
@@ -530,16 +834,60 @@ describe("provider media HTTP transport", () => {
     expect(executorCalls).toBe(0);
   });
 
+  it("rejects inherited accessor-only Kling fields without invoking them", async () => {
+    let getterCalls = 0;
+    const inherited = {
+      configurable: true,
+      get() {
+        getterCalls += 1;
+        return "access-key";
+      },
+    };
+    Object.defineProperties(Object.prototype, {
+      access_key: inherited,
+      schema_version: { ...inherited, get: () => { getterCalls += 1; return 1; } },
+      secret_key: { ...inherited, get: () => { getterCalls += 1; return "secret-key"; } },
+    });
+    try {
+      let executorCalls = 0;
+      const transport = transportFor(async () => {
+        executorCalls += 1;
+        return emptyResponse();
+      }, {
+        credentialResolver: resolverForEnvelope('{"kind":"kling-access-secret"}'),
+      });
+
+      await expect(transport.request({
+        ...requestFor(),
+        credential: klingCredential(),
+        method: "GET",
+        operation: "read",
+      }, new AbortController().signal)).rejects.toMatchObject({
+        failure: { code: "CONFIG_INVALID" },
+      });
+      expect(getterCalls).toBe(0);
+      expect(executorCalls).toBe(0);
+    } finally {
+      delete (Object.prototype as Record<string, unknown>).access_key;
+      delete (Object.prototype as Record<string, unknown>).schema_version;
+      delete (Object.prototype as Record<string, unknown>).secret_key;
+    }
+  });
+
   it("preserves network failure normalization after request-scoped Kling signing", async () => {
+    let envelopeAfterConsumer: Uint8Array | undefined;
     const transport = transportFor(async () => {
       throw new Error("simulated upstream failure");
     }, {
-      credentialResolver: resolverForEnvelope(JSON.stringify({
-        access_key: "access-key",
-        kind: "kling-access-secret",
-        schema_version: 1,
-        secret_key: "secret-key",
-      })),
+      credentialResolver: resolverForEnvelopeWithObservation(
+        JSON.stringify({
+          access_key: "access-key",
+          kind: "kling-access-secret",
+          schema_version: 1,
+          secret_key: "secret-key",
+        }),
+        (bytes) => { envelopeAfterConsumer = bytes.slice(); },
+      ),
     });
 
     const failure = await transport.request({
@@ -551,6 +899,10 @@ describe("provider media HTTP transport", () => {
 
     expect(failure).toMatchObject({ failure: { code: "NETWORK_UNAVAILABLE" } });
     expect(JSON.stringify(failure)).not.toMatch(/access-key|secret-key|eyJ/u);
+    expect(envelopeAfterConsumer).toBeDefined();
+    expect([...envelopeAfterConsumer!]).toEqual(
+      Array(envelopeAfterConsumer!.byteLength).fill(0),
+    );
   });
 
   it("rejects an unsafe JWT clock before resolving a credential", async () => {
@@ -602,6 +954,7 @@ function transportFor(
       readonly max_json_body_bytes: number;
     };
     readonly observations?: unknown[];
+    readonly bodyObserver?: (body: Uint8Array) => void;
   } = {},
 ): ProviderMediaHttpTransport {
   let transportOptions = withProviderHttpTransportRequestExecutor({
@@ -627,7 +980,13 @@ function transportFor(
       options.mediaLimits,
     );
   }
-  return new ProviderMediaHttpTransport(transportOptions);
+  if (options.bodyObserver !== undefined) {
+    transportOptions = withProviderMediaHttpTransportBodyObserver(
+      transportOptions,
+      options.bodyObserver,
+    );
+  }
+  return mediaBoundary.createTransport(transportOptions);
 }
 
 function grantFor(options: {
@@ -643,7 +1002,7 @@ function grantFor(options: {
 } {
   let opens = 0;
   let returns = 0;
-  const issuer = options.issuer ?? createDirectMediaUploadGrantIssuer();
+  const issuer = options.issuer ?? mediaBoundary.grantIssuer;
   const grant = issuer.issue({
     byte_length: options.byteLength ?? options.bytes.reduce((total, chunk) => total + chunk.byteLength, 0),
     content_type: options.contentType ?? "image/png",
@@ -719,10 +1078,44 @@ function klingCredential() {
   };
 }
 
+function bearerCredential() {
+  return {
+    credential_ref: credentialRef,
+    placements: [{ kind: "bearer" }] as const,
+    purpose: {
+      authorization: "bearer" as const,
+      kind: "provider-http" as const,
+      profile_id: "provider_profile_01j00000000000000000000000" as const,
+      provider_id: "test-provider",
+    },
+  };
+}
+
 function resolverForEnvelope(envelope: string): CredentialResolverPort {
   return {
     async resolve() {
       return observingLease(envelope);
+    },
+  };
+}
+
+function resolverForEnvelopeWithObservation(
+  envelope: string,
+  observe: (bytes: Uint8Array) => void,
+): CredentialResolverPort {
+  return {
+    async resolve() {
+      return {
+        async use<T>(consumer: (secret: Uint8Array) => Promise<T>): Promise<T> {
+          const bytes = new TextEncoder().encode(envelope);
+          try {
+            return await consumer(bytes);
+          } finally {
+            observe(bytes);
+            bytes.fill(0);
+          }
+        },
+      };
     },
   };
 }
@@ -738,6 +1131,36 @@ function observingLease(value: string): CredentialLease {
       }
     },
   };
+}
+
+function resolverWithRelease(value: string, released: () => void): CredentialResolverPort {
+  return {
+    async resolve() {
+      return {
+        async use<T>(consumer: (secret: Uint8Array) => Promise<T>): Promise<T> {
+          const bytes = new TextEncoder().encode(value);
+          try {
+            return await consumer(bytes);
+          } finally {
+            bytes.fill(0);
+            released();
+          }
+        },
+      };
+    },
+  };
+}
+
+async function waitUntil(predicate: () => boolean): Promise<void> {
+  for (let attempt = 0; attempt < 50; attempt += 1) {
+    if (predicate()) return;
+    await delayFor(1);
+  }
+  throw new Error("Timed out waiting for media stream state");
+}
+
+function delayFor(milliseconds: number): Promise<void> {
+  return new Promise((resolve) => setTimeout(resolve, milliseconds));
 }
 
 function decodeJwtPart(value: string): unknown {
