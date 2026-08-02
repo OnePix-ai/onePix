@@ -272,8 +272,14 @@ describe("UtilityProviderHost", () => {
     const { host, http } = hostHarness();
     await host.applyStartupSnapshot(SNAPSHOT_A);
 
+    await expect(host.listConnectionCapabilities()).resolves.toEqual([{
+      mode: "local-validation",
+      profile_id: PROFILE_ID,
+    }]);
+
     await expect(host.testConnection(PROFILE_ID, new AbortController().signal))
       .resolves.toEqual({
+        mode: "local-validation",
         model_id: SNAPSHOT_A.profiles[0]!.models[0]!.model_id,
         provider_id: "fixture-provider",
       });

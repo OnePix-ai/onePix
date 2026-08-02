@@ -48,12 +48,14 @@ export {
 } from "./render-bridge.js";
 export {
   preparedProviderRegistryIdSchema,
+  providerConnectionCapabilitySummarySchema,
   utilityCommandSchema,
   utilityEventSchema,
   utilityStartupRequestId,
   type PreparedProviderRegistry,
   type PreparedProviderWorkflowRefresh,
   type ProviderActivationResult,
+  type ProviderConnectionCapabilitySummary,
   type ProviderConnectionTestResult,
   type ProviderUtilityClient,
   type ProviderUtilityControl,

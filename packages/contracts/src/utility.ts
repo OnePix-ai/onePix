@@ -54,6 +54,11 @@ const providerUtilityEnvelope = {
   timestamp: z.iso.datetime({ offset: true }),
 };
 
+export const providerConnectionCapabilitySummarySchema = z.object({
+  mode: z.enum(["local-validation", "remote-safe"]),
+  profile_id: providerProfileIdSchema,
+}).strict();
+
 export const utilityCommandSchema = z.discriminatedUnion("type", [
   z.object({ ...utilityEnvelope, type: z.literal("health.check") }).strict(),
   z
@@ -108,6 +113,10 @@ export const utilityCommandSchema = z.discriminatedUnion("type", [
       type: z.literal("provider.test"),
     })
     .strict(),
+  z.object({
+    ...providerUtilityEnvelope,
+    type: z.literal("provider.connection-capabilities"),
+  }).strict(),
   z.object({
     ...providerUtilityEnvelope,
     type: z.literal("provider.workflow-catalog"),
@@ -241,11 +250,17 @@ export const utilityEventSchema = z.discriminatedUnion("type", [
   z
     .object({
       ...providerUtilityEnvelope,
+      mode: providerConnectionCapabilitySummarySchema.shape.mode,
       model_id: z.string().min(1).max(128),
       provider_id: z.string().regex(/^[a-z][a-z0-9.-]{0,63}$/u),
       type: z.literal("provider.tested"),
     })
     .strict(),
+  z.object({
+    ...providerUtilityEnvelope,
+    capabilities: z.array(providerConnectionCapabilitySummarySchema).max(32),
+    type: z.literal("provider.connection-capabilities-listed"),
+  }).strict(),
   z.object({
     ...providerUtilityEnvelope,
     type: z.literal("provider.workflow-cataloged"),
@@ -286,8 +301,14 @@ export interface ProviderActivationResult {
 }
 
 export interface ProviderConnectionTestResult {
+  readonly mode: ProviderConnectionCapabilitySummary["mode"];
   readonly model_id: string;
   readonly provider_id: string;
+}
+
+export interface ProviderConnectionCapabilitySummary {
+  readonly mode: "local-validation" | "remote-safe";
+  readonly profile_id: ProviderProfileId;
 }
 
 export interface PreparedProviderWorkflowRefresh
@@ -297,6 +318,9 @@ extends PreparedProviderRegistry {
 }
 
 export interface ProviderUtilityControl {
+  listConnectionCapabilities(): Promise<
+    readonly ProviderConnectionCapabilitySummary[]
+  >;
   listWorkflowCatalog(): Promise<readonly WorkflowCatalogEntry[]>;
   prepareSnapshot(
     snapshot: ProviderConfigSnapshot,

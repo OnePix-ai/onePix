@@ -654,7 +654,11 @@ function createHarness(options: {
       },
       testConnection: async (profileId: string, signal: AbortSignal) => {
         effects.providerTest.push({ profileId, signal });
-        return { model_id: "gpt-4.1-mini", provider_id: "openai-compatible" };
+        return {
+          mode: "local-validation" as const,
+          model_id: "gpt-4.1-mini",
+          provider_id: "openai-compatible",
+        };
       },
     },
     resourceImport: {

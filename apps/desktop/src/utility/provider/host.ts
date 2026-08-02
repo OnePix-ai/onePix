@@ -4,6 +4,7 @@ import {
   preparedProviderRegistryIdSchema,
   type PreparedProviderRegistry,
   type ProviderActivationResult,
+  type ProviderConnectionCapabilitySummary,
   type ProviderConnectionTestResult,
   type PreparedProviderWorkflowRefresh,
   type ProviderUtilityControl,
@@ -131,6 +132,22 @@ export class UtilityProviderHost implements ProviderUtilityControl {
         ? []
         : [Object.freeze({ availability: "ready" as const, descriptor })];
     }));
+  }
+
+  async listConnectionCapabilities(): Promise<
+    readonly ProviderConnectionCapabilitySummary[]
+  > {
+    this.#assertAvailable();
+    const active = this.#active;
+    if (active === undefined) {
+      throw new UtilityProviderHostError("CONFIG_INVALID");
+    }
+    return Object.freeze([...active.connectionTests].map(([profileId, capability]) =>
+      Object.freeze({
+        mode: capability.mode,
+        profile_id: profileId as ProviderProfileId,
+      })
+    ));
   }
 
   async prepareSnapshot(
@@ -319,6 +336,7 @@ export class UtilityProviderHost implements ProviderUtilityControl {
         await registration.probe(signal);
       }
       return Object.freeze({
+        mode: registration.mode,
         model_id: model.model_id,
         provider_id: profile.provider_id,
       });

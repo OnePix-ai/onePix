@@ -195,6 +195,7 @@ describe("ProviderUtilityClient", () => {
     );
     const test = supervisor.commands.at(-1)!;
     supervisor.emit({
+      mode: "local-validation",
       model_id: "fixture-model",
       provider_id: "fixture-provider",
       request_id: test.request_id,
@@ -202,7 +203,35 @@ describe("ProviderUtilityClient", () => {
       timestamp: "2026-07-29T00:00:00.000Z",
       type: "provider.tested",
     });
-    await expect(tested).resolves.toEqual({ model_id: "fixture-model", provider_id: "fixture-provider" });
+    await expect(tested).resolves.toEqual({
+      mode: "local-validation",
+      model_id: "fixture-model",
+      provider_id: "fixture-provider",
+    });
+  });
+
+  it("lists only safe connection capability metadata", async () => {
+    const { client, supervisor } = harness();
+    const listed = client.listConnectionCapabilities();
+    const command = supervisor.commands.at(-1)!;
+    expect(command).toMatchObject({
+      type: "provider.connection-capabilities",
+    });
+    supervisor.emit({
+      capabilities: [{
+        mode: "remote-safe",
+        profile_id: PROFILE_ID,
+      }],
+      request_id: command.request_id,
+      schema_version: 1,
+      timestamp: "2026-07-29T00:00:00.000Z",
+      type: "provider.connection-capabilities-listed",
+    });
+
+    await expect(listed).resolves.toEqual([{
+      mode: "remote-safe",
+      profile_id: PROFILE_ID,
+    }]);
   });
 
   it("sends the exact workflow refresh command and accepts only its matching safe event", async () => {

@@ -1,6 +1,7 @@
 import {
   utilityCommandSchema,
   type ProviderActivationResult,
+  type ProviderConnectionCapabilitySummary,
   type ProviderConnectionTestResult,
   type PreparedProviderRegistry,
   type PreparedProviderWorkflowRefresh,
@@ -194,9 +195,28 @@ export class ProviderUtilityClient implements ProviderUtilityClientContract {
     );
     if (event.type !== "provider.tested") throw clientError("PROVIDER_UTILITY_INVALID_RESPONSE");
     return Object.freeze({
+      mode: event.mode,
       model_id: event.model_id,
       provider_id: event.provider_id,
     });
+  }
+
+  async listConnectionCapabilities(): Promise<
+    readonly ProviderConnectionCapabilitySummary[]
+  > {
+    const event = await this.#request(
+      "provider.connection-capabilities-listed",
+      (metadata) => ({
+        ...metadata,
+        type: "provider.connection-capabilities",
+      }),
+    );
+    if (event.type !== "provider.connection-capabilities-listed") {
+      throw clientError("PROVIDER_UTILITY_INVALID_RESPONSE");
+    }
+    return Object.freeze(event.capabilities.map((capability) =>
+      Object.freeze({ ...capability })
+    ));
   }
 
   async listWorkflowCatalog(): Promise<readonly WorkflowCatalogEntry[]> {

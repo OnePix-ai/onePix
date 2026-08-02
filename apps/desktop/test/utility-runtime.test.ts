@@ -159,6 +159,10 @@ describe("createUtilityRuntime", () => {
         discardPrepared: async (preparedId) => {
           calls.push(`discard:${preparedId}`);
         },
+        listConnectionCapabilities: async () => [{
+          mode: "local-validation" as const,
+          profile_id: "provider_profile_01j00000000000000000000000" as ProviderProfileId,
+        }],
         listWorkflowCatalog: async () => [{
           availability: "ready" as const,
           descriptor: {
@@ -224,6 +228,21 @@ describe("createUtilityRuntime", () => {
     });
 
     port.emit({
+      request_id: "provider_request_01j00000000000000000000005",
+      schema_version: 1,
+      timestamp: "2026-07-29T00:00:00.000Z",
+      type: "provider.connection-capabilities",
+    });
+    await settleBackground();
+    expect(port.posted.at(-1)).toMatchObject({
+      capabilities: [{
+        mode: "local-validation",
+        profile_id: "provider_profile_01j00000000000000000000000",
+      }],
+      type: "provider.connection-capabilities-listed",
+    });
+
+    port.emit({
       profile_id: "provider_profile_01j00000000000000000000000",
       request_id: "provider_request_01j00000000000000000000001",
       schema_version: 1,
@@ -261,12 +280,17 @@ describe("createUtilityRuntime", () => {
         activatePrepared: async () => ({ snapshot_id: providerSnapshot.snapshot_id }),
         applyStartupSnapshot: async () => ({ snapshot_id: providerSnapshot.snapshot_id }),
         discardPrepared: async () => undefined,
+        listConnectionCapabilities: async () => [],
         listWorkflowCatalog: async () => [],
         prepareWorkflowRefresh: unusedWorkflowRefresh,
         prepareSnapshot: () => new Promise((_resolve, reject) => {
           rejectPrepare = reject;
         }),
-        testConnection: async () => ({ model_id: "unused", provider_id: "unused" }),
+        testConnection: async () => ({
+          mode: "local-validation",
+          model_id: "unused",
+          provider_id: "unused",
+        }),
       },
     });
     const command = {
@@ -305,6 +329,7 @@ describe("createUtilityRuntime", () => {
         applyStartupSnapshot: async () => ({ snapshot_id: providerSnapshot.snapshot_id }),
         discardPrepared: async () => undefined,
         dispose: () => { hostDisposed += 1; },
+        listConnectionCapabilities: async () => [],
         listWorkflowCatalog: async () => [],
         prepareWorkflowRefresh: unusedWorkflowRefresh,
         prepareSnapshot: async () => ({
@@ -352,6 +377,7 @@ describe("createUtilityRuntime", () => {
         applyStartupSnapshot: async () => ({ snapshot_id: providerSnapshot.snapshot_id }),
         discardPrepared: async () => undefined,
         dispose: () => { hostDisposed += 1; },
+        listConnectionCapabilities: async () => [],
         listWorkflowCatalog: async () => [],
         prepareSnapshot: async () => ({
           prepared_id: "provider_prepared_01j00000000000000000000000",
@@ -365,7 +391,11 @@ describe("createUtilityRuntime", () => {
             });
           });
         },
-        testConnection: async () => ({ model_id: "unused", provider_id: "unused" }),
+        testConnection: async () => ({
+          mode: "local-validation",
+          model_id: "unused",
+          provider_id: "unused",
+        }),
       },
     });
     const requestId = "provider_request_01j00000000000000000000005";
@@ -396,6 +426,7 @@ describe("createUtilityRuntime", () => {
         activatePrepared: async () => ({ snapshot_id: providerSnapshot.snapshot_id }),
         applyStartupSnapshot: async () => ({ snapshot_id: providerSnapshot.snapshot_id }),
         discardPrepared: async () => undefined,
+        listConnectionCapabilities: async () => [],
         listWorkflowCatalog: async () => [],
         prepareWorkflowRefresh: unusedWorkflowRefresh,
         prepareSnapshot: async () => {
@@ -403,7 +434,11 @@ describe("createUtilityRuntime", () => {
             code: "CONFIG_INVALID",
           });
         },
-        testConnection: async () => ({ model_id: "unused", provider_id: "unused" }),
+        testConnection: async () => ({
+          mode: "local-validation",
+          model_id: "unused",
+          provider_id: "unused",
+        }),
       },
     });
     port.emit({

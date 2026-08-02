@@ -3,6 +3,7 @@ import {
   utilityCommandSchema,
   utilityEventSchema,
   type ProviderActivationResult,
+  type ProviderConnectionCapabilitySummary,
   type ProviderConnectionTestResult,
   type PreparedProviderRegistry,
 } from "@onepix/contracts";
@@ -53,6 +54,10 @@ describe("provider Utility contracts", () => {
     },
     {
       ...ENVELOPE,
+      type: "provider.connection-capabilities",
+    },
+    {
+      ...ENVELOPE,
       profile_id: PROFILE_ID,
       snapshot: SNAPSHOT,
       type: "provider.workflow-refresh",
@@ -72,9 +77,15 @@ describe("provider Utility contracts", () => {
     { ...ENVELOPE, prepared_id: PREPARED_ID, type: "provider.discarded" },
     {
       ...ENVELOPE,
+      mode: "local-validation",
       model_id: "fixture-text-model",
       provider_id: "fixture-provider",
       type: "provider.tested",
+    },
+    {
+      ...ENVELOPE,
+      capabilities: [{ mode: "remote-safe", profile_id: PROFILE_ID }],
+      type: "provider.connection-capabilities-listed",
     },
     {
       ...ENVELOPE,
@@ -151,8 +162,27 @@ describe("provider Utility contracts", () => {
       readonly snapshot_id: typeof SNAPSHOT.snapshot_id;
     }>();
     expectTypeOf<ProviderConnectionTestResult>().toEqualTypeOf<{
+      readonly mode: "local-validation" | "remote-safe";
       readonly model_id: string;
       readonly provider_id: string;
     }>();
+    expectTypeOf<ProviderConnectionCapabilitySummary>().toEqualTypeOf<{
+      readonly mode: "local-validation" | "remote-safe";
+      readonly profile_id: string;
+    }>();
+  });
+
+  it("rejects unsafe connection capability metadata", () => {
+    for (const capability of [
+      { mode: "generation", profile_id: PROFILE_ID },
+      { endpoint: "https://provider.example", mode: "remote-safe", profile_id: PROFILE_ID },
+      { credential_ref: "credential_01j00000000000000000000000", mode: "local-validation", profile_id: PROFILE_ID },
+    ]) {
+      expect(utilityEventSchema.safeParse({
+        ...ENVELOPE,
+        capabilities: [capability],
+        type: "provider.connection-capabilities-listed",
+      }).success).toBe(false);
+    }
   });
 });

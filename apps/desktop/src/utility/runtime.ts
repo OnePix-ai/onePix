@@ -630,6 +630,19 @@ export function createUtilityRuntime(
             });
             return;
           }
+          case "provider.connection-capabilities": {
+            const capabilities = await host.listConnectionCapabilities();
+            finishProviderRequest(state, () => {
+              post({
+                capabilities,
+                request_id: command.request_id,
+                schema_version: 1,
+                timestamp: clock.now().toISOString(),
+                type: "provider.connection-capabilities-listed",
+              });
+            });
+            return;
+          }
           case "provider.workflow-catalog": {
             const workflows = await host.listWorkflowCatalog();
             finishProviderRequest(state, () => {
@@ -797,6 +810,7 @@ export function createUtilityRuntime(
       case "provider.activate":
       case "provider.discard":
       case "provider.test":
+      case "provider.connection-capabilities":
       case "provider.workflow-catalog":
       case "provider.workflow-refresh":
         runProviderOperation(result.data);
