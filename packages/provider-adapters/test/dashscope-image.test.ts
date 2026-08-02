@@ -37,6 +37,7 @@ import type {
   ProviderMediaHttpTransport,
 } from "@onepix/provider-adapters/node";
 import { createProviderMediaHttpBoundary } from "@onepix/provider-adapters/node/utility-media-http-boundary";
+import { DirectMediaOutputDownloadPolicy } from "@onepix/resources";
 
 const ADAPTER = { id: "dashscope-media", version: "1.0.0" } as const;
 const CREDENTIAL_REF = "credential_01j00000000000000000000000" as const;
@@ -240,23 +241,87 @@ class MemoryStore implements DirectMediaTaskBindingStore {
 class RecordingMaterializer implements DirectMediaResultMaterializer {
   readonly requests: DirectMediaMaterializationRequest[] = [];
 
-  async materialize(input: DirectMediaMaterializationRequest): Promise<DirectMediaMaterializedResult> {
+  async materialize(
+    input: DirectMediaMaterializationRequest,
+    _signal: AbortSignal,
+  ): Promise<DirectMediaMaterializedResult> {
     this.requests.push(input);
-    return directMediaMaterializedResultSchema.parse({
-      artifact: {
-        digest: "d".repeat(64),
-        id: "art_01j00000000000000000000000",
-        kind: "image",
-        schema_version: 1,
-        task_id: input.task_id,
-      },
-      height: 777,
-      kind: "image",
-      mime_type: "image/png",
-      task_id: input.task_id,
-      width: 999,
-    });
+    return materializedImage(input);
   }
+}
+
+class FailsOnceMaterializer extends RecordingMaterializer {
+  readonly #abort: AbortController | undefined;
+  attempts = 0;
+
+  constructor(abort?: AbortController) {
+    super();
+    this.#abort = abort;
+  }
+
+  override async materialize(
+    input: DirectMediaMaterializationRequest,
+    _signal: AbortSignal,
+  ): Promise<DirectMediaMaterializedResult> {
+    this.requests.push(input);
+    this.attempts += 1;
+    if (this.attempts === 1) {
+      this.#abort?.abort();
+      throw new TypeError("temporary materializer failure");
+    }
+    return materializedImage(input);
+  }
+}
+
+class PolicyMaterializer extends RecordingMaterializer {
+  published = 0;
+  readonly #policy: DirectMediaOutputDownloadPolicy;
+  readonly #redirect: string | undefined;
+
+  constructor(policy: DirectMediaOutputDownloadPolicy, redirect?: string) {
+    super();
+    this.#policy = policy;
+    this.#redirect = redirect;
+  }
+
+  override async materialize(input: DirectMediaMaterializationRequest, signal: AbortSignal): Promise<DirectMediaMaterializedResult> {
+    this.requests.push(input);
+    if (signal.aborted || input.source.kind !== "url") throw new TypeError("materialization denied");
+    const initial = this.#policy.review(input.source.url, ["93.184.216.34"]);
+    if (this.#redirect !== undefined) {
+      const redirect = this.#policy.canonicalizeRedirect(initial, initial, this.#redirect);
+      this.#policy.reviewRedirect(initial, redirect.normalizedUrl, ["93.184.216.35"]);
+    }
+    this.published += 1;
+    return materializedImage(input);
+  }
+}
+
+function materializedImage(input: DirectMediaMaterializationRequest): DirectMediaMaterializedResult {
+  return directMediaMaterializedResultSchema.parse({
+    artifact: {
+      digest: "d".repeat(64),
+      id: "art_01j00000000000000000000000",
+      kind: "image",
+      schema_version: 1,
+      task_id: input.task_id,
+    },
+    height: 777,
+    kind: "image",
+    mime_type: "image/png",
+    task_id: input.task_id,
+    width: 999,
+  });
+}
+
+function directMediaPolicy(
+  selectedBinding: ReturnType<typeof binding>,
+): DirectMediaOutputDownloadPolicy {
+  return new DirectMediaOutputDownloadPolicy({
+    endpoint_origin: "https://dashscope.aliyuncs.com",
+    policy_id: selectedBinding.protocol.output_policy,
+    result_origins: [],
+  });
 }
 
 const mediaBoundary = createProviderMediaHttpBoundary();
@@ -291,41 +356,106 @@ function rawReply(body: string, status = 200): ProviderHttpResponse {
   return { body: new TextEncoder().encode(body), headers: {}, status };
 }
 
-function syncSuccess(url = "https://dashscope-result.oss-cn-hangzhou.aliyuncs.com/image.png") {
-  return reply({
+type SuccessDiscriminators = {
+  readonly extra?: boolean;
+  readonly finish?: "missing" | "stop" | "wrong";
+  readonly finished?: "false" | "missing" | "true";
+  readonly type?: "image" | "missing" | "wrong";
+};
+
+function syncSuccessBody(
+  url = "https://dashscope-result.oss-cn-hangzhou.aliyuncs.com/image.png",
+  discriminators: SuccessDiscriminators = {},
+) {
+  const type = discriminators.type ?? "image";
+  const finish = discriminators.finish ?? "stop";
+  const finished = discriminators.finished ?? "true";
+  return {
     output: {
       choices: [{
-        finish_reason: "stop",
-        message: { content: [{ image: url }], role: "assistant" },
+        ...(finish === "missing" ? {} : { finish_reason: finish === "stop" ? "stop" : "length" }),
+        message: {
+          content: [{ image: url, ...(type === "missing" ? {} : { type: type === "image" ? "image" : "video" }) }],
+          role: "assistant",
+        },
       }],
+      ...(finished === "missing" ? {} : { finished: finished === "true" }),
+      ...(discriminators.extra === true ? { unexpected: true } : {}),
     },
     request_id: "request-image-1",
-    usage: { image_count: 1 },
-  });
+    usage: { characters: 0, image_count: 1, input_tokens: 8, output_tokens: 2, size: "768*768", total_tokens: 10 },
+  };
+}
+
+function syncSuccess(
+  url = "https://dashscope-result.oss-cn-hangzhou.aliyuncs.com/image.png",
+  discriminators: SuccessDiscriminators = {},
+) {
+  return reply(syncSuccessBody(url, discriminators));
 }
 
 function accepted(taskId = "task-image-1") {
   return reply({ output: { task_id: taskId, task_status: "PENDING" }, request_id: "request-image-1" });
 }
 
-function poll(status: "PENDING" | "RUNNING" | "SUCCEEDED", url?: string) {
-  return reply({
+function pollBody(
+  status: "PENDING" | "RUNNING" | "SUCCEEDED",
+  url?: string,
+  discriminators: SuccessDiscriminators = {},
+) {
+  const type = discriminators.type ?? "image";
+  const finish = discriminators.finish ?? "stop";
+  const finished = discriminators.finished ?? "true";
+  return {
     output: {
       ...(status === "SUCCEEDED" ? {
-        choices: [{ message: { content: [{ image: url ?? "https://dashscope-result.oss-cn-hangzhou.aliyuncs.com/async.png", type: "image" }], role: "assistant" } }],
+        choices: [{
+          ...(finish === "missing" ? {} : { finish_reason: finish === "stop" ? "stop" : "length" }),
+          message: {
+            content: [{
+              image: url ?? "https://dashscope-result.oss-cn-hangzhou.aliyuncs.com/async.png",
+              ...(type === "missing" ? {} : { type: type === "image" ? "image" : "video" }),
+            }],
+            role: "assistant",
+          },
+        }],
         end_time: "2026-08-02 18:00:02.000",
-        finished: true,
+        ...(finished === "missing" ? {} : { finished: finished === "true" }),
         scheduled_time: "2026-08-02 18:00:01.000",
         submit_time: "2026-08-02 18:00:00.000",
-      } : {
-        finished: false,
-        submit_time: "2026-08-02 18:00:00.000",
-      }),
+        ...(discriminators.extra === true ? { unexpected: true } : {}),
+      } : {}),
       task_id: "task-image-1",
       task_status: status,
     },
     request_id: "request-image-1",
-    ...(status === "SUCCEEDED" ? { usage: { height: 2048, image_count: 1, width: 2048 } } : {}),
+    ...(status === "SUCCEEDED" ? {
+      usage: { characters: 0, image_count: 1, input_tokens: 8, output_tokens: 2, size: "2048*2048", total_tokens: 10 },
+    } : {}),
+  };
+}
+
+function poll(
+  status: "PENDING" | "RUNNING" | "SUCCEEDED",
+  url?: string,
+  discriminators: SuccessDiscriminators = {},
+) {
+  return reply(pollBody(status, url, discriminators));
+}
+
+function failedPoll(
+  taskId = "task-image-1",
+  placement: "output" | "top-level" = "output",
+) {
+  const failureFields = { code: "InvalidParameter", message: "Provider task failed" };
+  return reply({
+    ...(placement === "top-level" ? failureFields : {}),
+    output: {
+      ...(placement === "output" ? failureFields : {}),
+      task_id: taskId,
+      task_status: "FAILED",
+    },
+    request_id: "request-image-1",
   });
 }
 
@@ -359,6 +489,11 @@ function adapterFor(
   const clock = options.clock ?? new TestClock();
   const materializer = options.materializer ?? new RecordingMaterializer();
   const store = options.store ?? new MemoryStore(options.recovery);
+  const observeFailure = vi.fn(async ({ recovery }: { recovery: DirectMediaTaskRecovery }) => ({
+    digest: "f".repeat(64),
+    kind: "safe-failure" as const,
+    task_id: recovery.identity.task_id,
+  }));
   return {
     adapter: new DashScopeImageAdapter(selectedProfile, selectedModel, selectedBinding, {
       clock,
@@ -366,11 +501,7 @@ function adapterFor(
       control: http,
       materializer,
       media: http,
-      observe_failure: async ({ recovery }) => ({
-        digest: "f".repeat(64),
-        kind: "safe-failure" as const,
-        task_id: recovery.identity.task_id,
-      }),
+      observe_failure: observeFailure,
       poll_interval_ms: 1,
       ...(options.recovery === undefined ? {} : { recovery: options.recovery }),
       resources: options.resourceResolver ?? resources(),
@@ -385,6 +516,7 @@ function adapterFor(
     }),
     clock,
     materializer,
+    observeFailure,
     snapshot: selectedSnapshot,
     store,
   };
@@ -514,13 +646,20 @@ describe("DashScope Image adapter", () => {
     });
     const store = new MemoryStore(persisted);
     const http = new ScriptedHttp(poll("SUCCEEDED"));
-    const { adapter } = adapterFor(selectedModel, http, { recovery: persisted, selectedBinding, store });
+    const resourceResolver = { resolve: vi.fn(async () => { throw new Error("recovery must not resolve input"); }) };
+    const { adapter } = adapterFor(selectedModel, http, {
+      recovery: persisted,
+      resourceResolver,
+      selectedBinding,
+      store,
+    });
 
     await adapter.generate(request(selectedModel), new AbortController().signal);
 
     expect(http.requests.map(({ method, path }) => `${method} ${path}`)).toEqual([
       "GET /api/v1/tasks/task-image-1",
     ]);
+    expect(resourceResolver.resolve).not.toHaveBeenCalled();
     expect(store.events).toEqual(["require", "state:polling", "complete"]);
   });
 
@@ -533,7 +672,7 @@ describe("DashScope Image adapter", () => {
         controller.abort();
         return poll("PENDING");
       },
-      reply({ output: { task_id: "task-image-1", task_status: "CANCELED" }, request_id: "request-image-1" }),
+      reply({ request_id: "request-image-1" }),
     );
     const { adapter, store } = adapterFor(selectedModel, http);
 
@@ -545,6 +684,34 @@ describe("DashScope Image adapter", () => {
       "POST /api/v1/tasks/task-image-1/cancel",
     ]);
     expect(store.events.at(-1)).toBe("complete");
+  });
+
+  it.each([
+    ["missing request_id", reply({})],
+    ["extra cancel fields", reply({ request_id: "request-image-1", task_id: "task-image-1" })],
+    ["legacy mismatched identity", reply({
+      output: { task_id: "another-task", task_status: "CANCELED" },
+      request_id: "request-image-1",
+    })],
+    ["non-success status", reply({ request_id: "request-image-1" }, 500)],
+  ])("treats %s as an unsafe queued cancellation", async (_label, cancelResponse) => {
+    const selectedModel = model("wan2.7-image-pro");
+    const controller = new AbortController();
+    const http = new ScriptedHttp(
+      accepted(),
+      async () => {
+        controller.abort();
+        return poll("PENDING");
+      },
+      cancelResponse,
+    );
+    const { adapter, observeFailure, store } = adapterFor(selectedModel, http);
+
+    await failure(adapter.generate(request(selectedModel), controller.signal), "CANCEL_UNSAFE");
+
+    expect(store.current?.state).toBe("detached");
+    expect(store.completions).toHaveLength(0);
+    expect(observeFailure).not.toHaveBeenCalled();
   });
 
   it("detaches a running async task without attempting unsafe cancellation", async () => {
@@ -647,6 +814,138 @@ describe("DashScope Image adapter", () => {
     expect(store.completions[0]!.observation).toMatchObject({ kind: "safe-failure", task_id: TASK_ID });
   });
 
+  it("maps the official asynchronous FAILED body to a confirmed rejection", async () => {
+    const selectedModel = model("wan2.7-image-pro");
+    const http = new ScriptedHttp(accepted(), failedPoll());
+    const { adapter, observeFailure, store } = adapterFor(selectedModel, http);
+
+    const error = await failure(adapter.generate(request(selectedModel), new AbortController().signal), "UPSTREAM_REJECTED");
+
+    expect(error.failure.retryable).toBe(false);
+    expect(observeFailure).toHaveBeenCalledOnce();
+    expect(store.current).toBeUndefined();
+  });
+
+  it.each([
+    ["a mismatched task", failedPoll("another-task")],
+    ["top-level failure fields", failedPoll("task-image-1", "top-level")],
+  ])("rejects FAILED output with %s", async (_label, providerFailure) => {
+    const selectedModel = model("wan2.7-image-pro");
+    const http = new ScriptedHttp(accepted(), providerFailure);
+    const { adapter, store } = adapterFor(selectedModel, http);
+
+    await failure(adapter.generate(request(selectedModel), new AbortController().signal), "OUTPUT_INVALID");
+
+    expect(store.current).toBeUndefined();
+    expect(store.completions).toHaveLength(1);
+  });
+
+  it.each([
+    ["missing content type", { type: "missing" }],
+    ["wrong content type", { type: "wrong" }],
+    ["missing finish reason", { finish: "missing" }],
+    ["wrong finish reason", { finish: "wrong" }],
+    ["missing finished flag", { finished: "missing" }],
+    ["false finished flag", { finished: "false" }],
+    ["an extra output field", { extra: true }],
+  ] as const)("rejects synchronous success with %s", async (_label, discriminators) => {
+    const selectedModel = model("wan2.7-image");
+    const materializer = new RecordingMaterializer();
+    const { adapter } = adapterFor(selectedModel, new ScriptedHttp(syncSuccess(
+      "https://dashscope-result.oss-cn-hangzhou.aliyuncs.com/image.png",
+      discriminators,
+    )), { materializer });
+
+    await failure(adapter.generate(request(selectedModel, { height: 768, width: 768 }), new AbortController().signal), "OUTPUT_INVALID");
+    expect(materializer.requests).toHaveLength(0);
+  });
+
+  it.each([
+    ["missing content type", { type: "missing" }],
+    ["wrong content type", { type: "wrong" }],
+    ["missing finish reason", { finish: "missing" }],
+    ["wrong finish reason", { finish: "wrong" }],
+    ["missing finished flag", { finished: "missing" }],
+    ["false finished flag", { finished: "false" }],
+    ["an extra output field", { extra: true }],
+  ] as const)("rejects asynchronous success with %s", async (_label, discriminators) => {
+    const selectedModel = model("wan2.7-image-pro");
+    const materializer = new RecordingMaterializer();
+    const { adapter, store } = adapterFor(selectedModel, new ScriptedHttp(
+      accepted(),
+      poll("SUCCEEDED", undefined, discriminators),
+    ), { materializer });
+
+    await failure(adapter.generate(request(selectedModel), new AbortController().signal), "OUTPUT_INVALID");
+    expect(materializer.requests).toHaveLength(0);
+    expect(store.current).toBeUndefined();
+  });
+
+  it("retains an accepted binding when async materialization is cancelled and resumes without submit", async () => {
+    const selectedModel = model("wan2.7-image-pro");
+    const controller = new AbortController();
+    const materializer = new FailsOnceMaterializer(controller);
+    const store = new MemoryStore();
+    const first = adapterFor(selectedModel, new ScriptedHttp(accepted(), poll("SUCCEEDED")), {
+      materializer,
+      store,
+    });
+
+    const error = await failure(first.adapter.generate(request(selectedModel), controller.signal), "CANCELLED");
+
+    expect(error.failure.retryable).toBe(true);
+    expect(store.current?.state).toBe("polling");
+    expect(store.completions).toHaveLength(0);
+    expect(first.observeFailure).not.toHaveBeenCalled();
+
+    const recovery = store.current!;
+    const recoveryHttp = new ScriptedHttp(poll("SUCCEEDED"));
+    const resumed = adapterFor(selectedModel, recoveryHttp, { materializer, recovery, store });
+    await resumed.adapter.generate(request(selectedModel), new AbortController().signal);
+
+    expect(recoveryHttp.requests.map(({ method }) => method)).toEqual(["GET"]);
+    expect(materializer.attempts).toBe(2);
+    expect(store.completions).toHaveLength(1);
+  });
+
+  it("retains an accepted binding for transient async materialization failure and rematerializes on recovery", async () => {
+    const selectedModel = model("wan2.7-image-pro");
+    const materializer = new FailsOnceMaterializer();
+    const store = new MemoryStore();
+    const first = adapterFor(selectedModel, new ScriptedHttp(accepted(), poll("SUCCEEDED")), {
+      materializer,
+      store,
+    });
+
+    const error = await failure(first.adapter.generate(request(selectedModel), new AbortController().signal), "UPSTREAM_UNAVAILABLE");
+
+    expect(error.failure).toMatchObject({ phase: "download", retryable: true });
+    expect(store.current?.state).toBe("polling");
+    expect(store.completions).toHaveLength(0);
+    expect(first.observeFailure).not.toHaveBeenCalled();
+
+    const recovery = store.current!;
+    const recoveryHttp = new ScriptedHttp(poll("SUCCEEDED"));
+    const resumed = adapterFor(selectedModel, recoveryHttp, { materializer, recovery, store });
+    await resumed.adapter.generate(request(selectedModel), new AbortController().signal);
+
+    expect(recoveryHttp.requests.map(({ method }) => method)).toEqual(["GET"]);
+    expect(materializer.attempts).toBe(2);
+    expect(store.completions).toHaveLength(1);
+  });
+
+  it("makes a synchronous materialization failure terminal after one generation", async () => {
+    const selectedModel = model("wan2.7-image");
+    const materializer = new FailsOnceMaterializer();
+    const http = new ScriptedHttp(syncSuccess());
+    const { adapter } = adapterFor(selectedModel, http, { materializer });
+
+    const error = await failure(adapter.generate(request(selectedModel, { height: 768, width: 768 }), new AbortController().signal), "UPSTREAM_UNAVAILABLE");
+
+    expect(error.failure).toMatchObject({ phase: "download", retryable: false });
+    expect(http.requests).toHaveLength(1);
+  });
+
   it("aborts a stalled resource resolution at the child deadline", async () => {
     const selectedModel = model("wan2.7-image");
     const clock = new TestClock();
@@ -671,6 +970,109 @@ describe("DashScope Image adapter", () => {
     await failure(pending, "TIMEOUT");
     expect(childSignal?.aborted).toBe(true);
     expect(http.requests).toHaveLength(0);
+  });
+
+  it("cancels async resource preflight before submission or binding", async () => {
+    const selectedModel = model("wan2.7-image-pro");
+    const controller = new AbortController();
+    let childSignal: AbortSignal | undefined;
+    const stalled: DirectMediaResourceResolver = {
+      resolve: async (_input, signal) => {
+        childSignal = signal;
+        return new Promise(() => undefined);
+      },
+    };
+    const http = new ScriptedHttp();
+    const store = new MemoryStore();
+    const { adapter } = adapterFor(selectedModel, http, { resourceResolver: stalled, store });
+    const pending = adapter.generate(request(selectedModel, { inputs: [reference(0)] }), controller.signal);
+    await vi.waitFor(() => expect(childSignal).toBeDefined());
+    controller.abort();
+
+    const error = await failure(pending, "CANCELLED");
+
+    expect(error.failure.phase).toBe("cancel");
+    expect(childSignal?.aborted).toBe(true);
+    expect(http.requests).toHaveLength(0);
+    expect(store.events).toHaveLength(0);
+  });
+
+  it("times out async resource preflight before submission or binding", async () => {
+    const selectedModel = model("wan2.7-image-pro");
+    const clock = new TestClock();
+    let childSignal: AbortSignal | undefined;
+    const stalled: DirectMediaResourceResolver = {
+      resolve: async (_input, signal) => {
+        childSignal = signal;
+        return new Promise(() => undefined);
+      },
+    };
+    const http = new ScriptedHttp();
+    const store = new MemoryStore();
+    const { adapter } = adapterFor(selectedModel, http, { clock, resourceResolver: stalled, store });
+    const pending = adapter.generate(request(selectedModel, { inputs: [reference(0)] }), new AbortController().signal);
+    await vi.waitFor(() => expect(childSignal).toBeDefined());
+    clock.fireNext();
+
+    const error = await failure(pending, "TIMEOUT");
+
+    expect(error.failure.phase).toBe("connect");
+    expect(childSignal?.aborted).toBe(true);
+    expect(http.requests).toHaveLength(0);
+    expect(store.events).toHaveLength(0);
+  });
+
+  it("materializes an official signed OSS URL through dashscope-managed policy", async () => {
+    const selectedModel = model("wan2.7-image");
+    const selectedBinding = binding(selectedModel);
+    const materializer = new PolicyMaterializer(directMediaPolicy(selectedBinding));
+    const signedUrl = "https://result-01.oss-cn-beijing.aliyuncs.com/image.png?Expires=1785686400&OSSAccessKeyId=key&Signature=signed";
+    const { adapter } = adapterFor(selectedModel, new ScriptedHttp(syncSuccess(signedUrl)), {
+      materializer,
+      selectedBinding,
+    });
+
+    await adapter.generate(request(selectedModel, { height: 768, width: 768 }), new AbortController().signal);
+
+    expect(materializer.published).toBe(1);
+    expect(materializer.requests[0]!.source).toEqual({ kind: "url", url: signedUrl });
+  });
+
+  it.each([
+    ["evil suffix", "https://result-01.oss-cn-beijing.aliyuncs.com.evil.test/image.png"],
+    ["unsupported region", "https://result-01.oss-cn-chengdu.aliyuncs.com/image.png"],
+    ["credentials", "https://user:secret@result-01.oss-cn-beijing.aliyuncs.com/image.png"],
+    ["fragment", "https://result-01.oss-cn-beijing.aliyuncs.com/image.png#secret"],
+  ])("does not publish a DashScope output rejected for %s", async (_label, providerUrl) => {
+    const selectedModel = model("wan2.7-image");
+    const selectedBinding = binding(selectedModel);
+    const materializer = new PolicyMaterializer(directMediaPolicy(selectedBinding));
+    const { adapter } = adapterFor(selectedModel, new ScriptedHttp(syncSuccess(providerUrl)), {
+      materializer,
+      selectedBinding,
+    });
+
+    await failure(adapter.generate(request(selectedModel, { height: 768, width: 768 }), new AbortController().signal),
+      providerUrl.includes("@") || providerUrl.includes("#") ? "OUTPUT_INVALID" : "UPSTREAM_UNAVAILABLE");
+
+    expect(materializer.published).toBe(0);
+  });
+
+  it("does not publish a redirect outside dashscope-managed policy", async () => {
+    const selectedModel = model("wan2.7-image");
+    const selectedBinding = binding(selectedModel);
+    const materializer = new PolicyMaterializer(
+      directMediaPolicy(selectedBinding),
+      "https://evil.test/final.png",
+    );
+    const { adapter } = adapterFor(selectedModel, new ScriptedHttp(syncSuccess(
+      "https://result-01.oss-cn-beijing.aliyuncs.com/start.png",
+    )), { materializer, selectedBinding });
+
+    await failure(adapter.generate(request(selectedModel, { height: 768, width: 768 }), new AbortController().signal), "UPSTREAM_UNAVAILABLE");
+
+    expect(materializer.requests).toHaveLength(1);
+    expect(materializer.published).toBe(0);
   });
 
   it("requires dashscope-managed output policy and exact protocol identity", () => {

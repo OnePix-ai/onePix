@@ -32,6 +32,8 @@ import {
   type AsyncDirectMediaFailureObservation,
   type AsyncDirectMediaPollResult,
   type AsyncDirectMediaRetry,
+  type DirectMediaMaterializationRequest,
+  type DirectMediaMaterializedResult,
   type DirectMediaModelBinding,
   type DirectMediaResourceResolver,
   type DirectMediaResultMaterializer,
@@ -214,6 +216,9 @@ export class DashScopeImageAdapter implements ImageGenerationPort {
     if (recovery !== undefined && !this.#recoveryMatches(recovery, request)) {
       throw this.#failure("CONFIG_INVALID", request.correlation_id, "configure", false);
     }
+    const submitBody = recovery === undefined
+      ? await this.#requestBody(request, parameters, signal, deadlineAtMs)
+      : undefined;
     const materialized = await executeAsyncDirectMedia<DashScopeImageProviderResult>({
       execution: recovery === undefined ? {
         bind_input: (accepted) => ({
@@ -241,17 +246,20 @@ export class DashScopeImageAdapter implements ImageGenerationPort {
         persisted.identity.task_id,
         request.correlation_id,
         operationSignal,
+        true,
       ),
       observe_failure: this.#dependencies.observe_failure,
       poll_interval_ms: this.#dependencies.poll_interval_ms,
       protocol: {
         submit: async (operationSignal) => {
-          const json = await this.#requestBody(request, parameters, operationSignal, deadlineAtMs);
+          if (submitBody === undefined) {
+            throw this.#failure("CONFIG_INVALID", request.correlation_id, "configure", false);
+          }
           const response = await this.#request(
             this.#dependencies.media,
             this.#httpRequest({
               headers: { accept: "application/json", "x-dashscope-async": "enable" },
-              json,
+              json: submitBody,
               method: "POST",
               operation: "non-idempotent-submit",
               path: ASYNC_PATH,
@@ -364,11 +372,10 @@ export class DashScopeImageAdapter implements ImageGenerationPort {
       correlationId,
       "cancel",
     );
-    if (response.status === 409) return "unsafe";
-    this.#throwForStatus(response, correlationId, "cancel");
+    if (response.status < 200 || response.status >= 300) return "unsafe";
     try {
-      const parsed = dashScopeImageCancelResponseSchema.parse(parseDashScopeProviderJson(response.body));
-      return parsed.output.task_id === externalTaskRef ? "cancelled" : "unsafe";
+      dashScopeImageCancelResponseSchema.parse(parseDashScopeProviderJson(response.body));
+      return "cancelled";
     } catch {
       return "unsafe";
     }
@@ -380,6 +387,12 @@ export class DashScopeImageAdapter implements ImageGenerationPort {
     signal: AbortSignal,
     deadlineAtMs: number,
   ): Promise<StrictJsonRecord> {
+    if (signal.aborted) {
+      throw this.#failure("CANCELLED", request.correlation_id, "cancel", false);
+    }
+    if (this.#dependencies.clock.now() >= deadlineAtMs) {
+      throw this.#failure("TIMEOUT", request.correlation_id, "connect", true);
+    }
     try {
       const buildJson = (dataUrls: readonly string[]) => this.#providerBody(request, parameters, dataUrls);
       const dataUrls = await prepareDirectMediaDataUrls({
@@ -444,6 +457,7 @@ export class DashScopeImageAdapter implements ImageGenerationPort {
       request.task_id,
       request.correlation_id,
       signal,
+      false,
     );
     if (materialized.kind !== "image") throw this.#failure("OUTPUT_INVALID", request.correlation_id, "download", false);
     return imageGenerationResultSchema.parse({
@@ -462,19 +476,41 @@ export class DashScopeImageAdapter implements ImageGenerationPort {
     taskId: ImageGenerationRequest["task_id"],
     correlationId: string,
     signal: AbortSignal,
+    resumable: boolean,
   ) {
+    let materializationRequest: DirectMediaMaterializationRequest;
     try {
-      const materializationRequest = directMediaMaterializationRequestSchema.parse({
+      materializationRequest = directMediaMaterializationRequestSchema.parse({
         expected_kind: "image",
         source: { kind: "url", url: providerResult.url },
         task_id: taskId,
       });
-      return verifyDirectMediaMaterializedResult(
-        materializationRequest,
-        await this.#dependencies.materializer.materialize(materializationRequest, signal),
-      );
-    } catch (value) {
-      if (value instanceof ProviderOperationError) throw value;
+    } catch {
+      throw this.#failure("OUTPUT_INVALID", correlationId, "download", false);
+    }
+
+    let materialized: DirectMediaMaterializedResult;
+    try {
+      if (signal.aborted) throw new TypeError();
+      materialized = await this.#dependencies.materializer.materialize(materializationRequest, signal);
+      if (signal.aborted) throw new TypeError();
+    } catch {
+      if (signal.aborted) {
+        if (resumable) {
+          // Accepted async work can resume its download without generating again.
+          throw new ProviderOperationError({
+            ...this.#failureValue("CANCELLED", correlationId, "cancel", false),
+            retryable: true,
+          });
+        }
+        throw this.#failure("CANCELLED", correlationId, "cancel", false);
+      }
+      throw this.#failure("UPSTREAM_UNAVAILABLE", correlationId, "download", resumable);
+    }
+
+    try {
+      return verifyDirectMediaMaterializedResult(materializationRequest, materialized);
+    } catch {
       throw this.#failure("OUTPUT_INVALID", correlationId, "download", false);
     }
   }

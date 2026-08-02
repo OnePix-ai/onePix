@@ -55,11 +55,11 @@ export const dashScopeVisionResponseSchema = z.object({
 
 const imageContentSchema = z.object({
   image: z.string().min(1).max(8_192),
-  type: z.literal("image").optional(),
+  type: z.literal("image"),
 }).strict();
 
 const imageChoiceSchema = z.object({
-  finish_reason: z.literal("stop").optional(),
+  finish_reason: z.literal("stop"),
   message: z.object({
     content: z.array(imageContentSchema).length(1),
     role: z.literal("assistant"),
@@ -67,6 +67,7 @@ const imageChoiceSchema = z.object({
 }).strict();
 
 const imageUsageSchema = z.object({
+  characters: tokenCountSchema.optional(),
   height: z.number().int().positive().max(16_384).optional(),
   image_count: z.literal(1),
   input_tokens: tokenCountSchema.optional(),
@@ -93,7 +94,7 @@ const imageUsageSchema = z.object({
 export const dashScopeImageSyncResponseSchema = z.object({
   output: z.object({
     choices: z.array(imageChoiceSchema).length(1),
-    finished: z.literal(true).optional(),
+    finished: z.literal(true),
   }).strict(),
   request_id: z.string().min(1).max(256).optional(),
   usage: imageUsageSchema.optional(),
@@ -122,7 +123,7 @@ const successfulImageTaskSchema = z.object({
   output: z.object({
     choices: z.array(imageChoiceSchema).length(1),
     end_time: z.string().min(1).max(64).optional(),
-    finished: z.literal(true).optional(),
+    finished: z.literal(true),
     scheduled_time: z.string().min(1).max(64).optional(),
     submit_time: z.string().min(1).max(64).optional(),
     task_id: z.string().min(1).max(512),
@@ -133,15 +134,23 @@ const successfulImageTaskSchema = z.object({
 }).strict();
 
 const failedImageTaskSchema = z.object({
-  code: z.string().min(1).max(256).optional(),
-  message: z.string().min(1).max(4_096).optional(),
+  output: z.object({
+    code: z.string().min(1).max(256),
+    message: z.string().min(1).max(4_096),
+    task_id: z.string().min(1).max(512),
+    task_status: z.literal("FAILED"),
+  }).strict(),
+  request_id: z.string().min(1).max(256),
+}).strict();
+
+const unsuccessfulImageTaskSchema = z.object({
   output: z.object({
     end_time: z.string().min(1).max(64).optional(),
     finished: z.boolean().optional(),
     scheduled_time: z.string().min(1).max(64).optional(),
     submit_time: z.string().min(1).max(64).optional(),
     task_id: z.string().min(1).max(512),
-    task_status: z.enum(["FAILED", "CANCELED", "UNKNOWN"]),
+    task_status: z.enum(["CANCELED", "UNKNOWN"]),
   }).strict(),
   request_id: z.string().min(1).max(256).optional(),
 }).strict();
@@ -150,14 +159,11 @@ export const dashScopeImageAsyncPollResponseSchema = z.union([
   pendingImageTaskSchema,
   successfulImageTaskSchema,
   failedImageTaskSchema,
+  unsuccessfulImageTaskSchema,
 ]);
 
 export const dashScopeImageCancelResponseSchema = z.object({
-  output: z.object({
-    task_id: z.string().min(1).max(512),
-    task_status: z.literal("CANCELED"),
-  }).strict(),
-  request_id: z.string().min(1).max(256).optional(),
+  request_id: z.string().min(1).max(256),
 }).strict();
 
 export function parseDashScopeProviderJson(body: Uint8Array): unknown {

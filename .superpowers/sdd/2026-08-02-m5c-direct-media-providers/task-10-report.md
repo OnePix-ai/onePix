@@ -35,17 +35,57 @@ Focused Image run after implementation:
 
 ```text
 Test Files  1 passed (1)
-Tests       16 passed (16)
+Tests       48 passed (48)
 ```
 
 Expanded local cross-check before the final verification:
 
 ```text
 Test Files  5 passed (5)
-Tests       164 passed (164)
+Tests       196 passed (196)
 ```
 
 This included DashScope Image, DashScope Vision, the shared async runtime, Registry, and media HTTP transport.
+
+## Independent Review Fixes
+
+The independent Spec/Quality review reported six lifecycle and protocol findings. The append-only fix covers all six:
+
+- Parses the official strict cancel success body as exactly `{ request_id }`; malformed, extra-field, legacy identity-bearing, and non-2xx responses are cancellation-unsafe.
+- Separates provider URL validation, materializer execution, and materialized ownership validation. Accepted async bindings survive retryable materializer cancellation or transient download failure and recover by polling/materializing again with zero submit. Synchronous generation remains terminal after one materializer failure.
+- Completes new async resource/data-URL preflight before entering the non-idempotent async runtime. Cancellation and deadline expiry now produce exact pre-submit failures with zero HTTP and zero binding. Recovery never resolves request inputs.
+- Parses official `FAILED` responses with `code` and `message` inside `output`, validates the persisted task identity, and rejects top-level legacy failure fields.
+- Requires official success discriminators: image content type, stop finish reason, and `finished: true`, with strict extra-field rejection for sync and async responses.
+- Exercises signed DashScope OSS output URLs through `DirectMediaOutputDownloadPolicy` using the pinned `dashscope-managed` policy and public DNS observations. Host suffix, region, credentials, fragment, and redirect denials cannot publish an artifact.
+
+### Review RED
+
+The first review-focused run produced:
+
+```text
+Test Files  1 failed (1)
+Tests       15 failed | 33 passed (48)
+```
+
+The failures reproduced the old cancel shape, official FAILED misclassification, terminalized materializer failures, `SUBMISSION_UNKNOWN` preflight cancellation/deadline behavior, and missing output-policy enforcement. Two new test helper references were corrected before production edits.
+
+### Review GREEN
+
+```text
+Test Files  1 passed (1)
+Tests       48 passed (48)
+
+Test Files  5 passed (5)
+Tests       196 passed (196)
+
+./node_modules/.bin/tsc --noEmit --pretty false
+exit 0
+
+git diff --check
+exit 0
+```
+
+No shared async-runtime production change was needed: its existing retryable materialization path already preserves accepted bindings and skips failure observation/completion.
 
 ## Implementation Notes
 
@@ -74,5 +114,4 @@ This included DashScope Image, DashScope Vision, the shared async runtime, Regis
 ## Residual Integration Boundaries
 
 - No live provider call was made; response fixtures match the reviewed Alibaba Cloud HTTP documentation. A credentialed smoke test remains outside this offline task.
-- Task 15 must provide the concrete `dashscope-managed` materializer policy for approved signed result origins. This adapter pins the policy identity and rejects unsafe URL syntax before delegation.
-- Task 16 must construct recovery adapters with the original verified snapshot and persisted recovery. The adapter rejects mismatched task, model, profile, protocol, or snapshot identity and cannot silently resubmit.
+- Task 16 must inject the concrete `dashscope-managed` materializer and construct recovery adapters with the original verified snapshot and persisted recovery. The adapter rejects mismatched task, model, profile, protocol, or snapshot identity and cannot silently resubmit.
