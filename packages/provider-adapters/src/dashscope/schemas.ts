@@ -5,25 +5,50 @@ import { z } from "zod";
 const MAX_PROVIDER_JSON_BYTES = 1024 * 1024;
 const MAX_PROVIDER_JSON_DEPTH = 64;
 
+const tokenCountSchema = z.number().int().safe().nonnegative();
+const inputTokenDetailsSchema = z.object({
+  cached_tokens: tokenCountSchema.optional(),
+  image_tokens: tokenCountSchema.optional(),
+  text_tokens: tokenCountSchema.optional(),
+  video_tokens: tokenCountSchema.optional(),
+}).strict();
+const outputTokenDetailsSchema = z.object({
+  reasoning_tokens: tokenCountSchema.optional(),
+  text_tokens: tokenCountSchema.optional(),
+}).strict();
+
 const usageSchema = z.object({
+  cached_tokens: tokenCountSchema.optional(),
+  image_tokens: tokenCountSchema.optional(),
   input_tokens: z.number().int().safe().nonnegative(),
+  input_tokens_details: inputTokenDetailsSchema.optional(),
   output_tokens: z.number().int().safe().nonnegative(),
-  total_tokens: z.number().int().safe().nonnegative(),
+  output_tokens_details: outputTokenDetailsSchema.optional(),
+  total_tokens: tokenCountSchema.optional(),
+  video_tokens: tokenCountSchema.optional(),
 }).strict().superRefine((usage, context) => {
-  if (usage.total_tokens !== usage.input_tokens + usage.output_tokens) {
+  const totalTokens = usage.input_tokens + usage.output_tokens;
+  if (!Number.isSafeInteger(totalTokens) ||
+    (usage.total_tokens !== undefined && usage.total_tokens !== totalTokens)) {
     context.addIssue({ code: z.ZodIssueCode.custom, message: "Usage total is invalid" });
   }
-}).transform((usage) => textTokenUsageSchema.parse(usage));
+}).transform((usage) => textTokenUsageSchema.parse({
+  input_tokens: usage.input_tokens,
+  output_tokens: usage.output_tokens,
+  total_tokens: usage.input_tokens + usage.output_tokens,
+}));
 
 export const dashScopeVisionResponseSchema = z.object({
   output: z.object({
     choices: z.array(z.object({
+      finish_reason: z.enum(["stop", "length"]).optional(),
       message: z.object({
         content: z.array(z.object({ text: z.string() }).strict()).length(1),
         role: z.literal("assistant"),
       }).strict(),
     }).strict()).length(1),
   }).strict(),
+  request_id: z.string().min(1).max(256).optional(),
   usage: usageSchema.optional(),
 }).strict();
 

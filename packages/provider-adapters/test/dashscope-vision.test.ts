@@ -160,6 +160,53 @@ function resourceResolver(): DirectMediaResourceResolver {
   };
 }
 
+function resolvedResource(
+  grant: ReturnType<typeof mediaBoundary.grantIssuer.issue>,
+  overrides: Partial<{ content_type: string; filename: string; size: number }> = {},
+) {
+  return {
+    content_type: overrides.content_type ?? grant.content_type,
+    filename: overrides.filename ?? grant.filename,
+    grant,
+    size: overrides.size ?? grant.byte_length,
+  };
+}
+
+function iteratorGrant(
+  iterator: AsyncIterator<Uint8Array>,
+  byteLength = 1,
+) {
+  return mediaBoundary.grantIssuer.issue({
+    byte_length: byteLength,
+    content_type: "image/png",
+    filename: "input.png",
+    kind: "image",
+    open() {
+      return { [Symbol.asyncIterator]: () => iterator };
+    },
+  });
+}
+
+function immediateGrant(kind: "image" | "video") {
+  const bytes = Uint8Array.of(1);
+  const contentType = kind === "image" ? "image/png" : "video/mp4";
+  return mediaBoundary.grantIssuer.issue({
+    byte_length: bytes.byteLength,
+    content_type: contentType,
+    filename: `input.${kind === "image" ? "png" : "mp4"}`,
+    kind,
+    async *open() { yield bytes; },
+  });
+}
+
+function imageThenVideoResolver(imageGrant: ReturnType<typeof mediaBoundary.grantIssuer.issue>): DirectMediaResourceResolver {
+  return {
+    resolve: async ({ expected_kind }) => resolvedResource(
+      expected_kind === "image" ? imageGrant : immediateGrant("video"),
+    ),
+  };
+}
+
 function reply(body: unknown, status = 200, headers: Readonly<Record<string, string>> = {}): ProviderHttpResponse {
   return { body: new TextEncoder().encode(JSON.stringify(body)), headers, status };
 }
@@ -246,6 +293,41 @@ describe("DashScope Vision", () => {
       .resolves.toEqual({ adapter: ADAPTER, diagnostics: [], response: { scene: { quiet: true } }, response_format: "json" });
   });
 
+  it("accepts documented request and choice metadata without exposing it", async () => {
+    const { adapter } = adapterFor(new ScriptedMediaHttp(reply({
+      output: { choices: [{ finish_reason: "stop", message: { content: [{ text: "scene" }], role: "assistant" } }] },
+      request_id: "dashscope-request-01",
+    })));
+    await expect(adapter.analyze(REQUEST, new AbortController().signal)).resolves.toEqual({
+      adapter: ADAPTER, diagnostics: [], response: "scene", response_format: "text",
+    });
+  });
+
+  it("derives total multimodal usage while discarding documented breakdown details", async () => {
+    const { adapter } = adapterFor(new ScriptedMediaHttp(reply({
+      output: { choices: [{ finish_reason: "stop", message: { content: [{ text: "scene" }], role: "assistant" } }] },
+      usage: {
+        image_tokens: 12,
+        input_tokens: 4,
+        input_tokens_details: { image_tokens: 12, text_tokens: 4 },
+        output_tokens: 2,
+        output_tokens_details: { reasoning_tokens: 1, text_tokens: 1 },
+        video_tokens: 0,
+      },
+    })));
+    await expect(adapter.analyze(REQUEST, new AbortController().signal)).resolves.toMatchObject({
+      usage: { input_tokens: 4, output_tokens: 2, total_tokens: 6 },
+    });
+  });
+
+  it("rejects a supplied multimodal total that does not equal input plus output", async () => {
+    const { adapter } = adapterFor(new ScriptedMediaHttp(reply({
+      output: { choices: [{ finish_reason: "stop", message: { content: [{ text: "scene" }], role: "assistant" } }] },
+      usage: { input_tokens: 4, output_tokens: 2, total_tokens: 7 },
+    })));
+    await expectFailure(adapter.analyze(REQUEST, new AbortController().signal), "OUTPUT_INVALID", false);
+  });
+
   it("rejects an exact selection or binding mismatch before resolving resources or networking", async () => {
     let resolves = 0;
     const resources = { resolve: async () => { resolves += 1; throw new Error("unreachable"); } } as DirectMediaResourceResolver;
@@ -310,10 +392,14 @@ describe("DashScope Vision", () => {
     }
   });
 
-  it("cancels a stalled resource resolution before it can reach the network", async () => {
+  it("cancels a stalled resource resolution through its child scope before networking", async () => {
     const controller = new AbortController();
+    let childSignal: AbortSignal | undefined;
     const resources: DirectMediaResourceResolver = {
-      resolve: async () => new Promise(() => undefined),
+      resolve: async (_request, signal) => {
+        childSignal = signal;
+        return new Promise(() => undefined);
+      },
     };
     const http = new ScriptedMediaHttp(completion());
     const { adapter } = adapterFor(http, { resources });
@@ -324,6 +410,137 @@ describe("DashScope Vision", () => {
       new Promise<undefined>((resolve) => setTimeout(resolve, 50)),
     ]);
     expect(outcome).toMatchObject({ failure: { code: "CANCELLED", retryable: false } });
+    expect(childSignal).not.toBe(controller.signal);
+    expect(childSignal?.aborted).toBe(true);
+    expect(http.requests).toHaveLength(0);
+  });
+
+  it("preserves CANCELLED when an abort-aware resolver rejects synchronously", async () => {
+    const controller = new AbortController();
+    let started!: () => void;
+    const resources: DirectMediaResourceResolver = {
+      resolve: async (_request, signal) => new Promise((_resolve, reject) => {
+        started = () => undefined;
+        signal.addEventListener("abort", () => reject(new Error("resolver stopped")), { once: true });
+      }),
+    };
+    const { adapter } = adapterFor(new ScriptedMediaHttp(completion()), { resources });
+    const pending = adapter.analyze(REQUEST, controller.signal);
+    await vi.waitFor(() => expect(started).toBeTypeOf("function"));
+    controller.abort();
+    await expectFailure(pending, "CANCELLED", false);
+  });
+
+  it("maps a stalled grant next call to CANCELLED and invokes iterator return", async () => {
+    const controller = new AbortController();
+    const iterator = {
+      next: vi.fn(async () => new Promise<IteratorResult<Uint8Array>>(() => undefined)),
+      return: vi.fn(async () => ({ done: true, value: undefined })),
+    } as AsyncIterator<Uint8Array>;
+    const grant = iteratorGrant(iterator);
+    const resources = imageThenVideoResolver(grant);
+    const { adapter } = adapterFor(new ScriptedMediaHttp(completion()), { resources });
+    const pending = adapter.analyze(REQUEST, controller.signal);
+    await vi.waitFor(() => expect(iterator.next).toHaveBeenCalledOnce());
+    controller.abort();
+    await expectFailure(pending, "CANCELLED", false);
+    expect(iterator.return).toHaveBeenCalledOnce();
+  });
+
+  it("preserves CANCELLED when best-effort iterator return throws synchronously", async () => {
+    const controller = new AbortController();
+    const iterator = {
+      next: vi.fn(async () => new Promise<IteratorResult<Uint8Array>>(() => undefined)),
+      return: vi.fn(() => { throw new Error("cleanup failed"); }),
+    } as AsyncIterator<Uint8Array>;
+    const { adapter } = adapterFor(new ScriptedMediaHttp(completion()), {
+      resources: imageThenVideoResolver(iteratorGrant(iterator)),
+    });
+    const pending = adapter.analyze(REQUEST, controller.signal);
+    await vi.waitFor(() => expect(iterator.next).toHaveBeenCalledOnce());
+    controller.abort();
+    await expectFailure(pending, "CANCELLED", false);
+    expect(iterator.return).toHaveBeenCalledOnce();
+  });
+
+  it("maps a stalled grant next call to TIMEOUT and aborts its child scope", async () => {
+    const clock = new ManualClock();
+    let childSignal: AbortSignal | undefined;
+    const iterator = {
+      next: vi.fn(async () => new Promise<IteratorResult<Uint8Array>>(() => undefined)),
+      return: vi.fn(async () => ({ done: true, value: undefined })),
+    } as AsyncIterator<Uint8Array>;
+    const grant = mediaBoundary.grantIssuer.issue({
+      byte_length: 1, content_type: "image/png", filename: "input.png", kind: "image",
+      open(signal) { childSignal = signal; return { [Symbol.asyncIterator]: () => iterator }; },
+    });
+    const resources = imageThenVideoResolver(grant);
+    const { adapter } = adapterFor(new ScriptedMediaHttp(completion()), { clock, resources });
+    const pending = adapter.analyze(REQUEST, new AbortController().signal);
+    await vi.waitFor(() => expect(iterator.next).toHaveBeenCalledOnce());
+    clock.fireNext();
+    await expectFailure(pending, "TIMEOUT", true);
+    expect(childSignal?.aborted).toBe(true);
+    expect(iterator.return).toHaveBeenCalledOnce();
+  });
+
+  it("returns an iterator after a malformed chunk without networking", async () => {
+    const iterator = {
+      next: vi.fn(async () => ({ done: false, value: Uint8Array.of(1, 2) })),
+      return: vi.fn(async () => ({ done: true, value: undefined })),
+    } as AsyncIterator<Uint8Array>;
+    const grant = iteratorGrant(iterator);
+    const http = new ScriptedMediaHttp(completion());
+    const { adapter } = adapterFor(http, { resources: imageThenVideoResolver(grant) });
+    await expectFailure(adapter.analyze(REQUEST, new AbortController().signal), "CONFIG_INVALID", false);
+    expect(iterator.return).toHaveBeenCalledOnce();
+    expect(http.requests).toHaveLength(0);
+  });
+
+  it("rejects resolver metadata that disagrees with its grant before opening it", async () => {
+    const grant = iteratorGrant({
+      next: vi.fn(async () => ({ done: true, value: undefined })),
+      return: vi.fn(async () => ({ done: true, value: undefined })),
+    } as AsyncIterator<Uint8Array>);
+    const http = new ScriptedMediaHttp(completion());
+    const { adapter } = adapterFor(http, {
+      resources: { resolve: async () => resolvedResource(grant, { content_type: "video/mp4" }) },
+    });
+    await expectFailure(adapter.analyze(REQUEST, new AbortController().signal), "CONFIG_INVALID", false);
+    expect(http.requests).toHaveLength(0);
+  });
+
+  it.each([
+    ["content type", { content_type: "image/jpeg" }],
+    ["filename", { filename: "other.png" }],
+    ["size", { size: 2 }],
+  ] as const)("rejects resolved %s that disagrees with its grant", async (_label, override) => {
+    const grant = immediateGrant("image");
+    const http = new ScriptedMediaHttp(completion());
+    const { adapter } = adapterFor(http, {
+      resources: { resolve: async () => resolvedResource(grant, override) },
+    });
+    await expectFailure(adapter.analyze(REQUEST, new AbortController().signal), "CONFIG_INVALID", false);
+    expect(http.requests).toHaveLength(0);
+  });
+
+  it("rejects encoded JSON over the shared media budget before opening grants", async () => {
+    let opens = 0;
+    const grant = mediaBoundary.grantIssuer.issue({
+      byte_length: 20 * 1024 * 1024, content_type: "image/png", filename: "large.png", kind: "image",
+      async *open() { opens += 1; },
+    });
+    const oversized = visionAnalysisRequestSchema.parse({
+      ...REQUEST,
+      inputs: [0, 1, 2, 3].map((index) => ({
+        kind: "image",
+        resource: { digest: String(index).repeat(64), id: `res_01j0000000000000000000000${index}`, schema_version: 1, task_id: REQUEST.task_id },
+      })),
+    });
+    const http = new ScriptedMediaHttp(completion());
+    const { adapter } = adapterFor(http, { resources: { resolve: async () => resolvedResource(grant) } });
+    await expectFailure(adapter.analyze(oversized, new AbortController().signal), "CONFIG_INVALID", false);
+    expect(opens).toBe(0);
     expect(http.requests).toHaveLength(0);
   });
 });
@@ -354,6 +571,16 @@ describe("DashScope Vision hostile output and registration", () => {
     expect(() => createDashScopeRegistration(PROFILE, [], {
       clock: new ManualClock(), http: new ScriptedMediaHttp(completion()), resources: resourceResolver(),
     })).toThrowError(TypeError);
+  });
+
+  it("pins verified bindings instead of retaining caller-owned binding objects", () => {
+    const callerOwned = { ...binding() };
+    const registration = createDashScopeRegistration(PROFILE, [callerOwned], {
+      clock: new ManualClock(), http: new ScriptedMediaHttp(completion()), resources: resourceResolver(),
+    });
+    expect(registration.directMediaBindings?.[0]).not.toBe(callerOwned);
+    callerOwned.protocol = { ...callerOwned.protocol, protocol: "tampered" } as never;
+    expect(registration.directMediaBindings?.[0]?.protocol.protocol).toBe("dashscope-vl-sync");
   });
 
   it("rejects an otherwise exact but unreviewed model snapshot", () => {

@@ -2,7 +2,11 @@ import { safeProviderProfileSchema, type ModelDescriptor, type SafeProviderProfi
 
 import { canonicalProviderJson } from "../core/canonical-json.js";
 import type { ProviderAdapterContext, ProviderAdapterRegistration } from "../core/registry.js";
-import { directMediaModelBindingMatchesModel, type DirectMediaModelBinding } from "../direct-media/index.js";
+import {
+  directMediaModelBindingMatchesModel,
+  verifyDirectMediaModelBinding,
+  type DirectMediaModelBinding,
+} from "../direct-media/index.js";
 import { DashScopeVisionAdapter, type DashScopeVisionAdapterDependencies } from "./vision-adapter.js";
 
 const ADAPTER = { id: "dashscope-media", version: "1.0.0" } as const;
@@ -13,9 +17,9 @@ export type DashScopeRegistration = ProviderAdapterRegistration;
 export type DashScopeRegistrationDependencies = Omit<DashScopeVisionAdapterDependencies, "concurrency" | "snapshot_id">;
 
 export function createDashScopeRegistration(profile: SafeProviderProfile, bindings: readonly DirectMediaModelBinding[], dependencies: DashScopeRegistrationDependencies): DashScopeRegistration {
-  const pinned = pinProfile(profile, bindings);
+  const pinnedBindings = pinBindings(bindings);
+  const pinned = pinProfile(profile, pinnedBindings);
   const profileJson = canonicalProviderJson(pinned);
-  const pinnedBindings = Object.freeze([...bindings]);
   return Object.freeze({
     connection: Object.freeze({ mode: "local-validation" as const }),
     createVision(model: ModelDescriptor, context: ProviderAdapterContext) {
@@ -29,6 +33,12 @@ export function createDashScopeRegistration(profile: SafeProviderProfile, bindin
     dispose() {},
     models: pinned.models,
   });
+}
+
+function pinBindings(bindings: readonly DirectMediaModelBinding[]): readonly DirectMediaModelBinding[] {
+  try {
+    return Object.freeze(bindings.map((binding) => verifyDirectMediaModelBinding(binding)));
+  } catch { throw invalidRegistration(); }
 }
 
 function pinProfile(profile: SafeProviderProfile, bindings: readonly DirectMediaModelBinding[]): SafeProviderProfile {

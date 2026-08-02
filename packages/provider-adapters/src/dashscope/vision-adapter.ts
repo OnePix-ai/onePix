@@ -19,11 +19,17 @@ import { executeProviderOperation } from "../core/operation.js";
 import { ProviderConcurrencyRegistry, type ProviderSemaphoreClock } from "../core/semaphore.js";
 import {
   directMediaModelBindingMatchesModel,
+  type DirectMediaResolvedResource,
   type DirectMediaModelBinding,
   type DirectMediaResourceResolver,
 } from "../direct-media/index.js";
 import type { ProviderHttpResponse } from "../http/contracts.js";
-import type { ProviderMediaHttpRequest, ProviderMediaHttpTransport } from "../node/media-http-transport.js";
+import {
+  MAX_PROVIDER_MEDIA_DATA_URL_DECODED_BYTES,
+  MAX_PROVIDER_MEDIA_JSON_BODY_BYTES,
+  type ProviderMediaHttpRequest,
+  type ProviderMediaHttpTransport,
+} from "../node/media-http-transport.js";
 import { dashScopeVisionResponseSchema, parseDashScopeJsonText, parseDashScopeProviderJson } from "./schemas.js";
 
 const ADAPTER = { id: "dashscope-media", version: "1.0.0" } as const;
@@ -33,8 +39,6 @@ const DASH_SCOPE_PATH = "/api/v1/services/aigc/multimodal-generation/generation"
 const FALLBACK_CORRELATION_ID = "correlation_00000000000000000000000000";
 const VISION_MODEL_ID = "qwen3.5-plus-2026-02-15";
 const VISION_MODEL_VERSION = "2026-02-15";
-const MAX_DATA_URL_DECODED_BYTES = 20 * 1024 * 1024;
-const MAX_DATA_URL_TOTAL_BYTES = 64 * 1024 * 1024;
 
 export interface DashScopeVisionAdapterDependencies {
   readonly clock: ProviderSemaphoreClock;
@@ -43,6 +47,13 @@ export interface DashScopeVisionAdapterDependencies {
   readonly resources: DirectMediaResourceResolver;
   readonly snapshot_id: ProviderSnapshotId;
 }
+
+type DashScopeVisionParameters = {
+  enable_thinking: boolean;
+  max_tokens: number;
+  result_format: "message";
+  temperature: number;
+};
 
 export class DashScopeVisionAdapter implements VisionAnalysisPort {
   readonly #binding: DirectMediaModelBinding;
@@ -110,7 +121,8 @@ export class DashScopeVisionAdapter implements VisionAnalysisPort {
     signal: AbortSignal,
     deadlineAtMs: number,
   ): Promise<VisionAnalysisResult> {
-    const content = await this.#content(request, signal, deadlineAtMs);
+    const parameters = this.#parameters(request);
+    const content = await this.#content(request, parameters, signal, deadlineAtMs);
     const response = await this.#request({
       credential: {
         credential_ref: this.#profile.credential_ref!,
@@ -127,12 +139,7 @@ export class DashScopeVisionAdapter implements VisionAnalysisPort {
       json: {
         input: { messages: [{ content, role: "user" }] },
         model: request.selection.model_id,
-        parameters: {
-          enable_thinking: this.#binding.parameters.parse({}).enable_thinking as boolean,
-          max_tokens: request.max_output_tokens,
-          result_format: "message",
-          temperature: request.temperature,
-        },
+        parameters,
       },
       limits: this.#limits(deadlineAtMs, request.correlation_id),
       method: "POST",
@@ -160,84 +167,70 @@ export class DashScopeVisionAdapter implements VisionAnalysisPort {
 
   async #content(
     request: VisionAnalysisRequest,
+    parameters: DashScopeVisionParameters,
     signal: AbortSignal,
     deadlineAtMs: number,
   ): Promise<Array<{ text: string } | { image: string } | { video: string }>> {
-    const content: Array<{ text: string } | { image: string } | { video: string }> = [{ text: request.prompt }];
-    let totalMediaBytes = 0;
+    const resolvedInputs: Array<{ kind: "image" | "video"; resolved: DirectMediaResolvedResource }> = [];
     for (const input of request.inputs) {
       this.#throwIfStopped(signal, deadlineAtMs, request.correlation_id);
-      let resolved;
       try {
-        resolved = await this.#awaitWithStop(this.#dependencies.resources.resolve({
-          expected_kind: input.kind,
-          resource: input.resource,
-          task_id: request.task_id,
-        }, signal), signal, deadlineAtMs, request.correlation_id);
+        const resolved = await this.#withStop(
+          (childSignal) => this.#dependencies.resources.resolve({
+            expected_kind: input.kind,
+            resource: input.resource,
+            task_id: request.task_id,
+          }, childSignal),
+          signal,
+          deadlineAtMs,
+        );
+        if (!matchesResource(input.kind, resolved)) throw new TypeError();
+        resolvedInputs.push({ kind: input.kind, resolved });
       } catch (value) {
-        if (value instanceof ProviderOperationError) throw value;
-        if (signal.aborted) throw this.#failure("CANCELLED", request.correlation_id, "cancel", false);
+        if (value instanceof MediaStopError) throw this.#stopFailure(value, request.correlation_id);
         throw this.#failure("CONFIG_INVALID", request.correlation_id, "configure", false);
       }
+    }
+
+    const content: Array<{ text: string } | { image: string } | { video: string }> = [
+      { text: request.prompt },
+      ...resolvedInputs.map(({ kind }) => kind === "image" ? { image: "" } : { video: "" }),
+    ];
+    if (!fitsJsonBudget(request, parameters, content, resolvedInputs)) {
+      throw this.#failure("CONFIG_INVALID", request.correlation_id, "configure", false);
+    }
+
+    for (let index = 0; index < resolvedInputs.length; index += 1) {
+      const input = resolvedInputs[index]!;
       try {
-        if (
-          !Number.isSafeInteger(resolved.size) ||
-          resolved.size <= 0 ||
-          resolved.size > MAX_DATA_URL_DECODED_BYTES ||
-          totalMediaBytes + resolved.size > MAX_DATA_URL_TOTAL_BYTES
-        ) throw new TypeError();
-        const bytes = await readGrant(resolved.grant, resolved.size, signal, deadlineAtMs, this.#dependencies.clock);
-        const value = `data:${resolved.content_type};base64,${Buffer.from(bytes).toString("base64")}`;
-        content.push(input.kind === "image" ? { image: value } : { video: value });
-        totalMediaBytes += resolved.size;
+        const bytes = await readGrant(
+          input.resolved.grant,
+          input.resolved.size,
+          signal,
+          deadlineAtMs,
+          this.#dependencies.clock,
+        );
+        const value = `data:${input.resolved.content_type};base64,${Buffer.from(bytes).toString("base64")}`;
+        content[index + 1] = input.kind === "image" ? { image: value } : { video: value };
       } catch (value) {
-        if (value instanceof ProviderOperationError) throw value;
-        if (signal.aborted) throw this.#failure("CANCELLED", request.correlation_id, "cancel", false);
+        if (value instanceof MediaStopError) throw this.#stopFailure(value, request.correlation_id);
         throw this.#failure("CONFIG_INVALID", request.correlation_id, "configure", false);
       }
     }
     return content;
   }
 
-  #awaitWithStop<T>(
-    promise: Promise<T>,
+  async #withStop<T>(
+    operation: (signal: AbortSignal) => Promise<T>,
     signal: AbortSignal,
     deadlineAtMs: number,
-    correlationId: string,
   ): Promise<T> {
-    if (signal.aborted) return Promise.reject(this.#failure("CANCELLED", correlationId, "cancel", false));
-    const remainingMs = deadlineAtMs - this.#dependencies.clock.now();
-    if (!Number.isSafeInteger(remainingMs) || remainingMs <= 0) {
-      return Promise.reject(this.#failure("TIMEOUT", correlationId, "connect", true));
+    const scope = createMediaStopScope(signal, deadlineAtMs, this.#dependencies.clock);
+    try {
+      return await Promise.race([operation(scope.signal), scope.stop]);
+    } finally {
+      scope.cleanup();
     }
-    return new Promise<T>((resolve, reject) => {
-      let handle: unknown;
-      let settled = false;
-      const finish = (value: T | ProviderOperationError, ok: boolean) => {
-        if (settled) return;
-        settled = true;
-        signal.removeEventListener("abort", abort);
-        if (handle !== undefined) this.#dependencies.clock.clearTimeout(handle);
-        if (ok) resolve(value as T);
-        else reject(value);
-      };
-      const abort = () => finish(this.#failure("CANCELLED", correlationId, "cancel", false), false);
-      signal.addEventListener("abort", abort, { once: true });
-      promise.then(
-        (value) => finish(value, true),
-        () => finish(this.#failure("CONFIG_INVALID", correlationId, "configure", false), false),
-      );
-      try {
-        handle = this.#dependencies.clock.setTimeout(
-          () => finish(this.#failure("TIMEOUT", correlationId, "connect", true), false),
-          remainingMs,
-        );
-        if (settled) this.#dependencies.clock.clearTimeout(handle);
-        if (signal.aborted) abort();
-      } catch {
-        finish(this.#failure("CONFIG_INVALID", correlationId, "configure", false), false);
-      }
-    });
   }
 
   async #request(
@@ -301,6 +294,25 @@ export class DashScopeVisionAdapter implements VisionAnalysisPort {
     ) throw new TypeError();
   }
 
+  #parameters(request: VisionAnalysisRequest): DashScopeVisionParameters {
+    const defaults = this.#binding.parameters.parse({});
+    return {
+      enable_thinking: defaults.enable_thinking as boolean,
+      max_tokens: request.max_output_tokens,
+      result_format: "message",
+      temperature: request.temperature,
+    };
+  }
+
+  #stopFailure(error: MediaStopError, correlationId: string): ProviderOperationError {
+    return this.#failure(
+      error.reason === "cancel" ? "CANCELLED" : "TIMEOUT",
+      correlationId,
+      error.reason === "cancel" ? "cancel" : "connect",
+      error.reason !== "cancel",
+    );
+  }
+
   #limits(deadlineAtMs: number, correlationId: string) {
     const remainingMs = deadlineAtMs - this.#dependencies.clock.now();
     if (!Number.isSafeInteger(remainingMs) || remainingMs <= 0) {
@@ -344,22 +356,135 @@ export class DashScopeVisionAdapter implements VisionAnalysisPort {
   #concurrencyKey(): `${ProviderSnapshotId}:${string}:vision` { return `${this.#dependencies.snapshot_id}:${this.#profile.provider_id}:vision`; }
 }
 
-async function readGrant(grant: { readonly byte_length: number; open(signal: AbortSignal): AsyncIterable<Uint8Array> }, size: number, signal: AbortSignal, deadlineAtMs: number, clock: ProviderSemaphoreClock): Promise<Uint8Array> {
+class MediaStopError extends Error {
+  readonly reason: "cancel" | "timeout";
+
+  constructor(reason: "cancel" | "timeout") {
+    super("Direct media operation stopped");
+    this.reason = reason;
+  }
+}
+
+function matchesResource(kind: "image" | "video", resource: DirectMediaResolvedResource): boolean {
+  const grant = resource.grant;
+  return (
+    Number.isSafeInteger(resource.size) &&
+    resource.size > 0 &&
+    resource.size <= MAX_PROVIDER_MEDIA_DATA_URL_DECODED_BYTES &&
+    resource.size === grant.byte_length &&
+    resource.content_type === grant.content_type &&
+    resource.filename === grant.filename &&
+    (kind === "image" ? IMAGE_MIME_TYPES.has(resource.content_type) : VIDEO_MIME_TYPES.has(resource.content_type))
+  );
+}
+
+function fitsJsonBudget(
+  request: VisionAnalysisRequest,
+  parameters: DashScopeVisionParameters,
+  content: readonly ({ text: string } | { image: string } | { video: string })[],
+  resolvedInputs: readonly { readonly kind: "image" | "video"; readonly resolved: DirectMediaResolvedResource }[],
+): boolean {
+  try {
+    let byteLength = new TextEncoder().encode(canonicalProviderJson({
+      input: { messages: [{ content, role: "user" }] },
+      model: request.selection.model_id,
+      parameters,
+    })).byteLength;
+    for (const { resolved } of resolvedInputs) {
+      const base64Length = Math.ceil(resolved.size / 3) * 4;
+      const dataUrlLength = "data:".length + resolved.content_type.length + ";base64,".length + base64Length;
+      byteLength += dataUrlLength;
+      if (!Number.isSafeInteger(byteLength) || byteLength > MAX_PROVIDER_MEDIA_JSON_BODY_BYTES) return false;
+    }
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+async function readGrant(
+  grant: DirectMediaResolvedResource["grant"],
+  size: number,
+  signal: AbortSignal,
+  deadlineAtMs: number,
+  clock: ProviderSemaphoreClock,
+): Promise<Uint8Array> {
   if (!Number.isSafeInteger(size) || size <= 0 || size !== grant.byte_length) throw new TypeError();
+  const scope = createMediaStopScope(signal, deadlineAtMs, clock);
+  let iterator: AsyncIterator<Uint8Array> | undefined;
+  let completed = false;
   const chunks: Uint8Array[] = [];
   let total = 0;
-  for await (const chunk of grant.open(signal)) {
-    if (signal.aborted || clock.now() >= deadlineAtMs || !(chunk instanceof Uint8Array)) throw new TypeError();
-    total += chunk.byteLength;
-    if (total > size) throw new TypeError();
-    chunks.push(new Uint8Array(chunk));
+  try {
+    const iterable = grant.open(scope.signal);
+    iterator = iterable[Symbol.asyncIterator]();
+    if (iterator === null || typeof iterator !== "object" || typeof iterator.next !== "function") throw new TypeError();
+    while (true) {
+      const next = await Promise.race([Promise.resolve(iterator.next()), scope.stop]);
+      if (next === null || typeof next !== "object" || typeof next.done !== "boolean") throw new TypeError();
+      if (next.done) {
+        completed = true;
+        break;
+      }
+      if (!(next.value instanceof Uint8Array)) throw new TypeError();
+      total += next.value.byteLength;
+      if (total > size) throw new TypeError();
+      chunks.push(new Uint8Array(next.value));
+    }
+    if (total !== size) throw new TypeError();
+    const bytes = new Uint8Array(size);
+    let offset = 0;
+    for (const chunk of chunks) { bytes.set(chunk, offset); offset += chunk.byteLength; }
+    return bytes;
+  } finally {
+    if (!completed && iterator !== undefined && typeof iterator.return === "function") {
+      try {
+        void Promise.resolve(iterator.return()).catch(() => undefined);
+      } catch {
+        // Iterator cleanup is best effort and cannot alter the primary outcome.
+      }
+    }
+    scope.cleanup();
   }
-  if (total !== size) throw new TypeError();
-  const bytes = new Uint8Array(size);
-  let offset = 0;
-  for (const chunk of chunks) { bytes.set(chunk, offset); offset += chunk.byteLength; }
-  return bytes;
 }
+
+function createMediaStopScope(
+  parentSignal: AbortSignal,
+  deadlineAtMs: number,
+  clock: ProviderSemaphoreClock,
+): { cleanup(): void; readonly signal: AbortSignal; readonly stop: Promise<never> } {
+  const controller = new AbortController();
+  let rejectStop!: (reason: MediaStopError) => void;
+  const stop = new Promise<never>((_resolve, reject) => { rejectStop = reject; });
+  let reason: "cancel" | "timeout" | undefined;
+  let timer: unknown;
+  const finish = (next: "cancel" | "timeout") => {
+    if (reason !== undefined) return;
+    reason = next;
+    rejectStop(new MediaStopError(next));
+    controller.abort();
+  };
+  const abort = () => finish("cancel");
+  parentSignal.addEventListener("abort", abort, { once: true });
+  const remainingMs = deadlineAtMs - clock.now();
+  if (!Number.isSafeInteger(remainingMs) || remainingMs <= 0) finish("timeout");
+  else {
+    try { timer = clock.setTimeout(() => finish("timeout"), remainingMs); }
+    catch { finish("timeout"); }
+  }
+  if (parentSignal.aborted) abort();
+  return {
+    signal: controller.signal,
+    stop,
+    cleanup() {
+      parentSignal.removeEventListener("abort", abort);
+      if (timer !== undefined) clock.clearTimeout(timer);
+    },
+  };
+}
+
+const IMAGE_MIME_TYPES = new Set(["image/gif", "image/jpeg", "image/png", "image/webp"]);
+const VIDEO_MIME_TYPES = new Set(["video/mp4", "video/quicktime", "video/webm"]);
 
 function safeCorrelationId(value: unknown): string {
   const candidate = value !== null && typeof value === "object" ? (value as { correlation_id?: unknown }).correlation_id : undefined;
