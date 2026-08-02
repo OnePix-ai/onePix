@@ -10,6 +10,7 @@ import {
   type GenerationArtifactRef,
   type ModelDescriptor,
   type SafeProviderProfile,
+  type SpeechSynthesisRequest,
   type WorkflowCancelRequest,
   type WorkflowCollectRequest,
   type WorkflowSubmitRequest,
@@ -17,10 +18,13 @@ import {
 import {
   ComfyUiConnectionLostError,
   ComfyUiWorkflowAdapter,
+  ImmutableProviderRegistrySnapshot,
   ProviderConcurrencyRegistry,
   WorkflowTaskBindingStore,
+  WorkflowSpeechAdapter,
   compileComfyUiBundle,
   createComfyUiRegistration,
+  createProviderConfigSnapshot,
   type ComfyUiHistory,
   type ComfyUiOutputFile,
   type ComfyUiQueueState,
@@ -50,7 +54,7 @@ const CLIENT_ID = "client_01j00000000000000000000000";
 
 const MODEL: ModelDescriptor = {
   adapter: ADAPTER,
-  capabilities: ["workflow", "image"],
+  capabilities: ["workflow"],
   input_modalities: ["text", "image"],
   model_id: "workflow-runtime",
   output_modalities: ["image"],
@@ -87,6 +91,17 @@ const PROFILE = {
   result_origins: [],
 } satisfies SafeProviderProfile;
 
+const SPEECH_MODEL: ModelDescriptor = {
+  ...MODEL,
+  capabilities: ["speech", "workflow"],
+  output_modalities: ["audio"],
+};
+
+const SPEECH_PROFILE = {
+  ...PROFILE,
+  models: [SPEECH_MODEL],
+} satisfies SafeProviderProfile;
+
 const BUNDLE = compileComfyUiBundle({
   path: "selfhost/image_fixture.json",
   text: JSON.stringify({
@@ -108,6 +123,32 @@ const BUNDLE = compileComfyUiBundle({
   }),
 });
 
+const TTS_BUNDLE = compileComfyUiBundle({
+  path: "selfhost/tts-edge.json",
+  text: JSON.stringify({
+    "1": {
+      _meta: { title: "$text.value!" },
+      class_type: "PrimitiveStringMultiline",
+      inputs: { value: "fixture speech" },
+    },
+    "2": {
+      _meta: { title: "$voice.value" },
+      class_type: "PrimitiveStringMultiline",
+      inputs: { value: "fixture-voice" },
+    },
+    "3": {
+      _meta: { title: "$speed.value" },
+      class_type: "FloatNode",
+      inputs: { value: 1 },
+    },
+    "4": {
+      _meta: { title: "Reviewed audio output" },
+      class_type: "SaveAudioMP3",
+      inputs: { audio: ["1", 0] },
+    },
+  }),
+});
+
 const RESOURCE = generationResourceRefSchema.parse({
   digest: "b".repeat(64),
   id: "res_01j00000000000000000000000",
@@ -123,11 +164,45 @@ const ARTIFACT: GenerationArtifactRef = generationArtifactRefSchema.parse({
   task_id: TASK_ID,
 });
 
+const AUDIO_ARTIFACT: GenerationArtifactRef = generationArtifactRefSchema.parse({
+  digest: "d".repeat(64),
+  id: "art_01j00000000000000000000001",
+  kind: "audio",
+  schema_version: 1,
+  task_id: TASK_ID,
+});
+
+const SPEECH_ARTIFACT = Object.freeze({
+  digest: "d".repeat(64),
+  id: "art_01j00000000000000000000001",
+  kind: "audio" as const,
+  schema_version: 1 as const,
+  task_id: TASK_ID,
+});
+
 const OUTPUT: ComfyUiOutputFile = {
   filename: "fixture.png",
   subfolder: "outputs",
   type: "output",
 };
+
+const AUDIO_OUTPUT: ComfyUiOutputFile = {
+  filename: "fixture.mp3",
+  subfolder: "outputs",
+  type: "output",
+};
+
+const SPEECH_FINALIZER = Object.freeze({
+  async finalize() {
+    return {
+      artifact: SPEECH_ARTIFACT,
+      channels: 1,
+      duration_seconds: 1,
+      format: "mp3" as const,
+      sample_rate: 24_000,
+    };
+  },
+});
 
 class TestClock implements ProviderSemaphoreClock {
   nowMs = 1_752_000_000_000;
@@ -227,6 +302,19 @@ function submitRequest(overrides: Partial<WorkflowSubmitRequest> = {}): Workflow
       workflow_id: BUNDLE.descriptor.workflow_id,
     },
     task_id: TASK_ID,
+    ...overrides,
+  };
+}
+
+function speechRequest(overrides: Partial<SpeechSynthesisRequest> = {}): SpeechSynthesisRequest {
+  return {
+    budget: { max_duration_seconds: 60, max_text_characters: 1_000 },
+    correlation_id: CORRELATION_ID,
+    format: "mp3",
+    speed: 1.25,
+    task_id: TASK_ID,
+    text: "A reviewed narration",
+    voice: "fixture-voice",
     ...overrides,
   };
 }
@@ -409,6 +497,134 @@ describe("ComfyUI workflow adapter", () => {
       profile: PROFILE,
       snapshot_id: SNAPSHOT_ID,
     })).toBeInstanceOf(ComfyUiWorkflowAdapter);
+  });
+
+  it("registers Speech through the one reviewed tts-edge workflow and preserves explicit Workflow resolution", async () => {
+    const transport = new FakeTransport();
+    transport.historyResult = {
+      completed: true,
+      outputs: { "4": { audio: [AUDIO_OUTPUT] } },
+      status: "success",
+    };
+    const clock = new TestClock();
+    const concurrency = new ProviderConcurrencyRegistry(clock);
+    const registration = createComfyUiRegistration(
+      SPEECH_PROFILE,
+      [BUNDLE, TTS_BUNDLE],
+      {
+        bindings: new WorkflowTaskBindingStore(),
+        clientId: () => CLIENT_ID,
+        clock,
+        concurrency,
+        materializer: { materialize: vi.fn(() => Promise.resolve(AUDIO_ARTIFACT)) },
+        resources: { resolve: vi.fn(() => Promise.resolve(resource())) },
+        snapshot_id: SNAPSHOT_ID,
+        speechFinalizer: SPEECH_FINALIZER,
+        transport,
+      },
+    );
+
+    expect(registration.descriptor.capabilities).toEqual(["speech", "workflow"]);
+    expect(registration.workflows).toEqual([BUNDLE.descriptor, TTS_BUNDLE.descriptor]);
+    const context = {
+      concurrency,
+      http: {} as never,
+      profile: SPEECH_PROFILE,
+      snapshot_id: SNAPSHOT_ID,
+    };
+    const speech = registration.createSpeech?.(SPEECH_MODEL, context);
+    expect(speech).toBeInstanceOf(WorkflowSpeechAdapter);
+    expect(registration.createWorkflow?.(SPEECH_MODEL, BUNDLE.descriptor, context))
+      .toBeInstanceOf(ComfyUiWorkflowAdapter);
+
+    const snapshot = createProviderConfigSnapshot({
+      defaults: {
+        speech: {
+          model_id: SPEECH_MODEL.model_id,
+          provider_id: SPEECH_MODEL.provider_id,
+        },
+      },
+      profiles: [SPEECH_PROFILE],
+      revision: 1,
+      schema_version: 3,
+    });
+    const registry = new ImmutableProviderRegistrySnapshot({
+      concurrency,
+      http: {} as never,
+      registrations: [registration],
+      snapshot,
+    });
+    const resolved = registry.resolveSpeech({
+      model_id: SPEECH_MODEL.model_id,
+      provider_id: SPEECH_MODEL.provider_id,
+    });
+    expect(resolved).toBeInstanceOf(WorkflowSpeechAdapter);
+    expect(registry.resolveWorkflow({
+      model_id: SPEECH_MODEL.model_id,
+      provider_id: SPEECH_MODEL.provider_id,
+      workflow_id: BUNDLE.descriptor.workflow_id,
+    }, BUNDLE.descriptor.workflow_id)).toBeInstanceOf(ComfyUiWorkflowAdapter);
+
+    await expect(resolved.synthesize(speechRequest(), new AbortController().signal))
+      .resolves.toMatchObject({ artifact: SPEECH_ARTIFACT, format: "mp3" });
+    expect(transport.prompts).toHaveLength(1);
+    expect(transport.prompts[0]?.prompt).toMatchObject({
+      "1": { inputs: { value: "A reviewed narration" } },
+      "2": { inputs: { value: "fixture-voice" } },
+      "3": { inputs: { value: 1.25 } },
+    });
+  });
+
+  it("rejects every tts-edge registration drift and forged Speech model identity", () => {
+    const clock = new TestClock();
+    const concurrency = new ProviderConcurrencyRegistry(clock);
+    const dependencies = {
+      bindings: new WorkflowTaskBindingStore(),
+      clientId: () => CLIENT_ID,
+      clock,
+      concurrency,
+      materializer: { materialize: vi.fn(() => Promise.resolve(AUDIO_ARTIFACT)) },
+      resources: { resolve: vi.fn(() => Promise.resolve(resource())) },
+      snapshot_id: SNAPSHOT_ID,
+      speechFinalizer: SPEECH_FINALIZER,
+      transport: new FakeTransport(),
+    };
+    const driftedBundles = [
+      [BUNDLE],
+      [BUNDLE, TTS_BUNDLE, TTS_BUNDLE],
+      [BUNDLE, { ...TTS_BUNDLE, descriptor: { ...TTS_BUNDLE.descriptor, provider_id: "other" } }],
+      [BUNDLE, { ...TTS_BUNDLE, descriptor: { ...TTS_BUNDLE.descriptor, adapter: { id: "other", version: "1.0.0" } } }],
+      [BUNDLE, { ...TTS_BUNDLE, descriptor: { ...TTS_BUNDLE.descriptor, model_id: "other-model" } }],
+      [BUNDLE, { ...TTS_BUNDLE, outputs: [] }],
+    ];
+    for (const bundles of driftedBundles) {
+      expect(() => createComfyUiRegistration(
+        SPEECH_PROFILE,
+        bundles as readonly ComfyUiWorkflowBundle[],
+        dependencies,
+      )).toThrow("ComfyUI registration configuration is invalid");
+    }
+    const { speechFinalizer: _speechFinalizer, ...withoutFinalizer } = dependencies;
+    expect(() => createComfyUiRegistration(
+      SPEECH_PROFILE,
+      [BUNDLE, TTS_BUNDLE],
+      withoutFinalizer,
+    )).toThrow("ComfyUI registration configuration is invalid");
+
+    const registration = createComfyUiRegistration(
+      SPEECH_PROFILE,
+      [BUNDLE, TTS_BUNDLE],
+      dependencies,
+    );
+    expect(() => registration.createSpeech?.(
+      { ...SPEECH_MODEL, version: "forged" },
+      {
+        concurrency,
+        http: {} as never,
+        profile: SPEECH_PROFILE,
+        snapshot_id: SNAPSHOT_ID,
+      },
+    )).toThrow("ComfyUI registration configuration is invalid");
   });
 
   it("clones the pinned graph, binds exact parameters and upload results, and submits once", async () => {

@@ -1037,6 +1037,39 @@ describe("Utility workflow provider composition", () => {
     host.dispose();
   });
 
+  it("keeps a disabled legacy ComfyUI Speech profile dormant without creating a runtime", async () => {
+    const legacy = comfyProfile();
+    const profile: SafeProviderProfile = {
+      ...legacy,
+      enabled: false,
+      models: legacy.models.map((model) => ({
+        ...model,
+        capabilities: ["speech", "workflow"],
+      })),
+    };
+    const host = new UtilityProviderHost({
+      clock: new Clock(),
+      credentialResolver,
+      ids: {
+        preparedProviderRegistryId: () =>
+          "provider_prepared_01j00000000000000000000000",
+      },
+    });
+
+    await expect(host.applyStartupSnapshot(snapshot(profile))).resolves.toMatchObject({
+      snapshot_id: expect.stringMatching(/^provider_snapshot_[a-f0-9]{64}$/u),
+    });
+    const lease = host.retainCurrent();
+    expect(lease.catalog[0]?.capabilities).toEqual(["speech", "workflow"]);
+    expect(lease.workflow_catalog).toEqual([]);
+    expect(() => lease.resolveSpeech({
+      model_id: "workflow-runtime",
+      provider_id: "comfyui.local",
+    })).toThrowError(ProviderOperationError);
+    lease.release();
+    host.dispose();
+  });
+
   it("tests ComfyUI with exactly one bounded queue request and sanitizes failures", async () => {
     const tracked = trackRegistryLeases();
     const bundle = comfyUiWorkflowBundleSchema.parse(JSON.parse(

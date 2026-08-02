@@ -44,6 +44,7 @@ import {
   type DirectMediaTaskRecovery,
   type WorkflowResourceResolver,
   type WorkflowResultMaterializer,
+  type WorkflowSpeechArtifactFinalizerPort,
   type WorkflowTaskBindingStore,
 } from "@onepix/provider-adapters";
 import {
@@ -69,6 +70,7 @@ export interface UtilityProviderHostDependencies {
     };
     readonly resources: WorkflowResourceResolver;
     readonly runningHubMaterializer: WorkflowResultMaterializer;
+    readonly speechFinalizer?: WorkflowSpeechArtifactFinalizerPort;
     readonly publishRunningHubMappings?: (
       mappings: readonly RunningHubWorkflowBundle[],
     ) => Promise<void>;
@@ -551,6 +553,7 @@ function buildRegistry(
           materializer: runtime.materializer,
           resources: workflows.resources,
           snapshot_id: snapshot.snapshot_id,
+          speechFinalizer: workflows.speechFinalizer ?? unavailableSpeechFinalizer,
           transport: runtime.transport,
         },
       );
@@ -646,6 +649,12 @@ function oneShotRunningHubConnectionHttp(
 function createDormantWorkflowRegistration(
   profile: SafeProviderProfile,
 ): ProviderAdapterRegistration {
+  const capabilities = Object.freeze(Array.from(new Set(
+    profile.models.flatMap((model) => model.capabilities),
+  )).sort());
+  if (capabilities.some((capability) => capability !== "speech" && capability !== "workflow")) {
+    throw new TypeError("Dormant workflow provider capabilities are invalid");
+  }
   const transportKinds = profile.endpoint.kind === "comfyui-local"
     ? ["local-http", "websocket"] as const
     : ["https"] as const;
@@ -658,16 +667,27 @@ function createDormantWorkflowRegistration(
     }),
     descriptor: Object.freeze({
       adapter: profile.adapter,
-      capabilities: Object.freeze(["workflow"] as const),
+      capabilities,
       config_schema_version: 1 as const,
       display_name: profile.display_name,
       provider_id: profile.provider_id,
       transport_kinds: Object.freeze(transportKinds),
     }),
+    ...(capabilities.includes("speech") ? {
+      createSpeech() {
+        throw new TypeError("Dormant Speech provider is unavailable");
+      },
+    } : {}),
     dispose() {},
     models: profile.models,
   });
 }
+
+const unavailableSpeechFinalizer: WorkflowSpeechArtifactFinalizerPort = Object.freeze({
+  async finalize(): Promise<never> {
+    throw new TypeError("Workflow Speech artifact finalizer is unavailable");
+  },
+});
 
 function runningHubConnectionProbe(
   catalog: import("./workflow-catalog.js").UtilityWorkflowCatalog,

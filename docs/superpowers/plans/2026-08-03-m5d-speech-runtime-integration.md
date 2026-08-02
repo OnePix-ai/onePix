@@ -504,7 +504,7 @@ git commit -m "feat: add provider speech adapters"
 - Produces: `ComfyUiRegistrationDependencies extends ComfyUiAdapterDependencies`
   with required `speechFinalizer` when the pinned model declares `speech`.
 
-- [ ] **Step 1: Write failing exact-registration tests**
+- [x] **Step 1: Write failing exact-registration tests**
 
 Build a profile whose model capabilities are `['speech', 'workflow']` and a
 catalog containing the reviewed `tts-edge` bundle. Assert descriptor
@@ -515,7 +515,7 @@ wrong-provider, wrong-adapter, wrong-model, or lacks an audio output.
 Assert a disabled legacy ComfyUI profile can build dormant registration with
 both declared model capabilities and no live runtime creation.
 
-- [ ] **Step 2: Run ComfyUI and Registry tests and confirm RED**
+- [x] **Step 2: Run ComfyUI and Registry tests and confirm RED**
 
 ```bash
 pnpm vitest run packages/provider-adapters/test/comfyui-workflow.test.ts packages/provider-adapters/test/registry.test.ts apps/desktop/test/provider-workflow-host.test.ts
@@ -524,7 +524,7 @@ pnpm vitest run packages/provider-adapters/test/comfyui-workflow.test.ts package
 Expected: FAIL because ComfyUI descriptor declares only `workflow` and has no
 `createSpeech`.
 
-- [ ] **Step 3: Extend registration without duplicating Workflow runtime**
+- [x] **Step 3: Extend registration without duplicating Workflow runtime**
 
 Pin one `tts-edge` bundle using exact descriptor identity and canonical JSON.
 Create a helper that constructs `ComfyUiWorkflowAdapter` from the same pinned
@@ -556,7 +556,7 @@ generic `/api/prompt` body bypasses reviewed bundles. Preserve request/result
 contracts and migrate useful cancellation/redaction assertions to the new
 Workflow Speech tests.
 
-- [ ] **Step 4: Run focused tests and typecheck**
+- [x] **Step 4: Run focused tests and typecheck**
 
 ```bash
 pnpm vitest run packages/provider-adapters/test/comfyui-workflow.test.ts packages/provider-adapters/test/registry.test.ts packages/model-ports/test/speech.test.ts apps/desktop/test/provider-workflow-host.test.ts
@@ -565,7 +565,7 @@ pnpm typecheck
 
 Expected: PASS.
 
-- [ ] **Step 5: Commit ComfyUI Speech registration**
+- [x] **Step 5: Commit ComfyUI Speech registration**
 
 ```bash
 git add packages/provider-adapters/src/comfyui/registration.ts packages/provider-adapters/src/comfyui/index.ts packages/model-ports/src/speech/comfyui-adapter.ts packages/model-ports/src/speech/index.ts packages/model-ports/test/speech.test.ts packages/provider-adapters/test/comfyui-workflow.test.ts packages/provider-adapters/test/registry.test.ts apps/desktop/test/provider-workflow-host.test.ts

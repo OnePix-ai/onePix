@@ -10,6 +10,7 @@ export {
 export {
   createComfyUiRegistration,
   type ComfyUiRegistration,
+  type ComfyUiRegistrationDependencies,
 } from "./registration.js";
 export {
   MAX_COMFYUI_EVENTS,

@@ -34,19 +34,6 @@ export {
   type SpeechTransportPort,
   type VerifiedEdgeSpeechProbePort,
 } from "./edge-adapter.js";
-export {
-  ComfyUiExactOriginTransport,
-  ComfyUiSpeechAdapter,
-  isComfyUiSpeechLiveEnabled,
-  type ComfyUiHttpPort,
-  type ComfyUiSpeechTransportPort,
-  type ComfyUiWebSocketPort,
-  type ExactLocalServiceCapabilityPort,
-  type LocalServiceCapability,
-  type VerifiedSpeechDownloadPort,
-  type VerifiedSpeechProbePort,
-} from "./comfyui-adapter.js";
-
 import {
   speechDiagnostic,
   SpeechSynthesisError,

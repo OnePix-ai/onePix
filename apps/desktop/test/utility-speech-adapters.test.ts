@@ -55,7 +55,7 @@ describe("utility speech adapter settings", () => {
 
   it.each([
     ["edge", "Edge speech network capability is unavailable"],
-    ["comfyui", "ComfyUI local service capability is unavailable"],
+    ["comfyui", "comfyui speech adapter is unavailable"],
   ] as const)(
     "constructs the selected %s adapter with a denied offline capability",
     async (selected, detail) => {

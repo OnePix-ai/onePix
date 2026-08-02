@@ -3,14 +3,12 @@ import { createHash } from "node:crypto";
 import type { ArtifactStore } from "@onepix/application";
 import { artifactRefSchema, relativeArtifactPathSchema } from "@onepix/domain";
 import {
-  ComfyUiSpeechAdapter,
   createSpeechAdapterSelection,
   DeterministicSpeechAdapter,
   EdgeSpeechAdapter,
   type SpeechArtifactWriterPort,
   type SpeechSynthesisPort,
 } from "@onepix/model-ports";
-import { isLocalServiceCapability } from "@onepix/resources/node";
 
 export type UtilitySpeechAdapterId = "comfyui" | "deterministic" | "edge";
 
@@ -41,18 +39,7 @@ export function createUtilitySpeechAdapters(options: {
         },
       })
     : undefined);
-  const comfyui = options.comfyui ?? (options.selected === "comfyui"
-    ? new ComfyUiSpeechAdapter({
-        artifactWriter,
-        localService: undefined,
-        localServiceCapability: { isExact: isLocalServiceCapability },
-        transport: {
-          async synthesize() {
-            throw new TypeError("Offline ComfyUI speech transport must not run");
-          },
-        },
-      })
-    : undefined);
+  const comfyui = options.comfyui;
   return createSpeechAdapterSelection({
     deterministic: new DeterministicSpeechAdapter({ artifactWriter }),
     selected: options.selected,
