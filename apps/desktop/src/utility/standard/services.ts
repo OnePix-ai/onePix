@@ -379,41 +379,45 @@ function directMediaRegistrations(
 ): readonly UtilityStandardCapabilityRegistration[] {
   const registrations: UtilityStandardCapabilityRegistration[] = [];
   for (const mediaKind of ["image", "video"] as const) {
-    const selection = lease.defaults[mediaKind];
-    if (selection === undefined) continue;
-    const matches = lease.catalog.filter((model) =>
-      model.provider_id === selection.provider_id &&
-      model.model_id === selection.model_id &&
-      model.capabilities.includes(mediaKind)
-    );
-    if (matches.length !== 1) throw providerCapabilityMissing;
-    const model = matches[0]!;
-    try {
-      const descriptor: StandardCapabilityDescriptor = {
-        adapter: model.adapter,
-        execution: "direct",
-        media_kind: mediaKind,
-        registry_identity: null,
-        runninghub_eligible: false,
-        selection,
-        supports_cancel: false,
+    for (const model of lease.catalog) {
+      if (!model.capabilities.includes(mediaKind)) continue;
+      const selection = {
+        model_id: model.model_id,
+        provider_id: model.provider_id,
       };
-      if (mediaKind === "image") {
-        registrations.push(Object.freeze({
-          descriptor,
-          image: lease.resolveImage(selection),
-        }));
-      } else {
-        registrations.push(Object.freeze({
-          descriptor,
-          video: lease.resolveVideo(selection),
-        }));
+      try {
+        const descriptor: StandardCapabilityDescriptor = {
+          adapter: model.adapter,
+          execution: "direct",
+          media_kind: mediaKind,
+          registry_identity: null,
+          runninghub_eligible: false,
+          selection,
+          supports_cancel: false,
+        };
+        if (mediaKind === "image") {
+          registrations.push(Object.freeze({
+            descriptor,
+            image: lease.resolveImage(selection),
+          }));
+        } else {
+          registrations.push(Object.freeze({
+            descriptor,
+            video: lease.resolveVideo(selection),
+          }));
+        }
+      } catch (error) {
+        if (
+          error instanceof ProviderOperationError &&
+          error.failure.code === "CAPABILITY_UNAVAILABLE"
+        ) {
+          continue;
+        }
+        if (error instanceof ProviderOperationError) {
+          throw mapProviderFailure(error.failure);
+        }
+        throw error;
       }
-    } catch (error) {
-      if (error instanceof ProviderOperationError) {
-        throw mapProviderFailure(error.failure);
-      }
-      throw error;
     }
   }
   return Object.freeze(registrations);

@@ -499,6 +499,85 @@ describe("Utility Standard service assembly", () => {
     expect(resolved).toEqual([imageSelection, videoSelection]);
   });
 
+  it("routes a non-default direct model through the exact task lease selection", async () => {
+    const fixture = utilityStandardFixture({ fixtureCapabilities: false });
+    const text = providerLease(5, "Snapshot Direct Catalog");
+    const defaultSelection = {
+      model_id: "image-default-5",
+      provider_id: "provider-5",
+    };
+    const selected = {
+      model_id: "image-selected-5",
+      provider_id: "provider-5",
+    };
+    const disabled = {
+      model_id: "image-disabled-5",
+      provider_id: "provider-5",
+    };
+    const selectedFailure = new Error("selected non-default image lease");
+    const resolved: unknown[] = [];
+    const imageModel = (modelId: string) => ({
+      adapter: { id: "fixture-direct", version: "1.0.0" },
+      capabilities: ["image" as const],
+      input_modalities: ["text" as const],
+      model_id: modelId,
+      output_modalities: ["image" as const],
+      parameter_schema: {},
+      provider_id: "provider-5",
+      verified: true,
+      version: "2026-08-02",
+    });
+    const lease = {
+      ...text.lease,
+      catalog: [
+        ...text.lease.catalog,
+        imageModel(defaultSelection.model_id),
+        imageModel(selected.model_id),
+        imageModel(disabled.model_id),
+      ],
+      defaults: {
+        ...text.lease.defaults,
+        image: defaultSelection,
+      },
+      resolveImage(selection: unknown) {
+        resolved.push(selection);
+        if (JSON.stringify(selection) === JSON.stringify(disabled)) {
+          throw new ProviderOperationError(createProviderFailure({
+            adapter: { id: "fixture-direct", version: "1.0.0" },
+            code: "CAPABILITY_UNAVAILABLE",
+            correlation_id: "correlation_01k00000000000000000000004",
+            detail: "Disabled direct image model",
+            model_id: disabled.model_id,
+            phase: "configure",
+            provider_id: disabled.provider_id,
+            retryable: false,
+          }));
+        }
+        return {
+          async generate() {
+            if (JSON.stringify(selection) === JSON.stringify(selected)) {
+              throw selectedFailure;
+            }
+            throw new Error("unexpected direct image lease");
+          },
+        };
+      },
+    } as ProviderRegistryLease;
+    const task = fixture.taskServices.create(lease);
+
+    await expect(task.services.assets.generateImage({
+      correlation_id: "correlation_01k00000000000000000000003",
+      height: 32,
+      inputs: [],
+      parameters: {},
+      prompt: "Non-default direct image.",
+      selection: selected,
+      task_id: taskId,
+      width: 32,
+    }, new AbortController().signal)).rejects.toBe(selectedFailure);
+    expect(resolved).toEqual([defaultSelection, selected, disabled]);
+  });
+
   it("fails closed when a task lease has no Text default", () => {
     const fixture = utilityStandardFixture({ fixtureCapabilities: false });
     const missing = providerLease(3, "Unused");
