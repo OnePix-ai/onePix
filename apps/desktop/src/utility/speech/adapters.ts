@@ -1,14 +1,12 @@
-import { createHash } from "node:crypto";
-
 import type { ArtifactStore } from "@onepix/application";
-import { artifactRefSchema, relativeArtifactPathSchema } from "@onepix/domain";
 import {
   createSpeechAdapterSelection,
   DeterministicSpeechAdapter,
   EdgeSpeechAdapter,
-  type SpeechArtifactWriterPort,
   type SpeechSynthesisPort,
 } from "@onepix/model-ports";
+
+import { createUtilitySpeechArtifactWriter } from "./artifacts.js";
 
 export type UtilitySpeechAdapterId = "comfyui" | "deterministic" | "edge";
 
@@ -45,38 +43,5 @@ export function createUtilitySpeechAdapters(options: {
     selected: options.selected,
     ...(comfyui === undefined ? {} : { comfyui }),
     ...(edge === undefined ? {} : { edge }),
-  });
-}
-
-function createUtilitySpeechArtifactWriter(artifactStore: ArtifactStore): SpeechArtifactWriterPort {
-  return Object.freeze({
-    async write(
-      input: Parameters<SpeechArtifactWriterPort["write"]>[0],
-      signal: Parameters<SpeechArtifactWriterPort["write"]>[1],
-    ): Promise<Awaited<ReturnType<SpeechArtifactWriterPort["write"]>>> {
-      if (signal.aborted) throw signal.reason;
-      const digest = createHash("sha256").update(input.bytes).digest("hex");
-      const record = await artifactStore.put({
-        bytes: input.bytes,
-        kind: input.kind,
-        path: relativeArtifactPathSchema.parse(`speech/${digest}.${input.format}`),
-        task_id: input.task_id,
-      });
-      const artifact = artifactRefSchema.parse({
-        digest: record.sha256,
-        id: `art_${record.sha256.slice(0, 26)}`,
-        kind: "audio" as const,
-        schema_version: 1,
-        task_id: input.task_id,
-      });
-      if (artifact.kind !== "audio") throw new TypeError("Speech artifact publication is invalid");
-      return {
-        digest: artifact.digest,
-        id: artifact.id,
-        kind: "audio",
-        schema_version: artifact.schema_version,
-        task_id: artifact.task_id,
-      };
-    },
   });
 }

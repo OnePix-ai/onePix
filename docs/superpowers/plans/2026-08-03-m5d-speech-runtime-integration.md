@@ -664,9 +664,9 @@ git commit -m "feat: register edge speech provider"
 - Modify: `apps/desktop/src/utility/speech/adapters.ts`
 - Modify: `apps/desktop/package.json`
 - Modify: `pnpm-lock.yaml`
-- Create: `resources/third-party/msedge-tts/LICENSE`
-- Create: `resources/third-party/msedge-tts/NOTICE.md`
-- Create: `resources/third-party/msedge-tts/SOURCE.json`
+- Create: `resources/third-party/ws/LICENSE`
+- Create: `resources/third-party/ws/NOTICE.md`
+- Create: `resources/third-party/ws/SOURCE.json`
 
 **Interfaces:**
 - Consumes: `VerifiedSpeechAudioProcessor` from Task 3 and Provider Speech
@@ -697,14 +697,14 @@ export function createUtilityWorkflowSpeechFinalizer(options: {
 }): WorkflowSpeechArtifactFinalizerPort;
 ```
 
-- [ ] **Step 1: Write failing artifact bridge tests**
+- [x] **Step 1: Write failing artifact bridge tests**
 
 Assert exact ArtifactStore correlation, one source record, source byte copy,
 processor request bounds, converted publication path, final ArtifactRef, task
 ownership, missing/duplicate record rejection, digest mismatch, cancellation,
 and no publication after failed processing.
 
-- [ ] **Step 2: Write failing Edge runtime tests**
+- [x] **Step 2: Write failing Edge runtime tests**
 
 Inject a fake client and pinned origin authorization. Assert:
 
@@ -720,7 +720,7 @@ Inject a fake client and pinned origin authorization. Assert:
   authorized address set;
 - logger stays disabled and raw runtime errors never escape.
 
-- [ ] **Step 3: Run Utility tests and confirm RED**
+- [x] **Step 3: Run Utility tests and confirm RED**
 
 ```bash
 pnpm vitest run apps/desktop/test/utility-speech-artifacts.test.ts apps/desktop/test/utility-edge-speech-runtime.test.ts
@@ -728,7 +728,7 @@ pnpm vitest run apps/desktop/test/utility-speech-artifacts.test.ts apps/desktop/
 
 Expected: FAIL because both Utility modules are missing.
 
-- [ ] **Step 4: Install the pinned runtime without changing allowBuilds**
+- [x] **Step 4: Install the pinned runtime without changing allowBuilds**
 
 Run:
 
@@ -742,27 +742,28 @@ package to confirm `dist/` exists before any lifecycle script. Copy the exact
 MIT license and record package/version/source/integrity in
 `resources/third-party/msedge-tts/`.
 
-If install or runtime import requires an unauthorized lifecycle build, remove
-the dependency and implement `EdgeTtsClientFactory` over the existing M3
-`EdgeRawProtocolFramePort`; add exact `ws@8.21.0` and `@types/ws@8.18.1`
-desktop dependencies if that fallback is selected. Do not widen `allowBuilds`.
+The `msedge-tts` install required an unauthorized lifecycle decision, so the
+fallback was selected: the dependency was removed and `EdgeTtsClientFactory`
+was implemented over the existing M3 `EdgeRawProtocolFramePort` with exact
+`ws@8.21.0` and `@types/ws@8.18.1` desktop dependencies. `allowBuilds` was not
+widened.
 
-- [ ] **Step 5: Implement the Utility artifact bridge**
+- [x] **Step 5: Implement the Utility artifact bridge**
 
 Move the existing artifact writer out of `adapters.ts` into `artifacts.ts`.
 Add the Workflow finalizer that reads an exact task-owned artifact, calls the
 processor, and publishes final bytes through that writer. Preserve existing
 artifact ID/digest/path semantics.
 
-- [ ] **Step 6: Implement the runtime facade and pinned agent**
+- [x] **Step 6: Implement the runtime facade and pinned agent**
 
-Keep all `msedge-tts` imports in `edge-runtime.ts`. Snapshot methods as own
-functions, disable logger, construct a fresh client per attempt, authorize the
+Keep all `ws` imports in `edge-runtime.ts`. Snapshot methods as own functions,
+keep logging disabled, construct a fresh client per attempt, authorize the
 literal origin before socket creation, and pass an HTTPS agent whose `lookup`
 can return only the authorized addresses. Race metadata connection and stream
 completion against one profile deadline and the caller signal.
 
-- [ ] **Step 7: Run tests, dependency policy, build, and typecheck**
+- [x] **Step 7: Run tests, dependency policy, build, and typecheck**
 
 ```bash
 pnpm vitest run apps/desktop/test/utility-speech-artifacts.test.ts apps/desktop/test/utility-edge-speech-runtime.test.ts apps/desktop/test/utility-speech-adapters.test.ts
@@ -774,10 +775,10 @@ pnpm --filter @onepix/desktop build
 Expected: all commands PASS; `allowBuilds` still lists only the three approved
 packages.
 
-- [ ] **Step 8: Commit Utility Speech runtime**
+- [x] **Step 8: Commit Utility Speech runtime**
 
 ```bash
-git add apps/desktop/src/utility/speech apps/desktop/test/utility-speech-artifacts.test.ts apps/desktop/test/utility-edge-speech-runtime.test.ts apps/desktop/test/utility-speech-adapters.test.ts apps/desktop/package.json pnpm-lock.yaml resources/third-party/msedge-tts
+git add apps/desktop/src/utility/speech apps/desktop/test/utility-speech-artifacts.test.ts apps/desktop/test/utility-edge-speech-runtime.test.ts apps/desktop/test/utility-speech-adapters.test.ts apps/desktop/package.json pnpm-lock.yaml resources/third-party/ws
 git commit -m "feat: compose verified edge speech runtime"
 ```
 
