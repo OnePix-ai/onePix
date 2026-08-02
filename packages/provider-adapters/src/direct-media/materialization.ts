@@ -9,6 +9,7 @@ import {
   type VideoMimeType,
 } from "@onepix/model-ports";
 import { z } from "zod";
+import type { DirectMediaUploadGrant } from "../node/media-http-transport.js";
 
 export const directMediaKindSchema = z.enum(["image", "video"]);
 export type DirectMediaKind = z.infer<typeof directMediaKindSchema>;
@@ -77,8 +78,9 @@ export type DirectMediaResourceResolutionRequest = z.infer<
 export interface DirectMediaResolvedResource {
   readonly content_type: string;
   readonly filename: string;
+  /** A nominal capability issued by Utility for ProviderMediaHttpTransport. */
+  readonly grant: DirectMediaUploadGrant;
   readonly size: number;
-  readonly stream: AsyncIterable<Uint8Array>;
 }
 
 export interface DirectMediaResourceResolver {

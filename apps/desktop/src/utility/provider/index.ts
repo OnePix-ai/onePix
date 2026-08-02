@@ -23,6 +23,12 @@ export {
   type VerifiedProviderOutputDownloaderFactoryOptions,
 } from "./workflow-resources.js";
 export {
+  createUtilityDirectMediaResourceResolver,
+  type UtilityDirectMediaResourceResolverOptions,
+  type UtilityDirectMediaTaskResourceResolution,
+  type UtilityDirectMediaTaskResourceStore,
+} from "./direct-media-resources.js";
+export {
   ProviderCredentialBridgeClient,
   ProviderCredentialBridgeError,
   type CredentialBridgeClientTimer,
