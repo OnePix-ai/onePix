@@ -58,16 +58,6 @@ const executableModuleExtensions = Object.freeze([
   ".cjs",
 ]);
 const declarationModuleSuffixes = Object.freeze([".d.ts", ".d.mts", ".d.cts"]);
-const ignoredSourceDirectories = new Set([
-  "build",
-  "coverage",
-  "dist",
-  "node_modules",
-  "out",
-  "playwright-report",
-  "release",
-  "test-results",
-]);
 
 interface OpenCompilerProject {
   readonly api: API;
@@ -109,7 +99,11 @@ beforeAll(async () => {
   );
   resolutionIndexes.set(
     projectKey(fixtureCompiler.project),
-    await buildResolutionIndex(fixtureCompiler.project, fixtureSources, fixtureCompiler.root),
+    await buildResolutionIndex(
+      fixtureCompiler.project,
+      fixtureSources,
+      dirname(fixtureCompiler.root),
+    ),
   );
 });
 
@@ -171,7 +165,7 @@ describe("provider media capability import boundary", () => {
     const protectedRoot = join(fixtureCompiler.root, "protected");
     const sourceFiles = fixtureSourceFiles(fixtureCompiler).filter((sourceFile) => {
       const realFile = tryRealpath(sourceFile.fileName);
-      return realFile !== undefined && isWithin(realFile, protectedRoot);
+      return realFile !== undefined && dirname(realFile) === protectedRoot;
     });
     const consumers = capabilityConsumers(fixtureCompiler.project, sourceFiles);
 
@@ -203,6 +197,69 @@ describe("provider media capability import boundary", () => {
       ],
     });
     expect(unauthorizedConsumers(consumers)).toEqual(consumers);
+  });
+
+  it.each([
+    ["build", "build/forbidden.cts"],
+    ["coverage", "coverage/forbidden.cjs"],
+    ["dist", "dist/forbidden.js"],
+    ["node_modules", "node_modules/dependency/forbidden.ts"],
+    ["out", "out/forbidden.mjs"],
+    ["playwright-report", "playwright-report/forbidden.js"],
+    ["release", "release/forbidden.jsx"],
+    ["test-results", "test-results/forbidden.mts"],
+  ] as const)(
+    "discovers and rejects a forbidden boundary import in a nested %s directory",
+    (_directoryName, relativeFileName) => {
+      const sourcePath = join(fixtureCompiler.root, "protected", relativeFileName);
+
+      expect(fixtureCompiler.sourceFileNames).toContain(sourcePath);
+      const sourceFile = fixtureCompiler.project.program.getSourceFile(sourcePath);
+      if (sourceFile === undefined) {
+        throw new TypeError(`Fixture source is missing: ${relativeFileName}`);
+      }
+      const consumers = capabilityConsumers(fixtureCompiler.project, [sourceFile]);
+
+      expect(consumers).toHaveLength(1);
+      expect(unauthorizedConsumers(consumers)).toEqual(consumers);
+    },
+  );
+
+  it("fails closed on a symlinked executable file beneath a protected root", async () => {
+    const root = await mkdtemp(join(tmpdir(), "onepix-media-symlink-file-"));
+    const protectedRoot = join(root, "protected");
+    const sourceTarget = join(root, "outside.ts");
+
+    try {
+      await mkdir(protectedRoot);
+      await writeFile(sourceTarget, `import "${capabilitySpecifier}";\n`, "utf8");
+      await symlink(sourceTarget, join(protectedRoot, "linked.ts"), "file");
+
+      await expect(executableSourceFileNames([protectedRoot])).rejects.toThrow(TypeError);
+    } finally {
+      await rm(root, { force: true, recursive: true });
+    }
+  });
+
+  it("fails closed on a symlinked directory beneath a protected root", async () => {
+    const root = await mkdtemp(join(tmpdir(), "onepix-media-symlink-directory-"));
+    const protectedRoot = join(root, "protected");
+    const sourceTarget = join(root, "outside");
+
+    try {
+      await mkdir(protectedRoot);
+      await mkdir(sourceTarget);
+      await writeFile(
+        join(sourceTarget, "forbidden.ts"),
+        `import "${capabilitySpecifier}";\n`,
+        "utf8",
+      );
+      await symlink(sourceTarget, join(protectedRoot, "linked"), "dir");
+
+      await expect(executableSourceFileNames([protectedRoot])).rejects.toThrow(TypeError);
+    } finally {
+      await rm(root, { force: true, recursive: true });
+    }
   });
 
   it.each([
@@ -357,10 +414,15 @@ async function createFixtureProject(): Promise<FixtureProject> {
   const root = realpathSync(
     await mkdtemp(join(tmpdir(), "onepix-media-capability-boundary-")),
   );
+  const sourceRoot = join(root, "sources");
   const fixtureTarget = join(root, "utility-media-http-boundary.ts");
   const targetFromFixture = "utility-media-http-boundary.ts";
-  const relativeSpecifier = asModuleSpecifier(targetFromFixture.replace(/\.ts$/u, ""));
-  const protectedRelativeSpecifier = `../${relativeSpecifier.slice(2)}`;
+  const relativeSpecifier = asModuleSpecifier(
+    relative(sourceRoot, fixtureTarget).replace(/\.ts$/u, ""),
+  );
+  const protectedRelativeSpecifier = asModuleSpecifier(
+    relative(join(sourceRoot, "protected"), fixtureTarget).replace(/\.ts$/u, ""),
+  );
   const packagePrefix = capabilitySpecifier.slice(0, -"media-http-boundary".length);
   const sources = {
     "alias.ts": 'import type { ProviderMediaHttpBoundary } from "@fixture/utility-boundary";\n',
@@ -442,13 +504,14 @@ async function createFixtureProject(): Promise<FixtureProject> {
   const configPath = join(root, "tsconfig.json");
 
   try {
+    await mkdir(sourceRoot);
     await symlink(capabilityFile, fixtureTarget, "file");
     for (const [fileName, source] of Object.entries(sources)) {
-      const sourcePath = join(root, fileName);
+      const sourcePath = join(sourceRoot, fileName);
       await mkdir(dirname(sourcePath), { recursive: true });
       await writeFile(sourcePath, source, "utf8");
     }
-    const sourceFileNames = await executableSourceFileNames([root]);
+    const sourceFileNames = await executableSourceFileNames([sourceRoot]);
     await writeFile(configPath, JSON.stringify({
       compilerOptions: {
         baseUrl: ".",
@@ -470,7 +533,7 @@ async function createFixtureProject(): Promise<FixtureProject> {
     }), "utf8");
     return {
       ...openCompilerProject(configPath),
-      root,
+      root: sourceRoot,
       sourceFileNames,
       temporaryRoot: root,
     };
@@ -522,12 +585,16 @@ async function executableSourceFilesInDirectory(
   const entries = await readdir(directory, { withFileTypes: true });
   const nested = await Promise.all(entries.map(async (entry) => {
     const path = join(directory, entry.name);
-    if (entry.isDirectory()) {
-      return ignoredSourceDirectories.has(entry.name)
-        ? []
-        : executableSourceFilesInDirectory(path);
+    if (entry.isSymbolicLink()) {
+      throw new TypeError(`Protected source tree contains a symbolic link: ${path}`);
     }
-    return entry.isFile() && moduleExtension(path) !== undefined ? [path] : [];
+    if (entry.isDirectory()) {
+      return executableSourceFilesInDirectory(path);
+    }
+    if (entry.isFile()) {
+      return moduleExtension(path) !== undefined ? [path] : [];
+    }
+    throw new TypeError(`Protected source tree contains an unsupported entry: ${path}`);
   }));
   return nested.flat();
 }
@@ -790,11 +857,6 @@ function referenceKey(reference: ModuleReference): string {
 
 function unauthorizedConsumers(consumers: readonly string[]): readonly string[] {
   return consumers.filter((path) => !allowedConsumers.includes(path));
-}
-
-function isWithin(path: string, root: string): boolean {
-  const child = relative(root, path);
-  return child !== "" && child !== ".." && !child.startsWith(`..${sep}`) && !isAbsolute(child);
 }
 
 function tryRealpath(path: string): string | undefined {
