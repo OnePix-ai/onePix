@@ -76,6 +76,8 @@ M5D must deliver all of the following:
 - fixed-origin, credential-free Edge configuration with bounded network use;
 - ComfyUI Speech through the reviewed Workflow runtime, not a parallel raw
   graph or generic prompt endpoint;
+- removal of the legacy M3 ComfyUI `/api/prompt` Speech transport after the
+  reviewed Workflow-backed replacement passes its contract tests;
 - requested WAV or MP3 output with verified duration, sample rate, channels,
   byte bounds, and task ownership;
 - cancellation that closes streams/sockets and cancels an owned Workflow when
@@ -251,9 +253,9 @@ the upgrade does not guess or overwrite them.
 
 `createEdgeSpeechRegistration()` pins the complete profile and exposes:
 
-- a `remote-safe` connection probe that performs one bounded voice-catalog
-  request through the Utility runtime wrapper and verifies the configured
-  default voice family is present;
+- a `remote-safe` connection probe that performs one bounded, pinned-DNS
+  WebSocket protocol handshake through the Utility runtime wrapper, sends only
+  the fixed Speech configuration frame, and closes before synthesis;
 - a `createSpeech` factory that validates the exact pinned profile/model and
   returns an `EdgeSpeechAdapter` with task-snapshot concurrency, retry, timeout,
   artifact writer, media probe, and transport dependencies;
@@ -468,7 +470,8 @@ complete, per the standing user direction.
 - ComfyUI remains exact-loopback and uses M3 `LocalServiceCapability` plus M5B
   reviewed bundles.
 - Runtime dependencies are pinned exactly in the lockfile and included in
-  third-party license evidence.
+  packaged third-party license evidence under
+  `resources/third-party/msedge-tts/`.
 - `pnpm-workspace.yaml` `allowBuilds` remains exactly `electron`, `esbuild`, and
   `electron-winstaller`.
 - Production package scans reject Python, test/fixture transports, sibling
