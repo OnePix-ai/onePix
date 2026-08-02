@@ -281,14 +281,6 @@ describe("direct media task resources", () => {
       const oversized = new Uint8Array(20 * 1024 * 1024 + 1);
       return resolution(oversized);
     }],
-    ["overlarge video", (_bytes: Uint8Array) => {
-      const oversized = new Uint8Array(128 * 1024 * 1024 + 1);
-      return resolution(oversized, {
-        mediaType: "video/mp4",
-        displayName: "reference.mp4",
-        reference: resource(oversized),
-      });
-    }],
   ])("rejects %s without leaking resource details", async (_label, makeResolution) => {
     const bytes = Uint8Array.of(1, 2, 3);
     const { resolver } = resolverFor(async () => makeResolution(bytes));
@@ -303,6 +295,32 @@ describe("direct media task resources", () => {
     expect(String(error)).toBe("TypeError: Direct media resource resolution is invalid");
     expect(JSON.stringify(error)).not.toContain("reference.png");
     expect(String(error)).not.toContain(digest(bytes));
+  });
+
+  it("rejects a video one byte over the provider limit when every other field is valid", async () => {
+    const oversized = new Uint8Array(128 * 1024 * 1024 + 1);
+    const ref = resource(oversized);
+    const resolve = vi.fn(async (received, signal) => {
+      expect(received).toEqual(ref);
+      expect(signal).toBeInstanceOf(AbortSignal);
+      return {
+        bytes: oversized,
+        displayName: "reference.mp4",
+        mediaType: "video/mp4",
+        reference: ref,
+        size: oversized.byteLength,
+      };
+    });
+    const { resolver } = resolverFor(resolve);
+
+    await expect(resolver.resolve({
+      expected_kind: "video",
+      resource: ref,
+      task_id: taskId,
+    }, new AbortController().signal)).rejects.toThrow(
+      "Direct media resource resolution is invalid",
+    );
+    expect(resolve).toHaveBeenCalledTimes(1);
   });
 
   it.each([
