@@ -1,4 +1,5 @@
 import { createHash } from "node:crypto";
+import { isProxy as nodeIsProxy } from "node:util/types";
 
 import {
   directMediaResourceResolutionRequestSchema,
@@ -10,8 +11,9 @@ import {
   MAX_PROVIDER_MEDIA_IMAGE_BYTES,
   MAX_PROVIDER_MEDIA_VIDEO_BYTES,
 } from "@onepix/provider-adapters/node";
-import type {
-  DirectMediaUploadGrantIssuer,
+import {
+  isAuthenticDirectMediaUploadGrantIssuer,
+  type DirectMediaUploadGrantIssuer,
 } from "@onepix/provider-adapters/node/utility-media-http-boundary";
 import {
   generationResourceRefSchema,
@@ -22,6 +24,9 @@ const SAFE_FILENAME = /^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/u;
 const GRANT_CHUNK_BYTES = 64 * 1024;
 const IMAGE_MIME_TYPES = new Set(["image/gif", "image/jpeg", "image/png", "image/webp"]);
 const VIDEO_MIME_TYPES = new Set(["video/mp4", "video/quicktime", "video/webm"]);
+const reflectApply = Reflect.apply;
+const uint8ArrayFill = Uint8Array.prototype.fill;
+const isProxy = nodeIsProxy;
 
 export interface UtilityDirectMediaTaskResourceResolution {
   readonly bytes: Uint8Array;
@@ -56,27 +61,34 @@ export function createUtilityDirectMediaResourceResolver(
         assertLiveSignal(signal);
         const request = snapshotRequest(input);
         const resolution = await awaitAbortable(
-          dependencies.store.resolve(request.resource, signal),
+          reflectApply(dependencies.resolve, dependencies.store, [request.resource, signal]),
           signal,
         );
         assertLiveSignal(signal);
         const verified = verifyResolution(resolution, request);
         const bytes = new Uint8Array(verified.bytes);
-        if (digest(bytes) !== request.resource.digest) throw new TypeError("digest mismatch");
-        assertLiveSignal(signal);
-        const grant = dependencies.grantIssuer.issue({
-          byte_length: bytes.byteLength,
-          content_type: verified.contentType,
-          filename: verified.filename,
-          kind: request.expected_kind,
-          open: (openSignal) => openVerifiedBytes(bytes, openSignal),
-        });
-        return Object.freeze({
-          content_type: verified.contentType,
-          filename: verified.filename,
-          grant,
-          size: bytes.byteLength,
-        });
+        let grantOwnsBytes = false;
+        try {
+          if (digest(bytes) !== request.resource.digest) throw new TypeError("digest mismatch");
+          assertLiveSignal(signal);
+          const grant = reflectApply(dependencies.issue, dependencies.grantIssuer, [{
+            byte_length: bytes.byteLength,
+            content_type: verified.contentType,
+            filename: verified.filename,
+            kind: request.expected_kind,
+            // The private source is retained as the repeatable grant's non-temporary owner.
+            open: (openSignal: AbortSignal) => openVerifiedBytes(bytes, openSignal),
+          }]);
+          grantOwnsBytes = true;
+          return Object.freeze({
+            content_type: verified.contentType,
+            filename: verified.filename,
+            grant,
+            size: bytes.byteLength,
+          });
+        } finally {
+          if (!grantOwnsBytes) zeroOwnedBytes(bytes);
+        }
       } catch (error) {
         if (signal instanceof AbortSignal && signal.aborted) throw abortReason(signal);
         throw invalidResolution();
@@ -87,19 +99,33 @@ export function createUtilityDirectMediaResourceResolver(
 
 function snapshotOptions(
   value: UtilityDirectMediaResourceResolverOptions,
-): Readonly<UtilityDirectMediaResourceResolverOptions> {
+): Readonly<{
+  readonly grantIssuer: DirectMediaUploadGrantIssuer;
+  readonly issue: DirectMediaUploadGrantIssuer["issue"];
+  readonly resolve: UtilityDirectMediaTaskResourceStore["resolve"];
+  readonly store: UtilityDirectMediaTaskResourceStore;
+}> {
   const record = snapshotExactDataRecord(value, ["grantIssuer", "store"]);
+  const store = record.store;
+  const grantIssuer = record.grantIssuer;
+  const storeRecord = isObject(store)
+    ? snapshotExactDataRecord(store, ["resolve"])
+    : undefined;
+  const issue = isAuthenticDirectMediaUploadGrantIssuer(grantIssuer)
+    ? grantIssuer.issue
+    : undefined;
   if (
-    !isObject(record.store) ||
-    typeof snapshotExactDataRecord(record.store, ["resolve"]).resolve !== "function" ||
-    !isObject(record.grantIssuer) ||
-    typeof (record.grantIssuer as { issue?: unknown }).issue !== "function"
+    storeRecord === undefined ||
+    typeof storeRecord.resolve !== "function" ||
+    issue === undefined
   ) {
     throw new TypeError("Direct media resource resolver dependencies are invalid");
   }
   return Object.freeze({
-    grantIssuer: record.grantIssuer as DirectMediaUploadGrantIssuer,
-    store: record.store as UtilityDirectMediaTaskResourceStore,
+    grantIssuer: grantIssuer as DirectMediaUploadGrantIssuer,
+    issue,
+    resolve: storeRecord.resolve as UtilityDirectMediaTaskResourceStore["resolve"],
+    store: store as UtilityDirectMediaTaskResourceStore,
   });
 }
 
@@ -177,7 +203,7 @@ function snapshotExactDataRecord(
   value: unknown,
   expectedKeys: readonly string[],
 ): Readonly<Record<string, unknown>> {
-  if (!isObject(value) || Object.getPrototypeOf(value) !== Object.prototype) {
+  if (!isObject(value) || isProxy(value) || Object.getPrototypeOf(value) !== Object.prototype) {
     throw new TypeError("Expected a plain object");
   }
   const descriptors = Object.getOwnPropertyDescriptors(value);
@@ -201,7 +227,11 @@ function snapshotExactDataRecord(
 }
 
 function isOwnedUint8Array(value: unknown): value is Uint8Array {
-  return value instanceof Uint8Array && Object.getPrototypeOf(value) === Uint8Array.prototype;
+  return !isProxy(value) && value instanceof Uint8Array && Object.getPrototypeOf(value) === Uint8Array.prototype;
+}
+
+function zeroOwnedBytes(bytes: Uint8Array): void {
+  reflectApply(uint8ArrayFill, bytes, [0]);
 }
 
 function strictMimeEssence(value: unknown): string | undefined {

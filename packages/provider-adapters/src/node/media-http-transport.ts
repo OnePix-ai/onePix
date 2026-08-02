@@ -1,4 +1,5 @@
 import { createHash, randomBytes } from "node:crypto";
+import { isProxy as nodeIsProxy } from "node:util/types";
 
 import {
   ProviderOperationError,
@@ -38,10 +39,15 @@ import {
 
 const directMediaUploadGrantBrand = Symbol("directMediaUploadGrant");
 const NativeWeakMap = WeakMap;
+const NativeWeakSet = WeakSet;
 const reflectApply = Reflect.apply;
 const uint8ArrayFill = Uint8Array.prototype.fill;
 const weakMapGet = WeakMap.prototype.get;
 const weakMapSet = WeakMap.prototype.set;
+const weakSetAdd = WeakSet.prototype.add;
+const weakSetHas = WeakSet.prototype.has;
+const isProxy = nodeIsProxy;
+const authenticGrantIssuers = new NativeWeakSet<object>();
 
 export const MAX_PROVIDER_MEDIA_FILES = 16;
 export const MAX_PROVIDER_MEDIA_IMAGE_BYTES = 20 * 1024 * 1024;
@@ -191,6 +197,17 @@ class DirectMediaUploadGrantIssuerImpl implements DirectMediaUploadGrantIssuer {
   }
 }
 
+export function isAuthenticDirectMediaUploadGrantIssuer(
+  value: unknown,
+): value is DirectMediaUploadGrantIssuer {
+  return (
+    value !== null &&
+    typeof value === "object" &&
+    !isProxy(value) &&
+    reflectApply(weakSetHas, authenticGrantIssuers, [value])
+  );
+}
+
 class ProviderMediaHttpTransportImpl implements ProviderMediaHttpTransport {
   readonly #clock: ProviderTransportClock;
   readonly #grants: WeakMap<object, DirectMediaUploadGrantState>;
@@ -236,6 +253,7 @@ class ProviderMediaHttpTransportImpl implements ProviderMediaHttpTransport {
 export function createProviderMediaHttpBoundary(): ProviderMediaHttpBoundary {
   const grants = new NativeWeakMap<object, DirectMediaUploadGrantState>();
   const grantIssuer = Object.freeze(new DirectMediaUploadGrantIssuerImpl(grants));
+  reflectApply(weakSetAdd, authenticGrantIssuers, [grantIssuer]);
   return Object.freeze({
     grantIssuer,
     createTransport(options: ProviderMediaHttpTransportOptions): ProviderMediaHttpTransport {

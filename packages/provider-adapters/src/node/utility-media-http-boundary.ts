@@ -1,5 +1,6 @@
 export {
   createProviderMediaHttpBoundary,
+  isAuthenticDirectMediaUploadGrantIssuer,
   type DirectMediaUploadGrantIssuer,
   type DirectMediaUploadGrantSource,
   type DirectMediaUploadKind,
