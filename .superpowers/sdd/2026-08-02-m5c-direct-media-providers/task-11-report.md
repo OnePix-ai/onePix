@@ -133,13 +133,82 @@ The fixes now provide:
 - The unchanged 8 MiB ordinary control response limit plus a constructor-fixed
   64 MiB media response limit, with over-limit responses safely rejected.
 
-Final required verification after all review fixes:
+Final required verification after the first-review fixes:
 
 ```text
 NODE_OPTIONS=--unhandled-rejections=strict ./node_modules/.bin/vitest run packages/provider-adapters/test/openai-image.test.ts packages/provider-adapters/test/media-http-transport.test.ts packages/provider-adapters/test/registry.test.ts
 
 Test Files  3 passed (3)
 Tests       139 passed (139)
+
+./node_modules/.bin/tsc --noEmit --pretty false
+exit_code=0
+
+git diff --check
+exit_code=0
+```
+
+## Verified Second-Review Fixes
+
+The second independent review returned Spec/Quality FAIL with three verified
+protocol findings:
+
+- `response_format` was still sent to both GPT Image 2 endpoints even though
+  GPT Image models always return Base64 and do not support that parameter.
+- The strict response schema accepted only `{ data }`, rejecting the required
+  `created` field and documented `background`, `output_format`, `quality`,
+  `size`, and nested token-usage metadata.
+- Request limit construction used a fallback correlation ID instead of the
+  parsed request correlation ID after resource resolution.
+
+The regression-only RED run was:
+
+```text
+NODE_OPTIONS=--unhandled-rejections=strict ./node_modules/.bin/vitest run packages/provider-adapters/test/openai-image.test.ts
+
+Test Files  1 failed (1)
+Tests       13 failed | 56 passed (69)
+```
+
+A narrower run made the two wire violations and official-response rejection
+directly observable:
+
+```text
+NODE_OPTIONS=--unhandled-rejections=strict ./node_modules/.bin/vitest run packages/provider-adapters/test/openai-image.test.ts -t 'omits unsupported response_format|accepts the strict official ImagesResponse|preserves correlation ID'
+
+Test Files  1 failed (1)
+Tests       3 failed | 1 passed | 67 skipped (71)
+```
+
+Both wire tests observed `response_format: "b64_json"`, and the complete
+official response was rejected as `OUTPUT_INVALID`. The correlation regression
+already passed against the old implementation because `executeProviderOperation`
+preemptively remapped a deadline failure at that exact boundary. The adapter
+still now passes `request.correlation_id` directly into request-limit
+construction, removing its reliance on that higher-level remapping behavior.
+
+After the fixes, the targeted GREEN run was:
+
+```text
+NODE_OPTIONS=--unhandled-rejections=strict ./node_modules/.bin/vitest run packages/provider-adapters/test/openai-image.test.ts -t 'omits unsupported response_format|accepts the strict official ImagesResponse|preserves correlation ID|rejects missing created'
+
+Test Files  1 passed (1)
+Tests       5 passed | 66 skipped (71)
+```
+
+The final implementation removes `response_format` from generation JSON and
+edit multipart fields, requires `created` plus one canonical Base64 result,
+strictly whitelists the documented response and nested usage fields, rejects
+URL/mixed/unknown/malformed output, and continues to derive returned MIME and
+dimensions only from the local materializer.
+
+Final required verification after the second-review fixes:
+
+```text
+NODE_OPTIONS=--unhandled-rejections=strict ./node_modules/.bin/vitest run packages/provider-adapters/test/openai-image.test.ts packages/provider-adapters/test/media-http-transport.test.ts packages/provider-adapters/test/registry.test.ts
+
+Test Files  3 passed (3)
+Tests       145 passed (145)
 
 ./node_modules/.bin/tsc --noEmit --pretty false
 exit_code=0

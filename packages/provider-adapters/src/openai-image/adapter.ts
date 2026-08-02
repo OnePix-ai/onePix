@@ -238,11 +238,15 @@ export class OpenAiImageAdapter implements ImageGenerationPort {
       model: MODEL_ID,
       n: 1,
       prompt: request.prompt,
-      response_format: "b64_json",
       size: `${request.width}x${request.height}`,
     };
     assignParameters(json, parameters);
-    return this.#baseRequest(GENERATION_PATH, deadlineAtMs, json as StrictJsonRecord);
+    return this.#baseRequest(
+      GENERATION_PATH,
+      deadlineAtMs,
+      request.correlation_id,
+      json as StrictJsonRecord,
+    );
   }
 
   async #editRequest(
@@ -283,11 +287,10 @@ export class OpenAiImageAdapter implements ImageGenerationPort {
       model: MODEL_ID,
       n: "1",
       prompt: request.prompt,
-      response_format: "b64_json",
       size: `${request.width}x${request.height}`,
     };
     assignMultipartParameters(fields, parameters);
-    return this.#baseRequest(EDIT_PATH, deadlineAtMs, undefined, {
+    return this.#baseRequest(EDIT_PATH, deadlineAtMs, request.correlation_id, undefined, {
       fields: Object.freeze(fields),
       files: Object.freeze(files),
     });
@@ -296,6 +299,7 @@ export class OpenAiImageAdapter implements ImageGenerationPort {
   #baseRequest(
     path: string,
     deadlineAtMs: number,
+    correlationId: string,
     json?: StrictJsonRecord,
     multipart?: ProviderMediaHttpRequest["multipart"],
   ): ProviderMediaHttpRequest {
@@ -304,7 +308,7 @@ export class OpenAiImageAdapter implements ImageGenerationPort {
       deadline_at_ms: deadlineAtMs,
       headers: { accept: "application/json" },
       ...(json === undefined ? {} : { json }),
-      limits: this.#limits(deadlineAtMs, FALLBACK_CORRELATION_ID),
+      limits: this.#limits(deadlineAtMs, correlationId),
       method: "POST",
       ...(multipart === undefined ? {} : { multipart }),
       operation: "non-idempotent-submit",

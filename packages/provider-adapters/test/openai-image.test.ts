@@ -235,7 +235,7 @@ function rawReply(body: string | Uint8Array, status = 200): ProviderHttpResponse
 }
 
 function imageReply(base64 = PNG_BASE64): ProviderHttpResponse {
-  return reply({ data: [{ b64_json: base64 }] });
+  return reply({ created: 1_775_000_000, data: [{ b64_json: base64 }] });
 }
 
 function adapterFor(
@@ -470,6 +470,19 @@ async function consumeTransportBody(
 }
 
 describe("OpenAI Image generation", () => {
+  it("omits unsupported response_format from the generation wire request", async () => {
+    const http = new ScriptedMediaHttp(imageReply());
+    const { adapter } = adapterFor(http);
+    const outcome = adapter.generate(REQUEST, new AbortController().signal).then(
+      (value) => ({ status: "fulfilled" as const, value }),
+      (reason: unknown) => ({ reason, status: "rejected" as const }),
+    );
+
+    await vi.waitFor(() => expect(http.requests).toHaveLength(1));
+    expect(http.requests[0]?.json).not.toHaveProperty("response_format");
+    expect(await outcome).toMatchObject({ status: "fulfilled" });
+  });
+
   it("sends the exact strict JSON payload and materializes one base64 image", async () => {
     const http = new ScriptedMediaHttp(imageReply());
     const { adapter, materializerState } = adapterFor(http);
@@ -496,9 +509,9 @@ describe("OpenAI Image generation", () => {
       n: 1,
       prompt: "paper collage",
       quality: "high",
-      response_format: "b64_json",
       size: "1024x1024",
     });
+    expect(http.requests[0]?.json).not.toHaveProperty("response_format");
     expect(http.requests[0]).not.toHaveProperty("multipart");
     expect(materializerState.calls).toEqual([{
       expected_kind: "image",
@@ -530,9 +543,9 @@ describe("OpenAI Image generation", () => {
       output_format: "webp",
       prompt: REQUEST.prompt,
       quality: "medium",
-      response_format: "b64_json",
       size: "1024x1024",
     });
+    expect(http.requests[0]?.json).not.toHaveProperty("response_format");
     expect(JSON.stringify(http.requests[0]?.json)).not.toContain("extra_body");
     expect(JSON.stringify(http.requests[0]?.json)).not.toContain("stream");
   });
@@ -571,6 +584,19 @@ describe("OpenAI Image generation", () => {
 });
 
 describe("OpenAI Image edits", () => {
+  it("omits unsupported response_format from the edit wire request", async () => {
+    const http = new ScriptedMediaHttp(imageReply());
+    const { adapter } = adapterFor(http);
+    const outcome = adapter.generate(editRequest(1), new AbortController().signal).then(
+      (value) => ({ status: "fulfilled" as const, value }),
+      (reason: unknown) => ({ reason, status: "rejected" as const }),
+    );
+
+    await vi.waitFor(() => expect(http.requests).toHaveLength(1));
+    expect(http.requests[0]?.multipart?.fields).not.toHaveProperty("response_format");
+    expect(await outcome).toMatchObject({ status: "fulfilled" });
+  });
+
   it("resolves and sends ordered repeated image[] multipart parts", async () => {
     const http = new ScriptedMediaHttp(imageReply());
     const { adapter, resourceState } = adapterFor(http);
@@ -600,9 +626,9 @@ describe("OpenAI Image edits", () => {
       output_format: "jpeg",
       prompt: REQUEST.prompt,
       quality: "high",
-      response_format: "b64_json",
       size: "1024x1024",
     });
+    expect(http.requests[0]?.multipart?.fields).not.toHaveProperty("response_format");
     expect(http.requests[0]?.multipart?.fields).not.toHaveProperty("input_fidelity");
     expect(http.requests[0]?.multipart?.files.map(({ field, grant }) => ({
       content_type: grant.content_type,
@@ -683,7 +709,10 @@ describe("OpenAI Image edits", () => {
       observedBody = await consumeTransportBody(candidate.body);
       return {
         body: (async function* () {
-          yield new TextEncoder().encode(JSON.stringify({ data: [{ b64_json: PNG_BASE64 }] }));
+          yield new TextEncoder().encode(JSON.stringify({
+            created: 1_775_000_000,
+            data: [{ b64_json: PNG_BASE64 }],
+          }));
         })(),
         headers: {},
         statusCode: 200,
@@ -780,15 +809,47 @@ describe("OpenAI Image input validation", () => {
 });
 
 describe("OpenAI Image output and failure boundaries", () => {
+  it("accepts the strict official ImagesResponse whitelist and ignores provider media metadata", async () => {
+    const http = new ScriptedMediaHttp(reply({
+      background: "opaque",
+      created: 1_775_000_000,
+      data: [{ b64_json: PNG_BASE64 }],
+      output_format: "png",
+      quality: "high",
+      size: "1024x1024",
+      usage: {
+        input_tokens: 19,
+        input_tokens_details: { image_tokens: 12, text_tokens: 7 },
+        output_tokens: 31,
+        output_tokens_details: { image_tokens: 29, text_tokens: 2 },
+        total_tokens: 50,
+      },
+    }));
+    const { adapter, materializerState } = adapterFor(http);
+
+    await expect(adapter.generate(REQUEST, new AbortController().signal)).resolves.toMatchObject({
+      height: MATERIALIZED.height,
+      mime_type: MATERIALIZED.mime_type,
+      width: MATERIALIZED.width,
+    });
+    expect(materializerState.calls).toEqual([{
+      expected_kind: "image",
+      source: { data: PNG_BASE64, kind: "base64" },
+      task_id: TASK_ID,
+    }]);
+  });
+
   it.each([
-    ["empty data", { data: [] }],
-    ["multiple data", { data: [{ b64_json: PNG_BASE64 }, { b64_json: PNG_BASE64 }] }],
-    ["URL output", { data: [{ url: "https://secret.invalid/output.png" }] }],
-    ["mixed base64 and URL", { data: [{ b64_json: PNG_BASE64, url: "https://secret.invalid/output.png" }] }],
-    ["empty base64", { data: [{ b64_json: "" }] }],
-    ["malformed base64", { data: [{ b64_json: "not-base64" }] }],
-    ["non-canonical base64", { data: [{ b64_json: "AB==" }] }],
-    ["provider metadata", { data: [{ b64_json: PNG_BASE64, width: 1 }] }],
+    ["missing created", { data: [{ b64_json: PNG_BASE64 }] }],
+    ["empty data", { created: 1_775_000_000, data: [] }],
+    ["multiple data", { created: 1_775_000_000, data: [{ b64_json: PNG_BASE64 }, { b64_json: PNG_BASE64 }] }],
+    ["URL output", { created: 1_775_000_000, data: [{ url: "https://secret.invalid/output.png" }] }],
+    ["mixed base64 and URL", { created: 1_775_000_000, data: [{ b64_json: PNG_BASE64, url: "https://secret.invalid/output.png" }] }],
+    ["empty base64", { created: 1_775_000_000, data: [{ b64_json: "" }] }],
+    ["malformed base64", { created: 1_775_000_000, data: [{ b64_json: "not-base64" }] }],
+    ["non-canonical base64", { created: 1_775_000_000, data: [{ b64_json: "AB==" }] }],
+    ["provider metadata", { created: 1_775_000_000, data: [{ b64_json: PNG_BASE64, width: 1 }] }],
+    ["unknown response field", { created: 1_775_000_000, data: [{ b64_json: PNG_BASE64 }], secret: "nope" }],
   ])("rejects %s as redacted OUTPUT_INVALID", async (_name, body) => {
     const http = new ScriptedMediaHttp(reply(body));
     const { adapter } = adapterFor(http);
@@ -812,7 +873,10 @@ describe("OpenAI Image output and failure boundaries", () => {
       async materialize() { materializations += 1; return MATERIALIZED; },
     };
     const oversized = "A".repeat(64 * 1024 * 1024 + 4);
-    const { adapter } = adapterFor(new ScriptedMediaHttp(reply({ data: [{ b64_json: oversized }] })), {
+    const { adapter } = adapterFor(new ScriptedMediaHttp(reply({
+      created: 1_775_000_000,
+      data: [{ b64_json: oversized }],
+    })), {
       resultMaterializer,
     });
     await expectFailure(adapter.generate(REQUEST, new AbortController().signal), "OUTPUT_INVALID", false);
@@ -886,6 +950,27 @@ describe("OpenAI Image output and failure boundaries", () => {
     controller.abort();
     await expectFailure(pending, "CANCELLED", false);
     expect(childSignal?.aborted).toBe(true);
+    expect(http.requests).toHaveLength(0);
+  });
+
+  it("preserves correlation ID when resource resolution exhausts the deadline", async () => {
+    const clock = new ManualClock();
+    const resources: DirectMediaResourceResolver = {
+      async resolve() {
+        clock.nowMs = PROFILE.limits.total_timeout_ms;
+        return resolvedImage(0).resolved;
+      },
+    };
+    const http = new ScriptedMediaHttp(imageReply());
+    const request = editRequest(1);
+    const { adapter } = adapterFor(http, { clock, resources });
+
+    const error = await expectFailure(
+      adapter.generate(request, new AbortController().signal),
+      "TIMEOUT",
+      true,
+    );
+    expect(error.failure.correlation_id).toBe(request.correlation_id);
     expect(http.requests).toHaveLength(0);
   });
 

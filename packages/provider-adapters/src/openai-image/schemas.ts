@@ -13,6 +13,21 @@ const strictBase64Schema = z.string()
   .regex(/^(?:[A-Za-z0-9+/]{4})*(?:[A-Za-z0-9+/]{2}==|[A-Za-z0-9+/]{3}=)?$/u)
   .refine(hasCanonicalBase64PadBits, "Expected canonical Base64 padding");
 
+const tokenCountSchema = z.number().int().safe().nonnegative();
+
+const tokenDetailsSchema = z.object({
+  image_tokens: tokenCountSchema,
+  text_tokens: tokenCountSchema,
+}).strict();
+
+const imageUsageSchema = z.object({
+  input_tokens: tokenCountSchema,
+  input_tokens_details: tokenDetailsSchema,
+  output_tokens: tokenCountSchema,
+  output_tokens_details: tokenDetailsSchema.optional(),
+  total_tokens: tokenCountSchema,
+}).strict();
+
 export const openAiImageParameterValidator = createDirectMediaParameterValidator({
   background: { kind: "enum", values: ["auto", "opaque"] },
   moderation: { kind: "enum", values: ["auto", "low"] },
@@ -22,9 +37,15 @@ export const openAiImageParameterValidator = createDirectMediaParameterValidator
 });
 
 export const openAiImageResponseSchema = z.object({
+  background: z.enum(["transparent", "opaque"]).optional(),
+  created: z.number().int().safe().nonnegative(),
   data: z.array(z.object({
     b64_json: strictBase64Schema,
   }).strict()).length(1),
+  output_format: z.enum(["png", "webp", "jpeg"]).optional(),
+  quality: z.enum(["low", "medium", "high"]).optional(),
+  size: z.string().regex(/^[1-9][0-9]{0,3}x[1-9][0-9]{0,3}$/u).optional(),
+  usage: imageUsageSchema.optional(),
 }).strict();
 
 export const openAiImageModelResponseSchema = z.object({
