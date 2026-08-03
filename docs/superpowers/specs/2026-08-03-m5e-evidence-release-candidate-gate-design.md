@@ -198,8 +198,9 @@ not a release result.
 
 ## 7. Consolidated Local Gate
 
-The local gate starts from a clean commit and records one ordered phase ledger.
-It performs no push, workflow dispatch, `gh` call, or remote-provider request.
+The local gate starts from a clean commit and records one ordered execution
+ledger followed by one post-gate audit record. It performs no push, workflow
+dispatch, `gh` call, or remote-provider request.
 
 Required phases are:
 
@@ -217,7 +218,12 @@ Required phases are:
 10. native packaged application smoke;
 11. production-source, package-content, credential, secret, fixture-capability,
     and Python/runtime reference scans;
-12. final local evidence audit.
+12. post-gate final local evidence audit.
+
+The first eleven entries are hashed execution phases in `gate.json`. The final
+audit runs only after that closed gate exists, validates the complete exact
+file set, and writes `audit.json` with the digest of `gate.json`. The audit is
+required evidence but is not a child phase of the gate it authenticates.
 
 The gate reuses one install and shared build artifacts where this preserves
 phase isolation. It does not invoke complete M5A-M5D gates as nested commands.
