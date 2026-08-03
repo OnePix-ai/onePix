@@ -256,6 +256,7 @@ async function bootstrap(): Promise<void> {
           e2eNavigationState.fixtureDialogSelections += 1;
           const assets = options.properties.includes("multiSelections");
           const images = options.filters.some(({ name }) => name === "Images");
+          const videos = options.filters.some(({ name }) => name === "Videos");
           if (images) e2eNavigationState.fixtureImageSelections += 1;
           return {
             canceled: false,
@@ -313,6 +314,18 @@ async function bootstrap(): Promise<void> {
                     e2eNavigationState.fixtureImageSelections % 2 === 1
                       ? "daylight-portrait-4x5.webp"
                       : "modern-technology-workspace-16x9.webp",
+                  ),
+                ]
+              : videos
+              ? [
+                  join(
+                    appRoot,
+                    "..",
+                    "..",
+                    "tests",
+                    "fixtures",
+                    "media",
+                    "input.mp4",
                   ),
                 ]
               : [
