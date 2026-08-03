@@ -97,6 +97,7 @@ import {
 import { createUtilityEdgeSpeechRuntime } from "./speech/edge-runtime.js";
 import { createUtilityStandardServices } from "./standard/services.js";
 import { createDesktopHistoryService } from "./history/services.js";
+import { HistoryExportService } from "./history/export-service.js";
 import { prewarmWindowsMediaLauncher } from "./windows-media-launcher.js";
 import {
   parseUtilityExecutionMode,
@@ -189,6 +190,7 @@ const historyRepository = new FsHistoryRepository(tasksRoot);
 const historyService = createDesktopHistoryService(
   historyRepository,
   new LegacyHistoryImporter(tasksRoot),
+  new HistoryExportService(tasksRoot, historyRepository),
 );
 const checkpointStore = new FsCheckpointStore(tasksRoot);
 const eventJournal = new FsEventStore(tasksRoot);

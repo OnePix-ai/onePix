@@ -486,6 +486,9 @@ function createApiHarness(
   const api: OnePixApi = {
     health: { get: async () => ({}) },
     history: {
+      exportTask: async () => {
+        throw new Error("Quick Create does not export history");
+      },
       get: async () => {
         throw new Error("Quick Create does not read history");
       },

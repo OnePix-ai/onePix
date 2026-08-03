@@ -1,8 +1,12 @@
 import {
+  historyExportGrantSchema,
+  historyExportResultSchema,
   historyImportResultSchema,
   historyListQuerySchema,
   historyPageSchema,
   legacyImportGrantSchema,
+  type HistoryExportGrantV1,
+  type HistoryExportResultV1,
   type HistoryImportResultV1,
   type HistoryListQueryV1,
   type HistoryPageV1,
@@ -37,6 +41,10 @@ export interface DesktopHistoryService {
     signal: AbortSignal,
   ): Promise<HistoryPageV1>;
   get(taskId: TaskId, signal: AbortSignal): Promise<HistoryUtilityDetailV1>;
+  exportTask(
+    grant: HistoryExportGrantV1,
+    signal: AbortSignal,
+  ): Promise<HistoryExportResultV1>;
   importLegacy(
     grant: LegacyImportGrantV1,
     signal: AbortSignal,
@@ -47,9 +55,17 @@ export interface DesktopHistoryImporter {
   importRoot(sourceRoot: string, signal: AbortSignal): Promise<unknown>;
 }
 
+export interface DesktopHistoryExporter {
+  export(
+    grant: HistoryExportGrantV1,
+    signal: AbortSignal,
+  ): Promise<HistoryExportResultV1>;
+}
+
 export function createDesktopHistoryService(
   repository: DesktopHistoryRepository,
   importer?: DesktopHistoryImporter,
+  exporter?: DesktopHistoryExporter,
 ): DesktopHistoryService {
   const service: DesktopHistoryService = {
     reconcile: (signal) => repository.reconcile(signal),
@@ -115,6 +131,20 @@ export function createDesktopHistoryService(
       const result = await importer.importRoot(grant.source_path, signal);
       signal.throwIfAborted();
       return historyImportResultSchema.parse(result);
+    },
+    async exportTask(grantValue, signal) {
+      const grant = historyExportGrantSchema.parse(grantValue);
+      signal.throwIfAborted();
+      if (exporter === undefined) {
+        throw {
+          code: "STORAGE_FAILED",
+          message: "History export is unavailable",
+          retryable: false,
+        } as const;
+      }
+      const result = await exporter.export(grant, signal);
+      signal.throwIfAborted();
+      return historyExportResultSchema.parse(result);
     },
   };
   return Object.freeze(service);

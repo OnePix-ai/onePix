@@ -29,9 +29,11 @@
     "react-dom": "19.2.7",
     "undici": "7.28.0",
     "ws": "8.21.0",
+    "yazl": "3.3.1",
     "zod": "4.4.3"
   },
   "devDependencies": {
-    "@types/ws": "8.18.1"
+    "@types/ws": "8.18.1",
+    "@types/yazl": "3.3.1"
   }
 }

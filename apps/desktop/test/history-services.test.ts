@@ -546,6 +546,34 @@ describe("desktop history projection", () => {
     expect(calls).toEqual([{ path: grant.source_path, signal: SIGNAL }]);
   });
 
+  it("delegates validated export grants without exposing the destination", async () => {
+    const repository = new FakeHistoryRepository();
+    const calls: unknown[] = [];
+    const result = {
+      display_name: "history.zip",
+      schema_version: 1 as const,
+      status: "exported" as const,
+    };
+    const service = createDesktopHistoryService(repository, undefined, {
+      async export(grant, signal) {
+        calls.push({ grant, signal });
+        return result;
+      },
+    });
+    const grant = {
+      destination_path: "/Users/example/history.zip",
+      expires_at: "2026-08-04T08:05:00.000Z",
+      grant_id: `history_grant_${"b".repeat(32)}` as const,
+      replace: false,
+      schema_version: 1 as const,
+      task_id: "task_export_history" as TaskId,
+    };
+
+    await expect(service.exportTask(grant, SIGNAL)).resolves.toEqual(result);
+    expect(calls).toEqual([{ grant, signal: SIGNAL }]);
+    expect(JSON.stringify(result)).not.toContain(grant.destination_path);
+  });
+
   it("keeps list results available when one task bundle cannot be read", async () => {
     const repository = new FakeHistoryRepository();
     const healthyId = "task_healthy_history" as TaskId;

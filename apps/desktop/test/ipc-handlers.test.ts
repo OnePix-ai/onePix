@@ -8,6 +8,7 @@ import {
 } from "@onepix/application";
 import {
   historyDetailSchema,
+  historyExportResultSchema,
   historyImportResultSchema,
   historyMediaRefSchema,
   historyPageSchema,
@@ -849,6 +850,11 @@ const HISTORY_IMPORT_RESULT = historyImportResultSchema.parse({
   schema_version: 1,
   status: "completed",
 });
+const HISTORY_EXPORT_RESULT = historyExportResultSchema.parse({
+  display_name: "history.zip",
+  schema_version: 1,
+  status: "exported",
+});
 
 function historyReference(
   descriptor: HistoryMediaDescriptorV1,
@@ -945,6 +951,8 @@ function createHarness(options: {
   const effects = {
     historyAuthorizations: [] as unknown[],
     historyGets: [] as Array<{ signal: AbortSignal; taskId: string }>,
+    historyExports: [] as Array<{ grant: unknown; signal: AbortSignal }>,
+    historyExportSelections: 0,
     historyImports: [] as Array<{ grant: unknown; signal: AbortSignal }>,
     historyLists: [] as Array<{ query: unknown; signal: AbortSignal }>,
     historyPickerSelections: 0,
@@ -1002,6 +1010,10 @@ function createHarness(options: {
       },
     },
     historyUtility: {
+      async exportTask(grant: unknown, signal?: AbortSignal) {
+        effects.historyExports.push({ grant, signal: signal! });
+        return HISTORY_EXPORT_RESULT;
+      },
       async get(taskId: string, signal?: AbortSignal) {
         effects.historyGets.push({ signal: signal!, taskId });
         return HISTORY_UTILITY_DETAIL;
@@ -1021,6 +1033,16 @@ function createHarness(options: {
         return "/Users/example/legacy-history";
       },
     },
+    historyExport: {
+      async select() {
+        effects.historyExportSelections += 1;
+        return {
+          destinationPath: "/Users/example/history.zip",
+          replace: false,
+        };
+      },
+    },
+    nextHistoryExportGrantId: () => `history_grant_${"b".repeat(32)}`,
     nextHistoryImportGrantId: () => `history_grant_${"a".repeat(32)}`,
     nextRequestId: () => "request_1",
     nextTaskId: () => "task_1",
@@ -1408,6 +1430,45 @@ describe("registerIpcHandlers", () => {
       value: { schema_version: 1, status: "cancelled" },
     });
     expect(cancelled.effects.historyImports).toEqual([]);
+  });
+
+  it("exports through a private save grant and short-circuits picker cancellation", async () => {
+    const harness = createHarness({ ready: true });
+    registerIpcHandlers(harness.dependencies);
+
+    const exported = await handlerFor(harness, ipcChannels.historyExportTask)(
+      harness.event,
+      { task_id: HISTORY_TASK_ID },
+    );
+    expect(exported).toEqual({ ok: true, value: HISTORY_EXPORT_RESULT });
+    expect(harness.effects.historyExports).toHaveLength(1);
+    expect(harness.effects.historyExports[0]).toMatchObject({
+      grant: {
+        destination_path: "/Users/example/history.zip",
+        expires_at: "2026-07-12T00:05:00.000Z",
+        grant_id: `history_grant_${"b".repeat(32)}`,
+        replace: false,
+        schema_version: 1,
+        task_id: HISTORY_TASK_ID,
+      },
+    });
+    expect(JSON.stringify(exported)).not.toContain("/Users/example");
+
+    const cancelled = createHarness({ ready: true });
+    cancelled.dependencies.historyExport.select = async () => {
+      cancelled.effects.historyExportSelections += 1;
+      return undefined;
+    };
+    registerIpcHandlers(cancelled.dependencies);
+    const response = await handlerFor(cancelled, ipcChannels.historyExportTask)(
+      cancelled.event,
+      { task_id: HISTORY_TASK_ID },
+    );
+    expect(response).toEqual({
+      ok: true,
+      value: { schema_version: 1, status: "cancelled" },
+    });
+    expect(cancelled.effects.historyExports).toEqual([]);
   });
 
   it("revokes partial history authorization and returns no URL on failure", async () => {

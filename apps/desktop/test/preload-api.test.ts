@@ -1,5 +1,6 @@
 import {
   historyDetailSchema,
+  historyExportResultSchema,
   historyImportResultSchema,
   historyPageSchema,
   ipcChannels,
@@ -113,6 +114,11 @@ const HISTORY_IMPORT_RESULT = historyImportResultSchema.parse({
   items: [{ status: "imported", task_id: HISTORY_TASK_ID }],
   schema_version: 1,
   status: "completed",
+});
+const HISTORY_EXPORT_RESULT = historyExportResultSchema.parse({
+  display_name: "history.zip",
+  schema_version: 1,
+  status: "exported",
 });
 const PROVIDER_PROFILE_ID = "provider_profile_01j00000000000000000000000" as const;
 const PROVIDER_PROFILE = {
@@ -272,6 +278,8 @@ function responseFor(channel: IpcChannel, request: unknown): unknown {
       return { ok: true, value: HISTORY_DETAIL };
     case ipcChannels.historyImportLegacy:
       return { ok: true, value: HISTORY_IMPORT_RESULT };
+    case ipcChannels.historyExportTask:
+      return { ok: true, value: HISTORY_EXPORT_RESULT };
     case ipcChannels.providerCatalog:
       return { ok: true, value: { providers: [PROVIDER_DESCRIPTOR] } };
     case ipcChannels.providerActionTransferCatalog:
@@ -486,7 +494,12 @@ describe("createOnePixApi", () => {
       "templates",
     ]);
     expect(Object.keys(api.health)).toEqual(["get"]);
-    expect(Object.keys(api.history).sort()).toEqual(["get", "importLegacy", "list"]);
+    expect(Object.keys(api.history).sort()).toEqual([
+      "exportTask",
+      "get",
+      "importLegacy",
+      "list",
+    ]);
     expect(Object.keys(api.providers)).toEqual([
       "actionTransferCatalog",
       "catalog",
@@ -548,6 +561,9 @@ describe("createOnePixApi", () => {
     })).resolves.toEqual(HISTORY_PAGE);
     await expect(api.history.get(HISTORY_TASK_ID)).resolves.toEqual(HISTORY_DETAIL);
     await expect(api.history.importLegacy()).resolves.toEqual(HISTORY_IMPORT_RESULT);
+    await expect(api.history.exportTask(HISTORY_TASK_ID)).resolves.toEqual(
+      HISTORY_EXPORT_RESULT,
+    );
     await expect(api.providers.actionTransferCatalog()).resolves.toEqual(
       ACTION_TRANSFER_CATALOG,
     );
@@ -608,6 +624,10 @@ describe("createOnePixApi", () => {
         request: { task_id: HISTORY_TASK_ID },
       },
       { channel: ipcChannels.historyImportLegacy, request: {} },
+      {
+        channel: ipcChannels.historyExportTask,
+        request: { task_id: HISTORY_TASK_ID },
+      },
       { channel: ipcChannels.providerActionTransferCatalog, request: {} },
       { channel: ipcChannels.providerCatalog, request: {} },
       { channel: ipcChannels.providerI2vCatalog, request: {} },

@@ -1,4 +1,5 @@
 import {
+  historyExportResultSchema,
   historyImportResultSchema,
   historyPageSchema,
   historyUtilityDetailSchema,
@@ -171,6 +172,11 @@ const HISTORY_IMPORT_RESULT = historyImportResultSchema.parse({
   items: [{ status: "imported", task_id: HISTORY_TASK_ID }],
   schema_version: 1,
   status: "completed",
+});
+const HISTORY_EXPORT_RESULT = historyExportResultSchema.parse({
+  display_name: "history.zip",
+  schema_version: 1,
+  status: "exported",
 });
 
 async function settleBackground(): Promise<void> {
@@ -1137,6 +1143,82 @@ describe("createUtilityRuntime", () => {
         type: "history.failed",
       }),
     ]));
+    expect(grants).toEqual([grant]);
+  });
+
+  it("exports through an unexpired one-use grant and rejects expired or reused grants", async () => {
+    const port = new FakeUtilityPort();
+    const grants: unknown[] = [];
+    createUtilityRuntime(port, clock, {
+      historyService: {
+        async exportTask(grant, signal) {
+          signal.throwIfAborted();
+          grants.push(grant);
+          return HISTORY_EXPORT_RESULT;
+        },
+        async get() {
+          return HISTORY_DETAIL;
+        },
+        async list() {
+          return HISTORY_PAGE;
+        },
+        async reconcile() {
+          return {};
+        },
+      },
+    });
+    await settleBackground();
+    const grant = {
+      destination_path: "/Users/example/history.zip",
+      expires_at: "2026-07-11T12:39:56.000Z",
+      grant_id: `history_grant_${"c".repeat(32)}`,
+      replace: false,
+      schema_version: 1 as const,
+      task_id: HISTORY_TASK_ID,
+    };
+
+    port.emit({
+      grant,
+      request_id: "history_export_runtime",
+      schema_version: 1,
+      timestamp: HISTORY_TIMESTAMP,
+      type: "history.export",
+    });
+    await settleBackground();
+    expect(port.posted.at(-1)).toMatchObject({
+      request_id: "history_export_runtime",
+      result: HISTORY_EXPORT_RESULT,
+      type: "history.exported",
+    });
+    expect(JSON.stringify(port.posted.at(-1))).not.toContain(grant.destination_path);
+
+    port.emit({
+      grant,
+      request_id: "history_export_reused",
+      schema_version: 1,
+      timestamp: HISTORY_TIMESTAMP,
+      type: "history.export",
+    });
+    port.emit({
+      grant: {
+        ...grant,
+        expires_at: "2026-07-11T12:34:30.000Z",
+        grant_id: `history_grant_${"d".repeat(32)}`,
+      },
+      request_id: "history_export_expired",
+      schema_version: 1,
+      timestamp: "2026-07-11T12:30:00.000Z",
+      type: "history.export",
+    });
+    await settleBackground();
+    for (const requestId of ["history_export_reused", "history_export_expired"]) {
+      expect(port.posted).toContainEqual(expect.objectContaining({
+        error: expect.objectContaining({ code: "INPUT_INVALID", retryable: false }),
+        operation: "export",
+        request_id: requestId,
+        type: "history.failed",
+      }));
+    }
     expect(grants).toEqual([grant]);
   });
 

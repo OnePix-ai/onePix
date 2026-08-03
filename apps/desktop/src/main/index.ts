@@ -1,6 +1,6 @@
 import { randomUUID } from "node:crypto";
 import { appendFileSync } from "node:fs";
-import { mkdir } from "node:fs/promises";
+import { lstat, mkdir } from "node:fs/promises";
 import { join, normalize } from "node:path";
 
 import {
@@ -629,6 +629,36 @@ async function bootstrap(): Promise<void> {
     frameResolver: createElectronCurrentFrameResolver(webFrameMain),
     ipcMain: ipcAdapter,
     historyMediaAccess,
+    historyExport: {
+      async select(taskId, signal) {
+        signal.throwIfAborted();
+        const result = await dialog.showSaveDialog({
+          defaultPath: `${taskId}.zip`,
+          filters: [{ extensions: ["zip"], name: "ZIP archive" }],
+        });
+        signal.throwIfAborted();
+        if (result.canceled || result.filePath === undefined) return undefined;
+        const selected = normalize(
+          result.filePath.toLowerCase().endsWith(".zip")
+            ? result.filePath
+            : `${result.filePath}.zip`,
+        );
+        let replace = false;
+        try {
+          const metadata = await lstat(selected);
+          if (!metadata.isFile() || metadata.isSymbolicLink()) {
+            throw new Error("Invalid history export destination");
+          }
+          replace = true;
+        } catch (error) {
+          const code = error !== null && typeof error === "object"
+            ? Reflect.get(error, "code")
+            : undefined;
+          if (code !== "ENOENT") throw error;
+        }
+        return { destinationPath: selected, replace };
+      },
+    },
     historyImport: {
       async select(signal) {
         signal.throwIfAborted();
@@ -643,6 +673,8 @@ async function bootstrap(): Promise<void> {
       },
     },
     historyUtility,
+    nextHistoryExportGrantId: () =>
+      `history_grant_${randomUUID().replaceAll("-", "")}`,
     nextHistoryImportGrantId: () =>
       `history_grant_${randomUUID().replaceAll("-", "")}`,
     nextRequestId,

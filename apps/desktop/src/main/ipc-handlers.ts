@@ -7,6 +7,8 @@ import {
 } from "@onepix/application";
 import {
   historyDetailSchema,
+  historyExportGrantSchema,
+  historyExportResultSchema,
   historyImportResultSchema,
   historyMediaRefSchema,
   historyUtilityDetailSchema,
@@ -19,6 +21,8 @@ import {
   utilityEventSchema,
   type IpcChannel,
   type IpcRequest,
+  type HistoryExportGrantV1,
+  type HistoryExportResultV1,
   type HistoryListQueryV1,
   type HistoryImportResultV1,
   type HistoryMediaDescriptorV1,
@@ -125,6 +129,10 @@ export interface IpcHandlerDependencies {
     revokeTask(taskId: string): void;
   };
   historyUtility: {
+    exportTask(
+      grant: HistoryExportGrantV1,
+      signal?: AbortSignal,
+    ): Promise<HistoryExportResultV1>;
     get(
       taskId: TaskId,
       signal?: AbortSignal,
@@ -141,6 +149,16 @@ export interface IpcHandlerDependencies {
   historyImport: {
     select(signal: AbortSignal): Promise<string | undefined>;
   };
+  historyExport: {
+    select(
+      taskId: TaskId,
+      signal: AbortSignal,
+    ): Promise<{
+      readonly destinationPath: string;
+      readonly replace: boolean;
+    } | undefined>;
+  };
+  nextHistoryExportGrantId(): string;
   nextHistoryImportGrantId(): string;
   nextRequestId(): string;
   nextTaskId(): string;
@@ -644,6 +662,12 @@ class HandlerRegistration implements Registration {
       case ipcChannels.historyImportLegacy:
         return this.#importLegacy(sender, frame, send);
       case ipcChannels.historyExportTask:
+        return this.#exportTask(
+          (request as IpcRequest<typeof ipcChannels.historyExportTask>).task_id,
+          sender,
+          frame,
+          send,
+        );
       case ipcChannels.historyDeleteTask:
         throw new IpcFailure("M1_IPC_UNAVAILABLE", "Service unavailable");
       case ipcChannels.providerCatalog:
@@ -1092,6 +1116,48 @@ class HandlerRegistration implements Registration {
         );
         this.#requireLiveEntry(entry);
         return historyImportResultSchema.parse(result);
+      },
+    );
+  }
+
+  async #exportTask(
+    taskId: TaskId,
+    sender: IpcSender,
+    frame: TrustedSenderSnapshot,
+    send: (channel: string, value: unknown) => void,
+  ): Promise<HistoryExportResultV1> {
+    return this.#runHistoryRequest(
+      taskId,
+      sender,
+      frame,
+      send,
+      async (entry, signal) => {
+        const selection = await this.#dependencies.historyExport.select(
+          taskId,
+          signal,
+        );
+        this.#requireLiveEntry(entry);
+        if (selection === undefined) {
+          return historyExportResultSchema.parse({
+            schema_version: 1,
+            status: "cancelled",
+          });
+        }
+        const issuedAt = this.#dependencies.clock.now();
+        const grant = historyExportGrantSchema.parse({
+          destination_path: selection.destinationPath,
+          expires_at: new Date(issuedAt.getTime() + 5 * 60 * 1_000).toISOString(),
+          grant_id: this.#dependencies.nextHistoryExportGrantId(),
+          replace: selection.replace,
+          schema_version: 1,
+          task_id: taskId,
+        });
+        const result = await this.#dependencies.historyUtility.exportTask(
+          grant,
+          signal,
+        );
+        this.#requireLiveEntry(entry);
+        return historyExportResultSchema.parse(result);
       },
     );
   }

@@ -1,5 +1,7 @@
 import {
   utilityCommandSchema,
+  type HistoryExportGrantV1,
+  type HistoryExportResultV1,
   type HistoryImportResultV1,
   type HistoryListQueryV1,
   type HistoryPageV1,
@@ -12,15 +14,18 @@ import {
 import type { TaskId } from "@onepix/domain";
 
 const MAX_ISSUED_REQUEST_IDS = 4_096;
-const IMPORT_REQUEST_TIMEOUT_MS = 5 * 60 * 1_000;
+const MUTATION_REQUEST_TIMEOUT_MS = 5 * 60 * 1_000;
 
 type HistoryCommand = Extract<
   UtilityCommand,
-  { type: "history.get" | "history.import" | "history.list" }
+  { type: "history.export" | "history.get" | "history.import" | "history.list" }
 >;
 type HistorySuccessEvent = Extract<
   UtilityEvent,
-  { type: "history.got" | "history.imported" | "history.listed" }
+  {
+    type: "history.exported" | "history.got" | "history.imported" |
+      "history.listed";
+  }
 >;
 
 export interface HistoryUtilityClientTimer {
@@ -47,7 +52,7 @@ interface PendingRequest {
   readonly abortListener: (() => void) | undefined;
   readonly command: HistoryCommand;
   readonly expectedType: HistorySuccessEvent["type"];
-  readonly operation: "get" | "import" | "list";
+  readonly operation: "export" | "get" | "import" | "list";
   readonly reject: (error: HistoryUtilityClientError) => void;
   readonly resolve: (event: HistorySuccessEvent) => void;
   readonly signal: AbortSignal | undefined;
@@ -127,6 +132,23 @@ export class HistoryUtilityClient {
     return event.detail;
   }
 
+  async exportTask(
+    grant: HistoryExportGrantV1,
+    signal?: AbortSignal,
+  ): Promise<HistoryExportResultV1> {
+    const event = await this.#request(
+      "history.exported",
+      "export",
+      (metadata) => ({ ...metadata, grant, type: "history.export" }),
+      signal,
+      MUTATION_REQUEST_TIMEOUT_MS,
+    );
+    if (event.type !== "history.exported") {
+      throw clientError("STORAGE_FAILED", false);
+    }
+    return event.result;
+  }
+
   async importLegacy(
     grant: LegacyImportGrantV1,
     signal?: AbortSignal,
@@ -136,7 +158,7 @@ export class HistoryUtilityClient {
       "import",
       (metadata) => ({ ...metadata, grant, type: "history.import" }),
       signal,
-      IMPORT_REQUEST_TIMEOUT_MS,
+      MUTATION_REQUEST_TIMEOUT_MS,
     );
     if (event.type !== "history.imported") {
       throw clientError("STORAGE_FAILED", false);
@@ -188,7 +210,8 @@ export class HistoryUtilityClient {
     }));
     if (
       !parsed.success ||
-      (parsed.data.type !== "history.get" &&
+      (parsed.data.type !== "history.export" &&
+        parsed.data.type !== "history.get" &&
         parsed.data.type !== "history.import" &&
         parsed.data.type !== "history.list")
     ) {
@@ -257,6 +280,7 @@ export class HistoryUtilityClient {
     }
     if (
       (event.type !== "history.listed" &&
+        event.type !== "history.exported" &&
         event.type !== "history.got" &&
         event.type !== "history.imported") ||
       event.type !== pending.expectedType

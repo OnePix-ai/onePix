@@ -1,4 +1,5 @@
 import {
+  historyExportResultSchema,
   historyImportResultSchema,
   historyPageSchema,
   historyUtilityDetailSchema,
@@ -80,11 +81,24 @@ const IMPORT_RESULT = historyImportResultSchema.parse({
   schema_version: 1,
   status: "completed",
 });
+const EXPORT_RESULT = historyExportResultSchema.parse({
+  display_name: "history.zip",
+  schema_version: 1,
+  status: "exported",
+});
 const IMPORT_GRANT = {
   expires_at: "2026-08-04T09:05:00.000Z",
   grant_id: `history_grant_${"a".repeat(32)}` as const,
   schema_version: 1 as const,
   source_path: "/Users/example/legacy-history",
+};
+const EXPORT_GRANT = {
+  destination_path: "/Users/example/history.zip",
+  expires_at: "2026-08-04T09:05:00.000Z",
+  grant_id: `history_grant_${"b".repeat(32)}` as const,
+  replace: false,
+  schema_version: 1 as const,
+  task_id: TASK_ID,
 };
 
 class ManualTimer implements HistoryUtilityClientTimer {
@@ -266,6 +280,31 @@ describe("HistoryUtilityClient", () => {
     });
 
     await expect(importing).resolves.toEqual(IMPORT_RESULT);
+  });
+
+  it("sends private export grants with the extended mutation timeout", async () => {
+    const { client, supervisor, timer } = harness();
+    supervisor.generationReady();
+
+    const exporting = client.exportTask(EXPORT_GRANT);
+    const command = supervisor.commands.at(-1)!;
+    expect(command).toEqual({
+      grant: EXPORT_GRANT,
+      request_id: "history_request_0001",
+      schema_version: 1,
+      timestamp: TIMESTAMP,
+      type: "history.export",
+    });
+    expect(timer.scheduled.at(-1)?.delayMs).toBe(5 * 60 * 1_000);
+    supervisor.emit({
+      request_id: command.request_id,
+      result: EXPORT_RESULT,
+      schema_version: 1,
+      timestamp: TIMESTAMP,
+      type: "history.exported",
+    });
+
+    await expect(exporting).resolves.toEqual(EXPORT_RESULT);
   });
 
   it("rejects pending work on Utility restart and waits for the next generation", async () => {
