@@ -194,7 +194,7 @@ export class StandardContentService implements StandardContentPort {
 
 export function mapProviderFailure(
   failure: ProviderFailure,
-  capability: "Speech" | "Text" | "Vision" = "Text",
+  capability: "Speech" | "Text" | "Video" | "Vision" = "Text",
 ): OnePixErrorRecord {
   const code = providerCodeMap[failure.code];
   return Object.freeze(onePixErrorRecordSchema.parse({
