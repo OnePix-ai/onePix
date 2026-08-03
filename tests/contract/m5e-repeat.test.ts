@@ -1,0 +1,167 @@
+import { describe, expect, it } from "vitest";
+
+// @ts-expect-error Executable repeat policy intentionally has no declaration file.
+import { M5E_REPEAT_SAFE_RESULT_SHA256, M5E_REPEAT_SCENARIOS, M5E_REPEAT_TEST_FILES, M5E_REPEAT_TEST_NAMES, parseM5ERepeatReport } from "../../scripts/m5e/repeat.mjs";
+// @ts-expect-error Executable local evidence policy intentionally has no declaration file.
+import { M5E_REPEAT_ATTEMPTS, createM5EAttemptRecord, createM5ERepeatRecord, parseM5EAttemptRecord, parseM5ERepeatRecord } from "../../scripts/m5e/local-evidence.mjs";
+// @ts-expect-error Executable evidence policy intentionally has no declaration file.
+import { canonicalJson, sha256 } from "../../scripts/m5a/evidence-schema.mjs";
+
+const candidate = "a".repeat(40);
+const identity = Object.freeze({
+  candidate,
+  generationId: "m5a-generation-11111111-1111-4111-8111-111111111111",
+  safeSnapshotId: `m5a_safe_snapshot_${"c".repeat(64)}`,
+  safeSnapshotSha256: "c".repeat(64),
+});
+const exactNames = [
+  "ComfyUI workflow adapter clones the pinned graph, binds exact parameters and upload results, and submits once",
+  "ComfyUI workflow adapter collects a matching HTTP history and materializes only validated bound outputs",
+  "ComfyUI workflow adapter deletes only the exact owned pending prompt",
+  "RunningHub workflow execution submits exactly once and maps transmitted failures or malformed success to non-retryable SUBMISSION_UNKNOWN",
+  "async direct media runtime submits once, persists the accepted task, then materializes a terminal result",
+  "async direct media runtime restarts from the persisted recovery envelope without submitting again",
+  "async direct media runtime retries transient polling but never the accepted submission",
+  "async direct media runtime cancels an owned queued task and completes only after a durable safe failure",
+  "M5D offline Speech runtime integration keeps task leases isolated, restores A, and repeats Edge safely without external connections",
+  "M5D offline Speech runtime integration executes only reviewed ComfyUI tts-edge Speech and preserves explicit Workflow",
+  "M5D offline Speech runtime integration closes an active Edge client exactly once when synthesis is cancelled",
+];
+
+function tests() {
+  return exactNames.map((name) => ({ name, status: "passed" }));
+}
+
+function report() {
+  return Buffer.from(JSON.stringify({
+    success: true,
+    testResults: M5E_REPEAT_TEST_FILES.map((file: string) => ({
+      assertionResults: exactNames
+        .filter((name) =>
+          file.includes("comfyui")
+            ? name.startsWith("ComfyUI")
+            : file.includes("runninghub")
+              ? name.startsWith("RunningHub")
+              : file.includes("direct-media")
+                ? name.startsWith("async direct media")
+                : name.startsWith("M5D offline Speech"))
+        .map((fullName) => ({ fullName, status: "passed" })),
+      name: `/workspace/onePix/${file}`,
+      status: "passed",
+    })),
+  }));
+}
+
+function attempts() {
+  return Array.from({ length: M5E_REPEAT_ATTEMPTS }, (_value, index) => ({
+    attempt: index + 1,
+    external_connections: 0,
+    paid_operations: 0,
+    safe_result_sha256: M5E_REPEAT_SAFE_RESULT_SHA256,
+    scenarios: M5E_REPEAT_SCENARIOS,
+    status: "PASS",
+  }));
+}
+
+describe("M5E consolidated cross-slice repeats", () => {
+  it("reuses the exact eleven M5B, M5C, and M5D assertions", () => {
+    expect(M5E_REPEAT_TEST_NAMES).toEqual(exactNames);
+    expect(M5E_REPEAT_SCENARIOS).toEqual([
+      "workflow-submit",
+      "workflow-collect",
+      "workflow-cancel",
+      "workflow-ambiguous-submission",
+      "direct-media-submit",
+      "direct-media-recover",
+      "direct-media-poll",
+      "direct-media-cancel",
+      "speech-edge-lease-resume",
+      "speech-comfyui-workflow",
+      "speech-edge-cancel",
+    ]);
+    expect(new Set(M5E_REPEAT_TEST_NAMES).size).toBe(11);
+    expect(new Set(M5E_REPEAT_SCENARIOS).size).toBe(11);
+    expect(M5E_REPEAT_TEST_FILES).toEqual([
+      "packages/provider-adapters/test/comfyui-workflow.test.ts",
+      "packages/provider-adapters/test/runninghub-workflow.test.ts",
+      "packages/provider-adapters/test/direct-media-async-runtime.test.ts",
+      "tests/integration/m5d-speech-runtime.test.ts",
+    ]);
+  });
+
+  it("derives one canonical safe-result digest and parses a machine report", () => {
+    expect(M5E_REPEAT_SAFE_RESULT_SHA256).toBe(sha256(Buffer.from(
+      `${canonicalJson(tests())}\n`,
+    )));
+    expect(parseM5ERepeatReport(report())).toEqual(tests());
+    expect(Object.isFrozen(parseM5ERepeatReport(report()))).toBe(true);
+  });
+
+  it("rejects omitted, duplicate, skipped, failed, and malformed report assertions", () => {
+    const valid = JSON.parse(report().toString("utf8"));
+    const first = valid.testResults[0].assertionResults[0];
+    for (const mutate of [
+      (value: typeof valid) => value.testResults[0].assertionResults.shift(),
+      (value: typeof valid) => value.testResults[0].assertionResults.push(first),
+      (value: typeof valid) => { value.testResults[0].assertionResults[0].status = "skipped"; },
+      (value: typeof valid) => { value.testResults[0].assertionResults[0].status = "failed"; },
+      (value: typeof valid) => { value.success = false; },
+    ]) {
+      const changed = structuredClone(valid);
+      mutate(changed);
+      expect(() => parseM5ERepeatReport(Buffer.from(JSON.stringify(changed))))
+        .toThrow(/repeat/iu);
+    }
+    expect(() => parseM5ERepeatReport(Buffer.from("not-json"))).toThrow(/repeat/iu);
+  });
+
+  it("requires twenty exact zero-network and zero-cost attempt summaries", () => {
+    const repeated = createM5ERepeatRecord({
+      ...identity,
+      attempts: attempts(),
+      completedAt: "2026-08-03T00:06:00.000Z",
+      externalConnections: 0,
+      paidOperations: 0,
+    });
+    expect(parseM5ERepeatRecord(repeated).attempts).toHaveLength(20);
+    expect(() => parseM5ERepeatRecord({
+      ...repeated,
+      attempts: repeated.attempts.slice(0, 19),
+    })).toThrow(/20/iu);
+    for (const mutation of [
+      { external_connections: 1 },
+      { paid_operations: 1 },
+      { safe_result_sha256: "f".repeat(64) },
+      { scenarios: repeated.attempts[0].scenarios.slice().reverse() },
+    ]) expect(() => parseM5ERepeatRecord({
+      ...repeated,
+      attempts: repeated.attempts.map((attempt: Record<string, unknown>, index: number) =>
+        index === 0 ? { ...attempt, ...mutation } : attempt
+      ),
+    })).toThrow(/repeat|attempt/iu);
+  });
+
+  it("binds every persisted attempt to all eleven exact passed assertions", () => {
+    const attempt = createM5EAttemptRecord({
+      ...identity,
+      attempt: 1,
+      externalConnections: 0,
+      outputSha256: "b".repeat(64),
+      paidOperations: 0,
+      safeResultSha256: M5E_REPEAT_SAFE_RESULT_SHA256,
+      scenarios: M5E_REPEAT_SCENARIOS,
+      tests: tests(),
+    });
+    expect(parseM5EAttemptRecord(attempt).tests).toEqual(tests());
+    expect(() => parseM5EAttemptRecord({
+      ...attempt,
+      tests: attempt.tests.slice(1),
+    })).toThrow(/attempt/iu);
+    expect(() => parseM5EAttemptRecord({
+      ...attempt,
+      tests: attempt.tests.map((test: Record<string, unknown>, index: number) =>
+        index === 0 ? { ...test, name: "different" } : test
+      ),
+    })).toThrow(/attempt/iu);
+  });
+});

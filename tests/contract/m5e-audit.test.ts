@@ -19,6 +19,8 @@ import { M5E_MAX_EVIDENCE_AGE_MS, assertFreshM5EEvidence, auditM5E, parseM5EAudi
 import { M5E_GATE_PHASES, M5E_REPEAT_ATTEMPTS, createM5EAttemptRecord, createM5EAuditRecord, createM5ECoverageRecord, createM5EFixtureMatrixRecord, createM5EGateRecord, createM5EGenerationRecord, createM5EPhaseRecord, createM5ERepeatRecord } from "../../scripts/m5e/local-evidence.mjs";
 // @ts-expect-error Executable evidence policy intentionally has no declaration file.
 import { canonicalJson, sha256 } from "../../scripts/m5a/evidence-schema.mjs";
+// @ts-expect-error Executable repeat policy intentionally has no declaration file.
+import { M5E_REPEAT_SAFE_RESULT_SHA256, M5E_REPEAT_SCENARIOS, M5E_REPEAT_TEST_NAMES } from "../../scripts/m5e/repeat.mjs";
 
 const candidate = "a".repeat(40);
 const identity = Object.freeze({
@@ -28,8 +30,6 @@ const identity = Object.freeze({
   safeSnapshotSha256: "c".repeat(64),
 });
 const requirements = Object.freeze(["async.poll.running", "transport.auth.401"]);
-const scenarios = Object.freeze(["direct-media", "speech", "workflow"]);
-const safeResultSha256 = "d".repeat(64);
 const roots: string[] = [];
 
 afterEach(async () => {
@@ -84,7 +84,7 @@ async function validEvidenceRoot() {
   const repeatAttempts = [];
   for (let index = 0; index < M5E_REPEAT_ATTEMPTS; index += 1) {
     const attempt = index + 1;
-    const tests = [{ name: "one exact combined assertion", status: "passed" }];
+    const tests = M5E_REPEAT_TEST_NAMES.map((name: string) => ({ name, status: "passed" }));
     const report = Buffer.from(`${JSON.stringify({ success: true, tests })}\n`);
     const attemptRecord = createM5EAttemptRecord({
       ...identity,
@@ -92,8 +92,8 @@ async function validEvidenceRoot() {
       externalConnections: 0,
       outputSha256: sha256(report),
       paidOperations: 0,
-      safeResultSha256,
-      scenarios,
+      safeResultSha256: M5E_REPEAT_SAFE_RESULT_SHA256,
+      scenarios: M5E_REPEAT_SCENARIOS,
       tests,
     });
     const number = String(attempt).padStart(2, "0");
@@ -103,8 +103,8 @@ async function validEvidenceRoot() {
       attempt,
       external_connections: 0,
       paid_operations: 0,
-      safe_result_sha256: safeResultSha256,
-      scenarios,
+      safe_result_sha256: M5E_REPEAT_SAFE_RESULT_SHA256,
+      scenarios: M5E_REPEAT_SCENARIOS,
       status: "PASS",
     });
   }
@@ -140,8 +140,8 @@ async function validEvidenceRoot() {
           ? {
               attempts: M5E_REPEAT_ATTEMPTS,
               paid_operations: 0,
-              safe_result_sha256: safeResultSha256,
-              scenarios,
+              safe_result_sha256: M5E_REPEAT_SAFE_RESULT_SHA256,
+              scenarios: M5E_REPEAT_SCENARIOS,
             }
           : {};
     const phase = createM5EPhaseRecord({

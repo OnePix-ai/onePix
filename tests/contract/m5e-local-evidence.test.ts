@@ -4,6 +4,8 @@ import { describe, expect, it } from "vitest";
 import { M5E_GATE_PHASES, M5E_LOCAL_SCHEMA_VERSION, M5E_REPEAT_ATTEMPTS, createM5EAttemptRecord, createM5EAuditRecord, createM5ECoverageRecord, createM5EFixtureMatrixRecord, createM5EGateRecord, createM5EGenerationRecord, createM5EPhaseRecord, createM5ERepeatRecord, parseM5EAttemptRecord, parseM5EAuditRecord, parseM5ECoverageRecord, parseM5EFixtureMatrixRecord, parseM5EGateRecord, parseM5EGenerationRecord, parseM5EPhaseRecord, parseM5ERepeatRecord, sameM5EIdentity } from "../../scripts/m5e/local-evidence.mjs";
 // @ts-expect-error Executable evidence policy intentionally has no declaration file.
 import { canonicalJson, parseJsonExact, sha256 } from "../../scripts/m5a/evidence-schema.mjs";
+// @ts-expect-error Executable repeat policy intentionally has no declaration file.
+import { M5E_REPEAT_SAFE_RESULT_SHA256, M5E_REPEAT_SCENARIOS, M5E_REPEAT_TEST_NAMES } from "../../scripts/m5e/repeat.mjs";
 import { M5E_COVERAGE_EXCLUDE, M5E_COVERAGE_INCLUDE, M5E_COVERAGE_TESTS, M5E_COVERAGE_THRESHOLDS } from "../../vitest.m5e-coverage.config";
 
 const candidate = "a".repeat(40);
@@ -46,8 +48,8 @@ function repeatAttempts() {
     attempt: index + 1,
     external_connections: 0,
     paid_operations: 0,
-    safe_result_sha256: "e".repeat(64),
-    scenarios: ["direct-media", "speech", "workflow"],
+    safe_result_sha256: M5E_REPEAT_SAFE_RESULT_SHA256,
+    scenarios: M5E_REPEAT_SCENARIOS,
     status: "PASS",
   }));
 }
@@ -157,9 +159,9 @@ describe("M5E strict local evidence", () => {
       externalConnections: 0,
       outputSha256: "1".repeat(64),
       paidOperations: 0,
-      safeResultSha256: "e".repeat(64),
-      scenarios: ["direct-media", "speech", "workflow"],
-      tests: [{ name: "one exact assertion", status: "passed" }],
+      safeResultSha256: M5E_REPEAT_SAFE_RESULT_SHA256,
+      scenarios: M5E_REPEAT_SCENARIOS,
+      tests: M5E_REPEAT_TEST_NAMES.map((name: string) => ({ name, status: "passed" })),
     });
 
     for (const record of [

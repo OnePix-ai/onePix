@@ -439,27 +439,27 @@ git commit -m "test: enforce aggregate provider coverage"
 - Produces: `M5E_REPEAT_TEST_NAMES`, `M5E_REPEAT_SCENARIOS`, `M5E_REPEAT_SAFE_RESULT_SHA256`, `parseM5ERepeatReport()`, and exactly twenty attempt records.
 - Consumes: the existing exact M5B, M5C, and M5D repeat names rather than inventing weaker replacements.
 
-- [ ] **Step 1: Write RED tests for the combined repeat set**
+- [x] **Step 1: Write RED tests for the combined repeat set**
 
 The exact set is the four M5B Workflow names, four M5C async direct-media names, and three M5D Speech names. Assert eleven unique tests per attempt, attempts numbered 1-20, zero external connections, zero paid operations, and one canonical safe-result digest.
 
-- [ ] **Step 2: Confirm RED**
+- [x] **Step 2: Confirm RED**
 
 ```bash
 pnpm vitest run tests/contract/m5e-repeat.test.ts
 ```
 
-- [ ] **Step 3: Implement strict report parsing**
+- [x] **Step 3: Implement strict report parsing**
 
 Import `M5B_REPEAT_TEST_NAMES`, `M5C_REPEAT_TEST_NAMES`, and `M5D_REPEAT_TEST_NAMES`; freeze their ordered concatenation. Parse the Vitest JSON report and require each full name exactly once with status `passed`.
 
-- [ ] **Step 4: Implement exact repeat parsing and runner inputs**
+- [x] **Step 4: Implement exact repeat parsing and runner inputs**
 
 Export the owning exact test files, Vitest argument list, safe result digest,
 and report parser from `scripts/m5e/repeat.mjs`. Task 10 uses these values to
 run one guarded process per attempt and persist each raw JSON result.
 
-- [ ] **Step 5: Run one injected unit cycle and the real repeat**
+- [x] **Step 5: Run one injected unit cycle and the real repeat**
 
 ```bash
 pnpm vitest run tests/contract/m5e-repeat.test.ts tests/contract/m5e-local-evidence.test.ts
@@ -469,7 +469,7 @@ pnpm vitest run packages/provider-adapters/test/direct-media-async-runtime.test.
 Expected: every exact source assertion passes once; the contract parser proves
 that Task 10 will require eleven exact assertions in each of twenty attempts.
 
-- [ ] **Step 6: Commit**
+- [x] **Step 6: Commit**
 
 ```bash
 git add scripts/m5e/local-evidence.mjs scripts/m5e/repeat.mjs tests/contract/m5e-local-evidence.test.ts tests/contract/m5e-repeat.test.ts docs/superpowers/plans/2026-08-03-m5e-evidence-release-candidate-gate.md

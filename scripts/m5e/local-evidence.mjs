@@ -7,6 +7,11 @@ import {
   isM5ATimestamp,
   sha256,
 } from "../m5a/evidence-schema.mjs";
+import {
+  M5E_REPEAT_SAFE_RESULT_SHA256,
+  M5E_REPEAT_SCENARIOS,
+  M5E_REPEAT_TEST_NAMES,
+} from "./repeat.mjs";
 
 export const M5E_LOCAL_SCHEMA_VERSION = 1;
 export const M5E_REPEAT_ATTEMPTS = 20;
@@ -29,7 +34,6 @@ const generationIdPattern =
 const safeSnapshotIdPattern = /^m5a_safe_snapshot_[a-f0-9]{64}$/u;
 const sha256Pattern = /^[a-f0-9]{64}$/u;
 const requirementPattern = /^[a-z][a-z0-9]*(?:[.-][a-z0-9]+){1,7}$/u;
-const scenarioPattern = /^[a-z][a-z0-9-]{0,63}$/u;
 const generationStatuses = new Set([
   "audited",
   "coverage-passed",
@@ -166,12 +170,11 @@ function sortedUniqueStrings(value, pattern, minimum, maximum) {
   return true;
 }
 
-function sameStrings(left, right) {
-  const leftValues = arrayDataValues(left);
-  const rightValues = arrayDataValues(right);
-  return leftValues !== null && rightValues !== null &&
-    leftValues.length === rightValues.length &&
-    leftValues.every((value, index) => value === rightValues[index]);
+function exactStringArray(value, expected) {
+  const values = arrayDataValues(value, expected.length);
+  return values !== null &&
+    values.length === expected.length &&
+    values.every((item, index) => item === expected[index]);
 }
 
 export function sameM5EIdentity(left, right) {
@@ -271,7 +274,7 @@ export function parseM5EFixtureMatrixRecord(value) {
   return freezeRecord(value);
 }
 
-function parseRepeatAttempt(value, index, expectedScenarios, expectedSafeResult) {
+function parseRepeatAttempt(value, index) {
   if (
     !exactKeys(value, [
       "attempt",
@@ -283,10 +286,8 @@ function parseRepeatAttempt(value, index, expectedScenarios, expectedSafeResult)
     ]) ||
     value.attempt !== index + 1 ||
     !zeroCost(value) ||
-    !sha256Pattern.test(value.safe_result_sha256) ||
-    value.safe_result_sha256 !== expectedSafeResult ||
-    !sortedUniqueStrings(value.scenarios, scenarioPattern, 1, 64) ||
-    !sameStrings(value.scenarios, expectedScenarios) ||
+    value.safe_result_sha256 !== M5E_REPEAT_SAFE_RESULT_SHA256 ||
+    !exactStringArray(value.scenarios, M5E_REPEAT_SCENARIOS) ||
     value.status !== "PASS"
   ) throw new TypeError("M5E repeat requires exactly 20 valid attempts");
   return freezeRecord(value);
@@ -318,21 +319,8 @@ export function parseM5ERepeatRecord(value) {
     value.trust_scope !== M5A_LOCAL_TRUST_SCOPE
   ) throw new TypeError("M5E repeat requires exactly 20 valid attempts");
   const attemptValues = arrayDataValues(value.attempts, M5E_REPEAT_ATTEMPTS);
-  const first = attemptValues[0];
-  if (
-    !exactKeys(first, [
-      "attempt",
-      "external_connections",
-      "paid_operations",
-      "safe_result_sha256",
-      "scenarios",
-      "status",
-    ]) ||
-    !sortedUniqueStrings(first.scenarios, scenarioPattern, 1, 64) ||
-    !sha256Pattern.test(first.safe_result_sha256)
-  ) throw new TypeError("M5E repeat requires exactly 20 valid attempts");
   const attempts = attemptValues.map((attempt, index) =>
-    parseRepeatAttempt(attempt, index, first.scenarios, first.safe_result_sha256)
+    parseRepeatAttempt(attempt, index)
   );
   return Object.freeze({ ...freezeRecord(value), attempts: Object.freeze(attempts) });
 }
@@ -492,17 +480,16 @@ export function parseM5EAttemptRecord(value) {
     !zeroCost(value) ||
     value.output_path !== `attempt-${String(value.attempt).padStart(2, "0")}-result.json` ||
     !sha256Pattern.test(value.output_sha256) ||
-    !sha256Pattern.test(value.safe_result_sha256) ||
-    !sortedUniqueStrings(value.scenarios, scenarioPattern, 1, 64) ||
+    value.safe_result_sha256 !== M5E_REPEAT_SAFE_RESULT_SHA256 ||
+    !exactStringArray(value.scenarios, M5E_REPEAT_SCENARIOS) ||
     value.schema_version !== M5E_LOCAL_SCHEMA_VERSION ||
     value.status !== "PASS" ||
     arrayDataValues(value.tests, 256) === null ||
-    arrayDataValues(value.tests, 256).length < 1 ||
-    arrayDataValues(value.tests, 256).some((test) =>
+    arrayDataValues(value.tests, M5E_REPEAT_TEST_NAMES.length).length !==
+      M5E_REPEAT_TEST_NAMES.length ||
+    arrayDataValues(value.tests, M5E_REPEAT_TEST_NAMES.length).some((test, index) =>
       !exactKeys(test, ["name", "status"]) ||
-      typeof test.name !== "string" ||
-      test.name.length < 1 ||
-      test.name.length > 512 ||
+      test.name !== M5E_REPEAT_TEST_NAMES[index] ||
       test.status !== "passed") ||
     value.trust_scope !== M5A_LOCAL_TRUST_SCOPE
   ) throw new TypeError("M5E repeat attempt evidence is invalid");
