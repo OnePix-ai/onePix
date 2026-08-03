@@ -223,7 +223,7 @@ git commit -m "test: define m5e trusted media evidence"
 - Produces: `validateM5ELocalEvidence()`, `assertFreshM5EEvidence()`, `auditM5E()`, `parseM5EAuditArgs()`, and `runM5EAudit()`.
 - Consumes: Task 1 parsers and the hardened M5A evidence store.
 
-- [ ] **Step 1: Write filesystem rejection tests first**
+- [x] **Step 1: Write filesystem rejection tests first**
 
 Build a valid temporary evidence tree, then prove rejection of missing/extra files, symlinks, hard-link aliases, wrong hashes, reordered times, stale/future records, changed safe snapshot, and an audit that does not hash the exact gate.
 
@@ -235,17 +235,17 @@ await expect(validateM5ELocalEvidence({ candidate, evidenceRoot, now }))
   .rejects.toThrow(/unexpected files/iu);
 ```
 
-- [ ] **Step 2: Confirm RED**
+- [x] **Step 2: Confirm RED**
 
 ```bash
 pnpm vitest run tests/contract/m5e-audit.test.ts
 ```
 
-- [ ] **Step 3: Implement exact-tree validation**
+- [x] **Step 3: Implement exact-tree validation**
 
 Use `createM5AEvidenceStore().listRegularFilesBounded()` with fixed file and byte caps. Follow `audit.json -> gate.json -> phase records -> phase outputs`, plus exact coverage, matrix, repeat summary, and twenty attempt records. Return `missing` only when the root evidence set is absent; malformed partial evidence is `invalid`.
 
-- [ ] **Step 4: Implement honest local/trusted dimensions**
+- [x] **Step 4: Implement honest local/trusted dimensions**
 
 ```js
 export function auditM5E(input) {
@@ -265,7 +265,7 @@ export function auditM5E(input) {
 
 Without `--require-trusted`, local PASS exits zero while printing blocked trusted status. With it, anything except trusted PASS exits nonzero.
 
-- [ ] **Step 5: Verify CLI parsing and commit**
+- [x] **Step 5: Verify CLI parsing and commit**
 
 ```bash
 pnpm vitest run tests/contract/m5e-audit.test.ts tests/contract/m5e-local-evidence.test.ts
