@@ -85,6 +85,8 @@ describe("desktop IPC contract exports", () => {
     expectTypeOf<keyof OnePixApi["resource"]>().toEqualTypeOf<
       "select" | "selectAssets" | "selectImages"
     >();
+    expectTypeOf<Parameters<OnePixApi["resource"]["select"]>[1]>()
+      .toEqualTypeOf<"audio" | "image" | "video">();
     expectTypeOf<keyof OnePixApi["settings"]>().toEqualTypeOf<"get" | "update">();
     expectTypeOf<keyof OnePixApi["templates"]>().toEqualTypeOf<"list" | "preview">();
     expectTypeOf<Parameters<OnePixApi["task"]["start"]>[0]>().toEqualTypeOf<

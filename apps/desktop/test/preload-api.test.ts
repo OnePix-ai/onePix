@@ -344,6 +344,7 @@ describe("createOnePixApi", () => {
     const prepared = await api.task.prepare();
     const selected = await api.resource.select(prepared.task_id, "audio");
     await api.resource.select(prepared.task_id, "image");
+    await api.resource.select(prepared.task_id, "video");
     const selectedAssets = await api.resource.selectAssets(prepared.task_id);
     const selectedImages = await api.resource.selectImages(prepared.task_id);
     await api.task.start(prepared.task_id, PIPELINE_REQUEST);
@@ -373,7 +374,7 @@ describe("createOnePixApi", () => {
     expect(selectedImages).toMatchObject({
       images: [{ display_name: "first.png" }],
     });
-    expect(port.invocations.slice(-6)).toEqual([
+    expect(port.invocations.slice(-7)).toEqual([
       { channel: ipcChannels.taskPrepare, request: {} },
       {
         channel: ipcChannels.resourceSelect,
@@ -382,6 +383,10 @@ describe("createOnePixApi", () => {
       {
         channel: ipcChannels.resourceSelect,
         request: { kind: "image", task_id: "task_1" },
+      },
+      {
+        channel: ipcChannels.resourceSelect,
+        request: { kind: "video", task_id: "task_1" },
       },
       {
         channel: ipcChannels.resourceSelectAssets,

@@ -356,6 +356,12 @@ describe("ipcContract", () => {
         kind: "video",
         task_id: preparedTaskId,
       }).success,
+    ).toBe(true);
+    expect(
+      ipcContract[ipcChannels.resourceSelect].request.safeParse({
+        kind: "text",
+        task_id: preparedTaskId,
+      }).success,
     ).toBe(false);
     expect(
       ipcContract[ipcChannels.resourceSelect].response.safeParse({

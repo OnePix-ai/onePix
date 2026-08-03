@@ -1,4 +1,5 @@
 import {
+  actionTransferInputSchema,
   assetBasedInputSchema,
   digitalHumanInputSchema,
   imageToVideoInputSchema,
@@ -147,7 +148,7 @@ export interface IpcHandlerDependencies {
     remove(taskId: string): Promise<void>;
     select(
       taskId: string,
-      kind: "audio" | "image",
+      kind: "audio" | "image" | "video",
       signal: AbortSignal,
     ): Promise<{
       readonly displayName: string;
@@ -1238,6 +1239,16 @@ class HandlerRegistration implements Registration {
     ) {
       try {
         references = imageToVideoInputSchema.parse(request.input).images;
+      } catch {
+        throw new IpcFailure("M1_IPC_INVALID_REQUEST", "Invalid request");
+      }
+    } else if (
+      request.pipeline_id === "action-transfer" &&
+      request.pipeline_version === "1.0.0"
+    ) {
+      try {
+        const input = actionTransferInputSchema.parse(request.input);
+        references = [input.character_image, input.reference_video];
       } catch {
         throw new IpcFailure("M1_IPC_INVALID_REQUEST", "Invalid request");
       }

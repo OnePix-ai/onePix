@@ -120,6 +120,35 @@ describe("ResourceImportService", () => {
     });
   });
 
+  it("imports exactly one supported video through the pinned single-resource boundary", async () => {
+    const videoPath = join(root, "movement.MOV");
+    await writeFile(videoPath, "MOV fixture");
+    selectedPaths = [videoPath];
+
+    const result = await service().select(TASK_ID, "video");
+
+    expect(result).toEqual({ displayName: "movement.MOV", resource: RESOURCE });
+    expect(JSON.stringify(result)).not.toContain(root);
+    expect(importedSources).toMatchObject([{
+      source: { displayName: "movement.MOV", mediaType: "video/quicktime" },
+      taskId: TASK_ID,
+    }]);
+    expect(dialogOptions).toEqual([{
+      filters: [{
+        extensions: ["mp4", "mov", "avi", "mkv", "webm"],
+        name: "Videos",
+      }],
+      properties: ["openFile"],
+    }]);
+
+    const imagePath = join(root, "movement.png");
+    await writeFile(imagePath, "PNG fixture");
+    selectedPaths = [imagePath];
+    await expect(service().select(TASK_ID, "video")).rejects.toMatchObject({
+      code: "STORAGE_FAILED",
+    });
+  });
+
   it("returns undefined on native-dialog cancellation without opening or importing", async () => {
     selectedPaths = [];
 

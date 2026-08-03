@@ -2,7 +2,10 @@ import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
-import { createImageToVideoInput } from "@onepix/application";
+import {
+  createActionTransferInput,
+  createImageToVideoInput,
+} from "@onepix/application";
 import {
   ipcChannels,
   ipcContract,
@@ -260,9 +263,21 @@ const PREPARED_IGNORED_IMAGE_RESOURCE = resourceRefSchema.parse({
   schema_version: 1 as const,
   task_id: "task_1",
 });
+const PREPARED_VIDEO_RESOURCE = resourceRefSchema.parse({
+  digest: "2".repeat(64),
+  id: "res_01j00000000000000000000004",
+  schema_version: 1 as const,
+  task_id: "task_1",
+});
 const UNSELECTED_IMAGE_RESOURCE = resourceRefSchema.parse({
   digest: "1".repeat(64),
   id: "res_01j00000000000000000000003",
+  schema_version: 1 as const,
+  task_id: "task_1",
+});
+const UNSELECTED_VIDEO_RESOURCE = resourceRefSchema.parse({
+  digest: "3".repeat(64),
+  id: "res_01j00000000000000000000005",
   schema_version: 1 as const,
   task_id: "task_1",
 });
@@ -345,6 +360,27 @@ function imageToVideoPipelineRequest(
       },
     }),
     pipeline_id: "image-to-video",
+    pipeline_version: "1.0.0",
+    schema_version: 1 as const,
+  };
+}
+
+function actionTransferPipelineRequest(options: {
+  characterImage?: ResourceRef;
+  referenceVideo?: ResourceRef;
+} = {}) {
+  return {
+    input: createActionTransferInput({
+      character_image: options.characterImage ?? PREPARED_ASSET_RESOURCE,
+      prompt: "Follow the reference movement",
+      reference_video: options.referenceVideo ?? PREPARED_VIDEO_RESOURCE,
+      schema_version: 1,
+      selection: {
+        model_id: "wan2.7-videoedit",
+        provider_id: "dashscope",
+      },
+    }),
+    pipeline_id: "action-transfer",
     pipeline_version: "1.0.0",
     schema_version: 1 as const,
   };
@@ -782,7 +818,11 @@ function createHarness(options: {
     providerTest: [] as Array<{ profileId: string; signal: AbortSignal }>,
     providerWorkflowCatalog: 0,
     resourceCleanup: [] as string[],
-    resourceSelect: [] as Array<{ kind: "audio" | "image"; signal: AbortSignal; taskId: string }>,
+    resourceSelect: [] as Array<{
+      kind: "audio" | "image" | "video";
+      signal: AbortSignal;
+      taskId: string;
+    }>,
     resourceSelectAssets: [] as Array<{ signal: AbortSignal; taskId: string }>,
     resourceSelectImages: [] as Array<{ signal: AbortSignal; taskId: string }>,
     settingsGet: 0,
@@ -898,10 +938,17 @@ function createHarness(options: {
       remove: async (taskId: string) => {
         effects.resourceCleanup.push(taskId);
       },
-      select: async (taskId: string, kind: "audio" | "image", signal: AbortSignal) => {
+      select: async (
+        taskId: string,
+        kind: "audio" | "image" | "video",
+        signal: AbortSignal,
+      ) => {
         effects.resourceSelect.push({ kind, signal, taskId });
-        return kind === "image"
-          ? { displayName: "cover.png", resource: PREPARED_ASSET_RESOURCE }
+        if (kind === "image") {
+          return { displayName: "cover.png", resource: PREPARED_ASSET_RESOURCE };
+        }
+        return kind === "video"
+          ? { displayName: "movement.mp4", resource: PREPARED_VIDEO_RESOURCE }
           : { displayName: "voice.wav", resource: PREPARED_RESOURCE };
       },
       selectAssets: async (taskId: string, signal: AbortSignal) => {
@@ -1762,6 +1809,106 @@ describe("registerIpcHandlers", () => {
     });
   });
 
+  it("starts Action Transfer only with the exact selected image and video", async () => {
+    const harness = createHarness({ ready: true });
+    registerIpcHandlers(harness.dependencies);
+    const prepare = handlerFor(harness, ipcChannels.taskPrepare);
+    const select = handlerFor(harness, ipcChannels.resourceSelect);
+    const start = handlerFor(harness, ipcChannels.taskStart);
+    const invalid = {
+      error: { code: "M1_IPC_INVALID_REQUEST", message: "Invalid request" },
+      ok: false,
+    };
+    await prepare(harness.event, {});
+
+    await expect(start(harness.event, {
+      input: actionTransferPipelineRequest(),
+      task_id: "task_1",
+    })).resolves.toEqual(invalid);
+    await select(harness.event, { kind: "image", task_id: "task_1" });
+    await expect(start(harness.event, {
+      input: actionTransferPipelineRequest(),
+      task_id: "task_1",
+    })).resolves.toEqual(invalid);
+    await select(harness.event, { kind: "video", task_id: "task_1" });
+
+    await expect(start(harness.event, {
+      input: actionTransferPipelineRequest({
+        referenceVideo: UNSELECTED_VIDEO_RESOURCE,
+      }),
+      task_id: "task_1",
+    })).resolves.toEqual(invalid);
+    await expect(start(harness.event, {
+      input: actionTransferPipelineRequest({
+        characterImage: {
+          ...PREPARED_ASSET_RESOURCE,
+          digest: "4".repeat(64),
+        } as ResourceRef,
+      }),
+      task_id: "task_1",
+    })).resolves.toEqual(invalid);
+    const validRequest = actionTransferPipelineRequest();
+    await expect(start(harness.event, {
+      input: {
+        ...validRequest,
+        input: {
+          ...validRequest.input,
+          reference_video: {
+            ...PREPARED_VIDEO_RESOURCE,
+            task_id: "task_2",
+          },
+        },
+      },
+      task_id: "task_1",
+    })).resolves.toEqual(invalid);
+    await expect(start(harness.event, {
+      input: {
+        ...validRequest,
+        input: {
+          ...validRequest.input,
+          reference_video: PREPARED_ASSET_RESOURCE,
+        },
+      },
+      task_id: "task_1",
+    })).resolves.toEqual(invalid);
+    await expect(start(harness.event, {
+      input: {
+        ...validRequest,
+        input: { ...validRequest.input, operation: "transfer" },
+      },
+      task_id: "task_1",
+    })).resolves.toEqual(invalid);
+    await expect(start(harness.event, {
+      input: {
+        ...validRequest,
+        pipeline_version: "1.0.1",
+      },
+      task_id: "task_1",
+    })).resolves.toEqual(invalid);
+    expect(harness.utility.commands).toEqual([]);
+
+    await expect(start(harness.event, {
+      input: actionTransferPipelineRequest(),
+      task_id: "task_1",
+    })).resolves.toEqual({ ok: true, value: { task_id: "task_1" } });
+    expect(harness.utility.commands.at(-1)).toMatchObject({
+      input: {
+        input: {
+          character_image: PREPARED_ASSET_RESOURCE,
+          reference_video: PREPARED_VIDEO_RESOURCE,
+        },
+        pipeline_id: "action-transfer",
+        pipeline_version: "1.0.0",
+      },
+      task_id: "task_1",
+      type: "task.start",
+    });
+    await expect(start(harness.event, {
+      input: actionTransferPipelineRequest(),
+      task_id: "task_1",
+    })).resolves.toEqual(invalid);
+  });
+
   it("starts AssetBased only with every resource selected for the prepared task", async () => {
     const harness = createHarness({ ready: true });
     registerIpcHandlers(harness.dependencies);
@@ -1878,14 +2025,14 @@ describe("registerIpcHandlers", () => {
     expect(harness.effects.resourceCleanup).toEqual(["task_1"]);
   });
 
-  it("cancels native selection without a path and reclaims unconsumed resources on navigation", async () => {
+  it("cancels native video selection without a path and reclaims unconsumed resources on navigation", async () => {
     const harness = createHarness({ ready: true });
     harness.dependencies.resourceImport.select = async () => undefined;
     registerIpcHandlers(harness.dependencies);
     await handlerFor(harness, ipcChannels.taskPrepare)(harness.event, {});
     const cancelled = await handlerFor(harness, ipcChannels.resourceSelect)(
       harness.event,
-      { kind: "audio", task_id: "task_1" },
+      { kind: "video", task_id: "task_1" },
     );
     expect(cancelled).toEqual({ ok: true, value: {} });
     expect(JSON.stringify(cancelled)).not.toMatch(/private|\/media|path/i);

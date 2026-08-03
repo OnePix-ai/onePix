@@ -44,7 +44,7 @@ export interface SelectedAsset extends SelectedResource {
   readonly kind: "image" | "video";
 }
 
-type SingleResourceKind = "audio" | "image";
+type SingleResourceKind = "audio" | "image" | "video";
 
 interface SingleResourceDescriptor {
   readonly extensions: readonly string[];
@@ -78,6 +78,17 @@ const singleResourceDescriptors: Readonly<Record<
       ".webp": "image/webp",
     }),
     name: "Images",
+  }),
+  video: Object.freeze({
+    extensions: Object.freeze(["mp4", "mov", "avi", "mkv", "webm"]),
+    mediaTypes: Object.freeze({
+      ".avi": "video/x-msvideo",
+      ".mkv": "video/x-matroska",
+      ".mov": "video/quicktime",
+      ".mp4": "video/mp4",
+      ".webm": "video/webm",
+    }),
+    name: "Videos",
   }),
 });
 

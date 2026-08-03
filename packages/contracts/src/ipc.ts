@@ -257,7 +257,7 @@ const taskStartRequestSchema = z
   })
   .strict();
 const resourceSelectRequestSchema = z
-  .object({ kind: z.enum(["audio", "image"]), task_id: taskIdSchema })
+  .object({ kind: z.enum(["audio", "image", "video"]), task_id: taskIdSchema })
   .strict();
 const resourceSelectValueSchema = z.union([
   emptyValueSchema,
