@@ -84,6 +84,13 @@ export {
   type ImageToVideoDraftInputV1,
   type ImageToVideoInputV1,
 } from "./image-to-video/index.js";
+export {
+  actionTransferDraftInputSchema,
+  actionTransferInputSchema,
+  createActionTransferInput,
+  type ActionTransferDraftInputV1,
+  type ActionTransferInputV1,
+} from "./action-transfer/index.js";
 export type {
   MediaProcessOptions,
   MediaUseCaseBudget,

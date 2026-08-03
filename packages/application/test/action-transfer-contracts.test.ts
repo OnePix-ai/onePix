@@ -1,0 +1,170 @@
+import {
+  actionTransferDraftInputSchema,
+  actionTransferInputSchema,
+  createActionTransferInput,
+} from "@onepix/application";
+import { resourceRefSchema } from "@onepix/domain";
+import { describe, expect, it } from "vitest";
+import { ZodError } from "zod";
+
+const taskId = "task_action_transfer";
+const selection = {
+  model_id: "wan2.7-videoedit",
+  provider_id: "dashscope",
+};
+
+function resource(index: number, owner = taskId) {
+  return resourceRefSchema.parse({
+    digest: index.toString(16).padStart(64, "0"),
+    id: `res_${index.toString(36).padStart(26, "0")}`,
+    schema_version: 1,
+    task_id: owner,
+  });
+}
+
+const characterImage = resource(1);
+const referenceVideo = resource(2);
+
+function validDraft() {
+  return {
+    character_image: characterImage,
+    parameters: { resolution: "1080P" },
+    prompt: "  Match the reference dance  ",
+    reference_video: referenceVideo,
+    schema_version: 1 as const,
+    selection,
+  };
+}
+
+describe("Action Transfer application contracts", () => {
+  it("normalizes the prompt and fixed nominal dimensions", () => {
+    const input = createActionTransferInput(validDraft());
+
+    expect(input).toEqual({
+      character_image: characterImage,
+      height: 720,
+      parameters: { resolution: "1080P" },
+      prompt: "Match the reference dance",
+      reference_video: referenceVideo,
+      schema_version: 1,
+      selection,
+      width: 1_280,
+    });
+    expect(actionTransferInputSchema.parse(input)).toEqual(input);
+  });
+
+  it("accepts an exact workflow selection and defaults parameters", () => {
+    const workflowSelection = {
+      model_id: "workflow-runtime",
+      provider_id: "runninghub",
+      workflow_id: "af-scail",
+    };
+
+    const input = createActionTransferInput({
+      character_image: characterImage,
+      prompt: "Follow the reference movement",
+      reference_video: referenceVideo,
+      schema_version: 1,
+      selection: workflowSelection,
+    });
+
+    expect(input.parameters).toEqual({});
+    expect(input.selection).toEqual(workflowSelection);
+  });
+
+  it("rejects duplicate or cross-task resources", () => {
+    for (const value of [
+      {
+        ...validDraft(),
+        reference_video: { ...referenceVideo, id: characterImage.id },
+      },
+      {
+        ...validDraft(),
+        character_image: resource(3, "task_foreign"),
+      },
+      {
+        ...validDraft(),
+        reference_video: resource(4, "task_foreign"),
+      },
+    ]) {
+      expect(() => createActionTransferInput(value)).toThrow(ZodError);
+    }
+  });
+
+  it("rejects every pipeline-owned parameter name", () => {
+    for (const name of [
+      "duration",
+      "second",
+      "prompt",
+      "operation",
+      "first_clip",
+      "reference_image",
+      "video",
+      "image",
+    ]) {
+      expect(() => createActionTransferInput({
+        ...validDraft(),
+        parameters: { [name]: 1 },
+      })).toThrow(ZodError);
+    }
+  });
+
+  it("rejects unknown keys, unsafe parameters, and invalid selections", () => {
+    for (const value of [
+      { ...validDraft(), output_path: "/tmp/final.mp4" },
+      { ...validDraft(), parameters: { api_key: "must-not-cross" } },
+      {
+        ...validDraft(),
+        selection: { model_id: "model", provider_id: "INVALID" },
+      },
+    ]) {
+      expect(() => actionTransferDraftInputSchema.parse(value)).toThrow(ZodError);
+    }
+  });
+
+  it("requires a trimmed non-empty prompt of at most 20,000 code points", () => {
+    expect(createActionTransferInput({
+      ...validDraft(),
+      prompt: "x".repeat(20_000),
+    }).prompt).toHaveLength(20_000);
+
+    for (const prompt of ["", "   ", "x".repeat(20_001)]) {
+      expect(() => createActionTransferInput({
+        ...validDraft(),
+        prompt,
+      })).toThrow(ZodError);
+    }
+  });
+
+  it("copies and deeply freezes the normalized request", () => {
+    const draft = {
+      character_image: { ...characterImage },
+      parameters: { nested: { watermark: false }, resolution: "1080P" },
+      prompt: "Transfer motion",
+      reference_video: { ...referenceVideo },
+      schema_version: 1 as const,
+      selection: { ...selection },
+    };
+
+    const input = createActionTransferInput(draft);
+    draft.character_image.id = referenceVideo.id;
+    draft.parameters.nested.watermark = true;
+    draft.parameters.resolution = "720P";
+    draft.reference_video.id = characterImage.id;
+    draft.selection.model_id = "mutated";
+
+    expect(input.character_image).toEqual(characterImage);
+    expect(input.parameters).toEqual({
+      nested: { watermark: false },
+      resolution: "1080P",
+    });
+    expect(input.reference_video).toEqual(referenceVideo);
+    expect(input.selection).toEqual(selection);
+    expect(Object.isFrozen(input)).toBe(true);
+    expect(Object.isFrozen(input.character_image)).toBe(true);
+    expect(Object.isFrozen(input.parameters)).toBe(true);
+    expect(Object.isFrozen(input.parameters.nested)).toBe(true);
+    expect(Object.isFrozen(input.reference_video)).toBe(true);
+    expect(Object.isFrozen(input.selection)).toBe(true);
+  });
+});
