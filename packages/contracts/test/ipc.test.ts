@@ -470,6 +470,11 @@ describe("ipcContract", () => {
   it("keeps the approved channel list closed", () => {
     expect(ipcChannels).toEqual({
       healthGet: "health:get",
+      historyDeleteTask: "history:delete-task",
+      historyExportTask: "history:export-task",
+      historyGet: "history:get",
+      historyImportLegacy: "history:import-legacy",
+      historyList: "history:list",
       providerActionTransferCatalog: "provider:action-transfer-catalog",
       providerCatalog: "provider:catalog",
       providerCredentialSet: "provider:credential-set",
@@ -493,6 +498,47 @@ describe("ipcContract", () => {
       templatePreview: "template:preview",
     });
     expect(Object.keys(ipcContract)).toEqual(Object.values(ipcChannels));
+  });
+
+  it("defines five fixed strict history routes", () => {
+    expect(ipcChannels.historyList).toBe("history:list");
+    expect(ipcChannels.historyGet).toBe("history:get");
+    expect(ipcChannels.historyImportLegacy).toBe("history:import-legacy");
+    expect(ipcChannels.historyExportTask).toBe("history:export-task");
+    expect(ipcChannels.historyDeleteTask).toBe("history:delete-task");
+
+    expect(ipcContract[ipcChannels.historyList].request.parse({
+      query: { schema_version: 1 },
+    })).toEqual({
+      query: {
+        page: 1,
+        page_size: 20,
+        schema_version: 1,
+        sort: "created_desc",
+      },
+    });
+    expect(ipcContract[ipcChannels.historyGet].request.safeParse({
+      task_id: "task_history_contract",
+    }).success).toBe(true);
+    expect(ipcContract[ipcChannels.historyImportLegacy].request.safeParse({})
+      .success).toBe(true);
+    expect(ipcContract[ipcChannels.historyExportTask].request.safeParse({
+      task_id: "task_history_contract",
+    }).success).toBe(true);
+    expect(ipcContract[ipcChannels.historyDeleteTask].request.safeParse({
+      task_id: "task_history_contract",
+    }).success).toBe(true);
+
+    for (const channel of [
+      ipcChannels.historyList,
+      ipcChannels.historyGet,
+      ipcChannels.historyImportLegacy,
+      ipcChannels.historyExportTask,
+      ipcChannels.historyDeleteTask,
+    ] as const) {
+      expect(ipcContract[channel].request.safeParse({ unexpected: true }).success)
+        .toBe(false);
+    }
   });
 
   it("defines strict provider setup channels without credential references", () => {

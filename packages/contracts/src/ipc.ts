@@ -17,11 +17,24 @@ import {
 import { taskActivitySchema } from "./task-activity.js";
 import { actionTransferCapabilityEntrySchema } from "./action-transfer.js";
 import { imageToVideoCapabilityEntrySchema } from "./image-to-video.js";
+import {
+  historyDeleteResultSchema,
+  historyDetailSchema,
+  historyExportResultSchema,
+  historyImportResultSchema,
+  historyListQuerySchema,
+  historyPageSchema,
+} from "./history.js";
 
 export { taskIdSchema } from "@onepix/domain";
 
 export const ipcChannels = {
   healthGet: "health:get",
+  historyDeleteTask: "history:delete-task",
+  historyExportTask: "history:export-task",
+  historyGet: "history:get",
+  historyImportLegacy: "history:import-legacy",
+  historyList: "history:list",
   providerActionTransferCatalog: "provider:action-transfer-catalog",
   providerCatalog: "provider:catalog",
   providerCredentialSet: "provider:credential-set",
@@ -465,6 +478,26 @@ export const ipcContract = {
   [ipcChannels.healthGet]: {
     request: emptyRequestSchema,
     response: responseSchema(emptyValueSchema),
+  },
+  [ipcChannels.historyDeleteTask]: {
+    request: taskRequestSchema,
+    response: responseSchema(historyDeleteResultSchema),
+  },
+  [ipcChannels.historyExportTask]: {
+    request: taskRequestSchema,
+    response: responseSchema(historyExportResultSchema),
+  },
+  [ipcChannels.historyGet]: {
+    request: taskRequestSchema,
+    response: responseSchema(historyDetailSchema),
+  },
+  [ipcChannels.historyImportLegacy]: {
+    request: emptyRequestSchema,
+    response: responseSchema(historyImportResultSchema),
+  },
+  [ipcChannels.historyList]: {
+    request: z.object({ query: historyListQuerySchema }).strict(),
+    response: responseSchema(historyPageSchema),
   },
   [ipcChannels.providerActionTransferCatalog]: {
     request: emptyRequestSchema,
