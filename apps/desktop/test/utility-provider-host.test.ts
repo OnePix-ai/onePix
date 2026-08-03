@@ -317,6 +317,16 @@ describe("UtilityProviderHost", () => {
     await expect(host.listImageToVideoCapabilities()).resolves.toEqual([]);
   });
 
+  it("lists Action Transfer capabilities only from the active immutable registry", async () => {
+    const { host } = hostHarness();
+
+    await expect(host.listActionTransferCapabilities()).resolves.toEqual([]);
+    const prepared = await host.prepareSnapshot(SNAPSHOT_A);
+    await expect(host.listActionTransferCapabilities()).resolves.toEqual([]);
+    await host.activatePrepared(prepared.prepared_id);
+    await expect(host.listActionTransferCapabilities()).resolves.toEqual([]);
+  });
+
   it("discards before activation and rejects unknown, reused, and superseded IDs", async () => {
     const { host } = hostHarness();
     const discarded = await host.prepareSnapshot(SNAPSHOT_A);

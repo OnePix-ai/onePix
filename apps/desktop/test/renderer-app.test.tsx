@@ -459,6 +459,7 @@ function createApiHarness(
   const api: OnePixApi = {
     health: { get: async () => ({}) },
     providers: {
+      actionTransferCatalog: async () => [],
       catalog: async () => [],
       i2vCatalog,
       list: providerList,

@@ -1,5 +1,6 @@
 import {
   utilityCommandSchema,
+  type ActionTransferCapabilityEntry,
   type ImageToVideoCapabilityEntry,
   type ProviderActivationResult,
   type ProviderConnectionCapabilitySummary,
@@ -218,6 +219,22 @@ export class ProviderUtilityClient implements ProviderUtilityClientContract {
     return Object.freeze(event.capabilities.map((capability) =>
       Object.freeze({ ...capability })
     ));
+  }
+
+  async listActionTransferCapabilities(): Promise<
+    readonly ActionTransferCapabilityEntry[]
+  > {
+    const event = await this.#request(
+      "provider.action-transfer-cataloged",
+      (metadata) => ({ ...metadata, type: "provider.action-transfer-catalog" }),
+    );
+    if (event.type !== "provider.action-transfer-cataloged") {
+      throw clientError("PROVIDER_UTILITY_INVALID_RESPONSE");
+    }
+    return Object.freeze(event.capabilities.map((entry) => Object.freeze({
+      ...entry,
+      selection: Object.freeze({ ...entry.selection }),
+    })));
   }
 
   async listImageToVideoCapabilities(): Promise<

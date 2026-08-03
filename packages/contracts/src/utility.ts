@@ -22,6 +22,10 @@ import {
   type WorkflowAvailabilitySummary,
 } from "./ipc.js";
 import {
+  actionTransferCapabilityEntrySchema,
+  type ActionTransferCapabilityEntry,
+} from "./action-transfer.js";
+import {
   imageToVideoCapabilityEntrySchema,
   type ImageToVideoCapabilityEntry,
 } from "./image-to-video.js";
@@ -120,6 +124,10 @@ export const utilityCommandSchema = z.discriminatedUnion("type", [
   z.object({
     ...providerUtilityEnvelope,
     type: z.literal("provider.connection-capabilities"),
+  }).strict(),
+  z.object({
+    ...providerUtilityEnvelope,
+    type: z.literal("provider.action-transfer-catalog"),
   }).strict(),
   z.object({
     ...providerUtilityEnvelope,
@@ -271,6 +279,11 @@ export const utilityEventSchema = z.discriminatedUnion("type", [
   }).strict(),
   z.object({
     ...providerUtilityEnvelope,
+    capabilities: z.array(actionTransferCapabilityEntrySchema).max(256),
+    type: z.literal("provider.action-transfer-cataloged"),
+  }).strict(),
+  z.object({
+    ...providerUtilityEnvelope,
     capabilities: z.array(imageToVideoCapabilityEntrySchema).max(256),
     type: z.literal("provider.i2v-cataloged"),
   }).strict(),
@@ -331,6 +344,9 @@ extends PreparedProviderRegistry {
 }
 
 export interface ProviderUtilityControl {
+  listActionTransferCapabilities(): Promise<
+    readonly ActionTransferCapabilityEntry[]
+  >;
   listConnectionCapabilities(): Promise<
     readonly ProviderConnectionCapabilitySummary[]
   >;

@@ -3,6 +3,15 @@ export {
   isFirstFrameImageToVideoRoles,
 } from "./image-to-video-catalog.js";
 export {
+  createActionTransferCapabilityCatalog,
+  createActionTransferCapabilityRecords,
+  isActionTransferRoles,
+  parseActionTransferDurationPolicy,
+  providerDurationSeconds,
+  type ActionTransferCapabilityRecord,
+  type ActionTransferDurationPolicy,
+} from "./action-transfer-catalog.js";
+export {
   UtilityProviderHost,
   UtilityProviderHostError,
   type UtilityProviderHostDependencies,

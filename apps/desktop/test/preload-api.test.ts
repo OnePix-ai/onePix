@@ -119,6 +119,11 @@ const I2V_CATALOG = [{
   selection: { model_id: "wan2.7-i2v", provider_id: "dashscope" },
   source: "direct" as const,
 }];
+const ACTION_TRANSFER_CATALOG = [{
+  display_name: "wan2.7-videoedit (DashScope)",
+  selection: { model_id: "wan2.7-videoedit", provider_id: "dashscope" },
+  source: "direct" as const,
+}];
 
 interface Deferred<Value> {
   promise: Promise<Value>;
@@ -199,6 +204,8 @@ function responseFor(channel: IpcChannel, request: unknown): unknown {
       return { ok: true, value: {} };
     case ipcChannels.providerCatalog:
       return { ok: true, value: { providers: [PROVIDER_DESCRIPTOR] } };
+    case ipcChannels.providerActionTransferCatalog:
+      return { ok: true, value: { capabilities: ACTION_TRANSFER_CATALOG } };
     case ipcChannels.providerI2vCatalog:
       return { ok: true, value: { capabilities: I2V_CATALOG } };
     case ipcChannels.providerCredentialSet:
@@ -404,6 +411,7 @@ describe("createOnePixApi", () => {
     ]);
     expect(Object.keys(api.health)).toEqual(["get"]);
     expect(Object.keys(api.providers)).toEqual([
+      "actionTransferCatalog",
       "catalog",
       "i2vCatalog",
       "list",
@@ -435,6 +443,7 @@ describe("createOnePixApi", () => {
     expect(JSON.stringify(port.invocations.at(-1))).toContain("provider-secret");
     expect(JSON.stringify(await api.providers.list())).not.toContain("provider-secret");
     expect(Object.keys(api.providers)).toEqual([
+      "actionTransferCatalog",
       "catalog",
       "i2vCatalog",
       "list",
@@ -454,6 +463,9 @@ describe("createOnePixApi", () => {
 
     expect(unsubscribe).toBeTypeOf("function");
     await expect(api.health.get()).resolves.toEqual({});
+    await expect(api.providers.actionTransferCatalog()).resolves.toEqual(
+      ACTION_TRANSFER_CATALOG,
+    );
     await expect(api.providers.catalog()).resolves.toEqual([PROVIDER_DESCRIPTOR]);
     await expect(api.providers.i2vCatalog()).resolves.toEqual(I2V_CATALOG);
     await expect(api.providers.list()).resolves.toEqual([PROVIDER_PROFILE]);
@@ -497,6 +509,7 @@ describe("createOnePixApi", () => {
     expect(port.invocations).toEqual([
       { channel: ipcChannels.taskSubscribe, request: { task_id: "task_1" } },
       { channel: ipcChannels.healthGet, request: {} },
+      { channel: ipcChannels.providerActionTransferCatalog, request: {} },
       { channel: ipcChannels.providerCatalog, request: {} },
       { channel: ipcChannels.providerI2vCatalog, request: {} },
       { channel: ipcChannels.providerList, request: {} },

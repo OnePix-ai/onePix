@@ -58,6 +58,10 @@ describe("provider Utility contracts", () => {
     },
     {
       ...ENVELOPE,
+      type: "provider.action-transfer-catalog",
+    },
+    {
+      ...ENVELOPE,
       type: "provider.i2v-catalog",
     },
     {
@@ -90,6 +94,15 @@ describe("provider Utility contracts", () => {
       ...ENVELOPE,
       capabilities: [{ mode: "remote-safe", profile_id: PROFILE_ID }],
       type: "provider.connection-capabilities-listed",
+    },
+    {
+      ...ENVELOPE,
+      capabilities: [{
+        display_name: "wan2.7-videoedit (DashScope)",
+        selection: { model_id: "wan2.7-videoedit", provider_id: "dashscope" },
+        source: "direct",
+      }],
+      type: "provider.action-transfer-cataloged",
     },
     {
       ...ENVELOPE,

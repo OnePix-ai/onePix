@@ -1,5 +1,9 @@
 export { productIdentity, type ProductIdentity } from "./brand.js";
 export {
+  actionTransferCapabilityEntrySchema,
+  type ActionTransferCapabilityEntry,
+} from "./action-transfer.js";
+export {
   imageToVideoCapabilityEntrySchema,
   type ImageToVideoCapabilityEntry,
 } from "./image-to-video.js";

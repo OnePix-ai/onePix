@@ -48,6 +48,11 @@ const I2V_CATALOG = [{
   selection: { model_id: "wan2.7-i2v", provider_id: "dashscope" },
   source: "direct" as const,
 }];
+const ACTION_TRANSFER_CATALOG = [{
+  display_name: "wan2.7-videoedit (DashScope)",
+  selection: { model_id: "wan2.7-videoedit", provider_id: "dashscope" },
+  source: "direct" as const,
+}];
 
 class ManualTimer implements ProviderUtilityClientTimer {
   readonly scheduled: Array<{ callback: () => void; cleared: boolean; id: number }> = [];
@@ -328,6 +333,27 @@ describe("ProviderUtilityClient", () => {
     });
 
     await expect(listing).resolves.toEqual(I2V_CATALOG);
+  });
+
+  it("lists the active safe Action Transfer catalog through one correlated Utility request", async () => {
+    const { client, supervisor } = harness();
+    const listing = client.listActionTransferCapabilities();
+    const command = supervisor.commands.at(-1)!;
+    expect(command).toEqual({
+      request_id: "provider_request_01j00000000000000000000000",
+      schema_version: 1,
+      timestamp: "2026-07-29T00:00:00.000Z",
+      type: "provider.action-transfer-catalog",
+    });
+    supervisor.emit({
+      capabilities: ACTION_TRANSFER_CATALOG,
+      request_id: command.request_id,
+      schema_version: 1,
+      timestamp: "2026-07-29T00:00:00.000Z",
+      type: "provider.action-transfer-cataloged",
+    });
+
+    await expect(listing).resolves.toEqual(ACTION_TRANSFER_CATALOG);
   });
 
   it("rejects duplicate request IDs, times out, and sanitizes Utility failures", async () => {

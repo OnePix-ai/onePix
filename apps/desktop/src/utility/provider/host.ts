@@ -2,6 +2,7 @@ import { lookup as resolveHostname } from "node:dns/promises";
 
 import {
   preparedProviderRegistryIdSchema,
+  type ActionTransferCapabilityEntry,
   type PreparedProviderRegistry,
   type ProviderActivationResult,
   type ProviderConnectionCapabilitySummary,
@@ -58,6 +59,8 @@ import {
 import type { UtilityEdgeSpeechRuntime } from "../speech/edge-runtime.js";
 import { createImageToVideoCapabilityCatalog } from
   "./image-to-video-catalog.js";
+import { createActionTransferCapabilityCatalog } from
+  "./action-transfer-catalog.js";
 
 export interface UtilityProviderHostDependencies {
   readonly clock: ProviderSemaphoreClock;
@@ -155,6 +158,18 @@ export class UtilityProviderHost implements ProviderUtilityControl {
 
   currentSnapshotId(): ProviderSnapshotId | null {
     return this.#active?.registry.snapshot_id ?? null;
+  }
+
+  async listActionTransferCapabilities(): Promise<
+    readonly ActionTransferCapabilityEntry[]
+  > {
+    this.#assertAvailable();
+    const active = this.#active?.registry;
+    if (active === undefined) return Object.freeze([]);
+    return createActionTransferCapabilityCatalog(
+      active,
+      this.#dependencies.workflows?.catalog,
+    );
   }
 
   async listImageToVideoCapabilities(): Promise<

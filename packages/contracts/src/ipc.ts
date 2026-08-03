@@ -15,12 +15,14 @@ import {
 } from "@onepix/model-ports";
 
 import { taskActivitySchema } from "./task-activity.js";
+import { actionTransferCapabilityEntrySchema } from "./action-transfer.js";
 import { imageToVideoCapabilityEntrySchema } from "./image-to-video.js";
 
 export { taskIdSchema } from "@onepix/domain";
 
 export const ipcChannels = {
   healthGet: "health:get",
+  providerActionTransferCatalog: "provider:action-transfer-catalog",
   providerCatalog: "provider:catalog",
   providerCredentialSet: "provider:credential-set",
   providerI2vCatalog: "provider:i2v-catalog",
@@ -463,6 +465,14 @@ export const ipcContract = {
   [ipcChannels.healthGet]: {
     request: emptyRequestSchema,
     response: responseSchema(emptyValueSchema),
+  },
+  [ipcChannels.providerActionTransferCatalog]: {
+    request: emptyRequestSchema,
+    response: responseSchema(
+      z.object({
+        capabilities: z.array(actionTransferCapabilityEntrySchema).max(256),
+      }).strict(),
+    ),
   },
   [ipcChannels.providerCatalog]: {
     request: emptyRequestSchema,

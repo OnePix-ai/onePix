@@ -204,7 +204,8 @@ disabled while a task is active. The form stays in the same unframed task band
 and uses one top-to-bottom path:
 
 1. choose one character image with the existing image-only native picker
-2. choose one reference video with the existing video-only native picker
+2. choose one reference video by extending the existing secure single-resource
+   native picker with a video kind
 3. enter the action prompt
 4. choose one exact Action Transfer model or mapped workflow
 5. run the single `Create video` command

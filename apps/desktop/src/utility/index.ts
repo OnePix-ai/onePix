@@ -687,6 +687,8 @@ function fixtureProviderControl(
     applyStartupSnapshot: (snapshot) => host.applyStartupSnapshot(snapshot),
     discardPrepared: (preparedId) => host.discardPrepared(preparedId),
     dispose: () => host.dispose?.(),
+    listActionTransferCapabilities: () =>
+      host.listActionTransferCapabilities(),
     listConnectionCapabilities: () => host.listConnectionCapabilities(),
     listImageToVideoCapabilities: async () =>
       Object.freeze([fixtureImageToVideoCapability]),

@@ -188,6 +188,11 @@ describe("createUtilityRuntime", () => {
           mode: "local-validation" as const,
           profile_id: "provider_profile_01j00000000000000000000000" as ProviderProfileId,
         }],
+        listActionTransferCapabilities: async () => [{
+          display_name: "wan2.7-videoedit (DashScope)",
+          selection: { model_id: "wan2.7-videoedit", provider_id: "dashscope" },
+          source: "direct" as const,
+        }],
         listImageToVideoCapabilities: async () => [{
           display_name: "wan2.7-i2v (DashScope)",
           selection: { model_id: "wan2.7-i2v", provider_id: "dashscope" },
@@ -277,6 +282,25 @@ describe("createUtilityRuntime", () => {
     });
 
     port.emit({
+      request_id: "provider_request_01j00000000000000000000007",
+      schema_version: 1,
+      timestamp: "2026-07-29T00:00:00.000Z",
+      type: "provider.action-transfer-catalog",
+    });
+    await settleBackground();
+    expect(port.posted.at(-1)).toEqual({
+      capabilities: [{
+        display_name: "wan2.7-videoedit (DashScope)",
+        selection: { model_id: "wan2.7-videoedit", provider_id: "dashscope" },
+        source: "direct",
+      }],
+      request_id: "provider_request_01j00000000000000000000007",
+      schema_version: 1,
+      timestamp: "2026-07-11T12:34:56.000Z",
+      type: "provider.action-transfer-cataloged",
+    });
+
+    port.emit({
       request_id: "provider_request_01j00000000000000000000005",
       schema_version: 1,
       timestamp: "2026-07-29T00:00:00.000Z",
@@ -329,6 +353,7 @@ describe("createUtilityRuntime", () => {
         activatePrepared: async () => ({ snapshot_id: providerSnapshot.snapshot_id }),
         applyStartupSnapshot: async () => ({ snapshot_id: providerSnapshot.snapshot_id }),
         discardPrepared: async () => undefined,
+        listActionTransferCapabilities: async () => [],
         listConnectionCapabilities: async () => [],
         listImageToVideoCapabilities: async () => [],
         listWorkflowCatalog: async () => [],
@@ -379,6 +404,7 @@ describe("createUtilityRuntime", () => {
         applyStartupSnapshot: async () => ({ snapshot_id: providerSnapshot.snapshot_id }),
         discardPrepared: async () => undefined,
         dispose: () => { hostDisposed += 1; },
+        listActionTransferCapabilities: async () => [],
         listConnectionCapabilities: async () => [],
         listImageToVideoCapabilities: async () => [],
         listWorkflowCatalog: async () => [],
@@ -428,6 +454,7 @@ describe("createUtilityRuntime", () => {
         applyStartupSnapshot: async () => ({ snapshot_id: providerSnapshot.snapshot_id }),
         discardPrepared: async () => undefined,
         dispose: () => { hostDisposed += 1; },
+        listActionTransferCapabilities: async () => [],
         listConnectionCapabilities: async () => [],
         listImageToVideoCapabilities: async () => [],
         listWorkflowCatalog: async () => [],
@@ -478,6 +505,7 @@ describe("createUtilityRuntime", () => {
         activatePrepared: async () => ({ snapshot_id: providerSnapshot.snapshot_id }),
         applyStartupSnapshot: async () => ({ snapshot_id: providerSnapshot.snapshot_id }),
         discardPrepared: async () => undefined,
+        listActionTransferCapabilities: async () => [],
         listConnectionCapabilities: async () => [],
         listImageToVideoCapabilities: async () => [],
         listWorkflowCatalog: async () => [],

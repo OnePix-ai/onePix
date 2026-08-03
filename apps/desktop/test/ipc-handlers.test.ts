@@ -754,6 +754,11 @@ const I2V_CATALOG = [{
   selection: { model_id: "wan2.7-i2v", provider_id: "dashscope" },
   source: "direct" as const,
 }];
+const ACTION_TRANSFER_CATALOG = [{
+  display_name: "wan2.7-videoedit (DashScope)",
+  selection: { model_id: "wan2.7-videoedit", provider_id: "dashscope" },
+  source: "direct" as const,
+}];
 
 function createHarness(options: {
   profile?: SafeProviderProfile;
@@ -770,6 +775,7 @@ function createHarness(options: {
     previewAccess: [] as unknown[],
     providerApply: [] as unknown[],
     providerCapabilities: 0,
+    providerActionTransferCatalog: 0,
     providerCredentialSet: [] as unknown[],
     providerI2vCatalog: 0,
     providerRefresh: [] as string[],
@@ -866,6 +872,10 @@ function createHarness(options: {
           mode: "local-validation" as const,
           profile_id: currentProviderProfile.profile_id,
         }];
+      },
+      listActionTransferCapabilities: async () => {
+        effects.providerActionTransferCatalog += 1;
+        return ACTION_TRANSFER_CATALOG;
       },
       listImageToVideoCapabilities: async () => {
         effects.providerI2vCatalog += 1;
@@ -1118,6 +1128,25 @@ describe("registerIpcHandlers", () => {
     expect(harness.effects.providerI2vCatalog).toBe(1);
     expect(JSON.stringify(catalog)).not.toMatch(
       /binding|digest|endpoint|graph|mapping|profile|remote|credential|proxy/,
+    );
+  });
+
+  it("lists the active Utility Action Transfer catalog on its fixed safe channel", async () => {
+    const harness = createHarness({ ready: true });
+    registerIpcHandlers(harness.dependencies);
+
+    const catalog = await handlerFor(
+      harness,
+      ipcChannels.providerActionTransferCatalog,
+    )(harness.event, {});
+
+    expect(catalog).toEqual({
+      ok: true,
+      value: { capabilities: ACTION_TRANSFER_CATALOG },
+    });
+    expect(harness.effects.providerActionTransferCatalog).toBe(1);
+    expect(JSON.stringify(catalog)).not.toMatch(
+      /binding|digest|duration_policy|endpoint|graph|mapping|profile|remote|credential|proxy/,
     );
   });
 

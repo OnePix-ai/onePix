@@ -48,6 +48,11 @@ export interface OnePixApi {
     get(): Promise<IpcSuccessValue<typeof ipcChannels.healthGet>>;
   };
   providers: {
+    actionTransferCatalog(): Promise<
+      IpcSuccessValue<
+        typeof ipcChannels.providerActionTransferCatalog
+      >["capabilities"]
+    >;
     catalog(): Promise<
       IpcSuccessValue<typeof ipcChannels.providerCatalog>["providers"]
     >;
@@ -418,6 +423,11 @@ export function createOnePixApi(port: IpcRendererPort): OnePixApi {
       get: () => invoke(ipcChannels.healthGet, {}),
     }),
     providers: Object.freeze({
+      actionTransferCatalog: async () =>
+        (await invoke(
+          ipcChannels.providerActionTransferCatalog,
+          {},
+        )).capabilities,
       catalog: async () =>
         (await invoke(ipcChannels.providerCatalog, {})).providers,
       i2vCatalog: async () =>

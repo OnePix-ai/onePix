@@ -209,6 +209,7 @@ function harness(profiles: RendererProviderProfile[] = PROFILES): {
     api: {
       health: { get: async () => ({}) },
       providers: {
+        actionTransferCatalog: async () => [],
         catalog: async () => [],
         i2vCatalog: async () => [],
         list: async () => profiles,

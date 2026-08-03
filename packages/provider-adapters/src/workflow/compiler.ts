@@ -136,6 +136,7 @@ function displayName(path: string): string {
 function capabilityFromIdentity(identity: string): "image" | "video" | "speech" {
   if (/(?:^|-)(?:tts|audio)(?:-|$)/u.test(identity)) return "speech";
   if (identity === "digital-combination") return "video";
+  if (/^af-[a-z0-9-]*[a-z0-9]$/u.test(identity)) return "video";
   if (/(?:^|-)(?:video|i2v)(?:-|$)/u.test(identity)) return "video";
   return "image";
 }

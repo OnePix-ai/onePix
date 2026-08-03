@@ -135,10 +135,11 @@ git commit -m "feat: add action transfer application contract"
 - Modify: `packages/contracts/test/ipc.test.ts`
 - Modify: `packages/contracts/test/utility.test.ts`
 - Modify: `packages/provider-adapters/src/workflow/compiler.ts`
-- Modify: `packages/provider-adapters/test/workflow-compiler.test.ts`
+- Modify: `packages/provider-adapters/test/workflow-bundle.test.ts`
 - Create: `apps/desktop/src/utility/provider/action-transfer-catalog.ts`
 - Modify: `apps/desktop/src/utility/provider/host.ts`
 - Modify: `apps/desktop/src/utility/provider/index.ts`
+- Modify: `apps/desktop/src/utility/index.ts`
 - Modify: `apps/desktop/src/utility/runtime.ts`
 - Modify: `apps/desktop/src/main/provider-utility-client.ts`
 - Modify: `apps/desktop/src/main/ipc-handlers.ts`
@@ -147,8 +148,12 @@ git commit -m "feat: add action transfer application contract"
 - Create: `apps/desktop/test/action-transfer-catalog.test.ts`
 - Modify: `apps/desktop/test/utility-provider-host.test.ts`
 - Modify: `apps/desktop/test/provider-utility-client.test.ts`
+- Modify: `apps/desktop/test/utility-runtime.test.ts`
 - Modify: `apps/desktop/test/ipc-handlers.test.ts`
 - Modify: `apps/desktop/test/preload-api.test.ts`
+- Modify: `apps/desktop/test/provider-settings.test.tsx`
+- Modify: `apps/desktop/test/renderer-app.test.tsx`
+- Modify: `tests/contract/ipc.contract.test.ts`
 
 **Interfaces:**
 - Consumes: immutable `ProviderRegistrySnapshot.videoInputRoles()`, model `parameter_schema`, verified direct-media bindings, `UtilityWorkflowCatalog`, and `CapabilitySelection`.
@@ -193,7 +198,7 @@ graph, endpoint, profile ID, binding digest, or credential leakage.
 - [ ] **Step 2: Run focused tests and verify missing-contract failures**
 
 ```bash
-pnpm vitest run packages/provider-adapters/test/workflow-compiler.test.ts packages/contracts/test/ipc.test.ts packages/contracts/test/utility.test.ts apps/desktop/test/action-transfer-catalog.test.ts apps/desktop/test/utility-provider-host.test.ts apps/desktop/test/provider-utility-client.test.ts apps/desktop/test/ipc-handlers.test.ts apps/desktop/test/preload-api.test.ts
+pnpm vitest run packages/provider-adapters/test/workflow-bundle.test.ts packages/contracts/test/ipc.test.ts packages/contracts/test/utility.test.ts apps/desktop/test/action-transfer-catalog.test.ts apps/desktop/test/utility-provider-host.test.ts apps/desktop/test/provider-utility-client.test.ts apps/desktop/test/utility-runtime.test.ts apps/desktop/test/ipc-handlers.test.ts apps/desktop/test/preload-api.test.ts
 ```
 
 Expected: FAIL because Action Transfer catalog contracts, commands, and compiler
@@ -255,8 +260,9 @@ preload method. Main forwards only the sanitized array after schema validation.
 - [ ] **Step 5: Run focused tests, workflow compile check, and typecheck**
 
 ```bash
-pnpm vitest run packages/provider-adapters/test/workflow-compiler.test.ts packages/contracts/test/ipc.test.ts packages/contracts/test/utility.test.ts apps/desktop/test/action-transfer-catalog.test.ts apps/desktop/test/utility-provider-host.test.ts apps/desktop/test/provider-utility-client.test.ts apps/desktop/test/ipc-handlers.test.ts apps/desktop/test/preload-api.test.ts
-pnpm workflows:check
+pnpm vitest run packages/provider-adapters/test/workflow-bundle.test.ts packages/contracts/test/ipc.test.ts packages/contracts/test/utility.test.ts apps/desktop/test/action-transfer-catalog.test.ts apps/desktop/test/utility-provider-host.test.ts apps/desktop/test/provider-utility-client.test.ts apps/desktop/test/utility-runtime.test.ts apps/desktop/test/ipc-handlers.test.ts apps/desktop/test/preload-api.test.ts
+pnpm vitest run apps/desktop/test/provider-settings.test.tsx apps/desktop/test/renderer-app.test.tsx tests/contract/ipc.contract.test.ts
+pnpm workflow:compile:check
 pnpm typecheck
 ```
 
@@ -268,7 +274,7 @@ unchanged.
 - [ ] **Step 6: Commit Task 2**
 
 ```bash
-git add packages/contracts packages/provider-adapters/src/workflow/compiler.ts packages/provider-adapters/test/workflow-compiler.test.ts resources/workflows/compiled apps/desktop/src/utility/provider apps/desktop/src/utility/runtime.ts apps/desktop/src/main apps/desktop/src/preload apps/desktop/test
+git add packages/contracts packages/provider-adapters/src/workflow/compiler.ts packages/provider-adapters/test/workflow-bundle.test.ts resources/workflows/compiled apps/desktop/src/utility/provider apps/desktop/src/utility/runtime.ts apps/desktop/src/main apps/desktop/src/preload apps/desktop/test docs/superpowers/plans/2026-08-04-m6d-action-transfer-pipeline.md
 git commit -m "feat: expose exact action transfer capabilities"
 ```
 
@@ -277,19 +283,28 @@ git commit -m "feat: expose exact action transfer capabilities"
 ### Task 3: Secure Task Start Authorization For Two Resource Kinds
 
 **Files:**
+- Modify: `packages/contracts/src/ipc.ts`
+- Modify: `packages/contracts/test/ipc.test.ts`
+- Modify: `apps/desktop/src/main/resource-import-service.ts`
 - Modify: `apps/desktop/src/main/ipc-handlers.ts`
 - Modify: `apps/desktop/src/main/index.ts`
+- Modify: `apps/desktop/src/preload/api.ts`
+- Modify: `apps/desktop/test/resource-import-service.test.ts`
 - Modify: `apps/desktop/test/ipc-handlers.test.ts`
+- Modify: `apps/desktop/test/preload-api.test.ts`
 - Modify: `tests/contract/ipc.contract.test.ts`
 
 **Interfaces:**
-- Consumes: existing `resource.select(taskId, "image" | "video")`, prepared-task resource ownership, and `actionTransferInputSchema`.
-- Produces: authorization for `action-transfer@1.0.0` starts only when both exact imported refs belong to the prepared task.
+- Consumes: existing secure `resource.select(taskId, "audio" | "image")`
+  channel, prepared-task resource ownership, and `actionTransferInputSchema`.
+- Produces: a video kind on the same single-resource channel and authorization
+  for `action-transfer@1.0.0` starts only when both exact imported refs belong
+  to the prepared task.
 
 - [ ] **Step 1: Write failing Main authorization tests**
 
-Prepare a task, import one image and one video through the existing secure
-single-resource selectors, and prove one valid start succeeds. Reject an
+Prepare a task, import one image and one video through the secure
+single-resource selector, and prove one valid start succeeds. Reject an
 unprepared task, cross-task image, cross-task video, stale digest, unknown
 resource, duplicate resource identity, wrong pipeline version, forged input,
 and a second start for the consumed prepared task. Assert cancelled pickers do
@@ -313,15 +328,18 @@ await handlers.invoke(ipcChannels.taskStart, {
 - [ ] **Step 2: Run Main and IPC contract tests to verify the red state**
 
 ```bash
-pnpm vitest run apps/desktop/test/ipc-handlers.test.ts tests/contract/ipc.contract.test.ts
+pnpm vitest run packages/contracts/test/ipc.test.ts apps/desktop/test/resource-import-service.test.ts apps/desktop/test/ipc-handlers.test.ts apps/desktop/test/preload-api.test.ts tests/contract/ipc.contract.test.ts
 ```
 
-Expected: FAIL because task-start authorization does not recognize the new
-pipeline.
+Expected: FAIL because the single-resource contract rejects `video` and
+task-start authorization does not recognize the new pipeline.
 
 - [ ] **Step 3: Add strict Action Transfer start parsing and exact ref checks**
 
-Extend the existing prepared-task branch only for exact identity
+Extend `resource:select` and `ResourceImportService.select()` with the `video`
+kind, reusing the existing validated video extension and media-type table.
+Keep the dialog single-select and its result path-free. Then extend the
+prepared-task branch only for exact identity
 `action-transfer@1.0.0`:
 
 ```ts
@@ -336,7 +354,7 @@ or Renderer-trusted media kind.
 - [ ] **Step 4: Run focused tests and typecheck**
 
 ```bash
-pnpm vitest run apps/desktop/test/ipc-handlers.test.ts tests/contract/ipc.contract.test.ts
+pnpm vitest run packages/contracts/test/ipc.test.ts apps/desktop/test/resource-import-service.test.ts apps/desktop/test/ipc-handlers.test.ts apps/desktop/test/preload-api.test.ts tests/contract/ipc.contract.test.ts
 pnpm typecheck
 ```
 
@@ -345,7 +363,7 @@ Expected: PASS.
 - [ ] **Step 5: Commit Task 3**
 
 ```bash
-git add apps/desktop/src/main/ipc-handlers.ts apps/desktop/src/main/index.ts apps/desktop/test/ipc-handlers.test.ts tests/contract/ipc.contract.test.ts
+git add packages/contracts/src/ipc.ts packages/contracts/test/ipc.test.ts apps/desktop/src/main/resource-import-service.ts apps/desktop/src/main/ipc-handlers.ts apps/desktop/src/main/index.ts apps/desktop/src/preload/api.ts apps/desktop/test/resource-import-service.test.ts apps/desktop/test/ipc-handlers.test.ts apps/desktop/test/preload-api.test.ts tests/contract/ipc.contract.test.ts docs/superpowers
 git commit -m "feat: authorize action transfer task inputs"
 ```
 

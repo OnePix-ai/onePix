@@ -194,6 +194,10 @@ describe("workflow compiler", () => {
       source: "runninghub",
       workflow_id: "1",
     })).descriptor.capabilities).toEqual(["speech"]);
+    expect(compileRunningHubSource(source("runninghub/af_scail.json", {
+      source: "runninghub",
+      workflow_id: "2",
+    })).descriptor.capabilities).toEqual(["video"]);
   });
 
   it("rejects duplicate keys and bounded-invalid graph sources before compilation", () => {
@@ -237,6 +241,10 @@ describe("workflow compiler", () => {
     expect(catalog.entries.find(({ descriptor }) => descriptor.provider_id === "comfyui.local" && descriptor.workflow_id === "analyse-image")?.descriptor.capabilities).toEqual(["image"]);
     expect(catalog.entries.find(({ descriptor }) => descriptor.provider_id === "runninghub" && descriptor.workflow_id === "video-understanding")?.descriptor.capabilities).toEqual(["video"]);
     expect(catalog.entries.find(({ descriptor }) => descriptor.provider_id === "runninghub" && descriptor.workflow_id === "digital-combination")?.descriptor.capabilities).toEqual(["video"]);
+    expect(catalog.entries.find(({ descriptor }) => descriptor.provider_id === "runninghub" && descriptor.workflow_id === "af-scail")).toMatchObject({
+      availability: "mapping-required",
+      descriptor: { capabilities: ["video"] },
+    });
     expect(catalog.entries.find(({ descriptor }) => descriptor.provider_id === "runninghub" && descriptor.workflow_id === "digital-customize")?.descriptor.capabilities).toEqual(["image"]);
     expect([...catalog.entries].map(({ descriptor }) =>
       `${descriptor.provider_id}:${descriptor.model_id}:${descriptor.workflow_id}`,
