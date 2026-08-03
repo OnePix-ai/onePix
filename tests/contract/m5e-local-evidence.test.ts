@@ -4,6 +4,7 @@ import { describe, expect, it } from "vitest";
 import { M5E_GATE_PHASES, M5E_LOCAL_SCHEMA_VERSION, M5E_REPEAT_ATTEMPTS, createM5EAttemptRecord, createM5EAuditRecord, createM5ECoverageRecord, createM5EFixtureMatrixRecord, createM5EGateRecord, createM5EGenerationRecord, createM5EPhaseRecord, createM5ERepeatRecord, parseM5EAttemptRecord, parseM5EAuditRecord, parseM5ECoverageRecord, parseM5EFixtureMatrixRecord, parseM5EGateRecord, parseM5EGenerationRecord, parseM5EPhaseRecord, parseM5ERepeatRecord, sameM5EIdentity } from "../../scripts/m5e/local-evidence.mjs";
 // @ts-expect-error Executable evidence policy intentionally has no declaration file.
 import { canonicalJson, parseJsonExact, sha256 } from "../../scripts/m5a/evidence-schema.mjs";
+import { M5E_COVERAGE_EXCLUDE, M5E_COVERAGE_INCLUDE, M5E_COVERAGE_TESTS, M5E_COVERAGE_THRESHOLDS } from "../../vitest.m5e-coverage.config";
 
 const candidate = "a".repeat(40);
 const identity = Object.freeze({
@@ -90,6 +91,20 @@ function gate(overrides: Record<string, unknown> = {}) {
 }
 
 describe("M5E strict local evidence", () => {
+  it("covers every Provider Adapter source with only the reviewed barrel exclusion", () => {
+    expect(M5E_COVERAGE_INCLUDE).toEqual([
+      "packages/provider-adapters/src/**/*.ts",
+    ]);
+    expect(M5E_COVERAGE_EXCLUDE).toEqual(["**/index.ts"]);
+    expect(M5E_COVERAGE_THRESHOLDS).toEqual({ branches: 80, lines: 85 });
+    expect(M5E_COVERAGE_TESTS).toEqual([
+      "packages/provider-adapters/test/**/*.test.ts",
+    ]);
+    expect(M5E_COVERAGE_EXCLUDE.some((pattern: string) =>
+      /vendor|provider|adapter|node/iu.test(pattern)
+    )).toBe(false);
+  });
+
   it("fixes the schema, phase order, repeat count, and aggregate thresholds", () => {
     expect(M5E_LOCAL_SCHEMA_VERSION).toBe(1);
     expect(M5E_REPEAT_ATTEMPTS).toBe(20);

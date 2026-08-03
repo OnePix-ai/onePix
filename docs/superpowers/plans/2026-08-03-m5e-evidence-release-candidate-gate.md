@@ -366,7 +366,7 @@ git commit -m "test: prove complete provider fixture matrix"
 - Produces: `M5E_COVERAGE_INCLUDE`, `M5E_COVERAGE_EXCLUDE`, `M5E_COVERAGE_THRESHOLDS`, and canonical `coverage/m5e/coverage-summary.json`.
 - Baseline evidence: all 29 current Provider Adapter test files pass with 963 tests; current aggregate is 89.54% lines and 80.70% branches.
 
-- [ ] **Step 1: Write a failing coverage-configuration contract**
+- [x] **Step 1: Write a failing coverage-configuration contract**
 
 ```ts
 expect(M5E_COVERAGE_INCLUDE).toEqual([
@@ -378,13 +378,13 @@ expect(M5E_COVERAGE_THRESHOLDS).toEqual({ branches: 80, lines: 85 });
 
 Assert there is no vendor-directory omission and that all Provider Adapter test files are selected.
 
-- [ ] **Step 2: Confirm RED**
+- [x] **Step 2: Confirm RED**
 
 ```bash
 pnpm vitest run tests/contract/m5e-local-evidence.test.ts
 ```
 
-- [ ] **Step 3: Implement the Vitest V8 configuration**
+- [x] **Step 3: Implement the Vitest V8 configuration**
 
 ```ts
 export default defineConfig({
@@ -406,7 +406,7 @@ export default defineConfig({
 });
 ```
 
-- [ ] **Step 4: Run the real aggregate gate**
+- [x] **Step 4: Run the real aggregate gate**
 
 ```bash
 pnpm vitest run --config vitest.m5e-coverage.config.ts
@@ -414,7 +414,7 @@ pnpm vitest run --config vitest.m5e-coverage.config.ts
 
 Expected: all selected tests PASS, lines >= 85, branches >= 80, and `coverage-summary.json` exists.
 
-- [ ] **Step 5: Commit the coverage contract**
+- [x] **Step 5: Commit the coverage contract**
 
 Task 10 adds the guarded public wrapper after the central runtime exists. This
 task owns only the independently runnable Vitest configuration and evidence
