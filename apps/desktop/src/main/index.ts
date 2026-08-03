@@ -629,7 +629,22 @@ async function bootstrap(): Promise<void> {
     frameResolver: createElectronCurrentFrameResolver(webFrameMain),
     ipcMain: ipcAdapter,
     historyMediaAccess,
+    historyImport: {
+      async select(signal) {
+        signal.throwIfAborted();
+        const result = await dialog.showOpenDialog({
+          properties: ["openDirectory"],
+        });
+        signal.throwIfAborted();
+        const selected = result.filePaths[0];
+        return result.canceled || selected === undefined
+          ? undefined
+          : normalize(selected);
+      },
+    },
     historyUtility,
+    nextHistoryImportGrantId: () =>
+      `history_grant_${randomUUID().replaceAll("-", "")}`,
     nextRequestId,
     nextTaskId,
     playbackAccess,

@@ -1,23 +1,26 @@
 import {
   utilityCommandSchema,
+  type HistoryImportResultV1,
   type HistoryListQueryV1,
   type HistoryPageV1,
   type HistoryUtilityDetailV1,
   type HistoryUtilityErrorV1,
+  type LegacyImportGrantV1,
   type UtilityCommand,
   type UtilityEvent,
 } from "@onepix/contracts";
 import type { TaskId } from "@onepix/domain";
 
 const MAX_ISSUED_REQUEST_IDS = 4_096;
+const IMPORT_REQUEST_TIMEOUT_MS = 5 * 60 * 1_000;
 
 type HistoryCommand = Extract<
   UtilityCommand,
-  { type: "history.get" | "history.list" }
+  { type: "history.get" | "history.import" | "history.list" }
 >;
 type HistorySuccessEvent = Extract<
   UtilityEvent,
-  { type: "history.got" | "history.listed" }
+  { type: "history.got" | "history.imported" | "history.listed" }
 >;
 
 export interface HistoryUtilityClientTimer {
@@ -44,7 +47,7 @@ interface PendingRequest {
   readonly abortListener: (() => void) | undefined;
   readonly command: HistoryCommand;
   readonly expectedType: HistorySuccessEvent["type"];
-  readonly operation: "get" | "list";
+  readonly operation: "get" | "import" | "list";
   readonly reject: (error: HistoryUtilityClientError) => void;
   readonly resolve: (event: HistorySuccessEvent) => void;
   readonly signal: AbortSignal | undefined;
@@ -124,6 +127,23 @@ export class HistoryUtilityClient {
     return event.detail;
   }
 
+  async importLegacy(
+    grant: LegacyImportGrantV1,
+    signal?: AbortSignal,
+  ): Promise<HistoryImportResultV1> {
+    const event = await this.#request(
+      "history.imported",
+      "import",
+      (metadata) => ({ ...metadata, grant, type: "history.import" }),
+      signal,
+      IMPORT_REQUEST_TIMEOUT_MS,
+    );
+    if (event.type !== "history.imported") {
+      throw clientError("STORAGE_FAILED", false);
+    }
+    return event.result;
+  }
+
   dispose(): void {
     if (this.#disposed) return;
     this.#disposed = true;
@@ -145,6 +165,7 @@ export class HistoryUtilityClient {
       },
     ) => unknown,
     signal: AbortSignal | undefined,
+    timeoutMs = this.#dependencies.requestTimeoutMs,
   ): Promise<HistorySuccessEvent> {
     if (this.#disposed || !this.#ready) {
       return Promise.reject(clientError("TASK_INTERRUPTED", true));
@@ -167,7 +188,9 @@ export class HistoryUtilityClient {
     }));
     if (
       !parsed.success ||
-      (parsed.data.type !== "history.get" && parsed.data.type !== "history.list")
+      (parsed.data.type !== "history.get" &&
+        parsed.data.type !== "history.import" &&
+        parsed.data.type !== "history.list")
     ) {
       return Promise.reject(clientError("INPUT_INVALID", false));
     }
@@ -188,7 +211,7 @@ export class HistoryUtilityClient {
             requestId,
             clientError("TASK_INTERRUPTED", true),
           ),
-          this.#dependencies.requestTimeoutMs,
+          timeoutMs,
         );
       } catch {
         reject(clientError("TASK_INTERRUPTED", true));
@@ -233,7 +256,9 @@ export class HistoryUtilityClient {
       return;
     }
     if (
-      (event.type !== "history.listed" && event.type !== "history.got") ||
+      (event.type !== "history.listed" &&
+        event.type !== "history.got" &&
+        event.type !== "history.imported") ||
       event.type !== pending.expectedType
     ) {
       this.#finishRequest(

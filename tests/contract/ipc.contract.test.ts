@@ -74,7 +74,9 @@ describe("desktop IPC contract exports", () => {
       | "templates"
     >();
     expectTypeOf<keyof OnePixApi["health"]>().toEqualTypeOf<"get">();
-    expectTypeOf<keyof OnePixApi["history"]>().toEqualTypeOf<"get" | "list">();
+    expectTypeOf<keyof OnePixApi["history"]>().toEqualTypeOf<
+      "get" | "importLegacy" | "list"
+    >();
     expectTypeOf<keyof OnePixApi["providers"]>().toEqualTypeOf<
       | "actionTransferCatalog"
       | "catalog"

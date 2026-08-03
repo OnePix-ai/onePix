@@ -1,4 +1,5 @@
 import {
+  historyImportResultSchema,
   historyPageSchema,
   historyUtilityDetailSchema,
   type HistoryListQueryV1,
@@ -67,11 +68,30 @@ const DETAIL = historyUtilityDetailSchema.parse({
   terminal_diagnostic: null,
   warnings: [],
 });
+const IMPORT_RESULT = historyImportResultSchema.parse({
+  counts: {
+    already_imported: 0,
+    conflict: 0,
+    imported: 1,
+    invalid: 0,
+    total: 1,
+  },
+  items: [{ status: "imported", task_id: TASK_ID }],
+  schema_version: 1,
+  status: "completed",
+});
+const IMPORT_GRANT = {
+  expires_at: "2026-08-04T09:05:00.000Z",
+  grant_id: `history_grant_${"a".repeat(32)}` as const,
+  schema_version: 1 as const,
+  source_path: "/Users/example/legacy-history",
+};
 
 class ManualTimer implements HistoryUtilityClientTimer {
   readonly scheduled: Array<{
     callback: () => void;
     cleared: boolean;
+    delayMs: number;
     id: number;
   }> = [];
   #nextId = 1;
@@ -88,9 +108,9 @@ class ManualTimer implements HistoryUtilityClientTimer {
     timer.callback();
   }
 
-  setTimeout(callback: () => void): unknown {
+  setTimeout(callback: () => void, delayMs: number): unknown {
     const id = this.#nextId++;
-    this.scheduled.push({ callback, cleared: false, id });
+    this.scheduled.push({ callback, cleared: false, delayMs, id });
     return id;
   }
 }
@@ -221,6 +241,31 @@ describe("HistoryUtilityClient", () => {
       retryable: true,
     });
     expect(supervisor.commands.slice(-2)).toEqual([getCommand, getCommand]);
+  });
+
+  it("sends private import grants and resolves only a matching imported event", async () => {
+    const { client, supervisor, timer } = harness();
+    supervisor.generationReady();
+
+    const importing = client.importLegacy(IMPORT_GRANT);
+    const command = supervisor.commands.at(-1)!;
+    expect(command).toEqual({
+      grant: IMPORT_GRANT,
+      request_id: "history_request_0001",
+      schema_version: 1,
+      timestamp: TIMESTAMP,
+      type: "history.import",
+    });
+    expect(timer.scheduled.at(-1)?.delayMs).toBe(5 * 60 * 1_000);
+    supervisor.emit({
+      request_id: command.request_id,
+      result: IMPORT_RESULT,
+      schema_version: 1,
+      timestamp: TIMESTAMP,
+      type: "history.imported",
+    });
+
+    await expect(importing).resolves.toEqual(IMPORT_RESULT);
   });
 
   it("rejects pending work on Utility restart and waits for the next generation", async () => {

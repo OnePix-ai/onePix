@@ -1,11 +1,15 @@
 import {
+  historyImportResultSchema,
   historyListQuerySchema,
   historyPageSchema,
+  legacyImportGrantSchema,
+  type HistoryImportResultV1,
   type HistoryListQueryV1,
   type HistoryPageV1,
   type HistoryStatusCountsV1,
   type HistoryTaskSummaryV1,
   type HistoryUtilityDetailV1,
+  type LegacyImportGrantV1,
 } from "@onepix/contracts";
 import type { TaskId, TaskRunV1 } from "@onepix/domain";
 import type {
@@ -33,10 +37,19 @@ export interface DesktopHistoryService {
     signal: AbortSignal,
   ): Promise<HistoryPageV1>;
   get(taskId: TaskId, signal: AbortSignal): Promise<HistoryUtilityDetailV1>;
+  importLegacy(
+    grant: LegacyImportGrantV1,
+    signal: AbortSignal,
+  ): Promise<HistoryImportResultV1>;
+}
+
+export interface DesktopHistoryImporter {
+  importRoot(sourceRoot: string, signal: AbortSignal): Promise<unknown>;
 }
 
 export function createDesktopHistoryService(
   repository: DesktopHistoryRepository,
+  importer?: DesktopHistoryImporter,
 ): DesktopHistoryService {
   const service: DesktopHistoryService = {
     reconcile: (signal) => repository.reconcile(signal),
@@ -88,6 +101,20 @@ export function createDesktopHistoryService(
           retryable: false,
         } as const;
       }
+    },
+    async importLegacy(grantValue, signal) {
+      const grant = legacyImportGrantSchema.parse(grantValue);
+      signal.throwIfAborted();
+      if (importer === undefined) {
+        throw {
+          code: "STORAGE_FAILED",
+          message: "History import is unavailable",
+          retryable: false,
+        } as const;
+      }
+      const result = await importer.importRoot(grant.source_path, signal);
+      signal.throwIfAborted();
+      return historyImportResultSchema.parse(result);
     },
   };
   return Object.freeze(service);

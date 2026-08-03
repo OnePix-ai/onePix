@@ -492,6 +492,9 @@ function createApiHarness(
       list: async () => {
         throw new Error("Quick Create does not read history");
       },
+      importLegacy: async () => {
+        throw new Error("Quick Create does not import history");
+      },
     },
     providers: {
       actionTransferCatalog,

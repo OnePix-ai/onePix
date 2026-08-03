@@ -5,6 +5,7 @@ import {
   createImageToVideoInput,
   createStandardInput,
 } from "@onepix/application";
+import { historyImportResultSchema } from "@onepix/contracts";
 import {
   storyboardSchema,
   templateBundleRefSchema,
@@ -511,6 +512,38 @@ describe("desktop history projection", () => {
       message: "History task is unavailable",
       retryable: false,
     });
+  });
+
+  it("passes only a validated private import path to the persistence importer", async () => {
+    const repository = new FakeHistoryRepository();
+    const calls: Array<{ path: string; signal: AbortSignal }> = [];
+    const result = historyImportResultSchema.parse({
+      counts: {
+        already_imported: 0,
+        conflict: 0,
+        imported: 1,
+        invalid: 0,
+        total: 1,
+      },
+      items: [{ status: "imported", task_id: "task_imported_history" }],
+      schema_version: 1,
+      status: "completed",
+    });
+    const service = createDesktopHistoryService(repository, {
+      async importRoot(path, signal) {
+        calls.push({ path, signal });
+        return result;
+      },
+    });
+    const grant = {
+      expires_at: "2026-08-04T08:05:00.000Z",
+      grant_id: `history_grant_${"a".repeat(32)}` as const,
+      schema_version: 1 as const,
+      source_path: "/Users/example/legacy-history",
+    };
+
+    await expect(service.importLegacy(grant, SIGNAL)).resolves.toEqual(result);
+    expect(calls).toEqual([{ path: grant.source_path, signal: SIGNAL }]);
   });
 
   it("keeps list results available when one task bundle cannot be read", async () => {

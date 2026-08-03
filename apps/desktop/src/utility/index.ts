@@ -28,6 +28,7 @@ import {
   FsDirectMediaTaskBindingPersistence,
   FsEventStore,
   FsHistoryRepository,
+  LegacyHistoryImporter,
   FsProviderSnapshotStore,
   FsTaskStore,
   FsWorkflowTaskBindingPersistence,
@@ -185,7 +186,10 @@ const mediaRoot = join(userDataRoot, "onepix", "media-workspaces");
 await mkdir(mediaRoot, { mode: 0o700, recursive: true });
 const taskStore = new FsTaskStore(tasksRoot);
 const historyRepository = new FsHistoryRepository(tasksRoot);
-const historyService = createDesktopHistoryService(historyRepository);
+const historyService = createDesktopHistoryService(
+  historyRepository,
+  new LegacyHistoryImporter(tasksRoot),
+);
 const checkpointStore = new FsCheckpointStore(tasksRoot);
 const eventJournal = new FsEventStore(tasksRoot);
 const providerSnapshotStore = new FsProviderSnapshotStore(tasksRoot, {

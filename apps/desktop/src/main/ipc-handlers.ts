@@ -7,10 +7,12 @@ import {
 } from "@onepix/application";
 import {
   historyDetailSchema,
+  historyImportResultSchema,
   historyMediaRefSchema,
   historyUtilityDetailSchema,
   ipcChannels,
   ipcContract,
+  legacyImportGrantSchema,
   projectTaskActivity,
   taskActivitySchema,
   utilityCommandSchema,
@@ -18,10 +20,12 @@ import {
   type IpcChannel,
   type IpcRequest,
   type HistoryListQueryV1,
+  type HistoryImportResultV1,
   type HistoryMediaDescriptorV1,
   type HistoryMediaRefV1,
   type HistoryPageV1,
   type HistoryUtilityDetailV1,
+  type LegacyImportGrantV1,
   type ProviderConnectionTestResult,
   type ProviderUtilityClient,
   type RendererProviderProfileDraft,
@@ -129,7 +133,15 @@ export interface IpcHandlerDependencies {
       query: HistoryListQueryV1,
       signal?: AbortSignal,
     ): Promise<HistoryPageV1>;
+    importLegacy(
+      grant: LegacyImportGrantV1,
+      signal?: AbortSignal,
+    ): Promise<HistoryImportResultV1>;
   };
+  historyImport: {
+    select(signal: AbortSignal): Promise<string | undefined>;
+  };
+  nextHistoryImportGrantId(): string;
   nextRequestId(): string;
   nextTaskId(): string;
   playbackAccess: {
@@ -630,6 +642,7 @@ class HandlerRegistration implements Registration {
           send,
         );
       case ipcChannels.historyImportLegacy:
+        return this.#importLegacy(sender, frame, send);
       case ipcChannels.historyExportTask:
       case ipcChannels.historyDeleteTask:
         throw new IpcFailure("M1_IPC_UNAVAILABLE", "Service unavailable");
@@ -1043,6 +1056,42 @@ class HandlerRegistration implements Registration {
           for (const access of accesses) this.#revokeHistoryMedia(access);
           throw error;
         }
+      },
+    );
+  }
+
+  async #importLegacy(
+    sender: IpcSender,
+    frame: TrustedSenderSnapshot,
+    send: (channel: string, value: unknown) => void,
+  ): Promise<HistoryImportResultV1> {
+    return this.#runHistoryRequest(
+      null,
+      sender,
+      frame,
+      send,
+      async (entry, signal) => {
+        const sourcePath = await this.#dependencies.historyImport.select(signal);
+        this.#requireLiveEntry(entry);
+        if (sourcePath === undefined) {
+          return historyImportResultSchema.parse({
+            schema_version: 1,
+            status: "cancelled",
+          });
+        }
+        const issuedAt = this.#dependencies.clock.now();
+        const grant = legacyImportGrantSchema.parse({
+          expires_at: new Date(issuedAt.getTime() + 5 * 60 * 1_000).toISOString(),
+          grant_id: this.#dependencies.nextHistoryImportGrantId(),
+          schema_version: 1,
+          source_path: sourcePath,
+        });
+        const result = await this.#dependencies.historyUtility.importLegacy(
+          grant,
+          signal,
+        );
+        this.#requireLiveEntry(entry);
+        return historyImportResultSchema.parse(result);
       },
     );
   }

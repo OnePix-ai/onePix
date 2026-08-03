@@ -8,6 +8,7 @@ import {
 } from "@onepix/application";
 import {
   historyDetailSchema,
+  historyImportResultSchema,
   historyMediaRefSchema,
   historyPageSchema,
   historyUtilityDetailSchema,
@@ -836,6 +837,18 @@ const HISTORY_PAGE = historyPageSchema.parse({
   total: 1,
   total_pages: 1,
 });
+const HISTORY_IMPORT_RESULT = historyImportResultSchema.parse({
+  counts: {
+    already_imported: 0,
+    conflict: 0,
+    imported: 1,
+    invalid: 0,
+    total: 1,
+  },
+  items: [{ status: "imported", task_id: HISTORY_TASK_ID }],
+  schema_version: 1,
+  status: "completed",
+});
 
 function historyReference(
   descriptor: HistoryMediaDescriptorV1,
@@ -932,7 +945,9 @@ function createHarness(options: {
   const effects = {
     historyAuthorizations: [] as unknown[],
     historyGets: [] as Array<{ signal: AbortSignal; taskId: string }>,
+    historyImports: [] as Array<{ grant: unknown; signal: AbortSignal }>,
     historyLists: [] as Array<{ query: unknown; signal: AbortSignal }>,
+    historyPickerSelections: 0,
     historyRevocations: [] as unknown[],
     historyTaskRevocations: [] as string[],
     playbackAccess: [] as unknown[],
@@ -995,7 +1010,18 @@ function createHarness(options: {
         effects.historyLists.push({ query, signal: signal! });
         return HISTORY_PAGE;
       },
+      async importLegacy(grant: unknown, signal?: AbortSignal) {
+        effects.historyImports.push({ grant, signal: signal! });
+        return HISTORY_IMPORT_RESULT;
+      },
     },
+    historyImport: {
+      async select() {
+        effects.historyPickerSelections += 1;
+        return "/Users/example/legacy-history";
+      },
+    },
+    nextHistoryImportGrantId: () => `history_grant_${"a".repeat(32)}`,
     nextRequestId: () => "request_1",
     nextTaskId: () => "task_1",
     playbackAccess: {
@@ -1345,6 +1371,43 @@ describe("registerIpcHandlers", () => {
     expect(taskScoped.effects.historyRevocations).toHaveLength(2);
     expect(taskScoped.effects.historyTaskRevocations).toEqual([HISTORY_TASK_ID]);
     registration.dispose();
+  });
+
+  it("imports a selected legacy root through a private grant and short-circuits picker cancellation", async () => {
+    const harness = createHarness({ ready: true });
+    registerIpcHandlers(harness.dependencies);
+
+    const imported = await handlerFor(harness, ipcChannels.historyImportLegacy)(
+      harness.event,
+      {},
+    );
+    expect(imported).toEqual({ ok: true, value: HISTORY_IMPORT_RESULT });
+    expect(harness.effects.historyImports).toHaveLength(1);
+    expect(harness.effects.historyImports[0]).toMatchObject({
+      grant: {
+        expires_at: "2026-07-12T00:05:00.000Z",
+        grant_id: `history_grant_${"a".repeat(32)}`,
+        schema_version: 1,
+        source_path: "/Users/example/legacy-history",
+      },
+    });
+    expect(JSON.stringify(imported)).not.toContain("/Users/example");
+
+    const cancelled = createHarness({ ready: true });
+    cancelled.dependencies.historyImport.select = async () => {
+      cancelled.effects.historyPickerSelections += 1;
+      return undefined;
+    };
+    registerIpcHandlers(cancelled.dependencies);
+    const response = await handlerFor(
+      cancelled,
+      ipcChannels.historyImportLegacy,
+    )(cancelled.event, {});
+    expect(response).toEqual({
+      ok: true,
+      value: { schema_version: 1, status: "cancelled" },
+    });
+    expect(cancelled.effects.historyImports).toEqual([]);
   });
 
   it("revokes partial history authorization and returns no URL on failure", async () => {

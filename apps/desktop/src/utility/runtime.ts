@@ -2,10 +2,12 @@ import {
   utilityCommandSchema,
   utilityEventSchema,
   utilityStartupRequestId,
+  type HistoryImportResultV1,
   type HistoryListQueryV1,
   type HistoryPageV1,
   type HistoryUtilityDetailV1,
   type HistoryUtilityErrorV1,
+  type LegacyImportGrantV1,
   type ProviderUtilityControl,
   type UtilityCommand,
   type UtilityEvent,
@@ -104,6 +106,10 @@ export interface UtilityHistoryService {
     query: HistoryListQueryV1,
     signal: AbortSignal,
   ): Promise<HistoryPageV1>;
+  importLegacy?(
+    grant: LegacyImportGrantV1,
+    signal: AbortSignal,
+  ): Promise<HistoryImportResultV1>;
   reconcile(signal: AbortSignal): Promise<unknown>;
 }
 
@@ -114,7 +120,7 @@ interface ProviderRequestState {
 
 interface HistoryRequestState {
   readonly controller: AbortController;
-  readonly operation: "get" | "list";
+  readonly operation: "get" | "import" | "list";
   terminal: boolean;
 }
 
@@ -585,6 +591,7 @@ export function createUtilityRuntime(
   const activePreviews = new Map<string, ActivePreview>();
   const activeTasks = new Map<TaskId, Promise<void>>();
   const historyRequests = new Map<string, HistoryRequestState>();
+  const usedHistoryImportGrants = new Set<string>();
   const providerRequests = new Map<string, ProviderRequestState>();
   const startupController = new AbortController();
   let disposed = false;
@@ -716,9 +723,16 @@ export function createUtilityRuntime(
   };
 
   const runHistoryOperation = (
-    command: Extract<UtilityCommand, { type: "history.get" | "history.list" }>,
+    command: Extract<
+      UtilityCommand,
+      { type: "history.get" | "history.import" | "history.list" }
+    >,
   ): void => {
-    const operation = command.type === "history.list" ? "list" : "get";
+    const operation = command.type === "history.list"
+      ? "list"
+      : command.type === "history.import"
+      ? "import"
+      : "get";
     if (!initialized || options.historyService === undefined) {
       postHistoryFailure(command.request_id, operation, {
         code: "TASK_INTERRUPTED",
@@ -746,6 +760,21 @@ export function createUtilityRuntime(
       });
       return;
     }
+    if (command.type === "history.import") {
+      if (
+        options.historyService.importLegacy === undefined ||
+        usedHistoryImportGrants.size >= 4_096 ||
+        usedHistoryImportGrants.has(command.grant.grant_id) ||
+        Date.parse(command.grant.expires_at) <= clock.now().getTime()
+      ) {
+        postHistoryFailure(command.request_id, operation, {
+          code: "INPUT_INVALID",
+          retryable: false,
+        });
+        return;
+      }
+      usedHistoryImportGrants.add(command.grant.grant_id);
+    }
 
     const state: HistoryRequestState = {
       controller: new AbortController(),
@@ -753,10 +782,14 @@ export function createUtilityRuntime(
       terminal: false,
     };
     historyRequests.set(command.request_id, state);
-    let pending: Promise<HistoryPageV1 | HistoryUtilityDetailV1>;
+    let pending: Promise<
+      HistoryImportResultV1 | HistoryPageV1 | HistoryUtilityDetailV1
+    >;
     try {
       pending = command.type === "history.list"
         ? options.historyService.list(command.query, state.controller.signal)
+        : command.type === "history.import"
+        ? options.historyService.importLegacy!(command.grant, state.controller.signal)
         : options.historyService.get(command.task_id, state.controller.signal);
     } catch (error) {
       finishHistoryRequest(state, () => {
@@ -774,13 +807,21 @@ export function createUtilityRuntime(
             timestamp: clock.now().toISOString(),
             type: "history.listed",
           });
-        } else {
+        } else if (command.type === "history.get") {
           post({
             detail: result as HistoryUtilityDetailV1,
             request_id: command.request_id,
             schema_version: 1,
             timestamp: clock.now().toISOString(),
             type: "history.got",
+          });
+        } else {
+          post({
+            request_id: command.request_id,
+            result: result as HistoryImportResultV1,
+            schema_version: 1,
+            timestamp: clock.now().toISOString(),
+            type: "history.imported",
           });
         }
       });
@@ -1109,6 +1150,7 @@ export function createUtilityRuntime(
         return;
       case "history.list":
       case "history.get":
+      case "history.import":
         runHistoryOperation(result.data);
         return;
       case "preview.create":

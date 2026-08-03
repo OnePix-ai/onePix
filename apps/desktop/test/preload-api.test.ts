@@ -1,5 +1,6 @@
 import {
   historyDetailSchema,
+  historyImportResultSchema,
   historyPageSchema,
   ipcChannels,
   type IpcChannel,
@@ -100,6 +101,18 @@ const HISTORY_DETAIL = historyDetailSchema.parse({
   summary: HISTORY_SUMMARY,
   terminal_diagnostic: null,
   warnings: [],
+});
+const HISTORY_IMPORT_RESULT = historyImportResultSchema.parse({
+  counts: {
+    already_imported: 0,
+    conflict: 0,
+    imported: 1,
+    invalid: 0,
+    total: 1,
+  },
+  items: [{ status: "imported", task_id: HISTORY_TASK_ID }],
+  schema_version: 1,
+  status: "completed",
 });
 const PROVIDER_PROFILE_ID = "provider_profile_01j00000000000000000000000" as const;
 const PROVIDER_PROFILE = {
@@ -257,6 +270,8 @@ function responseFor(channel: IpcChannel, request: unknown): unknown {
       return { ok: true, value: HISTORY_PAGE };
     case ipcChannels.historyGet:
       return { ok: true, value: HISTORY_DETAIL };
+    case ipcChannels.historyImportLegacy:
+      return { ok: true, value: HISTORY_IMPORT_RESULT };
     case ipcChannels.providerCatalog:
       return { ok: true, value: { providers: [PROVIDER_DESCRIPTOR] } };
     case ipcChannels.providerActionTransferCatalog:
@@ -471,7 +486,7 @@ describe("createOnePixApi", () => {
       "templates",
     ]);
     expect(Object.keys(api.health)).toEqual(["get"]);
-    expect(Object.keys(api.history).sort()).toEqual(["get", "list"]);
+    expect(Object.keys(api.history).sort()).toEqual(["get", "importLegacy", "list"]);
     expect(Object.keys(api.providers)).toEqual([
       "actionTransferCatalog",
       "catalog",
@@ -532,6 +547,7 @@ describe("createOnePixApi", () => {
       sort: "created_desc",
     })).resolves.toEqual(HISTORY_PAGE);
     await expect(api.history.get(HISTORY_TASK_ID)).resolves.toEqual(HISTORY_DETAIL);
+    await expect(api.history.importLegacy()).resolves.toEqual(HISTORY_IMPORT_RESULT);
     await expect(api.providers.actionTransferCatalog()).resolves.toEqual(
       ACTION_TRANSFER_CATALOG,
     );
@@ -591,6 +607,7 @@ describe("createOnePixApi", () => {
         channel: ipcChannels.historyGet,
         request: { task_id: HISTORY_TASK_ID },
       },
+      { channel: ipcChannels.historyImportLegacy, request: {} },
       { channel: ipcChannels.providerActionTransferCatalog, request: {} },
       { channel: ipcChannels.providerCatalog, request: {} },
       { channel: ipcChannels.providerI2vCatalog, request: {} },

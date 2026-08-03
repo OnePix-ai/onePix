@@ -22,6 +22,11 @@ export {
   type LegacyDiagnosticCallback,
 } from "./legacy-history.js";
 export {
+  LegacyHistoryImporter,
+  type LegacyHistoryImportItem,
+  type LegacyHistoryImportResult,
+} from "./legacy-history-importer.js";
+export {
   FsHistoryRepository,
   type HistoryDirectoryEntry,
   type HistoryDirectoryPort,

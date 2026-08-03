@@ -54,6 +54,9 @@ export interface OnePixApi {
     list(
       query: IpcRequest<typeof ipcChannels.historyList>["query"],
     ): Promise<IpcSuccessValue<typeof ipcChannels.historyList>>;
+    importLegacy(): Promise<
+      IpcSuccessValue<typeof ipcChannels.historyImportLegacy>
+    >;
   };
   providers: {
     actionTransferCatalog(): Promise<
@@ -442,6 +445,7 @@ export function createOnePixApi(port: IpcRendererPort): OnePixApi {
       list: (
         query: IpcRequest<typeof ipcChannels.historyList>["query"],
       ) => invoke(ipcChannels.historyList, { query }),
+      importLegacy: () => invoke(ipcChannels.historyImportLegacy, {}),
     }),
     providers: Object.freeze({
       actionTransferCatalog: async () =>
