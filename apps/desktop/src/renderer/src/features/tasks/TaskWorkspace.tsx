@@ -1,8 +1,9 @@
 import type { TaskEvent } from "../../../../preload/api.js";
-import { FileText, Images } from "lucide-react";
+import { FileText, Images, UserRound } from "lucide-react";
 import { useCallback, useEffect, useRef, useState } from "react";
 
 import { AssetCreateForm } from "./AssetCreateForm.js";
+import { DigitalHumanForm } from "./DigitalHumanForm.js";
 import { QuickCreateForm } from "./QuickCreateForm.js";
 import {
   TaskActivity,
@@ -33,7 +34,7 @@ export function TaskWorkspace({
   workflowCatalogRevision,
 }: TaskWorkspaceProps): React.JSX.Element {
   const [activity, setActivity] = useState<TaskActivityState>();
-  const [creationKind, setCreationKind] = useState<"assets" | "script">("script");
+  const [creationKind, setCreationKind] = useState<"assets" | "avatar" | "script">("script");
   const [prepareCycle, setPrepareCycle] = useState(0);
   const activityRef = useRef<TaskActivityState | undefined>(undefined);
   const controlGeneration = useRef(0);
@@ -226,10 +227,12 @@ export function TaskWorkspace({
     }
   }, [api, replaceActivity]);
 
-  const active = ownerRef.current !== undefined && activity !== undefined && ![
-    "cancelled",
-    "completed",
-  ].includes(activity.phase);
+  const active = activity?.phase === "starting" || (
+    ownerRef.current !== undefined && activity !== undefined && ![
+      "cancelled",
+      "completed",
+    ].includes(activity.phase)
+  );
   return (
     <section aria-labelledby="tasks-heading" className="workbench-band" id="tasks">
       <div className="band-content task-content quick-create-flow">
@@ -257,6 +260,15 @@ export function TaskWorkspace({
               <Images aria-hidden="true" size={15} />
               <span>Assets</span>
             </button>
+            <button
+              aria-pressed={creationKind === "avatar"}
+              disabled={active}
+              onClick={() => setCreationKind("avatar")}
+              type="button"
+            >
+              <UserRound aria-hidden="true" size={15} />
+              <span>Avatar</span>
+            </button>
           </div>
         </div>
         {creationKind === "script" ? (
@@ -281,8 +293,29 @@ export function TaskWorkspace({
             utilityReady={utilityReady}
             workflowCatalogRevision={workflowCatalogRevision}
           />
-        ) : (
+        ) : creationKind === "assets" ? (
           <AssetCreateForm
+            active={active}
+            api={api}
+            onStartFailed={() => replaceActivity({
+              action: "Task could not be started",
+              error: { message: "Task could not be started", retryable: false },
+              phase: "failed",
+              progress: 0,
+              warnings: [],
+            })}
+            onStarted={onStarted}
+            onStarting={() => replaceActivity({
+              action: "Starting task",
+              phase: "starting",
+              progress: 0,
+              warnings: [],
+            })}
+            prepareCycle={prepareCycle}
+            utilityReady={utilityReady}
+          />
+        ) : (
+          <DigitalHumanForm
             active={active}
             api={api}
             onStartFailed={() => replaceActivity({

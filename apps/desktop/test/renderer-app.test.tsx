@@ -4,7 +4,11 @@ import { readFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 
-import { createAssetBasedInput, createStandardInput } from "@onepix/application";
+import {
+  createAssetBasedInput,
+  createDigitalHumanInput,
+  createStandardInput,
+} from "@onepix/application";
 import { templateSummarySchema } from "@onepix/contracts";
 import {
   playbackRefSchema,
@@ -23,6 +27,14 @@ const rendererDirectory = join(testDirectory, "../src/renderer/src");
 const appCss = readFileSync(join(rendererDirectory, "app.css"), "utf8");
 const quickCreateSource = readFileSync(
   join(rendererDirectory, "features/tasks/QuickCreateForm.tsx"),
+  "utf8",
+);
+const digitalHumanSource = readFileSync(
+  join(rendererDirectory, "features/tasks/DigitalHumanForm.tsx"),
+  "utf8",
+);
+const taskWorkspaceSource = readFileSync(
+  join(rendererDirectory, "features/tasks/TaskWorkspace.tsx"),
   "utf8",
 );
 const taskActivitySource = readFileSync(
@@ -632,6 +644,119 @@ describe("Standard Quick Create", () => {
     ));
     expect(workbench.harness.resourceSelectAssets).toHaveBeenCalledWith("task_quick_b");
     expect(document.querySelector("dialog")).toBeNull();
+    workbench.unmount();
+  });
+
+  it("creates a product Avatar task from two task-owned image roles", async () => {
+    const workbench = renderWorkbench();
+    workbench.harness.resourceSelect
+      .mockResolvedValueOnce({ display_name: "character.webp", resource: ASSET_IMAGE })
+      .mockResolvedValueOnce({ display_name: "product.png", resource: ASSET_VIDEO });
+    await readyForm();
+
+    await userEvent.click(screen.getByRole("button", { name: "Avatar" }));
+    const selectCharacter = await screen.findByRole("button", { name: "Select character" });
+    await waitFor(() => expect(selectCharacter).not.toHaveProperty("disabled", true));
+    expect(screen.getByRole("button", { name: "Product" }).getAttribute("aria-pressed"))
+      .toBe("true");
+    await userEvent.click(selectCharacter);
+    await userEvent.click(screen.getByRole("button", { name: "Select product" }));
+    await userEvent.type(screen.getByRole("textbox", { name: "Product name" }), "OnePix Camera");
+    await userEvent.click(screen.getByRole("button", { name: "Create video" }));
+
+    const input = createDigitalHumanInput({
+      character: ASSET_IMAGE,
+      mode: "product",
+      product: ASSET_VIDEO,
+      product_name: "OnePix Camera",
+      schema_version: 1,
+      script: "",
+      speech: {
+        mode: "local",
+        reference_audio: null,
+        speed: 1.2,
+        voice_id: "zh-CN-YunjianNeural",
+      },
+    }, {
+      defaultPresenter: { model_id: "wan2.7-image", provider_id: "dashscope" },
+      defaultVideo: {
+        model_id: "wan2.7-r2v-2026-06-12",
+        provider_id: "dashscope",
+      },
+    });
+    await waitFor(() => expect(workbench.harness.start).toHaveBeenCalledWith(
+      "task_quick_b",
+      {
+        input,
+        pipeline_id: "digital-human",
+        pipeline_version: "1.0.0",
+        schema_version: 1,
+      },
+    ));
+    expect(workbench.harness.resourceSelect.mock.calls).toEqual([
+      ["task_quick_b", "image"],
+      ["task_quick_b", "image"],
+    ]);
+    expect(document.querySelector(".digital-human-form .task-activity-card")).toBeNull();
+    expect(document.querySelector("dialog")).toBeNull();
+    expect(document.body.textContent).not.toMatch(/\/private|character\.webp|product\.png/);
+    workbench.unmount();
+  });
+
+  it("switches Avatar to Custom and guards duplicate starts while the source is active", async () => {
+    const workbench = renderWorkbench();
+    const pending = deferred<{ task_id: string }>();
+    workbench.harness.resourceSelect.mockResolvedValueOnce({
+      display_name: "character.webp",
+      resource: ASSET_IMAGE,
+    });
+    workbench.harness.start.mockImplementationOnce(() => pending.promise);
+    await readyForm();
+    await userEvent.click(screen.getByRole("button", { name: "Avatar" }));
+    const selectCharacter = await screen.findByRole("button", { name: "Select character" });
+    await waitFor(() => expect(selectCharacter).not.toHaveProperty("disabled", true));
+    await userEvent.click(screen.getByRole("button", { name: "Custom" }));
+    expect(screen.queryByRole("button", { name: "Select product" })).toBeNull();
+    expect(screen.queryByRole("textbox", { name: "Product name" })).toBeNull();
+    await userEvent.click(selectCharacter);
+    await userEvent.type(
+      screen.getByRole("textbox", { name: "Narration" }),
+      "Introduce OnePix.",
+    );
+    const create = screen.getByRole("button", { name: "Create video" });
+    await userEvent.dblClick(create);
+
+    expect(workbench.harness.start).toHaveBeenCalledTimes(1);
+    expect(screen.getByRole("button", { name: "Script" })).toHaveProperty("disabled", true);
+    expect(screen.getByRole("button", { name: "Assets" })).toHaveProperty("disabled", true);
+    expect(screen.getByRole("button", { name: "Avatar" })).toHaveProperty("disabled", true);
+    pending.resolve({ task_id: "task_quick_b" });
+    await waitFor(() => expect(workbench.harness.subscriptions.at(-1)?.taskId)
+      .toBe("task_quick_b"));
+    expect(document.querySelectorAll(".quick-create-flow > .task-activity-card"))
+      .toHaveLength(1);
+    workbench.unmount();
+  });
+
+  it("re-prepares the Avatar document after start dispatch fails", async () => {
+    const workbench = renderWorkbench();
+    workbench.harness.resourceSelect
+      .mockResolvedValueOnce({ display_name: "character.webp", resource: ASSET_IMAGE })
+      .mockResolvedValueOnce({ display_name: "product.png", resource: ASSET_VIDEO });
+    workbench.harness.start.mockRejectedValueOnce(new Error("Utility unavailable"));
+    await readyForm();
+    await userEvent.click(screen.getByRole("button", { name: "Avatar" }));
+    const character = await screen.findByRole("button", { name: "Select character" });
+    await waitFor(() => expect(character).not.toHaveProperty("disabled", true));
+    await userEvent.click(character);
+    await userEvent.click(screen.getByRole("button", { name: "Select product" }));
+    await userEvent.type(screen.getByRole("textbox", { name: "Product name" }), "OnePix Camera");
+    await userEvent.click(screen.getByRole("button", { name: "Create video" }));
+
+    await waitFor(() => expect(workbench.harness.prepare).toHaveBeenCalledTimes(3));
+    await waitFor(() => expect(screen.getByRole("button", { name: "Select character" }))
+      .not.toHaveProperty("disabled", true));
+    expect(workbench.harness.start).toHaveBeenCalledTimes(1);
     workbench.unmount();
   });
 
@@ -2275,6 +2400,9 @@ describe("Standard Quick Create", () => {
     expect(quickCreateSource).toMatch(/\bPlay\b/);
     expect(quickCreateSource).toMatch(/\bMusic\b/);
     expect(quickCreateSource).toMatch(/\bUpload\b/);
+    expect(digitalHumanSource).toMatch(/\bImage\b/);
+    expect(digitalHumanSource).toMatch(/\bPlay\b/);
+    expect(taskWorkspaceSource).toMatch(/\bUserRound\b/);
     expect(taskActivitySource).toMatch(/\bSquare\b/);
     expect(taskActivitySource).toMatch(/\bRotateCcw\b/);
     expect(`${quickCreateSource}\n${taskActivitySource}`).not.toMatch(/BrowserWindow|createPortal/);
@@ -2293,7 +2421,9 @@ describe("Standard Quick Create", () => {
     expect(main.getAttribute("data-layout")).toBe(layout);
     expect(document.querySelector(".quick-create-flow > .task-activity-card")).not.toBeNull();
     expect(appCss).toMatch(/\.quick-create-grid\s*\{[^}]*grid-template-columns:\s*repeat\(2, minmax\(0, 1fr\)\)/s);
+    expect(appCss).toMatch(/\.digital-human-grid\s*\{[^}]*grid-template-columns:\s*repeat\(2, minmax\(0, 1fr\)\)/s);
     expect(appCss).toMatch(/@media\s*\(max-width:\s*639px\)[\s\S]*\.quick-create-grid\s*\{[^}]*grid-template-columns:\s*minmax\(0, 1fr\)/s);
+    expect(appCss).toMatch(/@media\s*\(max-width:\s*639px\)[\s\S]*\.digital-human-grid\s*\{[^}]*grid-template-columns:\s*minmax\(0, 1fr\)/s);
     expect(appCss).toMatch(/\.result-video\s*\{[^}]*aspect-ratio:\s*16\s*\/\s*9/s);
     expect(appCss).not.toMatch(/gradient|\.orb|overflow-x\s*:\s*(?:clip|hidden)/i);
     expect(appCss).not.toMatch(/border-radius:\s*(?:9|[1-9][0-9]+)px/);
