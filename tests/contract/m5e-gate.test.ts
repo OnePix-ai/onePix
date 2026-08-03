@@ -373,6 +373,7 @@ describe("M5E consolidated local gate", () => {
 
   it("runs exactly twenty successful repeats with 220 passed assertions", async () => {
     let calls = 0;
+    const log = vi.fn();
     const report = repeatReport();
     const tests = M5E_REPEAT_TEST_NAMES.map((name: string) => ({
       name,
@@ -380,6 +381,7 @@ describe("M5E consolidated local gate", () => {
     }));
     const attempts = await runM5ERepeat({
       executionContext: { repositoryRoot: process.cwd() },
+      log,
       runAttempt: async () => {
         calls += 1;
         return {
@@ -400,5 +402,12 @@ describe("M5E consolidated local gate", () => {
         total + attempt.tests.length,
       0,
     )).toBe(220);
+    expect(log).toHaveBeenCalledWith(JSON.stringify({
+      assertions: 220,
+      attempts: 20,
+      external_connections: 0,
+      paid_operations: 0,
+      status: "PASS",
+    }));
   });
 });

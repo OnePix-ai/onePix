@@ -459,7 +459,28 @@ export async function runM5ERepeat(dependencies = {}) {
       initial,
     );
   }
-  return Object.freeze(attempts);
+  const frozen = Object.freeze(attempts);
+  const summary = Object.freeze({
+    assertions: frozen.reduce((total, attempt) => total + attempt.tests.length, 0),
+    attempts: frozen.length,
+    external_connections: frozen.reduce(
+      (total, attempt) => total + attempt.externalConnections,
+      0,
+    ),
+    paid_operations: frozen.reduce(
+      (total, attempt) => total + attempt.paidOperations,
+      0,
+    ),
+    status: "PASS",
+  });
+  if (
+    summary.attempts !== M5E_REPEAT_ATTEMPTS ||
+    summary.assertions !== M5E_REPEAT_ATTEMPTS * M5E_REPEAT_TEST_NAMES.length ||
+    summary.external_connections !== 0 ||
+    summary.paid_operations !== 0
+  ) throw new Error("M5E repeat aggregate is invalid");
+  (dependencies.log ?? console.log)(canonicalJson(summary));
+  return frozen;
 }
 
 function phaseDetails(phase, details) {
