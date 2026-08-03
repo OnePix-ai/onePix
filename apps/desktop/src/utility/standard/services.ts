@@ -309,15 +309,7 @@ export function createUtilityStandardServices(
     create(lease: ProviderRegistryLease) {
       const selection = lease.defaults.text;
       if (selection === undefined) throw providerCapabilityMissing;
-      let taskText: TextGenerationPort;
-      try {
-        taskText = lease.resolveText(selection);
-      } catch (error) {
-        if (error instanceof ProviderOperationError) {
-          throw mapProviderFailure(error.failure);
-        }
-        throw error;
-      }
+      const taskText = lazyTaskText(lease, selection);
       const taskSpeech = dependencies.fixtureCapabilities
         ? speech
         : resolveTaskSpeech(lease);
@@ -380,6 +372,20 @@ export function createUtilityStandardServices(
     services,
     taskServices,
   });
+}
+
+function lazyTaskText(
+  lease: ProviderRegistryLease,
+  selection: CapabilitySelection,
+): TextGenerationPort {
+  let resolved: TextGenerationPort | undefined;
+  const text: TextGenerationPort = {
+    generate(request, signal) {
+      resolved ??= lease.resolveText(selection);
+      return resolved.generate(request, signal);
+    },
+  };
+  return Object.freeze(text);
 }
 
 function directMediaRegistrations(

@@ -236,6 +236,8 @@ describe("workflow compiler", () => {
     expect(catalog.entries.find(({ descriptor }) => descriptor.provider_id === "comfyui.local" && descriptor.workflow_id === "analyse-video")?.descriptor.capabilities).toEqual(["video"]);
     expect(catalog.entries.find(({ descriptor }) => descriptor.provider_id === "comfyui.local" && descriptor.workflow_id === "analyse-image")?.descriptor.capabilities).toEqual(["image"]);
     expect(catalog.entries.find(({ descriptor }) => descriptor.provider_id === "runninghub" && descriptor.workflow_id === "video-understanding")?.descriptor.capabilities).toEqual(["video"]);
+    expect(catalog.entries.find(({ descriptor }) => descriptor.provider_id === "runninghub" && descriptor.workflow_id === "digital-combination")?.descriptor.capabilities).toEqual(["video"]);
+    expect(catalog.entries.find(({ descriptor }) => descriptor.provider_id === "runninghub" && descriptor.workflow_id === "digital-customize")?.descriptor.capabilities).toEqual(["image"]);
     expect([...catalog.entries].map(({ descriptor }) =>
       `${descriptor.provider_id}:${descriptor.model_id}:${descriptor.workflow_id}`,
     )).toEqual([...catalog.entries].map(({ descriptor }) =>

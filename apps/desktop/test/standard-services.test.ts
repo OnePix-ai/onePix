@@ -427,6 +427,8 @@ describe("Utility Standard service assembly", () => {
 
     const taskA = fixture.taskServices.create(first.lease);
     const taskB = fixture.taskServices.create(second.lease);
+    expect(first.selections).toEqual([]);
+    expect(second.selections).toEqual([]);
     const [titleA, titleB] = await Promise.all([
       taskA.services.content.title({
         narrations: ["A"],
