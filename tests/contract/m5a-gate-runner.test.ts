@@ -2005,6 +2005,16 @@ jobs:
     });
   });
 
+  it("collects only explicit test and spec modules from the tests tree", () => {
+    expect(baseVitestConfig.test?.include).toEqual([
+      "packages/*/test/**/*.test.ts",
+      "apps/*/test/**/*.test.ts",
+      "apps/*/test/**/*.test.tsx",
+      "tests/**/*.test.ts",
+      "tests/**/*.spec.ts",
+    ]);
+  });
+
   it.each([
     ["localhost", 443],
     ["::1", 443],
