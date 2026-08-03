@@ -157,7 +157,7 @@ export const assetBasedDraftInputSchema = z.object({
   template: templateBundleRefSchema.optional(),
   template_params: standardSafeJsonRecordSchema.optional(),
   title: boundedText(maxTitleCodePoints).optional(),
-  video_fps: z.number().int().min(1).max(120).optional(),
+  video_fps: z.literal(30).optional(),
 }).strict();
 
 export const assetBasedInputSchema = z.object({
@@ -173,7 +173,7 @@ export const assetBasedInputSchema = z.object({
   template: templateBundleRefSchema,
   template_params: standardSafeJsonRecordSchema.nullable(),
   title: boundedText(maxTitleCodePoints),
-  video_fps: z.number().int().min(1).max(120),
+  video_fps: z.literal(30),
 }).strict().superRefine((value, context) => {
   const owner = value.assets[0]?.resource.task_id;
   const references = [

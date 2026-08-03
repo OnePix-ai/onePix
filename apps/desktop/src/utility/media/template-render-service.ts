@@ -413,8 +413,12 @@ function artifactMediaType(path: string, kind: ArtifactRef["kind"]): string {
   const mediaType = new Map<string, readonly [ArtifactRef["kind"], string]>([
     [".jpeg", ["image", "image/jpeg"]],
     [".jpg", ["image", "image/jpeg"]],
+    [".gif", ["image", "image/gif"]],
     [".mp3", ["audio", "audio/mpeg"]],
     [".mp4", ["video", "video/mp4"]],
+    [".mov", ["video", "video/quicktime"]],
+    [".avi", ["video", "video/x-msvideo"]],
+    [".mkv", ["video", "video/x-matroska"]],
     [".ogg", ["audio", "audio/ogg"]],
     [".png", ["image", "image/png"]],
     [".wav", ["audio", "audio/wav"]],

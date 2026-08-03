@@ -37,6 +37,9 @@ import type { UtilityBridgeMessagePort } from "./media/preview-service.js";
 import type {
   UtilityStandardTaskServiceFactory,
 } from "./standard/services.js";
+import type {
+  UtilityAssetBasedTaskServiceFactory,
+} from "./asset-based/services.js";
 import type { CredentialBridgeMessagePort } from "../shared/provider-credential-bridge.js";
 
 export interface UtilityClock {
@@ -138,6 +141,7 @@ export interface UtilityProviderTaskExecutionDependencies {
       snapshot: ProviderConfigSnapshot,
     ): Promise<void>;
   };
+  readonly assetBasedTaskServices?: UtilityAssetBasedTaskServiceFactory | undefined;
   readonly standardTaskServices: UtilityStandardTaskServiceFactory;
 }
 
@@ -190,18 +194,33 @@ export class UtilityPipelineExecutionAdapter implements PipelineExecutionPort {
     request: PipelineRequestV1,
     observer: PipelineExecutionObserver,
   ): Promise<PipelineExecutionOutcome> {
+    const providerFactory = this.#dependencies.providerTasks === undefined
+      ? undefined
+      : providerTaskFactory(
+          this.#dependencies.providerTasks,
+          request.pipeline_id,
+          request.pipeline_version,
+        );
     const definition = this.#dependencies.providerTasks === undefined
       ? this.#dependencies.registry.get(
           request.pipeline_id,
           request.pipeline_version,
         )
-      : isStandardPipeline(request.pipeline_id, request.pipeline_version)
+      : providerFactory !== undefined
         ? null
         : undefined;
     if (definition === undefined) {
       return this.#missingPipeline(observer);
     }
-    return this.#execute(taskId, definition, request.input, observer, false);
+    return this.#execute(
+      taskId,
+      definition,
+      request.pipeline_id,
+      request.pipeline_version,
+      request.input,
+      observer,
+      false,
+    );
   }
 
   async cancel(taskId: TaskId): Promise<void> {
@@ -221,23 +240,40 @@ export class UtilityPipelineExecutionAdapter implements PipelineExecutionPort {
     if (run === undefined) {
       return this.#failedBeforeRunner(observer, pipelineFailure);
     }
+    const providerFactory = this.#dependencies.providerTasks === undefined
+      ? undefined
+      : providerTaskFactory(
+          this.#dependencies.providerTasks,
+          run.pipeline_id,
+          run.pipeline_version,
+        );
     const definition = this.#dependencies.providerTasks === undefined
       ? this.#dependencies.registry.get(
           run.pipeline_id,
           run.pipeline_version,
         )
-      : isStandardPipeline(run.pipeline_id, run.pipeline_version)
+      : providerFactory !== undefined
         ? null
         : undefined;
     if (definition === undefined) {
       return this.#missingPipeline(observer);
     }
-    return this.#execute(taskId, definition, undefined, observer, true);
+    return this.#execute(
+      taskId,
+      definition,
+      run.pipeline_id,
+      run.pipeline_version,
+      undefined,
+      observer,
+      true,
+    );
   }
 
   async #execute(
     taskId: TaskId,
     definition: unknown,
+    pipelineId: string,
+    pipelineVersion: ContractVersion,
     input: unknown,
     observer: PipelineExecutionObserver,
     resume: boolean,
@@ -274,7 +310,13 @@ export class UtilityPipelineExecutionAdapter implements PipelineExecutionPort {
           await providerTasks.snapshots.saveForTask(taskId, lease.snapshot);
         }
         throwIfExecutionCancelled(controller.signal);
-        const task = providerTasks.standardTaskServices.create(lease);
+        const factory = providerTaskFactory(
+          providerTasks,
+          pipelineId,
+          pipelineVersion,
+        );
+        if (factory === undefined) throw pipelineFailure;
+        const task = factory.create(lease);
         if (
           task.lease !== lease ||
           task.snapshot.snapshot_id !== lease.snapshot_id
@@ -375,6 +417,18 @@ async function hasRecoverableProviderTask(
 
 function isStandardPipeline(id: string, version: ContractVersion): boolean {
   return id === "standard" && version === "1.0.0";
+}
+
+function providerTaskFactory(
+  providerTasks: UtilityProviderTaskExecutionDependencies,
+  id: string,
+  version: ContractVersion,
+): UtilityStandardTaskServiceFactory | UtilityAssetBasedTaskServiceFactory | undefined {
+  if (isStandardPipeline(id, version)) return providerTasks.standardTaskServices;
+  if (id === "asset-based" && version === "1.0.0") {
+    return providerTasks.assetBasedTaskServices;
+  }
+  return undefined;
 }
 
 function throwIfExecutionCancelled(signal: AbortSignal): void {

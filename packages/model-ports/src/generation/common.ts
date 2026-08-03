@@ -212,11 +212,14 @@ export const directMediaParametersSchema = z.custom<StrictJsonRecord>(
 
 export const generationTaskIdSchema = taskIdSchema;
 export const generationArtifactRefSchema = artifactRefSchema;
-export const generationResourceRefSchema = resourceRefSchema;
+export const generationResourceRefSchema = z.union([
+  artifactRefSchema,
+  resourceRefSchema,
+]);
 export const generationCapabilitySelectionSchema = capabilitySelectionSchema;
 export type GenerationCapabilitySelection = CapabilitySelection;
 export type GenerationArtifactRef = ArtifactRef;
-export type GenerationResourceRef = ResourceRef;
+export type GenerationResourceRef = ArtifactRef | ResourceRef;
 export type GenerationTaskId = TaskId;
 
 export const opaqueExternalTaskRefSchema = z.string()

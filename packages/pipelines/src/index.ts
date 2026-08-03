@@ -64,6 +64,7 @@ export {
   type AssetBasedPersistencePort,
   type AssetBasedPostProductionServices,
   type AssetBasedServices,
+  type AssetBasedSpeechSynthesisRequest,
   type AssetBasedWorkspacePort,
 } from "./asset-based/index.js";
 export {

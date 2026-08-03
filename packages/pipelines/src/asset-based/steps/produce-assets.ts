@@ -199,7 +199,8 @@ export async function produceAssetBasedAssets(
       const speechParts: AssetBasedMeasuredPublishedArtifact[] = [];
       for (const [narrationIndex, text] of scene.narrations.entries()) {
         const speech = requireMeasured(
-          await services.assets.synthesizeSpeech(parseSpeechRequest({
+          await services.assets.synthesizeSpeech({
+            ...parseSpeechRequest({
             budget: {
               max_duration_seconds: 3_600,
               max_text_characters: 20_000,
@@ -213,7 +214,12 @@ export async function produceAssetBasedAssets(
             task_id: context.task_id,
             text,
             voice: context.input.speech.voice_id,
-          }), signal),
+            }),
+            selection: context.input.speech.mode === "workflow"
+              ? context.input.speech.selection
+              : null,
+            workflow_key: `frame.${String(frameIndex)}.speech.${String(narrationIndex)}`,
+          }, signal, runtime),
           context.task_id,
           ["audio"],
         );

@@ -50,6 +50,7 @@ export async function generateAssetBasedContent(
     })),
     intent: context.input.intent,
     target_duration_seconds: context.input.target_duration_seconds,
+    task_id: context.task_id,
     title: context.title!,
   });
   let generated;

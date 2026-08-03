@@ -68,6 +68,10 @@ export type MediaExecutionResult =
       readonly probe: NormalizedProbe;
     }
   | {
+      readonly kind: "image-artifact";
+      readonly artifact: ArtifactRef;
+    }
+  | {
       readonly kind: "probe";
       readonly probe: NormalizedProbe;
     };
@@ -298,9 +302,39 @@ export class FfmpegMediaExecutor {
           job.output,
           job.audio_channels,
           job.duration_ms,
+          { height: job.height, width: job.width },
           workspace,
           context,
           probeAdapter,
+        );
+      }
+      case "extractFrame": {
+        const video = await this.#snapshot(
+          job.video,
+          0,
+          workspace,
+          context,
+          snapshots,
+        );
+        await requireMediaStream(
+          video,
+          "video",
+          workspace,
+          context,
+          probeAdapter,
+        );
+        const candidate = await workspace.createCandidate("png");
+        await runFfmpeg(
+          runner,
+          candidate,
+          extractFrameArgv(video.path, candidate.path),
+          workspace,
+          context,
+        );
+        return this.#verifyAndPublishImage(
+          candidate.path,
+          job.output,
+          context,
         );
       }
       case "concatAudio": {
@@ -405,6 +439,7 @@ export class FfmpegMediaExecutor {
           job.output,
           job.audio_channels,
           job.duration_ms,
+          { height: job.height, width: job.width },
           workspace,
           context,
           probeAdapter,
@@ -467,6 +502,7 @@ export class FfmpegMediaExecutor {
           job.output,
           job.audio_channels,
           job.timeline_ms,
+          videoDimensions(job.video_probe),
           workspace,
           context,
           probeAdapter,
@@ -560,6 +596,7 @@ export class FfmpegMediaExecutor {
     output: IntendedArtifact,
     channels: 1 | 2,
     durationMs: number,
+    dimensions: { readonly height: number; readonly width: number },
     workspace: MediaWorkspace,
     context: MediaExecutionContext,
     probeAdapter: FfmpegProbeAdapter,
@@ -584,7 +621,7 @@ export class FfmpegMediaExecutor {
       }
       throw error;
     }
-    if (!validCanonicalOutput(probe, timing, channels, durationMs)) {
+    if (!validCanonicalOutput(probe, timing, channels, durationMs, dimensions)) {
       throw outputError(context.correlationId);
     }
     if (context.signal.aborted) {
@@ -693,6 +730,58 @@ export class FfmpegMediaExecutor {
     });
     return Object.freeze({ artifact, kind: "artifact", probe });
   }
+
+  async #verifyAndPublishImage(
+    path: string,
+    output: IntendedArtifact,
+    context: MediaExecutionContext,
+  ): Promise<Extract<MediaExecutionResult, { readonly kind: "image-artifact" }>> {
+    if (output.kind !== "image" || context.signal.aborted) {
+      throw context.signal.aborted
+        ? cancelledError(context.correlationId)
+        : outputError(context.correlationId);
+    }
+    let bytes: Uint8Array;
+    try {
+      bytes = new Uint8Array(await readFile(path));
+      const image = PNG.sync.read(Buffer.from(bytes));
+      if (image.width !== 640 || image.height !== 360) {
+        throw new Error("Extracted frame dimensions are invalid");
+      }
+    } catch {
+      throw outputError(context.correlationId);
+    }
+    const digest = sha256(bytes);
+    const { artifactRefSchema, relativeArtifactPathSchema } = await import("@onepix/domain");
+    const artifactPath: RelativeArtifactPath = relativeArtifactPathSchema.parse(
+      `media/${output.id}.png`,
+    );
+    if (context.signal.aborted) throw cancelledError(context.correlationId);
+    let record;
+    try {
+      record = await this.#artifactStore.put({
+        bytes,
+        kind: output.kind,
+        path: artifactPath,
+        task_id: output.task_id,
+      });
+    } catch {
+      throw outputError(context.correlationId);
+    }
+    if (
+      record.kind !== output.kind ||
+      record.path !== artifactPath ||
+      record.sha256 !== digest ||
+      record.size !== bytes.byteLength ||
+      record.task_id !== output.task_id
+    ) {
+      throw outputError(context.correlationId);
+    }
+    return Object.freeze({
+      artifact: artifactRefSchema.parse({ ...output, digest: record.sha256 }),
+      kind: "image-artifact",
+    });
+  }
 }
 
 function ownContext(context: MediaExecutionContext): MediaExecutionContext {
@@ -733,6 +822,10 @@ function validateJobTask(job: MediaJob, taskId: TaskId): void {
     case "segment":
       if (job.speech !== undefined) references.push(job.speech);
       if (job.visual !== undefined) references.push(job.visual);
+      if (job.output.task_id !== taskId) throw new Error("task");
+      break;
+    case "extractFrame":
+      references.push(job.video);
       if (job.output.task_id !== taskId) throw new Error("task");
       break;
     case "concatAudio":
@@ -846,7 +939,7 @@ function segmentArgv(
     "-map",
     "1:a:0",
     "-vf",
-    "scale=640:360:force_original_aspect_ratio=decrease,pad=640:360:(ow-iw)/2:(oh-ih)/2,fps=30,format=yuv420p",
+    `scale=${String(job.width)}:${String(job.height)}:force_original_aspect_ratio=decrease,pad=${String(job.width)}:${String(job.height)}:(ow-iw)/2:(oh-ih)/2,fps=30,format=yuv420p`,
     "-af",
     "aresample=48000,aformat=sample_rates=48000:channel_layouts=mono,apad",
     "-c:v",
@@ -872,6 +965,31 @@ function segmentArgv(
   return Object.freeze(argv);
 }
 
+function extractFrameArgv(input: string, output: string): readonly string[] {
+  return Object.freeze([
+    "-hide_banner",
+    "-loglevel",
+    "error",
+    "-y",
+    "-sseof",
+    "-2",
+    "-i",
+    input,
+    "-map",
+    "0:v:0",
+    "-an",
+    "-vf",
+    "scale=640:360:force_original_aspect_ratio=decrease,pad=640:360:(ow-iw)/2:(oh-ih)/2,format=rgba",
+    "-fps_mode",
+    "passthrough",
+    "-update",
+    "1",
+    "-c:v",
+    "png",
+    output,
+  ]);
+}
+
 function concatArgv(
   job: Extract<MediaJob, { readonly kind: "concat" }>,
   inputs: readonly {
@@ -886,7 +1004,7 @@ function concatArgv(
   const filters: string[] = [];
   for (const index of inputs.keys()) {
     filters.push(
-      `[${index}:v:0]fps=30,scale=640:360:force_original_aspect_ratio=decrease,pad=640:360:(ow-iw)/2:(oh-ih)/2,setsar=1,setpts=PTS-STARTPTS,format=yuv420p[v${index}]`,
+      `[${index}:v:0]fps=30,scale=${String(job.width)}:${String(job.height)}:force_original_aspect_ratio=decrease,pad=${String(job.width)}:${String(job.height)}:(ow-iw)/2:(oh-ih)/2,setsar=1,setpts=PTS-STARTPTS,format=yuv420p[v${index}]`,
     );
     const hasAudio = inputs[index]!.probe.streams.some(
       (stream) => stream.codec_type === "audio",
@@ -989,7 +1107,7 @@ async function classifyVisual(
     Buffer.from(media.bytes.subarray(0, 8)).equals(
       Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]),
     );
-  if (isDeclaredImage || isPng) {
+  if (isPng) {
     try {
       const image = PNG.sync.read(Buffer.from(media.bytes));
       if (
@@ -1004,6 +1122,7 @@ async function classifyVisual(
       throw inputError(context.correlationId);
     }
   }
+  if (isDeclaredImage) return "image";
   const probe = await probeOwned(
     media.path,
     workspace,
@@ -1011,6 +1130,14 @@ async function classifyVisual(
     probeAdapter,
   );
   if (!probe.streams.some((stream) => stream.codec_type === "video")) {
+    throw inputError(context.correlationId);
+  }
+  const video = probe.streams.find((stream) => stream.codec_type === "video")!;
+  if (
+    video.width * video.height > maxCanvasPixels ||
+    video.width <= 0 ||
+    video.height <= 0
+  ) {
     throw inputError(context.correlationId);
   }
   return "video";
@@ -1100,6 +1227,7 @@ function validCanonicalOutput(
   timing: MediaStreamTiming,
   channels: 1 | 2,
   durationMs: number,
+  dimensions: { readonly height: number; readonly width: number },
 ): boolean {
   const audioDurationMs =
     timing.audioDuration === undefined
@@ -1127,9 +1255,20 @@ function validCanonicalOutput(
     audio.sample_rate === 48_000 &&
     audio.channels === channels &&
     video?.codec_name === "h264" &&
+    video.height === dimensions.height &&
     video.pixel_format === "yuv420p" &&
-    video.r_frame_rate === "30/1"
+    video.r_frame_rate === "30/1" &&
+    video.width === dimensions.width
   );
+}
+
+function videoDimensions(probe: NormalizedProbe): {
+  readonly height: number;
+  readonly width: number;
+} {
+  const video = probe.streams.find((stream) => stream.codec_type === "video");
+  if (video === undefined) throw new TypeError("Video probe is missing dimensions");
+  return { height: video.height, width: video.width };
 }
 
 function referenceIdentity(reference: MediaReference): string {

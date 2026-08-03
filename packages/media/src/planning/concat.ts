@@ -30,17 +30,20 @@ function deepFreeze<T>(value: T): T {
 }
 
 export function planConcat(input: ConcatPlanInput): Extract<MediaJob, { readonly kind: "concat" }> {
-  const { audio_channels, duration_ms, operation } = deriveConcatPolicy(input.segments);
+  const { audio_channels, duration_ms, height, operation, width } =
+    deriveConcatPolicy(input.segments);
   return deepFreeze(
     mediaJobSchema.parse({
       audio_channels,
       duration_ms,
+      height,
       kind: "concat",
       operation,
       output: input.output,
       segments: input.segments,
       verification: "reprobe_segments_and_match",
       video: canonicalVideo,
+      width,
     }),
   ) as Extract<MediaJob, { readonly kind: "concat" }>;
 }

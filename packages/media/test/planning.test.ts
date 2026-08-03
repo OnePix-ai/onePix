@@ -9,6 +9,7 @@ import {
   normalizeProbe,
   planBgm,
   planConcat,
+  planExtractFrame,
   planSegment,
   type NormalizedProbe,
 } from "@onepix/media";
@@ -53,6 +54,22 @@ const canonicalProbe: NormalizedProbe = {
 };
 
 describe("M3 media planning", () => {
+  test("plans a task-owned final-frame extraction with an image output", () => {
+    expect(planExtractFrame({
+      output: output(undefined, "image"),
+      video: artifact(),
+    })).toEqual({
+      kind: "extractFrame",
+      operation: "extract_final_frame",
+      output: output(undefined, "image"),
+      video: artifact(),
+    });
+    expect(() => planExtractFrame({
+      output: output(undefined, "image"),
+      video: artifact(undefined, "video", other_task_id),
+    })).toThrow();
+  });
+
   test("shares canonical positive MP4 and duration tolerance policy", () => {
     expect(isCanonicalVideoProbe(canonicalProbe, {
       audio_channels: 1,
@@ -422,12 +439,33 @@ describe("M3 media planning", () => {
 
     expect(plan).toMatchObject({
       audio_channels: 1,
+      height: 360,
       kind: "segment",
       operation: "encode_segment",
       speech: { task_id },
       video: canonicalVideo,
+      width: 640,
     });
     expect(Object.isFrozen(plan.speech)).toBe(true);
+  });
+
+  test("plans bounded portrait segments without changing the canonical codec policy", () => {
+    expect(planSegment({
+      duration: 1,
+      height: 1_920,
+      output: output(),
+      width: 1_080,
+    })).toMatchObject({
+      height: 1_920,
+      video: canonicalVideo,
+      width: 1_080,
+    });
+    expect(() => planSegment({
+      duration: 1,
+      height: 20_000,
+      output: output(),
+      width: 20_000,
+    })).toThrow();
   });
 
   test("builds exact none, truncate, and loop BGM operations at the video boundary", () => {

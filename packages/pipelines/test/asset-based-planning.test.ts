@@ -145,6 +145,7 @@ describe("AssetBased content and visual planning", () => {
       ],
       intent: "Introduce the collection",
       target_duration_seconds: 30,
+      task_id: taskId,
       title: "Collection",
     }]);
     expect(value.context.script).toEqual([

@@ -235,6 +235,25 @@ describe("provider-neutral generation contracts", () => {
     })).toThrow();
   });
 
+  it("accepts a task-owned image artifact as a generated-video input", () => {
+    const firstFrame = {
+      kind: "first_frame" as const,
+      resource: artifact("image"),
+    };
+
+    expect(videoGenerationRequestSchema.parse({
+      ...validVideoRequest,
+      inputs: [firstFrame],
+    }).inputs).toEqual([firstFrame]);
+    expect(() => videoGenerationRequestSchema.parse({
+      ...validVideoRequest,
+      inputs: [{
+        ...firstFrame,
+        resource: artifact("image", otherTaskId),
+      }],
+    })).toThrow();
+  });
+
   it("defines bounded Vision requests and strict shared token usage", () => {
     expect(visionAnalysisRequestSchema.parse({
       correlation_id: "correlation_01j00000000000000000000000",

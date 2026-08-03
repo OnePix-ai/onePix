@@ -92,6 +92,7 @@ export interface UtilityStandardIds {
 }
 
 export interface UtilityStandardServiceDependencies {
+  readonly artifactManifest?: StandardArtifactManifestRegistry | undefined;
   readonly artifactStore: ArtifactStore;
   readonly bundleLoader: {
     load(
@@ -153,6 +154,7 @@ export interface UtilityStandardRequestFactory {
 }
 
 export interface UtilityStandardAssembly {
+  readonly media: StandardMediaService;
   readonly registry: PipelineRegistry;
   readonly requests: UtilityStandardRequestFactory;
   readonly services: StandardServices & {
@@ -175,7 +177,8 @@ export interface UtilityStandardTaskServiceFactory {
 export function createUtilityStandardServices(
   dependencies: UtilityStandardServiceDependencies,
 ): UtilityStandardAssembly {
-  const artifactManifest = new StandardArtifactManifestRegistry();
+  const artifactManifest = dependencies.artifactManifest ??
+    new StandardArtifactManifestRegistry();
   const deterministic = dependencies.fixtureCapabilities
     ? createDeterministicStandardCapabilities({
         artifactManifest,
@@ -371,6 +374,7 @@ export function createUtilityStandardServices(
     speech,
   });
   return Object.freeze({
+    media,
     registry,
     requests: createRequestFactory(dependencies.templateCatalog),
     services,

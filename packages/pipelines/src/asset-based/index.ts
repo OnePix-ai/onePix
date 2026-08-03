@@ -44,6 +44,7 @@ export {
   type AssetBasedServices,
   type AssetBasedScriptPlanAsset,
   type AssetBasedScriptPlanRequest,
+  type AssetBasedSpeechSynthesisRequest,
 } from "./services.js";
 export {
   determineAssetBasedTitle,

@@ -7,7 +7,6 @@ import { setTimeout as delay } from "node:timers/promises";
 
 import {
   DefaultTaskCoordinator,
-  standardInputSchema,
   type JsonValue,
 } from "@onepix/application";
 import {
@@ -93,6 +92,9 @@ import {
   parseUtilityExecutionMode,
   readUtilityFixtureCapabilitySetting,
 } from "../utility-execution-mode.js";
+import { UtilityGenerationMediaStore } from "./asset-based/generation-media-store.js";
+import { createUtilityAssetBasedTaskServiceFactory } from "./asset-based/services.js";
+import { StandardArtifactManifestRegistry } from "./standard/media-service.js";
 
 interface ElectronParentPort {
   off(event: "message", listener: (event: ParentPortMessage) => void): void;
@@ -157,6 +159,7 @@ const providerSnapshotStore = new FsProviderSnapshotStore(tasksRoot, {
 });
 const artifactStore = new FsArtifactStore(tasksRoot, clock);
 const taskResourceStore = new TaskResourceStore(tasksRoot);
+const artifactManifest = new StandardArtifactManifestRegistry();
 const bundleLoader = new ImmutableTemplateBundleLoader(resourcesRoot);
 const templateCatalog = new ImmutableTemplateCatalog(resourcesRoot);
 const renderBridge = new UtilityRenderBridgeClient({
@@ -201,8 +204,13 @@ const taskResourceResolver = {
     return taskResourceStore.resolve(reference, signal);
   },
 };
+const generationMediaStore = new UtilityGenerationMediaStore({
+  artifactManifest,
+  artifactStore,
+  resourceStore: taskResourceResolver,
+});
 const workflowResourceResolver = createUtilityWorkflowResourceResolver(
-  taskResourceResolver,
+  generationMediaStore,
 );
 const workflowCatalog = await loadUtilityWorkflowCatalog({
   resourcesRoot,
@@ -250,7 +258,7 @@ const directMediaTransport = directMediaBoundary.createTransport({
 });
 const directMediaResources = createUtilityDirectMediaResourceResolver({
   grantIssuer: directMediaBoundary.grantIssuer,
-  store: createUtilityDirectMediaTaskResourceStoreAdapter(taskResourceStore),
+  store: createUtilityDirectMediaTaskResourceStoreAdapter(generationMediaStore),
 });
 const directMediaObservations = new UtilityDirectMediaTerminalObservationService({
   artifactStore,
@@ -403,6 +411,7 @@ const fixtureCapabilityAuditPath = join(
   "m4-fixture-capability-audit.jsonl",
 );
 const standard = createUtilityStandardServices({
+  artifactManifest,
   artifactStore,
   bundleLoader,
   clock,
@@ -429,10 +438,10 @@ const standard = createUtilityStandardServices({
   renderResources: renderResourceResolver,
   resourceBytes: {
     async resolve(reference, signal) {
-      const resolution = await taskResourceResolver.resolve(reference, signal);
+      const resolution = await generationMediaStore.resolve(reference, signal);
       return {
         bytes: resolution.bytes,
-        reference: resolution.reference,
+        reference,
       };
     },
   },
@@ -449,6 +458,14 @@ const standard = createUtilityStandardServices({
   templateCatalog,
   templateRenderer,
   utilityRoot: mediaRoot,
+});
+const assetBasedTaskServices = createUtilityAssetBasedTaskServiceFactory({
+  artifactManifest,
+  artifactStore,
+  generationMedia: generationMediaStore,
+  ids: standardIds,
+  media: standard.media,
+  standardTaskServices: standard.taskServices,
 });
 const registry = standard.registry;
 const execution = new UtilityPipelineExecutionAdapter({
@@ -474,15 +491,9 @@ const execution = new UtilityPipelineExecutionAdapter({
       },
     });
     return {
-      run: async (request) => {
-        const normalized = {
-          ...request,
-          input: standardInputSchema.parse(request.input),
-        };
-        return runner.run(
-          normalized as Parameters<PipelineRunner["run"]>[0],
-        );
-      },
+      run: async (request) => runner.run(
+        request as Parameters<PipelineRunner["run"]>[0],
+      ),
       resume: async (request) => runner.resume(
         request as Parameters<PipelineRunner["resume"]>[0],
       ),
@@ -491,6 +502,7 @@ const execution = new UtilityPipelineExecutionAdapter({
   providerTasks: fixtureCapabilities
     ? undefined
     : {
+        assetBasedTaskServices,
         bindings: {
           completeTask: (taskId) => workflowBindings.completeTask(taskId),
           async hasRecoverableTask(taskId, snapshot) {

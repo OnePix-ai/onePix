@@ -23,6 +23,8 @@ const visualArtifactRefSchema = artifactRefSchema.refine(
 const audioMediaRefSchema = z.union([audioArtifactRefSchema, resourceRefSchema]);
 const visualMediaRefSchema = z.union([visualArtifactRefSchema, resourceRefSchema]);
 const positiveMillisecondsSchema = z.number().int().positive();
+const mediaDimensionSchema = z.number().int().positive().max(4_096);
+const maxMediaPixels = 4_000_000;
 
 export const intendedArtifactSchema = z
   .object({
@@ -39,6 +41,10 @@ const videoIntendedArtifactSchema = intendedArtifactSchema.refine((output) => ou
 });
 const audioIntendedArtifactSchema = intendedArtifactSchema.refine((output) => output.kind === "audio", {
   message: "Output must be an audio artifact",
+  path: ["kind"],
+});
+const imageIntendedArtifactSchema = intendedArtifactSchema.refine((output) => output.kind === "image", {
+  message: "Output must be an image artifact",
   path: ["kind"],
 });
 
@@ -128,6 +134,8 @@ export function isCanonicalVideoProbe(
   expectation: {
     readonly audio_channels?: 1 | 2;
     readonly duration_ms?: number;
+    readonly height?: number;
+    readonly width?: number;
   } = {},
 ): boolean {
   if (
@@ -154,6 +162,9 @@ export function isCanonicalVideoProbe(
     video.r_frame_rate === "30/1" &&
     audio?.codec_name === canonicalVideo.audioCodec &&
     audio.sample_rate === canonicalVideo.audioRate &&
+    video !== undefined &&
+    (expectation.height === undefined || video.height === expectation.height) &&
+    (expectation.width === undefined || video.width === expectation.width) &&
     (
       expectation.audio_channels === undefined
         ? audio.channels === 1 || audio.channels === 2
@@ -167,7 +178,9 @@ export function deriveConcatPolicy(
 ): {
   readonly audio_channels: 1 | 2;
   readonly duration_ms: number;
+  readonly height: number;
   readonly operation: "copy_canonical_segment" | "normalize_and_concat";
+  readonly width: number;
 } {
   const duration_ms = segments.reduce(
     (total, segment) => total + Math.round(segment.probe.format.duration * 1_000),
@@ -182,7 +195,16 @@ export function deriveConcatPolicy(
     segments.length === 1 && isCanonicalVideoProbe(segments[0]!.probe)
       ? "copy_canonical_segment"
       : "normalize_and_concat";
-  return { audio_channels, duration_ms, operation };
+  const firstVideo = segments[0]?.probe.streams.find(
+    (stream) => stream.codec_type === "video",
+  );
+  return {
+    audio_channels,
+    duration_ms,
+    height: firstVideo?.height ?? 0,
+    operation,
+    width: firstVideo?.width ?? 0,
+  };
 }
 
 const probeJobSchema = z
@@ -193,19 +215,39 @@ const probeJobSchema = z
   })
   .strict();
 
+const extractFrameJobSchema = z.object({
+  kind: z.literal("extractFrame"),
+  operation: z.literal("extract_final_frame"),
+  output: imageIntendedArtifactSchema,
+  video: videoArtifactRefSchema,
+}).strict().superRefine((job, context) => {
+  if (job.video.task_id !== job.output.task_id) {
+    context.addIssue({
+      code: "custom",
+      message: "Frame extraction input must be owned by the output task",
+      path: ["video", "task_id"],
+    });
+  }
+});
+
 const segmentJobSchema = z
   .object({
     audio_channels: z.literal(1),
     duration_ms: positiveMillisecondsSchema,
+    height: mediaDimensionSchema,
     kind: z.literal("segment"),
     operation: z.literal("encode_segment"),
     output: videoIntendedArtifactSchema,
     speech: audioMediaRefSchema.optional(),
     video: canonicalVideoSchema,
     visual: visualMediaRefSchema.optional(),
+    width: mediaDimensionSchema,
   })
   .strict()
   .superRefine((job, context) => {
+    if (job.height * job.width > maxMediaPixels) {
+      context.addIssue({ code: "custom", message: "Segment canvas is too large" });
+    }
     for (const field of ["speech", "visual"] as const) {
       const ref = job[field];
       if (ref !== undefined && ref.task_id !== job.output.task_id) {
@@ -260,22 +302,37 @@ const concatJobSchema = z
   .object({
     audio_channels: z.union([z.literal(1), z.literal(2)]),
     duration_ms: positiveMillisecondsSchema,
+    height: mediaDimensionSchema,
     kind: z.literal("concat"),
     operation: z.enum(["copy_canonical_segment", "normalize_and_concat"]),
     output: videoIntendedArtifactSchema,
     segments: z.array(concatMemberSchema).min(1),
     verification: z.literal("reprobe_segments_and_match"),
     video: canonicalVideoSchema,
+    width: mediaDimensionSchema,
   })
   .strict()
   .superRefine((job, context) => {
     const expected = deriveConcatPolicy(job.segments);
-    for (const field of ["audio_channels", "duration_ms", "operation"] as const) {
+    for (const field of ["audio_channels", "duration_ms", "height", "operation", "width"] as const) {
       if (job[field] !== expected[field]) {
         context.addIssue({
           code: z.ZodIssueCode.custom,
           message: `Concat ${field} must agree with normalized probe evidence`,
           path: [field],
+        });
+      }
+    }
+    if (job.height * job.width > maxMediaPixels) {
+      context.addIssue({ code: "custom", message: "Concat canvas is too large" });
+    }
+    for (const [index, segment] of job.segments.entries()) {
+      const video = segment.probe.streams.find((stream) => stream.codec_type === "video");
+      if (video?.height !== job.height || video.width !== job.width) {
+        context.addIssue({
+          code: "custom",
+          message: "Concat segments must share one canvas",
+          path: ["segments", index, "probe"],
         });
       }
     }
@@ -370,6 +427,7 @@ const downloadJobSchema = z
 
 export const mediaJobSchema = z.discriminatedUnion("kind", [
   probeJobSchema,
+  extractFrameJobSchema,
   segmentJobSchema,
   concatAudioJobSchema,
   concatJobSchema,

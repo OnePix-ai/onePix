@@ -13,9 +13,11 @@ type MediaReference = z.input<typeof artifactRefSchema> | z.input<typeof resourc
 
 export interface SegmentPlanInput {
   readonly duration: number;
+  readonly height?: number;
   readonly output: IntendedArtifact;
   readonly speech?: MediaReference;
   readonly visual?: MediaReference;
+  readonly width?: number;
 }
 
 function deepFreeze<T>(value: T): T {
@@ -34,12 +36,14 @@ export function planSegment(input: SegmentPlanInput): Extract<MediaJob, { readon
     mediaJobSchema.parse({
       audio_channels: 1,
       duration_ms,
+      height: input.height ?? 360,
       kind: "segment",
       operation: "encode_segment",
       output: input.output,
       ...(input.speech === undefined ? {} : { speech: input.speech }),
       video: canonicalVideo,
       ...(input.visual === undefined ? {} : { visual: input.visual }),
+      width: input.width ?? 640,
     }),
   ) as Extract<MediaJob, { readonly kind: "segment" }>;
 }

@@ -49,9 +49,11 @@ export {
   planAudioConcat,
   planBgm,
   planConcat,
+  planExtractFrame,
   planSegment,
   type BgmPlanInput,
   type AudioConcatPlanInput,
   type ConcatPlanInput,
+  type ExtractFramePlanInput,
   type SegmentPlanInput,
 } from "./planning/index.js";

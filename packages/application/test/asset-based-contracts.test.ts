@@ -101,7 +101,7 @@ describe("AssetBased application contracts", () => {
       template,
       template_params: { accent: "#ff6644", title_visible: false },
       title: "Collection",
-      video_fps: 120,
+      video_fps: 30,
     }, { defaultAnalysis: analysis, defaultTemplate: template });
 
     expect(assetBasedInputSchema.parse(input)).toEqual(input);
@@ -109,6 +109,14 @@ describe("AssetBased application contracts", () => {
       mode: "provider",
       parameters: { duration: 5 },
     });
+  });
+
+  it("rejects non-canonical output frame rates before provider work", () => {
+    expect(() => assetBasedDraftInputSchema.parse({
+      assets: [asset(1)],
+      schema_version: 1,
+      video_fps: 60,
+    })).toThrow();
   });
 
   it("rejects empty or oversized lists, ambiguous names, duplicate resources, and raw paths", () => {

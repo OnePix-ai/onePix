@@ -33,6 +33,7 @@ import {
   planAudioConcat,
   planBgm,
   planConcat,
+  planExtractFrame,
   planSegment,
   type IntendedArtifact,
   type NormalizedProbe,
@@ -92,7 +93,7 @@ function resource(id: string, bytes: Uint8Array): ResourceRef {
 
 function output(
   id = "art_01k00000000000000000000001",
-  kind: "audio" | "video" = "video",
+  kind: "audio" | "image" | "video" = "video",
 ): IntendedArtifact {
   return { id, kind, schema_version: 1, task_id: taskId };
 }
@@ -808,6 +809,40 @@ describe("FfmpegMediaExecutor", () => {
   );
 
   it.runIf(realRuntime !== undefined)(
+    "extracts and verifies the final video frame as a PNG artifact",
+    async () => {
+      const bytes = await readFile(join(fixtureRoot, "input.mp4"));
+      const input = artifact("art_01k00000000000000000000024", "video", bytes);
+      const ports = memoryPorts([[input, bytes]]);
+      const executor = new FfmpegMediaExecutor({
+        artifactStore: ports.artifacts,
+        inputBytes: ports.inputs,
+        runtime: requiredRuntime(),
+        utilityRoot: await utilityRoot(),
+      });
+      const result = await executor.execute(planExtractFrame({
+        output: output("art_01k00000000000000000000025", "image"),
+        video: input,
+      }), {
+        correlationId,
+        signal: new AbortController().signal,
+        taskId,
+      });
+
+      expect(result.kind).toBe("image-artifact");
+      if (result.kind !== "image-artifact") throw new Error("Expected image artifact");
+      expect(ports.records.at(-1)).toMatchObject({
+        kind: "image",
+        path: "media/art_01k00000000000000000000025.png",
+      });
+      const png = PNG.sync.read(Buffer.from(ports.published.get(result.artifact.digest)!));
+      expect(png.width).toBeGreaterThan(0);
+      expect(png.height).toBeGreaterThan(0);
+    },
+    120_000,
+  );
+
+  it.runIf(realRuntime !== undefined)(
     "runs probe, canonical byte-copy, verified concat, and candidate replacement",
     async () => {
     const runtime = requiredRuntime();
@@ -1149,9 +1184,14 @@ describe("FfmpegMediaExecutor", () => {
     const runtime = requiredRuntime();
     const bgmBytes = await readFile(join(fixtureRoot, "bgm.wav"));
     const imageBytes = pngBytes();
+    const webpBytes = await readFile(join(
+      repositoryRoot,
+      "resources/templates/blobs/sha256/58/58fcb33390272b55bff59ae7b8dc09cf13127eebf60f504fe3c11045450b81af",
+    ));
     const image = resource("res_01k00000000000000000000013", imageBytes);
+    const webp = artifact("art_01k00000000000000000000041", "image", webpBytes);
     const speech = artifact("art_01k00000000000000000000014", "audio", bgmBytes);
-    const ports = memoryPorts([[image, imageBytes], [speech, bgmBytes]]);
+    const ports = memoryPorts([[image, imageBytes], [webp, webpBytes], [speech, bgmBytes]]);
     const executor = new FfmpegMediaExecutor({
       artifactStore: ports.artifacts,
       inputBytes: ports.inputs,
@@ -1172,6 +1212,15 @@ describe("FfmpegMediaExecutor", () => {
     }), context);
     if (pngSpeech.kind !== "artifact") throw new Error("Expected artifact");
     expectCanonical(await rawProbe(ports.published.get(pngSpeech.artifact.digest)!), 1, 0.4);
+
+    const webpSpeech = await executor.execute(planSegment({
+      duration: 0.4,
+      output: output("art_01k00000000000000000000042"),
+      speech,
+      visual: webp,
+    }), context);
+    if (webpSpeech.kind !== "artifact") throw new Error("Expected artifact");
+    expectCanonical(await rawProbe(ports.published.get(webpSpeech.artifact.digest)!), 1, 0.4);
 
     const speechOnly = await executor.execute(planSegment({
       duration: 0.4,

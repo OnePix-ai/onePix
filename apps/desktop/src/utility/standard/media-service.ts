@@ -23,6 +23,7 @@ import {
 import type {
   StandardMeasuredPublishedArtifact,
   StandardMediaPort,
+  StandardPublishedArtifact,
 } from "@onepix/pipelines";
 
 type MediaReference = ArtifactRef | ResourceRef;
@@ -121,6 +122,37 @@ export class StandardMediaService implements StandardMediaPort {
     signal: AbortSignal,
   ): Promise<StandardMeasuredPublishedArtifact> {
     return this.#artifact(job, signal);
+  }
+
+  async extractFrame(
+    job: Extract<MediaJob, { readonly kind: "extractFrame" }>,
+    signal: AbortSignal,
+  ): Promise<StandardPublishedArtifact> {
+    const result = await this.#execute(job, job.output.task_id, signal);
+    if (result.kind !== "image-artifact") {
+      throw new TypeError("FFmpeg image artifact result is invalid");
+    }
+    const records = (await awaitAbortable(
+      this.#dependencies.artifactStore.list(result.artifact.task_id),
+      signal,
+    )).map((record) => artifactRecordSchema.parse(record));
+    const expectedPath = `media/${result.artifact.id}.png`;
+    const matches = records.filter((record) =>
+      record.task_id === result.artifact.task_id &&
+      record.kind === "image" &&
+      record.path === expectedPath &&
+      record.sha256 === result.artifact.digest
+    );
+    if (matches.length !== 1) {
+      throw new TypeError("FFmpeg image artifact publication is invalid");
+    }
+    const record = matches[0]!;
+    this.#dependencies.artifactManifest.bind(result.artifact, record);
+    return Object.freeze({
+      artifact: result.artifact,
+      path: record.path,
+      size: record.size,
+    });
   }
 
   async probe(

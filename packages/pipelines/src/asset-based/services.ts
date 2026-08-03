@@ -35,7 +35,14 @@ export interface AssetBasedScriptPlanRequest {
   readonly assets: readonly AssetBasedScriptPlanAsset[];
   readonly intent: string;
   readonly target_duration_seconds: number;
+  readonly task_id: TaskId;
   readonly title: string;
+}
+
+export interface AssetBasedSpeechSynthesisRequest
+  extends SpeechSynthesisRequest {
+  readonly selection: CapabilitySelection | null;
+  readonly workflow_key: string;
 }
 
 export interface AssetBasedContentPort {
@@ -138,8 +145,9 @@ export interface AssetBasedTailFrameRequest {
 
 export interface AssetBasedAssetPort {
   synthesizeSpeech(
-    request: SpeechSynthesisRequest,
+    request: AssetBasedSpeechSynthesisRequest,
     signal: AbortSignal,
+    runtime?: PipelineStepRuntime,
   ): Promise<AssetBasedMeasuredPublishedArtifact>;
   materializeVisual(
     request: AssetBasedMaterializeVisualRequest,

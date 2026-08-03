@@ -1369,6 +1369,73 @@ describe("UtilityPipelineExecutionAdapter", () => {
     ]);
   });
 
+  it("routes asset-based tasks through their snapshot-bound service factory", async () => {
+    const lifecycle: string[] = [];
+    const snapshot = providerTaskSnapshot(18);
+    const lease = providerTaskLease(snapshot, lifecycle);
+    const adapter = new UtilityPipelineExecutionAdapter({
+      clock: { now: () => new Date("2026-07-11T12:34:56.000Z") },
+      createRunner: () => ({
+        run: async (request) => {
+          lifecycle.push(`run:${String((request.definition as { id: string }).id)}`);
+          return { output: { artifact: "asset-based" } };
+        },
+        resume: async () => ({ output: null }),
+      }),
+      providerTasks: {
+        assetBasedTaskServices: {
+          create(candidate) {
+            lifecycle.push(`asset-factory:${candidate.snapshot_id}`);
+            return {
+              definition: { id: "provider-asset-based" },
+              lease: candidate,
+              services: { assets: "provider-bound" },
+              snapshot: candidate.snapshot,
+            } as never;
+          },
+        },
+        bindings: new WorkflowTaskBindingStore(),
+        providers: {
+          restore: async () => { throw new TypeError("Unexpected restore"); },
+          retainCurrent: () => {
+            lifecycle.push("retain");
+            return lease;
+          },
+        },
+        snapshots: {
+          loadForTask: async () => undefined,
+          removeForTask: async () => { lifecycle.push("remove"); },
+          saveForTask: async () => { lifecycle.push("save"); },
+        },
+        standardTaskServices: {
+          create() {
+            throw new TypeError("Standard factory must not receive AssetBased tasks");
+          },
+        },
+      },
+      registry: { get: () => undefined },
+      services: {},
+      taskRuns: { loadRun: async () => undefined },
+    });
+
+    await expect(adapter.start(
+      "task_provider_asset_based",
+      PIPELINE_REQUEST,
+      { onEvent: async () => undefined },
+    )).resolves.toEqual({
+      output: { artifact: "asset-based" },
+      status: "completed",
+    });
+    expect(lifecycle).toEqual([
+      "retain",
+      "save",
+      `asset-factory:${snapshot.snapshot_id}`,
+      "run:provider-asset-based",
+      "release",
+      "remove",
+    ]);
+  });
+
   it("preserves the provider snapshot while a direct-media recovery remains durable", async () => {
     const lifecycle: string[] = [];
     const snapshot = providerTaskSnapshot(16);
