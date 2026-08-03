@@ -77,6 +77,13 @@ export {
   type DigitalHumanInputV1,
   type DigitalHumanProductInputV1,
 } from "./digital-human/index.js";
+export {
+  createImageToVideoInput,
+  imageToVideoDraftInputSchema,
+  imageToVideoInputSchema,
+  type ImageToVideoDraftInputV1,
+  type ImageToVideoInputV1,
+} from "./image-to-video/index.js";
 export type {
   MediaProcessOptions,
   MediaUseCaseBudget,
