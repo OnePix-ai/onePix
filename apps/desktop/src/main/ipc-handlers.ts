@@ -30,7 +30,11 @@ import {
   type PreviewRef,
   type ResourceRef,
 } from "@onepix/domain";
-import { assetBasedOutputSchema, standardOutputSchema } from "@onepix/pipelines";
+import {
+  assetBasedOutputSchema,
+  digitalHumanOutputSchema,
+  standardOutputSchema,
+} from "@onepix/pipelines";
 import type {
   CredentialRef,
   ProviderConfigSnapshot,
@@ -1354,29 +1358,20 @@ class HandlerRegistration implements Registration {
       | { readonly access: ActivePlaybackAccess; readonly playback: PlaybackRef }
       | undefined;
     try {
-      const output = standardOutputSchema.or(assetBasedOutputSchema).parse(activity.output);
-      if (output.task_id !== taskId) {
+      const publication = playableFinalPublication(activity.output);
+      if (publication.taskId !== taskId) {
         throw new Error("Task mismatch");
       }
-      const finalItems = output.inventory.filter((item) =>
-        item.operation === "final" &&
-        item.path === output.storyboard.final_video_path &&
-        sameArtifact(item.artifact, output.final_video) &&
-        item.size_bytes === output.size_bytes
-      );
-      if (finalItems.length !== 1) {
-        throw new Error("Final artifact mismatch");
-      }
       authorized = await this.#dependencies.playbackAccess.authorize(
-        output.final_video,
-        finalItems[0]!.path,
-        output.size_bytes,
+        publication.artifact,
+        publication.path,
+        publication.size,
         taskId,
       );
       const playback = playbackRefSchema.parse(authorized.playback);
       if (
         playback.task_id !== taskId ||
-        playback.digest !== output.final_video.digest
+        playback.digest !== publication.artifact.digest
       ) {
         throw new Error("Playback mismatch");
       }
@@ -1789,6 +1784,41 @@ function terminalKind(
     case "running":
       return undefined;
   }
+}
+
+function playableFinalPublication(
+  value: unknown,
+): {
+  readonly artifact: ArtifactRef;
+  readonly path: string;
+  readonly size: number;
+  readonly taskId: string;
+} {
+  const digitalHuman = digitalHumanOutputSchema.safeParse(value);
+  if (digitalHuman.success) {
+    return {
+      artifact: digitalHuman.data.final_video.artifact,
+      path: digitalHuman.data.final_video.path,
+      size: digitalHuman.data.final_video.size,
+      taskId: digitalHuman.data.task_id,
+    };
+  }
+  const output = standardOutputSchema.or(assetBasedOutputSchema).parse(value);
+  const finalItems = output.inventory.filter((item) =>
+    item.operation === "final" &&
+    item.path === output.storyboard.final_video_path &&
+    sameArtifact(item.artifact, output.final_video) &&
+    item.size_bytes === output.size_bytes
+  );
+  if (finalItems.length !== 1) {
+    throw new Error("Final artifact mismatch");
+  }
+  return {
+    artifact: output.final_video,
+    path: finalItems[0]!.path,
+    size: output.size_bytes,
+    taskId: output.task_id,
+  };
 }
 
 function sameArtifact(left: ArtifactRef, right: ArtifactRef): boolean {

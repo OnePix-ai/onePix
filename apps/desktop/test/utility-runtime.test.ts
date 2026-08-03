@@ -50,6 +50,12 @@ const STANDARD_REQUEST: PipelineRequestV1 = {
   pipeline_version: "1.0.0",
   schema_version: 1,
 };
+const DIGITAL_HUMAN_REQUEST: PipelineRequestV1 = {
+  input: { mode: "custom", schema_version: 1 },
+  pipeline_id: "digital-human",
+  pipeline_version: "1.0.0",
+  schema_version: 1,
+};
 
 async function settleBackground(): Promise<void> {
   await new Promise<void>((resolve) => setImmediate(resolve));
@@ -1215,6 +1221,52 @@ describe("UtilityPipelineExecutionAdapter", () => {
     expect(resumeCalls).toEqual([expect.objectContaining({ definition, services })]);
   });
 
+  it("reuses one exact local Digital Human definition and services after interruption", async () => {
+    const definition = Object.freeze({ id: "digital-human", version: "1.0.0" });
+    const services = Object.freeze({ assets: "digital-human-fixture" });
+    const calls: Array<{ definition: unknown; services: object }> = [];
+    const run = {
+      ...failedRun,
+      pipeline_id: "digital-human",
+      pipeline_version: "1.0.0",
+    } as TaskRunV1;
+    const adapter = new UtilityPipelineExecutionAdapter({
+      clock: { now: () => new Date("2026-07-11T12:34:56.000Z") },
+      createRunner: () => ({
+        run: async (request) => {
+          calls.push(request);
+          return { output: null };
+        },
+        resume: async (request) => {
+          calls.push(request);
+          return { output: null };
+        },
+      }),
+      localTasks: {
+        create(id, version) {
+          return id === "digital-human" && version === "1.0.0"
+            ? { definition, services }
+            : undefined;
+        },
+      },
+      registry: { get: () => undefined },
+      services: Object.freeze({}),
+      taskRuns: { loadRun: async () => run },
+    });
+    const observer = { onEvent: async () => undefined };
+
+    await expect(adapter.start("task_start", DIGITAL_HUMAN_REQUEST, observer))
+      .resolves.toMatchObject({ status: "completed" });
+    await expect(adapter.resume("task_resume", observer))
+      .resolves.toMatchObject({ status: "completed" });
+    expect(calls).toEqual([
+      expect.objectContaining({ definition, services }),
+      expect.objectContaining({ definition, services }),
+    ]);
+    expect(calls[0]?.definition).toBe(calls[1]?.definition);
+    expect(calls[0]?.services).toBe(calls[1]?.services);
+  });
+
   it("returns and emits a sanitized PIPELINE_NOT_FOUND failure", async () => {
     const harness = createExecutionHarness(false);
     await expect(harness.adapter.start("task_missing", PIPELINE_REQUEST, harness.observer)).resolves.toMatchObject({
@@ -1476,6 +1528,81 @@ describe("UtilityPipelineExecutionAdapter", () => {
       "save",
       `asset-factory:${snapshot.snapshot_id}`,
       "run:provider-asset-based",
+      "release",
+      "remove",
+    ]);
+  });
+
+  it("routes only digital-human@1.0.0 through its snapshot-bound service factory", async () => {
+    const lifecycle: string[] = [];
+    const snapshot = providerTaskSnapshot(19);
+    const lease = providerTaskLease(snapshot, lifecycle);
+    const adapter = new UtilityPipelineExecutionAdapter({
+      clock: { now: () => new Date("2026-07-11T12:34:56.000Z") },
+      createRunner: () => ({
+        run: async (request) => {
+          lifecycle.push(`run:${String((request.definition as { id: string }).id)}`);
+          return { output: { artifact: "digital-human" } };
+        },
+        resume: async () => ({ output: null }),
+      }),
+      providerTasks: {
+        bindings: new WorkflowTaskBindingStore(),
+        digitalHumanTaskServices: {
+          create(candidate) {
+            lifecycle.push(`digital-human-factory:${candidate.snapshot_id}`);
+            return {
+              definition: { id: "provider-digital-human" },
+              lease: candidate,
+              services: { assets: "provider-bound" },
+              snapshot: candidate.snapshot,
+            } as never;
+          },
+        },
+        providers: {
+          restore: async () => { throw new TypeError("Unexpected restore"); },
+          retainCurrent: () => {
+            lifecycle.push("retain");
+            return lease;
+          },
+        },
+        snapshots: {
+          loadForTask: async () => undefined,
+          removeForTask: async () => { lifecycle.push("remove"); },
+          saveForTask: async () => { lifecycle.push("save"); },
+        },
+        standardTaskServices: {
+          create() {
+            throw new TypeError("Standard factory must not receive Digital Human tasks");
+          },
+        },
+      },
+      registry: { get: () => undefined },
+      services: {},
+      taskRuns: { loadRun: async () => undefined },
+    });
+
+    await expect(adapter.start(
+      "task_provider_digital_human",
+      DIGITAL_HUMAN_REQUEST,
+      { onEvent: async () => undefined },
+    )).resolves.toEqual({
+      output: { artifact: "digital-human" },
+      status: "completed",
+    });
+    await expect(adapter.start(
+      "task_provider_digital_human_wrong_version",
+      { ...DIGITAL_HUMAN_REQUEST, pipeline_version: "1.0.1" },
+      { onEvent: async () => undefined },
+    )).resolves.toMatchObject({
+      error: { code: "PIPELINE_NOT_FOUND" },
+      status: "failed",
+    });
+    expect(lifecycle).toEqual([
+      "retain",
+      "save",
+      `digital-human-factory:${snapshot.snapshot_id}`,
+      "run:provider-digital-human",
       "release",
       "remove",
     ]);

@@ -14,7 +14,11 @@ import {
   type UtilityEvent,
 } from "@onepix/contracts";
 import type { PipelineRequestV1 } from "@onepix/domain";
-import { createAssetBasedDefinition, PipelineRunner } from "@onepix/pipelines";
+import {
+  createAssetBasedDefinition,
+  createDigitalHumanDefinition,
+  PipelineRunner,
+} from "@onepix/pipelines";
 import {
   FsArtifactStore,
   FsCheckpointStore,
@@ -97,6 +101,10 @@ import {
   createUtilityAssetBasedTaskServiceFactory,
   createUtilityFixtureAssetBasedServices,
 } from "./asset-based/services.js";
+import { createUtilityDigitalHumanTaskServiceFactory } from
+  "./digital-human/services.js";
+import { createUtilityFixtureDigitalHumanServices } from
+  "./digital-human/fixture-services.js";
 import { StandardArtifactManifestRegistry } from "./standard/media-service.js";
 
 interface ElectronParentPort {
@@ -471,6 +479,14 @@ const assetBasedTaskServices = createUtilityAssetBasedTaskServiceFactory({
   media: standard.media,
   standardTaskServices: standard.taskServices,
 });
+const digitalHumanTaskServices = createUtilityDigitalHumanTaskServiceFactory({
+  artifactManifest,
+  artifactStore,
+  generationMedia: generationMediaStore,
+  ids: standardIds,
+  media: standard.media,
+  standardTaskServices: standard.taskServices,
+});
 const fixtureAssetBasedTask = fixtureCapabilities
   ? Object.freeze({
       definition: createAssetBasedDefinition(),
@@ -483,6 +499,20 @@ const fixtureAssetBasedTask = fixtureCapabilities
         media: standard.media,
         standard: standard.services,
         standardTaskServices: standard.taskServices,
+      }),
+    })
+  : undefined;
+const fixtureDigitalHumanTask = fixtureCapabilities
+  ? Object.freeze({
+      definition: createDigitalHumanDefinition(),
+      services: createUtilityFixtureDigitalHumanServices({
+        artifactManifest,
+        artifactStore,
+        fixtureCapabilityAudit,
+        generationMedia: generationMediaStore,
+        ids: standardIds,
+        media: standard.media,
+        standard: standard.services,
       }),
     })
   : undefined;
@@ -518,19 +548,21 @@ const execution = new UtilityPipelineExecutionAdapter({
       ),
     };
   },
-  localTasks: fixtureAssetBasedTask === undefined
+  localTasks: fixtureAssetBasedTask === undefined || fixtureDigitalHumanTask === undefined
     ? undefined
     : {
         create(id, version) {
-          return id === "asset-based" && version === "1.0.0"
-            ? fixtureAssetBasedTask
-            : undefined;
+          if (version !== "1.0.0") return undefined;
+          if (id === "asset-based") return fixtureAssetBasedTask;
+          if (id === "digital-human") return fixtureDigitalHumanTask;
+          return undefined;
         },
       },
   providerTasks: fixtureCapabilities
     ? undefined
     : {
         assetBasedTaskServices,
+        digitalHumanTaskServices,
         bindings: {
           completeTask: (taskId) => workflowBindings.completeTask(taskId),
           async hasRecoverableTask(taskId, snapshot) {

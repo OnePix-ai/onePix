@@ -40,6 +40,9 @@ import type {
 import type {
   UtilityAssetBasedTaskServiceFactory,
 } from "./asset-based/services.js";
+import type {
+  UtilityDigitalHumanTaskServiceFactory,
+} from "./digital-human/services.js";
 import type { CredentialBridgeMessagePort } from "../shared/provider-credential-bridge.js";
 
 export interface UtilityClock {
@@ -148,6 +151,7 @@ export interface UtilityProviderTaskExecutionDependencies {
     ): Promise<void>;
   };
   readonly assetBasedTaskServices?: UtilityAssetBasedTaskServiceFactory | undefined;
+  readonly digitalHumanTaskServices?: UtilityDigitalHumanTaskServiceFactory | undefined;
   readonly standardTaskServices: UtilityStandardTaskServiceFactory;
 }
 
@@ -444,10 +448,17 @@ function providerTaskFactory(
   providerTasks: UtilityProviderTaskExecutionDependencies,
   id: string,
   version: ContractVersion,
-): UtilityStandardTaskServiceFactory | UtilityAssetBasedTaskServiceFactory | undefined {
+):
+  | UtilityStandardTaskServiceFactory
+  | UtilityAssetBasedTaskServiceFactory
+  | UtilityDigitalHumanTaskServiceFactory
+  | undefined {
   if (isStandardPipeline(id, version)) return providerTasks.standardTaskServices;
   if (id === "asset-based" && version === "1.0.0") {
     return providerTasks.assetBasedTaskServices;
+  }
+  if (id === "digital-human" && version === "1.0.0") {
+    return providerTasks.digitalHumanTaskServices;
   }
   return undefined;
 }

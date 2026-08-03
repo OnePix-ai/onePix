@@ -3,7 +3,11 @@ import { appendFileSync } from "node:fs";
 import { mkdir } from "node:fs/promises";
 import { join, normalize } from "node:path";
 
-import { assetBasedInputSchema, standardInputSchema } from "@onepix/application";
+import {
+  assetBasedInputSchema,
+  digitalHumanInputSchema,
+  standardInputSchema,
+} from "@onepix/application";
 import { createProviderConfigSnapshot } from "@onepix/provider-adapters";
 import {
   productIdentity,
@@ -555,7 +559,9 @@ async function bootstrap(): Promise<void> {
             if (command.type === "task.start") {
               const input = command.input.pipeline_id === "asset-based"
                 ? assetBasedInputSchema.parse(command.input.input)
-                : standardInputSchema.parse(command.input.input);
+                : command.input.pipeline_id === "digital-human"
+                  ? digitalHumanInputSchema.parse(command.input.input)
+                  : standardInputSchema.parse(command.input.input);
               e2eNavigationState.taskStarts.push({
                 mode: "mode" in input ? input.mode : "asset-based",
                 pipelineId: command.input.pipeline_id,
@@ -563,7 +569,9 @@ async function bootstrap(): Promise<void> {
                 providerSnapshotId: providerSettings.current().snapshot_id,
                 speechMode: input.speech.mode,
                 taskId: command.task_id,
-                visualProvider: "visual" in input
+                visualProvider: "video" in input
+                  ? input.video.selection.provider_id
+                  : "visual" in input
                   ? "provider_id" in input.visual
                     ? input.visual.provider_id
                     : null

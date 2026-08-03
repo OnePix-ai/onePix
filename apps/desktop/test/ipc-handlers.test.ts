@@ -589,6 +589,59 @@ const ASSET_BASED_OUTPUT = {
   ...STANDARD_OUTPUT,
   pipeline: { id: "asset-based", version: "1.0.0" },
 };
+const DIGITAL_HUMAN_FINAL_VIDEO = {
+  ...FINAL_VIDEO,
+  id: `art_${"0".repeat(24)}vi`,
+};
+const DIGITAL_HUMAN_OUTPUT = {
+  final_video: {
+    artifact: DIGITAL_HUMAN_FINAL_VIDEO,
+    path: "video/final.mp4",
+    probe: {
+      format: { duration: 1.25, format_name: "mov,mp4,m4a,3gp,3g2,mj2" },
+      streams: [{
+        codec_name: "h264",
+        codec_type: "video" as const,
+        height: 1_920,
+        width: 1_080,
+      }],
+    },
+    size: 24,
+  },
+  mode: "custom" as const,
+  narration: {
+    artifact: {
+      ...FINAL_VIDEO,
+      id: `art_${"0".repeat(24)}na`,
+      kind: "audio" as const,
+    },
+    path: "audio/narration.wav",
+    probe: {
+      format: { duration: 1.25, format_name: "wav" },
+      streams: [{
+        channels: 1,
+        codec_name: "pcm_s16le",
+        codec_type: "audio" as const,
+        sample_rate: 48_000,
+      }],
+    },
+    size: 12,
+  },
+  pipeline: { id: "digital-human" as const, version: "1.0.0" as const },
+  presenter: {
+    artifact: {
+      ...FINAL_VIDEO,
+      id: `art_${"0".repeat(24)}pr`,
+      kind: "image" as const,
+    },
+    path: "images/presenter.png",
+    size: 8,
+  },
+  resolved_script: "Introduce OnePix.",
+  schema_version: 1 as const,
+  task_id: "task_1",
+  warnings: [],
+};
 const PLAYBACK_REF = playbackRefSchema.parse({
   digest: FINAL_VIDEO.digest,
   expires_at: "2026-07-12T00:30:00.000Z",
@@ -864,7 +917,7 @@ function previewCompleted(
   };
 }
 
-function standardCompleted(output = STANDARD_OUTPUT): unknown {
+function standardCompleted(output: unknown = STANDARD_OUTPUT): unknown {
   return {
     ...validTaskEvent,
     event: {
@@ -2618,6 +2671,43 @@ describe("registerIpcHandlers", () => {
         },
       },
     });
+  });
+
+  it("authorizes only the exact Digital Human final video publication", async () => {
+    const harness = createHarness({ ready: true });
+    registerIpcHandlers(harness.dependencies);
+    await handlerFor(harness, ipcChannels.taskSubscribe)(harness.event, {
+      task_id: "task_1",
+    });
+
+    harness.utility.emit(standardCompleted(DIGITAL_HUMAN_OUTPUT));
+    await settleIpc();
+
+    expect(harness.effects.playbackAccess).toEqual([
+      [DIGITAL_HUMAN_FINAL_VIDEO, "video/final.mp4", 24, "task_1"],
+    ]);
+    expect(harness.sender.sent.at(-1)).toMatchObject({
+      value: {
+        event: {
+          event_type: "completed",
+          output: DIGITAL_HUMAN_OUTPUT,
+          playback: expect.objectContaining({
+            digest: DIGITAL_HUMAN_FINAL_VIDEO.digest,
+            task_id: "task_1",
+          }),
+        },
+      },
+    });
+
+    harness.utility.emit(standardCompleted({
+      ...DIGITAL_HUMAN_OUTPUT,
+      final_video: {
+        ...DIGITAL_HUMAN_OUTPUT.final_video,
+        path: "video/other.mp4",
+      },
+    }));
+    await settleIpc();
+    expect(harness.effects.playbackAccess).toHaveLength(1);
   });
 
   it("keeps successful completed output when playback authorization fails", async () => {
