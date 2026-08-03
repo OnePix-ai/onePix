@@ -155,7 +155,7 @@ git commit -m "test: define strict m5e local evidence"
 - Produces: `M5E_MEDIA_PHASES`, `M5E_MEDIA_TERMINAL_STATUSES`, `parseM5EMediaSubject()`, `createM5EMediaSubject()`, and `parseM5ETrustedWrapper()`.
 - Preserves: one Provider-neutral envelope with fixed M5 DashScope identity in the RC subject.
 
-- [ ] **Step 1: Write RED tests for phase and terminal semantics**
+- [x] **Step 1: Write RED tests for phase and terminal semantics**
 
 ```ts
 expect(M5E_MEDIA_PHASES).toEqual([
@@ -172,13 +172,13 @@ expect(() => parseM5EMediaSubject({ ...passed, provider_id: "kling" })).toThrow(
 
 Require `authentication` and `submission` both `PASSED` only after the accepted authenticated request. Budget-blocked and missing-credential subjects have `preflight: PASSED`, later work `NOT_RUN`, zero paid operations, and zero external requests.
 
-- [ ] **Step 2: Run and confirm missing-module failure**
+- [x] **Step 2: Run and confirm missing-module failure**
 
 ```bash
 pnpm vitest run tests/contract/m5e-media-evidence.test.ts
 ```
 
-- [ ] **Step 3: Implement bounded safe subject parsing**
+- [x] **Step 3: Implement bounded safe subject parsing**
 
 The successful output object is exactly:
 
@@ -197,11 +197,11 @@ The successful output object is exactly:
 
 Allow bounded positive runtime values, but no free-form diagnostics. Require `paid_operations === 1` only after accepted submission and `external_connections > 0` only for an attempted live lane.
 
-- [ ] **Step 4: Implement exact GitHub wrapper parsing**
+- [x] **Step 4: Implement exact GitHub wrapper parsing**
 
 Wrapper lanes are exactly `local-gate` and `media-rc`; bind repository, workflow ref/SHA, run id/attempt, job, candidate, subject relative path/digest, producer result, and trusted scope. Reject a workflow other than `.github/workflows/desktop-build.yml` or a workflow SHA different from candidate.
 
-- [ ] **Step 5: Verify and commit**
+- [x] **Step 5: Verify and commit**
 
 ```bash
 pnpm vitest run tests/contract/m5e-media-evidence.test.ts
