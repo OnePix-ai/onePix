@@ -489,7 +489,7 @@ git commit -m "test: consolidate m5 async repeats"
 - Produces: `runM5EMediaRc(input, dependencies)` and a complete safe subject for every terminal outcome.
 - Consumes: an injected `executeDashScope()` operation that emits typed phase events but never returns URLs, prompts, or Provider identifiers.
 
-- [ ] **Step 1: Write budget, secret, success, and failure RED tests**
+- [x] **Step 1: Write budget, secret, success, and failure RED tests**
 
 ```ts
 await expect(runM5EMediaRc({ budgetApproved: false, apiKey: undefined }, deps))
@@ -502,21 +502,21 @@ await expect(runM5EMediaRc({ budgetApproved: true, apiKey: "secret" }, successDe
 
 Also assert authentication 401/403, submit rejection, poll timeout, unsafe URL, download failure, decode failure, and cleanup failure produce only safe phase status.
 
-- [ ] **Step 2: Confirm RED**
+- [x] **Step 2: Confirm RED**
 
 ```bash
 pnpm vitest run tests/contract/m5e-media-rc.test.ts
 ```
 
-- [ ] **Step 3: Implement a monotonic phase recorder**
+- [x] **Step 3: Implement a monotonic phase recorder**
 
 The recorder accepts only the seven ordered phases, bounded elapsed integer milliseconds, and exact transitions. Cleanup runs in `finally`; earlier unvisited phases become `NOT_RUN`. Authentication is PASS only when the accepted submit response proves the Bearer request was not rejected.
 
-- [ ] **Step 4: Ensure secret and prompt never enter output**
+- [x] **Step 4: Ensure secret and prompt never enter output**
 
 Encode the API key only inside the credential-lease consumer, zero the byte buffer in `finally`, and test `JSON.stringify(subject)` against the secret, constant prompt, URL markers, authorization names, and failure objects.
 
-- [ ] **Step 5: Verify and commit**
+- [x] **Step 5: Verify and commit**
 
 ```bash
 pnpm vitest run tests/contract/m5e-media-rc.test.ts tests/contract/m5e-media-evidence.test.ts

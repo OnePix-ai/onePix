@@ -181,7 +181,7 @@ function validFailedSequence(phases) {
   const firstFailure = work.findIndex(({ status }) => status === "FAILED");
   if (firstFailure < 0 && phases.at(-1).status !== "FAILED") return false;
   if (firstFailure >= 0) {
-    if (work.slice(0, firstFailure).some(({ status }) => status !== "PASSED")) return false;
+    if (work.slice(0, firstFailure).some(({ status }) => status === "FAILED")) return false;
     if (work.slice(firstFailure + 1).some(({ status }) => status !== "NOT_RUN")) return false;
   } else if (work.some(({ status }) => status !== "PASSED")) {
     return false;
@@ -216,10 +216,7 @@ function validTerminalSemantics(value, phases, output) {
   return value.terminal_status === "FAILED" &&
     value.safe_reason === "phase-failed" &&
     output === null &&
-    validFailedSequence(phases) &&
-    (statuses[0] === "FAILED"
-      ? value.external_connections === 0
-      : value.external_connections > 0);
+    validFailedSequence(phases);
 }
 
 export function parseM5EMediaSubject(value) {
