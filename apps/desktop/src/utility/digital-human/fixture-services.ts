@@ -17,6 +17,7 @@ import type {
   StandardArtifactManifestRegistry,
   StandardMediaService,
 } from "../standard/media-service.js";
+import type { DigitalHumanImageNormalizer } from "./image-normalizer.js";
 import { createUtilityDigitalHumanTaskServiceFactory } from "./services.js";
 
 export interface UtilityFixtureDigitalHumanServiceDependencies {
@@ -25,6 +26,7 @@ export interface UtilityFixtureDigitalHumanServiceDependencies {
   readonly fixtureCapabilityAudit?: ((operation: string) => void) | undefined;
   readonly generationMedia: Pick<UtilityGenerationMediaStore, "resolve">;
   readonly ids: { nextCorrelationId(): string };
+  readonly imageNormalizer: DigitalHumanImageNormalizer;
   readonly media: Pick<StandardMediaService, "probe">;
   readonly standard: StandardServices;
 }
@@ -80,6 +82,7 @@ export function createUtilityFixtureDigitalHumanServices(
     artifactStore: dependencies.artifactStore,
     generationMedia: dependencies.generationMedia,
     ids: dependencies.ids,
+    imageNormalizer: dependencies.imageNormalizer,
     media: dependencies.media,
     standardTaskServices: {
       create(candidate) {
@@ -101,7 +104,7 @@ export function createUtilityFixtureDigitalHumanServices(
         !delayedTasks.has(request.task_id)
       ) {
         delayedTasks.add(request.task_id);
-        await delay(1_500, undefined, { signal });
+        await delay(5_000, undefined, { signal });
       }
       throwIfAborted(signal);
       return core.assets.generateTalkingVideo(request, signal, runtime);

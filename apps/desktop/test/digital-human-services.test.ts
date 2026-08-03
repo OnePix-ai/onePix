@@ -83,6 +83,7 @@ function createHarness(options: { abortCollect?: AbortController } = {}) {
   const providerImageBytes = new Uint8Array([7, 8, 9]);
   const providerAudioBytes = new Uint8Array([10, 11, 12]);
   const providerVideoBytes = new Uint8Array([13, 14, 15]);
+  const normalizedImageBytes = new Uint8Array([16, 17, 18]);
   const character = resource(1, characterBytes);
   const product = resource(2, productBytes);
   const providerImage = artifact(
@@ -233,6 +234,9 @@ function createHarness(options: { abortCollect?: AbortController } = {}) {
         };
       },
     },
+    imageNormalizer: {
+      normalize: vi.fn(async () => new Uint8Array(normalizedImageBytes)),
+    },
     ids: { nextCorrelationId: () => "correlation_01k00000000000000000000000" },
     media: standardServices.media as never,
     standardTaskServices: {
@@ -246,6 +250,7 @@ function createHarness(options: { abortCollect?: AbortController } = {}) {
   };
   const factory = createUtilityDigitalHumanTaskServiceFactory(dependencies);
   return {
+    artifactStore,
     calls,
     character,
     dependencies,
@@ -255,6 +260,9 @@ function createHarness(options: { abortCollect?: AbortController } = {}) {
     generateVideo,
     lease,
     product,
+    setCharacterMediaType(mediaType: string) {
+      media.set(character.id, { bytes: characterBytes, mediaType });
+    },
     standardServices,
     synthesizeSpeech,
   };
@@ -359,6 +367,50 @@ describe("Utility Digital Human services", () => {
         { kind: "first_frame", resource: presenter.artifact },
         { kind: "driving_audio", resource: narration.artifact },
       ],
+    });
+  });
+
+  it("normalizes non-PNG custom characters before exact publication", async () => {
+    const harness = createHarness();
+    harness.setCharacterMediaType("image/webp");
+    const services = harness.factory.create(harness.lease as never).services;
+
+    const materialized = await services.assets.materializeCharacter({
+      character: harness.character,
+      output: intended.presenter,
+      task_id: TASK_ID,
+    }, SIGNAL);
+
+    expect(harness.dependencies.imageNormalizer.normalize).toHaveBeenCalledWith({
+      bytes: expect.any(Uint8Array),
+      correlation_id: "correlation_01k00000000000000000000000",
+      media_type: "image/webp",
+      task_id: TASK_ID,
+    }, SIGNAL);
+    expect(materialized.artifact.digest).toBe(digest(new Uint8Array([16, 17, 18])));
+    expect(materialized.path).toBe("images/presenter.png");
+  });
+
+  it("rebinds the exact persisted final video before probing after restart", async () => {
+    const harness = createHarness();
+    const bytes = new Uint8Array([21, 22, 23]);
+    const finalVideo = artifact(intended.video.artifact.id, "video", bytes);
+    await harness.artifactStore.put({
+      bytes,
+      kind: "video",
+      path: intended.video.path,
+      task_id: TASK_ID,
+    });
+    expect(harness.dependencies.artifactManifest.resolve(finalVideo)).toBeUndefined();
+
+    const services = harness.factory.create(harness.lease as never).services;
+    await services.media.probe(finalVideo, SIGNAL);
+
+    expect(harness.dependencies.artifactManifest.resolve(finalVideo)).toMatchObject({
+      kind: "video",
+      path: "video/final.mp4",
+      sha256: finalVideo.digest,
+      task_id: TASK_ID,
     });
   });
 

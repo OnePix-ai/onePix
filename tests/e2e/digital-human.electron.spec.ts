@@ -1,0 +1,405 @@
+import { mkdir, readFile, rm } from "node:fs/promises";
+import { createRequire } from "node:module";
+import { dirname, join, resolve } from "node:path";
+import { fileURLToPath } from "node:url";
+
+import {
+  _electron,
+  expect,
+  test,
+  type ElectronApplication,
+  type Page,
+} from "@playwright/test";
+import { PNG } from "pngjs";
+
+const require = createRequire(import.meta.url);
+const electronExecutable = require("electron") as string;
+const repositoryRoot = resolve(dirname(fileURLToPath(import.meta.url)), "../..");
+const desktopRoot = join(repositoryRoot, "apps", "desktop");
+
+interface MainDiagnostics {
+  readonly fixtureCapabilities: boolean;
+  readonly fixtureDialogSelections: number;
+  readonly taskStarts: readonly {
+    readonly mode: string;
+    readonly pipelineId: string;
+    readonly pipelineVersion: string;
+    readonly speechMode: string;
+    readonly taskId: string;
+    readonly visualProvider: string | null;
+  }[];
+  readonly utilityReady: boolean;
+  readonly windowId: number | undefined;
+}
+
+interface CapabilityAudit {
+  readonly network: false;
+  readonly operation: string;
+  readonly paid: false;
+  readonly provider: "deterministic";
+}
+
+async function diagnostics(app: ElectronApplication): Promise<MainDiagnostics> {
+  return app.evaluate(({ app: electronApp }) => {
+    const hook = (
+      electronApp as typeof electronApp & Record<symbol, unknown>
+    )[Symbol.for("onepix.e2e.desktop-diagnostics.v1")];
+    if (
+      hook === null ||
+      typeof hook !== "object" ||
+      !("snapshot" in hook) ||
+      typeof hook.snapshot !== "function"
+    ) {
+      throw new Error("Desktop diagnostics hook is unavailable");
+    }
+    return hook.snapshot() as MainDiagnostics;
+  });
+}
+
+async function crashUtility(app: ElectronApplication): Promise<void> {
+  await app.evaluate(({ app: electronApp }) => {
+    const crash = (
+      electronApp as typeof electronApp & Record<symbol, unknown>
+    )[Symbol.for("onepix.e2e.crash-utility.v1")];
+    if (typeof crash !== "function" || crash() !== true) {
+      throw new Error("Utility crash hook is unavailable");
+    }
+  });
+}
+
+async function capabilityAudit(profilePath: string): Promise<CapabilityAudit[]> {
+  try {
+    const text = await readFile(
+      join(profilePath, "onepix", "m4-fixture-capability-audit.jsonl"),
+      "utf8",
+    );
+    return text.trim().split("\n").filter(Boolean).map(
+      (line) => JSON.parse(line) as CapabilityAudit,
+    );
+  } catch {
+    return [];
+  }
+}
+
+async function operationCount(profilePath: string, operation: string): Promise<number> {
+  return (await capabilityAudit(profilePath)).filter(
+    (entry) => entry.operation === operation,
+  ).length;
+}
+
+async function waitForAvatar(page: Page): Promise<void> {
+  await expect(page.getByText("Utility ready")).toBeVisible();
+  const selectCharacter = page.getByRole("button", { name: "Select character" });
+  await expect(selectCharacter).toBeVisible();
+  await expect(selectCharacter).toBeEnabled();
+}
+
+async function selectRole(page: Page, role: "character" | "product"): Promise<void> {
+  const picker = page.locator(".role-picker").filter({
+    has: page.getByRole("button", { name: `Select ${role}` }),
+  });
+  await picker.getByRole("button", { name: `Select ${role}` }).click();
+  await expect(picker.getByText("Selected", { exact: true })).toBeVisible();
+}
+
+async function useMode(page: Page, mode: "Custom" | "Product"): Promise<void> {
+  const button = page.getByRole("button", { name: mode, exact: true });
+  await button.click();
+  await expect(button).toHaveAttribute("aria-pressed", "true");
+}
+
+async function replaceText(page: Page, name: string, value: string): Promise<void> {
+  const field = page.getByRole("textbox", { name, exact: true });
+  await field.clear();
+  await field.fill(value);
+}
+
+async function terminalStatus(page: Page, timeout = 120_000): Promise<string> {
+  await expect.poll(
+    () => page.locator(".task-status").textContent(),
+    { timeout },
+  ).toMatch(/^(?:cancelled|completed|failed)$/u);
+  return await page.locator(".task-status").textContent() ?? "";
+}
+
+async function waitForStage(
+  profilePath: string,
+  taskId: string,
+  stage: string,
+): Promise<void> {
+  await expect.poll(async () => {
+    try {
+      const journal = await readFile(
+        join(profilePath, "onepix", "tasks", taskId, "events.ndjson"),
+        "utf8",
+      );
+      return journal.split("\n").some((line) => {
+        if (line.length === 0) return false;
+        const entry = JSON.parse(line) as {
+          readonly event?: { readonly stage?: string; readonly type?: string };
+        };
+        return entry.event?.stage === stage && entry.event.type === "stage.started";
+      });
+    } catch {
+      return false;
+    }
+  }, { timeout: 30_000 }).toBe(true);
+}
+
+async function playableDuration(page: Page): Promise<number> {
+  const video = page.getByLabel("Completed video");
+  await expect(video).toBeVisible();
+  return video.evaluate(async (element) => {
+    const media = element as HTMLVideoElement;
+    if (media.readyState < HTMLMediaElement.HAVE_METADATA) {
+      await new Promise<void>((resolveMetadata, rejectMetadata) => {
+        const timeout = window.setTimeout(
+          () => rejectMetadata(new Error("metadata timeout")),
+          8_000,
+        );
+        media.addEventListener("loadedmetadata", () => {
+          window.clearTimeout(timeout);
+          resolveMetadata();
+        }, { once: true });
+        media.addEventListener("error", () => {
+          window.clearTimeout(timeout);
+          rejectMetadata(new Error("media error"));
+        }, { once: true });
+        media.load();
+      });
+    }
+    media.muted = true;
+    await media.play();
+    await new Promise<void>((resolvePlayback) => window.setTimeout(resolvePlayback, 150));
+    media.pause();
+    return media.duration;
+  });
+}
+
+async function layoutSnapshot(page: Page): Promise<{
+  readonly activityBelowForm: boolean;
+  readonly blankMain: boolean;
+  readonly clippedControls: string[];
+  readonly overflow: boolean;
+  readonly sourceModeOverlap: boolean;
+}> {
+  return page.evaluate(() => {
+    const form = document.querySelector(".digital-human-form")?.getBoundingClientRect();
+    const activity = document.querySelector(".task-activity-card")?.getBoundingClientRect();
+    const source = document.querySelector(".source-type-control")?.getBoundingClientRect();
+    const mode = document.querySelector('[aria-label="Avatar mode"]')?.getBoundingClientRect();
+    const main = document.querySelector("main")?.getBoundingClientRect();
+    const clippedControls = [...document.querySelectorAll<HTMLElement>(
+      "button, input, select, textarea, video",
+    )].flatMap((control) => {
+      const box = control.getBoundingClientRect();
+      return box.left < -0.5 || box.right > document.documentElement.clientWidth + 0.5
+        ? [control.getAttribute("aria-label") ?? control.textContent?.trim() ?? control.tagName]
+        : [];
+    });
+    const overlap = source !== undefined && mode !== undefined &&
+      source.left < mode.right && source.right > mode.left &&
+      source.top < mode.bottom && source.bottom > mode.top;
+    return {
+      activityBelowForm:
+        form !== undefined && activity !== undefined && activity.top >= form.bottom,
+      blankMain: main === undefined || main.width < 100 || main.height < 100,
+      clippedControls,
+      overflow:
+        document.documentElement.scrollWidth > document.documentElement.clientWidth,
+      sourceModeOverlap: overlap,
+    };
+  });
+}
+
+async function expectNonblankScreenshot(
+  path: string,
+  width: number,
+  height: number,
+): Promise<void> {
+  const png = PNG.sync.read(await readFile(path));
+  const colors = new Set<string>();
+  let nonBackground = 0;
+  for (let offset = 0; offset < png.data.length; offset += 4) {
+    const color = `${String(png.data[offset])}:${String(png.data[offset + 1])}:${String(png.data[offset + 2])}`;
+    colors.add(color);
+    if (color !== "245:246:246" && color !== "255:255:255") nonBackground += 1;
+  }
+  expect({ height: png.height, width: png.width }).toEqual({ height, width });
+  expect(colors.size).toBeGreaterThan(32);
+  expect(nonBackground).toBeGreaterThan(width * height * 0.01);
+}
+
+test("runs Digital Human product, custom, cancellation, and recovery offline", async ({}, testInfo) => {
+  test.setTimeout(480_000);
+  let electronApp: ElectronApplication | undefined;
+  const profilePath = testInfo.outputPath("digital-human-profile");
+  await rm(profilePath, { force: true, recursive: true });
+  await mkdir(profilePath, { recursive: true });
+  try {
+    const app = await _electron.launch({
+      args: [
+        "--force-color-profile=srgb",
+        desktopRoot,
+        `--user-data-dir=${profilePath}`,
+      ],
+      chromiumSandbox: true,
+      cwd: repositoryRoot,
+      executablePath: electronExecutable,
+      env: {
+        ...process.env,
+        ONEPIX_E2E_TEST_MODE: "1",
+        ONEPIX_M4_FIXTURE_CAPABILITIES: "1",
+      },
+      timeout: 20_000,
+    });
+    electronApp = app;
+    const page = await app.firstWindow({ timeout: 20_000 });
+    await page.waitForLoadState("domcontentloaded");
+    await page.setViewportSize({ height: 800, width: 1280 });
+    await expect(page.getByText("Utility ready")).toBeVisible();
+    const initialWindow = await app.evaluate(
+      ({ BrowserWindow }) => BrowserWindow.getAllWindows()[0]?.id,
+    );
+    await page.getByRole("button", { name: "Avatar" }).click();
+
+    await waitForAvatar(page);
+    await useMode(page, "Product");
+    await selectRole(page, "character");
+    await selectRole(page, "product");
+    await replaceText(page, "Product name", "OnePix Camera");
+    await replaceText(page, "Narration", "A supplied product narration.");
+    await page.getByRole("button", { name: "Create video" }).click();
+    expect(await terminalStatus(page)).toBe("completed");
+    expect(await playableDuration(page)).toBeGreaterThan(0);
+
+    await waitForAvatar(page);
+    await useMode(page, "Custom");
+    await selectRole(page, "character");
+    await replaceText(page, "Narration", "A custom avatar narration.");
+    await page.getByRole("button", { name: "Create video" }).click();
+    expect(await terminalStatus(page)).toBe("completed");
+
+    await waitForAvatar(page);
+    await useMode(page, "Product");
+    await selectRole(page, "character");
+    await selectRole(page, "product");
+    await replaceText(page, "Product name", "OnePix Lens");
+    await replaceText(page, "Narration", "");
+    const textCallsBeforeGeneration = await operationCount(profilePath, "text.generate");
+    await page.getByRole("button", { name: "Create video" }).click();
+    expect(await terminalStatus(page)).toBe("completed");
+    expect(await operationCount(profilePath, "text.generate"))
+      .toBeGreaterThan(textCallsBeforeGeneration);
+
+    await waitForAvatar(page);
+    await useMode(page, "Custom");
+    await selectRole(page, "character");
+    await replaceText(page, "Narration", "[onepix-fixture-delay-once] Cancel avatar.");
+    const startsBeforeCancel = (await diagnostics(app)).taskStarts.length;
+    await page.getByRole("button", { name: "Create video" }).click();
+    await expect(page.getByRole("button", { name: "Cancel task" })).toBeVisible();
+    await expect.poll(async () => (await diagnostics(app)).taskStarts.length)
+      .toBe(startsBeforeCancel + 1);
+    const cancelTaskId = (await diagnostics(app)).taskStarts.at(-1)!.taskId;
+    await waitForStage(profilePath, cancelTaskId, "generate_talking_video");
+    await page.getByRole("button", { name: "Cancel task" }).click();
+    await expect(page.locator(".task-status")).toHaveText("cancelled", { timeout: 20_000 });
+
+    await waitForAvatar(page);
+    await useMode(page, "Custom");
+    await selectRole(page, "character");
+    await replaceText(page, "Narration", "[onepix-fixture-delay-once] Resume avatar.");
+    const startsBeforeCrash = (await diagnostics(app)).taskStarts.length;
+    await page.getByRole("button", { name: "Create video" }).click();
+    await expect(page.getByRole("button", { name: "Cancel task" })).toBeVisible();
+    await expect.poll(async () => (await diagnostics(app)).taskStarts.length)
+      .toBe(startsBeforeCrash + 1);
+    const crashTaskId = (await diagnostics(app)).taskStarts.at(-1)!.taskId;
+    await waitForStage(profilePath, crashTaskId, "generate_talking_video");
+    await crashUtility(app);
+    await expect(page.locator(".task-status")).toHaveText("interrupted", {
+      timeout: 20_000,
+    });
+    await expect.poll(async () => (await diagnostics(app)).utilityReady, {
+      timeout: 20_000,
+    }).toBe(true);
+    await page.getByRole("button", { name: "Resume task" }).click();
+    expect(await terminalStatus(page)).toBe("completed");
+    expect(await playableDuration(page)).toBeGreaterThan(0);
+
+    expect(await layoutSnapshot(page)).toEqual({
+      activityBelowForm: true,
+      blankMain: false,
+      clippedControls: [],
+      overflow: false,
+      sourceModeOverlap: false,
+    });
+    await page.evaluate(() => window.scrollTo(0, 0));
+    const wideScreenshot = testInfo.outputPath("digital-human-1280x800.png");
+    await page.screenshot({ path: wideScreenshot, scale: "css" });
+    await expectNonblankScreenshot(wideScreenshot, 1280, 800);
+    await page.setViewportSize({ height: 844, width: 390 });
+    expect(await layoutSnapshot(page)).toEqual({
+      activityBelowForm: true,
+      blankMain: false,
+      clippedControls: [],
+      overflow: false,
+      sourceModeOverlap: false,
+    });
+    await page.evaluate(() => window.scrollTo(0, 0));
+    const compactScreenshot = testInfo.outputPath("digital-human-390x844.png");
+    await page.screenshot({ path: compactScreenshot, scale: "css" });
+    await expectNonblankScreenshot(compactScreenshot, 390, 844);
+
+    const visibleSurface = await page.evaluate(() => [
+      document.body.textContent ?? "",
+      ...[...document.querySelectorAll<HTMLInputElement>("input")].map(
+        (input) => input.value,
+      ),
+    ].join("\n"));
+    expect(visibleSurface).not.toMatch(/\/(?:Users|private|tmp)\/|provider-secret/u);
+
+    const snapshot = await diagnostics(app);
+    expect(snapshot.fixtureCapabilities).toBe(true);
+    expect(snapshot.fixtureDialogSelections).toBe(7);
+    expect(snapshot.windowId).toBe(initialWindow);
+    expect(snapshot.taskStarts).toHaveLength(5);
+    expect(snapshot.taskStarts.map(({ mode }) => mode)).toEqual([
+      "product",
+      "custom",
+      "product",
+      "custom",
+      "custom",
+    ]);
+    for (const start of snapshot.taskStarts) {
+      expect(start).toMatchObject({
+        pipelineId: "digital-human",
+        pipelineVersion: "1.0.0",
+        speechMode: "local",
+        visualProvider: "dashscope",
+      });
+    }
+    expect(await app.evaluate(
+      ({ BrowserWindow }) =>
+        BrowserWindow.getAllWindows().filter((window) => window.isVisible()).length,
+    )).toBe(1);
+
+    const audit = await capabilityAudit(profilePath);
+    expect(audit.length).toBeGreaterThan(0);
+    expect(audit.every(({ network, paid }) => !network && !paid)).toBe(true);
+    expect(new Set(audit.map(({ provider }) => provider))).toEqual(
+      new Set(["deterministic"]),
+    );
+    for (const operation of [
+      "image.generate",
+      "speech.synthesize",
+      "text.generate",
+      "video.generate",
+    ]) {
+      expect(audit.some((entry) => entry.operation === operation)).toBe(true);
+    }
+  } finally {
+    await electronApp?.close().catch(() => undefined);
+  }
+});

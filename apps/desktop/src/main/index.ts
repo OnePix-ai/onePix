@@ -136,6 +136,7 @@ const e2eNavigationState = {
   blockedNavigationUrls: [] as string[],
   fixtureCapabilities: false,
   fixtureDialogSelections: 0,
+  fixtureImageSelections: 0,
   restoreFailures: 0,
   taskStarts: [] as Array<{
     mode: string;
@@ -252,6 +253,8 @@ async function bootstrap(): Promise<void> {
         if (m4E2eFixtures) {
           e2eNavigationState.fixtureDialogSelections += 1;
           const assets = options.properties.includes("multiSelections");
+          const images = options.filters.some(({ name }) => name === "Images");
+          if (images) e2eNavigationState.fixtureImageSelections += 1;
           return {
             canceled: false,
             filePaths: assets
@@ -273,6 +276,20 @@ async function bootstrap(): Promise<void> {
                     "fixtures",
                     "media",
                     "input.mp4",
+                  ),
+                ]
+              : images
+              ? [
+                  join(
+                    appRoot,
+                    "..",
+                    "..",
+                    "resources",
+                    "template-sources",
+                    "images",
+                    e2eNavigationState.fixtureImageSelections % 2 === 1
+                      ? "daylight-portrait-4x5.webp"
+                      : "modern-technology-workspace-16x9.webp",
                   ),
                 ]
               : [

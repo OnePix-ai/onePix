@@ -105,6 +105,8 @@ import { createUtilityDigitalHumanTaskServiceFactory } from
   "./digital-human/services.js";
 import { createUtilityFixtureDigitalHumanServices } from
   "./digital-human/fixture-services.js";
+import { UtilityDigitalHumanImageNormalizer } from
+  "./digital-human/image-normalizer.js";
 import { StandardArtifactManifestRegistry } from "./standard/media-service.js";
 
 interface ElectronParentPort {
@@ -479,11 +481,16 @@ const assetBasedTaskServices = createUtilityAssetBasedTaskServiceFactory({
   media: standard.media,
   standardTaskServices: standard.taskServices,
 });
+const digitalHumanImageNormalizer = new UtilityDigitalHumanImageNormalizer({
+  resolveRuntime: resolveFfmpegRuntime,
+  utilityRoot: mediaRoot,
+});
 const digitalHumanTaskServices = createUtilityDigitalHumanTaskServiceFactory({
   artifactManifest,
   artifactStore,
   generationMedia: generationMediaStore,
   ids: standardIds,
+  imageNormalizer: digitalHumanImageNormalizer,
   media: standard.media,
   standardTaskServices: standard.taskServices,
 });
@@ -511,6 +518,7 @@ const fixtureDigitalHumanTask = fixtureCapabilities
         fixtureCapabilityAudit,
         generationMedia: generationMediaStore,
         ids: standardIds,
+        imageNormalizer: digitalHumanImageNormalizer,
         media: standard.media,
         standard: standard.services,
       }),

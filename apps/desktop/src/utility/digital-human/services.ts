@@ -1,3 +1,5 @@
+import { createHash } from "node:crypto";
+
 import type {
   ArtifactStore,
   PipelineStepRuntime,
@@ -24,6 +26,7 @@ import {
 } from "@onepix/model-ports";
 import {
   createDigitalHumanDefinition,
+  createDigitalHumanIntendedArtifacts,
   digitalHumanIntendedPublicationSchema,
   parseStandardCapabilityResolution,
   parseStandardCapabilityResolveRequest,
@@ -47,6 +50,7 @@ import type {
   ProviderTaskContext,
   UtilityStandardTaskServiceFactory,
 } from "../standard/services.js";
+import type { DigitalHumanImageNormalizer } from "./image-normalizer.js";
 
 export interface UtilityDigitalHumanTaskContext {
   readonly definition: DigitalHumanDefinition;
@@ -64,6 +68,7 @@ export interface UtilityDigitalHumanTaskServiceDependencies {
   readonly artifactStore: ArtifactStore;
   readonly generationMedia: Pick<UtilityGenerationMediaStore, "resolve">;
   readonly ids: { nextCorrelationId(): string };
+  readonly imageNormalizer: DigitalHumanImageNormalizer;
   readonly media: Pick<StandardMediaService, "probe">;
   readonly standardTaskServices: UtilityStandardTaskServiceFactory;
 }
@@ -93,7 +98,12 @@ export function createUtilityDigitalHumanTaskServiceFactory(
         throw new TypeError("Digital Human Provider task context is invalid");
       }
       const media: DigitalHumanServices["media"] = Object.freeze({
-        probe: (reference, signal) => dependencies.media.probe(reference, signal),
+        async probe(reference, signal) {
+          if ("kind" in reference) {
+            await rebindPersistedFinalVideo(reference, dependencies, signal);
+          }
+          return dependencies.media.probe(reference, signal);
+        },
       });
       const services: DigitalHumanServices = Object.freeze({
         assets: createAssets(dependencies, standard.services),
@@ -179,9 +189,17 @@ function createAssets(
         request.character,
         signal,
       );
+      const bytes = resolution.mediaType === "image/png"
+        ? resolution.bytes
+        : await dependencies.imageNormalizer.normalize({
+            bytes: resolution.bytes,
+            correlation_id: dependencies.ids.nextCorrelationId(),
+            media_type: resolution.mediaType,
+            task_id: request.task_id,
+          }, signal);
       return publishBytes(
-        resolution.bytes,
-        resolution.mediaType,
+        bytes,
+        "image/png",
         request.output,
         dependencies,
       );
@@ -545,4 +563,43 @@ function throwIfAborted(signal: AbortSignal): void {
       ? signal.reason
       : new DOMException("Operation cancelled", "AbortError");
   }
+}
+
+async function rebindPersistedFinalVideo(
+  referenceValue: ArtifactRef,
+  dependencies: UtilityDigitalHumanTaskServiceDependencies,
+  signal: AbortSignal,
+): Promise<void> {
+  const reference = artifactRefSchema.parse(referenceValue);
+  if (dependencies.artifactManifest.resolve(reference) !== undefined) return;
+  const intended = createDigitalHumanIntendedArtifacts(reference.task_id).video;
+  if (
+    reference.id !== intended.artifact.id ||
+    reference.kind !== intended.artifact.kind ||
+    reference.schema_version !== intended.artifact.schema_version
+  ) {
+    throw productionFailure;
+  }
+  throwIfAborted(signal);
+  const records = (await dependencies.artifactStore.list(reference.task_id))
+    .map((record) => artifactRecordSchema.parse(record));
+  throwIfAborted(signal);
+  const matches = records.filter((record) =>
+    record.task_id === reference.task_id &&
+    record.kind === reference.kind &&
+    record.path === intended.path &&
+    record.sha256 === reference.digest
+  );
+  if (matches.length !== 1) throw productionFailure;
+  const record = matches[0]!;
+  const bytes = await dependencies.artifactStore.get(record.task_id, record.path);
+  throwIfAborted(signal);
+  if (
+    bytes === undefined ||
+    bytes.byteLength !== record.size ||
+    createHash("sha256").update(bytes).digest("hex") !== reference.digest
+  ) {
+    throw productionFailure;
+  }
+  dependencies.artifactManifest.bind(reference, record);
 }

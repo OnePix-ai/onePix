@@ -178,6 +178,9 @@ function createHarness() {
       },
     },
     ids: { nextCorrelationId: () => "correlation_01k00000000000000000000000" },
+    imageNormalizer: {
+      normalize: vi.fn(async ({ bytes }) => new Uint8Array(bytes)),
+    },
     media: standard.media as never,
     standard: standard as never,
   });
