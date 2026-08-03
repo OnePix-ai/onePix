@@ -2,6 +2,23 @@
 
 Updated: 2026-08-03
 
+## M5E Release Evidence
+
+- Tasks 1-11: implemented; focused contracts, aggregate coverage, and twenty-repeat wrappers pass locally.
+- Final local candidate: not sealed yet; `pnpm m5e:gate` remains Task 13.
+- Trusted CI: `TRUSTED_EVIDENCE_BLOCKED`; the single final GitHub dispatch remains deferred until all local work is complete.
+
+M5E separates implementation, local evidence, and trusted completion. Only the
+clean-candidate gate followed by `pnpm m5e:audit` may establish `LOCAL_PASS`.
+Only same-candidate attestations for `darwin-x64`, `darwin-arm64`, `win32-x64`,
+the M5E local lane, and the one budget-approved media lane may complete M5.
+Generated media is never uploaded under `NO_GENERATED_MEDIA_RETAINED`.
+
+## M5A-M5D Provider Foundations
+
+- M5A-M5D implementation and clean-candidate local gate development: complete.
+- M5 milestone: incomplete until M5E local and trusted evidence pass.
+
 ## M5D Speech Runtime Integration
 
 - Tasks 1-12: implementation complete.

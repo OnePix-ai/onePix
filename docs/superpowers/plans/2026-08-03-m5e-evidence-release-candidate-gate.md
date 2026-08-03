@@ -751,19 +751,19 @@ passing assertions with zero external connections and zero paid operations.
 - Produces: exact local commands, trusted prerequisites, status meanings, secret name, cost/retention policy, and remaining remote blocker.
 - Preserves: M5 is incomplete until trusted PASS; no local evidence is presented as full completion.
 
-- [ ] **Step 1: Write documentation contract assertions**
+- [x] **Step 1: Write documentation contract assertions**
 
 Require README and audit docs to contain `pnpm m5e:gate`, `pnpm m5e:audit`, `LOCAL_PASS`, `TRUSTED_EVIDENCE_BLOCKED`, `DASHSCOPE_API_KEY`, all three targets, and the no-generated-media rule.
 
-- [ ] **Step 2: Update documentation without claiming unrun evidence**
+- [x] **Step 2: Update documentation without claiming unrun evidence**
 
 Document local usage, one final manual workflow, budget input, secret setup, attestation verification, and the exact distinction between locally implemented, locally verified, and trusted complete.
 
-- [ ] **Step 3: Update migration status**
+- [x] **Step 3: Update migration status**
 
 Mark M5A-M5D complete, M5E implementation in progress until the final local gate, and the remote trusted lane deferred. Keep M6-M9 unchanged.
 
-- [ ] **Step 4: Verify and commit**
+- [x] **Step 4: Verify and commit**
 
 ```bash
 pnpm vitest run tests/contract/m5e-production-boundaries.test.ts

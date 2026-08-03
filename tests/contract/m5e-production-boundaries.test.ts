@@ -94,4 +94,37 @@ describe("M5E production and local-only boundaries", () => {
       "test:m5e:repeat": "node scripts/run-m5e-repeat.mjs",
     });
   });
+
+  it("documents the honest local and trusted M5E release contract", async () => {
+    const documentation = await Promise.all([
+      "README.md",
+      "docs/migration/m5e-completion-audit.md",
+    ].map(async (path) => ({
+      path,
+      source: await readFile(join(repositoryRoot, path), "utf8"),
+    })));
+    const requiredTerms = [
+      "pnpm m5e:gate",
+      "pnpm m5e:audit",
+      "LOCAL_PASS",
+      "TRUSTED_EVIDENCE_BLOCKED",
+      "DASHSCOPE_API_KEY",
+      "darwin-x64",
+      "darwin-arm64",
+      "win32-x64",
+      "NO_GENERATED_MEDIA_RETAINED",
+    ];
+
+    for (const { path, source } of documentation) {
+      for (const term of requiredTerms) {
+        expect(source, `${path} must document ${term}`).toContain(term);
+      }
+    }
+
+    const audit = documentation[1]?.source ?? "";
+    expect(audit).toContain("approve_paid_media_smoke");
+    expect(audit).toContain("gh secret set DASHSCOPE_API_KEY");
+    expect(audit).toContain("gh workflow run desktop-build.yml");
+    expect(audit).toContain("gh attestation verify");
+  });
 });

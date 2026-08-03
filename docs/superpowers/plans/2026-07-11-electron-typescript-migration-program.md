@@ -315,6 +315,16 @@ candidate、safe snapshot、generation、阶段顺序、输出 SHA-256 和 24 �
 `LOCAL_PASS / DEFERRED_NOT_RUN`，不得执行 push、workflow dispatch 或 GitHub Actions。
 M5 仍需完成 M5E 和延期可信证据。
 
+**M5E release evidence rule:** M5A-M5D 的实现与本地候选门禁已经完成；M5E
+负责把完整离线 Provider 矩阵、当前平台打包和三目标可信发布证据收敛为最终 M5
+退出门禁。M5E 只接受 `pnpm m5e:gate` 为干净且已提交的精确 `HEAD` 生成的本地证据，
+再由 `pnpm m5e:audit` 独立判定。最终本地门禁尚未运行前，M5E implementation 保持
+in progress；即使本地结果为 `LOCAL_PASS`，缺少同候选可信证据时仍必须报告
+`TRUSTED_EVIDENCE_BLOCKED`。可信完成需要一次手动 Release Candidate workflow、
+`darwin-x64`、`darwin-arm64`、`win32-x64` 三个 package subject、一个显式预算批准的
+真实媒体 smoke，以及所有 subject 和 wrapper 的 GitHub attestation。远端可信 lane
+继续延后到全部本地开发完成后统一执行，M6-M9 的范围与状态不变。
+
 ### M6: Advanced Pipelines
 
 **Input:** M4 Pipeline 内核和 M5 Provider 能力。

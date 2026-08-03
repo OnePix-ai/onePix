@@ -13,7 +13,11 @@ the reviewed Task 14 candidate has not run its full local sequence and genuine
 same-candidate trusted M3/M4 GitHub evidence is absent. The trusted milestone
 audit is therefore blocked, including `M3_TRUSTED_EVIDENCE_MISSING`; failed,
 expired, or GitHub budget/capacity-blocked lanes are never counted as PASS.
-M5-M9 are not complete. See
+M5A-M5D implementation and their clean-candidate local gates are complete.
+M5E release-evidence implementation is in progress: focused local verification
+exists, but the final clean `pnpm m5e:gate` run and trusted GitHub release lane
+have not run. M5 therefore remains incomplete, and M6-M9 are unchanged and not
+complete. See
 `docs/development/m4-audit.md` for the evidence contract. The existing
 `../Pixelle-Video` repository remains the Python reference implementation until
 the compatibility gates in
@@ -177,6 +181,30 @@ the reviewed `ws@8.21.0` source/license material and rejects an unbundled `ws`
 runtime import. `LOCAL_PASS / DEFERRED_NOT_RUN` remains local-only: M5D never
 pushes or dispatches GitHub Actions, and M5 remains incomplete until M5E and
 deferred trusted evidence pass.
+
+### M5E release-candidate evidence gate
+
+M5E consolidates the offline Provider matrix and release boundary into one
+clean-candidate local gate:
+
+```bash
+pnpm m5e:gate
+pnpm m5e:audit
+```
+
+A successful final local run reports `LOCAL_PASS` while trusted artifacts are
+still absent as `TRUSTED_EVIDENCE_BLOCKED`; local success is never trusted
+completion. The final manually dispatched release workflow must bind the same
+candidate to the package targets `darwin-x64`, `darwin-arm64`, and
+`win32-x64`, plus one separately budget-approved DashScope media smoke. Its
+repository secret is named `DASHSCOPE_API_KEY` and is never accepted through
+source, command arguments, logs, or chat.
+
+The media lane retains only redacted, attested JSON evidence. The policy marker
+`NO_GENERATED_MEDIA_RETAINED` means generated video, decoded output, prompt,
+Provider response, signed URL, request identifiers, and credentials are removed
+before artifact upload. Full operating and attestation instructions are in
+[the M5E completion audit](docs/migration/m5e-completion-audit.md).
 
 ## Packaging
 
