@@ -72,7 +72,7 @@
 - Produces: `M5E_LOCAL_SCHEMA_VERSION`, `M5E_GATE_PHASES`, `M5E_REPEAT_ATTEMPTS`, `sameM5EIdentity()`, strict parse/create functions for every local record, and a canonical digest chain.
 - Consumes: M5A candidate, timestamp, trust-scope, canonical JSON, and SHA-256 helpers.
 
-- [ ] **Step 1: Write failing exact-schema tests**
+- [x] **Step 1: Write failing exact-schema tests**
 
 Assert the ordered phase contract and reject omitted, extra, reordered, wrong-candidate, nonzero-network, below-threshold, stale-shape, or unknown-key records:
 
@@ -95,7 +95,7 @@ expect(() => parseM5EPhaseRecord({ ...phase, external_connections: 1 })).toThrow
 expect(() => parseM5EGateRecord({ ...gate, phases: gate.phases.slice(1) })).toThrow();
 ```
 
-- [ ] **Step 2: Run the focused test and confirm RED**
+- [x] **Step 2: Run the focused test and confirm RED**
 
 Run:
 
@@ -105,7 +105,7 @@ pnpm vitest run tests/contract/m5e-local-evidence.test.ts
 
 Expected: FAIL because `scripts/m5e/local-evidence.mjs` does not exist.
 
-- [ ] **Step 3: Implement exact local parsers and constructors**
+- [x] **Step 3: Implement exact local parsers and constructors**
 
 Use exact own-key checks and immutable copies. Keep the audit outside the eleven hashed execution phases:
 
@@ -130,11 +130,11 @@ export function parseM5ECoverageRecord(value) {
 
 Define audit fields `gate_path`, `gate_sha256`, `local_status`, and `trusted_evidence_status`; require `LOCAL_PASS` plus `TRUSTED_EVIDENCE_BLOCKED` for the local-only record.
 
-- [ ] **Step 4: Prove hostile values and digest binding**
+- [x] **Step 4: Prove hostile values and digest binding**
 
 Add table tests for proxies, getters, arrays, NaN, unsafe integers, duplicate JSON keys through `parseJsonExact`, future phase times, a phase outside gate bounds, and changed generation/safe-snapshot identity.
 
-- [ ] **Step 5: Run focused tests and commit**
+- [x] **Step 5: Run focused tests and commit**
 
 ```bash
 pnpm vitest run tests/contract/m5e-local-evidence.test.ts
