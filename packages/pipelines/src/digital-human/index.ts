@@ -7,6 +7,7 @@ export {
   digitalHumanMeasuredPublishedVideoSchema,
   digitalHumanOutputSchema,
   digitalHumanPublishedImageSchema,
+  digitalHumanResolvedScriptSchema,
   digitalHumanWarningSchema,
   type DigitalHumanContextV1,
   type DigitalHumanInput,
@@ -19,14 +20,24 @@ export {
   type DigitalHumanWarningV1,
 } from "./contracts.js";
 export { digitalHumanProgress } from "./progress.js";
+export {
+  digitalHumanProductScriptPrompt,
+  type DigitalHumanProductScriptPromptInput,
+} from "./prompts.js";
 export type {
   ComposePresenterRequest,
+  DigitalHumanContentServices,
   DigitalHumanServices,
   DigitalHumanSpeechRequest,
+  DigitalHumanSetupServices,
   GenerateTalkingVideoRequest,
   MaterializeCharacterRequest,
   ProductScriptRequest,
 } from "./services.js";
+export {
+  resolveDigitalHumanScript,
+  setupDigitalHumanEnvironment,
+} from "./steps/index.js";
 export {
   deepFreezeDigitalHuman,
   digitalHumanAssetStateFailure,

@@ -71,7 +71,7 @@ export const digitalHumanWarningSchema = z.object({
 }).strict();
 
 const warningsSchema = z.array(digitalHumanWarningSchema).max(1);
-const resolvedScriptSchema = z.string().max(20_000).superRefine((value, context) => {
+export const digitalHumanResolvedScriptSchema = z.string().max(20_000).superRefine((value, context) => {
   if (value.trim().length === 0) {
     context.addIssue({ code: "custom", message: "Expected resolved narration" });
   }
@@ -142,7 +142,7 @@ export const digitalHumanContextSchema = z.object({
   presenter: digitalHumanPublishedImageSchema.nullable(),
   progress: progressSchema,
   provider_snapshot: standardProviderSnapshotTraceSchema.nullable(),
-  resolved_script: resolvedScriptSchema.nullable(),
+  resolved_script: digitalHumanResolvedScriptSchema.nullable(),
   schema_version: z.literal(1),
   task_id: taskIdSchema,
   video: digitalHumanMeasuredPublishedVideoSchema.nullable(),
@@ -231,7 +231,7 @@ export const digitalHumanOutputSchema = z.object({
     version: z.literal("1.0.0"),
   }).strict(),
   presenter: digitalHumanPublishedImageSchema,
-  resolved_script: resolvedScriptSchema,
+  resolved_script: digitalHumanResolvedScriptSchema,
   schema_version: z.literal(1),
   task_id: taskIdSchema,
   warnings: warningsSchema,

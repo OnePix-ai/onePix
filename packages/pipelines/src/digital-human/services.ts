@@ -17,8 +17,18 @@ import type {
 } from "./contracts.js";
 
 export interface ProductScriptRequest {
-  readonly product_name: string;
-  readonly user_direction: string;
+  readonly max_output_tokens: 8_192;
+  readonly prompt: string;
+  readonly response_format: "text";
+  readonly temperature: 0;
+}
+
+export interface DigitalHumanContentServices {
+  readonly content: DigitalHumanServices["content"];
+}
+
+export interface DigitalHumanSetupServices {
+  readonly workspace: StandardWorkspacePort;
 }
 
 export interface MaterializeCharacterRequest {
