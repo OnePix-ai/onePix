@@ -39,6 +39,8 @@ export {
   parseActionTransferPublishedContext,
   parseActionTransferResolvedContext,
   parseActionTransferSetupContext,
+  resolveActionTransferCapability,
+  setupActionTransferEnvironment,
   type ActionTransferCapabilityResolveRequest,
   type ActionTransferCapabilityServices,
   type ActionTransferCheckpoint,

@@ -35,6 +35,10 @@ export type {
   ActionTransferSetupServices,
 } from "./services.js";
 export {
+  resolveActionTransferCapability,
+  setupActionTransferEnvironment,
+} from "./steps/index.js";
+export {
   actionTransferFinalizationFailure,
   actionTransferGenerationStateFailure,
   actionTransferPlanningStateFailure,
