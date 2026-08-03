@@ -20,8 +20,14 @@ export type {
   ImageToVideoGenerationRequest,
   ImageToVideoImageCheckRequest,
   ImageToVideoPublicationRequest,
+  ImageToVideoCapabilityServices,
   ImageToVideoServices,
+  ImageToVideoSetupServices,
 } from "./services.js";
+export {
+  resolveImageToVideoCapability,
+  setupImageToVideoEnvironment,
+} from "./steps/index.js";
 export {
   deepFreezeImageToVideo,
   imageToVideoFinalizationFailure,

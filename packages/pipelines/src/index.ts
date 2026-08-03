@@ -37,6 +37,9 @@ export {
   parseImageToVideoPublishedContext,
   parseImageToVideoResolvedContext,
   parseImageToVideoSetupContext,
+  resolveImageToVideoCapability,
+  setupImageToVideoEnvironment,
+  type ImageToVideoCapabilityServices,
   type ImageToVideoCapabilityResolveRequest,
   type ImageToVideoContextV1,
   type ImageToVideoFinalizedContext,
@@ -52,6 +55,7 @@ export {
   type ImageToVideoResolvedCapability,
   type ImageToVideoResolvedContext,
   type ImageToVideoServices,
+  type ImageToVideoSetupServices,
   type ImageToVideoSetupContext,
   type ImageToVideoWarningV1,
 } from "./image-to-video/index.js";

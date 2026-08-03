@@ -71,3 +71,12 @@ export interface ImageToVideoServices {
   readonly persistence: Pick<StandardPersistencePort, "saveMetadata">;
   readonly workspace: StandardWorkspacePort;
 }
+
+export interface ImageToVideoSetupServices {
+  readonly media: Pick<ImageToVideoServices["media"], "assertImage">;
+  readonly workspace: StandardWorkspacePort;
+}
+
+export interface ImageToVideoCapabilityServices {
+  readonly capabilities: ImageToVideoServices["capabilities"];
+}
