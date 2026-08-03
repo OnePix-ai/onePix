@@ -386,6 +386,7 @@ describe("Standard Provider filesystem integration", () => {
       resolveImage() { throw new Error("unused"); },
       resolveSpeech() { throw new Error("unused"); },
       resolveText: () => text,
+      videoInputRoles() { throw new Error("unused"); },
       resolveVideo() { throw new Error("unused"); },
       resolveVision() { throw new Error("unused"); },
       resolveWorkflow(selection, workflowId) {
@@ -506,6 +507,7 @@ describe("Standard Provider filesystem integration", () => {
           throw new Error("Text generation is not used by this Speech test");
         },
       }),
+      videoInputRoles: unsupported,
       resolveVideo: unsupported,
       resolveVision: unsupported,
       resolveWorkflow: unsupported,

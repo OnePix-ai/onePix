@@ -652,6 +652,7 @@ describe("provider contracts", () => {
       resolveText: () => { throw new Error("unused"); },
       resolveVision: () => { throw new Error("unused"); },
       resolveImage: () => { throw new Error("unused"); },
+      videoInputRoles: () => { throw new Error("unused"); },
       resolveVideo: () => { throw new Error("unused"); },
       resolveSpeech: () => { throw new Error("unused"); },
       resolveWorkflow: (selection, workflowId) => {

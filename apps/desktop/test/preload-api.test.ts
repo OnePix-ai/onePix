@@ -114,6 +114,11 @@ const WORKFLOW_CATALOG = [{
     workflow_id: "tts-edge",
   },
 }];
+const I2V_CATALOG = [{
+  display_name: "wan2.7-i2v (DashScope)",
+  selection: { model_id: "wan2.7-i2v", provider_id: "dashscope" },
+  source: "direct" as const,
+}];
 
 interface Deferred<Value> {
   promise: Promise<Value>;
@@ -194,6 +199,8 @@ function responseFor(channel: IpcChannel, request: unknown): unknown {
       return { ok: true, value: {} };
     case ipcChannels.providerCatalog:
       return { ok: true, value: { providers: [PROVIDER_DESCRIPTOR] } };
+    case ipcChannels.providerI2vCatalog:
+      return { ok: true, value: { capabilities: I2V_CATALOG } };
     case ipcChannels.providerCredentialSet:
       return { ok: true, value: { credential_configured: true } };
     case ipcChannels.providerList:
@@ -373,6 +380,7 @@ describe("createOnePixApi", () => {
     expect(Object.keys(api.health)).toEqual(["get"]);
     expect(Object.keys(api.providers)).toEqual([
       "catalog",
+      "i2vCatalog",
       "list",
       "setCredential",
       "test",
@@ -403,6 +411,7 @@ describe("createOnePixApi", () => {
     expect(JSON.stringify(await api.providers.list())).not.toContain("provider-secret");
     expect(Object.keys(api.providers)).toEqual([
       "catalog",
+      "i2vCatalog",
       "list",
       "setCredential",
       "test",
@@ -421,6 +430,7 @@ describe("createOnePixApi", () => {
     expect(unsubscribe).toBeTypeOf("function");
     await expect(api.health.get()).resolves.toEqual({});
     await expect(api.providers.catalog()).resolves.toEqual([PROVIDER_DESCRIPTOR]);
+    await expect(api.providers.i2vCatalog()).resolves.toEqual(I2V_CATALOG);
     await expect(api.providers.list()).resolves.toEqual([PROVIDER_PROFILE]);
     await expect(api.providers.setCredential(PROVIDER_PROFILE_ID, {
       kind: "bearer",
@@ -460,6 +470,7 @@ describe("createOnePixApi", () => {
       { channel: ipcChannels.taskSubscribe, request: { task_id: "task_1" } },
       { channel: ipcChannels.healthGet, request: {} },
       { channel: ipcChannels.providerCatalog, request: {} },
+      { channel: ipcChannels.providerI2vCatalog, request: {} },
       { channel: ipcChannels.providerList, request: {} },
       {
         channel: ipcChannels.providerCredentialSet,

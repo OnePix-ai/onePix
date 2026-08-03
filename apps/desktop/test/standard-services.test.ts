@@ -961,6 +961,7 @@ function providerLease(
         },
       };
     },
+    videoInputRoles: unsupported,
     resolveVideo: unsupported,
     resolveVision: unsupported,
     resolveWorkflow: unsupported,

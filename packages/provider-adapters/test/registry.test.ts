@@ -415,6 +415,63 @@ describe("ImmutableProviderRegistrySnapshot", () => {
     expect(registry.resolveSpeech(selection)).toBe(speechPort);
   });
 
+  it("returns frozen exact video input roles only for a resolvable direct model", () => {
+    const parameters = createDirectMediaParameterValidator({});
+    const configured = model({
+      adapter: { id: "dashscope-media", version: "1.0.0" },
+      capabilities: ["video"],
+      model_id: "wan2.7-i2v-2026-04-25",
+      parameter_schema: parameters.parameter_schema,
+      provider_id: "dashscope",
+      version: "2026-04-25",
+    });
+    const binding = createDirectMediaModelBinding({
+      model: configured,
+      parameters,
+      protocol: createDirectMediaProtocolBinding({
+        adapter: configured.adapter,
+        capability: "video",
+        input_roles: ["first_frame", "last_frame", "driving_audio"],
+        model_id: configured.model_id,
+        model_version: configured.version,
+        operation: "dashscope-video",
+        output_policy: "dashscope-managed",
+        protocol: "dashscope-video-wan-media",
+        provider_id: configured.provider_id,
+        submission: "async-task",
+        supports_cancel: true,
+        version: "1.0.0",
+      }),
+    });
+    const registry = build(snapshot([configured]), [registration(configured, {
+      createVideo: () => ({} as VideoGenerationPort),
+      directMediaBindings: [binding],
+    })]);
+    const selection = {
+      model_id: configured.model_id,
+      provider_id: configured.provider_id,
+    };
+
+    const roles = registry.videoInputRoles(selection);
+
+    expect(roles).toEqual(["first_frame", "last_frame", "driving_audio"]);
+    expect(Object.isFrozen(roles)).toBe(true);
+    expect(() => (roles as string[]).push("reference_image")).toThrow();
+    expectCapabilityUnavailable(() => registry.videoInputRoles({
+      ...selection,
+      workflow_id: "i2v-ltx2",
+    }));
+
+    const unverified = { ...configured, verified: false };
+    const unverifiedRegistry = build(snapshot([unverified]), [
+      registration(configured, {
+        createVideo: () => ({} as VideoGenerationPort),
+        directMediaBindings: [binding],
+      }),
+    ]);
+    expectCapabilityUnavailable(() => unverifiedRegistry.videoInputRoles(selection));
+  });
+
   it("rejects missing, duplicate, or identity-mismatched direct-media bindings and factories", () => {
     const parameters = createDirectMediaParameterValidator({});
     const configured = model({

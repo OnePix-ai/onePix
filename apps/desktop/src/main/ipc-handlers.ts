@@ -137,7 +137,8 @@ export interface IpcHandlerDependencies {
   };
   providerUtility: Pick<
     ProviderUtilityClient,
-    "listConnectionCapabilities" | "listWorkflowCatalog" | "testConnection"
+    "listConnectionCapabilities" | "listImageToVideoCapabilities" |
+    "listWorkflowCatalog" | "testConnection"
   >;
   resourceImport: {
     remove(taskId: string): Promise<void>;
@@ -521,6 +522,12 @@ class HandlerRegistration implements Registration {
       case ipcChannels.providerCatalog:
         this.#requireActive();
         return { providers: await this.#dependencies.providerCatalog.list() };
+      case ipcChannels.providerI2vCatalog:
+        this.#requireUtilityReady();
+        return {
+          capabilities: await this.#dependencies.providerUtility
+            .listImageToVideoCapabilities(),
+        };
       case ipcChannels.providerWorkflowCatalog:
         this.#requireUtilityReady();
         return {

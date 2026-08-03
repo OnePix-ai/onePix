@@ -759,6 +759,19 @@ export function createUtilityRuntime(
             });
             return;
           }
+          case "provider.i2v-catalog": {
+            const capabilities = await host.listImageToVideoCapabilities();
+            finishProviderRequest(state, () => {
+              post({
+                capabilities,
+                request_id: command.request_id,
+                schema_version: 1,
+                timestamp: clock.now().toISOString(),
+                type: "provider.i2v-cataloged",
+              });
+            });
+            return;
+          }
           case "provider.workflow-catalog": {
             const workflows = await host.listWorkflowCatalog();
             finishProviderRequest(state, () => {
@@ -927,6 +940,7 @@ export function createUtilityRuntime(
       case "provider.discard":
       case "provider.test":
       case "provider.connection-capabilities":
+      case "provider.i2v-catalog":
       case "provider.workflow-catalog":
       case "provider.workflow-refresh":
         runProviderOperation(result.data);

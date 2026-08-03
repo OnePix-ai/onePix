@@ -421,6 +421,7 @@ function createApiHarness(
     health: { get: async () => ({}) },
     providers: {
       catalog: async () => [],
+      i2vCatalog: async () => [],
       list: providerList,
       refreshWorkflows: providerRefresh,
       setCredential: providerSetCredential,

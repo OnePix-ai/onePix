@@ -6,6 +6,7 @@ import {
   type ProviderActivationResult,
   type ProviderConnectionCapabilitySummary,
   type ProviderConnectionTestResult,
+  type ImageToVideoCapabilityEntry,
   type PreparedProviderWorkflowRefresh,
   type ProviderUtilityControl,
   type WorkflowAvailabilitySummary,
@@ -55,6 +56,8 @@ import {
   ProviderHttpTransport,
 } from "@onepix/provider-adapters/node";
 import type { UtilityEdgeSpeechRuntime } from "../speech/edge-runtime.js";
+import { createImageToVideoCapabilityCatalog } from
+  "./image-to-video-catalog.js";
 
 export interface UtilityProviderHostDependencies {
   readonly clock: ProviderSemaphoreClock;
@@ -152,6 +155,18 @@ export class UtilityProviderHost implements ProviderUtilityControl {
 
   currentSnapshotId(): ProviderSnapshotId | null {
     return this.#active?.registry.snapshot_id ?? null;
+  }
+
+  async listImageToVideoCapabilities(): Promise<
+    readonly ImageToVideoCapabilityEntry[]
+  > {
+    this.#assertAvailable();
+    const active = this.#active?.registry;
+    if (active === undefined) return Object.freeze([]);
+    return createImageToVideoCapabilityCatalog(
+      active,
+      this.#dependencies.workflows?.catalog,
+    );
   }
 
   async listWorkflowCatalog(): Promise<readonly WorkflowCatalogEntry[]> {

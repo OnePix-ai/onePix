@@ -15,6 +15,7 @@ import {
 } from "@onepix/model-ports";
 
 import { taskActivitySchema } from "./task-activity.js";
+import { imageToVideoCapabilityEntrySchema } from "./image-to-video.js";
 
 export { taskIdSchema } from "@onepix/domain";
 
@@ -22,6 +23,7 @@ export const ipcChannels = {
   healthGet: "health:get",
   providerCatalog: "provider:catalog",
   providerCredentialSet: "provider:credential-set",
+  providerI2vCatalog: "provider:i2v-catalog",
   providerList: "provider:list",
   providerTest: "provider:test",
   providerUpsert: "provider:upsert",
@@ -449,6 +451,14 @@ export const ipcContract = {
     request: providerCredentialSetRequestSchema,
     response: responseSchema(
       z.object({ credential_configured: z.literal(true) }).strict(),
+    ),
+  },
+  [ipcChannels.providerI2vCatalog]: {
+    request: emptyRequestSchema,
+    response: responseSchema(
+      z.object({
+        capabilities: z.array(imageToVideoCapabilityEntrySchema).max(256),
+      }).strict(),
     ),
   },
   [ipcChannels.providerList]: {

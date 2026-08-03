@@ -51,6 +51,9 @@ export interface OnePixApi {
     catalog(): Promise<
       IpcSuccessValue<typeof ipcChannels.providerCatalog>["providers"]
     >;
+    i2vCatalog(): Promise<
+      IpcSuccessValue<typeof ipcChannels.providerI2vCatalog>["capabilities"]
+    >;
     list(): Promise<
       IpcSuccessValue<typeof ipcChannels.providerList>["profiles"]
     >;
@@ -414,6 +417,8 @@ export function createOnePixApi(port: IpcRendererPort): OnePixApi {
     providers: Object.freeze({
       catalog: async () =>
         (await invoke(ipcChannels.providerCatalog, {})).providers,
+      i2vCatalog: async () =>
+        (await invoke(ipcChannels.providerI2vCatalog, {})).capabilities,
       list: async () => (await invoke(ipcChannels.providerList, {})).profiles,
       setCredential: (
         profileId: IpcRequest<

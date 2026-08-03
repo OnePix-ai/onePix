@@ -1,5 +1,6 @@
 import {
   utilityCommandSchema,
+  type ImageToVideoCapabilityEntry,
   type ProviderActivationResult,
   type ProviderConnectionCapabilitySummary,
   type ProviderConnectionTestResult,
@@ -217,6 +218,22 @@ export class ProviderUtilityClient implements ProviderUtilityClientContract {
     return Object.freeze(event.capabilities.map((capability) =>
       Object.freeze({ ...capability })
     ));
+  }
+
+  async listImageToVideoCapabilities(): Promise<
+    readonly ImageToVideoCapabilityEntry[]
+  > {
+    const event = await this.#request(
+      "provider.i2v-cataloged",
+      (metadata) => ({ ...metadata, type: "provider.i2v-catalog" }),
+    );
+    if (event.type !== "provider.i2v-cataloged") {
+      throw clientError("PROVIDER_UTILITY_INVALID_RESPONSE");
+    }
+    return Object.freeze(event.capabilities.map((entry) => Object.freeze({
+      ...entry,
+      selection: Object.freeze({ ...entry.selection }),
+    })));
   }
 
   async listWorkflowCatalog(): Promise<readonly WorkflowCatalogEntry[]> {

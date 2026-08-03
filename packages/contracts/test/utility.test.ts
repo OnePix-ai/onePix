@@ -58,6 +58,10 @@ describe("provider Utility contracts", () => {
     },
     {
       ...ENVELOPE,
+      type: "provider.i2v-catalog",
+    },
+    {
+      ...ENVELOPE,
       profile_id: PROFILE_ID,
       snapshot: SNAPSHOT,
       type: "provider.workflow-refresh",
@@ -86,6 +90,15 @@ describe("provider Utility contracts", () => {
       ...ENVELOPE,
       capabilities: [{ mode: "remote-safe", profile_id: PROFILE_ID }],
       type: "provider.connection-capabilities-listed",
+    },
+    {
+      ...ENVELOPE,
+      capabilities: [{
+        display_name: "wan2.7-i2v (DashScope)",
+        selection: { model_id: "wan2.7-i2v", provider_id: "dashscope" },
+        source: "direct",
+      }],
+      type: "provider.i2v-cataloged",
     },
     {
       ...ENVELOPE,

@@ -694,6 +694,11 @@ const WORKFLOW_CATALOG = [{
     workflow_id: "image-flux",
   },
 }];
+const I2V_CATALOG = [{
+  display_name: "wan2.7-i2v (DashScope)",
+  selection: { model_id: "wan2.7-i2v", provider_id: "dashscope" },
+  source: "direct" as const,
+}];
 
 function createHarness(options: {
   profile?: SafeProviderProfile;
@@ -711,6 +716,7 @@ function createHarness(options: {
     providerApply: [] as unknown[],
     providerCapabilities: 0,
     providerCredentialSet: [] as unknown[],
+    providerI2vCatalog: 0,
     providerRefresh: [] as string[],
     providerTest: [] as Array<{ profileId: string; signal: AbortSignal }>,
     providerWorkflowCatalog: 0,
@@ -804,6 +810,10 @@ function createHarness(options: {
           mode: "local-validation" as const,
           profile_id: currentProviderProfile.profile_id,
         }];
+      },
+      listImageToVideoCapabilities: async () => {
+        effects.providerI2vCatalog += 1;
+        return I2V_CATALOG;
       },
       listWorkflowCatalog: async () => {
         effects.providerWorkflowCatalog += 1;
@@ -1023,6 +1033,25 @@ describe("registerIpcHandlers", () => {
     expect(harness.effects.providerWorkflowCatalog).toBe(1);
     expect(JSON.stringify(catalog)).not.toMatch(
       /graph|mapping|remote_workflow|endpoint|filename|output_url|credential|task_state|proxy/,
+    );
+  });
+
+  it("lists the active Utility I2V catalog on its fixed safe channel", async () => {
+    const harness = createHarness({ ready: true });
+    registerIpcHandlers(harness.dependencies);
+
+    const catalog = await handlerFor(
+      harness,
+      ipcChannels.providerI2vCatalog,
+    )(harness.event, {});
+
+    expect(catalog).toEqual({
+      ok: true,
+      value: { capabilities: I2V_CATALOG },
+    });
+    expect(harness.effects.providerI2vCatalog).toBe(1);
+    expect(JSON.stringify(catalog)).not.toMatch(
+      /binding|digest|endpoint|graph|mapping|profile|remote|credential|proxy/,
     );
   });
 

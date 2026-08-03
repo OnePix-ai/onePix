@@ -169,6 +169,11 @@ describe("createUtilityRuntime", () => {
           mode: "local-validation" as const,
           profile_id: "provider_profile_01j00000000000000000000000" as ProviderProfileId,
         }],
+        listImageToVideoCapabilities: async () => [{
+          display_name: "wan2.7-i2v (DashScope)",
+          selection: { model_id: "wan2.7-i2v", provider_id: "dashscope" },
+          source: "direct" as const,
+        }],
         listWorkflowCatalog: async () => [{
           availability: "ready" as const,
           descriptor: {
@@ -234,6 +239,25 @@ describe("createUtilityRuntime", () => {
     });
 
     port.emit({
+      request_id: "provider_request_01j00000000000000000000006",
+      schema_version: 1,
+      timestamp: "2026-07-29T00:00:00.000Z",
+      type: "provider.i2v-catalog",
+    });
+    await settleBackground();
+    expect(port.posted.at(-1)).toEqual({
+      capabilities: [{
+        display_name: "wan2.7-i2v (DashScope)",
+        selection: { model_id: "wan2.7-i2v", provider_id: "dashscope" },
+        source: "direct",
+      }],
+      request_id: "provider_request_01j00000000000000000000006",
+      schema_version: 1,
+      timestamp: "2026-07-11T12:34:56.000Z",
+      type: "provider.i2v-cataloged",
+    });
+
+    port.emit({
       request_id: "provider_request_01j00000000000000000000005",
       schema_version: 1,
       timestamp: "2026-07-29T00:00:00.000Z",
@@ -287,6 +311,7 @@ describe("createUtilityRuntime", () => {
         applyStartupSnapshot: async () => ({ snapshot_id: providerSnapshot.snapshot_id }),
         discardPrepared: async () => undefined,
         listConnectionCapabilities: async () => [],
+        listImageToVideoCapabilities: async () => [],
         listWorkflowCatalog: async () => [],
         prepareWorkflowRefresh: unusedWorkflowRefresh,
         prepareSnapshot: () => new Promise((_resolve, reject) => {
@@ -336,6 +361,7 @@ describe("createUtilityRuntime", () => {
         discardPrepared: async () => undefined,
         dispose: () => { hostDisposed += 1; },
         listConnectionCapabilities: async () => [],
+        listImageToVideoCapabilities: async () => [],
         listWorkflowCatalog: async () => [],
         prepareWorkflowRefresh: unusedWorkflowRefresh,
         prepareSnapshot: async () => ({
@@ -384,6 +410,7 @@ describe("createUtilityRuntime", () => {
         discardPrepared: async () => undefined,
         dispose: () => { hostDisposed += 1; },
         listConnectionCapabilities: async () => [],
+        listImageToVideoCapabilities: async () => [],
         listWorkflowCatalog: async () => [],
         prepareSnapshot: async () => ({
           prepared_id: "provider_prepared_01j00000000000000000000000",
@@ -433,6 +460,7 @@ describe("createUtilityRuntime", () => {
         applyStartupSnapshot: async () => ({ snapshot_id: providerSnapshot.snapshot_id }),
         discardPrepared: async () => undefined,
         listConnectionCapabilities: async () => [],
+        listImageToVideoCapabilities: async () => [],
         listWorkflowCatalog: async () => [],
         prepareWorkflowRefresh: unusedWorkflowRefresh,
         prepareSnapshot: async () => {
@@ -2059,6 +2087,7 @@ function providerTaskLease(
     resolveImage: unsupported,
     resolveSpeech: unsupported,
     resolveText: unsupported,
+    videoInputRoles: unsupported,
     resolveVideo: unsupported,
     resolveVision: unsupported,
     resolveWorkflow: unsupported,

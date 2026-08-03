@@ -463,6 +463,7 @@ describe("Standard real-media Utility integration", () => {
       resolveImage() { throw new Error("unused"); },
       resolveSpeech() { throw new Error("unused"); },
       resolveText: () => text,
+      videoInputRoles() { throw new Error("unused"); },
       resolveVideo() { throw new Error("unused"); },
       resolveVision() { throw new Error("unused"); },
       resolveWorkflow: () => workflowPort,
@@ -571,6 +572,7 @@ describe("Standard real-media Utility integration", () => {
       resolveImage() { throw new Error("unused"); },
       resolveSpeech() { throw new Error("unused"); },
       resolveText: () => text,
+      videoInputRoles() { throw new Error("unused"); },
       resolveVideo() { throw new Error("unused"); },
       resolveVision() { throw new Error("unused"); },
       resolveWorkflow(selection, workflowId) {

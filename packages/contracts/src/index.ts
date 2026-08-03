@@ -1,5 +1,9 @@
 export { productIdentity, type ProductIdentity } from "./brand.js";
 export {
+  imageToVideoCapabilityEntrySchema,
+  type ImageToVideoCapabilityEntry,
+} from "./image-to-video.js";
+export {
   ipcChannels,
   ipcContract,
   ipcErrorSchema,

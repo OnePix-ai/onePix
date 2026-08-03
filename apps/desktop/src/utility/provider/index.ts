@@ -1,4 +1,8 @@
 export {
+  createImageToVideoCapabilityCatalog,
+  isFirstFrameImageToVideoRoles,
+} from "./image-to-video-catalog.js";
+export {
   UtilityProviderHost,
   UtilityProviderHostError,
   type UtilityProviderHostDependencies,

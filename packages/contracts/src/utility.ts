@@ -22,6 +22,10 @@ import {
   type WorkflowAvailabilitySummary,
 } from "./ipc.js";
 import {
+  imageToVideoCapabilityEntrySchema,
+  type ImageToVideoCapabilityEntry,
+} from "./image-to-video.js";
+import {
   previewCompletedPayloadSchema,
   previewCreateInputSchema,
   renderCorrelationIdSchema,
@@ -116,6 +120,10 @@ export const utilityCommandSchema = z.discriminatedUnion("type", [
   z.object({
     ...providerUtilityEnvelope,
     type: z.literal("provider.connection-capabilities"),
+  }).strict(),
+  z.object({
+    ...providerUtilityEnvelope,
+    type: z.literal("provider.i2v-catalog"),
   }).strict(),
   z.object({
     ...providerUtilityEnvelope,
@@ -263,6 +271,11 @@ export const utilityEventSchema = z.discriminatedUnion("type", [
   }).strict(),
   z.object({
     ...providerUtilityEnvelope,
+    capabilities: z.array(imageToVideoCapabilityEntrySchema).max(256),
+    type: z.literal("provider.i2v-cataloged"),
+  }).strict(),
+  z.object({
+    ...providerUtilityEnvelope,
     type: z.literal("provider.workflow-cataloged"),
     workflows: z.array(workflowCatalogEntrySchema),
   }).strict(),
@@ -320,6 +333,9 @@ extends PreparedProviderRegistry {
 export interface ProviderUtilityControl {
   listConnectionCapabilities(): Promise<
     readonly ProviderConnectionCapabilitySummary[]
+  >;
+  listImageToVideoCapabilities(): Promise<
+    readonly ImageToVideoCapabilityEntry[]
   >;
   listWorkflowCatalog(): Promise<readonly WorkflowCatalogEntry[]>;
   prepareSnapshot(

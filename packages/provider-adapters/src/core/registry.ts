@@ -17,6 +17,7 @@ import {
   type SafeProviderProfile,
   type SpeechSynthesisPort,
   type TextGenerationPort,
+  type VideoGenerationInput,
   type VideoGenerationPort,
   type VisionAnalysisPort,
   type WorkflowExecutionPort,
@@ -222,6 +223,25 @@ export class ImmutableProviderRegistrySnapshot implements ProviderRegistrySnapsh
     }));
   }
 
+  videoInputRoles(
+    selection: CapabilitySelection,
+  ): readonly VideoGenerationInput["kind"][] {
+    this.#assertUsable();
+    const resolved = this.#resolve(selection);
+    const factory = resolved?.registration.createVideo;
+    if (
+      selection.workflow_id !== undefined ||
+      !canResolveCapability(resolved, "video", factory)
+    ) {
+      throw unavailable(selection, resolved);
+    }
+    const binding = resolved.registration.directMediaBindings[
+      directMediaModelBindingKeyForModel(resolved.model, "video")
+    ];
+    if (binding === undefined) throw unavailable(selection, resolved);
+    return Object.freeze([...binding.protocol.input_roles]);
+  }
+
   resolveSpeech(selection: CapabilitySelection): SpeechSynthesisPort {
     this.#assertUsable();
     const resolved = this.#resolve(selection);
@@ -274,6 +294,10 @@ export class ImmutableProviderRegistrySnapshot implements ProviderRegistrySnapsh
       resolveVideo: (selection: CapabilitySelection) => {
         assertLeaseUsable();
         return this.resolveVideo(selection);
+      },
+      videoInputRoles: (selection: CapabilitySelection) => {
+        assertLeaseUsable();
+        return this.videoInputRoles(selection);
       },
       resolveSpeech: (selection: CapabilitySelection) => {
         assertLeaseUsable();
