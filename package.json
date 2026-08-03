@@ -30,6 +30,7 @@
     "m5d:gate": "node scripts/run-m5d-gate.mjs",
     "m5e:audit": "node scripts/m5e-audit.mjs",
     "m5e:gate": "node scripts/run-m5e-gate.mjs",
+    "m6a:characterize": "node scripts/run-m6a-characterization.mjs",
     "media:fixtures:check": "node scripts/generate-media-fixtures.mjs --check",
     "media:fixtures:update": "node scripts/generate-media-fixtures.mjs --update",
     "package:current": "pnpm --filter @onepix/desktop package --dir && node scripts/verify-package.mjs release && node scripts/verify-package.mjs --smoke release",

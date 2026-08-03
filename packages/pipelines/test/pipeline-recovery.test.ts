@@ -303,6 +303,42 @@ describe("PipelineRunner recovery lifecycle", () => {
     }
   });
 
+  it("resumes from a definition-owned alternate lifecycle order", async () => {
+    const definition = createDefinition();
+    const steps = [
+      definition.steps[0]!,
+      definition.steps[2]!,
+      definition.steps[1]!,
+      ...definition.steps.slice(3),
+    ];
+    const alternateDefinition = { ...definition, steps };
+    const checkpoints = new MemoryCheckpointStore();
+    checkpoints.values.set(TASK_ID, checkpoint({
+      completed_stage: "determine_title",
+      context: { value: 2 },
+      next_stage: "generate_content",
+    }));
+    const services = createServices();
+    const { runner } = createHarness({ checkpoints });
+
+    const result = await runner.resume({
+      definition: alternateDefinition,
+      services,
+      signal: new AbortController().signal,
+      taskId: TASK_ID,
+    });
+
+    expect(services.calls).toEqual([
+      "generate_content",
+      "plan_visuals",
+      "initialize_storyboard",
+      "produce_assets",
+      "post_production",
+      "finalize",
+    ]);
+    expect(result.completed_stages).toEqual(steps.map(({ id }) => id));
+  });
+
   it("persists an external reference before registration resolves", async () => {
     let observed: PipelineCheckpointV1 | undefined;
     const checkpoints = new MemoryCheckpointStore();

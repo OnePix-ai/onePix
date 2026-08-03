@@ -147,13 +147,23 @@ describe("PipelineRunner", () => {
     await expect(runDefinition(partial)).rejects.toThrow("exactly 8 steps");
   });
 
-  it("rejects an out-of-order definition passed directly to run", async () => {
+  it("runs a definition-owned alternate lifecycle order", async () => {
     const definition = createDefinition();
     const steps = [...definition.steps];
     [steps[0], steps[1]] = [steps[1]!, steps[0]!];
 
+    const result = await runDefinition({ ...definition, steps });
+
+    expect(result.completed_stages).toEqual(steps.map(({ id }) => id));
+  });
+
+  it("rejects duplicate lifecycle stages before executing", async () => {
+    const definition = createDefinition();
+    const steps = [...definition.steps];
+    steps[1] = { ...steps[0]! };
+
     await expect(runDefinition({ ...definition, steps })).rejects.toThrow(
-      "step 0 must be setup_environment",
+      "each pipeline stage exactly once",
     );
   });
 
@@ -290,12 +300,24 @@ describe("PipelineRunner", () => {
     ).toThrow();
   });
 
+  it("accepts a complete alternate stage order", () => {
+    const completedStages = [
+      pipelineStages[1],
+      pipelineStages[0],
+      ...pipelineStages.slice(2),
+    ];
+
+    expect(pipelineRunResultSchema.parse({
+      completed_stages: completedStages,
+      output: { value: 8 },
+      schema_version: 1,
+      status: "completed",
+      task_id: "task_fixture",
+    }).completed_stages).toEqual(completedStages);
+  });
+
   it.each([
     ["partial", pipelineStages.slice(0, -1)],
-    [
-      "reordered",
-      [pipelineStages[1], pipelineStages[0], ...pipelineStages.slice(2)],
-    ],
     [
       "duplicate",
       [pipelineStages[0], pipelineStages[0], ...pipelineStages.slice(2)],

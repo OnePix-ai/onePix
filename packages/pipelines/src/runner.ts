@@ -15,6 +15,7 @@ import {
   onePixErrorRecordSchema,
   pipelineEventSchema,
   pipelineRequestSchema,
+  pipelineStageSchema,
   pipelineStages,
   taskIdSchema,
   type OnePixErrorRecord,
@@ -85,16 +86,15 @@ export interface PipelineRunResult<Output extends JsonValue> {
 
 export const pipelineRunResultSchema = z
   .object({
-    completed_stages: z.tuple([
-      z.literal(pipelineStages[0]),
-      z.literal(pipelineStages[1]),
-      z.literal(pipelineStages[2]),
-      z.literal(pipelineStages[3]),
-      z.literal(pipelineStages[4]),
-      z.literal(pipelineStages[5]),
-      z.literal(pipelineStages[6]),
-      z.literal(pipelineStages[7]),
-    ]),
+    completed_stages: z.array(pipelineStageSchema).length(pipelineStages.length)
+      .superRefine((stages, context) => {
+        if (new Set(stages).size !== pipelineStages.length) {
+          context.addIssue({
+            code: "custom",
+            message: "Completed stages must contain each pipeline stage exactly once",
+          });
+        }
+      }),
     output: z.json(),
     schema_version: z.literal(1),
     status: z.literal("completed"),
@@ -245,7 +245,10 @@ export class PipelineRunner {
 
     const saved = parseCheckpoint(loaded);
     validateCheckpointIdentity(saved, parsedTaskId, validatedDefinition.id, validatedDefinition.version);
-    const startIndex = validateCheckpointStages(saved);
+    const startIndex = validateCheckpointStages(
+      saved,
+      validatedDefinition.steps.map(({ id }) => id),
+    );
 
     if (input !== undefined) {
       const request = parseRequest(validatedDefinition, input);
@@ -301,7 +304,8 @@ export class PipelineRunner {
     let context = state.context;
     let activeStageIndex: number | undefined;
     let lastStageProgress = 0;
-    const completedStages = [...pipelineStages.slice(0, state.startIndex)];
+    const definitionStages = definition.steps.map(({ id }) => id);
+    const completedStages = [...definitionStages.slice(0, state.startIndex)];
     const trace = new TraceWriter(this.#clock, this.#traceSink);
 
     const emit = (event: UnsequencedPipelineEvent): Promise<void> => {
@@ -375,7 +379,7 @@ export class PipelineRunner {
       reference.failure = undefined;
       const publication = publishCheckpoint(
         createCheckpoint(
-          activeStageIndex === 0 ? null : pipelineStages[activeStageIndex! - 1]!,
+          activeStageIndex === 0 ? null : definition.steps[activeStageIndex! - 1]!.id,
           definition.steps[activeStageIndex!]!.id,
         ),
       );
@@ -665,11 +669,14 @@ function validateCheckpointIdentity(
   }
 }
 
-function validateCheckpointStages(checkpoint: PipelineCheckpointV1): number {
+function validateCheckpointStages(
+  checkpoint: PipelineCheckpointV1,
+  stages: readonly PipelineStage[],
+): number {
   const startIndex = checkpoint.next_stage === null
-    ? pipelineStages.length
-    : pipelineStages.indexOf(checkpoint.next_stage);
-  const expectedCompleted = startIndex === 0 ? null : pipelineStages[startIndex - 1];
+    ? stages.length
+    : stages.indexOf(checkpoint.next_stage);
+  const expectedCompleted = startIndex === 0 ? null : stages[startIndex - 1];
   if (checkpoint.completed_stage !== expectedCompleted) {
     throw new Error("Pipeline checkpoint stage transition is invalid");
   }

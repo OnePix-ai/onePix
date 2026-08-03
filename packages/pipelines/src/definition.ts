@@ -26,15 +26,13 @@ export function validatePipelineDefinition<
     throw new Error(`Pipeline definition must contain exactly ${pipelineStages.length} steps`);
   }
 
-  const steps = definition.steps.map((step, index) => {
-    const expectedId = pipelineStages[index];
-    if (step.id !== expectedId) {
-      throw new Error(`Pipeline definition step ${index} must be ${expectedId}`);
-    }
-
+  const steps = definition.steps.map((step) => {
     validateStep(step);
     return Object.freeze({ ...step }) as PipelineStep<Context, Services>;
   });
+  if (new Set(steps.map(({ id }) => id)).size !== pipelineStages.length) {
+    throw new Error("Pipeline definition must contain each pipeline stage exactly once");
+  }
 
   return Object.freeze({
     ...definition,
