@@ -18,6 +18,33 @@ export {
 } from "./runner.js";
 export { TraceWriter } from "./trace.js";
 export {
+  assetBasedAnalyzedAssetSchema,
+  assetBasedArtifactInventoryItemSchema,
+  assetBasedContextSchema,
+  assetBasedPlannedSceneSchema,
+  assetBasedScriptSceneSchema,
+  assetBasedTemplateDescriptorSchema,
+  determineAssetBasedTitle,
+  generateAssetBasedContent,
+  initializeAssetBasedStoryboard,
+  parseAssetBasedTemplateDescriptor,
+  planAssetBasedVisuals,
+  setupAssetBasedEnvironment,
+  type AssetBasedAnalysisPort,
+  type AssetBasedAnalyzedAsset,
+  type AssetBasedContentPort,
+  type AssetBasedContentServices,
+  type AssetBasedContextV1,
+  type AssetBasedInput,
+  type AssetBasedPlanningRuntime,
+  type AssetBasedPlanningServices,
+  type AssetBasedScriptPlanAsset,
+  type AssetBasedScriptPlanRequest,
+  type AssetBasedTemplateDescriptor,
+  type AssetBasedTemplatePort,
+  type AssetBasedWorkspacePort,
+} from "./asset-based/index.js";
+export {
   splitFixedText,
   StandardProgress,
   standardArtifactInventoryItemSchema,
