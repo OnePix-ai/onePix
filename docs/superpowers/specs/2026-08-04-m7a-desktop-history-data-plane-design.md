@@ -241,8 +241,8 @@ suffix. The archive includes available compatible facts and media:
 - `artifacts.json`
 - `final.mp4`
 - regular files under `frames/`
-- `onepix-export.json` with schema version, task ID, file digests, and creation
-  timestamp
+- `onepix-export.json` with schema version, task ID, file digests, and the
+  task's stable `created_at` timestamp
 
 It excludes event journals, checkpoints, Provider snapshots, credentials,
 temporary files, external task IDs, signed URLs, and internal resource grants.
