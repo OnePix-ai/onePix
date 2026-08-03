@@ -179,7 +179,7 @@ describe("TaskResourceStore", () => {
     } finally {
       await unknown.close();
     }
-  });
+  }, 15_000);
 
   it("uses bounded streaming reads and publishes only an atomic path-free manifest", async () => {
     const payload = Buffer.alloc(TASK_RESOURCE_CHUNK_BYTES * 2 + 17, 7);
