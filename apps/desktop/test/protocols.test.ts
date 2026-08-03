@@ -231,7 +231,13 @@ describe("registerProtocolHandlers", () => {
         status: 200,
       }),
     );
-    install({ playbackMediaHandler, previewMediaHandler });
+    const historyMediaHandler = vi.fn(async () =>
+      new Response("verified-history", {
+        headers: { "Content-Type": "image/png" },
+        status: 200,
+      }),
+    );
+    install({ historyMediaHandler, playbackMediaHandler, previewMediaHandler });
 
     const preview = await request(
       "onepix-media",
@@ -245,6 +251,10 @@ describe("registerProtocolHandlers", () => {
       "onepix-media",
       `onepix-media://playback_01j00000000000000000000000/${"b".repeat(64)}.mp4`,
     );
+    const history = await request(
+      "onepix-media",
+      `onepix-media://history_media_01j00000000000000000000000/${"c".repeat(64)}.png`,
+    );
 
     expect(preview.status).toBe(200);
     expect(await preview.text()).toBe("verified-preview");
@@ -252,6 +262,9 @@ describe("registerProtocolHandlers", () => {
     expect(playback.status).toBe(200);
     expect(await playback.text()).toBe("verified-playback");
     expect(playbackMediaHandler).toHaveBeenCalledTimes(1);
+    expect(history.status).toBe(200);
+    expect(await history.text()).toBe("verified-history");
+    expect(historyMediaHandler).toHaveBeenCalledTimes(1);
     expect(media.status).toBe(200);
     expect(await media.text()).toBe("0123456789");
   });

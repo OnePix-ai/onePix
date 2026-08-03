@@ -47,6 +47,14 @@ export interface OnePixApi {
   health: {
     get(): Promise<IpcSuccessValue<typeof ipcChannels.healthGet>>;
   };
+  history: {
+    get(
+      taskId: IpcRequest<typeof ipcChannels.historyGet>["task_id"],
+    ): Promise<IpcSuccessValue<typeof ipcChannels.historyGet>>;
+    list(
+      query: IpcRequest<typeof ipcChannels.historyList>["query"],
+    ): Promise<IpcSuccessValue<typeof ipcChannels.historyList>>;
+  };
   providers: {
     actionTransferCatalog(): Promise<
       IpcSuccessValue<
@@ -141,6 +149,8 @@ export class OnePixApiError extends Error {
 }
 
 const m1FailureMessages = new Map<string, string>([
+  ["CONFIG_MISSING", "History task is unavailable"],
+  ["INPUT_INVALID", "Invalid request"],
   ["M1_IPC_INVALID_COMMAND", "Request failed"],
   ["M1_IPC_INVALID_REQUEST", "Invalid request"],
   ["M1_IPC_INVALID_RESPONSE", "Request failed"],
@@ -152,6 +162,9 @@ const m1FailureMessages = new Map<string, string>([
   ["M3_PREVIEW_FAILED", "Template preview failed"],
   ["M3_PREVIEW_IN_PROGRESS", "Preview already requested"],
   ["M3_PREVIEW_UNAVAILABLE", "Preview unavailable"],
+  ["STORAGE_FAILED", "History task data is unavailable"],
+  ["TASK_CANCELLED", "History request cancelled"],
+  ["TASK_INTERRUPTED", "History service unavailable"],
 ]);
 
 function invalidRequest(): OnePixApiError {
@@ -421,6 +434,14 @@ export function createOnePixApi(port: IpcRendererPort): OnePixApi {
   return Object.freeze({
     health: Object.freeze({
       get: () => invoke(ipcChannels.healthGet, {}),
+    }),
+    history: Object.freeze({
+      get: (
+        taskId: IpcRequest<typeof ipcChannels.historyGet>["task_id"],
+      ) => invoke(ipcChannels.historyGet, { task_id: taskId }),
+      list: (
+        query: IpcRequest<typeof ipcChannels.historyList>["query"],
+      ) => invoke(ipcChannels.historyList, { query }),
     }),
     providers: Object.freeze({
       actionTransferCatalog: async () =>

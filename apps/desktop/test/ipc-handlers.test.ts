@@ -7,11 +7,16 @@ import {
   createImageToVideoInput,
 } from "@onepix/application";
 import {
+  historyDetailSchema,
+  historyMediaRefSchema,
+  historyPageSchema,
+  historyUtilityDetailSchema,
   ipcChannels,
   ipcContract,
   utilityCommandSchema,
   type UtilityCommand,
   type UtilityEvent,
+  type HistoryMediaDescriptorV1,
 } from "@onepix/contracts";
 import {
   playbackRefSchema,
@@ -759,6 +764,108 @@ const PLAYBACK_REF = playbackRefSchema.parse({
   task_id: "task_1",
   url: `onepix-media://playback_01j00000000000000000000000/${FINAL_VIDEO.digest}.mp4`,
 });
+const HISTORY_TASK_ID = "task_history_ipc";
+const HISTORY_SUMMARY = {
+  completed_at: "2026-07-12T00:00:00.000Z",
+  created_at: "2026-07-12T00:00:00.000Z",
+  diagnostic_code: null,
+  duration_seconds: 4,
+  export_available: true,
+  frame_count: 1,
+  has_final_video: true,
+  persistence_warning: false,
+  pipeline_id: "standard",
+  resumable: false,
+  schema_version: 1 as const,
+  status: "completed" as const,
+  task_id: HISTORY_TASK_ID,
+  title: "History IPC fixture",
+  updated_at: "2026-07-12T00:00:00.000Z",
+};
+const HISTORY_FINAL_DESCRIPTOR = {
+  digest: "7".repeat(64),
+  media_type: "video/mp4" as const,
+  path: "final/video.mp4",
+  purpose: "final_playback" as const,
+  schema_version: 1 as const,
+  size: 24,
+  task_id: HISTORY_TASK_ID,
+};
+const HISTORY_FRAME_DESCRIPTOR = {
+  digest: "8".repeat(64),
+  media_type: "image/png" as const,
+  path: "frames/000/frame.png",
+  purpose: "frame_preview" as const,
+  schema_version: 1 as const,
+  size: 16,
+  task_id: HISTORY_TASK_ID,
+};
+const HISTORY_UTILITY_DETAIL = historyUtilityDetailSchema.parse({
+  delete_eligible: true,
+  export_eligible: true,
+  facts: [{ key: "mode", label: "Mode", value: "fixed" }],
+  final_media: HISTORY_FINAL_DESCRIPTOR,
+  frames: [{
+    duration_seconds: 4,
+    index: 0,
+    media: HISTORY_FRAME_DESCRIPTOR,
+    media_kind: "image",
+    narration: "Frame one",
+    schema_version: 1,
+  }],
+  schema_version: 1,
+  summary: HISTORY_SUMMARY,
+  terminal_diagnostic: null,
+  warnings: [],
+});
+const HISTORY_PAGE = historyPageSchema.parse({
+  items: [HISTORY_SUMMARY],
+  page: 1,
+  page_size: 20,
+  schema_version: 1,
+  stats: {
+    cancelled: 0,
+    completed: 1,
+    failed: 0,
+    interrupted: 0,
+    pending: 0,
+    running: 0,
+    schema_version: 1,
+    total: 1,
+  },
+  total: 1,
+  total_pages: 1,
+});
+
+function historyReference(
+  descriptor: HistoryMediaDescriptorV1,
+) {
+  const video = descriptor.media_type === "video/mp4";
+  const id = video
+    ? "history_media_01j00000000000000000000000"
+    : "history_media_01j00000000000000000000001";
+  const extension = video ? "mp4" : "png";
+  return historyMediaRefSchema.parse({
+    digest: descriptor.digest,
+    expires_at: "2026-07-12T00:05:00.000Z",
+    id,
+    media_type: descriptor.media_type,
+    purpose: descriptor.purpose,
+    schema_version: 1,
+    size: descriptor.size,
+    task_id: descriptor.task_id,
+    url: `onepix-media://${id}/${descriptor.digest}.${extension}`,
+  });
+}
+
+const HISTORY_DETAIL = historyDetailSchema.parse({
+  ...HISTORY_UTILITY_DETAIL,
+  final_media: historyReference(HISTORY_FINAL_DESCRIPTOR),
+  frames: [{
+    ...HISTORY_UTILITY_DETAIL.frames[0],
+    media: historyReference(HISTORY_FRAME_DESCRIPTOR),
+  }],
+});
 
 const projectedTaskEvent = {
   action: "Pipeline completed",
@@ -823,6 +930,11 @@ function createHarness(options: {
   const utility = new FakeUtility();
   const ipcMain = new FakeIpcMain();
   const effects = {
+    historyAuthorizations: [] as unknown[],
+    historyGets: [] as Array<{ signal: AbortSignal; taskId: string }>,
+    historyLists: [] as Array<{ query: unknown; signal: AbortSignal }>,
+    historyRevocations: [] as unknown[],
+    historyTaskRevocations: [] as string[],
     playbackAccess: [] as unknown[],
     playbackRevocations: [] as unknown[],
     previewAccess: [] as unknown[],
@@ -859,6 +971,31 @@ function createHarness(options: {
     clock: { now: () => new Date(now) },
     frameResolver: resolver,
     ipcMain,
+    historyMediaAccess: {
+      authorize: async (descriptor: HistoryMediaDescriptorV1) => {
+        effects.historyAuthorizations.push(descriptor);
+        return {
+          access: Object.freeze({ descriptor }),
+          reference: historyReference(descriptor),
+        };
+      },
+      revoke: (access: unknown) => {
+        effects.historyRevocations.push(access);
+      },
+      revokeTask: (taskId: string) => {
+        effects.historyTaskRevocations.push(taskId);
+      },
+    },
+    historyUtility: {
+      async get(taskId: string, signal?: AbortSignal) {
+        effects.historyGets.push({ signal: signal!, taskId });
+        return HISTORY_UTILITY_DETAIL;
+      },
+      async list(query: unknown, signal?: AbortSignal) {
+        effects.historyLists.push({ query, signal: signal! });
+        return HISTORY_PAGE;
+      },
+    },
     nextRequestId: () => "request_1",
     nextTaskId: () => "task_1",
     playbackAccess: {
@@ -1130,6 +1267,109 @@ function handlerFor(harness: ReturnType<typeof createHarness>, channel: string):
 }
 
 describe("registerIpcHandlers", () => {
+  it("lists history and atomically authorizes every detail media descriptor", async () => {
+    const harness = createHarness({ ready: true });
+    registerIpcHandlers(harness.dependencies);
+
+    const listed = await handlerFor(harness, ipcChannels.historyList)(
+      harness.event,
+      { query: {
+        page: 1,
+        page_size: 20,
+        schema_version: 1,
+        sort: "created_desc",
+      } },
+    );
+    const detail = await handlerFor(harness, ipcChannels.historyGet)(
+      harness.event,
+      { task_id: HISTORY_TASK_ID },
+    );
+
+    expect(listed).toEqual({ ok: true, value: HISTORY_PAGE });
+    expect(detail).toEqual({ ok: true, value: HISTORY_DETAIL });
+    expect(harness.effects.historyAuthorizations).toEqual([
+      HISTORY_FINAL_DESCRIPTOR,
+      HISTORY_FRAME_DESCRIPTOR,
+    ]);
+    expect(harness.effects.historyGets).toHaveLength(1);
+    expect(harness.effects.historyLists).toHaveLength(1);
+    expect(JSON.stringify(detail)).not.toMatch(
+      /final\/video|frames\/000|\/Users\/|credential|signed_url/iu,
+    );
+  });
+
+  it("cancels pending history reads and revokes grants with sender lifecycle", async () => {
+    const harness = createHarness({ ready: true });
+    let pendingSignal: AbortSignal | undefined;
+    harness.dependencies.historyUtility.list = (_query, signal) => {
+      pendingSignal = signal;
+      return new Promise((_, reject) => {
+        signal?.addEventListener("abort", () => reject(new Error("cancelled")), {
+          once: true,
+        });
+      });
+    };
+    registerIpcHandlers(harness.dependencies);
+
+    const pending = handlerFor(harness, ipcChannels.historyList)(
+      harness.event,
+      { query: {
+        page: 1,
+        page_size: 20,
+        schema_version: 1,
+        sort: "created_desc",
+      } },
+    );
+    await Promise.resolve();
+    harness.senderLifecycle.emitNavigation(harness.sender);
+    await pending;
+    expect(pendingSignal?.aborted).toBe(true);
+
+    const live = createHarness({ ready: true });
+    const registration = registerIpcHandlers(live.dependencies);
+    await handlerFor(live, ipcChannels.historyGet)(
+      live.event,
+      { task_id: HISTORY_TASK_ID },
+    );
+    live.senderLifecycle.emitDestroyed(live.sender);
+    expect(live.effects.historyRevocations).toHaveLength(2);
+    expect(live.senderLifecycle.listenerCount(live.sender)).toBe(0);
+
+    const taskScoped = createHarness({ ready: true });
+    const taskRegistration = registerIpcHandlers(taskScoped.dependencies);
+    await handlerFor(taskScoped, ipcChannels.historyGet)(
+      taskScoped.event,
+      { task_id: HISTORY_TASK_ID },
+    );
+    taskRegistration.revokeHistoryTask(HISTORY_TASK_ID);
+    expect(taskScoped.effects.historyRevocations).toHaveLength(2);
+    expect(taskScoped.effects.historyTaskRevocations).toEqual([HISTORY_TASK_ID]);
+    registration.dispose();
+  });
+
+  it("revokes partial history authorization and returns no URL on failure", async () => {
+    const harness = createHarness({ ready: true });
+    let calls = 0;
+    harness.dependencies.historyMediaAccess.authorize = async (descriptor) => {
+      calls += 1;
+      if (calls === 2) throw new Error("authorization failed");
+      return {
+        access: Object.freeze({ descriptor }),
+        reference: historyReference(descriptor),
+      };
+    };
+    registerIpcHandlers(harness.dependencies);
+
+    const response = await handlerFor(harness, ipcChannels.historyGet)(
+      harness.event,
+      { task_id: HISTORY_TASK_ID },
+    );
+
+    expect(response).toMatchObject({ ok: false });
+    expect(harness.effects.historyRevocations).toHaveLength(1);
+    expect(JSON.stringify(response)).not.toContain("onepix-media://");
+  });
+
   it("lists and catalogs only strict renderer-safe provider values", async () => {
     const harness = createHarness();
     registerIpcHandlers(harness.dependencies);

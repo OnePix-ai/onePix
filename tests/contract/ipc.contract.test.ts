@@ -65,9 +65,16 @@ describe("desktop IPC contract exports", () => {
     type Subscription = ReturnType<OnePixApi["task"]["subscribe"]>;
 
     expectTypeOf<keyof OnePixApi>().toEqualTypeOf<
-      "health" | "providers" | "resource" | "settings" | "task" | "templates"
+      | "health"
+      | "history"
+      | "providers"
+      | "resource"
+      | "settings"
+      | "task"
+      | "templates"
     >();
     expectTypeOf<keyof OnePixApi["health"]>().toEqualTypeOf<"get">();
+    expectTypeOf<keyof OnePixApi["history"]>().toEqualTypeOf<"get" | "list">();
     expectTypeOf<keyof OnePixApi["providers"]>().toEqualTypeOf<
       | "actionTransferCatalog"
       | "catalog"

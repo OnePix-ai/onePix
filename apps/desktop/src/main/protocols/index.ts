@@ -57,6 +57,13 @@ export {
   type ActivePreviewAccess,
 } from "./preview-protocol.js";
 export {
+  HistoryMediaAccessRegistry,
+  createHistoryMediaAccessRegistry,
+  createHistoryMediaProtocolHandler,
+  type ActiveHistoryMediaAccess,
+  type AuthorizedHistoryMedia,
+} from "./history-media-protocol.js";
+export {
   PlaybackAccessRegistry,
   createPlaybackAccessRegistry,
   createPlaybackProtocolHandler,

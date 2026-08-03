@@ -55,6 +55,7 @@ export interface ProtocolFileSystem {
 
 export interface RegisterProtocolDependencies {
   readonly filesystem?: ProtocolFileSystem;
+  readonly historyMediaHandler?: ProtocolHandler;
   readonly playbackMediaHandler?: ProtocolHandler;
   readonly previewMediaHandler?: ProtocolHandler;
   readonly protocol: ProtocolAdapter;
@@ -143,6 +144,9 @@ export function registerProtocolHandlers(
         if (authority === "playback" && dependencies.playbackMediaHandler !== undefined) {
           return dependencies.playbackMediaHandler(request);
         }
+        if (authority === "history" && dependencies.historyMediaHandler !== undefined) {
+          return dependencies.historyMediaHandler(request);
+        }
         return rootedMediaHandler(request);
       },
     ],
@@ -199,7 +203,7 @@ export function registerProtocolHandlers(
 
 function authorizedMediaAuthority(
   value: string,
-): "playback" | "preview" | undefined {
+): "history" | "playback" | "preview" | undefined {
   const prefix = "onepix-media://";
   if (typeof value !== "string" || !value.startsWith(prefix)) {
     return undefined;
@@ -213,7 +217,9 @@ function authorizedMediaAuthority(
     ? "preview"
     : /^playback_[a-z0-9]{26}$/u.test(authority)
       ? "playback"
-      : undefined;
+      : /^history_media_[a-z0-9]{26}$/u.test(authority)
+        ? "history"
+        : undefined;
 }
 
 function createHandler(

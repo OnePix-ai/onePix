@@ -6,6 +6,9 @@ import {
   standardInputSchema,
 } from "@onepix/application";
 import {
+  historyDetailSchema,
+  historyMediaRefSchema,
+  historyUtilityDetailSchema,
   ipcChannels,
   ipcContract,
   projectTaskActivity,
@@ -14,6 +17,11 @@ import {
   utilityEventSchema,
   type IpcChannel,
   type IpcRequest,
+  type HistoryListQueryV1,
+  type HistoryMediaDescriptorV1,
+  type HistoryMediaRefV1,
+  type HistoryPageV1,
+  type HistoryUtilityDetailV1,
   type ProviderConnectionTestResult,
   type ProviderUtilityClient,
   type RendererProviderProfileDraft,
@@ -24,6 +32,7 @@ import {
   type WorkflowAvailabilitySummary,
 } from "@onepix/contracts";
 import {
+  onePixErrorCodeSchema,
   playbackRefSchema,
   resourceRefSchema,
   type ArtifactRef,
@@ -31,6 +40,7 @@ import {
   type PlaybackRef,
   type PreviewRef,
   type ResourceRef,
+  type TaskId,
 } from "@onepix/domain";
 import {
   actionTransferOutputSchema,
@@ -62,6 +72,8 @@ import {
   sanitizeSettingsForRenderer,
 } from "../shared/settings-sanitizer.js";
 import type { ActivePlaybackAccess } from "./protocols/playback-protocol.js";
+import type { ActiveHistoryMediaAccess } from
+  "./protocols/history-media-protocol.js";
 
 type Dispose = () => void;
 
@@ -100,6 +112,24 @@ export interface IpcHandlerDependencies {
   clock: { now(): Date };
   frameResolver: CurrentFrameResolver;
   ipcMain: IpcMainAdapter;
+  historyMediaAccess: {
+    authorize(descriptor: HistoryMediaDescriptorV1): Promise<{
+      readonly access: ActiveHistoryMediaAccess;
+      readonly reference: HistoryMediaRefV1;
+    }>;
+    revoke(access: ActiveHistoryMediaAccess): void;
+    revokeTask(taskId: string): void;
+  };
+  historyUtility: {
+    get(
+      taskId: TaskId,
+      signal?: AbortSignal,
+    ): Promise<HistoryUtilityDetailV1>;
+    list(
+      query: HistoryListQueryV1,
+      signal?: AbortSignal,
+    ): Promise<HistoryPageV1>;
+  };
   nextRequestId(): string;
   nextTaskId(): string;
   playbackAccess: {
@@ -197,12 +227,15 @@ interface Registration {
     activeTaskSubscriptions: number;
   };
   dispose(): void;
+  revokeHistoryTask(taskId: string): void;
   retireAfterReplacement(): void;
 }
 
 interface SenderEntry {
   active: boolean;
   readonly frame: TrustedSenderSnapshot;
+  readonly historyMediaAccesses: Map<string, Set<ActiveHistoryMediaAccess>>;
+  readonly historyRequests: Map<AbortController, string | null>;
   pendingPreview: PendingPreview | undefined;
   readonly playbackAccesses: Map<string, ActivePlaybackAccess>;
   readonly providerTests: Set<AbortController>;
@@ -314,6 +347,35 @@ function parseCommand(value: unknown): UtilityCommand {
   throw new IpcFailure("M1_IPC_INVALID_COMMAND", "Request failed");
 }
 
+function sameHistoryMedia(
+  descriptor: HistoryMediaDescriptorV1,
+  reference: HistoryMediaRefV1,
+): boolean {
+  return descriptor.digest === reference.digest &&
+    descriptor.media_type === reference.media_type &&
+    descriptor.purpose === reference.purpose &&
+    descriptor.size === reference.size &&
+    descriptor.task_id === reference.task_id;
+}
+
+function historyIpcFailure(error: unknown): IpcFailure {
+  const candidate = error !== null && typeof error === "object" && "code" in error
+    ? error.code
+    : undefined;
+  const parsed = onePixErrorCodeSchema.safeParse(candidate);
+  const code = parsed.success ? parsed.data : "STORAGE_FAILED";
+  const message = code === "INPUT_INVALID"
+    ? "Invalid request"
+    : code === "CONFIG_MISSING"
+    ? "History task is unavailable"
+    : code === "TASK_CANCELLED"
+    ? "History request cancelled"
+    : code === "TASK_INTERRUPTED"
+    ? "History service unavailable"
+    : "History task data is unavailable";
+  return new IpcFailure(code, message);
+}
+
 class HandlerRegistration implements Registration {
   readonly #deferredCleanup = new Set<Dispose>();
   readonly #dependencies: IpcHandlerDependencies;
@@ -385,6 +447,26 @@ class HandlerRegistration implements Registration {
     this.#retainPendingCleanup();
   }
 
+  revokeHistoryTask(taskId: string): void {
+    for (const entry of this.#entries.values()) {
+      for (const [controller, requestTaskId] of entry.historyRequests) {
+        if (requestTaskId === taskId && !controller.signal.aborted) {
+          controller.abort(new DOMException("History access revoked", "AbortError"));
+        }
+      }
+      const accesses = entry.historyMediaAccesses.get(taskId);
+      if (accesses !== undefined) {
+        entry.historyMediaAccesses.delete(taskId);
+        for (const access of accesses) this.#revokeHistoryMedia(access);
+      }
+    }
+    try {
+      this.#dependencies.historyMediaAccess.revokeTask(taskId);
+    } catch {
+      // Local handles were already revoked; registry cleanup remains best effort.
+    }
+  }
+
   retireAfterReplacement(): void {
     this.#ownedRoutes.clear();
     this.#deactivate();
@@ -437,6 +519,8 @@ class HandlerRegistration implements Registration {
       active: true,
       disposers: [],
       frame,
+      historyMediaAccesses: new Map(),
+      historyRequests: new Map(),
       pendingPreview: undefined,
       pendingTaskEvents: new Map(),
       playbackAccesses: new Map(),
@@ -531,6 +615,24 @@ class HandlerRegistration implements Registration {
       case ipcChannels.healthGet:
         this.#requireUtilityReady();
         return {};
+      case ipcChannels.historyList:
+        return this.#readHistoryList(
+          (request as IpcRequest<typeof ipcChannels.historyList>).query,
+          sender,
+          frame,
+          send,
+        );
+      case ipcChannels.historyGet:
+        return this.#readHistoryDetail(
+          (request as IpcRequest<typeof ipcChannels.historyGet>).task_id,
+          sender,
+          frame,
+          send,
+        );
+      case ipcChannels.historyImportLegacy:
+      case ipcChannels.historyExportTask:
+      case ipcChannels.historyDeleteTask:
+        throw new IpcFailure("M1_IPC_UNAVAILABLE", "Service unavailable");
       case ipcChannels.providerCatalog:
         this.#requireActive();
         return { providers: await this.#dependencies.providerCatalog.list() };
@@ -816,6 +918,16 @@ class HandlerRegistration implements Registration {
       }
     }
     entry.providerTests.clear();
+    for (const controller of entry.historyRequests.keys()) {
+      if (!controller.signal.aborted) {
+        controller.abort(new DOMException("History request revoked", "AbortError"));
+      }
+    }
+    entry.historyRequests.clear();
+    for (const accesses of entry.historyMediaAccesses.values()) {
+      for (const access of accesses) this.#revokeHistoryMedia(access);
+    }
+    entry.historyMediaAccesses.clear();
     for (const prepared of [...entry.preparedTasks.values()]) {
       this.#releasePrepared(entry, prepared, true);
     }
@@ -848,6 +960,124 @@ class HandlerRegistration implements Registration {
     }
     if (entry.tasks.size === 0) {
       this.#invalidateEntry(entry);
+    }
+  }
+
+  async #readHistoryList(
+    query: HistoryListQueryV1,
+    sender: IpcSender,
+    frame: TrustedSenderSnapshot,
+    send: (channel: string, value: unknown) => void,
+  ): Promise<HistoryPageV1> {
+    return this.#runHistoryRequest(
+      null,
+      sender,
+      frame,
+      send,
+      async (_entry, signal) =>
+        this.#dependencies.historyUtility.list(query, signal),
+    );
+  }
+
+  async #readHistoryDetail(
+    taskId: TaskId,
+    sender: IpcSender,
+    frame: TrustedSenderSnapshot,
+    send: (channel: string, value: unknown) => void,
+  ) {
+    return this.#runHistoryRequest(
+      taskId,
+      sender,
+      frame,
+      send,
+      async (entry, signal) => {
+        const detail = historyUtilityDetailSchema.parse(
+          await this.#dependencies.historyUtility.get(taskId, signal),
+        );
+        this.#requireLiveEntry(entry);
+        const accesses: ActiveHistoryMediaAccess[] = [];
+        const authorize = async (
+          descriptor: HistoryMediaDescriptorV1,
+        ): Promise<HistoryMediaRefV1> => {
+          const authorized = await this.#dependencies.historyMediaAccess.authorize(
+            descriptor,
+          );
+          accesses.push(authorized.access);
+          this.#requireLiveEntry(entry);
+          const reference = historyMediaRefSchema.parse(authorized.reference);
+          if (!sameHistoryMedia(descriptor, reference)) {
+            throw new IpcFailure("STORAGE_FAILED", "History task data is unavailable");
+          }
+          return reference;
+        };
+
+        try {
+          const finalMedia = detail.final_media === undefined
+            ? undefined
+            : await authorize(detail.final_media);
+          const frames = [];
+          for (const frameSummary of detail.frames) {
+            frames.push({
+              ...frameSummary,
+              ...(frameSummary.media === undefined
+                ? {}
+                : { media: await authorize(frameSummary.media) }),
+            });
+          }
+          const projected = historyDetailSchema.parse({
+            ...detail,
+            ...(finalMedia === undefined ? {} : { final_media: finalMedia }),
+            frames,
+          });
+          this.#requireLiveEntry(entry);
+          const prior = entry.historyMediaAccesses.get(taskId);
+          if (prior !== undefined) {
+            entry.historyMediaAccesses.delete(taskId);
+            for (const access of prior) this.#revokeHistoryMedia(access);
+          }
+          if (accesses.length > 0) {
+            entry.historyMediaAccesses.set(taskId, new Set(accesses));
+          }
+          return projected;
+        } catch (error) {
+          for (const access of accesses) this.#revokeHistoryMedia(access);
+          throw error;
+        }
+      },
+    );
+  }
+
+  async #runHistoryRequest<T>(
+    taskId: string | null,
+    sender: IpcSender,
+    frame: TrustedSenderSnapshot,
+    send: (channel: string, value: unknown) => void,
+    operation: (entry: SenderEntry, signal: AbortSignal) => Promise<T>,
+  ): Promise<T> {
+    this.#requireUtilityReady();
+    const entry = this.#getOrCreateEntry(sender, frame, send);
+    const controller = new AbortController();
+    entry.historyRequests.set(controller, taskId);
+    try {
+      const value = await operation(entry, controller.signal);
+      this.#requireLiveEntry(entry);
+      return value;
+    } catch (error) {
+      if (!entry.active) {
+        throw new IpcFailure("M1_IPC_UNAVAILABLE", "Service unavailable");
+      }
+      if (error instanceof IpcFailure) throw error;
+      throw historyIpcFailure(error);
+    } finally {
+      entry.historyRequests.delete(controller);
+    }
+  }
+
+  #revokeHistoryMedia(access: ActiveHistoryMediaAccess): void {
+    try {
+      this.#dependencies.historyMediaAccess.revoke(access);
+    } catch {
+      // Revocation remains idempotent across lifecycle races and replacements.
     }
   }
 

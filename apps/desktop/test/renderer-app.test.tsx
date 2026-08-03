@@ -485,6 +485,14 @@ function createApiHarness(
     .mockResolvedValue(CONFIGURED_PROVIDER_PROFILE);
   const api: OnePixApi = {
     health: { get: async () => ({}) },
+    history: {
+      get: async () => {
+        throw new Error("Quick Create does not read history");
+      },
+      list: async () => {
+        throw new Error("Quick Create does not read history");
+      },
+    },
     providers: {
       actionTransferCatalog,
       catalog: async () => [],
@@ -2857,6 +2865,7 @@ describe("Standard Quick Create", () => {
     await readyForm();
     expect(Object.keys(window.onePix).sort()).toEqual([
       "health",
+      "history",
       "providers",
       "resource",
       "settings",

@@ -208,6 +208,14 @@ function harness(profiles: RendererProviderProfile[] = PROFILES): {
   return {
     api: {
       health: { get: async () => ({}) },
+      history: {
+        get: async () => {
+          throw new Error("not used");
+        },
+        list: async () => {
+          throw new Error("not used");
+        },
+      },
       providers: {
         actionTransferCatalog: async () => [],
         catalog: async () => [],

@@ -1,4 +1,9 @@
-import { ipcChannels, type IpcChannel } from "@onepix/contracts";
+import {
+  historyDetailSchema,
+  historyPageSchema,
+  ipcChannels,
+  type IpcChannel,
+} from "@onepix/contracts";
 import { describe, expect, it, vi } from "vitest";
 
 import {
@@ -50,6 +55,52 @@ const PREVIEW_REF = {
   schema_version: 1 as const,
   task_id: "task_01j00000000000000000000000",
 };
+const HISTORY_TASK_ID = "task_history_preload";
+const HISTORY_SUMMARY = {
+  completed_at: "2026-07-18T00:00:00.000Z",
+  created_at: "2026-07-18T00:00:00.000Z",
+  diagnostic_code: null,
+  duration_seconds: 4,
+  export_available: true,
+  frame_count: 0,
+  has_final_video: false,
+  persistence_warning: false,
+  pipeline_id: "standard",
+  resumable: false,
+  schema_version: 1 as const,
+  status: "completed" as const,
+  task_id: HISTORY_TASK_ID,
+  title: "History preload fixture",
+  updated_at: "2026-07-18T00:00:00.000Z",
+};
+const HISTORY_PAGE = historyPageSchema.parse({
+  items: [HISTORY_SUMMARY],
+  page: 1,
+  page_size: 20,
+  schema_version: 1,
+  stats: {
+    cancelled: 0,
+    completed: 1,
+    failed: 0,
+    interrupted: 0,
+    pending: 0,
+    running: 0,
+    schema_version: 1,
+    total: 1,
+  },
+  total: 1,
+  total_pages: 1,
+});
+const HISTORY_DETAIL = historyDetailSchema.parse({
+  delete_eligible: true,
+  export_eligible: true,
+  facts: [],
+  frames: [],
+  schema_version: 1,
+  summary: HISTORY_SUMMARY,
+  terminal_diagnostic: null,
+  warnings: [],
+});
 const PROVIDER_PROFILE_ID = "provider_profile_01j00000000000000000000000" as const;
 const PROVIDER_PROFILE = {
   adapter: { id: "openai-compatible", version: "1.0.0" },
@@ -202,6 +253,10 @@ function responseFor(channel: IpcChannel, request: unknown): unknown {
   switch (channel) {
     case ipcChannels.healthGet:
       return { ok: true, value: {} };
+    case ipcChannels.historyList:
+      return { ok: true, value: HISTORY_PAGE };
+    case ipcChannels.historyGet:
+      return { ok: true, value: HISTORY_DETAIL };
     case ipcChannels.providerCatalog:
       return { ok: true, value: { providers: [PROVIDER_DESCRIPTOR] } };
     case ipcChannels.providerActionTransferCatalog:
@@ -408,6 +463,7 @@ describe("createOnePixApi", () => {
 
     expect(Object.keys(api)).toEqual([
       "health",
+      "history",
       "providers",
       "task",
       "resource",
@@ -415,6 +471,7 @@ describe("createOnePixApi", () => {
       "templates",
     ]);
     expect(Object.keys(api.health)).toEqual(["get"]);
+    expect(Object.keys(api.history).sort()).toEqual(["get", "list"]);
     expect(Object.keys(api.providers)).toEqual([
       "actionTransferCatalog",
       "catalog",
@@ -468,6 +525,13 @@ describe("createOnePixApi", () => {
 
     expect(unsubscribe).toBeTypeOf("function");
     await expect(api.health.get()).resolves.toEqual({});
+    await expect(api.history.list({
+      page: 1,
+      page_size: 20,
+      schema_version: 1,
+      sort: "created_desc",
+    })).resolves.toEqual(HISTORY_PAGE);
+    await expect(api.history.get(HISTORY_TASK_ID)).resolves.toEqual(HISTORY_DETAIL);
     await expect(api.providers.actionTransferCatalog()).resolves.toEqual(
       ACTION_TRANSFER_CATALOG,
     );
@@ -514,6 +578,19 @@ describe("createOnePixApi", () => {
     expect(port.invocations).toEqual([
       { channel: ipcChannels.taskSubscribe, request: { task_id: "task_1" } },
       { channel: ipcChannels.healthGet, request: {} },
+      {
+        channel: ipcChannels.historyList,
+        request: { query: {
+          page: 1,
+          page_size: 20,
+          schema_version: 1,
+          sort: "created_desc",
+        } },
+      },
+      {
+        channel: ipcChannels.historyGet,
+        request: { task_id: HISTORY_TASK_ID },
+      },
       { channel: ipcChannels.providerActionTransferCatalog, request: {} },
       { channel: ipcChannels.providerCatalog, request: {} },
       { channel: ipcChannels.providerI2vCatalog, request: {} },
@@ -577,6 +654,42 @@ describe("createOnePixApi", () => {
       return true;
     });
     expect(port.invocations).toEqual([]);
+  });
+
+  it("rejects unsafe history requests and path-bearing responses", async () => {
+    const port = new FakeIpcRendererPort();
+    const api = createOnePixApi(port);
+
+    await expect(api.history.get("/Users/example/private-task" as never))
+      .rejects.toSatisfy((error: unknown) => {
+        expectFailure(error, "M1_PRELOAD_INVALID_REQUEST", "Invalid request");
+        return true;
+      });
+    await expect(api.history.list({
+      page: 1,
+      page_size: 20,
+      schema_version: 1,
+      search: "https://example.test/?token=secret",
+      sort: "created_desc",
+    } as never)).rejects.toSatisfy((error: unknown) => {
+      expectFailure(error, "M1_PRELOAD_INVALID_REQUEST", "Invalid request");
+      return true;
+    });
+    expect(port.invocations).toEqual([]);
+
+    port.nextResponse = {
+      ok: true,
+      value: { ...HISTORY_DETAIL, path: "/Users/example/private-task" },
+    };
+    await expect(api.history.get(HISTORY_TASK_ID)).rejects.toSatisfy(
+      (error: unknown) => {
+        expectFailure(error, "M1_PRELOAD_INVALID_RESPONSE", "Request failed", [
+          "/Users/example",
+          "private-task",
+        ]);
+        return true;
+      },
+    );
   });
 
   it("rejects template responses that expose paths, bytes, or extra roots", async () => {

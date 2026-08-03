@@ -14,6 +14,8 @@ import { createProviderConfigSnapshot } from "@onepix/provider-adapters";
 import {
   productIdentity,
   utilityCommandSchema,
+  type HistoryMediaDescriptorV1,
+  type HistoryMediaRefV1,
   type UtilityCommand,
 } from "@onepix/contracts";
 import type { ArtifactRef, PlaybackRef, PreviewRef } from "@onepix/domain";
@@ -71,12 +73,16 @@ import {
 import {
   createPreviewAccessRegistry,
   createPreviewProtocolHandler,
+  createHistoryMediaAccessRegistry,
+  createHistoryMediaProtocolHandler,
   createPlaybackAccessRegistry,
   createPlaybackProtocolHandler,
   RenderGrantRegistry,
   privilegedProtocolSchemes,
   type ActivePreviewAccess,
+  type ActiveHistoryMediaAccess,
   type ActivePlaybackAccess,
+  type HistoryMediaAccessRegistry,
   type PlaybackAccessRegistry,
   type PreviewAccessRegistry,
 } from "./protocols/index.js";
@@ -168,6 +174,7 @@ interface DesktopOwnership {
   credentialBridgeHost: ProviderCredentialBridgeHost | undefined;
   credentialBridgeReadySubscription: (() => void) | undefined;
   ipc: ReturnType<typeof registerIpcHandlers> | undefined;
+  historyMediaAccess: HistoryMediaAccessController | undefined;
   historyUtility: HistoryUtilityClient | undefined;
   playbackAccess: PlaybackAccessController | undefined;
   previewAccess: PreviewAccessController | undefined;
@@ -185,6 +192,7 @@ const ownership: DesktopOwnership = {
   credentialBridgeHost: undefined,
   credentialBridgeReadySubscription: undefined,
   ipc: undefined,
+  historyMediaAccess: undefined,
   historyUtility: undefined,
   playbackAccess: undefined,
   previewAccess: undefined,
@@ -362,11 +370,21 @@ async function bootstrap(): Promise<void> {
   const playbackRegistry = await createPlaybackAccessRegistry(tasksRoot, {
     clock: { now: () => new Date() },
   });
+  const historyMediaRegistry = await createHistoryMediaAccessRegistry(tasksRoot, {
+    clock: { now: () => new Date() },
+  });
   const previewAccess = createPreviewAccessController(previewRegistry);
   const playbackAccess = createPlaybackAccessController(playbackRegistry);
+  const historyMediaAccess = createHistoryMediaAccessController(
+    historyMediaRegistry,
+  );
   ownership.previewAccess = previewAccess;
   ownership.playbackAccess = playbackAccess;
+  ownership.historyMediaAccess = historyMediaAccess;
   ownership.protocols = registerProtocolHandlers({
+    historyMediaHandler: createHistoryMediaProtocolHandler({
+      registry: historyMediaRegistry,
+    }),
     playbackMediaHandler: createPlaybackProtocolHandler({
       registry: playbackRegistry,
     }),
@@ -610,6 +628,8 @@ async function bootstrap(): Promise<void> {
     clock: { now: () => new Date() },
     frameResolver: createElectronCurrentFrameResolver(webFrameMain),
     ipcMain: ipcAdapter,
+    historyMediaAccess,
+    historyUtility,
     nextRequestId,
     nextTaskId,
     playbackAccess,
@@ -752,6 +772,14 @@ async function shutdownDesktop(): Promise<void> {
     historyUtility?.dispose();
   } catch {
     logger.error("history.utility_cleanup_failed");
+  }
+
+  const historyMediaAccess = ownership.historyMediaAccess;
+  ownership.historyMediaAccess = undefined;
+  try {
+    historyMediaAccess?.dispose();
+  } catch {
+    logger.error("history.media_access_cleanup_failed");
   }
 
   const previewAccess = ownership.previewAccess;
@@ -1081,6 +1109,71 @@ interface PlaybackAccessController {
   }>;
   dispose(): void;
   revoke(access: ActivePlaybackAccess): void;
+}
+
+interface HistoryMediaAccessController {
+  authorize(descriptor: HistoryMediaDescriptorV1): Promise<{
+    readonly access: ActiveHistoryMediaAccess;
+    readonly reference: HistoryMediaRefV1;
+  }>;
+  dispose(): void;
+  revoke(access: ActiveHistoryMediaAccess): void;
+  revokeTask(taskId: string): void;
+}
+
+function createHistoryMediaAccessController(
+  registry: HistoryMediaAccessRegistry,
+): HistoryMediaAccessController {
+  const accesses = new Map<
+    ActiveHistoryMediaAccess,
+    { readonly taskId: string; readonly timer: NodeJS.Timeout }
+  >();
+  let disposed = false;
+
+  const revoke = (access: ActiveHistoryMediaAccess): void => {
+    const current = accesses.get(access);
+    if (current !== undefined) {
+      accesses.delete(access);
+      clearTimeout(current.timer);
+    }
+    registry.revoke(access);
+  };
+
+  const revokeTask = (taskId: string): void => {
+    for (const [access, current] of [...accesses]) {
+      if (current.taskId === taskId) revoke(access);
+    }
+    registry.revokeTask(taskId);
+  };
+
+  return {
+    async authorize(descriptor) {
+      if (disposed) throw new Error("History media access unavailable");
+      const authorized = await registry.authorize(descriptor);
+      if (disposed) {
+        registry.revoke(authorized.access);
+        throw new Error("History media access unavailable");
+      }
+      const delayMs = Math.max(
+        0,
+        Date.parse(authorized.reference.expires_at) - Date.now(),
+      );
+      const timer = setTimeout(() => revoke(authorized.access), delayMs);
+      timer.unref();
+      accesses.set(authorized.access, {
+        taskId: descriptor.task_id,
+        timer,
+      });
+      return authorized;
+    },
+    dispose() {
+      if (disposed) return;
+      disposed = true;
+      for (const access of [...accesses.keys()]) revoke(access);
+    },
+    revoke,
+    revokeTask,
+  };
 }
 
 function createPlaybackAccessController(
