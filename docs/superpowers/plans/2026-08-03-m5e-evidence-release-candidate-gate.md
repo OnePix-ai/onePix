@@ -665,21 +665,21 @@ git commit -m "test: enforce m5e trusted provenance"
 - Produces: `runM5ECheckPreflight()`, `runM5EPhase()`, `runM5EGate()`, `runM5ETests()`, and public `m5e:gate`, `m5e:audit`, `test:m5e`, `test:m5e:coverage`, `test:m5e:repeat` commands.
 - Consumes: Tasks 1-9 evidence, matrix, coverage, repeat, audit, and hardened M5A/M5B process runners.
 
-- [ ] **Step 1: Write injected gate RED tests**
+- [x] **Step 1: Write injected gate RED tests**
 
 Assert one clean candidate, exact phase order, deadline bounds, hash chain, coverage/matrix/repeat side records, worktree checks before and after every phase, exact output files, post-gate audit, claim release, and no `gh`, push, dispatch, or external-provider command.
 
-- [ ] **Step 2: Confirm RED**
+- [x] **Step 2: Confirm RED**
 
 ```bash
 pnpm vitest run tests/contract/m5e-gate.test.ts tests/contract/m5e-production-boundaries.test.ts
 ```
 
-- [ ] **Step 3: Implement one pre-guard full check**
+- [x] **Step 3: Implement one pre-guard full check**
 
 Run typecheck plus the complete Vitest suite once before the M5A root guard. Capture a bounded machine JSON report in memory as well as safe output. `provider-contracts` validates the report's exact passing test files and names instead of rerunning the full suite.
 
-- [ ] **Step 4: Implement the remaining exact phases**
+- [x] **Step 4: Implement the remaining exact phases**
 
 - `python-characterization`: frozen 182-test Python suite and Ruff through `uv --no-sync`.
 - `fixture-matrix`: selected Fixture/Provider tests plus exact report parser.
@@ -691,7 +691,7 @@ Run typecheck plus the complete Vitest suite once before the M5A root guard. Cap
 - `native-smoke`: second verifier pass with packaged executable launch.
 - `production-scan`: no secrets, live prompt, test grants, Python runtime, fixture capability, raw response, or M5E script in production/package material.
 
-- [ ] **Step 5: Write evidence atomically and audit after gate close**
+- [x] **Step 5: Write evidence atomically and audit after gate close**
 
 Use `test-results/m5e/${candidate}/local`, exact modes, the repeat claim,
 generation transitions, and no broad cleanup outside that root. Write eleven
@@ -699,7 +699,7 @@ phase records, then `gate.json`, validate the tree, write `audit.json` with
 gate digest, validate again, and require
 `LOCAL_PASS / TRUSTED_EVIDENCE_BLOCKED`.
 
-- [ ] **Step 6: Add package scripts**
+- [x] **Step 6: Add package scripts**
 
 ```json
 {
@@ -711,7 +711,7 @@ gate digest, validate again, and require
 }
 ```
 
-- [ ] **Step 7: Run focused contracts and wrappers**
+- [x] **Step 7: Run focused contracts and wrappers**
 
 ```bash
 pnpm vitest run tests/contract/m5e-local-evidence.test.ts tests/contract/m5e-fixture-matrix.test.ts tests/contract/m5e-repeat.test.ts tests/contract/m5e-gate.test.ts tests/contract/m5e-production-boundaries.test.ts
@@ -719,7 +719,7 @@ pnpm vitest run --config vitest.m5e-coverage.config.ts
 pnpm typecheck
 ```
 
-- [ ] **Step 8: Commit**
+- [x] **Step 8: Commit**
 
 ```bash
 git add package.json scripts/run-m5e-check.runtime.mjs scripts/run-m5e-tests.runtime.mjs scripts/run-m5e-tests.mjs scripts/run-m5e-gate.mjs scripts/run-m5e-coverage.mjs scripts/run-m5e-repeat.mjs tests/contract/m5e-gate.test.ts tests/contract/m5e-production-boundaries.test.ts docs/superpowers/plans/2026-08-03-m5e-evidence-release-candidate-gate.md

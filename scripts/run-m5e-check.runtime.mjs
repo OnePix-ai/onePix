@@ -1,0 +1,135 @@
+import { mkdtemp, readFile, rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+
+import { isM5ACandidate, isM5ATimestamp } from "./m5a/evidence-schema.mjs";
+import { snapshotEnvironment } from "./m5a/execution-context.mjs";
+import {
+  captureM5BRunnerSnapshot,
+  createM5BRunnerContext,
+  requireCleanM5BSnapshot,
+  runM5BBoundedNodeCli,
+} from "./m5b/runner.mjs";
+
+const maximumCheckOutputBytes = 64 * 1_024 * 1_024;
+const maximumCheckReportBytes = 128 * 1_024 * 1_024;
+const checkDeadlineMs = 1_800_000;
+
+function childOutput(run) {
+  return Buffer.concat([
+    Buffer.isBuffer(run?.result?.stdout) ? run.result.stdout : Buffer.alloc(0),
+    Buffer.isBuffer(run?.result?.stderr) ? run.result.stderr : Buffer.alloc(0),
+  ]);
+}
+
+export function createM5ECheckEnvironment(environment) {
+  const captured = snapshotEnvironment(environment);
+  return Object.freeze(Object.fromEntries(
+    Object.entries(captured).filter(([name]) =>
+      name !== "NODE_OPTIONS" && !name.startsWith("ONEPIX_M5A_"),
+    ),
+  ));
+}
+
+export function validateM5ECheckPreflight(value, snapshot) {
+  const keys = [
+    "candidate",
+    "completedAt",
+    "externalConnections",
+    "output",
+    "report",
+    "safeSnapshotId",
+    "safeSnapshotSha256",
+    "startedAt",
+  ];
+  if (
+    value === null ||
+    typeof value !== "object" ||
+    Object.keys(value).length !== keys.length ||
+    keys.some((key) => !Object.hasOwn(value, key)) ||
+    !isM5ACandidate(value.candidate) ||
+    value.candidate !== snapshot?.candidate ||
+    value.safeSnapshotId !== snapshot?.safeSnapshotId ||
+    value.safeSnapshotSha256 !== snapshot?.safeSnapshotSha256 ||
+    !isM5ATimestamp(value.startedAt) ||
+    !isM5ATimestamp(value.completedAt) ||
+    Date.parse(value.startedAt) > Date.parse(value.completedAt) ||
+    value.externalConnections !== 0 ||
+    !Buffer.isBuffer(value.output) ||
+    value.output.length < 1 ||
+    value.output.length > maximumCheckOutputBytes ||
+    !Buffer.isBuffer(value.report) ||
+    value.report.length < 2 ||
+    value.report.length > maximumCheckReportBytes
+  ) {
+    throw new TypeError(
+      "M5E check preflight evidence is invalid or candidate-mismatched",
+    );
+  }
+  return Object.freeze({
+    ...value,
+    output: Buffer.from(value.output),
+    report: Buffer.from(value.report),
+  });
+}
+
+export async function runM5ECheckPreflight(dependencies = {}) {
+  const context = await createM5BRunnerContext(dependencies);
+  if (
+    Object.hasOwn(context.environment, "NODE_OPTIONS") ||
+    Object.keys(context.environment).some((name) => name.startsWith("ONEPIX_M5A_"))
+  ) {
+    throw new Error("M5E full check must run before the M5A root guard is installed");
+  }
+  const initial = requireCleanM5BSnapshot(
+    await captureM5BRunnerSnapshot(context, dependencies),
+  );
+  const checkContext = Object.freeze({
+    ...context,
+    environment: createM5ECheckEnvironment(context.environment),
+  });
+  const runLocalNodeCli = dependencies.runLocalNodeCli ?? runM5BBoundedNodeCli;
+  const phaseClock = dependencies.phaseClock ?? Date.now;
+  const now = dependencies.now ?? (() => new Date());
+  const deadlineAt = phaseClock() + checkDeadlineMs;
+  const remaining = () => {
+    const value = Math.ceil(deadlineAt - phaseClock());
+    if (!Number.isSafeInteger(value) || value < 1) {
+      throw new Error("M5E check preflight deadline exceeded");
+    }
+    return value;
+  };
+  const temporaryRoot = await mkdtemp(join(tmpdir(), "onepix-m5e-check-"));
+  const reportPath = join(temporaryRoot, "vitest-result.json");
+  try {
+    const startedAt = now().toISOString();
+    const typecheck = await runLocalNodeCli(checkContext, "typescript", "tsc", [
+      "-p", "tsconfig.json", "--noEmit", "--pretty", "false",
+    ], { ...dependencies, phase: "check-typecheck", timeoutMs: remaining() });
+    const tests = await runLocalNodeCli(checkContext, "vitest", "vitest", [
+      "run",
+      "--testTimeout=20000",
+      "--reporter=json",
+      `--outputFile=${reportPath}`,
+    ], { ...dependencies, phase: "check-tests", timeoutMs: remaining() });
+    const report = await readFile(reportPath);
+    const completedAt = now().toISOString();
+    remaining();
+    requireCleanM5BSnapshot(
+      await captureM5BRunnerSnapshot(context, dependencies),
+      initial,
+    );
+    return validateM5ECheckPreflight({
+      candidate: initial.candidate,
+      completedAt,
+      externalConnections: 0,
+      output: Buffer.concat([childOutput(typecheck), childOutput(tests)]),
+      report,
+      safeSnapshotId: initial.safeSnapshotId,
+      safeSnapshotSha256: initial.safeSnapshotSha256,
+      startedAt,
+    }, initial);
+  } finally {
+    await rm(temporaryRoot, { force: true, recursive: true });
+  }
+}

@@ -60,9 +60,9 @@ async function exactEvidence(store, path, parser) {
   return Object.freeze({ bytes, record: parser(parseJsonExact(bytes)) });
 }
 
-function expectedLocalFiles() {
+function expectedLocalFiles(includeAudit = true) {
   return Object.freeze([
-    "audit.json",
+    ...(includeAudit ? ["audit.json"] : []),
     "coverage.json",
     "fixture-matrix-result.json",
     "fixture-matrix.json",
@@ -91,13 +91,13 @@ export function assertFreshM5EEvidence(completedAt, now = new Date()) {
   ) throw new Error("M5E evidence is expired or future-dated");
 }
 
-async function assertExactTree(localRoot, store) {
+async function assertExactTree(localRoot, store, includeAudit) {
   const files = await store.listRegularFilesBounded({
     maximumFiles: 96,
     maximumTotalBytes: 128 * 1_024 * 1_024,
   });
   const actual = files.map(({ relativePath }) => relativePath).sort();
-  const expected = expectedLocalFiles();
+  const expected = expectedLocalFiles(includeAudit);
   if (canonicalJson(actual) !== canonicalJson(expected)) {
     throw new Error("M5E local evidence set contains missing or unexpected files");
   }
@@ -198,6 +198,10 @@ async function assertAttempts(store, gate, repeat) {
 }
 
 export async function validateM5ELocalEvidence(options) {
+  if (![undefined, "gate"].includes(options.stage)) {
+    throw new TypeError("M5E local evidence validation stage is invalid");
+  }
+  const gateOnly = options.stage === "gate";
   const localRoot = join(
     resolve(options.evidenceRoot),
     "test-results",
@@ -216,10 +220,16 @@ export async function validateM5ELocalEvidence(options) {
   const store = await createM5AEvidenceStore(localRoot, {
     trustedRoot: resolve(options.evidenceRoot),
   });
-  await assertExactTree(localRoot, store);
+  await assertExactTree(localRoot, store, !gateOnly);
 
-  const audit = await exactEvidence(store, "audit.json", parseM5EAuditRecord);
-  const gate = await exactEvidence(store, audit.record.gate_path, parseM5EGateRecord);
+  const audit = gateOnly
+    ? undefined
+    : await exactEvidence(store, "audit.json", parseM5EAuditRecord);
+  const gate = await exactEvidence(
+    store,
+    audit?.record.gate_path ?? "gate.json",
+    parseM5EGateRecord,
+  );
   const generation = await exactEvidence(store, "generation.json", parseM5EGenerationRecord);
   const coverage = await exactEvidence(store, "coverage.json", parseM5ECoverageRecord);
   const matrix = await exactEvidence(store, "fixture-matrix.json", parseM5EFixtureMatrixRecord);
@@ -229,25 +239,29 @@ export async function validateM5ELocalEvidence(options) {
     throw new Error("M5E evidence is not bound to the candidate");
   }
   assertBoundIdentity(gate.record, [
-    audit.record,
+    ...(audit === undefined ? [] : [audit.record]),
     generation.record,
     coverage.record,
     matrix.record,
     repeat.record,
   ]);
-  if (sha256(gate.bytes) !== audit.record.gate_sha256) {
+  if (audit !== undefined && sha256(gate.bytes) !== audit.record.gate_sha256) {
     throw new Error("M5E audit gate hash is invalid");
   }
-  if (generation.record.status !== "audited") {
-    throw new Error("M5E local evidence generation is not audited");
+  const expectedGenerationStatus = gateOnly ? "gate-passed" : "audited";
+  if (generation.record.status !== expectedGenerationStatus) {
+    throw new Error(`M5E local evidence generation is not ${expectedGenerationStatus}`);
   }
   if (
-    Date.parse(audit.record.completed_at) < Date.parse(gate.record.completed_at) ||
+    (
+      audit !== undefined &&
+      Date.parse(audit.record.completed_at) < Date.parse(gate.record.completed_at)
+    ) ||
     Date.parse(generation.record.updated_at) < Date.parse(gate.record.completed_at)
   ) throw new Error("M5E audit or generation time is invalid");
 
   const now = options.now ?? new Date();
-  assertFreshM5EEvidence(audit.record.completed_at, now);
+  if (audit !== undefined) assertFreshM5EEvidence(audit.record.completed_at, now);
   assertFreshM5EEvidence(gate.record.completed_at, now);
   let previousCompleted = Date.parse(gate.record.started_at);
   const phases = [];

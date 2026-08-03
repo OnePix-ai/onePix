@@ -1,0 +1,1037 @@
+import { randomUUID } from "node:crypto";
+import { lstat, mkdir, mkdtemp, readFile, readdir, rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { extname, join, relative, resolve } from "node:path";
+
+import { runM5ABoundedProcess } from "./m5a/bounded-process.mjs";
+import {
+  createM5AEvidenceStore,
+  resetM5AEvidenceRoot,
+  writeM5AEvidenceAtomic,
+} from "./m5a/evidence-store.mjs";
+import { acquireM5ARepeatClaim } from "./m5a/repeat-claim.mjs";
+import { canonicalJson, sha256 } from "./m5a/evidence-schema.mjs";
+import {
+  captureM5BRunnerSnapshot,
+  createM5BRunnerContext,
+  requireCleanM5BSnapshot,
+  runM5BNodeCli,
+} from "./m5b/runner.mjs";
+import {
+  assertNoM5DProductionMaterial,
+  assertNoM5DSourceMaterial,
+} from "./m5d/package-policy.mjs";
+import { scanM5DProductionSources } from "./m5d-audit.runtime.mjs";
+import {
+  M5E_FIXTURE_REQUIREMENTS,
+  M5E_FIXTURE_TEST_FILES,
+  createM5EFixtureMatrixRecord,
+  parseM5EFixtureVitestReport,
+} from "./m5e/fixture-matrix.mjs";
+import {
+  M5E_GATE_PHASES,
+  M5E_REPEAT_ATTEMPTS,
+  createM5EAttemptRecord,
+  createM5EAuditRecord,
+  createM5ECoverageRecord,
+  createM5EGateRecord,
+  createM5EGenerationRecord,
+  createM5EPhaseRecord,
+  createM5ERepeatRecord,
+} from "./m5e/local-evidence.mjs";
+import {
+  M5E_REPEAT_SAFE_RESULT_SHA256,
+  M5E_REPEAT_SCENARIOS,
+  M5E_REPEAT_TEST_FILES,
+  M5E_REPEAT_TEST_NAMES,
+  parseM5ERepeatReport,
+} from "./m5e/repeat.mjs";
+import {
+  auditM5E,
+  validateM5ELocalEvidence,
+} from "./m5e-audit.runtime.mjs";
+import {
+  createM5ECheckEnvironment,
+  validateM5ECheckPreflight,
+} from "./run-m5e-check.runtime.mjs";
+import { resolveM5APackageBootstrapPolicy } from "./verify-package.mjs";
+
+export const M5E_PHASE_DEADLINE_MS = Object.freeze({
+  check: 1_800_000,
+  "python-characterization": 600_000,
+  "provider-contracts": 60_000,
+  "fixture-matrix": 600_000,
+  coverage: 600_000,
+  repeat: 900_000,
+  e2e: 600_000,
+  "desktop-build": 300_000,
+  "package-verification": 900_000,
+  "native-smoke": 180_000,
+  "production-scan": 120_000,
+});
+
+const maximumMachineReportBytes = 128 * 1_024 * 1_024;
+const maximumProductionFileBytes = 16 * 1_024 * 1_024;
+const textExtensions = new Set([".cjs", ".js", ".json", ".mjs", ".py", ".ts"]);
+const repeatNamePattern = M5E_REPEAT_TEST_NAMES
+  .map((name) => name.replace(/[.*+?^${}()|[\]\\]/gu, "\\$&"))
+  .join("|");
+
+function phaseBudget(phase, dependencies) {
+  const clock = dependencies.phaseClock ?? Date.now;
+  const durationMs = M5E_PHASE_DEADLINE_MS[phase];
+  const startedAt = clock();
+  if (!Number.isSafeInteger(durationMs) || durationMs < 1 || !Number.isFinite(startedAt)) {
+    throw new TypeError(`M5E ${phase} phase deadline is invalid`);
+  }
+  const deadlineAt = startedAt + durationMs;
+  const remaining = () => {
+    const value = Math.ceil(deadlineAt - clock());
+    if (!Number.isSafeInteger(value) || value < 1) {
+      throw new Error(`M5E ${phase} phase deadline exceeded`);
+    }
+    return value;
+  };
+  return Object.freeze({ remaining });
+}
+
+function childOutput(run) {
+  return Buffer.concat([
+    Buffer.isBuffer(run?.result?.stdout) ? run.result.stdout : Buffer.alloc(0),
+    Buffer.isBuffer(run?.result?.stderr) ? run.result.stderr : Buffer.alloc(0),
+  ]);
+}
+
+function combineRuns(runs) {
+  return {
+    externalConnections: runs.reduce(
+      (total, run) => total + run.externalConnections,
+      0,
+    ),
+    output: Buffer.concat(runs.map(childOutput)),
+    paidOperations: 0,
+  };
+}
+
+function parseMachineReport(bytes) {
+  if (!Buffer.isBuffer(bytes) || bytes.length < 2 || bytes.length > maximumMachineReportBytes) {
+    throw new TypeError("M5E Vitest machine report is invalid");
+  }
+  try {
+    const source = bytes.toString("utf8");
+    if (!Buffer.from(source, "utf8").equals(bytes)) {
+      throw new TypeError("M5E Vitest machine report is invalid");
+    }
+    const report = JSON.parse(source);
+    if (
+      report?.success !== true ||
+      !Array.isArray(report.testResults) ||
+      report.testResults.length < M5E_FIXTURE_TEST_FILES.length ||
+      report.testResults.length > 4_096
+    ) throw new TypeError("M5E Vitest machine report is invalid");
+    return report;
+  } catch {
+    throw new TypeError("M5E Vitest machine report is invalid");
+  }
+}
+
+function selectedReportFile(value) {
+  if (typeof value !== "string" || value.length < 1 || value.length > 4_096) {
+    return null;
+  }
+  const normalized = value.replaceAll("\\", "/");
+  const matches = M5E_FIXTURE_TEST_FILES.filter((testFile) =>
+    normalized === testFile || normalized.endsWith(`/${testFile}`)
+  );
+  return matches.length === 1 ? matches[0] : null;
+}
+
+export function validateM5EProviderContractReport(bytes) {
+  const report = parseMachineReport(bytes);
+  const selected = report.testResults.filter((result) =>
+    selectedReportFile(result?.name) !== null
+  );
+  if (selected.length !== M5E_FIXTURE_TEST_FILES.length) {
+    throw new TypeError("M5E provider contract report is incomplete");
+  }
+  const parsed = parseM5EFixtureVitestReport(Buffer.from(JSON.stringify({
+    success: true,
+    testResults: selected,
+  })));
+  return Object.freeze({
+    requirements: parsed.requirements,
+    test_files: parsed.test_files,
+    tests: parsed.tests,
+  });
+}
+
+async function runNodeScript(context, script, args, options = {}) {
+  return runM5BNodeCli(context, "node", "node", args, {
+    ...options,
+    nodeCliInvocation: () => ({
+      args: [resolve(context.repositoryRoot, script), ...args],
+      executable: context.nodeExecutable,
+    }),
+  });
+}
+
+async function runUv(context, args, options = {}) {
+  const result = await (options.runBoundedProcess ?? runM5ABoundedProcess)(
+    context.platform === "win32" ? "uv.exe" : "uv",
+    args,
+    {
+      cwd: context.repositoryRoot,
+      env: context.environment,
+      maxStderrBytes: 32 * 1_024 * 1_024,
+      maxStdoutBytes: 64 * 1_024 * 1_024,
+      maxTotalBytes: 64 * 1_024 * 1_024,
+      timeoutMs: options.timeoutMs,
+      onChunk(kind, chunk) {
+        (kind === "stderr" ? process.stderr : process.stdout).write(chunk);
+      },
+    },
+  );
+  if (result.code !== 0 || result.signal !== null) {
+    throw new Error(
+      `M5E ${options.phase ?? "python"} failed with exit ${result.code ?? result.signal}`,
+    );
+  }
+  return Object.freeze({ externalConnections: 0, result });
+}
+
+function packageSmokeExecutable(context) {
+  if (context.platform === "win32") {
+    return join(context.repositoryRoot, "release", "win-unpacked", "onePix.exe");
+  }
+  return join(
+    context.repositoryRoot,
+    "release",
+    context.architecture === "arm64" ? "mac-arm64" : "mac",
+    "onePix.app",
+    "Contents",
+    "MacOS",
+    "onePix",
+  );
+}
+
+function packageBootstrapPolicy(context, args) {
+  return resolveM5APackageBootstrapPolicy(
+    [
+      context.nodeExecutable,
+      resolve(context.repositoryRoot, "scripts", "verify-package.mjs"),
+      ...args,
+    ],
+    context.platform,
+    context.architecture,
+  );
+}
+
+function developmentMediaRuntimeExecutables(context) {
+  const directory = join(
+    context.repositoryRoot,
+    ".cache",
+    "ffmpeg",
+    `${context.platform}-${context.architecture}`,
+  );
+  const suffix = context.platform === "win32" ? ".exe" : "";
+  return Object.freeze({
+    [join(directory, `ffmpeg${suffix}`)]: "ffmpeg",
+    [join(directory, `ffprobe${suffix}`)]: "ffprobe",
+  });
+}
+
+function forbiddenProductionMessage(path, message) {
+  throw new Error(`${path}: forbidden M5E ${message} material`);
+}
+
+function assertNoM5EMaterial(path, bytes, baseline) {
+  const normalizedPath = String(path).replaceAll("\\", "/").replace(/^\/+/, "");
+  const source = Buffer.from(bytes);
+  if (source.length > maximumProductionFileBytes) {
+    forbiddenProductionMessage(normalizedPath, "oversized");
+  }
+  baseline(normalizedPath, source);
+  const text = source.toString("utf8");
+  if (/DASHSCOPE_API_KEY|ONEPIX_RC_DASHSCOPE_API_KEY/iu.test(text)) {
+    forbiddenProductionMessage(normalizedPath, "secret key");
+  }
+  if (/a white square moves slowly/iu.test(text)) {
+    forbiddenProductionMessage(normalizedPath, "live prompt");
+  }
+  const reviewedGrantSource = normalizedPath.startsWith(
+    "packages/provider-adapters/src/",
+  );
+  if (
+    /createTestOnlyProviderHttpGrant|test-only-provider-http-grant/iu.test(text) &&
+    !reviewedGrantSource
+  ) {
+    forbiddenProductionMessage(normalizedPath, "test grant");
+  }
+  const reviewedFixtureEntry = [
+    "apps/desktop/src/main/index.ts",
+    "apps/desktop/src/utility/index.ts",
+  ].includes(normalizedPath) &&
+    text.includes("readUtilityFixtureCapabilitySetting(");
+  if (/ONEPIX_M4_FIXTURE_CAPABILITIES/iu.test(text) && !reviewedFixtureEntry) {
+    forbiddenProductionMessage(normalizedPath, "fixture capability");
+  }
+  if (
+    /\b(?:const|let|var)\s+raw[_-]?response\b|\braw[_-]?response\s*[:=]/iu
+      .test(text)
+  ) {
+    forbiddenProductionMessage(normalizedPath, "raw response");
+  }
+  if (/reference\/python|\.py(?:["'`]|$)/iu.test(text)) {
+    forbiddenProductionMessage(normalizedPath, "Python reference");
+  }
+  if (/scripts\/(?:run|write)-m5e|m5e-audit\.mjs/iu.test(text)) {
+    forbiddenProductionMessage(normalizedPath, "gate script");
+  }
+}
+
+export function assertNoM5EProductionMaterial(path, bytes) {
+  assertNoM5EMaterial(path, bytes, assertNoM5DProductionMaterial);
+}
+
+export function assertNoM5ESourceMaterial(path, bytes) {
+  assertNoM5EMaterial(path, bytes, assertNoM5DSourceMaterial);
+}
+
+export async function scanM5EProductionSources(repositoryRoot) {
+  const root = resolve(repositoryRoot);
+  await scanM5DProductionSources(root);
+  for (const [directory, assertMaterial] of [
+    [join(root, "apps", "desktop", "src"), assertNoM5ESourceMaterial],
+    [join(root, "packages", "provider-adapters", "src"), assertNoM5ESourceMaterial],
+  ]) {
+    const store = await createM5AEvidenceStore(directory, { trustedRoot: root });
+    const files = await store.listRegularFilesBounded({
+      maximumFiles: 16_384,
+      maximumTotalBytes: 2 * 1_024 * 1_024 * 1_024,
+    });
+    for (const file of files) {
+      if (!textExtensions.has(extname(file.relativePath).toLowerCase())) continue;
+      const bytes = await store.readRegularBounded(
+        file.relativePath,
+        maximumProductionFileBytes,
+      );
+      assertMaterial(
+        relative(root, join(directory, file.relativePath)).replaceAll("\\", "/"),
+        bytes,
+      );
+    }
+  }
+  const releaseRoot = join(root, "release");
+  const entries = await readdir(releaseRoot, {
+    recursive: true,
+    withFileTypes: true,
+  });
+  if (entries.length > 16_384) {
+    throw new Error("M5E release scan exceeds its file budget");
+  }
+  let totalBytes = 0;
+  for (const entry of entries) {
+    if (!entry.isFile() || !textExtensions.has(extname(entry.name).toLowerCase())) {
+      continue;
+    }
+    const path = join(entry.parentPath, entry.name);
+    const metadata = await lstat(path);
+    if (!metadata.isFile() || metadata.nlink !== 1) {
+      throw new Error("M5E release text material is not an exact regular file");
+    }
+    totalBytes += metadata.size;
+    if (
+      metadata.size > maximumProductionFileBytes ||
+      totalBytes > 256 * 1_024 * 1_024
+    ) throw new Error("M5E release scan exceeds its byte budget");
+    assertNoM5EProductionMaterial(
+      relative(root, path).replaceAll("\\", "/"),
+      await readFile(path),
+    );
+  }
+  return "pass";
+}
+
+export function validateM5ERepeatTests(tests) {
+  if (!Array.isArray(tests) || tests.length !== M5E_REPEAT_TEST_NAMES.length) {
+    throw new Error("M5E repeat must pass all eleven exact scenarios once");
+  }
+  for (const [index, expected] of M5E_REPEAT_TEST_NAMES.entries()) {
+    if (
+      tests[index]?.name !== expected ||
+      tests[index]?.status !== "passed"
+    ) throw new Error("M5E repeat must pass all eleven exact scenarios once");
+  }
+  return Object.freeze(tests.map((test) => Object.freeze({ ...test })));
+}
+
+export async function runM5ERepeatAttempt(attempt, context, dependencies = {}) {
+  const temporaryRoot = await mkdtemp(join(tmpdir(), "onepix-m5e-repeat-"));
+  const outputPath = join(temporaryRoot, "result.json");
+  try {
+    const audit = await runM5BNodeCli(context, "vitest", "vitest", [
+      "run",
+      ...M5E_REPEAT_TEST_FILES,
+      "--testNamePattern",
+      repeatNamePattern,
+      "--reporter=json",
+      `--outputFile=${outputPath}`,
+    ], {
+      ...dependencies,
+      mediaRuntimeExecutables: developmentMediaRuntimeExecutables(context),
+      phase: `repeat-${String(attempt).padStart(2, "0")}`,
+    });
+    const report = await readFile(outputPath);
+    return Object.freeze({
+      externalConnections: audit.externalConnections,
+      paidOperations: 0,
+      report,
+      safeResultSha256: M5E_REPEAT_SAFE_RESULT_SHA256,
+      tests: parseM5ERepeatReport(report),
+    });
+  } finally {
+    await rm(temporaryRoot, { force: true, recursive: true });
+  }
+}
+
+export async function runM5ECoverage(dependencies = {}) {
+  const context = await createM5BRunnerContext(dependencies);
+  const initial = requireCleanM5BSnapshot(
+    await captureM5BRunnerSnapshot(context, dependencies),
+  );
+  const run = await runM5BNodeCli(context, "vitest", "vitest", [
+    "run", "--config", "vitest.m5e-coverage.config.ts",
+  ], {
+    ...dependencies,
+    mediaRuntimeExecutables: developmentMediaRuntimeExecutables(context),
+    phase: "coverage",
+  });
+  requireCleanM5BSnapshot(
+    await captureM5BRunnerSnapshot(context, dependencies),
+    initial,
+  );
+  const summary = JSON.parse(await readFile(
+    join(context.repositoryRoot, "coverage", "m5e", "coverage-summary.json"),
+    "utf8",
+  ));
+  return Object.freeze({
+    branches: summary.total?.branches?.pct,
+    externalConnections: run.externalConnections,
+    functions: summary.total?.functions?.pct,
+    lines: summary.total?.lines?.pct,
+    paidOperations: 0,
+    statements: summary.total?.statements?.pct,
+  });
+}
+
+export async function runM5ERepeat(dependencies = {}) {
+  const context = await createM5BRunnerContext(dependencies);
+  const initial = requireCleanM5BSnapshot(
+    await captureM5BRunnerSnapshot(context, dependencies),
+  );
+  const attempts = [];
+  for (let attempt = 1; attempt <= M5E_REPEAT_ATTEMPTS; attempt += 1) {
+    const outcome = await (dependencies.runAttempt ?? runM5ERepeatAttempt)(
+      attempt,
+      context,
+      dependencies,
+    );
+    if (outcome?.externalConnections !== 0) {
+      throw new Error("M5E repeat recorded an external provider connection");
+    }
+    if (outcome?.paidOperations !== 0) {
+      throw new Error("M5E repeat recorded a paid provider operation");
+    }
+    if (outcome?.safeResultSha256 !== M5E_REPEAT_SAFE_RESULT_SHA256) {
+      throw new Error("M5E repeat safe result digest is invalid");
+    }
+    if (!Buffer.isBuffer(outcome.report)) {
+      throw new Error("M5E repeat JSON result is invalid");
+    }
+    const tests = validateM5ERepeatTests(outcome.tests);
+    const reportTests = parseM5ERepeatReport(outcome.report);
+    if (canonicalJson(tests) !== canonicalJson(reportTests)) {
+      throw new Error("M5E repeat machine report and declared tests disagree");
+    }
+    attempts.push(Object.freeze({ ...outcome, tests }));
+    requireCleanM5BSnapshot(
+      await captureM5BRunnerSnapshot(context, dependencies),
+      initial,
+    );
+  }
+  return Object.freeze(attempts);
+}
+
+function phaseDetails(phase, details) {
+  if (phase === "fixture-matrix") {
+    return {
+      report_path: "fixture-matrix-result.json",
+      report_sha256: sha256(details.report),
+      requirement_count: M5E_FIXTURE_REQUIREMENTS.length,
+    };
+  }
+  if (phase === "coverage") {
+    return {
+      branches: details?.branches,
+      functions: details?.functions,
+      lines: details?.lines,
+      statements: details?.statements,
+    };
+  }
+  if (phase === "repeat") {
+    return {
+      attempts: details?.attempts?.length,
+      paid_operations: details?.attempts?.reduce(
+        (total, attempt) => total + attempt.paidOperations,
+        0,
+      ),
+      safe_result_sha256: M5E_REPEAT_SAFE_RESULT_SHA256,
+      scenarios: M5E_REPEAT_SCENARIOS,
+    };
+  }
+  return {};
+}
+
+async function runFixtureMatrix(context, dependencies, budget) {
+  const temporaryRoot = await mkdtemp(join(tmpdir(), "onepix-m5e-fixture-"));
+  const outputPath = join(temporaryRoot, "result.json");
+  try {
+    const run = await runM5BNodeCli(context, "vitest", "vitest", [
+      "run",
+      ...M5E_FIXTURE_TEST_FILES,
+      "--reporter=json",
+      `--outputFile=${outputPath}`,
+    ], {
+      ...dependencies,
+      mediaRuntimeExecutables: developmentMediaRuntimeExecutables(context),
+      phase: "fixture-matrix",
+      timeoutMs: budget.remaining(),
+    });
+    const report = await readFile(outputPath);
+    parseM5EFixtureVitestReport(report);
+    return {
+      ...combineRuns([run]),
+      details: { report },
+    };
+  } finally {
+    await rm(temporaryRoot, { force: true, recursive: true });
+  }
+}
+
+async function defaultRunM5EPhase(phase, session, dependencies, budget) {
+  const { context } = session;
+  if (phase === "check") {
+    const preflight = validateM5ECheckPreflight(dependencies.checkPreflight, {
+      candidate: session.identity.candidate,
+      safeSnapshotId: session.identity.safe_snapshot_id,
+      safeSnapshotSha256: session.identity.safe_snapshot_sha256,
+    });
+    return {
+      details: {},
+      externalConnections: 0,
+      output: preflight.output,
+      paidOperations: 0,
+    };
+  }
+  if (phase === "python-characterization") {
+    const pythonRoot = resolve(
+      dependencies.pythonEnvironmentRoot ?? join(context.repositoryRoot, "..", "Pixelle-Video"),
+    );
+    const tests = await runUv(context, [
+      "run", "--project", pythonRoot, "--no-sync", "pytest",
+      "-c", join(context.repositoryRoot, "reference", "python", "pytest.ini"),
+      join(context.repositoryRoot, "reference", "python", "tests", "characterization"),
+      "-q",
+    ], {
+      ...dependencies,
+      phase: "python-characterization",
+      timeoutMs: budget.remaining(),
+    });
+    const ruff = await runUv(context, [
+      "run", "--project", pythonRoot, "--no-sync", "ruff", "check",
+      join(context.repositoryRoot, "reference", "python", "tests"),
+      join(context.repositoryRoot, "reference", "python", "scripts", "characterization"),
+    ], {
+      ...dependencies,
+      phase: "python-ruff",
+      timeoutMs: budget.remaining(),
+    });
+    return { ...combineRuns([tests, ruff]), details: {} };
+  }
+  if (phase === "provider-contracts") {
+    const preflight = validateM5ECheckPreflight(dependencies.checkPreflight, {
+      candidate: session.identity.candidate,
+      safeSnapshotId: session.identity.safe_snapshot_id,
+      safeSnapshotSha256: session.identity.safe_snapshot_sha256,
+    });
+    const validated = validateM5EProviderContractReport(preflight.report);
+    return {
+      details: {},
+      externalConnections: 0,
+      output: Buffer.from(`${canonicalJson(validated)}\n`),
+      paidOperations: 0,
+    };
+  }
+  if (phase === "fixture-matrix") {
+    return runFixtureMatrix(context, dependencies, budget);
+  }
+  if (phase === "coverage") {
+    const run = await runM5BNodeCli(context, "vitest", "vitest", [
+      "run", "--config", "vitest.m5e-coverage.config.ts",
+    ], {
+      ...dependencies,
+      mediaRuntimeExecutables: developmentMediaRuntimeExecutables(context),
+      phase,
+      timeoutMs: budget.remaining(),
+    });
+    const summary = JSON.parse(await readFile(
+      join(context.repositoryRoot, "coverage", "m5e", "coverage-summary.json"),
+      "utf8",
+    ));
+    return {
+      ...combineRuns([run]),
+      details: {
+        branches: summary.total?.branches?.pct,
+        functions: summary.total?.functions?.pct,
+        lines: summary.total?.lines?.pct,
+        statements: summary.total?.statements?.pct,
+      },
+    };
+  }
+  if (phase === "repeat") {
+    const attempts = [];
+    for (let attempt = 1; attempt <= M5E_REPEAT_ATTEMPTS; attempt += 1) {
+      attempts.push(await (dependencies.runRepeatAttempt ?? runM5ERepeatAttempt)(
+        attempt,
+        context,
+        { ...dependencies, timeoutMs: budget.remaining() },
+      ));
+    }
+    return {
+      details: {
+        attempts: attempts.map((attempt, index) => ({
+          attempt: index + 1,
+          ...attempt,
+        })),
+      },
+      externalConnections: attempts.reduce(
+        (total, attempt) => total + attempt.externalConnections,
+        0,
+      ),
+      output: Buffer.from(`${canonicalJson(attempts.map((attempt, index) => ({
+        attempt: index + 1,
+        output_sha256: sha256(attempt.report),
+        safe_result_sha256: attempt.safeResultSha256,
+      })))}\n`),
+      paidOperations: attempts.reduce(
+        (total, attempt) => total + attempt.paidOperations,
+        0,
+      ),
+    };
+  }
+  if (phase === "e2e") {
+    const run = await runM5BNodeCli(context, "@playwright/test", "playwright", [
+      "test",
+      "tests/e2e/provider-settings.electron.spec.ts",
+      "tests/e2e/quick-create.electron.spec.ts",
+      "--workers=1",
+    ], {
+      ...dependencies,
+      mediaRuntimeExecutables: developmentMediaRuntimeExecutables(context),
+      phase,
+      timeoutMs: budget.remaining(),
+    });
+    return { ...combineRuns([run]), details: {} };
+  }
+  if (phase === "desktop-build") {
+    const run = await runM5BNodeCli(
+      context,
+      "electron-vite",
+      "electron-vite",
+      ["build"],
+      {
+        ...dependencies,
+        cwd: join(context.repositoryRoot, "apps", "desktop"),
+        phase,
+        timeoutMs: budget.remaining(),
+      },
+    );
+    return { ...combineRuns([run]), details: {} };
+  }
+  if (phase === "package-verification") {
+    const packaged = await runM5BNodeCli(
+      context,
+      "electron-builder",
+      "electron-builder",
+      ["--config", "../../electron-builder.yml", "--publish", "never", "--dir"],
+      {
+        ...dependencies,
+        cwd: join(context.repositoryRoot, "apps", "desktop"),
+        phase: "package-build",
+        timeoutMs: budget.remaining(),
+      },
+    );
+    const policy = packageBootstrapPolicy(context, ["release"]);
+    const verified = await runNodeScript(
+      context,
+      "scripts/verify-package.mjs",
+      ["release"],
+      {
+        ...dependencies,
+        mediaRuntimeExecutables: policy.mediaRuntimeExecutables,
+        phase: "package-verify",
+        timeoutMs: budget.remaining(),
+      },
+    );
+    return { ...combineRuns([packaged, verified]), details: {} };
+  }
+  if (phase === "native-smoke") {
+    const policy = packageBootstrapPolicy(context, ["--smoke", "release"]);
+    const executable = packageSmokeExecutable(context);
+    if (policy.packageSmokeExecutable !== executable) {
+      throw new Error("M5E package smoke executable policy is invalid");
+    }
+    const smoke = await runNodeScript(
+      context,
+      "scripts/verify-package.mjs",
+      ["--smoke", "release"],
+      {
+        ...dependencies,
+        mediaRuntimeExecutables: policy.mediaRuntimeExecutables,
+        packageSmokeExecutable: executable,
+        phase: "native-smoke",
+        timeoutMs: budget.remaining(),
+      },
+    );
+    return { ...combineRuns([smoke]), details: {} };
+  }
+  if (phase === "production-scan") {
+    const status = await (dependencies.scanProduction ?? scanM5EProductionSources)(
+      context.repositoryRoot,
+    );
+    if (status !== "pass") throw new Error("M5E production scan failed");
+    return {
+      details: {},
+      externalConnections: 0,
+      output: Buffer.from("production-scan:PASS\n"),
+      paidOperations: 0,
+    };
+  }
+  throw new TypeError(`Unknown M5E gate phase: ${phase}`);
+}
+
+export async function runM5EPhase(phase, session, dependencies = {}) {
+  const budget = phaseBudget(phase, dependencies);
+  const outcome = await defaultRunM5EPhase(phase, session, dependencies, budget);
+  budget.remaining();
+  return outcome;
+}
+
+function gateIdentity(snapshot, generationId) {
+  return Object.freeze({
+    candidate: snapshot.candidate,
+    generation_id: generationId,
+    safe_snapshot_id: snapshot.safeSnapshotId,
+    safe_snapshot_sha256: snapshot.safeSnapshotSha256,
+  });
+}
+
+function constructorIdentity(identity) {
+  return {
+    candidate: identity.candidate,
+    generationId: identity.generation_id,
+    safeSnapshotId: identity.safe_snapshot_id,
+    safeSnapshotSha256: identity.safe_snapshot_sha256,
+  };
+}
+
+async function writeGeneration(store, identity, status, updatedAt) {
+  await writeM5AEvidenceAtomic(store, "generation.json", createM5EGenerationRecord({
+    ...constructorIdentity(identity),
+    status,
+    updatedAt,
+  }));
+}
+
+export async function runM5EGate(dependencies = {}) {
+  const context = await createM5BRunnerContext(dependencies);
+  const initial = requireCleanM5BSnapshot(
+    await captureM5BRunnerSnapshot(context, dependencies),
+  );
+  const checkPreflight = validateM5ECheckPreflight(dependencies.checkPreflight, initial);
+  const phaseDependencies = { ...dependencies, checkPreflight };
+  const generationId = dependencies.generationId ?? `m5a-generation-${randomUUID()}`;
+  const identity = gateIdentity(initial, generationId);
+  const evidenceRoot = resolve(dependencies.evidenceRoot ?? context.repositoryRoot);
+  const candidateRoot = join(evidenceRoot, "test-results", "m5e", initial.candidate);
+  const localRoot = join(candidateRoot, "local");
+  const claimRoot = join(candidateRoot, "claim");
+  await mkdir(claimRoot, { mode: 0o700, recursive: true });
+  const claimStore = await createM5AEvidenceStore(claimRoot, {
+    trustedRoot: evidenceRoot,
+  });
+  const claim = await (dependencies.acquireClaim ?? acquireM5ARepeatClaim)(
+    claimRoot,
+    { candidate: initial.candidate, generationId },
+    { assertPath: claimStore.assertTrustedPath },
+  );
+  const now = dependencies.now ?? (() => new Date());
+  let failure;
+  try {
+    const store = await resetM5AEvidenceRoot(localRoot, evidenceRoot);
+    const startedAt = checkPreflight.startedAt;
+    await writeGeneration(store, identity, "gate-running", startedAt);
+    const phaseRecords = [];
+    let coverageRecord;
+    let fixtureRecord;
+    let repeatRecord;
+    for (const [index, phase] of M5E_GATE_PHASES.entries()) {
+      requireCleanM5BSnapshot(
+        await captureM5BRunnerSnapshot(context, dependencies),
+        initial,
+      );
+      if (phase === "repeat") {
+        await writeGeneration(store, identity, "repeat-running", now().toISOString());
+      }
+      const observedStartedAt = now().toISOString();
+      const outcome = await (dependencies.runPhase ?? runM5EPhase)(phase, {
+        context,
+        identity,
+        localRoot,
+        store,
+      }, phaseDependencies);
+      if (
+        outcome?.externalConnections !== 0 ||
+        outcome?.paidOperations !== 0 ||
+        !Buffer.isBuffer(outcome?.output)
+      ) throw new Error(`M5E gate phase is invalid: ${phase}`);
+      let normalizedDetails = outcome.details ?? {};
+      const observedCompletedAt = now().toISOString();
+      const phaseStartedAt = phase === "check"
+        ? checkPreflight.startedAt
+        : observedStartedAt;
+      const phaseCompletedAt = phase === "check"
+        ? checkPreflight.completedAt
+        : observedCompletedAt;
+      if (phase === "fixture-matrix") {
+        if (!Buffer.isBuffer(outcome.details?.report)) {
+          throw new Error("M5E Fixture matrix report is missing");
+        }
+        const parsed = parseM5EFixtureVitestReport(outcome.details.report);
+        const report = Buffer.from(
+          `${canonicalJson(JSON.parse(outcome.details.report.toString("utf8")))}\n`,
+        );
+        normalizedDetails = { ...outcome.details, report };
+        await store.writeAtomic("fixture-matrix-result.json", report);
+        fixtureRecord = createM5EFixtureMatrixRecord({
+          ...constructorIdentity(identity),
+          completedAt: phaseCompletedAt,
+          externalConnections: 0,
+          paidOperations: 0,
+          reportPath: "fixture-matrix-result.json",
+          reportSha256: sha256(report),
+        });
+        if (parsed.requirements.length !== fixtureRecord.requirements.length) {
+          throw new Error("M5E Fixture matrix requirement count is invalid");
+        }
+        await writeM5AEvidenceAtomic(store, "fixture-matrix.json", fixtureRecord);
+        await writeGeneration(
+          store,
+          identity,
+          "fixture-matrix-passed",
+          phaseCompletedAt,
+        );
+      }
+      if (phase === "coverage") {
+        coverageRecord = createM5ECoverageRecord({
+          ...constructorIdentity(identity),
+          branches: outcome.details?.branches,
+          completedAt: phaseCompletedAt,
+          externalConnections: 0,
+          functions: outcome.details?.functions,
+          lines: outcome.details?.lines,
+          paidOperations: 0,
+          statements: outcome.details?.statements,
+        });
+        await writeM5AEvidenceAtomic(store, "coverage.json", coverageRecord);
+        await writeGeneration(store, identity, "coverage-passed", phaseCompletedAt);
+      }
+      if (phase === "repeat") {
+        if (
+          !Array.isArray(outcome.details?.attempts) ||
+          outcome.details.attempts.length !== M5E_REPEAT_ATTEMPTS
+        ) throw new Error("M5E repeat requires exactly 20 machine results");
+        const attempts = [];
+        for (const [attemptIndex, rawAttempt] of outcome.details.attempts.entries()) {
+          const tests = validateM5ERepeatTests(rawAttempt.tests);
+          const reportTests = parseM5ERepeatReport(rawAttempt.report);
+          const report = Buffer.from(
+            `${canonicalJson(JSON.parse(rawAttempt.report.toString("utf8")))}\n`,
+          );
+          if (canonicalJson(tests) !== canonicalJson(reportTests)) {
+            throw new Error("M5E repeat machine report and declared tests disagree");
+          }
+          if (
+            rawAttempt.attempt !== attemptIndex + 1 ||
+            rawAttempt.externalConnections !== 0 ||
+            rawAttempt.paidOperations !== 0 ||
+            rawAttempt.safeResultSha256 !== M5E_REPEAT_SAFE_RESULT_SHA256
+          ) throw new Error("M5E repeat attempt order, cost, or digest is invalid");
+          const number = String(rawAttempt.attempt).padStart(2, "0");
+          const resultName = `attempt-${number}-result.json`;
+          await store.writeAtomic(resultName, report);
+          await writeM5AEvidenceAtomic(store, `attempt-${number}.json`,
+            createM5EAttemptRecord({
+              ...constructorIdentity(identity),
+              attempt: rawAttempt.attempt,
+              externalConnections: 0,
+              outputSha256: sha256(report),
+              paidOperations: 0,
+              safeResultSha256: M5E_REPEAT_SAFE_RESULT_SHA256,
+              scenarios: M5E_REPEAT_SCENARIOS,
+              tests,
+            }));
+          attempts.push({
+            attempt: rawAttempt.attempt,
+            external_connections: 0,
+            paid_operations: 0,
+            safe_result_sha256: M5E_REPEAT_SAFE_RESULT_SHA256,
+            scenarios: M5E_REPEAT_SCENARIOS,
+            status: "PASS",
+          });
+        }
+        repeatRecord = createM5ERepeatRecord({
+          ...constructorIdentity(identity),
+          attempts,
+          completedAt: phaseCompletedAt,
+          externalConnections: 0,
+          paidOperations: 0,
+        });
+        await writeM5AEvidenceAtomic(store, "repeat-summary.json", repeatRecord);
+        await writeGeneration(store, identity, "repeat-passed", phaseCompletedAt);
+      }
+      const number = String(index + 1).padStart(2, "0");
+      await store.writeAtomic(`phase-${number}.log`, outcome.output);
+      const record = createM5EPhaseRecord({
+        ...constructorIdentity(identity),
+        completedAt: phaseCompletedAt,
+        details: phaseDetails(phase, normalizedDetails),
+        externalConnections: 0,
+        index: index + 1,
+        outputSha256: sha256(outcome.output),
+        paidOperations: 0,
+        startedAt: phaseStartedAt,
+      });
+      await writeM5AEvidenceAtomic(store, `phase-${number}.json`, record);
+      phaseRecords.push(record);
+      requireCleanM5BSnapshot(
+        await captureM5BRunnerSnapshot(context, dependencies),
+        initial,
+      );
+    }
+    if (
+      coverageRecord === undefined ||
+      fixtureRecord === undefined ||
+      repeatRecord === undefined
+    ) throw new Error("M5E full gate evidence is incomplete");
+    const completedAt = phaseRecords.at(-1).completed_at;
+    const gate = createM5EGateRecord({
+      ...constructorIdentity(identity),
+      completedAt,
+      phases: phaseRecords.map((record, index) => ({
+        path: `phase-${String(index + 1).padStart(2, "0")}.json`,
+        sha256: sha256(Buffer.from(`${canonicalJson(record)}\n`)),
+      })),
+      startedAt,
+    });
+    await writeM5AEvidenceAtomic(store, "gate.json", gate);
+    await writeGeneration(store, identity, "gate-passed", completedAt);
+    requireCleanM5BSnapshot(
+      await captureM5BRunnerSnapshot(context, dependencies),
+      initial,
+    );
+    const gateEvidence = await validateM5ELocalEvidence({
+      candidate: initial.candidate,
+      evidenceRoot,
+      now: now(),
+      stage: "gate",
+    });
+    const audit = auditM5E({
+      candidate: initial.candidate,
+      candidateClean: true,
+      evidence: gateEvidence,
+      evidenceCandidate: initial.candidate,
+      trusted: "missing",
+    });
+    if (audit.local_status !== "LOCAL_PASS") {
+      throw new Error("M5E full local gate audit failed");
+    }
+    const auditAt = now().toISOString();
+    await writeM5AEvidenceAtomic(store, "audit.json", createM5EAuditRecord({
+      ...constructorIdentity(identity),
+      completedAt: auditAt,
+      gateSha256: sha256(Buffer.from(`${canonicalJson(gate)}\n`)),
+    }));
+    await writeGeneration(store, identity, "audited", auditAt);
+    const finalEvidence = await validateM5ELocalEvidence({
+      candidate: initial.candidate,
+      evidenceRoot,
+      now: now(),
+    });
+    if (finalEvidence !== "pass") {
+      throw new Error("M5E final local evidence validation failed");
+    }
+    requireCleanM5BSnapshot(
+      await captureM5BRunnerSnapshot(context, dependencies),
+      initial,
+    );
+    return audit;
+  } catch (error) {
+    failure = error;
+    throw error;
+  } finally {
+    try {
+      await claim.release();
+    } catch (cleanupError) {
+      if (failure === undefined) throw cleanupError;
+      throw new AggregateError(
+        [failure, cleanupError],
+        "M5E gate and claim cleanup failed",
+      );
+    }
+  }
+}
+
+export async function runM5ETests(dependencies = {}) {
+  const context = await createM5BRunnerContext(dependencies);
+  const initial = requireCleanM5BSnapshot(
+    await captureM5BRunnerSnapshot(context, dependencies),
+  );
+  const checkPreflight = validateM5ECheckPreflight(dependencies.checkPreflight, initial);
+  const session = {
+    context,
+    identity: gateIdentity(initial, `m5a-generation-${randomUUID()}`),
+  };
+  for (const phase of [
+    "provider-contracts",
+    "fixture-matrix",
+    "coverage",
+    "repeat",
+    "e2e",
+  ]) {
+    const outcome = await runM5EPhase(phase, session, {
+      ...dependencies,
+      checkPreflight,
+    });
+    if (outcome.externalConnections !== 0 || outcome.paidOperations !== 0) {
+      throw new Error(`M5E test phase is not offline: ${phase}`);
+    }
+  }
+  requireCleanM5BSnapshot(
+    await captureM5BRunnerSnapshot(context, dependencies),
+    initial,
+  );
+  return 0;
+}
+
+export { createM5ECheckEnvironment, validateM5ECheckPreflight };
