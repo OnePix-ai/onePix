@@ -78,7 +78,22 @@ export const assetBasedArtifactInventoryItemSchema = z.object({
   operation: inventoryOperationSchema,
   path: relativeArtifactPathSchema,
   size_bytes: z.number().int().min(0),
-}).strict();
+}).strict().superRefine((value, context) => {
+  const terminal = value.operation === "concat" || value.operation === "final";
+  if (terminal !== (value.frame_index === null)) {
+    context.addIssue({ code: "custom", message: "Only terminal inventory items omit frame index" });
+  }
+  const validKind = value.operation === "speech" || value.operation === "speech_concat"
+    ? value.artifact.kind === "audio"
+    : value.operation === "materialized"
+      ? value.artifact.kind === "image" || value.artifact.kind === "video"
+      : value.operation === "tail" || value.operation === "composed"
+        ? value.artifact.kind === "image"
+        : value.artifact.kind === "video";
+  if (!validKind) {
+    context.addIssue({ code: "custom", message: "Inventory operation and artifact kind disagree", path: ["artifact", "kind"] });
+  }
+});
 
 const progressSchema = z.object({
   completed_work: z.number().int().min(0),
@@ -171,7 +186,29 @@ export const assetBasedContextSchema = z.object({
   }
 });
 
+export const assetBasedOutputSchema = z.object({
+  duration_seconds: z.number().finite().nonnegative(),
+  final_video: videoArtifactSchema,
+  frame_count: z.number().int().min(0).max(100),
+  inventory: z.array(assetBasedArtifactInventoryItemSchema),
+  media_summary: normalizedProbeSchema,
+  pipeline: z.object({
+    id: z.literal("asset-based"),
+    version: z.literal("1.0.0"),
+  }).strict(),
+  schema_version: z.literal(1),
+  size_bytes: z.number().int().min(0),
+  storyboard: storyboardSchema,
+  task_id: taskIdSchema,
+  warnings: z.array(standardWarningSchema),
+}).strict().superRefine((value, context) => {
+  if (value.final_video.task_id !== value.task_id) {
+    context.addIssue({ code: "custom", message: "Final video must belong to the task", path: ["final_video", "task_id"] });
+  }
+});
+
 export type AssetBasedAnalyzedAsset =
   z.output<typeof assetBasedAnalyzedAssetSchema>;
 export type AssetBasedContextV1 = z.output<typeof assetBasedContextSchema>;
 export type AssetBasedInput = AssetBasedInputV1;
+export type AssetBasedOutputV1 = z.output<typeof assetBasedOutputSchema>;
