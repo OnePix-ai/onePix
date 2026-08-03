@@ -1,0 +1,31 @@
+{
+  "network_calls": 0,
+  "paid_provider_calls": 0,
+  "pipeline": "image-to-video@1.0.0",
+  "scenarios": [
+    {
+      "id": "i2v.first-image-only",
+      "input": {
+        "path": "i2v.first-image-only.input.json",
+        "sha256": "2eace304c41ea8fb18798b3d0554118e760d3c28932e274d9457097529e93d8c"
+      },
+      "output": {
+        "path": "i2v.first-image-only.output.json",
+        "sha256": "8f7809aeaa1791d153943715a0ae522da7746e39241439909dbc11eba0f33840"
+      },
+      "runs": {
+        "python": {
+          "repeat_sha256": "03dd1a8d6377bf752199c66528aabae25f7cc247ddd5f4d3b9f3e7acfae306d8"
+        },
+        "typescript": {
+          "repeat_sha256": "256adf40ca55063f8c116675bae8077bbf7d1a5a9af9f3213a6f8f0bd1a85897"
+        }
+      }
+    }
+  ],
+  "schema_version": 1,
+  "security_differences": {
+    "path": "security-differences.json",
+    "sha256": "ae839a0a989799a7598c2169fed346b9d2e207518482efb1e952a59567ea194a"
+  }
+}

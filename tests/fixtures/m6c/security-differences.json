@@ -1,0 +1,35 @@
+{
+  "differences": [
+    {
+      "id": "explicit-first-image-disclosure",
+      "pointer": "security_model.first_image_disclosure",
+      "python": "implicit_first_image_only",
+      "typescript": "explicit_first_image_disclosure"
+    },
+    {
+      "id": "opaque-task-resources",
+      "pointer": "security_model.resource_identity",
+      "python": "filesystem_paths",
+      "typescript": "opaque_task_resources"
+    },
+    {
+      "id": "verified-semantic-i2v-catalog",
+      "pointer": "security_model.capability_catalog",
+      "python": "configured_capability_names",
+      "typescript": "verified_semantic_i2v_catalog"
+    },
+    {
+      "id": "registered-external-task-recovery",
+      "pointer": "security_model.recovery",
+      "python": "process_local_generation",
+      "typescript": "registered_external_task_recovery"
+    },
+    {
+      "id": "verified-task-owned-publication",
+      "pointer": "security_model.publication",
+      "python": "mutable_output_paths",
+      "typescript": "verified_task_owned_artifacts"
+    }
+  ],
+  "schema_version": 1
+}
