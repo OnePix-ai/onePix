@@ -312,6 +312,7 @@ describe("createOnePixApi", () => {
     const api = createOnePixApi(port);
     const prepared = await api.task.prepare();
     const selected = await api.resource.select(prepared.task_id, "audio");
+    await api.resource.select(prepared.task_id, "image");
     const selectedAssets = await api.resource.selectAssets(prepared.task_id);
     await api.task.start(prepared.task_id, PIPELINE_REQUEST);
 
@@ -337,11 +338,15 @@ describe("createOnePixApi", () => {
         },
       }],
     });
-    expect(port.invocations.slice(-4)).toEqual([
+    expect(port.invocations.slice(-5)).toEqual([
       { channel: ipcChannels.taskPrepare, request: {} },
       {
         channel: ipcChannels.resourceSelect,
         request: { kind: "audio", task_id: "task_1" },
+      },
+      {
+        channel: ipcChannels.resourceSelect,
+        request: { kind: "image", task_id: "task_1" },
       },
       {
         channel: ipcChannels.resourceSelectAssets,

@@ -9,7 +9,11 @@ import {
   type UtilityCommand,
   type UtilityEvent,
 } from "@onepix/contracts";
-import { playbackRefSchema, resourceRefSchema } from "@onepix/domain";
+import {
+  playbackRefSchema,
+  resourceRefSchema,
+  type ResourceRef,
+} from "@onepix/domain";
 import type {
   CredentialLease,
   CredentialResolverPort,
@@ -305,6 +309,53 @@ function assetBasedPipelineRequest(resource = PREPARED_ASSET_RESOURCE) {
       video_fps: 30,
     },
     pipeline_id: "asset-based",
+    pipeline_version: "1.0.0",
+    schema_version: 1 as const,
+  };
+}
+
+function digitalHumanPipelineRequest(options: {
+  character?: ResourceRef;
+  product?: ResourceRef;
+  referenceAudio?: ResourceRef | null;
+} = {}) {
+  const character = options.character ?? PREPARED_ASSET_RESOURCE;
+  const common = {
+    character,
+    schema_version: 1 as const,
+    speech: {
+      mode: "local" as const,
+      reference_audio: options.referenceAudio ?? null,
+      speed: 1.2,
+      voice_id: "zh-CN-YunjianNeural",
+    },
+    user_direction: "",
+    video: {
+      parameters: {},
+      selection: {
+        model_id: "wan2.7-r2v-2026-06-12",
+        provider_id: "dashscope",
+      },
+    },
+  };
+  return {
+    input: options.product === undefined
+      ? { ...common, mode: "custom" as const, script: "Introduce OnePix." }
+      : {
+        ...common,
+        mode: "product" as const,
+        presenter: {
+          parameters: {},
+          selection: {
+            model_id: "wan2.7-image",
+            provider_id: "dashscope",
+          },
+        },
+        product: options.product,
+        product_name: "OnePix Camera",
+        script: "",
+      },
+    pipeline_id: "digital-human",
     pipeline_version: "1.0.0",
     schema_version: 1 as const,
   };
@@ -611,7 +662,7 @@ function createHarness(options: {
     providerTest: [] as Array<{ profileId: string; signal: AbortSignal }>,
     providerWorkflowCatalog: 0,
     resourceCleanup: [] as string[],
-    resourceSelect: [] as Array<{ kind: "audio"; signal: AbortSignal; taskId: string }>,
+    resourceSelect: [] as Array<{ kind: "audio" | "image"; signal: AbortSignal; taskId: string }>,
     resourceSelectAssets: [] as Array<{ signal: AbortSignal; taskId: string }>,
     settingsGet: 0,
     settingsUpdate: 0,
@@ -718,9 +769,11 @@ function createHarness(options: {
       remove: async (taskId: string) => {
         effects.resourceCleanup.push(taskId);
       },
-      select: async (taskId: string, kind: "audio", signal: AbortSignal) => {
+      select: async (taskId: string, kind: "audio" | "image", signal: AbortSignal) => {
         effects.resourceSelect.push({ kind, signal, taskId });
-        return { displayName: "voice.wav", resource: PREPARED_RESOURCE };
+        return kind === "image"
+          ? { displayName: "cover.png", resource: PREPARED_ASSET_RESOURCE }
+          : { displayName: "voice.wav", resource: PREPARED_RESOURCE };
       },
       selectAssets: async (taskId: string, signal: AbortSignal) => {
         effects.resourceSelectAssets.push({ signal, taskId });
@@ -1487,6 +1540,51 @@ describe("registerIpcHandlers", () => {
     })).resolves.toEqual({ ok: true, value: { task_id: "task_1" } });
     expect(harness.utility.commands.at(-1)).toMatchObject({
       input: { pipeline_id: "asset-based", pipeline_version: "1.0.0" },
+      task_id: "task_1",
+      type: "task.start",
+    });
+  });
+
+  it("starts Digital Human only with each exact selected role resource", async () => {
+    const harness = createHarness({ ready: true });
+    registerIpcHandlers(harness.dependencies);
+    const prepare = handlerFor(harness, ipcChannels.taskPrepare);
+    const select = handlerFor(harness, ipcChannels.resourceSelect);
+    const start = handlerFor(harness, ipcChannels.taskStart);
+    const invalid = {
+      error: { code: "M1_IPC_INVALID_REQUEST", message: "Invalid request" },
+      ok: false,
+    };
+    await prepare(harness.event, {});
+
+    await expect(start(harness.event, {
+      input: digitalHumanPipelineRequest(),
+      task_id: "task_1",
+    })).resolves.toEqual(invalid);
+
+    await expect(select(harness.event, {
+      kind: "image",
+      task_id: "task_1",
+    })).resolves.toMatchObject({
+      ok: true,
+      value: { resource: PREPARED_ASSET_RESOURCE },
+    });
+    await expect(start(harness.event, {
+      input: digitalHumanPipelineRequest({ referenceAudio: PREPARED_RESOURCE }),
+      task_id: "task_1",
+    })).resolves.toEqual(invalid);
+    await expect(start(harness.event, {
+      input: digitalHumanPipelineRequest({ product: PREPARED_RESOURCE }),
+      task_id: "task_1",
+    })).resolves.toEqual(invalid);
+    expect(harness.utility.commands).toEqual([]);
+
+    await expect(start(harness.event, {
+      input: digitalHumanPipelineRequest(),
+      task_id: "task_1",
+    })).resolves.toEqual({ ok: true, value: { task_id: "task_1" } });
+    expect(harness.utility.commands.at(-1)).toMatchObject({
+      input: { pipeline_id: "digital-human", pipeline_version: "1.0.0" },
       task_id: "task_1",
       type: "task.start",
     });

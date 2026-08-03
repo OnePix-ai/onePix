@@ -1,5 +1,6 @@
 import {
   assetBasedInputSchema,
+  digitalHumanInputSchema,
   standardInputSchema,
 } from "@onepix/application";
 import {
@@ -138,7 +139,7 @@ export interface IpcHandlerDependencies {
     remove(taskId: string): Promise<void>;
     select(
       taskId: string,
-      kind: "audio",
+      kind: "audio" | "image",
       signal: AbortSignal,
     ): Promise<{
       readonly displayName: string;
@@ -1111,6 +1112,20 @@ class HandlerRegistration implements Registration {
           ...input.assets.map((asset) => asset.resource),
           input.speech.reference_audio,
           input.bgm.music,
+        ].filter((reference): reference is ResourceRef => reference !== null);
+      } catch {
+        throw new IpcFailure("M1_IPC_INVALID_REQUEST", "Invalid request");
+      }
+    } else if (
+      request.pipeline_id === "digital-human" &&
+      request.pipeline_version === "1.0.0"
+    ) {
+      try {
+        const input = digitalHumanInputSchema.parse(request.input);
+        references = [
+          input.character,
+          ...(input.mode === "product" ? [input.product] : []),
+          input.speech.reference_audio,
         ].filter((reference): reference is ResourceRef => reference !== null);
       } catch {
         throw new IpcFailure("M1_IPC_INVALID_REQUEST", "Invalid request");

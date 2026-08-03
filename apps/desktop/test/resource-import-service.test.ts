@@ -91,6 +91,35 @@ describe("ResourceImportService", () => {
     expect(importedSources).toHaveLength(1);
   });
 
+  it("imports exactly one supported image through the pinned single-resource boundary", async () => {
+    const imagePath = join(root, "character.webp");
+    await writeFile(imagePath, "WebP fixture");
+    selectedPaths = [imagePath];
+
+    await expect(service().select(TASK_ID, "image")).resolves.toEqual({
+      displayName: "character.webp",
+      resource: RESOURCE,
+    });
+    expect(importedSources).toMatchObject([{
+      source: { displayName: "character.webp", mediaType: "image/webp" },
+      taskId: TASK_ID,
+    }]);
+    expect(dialogOptions).toEqual([{
+      filters: [{
+        extensions: ["jpg", "jpeg", "png", "webp"],
+        name: "Images",
+      }],
+      properties: ["openFile"],
+    }]);
+
+    const videoPath = join(root, "character.mp4");
+    await writeFile(videoPath, "MP4 fixture");
+    selectedPaths = [videoPath];
+    await expect(service().select(TASK_ID, "image")).rejects.toMatchObject({
+      code: "STORAGE_FAILED",
+    });
+  });
+
   it("returns undefined on native-dialog cancellation without opening or importing", async () => {
     selectedPaths = [];
 

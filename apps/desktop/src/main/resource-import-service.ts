@@ -44,15 +44,42 @@ export interface SelectedAsset extends SelectedResource {
   readonly kind: "image" | "video";
 }
 
-const mediaTypes = new Map<string, string>([
-  [".aac", "audio/aac"],
-  [".flac", "audio/flac"],
-  [".m4a", "audio/mp4"],
-  [".mp3", "audio/mpeg"],
-  [".ogg", "audio/ogg"],
-  [".wav", "audio/wav"],
-  [".webm", "audio/webm"],
-]);
+type SingleResourceKind = "audio" | "image";
+
+interface SingleResourceDescriptor {
+  readonly extensions: readonly string[];
+  readonly mediaTypes: Readonly<Record<string, string>>;
+  readonly name: string;
+}
+
+const singleResourceDescriptors: Readonly<Record<
+  SingleResourceKind,
+  SingleResourceDescriptor
+>> = Object.freeze({
+  audio: Object.freeze({
+    extensions: Object.freeze(["aac", "flac", "m4a", "mp3", "ogg", "wav", "webm"]),
+    mediaTypes: Object.freeze({
+      ".aac": "audio/aac",
+      ".flac": "audio/flac",
+      ".m4a": "audio/mp4",
+      ".mp3": "audio/mpeg",
+      ".ogg": "audio/ogg",
+      ".wav": "audio/wav",
+      ".webm": "audio/webm",
+    }),
+    name: "Audio",
+  }),
+  image: Object.freeze({
+    extensions: Object.freeze(["jpg", "jpeg", "png", "webp"]),
+    mediaTypes: Object.freeze({
+      ".jpeg": "image/jpeg",
+      ".jpg": "image/jpeg",
+      ".png": "image/png",
+      ".webp": "image/webp",
+    }),
+    name: "Images",
+  }),
+});
 
 const assetMediaTypes = new Map<string, {
   readonly kind: SelectedAsset["kind"];
@@ -84,18 +111,18 @@ export class ResourceImportService {
 
   async select(
     taskIdValue: string,
-    kind: "audio",
+    kind: SingleResourceKind,
     signal: AbortSignal = new AbortController().signal,
   ): Promise<SelectedResource | undefined> {
     throwIfAborted(signal);
     const taskId = taskIdSchema.parse(taskIdValue);
-    if (kind !== "audio") {
-      throw new StorageFailure();
-    }
+    const descriptor: SingleResourceDescriptor | undefined =
+      singleResourceDescriptors[kind];
+    if (descriptor === undefined) throw new StorageFailure();
     const result = await this.#dependencies.dialog.showOpenDialog({
       filters: [{
-        extensions: ["aac", "flac", "m4a", "mp3", "ogg", "wav", "webm"],
-        name: "Audio",
+        extensions: descriptor.extensions,
+        name: descriptor.name,
       }],
       properties: ["openFile"],
     });
@@ -110,7 +137,7 @@ export class ResourceImportService {
       throw new StorageFailure();
     }
     const path = result.filePaths[0]!;
-    const mediaType = mediaTypes.get(extname(path).toLowerCase());
+    const mediaType = descriptor.mediaTypes[extname(path).toLowerCase()];
     if (mediaType === undefined) {
       throw new StorageFailure();
     }

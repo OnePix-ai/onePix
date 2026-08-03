@@ -322,6 +322,18 @@ describe("ipcContract", () => {
       }).success,
     ).toBe(true);
     expect(
+      ipcContract[ipcChannels.resourceSelect].request.safeParse({
+        kind: "image",
+        task_id: preparedTaskId,
+      }).success,
+    ).toBe(true);
+    expect(
+      ipcContract[ipcChannels.resourceSelect].request.safeParse({
+        kind: "video",
+        task_id: preparedTaskId,
+      }).success,
+    ).toBe(false);
+    expect(
       ipcContract[ipcChannels.resourceSelect].response.safeParse({
         ok: true,
         value: { display_name: "voice.wav", resource },
