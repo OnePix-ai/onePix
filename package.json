@@ -35,6 +35,7 @@
     "m6b:characterize": "node scripts/run-m6b-characterization.mjs",
     "m6b:gate": "node scripts/run-m6b-gate.mjs",
     "m6c:characterize": "node scripts/run-m6c-characterization.mjs",
+    "m6c:gate": "node scripts/run-m6c-gate.mjs",
     "media:fixtures:check": "node scripts/generate-media-fixtures.mjs --check",
     "media:fixtures:update": "node scripts/generate-media-fixtures.mjs --update",
     "package:current": "pnpm --filter @onepix/desktop package --dir && node scripts/verify-package.mjs release && node scripts/verify-package.mjs --smoke release",

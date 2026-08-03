@@ -258,7 +258,28 @@ async function bootstrap(): Promise<void> {
           if (images) e2eNavigationState.fixtureImageSelections += 1;
           return {
             canceled: false,
-            filePaths: assets
+            filePaths: images && assets
+              ? [
+                  join(
+                    appRoot,
+                    "..",
+                    "..",
+                    "resources",
+                    "template-sources",
+                    "images",
+                    "daylight-portrait-4x5.webp",
+                  ),
+                  join(
+                    appRoot,
+                    "..",
+                    "..",
+                    "resources",
+                    "template-sources",
+                    "images",
+                    "modern-technology-workspace-16x9.webp",
+                  ),
+                ]
+              : assets
               ? [
                   join(
                     appRoot,

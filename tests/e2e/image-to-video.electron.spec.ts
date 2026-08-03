@@ -1,0 +1,418 @@
+import { mkdir, readFile, rm } from "node:fs/promises";
+import { createRequire } from "node:module";
+import { dirname, join, resolve } from "node:path";
+import { fileURLToPath } from "node:url";
+
+import {
+  _electron,
+  expect,
+  test,
+  type ElectronApplication,
+  type Page,
+} from "@playwright/test";
+import { PNG } from "pngjs";
+
+const require = createRequire(import.meta.url);
+const electronExecutable = require("electron") as string;
+const repositoryRoot = resolve(dirname(fileURLToPath(import.meta.url)), "../..");
+const desktopRoot = join(repositoryRoot, "apps", "desktop");
+
+interface MainDiagnostics {
+  readonly fixtureCapabilities: boolean;
+  readonly fixtureDialogSelections: number;
+  readonly taskStarts: readonly {
+    readonly mode: string;
+    readonly pipelineId: string;
+    readonly pipelineVersion: string;
+    readonly providerSnapshotId: string;
+    readonly speechMode: string;
+    readonly taskId: string;
+    readonly visualProvider: string | null;
+  }[];
+  readonly utilityReady: boolean;
+  readonly windowId: number | undefined;
+}
+
+interface CapabilityAudit {
+  readonly network: false;
+  readonly operation: "video.generate";
+  readonly paid: false;
+  readonly provider: "fixture";
+  readonly resource_ids: readonly string[];
+}
+
+interface ResourceManifest {
+  readonly resources: readonly {
+    readonly display_name: string;
+    readonly id: string;
+    readonly media_type: string;
+    readonly task_id: string;
+  }[];
+}
+
+async function diagnostics(app: ElectronApplication): Promise<MainDiagnostics> {
+  return app.evaluate(({ app: electronApp }) => {
+    const hook = (
+      electronApp as typeof electronApp & Record<symbol, unknown>
+    )[Symbol.for("onepix.e2e.desktop-diagnostics.v1")];
+    if (
+      hook === null ||
+      typeof hook !== "object" ||
+      !("snapshot" in hook) ||
+      typeof hook.snapshot !== "function"
+    ) {
+      throw new Error("Desktop diagnostics hook is unavailable");
+    }
+    return hook.snapshot() as MainDiagnostics;
+  });
+}
+
+async function crashUtility(app: ElectronApplication): Promise<void> {
+  await app.evaluate(({ app: electronApp }) => {
+    const crash = (
+      electronApp as typeof electronApp & Record<symbol, unknown>
+    )[Symbol.for("onepix.e2e.crash-utility.v1")];
+    if (typeof crash !== "function" || crash() !== true) {
+      throw new Error("Utility crash hook is unavailable");
+    }
+  });
+}
+
+async function waitForMotion(page: Page): Promise<void> {
+  await expect(page.getByText("Utility ready")).toBeVisible();
+  const select = page.getByRole("button", { name: "Select images" });
+  await expect(select).toBeVisible();
+  await expect(select).toBeEnabled();
+  await expect(page.getByRole("combobox", { name: "Image-to-Video capability" }))
+    .toHaveValue(JSON.stringify(["fixture", "fixture-i2v", null]));
+}
+
+async function selectTwoImages(page: Page): Promise<void> {
+  await page.getByRole("button", { name: "Select images" }).click();
+  await expect(page.getByText("2 images selected")).toBeVisible();
+  await expect(page.getByText("First image will be used")).toBeVisible();
+}
+
+async function replacePrompt(page: Page, value: string): Promise<void> {
+  const prompt = page.getByRole("textbox", { name: "Motion prompt" });
+  await prompt.clear();
+  await prompt.fill(value);
+}
+
+async function terminalStatus(page: Page, timeout = 75_000): Promise<string> {
+  await expect.poll(
+    () => page.locator(".task-status").textContent(),
+    { timeout },
+  ).toMatch(/^(?:cancelled|completed|failed|interrupted)$/u);
+  return await page.locator(".task-status").textContent() ?? "";
+}
+
+async function waitForStage(
+  profilePath: string,
+  taskId: string,
+  stage: string,
+): Promise<void> {
+  await expect.poll(async () => {
+    try {
+      const journal = await readFile(
+        join(profilePath, "onepix", "tasks", taskId, "events.ndjson"),
+        "utf8",
+      );
+      return journal.split("\n").some((line) => {
+        if (line.length === 0) return false;
+        const entry = JSON.parse(line) as {
+          readonly event?: { readonly stage?: string; readonly type?: string };
+        };
+        return entry.event?.stage === stage && entry.event.type === "stage.started";
+      });
+    } catch {
+      return false;
+    }
+  }, { timeout: 30_000 }).toBe(true);
+}
+
+async function resourceManifest(
+  profilePath: string,
+  taskId: string,
+): Promise<ResourceManifest> {
+  const path = join(
+    profilePath,
+    "onepix",
+    "tasks",
+    taskId,
+    "task-resources.json",
+  );
+  const text = await readFile(path, "utf8");
+  expect(text).not.toMatch(/\/(?:Users|private|tmp)\//u);
+  return JSON.parse(text) as ResourceManifest;
+}
+
+async function capabilityAudit(profilePath: string): Promise<CapabilityAudit[]> {
+  try {
+    const text = await readFile(
+      join(profilePath, "onepix", "m4-fixture-capability-audit.jsonl"),
+      "utf8",
+    );
+    return text.trim().split("\n").filter(Boolean).map(
+      (line) => JSON.parse(line) as CapabilityAudit,
+    );
+  } catch {
+    return [];
+  }
+}
+
+async function playableDuration(page: Page): Promise<number> {
+  const video = page.getByLabel("Completed video");
+  await expect(video).toBeVisible();
+  return video.evaluate(async (element) => {
+    const media = element as HTMLVideoElement;
+    if (media.readyState < HTMLMediaElement.HAVE_METADATA) {
+      await new Promise<void>((resolveMetadata, rejectMetadata) => {
+        const timeout = window.setTimeout(
+          () => rejectMetadata(new Error("metadata timeout")),
+          8_000,
+        );
+        media.addEventListener("loadedmetadata", () => {
+          window.clearTimeout(timeout);
+          resolveMetadata();
+        }, { once: true });
+        media.addEventListener("error", () => {
+          window.clearTimeout(timeout);
+          rejectMetadata(new Error("media error"));
+        }, { once: true });
+        media.load();
+      });
+    }
+    media.muted = true;
+    await media.play();
+    await new Promise<void>((resolvePlayback) => window.setTimeout(resolvePlayback, 150));
+    media.pause();
+    return media.duration;
+  });
+}
+
+async function layoutSnapshot(page: Page): Promise<{
+  readonly actionReachable: boolean;
+  readonly activityBelowForm: boolean;
+  readonly blankMain: boolean;
+  readonly clippedControls: string[];
+  readonly controlsOverlap: boolean;
+  readonly overflow: boolean;
+}> {
+  return page.evaluate(() => {
+    const form = document.querySelector(".image-to-video-form")?.getBoundingClientRect();
+    const activity = document.querySelector(".task-activity-card")?.getBoundingClientRect();
+    const action = document.querySelector<HTMLButtonElement>(
+      ".image-to-video-form .action-button",
+    );
+    action?.scrollIntoView({ block: "center" });
+    const actionBox = action?.getBoundingClientRect();
+    const main = document.querySelector("main")?.getBoundingClientRect();
+    const regions = [
+      document.querySelector(".motion-image-picker")?.getBoundingClientRect(),
+      document.querySelector(".motion-prompt-field")?.getBoundingClientRect(),
+      document.querySelector(".motion-capability-field")?.getBoundingClientRect(),
+      document.querySelector(".quick-create-actions")?.getBoundingClientRect(),
+    ].filter((box): box is DOMRect => box !== undefined);
+    const controlsOverlap = regions.some((left, index) =>
+      regions.slice(index + 1).some((right) =>
+        left.left < right.right - 0.5 && left.right > right.left + 0.5 &&
+        left.top < right.bottom - 0.5 && left.bottom > right.top + 0.5
+      )
+    );
+    const clippedControls = [...document.querySelectorAll<HTMLElement>(
+      ".image-to-video-form button, .image-to-video-form select, .image-to-video-form textarea, video",
+    )].flatMap((control) => {
+      const box = control.getBoundingClientRect();
+      return box.left < -0.5 || box.right > document.documentElement.clientWidth + 0.5
+        ? [control.getAttribute("aria-label") ?? control.textContent?.trim() ?? control.tagName]
+        : [];
+    });
+    return {
+      actionReachable:
+        actionBox !== undefined && actionBox.top >= 0 && actionBox.bottom <= window.innerHeight,
+      activityBelowForm:
+        form !== undefined && activity !== undefined && activity.top >= form.bottom,
+      blankMain: main === undefined || main.width < 100 || main.height < 100,
+      clippedControls,
+      controlsOverlap,
+      overflow:
+        document.documentElement.scrollWidth > document.documentElement.clientWidth,
+    };
+  });
+}
+
+async function expectNonblankScreenshot(
+  path: string,
+  width: number,
+  height: number,
+): Promise<void> {
+  const png = PNG.sync.read(await readFile(path));
+  const colors = new Set<string>();
+  let nonBackground = 0;
+  for (let offset = 0; offset < png.data.length; offset += 4) {
+    const color = `${String(png.data[offset])}:${String(png.data[offset + 1])}:${String(png.data[offset + 2])}`;
+    colors.add(color);
+    if (color !== "245:246:246" && color !== "255:255:255") nonBackground += 1;
+  }
+  expect({ height: png.height, width: png.width }).toEqual({ height, width });
+  expect(colors.size).toBeGreaterThan(32);
+  expect(nonBackground).toBeGreaterThan(width * height * 0.01);
+}
+
+test("runs Motion first-image-only, cancellation, and recovery offline", async ({}, testInfo) => {
+  test.setTimeout(360_000);
+  let electronApp: ElectronApplication | undefined;
+  const profilePath = testInfo.outputPath("image-to-video-profile");
+  await rm(profilePath, { force: true, recursive: true });
+  await mkdir(profilePath, { recursive: true });
+  try {
+    const app = await _electron.launch({
+      args: [
+        "--force-color-profile=srgb",
+        desktopRoot,
+        `--user-data-dir=${profilePath}`,
+      ],
+      chromiumSandbox: true,
+      cwd: repositoryRoot,
+      executablePath: electronExecutable,
+      env: {
+        ...process.env,
+        ONEPIX_E2E_TEST_MODE: "1",
+        ONEPIX_M4_FIXTURE_CAPABILITIES: "1",
+      },
+      timeout: 20_000,
+    });
+    electronApp = app;
+    const page = await app.firstWindow({ timeout: 20_000 });
+    await page.waitForLoadState("domcontentloaded");
+    await page.setViewportSize({ height: 800, width: 1280 });
+    const initialWindow = await app.evaluate(
+      ({ BrowserWindow }) => BrowserWindow.getAllWindows()[0]?.id,
+    );
+    await page.getByRole("button", { name: "Motion" }).click();
+
+    await waitForMotion(page);
+    await selectTwoImages(page);
+    await replacePrompt(page, "A slow camera push-in.");
+    await page.getByRole("button", { name: "Create video" }).click();
+    expect(await terminalStatus(page)).toBe("completed");
+    expect(await playableDuration(page)).toBeGreaterThan(0);
+    const firstTaskId = (await diagnostics(app)).taskStarts.at(-1)!.taskId;
+    const firstManifest = await resourceManifest(profilePath, firstTaskId);
+    expect(firstManifest.resources).toHaveLength(2);
+    expect(firstManifest.resources.every(({ media_type }) => media_type.startsWith("image/")))
+      .toBe(true);
+
+    await waitForMotion(page);
+    await selectTwoImages(page);
+    await replacePrompt(page, "[onepix-fixture-delay-once] Cancel this motion.");
+    await page.getByRole("button", { name: "Create video" }).click();
+    await expect.poll(async () => (await diagnostics(app)).taskStarts.length).toBe(2);
+    const cancelledTaskId = (await diagnostics(app)).taskStarts.at(-1)!.taskId;
+    const cancelledManifest = await resourceManifest(profilePath, cancelledTaskId);
+    await waitForStage(profilePath, cancelledTaskId, "generate_video");
+    await page.getByRole("button", { name: "Cancel task" }).click();
+    await expect(page.locator(".task-status")).toHaveText("cancelled", {
+      timeout: 20_000,
+    });
+
+    await waitForMotion(page);
+    await selectTwoImages(page);
+    await replacePrompt(page, "[onepix-fixture-delay-once] Recover this motion.");
+    await page.getByRole("button", { name: "Create video" }).click();
+    await expect.poll(async () => (await diagnostics(app)).taskStarts.length).toBe(3);
+    const resumedTaskId = (await diagnostics(app)).taskStarts.at(-1)!.taskId;
+    const resumedManifest = await resourceManifest(profilePath, resumedTaskId);
+    await waitForStage(profilePath, resumedTaskId, "generate_video");
+    await crashUtility(app);
+    await expect(page.locator(".task-status")).toHaveText("interrupted", {
+      timeout: 20_000,
+    });
+    await expect.poll(async () => (await diagnostics(app)).utilityReady, {
+      timeout: 20_000,
+    }).toBe(true);
+    await page.getByRole("button", { name: "Resume task" }).click();
+    expect(await terminalStatus(page)).toBe("completed");
+    expect(await playableDuration(page)).toBeGreaterThan(0);
+
+    expect(await layoutSnapshot(page)).toEqual({
+      actionReachable: true,
+      activityBelowForm: true,
+      blankMain: false,
+      clippedControls: [],
+      controlsOverlap: false,
+      overflow: false,
+    });
+    await page.evaluate(() => window.scrollTo(0, 0));
+    const wideScreenshot = testInfo.outputPath("image-to-video-1280x800.png");
+    await page.screenshot({ path: wideScreenshot, scale: "css" });
+    await expectNonblankScreenshot(wideScreenshot, 1280, 800);
+
+    await page.setViewportSize({ height: 844, width: 390 });
+    expect(await layoutSnapshot(page)).toEqual({
+      actionReachable: true,
+      activityBelowForm: true,
+      blankMain: false,
+      clippedControls: [],
+      controlsOverlap: false,
+      overflow: false,
+    });
+    await page.evaluate(() => window.scrollTo(0, 0));
+    const compactScreenshot = testInfo.outputPath("image-to-video-390x844.png");
+    await page.screenshot({ path: compactScreenshot, scale: "css" });
+    await expectNonblankScreenshot(compactScreenshot, 390, 844);
+
+    const visibleSurface = await page.evaluate(() => [
+      document.body.textContent ?? "",
+      ...[...document.querySelectorAll<HTMLInputElement>("input")].map(
+        (input) => input.value,
+      ),
+    ].join("\n"));
+    expect(visibleSurface).not.toMatch(/\/(?:Users|private|tmp)\/|provider-secret/u);
+
+    const snapshot = await diagnostics(app);
+    expect(snapshot.fixtureCapabilities).toBe(true);
+    expect(snapshot.fixtureDialogSelections).toBe(3);
+    expect(snapshot.windowId).toBe(initialWindow);
+    expect(snapshot.taskStarts).toHaveLength(3);
+    for (const start of snapshot.taskStarts) {
+      expect(start).toMatchObject({
+        mode: "image-to-video",
+        pipelineId: "image-to-video",
+        pipelineVersion: "1.0.0",
+        speechMode: "none",
+        visualProvider: "fixture",
+      });
+    }
+    expect(await app.evaluate(
+      ({ BrowserWindow }) =>
+        BrowserWindow.getAllWindows().filter((window) => window.isVisible()).length,
+    )).toBe(1);
+
+    const audit = await capabilityAudit(profilePath);
+    expect(audit).toHaveLength(2);
+    expect(audit.every(({ network, paid }) => !network && !paid)).toBe(true);
+    expect(audit.every(({ operation, provider }) =>
+      operation === "video.generate" && provider === "fixture"
+    )).toBe(true);
+    expect(audit.map(({ resource_ids }) => resource_ids)).toEqual([
+      [firstManifest.resources[0]!.id],
+      [resumedManifest.resources[0]!.id],
+    ]);
+    expect(audit.flatMap(({ resource_ids }) => resource_ids)).not.toContain(
+      cancelledManifest.resources[0]!.id,
+    );
+
+    const artifacts = JSON.parse(await readFile(
+      join(profilePath, "onepix", "tasks", resumedTaskId, "artifacts.json"),
+      "utf8",
+    )) as { readonly artifacts: readonly { readonly kind: string; readonly path: string }[] };
+    expect(artifacts.artifacts).toContainEqual(expect.objectContaining({
+      kind: "video",
+      path: "video/final.mp4",
+    }));
+  } finally {
+    await electronApp?.close().catch(() => undefined);
+  }
+});
