@@ -19,6 +19,7 @@ export {
 export { TraceWriter } from "./trace.js";
 export {
   composeDigitalHumanPresenter,
+  createDigitalHumanDefinition,
   createDigitalHumanIntendedArtifacts,
   deepFreezeDigitalHuman,
   digitalHumanAssetStateFailure,
@@ -36,6 +37,8 @@ export {
   digitalHumanProductScriptPrompt,
   digitalHumanVideoStateFailure,
   digitalHumanWarningSchema,
+  finalizeDigitalHuman,
+  generateDigitalHumanTalkingVideo,
   parseDigitalHumanFinalizedContext,
   parseDigitalHumanInitialContext,
   parseDigitalHumanNarratedContext,
@@ -49,6 +52,8 @@ export {
   type ComposePresenterRequest,
   type DigitalHumanContentServices,
   type DigitalHumanContextV1,
+  type DigitalHumanDefinition,
+  type DigitalHumanDefinitionOptions,
   type DigitalHumanInput,
   type DigitalHumanIntendedArtifact,
   type DigitalHumanIntendedArtifacts,

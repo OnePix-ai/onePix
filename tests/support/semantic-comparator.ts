@@ -417,7 +417,9 @@ function typeScriptProgress(value: unknown): ParsedTypeScriptProgress {
   ) {
     throw new TypeError("TypeScript stage-relative progress source is invalid");
   }
-  const stageIndex = pipelineStages.indexOf(event.stage as PipelineStage);
+  const stageIndex = (pipelineStages as readonly PipelineStage[]).indexOf(
+    event.stage as PipelineStage,
+  );
   if (stageIndex < 0) {
     throw new TypeError("Unsupported TypeScript progress stage");
   }

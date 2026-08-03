@@ -110,6 +110,29 @@ describe("task activity projection", () => {
     expect(projected.at(-1)).toBe(0.99);
   });
 
+  it("projects every Digital Human stage without dropping activity", () => {
+    const stages = [
+      "setup_environment",
+      "resolve_script",
+      "compose_presenter",
+      "synthesize_speech",
+      "generate_talking_video",
+      "finalize",
+    ] as const;
+    const projected = stages.map((stage, index) =>
+      projectTaskActivity({
+        ...PIPELINE_EVENT_BASE,
+        sequence: index,
+        stage,
+        type: "stage.completed",
+      })?.progress,
+    );
+
+    expect(projected).not.toContain(undefined);
+    expect(projected).toEqual([...projected].sort((left, right) => left! - right!));
+    expect(projected.at(-1)).toBe(0.99);
+  });
+
   it("retains only stable error fields and rejects hostile or extra event data", () => {
     const failed = {
       ...PIPELINE_EVENT_BASE,

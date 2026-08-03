@@ -228,6 +228,36 @@ describe("Agent-ready planning contracts", () => {
     expect(creativePlanSchema.parse(validPlan)).toEqual(validPlan);
   });
 
+  test("uses the Digital Human lifecycle when planning that pipeline", () => {
+    const digitalPlan = {
+      ...validPlan,
+      approval_points: [],
+      budget: { ...validPlan.budget, max_approval_points: 0 },
+      estimates: { ...validPlan.estimates, approval_points: 0 },
+      pipeline: { id: "digital-human", version: "1.0.0" },
+      steps: [
+        { ...validPlan.steps[0], stage: "resolve_script" },
+        { ...validPlan.steps[1], stage: "compose_presenter" },
+      ],
+    } as const;
+
+    expect(creativePlanSchema.parse(digitalPlan)).toEqual(digitalPlan);
+    expect(() => creativePlanSchema.parse({
+      ...digitalPlan,
+      steps: [...digitalPlan.steps].reverse(),
+    })).toThrow(/stage order/i);
+    expect(() => creativePlanSchema.parse({
+      ...validPlan,
+      steps: [{ ...validPlan.steps[0], stage: "compose_presenter" }],
+    })).toThrow(/incompatible/i);
+    expect(() => creativePlanSchema.parse({
+      ...digitalPlan,
+      approval_points: validPlan.approval_points,
+      budget: { ...digitalPlan.budget, max_approval_points: 1 },
+      estimates: { ...digitalPlan.estimates, approval_points: 1 },
+    })).toThrow(/incompatible/i);
+  });
+
   test("rejects unsafe creative plan shapes and limits", () => {
     expect(() => creativePlanSchema.parse({ ...validPlan, unexpected: true })).toThrow();
     expect(() => creativePlanSchema.parse({ ...validPlan, max_steps: 999 })).toThrow();

@@ -19,7 +19,18 @@ export const pipelineStages = [
   "finalize",
 ] as const;
 
-export const pipelineStageSchema = z.enum(pipelineStages);
+export const digitalHumanPipelineStages = [
+  "setup_environment",
+  "resolve_script",
+  "compose_presenter",
+  "synthesize_speech",
+  "generate_talking_video",
+  "finalize",
+] as const;
+
+export const pipelineStageSchema = z.enum([
+  ...new Set([...pipelineStages, ...digitalHumanPipelineStages]),
+]);
 
 const pipelineIdSchema = z.string().regex(/^[a-z][a-z0-9.-]{0,63}$/u);
 const referenceIdSchema = z.string().regex(/^[a-z][a-z0-9.-]{0,63}$/u);

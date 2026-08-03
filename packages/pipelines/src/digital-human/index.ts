@@ -36,6 +36,8 @@ export type {
 } from "./services.js";
 export {
   composeDigitalHumanPresenter,
+  finalizeDigitalHuman,
+  generateDigitalHumanTalkingVideo,
   resolveDigitalHumanScript,
   setupDigitalHumanEnvironment,
   synthesizeDigitalHumanSpeech,
@@ -54,3 +56,8 @@ export {
   parseDigitalHumanSetupContext,
   parseDigitalHumanVideoContext,
 } from "./steps/state.js";
+export {
+  createDigitalHumanDefinition,
+  type DigitalHumanDefinition,
+  type DigitalHumanDefinitionOptions,
+} from "./definition.js";

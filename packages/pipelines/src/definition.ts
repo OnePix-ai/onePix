@@ -7,6 +7,7 @@ import type {
 } from "@onepix/application";
 import {
   contractVersionSchema,
+  digitalHumanPipelineStages,
   pipelineReferenceSchema,
   pipelineStages,
   stepReferenceSchema,
@@ -21,16 +22,23 @@ export function validatePipelineDefinition<
   definition: PipelineDefinition<Input, Context, Output, Services>,
 ): PipelineDefinition<Input, Context, Output, Services> {
   pipelineReferenceSchema.parse({ id: definition.id, version: definition.version });
+  const expectedStages = definition.id === "digital-human"
+    ? digitalHumanPipelineStages
+    : pipelineStages;
 
-  if (definition.steps.length !== pipelineStages.length) {
-    throw new Error(`Pipeline definition must contain exactly ${pipelineStages.length} steps`);
+  if (definition.steps.length !== expectedStages.length) {
+    throw new Error(`Pipeline definition must contain exactly ${expectedStages.length} steps`);
   }
 
   const steps = definition.steps.map((step) => {
     validateStep(step);
     return Object.freeze({ ...step }) as PipelineStep<Context, Services>;
   });
-  if (new Set(steps.map(({ id }) => id)).size !== pipelineStages.length) {
+  const actualIds = new Set(steps.map(({ id }) => id));
+  if (
+    actualIds.size !== expectedStages.length ||
+    expectedStages.some((id) => !actualIds.has(id))
+  ) {
     throw new Error("Pipeline definition must contain each pipeline stage exactly once");
   }
 

@@ -1,5 +1,6 @@
 import {
   contractVersionSchema,
+  digitalHumanPipelineStages,
   pipelineStageSchema,
   pipelineStages,
 } from "@onepix/domain";
@@ -140,12 +141,18 @@ export const creativePlanSchema = z
     const toolReferences = new Set<string>();
     let totalToolCalls = 0;
     let previousStageIndex = -1;
+    const stageOrder: readonly string[] = plan.pipeline.id === "digital-human"
+      ? digitalHumanPipelineStages
+      : pipelineStages;
     for (const [stepIndex, step] of plan.steps.entries()) {
       if (stepIds.has(step.id)) {
         context.addIssue({ code: "custom", message: "Duplicate plan step ID", path: ["steps", stepIndex, "id"] });
       }
       stepIds.add(step.id);
-      const stageIndex = pipelineStages.indexOf(step.stage);
+      const stageIndex = stageOrder.indexOf(step.stage);
+      if (stageIndex < 0) {
+        context.addIssue({ code: "custom", message: "Plan stage is incompatible with the pipeline", path: ["steps", stepIndex, "stage"] });
+      }
       if (stageIndex < previousStageIndex) {
         context.addIssue({ code: "custom", message: "Plan steps must follow pipeline stage order", path: ["steps", stepIndex, "stage"] });
       }
@@ -181,6 +188,9 @@ export const creativePlanSchema = z
 
     const approvalIds = new Set<string>();
     for (const [approvalIndex, approval] of plan.approval_points.entries()) {
+      if (!stageOrder.includes(approval.stage)) {
+        context.addIssue({ code: "custom", message: "Approval stage is incompatible with the pipeline", path: ["approval_points", approvalIndex, "stage"] });
+      }
       if (approvalIds.has(approval.checkpoint_id)) {
         context.addIssue({ code: "custom", message: "Duplicate approval checkpoint ID", path: ["approval_points", approvalIndex, "checkpoint_id"] });
       }

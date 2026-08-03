@@ -1,10 +1,12 @@
 import { z } from "zod";
 import {
+  digitalHumanPipelineStages,
   onePixErrorRecordSchema,
   pipelineEventSchema,
   pipelineStages,
   pipelineStageSchema,
   playbackRefSchema,
+  type PipelineStage,
 } from "@onepix/domain";
 
 const actionSchema = z.string().min(1).max(1_024);
@@ -116,10 +118,17 @@ export function projectTaskActivity(value: unknown): TaskActivity | undefined {
           : event.type === "stage.progress"
             ? event.progress
             : 0;
+        const standardStageIndex = (
+          pipelineStages as readonly PipelineStage[]
+        ).indexOf(event.stage);
+        const stages: readonly PipelineStage[] = standardStageIndex >= 0
+          ? pipelineStages
+          : digitalHumanPipelineStages;
+        const stageIndex = stages.indexOf(event.stage);
+        if (stageIndex < 0) return undefined;
         const projected = Math.min(
           0.99,
-          (pipelineStages.indexOf(event.stage) + stageProgress) /
-            pipelineStages.length,
+          (stageIndex + stageProgress) / stages.length,
         );
         return taskActivitySchema.parse({
           action: event.type === "stage.progress" && event.detail !== undefined
