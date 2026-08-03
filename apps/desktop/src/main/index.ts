@@ -834,14 +834,18 @@ function createElectronBrowserWindow(
   const navigationRestore = createNavigationRestoreController({
     destroyWindow: () => window.destroy(),
     isWindowDestroyed: () => window.isDestroyed(),
-    loadTrustedUrl: () => window.loadURL(trustedAppUrl),
+    loadTrustedUrl: () => restoreTrustedDocument(window),
     onRestoreFailed: () => {
       if (e2eMode) {
         e2eNavigationState.restoreFailures += 1;
       }
       logger.error("desktop.navigation_restore_failed");
     },
-    onRestored: () => undefined,
+    onRestored: () => {
+      if (e2eMode) {
+        e2eNavigationState.trustedDocumentGeneration += 1;
+      }
+    },
     schedule: (callback) => {
       const handle = setImmediate(callback);
       return createEventDisposer(() => clearImmediate(handle));
@@ -860,11 +864,6 @@ function createElectronBrowserWindow(
     },
     webContents: {
       onWillNavigate: (handler) => {
-        const didFinishLoad = (): void => {
-          if (e2eMode && window.webContents.getURL() === trustedAppUrl) {
-            e2eNavigationState.trustedDocumentGeneration += 1;
-          }
-        };
         const listener = (
           event: Electron.Event<Electron.WebContentsWillFrameNavigateEventParams>,
         ): void => {
@@ -881,11 +880,9 @@ function createElectronBrowserWindow(
           }
         };
         window.webContents.on("will-frame-navigate", listener);
-        window.webContents.on("did-finish-load", didFinishLoad);
         return createEventDisposer(() => {
           navigationRestore.dispose();
           window.webContents.removeListener("will-frame-navigate", listener);
-          window.webContents.removeListener("did-finish-load", didFinishLoad);
         });
       },
       setWindowOpenHandler: (handler) => {
@@ -893,6 +890,50 @@ function createElectronBrowserWindow(
       },
     },
   };
+}
+
+async function restoreTrustedDocument(window: BrowserWindow): Promise<void> {
+  if (window.webContents.getURL() !== trustedAppUrl) {
+    await window.loadURL(trustedAppUrl);
+    return;
+  }
+  await new Promise<void>((resolveReload, rejectReload) => {
+    let settled = false;
+    const finish = (error?: Error): void => {
+      if (settled) return;
+      settled = true;
+      window.webContents.removeListener("did-finish-load", didFinishLoad);
+      window.webContents.removeListener("did-fail-load", didFailLoad);
+      window.removeListener("closed", didClose);
+      if (error === undefined) resolveReload();
+      else rejectReload(error);
+    };
+    const didFinishLoad = (): void => {
+      if (window.webContents.getURL() !== trustedAppUrl) {
+        finish(new Error("Trusted navigation restored an unexpected URL"));
+        return;
+      }
+      finish();
+    };
+    const didFailLoad = (
+      _event: Electron.Event,
+      _errorCode: number,
+      _errorDescription: string,
+      _validatedUrl: string,
+      isMainFrame: boolean,
+    ): void => {
+      if (isMainFrame) finish(new Error("Trusted navigation reload failed"));
+    };
+    const didClose = (): void => finish(new Error("Window closed during trusted reload"));
+    window.webContents.once("did-finish-load", didFinishLoad);
+    window.webContents.on("did-fail-load", didFailLoad);
+    window.once("closed", didClose);
+    try {
+      window.webContents.reloadIgnoringCache();
+    } catch (error) {
+      finish(error instanceof Error ? error : new Error("Trusted navigation reload failed"));
+    }
+  });
 }
 
 function createElectronRenderBrowserWindow(
