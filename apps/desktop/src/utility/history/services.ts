@@ -1,0 +1,155 @@
+import {
+  historyListQuerySchema,
+  historyPageSchema,
+  type HistoryListQueryV1,
+  type HistoryPageV1,
+  type HistoryStatusCountsV1,
+  type HistoryTaskSummaryV1,
+  type HistoryUtilityDetailV1,
+} from "@onepix/contracts";
+import type { TaskId, TaskRunV1 } from "@onepix/domain";
+import type {
+  HistoryReconcileResult,
+  HistoryStoredBundle,
+} from "@onepix/persistence";
+
+import {
+  projectHistoryBundle,
+  projectUnavailableHistorySummary,
+} from "./project-history.js";
+
+const PROJECTION_CONCURRENCY = 8;
+
+export interface DesktopHistoryRepository {
+  reconcile(signal: AbortSignal): Promise<HistoryReconcileResult>;
+  listRuns(): Promise<readonly TaskRunV1[]>;
+  load(taskId: TaskId): Promise<HistoryStoredBundle | undefined>;
+}
+
+export interface DesktopHistoryService {
+  reconcile(signal: AbortSignal): Promise<HistoryReconcileResult>;
+  list(
+    query: HistoryListQueryV1,
+    signal: AbortSignal,
+  ): Promise<HistoryPageV1>;
+  get(taskId: TaskId, signal: AbortSignal): Promise<HistoryUtilityDetailV1>;
+}
+
+export function createDesktopHistoryService(
+  repository: DesktopHistoryRepository,
+): DesktopHistoryService {
+  const service: DesktopHistoryService = {
+    reconcile: (signal) => repository.reconcile(signal),
+    async list(queryValue, signal) {
+      const query = historyListQuerySchema.parse(queryValue);
+      signal.throwIfAborted();
+      const runs = (await repository.listRuns()).filter((run) =>
+        (query.pipeline_id === undefined || run.pipeline_id === query.pipeline_id) &&
+        (query.status === undefined || run.status === query.status)
+      );
+      const projected = await projectSummaries(repository, runs, signal);
+      const search = query.search?.toLocaleLowerCase("en-US");
+      const filtered = search === undefined
+        ? projected
+        : projected.filter((summary) =>
+          [summary.title, summary.task_id, summary.pipeline_id]
+            .some((value) => value.toLocaleLowerCase("en-US").includes(search))
+        );
+      filtered.sort(summaryComparator(query.sort));
+      const total = filtered.length;
+      const offset = (query.page - 1) * query.page_size;
+      return historyPageSchema.parse({
+        items: filtered.slice(offset, offset + query.page_size),
+        page: query.page,
+        page_size: query.page_size,
+        schema_version: 1,
+        stats: statusCounts(filtered),
+        total,
+        total_pages: total === 0 ? 0 : Math.ceil(total / query.page_size),
+      });
+    },
+    async get(taskId, signal) {
+      signal.throwIfAborted();
+      const value = await repository.load(taskId);
+      signal.throwIfAborted();
+      if (value === undefined) {
+        throw {
+          code: "CONFIG_MISSING",
+          message: "History task is unavailable",
+          retryable: false,
+        } as const;
+      }
+      try {
+        return projectHistoryBundle(value);
+      } catch {
+        throw {
+          code: "STORAGE_FAILED",
+          message: "History task data is unavailable",
+          retryable: false,
+        } as const;
+      }
+    },
+  };
+  return Object.freeze(service);
+}
+
+async function projectSummaries(
+  repository: DesktopHistoryRepository,
+  runs: readonly TaskRunV1[],
+  signal: AbortSignal,
+): Promise<HistoryTaskSummaryV1[]> {
+  const summaries: HistoryTaskSummaryV1[] = [];
+  for (let offset = 0; offset < runs.length; offset += PROJECTION_CONCURRENCY) {
+    signal.throwIfAborted();
+    const chunk = runs.slice(offset, offset + PROJECTION_CONCURRENCY);
+    summaries.push(...await Promise.all(chunk.map(async (run) => {
+      try {
+        const value = await repository.load(run.task_id);
+        return value === undefined
+          ? projectUnavailableHistorySummary(run)
+          : projectHistoryBundle(value).summary;
+      } catch {
+        return projectUnavailableHistorySummary(run);
+      }
+    })));
+  }
+  signal.throwIfAborted();
+  return summaries;
+}
+
+function summaryComparator(
+  sort: HistoryListQueryV1["sort"],
+): (left: HistoryTaskSummaryV1, right: HistoryTaskSummaryV1) => number {
+  const field = sort.startsWith("updated") ? "updated_at" : "created_at";
+  const direction = sort.endsWith("desc") ? -1 : 1;
+  return (left, right) => {
+    const difference = instant(left[field]) - instant(right[field]);
+    if (difference !== 0) return difference * direction;
+    return left.task_id.localeCompare(right.task_id, "en-US");
+  };
+}
+
+function instant(value: string): number {
+  return Date.parse(/(?:Z|[+-][0-9]{2}:[0-9]{2})$/u.test(value)
+    ? value
+    : `${value}Z`);
+}
+
+function statusCounts(
+  summaries: readonly HistoryTaskSummaryV1[],
+): HistoryStatusCountsV1 {
+  const counts: HistoryStatusCountsV1 = {
+    cancelled: 0,
+    completed: 0,
+    failed: 0,
+    interrupted: 0,
+    pending: 0,
+    running: 0,
+    schema_version: 1,
+    total: summaries.length,
+  };
+  for (const summary of summaries) {
+    counts[summary.status] += 1;
+  }
+  return counts;
+}
