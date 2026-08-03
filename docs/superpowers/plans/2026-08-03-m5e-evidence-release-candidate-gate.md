@@ -287,7 +287,7 @@ git commit -m "test: enforce exact m5e local audit"
 - Produces: `M5E_FIXTURE_REQUIREMENTS`, `M5E_FIXTURE_TEST_FILES`, `parseM5EFixtureVitestReport()`, and `createM5EFixtureMatrixRecord()`.
 - Consumes: Vitest JSON assertion full names and Task 1 matrix-record parser.
 
-- [ ] **Step 1: Commit the exact semantic requirement IDs in a failing test**
+- [x] **Step 1: Commit the exact semantic requirement IDs in a failing test**
 
 Require these groups and exact IDs:
 
@@ -323,17 +323,17 @@ const requiredIds = [
 expect(M5E_FIXTURE_REQUIREMENTS.map(({ id }) => id)).toEqual(requiredIds);
 ```
 
-- [ ] **Step 2: Run and confirm RED**
+- [x] **Step 2: Run and confirm RED**
 
 ```bash
 pnpm vitest run tests/contract/m5e-fixture-matrix.test.ts
 ```
 
-- [ ] **Step 3: Map every requirement to exact existing or new tests**
+- [x] **Step 3: Map every requirement to exact existing or new tests**
 
 Each frozen manifest entry contains only `{ capability, id, phase, test_file, test_name }`. Use exact full names from Provider Fixture, HTTP/media transport, async runtime, Text, Workflow, direct-media, and Speech tests. One passing assertion may satisfy multiple IDs only when its body explicitly asserts every mapped behavior.
 
-- [ ] **Step 4: Parse a real machine report and reject omissions**
+- [x] **Step 4: Parse a real machine report and reject omissions**
 
 Run the selected files once with Vitest JSON output in a temporary directory. `parseM5EFixtureVitestReport()` must require one passed assertion for every mapped name, exact ID set equality, no skipped required assertion, and no duplicate ID.
 
@@ -341,11 +341,11 @@ Run the selected files once with Vitest JSON output in a temporary directory. `p
 pnpm vitest run --reporter=json --outputFile=/private/tmp/onepix-m5e-fixture.json packages/testing/test/provider-fixture.test.ts packages/provider-adapters/test tests/contract/provider-http.contract.test.ts
 ```
 
-- [ ] **Step 5: Add only concrete missing-row tests**
+- [x] **Step 5: Add only concrete missing-row tests**
 
 If the real report exposes a missing behavior, add a focused test to the owning existing test file using `startProviderFixtureServer`; do not add production fallback or a matrix-only fake.
 
-- [ ] **Step 6: Verify and commit**
+- [x] **Step 6: Verify and commit**
 
 ```bash
 pnpm vitest run tests/contract/m5e-fixture-matrix.test.ts packages/testing/test/provider-fixture.test.ts packages/provider-adapters/test tests/contract/provider-http.contract.test.ts
