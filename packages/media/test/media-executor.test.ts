@@ -29,6 +29,8 @@ import {
 } from "@onepix/domain";
 import {
   normalizeProbe,
+  isCanonicalNarrationAudioProbe,
+  planAudioConcat,
   planBgm,
   planConcat,
   planSegment,
@@ -88,8 +90,11 @@ function resource(id: string, bytes: Uint8Array): ResourceRef {
   });
 }
 
-function output(id = "art_01k00000000000000000000001"): IntendedArtifact {
-  return { id, kind: "video", schema_version: 1, task_id: taskId };
+function output(
+  id = "art_01k00000000000000000000001",
+  kind: "audio" | "video" = "video",
+): IntendedArtifact {
+  return { id, kind, schema_version: 1, task_id: taskId };
 }
 
 function canonicalProbe(duration = 0.5, channels: 1 | 2 = 1): NormalizedProbe {
@@ -213,9 +218,9 @@ interface RawEvidence {
   }[];
 }
 
-async function rawProbe(bytes: Uint8Array): Promise<RawEvidence> {
+async function rawProbe(bytes: Uint8Array, extension = "mp4"): Promise<RawEvidence> {
   if (realRuntime === undefined) throw new Error("Runtime is unavailable");
-  const path = await writeEvidence(bytes);
+  const path = await writeEvidence(bytes, extension);
   const { stdout } = await execFileAsync(realRuntime.ffprobePath, [
     "-v", "error",
     "-show_entries",
@@ -745,6 +750,62 @@ describe("FfmpegMediaExecutor", () => {
       },
     });
   });
+
+  it.runIf(realRuntime !== undefined)(
+    "reprobes and concatenates ordered narration audio into canonical MP3",
+    async () => {
+      const runtime = requiredRuntime();
+      const audioBytes = await readFile(join(fixtureRoot, "bgm.wav"));
+      const first = artifact("art_01k00000000000000000000020", "audio", audioBytes);
+      const second = artifact("art_01k00000000000000000000021", "audio", audioBytes);
+      const ports = memoryPorts([[first, audioBytes], [second, audioBytes]]);
+      const executor = new FfmpegMediaExecutor({
+        artifactStore: ports.artifacts,
+        inputBytes: ports.inputs,
+        runtime,
+        utilityRoot: await utilityRoot(),
+      });
+      const context = {
+        correlationId,
+        signal: new AbortController().signal,
+        taskId,
+      };
+      const firstResult = await executor.execute({
+        kind: "probe",
+        media: first,
+        operation: "collect_stable_probe",
+      }, context);
+      const secondResult = await executor.execute({
+        kind: "probe",
+        media: second,
+        operation: "collect_stable_probe",
+      }, context);
+      if (firstResult.kind !== "probe" || secondResult.kind !== "probe") {
+        throw new Error("Expected audio probes");
+      }
+      const result = await executor.execute(planAudioConcat({
+        inputs: [
+          { artifact: first, probe: firstResult.probe },
+          { artifact: second, probe: secondResult.probe },
+        ],
+        output: output("art_01k00000000000000000000022", "audio"),
+      }), context);
+      if (result.kind !== "artifact") throw new Error("Expected audio artifact");
+
+      expect(result.artifact.kind).toBe("audio");
+      expect(ports.records.at(-1)).toMatchObject({
+        kind: "audio",
+        path: "media/art_01k00000000000000000000022.mp3",
+      });
+      expect(isCanonicalNarrationAudioProbe(result.probe, {
+        duration_ms: Math.round(
+          (firstResult.probe.format.duration + secondResult.probe.format.duration) * 1_000,
+        ),
+      })).toBe(true);
+      const bytes = ports.published.get(result.artifact.digest)!;
+      expect((await rawProbe(bytes, "mp3")).format.format_name).toContain("mp3");
+    },
+  );
 
   it.runIf(realRuntime !== undefined)(
     "runs probe, canonical byte-copy, verified concat, and candidate replacement",

@@ -10,10 +10,16 @@ export {
   canonicalVideo,
   canonicalVideoSchema,
   canonicalDurationToleranceMs,
+  canonicalNarrationAudio,
+  canonicalNarrationAudioDurationToleranceMs,
+  canonicalNarrationAudioSchema,
+  deriveAudioConcatDuration,
   intendedArtifactSchema,
+  isCanonicalNarrationAudioProbe,
   isCanonicalVideoProbe,
   mediaJobSchema,
   type CanonicalVideo,
+  type CanonicalNarrationAudio,
   type IntendedArtifact,
   type MediaJob,
 } from "./contracts/media-job.js";
@@ -40,10 +46,12 @@ export {
 } from "./contracts/render.js";
 export {
   normalizeProbe,
+  planAudioConcat,
   planBgm,
   planConcat,
   planSegment,
   type BgmPlanInput,
+  type AudioConcatPlanInput,
   type ConcatPlanInput,
   type SegmentPlanInput,
 } from "./planning/index.js";

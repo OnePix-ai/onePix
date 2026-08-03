@@ -37,6 +37,10 @@ const videoIntendedArtifactSchema = intendedArtifactSchema.refine((output) => ou
   message: "Output must be a video artifact",
   path: ["kind"],
 });
+const audioIntendedArtifactSchema = intendedArtifactSchema.refine((output) => output.kind === "audio", {
+  message: "Output must be an audio artifact",
+  path: ["kind"],
+});
 
 export const canonicalVideo = Object.freeze({
   audioCodec: "aac",
@@ -50,6 +54,61 @@ export const canonicalVideo = Object.freeze({
 } as const);
 
 export const canonicalDurationToleranceMs = 200;
+export const canonicalNarrationAudioDurationToleranceMs = 250;
+
+export const canonicalNarrationAudio = Object.freeze({
+  audioCodec: "libmp3lame",
+  bitrateKbps: 128,
+  channels: 1,
+  container: "mp3",
+  sampleRate: 48_000,
+} as const);
+
+export const canonicalNarrationAudioSchema = z.object({
+  audioCodec: z.literal(canonicalNarrationAudio.audioCodec),
+  bitrateKbps: z.literal(canonicalNarrationAudio.bitrateKbps),
+  channels: z.literal(canonicalNarrationAudio.channels),
+  container: z.literal(canonicalNarrationAudio.container),
+  sampleRate: z.literal(canonicalNarrationAudio.sampleRate),
+}).strict();
+
+export function isCanonicalNarrationAudioProbe(
+  probe: NormalizedProbe,
+  expectation: { readonly duration_ms?: number } = {},
+): boolean {
+  if (
+    probe.format.duration <= 0 ||
+    probe.streams.length !== 1 ||
+    (
+      expectation.duration_ms !== undefined &&
+      (
+        !Number.isSafeInteger(expectation.duration_ms) ||
+        expectation.duration_ms <= 0 ||
+        Math.abs(probe.format.duration * 1_000 - expectation.duration_ms) >
+          canonicalNarrationAudioDurationToleranceMs
+      )
+    )
+  ) {
+    return false;
+  }
+  const audio = probe.streams[0];
+  return (
+    probe.format.format_name.split(",").includes(canonicalNarrationAudio.container) &&
+    audio?.codec_type === "audio" &&
+    audio.codec_name === "mp3" &&
+    audio.sample_rate === canonicalNarrationAudio.sampleRate &&
+    audio.channels === canonicalNarrationAudio.channels
+  );
+}
+
+export function deriveAudioConcatDuration(
+  inputs: readonly { readonly probe: NormalizedProbe }[],
+): number {
+  return inputs.reduce(
+    (total, input) => total + Math.round(input.probe.format.duration * 1_000),
+    0,
+  );
+}
 
 export const canonicalVideoSchema = z
   .object({
@@ -166,6 +225,37 @@ const concatMemberSchema = z
   })
   .strict();
 
+const audioConcatMemberSchema = z.object({
+  artifact: audioArtifactRefSchema,
+  probe: normalizedProbeSchema,
+}).strict().superRefine((value, context) => {
+  if (
+    value.probe.format.duration <= 0 ||
+    !value.probe.streams.some((stream) => stream.codec_type === "audio")
+  ) {
+    context.addIssue({ code: "custom", message: "Audio concat input requires positive audio probe evidence" });
+  }
+});
+
+const concatAudioJobSchema = z.object({
+  audio: canonicalNarrationAudioSchema,
+  duration_ms: positiveMillisecondsSchema,
+  inputs: z.array(audioConcatMemberSchema).min(2).max(5),
+  kind: z.literal("concatAudio"),
+  operation: z.literal("normalize_and_concat"),
+  output: audioIntendedArtifactSchema,
+  verification: z.literal("reprobe_audio_inputs_and_match"),
+}).strict().superRefine((job, context) => {
+  if (job.duration_ms !== deriveAudioConcatDuration(job.inputs)) {
+    context.addIssue({ code: "custom", message: "Audio concat duration must match probe evidence", path: ["duration_ms"] });
+  }
+  for (const [index, input] of job.inputs.entries()) {
+    if (input.artifact.task_id !== job.output.task_id) {
+      context.addIssue({ code: "custom", message: "Audio concat input must be owned by the output task", path: ["inputs", index, "artifact", "task_id"] });
+    }
+  }
+});
+
 const concatJobSchema = z
   .object({
     audio_channels: z.union([z.literal(1), z.literal(2)]),
@@ -281,6 +371,7 @@ const downloadJobSchema = z
 export const mediaJobSchema = z.discriminatedUnion("kind", [
   probeJobSchema,
   segmentJobSchema,
+  concatAudioJobSchema,
   concatJobSchema,
   mixBgmJobSchema,
   downloadJobSchema,
@@ -288,4 +379,5 @@ export const mediaJobSchema = z.discriminatedUnion("kind", [
 
 export type IntendedArtifact = z.infer<typeof intendedArtifactSchema>;
 export type CanonicalVideo = z.infer<typeof canonicalVideoSchema>;
+export type CanonicalNarrationAudio = z.infer<typeof canonicalNarrationAudioSchema>;
 export type MediaJob = z.infer<typeof mediaJobSchema>;

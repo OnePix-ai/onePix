@@ -109,6 +109,13 @@ export class StandardMediaService implements StandardMediaPort {
     return this.#artifact(job, signal);
   }
 
+  async concatAudio(
+    job: Extract<MediaJob, { readonly kind: "concatAudio" }>,
+    signal: AbortSignal,
+  ): Promise<StandardMeasuredPublishedArtifact> {
+    return this.#artifact(job, signal);
+  }
+
   async mixBgm(
     job: Extract<MediaJob, { readonly kind: "mixBgm" }>,
     signal: AbortSignal,
@@ -146,7 +153,9 @@ export class StandardMediaService implements StandardMediaPort {
       this.#dependencies.artifactStore.list(result.artifact.task_id),
       signal,
     )).map((record) => artifactRecordSchema.parse(record));
-    const expectedPath = `media/${result.artifact.id}.mp4`;
+    const expectedPath = result.artifact.kind === "audio"
+      ? `media/${result.artifact.id}.mp3`
+      : `media/${result.artifact.id}.mp4`;
     const matches = records.filter((record) =>
       record.task_id === result.artifact.task_id &&
       record.kind === result.artifact.kind &&

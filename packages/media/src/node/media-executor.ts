@@ -15,7 +15,11 @@ import type {
   M3Diagnostic,
   M3DiagnosticCode,
 } from "../contracts/diagnostic.js";
-import type { IntendedArtifact, MediaJob } from "../contracts/media-job.js";
+import {
+  isCanonicalNarrationAudioProbe,
+  type IntendedArtifact,
+  type MediaJob,
+} from "../contracts/media-job.js";
 import type { NormalizedProbe } from "../contracts/probe.js";
 import {
   FfmpegProbeAdapter,
@@ -299,6 +303,55 @@ export class FfmpegMediaExecutor {
           probeAdapter,
         );
       }
+      case "concatAudio": {
+        const inputs = await Promise.all(
+          job.inputs.map(async (input, index) => ({
+            media: await this.#snapshot(
+              input.artifact,
+              index,
+              workspace,
+              context,
+              snapshots,
+            ),
+            plannedProbe: input.probe,
+          })),
+        );
+        for (const input of inputs) {
+          const actual = await probeOwned(
+            input.media.path,
+            workspace,
+            context,
+            probeAdapter,
+          );
+          requireProbeStream(actual, "audio", context.correlationId);
+          if (!sameProbe(actual, input.plannedProbe)) {
+            throw inputError(context.correlationId);
+          }
+        }
+        const candidate = await workspace.createCandidate("mp3");
+        await runFfmpeg(
+          runner,
+          candidate,
+          audioConcatArgv(
+            job,
+            inputs.map(({ media, plannedProbe }) => ({
+              path: media.path,
+              probe: plannedProbe,
+            })),
+            candidate.path,
+          ),
+          workspace,
+          context,
+        );
+        return this.#verifyAndPublishAudio(
+          candidate.path,
+          job.output,
+          job.duration_ms,
+          workspace,
+          context,
+          probeAdapter,
+        );
+      }
       case "concat": {
         const segments = await Promise.all(
           job.segments.map(async (segment, index) => ({
@@ -576,6 +629,70 @@ export class FfmpegMediaExecutor {
     });
     return Object.freeze({ artifact, kind: "artifact", probe });
   }
+
+  async #verifyAndPublishAudio(
+    path: string,
+    output: IntendedArtifact,
+    durationMs: number,
+    workspace: MediaWorkspace,
+    context: MediaExecutionContext,
+    probeAdapter: FfmpegProbeAdapter,
+  ): Promise<Extract<MediaExecutionResult, { readonly kind: "artifact" }>> {
+    let probe: NormalizedProbe;
+    try {
+      probe = await probeOwned(path, workspace, context, probeAdapter);
+    } catch (error) {
+      if (
+        error instanceof MediaExecutionError &&
+        error.diagnostic.code === "MEDIA_INPUT_INVALID"
+      ) {
+        throw outputError(context.correlationId);
+      }
+      throw error;
+    }
+    if (
+      output.kind !== "audio" ||
+      !isCanonicalNarrationAudioProbe(probe, { duration_ms: durationMs })
+    ) {
+      throw outputError(context.correlationId);
+    }
+    if (context.signal.aborted) throw cancelledError(context.correlationId);
+    const bytes = await readFile(path);
+    const digest = sha256(bytes);
+    const {
+      artifactRefSchema,
+      relativeArtifactPathSchema,
+    } = await import("@onepix/domain");
+    const artifactPath: RelativeArtifactPath = relativeArtifactPathSchema.parse(
+      `media/${output.id}.mp3`,
+    );
+    if (context.signal.aborted) throw cancelledError(context.correlationId);
+    let record;
+    try {
+      record = await this.#artifactStore.put({
+        bytes,
+        kind: output.kind,
+        path: artifactPath,
+        task_id: output.task_id,
+      });
+    } catch {
+      throw outputError(context.correlationId);
+    }
+    if (
+      record.kind !== output.kind ||
+      record.path !== artifactPath ||
+      record.sha256 !== digest ||
+      record.size !== bytes.byteLength ||
+      record.task_id !== output.task_id
+    ) {
+      throw outputError(context.correlationId);
+    }
+    const artifact = artifactRefSchema.parse({
+      ...output,
+      digest: record.sha256,
+    });
+    return Object.freeze({ artifact, kind: "artifact", probe });
+  }
 }
 
 function ownContext(context: MediaExecutionContext): MediaExecutionContext {
@@ -616,6 +733,10 @@ function validateJobTask(job: MediaJob, taskId: TaskId): void {
     case "segment":
       if (job.speech !== undefined) references.push(job.speech);
       if (job.visual !== undefined) references.push(job.visual);
+      if (job.output.task_id !== taskId) throw new Error("task");
+      break;
+    case "concatAudio":
+      references.push(...job.inputs.map(({ artifact }) => artifact));
       if (job.output.task_id !== taskId) throw new Error("task");
       break;
     case "concat":
@@ -804,6 +925,42 @@ function concatArgv(
     String(job.audio_channels),
     "-movflags",
     "+faststart",
+    output,
+  );
+  return Object.freeze(argv);
+}
+
+function audioConcatArgv(
+  job: Extract<MediaJob, { readonly kind: "concatAudio" }>,
+  inputs: readonly {
+    readonly path: string;
+    readonly probe: NormalizedProbe;
+  }[],
+  output: string,
+): readonly string[] {
+  const argv = ["-hide_banner", "-loglevel", "error", "-y"];
+  for (const input of inputs) argv.push("-i", input.path);
+  const filters = inputs.map((input, index) =>
+    `[${index}:a:0]aresample=${job.audio.sampleRate},aformat=sample_rates=${job.audio.sampleRate}:channel_layouts=mono,atrim=duration=${input.probe.format.duration.toFixed(3)},asetpts=PTS-STARTPTS[a${index}]`
+  );
+  filters.push(
+    `${inputs.map((_, index) => `[a${index}]`).join("")}concat=n=${inputs.length}:v=0:a=1[a]`,
+  );
+  argv.push(
+    "-filter_complex",
+    filters.join(";"),
+    "-map",
+    "[a]",
+    "-c:a",
+    job.audio.audioCodec,
+    "-ar",
+    String(job.audio.sampleRate),
+    "-ac",
+    String(job.audio.channels),
+    "-b:a",
+    `${job.audio.bitrateKbps}k`,
+    "-f",
+    job.audio.container,
     output,
   );
   return Object.freeze(argv);
