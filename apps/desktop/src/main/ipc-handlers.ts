@@ -1,4 +1,5 @@
 import {
+  assetBasedInputSchema,
   standardInputSchema,
 } from "@onepix/application";
 import {
@@ -143,6 +144,14 @@ export interface IpcHandlerDependencies {
       readonly displayName: string;
       readonly resource: ResourceRef;
     } | undefined>;
+    selectAssets(
+      taskId: string,
+      signal: AbortSignal,
+    ): Promise<readonly {
+      readonly displayName: string;
+      readonly kind: "image" | "video";
+      readonly resource: ResourceRef;
+    }[] | undefined>;
   };
   senderLifecycle: SenderLifecycleAdapter;
   settingsService: {
@@ -594,6 +603,13 @@ class HandlerRegistration implements Registration {
           frame,
           send,
         );
+      case ipcChannels.resourceSelectAssets:
+        return this.#selectAssets(
+          request as IpcRequest<typeof ipcChannels.resourceSelectAssets>,
+          sender,
+          frame,
+          send,
+        );
       case ipcChannels.settingsGet:
         this.#requireActive();
         return {
@@ -619,7 +635,7 @@ class HandlerRegistration implements Registration {
           throw new IpcFailure("M1_IPC_INVALID_REQUEST", "Invalid request");
         }
         const pipelineRequest = (request as IpcRequest<typeof ipcChannels.taskStart>).input;
-        this.#validatePreparedStandardRequest(prepared, pipelineRequest);
+        this.#validatePreparedPipelineRequest(prepared, pipelineRequest);
         const command = parseCommand({
           ...this.#commandMetadata(),
           input: pipelineRequest,
@@ -982,6 +998,76 @@ class HandlerRegistration implements Registration {
     }
   }
 
+  async #selectAssets(
+    request: IpcRequest<typeof ipcChannels.resourceSelectAssets>,
+    sender: IpcSender,
+    frame: TrustedSenderSnapshot,
+    send: (channel: string, value: unknown) => void,
+  ): Promise<
+    | Record<string, never>
+    | {
+      readonly assets: readonly {
+        readonly display_name: string;
+        readonly kind: "image" | "video";
+        readonly resource: ResourceRef;
+      }[];
+    }
+  > {
+    this.#requireActive();
+    const entry = this.#getOrCreateEntry(sender, frame, send);
+    const prepared = this.#requirePrepared(entry, request.task_id);
+    if (prepared.selectionInFlight) {
+      throw new IpcFailure("M1_IPC_INVALID_REQUEST", "Invalid request");
+    }
+    prepared.selectionInFlight = true;
+    try {
+      const selected = await this.#dependencies.resourceImport.selectAssets(
+        prepared.taskId,
+        prepared.controller.signal,
+      );
+      if (
+        !this.#active ||
+        !entry.active ||
+        entry.preparedTasks.get(prepared.taskId) !== prepared ||
+        this.#isSenderDestroyed(entry.sender) ||
+        !this.#isCurrentFrame(entry.frame) ||
+        this.#isPreparedExpired(prepared)
+      ) {
+        this.#releasePrepared(entry, prepared, true);
+        throw new IpcFailure("M1_IPC_INVALID_REQUEST", "Invalid request");
+      }
+      if (selected === undefined) return {};
+      const assets = selected.map((asset) => {
+        const resource = resourceRefSchema.parse(asset.resource);
+        if (
+          resource.task_id !== prepared.taskId ||
+          prepared.resources.has(resourceIdentity(resource))
+        ) {
+          throw new IpcFailure("M1_IPC_INVALID_REQUEST", "Invalid request");
+        }
+        prepared.resources.set(resourceIdentity(resource), resource);
+        return Object.freeze({
+          display_name: asset.displayName,
+          kind: asset.kind,
+          resource,
+        });
+      });
+      if (assets.length < 1 || assets.length > 16) {
+        throw new IpcFailure("M1_IPC_INVALID_REQUEST", "Invalid request");
+      }
+      return { assets: Object.freeze(assets) };
+    } catch (error) {
+      if (error instanceof IpcFailure) {
+        this.#releasePrepared(entry, prepared, true);
+        throw error;
+      }
+      this.#releasePrepared(entry, prepared, true);
+      throw new IpcFailure("M1_IPC_INTERNAL", "Request failed");
+    } finally {
+      prepared.selectionInFlight = false;
+    }
+  }
+
   #requirePrepared(entry: SenderEntry, taskId: string): PreparedTask {
     const prepared = entry.preparedTasks.get(taskId);
     if (prepared === undefined || this.#isPreparedExpired(prepared)) {
@@ -998,25 +1084,40 @@ class HandlerRegistration implements Registration {
     return !Number.isSafeInteger(now) || now >= prepared.expiresAt;
   }
 
-  #validatePreparedStandardRequest(
+  #validatePreparedPipelineRequest(
     prepared: PreparedTask,
     request: PipelineRequestV1,
   ): void {
+    let references: readonly ResourceRef[];
     if (
-      request.pipeline_id !== "standard" ||
-      request.pipeline_version !== "1.0.0"
+      request.pipeline_id === "standard" &&
+      request.pipeline_version === "1.0.0"
     ) {
+      try {
+        const input = standardInputSchema.parse(request.input);
+        references = [input.speech.reference_audio, input.bgm.music].filter(
+          (reference): reference is ResourceRef => reference !== null,
+        );
+      } catch {
+        throw new IpcFailure("M1_IPC_INVALID_REQUEST", "Invalid request");
+      }
+    } else if (
+      request.pipeline_id === "asset-based" &&
+      request.pipeline_version === "1.0.0"
+    ) {
+      try {
+        const input = assetBasedInputSchema.parse(request.input);
+        references = [
+          ...input.assets.map((asset) => asset.resource),
+          input.speech.reference_audio,
+          input.bgm.music,
+        ].filter((reference): reference is ResourceRef => reference !== null);
+      } catch {
+        throw new IpcFailure("M1_IPC_INVALID_REQUEST", "Invalid request");
+      }
+    } else {
       throw new IpcFailure("M1_IPC_INVALID_REQUEST", "Invalid request");
     }
-    let input: ReturnType<typeof standardInputSchema.parse>;
-    try {
-      input = standardInputSchema.parse(request.input);
-    } catch {
-      throw new IpcFailure("M1_IPC_INVALID_REQUEST", "Invalid request");
-    }
-    const references = [input.speech.reference_audio, input.bgm.music].filter(
-      (reference): reference is ResourceRef => reference !== null,
-    );
     for (const reference of references) {
       if (
         reference.task_id !== prepared.taskId ||

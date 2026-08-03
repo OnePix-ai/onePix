@@ -243,6 +243,12 @@ const PREPARED_RESOURCE = resourceRefSchema.parse({
   schema_version: 1 as const,
   task_id: "task_1",
 });
+const PREPARED_ASSET_RESOURCE = resourceRefSchema.parse({
+  digest: "e".repeat(64),
+  id: "res_01j00000000000000000000001",
+  schema_version: 1 as const,
+  task_id: "task_1",
+});
 const STANDARD_PIPELINE_REQUEST = {
   input: {
     bgm: { mode: "none", music: null, volume: 0 },
@@ -272,6 +278,37 @@ const STANDARD_PIPELINE_REQUEST = {
   pipeline_version: "1.0.0",
   schema_version: 1 as const,
 };
+function assetBasedPipelineRequest(resource = PREPARED_ASSET_RESOURCE) {
+  return {
+    input: {
+      analysis: { model_id: "qwen-vl-max", provider_id: "dashscope" },
+      animation: { mode: "none" as const },
+      assets: [{ display_name: "cover.png", kind: "image" as const, resource }],
+      bgm: { mode: "none" as const, music: null, volume: 0 },
+      execution: { runninghub_concurrency: 1 },
+      intent: "Introduce the collection",
+      schema_version: 1 as const,
+      speech: {
+        mode: "local" as const,
+        reference_audio: null,
+        speed: 1.2,
+        voice_id: "zh-CN-YunjianNeural",
+      },
+      target_duration_seconds: 30,
+      template: {
+        digest: "a".repeat(64),
+        id: "onepix.1080x1920.asset-default",
+        version: "1.0.0",
+      },
+      template_params: null,
+      title: "Collection",
+      video_fps: 30,
+    },
+    pipeline_id: "asset-based",
+    pipeline_version: "1.0.0",
+    schema_version: 1 as const,
+  };
+}
 
 function workflowTuple(descriptor: WorkflowDescriptor): {
   readonly model_id: string;
@@ -571,6 +608,7 @@ function createHarness(options: {
     providerWorkflowCatalog: 0,
     resourceCleanup: [] as string[],
     resourceSelect: [] as Array<{ kind: "audio"; signal: AbortSignal; taskId: string }>,
+    resourceSelectAssets: [] as Array<{ signal: AbortSignal; taskId: string }>,
     settingsGet: 0,
     settingsUpdate: 0,
     templateList: 0,
@@ -679,6 +717,14 @@ function createHarness(options: {
       select: async (taskId: string, kind: "audio", signal: AbortSignal) => {
         effects.resourceSelect.push({ kind, signal, taskId });
         return { displayName: "voice.wav", resource: PREPARED_RESOURCE };
+      },
+      selectAssets: async (taskId: string, signal: AbortSignal) => {
+        effects.resourceSelectAssets.push({ signal, taskId });
+        return [{
+          displayName: "cover.png",
+          kind: "image" as const,
+          resource: PREPARED_ASSET_RESOURCE,
+        }];
       },
     },
     senderLifecycle,
@@ -1383,6 +1429,63 @@ describe("registerIpcHandlers", () => {
     harness.senderLifecycle.emitNavigation(harness.sender);
     await settleIpc();
     expect(harness.effects.resourceCleanup).toEqual([]);
+  });
+
+  it("imports opaque visual assets under the same prepared-task lease", async () => {
+    const harness = createHarness({ ready: true });
+    registerIpcHandlers(harness.dependencies);
+    await handlerFor(harness, ipcChannels.taskPrepare)(harness.event, {});
+
+    const response = await handlerFor(harness, ipcChannels.resourceSelectAssets)(
+      harness.event,
+      { task_id: "task_1" },
+    );
+
+    expect(response).toEqual({
+      ok: true,
+      value: {
+        assets: [{
+          display_name: "cover.png",
+          kind: "image",
+          resource: PREPARED_ASSET_RESOURCE,
+        }],
+      },
+    });
+    expect(harness.effects.resourceSelectAssets).toHaveLength(1);
+    expect(JSON.stringify(response)).not.toMatch(/private|\/media|path/i);
+
+    harness.senderLifecycle.emitNavigation(harness.sender);
+    await settleIpc();
+    expect(harness.effects.resourceCleanup).toEqual(["task_1"]);
+  });
+
+  it("starts AssetBased only with every resource selected for the prepared task", async () => {
+    const harness = createHarness({ ready: true });
+    registerIpcHandlers(harness.dependencies);
+    const prepare = handlerFor(harness, ipcChannels.taskPrepare);
+    const selectAssets = handlerFor(harness, ipcChannels.resourceSelectAssets);
+    const start = handlerFor(harness, ipcChannels.taskStart);
+    await prepare(harness.event, {});
+
+    await expect(start(harness.event, {
+      input: assetBasedPipelineRequest(),
+      task_id: "task_1",
+    })).resolves.toMatchObject({
+      error: { code: "M1_IPC_INVALID_REQUEST" },
+      ok: false,
+    });
+    expect(harness.utility.commands).toEqual([]);
+
+    await selectAssets(harness.event, { task_id: "task_1" });
+    await expect(start(harness.event, {
+      input: assetBasedPipelineRequest(),
+      task_id: "task_1",
+    })).resolves.toEqual({ ok: true, value: { task_id: "task_1" } });
+    expect(harness.utility.commands.at(-1)).toMatchObject({
+      input: { pipeline_id: "asset-based", pipeline_version: "1.0.0" },
+      task_id: "task_1",
+      type: "task.start",
+    });
   });
 
   it("rejects unprepared, expired, cross-sender, and mismatched-resource task IDs", async () => {

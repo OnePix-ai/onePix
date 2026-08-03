@@ -28,6 +28,7 @@ export const ipcChannels = {
   providerWorkflowCatalog: "provider:workflow-catalog",
   providerWorkflowRefresh: "provider:workflow-refresh",
   resourceSelect: "resource:select",
+  resourceSelectAssets: "resource:select-assets",
   settingsGet: "settings:get",
   settingsUpdate: "settings:update",
   taskCancel: "task:cancel",
@@ -260,6 +261,29 @@ const resourceSelectValueSchema = z.union([
     resource: resourceRefSchema,
   }).strict(),
 ]);
+const selectedAssetSchema = z.object({
+  display_name: z.string().min(1).max(255),
+  kind: z.enum(["image", "video"]),
+  resource: resourceRefSchema,
+}).strict();
+const resourceSelectAssetsValueSchema = z.union([
+  emptyValueSchema,
+  z.object({
+    assets: z.array(selectedAssetSchema).min(1).max(16),
+  }).strict().superRefine((value, context) => {
+    const resourceIds = new Set<string>();
+    for (const [index, asset] of value.assets.entries()) {
+      if (resourceIds.has(asset.resource.id)) {
+        context.addIssue({
+          code: "custom",
+          message: "Selected asset resources must be unique",
+          path: ["assets", index, "resource", "id"],
+        });
+      }
+      resourceIds.add(asset.resource.id);
+    }
+  }),
+]);
 const taskEventSchema = z
   .object({
     event: taskActivitySchema,
@@ -454,6 +478,10 @@ export const ipcContract = {
   [ipcChannels.resourceSelect]: {
     request: resourceSelectRequestSchema,
     response: responseSchema(resourceSelectValueSchema),
+  },
+  [ipcChannels.resourceSelectAssets]: {
+    request: taskRequestSchema,
+    response: responseSchema(resourceSelectAssetsValueSchema),
   },
   [ipcChannels.settingsGet]: {
     request: emptyRequestSchema,

@@ -50,6 +50,16 @@ export {
   type StandardSafeJsonRecord,
   type StandardSafeJsonValue,
 } from "./standard/index.js";
+export {
+  assetBasedAssetInputSchema,
+  assetBasedDraftInputSchema,
+  assetBasedInputSchema,
+  createAssetBasedInput,
+  type AssetBasedAssetInputV1,
+  type AssetBasedDraftInputV1,
+  type AssetBasedInputV1,
+  type CreateAssetBasedInputOptions,
+} from "./asset-based/index.js";
 export type {
   MediaProcessOptions,
   MediaUseCaseBudget,

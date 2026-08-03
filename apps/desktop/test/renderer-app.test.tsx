@@ -381,7 +381,11 @@ function createApiHarness(
       upsert: providerUpsert,
       workflowCatalog,
     },
-    resource: { select: resourceSelect },
+    resource: {
+      select: resourceSelect,
+      selectAssets: vi.fn<OnePixApi["resource"]["selectAssets"]>()
+        .mockResolvedValue({}),
+    },
     settings: {
       get: async () => ({ theme: "system" }),
       update: async (settings) => settings,

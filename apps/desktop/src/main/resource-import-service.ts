@@ -29,7 +29,7 @@ export interface ResourceImportServiceDependencies {
         readonly extensions: readonly string[];
         readonly name: string;
       }[];
-      readonly properties: readonly ["openFile"];
+      readonly properties: readonly ("multiSelections" | "openFile")[];
     }): Promise<OpenDialogResult>;
   };
   readonly store: ResourceImportStore;
@@ -38,6 +38,10 @@ export interface ResourceImportServiceDependencies {
 export interface SelectedResource {
   readonly displayName: string;
   readonly resource: ResourceRef;
+}
+
+export interface SelectedAsset extends SelectedResource {
+  readonly kind: "image" | "video";
 }
 
 const mediaTypes = new Map<string, string>([
@@ -49,6 +53,27 @@ const mediaTypes = new Map<string, string>([
   [".wav", "audio/wav"],
   [".webm", "audio/webm"],
 ]);
+
+const assetMediaTypes = new Map<string, {
+  readonly kind: SelectedAsset["kind"];
+  readonly mediaType: string;
+}>([
+  [".jpg", { kind: "image", mediaType: "image/jpeg" }],
+  [".jpeg", { kind: "image", mediaType: "image/jpeg" }],
+  [".png", { kind: "image", mediaType: "image/png" }],
+  [".gif", { kind: "image", mediaType: "image/gif" }],
+  [".webp", { kind: "image", mediaType: "image/webp" }],
+  [".mp4", { kind: "video", mediaType: "video/mp4" }],
+  [".mov", { kind: "video", mediaType: "video/quicktime" }],
+  [".avi", { kind: "video", mediaType: "video/x-msvideo" }],
+  [".mkv", { kind: "video", mediaType: "video/x-matroska" }],
+  [".webm", { kind: "video", mediaType: "video/webm" }],
+]);
+
+interface OpenedImportSource {
+  readonly close: () => Promise<void>;
+  readonly source: TaskResourceImportSource;
+}
 
 export class ResourceImportService {
   readonly #dependencies: ResourceImportServiceDependencies;
@@ -85,52 +110,16 @@ export class ResourceImportService {
       throw new StorageFailure();
     }
     const path = result.filePaths[0]!;
-    if (
-      path.includes("\u0000") ||
-      !isAbsolute(path) ||
-      normalize(path) !== path
-    ) {
-      throw new StorageFailure();
-    }
     const mediaType = mediaTypes.get(extname(path).toLowerCase());
     if (mediaType === undefined) {
       throw new StorageFailure();
     }
-    const before = await lstat(path).catch(() => {
-      throw new StorageFailure();
-    });
-    if (before.isSymbolicLink() || !before.isFile() || before.nlink !== 1) {
-      throw new StorageFailure();
-    }
-    const handle = await open(
-      path,
-      constants.O_RDONLY |
-        (typeof constants.O_NOFOLLOW === "number" ? constants.O_NOFOLLOW : 0),
-    ).catch(() => {
-      throw new StorageFailure();
-    });
+    const opened = await openImportSource(path, mediaType);
     try {
-      const assertIdentity = async (): Promise<void> => {
-        const [opened, current] = await Promise.all([handle.stat(), lstat(path)]);
-        if (
-          !opened.isFile() ||
-          !current.isFile() ||
-          current.isSymbolicLink() ||
-          opened.nlink !== 1 ||
-          current.nlink !== 1 ||
-          opened.dev !== before.dev ||
-          opened.ino !== before.ino ||
-          current.dev !== before.dev ||
-          current.ino !== before.ino
-        ) {
-          throw new StorageFailure();
-        }
-      };
-      await assertIdentity();
       const displayName = basename(path);
       const resource = await this.#dependencies.store.import(
         taskId,
-        { assertIdentity, displayName, handle, mediaType },
+        opened.source,
         signal,
       );
       throwIfAborted(signal);
@@ -141,12 +130,143 @@ export class ResourceImportService {
       }
       throw error instanceof StorageFailure ? error : new StorageFailure();
     } finally {
-      await handle.close().catch(() => undefined);
+      await opened.close();
+    }
+  }
+
+  async selectAssets(
+    taskIdValue: string,
+    signal: AbortSignal = new AbortController().signal,
+  ): Promise<readonly SelectedAsset[] | undefined> {
+    throwIfAborted(signal);
+    const taskId = taskIdSchema.parse(taskIdValue);
+    const result = await this.#dependencies.dialog.showOpenDialog({
+      filters: [{
+        extensions: [
+          "jpg", "jpeg", "png", "gif", "webp",
+          "mp4", "mov", "avi", "mkv", "webm",
+        ],
+        name: "Images and videos",
+      }],
+      properties: ["openFile", "multiSelections"],
+    });
+    throwIfAborted(signal);
+    if (result.canceled) {
+      if (result.filePaths.length !== 0) throw new StorageFailure();
+      return undefined;
+    }
+    if (
+      result.filePaths.length < 1 ||
+      result.filePaths.length > 16 ||
+      new Set(result.filePaths).size !== result.filePaths.length
+    ) {
+      throw new StorageFailure();
+    }
+    const inputs = result.filePaths.map((path) => {
+      const descriptor = assetMediaTypes.get(extname(path).toLowerCase());
+      if (descriptor === undefined) throw new StorageFailure();
+      return { descriptor, path };
+    });
+    const opened: OpenedImportSource[] = [];
+    try {
+      for (const input of inputs) {
+        throwIfAborted(signal);
+        opened.push(await openImportSource(
+          input.path,
+          input.descriptor.mediaType,
+        ));
+        throwIfAborted(signal);
+      }
+      const selected: SelectedAsset[] = [];
+      const resourceIds = new Set<string>();
+      for (const [index, input] of inputs.entries()) {
+        throwIfAborted(signal);
+        const resource = await this.#dependencies.store.import(
+          taskId,
+          opened[index]!.source,
+          signal,
+        );
+        throwIfAborted(signal);
+        if (resourceIds.has(resource.id) || resource.task_id !== taskId) {
+          throw new StorageFailure();
+        }
+        resourceIds.add(resource.id);
+        selected.push(Object.freeze({
+          displayName: basename(input.path),
+          kind: input.descriptor.kind,
+          resource,
+        }));
+      }
+      return Object.freeze(selected);
+    } catch (error) {
+      if (signal.aborted) throw abortReason(signal);
+      throw error instanceof StorageFailure ? error : new StorageFailure();
+    } finally {
+      await Promise.all(opened.map((entry) => entry.close()));
     }
   }
 
   remove(taskId: string): Promise<void> {
     return this.#dependencies.store.remove(taskId);
+  }
+}
+
+async function openImportSource(
+  path: string,
+  mediaType: string,
+): Promise<OpenedImportSource> {
+  if (
+    path.includes("\u0000") ||
+    !isAbsolute(path) ||
+    normalize(path) !== path
+  ) {
+    throw new StorageFailure();
+  }
+  const before = await lstat(path).catch(() => {
+    throw new StorageFailure();
+  });
+  if (before.isSymbolicLink() || !before.isFile() || before.nlink !== 1) {
+    throw new StorageFailure();
+  }
+  const handle = await open(
+    path,
+    constants.O_RDONLY |
+      (typeof constants.O_NOFOLLOW === "number" ? constants.O_NOFOLLOW : 0),
+  ).catch(() => {
+    throw new StorageFailure();
+  });
+  const assertIdentity = async (): Promise<void> => {
+    const [opened, current] = await Promise.all([handle.stat(), lstat(path)]);
+    if (
+      !opened.isFile() ||
+      !current.isFile() ||
+      current.isSymbolicLink() ||
+      opened.nlink !== 1 ||
+      current.nlink !== 1 ||
+      opened.dev !== before.dev ||
+      opened.ino !== before.ino ||
+      current.dev !== before.dev ||
+      current.ino !== before.ino
+    ) {
+      throw new StorageFailure();
+    }
+  };
+  try {
+    await assertIdentity();
+    return {
+      close: async () => {
+        await handle.close().catch(() => undefined);
+      },
+      source: {
+        assertIdentity,
+        displayName: basename(path),
+        handle,
+        mediaType,
+      },
+    };
+  } catch (error) {
+    await handle.close().catch(() => undefined);
+    throw error instanceof StorageFailure ? error : new StorageFailure();
   }
 }
 

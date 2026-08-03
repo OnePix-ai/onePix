@@ -263,6 +263,12 @@ describe("ipcContract", () => {
     schema_version: 1,
     task_id: preparedTaskId,
   } as const;
+  const resource2 = {
+    digest: "c".repeat(64),
+    id: "res_01j00000000000000000000001",
+    schema_version: 1,
+    task_id: preparedTaskId,
+  } as const;
   const workflowCatalogEntries = [
     {
       availability: "ready",
@@ -296,9 +302,10 @@ describe("ipcContract", () => {
     },
   ] as const;
 
-  it("defines prepared-task and opaque audio-import contracts without path fields", () => {
+  it("defines prepared-task and opaque media-import contracts without path fields", () => {
     expect(ipcChannels.taskPrepare).toBe("task:prepare");
     expect(ipcChannels.resourceSelect).toBe("resource:select");
+    expect(ipcChannels.resourceSelectAssets).toBe("resource:select-assets");
     expect(
       ipcContract[ipcChannels.taskPrepare].request.safeParse({}).success,
     ).toBe(true);
@@ -332,6 +339,34 @@ describe("ipcContract", () => {
         value: {},
       }).success,
     ).toBe(true);
+    expect(
+      ipcContract[ipcChannels.resourceSelectAssets].request.safeParse({
+        task_id: preparedTaskId,
+      }).success,
+    ).toBe(true);
+    expect(
+      ipcContract[ipcChannels.resourceSelectAssets].response.safeParse({
+        ok: true,
+        value: {
+          assets: [
+            { display_name: "cover.png", kind: "image", resource },
+            { display_name: "clip.mp4", kind: "video", resource: resource2 },
+          ],
+        },
+      }).success,
+    ).toBe(true);
+    expect(
+      ipcContract[ipcChannels.resourceSelectAssets].response.safeParse({
+        ok: true,
+        value: { assets: [{ kind: "image", path: "/private/cover.png", resource }] },
+      }).success,
+    ).toBe(false);
+    expect(
+      ipcContract[ipcChannels.resourceSelectAssets].response.safeParse({
+        ok: true,
+        value: {},
+      }).success,
+    ).toBe(true);
   });
 
   it("requires the prepared task ID beside exactly one PipelineRequestV1", () => {
@@ -360,6 +395,7 @@ describe("ipcContract", () => {
       providerWorkflowCatalog: "provider:workflow-catalog",
       providerWorkflowRefresh: "provider:workflow-refresh",
       resourceSelect: "resource:select",
+      resourceSelectAssets: "resource:select-assets",
       settingsGet: "settings:get",
       settingsUpdate: "settings:update",
       taskCancel: "task:cancel",

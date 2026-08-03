@@ -22,11 +22,18 @@ const RESOURCE: ResourceRef = {
   schema_version: 1,
   task_id: TASK_ID,
 } as ResourceRef;
+const SECOND_RESOURCE: ResourceRef = {
+  digest: "b".repeat(64),
+  id: "res_00000000000000000000000001",
+  schema_version: 1,
+  task_id: TASK_ID,
+} as ResourceRef;
 
 describe("ResourceImportService", () => {
   let root = "";
   let sourcePath = "";
   let selectedPaths: string[];
+  let dialogOptions: unknown[];
   const importedSources: unknown[] = [];
 
   beforeEach(async () => {
@@ -34,6 +41,7 @@ describe("ResourceImportService", () => {
     sourcePath = join(root, "voice.wav");
     await writeFile(sourcePath, "RIFF fixture WAVE");
     selectedPaths = [sourcePath];
+    dialogOptions = [];
     importedSources.length = 0;
   });
 
@@ -45,13 +53,17 @@ describe("ResourceImportService", () => {
   function service() {
     return new ResourceImportService({
       dialog: {
-        showOpenDialog: async () => ({
+        showOpenDialog: async (options) => {
+          dialogOptions.push(options);
+          return {
           canceled: selectedPaths.length === 0,
           filePaths: selectedPaths,
-        }),
+          };
+        },
       },
       store: {
         import: async (taskId, source, signal) => {
+          const index = importedSources.length;
           importedSources.push({ signal, source, taskId });
           await source.assertIdentity();
           const stat = await source.handle.stat();
@@ -60,7 +72,7 @@ describe("ResourceImportService", () => {
           const read = await source.handle.read(buffer, 0, buffer.byteLength, 0);
           expect(read.bytesRead).toBe(4);
           await source.assertIdentity();
-          return RESOURCE;
+          return index === 0 ? RESOURCE : SECOND_RESOURCE;
         },
         remove: vi.fn(async () => undefined),
       },
@@ -140,6 +152,52 @@ describe("ResourceImportService", () => {
 
     await expect(service().select(TASK_ID, "audio", controller.signal)).rejects.toMatchObject({
       name: "AbortError",
+    });
+    expect(importedSources).toEqual([]);
+  });
+
+  it("imports an ordered mixed image/video selection without exposing native paths", async () => {
+    const imagePath = join(root, "cover.PNG");
+    const videoPath = join(root, "clip.mp4");
+    await writeFile(imagePath, "PNG fixture");
+    await writeFile(videoPath, "MP4 fixture");
+    selectedPaths = [imagePath, videoPath];
+
+    const result = await service().selectAssets(TASK_ID);
+
+    expect(result).toEqual([
+      { displayName: "cover.PNG", kind: "image", resource: RESOURCE },
+      { displayName: "clip.mp4", kind: "video", resource: SECOND_RESOURCE },
+    ]);
+    expect(JSON.stringify(result)).not.toContain(root);
+    expect(importedSources).toHaveLength(2);
+    expect(importedSources).toMatchObject([
+      { source: { displayName: "cover.PNG", mediaType: "image/png" } },
+      { source: { displayName: "clip.mp4", mediaType: "video/mp4" } },
+    ]);
+    expect(dialogOptions).toEqual([{
+      filters: [{
+        extensions: ["jpg", "jpeg", "png", "gif", "webp", "mp4", "mov", "avi", "mkv", "webm"],
+        name: "Images and videos",
+      }],
+      properties: ["openFile", "multiSelections"],
+    }]);
+  });
+
+  it("cancels asset selection cleanly and bounds the native result before import", async () => {
+    selectedPaths = [];
+    await expect(service().selectAssets(TASK_ID)).resolves.toBeUndefined();
+
+    const textPath = join(root, "notes.txt");
+    await writeFile(textPath, "not media");
+    selectedPaths = [textPath];
+    await expect(service().selectAssets(TASK_ID)).rejects.toMatchObject({
+      code: "STORAGE_FAILED",
+    });
+
+    selectedPaths = Array.from({ length: 17 }, () => sourcePath);
+    await expect(service().selectAssets(TASK_ID)).rejects.toMatchObject({
+      code: "STORAGE_FAILED",
     });
     expect(importedSources).toEqual([]);
   });

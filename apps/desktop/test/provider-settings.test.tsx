@@ -229,6 +229,9 @@ function harness(profiles: RendererProviderProfile[] = PROFILES): {
         select: async () => {
           throw new Error("not used");
         },
+        selectAssets: async () => {
+          throw new Error("not used");
+        },
       },
       settings: {
         get: async () => ({ theme: "system" }),
