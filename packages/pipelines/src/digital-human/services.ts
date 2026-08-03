@@ -1,0 +1,95 @@
+import type {
+  CapabilitySelection,
+  Clock,
+  JsonObject,
+  NormalizedSpeechInput,
+  PipelineStepRuntime,
+} from "@onepix/application";
+import type { ArtifactRef, ResourceRef, TaskId } from "@onepix/domain";
+import type { NormalizedProbe } from "@onepix/media";
+
+import type { StandardPersistencePort, StandardWorkspacePort } from "../standard/services.js";
+import type {
+  DigitalHumanIntendedArtifact,
+  DigitalHumanMeasuredPublishedAudio,
+  DigitalHumanMeasuredPublishedVideo,
+  DigitalHumanPublishedImage,
+} from "./contracts.js";
+
+export interface ProductScriptRequest {
+  readonly product_name: string;
+  readonly user_direction: string;
+}
+
+export interface MaterializeCharacterRequest {
+  readonly character: ResourceRef;
+  readonly output: DigitalHumanIntendedArtifact;
+  readonly task_id: TaskId;
+}
+
+export interface ComposePresenterRequest {
+  readonly character: ResourceRef;
+  readonly output: DigitalHumanIntendedArtifact;
+  readonly parameters: JsonObject;
+  readonly product: ResourceRef;
+  readonly script: string;
+  readonly selection: CapabilitySelection;
+  readonly task_id: TaskId;
+  readonly user_direction: string;
+}
+
+export interface DigitalHumanSpeechRequest {
+  readonly output: DigitalHumanIntendedArtifact;
+  readonly script: string;
+  readonly speech: NormalizedSpeechInput;
+  readonly task_id: TaskId;
+}
+
+export interface GenerateTalkingVideoRequest {
+  readonly narration: ArtifactRef;
+  readonly output: DigitalHumanIntendedArtifact;
+  readonly parameters: JsonObject;
+  readonly presenter: ArtifactRef;
+  readonly selection: CapabilitySelection;
+  readonly task_id: TaskId;
+  readonly user_direction: string;
+}
+
+export interface DigitalHumanServices {
+  readonly assets: {
+    composePresenter(
+      request: ComposePresenterRequest,
+      signal: AbortSignal,
+      runtime: PipelineStepRuntime,
+    ): Promise<DigitalHumanPublishedImage>;
+    generateTalkingVideo(
+      request: GenerateTalkingVideoRequest,
+      signal: AbortSignal,
+      runtime: PipelineStepRuntime,
+    ): Promise<DigitalHumanMeasuredPublishedVideo>;
+    materializeCharacter(
+      request: MaterializeCharacterRequest,
+      signal: AbortSignal,
+    ): Promise<DigitalHumanPublishedImage>;
+    synthesizeSpeech(
+      request: DigitalHumanSpeechRequest,
+      signal: AbortSignal,
+      runtime: PipelineStepRuntime,
+    ): Promise<DigitalHumanMeasuredPublishedAudio>;
+  };
+  readonly clock: Clock;
+  readonly content: {
+    productScript(
+      request: ProductScriptRequest,
+      signal: AbortSignal,
+    ): Promise<unknown>;
+  };
+  readonly media: {
+    probe(
+      reference: ArtifactRef | ResourceRef,
+      signal: AbortSignal,
+    ): Promise<NormalizedProbe>;
+  };
+  readonly persistence: Pick<StandardPersistencePort, "saveMetadata">;
+  readonly workspace: StandardWorkspacePort;
+}
