@@ -36,6 +36,19 @@ import {
   renderRequestedPayloadSchema,
   renderRequestIdSchema,
 } from "./render-bridge.js";
+import {
+  historyDeleteCommandSchema,
+  historyDeletedEventSchema,
+  historyExportCommandSchema,
+  historyExportedEventSchema,
+  historyFailedEventSchema,
+  historyGetCommandSchema,
+  historyGotEventSchema,
+  historyImportCommandSchema,
+  historyImportedEventSchema,
+  historyListCommandSchema,
+  historyListedEventSchema,
+} from "./history-utility.js";
 
 export const utilityStartupRequestId = "utility_startup";
 export const preparedProviderRegistryIdSchema = z.string().regex(
@@ -93,6 +106,11 @@ export const utilityCommandSchema = z.discriminatedUnion("type", [
     })
     .strict(),
   z.object({ ...utilityEnvelope, type: z.literal("credential.bridge") }).strict(),
+  historyListCommandSchema,
+  historyGetCommandSchema,
+  historyImportCommandSchema,
+  historyExportCommandSchema,
+  historyDeleteCommandSchema,
   z
     .object({
       ...providerUtilityEnvelope,
@@ -175,6 +193,12 @@ export const utilityEventSchema = z.discriminatedUnion("type", [
       type: z.literal("task.interrupted"),
     })
     .strict(),
+  historyListedEventSchema,
+  historyGotEventSchema,
+  historyImportedEventSchema,
+  historyExportedEventSchema,
+  historyDeletedEventSchema,
+  historyFailedEventSchema,
   z
     .object({
       ...utilityEnvelope,

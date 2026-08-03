@@ -1,4 +1,8 @@
 import {
+  historyMediaDescriptorSchema,
+  historyUtilityDetailSchema,
+  legacyImportGrantSchema,
+  historyExportGrantSchema,
   preparedProviderRegistryIdSchema,
   utilityCommandSchema,
   utilityEventSchema,
@@ -210,5 +214,240 @@ describe("provider Utility contracts", () => {
         type: "provider.connection-capabilities-listed",
       }).success).toBe(false);
     }
+  });
+});
+
+const HISTORY_REQUEST_ID = "provider_request_history0001";
+const HISTORY_TASK_ID = "task_history_contract";
+const HISTORY_DIGEST = "b".repeat(64);
+const HISTORY_GRANT_ID = `history_grant_${"a".repeat(32)}`;
+const HISTORY_ENVELOPE = {
+  request_id: HISTORY_REQUEST_ID,
+  schema_version: 1 as const,
+  timestamp: "2026-08-04T08:00:00.000Z",
+};
+const EMPTY_HISTORY_PAGE = {
+  items: [],
+  page: 1,
+  page_size: 20,
+  schema_version: 1 as const,
+  stats: {
+    cancelled: 0,
+    completed: 0,
+    failed: 0,
+    interrupted: 0,
+    pending: 0,
+    running: 0,
+    schema_version: 1 as const,
+    total: 0,
+  },
+  total: 0,
+  total_pages: 0,
+};
+const HISTORY_SUMMARY = {
+  completed_at: "2026-08-04T08:01:00.000Z",
+  created_at: "2026-08-04T08:00:00.000Z",
+  diagnostic_code: null,
+  duration_seconds: 10,
+  export_available: true,
+  frame_count: 0,
+  has_final_video: true,
+  persistence_warning: false,
+  pipeline_id: "standard",
+  resumable: false,
+  schema_version: 1 as const,
+  status: "completed" as const,
+  task_id: HISTORY_TASK_ID,
+  title: "History contract",
+  updated_at: "2026-08-04T08:01:00.000Z",
+};
+const HISTORY_MEDIA = {
+  digest: HISTORY_DIGEST,
+  media_type: "video/mp4" as const,
+  path: "final/video.mp4",
+  purpose: "final_playback" as const,
+  schema_version: 1 as const,
+  size: 512,
+  task_id: HISTORY_TASK_ID,
+};
+const HISTORY_DETAIL = {
+  delete_eligible: true,
+  export_eligible: true,
+  facts: [],
+  final_media: HISTORY_MEDIA,
+  frames: [],
+  schema_version: 1 as const,
+  summary: HISTORY_SUMMARY,
+  terminal_diagnostic: null,
+  warnings: [],
+};
+
+describe("history Utility contracts", () => {
+  it("accepts exact bounded list, get, import, export, and delete commands", () => {
+    const importGrant = {
+      expires_at: "2026-08-04T08:05:00.000Z",
+      grant_id: HISTORY_GRANT_ID,
+      schema_version: 1 as const,
+      source_path: "/Users/example/legacy",
+    };
+    const exportGrant = {
+      destination_path: "C:\\Users\\example\\history.zip",
+      expires_at: "2026-08-04T08:05:00.000Z",
+      grant_id: HISTORY_GRANT_ID,
+      replace: false,
+      schema_version: 1 as const,
+      task_id: HISTORY_TASK_ID,
+    };
+
+    expect(legacyImportGrantSchema.parse(importGrant)).toEqual(importGrant);
+    expect(historyExportGrantSchema.parse(exportGrant)).toEqual(exportGrant);
+
+    const commands = [
+      {
+        ...HISTORY_ENVELOPE,
+        query: { schema_version: 1 },
+        type: "history.list",
+      },
+      {
+        ...HISTORY_ENVELOPE,
+        task_id: HISTORY_TASK_ID,
+        type: "history.get",
+      },
+      { ...HISTORY_ENVELOPE, grant: importGrant, type: "history.import" },
+      { ...HISTORY_ENVELOPE, grant: exportGrant, type: "history.export" },
+      {
+        ...HISTORY_ENVELOPE,
+        task_id: HISTORY_TASK_ID,
+        type: "history.delete",
+      },
+    ];
+
+    for (const command of commands) {
+      expect(utilityCommandSchema.parse(command)).toMatchObject({
+        request_id: HISTORY_REQUEST_ID,
+        type: command.type,
+      });
+    }
+  });
+
+  it("rejects unsafe paths, stale grants, unknown fields, and oversized IDs", () => {
+    const grant = {
+      expires_at: "2026-08-04T08:05:00.001Z",
+      grant_id: HISTORY_GRANT_ID,
+      schema_version: 1 as const,
+      source_path: "relative/legacy",
+    };
+    expect(legacyImportGrantSchema.safeParse(grant).success).toBe(false);
+    expect(legacyImportGrantSchema.safeParse({
+      ...grant,
+      expires_at: "2026-08-04T08:05:00.000Z",
+      source_path: "/Users/example/../legacy",
+    }).success).toBe(false);
+    expect(legacyImportGrantSchema.safeParse({
+      ...grant,
+      expires_at: "2026-08-04T08:05:00.000Z",
+      source_path: "/Users/example/legacy\0hidden",
+    }).success).toBe(false);
+    expect(utilityCommandSchema.safeParse({
+      ...HISTORY_ENVELOPE,
+      grant: { ...grant, source_path: "/Users/example/legacy" },
+      type: "history.import",
+    }).success).toBe(false);
+    expect(utilityCommandSchema.safeParse({
+      ...HISTORY_ENVELOPE,
+      request_id: "h".repeat(65),
+      task_id: HISTORY_TASK_ID,
+      type: "history.get",
+    }).success).toBe(false);
+    expect(utilityCommandSchema.safeParse({
+      ...HISTORY_ENVELOPE,
+      raw_path: "/private/task",
+      task_id: HISTORY_TASK_ID,
+      type: "history.get",
+    }).success).toBe(false);
+  });
+
+  it("accepts normalized POSIX and Windows root selections", () => {
+    for (const source_path of ["/", "C:\\"] as const) {
+      expect(legacyImportGrantSchema.safeParse({
+        expires_at: "2026-08-04T08:05:00.000Z",
+        grant_id: HISTORY_GRANT_ID,
+        schema_version: 1,
+        source_path,
+      }).success).toBe(true);
+    }
+  });
+
+  it("carries verified media descriptors without public URLs", () => {
+    expect(historyMediaDescriptorSchema.parse(HISTORY_MEDIA)).toEqual(HISTORY_MEDIA);
+    expect(historyUtilityDetailSchema.parse(HISTORY_DETAIL)).toEqual(HISTORY_DETAIL);
+    expect(historyMediaDescriptorSchema.safeParse({
+      ...HISTORY_MEDIA,
+      url: `onepix-media://history/${HISTORY_DIGEST}.mp4`,
+    }).success).toBe(false);
+    expect(historyUtilityDetailSchema.safeParse({
+      ...HISTORY_DETAIL,
+      final_media: { ...HISTORY_MEDIA, task_id: "task_other" },
+    }).success).toBe(false);
+  });
+
+  it("accepts one exact terminal event per history operation", () => {
+    const events = [
+      { ...HISTORY_ENVELOPE, page: EMPTY_HISTORY_PAGE, type: "history.listed" },
+      { ...HISTORY_ENVELOPE, detail: HISTORY_DETAIL, type: "history.got" },
+      {
+        ...HISTORY_ENVELOPE,
+        result: { schema_version: 1, status: "cancelled" },
+        type: "history.imported",
+      },
+      {
+        ...HISTORY_ENVELOPE,
+        result: {
+          display_name: "task_history_contract.zip",
+          schema_version: 1,
+          status: "exported",
+        },
+        type: "history.exported",
+      },
+      {
+        ...HISTORY_ENVELOPE,
+        result: {
+          schema_version: 1,
+          status: "deleted",
+          task_id: HISTORY_TASK_ID,
+        },
+        type: "history.deleted",
+      },
+    ];
+
+    for (const event of events) {
+      expect(utilityEventSchema.parse(event)).toEqual(event);
+    }
+  });
+
+  it("keeps history failures sanitized and paired to their request", () => {
+    const failure = {
+      ...HISTORY_ENVELOPE,
+      error: {
+        code: "STORAGE_FAILED" as const,
+        message: "History operation failed",
+        retryable: false,
+      },
+      operation: "get" as const,
+      type: "history.failed" as const,
+    };
+    expect(utilityEventSchema.parse(failure)).toEqual(failure);
+    expect(utilityEventSchema.safeParse({
+      ...failure,
+      error: { ...failure.error, message: "Failed at /private/task" },
+    }).success).toBe(false);
+    expect(utilityEventSchema.safeParse({
+      ...failure,
+      raw_error: { stack: "secret" },
+    }).success).toBe(false);
+    expect(utilityEventSchema.safeParse({
+      ...failure,
+      request_id: "different request with spaces",
+    }).success).toBe(false);
   });
 });
