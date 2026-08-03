@@ -216,6 +216,39 @@ describe("ResourceImportService", () => {
     }]);
   });
 
+  it("imports an ordered image-only selection through the pinned multi-resource boundary", async () => {
+    const firstPath = join(root, "first.PNG");
+    const ignoredPath = join(root, "ignored.webp");
+    await writeFile(firstPath, "PNG fixture");
+    await writeFile(ignoredPath, "WebP fixture");
+    selectedPaths = [firstPath, ignoredPath];
+
+    const result = await service().selectImages(TASK_ID);
+
+    expect(result).toEqual([
+      { displayName: "first.PNG", resource: RESOURCE },
+      { displayName: "ignored.webp", resource: SECOND_RESOURCE },
+    ]);
+    expect(importedSources).toMatchObject([
+      { source: { displayName: "first.PNG", mediaType: "image/png" } },
+      { source: { displayName: "ignored.webp", mediaType: "image/webp" } },
+    ]);
+    expect(dialogOptions).toEqual([{
+      filters: [{
+        extensions: ["jpg", "jpeg", "png", "webp"],
+        name: "Images",
+      }],
+      properties: ["openFile", "multiSelections"],
+    }]);
+
+    const videoPath = join(root, "clip.mp4");
+    await writeFile(videoPath, "MP4 fixture");
+    selectedPaths = [firstPath, videoPath];
+    await expect(service().selectImages(TASK_ID)).rejects.toMatchObject({
+      code: "STORAGE_FAILED",
+    });
+  });
+
   it("imports the exact Electron mixed-media fixtures through the real task store", async () => {
     const repositoryRoot = resolve(
       dirname(fileURLToPath(import.meta.url)),

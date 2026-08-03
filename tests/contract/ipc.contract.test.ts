@@ -82,7 +82,7 @@ describe("desktop IPC contract exports", () => {
       "cancel" | "prepare" | "resume" | "start" | "subscribe"
     >();
     expectTypeOf<keyof OnePixApi["resource"]>().toEqualTypeOf<
-      "select" | "selectAssets"
+      "select" | "selectAssets" | "selectImages"
     >();
     expectTypeOf<keyof OnePixApi["settings"]>().toEqualTypeOf<"get" | "update">();
     expectTypeOf<keyof OnePixApi["templates"]>().toEqualTypeOf<"list" | "preview">();

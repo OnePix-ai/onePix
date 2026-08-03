@@ -349,6 +349,9 @@ interface ApiHarness {
   readonly resourceSelectAssets: ReturnType<
     typeof vi.fn<OnePixApi["resource"]["selectAssets"]>
   >;
+  readonly resourceSelectImages: ReturnType<
+    typeof vi.fn<OnePixApi["resource"]["selectImages"]>
+  >;
   readonly resume: ReturnType<typeof vi.fn<OnePixApi["task"]["resume"]>>;
   readonly start: ReturnType<typeof vi.fn<OnePixApi["task"]["start"]>>;
   readonly subscriptions: Array<{
@@ -393,6 +396,10 @@ function createApiHarness(
         { display_name: "motion.mp4", kind: "video", resource: ASSET_VIDEO },
       ],
     });
+  const resourceSelectImages = vi.fn<OnePixApi["resource"]["selectImages"]>()
+    .mockResolvedValue({
+      images: [{ display_name: "portrait.webp", resource: ASSET_IMAGE }],
+    });
   const providerList = vi.fn<OnePixApi["providers"]["list"]>()
     .mockResolvedValue([PROVIDER_PROFILE]);
   const workflowCatalog = vi.fn<OnePixApi["providers"]["workflowCatalog"]>()
@@ -432,6 +439,7 @@ function createApiHarness(
     resource: {
       select: resourceSelect,
       selectAssets: resourceSelectAssets,
+      selectImages: resourceSelectImages,
     },
     settings: {
       get: async () => ({ theme: "system" }),
@@ -468,6 +476,7 @@ function createApiHarness(
     workflowCatalog,
     resourceSelect,
     resourceSelectAssets,
+    resourceSelectImages,
     resume,
     start,
     subscriptions,

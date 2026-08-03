@@ -1,6 +1,7 @@
 import {
   assetBasedInputSchema,
   digitalHumanInputSchema,
+  imageToVideoInputSchema,
   standardInputSchema,
 } from "@onepix/application";
 import {
@@ -156,6 +157,13 @@ export interface IpcHandlerDependencies {
     ): Promise<readonly {
       readonly displayName: string;
       readonly kind: "image" | "video";
+      readonly resource: ResourceRef;
+    }[] | undefined>;
+    selectImages(
+      taskId: string,
+      signal: AbortSignal,
+    ): Promise<readonly {
+      readonly displayName: string;
       readonly resource: ResourceRef;
     }[] | undefined>;
   };
@@ -622,6 +630,13 @@ class HandlerRegistration implements Registration {
           frame,
           send,
         );
+      case ipcChannels.resourceSelectImages:
+        return this.#selectImages(
+          request as IpcRequest<typeof ipcChannels.resourceSelectImages>,
+          sender,
+          frame,
+          send,
+        );
       case ipcChannels.settingsGet:
         this.#requireActive();
         return {
@@ -1080,6 +1095,74 @@ class HandlerRegistration implements Registration {
     }
   }
 
+  async #selectImages(
+    request: IpcRequest<typeof ipcChannels.resourceSelectImages>,
+    sender: IpcSender,
+    frame: TrustedSenderSnapshot,
+    send: (channel: string, value: unknown) => void,
+  ): Promise<
+    | Record<string, never>
+    | {
+      readonly images: readonly {
+        readonly display_name: string;
+        readonly resource: ResourceRef;
+      }[];
+    }
+  > {
+    this.#requireActive();
+    const entry = this.#getOrCreateEntry(sender, frame, send);
+    const prepared = this.#requirePrepared(entry, request.task_id);
+    if (prepared.selectionInFlight) {
+      throw new IpcFailure("M1_IPC_INVALID_REQUEST", "Invalid request");
+    }
+    prepared.selectionInFlight = true;
+    try {
+      const selected = await this.#dependencies.resourceImport.selectImages(
+        prepared.taskId,
+        prepared.controller.signal,
+      );
+      if (
+        !this.#active ||
+        !entry.active ||
+        entry.preparedTasks.get(prepared.taskId) !== prepared ||
+        this.#isSenderDestroyed(entry.sender) ||
+        !this.#isCurrentFrame(entry.frame) ||
+        this.#isPreparedExpired(prepared)
+      ) {
+        this.#releasePrepared(entry, prepared, true);
+        throw new IpcFailure("M1_IPC_INVALID_REQUEST", "Invalid request");
+      }
+      if (selected === undefined) return {};
+      const images = selected.map((image) => {
+        const resource = resourceRefSchema.parse(image.resource);
+        if (
+          resource.task_id !== prepared.taskId ||
+          prepared.resources.has(resourceIdentity(resource))
+        ) {
+          throw new IpcFailure("M1_IPC_INVALID_REQUEST", "Invalid request");
+        }
+        prepared.resources.set(resourceIdentity(resource), resource);
+        return Object.freeze({
+          display_name: image.displayName,
+          resource,
+        });
+      });
+      if (images.length < 1 || images.length > 16) {
+        throw new IpcFailure("M1_IPC_INVALID_REQUEST", "Invalid request");
+      }
+      return { images: Object.freeze(images) };
+    } catch (error) {
+      if (error instanceof IpcFailure) {
+        this.#releasePrepared(entry, prepared, true);
+        throw error;
+      }
+      this.#releasePrepared(entry, prepared, true);
+      throw new IpcFailure("M1_IPC_INTERNAL", "Request failed");
+    } finally {
+      prepared.selectionInFlight = false;
+    }
+  }
+
   #requirePrepared(entry: SenderEntry, taskId: string): PreparedTask {
     const prepared = entry.preparedTasks.get(taskId);
     if (prepared === undefined || this.#isPreparedExpired(prepared)) {
@@ -1138,6 +1221,15 @@ class HandlerRegistration implements Registration {
           ...(input.mode === "product" ? [input.product] : []),
           input.speech.reference_audio,
         ].filter((reference): reference is ResourceRef => reference !== null);
+      } catch {
+        throw new IpcFailure("M1_IPC_INVALID_REQUEST", "Invalid request");
+      }
+    } else if (
+      request.pipeline_id === "image-to-video" &&
+      request.pipeline_version === "1.0.0"
+    ) {
+      try {
+        references = imageToVideoInputSchema.parse(request.input).images;
       } catch {
         throw new IpcFailure("M1_IPC_INVALID_REQUEST", "Invalid request");
       }

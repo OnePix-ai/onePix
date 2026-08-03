@@ -329,6 +329,7 @@ describe("ipcContract", () => {
     expect(ipcChannels.taskPrepare).toBe("task:prepare");
     expect(ipcChannels.resourceSelect).toBe("resource:select");
     expect(ipcChannels.resourceSelectAssets).toBe("resource:select-assets");
+    expect(ipcChannels.resourceSelectImages).toBe("resource:select-images");
     expect(
       ipcContract[ipcChannels.taskPrepare].request.safeParse({}).success,
     ).toBe(true);
@@ -402,6 +403,47 @@ describe("ipcContract", () => {
         value: {},
       }).success,
     ).toBe(true);
+    expect(
+      ipcContract[ipcChannels.resourceSelectImages].request.safeParse({
+        task_id: preparedTaskId,
+      }).success,
+    ).toBe(true);
+    expect(
+      ipcContract[ipcChannels.resourceSelectImages].response.safeParse({
+        ok: true,
+        value: {
+          images: [
+            { display_name: "first.png", resource },
+            { display_name: "ignored.webp", resource: resource2 },
+          ],
+        },
+      }).success,
+    ).toBe(true);
+    expect(
+      ipcContract[ipcChannels.resourceSelectImages].response.safeParse({
+        ok: true,
+        value: {
+          images: [
+            { display_name: "first.png", resource },
+            { display_name: "duplicate.png", resource },
+          ],
+        },
+      }).success,
+    ).toBe(false);
+    expect(
+      ipcContract[ipcChannels.resourceSelectImages].response.safeParse({
+        ok: true,
+        value: {
+          images: [{ display_name: "first.png", kind: "image", resource }],
+        },
+      }).success,
+    ).toBe(false);
+    expect(
+      ipcContract[ipcChannels.resourceSelectImages].response.safeParse({
+        ok: true,
+        value: {},
+      }).success,
+    ).toBe(true);
   });
 
   it("requires the prepared task ID beside exactly one PipelineRequestV1", () => {
@@ -432,6 +474,7 @@ describe("ipcContract", () => {
       providerWorkflowRefresh: "provider:workflow-refresh",
       resourceSelect: "resource:select",
       resourceSelectAssets: "resource:select-assets",
+      resourceSelectImages: "resource:select-images",
       settingsGet: "settings:get",
       settingsUpdate: "settings:update",
       taskCancel: "task:cancel",
@@ -945,6 +988,14 @@ describe("ipcContract", () => {
     {
       channel: ipcChannels.resourceSelect,
       request: { kind: "audio", task_id: "task_7f3e" },
+    },
+    {
+      channel: ipcChannels.resourceSelectAssets,
+      request: { task_id: "task_7f3e" },
+    },
+    {
+      channel: ipcChannels.resourceSelectImages,
+      request: { task_id: "task_7f3e" },
     },
     { channel: ipcChannels.settingsGet, request: {} },
     {

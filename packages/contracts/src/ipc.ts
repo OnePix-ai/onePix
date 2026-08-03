@@ -31,6 +31,7 @@ export const ipcChannels = {
   providerWorkflowRefresh: "provider:workflow-refresh",
   resourceSelect: "resource:select",
   resourceSelectAssets: "resource:select-assets",
+  resourceSelectImages: "resource:select-images",
   settingsGet: "settings:get",
   settingsUpdate: "settings:update",
   taskCancel: "task:cancel",
@@ -286,6 +287,28 @@ const resourceSelectAssetsValueSchema = z.union([
     }
   }),
 ]);
+const selectedImageSchema = z.object({
+  display_name: z.string().min(1).max(255),
+  resource: resourceRefSchema,
+}).strict();
+const resourceSelectImagesValueSchema = z.union([
+  emptyValueSchema,
+  z.object({
+    images: z.array(selectedImageSchema).min(1).max(16),
+  }).strict().superRefine((value, context) => {
+    const resourceIds = new Set<string>();
+    for (const [index, image] of value.images.entries()) {
+      if (resourceIds.has(image.resource.id)) {
+        context.addIssue({
+          code: "custom",
+          message: "Selected image resources must be unique",
+          path: ["images", index, "resource", "id"],
+        });
+      }
+      resourceIds.add(image.resource.id);
+    }
+  }),
+]);
 const taskEventSchema = z
   .object({
     event: taskActivitySchema,
@@ -492,6 +515,10 @@ export const ipcContract = {
   [ipcChannels.resourceSelectAssets]: {
     request: taskRequestSchema,
     response: responseSchema(resourceSelectAssetsValueSchema),
+  },
+  [ipcChannels.resourceSelectImages]: {
+    request: taskRequestSchema,
+    response: responseSchema(resourceSelectImagesValueSchema),
   },
   [ipcChannels.settingsGet]: {
     request: emptyRequestSchema,

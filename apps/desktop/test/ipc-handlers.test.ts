@@ -2,6 +2,7 @@ import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
+import { createImageToVideoInput } from "@onepix/application";
 import {
   ipcChannels,
   ipcContract,
@@ -253,6 +254,18 @@ const PREPARED_ASSET_RESOURCE = resourceRefSchema.parse({
   schema_version: 1 as const,
   task_id: "task_1",
 });
+const PREPARED_IGNORED_IMAGE_RESOURCE = resourceRefSchema.parse({
+  digest: "f".repeat(64),
+  id: "res_01j00000000000000000000002",
+  schema_version: 1 as const,
+  task_id: "task_1",
+});
+const UNSELECTED_IMAGE_RESOURCE = resourceRefSchema.parse({
+  digest: "1".repeat(64),
+  id: "res_01j00000000000000000000003",
+  schema_version: 1 as const,
+  task_id: "task_1",
+});
 const STANDARD_PIPELINE_REQUEST = {
   input: {
     bgm: { mode: "none", music: null, volume: 0 },
@@ -309,6 +322,29 @@ function assetBasedPipelineRequest(resource = PREPARED_ASSET_RESOURCE) {
       video_fps: 30,
     },
     pipeline_id: "asset-based",
+    pipeline_version: "1.0.0",
+    schema_version: 1 as const,
+  };
+}
+
+function imageToVideoPipelineRequest(
+  images: readonly ResourceRef[] = [
+    PREPARED_ASSET_RESOURCE,
+    PREPARED_IGNORED_IMAGE_RESOURCE,
+  ],
+) {
+  return {
+    input: createImageToVideoInput({
+      images,
+      parameters: {},
+      prompt: "Slow camera push-in",
+      schema_version: 1,
+      selection: {
+        model_id: "wan2.7-i2v-2026-04-25",
+        provider_id: "dashscope",
+      },
+    }),
+    pipeline_id: "image-to-video",
     pipeline_version: "1.0.0",
     schema_version: 1 as const,
   };
@@ -723,6 +759,7 @@ function createHarness(options: {
     resourceCleanup: [] as string[],
     resourceSelect: [] as Array<{ kind: "audio" | "image"; signal: AbortSignal; taskId: string }>,
     resourceSelectAssets: [] as Array<{ signal: AbortSignal; taskId: string }>,
+    resourceSelectImages: [] as Array<{ signal: AbortSignal; taskId: string }>,
     settingsGet: 0,
     settingsUpdate: 0,
     templateList: 0,
@@ -845,6 +882,16 @@ function createHarness(options: {
           kind: "image" as const,
           resource: PREPARED_ASSET_RESOURCE,
         }];
+      },
+      selectImages: async (taskId: string, signal: AbortSignal) => {
+        effects.resourceSelectImages.push({ signal, taskId });
+        return [
+          { displayName: "first.png", resource: PREPARED_ASSET_RESOURCE },
+          {
+            displayName: "ignored.webp",
+            resource: PREPARED_IGNORED_IMAGE_RESOURCE,
+          },
+        ];
       },
     },
     senderLifecycle,
@@ -1596,6 +1643,75 @@ describe("registerIpcHandlers", () => {
     harness.senderLifecycle.emitNavigation(harness.sender);
     await settleIpc();
     expect(harness.effects.resourceCleanup).toEqual(["task_1"]);
+  });
+
+  it("imports ordered image-only resources under the prepared-task lease", async () => {
+    const harness = createHarness({ ready: true });
+    registerIpcHandlers(harness.dependencies);
+    await handlerFor(harness, ipcChannels.taskPrepare)(harness.event, {});
+
+    const response = await handlerFor(harness, ipcChannels.resourceSelectImages)(
+      harness.event,
+      { task_id: "task_1" },
+    );
+
+    expect(response).toEqual({
+      ok: true,
+      value: {
+        images: [
+          { display_name: "first.png", resource: PREPARED_ASSET_RESOURCE },
+          {
+            display_name: "ignored.webp",
+            resource: PREPARED_IGNORED_IMAGE_RESOURCE,
+          },
+        ],
+      },
+    });
+    expect(harness.effects.resourceSelectImages).toHaveLength(1);
+    expect(JSON.stringify(response)).not.toMatch(/private|\/media|path/i);
+  });
+
+  it("starts Image-to-Video only with every exact selected image", async () => {
+    const harness = createHarness({ ready: true });
+    registerIpcHandlers(harness.dependencies);
+    const prepare = handlerFor(harness, ipcChannels.taskPrepare);
+    const selectImages = handlerFor(harness, ipcChannels.resourceSelectImages);
+    const start = handlerFor(harness, ipcChannels.taskStart);
+    const invalid = {
+      error: { code: "M1_IPC_INVALID_REQUEST", message: "Invalid request" },
+      ok: false,
+    };
+    await prepare(harness.event, {});
+
+    await expect(start(harness.event, {
+      input: imageToVideoPipelineRequest(),
+      task_id: "task_1",
+    })).resolves.toEqual(invalid);
+    await selectImages(harness.event, { task_id: "task_1" });
+    await expect(start(harness.event, {
+      input: imageToVideoPipelineRequest([
+        PREPARED_ASSET_RESOURCE,
+        UNSELECTED_IMAGE_RESOURCE,
+      ]),
+      task_id: "task_1",
+    })).resolves.toEqual(invalid);
+    expect(harness.utility.commands).toEqual([]);
+
+    await expect(start(harness.event, {
+      input: imageToVideoPipelineRequest(),
+      task_id: "task_1",
+    })).resolves.toEqual({ ok: true, value: { task_id: "task_1" } });
+    expect(harness.utility.commands.at(-1)).toMatchObject({
+      input: {
+        input: {
+          images: [PREPARED_ASSET_RESOURCE, PREPARED_IGNORED_IMAGE_RESOURCE],
+        },
+        pipeline_id: "image-to-video",
+        pipeline_version: "1.0.0",
+      },
+      task_id: "task_1",
+      type: "task.start",
+    });
   });
 
   it("starts AssetBased only with every resource selected for the prepared task", async () => {

@@ -96,6 +96,10 @@ const assetMediaTypes = new Map<string, {
   [".mkv", { kind: "video", mediaType: "video/x-matroska" }],
   [".webm", { kind: "video", mediaType: "video/webm" }],
 ]);
+const assetExtensions = Object.freeze([
+  "jpg", "jpeg", "png", "gif", "webp",
+  "mp4", "mov", "avi", "mkv", "webm",
+]);
 
 interface OpenedImportSource {
   readonly close: () => Promise<void>;
@@ -165,15 +169,43 @@ export class ResourceImportService {
     taskIdValue: string,
     signal: AbortSignal = new AbortController().signal,
   ): Promise<readonly SelectedAsset[] | undefined> {
+    return this.#selectMultiple(
+      taskIdValue,
+      { extensions: assetExtensions, name: "Images and videos" },
+      signal,
+    );
+  }
+
+  async selectImages(
+    taskIdValue: string,
+    signal: AbortSignal = new AbortController().signal,
+  ): Promise<readonly SelectedResource[] | undefined> {
+    const selected = await this.#selectMultiple(
+      taskIdValue,
+      {
+        extensions: singleResourceDescriptors.image.extensions,
+        name: singleResourceDescriptors.image.name,
+      },
+      signal,
+    );
+    return selected === undefined
+      ? undefined
+      : Object.freeze(selected.map(({ displayName, resource }) =>
+          Object.freeze({ displayName, resource })
+        ));
+  }
+
+  async #selectMultiple(
+    taskIdValue: string,
+    descriptor: { readonly extensions: readonly string[]; readonly name: string },
+    signal: AbortSignal,
+  ): Promise<readonly SelectedAsset[] | undefined> {
     throwIfAborted(signal);
     const taskId = taskIdSchema.parse(taskIdValue);
     const result = await this.#dependencies.dialog.showOpenDialog({
       filters: [{
-        extensions: [
-          "jpg", "jpeg", "png", "gif", "webp",
-          "mp4", "mov", "avi", "mkv", "webm",
-        ],
-        name: "Images and videos",
+        extensions: descriptor.extensions,
+        name: descriptor.name,
       }],
       properties: ["openFile", "multiSelections"],
     });
@@ -190,9 +222,15 @@ export class ResourceImportService {
       throw new StorageFailure();
     }
     const inputs = result.filePaths.map((path) => {
-      const descriptor = assetMediaTypes.get(extname(path).toLowerCase());
-      if (descriptor === undefined) throw new StorageFailure();
-      return { descriptor, path };
+      const extension = extname(path).toLowerCase();
+      const media = assetMediaTypes.get(extension);
+      if (
+        media === undefined ||
+        !descriptor.extensions.includes(extension.slice(1))
+      ) {
+        throw new StorageFailure();
+      }
+      return { descriptor: media, path };
     });
     const opened: OpenedImportSource[] = [];
     try {

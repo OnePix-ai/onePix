@@ -262,6 +262,23 @@ function responseFor(channel: IpcChannel, request: unknown): unknown {
           ],
         },
       };
+    case ipcChannels.resourceSelectImages:
+      return {
+        ok: true,
+        value: {
+          images: [
+            {
+              display_name: "first.png",
+              resource: {
+                digest: "f".repeat(64),
+                id: "res_01j00000000000000000000002",
+                schema_version: 1,
+                task_id: "task_1",
+              },
+            },
+          ],
+        },
+      };
     case ipcChannels.settingsGet:
       return { ok: true, value: { settings: { theme: "dark" } } };
     case ipcChannels.settingsUpdate:
@@ -321,6 +338,7 @@ describe("createOnePixApi", () => {
     const selected = await api.resource.select(prepared.task_id, "audio");
     await api.resource.select(prepared.task_id, "image");
     const selectedAssets = await api.resource.selectAssets(prepared.task_id);
+    const selectedImages = await api.resource.selectImages(prepared.task_id);
     await api.task.start(prepared.task_id, PIPELINE_REQUEST);
 
     expect(prepared).toEqual({ task_id: "task_1" });
@@ -345,7 +363,10 @@ describe("createOnePixApi", () => {
         },
       }],
     });
-    expect(port.invocations.slice(-5)).toEqual([
+    expect(selectedImages).toMatchObject({
+      images: [{ display_name: "first.png" }],
+    });
+    expect(port.invocations.slice(-6)).toEqual([
       { channel: ipcChannels.taskPrepare, request: {} },
       {
         channel: ipcChannels.resourceSelect,
@@ -357,6 +378,10 @@ describe("createOnePixApi", () => {
       },
       {
         channel: ipcChannels.resourceSelectAssets,
+        request: { task_id: "task_1" },
+      },
+      {
+        channel: ipcChannels.resourceSelectImages,
         request: { task_id: "task_1" },
       },
       {
@@ -389,7 +414,7 @@ describe("createOnePixApi", () => {
       "refreshWorkflows",
     ]);
     expect(Object.keys(api.task)).toEqual(["prepare", "start", "cancel", "resume", "subscribe"]);
-    expect(Object.keys(api.resource)).toEqual(["select", "selectAssets"]);
+    expect(Object.keys(api.resource)).toEqual(["select", "selectAssets", "selectImages"]);
     expect(Object.keys(api.settings)).toEqual(["get", "update"]);
     expect(Object.keys(api.templates)).toEqual(["list", "preview"]);
 
@@ -460,6 +485,9 @@ describe("createOnePixApi", () => {
     await expect(api.resource.selectAssets("task_1")).resolves.toMatchObject({
       assets: [{ kind: "image" }],
     });
+    await expect(api.resource.selectImages("task_1")).resolves.toMatchObject({
+      images: [{ display_name: "first.png" }],
+    });
     await expect(api.settings.get()).resolves.toEqual({ theme: "dark" });
     await expect(api.settings.update({ theme: "light" })).resolves.toEqual({ theme: "light" });
     await expect(api.templates.list()).resolves.toEqual([TEMPLATE_SUMMARY]);
@@ -500,6 +528,7 @@ describe("createOnePixApi", () => {
       { channel: ipcChannels.taskCancel, request: { task_id: "task_1" } },
       { channel: ipcChannels.taskResume, request: { task_id: "task_1" } },
       { channel: ipcChannels.resourceSelectAssets, request: { task_id: "task_1" } },
+      { channel: ipcChannels.resourceSelectImages, request: { task_id: "task_1" } },
       { channel: ipcChannels.settingsGet, request: {} },
       { channel: ipcChannels.settingsUpdate, request: { settings: { theme: "light" } } },
       { channel: ipcChannels.templateList, request: {} },

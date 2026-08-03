@@ -103,6 +103,9 @@ export interface OnePixApi {
     selectAssets(
       taskId: IpcRequest<typeof ipcChannels.resourceSelectAssets>["task_id"],
     ): Promise<IpcSuccessValue<typeof ipcChannels.resourceSelectAssets>>;
+    selectImages(
+      taskId: IpcRequest<typeof ipcChannels.resourceSelectImages>["task_id"],
+    ): Promise<IpcSuccessValue<typeof ipcChannels.resourceSelectImages>>;
   };
   settings: {
     get(): Promise<IpcSuccessValue<typeof ipcChannels.settingsGet>["settings"]>;
@@ -469,6 +472,9 @@ export function createOnePixApi(port: IpcRendererPort): OnePixApi {
       selectAssets: (
         taskId: IpcRequest<typeof ipcChannels.resourceSelectAssets>["task_id"],
       ) => invoke(ipcChannels.resourceSelectAssets, { task_id: taskId }),
+      selectImages: (
+        taskId: IpcRequest<typeof ipcChannels.resourceSelectImages>["task_id"],
+      ) => invoke(ipcChannels.resourceSelectImages, { task_id: taskId }),
     }),
     settings: Object.freeze({
       get: async () =>
