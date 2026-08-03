@@ -24,6 +24,18 @@ describe("renderer layout runtime", () => {
       join(repositoryRoot, "tests", "e2e", "quick-create.electron.spec.ts"),
       "utf8",
     );
+    const actionTransferForm = await readFile(
+      join(testDirectory, "../src/renderer/src/features/tasks/ActionTransferForm.tsx"),
+      "utf8",
+    );
+    const appCss = await readFile(
+      join(testDirectory, "../src/renderer/src/app.css"),
+      "utf8",
+    );
+    const taskWorkspace = await readFile(
+      join(testDirectory, "../src/renderer/src/features/tasks/TaskWorkspace.tsx"),
+      "utf8",
+    );
 
     expect(source).toContain("_electron.launch");
     expect(source).toContain('projectRequire("electron")');
@@ -49,5 +61,10 @@ describe("renderer layout runtime", () => {
     expect(quickCreateE2e).toContain("390");
     expect(quickCreateE2e).toContain("844");
     expect(quickCreateE2e).toContain("scrollWidth");
+    expect(actionTransferForm).not.toMatch(/TaskActivity|<dialog|<ul/);
+    expect(taskWorkspace).toContain('aria-label="Transfer"');
+    expect(taskWorkspace).toContain('title="Transfer"');
+    expect(appCss).toMatch(/\.action-transfer-grid\s*\{[^}]*grid-template-columns:\s*repeat\(2, minmax\(0, 1fr\)\)/s);
+    expect(appCss).toMatch(/@media\s*\(max-width:\s*639px\)[\s\S]*\.action-transfer-grid\s*\{[^}]*grid-template-columns:\s*minmax\(0, 1fr\)/s);
   });
 });

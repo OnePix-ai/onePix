@@ -1,8 +1,9 @@
 import type { TaskEvent } from "../../../../preload/api.js";
-import { Clapperboard, FileText, Images, UserRound } from "lucide-react";
+import { Blend, Clapperboard, FileText, Images, UserRound } from "lucide-react";
 import { useCallback, useEffect, useRef, useState } from "react";
 
 import { AssetCreateForm } from "./AssetCreateForm.js";
+import { ActionTransferForm } from "./ActionTransferForm.js";
 import { DigitalHumanForm } from "./DigitalHumanForm.js";
 import { ImageToVideoForm } from "./ImageToVideoForm.js";
 import { QuickCreateForm } from "./QuickCreateForm.js";
@@ -36,7 +37,7 @@ export function TaskWorkspace({
 }: TaskWorkspaceProps): React.JSX.Element {
   const [activity, setActivity] = useState<TaskActivityState>();
   const [creationKind, setCreationKind] = useState<
-    "assets" | "avatar" | "motion" | "script"
+    "assets" | "avatar" | "motion" | "script" | "transfer"
   >("script");
   const [prepareCycle, setPrepareCycle] = useState(0);
   const activityRef = useRef<TaskActivityState | undefined>(undefined);
@@ -246,40 +247,59 @@ export function TaskWorkspace({
           </div>
           <div aria-label="Source type" className="segmented-control source-type-control" role="group">
             <button
+              aria-label="Script"
               aria-pressed={creationKind === "script"}
               disabled={active}
               onClick={() => setCreationKind("script")}
+              title="Script"
               type="button"
             >
               <FileText aria-hidden="true" size={15} />
               <span>Script</span>
             </button>
             <button
+              aria-label="Assets"
               aria-pressed={creationKind === "assets"}
               disabled={active}
               onClick={() => setCreationKind("assets")}
+              title="Assets"
               type="button"
             >
               <Images aria-hidden="true" size={15} />
               <span>Assets</span>
             </button>
             <button
+              aria-label="Avatar"
               aria-pressed={creationKind === "avatar"}
               disabled={active}
               onClick={() => setCreationKind("avatar")}
+              title="Avatar"
               type="button"
             >
               <UserRound aria-hidden="true" size={15} />
               <span>Avatar</span>
             </button>
             <button
+              aria-label="Motion"
               aria-pressed={creationKind === "motion"}
               disabled={active}
               onClick={() => setCreationKind("motion")}
+              title="Motion"
               type="button"
             >
               <Clapperboard aria-hidden="true" size={15} />
               <span>Motion</span>
+            </button>
+            <button
+              aria-label="Transfer"
+              aria-pressed={creationKind === "transfer"}
+              disabled={active}
+              onClick={() => setCreationKind("transfer")}
+              title="Transfer"
+              type="button"
+            >
+              <Blend aria-hidden="true" size={15} />
+              <span>Transfer</span>
             </button>
           </div>
         </div>
@@ -347,8 +367,30 @@ export function TaskWorkspace({
             prepareCycle={prepareCycle}
             utilityReady={utilityReady}
           />
-        ) : (
+        ) : creationKind === "motion" ? (
           <ImageToVideoForm
+            active={active}
+            api={api}
+            onStartFailed={() => replaceActivity({
+              action: "Task could not be started",
+              error: { message: "Task could not be started", retryable: false },
+              phase: "failed",
+              progress: 0,
+              warnings: [],
+            })}
+            onStarted={onStarted}
+            onStarting={() => replaceActivity({
+              action: "Starting task",
+              phase: "starting",
+              progress: 0,
+              warnings: [],
+            })}
+            prepareCycle={prepareCycle}
+            utilityReady={utilityReady}
+            workflowCatalogRevision={workflowCatalogRevision}
+          />
+        ) : (
+          <ActionTransferForm
             active={active}
             api={api}
             onStartFailed={() => replaceActivity({

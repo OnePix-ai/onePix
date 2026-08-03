@@ -5,6 +5,7 @@ import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 
 import {
+  createActionTransferInput,
   createAssetBasedInput,
   createDigitalHumanInput,
   createImageToVideoInput,
@@ -36,6 +37,10 @@ const digitalHumanSource = readFileSync(
 );
 const imageToVideoSource = readFileSync(
   join(rendererDirectory, "features/tasks/ImageToVideoForm.tsx"),
+  "utf8",
+);
+const actionTransferSource = readFileSync(
+  join(rendererDirectory, "features/tasks/ActionTransferForm.tsx"),
   "utf8",
 );
 const taskWorkspaceSource = readFileSync(
@@ -161,6 +166,22 @@ const I2V_CATALOG = [{
     model_id: "workflow-runtime",
     provider_id: "comfyui.local",
     workflow_id: "i2v-ltx2",
+  },
+  source: "workflow" as const,
+}];
+const ACTION_TRANSFER_CATALOG = [{
+  display_name: "Wan Action Transfer",
+  selection: {
+    model_id: "wan2.2-animate-move",
+    provider_id: "dashscope",
+  },
+  source: "direct" as const,
+}, {
+  display_name: "RunningHub Action Transfer",
+  selection: {
+    model_id: "workflow-runtime",
+    provider_id: "runninghub",
+    workflow_id: "action-transfer-canonical",
   },
   source: "workflow" as const,
 }];
@@ -357,6 +378,9 @@ interface Deferred<Value> {
 
 interface ApiHarness {
   readonly api: OnePixApi;
+  readonly actionTransferCatalog: ReturnType<
+    typeof vi.fn<OnePixApi["providers"]["actionTransferCatalog"]>
+  >;
   readonly cancel: ReturnType<typeof vi.fn<OnePixApi["task"]["cancel"]>>;
   readonly listTemplates: ReturnType<typeof vi.fn<OnePixApi["templates"]["list"]>>;
   readonly i2vCatalog: ReturnType<
@@ -434,6 +458,9 @@ function createApiHarness(
     .mockResolvedValue([PROVIDER_PROFILE]);
   const i2vCatalog = vi.fn<OnePixApi["providers"]["i2vCatalog"]>()
     .mockResolvedValue([]);
+  const actionTransferCatalog = vi.fn<
+    OnePixApi["providers"]["actionTransferCatalog"]
+  >().mockResolvedValue([]);
   const workflowCatalog = vi.fn<OnePixApi["providers"]["workflowCatalog"]>()
     .mockResolvedValue(workflows);
   const providerRefresh = vi.fn<OnePixApi["providers"]["refreshWorkflows"]>()
@@ -459,7 +486,7 @@ function createApiHarness(
   const api: OnePixApi = {
     health: { get: async () => ({}) },
     providers: {
-      actionTransferCatalog: async () => [],
+      actionTransferCatalog,
       catalog: async () => [],
       i2vCatalog,
       list: providerList,
@@ -497,6 +524,7 @@ function createApiHarness(
     },
   };
   return {
+    actionTransferCatalog,
     api,
     cancel,
     i2vCatalog,
@@ -847,6 +875,224 @@ describe("Standard Quick Create", () => {
       "Enter a motion prompt",
     );
     expect(document.body.textContent).not.toMatch(/first\.png|second\.png|replacement\.png/);
+    workbench.unmount();
+  });
+
+  it("creates one Transfer task and shares the single task activity controls", async () => {
+    const harness = createApiHarness();
+    const pending = deferred<{ task_id: string }>();
+    harness.actionTransferCatalog.mockResolvedValue(ACTION_TRANSFER_CATALOG);
+    harness.resourceSelect.mockReset()
+      .mockResolvedValueOnce({
+        display_name: "/private/character.webp",
+        resource: ASSET_IMAGE,
+      })
+      .mockResolvedValueOnce({
+        display_name: "/private/reference.mp4",
+        resource: ASSET_VIDEO,
+      });
+    harness.start.mockReset().mockReturnValueOnce(pending.promise);
+    const workbench = renderWorkbench(harness);
+    await readyForm();
+
+    await userEvent.click(screen.getByRole("button", { name: "Transfer" }));
+    const selectCharacter = await screen.findByRole("button", {
+      name: "Select character image",
+    });
+    const selectReference = screen.getByRole("button", {
+      name: "Select reference video",
+    });
+    await waitFor(() => expect(selectCharacter).not.toHaveProperty("disabled", true));
+    await waitFor(() => expect(harness.actionTransferCatalog).toHaveBeenCalledTimes(1));
+    expect(screen.getByRole("combobox", { name: "Action Transfer capability" }))
+      .toHaveProperty("value", JSON.stringify([
+        "dashscope",
+        "wan2.2-animate-move",
+        null,
+      ]));
+    await userEvent.click(selectCharacter);
+    await userEvent.click(selectReference);
+    expect(await screen.findAllByText("Selected")).toHaveLength(2);
+    expect(screen.getByText("Whole seconds from the reference video, up to 30 seconds."))
+      .toBeDefined();
+    await userEvent.type(
+      screen.getByRole("textbox", { name: "Action prompt" }),
+      "Match the reference dance",
+    );
+    const form = document.querySelector(".action-transfer-form");
+    if (!(form instanceof HTMLFormElement)) throw new Error("Transfer form is missing");
+    fireEvent.submit(form);
+    fireEvent.submit(form);
+    expect(harness.start).toHaveBeenCalledTimes(1);
+
+    const input = createActionTransferInput({
+      character_image: ASSET_IMAGE,
+      parameters: {},
+      prompt: "Match the reference dance",
+      reference_video: ASSET_VIDEO,
+      schema_version: 1,
+      selection: ACTION_TRANSFER_CATALOG[0]!.selection,
+    });
+    expect(harness.start).toHaveBeenCalledWith("task_quick_b", {
+      input,
+      pipeline_id: "action-transfer",
+      pipeline_version: "1.0.0",
+      schema_version: 1,
+    });
+    expect(harness.resourceSelect.mock.calls).toEqual([
+      ["task_quick_b", "image"],
+      ["task_quick_b", "video"],
+    ]);
+    for (const label of ["Script", "Assets", "Avatar", "Motion", "Transfer"]) {
+      expect(screen.getByRole("button", { name: label })).toHaveProperty("disabled", true);
+    }
+    expect(document.querySelector(".action-transfer-form .task-activity-card")).toBeNull();
+    expect(document.querySelector(".action-transfer-form ul")).toBeNull();
+    expect(document.querySelector("dialog")).toBeNull();
+    expect(document.body.textContent).not.toMatch(/\/private|character\.webp|reference\.mp4/);
+
+    pending.resolve({ task_id: "task_quick_b" });
+    await waitFor(() => expect(harness.subscriptions).toHaveLength(1));
+    emit(harness, {
+      action: "Utility interrupted",
+      event_type: "interrupted",
+      progress: 0.2,
+    });
+    await userEvent.click(screen.getByRole("button", { name: "Resume task" }));
+    expect(harness.resume).toHaveBeenCalledWith("task_quick_b");
+    await userEvent.click(screen.getByRole("button", { name: "Cancel task" }));
+    expect(harness.cancel).toHaveBeenCalledWith("task_quick_b");
+    workbench.unmount();
+  });
+
+  it("keeps Transfer selections on independent cancellation and replaces only one", async () => {
+    const harness = createApiHarness();
+    harness.actionTransferCatalog.mockResolvedValue(ACTION_TRANSFER_CATALOG);
+    harness.resourceSelect.mockReset()
+      .mockResolvedValueOnce({ display_name: "character.png", resource: ASSET_IMAGE })
+      .mockResolvedValueOnce({ display_name: "reference.mp4", resource: ASSET_VIDEO })
+      .mockResolvedValueOnce({})
+      .mockResolvedValueOnce({})
+      .mockResolvedValueOnce({
+        display_name: "replacement.webp",
+        resource: MOTION_SECOND_IMAGE,
+      });
+    harness.start.mockResolvedValue({ task_id: "task_quick_b" });
+    const workbench = renderWorkbench(harness);
+    await readyForm();
+    await userEvent.click(screen.getByRole("button", { name: "Transfer" }));
+    const selectCharacter = await screen.findByRole("button", {
+      name: "Select character image",
+    });
+    const selectReference = screen.getByRole("button", {
+      name: "Select reference video",
+    });
+    await waitFor(() => expect(selectCharacter).not.toHaveProperty("disabled", true));
+
+    await userEvent.click(selectCharacter);
+    await userEvent.click(selectReference);
+    await userEvent.click(selectCharacter);
+    await userEvent.click(selectReference);
+    expect(screen.getAllByText("Selected")).toHaveLength(2);
+    await userEvent.click(selectCharacter);
+    expect(screen.getAllByText("Selected")).toHaveLength(2);
+    await userEvent.click(screen.getByRole("button", { name: "Create video" }));
+    expect((await screen.findByRole("alert")).textContent).toBe("Enter an action prompt");
+    await userEvent.type(
+      screen.getByRole("textbox", { name: "Action prompt" }),
+      "Turn and wave",
+    );
+    await userEvent.click(screen.getByRole("button", { name: "Create video" }));
+    await waitFor(() => expect(harness.start).toHaveBeenCalledWith(
+      "task_quick_b",
+      expect.objectContaining({
+        input: expect.objectContaining({
+          character_image: MOTION_SECOND_IMAGE,
+          reference_video: ASSET_VIDEO,
+        }),
+      }),
+    ));
+    expect(document.body.textContent).not.toMatch(
+      /character\.png|reference\.mp4|replacement\.webp/,
+    );
+    workbench.unmount();
+  });
+
+  it("reloads Transfer capabilities after workflow refresh", async () => {
+    const harness = createApiHarness();
+    harness.providerList.mockResolvedValueOnce([RUNNINGHUB_PROFILE]);
+    harness.actionTransferCatalog.mockReset()
+      .mockResolvedValueOnce(ACTION_TRANSFER_CATALOG)
+      .mockResolvedValueOnce([...ACTION_TRANSFER_CATALOG].reverse());
+    const workbench = renderWorkbench(harness);
+    await readyForm();
+    await userEvent.click(screen.getByRole("button", { name: "Transfer" }));
+    const selector = await screen.findByRole("combobox", {
+      name: "Action Transfer capability",
+    });
+    await waitFor(() => expect(selector).toHaveProperty(
+      "value",
+      JSON.stringify(["dashscope", "wan2.2-animate-move", null]),
+    ));
+
+    await userEvent.click(await screen.findByRole("button", {
+      name: "RunningHub Workflows",
+    }));
+    await userEvent.click(screen.getByRole("button", { name: "Refresh workflows" }));
+    await screen.findByText("Workflows refreshed");
+    await waitFor(() => expect(harness.actionTransferCatalog).toHaveBeenCalledTimes(2));
+    expect(selector).toHaveProperty(
+      "value",
+      JSON.stringify(["runninghub", "workflow-runtime", "action-transfer-canonical"]),
+    );
+    workbench.unmount();
+  });
+
+  it("disables empty Transfer capabilities and recovers after one failed start", async () => {
+    const emptyHarness = createApiHarness();
+    const emptyWorkbench = renderWorkbench(emptyHarness);
+    await readyForm();
+    await userEvent.click(screen.getByRole("button", { name: "Transfer" }));
+    const emptySelect = await screen.findByRole("combobox", {
+      name: "Action Transfer capability",
+    });
+    await screen.findByRole("option", {
+      name: "No Action Transfer capability available",
+    });
+    expect(emptySelect).toHaveProperty("disabled", true);
+    expect(screen.getByRole("button", { name: "Create video" }))
+      .toHaveProperty("disabled", true);
+    emptyWorkbench.unmount();
+
+    const harness = createApiHarness();
+    harness.actionTransferCatalog.mockResolvedValue(ACTION_TRANSFER_CATALOG);
+    harness.resourceSelect.mockReset()
+      .mockResolvedValueOnce({ display_name: "character.png", resource: ASSET_IMAGE })
+      .mockResolvedValueOnce({ display_name: "reference.mp4", resource: ASSET_VIDEO });
+    const pending = deferred<{ task_id: string }>();
+    harness.start.mockReset().mockReturnValueOnce(pending.promise);
+    const workbench = renderWorkbench(harness);
+    await readyForm();
+    await userEvent.click(screen.getByRole("button", { name: "Transfer" }));
+    const selectCharacter = await screen.findByRole("button", {
+      name: "Select character image",
+    });
+    await waitFor(() => expect(selectCharacter).not.toHaveProperty("disabled", true));
+    await userEvent.click(selectCharacter);
+    await userEvent.click(screen.getByRole("button", { name: "Select reference video" }));
+    await userEvent.type(
+      screen.getByRole("textbox", { name: "Action prompt" }),
+      "Turn and wave",
+    );
+    const form = document.querySelector(".action-transfer-form");
+    if (!(form instanceof HTMLFormElement)) throw new Error("Transfer form is missing");
+    fireEvent.submit(form);
+    fireEvent.submit(form);
+    expect(harness.start).toHaveBeenCalledTimes(1);
+    pending.reject(new Error("start failed"));
+    await waitFor(() => expect(harness.prepare).toHaveBeenCalledTimes(3));
+    expect(screen.getAllByText("Not selected")).toHaveLength(2);
+    await waitFor(() => expect(selectCharacter).not.toHaveProperty("disabled", true));
     workbench.unmount();
   });
 
@@ -2629,7 +2875,12 @@ describe("Standard Quick Create", () => {
     expect(imageToVideoSource).toMatch(/\bImages\b/);
     expect(imageToVideoSource).toMatch(/\bPlay\b/);
     expect(imageToVideoSource).not.toMatch(/TaskActivity|<ul|<dialog/);
+    expect(actionTransferSource).toMatch(/\bImage\b/);
+    expect(actionTransferSource).toMatch(/\bVideo\b/);
+    expect(actionTransferSource).toMatch(/\bPlay\b/);
+    expect(actionTransferSource).not.toMatch(/TaskActivity|<ul|<dialog/);
     expect(taskWorkspaceSource).toMatch(/\bClapperboard\b/);
+    expect(taskWorkspaceSource).toMatch(/\bBlend\b/);
     expect(taskWorkspaceSource).toMatch(/\bUserRound\b/);
     expect(taskActivitySource).toMatch(/\bSquare\b/);
     expect(taskActivitySource).toMatch(/\bRotateCcw\b/);
@@ -2651,11 +2902,14 @@ describe("Standard Quick Create", () => {
     expect(appCss).toMatch(/\.quick-create-grid\s*\{[^}]*grid-template-columns:\s*repeat\(2, minmax\(0, 1fr\)\)/s);
     expect(appCss).toMatch(/\.digital-human-grid\s*\{[^}]*grid-template-columns:\s*repeat\(2, minmax\(0, 1fr\)\)/s);
     expect(appCss).toMatch(/\.image-to-video-grid\s*\{[^}]*grid-template-columns:\s*repeat\(2, minmax\(0, 1fr\)\)/s);
-    expect(appCss).toMatch(/\.source-type-control\s*\{[^}]*grid-template-columns:\s*repeat\(4, minmax\(82px, 1fr\)\)/s);
+    expect(appCss).toMatch(/\.action-transfer-grid\s*\{[^}]*grid-template-columns:\s*repeat\(2, minmax\(0, 1fr\)\)/s);
+    expect(appCss).toMatch(/\.source-type-control\s*\{[^}]*grid-template-columns:\s*repeat\(5, minmax\(72px, 1fr\)\)/s);
     expect(appCss).toMatch(/@media\s*\(max-width:\s*639px\)[\s\S]*\.quick-create-grid\s*\{[^}]*grid-template-columns:\s*minmax\(0, 1fr\)/s);
     expect(appCss).toMatch(/@media\s*\(max-width:\s*639px\)[\s\S]*\.digital-human-grid\s*\{[^}]*grid-template-columns:\s*minmax\(0, 1fr\)/s);
     expect(appCss).toMatch(/@media\s*\(max-width:\s*639px\)[\s\S]*\.image-to-video-grid\s*\{[^}]*grid-template-columns:\s*minmax\(0, 1fr\)/s);
-    expect(appCss).toMatch(/@media\s*\(max-width:\s*639px\)[\s\S]*\.source-type-control\s*\{[^}]*grid-template-columns:\s*repeat\(4, minmax\(0, 1fr\)\)/s);
+    expect(appCss).toMatch(/@media\s*\(max-width:\s*639px\)[\s\S]*\.action-transfer-grid\s*\{[^}]*grid-template-columns:\s*minmax\(0, 1fr\)/s);
+    expect(appCss).toMatch(/@media\s*\(max-width:\s*639px\)[\s\S]*\.source-type-control\s*\{[^}]*grid-template-columns:\s*repeat\(5, minmax\(0, 1fr\)\)/s);
+    expect(appCss).toMatch(/@media\s*\(max-width:\s*639px\)[\s\S]*\.source-type-control button span\s*\{[^}]*display:\s*none/s);
     expect(appCss).toMatch(/\.result-video\s*\{[^}]*aspect-ratio:\s*16\s*\/\s*9/s);
     expect(appCss).not.toMatch(/gradient|\.orb|overflow-x\s*:\s*(?:clip|hidden)/i);
     expect(appCss).not.toMatch(/border-radius:\s*(?:9|[1-9][0-9]+)px/);
