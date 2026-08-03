@@ -75,6 +75,34 @@ const IMAGE_TO_VIDEO_REQUEST: PipelineRequestV1 = {
   pipeline_version: "1.0.0",
   schema_version: 1,
 };
+const ACTION_TRANSFER_REQUEST: PipelineRequestV1 = {
+  input: {
+    character_image: {
+      digest: "a".repeat(64),
+      id: `res_${"0".repeat(25)}1`,
+      schema_version: 1,
+      task_id: "task_start",
+    },
+    height: 720,
+    parameters: {},
+    prompt: "Match the reference dance",
+    reference_video: {
+      digest: "b".repeat(64),
+      id: `res_${"0".repeat(25)}2`,
+      schema_version: 1,
+      task_id: "task_start",
+    },
+    schema_version: 1,
+    selection: {
+      model_id: "fixture-action-transfer",
+      provider_id: "fixture",
+    },
+    width: 1_280,
+  },
+  pipeline_id: "action-transfer",
+  pipeline_version: "1.0.0",
+  schema_version: 1,
+};
 
 async function settleBackground(): Promise<void> {
   await new Promise<void>((resolve) => setImmediate(resolve));
@@ -1388,6 +1416,52 @@ describe("UtilityPipelineExecutionAdapter", () => {
     expect(calls[0]?.services).toBe(calls[1]?.services);
   });
 
+  it("reuses one exact local Action Transfer definition and services after interruption", async () => {
+    const definition = Object.freeze({ id: "action-transfer", version: "1.0.0" });
+    const services = Object.freeze({ generation: "action-transfer-fixture" });
+    const calls: Array<{ definition: unknown; services: object }> = [];
+    const run = {
+      ...failedRun,
+      pipeline_id: "action-transfer",
+      pipeline_version: "1.0.0",
+    } as TaskRunV1;
+    const adapter = new UtilityPipelineExecutionAdapter({
+      clock: { now: () => new Date("2026-07-11T12:34:56.000Z") },
+      createRunner: () => ({
+        run: async (request) => {
+          calls.push(request);
+          return { output: null };
+        },
+        resume: async (request) => {
+          calls.push(request);
+          return { output: null };
+        },
+      }),
+      localTasks: {
+        create(id, version) {
+          return id === "action-transfer" && version === "1.0.0"
+            ? { definition, services }
+            : undefined;
+        },
+      },
+      registry: { get: () => undefined },
+      services: Object.freeze({}),
+      taskRuns: { loadRun: async () => run },
+    });
+    const observer = { onEvent: async () => undefined };
+
+    await expect(adapter.start("task_start", ACTION_TRANSFER_REQUEST, observer))
+      .resolves.toMatchObject({ status: "completed" });
+    await expect(adapter.resume("task_resume", observer))
+      .resolves.toMatchObject({ status: "completed" });
+    expect(calls).toEqual([
+      expect.objectContaining({ definition, services }),
+      expect.objectContaining({ definition, services }),
+    ]);
+    expect(calls[0]?.definition).toBe(calls[1]?.definition);
+    expect(calls[0]?.services).toBe(calls[1]?.services);
+  });
+
   it("returns and emits a sanitized PIPELINE_NOT_FOUND failure", async () => {
     const harness = createExecutionHarness(false);
     await expect(harness.adapter.start("task_missing", PIPELINE_REQUEST, harness.observer)).resolves.toMatchObject({
@@ -1799,6 +1873,81 @@ describe("UtilityPipelineExecutionAdapter", () => {
       "save",
       `image-to-video-factory:${snapshot.snapshot_id}`,
       "run:provider-image-to-video",
+      "release",
+      "remove",
+    ]);
+  });
+
+  it("routes only action-transfer@1.0.0 through its snapshot-bound service factory", async () => {
+    const lifecycle: string[] = [];
+    const snapshot = providerTaskSnapshot(21);
+    const lease = providerTaskLease(snapshot, lifecycle);
+    const adapter = new UtilityPipelineExecutionAdapter({
+      clock: { now: () => new Date("2026-07-11T12:34:56.000Z") },
+      createRunner: () => ({
+        run: async (request) => {
+          lifecycle.push(`run:${String((request.definition as { id: string }).id)}`);
+          return { output: { artifact: "action-transfer" } };
+        },
+        resume: async () => ({ output: null }),
+      }),
+      providerTasks: {
+        actionTransferTaskServices: {
+          create(candidate) {
+            lifecycle.push(`action-transfer-factory:${candidate.snapshot_id}`);
+            return {
+              definition: { id: "provider-action-transfer" },
+              lease: candidate,
+              services: { generation: "provider-bound" },
+              snapshot: candidate.snapshot,
+            } as never;
+          },
+        },
+        bindings: new WorkflowTaskBindingStore(),
+        providers: {
+          restore: async () => { throw new TypeError("Unexpected restore"); },
+          retainCurrent: () => {
+            lifecycle.push("retain");
+            return lease;
+          },
+        },
+        snapshots: {
+          loadForTask: async () => undefined,
+          removeForTask: async () => { lifecycle.push("remove"); },
+          saveForTask: async () => { lifecycle.push("save"); },
+        },
+        standardTaskServices: {
+          create() {
+            throw new TypeError("Standard factory must not receive Action Transfer tasks");
+          },
+        },
+      },
+      registry: { get: () => undefined },
+      services: {},
+      taskRuns: { loadRun: async () => undefined },
+    });
+
+    await expect(adapter.start(
+      "task_provider_action_transfer",
+      ACTION_TRANSFER_REQUEST,
+      { onEvent: async () => undefined },
+    )).resolves.toEqual({
+      output: { artifact: "action-transfer" },
+      status: "completed",
+    });
+    await expect(adapter.start(
+      "task_provider_action_transfer_wrong_version",
+      { ...ACTION_TRANSFER_REQUEST, pipeline_version: "1.0.1" },
+      { onEvent: async () => undefined },
+    )).resolves.toMatchObject({
+      error: { code: "PIPELINE_NOT_FOUND" },
+      status: "failed",
+    });
+    expect(lifecycle).toEqual([
+      "retain",
+      "save",
+      `action-transfer-factory:${snapshot.snapshot_id}`,
+      "run:provider-action-transfer",
       "release",
       "remove",
     ]);

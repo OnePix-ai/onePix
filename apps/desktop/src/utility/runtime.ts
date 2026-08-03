@@ -46,6 +46,9 @@ import type {
 import type {
   UtilityImageToVideoTaskServiceFactory,
 } from "./image-to-video/services.js";
+import type {
+  UtilityActionTransferTaskServiceFactory,
+} from "./action-transfer/services.js";
 import type { CredentialBridgeMessagePort } from "../shared/provider-credential-bridge.js";
 
 export interface UtilityClock {
@@ -131,6 +134,7 @@ export interface UtilityPipelineExecutionDependencies {
 }
 
 export interface UtilityProviderTaskExecutionDependencies {
+  readonly actionTransferTaskServices?: UtilityActionTransferTaskServiceFactory | undefined;
   readonly bindings: {
     completeTask(taskId: TaskId): Promise<void>;
     hasRecoverableTask?(
@@ -457,8 +461,12 @@ function providerTaskFactory(
   | UtilityAssetBasedTaskServiceFactory
   | UtilityDigitalHumanTaskServiceFactory
   | UtilityImageToVideoTaskServiceFactory
+  | UtilityActionTransferTaskServiceFactory
   | undefined {
   if (isStandardPipeline(id, version)) return providerTasks.standardTaskServices;
+  if (id === "action-transfer" && version === "1.0.0") {
+    return providerTasks.actionTransferTaskServices;
+  }
   if (id === "asset-based" && version === "1.0.0") {
     return providerTasks.assetBasedTaskServices;
   }

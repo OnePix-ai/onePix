@@ -733,6 +733,23 @@ const IMAGE_TO_VIDEO_OUTPUT = {
   task_id: "task_1",
   warnings: [],
 };
+const ACTION_TRANSFER_OUTPUT = {
+  character_image: PREPARED_ASSET_RESOURCE,
+  final_video: IMAGE_TO_VIDEO_FINAL_VIDEO,
+  pipeline: { id: "action-transfer" as const, version: "1.0.0" as const },
+  prompt: "Match the reference dance",
+  provider_duration_seconds: 10,
+  reference_video: PREPARED_VIDEO_RESOURCE,
+  reference_window_seconds: 30,
+  schema_version: 1 as const,
+  selection: {
+    model_id: "fixture-action-transfer",
+    provider_id: "fixture",
+  },
+  source: "direct" as const,
+  task_id: "task_1",
+  warnings: [],
+};
 const PLAYBACK_REF = playbackRefSchema.parse({
   digest: FINAL_VIDEO.digest,
   expires_at: "2026-07-12T00:30:00.000Z",
@@ -3083,6 +3100,46 @@ describe("registerIpcHandlers", () => {
       ...IMAGE_TO_VIDEO_OUTPUT,
       final_video: {
         ...IMAGE_TO_VIDEO_OUTPUT.final_video,
+        path: "video/other.mp4",
+      },
+    }));
+    await settleIpc();
+    expect(harness.effects.playbackAccess).toHaveLength(1);
+  });
+
+  it("authorizes only the exact Action Transfer final publication", async () => {
+    const harness = createHarness({ ready: true });
+    registerIpcHandlers(harness.dependencies);
+    await handlerFor(harness, ipcChannels.taskSubscribe)(harness.event, {
+      task_id: "task_1",
+    });
+
+    harness.utility.emit(standardCompleted(ACTION_TRANSFER_OUTPUT));
+    await settleIpc();
+
+    expect(harness.effects.playbackAccess).toEqual([[
+      ACTION_TRANSFER_OUTPUT.final_video.artifact,
+      "video/final.mp4",
+      24,
+      "task_1",
+    ]]);
+    expect(harness.sender.sent.at(-1)).toMatchObject({
+      value: {
+        event: {
+          event_type: "completed",
+          output: ACTION_TRANSFER_OUTPUT,
+          playback: expect.objectContaining({
+            digest: ACTION_TRANSFER_OUTPUT.final_video.artifact.digest,
+            task_id: "task_1",
+          }),
+        },
+      },
+    });
+
+    harness.utility.emit(standardCompleted({
+      ...ACTION_TRANSFER_OUTPUT,
+      final_video: {
+        ...ACTION_TRANSFER_OUTPUT.final_video,
         path: "video/other.mp4",
       },
     }));

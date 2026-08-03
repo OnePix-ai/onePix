@@ -16,6 +16,7 @@ import {
 } from "@onepix/contracts";
 import type { PipelineRequestV1 } from "@onepix/domain";
 import {
+  createActionTransferDefinition,
   createAssetBasedDefinition,
   createDigitalHumanDefinition,
   createImageToVideoDefinition,
@@ -117,6 +118,13 @@ import {
   fixtureImageToVideoCapability,
   type FixtureImageToVideoCapabilityAudit,
 } from "./image-to-video/fixture-services.js";
+import { createUtilityActionTransferTaskServiceFactory } from
+  "./action-transfer/services.js";
+import {
+  createUtilityFixtureActionTransferServices,
+  fixtureActionTransferCapability,
+  type FixtureActionTransferCapabilityAudit,
+} from "./action-transfer/fixture-services.js";
 
 interface ElectronParentPort {
   off(event: "message", listener: (event: ParentPortMessage) => void): void;
@@ -451,6 +459,13 @@ const fixtureImageToVideoCapabilityAudit = fixtureCapabilities
       "utf8",
     )
   : undefined;
+const fixtureActionTransferCapabilityAudit = fixtureCapabilities
+  ? (entry: FixtureActionTransferCapabilityAudit) => appendFileSync(
+      fixtureCapabilityAuditPath,
+      `${JSON.stringify(entry)}\n`,
+      "utf8",
+    )
+  : undefined;
 const fixtureVideoBytes = fixtureCapabilities
   ? new Uint8Array(readFileSync(
       join(repositoryRoot, "tests", "fixtures", "media", "input.mp4"),
@@ -519,6 +534,14 @@ const imageToVideoTaskServices = createUtilityImageToVideoTaskServiceFactory({
   standardTaskServices: standard.taskServices,
   workflows: workflowCatalog,
 });
+const actionTransferTaskServices = createUtilityActionTransferTaskServiceFactory({
+  artifactManifest,
+  artifactStore,
+  generationMedia: generationMediaStore,
+  media: standard.media,
+  standardTaskServices: standard.taskServices,
+  workflows: workflowCatalog,
+});
 const fixtureAssetBasedTask = fixtureCapabilities
   ? Object.freeze({
       definition: createAssetBasedDefinition(),
@@ -565,6 +588,22 @@ const fixtureImageToVideoTask = fixtureVideoBytes === undefined
         standard: standard.services,
       }),
     });
+const fixtureActionTransferTask = fixtureVideoBytes === undefined
+  ? undefined
+  : Object.freeze({
+      definition: createActionTransferDefinition(),
+      services: createUtilityFixtureActionTransferServices({
+        artifactManifest,
+        artifactStore,
+        ...(fixtureActionTransferCapabilityAudit === undefined
+          ? {}
+          : { fixtureCapabilityAudit: fixtureActionTransferCapabilityAudit }),
+        fixtureVideoBytes,
+        generationMedia: generationMediaStore,
+        media: standard.media,
+        standard: standard.services,
+      }),
+    });
 const registry = standard.registry;
 const execution = new UtilityPipelineExecutionAdapter({
   clock,
@@ -599,12 +638,14 @@ const execution = new UtilityPipelineExecutionAdapter({
   },
   localTasks: fixtureAssetBasedTask === undefined ||
       fixtureDigitalHumanTask === undefined ||
-      fixtureImageToVideoTask === undefined
+      fixtureImageToVideoTask === undefined ||
+      fixtureActionTransferTask === undefined
     ? undefined
     : {
         create(id, version) {
           if (version !== "1.0.0") return undefined;
           if (id === "asset-based") return fixtureAssetBasedTask;
+          if (id === "action-transfer") return fixtureActionTransferTask;
           if (id === "digital-human") return fixtureDigitalHumanTask;
           if (id === "image-to-video") return fixtureImageToVideoTask;
           return undefined;
@@ -613,6 +654,7 @@ const execution = new UtilityPipelineExecutionAdapter({
   providerTasks: fixtureCapabilities
     ? undefined
     : {
+        actionTransferTaskServices,
         assetBasedTaskServices,
         digitalHumanTaskServices,
         imageToVideoTaskServices,
@@ -687,8 +729,8 @@ function fixtureProviderControl(
     applyStartupSnapshot: (snapshot) => host.applyStartupSnapshot(snapshot),
     discardPrepared: (preparedId) => host.discardPrepared(preparedId),
     dispose: () => host.dispose?.(),
-    listActionTransferCapabilities: () =>
-      host.listActionTransferCapabilities(),
+    listActionTransferCapabilities: async () =>
+      Object.freeze([fixtureActionTransferCapability]),
     listConnectionCapabilities: () => host.listConnectionCapabilities(),
     listImageToVideoCapabilities: async () =>
       Object.freeze([fixtureImageToVideoCapability]),

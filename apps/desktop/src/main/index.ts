@@ -4,6 +4,7 @@ import { mkdir } from "node:fs/promises";
 import { join, normalize } from "node:path";
 
 import {
+  actionTransferInputSchema,
   assetBasedInputSchema,
   digitalHumanInputSchema,
   imageToVideoInputSchema,
@@ -596,6 +597,20 @@ async function bootstrap(): Promise<void> {
       ? {
           request(command) {
             if (command.type === "task.start") {
+              if (command.input.pipeline_id === "action-transfer") {
+                const input = actionTransferInputSchema.parse(command.input.input);
+                e2eNavigationState.taskStarts.push({
+                  mode: "action-transfer",
+                  pipelineId: command.input.pipeline_id,
+                  pipelineVersion: command.input.pipeline_version,
+                  providerSnapshotId: providerSettings.current().snapshot_id,
+                  speechMode: "none",
+                  taskId: command.task_id,
+                  visualProvider: input.selection.provider_id,
+                });
+                supervisor.request(command);
+                return;
+              }
               if (command.input.pipeline_id === "image-to-video") {
                 const input = imageToVideoInputSchema.parse(command.input.input);
                 e2eNavigationState.taskStarts.push({

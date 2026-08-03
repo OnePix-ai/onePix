@@ -33,6 +33,7 @@ import {
   type ResourceRef,
 } from "@onepix/domain";
 import {
+  actionTransferOutputSchema,
   assetBasedOutputSchema,
   digitalHumanOutputSchema,
   imageToVideoOutputSchema,
@@ -1912,6 +1913,15 @@ function playableFinalPublication(
   readonly size: number;
   readonly taskId: string;
 } {
+  const actionTransfer = actionTransferOutputSchema.safeParse(value);
+  if (actionTransfer.success) {
+    return {
+      artifact: actionTransfer.data.final_video.artifact,
+      path: actionTransfer.data.final_video.path,
+      size: actionTransfer.data.final_video.size,
+      taskId: actionTransfer.data.task_id,
+    };
+  }
   const imageToVideo = imageToVideoOutputSchema.safeParse(value);
   if (imageToVideo.success) {
     return {
