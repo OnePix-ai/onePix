@@ -610,21 +610,21 @@ git commit -m "test: compose dashscope media rc smoke"
 - Produces: `assertM5ESafeEvidenceBytes()`, `validateM5ETrustedEvidence()`, and trusted record writer CLI for `local-gate` and `media-rc`.
 - Reuses: `validateM5ATrustedEvidence()` for the existing contract plus three package targets and `verifyM5AAttestation()` for reviewed workflow provenance.
 
-- [ ] **Step 1: Write redaction and provenance rejection tests**
+- [x] **Step 1: Write redaction and provenance rejection tests**
 
 Reject API key/raw and encoded forms, prompt fragments, `http://`, `https://`, signed-query markers, authorization names, Provider task/request-id shapes, absolute paths, temp-root names, unknown files, wrong job, wrong workflow, wrong run, wrong SHA, local wrapper trust scope, failed attestation, expired subject, and every non-PASSED media status.
 
-- [ ] **Step 2: Confirm RED**
+- [x] **Step 2: Confirm RED**
 
 ```bash
 pnpm vitest run tests/contract/m5e-audit.test.ts tests/contract/m5e-media-evidence.test.ts
 ```
 
-- [ ] **Step 3: Implement bounded byte-level scanning**
+- [x] **Step 3: Implement bounded byte-level scanning**
 
 Scan only exact expected JSON files with a 1 MiB per-file and 16 MiB total cap. Parse first, canonicalize, require byte equality to canonical JSON plus newline, then scan both raw bytes and decoded strings. Never print offending content.
 
-- [ ] **Step 4: Implement deterministic trusted wrappers**
+- [x] **Step 4: Implement deterministic trusted wrappers**
 
 The writer reads GitHub environment only, verifies candidate equals workflow SHA, hashes the exact regular subject, and writes canonical JSON. It accepts only:
 
@@ -633,11 +633,11 @@ node scripts/write-m5e-trusted-record.mjs --lane local-gate --subject test-resul
 node scripts/write-m5e-trusted-record.mjs --lane media-rc --subject test-results/m5e/trusted/media-subject.json --output test-results/m5e/trusted/media-rc.json
 ```
 
-- [ ] **Step 5: Validate the full trusted set**
+- [x] **Step 5: Validate the full trusted set**
 
 Require M5A trusted contract and exactly `darwin-x64`, `darwin-arm64`, `win32-x64` package evidence, M5E local-gate wrapper/subject, and M5E media wrapper/subject. Verify every wrapper and subject attestation. Map missing/skipped/budget/expired/untrusted states to distinct blockers while keeping final status blocked.
 
-- [ ] **Step 6: Verify and commit**
+- [x] **Step 6: Verify and commit**
 
 ```bash
 pnpm vitest run tests/contract/m5e-audit.test.ts tests/contract/m5e-media-evidence.test.ts

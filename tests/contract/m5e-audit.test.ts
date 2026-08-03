@@ -11,16 +11,18 @@ import {
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 
 // @ts-expect-error Executable audit runtime intentionally has no declaration file.
-import { M5E_MAX_EVIDENCE_AGE_MS, assertFreshM5EEvidence, auditM5E, parseM5EAuditArgs, validateM5ELocalEvidence } from "../../scripts/m5e-audit.runtime.mjs";
+import { M5E_MAX_EVIDENCE_AGE_MS, assertFreshM5EEvidence, auditM5E, parseM5EAuditArgs, runM5EAudit, validateM5ELocalEvidence, validateM5ETrustedEvidence } from "../../scripts/m5e-audit.runtime.mjs";
 // @ts-expect-error Executable evidence policy intentionally has no declaration file.
 import { M5E_GATE_PHASES, M5E_REPEAT_ATTEMPTS, createM5EAttemptRecord, createM5EAuditRecord, createM5ECoverageRecord, createM5EFixtureMatrixRecord, createM5EGateRecord, createM5EGenerationRecord, createM5EPhaseRecord, createM5ERepeatRecord } from "../../scripts/m5e/local-evidence.mjs";
 // @ts-expect-error Executable evidence policy intentionally has no declaration file.
 import { canonicalJson, sha256 } from "../../scripts/m5a/evidence-schema.mjs";
 // @ts-expect-error Executable repeat policy intentionally has no declaration file.
 import { M5E_REPEAT_SAFE_RESULT_SHA256, M5E_REPEAT_SCENARIOS, M5E_REPEAT_TEST_NAMES } from "../../scripts/m5e/repeat.mjs";
+// @ts-expect-error Executable evidence policy intentionally has no declaration file.
+import { M5E_MEDIA_PHASES, createM5EMediaSubject } from "../../scripts/m5e/media-evidence.mjs";
 
 const candidate = "a".repeat(40);
 const identity = Object.freeze({
@@ -180,6 +182,116 @@ async function validEvidenceRoot() {
   return { localRoot, root };
 }
 
+function mediaPhases(statuses: readonly string[]) {
+  return M5E_MEDIA_PHASES.map((name: string, index: number) => ({
+    elapsed_ms: statuses[index] === "NOT_RUN" ? 0 : index + 1,
+    name,
+    status: statuses[index],
+  }));
+}
+
+function passedMediaSubject(overrides: Record<string, unknown> = {}) {
+  return createM5EMediaSubject({
+    candidate,
+    completedAt: "2026-08-03T00:14:02.000Z",
+    externalConnections: 5,
+    output: {
+      bytes: 2_183,
+      container: "mov,mp4,m4a,3gp,3g2,mj2",
+      duration_ms: 1_000,
+      height: 720,
+      mime_type: "video/mp4",
+      sha256: "b".repeat(64),
+      video_codec: "h264",
+      width: 1_280,
+    },
+    paidOperations: 1,
+    phases: mediaPhases(Array(7).fill("PASSED")),
+    safeReason: null,
+    startedAt: "2026-08-03T00:14:00.000Z",
+    terminalStatus: "PASSED",
+    ...overrides,
+  });
+}
+
+function trustedWrapper(lane: "local-gate" | "media-rc", subjectSha256: string) {
+  return {
+    candidate,
+    created_at: "2026-08-03T00:15:00.000Z",
+    invocation_id: "https://github.com/OnePix-ai/onePix/actions/runs/123/attempts/1",
+    job: lane === "local-gate" ? "m5e-local-gate" : "m5e-media-rc",
+    lane,
+    producer_result: "success",
+    repository: "OnePix-ai/onePix",
+    run_attempt: "1",
+    run_id: "123",
+    schema_version: 1,
+    source_digest: candidate,
+    status: "PASS",
+    subject_path: lane === "local-gate"
+      ? "m5e-local-gate.json"
+      : "m5e-media-subject.json",
+    subject_sha256: subjectSha256,
+    trust_scope: "github-actions-attested-v1",
+    workflow_ref: "OnePix-ai/onePix/.github/workflows/desktop-build.yml@refs/heads/codex/m2-deterministic-core",
+    workflow_sha: candidate,
+  };
+}
+
+async function validTrustedRoot() {
+  const local = await validEvidenceRoot();
+  const trustedRoot = join(local.root, "test-results", "m5e", "trusted");
+  await mkdir(trustedRoot, { recursive: true });
+  const localSubject = await readFile(join(local.localRoot, "audit.json"));
+  const mediaSubject = recordBytes(passedMediaSubject());
+  await writeFile(join(trustedRoot, "m5e-local-gate.json"), localSubject);
+  await writeFile(join(trustedRoot, "m5e-media-subject.json"), mediaSubject);
+  await writeRecord(
+    join(trustedRoot, "local-gate.json"),
+    trustedWrapper("local-gate", sha256(localSubject)),
+  );
+  await writeRecord(
+    join(trustedRoot, "media-rc.json"),
+    trustedWrapper("media-rc", sha256(mediaSubject)),
+  );
+  return { ...local, trustedRoot };
+}
+
+function trustedOptions(
+  root: string,
+  overrides: Record<string, unknown> = {},
+) {
+  return {
+    candidate,
+    now: new Date("2026-08-03T01:00:00.000Z"),
+    producerResults: {
+      contract: "success",
+      localGate: "success",
+      mediaRc: "success",
+      package: "success",
+    },
+    repository: "OnePix-ai/onePix",
+    runAttempt: "1",
+    runId: "123",
+    trustedRoot: root,
+    validateM5ATrustedEvidence: vi.fn(async () => "pass"),
+    verifyAttestation: vi.fn(async () => true),
+    workflowRef: "OnePix-ai/onePix/.github/workflows/desktop-build.yml@refs/heads/codex/m2-deterministic-core",
+    workflowSha: candidate,
+    ...overrides,
+  };
+}
+
+async function replaceMediaSubject(root: string, mediaSubject: unknown) {
+  const trustedRoot = join(root, "test-results", "m5e", "trusted");
+  const bytes = recordBytes(mediaSubject);
+  await writeFile(join(trustedRoot, "m5e-media-subject.json"), bytes);
+  await writeRecord(
+    join(trustedRoot, "media-rc.json"),
+    trustedWrapper("media-rc", sha256(bytes)),
+  );
+}
+
 async function rewritePhaseAndChain(
   localRoot: string,
   index: number,
@@ -331,6 +443,20 @@ describe("M5E local evidence audit", () => {
       evidenceCandidate: candidate,
       trusted: "pass",
     })).toMatchObject({ local_status: "LOCAL_FAILED" });
+    expect(auditM5E({
+      candidate,
+      candidateClean: true,
+      evidence: "pass",
+      evidenceCandidate: candidate,
+      trusted: "expired",
+    }).blockers).toContain("M5E_TRUSTED_EVIDENCE_EXPIRED");
+    expect(auditM5E({
+      candidate,
+      candidateClean: true,
+      evidence: "pass",
+      evidenceCandidate: candidate,
+      trusted: "attestation-invalid",
+    }).blockers).toContain("M5E_TRUSTED_ATTESTATION_INVALID");
   });
 
   it("rejects stale timestamps and ambiguous CLI arguments", () => {
@@ -347,5 +473,168 @@ describe("M5E local evidence audit", () => {
       ["--trusted", "a", "--trusted", "b"],
       ["--unknown"],
     ]) expect(() => parseM5EAuditArgs(args)).toThrow(/arguments/iu);
+  });
+
+  it("validates the complete M5A and M5E trusted evidence set", async () => {
+    const evidence = await validTrustedRoot();
+    const options = trustedOptions(evidence.root);
+
+    await expect(validateM5ETrustedEvidence(options)).resolves.toBe("pass");
+    expect(options.validateM5ATrustedEvidence).toHaveBeenCalledWith(expect.objectContaining({
+      candidate,
+      producerResults: { contract: "success", package: "success" },
+      trustedRoot: evidence.root,
+    }));
+    expect(options.verifyAttestation).toHaveBeenCalledTimes(4);
+  });
+
+  it("audits downloaded trusted evidence through the public runtime path", async () => {
+    const evidence = await validTrustedRoot();
+    const validateM5A = vi.fn(async () => "pass");
+    const verifyAttestation = vi.fn(async () => true);
+    const previousExitCode = process.exitCode;
+    const consoleSpy = vi.spyOn(console, "log").mockImplementation(() => undefined);
+    try {
+      await expect(runM5EAudit({
+        executionContext: Object.freeze({
+          environment: Object.freeze({}),
+          gitEnvironment: Object.freeze({ LANG: "C", LC_ALL: "C" }),
+          gitExecutable: "/captured/git",
+          repositoryRoot: evidence.root,
+        }),
+        git: async (args: readonly string[]) => {
+          if (args[0] === "rev-parse") return candidate;
+          if (args[0] === "status") return "";
+          return "100644 1111111111111111111111111111111111111111 0\tpackage.json\0";
+        },
+        now: new Date("2026-08-03T01:00:00.000Z"),
+        producerResults: {
+          contract: "success",
+          localGate: "success",
+          mediaRc: "success",
+          package: "success",
+        },
+        repository: "OnePix-ai/onePix",
+        requireTrusted: true,
+        runAttempt: "1",
+        runId: "123",
+        trustedRoot: evidence.root,
+        validateM5ATrustedEvidence: validateM5A,
+        verifyAttestation,
+        workflowRef: "OnePix-ai/onePix/.github/workflows/desktop-build.yml@refs/heads/codex/m2-deterministic-core",
+        workflowSha: candidate,
+      })).resolves.toEqual({
+        blockers: [],
+        local_status: "LOCAL_PASS",
+        trusted_evidence_status: "TRUSTED_EVIDENCE_PASS",
+      });
+    } finally {
+      process.exitCode = previousExitCode;
+      consoleSpy.mockRestore();
+    }
+    expect(validateM5A).toHaveBeenCalledOnce();
+    expect(verifyAttestation).toHaveBeenCalledTimes(4);
+  });
+
+  it("rejects unknown trusted files and wrong wrapper provenance", async () => {
+    const extra = await validTrustedRoot();
+    await writeFile(join(extra.trustedRoot, "unexpected.json"), "{}\n");
+    await expect(validateM5ETrustedEvidence(trustedOptions(extra.root)))
+      .resolves.toBe("invalid");
+
+    for (const mutation of [
+      { job: "package" },
+      { run_id: "999" },
+      { workflow_sha: "b".repeat(40) },
+      { workflow_ref: "OnePix-ai/onePix/.github/workflows/other.yml@main" },
+      { trust_scope: "local-controlled-checkout-v1" },
+    ]) {
+      const evidence = await validTrustedRoot();
+      const path = join(evidence.trustedRoot, "media-rc.json");
+      const wrapper = JSON.parse(await readFile(path, "utf8"));
+      await writeRecord(path, { ...wrapper, ...mutation });
+      await expect(validateM5ETrustedEvidence(trustedOptions(evidence.root)))
+        .resolves.toBe("invalid");
+    }
+  });
+
+  it.each([
+    ["SKIPPED", "skipped"],
+    ["BUDGET_BLOCKED", "budget-blocked"],
+    ["FAILED", "invalid"],
+  ] as const)("maps media %s to trusted status %s", async (terminal, expected) => {
+    const evidence = await validTrustedRoot();
+    const media = terminal === "SKIPPED" || terminal === "BUDGET_BLOCKED"
+      ? createM5EMediaSubject({
+          candidate,
+          completedAt: "2026-08-03T00:14:00.001Z",
+          externalConnections: 0,
+          output: null,
+          paidOperations: 0,
+          phases: mediaPhases([
+            "PASSED", "NOT_RUN", "NOT_RUN", "NOT_RUN", "NOT_RUN", "NOT_RUN", "NOT_RUN",
+          ]),
+          safeReason: terminal === "SKIPPED"
+            ? "credential-unavailable"
+            : "budget-not-approved",
+          startedAt: "2026-08-03T00:14:00.000Z",
+          terminalStatus: terminal,
+        })
+      : createM5EMediaSubject({
+          candidate,
+          completedAt: "2026-08-03T00:14:00.002Z",
+          externalConnections: 1,
+          output: null,
+          paidOperations: 0,
+          phases: mediaPhases([
+            "PASSED", "FAILED", "NOT_RUN", "NOT_RUN", "NOT_RUN", "NOT_RUN", "PASSED",
+          ]),
+          safeReason: "phase-failed",
+          startedAt: "2026-08-03T00:14:00.000Z",
+          terminalStatus: terminal,
+        });
+    await replaceMediaSubject(evidence.root, media);
+
+    await expect(validateM5ETrustedEvidence(trustedOptions(evidence.root)))
+      .resolves.toBe(expected);
+  });
+
+  it("distinguishes expired and unattested trusted evidence", async () => {
+    const expired = await validTrustedRoot();
+    await replaceMediaSubject(expired.root, passedMediaSubject({
+      completedAt: "2026-08-01T00:00:02.000Z",
+      startedAt: "2026-08-01T00:00:00.000Z",
+    }));
+    await expect(validateM5ETrustedEvidence(trustedOptions(expired.root)))
+      .resolves.toBe("expired");
+
+    const unattested = await validTrustedRoot();
+    await expect(validateM5ETrustedEvidence(trustedOptions(unattested.root, {
+      verifyAttestation: vi.fn(async () => false),
+    }))).resolves.toBe("attestation-invalid");
+  });
+
+  it("rejects a wrapper created before its subject completed", async () => {
+    const evidence = await validTrustedRoot();
+    const path = join(evidence.trustedRoot, "media-rc.json");
+    const wrapper = JSON.parse(await readFile(path, "utf8"));
+    await writeRecord(path, {
+      ...wrapper,
+      created_at: "2026-08-03T00:14:01.000Z",
+    });
+
+    await expect(validateM5ETrustedEvidence(trustedOptions(evidence.root)))
+      .resolves.toBe("invalid");
+  });
+
+  it.each([
+    ["missing", "missing"],
+    ["invalid", "invalid"],
+    ["attestation-invalid", "attestation-invalid"],
+  ] as const)("propagates M5A trusted status %s", async (m5aStatus, expected) => {
+    const evidence = await validTrustedRoot();
+    await expect(validateM5ETrustedEvidence(trustedOptions(evidence.root, {
+      validateM5ATrustedEvidence: vi.fn(async () => m5aStatus),
+    }))).resolves.toBe(expected);
   });
 });
