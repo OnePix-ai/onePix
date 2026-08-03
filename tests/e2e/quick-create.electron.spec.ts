@@ -266,6 +266,7 @@ test("runs Quick Create through the production desktop pipeline", async ({}, tes
     );
     expect(await page.evaluate(() => Object.keys(window.onePix).sort())).toEqual([
       "health",
+      "history",
       "providers",
       "resource",
       "settings",

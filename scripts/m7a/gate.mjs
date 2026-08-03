@@ -34,11 +34,7 @@ export const M7A_GATE_PHASES = Object.freeze([
   }),
   Object.freeze({ args: Object.freeze(["build"]), command: "pnpm", id: "build" }),
   Object.freeze({
-    args: Object.freeze([
-      "playwright",
-      "test",
-      "tests/e2e/history-data.electron.spec.ts",
-    ]),
+    args: Object.freeze(["test:e2e"]),
     command: "pnpm",
     id: "electron-e2e",
   }),

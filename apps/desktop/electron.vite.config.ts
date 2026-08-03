@@ -136,6 +136,7 @@ export default defineConfig({
           "pngjs",
           "undici",
           "ws",
+          "yazl",
           "zod",
         ],
       },

@@ -981,6 +981,7 @@ describe("desktop package configuration", () => {
       "@onepix/provider-adapters",
     );
     expect(imported.default.main.build.externalizeDeps.exclude).toContain("undici");
+    expect(imported.default.main.build.externalizeDeps.exclude).toContain("yazl");
     expect(imported.default.main.build.externalizeDeps.exclude).not.toContain(
       "@onepix/testing",
     );
@@ -1545,7 +1546,15 @@ describe("desktop package configuration", () => {
       version: "1.0.0",
     }));
     const healthyProbe: RendererProbe = {
-      apiKeys: ["health", "providers", "resource", "settings", "task", "templates"],
+      apiKeys: [
+        "health",
+        "history",
+        "providers",
+        "resource",
+        "settings",
+        "task",
+        "templates",
+      ],
       electron: "undefined",
       health: { ok: true },
       ipcRenderer: "undefined",
