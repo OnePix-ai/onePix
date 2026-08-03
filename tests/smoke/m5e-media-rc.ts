@@ -179,16 +179,28 @@ export async function runM5EMediaRc(
   const runPhase = async <T>(phase: RuntimePhase, operation: () => Promise<T>) => {
     const expectedPrevious = phase === "polling" ? "submission" : phase === "download" ? "polling" : "download";
     const startedAt = timestamp(now);
+    const target = phases[phaseIndex[phase]]!;
+    if (target.status === "FAILED") throw new M5EMediaRcPhaseError(phase);
     if (phases[phaseIndex[expectedPrevious]]!.status !== "PASSED") {
-      mark(phase, "FAILED", startedAt);
+      if (target.status === "NOT_RUN") mark(phase, "FAILED", startedAt);
+      else target.status = "FAILED";
       throw new M5EMediaRcPhaseError(phase);
     }
     try {
       const result = await operation();
-      mark(phase, "PASSED", startedAt);
+      if (target.status === "NOT_RUN") {
+        mark(phase, "PASSED", startedAt);
+      } else {
+        target.elapsed_ms += elapsed(startedAt, timestamp(now));
+      }
       return result;
     } catch {
-      if (phases[phaseIndex[phase]]!.status === "NOT_RUN") mark(phase, "FAILED", startedAt);
+      if (target.status === "NOT_RUN") {
+        mark(phase, "FAILED", startedAt);
+      } else {
+        target.elapsed_ms += elapsed(startedAt, timestamp(now));
+        target.status = "FAILED";
+      }
       throw new M5EMediaRcPhaseError(phase);
     }
   };
@@ -213,8 +225,14 @@ export async function runM5EMediaRc(
       }
     } catch {
       failed = true;
-      if (phases.slice(1, 6).every(({ status }) => status === "NOT_RUN")) {
-        mark("authentication", "FAILED", timestamp(now));
+      if (phases.slice(1, 6).every(({ status }) => status !== "FAILED")) {
+        const unfinished = (["authentication", "submission", "polling", "download", "decode"] as const)
+          .find((phase) => phases[phaseIndex[phase]]!.status === "NOT_RUN");
+        if (unfinished !== undefined) {
+          mark(unfinished, "FAILED", timestamp(now));
+        } else {
+          phases[phaseIndex.decode]!.status = "FAILED";
+        }
       }
     } finally {
       credential.fill(0);

@@ -532,23 +532,27 @@ git commit -m "test: add safe media rc state machine"
 **Files:**
 - Create: `tests/smoke/m5e-dashscope-runtime.ts`
 - Create: `tests/smoke/m5e-media-rc.smoke.spec.ts`
+- Create: `tests/fixtures/media/m5e-rc-output.mp4`
 - Modify: `tests/contract/m5e-media-rc.test.ts`
+- Modify: `tests/smoke/m5e-media-rc.ts`
+- Modify: `packages/media/src/node/process-supervisor.ts`
+- Modify: `packages/media/test/process-supervisor.test.ts`
 
 **Interfaces:**
 - Produces: `executeLiveDashScopeVideo({ apiKey, candidate, outputRoot, signal })` and one opt-in Vitest smoke.
 - Consumes: production Registry, DashScope binding/registration, Provider media boundary, endpoint policy, async binding store, output download policy, Utility result materializer, `FsArtifactStore`, `FfmpegRuntimeResolver`, and task-owned artifact verification.
 
-- [ ] **Step 1: Write a Fixture-backed production-composition test**
+- [x] **Step 1: Write a Fixture-backed production-composition test**
 
 Use the real Adapter and transport against `startProviderFixtureServer` for accepted submit, queued/running polls, safe output retrieval, and verified tiny MP4 decode. Assert exact request sequence, one authorization-configured submit, persisted task binding, downloaded artifact digest, positive dimensions/duration, and final temporary-root removal.
 
-- [ ] **Step 2: Confirm RED**
+- [x] **Step 2: Confirm RED**
 
 ```bash
 pnpm vitest run tests/contract/m5e-media-rc.test.ts -t "production DashScope composition"
 ```
 
-- [ ] **Step 3: Implement the fixed live factory**
+- [x] **Step 3: Implement the fixed live factory**
 
 The live factory hard-codes:
 
@@ -567,15 +571,15 @@ const RC = Object.freeze({
 
 Create a schema-v3 snapshot and resolve Video through `ImmutableProviderRegistrySnapshot`; do not instantiate a test-only Adapter path.
 
-- [ ] **Step 4: Use the complete production output path**
+- [x] **Step 4: Use the complete production output path**
 
 Wrap control/media request methods and `NodeDownloadHttpPort` only to count logical external requests. Use `createVerifiedDirectMediaOutputRetriever()` and `createUtilityDirectMediaResultMaterializer()` with the verified FFmpeg runtime. Read the published artifact back only to compute byte count/digest, zero owned bytes, then remove all task/workspace roots in `finally`.
 
-- [ ] **Step 5: Add the opt-in smoke entry**
+- [x] **Step 5: Add the opt-in smoke entry**
 
 The test is skipped unless `ONEPIX_M5E_MEDIA_RC=1`. It reads `ONEPIX_M5E_BUDGET_APPROVED`, `ONEPIX_M5E_CANDIDATE`, `ONEPIX_M5E_MEDIA_SUBJECT`, and `ONEPIX_RC_DASHSCOPE_API_KEY`; only the secret value is variable Provider authority. It atomically writes the parsed safe subject and expects `PASSED` only for an approved live run.
 
-- [ ] **Step 6: Run offline tests and typecheck**
+- [x] **Step 6: Run offline tests and typecheck**
 
 ```bash
 pnpm vitest run tests/contract/m5e-media-rc.test.ts tests/smoke/m5e-media-rc.smoke.spec.ts
@@ -584,10 +588,10 @@ pnpm typecheck
 
 Expected: offline contracts PASS and the genuine case is skipped without credentials.
 
-- [ ] **Step 7: Commit**
+- [x] **Step 7: Commit**
 
 ```bash
-git add tests/smoke/m5e-dashscope-runtime.ts tests/smoke/m5e-media-rc.smoke.spec.ts tests/contract/m5e-media-rc.test.ts docs/superpowers/plans/2026-08-03-m5e-evidence-release-candidate-gate.md
+git add packages/media/src/node/process-supervisor.ts packages/media/test/process-supervisor.test.ts tests/fixtures/media/m5e-rc-output.mp4 tests/smoke/m5e-dashscope-runtime.ts tests/smoke/m5e-media-rc.ts tests/smoke/m5e-media-rc.smoke.spec.ts tests/contract/m5e-media-rc.test.ts docs/superpowers/plans/2026-08-03-m5e-evidence-release-candidate-gate.md
 git commit -m "test: compose dashscope media rc smoke"
 ```
 

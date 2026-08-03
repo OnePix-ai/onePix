@@ -1973,7 +1973,12 @@ function validateRequest(request: OwnedMediaProcessRequest): void {
   }
   if (request.binaryInput !== null) {
     const pipeInputs = request.argv.filter((argument) => argument === "pipe:0");
-    const candidateOutputIsClosed = request.candidatePaths.length === 0 || (
+    const observedCandidateIsClosed =
+      request.executable === "ffprobe" &&
+      request.candidatePaths.length === 1 &&
+      !request.argv.includes(request.candidatePaths[0]!);
+    const candidateOutputIsClosed = request.candidatePaths.length === 0 ||
+      observedCandidateIsClosed || (
       request.executable === "ffmpeg" &&
       request.candidatePaths.length === 1 &&
       request.argv.at(-1) === request.candidatePaths[0] &&

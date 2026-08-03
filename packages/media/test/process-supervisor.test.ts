@@ -232,6 +232,29 @@ describe("MediaProcessSupervisor", () => {
     })).resolves.toMatchObject({ ok: true });
   });
 
+  it("allows ffprobe pipe input with one path-independent observed candidate", async () => {
+    const workspaceRoot = await makeWorkspace();
+    const cwd = join(workspaceRoot, "work");
+    const candidateRoot = join(workspaceRoot, "candidate-observation");
+    const candidatePath = join(candidateRoot, "input.mp4");
+    await Promise.all([mkdir(cwd), mkdir(candidateRoot, { mode: 0o700 })]);
+    await writeFile(candidatePath, new Uint8Array([9, 8, 7]), { mode: 0o600 });
+    const supervisor = new MediaProcessSupervisor({
+      runtime: runtimeUsingNode(),
+      workspaceRoot,
+    });
+
+    await expect(supervisor.run({
+      ...validRequest(cwd),
+      argv: [fixturePath, "stdin", "pipe:0"],
+      binaryInput: { bytes: new Uint8Array([1, 2, 3]), maxBytes: 3 },
+      candidatePaths: [candidatePath],
+      candidateRoot,
+      executable: "ffprobe",
+    })).resolves.toMatchObject({ ok: true });
+    await expect(readFile(candidatePath)).resolves.toEqual(Buffer.from([9, 8, 7]));
+  });
+
   it("rejects unbounded or path-consuming binary input combinations before spawn", async () => {
     const workspaceRoot = await makeWorkspace();
     const cwd = join(workspaceRoot, "work");

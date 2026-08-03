@@ -1,4 +1,14 @@
+import { createHash } from "node:crypto";
+import { mkdtemp, readFile, readdir, rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+
 import { describe, expect, it, vi } from "vitest";
+
+import {
+  createFixtureEndpointPolicy,
+  startProviderFixtureServer,
+} from "@onepix/testing";
 
 import {
   M5EMediaRcPhaseError,
@@ -6,6 +16,9 @@ import {
   type M5EMediaRcDependencies,
   type M5EMediaRcExecutionContext,
 } from "../smoke/m5e-media-rc";
+import {
+  executeDashScopeVideoForFixture,
+} from "../smoke/m5e-dashscope-runtime";
 
 const candidate = "a".repeat(40);
 const output = Object.freeze({
@@ -216,6 +229,26 @@ describe("M5E safe media RC state machine", () => {
       .toBe("FAILED");
   });
 
+  it("maps a post-decode verification error to safe decode failure evidence", async () => {
+    const successful = successDependencies();
+    const execute = successful.executeDashScope;
+    successful.executeDashScope = vi.fn(async (context) => {
+      await execute(context);
+      throw new Error("post-decode private verification detail");
+    });
+
+    const subject = await runM5EMediaRc({
+      apiKey: "secret-value",
+      budgetApproved: true,
+      candidate,
+    }, successful);
+
+    expect(subject).toMatchObject({ output: null, terminal_status: "FAILED" });
+    expect(subject.phases.find(({ name }) => name === "decode")?.status)
+      .toBe("FAILED");
+    expect(JSON.stringify(subject)).not.toContain("private verification");
+  });
+
   it("never writes the secret, constant prompt, URL, headers, ids, paths, or failures", async () => {
     const subject = await runM5EMediaRc({
       apiKey: "secret-value",
@@ -234,4 +267,144 @@ describe("M5E safe media RC state machine", () => {
       "provider body",
     ]) expect(serialized).not.toContain(forbidden);
   });
+
+  it("runs the production DashScope composition against bounded fixtures", async () => {
+    const root = await mkdtemp(join(tmpdir(), "onepix-m5e-dashscope-"));
+    const video = new Uint8Array(await readFile(new URL(
+      "../fixtures/media/m5e-rc-output.mp4",
+      import.meta.url,
+    )));
+    const videoDigest = createHash("sha256").update(video).digest("hex");
+    const fixture = await startProviderFixtureServer({
+      routes: [
+        {
+          method: "POST",
+          path: "/api/v1/services/aigc/video-generation/video-synthesis",
+          request_body_kind: "media",
+          responses: [{
+            json: {
+              output: { task_id: "fixture-video-1", task_status: "PENDING" },
+              request_id: "fixture-request-1",
+            },
+            status: 200,
+          }],
+        },
+        {
+          method: "GET",
+          path: "/api/v1/tasks/fixture-video-1",
+          responses: [
+            {
+              json: {
+                output: { task_id: "fixture-video-1", task_status: "PENDING" },
+                request_id: "fixture-request-2",
+              },
+              status: 200,
+            },
+            {
+              json: {
+                output: { task_id: "fixture-video-1", task_status: "RUNNING" },
+                request_id: "fixture-request-3",
+              },
+              status: 200,
+            },
+            {
+              json: {
+                output: {
+                  end_time: "2026-08-03 09:00:01.000",
+                  orig_prompt: "fixture prompt",
+                  submit_time: "2026-08-03 09:00:00.000",
+                  task_id: "fixture-video-1",
+                  task_status: "SUCCEEDED",
+                  video_url: "https://dashscope-result.oss-cn-hangzhou.aliyuncs.com/m5e/video.mp4?signature=fixture",
+                },
+                request_id: "fixture-request-4",
+                usage: {
+                  duration: 5,
+                  input_video_duration: 0,
+                  output_video_duration: 5,
+                  ratio: "16:9",
+                  SR: 720,
+                  video_count: 1,
+                },
+              },
+              status: 200,
+            },
+          ],
+        },
+        {
+          method: "GET",
+          path: "/m5e/video.mp4",
+          responses: [{
+            headers: { "content-type": "video/mp4" },
+            raw: video,
+            status: 200,
+          }],
+        },
+      ],
+    });
+    let inspectedEvidence: {
+      readonly artifactBytes: number;
+      readonly artifactDigest: string;
+      readonly bindingDocument: unknown;
+    } | undefined;
+
+    try {
+      const subject = await executeDashScopeVideoForFixture({
+        apiKey: "fixture-secret-value",
+        budgetApproved: true,
+        candidate,
+        outputRoot: root,
+        signal: new AbortController().signal,
+      }, {
+        endpointOrigin: fixture.origin,
+        endpointPolicy: createFixtureEndpointPolicy(fixture.origin),
+        forwardDownloadOrigin: fixture.origin,
+        async inspectBeforeCleanup(evidence) {
+          inspectedEvidence = evidence;
+        },
+      });
+
+      expect(inspectedEvidence).toEqual({
+        artifactBytes: video.byteLength,
+        artifactDigest: videoDigest,
+        bindingDocument: { bindings: [], schema_version: 1 },
+      });
+      expect(subject.phases.map(({ name, status }) => ({ name, status }))).toEqual([
+        { name: "preflight", status: "PASSED" },
+        { name: "authentication", status: "PASSED" },
+        { name: "submission", status: "PASSED" },
+        { name: "polling", status: "PASSED" },
+        { name: "download", status: "PASSED" },
+        { name: "decode", status: "PASSED" },
+        { name: "cleanup", status: "PASSED" },
+      ]);
+      expect(subject).toMatchObject({
+        external_connections: 5,
+        output: {
+          bytes: video.byteLength,
+          duration_ms: 1_000,
+          height: 720,
+          sha256: videoDigest,
+          width: 1_280,
+        },
+        paid_operations: 1,
+        terminal_status: "PASSED",
+      });
+      expect(fixture.requests().map(({ method, path }) => `${method} ${path}`)).toEqual([
+        "POST /api/v1/services/aigc/video-generation/video-synthesis",
+        "GET /api/v1/tasks/fixture-video-1",
+        "GET /api/v1/tasks/fixture-video-1",
+        "GET /api/v1/tasks/fixture-video-1",
+        "GET /m5e/video.mp4",
+      ]);
+      const submissions = fixture.requests().filter(({ method }) => method === "POST");
+      expect(submissions).toHaveLength(1);
+      expect(submissions[0]?.authorization_configured).toBe(true);
+      expect(await readdir(root)).toEqual([]);
+    } finally {
+      video.fill(0);
+      await fixture.close();
+      await rm(root, { force: true, recursive: true });
+    }
+  }, 30_000);
 });
