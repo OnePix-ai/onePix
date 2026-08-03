@@ -34,6 +34,7 @@ import {
 import {
   assetBasedOutputSchema,
   digitalHumanOutputSchema,
+  imageToVideoOutputSchema,
   standardOutputSchema,
 } from "@onepix/pipelines";
 import type {
@@ -1893,6 +1894,15 @@ function playableFinalPublication(
   readonly size: number;
   readonly taskId: string;
 } {
+  const imageToVideo = imageToVideoOutputSchema.safeParse(value);
+  if (imageToVideo.success) {
+    return {
+      artifact: imageToVideo.data.final_video.artifact,
+      path: imageToVideo.data.final_video.path,
+      size: imageToVideo.data.final_video.size,
+      taskId: imageToVideo.data.task_id,
+    };
+  }
   const digitalHuman = digitalHumanOutputSchema.safeParse(value);
   if (digitalHuman.success) {
     return {

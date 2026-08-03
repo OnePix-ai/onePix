@@ -11,12 +11,14 @@ import {
 } from "@onepix/application";
 import {
   utilityEventSchema,
+  type ProviderUtilityControl,
   type UtilityEvent,
 } from "@onepix/contracts";
 import type { PipelineRequestV1 } from "@onepix/domain";
 import {
   createAssetBasedDefinition,
   createDigitalHumanDefinition,
+  createImageToVideoDefinition,
   PipelineRunner,
 } from "@onepix/pipelines";
 import {
@@ -108,6 +110,13 @@ import { createUtilityFixtureDigitalHumanServices } from
 import { UtilityDigitalHumanImageNormalizer } from
   "./digital-human/image-normalizer.js";
 import { StandardArtifactManifestRegistry } from "./standard/media-service.js";
+import { createUtilityImageToVideoTaskServiceFactory } from
+  "./image-to-video/services.js";
+import {
+  createUtilityFixtureImageToVideoServices,
+  fixtureImageToVideoCapability,
+  type FixtureImageToVideoCapabilityAudit,
+} from "./image-to-video/fixture-services.js";
 
 interface ElectronParentPort {
   off(event: "message", listener: (event: ParentPortMessage) => void): void;
@@ -435,6 +444,18 @@ const fixtureCapabilityAudit = fixtureCapabilities
       "utf8",
     )
   : undefined;
+const fixtureImageToVideoCapabilityAudit = fixtureCapabilities
+  ? (entry: FixtureImageToVideoCapabilityAudit) => appendFileSync(
+      fixtureCapabilityAuditPath,
+      `${JSON.stringify(entry)}\n`,
+      "utf8",
+    )
+  : undefined;
+const fixtureVideoBytes = fixtureCapabilities
+  ? new Uint8Array(readFileSync(
+      join(repositoryRoot, "tests", "fixtures", "media", "input.mp4"),
+    ))
+  : undefined;
 const standard = createUtilityStandardServices({
   artifactManifest,
   artifactStore,
@@ -442,11 +463,7 @@ const standard = createUtilityStandardServices({
   clock,
   fixtureCapabilities,
   fixtureCapabilityAudit,
-  fixtureVideoBytes: fixtureCapabilities
-    ? new Uint8Array(readFileSync(
-        join(repositoryRoot, "tests", "fixtures", "media", "input.mp4"),
-      ))
-    : undefined,
+  fixtureVideoBytes,
   ids: standardIds,
   renderBridge,
   renderResources: renderResourceResolver,
@@ -494,6 +511,14 @@ const digitalHumanTaskServices = createUtilityDigitalHumanTaskServiceFactory({
   media: standard.media,
   standardTaskServices: standard.taskServices,
 });
+const imageToVideoTaskServices = createUtilityImageToVideoTaskServiceFactory({
+  artifactManifest,
+  artifactStore,
+  generationMedia: generationMediaStore,
+  media: standard.media,
+  standardTaskServices: standard.taskServices,
+  workflows: workflowCatalog,
+});
 const fixtureAssetBasedTask = fixtureCapabilities
   ? Object.freeze({
       definition: createAssetBasedDefinition(),
@@ -524,6 +549,22 @@ const fixtureDigitalHumanTask = fixtureCapabilities
       }),
     })
   : undefined;
+const fixtureImageToVideoTask = fixtureVideoBytes === undefined
+  ? undefined
+  : Object.freeze({
+      definition: createImageToVideoDefinition(),
+      services: createUtilityFixtureImageToVideoServices({
+        artifactManifest,
+        artifactStore,
+        ...(fixtureImageToVideoCapabilityAudit === undefined
+          ? {}
+          : { fixtureCapabilityAudit: fixtureImageToVideoCapabilityAudit }),
+        fixtureVideoBytes,
+        generationMedia: generationMediaStore,
+        media: standard.media,
+        standard: standard.services,
+      }),
+    });
 const registry = standard.registry;
 const execution = new UtilityPipelineExecutionAdapter({
   clock,
@@ -556,13 +597,16 @@ const execution = new UtilityPipelineExecutionAdapter({
       ),
     };
   },
-  localTasks: fixtureAssetBasedTask === undefined || fixtureDigitalHumanTask === undefined
+  localTasks: fixtureAssetBasedTask === undefined ||
+      fixtureDigitalHumanTask === undefined ||
+      fixtureImageToVideoTask === undefined
     ? undefined
     : {
         create(id, version) {
           if (version !== "1.0.0") return undefined;
           if (id === "asset-based") return fixtureAssetBasedTask;
           if (id === "digital-human") return fixtureDigitalHumanTask;
+          if (id === "image-to-video") return fixtureImageToVideoTask;
           return undefined;
         },
       },
@@ -571,6 +615,7 @@ const execution = new UtilityPipelineExecutionAdapter({
     : {
         assetBasedTaskServices,
         digitalHumanTaskServices,
+        imageToVideoTaskServices,
         bindings: {
           completeTask: (taskId) => workflowBindings.completeTask(taskId),
           async hasRecoverableTask(taskId, snapshot) {
@@ -620,6 +665,9 @@ const mediaRecovery = new MediaRecoveryService({
   taskStore,
   utilityRoot: mediaRoot,
 });
+const runtimeProviderHost = fixtureCapabilities
+  ? fixtureProviderControl(providerHost)
+  : providerHost;
 
 createUtilityRuntime(utilityPort, clock, {
   coordinator,
@@ -627,9 +675,29 @@ createUtilityRuntime(utilityPort, clock, {
   mediaRecovery,
   onShutdown: () => process.exit(0),
   previewService,
-  providerHost,
+  providerHost: runtimeProviderHost,
   renderBridge,
 });
+
+function fixtureProviderControl(
+  host: ProviderUtilityControl & { dispose?(): void },
+): ProviderUtilityControl & { dispose?(): void } {
+  const control: ProviderUtilityControl & { dispose?(): void } = {
+    activatePrepared: (preparedId) => host.activatePrepared(preparedId),
+    applyStartupSnapshot: (snapshot) => host.applyStartupSnapshot(snapshot),
+    discardPrepared: (preparedId) => host.discardPrepared(preparedId),
+    dispose: () => host.dispose?.(),
+    listConnectionCapabilities: () => host.listConnectionCapabilities(),
+    listImageToVideoCapabilities: async () =>
+      Object.freeze([fixtureImageToVideoCapability]),
+    listWorkflowCatalog: () => host.listWorkflowCatalog(),
+    prepareSnapshot: (snapshot) => host.prepareSnapshot(snapshot),
+    prepareWorkflowRefresh: (profileId, snapshot, signal) =>
+      host.prepareWorkflowRefresh(profileId, snapshot, signal),
+    testConnection: (profileId, signal) => host.testConnection(profileId, signal),
+  };
+  return Object.freeze(control);
+}
 
 function isTrustedAbsoluteRoot(value: string | undefined): value is string {
   return (

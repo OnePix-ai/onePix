@@ -678,6 +678,25 @@ const DIGITAL_HUMAN_OUTPUT = {
   task_id: "task_1",
   warnings: [],
 };
+const IMAGE_TO_VIDEO_FINAL_VIDEO = {
+  ...DIGITAL_HUMAN_OUTPUT.final_video,
+  artifact: {
+    ...FINAL_VIDEO,
+    id: `art_${"0".repeat(24)}vi`,
+  },
+};
+const IMAGE_TO_VIDEO_OUTPUT = {
+  final_video: IMAGE_TO_VIDEO_FINAL_VIDEO,
+  first_image: PREPARED_ASSET_RESOURCE,
+  ignored_image_count: 1,
+  pipeline: { id: "image-to-video" as const, version: "1.0.0" as const },
+  prompt: "A slow camera orbit.",
+  schema_version: 1 as const,
+  selected_image_count: 2,
+  selection: { model_id: "fixture-i2v", provider_id: "fixture" },
+  task_id: "task_1",
+  warnings: [],
+};
 const PLAYBACK_REF = playbackRefSchema.parse({
   digest: FINAL_VIDEO.digest,
   expires_at: "2026-07-12T00:30:00.000Z",
@@ -2848,6 +2867,46 @@ describe("registerIpcHandlers", () => {
       ...DIGITAL_HUMAN_OUTPUT,
       final_video: {
         ...DIGITAL_HUMAN_OUTPUT.final_video,
+        path: "video/other.mp4",
+      },
+    }));
+    await settleIpc();
+    expect(harness.effects.playbackAccess).toHaveLength(1);
+  });
+
+  it("authorizes only the exact Image-to-Video final publication", async () => {
+    const harness = createHarness({ ready: true });
+    registerIpcHandlers(harness.dependencies);
+    await handlerFor(harness, ipcChannels.taskSubscribe)(harness.event, {
+      task_id: "task_1",
+    });
+
+    harness.utility.emit(standardCompleted(IMAGE_TO_VIDEO_OUTPUT));
+    await settleIpc();
+
+    expect(harness.effects.playbackAccess).toEqual([[
+      IMAGE_TO_VIDEO_FINAL_VIDEO.artifact,
+      "video/final.mp4",
+      24,
+      "task_1",
+    ]]);
+    expect(harness.sender.sent.at(-1)).toMatchObject({
+      value: {
+        event: {
+          event_type: "completed",
+          output: IMAGE_TO_VIDEO_OUTPUT,
+          playback: expect.objectContaining({
+            digest: IMAGE_TO_VIDEO_FINAL_VIDEO.artifact.digest,
+            task_id: "task_1",
+          }),
+        },
+      },
+    });
+
+    harness.utility.emit(standardCompleted({
+      ...IMAGE_TO_VIDEO_OUTPUT,
+      final_video: {
+        ...IMAGE_TO_VIDEO_OUTPUT.final_video,
         path: "video/other.mp4",
       },
     }));

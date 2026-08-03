@@ -43,6 +43,9 @@ import type {
 import type {
   UtilityDigitalHumanTaskServiceFactory,
 } from "./digital-human/services.js";
+import type {
+  UtilityImageToVideoTaskServiceFactory,
+} from "./image-to-video/services.js";
 import type { CredentialBridgeMessagePort } from "../shared/provider-credential-bridge.js";
 
 export interface UtilityClock {
@@ -152,6 +155,7 @@ export interface UtilityProviderTaskExecutionDependencies {
   };
   readonly assetBasedTaskServices?: UtilityAssetBasedTaskServiceFactory | undefined;
   readonly digitalHumanTaskServices?: UtilityDigitalHumanTaskServiceFactory | undefined;
+  readonly imageToVideoTaskServices?: UtilityImageToVideoTaskServiceFactory | undefined;
   readonly standardTaskServices: UtilityStandardTaskServiceFactory;
 }
 
@@ -452,6 +456,7 @@ function providerTaskFactory(
   | UtilityStandardTaskServiceFactory
   | UtilityAssetBasedTaskServiceFactory
   | UtilityDigitalHumanTaskServiceFactory
+  | UtilityImageToVideoTaskServiceFactory
   | undefined {
   if (isStandardPipeline(id, version)) return providerTasks.standardTaskServices;
   if (id === "asset-based" && version === "1.0.0") {
@@ -459,6 +464,9 @@ function providerTaskFactory(
   }
   if (id === "digital-human" && version === "1.0.0") {
     return providerTasks.digitalHumanTaskServices;
+  }
+  if (id === "image-to-video" && version === "1.0.0") {
+    return providerTasks.imageToVideoTaskServices;
   }
   return undefined;
 }

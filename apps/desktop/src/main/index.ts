@@ -6,6 +6,7 @@ import { join, normalize } from "node:path";
 import {
   assetBasedInputSchema,
   digitalHumanInputSchema,
+  imageToVideoInputSchema,
   standardInputSchema,
 } from "@onepix/application";
 import { createProviderConfigSnapshot } from "@onepix/provider-adapters";
@@ -574,6 +575,20 @@ async function bootstrap(): Promise<void> {
       ? {
           request(command) {
             if (command.type === "task.start") {
+              if (command.input.pipeline_id === "image-to-video") {
+                const input = imageToVideoInputSchema.parse(command.input.input);
+                e2eNavigationState.taskStarts.push({
+                  mode: "image-to-video",
+                  pipelineId: command.input.pipeline_id,
+                  pipelineVersion: command.input.pipeline_version,
+                  providerSnapshotId: providerSettings.current().snapshot_id,
+                  speechMode: "none",
+                  taskId: command.task_id,
+                  visualProvider: input.selection.provider_id,
+                });
+                supervisor.request(command);
+                return;
+              }
               const input = command.input.pipeline_id === "asset-based"
                 ? assetBasedInputSchema.parse(command.input.input)
                 : command.input.pipeline_id === "digital-human"
