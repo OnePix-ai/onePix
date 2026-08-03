@@ -785,21 +785,21 @@ git commit -m "docs: document m5e release evidence"
 - Produces: dispatch input `approve_paid_media_smoke` and jobs `m5e-local`, `m5e-media-rc`, and `m5e-audit`.
 - Reuses: existing `package` matrix, `m5a-contract`, M5A trusted artifacts, pinned Actions SHAs, and `desktop-build.yml` attestation identity.
 
-- [ ] **Step 1: Write failing workflow-structure tests**
+- [x] **Step 1: Write failing workflow-structure tests**
 
 Assert no M5E job runs on pull request or ordinary push. For valid workflow dispatch, require candidate equality, exact needs, macOS x64 local/media runner, minimum permissions, no secret on local/audit jobs, secret only on media job, pinned actions, one-day artifacts, and final `if: always()` audit.
 
-- [ ] **Step 2: Confirm RED**
+- [x] **Step 2: Confirm RED**
 
 ```bash
 pnpm vitest run tests/contract/package-config.test.ts tests/contract/m5e-production-boundaries.test.ts
 ```
 
-- [ ] **Step 3: Add the local trusted lane**
+- [x] **Step 3: Add the local trusted lane**
 
 `m5e-local` checks out the exact candidate and Python reference, installs frozen dependencies, provisions/verifies `darwin-x64` FFmpeg, runs `pnpm m5e:gate`, writes `local-gate.json`, attests wrapper and local `audit.json`, and uploads only the exact M5E local evidence.
 
-- [ ] **Step 4: Add the single media lane**
+- [x] **Step 4: Add the single media lane**
 
 The job needs successful `package`, `m5a-contract`, and `m5e-local`. Pass:
 
@@ -814,7 +814,7 @@ env:
 
 Run the exact smoke once, write/scan the wrapper, attest subject and wrapper, remove temp media before upload, and upload only two JSON files. A false budget writes `BUDGET_BLOCKED` with zero Provider calls.
 
-- [ ] **Step 5: Add the final read-only audit**
+- [x] **Step 5: Add the final read-only audit**
 
 Download M5A contract/package and M5E local/media artifacts into one isolated root. Pass job results and GitHub run metadata, then run:
 
@@ -824,7 +824,7 @@ pnpm m5e:audit -- --evidence trusted-evidence --trusted trusted-evidence --requi
 
 The media lane is outside the package matrix, so one dispatch creates at most one paid video.
 
-- [ ] **Step 6: Verify locally without dispatch**
+- [x] **Step 6: Verify locally without dispatch**
 
 ```bash
 pnpm vitest run tests/contract/package-config.test.ts tests/contract/m5e-production-boundaries.test.ts
@@ -832,7 +832,7 @@ pnpm typecheck
 git diff --check
 ```
 
-- [ ] **Step 7: Commit workflow wiring**
+- [x] **Step 7: Commit workflow wiring**
 
 ```bash
 git add .github/workflows/desktop-build.yml tests/contract/package-config.test.ts tests/contract/m5e-production-boundaries.test.ts docs/superpowers/plans/2026-08-03-m5e-evidence-release-candidate-gate.md

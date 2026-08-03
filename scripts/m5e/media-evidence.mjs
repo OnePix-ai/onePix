@@ -291,7 +291,7 @@ export function createM5EMediaSubject(input) {
 export function parseM5ETrustedWrapper(value) {
   const workflowPrefix = `${M5E_MEDIA_IDENTITY.repository}/.github/workflows/desktop-build.yml@`;
   const expectedJob = value?.lane === "local-gate"
-    ? "m5e-local-gate"
+    ? "m5e-local"
     : value?.lane === "media-rc" ? "m5e-media-rc" : undefined;
   const expectedSubject = value?.lane === "local-gate"
     ? "m5e-local-gate.json"

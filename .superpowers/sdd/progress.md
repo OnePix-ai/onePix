@@ -4,7 +4,7 @@ Updated: 2026-08-03
 
 ## M5E Release Evidence
 
-- Tasks 1-11: implemented; focused contracts, aggregate coverage, and twenty-repeat wrappers pass locally.
+- Tasks 1-12: implemented; focused contracts, aggregate coverage, twenty-repeat wrappers, and final-dispatch workflow contracts pass locally.
 - Final local candidate: not sealed yet; `pnpm m5e:gate` remains Task 13.
 - Trusted CI: `TRUSTED_EVIDENCE_BLOCKED`; the single final GitHub dispatch remains deferred until all local work is complete.
 

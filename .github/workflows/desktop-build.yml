@@ -3,6 +3,11 @@ name: Desktop package evidence
 on:
   workflow_dispatch:
     inputs:
+      approve_paid_media_smoke:
+        description: Approve one paid DashScope video release-candidate smoke
+        default: false
+        required: true
+        type: boolean
       candidate_sha:
         description: Exact main-branch commit SHA approved for public distribution
         required: true
@@ -344,6 +349,222 @@ jobs:
           ONEPIX_M5A_CONTRACT_RESULT: ${{ needs.m5a-contract.result }}
           ONEPIX_M5A_PACKAGE_RESULT: ${{ needs.package.result }}
         run: pnpm m5a:audit -- --trusted trusted-evidence --require-trusted
+
+  m5e-local:
+    name: M5E local release-candidate gate
+    if: >-
+      github.event_name == 'workflow_dispatch' &&
+      inputs.candidate_sha == github.sha
+    runs-on: macos-15-intel
+    timeout-minutes: 360
+    permissions:
+      contents: read
+      id-token: write
+      attestations: write
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262  # v4
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - name: Checkout Python reference
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262  # v4
+        with:
+          repository: ATH-MaaS/Pixelle-Video
+          ref: 848b054e4fae40dabc62ec58e960b573e83793ac
+          path: reference/Pixelle-Video
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020  # v4
+        with:
+          node-version: "24"
+      - name: Install uv for referee gates
+        uses: astral-sh/setup-uv@c771a70e6277c0a99b617c7a806ffedaca235ff9  # v6
+      - name: Enable pnpm
+        run: corepack enable
+      - name: Install dependencies
+        run: pnpm install --frozen-lockfile
+      - name: Install Electron binary
+        run: pnpm electron:install
+      - name: Provision target FFmpeg
+        run: pnpm ffmpeg:provision -- --target darwin-x64
+      - name: Verify target media runtime
+        run: pnpm ffmpeg:verify -- --target darwin-x64
+      - name: Link sibling Python reference
+        run: ln -s "$PIXELLE_REFERENCE_ROOT" ../Pixelle-Video
+      - name: M5E local gate
+        run: pnpm m5e:gate
+      - name: Write M5E local gate record
+        env:
+          ONEPIX_M5E_CANDIDATE: ${{ github.sha }}
+          ONEPIX_M5E_PRODUCER_RESULT: ${{ job.status }}
+        run: >-
+          node scripts/write-m5e-trusted-record.mjs
+          --lane local-gate
+          --subject test-results/m5e/${{ github.sha }}/local/audit.json
+          --output test-results/m5e/trusted/local-gate.json
+      - name: Create retained M5E local subject
+        run: cp test-results/m5e/${{ github.sha }}/local/audit.json test-results/m5e/trusted/m5e-local-gate.json
+      - name: Attest M5E local wrapper
+        uses: actions/attest@36051bcae73b7c2a8a6945a48cbf80953c6baa35  # v4
+        with:
+          subject-path: test-results/m5e/trusted/local-gate.json
+      - name: Attest M5E local subject
+        uses: actions/attest@36051bcae73b7c2a8a6945a48cbf80953c6baa35  # v4
+        with:
+          subject-path: test-results/m5e/${{ github.sha }}/local/audit.json
+      - name: Upload M5E local evidence
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02  # v4
+        with:
+          name: onepix-m5e-local-${{ github.run_id }}-${{ github.run_attempt }}
+          path: |
+            test-results/m5e/${{ github.sha }}/local/**
+            test-results/m5e/trusted/local-gate.json
+            test-results/m5e/trusted/m5e-local-gate.json
+          if-no-files-found: error
+          retention-days: 1
+
+  m5e-media-rc:
+    name: M5E DashScope media release candidate
+    if: >-
+      github.event_name == 'workflow_dispatch' &&
+      inputs.candidate_sha == github.sha
+    needs:
+      - package
+      - m5a-contract
+      - m5e-local
+    runs-on: macos-15-intel
+    timeout-minutes: 30
+    permissions:
+      contents: read
+      id-token: write
+      attestations: write
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262  # v4
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020  # v4
+        with:
+          node-version: "24"
+      - name: Enable pnpm
+        run: corepack enable
+      - name: Install dependencies
+        run: pnpm install --frozen-lockfile
+      - name: Provision target FFmpeg
+        run: pnpm ffmpeg:provision -- --target darwin-x64
+      - name: Verify target media runtime
+        run: pnpm ffmpeg:verify -- --target darwin-x64
+      - name: M5E media release-candidate smoke
+        env:
+          ONEPIX_M5E_BUDGET_APPROVED: ${{ inputs.approve_paid_media_smoke && '1' || '0' }}
+          ONEPIX_M5E_CANDIDATE: ${{ github.sha }}
+          ONEPIX_M5E_MEDIA_RC: "1"
+          ONEPIX_M5E_MEDIA_SUBJECT: test-results/m5e/trusted/media-subject.json
+          ONEPIX_RC_DASHSCOPE_API_KEY: ${{ secrets.DASHSCOPE_API_KEY }}
+        run: pnpm vitest run tests/smoke/m5e-media-rc.smoke.spec.ts
+      - name: Write M5E media record
+        env:
+          ONEPIX_M5E_CANDIDATE: ${{ github.sha }}
+          ONEPIX_M5E_PRODUCER_RESULT: ${{ job.status }}
+          ONEPIX_RC_DASHSCOPE_API_KEY: ${{ secrets.DASHSCOPE_API_KEY }}
+        run: >-
+          node scripts/write-m5e-trusted-record.mjs
+          --lane media-rc
+          --subject test-results/m5e/trusted/media-subject.json
+          --output test-results/m5e/trusted/media-rc.json
+      - name: Attest M5E media wrapper
+        uses: actions/attest@36051bcae73b7c2a8a6945a48cbf80953c6baa35  # v4
+        with:
+          subject-path: test-results/m5e/trusted/media-rc.json
+      - name: Attest M5E media subject
+        uses: actions/attest@36051bcae73b7c2a8a6945a48cbf80953c6baa35  # v4
+        with:
+          subject-path: test-results/m5e/trusted/media-subject.json
+      - name: Retain only safe M5E media evidence
+        run: mv test-results/m5e/trusted/media-subject.json test-results/m5e/trusted/m5e-media-subject.json
+      - name: Upload M5E media evidence
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02  # v4
+        with:
+          name: onepix-m5e-media-rc-${{ github.run_id }}-${{ github.run_attempt }}
+          path: |
+            test-results/m5e/trusted/media-rc.json
+            test-results/m5e/trusted/m5e-media-subject.json
+          if-no-files-found: error
+          retention-days: 1
+
+  m5e-audit:
+    name: M5E trusted release audit
+    if: >-
+      always() && github.event_name == 'workflow_dispatch' &&
+      inputs.candidate_sha == github.sha
+    needs:
+      - package
+      - m5a-contract
+      - m5e-local
+      - m5e-media-rc
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    permissions:
+      actions: read
+      attestations: read
+      contents: read
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262  # v4
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020  # v4
+        with:
+          node-version: "24"
+      - name: Enable pnpm
+        run: corepack enable
+      - name: Install dependencies
+        run: pnpm install --frozen-lockfile
+      - name: Download M5A contract evidence
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093  # v4
+        continue-on-error: true
+        with:
+          name: onepix-m5a-contract-${{ github.run_id }}-${{ github.run_attempt }}
+          path: trusted-evidence
+      - name: Download M5A darwin-x64 package evidence
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093  # v4
+        continue-on-error: true
+        with:
+          name: onepix-m5a-package-darwin-x64-${{ github.run_id }}-${{ github.run_attempt }}
+          path: trusted-evidence
+      - name: Download M5A darwin-arm64 package evidence
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093  # v4
+        continue-on-error: true
+        with:
+          name: onepix-m5a-package-darwin-arm64-${{ github.run_id }}-${{ github.run_attempt }}
+          path: trusted-evidence
+      - name: Download M5A win32-x64 package evidence
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093  # v4
+        continue-on-error: true
+        with:
+          name: onepix-m5a-package-win32-x64-${{ github.run_id }}-${{ github.run_attempt }}
+          path: trusted-evidence
+      - name: Download M5E local evidence
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093  # v4
+        continue-on-error: true
+        with:
+          name: onepix-m5e-local-${{ github.run_id }}-${{ github.run_attempt }}
+          path: trusted-evidence/test-results/m5e
+      - name: Download M5E media evidence
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093  # v4
+        continue-on-error: true
+        with:
+          name: onepix-m5e-media-rc-${{ github.run_id }}-${{ github.run_attempt }}
+          path: trusted-evidence/test-results/m5e/trusted
+      - name: Audit M5E evidence
+        env:
+          GH_TOKEN: ${{ github.token }}
+          ONEPIX_M5A_CONTRACT_RESULT: ${{ needs.m5a-contract.result }}
+          ONEPIX_M5A_PACKAGE_RESULT: ${{ needs.package.result }}
+          ONEPIX_M5E_LOCAL_GATE_RESULT: ${{ needs.m5e-local.result }}
+          ONEPIX_M5E_MEDIA_RC_RESULT: ${{ needs.m5e-media-rc.result }}
+        run: >-
+          pnpm m5e:audit -- --evidence trusted-evidence
+          --trusted trusted-evidence --require-trusted
 
   m3-visual-windows:
     name: Windows visual comparison

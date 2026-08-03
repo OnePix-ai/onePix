@@ -52,7 +52,7 @@ function containedPath(root, value) {
 function lanePolicy(lane, candidate) {
   if (lane === "local-gate") {
     return Object.freeze({
-      job: "m5e-local-gate",
+      job: "m5e-local",
       output: "test-results/m5e/trusted/local-gate.json",
       subject: `test-results/m5e/${candidate}/local/audit.json`,
       subjectName: "m5e-local-gate.json",
@@ -109,7 +109,10 @@ export async function writeM5ETrustedRecord(options, dependencies = {}) {
     if (parsed.candidate !== candidate || parsed.status !== "PASS") invalid();
   } else {
     const parsed = parseM5EMediaSubject(value);
-    if (parsed.candidate !== candidate || parsed.terminal_status !== "PASSED") {
+    if (
+      parsed.candidate !== candidate ||
+      !["PASSED", "BUDGET_BLOCKED"].includes(parsed.terminal_status)
+    ) {
       invalid();
     }
   }

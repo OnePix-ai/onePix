@@ -219,7 +219,7 @@ function trustedWrapper(lane: "local-gate" | "media-rc", subjectSha256: string) 
     candidate,
     created_at: "2026-08-03T00:15:00.000Z",
     invocation_id: "https://github.com/OnePix-ai/onePix/actions/runs/123/attempts/1",
-    job: lane === "local-gate" ? "m5e-local-gate" : "m5e-media-rc",
+    job: lane === "local-gate" ? "m5e-local" : "m5e-media-rc",
     lane,
     producer_result: "success",
     repository: "OnePix-ai/onePix",
@@ -465,12 +465,20 @@ describe("M5E local evidence audit", () => {
       new Date("2026-08-04T00:00:00.001Z"),
     )).toThrow(/expired/iu);
     expect(parseM5EAuditArgs([])).toEqual({ requireTrusted: false });
-    expect(parseM5EAuditArgs(["--require-trusted", "--trusted", "/tmp/evidence"]))
-      .toEqual({ requireTrusted: true, trustedRoot: "/tmp/evidence" });
+    expect(parseM5EAuditArgs([
+      "--evidence", "/tmp/local",
+      "--require-trusted",
+      "--trusted", "/tmp/evidence",
+    ])).toEqual({
+      evidenceRoot: "/tmp/local",
+      requireTrusted: true,
+      trustedRoot: "/tmp/evidence",
+    });
     for (const args of [
       ["--require-trusted", "--require-trusted"],
       ["--trusted"],
       ["--trusted", "a", "--trusted", "b"],
+      ["--evidence", "a", "--evidence", "b"],
       ["--unknown"],
     ]) expect(() => parseM5EAuditArgs(args)).toThrow(/arguments/iu);
   });

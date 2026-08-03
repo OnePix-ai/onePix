@@ -146,6 +146,7 @@ interface ElectronViteConfig {
 }
 
 interface WorkflowStep {
+  "continue-on-error"?: boolean;
   env?: Record<string, string>;
   id?: string;
   if?: string;
@@ -222,6 +223,28 @@ interface WorkflowConfig {
       permissions: AttestationPermissions;
       "runs-on": string;
       steps: WorkflowStep[];
+    };
+    "m5e-audit": {
+      if: string;
+      needs: string[];
+      permissions: M5AAuditPermissions;
+      "runs-on": string;
+      steps: WorkflowStep[];
+    };
+    "m5e-local": {
+      if: string;
+      permissions: AttestationPermissions;
+      "runs-on": string;
+      steps: WorkflowStep[];
+      "timeout-minutes": number;
+    };
+    "m5e-media-rc": {
+      if: string;
+      needs: string[];
+      permissions: AttestationPermissions;
+      "runs-on": string;
+      steps: WorkflowStep[];
+      "timeout-minutes": number;
     };
     package: {
       permissions: AttestationPermissions;
@@ -670,6 +693,178 @@ describe("desktop package configuration", () => {
       .toEqual([auditStep]);
   });
 
+  it("runs M5E only for one exact manually dispatched candidate", async () => {
+    const workflow = parse(await readFile(workflowPath, "utf8")) as WorkflowConfig;
+    const local = workflow.jobs["m5e-local"];
+    const media = workflow.jobs["m5e-media-rc"];
+    const audit = workflow.jobs["m5e-audit"];
+    const dispatchCondition =
+      "github.event_name == 'workflow_dispatch' && inputs.candidate_sha == github.sha";
+
+    expect(workflow.on.workflow_dispatch.inputs.approve_paid_media_smoke).toEqual({
+      default: false,
+      description: "Approve one paid DashScope video release-candidate smoke",
+      required: true,
+      type: "boolean",
+    });
+    expect(local.if).toBe(dispatchCondition);
+    expect(media.if).toBe(dispatchCondition);
+    expect(audit.if).toBe(`always() && ${dispatchCondition}`);
+    expect(local).toMatchObject({
+      permissions: { attestations: "write", contents: "read", "id-token": "write" },
+      "runs-on": "macos-15-intel",
+      "timeout-minutes": 360,
+    });
+    expect(media).toMatchObject({
+      needs: ["package", "m5a-contract", "m5e-local"],
+      permissions: { attestations: "write", contents: "read", "id-token": "write" },
+      "runs-on": "macos-15-intel",
+      "timeout-minutes": 30,
+    });
+    expect(audit).toMatchObject({
+      needs: ["package", "m5a-contract", "m5e-local", "m5e-media-rc"],
+      permissions: { actions: "read", attestations: "read", contents: "read" },
+      "runs-on": "ubuntu-24.04",
+    });
+
+    const localCheckout = local.steps.find((step) =>
+      step.uses?.startsWith("actions/checkout@") && step.name === undefined
+    );
+    expect(localCheckout?.with).toEqual({
+      "persist-credentials": false,
+      ref: "${{ github.sha }}",
+    });
+    expect(local.steps.find((step) => step.name === "Checkout Python reference"))
+      .toMatchObject({
+        with: {
+          path: "reference/Pixelle-Video",
+          ref: "848b054e4fae40dabc62ec58e960b573e83793ac",
+          repository: "ATH-MaaS/Pixelle-Video",
+        },
+      });
+    expect(local.steps.find((step) => step.name === "Install dependencies")?.run)
+      .toBe("pnpm install --frozen-lockfile");
+    expect(local.steps.find((step) => step.name === "Provision target FFmpeg")?.run)
+      .toBe("pnpm ffmpeg:provision -- --target darwin-x64");
+    expect(local.steps.find((step) => step.name === "Verify target media runtime")?.run)
+      .toBe("pnpm ffmpeg:verify -- --target darwin-x64");
+    expect(local.steps.find((step) => step.name === "M5E local gate")?.run)
+      .toBe("pnpm m5e:gate");
+    expect(local.steps.find((step) => step.name === "Write M5E local gate record"))
+      .toMatchObject({
+        env: {
+          ONEPIX_M5E_CANDIDATE: "${{ github.sha }}",
+          ONEPIX_M5E_PRODUCER_RESULT: "${{ job.status }}",
+        },
+        run:
+          "node scripts/write-m5e-trusted-record.mjs " +
+          "--lane local-gate " +
+          "--subject test-results/m5e/${{ github.sha }}/local/audit.json " +
+          "--output test-results/m5e/trusted/local-gate.json",
+      });
+    expect(local.steps
+      .filter((step) => step.name?.startsWith("Attest M5E local"))
+      .map((step) => step.with?.["subject-path"])).toEqual([
+        "test-results/m5e/trusted/local-gate.json",
+        "test-results/m5e/${{ github.sha }}/local/audit.json",
+      ]);
+    expect(local.steps.find((step) => step.name === "Upload M5E local evidence"))
+      .toMatchObject({
+        with: {
+          "if-no-files-found": "error",
+          name: "onepix-m5e-local-${{ github.run_id }}-${{ github.run_attempt }}",
+          path:
+            "test-results/m5e/${{ github.sha }}/local/**\n" +
+            "test-results/m5e/trusted/local-gate.json\n" +
+            "test-results/m5e/trusted/m5e-local-gate.json\n",
+          "retention-days": 1,
+        },
+      });
+
+    const smoke = media.steps.find((step) => step.name === "M5E media release-candidate smoke");
+    expect(smoke).toEqual({
+      env: {
+        ONEPIX_M5E_BUDGET_APPROVED:
+          "${{ inputs.approve_paid_media_smoke && '1' || '0' }}",
+        ONEPIX_M5E_CANDIDATE: "${{ github.sha }}",
+        ONEPIX_M5E_MEDIA_RC: "1",
+        ONEPIX_M5E_MEDIA_SUBJECT: "test-results/m5e/trusted/media-subject.json",
+        ONEPIX_RC_DASHSCOPE_API_KEY: "${{ secrets.DASHSCOPE_API_KEY }}",
+      },
+      name: "M5E media release-candidate smoke",
+      run: "pnpm vitest run tests/smoke/m5e-media-rc.smoke.spec.ts",
+    });
+    expect(media.steps.find((step) => step.name === "Write M5E media record"))
+      .toMatchObject({
+        env: {
+          ONEPIX_M5E_CANDIDATE: "${{ github.sha }}",
+          ONEPIX_M5E_PRODUCER_RESULT: "${{ job.status }}",
+          ONEPIX_RC_DASHSCOPE_API_KEY: "${{ secrets.DASHSCOPE_API_KEY }}",
+        },
+        run:
+          "node scripts/write-m5e-trusted-record.mjs " +
+          "--lane media-rc " +
+          "--subject test-results/m5e/trusted/media-subject.json " +
+          "--output test-results/m5e/trusted/media-rc.json",
+      });
+    expect(media.steps
+      .filter((step) => step.name?.startsWith("Attest M5E media"))
+      .map((step) => step.with?.["subject-path"])).toEqual([
+        "test-results/m5e/trusted/media-rc.json",
+        "test-results/m5e/trusted/media-subject.json",
+      ]);
+    expect(media.steps.find((step) => step.name === "Upload M5E media evidence"))
+      .toMatchObject({
+        with: {
+          "if-no-files-found": "error",
+          name: "onepix-m5e-media-rc-${{ github.run_id }}-${{ github.run_attempt }}",
+          path:
+            "test-results/m5e/trusted/media-rc.json\n" +
+            "test-results/m5e/trusted/m5e-media-subject.json\n",
+          "retention-days": 1,
+        },
+      });
+    expect(JSON.stringify(local)).not.toContain("secrets.");
+    expect(JSON.stringify(audit)).not.toContain("secrets.");
+    expect(JSON.stringify(media).match(/secrets\.DASHSCOPE_API_KEY/gu)).toHaveLength(2);
+
+    const downloads = audit.steps.filter((step) =>
+      step.uses?.startsWith("actions/download-artifact@")
+    );
+    expect(downloads.map((step) => step.with?.name)).toEqual([
+      "onepix-m5a-contract-${{ github.run_id }}-${{ github.run_attempt }}",
+      "onepix-m5a-package-darwin-x64-${{ github.run_id }}-${{ github.run_attempt }}",
+      "onepix-m5a-package-darwin-arm64-${{ github.run_id }}-${{ github.run_attempt }}",
+      "onepix-m5a-package-win32-x64-${{ github.run_id }}-${{ github.run_attempt }}",
+      "onepix-m5e-local-${{ github.run_id }}-${{ github.run_attempt }}",
+      "onepix-m5e-media-rc-${{ github.run_id }}-${{ github.run_attempt }}",
+    ]);
+    expect(downloads.map((step) => step.with?.path)).toEqual([
+      "trusted-evidence",
+      "trusted-evidence",
+      "trusted-evidence",
+      "trusted-evidence",
+      "trusted-evidence/test-results/m5e",
+      "trusted-evidence/test-results/m5e/trusted",
+    ]);
+    const auditStep = audit.steps.find((step) => step.name === "Audit M5E evidence");
+    expect(auditStep).toEqual({
+      env: {
+        GH_TOKEN: "${{ github.token }}",
+        ONEPIX_M5A_CONTRACT_RESULT: "${{ needs.m5a-contract.result }}",
+        ONEPIX_M5A_PACKAGE_RESULT: "${{ needs.package.result }}",
+        ONEPIX_M5E_LOCAL_GATE_RESULT: "${{ needs.m5e-local.result }}",
+        ONEPIX_M5E_MEDIA_RC_RESULT: "${{ needs.m5e-media-rc.result }}",
+      },
+      name: "Audit M5E evidence",
+      run:
+        "pnpm m5e:audit -- --evidence trusted-evidence " +
+        "--trusted trusted-evidence --require-trusted",
+    });
+    expect(audit.steps.filter((step) => step.env?.GH_TOKEN !== undefined))
+      .toEqual([auditStep]);
+  });
+
   it("keeps reviewed text bytes LF-stable on every checkout platform", async () => {
     expect(await readFile(gitAttributesPath, "utf8")).toBe(
       "* text=auto eol=lf\n",
@@ -1070,6 +1265,12 @@ describe("desktop package configuration", () => {
     });
 
     expect(workflow.on.workflow_dispatch.inputs).toEqual({
+      approve_paid_media_smoke: {
+        default: false,
+        description: "Approve one paid DashScope video release-candidate smoke",
+        required: true,
+        type: "boolean",
+      },
       approve_public_distribution: {
         default: false,
         description: "Confirm this exact candidate is legally approved for public distribution",

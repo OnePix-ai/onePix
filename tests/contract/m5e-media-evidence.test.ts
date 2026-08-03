@@ -221,7 +221,7 @@ describe("M5E safe media and trusted wrapper evidence", () => {
 
     const local = {
       ...wrapper,
-      job: "m5e-local-gate",
+      job: "m5e-local",
       lane: "local-gate",
       subject_path: "m5e-local-gate.json",
     };
@@ -327,6 +327,36 @@ describe("M5E safe media and trusted wrapper evidence", () => {
     }
   });
 
+  it("wraps a budget-blocked media subject without Provider authority", async () => {
+    const root = await mkdtemp(join(tmpdir(), "onepix-m5e-budget-wrapper-"));
+    const trustedRoot = join(root, "test-results", "m5e", "trusted");
+    await mkdir(trustedRoot, { recursive: true });
+    await writeFile(
+      join(trustedRoot, "media-subject.json"),
+      canonicalBytes(blocked("BUDGET_BLOCKED")),
+    );
+    try {
+      await expect(writeM5ETrustedRecord({
+        lane: "media-rc",
+        output: "test-results/m5e/trusted/media-rc.json",
+        subject: "test-results/m5e/trusted/media-subject.json",
+      }, {
+        environment: {
+          GITHUB_JOB: "m5e-media-rc",
+          GITHUB_RUN_ATTEMPT: "1",
+          GITHUB_RUN_ID: "123",
+          GITHUB_WORKFLOW_REF: "OnePix-ai/onePix/.github/workflows/desktop-build.yml@refs/heads/codex/m2-deterministic-core",
+          GITHUB_WORKFLOW_SHA: candidate,
+          ONEPIX_M5E_CANDIDATE: candidate,
+          ONEPIX_M5E_PRODUCER_RESULT: "success",
+        },
+        repositoryRoot: root,
+      })).resolves.toMatchObject({ lane: "media-rc", status: "PASS" });
+    } finally {
+      await rm(root, { force: true, recursive: true });
+    }
+  });
+
   it("writes only the fixed local-gate subject and wrapper paths", async () => {
     const root = await mkdtemp(join(tmpdir(), "onepix-m5e-local-writer-"));
     const localRoot = join(root, "test-results", "m5e", candidate, "local");
@@ -343,7 +373,7 @@ describe("M5E safe media and trusted wrapper evidence", () => {
     }));
     await writeFile(join(localRoot, "audit.json"), audit);
     const environment = {
-      GITHUB_JOB: "m5e-local-gate",
+      GITHUB_JOB: "m5e-local",
       GITHUB_RUN_ATTEMPT: "1",
       GITHUB_RUN_ID: "123",
       GITHUB_WORKFLOW_REF: "OnePix-ai/onePix/.github/workflows/desktop-build.yml@refs/heads/codex/m2-deterministic-core",
@@ -364,7 +394,7 @@ describe("M5E safe media and trusted wrapper evidence", () => {
 
       expect(record).toMatchObject({
         candidate,
-        job: "m5e-local-gate",
+        job: "m5e-local",
         lane: "local-gate",
         subject_path: "m5e-local-gate.json",
         subject_sha256: sha256(audit),

@@ -4,6 +4,7 @@ import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 
+import { parse } from "yaml";
 import { describe, expect, it } from "vitest";
 
 const repositoryRoot = resolve(import.meta.dirname, "../..");
@@ -126,5 +127,24 @@ describe("M5E production and local-only boundaries", () => {
     expect(audit).toContain("gh secret set DASHSCOPE_API_KEY");
     expect(audit).toContain("gh workflow run desktop-build.yml");
     expect(audit).toContain("gh attestation verify");
+  });
+
+  it("uploads no generated media from the trusted release lane", async () => {
+    const workflow = parse(await readFile(
+      join(repositoryRoot, ".github", "workflows", "desktop-build.yml"),
+      "utf8",
+    )) as {
+      jobs: Record<string, {
+        steps?: Array<{ name?: string; with?: Record<string, unknown> }>;
+      }>;
+    };
+    const media = workflow.jobs["m5e-media-rc"];
+    expect(media).toBeDefined();
+    const upload = media?.steps?.find(({ name }) => name === "Upload M5E media evidence");
+    expect(upload?.with?.path).toBe(
+      "test-results/m5e/trusted/media-rc.json\n" +
+      "test-results/m5e/trusted/m5e-media-subject.json\n",
+    );
+    expect(JSON.stringify(upload)).not.toMatch(/\.(?:mp4|mov|mkv|webm)|release\//iu);
   });
 });

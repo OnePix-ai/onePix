@@ -528,6 +528,12 @@ export function parseM5EAuditArgs(args) {
     if (value === "--require-trusted" && !options.requireTrusted) {
       options.requireTrusted = true;
     } else if (
+      value === "--evidence" &&
+      options.evidenceRoot === undefined &&
+      typeof args[index + 1] === "string"
+    ) {
+      options.evidenceRoot = args[++index];
+    } else if (
       value === "--trusted" &&
       options.trustedRoot === undefined &&
       typeof args[index + 1] === "string"
