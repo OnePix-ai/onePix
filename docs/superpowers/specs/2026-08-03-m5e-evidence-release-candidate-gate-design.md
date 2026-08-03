@@ -58,7 +58,8 @@ The remaining gaps are concrete:
    missing, skipped, expired, budget-blocked, wrong-candidate, wrong-Adapter,
    wrong-model, or untrusted evidence.
 6. The current workflow does not provide one centralized final M5 run that
-   combines three-platform packaging with exactly one paid media smoke.
+   combines the three existing package targets with exactly one paid media
+   smoke.
 
 ## 3. Required Outcomes
 
@@ -427,13 +428,17 @@ Any match fails the lane and suppresses upload of the offending evidence.
 Workflow wiring is the last M5E implementation task and is not executed until
 all local migration work and the complete local M5E gate pass.
 
+The repository's three supported package/runtime targets remain exactly
+`darwin-x64`, `darwin-arm64`, and `win32-x64`. M5E does not introduce a Linux
+package target or imply Linux release support.
+
 The centralized run contains:
 
 1. candidate validation and dependency install;
-2. the consolidated local M5E gate in the trusted Linux environment;
-3. macOS, Windows, and Linux build/package/native-smoke jobs using the same
-   candidate;
-4. one Linux DashScope media RC smoke after budget approval;
+2. the consolidated local M5E gate in the trusted macOS x64 environment;
+3. `darwin-x64`, `darwin-arm64`, and `win32-x64` build/package/native-smoke
+   jobs using the same candidate;
+4. one macOS x64 DashScope media RC smoke after budget approval;
 5. artifact download into isolated local/trusted roots;
 6. one read-only final M5 audit.
 
@@ -530,7 +535,8 @@ M5E is locally complete only when:
 
 M5 is complete only when, in addition:
 
-- macOS, Windows, and Linux jobs pass for the same candidate;
+- `darwin-x64`, `darwin-arm64`, and `win32-x64` jobs pass for the same
+  candidate;
 - one budget-authorized DashScope media lane reports every phase `PASSED`;
 - the output is downloaded, decoded, validated, and deleted without upload;
 - trusted evidence passes provenance, freshness, candidate, Adapter, model,
