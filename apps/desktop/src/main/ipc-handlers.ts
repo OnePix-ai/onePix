@@ -7,6 +7,7 @@ import {
 } from "@onepix/application";
 import {
   historyDetailSchema,
+  historyDeleteResultSchema,
   historyExportGrantSchema,
   historyExportResultSchema,
   historyImportResultSchema,
@@ -21,6 +22,7 @@ import {
   utilityEventSchema,
   type IpcChannel,
   type IpcRequest,
+  type HistoryDeleteResultV1,
   type HistoryExportGrantV1,
   type HistoryExportResultV1,
   type HistoryListQueryV1,
@@ -28,6 +30,7 @@ import {
   type HistoryMediaDescriptorV1,
   type HistoryMediaRefV1,
   type HistoryPageV1,
+  type HistoryTaskSummaryV1,
   type HistoryUtilityDetailV1,
   type LegacyImportGrantV1,
   type ProviderConnectionTestResult,
@@ -129,6 +132,10 @@ export interface IpcHandlerDependencies {
     revokeTask(taskId: string): void;
   };
   historyUtility: {
+    deleteTask(
+      taskId: TaskId,
+      signal?: AbortSignal,
+    ): Promise<HistoryDeleteResultV1>;
     exportTask(
       grant: HistoryExportGrantV1,
       signal?: AbortSignal,
@@ -157,6 +164,12 @@ export interface IpcHandlerDependencies {
       readonly destinationPath: string;
       readonly replace: boolean;
     } | undefined>;
+  };
+  historyDelete: {
+    confirm(
+      summary: HistoryTaskSummaryV1,
+      signal: AbortSignal,
+    ): Promise<boolean>;
   };
   nextHistoryExportGrantId(): string;
   nextHistoryImportGrantId(): string;
@@ -669,7 +682,12 @@ class HandlerRegistration implements Registration {
           send,
         );
       case ipcChannels.historyDeleteTask:
-        throw new IpcFailure("M1_IPC_UNAVAILABLE", "Service unavailable");
+        return this.#deleteTask(
+          (request as IpcRequest<typeof ipcChannels.historyDeleteTask>).task_id,
+          sender,
+          frame,
+          send,
+        );
       case ipcChannels.providerCatalog:
         this.#requireActive();
         return { providers: await this.#dependencies.providerCatalog.list() };
@@ -1160,6 +1178,46 @@ class HandlerRegistration implements Registration {
         return historyExportResultSchema.parse(result);
       },
     );
+  }
+
+  async #deleteTask(
+    taskId: TaskId,
+    sender: IpcSender,
+    frame: TrustedSenderSnapshot,
+    send: (channel: string, value: unknown) => void,
+  ): Promise<HistoryDeleteResultV1> {
+    const result = await this.#runHistoryRequest(
+      taskId,
+      sender,
+      frame,
+      send,
+      async (entry, signal) => {
+        const detail = historyUtilityDetailSchema.parse(
+          await this.#dependencies.historyUtility.get(taskId, signal),
+        );
+        this.#requireLiveEntry(entry);
+        if (!detail.delete_eligible) {
+          throw new IpcFailure("STORAGE_FAILED", "History task cannot be deleted");
+        }
+        const approved = await this.#dependencies.historyDelete.confirm(
+          detail.summary,
+          signal,
+        );
+        this.#requireLiveEntry(entry);
+        if (!approved) {
+          return historyDeleteResultSchema.parse({
+            schema_version: 1,
+            status: "cancelled",
+            task_id: taskId,
+          });
+        }
+        return historyDeleteResultSchema.parse(
+          await this.#dependencies.historyUtility.deleteTask(taskId, signal),
+        );
+      },
+    );
+    if (result.status === "deleted") this.revokeHistoryTask(taskId);
+    return result;
   }
 
   async #runHistoryRequest<T>(

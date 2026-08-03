@@ -209,6 +209,9 @@ function harness(profiles: RendererProviderProfile[] = PROFILES): {
     api: {
       health: { get: async () => ({}) },
       history: {
+        deleteTask: async () => {
+          throw new Error("not used");
+        },
         exportTask: async () => {
           throw new Error("not used");
         },

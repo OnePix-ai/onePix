@@ -1,4 +1,5 @@
 import {
+  historyDeleteResultSchema,
   historyExportResultSchema,
   historyImportResultSchema,
   historyPageSchema,
@@ -85,6 +86,11 @@ const EXPORT_RESULT = historyExportResultSchema.parse({
   display_name: "history.zip",
   schema_version: 1,
   status: "exported",
+});
+const DELETE_RESULT = historyDeleteResultSchema.parse({
+  schema_version: 1,
+  status: "deleted",
+  task_id: TASK_ID,
 });
 const IMPORT_GRANT = {
   expires_at: "2026-08-04T09:05:00.000Z",
@@ -305,6 +311,24 @@ describe("HistoryUtilityClient", () => {
     });
 
     await expect(exporting).resolves.toEqual(EXPORT_RESULT);
+  });
+
+  it("routes task deletion through one correlated mutation request", async () => {
+    const { client, supervisor } = harness();
+    supervisor.generationReady();
+
+    const deleting = client.deleteTask(TASK_ID);
+    const command = supervisor.commands.at(-1)!;
+    expect(command).toMatchObject({ task_id: TASK_ID, type: "history.delete" });
+    supervisor.emit({
+      request_id: command.request_id,
+      result: DELETE_RESULT,
+      schema_version: 1,
+      timestamp: TIMESTAMP,
+      type: "history.deleted",
+    });
+
+    await expect(deleting).resolves.toEqual(DELETE_RESULT);
   });
 
   it("rejects pending work on Utility restart and waits for the next generation", async () => {

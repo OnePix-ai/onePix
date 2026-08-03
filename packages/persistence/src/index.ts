@@ -27,6 +27,14 @@ export {
   type LegacyHistoryImportResult,
 } from "./legacy-history-importer.js";
 export {
+  FsHistoryDeletion,
+  type HistoryDeletedResult,
+  type HistoryDeletionFileSystem,
+  type HistoryDeletionIndex,
+  type HistoryDeletionOptions,
+  type HistoryTrashCleanupResult,
+} from "./history-deletion.js";
+export {
   FsHistoryRepository,
   type HistoryDirectoryEntry,
   type HistoryDirectoryPort,

@@ -1,5 +1,6 @@
 import {
   historyDetailSchema,
+  historyDeleteResultSchema,
   historyExportResultSchema,
   historyImportResultSchema,
   historyPageSchema,
@@ -119,6 +120,11 @@ const HISTORY_EXPORT_RESULT = historyExportResultSchema.parse({
   display_name: "history.zip",
   schema_version: 1,
   status: "exported",
+});
+const HISTORY_DELETE_RESULT = historyDeleteResultSchema.parse({
+  schema_version: 1,
+  status: "deleted",
+  task_id: HISTORY_TASK_ID,
 });
 const PROVIDER_PROFILE_ID = "provider_profile_01j00000000000000000000000" as const;
 const PROVIDER_PROFILE = {
@@ -280,6 +286,8 @@ function responseFor(channel: IpcChannel, request: unknown): unknown {
       return { ok: true, value: HISTORY_IMPORT_RESULT };
     case ipcChannels.historyExportTask:
       return { ok: true, value: HISTORY_EXPORT_RESULT };
+    case ipcChannels.historyDeleteTask:
+      return { ok: true, value: HISTORY_DELETE_RESULT };
     case ipcChannels.providerCatalog:
       return { ok: true, value: { providers: [PROVIDER_DESCRIPTOR] } };
     case ipcChannels.providerActionTransferCatalog:
@@ -495,6 +503,7 @@ describe("createOnePixApi", () => {
     ]);
     expect(Object.keys(api.health)).toEqual(["get"]);
     expect(Object.keys(api.history).sort()).toEqual([
+      "deleteTask",
       "exportTask",
       "get",
       "importLegacy",
@@ -564,6 +573,9 @@ describe("createOnePixApi", () => {
     await expect(api.history.exportTask(HISTORY_TASK_ID)).resolves.toEqual(
       HISTORY_EXPORT_RESULT,
     );
+    await expect(api.history.deleteTask(HISTORY_TASK_ID)).resolves.toEqual(
+      HISTORY_DELETE_RESULT,
+    );
     await expect(api.providers.actionTransferCatalog()).resolves.toEqual(
       ACTION_TRANSFER_CATALOG,
     );
@@ -626,6 +638,10 @@ describe("createOnePixApi", () => {
       { channel: ipcChannels.historyImportLegacy, request: {} },
       {
         channel: ipcChannels.historyExportTask,
+        request: { task_id: HISTORY_TASK_ID },
+      },
+      {
+        channel: ipcChannels.historyDeleteTask,
         request: { task_id: HISTORY_TASK_ID },
       },
       { channel: ipcChannels.providerActionTransferCatalog, request: {} },

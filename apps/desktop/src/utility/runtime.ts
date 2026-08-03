@@ -2,6 +2,7 @@ import {
   utilityCommandSchema,
   utilityEventSchema,
   utilityStartupRequestId,
+  type HistoryDeleteResultV1,
   type HistoryExportGrantV1,
   type HistoryExportResultV1,
   type HistoryImportResultV1,
@@ -103,6 +104,10 @@ export interface UtilityRuntimeOptions {
 }
 
 export interface UtilityHistoryService {
+  deleteTask?(
+    taskId: TaskId,
+    signal: AbortSignal,
+  ): Promise<HistoryDeleteResultV1>;
   exportTask?(
     grant: HistoryExportGrantV1,
     signal: AbortSignal,
@@ -126,7 +131,7 @@ interface ProviderRequestState {
 
 interface HistoryRequestState {
   readonly controller: AbortController;
-  readonly operation: "export" | "get" | "import" | "list";
+  readonly operation: "delete" | "export" | "get" | "import" | "list";
   terminal: boolean;
 }
 
@@ -732,7 +737,8 @@ export function createUtilityRuntime(
     command: Extract<
       UtilityCommand,
       {
-        type: "history.export" | "history.get" | "history.import" | "history.list";
+        type: "history.delete" | "history.export" | "history.get" |
+          "history.import" | "history.list";
       }
     >,
   ): void => {
@@ -742,6 +748,8 @@ export function createUtilityRuntime(
       ? "import"
       : command.type === "history.export"
       ? "export"
+      : command.type === "history.delete"
+      ? "delete"
       : "get";
     if (!initialized || options.historyService === undefined) {
       postHistoryFailure(command.request_id, operation, {
@@ -796,8 +804,8 @@ export function createUtilityRuntime(
     };
     historyRequests.set(command.request_id, state);
     let pending: Promise<
-      HistoryExportResultV1 | HistoryImportResultV1 | HistoryPageV1 |
-        HistoryUtilityDetailV1
+      HistoryDeleteResultV1 | HistoryExportResultV1 | HistoryImportResultV1 |
+        HistoryPageV1 | HistoryUtilityDetailV1
     >;
     try {
       pending = command.type === "history.list"
@@ -806,6 +814,10 @@ export function createUtilityRuntime(
         ? options.historyService.importLegacy!(command.grant, state.controller.signal)
         : command.type === "history.export"
         ? options.historyService.exportTask!(command.grant, state.controller.signal)
+        : command.type === "history.delete"
+        ? options.historyService.deleteTask === undefined
+          ? Promise.reject({ code: "STORAGE_FAILED", retryable: false })
+          : options.historyService.deleteTask(command.task_id, state.controller.signal)
         : options.historyService.get(command.task_id, state.controller.signal);
     } catch (error) {
       finishHistoryRequest(state, () => {
@@ -839,13 +851,21 @@ export function createUtilityRuntime(
             timestamp: clock.now().toISOString(),
             type: "history.imported",
           });
-        } else {
+        } else if (command.type === "history.export") {
           post({
             request_id: command.request_id,
             result: result as HistoryExportResultV1,
             schema_version: 1,
             timestamp: clock.now().toISOString(),
             type: "history.exported",
+          });
+        } else {
+          post({
+            request_id: command.request_id,
+            result: result as HistoryDeleteResultV1,
+            schema_version: 1,
+            timestamp: clock.now().toISOString(),
+            type: "history.deleted",
           });
         }
       });
@@ -1176,6 +1196,7 @@ export function createUtilityRuntime(
       case "history.get":
       case "history.import":
       case "history.export":
+      case "history.delete":
         runHistoryOperation(result.data);
         return;
       case "preview.create":

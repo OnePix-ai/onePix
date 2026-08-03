@@ -1,10 +1,12 @@
 import {
+  historyDeleteResultSchema,
   historyExportGrantSchema,
   historyExportResultSchema,
   historyImportResultSchema,
   historyListQuerySchema,
   historyPageSchema,
   legacyImportGrantSchema,
+  type HistoryDeleteResultV1,
   type HistoryExportGrantV1,
   type HistoryExportResultV1,
   type HistoryImportResultV1,
@@ -35,6 +37,7 @@ export interface DesktopHistoryRepository {
 }
 
 export interface DesktopHistoryService {
+  deleteTask(taskId: TaskId, signal: AbortSignal): Promise<HistoryDeleteResultV1>;
   reconcile(signal: AbortSignal): Promise<HistoryReconcileResult>;
   list(
     query: HistoryListQueryV1,
@@ -62,13 +65,23 @@ export interface DesktopHistoryExporter {
   ): Promise<HistoryExportResultV1>;
 }
 
+export interface DesktopHistoryDeleter {
+  cleanupTrash(signal: AbortSignal): Promise<unknown>;
+  delete(taskId: TaskId, signal: AbortSignal): Promise<unknown>;
+}
+
 export function createDesktopHistoryService(
   repository: DesktopHistoryRepository,
   importer?: DesktopHistoryImporter,
   exporter?: DesktopHistoryExporter,
+  deleter?: DesktopHistoryDeleter,
 ): DesktopHistoryService {
   const service: DesktopHistoryService = {
-    reconcile: (signal) => repository.reconcile(signal),
+    async reconcile(signal) {
+      await deleter?.cleanupTrash(signal);
+      signal.throwIfAborted();
+      return repository.reconcile(signal);
+    },
     async list(queryValue, signal) {
       const query = historyListQuerySchema.parse(queryValue);
       signal.throwIfAborted();
@@ -145,6 +158,19 @@ export function createDesktopHistoryService(
       const result = await exporter.export(grant, signal);
       signal.throwIfAborted();
       return historyExportResultSchema.parse(result);
+    },
+    async deleteTask(taskId, signal) {
+      signal.throwIfAborted();
+      if (deleter === undefined) {
+        throw {
+          code: "STORAGE_FAILED",
+          message: "History deletion is unavailable",
+          retryable: false,
+        } as const;
+      }
+      const result = await deleter.delete(taskId, signal);
+      signal.throwIfAborted();
+      return historyDeleteResultSchema.parse(result);
     },
   };
   return Object.freeze(service);

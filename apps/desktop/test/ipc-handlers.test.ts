@@ -8,6 +8,7 @@ import {
 } from "@onepix/application";
 import {
   historyDetailSchema,
+  historyDeleteResultSchema,
   historyExportResultSchema,
   historyImportResultSchema,
   historyMediaRefSchema,
@@ -855,6 +856,11 @@ const HISTORY_EXPORT_RESULT = historyExportResultSchema.parse({
   schema_version: 1,
   status: "exported",
 });
+const HISTORY_DELETE_RESULT = historyDeleteResultSchema.parse({
+  schema_version: 1,
+  status: "deleted",
+  task_id: HISTORY_TASK_ID,
+});
 
 function historyReference(
   descriptor: HistoryMediaDescriptorV1,
@@ -952,6 +958,8 @@ function createHarness(options: {
     historyAuthorizations: [] as unknown[],
     historyGets: [] as Array<{ signal: AbortSignal; taskId: string }>,
     historyExports: [] as Array<{ grant: unknown; signal: AbortSignal }>,
+    historyDeletes: [] as Array<{ signal: AbortSignal; taskId: string }>,
+    historyDeleteConfirmations: [] as unknown[],
     historyExportSelections: 0,
     historyImports: [] as Array<{ grant: unknown; signal: AbortSignal }>,
     historyLists: [] as Array<{ query: unknown; signal: AbortSignal }>,
@@ -1010,6 +1018,10 @@ function createHarness(options: {
       },
     },
     historyUtility: {
+      async deleteTask(taskId: string, signal?: AbortSignal) {
+        effects.historyDeletes.push({ signal: signal!, taskId });
+        return HISTORY_DELETE_RESULT;
+      },
       async exportTask(grant: unknown, signal?: AbortSignal) {
         effects.historyExports.push({ grant, signal: signal! });
         return HISTORY_EXPORT_RESULT;
@@ -1040,6 +1052,12 @@ function createHarness(options: {
           destinationPath: "/Users/example/history.zip",
           replace: false,
         };
+      },
+    },
+    historyDelete: {
+      async confirm(summary) {
+        effects.historyDeleteConfirmations.push(summary);
+        return true;
       },
     },
     nextHistoryExportGrantId: () => `history_grant_${"b".repeat(32)}`,
@@ -1469,6 +1487,86 @@ describe("registerIpcHandlers", () => {
       value: { schema_version: 1, status: "cancelled" },
     });
     expect(cancelled.effects.historyExports).toEqual([]);
+  });
+
+  it("requires native deletion approval and revokes every task media grant on success", async () => {
+    const harness = createHarness({ ready: true });
+    registerIpcHandlers(harness.dependencies);
+
+    const deleted = await handlerFor(harness, ipcChannels.historyDeleteTask)(
+      harness.event,
+      { task_id: HISTORY_TASK_ID },
+    );
+    expect(deleted).toEqual({ ok: true, value: HISTORY_DELETE_RESULT });
+    expect(harness.effects.historyDeleteConfirmations).toEqual([HISTORY_SUMMARY]);
+    expect(harness.effects.historyDeletes).toHaveLength(1);
+    expect(harness.effects.historyTaskRevocations).toEqual([HISTORY_TASK_ID]);
+    expect(JSON.stringify(harness.effects.historyDeleteConfirmations)).not.toMatch(
+      /path|credential|signed_url|\/Users/iu,
+    );
+
+    const cancelled = createHarness({ ready: true });
+    cancelled.dependencies.historyDelete.confirm = async (summary) => {
+      cancelled.effects.historyDeleteConfirmations.push(summary);
+      return false;
+    };
+    registerIpcHandlers(cancelled.dependencies);
+    const response = await handlerFor(cancelled, ipcChannels.historyDeleteTask)(
+      cancelled.event,
+      { task_id: HISTORY_TASK_ID },
+    );
+    expect(response).toEqual({
+      ok: true,
+      value: { schema_version: 1, status: "cancelled", task_id: HISTORY_TASK_ID },
+    });
+    expect(cancelled.effects.historyDeletes).toEqual([]);
+    expect(cancelled.effects.historyTaskRevocations).toEqual([]);
+  });
+
+  it("aborts concurrent task exports only after deletion commits", async () => {
+    const harness = createHarness({ ready: true });
+    let exportSignal: AbortSignal | undefined;
+    harness.dependencies.historyUtility.exportTask = (_grant, signal) => {
+      exportSignal = signal;
+      return new Promise((_, reject) => {
+        signal?.addEventListener("abort", () => reject(new Error("revoked")), {
+          once: true,
+        });
+      });
+    };
+    registerIpcHandlers(harness.dependencies);
+
+    const exporting = handlerFor(harness, ipcChannels.historyExportTask)(
+      harness.event,
+      { task_id: HISTORY_TASK_ID },
+    );
+    await Promise.resolve();
+    const deleted = await handlerFor(harness, ipcChannels.historyDeleteTask)(
+      harness.event,
+      { task_id: HISTORY_TASK_ID },
+    );
+
+    expect(deleted).toEqual({ ok: true, value: HISTORY_DELETE_RESULT });
+    expect(exportSignal?.aborted).toBe(true);
+    await expect(exporting).resolves.toMatchObject({ ok: false });
+    expect(harness.effects.historyTaskRevocations).toEqual([HISTORY_TASK_ID]);
+  });
+
+  it("does not revoke task grants when the approved Utility deletion fails", async () => {
+    const harness = createHarness({ ready: true });
+    harness.dependencies.historyUtility.deleteTask = async () => {
+      throw new Error("status changed to running");
+    };
+    registerIpcHandlers(harness.dependencies);
+
+    const response = await handlerFor(harness, ipcChannels.historyDeleteTask)(
+      harness.event,
+      { task_id: HISTORY_TASK_ID },
+    );
+
+    expect(response).toMatchObject({ ok: false });
+    expect(harness.effects.historyTaskRevocations).toEqual([]);
+    expect(JSON.stringify(response)).not.toContain("status changed");
   });
 
   it("revokes partial history authorization and returns no URL on failure", async () => {

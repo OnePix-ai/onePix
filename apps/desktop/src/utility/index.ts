@@ -28,6 +28,7 @@ import {
   FsDirectMediaTaskBindingPersistence,
   FsEventStore,
   FsHistoryRepository,
+  FsHistoryDeletion,
   LegacyHistoryImporter,
   FsProviderSnapshotStore,
   FsTaskStore,
@@ -191,6 +192,7 @@ const historyService = createDesktopHistoryService(
   historyRepository,
   new LegacyHistoryImporter(tasksRoot),
   new HistoryExportService(tasksRoot, historyRepository),
+  new FsHistoryDeletion(tasksRoot),
 );
 const checkpointStore = new FsCheckpointStore(tasksRoot);
 const eventJournal = new FsEventStore(tasksRoot);

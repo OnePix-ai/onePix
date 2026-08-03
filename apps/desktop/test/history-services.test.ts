@@ -574,6 +574,45 @@ describe("desktop history projection", () => {
     expect(JSON.stringify(result)).not.toContain(grant.destination_path);
   });
 
+  it("retries private trash before reconciliation and delegates deletion", async () => {
+    const repository = new FakeHistoryRepository();
+    const calls: string[] = [];
+    repository.reconcile = async () => {
+      calls.push("reconcile");
+      return {
+        indexed: 0,
+        legacy_derived: 0,
+        repaired_index: false,
+        schema_version: 1,
+        skipped_invalid: 0,
+      };
+    };
+    const taskId = "task_delete_history" as TaskId;
+    const service = createDesktopHistoryService(
+      repository,
+      undefined,
+      undefined,
+      {
+        async cleanupTrash() {
+          calls.push("cleanup");
+          return {};
+        },
+        async delete(id) {
+          calls.push(`delete:${id}`);
+          return { schema_version: 1, status: "deleted", task_id: id };
+        },
+      },
+    );
+
+    await service.reconcile(SIGNAL);
+    await expect(service.deleteTask(taskId, SIGNAL)).resolves.toEqual({
+      schema_version: 1,
+      status: "deleted",
+      task_id: taskId,
+    });
+    expect(calls).toEqual(["cleanup", "reconcile", `delete:${taskId}`]);
+  });
+
   it("keeps list results available when one task bundle cannot be read", async () => {
     const repository = new FakeHistoryRepository();
     const healthyId = "task_healthy_history" as TaskId;

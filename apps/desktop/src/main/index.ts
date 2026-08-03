@@ -629,6 +629,22 @@ async function bootstrap(): Promise<void> {
     frameResolver: createElectronCurrentFrameResolver(webFrameMain),
     ipcMain: ipcAdapter,
     historyMediaAccess,
+    historyDelete: {
+      async confirm(summary, signal) {
+        signal.throwIfAborted();
+        const result = await dialog.showMessageBox({
+          buttons: ["Delete", "Cancel"],
+          cancelId: 1,
+          defaultId: 1,
+          detail: `${summary.title} (${summary.task_id})`,
+          message: "Delete this history task permanently?",
+          noLink: true,
+          type: "warning",
+        });
+        signal.throwIfAborted();
+        return result.response === 0;
+      },
+    },
     historyExport: {
       async select(taskId, signal) {
         signal.throwIfAborted();

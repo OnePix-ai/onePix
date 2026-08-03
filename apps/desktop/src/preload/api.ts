@@ -48,6 +48,9 @@ export interface OnePixApi {
     get(): Promise<IpcSuccessValue<typeof ipcChannels.healthGet>>;
   };
   history: {
+    deleteTask(
+      taskId: IpcRequest<typeof ipcChannels.historyDeleteTask>["task_id"],
+    ): Promise<IpcSuccessValue<typeof ipcChannels.historyDeleteTask>>;
     exportTask(
       taskId: IpcRequest<typeof ipcChannels.historyExportTask>["task_id"],
     ): Promise<IpcSuccessValue<typeof ipcChannels.historyExportTask>>;
@@ -442,6 +445,9 @@ export function createOnePixApi(port: IpcRendererPort): OnePixApi {
       get: () => invoke(ipcChannels.healthGet, {}),
     }),
     history: Object.freeze({
+      deleteTask: (
+        taskId: IpcRequest<typeof ipcChannels.historyDeleteTask>["task_id"],
+      ) => invoke(ipcChannels.historyDeleteTask, { task_id: taskId }),
       exportTask: (
         taskId: IpcRequest<typeof ipcChannels.historyExportTask>["task_id"],
       ) => invoke(ipcChannels.historyExportTask, { task_id: taskId }),

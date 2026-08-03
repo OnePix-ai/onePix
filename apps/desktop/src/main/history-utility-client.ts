@@ -1,5 +1,6 @@
 import {
   utilityCommandSchema,
+  type HistoryDeleteResultV1,
   type HistoryExportGrantV1,
   type HistoryExportResultV1,
   type HistoryImportResultV1,
@@ -18,13 +19,16 @@ const MUTATION_REQUEST_TIMEOUT_MS = 5 * 60 * 1_000;
 
 type HistoryCommand = Extract<
   UtilityCommand,
-  { type: "history.export" | "history.get" | "history.import" | "history.list" }
+  {
+    type: "history.delete" | "history.export" | "history.get" |
+      "history.import" | "history.list";
+  }
 >;
 type HistorySuccessEvent = Extract<
   UtilityEvent,
   {
-    type: "history.exported" | "history.got" | "history.imported" |
-      "history.listed";
+    type: "history.deleted" | "history.exported" | "history.got" |
+      "history.imported" | "history.listed";
   }
 >;
 
@@ -52,7 +56,7 @@ interface PendingRequest {
   readonly abortListener: (() => void) | undefined;
   readonly command: HistoryCommand;
   readonly expectedType: HistorySuccessEvent["type"];
-  readonly operation: "export" | "get" | "import" | "list";
+  readonly operation: "delete" | "export" | "get" | "import" | "list";
   readonly reject: (error: HistoryUtilityClientError) => void;
   readonly resolve: (event: HistorySuccessEvent) => void;
   readonly signal: AbortSignal | undefined;
@@ -130,6 +134,23 @@ export class HistoryUtilityClient {
       throw clientError("STORAGE_FAILED", false);
     }
     return event.detail;
+  }
+
+  async deleteTask(
+    taskId: TaskId,
+    signal?: AbortSignal,
+  ): Promise<HistoryDeleteResultV1> {
+    const event = await this.#request(
+      "history.deleted",
+      "delete",
+      (metadata) => ({ ...metadata, task_id: taskId, type: "history.delete" }),
+      signal,
+      MUTATION_REQUEST_TIMEOUT_MS,
+    );
+    if (event.type !== "history.deleted") {
+      throw clientError("STORAGE_FAILED", false);
+    }
+    return event.result;
   }
 
   async exportTask(
@@ -210,7 +231,8 @@ export class HistoryUtilityClient {
     }));
     if (
       !parsed.success ||
-      (parsed.data.type !== "history.export" &&
+      (parsed.data.type !== "history.delete" &&
+        parsed.data.type !== "history.export" &&
         parsed.data.type !== "history.get" &&
         parsed.data.type !== "history.import" &&
         parsed.data.type !== "history.list")
@@ -280,6 +302,7 @@ export class HistoryUtilityClient {
     }
     if (
       (event.type !== "history.listed" &&
+        event.type !== "history.deleted" &&
         event.type !== "history.exported" &&
         event.type !== "history.got" &&
         event.type !== "history.imported") ||

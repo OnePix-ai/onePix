@@ -1,4 +1,5 @@
 import {
+  historyDeleteResultSchema,
   historyExportResultSchema,
   historyImportResultSchema,
   historyPageSchema,
@@ -177,6 +178,11 @@ const HISTORY_EXPORT_RESULT = historyExportResultSchema.parse({
   display_name: "history.zip",
   schema_version: 1,
   status: "exported",
+});
+const HISTORY_DELETE_RESULT = historyDeleteResultSchema.parse({
+  schema_version: 1,
+  status: "deleted",
+  task_id: HISTORY_TASK_ID,
 });
 
 async function settleBackground(): Promise<void> {
@@ -1220,6 +1226,47 @@ describe("createUtilityRuntime", () => {
       }));
     }
     expect(grants).toEqual([grant]);
+  });
+
+  it("routes deletion and emits only the strict path-free result", async () => {
+    const port = new FakeUtilityPort();
+    const deleted: TaskId[] = [];
+    createUtilityRuntime(port, clock, {
+      historyService: {
+        async deleteTask(taskId, signal) {
+          signal.throwIfAborted();
+          deleted.push(taskId);
+          return HISTORY_DELETE_RESULT;
+        },
+        async get() {
+          return HISTORY_DETAIL;
+        },
+        async list() {
+          return HISTORY_PAGE;
+        },
+        async reconcile() {
+          return {};
+        },
+      },
+    });
+    await settleBackground();
+
+    port.emit({
+      request_id: "history_delete_runtime",
+      schema_version: 1,
+      task_id: HISTORY_TASK_ID,
+      timestamp: HISTORY_TIMESTAMP,
+      type: "history.delete",
+    });
+    await settleBackground();
+
+    expect(deleted).toEqual([HISTORY_TASK_ID]);
+    expect(port.posted.at(-1)).toMatchObject({
+      request_id: "history_delete_runtime",
+      result: HISTORY_DELETE_RESULT,
+      type: "history.deleted",
+    });
+    expect(JSON.stringify(port.posted.at(-1))).not.toMatch(/path|\/Users/iu);
   });
 
   it("fails startup without readiness when history reconciliation fails", async () => {
