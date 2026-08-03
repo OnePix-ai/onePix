@@ -3,9 +3,9 @@ import { templateBundleRefSchema, type TemplateBundleRef } from "@onepix/domain"
 import {
   standardDraftInputSchema,
   standardInputSchema,
-  type StandardDraftInputV1,
   type StandardInputV1,
 } from "./contracts.js";
+import { normalizeSpeechInput } from "../speech.js";
 
 export interface CreateStandardInputOptions {
   readonly defaultTemplate: TemplateBundleRef;
@@ -19,18 +19,6 @@ function deepFreeze<T>(value: T): T {
     Object.freeze(value);
   }
   return value;
-}
-
-function normalizeSpeech(draft: StandardDraftInputV1): StandardInputV1["speech"] {
-  const speech = draft.speech ?? { mode: "local" as const };
-  const common = {
-    reference_audio: speech.reference_audio ?? null,
-    speed: speech.speed ?? 1.2,
-    voice_id: speech.voice_id ?? "zh-CN-YunjianNeural",
-  };
-  return speech.mode === "workflow"
-    ? { ...common, mode: "workflow", selection: speech.selection }
-    : { ...common, mode: "local" };
 }
 
 export function createStandardInput(
@@ -51,7 +39,7 @@ export function createStandardInput(
     bgm,
     execution: { runninghub_concurrency: draft.execution?.runninghub_concurrency ?? 1 },
     schema_version: 1 as const,
-    speech: normalizeSpeech(draft),
+    speech: normalizeSpeechInput(draft.speech),
     template: draft.template ?? defaultTemplate,
     template_params: draft.template_params ?? null,
     text: draft.text,

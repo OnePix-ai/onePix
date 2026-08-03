@@ -6,6 +6,7 @@ import {
 import { z } from "zod";
 
 import { capabilitySelectionSchema } from "../capability.js";
+import { draftSpeechSchema, normalizedSpeechSchema } from "../speech.js";
 import { standardSafeJsonRecordSchema } from "./safety.js";
 
 const maxTextCodePoints = 100_000;
@@ -41,38 +42,6 @@ const capabilityWithPromptBoundsSchema = z.union([
     context.addIssue({ code: "custom", message: "Minimum prompt words cannot exceed maximum prompt words" });
   }
 });
-
-const draftSpeechSchema = z.discriminatedUnion("mode", [
-  z.object({
-    mode: z.literal("local"),
-    reference_audio: optionalResourceRefSchema,
-    speed: z.number().min(0.5).max(2).optional(),
-    voice_id: z.string().min(1).max(256).optional(),
-  }).strict(),
-  z.object({
-    mode: z.literal("workflow"),
-    reference_audio: optionalResourceRefSchema,
-    selection: capabilitySelectionSchema,
-    speed: z.number().min(0.5).max(2).optional(),
-    voice_id: z.string().min(1).max(256).optional(),
-  }).strict(),
-]);
-
-const normalizedSpeechSchema = z.discriminatedUnion("mode", [
-  z.object({
-    mode: z.literal("local"),
-    reference_audio: resourceRefSchema.nullable(),
-    speed: z.number().min(0.5).max(2),
-    voice_id: z.string().min(1).max(256),
-  }).strict(),
-  z.object({
-    mode: z.literal("workflow"),
-    reference_audio: resourceRefSchema.nullable(),
-    selection: capabilitySelectionSchema,
-    speed: z.number().min(0.5).max(2),
-    voice_id: z.string().min(1).max(256),
-  }).strict(),
-]);
 
 const draftBgmSchema = z.object({
   mode: z.enum(["loop", "truncate", "none"]).optional(),

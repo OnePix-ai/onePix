@@ -37,6 +37,13 @@ export {
   type CapabilitySelection,
 } from "./capability.js";
 export {
+  draftSpeechSchema,
+  normalizeSpeechInput,
+  normalizedSpeechSchema,
+  type DraftSpeechInput,
+  type NormalizedSpeechInput,
+} from "./speech.js";
+export {
   createStandardInput,
   standardDraftInputSchema,
   standardGenerateConfigurationSchema,
@@ -60,6 +67,16 @@ export {
   type AssetBasedInputV1,
   type CreateAssetBasedInputOptions,
 } from "./asset-based/index.js";
+export {
+  createDigitalHumanInput,
+  digitalHumanDraftInputSchema,
+  digitalHumanInputSchema,
+  type CreateDigitalHumanInputOptions,
+  type DigitalHumanCustomInputV1,
+  type DigitalHumanDraftInputV1,
+  type DigitalHumanInputV1,
+  type DigitalHumanProductInputV1,
+} from "./digital-human/index.js";
 export type {
   MediaProcessOptions,
   MediaUseCaseBudget,
