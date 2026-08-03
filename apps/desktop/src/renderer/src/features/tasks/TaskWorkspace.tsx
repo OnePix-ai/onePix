@@ -1,9 +1,10 @@
 import type { TaskEvent } from "../../../../preload/api.js";
-import { FileText, Images, UserRound } from "lucide-react";
+import { Clapperboard, FileText, Images, UserRound } from "lucide-react";
 import { useCallback, useEffect, useRef, useState } from "react";
 
 import { AssetCreateForm } from "./AssetCreateForm.js";
 import { DigitalHumanForm } from "./DigitalHumanForm.js";
+import { ImageToVideoForm } from "./ImageToVideoForm.js";
 import { QuickCreateForm } from "./QuickCreateForm.js";
 import {
   TaskActivity,
@@ -34,7 +35,9 @@ export function TaskWorkspace({
   workflowCatalogRevision,
 }: TaskWorkspaceProps): React.JSX.Element {
   const [activity, setActivity] = useState<TaskActivityState>();
-  const [creationKind, setCreationKind] = useState<"assets" | "avatar" | "script">("script");
+  const [creationKind, setCreationKind] = useState<
+    "assets" | "avatar" | "motion" | "script"
+  >("script");
   const [prepareCycle, setPrepareCycle] = useState(0);
   const activityRef = useRef<TaskActivityState | undefined>(undefined);
   const controlGeneration = useRef(0);
@@ -269,6 +272,15 @@ export function TaskWorkspace({
               <UserRound aria-hidden="true" size={15} />
               <span>Avatar</span>
             </button>
+            <button
+              aria-pressed={creationKind === "motion"}
+              disabled={active}
+              onClick={() => setCreationKind("motion")}
+              type="button"
+            >
+              <Clapperboard aria-hidden="true" size={15} />
+              <span>Motion</span>
+            </button>
           </div>
         </div>
         {creationKind === "script" ? (
@@ -314,7 +326,7 @@ export function TaskWorkspace({
             prepareCycle={prepareCycle}
             utilityReady={utilityReady}
           />
-        ) : (
+        ) : creationKind === "avatar" ? (
           <DigitalHumanForm
             active={active}
             api={api}
@@ -334,6 +346,28 @@ export function TaskWorkspace({
             })}
             prepareCycle={prepareCycle}
             utilityReady={utilityReady}
+          />
+        ) : (
+          <ImageToVideoForm
+            active={active}
+            api={api}
+            onStartFailed={() => replaceActivity({
+              action: "Task could not be started",
+              error: { message: "Task could not be started", retryable: false },
+              phase: "failed",
+              progress: 0,
+              warnings: [],
+            })}
+            onStarted={onStarted}
+            onStarting={() => replaceActivity({
+              action: "Starting task",
+              phase: "starting",
+              progress: 0,
+              warnings: [],
+            })}
+            prepareCycle={prepareCycle}
+            utilityReady={utilityReady}
+            workflowCatalogRevision={workflowCatalogRevision}
           />
         )}
         <TaskActivity

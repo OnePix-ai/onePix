@@ -7,6 +7,7 @@ import { fileURLToPath } from "node:url";
 import {
   createAssetBasedInput,
   createDigitalHumanInput,
+  createImageToVideoInput,
   createStandardInput,
 } from "@onepix/application";
 import { templateSummarySchema } from "@onepix/contracts";
@@ -31,6 +32,10 @@ const quickCreateSource = readFileSync(
 );
 const digitalHumanSource = readFileSync(
   join(rendererDirectory, "features/tasks/DigitalHumanForm.tsx"),
+  "utf8",
+);
+const imageToVideoSource = readFileSync(
+  join(rendererDirectory, "features/tasks/ImageToVideoForm.tsx"),
   "utf8",
 );
 const taskWorkspaceSource = readFileSync(
@@ -137,6 +142,28 @@ const ASSET_VIDEO = resourceRefSchema.parse({
   schema_version: 1,
   task_id: "task_quick_b",
 });
+const MOTION_SECOND_IMAGE = resourceRefSchema.parse({
+  digest: "4".repeat(64),
+  id: "res_01j00000000000000000000004",
+  schema_version: 1,
+  task_id: "task_quick_b",
+});
+const I2V_CATALOG = [{
+  display_name: "Wan Image-to-Video",
+  selection: {
+    model_id: "wan2.7-i2v-2026-04-25",
+    provider_id: "dashscope",
+  },
+  source: "direct" as const,
+}, {
+  display_name: "LTX Image-to-Video",
+  selection: {
+    model_id: "workflow-runtime",
+    provider_id: "comfyui.local",
+    workflow_id: "i2v-ltx2",
+  },
+  source: "workflow" as const,
+}];
 const PLAYBACK = playbackRefSchema.parse({
   digest: "e".repeat(64),
   expires_at: "2026-07-27T12:05:00.000Z",
@@ -332,6 +359,9 @@ interface ApiHarness {
   readonly api: OnePixApi;
   readonly cancel: ReturnType<typeof vi.fn<OnePixApi["task"]["cancel"]>>;
   readonly listTemplates: ReturnType<typeof vi.fn<OnePixApi["templates"]["list"]>>;
+  readonly i2vCatalog: ReturnType<
+    typeof vi.fn<OnePixApi["providers"]["i2vCatalog"]>
+  >;
   readonly prepare: ReturnType<typeof vi.fn<OnePixApi["task"]["prepare"]>>;
   readonly providerList: ReturnType<typeof vi.fn<OnePixApi["providers"]["list"]>>;
   readonly workflowCatalog: ReturnType<
@@ -402,6 +432,8 @@ function createApiHarness(
     });
   const providerList = vi.fn<OnePixApi["providers"]["list"]>()
     .mockResolvedValue([PROVIDER_PROFILE]);
+  const i2vCatalog = vi.fn<OnePixApi["providers"]["i2vCatalog"]>()
+    .mockResolvedValue([]);
   const workflowCatalog = vi.fn<OnePixApi["providers"]["workflowCatalog"]>()
     .mockResolvedValue(workflows);
   const providerRefresh = vi.fn<OnePixApi["providers"]["refreshWorkflows"]>()
@@ -428,7 +460,7 @@ function createApiHarness(
     health: { get: async () => ({}) },
     providers: {
       catalog: async () => [],
-      i2vCatalog: async () => [],
+      i2vCatalog,
       list: providerList,
       refreshWorkflows: providerRefresh,
       setCredential: providerSetCredential,
@@ -466,6 +498,7 @@ function createApiHarness(
   return {
     api,
     cancel,
+    i2vCatalog,
     listTemplates,
     prepare,
     providerList,
@@ -710,6 +743,186 @@ describe("Standard Quick Create", () => {
     expect(document.querySelector(".digital-human-form .task-activity-card")).toBeNull();
     expect(document.querySelector("dialog")).toBeNull();
     expect(document.body.textContent).not.toMatch(/\/private|character\.webp|product\.png/);
+    workbench.unmount();
+  });
+
+  it("creates one Motion task from an ordered image selection and shares task controls", async () => {
+    const harness = createApiHarness();
+    harness.i2vCatalog.mockResolvedValue(I2V_CATALOG);
+    harness.resourceSelectImages.mockResolvedValue({
+      images: [
+        { display_name: "/private/first-image.png", resource: ASSET_IMAGE },
+        { display_name: "second-image.webp", resource: MOTION_SECOND_IMAGE },
+      ],
+    });
+    harness.start.mockResolvedValue({ task_id: "task_quick_b" });
+    const workbench = renderWorkbench(harness);
+    await readyForm();
+
+    await userEvent.click(screen.getByRole("button", { name: "Motion" }));
+    const selectImages = await screen.findByRole("button", { name: "Select images" });
+    await waitFor(() => expect(selectImages).not.toHaveProperty("disabled", true));
+    await waitFor(() => expect(harness.i2vCatalog).toHaveBeenCalledTimes(1));
+    expect(screen.getByRole("combobox", { name: "Image-to-Video capability" }))
+      .toHaveProperty("value", JSON.stringify([
+        "dashscope",
+        "wan2.7-i2v-2026-04-25",
+        null,
+      ]));
+    await userEvent.click(selectImages);
+    expect(await screen.findByText("2 images selected")).toBeDefined();
+    expect(screen.getByText("First image will be used")).toBeDefined();
+    await userEvent.type(
+      screen.getByRole("textbox", { name: "Motion prompt" }),
+      "Slow camera push-in",
+    );
+    await userEvent.click(screen.getByRole("button", { name: "Create video" }));
+
+    const input = createImageToVideoInput({
+      images: [ASSET_IMAGE, MOTION_SECOND_IMAGE],
+      parameters: {},
+      prompt: "Slow camera push-in",
+      schema_version: 1,
+      selection: I2V_CATALOG[0]!.selection,
+    });
+    await waitFor(() => expect(harness.start).toHaveBeenCalledWith(
+      "task_quick_b",
+      {
+        input,
+        pipeline_id: "image-to-video",
+        pipeline_version: "1.0.0",
+        schema_version: 1,
+      },
+    ));
+    expect(harness.resourceSelectImages).toHaveBeenCalledWith("task_quick_b");
+    expect(document.querySelector("dialog")).toBeNull();
+    expect(document.querySelector(".image-to-video-form .task-activity-card")).toBeNull();
+    expect(document.querySelector(".image-to-video-form ul")).toBeNull();
+    expect(document.body.textContent).not.toMatch(/\/private|first-image\.png|second-image\.webp/);
+    for (const label of ["Script", "Assets", "Avatar", "Motion"]) {
+      expect(screen.getByRole("button", { name: label })).toHaveProperty("disabled", true);
+    }
+
+    emit(harness, {
+      action: "Utility interrupted",
+      event_type: "interrupted",
+      progress: 0.2,
+    });
+    await userEvent.click(screen.getByRole("button", { name: "Resume task" }));
+    expect(harness.resume).toHaveBeenCalledWith("task_quick_b");
+    await userEvent.click(screen.getByRole("button", { name: "Cancel task" }));
+    expect(harness.cancel).toHaveBeenCalledWith("task_quick_b");
+    workbench.unmount();
+  });
+
+  it("keeps Motion selection on import cancellation and replaces it on the next import", async () => {
+    const harness = createApiHarness();
+    harness.i2vCatalog.mockResolvedValue(I2V_CATALOG);
+    harness.resourceSelectImages.mockReset()
+      .mockResolvedValueOnce({
+        images: [
+          { display_name: "first.png", resource: ASSET_IMAGE },
+          { display_name: "second.png", resource: MOTION_SECOND_IMAGE },
+        ],
+      })
+      .mockResolvedValueOnce({})
+      .mockResolvedValueOnce({
+        images: [{ display_name: "replacement.png", resource: MOTION_SECOND_IMAGE }],
+      });
+    const workbench = renderWorkbench(harness);
+    await readyForm();
+    await userEvent.click(screen.getByRole("button", { name: "Motion" }));
+    const selectImages = await screen.findByRole("button", { name: "Select images" });
+    await waitFor(() => expect(selectImages).not.toHaveProperty("disabled", true));
+
+    await userEvent.click(selectImages);
+    expect(await screen.findByText("2 images selected")).toBeDefined();
+    await userEvent.click(selectImages);
+    expect(screen.getByText("2 images selected")).toBeDefined();
+    await userEvent.click(selectImages);
+    expect(await screen.findByText("1 image selected")).toBeDefined();
+    await userEvent.click(screen.getByRole("button", { name: "Create video" }));
+    expect((await screen.findByRole("alert")).textContent).toBe(
+      "Enter a motion prompt",
+    );
+    expect(document.body.textContent).not.toMatch(/first\.png|second\.png|replacement\.png/);
+    workbench.unmount();
+  });
+
+  it("reloads the Motion catalog after provider workflow refresh", async () => {
+    const harness = createApiHarness();
+    harness.providerList.mockResolvedValueOnce([RUNNINGHUB_PROFILE]);
+    harness.i2vCatalog.mockReset()
+      .mockResolvedValueOnce(I2V_CATALOG)
+      .mockResolvedValueOnce([...I2V_CATALOG].reverse());
+    const workbench = renderWorkbench(harness);
+    await readyForm();
+    await userEvent.click(screen.getByRole("button", { name: "Motion" }));
+    const selector = await screen.findByRole("combobox", {
+      name: "Image-to-Video capability",
+    });
+    await waitFor(() => expect(selector).toHaveProperty(
+      "value",
+      JSON.stringify(["dashscope", "wan2.7-i2v-2026-04-25", null]),
+    ));
+
+    await userEvent.click(await screen.findByRole("button", {
+      name: "RunningHub Workflows",
+    }));
+    await userEvent.click(screen.getByRole("button", { name: "Refresh workflows" }));
+    await screen.findByText("Workflows refreshed");
+    await waitFor(() => expect(harness.i2vCatalog).toHaveBeenCalledTimes(2));
+    expect(selector).toHaveProperty(
+      "value",
+      JSON.stringify(["comfyui.local", "workflow-runtime", "i2v-ltx2"]),
+    );
+    workbench.unmount();
+  });
+
+  it("disables empty Motion capability state and recovers preparation after one failed start", async () => {
+    const emptyHarness = createApiHarness();
+    const emptyWorkbench = renderWorkbench(emptyHarness);
+    await readyForm();
+    await userEvent.click(screen.getByRole("button", { name: "Motion" }));
+    const emptySelect = await screen.findByRole("combobox", {
+      name: "Image-to-Video capability",
+    });
+    await screen.findByRole("option", {
+      name: "No Image-to-Video capability available",
+    });
+    expect(emptySelect).toHaveProperty("disabled", true);
+    expect(screen.getByRole("button", { name: "Create video" }))
+      .toHaveProperty("disabled", true);
+    emptyWorkbench.unmount();
+
+    const harness = createApiHarness();
+    harness.i2vCatalog.mockResolvedValue(I2V_CATALOG);
+    harness.resourceSelectImages.mockResolvedValue({
+      images: [{ display_name: "first.png", resource: ASSET_IMAGE }],
+    });
+    const pending = deferred<{ task_id: string }>();
+    harness.start.mockReset()
+      .mockReturnValueOnce(pending.promise)
+      .mockResolvedValue({ task_id: "task_quick_b" });
+    const workbench = renderWorkbench(harness);
+    await readyForm();
+    await userEvent.click(screen.getByRole("button", { name: "Motion" }));
+    const selectImages = await screen.findByRole("button", { name: "Select images" });
+    await waitFor(() => expect(selectImages).not.toHaveProperty("disabled", true));
+    await userEvent.click(selectImages);
+    await userEvent.type(
+      screen.getByRole("textbox", { name: "Motion prompt" }),
+      "Slow camera push-in",
+    );
+    const form = document.querySelector(".image-to-video-form");
+    if (!(form instanceof HTMLFormElement)) throw new Error("Motion form is missing");
+    fireEvent.submit(form);
+    fireEvent.submit(form);
+    expect(harness.start).toHaveBeenCalledTimes(1);
+    pending.reject(new Error("start failed"));
+    await waitFor(() => expect(harness.prepare).toHaveBeenCalledTimes(3));
+    expect(screen.getByText("No images selected")).toBeDefined();
+    await waitFor(() => expect(selectImages).not.toHaveProperty("disabled", true));
     workbench.unmount();
   });
 
@@ -2412,6 +2625,10 @@ describe("Standard Quick Create", () => {
     expect(quickCreateSource).toMatch(/\bUpload\b/);
     expect(digitalHumanSource).toMatch(/\bImage\b/);
     expect(digitalHumanSource).toMatch(/\bPlay\b/);
+    expect(imageToVideoSource).toMatch(/\bImages\b/);
+    expect(imageToVideoSource).toMatch(/\bPlay\b/);
+    expect(imageToVideoSource).not.toMatch(/TaskActivity|<ul|<dialog/);
+    expect(taskWorkspaceSource).toMatch(/\bClapperboard\b/);
     expect(taskWorkspaceSource).toMatch(/\bUserRound\b/);
     expect(taskActivitySource).toMatch(/\bSquare\b/);
     expect(taskActivitySource).toMatch(/\bRotateCcw\b/);
@@ -2432,8 +2649,12 @@ describe("Standard Quick Create", () => {
     expect(document.querySelector(".quick-create-flow > .task-activity-card")).not.toBeNull();
     expect(appCss).toMatch(/\.quick-create-grid\s*\{[^}]*grid-template-columns:\s*repeat\(2, minmax\(0, 1fr\)\)/s);
     expect(appCss).toMatch(/\.digital-human-grid\s*\{[^}]*grid-template-columns:\s*repeat\(2, minmax\(0, 1fr\)\)/s);
+    expect(appCss).toMatch(/\.image-to-video-grid\s*\{[^}]*grid-template-columns:\s*repeat\(2, minmax\(0, 1fr\)\)/s);
+    expect(appCss).toMatch(/\.source-type-control\s*\{[^}]*grid-template-columns:\s*repeat\(4, minmax\(82px, 1fr\)\)/s);
     expect(appCss).toMatch(/@media\s*\(max-width:\s*639px\)[\s\S]*\.quick-create-grid\s*\{[^}]*grid-template-columns:\s*minmax\(0, 1fr\)/s);
     expect(appCss).toMatch(/@media\s*\(max-width:\s*639px\)[\s\S]*\.digital-human-grid\s*\{[^}]*grid-template-columns:\s*minmax\(0, 1fr\)/s);
+    expect(appCss).toMatch(/@media\s*\(max-width:\s*639px\)[\s\S]*\.image-to-video-grid\s*\{[^}]*grid-template-columns:\s*minmax\(0, 1fr\)/s);
+    expect(appCss).toMatch(/@media\s*\(max-width:\s*639px\)[\s\S]*\.source-type-control\s*\{[^}]*grid-template-columns:\s*repeat\(4, minmax\(0, 1fr\)\)/s);
     expect(appCss).toMatch(/\.result-video\s*\{[^}]*aspect-ratio:\s*16\s*\/\s*9/s);
     expect(appCss).not.toMatch(/gradient|\.orb|overflow-x\s*:\s*(?:clip|hidden)/i);
     expect(appCss).not.toMatch(/border-radius:\s*(?:9|[1-9][0-9]+)px/);
