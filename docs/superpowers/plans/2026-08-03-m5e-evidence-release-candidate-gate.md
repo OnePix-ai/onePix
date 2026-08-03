@@ -726,7 +726,7 @@ git add package.json scripts/run-m5e-check.runtime.mjs scripts/run-m5e-tests.run
 git commit -m "test: add consolidated m5e local gate"
 ```
 
-- [ ] **Step 9: Run the guarded coverage and repeat wrappers on the clean commit**
+- [x] **Step 9: Run the guarded coverage and repeat wrappers on the clean commit**
 
 ```bash
 pnpm test:m5e:coverage

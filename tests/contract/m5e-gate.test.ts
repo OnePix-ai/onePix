@@ -370,4 +370,35 @@ describe("M5E consolidated local gate", () => {
       expect(attempts).toBe(1);
     }
   });
+
+  it("runs exactly twenty successful repeats with 220 passed assertions", async () => {
+    let calls = 0;
+    const report = repeatReport();
+    const tests = M5E_REPEAT_TEST_NAMES.map((name: string) => ({
+      name,
+      status: "passed",
+    }));
+    const attempts = await runM5ERepeat({
+      executionContext: { repositoryRoot: process.cwd() },
+      runAttempt: async () => {
+        calls += 1;
+        return {
+          externalConnections: 0,
+          paidOperations: 0,
+          report,
+          safeResultSha256: M5E_REPEAT_SAFE_RESULT_SHA256,
+          tests,
+        };
+      },
+      snapshot: async () => snapshot,
+    });
+
+    expect(calls).toBe(M5E_REPEAT_ATTEMPTS);
+    expect(attempts).toHaveLength(M5E_REPEAT_ATTEMPTS);
+    expect(attempts.reduce(
+      (total: number, attempt: { tests: readonly unknown[] }) =>
+        total + attempt.tests.length,
+      0,
+    )).toBe(220);
+  });
 });
