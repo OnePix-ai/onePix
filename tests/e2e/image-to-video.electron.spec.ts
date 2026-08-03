@@ -50,6 +50,9 @@ interface ResourceManifest {
   }[];
 }
 
+const firstSelectedImage = "daylight-portrait-4x5.webp";
+const ignoredSelectedImage = "modern-technology-workspace-16x9.webp";
+
 async function diagnostics(app: ElectronApplication): Promise<MainDiagnostics> {
   return app.evaluate(({ app: electronApp }) => {
     const hook = (
@@ -145,6 +148,16 @@ async function resourceManifest(
   const text = await readFile(path, "utf8");
   expect(text).not.toMatch(/\/(?:Users|private|tmp)\//u);
   return JSON.parse(text) as ResourceManifest;
+}
+
+function resourceId(manifest: ResourceManifest, displayName: string): string {
+  const resource = manifest.resources.find(
+    ({ display_name: candidate }) => candidate === displayName,
+  );
+  if (resource === undefined) {
+    throw new Error(`Expected E2E resource is missing: ${displayName}`);
+  }
+  return resource.id;
 }
 
 async function capabilityAudit(profilePath: string): Promise<CapabilityAudit[]> {
@@ -397,12 +410,19 @@ test("runs Motion first-image-only, cancellation, and recovery offline", async (
       operation === "video.generate" && provider === "fixture"
     )).toBe(true);
     expect(audit.map(({ resource_ids }) => resource_ids)).toEqual([
-      [firstManifest.resources[0]!.id],
-      [resumedManifest.resources[0]!.id],
+      [resourceId(firstManifest, firstSelectedImage)],
+      [resourceId(resumedManifest, firstSelectedImage)],
     ]);
-    expect(audit.flatMap(({ resource_ids }) => resource_ids)).not.toContain(
-      cancelledManifest.resources[0]!.id,
+    const auditedResourceIds = audit.flatMap(({ resource_ids }) => resource_ids);
+    expect(auditedResourceIds).not.toContain(
+      resourceId(firstManifest, ignoredSelectedImage),
     );
+    expect(auditedResourceIds).not.toContain(
+      resourceId(resumedManifest, ignoredSelectedImage),
+    );
+    for (const resource of cancelledManifest.resources) {
+      expect(auditedResourceIds).not.toContain(resource.id);
+    }
 
     const artifacts = JSON.parse(await readFile(
       join(profilePath, "onepix", "tasks", resumedTaskId, "artifacts.json"),
