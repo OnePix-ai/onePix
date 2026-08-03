@@ -1,0 +1,23 @@
+{
+  "character_image": {
+    "digest": "039058c6f2c0cb492c533b0a4d14ef77cc0f78abccced5287d84a1a2011cfb81",
+    "id": "res_00000000000000000000000001",
+    "schema_version": 1,
+    "task_id": "task_action_transfer_duration_limit"
+  },
+  "prompt": "Match the reference dance",
+  "reference_duration_seconds": 30.9,
+  "reference_video": {
+    "digest": "787c798e39a5bc1910355bae6d0cd87a36b2e10fd0202a83e3bb6b005da83472",
+    "id": "res_00000000000000000000000002",
+    "schema_version": 1,
+    "task_id": "task_action_transfer_duration_limit"
+  },
+  "scenario_id": "action-transfer.duration-limit",
+  "schema_version": 1,
+  "selection": {
+    "model_id": "fixture-action-transfer",
+    "provider_id": "fixture"
+  },
+  "task_id": "task_action_transfer_duration_limit"
+}
