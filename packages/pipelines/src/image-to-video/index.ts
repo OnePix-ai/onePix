@@ -15,18 +15,29 @@ export {
   type ImageToVideoWarningV1,
 } from "./contracts.js";
 export { imageToVideoProgress } from "./progress.js";
+export {
+  createImageToVideoDefinition,
+  type ImageToVideoDefinition,
+  type ImageToVideoDefinitionOptions,
+} from "./definition.js";
 export type {
   ImageToVideoCapabilityResolveRequest,
   ImageToVideoGenerationRequest,
   ImageToVideoImageCheckRequest,
   ImageToVideoPublicationRequest,
   ImageToVideoCapabilityServices,
+  ImageToVideoFinalizationServices,
+  ImageToVideoGenerationServices,
+  ImageToVideoPublicationServices,
   ImageToVideoServices,
   ImageToVideoSetupServices,
 } from "./services.js";
 export {
+  finalizeImageToVideo,
+  generateImageToVideo,
   resolveImageToVideoCapability,
   setupImageToVideoEnvironment,
+  verifyAndPublishImageToVideo,
 } from "./steps/index.js";
 export {
   deepFreezeImageToVideo,

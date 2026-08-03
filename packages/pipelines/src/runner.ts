@@ -13,6 +13,7 @@ import {
 } from "@onepix/application";
 import {
   digitalHumanPipelineStages,
+  imageToVideoPipelineStages,
   onePixErrorRecordSchema,
   pipelineEventSchema,
   pipelineRequestSchema,
@@ -89,7 +90,11 @@ export const pipelineRunResultSchema = z
   .object({
     completed_stages: z.array(pipelineStageSchema).min(1)
       .superRefine((stages, context) => {
-        const recognized = [pipelineStages, digitalHumanPipelineStages].some(
+        const recognized = [
+          pipelineStages,
+          digitalHumanPipelineStages,
+          imageToVideoPipelineStages,
+        ].some(
           (expected) =>
             stages.length === expected.length &&
             new Set(stages).size === expected.length &&

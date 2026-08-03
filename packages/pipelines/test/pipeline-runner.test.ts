@@ -9,6 +9,7 @@ import type {
 } from "@onepix/application";
 import {
   digitalHumanPipelineStages,
+  imageToVideoPipelineStages,
   pipelineStages,
   type PipelineEventV1,
   type PipelineStage,
@@ -329,6 +330,16 @@ describe("PipelineRunner", () => {
       status: "completed",
       task_id: "task_fixture",
     }).completed_stages).toEqual(digitalHumanPipelineStages);
+  });
+
+  it("accepts the complete Image-to-Video five-stage lifecycle", () => {
+    expect(pipelineRunResultSchema.parse({
+      completed_stages: [...imageToVideoPipelineStages],
+      output: { pipeline: "image-to-video@1.0.0" },
+      schema_version: 1,
+      status: "completed",
+      task_id: "task_fixture",
+    }).completed_stages).toEqual(imageToVideoPipelineStages);
   });
 
   it.each([

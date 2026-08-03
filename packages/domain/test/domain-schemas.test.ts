@@ -6,6 +6,7 @@ import {
   artifactRefSchema,
   configSnapshotSchema,
   historyJsonValueSchema,
+  imageToVideoPipelineStages,
   isoDateTimeSchema,
   onePixErrorRecordSchema,
   pipelineEventSchema,
@@ -170,6 +171,13 @@ describe("Domain schemas", () => {
       "initialize_storyboard",
       "produce_assets",
       "post_production",
+      "finalize",
+    ]);
+    expect(imageToVideoPipelineStages).toEqual([
+      "setup_environment",
+      "resolve_capability",
+      "generate_video",
+      "verify_and_publish",
       "finalize",
     ]);
   });

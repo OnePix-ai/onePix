@@ -43,6 +43,7 @@ export {
   pipelineRequestSchema,
   pipelineStages,
   digitalHumanPipelineStages,
+  imageToVideoPipelineStages,
   pipelineStageSchema,
   skillReferenceSchema,
   stepReferenceSchema,

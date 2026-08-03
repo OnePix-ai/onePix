@@ -28,8 +28,20 @@ export const digitalHumanPipelineStages = [
   "finalize",
 ] as const;
 
+export const imageToVideoPipelineStages = [
+  "setup_environment",
+  "resolve_capability",
+  "generate_video",
+  "verify_and_publish",
+  "finalize",
+] as const;
+
 export const pipelineStageSchema = z.enum([
-  ...new Set([...pipelineStages, ...digitalHumanPipelineStages]),
+  ...new Set([
+    ...pipelineStages,
+    ...digitalHumanPipelineStages,
+    ...imageToVideoPipelineStages,
+  ]),
 ]);
 
 const pipelineIdSchema = z.string().regex(/^[a-z][a-z0-9.-]{0,63}$/u);

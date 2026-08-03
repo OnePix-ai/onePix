@@ -105,7 +105,7 @@ function completedContexts() {
   const published = {
     ...generated,
     final_video: {
-      artifact: artifact(intended.artifact.id, "video", "4"),
+      artifact: artifact(intended.artifact.id, "video", "3"),
       path: intended.path,
       probe: VIDEO_PROBE,
       size: 8_192,

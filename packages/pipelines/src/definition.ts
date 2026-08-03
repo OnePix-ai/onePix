@@ -8,6 +8,7 @@ import type {
 import {
   contractVersionSchema,
   digitalHumanPipelineStages,
+  imageToVideoPipelineStages,
   pipelineReferenceSchema,
   pipelineStages,
   stepReferenceSchema,
@@ -24,7 +25,9 @@ export function validatePipelineDefinition<
   pipelineReferenceSchema.parse({ id: definition.id, version: definition.version });
   const expectedStages = definition.id === "digital-human"
     ? digitalHumanPipelineStages
-    : pipelineStages;
+    : definition.id === "image-to-video"
+      ? imageToVideoPipelineStages
+      : pipelineStages;
 
   if (definition.steps.length !== expectedStages.length) {
     throw new Error(`Pipeline definition must contain exactly ${expectedStages.length} steps`);

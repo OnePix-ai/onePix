@@ -49,7 +49,7 @@ export const imageToVideoMeasuredPublishedVideoSchema = z.object({
   artifact: artifactRefSchema,
   path: relativeArtifactPathSchema,
   probe: normalizedProbeSchema,
-  size: z.number().int().min(0),
+  size: z.number().int().positive(),
 }).strict().superRefine((value, context) => {
   if (value.artifact.kind !== "video") {
     context.addIssue({
@@ -222,7 +222,12 @@ export const imageToVideoContextSchema = z.object({
   }
   if (
     value.final_video !== null &&
-    (value.intended === null || !matchesIntended(value.final_video, value.intended))
+    (
+      value.intended === null ||
+      value.candidate === null ||
+      !matchesIntended(value.final_video, value.intended) ||
+      value.final_video.artifact.digest !== value.candidate.digest
+    )
   ) {
     context.addIssue({
       code: "custom",

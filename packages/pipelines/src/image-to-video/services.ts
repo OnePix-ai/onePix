@@ -80,3 +80,16 @@ export interface ImageToVideoSetupServices {
 export interface ImageToVideoCapabilityServices {
   readonly capabilities: ImageToVideoServices["capabilities"];
 }
+
+export interface ImageToVideoGenerationServices {
+  readonly generation: ImageToVideoServices["generation"];
+}
+
+export interface ImageToVideoPublicationServices {
+  readonly media: Pick<ImageToVideoServices["media"], "publishFinal">;
+}
+
+export interface ImageToVideoFinalizationServices {
+  readonly clock: Clock;
+  readonly persistence: Pick<StandardPersistencePort, "saveMetadata">;
+}
