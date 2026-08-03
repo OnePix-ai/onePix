@@ -14,7 +14,7 @@ import {
   type UtilityEvent,
 } from "@onepix/contracts";
 import type { PipelineRequestV1 } from "@onepix/domain";
-import { PipelineRunner } from "@onepix/pipelines";
+import { createAssetBasedDefinition, PipelineRunner } from "@onepix/pipelines";
 import {
   FsArtifactStore,
   FsCheckpointStore,
@@ -93,7 +93,10 @@ import {
   readUtilityFixtureCapabilitySetting,
 } from "../utility-execution-mode.js";
 import { UtilityGenerationMediaStore } from "./asset-based/generation-media-store.js";
-import { createUtilityAssetBasedTaskServiceFactory } from "./asset-based/services.js";
+import {
+  createUtilityAssetBasedTaskServiceFactory,
+  createUtilityFixtureAssetBasedServices,
+} from "./asset-based/services.js";
 import { StandardArtifactManifestRegistry } from "./standard/media-service.js";
 
 interface ElectronParentPort {
@@ -410,24 +413,25 @@ const fixtureCapabilityAuditPath = join(
   "onepix",
   "m4-fixture-capability-audit.jsonl",
 );
+const fixtureCapabilityAudit = fixtureCapabilities
+  ? (operation: string) => appendFileSync(
+      fixtureCapabilityAuditPath,
+      `${JSON.stringify({
+        network: false,
+        operation,
+        paid: false,
+        provider: "deterministic",
+      })}\n`,
+      "utf8",
+    )
+  : undefined;
 const standard = createUtilityStandardServices({
   artifactManifest,
   artifactStore,
   bundleLoader,
   clock,
   fixtureCapabilities,
-  fixtureCapabilityAudit: fixtureCapabilities
-    ? (operation) => appendFileSync(
-        fixtureCapabilityAuditPath,
-        `${JSON.stringify({
-          network: false,
-          operation,
-          paid: false,
-          provider: "deterministic",
-        })}\n`,
-        "utf8",
-      )
-    : undefined,
+  fixtureCapabilityAudit,
   fixtureVideoBytes: fixtureCapabilities
     ? new Uint8Array(readFileSync(
         join(repositoryRoot, "tests", "fixtures", "media", "input.mp4"),
@@ -467,6 +471,21 @@ const assetBasedTaskServices = createUtilityAssetBasedTaskServiceFactory({
   media: standard.media,
   standardTaskServices: standard.taskServices,
 });
+const fixtureAssetBasedTask = fixtureCapabilities
+  ? Object.freeze({
+      definition: createAssetBasedDefinition(),
+      services: createUtilityFixtureAssetBasedServices({
+        artifactManifest,
+        artifactStore,
+        fixtureCapabilityAudit,
+        generationMedia: generationMediaStore,
+        ids: standardIds,
+        media: standard.media,
+        standard: standard.services,
+        standardTaskServices: standard.taskServices,
+      }),
+    })
+  : undefined;
 const registry = standard.registry;
 const execution = new UtilityPipelineExecutionAdapter({
   clock,
@@ -499,6 +518,15 @@ const execution = new UtilityPipelineExecutionAdapter({
       ),
     };
   },
+  localTasks: fixtureAssetBasedTask === undefined
+    ? undefined
+    : {
+        create(id, version) {
+          return id === "asset-based" && version === "1.0.0"
+            ? fixtureAssetBasedTask
+            : undefined;
+        },
+      },
   providerTasks: fixtureCapabilities
     ? undefined
     : {

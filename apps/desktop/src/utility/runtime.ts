@@ -108,6 +108,12 @@ export interface UtilityPipelineRunnerPort {
 export interface UtilityPipelineExecutionDependencies {
   readonly clock: UtilityClock;
   readonly createRunner: (observer: PipelineExecutionObserver) => UtilityPipelineRunnerPort;
+  readonly localTasks?: {
+    create(
+      id: string,
+      version: ContractVersion,
+    ): { readonly definition: unknown; readonly services: object } | undefined;
+  } | undefined;
   readonly registry: {
     get(id: string, version: ContractVersion): unknown;
   };
@@ -194,6 +200,12 @@ export class UtilityPipelineExecutionAdapter implements PipelineExecutionPort {
     request: PipelineRequestV1,
     observer: PipelineExecutionObserver,
   ): Promise<PipelineExecutionOutcome> {
+    const localTask = this.#dependencies.providerTasks === undefined
+      ? this.#dependencies.localTasks?.create(
+          request.pipeline_id,
+          request.pipeline_version,
+        )
+      : undefined;
     const providerFactory = this.#dependencies.providerTasks === undefined
       ? undefined
       : providerTaskFactory(
@@ -202,10 +214,10 @@ export class UtilityPipelineExecutionAdapter implements PipelineExecutionPort {
           request.pipeline_version,
         );
     const definition = this.#dependencies.providerTasks === undefined
-      ? this.#dependencies.registry.get(
-          request.pipeline_id,
-          request.pipeline_version,
-        )
+      ? localTask?.definition ?? this.#dependencies.registry.get(
+        request.pipeline_id,
+        request.pipeline_version,
+      )
       : providerFactory !== undefined
         ? null
         : undefined;
@@ -217,6 +229,7 @@ export class UtilityPipelineExecutionAdapter implements PipelineExecutionPort {
       definition,
       request.pipeline_id,
       request.pipeline_version,
+      localTask?.services ?? this.#dependencies.services,
       request.input,
       observer,
       false,
@@ -240,6 +253,12 @@ export class UtilityPipelineExecutionAdapter implements PipelineExecutionPort {
     if (run === undefined) {
       return this.#failedBeforeRunner(observer, pipelineFailure);
     }
+    const localTask = this.#dependencies.providerTasks === undefined
+      ? this.#dependencies.localTasks?.create(
+          run.pipeline_id,
+          run.pipeline_version,
+        )
+      : undefined;
     const providerFactory = this.#dependencies.providerTasks === undefined
       ? undefined
       : providerTaskFactory(
@@ -248,10 +267,10 @@ export class UtilityPipelineExecutionAdapter implements PipelineExecutionPort {
           run.pipeline_version,
         );
     const definition = this.#dependencies.providerTasks === undefined
-      ? this.#dependencies.registry.get(
-          run.pipeline_id,
-          run.pipeline_version,
-        )
+      ? localTask?.definition ?? this.#dependencies.registry.get(
+        run.pipeline_id,
+        run.pipeline_version,
+      )
       : providerFactory !== undefined
         ? null
         : undefined;
@@ -263,6 +282,7 @@ export class UtilityPipelineExecutionAdapter implements PipelineExecutionPort {
       definition,
       run.pipeline_id,
       run.pipeline_version,
+      localTask?.services ?? this.#dependencies.services,
       undefined,
       observer,
       true,
@@ -274,6 +294,7 @@ export class UtilityPipelineExecutionAdapter implements PipelineExecutionPort {
     definition: unknown,
     pipelineId: string,
     pipelineVersion: ContractVersion,
+    localServices: object,
     input: unknown,
     observer: PipelineExecutionObserver,
     resume: boolean,
@@ -292,7 +313,7 @@ export class UtilityPipelineExecutionAdapter implements PipelineExecutionPort {
 
     try {
       let taskDefinition = definition;
-      let taskServices = this.#dependencies.services;
+      let taskServices = localServices;
       if (providerTasks !== undefined) {
         if (resume) {
           const snapshot = await providerTasks.snapshots.loadForTask(taskId);

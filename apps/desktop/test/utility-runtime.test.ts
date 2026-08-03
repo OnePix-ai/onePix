@@ -1170,6 +1170,51 @@ describe("UtilityPipelineExecutionAdapter", () => {
     })]);
   });
 
+  it("pairs exact local definitions and services for start and resume", async () => {
+    const definition = Object.freeze({ pipeline: "asset fixture" });
+    const services = Object.freeze({ services: "asset fixture" });
+    const localLookups: Array<[string, string]> = [];
+    const runCalls: Array<{ definition: unknown; services: object }> = [];
+    const resumeCalls: Array<{ definition: unknown; services: object }> = [];
+    const adapter = new UtilityPipelineExecutionAdapter({
+      clock: { now: () => new Date("2026-07-11T12:34:56.000Z") },
+      createRunner: () => ({
+        run: async (request) => {
+          runCalls.push(request);
+          return { output: null };
+        },
+        resume: async (request) => {
+          resumeCalls.push(request);
+          return { output: null };
+        },
+      }),
+      localTasks: {
+        create(id, version) {
+          localLookups.push([id, version]);
+          return id === "asset-based" && version === "1.0.0"
+            ? { definition, services }
+            : undefined;
+        },
+      },
+      registry: { get: () => undefined },
+      services: Object.freeze({ services: "fallback" }),
+      taskRuns: { loadRun: async () => failedRun },
+    });
+    const observer = { onEvent: async () => undefined };
+
+    await expect(adapter.start("task_start", PIPELINE_REQUEST, observer))
+      .resolves.toMatchObject({ status: "completed" });
+    await expect(adapter.resume("task_resume", observer))
+      .resolves.toMatchObject({ status: "completed" });
+
+    expect(localLookups).toEqual([
+      ["asset-based", "1.0.0"],
+      ["asset-based", "1.0.0"],
+    ]);
+    expect(runCalls).toEqual([expect.objectContaining({ definition, services })]);
+    expect(resumeCalls).toEqual([expect.objectContaining({ definition, services })]);
+  });
+
   it("returns and emits a sanitized PIPELINE_NOT_FOUND failure", async () => {
     const harness = createExecutionHarness(false);
     await expect(harness.adapter.start("task_missing", PIPELINE_REQUEST, harness.observer)).resolves.toMatchObject({

@@ -35,7 +35,10 @@ interface OpenedSource {
   readonly source: TaskResourceImportSource;
 }
 
-async function openedSource(path: string): Promise<OpenedSource> {
+async function openedSource(
+  path: string,
+  mediaType = "audio/wav",
+): Promise<OpenedSource> {
   const before = await lstat(path);
   const handle = await open(
     path,
@@ -63,7 +66,7 @@ async function openedSource(path: string): Promise<OpenedSource> {
       assertIdentity,
       displayName: basename(path),
       handle,
-      mediaType: "audio/wav",
+      mediaType,
     },
   };
 }
@@ -137,6 +140,44 @@ describe("TaskResourceStore", () => {
         .rejects.toMatchObject({ code: "STORAGE_FAILED" });
     } finally {
       await opened.close();
+    }
+  });
+
+  it("accepts only the bounded native audio, image, and video media types", async () => {
+    const mediaTypes = [
+      "audio/aac",
+      "audio/flac",
+      "audio/mp4",
+      "audio/mpeg",
+      "audio/ogg",
+      "audio/wav",
+      "audio/webm",
+      "image/gif",
+      "image/jpeg",
+      "image/png",
+      "image/webp",
+      "video/mp4",
+      "video/quicktime",
+      "video/webm",
+      "video/x-matroska",
+      "video/x-msvideo",
+    ];
+    for (const [index, mediaType] of mediaTypes.entries()) {
+      await writeFile(sourcePath, Buffer.from(`fixture-${String(index)}`));
+      const opened = await openedSource(sourcePath, mediaType);
+      try {
+        const reference = await store.import(`task_media_${String(index)}`, opened.source);
+        await expect(store.resolve(reference)).resolves.toMatchObject({ mediaType });
+      } finally {
+        await opened.close();
+      }
+    }
+
+    const unknown = await openedSource(sourcePath, "application/octet-stream");
+    try {
+      expectStorageFailure(await captureFailure(store.import(TASK_A, unknown.source)));
+    } finally {
+      await unknown.close();
     }
   });
 

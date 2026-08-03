@@ -233,13 +233,26 @@ h3 {
   min-width: 0;
 }
 
-.quick-create-heading,
+.task-workspace-heading,
 .quick-create-actions {
   align-items: center;
   display: flex;
   gap: 16px;
   justify-content: space-between;
   min-width: 0;
+}
+
+.task-workspace-heading,
+.quick-create-mode-row {
+  align-items: center;
+  display: flex;
+  gap: 16px;
+  justify-content: space-between;
+  min-width: 0;
+}
+
+.quick-create-mode-row {
+  justify-content: flex-end;
 }
 
 .segmented-control {
@@ -253,13 +266,20 @@ h3 {
 }
 
 .segmented-control button {
+  align-items: center;
   background: transparent;
   border: 0;
   color: #3e4a50;
   font-size: 13px;
   font-weight: 700;
+  gap: 6px;
+  justify-content: center;
   min-height: 34px;
   padding: 0 12px;
+}
+
+.source-type-control {
+  grid-template-columns: repeat(2, minmax(96px, 1fr));
 }
 
 .segmented-control button[aria-pressed="true"] {
@@ -273,6 +293,66 @@ h3 {
   gap: 14px 16px;
   grid-template-columns: repeat(2, minmax(0, 1fr));
   min-width: 0;
+}
+
+.asset-create-grid {
+  display: grid;
+  gap: 14px 16px;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  min-width: 0;
+}
+
+.asset-picker,
+.asset-intent-field {
+  grid-column: 1 / -1;
+}
+
+.asset-picker {
+  display: grid;
+  gap: 9px;
+}
+
+.asset-picker-row {
+  align-items: center;
+  display: flex;
+  gap: 12px;
+  justify-content: space-between;
+  min-width: 0;
+}
+
+.asset-picker-row output {
+  color: #5c676d;
+  font-size: 12px;
+}
+
+.asset-list {
+  border-top: 1px solid #d8dddf;
+  list-style: none;
+  margin: 2px 0 0;
+  padding: 0;
+}
+
+.asset-list li {
+  align-items: center;
+  border-bottom: 1px solid #e0e5e6;
+  color: #3e4a50;
+  display: grid;
+  font-size: 13px;
+  gap: 9px;
+  grid-template-columns: 18px minmax(0, 1fr) auto;
+  min-height: 38px;
+  min-width: 0;
+  padding: 6px 2px;
+}
+
+.asset-list li > span:not(.asset-kind) {
+  overflow-wrap: anywhere;
+}
+
+.asset-kind {
+  color: #5c676d;
+  font-size: 11px;
+  text-transform: uppercase;
 }
 
 .advanced-grid {
@@ -1031,7 +1111,7 @@ h3 {
     grid-template-columns: minmax(0, 1fr);
   }
 
-  .quick-create-heading,
+  .task-workspace-heading,
   .quick-create-actions {
     align-items: stretch;
     flex-direction: column;
@@ -1043,6 +1123,15 @@ h3 {
 
   .quick-create-grid {
     grid-template-columns: minmax(0, 1fr);
+  }
+
+  .asset-create-grid {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .asset-picker,
+  .asset-intent-field {
+    grid-column: auto;
   }
 
   .advanced-grid {

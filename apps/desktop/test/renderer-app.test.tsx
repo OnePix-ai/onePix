@@ -4,7 +4,7 @@ import { readFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 
-import { createStandardInput } from "@onepix/application";
+import { createAssetBasedInput, createStandardInput } from "@onepix/application";
 import { templateSummarySchema } from "@onepix/contracts";
 import {
   playbackRefSchema,
@@ -78,6 +78,19 @@ const STATIC_TEMPLATE = templateSummarySchema.parse({
   displayName: "Static quote",
   id: "onepix.1080x1920.static-quote",
 });
+const ASSET_TEMPLATE = templateSummarySchema.parse({
+  ...TEMPLATE,
+  agentMetadata: {
+    compatibleInputs: [],
+    summary: "Asset staging layout",
+    tags: ["asset-first"],
+    visualTraits: ["portrait"],
+  },
+  digest: "5".repeat(64),
+  displayName: "Asset Composer",
+  hidden: true,
+  id: "onepix.1080x1920.asset-default",
+});
 const TEMPLATE_REF = templateBundleRefSchema.parse({
   digest: TEMPLATE.digest,
   id: TEMPLATE.id,
@@ -99,6 +112,18 @@ const REFERENCE_AUDIO = resourceRefSchema.parse({
   id: "res_01j00000000000000000000001",
   schema_version: 1,
   task_id: "task_quick_a",
+});
+const ASSET_IMAGE = resourceRefSchema.parse({
+  digest: "8".repeat(64),
+  id: "res_01j00000000000000000000002",
+  schema_version: 1,
+  task_id: "task_quick_b",
+});
+const ASSET_VIDEO = resourceRefSchema.parse({
+  digest: "9".repeat(64),
+  id: "res_01j00000000000000000000003",
+  schema_version: 1,
+  task_id: "task_quick_b",
 });
 const PLAYBACK = playbackRefSchema.parse({
   digest: "e".repeat(64),
@@ -309,6 +334,9 @@ interface ApiHarness {
   readonly providerTest: ReturnType<typeof vi.fn<OnePixApi["providers"]["test"]>>;
   readonly providerUpsert: ReturnType<typeof vi.fn<OnePixApi["providers"]["upsert"]>>;
   readonly resourceSelect: ReturnType<typeof vi.fn<OnePixApi["resource"]["select"]>>;
+  readonly resourceSelectAssets: ReturnType<
+    typeof vi.fn<OnePixApi["resource"]["selectAssets"]>
+  >;
   readonly resume: ReturnType<typeof vi.fn<OnePixApi["task"]["resume"]>>;
   readonly start: ReturnType<typeof vi.fn<OnePixApi["task"]["start"]>>;
   readonly subscriptions: Array<{
@@ -343,9 +371,16 @@ function createApiHarness(
   const resume = vi.fn<OnePixApi["task"]["resume"]>()
     .mockImplementation(async (taskId) => ({ task_id: taskId }));
   const listTemplates = vi.fn<OnePixApi["templates"]["list"]>()
-    .mockResolvedValue([TEMPLATE, SECOND_TEMPLATE]);
+    .mockResolvedValue([TEMPLATE, SECOND_TEMPLATE, ASSET_TEMPLATE]);
   const resourceSelect = vi.fn<OnePixApi["resource"]["select"]>()
     .mockResolvedValue({ display_name: "audio.wav", resource: BGM });
+  const resourceSelectAssets = vi.fn<OnePixApi["resource"]["selectAssets"]>()
+    .mockResolvedValue({
+      assets: [
+        { display_name: "portrait.webp", kind: "image", resource: ASSET_IMAGE },
+        { display_name: "motion.mp4", kind: "video", resource: ASSET_VIDEO },
+      ],
+    });
   const providerList = vi.fn<OnePixApi["providers"]["list"]>()
     .mockResolvedValue([PROVIDER_PROFILE]);
   const workflowCatalog = vi.fn<OnePixApi["providers"]["workflowCatalog"]>()
@@ -383,8 +418,7 @@ function createApiHarness(
     },
     resource: {
       select: resourceSelect,
-      selectAssets: vi.fn<OnePixApi["resource"]["selectAssets"]>()
-        .mockResolvedValue({}),
+      selectAssets: resourceSelectAssets,
     },
     settings: {
       get: async () => ({ theme: "system" }),
@@ -420,6 +454,7 @@ function createApiHarness(
     providerUpsert,
     workflowCatalog,
     resourceSelect,
+    resourceSelectAssets,
     resume,
     start,
     subscriptions,
@@ -547,6 +582,56 @@ describe("Standard Quick Create", () => {
     );
     expect(workbench.harness.start).toHaveBeenCalledTimes(1);
     expect(workbench.harness.subscriptions[0]?.taskId).toBe("task_quick_a");
+    workbench.unmount();
+  });
+
+  it("creates an AssetBased task inline from one multi-asset selection", async () => {
+    const workbench = renderWorkbench();
+    await readyForm();
+
+    await userEvent.click(screen.getByRole("button", { name: "Assets" }));
+    const selectAssets = await screen.findByRole("button", { name: "Select assets" });
+    await waitFor(() => expect(selectAssets).not.toHaveProperty("disabled", true));
+    await userEvent.click(selectAssets);
+    const selectedAssets = await screen.findByRole("list", { name: "Selected assets" });
+    expect(selectedAssets.textContent).toContain("portrait.webp");
+    expect(selectedAssets.textContent).toContain("motion.mp4");
+    await userEvent.type(screen.getByRole("textbox", { name: "Direction" }), "Build a calm visual story.");
+    await userEvent.type(screen.getByRole("textbox", { name: "Title" }), "Quiet collection");
+    await userEvent.clear(screen.getByRole("spinbutton", { name: "Duration (seconds)" }));
+    await userEvent.type(screen.getByRole("spinbutton", { name: "Duration (seconds)" }), "45");
+    await userEvent.click(screen.getByRole("button", { name: "Create video" }));
+
+    const template = templateBundleRefSchema.parse({
+      digest: ASSET_TEMPLATE.digest,
+      id: ASSET_TEMPLATE.id,
+      version: ASSET_TEMPLATE.version,
+    });
+    const input = createAssetBasedInput({
+      assets: [
+        { display_name: "portrait.webp", kind: "image", resource: ASSET_IMAGE },
+        { display_name: "motion.mp4", kind: "video", resource: ASSET_VIDEO },
+      ],
+      intent: "Build a calm visual story.",
+      schema_version: 1,
+      target_duration_seconds: 45,
+      template,
+      title: "Quiet collection",
+    }, {
+      defaultAnalysis: { model_id: "qwen-vl-max", provider_id: "dashscope" },
+      defaultTemplate: template,
+    });
+    await waitFor(() => expect(workbench.harness.start).toHaveBeenCalledWith(
+      "task_quick_b",
+      {
+        input,
+        pipeline_id: "asset-based",
+        pipeline_version: "1.0.0",
+        schema_version: 1,
+      },
+    ));
+    expect(workbench.harness.resourceSelectAssets).toHaveBeenCalledWith("task_quick_b");
+    expect(document.querySelector("dialog")).toBeNull();
     workbench.unmount();
   });
 

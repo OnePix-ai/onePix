@@ -1,6 +1,8 @@
 import type { TaskEvent } from "../../../../preload/api.js";
+import { FileText, Images } from "lucide-react";
 import { useCallback, useEffect, useRef, useState } from "react";
 
+import { AssetCreateForm } from "./AssetCreateForm.js";
 import { QuickCreateForm } from "./QuickCreateForm.js";
 import {
   TaskActivity,
@@ -31,6 +33,7 @@ export function TaskWorkspace({
   workflowCatalogRevision,
 }: TaskWorkspaceProps): React.JSX.Element {
   const [activity, setActivity] = useState<TaskActivityState>();
+  const [creationKind, setCreationKind] = useState<"assets" | "script">("script");
   const [prepareCycle, setPrepareCycle] = useState(0);
   const activityRef = useRef<TaskActivityState | undefined>(undefined);
   const controlGeneration = useRef(0);
@@ -230,27 +233,76 @@ export function TaskWorkspace({
   return (
     <section aria-labelledby="tasks-heading" className="workbench-band" id="tasks">
       <div className="band-content task-content quick-create-flow">
-        <QuickCreateForm
-          active={active}
-          api={api}
-          onStartFailed={() => replaceActivity({
-            action: "Task could not be started",
-            error: { message: "Task could not be started", retryable: false },
-            phase: "failed",
-            progress: 0,
-            warnings: [],
-          })}
-          onStarted={onStarted}
-          onStarting={() => replaceActivity({
-            action: "Starting task",
-            phase: "starting",
-            progress: 0,
-            warnings: [],
-          })}
-          prepareCycle={prepareCycle}
-          utilityReady={utilityReady}
-          workflowCatalogRevision={workflowCatalogRevision}
-        />
+        <div className="task-workspace-heading">
+          <div>
+            <p className="section-kicker">Tasks</p>
+            <h2 id="tasks-heading">Quick Create</h2>
+          </div>
+          <div aria-label="Source type" className="segmented-control source-type-control" role="group">
+            <button
+              aria-pressed={creationKind === "script"}
+              disabled={active}
+              onClick={() => setCreationKind("script")}
+              type="button"
+            >
+              <FileText aria-hidden="true" size={15} />
+              <span>Script</span>
+            </button>
+            <button
+              aria-pressed={creationKind === "assets"}
+              disabled={active}
+              onClick={() => setCreationKind("assets")}
+              type="button"
+            >
+              <Images aria-hidden="true" size={15} />
+              <span>Assets</span>
+            </button>
+          </div>
+        </div>
+        {creationKind === "script" ? (
+          <QuickCreateForm
+            active={active}
+            api={api}
+            onStartFailed={() => replaceActivity({
+              action: "Task could not be started",
+              error: { message: "Task could not be started", retryable: false },
+              phase: "failed",
+              progress: 0,
+              warnings: [],
+            })}
+            onStarted={onStarted}
+            onStarting={() => replaceActivity({
+              action: "Starting task",
+              phase: "starting",
+              progress: 0,
+              warnings: [],
+            })}
+            prepareCycle={prepareCycle}
+            utilityReady={utilityReady}
+            workflowCatalogRevision={workflowCatalogRevision}
+          />
+        ) : (
+          <AssetCreateForm
+            active={active}
+            api={api}
+            onStartFailed={() => replaceActivity({
+              action: "Task could not be started",
+              error: { message: "Task could not be started", retryable: false },
+              phase: "failed",
+              progress: 0,
+              warnings: [],
+            })}
+            onStarted={onStarted}
+            onStarting={() => replaceActivity({
+              action: "Starting task",
+              phase: "starting",
+              progress: 0,
+              warnings: [],
+            })}
+            prepareCycle={prepareCycle}
+            utilityReady={utilityReady}
+          />
+        )}
         <TaskActivity
           {...(activity === undefined ? {} : { activity })}
           onCancel={() => void cancel()}

@@ -3,7 +3,7 @@ import { appendFileSync } from "node:fs";
 import { mkdir } from "node:fs/promises";
 import { join, normalize } from "node:path";
 
-import { standardInputSchema } from "@onepix/application";
+import { assetBasedInputSchema, standardInputSchema } from "@onepix/application";
 import { createProviderConfigSnapshot } from "@onepix/provider-adapters";
 import {
   productIdentity,
@@ -247,19 +247,41 @@ async function bootstrap(): Promise<void> {
       showOpenDialog: async (options) => {
         if (m4E2eFixtures) {
           e2eNavigationState.fixtureDialogSelections += 1;
+          const assets = options.properties.includes("multiSelections");
           return {
             canceled: false,
-            filePaths: [
-              join(
-                appRoot,
-                "..",
-                "..",
-                "tests",
-                "fixtures",
-                "media",
-                "bgm.wav",
-              ),
-            ],
+            filePaths: assets
+              ? [
+                  join(
+                    appRoot,
+                    "..",
+                    "..",
+                    "resources",
+                    "template-sources",
+                    "images",
+                    "daylight-portrait-4x5.webp",
+                  ),
+                  join(
+                    appRoot,
+                    "..",
+                    "..",
+                    "tests",
+                    "fixtures",
+                    "media",
+                    "input.mp4",
+                  ),
+                ]
+              : [
+                  join(
+                    appRoot,
+                    "..",
+                    "..",
+                    "tests",
+                    "fixtures",
+                    "media",
+                    "bgm.wav",
+                  ),
+                ],
           };
         }
         const result = await dialog.showOpenDialog({
@@ -531,17 +553,23 @@ async function bootstrap(): Promise<void> {
       ? {
           request(command) {
             if (command.type === "task.start") {
-              const input = standardInputSchema.parse(command.input.input);
+              const input = command.input.pipeline_id === "asset-based"
+                ? assetBasedInputSchema.parse(command.input.input)
+                : standardInputSchema.parse(command.input.input);
               e2eNavigationState.taskStarts.push({
-                mode: input.mode,
+                mode: "mode" in input ? input.mode : "asset-based",
                 pipelineId: command.input.pipeline_id,
                 pipelineVersion: command.input.pipeline_version,
                 providerSnapshotId: providerSettings.current().snapshot_id,
                 speechMode: input.speech.mode,
                 taskId: command.task_id,
-                visualProvider: "provider_id" in input.visual
-                  ? input.visual.provider_id
-                  : null,
+                visualProvider: "visual" in input
+                  ? "provider_id" in input.visual
+                    ? input.visual.provider_id
+                    : null
+                  : input.animation.mode === "provider"
+                    ? input.animation.selection.provider_id
+                    : null,
               });
             }
             supervisor.request(command);

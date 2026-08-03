@@ -1,3 +1,5 @@
+import { setTimeout as delay } from "node:timers/promises";
+
 import type { ArtifactStore, PipelineStepRuntime } from "@onepix/application";
 import {
   artifactRecordSchema,
@@ -62,6 +64,12 @@ export interface UtilityAssetBasedTaskServiceDependencies {
   readonly ids: { nextCorrelationId(): string };
   readonly media: StandardMediaService;
   readonly standardTaskServices: UtilityStandardTaskServiceFactory;
+}
+
+export interface UtilityFixtureAssetBasedServiceDependencies
+  extends UtilityAssetBasedTaskServiceDependencies {
+  readonly fixtureCapabilityAudit?: ((operation: string) => void) | undefined;
+  readonly standard: StandardServices;
 }
 
 const planningFailure = Object.freeze(onePixErrorRecordSchema.parse({
@@ -145,6 +153,91 @@ export function createUtilityAssetBasedTaskServiceFactory(
         snapshot: standard.snapshot,
       });
     },
+  });
+}
+
+export function createUtilityFixtureAssetBasedServices(
+  dependencies: UtilityFixtureAssetBasedServiceDependencies,
+): AssetBasedServices {
+  const delayedRequests = new Set<string>();
+  const assets = createAssets(dependencies, dependencies.standard);
+  const fixtureAssets: AssetBasedServices["assets"] = {
+    ...assets,
+    synthesizeSpeech(request, signal, runtime) {
+      return assets.synthesizeSpeech({
+        ...request,
+        format: request.selection === null ? "wav" : request.format,
+      }, signal, runtime);
+    },
+  };
+  const media: AssetBasedServices["media"] = {
+    concat: (job, signal) => dependencies.media.concat(job, signal),
+    concatAudio: (job, signal) => dependencies.media.concatAudio(job, signal),
+    mixBgm: (job, signal) => dependencies.media.mixBgm(job, signal),
+    probe: (reference, signal) => dependencies.media.probe(reference, signal),
+  };
+  const templates: AssetBasedServices["templates"] = {
+    async describe(bundle, signal) {
+      const descriptor = await dependencies.standard.templates.describe(bundle, signal);
+      return assetBasedTemplateDescriptorSchema.parse({
+        bundle: descriptor.bundle,
+        canvas: descriptor.canvas,
+        compatible_resource_fields: descriptor.compatible_resource_fields,
+        default_parameters: descriptor.default_parameters,
+        frame_template: descriptor.frame_template,
+      });
+    },
+  };
+  const analysis: AssetBasedServices["analysis"] = {
+    async analyze(request, signal) {
+      throwIfAborted(signal);
+      dependencies.fixtureCapabilityAudit?.("vision.analyze");
+      const kind = request.inputs[0]?.kind;
+      if (kind !== "image" && kind !== "video") throw planningFailure;
+      return Object.freeze({
+        adapter: { id: "deterministic", version: "1.0.0" },
+        diagnostics: [],
+        response: `Deterministic ${kind} asset`,
+        response_format: "text",
+      });
+    },
+  };
+  const content: AssetBasedServices["content"] = {
+    async script(request, signal) {
+      throwIfAborted(signal);
+      dependencies.fixtureCapabilityAudit?.("text.generate");
+      const delayKey = `${request.task_id}:${request.intent}`;
+      if (
+        request.intent.includes("[onepix-fixture-delay-once]") &&
+        !delayedRequests.has(delayKey)
+      ) {
+        delayedRequests.add(delayKey);
+        await delay(1_500, undefined, { signal });
+      }
+      throwIfAborted(signal);
+      const narration = request.intent.trim() || request.title.trim();
+      const duration = request.target_duration_seconds / request.assets.length;
+      return Object.freeze({
+        scenes: Object.freeze(request.assets.map((asset, index) => Object.freeze({
+          asset_path: asset.asset_id,
+          duration,
+          narrations: Object.freeze([
+            narration || `Show ${asset.display_name}`,
+          ]),
+          scene_number: index + 1,
+        }))),
+      });
+    },
+  };
+  return Object.freeze({
+    analysis: Object.freeze(analysis),
+    assets: Object.freeze(fixtureAssets),
+    clock: dependencies.standard.clock,
+    content: Object.freeze(content),
+    media: Object.freeze(media),
+    persistence: dependencies.standard.persistence,
+    templates: Object.freeze(templates),
+    workspace: dependencies.standard.workspace,
   });
 }
 

@@ -29,7 +29,7 @@ import {
   type PreviewRef,
   type ResourceRef,
 } from "@onepix/domain";
-import { standardOutputSchema } from "@onepix/pipelines";
+import { assetBasedOutputSchema, standardOutputSchema } from "@onepix/pipelines";
 import type {
   CredentialRef,
   ProviderConfigSnapshot,
@@ -1339,7 +1339,7 @@ class HandlerRegistration implements Registration {
       | { readonly access: ActivePlaybackAccess; readonly playback: PlaybackRef }
       | undefined;
     try {
-      const output = standardOutputSchema.parse(activity.output);
+      const output = standardOutputSchema.or(assetBasedOutputSchema).parse(activity.output);
       if (output.task_id !== taskId) {
         throw new Error("Task mismatch");
       }

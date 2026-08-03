@@ -350,11 +350,7 @@ export function QuickCreateForm({
       event.preventDefault();
       void submit();
     }}>
-      <div className="quick-create-heading">
-        <div>
-          <p className="section-kicker">Tasks</p>
-          <h2 id="tasks-heading">Quick Create</h2>
-        </div>
+      <div className="quick-create-mode-row">
         <div aria-label="Creation mode" className="segmented-control" role="group">
           {(["generate", "fixed"] as const).map((value) => (
             <button

@@ -1,5 +1,6 @@
 import {
   link,
+  mkdir,
   mkdtemp,
   realpath,
   rename,
@@ -7,10 +8,12 @@ import {
   symlink,
   writeFile,
 } from "node:fs/promises";
+import { fileURLToPath } from "node:url";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join, resolve } from "node:path";
 
 import type { ResourceRef } from "@onepix/domain";
+import { TaskResourceStore } from "@onepix/persistence";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { ResourceImportService } from "../src/main/resource-import-service.js";
@@ -182,6 +185,35 @@ describe("ResourceImportService", () => {
       }],
       properties: ["openFile", "multiSelections"],
     }]);
+  });
+
+  it("imports the exact Electron mixed-media fixtures through the real task store", async () => {
+    const repositoryRoot = resolve(
+      dirname(fileURLToPath(import.meta.url)),
+      "../../..",
+    );
+    const tasksRoot = join(root, "tasks");
+    await mkdir(tasksRoot);
+    const importing = new ResourceImportService({
+      dialog: {
+        showOpenDialog: async () => ({
+          canceled: false,
+          filePaths: [
+            join(repositoryRoot, "resources/template-sources/images/daylight-portrait-4x5.webp"),
+            join(repositoryRoot, "tests/fixtures/media/input.mp4"),
+          ],
+        }),
+      },
+      store: new TaskResourceStore(tasksRoot),
+    });
+
+    const result = await importing.selectAssets(TASK_ID);
+
+    expect(result?.map(({ displayName, kind }) => ({ displayName, kind }))).toEqual([
+      { displayName: "daylight-portrait-4x5.webp", kind: "image" },
+      { displayName: "input.mp4", kind: "video" },
+    ]);
+    expect(result?.every(({ resource }) => resource.task_id === TASK_ID)).toBe(true);
   });
 
   it("cancels asset selection cleanly and bounds the native result before import", async () => {

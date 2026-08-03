@@ -41,7 +41,24 @@ export const TASK_RESOURCE_CHUNK_BYTES = 64 * 1_024;
 const MANIFEST_FILE = "task-resources.json";
 const RESOURCES_DIRECTORY = "resources";
 const RESOURCE_ID = /^res_[a-z0-9]{26}$/u;
-const MEDIA_TYPE = /^audio\/(?:aac|flac|mp4|mpeg|ogg|wav|webm)$/u;
+const MEDIA_TYPES = new Set([
+  "audio/aac",
+  "audio/flac",
+  "audio/mp4",
+  "audio/mpeg",
+  "audio/ogg",
+  "audio/wav",
+  "audio/webm",
+  "image/gif",
+  "image/jpeg",
+  "image/png",
+  "image/webp",
+  "video/mp4",
+  "video/quicktime",
+  "video/webm",
+  "video/x-matroska",
+  "video/x-msvideo",
+]);
 
 interface FileMetadata {
   readonly dev: number | bigint;
@@ -384,7 +401,7 @@ function parseSource(value: TaskResourceImportSource): TaskResourceImportSource 
     value.displayName.includes("\\") ||
     value.displayName.includes("\u0000") ||
     typeof value.mediaType !== "string" ||
-    !MEDIA_TYPE.test(value.mediaType)
+    !MEDIA_TYPES.has(value.mediaType)
   ) {
     throw new StorageFailure();
   }
@@ -482,7 +499,7 @@ function parseManifest(value: unknown, taskId: TaskId): TaskResourceManifest {
       record.display_name.includes("/") ||
       record.display_name.includes("\\") ||
       typeof record.media_type !== "string" ||
-      !MEDIA_TYPE.test(record.media_type) ||
+      !MEDIA_TYPES.has(record.media_type) ||
       typeof record.size !== "number" ||
       !Number.isSafeInteger(record.size) ||
       record.size < 0 ||

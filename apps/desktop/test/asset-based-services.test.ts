@@ -8,8 +8,12 @@ import {
   type ArtifactRecord,
 } from "@onepix/domain";
 import { normalizeProbe } from "@onepix/media";
+import type { StandardServices } from "@onepix/pipelines";
 
-import { createUtilityAssetBasedTaskServiceFactory } from "../src/utility/asset-based/services.js";
+import {
+  createUtilityAssetBasedTaskServiceFactory,
+  createUtilityFixtureAssetBasedServices,
+} from "../src/utility/asset-based/services.js";
 import { StandardArtifactManifestRegistry } from "../src/utility/standard/media-service.js";
 
 const taskId = "task_01k00000000000000000000000" as const;
@@ -51,8 +55,111 @@ const videoProbe = normalizeProbe({
     },
   ],
 });
+const audioProbe = normalizeProbe({
+  format: { duration: "1", format_name: "wav" },
+  streams: [{
+    channels: 1,
+    codec_name: "pcm_s16le",
+    codec_type: "audio",
+    index: 0,
+    sample_rate: "16000",
+  }],
+});
 
 describe("Utility AssetBased services", () => {
+  it("creates deterministic offline analysis and script planning services", async () => {
+    const audit: string[] = [];
+    const synthesizeSpeech = vi.fn<StandardServices["assets"]["synthesizeSpeech"]>(async () => ({
+      artifact: artifact("art_01k00000000000000000000001", "audio", new Uint8Array([1])),
+      path: "speech/fixture.wav" as const,
+      probe: audioProbe,
+      size: 1,
+    }));
+    const services = createUtilityFixtureAssetBasedServices({
+      artifactManifest: new StandardArtifactManifestRegistry(),
+      artifactStore: {} as never,
+      fixtureCapabilityAudit: (operation) => audit.push(operation),
+      generationMedia: {} as never,
+      ids: { nextCorrelationId: () => "correlation_01k00000000000000000000000" },
+      media: {} as never,
+      standard: {
+        assets: { synthesizeSpeech } as never,
+        capabilities: {} as never,
+        clock: { now: () => new Date("2026-08-03T00:00:00.000Z") },
+        content: {} as never,
+        media: {} as never,
+        persistence: {} as never,
+        templates: {} as never,
+        workspace: {} as never,
+      },
+      standardTaskServices: {} as never,
+    });
+    const image = resourceRefSchema.parse({
+      digest: "1".repeat(64),
+      id: "res_01k00000000000000000000011",
+      schema_version: 1,
+      task_id: taskId,
+    });
+    const video = resourceRefSchema.parse({
+      digest: "2".repeat(64),
+      id: "res_01k00000000000000000000012",
+      schema_version: 1,
+      task_id: taskId,
+    });
+
+    await expect(services.analysis.analyze({
+      correlation_id: "correlation_01k00000000000000000000001",
+      inputs: [{ kind: "image", resource: image }],
+      max_output_tokens: 128,
+      prompt: "Describe",
+      response_format: "text",
+      selection: { model_id: "fixture", provider_id: "deterministic" },
+      task_id: taskId,
+      temperature: 0,
+    }, signal)).resolves.toMatchObject({
+      response: "Deterministic image asset",
+      response_format: "text",
+    });
+    await expect(services.content.script({
+      assets: [
+        { asset_id: image.id, description: "Image", display_name: "image.webp", kind: "image" },
+        { asset_id: video.id, description: "Video", display_name: "video.mp4", kind: "video" },
+      ],
+      intent: "Launch collection",
+      target_duration_seconds: 15,
+      task_id: taskId,
+      title: "Collection",
+    }, signal)).resolves.toEqual({
+      scenes: [
+        {
+          asset_path: image.id,
+          duration: 7.5,
+          narrations: ["Launch collection"],
+          scene_number: 1,
+        },
+        {
+          asset_path: video.id,
+          duration: 7.5,
+          narrations: ["Launch collection"],
+          scene_number: 2,
+        },
+      ],
+    });
+    await expect(services.assets.synthesizeSpeech({
+      budget: { max_duration_seconds: 3_600, max_text_characters: 20_000 },
+      correlation_id: "correlation_01k00000000000000000000002",
+      format: "mp3",
+      selection: null,
+      speed: 1.2,
+      task_id: taskId,
+      text: "Narration",
+      voice: "fixture",
+      workflow_key: "frame.0.speech.0",
+    }, signal)).resolves.toMatchObject({ path: "speech/fixture.wav" });
+    expect(synthesizeSpeech.mock.calls[0]?.[0]).toMatchObject({ format: "wav" });
+    expect(audit).toEqual(["vision.analyze", "text.generate"]);
+  });
+
   it("binds planning and production to one snapshot and publishes deterministic outputs", async () => {
     const sourceBytes = new Uint8Array([1, 2, 3]);
     const providerBytes = new Uint8Array([4, 5, 6]);

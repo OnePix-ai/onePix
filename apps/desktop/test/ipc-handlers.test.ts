@@ -534,6 +534,10 @@ const STANDARD_OUTPUT = {
     target: "metadata" as const,
   }],
 };
+const ASSET_BASED_OUTPUT = {
+  ...STANDARD_OUTPUT,
+  pipeline: { id: "asset-based", version: "1.0.0" },
+};
 const PLAYBACK_REF = playbackRefSchema.parse({
   digest: FINAL_VIDEO.digest,
   expires_at: "2026-07-12T00:30:00.000Z",
@@ -2492,6 +2496,30 @@ describe("registerIpcHandlers", () => {
     harness.senderLifecycle.emitNavigation(harness.sender);
     expect(harness.effects.playbackRevocations).toHaveLength(1);
     registration.dispose();
+  });
+
+  it("attaches sender-owned playback after exact AssetBased output authorization", async () => {
+    const harness = createHarness({ ready: true });
+    registerIpcHandlers(harness.dependencies);
+    await handlerFor(harness, ipcChannels.taskSubscribe)(harness.event, {
+      task_id: "task_1",
+    });
+
+    harness.utility.emit(standardCompleted(ASSET_BASED_OUTPUT));
+    await settleIpc();
+
+    expect(harness.effects.playbackAccess).toEqual([
+      [FINAL_VIDEO, "final/video.mp4", 24, "task_1"],
+    ]);
+    expect(harness.sender.sent.at(-1)).toMatchObject({
+      value: {
+        event: {
+          event_type: "completed",
+          output: ASSET_BASED_OUTPUT,
+          playback: PLAYBACK_REF,
+        },
+      },
+    });
   });
 
   it("keeps successful completed output when playback authorization fails", async () => {

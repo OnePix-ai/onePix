@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import { mkdir, readFile, readdir, writeFile } from "node:fs/promises";
+import { cp, mkdir, readFile, readdir, writeFile } from "node:fs/promises";
 import type { Dirent } from "node:fs";
 import { createRequire } from "node:module";
 import { dirname, join, resolve } from "node:path";
@@ -164,6 +164,11 @@ const previewTest = test.extend({
   resourcesPath: async ({}, use, testInfo) => {
     const resourcesPath = testInfo.outputPath("preview-resources");
     await mkdir(resourcesPath, { recursive: true });
+    await cp(
+      join(repositoryRoot, "resources", "workflows"),
+      join(resourcesPath, "workflows"),
+      { recursive: true },
+    );
     await writePreviewBundle(resourcesPath);
     await use(resourcesPath);
   },
@@ -528,19 +533,20 @@ test("persists provider settings and encrypted credentials without echo", async 
     },
     { providerUrl, secret },
   );
-  expect(directUpdate).toMatchObject({
-    credential: { credential_configured: true },
-    profiles: [{
-      credential_configured: true,
-      enabled: true,
-      endpoint: { origin: providerUrl },
-    }],
-    updated: {
-      credential_configured: true,
-      enabled: true,
-      endpoint: { origin: providerUrl },
-    },
+  expect(directUpdate.credential).toMatchObject({ credential_configured: true });
+  expect(directUpdate.updated).toMatchObject({
+    credential_configured: true,
+    enabled: true,
+    endpoint: { origin: providerUrl },
   });
+  expect(directUpdate.profiles).toEqual(expect.arrayContaining([
+    expect.objectContaining({
+      credential_configured: true,
+      enabled: true,
+      endpoint: expect.objectContaining({ origin: providerUrl }),
+      profile_id: directUpdate.updated.profile_id,
+    }),
+  ]));
   expect(JSON.stringify(directUpdate)).not.toContain(secret);
 
   await page.reload({ waitUntil: "domcontentloaded" });
@@ -550,11 +556,14 @@ test("persists provider settings and encrypted credentials without echo", async 
   await expect(page.getByLabel("API key")).toHaveValue("");
   expect(await page.locator("body").textContent()).not.toContain(secret);
   const loaded = await page.evaluate(() => window.onePix.providers.list());
-  expect(loaded).toMatchObject([{
-    credential_configured: true,
-    enabled: true,
-    endpoint: { origin: providerUrl },
-  }]);
+  expect(loaded).toEqual(expect.arrayContaining([
+    expect.objectContaining({
+      credential_configured: true,
+      enabled: true,
+      endpoint: expect.objectContaining({ origin: providerUrl }),
+      profile_id: directUpdate.updated.profile_id,
+    }),
+  ]));
   expect(JSON.stringify(loaded)).not.toContain(secret);
 
   await electronApp.close();
