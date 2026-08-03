@@ -108,6 +108,7 @@ import {
 import { migrateLegacyProviderSettings } from "./provider-settings-migration.js";
 import { PersistentProviderSettingsService } from "./provider-settings-service.js";
 import { ProviderUtilityClient } from "./provider-utility-client.js";
+import { HistoryUtilityClient } from "./history-utility-client.js";
 import { UtilitySupervisor } from "./utility-supervisor.js";
 import { createNavigationRestoreController } from "./navigation-restore.js";
 import { createLogger } from "../shared/logging.js";
@@ -167,6 +168,7 @@ interface DesktopOwnership {
   credentialBridgeHost: ProviderCredentialBridgeHost | undefined;
   credentialBridgeReadySubscription: (() => void) | undefined;
   ipc: ReturnType<typeof registerIpcHandlers> | undefined;
+  historyUtility: HistoryUtilityClient | undefined;
   playbackAccess: PlaybackAccessController | undefined;
   previewAccess: PreviewAccessController | undefined;
   providerUtility: ProviderUtilityClient | undefined;
@@ -183,6 +185,7 @@ const ownership: DesktopOwnership = {
   credentialBridgeHost: undefined,
   credentialBridgeReadySubscription: undefined,
   ipc: undefined,
+  historyUtility: undefined,
   playbackAccess: undefined,
   previewAccess: undefined,
   providerUtility: undefined,
@@ -497,6 +500,24 @@ async function bootstrap(): Promise<void> {
     },
   });
   ownership.providerUtility = providerUtility;
+  const historyUtility = new HistoryUtilityClient({
+    clock: { now: () => new Date() },
+    nextRequestId: () =>
+      `history_request_${randomUUID().replaceAll("-", "").slice(0, 26)}`,
+    requestTimeoutMs: 5_000,
+    supervisor: {
+      onGenerationDisposed: (listener) =>
+        supervisor.onGenerationDisposed(listener),
+      onGenerationReady: (listener) => supervisor.onGenerationReady(listener),
+      request: (command) => supervisor.request(command),
+      subscribe: (listener) => supervisor.subscribe(listener),
+    },
+    timer: {
+      clearTimeout: (handle) => clearTimeout(handle as NodeJS.Timeout),
+      setTimeout: (callback, delayMs) => setTimeout(callback, delayMs),
+    },
+  });
+  ownership.historyUtility = historyUtility;
   supervisor.start();
   if (supervisor.state === "failed") {
     throw new Error("Utility startup failed");
@@ -723,6 +744,14 @@ async function shutdownDesktop(): Promise<void> {
     providerUtility?.dispose();
   } catch {
     logger.error("provider.utility_cleanup_failed");
+  }
+
+  const historyUtility = ownership.historyUtility;
+  ownership.historyUtility = undefined;
+  try {
+    historyUtility?.dispose();
+  } catch {
+    logger.error("history.utility_cleanup_failed");
   }
 
   const previewAccess = ownership.previewAccess;

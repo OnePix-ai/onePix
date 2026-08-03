@@ -27,6 +27,7 @@ import {
   FsCheckpointStore,
   FsDirectMediaTaskBindingPersistence,
   FsEventStore,
+  FsHistoryRepository,
   FsProviderSnapshotStore,
   FsTaskStore,
   FsWorkflowTaskBindingPersistence,
@@ -94,6 +95,7 @@ import {
 } from "./speech/artifacts.js";
 import { createUtilityEdgeSpeechRuntime } from "./speech/edge-runtime.js";
 import { createUtilityStandardServices } from "./standard/services.js";
+import { createDesktopHistoryService } from "./history/services.js";
 import { prewarmWindowsMediaLauncher } from "./windows-media-launcher.js";
 import {
   parseUtilityExecutionMode,
@@ -182,6 +184,8 @@ const tasksRoot = join(userDataRoot, "onepix", "tasks");
 const mediaRoot = join(userDataRoot, "onepix", "media-workspaces");
 await mkdir(mediaRoot, { mode: 0o700, recursive: true });
 const taskStore = new FsTaskStore(tasksRoot);
+const historyRepository = new FsHistoryRepository(tasksRoot);
+const historyService = createDesktopHistoryService(historyRepository);
 const checkpointStore = new FsCheckpointStore(tasksRoot);
 const eventJournal = new FsEventStore(tasksRoot);
 const providerSnapshotStore = new FsProviderSnapshotStore(tasksRoot, {
@@ -714,6 +718,7 @@ const runtimeProviderHost = fixtureCapabilities
 createUtilityRuntime(utilityPort, clock, {
   coordinator,
   credentialBridge,
+  historyService,
   mediaRecovery,
   onShutdown: () => process.exit(0),
   previewService,

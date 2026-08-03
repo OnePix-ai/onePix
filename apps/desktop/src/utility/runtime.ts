@@ -2,6 +2,10 @@ import {
   utilityCommandSchema,
   utilityEventSchema,
   utilityStartupRequestId,
+  type HistoryListQueryV1,
+  type HistoryPageV1,
+  type HistoryUtilityDetailV1,
+  type HistoryUtilityErrorV1,
   type ProviderUtilityControl,
   type UtilityCommand,
   type UtilityEvent,
@@ -17,6 +21,7 @@ import type {
   TaskEventPublisherPort,
 } from "@onepix/application";
 import {
+  onePixErrorCodeSchema,
   onePixErrorRecordSchema,
   type ContractVersion,
   type OnePixErrorRecord,
@@ -76,6 +81,7 @@ export interface UtilityRuntimeOptions {
     dispose(): void;
   };
   mediaRecovery?: MediaRecoveryService;
+  historyService?: UtilityHistoryService;
   onShutdown?(): void;
   previewService?: {
     render(
@@ -92,8 +98,23 @@ export interface UtilityRuntimeOptions {
   };
 }
 
+export interface UtilityHistoryService {
+  get(taskId: TaskId, signal: AbortSignal): Promise<HistoryUtilityDetailV1>;
+  list(
+    query: HistoryListQueryV1,
+    signal: AbortSignal,
+  ): Promise<HistoryPageV1>;
+  reconcile(signal: AbortSignal): Promise<unknown>;
+}
+
 interface ProviderRequestState {
   controller: AbortController | undefined;
+  terminal: boolean;
+}
+
+interface HistoryRequestState {
+  readonly controller: AbortController;
+  readonly operation: "get" | "list";
   terminal: boolean;
 }
 
@@ -563,9 +584,13 @@ export function createUtilityRuntime(
 ): UtilityRuntime {
   const activePreviews = new Map<string, ActivePreview>();
   const activeTasks = new Map<TaskId, Promise<void>>();
+  const historyRequests = new Map<string, HistoryRequestState>();
   const providerRequests = new Map<string, ProviderRequestState>();
+  const startupController = new AbortController();
   let disposed = false;
-  let initialized = options.coordinator === undefined && options.mediaRecovery === undefined;
+  let initialized = options.coordinator === undefined &&
+    options.historyService === undefined &&
+    options.mediaRecovery === undefined;
   let listenerRemoved = false;
   let removeMessageListener: (() => void) | undefined;
 
@@ -586,6 +611,11 @@ export function createUtilityRuntime(
       }
     }
     if (firstDispose) {
+      startupController.abort();
+      for (const request of historyRequests.values()) {
+        if (!request.terminal) request.controller.abort();
+      }
+      historyRequests.clear();
       for (const request of providerRequests.values()) {
         request.controller?.abort();
       }
@@ -656,6 +686,108 @@ export function createUtilityRuntime(
       schema_version: 1,
       timestamp: clock.now().toISOString(),
       type: "provider.failed",
+    });
+  };
+
+  const postHistoryFailure = (
+    requestId: string,
+    operation: HistoryRequestState["operation"],
+    error: unknown,
+  ): void => {
+    if (disposed) return;
+    const normalized = normalizeHistoryFailure(error);
+    post({
+      error: normalized,
+      operation,
+      request_id: requestId,
+      schema_version: 1,
+      timestamp: clock.now().toISOString(),
+      type: "history.failed",
+    });
+  };
+
+  const finishHistoryRequest = (
+    state: HistoryRequestState,
+    finish: () => void,
+  ): void => {
+    if (disposed || state.terminal) return;
+    state.terminal = true;
+    finish();
+  };
+
+  const runHistoryOperation = (
+    command: Extract<UtilityCommand, { type: "history.get" | "history.list" }>,
+  ): void => {
+    const operation = command.type === "history.list" ? "list" : "get";
+    if (!initialized || options.historyService === undefined) {
+      postHistoryFailure(command.request_id, operation, {
+        code: "TASK_INTERRUPTED",
+        retryable: true,
+      });
+      return;
+    }
+    const prior = historyRequests.get(command.request_id);
+    if (prior !== undefined) {
+      if (!prior.terminal) {
+        prior.controller.abort();
+        finishHistoryRequest(prior, () => {
+          postHistoryFailure(command.request_id, prior.operation, {
+            code: "TASK_CANCELLED",
+            retryable: true,
+          });
+        });
+      }
+      return;
+    }
+    if (historyRequests.size >= 4_096) {
+      postHistoryFailure(command.request_id, operation, {
+        code: "STORAGE_FAILED",
+        retryable: false,
+      });
+      return;
+    }
+
+    const state: HistoryRequestState = {
+      controller: new AbortController(),
+      operation,
+      terminal: false,
+    };
+    historyRequests.set(command.request_id, state);
+    let pending: Promise<HistoryPageV1 | HistoryUtilityDetailV1>;
+    try {
+      pending = command.type === "history.list"
+        ? options.historyService.list(command.query, state.controller.signal)
+        : options.historyService.get(command.task_id, state.controller.signal);
+    } catch (error) {
+      finishHistoryRequest(state, () => {
+        postHistoryFailure(command.request_id, operation, error);
+      });
+      return;
+    }
+    void pending.then((result) => {
+      finishHistoryRequest(state, () => {
+        if (command.type === "history.list") {
+          post({
+            page: result as HistoryPageV1,
+            request_id: command.request_id,
+            schema_version: 1,
+            timestamp: clock.now().toISOString(),
+            type: "history.listed",
+          });
+        } else {
+          post({
+            detail: result as HistoryUtilityDetailV1,
+            request_id: command.request_id,
+            schema_version: 1,
+            timestamp: clock.now().toISOString(),
+            type: "history.got",
+          });
+        }
+      });
+    }).catch((error: unknown) => {
+      finishHistoryRequest(state, () => {
+        postHistoryFailure(command.request_id, operation, error);
+      });
     });
   };
 
@@ -975,6 +1107,10 @@ export function createUtilityRuntime(
       case "provider.workflow-refresh":
         runProviderOperation(result.data);
         return;
+      case "history.list":
+      case "history.get":
+        runHistoryOperation(result.data);
+        return;
       case "preview.create":
         if (!initialized) {
           return;
@@ -1044,9 +1180,15 @@ export function createUtilityRuntime(
 
   if (disposed) {
     dispose();
-  } else if (options.coordinator !== undefined || options.mediaRecovery !== undefined) {
+  } else if (
+    options.coordinator !== undefined ||
+    options.historyService !== undefined ||
+    options.mediaRecovery !== undefined
+  ) {
     const initialize = async (): Promise<void> => {
       try {
+        await options.historyService?.reconcile(startupController.signal);
+        startupController.signal.throwIfAborted();
         const recovery = await options.mediaRecovery?.recover();
         const interrupted = recovery === undefined
           ? await options.coordinator?.interruptAll() ?? []
@@ -1137,4 +1279,21 @@ function providerFailureCode(error: unknown): string {
     return error.code;
   }
   return "PROVIDER_OPERATION_FAILED";
+}
+
+function normalizeHistoryFailure(error: unknown): HistoryUtilityErrorV1 {
+  const candidate = error !== null && typeof error === "object"
+    ? error as { readonly code?: unknown; readonly retryable?: unknown }
+    : {};
+  const parsedCode = onePixErrorCodeSchema.safeParse(candidate.code);
+  const code = parsedCode.success ? parsedCode.data : "STORAGE_FAILED";
+  return {
+    code,
+    message: code === "TASK_CANCELLED"
+      ? "History operation cancelled"
+      : code === "TASK_INTERRUPTED"
+      ? "History operation unavailable"
+      : "History operation failed",
+    retryable: candidate.retryable === true,
+  };
 }

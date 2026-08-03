@@ -1,5 +1,8 @@
 import {
+  historyPageSchema,
+  historyUtilityDetailSchema,
   utilityEventSchema,
+  type HistoryListQueryV1,
   type PreparedProviderWorkflowRefresh,
   type UtilityEvent,
 } from "@onepix/contracts";
@@ -103,6 +106,59 @@ const ACTION_TRANSFER_REQUEST: PipelineRequestV1 = {
   pipeline_version: "1.0.0",
   schema_version: 1,
 };
+const HISTORY_TASK_ID = "task_history_runtime" as TaskId;
+const HISTORY_TIMESTAMP = "2026-07-11T12:34:56.000Z";
+const HISTORY_QUERY: HistoryListQueryV1 = {
+  page: 1,
+  page_size: 20,
+  schema_version: 1,
+  sort: "created_desc",
+};
+const HISTORY_SUMMARY = {
+  completed_at: HISTORY_TIMESTAMP,
+  created_at: HISTORY_TIMESTAMP,
+  diagnostic_code: null,
+  duration_seconds: 4,
+  export_available: true,
+  frame_count: 2,
+  has_final_video: true,
+  persistence_warning: false,
+  pipeline_id: "standard",
+  resumable: false,
+  schema_version: 1 as const,
+  status: "completed" as const,
+  task_id: HISTORY_TASK_ID,
+  title: "Runtime history",
+  updated_at: HISTORY_TIMESTAMP,
+};
+const HISTORY_PAGE = historyPageSchema.parse({
+  items: [HISTORY_SUMMARY],
+  page: 1,
+  page_size: 20,
+  schema_version: 1,
+  stats: {
+    cancelled: 0,
+    completed: 1,
+    failed: 0,
+    interrupted: 0,
+    pending: 0,
+    running: 0,
+    schema_version: 1,
+    total: 1,
+  },
+  total: 1,
+  total_pages: 1,
+});
+const HISTORY_DETAIL = historyUtilityDetailSchema.parse({
+  delete_eligible: true,
+  export_eligible: true,
+  facts: [],
+  frames: [],
+  schema_version: 1,
+  summary: HISTORY_SUMMARY,
+  terminal_diagnostic: null,
+  warnings: [],
+});
 
 async function settleBackground(): Promise<void> {
   await new Promise<void>((resolve) => setImmediate(resolve));
@@ -812,6 +868,214 @@ describe("createUtilityRuntime", () => {
     expect(port.posted.every((event) => utilityEventSchema.safeParse(event).success)).toBe(
       true,
     );
+  });
+
+  it("reconciles history before readiness and routes strict list/get responses", async () => {
+    const port = new FakeUtilityPort();
+    const calls: string[] = [];
+    let finishReconcile!: () => void;
+    const reconciliation = new Promise<void>((resolve) => {
+      finishReconcile = resolve;
+    });
+    createUtilityRuntime(port, clock, {
+      historyService: {
+        async get(taskId, signal) {
+          signal.throwIfAborted();
+          calls.push(`get:${taskId}`);
+          return HISTORY_DETAIL;
+        },
+        async list(query, signal) {
+          signal.throwIfAborted();
+          calls.push(`list:${query.sort}`);
+          return HISTORY_PAGE;
+        },
+        async reconcile(signal) {
+          calls.push("reconcile:start");
+          await reconciliation;
+          signal.throwIfAborted();
+          calls.push("reconcile:done");
+          return {
+            indexed: 1,
+            legacy_derived: 0,
+            repaired_index: false,
+            schema_version: 1,
+            skipped_invalid: 0,
+          };
+        },
+      },
+    });
+
+    port.emit({
+      query: HISTORY_QUERY,
+      request_id: "history_before_ready",
+      schema_version: 1,
+      timestamp: HISTORY_TIMESTAMP,
+      type: "history.list",
+    });
+    expect(port.posted.at(-1)).toMatchObject({
+      error: { code: "TASK_INTERRUPTED", retryable: true },
+      operation: "list",
+      request_id: "history_before_ready",
+      type: "history.failed",
+    });
+    expect(port.posted.some(({ type }) => type === "health.ready")).toBe(false);
+
+    finishReconcile();
+    await settleBackground();
+    expect(calls).toEqual(["reconcile:start", "reconcile:done"]);
+    expect(port.posted.at(-1)).toMatchObject({ type: "health.ready" });
+
+    port.emit({
+      query: HISTORY_QUERY,
+      request_id: "history_list_runtime",
+      schema_version: 1,
+      timestamp: HISTORY_TIMESTAMP,
+      type: "history.list",
+    });
+    port.emit({
+      request_id: "history_get_runtime",
+      schema_version: 1,
+      task_id: HISTORY_TASK_ID,
+      timestamp: HISTORY_TIMESTAMP,
+      type: "history.get",
+    });
+    await settleBackground();
+
+    expect(calls).toEqual([
+      "reconcile:start",
+      "reconcile:done",
+      "list:created_desc",
+      `get:${HISTORY_TASK_ID}`,
+    ]);
+    expect(port.posted).toEqual(expect.arrayContaining([
+      expect.objectContaining({
+        page: HISTORY_PAGE,
+        request_id: "history_list_runtime",
+        type: "history.listed",
+      }),
+      expect.objectContaining({
+        detail: HISTORY_DETAIL,
+        request_id: "history_get_runtime",
+        type: "history.got",
+      }),
+    ]));
+    expect(port.posted.every((event) => utilityEventSchema.safeParse(event).success)).toBe(
+      true,
+    );
+  });
+
+  it("cancels duplicate history requests and sanitizes service failures", async () => {
+    const port = new FakeUtilityPort();
+    let listAborted = false;
+    const runtime = createUtilityRuntime(port, clock, {
+      historyService: {
+        async get() {
+          throw {
+            code: "STORAGE_FAILED",
+            message: "Read failed at /Users/example/private-task",
+            retryable: false,
+          };
+        },
+        list(_query, signal) {
+          return new Promise((_, reject) => {
+            signal.addEventListener("abort", () => {
+              listAborted = true;
+              reject({
+                code: "TASK_CANCELLED",
+                message: "Caller cancelled history read",
+                retryable: true,
+              });
+            }, { once: true });
+          });
+        },
+        async reconcile() {
+          return {
+            indexed: 0,
+            legacy_derived: 0,
+            repaired_index: false,
+            schema_version: 1,
+            skipped_invalid: 0,
+          };
+        },
+      },
+    });
+    await settleBackground();
+    const duplicateCommand = {
+      query: HISTORY_QUERY,
+      request_id: "history_duplicate_runtime",
+      schema_version: 1 as const,
+      timestamp: HISTORY_TIMESTAMP,
+      type: "history.list" as const,
+    };
+    port.emit(duplicateCommand);
+    port.emit(duplicateCommand);
+    await settleBackground();
+    expect(listAborted).toBe(true);
+    expect(port.posted.filter(({ request_id }) =>
+      request_id === duplicateCommand.request_id)).toEqual([
+      expect.objectContaining({
+        error: {
+          code: "TASK_CANCELLED",
+          message: "History operation cancelled",
+          retryable: true,
+        },
+        operation: "list",
+        type: "history.failed",
+      }),
+    ]);
+
+    port.emit({
+      request_id: "history_failure_runtime",
+      schema_version: 1,
+      task_id: HISTORY_TASK_ID,
+      timestamp: HISTORY_TIMESTAMP,
+      type: "history.get",
+    });
+    await settleBackground();
+    const failure = port.posted.at(-1);
+    expect(failure).toMatchObject({
+      error: {
+        code: "STORAGE_FAILED",
+        message: "History operation failed",
+        retryable: false,
+      },
+      operation: "get",
+      type: "history.failed",
+    });
+    expect(JSON.stringify(failure)).not.toContain("/Users/example");
+
+    runtime.dispose();
+  });
+
+  it("fails startup without readiness when history reconciliation fails", async () => {
+    const port = new FakeUtilityPort();
+    createUtilityRuntime(port, clock, {
+      historyService: {
+        async get() {
+          return HISTORY_DETAIL;
+        },
+        async list() {
+          return HISTORY_PAGE;
+        },
+        async reconcile() {
+          throw new Error("/Users/example/private history index failed");
+        },
+      },
+    });
+
+    await settleBackground();
+
+    expect(port.posted).toEqual([
+      expect.objectContaining({
+        error: {
+          code: "UTILITY_INITIALIZATION_FAILED",
+          message: "Utility initialization failed",
+        },
+        type: "utility.error",
+      }),
+    ]);
+    expect(port.listenerCount()).toBe(0);
+    expect(JSON.stringify(port.posted)).not.toContain("/Users/example");
   });
 
   it("turns malformed unknown messages into a strict utility.error", () => {
