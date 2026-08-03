@@ -106,6 +106,7 @@ describe("desktop toolchain", () => {
       "pngjs",
       "undici",
       "ws",
+      "yazl",
       "zod",
     ]);
     expect(externalizeExcludes(electronViteConfig.preload?.build?.externalizeDeps)).toEqual([
