@@ -3,7 +3,6 @@ import { lstat, mkdir, mkdtemp, readFile, readdir, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { extname, join, relative, resolve } from "node:path";
 
-import { runM5ABoundedProcess } from "./m5a/bounded-process.mjs";
 import {
   createM5AEvidenceStore,
   resetM5AEvidenceRoot,
@@ -173,30 +172,6 @@ async function runNodeScript(context, script, args, options = {}) {
       executable: context.nodeExecutable,
     }),
   });
-}
-
-async function runUv(context, args, options = {}) {
-  const result = await (options.runBoundedProcess ?? runM5ABoundedProcess)(
-    context.platform === "win32" ? "uv.exe" : "uv",
-    args,
-    {
-      cwd: context.repositoryRoot,
-      env: context.environment,
-      maxStderrBytes: 32 * 1_024 * 1_024,
-      maxStdoutBytes: 64 * 1_024 * 1_024,
-      maxTotalBytes: 64 * 1_024 * 1_024,
-      timeoutMs: options.timeoutMs,
-      onChunk(kind, chunk) {
-        (kind === "stderr" ? process.stderr : process.stdout).write(chunk);
-      },
-    },
-  );
-  if (result.code !== 0 || result.signal !== null) {
-    throw new Error(
-      `M5E ${options.phase ?? "python"} failed with exit ${result.code ?? result.signal}`,
-    );
-  }
-  return Object.freeze({ externalConnections: 0, result });
 }
 
 function packageSmokeExecutable(context) {
@@ -555,29 +530,17 @@ async function defaultRunM5EPhase(phase, session, dependencies, budget) {
     };
   }
   if (phase === "python-characterization") {
-    const pythonRoot = resolve(
-      dependencies.pythonEnvironmentRoot ?? join(context.repositoryRoot, "..", "Pixelle-Video"),
-    );
-    const tests = await runUv(context, [
-      "run", "--project", pythonRoot, "--no-sync", "pytest",
-      "-c", join(context.repositoryRoot, "reference", "python", "pytest.ini"),
-      join(context.repositoryRoot, "reference", "python", "tests", "characterization"),
-      "-q",
-    ], {
-      ...dependencies,
-      phase: "python-characterization",
-      timeoutMs: budget.remaining(),
+    const preflight = validateM5ECheckPreflight(dependencies.checkPreflight, {
+      candidate: session.identity.candidate,
+      safeSnapshotId: session.identity.safe_snapshot_id,
+      safeSnapshotSha256: session.identity.safe_snapshot_sha256,
     });
-    const ruff = await runUv(context, [
-      "run", "--project", pythonRoot, "--no-sync", "ruff", "check",
-      join(context.repositoryRoot, "reference", "python", "tests"),
-      join(context.repositoryRoot, "reference", "python", "scripts", "characterization"),
-    ], {
-      ...dependencies,
-      phase: "python-ruff",
-      timeoutMs: budget.remaining(),
-    });
-    return { ...combineRuns([tests, ruff]), details: {} };
+    return {
+      details: {},
+      externalConnections: 0,
+      output: preflight.pythonOutput,
+      paidOperations: 0,
+    };
   }
   if (phase === "provider-contracts") {
     const preflight = validateM5ECheckPreflight(dependencies.checkPreflight, {

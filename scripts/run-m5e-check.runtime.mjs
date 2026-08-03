@@ -1,7 +1,8 @@
 import { mkdtemp, readFile, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { join, resolve } from "node:path";
 
+import { runM5ABoundedProcess } from "./m5a/bounded-process.mjs";
 import { isM5ACandidate, isM5ATimestamp } from "./m5a/evidence-schema.mjs";
 import { snapshotEnvironment } from "./m5a/execution-context.mjs";
 import {
@@ -37,6 +38,7 @@ export function validateM5ECheckPreflight(value, snapshot) {
     "completedAt",
     "externalConnections",
     "output",
+    "pythonOutput",
     "report",
     "safeSnapshotId",
     "safeSnapshotSha256",
@@ -58,6 +60,9 @@ export function validateM5ECheckPreflight(value, snapshot) {
     !Buffer.isBuffer(value.output) ||
     value.output.length < 1 ||
     value.output.length > maximumCheckOutputBytes ||
+    !Buffer.isBuffer(value.pythonOutput) ||
+    value.pythonOutput.length < 1 ||
+    value.pythonOutput.length > maximumCheckOutputBytes ||
     !Buffer.isBuffer(value.report) ||
     value.report.length < 2 ||
     value.report.length > maximumCheckReportBytes
@@ -69,8 +74,30 @@ export function validateM5ECheckPreflight(value, snapshot) {
   return Object.freeze({
     ...value,
     output: Buffer.from(value.output),
+    pythonOutput: Buffer.from(value.pythonOutput),
     report: Buffer.from(value.report),
   });
+}
+
+async function runUv(context, args, options) {
+  const result = await (options.runBoundedProcess ?? runM5ABoundedProcess)(
+    context.platform === "win32" ? "uv.exe" : "uv",
+    args,
+    {
+      cwd: context.repositoryRoot,
+      env: Object.freeze({ ...context.environment, UV_OFFLINE: "1" }),
+      maxStderrBytes: 32 * 1_024 * 1_024,
+      maxStdoutBytes: 64 * 1_024 * 1_024,
+      maxTotalBytes: 64 * 1_024 * 1_024,
+      timeoutMs: options.timeoutMs,
+    },
+  );
+  if (result.code !== 0 || result.signal !== null) {
+    throw new Error(
+      `M5E ${options.phase} failed with exit ${result.code ?? result.signal}`,
+    );
+  }
+  return Object.freeze({ result });
 }
 
 export async function runM5ECheckPreflight(dependencies = {}) {
@@ -113,6 +140,29 @@ export async function runM5ECheckPreflight(dependencies = {}) {
       `--outputFile=${reportPath}`,
     ], { ...dependencies, phase: "check-tests", timeoutMs: remaining() });
     const report = await readFile(reportPath);
+    const pythonRoot = resolve(
+      dependencies.pythonEnvironmentRoot ??
+        join(context.repositoryRoot, "..", "Pixelle-Video"),
+    );
+    const pythonTests = await runUv(checkContext, [
+      "run", "--project", pythonRoot, "--no-sync", "pytest",
+      "-c", join(context.repositoryRoot, "reference", "python", "pytest.ini"),
+      join(context.repositoryRoot, "reference", "python", "tests", "characterization"),
+      "-q",
+    ], {
+      ...dependencies,
+      phase: "python-characterization",
+      timeoutMs: remaining(),
+    });
+    const pythonRuff = await runUv(checkContext, [
+      "run", "--project", pythonRoot, "--no-sync", "ruff", "check",
+      join(context.repositoryRoot, "reference", "python", "tests"),
+      join(context.repositoryRoot, "reference", "python", "scripts", "characterization"),
+    ], {
+      ...dependencies,
+      phase: "python-ruff",
+      timeoutMs: remaining(),
+    });
     const completedAt = now().toISOString();
     remaining();
     requireCleanM5BSnapshot(
@@ -124,6 +174,7 @@ export async function runM5ECheckPreflight(dependencies = {}) {
       completedAt,
       externalConnections: 0,
       output: Buffer.concat([childOutput(typecheck), childOutput(tests)]),
+      pythonOutput: Buffer.concat([childOutput(pythonTests), childOutput(pythonRuff)]),
       report,
       safeSnapshotId: initial.safeSnapshotId,
       safeSnapshotSha256: initial.safeSnapshotSha256,

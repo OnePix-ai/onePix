@@ -89,6 +89,7 @@ function checkPreflight(report = providerReport()) {
     completedAt: "2026-08-03T00:00:02.000Z",
     externalConnections: 0,
     output: Buffer.from("check:PASS\n"),
+    pythonOutput: Buffer.from("python-characterization:PASS\npython-ruff:PASS\n"),
     report,
     safeSnapshotId: snapshot.safeSnapshotId,
     safeSnapshotSha256: snapshot.safeSnapshotSha256,
@@ -150,8 +151,13 @@ describe("M5E consolidated local gate", () => {
     }, snapshot)).toThrow(/preflight|report/iu);
   });
 
-  it("runs typecheck and the complete Vitest suite exactly once before the root guard", async () => {
+  it("runs full TypeScript and offline Python checks exactly once before the root guard", async () => {
     const calls: Array<{ args: readonly string[]; bin: string }> = [];
+    const uvCalls: Array<{
+      args: readonly string[];
+      environment: Readonly<Record<string, string>>;
+      executable: string;
+    }> = [];
     let snapshots = 0;
     let tick = 0;
     const preflight = await runM5ECheckPreflight({
@@ -179,6 +185,19 @@ describe("M5E consolidated local gate", () => {
           },
         };
       },
+      runBoundedProcess: async (
+        executable: string,
+        args: readonly string[],
+        options: { env: Readonly<Record<string, string>> },
+      ) => {
+        uvCalls.push({ args, environment: options.env, executable });
+        return {
+          code: 0,
+          signal: null,
+          stderr: Buffer.alloc(0),
+          stdout: Buffer.from("python:PASS\n"),
+        };
+      },
       snapshot: async () => {
         snapshots += 1;
         return snapshot;
@@ -193,7 +212,25 @@ describe("M5E consolidated local gate", () => {
       "--testTimeout=20000",
       "--reporter=json",
     ]));
+    expect(uvCalls).toHaveLength(2);
+    expect(uvCalls.every(({ args, environment, executable }) =>
+      executable === "uv" &&
+      args.includes("--no-sync") &&
+      environment.UV_OFFLINE === "1"
+    )).toBe(true);
+    expect(uvCalls[0]?.args).toEqual(expect.arrayContaining([
+      "pytest",
+      join(process.cwd(), "reference", "python", "tests", "characterization"),
+      "-q",
+    ]));
+    expect(uvCalls[1]?.args).toEqual(expect.arrayContaining([
+      "ruff",
+      "check",
+      join(process.cwd(), "reference", "python", "tests"),
+    ]));
     expect(snapshots).toBe(2);
+    expect(preflight.pythonOutput.toString("utf8"))
+      .toBe("python:PASS\npython:PASS\n");
     expect(validateM5EProviderContractReport(preflight.report).tests)
       .toHaveLength(M5E_FIXTURE_REQUIREMENTS.length);
   });
@@ -245,15 +282,10 @@ describe("M5E consolidated local gate", () => {
     )).toBe(true);
   });
 
-  it("runs the complete frozen Python suite and Ruff only through uv --no-sync", async () => {
-    const calls: Array<{ args: readonly string[]; executable: string }> = [];
-    const context = {
-      environment: Object.freeze({ PATH: "/captured/toolchain" }),
-      platform: "darwin",
-      repositoryRoot: process.cwd(),
-    };
+  it("seals the candidate-bound Python preflight without a guarded child process", async () => {
+    const runBoundedProcess = vi.fn();
     const result = await runM5EPhase("python-characterization", {
-      context,
+      context: { environment: Object.freeze({}), repositoryRoot: process.cwd() },
       identity: {
         candidate,
         generation_id: generationId,
@@ -261,35 +293,15 @@ describe("M5E consolidated local gate", () => {
         safe_snapshot_sha256: snapshot.safeSnapshotSha256,
       },
     }, {
+      checkPreflight: checkPreflight(),
       phaseClock: () => 0,
-      pythonEnvironmentRoot: "/captured/python-environment",
-      runBoundedProcess: async (executable: string, args: readonly string[]) => {
-        calls.push({ args, executable });
-        return {
-          code: 0,
-          signal: null,
-          stderr: Buffer.alloc(0),
-          stdout: Buffer.from("PASS\n"),
-        };
-      },
+      runBoundedProcess,
     });
 
-    expect(calls).toHaveLength(2);
-    expect(calls.every(({ args, executable }) =>
-      executable === "uv" && args.includes("--no-sync")
-    )).toBe(true);
-    expect(calls[0]?.args).toEqual(expect.arrayContaining([
-      "pytest",
-      join(process.cwd(), "reference", "python", "tests", "characterization"),
-      "-q",
-    ]));
-    expect(calls[1]?.args).toEqual(expect.arrayContaining([
-      "ruff",
-      "check",
-      join(process.cwd(), "reference", "python", "tests"),
-    ]));
+    expect(runBoundedProcess).not.toHaveBeenCalled();
     expect(result).toMatchObject({
       externalConnections: 0,
+      output: checkPreflight().pythonOutput,
       paidOperations: 0,
     });
   });
