@@ -18,8 +18,17 @@ export {
 export { FsEventStore, MAX_EVENT_LINE_BYTES } from "./event-store.js";
 export {
   LegacyHistoryReader,
+  type LegacyHistoryBundle,
   type LegacyDiagnosticCallback,
 } from "./legacy-history.js";
+export {
+  FsHistoryRepository,
+  type HistoryDirectoryEntry,
+  type HistoryDirectoryPort,
+  type HistoryReconcileResult,
+  type HistoryRepositoryOptions,
+  type HistoryStoredBundle,
+} from "./history-repository.js";
 export { FsTaskStore } from "./task-store.js";
 export { FsDirectMediaTaskBindingPersistence } from "./direct-media-task-binding-persistence.js";
 export { FsWorkflowTaskBindingPersistence } from "./workflow-task-binding-persistence.js";

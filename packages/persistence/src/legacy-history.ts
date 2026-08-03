@@ -10,11 +10,17 @@ import {
 import {
   getExistingTaskDirectory,
   readAtomicJson,
+  StorageFailure,
   storageFailureRecord,
   validateTasksRoot,
 } from "./atomic-json.js";
 
 export type LegacyDiagnosticCallback = (error: OnePixErrorRecord) => void;
+
+export interface LegacyHistoryBundle {
+  readonly metadata: TaskMetadata;
+  readonly storyboard: Storyboard | undefined;
+}
 
 export class LegacyHistoryReader {
   readonly #diagnostic: LegacyDiagnosticCallback | undefined;
@@ -26,11 +32,62 @@ export class LegacyHistoryReader {
   }
 
   async loadMetadata(taskId: TaskId): Promise<TaskMetadata | undefined> {
-    return this.#load(taskId, "metadata.json", (value) => taskMetadataSchema.parse(value));
+    return this.#load(taskId, "metadata.json", (value) => {
+      const metadata = taskMetadataSchema.parse(value);
+      if (metadata.task_id !== taskId) {
+        throw new StorageFailure();
+      }
+      return metadata;
+    });
   }
 
   async loadStoryboard(taskId: TaskId): Promise<Storyboard | undefined> {
-    return this.#load(taskId, "storyboard.json", (value) => storyboardSchema.parse(value));
+    return this.#load(taskId, "storyboard.json", (value) => {
+      const storyboard = storyboardSchema.parse(value);
+      if (
+        storyboard.config.task_id !== null &&
+        storyboard.config.task_id !== taskId
+      ) {
+        throw new StorageFailure();
+      }
+      return storyboard;
+    });
+  }
+
+  async loadBundle(taskId: TaskId): Promise<LegacyHistoryBundle | undefined> {
+    try {
+      const directory = await getExistingTaskDirectory(this.#tasksRoot, taskId);
+      if (directory === undefined) {
+        return undefined;
+      }
+      const metadata = await readAtomicJson(
+        directory.path,
+        "metadata.json",
+        (value) => taskMetadataSchema.parse(value),
+        directory.identity,
+      );
+      if (metadata === undefined) {
+        return undefined;
+      }
+      const storyboard = await readAtomicJson(
+        directory.path,
+        "storyboard.json",
+        (value) => storyboardSchema.parse(value),
+        directory.identity,
+      );
+      if (
+        metadata.task_id !== taskId ||
+        (storyboard?.config.task_id !== null &&
+          storyboard?.config.task_id !== undefined &&
+          storyboard.config.task_id !== taskId)
+      ) {
+        throw new StorageFailure();
+      }
+      return Object.freeze({ metadata, storyboard });
+    } catch {
+      this.#reportDiagnostic();
+      return undefined;
+    }
   }
 
   async #load<T>(
@@ -44,10 +101,14 @@ export class LegacyHistoryReader {
         ? undefined
         : await readAtomicJson(directory.path, fileName, parse, directory.identity);
     } catch {
-      try {
-        this.#diagnostic?.(storageFailureRecord());
-      } catch {}
+      this.#reportDiagnostic();
       return undefined;
     }
+  }
+
+  #reportDiagnostic(): void {
+    try {
+      this.#diagnostic?.(storageFailureRecord());
+    } catch {}
   }
 }
