@@ -12,6 +12,7 @@ import {
   type TraceSink,
 } from "@onepix/application";
 import {
+  digitalHumanPipelineStages,
   onePixErrorRecordSchema,
   pipelineEventSchema,
   pipelineRequestSchema,
@@ -86,12 +87,18 @@ export interface PipelineRunResult<Output extends JsonValue> {
 
 export const pipelineRunResultSchema = z
   .object({
-    completed_stages: z.array(pipelineStageSchema).length(pipelineStages.length)
+    completed_stages: z.array(pipelineStageSchema).min(1)
       .superRefine((stages, context) => {
-        if (new Set(stages).size !== pipelineStages.length) {
+        const recognized = [pipelineStages, digitalHumanPipelineStages].some(
+          (expected) =>
+            stages.length === expected.length &&
+            new Set(stages).size === expected.length &&
+            expected.every((stage) => stages.includes(stage)),
+        );
+        if (!recognized) {
           context.addIssue({
             code: "custom",
-            message: "Completed stages must contain each pipeline stage exactly once",
+            message: "Completed stages must contain one exact pipeline lifecycle",
           });
         }
       }),

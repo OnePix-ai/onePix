@@ -7,7 +7,12 @@ import type {
   PipelineStep,
   RetryPolicy,
 } from "@onepix/application";
-import { pipelineStages, type PipelineEventV1, type PipelineStage } from "@onepix/domain";
+import {
+  digitalHumanPipelineStages,
+  pipelineStages,
+  type PipelineEventV1,
+  type PipelineStage,
+} from "@onepix/domain";
 
 import {
   pipelineRunResultSchema,
@@ -314,6 +319,16 @@ describe("PipelineRunner", () => {
       status: "completed",
       task_id: "task_fixture",
     }).completed_stages).toEqual(completedStages);
+  });
+
+  it("accepts the complete Digital Human six-stage lifecycle", () => {
+    expect(pipelineRunResultSchema.parse({
+      completed_stages: [...digitalHumanPipelineStages],
+      output: { pipeline: "digital-human@1.0.0" },
+      schema_version: 1,
+      status: "completed",
+      task_id: "task_fixture",
+    }).completed_stages).toEqual(digitalHumanPipelineStages);
   });
 
   it.each([
