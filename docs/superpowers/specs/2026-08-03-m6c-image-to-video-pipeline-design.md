@@ -37,8 +37,8 @@ registered bindings:
   disqualify an otherwise valid I2V model
 - a workflow is eligible only when its immutable descriptor is ready,
   video-capable, uses the canonical `i2v-` workflow namespace, has one canonical
-  image resource input and one canonical prompt parameter input, and publishes
-  a video output
+  image resource input and one canonical prompt parameter input, and declares
+  exactly one video output
 
 This is fail-closed. A future provider with ambiguous metadata remains hidden
 until its binding is explicit. The same eligibility check is repeated at task
