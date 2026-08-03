@@ -38,6 +38,7 @@ export {
   type TemplateBundleRef,
 } from "./media-ref.js";
 export {
+  actionTransferPipelineStages,
   pipelineEventSchema,
   pipelineReferenceSchema,
   pipelineRequestSchema,

@@ -3,6 +3,7 @@ import { readFile } from "node:fs/promises";
 import { describe, expect, it } from "vitest";
 
 import {
+  actionTransferPipelineStages,
   artifactRefSchema,
   configSnapshotSchema,
   historyJsonValueSchema,
@@ -174,6 +175,13 @@ describe("Domain schemas", () => {
       "finalize",
     ]);
     expect(imageToVideoPipelineStages).toEqual([
+      "setup_environment",
+      "resolve_capability",
+      "generate_video",
+      "verify_and_publish",
+      "finalize",
+    ]);
+    expect(actionTransferPipelineStages).toEqual([
       "setup_environment",
       "resolve_capability",
       "generate_video",

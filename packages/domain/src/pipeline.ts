@@ -36,11 +36,20 @@ export const imageToVideoPipelineStages = [
   "finalize",
 ] as const;
 
+export const actionTransferPipelineStages = [
+  "setup_environment",
+  "resolve_capability",
+  "generate_video",
+  "verify_and_publish",
+  "finalize",
+] as const;
+
 export const pipelineStageSchema = z.enum([
   ...new Set([
     ...pipelineStages,
     ...digitalHumanPipelineStages,
     ...imageToVideoPipelineStages,
+    ...actionTransferPipelineStages,
   ]),
 ]);
 

@@ -17,6 +17,11 @@ export {
   type ActionTransferWarningV1,
 } from "./contracts.js";
 export {
+  createActionTransferDefinition,
+  type ActionTransferDefinition,
+  type ActionTransferDefinitionOptions,
+} from "./definition.js";
+export {
   actionTransferProgress,
   actionTransferProgressRanges,
   type ActionTransferCheckpoint,
@@ -35,8 +40,11 @@ export type {
   ActionTransferSetupServices,
 } from "./services.js";
 export {
+  finalizeActionTransfer,
+  generateActionTransferVideo,
   resolveActionTransferCapability,
   setupActionTransferEnvironment,
+  verifyAndPublishActionTransfer,
 } from "./steps/index.js";
 export {
   actionTransferFinalizationFailure,
