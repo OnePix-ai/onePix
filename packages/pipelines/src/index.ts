@@ -18,6 +18,7 @@ export {
 } from "./runner.js";
 export { TraceWriter } from "./trace.js";
 export {
+  composeDigitalHumanPresenter,
   createDigitalHumanIntendedArtifacts,
   deepFreezeDigitalHuman,
   digitalHumanAssetStateFailure,
@@ -44,6 +45,7 @@ export {
   parseDigitalHumanVideoContext,
   resolveDigitalHumanScript,
   setupDigitalHumanEnvironment,
+  synthesizeDigitalHumanSpeech,
   type ComposePresenterRequest,
   type DigitalHumanContentServices,
   type DigitalHumanContextV1,

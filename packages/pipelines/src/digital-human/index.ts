@@ -35,8 +35,10 @@ export type {
   ProductScriptRequest,
 } from "./services.js";
 export {
+  composeDigitalHumanPresenter,
   resolveDigitalHumanScript,
   setupDigitalHumanEnvironment,
+  synthesizeDigitalHumanSpeech,
 } from "./steps/index.js";
 export {
   deepFreezeDigitalHuman,
