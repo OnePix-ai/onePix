@@ -14,11 +14,13 @@ import type { FileHandle } from "node:fs/promises";
 import { isAbsolute, join, relative, resolve, sep } from "node:path";
 
 import {
+  artifactRecordSchema,
   historyJsonValueSchema,
   storyboardSchema,
   taskIdSchema,
   taskMetadataSchema,
   taskRunSchema,
+  type ArtifactRecord,
   type Storyboard,
   type TaskId,
   type TaskMetadata,
@@ -77,6 +79,11 @@ interface SourceFile {
   readonly maxBytes: number;
   readonly path: string;
   readonly relativePath: string;
+}
+
+interface CopiedFile {
+  readonly digest: string;
+  readonly size: number;
 }
 
 interface InspectedTask {
@@ -306,7 +313,7 @@ export class LegacyHistoryImporter {
         files.push({
           maxBytes: MAX_ARTIFACT_BYTES,
           path,
-          relativePath: join("frames", frame.name),
+          relativePath: `frames/${frame.name}`,
         });
       }
     }
@@ -330,14 +337,34 @@ export class LegacyHistoryImporter {
     const staging = await this.#createStaging();
     let published = false;
     try {
+      const artifacts: ArtifactRecord[] = [];
       for (const source of task.files) {
         signal.throwIfAborted();
-        if (source.relativePath.startsWith(`frames${sep}`)) {
+        if (source.relativePath.startsWith("frames/")) {
           await mkdir(join(staging, "frames"), { mode: 0o700, recursive: true });
         }
-        await copyGuardedFile(source, join(staging, source.relativePath), signal);
+        const copied = await copyGuardedFile(
+          source,
+          join(staging, source.relativePath),
+          signal,
+        );
+        if (source.maxBytes === MAX_ARTIFACT_BYTES) {
+          artifacts.push(artifactRecordSchema.parse({
+            created_at: task.metadata.created_at,
+            kind: legacyArtifactKind(source.relativePath),
+            path: source.relativePath,
+            schema_version: 1,
+            sha256: copied.digest,
+            size: copied.size,
+            task_id: task.taskId,
+          }));
+        }
       }
       await this.#validateStaging(task, staging, signal);
+      await writeNewFile(
+        join(staging, "artifacts.json"),
+        encodeJson({ artifacts, schema_version: 1 }),
+      );
       await writeNewFile(join(staging, "run.json"), encodeJson(deriveRun(task.metadata)));
       await syncDirectory(join(staging, "frames")).catch((error) => {
         if (errorCode(error) !== "ENOENT") throw error;
@@ -513,7 +540,7 @@ async function copyGuardedFile(
   source: SourceFile,
   target: string,
   signal: AbortSignal,
-): Promise<void> {
+): Promise<CopiedFile> {
   const before = await inspectRegularFile(source.path, source.maxBytes);
   let input: FileHandle | undefined;
   let output: FileHandle | undefined;
@@ -553,15 +580,25 @@ async function copyGuardedFile(
     await output.sync();
     await output.close();
     output = undefined;
-    if (sourceHash.digest("hex") !== await hashGuardedFile(
+    const digest = sourceHash.digest("hex");
+    if (digest !== await hashGuardedFile(
       target,
       source.maxBytes,
       signal,
     )) throw new StorageFailure();
+    return { digest, size: before.size };
   } finally {
     await input?.close().catch(() => undefined);
     await output?.close().catch(() => undefined);
   }
+}
+
+function legacyArtifactKind(path: string): string {
+  const lower = path.toLocaleLowerCase("en-US");
+  if (/\.(?:jpe?g|png|webp)$/u.test(lower)) return "image";
+  if (/\.(?:mp4|mov|webm)$/u.test(lower)) return "video";
+  if (/\.(?:mp3|wav|m4a)$/u.test(lower)) return "audio";
+  return "legacy-media";
 }
 
 async function hashGuardedFile(

@@ -230,9 +230,10 @@ async function createArchiveEntries(
         signal.throwIfAborted();
         if (!frame.isFile()) throw new StorageFailure();
         const name = `frames/${frame.name}`;
-        if (!entries.has(name.toLocaleLowerCase("en-US"))) {
+        const existing = entries.get(name.toLocaleLowerCase("en-US"));
+        if (existing === undefined) {
           await addVerifiedSource(entries, taskRoot, name, name, undefined, signal);
-        } else {
+        } else if (existing.name !== name) {
           throw new StorageFailure();
         }
       }

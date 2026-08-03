@@ -1,7 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { appendFileSync } from "node:fs";
-import { lstat, mkdir } from "node:fs/promises";
-import { join, normalize } from "node:path";
+import { lstat, mkdir, realpath } from "node:fs/promises";
+import { isAbsolute, join, normalize } from "node:path";
 
 import {
   actionTransferInputSchema,
@@ -146,6 +146,10 @@ const e2eNavigationState = {
   fixtureCapabilities: false,
   fixtureDialogSelections: 0,
   fixtureImageSelections: 0,
+  historyDeleteConfirmations: 0,
+  historyExportSelections: 0,
+  historyFixtureCapabilities: false,
+  historyImportSelections: 0,
   restoreFailures: 0,
   taskStarts: [] as Array<{
     mode: string;
@@ -242,6 +246,21 @@ async function bootstrap(): Promise<void> {
   );
   const m4E2eFixtures = e2eMode && fixtureCapabilities;
   e2eNavigationState.fixtureCapabilities = m4E2eFixtures;
+  const historyFixtureCapabilities = e2eMode && readUtilityFixtureCapabilitySetting(
+    app.isPackaged ? "packaged" : "development",
+    process.env.ONEPIX_M7A_HISTORY_FIXTURES,
+  );
+  e2eNavigationState.historyFixtureCapabilities = historyFixtureCapabilities;
+  const historyImportRoot = historyFixtureCapabilities
+    ? await canonicalE2eFixtureDirectory(
+        process.env.ONEPIX_M7A_HISTORY_IMPORT_ROOT,
+      )
+    : undefined;
+  const historyExportRoot = historyFixtureCapabilities
+    ? await canonicalE2eFixtureDirectory(
+        process.env.ONEPIX_M7A_HISTORY_EXPORT_ROOT,
+      )
+    : undefined;
   const rendererRoot = await canonicalizeProtocolRoot(
     resolveRendererRoot(appRoot, app.isPackaged),
   );
@@ -632,6 +651,10 @@ async function bootstrap(): Promise<void> {
     historyDelete: {
       async confirm(summary, signal) {
         signal.throwIfAborted();
+        if (historyFixtureCapabilities) {
+          e2eNavigationState.historyDeleteConfirmations += 1;
+          return true;
+        }
         const result = await dialog.showMessageBox({
           buttons: ["Delete", "Cancel"],
           cancelId: 1,
@@ -648,6 +671,18 @@ async function bootstrap(): Promise<void> {
     historyExport: {
       async select(taskId, signal) {
         signal.throwIfAborted();
+        if (historyFixtureCapabilities) {
+          e2eNavigationState.historyExportSelections += 1;
+          const selection = e2eNavigationState.historyExportSelections;
+          if (selection > 2) return undefined;
+          return {
+            destinationPath: join(
+              historyExportRoot!,
+              `${taskId}-${String(selection)}.zip`,
+            ),
+            replace: false,
+          };
+        }
         const result = await dialog.showSaveDialog({
           defaultPath: `${taskId}.zip`,
           filters: [{ extensions: ["zip"], name: "ZIP archive" }],
@@ -678,6 +713,12 @@ async function bootstrap(): Promise<void> {
     historyImport: {
       async select(signal) {
         signal.throwIfAborted();
+        if (historyFixtureCapabilities) {
+          e2eNavigationState.historyImportSelections += 1;
+          return e2eNavigationState.historyImportSelections === 1
+            ? historyImportRoot
+            : undefined;
+        }
         const result = await dialog.showOpenDialog({
           properties: ["openDirectory"],
         });
@@ -1109,6 +1150,10 @@ function snapshotDesktopDiagnostics(): {
   blockedNavigationUrls: string[];
   fixtureCapabilities: boolean;
   fixtureDialogSelections: number;
+  historyDeleteConfirmations: number;
+  historyExportSelections: number;
+  historyFixtureCapabilities: boolean;
+  historyImportSelections: number;
   restoreFailures: number;
   taskStarts: readonly {
     mode: string;
@@ -1134,6 +1179,10 @@ function snapshotDesktopDiagnostics(): {
     blockedNavigationUrls: [...e2eNavigationState.blockedNavigationUrls],
     fixtureCapabilities: e2eNavigationState.fixtureCapabilities,
     fixtureDialogSelections: e2eNavigationState.fixtureDialogSelections,
+    historyDeleteConfirmations: e2eNavigationState.historyDeleteConfirmations,
+    historyExportSelections: e2eNavigationState.historyExportSelections,
+    historyFixtureCapabilities: e2eNavigationState.historyFixtureCapabilities,
+    historyImportSelections: e2eNavigationState.historyImportSelections,
     restoreFailures: e2eNavigationState.restoreFailures,
     taskStarts: e2eNavigationState.taskStarts.map((start) => ({ ...start })),
     trustedDocumentGeneration: e2eNavigationState.trustedDocumentGeneration,
@@ -1141,6 +1190,26 @@ function snapshotDesktopDiagnostics(): {
     webContentsId: window?.webContents.id,
     windowId: window?.id,
   };
+}
+
+async function canonicalE2eFixtureDirectory(value: unknown): Promise<string> {
+  if (
+    typeof value !== "string" ||
+    value.includes("\0") ||
+    !isAbsolute(value) ||
+    normalize(value) !== value
+  ) {
+    throw new TypeError("Invalid E2E history fixture directory");
+  }
+  const metadata = await lstat(value);
+  if (
+    metadata.isSymbolicLink() ||
+    !metadata.isDirectory() ||
+    await realpath(value) !== value
+  ) {
+    throw new TypeError("Invalid E2E history fixture directory");
+  }
+  return value;
 }
 
 function createEventDisposer(dispose: () => void): () => void {

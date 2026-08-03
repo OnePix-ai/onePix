@@ -245,6 +245,37 @@ describe("HistoryExportService", () => {
     );
   });
 
+  it("exports manifest-backed legacy media exactly once", async () => {
+    const taskId = "task_export_legacy_manifest" as TaskId;
+    await createLegacyTask(tasksRoot, taskId);
+    const artifacts = new FsArtifactStore(tasksRoot, {
+      now: () => new Date(CREATED_AT),
+    });
+    await artifacts.put({
+      bytes: Buffer.from("legacy-final"),
+      kind: "video",
+      path: "final.mp4",
+      task_id: taskId,
+    });
+    await artifacts.put({
+      bytes: Buffer.from("legacy-frame"),
+      kind: "image",
+      path: "frames/001.png",
+      task_id: taskId,
+    });
+    const destination = join(exportsRoot, "legacy-manifest.zip");
+    const repository = new FsHistoryRepository(tasksRoot);
+
+    await expect(new HistoryExportService(tasksRoot, repository).export(
+      grant(destination, false, taskId),
+      SIGNAL,
+    )).resolves.toMatchObject({ status: "exported" });
+
+    const names = parseStoredZip(await readFile(destination)).map(({ name }) => name);
+    expect(names.filter((name) => name === "final.mp4")).toHaveLength(1);
+    expect(names.filter((name) => name === "frames/001.png")).toHaveLength(1);
+  });
+
   it("never overwrites without replace approval and replaces only a regular file", async () => {
     await createCurrentTask(tasksRoot);
     const repository = new FsHistoryRepository(tasksRoot);

@@ -164,6 +164,40 @@ describe("LegacyHistoryImporter", () => {
       join(tasksRoot, LEGACY_TASK, "frames", "frame-0002.png"),
       "utf8",
     )).toBe("legacy-frame-2");
+    expect(JSON.parse(
+      await readFile(join(tasksRoot, LEGACY_TASK, "artifacts.json"), "utf8"),
+    )).toEqual({
+      artifacts: [
+        {
+          created_at: "2025-01-02T03:04:05",
+          kind: "video",
+          path: "final.mp4",
+          schema_version: 1,
+          sha256: createHash("sha256").update("legacy-video").digest("hex"),
+          size: Buffer.byteLength("legacy-video"),
+          task_id: LEGACY_TASK,
+        },
+        {
+          created_at: "2025-01-02T03:04:05",
+          kind: "image",
+          path: "frames/frame-0001.png",
+          schema_version: 1,
+          sha256: createHash("sha256").update("legacy-frame").digest("hex"),
+          size: Buffer.byteLength("legacy-frame"),
+          task_id: LEGACY_TASK,
+        },
+        {
+          created_at: "2025-01-02T03:04:05",
+          kind: "image",
+          path: "frames/frame-0002.png",
+          schema_version: 1,
+          sha256: createHash("sha256").update("legacy-frame-2").digest("hex"),
+          size: Buffer.byteLength("legacy-frame-2"),
+          task_id: LEGACY_TASK,
+        },
+      ],
+      schema_version: 1,
+    });
     expect(taskRunSchema.parse(JSON.parse(
       await readFile(join(tasksRoot, LEGACY_TASK, "run.json"), "utf8"),
     ))).toEqual({
