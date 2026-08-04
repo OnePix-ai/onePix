@@ -44,6 +44,10 @@ describe("renderer layout runtime", () => {
       join(testDirectory, "../src/renderer/src/features/tasks/TaskWorkspace.tsx"),
       "utf8",
     );
+    const batchActivity = await readFile(
+      join(testDirectory, "../src/renderer/src/features/tasks/BatchActivity.tsx"),
+      "utf8",
+    );
 
     expect(source).toContain("_electron.launch");
     expect(source).toContain('projectRequire("electron")');
@@ -90,7 +94,13 @@ describe("renderer layout runtime", () => {
     expect(actionTransferForm).not.toMatch(/TaskActivity|<dialog|<ul/);
     expect(taskWorkspace).toContain('aria-label="Transfer"');
     expect(taskWorkspace).toContain('title="Transfer"');
+    expect(taskWorkspace).toContain('aria-label="Batch"');
+    expect(taskWorkspace).toContain('title="Batch"');
+    expect(batchActivity).not.toMatch(/TaskActivity|<dialog|<form/);
     expect(appCss).toMatch(/\.action-transfer-grid\s*\{[^}]*grid-template-columns:\s*repeat\(2, minmax\(0, 1fr\)\)/s);
+    expect(appCss).toMatch(/\.batch-progress-list\s*\{[^}]*max-height:\s*20rem[^}]*overflow:\s*auto/s);
+    expect(appCss).toMatch(/\.batch-progress-row\s*\{[^}]*grid-template-columns:\s*2\.25rem minmax\(0, 1fr\) auto/s);
     expect(appCss).toMatch(/@media\s*\(max-width:\s*639px\)[\s\S]*\.action-transfer-grid\s*\{[^}]*grid-template-columns:\s*minmax\(0, 1fr\)/s);
+    expect(appCss).toMatch(/@media\s*\(max-width:\s*639px\)[\s\S]*\.batch-progress-row\s*\{[^}]*grid-template-columns:\s*2\.25rem minmax\(0, 1fr\)/s);
   });
 });

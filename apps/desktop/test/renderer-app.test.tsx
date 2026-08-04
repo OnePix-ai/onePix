@@ -11,7 +11,11 @@ import {
   createImageToVideoInput,
   createStandardInput,
 } from "@onepix/application";
-import { historyPageSchema, templateSummarySchema } from "@onepix/contracts";
+import {
+  batchActivitySchema,
+  historyPageSchema,
+  templateSummarySchema,
+} from "@onepix/contracts";
 import {
   playbackRefSchema,
   resourceRefSchema,
@@ -22,7 +26,12 @@ import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-libra
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 
-import type { OnePixApi, TaskEvent } from "../src/preload/api.js";
+import type {
+  BatchActivity,
+  OnePixApi,
+  TaskEvent,
+} from "../src/preload/api.js";
+import { createBatchInput } from "../src/renderer/src/features/tasks/batch-create-request.js";
 
 const testDirectory = dirname(fileURLToPath(import.meta.url));
 const rendererDirectory = join(testDirectory, "../src/renderer/src");
@@ -49,6 +58,10 @@ const taskWorkspaceSource = readFileSync(
 );
 const taskActivitySource = readFileSync(
   join(rendererDirectory, "features/tasks/TaskActivity.tsx"),
+  "utf8",
+);
+const batchActivitySource = readFileSync(
+  join(rendererDirectory, "features/tasks/BatchActivity.tsx"),
   "utf8",
 );
 const providerSettingsSource = readFileSync(
@@ -401,6 +414,13 @@ interface ApiHarness {
     typeof vi.fn<OnePixApi["providers"]["actionTransferCatalog"]>
   >;
   readonly cancel: ReturnType<typeof vi.fn<OnePixApi["task"]["cancel"]>>;
+  readonly batchCancel: ReturnType<typeof vi.fn<OnePixApi["batch"]["cancel"]>>;
+  readonly batchStart: ReturnType<typeof vi.fn<OnePixApi["batch"]["start"]>>;
+  readonly batchSubscriptions: Array<{
+    readonly batchId: string;
+    readonly dispose: ReturnType<typeof vi.fn>;
+    readonly listener: (activity: BatchActivity) => void;
+  }>;
   readonly listTemplates: ReturnType<typeof vi.fn<OnePixApi["templates"]["list"]>>;
   readonly i2vCatalog: ReturnType<
     typeof vi.fn<OnePixApi["providers"]["i2vCatalog"]>
@@ -448,7 +468,13 @@ function createApiHarness(
   workflows: Awaited<ReturnType<OnePixApi["providers"]["workflowCatalog"]>> =
     [...DEFAULT_WORKFLOW_CATALOG],
 ): ApiHarness {
+  const batchSubscriptions: ApiHarness["batchSubscriptions"] = [];
   const subscriptions: ApiHarness["subscriptions"] = [];
+  const batchStart = vi.fn<OnePixApi["batch"]["start"]>()
+    .mockResolvedValueOnce({ batch_id: "task_batch_a" })
+    .mockResolvedValue({ batch_id: "task_batch_b" });
+  const batchCancel = vi.fn<OnePixApi["batch"]["cancel"]>()
+    .mockImplementation(async (batchId) => ({ batch_id: batchId }));
   const prepare = vi.fn<OnePixApi["task"]["prepare"]>()
     .mockResolvedValueOnce({ task_id: "task_quick_a" })
     .mockResolvedValue({ task_id: "task_quick_b" });
@@ -504,9 +530,13 @@ function createApiHarness(
     .mockResolvedValue(CONFIGURED_PROVIDER_PROFILE);
   const api: OnePixApi = {
     batch: {
-      cancel: async (batchId) => ({ batch_id: batchId }),
-      start: async () => ({ batch_id: "task_unused" }),
-      subscribe: () => () => undefined,
+      cancel: batchCancel,
+      start: batchStart,
+      subscribe: (batchId, listener) => {
+        const dispose = vi.fn();
+        batchSubscriptions.push({ batchId, dispose, listener });
+        return dispose;
+      },
     },
     health: { get: async () => ({}) },
     history: {
@@ -568,6 +598,9 @@ function createApiHarness(
   return {
     actionTransferCatalog,
     api,
+    batchCancel,
+    batchStart,
+    batchSubscriptions,
     cancel,
     i2vCatalog,
     listTemplates,
@@ -630,6 +663,14 @@ function emit(harness: ApiHarness, event: TaskEvent): void {
   act(() => subscription.listener(event));
 }
 
+function emitBatch(harness: ApiHarness, activity: BatchActivity): void {
+  const subscription = harness.batchSubscriptions.at(-1);
+  if (subscription === undefined) {
+    throw new Error("Batch subscription is unavailable");
+  }
+  act(() => subscription.listener(activity));
+}
+
 beforeAll(async () => {
   App = (await import("../src/renderer/src/App.js")).default;
 });
@@ -649,6 +690,177 @@ function workflowKey(entry: {
   const { model_id, provider_id, workflow_id } = entry.descriptor;
   return JSON.stringify([provider_id, model_id, workflow_id]);
 }
+
+const BATCH_DRAFT = {
+  narrationMaxWords: 24,
+  narrationMinWords: 8,
+  nScenes: 3,
+  text: "  First topic  \n\nSecond topic\n ",
+  titlePrefix: "  Series  ",
+  visual: { max_prompt_words: 60, min_prompt_words: 30 },
+} as const;
+
+describe("Batch Quick Create", () => {
+  it("trims ordered lines, enforces every transport budget, and deep-freezes input", () => {
+    const input = createBatchInput(BATCH_DRAFT);
+
+    expect(input).toEqual({
+      configuration: {
+        n_scenes: 3,
+        narration_max_words: 24,
+        narration_min_words: 8,
+        visual: { max_prompt_words: 60, min_prompt_words: 30 },
+      },
+      schema_version: 1,
+      title_prefix: "Series",
+      topics: ["First topic", "Second topic"],
+    });
+    expect(Object.isFrozen(input)).toBe(true);
+    expect(Object.isFrozen(input.configuration)).toBe(true);
+    expect(Object.isFrozen(input.configuration.visual)).toBe(true);
+    expect(Object.isFrozen(input.topics)).toBe(true);
+
+    const invalidDrafts = [
+      { ...BATCH_DRAFT, text: " \n\t " },
+      { ...BATCH_DRAFT, text: Array.from({ length: 101 }, (_, index) => `Topic ${String(index)}`).join("\n") },
+      { ...BATCH_DRAFT, text: "x".repeat(10_001) },
+      { ...BATCH_DRAFT, text: Array.from({ length: 11 }, () => "x".repeat(10_000)).join("\n") },
+      { ...BATCH_DRAFT, titlePrefix: "x".repeat(201) },
+      { ...BATCH_DRAFT, narrationMinWords: 25 },
+      { ...BATCH_DRAFT, nScenes: 101 },
+      { ...BATCH_DRAFT, visual: { max_prompt_words: 29, min_prompt_words: 30 } },
+    ];
+    for (const draft of invalidDrafts) {
+      expect(() => createBatchInput(draft)).toThrow();
+    }
+  });
+
+  it("retains the draft after validation and rejects a stale registered workflow", async () => {
+    const harness = createApiHarness();
+    harness.providerList.mockResolvedValueOnce([RUNNINGHUB_PROFILE]);
+    const workbench = renderWorkbench(harness);
+    await readyForm();
+    await userEvent.click(screen.getByRole("button", { name: "Batch" }));
+    const topics = await screen.findByRole("textbox", { name: "Topics" });
+    await userEvent.type(topics, "First topic");
+    const titlePrefix = screen.getByRole("textbox", { name: "Title prefix" });
+    await userEvent.type(titlePrefix, "x".repeat(201));
+    await userEvent.click(screen.getByRole("button", { name: "Create batch" }));
+    await screen.findByText("Check the batch values");
+    expect(topics).toHaveProperty("value", "First topic");
+    expect(titlePrefix).toHaveProperty("value", "x".repeat(201));
+    expect(harness.batchStart).not.toHaveBeenCalled();
+
+    await userEvent.clear(titlePrefix);
+    await userEvent.selectOptions(
+      await screen.findByRole("combobox", { name: "Visual" }),
+      "registered",
+    );
+    await screen.findByRole("combobox", { name: "Visual workflow" });
+    const staleCatalog = deferred<
+      Awaited<ReturnType<OnePixApi["providers"]["workflowCatalog"]>>
+    >();
+    harness.workflowCatalog.mockReturnValue(staleCatalog.promise);
+    await userEvent.click(await screen.findByRole("button", {
+      name: "RunningHub Workflows",
+    }));
+    await userEvent.click(screen.getByRole("button", { name: "Refresh workflows" }));
+    await screen.findByText("Workflows refreshed");
+    await userEvent.click(screen.getByRole("button", { name: "Create batch" }));
+    await screen.findByText("Selected workflow is unavailable");
+    expect(harness.batchStart).not.toHaveBeenCalled();
+    staleCatalog.resolve([]);
+    workbench.unmount();
+  });
+
+  it("runs one immutable Batch lane, cancels it, and ignores stale activity", async () => {
+    const workbench = renderWorkbench();
+    await readyForm();
+    await userEvent.click(screen.getByRole("button", { name: "Batch" }));
+    await userEvent.type(
+      await screen.findByRole("textbox", { name: "Topics" }),
+      "Alpha\nBeta",
+    );
+    await userEvent.click(screen.getByRole("button", { name: "Create batch" }));
+
+    await waitFor(() => expect(workbench.harness.batchStart).toHaveBeenCalledTimes(1));
+    const submitted = workbench.harness.batchStart.mock.calls[0]?.[0];
+    expect(submitted?.topics).toEqual(["Alpha", "Beta"]);
+    expect(Object.isFrozen(submitted)).toBe(true);
+    expect(Object.isFrozen(submitted?.topics)).toBe(true);
+    expect(workbench.harness.start).not.toHaveBeenCalled();
+    expect(workbench.harness.batchSubscriptions[0]?.batchId).toBe("task_batch_a");
+    expect(screen.getByRole("button", { name: "Script" })).toHaveProperty(
+      "disabled",
+      true,
+    );
+
+    emitBatch(workbench.harness, batchActivitySchema.parse({
+      active_index: 0,
+      batch_id: "task_batch_a",
+      completed: 0,
+      items: [
+        { index: 0, status: "running", task_id: "task_child_alpha" },
+        { index: 1, status: "pending" },
+      ],
+      phase: "running",
+      schema_version: 1,
+      total: 2,
+    }));
+    expect(screen.getByText("Alpha")).toBeDefined();
+    expect(screen.getByText("Beta")).toBeDefined();
+    expect(
+      screen.getByRole("list", { name: "Batch items" }).querySelectorAll("li"),
+    ).toHaveLength(2);
+    expect(document.querySelector(".batch-progress-list article")).toBeNull();
+    expect(document.body.textContent).not.toMatch(/task_child_alpha|output|\/private/iu);
+
+    await userEvent.click(screen.getByRole("button", { name: "Cancel batch" }));
+    expect(workbench.harness.batchCancel).toHaveBeenCalledWith("task_batch_a");
+    emitBatch(workbench.harness, batchActivitySchema.parse({
+      active_index: null,
+      batch_id: "task_batch_a",
+      completed: 2,
+      items: [
+        {
+          error: { code: "TASK_CANCELLED", message: "Task cancelled", retryable: false },
+          index: 0,
+          status: "cancelled",
+          task_id: "task_child_alpha",
+        },
+        { index: 1, status: "not_started" },
+      ],
+      phase: "cancelled",
+      schema_version: 1,
+      total: 2,
+    }));
+    expect(workbench.harness.batchSubscriptions[0]?.dispose).toHaveBeenCalledTimes(1);
+    expect(screen.getByRole("button", { name: "Script" })).not.toHaveProperty(
+      "disabled",
+      true,
+    );
+
+    await userEvent.click(screen.getByRole("button", { name: "Create batch" }));
+    await waitFor(() => expect(workbench.harness.batchSubscriptions).toHaveLength(2));
+    const staleListener = workbench.harness.batchSubscriptions[0]!.listener;
+    act(() => staleListener(batchActivitySchema.parse({
+      active_index: null,
+      batch_id: "task_batch_a",
+      completed: 0,
+      error: { code: "STORAGE_FAILED", message: "Stale batch", retryable: false },
+      items: [
+        { index: 0, status: "pending" },
+        { index: 1, status: "pending" },
+      ],
+      phase: "failed",
+      schema_version: 1,
+      total: 2,
+    })));
+    expect(screen.queryByText("Stale batch")).toBeNull();
+    workbench.unmount();
+    expect(workbench.harness.batchSubscriptions[1]?.dispose).toHaveBeenCalledTimes(1);
+  });
+});
 
 describe("Standard Quick Create", () => {
   it("loads one prepared document and switches generate/fixed conditional controls", async () => {
@@ -2933,9 +3145,12 @@ describe("Standard Quick Create", () => {
     expect(taskWorkspaceSource).toMatch(/\bClapperboard\b/);
     expect(taskWorkspaceSource).toMatch(/\bBlend\b/);
     expect(taskWorkspaceSource).toMatch(/\bUserRound\b/);
+    expect(taskWorkspaceSource).toMatch(/\bListVideo\b/);
+    expect(batchActivitySource).toMatch(/\bSquare\b/);
+    expect(batchActivitySource).not.toMatch(/BrowserWindow|createPortal|<dialog/);
     expect(taskActivitySource).toMatch(/\bSquare\b/);
     expect(taskActivitySource).toMatch(/\bRotateCcw\b/);
-    expect(`${quickCreateSource}\n${taskActivitySource}`).not.toMatch(/BrowserWindow|createPortal/);
+    expect(`${quickCreateSource}\n${taskActivitySource}\n${batchActivitySource}`).not.toMatch(/BrowserWindow|createPortal/);
     workbench.unmount();
   });
 
@@ -2954,12 +3169,15 @@ describe("Standard Quick Create", () => {
     expect(appCss).toMatch(/\.digital-human-grid\s*\{[^}]*grid-template-columns:\s*repeat\(2, minmax\(0, 1fr\)\)/s);
     expect(appCss).toMatch(/\.image-to-video-grid\s*\{[^}]*grid-template-columns:\s*repeat\(2, minmax\(0, 1fr\)\)/s);
     expect(appCss).toMatch(/\.action-transfer-grid\s*\{[^}]*grid-template-columns:\s*repeat\(2, minmax\(0, 1fr\)\)/s);
-    expect(appCss).toMatch(/\.source-type-control\s*\{[^}]*grid-template-columns:\s*repeat\(5, minmax\(72px, 1fr\)\)/s);
+    expect(appCss).toMatch(/\.source-type-control\s*\{[^}]*grid-template-columns:\s*repeat\(6, minmax\(72px, 1fr\)\)/s);
+    expect(appCss).toMatch(/\.batch-progress-list\s*\{[^}]*max-height:\s*20rem[^}]*overflow:\s*auto/s);
+    expect(appCss).toMatch(/\.batch-progress-row\s*\{[^}]*grid-template-columns:\s*2\.25rem minmax\(0, 1fr\) auto/s);
     expect(appCss).toMatch(/@media\s*\(max-width:\s*639px\)[\s\S]*\.quick-create-grid\s*\{[^}]*grid-template-columns:\s*minmax\(0, 1fr\)/s);
     expect(appCss).toMatch(/@media\s*\(max-width:\s*639px\)[\s\S]*\.digital-human-grid\s*\{[^}]*grid-template-columns:\s*minmax\(0, 1fr\)/s);
     expect(appCss).toMatch(/@media\s*\(max-width:\s*639px\)[\s\S]*\.image-to-video-grid\s*\{[^}]*grid-template-columns:\s*minmax\(0, 1fr\)/s);
     expect(appCss).toMatch(/@media\s*\(max-width:\s*639px\)[\s\S]*\.action-transfer-grid\s*\{[^}]*grid-template-columns:\s*minmax\(0, 1fr\)/s);
-    expect(appCss).toMatch(/@media\s*\(max-width:\s*639px\)[\s\S]*\.source-type-control\s*\{[^}]*grid-template-columns:\s*repeat\(5, minmax\(0, 1fr\)\)/s);
+    expect(appCss).toMatch(/@media\s*\(max-width:\s*639px\)[\s\S]*\.source-type-control\s*\{[^}]*grid-template-columns:\s*repeat\(6, minmax\(0, 1fr\)\)/s);
+    expect(appCss).toMatch(/@media\s*\(max-width:\s*639px\)[\s\S]*\.batch-progress-row\s*\{[^}]*grid-template-columns:\s*2\.25rem minmax\(0, 1fr\)/s);
     expect(appCss).toMatch(/@media\s*\(max-width:\s*639px\)[\s\S]*\.source-type-control button span\s*\{[^}]*display:\s*none/s);
     expect(appCss).toMatch(/\.result-video\s*\{[^}]*aspect-ratio:\s*16\s*\/\s*9/s);
     expect(appCss).toMatch(/\.history-workbench\s*\{[^}]*grid-template-columns:\s*minmax\(300px, 0\.82fr\) minmax\(0, 1\.18fr\)/s);

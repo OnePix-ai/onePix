@@ -1,9 +1,22 @@
-import type { TaskEvent } from "../../../../preload/api.js";
-import { Blend, Clapperboard, FileText, Images, UserRound } from "lucide-react";
+import type { BatchEvent, TaskEvent } from "../../../../preload/api.js";
+import type { DesktopBatchCreateInputV1 } from "@onepix/contracts";
+import {
+  Blend,
+  Clapperboard,
+  FileText,
+  Images,
+  ListVideo,
+  UserRound,
+} from "lucide-react";
 import { useCallback, useEffect, useRef, useState } from "react";
 
 import { AssetCreateForm } from "./AssetCreateForm.js";
 import { ActionTransferForm } from "./ActionTransferForm.js";
+import {
+  BatchActivity,
+  type BatchActivityState,
+} from "./BatchActivity.js";
+import { BatchCreateForm } from "./BatchCreateForm.js";
 import { DigitalHumanForm } from "./DigitalHumanForm.js";
 import { ImageToVideoForm } from "./ImageToVideoForm.js";
 import { QuickCreateForm } from "./QuickCreateForm.js";
@@ -22,13 +35,24 @@ interface TaskWorkspaceProps {
   readonly workflowCatalogRevision: number;
 }
 
-interface SubscriptionOwner {
+interface SubscriptionOwnerBase {
   dispose: (() => void) | undefined;
   disposeRequested: boolean;
   disposed: boolean;
   readonly generation: number;
+}
+
+interface TaskSubscriptionOwner extends SubscriptionOwnerBase {
+  readonly kind: "task";
   readonly taskId: string;
 }
+
+interface BatchSubscriptionOwner extends SubscriptionOwnerBase {
+  readonly batchId: string;
+  readonly kind: "batch";
+}
+
+type SubscriptionOwner = BatchSubscriptionOwner | TaskSubscriptionOwner;
 
 export function TaskWorkspace({
   api,
@@ -36,11 +60,13 @@ export function TaskWorkspace({
   workflowCatalogRevision,
 }: TaskWorkspaceProps): React.JSX.Element {
   const [activity, setActivity] = useState<TaskActivityState>();
+  const [batchActivity, setBatchActivity] = useState<BatchActivityState>();
   const [creationKind, setCreationKind] = useState<
-    "assets" | "avatar" | "motion" | "script" | "transfer"
+    "assets" | "avatar" | "batch" | "motion" | "script" | "transfer"
   >("script");
   const [prepareCycle, setPrepareCycle] = useState(0);
   const activityRef = useRef<TaskActivityState | undefined>(undefined);
+  const batchActivityRef = useRef<BatchActivityState | undefined>(undefined);
   const controlGeneration = useRef(0);
   const controlInFlight = useRef(false);
   const mounted = useRef(false);
@@ -50,6 +76,13 @@ export function TaskWorkspace({
   const replaceActivity = useCallback((next: TaskActivityState | undefined) => {
     activityRef.current = next;
     setActivity(next);
+  }, []);
+
+  const replaceBatchActivity = useCallback((
+    next: BatchActivityState | undefined,
+  ) => {
+    batchActivityRef.current = next;
+    setBatchActivity(next);
   }, []);
 
   const tryDispose = useCallback((owner: SubscriptionOwner) => {
@@ -77,7 +110,7 @@ export function TaskWorkspace({
     tryDispose(owner);
   }, [tryDispose]);
 
-  const releaseIntoFreshDocument = useCallback((owner: SubscriptionOwner) => {
+  const releaseIntoFreshDocument = useCallback((owner: TaskSubscriptionOwner) => {
     releaseOwner(owner);
     setPrepareCycle((value) => value + 1);
   }, [releaseOwner]);
@@ -93,7 +126,10 @@ export function TaskWorkspace({
     };
   }, [releaseOwner]);
 
-  const receive = useCallback((owner: SubscriptionOwner, event: TaskEvent) => {
+  const receiveTask = useCallback((
+    owner: TaskSubscriptionOwner,
+    event: TaskEvent,
+  ) => {
     if (
       !mounted.current ||
       owner.disposed ||
@@ -149,9 +185,11 @@ export function TaskWorkspace({
       disposeRequested: false,
       disposed: false,
       generation,
+      kind: "task",
       taskId,
     };
     ownerRef.current = owner;
+    replaceBatchActivity(undefined);
     replaceActivity({
       action: "Task started",
       phase: "running",
@@ -159,7 +197,10 @@ export function TaskWorkspace({
       warnings: [],
     });
     try {
-      owner.dispose = api.task.subscribe(taskId, (event) => receive(owner, event));
+      owner.dispose = api.task.subscribe(
+        taskId,
+        (event) => receiveTask(owner, event),
+      );
       tryDispose(owner);
     } catch {
       releaseIntoFreshDocument(owner);
@@ -172,12 +213,117 @@ export function TaskWorkspace({
         warnings: [],
       });
     }
-  }, [api, receive, releaseIntoFreshDocument, releaseOwner, replaceActivity, tryDispose]);
+  }, [
+    api,
+    receiveTask,
+    releaseIntoFreshDocument,
+    releaseOwner,
+    replaceActivity,
+    replaceBatchActivity,
+    tryDispose,
+  ]);
 
-  const cancel = useCallback(async () => {
+  const receiveBatch = useCallback((
+    owner: BatchSubscriptionOwner,
+    event: BatchEvent,
+  ) => {
+    if (
+      !mounted.current ||
+      owner.disposed ||
+      owner.disposeRequested ||
+      ownerRef.current !== owner ||
+      owner.generation !== taskGeneration.current
+    ) {
+      return;
+    }
+    const current = batchActivityRef.current;
+    if (current === undefined || ["cancelled", "completed", "failed"].includes(
+      current.phase,
+    )) {
+      return;
+    }
+    if (current.phase === "cancelling" && event.phase === "running") return;
+    controlGeneration.current += 1;
+    controlInFlight.current = false;
+    replaceBatchActivity({
+      activity: event,
+      ...(event.error === undefined ? {} : { error: event.error.message }),
+      phase: event.phase,
+      topics: current.topics,
+    });
+    if (["cancelled", "completed", "failed"].includes(event.phase)) {
+      releaseOwner(owner);
+    }
+  }, [releaseOwner, replaceBatchActivity]);
+
+  const onBatchStarting = useCallback((input: DesktopBatchCreateInputV1) => {
+    releaseOwner();
+    replaceActivity(undefined);
+    replaceBatchActivity({ phase: "starting", topics: input.topics });
+  }, [releaseOwner, replaceActivity, replaceBatchActivity]);
+
+  const onBatchStartFailed = useCallback((input: DesktopBatchCreateInputV1) => {
+    releaseOwner();
+    replaceBatchActivity({
+      error: "Batch could not be started",
+      phase: "failed",
+      topics: input.topics,
+    });
+  }, [releaseOwner, replaceBatchActivity]);
+
+  const onBatchStarted = useCallback((
+    batchId: string,
+    input: DesktopBatchCreateInputV1,
+  ) => {
+    if (!mounted.current) {
+      void api.batch.cancel(batchId).catch(() => undefined);
+      return;
+    }
+    releaseOwner();
+    const generation = ++taskGeneration.current;
+    const owner: BatchSubscriptionOwner = {
+      batchId,
+      dispose: undefined,
+      disposeRequested: false,
+      disposed: false,
+      generation,
+      kind: "batch",
+    };
+    ownerRef.current = owner;
+    replaceActivity(undefined);
+    replaceBatchActivity({ phase: "running", topics: input.topics });
+    try {
+      owner.dispose = api.batch.subscribe(
+        batchId,
+        (event) => receiveBatch(owner, event),
+      );
+      tryDispose(owner);
+    } catch {
+      releaseOwner(owner);
+      void api.batch.cancel(batchId).catch(() => undefined);
+      replaceBatchActivity({
+        error: "Batch could not be started",
+        phase: "failed",
+        topics: input.topics,
+      });
+    }
+  }, [
+    api,
+    receiveBatch,
+    releaseOwner,
+    replaceActivity,
+    replaceBatchActivity,
+    tryDispose,
+  ]);
+
+  const cancelTask = useCallback(async () => {
     const owner = ownerRef.current;
     const current = activityRef.current;
-    if (owner === undefined || current === undefined || controlInFlight.current) {
+    if (
+      owner?.kind !== "task" ||
+      current === undefined ||
+      controlInFlight.current
+    ) {
       return;
     }
     controlInFlight.current = true;
@@ -204,7 +350,11 @@ export function TaskWorkspace({
   const resume = useCallback(async () => {
     const owner = ownerRef.current;
     const current = activityRef.current;
-    if (owner === undefined || current === undefined || controlInFlight.current) {
+    if (
+      owner?.kind !== "task" ||
+      current === undefined ||
+      controlInFlight.current
+    ) {
       return;
     }
     controlInFlight.current = true;
@@ -231,12 +381,75 @@ export function TaskWorkspace({
     }
   }, [api, replaceActivity]);
 
-  const active = activity?.phase === "starting" || (
-    ownerRef.current !== undefined && activity !== undefined && ![
+  const cancelBatch = useCallback(async () => {
+    const owner = ownerRef.current;
+    const current = batchActivityRef.current;
+    if (
+      owner?.kind !== "batch" ||
+      current === undefined ||
+      controlInFlight.current
+    ) {
+      return;
+    }
+    controlInFlight.current = true;
+    const generation = ++controlGeneration.current;
+    replaceBatchActivity({ ...current, phase: "cancelling" });
+    try {
+      await api.batch.cancel(owner.batchId);
+    } catch {
+      if (
+        mounted.current &&
+        generation === controlGeneration.current &&
+        ownerRef.current === owner
+      ) {
+        replaceBatchActivity({
+          ...batchActivityRef.current!,
+          error: "Batch control failed",
+          phase: current.activity?.phase ?? "running",
+        });
+      }
+    } finally {
+      if (generation === controlGeneration.current) {
+        controlInFlight.current = false;
+      }
+    }
+  }, [api, replaceBatchActivity]);
+
+  const onTaskStarting = useCallback(() => {
+    replaceBatchActivity(undefined);
+    replaceActivity({
+      action: "Starting task",
+      phase: "starting",
+      progress: 0,
+      warnings: [],
+    });
+  }, [replaceActivity, replaceBatchActivity]);
+
+  const onTaskStartFailed = useCallback(() => {
+    replaceBatchActivity(undefined);
+    replaceActivity({
+      action: "Task could not be started",
+      error: { message: "Task could not be started", retryable: false },
+      phase: "failed",
+      progress: 0,
+      warnings: [],
+    });
+  }, [replaceActivity, replaceBatchActivity]);
+
+  const taskActive = activity?.phase === "starting" || (
+    ownerRef.current?.kind === "task" && activity !== undefined && ![
       "cancelled",
       "completed",
     ].includes(activity.phase)
   );
+  const batchActive = batchActivity?.phase === "starting" || (
+    ownerRef.current?.kind === "batch" && batchActivity !== undefined && ![
+      "cancelled",
+      "completed",
+      "failed",
+    ].includes(batchActivity.phase)
+  );
+  const active = taskActive || batchActive;
   return (
     <section aria-labelledby="tasks-heading" className="workbench-band" id="tasks">
       <div className="band-content task-content quick-create-flow">
@@ -301,26 +514,26 @@ export function TaskWorkspace({
               <Blend aria-hidden="true" size={15} />
               <span>Transfer</span>
             </button>
+            <button
+              aria-label="Batch"
+              aria-pressed={creationKind === "batch"}
+              disabled={active}
+              onClick={() => setCreationKind("batch")}
+              title="Batch"
+              type="button"
+            >
+              <ListVideo aria-hidden="true" size={15} />
+              <span>Batch</span>
+            </button>
           </div>
         </div>
         {creationKind === "script" ? (
           <QuickCreateForm
             active={active}
             api={api}
-            onStartFailed={() => replaceActivity({
-              action: "Task could not be started",
-              error: { message: "Task could not be started", retryable: false },
-              phase: "failed",
-              progress: 0,
-              warnings: [],
-            })}
+            onStartFailed={onTaskStartFailed}
             onStarted={onStarted}
-            onStarting={() => replaceActivity({
-              action: "Starting task",
-              phase: "starting",
-              progress: 0,
-              warnings: [],
-            })}
+            onStarting={onTaskStarting}
             prepareCycle={prepareCycle}
             utilityReady={utilityReady}
             workflowCatalogRevision={workflowCatalogRevision}
@@ -329,20 +542,9 @@ export function TaskWorkspace({
           <AssetCreateForm
             active={active}
             api={api}
-            onStartFailed={() => replaceActivity({
-              action: "Task could not be started",
-              error: { message: "Task could not be started", retryable: false },
-              phase: "failed",
-              progress: 0,
-              warnings: [],
-            })}
+            onStartFailed={onTaskStartFailed}
             onStarted={onStarted}
-            onStarting={() => replaceActivity({
-              action: "Starting task",
-              phase: "starting",
-              progress: 0,
-              warnings: [],
-            })}
+            onStarting={onTaskStarting}
             prepareCycle={prepareCycle}
             utilityReady={utilityReady}
           />
@@ -350,20 +552,9 @@ export function TaskWorkspace({
           <DigitalHumanForm
             active={active}
             api={api}
-            onStartFailed={() => replaceActivity({
-              action: "Task could not be started",
-              error: { message: "Task could not be started", retryable: false },
-              phase: "failed",
-              progress: 0,
-              warnings: [],
-            })}
+            onStartFailed={onTaskStartFailed}
             onStarted={onStarted}
-            onStarting={() => replaceActivity({
-              action: "Starting task",
-              phase: "starting",
-              progress: 0,
-              warnings: [],
-            })}
+            onStarting={onTaskStarting}
             prepareCycle={prepareCycle}
             utilityReady={utilityReady}
           />
@@ -371,52 +562,47 @@ export function TaskWorkspace({
           <ImageToVideoForm
             active={active}
             api={api}
-            onStartFailed={() => replaceActivity({
-              action: "Task could not be started",
-              error: { message: "Task could not be started", retryable: false },
-              phase: "failed",
-              progress: 0,
-              warnings: [],
-            })}
+            onStartFailed={onTaskStartFailed}
             onStarted={onStarted}
-            onStarting={() => replaceActivity({
-              action: "Starting task",
-              phase: "starting",
-              progress: 0,
-              warnings: [],
-            })}
+            onStarting={onTaskStarting}
+            prepareCycle={prepareCycle}
+            utilityReady={utilityReady}
+            workflowCatalogRevision={workflowCatalogRevision}
+          />
+        ) : creationKind === "transfer" ? (
+          <ActionTransferForm
+            active={active}
+            api={api}
+            onStartFailed={onTaskStartFailed}
+            onStarted={onStarted}
+            onStarting={onTaskStarting}
             prepareCycle={prepareCycle}
             utilityReady={utilityReady}
             workflowCatalogRevision={workflowCatalogRevision}
           />
         ) : (
-          <ActionTransferForm
+          <BatchCreateForm
             active={active}
             api={api}
-            onStartFailed={() => replaceActivity({
-              action: "Task could not be started",
-              error: { message: "Task could not be started", retryable: false },
-              phase: "failed",
-              progress: 0,
-              warnings: [],
-            })}
-            onStarted={onStarted}
-            onStarting={() => replaceActivity({
-              action: "Starting task",
-              phase: "starting",
-              progress: 0,
-              warnings: [],
-            })}
-            prepareCycle={prepareCycle}
+            onStartFailed={onBatchStartFailed}
+            onStarted={onBatchStarted}
+            onStarting={onBatchStarting}
             utilityReady={utilityReady}
             workflowCatalogRevision={workflowCatalogRevision}
           />
         )}
-        <TaskActivity
-          {...(activity === undefined ? {} : { activity })}
-          onCancel={() => void cancel()}
-          onResume={() => void resume()}
-        />
+        {creationKind === "batch" ? (
+          <BatchActivity
+            {...(batchActivity === undefined ? {} : { activity: batchActivity })}
+            onCancel={() => void cancelBatch()}
+          />
+        ) : (
+          <TaskActivity
+            {...(activity === undefined ? {} : { activity })}
+            onCancel={() => void cancelTask()}
+            onResume={() => void resume()}
+          />
+        )}
       </div>
     </section>
   );
