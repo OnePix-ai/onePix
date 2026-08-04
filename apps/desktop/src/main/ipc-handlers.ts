@@ -6,6 +6,7 @@ import {
   standardInputSchema,
 } from "@onepix/application";
 import {
+  batchActivitySchema,
   historyDetailSchema,
   historyDeleteResultSchema,
   historyExportGrantSchema,
@@ -40,6 +41,7 @@ import {
   type ProviderConnectionTestResult,
   type ProviderUtilityClient,
   type RendererProviderProfileDraft,
+  type BatchActivityV1,
   type TaskActivity,
   type TemplateSummary,
   type UtilityCommand,
@@ -294,14 +296,17 @@ interface Registration {
 
 interface SenderEntry {
   active: boolean;
+  readonly batches: Set<string>;
   readonly frame: TrustedSenderSnapshot;
   readonly historyMediaAccesses: Map<string, Set<ActiveHistoryMediaAccess>>;
   readonly historyRequests: Map<AbortController, string | null>;
+  readonly pendingBatchEvents: Map<string, unknown[]>;
   pendingPreview: PendingPreview | undefined;
   readonly playbackAccesses: Map<string, ActivePlaybackAccess>;
   readonly providerTests: Set<AbortController>;
   readonly preparedTasks: Map<string, PreparedTask>;
   readonly pendingTaskEvents: Map<string, unknown[]>;
+  readonly readyBatches: Set<string>;
   readonly readyTasks: Set<string>;
   readonly send: (channel: string, value: unknown) => void;
   readonly sender: IpcSender;
@@ -341,6 +346,7 @@ class IpcFailure extends Error {
 const registrations = new WeakMap<IpcMainAdapter, HandlerRegistration>();
 const pendingCleanup = new WeakMap<IpcMainAdapter, Set<Dispose>>();
 const channels = Object.keys(ipcContract) as IpcChannel[];
+const MAX_PENDING_BATCH_EVENTS = 64;
 const MAX_PENDING_TASK_EVENTS = 64;
 const PREPARED_TASK_TTL_MS = 5 * 60_000;
 
@@ -438,6 +444,9 @@ function historyIpcFailure(error: unknown): IpcFailure {
 }
 
 class HandlerRegistration implements Registration {
+  readonly #batchActivities = new Map<string, BatchActivityV1>();
+  readonly #batchOwners = new Map<string, SenderEntry>();
+  readonly #batchQueues = new Map<string, Promise<void>>();
   readonly #deferredCleanup = new Set<Dispose>();
   readonly #dependencies: IpcHandlerDependencies;
   readonly #entries = new Map<IpcSender, SenderEntry>();
@@ -448,6 +457,7 @@ class HandlerRegistration implements Registration {
     string,
     "cancelled" | "completed" | "failed"
   >();
+  readonly #terminalBatches = new Set<string>();
   readonly #routes = new Map<IpcChannel, IpcHandler>();
   #templateCatalogPromise: Promise<readonly TemplateSummary[]> | undefined;
   #active = false;
@@ -460,9 +470,15 @@ class HandlerRegistration implements Registration {
     }
   };
   #utilityUnsubscribe: Dispose | undefined;
+  #utilityReadySeen: boolean;
 
   constructor(dependencies: IpcHandlerDependencies) {
     this.#dependencies = dependencies;
+    try {
+      this.#utilityReadySeen = dependencies.utilityHealth.isReady();
+    } catch {
+      this.#utilityReadySeen = false;
+    }
     for (const channel of channels) {
       this.#routes.set(channel, (event, request) => this.#handle(channel, event, request));
     }
@@ -549,6 +565,18 @@ class HandlerRegistration implements Registration {
     }
   }
 
+  #claimBatch(entry: SenderEntry, batchId: string): void {
+    if (
+      entry.batches.has(batchId) ||
+      this.#batchOwners.has(batchId) ||
+      this.#terminalBatches.has(batchId)
+    ) {
+      throw new IpcFailure("M1_IPC_INVALID_COMMAND", "Request failed");
+    }
+    entry.batches.add(batchId);
+    this.#batchOwners.set(batchId, entry);
+  }
+
   #getOrCreateEntry(
     sender: IpcSender,
     frame: TrustedSenderSnapshot,
@@ -578,15 +606,18 @@ class HandlerRegistration implements Registration {
 
     const entry: SenderEntry = {
       active: true,
+      batches: new Set(),
       disposers: [],
       frame,
       historyMediaAccesses: new Map(),
       historyRequests: new Map(),
+      pendingBatchEvents: new Map(),
       pendingPreview: undefined,
       pendingTaskEvents: new Map(),
       playbackAccesses: new Map(),
       providerTests: new Set(),
       preparedTasks: new Map(),
+      readyBatches: new Set(),
       readyTasks: new Set(),
       send,
       sender,
@@ -641,6 +672,23 @@ class HandlerRegistration implements Registration {
     }
   }
 
+  #activateBatchSubscription(entry: SenderEntry, batchId: string): void {
+    entry.readyBatches.add(batchId);
+    const pending = entry.pendingBatchEvents.get(batchId) ?? [];
+    entry.pendingBatchEvents.delete(batchId);
+    for (const eventValue of pending) {
+      try {
+        entry.send(ipcChannels.batchSubscribe, eventValue);
+      } catch {
+        this.#invalidateEntry(entry);
+        throw new IpcFailure("M1_IPC_UNAVAILABLE", "Service unavailable");
+      }
+    }
+    if (this.#terminalBatches.has(batchId)) {
+      this.#releaseBatchCapture(entry, batchId);
+    }
+  }
+
   #commandMetadata() {
     return {
       request_id: this.#dependencies.nextRequestId(),
@@ -656,6 +704,10 @@ class HandlerRegistration implements Registration {
     for (const entry of [...this.#entries.values()]) {
       this.#invalidateEntry(entry);
     }
+    this.#batchActivities.clear();
+    this.#batchOwners.clear();
+    this.#batchQueues.clear();
+    this.#terminalBatches.clear();
     this.#taskQueues.clear();
     this.#terminalTasks.clear();
     const unsubscribe = this.#utilityUnsubscribe;
@@ -673,6 +725,80 @@ class HandlerRegistration implements Registration {
     send: (channel: string, value: unknown) => void,
   ): Promise<unknown> {
     switch (channel) {
+      case ipcChannels.batchStart: {
+        this.#requireUtilityReady();
+        const entry = this.#getOrCreateEntry(sender, frame, send);
+        const input = (request as IpcRequest<typeof ipcChannels.batchStart>).input;
+        const ids = Array.from(
+          { length: input.topics.length + 1 },
+          () => this.#dependencies.nextTaskId(),
+        );
+        const [batchId, ...childTaskIds] = ids;
+        const command = parseCommand({
+          ...this.#commandMetadata(),
+          batch_id: batchId,
+          child_task_ids: childTaskIds,
+          input,
+          type: "batch.start",
+        });
+        if (command.type !== "batch.start") {
+          throw new IpcFailure("M1_IPC_INVALID_COMMAND", "Request failed");
+        }
+        this.#requireLiveEntry(entry);
+        this.#claimBatch(entry, command.batch_id);
+        try {
+          this.#batchActivities.set(command.batch_id, batchActivitySchema.parse({
+            active_index: null,
+            batch_id: command.batch_id,
+            completed: 0,
+            items: command.input.topics.map((_topic, index) => ({
+              index,
+              status: "pending",
+            })),
+            phase: "running",
+            schema_version: 1,
+            total: command.input.topics.length,
+          }));
+          this.#dependencies.utility.request(command);
+        } catch (error) {
+          this.#releaseBatchCapture(entry, command.batch_id);
+          throw error;
+        }
+        return { batch_id: command.batch_id };
+      }
+      case ipcChannels.batchCancel: {
+        this.#requireUtilityReady();
+        const entry = this.#getOrCreateEntry(sender, frame, send);
+        const batchId = (request as IpcRequest<typeof ipcChannels.batchCancel>).batch_id;
+        if (
+          this.#batchOwners.get(batchId) !== entry ||
+          !entry.batches.has(batchId) ||
+          this.#terminalBatches.has(batchId)
+        ) {
+          throw new IpcFailure("M1_IPC_INVALID_REQUEST", "Invalid request");
+        }
+        const command = parseCommand({
+          ...this.#commandMetadata(),
+          batch_id: batchId,
+          type: "batch.cancel",
+        });
+        this.#requireLiveEntry(entry);
+        this.#dependencies.utility.request(command);
+        return { batch_id: batchId };
+      }
+      case ipcChannels.batchSubscribe: {
+        this.#requireUtilityReady();
+        const entry = this.#getOrCreateEntry(sender, frame, send);
+        const batchId = (request as IpcRequest<typeof ipcChannels.batchSubscribe>).batch_id;
+        if (
+          this.#batchOwners.get(batchId) !== entry ||
+          !entry.batches.has(batchId)
+        ) {
+          throw new IpcFailure("M1_IPC_INVALID_REQUEST", "Invalid request");
+        }
+        this.#activateBatchSubscription(entry, batchId);
+        return { batch_id: batchId };
+      }
       case ipcChannels.healthGet:
         this.#requireUtilityReady();
         return {};
@@ -986,6 +1112,15 @@ class HandlerRegistration implements Registration {
     if (this.#entries.get(entry.sender) === entry) {
       this.#entries.delete(entry.sender);
     }
+    for (const batchId of entry.batches) {
+      if (this.#batchOwners.get(batchId) === entry) {
+        this.#batchOwners.delete(batchId);
+        this.#batchActivities.delete(batchId);
+      }
+    }
+    entry.batches.clear();
+    entry.readyBatches.clear();
+    entry.pendingBatchEvents.clear();
     const pendingPreview = entry.pendingPreview;
     entry.pendingPreview = undefined;
     if (pendingPreview !== undefined) {
@@ -1038,9 +1173,19 @@ class HandlerRegistration implements Registration {
       entry.playbackAccesses.delete(taskId);
       this.#revokePlayback(playback);
     }
-    if (entry.tasks.size === 0) {
+    if (entry.tasks.size === 0 && entry.batches.size === 0) {
       this.#invalidateEntry(entry);
     }
+  }
+
+  #releaseBatchCapture(entry: SenderEntry, batchId: string): void {
+    entry.batches.delete(batchId);
+    entry.readyBatches.delete(batchId);
+    entry.pendingBatchEvents.delete(batchId);
+    if (this.#batchOwners.get(batchId) === entry) {
+      this.#batchOwners.delete(batchId);
+    }
+    this.#batchActivities.delete(batchId);
   }
 
   async #readHistoryList(
@@ -1784,6 +1929,29 @@ class HandlerRegistration implements Registration {
     ) {
       return;
     }
+    if (parsed.data.type === "health.ready") {
+      if (this.#utilityReadySeen) {
+        this.#interruptOwnedBatches();
+      } else {
+        this.#utilityReadySeen = true;
+      }
+      return;
+    }
+    if (
+      parsed.data.type === "batch.event" ||
+      parsed.data.type === "batch.failed"
+    ) {
+      const batchEvent = parsed.data;
+      if (
+        this.#terminalBatches.has(batchEvent.batch_id) ||
+        !this.#batchOwners.has(batchEvent.batch_id)
+      ) {
+        return;
+      }
+      this.#enqueueBatchEvent(batchEvent.batch_id, () =>
+        this.#publishBatchActivity(batchEvent.batch_id, batchEvent.activity));
+      return;
+    }
     if (parsed.data.type === "preview.completed") {
       const pending = this.#pendingPreviews.get(parsed.data.request_id);
       if (
@@ -1856,6 +2024,127 @@ class HandlerRegistration implements Registration {
     }
     this.#enqueueTaskEvent(taskEvent.task_id, () =>
       this.#publishTaskEvent(taskEvent));
+  }
+
+  #interruptOwnedBatches(): void {
+    for (const [batchId, entry] of [...this.#batchOwners]) {
+      if (
+        !entry.active ||
+        this.#terminalBatches.has(batchId) ||
+        !entry.batches.has(batchId)
+      ) {
+        continue;
+      }
+      const current = this.#batchActivities.get(batchId);
+      if (current === undefined) continue;
+      const interruption = {
+        code: "TASK_INTERRUPTED" as const,
+        message: "Batch execution interrupted",
+        retryable: false,
+      };
+      const items = current.items.map((item) => item.status === "running"
+        ? {
+            error: interruption,
+            index: item.index,
+            status: "failed" as const,
+            task_id: item.task_id,
+          }
+        : item);
+      const activity = batchActivitySchema.parse({
+        active_index: null,
+        batch_id: batchId,
+        completed: items.filter((item) =>
+          item.status === "succeeded" ||
+          item.status === "failed" ||
+          item.status === "cancelled" ||
+          item.status === "not_started"
+        ).length,
+        error: interruption,
+        items,
+        phase: "failed",
+        schema_version: 1,
+        total: current.total,
+      });
+      this.#enqueueBatchEvent(batchId, () =>
+        this.#publishBatchActivity(batchId, activity));
+    }
+  }
+
+  #enqueueBatchEvent(batchId: string, publish: () => Promise<void>): void {
+    const previous = this.#batchQueues.get(batchId) ?? Promise.resolve();
+    const next = previous.then(publish, publish).catch(() => undefined);
+    this.#batchQueues.set(batchId, next);
+    void next.then(() => {
+      if (this.#batchQueues.get(batchId) === next) {
+        this.#batchQueues.delete(batchId);
+      }
+    });
+  }
+
+  async #publishBatchActivity(
+    batchId: string,
+    activity: BatchActivityV1,
+  ): Promise<void> {
+    if (!this.#active || this.#terminalBatches.has(batchId)) return;
+    const owner = this.#batchOwners.get(batchId);
+    if (
+      owner === undefined ||
+      !this.#entryCanReceiveBatch(owner, batchId) ||
+      activity.batch_id !== batchId
+    ) {
+      return;
+    }
+    const parsed = batchActivitySchema.safeParse(activity);
+    if (!parsed.success) return;
+    const terminal = parsed.data.phase === "completed" ||
+      parsed.data.phase === "cancelled" ||
+      parsed.data.phase === "failed";
+    this.#batchActivities.set(batchId, parsed.data);
+    if (terminal) this.#terminalBatches.add(batchId);
+    const delivered = this.#deliverBatchActivity(owner, batchId, parsed.data);
+    if (terminal && delivered) {
+      this.#releaseBatchCapture(owner, batchId);
+    }
+  }
+
+  #deliverBatchActivity(
+    entry: SenderEntry,
+    batchId: string,
+    activity: BatchActivityV1,
+  ): boolean {
+    const eventValue = { activity, batch_id: batchId };
+    const eventSchema = ipcContract[ipcChannels.batchSubscribe].event;
+    if (!eventSchema.safeParse(eventValue).success) return false;
+    if (!entry.readyBatches.has(batchId)) {
+      const pending = entry.pendingBatchEvents.get(batchId) ?? [];
+      pending.push(eventValue);
+      if (pending.length > MAX_PENDING_BATCH_EVENTS) pending.shift();
+      entry.pendingBatchEvents.set(batchId, pending);
+      return false;
+    }
+    try {
+      entry.send(ipcChannels.batchSubscribe, eventValue);
+      return true;
+    } catch {
+      this.#invalidateEntry(entry);
+      return false;
+    }
+  }
+
+  #entryCanReceiveBatch(entry: SenderEntry, batchId: string): boolean {
+    if (
+      !this.#active ||
+      !entry.active ||
+      !entry.batches.has(batchId) ||
+      this.#batchOwners.get(batchId) !== entry
+    ) {
+      return false;
+    }
+    if (this.#isSenderDestroyed(entry.sender) || !this.#isCurrentFrame(entry.frame)) {
+      this.#invalidateEntry(entry);
+      return false;
+    }
+    return true;
   }
 
   #enqueueTaskEvent(taskId: string, publish: () => Promise<void>): void {

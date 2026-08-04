@@ -7,6 +7,8 @@ import {
   createImageToVideoInput,
 } from "@onepix/application";
 import {
+  batchActivitySchema,
+  desktopBatchCreateInputSchema,
   historyDetailSchema,
   historyDeleteResultSchema,
   historyExportResultSchema,
@@ -256,6 +258,14 @@ const PIPELINE_REQUEST = {
   pipeline_version: "1.0.0",
   schema_version: 1 as const,
 };
+const BATCH_INPUT = desktopBatchCreateInputSchema.parse({
+  configuration: {
+    n_scenes: 3,
+    visual: { max_prompt_words: 60, min_prompt_words: 30 },
+  },
+  schema_version: 1,
+  topics: ["first", "second"],
+});
 const PREPARED_RESOURCE = resourceRefSchema.parse({
   digest: "d".repeat(64),
   id: "res_01j00000000000000000000000",
@@ -1304,6 +1314,60 @@ function standardCompleted(output: unknown = STANDARD_OUTPUT): unknown {
         output,
       },
     },
+  };
+}
+
+function batchActivity(
+  phase: "completed" | "running" = "running",
+  batchId = "task_batch",
+) {
+  return batchActivitySchema.parse(phase === "running"
+    ? {
+        active_index: 0,
+        batch_id: batchId,
+        completed: 0,
+        items: [
+          { index: 0, status: "running", task_id: "task_child_0" },
+          { index: 1, status: "pending" },
+        ],
+        phase,
+        schema_version: 1,
+        total: 2,
+      }
+    : {
+        active_index: null,
+        batch_id: batchId,
+        completed: 2,
+        items: [
+          { index: 0, status: "succeeded", task_id: "task_child_0" },
+          {
+            error: {
+              code: "WORKFLOW_FAILED",
+              message: "Batch item failed",
+              retryable: false,
+            },
+            index: 1,
+            status: "failed",
+            task_id: "task_child_1",
+          },
+        ],
+        phase,
+        schema_version: 1,
+        total: 2,
+      });
+}
+
+function utilityBatchEvent(
+  activity = batchActivity(),
+  type: "batch.event" | "batch.failed" = "batch.event",
+): unknown {
+  return {
+    activity,
+    batch_id: activity.batch_id,
+    request_id: "request_batch_event",
+    schema_version: 1,
+    timestamp: "2026-07-12T00:00:00.000Z",
+    type,
   };
 }
 
@@ -3083,6 +3147,165 @@ describe("registerIpcHandlers", () => {
       ok: false,
     });
     expect(JSON.stringify(response)).not.toMatch(/provider-secret|\/private/);
+  });
+
+  it("allocates one plus N Batch IDs and queues activity until subscribe acknowledgement", async () => {
+    const harness = createHarness({ ready: true });
+    const taskIds = ["task_batch", "task_child_0", "task_child_1"];
+    harness.dependencies.nextTaskId = () => taskIds.shift() ?? "task_extra";
+    registerIpcHandlers(harness.dependencies);
+
+    await expect(handlerFor(harness, ipcChannels.batchStart)(harness.event, {
+      input: BATCH_INPUT,
+    })).resolves.toEqual({
+      ok: true,
+      value: { batch_id: "task_batch" },
+    });
+    expect(harness.utility.commands).toEqual([
+      expect.objectContaining({
+        batch_id: "task_batch",
+        child_task_ids: ["task_child_0", "task_child_1"],
+        input: BATCH_INPUT,
+        type: "batch.start",
+      }),
+    ]);
+    expect(JSON.stringify(harness.utility.commands)).not.toMatch(/private_path|output/iu);
+
+    harness.utility.emit(utilityBatchEvent());
+    await settleIpc();
+    expect(harness.sender.sent).toEqual([]);
+    await expect(handlerFor(harness, ipcChannels.batchSubscribe)(harness.event, {
+      batch_id: "task_batch",
+    })).resolves.toEqual({
+      ok: true,
+      value: { batch_id: "task_batch" },
+    });
+    expect(harness.sender.sent).toEqual([{
+      channel: ipcChannels.batchSubscribe,
+      value: { activity: batchActivity(), batch_id: "task_batch" },
+    }]);
+
+    harness.utility.emit(utilityBatchEvent(batchActivity("completed")));
+    harness.utility.emit(utilityBatchEvent(batchActivity("completed")));
+    harness.utility.emit(utilityBatchEvent(batchActivity("running")));
+    await settleIpc();
+    expect(harness.sender.sent).toHaveLength(2);
+    expect(harness.sender.sent.at(-1)).toEqual({
+      channel: ipcChannels.batchSubscribe,
+      value: { activity: batchActivity("completed"), batch_id: "task_batch" },
+    });
+    await expect(handlerFor(harness, ipcChannels.batchCancel)(harness.event, {
+      batch_id: "task_batch",
+    })).resolves.toMatchObject({
+      error: { code: "M1_IPC_INVALID_REQUEST" },
+      ok: false,
+    });
+  });
+
+  it("allows only the live owning sender to cancel a Batch", async () => {
+    const harness = createHarness({ ready: true });
+    const taskIds = ["task_batch", "task_child_0", "task_child_1"];
+    harness.dependencies.nextTaskId = () => taskIds.shift() ?? "task_extra";
+    registerIpcHandlers(harness.dependencies);
+    await handlerFor(harness, ipcChannels.batchStart)(harness.event, { input: BATCH_INPUT });
+
+    const other = { sender: new FakeSender(), senderFrame: harness.frame };
+    await expect(handlerFor(harness, ipcChannels.batchCancel)(other, {
+      batch_id: "task_batch",
+    })).resolves.toMatchObject({
+      error: { code: "M1_IPC_INVALID_REQUEST" },
+      ok: false,
+    });
+    await expect(handlerFor(harness, ipcChannels.batchCancel)(harness.event, {
+      batch_id: "task_batch",
+    })).resolves.toEqual({
+      ok: true,
+      value: { batch_id: "task_batch" },
+    });
+    expect(harness.utility.commands.map((command) => command.type)).toEqual([
+      "batch.start",
+      "batch.cancel",
+    ]);
+  });
+
+  it("revokes Batch projection on navigation without cancelling background execution", async () => {
+    const harness = createHarness({ ready: true });
+    const taskIds = ["task_batch", "task_child_0", "task_child_1"];
+    harness.dependencies.nextTaskId = () => taskIds.shift() ?? "task_extra";
+    registerIpcHandlers(harness.dependencies);
+    await handlerFor(harness, ipcChannels.batchStart)(harness.event, { input: BATCH_INPUT });
+    await handlerFor(harness, ipcChannels.batchSubscribe)(harness.event, {
+      batch_id: "task_batch",
+    });
+
+    harness.frame.frameToken = "frame-token-2";
+    harness.senderLifecycle.emitNavigation(harness.sender);
+    harness.utility.emit(utilityBatchEvent(batchActivity("completed")));
+    await settleIpc();
+    expect(harness.sender.sent).toEqual([]);
+    expect(harness.utility.commands.map((command) => command.type)).toEqual([
+      "batch.start",
+    ]);
+    await expect(handlerFor(harness, ipcChannels.batchSubscribe)(harness.event, {
+      batch_id: "task_batch",
+    })).resolves.toMatchObject({ ok: false });
+  });
+
+  it("fails every owned Batch once when Utility becomes ready again", async () => {
+    const harness = createHarness({ ready: true });
+    const taskIds = ["task_batch", "task_child_0", "task_child_1"];
+    harness.dependencies.nextTaskId = () => taskIds.shift() ?? "task_extra";
+    registerIpcHandlers(harness.dependencies);
+    await handlerFor(harness, ipcChannels.batchStart)(harness.event, { input: BATCH_INPUT });
+    await handlerFor(harness, ipcChannels.batchSubscribe)(harness.event, {
+      batch_id: "task_batch",
+    });
+    harness.utility.emit(utilityBatchEvent());
+    await settleIpc();
+
+    harness.utility.emit({
+      request_id: "utility_startup",
+      schema_version: 1,
+      timestamp: "2026-07-12T00:00:00.000Z",
+      type: "health.ready",
+    });
+    harness.utility.emit(utilityBatchEvent(batchActivity("completed")));
+    await settleIpc();
+
+    expect(harness.sender.sent).toHaveLength(2);
+    expect(harness.sender.sent.at(-1)).toMatchObject({
+      channel: ipcChannels.batchSubscribe,
+      value: {
+        activity: {
+          error: { code: "TASK_INTERRUPTED", retryable: false },
+          phase: "failed",
+        },
+        batch_id: "task_batch",
+      },
+    });
+    expect(JSON.stringify(harness.sender.sent.at(-1))).not.toMatch(/output|topic|path/iu);
+  });
+
+  it("rolls back failed Batch dispatch and rejects untrusted Batch starts", async () => {
+    const harness = createHarness({ ready: true });
+    const taskIds = ["task_batch", "task_child_0", "task_child_1"];
+    harness.dependencies.nextTaskId = () => taskIds.shift() ?? "task_extra";
+    harness.utility.requestFailure = new Error("utility transport failed");
+    registerIpcHandlers(harness.dependencies);
+
+    await expect(handlerFor(harness, ipcChannels.batchStart)(harness.event, {
+      input: BATCH_INPUT,
+    })).resolves.toMatchObject({ ok: false });
+    await expect(handlerFor(harness, ipcChannels.batchSubscribe)(harness.event, {
+      batch_id: "task_batch",
+    })).resolves.toMatchObject({ ok: false });
+    await expect(handlerFor(harness, ipcChannels.batchStart)({
+      sender: harness.sender,
+      senderFrame: undefined,
+    }, { input: BATCH_INPUT })).resolves.toMatchObject({
+      error: { code: "M1_IPC_UNTRUSTED_SENDER" },
+      ok: false,
+    });
   });
 
   it("reports Main-only subscription ownership across sender navigation", async () => {
