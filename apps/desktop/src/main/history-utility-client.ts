@@ -8,6 +8,8 @@ import {
   type HistoryPageV1,
   type HistoryUtilityDetailV1,
   type HistoryUtilityErrorV1,
+  type HistoryVideoSaveGrantV1,
+  type HistoryVideoSaveResultV1,
   type LegacyImportGrantV1,
   type UtilityCommand,
   type UtilityEvent,
@@ -21,14 +23,14 @@ type HistoryCommand = Extract<
   UtilityCommand,
   {
     type: "history.delete" | "history.export" | "history.get" |
-      "history.import" | "history.list";
+      "history.import" | "history.list" | "history.save-video";
   }
 >;
 type HistorySuccessEvent = Extract<
   UtilityEvent,
   {
     type: "history.deleted" | "history.exported" | "history.got" |
-      "history.imported" | "history.listed";
+      "history.imported" | "history.listed" | "history.video-saved";
   }
 >;
 
@@ -56,7 +58,8 @@ interface PendingRequest {
   readonly abortListener: (() => void) | undefined;
   readonly command: HistoryCommand;
   readonly expectedType: HistorySuccessEvent["type"];
-  readonly operation: "delete" | "export" | "get" | "import" | "list";
+  readonly operation: "delete" | "export" | "get" | "import" | "list" |
+    "save-video";
   readonly reject: (error: HistoryUtilityClientError) => void;
   readonly resolve: (event: HistorySuccessEvent) => void;
   readonly signal: AbortSignal | undefined;
@@ -170,6 +173,23 @@ export class HistoryUtilityClient {
     return event.result;
   }
 
+  async saveVideo(
+    grant: HistoryVideoSaveGrantV1,
+    signal?: AbortSignal,
+  ): Promise<HistoryVideoSaveResultV1> {
+    const event = await this.#request(
+      "history.video-saved",
+      "save-video",
+      (metadata) => ({ ...metadata, grant, type: "history.save-video" }),
+      signal,
+      MUTATION_REQUEST_TIMEOUT_MS,
+    );
+    if (event.type !== "history.video-saved") {
+      throw clientError("STORAGE_FAILED", false);
+    }
+    return event.result;
+  }
+
   async importLegacy(
     grant: LegacyImportGrantV1,
     signal?: AbortSignal,
@@ -235,7 +255,8 @@ export class HistoryUtilityClient {
         parsed.data.type !== "history.export" &&
         parsed.data.type !== "history.get" &&
         parsed.data.type !== "history.import" &&
-        parsed.data.type !== "history.list")
+        parsed.data.type !== "history.list" &&
+        parsed.data.type !== "history.save-video")
     ) {
       return Promise.reject(clientError("INPUT_INVALID", false));
     }
@@ -305,7 +326,8 @@ export class HistoryUtilityClient {
         event.type !== "history.deleted" &&
         event.type !== "history.exported" &&
         event.type !== "history.got" &&
-        event.type !== "history.imported") ||
+        event.type !== "history.imported" &&
+        event.type !== "history.video-saved") ||
       event.type !== pending.expectedType
     ) {
       this.#finishRequest(

@@ -4,6 +4,7 @@ import {
   historyImportResultSchema,
   historyPageSchema,
   historyUtilityDetailSchema,
+  historyVideoSaveResultSchema,
   type HistoryListQueryV1,
   type UtilityCommand,
   type UtilityEvent,
@@ -92,6 +93,11 @@ const DELETE_RESULT = historyDeleteResultSchema.parse({
   status: "deleted",
   task_id: TASK_ID,
 });
+const VIDEO_SAVE_RESULT = historyVideoSaveResultSchema.parse({
+  display_name: "history.mp4",
+  schema_version: 1,
+  status: "saved",
+});
 const IMPORT_GRANT = {
   expires_at: "2026-08-04T09:05:00.000Z",
   grant_id: `history_grant_${"a".repeat(32)}` as const,
@@ -102,6 +108,14 @@ const EXPORT_GRANT = {
   destination_path: "/Users/example/history.zip",
   expires_at: "2026-08-04T09:05:00.000Z",
   grant_id: `history_grant_${"b".repeat(32)}` as const,
+  replace: false,
+  schema_version: 1 as const,
+  task_id: TASK_ID,
+};
+const VIDEO_SAVE_GRANT = {
+  destination_path: "/Users/example/history.mp4",
+  expires_at: "2026-08-04T09:05:00.000Z",
+  grant_id: `history_grant_${"c".repeat(32)}` as const,
   replace: false,
   schema_version: 1 as const,
   task_id: TASK_ID,
@@ -311,6 +325,38 @@ describe("HistoryUtilityClient", () => {
     });
 
     await expect(exporting).resolves.toEqual(EXPORT_RESULT);
+  });
+
+  it("sends private video save grants with the extended mutation timeout", async () => {
+    const { client, supervisor, timer } = harness();
+    supervisor.generationReady();
+
+    const saving = client.saveVideo(VIDEO_SAVE_GRANT);
+    const command = supervisor.commands.at(-1)!;
+    expect(command).toEqual({
+      grant: VIDEO_SAVE_GRANT,
+      request_id: "history_request_0001",
+      schema_version: 1,
+      timestamp: TIMESTAMP,
+      type: "history.save-video",
+    });
+    expect(timer.scheduled.at(-1)?.delayMs).toBe(5 * 60 * 1_000);
+    supervisor.emit({
+      request_id: "history_request_unknown",
+      result: VIDEO_SAVE_RESULT,
+      schema_version: 1,
+      timestamp: TIMESTAMP,
+      type: "history.video-saved",
+    });
+    supervisor.emit({
+      request_id: command.request_id,
+      result: VIDEO_SAVE_RESULT,
+      schema_version: 1,
+      timestamp: TIMESTAMP,
+      type: "history.video-saved",
+    });
+
+    await expect(saving).resolves.toEqual(VIDEO_SAVE_RESULT);
   });
 
   it("routes task deletion through one correlated mutation request", async () => {

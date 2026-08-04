@@ -4,6 +4,7 @@ import {
   historyImportResultSchema,
   historyPageSchema,
   historyUtilityDetailSchema,
+  historyVideoSaveResultSchema,
   utilityEventSchema,
   type HistoryListQueryV1,
   type PreparedProviderWorkflowRefresh,
@@ -178,6 +179,11 @@ const HISTORY_EXPORT_RESULT = historyExportResultSchema.parse({
   display_name: "history.zip",
   schema_version: 1,
   status: "exported",
+});
+const HISTORY_VIDEO_SAVE_RESULT = historyVideoSaveResultSchema.parse({
+  display_name: "history.mp4",
+  schema_version: 1,
+  status: "saved",
 });
 const HISTORY_DELETE_RESULT = historyDeleteResultSchema.parse({
   schema_version: 1,
@@ -1225,6 +1231,71 @@ describe("createUtilityRuntime", () => {
         type: "history.failed",
       }));
     }
+    expect(grants).toEqual([grant]);
+  });
+
+  it("saves video through an unexpired one-use grant and rejects reuse", async () => {
+    const port = new FakeUtilityPort();
+    const grants: unknown[] = [];
+    createUtilityRuntime(port, clock, {
+      historyService: {
+        async get() {
+          return HISTORY_DETAIL;
+        },
+        async list() {
+          return HISTORY_PAGE;
+        },
+        async reconcile() {
+          return {};
+        },
+        async saveVideo(grant, signal) {
+          signal.throwIfAborted();
+          grants.push(grant);
+          return HISTORY_VIDEO_SAVE_RESULT;
+        },
+      },
+    });
+    await settleBackground();
+    const grant = {
+      destination_path: "/Users/example/history.mp4",
+      expires_at: "2026-07-11T12:39:56.000Z",
+      grant_id: `history_grant_${"e".repeat(32)}`,
+      replace: false,
+      schema_version: 1 as const,
+      task_id: HISTORY_TASK_ID,
+    };
+
+    port.emit({
+      grant,
+      request_id: "history_save_video_runtime",
+      schema_version: 1,
+      timestamp: HISTORY_TIMESTAMP,
+      type: "history.save-video",
+    });
+    await settleBackground();
+    expect(port.posted.at(-1)).toMatchObject({
+      request_id: "history_save_video_runtime",
+      result: HISTORY_VIDEO_SAVE_RESULT,
+      type: "history.video-saved",
+    });
+    expect(JSON.stringify(port.posted.at(-1))).not.toContain(
+      grant.destination_path,
+    );
+
+    port.emit({
+      grant,
+      request_id: "history_save_video_reused",
+      schema_version: 1,
+      timestamp: HISTORY_TIMESTAMP,
+      type: "history.save-video",
+    });
+    await settleBackground();
+    expect(port.posted.at(-1)).toMatchObject({
+      error: { code: "INPUT_INVALID", retryable: false },
+      operation: "save-video",
+      request_id: "history_save_video_reused",
+      type: "history.failed",
+    });
     expect(grants).toEqual([grant]);
   });
 

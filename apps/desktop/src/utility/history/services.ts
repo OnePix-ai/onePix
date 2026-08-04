@@ -5,6 +5,8 @@ import {
   historyImportResultSchema,
   historyListQuerySchema,
   historyPageSchema,
+  historyVideoSaveGrantSchema,
+  historyVideoSaveResultSchema,
   legacyImportGrantSchema,
   type HistoryDeleteResultV1,
   type HistoryExportGrantV1,
@@ -15,6 +17,8 @@ import {
   type HistoryStatusCountsV1,
   type HistoryTaskSummaryV1,
   type HistoryUtilityDetailV1,
+  type HistoryVideoSaveGrantV1,
+  type HistoryVideoSaveResultV1,
   type LegacyImportGrantV1,
 } from "@onepix/contracts";
 import type { TaskId, TaskRunV1 } from "@onepix/domain";
@@ -52,6 +56,10 @@ export interface DesktopHistoryService {
     grant: LegacyImportGrantV1,
     signal: AbortSignal,
   ): Promise<HistoryImportResultV1>;
+  saveVideo(
+    grant: HistoryVideoSaveGrantV1,
+    signal: AbortSignal,
+  ): Promise<HistoryVideoSaveResultV1>;
 }
 
 export interface DesktopHistoryImporter {
@@ -70,11 +78,19 @@ export interface DesktopHistoryDeleter {
   delete(taskId: TaskId, signal: AbortSignal): Promise<unknown>;
 }
 
+export interface DesktopHistoryVideoSaver {
+  save(
+    grant: HistoryVideoSaveGrantV1,
+    signal: AbortSignal,
+  ): Promise<HistoryVideoSaveResultV1>;
+}
+
 export function createDesktopHistoryService(
   repository: DesktopHistoryRepository,
   importer?: DesktopHistoryImporter,
   exporter?: DesktopHistoryExporter,
   deleter?: DesktopHistoryDeleter,
+  videoSaver?: DesktopHistoryVideoSaver,
 ): DesktopHistoryService {
   const service: DesktopHistoryService = {
     async reconcile(signal) {
@@ -156,6 +172,20 @@ export function createDesktopHistoryService(
       const result = await exporter.export(grant, signal);
       signal.throwIfAborted();
       return historyExportResultSchema.parse(result);
+    },
+    async saveVideo(grantValue, signal) {
+      const grant = historyVideoSaveGrantSchema.parse(grantValue);
+      signal.throwIfAborted();
+      if (videoSaver === undefined) {
+        throw {
+          code: "STORAGE_FAILED",
+          message: "History video save is unavailable",
+          retryable: false,
+        } as const;
+      }
+      const result = await videoSaver.save(grant, signal);
+      signal.throwIfAborted();
+      return historyVideoSaveResultSchema.parse(result);
     },
     async deleteTask(taskId, signal) {
       signal.throwIfAborted();

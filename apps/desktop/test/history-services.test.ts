@@ -596,6 +596,40 @@ describe("desktop history projection", () => {
     expect(JSON.stringify(result)).not.toContain(grant.destination_path);
   });
 
+  it("delegates validated video save grants without exposing the destination", async () => {
+    const repository = new FakeHistoryRepository();
+    const calls: unknown[] = [];
+    const result = {
+      display_name: "history.mp4",
+      schema_version: 1 as const,
+      status: "saved" as const,
+    };
+    const service = createDesktopHistoryService(
+      repository,
+      undefined,
+      undefined,
+      undefined,
+      {
+        async save(grant, signal) {
+          calls.push({ grant, signal });
+          return result;
+        },
+      },
+    );
+    const grant = {
+      destination_path: "/Users/example/history.mp4",
+      expires_at: "2026-08-04T08:05:00.000Z",
+      grant_id: `history_grant_${"c".repeat(32)}` as const,
+      replace: false,
+      schema_version: 1 as const,
+      task_id: "task_save_history" as TaskId,
+    };
+
+    await expect(service.saveVideo(grant, SIGNAL)).resolves.toEqual(result);
+    expect(calls).toEqual([{ grant, signal: SIGNAL }]);
+    expect(JSON.stringify(result)).not.toContain(grant.destination_path);
+  });
+
   it("retries private trash before reconciliation and delegates deletion", async () => {
     const repository = new FakeHistoryRepository();
     const calls: string[] = [];

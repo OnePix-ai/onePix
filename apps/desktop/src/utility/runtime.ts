@@ -10,6 +10,8 @@ import {
   type HistoryPageV1,
   type HistoryUtilityDetailV1,
   type HistoryUtilityErrorV1,
+  type HistoryVideoSaveGrantV1,
+  type HistoryVideoSaveResultV1,
   type LegacyImportGrantV1,
   type ProviderUtilityControl,
   type UtilityCommand,
@@ -121,6 +123,10 @@ export interface UtilityHistoryService {
     grant: LegacyImportGrantV1,
     signal: AbortSignal,
   ): Promise<HistoryImportResultV1>;
+  saveVideo?(
+    grant: HistoryVideoSaveGrantV1,
+    signal: AbortSignal,
+  ): Promise<HistoryVideoSaveResultV1>;
   reconcile(signal: AbortSignal): Promise<unknown>;
 }
 
@@ -131,7 +137,8 @@ interface ProviderRequestState {
 
 interface HistoryRequestState {
   readonly controller: AbortController;
-  readonly operation: "delete" | "export" | "get" | "import" | "list";
+  readonly operation: "delete" | "export" | "get" | "import" | "list" |
+    "save-video";
   terminal: boolean;
 }
 
@@ -738,7 +745,7 @@ export function createUtilityRuntime(
       UtilityCommand,
       {
         type: "history.delete" | "history.export" | "history.get" |
-          "history.import" | "history.list";
+          "history.import" | "history.list" | "history.save-video";
       }
     >,
   ): void => {
@@ -748,6 +755,8 @@ export function createUtilityRuntime(
       ? "import"
       : command.type === "history.export"
       ? "export"
+      : command.type === "history.save-video"
+      ? "save-video"
       : command.type === "history.delete"
       ? "delete"
       : "get";
@@ -778,10 +787,16 @@ export function createUtilityRuntime(
       });
       return;
     }
-    if (command.type === "history.import" || command.type === "history.export") {
+    if (
+      command.type === "history.import" ||
+      command.type === "history.export" ||
+      command.type === "history.save-video"
+    ) {
       const operationAvailable = command.type === "history.import"
         ? options.historyService.importLegacy !== undefined
-        : options.historyService.exportTask !== undefined;
+        : command.type === "history.export"
+        ? options.historyService.exportTask !== undefined
+        : options.historyService.saveVideo !== undefined;
       if (
         !operationAvailable ||
         usedHistoryGrants.size >= 4_096 ||
@@ -805,7 +820,7 @@ export function createUtilityRuntime(
     historyRequests.set(command.request_id, state);
     let pending: Promise<
       HistoryDeleteResultV1 | HistoryExportResultV1 | HistoryImportResultV1 |
-        HistoryPageV1 | HistoryUtilityDetailV1
+        HistoryPageV1 | HistoryUtilityDetailV1 | HistoryVideoSaveResultV1
     >;
     try {
       pending = command.type === "history.list"
@@ -814,6 +829,8 @@ export function createUtilityRuntime(
         ? options.historyService.importLegacy!(command.grant, state.controller.signal)
         : command.type === "history.export"
         ? options.historyService.exportTask!(command.grant, state.controller.signal)
+        : command.type === "history.save-video"
+        ? options.historyService.saveVideo!(command.grant, state.controller.signal)
         : command.type === "history.delete"
         ? options.historyService.deleteTask === undefined
           ? Promise.reject({ code: "STORAGE_FAILED", retryable: false })
@@ -858,6 +875,14 @@ export function createUtilityRuntime(
             schema_version: 1,
             timestamp: clock.now().toISOString(),
             type: "history.exported",
+          });
+        } else if (command.type === "history.save-video") {
+          post({
+            request_id: command.request_id,
+            result: result as HistoryVideoSaveResultV1,
+            schema_version: 1,
+            timestamp: clock.now().toISOString(),
+            type: "history.video-saved",
           });
         } else {
           post({
@@ -1196,6 +1221,7 @@ export function createUtilityRuntime(
       case "history.get":
       case "history.import":
       case "history.export":
+      case "history.save-video":
       case "history.delete":
         runHistoryOperation(result.data);
         return;
