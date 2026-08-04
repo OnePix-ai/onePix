@@ -11,6 +11,7 @@ import {
 import { useCallback, useEffect, useRef, useState } from "react";
 
 import type { TemplateEntryRequest } from "../templates/template-entry.js";
+import { useI18n } from "../../localization/LocaleProvider.js";
 import { AssetCreateForm } from "./AssetCreateForm.js";
 import { ActionTransferForm } from "./ActionTransferForm.js";
 import {
@@ -64,6 +65,7 @@ export function TaskWorkspace({
   utilityReady,
   workflowCatalogRevision,
 }: TaskWorkspaceProps): React.JSX.Element {
+  const { t } = useI18n();
   const [activity, setActivity] = useState<TaskActivityState>();
   const [batchActivity, setBatchActivity] = useState<BatchActivityState>();
   const [creationKind, setCreationKind] = useState<
@@ -470,75 +472,75 @@ export function TaskWorkspace({
       <div className="band-content task-content quick-create-flow">
         <div className="task-workspace-heading">
           <div>
-            <p className="section-kicker">Tasks</p>
-            <h2 id="tasks-heading">Quick Create</h2>
+            <p className="section-kicker">{t("tasks.kicker")}</p>
+            <h2 id="tasks-heading">{t("tasks.heading")}</h2>
           </div>
-          <div aria-label="Source type" className="segmented-control source-type-control" role="group">
+          <div aria-label={t("tasks.sourceGroup")} className="segmented-control source-type-control" role="group">
             <button
-              aria-label="Script"
+              aria-label={t("tasks.source.script")}
               aria-pressed={creationKind === "script"}
               disabled={active}
               onClick={() => setCreationKind("script")}
-              title="Script"
+              title={t("tasks.source.script")}
               type="button"
             >
               <FileText aria-hidden="true" size={15} />
-              <span>Script</span>
+              <span>{t("tasks.source.script")}</span>
             </button>
             <button
-              aria-label="Assets"
+              aria-label={t("tasks.source.assets")}
               aria-pressed={creationKind === "assets"}
               disabled={active}
               onClick={() => setCreationKind("assets")}
-              title="Assets"
+              title={t("tasks.source.assets")}
               type="button"
             >
               <Images aria-hidden="true" size={15} />
-              <span>Assets</span>
+              <span>{t("tasks.source.assets")}</span>
             </button>
             <button
-              aria-label="Avatar"
+              aria-label={t("tasks.source.avatar")}
               aria-pressed={creationKind === "avatar"}
               disabled={active}
               onClick={() => setCreationKind("avatar")}
-              title="Avatar"
+              title={t("tasks.source.avatar")}
               type="button"
             >
               <UserRound aria-hidden="true" size={15} />
-              <span>Avatar</span>
+              <span>{t("tasks.source.avatar")}</span>
             </button>
             <button
-              aria-label="Motion"
+              aria-label={t("tasks.source.motion")}
               aria-pressed={creationKind === "motion"}
               disabled={active}
               onClick={() => setCreationKind("motion")}
-              title="Motion"
+              title={t("tasks.source.motion")}
               type="button"
             >
               <Clapperboard aria-hidden="true" size={15} />
-              <span>Motion</span>
+              <span>{t("tasks.source.motion")}</span>
             </button>
             <button
-              aria-label="Transfer"
+              aria-label={t("tasks.source.transfer")}
               aria-pressed={creationKind === "transfer"}
               disabled={active}
               onClick={() => setCreationKind("transfer")}
-              title="Transfer"
+              title={t("tasks.source.transfer")}
               type="button"
             >
               <Blend aria-hidden="true" size={15} />
-              <span>Transfer</span>
+              <span>{t("tasks.source.transfer")}</span>
             </button>
             <button
-              aria-label="Batch"
+              aria-label={t("tasks.source.batch")}
               aria-pressed={creationKind === "batch"}
               disabled={active}
               onClick={() => setCreationKind("batch")}
-              title="Batch"
+              title={t("tasks.source.batch")}
               type="button"
             >
               <ListVideo aria-hidden="true" size={15} />
-              <span>Batch</span>
+              <span>{t("tasks.source.batch")}</span>
             </button>
           </div>
         </div>

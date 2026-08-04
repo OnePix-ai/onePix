@@ -10,6 +10,9 @@ import {
   X,
 } from "lucide-react";
 
+import { useI18n } from "../../localization/LocaleProvider.js";
+import type { MessageKey, Translate } from "../../localization/core.js";
+
 export interface BatchActivityState {
   readonly activity?: BatchActivityEvent;
   readonly error?: string;
@@ -26,6 +29,7 @@ export function BatchActivity({
   activity,
   onCancel,
 }: BatchActivityProps): React.JSX.Element {
+  const { t } = useI18n();
   const canCancel = activity?.phase === "running" ||
     activity?.phase === "cancelling";
   const completed = activity?.activity?.completed ?? 0;
@@ -37,25 +41,25 @@ export function BatchActivity({
 
   return (
     <article
-      aria-label="Batch activity"
+      aria-label={t("tasks.batch.activity")}
       className={`batch-activity batch-activity--${activity?.phase ?? "idle"}`}
     >
       {activity === undefined ? (
-        <p className="quiet-text">No active batch</p>
+        <p className="quiet-text">{t("tasks.batch.empty")}</p>
       ) : (
         <>
           <div className="batch-activity-header">
             <div>
-              <p className="task-status">{activity.phase}</p>
-              <h3>{completed} of {total} complete</h3>
+              <p className="task-status">{t(`tasks.batch.phase.${activity.phase}`)}</p>
+              <h3>{t("tasks.batch.completeCount", { completed, total })}</h3>
             </div>
             {canCancel ? (
               <button
-                aria-label="Cancel batch"
+                aria-label={t("tasks.batch.cancel")}
                 className="icon-button icon-button--danger"
                 disabled={activity.phase === "cancelling"}
                 onClick={onCancel}
-                title="Cancel batch"
+                title={t("tasks.batch.cancel")}
                 type="button"
               >
                 <Square aria-hidden="true" size={16} />
@@ -63,7 +67,7 @@ export function BatchActivity({
             ) : null}
           </div>
           <progress
-            aria-label="Batch progress"
+            aria-label={t("tasks.batch.progress")}
             className="task-progress"
             max={Math.max(total, 1)}
             value={completed}
@@ -71,10 +75,10 @@ export function BatchActivity({
           {activity.error === undefined ? null : (
             <p className="error-text activity-diagnostic" role="alert">
               <TriangleAlert aria-hidden="true" size={15} />
-              <span>{activity.error}</span>
+              <span>{batchMessage(activity.error, t)}</span>
             </p>
           )}
-          <ol aria-label="Batch items" className="batch-progress-list">
+          <ol aria-label={t("tasks.batch.items")} className="batch-progress-list">
             {items.map((item) => (
               <li className="batch-progress-row" key={item.index}>
                 <span className="batch-progress-index">{item.index + 1}</span>
@@ -83,7 +87,7 @@ export function BatchActivity({
                 </span>
                 <span className={`batch-progress-status batch-progress-status--${item.status}`}>
                   <StatusIcon status={item.status} />
-                  <span>{statusLabel(item.status)}</span>
+                  <span>{t(statusKey(item.status))}</span>
                 </span>
               </li>
             ))}
@@ -115,9 +119,20 @@ function StatusIcon({
   }
 }
 
-function statusLabel(
+function statusKey(
   status: BatchActivityEvent["items"][number]["status"],
-): string {
-  return status === "not_started" ? "Not started" :
-    `${status.charAt(0).toUpperCase()}${status.slice(1)}`;
+): MessageKey {
+  return status === "not_started"
+    ? "tasks.batch.item.notStarted"
+    : `tasks.batch.item.${status}`;
+}
+
+function batchMessage(value: string, t: Translate): string {
+  if (value === "Batch could not be started") {
+    return t("tasks.batch.error.start");
+  }
+  if (value === "Batch control failed") {
+    return t("tasks.batch.error.control");
+  }
+  return value;
 }

@@ -2,6 +2,8 @@ import type { DesktopBatchCreateInputV1 } from "@onepix/contracts";
 import { Play } from "lucide-react";
 import { useEffect, useMemo, useRef, useState } from "react";
 
+import { useI18n } from "../../localization/LocaleProvider.js";
+import type { MessageKey } from "../../localization/core.js";
 import {
   createBatchInput,
   type BatchCreateDraft,
@@ -34,7 +36,8 @@ export function BatchCreateForm({
   utilityReady,
   workflowCatalogRevision,
 }: BatchCreateFormProps): React.JSX.Element {
-  const [error, setError] = useState<string>();
+  const { t } = useI18n();
+  const [error, setError] = useState<MessageKey>();
   const [maxPromptWords, setMaxPromptWords] = useState(60);
   const [minPromptWords, setMinPromptWords] = useState(30);
   const [narrationMaxWords, setNarrationMaxWords] = useState(24);
@@ -116,7 +119,7 @@ export function BatchCreateForm({
       (workflowCatalogLoadedRevision !== workflowCatalogRevision ||
         selectedVisualWorkflow === undefined)
     ) {
-      setError("Selected workflow is unavailable");
+      setError("tasks.error.workflowUnavailable");
       return;
     }
 
@@ -141,7 +144,7 @@ export function BatchCreateForm({
         visual,
       });
     } catch {
-      setError("Check the batch values");
+      setError("tasks.batch.error.values");
       return;
     }
 
@@ -180,7 +183,7 @@ export function BatchCreateForm({
     >
       <div className="batch-create-grid">
         <label className="field-label batch-topics-field">
-          <span>Topics</span>
+          <span>{t("tasks.batch.topics")}</span>
           <textarea
             disabled={controlsDisabled}
             onChange={(event) => setText(event.currentTarget.value)}
@@ -189,7 +192,7 @@ export function BatchCreateForm({
           />
         </label>
         <label className="field-label">
-          <span>Title prefix</span>
+          <span>{t("tasks.batch.titlePrefix")}</span>
           <input
             disabled={controlsDisabled}
             onChange={(event) => setTitlePrefix(event.currentTarget.value)}
@@ -197,21 +200,21 @@ export function BatchCreateForm({
             value={titlePrefix}
           />
         </label>
-        <NumberField disabled={controlsDisabled} label="Scenes" max={100} min={1} onChange={setNScenes} value={nScenes} />
-        <NumberField disabled={controlsDisabled} label="Narration minimum words" max={10_000} min={0} onChange={setNarrationMinWords} value={narrationMinWords} />
-        <NumberField disabled={controlsDisabled} label="Narration maximum words" max={10_000} min={0} onChange={setNarrationMaxWords} value={narrationMaxWords} />
+        <NumberField disabled={controlsDisabled} label={t("tasks.scenes")} max={100} min={1} onChange={setNScenes} value={nScenes} />
+        <NumberField disabled={controlsDisabled} label={t("tasks.batch.narrationMinimumWords")} max={10_000} min={0} onChange={setNarrationMinWords} value={narrationMinWords} />
+        <NumberField disabled={controlsDisabled} label={t("tasks.batch.narrationMaximumWords")} max={10_000} min={0} onChange={setNarrationMaxWords} value={narrationMaxWords} />
         <label className="field-label">
-          <span>Visual</span>
+          <span>{t("tasks.visual")}</span>
           <select
             disabled={controlsDisabled}
             onChange={(event) => setVisualMode(event.currentTarget.value as typeof visualMode)}
             value={visualMode}
           >
-            <option value="deterministic">Deterministic</option>
+            <option value="deterministic">{t("tasks.visual.deterministic")}</option>
             <option disabled={visualWorkflows.length === 0} value="registered">
-              {visualWorkflows.length === 0
-                ? "Registered workflow unavailable"
-                : "Registered workflow"}
+              {t(visualWorkflows.length === 0
+                ? "tasks.registeredWorkflowUnavailable"
+                : "tasks.registeredWorkflow")}
             </option>
           </select>
         </label>
@@ -219,6 +222,7 @@ export function BatchCreateForm({
           <WorkflowSelect
             disabled={controlsDisabled}
             entries={visualWorkflows}
+            label={t("tasks.visualWorkflow")}
             onChange={setVisualWorkflowKey}
             value={visualWorkflowKey}
           />
@@ -226,18 +230,18 @@ export function BatchCreateForm({
       </div>
 
       <details className="advanced-disclosure">
-        <summary>Advanced</summary>
+        <summary>{t("common.advanced")}</summary>
         <div className="advanced-grid">
-          <NumberField disabled={controlsDisabled} label="Minimum prompt words" max={10_000} min={0} onChange={setMinPromptWords} value={minPromptWords} />
-          <NumberField disabled={controlsDisabled} label="Maximum prompt words" max={10_000} min={0} onChange={setMaxPromptWords} value={maxPromptWords} />
+          <NumberField disabled={controlsDisabled} label={t("tasks.minimumPromptWords")} max={10_000} min={0} onChange={setMinPromptWords} value={minPromptWords} />
+          <NumberField disabled={controlsDisabled} label={t("tasks.maximumPromptWords")} max={10_000} min={0} onChange={setMaxPromptWords} value={maxPromptWords} />
         </div>
       </details>
 
       <div className="quick-create-actions">
-        {error === undefined ? null : <p className="error-text" role="alert">{error}</p>}
+        {error === undefined ? null : <p className="error-text" role="alert">{t(error)}</p>}
         <button className="action-button" disabled={!utilityReady || controlsDisabled} type="submit">
           <Play aria-hidden="true" size={17} />
-          <span>Create batch</span>
+          <span>{t("tasks.batch.create")}</span>
         </button>
       </div>
     </form>
@@ -284,17 +288,19 @@ function NumberField({
 function WorkflowSelect({
   disabled,
   entries,
+  label,
   onChange,
   value,
 }: {
   readonly disabled: boolean;
   readonly entries: readonly WorkflowCatalogEntry[];
+  readonly label: string;
   readonly onChange: (value: string) => void;
   readonly value: string;
 }): React.JSX.Element {
   return (
     <label className="field-label">
-      <span>Visual workflow</span>
+      <span>{label}</span>
       <select
         disabled={disabled || entries.length === 0}
         onChange={(event) => onChange(event.currentTarget.value)}

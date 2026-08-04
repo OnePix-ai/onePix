@@ -3,6 +3,8 @@ import type { ResourceRef } from "@onepix/domain";
 import { Images, Play } from "lucide-react";
 import { useCallback, useEffect, useRef, useState } from "react";
 
+import { useI18n } from "../../localization/LocaleProvider.js";
+import type { MessageKey } from "../../localization/core.js";
 import { createImageToVideoPipelineRequest } from
   "./image-to-video-request.js";
 
@@ -29,11 +31,12 @@ export function ImageToVideoForm({
   utilityReady,
   workflowCatalogRevision,
 }: ImageToVideoFormProps): React.JSX.Element {
+  const { t } = useI18n();
   const [capabilities, setCapabilities] = useState<
     readonly ImageToVideoCapabilityEntry[]
   >([]);
   const [catalogLoading, setCatalogLoading] = useState(true);
-  const [error, setError] = useState<string>();
+  const [error, setError] = useState<MessageKey>();
   const [images, setImages] = useState<readonly ResourceRef[]>([]);
   const [loading, setLoading] = useState(true);
   const [preparedTaskId, setPreparedTaskId] = useState<string>();
@@ -81,7 +84,7 @@ export function ImageToVideoForm({
           setCapabilities([]);
           setSelectedCapabilityKey("");
           setCatalogLoading(false);
-          setError("Motion capability is unavailable");
+          setError("tasks.motion.error.capabilityUnavailable");
         }
       },
     );
@@ -102,7 +105,7 @@ export function ImageToVideoForm({
       () => {
         if (mounted.current && generation === prepareGeneration.current) {
           setLoading(false);
-          setError("Motion is unavailable");
+          setError("tasks.motion.error.unavailable");
         }
       },
     );
@@ -127,7 +130,7 @@ export function ImageToVideoForm({
       }
     } catch {
       if (mounted.current && generation === importGeneration.current) {
-        setError("Images could not be imported");
+        setError("tasks.motion.error.import");
       }
     }
   }, [active, api, preparedTaskId]);
@@ -145,15 +148,15 @@ export function ImageToVideoForm({
       (candidate) => capabilityKey(candidate) === selectedCapabilityKey,
     );
     if (capability === undefined) {
-      setError("No Image-to-Video capability available");
+      setError("tasks.motion.noCapability");
       return;
     }
     if (images.length === 0) {
-      setError("Select at least one image");
+      setError("tasks.motion.error.required");
       return;
     }
     if (prompt.trim().length === 0) {
-      setError("Enter a motion prompt");
+      setError("tasks.motion.error.prompt");
       return;
     }
     let request;
@@ -164,7 +167,7 @@ export function ImageToVideoForm({
         selection: capability.selection,
       });
     } catch {
-      setError("Check the form values");
+      setError("tasks.error.formValues");
       return;
     }
 
@@ -207,7 +210,7 @@ export function ImageToVideoForm({
     }}>
       <div className="image-to-video-grid">
         <div className="field-label motion-image-picker">
-          <span>Source images</span>
+          <span>{t("tasks.motion.images")}</span>
           <div className="motion-image-picker-row">
             <button
               className="secondary-button"
@@ -216,20 +219,22 @@ export function ImageToVideoForm({
               type="button"
             >
               <Images aria-hidden="true" size={16} />
-              <span>Select images</span>
+              <span>{t("tasks.motion.selectImages")}</span>
             </button>
             <div className="motion-image-summary">
               <output>{selectedCount === 0
-                ? "No images selected"
-                : `${String(selectedCount)} ${selectedCount === 1 ? "image" : "images"} selected`}</output>
+                ? t("tasks.motion.none")
+                : t(selectedCount === 1
+                  ? "tasks.motion.selectedOne"
+                  : "tasks.motion.selectedMany", { count: selectedCount })}</output>
               {selectedCount === 0
                 ? null
-                : <span>First image will be used</span>}
+                : <span>{t("tasks.motion.firstOnly")}</span>}
             </div>
           </div>
         </div>
         <label className="field-label motion-prompt-field">
-          <span>Motion prompt</span>
+          <span>{t("tasks.motion.prompt")}</span>
           <textarea
             disabled={controlsDisabled}
             onChange={(event) => setPrompt(event.currentTarget.value)}
@@ -238,14 +243,14 @@ export function ImageToVideoForm({
           />
         </label>
         <label className="field-label motion-capability-field">
-          <span>Image-to-Video capability</span>
+          <span>{t("tasks.motion.capability")}</span>
           <select
             disabled={catalogLoading || capabilities.length === 0 || controlsDisabled}
             onChange={(event) => setSelectedCapabilityKey(event.currentTarget.value)}
             value={selectedCapabilityKey}
           >
             {capabilities.length === 0 ? (
-              <option disabled value="">No Image-to-Video capability available</option>
+              <option disabled value="">{t("tasks.motion.noCapability")}</option>
             ) : capabilities.map((capability) => (
               <option key={capabilityKey(capability)} value={capabilityKey(capability)}>
                 {capability.display_name}
@@ -255,7 +260,7 @@ export function ImageToVideoForm({
         </label>
       </div>
       <div className="quick-create-actions">
-        {error === undefined ? null : <p className="error-text" role="alert">{error}</p>}
+        {error === undefined ? null : <p className="error-text" role="alert">{t(error)}</p>}
         <button
           className="action-button"
           disabled={
@@ -269,7 +274,7 @@ export function ImageToVideoForm({
           type="submit"
         >
           <Play aria-hidden="true" size={17} />
-          <span>Create video</span>
+          <span>{t("common.createVideo")}</span>
         </button>
       </div>
     </form>

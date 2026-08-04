@@ -3,6 +3,8 @@ import type { ResourceRef } from "@onepix/domain";
 import { Image, Play, Video } from "lucide-react";
 import { useCallback, useEffect, useRef, useState } from "react";
 
+import { useI18n } from "../../localization/LocaleProvider.js";
+import type { MessageKey } from "../../localization/core.js";
 import { createActionTransferPipelineRequest } from
   "./action-transfer-request.js";
 
@@ -29,12 +31,13 @@ export function ActionTransferForm({
   utilityReady,
   workflowCatalogRevision,
 }: ActionTransferFormProps): React.JSX.Element {
+  const { t } = useI18n();
   const [capabilities, setCapabilities] = useState<
     readonly ActionTransferCapabilityEntry[]
   >([]);
   const [catalogLoading, setCatalogLoading] = useState(true);
   const [characterImage, setCharacterImage] = useState<ResourceRef>();
-  const [error, setError] = useState<string>();
+  const [error, setError] = useState<MessageKey>();
   const [loading, setLoading] = useState(true);
   const [preparedTaskId, setPreparedTaskId] = useState<string>();
   const [prompt, setPrompt] = useState("");
@@ -84,7 +87,7 @@ export function ActionTransferForm({
           setCapabilities([]);
           setSelectedCapabilityKey("");
           setCatalogLoading(false);
-          setError("Action Transfer capability is unavailable");
+          setError("tasks.transfer.error.capabilityUnavailable");
         }
       },
     );
@@ -107,7 +110,7 @@ export function ActionTransferForm({
       () => {
         if (mounted.current && generation === prepareGeneration.current) {
           setLoading(false);
-          setError("Action Transfer is unavailable");
+          setError("tasks.transfer.error.unavailable");
         }
       },
     );
@@ -130,7 +133,7 @@ export function ActionTransferForm({
       if ("resource" in selected) setCharacterImage(selected.resource);
     } catch {
       if (mounted.current && generation === characterImportGeneration.current) {
-        setError("Character image could not be imported");
+        setError("tasks.transfer.error.imageImport");
       }
     }
   }, [active, api, preparedTaskId]);
@@ -152,7 +155,7 @@ export function ActionTransferForm({
       if ("resource" in selected) setReferenceVideo(selected.resource);
     } catch {
       if (mounted.current && generation === referenceImportGeneration.current) {
-        setError("Reference video could not be imported");
+        setError("tasks.transfer.error.videoImport");
       }
     }
   }, [active, api, preparedTaskId]);
@@ -170,19 +173,19 @@ export function ActionTransferForm({
       (candidate) => capabilityKey(candidate) === selectedCapabilityKey,
     );
     if (capability === undefined) {
-      setError("No Action Transfer capability available");
+      setError("tasks.transfer.noCapability");
       return;
     }
     if (characterImage === undefined) {
-      setError("Select a character image");
+      setError("tasks.transfer.error.character");
       return;
     }
     if (referenceVideo === undefined) {
-      setError("Select a reference video");
+      setError("tasks.transfer.error.video");
       return;
     }
     if (prompt.trim().length === 0) {
-      setError("Enter an action prompt");
+      setError("tasks.transfer.error.prompt");
       return;
     }
 
@@ -195,7 +198,7 @@ export function ActionTransferForm({
         selection: capability.selection,
       });
     } catch {
-      setError("Check the form values");
+      setError("tasks.error.formValues");
       return;
     }
 
@@ -241,41 +244,45 @@ export function ActionTransferForm({
     }}>
       <div className="action-transfer-grid">
         <div className="field-label transfer-picker">
-          <span>Character image</span>
+          <span>{t("tasks.transfer.characterImage")}</span>
           <div className="transfer-picker-row">
             <button
-              aria-label="Select character image"
+              aria-label={t("tasks.transfer.selectCharacterImage")}
               className="secondary-button"
               disabled={preparedTaskId === undefined || controlsDisabled}
               onClick={() => void selectCharacterImage()}
-              title="Select character image"
+              title={t("tasks.transfer.selectCharacterImage")}
               type="button"
             >
               <Image aria-hidden="true" size={16} />
-              <span>Select image</span>
+              <span>{t("tasks.transfer.selectImage")}</span>
             </button>
-            <output>{characterImage === undefined ? "Not selected" : "Selected"}</output>
+            <output>{t(characterImage === undefined
+              ? "common.notSelected"
+              : "common.selected")}</output>
           </div>
         </div>
         <div className="field-label transfer-picker">
-          <span>Reference video</span>
+          <span>{t("tasks.transfer.referenceVideo")}</span>
           <div className="transfer-picker-row">
             <button
-              aria-label="Select reference video"
+              aria-label={t("tasks.transfer.selectReferenceVideo")}
               className="secondary-button"
               disabled={preparedTaskId === undefined || controlsDisabled}
               onClick={() => void selectReferenceVideo()}
-              title="Select reference video"
+              title={t("tasks.transfer.selectReferenceVideo")}
               type="button"
             >
               <Video aria-hidden="true" size={16} />
-              <span>Select video</span>
+              <span>{t("tasks.transfer.selectVideo")}</span>
             </button>
-            <output>{referenceVideo === undefined ? "Not selected" : "Selected"}</output>
+            <output>{t(referenceVideo === undefined
+              ? "common.notSelected"
+              : "common.selected")}</output>
           </div>
         </div>
         <label className="field-label transfer-prompt-field">
-          <span>Action prompt</span>
+          <span>{t("tasks.transfer.prompt")}</span>
           <textarea
             disabled={controlsDisabled}
             onChange={(event) => setPrompt(event.currentTarget.value)}
@@ -284,14 +291,14 @@ export function ActionTransferForm({
           />
         </label>
         <label className="field-label transfer-capability-field">
-          <span>Action Transfer capability</span>
+          <span>{t("tasks.transfer.capability")}</span>
           <select
             disabled={catalogLoading || capabilities.length === 0 || controlsDisabled}
             onChange={(event) => setSelectedCapabilityKey(event.currentTarget.value)}
             value={selectedCapabilityKey}
           >
             {capabilities.length === 0 ? (
-              <option disabled value="">No Action Transfer capability available</option>
+              <option disabled value="">{t("tasks.transfer.noCapability")}</option>
             ) : capabilities.map((capability) => (
               <option key={capabilityKey(capability)} value={capabilityKey(capability)}>
                 {capability.display_name}
@@ -300,11 +307,11 @@ export function ActionTransferForm({
           </select>
         </label>
         <p className="transfer-duration-note">
-          Whole seconds from the reference video, up to 30 seconds.
+          {t("tasks.transfer.durationNote")}
         </p>
       </div>
       <div className="quick-create-actions">
-        {error === undefined ? null : <p className="error-text" role="alert">{error}</p>}
+        {error === undefined ? null : <p className="error-text" role="alert">{t(error)}</p>}
         <button
           className="action-button"
           disabled={
@@ -318,7 +325,7 @@ export function ActionTransferForm({
           type="submit"
         >
           <Play aria-hidden="true" size={17} />
-          <span>Create video</span>
+          <span>{t("common.createVideo")}</span>
         </button>
       </div>
     </form>

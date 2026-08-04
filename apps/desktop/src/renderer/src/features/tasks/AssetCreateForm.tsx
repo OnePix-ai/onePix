@@ -3,6 +3,8 @@ import type { TemplateSummary } from "@onepix/contracts";
 import { FileImage, Film, Images, Play } from "lucide-react";
 import { useCallback, useEffect, useRef, useState } from "react";
 
+import { useI18n } from "../../localization/LocaleProvider.js";
+import type { MessageKey } from "../../localization/core.js";
 import {
   assetCreateTemplateId,
   createAssetPipelineRequest,
@@ -29,8 +31,9 @@ export function AssetCreateForm({
   prepareCycle,
   utilityReady,
 }: AssetCreateFormProps): React.JSX.Element {
+  const { t } = useI18n();
   const [assets, setAssets] = useState<readonly AssetBasedAssetInputV1[]>([]);
-  const [error, setError] = useState<string>();
+  const [error, setError] = useState<MessageKey>();
   const [intent, setIntent] = useState("");
   const [loading, setLoading] = useState(true);
   const [preparedTaskId, setPreparedTaskId] = useState<string>();
@@ -65,12 +68,12 @@ export function AssetCreateForm({
         if (!mounted.current || generation !== templateGeneration.current) return;
         const selected = candidates.find(({ id }) => id === assetCreateTemplateId);
         setTemplate(selected);
-        if (selected === undefined) setError("Asset Create is unavailable");
+        if (selected === undefined) setError("tasks.assets.error.unavailable");
       },
       () => {
         if (mounted.current && generation === templateGeneration.current) {
           setTemplate(undefined);
-          setError("Asset Create is unavailable");
+          setError("tasks.assets.error.unavailable");
         }
       },
     );
@@ -91,7 +94,7 @@ export function AssetCreateForm({
       () => {
         if (mounted.current && generation === prepareGeneration.current) {
           setLoading(false);
-          setError("Asset Create is unavailable");
+          setError("tasks.assets.error.unavailable");
         }
       },
     );
@@ -114,7 +117,7 @@ export function AssetCreateForm({
       if ("assets" in selected) setAssets(selected.assets);
     } catch {
       if (mounted.current && generation === importGeneration.current) {
-        setError("Assets could not be imported");
+        setError("tasks.assets.error.import");
       }
     }
   }, [active, api, preparedTaskId]);
@@ -130,7 +133,7 @@ export function AssetCreateForm({
       return;
     }
     if (assets.length === 0) {
-      setError("Select at least one asset");
+      setError("tasks.assets.error.required");
       return;
     }
     let request;
@@ -143,7 +146,7 @@ export function AssetCreateForm({
         title,
       });
     } catch {
-      setError("Check the form values");
+      setError("tasks.error.formValues");
       return;
     }
 
@@ -185,7 +188,7 @@ export function AssetCreateForm({
     }}>
       <div className="asset-create-grid">
         <div className="asset-picker field-label">
-          <span>Assets</span>
+          <span>{t("tasks.assets.label")}</span>
           <div className="asset-picker-row">
             <button
               className="secondary-button"
@@ -194,26 +197,28 @@ export function AssetCreateForm({
               type="button"
             >
               <Images aria-hidden="true" size={16} />
-              <span>Select assets</span>
+              <span>{t("tasks.assets.select")}</span>
             </button>
-            <output>{assets.length === 0 ? "None" : `${String(assets.length)} selected`}</output>
+            <output>{assets.length === 0
+              ? t("common.none")
+              : t("tasks.assets.selectedCount", { count: assets.length })}</output>
           </div>
           {assets.length === 0 ? null : (
-            <ul aria-label="Selected assets" className="asset-list">
+            <ul aria-label={t("tasks.assets.selectedList")} className="asset-list">
               {assets.map((asset) => (
                 <li key={asset.resource.id}>
                   {asset.kind === "image"
                     ? <FileImage aria-hidden="true" size={16} />
                     : <Film aria-hidden="true" size={16} />}
                   <span>{asset.display_name}</span>
-                  <span className="asset-kind">{asset.kind}</span>
+                  <span className="asset-kind">{t(`tasks.assets.kind.${asset.kind}`)}</span>
                 </li>
               ))}
             </ul>
           )}
         </div>
         <label className="asset-intent-field field-label">
-          <span>Direction</span>
+          <span>{t("tasks.assets.direction")}</span>
           <textarea
             disabled={controlsDisabled}
             onChange={(event) => setIntent(event.currentTarget.value)}
@@ -222,7 +227,7 @@ export function AssetCreateForm({
           />
         </label>
         <label className="field-label">
-          <span>Title</span>
+          <span>{t("tasks.title")}</span>
           <input
             disabled={controlsDisabled}
             onChange={(event) => setTitle(event.currentTarget.value)}
@@ -232,12 +237,13 @@ export function AssetCreateForm({
         </label>
         <DurationField
           disabled={controlsDisabled}
+          label={t("tasks.assets.duration")}
           onChange={setTargetDurationSeconds}
           value={targetDurationSeconds}
         />
       </div>
       <div className="quick-create-actions">
-        {error === undefined ? null : <p className="error-text" role="alert">{error}</p>}
+        {error === undefined ? null : <p className="error-text" role="alert">{t(error)}</p>}
         <button
           className="action-button"
           disabled={
@@ -250,7 +256,7 @@ export function AssetCreateForm({
           type="submit"
         >
           <Play aria-hidden="true" size={17} />
-          <span>Create video</span>
+          <span>{t("common.createVideo")}</span>
         </button>
       </div>
     </form>
@@ -259,10 +265,12 @@ export function AssetCreateForm({
 
 function DurationField({
   disabled,
+  label,
   onChange,
   value,
 }: {
   readonly disabled: boolean;
+  readonly label: string;
   readonly onChange: (value: number) => void;
   readonly value: number;
 }): React.JSX.Element {
@@ -271,7 +279,7 @@ function DurationField({
   useEffect(() => setDraft(String(value)), [value]);
   return (
     <label className="field-label">
-      <span>Duration (seconds)</span>
+      <span>{label}</span>
       <input
         disabled={disabled}
         max={120}

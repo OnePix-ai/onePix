@@ -1,6 +1,9 @@
 import type { PlaybackRef } from "@onepix/domain";
 import { RotateCcw, Square, TriangleAlert } from "lucide-react";
 
+import { useI18n } from "../../localization/LocaleProvider.js";
+import type { MessageKey, Translate } from "../../localization/core.js";
+
 export type TaskPhase =
   | "cancelled"
   | "cancelling"
@@ -31,50 +34,66 @@ export interface TaskActivityProps {
 }
 
 export function TaskActivity({ activity, onCancel, onResume }: TaskActivityProps): React.JSX.Element {
+  const { t } = useI18n();
   const canCancel = activity?.phase === "running" || activity?.phase === "cancelling";
   const canResume = activity?.phase === "interrupted" ||
     (activity?.phase === "failed" && activity.error?.retryable === true);
   return (
-    <article aria-label="Task activity" className={`task-activity-card task-activity-card--${activity?.phase ?? "idle"}`}>
+    <article aria-label={t("tasks.activity.label")} className={`task-activity-card task-activity-card--${activity?.phase ?? "idle"}`}>
       {activity === undefined ? (
-        <p className="quiet-text">No active task</p>
+        <p className="quiet-text">{t("tasks.activity.empty")}</p>
       ) : (
         <>
           <div className="task-card-header">
             <div>
-              <p className="task-status">{activity.phase}</p>
-              <h3>{activity.action}</h3>
+              <p className="task-status">{t(`tasks.activity.phase.${activity.phase}`)}</p>
+              <h3>{activityMessage(activity.action, t)}</h3>
             </div>
             {canCancel ? (
-              <button aria-label="Cancel task" className="icon-button icon-button--danger" disabled={activity.phase === "cancelling"} onClick={onCancel} title="Cancel task" type="button">
+              <button aria-label={t("tasks.activity.cancel")} className="icon-button icon-button--danger" disabled={activity.phase === "cancelling"} onClick={onCancel} title={t("tasks.activity.cancel")} type="button">
                 <Square aria-hidden="true" size={16} />
               </button>
             ) : null}
             {canResume ? (
-              <button aria-label="Resume task" className="icon-button" onClick={onResume} title="Resume task" type="button">
+              <button aria-label={t("tasks.activity.resume")} className="icon-button" onClick={onResume} title={t("tasks.activity.resume")} type="button">
                 <RotateCcw aria-hidden="true" size={16} />
               </button>
             ) : null}
           </div>
-          <progress aria-label="Task progress" className="task-progress" max={100} value={Math.round(activity.progress * 100)} />
+          <progress aria-label={t("tasks.activity.progress")} className="task-progress" max={100} value={Math.round(activity.progress * 100)} />
           {activity.error === undefined ? null : (
             <p className="error-text activity-diagnostic" role="alert">
               <TriangleAlert aria-hidden="true" size={15} />
-              <span>{activity.error.message}</span>
+              <span>{activityMessage(activity.error.message, t)}</span>
             </p>
           )}
           {activity.warnings.length === 0 ? null : (
-            <ul aria-label="Task warnings" className="warning-list">
+            <ul aria-label={t("tasks.activity.warnings")} className="warning-list">
               {activity.warnings.map((warning, index) => (
                 <li key={`${String(index)}:${warning.message}`}>{warning.message}</li>
               ))}
             </ul>
           )}
           {activity.playback === undefined ? null : (
-            <video aria-label="Completed video" className="result-video" controls src={activity.playback.url} />
+            <video aria-label={t("tasks.activity.video")} className="result-video" controls src={activity.playback.url} />
           )}
         </>
       )}
     </article>
   );
+}
+
+const ACTIVITY_MESSAGES: Readonly<Record<string, MessageKey>> = Object.freeze({
+  "Cancelling task": "tasks.activity.action.cancelling",
+  "Resuming task": "tasks.activity.action.resuming",
+  "Starting task": "tasks.activity.action.starting",
+  "Task control failed": "tasks.activity.action.controlFailed",
+  "Task could not be started": "tasks.activity.action.startFailed",
+  "Task resumed": "tasks.activity.action.resumed",
+  "Task started": "tasks.activity.action.started",
+});
+
+function activityMessage(value: string, t: Translate): string {
+  const key = ACTIVITY_MESSAGES[value];
+  return key === undefined ? value : t(key);
 }

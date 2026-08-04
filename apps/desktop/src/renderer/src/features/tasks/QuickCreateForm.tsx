@@ -10,6 +10,8 @@ import {
 import { Music, Play, Upload } from "lucide-react";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 
+import { useI18n } from "../../localization/LocaleProvider.js";
+import type { MessageKey } from "../../localization/core.js";
 import {
   matchesTemplateEntry,
   type TemplateEntryRequest,
@@ -48,11 +50,12 @@ export function QuickCreateForm({
   utilityReady,
   workflowCatalogRevision,
 }: QuickCreateFormProps): React.JSX.Element {
+  const { t } = useI18n();
   const [bgm, setBgm] = useState<SelectedAudio>();
   const [bgmMode, setBgmMode] = useState<"loop" | "truncate">("loop");
   const [bgmVolume, setBgmVolume] = useState(0.2);
   const [concurrency, setConcurrency] = useState(1);
-  const [error, setError] = useState<string>();
+  const [error, setError] = useState<MessageKey>();
   const [fps, setFps] = useState(30);
   const [loading, setLoading] = useState(true);
   const [maxPromptWords, setMaxPromptWords] = useState(60);
@@ -118,7 +121,7 @@ export function QuickCreateForm({
       () => {
         if (mounted.current && generation === templateGeneration.current) {
           setTemplates([]);
-          setError("Templates are unavailable");
+          setError("tasks.error.templatesUnavailable");
         }
       },
     );
@@ -143,7 +146,7 @@ export function QuickCreateForm({
       () => {
         if (mounted.current && generation === prepareGeneration.current) {
           setLoading(false);
-          setError("Quick Create is unavailable");
+          setError("tasks.error.quickCreateUnavailable");
         }
       },
     );
@@ -242,7 +245,7 @@ export function QuickCreateForm({
       }
     } catch {
       if (mounted.current && generation === importGeneration.current[slot]) {
-        setError("Audio could not be imported");
+        setError("tasks.error.audioImport");
       }
     }
   }, [active, api, preparedTaskId]);
@@ -258,7 +261,7 @@ export function QuickCreateForm({
       return;
     }
     if (text.trim().length === 0) {
-      setError("Enter script text");
+      setError("tasks.error.enterScript");
       return;
     }
     if (
@@ -271,7 +274,7 @@ export function QuickCreateForm({
         selectedVisualWorkflow === undefined
       ))
     ) {
-      setError("Selected workflow is unavailable");
+      setError("tasks.error.workflowUnavailable");
       return;
     }
     setError(undefined);
@@ -323,7 +326,7 @@ export function QuickCreateForm({
         schema_version: 1,
       });
     } catch {
-      setError("Check the form values");
+      setError("tasks.error.formValues");
       return;
     }
 
@@ -367,7 +370,7 @@ export function QuickCreateForm({
       void submit();
     }}>
       <div className="quick-create-mode-row">
-        <div aria-label="Creation mode" className="segmented-control" role="group">
+        <div aria-label={t("tasks.modeGroup")} className="segmented-control" role="group">
           {(["generate", "fixed"] as const).map((value) => (
             <button
               aria-pressed={mode === value}
@@ -376,7 +379,7 @@ export function QuickCreateForm({
               onClick={() => setMode(value)}
               type="button"
             >
-              {value === "generate" ? "Generate" : "Fixed"}
+              {t(value === "generate" ? "tasks.mode.generate" : "tasks.mode.fixed")}
             </button>
           ))}
         </div>
@@ -384,7 +387,7 @@ export function QuickCreateForm({
 
       <div className="quick-create-grid">
         <label className="field-label quick-script-field">
-          <span>Script</span>
+          <span>{t("tasks.script")}</span>
           <textarea
             disabled={controlsDisabled}
             onChange={(event) => setText(event.currentTarget.value)}
@@ -393,7 +396,7 @@ export function QuickCreateForm({
           />
         </label>
         <label className="field-label">
-          <span>Title</span>
+          <span>{t("tasks.title")}</span>
           <input
             disabled={controlsDisabled}
             onChange={(event) => setTitle(event.currentTarget.value)}
@@ -402,19 +405,19 @@ export function QuickCreateForm({
           />
         </label>
         {mode === "generate" ? (
-          <NumberField disabled={controlsDisabled} label="Scenes" max={100} min={1} onChange={setNScenes} value={nScenes} />
+          <NumberField disabled={controlsDisabled} label={t("tasks.scenes")} max={100} min={1} onChange={setNScenes} value={nScenes} />
         ) : (
           <label className="field-label">
-            <span>Split mode</span>
+            <span>{t("tasks.splitMode")}</span>
             <select disabled={controlsDisabled} onChange={(event) => setSplitMode(event.currentTarget.value as typeof splitMode)} value={splitMode}>
-              <option value="paragraph">Paragraph</option>
-              <option value="line">Line</option>
-              <option value="sentence">Sentence</option>
+              <option value="paragraph">{t("tasks.split.paragraph")}</option>
+              <option value="line">{t("tasks.split.line")}</option>
+              <option value="sentence">{t("tasks.split.sentence")}</option>
             </select>
           </label>
         )}
         <label className="field-label">
-          <span>Template</span>
+          <span>{t("tasks.template")}</span>
           <select disabled={controlsDisabled || templates.length === 0} onChange={(event) => setSelectionKey(event.currentTarget.value)} value={selectionKey}>
             {templates.map((template) => (
               <option key={templateKey(template)} value={templateKey(template)}>{template.displayName}</option>
@@ -422,11 +425,13 @@ export function QuickCreateForm({
           </select>
         </label>
         <label className="field-label">
-          <span>Speech</span>
+          <span>{t("tasks.speech")}</span>
           <select disabled={controlsDisabled} onChange={(event) => setSpeechMode(event.currentTarget.value as typeof speechMode)} value={speechMode}>
-            <option value="local">Local</option>
+            <option value="local">{t("tasks.speech.local")}</option>
             <option disabled={speechWorkflows.length === 0} value="workflow">
-              {speechWorkflows.length === 0 ? "Workflow unavailable" : "Workflow"}
+              {t(speechWorkflows.length === 0
+                ? "tasks.workflowUnavailable"
+                : "tasks.speech.workflow")}
             </option>
           </select>
         </label>
@@ -434,19 +439,19 @@ export function QuickCreateForm({
           <WorkflowSelect
             disabled={controlsDisabled}
             entries={speechWorkflows}
-            label="Speech workflow"
+            label={t("tasks.speechWorkflow")}
             onChange={setSpeechWorkflowKey}
             value={speechWorkflowKey}
           />
         ) : null}
         <label className="field-label">
-          <span>Visual</span>
+          <span>{t("tasks.visual")}</span>
           <select disabled={controlsDisabled} onChange={(event) => setVisualMode(event.currentTarget.value as typeof visualMode)} value={visualMode}>
-            <option value="deterministic">Deterministic</option>
+            <option value="deterministic">{t("tasks.visual.deterministic")}</option>
             <option disabled={visualWorkflows.length === 0} value="registered">
-              {visualWorkflows.length === 0
-                ? "Registered workflow unavailable"
-                : "Registered workflow"}
+              {t(visualWorkflows.length === 0
+                ? "tasks.registeredWorkflowUnavailable"
+                : "tasks.registeredWorkflow")}
             </option>
           </select>
         </label>
@@ -454,65 +459,65 @@ export function QuickCreateForm({
           <WorkflowSelect
             disabled={controlsDisabled}
             entries={visualWorkflows}
-            label="Visual workflow"
+            label={t("tasks.visualWorkflow")}
             onChange={setVisualWorkflowKey}
             value={visualWorkflowKey}
           />
         ) : null}
         <div className="field-label audio-field">
-          <span>BGM</span>
+          <span>{t("tasks.bgm")}</span>
           <button className="secondary-button" disabled={preparedTaskId === undefined || controlsDisabled} onClick={() => void selectAudio("bgm")} type="button">
             <Music aria-hidden="true" size={16} />
-            <span>Select BGM</span>
+            <span>{t("tasks.selectBgm")}</span>
           </button>
-          <output>{bgm?.displayName ?? "None"}</output>
+          <output>{bgm?.displayName ?? t("common.none")}</output>
         </div>
         <label className="field-label">
-          <span>BGM mode</span>
+          <span>{t("tasks.bgmMode")}</span>
           <select disabled={controlsDisabled || bgm === undefined} onChange={(event) => setBgmMode(event.currentTarget.value as typeof bgmMode)} value={bgmMode}>
-            <option value="loop">Loop</option>
-            <option value="truncate">Truncate</option>
+            <option value="loop">{t("tasks.bgm.loop")}</option>
+            <option value="truncate">{t("tasks.bgm.truncate")}</option>
           </select>
         </label>
         <label className="field-label range-field">
-          <span>BGM volume</span>
-          <input aria-label="BGM volume" disabled={controlsDisabled || bgm === undefined} max={1} min={0} onChange={(event) => setBgmVolume(event.currentTarget.valueAsNumber)} step={0.05} type="range" value={bgmVolume} />
+          <span>{t("tasks.bgmVolume")}</span>
+          <input aria-label={t("tasks.bgmVolume")} disabled={controlsDisabled || bgm === undefined} max={1} min={0} onChange={(event) => setBgmVolume(event.currentTarget.valueAsNumber)} step={0.05} type="range" value={bgmVolume} />
           <output>{bgmVolume.toFixed(2)}</output>
         </label>
       </div>
 
       <details className="advanced-disclosure">
-        <summary>Advanced</summary>
+        <summary>{t("common.advanced")}</summary>
         <div className="advanced-grid">
           <label className="field-label range-field">
-            <span>Speech speed</span>
-            <input aria-label="Speech speed" disabled={controlsDisabled} max={2} min={0.5} onChange={(event) => setSpeechSpeed(event.currentTarget.valueAsNumber)} step={0.1} type="range" value={speechSpeed} />
+            <span>{t("tasks.speechSpeed")}</span>
+            <input aria-label={t("tasks.speechSpeed")} disabled={controlsDisabled} max={2} min={0.5} onChange={(event) => setSpeechSpeed(event.currentTarget.valueAsNumber)} step={0.1} type="range" value={speechSpeed} />
             <output>{speechSpeed.toFixed(1)}</output>
           </label>
           <div className="field-label audio-field">
-            <span>Reference audio</span>
+            <span>{t("tasks.referenceAudio")}</span>
             <button className="secondary-button" disabled={preparedTaskId === undefined || controlsDisabled} onClick={() => void selectAudio("reference")} type="button">
               <Upload aria-hidden="true" size={16} />
-              <span>Select reference audio</span>
+              <span>{t("tasks.selectReferenceAudio")}</span>
             </button>
-            <output>{referenceAudio?.displayName ?? "None"}</output>
+            <output>{referenceAudio?.displayName ?? t("common.none")}</output>
           </div>
-          <NumberField disabled={controlsDisabled} label="Minimum prompt words" max={10_000} min={0} onChange={setMinPromptWords} value={minPromptWords} />
-          <NumberField disabled={controlsDisabled} label="Maximum prompt words" max={10_000} min={0} onChange={setMaxPromptWords} value={maxPromptWords} />
+          <NumberField disabled={controlsDisabled} label={t("tasks.minimumPromptWords")} max={10_000} min={0} onChange={setMinPromptWords} value={minPromptWords} />
+          <NumberField disabled={controlsDisabled} label={t("tasks.maximumPromptWords")} max={10_000} min={0} onChange={setMaxPromptWords} value={maxPromptWords} />
           <label className="field-label">
-            <span>Prompt prefix</span>
-            <input disabled placeholder="From template" readOnly type="text" value="" />
+            <span>{t("tasks.promptPrefix")}</span>
+            <input disabled placeholder={t("tasks.fromTemplate")} readOnly type="text" value="" />
           </label>
-          <NumberField disabled={controlsDisabled} label="FPS" max={120} min={1} onChange={setFps} value={fps} />
-          <NumberField disabled={controlsDisabled} label="RunningHub concurrency" max={8} min={1} onChange={setConcurrency} value={concurrency} />
+          <NumberField disabled={controlsDisabled} label={t("tasks.fps")} max={120} min={1} onChange={setFps} value={fps} />
+          <NumberField disabled={controlsDisabled} label={t("tasks.runningHubConcurrency")} max={8} min={1} onChange={setConcurrency} value={concurrency} />
         </div>
       </details>
 
       <div className="quick-create-actions">
-        {error === undefined ? null : <p className="error-text" role="alert">{error}</p>}
+        {error === undefined ? null : <p className="error-text" role="alert">{t(error)}</p>}
         <button className="action-button" disabled={!utilityReady || loading || preparedTaskId === undefined || selectedTemplate === undefined || controlsDisabled} type="submit">
           <Play aria-hidden="true" size={17} />
-          <span>Create video</span>
+          <span>{t("common.createVideo")}</span>
         </button>
       </div>
     </form>

@@ -2,6 +2,8 @@ import type { ResourceRef } from "@onepix/domain";
 import { AudioLines, Image, Play } from "lucide-react";
 import { useCallback, useEffect, useRef, useState } from "react";
 
+import { useI18n } from "../../localization/LocaleProvider.js";
+import type { MessageKey } from "../../localization/core.js";
 import { createDigitalHumanPipelineRequest } from
   "./digital-human-request.js";
 
@@ -27,8 +29,9 @@ export function DigitalHumanForm({
   prepareCycle,
   utilityReady,
 }: DigitalHumanFormProps): React.JSX.Element {
+  const { t } = useI18n();
   const [character, setCharacter] = useState<ResourceRef>();
-  const [error, setError] = useState<string>();
+  const [error, setError] = useState<MessageKey>();
   const [loading, setLoading] = useState(true);
   const [mode, setMode] = useState<"custom" | "product">("product");
   const [preparedTaskId, setPreparedTaskId] = useState<string>();
@@ -79,7 +82,7 @@ export function DigitalHumanForm({
       () => {
         if (mounted.current && generation === prepareGeneration.current) {
           setLoading(false);
-          setError("Avatar is unavailable");
+          setError("tasks.avatar.error.unavailable");
         }
       },
     );
@@ -104,7 +107,7 @@ export function DigitalHumanForm({
       else setProduct(selected.resource);
     } catch {
       if (mounted.current && generation === importGeneration.current[role]) {
-        setError("Image could not be imported");
+        setError("tasks.avatar.error.imageImport");
       }
     }
   }, [active, api, preparedTaskId]);
@@ -126,7 +129,7 @@ export function DigitalHumanForm({
       if (selected.resource !== undefined) setReferenceAudio(selected.resource);
     } catch {
       if (mounted.current && generation === importGeneration.current.audio) {
-        setError("Reference audio could not be imported");
+        setError("tasks.avatar.error.audioImport");
       }
     }
   }, [active, api, preparedTaskId]);
@@ -141,11 +144,11 @@ export function DigitalHumanForm({
       return;
     }
     if (character === undefined) {
-      setError("Select a character");
+      setError("tasks.avatar.error.character");
       return;
     }
     if (mode === "product" && product === undefined) {
-      setError("Select a product");
+      setError("tasks.avatar.error.product");
       return;
     }
     let request;
@@ -162,7 +165,7 @@ export function DigitalHumanForm({
         voiceId,
       });
     } catch {
-      setError("Check the form values");
+      setError("tasks.error.formValues");
       return;
     }
 
@@ -207,7 +210,7 @@ export function DigitalHumanForm({
       void submit();
     }}>
       <div className="quick-create-mode-row">
-        <div aria-label="Avatar mode" className="segmented-control" role="group">
+        <div aria-label={t("tasks.avatar.modeGroup")} className="segmented-control" role="group">
           {(["product", "custom"] as const).map((value) => (
             <button
               aria-pressed={mode === value}
@@ -216,7 +219,9 @@ export function DigitalHumanForm({
               onClick={() => setMode(value)}
               type="button"
             >
-              {value === "product" ? "Product" : "Custom"}
+              {t(value === "product"
+                ? "tasks.avatar.mode.product"
+                : "tasks.avatar.mode.custom")}
             </button>
           ))}
         </div>
@@ -224,21 +229,23 @@ export function DigitalHumanForm({
       <div className="digital-human-grid">
         <RolePicker
           disabled={preparedTaskId === undefined || controlsDisabled}
-          label="Character"
+          label={t("tasks.avatar.character")}
           onSelect={() => void selectImage("character")}
+          selectLabel={t("tasks.avatar.selectCharacter")}
           selected={character !== undefined}
         />
         {mode === "product" ? (
           <RolePicker
             disabled={preparedTaskId === undefined || controlsDisabled}
-            label="Product"
+            label={t("tasks.avatar.product")}
             onSelect={() => void selectImage("product")}
+            selectLabel={t("tasks.avatar.selectProduct")}
             selected={product !== undefined}
           />
         ) : null}
         {mode === "product" ? (
           <label className="field-label">
-            <span>Product name</span>
+            <span>{t("tasks.avatar.productName")}</span>
             <input
               disabled={controlsDisabled}
               onChange={(event) => setProductName(event.currentTarget.value)}
@@ -248,7 +255,7 @@ export function DigitalHumanForm({
           </label>
         ) : null}
         <label className="field-label digital-human-narration">
-          <span>Narration</span>
+          <span>{t("tasks.avatar.narration")}</span>
           <textarea
             disabled={controlsDisabled}
             onChange={(event) => setScript(event.currentTarget.value)}
@@ -257,7 +264,7 @@ export function DigitalHumanForm({
           />
         </label>
         <label className="field-label">
-          <span>Voice</span>
+          <span>{t("tasks.avatar.voice")}</span>
           <input
             disabled={controlsDisabled}
             onChange={(event) => setVoiceId(event.currentTarget.value)}
@@ -266,9 +273,9 @@ export function DigitalHumanForm({
           />
         </label>
         <label className="field-label range-field">
-          <span>Speech speed</span>
+          <span>{t("tasks.speechSpeed")}</span>
           <input
-            aria-label="Speech speed"
+            aria-label={t("tasks.speechSpeed")}
             disabled={controlsDisabled}
             max={2}
             min={0.5}
@@ -280,7 +287,7 @@ export function DigitalHumanForm({
           <output>{speechSpeed.toFixed(1)}</output>
         </label>
         <label className="field-label digital-human-direction">
-          <span>Direction</span>
+          <span>{t("tasks.avatar.direction")}</span>
           <input
             disabled={controlsDisabled}
             onChange={(event) => setUserDirection(event.currentTarget.value)}
@@ -289,7 +296,7 @@ export function DigitalHumanForm({
           />
         </label>
         <div className="field-label audio-field">
-          <span>Reference audio</span>
+          <span>{t("tasks.referenceAudio")}</span>
           <button
             className="secondary-button"
             disabled={preparedTaskId === undefined || controlsDisabled}
@@ -297,13 +304,13 @@ export function DigitalHumanForm({
             type="button"
           >
             <AudioLines aria-hidden="true" size={16} />
-            <span>Select reference audio</span>
+            <span>{t("tasks.selectReferenceAudio")}</span>
           </button>
-          <output>{referenceAudio === undefined ? "None" : "Selected"}</output>
+          <output>{t(referenceAudio === undefined ? "common.none" : "common.selected")}</output>
         </div>
       </div>
       <div className="quick-create-actions">
-        {error === undefined ? null : <p className="error-text" role="alert">{error}</p>}
+        {error === undefined ? null : <p className="error-text" role="alert">{t(error)}</p>}
         <button
           className="action-button"
           disabled={
@@ -315,7 +322,7 @@ export function DigitalHumanForm({
           type="submit"
         >
           <Play aria-hidden="true" size={17} />
-          <span>Create video</span>
+          <span>{t("common.createVideo")}</span>
         </button>
       </div>
     </form>
@@ -326,13 +333,16 @@ function RolePicker({
   disabled,
   label,
   onSelect,
+  selectLabel,
   selected,
 }: {
   readonly disabled: boolean;
-  readonly label: "Character" | "Product";
+  readonly label: string;
   readonly onSelect: () => void;
+  readonly selectLabel: string;
   readonly selected: boolean;
 }): React.JSX.Element {
+  const { t } = useI18n();
   return (
     <div className="field-label role-picker">
       <span>{label}</span>
@@ -344,9 +354,9 @@ function RolePicker({
           type="button"
         >
           <Image aria-hidden="true" size={16} />
-          <span>{`Select ${label.toLowerCase()}`}</span>
+          <span>{selectLabel}</span>
         </button>
-        <output>{selected ? "Selected" : "None"}</output>
+        <output>{t(selected ? "common.selected" : "common.none")}</output>
       </div>
     </div>
   );
