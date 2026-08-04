@@ -79,7 +79,12 @@ function Workbench(): React.JSX.Element {
   }, [workflowActive]);
 
   return (
-    <main aria-label={t("app.label")} className="app-shell" data-layout={layout}>
+    <main
+      aria-label={t("app.label")}
+      className="app-shell"
+      data-layout={layout}
+      data-onepix-workbench="ready"
+    >
       <header className="app-header">
         <div className="header-content">
           <a className="brand" href="#tasks">

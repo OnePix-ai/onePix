@@ -10,8 +10,8 @@ import type {
   IpcRequest,
   TemplateParameterSummary,
   TemplateSummary,
+  ipcChannels,
 } from "@onepix/contracts";
-import { ipcChannels } from "@onepix/contracts";
 import { useI18n } from "../../localization/LocaleProvider.js";
 
 type Api = Window["onePix"];

@@ -1530,6 +1530,29 @@ describe("desktop package configuration", () => {
     );
   });
 
+  it("uses a language-independent workbench marker for packaged smoke", async () => {
+    const [appSource, verifierSource] = await Promise.all([
+      readFile(join(
+        repositoryRoot,
+        "apps",
+        "desktop",
+        "src",
+        "renderer",
+        "src",
+        "App.tsx",
+      ), "utf8"),
+      readFile(verifierRuntimePath, "utf8"),
+    ]);
+
+    expect(appSource).toContain('data-onepix-workbench="ready"');
+    expect(verifierSource).toContain(
+      `querySelector('main[data-onepix-workbench="ready"]')`,
+    );
+    expect(verifierSource).not.toContain(
+      `querySelector('main[aria-label="onePix workbench"]')`,
+    );
+  });
+
   it("accepts smoke only after the closed Preload API reports healthy isolation", async () => {
     const verifier = (await import(
       `${pathToFileURL(verifierRuntimePath).href}?contract=${Date.now()}`

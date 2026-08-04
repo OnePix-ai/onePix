@@ -1,7 +1,7 @@
 import {
   historyListQuerySchema,
   type HistoryListQueryV1,
-} from "@onepix/contracts";
+} from "@onepix/contracts/history";
 
 const FRAME_INCREMENT = 24;
 

@@ -3053,7 +3053,7 @@ async function evaluateRendererProbe(webSocketDebuggerUrl) {
         title: candidate.document.title,
         url: candidate.location.href,
         workbenchReady:
-          candidate.document.querySelector('main[aria-label="onePix workbench"]')
+          candidate.document.querySelector('main[data-onepix-workbench="ready"]')
             ?.textContent?.trim().length > 0,
       };
     })()

@@ -220,6 +220,12 @@ describe("M7 consolidated production scan", () => {
       mutate: (source: string) => `${source}\nvoid window.showOpenFilePicker();\n`,
     },
     {
+      file: "apps/desktop/src/renderer/src/features/templates/TemplatePreview.tsx",
+      label: "aggregate contracts in Renderer runtime",
+      mutate: (source: string) =>
+        `${source}\nimport { historyListQuerySchema } from "@onepix/contracts";\nvoid historyListQuerySchema;\n`,
+    },
+    {
       file: "apps/desktop/src/main/index.ts",
       label: "second production Renderer window",
       mutate: (source: string) => `${source}\nnew BrowserWindow({});\n`,

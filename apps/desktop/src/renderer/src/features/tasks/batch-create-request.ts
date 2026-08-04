@@ -1,7 +1,7 @@
 import {
   desktopBatchCreateInputSchema,
   type DesktopBatchCreateInputV1,
-} from "@onepix/contracts";
+} from "@onepix/contracts/batch";
 
 export interface BatchCreateDraft {
   readonly narrationMaxWords: number;

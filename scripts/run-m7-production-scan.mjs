@@ -201,6 +201,23 @@ function assertRendererAuthority(files, repositoryRoot) {
         `M7 generic IPC or path authority reached Renderer: ${relative(repositoryRoot, file.path)}`,
       );
     }
+    const ast = parseSource(file.source, file.path);
+    walk(ast, undefined, (node) => {
+      if (
+        node.type !== "ImportDeclaration" ||
+        node.source?.value !== "@onepix/contracts" ||
+        node.importKind === "type"
+      ) {
+        return;
+      }
+      const importsRuntimeValue = node.specifiers.length === 0 ||
+        node.specifiers.some((specifier) => specifier.importKind !== "type");
+      if (importsRuntimeValue) {
+        throw new Error(
+          `M7 aggregate contracts reached Renderer runtime: ${relative(repositoryRoot, file.path)}`,
+        );
+      }
+    });
   }
 }
 
