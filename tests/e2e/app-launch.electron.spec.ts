@@ -186,7 +186,7 @@ async function expectSecureLaunch(
   expect(identity).toEqual({ name: "onePix", version: "0.1.0" });
   await expect(page).toHaveTitle("onePix / 一素");
   expect(page.url()).toBe(trustedAppUrl);
-  await expect(page.getByRole("main", { name: "onePix workbench" })).toBeVisible();
+  await expect(page.locator('main[data-onepix-workbench="ready"]')).toBeVisible();
 
   const sandbox = await page.evaluate(() => {
     const candidate = window as typeof window & Record<string, unknown>;
@@ -208,6 +208,7 @@ async function expectSecureLaunch(
       "settings",
       "task",
       "templates",
+      "updates",
     ],
     electron: "undefined",
     ipcRenderer: "undefined",
@@ -488,7 +489,7 @@ test("blocks hostile navigation and restores a later trusted document", async ({
     expect(restored.webContentsId).toBe(initial.webContentsId);
     expect(restored.restoreFailures).toBe(0);
     expect(page.url()).toBe(trustedAppUrl);
-    await expect(page.getByRole("main", { name: "onePix workbench" })).toBeVisible();
+    await expect(page.locator('main[data-onepix-workbench="ready"]')).toBeVisible();
   }
 
   expect(page.isClosed()).toBe(false);
@@ -664,7 +665,7 @@ previewTest("survives a Utility crash after a task failure", async ({
     .toBe(true);
 
   await page.setViewportSize({ height: 800, width: 1280 });
-  await expect(page.getByRole("main", { name: "onePix workbench" })).toBeVisible();
+  await expect(page.locator('main[data-onepix-workbench="ready"]')).toBeVisible();
   await expectContainedWorkbench(page);
   const desktopScreenshot = await page.screenshot({
     animations: "disabled",
@@ -673,7 +674,7 @@ previewTest("survives a Utility crash after a task failure", async ({
   expect(desktopScreenshot.byteLength).toBeGreaterThan(5_000);
 
   await page.setViewportSize({ height: 844, width: 390 });
-  await expect(page.getByRole("main", { name: "onePix workbench" })).toHaveAttribute(
+  await expect(page.locator("main[data-onepix-workbench]")).toHaveAttribute(
     "data-layout",
     "compact",
   );

@@ -32,6 +32,11 @@ const preview = Object.freeze({
   schema_version: 1,
   task_id: "task_01j00000000000000000000000",
 });
+const updateIdle = Object.freeze({
+  current_version: "0.1.0",
+  schema_version: 1,
+  state: "idle",
+});
 let batchActivityListener;
 let batchTopics = [];
 
@@ -188,5 +193,12 @@ contextBridge.exposeInMainWorld("onePix", {
   templates: {
     list: async () => [template],
     preview: async () => preview,
+  },
+  updates: {
+    check: async () => updateIdle,
+    download: async () => updateIdle,
+    get: async () => updateIdle,
+    restartAndInstall: async () => updateIdle,
+    subscribe: () => () => undefined,
   },
 });

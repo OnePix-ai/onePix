@@ -98,6 +98,12 @@ export {
 export { taskIdSchema, type TaskId } from "@onepix/domain";
 export { progressEventSchema, type ProgressEvent } from "./progress-event.js";
 export {
+  updateErrorCodeSchema,
+  updateStatusV1Schema,
+  type UpdateErrorCode,
+  type UpdateStatusV1,
+} from "./update.js";
+export {
   projectTaskActivity,
   taskActivitySchema,
   type TaskActivity,

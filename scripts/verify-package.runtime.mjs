@@ -144,6 +144,7 @@ const EXPECTED_API_KEYS = [
   "settings",
   "task",
   "templates",
+  "updates",
 ];
 const scriptPath = fileURLToPath(import.meta.url);
 const repositoryRoot = resolve(dirname(scriptPath), "..");

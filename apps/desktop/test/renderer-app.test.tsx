@@ -599,6 +599,13 @@ function createApiHarness(
         task_id: "task_01j00000000000000000000000",
       }),
     },
+    updates: {
+      check: async () => ({ current_version: "0.1.0", schema_version: 1, state: "idle" }),
+      download: async () => ({ current_version: "0.1.0", schema_version: 1, state: "idle" }),
+      get: async () => ({ current_version: "0.1.0", schema_version: 1, state: "idle" }),
+      restartAndInstall: async () => ({ current_version: "0.1.0", schema_version: 1, state: "idle" }),
+      subscribe: () => () => undefined,
+    },
   };
   return {
     actionTransferCatalog,
@@ -3167,6 +3174,7 @@ describe("Standard Quick Create", () => {
       "settings",
       "task",
       "templates",
+      "updates",
     ]);
     expect(screen.getByRole("link", { name: "History" }).getAttribute("href"))
       .toBe("#history");

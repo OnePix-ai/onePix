@@ -77,6 +77,7 @@ describe("desktop IPC contract exports", () => {
       | "settings"
       | "task"
       | "templates"
+      | "updates"
     >();
     expectTypeOf<keyof OnePixApi["batch"]>().toEqualTypeOf<
       "cancel" | "start" | "subscribe"
@@ -115,6 +116,9 @@ describe("desktop IPC contract exports", () => {
       .toEqualTypeOf<"audio" | "image" | "video">();
     expectTypeOf<keyof OnePixApi["settings"]>().toEqualTypeOf<"get" | "update">();
     expectTypeOf<keyof OnePixApi["templates"]>().toEqualTypeOf<"list" | "preview">();
+    expectTypeOf<keyof OnePixApi["updates"]>().toEqualTypeOf<
+      "check" | "download" | "get" | "restartAndInstall" | "subscribe"
+    >();
     expectTypeOf<Parameters<OnePixApi["task"]["start"]>[0]>().toEqualTypeOf<
       IpcRequest<typeof ipcChannels.taskStart>["task_id"]
     >();

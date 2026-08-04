@@ -282,6 +282,13 @@ function harness(profiles: RendererProviderProfile[] = PROFILES): {
           throw new Error("not used");
         },
       },
+      updates: {
+        check: async () => ({ current_version: "0.1.0", schema_version: 1, state: "idle" }),
+        download: async () => ({ current_version: "0.1.0", schema_version: 1, state: "idle" }),
+        get: async () => ({ current_version: "0.1.0", schema_version: 1, state: "idle" }),
+        restartAndInstall: async () => ({ current_version: "0.1.0", schema_version: 1, state: "idle" }),
+        subscribe: () => () => undefined,
+      },
     },
     setCredential,
     test,

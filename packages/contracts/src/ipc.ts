@@ -30,6 +30,7 @@ import {
   batchActivitySchema,
   desktopBatchCreateInputSchema,
 } from "./batch.js";
+import { updateStatusV1Schema } from "./update.js";
 
 export { taskIdSchema } from "@onepix/domain";
 
@@ -65,6 +66,11 @@ export const ipcChannels = {
   taskSubscribe: "task:subscribe",
   templateList: "template:list",
   templatePreview: "template:preview",
+  updatesCheck: "updates:check",
+  updatesDownload: "updates:download",
+  updatesGet: "updates:get",
+  updatesRestartAndInstall: "updates:restart-and-install",
+  updatesStatus: "updates:status",
 } as const;
 
 export type IpcChannel = (typeof ipcChannels)[keyof typeof ipcChannels];
@@ -644,6 +650,27 @@ export const ipcContract = {
   [ipcChannels.templatePreview]: {
     request: templatePreviewRequestSchema,
     response: responseSchema(z.object({ preview: previewRefSchema }).strict()),
+  },
+  [ipcChannels.updatesCheck]: {
+    request: emptyRequestSchema,
+    response: responseSchema(updateStatusV1Schema),
+  },
+  [ipcChannels.updatesDownload]: {
+    request: emptyRequestSchema,
+    response: responseSchema(updateStatusV1Schema),
+  },
+  [ipcChannels.updatesGet]: {
+    request: emptyRequestSchema,
+    response: responseSchema(updateStatusV1Schema),
+  },
+  [ipcChannels.updatesRestartAndInstall]: {
+    request: emptyRequestSchema,
+    response: responseSchema(updateStatusV1Schema),
+  },
+  [ipcChannels.updatesStatus]: {
+    event: updateStatusV1Schema,
+    request: emptyRequestSchema,
+    response: responseSchema(updateStatusV1Schema),
   },
 } as const;
 

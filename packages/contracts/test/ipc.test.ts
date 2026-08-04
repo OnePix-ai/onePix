@@ -502,6 +502,11 @@ describe("ipcContract", () => {
       taskSubscribe: "task:subscribe",
       templateList: "template:list",
       templatePreview: "template:preview",
+      updatesCheck: "updates:check",
+      updatesDownload: "updates:download",
+      updatesGet: "updates:get",
+      updatesRestartAndInstall: "updates:restart-and-install",
+      updatesStatus: "updates:status",
     });
     expect(Object.keys(ipcContract)).toEqual(Object.values(ipcChannels));
   });

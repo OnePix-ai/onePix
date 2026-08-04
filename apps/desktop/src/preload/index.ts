@@ -1,16 +1,8 @@
 import { contextBridge, ipcRenderer } from "electron";
 
-import { createOnePixApi, type IpcRendererPort } from "./api.js";
+import { createOnePixApi } from "./api.js";
+import { createElectronIpcRendererPort } from "./ipc-renderer-port.js";
 
-const electronIpcPort: IpcRendererPort = {
-  invoke: (channel, request) => ipcRenderer.invoke(channel, request),
-  subscribe: (channel, listener) => {
-    const receive = (_event: unknown, value: unknown): void => listener(value);
-    ipcRenderer.on(channel, receive);
-    return () => {
-      ipcRenderer.removeListener(channel, receive);
-    };
-  },
-};
+const electronIpcPort = createElectronIpcRendererPort(ipcRenderer, window);
 
 contextBridge.exposeInMainWorld("onePix", createOnePixApi(electronIpcPort));

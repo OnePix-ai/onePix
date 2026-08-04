@@ -815,6 +815,7 @@ describe("onePix renderer Electron layout fixture", () => {
           "settings",
           "task",
           "templates",
+          "updates",
         ]);
         expect(geometry.hasProcess).toBe(false);
         expect(geometry.hasRequire).toBe(false);

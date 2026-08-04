@@ -273,6 +273,7 @@ test("runs Quick Create through the production desktop pipeline", async ({}, tes
       "settings",
       "task",
       "templates",
+      "updates",
     ]);
     await page.getByRole("spinbutton", { name: "Scenes" }).fill("1");
     await page.getByRole("textbox", { name: "Script" }).fill(

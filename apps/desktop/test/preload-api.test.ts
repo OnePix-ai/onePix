@@ -418,6 +418,19 @@ function responseFor(channel: IpcChannel, request: unknown): unknown {
       return { ok: true, value: request };
     case ipcChannels.taskCancel:
     case ipcChannels.taskResume:
+      return { ok: true, value: request };
+    case ipcChannels.updatesCheck:
+    case ipcChannels.updatesDownload:
+    case ipcChannels.updatesGet:
+    case ipcChannels.updatesRestartAndInstall:
+      return {
+        ok: true,
+        value: {
+          current_version: "0.1.0",
+          schema_version: 1,
+          state: "idle",
+        },
+      };
     case ipcChannels.taskSubscribe:
       return { ok: true, value: request };
     case ipcChannels.taskPrepare:
@@ -541,6 +554,7 @@ describe("createOnePixApi", () => {
       "resource",
       "settings",
       "templates",
+      "updates",
     ]);
     expect(Object.keys(api.batch)).toEqual(["start", "cancel", "subscribe"]);
     expect(Object.keys(api.health)).toEqual(["get"]);
@@ -567,10 +581,54 @@ describe("createOnePixApi", () => {
     expect(Object.keys(api.resource)).toEqual(["select", "selectAssets", "selectImages"]);
     expect(Object.keys(api.settings)).toEqual(["get", "update"]);
     expect(Object.keys(api.templates)).toEqual(["list", "preview"]);
+    expect(Object.keys(api.updates)).toEqual([
+      "get",
+      "check",
+      "download",
+      "restartAndInstall",
+      "subscribe",
+    ]);
 
     for (const forbidden of ["fs", "invoke", "ipcRenderer", "on", "send", "shell", "path"]) {
       expect(api).not.toHaveProperty(forbidden);
     }
+  });
+
+  it("maps update commands through the validated closed response boundary", async () => {
+    const port = new FakeIpcRendererPort();
+    const api = createOnePixApi(port);
+
+    await expect(api.updates.get()).resolves.toEqual({
+      current_version: "0.1.0",
+      schema_version: 1,
+      state: "idle",
+    });
+    await api.updates.check();
+    await api.updates.download();
+    await api.updates.restartAndInstall();
+    expect(port.invocations.slice(-4)).toEqual([
+      { channel: ipcChannels.updatesGet, request: {} },
+      { channel: ipcChannels.updatesCheck, request: {} },
+      { channel: ipcChannels.updatesDownload, request: {} },
+      { channel: ipcChannels.updatesRestartAndInstall, request: {} },
+    ]);
+
+    port.nextResponse = {
+      ok: true,
+      value: {
+        artifact_path: "/private/update.zip",
+        current_version: "0.1.0",
+        schema_version: 1,
+        state: "idle",
+      },
+    };
+    await expect(api.updates.get()).rejects.toSatisfy((error: unknown) => {
+      expectFailure(error, "M1_PRELOAD_INVALID_RESPONSE", "Request failed", [
+        "/private",
+        "update.zip",
+      ]);
+      return true;
+    });
   });
 
   it("exposes fixed provider methods and never echoes the credential", async () => {

@@ -405,6 +405,18 @@ async function installPackagedResources(packageRoot: string): Promise<void> {
     { recursive: true },
   );
   await cp(
+    join(repositoryRoot, "resources", "third-party", "release"),
+    join(packagedRoot, "licenses"),
+    {
+      filter: (source) => [
+        "release",
+        "THIRD_PARTY_NOTICES.md",
+        "third-party.cdx.json",
+      ].includes(basename(source)),
+      recursive: true,
+    },
+  );
+  await cp(
     join(repositoryRoot, "resources", "fonts"),
     join(packagedRoot, "licenses", "fonts"),
     {
@@ -893,6 +905,11 @@ describe("desktop package configuration", () => {
     expect(config.mac.target).toEqual([{ target: "dmg" }]);
     expect(config.win.target).toEqual([{ target: "nsis" }]);
     expect(config.extraResources).toEqual([
+      {
+        filter: ["THIRD_PARTY_NOTICES.md", "third-party.cdx.json"],
+        from: "../../resources/third-party/release",
+        to: "licenses",
+      },
       {
         filter: ["LICENSE.json", "OFL.txt"],
         from: "../../resources/fonts",
@@ -1578,6 +1595,7 @@ describe("desktop package configuration", () => {
         "settings",
         "task",
         "templates",
+        "updates",
       ],
       electron: "undefined",
       health: { ok: true },

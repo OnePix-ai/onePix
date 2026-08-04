@@ -10,6 +10,13 @@ import {
 import type { WorkflowCatalogEntry } from "@onepix/model-ports";
 
 import { sanitizeSettingsForRenderer } from "../shared/settings-sanitizer.js";
+import {
+  createUpdatesApi,
+  type UpdatesApi,
+} from "./update-api.js";
+import type { IpcRendererPort } from "./ipc-renderer-port.js";
+
+export type { IpcRendererPort } from "./ipc-renderer-port.js";
 
 type IpcSuccessValue<Channel extends IpcChannel> = Extract<
   IpcResponse<Channel>,
@@ -39,16 +46,6 @@ interface EventSubscription<Event> {
   readonly queue: Event[];
   ready: boolean;
   readonly id: string;
-}
-
-export interface IpcRendererPort {
-  invoke(channel: IpcChannel, request: unknown): Promise<unknown>;
-  subscribe(
-    channel:
-      | typeof ipcChannels.batchSubscribe
-      | typeof ipcChannels.taskSubscribe,
-    listener: (value: unknown) => void,
-  ): () => void;
 }
 
 export interface OnePixApi {
@@ -168,6 +165,7 @@ export interface OnePixApi {
       IpcSuccessValue<typeof ipcChannels.templatePreview>["preview"]
     >;
   };
+  updates: UpdatesApi;
 }
 
 export class OnePixApiError extends Error {
@@ -609,5 +607,6 @@ export function createOnePixApi(port: IpcRendererPort): OnePixApi {
       ) =>
         (await invoke(ipcChannels.templatePreview, request)).preview,
     }),
+    updates: createUpdatesApi(port, invoke),
   });
 }
