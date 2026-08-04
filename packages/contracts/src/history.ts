@@ -34,7 +34,10 @@ export const historyListQuerySchema = z.object({
   page_size: z.number().int().min(1).max(100).default(20),
   pipeline_id: pipelineIdSchema.optional(),
   schema_version: z.literal(1),
-  search: normalizedRendererTextSchema.pipe(z.string().max(128)).optional(),
+  search: normalizedRendererTextSchema.refine(
+    (value) => [...value].length <= 128,
+    "History search must contain at most 128 characters",
+  ).optional(),
   sort: z.enum([
     "created_desc",
     "created_asc",

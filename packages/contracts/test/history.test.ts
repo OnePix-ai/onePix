@@ -75,6 +75,14 @@ describe("desktop history contracts", () => {
       schema_version: 1,
       search: "x".repeat(129),
     })).toThrow();
+    expect(historyListQuerySchema.parse({
+      schema_version: 1,
+      search: "😀".repeat(128),
+    }).search).toBe("😀".repeat(128));
+    expect(() => historyListQuerySchema.parse({
+      schema_version: 1,
+      search: "😀".repeat(129),
+    })).toThrow();
     expect(() => historyListQuerySchema.parse({
       schema_version: 1,
       unexpected: true,
