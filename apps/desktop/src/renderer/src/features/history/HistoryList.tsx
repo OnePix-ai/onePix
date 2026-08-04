@@ -67,7 +67,7 @@ export function HistoryList({
           <h3>No history yet</h3>
           <button className="secondary-button" onClick={onImport} type="button">
             <FolderInput aria-hidden="true" size={17} />
-            Import history
+            Import legacy history
           </button>
         </div>
       ) : empty ? (

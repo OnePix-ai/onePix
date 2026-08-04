@@ -50,6 +50,8 @@ const filmStillImagePath = "/__onepix-test/film-still.webp";
 const lineDrawingFixturePath = "/__onepix-test/line-drawing.html";
 const lineDrawingVariantCssPath = "/__onepix-test/line-drawing-variant.css";
 const lineDrawingImagePath = "/__onepix-test/line-drawing.webp";
+const historyFrameImagePath = "/__onepix-test/history-frame.webp";
+const historyFinalVideoPath = "/__onepix-test/history-final.mp4";
 const longProviderModelId = `model_${"x".repeat(120)}`;
 const viewports = [
   { height: 844, layout: "compact", width: 320 },
@@ -206,6 +208,29 @@ const filmStillFixturePlugin: Plugin = {
             "template-sources",
             "images",
             "monochrome-line-art-16x9.webp",
+          )));
+          return;
+        }
+        if (pathname === historyFrameImagePath) {
+          response.setHeader("Content-Type", "image/webp");
+          response.end(await readFile(join(
+            repositoryRoot,
+            "resources",
+            "template-sources",
+            "images",
+            "cinema-still-composition-16x9.webp",
+          )));
+          return;
+        }
+        if (pathname === historyFinalVideoPath) {
+          response.setHeader("Accept-Ranges", "bytes");
+          response.setHeader("Content-Type", "video/mp4");
+          response.end(await readFile(join(
+            repositoryRoot,
+            "tests",
+            "fixtures",
+            "media",
+            "input.mp4",
           )));
           return;
         }
@@ -411,6 +436,60 @@ describe("onePix renderer Electron layout fixture", () => {
           "[data-provider-row]",
           "[data-provider-actions]",
         ])).toEqual([]);
+        const historyRow = page.getByRole("button", {
+          name: /Open Legacy launch reel/u,
+        });
+        await historyRow.waitFor();
+        const historyListGeometry = await page.evaluate((viewportWidth) => {
+          const selectors = [
+            ".history-toolbar",
+            ".history-stats",
+            ".history-search",
+            ".history-list-pane",
+            ".history-row",
+          ] as const;
+          return selectors.map((selector) => {
+            const element = document.querySelector<HTMLElement>(selector);
+            const rect = element?.getBoundingClientRect();
+            return {
+              clipped: element === null
+                ? true
+                : element.scrollWidth > element.clientWidth + 1,
+              height: rect?.height ?? 0,
+              left: rect?.left ?? -1,
+              right: rect?.right ?? viewportWidth + 1,
+              selector,
+              width: rect?.width ?? 0,
+            };
+          });
+        }, width);
+        expect(await overlappingRects(page, [
+          ".history-query-controls > *",
+          ".history-stats > *",
+          ".history-row > *",
+        ])).toEqual([]);
+        await historyRow.click();
+        await page.locator(".history-detail").waitFor();
+        await page.locator('video[aria-label="Final video"]').waitFor();
+        await page.locator(".history-frame").first().waitFor();
+        await page.locator(".history-frame-media img").first().scrollIntoViewIfNeeded();
+        await expect.poll(async () => page.evaluate(() => ({
+          imageReady: (() => {
+            const image = document.querySelector<HTMLImageElement>(
+              ".history-frame-media img",
+            );
+            return image?.complete === true && image.naturalWidth > 0;
+          })(),
+          videoReady: (
+            document.querySelector<HTMLVideoElement>(".history-final-media video")
+              ?.readyState ?? 0
+          ) >= 1,
+        }))).toEqual({ imageReady: true, videoReady: true });
+        expect(await overlappingRects(page, [
+          ".history-detail-actions > *",
+          ".history-detail-timestamps > *",
+          ".history-frame:first-of-type > *",
+        ])).toEqual([]);
         await application.evaluate(({ BrowserWindow }, { action, channel }) => {
           BrowserWindow.getAllWindows()[0]?.webContents.send(channel, {
             action,
@@ -462,6 +541,17 @@ describe("onePix renderer Electron layout fixture", () => {
           const main = document.querySelector("main");
           const headerContent = document.querySelector(".header-content");
           const bandContents = [...document.querySelectorAll<HTMLElement>(".band-content")];
+          const historyFrames = [...document.querySelectorAll(".history-frame")];
+          const historyRequired = [
+            document.querySelector(".history-detail"),
+            document.querySelector(".history-detail-actions"),
+            document.querySelector(".history-final-media"),
+            ...document.querySelectorAll(".history-detail-actions button"),
+            ...historyFrames,
+            ...(viewportWidth <= 859
+              ? [document.querySelector(".history-back-button")]
+              : []),
+          ];
           const required = [
             main,
             headerContent,
@@ -470,6 +560,7 @@ describe("onePix renderer Electron layout fixture", () => {
             document.querySelector(".provider-editor__fields"),
             document.querySelector(".task-progress"),
             document.querySelector(".quick-create-actions .action-button"),
+            ...historyRequired,
             ...document.querySelectorAll("button, input, select, textarea"),
           ];
           const zeroGeometry = required
@@ -477,7 +568,12 @@ describe("onePix renderer Electron layout fixture", () => {
             .map((element) => ({ box: box(element), name: element?.getAttribute("aria-label") ?? element?.textContent?.trim() ?? "missing" }))
             .filter(({ box: value }) => value === undefined || value.width <= 0 || value.height <= 0)
             .map(({ name }) => name);
-          const clipped = [main, headerContent, ...bandContents]
+          const clipped = [
+            main,
+            headerContent,
+            ...bandContents,
+            ...historyRequired,
+          ]
             .filter((element): element is HTMLElement => element instanceof HTMLElement)
             .filter((element) => element.scrollWidth > element.clientWidth + 1)
             .map((element) => element.className || element.tagName);
@@ -517,6 +613,15 @@ describe("onePix renderer Electron layout fixture", () => {
             expectedContentWidth,
             hasProcess: Reflect.has(window, "process"),
             hasRequire: Reflect.has(window, "require"),
+            history: {
+              actions: document.querySelectorAll(".history-detail-actions button").length,
+              back: box(document.querySelector(".history-back-button")),
+              detail: box(document.querySelector(".history-detail")),
+              finalMedia: box(document.querySelector(".history-final-media")),
+              frameItems: historyFrames.map((frame) => box(frame)),
+              frames: historyFrames.length,
+              toolbar: box(document.querySelector(".history-toolbar")),
+            },
             layout: main?.getAttribute("data-layout"),
             main: mainBox,
             modelControl: modelControl === null
@@ -586,6 +691,31 @@ describe("onePix renderer Electron layout fixture", () => {
         );
         expect(geometry.contentWidth).toBeCloseTo(geometry.expectedContentWidth, 0);
         expect(geometry.widthMatchesViewport).toBe(true);
+        for (const item of historyListGeometry) {
+          expect(item.width, item.selector).toBeGreaterThan(0);
+          expect(item.height, item.selector).toBeGreaterThan(0);
+          expect(item.left, item.selector).toBeGreaterThanOrEqual(-0.5);
+          expect(item.right, item.selector).toBeLessThanOrEqual(width + 0.5);
+          expect(item.clipped, item.selector).toBe(false);
+        }
+        expect(geometry.history.detail?.width).toBeGreaterThan(0);
+        expect(geometry.history.detail?.height).toBeGreaterThan(0);
+        expect(geometry.history.finalMedia?.width).toBeGreaterThan(0);
+        expect(geometry.history.finalMedia?.height).toBeGreaterThan(0);
+        expect(geometry.history.actions).toBe(4);
+        expect(geometry.history.frames).toBe(24);
+        expect(geometry.history.frameItems).toHaveLength(24);
+        for (const frame of geometry.history.frameItems) {
+          expect(frame?.width).toBeGreaterThan(0);
+          expect(frame?.height).toBeGreaterThan(0);
+        }
+        if (width <= 859) {
+          expect(geometry.history.back?.width).toBeGreaterThan(0);
+          expect(geometry.history.toolbar).toBeUndefined();
+        } else {
+          expect(geometry.history.back).toBeUndefined();
+          expect(geometry.history.toolbar?.width).toBeGreaterThan(0);
+        }
         expect(geometry.zeroGeometry).toEqual([]);
         expect(geometry.clipped).toEqual([]);
         expect(geometry.outOfViewport).toEqual([]);
@@ -595,6 +725,10 @@ describe("onePix renderer Electron layout fixture", () => {
         expect(geometry.bodyText).not.toMatch(/\/canonical|provider-secret/);
         expect(geometry.bodyText).toContain(longAction);
         expect(geometry.bodyText).toContain("Providers");
+        expect(geometry.bodyText).toContain("Legacy launch reel");
+        expect(await application.evaluate(
+          ({ BrowserWindow }) => BrowserWindow.getAllWindows().length,
+        )).toBe(1);
         const screenshot = await page.locator("main").screenshot();
         expect(screenshot.byteLength).toBeGreaterThan(5_000);
       } finally {

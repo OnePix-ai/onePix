@@ -359,7 +359,7 @@ describe("HistoryToolbar", () => {
     expect(onSearchDraftChange).toHaveBeenLastCalledWith("");
     expect(onQueryChange).toHaveBeenLastCalledWith(DEFAULT_HISTORY_QUERY);
     await userEvent.click(screen.getByRole("button", { name: "Refresh history" }));
-    await userEvent.click(screen.getByRole("button", { name: "Import history" }));
+    await userEvent.click(screen.getByRole("button", { name: "Import legacy history" }));
     expect(onRefresh).toHaveBeenCalledOnce();
     expect(onImport).toHaveBeenCalledOnce();
   });
@@ -473,7 +473,7 @@ describe("HistoryList", () => {
     />);
 
     expect(screen.getByText("No history yet").isConnected).toBe(true);
-    await userEvent.click(screen.getByRole("button", { name: "Import history" }));
+    await userEvent.click(screen.getByRole("button", { name: "Import legacy history" }));
     expect(onImport).toHaveBeenCalledOnce();
     expect(screen.queryByRole("button", { name: "Reset history filters" })).toBeNull();
   });
@@ -497,7 +497,7 @@ describe("HistoryList", () => {
       name: "Reset history filters",
     }));
     expect(onQueryChange).toHaveBeenCalledWith(DEFAULT_HISTORY_QUERY);
-    expect(screen.queryByRole("button", { name: "Import history" })).toBeNull();
+    expect(screen.queryByRole("button", { name: "Import legacy history" })).toBeNull();
   });
 
   it("keeps errors scoped and exposes a retry command", async () => {
@@ -826,15 +826,15 @@ describe("HistoryWorkbench", () => {
     render(<HistoryWorkbench api={harness.api} utilityReady />);
     await screen.findByRole("button", { name: "Open Launch reel" });
 
-    await userEvent.click(screen.getAllByRole("button", { name: "Import history" })[0]!);
+    await userEvent.click(screen.getAllByRole("button", { name: "Import legacy history" })[0]!);
     await waitFor(() => expect(harness.importLegacy).toHaveBeenCalledOnce());
     expect(harness.list).toHaveBeenCalledOnce();
     expect(screen.queryByText(/1 imported/iu)).toBeNull();
 
     await waitFor(() => expect(
-      screen.getAllByRole("button", { name: "Import history" })[0],
+      screen.getAllByRole("button", { name: "Import legacy history" })[0],
     ).not.toHaveProperty("disabled", true));
-    await userEvent.click(screen.getAllByRole("button", { name: "Import history" })[0]!);
+    await userEvent.click(screen.getAllByRole("button", { name: "Import legacy history" })[0]!);
     expect(await screen.findByText(/1 imported/iu)).toBeTruthy();
     await waitFor(() => expect(harness.list).toHaveBeenCalledTimes(2));
   });
@@ -908,7 +908,7 @@ describe("HistoryWorkbench", () => {
     harness.importLegacy.mockReturnValue(importResult.promise);
     const workbench = render(<HistoryWorkbench api={harness.api} utilityReady />);
     await screen.findByRole("button", { name: "Open Launch reel" });
-    const importButton = screen.getAllByRole("button", { name: "Import history" })[0]!;
+    const importButton = screen.getAllByRole("button", { name: "Import legacy history" })[0]!;
     fireEvent.click(importButton);
     fireEvent.click(importButton);
     expect(harness.importLegacy).toHaveBeenCalledOnce();

@@ -1,6 +1,7 @@
 const { contextBridge, ipcRenderer } = require("electron");
 
 const providerUrl = `https://${"long-host-segment".repeat(20)}.onepix.invalid`;
+const historyFixtureChannel = "onepix-test:history-fixture";
 const providerFixtureChannel = "onepix-test:provider-fixture";
 const taskEventChannel = "onepix-test:layout-task-event";
 const template = Object.freeze({
@@ -35,6 +36,31 @@ const preview = Object.freeze({
 contextBridge.exposeInMainWorld("onePix", {
   health: {
     get: async () => ({}),
+  },
+  history: {
+    deleteTask: async (taskId) => ipcRenderer.invoke(historyFixtureChannel, {
+      operation: "deleteTask",
+      taskId,
+    }),
+    exportTask: async (taskId) => ipcRenderer.invoke(historyFixtureChannel, {
+      operation: "exportTask",
+      taskId,
+    }),
+    get: async (taskId) => ipcRenderer.invoke(historyFixtureChannel, {
+      operation: "get",
+      taskId,
+    }),
+    importLegacy: async () => ipcRenderer.invoke(historyFixtureChannel, {
+      operation: "importLegacy",
+    }),
+    list: async (query) => ipcRenderer.invoke(historyFixtureChannel, {
+      operation: "list",
+      query,
+    }),
+    saveVideo: async (taskId) => ipcRenderer.invoke(historyFixtureChannel, {
+      operation: "saveVideo",
+      taskId,
+    }),
   },
   providers: {
     catalog: async () => ipcRenderer.invoke(providerFixtureChannel, {

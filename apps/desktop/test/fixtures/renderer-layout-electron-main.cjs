@@ -18,7 +18,77 @@ app.setPath("userData", userDataDirectory);
 
 let layoutWindow;
 const providerFixtureChannel = "onepix-test:provider-fixture";
+const historyFixtureChannel = "onepix-test:history-fixture";
 const providerDiagnosticsKey = Symbol.for("onepix.test.provider-fixture.v1");
+const historyTaskId = "task_history_layout_long";
+const historyTitle =
+  "Legacy launch reel with a deliberately extended title that must wrap cleanly without moving controls or clipping the task row";
+const historySummary = Object.freeze({
+  completed_at: "2026-08-04T10:02:00.000Z",
+  created_at: "2026-08-04T10:00:00.000Z",
+  diagnostic_code: null,
+  duration_seconds: 65,
+  export_available: true,
+  frame_count: 26,
+  has_final_video: true,
+  persistence_warning: true,
+  pipeline_id: "legacy-history",
+  resumable: false,
+  schema_version: 1,
+  status: "completed",
+  task_id: historyTaskId,
+  title: historyTitle,
+  updated_at: "2026-08-04T10:02:00.000Z",
+});
+const historyFinalMedia = Object.freeze({
+  digest: "e".repeat(64),
+  expires_at: "2099-01-01T00:00:00.000Z",
+  id: "history_media_00000000000000000000000001",
+  media_type: "video/mp4",
+  purpose: "final_playback",
+  schema_version: 1,
+  size: 1024,
+  task_id: historyTaskId,
+  url: `${origin}/__onepix-test/history-final.mp4`,
+});
+const historyFrameMedia = Object.freeze({
+  digest: "f".repeat(64),
+  expires_at: "2099-01-01T00:00:00.000Z",
+  id: "history_media_00000000000000000000000002",
+  media_type: "image/webp",
+  purpose: "frame_preview",
+  schema_version: 1,
+  size: 1024,
+  task_id: historyTaskId,
+  url: `${origin}/__onepix-test/history-frame.webp`,
+});
+const historyFrames = Object.freeze(Array.from({ length: 26 }, (_, index) =>
+  Object.freeze({
+    duration_seconds: 2.5,
+    index,
+    media: historyFrameMedia,
+    media_kind: "image",
+    narration:
+      `Frame ${String(index + 1)} narration carries enough production-safe words to wrap at the narrowest supported viewport while preserving a stable media box and readable action flow.`,
+    schema_version: 1,
+  })
+));
+const historyDetail = Object.freeze({
+  delete_eligible: true,
+  export_eligible: true,
+  facts: Object.freeze([
+    Object.freeze({ key: "format", label: "Format", value: "MP4" }),
+    Object.freeze({ key: "source", label: "Source", value: "Legacy import" }),
+  ]),
+  final_media: historyFinalMedia,
+  frames: historyFrames,
+  schema_version: 1,
+  summary: historySummary,
+  terminal_diagnostic: null,
+  warnings: Object.freeze([
+    "One source preview was recovered from a legacy task and remains safe to inspect.",
+  ]),
+});
 const longProviderModelId = `model_${"x".repeat(120)}`;
 let credentialWrites = 0;
 let providerTests = 0;
@@ -241,6 +311,88 @@ Object.defineProperty(app, providerDiagnosticsKey, {
   }),
 });
 
+let historyAvailable = true;
+
+function historyPage(query = {}) {
+  const matches = historyAvailable &&
+    (query.pipeline_id === undefined || query.pipeline_id === historySummary.pipeline_id) &&
+    (query.status === undefined || query.status === historySummary.status) &&
+    (query.search === undefined || historyTitle.toLowerCase().includes(
+      String(query.search).toLowerCase(),
+    ));
+  const allItems = matches ? [historySummary] : [];
+  const page = Number.isSafeInteger(query.page) ? query.page : 1;
+  const pageSize = Number.isSafeInteger(query.page_size) ? query.page_size : 20;
+  const offset = (page - 1) * pageSize;
+  return Object.freeze({
+    items: Object.freeze(allItems.slice(offset, offset + pageSize)),
+    page,
+    page_size: pageSize,
+    schema_version: 1,
+    stats: Object.freeze({
+      cancelled: 0,
+      completed: historyAvailable ? 1 : 0,
+      failed: 0,
+      interrupted: 0,
+      pending: 0,
+      running: 0,
+      schema_version: 1,
+      total: historyAvailable ? 1 : 0,
+    }),
+    total: allItems.length,
+    total_pages: allItems.length === 0 ? 0 : Math.ceil(allItems.length / pageSize),
+  });
+}
+
+ipcMain.handle(historyFixtureChannel, (_event, request) => {
+  switch (request?.operation) {
+    case "deleteTask":
+      historyAvailable = false;
+      return Object.freeze({
+        schema_version: 1,
+        status: "deleted",
+        task_id: request.taskId,
+      });
+    case "exportTask":
+      return Object.freeze({
+        display_name: "layout-history.zip",
+        schema_version: 1,
+        status: "exported",
+      });
+    case "get":
+      if (!historyAvailable || request.taskId !== historyTaskId) {
+        throw new Error("History fixture task is unavailable");
+      }
+      return historyDetail;
+    case "importLegacy":
+      historyAvailable = true;
+      return Object.freeze({
+        counts: Object.freeze({
+          already_imported: 1,
+          conflict: 0,
+          imported: 0,
+          invalid: 0,
+          total: 1,
+        }),
+        items: Object.freeze([
+          Object.freeze({ status: "already_imported", task_id: historyTaskId }),
+        ]),
+        schema_version: 1,
+        status: "completed",
+      });
+    case "list":
+      return historyPage(request.query);
+    case "saveVideo":
+      return Object.freeze({
+        display_name: "layout-history.mp4",
+        schema_version: 1,
+        status: "saved",
+      });
+    default:
+      throw new Error("Unknown history fixture operation");
+  }
+});
+
 ipcMain.handle(providerFixtureChannel, (_event, request) => {
   switch (request?.operation) {
     case "catalog":
@@ -374,6 +526,7 @@ app.whenReady().then(async () => {
 
 app.on("window-all-closed", () => app.quit());
 app.on("will-quit", () => {
+  ipcMain.removeHandler(historyFixtureChannel);
   ipcMain.removeHandler(providerFixtureChannel);
   Reflect.deleteProperty(app, providerDiagnosticsKey);
 });

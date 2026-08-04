@@ -195,7 +195,7 @@ export function HistoryToolbar({
           type="button"
         >
           <FolderInput aria-hidden="true" size={17} />
-          Import history
+          Import legacy history
         </button>
       </div>
     </div>

@@ -32,6 +32,14 @@ describe("renderer layout runtime", () => {
       join(testDirectory, "../src/renderer/src/app.css"),
       "utf8",
     );
+    const historyE2e = await readFile(
+      join(repositoryRoot, "tests", "e2e", "history-workbench.electron.spec.ts"),
+      "utf8",
+    );
+    const layoutPreload = await readFile(
+      join(testDirectory, "fixtures", "renderer-layout-electron-preload.cjs"),
+      "utf8",
+    );
     const taskWorkspace = await readFile(
       join(testDirectory, "../src/renderer/src/features/tasks/TaskWorkspace.tsx"),
       "utf8",
@@ -44,6 +52,10 @@ describe("renderer layout runtime", () => {
     expect(source).toContain("electronPackageVersion");
     expect(source).toContain("const electronLaunchTimeout = 10_000");
     expect(source).toContain("timeout: electronLaunchTimeout");
+    expect(source).toContain('document.querySelector(".history-toolbar")');
+    expect(source).toContain('document.querySelector(".history-detail")');
+    expect(source).toContain('document.querySelector(".history-final-media")');
+    expect(source).toContain('document.querySelectorAll(".history-frame")');
     expect(source).not.toContain("await page.close()");
     expect(source).not.toContain("chromium.executablePath");
     expect(source).not.toContain("PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH");
@@ -61,6 +73,20 @@ describe("renderer layout runtime", () => {
     expect(quickCreateE2e).toContain("390");
     expect(quickCreateE2e).toContain("844");
     expect(quickCreateE2e).toContain("scrollWidth");
+    expect(historyE2e).toContain('name: "Import legacy history"');
+    expect(historyE2e).toContain('name: "Save final video"');
+    expect(historyE2e).toContain('name: "Export archive"');
+    expect(historyE2e).toContain('name: "Delete task"');
+    for (const method of [
+      "deleteTask",
+      "exportTask",
+      "get",
+      "importLegacy",
+      "list",
+      "saveVideo",
+    ]) {
+      expect(layoutPreload).toContain(`${method}:`);
+    }
     expect(actionTransferForm).not.toMatch(/TaskActivity|<dialog|<ul/);
     expect(taskWorkspace).toContain('aria-label="Transfer"');
     expect(taskWorkspace).toContain('title="Transfer"');
