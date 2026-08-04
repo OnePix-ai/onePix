@@ -11,12 +11,13 @@ import { HistoryWorkbench } from "./features/history/HistoryWorkbench.js";
 import { SettingsPanel } from "./features/settings/SettingsPanel.js";
 import { SystemStatus, type HealthState } from "./features/system/SystemStatus.js";
 import { TaskWorkspace } from "./features/tasks/TaskWorkspace.js";
+import { LocaleProvider } from "./localization/LocaleProvider.js";
 
 function layoutFor(width: number): "compact" | "wide" {
   return width < 640 ? "compact" : "wide";
 }
 
-export default function App(): React.JSX.Element {
+function Workbench(): React.JSX.Element {
   const api = window.onePix;
   const [health, setHealth] = useState<HealthState>("loading");
   const [layout, setLayout] = useState(() => layoutFor(window.innerWidth));
@@ -96,5 +97,14 @@ export default function App(): React.JSX.Element {
         onWorkflowCatalogChanged={workflowCatalogChanged}
       />
     </main>
+  );
+}
+
+export default function App(): React.JSX.Element {
+  const api = window.onePix;
+  return (
+    <LocaleProvider settings={api.settings}>
+      <Workbench />
+    </LocaleProvider>
   );
 }

@@ -1,5 +1,6 @@
 import { Settings } from "lucide-react";
 
+import { LanguagePreference } from "./LanguagePreference.js";
 import { ProviderSettings } from "./ProviderSettings.js";
 
 interface SettingsPanelProps {
@@ -21,6 +22,7 @@ export function SettingsPanel({
           </div>
           <Settings aria-hidden="true" className="section-icon" size={20} />
         </div>
+        <LanguagePreference />
         <ProviderSettings
           api={api}
           onWorkflowCatalogChanged={onWorkflowCatalogChanged}

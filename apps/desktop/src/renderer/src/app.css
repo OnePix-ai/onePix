@@ -223,6 +223,38 @@ h3 {
   padding-bottom: 22px;
 }
 
+.language-preference {
+  align-items: center;
+  display: grid;
+  gap: 10px;
+  grid-template-columns: minmax(92px, auto) minmax(0, 1fr) auto;
+  margin-bottom: 18px;
+}
+
+.language-preference__label {
+  align-items: center;
+  color: #5c676d;
+  display: inline-flex;
+  font-size: 13px;
+  font-weight: 650;
+  gap: 7px;
+}
+
+.language-preference__control {
+  justify-self: start;
+}
+
+.language-preference__control button {
+  min-height: 34px;
+  white-space: normal;
+}
+
+.language-preference__error {
+  align-items: center;
+  display: inline-flex;
+  gap: 6px;
+}
+
 .quick-create-flow {
   display: grid;
   gap: 18px;
@@ -1832,6 +1864,15 @@ h3 {
 
   .segmented-control {
     width: 100%;
+  }
+
+  .language-preference {
+    align-items: stretch;
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .language-preference__control {
+    justify-self: stretch;
   }
 
   .quick-create-grid {
