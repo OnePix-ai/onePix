@@ -46,6 +46,7 @@ import { assertNoM5CPackageMaterial } from "./m5c/package-material.mjs";
 import { M5C_PROVIDER_SOURCE_PATHS } from "./m5c/provider-source-paths.mjs";
 import { assertNoM5DPackageMaterial } from "./m5d/package-material.mjs";
 import { M5D_PROVIDER_SOURCE_PATHS } from "./m5d/provider-source-paths.mjs";
+import { readExpectedDesktopPackageMetadata } from "./release/package-policy.mjs";
 
 const REQUIRED_ASAR_ENTRIES = [
   "package.json",
@@ -91,11 +92,9 @@ const SENSITIVE_RAW_PROPERTY = new Set([
   "rawbody",
   "rawproviderresponse",
 ]);
-const EXPECTED_APP_METADATA = Object.freeze({
-  main: "out/main/index.js",
-  name: "@onepix/desktop",
-  version: "0.1.0",
-});
+const EXPECTED_APP_METADATA = await readExpectedDesktopPackageMetadata(
+  resolve(dirname(fileURLToPath(import.meta.url)), ".."),
+);
 const TEXT_EXTENSIONS = new Set([
   ".cjs",
   ".css",
@@ -2222,7 +2221,9 @@ async function inspectFilesystem(root, packageRoot, failures, inspectText) {
             MAXIMUM_EXTERNAL_TEXT_BYTES,
           );
         if (bytes === undefined) continue;
-        assertNoProviderTestMaterial(label, bytes);
+        if (!isReleaseInventoryDocument(label)) {
+          assertNoProviderTestMaterial(label, bytes);
+        }
         if (
           !isLicenseDocument(label) &&
           PYTHON_REFERENCE.test(bytes.toString("utf8"))
@@ -2437,8 +2438,16 @@ function isLicenseDocument(path) {
   const name = basename(normalized);
   return name === "licenses.chromium.html" ||
     name === "license.electron.txt" ||
+    normalized.endsWith("/licenses/third_party_notices.md") ||
+    normalized.endsWith("/licenses/third-party.cdx.json") ||
     normalized.endsWith("/licenses/fonts/license.json") ||
     normalized.endsWith("/licenses/fonts/ofl.txt");
+}
+
+function isReleaseInventoryDocument(path) {
+  const normalized = normalizeArchiveEntry(path).toLowerCase();
+  return normalized.endsWith("/licenses/third_party_notices.md") ||
+    normalized.endsWith("/licenses/third-party.cdx.json");
 }
 
 async function fileContainsPython(path) {
@@ -2841,6 +2850,15 @@ async function verifyPackagedTask16Resources(packagedResourcesRoot) {
     ]);
     if (!source.equals(packaged)) {
       throw new Error(`Packaged font license differs from source: ${name}`);
+    }
+  }
+  for (const name of ["THIRD_PARTY_NOTICES.md", "third-party.cdx.json"]) {
+    const [source, packaged] = await Promise.all([
+      readFile(join(sourceResourcesRoot, "third-party", "release", name)),
+      readFile(join(packagedResourcesRoot, "licenses", name)),
+    ]);
+    if (!source.equals(packaged)) {
+      throw new Error(`Packaged release inventory differs from source: ${name}`);
     }
   }
 }
