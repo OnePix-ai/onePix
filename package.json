@@ -111,6 +111,7 @@
     "@onepix/persistence": "workspace:*",
     "@onepix/pipelines": "workspace:*",
     "@onepix/resources": "workspace:*",
+    "@onepix/release": "workspace:*",
     "@onepix/retrieval": "workspace:*",
     "@onepix/skills": "workspace:*",
     "@onepix/tools": "workspace:*",

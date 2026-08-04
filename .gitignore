@@ -27,7 +27,7 @@ reference/Pixelle-Video/
 .cache/ffmpeg/
 
 # Desktop build output and signing material
-release/
+/release/
 *.dmg
 *.exe
 *.blockmap

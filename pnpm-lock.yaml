@@ -50,6 +50,9 @@ importers:
       '@onepix/provider-adapters':
         specifier: workspace:*
         version: link:packages/provider-adapters
+      '@onepix/release':
+        specifier: workspace:*
+        version: link:packages/release
       '@onepix/resources':
         specifier: workspace:*
         version: link:packages/resources
@@ -324,6 +327,12 @@ importers:
       undici:
         specifier: 7.28.0
         version: 7.28.0
+      zod:
+        specifier: 4.4.3
+        version: 4.4.3
+
+  packages/release:
+    dependencies:
       zod:
         specifier: 4.4.3
         version: 4.4.3
