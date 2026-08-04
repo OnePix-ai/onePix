@@ -173,8 +173,9 @@ The Utility child adapter:
 3. awaits `DefaultTaskCoordinator.start`;
 4. reads the terminal `TaskRunV1` from `FsTaskStore`;
 5. maps completed, failed, and cancelled runs to `BatchChildOutcome`;
-6. publishes the terminal run to `FsTaskIndex`, making each started child
-   available to History without restarting the app.
+6. publishes the terminal run through `FsHistoryRepository.putDerivedRun`,
+   whose guarded `FsTaskIndex` update makes each started child available to
+   History without restarting the app.
 
 A successful child summary stores only `{ task_id }`; canonical video,
 storyboard, artifact, and event data remains in the child task directory.
