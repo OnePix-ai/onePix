@@ -1,0 +1,12 @@
+{
+  "artifact": {
+    "path": "/artifact.bin",
+    "sha256": "746619a42ca674586c22a71802d2f8cd067df43835dd34a8d1cb2e891cf53258",
+    "signature": "fixture-verified",
+    "size": 32
+  },
+  "channel": "stable",
+  "payload_base64": "b25lcGl4LW04LXVwZGF0ZS1maXh0dXJlLXYwLjIuMAo=",
+  "schema_version": 1,
+  "version": "0.2.0"
+}

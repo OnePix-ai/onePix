@@ -19,7 +19,20 @@ app.setPath("userData", userDataDirectory);
 let layoutWindow;
 const providerFixtureChannel = "onepix-test:provider-fixture";
 const historyFixtureChannel = "onepix-test:history-fixture";
+const updateCheckChannel = "onepix-test:update-check";
+const updateDownloadChannel = "onepix-test:update-download";
+const updateGetChannel = "onepix-test:update-get";
+const updateInstallChannel = "onepix-test:update-install";
+const updateStatusChannel = "onepix-test:update-status";
 const providerDiagnosticsKey = Symbol.for("onepix.test.provider-fixture.v1");
+const updateDiagnosticsKey = Symbol.for("onepix.test.update-fixture.v1");
+const updateIdle = Object.freeze({
+  current_version: "0.1.0",
+  schema_version: 1,
+  state: "idle",
+});
+let updateRuntime;
+let updateRuntimeUnsubscribe;
 const historyTaskId = "task_history_layout_long";
 const historyTitle =
   "Legacy launch reel with a deliberately extended title that must wrap cleanly without moving controls or clipping the task row";
@@ -508,7 +521,51 @@ ipcMain.handle(providerFixtureChannel, (_event, request) => {
   }
 });
 
+ipcMain.handle(updateCheckChannel, () => updateRuntime?.check() ?? updateIdle);
+ipcMain.handle(updateDownloadChannel, () => updateRuntime?.download() ?? updateIdle);
+ipcMain.handle(updateGetChannel, () => updateRuntime?.get() ?? updateIdle);
+ipcMain.handle(updateInstallChannel, () =>
+  updateRuntime?.restartAndInstall() ?? updateIdle
+);
+
+async function createUpdateFixtureRuntime() {
+  const certificatePath = process.env.ONEPIX_M8_UPDATE_FIXTURE_CERTIFICATE;
+  const downloadDirectory = process.env.ONEPIX_M8_UPDATE_FIXTURE_DOWNLOAD_ROOT;
+  const fixtureOrigin = process.env.ONEPIX_M8_UPDATE_FIXTURE_ORIGIN;
+  const runtimePath = process.env.ONEPIX_M8_UPDATE_FIXTURE_RUNTIME;
+  const values = [certificatePath, downloadDirectory, fixtureOrigin, runtimePath];
+  if (values.every((value) => value === undefined)) return undefined;
+  if (values.some((value) => typeof value !== "string" || value.length === 0)) {
+    throw new Error("Update fixture runtime configuration is incomplete");
+  }
+  const runtimeModule = require(runtimePath);
+  if (typeof runtimeModule.createUpdateFixtureElectronRuntime !== "function") {
+    throw new Error("Update fixture runtime module is invalid");
+  }
+  return runtimeModule.createUpdateFixtureElectronRuntime({
+    certificatePath,
+    downloadDirectory,
+    origin: fixtureOrigin,
+  });
+}
+
 app.whenReady().then(async () => {
+  updateRuntime = await createUpdateFixtureRuntime();
+  if (updateRuntime !== undefined) {
+    updateRuntimeUnsubscribe = updateRuntime.subscribe((status) => {
+      if (layoutWindow !== undefined && !layoutWindow.isDestroyed()) {
+        layoutWindow.webContents.send(updateStatusChannel, status);
+      }
+    });
+    Object.defineProperty(app, updateDiagnosticsKey, {
+      configurable: true,
+      value: Object.freeze({
+        dispose: () => updateRuntime.dispose(),
+        setActive: (active) => updateRuntime.setActive(active),
+        snapshot: () => updateRuntime.snapshot(),
+      }),
+    });
+  }
   layoutWindow = new BrowserWindow({
     frame: false,
     height,
@@ -528,5 +585,12 @@ app.on("window-all-closed", () => app.quit());
 app.on("will-quit", () => {
   ipcMain.removeHandler(historyFixtureChannel);
   ipcMain.removeHandler(providerFixtureChannel);
+  ipcMain.removeHandler(updateCheckChannel);
+  ipcMain.removeHandler(updateDownloadChannel);
+  ipcMain.removeHandler(updateGetChannel);
+  ipcMain.removeHandler(updateInstallChannel);
+  updateRuntimeUnsubscribe?.();
+  void updateRuntime?.dispose();
   Reflect.deleteProperty(app, providerDiagnosticsKey);
+  Reflect.deleteProperty(app, updateDiagnosticsKey);
 });

@@ -140,6 +140,7 @@
     "extract-zip": "2.0.1",
     "happy-dom": "20.10.6",
     "pngjs": "7.0.0",
+    "selfsigned": "5.5.0",
     "ssim.js": "3.5.0",
     "spdx-expression-parse": "5.0.0",
     "spdx-license-ids": "3.0.23",

@@ -1,4 +1,8 @@
+import { mkdir } from "node:fs/promises";
+import { dirname, isAbsolute } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
+
+import { build } from "esbuild";
 
 interface ElectronFixtureResult {
   readonly fatal?: string | undefined;
@@ -6,6 +10,11 @@ interface ElectronFixtureResult {
 
 interface ElectronFixtureWaitOptions {
   readonly diagnosticGraceMs?: number;
+}
+
+interface ElectronFixtureBundleOptions {
+  readonly entryPath: string;
+  readonly outputPath: string;
 }
 
 interface ProcessFailure {
@@ -21,6 +30,27 @@ interface LaunchEvent {
   readonly error?: unknown;
   readonly kind: "launch";
   readonly output?: unknown;
+}
+
+export async function bundleElectronFixture(
+  options: ElectronFixtureBundleOptions,
+): Promise<string> {
+  if (!isAbsolute(options.entryPath) || !isAbsolute(options.outputPath)) {
+    throw new TypeError("Electron fixture bundle paths must be absolute");
+  }
+  await mkdir(dirname(options.outputPath), { recursive: true });
+  await build({
+    bundle: true,
+    entryPoints: [options.entryPath],
+    external: ["electron"],
+    format: "cjs",
+    logLevel: "silent",
+    outfile: options.outputPath,
+    platform: "node",
+    sourcemap: false,
+    target: "node24",
+  });
+  return options.outputPath;
 }
 
 export async function awaitElectronFixture<T extends ElectronFixtureResult>(

@@ -4,6 +4,11 @@ const providerUrl = `https://${"long-host-segment".repeat(20)}.onepix.invalid`;
 const historyFixtureChannel = "onepix-test:history-fixture";
 const providerFixtureChannel = "onepix-test:provider-fixture";
 const taskEventChannel = "onepix-test:layout-task-event";
+const updateCheckChannel = "onepix-test:update-check";
+const updateDownloadChannel = "onepix-test:update-download";
+const updateGetChannel = "onepix-test:update-get";
+const updateInstallChannel = "onepix-test:update-install";
+const updateStatusChannel = "onepix-test:update-status";
 const template = Object.freeze({
   agentMetadata: {
     compatibleInputs: ["image"],
@@ -32,13 +37,13 @@ const preview = Object.freeze({
   schema_version: 1,
   task_id: "task_01j00000000000000000000000",
 });
-const updateIdle = Object.freeze({
-  current_version: "0.1.0",
-  schema_version: 1,
-  state: "idle",
-});
 let batchActivityListener;
 let batchTopics = [];
+let uiLanguage = "en-US";
+const updateListeners = new Set();
+const receiveUpdateStatus = (_event, status) => {
+  for (const listener of [...updateListeners]) listener(status);
+};
 
 function runningBatchActivity() {
   return {
@@ -170,8 +175,11 @@ contextBridge.exposeInMainWorld("onePix", {
     }),
   },
   settings: {
-    get: async () => ({ provider_url: providerUrl, ui_language: "en-US" }),
-    update: async (settings) => settings,
+    get: async () => ({ provider_url: providerUrl, ui_language: uiLanguage }),
+    update: async (settings) => {
+      uiLanguage = settings.ui_language ?? uiLanguage;
+      return { ...settings, ui_language: uiLanguage };
+    },
   },
   task: {
     cancel: async (taskId) => ({ task_id: taskId }),
@@ -195,10 +203,24 @@ contextBridge.exposeInMainWorld("onePix", {
     preview: async () => preview,
   },
   updates: {
-    check: async () => updateIdle,
-    download: async () => updateIdle,
-    get: async () => updateIdle,
-    restartAndInstall: async () => updateIdle,
-    subscribe: () => () => undefined,
+    check: async () => ipcRenderer.invoke(updateCheckChannel),
+    download: async () => ipcRenderer.invoke(updateDownloadChannel),
+    get: async () => ipcRenderer.invoke(updateGetChannel),
+    restartAndInstall: async () => ipcRenderer.invoke(updateInstallChannel),
+    subscribe: (listener) => {
+      if (updateListeners.size === 0) {
+        ipcRenderer.on(updateStatusChannel, receiveUpdateStatus);
+      }
+      updateListeners.add(listener);
+      let active = true;
+      return () => {
+        if (!active) return;
+        active = false;
+        updateListeners.delete(listener);
+        if (updateListeners.size === 0) {
+          ipcRenderer.removeListener(updateStatusChannel, receiveUpdateStatus);
+        }
+      };
+    },
   },
 });
