@@ -102,6 +102,7 @@ describe("desktop toolchain", () => {
       "@onepix/persistence",
       "@onepix/pipelines",
       "@onepix/resources",
+      "electron-updater",
       "json-dup-key-validator",
       "pngjs",
       "undici",

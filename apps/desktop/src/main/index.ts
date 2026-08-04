@@ -244,8 +244,8 @@ app.on("window-all-closed", () => {
 });
 
 if (deterministicElectronColorProfileReady) {
-  void bootstrap().catch(() => {
-    logger.error("desktop.bootstrap_failed");
+  void bootstrap().catch((error: unknown) => {
+    logger.error("desktop.bootstrap_failed", error);
     beginShutdownAndQuit();
   });
 }
