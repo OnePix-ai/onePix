@@ -16,7 +16,7 @@
 - Keep the preference values exactly `system`, `en-US`, and `zh-CN`, stored under `ui_language`.
 - Preserve every unrelated sanitized ordinary setting on language writes.
 - Translate stable Renderer-owned copy and accessible names; never translate or expose raw Provider, Utility, imported-history, storage, path, credential, or response data.
-- Template entry carries only exact `id`, `version`, and `digest`, and cannot modify an active task or batch.
+- Template entry carries only exact string `id`, string `version`, and string `digest`, and cannot modify an active task or batch.
 - Keep `pnpm-workspace.yaml` `allowBuilds` exactly `electron`, `electron-winstaller`, and `esbuild`.
 - Use focused local tests after each task. Run no GitHub Actions and no full M7 gate before the final clean candidate.
 - Use TDD: observe each intended failure before changing production code.

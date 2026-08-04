@@ -174,7 +174,7 @@ interface TemplateEntryRequest {
   readonly digest: string;
   readonly id: string;
   readonly requestId: number;
-  readonly version: number;
+  readonly version: string;
 }
 ```
 
