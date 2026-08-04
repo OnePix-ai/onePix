@@ -489,6 +489,53 @@ describe("desktop history projection", () => {
     );
   });
 
+  it("projects verified MP4 frame previews without confusing them with final playback", async () => {
+    const repository = new FakeHistoryRepository();
+    const taskId = "task_video_frame_history" as TaskId;
+    const taskRun = run(taskId, "standard", "2026-08-04T08:00:00.000Z");
+    const taskStoryboard = storyboardSchema.parse({
+      ...storyboard(taskId, "Video frame history"),
+      frames: [{
+        duration: 3,
+        image_prompt: null,
+        index: 0,
+        media_type: "video",
+        narration: "Verified video preview",
+        video_path: "frames/000/clip.mp4",
+      }],
+      total_duration: 3,
+    });
+    const stored = bundle(taskRun, metadata(taskId, {}), taskStoryboard);
+    addBundle(repository, {
+      ...stored,
+      artifacts: [
+        ...stored.artifacts,
+        artifact(
+          taskId,
+          "frames/000/clip.mp4",
+          "video",
+          "f".repeat(64),
+        ),
+      ],
+    });
+
+    const projected = await createDesktopHistoryService(repository).get(taskId, SIGNAL);
+
+    expect(projected.frames[0]).toMatchObject({
+      media: {
+        digest: "f".repeat(64),
+        media_type: "video/mp4",
+        path: "frames/000/clip.mp4",
+        purpose: "frame_preview",
+      },
+      media_kind: "video",
+    });
+    expect(projected.final_media).toMatchObject({
+      path: "final/video.mp4",
+      purpose: "final_playback",
+    });
+  });
+
   it("sanitizes terminal diagnostics and marks missing completed facts", async () => {
     const repository = new FakeHistoryRepository();
     const failedId = "task_failed_history" as TaskId;

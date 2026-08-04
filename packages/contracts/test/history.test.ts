@@ -4,6 +4,7 @@ import {
   historyDeleteResultSchema,
   historyDetailSchema,
   historyExportResultSchema,
+  historyFrameSummarySchema,
   historyImportResultSchema,
   historyListQuerySchema,
   historyMediaRefSchema,
@@ -164,6 +165,33 @@ describe("desktop history contracts", () => {
       ...MEDIA,
       url: "/private/final.mp4",
     })).toThrow();
+    const frameVideoId = "history_media_01j00000000000000000000001";
+    expect(historyMediaRefSchema.parse({
+      ...MEDIA,
+      id: frameVideoId,
+      purpose: "frame_preview",
+      url: `onepix-media://${frameVideoId}/${DIGEST}.mp4`,
+    }).purpose).toBe("frame_preview");
+    expect(historyMediaRefSchema.safeParse({
+      ...MEDIA,
+      id: frameVideoId,
+      media_type: "image/png",
+      url: `onepix-media://${frameVideoId}/${DIGEST}.png`,
+    }).success).toBe(false);
+    const frameVideo = historyMediaRefSchema.parse({
+      ...MEDIA,
+      id: frameVideoId,
+      purpose: "frame_preview",
+      url: `onepix-media://${frameVideoId}/${DIGEST}.mp4`,
+    });
+    expect(historyFrameSummarySchema.safeParse({
+      duration_seconds: 1,
+      index: 0,
+      media: frameVideo,
+      media_kind: "image",
+      narration: "Video preview",
+      schema_version: 1,
+    }).success).toBe(false);
   });
 
   it("requires detail frames to be strictly index ordered and safely projected", () => {

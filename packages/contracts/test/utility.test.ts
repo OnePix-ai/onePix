@@ -1,5 +1,6 @@
 import {
   historyMediaDescriptorSchema,
+  historyUtilityFrameSummarySchema,
   historyUtilityDetailSchema,
   legacyImportGrantSchema,
   historyExportGrantSchema,
@@ -396,6 +397,16 @@ describe("history Utility contracts", () => {
   it("carries verified media descriptors without public URLs", () => {
     expect(historyMediaDescriptorSchema.parse(HISTORY_MEDIA)).toEqual(HISTORY_MEDIA);
     expect(historyUtilityDetailSchema.parse(HISTORY_DETAIL)).toEqual(HISTORY_DETAIL);
+    expect(historyMediaDescriptorSchema.parse({
+      ...HISTORY_MEDIA,
+      path: "frames/001/clip.mp4",
+      purpose: "frame_preview",
+    }).purpose).toBe("frame_preview");
+    expect(historyMediaDescriptorSchema.safeParse({
+      ...HISTORY_MEDIA,
+      media_type: "image/png",
+      path: "final/image.png",
+    }).success).toBe(false);
     expect(historyMediaDescriptorSchema.safeParse({
       ...HISTORY_MEDIA,
       url: `onepix-media://history/${HISTORY_DIGEST}.mp4`,
@@ -403,6 +414,18 @@ describe("history Utility contracts", () => {
     expect(historyUtilityDetailSchema.safeParse({
       ...HISTORY_DETAIL,
       final_media: { ...HISTORY_MEDIA, task_id: "task_other" },
+    }).success).toBe(false);
+    expect(historyUtilityFrameSummarySchema.safeParse({
+      duration_seconds: 1,
+      index: 0,
+      media: {
+        ...HISTORY_MEDIA,
+        path: "frames/001/clip.mp4",
+        purpose: "frame_preview",
+      },
+      media_kind: "image",
+      narration: "Video preview",
+      schema_version: 1,
     }).success).toBe(false);
   });
 

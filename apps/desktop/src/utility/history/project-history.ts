@@ -334,22 +334,30 @@ function projectFrames(
     .flatMap((frame) => {
       if (indexes.has(frame.index)) return [];
       indexes.add(frame.index);
-      const artifact = [frame.composed_image_path, frame.image_path]
+      const paths = frame.media_type === "video"
+        ? [frame.video_path]
+        : frame.media_type === "image"
+        ? [frame.composed_image_path, frame.image_path]
+        : [frame.video_path, frame.composed_image_path, frame.image_path];
+      const artifact = paths
         .filter((path): path is string => path !== null)
         .map((path) => artifacts.find((candidate) => candidate.path === path))
         .find((candidate): candidate is ArtifactRecord => candidate !== undefined);
       const type = artifact === undefined ? undefined : mediaType(artifact.path);
       const media =
         artifact !== undefined &&
-          type !== undefined &&
-          type !== "video/mp4"
+          type !== undefined
           ? descriptor(artifact, type, "frame_preview")
           : undefined;
       return [{
         duration_seconds: frame.duration,
         index: frame.index,
         ...(media === undefined ? {} : { media }),
-        media_kind: frame.media_type,
+        media_kind: media === undefined
+          ? frame.media_type
+          : type === "video/mp4"
+          ? "video"
+          : "image",
         narration: safeTitle(frame.narration, `Frame ${frame.index + 1}`),
         schema_version: 1 as const,
       }];

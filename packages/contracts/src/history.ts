@@ -175,12 +175,12 @@ export const historyMediaRefSchema = z.object({
     });
   }
   if (
-    (reference.purpose === "final_playback") !==
-      (reference.media_type === "video/mp4")
+    reference.purpose === "final_playback" &&
+    reference.media_type !== "video/mp4"
   ) {
     context.addIssue({
       code: "custom",
-      message: "History media type must match its purpose",
+      message: "Final history playback must be an MP4",
       path: ["media_type"],
     });
   }
@@ -202,10 +202,13 @@ export const historyFrameSummarySchema = z.object({
         path: ["media", "purpose"],
       });
     }
-    if (frame.media_kind === null) {
+    const expectedKind = frame.media.media_type === "video/mp4"
+      ? "video"
+      : "image";
+    if (frame.media_kind !== expectedKind) {
       context.addIssue({
         code: "custom",
-        message: "Frame media requires a media kind",
+        message: "Frame media kind must match its media type",
         path: ["media_kind"],
       });
     }

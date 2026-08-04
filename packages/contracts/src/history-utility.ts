@@ -109,12 +109,12 @@ export const historyMediaDescriptorSchema = z.object({
   task_id: taskIdSchema,
 }).strict().superRefine((descriptor, context) => {
   if (
-    (descriptor.purpose === "final_playback") !==
-      (descriptor.media_type === "video/mp4")
+    descriptor.purpose === "final_playback" &&
+    descriptor.media_type !== "video/mp4"
   ) {
     context.addIssue({
       code: "custom",
-      message: "History media type must match its purpose",
+      message: "Final history playback must be an MP4",
       path: ["media_type"],
     });
   }
@@ -140,6 +140,18 @@ export const historyUtilityFrameSummarySchema = z.object({
       message: "History frame media must use preview purpose",
       path: ["media", "purpose"],
     });
+  }
+  if (frame.media !== undefined) {
+    const expectedKind = frame.media.media_type === "video/mp4"
+      ? "video"
+      : "image";
+    if (frame.media_kind !== expectedKind) {
+      context.addIssue({
+        code: "custom",
+        message: "History frame media kind must match its media type",
+        path: ["media_kind"],
+      });
+    }
   }
 });
 
