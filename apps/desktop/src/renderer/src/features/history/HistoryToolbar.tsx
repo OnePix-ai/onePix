@@ -10,11 +10,12 @@ import type {
   HistoryPageV1,
 } from "@onepix/contracts";
 
+import { useI18n } from "../../localization/LocaleProvider.js";
 import {
   DEFAULT_HISTORY_QUERY,
   commitHistoryQuery,
 } from "./history-controller.js";
-import { historyPipelineLabel } from "./history-format.js";
+import { historyPipelineLabel, historyStatusLabel } from "./history-format.js";
 
 const PIPELINE_IDS = [
   "standard",
@@ -46,6 +47,7 @@ export function HistoryToolbar({
   query,
   searchDraft,
 }: HistoryToolbarProps): React.JSX.Element {
+  const { t } = useI18n();
   const pipelineIds = availablePipelineIds(page, query.pipeline_id);
   const stats = page?.stats;
 
@@ -60,21 +62,21 @@ export function HistoryToolbar({
 
   return (
     <div className="history-toolbar">
-      <dl className="history-stats" aria-label="History statistics">
-        <Stat label="tasks" value={stats?.total ?? 0} />
-        <Stat label="completed" value={stats?.completed ?? 0} />
-        <Stat label="failed" value={stats?.failed ?? 0} />
-        <Stat label="running" value={stats?.running ?? 0} />
+      <dl className="history-stats" aria-label={t("history.statistics")}>
+        <Stat label={t("history.stat.tasks")} value={stats?.total ?? 0} />
+        <Stat label={t("history.stat.completed")} value={stats?.completed ?? 0} />
+        <Stat label={t("history.stat.failed")} value={stats?.failed ?? 0} />
+        <Stat label={t("history.stat.running")} value={stats?.running ?? 0} />
       </dl>
 
       <div className="history-query-controls">
         <div className="history-search">
           <label className="visually-hidden" htmlFor="history-search-input">
-            Search history
+            {t("history.search")}
           </label>
           <Search aria-hidden="true" size={17} />
           <input
-            aria-label="Search history"
+            aria-label={t("history.search")}
             disabled={disabled}
             id="history-search-input"
             maxLength={256}
@@ -83,11 +85,11 @@ export function HistoryToolbar({
             value={searchDraft}
           />
           <button
-            aria-label="Clear history search"
+            aria-label={t("history.clearSearch")}
             className="icon-button"
             disabled={disabled || searchDraft.length === 0}
             onClick={clearSearch}
-            title="Clear history search"
+            title={t("history.clearSearch")}
             type="button"
           >
             <X aria-hidden="true" size={16} />
@@ -95,9 +97,9 @@ export function HistoryToolbar({
         </div>
 
         <label>
-          <span className="visually-hidden">Filter by status</span>
+          <span className="visually-hidden">{t("history.filterStatus")}</span>
           <select
-            aria-label="Filter by status"
+            aria-label={t("history.filterStatus")}
             disabled={disabled}
             onChange={(event) => onQueryChange(commitHistoryQuery(query, {
               status: event.currentTarget.value.length === 0
@@ -106,84 +108,86 @@ export function HistoryToolbar({
             }))}
             value={query.status ?? ""}
           >
-            <option value="">All statuses</option>
-            <option value="pending">Pending</option>
-            <option value="running">Running</option>
-            <option value="completed">Completed</option>
-            <option value="failed">Failed</option>
-            <option value="cancelled">Cancelled</option>
-            <option value="interrupted">Interrupted</option>
+            <option value="">{t("history.allStatuses")}</option>
+            <option value="pending">{historyStatusLabel("pending", t)}</option>
+            <option value="running">{historyStatusLabel("running", t)}</option>
+            <option value="completed">{historyStatusLabel("completed", t)}</option>
+            <option value="failed">{historyStatusLabel("failed", t)}</option>
+            <option value="cancelled">{historyStatusLabel("cancelled", t)}</option>
+            <option value="interrupted">{historyStatusLabel("interrupted", t)}</option>
           </select>
         </label>
 
         <label>
-          <span className="visually-hidden">Filter by pipeline</span>
+          <span className="visually-hidden">{t("history.filterPipeline")}</span>
           <select
-            aria-label="Filter by pipeline"
+            aria-label={t("history.filterPipeline")}
             disabled={disabled}
             onChange={(event) => onQueryChange(commitHistoryQuery(query, {
               pipeline_id: event.currentTarget.value || undefined,
             }))}
             value={query.pipeline_id ?? ""}
           >
-            <option value="">All pipelines</option>
+            <option value="">{t("history.allPipelines")}</option>
             {pipelineIds.map((pipelineId) => (
               <option key={pipelineId} value={pipelineId}>
-                {historyPipelineLabel(pipelineId)}
+                {historyPipelineLabel(pipelineId, t)}
               </option>
             ))}
           </select>
         </label>
 
         <label>
-          <span className="visually-hidden">Sort history</span>
+          <span className="visually-hidden">{t("history.sort")}</span>
           <select
-            aria-label="Sort history"
+            aria-label={t("history.sort")}
             disabled={disabled}
             onChange={(event) => onQueryChange(commitHistoryQuery(query, {
               sort: event.currentTarget.value as HistoryListQueryV1["sort"],
             }))}
             value={query.sort}
           >
-            <option value="created_desc">Newest created</option>
-            <option value="created_asc">Oldest created</option>
-            <option value="updated_desc">Recently updated</option>
-            <option value="updated_asc">Least recently updated</option>
+            <option value="created_desc">{t("history.sort.createdDesc")}</option>
+            <option value="created_asc">{t("history.sort.createdAsc")}</option>
+            <option value="updated_desc">{t("history.sort.updatedDesc")}</option>
+            <option value="updated_asc">{t("history.sort.updatedAsc")}</option>
           </select>
         </label>
 
         <label>
-          <span className="visually-hidden">History page size</span>
+          <span className="visually-hidden">{t("history.pageSize")}</span>
           <select
-            aria-label="History page size"
+            aria-label={t("history.pageSize")}
             disabled={disabled}
             onChange={(event) => onQueryChange(commitHistoryQuery(query, {
               page_size: Number(event.currentTarget.value),
             }))}
             value={String(query.page_size)}
           >
-            <option value="20">20 per page</option>
-            <option value="50">50 per page</option>
-            <option value="100">100 per page</option>
+            {[20, 50, 100].map((count) => (
+              <option key={count} value={String(count)}>
+                {t("history.perPage", { count })}
+              </option>
+            ))}
           </select>
         </label>
 
         <button
-          aria-label="Reset history filters"
+          aria-label={t("history.resetFilters")}
           className="icon-button"
           disabled={disabled}
           onClick={reset}
-          title="Reset history filters"
+          title={t("history.resetFilters")}
           type="button"
         >
           <RotateCcw aria-hidden="true" size={17} />
         </button>
         <button
-          aria-label="Refresh history"
+          aria-label={t("history.refresh")}
           className="icon-button"
           disabled={disabled}
           onClick={onRefresh}
-          title="Refresh history"
+          title={t("history.refresh")}
           type="button"
         >
           <RefreshCw aria-hidden="true" size={17} />
@@ -195,7 +199,7 @@ export function HistoryToolbar({
           type="button"
         >
           <FolderInput aria-hidden="true" size={17} />
-          Import legacy history
+          {t("history.import")}
         </button>
       </div>
     </div>

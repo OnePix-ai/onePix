@@ -12,6 +12,7 @@ import type {
 } from "@onepix/contracts";
 import { useEffect, useRef, useState } from "react";
 
+import { useI18n } from "../../localization/LocaleProvider.js";
 import { nextFrameLimit } from "./history-controller.js";
 import {
   formatHistoryDuration,
@@ -50,6 +51,7 @@ export function HistoryDetail({
   onRetry,
   onSaveVideo,
 }: HistoryDetailProps): React.JSX.Element {
+  const { t } = useI18n();
   const [visibleFrames, setVisibleFrames] = useState(INITIAL_FRAME_LIMIT);
   const refreshedTask = useRef<string | undefined>(undefined);
   const taskId = detail?.summary.task_id;
@@ -67,19 +69,19 @@ export function HistoryDetail({
 
   if (detail === undefined) {
     return (
-      <section className="history-detail" aria-label="History detail">
+      <section className="history-detail" aria-label={t("history.detail")}>
         {compact ? <BackButton onBack={onBack} /> : null}
         {error !== undefined ? (
           <div className="history-detail-state" role="alert">
             <span>{error}</span>
             <button className="secondary-button" onClick={onRetry} type="button">
               <RefreshCw aria-hidden="true" size={17} />
-              Retry detail
+              {t("history.retryDetail")}
             </button>
           </div>
         ) : (
           <div className="history-detail-state" role="status">
-            {loading ? "Loading history detail" : "Select a history task"}
+            {t(loading ? "history.loadingDetail" : "history.selectTask")}
           </div>
         )}
       </section>
@@ -98,13 +100,13 @@ export function HistoryDetail({
       data-task-id={detail.summary.task_id}
     >
       {compact ? <BackButton onBack={onBack} /> : null}
-      {loading ? <div className="history-detail-refreshing" role="status">Refreshing detail</div> : null}
+      {loading ? <div className="history-detail-refreshing" role="status">{t("history.refreshingDetail")}</div> : null}
       {error === undefined ? null : (
         <div className="history-detail-inline-error" role="alert">
           <span>{error}</span>
           <button className="secondary-button" onClick={onRetry} type="button">
             <RefreshCw aria-hidden="true" size={17} />
-            Retry detail
+            {t("history.retryDetail")}
           </button>
         </div>
       )}
@@ -112,19 +114,19 @@ export function HistoryDetail({
       <header className="history-detail-header">
         <div>
           <span className={`history-status history-status--${detail.summary.status}`}>
-            {historyStatusLabel(detail.summary.status)}
+            {historyStatusLabel(detail.summary.status, t)}
           </span>
           <h3 id="history-detail-heading" tabIndex={-1}>{detail.summary.title}</h3>
-          <p>{historyPipelineLabel(detail.summary.pipeline_id)}</p>
+          <p>{historyPipelineLabel(detail.summary.pipeline_id, t)}</p>
           <code>{detail.summary.task_id}</code>
         </div>
         <div className="history-detail-actions">
           <button
-            aria-label="Refresh media"
+            aria-label={t("history.refreshMedia")}
             className="icon-button"
             disabled={busy || !hasMedia}
             onClick={onMediaFailure}
-            title="Refresh media"
+            title={t("history.refreshMedia")}
             type="button"
           >
             <RefreshCw aria-hidden="true" size={17} />
@@ -136,7 +138,7 @@ export function HistoryDetail({
             type="button"
           >
             <Download aria-hidden="true" size={17} />
-            Save final video
+            {t("history.saveFinalVideo")}
           </button>
           <button
             className="secondary-button"
@@ -145,7 +147,7 @@ export function HistoryDetail({
             type="button"
           >
             <Archive aria-hidden="true" size={17} />
-            Export archive
+            {t("history.exportArchive")}
           </button>
           <button
             className="danger-button"
@@ -154,48 +156,48 @@ export function HistoryDetail({
             type="button"
           >
             <Trash2 aria-hidden="true" size={17} />
-            Delete task
+            {t("history.delete")}
           </button>
         </div>
         <dl className="history-detail-timestamps">
           <div>
-            <dt>Created</dt>
-            <dd>{formatHistoryTimestamp(detail.summary.created_at)}</dd>
+            <dt>{t("history.created")}</dt>
+            <dd>{formatHistoryTimestamp(detail.summary.created_at, t("common.unavailable"))}</dd>
           </div>
           <div>
-            <dt>Updated</dt>
-            <dd>{formatHistoryTimestamp(detail.summary.updated_at)}</dd>
+            <dt>{t("history.updated")}</dt>
+            <dd>{formatHistoryTimestamp(detail.summary.updated_at, t("common.unavailable"))}</dd>
           </div>
           <div>
-            <dt>Duration</dt>
-            <dd>{formatHistoryDuration(detail.summary.duration_seconds)}</dd>
+            <dt>{t("history.duration")}</dt>
+            <dd>{formatHistoryDuration(detail.summary.duration_seconds, t("common.unavailable"))}</dd>
           </div>
         </dl>
       </header>
 
       {detail.warnings.length === 0 ? null : (
         <section className="history-detail-section history-warnings" aria-labelledby="history-warnings-heading">
-          <h4 id="history-warnings-heading">Warnings</h4>
+          <h4 id="history-warnings-heading">{t("history.warnings")}</h4>
           <ul>{detail.warnings.map((warning) => <li key={warning}>{warning}</li>)}</ul>
         </section>
       )}
 
       {detail.terminal_diagnostic === null ? null : (
         <section className="history-detail-section history-diagnostic" aria-labelledby="history-diagnostic-heading">
-          <h4 id="history-diagnostic-heading">Task diagnostic</h4>
+          <h4 id="history-diagnostic-heading">{t("history.diagnostic")}</h4>
           <code>{detail.terminal_diagnostic.code}</code>
           <p>{detail.terminal_diagnostic.message}</p>
         </section>
       )}
 
       <section className="history-detail-section" aria-labelledby="history-final-video-heading">
-        <h4 id="history-final-video-heading">Final video</h4>
+        <h4 id="history-final-video-heading">{t("history.finalVideo")}</h4>
         {detail.final_media === undefined ? (
-          <div className="history-media-unavailable">Final video unavailable</div>
+          <div className="history-media-unavailable">{t("history.finalVideoUnavailable")}</div>
         ) : (
           <div className="history-final-media">
             <video
-              aria-label="Final video"
+              aria-label={t("history.finalVideo")}
               controls
               onError={handleMediaFailure}
               preload="metadata"
@@ -206,12 +208,12 @@ export function HistoryDetail({
       </section>
 
       <section className="history-detail-section" aria-labelledby="history-facts-heading">
-        <h4 id="history-facts-heading">Task facts</h4>
+        <h4 id="history-facts-heading">{t("history.facts")}</h4>
         <dl className="history-facts">
           {detail.facts.map((fact) => (
             <div key={fact.key}>
               <dt>{fact.label}</dt>
-              <dd>{formatHistoryValue(fact.value)}</dd>
+              <dd>{formatHistoryValue(fact.value, t("common.unavailable"))}</dd>
             </div>
           ))}
         </dl>
@@ -219,11 +221,11 @@ export function HistoryDetail({
 
       <section className="history-detail-section" aria-labelledby="history-frames-heading">
         <div className="history-section-heading">
-          <h4 id="history-frames-heading">Frames</h4>
+          <h4 id="history-frames-heading">{t("history.frames")}</h4>
           <span>{String(detail.frames.length)}</span>
         </div>
         {detail.frames.length === 0 ? (
-          <div className="history-media-unavailable">No frames recorded</div>
+          <div className="history-media-unavailable">{t("history.noFrames")}</div>
         ) : (
           <div className="history-frames">
             {frames.map((frame) => (
@@ -243,7 +245,7 @@ export function HistoryDetail({
             )}
             type="button"
           >
-            Show more frames
+            {t("history.showMoreFrames")}
           </button>
         )}
       </section>
@@ -252,10 +254,11 @@ export function HistoryDetail({
 }
 
 function BackButton({ onBack }: { readonly onBack: () => void }): React.JSX.Element {
+  const { t } = useI18n();
   return (
     <button className="history-back-button" onClick={onBack} type="button">
       <ArrowLeft aria-hidden="true" size={18} />
-      Back to history
+      {t("history.back")}
     </button>
   );
 }
@@ -267,9 +270,10 @@ function HistoryFrame({
   readonly frame: HistoryFrameSummaryV1;
   readonly onMediaFailure: () => void;
 }): React.JSX.Element {
+  const { t } = useI18n();
   const number = frame.index + 1;
   return (
-    <article aria-label={`Frame ${String(number)}`} className="history-frame">
+    <article aria-label={t("history.frame", { number })} className="history-frame">
       <div className="history-frame-media">
         <FrameMedia
           media={frame.media}
@@ -280,8 +284,8 @@ function HistoryFrame({
       </div>
       <div className="history-frame-copy">
         <div>
-          <strong>{`Frame ${String(number)}`}</strong>
-          <span>{formatHistoryDuration(frame.duration_seconds)}</span>
+          <strong>{t("history.frame", { number })}</strong>
+          <span>{formatHistoryDuration(frame.duration_seconds, t("common.unavailable"))}</span>
         </div>
         <p>{frame.narration}</p>
       </div>
@@ -300,13 +304,14 @@ function FrameMedia({
   readonly number: number;
   readonly onMediaFailure: () => void;
 }): React.JSX.Element {
+  const { t } = useI18n();
   if (media === undefined || mediaKind === null) {
-    return <span>Preview unavailable</span>;
+    return <span>{t("history.previewUnavailable")}</span>;
   }
   if (mediaKind === "video") {
     return (
       <video
-        aria-label={`Frame ${String(number)} preview`}
+        aria-label={t("history.framePreview", { number })}
         controls
         onError={onMediaFailure}
         preload="metadata"
@@ -316,7 +321,7 @@ function FrameMedia({
   }
   return (
     <img
-      alt={`Frame ${String(number)} preview`}
+      alt={t("history.framePreview", { number })}
       loading="lazy"
       onError={onMediaFailure}
       src={media.url}

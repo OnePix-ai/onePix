@@ -13,6 +13,11 @@ import {
 } from "react";
 
 import type { OnePixApi } from "../../../../preload/api.js";
+import { useI18n } from "../../localization/LocaleProvider.js";
+import type {
+  MessageKey,
+  MessageValues,
+} from "../../localization/core.js";
 import { HistoryDetail } from "./HistoryDetail.js";
 import { HistoryList } from "./HistoryList.js";
 import { HistoryToolbar } from "./HistoryToolbar.js";
@@ -27,6 +32,11 @@ const SEARCH_DEBOUNCE_MS = 250;
 
 type HistoryMutation = "delete" | "export" | "import" | "save-video";
 
+interface HistoryNotice {
+  readonly key: MessageKey;
+  readonly values?: MessageValues;
+}
+
 export interface HistoryWorkbenchProps {
   readonly api: OnePixApi["history"];
   readonly utilityReady: boolean;
@@ -36,18 +46,19 @@ export function HistoryWorkbench({
   api,
   utilityReady,
 }: HistoryWorkbenchProps): React.JSX.Element {
+  const { t } = useI18n();
   const compact = useCompactHistory();
   const [query, setQuery] = useState(DEFAULT_HISTORY_QUERY);
   const [searchDraft, setSearchDraft] = useState("");
   const [page, setPage] = useState<HistoryPageV1 | undefined>(undefined);
   const [listLoading, setListLoading] = useState(false);
-  const [listError, setListError] = useState<string | undefined>(undefined);
+  const [listError, setListError] = useState<MessageKey | undefined>(undefined);
   const [selectedTaskId, setSelectedTaskId] = useState<TaskId | undefined>(undefined);
   const [detail, setDetail] = useState<HistoryDetailV1 | undefined>(undefined);
   const [detailLoading, setDetailLoading] = useState(false);
-  const [detailError, setDetailError] = useState<string | undefined>(undefined);
+  const [detailError, setDetailError] = useState<MessageKey | undefined>(undefined);
   const [mutation, setMutation] = useState<HistoryMutation | undefined>(undefined);
-  const [notice, setNotice] = useState<string | undefined>(undefined);
+  const [notice, setNotice] = useState<HistoryNotice | undefined>(undefined);
   const mounted = useRef(false);
   const listRequests = useRef(new RequestGeneration());
   const detailRequests = useRef(new RequestGeneration());
@@ -78,7 +89,7 @@ export function HistoryWorkbench({
       }
     } catch {
       if (mounted.current && listRequests.current.isCurrent(generation)) {
-        setListError("History is temporarily unavailable.");
+        setListError("history.error.list");
       }
     } finally {
       if (mounted.current && listRequests.current.isCurrent(generation)) {
@@ -101,7 +112,7 @@ export function HistoryWorkbench({
       }
     } catch {
       if (mounted.current && detailRequests.current.isCurrent(generation)) {
-        setDetailError("History detail is temporarily unavailable.");
+        setDetailError("history.error.detail");
       }
     } finally {
       if (mounted.current && detailRequests.current.isCurrent(generation)) {
@@ -193,7 +204,7 @@ export function HistoryWorkbench({
         const result = await operation();
         if (mounted.current) complete(result);
       } catch {
-        if (mounted.current) setNotice(mutationFailure(kind));
+        if (mounted.current) setNotice({ key: mutationFailure(kind) });
       } finally {
         mutationRef.current = undefined;
         if (mounted.current) setMutation(undefined);
@@ -207,11 +218,15 @@ export function HistoryWorkbench({
     (result) => {
       if (result.status === "cancelled") return;
       const { counts } = result;
-      setNotice(
-        `${String(counts.imported)} imported, ` +
-        `${String(counts.already_imported)} already present, ` +
-        `${String(counts.conflict)} conflicts, ${String(counts.invalid)} invalid.`,
-      );
+      setNotice({
+        key: "history.notice.imported",
+        values: {
+          already: counts.already_imported,
+          conflicts: counts.conflict,
+          imported: counts.imported,
+          invalid: counts.invalid,
+        },
+      });
       void loadList(query);
     },
   );
@@ -219,14 +234,24 @@ export function HistoryWorkbench({
   const saveVideo = (): void => {
     if (selectedTaskId === undefined) return;
     runMutation("save-video", () => api.saveVideo(selectedTaskId), (result) => {
-      if (result.status === "saved") setNotice(`Saved ${result.display_name}`);
+      if (result.status === "saved") {
+        setNotice({
+          key: "history.notice.saved",
+          values: { name: result.display_name },
+        });
+      }
     });
   };
 
   const exportTask = (): void => {
     if (selectedTaskId === undefined) return;
     runMutation("export", () => api.exportTask(selectedTaskId), (result) => {
-      if (result.status === "exported") setNotice(`Exported ${result.display_name}`);
+      if (result.status === "exported") {
+        setNotice({
+          key: "history.notice.exported",
+          values: { name: result.display_name },
+        });
+      }
     });
   };
 
@@ -238,7 +263,10 @@ export function HistoryWorkbench({
       detailRequests.current.invalidate();
       setSelectedTaskId(undefined);
       setDetail(undefined);
-      setNotice(`Deleted ${deletedTitle}`);
+      setNotice({
+        key: "history.notice.deleted",
+        values: { title: deletedTitle },
+      });
       if (query.page > 1 && page?.items.length === 1) {
         setQuery(commitHistoryQuery(query, { page: query.page - 1 }));
       } else {
@@ -260,8 +288,8 @@ export function HistoryWorkbench({
       <div className="band-content history-content">
         <header className="section-heading history-heading">
           <div>
-            <p className="section-kicker">Library</p>
-            <h2 id="history-heading">History</h2>
+            <p className="section-kicker">{t("history.kicker")}</p>
+            <h2 id="history-heading">{t("history.heading")}</h2>
           </div>
           <HistoryIcon aria-hidden="true" className="section-icon" size={20} />
         </header>
@@ -279,14 +307,16 @@ export function HistoryWorkbench({
           />
         ) : null}
         {notice === undefined ? null : (
-          <div className="history-notice" role="status">{notice}</div>
+          <div className="history-notice" role="status">
+            {t(notice.key, notice.values)}
+          </div>
         )}
 
         <div className="history-workbench" data-compact={compact ? "true" : "false"}>
           {showList ? (
             <div className="history-list-pane">
               <HistoryList
-                error={listError}
+                error={listError === undefined ? undefined : t(listError)}
                 loading={listLoading}
                 onImport={importHistory}
                 onQueryChange={setQuery}
@@ -302,7 +332,7 @@ export function HistoryWorkbench({
             <HistoryDetail
               compact={compact}
               detail={detail}
-              error={detailError}
+              error={detailError === undefined ? undefined : t(detailError)}
               loading={detailLoading}
               mutation={mutation}
               onBack={backToList}
@@ -343,11 +373,11 @@ function useCompactHistory(): boolean {
   return compact;
 }
 
-function mutationFailure(kind: HistoryMutation): string {
+function mutationFailure(kind: HistoryMutation): MessageKey {
   switch (kind) {
-    case "delete": return "History task could not be deleted.";
-    case "export": return "History archive could not be exported.";
-    case "import": return "History import could not be completed.";
-    case "save-video": return "History video could not be saved.";
+    case "delete": return "history.operation.deleteFailed";
+    case "export": return "history.operation.exportFailed";
+    case "import": return "history.operation.importFailed";
+    case "save-video": return "history.operation.saveFailed";
   }
 }

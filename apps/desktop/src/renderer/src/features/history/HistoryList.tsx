@@ -10,6 +10,7 @@ import type {
 } from "@onepix/contracts";
 import type { TaskId } from "@onepix/domain";
 
+import { useI18n } from "../../localization/LocaleProvider.js";
 import {
   DEFAULT_HISTORY_QUERY,
   commitHistoryQuery,
@@ -44,11 +45,12 @@ export function HistoryList({
   query,
   selectedTaskId,
 }: HistoryListProps): React.JSX.Element {
+  const { t } = useI18n();
   if (page === undefined) {
     if (error !== undefined) {
       return <HistoryError error={error} onRetry={onRetry} />;
     }
-    return <div className="history-list-state" role="status">Loading history</div>;
+    return <div className="history-list-state" role="status">{t("history.loading")}</div>;
   }
 
   const empty = page.items.length === 0;
@@ -60,26 +62,26 @@ export function HistoryList({
   return (
     <div className="history-list-region" aria-busy={loading}>
       {error === undefined ? null : <HistoryError error={error} onRetry={onRetry} />}
-      {loading ? <div className="history-refreshing" role="status">Refreshing history</div> : null}
+      {loading ? <div className="history-refreshing" role="status">{t("history.refreshing")}</div> : null}
 
       {firstUse ? (
         <div className="history-list-state">
-          <h3>No history yet</h3>
+          <h3>{t("history.empty")}</h3>
           <button className="secondary-button" onClick={onImport} type="button">
             <FolderInput aria-hidden="true" size={17} />
-            Import legacy history
+            {t("history.import")}
           </button>
         </div>
       ) : empty ? (
         <div className="history-list-state">
-          <h3>No matching history</h3>
+          <h3>{t("history.noMatches")}</h3>
           <button
             className="secondary-button"
             onClick={() => onQueryChange(DEFAULT_HISTORY_QUERY)}
             type="button"
           >
             <RotateCcw aria-hidden="true" size={17} />
-            Reset history filters
+            {t("history.resetFilters")}
           </button>
         </div>
       ) : (
@@ -96,28 +98,31 @@ export function HistoryList({
         </ol>
       )}
 
-      <nav className="history-pagination" aria-label="History pages">
+      <nav className="history-pagination" aria-label={t("history.pages")}>
         <button
-          aria-label="Previous page"
+          aria-label={t("history.previousPage")}
           className="icon-button history-page-previous"
           disabled={previousDisabled}
           onClick={() => onQueryChange(commitHistoryQuery(query, {
             page: Math.max(1, query.page - 1),
           }))}
-          title="Previous page"
+          title={t("history.previousPage")}
           type="button"
         >
           <ChevronRight aria-hidden="true" size={18} />
         </button>
-        <span>{`Page ${String(query.page)} of ${String(Math.max(1, page.total_pages))}`}</span>
+        <span>{t("history.page", {
+          page: query.page,
+          pages: Math.max(1, page.total_pages),
+        })}</span>
         <button
-          aria-label="Next page"
+          aria-label={t("history.nextPage")}
           className="icon-button"
           disabled={nextDisabled}
           onClick={() => onQueryChange(commitHistoryQuery(query, {
             page: query.page + 1,
           }))}
-          title="Next page"
+          title={t("history.nextPage")}
           type="button"
         >
           <ChevronRight aria-hidden="true" size={18} />
@@ -136,33 +141,34 @@ function HistoryRow({
   readonly onSelect: (taskId: TaskId) => void;
   readonly selected: boolean;
 }): React.JSX.Element {
+  const { t } = useI18n();
   const timestamp = item.completed_at ?? item.updated_at;
   return (
     <button
       aria-current={selected ? "true" : undefined}
-      aria-label={`Open ${item.title}`}
+      aria-label={t("history.open", { title: item.title })}
       className="history-row"
       data-history-task-id={item.task_id}
       onClick={() => onSelect(item.task_id)}
       type="button"
     >
       <span className={`history-status history-status--${item.status}`}>
-        {historyStatusLabel(item.status)}
+        {historyStatusLabel(item.status, t)}
       </span>
       <span className="history-row-main">
         <strong>{item.title}</strong>
         <span className="history-row-meta">
-          <span>{historyPipelineLabel(item.pipeline_id)}</span>
-          <time dateTime={timestamp}>{formatHistoryTimestamp(timestamp)}</time>
+          <span>{historyPipelineLabel(item.pipeline_id, t)}</span>
+          <time dateTime={timestamp}>{formatHistoryTimestamp(timestamp, t("common.unavailable"))}</time>
           {item.duration_seconds === null
             ? null
-            : <span>{formatHistoryDuration(item.duration_seconds)}</span>}
-          <span>{`${String(item.frame_count)} frames`}</span>
+            : <span>{formatHistoryDuration(item.duration_seconds, t("common.unavailable"))}</span>}
+          <span>{t("history.frameCount", { count: item.frame_count })}</span>
         </span>
         <span className="history-row-flags">
-          {item.persistence_warning ? <span>Storage warning</span> : null}
-          {item.resumable ? <span>Resumable</span> : null}
-          {item.has_final_video ? <span>Final video</span> : null}
+          {item.persistence_warning ? <span>{t("history.storageWarning")}</span> : null}
+          {item.resumable ? <span>{t("history.resumable")}</span> : null}
+          {item.has_final_video ? <span>{t("history.finalVideo")}</span> : null}
         </span>
       </span>
       <ChevronRight aria-hidden="true" size={18} />
@@ -177,12 +183,13 @@ function HistoryError({
   readonly error: string;
   readonly onRetry: () => void;
 }): React.JSX.Element {
+  const { t } = useI18n();
   return (
     <div className="history-list-error" role="alert">
       <span>{error}</span>
       <button className="secondary-button" onClick={onRetry} type="button">
         <RotateCcw aria-hidden="true" size={17} />
-        Retry history
+        {t("history.retryList")}
       </button>
     </div>
   );

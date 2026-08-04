@@ -297,15 +297,15 @@ export function TemplatePreview({
       <div className="band-content template-content">
         <div className="section-heading">
           <div>
-            <p className="section-kicker">Templates</p>
-            <h2 id="templates-heading">Template preview</h2>
+            <p className="section-kicker">{t("templates.kicker")}</p>
+            <h2 id="templates-heading">{t("templates.heading")}</h2>
           </div>
           {previewState === "error" ? (
             <button
-              aria-label="Retry preview"
+              aria-label={t("templates.retryPreview")}
               className="icon-button"
               onClick={retryPreview}
-              title="Retry preview"
+              title={t("templates.retryPreview")}
               type="button"
             >
               <RefreshCw aria-hidden="true" size={17} />
@@ -314,23 +314,23 @@ export function TemplatePreview({
         </div>
 
         {catalogState === "loading" ? (
-          <p className="quiet-text template-status">Loading templates</p>
+          <p className="quiet-text template-status">{t("templates.loading")}</p>
         ) : null}
         {catalogState === "error" ? (
           <div className="template-status">
-            <p className="error-text" role="alert">Templates unavailable</p>
+            <p className="error-text" role="alert">{t("templates.unavailable")}</p>
             <button
               className="secondary-button"
               onClick={() => setCatalogGeneration((generation) => generation + 1)}
               type="button"
             >
               <RefreshCw aria-hidden="true" size={16} />
-              <span>Retry</span>
+              <span>{t("common.retry")}</span>
             </button>
           </div>
         ) : null}
         {catalogState === "ready" && visibleTemplates.length === 0 ? (
-          <p className="quiet-text template-status">No templates available</p>
+          <p className="quiet-text template-status">{t("templates.empty")}</p>
         ) : null}
 
         {catalogState === "ready" && selected !== undefined ? (
@@ -390,19 +390,19 @@ export function TemplatePreview({
               {previewState === "loading" ? (
                 <div className="preview-state" role="status">
                   <LoaderCircle aria-hidden="true" className="spin" size={20} />
-                  <span>Rendering preview</span>
+                  <span>{t("templates.rendering")}</span>
                 </div>
               ) : null}
               {previewState === "idle" ? (
                 <div className="preview-state">
                   <ImageOff aria-hidden="true" size={20} />
-                  <span>Preview unavailable</span>
+                  <span>{t("templates.previewUnavailable")}</span>
                 </div>
               ) : null}
               {previewState === "error" ? (
                 <div className="preview-state" role="alert">
                   <ImageOff aria-hidden="true" size={20} />
-                  <span>Preview could not be rendered</span>
+                  <span>{t("templates.previewFailed")}</span>
                 </div>
               ) : null}
             </div>

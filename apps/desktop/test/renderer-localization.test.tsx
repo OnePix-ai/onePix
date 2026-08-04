@@ -1,6 +1,6 @@
 // @vitest-environment happy-dom
 
-import { cleanup, render, waitFor, within } from "@testing-library/react";
+import { cleanup, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeAll, describe, expect, it } from "vitest";
 
@@ -137,6 +137,30 @@ afterEach(() => {
 });
 
 describe("Renderer task localization", () => {
+  it("renders the shell, system, templates, and history in Simplified Chinese", async () => {
+    Object.defineProperty(window, "onePix", {
+      configurable: true,
+      value: localizedApi(),
+    });
+    render(<App />);
+
+    expect(await screen.findByRole("main", { name: "onePix 工作台" })).toBeDefined();
+    expect(screen.getByRole("navigation", { name: "工作台导航" })).toBeDefined();
+    expect(screen.getByRole("link", { name: "模板" })).toBeDefined();
+    expect(await screen.findByRole("heading", { name: "执行服务" })).toBeDefined();
+    expect(await screen.findByText("执行服务已就绪")).toBeDefined();
+
+    expect(screen.getByRole("heading", { name: "模板预览" })).toBeDefined();
+    expect(await screen.findByLabelText("预览模板")).toBeDefined();
+    expect(screen.getByRole("button", { name: "用于快速创作" })).toBeDefined();
+
+    expect(screen.getByRole("heading", { name: "历史" })).toBeDefined();
+    expect(await screen.findByLabelText("搜索历史")).toBeDefined();
+    expect(await screen.findByText("还没有历史任务")).toBeDefined();
+    expect(screen.getAllByRole("button", { name: "导入旧版历史" }).length)
+      .toBeGreaterThan(0);
+  });
+
   it("renders all six task creation sources in Simplified Chinese", async () => {
     Object.defineProperty(window, "onePix", {
       configurable: true,

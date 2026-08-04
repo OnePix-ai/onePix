@@ -3,6 +3,8 @@ import type {
   HistoryTaskSummaryV1,
 } from "@onepix/contracts";
 
+import type { MessageKey, Translate } from "../../localization/core.js";
+
 const MAX_VALUE_CODE_POINTS = 256;
 const PIPELINE_LABELS: Readonly<Record<string, string>> = Object.freeze({
   "action-transfer": "Action Transfer",
@@ -11,6 +13,14 @@ const PIPELINE_LABELS: Readonly<Record<string, string>> = Object.freeze({
   "image-to-video": "Image to Video",
   "legacy-history": "Legacy Video",
   standard: "Standard Video",
+});
+const PIPELINE_KEYS: Readonly<Record<string, MessageKey>> = Object.freeze({
+  "action-transfer": "history.pipeline.actionTransfer",
+  "asset-based": "history.pipeline.assetBased",
+  "digital-human": "history.pipeline.digitalHuman",
+  "image-to-video": "history.pipeline.imageToVideo",
+  "legacy-history": "history.pipeline.legacy",
+  standard: "history.pipeline.standard",
 });
 const STATUS_LABELS: Readonly<
   Record<HistoryTaskSummaryV1["status"], string>
@@ -22,17 +32,33 @@ const STATUS_LABELS: Readonly<
   pending: "Pending",
   running: "Running",
 });
+const STATUS_KEYS: Readonly<
+  Record<HistoryTaskSummaryV1["status"], MessageKey>
+> = Object.freeze({
+  cancelled: "history.status.cancelled",
+  completed: "history.status.completed",
+  failed: "history.status.failed",
+  interrupted: "history.status.interrupted",
+  pending: "history.status.pending",
+  running: "history.status.running",
+});
 
-export function formatHistoryTimestamp(value: string | null): string {
-  if (value === null) return "Unavailable";
+export function formatHistoryTimestamp(
+  value: string | null,
+  unavailable = "Unavailable",
+): string {
+  if (value === null) return unavailable;
   const timestamp = Date.parse(value);
-  if (!Number.isFinite(timestamp)) return "Unavailable";
+  if (!Number.isFinite(timestamp)) return unavailable;
   return `${new Date(timestamp).toISOString().slice(0, 19).replace("T", " ")} UTC`;
 }
 
-export function formatHistoryDuration(seconds: number | null): string {
+export function formatHistoryDuration(
+  seconds: number | null,
+  unavailable = "Unavailable",
+): string {
   if (seconds === null || !Number.isFinite(seconds) || seconds < 0) {
-    return "Unavailable";
+    return unavailable;
   }
   const totalSeconds = Math.round(seconds);
   if (totalSeconds < 60) return `${String(totalSeconds)}s`;
@@ -50,25 +76,36 @@ export function formatHistoryDuration(seconds: number | null): string {
     : `${String(hours)}h ${String(minutes)}m`;
 }
 
-export function formatHistoryValue(value: HistoryFactV1["value"]): string {
+export function formatHistoryValue(
+  value: HistoryFactV1["value"],
+  unavailable = "Unavailable",
+): string {
   const serialized = JSON.stringify(sortJsonValue(value));
-  if (serialized === undefined) return "Unavailable";
+  if (serialized === undefined) return unavailable;
   const codePoints = [...serialized];
   if (codePoints.length <= MAX_VALUE_CODE_POINTS) return serialized;
   return `${codePoints.slice(0, MAX_VALUE_CODE_POINTS - 3).join("")}...`;
 }
 
-export function historyPipelineLabel(pipelineId: string): string {
-  return PIPELINE_LABELS[pipelineId] ??
-    (/^[a-z][a-z0-9.-]{0,63}$/u.test(pipelineId)
-      ? pipelineId
-      : "Unknown pipeline");
+export function historyPipelineLabel(
+  pipelineId: string,
+  translate?: Translate,
+): string {
+  const label = PIPELINE_LABELS[pipelineId];
+  if (label !== undefined) {
+    const key = PIPELINE_KEYS[pipelineId]!;
+    return translate === undefined ? label : translate(key);
+  }
+  return /^[a-z][a-z0-9.-]{0,63}$/u.test(pipelineId)
+    ? pipelineId
+    : translate?.("history.pipeline.unknown") ?? "Unknown pipeline";
 }
 
 export function historyStatusLabel(
   status: HistoryTaskSummaryV1["status"],
+  translate?: Translate,
 ): string {
-  return STATUS_LABELS[status];
+  return translate?.(STATUS_KEYS[status]) ?? STATUS_LABELS[status];
 }
 
 function sortJsonValue(value: HistoryFactV1["value"]): unknown {
