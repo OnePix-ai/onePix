@@ -1241,6 +1241,29 @@ function createHarness(options: {
         return [TEMPLATE_SUMMARY];
       },
     },
+    updates: {
+      check: async () => ({
+        current_version: "0.1.0",
+        schema_version: 1,
+        state: "idle",
+      }),
+      download: async () => ({
+        current_version: "0.1.0",
+        schema_version: 1,
+        state: "idle",
+      }),
+      get: () => ({
+        current_version: "0.1.0",
+        schema_version: 1,
+        state: "idle",
+      }),
+      restartAndInstall: async () => ({
+        current_version: "0.1.0",
+        schema_version: 1,
+        state: "idle",
+      }),
+      subscribe: () => () => undefined,
+    },
     utility,
     utilityHealth: { isReady: () => options.ready ?? false },
     timer: {
@@ -3373,7 +3396,11 @@ describe("registerIpcHandlers", () => {
     const registration = registerIpcHandlers(harness.dependencies);
     const owned = new Map(harness.ipcMain.handlers);
 
-    expect([...owned.keys()].sort()).toEqual(Object.keys(ipcContract).sort());
+    expect([...owned.keys()].sort()).toEqual(
+      Object.keys(ipcContract)
+        .filter((channel) => channel !== ipcChannels.updatesStatus)
+        .sort(),
+    );
     registration.dispose();
     registration.dispose();
     expect(harness.ipcMain.handlers).toEqual(new Map());

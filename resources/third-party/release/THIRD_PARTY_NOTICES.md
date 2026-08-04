@@ -599,6 +599,13 @@ Generated deterministically from the frozen pnpm lockfile and reviewed onePix re
 - Source: https://ffmpeg.org/releases/ffmpeg-8.0.1.tar.xz
 - SHA-256: 8e07f6bc1512395b4447b6407442a1dea6b2c9ea29f72ff97cb4d2c7970a5db6
 
+## argparse 2.0.1
+
+- License: Python-2.0
+- Identity: pkg:npm/argparse@2.0.1
+- Source: https://registry.npmjs.org/argparse/-/argparse-2.0.1.tgz
+- SHA-512: f3ef56a9e6db173a57f4e47e59ae8edbd6ac22881e44ccdc1ad00835da4c1c7c80835d1fd3969215505b704a867ff3d7c35123019faadbf6c4060dc3beeacadd
+
 ## backslash 0.2.2
 
 - License: MIT
@@ -612,6 +619,27 @@ Generated deterministically from the frozen pnpm lockfile and reviewed onePix re
 - Identity: pkg:npm/buffer-crc32@1.0.0
 - Source: https://registry.npmjs.org/buffer-crc32/-/buffer-crc32-1.0.0.tgz
 - SHA-512: 0dbd526e0052fdf83fdfdd806e5acc264f7b2a0826bd886be290796483135ad6a2bc23cc58b9266fb9b6d5c26fa6f80af89de7b14d829a68b1341671e2f163ff
+
+## builder-util-runtime 9.7.0
+
+- License: MIT
+- Identity: pkg:npm/builder-util-runtime@9.7.0
+- Source: https://registry.npmjs.org/builder-util-runtime/-/builder-util-runtime-9.7.0.tgz
+- SHA-512: 83f911e76d208801589125d3cdc985de4a90abbc22f05e8de92cde0e066ba9304df951dd9a058ec93743d720fb0004c321dff25cbbee3f7e02c56e3afc1c0277
+
+## debug 4.4.3
+
+- License: MIT
+- Identity: pkg:npm/debug@4.4.3
+- Source: https://registry.npmjs.org/debug/-/debug-4.4.3.tgz
+- SHA-512: 446c305a7c10be455f6af295b76d8518bc3ec5849dcc04709b4aeee83853540dee994e6165cdbc57790ee2cb6062bcab4e52e9baf808f468a28e5b408cd6dca8
+
+## electron-updater 6.8.9
+
+- License: MIT
+- Identity: pkg:npm/electron-updater@6.8.9
+- Source: https://registry.npmjs.org/electron-updater/-/electron-updater-6.8.9.tgz
+- SHA-512: 66157133d88638d52964623517174c4602635055e2ec060655ae4fc0a94ed6d575ff8cc3c5099f2a95ce1d5ced2ab77a2fdacb7058c446f8b531fdafc724e48a
 
 ## electron 43.1.0
 
@@ -627,6 +655,27 @@ Generated deterministically from the frozen pnpm lockfile and reviewed onePix re
 - Source: https://registry.npmjs.org/entities/-/entities-6.0.1.tgz
 - SHA-512: 68df7b357585e805814da85f54e22b07f352864ce2e47ec5f6bd6cf660f77038f82a8e5fdaa86156860c89b5c5ec694bbde6ff0f68a859acbc97123ded57a7de
 
+## fs-extra 10.1.0
+
+- License: MIT
+- Identity: pkg:npm/fs-extra@10.1.0
+- Source: https://registry.npmjs.org/fs-extra/-/fs-extra-10.1.0.tgz
+- SHA-512: a115c0a6ae78113463e1e3221731a71d61b2fb3a39adab9d8eec4dd1bf07eecfd1536a16d16becc7d3b400244dfe446af44f15bbf45eb24181e68de38be1731d
+
+## graceful-fs 4.2.11
+
+- License: ISC
+- Identity: pkg:npm/graceful-fs@4.2.11
+- Source: https://registry.npmjs.org/graceful-fs/-/graceful-fs-4.2.11.tgz
+- SHA-512: 45b279fe398570d342703579a3d7939c12c9fc7b33595d0fef76dcf857f89d2feb263f98692e881b288e2f45680585fe9755ab97793ade1fcaac7fa7849d17bd
+
+## js-yaml 4.3.0
+
+- License: MIT
+- Identity: pkg:npm/js-yaml@4.3.0
+- Source: https://registry.npmjs.org/js-yaml/-/js-yaml-4.3.0.tgz
+- SHA-512: d6d77bf3c6809e7679aaced5d90211975a308ed6296cab7be3d637c5abaa420c0820617fc575b3d70313101c793b72cade55cb56ea973dd3f18f6068147696f5
+
 ## json-dup-key-validator 1.0.3
 
 - License: MIT
@@ -634,12 +683,47 @@ Generated deterministically from the frozen pnpm lockfile and reviewed onePix re
 - Source: https://registry.npmjs.org/json-dup-key-validator/-/json-dup-key-validator-1.0.3.tgz
 - SHA-512: 26f25c574d494a23bb2d1cfb0d8d45a739f8c17dab27775f3538807e796f2cd7618679b43e076f862d921a910dad99fb792836e8fb374cf84e72e0ff6b84935d
 
+## jsonfile 6.2.1
+
+- License: MIT
+- Identity: pkg:npm/jsonfile@6.2.1
+- Source: https://registry.npmjs.org/jsonfile/-/jsonfile-6.2.1.tgz
+- SHA-512: cf039374bdeb150fe545d0679ed295397ea4e5c289c047351dd8a54fbd41584bbb278d605c8076311a7ebf176e3d2c1924f581c44cefe321f5c182c91941d7e1
+
+## lazy-val 1.0.5
+
+- License: MIT
+- Identity: pkg:npm/lazy-val@1.0.5
+- Source: https://registry.npmjs.org/lazy-val/-/lazy-val-1.0.5.tgz
+- SHA-512: d3f06718209fc943240697838168a16a720017d2666611c1814844ab3bdff9a7613462e83fa4da888e6817ca326f7238e4ff8f727aea8a149fd353349741b9f9
+
+## lodash.escaperegexp 4.1.2
+
+- License: MIT
+- Identity: pkg:npm/lodash.escaperegexp@4.1.2
+- Source: https://registry.npmjs.org/lodash.escaperegexp/-/lodash.escaperegexp-4.1.2.tgz
+- SHA-512: 4ccf5806fc82f38671137ae07de7f151689028b8a5b2d0fa93b3d31adeb07dbb5717c8b12092ce2f7558c95ff3f9988f2ec57102c280155c1695679bd98f18cb
+
+## lodash.isequal 4.5.0
+
+- License: MIT
+- Identity: pkg:npm/lodash.isequal@4.5.0
+- Source: https://registry.npmjs.org/lodash.isequal/-/lodash.isequal-4.5.0.tgz
+- SHA-512: a43a3796ef0985f8ea96ce8690c8296a1b05f640b26b2860ca48f22cc3454ca5aba5574042d6320789ae00c5a8cc10788a0fddb56026b0cc4b108f30bb3f8361
+
 ## lucide-react 1.24.0
 
 - License: ISC
 - Identity: pkg:npm/lucide-react@1.24.0
 - Source: https://registry.npmjs.org/lucide-react/-/lucide-react-1.24.0.tgz
 - SHA-512: 613ea6043f2518a920e27337f5e9e59bde3fb1f248896d182944fad1f072e182bcb5a8b7d72960d55846356c64a52287a3d51a81f9d9ab021f7f71d30d0c1778
+
+## ms 2.1.3
+
+- License: MIT
+- Identity: pkg:npm/ms@2.1.3
+- Source: https://registry.npmjs.org/ms/-/ms-2.1.3.tgz
+- SHA-512: e85973b9b4cb646dc9d9afcd542025784863ceae68c601f268253dc985ef70bb2fa1568726afece715c8ebf5d73fab73ed1f7100eb479d23bfb57b45dd645394
 
 ## nanoid 3.3.15
 
@@ -697,12 +781,26 @@ Generated deterministically from the frozen pnpm lockfile and reviewed onePix re
 - Source: https://registry.npmjs.org/react/-/react-19.2.7.tgz
 - SHA-512: 1cd7bd5ac9536d79852bca3c726c2001e245481bedd5b3dd1c254ab5a695f96940377ea6a53e21711a706dfddf639e9aaf6a085f3b01a4e0222111c0758d0e95
 
+## sax 1.6.0
+
+- License: BlueOak-1.0.0
+- Identity: pkg:npm/sax@1.6.0
+- Source: https://registry.npmjs.org/sax/-/sax-1.6.0.tgz
+- SHA-512: e91dc9e4ce0071bb4b51d66646fd92ca079568cec886b2d7bbd0669ce1a698009a93c7e252d3ac60d5944b8b8aeeea5b9872016cb05e15e23fff8efb04a2c1cc
+
 ## scheduler 0.27.0
 
 - License: MIT
 - Identity: pkg:npm/scheduler@0.27.0
 - Source: https://registry.npmjs.org/scheduler/-/scheduler-0.27.0.tgz
 - SHA-512: 78dbfe5ab55b2aed5fdef6d8253ff1b62179b320391cf20cb5ff48818fe72a0d2c5aacc0504bea63fc66ece71973fa9a7cbc7f88ef4580e99e480a78bf9b62fd
+
+## semver 7.7.4
+
+- License: ISC
+- Identity: pkg:npm/semver@7.7.4
+- Source: https://registry.npmjs.org/semver/-/semver-7.7.4.tgz
+- SHA-512: bc5282d8812d427561a53efc875629f30cf0adff0233e33328c1c62597c1b738593727111675ec1e4e84e53c4892432c80d4bb99d5f700607bc7640cd9d8b894
 
 ## source-map-js 1.2.1
 
@@ -711,12 +809,26 @@ Generated deterministically from the frozen pnpm lockfile and reviewed onePix re
 - Source: https://registry.npmjs.org/source-map-js/-/source-map-js-1.2.1.tgz
 - SHA-512: 51758c2a12cec1529bef6f0852d40f5f17d853ebac7726ed52b2bff2e184f0240cbeb84ea70bf30c1c23d108522fb31073bbc8b084811bc550f3e203431a5f40
 
+## tiny-typed-emitter 2.1.0
+
+- License: MIT
+- Identity: pkg:npm/tiny-typed-emitter@2.1.0
+- Source: https://registry.npmjs.org/tiny-typed-emitter/-/tiny-typed-emitter-2.1.0.tgz
+- SHA-512: a95b6f3317976d57a3d1c4162aa5524801e629910702fc5d17c1c4501156b6cf21fb1128e66fe51223da92ec99dc19c2063383f22db893334e88e2cb82c4b184
+
 ## undici 7.28.0
 
 - License: MIT
 - Identity: pkg:npm/undici@7.28.0
 - Source: https://registry.npmjs.org/undici/-/undici-7.28.0.tgz
 - SHA-512: 711658ad30f05b39e59d188f8e08001b16576a7b72e8cf115757dff169b82d65c1a7bfc81bcbf90e73a6ef80ed501a7d38e3692bbe5894f9c88d0a97d1d043b4
+
+## universalify 2.0.1
+
+- License: MIT
+- Identity: pkg:npm/universalify@2.0.1
+- Source: https://registry.npmjs.org/universalify/-/universalify-2.0.1.tgz
+- SHA-512: 829b4735082120d9dcfef4c6224d12385185357c3b255ae5454b42a2725196f6b0e83b97d303b925e928f6c5ab301861f8fb18019ee85c088e9dffd42a88328b
 
 ## ws 8.21.0
 

@@ -12,6 +12,9 @@ function desktopPath(relativePath: string): string {
 }
 
 const repositoryRoot = resolve(desktopPath("../../"));
+const updateSignaturePolicy = process.env.RELEASE_PROTECTED === "1"
+  ? "protected"
+  : "unsigned";
 
 function filesystemModuleId(moduleId: string): string | undefined {
   if (moduleId.startsWith("\0") || moduleId.startsWith("node:")) return undefined;
@@ -120,6 +123,9 @@ function rendererOutputLayout(): Plugin {
 
 export default defineConfig({
   main: {
+    define: {
+      __ONEPIX_UPDATE_SIGNATURE_POLICY__: JSON.stringify(updateSignaturePolicy),
+    },
     build: {
       externalizeDeps: {
         exclude: [
@@ -132,6 +138,7 @@ export default defineConfig({
           "@onepix/persistence",
           "@onepix/pipelines",
           "@onepix/resources",
+          "electron-updater",
           "json-dup-key-validator",
           "pngjs",
           "undici",

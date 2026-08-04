@@ -119,12 +119,24 @@ import { resolveHistoryVideoSaveSelection } from
   "./history-video-save-selection.js";
 import { UtilitySupervisor } from "./utility-supervisor.js";
 import { createNavigationRestoreController } from "./navigation-restore.js";
+import {
+  selectDesktopUpdateAdapter,
+  type UpdateSignaturePolicy,
+} from "./disabled-update-adapter.js";
+import {
+  ElectronUpdateAdapter,
+  updateChannelForVersion,
+} from "./electron-update-adapter.js";
+import { UpdateCoordinator } from "./update-coordinator.js";
+import { WorkflowActivityGate } from "./workflow-activity-gate.js";
 import { createLogger } from "../shared/logging.js";
 import {
   createCredentialBridgeCommand,
   type CredentialBridgeMessagePort,
 } from "../shared/provider-credential-bridge.js";
 import { readUtilityFixtureCapabilitySetting } from "../utility-execution-mode.js";
+
+declare const __ONEPIX_UPDATE_SIGNATURE_POLICY__: UpdateSignaturePolicy;
 
 const deterministicElectronColorProfileReady =
   applyDeterministicElectronColorProfile(app, process.argv);
@@ -192,6 +204,8 @@ interface DesktopOwnership {
   renderSubscription: (() => void) | undefined;
   sessionPolicy: (() => void) | undefined;
   supervisor: UtilitySupervisor | undefined;
+  updateActivity: WorkflowActivityGate | undefined;
+  updateCoordinator: UpdateCoordinator | undefined;
   window: MainWindowController | undefined;
 }
 
@@ -210,6 +224,8 @@ const ownership: DesktopOwnership = {
   renderSubscription: undefined,
   sessionPolicy: undefined,
   supervisor: undefined,
+  updateActivity: undefined,
+  updateCoordinator: undefined,
   window: undefined,
 };
 let quitFinalized = false;
@@ -582,6 +598,32 @@ async function bootstrap(): Promise<void> {
     settings: providerSettings,
     utility: providerUtility,
   });
+  const updateActivity = new WorkflowActivityGate({
+    isReady: () => supervisor.isReady(),
+    onGenerationDisposed: (listener) => supervisor.onGenerationDisposed(listener),
+    onGenerationReady: (listener) => supervisor.onGenerationReady(listener),
+    subscribe: (listener) => supervisor.subscribe(listener),
+  });
+  ownership.updateActivity = updateActivity;
+  const currentVersion = app.getVersion();
+  const updateChannel = updateChannelForVersion(currentVersion);
+  const updateAdapter = selectDesktopUpdateAdapter({
+    createEnabled: () => new ElectronUpdateAdapter({ channel: updateChannel }),
+    fixtureMode: e2eMode &&
+        process.env.ONEPIX_M8_UPDATE_FIXTURE_MODE === "disabled"
+      ? "disabled"
+      : "none",
+    isPackaged: app.isPackaged,
+    signaturePolicy: __ONEPIX_UPDATE_SIGNATURE_POLICY__,
+  });
+  const updateCoordinator = new UpdateCoordinator({
+    activity: updateActivity,
+    adapter: updateAdapter,
+    channel: updateChannel,
+    currentVersion,
+    logger: { error: (event, details) => logger.error(event, details) },
+  });
+  ownership.updateCoordinator = updateCoordinator;
 
   const renderGrantRegistry = new RenderGrantRegistry();
   const templateLoader = new ImmutableTemplateBundleLoader(resourcesRoot);
@@ -857,6 +899,7 @@ async function bootstrap(): Promise<void> {
         providerConfiguration.isReady(providerSettings.current().snapshot_id) &&
         providerUtility.isReady(providerSettings.current().snapshot_id),
     },
+    updates: updateCoordinator,
   };
   ownership.ipc = registerIpcHandlers(ipcDependencies);
   if (e2eMode) {
@@ -871,6 +914,9 @@ async function bootstrap(): Promise<void> {
     appUrl: trustedAppUrl,
     createBrowserWindow: createElectronBrowserWindow,
     preloadPath: join(appRoot, "out", "preload", "index.mjs"),
+  });
+  void updateCoordinator.check().catch(() => {
+    logger.error("updates.initial_check_failed");
   });
 }
 
@@ -900,6 +946,22 @@ async function shutdownDesktop(): Promise<void> {
     ipc?.dispose();
   } catch {
     logger.error("desktop.ipc_cleanup_failed");
+  }
+
+  const updateCoordinator = ownership.updateCoordinator;
+  ownership.updateCoordinator = undefined;
+  try {
+    await updateCoordinator?.dispose();
+  } catch {
+    logger.error("updates.coordinator_cleanup_failed");
+  }
+
+  const updateActivity = ownership.updateActivity;
+  ownership.updateActivity = undefined;
+  try {
+    updateActivity?.dispose();
+  } catch {
+    logger.error("updates.activity_cleanup_failed");
   }
 
   const providerUtility = ownership.providerUtility;

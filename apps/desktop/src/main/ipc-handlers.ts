@@ -46,6 +46,7 @@ import {
   type TemplateSummary,
   type UtilityCommand,
   type UtilityEvent,
+  type UpdateStatusV1,
   type WorkflowAvailabilitySummary,
 } from "@onepix/contracts";
 import {
@@ -281,6 +282,13 @@ export interface IpcHandlerDependencies {
     subscribe(listener: (event: unknown) => void): Dispose;
   };
   utilityHealth: { isReady(): boolean };
+  updates: {
+    check(): Promise<UpdateStatusV1>;
+    download(): Promise<UpdateStatusV1>;
+    get(): UpdateStatusV1;
+    restartAndInstall(): Promise<UpdateStatusV1>;
+    subscribe(listener: (status: UpdateStatusV1) => void): Dispose;
+  };
 }
 
 interface Registration {
@@ -346,7 +354,9 @@ class IpcFailure extends Error {
 
 const registrations = new WeakMap<IpcMainAdapter, HandlerRegistration>();
 const pendingCleanup = new WeakMap<IpcMainAdapter, Set<Dispose>>();
-const channels = Object.keys(ipcContract) as IpcChannel[];
+const invokeChannels = (Object.keys(ipcContract) as IpcChannel[]).filter(
+  (channel) => channel !== ipcChannels.updatesStatus,
+);
 const MAX_PENDING_BATCH_EVENTS = 64;
 const MAX_PENDING_TASK_EVENTS = 64;
 const PREPARED_TASK_TTL_MS = 5 * 60_000;
@@ -470,6 +480,7 @@ class HandlerRegistration implements Registration {
       throw new Error("IPC cleanup pending");
     }
   };
+  #updateUnsubscribe: Dispose | undefined;
   #utilityUnsubscribe: Dispose | undefined;
   #utilityReadySeen: boolean;
 
@@ -480,7 +491,7 @@ class HandlerRegistration implements Registration {
     } catch {
       this.#utilityReadySeen = false;
     }
-    for (const channel of channels) {
+    for (const channel of invokeChannels) {
       this.#routes.set(channel, (event, request) => this.#handle(channel, event, request));
     }
   }
@@ -511,7 +522,7 @@ class HandlerRegistration implements Registration {
 
   activate(): void {
     this.#active = true;
-    for (const channel of channels) {
+    for (const channel of invokeChannels) {
       this.#ownedRoutes.add(channel);
     }
   }
@@ -519,6 +530,12 @@ class HandlerRegistration implements Registration {
   attachUtilityIngress(): void {
     this.#utilityUnsubscribe = this.#dependencies.utility.subscribe((value) => {
       this.#onUtilityEvent(value);
+    });
+  }
+
+  attachUpdateIngress(): void {
+    this.#updateUnsubscribe = this.#dependencies.updates.subscribe((status) => {
+      this.#onUpdateStatus(status);
     });
   }
 
@@ -722,6 +739,11 @@ class HandlerRegistration implements Registration {
     this.#utilityUnsubscribe = undefined;
     if (unsubscribe !== undefined) {
       this.#runOrDefer(unsubscribe);
+    }
+    const updateUnsubscribe = this.#updateUnsubscribe;
+    this.#updateUnsubscribe = undefined;
+    if (updateUnsubscribe !== undefined) {
+      this.#runOrDefer(updateUnsubscribe);
     }
   }
 
@@ -1058,6 +1080,30 @@ class HandlerRegistration implements Registration {
             send,
           ),
         };
+      case ipcChannels.updatesGet: {
+        const entry = this.#getOrCreateEntry(sender, frame, send);
+        const status = this.#dependencies.updates.get();
+        this.#requireLiveEntry(entry);
+        return status;
+      }
+      case ipcChannels.updatesCheck: {
+        const entry = this.#getOrCreateEntry(sender, frame, send);
+        const status = await this.#dependencies.updates.check();
+        this.#requireLiveEntry(entry);
+        return status;
+      }
+      case ipcChannels.updatesDownload: {
+        const entry = this.#getOrCreateEntry(sender, frame, send);
+        const status = await this.#dependencies.updates.download();
+        this.#requireLiveEntry(entry);
+        return status;
+      }
+      case ipcChannels.updatesRestartAndInstall: {
+        const entry = this.#getOrCreateEntry(sender, frame, send);
+        const status = await this.#dependencies.updates.restartAndInstall();
+        this.#requireLiveEntry(entry);
+        return status;
+      }
     }
   }
 
@@ -1916,6 +1962,27 @@ class HandlerRegistration implements Registration {
 
   #scheduleResourceCleanup(taskId: string): void {
     void this.#dependencies.resourceImport.remove(taskId).catch(() => undefined);
+  }
+
+  #onUpdateStatus(value: unknown): void {
+    if (!this.#active) return;
+    let parsed: ReturnType<
+      (typeof ipcContract)[typeof ipcChannels.updatesStatus]["event"]["safeParse"]
+    >;
+    try {
+      parsed = ipcContract[ipcChannels.updatesStatus].event.safeParse(value);
+    } catch {
+      return;
+    }
+    if (!parsed.success) return;
+    for (const entry of [...this.#entries.values()]) {
+      try {
+        this.#requireLiveEntry(entry);
+        entry.send(ipcChannels.updatesStatus, parsed.data);
+      } catch {
+        this.#invalidateEntry(entry);
+      }
+    }
   }
 
   #onUtilityEvent(value: unknown): void {
@@ -2789,7 +2856,8 @@ export function registerIpcHandlers(dependencies: IpcHandlerDependencies): Regis
 
   try {
     registration.attachUtilityIngress();
-    for (const channel of channels) {
+    registration.attachUpdateIngress();
+    for (const channel of invokeChannels) {
       const expected = previous?.routes.get(channel);
       const replacement = registration.routes.get(channel);
       if (
