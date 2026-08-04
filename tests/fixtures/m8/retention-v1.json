@@ -1,0 +1,33 @@
+{
+  "credential_reference_id": "credential_ref_m8_retention_01",
+  "history": {
+    "status": "completed",
+    "task_id": "task_m8_retention_01",
+    "title": "M8 lifecycle retention"
+  },
+  "provider": {
+    "adapter_id": "openai-compatible",
+    "display_name": "M8 Retention Provider",
+    "profile_id": "provider_profile_m8_retention_01",
+    "provider_id": "openai-compatible"
+  },
+  "resource": {
+    "digest": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+    "display_name": "m8-retention.png",
+    "id": "resource_m8_retention_01"
+  },
+  "schema_version": 1,
+  "settings": {
+    "provider_url": "https://retention.onepix.invalid",
+    "ui_language": "zh-CN"
+  },
+  "task": {
+    "pipeline_id": "legacy-image",
+    "task_id": "task_m8_retention_01"
+  },
+  "template": {
+    "digest": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+    "id": "onepix.1080x1920.image-editorial",
+    "version": "1.0.0"
+  }
+}

@@ -47,6 +47,7 @@
     "m7c:scan": "node scripts/run-m7c-production-scan.mjs",
     "m7:gate": "node scripts/run-m7-gate.mjs",
     "m7:scan": "node scripts/run-m7-production-scan.mjs",
+    "m8:lifecycle:current": "node scripts/m8/lifecycle.mjs",
     "media:fixtures:check": "node scripts/generate-media-fixtures.mjs --check",
     "media:fixtures:update": "node scripts/generate-media-fixtures.mjs --update",
     "package:current": "pnpm --filter @onepix/desktop package --dir && node scripts/verify-package.mjs release && node scripts/verify-package.mjs --smoke release",
