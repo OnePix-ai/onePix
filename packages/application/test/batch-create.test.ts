@@ -7,6 +7,7 @@ import {
   type BatchChildExecutionPort,
   type BatchChildOutcome,
   type BatchChildRequest,
+  type BatchExecutionObserver,
   type BatchSummaryStore,
   type BatchTaskIdSource,
 } from "@onepix/application/batch";
@@ -551,6 +552,96 @@ describe("serial Batch creation", () => {
     expect(summaries.saved[0]?.result).toMatchObject({
       items: [{ status: "succeeded" }],
       counts: { cancelled: 0, failed: 0, not_started: 0, succeeded: 1, total: 1 },
+    });
+  });
+
+  it("reports normalized Batch progress in exact semantic order", async () => {
+    const progress: unknown[] = [];
+    const observer: BatchExecutionObserver = {
+      itemSettled: (item) => progress.push(["settled", item.index, item.status]),
+      itemStarted: (item) => progress.push(["started", item.index, item.task_id]),
+      summaryReady: (summary) => progress.push(["summary", summary.items.length]),
+    };
+    await createBatchUseCase({
+      child: fakeBatchChild(async (_taskId, request) => ({
+        output: standardOutput(request.text),
+        status: "succeeded",
+      })),
+      ids: new FixedIds(),
+      observer,
+      summaries: new RecordingSummaries(),
+    }).execute(batchInput(["first", "second"]), new AbortController().signal);
+
+    expect(progress).toEqual([
+      ["started", 0, "task_2"],
+      ["settled", 0, "succeeded"],
+      ["started", 1, "task_3"],
+      ["settled", 1, "succeeded"],
+      ["summary", 2],
+    ]);
+  });
+
+  it("contains observer failures without changing execution or persistence", async () => {
+    const summaries = new RecordingSummaries();
+    const started: string[] = [];
+    const throwing = (): never => {
+      throw new Error("observer transport unavailable");
+    };
+    const result = await createBatchUseCase({
+      child: fakeBatchChild(async (_taskId, request) => {
+        started.push(request.text);
+        return request.text === "first"
+          ? { error: workflowError, status: "failed" }
+          : { output: standardOutput(request.text), status: "succeeded" };
+      }),
+      ids: new FixedIds(),
+      observer: {
+        itemSettled: throwing,
+        itemStarted: throwing,
+        summaryReady: throwing,
+      },
+      summaries,
+    }).execute(batchInput(["first", "second"]), new AbortController().signal);
+
+    expect(started).toEqual(["first", "second"]);
+    expect(result.items.map((item) => item.status)).toEqual(["failed", "succeeded"]);
+    expect(summaries.saved).toEqual([{ batchId: "task_1", result }]);
+  });
+
+  it("reports the complete cancelled summary before a failing save", async () => {
+    const controller = new AbortController();
+    const childStarted = Promise.withResolvers<void>();
+    const childCompleted = Promise.withResolvers<BatchChildOutcome>();
+    const summaries = new RecordingSummaries();
+    summaries.failure = new Error("disk full");
+    let observed: unknown;
+    const execution = createBatchUseCase({
+      child: fakeBatchChild(async () => {
+        childStarted.resolve();
+        return childCompleted.promise;
+      }),
+      ids: new FixedIds(),
+      observer: {
+        itemSettled: () => undefined,
+        itemStarted: () => undefined,
+        summaryReady: (summary) => { observed = summary; },
+      },
+      summaries,
+    }).execute(batchInput(["first", "second", "third"]), controller.signal);
+
+    await childStarted.promise;
+    controller.abort();
+    childCompleted.resolve({
+      error: { code: "TASK_CANCELLED", message: "Cancelled", retryable: false },
+      status: "cancelled",
+    });
+    await expect(execution).rejects.toMatchObject({ code: "STORAGE_FAILED" });
+    expect(observed).toMatchObject({
+      items: [
+        { index: 0, status: "cancelled" },
+        { index: 1, status: "not_started" },
+        { index: 2, status: "not_started" },
+      ],
     });
   });
 });

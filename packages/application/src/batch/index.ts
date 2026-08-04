@@ -15,6 +15,7 @@ export {
   type BatchChildRequest,
   type BatchCreateInputV1,
   type BatchCreateOutputV1,
+  type BatchExecutionObserver,
   type BatchItemV1,
   type BatchSummaryStore,
   type BatchTaskIdSource,

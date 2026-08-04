@@ -10,6 +10,7 @@ import {
   type BatchChildOutcome,
   type BatchCreateInputV1,
   type BatchCreateOutputV1,
+  type BatchExecutionObserver,
   type BatchItemV1,
   type BatchSummaryStore,
   type BatchTaskIdSource,
@@ -23,6 +24,7 @@ const storageError = freezeError("STORAGE_FAILED", "Batch summary storage failed
 export interface CreateBatchUseCaseDependencies {
   readonly child: BatchChildExecutionPort;
   readonly ids: BatchTaskIdSource;
+  readonly observer?: BatchExecutionObserver;
   readonly summaries: BatchSummaryStore;
 }
 
@@ -37,11 +39,13 @@ export function createBatchUseCase(dependencies: CreateBatchUseCaseDependencies)
 class SerialBatchUseCase implements BatchUseCase {
   readonly #child: BatchChildExecutionPort;
   readonly #ids: BatchTaskIdSource;
+  readonly #observer: BatchExecutionObserver | undefined;
   readonly #summaries: BatchSummaryStore;
 
   constructor(dependencies: CreateBatchUseCaseDependencies) {
     this.#child = dependencies.child;
     this.#ids = dependencies.ids;
+    this.#observer = dependencies.observer;
     this.#summaries = dependencies.summaries;
   }
 
@@ -79,6 +83,8 @@ class SerialBatchUseCase implements BatchUseCase {
         }
         activeTaskId = taskId;
         activeCancellationRequested = false;
+        notify(this.#observer, (observer) =>
+          observer.itemStarted({ index, task_id: taskId }));
         let outcome: BatchChildOutcome;
         try {
           outcome = await this.#child.run(
@@ -91,7 +97,15 @@ class SerialBatchUseCase implements BatchUseCase {
         }
         const cancellationRequested = activeCancellationRequested;
         activeTaskId = undefined;
-        items.push(normalizeBatchOutcome(index, topic, taskId, outcome, cancellationRequested));
+        const item = normalizeBatchOutcome(
+          index,
+          topic,
+          taskId,
+          outcome,
+          cancellationRequested,
+        );
+        items.push(item);
+        notify(this.#observer, (observer) => observer.itemSettled(item));
         await Promise.resolve();
         if (cancellationRequested || outcome.status === "cancelled" || signal.aborted) {
           appendNotStarted(items, input, index + 1);
@@ -108,6 +122,7 @@ class SerialBatchUseCase implements BatchUseCase {
       items,
       schema_version: 1,
     });
+    notify(this.#observer, (observer) => observer.summaryReady(result));
     try {
       await this.#summaries.save(batchId, result);
     } catch {
@@ -116,6 +131,18 @@ class SerialBatchUseCase implements BatchUseCase {
     return result;
   }
 
+}
+
+function notify(
+  observer: BatchExecutionObserver | undefined,
+  operation: (observer: BatchExecutionObserver) => void,
+): void {
+  if (observer === undefined) return;
+  try {
+    operation(observer);
+  } catch {
+    // Progress transport is observational and cannot alter Batch semantics.
+  }
 }
 
 function parseInput(value: unknown): BatchCreateInputV1 {

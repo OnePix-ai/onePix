@@ -133,6 +133,15 @@ export interface BatchSummaryStore {
   save(batchId: TaskId, result: BatchCreateOutputV1): Promise<void>;
 }
 
+export interface BatchExecutionObserver {
+  itemStarted(value: {
+    readonly index: number;
+    readonly task_id: TaskId;
+  }): void;
+  itemSettled(value: BatchItemV1): void;
+  summaryReady(value: BatchCreateOutputV1): void;
+}
+
 export function createBatchChildRequest(
   configuration: BatchCreateInputV1["configuration"],
   topic: string,
