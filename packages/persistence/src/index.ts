@@ -4,6 +4,7 @@ export {
   writeAtomicJson,
 } from "./atomic-json.js";
 export { FsCheckpointStore } from "./checkpoint-store.js";
+export { FsBatchSummaryStore } from "./batch-summary-store.js";
 export {
   FsProviderSnapshotStore,
   type ProviderSnapshotVerifier,

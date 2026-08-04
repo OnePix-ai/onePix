@@ -1,0 +1,183 @@
+import {
+  mkdtemp,
+  readFile,
+  readdir,
+  realpath,
+  rm,
+  stat,
+  symlink,
+  writeFile,
+} from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+
+import {
+  batchCreateOutputSchema,
+  type BatchCreateOutputV1,
+} from "@onepix/application/batch";
+import { FsBatchSummaryStore } from "@onepix/persistence";
+import { afterEach, beforeEach, describe, expect, it } from "vitest";
+
+function summary(
+  batchId = "task_batch",
+  statuses: readonly ("failed" | "succeeded")[] = ["succeeded"],
+): BatchCreateOutputV1 {
+  const items = statuses.map((status, index) => status === "succeeded"
+    ? {
+        index,
+        output: { task_id: `task_child_${index}` },
+        status,
+        task_id: `task_child_${index}`,
+        topic: `topic ${index}`,
+      } as const
+    : {
+        error: {
+          code: "WORKFLOW_FAILED" as const,
+          message: "Batch item failed",
+          retryable: false,
+        },
+        index,
+        status,
+        task_id: `task_child_${index}`,
+        topic: `topic ${index}`,
+      } as const);
+  return batchCreateOutputSchema.parse({
+    batch_id: batchId,
+    counts: {
+      cancelled: 0,
+      failed: statuses.filter((status) => status === "failed").length,
+      not_started: 0,
+      succeeded: statuses.filter((status) => status === "succeeded").length,
+      total: statuses.length,
+    },
+    items,
+    schema_version: 1,
+  });
+}
+
+async function captureFailure(operation: Promise<unknown>): Promise<unknown> {
+  try {
+    await operation;
+  } catch (error) {
+    return error;
+  }
+  throw new Error("Expected operation to fail");
+}
+
+function expectStorageFailure(error: unknown, ...forbidden: string[]): void {
+  expect(error).toMatchObject({
+    code: "STORAGE_FAILED",
+    message: "Storage operation failed",
+    retryable: false,
+  });
+  for (const value of forbidden) expect(String(error)).not.toContain(value);
+}
+
+describe("FsBatchSummaryStore", () => {
+  let batchesRoot = "";
+
+  beforeEach(async () => {
+    batchesRoot = await realpath(await mkdtemp(join(tmpdir(), "onepix-batches-")));
+  });
+
+  afterEach(async () => {
+    await rm(batchesRoot, { force: true, recursive: true });
+  });
+
+  it("atomically saves and replaces one strict mode-0600 Batch summary", async () => {
+    const store = new FsBatchSummaryStore(batchesRoot);
+    const path = join(batchesRoot, "task_batch", "batch.json");
+    await store.save("task_batch", summary());
+    expect(batchCreateOutputSchema.parse(JSON.parse(await readFile(path, "utf8"))))
+      .toEqual(summary());
+    expect((await stat(path)).mode & 0o777).toBe(0o600);
+
+    const replacement = summary("task_batch", ["failed"]);
+    await store.save("task_batch", replacement);
+    expect(JSON.parse(await readFile(path, "utf8"))).toEqual(replacement);
+    expect(await readdir(join(batchesRoot, "task_batch"))).toEqual(["batch.json"]);
+  });
+
+  it("rejects invalid and mismatched Batch IDs without leaking them", async () => {
+    const store = new FsBatchSummaryStore(batchesRoot);
+    expectStorageFailure(
+      await captureFailure(store.save("../outside", summary())),
+      "../outside",
+      batchesRoot,
+    );
+    expectStorageFailure(
+      await captureFailure(store.save("task_other", summary())),
+      "task_other",
+      batchesRoot,
+    );
+  });
+
+  it("rejects a schema-valid summary that exceeds the atomic JSON budget", async () => {
+    const store = new FsBatchSummaryStore(batchesRoot);
+    const items = Array.from({ length: 20 }, (_, index) => ({
+      index,
+      output: { task_id: `task_child_${index}` },
+      status: "succeeded" as const,
+      task_id: `task_child_${index}`,
+      topic: "x".repeat(100_000),
+    }));
+    const oversized = batchCreateOutputSchema.parse({
+      batch_id: "task_batch",
+      counts: {
+        cancelled: 0,
+        failed: 0,
+        not_started: 0,
+        succeeded: items.length,
+        total: items.length,
+      },
+      items,
+      schema_version: 1,
+    });
+    expectStorageFailure(
+      await captureFailure(store.save("task_batch", oversized)),
+      batchesRoot,
+    );
+  });
+
+  it("fails closed for symlinked Batch directories and target files", async () => {
+    const store = new FsBatchSummaryStore(batchesRoot);
+    const outside = await realpath(await mkdtemp(join(tmpdir(), "onepix-batch-outside-")));
+    try {
+      await symlink(outside, join(batchesRoot, "task_batch"), "dir");
+      expectStorageFailure(
+        await captureFailure(store.save("task_batch", summary())),
+        outside,
+        batchesRoot,
+      );
+      await rm(join(batchesRoot, "task_batch"));
+      await store.save("task_batch", summary());
+      const outsideFile = join(outside, "outside.json");
+      await writeFile(outsideFile, "outside-secret");
+      const target = join(batchesRoot, "task_batch", "batch.json");
+      await rm(target);
+      await symlink(outsideFile, target, "file");
+      expectStorageFailure(
+        await captureFailure(store.save("task_batch", summary())),
+        outside,
+        "outside-secret",
+      );
+      expect(await readFile(outsideFile, "utf8")).toBe("outside-secret");
+    } finally {
+      await rm(outside, { force: true, recursive: true });
+    }
+  });
+
+  it("rejects a symlinked root", async () => {
+    const outside = await realpath(await mkdtemp(join(tmpdir(), "onepix-batch-root-outside-")));
+    const link = join(tmpdir(), `onepix-batch-root-link-${process.pid}-${Date.now()}`);
+    try {
+      await symlink(outside, link, "dir");
+      expectStorageFailure(await captureFailure(Promise.resolve().then(() =>
+        new FsBatchSummaryStore(link)
+      )), outside);
+    } finally {
+      await rm(link, { force: true });
+      await rm(outside, { force: true, recursive: true });
+    }
+  });
+});
