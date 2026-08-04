@@ -100,10 +100,10 @@ describe("renderer layout runtime", () => {
     expect(source).toContain("listScrolls");
     expect(source).toContain("rowContentContained");
     expect(actionTransferForm).not.toMatch(/TaskActivity|<dialog|<ul/);
-    expect(taskWorkspace).toContain('aria-label="Transfer"');
-    expect(taskWorkspace).toContain('title="Transfer"');
-    expect(taskWorkspace).toContain('aria-label="Batch"');
-    expect(taskWorkspace).toContain('title="Batch"');
+    expect(taskWorkspace).toContain('aria-label={t("tasks.source.transfer")}');
+    expect(taskWorkspace).toContain('title={t("tasks.source.transfer")}');
+    expect(taskWorkspace).toContain('aria-label={t("tasks.source.batch")}');
+    expect(taskWorkspace).toContain('title={t("tasks.source.batch")}');
     expect(batchActivity).not.toMatch(/TaskActivity|<dialog|<form/);
     expect(appCss).toMatch(/\.action-transfer-grid\s*\{[^}]*grid-template-columns:\s*repeat\(2, minmax\(0, 1fr\)\)/s);
     expect(appCss).toMatch(/\.batch-progress-list\s*\{[^}]*max-height:\s*20rem[^}]*overflow:\s*auto/s);
