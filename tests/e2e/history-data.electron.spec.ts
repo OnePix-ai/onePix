@@ -42,6 +42,8 @@ interface HistoryDiagnostics {
   readonly historyExportSelections: number;
   readonly historyFixtureCapabilities: boolean;
   readonly historyImportSelections: number;
+  readonly historyVideoSaveFixtureCapabilities: boolean;
+  readonly historyVideoSaveSelections: number;
   readonly utilityReady: boolean;
   readonly windowId: number | undefined;
 }
@@ -187,13 +189,16 @@ test("runs the offline history data plane through the trusted Preload API", asyn
   const profilePath = testInfo.outputPath("profile");
   const sourceRoot = testInfo.outputPath("legacy-source");
   const exportRoot = testInfo.outputPath("exports");
+  const saveRoot = testInfo.outputPath("saved-videos");
   await rm(profilePath, { force: true, recursive: true });
   await rm(sourceRoot, { force: true, recursive: true });
   await mkdir(profilePath, { recursive: true });
   await mkdir(exportRoot, { recursive: true });
+  await mkdir(saveRoot, { recursive: true });
   await prepareLegacySource(sourceRoot);
   await prepareActiveTask(profilePath);
-  const finalPrefix = [...(await readFile(join(sourceRoot, "final.mp4"))).subarray(0, 4)];
+  const finalBytes = await readFile(join(sourceRoot, "final.mp4"));
+  const finalPrefix = [...finalBytes.subarray(0, 4)];
   const sourceBefore = await digestTree(sourceRoot);
   let electronApp: ElectronApplication | undefined;
 
@@ -214,6 +219,8 @@ test("runs the offline history data plane through the trusted Preload API", asyn
         ONEPIX_M7A_HISTORY_EXPORT_ROOT: exportRoot,
         ONEPIX_M7A_HISTORY_FIXTURES: "1",
         ONEPIX_M7A_HISTORY_IMPORT_ROOT: sourceRoot,
+        ONEPIX_M7B_HISTORY_FIXTURES: "1",
+        ONEPIX_M7B_HISTORY_VIDEO_SAVE_ROOT: saveRoot,
       },
       timeout: 20_000,
     });
@@ -224,6 +231,7 @@ test("runs the offline history data plane through the trusted Preload API", asyn
     }).toBe(true);
     const initial = await diagnostics(electronApp);
     expect(initial.historyFixtureCapabilities).toBe(true);
+    expect(initial.historyVideoSaveFixtureCapabilities).toBe(true);
 
     const imported = await page.evaluate(() => window.onePix.history.importLegacy());
     expect(imported).toMatchObject({
@@ -277,6 +285,29 @@ test("runs the offline history data plane through the trusted Preload API", asyn
     expect(await protocolRange(electronApp, frameMedia!.url)).toMatchObject({
       status: 206,
     });
+
+    const savedVideo = await page.evaluate(
+      (taskId) => window.onePix.history.saveVideo(taskId),
+      LEGACY_TASK_ID,
+    );
+    expect(savedVideo).toEqual({
+      display_name: `${LEGACY_TASK_ID}.mp4`,
+      schema_version: 1,
+      status: "saved",
+    });
+    const savedVideoPath = join(saveRoot, `${LEGACY_TASK_ID}.mp4`);
+    expect(await readFile(savedVideoPath)).toEqual(finalBytes);
+    await writeFile(savedVideoPath, "stale video bytes");
+    await expect(page.evaluate(
+      (taskId) => window.onePix.history.saveVideo(taskId),
+      LEGACY_TASK_ID,
+    )).resolves.toEqual(savedVideo);
+    expect(await readFile(savedVideoPath)).toEqual(finalBytes);
+    const cancelledVideoSave = await page.evaluate(
+      (taskId) => window.onePix.history.saveVideo(taskId),
+      LEGACY_TASK_ID,
+    );
+    expect(cancelledVideoSave).toEqual({ schema_version: 1, status: "cancelled" });
 
     expect(await page.evaluate(
       (taskId) => window.onePix.history.exportTask(taskId),
@@ -401,10 +432,18 @@ test("runs the offline history data plane through the trusted Preload API", asyn
     });
     await expect(listHistory(page)).resolves.toMatchObject({ total: 2 });
 
-    const rendererValues = JSON.stringify({ detail, imported, pageOne, pageTwo });
+    const rendererValues = JSON.stringify({
+      cancelledVideoSave,
+      detail,
+      imported,
+      pageOne,
+      pageTwo,
+      savedVideo,
+    });
     expect(rendererValues).not.toContain(profilePath);
     expect(rendererValues).not.toContain(sourceRoot);
     expect(rendererValues).not.toContain(exportRoot);
+    expect(rendererValues).not.toContain(saveRoot);
     expect(rendererValues).not.toMatch(/\/(?:Users|private|tmp)\//u);
     expect(await electronApp.evaluate(
       ({ BrowserWindow }) =>
@@ -416,6 +455,8 @@ test("runs the offline history data plane through the trusted Preload API", asyn
       historyExportSelections: 3,
       historyFixtureCapabilities: true,
       historyImportSelections: 2,
+      historyVideoSaveFixtureCapabilities: true,
+      historyVideoSaveSelections: 3,
       windowId: initial.windowId,
     });
     expect(await digestTree(sourceRoot)).toBe(sourceBefore);

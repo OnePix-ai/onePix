@@ -13,6 +13,8 @@ import {
   historyImportResultSchema,
   historyMediaRefSchema,
   historyUtilityDetailSchema,
+  historyVideoSaveGrantSchema,
+  historyVideoSaveResultSchema,
   ipcChannels,
   ipcContract,
   legacyImportGrantSchema,
@@ -32,6 +34,8 @@ import {
   type HistoryPageV1,
   type HistoryTaskSummaryV1,
   type HistoryUtilityDetailV1,
+  type HistoryVideoSaveGrantV1,
+  type HistoryVideoSaveResultV1,
   type LegacyImportGrantV1,
   type ProviderConnectionTestResult,
   type ProviderUtilityClient,
@@ -152,6 +156,10 @@ export interface IpcHandlerDependencies {
       grant: LegacyImportGrantV1,
       signal?: AbortSignal,
     ): Promise<HistoryImportResultV1>;
+    saveVideo(
+      grant: HistoryVideoSaveGrantV1,
+      signal?: AbortSignal,
+    ): Promise<HistoryVideoSaveResultV1>;
   };
   historyImport: {
     select(signal: AbortSignal): Promise<string | undefined>;
@@ -171,8 +179,18 @@ export interface IpcHandlerDependencies {
       signal: AbortSignal,
     ): Promise<boolean>;
   };
+  historyVideoSave: {
+    select(
+      taskId: TaskId,
+      signal: AbortSignal,
+    ): Promise<{
+      readonly destinationPath: string;
+      readonly replace: boolean;
+    } | undefined>;
+  };
   nextHistoryExportGrantId(): string;
   nextHistoryImportGrantId(): string;
+  nextHistoryVideoSaveGrantId(): string;
   nextRequestId(): string;
   nextTaskId(): string;
   playbackAccess: {
@@ -681,6 +699,13 @@ class HandlerRegistration implements Registration {
           frame,
           send,
         );
+      case ipcChannels.historySaveVideo:
+        return this.#saveVideo(
+          (request as IpcRequest<typeof ipcChannels.historySaveVideo>).task_id,
+          sender,
+          frame,
+          send,
+        );
       case ipcChannels.historyDeleteTask:
         return this.#deleteTask(
           (request as IpcRequest<typeof ipcChannels.historyDeleteTask>).task_id,
@@ -1176,6 +1201,48 @@ class HandlerRegistration implements Registration {
         );
         this.#requireLiveEntry(entry);
         return historyExportResultSchema.parse(result);
+      },
+    );
+  }
+
+  async #saveVideo(
+    taskId: TaskId,
+    sender: IpcSender,
+    frame: TrustedSenderSnapshot,
+    send: (channel: string, value: unknown) => void,
+  ): Promise<HistoryVideoSaveResultV1> {
+    return this.#runHistoryRequest(
+      taskId,
+      sender,
+      frame,
+      send,
+      async (entry, signal) => {
+        const selection = await this.#dependencies.historyVideoSave.select(
+          taskId,
+          signal,
+        );
+        this.#requireLiveEntry(entry);
+        if (selection === undefined) {
+          return historyVideoSaveResultSchema.parse({
+            schema_version: 1,
+            status: "cancelled",
+          });
+        }
+        const issuedAt = this.#dependencies.clock.now();
+        const grant = historyVideoSaveGrantSchema.parse({
+          destination_path: selection.destinationPath,
+          expires_at: new Date(issuedAt.getTime() + 5 * 60 * 1_000).toISOString(),
+          grant_id: this.#dependencies.nextHistoryVideoSaveGrantId(),
+          replace: selection.replace,
+          schema_version: 1,
+          task_id: taskId,
+        });
+        const result = await this.#dependencies.historyUtility.saveVideo(
+          grant,
+          signal,
+        );
+        this.#requireLiveEntry(entry);
+        return historyVideoSaveResultSchema.parse(result);
       },
     );
   }

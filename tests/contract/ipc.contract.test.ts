@@ -79,7 +79,8 @@ describe("desktop IPC contract exports", () => {
     >();
     expectTypeOf<keyof OnePixApi["health"]>().toEqualTypeOf<"get">();
     expectTypeOf<keyof OnePixApi["history"]>().toEqualTypeOf<
-      "deleteTask" | "exportTask" | "get" | "importLegacy" | "list"
+      "deleteTask" | "exportTask" | "get" | "importLegacy" | "list" |
+        "saveVideo"
     >();
     expectTypeOf<HistoryVideoSaveValue>().toMatchTypeOf<
       | { readonly schema_version: 1; readonly status: "cancelled" }

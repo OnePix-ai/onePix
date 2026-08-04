@@ -4,6 +4,7 @@ import {
   historyExportResultSchema,
   historyImportResultSchema,
   historyPageSchema,
+  historyVideoSaveResultSchema,
   ipcChannels,
   type IpcChannel,
 } from "@onepix/contracts";
@@ -125,6 +126,11 @@ const HISTORY_DELETE_RESULT = historyDeleteResultSchema.parse({
   schema_version: 1,
   status: "deleted",
   task_id: HISTORY_TASK_ID,
+});
+const HISTORY_VIDEO_SAVE_RESULT = historyVideoSaveResultSchema.parse({
+  display_name: "history-video.mp4",
+  schema_version: 1,
+  status: "saved",
 });
 const PROVIDER_PROFILE_ID = "provider_profile_01j00000000000000000000000" as const;
 const PROVIDER_PROFILE = {
@@ -288,6 +294,8 @@ function responseFor(channel: IpcChannel, request: unknown): unknown {
       return { ok: true, value: HISTORY_EXPORT_RESULT };
     case ipcChannels.historyDeleteTask:
       return { ok: true, value: HISTORY_DELETE_RESULT };
+    case ipcChannels.historySaveVideo:
+      return { ok: true, value: HISTORY_VIDEO_SAVE_RESULT };
     case ipcChannels.providerCatalog:
       return { ok: true, value: { providers: [PROVIDER_DESCRIPTOR] } };
     case ipcChannels.providerActionTransferCatalog:
@@ -508,6 +516,7 @@ describe("createOnePixApi", () => {
       "get",
       "importLegacy",
       "list",
+      "saveVideo",
     ]);
     expect(Object.keys(api.providers)).toEqual([
       "actionTransferCatalog",
@@ -576,6 +585,9 @@ describe("createOnePixApi", () => {
     await expect(api.history.deleteTask(HISTORY_TASK_ID)).resolves.toEqual(
       HISTORY_DELETE_RESULT,
     );
+    await expect(api.history.saveVideo(HISTORY_TASK_ID)).resolves.toEqual(
+      HISTORY_VIDEO_SAVE_RESULT,
+    );
     await expect(api.providers.actionTransferCatalog()).resolves.toEqual(
       ACTION_TRANSFER_CATALOG,
     );
@@ -642,6 +654,10 @@ describe("createOnePixApi", () => {
       },
       {
         channel: ipcChannels.historyDeleteTask,
+        request: { task_id: HISTORY_TASK_ID },
+      },
+      {
+        channel: ipcChannels.historySaveVideo,
         request: { task_id: HISTORY_TASK_ID },
       },
       { channel: ipcChannels.providerActionTransferCatalog, request: {} },

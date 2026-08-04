@@ -1,6 +1,6 @@
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { join, normalize } from "node:path";
 
 import {
   createActionTransferInput,
@@ -14,6 +14,7 @@ import {
   historyMediaRefSchema,
   historyPageSchema,
   historyUtilityDetailSchema,
+  historyVideoSaveResultSchema,
   ipcChannels,
   ipcContract,
   utilityCommandSchema,
@@ -51,6 +52,8 @@ import {
   type IpcSender,
   type SenderLifecycleAdapter,
 } from "../src/main/ipc-handlers.js";
+import { resolveHistoryVideoSaveSelection } from
+  "../src/main/history-video-save-selection.js";
 import { ProviderConfigurationCoordinator } from
   "../src/main/provider-configuration-coordinator.js";
 import {
@@ -861,6 +864,11 @@ const HISTORY_DELETE_RESULT = historyDeleteResultSchema.parse({
   status: "deleted",
   task_id: HISTORY_TASK_ID,
 });
+const HISTORY_VIDEO_SAVE_RESULT = historyVideoSaveResultSchema.parse({
+  display_name: "history-video.mp4",
+  schema_version: 1,
+  status: "saved",
+});
 
 function historyReference(
   descriptor: HistoryMediaDescriptorV1,
@@ -964,6 +972,8 @@ function createHarness(options: {
     historyImports: [] as Array<{ grant: unknown; signal: AbortSignal }>,
     historyLists: [] as Array<{ query: unknown; signal: AbortSignal }>,
     historyPickerSelections: 0,
+    historyVideoSaves: [] as Array<{ grant: unknown; signal: AbortSignal }>,
+    historyVideoSaveSelections: 0,
     historyRevocations: [] as unknown[],
     historyTaskRevocations: [] as string[],
     playbackAccess: [] as unknown[],
@@ -1038,6 +1048,10 @@ function createHarness(options: {
         effects.historyImports.push({ grant, signal: signal! });
         return HISTORY_IMPORT_RESULT;
       },
+      async saveVideo(grant: unknown, signal?: AbortSignal) {
+        effects.historyVideoSaves.push({ grant, signal: signal! });
+        return HISTORY_VIDEO_SAVE_RESULT;
+      },
     },
     historyImport: {
       async select() {
@@ -1060,8 +1074,18 @@ function createHarness(options: {
         return true;
       },
     },
+    historyVideoSave: {
+      async select() {
+        effects.historyVideoSaveSelections += 1;
+        return {
+          destinationPath: "/Users/example/history-video.mp4",
+          replace: false,
+        };
+      },
+    },
     nextHistoryExportGrantId: () => `history_grant_${"b".repeat(32)}`,
     nextHistoryImportGrantId: () => `history_grant_${"a".repeat(32)}`,
+    nextHistoryVideoSaveGrantId: () => `history_grant_${"c".repeat(32)}`,
     nextRequestId: () => "request_1",
     nextTaskId: () => "task_1",
     playbackAccess: {
@@ -1332,6 +1356,69 @@ function handlerFor(harness: ReturnType<typeof createHarness>, channel: string):
   return handler;
 }
 
+describe("resolveHistoryVideoSaveSelection", () => {
+  it("normalizes exactly one MP4 suffix and preserves no-replace selection", async () => {
+    const inspected: string[] = [];
+    const inspector = {
+      async lstat(path: string) {
+        inspected.push(path);
+        throw Object.assign(new Error("missing"), { code: "ENOENT" });
+      },
+    };
+    const base = join(tmpdir(), "onepix-history-video");
+
+    await expect(resolveHistoryVideoSaveSelection(base, inspector)).resolves.toEqual({
+      destinationPath: normalize(`${base}.mp4`),
+      replace: false,
+    });
+    await expect(resolveHistoryVideoSaveSelection(
+      `${base}.mp4.mp4`,
+      inspector,
+    )).resolves.toEqual({
+      destinationPath: normalize(`${base}.mp4`),
+      replace: false,
+    });
+    expect(inspected).toEqual([
+      normalize(`${base}.mp4`),
+      normalize(`${base}.mp4`),
+    ]);
+  });
+
+  it("marks an existing regular destination for explicit replacement", async () => {
+    const path = join(tmpdir(), "onepix-history-video.mp4");
+
+    await expect(resolveHistoryVideoSaveSelection(path, {
+      async lstat() {
+        return {
+          isFile: () => true,
+          isSymbolicLink: () => false,
+        };
+      },
+    })).resolves.toEqual({ destinationPath: normalize(path), replace: true });
+  });
+
+  it("rejects existing directories and symbolic links", async () => {
+    const path = join(tmpdir(), "onepix-history-video.mp4");
+
+    await expect(resolveHistoryVideoSaveSelection(path, {
+      async lstat() {
+        return {
+          isFile: () => false,
+          isSymbolicLink: () => false,
+        };
+      },
+    })).rejects.toThrow("Invalid history video destination");
+    await expect(resolveHistoryVideoSaveSelection(path, {
+      async lstat() {
+        return {
+          isFile: () => false,
+          isSymbolicLink: () => true,
+        };
+      },
+    })).rejects.toThrow("Invalid history video destination");
+  });
+});
+
 describe("registerIpcHandlers", () => {
   it("lists history and atomically authorizes every detail media descriptor", async () => {
     const harness = createHarness({ ready: true });
@@ -1487,6 +1574,83 @@ describe("registerIpcHandlers", () => {
       value: { schema_version: 1, status: "cancelled" },
     });
     expect(cancelled.effects.historyExports).toEqual([]);
+  });
+
+  it("saves the final video through a private grant and returns no path", async () => {
+    const harness = createHarness({ ready: true });
+    registerIpcHandlers(harness.dependencies);
+
+    const saved = await handlerFor(harness, ipcChannels.historySaveVideo)(
+      harness.event,
+      { task_id: HISTORY_TASK_ID },
+    );
+    expect(saved).toEqual({ ok: true, value: HISTORY_VIDEO_SAVE_RESULT });
+    expect(harness.effects.historyVideoSaves).toHaveLength(1);
+    expect(harness.effects.historyVideoSaves[0]).toMatchObject({
+      grant: {
+        destination_path: "/Users/example/history-video.mp4",
+        expires_at: "2026-07-12T00:05:00.000Z",
+        grant_id: `history_grant_${"c".repeat(32)}`,
+        replace: false,
+        schema_version: 1,
+        task_id: HISTORY_TASK_ID,
+      },
+    });
+    expect(JSON.stringify(saved)).not.toContain("/Users/example");
+
+    const cancelled = createHarness({ ready: true });
+    cancelled.dependencies.historyVideoSave.select = async () => {
+      cancelled.effects.historyVideoSaveSelections += 1;
+      return undefined;
+    };
+    registerIpcHandlers(cancelled.dependencies);
+    const response = await handlerFor(cancelled, ipcChannels.historySaveVideo)(
+      cancelled.event,
+      { task_id: HISTORY_TASK_ID },
+    );
+    expect(response).toEqual({
+      ok: true,
+      value: { schema_version: 1, status: "cancelled" },
+    });
+    expect(cancelled.effects.historyVideoSaves).toEqual([]);
+
+    const leaked = createHarness({ ready: true });
+    leaked.dependencies.historyUtility.saveVideo = async () => ({
+      ...HISTORY_VIDEO_SAVE_RESULT,
+      destination_path: "/Users/example/leaked.mp4",
+    }) as never;
+    registerIpcHandlers(leaked.dependencies);
+    const rejected = await handlerFor(leaked, ipcChannels.historySaveVideo)(
+      leaked.event,
+      { task_id: HISTORY_TASK_ID },
+    );
+    expect(rejected).toMatchObject({ ok: false });
+    expect(JSON.stringify(rejected)).not.toContain("/Users/example");
+  });
+
+  it("aborts an in-flight final video save when its sender is lost", async () => {
+    const harness = createHarness({ ready: true });
+    let saveSignal: AbortSignal | undefined;
+    harness.dependencies.historyUtility.saveVideo = (_grant, signal) => {
+      saveSignal = signal;
+      return new Promise((_, reject) => {
+        signal?.addEventListener("abort", () => reject(new Error("sender lost")), {
+          once: true,
+        });
+      });
+    };
+    registerIpcHandlers(harness.dependencies);
+
+    const saving = handlerFor(harness, ipcChannels.historySaveVideo)(
+      harness.event,
+      { task_id: HISTORY_TASK_ID },
+    );
+    await Promise.resolve();
+    await Promise.resolve();
+    harness.senderLifecycle.emitDestroyed(harness.sender);
+
+    await expect(saving).resolves.toMatchObject({ ok: false });
+    expect(saveSignal?.aborted).toBe(true);
   });
 
   it("requires native deletion approval and revokes every task media grant on success", async () => {

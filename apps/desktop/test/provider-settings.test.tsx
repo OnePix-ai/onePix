@@ -224,6 +224,9 @@ function harness(profiles: RendererProviderProfile[] = PROFILES): {
         importLegacy: async () => {
           throw new Error("not used");
         },
+        saveVideo: async () => {
+          throw new Error("not used");
+        },
       },
       providers: {
         actionTransferCatalog: async () => [],

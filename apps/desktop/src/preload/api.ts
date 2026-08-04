@@ -63,6 +63,9 @@ export interface OnePixApi {
     importLegacy(): Promise<
       IpcSuccessValue<typeof ipcChannels.historyImportLegacy>
     >;
+    saveVideo(
+      taskId: IpcRequest<typeof ipcChannels.historySaveVideo>["task_id"],
+    ): Promise<IpcSuccessValue<typeof ipcChannels.historySaveVideo>>;
   };
   providers: {
     actionTransferCatalog(): Promise<
@@ -458,6 +461,9 @@ export function createOnePixApi(port: IpcRendererPort): OnePixApi {
         query: IpcRequest<typeof ipcChannels.historyList>["query"],
       ) => invoke(ipcChannels.historyList, { query }),
       importLegacy: () => invoke(ipcChannels.historyImportLegacy, {}),
+      saveVideo: (
+        taskId: IpcRequest<typeof ipcChannels.historySaveVideo>["task_id"],
+      ) => invoke(ipcChannels.historySaveVideo, { task_id: taskId }),
     }),
     providers: Object.freeze({
       actionTransferCatalog: async () =>

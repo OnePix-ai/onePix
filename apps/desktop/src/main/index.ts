@@ -115,6 +115,8 @@ import { migrateLegacyProviderSettings } from "./provider-settings-migration.js"
 import { PersistentProviderSettingsService } from "./provider-settings-service.js";
 import { ProviderUtilityClient } from "./provider-utility-client.js";
 import { HistoryUtilityClient } from "./history-utility-client.js";
+import { resolveHistoryVideoSaveSelection } from
+  "./history-video-save-selection.js";
 import { UtilitySupervisor } from "./utility-supervisor.js";
 import { createNavigationRestoreController } from "./navigation-restore.js";
 import { createLogger } from "../shared/logging.js";
@@ -150,6 +152,8 @@ const e2eNavigationState = {
   historyExportSelections: 0,
   historyFixtureCapabilities: false,
   historyImportSelections: 0,
+  historyVideoSaveFixtureCapabilities: false,
+  historyVideoSaveSelections: 0,
   restoreFailures: 0,
   taskStarts: [] as Array<{
     mode: string;
@@ -259,6 +263,18 @@ async function bootstrap(): Promise<void> {
   const historyExportRoot = historyFixtureCapabilities
     ? await canonicalE2eFixtureDirectory(
         process.env.ONEPIX_M7A_HISTORY_EXPORT_ROOT,
+      )
+    : undefined;
+  const historyVideoSaveFixtureCapabilities = e2eMode &&
+    readUtilityFixtureCapabilitySetting(
+      app.isPackaged ? "packaged" : "development",
+      process.env.ONEPIX_M7B_HISTORY_FIXTURES,
+    );
+  e2eNavigationState.historyVideoSaveFixtureCapabilities =
+    historyVideoSaveFixtureCapabilities;
+  const historyVideoSaveRoot = historyVideoSaveFixtureCapabilities
+    ? await canonicalE2eFixtureDirectory(
+        process.env.ONEPIX_M7B_HISTORY_VIDEO_SAVE_ROOT,
       )
     : undefined;
   const rendererRoot = await canonicalizeProtocolRoot(
@@ -729,10 +745,34 @@ async function bootstrap(): Promise<void> {
           : normalize(selected);
       },
     },
+    historyVideoSave: {
+      async select(taskId, signal) {
+        signal.throwIfAborted();
+        let filePath: string | undefined;
+        if (historyVideoSaveFixtureCapabilities) {
+          e2eNavigationState.historyVideoSaveSelections += 1;
+          filePath = e2eNavigationState.historyVideoSaveSelections > 2
+            ? undefined
+            : join(historyVideoSaveRoot!, taskId);
+        } else {
+          const result = await dialog.showSaveDialog({
+            defaultPath: `${taskId}.mp4`,
+            filters: [{ extensions: ["mp4"], name: "MP4 video" }],
+          });
+          filePath = result.canceled ? undefined : result.filePath;
+        }
+        signal.throwIfAborted();
+        return filePath === undefined
+          ? undefined
+          : resolveHistoryVideoSaveSelection(filePath, { lstat });
+      },
+    },
     historyUtility,
     nextHistoryExportGrantId: () =>
       `history_grant_${randomUUID().replaceAll("-", "")}`,
     nextHistoryImportGrantId: () =>
+      `history_grant_${randomUUID().replaceAll("-", "")}`,
+    nextHistoryVideoSaveGrantId: () =>
       `history_grant_${randomUUID().replaceAll("-", "")}`,
     nextRequestId,
     nextTaskId,
@@ -1154,6 +1194,8 @@ function snapshotDesktopDiagnostics(): {
   historyExportSelections: number;
   historyFixtureCapabilities: boolean;
   historyImportSelections: number;
+  historyVideoSaveFixtureCapabilities: boolean;
+  historyVideoSaveSelections: number;
   restoreFailures: number;
   taskStarts: readonly {
     mode: string;
@@ -1183,6 +1225,9 @@ function snapshotDesktopDiagnostics(): {
     historyExportSelections: e2eNavigationState.historyExportSelections,
     historyFixtureCapabilities: e2eNavigationState.historyFixtureCapabilities,
     historyImportSelections: e2eNavigationState.historyImportSelections,
+    historyVideoSaveFixtureCapabilities:
+      e2eNavigationState.historyVideoSaveFixtureCapabilities,
+    historyVideoSaveSelections: e2eNavigationState.historyVideoSaveSelections,
     restoreFailures: e2eNavigationState.restoreFailures,
     taskStarts: e2eNavigationState.taskStarts.map((start) => ({ ...start })),
     trustedDocumentGeneration: e2eNavigationState.trustedDocumentGeneration,
