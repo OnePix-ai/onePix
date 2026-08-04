@@ -1,4 +1,5 @@
 import {
+  batchActivitySchema,
   utilityCommandSchema,
   utilityEventSchema,
   utilityStartupRequestId,
@@ -16,8 +17,12 @@ import {
   type ProviderUtilityControl,
   type UtilityCommand,
   type UtilityEvent,
+  type BatchActivityItemV1,
+  type BatchActivityV1,
 } from "@onepix/contracts";
 import type {
+  BatchCreateOutputV1,
+  BatchItemV1,
   JsonValue,
   MediaRecoveryService,
   PipelineExecutionObserver,
@@ -62,6 +67,10 @@ import type {
   UtilityActionTransferTaskServiceFactory,
 } from "./action-transfer/services.js";
 import type { CredentialBridgeMessagePort } from "../shared/provider-credential-bridge.js";
+import type {
+  UtilityBatchProgressObserver,
+  UtilityBatchService,
+} from "./batch/service.js";
 
 export interface UtilityClock {
   now(): Date;
@@ -82,6 +91,7 @@ export interface UtilityRuntime {
 }
 
 export interface UtilityRuntimeOptions {
+  batchService?: UtilityBatchService;
   coordinator?: TaskCoordinator;
   credentialBridge?: {
     attach(command: UtilityCommand, port: CredentialBridgeMessagePort): void;
@@ -214,6 +224,21 @@ const taskFailure = Object.freeze({
   message: "Task execution failed",
   retryable: false,
 });
+const batchInputFailure = Object.freeze(onePixErrorRecordSchema.parse({
+  code: "INPUT_INVALID",
+  message: "Invalid batch request",
+  retryable: false,
+}));
+const batchStorageFailure = Object.freeze(onePixErrorRecordSchema.parse({
+  code: "STORAGE_FAILED",
+  message: "Batch summary storage failed",
+  retryable: false,
+}));
+const batchWorkflowFailure = Object.freeze(onePixErrorRecordSchema.parse({
+  code: "WORKFLOW_FAILED",
+  message: "Batch execution failed",
+  retryable: false,
+}));
 const pipelineFailure = Object.freeze(onePixErrorRecordSchema.parse({
   code: "WORKFLOW_FAILED",
   message: "Pipeline execution failed",
@@ -237,6 +262,16 @@ const previewFailure = Object.freeze({
 interface ActivePreview {
   readonly controller: AbortController;
   readonly taskId: TaskId;
+}
+
+interface ActiveBatch {
+  readonly command: Extract<UtilityCommand, { type: "batch.start" }>;
+  readonly controller: AbortController;
+  items: BatchActivityItemV1[];
+  phase: "cancelling" | "running";
+  sequence: number;
+  summary: BatchCreateOutputV1 | undefined;
+  terminal: boolean;
 }
 
 interface ExecutionObserverState {
@@ -601,11 +636,104 @@ export function createUtilityTaskEventPublisher(
   });
 }
 
+function pendingBatchItems(total: number): BatchActivityItemV1[] {
+  return Array.from({ length: total }, (_, index) => ({
+    index,
+    status: "pending" as const,
+  }));
+}
+
+function projectBatchItem(item: BatchItemV1): BatchActivityItemV1 {
+  switch (item.status) {
+    case "not_started":
+      return { index: item.index, status: item.status };
+    case "succeeded":
+      return {
+        index: item.index,
+        status: item.status,
+        task_id: item.task_id,
+      };
+    case "failed":
+    case "cancelled":
+      return {
+        error: item.error,
+        index: item.index,
+        status: item.status,
+        task_id: item.task_id,
+      };
+  }
+}
+
+function projectBatchSummary(
+  state: ActiveBatch,
+  result: BatchCreateOutputV1,
+): BatchActivityItemV1[] {
+  if (
+    result.batch_id !== state.command.batch_id ||
+    result.items.length !== state.command.input.topics.length
+  ) {
+    throw batchWorkflowFailure;
+  }
+  return result.items.map(projectBatchItem);
+}
+
+function createBatchActivity(
+  state: ActiveBatch,
+  phase: BatchActivityV1["phase"],
+  error?: OnePixErrorRecord,
+): BatchActivityV1 {
+  const running = state.items.find((item) => item.status === "running");
+  const completed = state.items.filter((item) =>
+    item.status === "succeeded" ||
+    item.status === "failed" ||
+    item.status === "cancelled" ||
+    item.status === "not_started"
+  ).length;
+  return batchActivitySchema.parse({
+    active_index: running?.index ?? null,
+    batch_id: state.command.batch_id,
+    completed,
+    ...(error === undefined ? {} : { error }),
+    items: state.items,
+    phase,
+    schema_version: 1,
+    total: state.command.input.topics.length,
+  });
+}
+
+function failedBatchActivity(
+  state: ActiveBatch,
+  error: OnePixErrorRecord,
+): BatchActivityV1 {
+  if (state.summary !== undefined) {
+    state.items = projectBatchSummary(state, state.summary);
+  } else {
+    state.items = state.items.map((item) => item.status === "running"
+      ? {
+          error: batchWorkflowFailure,
+          index: item.index,
+          status: "failed",
+          task_id: item.task_id,
+        }
+      : item);
+  }
+  return createBatchActivity(state, "failed", error);
+}
+
+function normalizeBatchRuntimeFailure(error: unknown): OnePixErrorRecord {
+  const parsed = onePixErrorRecordSchema.safeParse(error);
+  if (!parsed.success) return batchWorkflowFailure;
+  if (parsed.data.code === "INPUT_INVALID") return batchInputFailure;
+  if (parsed.data.code === "STORAGE_FAILED") return batchStorageFailure;
+  return batchWorkflowFailure;
+}
+
 export function createUtilityRuntime(
   port: UtilityPort,
   clock: UtilityClock,
   options: UtilityRuntimeOptions = {},
 ): UtilityRuntime {
+  let activeBatch: ActiveBatch | undefined;
   const activePreviews = new Map<string, ActivePreview>();
   const activeTasks = new Map<TaskId, Promise<void>>();
   const historyRequests = new Map<string, HistoryRequestState>();
@@ -614,6 +742,7 @@ export function createUtilityRuntime(
   const startupController = new AbortController();
   let disposed = false;
   let initialized = options.coordinator === undefined &&
+    options.batchService === undefined &&
     options.historyService === undefined &&
     options.mediaRecovery === undefined;
   let listenerRemoved = false;
@@ -636,6 +765,12 @@ export function createUtilityRuntime(
       }
     }
     if (firstDispose) {
+      const batch = activeBatch;
+      activeBatch = undefined;
+      if (batch !== undefined && !batch.terminal) {
+        batch.terminal = true;
+        batch.controller.abort();
+      }
       startupController.abort();
       for (const request of historyRequests.values()) {
         if (!request.terminal) request.controller.abort();
@@ -685,6 +820,132 @@ export function createUtilityRuntime(
         }
       });
     activeTasks.set(taskId, running);
+  };
+
+  const isLiveBatch = (state: ActiveBatch): boolean =>
+    !disposed && !state.terminal && activeBatch === state;
+
+  const postBatchActivity = (
+    state: ActiveBatch,
+    activity: BatchActivityV1,
+    type: "batch.event" | "batch.failed" = "batch.event",
+  ): void => {
+    if (disposed) return;
+    const sequence = state.sequence;
+    state.sequence += 1;
+    post({
+      activity,
+      batch_id: state.command.batch_id,
+      request_id: `${state.command.request_id}_${sequence}`,
+      schema_version: 1,
+      timestamp: clock.now().toISOString(),
+      type,
+    });
+  };
+
+  const runBatch = (
+    command: Extract<UtilityCommand, { type: "batch.start" }>,
+  ): void => {
+    const batchService = options.batchService;
+    if (!initialized || batchService === undefined) return;
+    if (activeBatch !== undefined) {
+      const rejected: ActiveBatch = {
+        command,
+        controller: new AbortController(),
+        items: pendingBatchItems(command.input.topics.length),
+        phase: "running",
+        sequence: 0,
+        summary: undefined,
+        terminal: true,
+      };
+      postBatchActivity(
+        rejected,
+        createBatchActivity(rejected, "failed", batchInputFailure),
+        "batch.failed",
+      );
+      return;
+    }
+
+    const state: ActiveBatch = {
+      command,
+      controller: new AbortController(),
+      items: pendingBatchItems(command.input.topics.length),
+      phase: "running",
+      sequence: 0,
+      summary: undefined,
+      terminal: false,
+    };
+    activeBatch = state;
+    postBatchActivity(state, createBatchActivity(state, "running"));
+
+    const observer: UtilityBatchProgressObserver = {
+      itemStarted(index, taskId) {
+        if (
+          !isLiveBatch(state) ||
+          state.controller.signal.aborted ||
+          state.command.child_task_ids[index] !== taskId ||
+          state.items[index]?.status !== "pending"
+        ) {
+          return;
+        }
+        const items = [...state.items];
+        items[index] = { index, status: "running", task_id: taskId };
+        state.items = items;
+        postBatchActivity(state, createBatchActivity(state, state.phase));
+      },
+      itemSettled(item) {
+        if (!isLiveBatch(state)) return;
+        const current = state.items[item.index];
+        if (
+          current?.status !== "running" ||
+          item.task_id === null ||
+          current.task_id !== item.task_id ||
+          state.command.child_task_ids[item.index] !== item.task_id
+        ) {
+          return;
+        }
+        const items = [...state.items];
+        items[item.index] = projectBatchItem(item);
+        state.items = items;
+        postBatchActivity(state, createBatchActivity(state, state.phase));
+      },
+      summaryReady(result) {
+        if (!isLiveBatch(state)) return;
+        const items = projectBatchSummary(state, result);
+        state.summary = result;
+        state.items = items;
+      },
+    };
+
+    const running = batchService.execute({
+      batchId: command.batch_id,
+      childTaskIds: command.child_task_ids,
+      input: command.input,
+    }, state.controller.signal, observer).then(
+      (result) => {
+        if (!isLiveBatch(state)) return;
+        state.summary = result;
+        state.items = projectBatchSummary(state, result);
+        const phase = result.counts.cancelled > 0 || result.counts.not_started > 0
+          ? "cancelled" as const
+          : "completed" as const;
+        state.terminal = true;
+        postBatchActivity(state, createBatchActivity(state, phase));
+      },
+      (error: unknown) => {
+        if (!isLiveBatch(state)) return;
+        const normalized = normalizeBatchRuntimeFailure(error);
+        state.terminal = true;
+        postBatchActivity(
+          state,
+          failedBatchActivity(state, normalized),
+          "batch.failed",
+        );
+      },
+    ).finally(() => {
+      if (activeBatch === state) activeBatch = undefined;
+    });
+    void running;
   };
 
   const postInvalidCommand = (): void => {
@@ -1246,6 +1507,24 @@ export function createUtilityRuntime(
         dispose();
         options.onShutdown?.();
         return;
+      case "batch.cancel": {
+        const batch = activeBatch;
+        if (
+          batch === undefined ||
+          batch.command.batch_id !== result.data.batch_id ||
+          batch.terminal ||
+          batch.controller.signal.aborted
+        ) {
+          return;
+        }
+        batch.phase = "cancelling";
+        postBatchActivity(batch, createBatchActivity(batch, "cancelling"));
+        batch.controller.abort();
+        return;
+      }
+      case "batch.start":
+        runBatch(result.data);
+        return;
       case "task.cancel":
         for (const preview of activePreviews.values()) {
           if (preview.taskId === result.data.task_id) {
@@ -1295,6 +1574,7 @@ export function createUtilityRuntime(
   if (disposed) {
     dispose();
   } else if (
+    options.batchService !== undefined ||
     options.coordinator !== undefined ||
     options.historyService !== undefined ||
     options.mediaRecovery !== undefined

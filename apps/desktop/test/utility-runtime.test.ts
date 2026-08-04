@@ -1,4 +1,6 @@
 import {
+  batchActivitySchema,
+  desktopBatchCreateInputSchema,
   historyDeleteResultSchema,
   historyExportResultSchema,
   historyImportResultSchema,
@@ -10,6 +12,10 @@ import {
   type PreparedProviderWorkflowRefresh,
   type UtilityEvent,
 } from "@onepix/contracts";
+import {
+  batchCreateOutputSchema,
+  type BatchCreateOutputV1,
+} from "@onepix/application/batch";
 import {
   previewRefSchema,
   type PipelineRequestV1,
@@ -44,6 +50,10 @@ import {
 import type {
   UtilityBridgeMessagePort,
 } from "../src/utility/media/preview-service.js";
+import type {
+  UtilityBatchProgressObserver,
+  UtilityBatchService,
+} from "../src/utility/batch/service.js";
 
 const PIPELINE_REQUEST: PipelineRequestV1 = {
   input: { files: ["/media/clip.mov"] },
@@ -110,6 +120,14 @@ const ACTION_TRANSFER_REQUEST: PipelineRequestV1 = {
   pipeline_version: "1.0.0",
   schema_version: 1,
 };
+const BATCH_INPUT = desktopBatchCreateInputSchema.parse({
+  configuration: {
+    n_scenes: 3,
+    visual: { max_prompt_words: 60, min_prompt_words: 30 },
+  },
+  schema_version: 1,
+  topics: ["first", "second", "third"],
+});
 const HISTORY_TASK_ID = "task_history_runtime" as TaskId;
 const HISTORY_TIMESTAMP = "2026-07-11T12:34:56.000Z";
 const HISTORY_QUERY: HistoryListQueryV1 = {
@@ -235,6 +253,67 @@ class FakeCoordinator implements TaskCoordinator {
     this.calls.push("interruptAll");
     return this.interrupted;
   }
+}
+
+class FakeBatchService implements UtilityBatchService {
+  readonly calls: string[] = [];
+  executeOperation: (
+    signal: AbortSignal,
+    observer: UtilityBatchProgressObserver,
+  ) => Promise<BatchCreateOutputV1> = async () => batchResult([
+    "succeeded",
+    "succeeded",
+    "succeeded",
+  ]);
+
+  async execute(request: Parameters<UtilityBatchService["execute"]>[0], signal: AbortSignal, observer: UtilityBatchProgressObserver): Promise<BatchCreateOutputV1> {
+    this.calls.push(`execute:${request.batchId}:${request.childTaskIds.join(",")}`);
+    return this.executeOperation(signal, observer);
+  }
+}
+
+function batchResult(
+  statuses: readonly ("cancelled" | "failed" | "not_started" | "succeeded")[],
+): BatchCreateOutputV1 {
+  const items = statuses.map((status, index) => {
+    const topic = BATCH_INPUT.topics[index] ?? `topic ${index}`;
+    if (status === "not_started") {
+      return { index, status, task_id: null, topic } as const;
+    }
+    const taskId = `task_child_${index}`;
+    if (status === "succeeded") {
+      return {
+        index,
+        output: { task_id: taskId },
+        status,
+        task_id: taskId,
+        topic,
+      } as const;
+    }
+    return {
+      error: {
+        code: status === "cancelled" ? "TASK_CANCELLED" as const : "WORKFLOW_FAILED" as const,
+        message: status === "cancelled" ? "Batch item cancelled" : "Batch item failed",
+        retryable: false,
+      },
+      index,
+      status,
+      task_id: taskId,
+      topic,
+    } as const;
+  });
+  return batchCreateOutputSchema.parse({
+    batch_id: "task_batch",
+    counts: {
+      cancelled: statuses.filter((status) => status === "cancelled").length,
+      failed: statuses.filter((status) => status === "failed").length,
+      not_started: statuses.filter((status) => status === "not_started").length,
+      succeeded: statuses.filter((status) => status === "succeeded").length,
+      total: statuses.length,
+    },
+    items,
+    schema_version: 1,
+  });
 }
 
 class FakeUtilityPort implements UtilityPort {
@@ -1744,6 +1823,235 @@ describe("createUtilityRuntime", () => {
     expect(port.listenerCount()).toBe(0);
     expect(coordinator.calls).toContain("cancel:task_active");
     settleStart();
+  });
+
+  it("publishes ordered path-free Batch snapshots and completes after an item failure", async () => {
+    const port = new FakeUtilityPort();
+    const batchService = new FakeBatchService();
+    const result = batchResult(["succeeded", "failed", "succeeded"]);
+    batchService.executeOperation = async (_signal, observer) => {
+      for (const item of result.items) {
+        if (item.task_id === null) continue;
+        observer.itemStarted(item.index, item.task_id);
+        observer.itemSettled(item);
+      }
+      observer.summaryReady(result);
+      return result;
+    };
+    createUtilityRuntime(port, clock, { batchService });
+    await settleBackground();
+    port.posted.length = 0;
+
+    port.emit({
+      batch_id: "task_batch",
+      child_task_ids: ["task_child_0", "task_child_1", "task_child_2"],
+      input: BATCH_INPUT,
+      request_id: "request_batch_start",
+      schema_version: 1,
+      timestamp: "2026-07-11T12:00:00.000Z",
+      type: "batch.start",
+    });
+    await settleBackground();
+
+    expect(batchService.calls).toEqual([
+      "execute:task_batch:task_child_0,task_child_1,task_child_2",
+    ]);
+    const events = port.posted.filter((event) => event.type === "batch.event");
+    expect(events.map((event) => event.activity.phase)).toEqual([
+      "running",
+      "running",
+      "running",
+      "running",
+      "running",
+      "running",
+      "running",
+      "completed",
+    ]);
+    expect(events.at(-1)?.activity).toMatchObject({
+      active_index: null,
+      completed: 3,
+      items: [
+        { index: 0, status: "succeeded", task_id: "task_child_0" },
+        { error: { code: "WORKFLOW_FAILED" }, index: 1, status: "failed", task_id: "task_child_1" },
+        { index: 2, status: "succeeded", task_id: "task_child_2" },
+      ],
+      phase: "completed",
+      total: 3,
+    });
+    expect(JSON.stringify(events)).not.toMatch(/output|topic|private|path/iu);
+  });
+
+  it("rejects a concurrent Batch without invoking a second execution", async () => {
+    const port = new FakeUtilityPort();
+    const batchService = new FakeBatchService();
+    const pending = Promise.withResolvers<BatchCreateOutputV1>();
+    batchService.executeOperation = () => pending.promise;
+    const runtime = createUtilityRuntime(port, clock, { batchService });
+    await settleBackground();
+    port.posted.length = 0;
+
+    port.emit({
+      batch_id: "task_batch",
+      child_task_ids: ["task_child_0", "task_child_1", "task_child_2"],
+      input: BATCH_INPUT,
+      request_id: "request_batch_first",
+      schema_version: 1,
+      timestamp: "2026-07-11T12:00:00.000Z",
+      type: "batch.start",
+    });
+    port.emit({
+      batch_id: "task_other_batch",
+      child_task_ids: ["task_other_0", "task_other_1", "task_other_2"],
+      input: BATCH_INPUT,
+      request_id: "request_batch_second",
+      schema_version: 1,
+      timestamp: "2026-07-11T12:00:00.000Z",
+      type: "batch.start",
+    });
+    await settleBackground();
+
+    expect(batchService.calls).toHaveLength(1);
+    expect(port.posted.at(-1)).toMatchObject({
+      activity: {
+        batch_id: "task_other_batch",
+        completed: 0,
+        error: { code: "INPUT_INVALID", retryable: false },
+        phase: "failed",
+      },
+      batch_id: "task_other_batch",
+      type: "batch.failed",
+    });
+    runtime.dispose();
+    pending.resolve(batchResult(["succeeded", "succeeded", "succeeded"]));
+  });
+
+  it("makes repeated Batch cancellation idempotent and aborts on dispose", async () => {
+    const port = new FakeUtilityPort();
+    const batchService = new FakeBatchService();
+    let disposedSignal: AbortSignal | undefined;
+    batchService.executeOperation = (signal, observer) =>
+      new Promise<BatchCreateOutputV1>((resolve) => {
+        disposedSignal = signal;
+        observer.itemStarted(0, "task_child_0");
+        signal.addEventListener("abort", () => {
+          const result = batchResult(["cancelled", "not_started", "not_started"]);
+          observer.itemSettled(result.items[0]!);
+          observer.summaryReady(result);
+          resolve(result);
+        }, { once: true });
+      });
+    const runtime = createUtilityRuntime(port, clock, { batchService });
+    await settleBackground();
+    port.posted.length = 0;
+    port.emit({
+      batch_id: "task_batch",
+      child_task_ids: ["task_child_0", "task_child_1", "task_child_2"],
+      input: BATCH_INPUT,
+      request_id: "request_batch_start",
+      schema_version: 1,
+      timestamp: "2026-07-11T12:00:00.000Z",
+      type: "batch.start",
+    });
+    await Promise.resolve();
+    for (const requestId of ["request_batch_cancel", "request_batch_cancel_again"]) {
+      port.emit({
+        batch_id: "task_batch",
+        request_id: requestId,
+        schema_version: 1,
+        timestamp: "2026-07-11T12:00:00.000Z",
+        type: "batch.cancel",
+      });
+    }
+    await settleBackground();
+
+    const cancelling = port.posted.flatMap((event) =>
+      event.type === "batch.event" && event.activity.phase === "cancelling"
+        ? [event.activity]
+        : []
+    );
+    expect(cancelling.map((activity) => activity.active_index)).toEqual([0, null]);
+    expect(port.posted.at(-1)).toMatchObject({
+      activity: {
+        items: [
+          { status: "cancelled" },
+          { status: "not_started" },
+          { status: "not_started" },
+        ],
+        phase: "cancelled",
+      },
+      type: "batch.event",
+    });
+
+    const second = new FakeBatchService();
+    let secondSignal: AbortSignal | undefined;
+    second.executeOperation = async (signal) => {
+      secondSignal = signal;
+      return new Promise<BatchCreateOutputV1>(() => undefined);
+    };
+    const secondPort = new FakeUtilityPort();
+    const secondRuntime = createUtilityRuntime(secondPort, clock, {
+      batchService: second,
+    });
+    await settleBackground();
+    secondPort.emit({
+      batch_id: "task_batch",
+      child_task_ids: ["task_child_0", "task_child_1", "task_child_2"],
+      input: BATCH_INPUT,
+      request_id: "request_batch_dispose",
+      schema_version: 1,
+      timestamp: "2026-07-11T12:00:00.000Z",
+      type: "batch.start",
+    });
+    await Promise.resolve();
+    secondRuntime.dispose();
+    expect(disposedSignal?.aborted).toBe(true);
+    expect(secondSignal?.aborted).toBe(true);
+    runtime.dispose();
+  });
+
+  it("emits one sanitized failed terminal snapshot after summary storage failure", async () => {
+    const port = new FakeUtilityPort();
+    const batchService = new FakeBatchService();
+    const result = batchResult(["succeeded", "failed", "succeeded"]);
+    batchService.executeOperation = async (_signal, observer) => {
+      for (const item of result.items) {
+        if (item.task_id === null) continue;
+        observer.itemStarted(item.index, item.task_id);
+        observer.itemSettled(item);
+      }
+      observer.summaryReady(result);
+      throw {
+        code: "STORAGE_FAILED",
+        message: "/private/batches/task_batch provider-secret",
+        retryable: false,
+      };
+    };
+    createUtilityRuntime(port, clock, { batchService });
+    await settleBackground();
+    port.posted.length = 0;
+    port.emit({
+      batch_id: "task_batch",
+      child_task_ids: ["task_child_0", "task_child_1", "task_child_2"],
+      input: BATCH_INPUT,
+      request_id: "request_batch_storage",
+      schema_version: 1,
+      timestamp: "2026-07-11T12:00:00.000Z",
+      type: "batch.start",
+    });
+    await settleBackground();
+
+    const terminal = port.posted.filter((event) => event.type === "batch.failed");
+    expect(terminal).toHaveLength(1);
+    expect(batchActivitySchema.parse(terminal[0]?.activity)).toMatchObject({
+      completed: 3,
+      error: {
+        code: "STORAGE_FAILED",
+        message: "Batch summary storage failed",
+        retryable: false,
+      },
+      phase: "failed",
+    });
+    expect(JSON.stringify(terminal)).not.toMatch(/provider-secret|\/private|output|topic/iu);
   });
 
   it("publishes only strict persisted TaskEvent records", async () => {

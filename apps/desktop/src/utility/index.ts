@@ -14,7 +14,10 @@ import {
   type ProviderUtilityControl,
   type UtilityEvent,
 } from "@onepix/contracts";
-import type { PipelineRequestV1 } from "@onepix/domain";
+import {
+  templateBundleRefSchema,
+  type PipelineRequestV1,
+} from "@onepix/domain";
 import {
   createActionTransferDefinition,
   createAssetBasedDefinition,
@@ -24,6 +27,7 @@ import {
 } from "@onepix/pipelines";
 import {
   FsArtifactStore,
+  FsBatchSummaryStore,
   FsCheckpointStore,
   FsDirectMediaTaskBindingPersistence,
   FsEventStore,
@@ -72,6 +76,7 @@ import {
   UtilityPipelineExecutionAdapter,
   type UtilityPort,
 } from "./runtime.js";
+import { createUtilityBatchService } from "./batch/service.js";
 import {
   ProviderCredentialBridgeClient,
   UtilityProviderHost,
@@ -185,6 +190,7 @@ void prewarmWindowsMediaLauncher();
 
 const clock = { now: () => new Date() };
 const tasksRoot = join(userDataRoot, "onepix", "tasks");
+const batchesRoot = join(userDataRoot, "onepix", "batches");
 const mediaRoot = join(userDataRoot, "onepix", "media-workspaces");
 await mkdir(mediaRoot, { mode: 0o700, recursive: true });
 const taskStore = new FsTaskStore(tasksRoot);
@@ -696,6 +702,25 @@ const coordinator = new DefaultTaskCoordinator({
   publisher: createUtilityTaskEventPublisher(utilityPort, clock),
   taskStore,
 });
+const defaultBatchTemplateCandidate = (await templateCatalog.list()).find(
+  (template) => !template.hidden,
+);
+if (defaultBatchTemplateCandidate === undefined) {
+  throw new Error("Utility Batch template is unavailable");
+}
+const batchService = createUtilityBatchService({
+  coordinator,
+  defaultTemplate: templateBundleRefSchema.parse({
+    digest: defaultBatchTemplateCandidate.digest,
+    id: defaultBatchTemplateCandidate.id,
+    version: defaultBatchTemplateCandidate.version,
+  }),
+  runIndex: {
+    put: (run) => historyRepository.putDerivedRun(run),
+  },
+  summaries: new FsBatchSummaryStore(batchesRoot),
+  taskStore,
+});
 let recoveryRuntime: ReturnType<FfmpegRuntimeResolver["resolve"]> | undefined;
 const recoveryProbe = new FfmpegMediaRecoveryProbe({
   resolveRuntime: () => {
@@ -726,6 +751,7 @@ const runtimeProviderHost = fixtureCapabilities
   : providerHost;
 
 createUtilityRuntime(utilityPort, clock, {
+  batchService,
   coordinator,
   credentialBridge,
   historyService,
