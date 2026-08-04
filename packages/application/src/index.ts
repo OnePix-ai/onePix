@@ -45,6 +45,7 @@ export {
 } from "./speech.js";
 export {
   createStandardInput,
+  isStandardSafeJsonValue,
   standardDraftInputSchema,
   standardGenerateConfigurationSchema,
   standardInputSchema,

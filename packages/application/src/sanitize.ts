@@ -6,6 +6,7 @@ const MAX_SANITIZE_STRING_LENGTH = 64 * 1_024;
 const MAX_SANITIZE_DEPTH = 32;
 const MAX_SANITIZE_NODES = 20_000;
 const assignmentWhitespacePattern = /\s/u;
+const httpUrlPattern = /^\s*https?:\/\//iu;
 const queryAssignmentPattern = /([?&])([^=&#\s]+)=[^&#\s]*/gu;
 const secretKeySuffixes = [
   "authorization",
@@ -80,38 +81,55 @@ function sanitizeString(
     return BUDGET_EXCEEDED;
   }
 
-  try {
-    JSON.parse(value);
-    return sanitizeCompleteJson(value, budget, depth);
-  } catch {}
+  let firstNonWhitespace = 0;
+  while (
+    firstNonWhitespace < value.length &&
+    assignmentWhitespacePattern.test(value[firstNonWhitespace]!)
+  ) {
+    firstNonWhitespace += 1;
+  }
+  const first = value[firstNonWhitespace];
+  if (first === "{" || first === "[" || first === "\"") {
+    try {
+      JSON.parse(value);
+      return sanitizeCompleteJson(value, budget, depth);
+    } catch {}
+  }
 
-  const assignmentResult = redactSecretAssignments(value);
+  const assignmentResult = value.includes(":") || value.includes("=")
+    ? redactSecretAssignments(value)
+    : { changed: false, value };
   if (assignmentResult === BUDGET_EXCEEDED) {
     return BUDGET_EXCEEDED;
   }
   const withoutCredentials = assignmentResult.value;
 
-  try {
-    const url = new URL(withoutCredentials);
-    if (url.protocol === "http:" || url.protocol === "https:") {
-      let changed = false;
-      for (const key of [...url.searchParams.keys()]) {
-        if (isSecretKey(key)) {
-          url.searchParams.delete(key);
-          changed = true;
+  if (httpUrlPattern.test(withoutCredentials)) {
+    try {
+      const url = new URL(withoutCredentials);
+      if (url.protocol === "http:" || url.protocol === "https:") {
+        let changed = false;
+        for (const key of [...url.searchParams.keys()]) {
+          if (isSecretKey(key)) {
+            url.searchParams.delete(key);
+            changed = true;
+          }
+        }
+        if (changed) {
+          return { changed: true, value: url.toString() };
         }
       }
-      if (changed) {
-        return { changed: true, value: url.toString() };
-      }
-    }
-  } catch {}
+    } catch {}
+  }
 
-  const sanitized = withoutCredentials.replace(
-    queryAssignmentPattern,
-    (match, boundary: string, key: string) =>
-      isSecretKey(decodeQueryKey(key)) ? `${boundary}${REDACTED}` : match,
-  );
+  const sanitized = withoutCredentials.includes("=") &&
+      (withoutCredentials.includes("?") || withoutCredentials.includes("&"))
+    ? withoutCredentials.replace(
+      queryAssignmentPattern,
+      (match, boundary: string, key: string) =>
+        isSecretKey(decodeQueryKey(key)) ? `${boundary}${REDACTED}` : match,
+    )
+    : withoutCredentials;
   return { changed: sanitized !== value, value: sanitized };
 }
 

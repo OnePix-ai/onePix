@@ -6,6 +6,7 @@ import {
   standardGenerateConfigurationSchema,
   standardInputSchema,
   standardSafeJsonRecordSchema,
+  standardSafeJsonValueSchema,
 } from "@onepix/application";
 import { resourceRefSchema, templateBundleRefSchema } from "@onepix/domain";
 
@@ -172,6 +173,32 @@ describe("Standard Application contracts", () => {
       text: "Safe parameters.",
       template_params: templateParams,
     }, { defaultTemplate: reviewedImageDefaultRef }).template_params).toEqual(templateParams);
+  });
+
+  it("preserves JSON cloning and rejection boundaries in Standard-safe values", () => {
+    const accepted = Object.assign(Object.create(null), { nested: { value: 1 } });
+    Object.defineProperty(accepted, "hidden", { value: "ignored" });
+    const parsed = standardSafeJsonRecordSchema.parse(accepted);
+    expect(parsed).toEqual({ nested: { value: 1 } });
+    expect(parsed).not.toBe(accepted);
+    expect(Object.getPrototypeOf(parsed)).toBe(Object.prototype);
+
+    const arrayWithExtra = [1] as number[] & { extra?: number };
+    arrayWithExtra.extra = 2;
+    expect(standardSafeJsonValueSchema.parse(arrayWithExtra)).toEqual([1]);
+
+    const symbolValue = { value: 1, [Symbol("hidden")]: 2 };
+    for (const value of [
+      new Date(0),
+      new (class Invalid { readonly value = 1; })(),
+      { value: undefined },
+      Number.NaN,
+      Number.POSITIVE_INFINITY,
+      Array(2),
+      symbolValue,
+    ]) {
+      expect(standardSafeJsonValueSchema.safeParse(value).success).toBe(false);
+    }
   });
 
   it.each([

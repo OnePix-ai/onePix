@@ -65,6 +65,9 @@ describe("AssetBased application contracts", () => {
       title: "",
       video_fps: 30,
     });
+    expect(Object.isFrozen(input)).toBe(true);
+    expect(Object.isFrozen(input.assets)).toBe(true);
+    expect(assetBasedInputSchema.parse(input)).toBe(input);
   });
 
   it("accepts bounded provider animation, speech, BGM, and safe parameters", () => {

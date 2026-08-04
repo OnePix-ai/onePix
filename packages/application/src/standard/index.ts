@@ -8,6 +8,7 @@ export {
 } from "./contracts.js";
 export { createStandardInput, type CreateStandardInputOptions } from "./defaults.js";
 export {
+  isStandardSafeJsonValue,
   standardSafeJsonRecordSchema,
   standardSafeJsonValueSchema,
   type StandardSafeJsonRecord,

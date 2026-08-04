@@ -109,6 +109,14 @@ async function scriptedContext(result: unknown) {
 }
 
 describe("AssetBased content and visual planning", () => {
+  it("owns, freezes, and reuses schema-validated contexts", () => {
+    const context = titledContext();
+
+    expect(Object.isFrozen(context)).toBe(true);
+    expect(Object.isFrozen(context.input)).toBe(true);
+    expect(assetBasedContextSchema.parse(context)).toBe(context);
+  });
+
   it("requests a strict script using opaque identities and normalizes Python-compatible output", async () => {
     const result = {
       scenes: [

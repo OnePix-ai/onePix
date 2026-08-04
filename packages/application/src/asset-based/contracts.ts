@@ -129,7 +129,7 @@ export const assetBasedDraftInputSchema = z.object({
   video_fps: z.literal(30).optional(),
 }).strict();
 
-export const assetBasedInputSchema = z.object({
+const rawAssetBasedInputSchema = z.object({
   analysis: capabilitySelectionSchema,
   animation: normalizedAnimationSchema,
   assets: assetListSchema,
@@ -160,6 +160,43 @@ export const assetBasedInputSchema = z.object({
   }
 });
 
+export type AssetBasedInputV1 = z.output<typeof rawAssetBasedInputSchema>;
+
+const validatedAssetBasedInputs = new WeakSet<object>();
+
+function freezeValidatedAssetBasedInput<T>(value: T): T {
+  if (value !== null && typeof value === "object" && !Object.isFrozen(value)) {
+    for (const nested of Object.values(value)) {
+      freezeValidatedAssetBasedInput(nested);
+    }
+    Object.freeze(value);
+  }
+  return value;
+}
+
+export const assetBasedInputSchema: z.ZodType<AssetBasedInputV1> = z
+  .unknown()
+  .transform((value, context): AssetBasedInputV1 => {
+    if (
+      value !== null &&
+      typeof value === "object" &&
+      validatedAssetBasedInputs.has(value)
+    ) {
+      return value as AssetBasedInputV1;
+    }
+    const parsed = rawAssetBasedInputSchema.safeParse(value);
+    if (!parsed.success) {
+      for (const issue of parsed.error.issues) {
+        context.addIssue(
+          { ...issue } as Parameters<typeof context.addIssue>[0],
+        );
+      }
+      return z.NEVER;
+    }
+    const owned = freezeValidatedAssetBasedInput(parsed.data);
+    validatedAssetBasedInputs.add(owned);
+    return owned;
+  });
+
 export type AssetBasedAssetInputV1 = z.output<typeof assetBasedAssetInputSchema>;
 export type AssetBasedDraftInputV1 = z.output<typeof assetBasedDraftInputSchema>;
-export type AssetBasedInputV1 = z.output<typeof assetBasedInputSchema>;

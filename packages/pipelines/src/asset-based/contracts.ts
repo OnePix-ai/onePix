@@ -1,8 +1,9 @@
 import {
   assetBasedAssetInputSchema,
   assetBasedInputSchema,
-  standardSafeJsonValueSchema,
+  isStandardSafeJsonValue,
   type AssetBasedInputV1,
+  type JsonObject,
 } from "@onepix/application";
 import {
   artifactRefSchema,
@@ -18,6 +19,43 @@ import {
   standardWarningSchema,
 } from "../standard/contracts.js";
 import { assetBasedTemplateDescriptorSchema } from "./descriptors.js";
+
+function freezeValidatedAssetBasedValue<T>(value: T): T {
+  if (value !== null && typeof value === "object" && !Object.isFrozen(value)) {
+    for (const nested of Object.values(value)) {
+      freezeValidatedAssetBasedValue(nested);
+    }
+    Object.freeze(value);
+  }
+  return value;
+}
+
+function immutableAssetBasedSchema<Output>(
+  schema: z.ZodType<Output>,
+): z.ZodType<Output> {
+  const validated = new WeakSet<object>();
+  return z.unknown().transform((value, context): Output => {
+    if (
+      value !== null &&
+      typeof value === "object" &&
+      validated.has(value)
+    ) {
+      return value as Output;
+    }
+    const parsed = schema.safeParse(value);
+    if (!parsed.success) {
+      for (const issue of parsed.error.issues) {
+        context.addIssue(
+          { ...issue } as Parameters<typeof context.addIssue>[0],
+        );
+      }
+      return z.NEVER;
+    }
+    const owned = freezeValidatedAssetBasedValue(parsed.data);
+    if (owned !== null && typeof owned === "object") validated.add(owned);
+    return owned;
+  });
+}
 
 const videoArtifactSchema = artifactRefSchema.refine(
   (artifact) => artifact.kind === "video",
@@ -36,9 +74,12 @@ const analyzedDescriptionSchema = z.string().max(20_000).superRefine(
   },
 );
 
-export const assetBasedAnalyzedAssetSchema = assetBasedAssetInputSchema.extend({
+const rawAssetBasedAnalyzedAssetSchema = assetBasedAssetInputSchema.extend({
   description: analyzedDescriptionSchema,
 }).strict();
+export const assetBasedAnalyzedAssetSchema = immutableAssetBasedSchema(
+  rawAssetBasedAnalyzedAssetSchema,
+);
 
 const narrationSchema = z.string().max(10_000).superRefine((value, context) => {
   if (value.trim().length === 0) {
@@ -46,19 +87,25 @@ const narrationSchema = z.string().max(10_000).superRefine((value, context) => {
   }
 });
 
-export const assetBasedScriptSceneSchema = z.object({
+const rawAssetBasedScriptSceneSchema = z.object({
   asset_reference: z.string().min(1).max(255),
   duration_seconds: z.number().finite().positive().max(120),
   narrations: z.array(narrationSchema).min(1).max(5),
   scene_number: z.number().int().min(1).max(100),
 }).strict();
+export const assetBasedScriptSceneSchema = immutableAssetBasedSchema(
+  rawAssetBasedScriptSceneSchema,
+);
 
-export const assetBasedPlannedSceneSchema = z.object({
+const rawAssetBasedPlannedSceneSchema = z.object({
   asset: assetBasedAssetInputSchema,
   duration_seconds: z.number().finite().positive().max(120),
   narrations: z.array(narrationSchema).min(1).max(5),
   scene_number: z.number().int().min(1).max(100),
 }).strict();
+export const assetBasedPlannedSceneSchema = immutableAssetBasedSchema(
+  rawAssetBasedPlannedSceneSchema,
+);
 
 const inventoryOperationSchema = z.enum([
   "speech",
@@ -72,7 +119,7 @@ const inventoryOperationSchema = z.enum([
   "final",
 ]);
 
-export const assetBasedArtifactInventoryItemSchema = z.object({
+const rawAssetBasedArtifactInventoryItemSchema = z.object({
   artifact: artifactRefSchema,
   frame_index: z.number().int().min(0).nullable(),
   operation: inventoryOperationSchema,
@@ -94,6 +141,9 @@ export const assetBasedArtifactInventoryItemSchema = z.object({
     context.addIssue({ code: "custom", message: "Inventory operation and artifact kind disagree", path: ["artifact", "kind"] });
   }
 });
+export const assetBasedArtifactInventoryItemSchema = immutableAssetBasedSchema(
+  rawAssetBasedArtifactInventoryItemSchema,
+);
 
 const progressSchema = z.object({
   completed_work: z.number().int().min(0),
@@ -104,18 +154,32 @@ const progressSchema = z.object({
   }
 });
 
-export const assetBasedContextSchema = z.object({
-  analyzed_assets: z.array(assetBasedAnalyzedAssetSchema).max(16),
+const analyzedAssetsSchema = immutableAssetBasedSchema(
+  z.array(assetBasedAnalyzedAssetSchema).max(16),
+);
+const inventorySchema = immutableAssetBasedSchema(
+  z.array(assetBasedArtifactInventoryItemSchema),
+);
+const plannedScenesSchema = immutableAssetBasedSchema(
+  z.array(assetBasedPlannedSceneSchema).max(100),
+);
+const scriptScenesSchema = immutableAssetBasedSchema(
+  z.array(assetBasedScriptSceneSchema).max(100),
+);
+const immutableStoryboardSchema = immutableAssetBasedSchema(storyboardSchema);
+
+const rawAssetBasedContextSchema = z.object({
+  analyzed_assets: analyzedAssetsSchema,
   final_probe: normalizedProbeSchema.nullable(),
   final_video: videoArtifactSchema.nullable(),
   input: assetBasedInputSchema,
-  inventory: z.array(assetBasedArtifactInventoryItemSchema),
+  inventory: inventorySchema,
   progress: progressSchema,
   provider_snapshot: standardProviderSnapshotTraceSchema.nullable(),
-  scenes: z.array(assetBasedPlannedSceneSchema).max(100),
+  scenes: plannedScenesSchema,
   schema_version: z.literal(1),
-  script: z.array(assetBasedScriptSceneSchema).max(100),
-  storyboard: storyboardSchema.nullable(),
+  script: scriptScenesSchema,
+  storyboard: immutableStoryboardSchema.nullable(),
   tail_frame: imageArtifactSchema.nullable(),
   task_id: taskIdSchema,
   template: assetBasedTemplateDescriptorSchema.nullable(),
@@ -181,10 +245,41 @@ export const assetBasedContextSchema = z.object({
       context.addIssue({ code: "custom", message: "Inventory artifact must belong to the task", path: ["inventory", index, "artifact", "task_id"] });
     }
   }
-  if (!standardSafeJsonValueSchema.safeParse(value).success) {
+  if (!isStandardSafeJsonValue(value)) {
     context.addIssue({ code: "custom", message: "AssetBased context must contain safe JSON" });
   }
 });
+
+export type AssetBasedContextV1 =
+  z.output<typeof rawAssetBasedContextSchema> & JsonObject;
+
+const validatedAssetBasedContexts = new WeakSet<object>();
+
+export const assetBasedContextSchema: z.ZodType<AssetBasedContextV1> = z
+  .unknown()
+  .transform((value, context): AssetBasedContextV1 => {
+    if (
+      value !== null &&
+      typeof value === "object" &&
+      validatedAssetBasedContexts.has(value)
+    ) {
+      return value as AssetBasedContextV1;
+    }
+    const parsed = rawAssetBasedContextSchema.safeParse(value);
+    if (!parsed.success) {
+      for (const issue of parsed.error.issues) {
+        context.addIssue(
+          { ...issue } as Parameters<typeof context.addIssue>[0],
+        );
+      }
+      return z.NEVER;
+    }
+    const owned = freezeValidatedAssetBasedValue(
+      parsed.data,
+    ) as AssetBasedContextV1;
+    validatedAssetBasedContexts.add(owned);
+    return owned;
+  });
 
 export const assetBasedOutputSchema = z.object({
   duration_seconds: z.number().finite().nonnegative(),
@@ -209,6 +304,5 @@ export const assetBasedOutputSchema = z.object({
 
 export type AssetBasedAnalyzedAsset =
   z.output<typeof assetBasedAnalyzedAssetSchema>;
-export type AssetBasedContextV1 = z.output<typeof assetBasedContextSchema>;
 export type AssetBasedInput = AssetBasedInputV1;
 export type AssetBasedOutputV1 = z.output<typeof assetBasedOutputSchema>;

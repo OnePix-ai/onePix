@@ -48,6 +48,7 @@
     "m7:gate": "node scripts/run-m7-gate.mjs",
     "m7:scan": "node scripts/run-m7-production-scan.mjs",
     "m8:lifecycle:current": "node scripts/m8/lifecycle.mjs",
+    "m8:performance": "node scripts/m8/paired-performance.mjs",
     "m8:recovery": "node scripts/m8/recovery-drills.mjs",
     "media:fixtures:check": "node scripts/generate-media-fixtures.mjs --check",
     "media:fixtures:update": "node scripts/generate-media-fixtures.mjs --update",

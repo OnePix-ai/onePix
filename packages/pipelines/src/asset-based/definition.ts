@@ -46,8 +46,7 @@ type RunnerAssetBasedDefinition = PipelineDefinition<
 >;
 
 function jsonContext(value: unknown): AssetBasedJsonContext {
-  const context = assetBasedContextSchema.parse(value);
-  return Object.assign(standardSafeJsonRecordSchema.parse(context), context);
+  return assetBasedContextSchema.parse(value);
 }
 
 function jsonOutput(value: unknown): AssetBasedJsonOutput {

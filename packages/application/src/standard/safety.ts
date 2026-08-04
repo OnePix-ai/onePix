@@ -1,5 +1,7 @@
 import { z } from "zod";
 
+import type { JsonObject, JsonValue } from "../ports.js";
+
 const credentialKeyPattern =
   /(?:^|[^A-Za-z0-9_-])([A-Za-z][A-Za-z0-9_-]{0,63})\s*[:=]/gu;
 const secretQueryParameterPattern =
@@ -34,28 +36,58 @@ const secretKeySuffixes = [
   "signature",
   "token",
 ] as const;
+const maximumSafetyCacheEntries = 2_048;
+const credentialKeyCache = new Map<string, boolean>();
+const unsafeStringCache = new Map<string, boolean>();
 
 interface UnsafeStandardJson {
   readonly message: string;
   readonly path: PropertyKey[];
 }
 
-type JsonValue =
-  | boolean
-  | null
-  | number
-  | string
-  | JsonValue[]
-  | { [key: string]: JsonValue };
+interface StandardJsonParseState {
+  readonly ancestors: WeakSet<object>;
+  readonly copy: boolean;
+  issue?: UnsafeStandardJson;
+  readonly path: PropertyKey[];
+}
+
+const INVALID_STANDARD_JSON = Symbol("INVALID_STANDARD_JSON");
+
+function cacheSafetyResult(
+  cache: Map<string, boolean>,
+  key: string,
+  value: boolean,
+): boolean {
+  if (cache.size >= maximumSafetyCacheEntries) {
+    const oldest = cache.keys().next().value;
+    if (oldest !== undefined) cache.delete(oldest);
+  }
+  cache.set(key, value);
+  return value;
+}
 
 function isCredentialKey(key: string): boolean {
+  const cached = credentialKeyCache.get(key);
+  if (cached !== undefined) return cached;
+  let terminal = "";
+  for (let index = key.length - 1; index >= 0; index -= 1) {
+    const candidate = key[index]!.toLowerCase();
+    if (candidate >= "a" && candidate <= "z" || candidate >= "0" && candidate <= "9") {
+      terminal = candidate;
+      break;
+    }
+  }
+  if (!"nylsdtgehr".includes(terminal)) {
+    return cacheSafetyResult(credentialKeyCache, key, false);
+  }
   const normalized = key.toLowerCase().replaceAll(/[^a-z0-9]/g, "");
-  return (
+  return cacheSafetyResult(credentialKeyCache, key, (
     normalized === "auth" ||
     normalized === "bearer" ||
     normalized === "key" ||
     secretKeySuffixes.some((suffix) => normalized.endsWith(suffix))
-  );
+  ));
 }
 
 function containsCredentialAssignment(value: string): boolean {
@@ -97,62 +129,219 @@ function containsDisallowedUriShape(value: string): boolean {
 }
 
 function unsafeString(value: string): boolean {
-  return (
-    containsBasicCredential(value) ||
-    containsBearerCredential(value) ||
-    compactJwtPattern.test(value) ||
-    providerCredentialPattern.test(value) ||
-    containsCredentialAssignment(value) ||
-    secretQueryParameterPattern.test(value) ||
-    uriUserinfoCredentialPattern.test(value) ||
-    containsDisallowedUriShape(value) ||
-    posixAbsolutePathPattern.test(value) ||
-    windowsAbsolutePathPattern.test(value)
-  );
+  const cached = unsafeStringCache.get(value);
+  if (cached !== undefined) return cached;
+  const hasAssignment = value.includes(":") || value.includes("=");
+  const hasSlash = value.includes("/");
+  const providerCandidate =
+    value.includes("sk-") ||
+    value.includes("ghp_") ||
+    value.includes("github_pat_") ||
+    value.includes("xox") ||
+    value.includes("AKIA") ||
+    value.includes("AIza");
+  const authorizationCandidate = /basic|bearer/iu.test(value);
+  return cacheSafetyResult(unsafeStringCache, value, (
+    (authorizationCandidate && containsBasicCredential(value)) ||
+    (authorizationCandidate && containsBearerCredential(value)) ||
+    (value.indexOf(".") !== value.lastIndexOf(".") &&
+      compactJwtPattern.test(value)) ||
+    (providerCandidate && providerCredentialPattern.test(value)) ||
+    (hasAssignment && containsCredentialAssignment(value)) ||
+    (
+      value.includes("=") &&
+      (value.includes("?") || value.includes("&")) &&
+      secretQueryParameterPattern.test(value)
+    ) ||
+    (
+      value.includes("//") &&
+      value.includes("@") &&
+      uriUserinfoCredentialPattern.test(value)
+    ) ||
+    (value.includes("://") && containsDisallowedUriShape(value)) ||
+    (hasSlash && posixAbsolutePathPattern.test(value)) ||
+    (
+      (value.includes("\\") || (hasSlash && value.includes(":"))) &&
+      windowsAbsolutePathPattern.test(value)
+    )
+  ));
 }
 
-function findUnsafeStandardJson(
-  value: JsonValue,
-  path: PropertyKey[] = [],
-): UnsafeStandardJson | undefined {
+function rejectStandardJson(
+  state: StandardJsonParseState,
+  message: string,
+): typeof INVALID_STANDARD_JSON {
+  state.issue ??= { message, path: [...state.path] };
+  return INVALID_STANDARD_JSON;
+}
+
+function cloneStandardSafeJson(
+  value: unknown,
+  state: StandardJsonParseState,
+): JsonValue | typeof INVALID_STANDARD_JSON {
   if (typeof value === "string") {
     return unsafeString(value)
-      ? { message: "Standard JSON contains an unsafe string", path }
-      : undefined;
+      ? rejectStandardJson(state, "Standard JSON contains an unsafe string")
+      : value;
+  }
+  if (typeof value === "number") {
+    return Number.isFinite(value)
+      ? value
+      : rejectStandardJson(state, "Standard JSON contains an invalid value");
+  }
+  if (typeof value === "boolean" || value === null) {
+    return value;
   }
   if (Array.isArray(value)) {
-    for (const [index, nested] of value.entries()) {
-      const issue = findUnsafeStandardJson(nested, [...path, index]);
-      if (issue !== undefined) return issue;
+    if (state.ancestors.has(value)) {
+      return rejectStandardJson(state, "Standard JSON contains a cycle");
     }
-    return undefined;
-  }
-  if (value === null || typeof value !== "object") {
-    return undefined;
-  }
-  for (const [key, nested] of Object.entries(value)) {
-    const nestedPath = [...path, key];
-    if (isCredentialKey(key)) {
-      return { message: "Standard JSON contains a credential-bearing key", path: nestedPath };
+    state.ancestors.add(value);
+    try {
+      const parsed: JsonValue[] = [];
+      for (let index = 0; index < value.length; index += 1) {
+        state.path.push(index);
+        if (!Object.prototype.hasOwnProperty.call(value, index)) {
+          return rejectStandardJson(
+            state,
+            "Standard JSON contains an invalid value",
+          );
+        }
+        const nested = cloneStandardSafeJson(value[index], state);
+        state.path.pop();
+        if (nested === INVALID_STANDARD_JSON) return nested;
+        if (state.copy) parsed.push(nested);
+      }
+      return state.copy ? parsed : value as JsonValue[];
+    } finally {
+      state.ancestors.delete(value);
     }
-    const issue = findUnsafeStandardJson(nested, nestedPath);
-    if (issue !== undefined) return issue;
   }
-  return undefined;
+  if (typeof value !== "object") {
+    return rejectStandardJson(state, "Standard JSON contains an invalid value");
+  }
+  let prototype: object | null;
+  let keys: string[];
+  try {
+    prototype = Object.getPrototypeOf(value);
+    keys = Object.keys(value);
+    if (
+      Object.getOwnPropertySymbols(value).some((key) =>
+        Object.prototype.propertyIsEnumerable.call(value, key)
+      )
+    ) {
+      return rejectStandardJson(state, "Standard JSON contains an invalid key");
+    }
+  } catch {
+    return rejectStandardJson(state, "Standard JSON contains an invalid value");
+  }
+  if (prototype !== Object.prototype && prototype !== null) {
+    return rejectStandardJson(state, "Standard JSON contains an invalid object");
+  }
+  if (state.ancestors.has(value)) {
+    return rejectStandardJson(state, "Standard JSON contains a cycle");
+  }
+  state.ancestors.add(value);
+  try {
+    const parsed: Record<string, JsonValue> = {};
+    for (const key of keys) {
+      state.path.push(key);
+      if (isCredentialKey(key)) {
+        return rejectStandardJson(
+          state,
+          "Standard JSON contains a credential-bearing key",
+        );
+      }
+      let nestedValue: unknown;
+      try {
+        nestedValue = (value as Record<string, unknown>)[key];
+      } catch {
+        return rejectStandardJson(
+          state,
+          "Standard JSON contains an invalid value",
+        );
+      }
+      const nested = cloneStandardSafeJson(nestedValue, state);
+      state.path.pop();
+      if (nested === INVALID_STANDARD_JSON) return nested;
+      if (!state.copy) continue;
+      if (key === "__proto__") {
+        Object.defineProperty(parsed, key, {
+          configurable: true,
+          enumerable: true,
+          value: nested,
+          writable: true,
+        });
+      } else {
+        parsed[key] = nested;
+      }
+    }
+    return parsed;
+  } finally {
+    state.ancestors.delete(value);
+  }
 }
 
-function addStandardSafeJsonIssue(value: JsonValue, context: z.RefinementCtx): void {
-  const issue = findUnsafeStandardJson(value);
-  if (issue !== undefined) {
-    context.addIssue({ code: "custom", ...issue });
-  }
+function parseStandardSafeJson(value: unknown): {
+  readonly issue?: UnsafeStandardJson;
+  readonly value?: JsonValue;
+} {
+  const state: StandardJsonParseState = {
+    ancestors: new WeakSet(),
+    copy: true,
+    path: [],
+  };
+  const parsed = cloneStandardSafeJson(value, state);
+  return parsed === INVALID_STANDARD_JSON
+    ? { issue: state.issue! }
+    : { value: parsed };
 }
 
-export const standardSafeJsonValueSchema = z.json().superRefine(addStandardSafeJsonIssue);
+export function isStandardSafeJsonValue(value: unknown): value is JsonValue {
+  const state: StandardJsonParseState = {
+    ancestors: new WeakSet(),
+    copy: false,
+    path: [],
+  };
+  return cloneStandardSafeJson(value, state) !== INVALID_STANDARD_JSON;
+}
 
-export const standardSafeJsonRecordSchema = z
-  .record(z.string(), z.json())
-  .superRefine(addStandardSafeJsonIssue);
+function addParseIssue(
+  context: z.RefinementCtx,
+  issue: UnsafeStandardJson,
+): void {
+  context.addIssue({ code: "custom", ...issue });
+}
+
+export const standardSafeJsonValueSchema = z.unknown().transform(
+  (value, context): JsonValue => {
+    const parsed = parseStandardSafeJson(value);
+    if (parsed.issue !== undefined) {
+      addParseIssue(context, parsed.issue);
+      return z.NEVER;
+    }
+    return parsed.value!;
+  },
+);
+
+export const standardSafeJsonRecordSchema = z.unknown().transform(
+  (value, context): JsonObject => {
+    const parsed = parseStandardSafeJson(value);
+    if (
+      parsed.issue !== undefined ||
+      parsed.value === null ||
+      Array.isArray(parsed.value) ||
+      typeof parsed.value !== "object"
+    ) {
+      addParseIssue(context, parsed.issue ?? {
+        message: "Standard JSON record must be an object",
+        path: [],
+      });
+      return z.NEVER;
+    }
+    return parsed.value;
+  },
+);
 
 export type StandardSafeJsonValue = z.output<typeof standardSafeJsonValueSchema>;
 export type StandardSafeJsonRecord = z.output<typeof standardSafeJsonRecordSchema>;
