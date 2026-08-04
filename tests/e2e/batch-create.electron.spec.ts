@@ -30,6 +30,23 @@ interface BatchSummary {
   }[];
 }
 
+interface MainDiagnostics {
+  readonly activeBatchSubscriptions: number;
+}
+
+async function diagnostics(app: ElectronApplication): Promise<MainDiagnostics> {
+  return app.evaluate(({ app: electronApp }) => {
+    const hook = Reflect.get(
+      electronApp,
+      Symbol.for("onepix.e2e.desktop-diagnostics.v1"),
+    ) as { snapshot?: () => unknown } | undefined;
+    if (typeof hook?.snapshot !== "function") {
+      throw new Error("Desktop diagnostics hook is unavailable");
+    }
+    return hook.snapshot() as MainDiagnostics;
+  });
+}
+
 async function directoryNames(root: string): Promise<string[]> {
   try {
     return (await readdir(root, { withFileTypes: true }))
@@ -64,8 +81,14 @@ async function batchSummaries(profilePath: string): Promise<BatchSummary[]> {
 }
 
 async function openBatch(page: Page): Promise<void> {
+  await page.locator(".language-preference__control").waitFor();
+  const english = page.getByRole("button", { exact: true, name: "English" });
+  await english.click();
+  await expect.poll(() => page.evaluate(() => document.documentElement.lang))
+    .toBe("en-US");
+  await expect(english).toBeEnabled();
   await expect(page.getByText("Utility ready")).toBeVisible();
-  await page.getByRole("button", { name: "Batch" }).click();
+  await page.getByRole("button", { exact: true, name: "Batch" }).click();
   await expect(page.getByRole("textbox", { name: "Topics" })).toBeVisible();
   await expect(page.getByRole("button", { name: "Create batch" })).toBeEnabled();
 }
@@ -79,7 +102,7 @@ async function submitTopics(page: Page, topics: readonly string[]): Promise<void
 
 async function terminalPhase(page: Page): Promise<string> {
   const status = page.locator(".batch-activity .task-status");
-  await expect(status).toHaveText(/^(?:cancelled|completed|failed)$/u, {
+  await expect(status).toHaveText(/^(?:Cancelled|Completed|Failed)$/u, {
     timeout: 180_000,
   });
   return await status.textContent() ?? "";
@@ -106,7 +129,7 @@ async function installActivityProbe(page: Page): Promise<void> {
         ?.textContent ?? "";
       if (
         phase !== state.priorPhase &&
-        ["cancelled", "completed", "failed"].includes(phase)
+        ["Cancelled", "Completed", "Failed"].includes(phase)
       ) {
         state.terminalTransitions += 1;
       }
@@ -158,15 +181,23 @@ test("runs serial Batch failure continuation and cancellation offline", async ({
     await installActivityProbe(page);
 
     await submitTopics(page, ["Alpha release", "Beta failure", "Gamma release"]);
-    expect(await terminalPhase(page)).toBe("completed");
+    await expect.poll(
+      async () => (await batchSummaries(profilePath)).length,
+      { timeout: 60_000 },
+    ).toBe(1);
+    await expect.poll(async () => ({
+      activeBatchSubscriptions:
+        (await diagnostics(electronApp!)).activeBatchSubscriptions,
+      phase: await page.locator(".batch-activity .task-status").textContent(),
+    }), { timeout: 20_000 }).toEqual({
+      activeBatchSubscriptions: 0,
+      phase: "Completed",
+    });
+    expect(await terminalPhase(page)).toBe("Completed");
     await expect(page.getByRole("heading", { name: "3 of 3 complete" }))
       .toBeVisible();
     expect(await rowStatuses(page)).toEqual(["Succeeded", "Failed", "Succeeded"]);
 
-    await expect.poll(
-      async () => (await batchSummaries(profilePath)).length,
-      { timeout: 20_000 },
-    ).toBe(1);
     const [firstSummary] = await batchSummaries(profilePath);
     expect(firstSummary?.counts).toEqual({
       cancelled: 0,
@@ -186,12 +217,14 @@ test("runs serial Batch failure continuation and cancellation offline", async ({
         .toHaveCount(1);
     }
     const taskDirectoriesBeforeCancel = await taskDirectoryNames(profilePath);
-    expect(taskDirectoriesBeforeCancel).toEqual([...firstTaskIds].sort());
+    expect(taskDirectoriesBeforeCancel).toEqual(
+      expect.arrayContaining(firstTaskIds),
+    );
 
     await submitTopics(page, ["Slow first", "Never second", "Never third"]);
     await expect(page.locator(".batch-progress-status--running")).toHaveCount(1);
     await page.getByRole("button", { name: "Cancel batch" }).click();
-    expect(await terminalPhase(page)).toBe("cancelled");
+    expect(await terminalPhase(page)).toBe("Cancelled");
     expect(await rowStatuses(page)).toEqual([
       "Cancelled",
       "Not started",

@@ -286,6 +286,7 @@ export interface IpcHandlerDependencies {
 interface Registration {
   readonly routes: ReadonlyMap<IpcChannel, IpcHandler>;
   debugSnapshot(): {
+    activeBatchSubscriptions: number;
     activeSenders: number;
     activeTaskSubscriptions: number;
   };
@@ -488,14 +489,21 @@ class HandlerRegistration implements Registration {
     return this.#routes;
   }
 
-  debugSnapshot(): { activeSenders: number; activeTaskSubscriptions: number } {
+  debugSnapshot(): {
+    activeBatchSubscriptions: number;
+    activeSenders: number;
+    activeTaskSubscriptions: number;
+  } {
+    let activeBatchSubscriptions = 0;
     let activeTaskSubscriptions = 0;
     for (const entry of this.#entries.values()) {
       if (entry.active) {
+        activeBatchSubscriptions += entry.batches.size;
         activeTaskSubscriptions += entry.tasks.size;
       }
     }
     return {
+      activeBatchSubscriptions,
       activeSenders: [...this.#entries.values()].filter((entry) => entry.active).length,
       activeTaskSubscriptions,
     };
@@ -2580,7 +2588,8 @@ class HandlerRegistration implements Registration {
     if (
       invalidateEntry &&
       pending.entry.active &&
-      pending.entry.tasks.size === 0
+      pending.entry.tasks.size === 0 &&
+      pending.entry.batches.size === 0
     ) {
       this.#invalidateEntry(pending.entry);
     }

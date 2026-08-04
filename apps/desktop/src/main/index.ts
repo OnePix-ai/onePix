@@ -1185,6 +1185,7 @@ function createElectronRenderBridgeChannel(): {
 }
 
 function snapshotDesktopDiagnostics(): {
+  activeBatchSubscriptions: number;
   activeSenders: number;
   activeTaskSubscriptions: number;
   blockedNavigationUrls: string[];
@@ -1213,6 +1214,7 @@ function snapshotDesktopDiagnostics(): {
 } {
   const [window] = BrowserWindow.getAllWindows();
   const ipc = ownership.ipc?.debugSnapshot() ?? {
+    activeBatchSubscriptions: 0,
     activeSenders: 0,
     activeTaskSubscriptions: 0,
   };

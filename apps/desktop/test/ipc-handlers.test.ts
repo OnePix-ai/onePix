@@ -3149,6 +3149,40 @@ describe("registerIpcHandlers", () => {
     expect(JSON.stringify(response)).not.toMatch(/provider-secret|\/private/);
   });
 
+  it("keeps a live Batch subscription when a concurrent preview settles", async () => {
+    const harness = createHarness({ ready: true });
+    const taskIds = [
+      "task_preview",
+      "task_batch",
+      "task_child_0",
+      "task_child_1",
+    ];
+    harness.dependencies.nextTaskId = () => taskIds.shift() ?? "task_extra";
+    registerIpcHandlers(harness.dependencies);
+
+    const preview = handlerFor(harness, ipcChannels.templatePreview)(
+      harness.event,
+      TEMPLATE_PREVIEW_REQUEST,
+    );
+    await settleIpc();
+    await handlerFor(harness, ipcChannels.batchStart)(harness.event, {
+      input: BATCH_INPUT,
+    });
+    await handlerFor(harness, ipcChannels.batchSubscribe)(harness.event, {
+      batch_id: "task_batch",
+    });
+
+    harness.utility.emit(previewCompleted("request_1", "task_preview"));
+    await expect(preview).resolves.toMatchObject({ ok: true });
+    harness.utility.emit(utilityBatchEvent());
+    await settleIpc();
+
+    expect(harness.sender.sent).toContainEqual({
+      channel: ipcChannels.batchSubscribe,
+      value: { activity: batchActivity(), batch_id: "task_batch" },
+    });
+  });
+
   it("allocates one plus N Batch IDs and queues activity until subscribe acknowledgement", async () => {
     const harness = createHarness({ ready: true });
     const taskIds = ["task_batch", "task_child_0", "task_child_1"];
@@ -3313,6 +3347,7 @@ describe("registerIpcHandlers", () => {
     const registration = registerIpcHandlers(harness.dependencies);
 
     expect(registration.debugSnapshot()).toEqual({
+      activeBatchSubscriptions: 0,
       activeSenders: 0,
       activeTaskSubscriptions: 0,
     });
@@ -3320,12 +3355,14 @@ describe("registerIpcHandlers", () => {
       task_id: "task_1",
     });
     expect(registration.debugSnapshot()).toEqual({
+      activeBatchSubscriptions: 0,
       activeSenders: 1,
       activeTaskSubscriptions: 1,
     });
 
     harness.senderLifecycle.emitNavigation(harness.sender);
     expect(registration.debugSnapshot()).toEqual({
+      activeBatchSubscriptions: 0,
       activeSenders: 0,
       activeTaskSubscriptions: 0,
     });
