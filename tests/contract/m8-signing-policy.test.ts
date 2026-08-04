@@ -1,0 +1,300 @@
+import { createHash } from "node:crypto";
+import { readFile } from "node:fs/promises";
+import { dirname, join } from "node:path";
+import { fileURLToPath } from "node:url";
+
+import { describe, expect, it } from "vitest";
+
+import {
+  assertMacArchiveParity,
+  runMacSignatureVerification,
+} from "../../scripts/release/verify-macos-signature.mjs";
+import {
+  runWindowsSignatureVerification,
+  verifyReleaseTarget,
+} from "../../scripts/release/verify-target.mjs";
+
+const repositoryRoot = dirname(dirname(dirname(fileURLToPath(import.meta.url))));
+const entitlements = "<plist><dict><key>com.apple.security.cs.allow-jit</key><true/></dict></plist>";
+
+function macRunner(overrides: {
+  architecture?: string;
+  codesignDetails?: string;
+  codesignDetailsByPath?: Readonly<Record<string, string>>;
+  staplerExit?: number;
+} = {}) {
+  return async (command: string, args: readonly string[]) => {
+    if (command === "lipo") {
+      return { exitCode: 0, stderr: "", stdout: overrides.architecture ?? "x86_64\n" };
+    }
+    if (command === "codesign" && args.includes("--entitlements")) {
+      return { exitCode: 0, stderr: entitlements, stdout: "" };
+    }
+    if (command === "codesign" && args.includes("-dv")) {
+      const subject = args.at(-1);
+      return {
+        exitCode: 0,
+        stderr: (subject === undefined
+          ? undefined
+          : overrides.codesignDetailsByPath?.[subject]) ?? overrides.codesignDetails ?? [
+          "Authority=Developer ID Application: onePix (PUBLICTEAM)",
+          "TeamIdentifier=PUBLICTEAM",
+          "Runtime Version=15.0.0",
+        ].join("\n"),
+        stdout: "",
+      };
+    }
+    if (command === "xcrun" && args.includes("stapler")) {
+      return { exitCode: overrides.staplerExit ?? 0, stderr: "", stdout: "The validate action worked!" };
+    }
+    return { exitCode: 0, stderr: "", stdout: "accepted" };
+  };
+}
+
+const macInput = {
+  appPath: "/release/onePix.app",
+  artifactSha256: "a".repeat(64),
+  certificateIdentity: "Developer ID Application: onePix (PUBLICTEAM)",
+  dmgPath: "/release/onePix.dmg",
+  entitlementsSha256: createHash("sha256").update(entitlements).digest("hex"),
+  executablePaths: [
+    "/release/onePix.app/Contents/MacOS/onePix",
+    "/release/onePix.app/Contents/Resources/ffmpeg/ffmpeg",
+    "/release/onePix.app/Contents/Resources/ffmpeg/ffprobe",
+  ],
+  now: () => new Date("2026-08-04T08:00:00.000Z"),
+  target: "darwin-x64" as const,
+  teamId: "PUBLICTEAM",
+};
+
+describe("M8 macOS signature verification", () => {
+  it("executes strict bounded platform verification and returns public facts", async () => {
+    const calls: string[][] = [];
+    const observation = await runMacSignatureVerification(macInput, {
+      run: async (command, args) => {
+        calls.push([command, ...args]);
+        return macRunner()(command, args);
+      },
+    });
+
+    expect(calls).toContainEqual([
+      "codesign",
+      "--verify",
+      "--deep",
+      "--strict",
+      "--verbose=4",
+      macInput.appPath,
+    ]);
+    expect(calls).toContainEqual([
+      "spctl",
+      "--assess",
+      "--type",
+      "execute",
+      "--verbose=4",
+      macInput.appPath,
+    ]);
+    expect(calls).toContainEqual([
+      "xcrun",
+      "stapler",
+      "validate",
+      macInput.dmgPath,
+    ]);
+    expect(observation).toEqual({
+      architecture: "x86_64",
+      artifact_sha256: "a".repeat(64),
+      certificate_identity: "Developer ID Application: onePix (PUBLICTEAM)",
+      checked_at: "2026-08-04T08:00:00.000Z",
+      entitlements_sha256: macInput.entitlementsSha256,
+      hardened_runtime: true,
+      notarized: true,
+      schema_version: 1,
+      stapled: true,
+      target: "darwin-x64",
+      team_id: "PUBLICTEAM",
+    });
+    expect(JSON.stringify(observation)).not.toContain("/release/");
+  });
+
+  it("rejects wrong architecture, identity, Team ID, entitlements, and staple", async () => {
+    await expect(runMacSignatureVerification(macInput, {
+      run: macRunner({ architecture: "arm64" }),
+    })).rejects.toThrow("architecture");
+    await expect(runMacSignatureVerification(macInput, {
+      run: macRunner({
+        codesignDetails: "Authority=Developer ID Application: Other (OTHERTEAM)\nTeamIdentifier=OTHERTEAM\nRuntime Version=15.0.0",
+      }),
+    })).rejects.toThrow("identity");
+    await expect(runMacSignatureVerification({
+      ...macInput,
+      entitlementsSha256: "f".repeat(64),
+    }, {
+      run: macRunner(),
+    })).rejects.toThrow("entitlements");
+    await expect(runMacSignatureVerification(macInput, {
+      run: macRunner({ staplerExit: 1 }),
+    })).rejects.toThrow("stapler");
+  });
+
+  it("cross-checks every executable certificate identity", async () => {
+    await expect(runMacSignatureVerification(macInput, {
+      run: macRunner({
+        codesignDetailsByPath: {
+          [macInput.executablePaths[1]!]: [
+            "Authority=Developer ID Application: Other (OTHERTEAM)",
+            "TeamIdentifier=OTHERTEAM",
+            "Runtime Version=15.0.0",
+          ].join("\n"),
+        },
+      }),
+    })).rejects.toThrow("identity");
+  });
+
+  it("does not expose native runner failures", async () => {
+    const privateFailure = "/private/signing/developer-id.p12";
+    const result = runMacSignatureVerification(macInput, {
+      run: async () => {
+        throw new Error(privateFailure);
+      },
+    });
+
+    await expect(result).rejects.toThrow("macOS architecture verification failed");
+    await expect(result).rejects.not.toThrow(privateFailure);
+  });
+
+  it("requires DMG and ZIP to contain the same app and asar identity", () => {
+    expect(assertMacArchiveParity({
+      dmg: { app_identity: "ai.onepix.desktop@0.1.0", app_asar_sha256: "a".repeat(64) },
+      zip: { app_identity: "ai.onepix.desktop@0.1.0", app_asar_sha256: "a".repeat(64) },
+    })).toBe("pass");
+    expect(() => assertMacArchiveParity({
+      dmg: { app_identity: "ai.onepix.desktop@0.1.0", app_asar_sha256: "a".repeat(64) },
+      zip: { app_identity: "ai.onepix.desktop@0.1.0", app_asar_sha256: "b".repeat(64) },
+    })).toThrow("DMG and ZIP");
+  });
+});
+
+describe("M8 Windows signature verification", () => {
+  it("uses the reviewed PowerShell verifier and accepts only public JSON", async () => {
+    const calls: string[][] = [];
+    const observation = await runWindowsSignatureVerification({
+      applicationPath: "C:\\release\\onePix.exe",
+      artifactSha256: "c".repeat(64),
+      certificateSubject: "CN=onePix",
+      certificateThumbprint: "d".repeat(40),
+      ffmpegPath: "C:\\release\\ffmpeg.exe",
+      ffprobePath: "C:\\release\\ffprobe.exe",
+      installerPath: "C:\\release\\onePix-Setup.exe",
+      now: () => new Date("2026-08-04T08:00:00.000Z"),
+      verifierPath: "C:\\repo\\scripts\\release\\verify-windows-signature.ps1",
+    }, {
+      run: async (command, args) => {
+        calls.push([command, ...args]);
+        return {
+          exitCode: 0,
+          stderr: "",
+          stdout: JSON.stringify({
+            architecture: "x64",
+            certificate_subject: "CN=onePix",
+            certificate_thumbprint: "d".repeat(40),
+            files: ["installer", "application", "ffmpeg", "ffprobe"],
+            schema_version: 1,
+          }),
+        };
+      },
+    });
+
+    expect(calls[0]?.slice(0, 6)).toEqual([
+      "powershell",
+      "-NoProfile",
+      "-NonInteractive",
+      "-ExecutionPolicy",
+      "Bypass",
+      "-File",
+    ]);
+    expect(observation).toMatchObject({
+      architecture: "x64",
+      artifact_sha256: "c".repeat(64),
+      certificate_subject: "CN=onePix",
+      certificate_thumbprint: "d".repeat(40),
+      target: "win32-x64",
+    });
+    expect(JSON.stringify(observation)).not.toContain("C:\\release");
+
+    const script = await readFile(
+      join(repositoryRoot, "scripts", "release", "verify-windows-signature.ps1"),
+      "utf8",
+    );
+    expect(script).toContain("Get-AuthenticodeSignature");
+    expect(script).toContain("0x8664");
+    expect(script).not.toContain("Write-Host");
+  });
+
+  it("rejects malformed or mismatched PowerShell observations", async () => {
+    const input = {
+      applicationPath: "C:\\release\\onePix.exe",
+      artifactSha256: "c".repeat(64),
+      certificateSubject: "CN=onePix",
+      certificateThumbprint: "d".repeat(40),
+      ffmpegPath: "C:\\release\\ffmpeg.exe",
+      ffprobePath: "C:\\release\\ffprobe.exe",
+      installerPath: "C:\\release\\onePix-Setup.exe",
+      verifierPath: "C:\\repo\\verify.ps1",
+    };
+    await expect(runWindowsSignatureVerification(input, {
+      run: async () => ({ exitCode: 1, stderr: "private failure", stdout: "" }),
+    })).rejects.toThrow("Windows signature verifier failed");
+    await expect(runWindowsSignatureVerification(input, {
+      run: async () => ({
+        exitCode: 0,
+        stderr: "",
+        stdout: JSON.stringify({
+          architecture: "x86",
+          certificate_subject: "CN=Other",
+          certificate_thumbprint: "e".repeat(40),
+          files: ["installer"],
+          schema_version: 1,
+        }),
+      }),
+    })).rejects.toThrow("Windows signature observation");
+  });
+
+  it("does not expose PowerShell runner failures", async () => {
+    const privateFailure = "C:\\private\\signing-certificate.pfx";
+    const result = runWindowsSignatureVerification({
+      applicationPath: "C:\\release\\onePix.exe",
+      artifactSha256: "c".repeat(64),
+      certificateSubject: "CN=onePix",
+      certificateThumbprint: "d".repeat(40),
+      ffmpegPath: "C:\\release\\ffmpeg.exe",
+      ffprobePath: "C:\\release\\ffprobe.exe",
+      installerPath: "C:\\release\\onePix-Setup.exe",
+      verifierPath: "C:\\repo\\verify.ps1",
+    }, {
+      run: async () => {
+        throw new Error(privateFailure);
+      },
+    });
+
+    await expect(result).rejects.toThrow("Windows signature verifier failed");
+    await expect(result).rejects.not.toThrow(privateFailure);
+  });
+});
+
+describe("M8 host verification dispatch", () => {
+  it("defers an unsupported target without invoking platform tools", async () => {
+    let invoked = false;
+
+    await expect(verifyReleaseTarget({ target: "win32-x64" }, {
+      platform: "darwin",
+      run: async () => {
+        invoked = true;
+        throw new Error("must not run");
+      },
+    })).resolves.toEqual({
+      schema_version: 1,
+      state: "TRUSTED_DEFERRED",
+      target: "win32-x64",
+    });
+    expect(invoked).toBe(false);
+  });
+});

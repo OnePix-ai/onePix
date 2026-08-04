@@ -58,6 +58,7 @@
     "package:win:x64": "pnpm --filter @onepix/desktop package --win --x64",
     "playwright": "playwright",
     "release:candidate": "node scripts/release/candidate.mjs",
+    "release:environment": "node scripts/release/release-environment.mjs",
     "release:version": "node scripts/release/version.mjs",
     "supply-chain:check": "node scripts/release/supply-chain.mjs --check",
     "supply-chain:update": "node scripts/release/supply-chain.mjs --update",

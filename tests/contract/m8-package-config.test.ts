@@ -56,6 +56,7 @@ describe("M8 package configuration split", () => {
       { target: "zip" },
     ]);
     expect(release.win.target).toEqual([{ target: "nsis" }]);
+    expect(release.win.signExts).toEqual([".exe"]);
     expect(release.mac).toMatchObject({
       entitlements: "../../build/entitlements.mac.plist",
       entitlementsInherit: "../../build/entitlements.mac.plist",
@@ -128,6 +129,7 @@ describe("M8 package configuration split", () => {
       "package:release:mac:arm64": "pnpm --filter @onepix/desktop package:release:mac:arm64",
       "package:release:mac:x64": "pnpm --filter @onepix/desktop package:release:mac:x64",
       "package:release:win:x64": "pnpm --filter @onepix/desktop package:release:win:x64",
+      "release:environment": "node scripts/release/release-environment.mjs",
     });
     expect(workspace.allowBuilds).toEqual({
       electron: true,

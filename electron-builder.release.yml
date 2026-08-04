@@ -23,6 +23,8 @@ mac:
 win:
   certificateSubjectName: ${env.WINDOWS_CERTIFICATE_SUBJECT}
   signAndEditExecutable: true
+  signExts:
+    - .exe
   target:
     - target: nsis
 
