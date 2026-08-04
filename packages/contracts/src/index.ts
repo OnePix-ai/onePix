@@ -19,6 +19,7 @@ export {
   historyPageSchema,
   historyStatusCountsSchema,
   historyTaskSummarySchema,
+  historyVideoSaveResultSchema,
   normalizedRendererTextSchema,
   type HistoryDeleteResultV1,
   type HistoryDetailV1,
@@ -31,6 +32,7 @@ export {
   type HistoryPageV1,
   type HistoryStatusCountsV1,
   type HistoryTaskSummaryV1,
+  type HistoryVideoSaveResultV1,
 } from "./history.js";
 export {
   historyAbsolutePathSchema,
@@ -47,6 +49,9 @@ export {
   historyImportedEventSchema,
   historyListCommandSchema,
   historyListedEventSchema,
+  historyVideoSaveCommandSchema,
+  historyVideoSavedEventSchema,
+  historyVideoSaveGrantSchema,
   historyMediaDescriptorSchema,
   historyUtilityDetailSchema,
   historyUtilityErrorSchema,
@@ -58,6 +63,7 @@ export {
   type HistoryUtilityDetailV1,
   type HistoryUtilityErrorV1,
   type HistoryUtilityRequestId,
+  type HistoryVideoSaveGrantV1,
   type LegacyImportGrantV1,
 } from "./history-utility.js";
 export {

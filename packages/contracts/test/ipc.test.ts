@@ -475,6 +475,7 @@ describe("ipcContract", () => {
       historyGet: "history:get",
       historyImportLegacy: "history:import-legacy",
       historyList: "history:list",
+      historySaveVideo: "history:save-video",
       providerActionTransferCatalog: "provider:action-transfer-catalog",
       providerCatalog: "provider:catalog",
       providerCredentialSet: "provider:credential-set",
@@ -500,12 +501,13 @@ describe("ipcContract", () => {
     expect(Object.keys(ipcContract)).toEqual(Object.values(ipcChannels));
   });
 
-  it("defines five fixed strict history routes", () => {
+  it("defines six fixed strict history routes", () => {
     expect(ipcChannels.historyList).toBe("history:list");
     expect(ipcChannels.historyGet).toBe("history:get");
     expect(ipcChannels.historyImportLegacy).toBe("history:import-legacy");
     expect(ipcChannels.historyExportTask).toBe("history:export-task");
     expect(ipcChannels.historyDeleteTask).toBe("history:delete-task");
+    expect(ipcChannels.historySaveVideo).toBe("history:save-video");
 
     expect(ipcContract[ipcChannels.historyList].request.parse({
       query: { schema_version: 1 },
@@ -528,6 +530,9 @@ describe("ipcContract", () => {
     expect(ipcContract[ipcChannels.historyDeleteTask].request.safeParse({
       task_id: "task_history_contract",
     }).success).toBe(true);
+    expect(ipcContract[ipcChannels.historySaveVideo].request.safeParse({
+      task_id: "task_history_contract",
+    }).success).toBe(true);
 
     for (const channel of [
       ipcChannels.historyList,
@@ -535,6 +540,7 @@ describe("ipcContract", () => {
       ipcChannels.historyImportLegacy,
       ipcChannels.historyExportTask,
       ipcChannels.historyDeleteTask,
+      ipcChannels.historySaveVideo,
     ] as const) {
       expect(ipcContract[channel].request.safeParse({ unexpected: true }).success)
         .toBe(false);

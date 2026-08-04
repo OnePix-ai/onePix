@@ -14,6 +14,7 @@ import {
   historyListQuerySchema,
   historyPageSchema,
   historyTaskSummarySchema,
+  historyVideoSaveResultSchema,
   normalizedRendererTextSchema,
 } from "./history.js";
 
@@ -71,6 +72,18 @@ export const historyExportGrantSchema = z.object({
   destination_path: historyAbsolutePathSchema.refine(
     (value) => value.toLowerCase().endsWith(".zip"),
     "History export destination must be a ZIP",
+  ),
+  expires_at: z.iso.datetime({ offset: true }),
+  grant_id: historyGrantIdSchema,
+  replace: z.boolean(),
+  schema_version: z.literal(1),
+  task_id: taskIdSchema,
+}).strict();
+
+export const historyVideoSaveGrantSchema = z.object({
+  destination_path: historyAbsolutePathSchema.refine(
+    (value) => value.toLowerCase().endsWith(".mp4"),
+    "History video save destination must be an MP4",
   ),
   expires_at: z.iso.datetime({ offset: true }),
   grant_id: historyGrantIdSchema,
@@ -228,6 +241,13 @@ export const historyExportCommandSchema = z.object({
 }).strict().superRefine((command, context) => {
   checkGrantWindow(command.timestamp, command.grant.expires_at, context);
 });
+export const historyVideoSaveCommandSchema = z.object({
+  ...historyEnvelope,
+  grant: historyVideoSaveGrantSchema,
+  type: z.literal("history.save-video"),
+}).strict().superRefine((command, context) => {
+  checkGrantWindow(command.timestamp, command.grant.expires_at, context);
+});
 export const historyDeleteCommandSchema = z.object({
   ...historyEnvelope,
   task_id: taskIdSchema,
@@ -254,6 +274,11 @@ export const historyExportedEventSchema = z.object({
   result: historyExportResultSchema,
   type: z.literal("history.exported"),
 }).strict();
+export const historyVideoSavedEventSchema = z.object({
+  ...historyEnvelope,
+  result: historyVideoSaveResultSchema,
+  type: z.literal("history.video-saved"),
+}).strict();
 export const historyDeletedEventSchema = z.object({
   ...historyEnvelope,
   result: historyDeleteResultSchema,
@@ -262,7 +287,14 @@ export const historyDeletedEventSchema = z.object({
 export const historyFailedEventSchema = z.object({
   ...historyEnvelope,
   error: historyUtilityErrorSchema,
-  operation: z.enum(["list", "get", "import", "export", "delete"]),
+  operation: z.enum([
+    "list",
+    "get",
+    "import",
+    "export",
+    "save-video",
+    "delete",
+  ]),
   type: z.literal("history.failed"),
 }).strict();
 
@@ -274,5 +306,8 @@ export type HistoryMediaDescriptorV1 = z.infer<
 >;
 export type LegacyImportGrantV1 = z.infer<typeof legacyImportGrantSchema>;
 export type HistoryExportGrantV1 = z.infer<typeof historyExportGrantSchema>;
+export type HistoryVideoSaveGrantV1 = z.infer<
+  typeof historyVideoSaveGrantSchema
+>;
 export type HistoryUtilityDetailV1 = z.infer<typeof historyUtilityDetailSchema>;
 export type HistoryUtilityErrorV1 = z.infer<typeof historyUtilityErrorSchema>;

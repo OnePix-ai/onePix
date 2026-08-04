@@ -63,6 +63,10 @@ describe("desktop IPC contract exports", () => {
       { ok: true }
     >["value"];
     type Subscription = ReturnType<OnePixApi["task"]["subscribe"]>;
+    type HistoryVideoSaveValue = Extract<
+      IpcResponse<typeof ipcChannels.historySaveVideo>,
+      { ok: true }
+    >["value"];
 
     expectTypeOf<keyof OnePixApi>().toEqualTypeOf<
       | "health"
@@ -76,6 +80,14 @@ describe("desktop IPC contract exports", () => {
     expectTypeOf<keyof OnePixApi["health"]>().toEqualTypeOf<"get">();
     expectTypeOf<keyof OnePixApi["history"]>().toEqualTypeOf<
       "deleteTask" | "exportTask" | "get" | "importLegacy" | "list"
+    >();
+    expectTypeOf<HistoryVideoSaveValue>().toMatchTypeOf<
+      | { readonly schema_version: 1; readonly status: "cancelled" }
+      | {
+        readonly display_name: string;
+        readonly schema_version: 1;
+        readonly status: "saved";
+      }
     >();
     expectTypeOf<keyof OnePixApi["providers"]>().toEqualTypeOf<
       | "actionTransferCatalog"

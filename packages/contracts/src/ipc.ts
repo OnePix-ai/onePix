@@ -24,6 +24,7 @@ import {
   historyImportResultSchema,
   historyListQuerySchema,
   historyPageSchema,
+  historyVideoSaveResultSchema,
 } from "./history.js";
 
 export { taskIdSchema } from "@onepix/domain";
@@ -35,6 +36,7 @@ export const ipcChannels = {
   historyGet: "history:get",
   historyImportLegacy: "history:import-legacy",
   historyList: "history:list",
+  historySaveVideo: "history:save-video",
   providerActionTransferCatalog: "provider:action-transfer-catalog",
   providerCatalog: "provider:catalog",
   providerCredentialSet: "provider:credential-set",
@@ -498,6 +500,10 @@ export const ipcContract = {
   [ipcChannels.historyList]: {
     request: z.object({ query: historyListQuerySchema }).strict(),
     response: responseSchema(historyPageSchema),
+  },
+  [ipcChannels.historySaveVideo]: {
+    request: taskRequestSchema,
+    response: responseSchema(historyVideoSaveResultSchema),
   },
   [ipcChannels.providerActionTransferCatalog]: {
     request: emptyRequestSchema,

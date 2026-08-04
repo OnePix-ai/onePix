@@ -343,6 +343,20 @@ export const historyExportResultSchema = z.discriminatedUnion("status", [
   }).strict(),
 ]);
 
+export const historyVideoSaveResultSchema = z.discriminatedUnion("status", [
+  z.object({ schema_version: z.literal(1), status: z.literal("cancelled") })
+    .strict(),
+  z.object({
+    display_name: normalizedRendererTextSchema.pipe(z.string().max(255))
+      .refine(
+        (value) => value.toLowerCase().endsWith(".mp4"),
+        "History video save must be an MP4",
+      ),
+    schema_version: z.literal(1),
+    status: z.literal("saved"),
+  }).strict(),
+]);
+
 export const historyDeleteResultSchema = z.discriminatedUnion("status", [
   z.object({
     schema_version: z.literal(1),
@@ -366,4 +380,7 @@ export type HistoryFactV1 = z.output<typeof historyFactSchema>;
 export type HistoryDetailV1 = z.output<typeof historyDetailSchema>;
 export type HistoryImportResultV1 = z.output<typeof historyImportResultSchema>;
 export type HistoryExportResultV1 = z.output<typeof historyExportResultSchema>;
+export type HistoryVideoSaveResultV1 = z.output<
+  typeof historyVideoSaveResultSchema
+>;
 export type HistoryDeleteResultV1 = z.output<typeof historyDeleteResultSchema>;

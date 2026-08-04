@@ -3,6 +3,7 @@ import {
   historyUtilityDetailSchema,
   legacyImportGrantSchema,
   historyExportGrantSchema,
+  historyVideoSaveGrantSchema,
   preparedProviderRegistryIdSchema,
   utilityCommandSchema,
   utilityEventSchema,
@@ -283,7 +284,7 @@ const HISTORY_DETAIL = {
 };
 
 describe("history Utility contracts", () => {
-  it("accepts exact bounded list, get, import, export, and delete commands", () => {
+  it("accepts exact bounded list, get, import, export, save, and delete commands", () => {
     const importGrant = {
       expires_at: "2026-08-04T08:05:00.000Z",
       grant_id: HISTORY_GRANT_ID,
@@ -298,9 +299,18 @@ describe("history Utility contracts", () => {
       schema_version: 1 as const,
       task_id: HISTORY_TASK_ID,
     };
+    const videoSaveGrant = {
+      destination_path: "C:\\Users\\example\\history.mp4",
+      expires_at: "2026-08-04T08:05:00.000Z",
+      grant_id: HISTORY_GRANT_ID,
+      replace: false,
+      schema_version: 1 as const,
+      task_id: HISTORY_TASK_ID,
+    };
 
     expect(legacyImportGrantSchema.parse(importGrant)).toEqual(importGrant);
     expect(historyExportGrantSchema.parse(exportGrant)).toEqual(exportGrant);
+    expect(historyVideoSaveGrantSchema.parse(videoSaveGrant)).toEqual(videoSaveGrant);
 
     const commands = [
       {
@@ -315,6 +325,11 @@ describe("history Utility contracts", () => {
       },
       { ...HISTORY_ENVELOPE, grant: importGrant, type: "history.import" },
       { ...HISTORY_ENVELOPE, grant: exportGrant, type: "history.export" },
+      {
+        ...HISTORY_ENVELOPE,
+        grant: videoSaveGrant,
+        type: "history.save-video",
+      },
       {
         ...HISTORY_ENVELOPE,
         task_id: HISTORY_TASK_ID,
@@ -412,6 +427,15 @@ describe("history Utility contracts", () => {
       {
         ...HISTORY_ENVELOPE,
         result: {
+          display_name: "task_history_contract.mp4",
+          schema_version: 1,
+          status: "saved",
+        },
+        type: "history.video-saved",
+      },
+      {
+        ...HISTORY_ENVELOPE,
+        result: {
           schema_version: 1,
           status: "deleted",
           task_id: HISTORY_TASK_ID,
@@ -437,6 +461,10 @@ describe("history Utility contracts", () => {
       type: "history.failed" as const,
     };
     expect(utilityEventSchema.parse(failure)).toEqual(failure);
+    expect(utilityEventSchema.parse({
+      ...failure,
+      operation: "save-video",
+    })).toMatchObject({ operation: "save-video" });
     expect(utilityEventSchema.safeParse({
       ...failure,
       error: { ...failure.error, message: "Failed at /private/task" },

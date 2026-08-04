@@ -48,6 +48,8 @@ import {
   historyImportedEventSchema,
   historyListCommandSchema,
   historyListedEventSchema,
+  historyVideoSaveCommandSchema,
+  historyVideoSavedEventSchema,
 } from "./history-utility.js";
 
 export const utilityStartupRequestId = "utility_startup";
@@ -110,6 +112,7 @@ export const utilityCommandSchema = z.discriminatedUnion("type", [
   historyGetCommandSchema,
   historyImportCommandSchema,
   historyExportCommandSchema,
+  historyVideoSaveCommandSchema,
   historyDeleteCommandSchema,
   z
     .object({
@@ -197,6 +200,7 @@ export const utilityEventSchema = z.discriminatedUnion("type", [
   historyGotEventSchema,
   historyImportedEventSchema,
   historyExportedEventSchema,
+  historyVideoSavedEventSchema,
   historyDeletedEventSchema,
   historyFailedEventSchema,
   z

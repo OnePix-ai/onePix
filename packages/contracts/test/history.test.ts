@@ -9,6 +9,7 @@ import {
   historyMediaRefSchema,
   historyPageSchema,
   historyTaskSummarySchema,
+  historyVideoSaveResultSchema,
 } from "../src/history.js";
 
 const NOW = "2026-08-04T08:00:00.000Z";
@@ -257,5 +258,25 @@ describe("desktop history contracts", () => {
         task_id: TASK_ID,
       })).toMatchObject({ status, task_id: TASK_ID });
     }
+
+    expect(historyVideoSaveResultSchema.parse({
+      display_name: "task_history_contract.mp4",
+      schema_version: 1,
+      status: "saved",
+    })).toEqual({
+      display_name: "task_history_contract.mp4",
+      schema_version: 1,
+      status: "saved",
+    });
+    expect(historyVideoSaveResultSchema.parse({
+      schema_version: 1,
+      status: "cancelled",
+    })).toEqual({ schema_version: 1, status: "cancelled" });
+    expect(historyVideoSaveResultSchema.safeParse({
+      destination_path: "/private/task_history_contract.mp4",
+      display_name: "task_history_contract.mp4",
+      schema_version: 1,
+      status: "saved",
+    }).success).toBe(false);
   });
 });
