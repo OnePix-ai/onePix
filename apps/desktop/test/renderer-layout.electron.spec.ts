@@ -419,6 +419,92 @@ describe("onePix renderer Electron layout fixture", () => {
         const { application, page } = runtime;
         await page.getByText("Utility ready").waitFor();
         await page.getByRole("combobox", { name: "Template" }).waitFor();
+        await page.getByRole("button", { name: "Batch" }).click();
+        const layoutTopics = Array.from(
+          { length: 100 },
+          (_, index) =>
+            `Topic ${String(index + 1).padStart(3, "0")} keeps its status readable inside the bounded Batch row`,
+        );
+        await page.getByRole("textbox", { name: "Topics" }).fill(
+          layoutTopics.join("\n"),
+        );
+        await page.getByRole("button", { name: "Create batch" }).click();
+        await page.getByRole("list", { name: "Batch items" }).waitFor();
+        await expect.poll(() =>
+          page.locator(".batch-progress-row").count()
+        ).toBe(100);
+        await page.locator(".batch-progress-status--running").waitFor();
+        const batchGeometry = await page.evaluate((viewportWidth) => {
+          const source = document.querySelector<HTMLElement>(".source-type-control");
+          const create = document.querySelector<HTMLElement>(
+            ".batch-create-form .action-button",
+          );
+          const cancel = document.querySelector<HTMLElement>(
+            'button[aria-label="Cancel batch"]',
+          );
+          const list = document.querySelector<HTMLElement>(".batch-progress-list");
+          const activity = document.querySelector<HTMLElement>(".batch-activity");
+          const history = document.querySelector<HTMLElement>("#history");
+          const rows = [...document.querySelectorAll<HTMLElement>(
+            ".batch-progress-row",
+          )];
+          const inside = (child: DOMRect, parent: DOMRect): boolean =>
+            child.left >= parent.left - 0.5 &&
+            child.right <= parent.right + 0.5 &&
+            child.top >= parent.top - 0.5 &&
+            child.bottom <= parent.bottom + 0.5;
+          const horizontallyContained = (element: HTMLElement | null): boolean => {
+            if (element === null) return false;
+            const rect = element.getBoundingClientRect();
+            return rect.width > 0 && rect.left >= -0.5 &&
+              rect.right <= viewportWidth + 0.5;
+          };
+          return {
+            activityBeforeHistory: activity !== null && history !== null &&
+              activity.getBoundingClientRect().bottom <=
+                history.getBoundingClientRect().top + 0.5,
+            cancelContained: horizontallyContained(cancel),
+            createContained: horizontallyContained(create),
+            documentOverflow:
+              document.documentElement.scrollWidth >
+                document.documentElement.clientWidth,
+            listScrolls: list !== null &&
+              list.scrollHeight > list.clientHeight + 1 &&
+              getComputedStyle(list).overflowY === "auto",
+            rowContentContained: rows.every((row) => {
+              const rowRect = row.getBoundingClientRect();
+              const topic = row.querySelector<HTMLElement>(".batch-progress-topic");
+              const status = row.querySelector<HTMLElement>(".batch-progress-status");
+              return topic !== null && status !== null &&
+                inside(topic.getBoundingClientRect(), rowRect) &&
+                inside(status.getBoundingClientRect(), rowRect);
+            }),
+            rowsDoNotOverlap: rows.every((row, index) => index === 0 ||
+              row.getBoundingClientRect().top >=
+                rows[index - 1]!.getBoundingClientRect().bottom - 0.5),
+            sourceContained: horizontallyContained(source) &&
+              source!.scrollWidth <= source!.clientWidth + 1,
+          };
+        }, width);
+        expect(batchGeometry).toEqual({
+          activityBeforeHistory: true,
+          cancelContained: true,
+          createContained: true,
+          documentOverflow: false,
+          listScrolls: true,
+          rowContentContained: true,
+          rowsDoNotOverlap: true,
+          sourceContained: true,
+        });
+        await page.getByRole("button", { name: "Cancel batch" }).click();
+        await page.locator(".batch-activity .task-status").filter({
+          hasText: "cancelled",
+        }).waitFor();
+        await page.getByRole("button", { name: "Script" }).click();
+        await page.getByRole("combobox", { name: "Template" }).waitFor();
+        await expect.poll(() =>
+          page.getByRole("button", { name: "Create video" }).isEnabled()
+        ).toBe(true);
         await page.getByRole("textbox", { name: "Script" }).fill("Renderer layout task");
         await page.getByRole("button", { name: "Create video" }).click();
         await page.getByRole("heading", { name: "Task started" }).waitFor();
@@ -647,6 +733,7 @@ describe("onePix renderer Electron layout fixture", () => {
         expect(runtimeIdentity.electronVersion).toBe(electronPackageVersion);
         expect(realpathSync(runtimeIdentity.executablePath)).toBe(electronExecutable);
         expect(geometry.apiKeys).toEqual([
+          "batch",
           "health",
           "history",
           "providers",

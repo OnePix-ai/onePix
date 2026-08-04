@@ -17,6 +17,7 @@ import {
 import { describe, expect, it } from "vitest";
 
 import {
+  createUtilityBatchFixturePolicy,
   createUtilityBatchService,
   type UtilityBatchProgressObserver,
 } from "../src/utility/batch/service.js";
@@ -230,6 +231,77 @@ describe("Utility Batch service", () => {
       { error: { code: "WORKFLOW_FAILED", message: "Batch item failed" }, status: "failed" },
       { error: { code: "WORKFLOW_FAILED", message: "Batch item failed" }, status: "failed" },
     ]);
+  });
+
+  it("contains deterministic fixture outcomes behind an optional child wrapper", async () => {
+    const runs = new Map<TaskId, TaskRunV1>();
+    const started: TaskId[] = [];
+    const service = createUtilityBatchService({
+      coordinator: {
+        cancel: async () => undefined,
+        start: async (taskId) => {
+          started.push(taskId);
+          runs.set(taskId, run(taskId, "completed"));
+        },
+      },
+      defaultTemplate,
+      fixturePolicy: createUtilityBatchFixturePolicy({
+        failureIndex: 1,
+        slowSecondBatch: false,
+      }),
+      runIndex: { put: async () => undefined },
+      summaries: new RecordingSummaries(),
+      taskStore: { loadRun: async (taskId) => runs.get(taskId) },
+    });
+
+    const result = await service.execute({
+      batchId: "task_batch",
+      childTaskIds: ["task_first", "task_second", "task_third"],
+      input: input(["first", "second", "third"]),
+    }, new AbortController().signal, progressObserver([]));
+
+    expect(started).toEqual(["task_first", "task_second", "task_third"]);
+    expect(result.items.map((item) => item.status)).toEqual([
+      "succeeded",
+      "failed",
+      "succeeded",
+    ]);
+    expect(result.items[1]).toMatchObject({
+      error: { code: "WORKFLOW_FAILED", message: "Batch item failed" },
+    });
+  });
+
+  it("delays only the second Batch first item until cancellation", async () => {
+    const policy = createUtilityBatchFixturePolicy({
+      slowSecondBatch: true,
+    });
+    const operation = async () => ({ output: {}, status: "succeeded" as const });
+    await expect(policy.runChild({
+      index: 0,
+      signal: new AbortController().signal,
+      taskId: "task_first",
+    }, operation)).resolves.toMatchObject({ status: "succeeded" });
+
+    const controller = new AbortController();
+    let secondOperationCalled = false;
+    const delayed = policy.runChild({
+      index: 0,
+      signal: controller.signal,
+      taskId: "task_second",
+    }, async () => {
+      secondOperationCalled = true;
+      return operation();
+    });
+    await Promise.resolve();
+    expect(secondOperationCalled).toBe(false);
+    controller.abort();
+    await expect(delayed).resolves.toMatchObject({ status: "cancelled" });
+
+    await expect(policy.runChild({
+      index: 0,
+      signal: new AbortController().signal,
+      taskId: "task_third",
+    }, operation)).resolves.toMatchObject({ status: "succeeded" });
   });
 
   it("rejects ID count and uniqueness violations before starting a child", async () => {

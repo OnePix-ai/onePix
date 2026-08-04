@@ -200,6 +200,7 @@ async function expectSecureLaunch(
   });
   expect(sandbox).toEqual({
     apiKeys: [
+      "batch",
       "health",
       "history",
       "providers",

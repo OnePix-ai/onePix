@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 
 import {
   parseUtilityExecutionMode,
+  readUtilityBatchFixtureSetting,
   readUtilityFixtureCapabilitySetting,
 } from "../src/utility-execution-mode.js";
 
@@ -33,5 +34,54 @@ describe("Utility execution mode", () => {
     expect(() =>
       readUtilityFixtureCapabilitySetting("development", "true")
     ).toThrow("Utility fixture capability setting is invalid");
+  });
+
+  it("parses Batch fixtures only behind every unpackaged E2E guard", () => {
+    expect(readUtilityBatchFixtureSetting(
+      "development",
+      "1",
+      true,
+      "1",
+      "1",
+    )).toEqual({ failureIndex: 1, slowSecondBatch: true });
+    expect(readUtilityBatchFixtureSetting(
+      "development",
+      "1",
+      true,
+      undefined,
+      undefined,
+    )).toBeUndefined();
+    for (const candidate of [
+      ["packaged", "1", true, "invalid", "invalid"],
+      ["development", undefined, true, "invalid", "invalid"],
+      ["development", "1", false, "invalid", "invalid"],
+    ] as const) {
+      expect(readUtilityBatchFixtureSetting(
+        candidate[0],
+        candidate[1],
+        candidate[2],
+        candidate[3],
+        candidate[4],
+      )).toBeUndefined();
+    }
+  });
+
+  it("rejects malformed active Batch fixture values", () => {
+    for (const failureIndex of ["-1", "01", "1.5", "100", "secret"]) {
+      expect(() => readUtilityBatchFixtureSetting(
+        "development",
+        "1",
+        true,
+        failureIndex,
+        undefined,
+      )).toThrow("Utility Batch fixture setting is invalid");
+    }
+    expect(() => readUtilityBatchFixtureSetting(
+      "development",
+      "1",
+      true,
+      "1",
+      "true",
+    )).toThrow("Utility Batch fixture setting is invalid");
   });
 });

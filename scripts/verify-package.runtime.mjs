@@ -137,6 +137,7 @@ const MAC_FRAMEWORK_LINKS = new Map([
   ["Squirrel.framework/Versions/Current", "A"],
 ]);
 const EXPECTED_API_KEYS = [
+  "batch",
   "health",
   "history",
   "providers",

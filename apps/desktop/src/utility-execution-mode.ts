@@ -1,5 +1,10 @@
 export type UtilityExecutionMode = "development" | "packaged";
 
+export interface UtilityBatchFixtureSetting {
+  readonly failureIndex?: number;
+  readonly slowSecondBatch: boolean;
+}
+
 export function parseUtilityExecutionMode(
   value: unknown,
 ): UtilityExecutionMode {
@@ -16,4 +21,45 @@ export function readUtilityFixtureCapabilitySetting(
   if (value === undefined || value === "") return false;
   if (value === "1") return true;
   throw new TypeError("Utility fixture capability setting is invalid");
+}
+
+export function readUtilityBatchFixtureSetting(
+  modeValue: unknown,
+  e2eModeValue: unknown,
+  fixtureCapabilities: boolean,
+  failureIndexValue: unknown,
+  slowSecondBatchValue: unknown,
+): UtilityBatchFixtureSetting | undefined {
+  const mode = parseUtilityExecutionMode(modeValue);
+  if (
+    mode === "packaged" ||
+    e2eModeValue !== "1" ||
+    fixtureCapabilities !== true
+  ) {
+    return undefined;
+  }
+
+  const hasFailureIndex = failureIndexValue !== undefined &&
+    failureIndexValue !== "";
+  const hasSlowSecondBatch = slowSecondBatchValue !== undefined &&
+    slowSecondBatchValue !== "";
+  if (!hasFailureIndex && !hasSlowSecondBatch) return undefined;
+
+  let failureIndex: number | undefined;
+  if (hasFailureIndex) {
+    if (
+      typeof failureIndexValue !== "string" ||
+      !/^(?:0|[1-9][0-9]?)$/u.test(failureIndexValue)
+    ) {
+      throw new TypeError("Utility Batch fixture setting is invalid");
+    }
+    failureIndex = Number(failureIndexValue);
+  }
+  if (hasSlowSecondBatch && slowSecondBatchValue !== "1") {
+    throw new TypeError("Utility Batch fixture setting is invalid");
+  }
+  return Object.freeze({
+    ...(failureIndex === undefined ? {} : { failureIndex }),
+    slowSecondBatch: hasSlowSecondBatch,
+  });
 }

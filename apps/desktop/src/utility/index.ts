@@ -76,7 +76,10 @@ import {
   UtilityPipelineExecutionAdapter,
   type UtilityPort,
 } from "./runtime.js";
-import { createUtilityBatchService } from "./batch/service.js";
+import {
+  createUtilityBatchFixturePolicy,
+  createUtilityBatchService,
+} from "./batch/service.js";
 import {
   ProviderCredentialBridgeClient,
   UtilityProviderHost,
@@ -108,6 +111,7 @@ import { HistoryVideoSaveService } from "./history/video-save-service.js";
 import { prewarmWindowsMediaLauncher } from "./windows-media-launcher.js";
 import {
   parseUtilityExecutionMode,
+  readUtilityBatchFixtureSetting,
   readUtilityFixtureCapabilitySetting,
 } from "../utility-execution-mode.js";
 import { UtilityGenerationMediaStore } from "./asset-based/generation-media-store.js";
@@ -455,6 +459,16 @@ const fixtureCapabilities = readUtilityFixtureCapabilitySetting(
   executionMode,
   process.env.ONEPIX_M4_FIXTURE_CAPABILITIES,
 );
+const batchFixtureSetting = readUtilityBatchFixtureSetting(
+  executionMode,
+  process.env.ONEPIX_E2E_TEST_MODE,
+  fixtureCapabilities,
+  process.env.ONEPIX_M7C_FIXTURE_BATCH_FAILURE_INDEX,
+  process.env.ONEPIX_M7C_FIXTURE_BATCH_SLOW_SECOND,
+);
+const batchFixturePolicy = batchFixtureSetting === undefined
+  ? undefined
+  : createUtilityBatchFixturePolicy(batchFixtureSetting);
 const fixtureCapabilityAuditPath = join(
   userDataRoot,
   "onepix",
@@ -715,6 +729,7 @@ const batchService = createUtilityBatchService({
     id: defaultBatchTemplateCandidate.id,
     version: defaultBatchTemplateCandidate.version,
   }),
+  ...(batchFixturePolicy === undefined ? {} : { fixturePolicy: batchFixturePolicy }),
   runIndex: {
     put: (run) => historyRepository.putDerivedRun(run),
   },

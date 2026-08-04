@@ -32,8 +32,69 @@ const preview = Object.freeze({
   schema_version: 1,
   task_id: "task_01j00000000000000000000000",
 });
+let batchActivityListener;
+let batchTopics = [];
+
+function runningBatchActivity() {
+  return {
+    active_index: 0,
+    batch_id: "layout_batch",
+    completed: 0,
+    items: batchTopics.map((_topic, index) => index === 0
+      ? { index, status: "running", task_id: "layout_batch_child_0" }
+      : { index, status: "pending" }),
+    phase: "running",
+    schema_version: 1,
+    total: batchTopics.length,
+  };
+}
+
+function cancelledBatchActivity() {
+  return {
+    active_index: null,
+    batch_id: "layout_batch",
+    completed: batchTopics.length,
+    items: batchTopics.map((_topic, index) => index === 0
+      ? {
+          error: {
+            code: "TASK_CANCELLED",
+            message: "Batch item cancelled",
+            retryable: false,
+          },
+          index,
+          status: "cancelled",
+          task_id: "layout_batch_child_0",
+        }
+      : { index, status: "not_started" }),
+    phase: "cancelled",
+    schema_version: 1,
+    total: batchTopics.length,
+  };
+}
 
 contextBridge.exposeInMainWorld("onePix", {
+  batch: {
+    cancel: async (batchId) => {
+      batchActivityListener?.(cancelledBatchActivity());
+      return { batch_id: batchId };
+    },
+    start: async (input) => {
+      batchTopics = [...input.topics];
+      return { batch_id: "layout_batch" };
+    },
+    subscribe: (_batchId, listener) => {
+      let active = true;
+      batchActivityListener = listener;
+      queueMicrotask(() => {
+        if (active) listener(runningBatchActivity());
+      });
+      return () => {
+        if (!active) return;
+        active = false;
+        if (batchActivityListener === listener) batchActivityListener = undefined;
+      };
+    },
+  },
   health: {
     get: async () => ({}),
   },

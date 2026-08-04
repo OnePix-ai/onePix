@@ -1547,6 +1547,7 @@ describe("desktop package configuration", () => {
     }));
     const healthyProbe: RendererProbe = {
       apiKeys: [
+        "batch",
         "health",
         "history",
         "providers",

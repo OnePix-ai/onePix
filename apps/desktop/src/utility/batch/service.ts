@@ -46,6 +46,22 @@ export interface UtilityBatchRunIndex {
   put(run: TaskRunV1): Promise<void>;
 }
 
+export interface UtilityBatchFixturePolicy {
+  runChild(
+    value: {
+      readonly index: number;
+      readonly signal: AbortSignal;
+      readonly taskId: TaskId;
+    },
+    operation: () => Promise<BatchChildOutcome>,
+  ): Promise<BatchChildOutcome>;
+}
+
+export interface UtilityBatchFixtureConfiguration {
+  readonly failureIndex?: number;
+  readonly slowSecondBatch: boolean;
+}
+
 export interface UtilityBatchService {
   execute(
     request: UtilityBatchExecutionRequest,
@@ -57,6 +73,7 @@ export interface UtilityBatchService {
 export interface UtilityBatchServiceDependencies {
   readonly coordinator: Pick<TaskCoordinator, "cancel" | "start">;
   readonly defaultTemplate: TemplateBundleRef;
+  readonly fixturePolicy?: UtilityBatchFixturePolicy;
   readonly runIndex: UtilityBatchRunIndex;
   readonly summaries: BatchSummaryStore;
   readonly taskStore: Pick<TaskStore, "loadRun">;
@@ -79,62 +96,74 @@ export function createUtilityBatchService(
         request.batchId,
         ...request.childTaskIds,
       ]);
+      const childIndexes = new Map(
+        request.childTaskIds.map((taskId, index) => [taskId, index] as const),
+      );
       const child = {
         cancel: (taskId: TaskId) => dependencies.coordinator.cancel(taskId),
         run: async (taskId: TaskId, draft: unknown): Promise<BatchChildOutcome> => {
-          const standard = createStandardInput(draft, { defaultTemplate });
-          const pipelineRequest = pipelineRequestSchema.parse({
-            input: standard,
-            pipeline_id: "standard",
-            pipeline_version: "1.0.0",
-            schema_version: 1,
-          });
-          try {
-            await dependencies.coordinator.start(taskId, pipelineRequest);
-          } catch {
-            // A terminal run may already have been persisted before the call failed.
-          }
-          let run: TaskRunV1 | undefined;
-          try {
-            const candidate = await dependencies.taskStore.loadRun(taskId);
-            run = candidate === undefined ? undefined : taskRunSchema.parse(candidate);
-          } catch {
-            return { error: workflowError, status: "failed" };
-          }
-          if (
-            run === undefined ||
-            run.task_id !== taskId ||
-            run.pipeline_id !== "standard" ||
-            run.pipeline_version !== "1.0.0" ||
-            run.status === "pending" ||
-            run.status === "running"
-          ) {
-            return { error: workflowError, status: "failed" };
-          }
-          try {
-            await dependencies.runIndex.put(run);
-          } catch {
-            return { error: storageError, status: "failed" };
-          }
-          if (run.status === "completed") {
-            return { output: { task_id: taskId }, status: "succeeded" };
-          }
-          if (run.status === "cancelled") {
+          const index = childIndexes.get(taskId);
+          if (index === undefined) throw inputError;
+          const operation = async (): Promise<BatchChildOutcome> => {
+            const standard = createStandardInput(draft, { defaultTemplate });
+            const pipelineRequest = pipelineRequestSchema.parse({
+              input: standard,
+              pipeline_id: "standard",
+              pipeline_version: "1.0.0",
+              schema_version: 1,
+            });
+            try {
+              await dependencies.coordinator.start(taskId, pipelineRequest);
+            } catch {
+              // A terminal run may already have been persisted before the call failed.
+            }
+            let run: TaskRunV1 | undefined;
+            try {
+              const candidate = await dependencies.taskStore.loadRun(taskId);
+              run = candidate === undefined
+                ? undefined
+                : taskRunSchema.parse(candidate);
+            } catch {
+              return { error: workflowError, status: "failed" };
+            }
+            if (
+              run === undefined ||
+              run.task_id !== taskId ||
+              run.pipeline_id !== "standard" ||
+              run.pipeline_version !== "1.0.0" ||
+              run.status === "pending" ||
+              run.status === "running"
+            ) {
+              return { error: workflowError, status: "failed" };
+            }
+            try {
+              await dependencies.runIndex.put(run);
+            } catch {
+              return { error: storageError, status: "failed" };
+            }
+            if (run.status === "completed") {
+              return { output: { task_id: taskId }, status: "succeeded" };
+            }
+            if (run.status === "cancelled") {
+              return {
+                error: normalizeError(run.error, errorRecord(
+                  "TASK_CANCELLED",
+                  "Batch item cancelled",
+                )),
+                status: "cancelled",
+              };
+            }
             return {
-              error: normalizeError(run.error, errorRecord(
-                "TASK_CANCELLED",
-                "Batch item cancelled",
-              )),
-              status: "cancelled",
+              error: normalizeError(
+                run.error,
+                run.status === "interrupted" ? interruptedError : workflowError,
+              ),
+              status: "failed",
             };
-          }
-          return {
-            error: normalizeError(
-              run.error,
-              run.status === "interrupted" ? interruptedError : workflowError,
-            ),
-            status: "failed",
           };
+          return dependencies.fixturePolicy === undefined
+            ? operation()
+            : dependencies.fixturePolicy.runChild({ index, signal, taskId }, operation);
         },
       };
       return createBatchUseCase({
@@ -149,6 +178,52 @@ export function createUtilityBatchService(
         summaries: dependencies.summaries,
       }).execute(request.input, signal);
     },
+  });
+}
+
+export function createUtilityBatchFixturePolicy(
+  configuration: UtilityBatchFixtureConfiguration,
+): UtilityBatchFixturePolicy {
+  const failureIndex = configuration.failureIndex;
+  if (
+    (failureIndex !== undefined && (
+      !Number.isInteger(failureIndex) || failureIndex < 0 || failureIndex > 99
+    )) ||
+    typeof configuration.slowSecondBatch !== "boolean"
+  ) {
+    throw inputError;
+  }
+  let batchOrdinal = 0;
+  let failureInjected = false;
+  const policy: UtilityBatchFixturePolicy = {
+    async runChild(value, operation): Promise<BatchChildOutcome> {
+      if (value.index === 0) batchOrdinal += 1;
+      if (configuration.slowSecondBatch && batchOrdinal === 2 && value.index === 0) {
+        await waitForAbort(value.signal);
+        return {
+          error: errorRecord("TASK_CANCELLED", "Batch item cancelled"),
+          status: "cancelled",
+        };
+      }
+      const outcome = await operation();
+      if (
+        !failureInjected &&
+        batchOrdinal === 1 &&
+        value.index === failureIndex
+      ) {
+        failureInjected = true;
+        return { error: workflowError, status: "failed" };
+      }
+      return outcome;
+    },
+  };
+  return Object.freeze(policy);
+}
+
+async function waitForAbort(signal: AbortSignal): Promise<void> {
+  if (signal.aborted) return;
+  await new Promise<void>((resolve) => {
+    signal.addEventListener("abort", () => resolve(), { once: true });
   });
 }
 

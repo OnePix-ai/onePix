@@ -91,6 +91,14 @@ describe("renderer layout runtime", () => {
     ]) {
       expect(layoutPreload).toContain(`${method}:`);
     }
+    expect(layoutPreload).toContain("batch: {");
+    for (const method of ["cancel", "start", "subscribe"]) {
+      expect(layoutPreload).toContain(`${method}:`);
+    }
+    expect(source).toContain('name: "Batch items"');
+    expect(source).toContain("length: 100");
+    expect(source).toContain("listScrolls");
+    expect(source).toContain("rowContentContained");
     expect(actionTransferForm).not.toMatch(/TaskActivity|<dialog|<ul/);
     expect(taskWorkspace).toContain('aria-label="Transfer"');
     expect(taskWorkspace).toContain('title="Transfer"');
