@@ -7,6 +7,12 @@ import {
 } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
 
+import { useI18n } from "../../localization/LocaleProvider.js";
+import type {
+  MessageKey,
+  Translate,
+} from "../../localization/core.js";
+
 type Api = Window["onePix"];
 type RendererProviderProfile =
   Awaited<ReturnType<Api["providers"]["list"]>>[number];
@@ -54,7 +60,7 @@ interface EditableProvider {
 
 interface RowStatus {
   kind: "error" | "pending" | "success";
-  message: string;
+  message: MessageKey;
 }
 
 type RowAction = "refresh" | "save" | "test";
@@ -163,27 +169,27 @@ function validationError(
   credentialConfigured: boolean,
   accessKey: string,
   secret: string,
-): string | undefined {
+): MessageKey | undefined {
   if (!isEdgeSpeech(profile)) {
     if (isComfyUi(profile)) {
       if (!exactComfyUiOrigin(editable.origin)) {
-        return "Enter an exact loopback ComfyUI URL.";
+        return "providers.error.comfyOrigin";
       }
     } else if (!exactHttpsOrigin(editable.origin)) {
-      return "Enter an exact HTTPS origin.";
+      return "providers.error.httpsOrigin";
     }
   }
   if (
     isOpenAi(profile) &&
     (editable.modelId.length === 0 || editable.modelId.length > 128)
   ) {
-    return "Enter a model ID.";
+    return "providers.error.modelId";
   }
   if (positiveInteger(editable.timeoutMs) === undefined) {
-    return "Timeout must be a positive integer.";
+    return "providers.error.timeout";
   }
   if (positiveInteger(editable.concurrency) === undefined) {
-    return "Concurrency must be a positive integer.";
+    return "providers.error.concurrency";
   }
   if (
     !isComfyUi(profile) &&
@@ -191,21 +197,21 @@ function validationError(
     editable.proxyOrigin.length > 0 &&
     !exactHttpsOrigin(editable.proxyOrigin)
   ) {
-    return "Enter an exact HTTPS proxy origin.";
+    return "providers.error.proxyOrigin";
   }
   if (
     !isComfyUi(profile) &&
     !isEdgeSpeech(profile) &&
     parsedResultOrigins(editable.resultOrigins) === undefined
   ) {
-    return "Enter up to 8 exact HTTPS result origins.";
+    return "providers.error.resultOrigins";
   }
   if (
     isKling(profile) &&
     ((accessKey.length === 0) !== (secret.length === 0) ||
       (!credentialConfigured && (accessKey.length === 0 || secret.length === 0)))
   ) {
-    return "Enter both Kling access and secret keys.";
+    return "providers.error.klingKeys";
   }
   if (
     !isComfyUi(profile) &&
@@ -214,7 +220,7 @@ function validationError(
     !credentialConfigured &&
     secret.length === 0
   ) {
-    return "Enter an API key.";
+    return "providers.error.apiKey";
   }
   return undefined;
 }
@@ -275,24 +281,30 @@ function providerDraft(
   };
 }
 
-function availabilityText(summary: WorkflowAvailability): string {
-  return `${summary.ready} ready, ${summary.mapping_required} mapping required, ` +
-    `${summary.unsupported_output} unsupported`;
+function availabilityText(
+  summary: WorkflowAvailability,
+  translate: Translate,
+): string {
+  return translate("providers.workflowSummary", {
+    mapping: summary.mapping_required,
+    ready: summary.ready,
+    unsupported: summary.unsupported_output,
+  });
 }
 
 function pendingActionMessage(
   action: RowAction,
   profile: RendererProviderProfile,
-): string {
+): MessageKey {
   switch (action) {
     case "refresh":
-      return "Refreshing workflows";
+      return "providers.refreshing";
     case "save":
-      return "Saving provider";
+      return "providers.saving";
     case "test":
       return isRemoteSafe(profile)
-        ? "Testing connection"
-        : "Validating configuration";
+        ? "providers.testing"
+        : "providers.validating";
   }
 }
 
@@ -326,6 +338,7 @@ function ProviderEditor({
   profile,
   profileResultToken,
 }: ProviderEditorProps): React.JSX.Element {
+  const { t } = useI18n();
   const [credentialConfigured, setCredentialConfigured] = useState(
     profile.credential_configured,
   );
@@ -370,7 +383,10 @@ function ProviderEditor({
     setEditable(next);
   };
 
-  const startAction = (next: RowAction, message: string): number | undefined => {
+  const startAction = (
+    next: RowAction,
+    message: MessageKey,
+  ): number | undefined => {
     const token = beginOperation(profile.profile_id, next);
     if (token === undefined) return undefined;
     ownedOperationTokens.current.add(token);
@@ -406,7 +422,7 @@ function ProviderEditor({
       capturedEditable,
       enabled,
     );
-    const token = startAction("save", "Saving provider");
+    const token = startAction("save", "providers.saving");
     if (token === undefined) return;
     try {
       const credential = credentialForSave(
@@ -438,11 +454,11 @@ function ProviderEditor({
         }
         setCredentialConfigured(committedProfile.credential_configured);
         setEnabled(committedProfile.enabled);
-        setStatus({ kind: "success", message: "Provider saved" });
+        setStatus({ kind: "success", message: "providers.saved" });
       }
     } catch {
       if (mounted.current && isOperationCurrent(profile.profile_id, token)) {
-        setStatus({ kind: "error", message: "Provider could not be saved." });
+        setStatus({ kind: "error", message: "providers.saveFailed" });
       }
     } finally {
       finishAction(token);
@@ -461,7 +477,7 @@ function ProviderEditor({
     }
     const token = startAction(
       "test",
-      isRemoteSafe(profile) ? "Testing connection" : "Validating configuration",
+      isRemoteSafe(profile) ? "providers.testing" : "providers.validating",
     );
     if (token === undefined) return;
     try {
@@ -470,8 +486,8 @@ function ProviderEditor({
         setStatus({
           kind: "success",
           message: result.mode === "remote-safe"
-            ? "Connection successful"
-            : "Configuration valid",
+            ? "providers.connectionSuccessful"
+            : "providers.configurationValid",
         });
       }
     } catch {
@@ -479,8 +495,8 @@ function ProviderEditor({
         setStatus({
           kind: "error",
           message: isRemoteSafe(profile)
-            ? "Connection test failed."
-            : "Configuration validation failed.",
+            ? "providers.connectionFailed"
+            : "providers.validationFailed",
         });
       }
     } finally {
@@ -496,19 +512,19 @@ function ProviderEditor({
     ) {
       return;
     }
-    const token = startAction("refresh", "Refreshing workflows");
+    const token = startAction("refresh", "providers.refreshing");
     if (token === undefined) return;
     try {
       const result = await api.providers.refreshWorkflows(profile.profile_id);
       if (result.profile_id === profile.profile_id) {
         onAvailability(profile.profile_id, token, result.workflow_availability);
         if (mounted.current && isOperationCurrent(profile.profile_id, token)) {
-          setStatus({ kind: "success", message: "Workflows refreshed" });
+          setStatus({ kind: "success", message: "providers.refreshed" });
         }
       }
     } catch {
       if (mounted.current && isOperationCurrent(profile.profile_id, token)) {
-        setStatus({ kind: "error", message: "Workflow refresh failed." });
+        setStatus({ kind: "error", message: "providers.refreshFailed" });
       }
     } finally {
       finishAction(token);
@@ -538,18 +554,20 @@ function ProviderEditor({
       <div className="provider-editor__fields">
         {isEdgeSpeech(profile) ? (
           <label className="field-label provider-service-label">
-            <span>Service</span>
+            <span>{t("providers.service")}</span>
             <input
               className="provider-service-control"
               name="service"
               readOnly
               type="text"
-              value="Microsoft Edge Speech"
+              value={t("providers.name.edgeSpeech")}
             />
           </label>
         ) : (
           <label className="field-label provider-origin-label">
-            <span>{isComfyUi(profile) ? "ComfyUI URL" : "Base URL"}</span>
+            <span>{t(isComfyUi(profile)
+              ? "providers.comfyUrl"
+              : "providers.baseUrl")}</span>
             <input
               autoComplete="url"
               name="origin"
@@ -572,11 +590,11 @@ function ProviderEditor({
             onChange={(event) => setEnabled(event.currentTarget.checked)}
             type="checkbox"
           />
-          <span>Enabled</span>
+          <span>{t("providers.enabled")}</span>
         </label>
         {isComfyUi(profile) ? (
           <label className="field-label">
-            <span>Progress mode</span>
+            <span>{t("providers.progressMode")}</span>
             <select
               name="progress"
               onChange={(event) => {
@@ -595,7 +613,7 @@ function ProviderEditor({
         {isOpenAi(profile) ? (
           <>
             <label className="field-label">
-              <span>Model ID</span>
+              <span>{t("providers.modelId")}</span>
               <textarea
                 autoComplete="off"
                 className="provider-model-control"
@@ -624,13 +642,13 @@ function ProviderEditor({
                 }}
                 type="checkbox"
               />
-              <span>JSON response support</span>
+              <span>{t("providers.jsonSupport")}</span>
             </label>
           </>
         ) : null}
         {isDirectProvider(profile) ? (
           <div className="provider-models" data-provider-models>
-            <span className="provider-models__label">Models</span>
+            <span className="provider-models__label">{t("providers.models")}</span>
             <ul>
               {profile.models.map((model) => (
                 <li key={model.model_id}>{model.model_id}</li>
@@ -639,7 +657,7 @@ function ProviderEditor({
           </div>
         ) : null}
         <label className="field-label">
-          <span>Timeout (ms)</span>
+          <span>{t("providers.timeout")}</span>
           <input
             inputMode="numeric"
             min="1"
@@ -656,7 +674,7 @@ function ProviderEditor({
           />
         </label>
         <label className="field-label">
-          <span>Concurrency</span>
+          <span>{t("providers.concurrency")}</span>
           <input
             inputMode="numeric"
             min="1"
@@ -675,7 +693,7 @@ function ProviderEditor({
         {!isComfyUi(profile) && !isEdgeSpeech(profile) ? (
           <>
             <label className="field-label">
-              <span>Proxy URL (optional)</span>
+              <span>{t("providers.proxyUrl")}</span>
               <input
                 autoComplete="url"
                 name="proxy_origin"
@@ -690,7 +708,7 @@ function ProviderEditor({
               />
             </label>
             <label className="field-label provider-result-origins-label">
-              <span>Result origins</span>
+              <span>{t("providers.resultOrigins")}</span>
               <textarea
                 autoComplete="off"
                 name="result_origins"
@@ -708,7 +726,7 @@ function ProviderEditor({
             {isKling(profile) ? (
               <>
                 <label className="field-label provider-secret-label">
-                  <span>Access Key</span>
+                  <span>{t("providers.accessKey")}</span>
                   <span className="secret-field">
                     <KeyRound aria-hidden="true" size={16} />
                     <input
@@ -725,7 +743,7 @@ function ProviderEditor({
                   </span>
                 </label>
                 <label className="field-label provider-secret-label">
-                  <span>Secret Key</span>
+                  <span>{t("providers.secretKey")}</span>
                   <span className="secret-field">
                     <KeyRound aria-hidden="true" size={16} />
                     <input
@@ -744,7 +762,7 @@ function ProviderEditor({
               </>
             ) : (
               <label className="field-label provider-secret-label">
-                <span>API key</span>
+                <span>{t("providers.apiKey")}</span>
                 <span className="secret-field">
                   <KeyRound aria-hidden="true" size={16} />
                   <input
@@ -766,7 +784,7 @@ function ProviderEditor({
       </div>
       {isComfyUi(profile) ? (
         <p className="provider-availability provider-availability--ready">
-          Local workflows are ready.
+          {t("providers.localReady")}
         </p>
       ) : isRunningHub(profile) ? (
         <p
@@ -778,8 +796,8 @@ function ProviderEditor({
           data-provider-availability
         >
           {availability === undefined
-            ? "Workflow mappings need refresh."
-            : availabilityText(availability)}
+            ? t("providers.mappingRefresh")
+            : availabilityText(availability, t)}
         </p>
       ) : null}
       <div
@@ -792,15 +810,17 @@ function ProviderEditor({
             className="secondary-button provider-refresh-button"
             disabled={busy || !credentialConfigured}
             onClick={() => void refreshWorkflows()}
-            title="Refresh workflows"
+            title={t("providers.refreshWorkflows")}
             type="button"
           >
             <RefreshCw aria-hidden="true" size={17} />
-            <span>Refresh workflows</span>
+            <span>{t("providers.refreshWorkflows")}</span>
           </button>
         ) : null}
         <button
-          aria-label={`${isRemoteSafe(profile) ? "Test" : "Validate"} ${profile.display_name}`}
+          aria-label={t(isRemoteSafe(profile)
+            ? "providers.testNamed"
+            : "providers.validateNamed", { provider: profile.display_name })}
           className="secondary-button provider-test-button"
           disabled={
             busy ||
@@ -810,20 +830,24 @@ function ProviderEditor({
               !credentialConfigured)
           }
           onClick={() => void testProvider()}
-          title={isRemoteSafe(profile) ? "Test connection" : "Validate configuration"}
+          title={t(isRemoteSafe(profile)
+            ? "providers.testConnection"
+            : "providers.validateConfiguration")}
           type="button"
         >
           <PlugZap aria-hidden="true" size={17} />
-          <span>{isRemoteSafe(profile) ? "Test" : "Validate"}</span>
+          <span>{t(isRemoteSafe(profile)
+            ? "providers.test"
+            : "providers.validate")}</span>
         </button>
         <button
           className="action-button provider-save-button"
           disabled={busy}
-          title="Save provider"
+          title={t("providers.save")}
           type="submit"
         >
           <Save aria-hidden="true" size={17} />
-          <span>Save Provider</span>
+          <span>{t("providers.save")}</span>
         </button>
         {visibleStatus !== undefined ? (
           <span
@@ -837,7 +861,7 @@ function ProviderEditor({
             data-provider-status
             role={statusRole}
           >
-            {visibleStatus.message}
+            {t(visibleStatus.message)}
           </span>
         ) : null}
       </div>
@@ -849,6 +873,7 @@ export function ProviderSettings({
   api,
   onWorkflowCatalogChanged,
 }: ProviderSettingsProps): React.JSX.Element {
+  const { t } = useI18n();
   const [error, setError] = useState(false);
   const [expandedId, setExpandedId] = useState<string | null>(null);
   const [loading, setLoading] = useState(true);
@@ -929,14 +954,14 @@ export function ProviderSettings({
 
   return (
     <section className="provider-settings" data-provider-settings>
-      {loading ? <p className="quiet-text" role="status">Loading providers</p> : null}
+      {loading ? <p className="quiet-text" role="status">{t("providers.loading")}</p> : null}
       {error ? (
         <p className="error-text" role="alert">
-          Providers could not be loaded.
+          {t("providers.loadError")}
         </p>
       ) : null}
       {!loading && !error && profiles.length === 0 ? (
-        <p className="quiet-text">No providers configured.</p>
+        <p className="quiet-text">{t("providers.empty")}</p>
       ) : null}
       {!error && profiles.length > 0 ? (
         <ul className="provider-list">

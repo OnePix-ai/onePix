@@ -7,6 +7,8 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import type { OnePixApi } from "../src/preload/api.js";
 import { ProviderSettings } from
   "../src/renderer/src/features/settings/ProviderSettings.js";
+import { LocaleProvider } from
+  "../src/renderer/src/localization/LocaleProvider.js";
 
 type RendererProviderProfile =
   Awaited<ReturnType<OnePixApi["providers"]["list"]>>[number];
@@ -288,6 +290,40 @@ function harness(profiles: RendererProviderProfile[] = PROFILES): {
 }
 
 afterEach(cleanup);
+
+describe("ProviderSettings localization", () => {
+  it("renders a complete provider editor in Simplified Chinese", async () => {
+    const fixture = harness([PROFILES[0]!]);
+    render(
+      <LocaleProvider settings={{
+        get: async () => ({ ui_language: "zh-CN" }),
+        update: async (settings) => settings,
+      }}>
+        <ProviderSettings
+          api={fixture.api}
+          onWorkflowCatalogChanged={vi.fn()}
+        />
+      </LocaleProvider>,
+    );
+
+    await userEvent.click(await screen.findByRole("button", {
+      name: "OpenAI-compatible Text",
+    }));
+    expect(screen.getByLabelText("基础地址")).toBeDefined();
+    expect(screen.getByLabelText("启用")).toBeDefined();
+    expect(screen.getByLabelText("模型 ID")).toBeDefined();
+    expect(screen.getByLabelText("支持 JSON 响应")).toBeDefined();
+    expect(screen.getByLabelText("超时（毫秒）")).toBeDefined();
+    expect(screen.getByLabelText("并发数")).toBeDefined();
+    expect(screen.getByLabelText("代理地址（可选）")).toBeDefined();
+    expect(screen.getByLabelText("结果来源地址")).toBeDefined();
+    expect(screen.getByLabelText("API Key")).toBeDefined();
+    expect(screen.getByRole("button", {
+      name: "验证 OpenAI-compatible Text",
+    })).toBeDefined();
+    expect(screen.getByRole("button", { name: "保存服务商" })).toBeDefined();
+  });
+});
 
 describe("ProviderSettings direct media profiles", () => {
   it("lists eight starters and shows fixed direct models in one inline editor", async () => {

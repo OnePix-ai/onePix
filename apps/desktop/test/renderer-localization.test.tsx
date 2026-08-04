@@ -159,6 +159,10 @@ describe("Renderer task localization", () => {
     expect(await screen.findByText("还没有历史任务")).toBeDefined();
     expect(screen.getAllByRole("button", { name: "导入旧版历史" }).length)
       .toBeGreaterThan(0);
+
+    expect(screen.getByRole("heading", { name: "服务商" })).toBeDefined();
+    expect(screen.getByRole("group", { name: "界面语言" })).toBeDefined();
+    expect(await screen.findByText("尚未配置服务商。")).toBeDefined();
   });
 
   it("renders all six task creation sources in Simplified Chinese", async () => {
