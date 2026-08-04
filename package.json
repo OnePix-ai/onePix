@@ -79,6 +79,7 @@
     "test:m5e": "node scripts/run-m5e-tests.mjs",
     "test:m5e:coverage": "node scripts/run-m5e-coverage.mjs",
     "test:m5e:repeat": "node scripts/run-m5e-repeat.mjs",
+    "test:m7:coverage": "vitest run --config vitest.m7-renderer-coverage.config.ts",
     "test": "vitest run",
     "test:visual": "playwright test tests/visual/templates.electron.spec.ts",
     "templates:check": "node scripts/compile-templates.mjs --check",

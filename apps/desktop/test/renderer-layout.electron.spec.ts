@@ -346,6 +346,76 @@ async function overlappingRects(
   }, [...selectors]);
 }
 
+async function localizedLayoutGeometry(
+  page: Page,
+  viewportWidth: number,
+): Promise<{
+  readonly clipped: readonly string[];
+  readonly documentOverflow: boolean;
+  readonly lang: string;
+  readonly listOverflow: readonly string[];
+  readonly order: readonly string[];
+  readonly outOfViewport: readonly string[];
+  readonly sectionOverlaps: readonly string[];
+}> {
+  return page.evaluate((width) => {
+    const visible = (element: HTMLElement): boolean => {
+      const style = getComputedStyle(element);
+      const rect = element.getBoundingClientRect();
+      return style.display !== "none" && style.visibility !== "hidden" &&
+        rect.width > 0 && rect.height > 0;
+    };
+    const named = (element: HTMLElement): string =>
+      element.getAttribute("aria-label") ??
+      element.getAttribute("name") ??
+      element.className ??
+      element.tagName;
+    const candidates = [
+      ...document.querySelectorAll<HTMLElement>(
+        ".band-content, button, input, select, textarea, output, " +
+          ".template-grid, .history-detail, .provider-editor__fields",
+      ),
+    ].filter(visible);
+    const lists = [
+      ...document.querySelectorAll<HTMLElement>(
+        ".batch-progress-list, .provider-list, .history-list, .history-frames",
+      ),
+    ].filter(visible);
+    const sections = [
+      ...document.querySelectorAll<HTMLElement>("main > .workbench-band"),
+    ].filter(visible);
+    return {
+      clipped: candidates
+        .filter((element) => element.scrollWidth > element.clientWidth + 1)
+        .map(named),
+      documentOverflow:
+        document.documentElement.scrollWidth >
+          document.documentElement.clientWidth,
+      lang: document.documentElement.lang,
+      listOverflow: lists
+        .filter((element) => element.scrollWidth > element.clientWidth + 1)
+        .map(named),
+      order: [
+        ...document.querySelectorAll<HTMLElement>("main > section[id]"),
+      ].map(({ id }) => id),
+      outOfViewport: candidates
+        .filter((element) => {
+          const rect = element.getBoundingClientRect();
+          return rect.left < -0.5 || rect.right > width + 0.5;
+        })
+        .map(named),
+      sectionOverlaps: sections.flatMap((section, index) => {
+        const next = sections[index + 1];
+        if (next === undefined) return [];
+        return next.getBoundingClientRect().top <
+            section.getBoundingClientRect().bottom - 0.5
+          ? [`${named(section)} / ${named(next)}`]
+          : [];
+      }),
+    };
+  }, viewportWidth);
+}
+
 beforeAll(async () => {
   const candidate = await createServer({
     configFile: false,
@@ -417,9 +487,13 @@ describe("onePix renderer Electron layout fixture", () => {
       try {
         runtime = await launchRuntime(width, height);
         const { application, page } = runtime;
+        await page.locator(".language-preference__control").waitFor();
+        await page.getByRole("button", { exact: true, name: "English" }).click();
+        await expect.poll(() => page.evaluate(() => document.documentElement.lang))
+          .toBe("en-US");
         await page.getByText("Utility ready").waitFor();
-        await page.getByRole("combobox", { name: "Template" }).waitFor();
-        await page.getByRole("button", { name: "Batch" }).click();
+        await page.getByRole("combobox", { exact: true, name: "Template" }).waitFor();
+        await page.getByRole("button", { exact: true, name: "Batch" }).click();
         const layoutTopics = Array.from(
           { length: 100 },
           (_, index) =>
@@ -500,12 +574,12 @@ describe("onePix renderer Electron layout fixture", () => {
         await page.locator(".batch-activity .task-status").filter({
           hasText: "cancelled",
         }).waitFor();
-        await page.getByRole("button", { name: "Script" }).click();
-        await page.getByRole("combobox", { name: "Template" }).waitFor();
+        await page.getByRole("button", { exact: true, name: "Script" }).click();
+        await page.getByRole("combobox", { exact: true, name: "Template" }).waitFor();
         await expect.poll(() =>
           page.getByRole("button", { name: "Create video" }).isEnabled()
         ).toBe(true);
-        await page.getByRole("textbox", { name: "Script" }).fill("Renderer layout task");
+        await page.getByRole("textbox", { exact: true, name: "Script" }).fill("Renderer layout task");
         await page.getByRole("button", { name: "Create video" }).click();
         await page.getByRole("heading", { name: "Task started" }).waitFor();
         await page.getByRole("button", {
@@ -813,6 +887,38 @@ describe("onePix renderer Electron layout fixture", () => {
         expect(geometry.bodyText).toContain(longAction);
         expect(geometry.bodyText).toContain("Providers");
         expect(geometry.bodyText).toContain("Legacy launch reel");
+        expect(await localizedLayoutGeometry(page, width)).toEqual({
+          clipped: [],
+          documentOverflow: false,
+          lang: "en-US",
+          listOverflow: [],
+          order: ["tasks", "templates", "history", "settings"],
+          outOfViewport: [],
+          sectionOverlaps: [],
+        });
+        await page.getByRole("button", {
+          exact: true,
+          name: "Simplified Chinese",
+        }).click();
+        await expect.poll(() => page.evaluate(() => document.documentElement.lang))
+          .toBe("zh-CN");
+        await page.getByText("执行服务已就绪").waitFor();
+        await page.getByRole("heading", { exact: true, name: "服务商" }).waitFor();
+        expect(await localizedLayoutGeometry(page, width)).toEqual({
+          clipped: [],
+          documentOverflow: false,
+          lang: "zh-CN",
+          listOverflow: [],
+          order: ["tasks", "templates", "history", "settings"],
+          outOfViewport: [],
+          sectionOverlaps: [],
+        });
+        expect(await overlappingRects(page, [
+          ".history-detail-actions > *",
+          ".history-detail-timestamps > *",
+          ".provider-editor__fields > *",
+          ".batch-progress-row > *",
+        ])).toEqual([]);
         expect(await application.evaluate(
           ({ BrowserWindow }) => BrowserWindow.getAllWindows().length,
         )).toBe(1);
@@ -822,7 +928,7 @@ describe("onePix renderer Electron layout fixture", () => {
         await closeRuntime(runtime);
       }
     },
-    30_000,
+    45_000,
   );
 
   it("keeps film-still Agent-length copy clear of the footer", async () => {

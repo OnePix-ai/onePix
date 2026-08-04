@@ -8,6 +8,7 @@ import {
   expect,
   test,
   type ElectronApplication,
+  type Page,
 } from "@playwright/test";
 
 const require = createRequire(import.meta.url);
@@ -92,6 +93,13 @@ async function makeWritable(root: string): Promise<void> {
   }
 }
 
+async function useEnglish(page: Page): Promise<void> {
+  await page.locator(".language-preference__control").waitFor();
+  await page.getByRole("button", { exact: true, name: "English" }).click();
+  await expect.poll(() => page.evaluate(() => document.documentElement.lang))
+    .toBe("en-US");
+}
+
 test("runs the production History Workbench offline without leaking native paths", async ({}, testInfo) => {
   test.setTimeout(180_000);
   const profilePath = testInfo.outputPath("profile");
@@ -134,6 +142,7 @@ test("runs the production History Workbench offline without leaking native paths
     await expect.poll(async () => (await diagnostics(electronApp!)).utilityReady, {
       timeout: 20_000,
     }).toBe(true);
+    await useEnglish(page);
     const initial = await diagnostics(electronApp);
 
     await page.getByRole("link", { name: "History" }).click();
