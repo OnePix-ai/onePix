@@ -1,4 +1,6 @@
 import {
+  batchActivitySchema,
+  desktopBatchCreateInputSchema,
   historyDetailSchema,
   historyDeleteResultSchema,
   historyExportResultSchema,
@@ -14,6 +16,7 @@ import {
   createOnePixApi,
   OnePixApiError,
   type IpcRendererPort,
+  type BatchActivity,
   type TaskActivity,
 } from "../src/preload/api.js";
 
@@ -25,6 +28,26 @@ const PIPELINE_REQUEST = {
   pipeline_version: "1.0.0",
   schema_version: 1 as const,
 };
+const BATCH_INPUT = desktopBatchCreateInputSchema.parse({
+  configuration: {
+    n_scenes: 3,
+    visual: { max_prompt_words: 60, min_prompt_words: 30 },
+  },
+  schema_version: 1,
+  topics: ["first", "second"],
+});
+const BATCH_ACTIVITY = batchActivitySchema.parse({
+  active_index: 0,
+  batch_id: "task_batch",
+  completed: 0,
+  items: [
+    { index: 0, status: "running", task_id: "task_child_0" },
+    { index: 1, status: "pending" },
+  ],
+  phase: "running",
+  schema_version: 1,
+  total: 2,
+});
 const TEMPLATE_SUMMARY = {
   agentMetadata: {
     compatibleInputs: ["image" as const],
@@ -227,6 +250,7 @@ class FakeIpcRendererPort implements IpcRendererPort {
   readonly invocations: Array<{ channel: IpcChannel; request: unknown }> = [];
   readonly invokePlans: Array<Promise<unknown> | unknown> = [];
   readonly listeners = new Set<PortListener>();
+  readonly subscribedChannels: IpcChannel[] = [];
   beforeInvoke: ((channel: IpcChannel, request: unknown) => void) | undefined;
   disposeAttempts = 0;
   emitDuringSubscribe: unknown | undefined;
@@ -251,8 +275,11 @@ class FakeIpcRendererPort implements IpcRendererPort {
     return Promise.resolve(responseFor(channel, request));
   }
 
-  subscribe(channel: typeof ipcChannels.taskSubscribe, listener: PortListener): () => void {
-    expect(channel).toBe(ipcChannels.taskSubscribe);
+  subscribe(
+    channel: typeof ipcChannels.batchSubscribe | typeof ipcChannels.taskSubscribe,
+    listener: PortListener,
+  ): () => void {
+    this.subscribedChannels.push(channel);
     this.listeners.add(listener);
     if (this.emitDuringSubscribe !== undefined) {
       listener(this.emitDuringSubscribe);
@@ -282,6 +309,11 @@ class FakeIpcRendererPort implements IpcRendererPort {
 
 function responseFor(channel: IpcChannel, request: unknown): unknown {
   switch (channel) {
+    case ipcChannels.batchCancel:
+    case ipcChannels.batchSubscribe:
+      return { ok: true, value: request };
+    case ipcChannels.batchStart:
+      return { ok: true, value: { batch_id: "task_batch" } };
     case ipcChannels.healthGet:
       return { ok: true, value: {} };
     case ipcChannels.historyList:
@@ -501,6 +533,7 @@ describe("createOnePixApi", () => {
     const api = createOnePixApi(new FakeIpcRendererPort());
 
     expect(Object.keys(api)).toEqual([
+      "batch",
       "health",
       "history",
       "providers",
@@ -509,6 +542,7 @@ describe("createOnePixApi", () => {
       "settings",
       "templates",
     ]);
+    expect(Object.keys(api.batch)).toEqual(["start", "cancel", "subscribe"]);
     expect(Object.keys(api.health)).toEqual(["get"]);
     expect(Object.keys(api.history).sort()).toEqual([
       "deleteTask",
@@ -1348,5 +1382,102 @@ describe("createOnePixApi", () => {
     expect(port.disposeAttempts).toBe(1);
     expect(port.listeners).toEqual(new Set());
     expect(callback).not.toHaveBeenCalled();
+  });
+
+  it("maps the three Batch methods without exposing child IDs", async () => {
+    const port = new FakeIpcRendererPort();
+    const api = createOnePixApi(port);
+
+    await expect(api.batch.start(BATCH_INPUT)).resolves.toEqual({
+      batch_id: "task_batch",
+    });
+    await expect(api.batch.cancel("task_batch")).resolves.toEqual({
+      batch_id: "task_batch",
+    });
+    expect(port.invocations).toEqual([
+      { channel: ipcChannels.batchStart, request: { input: BATCH_INPUT } },
+      { channel: ipcChannels.batchCancel, request: { batch_id: "task_batch" } },
+    ]);
+    expect(JSON.stringify(await api.batch.start(BATCH_INPUT))).not.toMatch(
+      /child_task_ids|output|path/iu,
+    );
+  });
+
+  it("queues validated matching Batch activity until subscribe acknowledgement", async () => {
+    const port = new FakeIpcRendererPort();
+    const acknowledgement = deferred<unknown>();
+    port.invokePlans.push(acknowledgement.promise);
+    const callback = vi.fn<(activity: BatchActivity) => void>();
+    const dispose = createOnePixApi(port).batch.subscribe("task_batch", callback);
+
+    port.emit({ activity: BATCH_ACTIVITY, batch_id: "task_other" });
+    port.emit({
+      activity: { ...BATCH_ACTIVITY, private_path: "/private/final.mp4" },
+      batch_id: "task_batch",
+    });
+    port.emit({ activity: BATCH_ACTIVITY, batch_id: "task_batch" });
+    await settleBackground();
+    expect(callback).not.toHaveBeenCalled();
+
+    acknowledgement.resolve({
+      ok: true,
+      value: { batch_id: "task_batch" },
+    });
+    await settleBackground();
+    expect(callback).toHaveBeenCalledTimes(1);
+    expect(callback).toHaveBeenCalledWith(BATCH_ACTIVITY);
+    expect(port.subscribedChannels).toEqual([ipcChannels.batchSubscribe]);
+    dispose();
+  });
+
+  it("deduplicates Batch listener ownership with independent disposers", async () => {
+    const port = new FakeIpcRendererPort();
+    const api = createOnePixApi(port);
+    const callback = vi.fn<(activity: BatchActivity) => void>();
+    const first = api.batch.subscribe("task_batch", callback);
+    const second = api.batch.subscribe("task_batch", callback);
+    await settleBackground();
+
+    expect(port.listeners).toHaveLength(1);
+    expect(port.invocations.filter(({ channel }) =>
+      channel === ipcChannels.batchSubscribe
+    )).toHaveLength(1);
+    first();
+    port.emit({ activity: BATCH_ACTIVITY, batch_id: "task_batch" });
+    expect(callback).toHaveBeenCalledTimes(1);
+    second();
+    second();
+    expect(port.listeners).toEqual(new Set());
+    expect(port.disposeAttempts).toBe(1);
+  });
+
+  it("contains hostile Batch listeners and deactivates a rejected acknowledgement", async () => {
+    const port = new FakeIpcRendererPort();
+    let thenReads = 0;
+    const hostile = Object.defineProperty({}, "then", {
+      get() {
+        thenReads += 1;
+        throw new Error("listener /private/provider-secret");
+      },
+    });
+    const callback = vi.fn(() => hostile as never);
+    const dispose = createOnePixApi(port).batch.subscribe("task_batch", callback);
+    await settleBackground();
+    expect(() => port.emit({
+      activity: BATCH_ACTIVITY,
+      batch_id: "task_batch",
+    })).not.toThrow();
+    expect(callback).toHaveBeenCalledTimes(1);
+    expect(thenReads).toBe(1);
+    dispose();
+
+    const rejectedPort = new FakeIpcRendererPort();
+    rejectedPort.invokePlans.push(Promise.reject(new Error("ack failed")));
+    const rejectedCallback = vi.fn();
+    createOnePixApi(rejectedPort).batch.subscribe("task_batch", rejectedCallback);
+    await settleBackground();
+    rejectedPort.emit({ activity: BATCH_ACTIVITY, batch_id: "task_batch" });
+    expect(rejectedPort.listeners).toEqual(new Set());
+    expect(rejectedCallback).not.toHaveBeenCalled();
   });
 });

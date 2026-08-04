@@ -4,6 +4,7 @@ import {
   type IpcChannel,
   type IpcRequest,
   type IpcResponse,
+  type BatchActivityV1,
   type TaskActivity,
 } from "@onepix/contracts";
 import type { WorkflowCatalogEntry } from "@onepix/model-ports";
@@ -18,32 +19,51 @@ type IpcSuccessValue<Channel extends IpcChannel> = Extract<
 type TaskEventEnvelope = ReturnType<
   NonNullable<(typeof ipcContract)[typeof ipcChannels.taskSubscribe]["event"]>["parse"]
 >;
+type BatchEventEnvelope = ReturnType<
+  NonNullable<(typeof ipcContract)[typeof ipcChannels.batchSubscribe]["event"]>["parse"]
+>;
 
 export type { TaskActivity } from "@onepix/contracts";
+export type BatchActivity = BatchActivityV1;
 export type TaskEvent = TaskActivity;
+export type BatchEvent = BatchActivity;
 
-type TaskListener = (event: TaskEvent) => void;
+type EventListener<Event> = (event: Event) => void;
 
-interface TaskSubscription {
+interface EventSubscription<Event> {
   active: boolean;
   disposePortListener: (() => void) | undefined;
   flushing: boolean;
-  readonly listener: TaskListener;
+  readonly listener: EventListener<Event>;
   owners: number;
-  readonly queue: TaskEvent[];
+  readonly queue: Event[];
   ready: boolean;
-  readonly taskId: string;
+  readonly id: string;
 }
 
 export interface IpcRendererPort {
   invoke(channel: IpcChannel, request: unknown): Promise<unknown>;
   subscribe(
-    channel: typeof ipcChannels.taskSubscribe,
+    channel:
+      | typeof ipcChannels.batchSubscribe
+      | typeof ipcChannels.taskSubscribe,
     listener: (value: unknown) => void,
   ): () => void;
 }
 
 export interface OnePixApi {
+  batch: {
+    start(
+      input: IpcRequest<typeof ipcChannels.batchStart>["input"],
+    ): Promise<IpcSuccessValue<typeof ipcChannels.batchStart>>;
+    cancel(
+      batchId: IpcRequest<typeof ipcChannels.batchCancel>["batch_id"],
+    ): Promise<IpcSuccessValue<typeof ipcChannels.batchCancel>>;
+    subscribe(
+      batchId: IpcRequest<typeof ipcChannels.batchSubscribe>["batch_id"],
+      listener: (event: BatchEvent) => void,
+    ): () => void;
+  };
   health: {
     get(): Promise<IpcSuccessValue<typeof ipcChannels.healthGet>>;
   };
@@ -241,6 +261,16 @@ function parseTaskEvent(value: unknown): TaskEventEnvelope | undefined {
   }
 }
 
+function parseBatchEvent(value: unknown): BatchEventEnvelope | undefined {
+  const eventSchema = ipcContract[ipcChannels.batchSubscribe].event;
+  try {
+    const parsed = eventSchema.safeParse(value);
+    return parsed.success ? parsed.data : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
 const ignoreThenSettlement = (): void => undefined;
 
 function observeThenableOnce(value: unknown): unknown {
@@ -267,10 +297,10 @@ function observeThenableOnce(value: unknown): unknown {
   }
 }
 
-function notifyTaskListener(listener: TaskListener, event: TaskEvent): void {
+function notifyListener<Event>(listener: EventListener<Event>, event: Event): void {
   let result: unknown;
   try {
-    result = (listener as (event: TaskEvent) => unknown)(event);
+    result = (listener as (event: Event) => unknown)(event);
   } catch {
     return;
   }
@@ -279,7 +309,6 @@ function notifyTaskListener(listener: TaskListener, event: TaskEvent): void {
 }
 
 export function createOnePixApi(port: IpcRendererPort): OnePixApi {
-  const taskSubscriptions = new Map<string, Map<TaskListener, TaskSubscription>>();
   const invoke = async <Channel extends IpcChannel>(
     channel: Channel,
     request: unknown,
@@ -306,144 +335,176 @@ export function createOnePixApi(port: IpcRendererPort): OnePixApi {
     return parsedResponse.value as IpcSuccessValue<Channel>;
   };
 
-  const forgetSubscription = (subscription: TaskSubscription): void => {
-    const listeners = taskSubscriptions.get(subscription.taskId);
-    if (listeners?.get(subscription.listener) !== subscription) {
-      return;
-    }
-    listeners.delete(subscription.listener);
-    if (listeners.size === 0) {
-      taskSubscriptions.delete(subscription.taskId);
-    }
-  };
+  const createSubscriptionRegistry = <Event>(options: {
+    readonly channel:
+      | typeof ipcChannels.batchSubscribe
+      | typeof ipcChannels.taskSubscribe;
+    readonly parseEnvelope: (
+      value: unknown,
+    ) => { readonly event: Event; readonly id: string } | undefined;
+    readonly register: (id: string) => Promise<unknown>;
+    readonly validateId: (value: string) => string;
+  }): ((id: string, listener: EventListener<Event>) => () => void) => {
+    const subscriptions = new Map<
+      string,
+      Map<EventListener<Event>, EventSubscription<Event>>
+    >();
 
-  const deactivateSubscription = (subscription: TaskSubscription): void => {
-    if (!subscription.active) {
-      return;
-    }
-    subscription.active = false;
-    subscription.ready = false;
-    subscription.owners = 0;
-    subscription.queue.length = 0;
-    forgetSubscription(subscription);
-    const disposePortListener = subscription.disposePortListener;
-    subscription.disposePortListener = undefined;
-    if (disposePortListener !== undefined) {
-      try {
-        disposePortListener();
-      } catch {
-        // The receiver is already inactive, so cleanup remains idempotent.
-      }
-    }
-  };
+    const forget = (subscription: EventSubscription<Event>): void => {
+      const listeners = subscriptions.get(subscription.id);
+      if (listeners?.get(subscription.listener) !== subscription) return;
+      listeners.delete(subscription.listener);
+      if (listeners.size === 0) subscriptions.delete(subscription.id);
+    };
 
-  const flushSubscription = (subscription: TaskSubscription): void => {
-    if (
-      !subscription.active ||
-      !subscription.ready ||
-      subscription.flushing
-    ) {
-      return;
-    }
-    subscription.flushing = true;
-    try {
-      while (subscription.active && subscription.queue.length > 0) {
-        const event = subscription.queue.shift();
-        if (event !== undefined) {
-          notifyTaskListener(subscription.listener, event);
+    const deactivate = (subscription: EventSubscription<Event>): void => {
+      if (!subscription.active) return;
+      subscription.active = false;
+      subscription.ready = false;
+      subscription.owners = 0;
+      subscription.queue.length = 0;
+      forget(subscription);
+      const disposePortListener = subscription.disposePortListener;
+      subscription.disposePortListener = undefined;
+      if (disposePortListener !== undefined) {
+        try {
+          disposePortListener();
+        } catch {
+          // The receiver is already inactive, so cleanup remains idempotent.
         }
       }
-    } finally {
-      subscription.flushing = false;
-    }
-  };
-
-  const createOwnerDisposer = (subscription: TaskSubscription): (() => void) => {
-    let owned = true;
-    return () => {
-      if (!owned) {
-        return;
-      }
-      owned = false;
-      if (!subscription.active) {
-        return;
-      }
-      subscription.owners -= 1;
-      if (subscription.owners === 0) {
-        deactivateSubscription(subscription);
-      }
-    };
-  };
-
-  const subscribe = (
-    taskId: IpcRequest<typeof ipcChannels.taskSubscribe>["task_id"],
-    listener: TaskListener,
-  ): (() => void) => {
-    const request = validateRequest(ipcChannels.taskSubscribe, { task_id: taskId });
-    if (typeof listener !== "function") {
-      throw invalidRequest();
-    }
-
-    const existing = taskSubscriptions.get(request.task_id)?.get(listener);
-    if (existing !== undefined && existing.active) {
-      existing.owners += 1;
-      return createOwnerDisposer(existing);
-    }
-
-    const subscription: TaskSubscription = {
-      active: true,
-      disposePortListener: undefined,
-      flushing: false,
-      listener,
-      owners: 1,
-      queue: [],
-      ready: false,
-      taskId: request.task_id,
-    };
-    const receive = (value: unknown): void => {
-      if (!subscription.active) {
-        return;
-      }
-      const event = parseTaskEvent(value);
-      if (event === undefined || event.task_id !== request.task_id) {
-        return;
-      }
-      subscription.queue.push(event.event);
-      flushSubscription(subscription);
     };
 
-    try {
-      const disposer = port.subscribe(ipcChannels.taskSubscribe, receive);
-      if (typeof disposer !== "function") {
-        deactivateSubscription(subscription);
+    const flush = (subscription: EventSubscription<Event>): void => {
+      if (!subscription.active || !subscription.ready || subscription.flushing) {
+        return;
+      }
+      subscription.flushing = true;
+      try {
+        while (subscription.active && subscription.queue.length > 0) {
+          const event = subscription.queue.shift();
+          if (event !== undefined) notifyListener(subscription.listener, event);
+        }
+      } finally {
+        subscription.flushing = false;
+      }
+    };
+
+    const ownerDisposer = (
+      subscription: EventSubscription<Event>,
+    ): (() => void) => {
+      let owned = true;
+      return () => {
+        if (!owned) return;
+        owned = false;
+        if (!subscription.active) return;
+        subscription.owners -= 1;
+        if (subscription.owners === 0) deactivate(subscription);
+      };
+    };
+
+    return (candidateId, listener) => {
+      const id = options.validateId(candidateId);
+      if (typeof listener !== "function") throw invalidRequest();
+      const existing = subscriptions.get(id)?.get(listener);
+      if (existing !== undefined && existing.active) {
+        existing.owners += 1;
+        return ownerDisposer(existing);
+      }
+
+      const subscription: EventSubscription<Event> = {
+        active: true,
+        disposePortListener: undefined,
+        flushing: false,
+        id,
+        listener,
+        owners: 1,
+        queue: [],
+        ready: false,
+      };
+      const receive = (value: unknown): void => {
+        if (!subscription.active) return;
+        const envelope = options.parseEnvelope(value);
+        if (envelope === undefined || envelope.id !== id) return;
+        subscription.queue.push(envelope.event);
+        flush(subscription);
+      };
+      try {
+        const disposer = port.subscribe(options.channel, receive);
+        if (typeof disposer !== "function") {
+          deactivate(subscription);
+          throw unavailable();
+        }
+        subscription.disposePortListener = disposer;
+      } catch {
+        deactivate(subscription);
         throw unavailable();
       }
-      subscription.disposePortListener = disposer;
-    } catch {
-      deactivateSubscription(subscription);
-      throw unavailable();
-    }
 
-    const listeners = taskSubscriptions.get(request.task_id) ?? new Map();
-    listeners.set(listener, subscription);
-    taskSubscriptions.set(request.task_id, listeners);
-
-    void invokeValidated(ipcChannels.taskSubscribe, request).then(
-      () => {
-        if (!subscription.active) {
-          return;
-        }
-        subscription.ready = true;
-        flushSubscription(subscription);
-      },
-      () => {
-        deactivateSubscription(subscription);
-      },
-    );
-    return createOwnerDisposer(subscription);
+      const listeners = subscriptions.get(id) ?? new Map();
+      listeners.set(listener, subscription);
+      subscriptions.set(id, listeners);
+      void options.register(id).then(
+        () => {
+          if (!subscription.active) return;
+          subscription.ready = true;
+          flush(subscription);
+        },
+        () => deactivate(subscription),
+      );
+      return ownerDisposer(subscription);
+    };
   };
 
+  const subscribeTask = createSubscriptionRegistry<TaskEvent>({
+    channel: ipcChannels.taskSubscribe,
+    parseEnvelope: (value) => {
+      const envelope = parseTaskEvent(value);
+      return envelope === undefined
+        ? undefined
+        : { event: envelope.event, id: envelope.task_id };
+    },
+    register: (taskId) => {
+      const request = validateRequest(ipcChannels.taskSubscribe, {
+        task_id: taskId,
+      });
+      return invokeValidated(ipcChannels.taskSubscribe, request);
+    },
+    validateId: (taskId) => validateRequest(
+      ipcChannels.taskSubscribe,
+      { task_id: taskId },
+    ).task_id,
+  });
+  const subscribeBatch = createSubscriptionRegistry<BatchEvent>({
+    channel: ipcChannels.batchSubscribe,
+    parseEnvelope: (value) => {
+      const envelope = parseBatchEvent(value);
+      return envelope === undefined
+        ? undefined
+        : { event: envelope.activity, id: envelope.batch_id };
+    },
+    register: (batchId) => {
+      const request = validateRequest(ipcChannels.batchSubscribe, {
+        batch_id: batchId,
+      });
+      return invokeValidated(ipcChannels.batchSubscribe, request);
+    },
+    validateId: (batchId) => validateRequest(
+      ipcChannels.batchSubscribe,
+      { batch_id: batchId },
+    ).batch_id,
+  });
+
   return Object.freeze({
+    batch: Object.freeze({
+      start: (
+        input: IpcRequest<typeof ipcChannels.batchStart>["input"],
+      ) => invoke(ipcChannels.batchStart, { input }),
+      cancel: (
+        batchId: IpcRequest<typeof ipcChannels.batchCancel>["batch_id"],
+      ) => invoke(ipcChannels.batchCancel, { batch_id: batchId }),
+      subscribe: subscribeBatch,
+    }),
     health: Object.freeze({
       get: () => invoke(ipcChannels.healthGet, {}),
     }),
@@ -515,7 +576,7 @@ export function createOnePixApi(port: IpcRendererPort): OnePixApi {
       resume: (
         taskId: IpcRequest<typeof ipcChannels.taskResume>["task_id"],
       ) => invoke(ipcChannels.taskResume, { task_id: taskId }),
-      subscribe,
+      subscribe: subscribeTask,
     }),
     resource: Object.freeze({
       select: (

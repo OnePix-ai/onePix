@@ -207,6 +207,11 @@ function harness(profiles: RendererProviderProfile[] = PROFILES): {
     });
   return {
     api: {
+      batch: {
+        cancel: async (batchId) => ({ batch_id: batchId }),
+        start: async () => ({ batch_id: "task_unused" }),
+        subscribe: () => () => undefined,
+      },
       health: { get: async () => ({}) },
       history: {
         deleteTask: async () => {

@@ -503,6 +503,11 @@ function createApiHarness(
   const providerUpsert = vi.fn<OnePixApi["providers"]["upsert"]>()
     .mockResolvedValue(CONFIGURED_PROVIDER_PROFILE);
   const api: OnePixApi = {
+    batch: {
+      cancel: async (batchId) => ({ batch_id: batchId }),
+      start: async () => ({ batch_id: "task_unused" }),
+      subscribe: () => () => undefined,
+    },
     health: { get: async () => ({}) },
     history: {
       deleteTask: async () => {
@@ -2893,6 +2898,7 @@ describe("Standard Quick Create", () => {
     const workbench = renderWorkbench();
     await readyForm();
     expect(Object.keys(window.onePix).sort()).toEqual([
+      "batch",
       "health",
       "history",
       "providers",
