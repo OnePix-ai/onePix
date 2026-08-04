@@ -11,7 +11,7 @@ import {
   createImageToVideoInput,
   createStandardInput,
 } from "@onepix/application";
-import { templateSummarySchema } from "@onepix/contracts";
+import { historyPageSchema, templateSummarySchema } from "@onepix/contracts";
 import {
   playbackRefSchema,
   resourceRefSchema,
@@ -59,6 +59,25 @@ const providerSettingsSource = readFileSync(
 let App: typeof import("../src/renderer/src/App.js").default;
 type RendererProviderProfile =
   Awaited<ReturnType<OnePixApi["providers"]["list"]>>[number];
+
+const EMPTY_HISTORY_PAGE = historyPageSchema.parse({
+  items: [],
+  page: 1,
+  page_size: 20,
+  schema_version: 1,
+  stats: {
+    cancelled: 0,
+    completed: 0,
+    failed: 0,
+    interrupted: 0,
+    pending: 0,
+    running: 0,
+    schema_version: 1,
+    total: 0,
+  },
+  total: 0,
+  total_pages: 0,
+});
 
 const TEMPLATE = templateSummarySchema.parse({
   agentMetadata: {
@@ -495,9 +514,7 @@ function createApiHarness(
       get: async () => {
         throw new Error("Quick Create does not read history");
       },
-      list: async () => {
-        throw new Error("Quick Create does not read history");
-      },
+      list: async () => EMPTY_HISTORY_PAGE,
       importLegacy: async () => {
         throw new Error("Quick Create does not import history");
       },
@@ -2884,6 +2901,13 @@ describe("Standard Quick Create", () => {
       "task",
       "templates",
     ]);
+    expect(screen.getByRole("link", { name: "History" }).getAttribute("href"))
+      .toBe("#history");
+    const tasks = document.querySelector("#tasks");
+    const history = document.querySelector("#history");
+    const settings = document.querySelector("#settings");
+    expect(tasks?.nextElementSibling).toBe(history);
+    expect(history?.nextElementSibling).toBe(settings);
     expect(document.querySelectorAll("dialog")).toHaveLength(0);
     expect(document.querySelectorAll("details")).toHaveLength(1);
     expect(document.querySelector(".quick-create-card .task-activity-card")).toBeNull();
@@ -2932,6 +2956,9 @@ describe("Standard Quick Create", () => {
     expect(appCss).toMatch(/@media\s*\(max-width:\s*639px\)[\s\S]*\.source-type-control\s*\{[^}]*grid-template-columns:\s*repeat\(5, minmax\(0, 1fr\)\)/s);
     expect(appCss).toMatch(/@media\s*\(max-width:\s*639px\)[\s\S]*\.source-type-control button span\s*\{[^}]*display:\s*none/s);
     expect(appCss).toMatch(/\.result-video\s*\{[^}]*aspect-ratio:\s*16\s*\/\s*9/s);
+    expect(appCss).toMatch(/\.history-workbench\s*\{[^}]*grid-template-columns:\s*minmax\(300px, 0\.82fr\) minmax\(0, 1\.18fr\)/s);
+    expect(appCss).toMatch(/\.history-final-media\s*[^}]*\{[^}]*aspect-ratio:\s*16\s*\/\s*9/s);
+    expect(appCss).toMatch(/@media\s*\(max-width:\s*859px\)[\s\S]*\.history-workbench\s*\{[^}]*grid-template-columns:\s*minmax\(0, 1fr\)/s);
     expect(appCss).not.toMatch(/gradient|\.orb|overflow-x\s*:\s*(?:clip|hidden)/i);
     expect(appCss).not.toMatch(/border-radius:\s*(?:9|[1-9][0-9]+)px/);
     workbench.unmount();

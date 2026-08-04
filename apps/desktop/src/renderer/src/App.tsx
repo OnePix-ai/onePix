@@ -1,6 +1,13 @@
-import { Grid2X2, LayoutTemplate, ListTodo, Settings } from "lucide-react";
+import {
+  Grid2X2,
+  History,
+  LayoutTemplate,
+  ListTodo,
+  Settings,
+} from "lucide-react";
 import { useCallback, useEffect, useRef, useState } from "react";
 
+import { HistoryWorkbench } from "./features/history/HistoryWorkbench.js";
 import { SettingsPanel } from "./features/settings/SettingsPanel.js";
 import { SystemStatus, type HealthState } from "./features/system/SystemStatus.js";
 import { TaskWorkspace } from "./features/tasks/TaskWorkspace.js";
@@ -68,6 +75,9 @@ export default function App(): React.JSX.Element {
             <a aria-label="Templates" href="#templates" title="Templates">
               <LayoutTemplate aria-hidden="true" size={18} />
             </a>
+            <a aria-label="History" href="#history" title="History">
+              <History aria-hidden="true" size={18} />
+            </a>
             <a aria-label="Settings" href="#settings" title="Settings">
               <Settings aria-hidden="true" size={18} />
             </a>
@@ -80,6 +90,7 @@ export default function App(): React.JSX.Element {
         utilityReady={health === "ready"}
         workflowCatalogRevision={workflowCatalogRevision}
       />
+      <HistoryWorkbench api={api.history} utilityReady={health === "ready"} />
       <SettingsPanel
         api={api}
         onWorkflowCatalogChanged={workflowCatalogChanged}

@@ -1,6 +1,13 @@
 // @vitest-environment happy-dom
 
-import { cleanup, fireEvent, render, screen } from "@testing-library/react";
+import {
+  act,
+  cleanup,
+  fireEvent,
+  render,
+  screen,
+  waitFor,
+} from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import {
   historyPageSchema,
@@ -20,12 +27,42 @@ import { HistoryDetail } from
   "../src/renderer/src/features/history/HistoryDetail.js";
 import { HistoryToolbar } from
   "../src/renderer/src/features/history/HistoryToolbar.js";
+import { HistoryWorkbench } from
+  "../src/renderer/src/features/history/HistoryWorkbench.js";
 import { DEFAULT_HISTORY_QUERY } from
   "../src/renderer/src/features/history/history-controller.js";
+import type { OnePixApi } from "../src/preload/api.js";
 
 const LONG_TITLE =
   "Launch reel with a deliberately long title that must wrap without moving row controls";
 const MEDIA_DIGEST = "d".repeat(64);
+const originalMatchMedia = Object.getOwnPropertyDescriptor(window, "matchMedia");
+
+interface Deferred<Value> {
+  readonly promise: Promise<Value>;
+  reject(reason: unknown): void;
+  resolve(value: Value): void;
+}
+
+interface HistoryApiHarness {
+  readonly api: OnePixApi["history"];
+  readonly deleteTask: ReturnType<typeof vi.fn<OnePixApi["history"]["deleteTask"]>>;
+  readonly exportTask: ReturnType<typeof vi.fn<OnePixApi["history"]["exportTask"]>>;
+  readonly get: ReturnType<typeof vi.fn<OnePixApi["history"]["get"]>>;
+  readonly importLegacy: ReturnType<typeof vi.fn<OnePixApi["history"]["importLegacy"]>>;
+  readonly list: ReturnType<typeof vi.fn<OnePixApi["history"]["list"]>>;
+  readonly saveVideo: ReturnType<typeof vi.fn<OnePixApi["history"]["saveVideo"]>>;
+}
+
+function deferred<Value>(): Deferred<Value> {
+  let reject!: (reason: unknown) => void;
+  let resolve!: (value: Value) => void;
+  const promise = new Promise<Value>((resolvePromise, rejectPromise) => {
+    reject = rejectPromise;
+    resolve = resolvePromise;
+  });
+  return { promise, reject, resolve };
+}
 
 function summary(
   overrides: Partial<HistoryTaskSummaryV1> = {},
@@ -147,7 +184,99 @@ function detail(overrides: Partial<HistoryDetailV1> = {}): HistoryDetailV1 {
   });
 }
 
-afterEach(cleanup);
+function createHistoryApiHarness(): HistoryApiHarness {
+  const deleteTask = vi.fn<OnePixApi["history"]["deleteTask"]>()
+    .mockImplementation(async (taskId) => ({
+      schema_version: 1,
+      status: "deleted",
+      task_id: taskId,
+    }));
+  const exportTask = vi.fn<OnePixApi["history"]["exportTask"]>()
+    .mockResolvedValue({
+      display_name: "launch-reel.zip",
+      schema_version: 1,
+      status: "exported",
+    });
+  const get = vi.fn<OnePixApi["history"]["get"]>().mockResolvedValue(detail());
+  const importLegacy = vi.fn<OnePixApi["history"]["importLegacy"]>()
+    .mockResolvedValue({
+      counts: {
+        already_imported: 0,
+        conflict: 0,
+        imported: 0,
+        invalid: 0,
+        total: 0,
+      },
+      items: [],
+      schema_version: 1,
+      status: "completed",
+    });
+  const list = vi.fn<OnePixApi["history"]["list"]>().mockResolvedValue(page());
+  const saveVideo = vi.fn<OnePixApi["history"]["saveVideo"]>()
+    .mockResolvedValue({
+      display_name: "launch-reel.mp4",
+      schema_version: 1,
+      status: "saved",
+    });
+  return {
+    api: { deleteTask, exportTask, get, importLegacy, list, saveVideo },
+    deleteTask,
+    exportTask,
+    get,
+    importLegacy,
+    list,
+    saveVideo,
+  };
+}
+
+function installMatchMedia(initialMatches: boolean): {
+  readonly add: ReturnType<typeof vi.fn>;
+  readonly remove: ReturnType<typeof vi.fn>;
+  setMatches(matches: boolean): void;
+} {
+  const listeners = new Set<(event: MediaQueryListEvent) => void>();
+  let matches = initialMatches;
+  const add = vi.fn((_type: string, listener: EventListenerOrEventListenerObject) => {
+    listeners.add(listener as (event: MediaQueryListEvent) => void);
+  });
+  const remove = vi.fn((_type: string, listener: EventListenerOrEventListenerObject) => {
+    listeners.delete(listener as (event: MediaQueryListEvent) => void);
+  });
+  Object.defineProperty(window, "matchMedia", {
+    configurable: true,
+    value: vi.fn((media: string): MediaQueryList => ({
+      addEventListener: add,
+      addListener: vi.fn(),
+      dispatchEvent: vi.fn(() => true),
+      get matches() {
+        return matches;
+      },
+      media,
+      onchange: null,
+      removeEventListener: remove,
+      removeListener: vi.fn(),
+    })),
+  });
+  return {
+    add,
+    remove,
+    setMatches(nextMatches) {
+      matches = nextMatches;
+      const event = { matches, media: "(max-width: 859px)" } as MediaQueryListEvent;
+      for (const listener of listeners) listener(event);
+    },
+  };
+}
+
+afterEach(() => {
+  cleanup();
+  vi.useRealTimers();
+  if (originalMatchMedia === undefined) {
+    Reflect.deleteProperty(window, "matchMedia");
+  } else {
+    Object.defineProperty(window, "matchMedia", originalMatchMedia);
+  }
+});
 
 describe("HistoryToolbar", () => {
   it("shows global statistics and emits every normalized query control", async () => {
@@ -587,5 +716,208 @@ describe("HistoryDetail", () => {
       expect((screen.getByRole("button", { name }) as HTMLButtonElement).disabled)
         .toBe(true);
     }
+  });
+});
+
+describe("HistoryWorkbench", () => {
+  it("waits for utility readiness and commits search after 250ms", async () => {
+    vi.useFakeTimers();
+    const harness = createHistoryApiHarness();
+    const { rerender } = render(<HistoryWorkbench
+      api={harness.api}
+      utilityReady={false}
+    />);
+    expect(harness.list).not.toHaveBeenCalled();
+
+    rerender(<HistoryWorkbench api={harness.api} utilityReady />);
+    await act(async () => Promise.resolve());
+    expect(harness.list).toHaveBeenCalledOnce();
+    fireEvent.change(screen.getByLabelText("Search history"), {
+      target: { value: "launch" },
+    });
+    act(() => vi.advanceTimersByTime(249));
+    expect(harness.list).toHaveBeenCalledOnce();
+    await act(async () => {
+      vi.advanceTimersByTime(1);
+      await Promise.resolve();
+    });
+    expect(harness.list).toHaveBeenCalledTimes(2);
+    expect(harness.list).toHaveBeenLastCalledWith(expect.objectContaining({
+      page: 1,
+      search: "launch",
+    }));
+  });
+
+  it("suppresses stale list completions", async () => {
+    const firstList = deferred<HistoryPageV1>();
+    const filteredList = deferred<HistoryPageV1>();
+    const harness = createHistoryApiHarness();
+    harness.list.mockReset();
+    harness.list
+      .mockReturnValueOnce(firstList.promise)
+      .mockReturnValueOnce(filteredList.promise);
+    render(<HistoryWorkbench api={harness.api} utilityReady />);
+
+    await userEvent.selectOptions(screen.getByLabelText("Filter by status"), "failed");
+    expect(harness.list).toHaveBeenCalledTimes(2);
+    await act(async () => filteredList.resolve(page([
+      summary({
+        pipeline_id: "custom.pipeline",
+        status: "failed",
+        task_id: "task_history_custom",
+        title: LONG_TITLE,
+      }),
+    ])));
+    expect(await screen.findByRole("button", { name: `Open ${LONG_TITLE}` }))
+      .toBeTruthy();
+    await act(async () => firstList.resolve(page([summary()])));
+    expect(screen.queryByRole("button", { name: "Open Launch reel" })).toBeNull();
+  });
+
+  it("suppresses stale detail completions independently", async () => {
+    const launchDetail = deferred<HistoryDetailV1>();
+    const customDetail = deferred<HistoryDetailV1>();
+    const harness = createHistoryApiHarness();
+    harness.get.mockReset();
+    harness.get
+      .mockReturnValueOnce(launchDetail.promise)
+      .mockReturnValueOnce(customDetail.promise);
+    render(<HistoryWorkbench api={harness.api} utilityReady />);
+    await screen.findByRole("button", { name: "Open Launch reel" });
+
+    fireEvent.click(screen.getByRole("button", { name: "Open Launch reel" }));
+    fireEvent.click(screen.getByRole("button", { name: `Open ${LONG_TITLE}` }));
+    expect(harness.get).toHaveBeenCalledTimes(2);
+    await act(async () => customDetail.resolve(detail({
+      final_media: undefined,
+      frames: [],
+      summary: summary({
+        frame_count: 0,
+        has_final_video: false,
+        pipeline_id: "custom.pipeline",
+        status: "failed",
+        task_id: "task_history_custom",
+        title: LONG_TITLE,
+      }),
+    })));
+    expect(await screen.findByRole("heading", { name: LONG_TITLE })).toBeTruthy();
+    await act(async () => launchDetail.resolve(detail()));
+    expect(screen.getByRole("heading", { name: LONG_TITLE })).toBeTruthy();
+    expect(screen.queryByRole("heading", { name: "Launch reel" })).toBeNull();
+  });
+
+  it("treats cancelled import as a no-op and summarizes a completed import", async () => {
+    const harness = createHistoryApiHarness();
+    harness.importLegacy.mockReset();
+    harness.importLegacy
+      .mockResolvedValueOnce({ schema_version: 1, status: "cancelled" })
+      .mockResolvedValueOnce({
+        counts: {
+          already_imported: 0,
+          conflict: 0,
+          imported: 1,
+          invalid: 0,
+          total: 1,
+        },
+        items: [{ status: "imported", task_id: "task_history_launch" }],
+        schema_version: 1,
+        status: "completed",
+      });
+    render(<HistoryWorkbench api={harness.api} utilityReady />);
+    await screen.findByRole("button", { name: "Open Launch reel" });
+
+    await userEvent.click(screen.getAllByRole("button", { name: "Import history" })[0]!);
+    await waitFor(() => expect(harness.importLegacy).toHaveBeenCalledOnce());
+    expect(harness.list).toHaveBeenCalledOnce();
+    expect(screen.queryByText(/1 imported/iu)).toBeNull();
+
+    await waitFor(() => expect(
+      screen.getAllByRole("button", { name: "Import history" })[0],
+    ).not.toHaveProperty("disabled", true));
+    await userEvent.click(screen.getAllByRole("button", { name: "Import history" })[0]!);
+    expect(await screen.findByText(/1 imported/iu)).toBeTruthy();
+    await waitFor(() => expect(harness.list).toHaveBeenCalledTimes(2));
+  });
+
+  it("reports save and export outcomes without exposing destinations", async () => {
+    const harness = createHistoryApiHarness();
+    render(<HistoryWorkbench api={harness.api} utilityReady />);
+    await userEvent.click(await screen.findByRole("button", { name: "Open Launch reel" }));
+    await screen.findByRole("heading", { name: "Launch reel" });
+
+    await userEvent.click(screen.getByRole("button", { name: "Save final video" }));
+    expect(await screen.findByText("Saved launch-reel.mp4")).toBeTruthy();
+    await userEvent.click(screen.getByRole("button", { name: "Export archive" }));
+    expect(await screen.findByText("Exported launch-reel.zip")).toBeTruthy();
+    expect(document.body.textContent).not.toMatch(/destination|\/Users|file:/iu);
+  });
+
+  it("moves to the preceding page after deleting its only row", async () => {
+    const firstPageItems = Array.from({ length: 20 }, (_, index) => summary({
+      task_id: `task_history_page_${String(index)}`,
+      title: `Page task ${String(index + 1)}`,
+    }));
+    const harness = createHistoryApiHarness();
+    harness.list.mockImplementation(async (query) => query.page === 2
+      ? page([summary()], {
+          page: 2,
+          page_size: 20,
+          total: 21,
+          total_pages: 2,
+        })
+      : page(firstPageItems, {
+          page: 1,
+          page_size: 20,
+          total: 21,
+          total_pages: 2,
+        }));
+    render(<HistoryWorkbench api={harness.api} utilityReady />);
+    await screen.findByRole("button", { name: "Open Page task 1" });
+    await userEvent.click(screen.getByRole("button", { name: "Next page" }));
+    await userEvent.click(await screen.findByRole("button", { name: "Open Launch reel" }));
+    await screen.findByRole("heading", { name: "Launch reel" });
+    await userEvent.click(screen.getByRole("button", { name: "Delete task" }));
+
+    await waitFor(() => expect(harness.list).toHaveBeenCalledTimes(3));
+    expect(harness.list).toHaveBeenLastCalledWith(expect.objectContaining({ page: 1 }));
+    expect(await screen.findByText("Deleted Launch reel")).toBeTruthy();
+  });
+
+  it("focuses the compact detail, restores its row, and cleans up matchMedia", async () => {
+    const media = installMatchMedia(true);
+    const harness = createHistoryApiHarness();
+    const workbench = render(<HistoryWorkbench api={harness.api} utilityReady />);
+    const row = await screen.findByRole("button", { name: "Open Launch reel" });
+    await userEvent.click(row);
+    const heading = await screen.findByRole("heading", { name: "Launch reel" });
+    await waitFor(() => expect(document.activeElement).toBe(heading));
+    expect(screen.queryByRole("button", { name: "Open Launch reel" })).toBeNull();
+
+    await userEvent.click(screen.getByRole("button", { name: "Back to history" }));
+    const restoredRow = await screen.findByRole("button", { name: "Open Launch reel" });
+    await waitFor(() => expect(document.activeElement).toBe(restoredRow));
+    expect(media.add).toHaveBeenCalledWith("change", expect.any(Function));
+    workbench.unmount();
+    expect(media.remove).toHaveBeenCalledWith("change", expect.any(Function));
+  });
+
+  it("serializes mutations and ignores their completion after unmount", async () => {
+    const importResult = deferred<Awaited<ReturnType<OnePixApi["history"]["importLegacy"]>>>();
+    const harness = createHistoryApiHarness();
+    harness.importLegacy.mockReset();
+    harness.importLegacy.mockReturnValue(importResult.promise);
+    const workbench = render(<HistoryWorkbench api={harness.api} utilityReady />);
+    await screen.findByRole("button", { name: "Open Launch reel" });
+    const importButton = screen.getAllByRole("button", { name: "Import history" })[0]!;
+    fireEvent.click(importButton);
+    fireEvent.click(importButton);
+    expect(harness.importLegacy).toHaveBeenCalledOnce();
+
+    workbench.unmount();
+    await act(async () => importResult.resolve({
+      schema_version: 1,
+      status: "cancelled",
+    }));
+    expect(document.querySelector(".history-notice")).toBeNull();
   });
 });

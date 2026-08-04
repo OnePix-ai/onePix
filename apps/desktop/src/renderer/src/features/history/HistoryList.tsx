@@ -142,6 +142,7 @@ function HistoryRow({
       aria-current={selected ? "true" : undefined}
       aria-label={`Open ${item.title}`}
       className="history-row"
+      data-history-task-id={item.task_id}
       onClick={() => onSelect(item.task_id)}
       type="button"
     >
