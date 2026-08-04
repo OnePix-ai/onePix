@@ -255,6 +255,59 @@ h3 {
   gap: 6px;
 }
 
+.update-status {
+  align-items: center;
+  border-bottom: 1px solid #d8dddf;
+  border-top: 1px solid #d8dddf;
+  display: grid;
+  gap: 18px;
+  grid-template-columns: minmax(0, 1fr) auto;
+  min-height: 92px;
+  padding: 14px 0;
+}
+
+.update-status__copy {
+  min-width: 0;
+}
+
+.update-status__version,
+.update-status__message {
+  line-height: 1.45;
+  margin: 0;
+  overflow-wrap: anywhere;
+}
+
+.update-status__version {
+  color: #5c676d;
+  font-size: 12px;
+  margin-top: 3px;
+}
+
+.update-status__message {
+  color: #39464c;
+  font-size: 13px;
+  margin-top: 5px;
+}
+
+.update-status__message--error {
+  color: #b42318;
+}
+
+.update-status__progress {
+  accent-color: #1769aa;
+  display: block;
+  height: 6px;
+  margin-top: 10px;
+  max-width: 360px;
+  width: 100%;
+}
+
+.update-status__action {
+  justify-self: end;
+  min-height: 38px;
+  min-width: 174px;
+}
+
 .quick-create-flow {
   display: grid;
   gap: 18px;
@@ -1877,6 +1930,16 @@ h3 {
 
   .language-preference__control {
     justify-self: stretch;
+  }
+
+  .update-status {
+    align-items: stretch;
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .update-status__action {
+    justify-self: stretch;
+    width: 100%;
   }
 
   .quick-create-grid {

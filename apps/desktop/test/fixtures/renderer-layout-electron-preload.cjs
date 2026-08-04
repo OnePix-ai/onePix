@@ -170,7 +170,7 @@ contextBridge.exposeInMainWorld("onePix", {
     }),
   },
   settings: {
-    get: async () => ({ provider_url: providerUrl }),
+    get: async () => ({ provider_url: providerUrl, ui_language: "en-US" }),
     update: async (settings) => settings,
   },
   task: {

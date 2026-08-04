@@ -169,6 +169,8 @@ describe("Renderer task localization", () => {
 
     expect(screen.getByRole("heading", { name: "服务商" })).toBeDefined();
     expect(screen.getByRole("group", { name: "界面语言" })).toBeDefined();
+    expect(await screen.findByRole("heading", { name: "更新" })).toBeDefined();
+    expect(screen.getByRole("button", { name: "检查更新" })).toBeDefined();
     expect(await screen.findByText("尚未配置服务商。")).toBeDefined();
   });
 

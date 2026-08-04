@@ -3,6 +3,7 @@ import { Settings } from "lucide-react";
 import { useI18n } from "../../localization/LocaleProvider.js";
 import { LanguagePreference } from "./LanguagePreference.js";
 import { ProviderSettings } from "./ProviderSettings.js";
+import { UpdateStatus } from "./UpdateStatus.js";
 
 interface SettingsPanelProps {
   api: Window["onePix"];
@@ -25,6 +26,7 @@ export function SettingsPanel({
           <Settings aria-hidden="true" className="section-icon" size={20} />
         </div>
         <LanguagePreference />
+        <UpdateStatus api={api.updates} />
         <ProviderSettings
           api={api}
           onWorkflowCatalogChanged={onWorkflowCatalogChanged}

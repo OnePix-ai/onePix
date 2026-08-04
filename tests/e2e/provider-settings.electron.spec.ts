@@ -290,7 +290,7 @@ test("keeps all provider kinds in one safe inline settings flow", async ({}, tes
 
     await page.getByLabel("Model ID").fill(longProviderModelId);
     await page.getByLabel("API key").fill(secret);
-    await page.getByRole("checkbox", { name: "Enabled" }).check();
+    await page.locator("[data-provider-editor]").getByRole("checkbox", { name: "Enabled" }).check();
     await page.getByRole("button", { name: "Save Provider" }).click();
     await expect(page.locator("[data-provider-status]")).toHaveText("Provider saved");
     await expect(page.getByLabel("API key")).toHaveValue("");
@@ -331,7 +331,7 @@ test("keeps all provider kinds in one safe inline settings flow", async ({}, tes
     await expect(page.locator("[data-provider-availability]")).toHaveText(
       "21 ready, 0 mapping required, 0 unsupported",
     );
-    await page.getByRole("checkbox", { name: "Enabled" }).check();
+    await page.locator("[data-provider-editor]").getByRole("checkbox", { name: "Enabled" }).check();
     await page.getByRole("button", { name: "Save Provider" }).click();
     await expect(page.locator("[data-provider-status]")).toHaveText("Provider saved");
     await expect(page.getByRole("button", {
@@ -363,7 +363,7 @@ test("keeps all provider kinds in one safe inline settings flow", async ({}, tes
     await expect(page.getByRole("button", { name: "Refresh workflows" })).toHaveCount(0);
     await expect(page.getByText("Local workflows are ready.")).toBeVisible();
     await page.getByLabel("Progress mode").selectOption("websocket");
-    await page.getByRole("checkbox", { name: "Enabled" }).check();
+    await page.locator("[data-provider-editor]").getByRole("checkbox", { name: "Enabled" }).check();
     await page.getByRole("button", { name: "Save Provider" }).click();
     await expect(page.locator("[data-provider-status]")).toHaveText("Provider saved");
     await page.getByRole("button", { name: "Test Local ComfyUI" }).click();
@@ -383,7 +383,9 @@ test("keeps all provider kinds in one safe inline settings flow", async ({}, tes
     await assertProviderLayout(page, 38, { actionCount: 2, modelControl: false });
     await expect(page.getByLabel("Service")).toHaveValue("Microsoft Edge Speech");
     await expect(page.getByLabel("Service")).toHaveAttribute("readonly", "");
-    await expect(page.getByRole("checkbox", { name: "Enabled" })).not.toBeChecked();
+    await expect(
+      page.locator("[data-provider-editor]").getByRole("checkbox", { name: "Enabled" }),
+    ).not.toBeChecked();
     await expect(page.getByLabel("Base URL")).toHaveCount(0);
     await expect(page.getByLabel("Proxy URL (optional)")).toHaveCount(0);
     await expect(page.getByLabel("Result origins")).toHaveCount(0);
@@ -391,7 +393,7 @@ test("keeps all provider kinds in one safe inline settings flow", async ({}, tes
     await expect(page.getByLabel("Access Key")).toHaveCount(0);
     await expect(page.getByLabel("Secret Key")).toHaveCount(0);
     await expect(page.getByRole("button", { name: "Refresh workflows" })).toHaveCount(0);
-    await page.getByRole("checkbox", { name: "Enabled" }).check();
+    await page.locator("[data-provider-editor]").getByRole("checkbox", { name: "Enabled" }).check();
     await page.getByRole("button", { name: "Save Provider" }).click();
     await expect(page.locator("[data-provider-status]")).toHaveText("Provider saved");
     await page.getByRole("button", { name: "Test Edge Speech" }).click();
@@ -428,7 +430,7 @@ test("keeps all provider kinds in one safe inline settings flow", async ({}, tes
     await page.getByRole("button", { name: "OpenAI Image" }).click();
     await expect(page.getByText("gpt-image-2")).toBeVisible();
     await page.getByLabel("API key").fill(secret);
-    await page.getByRole("checkbox", { name: "Enabled" }).check();
+    await page.locator("[data-provider-editor]").getByRole("checkbox", { name: "Enabled" }).check();
     await page.getByRole("button", { name: "Save Provider" }).click();
     await expect(page.getByLabel("API key")).toHaveValue("");
     await page.getByRole("button", { name: "Test OpenAI Image" }).click();
@@ -440,7 +442,7 @@ test("keeps all provider kinds in one safe inline settings flow", async ({}, tes
     await expect(page.getByText("kling-v3")).toBeVisible();
     await page.getByLabel("Access Key").fill(klingAccessKey);
     await page.getByLabel("Secret Key").fill(klingSecretKey);
-    await page.getByRole("checkbox", { name: "Enabled" }).check();
+    await page.locator("[data-provider-editor]").getByRole("checkbox", { name: "Enabled" }).check();
     await page.getByRole("button", { name: "Save Provider" }).click();
     await expect(page.getByLabel("Access Key")).toHaveValue("");
     await expect(page.getByLabel("Secret Key")).toHaveValue("");
