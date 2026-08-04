@@ -431,41 +431,44 @@ describe("FsEventStore", () => {
     expect(await readFile(journal, "utf8")).toBe(`${JSON.stringify(record(0, pipelinePayload(0)))}\n`);
   });
 
-  it("retries task-directory durability after a previous append sync failure", async () => {
-    const store = new FsEventStore(tasksRoot);
-    const taskDirectory = join(tasksRoot, TASK_ID);
-    const journal = join(taskDirectory, "events.ndjson");
-    let journalDataSynced = false;
-    let directorySyncAttempts = 0;
-    eventFsAudit.onSync = (path) => {
-      if (path === journal) {
-        journalDataSynced = true;
-      }
-    };
-    eventFsAudit.beforeSync = (path) => {
-      if (path !== taskDirectory || !journalDataSynced) {
-        return;
-      }
-      journalDataSynced = false;
-      directorySyncAttempts += 1;
-      if (directorySyncAttempts === 1) {
-        throw Object.assign(new Error("audited first directory sync failure"), {
-          code: "EIO",
-        });
-      }
-    };
+  it.each(["ENOSPC", "EIO"] as const)(
+    "retries task-directory durability after a previous %s append sync failure",
+    async (failureCode) => {
+      const store = new FsEventStore(tasksRoot);
+      const taskDirectory = join(tasksRoot, TASK_ID);
+      const journal = join(taskDirectory, "events.ndjson");
+      let journalDataSynced = false;
+      let directorySyncAttempts = 0;
+      eventFsAudit.onSync = (path) => {
+        if (path === journal) {
+          journalDataSynced = true;
+        }
+      };
+      eventFsAudit.beforeSync = (path) => {
+        if (path !== taskDirectory || !journalDataSynced) {
+          return;
+        }
+        journalDataSynced = false;
+        directorySyncAttempts += 1;
+        if (directorySyncAttempts === 1) {
+          throw Object.assign(new Error("audited first directory sync failure"), {
+            code: failureCode,
+          });
+        }
+      };
 
-    expectStorageFailure(
-      await captureFailure(store.append(TASK_ID, pipelinePayload(0))),
-      tasksRoot,
-      "audited first directory sync failure",
-    );
-    await expect(store.append(TASK_ID, tracePayload(0))).resolves.toMatchObject({
-      journal_sequence: 1,
-    });
-    expect(directorySyncAttempts).toBe(2);
-    expect((await readFile(journal, "utf8")).trimEnd().split("\n")).toHaveLength(2);
-  });
+      expectStorageFailure(
+        await captureFailure(store.append(TASK_ID, pipelinePayload(0))),
+        tasksRoot,
+        "audited first directory sync failure",
+      );
+      await expect(store.append(TASK_ID, tracePayload(0))).resolves.toMatchObject({
+        journal_sequence: 1,
+      });
+      expect(directorySyncAttempts).toBe(2);
+      expect((await readFile(journal, "utf8")).trimEnd().split("\n")).toHaveLength(2);
+    },
+  );
 
   it("syncs an existing journal's task directory after journal data", async () => {
     const store = new FsEventStore(tasksRoot);

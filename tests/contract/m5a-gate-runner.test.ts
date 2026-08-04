@@ -3534,6 +3534,14 @@ snapshots:
       await new Promise((resolve, reject) => server.close(
         (error) => error === undefined ? resolve() : reject(error),
       ));
+      try {
+        const portlessLoopback = new net.Socket();
+        portlessLoopback.once("error", () => undefined);
+        portlessLoopback.connect({ host: "127.0.0.1", port: 0 });
+        portlessLoopback.destroy();
+      } catch {
+        // The audit classification remains authoritative for this invalid port.
+      }
       for (const host of ["::1", "0.0.0.0", "example.invalid"]) {
         try { new net.Socket().connect({ host, port: 443 }); }
         catch (error) {

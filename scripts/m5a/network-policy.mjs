@@ -363,7 +363,14 @@ function guardRequest(audit, boundary, original) {
 function guardConnect(audit, boundary, original) {
   return function guardedConnect(...args) {
     const { host, port } = hostAndPortFromConnect(args);
-    authorizeTestTarget(host, port, audit, boundary);
+    authorizeTestTarget(
+      host,
+      host === "127.0.0.1" && (!Number.isInteger(port) || port < 1)
+        ? 443
+        : port,
+      audit,
+      boundary,
+    );
     return Reflect.apply(original, this, args);
   };
 }
