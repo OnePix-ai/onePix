@@ -37,9 +37,10 @@ operations, a hosted onePix backend, or a second user-facing window.
 ### Selected: isolated OpenAI Agents SDK adapter
 
 Pin `@openai/agents` at `0.13.5` inside a new `@onepix/agent-runtime`
-package. The SDK is an adapter behind the existing framework-neutral
-`AgentRuntimePort`; no SDK type may enter Domain, Pipeline, Tool, Memory,
-Retrieval, IPC, or Renderer contracts.
+package. The SDK is an adapter behind the framework-neutral Agent runtime
+contract; no SDK type may enter Domain, Pipeline, Tool, Memory, Retrieval, IPC,
+or Renderer contracts. The existing V1 port and `NullAgentRuntime` remain
+available while M9 adds the session-oriented V2 port.
 
 The SDK run has exactly one responsibility: produce a structured planning
 candidate. It receives no onePix media Tool implementations, filesystem
@@ -95,16 +96,24 @@ artifacts, or start Pipelines.
 
 ### 5.1 Planning request
 
-Extend the Agent contracts with a versioned request containing:
+Add an `AgentGoalRequestV1` desktop contract containing:
 
 - a secret-safe user goal;
 - optional preferred Pipeline reference;
-- exact target artifacts;
+- desired artifact kinds, without caller-controlled paths;
 - project, run, user, episodic, and artifact scopes explicitly selected for
   context;
 - constraints and capability requirements;
 - a caller-selected budget envelope;
 - prompt and Skill-set versions.
+
+The Utility coordinator allocates a confined Agent session ID and deterministic
+target artifact paths, then creates `AgentPlanRequestV2` and `AgentContextV2`.
+V2 is additive: the existing V1 request, context, runtime port, tests, and null
+adapter remain valid. V2 replaces the pre-planning `pipeline_task_id` with an
+`agent_session_id`, available Pipeline and registry snapshots, allocated target
+artifacts, and context digests. A real Pipeline task ID does not exist until an
+approved plan is submitted to the deterministic application use case.
 
 Every collection is bounded. Goals, constraints, retrieved content, generated
 output, and serialized context have explicit UTF-8 byte ceilings. Unknown keys,
@@ -116,7 +125,7 @@ the model call.
 
 A successful result is an `AgentPlanBundleV1` containing:
 
-- a stable plan ID and session ID;
+- a stable plan ID and Agent session ID;
 - the validated `CreativePlanV1`;
 - exactly one typed deterministic creation request;
 - immutable source citations;
@@ -144,6 +153,12 @@ place after approval.
 and submits the embedded typed request through the existing application use
 case. The resulting unique Pipeline task ID is written to the Agent session and
 trace. No plan step is interpreted as a direct state mutation.
+
+Planning Trace is session-bound and records model, prompt, Skill, context,
+registry, budget, citation, validation, and approval events. Once execution
+starts, one immutable link event joins the Agent session and plan ID to the real
+Pipeline task ID. Existing Tool Trace remains Pipeline-task-bound and is not
+weakened to accept synthetic pre-planning task IDs.
 
 Replay uses the exact persisted bundle and registry versions. It either
 reproduces the same validated request or fails as stale; it does not call the
@@ -306,6 +321,9 @@ writes are removed or quarantined before a retry is offered.
   cross-checked against registries, and budget-checked before persistence.
 - SDK hosted tracing, sessions, MCP, handoffs, sandbox, and automatic Tool
   execution are disabled.
+- `pnpm-workspace.yaml` `allowBuilds` remains exactly `electron`,
+  `electron-winstaller`, and `esbuild`; the Agent SDK and transitive packages
+  receive no lifecycle-script exception.
 - Production scans reject Agent framework imports outside the isolated adapter,
   Agent authority in Renderer/Main, unreviewed Skill code, arbitrary MCP or
   filesystem tools, direct Provider calls, and deterministic-mode regressions.
@@ -341,6 +359,9 @@ Electron tests cover plan, revise, approve, reject, cancel, unavailable,
 restart recovery, bilingual parity, keyboard flow, subscription cleanup, and
 the absence of modal/window behavior. The final M9 gate reruns all M2-M8
 deterministic checks before the single protected three-platform release run.
+Supply-chain generation must include the pinned SDK and all production
+transitives with lockfile integrity, reviewed SPDX licensing, notices, and the
+existing package-size budgets.
 
 ## 13. Delivery Order
 
