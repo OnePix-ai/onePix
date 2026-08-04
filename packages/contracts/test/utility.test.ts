@@ -1,4 +1,6 @@
 import {
+  batchActivitySchema,
+  desktopBatchCreateInputSchema,
   historyMediaDescriptorSchema,
   historyUtilityFrameSummarySchema,
   historyUtilityDetailSchema,
@@ -216,6 +218,84 @@ describe("provider Utility contracts", () => {
         type: "provider.connection-capabilities-listed",
       }).success).toBe(false);
     }
+  });
+});
+
+describe("Batch Utility contracts", () => {
+  const input = desktopBatchCreateInputSchema.parse({
+    configuration: {
+      n_scenes: 3,
+      visual: { max_prompt_words: 60, min_prompt_words: 30 },
+    },
+    schema_version: 1,
+    topics: ["first", "second"],
+  });
+  const activity = batchActivitySchema.parse({
+    active_index: null,
+    batch_id: "task_batch",
+    completed: 2,
+    items: [
+      { index: 0, status: "succeeded", task_id: "task_first" },
+      {
+        error: {
+          code: "WORKFLOW_FAILED",
+          message: "Batch item failed",
+          retryable: false,
+        },
+        index: 1,
+        status: "failed",
+        task_id: "task_second",
+      },
+    ],
+    phase: "completed",
+    schema_version: 1,
+    total: 2,
+  });
+
+  it("accepts exact Batch commands and path-free events", () => {
+    const command = {
+      ...ENVELOPE,
+      batch_id: "task_batch",
+      child_task_ids: ["task_first", "task_second"],
+      input,
+      type: "batch.start",
+    };
+    expect(utilityCommandSchema.parse(command)).toEqual(command);
+    expect(utilityCommandSchema.parse({
+      ...ENVELOPE,
+      batch_id: "task_batch",
+      type: "batch.cancel",
+    })).toEqual({ ...ENVELOPE, batch_id: "task_batch", type: "batch.cancel" });
+    expect(utilityEventSchema.parse({
+      ...ENVELOPE,
+      activity,
+      batch_id: "task_batch",
+      type: "batch.event",
+    })).toEqual({ ...ENVELOPE, activity, batch_id: "task_batch", type: "batch.event" });
+  });
+
+  it("rejects mismatched, duplicate, extra, and output-bearing Batch messages", () => {
+    const base = {
+      ...ENVELOPE,
+      batch_id: "task_batch",
+      child_task_ids: ["task_first", "task_second"],
+      input,
+      type: "batch.start",
+    };
+    for (const command of [
+      { ...base, child_task_ids: ["task_first"] },
+      { ...base, child_task_ids: ["task_first", "task_first"] },
+      { ...base, child_task_ids: ["task_batch", "task_second"] },
+      { ...base, output: { private_path: "/private/final.mp4" } },
+    ]) {
+      expect(utilityCommandSchema.safeParse(command).success).toBe(false);
+    }
+    expect(utilityEventSchema.safeParse({
+      ...ENVELOPE,
+      activity,
+      batch_id: "task_other",
+      type: "batch.event",
+    }).success).toBe(false);
   });
 });
 

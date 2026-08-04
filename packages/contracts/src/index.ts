@@ -1,5 +1,14 @@
 export { productIdentity, type ProductIdentity } from "./brand.js";
 export {
+  batchActivityItemSchema,
+  batchActivitySchema,
+  desktopBatchCreateInputSchema,
+  desktopBatchGenerateConfigurationSchema,
+  type BatchActivityItemV1,
+  type BatchActivityV1,
+  type DesktopBatchCreateInputV1,
+} from "./batch.js";
+export {
   actionTransferCapabilityEntrySchema,
   type ActionTransferCapabilityEntry,
 } from "./action-transfer.js";

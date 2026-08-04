@@ -2,6 +2,8 @@ import { describe, expect, expectTypeOf, it } from "vitest";
 import type { WorkflowCatalogEntry } from "@onepix/model-ports";
 
 import {
+  batchActivitySchema,
+  desktopBatchCreateInputSchema,
   ipcErrorSchema,
   ipcChannels,
   ipcContract,
@@ -469,6 +471,9 @@ describe("ipcContract", () => {
 
   it("keeps the approved channel list closed", () => {
     expect(ipcChannels).toEqual({
+      batchCancel: "batch:cancel",
+      batchStart: "batch:start",
+      batchSubscribe: "batch:subscribe",
       healthGet: "health:get",
       historyDeleteTask: "history:delete-task",
       historyExportTask: "history:export-task",
@@ -1178,6 +1183,64 @@ describe("ipcContract", () => {
       ok: false;
     }>();
 
+  });
+});
+
+describe("Batch IPC contracts", () => {
+  const input = {
+    configuration: {
+      n_scenes: 3,
+      narration_max_words: 24,
+      narration_min_words: 8,
+      visual: { max_prompt_words: 60, min_prompt_words: 30 },
+    },
+    schema_version: 1 as const,
+    title_prefix: "Series",
+    topics: ["first", "second"],
+  };
+  const running = {
+    active_index: 0,
+    batch_id: "task_batch",
+    completed: 0,
+    items: [
+      { index: 0, status: "running", task_id: "task_first" },
+      { index: 1, status: "pending" },
+    ],
+    phase: "running",
+    schema_version: 1 as const,
+    total: 2,
+  };
+
+  it("accepts the three exact Batch IPC methods", () => {
+    expect(desktopBatchCreateInputSchema.parse(input)).toEqual(input);
+    expect(ipcContract[ipcChannels.batchStart].request.parse({ input })).toEqual({ input });
+    expect(ipcContract[ipcChannels.batchStart].response.parse({
+      ok: true,
+      value: { batch_id: "task_batch" },
+    })).toEqual({ ok: true, value: { batch_id: "task_batch" } });
+    expect(ipcContract[ipcChannels.batchCancel].request.parse({
+      batch_id: "task_batch",
+    })).toEqual({ batch_id: "task_batch" });
+    expect(ipcContract[ipcChannels.batchSubscribe].event?.parse({
+      activity: running,
+      batch_id: "task_batch",
+    })).toEqual({ activity: running, batch_id: "task_batch" });
+  });
+
+  it("rejects malformed Batch activity snapshots and ownership mismatches", () => {
+    for (const activity of [
+      { ...running, active_index: 1 },
+      { ...running, completed: 1 },
+      { ...running, items: [...running.items, { index: 2, status: "pending" }] },
+      { ...running, items: [running.items[1], running.items[0]] },
+      { ...running, private_path: "/private/final.mp4" },
+    ]) {
+      expect(batchActivitySchema.safeParse(activity).success).toBe(false);
+    }
+    expect(ipcContract[ipcChannels.batchSubscribe].event?.safeParse({
+      activity: running,
+      batch_id: "task_other",
+    }).success).toBe(false);
   });
 });
 

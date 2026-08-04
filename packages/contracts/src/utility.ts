@@ -51,6 +51,10 @@ import {
   historyVideoSaveCommandSchema,
   historyVideoSavedEventSchema,
 } from "./history-utility.js";
+import {
+  batchActivitySchema,
+  desktopBatchCreateInputSchema,
+} from "./batch.js";
 
 export const utilityStartupRequestId = "utility_startup";
 export const preparedProviderRegistryIdSchema = z.string().regex(
@@ -83,6 +87,37 @@ export const providerConnectionCapabilitySummarySchema = z.object({
 }).strict();
 
 export const utilityCommandSchema = z.discriminatedUnion("type", [
+  z.object({
+    ...utilityEnvelope,
+    batch_id: taskIdSchema,
+    child_task_ids: z.array(taskIdSchema).min(1).max(100),
+    input: desktopBatchCreateInputSchema,
+    type: z.literal("batch.start"),
+  }).strict().superRefine((command, context) => {
+    if (command.child_task_ids.length !== command.input.topics.length) {
+      context.addIssue({
+        code: "custom",
+        message: "Batch child ID count must match topics",
+        path: ["child_task_ids"],
+      });
+    }
+    const ids = new Set([command.batch_id]);
+    for (const [index, taskId] of command.child_task_ids.entries()) {
+      if (ids.has(taskId)) {
+        context.addIssue({
+          code: "custom",
+          message: "Batch and child IDs must be unique",
+          path: ["child_task_ids", index],
+        });
+      }
+      ids.add(taskId);
+    }
+  }),
+  z.object({
+    ...utilityEnvelope,
+    batch_id: taskIdSchema,
+    type: z.literal("batch.cancel"),
+  }).strict(),
   z.object({ ...utilityEnvelope, type: z.literal("health.check") }).strict(),
   z
     .object({ ...utilityEnvelope, task_id: taskIdSchema, type: z.literal("task.cancel") })
@@ -170,6 +205,27 @@ export const utilityCommandSchema = z.discriminatedUnion("type", [
 ]);
 
 export const utilityEventSchema = z.discriminatedUnion("type", [
+  z.object({
+    ...utilityEnvelope,
+    activity: batchActivitySchema,
+    batch_id: taskIdSchema,
+    type: z.literal("batch.event"),
+  }).strict().superRefine(refineBatchUtilityEvent),
+  z.object({
+    ...utilityEnvelope,
+    activity: batchActivitySchema,
+    batch_id: taskIdSchema,
+    type: z.literal("batch.failed"),
+  }).strict().superRefine((event, context) => {
+    refineBatchUtilityEvent(event, context);
+    if (event.activity.phase !== "failed") {
+      context.addIssue({
+        code: "custom",
+        message: "Batch failed event requires failed activity",
+        path: ["activity", "phase"],
+      });
+    }
+  }),
   z.object({ ...utilityEnvelope, type: z.literal("health.ready") }).strict(),
   z.object({ ...utilityEnvelope, type: z.literal("health.pong") }).strict(),
   z
@@ -344,6 +400,19 @@ export const utilityEventSchema = z.discriminatedUnion("type", [
 
 export type UtilityCommand = z.infer<typeof utilityCommandSchema>;
 export type UtilityEvent = z.infer<typeof utilityEventSchema>;
+
+function refineBatchUtilityEvent(
+  event: { readonly activity: { readonly batch_id: string }; readonly batch_id: string },
+  context: z.RefinementCtx,
+): void {
+  if (event.batch_id !== event.activity.batch_id) {
+    context.addIssue({
+      code: "custom",
+      message: "Batch event ownership must match its activity",
+      path: ["activity", "batch_id"],
+    });
+  }
+}
 
 export interface PreparedProviderRegistry {
   readonly prepared_id: string;

@@ -26,10 +26,17 @@ import {
   historyPageSchema,
   historyVideoSaveResultSchema,
 } from "./history.js";
+import {
+  batchActivitySchema,
+  desktopBatchCreateInputSchema,
+} from "./batch.js";
 
 export { taskIdSchema } from "@onepix/domain";
 
 export const ipcChannels = {
+  batchCancel: "batch:cancel",
+  batchStart: "batch:start",
+  batchSubscribe: "batch:subscribe",
   healthGet: "health:get",
   historyDeleteTask: "history:delete-task",
   historyExportTask: "history:export-task",
@@ -109,6 +116,23 @@ const emptyRequestSchema = z.object({}).strict();
 const emptyValueSchema = z.object({}).strict();
 const taskRequestSchema = z.object({ task_id: taskIdSchema }).strict();
 const taskValueSchema = z.object({ task_id: taskIdSchema }).strict();
+const batchRequestSchema = z.object({ batch_id: taskIdSchema }).strict();
+const batchValueSchema = z.object({ batch_id: taskIdSchema }).strict();
+const batchStartRequestSchema = z.object({
+  input: desktopBatchCreateInputSchema,
+}).strict();
+const batchEventSchema = z.object({
+  activity: batchActivitySchema,
+  batch_id: taskIdSchema,
+}).strict().superRefine((value, context) => {
+  if (value.batch_id !== value.activity.batch_id) {
+    context.addIssue({
+      code: "custom",
+      message: "Batch event ownership must match its activity",
+      path: ["activity", "batch_id"],
+    });
+  }
+});
 const settingsSchema = z.record(z.string(), z.json());
 const settingsUpdateSchema = settingsSchema.superRefine((settings, context) => {
   if (hasSensitiveSettingKey(settings)) {
@@ -477,6 +501,19 @@ const responseSchema = <Value extends z.ZodType>(value: Value) =>
   ]);
 
 export const ipcContract = {
+  [ipcChannels.batchCancel]: {
+    request: batchRequestSchema,
+    response: responseSchema(batchValueSchema),
+  },
+  [ipcChannels.batchStart]: {
+    request: batchStartRequestSchema,
+    response: responseSchema(batchValueSchema),
+  },
+  [ipcChannels.batchSubscribe]: {
+    event: batchEventSchema,
+    request: batchRequestSchema,
+    response: responseSchema(batchValueSchema),
+  },
   [ipcChannels.healthGet]: {
     request: emptyRequestSchema,
     response: responseSchema(emptyValueSchema),
