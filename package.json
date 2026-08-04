@@ -41,6 +41,8 @@
     "m7a:gate": "node scripts/run-m7a-gate.mjs",
     "m7a:legacy": "node scripts/run-m7a-legacy-compatibility.mjs",
     "m7a:scan": "node scripts/run-m7a-production-scan.mjs",
+    "m7b:check": "node scripts/run-m7b-check.mjs",
+    "m7b:scan": "node scripts/run-m7b-production-scan.mjs",
     "media:fixtures:check": "node scripts/generate-media-fixtures.mjs --check",
     "media:fixtures:update": "node scripts/generate-media-fixtures.mjs --update",
     "package:current": "pnpm --filter @onepix/desktop package --dir && node scripts/verify-package.mjs release && node scripts/verify-package.mjs --smoke release",
