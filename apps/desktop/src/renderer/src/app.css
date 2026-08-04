@@ -1631,6 +1631,10 @@ h3 {
   min-width: 0;
 }
 
+.template-use-button {
+  justify-self: start;
+}
+
 .parameter-grid {
   grid-template-columns: repeat(2, minmax(0, 1fr));
 }

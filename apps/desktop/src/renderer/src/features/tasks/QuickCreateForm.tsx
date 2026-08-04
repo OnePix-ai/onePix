@@ -10,6 +10,11 @@ import {
 import { Music, Play, Upload } from "lucide-react";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 
+import {
+  matchesTemplateEntry,
+  type TemplateEntryRequest,
+} from "../templates/template-entry.js";
+
 type Api = Window["onePix"];
 type WorkflowCatalogEntry = Awaited<
   ReturnType<Api["providers"]["workflowCatalog"]>
@@ -27,6 +32,7 @@ export interface QuickCreateFormProps {
   readonly onStarted: (taskId: string) => void;
   readonly onStarting: () => void;
   readonly prepareCycle: number;
+  readonly templateEntry?: TemplateEntryRequest;
   readonly utilityReady: boolean;
   readonly workflowCatalogRevision: number;
 }
@@ -38,6 +44,7 @@ export function QuickCreateForm({
   onStarted,
   onStarting,
   prepareCycle,
+  templateEntry,
   utilityReady,
   workflowCatalogRevision,
 }: QuickCreateFormProps): React.JSX.Element {
@@ -172,6 +179,15 @@ export function QuickCreateForm({
     () => templates.find((template) => templateKey(template) === selectionKey),
     [selectionKey, templates],
   );
+  useEffect(() => {
+    if (templateEntry === undefined) return;
+    const requested = templates.find((template) =>
+      matchesTemplateEntry(template, templateEntry)
+    );
+    if (requested !== undefined) {
+      setSelectionKey(templateKey(requested));
+    }
+  }, [templateEntry, templates]);
   const speechWorkflows = useMemo(
     () => workflowOptions(workflowCatalog, "speech"),
     [workflowCatalog],

@@ -1,6 +1,7 @@
 import {
   ImageOff,
   LoaderCircle,
+  MousePointerClick,
   RefreshCw,
 } from "lucide-react";
 import { useEffect, useMemo, useRef, useState } from "react";
@@ -11,6 +12,7 @@ import type {
   TemplateSummary,
 } from "@onepix/contracts";
 import { ipcChannels } from "@onepix/contracts";
+import { useI18n } from "../../localization/LocaleProvider.js";
 
 type Api = Window["onePix"];
 type ParameterValue = boolean | number | string;
@@ -20,7 +22,9 @@ type PreviewState = "error" | "idle" | "loading" | "ready";
 type CatalogState = "error" | "loading" | "ready";
 
 interface TemplatePreviewProps {
+  active: boolean;
   api: Api;
+  onUseTemplate(template: TemplateSummary): void;
   utilityReady: boolean;
 }
 
@@ -144,9 +148,12 @@ function ParameterControl({
 }
 
 export function TemplatePreview({
+  active,
   api,
+  onUseTemplate,
   utilityReady,
 }: TemplatePreviewProps): React.JSX.Element {
+  const { t } = useI18n();
   const [catalogGeneration, setCatalogGeneration] = useState(0);
   const [catalogState, setCatalogState] = useState<CatalogState>("loading");
   const [parameters, setParameters] = useState<ParameterValues>({});
@@ -330,7 +337,7 @@ export function TemplatePreview({
           <div className="template-grid">
             <div className="template-controls">
               <label className="parameter-field">
-                <span>Template</span>
+                <span>{t("templates.selection")}</span>
                 <select
                   onChange={(event) => chooseTemplate(event.currentTarget.value)}
                   value={selectedKey}
@@ -356,6 +363,15 @@ export function TemplatePreview({
                   />
                 ))}
               </div>
+              <button
+                className="secondary-button template-use-button"
+                disabled={active}
+                onClick={() => onUseTemplate(selected)}
+                type="button"
+              >
+                <MousePointerClick aria-hidden="true" size={16} />
+                <span>{t("templates.use")}</span>
+              </button>
             </div>
 
             <div

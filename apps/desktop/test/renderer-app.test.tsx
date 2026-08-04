@@ -18,6 +18,7 @@ import {
 } from "@onepix/contracts";
 import {
   playbackRefSchema,
+  previewRefSchema,
   resourceRefSchema,
   templateBundleRefSchema,
   type ResourceRef,
@@ -590,9 +591,13 @@ function createApiHarness(
     },
     templates: {
       list: listTemplates,
-      preview: async () => {
-        throw new Error("Quick Create does not request preview windows");
-      },
+      preview: async () => previewRefSchema.parse({
+        digest: "c".repeat(64),
+        expires_at: "2099-01-01T00:00:00.000Z",
+        id: "preview_01j00000000000000000000000",
+        schema_version: 1,
+        task_id: "task_01j00000000000000000000000",
+      }),
     },
   };
   return {
@@ -646,7 +651,11 @@ function renderWorkbench(harness = createApiHarness()) {
 
 async function readyForm(): Promise<void> {
   await screen.findByText("Utility ready");
-  await screen.findByRole("option", { name: "Editorial" });
+  const template = await screen.findByRole("combobox", { name: "Template" });
+  await waitFor(() => expect(
+    [...(template as HTMLSelectElement).options]
+      .some((option) => option.textContent === "Editorial"),
+  ).toBe(true));
   await waitFor(() =>
     expect(screen.getByRole("button", { name: "Create video" })).not.toHaveProperty(
       "disabled",
@@ -868,7 +877,7 @@ describe("Standard Quick Create", () => {
     await readyForm();
 
     expect(workbench.harness.prepare).toHaveBeenCalledTimes(1);
-    expect(workbench.harness.listTemplates).toHaveBeenCalledTimes(1);
+    expect(workbench.harness.listTemplates).toHaveBeenCalledTimes(2);
     expect(screen.getByRole("button", { name: "Generate" }).getAttribute("aria-pressed"))
       .toBe("true");
     expect(screen.getByRole("spinbutton", { name: "Scenes" })).toBeDefined();
@@ -880,6 +889,40 @@ describe("Standard Quick Create", () => {
     expect(screen.queryByRole("spinbutton", { name: "Scenes" })).toBeNull();
     expect(screen.getByRole("combobox", { name: "Split mode" })).toBeDefined();
     expect(document.querySelectorAll("details")).toHaveLength(1);
+    workbench.unmount();
+  });
+
+  it("enters Quick Create from one exact preview template", async () => {
+    const workbench = renderWorkbench();
+    await readyForm();
+
+    const templates = document.querySelector("#templates");
+    const tasks = document.querySelector("#tasks");
+    const history = document.querySelector("#history");
+    expect(tasks?.nextElementSibling).toBe(templates);
+    expect(templates?.nextElementSibling).toBe(history);
+
+    await userEvent.selectOptions(
+      await screen.findByRole("combobox", { name: "Preview template" }),
+      JSON.stringify([
+        SECOND_TEMPLATE.id,
+        SECOND_TEMPLATE.version,
+        SECOND_TEMPLATE.digest,
+      ]),
+    );
+    await userEvent.click(screen.getByRole("button", {
+      name: "Use in Quick Create",
+    }));
+
+    expect(window.location.hash).toBe("#tasks");
+    expect((screen.getByRole("combobox", { name: "Template" }) as HTMLSelectElement).value)
+      .toBe(JSON.stringify([
+        SECOND_TEMPLATE.id,
+        SECOND_TEMPLATE.version,
+        SECOND_TEMPLATE.digest,
+      ]));
+    expect(screen.getByRole("button", { name: "Script" }).getAttribute("aria-pressed"))
+      .toBe("true");
     workbench.unmount();
   });
 
@@ -1929,6 +1972,9 @@ describe("Standard Quick Create", () => {
     await userEvent.type(screen.getByRole("textbox", { name: "Script" }), "A task with activity.");
     await userEvent.click(screen.getByRole("button", { name: "Create video" }));
     await screen.findByRole("progressbar", { name: "Task progress" });
+    await waitFor(() => expect(
+      screen.getByRole("button", { name: "Use in Quick Create" }),
+    ).toHaveProperty("disabled", true));
 
     emit(workbench.harness, {
       action: "Rendering frames",
@@ -1988,6 +2034,9 @@ describe("Standard Quick Create", () => {
       PLAYBACK.url,
     );
     expect(workbench.harness.subscriptions[0]?.dispose).toHaveBeenCalledTimes(1);
+    await waitFor(() => expect(
+      screen.getByRole("button", { name: "Use in Quick Create" }),
+    ).not.toHaveProperty("disabled", true));
     workbench.unmount();
   });
 
@@ -3122,9 +3171,11 @@ describe("Standard Quick Create", () => {
     expect(screen.getByRole("link", { name: "History" }).getAttribute("href"))
       .toBe("#history");
     const tasks = document.querySelector("#tasks");
+    const templates = document.querySelector("#templates");
     const history = document.querySelector("#history");
     const settings = document.querySelector("#settings");
-    expect(tasks?.nextElementSibling).toBe(history);
+    expect(tasks?.nextElementSibling).toBe(templates);
+    expect(templates?.nextElementSibling).toBe(history);
     expect(history?.nextElementSibling).toBe(settings);
     expect(document.querySelectorAll("dialog")).toHaveLength(0);
     expect(document.querySelectorAll("details")).toHaveLength(1);

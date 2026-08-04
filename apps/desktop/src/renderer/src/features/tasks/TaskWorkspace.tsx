@@ -10,6 +10,7 @@ import {
 } from "lucide-react";
 import { useCallback, useEffect, useRef, useState } from "react";
 
+import type { TemplateEntryRequest } from "../templates/template-entry.js";
 import { AssetCreateForm } from "./AssetCreateForm.js";
 import { ActionTransferForm } from "./ActionTransferForm.js";
 import {
@@ -31,6 +32,8 @@ type Api = Window["onePix"];
 
 interface TaskWorkspaceProps {
   readonly api: Api;
+  readonly onActiveChange?: (active: boolean) => void;
+  readonly templateEntry?: TemplateEntryRequest;
   readonly utilityReady: boolean;
   readonly workflowCatalogRevision: number;
 }
@@ -56,6 +59,8 @@ type SubscriptionOwner = BatchSubscriptionOwner | TaskSubscriptionOwner;
 
 export function TaskWorkspace({
   api,
+  onActiveChange,
+  templateEntry,
   utilityReady,
   workflowCatalogRevision,
 }: TaskWorkspaceProps): React.JSX.Element {
@@ -450,6 +455,16 @@ export function TaskWorkspace({
     ].includes(batchActivity.phase)
   );
   const active = taskActive || batchActive;
+  useEffect(() => {
+    onActiveChange?.(active);
+  }, [active, onActiveChange]);
+
+  useEffect(() => {
+    if (templateEntry !== undefined && !active) {
+      setCreationKind("script");
+    }
+  }, [active, templateEntry]);
+
   return (
     <section aria-labelledby="tasks-heading" className="workbench-band" id="tasks">
       <div className="band-content task-content quick-create-flow">
@@ -535,6 +550,7 @@ export function TaskWorkspace({
             onStarted={onStarted}
             onStarting={onTaskStarting}
             prepareCycle={prepareCycle}
+            {...(active || templateEntry === undefined ? {} : { templateEntry })}
             utilityReady={utilityReady}
             workflowCatalogRevision={workflowCatalogRevision}
           />
