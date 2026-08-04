@@ -144,6 +144,10 @@ M7A intended this distinction, but its current implementation computes
 filters, while list totals remain filtered. This is a compatibility repair,
 not a second statistics endpoint.
 
+The same repair restores M7A's approved search boundary: search matches only
+safe title and task ID. `pipeline_id` remains an explicit exact filter and is
+not part of fuzzy text search.
+
 The workbench distinguishes:
 
 - no history yet, with a direct legacy import action;
