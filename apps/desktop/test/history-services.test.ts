@@ -420,6 +420,28 @@ describe("desktop history projection", () => {
       items: [expect.objectContaining({ title: "Beta" })],
       total: 1,
     });
+    await expect(service.list({
+      page: 1,
+      page_size: 20,
+      schema_version: 1,
+      sort: "created_desc",
+      status: "failed",
+    }, SIGNAL)).resolves.toMatchObject({
+      stats: { completed: 3, failed: 1, total: 4 },
+      total: 1,
+      total_pages: 1,
+    });
+    await expect(service.list({
+      page: 1,
+      page_size: 20,
+      schema_version: 1,
+      search: "standard",
+      sort: "created_desc",
+    }, SIGNAL)).resolves.toMatchObject({
+      items: [],
+      total: 0,
+      total_pages: 0,
+    });
   });
 
   it("projects ordered verified media and never leaks raw stored values", async () => {

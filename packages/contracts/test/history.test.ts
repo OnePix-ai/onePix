@@ -110,7 +110,7 @@ describe("desktop history contracts", () => {
     })).toMatchObject({ status: "completed" });
   });
 
-  it("requires page totals, status counts, and item bounds to agree", () => {
+  it("keeps global status counts independent from filtered page totals", () => {
     const page = {
       items: [SUMMARY],
       page: 1,
@@ -131,10 +131,13 @@ describe("desktop history contracts", () => {
     };
 
     expect(historyPageSchema.parse(page)).toEqual(page);
-    expect(() => historyPageSchema.parse({
+    expect(historyPageSchema.parse({
       ...page,
-      stats: { ...page.stats, total: 2 },
-    })).toThrow();
+      stats: { ...page.stats, failed: 1, total: 2 },
+    })).toEqual({
+      ...page,
+      stats: { ...page.stats, failed: 1, total: 2 },
+    });
     expect(() => historyPageSchema.parse({ ...page, total_pages: 2 })).toThrow();
     expect(() => historyPageSchema.parse({
       ...page,

@@ -85,18 +85,16 @@ export function createDesktopHistoryService(
     async list(queryValue, signal) {
       const query = historyListQuerySchema.parse(queryValue);
       signal.throwIfAborted();
-      const runs = (await repository.listRuns()).filter((run) =>
-        (query.pipeline_id === undefined || run.pipeline_id === query.pipeline_id) &&
-        (query.status === undefined || run.status === query.status)
-      );
+      const runs = await repository.listRuns();
       const projected = await projectSummaries(repository, runs, signal);
       const search = query.search?.toLocaleLowerCase("en-US");
-      const filtered = search === undefined
-        ? projected
-        : projected.filter((summary) =>
-          [summary.title, summary.task_id, summary.pipeline_id]
-            .some((value) => value.toLocaleLowerCase("en-US").includes(search))
-        );
+      const filtered = projected.filter((summary) =>
+        (query.pipeline_id === undefined ||
+          summary.pipeline_id === query.pipeline_id) &&
+        (query.status === undefined || summary.status === query.status) &&
+        (search === undefined || [summary.title, summary.task_id]
+          .some((value) => value.toLocaleLowerCase("en-US").includes(search)))
+      );
       filtered.sort(summaryComparator(query.sort));
       const total = filtered.length;
       const offset = (query.page - 1) * query.page_size;
@@ -105,7 +103,7 @@ export function createDesktopHistoryService(
         page: query.page,
         page_size: query.page_size,
         schema_version: 1,
-        stats: statusCounts(filtered),
+        stats: statusCounts(projected),
         total,
         total_pages: total === 0 ? 0 : Math.ceil(total / query.page_size),
       });

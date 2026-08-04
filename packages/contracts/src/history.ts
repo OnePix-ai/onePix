@@ -118,13 +118,6 @@ export const historyPageSchema = z.object({
       path: ["items"],
     });
   }
-  if (page.stats.total !== page.total) {
-    context.addIssue({
-      code: "custom",
-      message: "History statistics must match the page total",
-      path: ["stats", "total"],
-    });
-  }
   const expectedPages = page.total === 0 ? 0 : Math.ceil(page.total / page.page_size);
   if (page.total_pages !== expectedPages) {
     context.addIssue({
