@@ -43,6 +43,8 @@
     "m7a:scan": "node scripts/run-m7a-production-scan.mjs",
     "m7b:check": "node scripts/run-m7b-check.mjs",
     "m7b:scan": "node scripts/run-m7b-production-scan.mjs",
+    "m7c:check": "node scripts/run-m7c-check.mjs",
+    "m7c:scan": "node scripts/run-m7c-production-scan.mjs",
     "media:fixtures:check": "node scripts/generate-media-fixtures.mjs --check",
     "media:fixtures:update": "node scripts/generate-media-fixtures.mjs --update",
     "package:current": "pnpm --filter @onepix/desktop package --dir && node scripts/verify-package.mjs release && node scripts/verify-package.mjs --smoke release",
