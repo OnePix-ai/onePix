@@ -6,6 +6,16 @@ import { isAbsolute, join, normalize } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 
 import {
+  agentToolMetadataSchema,
+  type AgentToolMetadataV1,
+} from "@onepix/agent-contracts";
+import {
+  AgentPlanningCoordinator,
+  canonicalSha256,
+  ContextAssembler,
+  PlanValidator,
+} from "@onepix/agent-planning";
+import {
   DefaultTaskCoordinator,
   type JsonValue,
 } from "@onepix/application";
@@ -31,6 +41,10 @@ import {
   FsCheckpointStore,
   FsDirectMediaTaskBindingPersistence,
   FsEventStore,
+  FileAgentSessionStore,
+  FileAgentTraceStore,
+  FileDocumentStore,
+  FileMemoryStore,
   FsHistoryRepository,
   FsHistoryDeletion,
   LegacyHistoryImporter,
@@ -58,6 +72,17 @@ import {
   ImmutableTemplateCatalog,
   createLocalServiceCapability,
 } from "@onepix/resources/node";
+import { DeterministicTokenRetriever } from "@onepix/retrieval";
+import {
+  skillManifestSchema,
+  SkillRegistry,
+  type SkillManifestV1,
+} from "@onepix/skills";
+import {
+  createMediaToolDefinitions,
+  ToolRegistry,
+} from "@onepix/tools";
+import { parse as parseWithoutDuplicateKeys } from "json-dup-key-validator";
 
 import {
   PreviewService,
@@ -140,6 +165,13 @@ import {
   fixtureActionTransferCapability,
   type FixtureActionTransferCapabilityAudit,
 } from "./action-transfer/fixture-services.js";
+import {
+  AgentUtilityService,
+  DesktopAgentPlanningPreparer,
+} from "./agent/service.js";
+import { DesktopAgentExecutionStartPort } from
+  "./agent/execution-start-port.js";
+import { createAgentRuntimeFactory } from "./agent/runtime-factory.js";
 
 interface ElectronParentPort {
   off(event: "message", listener: (event: ParentPortMessage) => void): void;
@@ -765,7 +797,102 @@ const runtimeProviderHost = fixtureCapabilities
   ? fixtureProviderControl(providerHost)
   : providerHost;
 
+const agentRoot = join(userDataRoot, "onepix", "agent");
+const agentSessions = new FileAgentSessionStore(agentRoot);
+const agentTraces = new FileAgentTraceStore(agentRoot);
+const agentDocuments = new FileDocumentStore(agentRoot);
+const agentMemory = new FileMemoryStore(agentRoot);
+const agentTools = new ToolRegistry(createMediaToolDefinitions());
+const agentSkills = new SkillRegistry(
+  agentTools,
+  loadBuiltinAgentSkills(resourcesRoot),
+);
+const agentToolMetadata = await createAgentToolMetadata();
+const agentContext = new ContextAssembler({
+  documents: agentDocuments,
+  memory: agentMemory,
+  retriever: new DeterministicTokenRetriever(agentDocuments),
+  skills: agentSkills,
+  tools: agentTools,
+});
+const agentRuntime = createAgentRuntimeFactory({
+  executionMode,
+  providerHost,
+});
+const agentPreparer = new DesktopAgentPlanningPreparer({
+  context: agentContext,
+  pipelines: [
+    { id: "action-transfer", version: "1.0.0" },
+    { id: "asset-based", version: "1.0.0" },
+    { id: "digital-human", version: "1.0.0" },
+    { id: "image-to-video", version: "1.0.0" },
+    { id: "standard", version: "1.0.0" },
+  ],
+  promptDigest: await canonicalSha256({
+    adapter: "openai-agents",
+    prompt_version: "1.0.0",
+    schema_version: 1,
+  }),
+  runtime: agentRuntime,
+  toolMetadata: agentToolMetadata,
+});
+const agentStart = new DesktopAgentExecutionStartPort({
+  batches: {
+    async start(request, signal) {
+      await batchService.execute({
+        batchId: request.batch_id,
+        childTaskIds: request.child_task_ids,
+        input: request.input,
+      }, signal, {
+        itemSettled() {},
+        itemStarted() {},
+        summaryReady() {},
+      });
+    },
+  },
+  tasks: {
+    async cancel(taskId) {
+      await coordinator.cancel(taskId);
+    },
+    async start(taskId, request) {
+      await coordinator.start(taskId, request);
+    },
+  },
+});
+const agentValidator = new PlanValidator();
+const agentCoordinator = new AgentPlanningCoordinator({
+  clock: { now: () => clock.now().toISOString() },
+  ids: {
+    nextSessionId: () => `agt_${randomBytes(16).toString("hex")}`,
+  },
+  preparer: agentPreparer,
+  runtime: agentRuntime.runtime,
+  sessions: agentSessions,
+  start: agentStart,
+  trace: agentTraces,
+  validation: {
+    async current(session) {
+      return (await agentPreparer.prepare(
+        session.goal_request,
+        session.agent_session_id,
+      )).validation;
+    },
+  },
+  validator: agentValidator,
+});
+const agentService = new AgentUtilityService({
+  clock: { now: () => clock.now().toISOString() },
+  coordinator: agentCoordinator,
+  documents: agentDocuments,
+  execution: agentStart,
+  nextOwnerToken: () => `agt_owner_${randomBytes(32).toString("hex")}`,
+  publish: (event) => utilityPort.postMessage(utilityEventSchema.parse(event)),
+  runtime: agentRuntime,
+  sessions: agentSessions,
+});
+
 createUtilityRuntime(utilityPort, clock, {
+  agentService,
   batchService,
   coordinator,
   credentialBridge,
@@ -776,6 +903,50 @@ createUtilityRuntime(utilityPort, clock, {
   providerHost: runtimeProviderHost,
   renderBridge,
 });
+
+function loadBuiltinAgentSkills(root: string): readonly SkillManifestV1[] {
+  const files = [
+    "action-transfer.v1.json",
+    "asset-based.v1.json",
+    "batch.v1.json",
+    "digital-human.v1.json",
+    "image-to-video.v1.json",
+    "script-to-video.v1.json",
+  ] as const;
+  return Object.freeze(files.map((file) => {
+    const source = readFileSync(join(root, "skills", file), "utf8");
+    return skillManifestSchema.parse(parseWithoutDuplicateKeys(source, false));
+  }));
+}
+
+async function createAgentToolMetadata(): Promise<readonly AgentToolMetadataV1[]> {
+  const descriptions: Readonly<Record<string, string>> = {
+    "media.process": "Process bounded local media through the existing Pipeline Tool boundary.",
+    "media.render": "Render a bounded preview through the existing Pipeline Tool boundary.",
+    "speech.synthesize": "Synthesize approved speech through the existing Pipeline Tool boundary.",
+  };
+  const metadata = await Promise.all(createMediaToolDefinitions().map(async (definition) =>
+    agentToolMetadataSchema.parse({
+      approval: definition.approval,
+      description: descriptions[definition.id],
+      id: definition.id,
+      idempotency: definition.idempotency,
+      input_schema_digest: await canonicalSha256({
+        direction: "input",
+        tool: { id: definition.id, version: definition.version },
+      }),
+      output_schema_digest: await canonicalSha256({
+        direction: "output",
+        tool: { id: definition.id, version: definition.version },
+      }),
+      side_effect: definition.sideEffect,
+      version: definition.version,
+    })
+  ));
+  return Object.freeze(metadata.sort((left, right) =>
+    left.id.localeCompare(right.id) || left.version.localeCompare(right.version)
+  ));
+}
 
 function fixtureProviderControl(
   host: ProviderUtilityControl & { dispose?(): void },

@@ -91,6 +91,11 @@ export interface UtilityRuntime {
 }
 
 export interface UtilityRuntimeOptions {
+  agentService?: {
+    dispose(): void;
+    handle(command: UtilityCommand): Promise<void>;
+    initialize(): Promise<unknown>;
+  };
   batchService?: UtilityBatchService;
   coordinator?: TaskCoordinator;
   credentialBridge?: {
@@ -741,7 +746,8 @@ export function createUtilityRuntime(
   const providerRequests = new Map<string, ProviderRequestState>();
   const startupController = new AbortController();
   let disposed = false;
-  let initialized = options.coordinator === undefined &&
+  let initialized = options.agentService === undefined &&
+    options.coordinator === undefined &&
     options.batchService === undefined &&
     options.historyService === undefined &&
     options.mediaRecovery === undefined;
@@ -785,6 +791,7 @@ export function createUtilityRuntime(
       }
       activePreviews.clear();
       options.credentialBridge?.dispose();
+      options.agentService?.dispose();
       options.providerHost?.dispose?.();
       options.renderBridge?.dispose();
     }
@@ -1438,6 +1445,25 @@ export function createUtilityRuntime(
     }
 
     switch (result.data.type) {
+      case "agent.availability":
+      case "agent.approve-and-start":
+      case "agent.cancel":
+      case "agent.current":
+      case "agent.document-remove":
+      case "agent.plan":
+      case "agent.reject":
+        if (!initialized || options.agentService === undefined) return;
+        void options.agentService.handle(result.data).catch(() => {
+          if (disposed) return;
+          post({
+            error: { code: "internal_error", retryable: true },
+            request_id: result.data.request_id,
+            schema_version: 1,
+            timestamp: clock.now().toISOString(),
+            type: "agent.failed",
+          });
+        });
+        return;
       case "credential.bridge":
         if (options.credentialBridge === undefined || ports.length !== 1) {
           closeTransferredPorts(ports);
@@ -1574,6 +1600,7 @@ export function createUtilityRuntime(
   if (disposed) {
     dispose();
   } else if (
+    options.agentService !== undefined ||
     options.batchService !== undefined ||
     options.coordinator !== undefined ||
     options.historyService !== undefined ||
@@ -1581,6 +1608,8 @@ export function createUtilityRuntime(
   ) {
     const initialize = async (): Promise<void> => {
       try {
+        await options.agentService?.initialize();
+        startupController.signal.throwIfAborted();
         await options.historyService?.reconcile(startupController.signal);
         startupController.signal.throwIfAborted();
         const recovery = await options.mediaRecovery?.recover();

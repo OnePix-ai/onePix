@@ -109,6 +109,10 @@ describe("closed Agent desktop contracts", () => {
       owner_token: OWNER_TOKEN,
       endpoint: "https://provider.example",
     })).toThrow();
+    expect(() => agentPlanRequestIpcSchema.parse({
+      ...planRequest,
+      goal: "g".repeat(4_097),
+    })).toThrow();
   });
 
   it("publishes only redacted session and document views", () => {
@@ -135,6 +139,17 @@ describe("closed Agent desktop contracts", () => {
       scope: { id: "project-one", kind: "project" },
       source_sha256: "a".repeat(64),
     })).toThrow();
+  });
+
+  it.each([
+    { error: { code: "internal_error", retryable: true }, status: "failed" },
+    { interrupted_from: "starting", status: "interrupted" },
+    { status: "cancelled" },
+  ] as const)("retains a redacted plan for a terminal $status session", (terminal) => {
+    expect(agentSessionViewSchema.parse({
+      ...sessionView,
+      ...terminal,
+    })).toMatchObject({ plan: { plan_id: PLAN_ID }, status: terminal.status });
   });
 
   it("binds decisions, rejection, deletion, current value, and status to ownership", () => {

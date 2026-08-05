@@ -93,6 +93,19 @@ describe("file-backed Agent stores", () => {
     await expect(store.get("../../escape")).rejects.toThrow("invalid_identifier");
   });
 
+  test("lists validated sessions in deterministic identifier order for recovery", async () => {
+    const store = new FileAgentSessionStore(root);
+    const secondId = `agt_${"2".repeat(32)}`;
+    const second = agentSessionSchema.parse({
+      ...session(0),
+      agent_session_id: secondId,
+    });
+    await store.save(second, null);
+    await store.save(session(0), null);
+
+    await expect(store.list()).resolves.toEqual([session(0), second]);
+  });
+
   test("keeps trace links immutable and idempotent", async () => {
     const store = new FileAgentTraceStore(root);
     const event = agentTraceLinkSchema.parse({

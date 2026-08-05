@@ -18,12 +18,14 @@ import { reduceAgentSession, type AgentSessionEvent } from "./session-machine.js
 export class AgentPlanningCoordinator {
   readonly #dependencies: AgentPlanningCoordinatorDependencies;
   readonly #planningControllers = new Map<string, AbortController>();
+  #disposed = false;
 
   constructor(dependencies: AgentPlanningCoordinatorDependencies) {
     this.#dependencies = dependencies;
   }
 
   async plan(rawGoal: AgentGoalRequestV1): Promise<AgentSessionV1> {
+    if (this.#disposed) throw new Error("agent_coordinator_disposed");
     const goal = agentGoalRequestSchema.parse(rawGoal);
     const agentSessionId = this.#dependencies.ids.nextSessionId();
     let session = agentSessionSchema.parse({
@@ -35,13 +37,13 @@ export class AgentPlanningCoordinator {
       status: "idle",
       updated_at: this.#dependencies.clock.now(),
     });
-    if (!await this.#dependencies.sessions.save(session, null)) {
-      throw new Error("Agent session ID is already in use");
-    }
-
     const controller = new AbortController();
     this.#planningControllers.set(agentSessionId, controller);
     try {
+      if (!await this.#dependencies.sessions.save(session, null)) {
+        throw new Error("Agent session ID is already in use");
+      }
+      if (controller.signal.aborted) return session;
       session = await this.#transition(session, {
         timestamp: this.#dependencies.clock.now(),
         type: "assembly.started",
@@ -96,6 +98,13 @@ export class AgentPlanningCoordinator {
     } finally {
       this.#planningControllers.delete(agentSessionId);
     }
+  }
+
+  dispose(): void {
+    if (this.#disposed) return;
+    this.#disposed = true;
+    for (const controller of this.#planningControllers.values()) controller.abort();
+    this.#planningControllers.clear();
   }
 
   async cancel(agentSessionId: string): Promise<AgentSessionV1> {

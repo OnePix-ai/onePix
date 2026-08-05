@@ -19,6 +19,7 @@ import { providerProfileIdSchema } from "@onepix/model-ports";
 import { z } from "zod";
 
 const sha256Schema = z.string().regex(/^[a-f0-9]{64}$/u);
+export const MAX_DESKTOP_AGENT_GOAL_BYTES = 4_096;
 const publicIdentifierSchema = z.string().regex(/^[a-z][a-z0-9._-]{0,127}$/u);
 const dottedIdentifierSchema = z.string().regex(/^[a-z][a-z0-9.-]{0,63}$/u);
 const documentLabelSchema = z.string().min(1).refine(
@@ -63,7 +64,17 @@ export const agentAvailabilitySchema = z.discriminatedUnion("available", [
   }).strict(),
 ]);
 
-export const agentPlanRequestIpcSchema = agentGoalRequestSchema;
+export const agentPlanRequestIpcSchema = agentGoalRequestSchema.superRefine(
+  (request, context) => {
+    if (new TextEncoder().encode(request.goal).byteLength > MAX_DESKTOP_AGENT_GOAL_BYTES) {
+      context.addIssue({
+        code: "custom",
+        message: "Desktop Agent goal exceeds its UTF-8 byte limit",
+        path: ["goal"],
+      });
+    }
+  },
+);
 
 export const agentSessionRequestSchema = z.object({
   agent_session_id: agentSessionIdSchema,
@@ -173,12 +184,18 @@ export const agentSessionViewSchema = z.object({
 }).strict().superRefine((session, context) => {
   const planRequired = ["awaiting_approval", "rejected", "stale", "starting", "started"]
     .includes(session.status);
-  if (planRequired !== (session.plan !== undefined)) {
+  const planForbidden = ["idle", "assembling", "planning"].includes(session.status);
+  if (planRequired && session.plan === undefined) {
     context.addIssue({
       code: "custom",
-      message: planRequired
-        ? "Session status requires a public plan summary"
-        : "Session status must not expose a plan summary",
+      message: "Session status requires a public plan summary",
+      path: ["plan"],
+    });
+  }
+  if (planForbidden && session.plan !== undefined) {
+    context.addIssue({
+      code: "custom",
+      message: "Session status must not expose a plan summary",
       path: ["plan"],
     });
   }

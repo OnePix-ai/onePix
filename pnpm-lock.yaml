@@ -152,6 +152,15 @@ importers:
 
   apps/desktop:
     dependencies:
+      '@onepix/agent-contracts':
+        specifier: workspace:*
+        version: link:../../packages/agent-contracts
+      '@onepix/agent-planning':
+        specifier: workspace:*
+        version: link:../../packages/agent-planning
+      '@onepix/agent-runtime':
+        specifier: workspace:*
+        version: link:../../packages/agent-runtime
       '@onepix/application':
         specifier: workspace:*
         version: link:../../packages/application
@@ -164,6 +173,9 @@ importers:
       '@onepix/media':
         specifier: workspace:*
         version: link:../../packages/media
+      '@onepix/memory':
+        specifier: workspace:*
+        version: link:../../packages/memory
       '@onepix/model-ports':
         specifier: workspace:*
         version: link:../../packages/model-ports
@@ -182,6 +194,12 @@ importers:
       '@onepix/retrieval':
         specifier: workspace:*
         version: link:../../packages/retrieval
+      '@onepix/skills':
+        specifier: workspace:*
+        version: link:../../packages/skills
+      '@onepix/tools':
+        specifier: workspace:*
+        version: link:../../packages/tools
       electron-updater:
         specifier: 6.8.9
         version: 6.8.9

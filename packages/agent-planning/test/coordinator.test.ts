@@ -95,6 +95,7 @@ const prepared = {
 };
 
 class MemorySessionStore implements AgentSessionStore {
+  beforeSave: (() => Promise<void>) | undefined;
   readonly records = new Map<string, AgentSessionV1>();
 
   async get(id: string): Promise<AgentSessionV1 | undefined> {
@@ -103,6 +104,7 @@ class MemorySessionStore implements AgentSessionStore {
   }
 
   async save(session: AgentSessionV1, expectedRevision: number | null): Promise<boolean> {
+    await this.beforeSave?.();
     const current = this.records.get(session.agent_session_id);
     if (
       (expectedRevision === null && current !== undefined) ||
@@ -227,6 +229,46 @@ describe("AgentPlanningCoordinator", () => {
     expect(cancelled.status).toBe("cancelled");
     await expect(planning).resolves.toMatchObject({ status: "cancelled" });
     expect(fixture.validator.validateCalls).toBe(0);
+  });
+
+  test("aborts in-flight planning and rejects new plans after disposal", async () => {
+    const pending = deferred<{ candidate: typeof candidate; status: "candidate" }>();
+    const started = deferred<AbortSignal>();
+    const runtime: AgentRuntimePortV2 = {
+      async plan(_request, _context, options) {
+        started.resolve(options.signal);
+        return pending.promise;
+      },
+    };
+    const fixture = coordinatorFixture(runtime);
+    const planning = fixture.coordinator.plan(goal);
+    const signal = await started.promise;
+
+    fixture.coordinator.dispose();
+
+    expect(signal.aborted).toBe(true);
+    pending.resolve({ candidate, status: "candidate" });
+    await expect(planning).resolves.toMatchObject({ status: "planning" });
+    expect(fixture.validator.validateCalls).toBe(0);
+    await expect(fixture.coordinator.plan(goal)).rejects.toThrow("agent_coordinator_disposed");
+  });
+
+  test("owns the planning controller before the initial session write completes", async () => {
+    const saveStarted = deferred<void>();
+    const releaseSave = deferred<void>();
+    const fixture = coordinatorFixture();
+    fixture.sessions.beforeSave = async () => {
+      saveStarted.resolve();
+      await releaseSave.promise;
+    };
+    const planning = fixture.coordinator.plan(goal);
+    await saveStarted.promise;
+
+    fixture.coordinator.dispose();
+    releaseSave.resolve();
+
+    await expect(planning).resolves.toMatchObject({ status: "idle" });
+    expect((fixture.runtime as FixtureRuntime).calls).toBe(0);
   });
 
   test("claims approval once and starts exactly one deterministic task", async () => {
