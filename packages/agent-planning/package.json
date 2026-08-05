@@ -1,0 +1,16 @@
+{
+  "name": "@onepix/agent-planning",
+  "version": "0.1.0",
+  "private": true,
+  "license": "Apache-2.0",
+  "type": "module",
+  "exports": {
+    ".": "./src/index.ts"
+  },
+  "dependencies": {
+    "@onepix/agent-contracts": "workspace:*",
+    "@onepix/application": "workspace:*",
+    "@onepix/contracts": "workspace:*",
+    "zod": "4.4.3"
+  }
+}

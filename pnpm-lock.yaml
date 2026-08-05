@@ -23,6 +23,9 @@ importers:
       '@onepix/agent-contracts':
         specifier: workspace:*
         version: link:packages/agent-contracts
+      '@onepix/agent-planning':
+        specifier: workspace:*
+        version: link:packages/agent-planning
       '@onepix/application':
         specifier: workspace:*
         version: link:packages/application
@@ -213,6 +216,21 @@ importers:
       '@onepix/domain':
         specifier: workspace:*
         version: link:../domain
+      zod:
+        specifier: 4.4.3
+        version: 4.4.3
+
+  packages/agent-planning:
+    dependencies:
+      '@onepix/agent-contracts':
+        specifier: workspace:*
+        version: link:../agent-contracts
+      '@onepix/application':
+        specifier: workspace:*
+        version: link:../application
+      '@onepix/contracts':
+        specifier: workspace:*
+        version: link:../contracts
       zod:
         specifier: 4.4.3
         version: 4.4.3

@@ -114,6 +114,7 @@
     "@fontsource-variable/noto-sans": "5.2.8",
     "@fontsource-variable/noto-sans-sc": "5.2.8",
     "@onepix/agent-contracts": "workspace:*",
+    "@onepix/agent-planning": "workspace:*",
     "@onepix/application": "workspace:*",
     "@onepix/contracts": "workspace:*",
     "@onepix/domain": "workspace:*",
