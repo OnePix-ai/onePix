@@ -2,7 +2,7 @@
 
 **Date:** 2026-08-05
 
-**Status:** Approved direction, written-spec review pending
+**Status:** Approved
 
 ## 1. Goal
 
