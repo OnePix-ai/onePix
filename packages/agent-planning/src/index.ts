@@ -14,3 +14,12 @@ export {
   type ContextAssemblerDependencies,
   type ContextAssemblyInput,
 } from "./context-assembler.js";
+export {
+  PlanValidator,
+  type PlanValidationContext,
+  type ValidatedAgentPlanBundleV1,
+} from "./plan-validator.js";
+export {
+  validateRegistrySnapshot,
+  type RegistrySnapshotV1,
+} from "./registry-snapshot.js";

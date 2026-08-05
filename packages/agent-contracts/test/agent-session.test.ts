@@ -173,6 +173,7 @@ const validCandidate = {
   model_digest: digestD,
   plan: validPlan,
   schema_version: 2,
+  skill: { id: "script-to-video", version: "1.0.0" },
 } as const;
 
 const validBundle = {
@@ -187,6 +188,7 @@ const validBundle = {
   prompt_digest: validContext.prompt_digest,
   registry_digest: validContext.registry_digest,
   schema_version: 1,
+  skill: validCandidate.skill,
   skill_set_digest: validContext.skill_set_digest,
   status: "awaiting_approval",
 } as const;

@@ -396,6 +396,7 @@ const agentPlanCandidateV2ParsedSchema = z
     model_digest: sha256Schema,
     plan: creativePlanSchema,
     schema_version: z.literal(2),
+    skill: agentSkillReferenceSchema,
   })
   .strict()
   .superRefine((candidate, context) => {
@@ -425,6 +426,7 @@ const agentPlanBundleParsedSchema = z
     prompt_digest: sha256Schema,
     registry_digest: sha256Schema,
     schema_version: z.literal(1),
+    skill: agentSkillReferenceSchema,
     skill_set_digest: sha256Schema,
     status: z.literal("awaiting_approval"),
   })
