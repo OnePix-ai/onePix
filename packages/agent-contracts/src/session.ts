@@ -220,7 +220,7 @@ const agentCitationParsedSchema = z
 
 export const agentCitationSchema = safeSnapshotSchema(agentCitationParsedSchema, 8 * 1_024);
 
-const agentToolMetadataSchema = z
+export const agentToolMetadataSchema = z
   .object({
     approval: z.enum(["never", "conditional", "always"]),
     description: boundedSecretText(4_096, "Tool description"),
@@ -233,6 +233,33 @@ const agentToolMetadataSchema = z
     version: agentToolReferenceSchema.shape.version,
   })
   .strict();
+
+export const agentSkillMetadataSchema = z
+  .object({
+    allowed_tools: z.array(agentToolReferenceSchema).max(64),
+    id: agentSkillReferenceSchema.shape.id,
+    input_schema_digest: sha256Schema,
+    instructions: boundedSecretText(64 * 1_024, "Skill instructions"),
+    output_schema_digest: sha256Schema,
+    plan_template: boundedSecretText(64 * 1_024, "Skill plan template").optional(),
+    retrieval_scopes: z.array(agentDottedIdentifierSchema).max(MAX_AGENT_CONTEXT_SCOPES),
+    version: agentSkillReferenceSchema.shape.version,
+  })
+  .strict()
+  .superRefine((skill, context) => {
+    addDuplicateIssue(
+      skill.allowed_tools,
+      (tool) => `${tool.id}@${tool.version}`,
+      context,
+      "allowed_tools",
+    );
+    addDuplicateIssue(
+      skill.retrieval_scopes,
+      (scope) => scope,
+      context,
+      "retrieval_scopes",
+    );
+  });
 
 const agentContextItemSchema = z
   .object({
@@ -269,6 +296,7 @@ const agentContextV2ParsedSchema = z
     prompt_digest: sha256Schema,
     registry_digest: sha256Schema,
     schema_version: z.literal(2),
+    skill_manifests: z.array(agentSkillMetadataSchema).max(MAX_AGENT_SKILLS),
     skill_set_digest: sha256Schema,
   })
   .strict()
@@ -303,6 +331,42 @@ const agentContextV2ParsedSchema = z
       context,
       "context_items",
     );
+    addDuplicateIssue(
+      agentContext.skill_manifests,
+      (skill) => `${skill.id}@${skill.version}`,
+      context,
+      "skill_manifests",
+    );
+    const availableSkillKeys = new Set(
+      agentContext.available_skills.map((skill) => `${skill.id}@${skill.version}`),
+    );
+    const manifestSkillKeys = new Set(
+      agentContext.skill_manifests.map((skill) => `${skill.id}@${skill.version}`),
+    );
+    if (
+      availableSkillKeys.size !== manifestSkillKeys.size ||
+      [...availableSkillKeys].some((key) => !manifestSkillKeys.has(key))
+    ) {
+      context.addIssue({
+        code: "custom",
+        message: "Available Skills must exactly match Skill manifests",
+        path: ["skill_manifests"],
+      });
+    }
+    const availableToolKeys = new Set(
+      agentContext.available_tools.map((tool) => `${tool.id}@${tool.version}`),
+    );
+    for (const [skillIndex, skill] of agentContext.skill_manifests.entries()) {
+      for (const [toolIndex, tool] of skill.allowed_tools.entries()) {
+        if (!availableToolKeys.has(`${tool.id}@${tool.version}`)) {
+          context.addIssue({
+            code: "custom",
+            message: "Skill manifest references a Tool outside the registry snapshot",
+            path: ["skill_manifests", skillIndex, "allowed_tools", toolIndex],
+          });
+        }
+      }
+    }
   });
 
 export const agentContextV2Schema = safeSnapshotSchema(
@@ -506,6 +570,7 @@ export type AgentGoalRequestV1 = z.infer<typeof agentGoalRequestSchema>;
 export type AgentPlanRequestV2 = z.infer<typeof agentPlanRequestV2Schema>;
 export type AgentCitationV1 = z.infer<typeof agentCitationSchema>;
 export type AgentToolMetadataV1 = z.infer<typeof agentToolMetadataSchema>;
+export type AgentSkillMetadataV1 = z.infer<typeof agentSkillMetadataSchema>;
 export type AgentContextItemV1 = z.infer<typeof agentContextItemSchema>;
 export type AgentContextV2 = z.infer<typeof agentContextV2Schema>;
 export type AgentExecutionRequestJson = z.infer<typeof agentExecutionRequestJsonSchema>;

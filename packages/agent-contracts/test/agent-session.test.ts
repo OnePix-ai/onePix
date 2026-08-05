@@ -147,6 +147,20 @@ const validContext = {
   prompt_digest: digestB,
   registry_digest: digestC,
   schema_version: 2,
+  skill_manifests: [
+    {
+      allowed_tools: [
+        { id: "content.generate", version: "1.0.0" },
+        { id: "video.render", version: "1.0.0" },
+      ],
+      id: "script-to-video",
+      input_schema_digest: digestA,
+      instructions: "Plan one standard video request from approved context.",
+      output_schema_digest: digestB,
+      retrieval_scopes: ["project"],
+      version: "1.0.0",
+    },
+  ],
   skill_set_digest: digestD,
 } as const;
 
@@ -248,6 +262,13 @@ describe("Agent session-oriented V2 contracts", () => {
       context_items: [...validContext.context_items, validContext.context_items[0]],
     })).toThrow(/unique/i);
     expect(() => agentContextV2Schema.parse({ ...validContext, registry_digest: "not-a-digest" })).toThrow();
+    expect(() => agentContextV2Schema.parse({
+      ...validContext,
+      skill_manifests: [{
+        ...validContext.skill_manifests[0],
+        instructions: "Authorization: Bearer secret-value",
+      }],
+    })).toThrow();
   });
 
   test("parses one untrusted structured candidate and rejects secret output", () => {

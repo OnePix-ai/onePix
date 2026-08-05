@@ -79,7 +79,9 @@ export {
   agentPublicErrorSchema,
   agentSessionIdSchema,
   agentSessionSchema,
+  agentSkillMetadataSchema,
   agentTraceLinkSchema,
+  agentToolMetadataSchema,
   MAX_AGENT_ARTIFACT_KINDS,
   MAX_AGENT_BUNDLE_BYTES,
   MAX_AGENT_CAPABILITIES,
@@ -105,6 +107,7 @@ export {
   type AgentPublicErrorV1,
   type AgentSessionStatus,
   type AgentSessionV1,
+  type AgentSkillMetadataV1,
   type AgentToolMetadataV1,
   type AgentTraceLinkV1,
 } from "./session.js";

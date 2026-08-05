@@ -231,6 +231,21 @@ importers:
       '@onepix/contracts':
         specifier: workspace:*
         version: link:../contracts
+      '@onepix/domain':
+        specifier: workspace:*
+        version: link:../domain
+      '@onepix/memory':
+        specifier: workspace:*
+        version: link:../memory
+      '@onepix/retrieval':
+        specifier: workspace:*
+        version: link:../retrieval
+      '@onepix/skills':
+        specifier: workspace:*
+        version: link:../skills
+      '@onepix/tools':
+        specifier: workspace:*
+        version: link:../tools
       zod:
         specifier: 4.4.3
         version: 4.4.3

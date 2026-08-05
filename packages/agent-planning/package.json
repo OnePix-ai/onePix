@@ -11,6 +11,11 @@
     "@onepix/agent-contracts": "workspace:*",
     "@onepix/application": "workspace:*",
     "@onepix/contracts": "workspace:*",
+    "@onepix/domain": "workspace:*",
+    "@onepix/memory": "workspace:*",
+    "@onepix/retrieval": "workspace:*",
+    "@onepix/skills": "workspace:*",
+    "@onepix/tools": "workspace:*",
     "zod": "4.4.3"
   }
 }

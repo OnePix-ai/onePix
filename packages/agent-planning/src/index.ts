@@ -4,3 +4,13 @@ export {
   parseAgentExecutionRequest,
   type AgentExecutionRequestV1,
 } from "./execution-request.js";
+export {
+  canonicalJson,
+  canonicalSha256,
+} from "./canonical.js";
+export {
+  ContextAssembler,
+  type AssembledAgentContextV2,
+  type ContextAssemblerDependencies,
+  type ContextAssemblyInput,
+} from "./context-assembler.js";
