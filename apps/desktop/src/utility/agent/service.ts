@@ -56,7 +56,7 @@ export interface AgentUtilityServiceDependencies {
     AgentPlanningCoordinator,
     "approveAndStart" | "cancel" | "dispose" | "plan" | "reject" | "replay"
   >;
-  readonly documents: { delete(documentId: string): Promise<boolean> };
+  readonly documents: { deleteDocument(documentId: string): Promise<boolean> };
   readonly execution: { dispose(): void };
   readonly nextOwnerToken: () => string;
   readonly publish: (event: UtilityEvent) => void;
@@ -250,7 +250,7 @@ export class AgentUtilityService {
           return;
         }
         case "agent.document-remove": {
-          if (!await this.#dependencies.documents.delete(command.request.document_id)) {
+          if (!await this.#dependencies.documents.deleteDocument(command.request.document_id)) {
             this.#postFailure(command.request_id, "document_not_found", false);
             return;
           }

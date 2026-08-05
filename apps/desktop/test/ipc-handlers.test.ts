@@ -1018,6 +1018,26 @@ function createHarness(options: {
   let currentProviderProfile: SafeProviderProfile =
     options.profile ?? PROVIDER_PROFILE;
   const dependencies: IpcHandlerDependencies = {
+    agent: {
+      client: {
+        async approveAndStart() { throw new Error("Agent unavailable"); },
+        async cancel() { throw new Error("Agent unavailable"); },
+        async current() {
+          return {
+            availability: { available: false, reason: "provider_unavailable" },
+            session: null,
+          } as const;
+        },
+        onGenerationDisposed() { return () => undefined; },
+        async plan() { throw new Error("Agent unavailable"); },
+        async reject() { throw new Error("Agent unavailable"); },
+        async removeDocument() {},
+        subscribe() { return () => undefined; },
+      },
+      documentImport: {
+        async importSelectedDocument() { return undefined; },
+      },
+    },
     appOrigin: "onepix://app",
     clock: { now: () => new Date(now) },
     frameResolver: resolver,

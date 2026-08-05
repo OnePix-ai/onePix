@@ -530,6 +530,19 @@ function createApiHarness(
   const providerUpsert = vi.fn<OnePixApi["providers"]["upsert"]>()
     .mockResolvedValue(CONFIGURED_PROVIDER_PROFILE);
   const api: OnePixApi = {
+    agent: {
+      approveAndStart: async () => { throw new Error("Quick Create does not use Agent mode"); },
+      cancel: async () => { throw new Error("Quick Create does not use Agent mode"); },
+      current: async () => ({
+        availability: { available: false, reason: "provider_unavailable" },
+        session: null,
+      }),
+      importDocument: async () => { throw new Error("Quick Create does not import Agent context"); },
+      plan: async () => { throw new Error("Quick Create does not use Agent mode"); },
+      reject: async () => { throw new Error("Quick Create does not use Agent mode"); },
+      removeDocument: async () => undefined,
+      subscribe: () => () => undefined,
+    },
     batch: {
       cancel: batchCancel,
       start: batchStart,
@@ -3166,6 +3179,7 @@ describe("Standard Quick Create", () => {
     const workbench = renderWorkbench();
     await readyForm();
     expect(Object.keys(window.onePix).sort()).toEqual([
+      "agent",
       "batch",
       "health",
       "history",

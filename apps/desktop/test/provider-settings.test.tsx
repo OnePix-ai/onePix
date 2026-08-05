@@ -209,6 +209,19 @@ function harness(profiles: RendererProviderProfile[] = PROFILES): {
     });
   return {
     api: {
+      agent: {
+        approveAndStart: async () => { throw new Error("not used"); },
+        cancel: async () => { throw new Error("not used"); },
+        current: async () => ({
+          availability: { available: false, reason: "provider_unavailable" },
+          session: null,
+        }),
+        importDocument: async () => { throw new Error("not used"); },
+        plan: async () => { throw new Error("not used"); },
+        reject: async () => { throw new Error("not used"); },
+        removeDocument: async () => undefined,
+        subscribe: () => () => undefined,
+      },
       batch: {
         cancel: async (batchId) => ({ batch_id: batchId }),
         start: async () => ({ batch_id: "task_unused" }),

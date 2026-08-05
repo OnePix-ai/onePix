@@ -36,7 +36,7 @@ import {
   ImmutableTemplateCatalog,
 } from "@onepix/resources/node";
 import { resourceRefSchema } from "@onepix/domain";
-import { TaskResourceStore } from "@onepix/persistence";
+import { FileDocumentStore, TaskResourceStore } from "@onepix/persistence";
 
 import { createAtomicFileAdapter } from "./atomic-file-adapter.js";
 import { applyDeterministicElectronColorProfile } from "./electron-color-profile.js";
@@ -115,6 +115,11 @@ import { migrateLegacyProviderSettings } from "./provider-settings-migration.js"
 import { PersistentProviderSettingsService } from "./provider-settings-service.js";
 import { ProviderUtilityClient } from "./provider-utility-client.js";
 import { HistoryUtilityClient } from "./history-utility-client.js";
+import { AgentUtilityClient } from "./agent-utility-client.js";
+import {
+  AgentDocumentGrantReader,
+  AgentDocumentImportService,
+} from "./agent-document-import-service.js";
 import { resolveHistoryVideoSaveSelection } from
   "./history-video-save-selection.js";
 import { UtilitySupervisor } from "./utility-supervisor.js";
@@ -190,6 +195,7 @@ const logger = createLogger(
 );
 
 interface DesktopOwnership {
+  agentUtility: AgentUtilityClient | undefined;
   credentialBridgeDisposedSubscription: (() => void) | undefined;
   credentialBridgeHost: ProviderCredentialBridgeHost | undefined;
   credentialBridgeReadySubscription: (() => void) | undefined;
@@ -210,6 +216,7 @@ interface DesktopOwnership {
 }
 
 const ownership: DesktopOwnership = {
+  agentUtility: undefined,
   credentialBridgeDisposedSubscription: undefined,
   credentialBridgeHost: undefined,
   credentialBridgeReadySubscription: undefined,
@@ -587,6 +594,47 @@ async function bootstrap(): Promise<void> {
     },
   });
   ownership.historyUtility = historyUtility;
+  const agentUtility = new AgentUtilityClient({
+    clock: { now: () => new Date() },
+    nextRequestId: () =>
+      `agent_request_${randomUUID().replaceAll("-", "").slice(0, 26)}`,
+    requestTimeoutMs: 5_000,
+    supervisor: {
+      onGenerationDisposed: (listener) =>
+        supervisor.onGenerationDisposed(listener),
+      onGenerationReady: (listener) => supervisor.onGenerationReady(listener),
+      request: (command) => supervisor.request(command),
+      subscribe: (listener) => supervisor.subscribe(listener),
+    },
+    timer: {
+      clearTimeout: (handle) => clearTimeout(handle as NodeJS.Timeout),
+      setTimeout: (callback, delayMs) => setTimeout(callback, delayMs),
+    },
+  });
+  ownership.agentUtility = agentUtility;
+  const agentDocuments = new FileDocumentStore(join(userDataRoot, "onepix", "agent"));
+  const agentDocumentImport = new AgentDocumentImportService({
+    documents: agentDocuments,
+    nextDocumentId: () =>
+      `agent-document-${randomUUID().replaceAll("-", "")}`,
+    reader: new AgentDocumentGrantReader({
+      dialog: {
+        async showOpenDialog() {
+          const result = await dialog.showOpenDialog({
+            filters: [{
+              extensions: ["txt", "md", "srt", "vtt"],
+              name: "Text and subtitles",
+            }],
+            properties: ["openFile"],
+          });
+          return { canceled: result.canceled, filePaths: [...result.filePaths] };
+        },
+      },
+      nextGrantId: () =>
+        `agent_grant_${randomUUID().replaceAll("-", "")}`,
+      now: () => Date.now(),
+    }),
+  });
   supervisor.start();
   if (supervisor.state === "failed") {
     throw new Error("Utility startup failed");
@@ -701,6 +749,10 @@ async function bootstrap(): Promise<void> {
 
   const ipcAdapter = new ElectronIpcMainAdapter(ipcMain);
   const ipcDependencies: IpcHandlerDependencies = {
+    agent: {
+      client: agentUtility,
+      documentImport: agentDocumentImport,
+    },
     appOrigin: trustedAppOrigin,
     clock: { now: () => new Date() },
     frameResolver: createElectronCurrentFrameResolver(webFrameMain),
@@ -970,6 +1022,14 @@ async function shutdownDesktop(): Promise<void> {
     providerUtility?.dispose();
   } catch {
     logger.error("provider.utility_cleanup_failed");
+  }
+
+  const agentUtility = ownership.agentUtility;
+  ownership.agentUtility = undefined;
+  try {
+    agentUtility?.dispose();
+  } catch {
+    logger.error("agent.utility_cleanup_failed");
   }
 
   const historyUtility = ownership.historyUtility;

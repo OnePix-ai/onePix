@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import {
   chmod,
   mkdtemp,
@@ -18,6 +19,7 @@ import {
 import {
   FileAgentSessionStore,
   FileAgentTraceStore,
+  FileDocumentStore,
   recoverInterruptedAgentStoreWrites,
 } from "@onepix/persistence";
 import { afterEach, beforeEach, describe, expect, test } from "vitest";
@@ -122,6 +124,29 @@ describe("file-backed Agent stores", () => {
     await expect(store.append({ ...event, bundle_digest: "b".repeat(64) }))
       .rejects.toThrow("immutable_trace_conflict");
     await expect(store.get(sessionId)).resolves.toEqual(event);
+  });
+
+  test("deletes every stored chunk for one public document identifier", async () => {
+    const store = new FileDocumentStore(root);
+    const document = (id: string, documentId: string, content: string) => ({
+      content,
+      content_sha256: createHash("sha256").update(content, "utf8").digest("hex"),
+      display_label: `${documentId}.md`,
+      document_id: documentId,
+      id,
+      schema_version: 1 as const,
+      scope: "user:local" as const,
+      source_sha256: "a".repeat(64),
+    });
+    await store.put(document("agent-document.chunk-0001", "agent-document", "first"));
+    await store.put(document("agent-document.chunk-0002", "agent-document", "second"));
+    await store.put(document("other-document.chunk-0001", "other-document", "other"));
+
+    await expect(store.deleteDocument("agent-document")).resolves.toBe(true);
+    await expect(store.get("agent-document.chunk-0001")).resolves.toBeUndefined();
+    await expect(store.get("agent-document.chunk-0002")).resolves.toBeUndefined();
+    await expect(store.get("other-document.chunk-0001")).resolves.toBeDefined();
+    await expect(store.deleteDocument("agent-document")).resolves.toBe(false);
   });
 
   test("quarantines interrupted temporary files during recovery", async () => {

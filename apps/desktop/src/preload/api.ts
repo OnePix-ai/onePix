@@ -14,6 +14,10 @@ import {
   createUpdatesApi,
   type UpdatesApi,
 } from "./update-api.js";
+import {
+  createAgentApi,
+  type AgentApi,
+} from "./agent-api.js";
 import type { IpcRendererPort } from "./ipc-renderer-port.js";
 
 export type { IpcRendererPort } from "./ipc-renderer-port.js";
@@ -49,6 +53,7 @@ interface EventSubscription<Event> {
 }
 
 export interface OnePixApi {
+  agent: AgentApi;
   batch: {
     start(
       input: IpcRequest<typeof ipcChannels.batchStart>["input"],
@@ -494,6 +499,7 @@ export function createOnePixApi(port: IpcRendererPort): OnePixApi {
   });
 
   return Object.freeze({
+    agent: createAgentApi(port),
     batch: Object.freeze({
       start: (
         input: IpcRequest<typeof ipcChannels.batchStart>["input"],

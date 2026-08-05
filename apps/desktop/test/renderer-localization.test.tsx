@@ -61,6 +61,19 @@ const EMPTY_HISTORY = historyPageSchema.parse({
 function localizedApi(): OnePixApi {
   let prepared = 0;
   return {
+    agent: {
+      approveAndStart: async () => { throw new Error("Agent unavailable"); },
+      cancel: async () => { throw new Error("Agent unavailable"); },
+      current: async () => ({
+        availability: { available: false, reason: "provider_unavailable" },
+        session: null,
+      }),
+      importDocument: async () => { throw new Error("Agent unavailable"); },
+      plan: async () => { throw new Error("Agent unavailable"); },
+      reject: async () => { throw new Error("Agent unavailable"); },
+      removeDocument: async () => undefined,
+      subscribe: () => () => undefined,
+    },
     batch: {
       cancel: async (batchId) => ({ batch_id: batchId }),
       start: async () => ({ batch_id: "batch_localized" }),

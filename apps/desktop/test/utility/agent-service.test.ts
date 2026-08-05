@@ -272,7 +272,7 @@ describe("AgentUtilityService", () => {
         async reject() { return internalSession("rejected"); },
         async replay() { throw new Error("not used"); },
       },
-      documents: { async delete() { return true; } },
+      documents: { async deleteDocument() { return true; } },
       execution: { dispose() {} },
       nextOwnerToken: () => OWNER_TOKEN,
       publish(event) { events.push(utilityEventSchema.parse(event)); },
@@ -315,6 +315,58 @@ describe("AgentUtilityService", () => {
     expect(serialized).not.toContain("goal_request");
     expect(serialized).not.toContain("execution_request");
     expect(serialized).not.toContain("raw_model_output");
+  });
+
+  it("removes every chunk through the document-level store contract", async () => {
+    const removed: string[] = [];
+    const events: UtilityEvent[] = [];
+    const service = new AgentUtilityService({
+      clock: { now: () => NOW },
+      coordinator: {
+        async approveAndStart() { return internalSession(); },
+        async cancel() { return internalSession("cancelled"); },
+        dispose() {},
+        async plan() { return internalSession(); },
+        async reject() { return internalSession("rejected"); },
+        async replay() { throw new Error("not used"); },
+      },
+      documents: {
+        async deleteDocument(documentId: string) {
+          removed.push(documentId);
+          return true;
+        },
+      },
+      execution: { dispose() {} },
+      nextOwnerToken: () => OWNER_TOKEN,
+      publish(event) { events.push(utilityEventSchema.parse(event)); },
+      runtime: {
+        async availability() {
+          return {
+            available: true,
+            provider_profile_id: "provider_profile_01j00000000000000000000000",
+          } as const;
+        },
+      },
+      sessions: {
+        async get() { return undefined; },
+        async list() { return []; },
+        async save() { return true; },
+      },
+    });
+
+    await service.handle(utilityCommandSchema.parse({
+      request: { document_id: "agent-document" },
+      request_id: "agent_request_remove_document",
+      schema_version: 1,
+      timestamp: NOW,
+      type: "agent.document-remove",
+    }));
+
+    expect(removed).toEqual(["agent-document"]);
+    expect(events).toEqual([expect.objectContaining({
+      document_id: "agent-document",
+      type: "agent.document-removed",
+    })]);
   });
 });
 

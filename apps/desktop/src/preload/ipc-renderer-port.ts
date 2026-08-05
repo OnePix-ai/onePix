@@ -3,6 +3,7 @@ import type { IpcRenderer } from "electron";
 import { ipcChannels, type IpcChannel } from "@onepix/contracts";
 
 export type IpcEventChannel =
+  | typeof ipcChannels.agentSubscribe
   | typeof ipcChannels.batchSubscribe
   | typeof ipcChannels.taskSubscribe
   | typeof ipcChannels.updatesStatus;

@@ -25,6 +25,7 @@ import {
   utilityEventSchema,
   type IpcChannel,
   type IpcRequest,
+  type AgentIpcChannel,
   type HistoryDeleteResultV1,
   type HistoryExportGrantV1,
   type HistoryExportResultV1,
@@ -84,6 +85,10 @@ import {
   type CurrentFrameResolver,
   type TrustedSenderSnapshot,
 } from "./sender-policy.js";
+import {
+  AgentIpcHandlers,
+  type AgentIpcHandlerDependencies,
+} from "./agent-ipc-handlers.js";
 import type { ProviderCredentialInput } from "./provider-credential-service.js";
 import {
   sanitizeProviderProfileForRenderer,
@@ -126,6 +131,10 @@ export interface SenderLifecycleAdapter {
 }
 
 export interface IpcHandlerDependencies {
+  agent: Omit<
+    AgentIpcHandlerDependencies,
+    "appOrigin" | "frameResolver" | "senderLifecycle"
+  >;
   appOrigin: string;
   clock: { now(): Date };
   frameResolver: CurrentFrameResolver;
@@ -455,6 +464,7 @@ function historyIpcFailure(error: unknown): IpcFailure {
 }
 
 class HandlerRegistration implements Registration {
+  readonly #agentHandlers: AgentIpcHandlers;
   readonly #batchActivities = new Map<string, BatchActivityV1>();
   readonly #batchOwners = new Map<string, SenderEntry>();
   readonly #batchQueues = new Map<string, Promise<void>>();
@@ -486,13 +496,23 @@ class HandlerRegistration implements Registration {
 
   constructor(dependencies: IpcHandlerDependencies) {
     this.#dependencies = dependencies;
+    this.#agentHandlers = new AgentIpcHandlers({
+      ...dependencies.agent,
+      appOrigin: dependencies.appOrigin,
+      frameResolver: dependencies.frameResolver,
+      senderLifecycle: dependencies.senderLifecycle,
+    });
     try {
       this.#utilityReadySeen = dependencies.utilityHealth.isReady();
     } catch {
       this.#utilityReadySeen = false;
     }
     for (const channel of invokeChannels) {
-      this.#routes.set(channel, (event, request) => this.#handle(channel, event, request));
+      const agentRoute = this.#agentHandlers.routes.get(channel as AgentIpcChannel);
+      this.#routes.set(
+        channel,
+        agentRoute ?? ((event, request) => this.#handle(channel, event, request)),
+      );
     }
   }
 
@@ -522,6 +542,7 @@ class HandlerRegistration implements Registration {
 
   activate(): void {
     this.#active = true;
+    this.#agentHandlers.activate();
     for (const channel of invokeChannels) {
       this.#ownedRoutes.add(channel);
     }
@@ -723,6 +744,7 @@ class HandlerRegistration implements Registration {
   }
 
   #deactivate(): void {
+    this.#agentHandlers.dispose();
     if (this.#active) {
       this.#active = false;
     }

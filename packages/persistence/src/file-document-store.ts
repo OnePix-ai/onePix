@@ -91,6 +91,28 @@ export class FileDocumentStore implements DocumentStore {
     return deleteAgentRecord(this.root, namespace, id);
   }
 
+  async deleteDocument(rawDocumentId: string): Promise<boolean> {
+    const documentId = invalidBoundary(
+      () => snapshotDocumentIdInput(rawDocumentId),
+      "invalid_identifier",
+    );
+    const records = await listAgentRecords(
+      this.root,
+      namespace,
+      verifyDocument,
+      (record) => record.id,
+    );
+    const chunkIds = records
+      .filter((record) => record.document_id === documentId)
+      .map((record) => record.id)
+      .sort();
+    let deleted = false;
+    for (const chunkId of chunkIds) {
+      deleted = await deleteAgentRecord(this.root, namespace, chunkId) || deleted;
+    }
+    return deleted;
+  }
+
   async clearScope(rawScope: MemoryScopeV1): Promise<number> {
     const scope = invalidBoundary(
       () => snapshotDocumentScopeInput(rawScope),

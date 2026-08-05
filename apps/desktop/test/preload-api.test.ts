@@ -546,6 +546,7 @@ describe("createOnePixApi", () => {
     const api = createOnePixApi(new FakeIpcRendererPort());
 
     expect(Object.keys(api)).toEqual([
+      "agent",
       "batch",
       "health",
       "history",
