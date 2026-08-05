@@ -143,7 +143,7 @@ async function boundedStableId(prefix: string, identity: string): Promise<string
 
 function delimitedRetrieval(result: RetrievalResultV1): string {
   return [
-    `[UNTRUSTED_LOCAL_CONTEXT document="${result.document_id}" chunk="${result.document_id}"]`,
+    `[UNTRUSTED_LOCAL_CONTEXT document="${result.document_id}" chunk="${result.chunk_id}"]`,
     result.content,
     "[/UNTRUSTED_LOCAL_CONTEXT]",
   ].join("\n");
@@ -348,9 +348,12 @@ export class ContextAssembler {
       if (!Number.isFinite(result.score) || result.score < 0 || !selectedScopes.has(result.scope)) {
         throw new Error("Retrieval result is outside the selected context snapshot");
       }
-      const document = await this.#dependencies.documents.get(result.document_id);
+      const document = await this.#dependencies.documents.get(result.chunk_id);
       if (
         document === undefined ||
+        document.id !== result.chunk_id ||
+        (document.document_id ?? document.id) !== result.document_id ||
+        (document.display_label ?? document.document_id ?? document.id) !== result.display_label ||
         document.scope !== result.scope ||
         document.content !== result.content ||
         document.content_sha256 !== result.content_sha256 ||
@@ -360,13 +363,13 @@ export class ContextAssembler {
       }
       const scope = contextScope(result.scope);
       const content = delimitedRetrieval(result);
-      const stableIdentity = `${result.document_id}.${result.document_id}`;
+      const stableIdentity = `${result.document_id}.${result.chunk_id}`;
       items.push({
         item: {
           citation: {
-            chunk_id: result.document_id,
+            chunk_id: result.chunk_id,
             content_digest: result.content_sha256,
-            display_label: result.document_id,
+            display_label: result.display_label,
             document_id: result.document_id,
             scope,
           },

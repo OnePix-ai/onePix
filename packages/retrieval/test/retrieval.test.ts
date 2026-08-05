@@ -122,6 +122,13 @@ describe("InMemoryDocumentStore", () => {
       document_id: "doc-b",
       source_sha256: "a".repeat(64),
     }));
+    await expectInputInvalid(store.put({
+      ...raw,
+      display_label: "notes.txt",
+      document_id: "doc-a.chunk-0001",
+      id: "doc-a.chunk-0001.chunk-invalid",
+      source_sha256: "a".repeat(64),
+    }));
     await expect(store.put({
       ...raw,
       display_label: "notes.txt",
@@ -169,8 +176,8 @@ describe("DeterministicTokenRetriever", () => {
 
     expect(results.map(({ document_id, score }) => [document_id, score])).toEqual([
       ["doc-a", 2],
-      ["doc-b", 2],
-      ["doc-c", 1],
+      ["doc-b", 1.666667],
+      ["doc-c", 1.5],
     ]);
     expect(results.every(Object.isFrozen)).toBe(true);
     expect(Object.isFrozen(results)).toBe(true);

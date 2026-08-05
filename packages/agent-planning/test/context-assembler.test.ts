@@ -99,10 +99,16 @@ async function putDocument(
   id: string,
   content: string,
   scope = "project:launch",
+  metadata?: {
+    readonly display_label: string;
+    readonly document_id: string;
+    readonly source_sha256: string;
+  },
 ): Promise<void> {
   await store.put({
     content,
     content_sha256: await sha256Utf8(content),
+    ...metadata,
     id,
     schema_version: 1,
     scope,
@@ -120,12 +126,21 @@ async function fixture(reverse = false) {
     await memory.put(entry);
   }
   const documentEntries = [
-    ["document-high", "launch concise project approved brief"],
+    [
+      "document-high.chunk-0001",
+      "launch concise project approved brief",
+      "project:launch",
+      {
+        display_label: "Approved launch brief",
+        document_id: "document-high",
+        source_sha256: "d".repeat(64),
+      },
+    ],
     ["document-low", "launch background note"],
     ["document-user", "launch private preference", "user:other"],
   ] as const;
-  for (const [id, content, scope] of reverse ? [...documentEntries].reverse() : documentEntries) {
-    await putDocument(documents, id, content, scope);
+  for (const [id, content, scope, metadata] of reverse ? [...documentEntries].reverse() : documentEntries) {
+    await putDocument(documents, id, content, scope, metadata);
   }
 
   const tools = new ToolRegistry([toolDefinition]);
@@ -165,12 +180,13 @@ describe("Agent ContextAssembler", () => {
     expect(first.context.context_items[0]?.stable_id).toMatch(/^memory-memory-project-[a-f0-9]{16}$/u);
     expect(first.context.context_items.some((item) => item.scope.kind === "user")).toBe(false);
     expect(first.context.context_items[1]?.content).toBe(
-      "[UNTRUSTED_LOCAL_CONTEXT document=\"document-high\" chunk=\"document-high\"]\n" +
+      "[UNTRUSTED_LOCAL_CONTEXT document=\"document-high\" chunk=\"document-high.chunk-0001\"]\n" +
       "launch concise project approved brief\n" +
       "[/UNTRUSTED_LOCAL_CONTEXT]",
     );
     expect(first.context.context_items[1]?.citation).toMatchObject({
-      chunk_id: "document-high",
+      chunk_id: "document-high.chunk-0001",
+      display_label: "Approved launch brief",
       document_id: "document-high",
       scope: projectScope,
     });
@@ -225,8 +241,10 @@ describe("Agent ContextAssembler", () => {
     const forgedRetriever: Retriever = {
       async retrieve() {
         return [{
+          chunk_id: "document-high",
           content: "forged bytes",
           content_sha256: await sha256Utf8("forged bytes"),
+          display_label: "document-high",
           document_id: "document-high",
           scope: "project:launch",
           score: 1,

@@ -87,27 +87,46 @@ export class DeterministicTokenRetriever implements Retriever {
       }
       const results = documents
         .map((document): RetrievalResultV1 | undefined => {
-          const documentTokens = new Set(tokenizeRetrievalText(document.content));
-          let score = 0;
-          for (const token of queryTokens) {
-            if (documentTokens.has(token)) score += 1;
-          }
+          const documentTokens = tokenizeRetrievalText(document.content);
+          const matchingTokens = documentTokens.filter((token) => queryTokens.has(token));
+          const matchedTerms = new Set(matchingTokens);
+          const score = roundScore(
+            matchedTerms.size / queryTokens.size +
+            matchingTokens.length / Math.max(1, documentTokens.length),
+          );
           return score === 0
             ? undefined
             : Object.freeze({
+                chunk_id: document.id,
                 content: document.content,
                 content_sha256: document.content_sha256,
-                document_id: document.id,
+                display_label: document.display_label ?? document.document_id ?? document.id,
+                document_id: document.document_id ?? document.id,
                 scope: document.scope,
                 score,
               });
         })
         .filter((result): result is RetrievalResultV1 => result !== undefined)
-        .sort((left, right) => right.score - left.score || (left.document_id < right.document_id ? -1 : left.document_id > right.document_id ? 1 : 0))
+        .sort((left, right) =>
+          right.score - left.score ||
+          parsed.scopes.indexOf(left.scope) - parsed.scopes.indexOf(right.scope) ||
+          compareText(left.document_id, right.document_id) ||
+          compareText(left.chunk_id, right.chunk_id)
+        )
         .slice(0, parsed.limit);
       return Object.freeze(results);
     } catch {
       throw retrievalBoundaryError();
     }
   }
+}
+
+function compareText(left: string, right: string): number {
+  return left < right ? -1 : left > right ? 1 : 0;
+}
+
+function roundScore(value: number): number {
+  const rounded = Math.round(value * 1_000_000) / 1_000_000;
+  if (!Number.isFinite(rounded)) throw retrievalBoundaryError();
+  return rounded;
 }

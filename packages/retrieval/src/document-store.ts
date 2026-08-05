@@ -105,10 +105,13 @@ const retrievalDocumentSchema = z
       return;
     }
     if (
-      document.document_id !== undefined &&
-      !document.id.startsWith(`${document.document_id}.chunk-`)
+      document.document_id !== undefined
     ) {
-      context.addIssue({ code: "custom", message: "Document chunk identity is invalid" });
+      const prefix = `${document.document_id}.chunk-`;
+      const suffix = document.id.startsWith(prefix) ? document.id.slice(prefix.length) : "";
+      if (!/^\d{4}$/u.test(suffix)) {
+        context.addIssue({ code: "custom", message: "Document chunk identity is invalid" });
+      }
     }
   }) as z.ZodType<RetrievalDocumentV1>;
 
