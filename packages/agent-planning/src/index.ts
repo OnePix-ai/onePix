@@ -23,3 +23,22 @@ export {
   validateRegistrySnapshot,
   type RegistrySnapshotV1,
 } from "./registry-snapshot.js";
+export {
+  reduceAgentSession,
+  type AgentSessionEvent,
+} from "./session-machine.js";
+export {
+  AgentPlanningCoordinator,
+} from "./coordinator.js";
+export type {
+  AgentClock,
+  AgentCurrentValidationPort,
+  AgentExecutionStartPort,
+  AgentIdGenerator,
+  AgentPlanningCoordinatorDependencies,
+  AgentPlanningPreparerPort,
+  AgentPlanValidatorPort,
+  AgentSessionStore,
+  AgentTraceStore,
+  PreparedAgentPlanningContext,
+} from "./ports.js";

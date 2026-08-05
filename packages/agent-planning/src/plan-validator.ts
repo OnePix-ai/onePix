@@ -103,6 +103,25 @@ function assertRequestAndContextMatch(
 }
 
 export class PlanValidator {
+  async revalidateBundle(
+    rawBundle: unknown,
+    validation: PlanValidationContext,
+  ): Promise<ValidatedAgentPlanBundleV1> {
+    const bundle = agentPlanBundleSchema.parse(rawBundle);
+    const revalidated = await this.validate({
+      citations: bundle.citations,
+      execution_request: bundle.execution_request,
+      model_digest: bundle.model_digest,
+      plan: bundle.plan,
+      schema_version: 2,
+      skill: bundle.skill,
+    }, validation);
+    if (canonicalJson(revalidated) !== canonicalJson(bundle)) {
+      throw new Error("Persisted Agent plan bundle is stale");
+    }
+    return revalidated;
+  }
+
   async validate(
     rawCandidate: unknown,
     rawValidationContext: PlanValidationContext,

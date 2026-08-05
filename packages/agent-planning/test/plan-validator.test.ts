@@ -247,6 +247,7 @@ describe("Agent PlanValidator", () => {
     expect(first.bundle_digest).toMatch(/^[a-f0-9]{64}$/u);
     expect(first.execution_request).toEqual({ input: standardInput, kind: "standard" });
     expect(first.skill).toEqual(primarySkill);
+    await expect(validator.revalidateBundle(first, validation)).resolves.toEqual(first);
   });
 
   test("rejects unknown and selected-Skill-disallowed Tools", async () => {
