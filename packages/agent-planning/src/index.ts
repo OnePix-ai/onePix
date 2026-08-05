@@ -30,6 +30,10 @@ export {
 export {
   AgentPlanningCoordinator,
 } from "./coordinator.js";
+export {
+  FixtureAgentRuntime,
+  type AgentFixtureEntryV1,
+} from "./fixture-runtime.js";
 export type {
   AgentClock,
   AgentCurrentValidationPort,
