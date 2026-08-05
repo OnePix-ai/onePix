@@ -14,6 +14,7 @@ import {
 import { z } from "zod";
 
 export const MAX_RETRIEVAL_DOCUMENT_BYTES = 65_536;
+export const MAX_RETRIEVAL_DOCUMENT_LABEL_BYTES = 192;
 
 const globalIdPattern = /^[a-z][a-z0-9._-]{0,127}$/u;
 const sha256Pattern = /^[a-f0-9]{64}$/u;
@@ -58,9 +59,12 @@ export type DocumentListQueryV1 = MemoryQueryV1;
 export interface RetrievalDocumentV1 {
   readonly content: string;
   readonly content_sha256: Sha256;
+  readonly display_label?: string;
+  readonly document_id?: DocumentId;
   readonly id: DocumentId;
   readonly schema_version: 1;
   readonly scope: MemoryScopeV1;
+  readonly source_sha256?: Sha256;
 }
 
 export interface DocumentStore {
@@ -77,11 +81,36 @@ const retrievalDocumentSchema = z
   .object({
     content: z.string(),
     content_sha256: sha256Schema,
+    display_label: z.string().min(1).superRefine((value, context) => {
+      if (new TextEncoder().encode(value).byteLength > MAX_RETRIEVAL_DOCUMENT_LABEL_BYTES) {
+        context.addIssue({ code: "custom", message: "Document label is too large" });
+      }
+    }).optional(),
+    document_id: documentIdSchema.optional(),
     id: documentIdSchema,
     schema_version: z.literal(1),
     scope: memoryScopeSchema,
+    source_sha256: sha256Schema.optional(),
   })
-  .strict() as z.ZodType<RetrievalDocumentV1>;
+  .strict()
+  .superRefine((document, context) => {
+    const metadata = [
+      document.display_label,
+      document.document_id,
+      document.source_sha256,
+    ];
+    const metadataCount = metadata.filter((value) => value !== undefined).length;
+    if (metadataCount !== 0 && metadataCount !== metadata.length) {
+      context.addIssue({ code: "custom", message: "Document import metadata is incomplete" });
+      return;
+    }
+    if (
+      document.document_id !== undefined &&
+      !document.id.startsWith(`${document.document_id}.chunk-`)
+    ) {
+      context.addIssue({ code: "custom", message: "Document chunk identity is invalid" });
+    }
+  }) as z.ZodType<RetrievalDocumentV1>;
 
 function deepFreeze<T>(value: T, visited = new WeakSet<object>()): T {
   if (value === null || typeof value !== "object" || visited.has(value)) return value;

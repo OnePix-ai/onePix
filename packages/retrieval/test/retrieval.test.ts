@@ -109,6 +109,27 @@ describe("InMemoryDocumentStore", () => {
     expect(Object.isFrozen(first)).toBe(true);
   });
 
+  test("requires complete source metadata bound to the imported document ID", async () => {
+    const store = new InMemoryDocumentStore();
+    const raw = await document("doc-a.chunk-0001", "original");
+    await expectInputInvalid(store.put({
+      ...raw,
+      document_id: "doc-a",
+    }));
+    await expectInputInvalid(store.put({
+      ...raw,
+      display_label: "notes.txt",
+      document_id: "doc-b",
+      source_sha256: "a".repeat(64),
+    }));
+    await expect(store.put({
+      ...raw,
+      display_label: "notes.txt",
+      document_id: "doc-a",
+      source_sha256: "a".repeat(64),
+    })).resolves.toBeUndefined();
+  });
+
   test("rejects credential syntax through every document-store ingress", async () => {
     const store = new InMemoryDocumentStore();
     const token = "sk-proj-abcdefghijklmnop";

@@ -176,6 +176,9 @@ importers:
       '@onepix/resources':
         specifier: workspace:*
         version: link:../../packages/resources
+      '@onepix/retrieval':
+        specifier: workspace:*
+        version: link:../../packages/retrieval
       electron-updater:
         specifier: 6.8.9
         version: 6.8.9
