@@ -86,6 +86,16 @@ const boundaries: readonly PackageBoundary[] = [
     path: "packages/agent-contracts",
   },
   {
+    allowedImports: new Set([
+      "@onepix/agent-contracts",
+      "@onepix/model-ports",
+      "@openai/agents",
+      "zod",
+    ]),
+    forbidden: [electron, react, persistence, fileSystemOrProcess],
+    path: "packages/agent-runtime",
+  },
+  {
     forbidden: [electron, react, providerOrAgentFramework, fileSystemOrProcess],
     path: "packages/tools",
   },
@@ -329,6 +339,37 @@ describe("M2 import scanner", () => {
     ];
 
     expect(forbiddenPackages.filter((name) => !providerOrAgentFramework.test(name))).toEqual([]);
+  });
+
+  it("allows the Agent framework import only in the isolated runtime package", async () => {
+    const packageEntries = await readdir(new URL("../../packages/", import.meta.url), {
+      withFileTypes: true,
+    });
+    const agentFrameworkImportOwners: string[] = [];
+    for (const entry of packageEntries) {
+      if (!entry.isDirectory()) continue;
+      const packagePath = `packages/${entry.name}`;
+      let files: readonly string[];
+      try {
+        files = await sourceFiles(
+          fileURLToPath(new URL(`../../${packagePath}/src/`, import.meta.url)),
+        );
+      } catch (error) {
+        if ((error as NodeJS.ErrnoException).code === "ENOENT") continue;
+        throw error;
+      }
+      const imports = new Set<string>();
+      for (const file of files) {
+        for (const specifier of importsFromSource(await readFile(file, "utf8"))) {
+          imports.add(packageName(specifier));
+        }
+      }
+      if (imports.has("@openai/agents")) {
+        agentFrameworkImportOwners.push(packagePath);
+      }
+    }
+
+    expect(agentFrameworkImportOwners.sort()).toEqual(["packages/agent-runtime"]);
   });
 
   it("classifies process modules as browser-root forbidden imports", () => {

@@ -1,6 +1,7 @@
 import { readFile } from "node:fs/promises";
 
 import { describe, expect, it } from "vitest";
+import { parse as parseYaml } from "yaml";
 
 // @ts-expect-error Executable package policy intentionally has no declaration file.
 import { assertNoM5BProductionMaterial, assertNoM5BSourceMaterial } from "../../scripts/m5b/package-policy.mjs";
@@ -139,5 +140,25 @@ describe("M5B production package policy", () => {
       "test:m5b:coverage": "node scripts/run-m5b-coverage.mjs",
       "test:m5b:repeat": "node scripts/run-m5b-repeat.mjs",
     });
+  });
+
+  it("pins the isolated Agent runtime without expanding lifecycle build permissions", async () => {
+    const [workspaceSource, runtimeSource] = await Promise.all([
+      readFile(new URL("../../pnpm-workspace.yaml", import.meta.url), "utf8"),
+      readFile(new URL("../../packages/agent-runtime/package.json", import.meta.url), "utf8"),
+    ]);
+    const workspace = parseYaml(workspaceSource) as {
+      allowBuilds?: Record<string, boolean>;
+    };
+    const runtime = JSON.parse(runtimeSource) as {
+      dependencies?: Record<string, string>;
+    };
+
+    expect(Object.keys(workspace.allowBuilds ?? {}).sort()).toEqual([
+      "electron",
+      "electron-winstaller",
+      "esbuild",
+    ]);
+    expect(runtime.dependencies?.["@openai/agents"]).toBe("0.13.5");
   });
 });

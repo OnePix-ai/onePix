@@ -190,10 +190,10 @@ function importerDependencies(lockfile, importerPath) {
   return importer.dependencies ?? {};
 }
 
-function externalPackageClosure(lockfile, workspace) {
+function releasePackageClosure(lockfile, workspace) {
   const external = new Map();
   const visitedImporters = new Set();
-  const importerQueue = ["apps/desktop"];
+  const importerQueue = ["apps/desktop", "packages/agent-runtime"];
   const packageQueue = [];
 
   while (importerQueue.length > 0) {
@@ -239,22 +239,31 @@ function externalPackageClosure(lockfile, workspace) {
       }
     }
   }
-  return external;
+  return {
+    external,
+    workspacePaths: new Set([".", ...visitedImporters]),
+  };
 }
 
-function workspaceComponents(workspace) {
-  return [...workspace.entries()].map(([path, manifest]) => ({
-    bom_ref: npmPurl(manifest.name, manifest.version),
-    hashes: [],
-    integrity: null,
-    kind: "workspace",
-    license: manifest.license,
-    name: manifest.name,
-    reviewed: true,
-    source: null,
-    version: manifest.version,
-    workspace_path: path,
-  }));
+function workspaceComponents(workspace, workspacePaths) {
+  return [...workspacePaths].map((path) => {
+    const manifest = workspace.get(path);
+    if (manifest === undefined) {
+      throw new TypeError(`Supply chain workspace closure is unknown: ${path}`);
+    }
+    return {
+      bom_ref: npmPurl(manifest.name, manifest.version),
+      hashes: [],
+      integrity: null,
+      kind: "workspace",
+      license: manifest.license,
+      name: manifest.name,
+      reviewed: true,
+      source: null,
+      version: manifest.version,
+      workspace_path: path,
+    };
+  });
 }
 
 function npmComponent(record, metadata, licenseOverrides) {
@@ -462,9 +471,9 @@ export async function generateSupplyChainArtifacts(repositoryRoot) {
   ]);
   const lockfile = parseYaml(lockBytes);
   const licenseOverrides = await reviewedLicenseOverrides(root, metadata);
-  const external = externalPackageClosure(lockfile, workspace);
+  const { external, workspacePaths } = releasePackageClosure(lockfile, workspace);
   const components = [
-    ...workspaceComponents(workspace),
+    ...workspaceComponents(workspace, workspacePaths),
     ...[...external.values()].map((record) =>
       npmComponent(record, metadata, licenseOverrides)
     ),

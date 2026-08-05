@@ -123,7 +123,7 @@ describe("M8 deterministic release inventory", () => {
 
     expect(identities).toContain("pkg:npm/onepix@0.1.0");
     expect(identities).toContain("pkg:npm/%40onepix/desktop@0.1.0");
-    expect(identities).toContain("pkg:npm/%40onepix/release@0.1.0");
+    expect(identities).toContain("pkg:npm/%40onepix/application@0.1.0");
     expect(identities).toContain("pkg:npm/electron@43.1.0");
     expect(identities).toContain("pkg:npm/ws@8.21.0");
     expect(identities).toContain("pkg:generic/ffmpeg@8.0.1");
@@ -137,6 +137,14 @@ describe("M8 deterministic release inventory", () => {
     expect(components.filter(({ kind }) => kind === "npm").every(
       ({ integrity }) => typeof integrity === "string" && integrity.startsWith("sha"),
     )).toBe(true);
+  });
+
+  it("excludes workspaces outside the desktop production dependency closure", async () => {
+    const { components } = await generateSupplyChainArtifacts(repositoryRoot);
+    const identities = new Set(components.map(({ bom_ref }) => bom_ref));
+
+    expect(identities).toContain("pkg:npm/%40onepix/application@0.1.0");
+    expect(identities).not.toContain("pkg:npm/%40onepix/testing@0.1.0");
   });
 
   it("keeps every workspace package explicitly Apache-2.0 licensed", async () => {
