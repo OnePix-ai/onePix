@@ -43,7 +43,11 @@ describe("@onepix/agent-runtime package boundary", () => {
 
     expect(source).toMatch(/from\s+["']@openai\/agents["']/u);
     expect(source).not.toMatch(/export\s+(?:type\s+)?\{[^}]*\}\s+from\s+["']@openai\/agents["']/su);
-    expect(Object.keys(publicEntry)).toEqual(["AGENT_RUNTIME_ADAPTER_IDENTITY"]);
+    expect(Object.keys(publicEntry).sort()).toEqual([
+      "AGENT_RUNTIME_ADAPTER_IDENTITY",
+      "OnePixAgentsModelProvider",
+      "createOnePixAgentsModelProvider",
+    ]);
   });
 
   test("locks the isolated importer and records the SDK in reviewed supply-chain data", async () => {

@@ -14,3 +14,9 @@ export const AGENT_RUNTIME_ADAPTER_IDENTITY = Object.freeze({
   schema_version: 1 as const,
   sdk_model_compatible: true as SdkModelCompatibility,
 });
+
+export {
+  OnePixAgentsModelProvider,
+  createOnePixAgentsModelProvider,
+  type ModelBridgeConfig,
+} from "./model-bridge.js";
