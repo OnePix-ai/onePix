@@ -285,6 +285,9 @@ importers:
 
   packages/contracts:
     dependencies:
+      '@onepix/agent-contracts':
+        specifier: workspace:*
+        version: link:../agent-contracts
       '@onepix/domain':
         specifier: workspace:*
         version: link:../domain

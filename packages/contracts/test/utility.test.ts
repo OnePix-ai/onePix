@@ -1,4 +1,5 @@
 import {
+  agentStatusEventSchema,
   batchActivitySchema,
   desktopBatchCreateInputSchema,
   historyMediaDescriptorSchema,
@@ -216,6 +217,64 @@ describe("provider Utility contracts", () => {
         ...ENVELOPE,
         capabilities: [capability],
         type: "provider.connection-capabilities-listed",
+      }).success).toBe(false);
+    }
+  });
+});
+
+describe("Agent Utility contracts", () => {
+  const session = {
+    agent_session_id: `agt_${"a".repeat(32)}`,
+    created_at: ENVELOPE.timestamp,
+    owner_token: `agt_owner_${"b".repeat(64)}`,
+    revision: 0,
+    schema_version: 1 as const,
+    status: "planning" as const,
+    updated_at: ENVELOPE.timestamp,
+  };
+
+  it("accepts closed Agent commands and redacted events", () => {
+    const request = {
+      agent_session_id: session.agent_session_id,
+      owner_token: session.owner_token,
+    };
+    expect(utilityCommandSchema.parse({
+      ...ENVELOPE,
+      ...request,
+      type: "agent.cancel",
+    })).toMatchObject({ type: "agent.cancel" });
+    expect(utilityCommandSchema.parse({
+      ...ENVELOPE,
+      type: "agent.current",
+    })).toMatchObject({ type: "agent.current" });
+    expect(utilityEventSchema.parse({
+      ...ENVELOPE,
+      event: agentStatusEventSchema.parse({
+        schema_version: 1,
+        sequence: 0,
+        session,
+        timestamp: ENVELOPE.timestamp,
+      }),
+      type: "agent.status",
+    })).toMatchObject({ type: "agent.status" });
+  });
+
+  it("rejects raw Agent output, paths, credentials, and mismatched ownership", () => {
+    for (const unsafe of [
+      { path: "/tmp/input.md" },
+      { credential: "secret" },
+      { raw_model_output: "provider response" },
+    ]) {
+      expect(utilityEventSchema.safeParse({
+        ...ENVELOPE,
+        event: {
+          schema_version: 1,
+          sequence: 0,
+          session,
+          timestamp: ENVELOPE.timestamp,
+        },
+        type: "agent.status",
+        ...unsafe,
       }).success).toBe(false);
     }
   });

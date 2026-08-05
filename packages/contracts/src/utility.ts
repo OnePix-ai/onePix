@@ -55,6 +55,17 @@ import {
   batchActivitySchema,
   desktopBatchCreateInputSchema,
 } from "./batch.js";
+import {
+  agentApprovalDecisionIpcSchema,
+  agentAvailabilitySchema,
+  agentCurrentSessionValueSchema,
+  agentDesktopErrorSchema,
+  agentDocumentRemoveRequestSchema,
+  agentPlanRequestIpcSchema,
+  agentRejectRequestSchema,
+  agentSessionRequestSchema,
+  agentStatusEventSchema,
+} from "./agent.js";
 
 export const utilityStartupRequestId = "utility_startup";
 export const preparedProviderRegistryIdSchema = z.string().regex(
@@ -87,6 +98,33 @@ export const providerConnectionCapabilitySummarySchema = z.object({
 }).strict();
 
 export const utilityCommandSchema = z.discriminatedUnion("type", [
+  z.object({ ...utilityEnvelope, type: z.literal("agent.availability") }).strict(),
+  z.object({
+    ...utilityEnvelope,
+    decision: agentApprovalDecisionIpcSchema,
+    type: z.literal("agent.approve-and-start"),
+  }).strict(),
+  z.object({
+    ...utilityEnvelope,
+    ...agentSessionRequestSchema.shape,
+    type: z.literal("agent.cancel"),
+  }).strict(),
+  z.object({ ...utilityEnvelope, type: z.literal("agent.current") }).strict(),
+  z.object({
+    ...utilityEnvelope,
+    request: agentDocumentRemoveRequestSchema,
+    type: z.literal("agent.document-remove"),
+  }).strict(),
+  z.object({
+    ...utilityEnvelope,
+    request: agentPlanRequestIpcSchema,
+    type: z.literal("agent.plan"),
+  }).strict(),
+  z.object({
+    ...utilityEnvelope,
+    request: agentRejectRequestSchema,
+    type: z.literal("agent.reject"),
+  }).strict(),
   z.object({
     ...utilityEnvelope,
     batch_id: taskIdSchema,
@@ -205,6 +243,31 @@ export const utilityCommandSchema = z.discriminatedUnion("type", [
 ]);
 
 export const utilityEventSchema = z.discriminatedUnion("type", [
+  z.object({
+    ...utilityEnvelope,
+    availability: agentAvailabilitySchema,
+    type: z.literal("agent.availability"),
+  }).strict(),
+  z.object({
+    ...utilityEnvelope,
+    current: agentCurrentSessionValueSchema,
+    type: z.literal("agent.current"),
+  }).strict(),
+  z.object({
+    ...utilityEnvelope,
+    document_id: agentDocumentRemoveRequestSchema.shape.document_id,
+    type: z.literal("agent.document-removed"),
+  }).strict(),
+  z.object({
+    ...utilityEnvelope,
+    error: agentDesktopErrorSchema,
+    type: z.literal("agent.failed"),
+  }).strict(),
+  z.object({
+    ...utilityEnvelope,
+    event: agentStatusEventSchema,
+    type: z.literal("agent.status"),
+  }).strict(),
   z.object({
     ...utilityEnvelope,
     activity: batchActivitySchema,

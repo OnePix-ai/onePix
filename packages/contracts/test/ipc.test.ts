@@ -2,6 +2,7 @@ import { describe, expect, expectTypeOf, it } from "vitest";
 import type { WorkflowCatalogEntry } from "@onepix/model-ports";
 
 import {
+  agentIpcChannels,
   batchActivitySchema,
   desktopBatchCreateInputSchema,
   ipcErrorSchema,
@@ -177,6 +178,23 @@ describe("task activity projection", () => {
 });
 
 describe("ipcContract", () => {
+  it("registers every Agent request and event channel exactly once", () => {
+    expect(Object.values(agentIpcChannels).sort()).toEqual([
+      "agent:approve-and-start",
+      "agent:cancel",
+      "agent:document-import",
+      "agent:document-remove",
+      "agent:plan",
+      "agent:reject",
+      "agent:session-current",
+      "agent:subscribe",
+    ]);
+    for (const channel of Object.values(agentIpcChannels)) {
+      expect(ipcContract).toHaveProperty(channel);
+    }
+    expect(ipcContract[agentIpcChannels.subscribe]).toHaveProperty("event");
+  });
+
   const template = {
     agentMetadata: {
       compatibleInputs: ["image"],
@@ -471,6 +489,14 @@ describe("ipcContract", () => {
 
   it("keeps the approved channel list closed", () => {
     expect(ipcChannels).toEqual({
+      agentApproveAndStart: "agent:approve-and-start",
+      agentCancel: "agent:cancel",
+      agentDocumentImport: "agent:document-import",
+      agentDocumentRemove: "agent:document-remove",
+      agentPlan: "agent:plan",
+      agentReject: "agent:reject",
+      agentSessionCurrent: "agent:session-current",
+      agentSubscribe: "agent:subscribe",
       batchCancel: "batch:cancel",
       batchStart: "batch:start",
       batchSubscribe: "batch:subscribe",

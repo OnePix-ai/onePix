@@ -31,10 +31,31 @@ import {
   desktopBatchCreateInputSchema,
 } from "./batch.js";
 import { updateStatusV1Schema } from "./update.js";
+import {
+  agentApprovalDecisionIpcSchema,
+  agentCurrentSessionValueSchema,
+  agentDesktopErrorSchema,
+  agentDocumentRemoveRequestSchema,
+  agentDocumentViewSchema,
+  agentIpcChannels,
+  agentPlanRequestIpcSchema,
+  agentRejectRequestSchema,
+  agentSessionRequestSchema,
+  agentSessionViewSchema,
+  agentStatusEventSchema,
+} from "./agent.js";
 
 export { taskIdSchema } from "@onepix/domain";
 
 export const ipcChannels = {
+  agentApproveAndStart: agentIpcChannels.approveAndStart,
+  agentCancel: agentIpcChannels.cancel,
+  agentDocumentImport: agentIpcChannels.documentImport,
+  agentDocumentRemove: agentIpcChannels.documentRemove,
+  agentPlan: agentIpcChannels.plan,
+  agentReject: agentIpcChannels.reject,
+  agentSessionCurrent: agentIpcChannels.sessionCurrent,
+  agentSubscribe: agentIpcChannels.subscribe,
   batchCancel: "batch:cancel",
   batchStart: "batch:start",
   batchSubscribe: "batch:subscribe",
@@ -500,13 +521,52 @@ export const templatePreviewRequestSchema = z
   })
   .strict();
 
-const responseSchema = <Value extends z.ZodType>(value: Value) =>
+const responseSchemaWithError = <Value extends z.ZodType, ErrorSchema extends z.ZodType>(
+  value: Value,
+  error: ErrorSchema,
+) =>
   z.discriminatedUnion("ok", [
     z.object({ ok: z.literal(true), value }).strict(),
-    z.object({ error: ipcErrorSchema, ok: z.literal(false) }).strict(),
+    z.object({ error, ok: z.literal(false) }).strict(),
   ]);
 
+const responseSchema = <Value extends z.ZodType>(value: Value) =>
+  responseSchemaWithError(value, ipcErrorSchema);
+
 export const ipcContract = {
+  [ipcChannels.agentApproveAndStart]: {
+    request: agentApprovalDecisionIpcSchema,
+    response: responseSchemaWithError(agentSessionViewSchema, agentDesktopErrorSchema),
+  },
+  [ipcChannels.agentCancel]: {
+    request: agentSessionRequestSchema,
+    response: responseSchemaWithError(agentSessionViewSchema, agentDesktopErrorSchema),
+  },
+  [ipcChannels.agentDocumentImport]: {
+    request: emptyRequestSchema,
+    response: responseSchemaWithError(agentDocumentViewSchema, agentDesktopErrorSchema),
+  },
+  [ipcChannels.agentDocumentRemove]: {
+    request: agentDocumentRemoveRequestSchema,
+    response: responseSchemaWithError(emptyValueSchema, agentDesktopErrorSchema),
+  },
+  [ipcChannels.agentPlan]: {
+    request: agentPlanRequestIpcSchema,
+    response: responseSchemaWithError(agentSessionViewSchema, agentDesktopErrorSchema),
+  },
+  [ipcChannels.agentReject]: {
+    request: agentRejectRequestSchema,
+    response: responseSchemaWithError(agentSessionViewSchema, agentDesktopErrorSchema),
+  },
+  [ipcChannels.agentSessionCurrent]: {
+    request: emptyRequestSchema,
+    response: responseSchemaWithError(agentCurrentSessionValueSchema, agentDesktopErrorSchema),
+  },
+  [ipcChannels.agentSubscribe]: {
+    event: agentStatusEventSchema,
+    request: agentSessionRequestSchema,
+    response: responseSchemaWithError(agentSessionViewSchema, agentDesktopErrorSchema),
+  },
   [ipcChannels.batchCancel]: {
     request: batchRequestSchema,
     response: responseSchema(batchValueSchema),

@@ -6,10 +6,12 @@
   "type": "module",
   "exports": {
     ".": "./src/index.ts",
+    "./agent": "./src/agent.ts",
     "./batch": "./src/batch.ts",
     "./history": "./src/history.ts"
   },
   "dependencies": {
+    "@onepix/agent-contracts": "workspace:*",
     "@onepix/domain": "workspace:*",
     "@onepix/media": "workspace:*",
     "@onepix/model-ports": "workspace:*",
