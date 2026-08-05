@@ -20,3 +20,9 @@ export {
   createOnePixAgentsModelProvider,
   type ModelBridgeConfig,
 } from "./model-bridge.js";
+export {
+  OpenAiAgentsPlanningAdapter,
+  type AgentPlanningRuntimeTracePort,
+  type AgentPlanningRuntimeTraceV1,
+  type OpenAiAgentsPlanningAdapterConfig,
+} from "./openai-agents-planning-adapter.js";

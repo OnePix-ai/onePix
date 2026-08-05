@@ -46,6 +46,7 @@ describe("@onepix/agent-runtime package boundary", () => {
     expect(Object.keys(publicEntry).sort()).toEqual([
       "AGENT_RUNTIME_ADAPTER_IDENTITY",
       "OnePixAgentsModelProvider",
+      "OpenAiAgentsPlanningAdapter",
       "createOnePixAgentsModelProvider",
     ]);
   });
