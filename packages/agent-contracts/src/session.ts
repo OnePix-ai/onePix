@@ -1,0 +1,518 @@
+import {
+  contractVersionSchema,
+  isoDateTimeSchema,
+  pipelineStageSchema,
+} from "@onepix/domain";
+import { z } from "zod";
+
+import { budgetPolicySchema } from "./budget.js";
+import {
+  constraintsSchema,
+  creativePlanSchema,
+  targetArtifactSchema,
+} from "./creative-plan.js";
+import {
+  addPreflightIssues,
+  agentApprovalIdentifierSchema,
+  agentDottedIdentifierSchema,
+  agentPipelineReferenceSchema,
+  agentSkillReferenceSchema,
+  agentTaskIdSchema,
+  agentToolReferenceSchema,
+  preflightSafeJsonValue,
+  secretSafeStringSchema,
+  type JsonObject,
+  type JsonPreflightOptions,
+} from "./safety.js";
+
+export const MAX_AGENT_GOAL_BYTES = 16 * 1_024;
+export const MAX_AGENT_CONTEXT_BYTES = 512 * 1_024;
+export const MAX_AGENT_EXECUTION_REQUEST_BYTES = 256 * 1_024;
+export const MAX_AGENT_BUNDLE_BYTES = 1024 * 1_024;
+export const MAX_AGENT_CONTEXT_SCOPES = 32;
+export const MAX_AGENT_CAPABILITIES = 64;
+export const MAX_AGENT_ARTIFACT_KINDS = 128;
+export const MAX_AGENT_CONTEXT_ITEMS = 256;
+export const MAX_AGENT_CITATIONS = 256;
+export const MAX_AGENT_TOOLS = 256;
+export const MAX_AGENT_SKILLS = 64;
+export const MAX_AGENT_PIPELINES_V2 = 64;
+
+const textEncoder = new TextEncoder();
+const sha256Schema = z.string().regex(/^[a-f0-9]{64}$/u);
+const opaqueIdSchema = secretSafeStringSchema(
+  z.string().regex(/^[a-z][a-z0-9._-]{0,127}$/u),
+  "Scope ID contains secret-bearing text",
+);
+const artifactScopeIdSchema = z.string().regex(/^[a-f0-9]{64}$/u);
+
+export const agentSessionIdSchema = z.string().regex(/^agt_[a-f0-9]{32}$/u);
+export const agentPlanIdSchema = z.string().regex(/^pln_[a-f0-9]{32}$/u);
+
+const ingressOptions = (maxSerializedBytes: number): JsonPreflightOptions => ({
+  maxArrayItems: 4_096,
+  maxDepth: 64,
+  maxNodes: 32_768,
+  maxObjectKeys: 1_024,
+  maxSerializedBytes,
+  maxStringBytes: maxSerializedBytes,
+});
+
+function safeSnapshotSchema<T>(
+  schema: z.ZodType<T>,
+  maxSerializedBytes: number,
+): z.ZodType<T> {
+  return z
+    .unknown()
+    .transform((value, context) => {
+      const snapshot = preflightSafeJsonValue(value, ingressOptions(maxSerializedBytes));
+      if (!snapshot.ok) {
+        addPreflightIssues(context, snapshot.issues);
+        return z.NEVER;
+      }
+      const parsed = schema.safeParse(snapshot.value);
+      if (!parsed.success) {
+        for (const issue of parsed.error.issues) {
+          context.addIssue({
+            code: "custom",
+            message: issue.message,
+            path: [...issue.path],
+          });
+        }
+        return z.NEVER;
+      }
+      return parsed.data;
+    });
+}
+
+function boundedSecretText(maxBytes: number, label: string): z.ZodType<string> {
+  return secretSafeStringSchema(
+    z.string().min(1).max(maxBytes).superRefine((value, context) => {
+      if (textEncoder.encode(value).byteLength > maxBytes) {
+        context.addIssue({ code: "custom", message: `${label} exceeds UTF-8 byte limit` });
+      }
+    }),
+    `${label} contains secret-bearing text`,
+  );
+}
+
+function addDuplicateIssue<T>(
+  values: readonly T[],
+  keyOf: (value: T) => string,
+  context: z.RefinementCtx,
+  path: string,
+): void {
+  const seen = new Set<string>();
+  for (const [index, value] of values.entries()) {
+    const key = keyOf(value);
+    if (seen.has(key)) {
+      context.addIssue({
+        code: "custom",
+        message: `${path} contains a duplicate value and must be unique`,
+        path: [path, index],
+      });
+    }
+    seen.add(key);
+  }
+}
+
+export const agentContextScopeSchema = z.discriminatedUnion("kind", [
+  z.object({ id: agentTaskIdSchema, kind: z.literal("run") }).strict(),
+  z.object({ id: opaqueIdSchema, kind: z.literal("project") }).strict(),
+  z.object({ id: opaqueIdSchema, kind: z.literal("user") }).strict(),
+  z.object({ id: opaqueIdSchema, kind: z.literal("episodic") }).strict(),
+  z.object({ id: artifactScopeIdSchema, kind: z.literal("artifact") }).strict(),
+]);
+
+const agentGoalRequestParsedSchema = z
+  .object({
+    budget: budgetPolicySchema,
+    capability_requirements: z.array(agentDottedIdentifierSchema).max(MAX_AGENT_CAPABILITIES),
+    constraints: constraintsSchema,
+    context_scopes: z.array(agentContextScopeSchema).max(MAX_AGENT_CONTEXT_SCOPES),
+    desired_artifact_kinds: z
+      .array(agentDottedIdentifierSchema)
+      .min(1)
+      .max(MAX_AGENT_ARTIFACT_KINDS),
+    goal: boundedSecretText(MAX_AGENT_GOAL_BYTES, "Agent goal"),
+    preferred_pipeline: agentPipelineReferenceSchema.optional(),
+    prompt_version: contractVersionSchema,
+    schema_version: z.literal(1),
+    skill_set_version: contractVersionSchema,
+  })
+  .strict()
+  .superRefine((request, context) => {
+    addDuplicateIssue(
+      request.context_scopes,
+      (scope) => `${scope.kind}:${scope.id}`,
+      context,
+      "context_scopes",
+    );
+    addDuplicateIssue(
+      request.capability_requirements,
+      (capability) => capability,
+      context,
+      "capability_requirements",
+    );
+    addDuplicateIssue(
+      request.desired_artifact_kinds,
+      (kind) => kind,
+      context,
+      "desired_artifact_kinds",
+    );
+  });
+
+export const agentGoalRequestSchema = safeSnapshotSchema(
+  agentGoalRequestParsedSchema,
+  128 * 1_024,
+);
+
+const agentPlanRequestV2ParsedSchema = z
+  .object({
+    agent_session_id: agentSessionIdSchema,
+    budget: budgetPolicySchema,
+    capability_requirements: z.array(agentDottedIdentifierSchema).max(MAX_AGENT_CAPABILITIES),
+    constraints: constraintsSchema,
+    context_scopes: z.array(agentContextScopeSchema).max(MAX_AGENT_CONTEXT_SCOPES),
+    goal: boundedSecretText(MAX_AGENT_GOAL_BYTES, "Agent goal"),
+    pipeline: agentPipelineReferenceSchema,
+    prompt_version: contractVersionSchema,
+    schema_version: z.literal(2),
+    skill_set_version: contractVersionSchema,
+    target_artifacts: z.array(targetArtifactSchema).min(1).max(MAX_AGENT_ARTIFACT_KINDS),
+  })
+  .strict()
+  .superRefine((request, context) => {
+    addDuplicateIssue(
+      request.context_scopes,
+      (scope) => `${scope.kind}:${scope.id}`,
+      context,
+      "context_scopes",
+    );
+    addDuplicateIssue(
+      request.capability_requirements,
+      (capability) => capability,
+      context,
+      "capability_requirements",
+    );
+    addDuplicateIssue(
+      request.target_artifacts,
+      (artifact) => `${artifact.kind}\u0000${artifact.path}`,
+      context,
+      "target_artifacts",
+    );
+  });
+
+export const agentPlanRequestV2Schema = safeSnapshotSchema(
+  agentPlanRequestV2ParsedSchema,
+  256 * 1_024,
+);
+
+const agentCitationParsedSchema = z
+  .object({
+    chunk_id: opaqueIdSchema,
+    content_digest: sha256Schema,
+    display_label: boundedSecretText(1_024, "Citation label"),
+    document_id: opaqueIdSchema,
+    scope: agentContextScopeSchema,
+  })
+  .strict();
+
+export const agentCitationSchema = safeSnapshotSchema(agentCitationParsedSchema, 8 * 1_024);
+
+const agentToolMetadataSchema = z
+  .object({
+    approval: z.enum(["never", "conditional", "always"]),
+    description: boundedSecretText(4_096, "Tool description"),
+    id: agentToolReferenceSchema.shape.id,
+    idempotency: z.enum(["safe", "keyed", "unsafe"]),
+    input_schema_digest: sha256Schema,
+    output_schema_digest: sha256Schema,
+    side_effect: z.enum(["none", "local-write", "external-cost"]),
+    stages: z.array(pipelineStageSchema).max(32).optional(),
+    version: agentToolReferenceSchema.shape.version,
+  })
+  .strict();
+
+const agentContextItemSchema = z
+  .object({
+    citation: agentCitationParsedSchema.optional(),
+    content: boundedSecretText(64 * 1_024, "Context item"),
+    content_digest: sha256Schema,
+    scope: agentContextScopeSchema,
+    stable_id: opaqueIdSchema,
+    truncated: z.boolean(),
+  })
+  .strict()
+  .superRefine((item, context) => {
+    if (
+      item.citation !== undefined &&
+      (item.citation.scope.kind !== item.scope.kind || item.citation.scope.id !== item.scope.id)
+    ) {
+      context.addIssue({
+        code: "custom",
+        message: "Citation scope must match its context item",
+        path: ["citation", "scope"],
+      });
+    }
+  });
+
+const agentContextV2ParsedSchema = z
+  .object({
+    agent_session_id: agentSessionIdSchema,
+    allocated_target_artifacts: z.array(targetArtifactSchema).min(1).max(MAX_AGENT_ARTIFACT_KINDS),
+    available_pipelines: z.array(agentPipelineReferenceSchema).max(MAX_AGENT_PIPELINES_V2),
+    available_skills: z.array(agentSkillReferenceSchema).max(MAX_AGENT_SKILLS),
+    available_tools: z.array(agentToolMetadataSchema).max(MAX_AGENT_TOOLS),
+    context_digest: sha256Schema,
+    context_items: z.array(agentContextItemSchema).max(MAX_AGENT_CONTEXT_ITEMS),
+    prompt_digest: sha256Schema,
+    registry_digest: sha256Schema,
+    schema_version: z.literal(2),
+    skill_set_digest: sha256Schema,
+  })
+  .strict()
+  .superRefine((agentContext, context) => {
+    addDuplicateIssue(
+      agentContext.allocated_target_artifacts,
+      (artifact) => `${artifact.kind}\u0000${artifact.path}`,
+      context,
+      "allocated_target_artifacts",
+    );
+    addDuplicateIssue(
+      agentContext.available_pipelines,
+      (pipeline) => `${pipeline.id}@${pipeline.version}`,
+      context,
+      "available_pipelines",
+    );
+    addDuplicateIssue(
+      agentContext.available_skills,
+      (skill) => `${skill.id}@${skill.version}`,
+      context,
+      "available_skills",
+    );
+    addDuplicateIssue(
+      agentContext.available_tools,
+      (tool) => `${tool.id}@${tool.version}`,
+      context,
+      "available_tools",
+    );
+    addDuplicateIssue(
+      agentContext.context_items,
+      (item) => item.stable_id,
+      context,
+      "context_items",
+    );
+  });
+
+export const agentContextV2Schema = safeSnapshotSchema(
+  agentContextV2ParsedSchema,
+  MAX_AGENT_CONTEXT_BYTES,
+);
+
+const executionRequestParsedSchema: z.ZodType<JsonObject> = z
+  .unknown()
+  .transform((request, context) => {
+    if (request === null || Array.isArray(request) || typeof request !== "object") {
+      context.addIssue({ code: "custom", message: "Execution request must be an object" });
+      return z.NEVER;
+    }
+    return request as JsonObject;
+  });
+
+export const agentExecutionRequestJsonSchema = safeSnapshotSchema(
+  executionRequestParsedSchema,
+  MAX_AGENT_EXECUTION_REQUEST_BYTES,
+);
+
+const agentPlanCandidateV2ParsedSchema = z
+  .object({
+    citations: z.array(agentCitationParsedSchema).max(MAX_AGENT_CITATIONS),
+    execution_request: agentExecutionRequestJsonSchema,
+    model_digest: sha256Schema,
+    plan: creativePlanSchema,
+    schema_version: z.literal(2),
+  })
+  .strict()
+  .superRefine((candidate, context) => {
+    addDuplicateIssue(
+      candidate.citations,
+      (citation) => `${citation.document_id}\u0000${citation.chunk_id}\u0000${citation.content_digest}`,
+      context,
+      "citations",
+    );
+  });
+
+export const agentPlanCandidateV2Schema = safeSnapshotSchema(
+  agentPlanCandidateV2ParsedSchema,
+  MAX_AGENT_BUNDLE_BYTES,
+);
+
+const agentPlanBundleParsedSchema = z
+  .object({
+    agent_session_id: agentSessionIdSchema,
+    bundle_digest: sha256Schema,
+    citations: z.array(agentCitationParsedSchema).max(MAX_AGENT_CITATIONS),
+    context_digest: sha256Schema,
+    execution_request: agentExecutionRequestJsonSchema,
+    model_digest: sha256Schema,
+    plan: creativePlanSchema,
+    plan_id: agentPlanIdSchema,
+    prompt_digest: sha256Schema,
+    registry_digest: sha256Schema,
+    schema_version: z.literal(1),
+    skill_set_digest: sha256Schema,
+    status: z.literal("awaiting_approval"),
+  })
+  .strict()
+  .superRefine((bundle, context) => {
+    addDuplicateIssue(
+      bundle.citations,
+      (citation) => `${citation.document_id}\u0000${citation.chunk_id}\u0000${citation.content_digest}`,
+      context,
+      "citations",
+    );
+  });
+
+export const agentPlanBundleSchema = safeSnapshotSchema(
+  agentPlanBundleParsedSchema,
+  MAX_AGENT_BUNDLE_BYTES,
+);
+
+const approvalBindingFields = {
+  agent_session_id: agentSessionIdSchema,
+  approval_id: agentApprovalIdentifierSchema,
+  budget: budgetPolicySchema,
+  bundle_digest: sha256Schema,
+  context_digest: sha256Schema,
+  plan_id: agentPlanIdSchema,
+  schema_version: z.literal(1),
+};
+
+const agentApprovalDecisionV1ParsedSchema = z.discriminatedUnion("decision", [
+  z.object({ ...approvalBindingFields, decision: z.literal("approved") }).strict(),
+  z
+    .object({
+      ...approvalBindingFields,
+      decision: z.literal("rejected"),
+      reason: boundedSecretText(1_024, "Rejection reason"),
+    })
+    .strict(),
+]);
+
+export const agentApprovalDecisionV1Schema = safeSnapshotSchema(
+  agentApprovalDecisionV1ParsedSchema,
+  16 * 1_024,
+);
+
+export const agentPublicErrorSchema = z
+  .object({
+    code: z.enum([
+      "agent_disabled",
+      "cancelled",
+      "denied",
+      "internal_error",
+      "interrupted",
+      "invalid_model_output",
+      "invalid_request",
+      "over_budget",
+      "provider_error",
+      "stale_context",
+      "unavailable",
+    ]),
+    retryable: z.boolean(),
+  })
+  .strict();
+
+const agentSessionStatusSchema = z.enum([
+  "idle",
+  "assembling",
+  "planning",
+  "awaiting_approval",
+  "rejected",
+  "stale",
+  "starting",
+  "started",
+  "cancelled",
+  "failed",
+  "interrupted",
+]);
+
+const interruptedFromSchema = z.enum(["assembling", "planning", "starting"]);
+
+const agentSessionParsedSchema = z
+  .object({
+    agent_session_id: agentSessionIdSchema,
+    bundle: agentPlanBundleParsedSchema.optional(),
+    created_at: isoDateTimeSchema,
+    error: agentPublicErrorSchema.optional(),
+    goal_request: agentGoalRequestParsedSchema,
+    interrupted_from: interruptedFromSchema.optional(),
+    pipeline_task_id: agentTaskIdSchema.optional(),
+    revision: z.number().int().min(0),
+    schema_version: z.literal(1),
+    status: agentSessionStatusSchema,
+    updated_at: isoDateTimeSchema,
+  })
+  .strict()
+  .superRefine((session, context) => {
+    if (
+      ["awaiting_approval", "rejected", "stale", "starting", "started"].includes(session.status) &&
+      session.bundle === undefined
+    ) {
+      context.addIssue({ code: "custom", message: "Session status requires a plan bundle", path: ["bundle"] });
+    }
+    if (session.status === "started" && session.pipeline_task_id === undefined) {
+      context.addIssue({ code: "custom", message: "Started session requires a Pipeline task ID", path: ["pipeline_task_id"] });
+    }
+    if (session.status !== "started" && session.pipeline_task_id !== undefined) {
+      context.addIssue({ code: "custom", message: "Only a started session may contain a Pipeline task ID", path: ["pipeline_task_id"] });
+    }
+    if (session.status === "failed" && session.error === undefined) {
+      context.addIssue({ code: "custom", message: "Failed session requires a public error", path: ["error"] });
+    }
+    if (session.status !== "failed" && session.error !== undefined) {
+      context.addIssue({ code: "custom", message: "Only a failed session may contain a public error", path: ["error"] });
+    }
+    if (session.status === "interrupted" && session.interrupted_from === undefined) {
+      context.addIssue({ code: "custom", message: "Interrupted session requires its previous state", path: ["interrupted_from"] });
+    }
+    if (session.status !== "interrupted" && session.interrupted_from !== undefined) {
+      context.addIssue({ code: "custom", message: "Only an interrupted session may contain interrupted_from", path: ["interrupted_from"] });
+    }
+  });
+
+export const agentSessionSchema = safeSnapshotSchema(
+  agentSessionParsedSchema,
+  2 * MAX_AGENT_BUNDLE_BYTES,
+);
+
+export const agentTraceLinkSchema = safeSnapshotSchema(
+  z
+    .object({
+      agent_session_id: agentSessionIdSchema,
+      bundle_digest: sha256Schema,
+      pipeline_task_id: agentTaskIdSchema,
+      plan_id: agentPlanIdSchema,
+      schema_version: z.literal(1),
+      type: z.literal("agent.pipeline-linked"),
+    })
+    .strict(),
+  8 * 1_024,
+);
+
+export type AgentContextScopeV1 = z.infer<typeof agentContextScopeSchema>;
+export type AgentGoalRequestV1 = z.infer<typeof agentGoalRequestSchema>;
+export type AgentPlanRequestV2 = z.infer<typeof agentPlanRequestV2Schema>;
+export type AgentCitationV1 = z.infer<typeof agentCitationSchema>;
+export type AgentToolMetadataV1 = z.infer<typeof agentToolMetadataSchema>;
+export type AgentContextItemV1 = z.infer<typeof agentContextItemSchema>;
+export type AgentContextV2 = z.infer<typeof agentContextV2Schema>;
+export type AgentExecutionRequestJson = z.infer<typeof agentExecutionRequestJsonSchema>;
+export type AgentPlanCandidateV2 = z.infer<typeof agentPlanCandidateV2Schema>;
+export type AgentPlanBundleV1 = z.infer<typeof agentPlanBundleSchema>;
+export type AgentApprovalDecisionV1 = z.infer<typeof agentApprovalDecisionV1Schema>;
+export type AgentPublicErrorV1 = z.infer<typeof agentPublicErrorSchema>;
+export type AgentSessionStatus = z.infer<typeof agentSessionStatusSchema>;
+export type AgentSessionV1 = z.infer<typeof agentSessionSchema>;
+export type AgentTraceLinkV1 = z.infer<typeof agentTraceLinkSchema>;
