@@ -510,6 +510,22 @@ export async function writeAtomicJson(
   return writeAtomicJsonFile(directory, fileName, value, expectedDirectory, false);
 }
 
+export async function writeAtomicCanonicalJson(
+  directory: string,
+  fileName: string,
+  value: unknown,
+  expectedDirectory?: DirectoryIdentityToken,
+): Promise<void> {
+  return writeAtomicJsonFile(
+    directory,
+    fileName,
+    value,
+    expectedDirectory,
+    false,
+    canonicalJson,
+  );
+}
+
 export async function writeAtomicRootIndexJson(
   directory: string,
   value: unknown,
@@ -524,6 +540,8 @@ async function writeAtomicJsonFile(
   value: unknown,
   expectedDirectory: DirectoryIdentityToken | undefined,
   allowRootIndex: boolean,
+  serialize: (value: unknown) => string | undefined = (input) =>
+    JSON.stringify(input, undefined, 2),
 ): Promise<void> {
   assertFileName(fileName, allowRootIndex);
   const target = join(directory, fileName);
@@ -534,7 +552,7 @@ async function writeAtomicJsonFile(
   try {
     await withDirectoryGuard(directory, async (guard) => {
       const targetBefore = await regularTargetOrMissing(target);
-      const serialized = JSON.stringify(value, undefined, 2);
+      const serialized = serialize(value);
       if (serialized === undefined) {
         throw new StorageFailure();
       }
@@ -587,6 +605,64 @@ async function writeAtomicJsonFile(
       await cleanupOwnedTemp(temporary, temporaryIdentity);
     }
     throw asStorageFailure(error);
+  }
+}
+
+function canonicalJson(value: unknown): string {
+  return canonicalJsonValue(value, new WeakSet<object>());
+}
+
+function canonicalJsonValue(value: unknown, ancestors: WeakSet<object>): string {
+  if (value === null || typeof value === "boolean" || typeof value === "string") {
+    return JSON.stringify(value);
+  }
+  if (typeof value === "number") {
+    if (!Number.isFinite(value)) throw new StorageFailure();
+    return JSON.stringify(value);
+  }
+  if (typeof value !== "object" || ancestors.has(value)) {
+    throw new StorageFailure();
+  }
+  ancestors.add(value);
+  try {
+    if (Array.isArray(value)) {
+      const descriptors = Object.getOwnPropertyDescriptors(value);
+      if (Object.getOwnPropertySymbols(value).length > 0) {
+        throw new StorageFailure();
+      }
+      const items: string[] = [];
+      for (let index = 0; index < value.length; index += 1) {
+        const descriptor = descriptors[String(index)];
+        if (descriptor === undefined || !("value" in descriptor) || !descriptor.enumerable) {
+          throw new StorageFailure();
+        }
+        items.push(canonicalJsonValue(descriptor.value, ancestors));
+      }
+      if (Object.keys(descriptors).length !== value.length + 1) {
+        throw new StorageFailure();
+      }
+      return `[${items.join(",")}]`;
+    }
+    const prototype = Object.getPrototypeOf(value);
+    if (prototype !== Object.prototype && prototype !== null) {
+      throw new StorageFailure();
+    }
+    const descriptors = Object.getOwnPropertyDescriptors(value);
+    if (Object.getOwnPropertySymbols(value).length > 0) {
+      throw new StorageFailure();
+    }
+    const keys = Object.keys(descriptors).sort();
+    const fields: string[] = [];
+    for (const key of keys) {
+      const descriptor = descriptors[key]!;
+      if (!("value" in descriptor) || !descriptor.enumerable) {
+        throw new StorageFailure();
+      }
+      fields.push(`${JSON.stringify(key)}:${canonicalJsonValue(descriptor.value, ancestors)}`);
+    }
+    return `{${fields.join(",")}}`;
+  } finally {
+    ancestors.delete(value);
   }
 }
 

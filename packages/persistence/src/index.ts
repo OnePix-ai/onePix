@@ -1,8 +1,17 @@
 export {
   MAX_JSON_BYTES,
   StorageFailure,
+  writeAtomicCanonicalJson,
   writeAtomicJson,
 } from "./atomic-json.js";
+export {
+  AgentStoreError,
+  recoverInterruptedAgentStoreWrites,
+} from "./agent-record-file.js";
+export { FileAgentSessionStore } from "./agent-session-store.js";
+export { FileAgentTraceStore } from "./agent-trace-store.js";
+export { FileMemoryStore } from "./file-memory-store.js";
+export { FileDocumentStore } from "./file-document-store.js";
 export { FsCheckpointStore } from "./checkpoint-store.js";
 export { FsBatchSummaryStore } from "./batch-summary-store.js";
 export {

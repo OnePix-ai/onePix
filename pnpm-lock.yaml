@@ -339,15 +339,27 @@ importers:
 
   packages/persistence:
     dependencies:
+      '@onepix/agent-contracts':
+        specifier: workspace:*
+        version: link:../agent-contracts
+      '@onepix/agent-planning':
+        specifier: workspace:*
+        version: link:../agent-planning
       '@onepix/application':
         specifier: workspace:*
         version: link:../application
       '@onepix/domain':
         specifier: workspace:*
         version: link:../domain
+      '@onepix/memory':
+        specifier: workspace:*
+        version: link:../memory
       '@onepix/model-ports':
         specifier: workspace:*
         version: link:../model-ports
+      '@onepix/retrieval':
+        specifier: workspace:*
+        version: link:../retrieval
       json-dup-key-validator:
         specifier: 1.0.3
         version: 1.0.3
