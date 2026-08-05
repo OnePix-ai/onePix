@@ -19,8 +19,11 @@ const DEFAULT_GRANT_TTL_MS = 30_000;
 const grantIdPattern = /^agent_grant_[a-f0-9]{32}$/u;
 
 export class AgentDocumentImportError extends Error {
-  constructor(readonly code: string) {
+  readonly code: string;
+
+  constructor(code: string) {
     super(code);
+    this.code = code;
     this.name = "AgentDocumentImportError";
   }
 }

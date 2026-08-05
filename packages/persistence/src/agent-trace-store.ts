@@ -22,7 +22,11 @@ function parseSessionId(value: unknown): string {
 }
 
 export class FileAgentTraceStore implements AgentTraceStore {
-  constructor(readonly root: string) {}
+  readonly root: string;
+
+  constructor(root: string) {
+    this.root = root;
+  }
 
   async get(agentSessionId: string): Promise<AgentTraceLinkV1 | undefined> {
     const id = parseSessionId(agentSessionId);

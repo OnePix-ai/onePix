@@ -27,7 +27,11 @@ function invalidBoundary<T>(operation: () => T, code: string): T {
 }
 
 export class FileMemoryStore implements MemoryStore {
-  constructor(readonly root: string) {}
+  readonly root: string;
+
+  constructor(root: string) {
+    this.root = root;
+  }
 
   async put(rawEntry: MemoryEntryV1): Promise<void> {
     const entry = invalidBoundary(() => snapshotMemoryEntryInput(rawEntry), "invalid_memory_record");

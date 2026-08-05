@@ -6,6 +6,7 @@ import {
 } from "@onepix/agent-contracts";
 import {
   contractVersionSchema,
+  pipelineReferenceSchema,
   toolReferenceSchema,
   type ContractVersion,
 } from "@onepix/domain";
@@ -31,11 +32,15 @@ export interface SkillToolReference {
 }
 
 export interface SkillManifestV1 {
+  readonly approval_policy?: "explicit-before-start";
   readonly allowed_tools: readonly SkillToolReference[];
   readonly id: string;
   readonly input_schema: PortableJsonSchema;
+  readonly input_schema_id?: string;
   readonly instructions: string;
   readonly output_schema: PortableJsonSchema;
+  readonly output_schema_id?: string;
+  readonly pipeline?: z.output<typeof pipelineReferenceSchema>;
   readonly plan_template?: string;
   readonly retrieval_scopes?: readonly string[];
   readonly schema_version: 1;
@@ -208,14 +213,19 @@ const skillIdSchema = z.string().regex(/^[a-z][a-z0-9.-]{0,63}$/u);
 const instructionSchema = boundedText(MAX_SKILL_TEXT_BYTES, false);
 const planTemplateSchema = boundedText(MAX_SKILL_TEXT_BYTES, true);
 const retrievalScopeSchema = boundedText(MAX_SKILL_RETRIEVAL_SCOPE_BYTES, false);
+const schemaIdSchema = z.string().regex(/^[a-z][a-z0-9.-]{0,127}$/u);
 
 const parsedSkillManifestSchema = z
   .object({
+    approval_policy: z.literal("explicit-before-start").optional(),
     allowed_tools: z.array(toolReferenceSchema).max(MAX_SKILL_TOOLS),
     id: skillIdSchema,
     input_schema: portableJsonSchemaSchema,
+    input_schema_id: schemaIdSchema.optional(),
     instructions: instructionSchema,
     output_schema: portableJsonSchemaSchema,
+    output_schema_id: schemaIdSchema.optional(),
+    pipeline: pipelineReferenceSchema.optional(),
     plan_template: planTemplateSchema.optional(),
     retrieval_scopes: z.array(retrievalScopeSchema).max(MAX_SKILL_RETRIEVAL_SCOPES).optional(),
     schema_version: z.literal(1),

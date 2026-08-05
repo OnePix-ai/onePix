@@ -28,8 +28,11 @@ export const agentStoreNamespaces = Object.freeze([
 const recordFilePattern = /^r[a-f0-9]{58}\.json$/u;
 
 export class AgentStoreError extends Error {
-  constructor(readonly code: string) {
+  readonly code: string;
+
+  constructor(code: string) {
     super(code);
+    this.code = code;
     this.name = "AgentStoreError";
   }
 }

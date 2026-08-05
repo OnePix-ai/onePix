@@ -7,8 +7,11 @@ const MAX_EMBEDDING_TEXT_BYTES = 65_536;
 const encoder = new TextEncoder();
 
 export class EmbeddingError extends Error {
-  constructor(readonly code: string) {
+  readonly code: string;
+
+  constructor(code: string) {
     super(code);
+    this.code = code;
     this.name = "EmbeddingError";
   }
 }

@@ -21,7 +21,11 @@ function parseSessionId(value: unknown): string {
 }
 
 export class FileAgentSessionStore implements AgentSessionStore {
-  constructor(readonly root: string) {}
+  readonly root: string;
+
+  constructor(root: string) {
+    this.root = root;
+  }
 
   async get(agentSessionId: string): Promise<AgentSessionV1 | undefined> {
     const id = parseSessionId(agentSessionId);

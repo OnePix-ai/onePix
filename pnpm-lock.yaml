@@ -119,6 +119,9 @@ importers:
       happy-dom:
         specifier: 20.10.6
         version: 20.10.6
+      json-dup-key-validator:
+        specifier: 1.0.3
+        version: 1.0.3
       pngjs:
         specifier: 7.0.0
         version: 7.0.0

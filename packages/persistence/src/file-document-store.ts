@@ -43,7 +43,11 @@ function verifyDocument(value: unknown): RetrievalDocumentV1 {
 }
 
 export class FileDocumentStore implements DocumentStore {
-  constructor(readonly root: string) {}
+  readonly root: string;
+
+  constructor(root: string) {
+    this.root = root;
+  }
 
   async put(rawDocument: RetrievalDocumentV1): Promise<void> {
     const document = verifyDocument(rawDocument);

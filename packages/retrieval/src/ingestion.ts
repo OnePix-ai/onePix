@@ -19,8 +19,11 @@ const utf8Encoder = new TextEncoder();
 const subtitleTimeline = /^(\d{2}:\d{2}:\d{2}[,.]\d{3})\s+-->\s+(\d{2}:\d{2}:\d{2}[,.]\d{3})(?:\s+.*)?$/u;
 
 export class AgentDocumentIngestionError extends Error {
-  constructor(readonly code: string) {
+  readonly code: string;
+
+  constructor(code: string) {
     super(code);
+    this.code = code;
     this.name = "AgentDocumentIngestionError";
   }
 }
