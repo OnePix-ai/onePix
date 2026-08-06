@@ -1,0 +1,59 @@
+# Update Channels
+
+onePix has exactly two update channels: `rc` and `stable`.
+
+## Channel Rules
+
+- `rc` accepts only SemVer prereleases shaped like `x.y.z-rc.n`.
+- `stable` accepts only versions without a prerelease suffix.
+- An rc installation consumes only rc metadata.
+- A stable installation consumes only stable metadata.
+- Crossing channels requires an explicit installer operation.
+- The update feed owner and repository are fixed in Electron Main. Renderer and
+  Preload cannot supply a URL, repository, token, or installer command.
+
+The Preload surface remains exactly `check`, `download`, `get`,
+`restartAndInstall`, and `subscribe`. Update status stays inline in Settings;
+there is no update modal or second user window.
+
+## Publish A Candidate
+
+1. Complete the [release candidate runbook](release-candidate.md).
+2. Require the exact `v<version>` tag to resolve to the candidate SHA.
+3. Build each target once in the protected matrix.
+4. Verify signatures, lifecycle, update metadata, report digests, and
+   attestations against the same artifact manifest.
+5. Aggregate all three exact target records.
+6. Publish only the already verified bytes. Do not rebuild, rename, recompress,
+   or edit metadata after verification.
+
+Update downloads use a bounded temporary file, verify the expected length and
+SHA-512, and rename atomically. Corrupt, truncated, redirected, oversized, or
+interrupted downloads fail closed and remove partial bytes before retry.
+
+The update fixture gate writes
+`test-results/m8/<candidate-sha>/local/update-fixture.json` only after both the
+loopback HTTPS integration phase and inline Settings UI phase pass. The report
+is canonical, mode 0600, candidate-bound, target-bound, and records zero
+external requests and zero paid operations. Target collection rejects missing,
+noncanonical, cross-candidate, or cross-target update reports.
+
+## Promote rc To Stable
+
+Promotion is a new release candidate, not a metadata edit. Set a stable
+version, commit it, run the full local gate, create a new matching tag, and run
+the protected three-target workflow again. Do not reuse rc evidence or bytes
+under a stable identity.
+
+## Withdraw A Release
+
+On a bad release:
+
+1. Stop serving its channel metadata or mark the release unavailable.
+2. Do not move the tag, overwrite assets, or publish contradictory bytes.
+3. Preserve manifest, signature, attestation, and failure evidence.
+4. Direct affected users to an explicit verified rollback when necessary.
+5. Fix the defect and issue a higher same-channel patch candidate.
+
+Never publish a silent downgrade. Lifecycle details are in [lifecycle and
+rollback](lifecycle-and-rollback.md).
