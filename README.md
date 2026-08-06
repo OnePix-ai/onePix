@@ -6,23 +6,13 @@ onePix is the Electron + React + TypeScript successor to Pixelle-Video. It prese
 
 ## Status
 
-Migration is in progress. M1 Electron Foundation and M2 Deterministic Core are
-complete. M3 media and template rendering remains in exit-gate review. M4
-implementation and candidate-bound local gates exist, but M4 is not complete:
-the reviewed Task 14 candidate has not run its full local sequence and genuine
-same-candidate trusted M3/M4 GitHub evidence is absent. The trusted milestone
-audit is therefore blocked, including `M3_TRUSTED_EVIDENCE_MISSING`; failed,
-expired, or GitHub budget/capacity-blocked lanes are never counted as PASS.
-M5A-M5D implementation and their clean-candidate local gates are complete.
-M5E release-evidence implementation is in progress: focused local verification
-exists, but the final clean `pnpm m5e:gate` run and trusted GitHub release lane
-have not run. M5 therefore remains incomplete, and M6-M9 are unchanged and not
-complete. See
-`docs/development/m4-audit.md` for the evidence contract. The existing
-`../Pixelle-Video` repository remains the Python reference implementation until
-the compatibility gates in
-`docs/superpowers/specs/2026-07-11-electron-typescript-migration-design.md` are
-satisfied.
+Migration is in progress. M1-M7 local implementation and candidate verification
+are complete. M8 release hardening and M9 Agent-assisted Creation are complete
+locally. Cross-platform trusted evidence remains intentionally deferred to
+one final protected run after local development. Local success never
+substitutes for missing trusted target evidence.
+The existing `../Pixelle-Video` repository remains the pinned Python reference
+until the final compatibility and release gates pass.
 
 ## Product Naming
 
@@ -208,12 +198,56 @@ before artifact upload. Full operating and attestation instructions are in
 
 ## Packaging
 
-Unsigned M1 desktop packages are built from the Electron output only. The current-host
-package gate uses the native architecture; macOS x64, macOS arm64, and Windows x64
-packages are also produced and launch-smoked natively in CI.
+Ordinary local desktop packages are unsigned and are never publication
+candidates. The current-host package gate uses the native architecture. Signed
+macOS x64, macOS arm64, and Windows x64 distributables are reserved for the
+protected release workflow and are built once per target.
 
 ```bash
 pnpm package:current
 node scripts/verify-package.mjs release
 node scripts/verify-package.mjs --smoke release
 ```
+
+## M8 Release Operations
+
+Run the complete M8 gate only from a clean committed candidate:
+
+```bash
+pnpm m8:gate
+pnpm m8:audit
+```
+
+The expected local audit state before the final protected workflow is
+`LOCAL_PASS / TRUSTED_DEFERRED`. Remote publication remains deferred until M9
+and the final post-M9 local gate are complete. The gate includes a canonical
+candidate-bound `update-fixture.json`; protected target collection additionally
+requires byte-bound `target-verification.json` plus protected lifecycle,
+startup, performance, and stability reports before attestation.
+
+- [Release candidate runbook](docs/release/release-candidate.md)
+- [Signing and notarization](docs/release/signing-and-notarization.md)
+- [Lifecycle and rollback](docs/release/lifecycle-and-rollback.md)
+- [Update channels](docs/release/update-channels.md)
+- [Recovery and performance evidence](docs/release/recovery-and-performance.md)
+
+## M9 Agent-Assisted Creation
+
+The Agent creation mode is an optional companion to Direct creation. It
+produces a reviewed, bounded plan from a natural-language goal, then stops
+for explicit approval before any local work starts. See
+[Agent Planning](docs/agent-planning.md) for the architecture, local
+enablement, Provider setup, context, recovery, and privacy limits.
+
+Run the consolidated M8/M9 local candidate gate from a clean commit:
+
+```bash
+pnpm m9:gate
+```
+
+The gate runs typecheck, M2 boundaries, the M8 gate, agent-skill checks,
+six-mode evaluation, the M9 production scan, the Agent Electron E2E, local
+packaging, supply-chain checks, and the candidate-bound audit. Do not
+dispatch GitHub Actions from this command. See
+[M9 Local Verification](docs/release/m9-local-verification.md) for the exact
+sequence and protected-CI policy.
