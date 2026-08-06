@@ -129,15 +129,22 @@ export default defineConfig({
     build: {
       externalizeDeps: {
         exclude: [
+          "@onepix/agent-contracts",
+          "@onepix/agent-planning",
+          "@onepix/agent-runtime",
           "@onepix/application",
           "@onepix/contracts",
           "@onepix/domain",
           "@onepix/media",
+          "@onepix/memory",
           "@onepix/model-ports",
           "@onepix/provider-adapters",
           "@onepix/persistence",
           "@onepix/pipelines",
           "@onepix/resources",
+          "@onepix/retrieval",
+          "@onepix/skills",
+          "@onepix/tools",
           "electron-updater",
           "json-dup-key-validator",
           "pngjs",
@@ -161,6 +168,7 @@ export default defineConfig({
     build: {
       externalizeDeps: {
         exclude: [
+          "@onepix/agent-contracts",
           "@onepix/application",
           "@onepix/contracts",
           "@onepix/domain",

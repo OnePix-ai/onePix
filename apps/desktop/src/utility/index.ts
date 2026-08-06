@@ -7,6 +7,7 @@ import { setTimeout as delay } from "node:timers/promises";
 
 import {
   agentToolMetadataSchema,
+  type AgentSessionV1,
   type AgentToolMetadataV1,
 } from "@onepix/agent-contracts";
 import {
@@ -136,6 +137,7 @@ import { HistoryVideoSaveService } from "./history/video-save-service.js";
 import { prewarmWindowsMediaLauncher } from "./windows-media-launcher.js";
 import {
   parseUtilityExecutionMode,
+  readUtilityAgentFixtureSetting,
   readUtilityBatchFixtureSetting,
   readUtilityFixtureCapabilitySetting,
 } from "../utility-execution-mode.js";
@@ -172,6 +174,7 @@ import {
 import { DesktopAgentExecutionStartPort } from
   "./agent/execution-start-port.js";
 import { createAgentRuntimeFactory } from "./agent/runtime-factory.js";
+import { createE2eAgentRuntime } from "./agent/e2e-fixture-runtime.js";
 
 interface ElectronParentPort {
   off(event: "message", listener: (event: ParentPortMessage) => void): void;
@@ -815,8 +818,23 @@ const agentContext = new ContextAssembler({
   skills: agentSkills,
   tools: agentTools,
 });
+const agentFixtureEnabled = readUtilityAgentFixtureSetting(
+  executionMode,
+  process.env.ONEPIX_E2E_TEST_MODE,
+  process.env.ONEPIX_M9_AGENT_FIXTURE,
+);
 const agentRuntime = createAgentRuntimeFactory({
   executionMode,
+  ...(agentFixtureEnabled
+    ? {
+        fixtureRuntime: createE2eAgentRuntime(templateBundleRefSchema.parse({
+          digest: defaultBatchTemplateCandidate.digest,
+          id: defaultBatchTemplateCandidate.id,
+          version: defaultBatchTemplateCandidate.version,
+        })),
+        useFixture: true,
+      }
+    : {}),
   providerHost,
 });
 const agentPreparer = new DesktopAgentPlanningPreparer({
@@ -860,11 +878,13 @@ const agentStart = new DesktopAgentExecutionStartPort({
   },
 });
 const agentValidator = new PlanValidator();
+let agentServiceRef: { publishTransition(session: AgentSessionV1): void } | undefined;
 const agentCoordinator = new AgentPlanningCoordinator({
   clock: { now: () => clock.now().toISOString() },
   ids: {
     nextSessionId: () => `agt_${randomBytes(16).toString("hex")}`,
   },
+  onTransition: (session) => agentServiceRef?.publishTransition(session),
   preparer: agentPreparer,
   runtime: agentRuntime.runtime,
   sessions: agentSessions,
@@ -890,6 +910,7 @@ const agentService = new AgentUtilityService({
   runtime: agentRuntime,
   sessions: agentSessions,
 });
+agentServiceRef = agentService;
 
 createUtilityRuntime(utilityPort, clock, {
   agentService,

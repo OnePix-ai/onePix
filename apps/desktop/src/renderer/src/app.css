@@ -375,10 +375,256 @@ h3 {
   padding: 4px 10px;
 }
 
+.segmented-control button[aria-checked="true"],
 .segmented-control button[aria-pressed="true"] {
   background: #ffffff;
   box-shadow: inset 0 0 0 1px #1769aa;
   color: #105a94;
+}
+
+.task-heading-copy {
+  display: grid;
+  gap: 10px;
+}
+
+.creation-surface-control {
+  grid-template-columns: repeat(2, minmax(98px, 1fr));
+  width: fit-content;
+}
+
+.agent-planning-workspace {
+  display: grid;
+  gap: 18px;
+  min-width: 0;
+}
+
+.agent-composer,
+.agent-context-block {
+  display: grid;
+  gap: 8px;
+  min-width: 0;
+}
+
+.agent-composer textarea {
+  min-height: 112px;
+  resize: vertical;
+}
+
+.agent-composer-meta {
+  align-items: center;
+  color: #5c676d;
+  display: flex;
+  font-size: 12px;
+  justify-content: space-between;
+  min-height: 18px;
+}
+
+.agent-composer-meta .error-text {
+  margin: 0;
+}
+
+.agent-context-toolbar,
+.agent-plan-heading,
+.agent-plan-actions,
+.agent-planning-actions {
+  align-items: center;
+  display: flex;
+  gap: 10px;
+  justify-content: space-between;
+  min-width: 0;
+}
+
+.agent-context-toolbar > div {
+  display: grid;
+  gap: 2px;
+}
+
+.agent-context-toolbar span {
+  color: #5c676d;
+  font-size: 12px;
+}
+
+.agent-context-toolbar button,
+.agent-plan-actions button,
+.agent-planning-actions button {
+  align-items: center;
+  display: inline-flex;
+  gap: 7px;
+  justify-content: center;
+  min-height: 38px;
+}
+
+.agent-context-list,
+.agent-citation-list,
+.agent-approval-list,
+.agent-review-warnings ul {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+}
+
+.agent-context-list {
+  border-bottom: 1px solid #d8dddf;
+  border-top: 1px solid #d8dddf;
+}
+
+.agent-context-list li {
+  align-items: center;
+  display: flex;
+  justify-content: space-between;
+  min-height: 44px;
+  padding: 4px 2px;
+}
+
+.agent-context-list li + li {
+  border-top: 1px solid #e7ebed;
+}
+
+.agent-unavailable {
+  border-left: 3px solid #d7a340;
+  color: #714d09;
+  margin: 0;
+  padding: 8px 10px;
+}
+
+.agent-inline-status,
+.agent-plan-status {
+  align-items: center;
+  color: #37614b;
+  display: inline-flex;
+  gap: 7px;
+  margin: 0;
+}
+
+.agent-plan-review {
+  border-bottom: 1px solid #c9d1d4;
+  border-top: 1px solid #c9d1d4;
+  display: grid;
+  gap: 16px;
+  padding: 18px 0;
+}
+
+.agent-plan-heading h3 {
+  font-size: 18px;
+  margin: 2px 0 0;
+}
+
+.agent-plan-status {
+  background: #e6f3eb;
+  border: 1px solid #a7cfb8;
+  border-radius: 5px;
+  font-size: 12px;
+  font-weight: 700;
+  min-height: 30px;
+  padding: 0 9px;
+}
+
+.agent-plan-overview,
+.agent-plan-metrics {
+  display: grid;
+  gap: 12px;
+  margin: 0;
+  min-width: 0;
+}
+
+.agent-plan-overview {
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+}
+
+.agent-plan-metrics {
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+}
+
+.agent-plan-overview > div,
+.agent-plan-metrics > div {
+  border-left: 2px solid #b8c2c6;
+  min-width: 0;
+  padding-left: 10px;
+}
+
+.agent-plan-overview dt,
+.agent-plan-metrics dt {
+  align-items: center;
+  color: #5c676d;
+  display: flex;
+  font-size: 12px;
+  gap: 6px;
+}
+
+.agent-plan-overview dd,
+.agent-plan-metrics dd {
+  font-weight: 700;
+  margin: 4px 0 0;
+  overflow-wrap: anywhere;
+}
+
+.agent-review-section {
+  border-top: 1px solid #e1e5e7;
+  display: grid;
+  gap: 9px;
+  padding-top: 14px;
+}
+
+.agent-review-section h4 {
+  align-items: center;
+  display: flex;
+  font-size: 14px;
+  gap: 7px;
+  margin: 0;
+}
+
+.agent-step-list {
+  display: grid;
+  gap: 10px;
+  margin: 0;
+  padding-left: 24px;
+}
+
+.agent-step-list li > div,
+.agent-citation-list li {
+  align-items: baseline;
+  display: flex;
+  gap: 10px;
+  justify-content: space-between;
+  min-width: 0;
+}
+
+.agent-step-list span,
+.agent-step-list small,
+.agent-citation-list small {
+  color: #5c676d;
+  font-size: 12px;
+}
+
+.agent-step-list strong,
+.agent-citation-label {
+  overflow-wrap: anywhere;
+}
+
+.agent-inline-list {
+  margin: 0;
+  overflow-wrap: anywhere;
+}
+
+.agent-citation-list,
+.agent-approval-list,
+.agent-review-warnings ul {
+  display: grid;
+  gap: 7px;
+}
+
+.agent-review-warnings {
+  color: #8a3b12;
+}
+
+.agent-plan-actions {
+  border-top: 1px solid #c9d1d4;
+  justify-content: flex-end;
+  padding-top: 16px;
+}
+
+.secondary-button--danger {
+  color: #9c2f28;
 }
 
 .quick-create-grid {
@@ -1921,6 +2167,36 @@ h3 {
 
   .segmented-control {
     width: 100%;
+  }
+
+  .creation-surface-control {
+    width: 100%;
+  }
+
+  .agent-context-toolbar,
+  .agent-plan-heading,
+  .agent-plan-actions,
+  .agent-planning-actions {
+    align-items: stretch;
+    flex-direction: column;
+  }
+
+  .agent-context-toolbar button,
+  .agent-plan-actions button,
+  .agent-planning-actions button {
+    width: 100%;
+  }
+
+  .agent-plan-overview,
+  .agent-plan-metrics {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .agent-step-list li > div,
+  .agent-citation-list li {
+    align-items: flex-start;
+    flex-direction: column;
+    gap: 3px;
   }
 
   .language-preference {

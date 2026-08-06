@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 
 import {
   parseUtilityExecutionMode,
+  readUtilityAgentFixtureSetting,
   readUtilityBatchFixtureSetting,
   readUtilityFixtureCapabilitySetting,
 } from "../src/utility-execution-mode.js";
@@ -64,6 +65,23 @@ describe("Utility execution mode", () => {
         candidate[4],
       )).toBeUndefined();
     }
+  });
+
+  it("enables Agent fixtures only behind explicit unpackaged E2E guards", () => {
+    expect(readUtilityAgentFixtureSetting("development", "1", "1")).toBe(true);
+    expect(readUtilityAgentFixtureSetting("development", "1", undefined)).toBe(false);
+    for (const candidate of [
+      ["packaged", "1", "1"],
+      ["development", undefined, "1"],
+    ] as const) {
+      expect(readUtilityAgentFixtureSetting(
+        candidate[0],
+        candidate[1],
+        candidate[2],
+      )).toBe(false);
+    }
+    expect(() => readUtilityAgentFixtureSetting("development", "1", "true"))
+      .toThrow("Utility Agent fixture setting is invalid");
   });
 
   it("rejects malformed active Batch fixture values", () => {

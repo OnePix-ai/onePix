@@ -21,6 +21,7 @@ import type {
 import type { UtilityExecutionMode } from "../../utility-execution-mode.js";
 
 const fixtureProfileId = "provider_profile_00000000000000000000000000";
+const fixtureModelDigest = digestSelection("fixture", "fixture-agent-model", "fixture");
 
 export interface AgentRuntimeSelectionV1 {
   readonly model_digest: string;
@@ -59,7 +60,7 @@ export function createAgentRuntimeFactory(
   const selection = async (): Promise<AgentRuntimeSelectionV1 | undefined> => {
     if (fixtureEnabled) {
       return Object.freeze({
-        model_digest: digestSelection("fixture", "fixture-agent-model", "fixture"),
+        model_digest: fixtureModelDigest,
         model_id: "fixture-agent-model",
         profile_id: fixtureProfileId,
         provider_id: "fixture",
@@ -84,7 +85,15 @@ export function createAgentRuntimeFactory(
       runOptions: AgentRunOptionsV2,
     ): Promise<AgentPlanCandidateV2Result> {
       if (fixtureEnabled) {
-        return options.fixtureRuntime!.plan(request, context, runOptions);
+        const result = await options.fixtureRuntime!.plan(request, context, runOptions);
+        if (result.status !== "candidate") return result;
+        return Object.freeze({
+          candidate: agentPlanCandidateV2Schema.parse({
+            ...result.candidate,
+            model_digest: fixtureModelDigest,
+          }),
+          status: "candidate" as const,
+        });
       }
       let lease: ProviderRegistryLease | undefined;
       try {

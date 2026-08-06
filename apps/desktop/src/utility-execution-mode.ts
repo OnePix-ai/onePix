@@ -23,6 +23,18 @@ export function readUtilityFixtureCapabilitySetting(
   throw new TypeError("Utility fixture capability setting is invalid");
 }
 
+export function readUtilityAgentFixtureSetting(
+  modeValue: unknown,
+  e2eModeValue: unknown,
+  value: unknown,
+): boolean {
+  const mode = parseUtilityExecutionMode(modeValue);
+  if (mode === "packaged" || e2eModeValue !== "1") return false;
+  if (value === undefined || value === "") return false;
+  if (value === "1") return true;
+  throw new TypeError("Utility Agent fixture setting is invalid");
+}
+
 export function readUtilityBatchFixtureSetting(
   modeValue: unknown,
   e2eModeValue: unknown,

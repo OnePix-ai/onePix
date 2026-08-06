@@ -243,6 +243,7 @@ export class AgentPlanningCoordinator {
   ): Promise<{ readonly committed: boolean; readonly session: AgentSessionV1 }> {
     const next = reduceAgentSession(session, event);
     if (await this.#dependencies.sessions.save(next, session.revision)) {
+      this.#dependencies.onTransition?.(next);
       return { committed: true, session: next };
     }
     return {

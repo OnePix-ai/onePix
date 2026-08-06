@@ -265,6 +265,7 @@ test("runs Quick Create through the production desktop pipeline", async ({}, tes
       ({ BrowserWindow }) => BrowserWindow.getAllWindows()[0]?.id,
     );
     expect(await page.evaluate(() => Object.keys(window.onePix).sort())).toEqual([
+      "agent",
       "batch",
       "health",
       "history",

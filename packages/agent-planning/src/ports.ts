@@ -70,6 +70,7 @@ export interface AgentTraceStore {
 export interface AgentPlanningCoordinatorDependencies {
   readonly clock: AgentClock;
   readonly ids: AgentIdGenerator;
+  readonly onTransition?: (session: AgentSessionV1) => void;
   readonly preparer: AgentPlanningPreparerPort;
   readonly runtime: AgentRuntimePortV2;
   readonly sessions: AgentSessionStore;

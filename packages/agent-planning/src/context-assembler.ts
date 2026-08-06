@@ -187,15 +187,17 @@ export class ContextAssembler {
     const skillManifests = await this.#skillMetadata(input);
     const tools = this.#toolMetadata(input, skillManifests);
     const scopes = input.request.context_scopes.map(memoryScope);
-    const items = [
-      ...await this.#memoryItems(scopes),
-      ...await this.#retrievalItems(
-        input.request.goal,
-        input.request.constraints,
-        scopes,
-        input.retrieval_limit ?? DEFAULT_RETRIEVAL_LIMIT,
-      ),
-    ];
+    const items = scopes.length === 0
+      ? []
+      : [
+          ...await this.#memoryItems(scopes),
+          ...await this.#retrievalItems(
+            input.request.goal,
+            input.request.constraints,
+            scopes,
+            input.retrieval_limit ?? DEFAULT_RETRIEVAL_LIMIT,
+          ),
+        ];
 
     const availablePipelines = [...input.available_pipelines]
       .sort((left, right) => compareText(referenceKey(left), referenceKey(right)));

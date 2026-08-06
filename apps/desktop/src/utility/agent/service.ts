@@ -175,6 +175,12 @@ export class AgentUtilityService {
     return this.#dependencies.runtime.availability();
   }
 
+  publishTransition(session: AgentSessionV1): void {
+    if (this.#disposed) return;
+    this.#setCurrent(session);
+    this.#postStatus(`transition_${session.agent_session_id}`, session);
+  }
+
   async handle(rawCommand: UtilityCommand): Promise<void> {
     const parsed = utilityCommandSchema.parse(rawCommand);
     if (!parsed.type.startsWith("agent.")) {

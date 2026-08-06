@@ -93,15 +93,22 @@ describe("desktop toolchain", () => {
 
   it("bundles source-only and sealed runtime dependencies into Electron entries", () => {
     expect(externalizeExcludes(electronViteConfig.main?.build?.externalizeDeps)).toEqual([
+      "@onepix/agent-contracts",
+      "@onepix/agent-planning",
+      "@onepix/agent-runtime",
       "@onepix/application",
       "@onepix/contracts",
       "@onepix/domain",
       "@onepix/media",
+      "@onepix/memory",
       "@onepix/model-ports",
       "@onepix/provider-adapters",
       "@onepix/persistence",
       "@onepix/pipelines",
       "@onepix/resources",
+      "@onepix/retrieval",
+      "@onepix/skills",
+      "@onepix/tools",
       "electron-updater",
       "json-dup-key-validator",
       "pngjs",
@@ -111,6 +118,7 @@ describe("desktop toolchain", () => {
       "zod",
     ]);
     expect(externalizeExcludes(electronViteConfig.preload?.build?.externalizeDeps)).toEqual([
+      "@onepix/agent-contracts",
       "@onepix/application",
       "@onepix/contracts",
       "@onepix/domain",

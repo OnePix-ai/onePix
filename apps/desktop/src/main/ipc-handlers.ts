@@ -303,6 +303,7 @@ export interface IpcHandlerDependencies {
 interface Registration {
   readonly routes: ReadonlyMap<IpcChannel, IpcHandler>;
   debugSnapshot(): {
+    activeAgentSubscriptions: number;
     activeBatchSubscriptions: number;
     activeSenders: number;
     activeTaskSubscriptions: number;
@@ -521,6 +522,7 @@ class HandlerRegistration implements Registration {
   }
 
   debugSnapshot(): {
+    activeAgentSubscriptions: number;
     activeBatchSubscriptions: number;
     activeSenders: number;
     activeTaskSubscriptions: number;
@@ -534,6 +536,7 @@ class HandlerRegistration implements Registration {
       }
     }
     return {
+      activeAgentSubscriptions: this.#agentHandlers.activeSubscriptions(),
       activeBatchSubscriptions,
       activeSenders: [...this.#entries.values()].filter((entry) => entry.active).length,
       activeTaskSubscriptions,

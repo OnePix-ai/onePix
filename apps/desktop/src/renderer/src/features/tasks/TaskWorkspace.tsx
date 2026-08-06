@@ -6,6 +6,8 @@ import {
   FileText,
   Images,
   ListVideo,
+  MousePointer2,
+  Sparkles,
   UserRound,
 } from "lucide-react";
 import { useCallback, useEffect, useRef, useState } from "react";
@@ -14,6 +16,7 @@ import type { TemplateEntryRequest } from "../templates/template-entry.js";
 import { useI18n } from "../../localization/LocaleProvider.js";
 import { AssetCreateForm } from "./AssetCreateForm.js";
 import { ActionTransferForm } from "./ActionTransferForm.js";
+import { AgentPlanningWorkspace } from "./AgentPlanningWorkspace.js";
 import {
   BatchActivity,
   type BatchActivityState,
@@ -68,6 +71,8 @@ export function TaskWorkspace({
   const { t } = useI18n();
   const [activity, setActivity] = useState<TaskActivityState>();
   const [batchActivity, setBatchActivity] = useState<BatchActivityState>();
+  const [agentActive, setAgentActive] = useState(false);
+  const [creationSurface, setCreationSurface] = useState<"agent" | "direct">("direct");
   const [creationKind, setCreationKind] = useState<
     "assets" | "avatar" | "batch" | "motion" | "script" | "transfer"
   >("script");
@@ -456,13 +461,14 @@ export function TaskWorkspace({
       "failed",
     ].includes(batchActivity.phase)
   );
-  const active = taskActive || batchActive;
+  const active = taskActive || batchActive || agentActive;
   useEffect(() => {
     onActiveChange?.(active);
   }, [active, onActiveChange]);
 
   useEffect(() => {
     if (templateEntry !== undefined && !active) {
+      setCreationSurface("direct");
       setCreationKind("script");
     }
   }, [active, templateEntry]);
@@ -471,11 +477,40 @@ export function TaskWorkspace({
     <section aria-labelledby="tasks-heading" className="workbench-band" id="tasks">
       <div className="band-content task-content quick-create-flow">
         <div className="task-workspace-heading">
-          <div>
+          <div className="task-heading-copy">
             <p className="section-kicker">{t("tasks.kicker")}</p>
             <h2 id="tasks-heading">{t("tasks.heading")}</h2>
+            <div
+              aria-label={t("agent.mode.group")}
+              className="segmented-control creation-surface-control"
+              role="radiogroup"
+            >
+              <button
+                aria-checked={creationSurface === "direct"}
+                disabled={active}
+                onClick={() => setCreationSurface("direct")}
+                role="radio"
+                title={t("agent.mode.direct")}
+                type="button"
+              >
+                <MousePointer2 aria-hidden="true" size={15} />
+                <span>{t("agent.mode.direct")}</span>
+              </button>
+              <button
+                aria-checked={creationSurface === "agent"}
+                disabled={active}
+                onClick={() => setCreationSurface("agent")}
+                role="radio"
+                title={t("agent.mode.agent")}
+                type="button"
+              >
+                <Sparkles aria-hidden="true" size={15} />
+                <span>{t("agent.mode.agent")}</span>
+              </button>
+            </div>
           </div>
-          <div aria-label={t("tasks.sourceGroup")} className="segmented-control source-type-control" role="group">
+          {creationSurface === "direct" ? (
+            <div aria-label={t("tasks.sourceGroup")} className="segmented-control source-type-control" role="group">
             <button
               aria-label={t("tasks.source.script")}
               aria-pressed={creationKind === "script"}
@@ -542,9 +577,17 @@ export function TaskWorkspace({
               <ListVideo aria-hidden="true" size={15} />
               <span>{t("tasks.source.batch")}</span>
             </button>
-          </div>
+            </div>
+          ) : null}
         </div>
-        {creationKind === "script" ? (
+        {creationSurface === "agent" ? (
+          <AgentPlanningWorkspace
+            api={api.agent}
+            onActiveChange={setAgentActive}
+            onTaskStarted={onStarted}
+            utilityReady={utilityReady}
+          />
+        ) : creationKind === "script" ? (
           <QuickCreateForm
             active={active}
             api={api}
@@ -609,7 +652,9 @@ export function TaskWorkspace({
             workflowCatalogRevision={workflowCatalogRevision}
           />
         )}
-        {creationKind === "batch" ? (
+        {(ownerRef.current?.kind === "batch" || (
+          creationSurface === "direct" && creationKind === "batch"
+        )) ? (
           <BatchActivity
             {...(batchActivity === undefined ? {} : { activity: batchActivity })}
             onCancel={() => void cancelBatch()}

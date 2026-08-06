@@ -95,6 +95,10 @@ export class AgentIpcHandlers {
     this.#active = true;
   }
 
+  activeSubscriptions(): number {
+    return this.#subscription === undefined ? 0 : 1;
+  }
+
   dispose(): void {
     this.#active = false;
     this.#clearSubscription();

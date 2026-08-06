@@ -1,0 +1,253 @@
+import {
+  MAX_DESKTOP_AGENT_GOAL_BYTES,
+  type AgentPlanRequestIpcV1,
+  type AgentSessionViewV1,
+} from "@onepix/contracts";
+import { LoaderCircle, Paperclip, Sparkles, Trash2, X } from "lucide-react";
+import { useCallback, useEffect, useRef, useState } from "react";
+
+import type { AgentApi } from "../../../../preload/agent-api.js";
+import { useAgentSession } from "../../hooks/useAgentSession.js";
+import { useI18n } from "../../localization/LocaleProvider.js";
+import { AgentPlanReview } from "./AgentPlanReview.js";
+
+const DEFAULT_BUDGET = Object.freeze({
+  max_approval_points: 4,
+  max_cost_microunits: 100_000_000,
+  max_time_ms: 900_000,
+  max_tool_calls: 32,
+});
+
+interface AgentPlanningWorkspaceProps {
+  readonly api: AgentApi;
+  readonly onActiveChange?: (active: boolean) => void;
+  readonly onTaskStarted: (taskId: string) => void;
+  readonly utilityReady: boolean;
+}
+
+export function AgentPlanningWorkspace({
+  api,
+  onActiveChange,
+  onTaskStarted,
+  utilityReady,
+}: AgentPlanningWorkspaceProps): React.JSX.Element {
+  const { t } = useI18n();
+  const controller = useAgentSession(api);
+  const [editing, setEditing] = useState(true);
+  const [goal, setGoal] = useState("");
+  const editedSession = useRef<string | undefined>(undefined);
+  const goalRef = useRef<HTMLTextAreaElement>(null);
+  const startedTask = useRef<string | undefined>(undefined);
+  const goalBytes = new TextEncoder().encode(goal.trim()).byteLength;
+  const goalValid = goalBytes > 0 && goalBytes <= MAX_DESKTOP_AGENT_GOAL_BYTES;
+  const busy = controller.operation !== undefined;
+  const available = utilityReady && controller.availability?.available === true;
+
+  useEffect(() => {
+    onActiveChange?.(controller.active);
+  }, [controller.active, onActiveChange]);
+
+  useEffect(() => () => onActiveChange?.(false), [onActiveChange]);
+
+  useEffect(() => {
+    const current = controller.session;
+    if (
+      current?.status === "awaiting_approval" &&
+      editedSession.current !== current.agent_session_id
+    ) {
+      setEditing(false);
+    }
+    if (
+      current?.status === "started" &&
+      current.pipeline_task_id !== undefined &&
+      startedTask.current !== current.pipeline_task_id
+    ) {
+      startedTask.current = current.pipeline_task_id;
+      onTaskStarted(current.pipeline_task_id);
+    }
+  }, [controller.session, onTaskStarted]);
+
+  const plan = useCallback(async () => {
+    if (!available || !goalValid) return;
+    const request: AgentPlanRequestIpcV1 = {
+      budget: DEFAULT_BUDGET,
+      capability_requirements: [],
+      constraints: {},
+      context_scopes: controller.documents.length === 0
+        ? []
+        : [{ id: "local", kind: "user" }],
+      desired_artifact_kinds: ["video"],
+      goal: goal.trim(),
+      prompt_version: "1.0.0",
+      schema_version: 1,
+      skill_set_version: "1.0.0",
+    };
+    const next = await controller.plan(request);
+    if (next?.status === "awaiting_approval") {
+      editedSession.current = undefined;
+      setEditing(false);
+    }
+  }, [available, controller, goal, goalValid]);
+
+  const revise = useCallback(() => {
+    const sessionId = controller.session?.agent_session_id;
+    if (sessionId !== undefined) editedSession.current = sessionId;
+    setEditing(true);
+    queueMicrotask(() => goalRef.current?.focus());
+  }, [controller.session]);
+
+  const reject = useCallback(async () => {
+    await controller.reject(t("agent.rejectReason"));
+  }, [controller, t]);
+
+  const statusText = statusLabel(controller.session, controller.operation, t);
+  const showReview = !editing
+    && controller.session?.plan !== undefined
+    && controller.session?.status === "awaiting_approval";
+
+  return (
+    <div className="agent-planning-workspace">
+      <div className="agent-composer">
+        <label className="field-label" htmlFor="agent-goal">
+          <span>{t("agent.goal.label")}</span>
+          <textarea
+            aria-describedby="agent-goal-limit"
+            disabled={busy || showReview}
+            id="agent-goal"
+            onChange={(event) => setGoal(event.currentTarget.value)}
+            placeholder={t("agent.goal.placeholder")}
+            ref={goalRef}
+            rows={4}
+            value={goal}
+          />
+        </label>
+        <div className="agent-composer-meta">
+          <span id="agent-goal-limit">
+            {t("agent.goal.bytes", { count: goalBytes, limit: MAX_DESKTOP_AGENT_GOAL_BYTES })}
+          </span>
+          {!goalValid && goalBytes > MAX_DESKTOP_AGENT_GOAL_BYTES ? (
+            <span className="error-text">{t("agent.goal.tooLong")}</span>
+          ) : null}
+        </div>
+      </div>
+
+      <div className="agent-context-block">
+        <div className="agent-context-toolbar">
+          <div>
+            <strong>{t("agent.context.heading")}</strong>
+            <span>{t("agent.context.localOnly")}</span>
+          </div>
+          <button
+            className="secondary-button"
+            disabled={busy || showReview}
+            onClick={() => void controller.importDocument()}
+            title={t("agent.action.addContext")}
+            type="button"
+          >
+            <Paperclip aria-hidden="true" size={16} />
+            {t("agent.action.addContext")}
+          </button>
+        </div>
+        {controller.documents.length > 0 ? (
+          <ul aria-label={t("agent.context.list")} className="agent-context-list">
+            {controller.documents.map((document) => (
+              <li key={document.document_id}>
+                <span>{document.display_label}</span>
+                <button
+                  aria-label={t("agent.action.removeContext", { name: document.display_label })}
+                  className="icon-button"
+                  disabled={busy || showReview}
+                  onClick={() => void controller.removeDocument(document.document_id)}
+                  title={t("agent.action.removeContext", { name: document.display_label })}
+                  type="button"
+                >
+                  <Trash2 aria-hidden="true" size={16} />
+                </button>
+              </li>
+            ))}
+          </ul>
+        ) : (
+          <p className="quiet-text">{t("agent.context.empty")}</p>
+        )}
+      </div>
+
+      {controller.availability !== undefined && !controller.availability.available ? (
+        <p className="agent-unavailable" role="status">{t("agent.status.unavailable")}</p>
+      ) : null}
+      {controller.errorCode !== undefined ? (
+        <p className="error-text" role="alert">{t("agent.status.failed")}</p>
+      ) : null}
+
+      {showReview && controller.session !== undefined ? (
+        <AgentPlanReview
+          busy={busy}
+          onApprove={() => void controller.approveAndStart()}
+          onReject={() => void reject()}
+          onRevise={revise}
+          session={controller.session}
+        />
+      ) : (
+        <div className="agent-planning-actions">
+          {statusText !== undefined ? (
+            <p aria-live="polite" className="agent-inline-status">
+              {busy ? <LoaderCircle aria-hidden="true" className="spin" size={16} /> : null}
+              {statusText}
+            </p>
+          ) : <span />}
+          {isCancellable(controller.session) ? (
+            <button
+              className="secondary-button"
+              disabled={busy && controller.operation !== "planning"}
+              onClick={() => void controller.cancel()}
+              type="button"
+            >
+              <X aria-hidden="true" size={16} />
+              {t("common.cancel")}
+            </button>
+          ) : null}
+          <button
+            className="action-button"
+            disabled={!available || !goalValid || busy}
+            onClick={() => void plan()}
+            type="button"
+          >
+            <Sparkles aria-hidden="true" size={16} />
+            {t("agent.action.plan")}
+          </button>
+        </div>
+      )}
+    </div>
+  );
+}
+
+function isCancellable(session: AgentSessionViewV1 | undefined): boolean {
+  return session !== undefined && ["assembling", "planning", "starting"].includes(session.status);
+}
+
+function statusLabel(
+  session: AgentSessionViewV1 | undefined,
+  operation: string | undefined,
+  t: ReturnType<typeof useI18n>["t"],
+): string | undefined {
+  if (operation === "loading") return t("agent.status.loading");
+  if (operation === "planning") return t("agent.status.planning");
+  if (operation === "approving") return t("agent.status.starting");
+  if (operation === "rejecting") return t("agent.status.rejecting");
+  if (operation === "cancelling") return t("agent.status.cancelling");
+  if (operation === "importing") return t("agent.status.importing");
+  if (operation === "removing") return t("agent.status.removing");
+  if (session === undefined) return undefined;
+  switch (session.status) {
+    case "idle": return t("agent.status.idle");
+    case "assembling": return t("agent.status.assembling");
+    case "planning": return t("agent.status.planning");
+    case "awaiting_approval": return t("agent.status.awaitingApproval");
+    case "rejected": return t("agent.status.rejected");
+    case "stale": return t("agent.status.stale");
+    case "starting": return t("agent.status.starting");
+    case "started": return t("agent.status.started");
+    case "cancelled": return t("agent.status.cancelled");
+    case "failed": return t("agent.status.failed");
+    case "interrupted": return t("agent.status.interrupted");
+  }
+}
