@@ -29,6 +29,17 @@ describe("M5B production package policy", () => {
     )).not.toThrow();
   });
 
+  it("allows SPDX Python license metadata without allowing a Python runtime", () => {
+    expect(() => assertNoM5BProductionMaterial(
+      "licenses/third-party.cdx.json",
+      Buffer.from('{"licenses":[{"expression":"Python-2.0"}]}'),
+    )).not.toThrow();
+    expect(() => assertNoM5BProductionMaterial(
+      "out/main/index.js",
+      Buffer.from("execFile('py.exe', ['worker.py'])"),
+    )).toThrow(/Python/iu);
+  });
+
   it("allows user-visible API key settings text without allowing credential material", () => {
     expect(() => assertNoM5BProductionMaterial(
       "out/renderer/assets/index.js",

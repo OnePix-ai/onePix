@@ -17,6 +17,8 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 
 import {
   createRetentionPublicApiSimulator,
+  resolveLifecycleEvidenceMode,
+  resolveLifecyclePackageRoot,
   runCurrentLifecycle,
 } from "../../scripts/m8/lifecycle.mjs";
 
@@ -35,7 +37,33 @@ describe("M8 current-host lifecycle", () => {
     ));
   });
 
-  async function harness(options: { readonly failSmoke?: boolean } = {}) {
+  it("confines an injected protected package root to the repository release tree", () => {
+    expect(resolveLifecyclePackageRoot({
+      ONEPIX_M8_PACKAGE_ROOT: "release/protected",
+    })).toMatch(/\/release\/protected$/u);
+    expect(() => resolveLifecyclePackageRoot({
+      ONEPIX_M8_PACKAGE_ROOT: "../outside",
+    })).toThrow(/package root/iu);
+  });
+
+  it("marks lifecycle evidence protected only for an explicit protected package run", () => {
+    expect(resolveLifecycleEvidenceMode({})).toBe("current_unsigned_simulation");
+    expect(resolveLifecycleEvidenceMode({
+      ONEPIX_M8_PACKAGE_ROOT: "release/protected",
+      RELEASE_PROTECTED: "1",
+    })).toBe("protected_candidate_simulation");
+    expect(() => resolveLifecycleEvidenceMode({
+      ONEPIX_M8_PACKAGE_ROOT: "release/protected",
+    })).toThrow(/protected|mode/iu);
+    expect(() => resolveLifecycleEvidenceMode({
+      RELEASE_PROTECTED: "1",
+    })).toThrow(/protected|mode/iu);
+  });
+
+  async function harness(options: {
+    readonly failSmoke?: boolean;
+    readonly mode?: "current_unsigned_simulation" | "protected_candidate_simulation";
+  } = {}) {
     const owner = await mkdtemp(join(tmpdir(), "onepix-m8-lifecycle-test-"));
     roots.push(owner);
     const packageRoot = join(owner, "package");
@@ -98,6 +126,7 @@ describe("M8 current-host lifecycle", () => {
           return sessionRoot;
         },
         fixturePath,
+        ...(options.mode === undefined ? {} : { mode: options.mode }),
         packageRoot,
         platform: lifecyclePlatform,
         smokeInstalled,
@@ -139,6 +168,14 @@ describe("M8 current-host lifecycle", () => {
       "cleanup",
     ]);
     await expect(stat(fixture.sessionRoot)).rejects.toMatchObject({ code: "ENOENT" });
+  });
+
+  it("records protected package lifecycle mode without elevating trusted status", async () => {
+    const fixture = await harness({ mode: "protected_candidate_simulation" });
+    const report = await fixture.result();
+
+    expect(report.mode).toBe("protected_candidate_simulation");
+    expect(report.trusted_status).toBe("TRUSTED_DEFERRED");
   });
 
   it("cleans the whole isolated session after an interrupted launch", async () => {

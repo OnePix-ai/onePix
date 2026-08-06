@@ -1,0 +1,450 @@
+import { readFile } from "node:fs/promises";
+import { resolve } from "node:path";
+
+import { parse } from "yaml";
+import { describe, expect, it } from "vitest";
+
+import {
+  assertM8DispatchPolicy,
+  assertM8WorkflowPolicy,
+} from "../../scripts/m8/aggregate-audit.mjs";
+
+const workflowPath = resolve(
+  import.meta.dirname,
+  "../../.github/workflows/desktop-build.yml",
+);
+
+async function workflow(): Promise<Record<string, any>> {
+  return parse(await readFile(workflowPath, "utf8")) as Record<string, any>;
+}
+
+function clone<T>(value: T): T {
+  return structuredClone(value);
+}
+
+function validWorkflow(): Record<string, any> {
+  return {
+    permissions: {
+      contents: "read",
+    },
+    on: {
+      workflow_dispatch: {
+        inputs: {
+          approve_paid_media_smoke: {},
+          approve_signing_distribution: {},
+          candidate_sha: {},
+          channel: {},
+          version: {},
+        },
+      },
+    },
+    jobs: {
+      "local-audit": {
+        permissions: {
+          contents: "read",
+        },
+        steps: [
+          { run: "node scripts/m8/aggregate-audit.mjs assert-dispatch" },
+          { run: "pnpm release:candidate -- --channel rc --output candidate.json" },
+          { run: "pnpm m8:gate\npnpm m8:audit" },
+          { uses: "actions/upload-artifact@" + "b".repeat(40) },
+        ],
+      },
+      "package-target": {
+        environment: "onepix-release-approval",
+        needs: "local-audit",
+        permissions: {
+          attestations: "write",
+          contents: "read",
+          "id-token": "write",
+        },
+        steps: [
+          { run: "pnpm --filter @onepix/desktop build" },
+          { run: "pnpm package:release:${{ matrix.package_script }}" },
+          {
+            run: [
+              "node scripts/release/verify-target.mjs verify target-verification-request.json",
+              "node scripts/m8/lifecycle.mjs",
+              "node scripts/m8/check.mjs update-fixture",
+              "node scripts/m8/startup.mjs",
+              "node scripts/m8/paired-performance.mjs",
+              "node scripts/m8/long-run.mjs",
+            ].join("\n"),
+          },
+          { run: "node scripts/m8/trusted-evidence.mjs collect-target request.json" },
+          {
+            run: "node scripts/m8/trusted-evidence.mjs write-checksums candidate.json trusted/${{ matrix.runtime_target }}/target.json trusted/${{ matrix.runtime_target }}/subjects.sha256",
+          },
+          {
+            uses: "actions/attest@" + "a".repeat(40),
+            with: {
+              "subject-checksums":
+                "trusted/${{ matrix.runtime_target }}/subjects.sha256",
+            },
+          },
+          {
+            uses: "actions/attest@" + "a".repeat(40),
+            with: {
+              "subject-path": "trusted/${{ matrix.runtime_target }}/target.json",
+            },
+          },
+          { uses: "actions/upload-artifact@" + "b".repeat(40) },
+        ],
+        strategy: {
+          matrix: {
+            include: [
+              {
+                package_script: "mac:x64",
+                runner: "macos-15-intel",
+                runtime_target: "darwin-x64",
+              },
+              {
+                package_script: "mac:arm64",
+                runner: "macos-15",
+                runtime_target: "darwin-arm64",
+              },
+              {
+                package_script: "win:x64",
+                runner: "windows-2025",
+                runtime_target: "win32-x64",
+              },
+            ],
+          },
+        },
+      },
+      "real-media": {
+        environment: "onepix-release-approval",
+        if: "${{ inputs.approve_paid_media_smoke }}",
+        needs: "local-audit",
+        permissions: {
+          contents: "read",
+        },
+        steps: [],
+      },
+      "aggregate-audit": {
+        environment: "onepix-release-approval",
+        if: "${{ always() }}",
+        needs: ["local-audit", "package-target", "real-media"],
+        permissions: {
+          attestations: "write",
+          contents: "read",
+          "id-token": "write",
+        },
+        steps: [
+          { uses: "actions/download-artifact@" + "c".repeat(40) },
+          {
+            run: "gh attestation verify downloaded-targets\nnode scripts/m8/aggregate-audit.mjs create aggregate-request.json",
+          },
+          {
+            uses: "actions/attest@" + "a".repeat(40),
+            with: { "subject-checksums": "trusted/aggregate-subjects.sha256" },
+          },
+          {
+            uses: "actions/attest@" + "a".repeat(40),
+            with: { "subject-path": "trusted/aggregate.json" },
+          },
+        ],
+      },
+      publish: {
+        environment: "onepix-release-approval",
+        if: "${{ needs.aggregate-audit.result == 'success' }}",
+        needs: ["package-target", "aggregate-audit"],
+        permissions: {
+          contents: "write",
+        },
+        steps: [
+          { uses: "actions/download-artifact@" + "c".repeat(40) },
+          {
+            run: [
+              "node scripts/m8/trusted-evidence.mjs verify-publication publication-request.json",
+              "gh release create v${M8_VERSION} --draft --verify-tag",
+              "gh release upload v${M8_VERSION} verified-release/*",
+              "gh release edit v${M8_VERSION} --draft=false",
+            ].join("\n"),
+          },
+        ],
+      },
+    },
+  };
+}
+
+describe("M8 protected desktop workflow", () => {
+  it("has one protected dispatch and five consolidated job responsibilities", async () => {
+    const parsed = await workflow();
+    expect(() => assertM8WorkflowPolicy(parsed)).not.toThrow();
+    expect(Object.keys(parsed.jobs)).toEqual([
+      "local-audit",
+      "package-target",
+      "real-media",
+      "aggregate-audit",
+      "publish",
+    ]);
+  });
+
+  it("requires the exact three-target matrix and protected environment", async () => {
+    const parsed = validWorkflow();
+    const missing = clone(parsed);
+    missing.jobs["package-target"].strategy.matrix.include.pop();
+    expect(() => assertM8WorkflowPolicy(missing)).toThrow(/three|target|matrix/iu);
+
+    const extra = clone(parsed);
+    extra.jobs["package-target"].strategy.matrix.include.push({
+      runner: "ubuntu-24.04",
+      runtime_target: "linux-x64",
+    });
+    expect(() => assertM8WorkflowPolicy(extra)).toThrow(/three|target|matrix/iu);
+
+    const unprotected = clone(parsed);
+    delete unprotected.jobs["package-target"].environment;
+    expect(() => assertM8WorkflowPolicy(unprotected)).toThrow(/environment|approval/iu);
+  });
+
+  it("rejects rebuilding after verification or publishing newly created bytes", async () => {
+    const parsed = validWorkflow();
+    const rebuild = clone(parsed);
+    rebuild.jobs["aggregate-audit"].steps.push({ run: "pnpm build" });
+    expect(() => assertM8WorkflowPolicy(rebuild)).toThrow(/rebuild|verified|aggregate/iu);
+
+    const newBytes = clone(parsed);
+    newBytes.jobs.publish.steps.push({ run: "echo mutation >> verified-release/new.dmg" });
+    expect(() => assertM8WorkflowPolicy(newBytes)).toThrow(/publication|new bytes|mutation/iu);
+  });
+
+  it("publishes verified bytes through a non-overwriting draft release", () => {
+    const missingDraft = validWorkflow();
+    missingDraft.jobs.publish.steps[1].run = missingDraft.jobs.publish.steps[1].run
+      .replace(/gh release create[^\n]*\n/u, "");
+    expect(() => assertM8WorkflowPolicy(missingDraft)).toThrow(
+      /draft|release|publication/iu,
+    );
+
+    const clobber = validWorkflow();
+    clobber.jobs.publish.steps[1].run = clobber.jobs.publish.steps[1].run
+      .replace("verified-release/*", "verified-release/* --clobber");
+    expect(() => assertM8WorkflowPolicy(clobber)).toThrow(
+      /clobber|overwrite|replace/iu,
+    );
+
+    const publishBeforeVerification = validWorkflow();
+    publishBeforeVerification.jobs.publish.steps[1].run = [
+      "gh release create v${M8_VERSION} --draft --verify-tag",
+      "node scripts/m8/trusted-evidence.mjs verify-publication publication-request.json",
+      "gh release upload v${M8_VERSION} verified-release/*",
+      "gh release edit v${M8_VERSION} --draft=false",
+    ].join("\n");
+    expect(() => assertM8WorkflowPolicy(publishBeforeVerification)).toThrow(
+      /before|order|verify|publication/iu,
+    );
+  });
+
+  it("requires target and aggregate attestation steps", () => {
+    expect(() => assertM8WorkflowPolicy(validWorkflow())).not.toThrow();
+
+    const missingTarget = validWorkflow();
+    missingTarget.jobs["package-target"].steps = missingTarget.jobs["package-target"].steps
+      .filter((step: { uses?: string }) => !step.uses?.startsWith("actions/attest@"));
+    expect(() => assertM8WorkflowPolicy(missingTarget)).toThrow(/attest/iu);
+
+    const missingAggregate = validWorkflow();
+    missingAggregate.jobs["aggregate-audit"].steps =
+      missingAggregate.jobs["aggregate-audit"].steps
+        .filter((step: { uses?: string }) => !step.uses?.startsWith("actions/attest@"));
+    expect(() => assertM8WorkflowPolicy(missingAggregate)).toThrow(/attest/iu);
+
+    const missingTargetChecksums = validWorkflow();
+    missingTargetChecksums.jobs["package-target"].steps =
+      missingTargetChecksums.jobs["package-target"].steps.filter(
+        (step: { with?: Record<string, string> }) =>
+          step.with?.["subject-checksums"] === undefined,
+      );
+    expect(() => assertM8WorkflowPolicy(missingTargetChecksums)).toThrow(
+      /attest|checksum|subject/iu,
+    );
+
+    const selfReportedTargetPaths = validWorkflow();
+    const targetAttestation = selfReportedTargetPaths.jobs["package-target"].steps
+      .find((step: { with?: Record<string, string> }) =>
+        step.with?.["subject-checksums"] !== undefined
+      );
+    targetAttestation.with = {
+      "subject-path": "release/protected/**",
+    };
+    expect(() => assertM8WorkflowPolicy(selfReportedTargetPaths)).toThrow(
+      /attest|checksum|subject/iu,
+    );
+
+    const missingAggregateChecksums = validWorkflow();
+    missingAggregateChecksums.jobs["aggregate-audit"].steps =
+      missingAggregateChecksums.jobs["aggregate-audit"].steps.filter(
+        (step: { with?: Record<string, string> }) =>
+          step.with?.["subject-checksums"] === undefined,
+      );
+    expect(() => assertM8WorkflowPolicy(missingAggregateChecksums)).toThrow(
+      /aggregate|attest|checksum|subject/iu,
+    );
+
+    const targetAttestationBeforeChecksums = validWorkflow();
+    const targetSteps = targetAttestationBeforeChecksums.jobs["package-target"].steps;
+    [targetSteps[4], targetSteps[5]] = [targetSteps[5], targetSteps[4]];
+    expect(() => assertM8WorkflowPolicy(targetAttestationBeforeChecksums)).toThrow(
+      /attest|before|checksum|order/iu,
+    );
+
+    const aggregateAttestationBeforeCreate = validWorkflow();
+    const aggregateSteps = aggregateAttestationBeforeCreate.jobs["aggregate-audit"].steps;
+    [aggregateSteps[1], aggregateSteps[2]] = [aggregateSteps[2], aggregateSteps[1]];
+    expect(() => assertM8WorkflowPolicy(aggregateAttestationBeforeCreate)).toThrow(
+      /aggregate|attest|before|order/iu,
+    );
+  });
+
+  it("requires strict target collection, attestation verification, and aggregation", () => {
+    const missingCollector = validWorkflow();
+    missingCollector.jobs["package-target"].steps =
+      missingCollector.jobs["package-target"].steps
+        .filter((step: { run?: string }) => !step.run?.includes("collect-target"));
+    expect(() => assertM8WorkflowPolicy(missingCollector)).toThrow(
+      /target.*evidence|collect/iu,
+    );
+
+    const missingChecksumWriter = validWorkflow();
+    missingChecksumWriter.jobs["package-target"].steps =
+      missingChecksumWriter.jobs["package-target"].steps
+        .filter((step: { run?: string }) => !step.run?.includes("write-checksums"));
+    expect(() => assertM8WorkflowPolicy(missingChecksumWriter)).toThrow(
+      /checksum|attest|subject/iu,
+    );
+
+    const missingVerification = validWorkflow();
+    missingVerification.jobs["aggregate-audit"].steps =
+      missingVerification.jobs["aggregate-audit"].steps.map(
+        (step: { run?: string; uses?: string }) => step.run === undefined
+          ? step
+          : { ...step, run: step.run.replace("gh attestation verify downloaded-targets\n", "") },
+      );
+    expect(() => assertM8WorkflowPolicy(missingVerification)).toThrow(
+      /attestation.*verif/iu,
+    );
+
+    const missingAggregation = validWorkflow();
+    missingAggregation.jobs["aggregate-audit"].steps =
+      missingAggregation.jobs["aggregate-audit"].steps.map(
+        (step: { run?: string; uses?: string }) => step.run === undefined
+          ? step
+          : { ...step, run: step.run.replace(/node .*aggregate-audit\.mjs create[^\n]*/u, "") },
+      );
+    expect(() => assertM8WorkflowPolicy(missingAggregation)).toThrow(
+      /aggregate/iu,
+    );
+  });
+
+  it("requires native verification and all target reports before collection", () => {
+    const missingVerifier = validWorkflow();
+    missingVerifier.jobs["package-target"].steps[2].run =
+      missingVerifier.jobs["package-target"].steps[2].run
+        .replace(/node scripts\/release\/verify-target\.mjs[^\n]*\n/u, "");
+    expect(() => assertM8WorkflowPolicy(missingVerifier)).toThrow(
+      /verify|signature|target/iu,
+    );
+
+    const missingStartup = validWorkflow();
+    missingStartup.jobs["package-target"].steps[2].run =
+      missingStartup.jobs["package-target"].steps[2].run
+        .replace(/node scripts\/m8\/startup\.mjs[^\n]*\n/u, "");
+    expect(() => assertM8WorkflowPolicy(missingStartup)).toThrow(
+      /report|startup|evidence/iu,
+    );
+
+    const collectionBeforeVerification = validWorkflow();
+    const steps = collectionBeforeVerification.jobs["package-target"].steps;
+    [steps[2], steps[3]] = [steps[3], steps[2]];
+    expect(() => assertM8WorkflowPolicy(collectionBeforeVerification)).toThrow(
+      /before|order|collect|verify/iu,
+    );
+  });
+
+  it("requires the local gate and ordered release job dependencies", () => {
+    const missingLocalGate = validWorkflow();
+    missingLocalGate.jobs["local-audit"].steps =
+      missingLocalGate.jobs["local-audit"].steps
+        .filter((step: { run?: string }) => !step.run?.includes("m8:gate"));
+    expect(() => assertM8WorkflowPolicy(missingLocalGate)).toThrow(
+      /local.*gate|audit/iu,
+    );
+
+    const packageWithoutLocal = validWorkflow();
+    delete packageWithoutLocal.jobs["package-target"].needs;
+    expect(() => assertM8WorkflowPolicy(packageWithoutLocal)).toThrow(
+      /depend|local-audit|order/iu,
+    );
+
+    const aggregateWithoutTargets = validWorkflow();
+    aggregateWithoutTargets.jobs["aggregate-audit"].needs = ["local-audit"];
+    expect(() => assertM8WorkflowPolicy(aggregateWithoutTargets)).toThrow(
+      /depend|package-target|order/iu,
+    );
+
+    const publishWithoutAggregate = validWorkflow();
+    publishWithoutAggregate.jobs.publish.needs = ["package-target"];
+    expect(() => assertM8WorkflowPolicy(publishWithoutAggregate)).toThrow(
+      /depend|aggregate|order/iu,
+    );
+  });
+
+  it("pins actions, maps each target to its runner, and limits job permissions", () => {
+    const wrongRunner = validWorkflow();
+    wrongRunner.jobs["package-target"].strategy.matrix.include[0].runner = "macos-14";
+    expect(() => assertM8WorkflowPolicy(wrongRunner)).toThrow(
+      /runner|matrix|target/iu,
+    );
+
+    const unpinnedAction = validWorkflow();
+    unpinnedAction.jobs["local-audit"].steps[3].uses = "actions/upload-artifact@v4";
+    expect(() => assertM8WorkflowPolicy(unpinnedAction)).toThrow(/pin|action|sha/iu);
+
+    const broadPackage = validWorkflow();
+    broadPackage.jobs["package-target"].permissions.contents = "write";
+    expect(() => assertM8WorkflowPolicy(broadPackage)).toThrow(/permission/iu);
+
+    const missingIdentityToken = validWorkflow();
+    delete missingIdentityToken.jobs["aggregate-audit"].permissions["id-token"];
+    expect(() => assertM8WorkflowPolicy(missingIdentityToken)).toThrow(/permission/iu);
+
+    const powerlessPublish = validWorkflow();
+    powerlessPublish.jobs.publish.permissions.contents = "read";
+    expect(() => assertM8WorkflowPolicy(powerlessPublish)).toThrow(/permission/iu);
+  });
+
+  it("fails dispatches from forks, non-main refs, mismatched identity, or absent approval", () => {
+    const valid = {
+      environment: "onepix-release-approval",
+      inputs: {
+        approve_paid_media_smoke: false,
+        approve_signing_distribution: true,
+        candidate_sha: "a".repeat(40),
+        channel: "rc",
+        version: "0.1.0-rc.1",
+      },
+      ref: "refs/heads/main",
+      repository: "OnePix-ai/onePix",
+      sha: "a".repeat(40),
+      tag_sha: "a".repeat(40),
+    } as const;
+    expect(assertM8DispatchPolicy(valid)).toEqual({
+      candidate_sha: "a".repeat(40),
+      channel: "rc",
+      version: "0.1.0-rc.1",
+    });
+    for (const patch of [
+      { repository: "fork/onePix" },
+      { ref: "refs/heads/feature" },
+      { sha: "b".repeat(40) },
+      { tag_sha: "b".repeat(40) },
+      { environment: "unprotected" },
+      { inputs: { ...valid.inputs, approve_signing_distribution: false } },
+      { inputs: { ...valid.inputs, channel: "stable" } },
+    ]) {
+      expect(() => assertM8DispatchPolicy({ ...valid, ...patch })).toThrow();
+    }
+  });
+});

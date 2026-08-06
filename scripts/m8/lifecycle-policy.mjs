@@ -278,7 +278,10 @@ export function parseLifecycleReport(value) {
     !candidatePattern.test(value.candidate_sha) ||
     (value.channel !== "stable" && value.channel !== "rc") ||
     value.local_status !== "PASS" ||
-    value.mode !== "current_unsigned_simulation" ||
+    ![
+      "current_unsigned_simulation",
+      "protected_candidate_simulation",
+    ].includes(value.mode) ||
     value.trusted_status !== "TRUSTED_DEFERRED" ||
     !targets.includes(value.target) ||
     !releaseVersionPattern.test(value.version)

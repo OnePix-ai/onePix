@@ -2,7 +2,7 @@ import { spawn } from "node:child_process";
 import { execFile } from "node:child_process";
 import { readdir, readFile, mkdir, mkdtemp, rm } from "node:fs/promises";
 import { arch, platform, tmpdir } from "node:os";
-import { join, resolve } from "node:path";
+import { isAbsolute, join, normalize, relative, resolve, sep } from "node:path";
 import { promisify } from "node:util";
 
 import { terminateM5AProcessTree } from "../m5a/process-tree.mjs";
@@ -238,6 +238,43 @@ function currentExecutable(target) {
     : join(repositoryRoot, "release", "mac", "onePix.app", "Contents", "MacOS", "onePix");
 }
 
+export function resolveM8StartupExecutable(target, environment = process.env) {
+  const configured = environment.ONEPIX_M8_EXECUTABLE;
+  if (configured === undefined) return currentExecutable(target);
+  if (
+    typeof configured !== "string" ||
+    configured.length === 0 ||
+    configured.includes("\0")
+  ) {
+    fail("protected target executable is invalid");
+  }
+  const executable = resolve(repositoryRoot, configured);
+  const protectedRoot = join(repositoryRoot, "release", "protected");
+  const child = relative(protectedRoot, executable);
+  const expected = {
+    "darwin-arm64": join(
+      "mac-arm64",
+      "onePix.app",
+      "Contents",
+      "MacOS",
+      "onePix",
+    ),
+    "darwin-x64": join("mac", "onePix.app", "Contents", "MacOS", "onePix"),
+    "win32-x64": join("win-unpacked", "onePix.exe"),
+  }[target];
+  if (
+    expected === undefined ||
+    isAbsolute(child) ||
+    child === ".." ||
+    child.startsWith(`..${sep}`) ||
+    normalize(executable) !== executable ||
+    child !== expected
+  ) {
+    fail("protected target executable does not match its runtime target");
+  }
+  return executable;
+}
+
 async function candidateSha() {
   const result = await execFileAsync("git", ["rev-parse", "HEAD"], {
     cwd: repositoryRoot,
@@ -297,7 +334,7 @@ async function waitForPidsExit(pids) {
 
 export async function runM8StartupCli() {
   const target = currentTarget();
-  const executable = currentExecutable(target);
+  const executable = resolveM8StartupExecutable(target);
   const templates = await expectedTemplates();
   const candidate = await candidateSha();
   const root = await mkdtemp(join(tmpdir(), "onepix-m8-startup-"));

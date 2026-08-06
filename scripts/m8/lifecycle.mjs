@@ -10,7 +10,7 @@ import {
   stat,
 } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { dirname, isAbsolute, join, resolve } from "node:path";
+import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { pathToFileURL } from "node:url";
 
 import { runM5ABoundedProcess } from "../m5a/bounded-process.mjs";
@@ -484,7 +484,7 @@ export async function runCurrentLifecycle(options) {
     candidate_sha: options.candidateSha,
     channel: options.channel,
     local_status: "PASS",
-    mode: "current_unsigned_simulation",
+    mode: options.mode ?? "current_unsigned_simulation",
     phases,
     retention,
     schema_version: 1,
@@ -512,6 +512,41 @@ async function currentCandidateSha() {
   return result.stdout.toString("utf8").trim();
 }
 
+export function resolveLifecyclePackageRoot(environment = process.env) {
+  const releaseRoot = join(repositoryRoot, "release");
+  const configured = environment.ONEPIX_M8_PACKAGE_ROOT;
+  if (configured === undefined) return releaseRoot;
+  if (
+    typeof configured !== "string" ||
+    configured.length === 0 ||
+    configured.includes("\0")
+  ) {
+    throw new TypeError("Lifecycle protected package root is invalid");
+  }
+  const packageRoot = resolve(repositoryRoot, configured);
+  const protectedRoot = join(releaseRoot, "protected");
+  const child = relative(protectedRoot, packageRoot);
+  if (
+    child === ".." ||
+    child.startsWith(`..${sep}`) ||
+    isAbsolute(child)
+  ) {
+    throw new TypeError("Lifecycle protected package root escapes the release tree");
+  }
+  return packageRoot;
+}
+
+export function resolveLifecycleEvidenceMode(environment = process.env) {
+  const protectedRoot = environment.ONEPIX_M8_PACKAGE_ROOT !== undefined;
+  const protectedMode = environment.RELEASE_PROTECTED === "1";
+  if (protectedRoot !== protectedMode) {
+    throw new TypeError("Lifecycle protected package root and mode must be enabled together");
+  }
+  return protectedMode
+    ? "protected_candidate_simulation"
+    : "current_unsigned_simulation";
+}
+
 export async function runLifecycleCli() {
   if (process.platform !== "darwin" && process.platform !== "win32") {
     throw new TypeError("Lifecycle current-host simulation requires macOS or Windows");
@@ -529,7 +564,8 @@ export async function runLifecycleCli() {
     candidateSha,
     channel: desktopManifest.version.includes("-rc.") ? "rc" : "stable",
     fixturePath: join(repositoryRoot, "tests", "fixtures", "m8", "retention-v1.json"),
-    packageRoot: join(repositoryRoot, "release"),
+    mode: resolveLifecycleEvidenceMode(),
+    packageRoot: resolveLifecyclePackageRoot(),
     platform: process.platform,
     version: desktopManifest.version,
   });

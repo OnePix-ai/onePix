@@ -63,6 +63,7 @@ export function runCurrentLifecycle(options: {
   ) => Promise<void>;
   readonly createSessionRoot?: () => Promise<string>;
   readonly fixturePath: string;
+  readonly mode?: "current_unsigned_simulation" | "protected_candidate_simulation";
   readonly packageRoot: string;
   readonly platform: LifecyclePlatform;
   readonly priorSameChannelSignedRelease?: boolean;
@@ -73,5 +74,13 @@ export function runCurrentLifecycle(options: {
   ) => Promise<void>;
   readonly version: string;
 }): Promise<LifecycleReportV1>;
+
+export function resolveLifecyclePackageRoot(
+  environment?: Readonly<Record<string, string | undefined>>,
+): string;
+
+export function resolveLifecycleEvidenceMode(
+  environment?: Readonly<Record<string, string | undefined>>,
+): "current_unsigned_simulation" | "protected_candidate_simulation";
 
 export function runLifecycleCli(): Promise<LifecycleReportV1>;

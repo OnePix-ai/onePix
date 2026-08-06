@@ -64,6 +64,11 @@ export const m8StartupReadiness: readonly [
 
 export function createStartupReport(value: unknown): M8StartupReport;
 
+export function resolveM8StartupExecutable(
+  target: M8RuntimeTarget,
+  environment?: Readonly<Record<string, string | undefined>>,
+): string;
+
 export function runStartupProtocol(options: {
   readonly candidateSha: string;
   readonly cleanup: (

@@ -79,7 +79,7 @@ export interface LifecycleReportV1 {
   readonly candidate_sha: string;
   readonly channel: "rc" | "stable";
   readonly local_status: "PASS";
-  readonly mode: "current_unsigned_simulation";
+  readonly mode: "current_unsigned_simulation" | "protected_candidate_simulation";
   readonly phases: readonly {
     readonly phase: LifecyclePhase;
     readonly status: "PASS";

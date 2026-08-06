@@ -7,6 +7,7 @@ import {
   createStartupReport,
   m8StartupProtocol,
   m8StartupReadiness,
+  resolveM8StartupExecutable,
   runStartupProtocol,
 } from "../../scripts/m8/startup.mjs";
 
@@ -50,6 +51,23 @@ function reportInput() {
 }
 
 describe("M8 startup policy", () => {
+  it("confines protected target executables to the matching release layout", () => {
+    const repositoryRoot = resolve(import.meta.dirname, "../..");
+    expect(resolveM8StartupExecutable("darwin-arm64", {
+      ONEPIX_M8_EXECUTABLE:
+        "release/protected/mac-arm64/onePix.app/Contents/MacOS/onePix",
+    })).toBe(resolve(
+      repositoryRoot,
+      "release/protected/mac-arm64/onePix.app/Contents/MacOS/onePix",
+    ));
+    expect(() => resolveM8StartupExecutable("darwin-arm64", {
+      ONEPIX_M8_EXECUTABLE: "release/protected/mac/onePix.app/Contents/MacOS/onePix",
+    })).toThrow(/target|executable/iu);
+    expect(() => resolveM8StartupExecutable("win32-x64", {
+      ONEPIX_M8_EXECUTABLE: "../../private/onePix.exe",
+    })).toThrow(/target|executable/iu);
+  });
+
   it("builds the desktop before packaging and collecting startup evidence", async () => {
     const manifest = JSON.parse(
       await readFile(resolve(import.meta.dirname, "../../package.json"), "utf8"),

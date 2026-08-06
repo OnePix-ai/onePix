@@ -203,4 +203,30 @@ describe("M8 lifecycle policy", () => {
       trusted_status: "TRUSTED_PASS",
     })).toThrow("Lifecycle report");
   });
+
+  it("distinguishes protected candidate lifecycle evidence without claiming trusted pass", () => {
+    const report = parseLifecycleReport({
+      candidate_sha: "a".repeat(40),
+      channel: "rc",
+      local_status: "PASS",
+      mode: "protected_candidate_simulation",
+      phases: lifecyclePhaseOrder.map((phase) => ({ phase, status: "PASS" })),
+      retention: {
+        credential_reference: true,
+        history: true,
+        imported_resource: true,
+        provider_metadata: true,
+        settings: true,
+        task: true,
+        template: true,
+      },
+      schema_version: 1,
+      target: "darwin-x64",
+      trusted_status: "TRUSTED_DEFERRED",
+      version: "0.1.0-rc.1",
+    });
+
+    expect(report.mode).toBe("protected_candidate_simulation");
+    expect(report.trusted_status).toBe("TRUSTED_DEFERRED");
+  });
 });

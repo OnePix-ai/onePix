@@ -1,5 +1,13 @@
 import { createHash } from "node:crypto";
-import { readFile } from "node:fs/promises";
+import {
+  mkdir,
+  mkdtemp,
+  readFile,
+  rm,
+  stat,
+  writeFile,
+} from "node:fs/promises";
+import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 
@@ -10,7 +18,10 @@ import {
   runMacSignatureVerification,
 } from "../../scripts/release/verify-macos-signature.mjs";
 import {
+  createReleaseTargetVerificationFromRequest,
+  runReleaseTargetVerificationCli,
   runWindowsSignatureVerification,
+  validateReleaseTargetVerification,
   verifyReleaseTarget,
 } from "../../scripts/release/verify-target.mjs";
 
@@ -296,5 +307,178 @@ describe("M8 host verification dispatch", () => {
       target: "win32-x64",
     });
     expect(invoked).toBe(false);
+  });
+
+  it("binds macOS verification to every immutable release artifact", async () => {
+    const root = await mkdtemp(join(tmpdir(), "onepix-m8-target-verification-"));
+    const releaseRoot = join(root, "release");
+    const appPath = join(releaseRoot, "mac", "onePix.app");
+    const executablePaths = [
+      "mac/onePix.app/Contents/MacOS/onePix",
+      "mac/onePix.app/Contents/Resources/ffmpeg/ffmpeg",
+      "mac/onePix.app/Contents/Resources/ffmpeg/ffprobe",
+    ];
+    const outputPath = join(root, "target-verification.json");
+    const entitlementsPath = join(root, "entitlements.plist");
+    await Promise.all([
+      mkdir(appPath, { recursive: true }),
+      ...executablePaths.map((path) =>
+        mkdir(dirname(join(releaseRoot, path)), { recursive: true })
+      ),
+    ]);
+    await Promise.all([
+      writeFile(join(releaseRoot, "onePix.dmg"), "dmg-bytes"),
+      writeFile(join(releaseRoot, "onePix.zip"), "zip-bytes"),
+      ...executablePaths.map((path) => writeFile(join(releaseRoot, path), "executable")),
+      writeFile(entitlementsPath, entitlements),
+    ]);
+    try {
+      const request = {
+        app_path: "mac/onePix.app",
+        artifact_paths: ["onePix.dmg", "onePix.zip"],
+        certificate_identity: macInput.certificateIdentity,
+        dmg_path: "onePix.dmg",
+        executable_paths: executablePaths,
+        output_path: outputPath,
+        release_root: releaseRoot,
+        target: "darwin-x64",
+        team_id: macInput.teamId,
+      } as const;
+      const dependencies = {
+        entitlementsPath,
+        now: () => new Date("2026-08-04T08:00:00.000Z"),
+        platform: "darwin" as const,
+        run: macRunner(),
+      };
+      const record = await createReleaseTargetVerificationFromRequest(
+        request,
+        dependencies,
+      );
+
+      expect(record).toMatchObject({
+        artifact_sha256: {
+          "onePix.dmg": createHash("sha256").update("dmg-bytes").digest("hex"),
+          "onePix.zip": createHash("sha256").update("zip-bytes").digest("hex"),
+        },
+        notarization: {
+          authority: "apple_notary",
+          schema_version: 1,
+          state: "verified",
+        },
+        schema_version: 1,
+        target: "darwin-x64",
+      });
+      expect(record.signatures).toEqual({
+        "onePix.dmg": {
+          authority: "apple_developer_id",
+          identity: macInput.certificateIdentity,
+          schema_version: 1,
+          state: "verified",
+        },
+        "onePix.zip": {
+          authority: "apple_developer_id",
+          identity: macInput.certificateIdentity,
+          schema_version: 1,
+          state: "verified",
+        },
+      });
+      expect((await stat(outputPath)).mode & 0o777).toBe(0o600);
+      expect(await readFile(outputPath, "utf8")).toBe(
+        `${JSON.stringify(record)}\n`,
+      );
+
+      const requestPath = join(root, "verification-request.json");
+      const markers: string[] = [];
+      await writeFile(requestPath, `${JSON.stringify(request)}\n`);
+      await runReleaseTargetVerificationCli(["verify", requestPath], {
+        ...dependencies,
+        stdout: (value: string) => markers.push(value),
+      });
+      expect(markers).toEqual([
+        "RELEASE_TARGET_VERIFICATION_PASS target=darwin-x64 artifacts=2\n",
+      ]);
+
+      await writeFile(join(releaseRoot, "onePix.zip"), "replacement");
+      await expect(validateReleaseTargetVerification(record, {
+        releaseRoot,
+      })).rejects.toThrow(/artifact|digest|bytes/iu);
+    } finally {
+      await rm(root, { force: true, recursive: true });
+    }
+  });
+
+  it("binds Windows verification to the NSIS artifact and signed runtime files", async () => {
+    const root = await mkdtemp(join(tmpdir(), "onepix-m8-windows-verification-"));
+    const releaseRoot = join(root, "release");
+    const outputPath = join(root, "target-verification.json");
+    const paths = {
+      application_path: "win-unpacked/onePix.exe",
+      ffmpeg_path: "win-unpacked/resources/ffmpeg/ffmpeg.exe",
+      ffprobe_path: "win-unpacked/resources/ffmpeg/ffprobe.exe",
+      installer_path: "onePix-Setup.exe",
+    };
+    await Promise.all(Object.values(paths).map((path) =>
+      mkdir(dirname(join(releaseRoot, path)), { recursive: true })
+    ));
+    await Promise.all(Object.values(paths).map((path) =>
+      writeFile(join(releaseRoot, path), path === paths.installer_path
+        ? "installer-bytes"
+        : "signed-runtime")
+    ));
+    try {
+      const record = await createReleaseTargetVerificationFromRequest({
+        application_path: paths.application_path,
+        artifact_paths: [paths.installer_path],
+        certificate_subject: "CN=onePix",
+        certificate_thumbprint: "d".repeat(40),
+        ffmpeg_path: paths.ffmpeg_path,
+        ffprobe_path: paths.ffprobe_path,
+        installer_path: paths.installer_path,
+        output_path: outputPath,
+        release_root: releaseRoot,
+        target: "win32-x64",
+      }, {
+        now: () => new Date("2026-08-04T08:00:00.000Z"),
+        platform: "win32",
+        run: async () => ({
+          exitCode: 0,
+          stderr: "",
+          stdout: JSON.stringify({
+            architecture: "x64",
+            certificate_subject: "CN=onePix",
+            certificate_thumbprint: "d".repeat(40),
+            files: ["installer", "application", "ffmpeg", "ffprobe"],
+            schema_version: 1,
+          }),
+        }),
+        verifierPath: join(repositoryRoot, "scripts/release/verify-windows-signature.ps1"),
+      });
+
+      expect(record).toMatchObject({
+        artifact_sha256: {
+          "onePix-Setup.exe": createHash("sha256")
+            .update("installer-bytes")
+            .digest("hex"),
+        },
+        notarization: { schema_version: 1, state: "not_applicable" },
+        signatures: {
+          "onePix-Setup.exe": {
+            authority: "windows_authenticode",
+            identity: "CN=onePix",
+            schema_version: 1,
+            state: "verified",
+          },
+        },
+        target: "win32-x64",
+      });
+      expect((await stat(outputPath)).mode & 0o777).toBe(0o600);
+
+      await writeFile(join(releaseRoot, paths.installer_path), "replacement");
+      await expect(validateReleaseTargetVerification(record, {
+        releaseRoot,
+      })).rejects.toThrow(/artifact|digest|bytes/iu);
+    } finally {
+      await rm(root, { force: true, recursive: true });
+    }
   });
 });
