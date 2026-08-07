@@ -8,19 +8,23 @@ on:
         default: false
         required: true
         type: boolean
-      candidate_sha:
-        description: Exact main-branch commit SHA approved for public distribution
-        required: true
-        type: string
-      approve_public_distribution:
+      approve_signing_distribution:
         description: Confirm this exact candidate is legally approved for public distribution
         default: false
         required: true
         type: boolean
-  pull_request:
-  push:
-    branches:
-      - main
+      candidate_sha:
+        description: Exact main-branch commit SHA approved for public distribution
+        required: true
+        type: string
+      channel:
+        description: Release channel (rc or stable)
+        required: true
+        type: string
+      version:
+        description: Semantic version for this release
+        required: true
+        type: string
 
 permissions:
   contents: read
@@ -32,352 +36,27 @@ env:
   GIT_CONFIG_VALUE_0: "false"
 
 jobs:
-  package:
-    name: ${{ matrix.name }}
-    runs-on: ${{ matrix.runner }}
-    timeout-minutes: 60
+  local-audit:
+    name: Local audit gate
+    runs-on: macos-15-intel
+    timeout-minutes: 360
     permissions:
       contents: read
-      id-token: write
-      attestations: write
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - name: macOS x64
-            runner: macos-15-intel
-            package-script: package:mac:x64
-            package-subject: release/mac/onePix.app/Contents/Resources/app.asar
-            runtime-target: darwin-x64
-          - name: macOS arm64
-            runner: macos-15
-            package-script: package:mac:arm64
-            package-subject: release/mac-arm64/onePix.app/Contents/Resources/app.asar
-            runtime-target: darwin-arm64
-          - name: Windows x64
-            runner: windows-2025
-            package-script: package:win:x64
-            package-subject: release/win-unpacked/resources/app.asar
-            runtime-target: win32-x64
-
     steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262  # v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
         with:
           ref: ${{ github.sha }}
           persist-credentials: false
       - name: Checkout Python reference
-        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262  # v4
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
         with:
           repository: ATH-MaaS/Pixelle-Video
           ref: 848b054e4fae40dabc62ec58e960b573e83793ac
           path: reference/Pixelle-Video
           persist-credentials: false
-      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020  # v4
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
         with:
           node-version: "24"
-      - name: Initialize text evidence
-        run: node -e "const fs = require('node:fs'); fs.mkdirSync('test-results', { recursive:true }); fs.writeFileSync('test-results/package-context.txt', 'runner=${{ matrix.runner }}\ncommit=${{ github.sha }}\n');"
-      - name: Enable pnpm
-        run: corepack enable
-      - name: Install dependencies
-        run: pnpm install --frozen-lockfile
-      - name: Install Electron binary
-        run: pnpm electron:install
-      - name: Provision target FFmpeg
-        run: pnpm ffmpeg:provision -- --target ${{ matrix.runtime-target }}
-      - name: Verify target media runtime
-        run: pnpm ffmpeg:verify -- --target ${{ matrix.runtime-target }}
-      - name: Check production templates
-        run: pnpm templates:check
-      - name: Verify Windows launcher framing
-        if: matrix.runtime-target == 'win32-x64'
-        run: pnpm vitest run packages/media/test/process-supervisor.test.ts -t "emits bounded Windows launcher stages when tracing is enabled|consumes a chunked Windows launcher frame without waiting for stdin EOF|rejects a Windows launcher frame that ends before its declared length"
-      - name: Check
-        run: pnpm check
-      - name: Build
-        run: pnpm build
-      - name: Package
-        run: pnpm run ${{ matrix.package-script }}
-      - name: Smoke target media runtime
-        run: pnpm vitest run packages/media/test/media-executor.test.ts
-      - name: "M3 gate: package-${{ matrix.runtime-target }}"
-        env:
-          ONEPIX_EVIDENCE_CANDIDATE: ${{ github.sha }}
-          ONEPIX_EVIDENCE_JOB_NAME: ${{ matrix.name }}
-        run: pnpm m3:gate -- package-${{ matrix.runtime-target }}
-      - name: Install uv for referee gates
-        if: matrix.runtime-target == 'darwin-x64'
-        uses: astral-sh/setup-uv@c771a70e6277c0a99b617c7a806ffedaca235ff9
-      - name: Link sibling Python reference
-        if: matrix.runtime-target == 'darwin-x64'
-        run: ln -s "$GITHUB_WORKSPACE/reference/Pixelle-Video" "$GITHUB_WORKSPACE/../Pixelle-Video"
-      - name: "M3 gate: check"
-        if: matrix.runtime-target == 'darwin-x64'
-        env:
-          ONEPIX_EVIDENCE_CANDIDATE: ${{ github.sha }}
-          ONEPIX_EVIDENCE_JOB_NAME: macOS x64
-        run: pnpm m3:gate -- check
-      - name: "M3 gate: build"
-        if: matrix.runtime-target == 'darwin-x64'
-        env:
-          ONEPIX_EVIDENCE_CANDIDATE: ${{ github.sha }}
-          ONEPIX_EVIDENCE_JOB_NAME: macOS x64
-        run: pnpm m3:gate -- build
-      - name: "M3 gate: test-m2"
-        if: matrix.runtime-target == 'darwin-x64'
-        env:
-          ONEPIX_EVIDENCE_CANDIDATE: ${{ github.sha }}
-          ONEPIX_EVIDENCE_JOB_NAME: macOS x64
-        run: pnpm m3:gate -- test-m2
-      - name: "M3 gate: test-m2-coverage"
-        if: matrix.runtime-target == 'darwin-x64'
-        env:
-          ONEPIX_EVIDENCE_CANDIDATE: ${{ github.sha }}
-          ONEPIX_EVIDENCE_JOB_NAME: macOS x64
-        run: pnpm m3:gate -- test-m2-coverage
-      - name: "M3 gate: test-m3"
-        if: matrix.runtime-target == 'darwin-x64'
-        env:
-          ONEPIX_EVIDENCE_CANDIDATE: ${{ github.sha }}
-          ONEPIX_EVIDENCE_JOB_NAME: macOS x64
-        run: pnpm m3:gate -- test-m3
-      - name: "M3 gate: renderer-layout"
-        if: matrix.runtime-target == 'darwin-x64'
-        env:
-          ONEPIX_EVIDENCE_CANDIDATE: ${{ github.sha }}
-          ONEPIX_EVIDENCE_JOB_NAME: macOS x64
-        run: pnpm m3:gate -- renderer-layout
-      - name: "M3 gate: electron-e2e"
-        if: matrix.runtime-target == 'darwin-x64'
-        env:
-          ONEPIX_EVIDENCE_CANDIDATE: ${{ github.sha }}
-          ONEPIX_EVIDENCE_JOB_NAME: macOS x64
-        run: pnpm m3:gate -- electron-e2e
-      - name: "M3 gate: visual-macos"
-        if: matrix.runtime-target == 'darwin-x64'
-        env:
-          ONEPIX_EVIDENCE_CANDIDATE: ${{ github.sha }}
-          ONEPIX_EVIDENCE_JOB_NAME: macOS x64
-        run: pnpm m3:gate -- visual-macos
-      - name: "M3 gate: python-characterization"
-        if: matrix.runtime-target == 'darwin-x64'
-        env:
-          ONEPIX_EVIDENCE_CANDIDATE: ${{ github.sha }}
-          ONEPIX_EVIDENCE_JOB_NAME: macOS x64
-        run: pnpm m3:gate -- python-characterization
-      - name: "M3 gate: python-ruff"
-        if: matrix.runtime-target == 'darwin-x64'
-        env:
-          ONEPIX_EVIDENCE_CANDIDATE: ${{ github.sha }}
-          ONEPIX_EVIDENCE_JOB_NAME: macOS x64
-        run: pnpm m3:gate -- python-ruff
-      - name: Verify M5A package
-        env:
-          ONEPIX_EVIDENCE_CANDIDATE: ${{ github.sha }}
-        run: >-
-          node scripts/verify-package.mjs release
-          --evidence "test-results/m5a/package-${{ matrix.runtime-target }}-scan.json"
-      - name: Write M5A package record
-        env:
-          ONEPIX_EVIDENCE_CANDIDATE: ${{ github.sha }}
-          ONEPIX_M5A_PRODUCER_RESULT: ${{ job.status }}
-        run: >-
-          node scripts/write-m5a-trusted-record.mjs
-          --lane package
-          --runtime-target "${{ matrix.runtime-target }}"
-          --output "test-results/m5a/trusted/package-${{ matrix.runtime-target }}.json"
-          --subject "test-results/m5a/package-${{ matrix.runtime-target }}-scan.json"
-      - name: Attest M5A package record
-        uses: actions/attest@36051bcae73b7c2a8a6945a48cbf80953c6baa35  # v4
-        with:
-          subject-path: test-results/m5a/trusted/package-${{ matrix.runtime-target }}.json
-      - name: Attest M5A package scan
-        uses: actions/attest@36051bcae73b7c2a8a6945a48cbf80953c6baa35  # v4
-        with:
-          subject-path: test-results/m5a/package-${{ matrix.runtime-target }}-scan.json
-      - name: Attest M5A package subject
-        uses: actions/attest@36051bcae73b7c2a8a6945a48cbf80953c6baa35  # v4
-        with:
-          subject-path: ${{ matrix.package-subject }}
-      - name: Upload M5A package evidence
-        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02  # v4
-        with:
-          name: onepix-m5a-package-${{ matrix.runtime-target }}-${{ github.run_id }}-${{ github.run_attempt }}
-          path: |
-            test-results/m5a/trusted/package-${{ matrix.runtime-target }}.json
-            test-results/m5a/package-${{ matrix.runtime-target }}-scan.json
-            ${{ matrix.package-subject }}
-          if-no-files-found: error
-          retention-days: 1
-      - name: Attest M3 evidence
-        if: always() && hashFiles('test-results/m3/*.json') != ''
-        uses: actions/attest@36051bcae73b7c2a8a6945a48cbf80953c6baa35  # v4
-        with:
-          subject-path: test-results/m3/*.json
-      - name: Upload text evidence
-        if: always()
-        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02  # v4
-        with:
-          name: onepix-evidence-${{ matrix.runner }}-${{ github.run_id }}-${{ github.run_attempt }}
-          path: |
-            test-results/**/*.json
-            test-results/**/*.txt
-          if-no-files-found: error
-          retention-days: 1
-      - name: Upload macOS visual failure evidence
-        if: failure() && matrix.runtime-target == 'darwin-x64'
-        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02  # v4
-        with:
-          name: onepix-macos-visual-failure-${{ github.run_id }}-${{ github.run_attempt }}
-          path: |
-            test-results/playwright/**/actual/*.png
-            test-results/playwright/**/result.json
-            test-results/playwright/**/error-context.md
-            test-results/playwright/**/trace.zip
-          if-no-files-found: ignore
-          retention-days: 1
-
-  m5a-contract:
-    name: M5A contract
-    runs-on: macos-15-intel
-    timeout-minutes: 360
-    permissions:
-      contents: read
-      id-token: write
-      attestations: write
-    steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262  # v4
-        with:
-          ref: ${{ github.sha }}
-          persist-credentials: false
-      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020  # v4
-        with:
-          node-version: "24"
-      - name: Enable pnpm
-        run: corepack enable
-      - name: Install dependencies
-        run: pnpm install --frozen-lockfile
-      - name: Install Electron binary
-        run: pnpm electron:install
-      - name: Provision target FFmpeg
-        run: pnpm ffmpeg:provision -- --target darwin-x64
-      - name: Verify target media runtime
-        run: pnpm ffmpeg:verify -- --target darwin-x64
-      - name: M5A canonical
-        run: pnpm test:m5a:canonical
-      - name: M5A repeat
-        run: pnpm test:m5a:repeat
-      - name: Write M5A contract record
-        env:
-          ONEPIX_EVIDENCE_CANDIDATE: ${{ github.sha }}
-          ONEPIX_M5A_PRODUCER_RESULT: ${{ job.status }}
-        run: >-
-          node scripts/write-m5a-trusted-record.mjs
-          --lane contract
-          --output test-results/m5a/trusted/contract.json
-          --subject test-results/m5a/${{ github.sha }}/local/repeat-summary.json
-      - name: Attest M5A contract record
-        uses: actions/attest@36051bcae73b7c2a8a6945a48cbf80953c6baa35  # v4
-        with:
-          subject-path: test-results/m5a/trusted/contract.json
-      - name: Attest M5A repeat summary
-        uses: actions/attest@36051bcae73b7c2a8a6945a48cbf80953c6baa35  # v4
-        with:
-          subject-path: test-results/m5a/${{ github.sha }}/local/repeat-summary.json
-      - name: Upload M5A contract evidence
-        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02  # v4
-        with:
-          name: onepix-m5a-contract-${{ github.run_id }}-${{ github.run_attempt }}
-          path: |
-            apps/desktop/out/**
-            test-results/m5a/${{ github.sha }}/local/**
-            test-results/m5a/trusted/contract.json
-          if-no-files-found: error
-          retention-days: 1
-
-  m5a-audit:
-    name: M5A trusted evidence audit
-    if: always()
-    needs:
-      - m5a-contract
-      - package
-    runs-on: ubuntu-24.04
-    timeout-minutes: 30
-    permissions:
-      actions: read
-      attestations: read
-      contents: read
-    steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262  # v4
-        with:
-          ref: ${{ github.sha }}
-          persist-credentials: false
-      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020  # v4
-        with:
-          node-version: "24"
-      - name: Enable pnpm
-        run: corepack enable
-      - name: Install dependencies
-        run: pnpm install --frozen-lockfile
-      - name: Download M5A contract evidence
-        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093  # v4
-        continue-on-error: true
-        with:
-          name: onepix-m5a-contract-${{ github.run_id }}-${{ github.run_attempt }}
-          path: trusted-evidence
-      - name: Download M5A darwin-x64 package evidence
-        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093  # v4
-        continue-on-error: true
-        with:
-          name: onepix-m5a-package-darwin-x64-${{ github.run_id }}-${{ github.run_attempt }}
-          path: trusted-evidence
-      - name: Download M5A darwin-arm64 package evidence
-        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093  # v4
-        continue-on-error: true
-        with:
-          name: onepix-m5a-package-darwin-arm64-${{ github.run_id }}-${{ github.run_attempt }}
-          path: trusted-evidence
-      - name: Download M5A win32-x64 package evidence
-        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093  # v4
-        continue-on-error: true
-        with:
-          name: onepix-m5a-package-win32-x64-${{ github.run_id }}-${{ github.run_attempt }}
-          path: trusted-evidence
-      - name: Audit M5A evidence
-        env:
-          GH_TOKEN: ${{ github.token }}
-          ONEPIX_M5A_CONTRACT_RESULT: ${{ needs.m5a-contract.result }}
-          ONEPIX_M5A_PACKAGE_RESULT: ${{ needs.package.result }}
-        run: pnpm m5a:audit -- --trusted trusted-evidence --require-trusted
-
-  m5e-local:
-    name: M5E local release-candidate gate
-    if: >-
-      github.event_name == 'workflow_dispatch' &&
-      inputs.candidate_sha == github.sha
-    runs-on: macos-15-intel
-    timeout-minutes: 360
-    permissions:
-      contents: read
-      id-token: write
-      attestations: write
-    steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262  # v4
-        with:
-          ref: ${{ github.sha }}
-          persist-credentials: false
-      - name: Checkout Python reference
-        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262  # v4
-        with:
-          repository: ATH-MaaS/Pixelle-Video
-          ref: 848b054e4fae40dabc62ec58e960b573e83793ac
-          path: reference/Pixelle-Video
-          persist-credentials: false
-      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020  # v4
-        with:
-          node-version: "24"
-      - name: Install uv for referee gates
-        uses: astral-sh/setup-uv@c771a70e6277c0a99b617c7a806ffedaca235ff9  # v6
       - name: Enable pnpm
         run: corepack enable
       - name: Install dependencies
@@ -390,490 +69,57 @@ jobs:
         run: pnpm ffmpeg:verify -- --target darwin-x64
       - name: Link sibling Python reference
         run: ln -s "$PIXELLE_REFERENCE_ROOT" ../Pixelle-Video
-      - name: M5E local gate
-        run: pnpm m5e:gate
-      - name: Write M5E local gate record
-        env:
-          ONEPIX_M5E_CANDIDATE: ${{ github.sha }}
-          ONEPIX_M5E_PRODUCER_RESULT: ${{ job.status }}
-        run: >-
-          node scripts/write-m5e-trusted-record.mjs
-          --lane local-gate
-          --subject test-results/m5e/${{ github.sha }}/local/audit.json
-          --output test-results/m5e/trusted/local-gate.json
-      - name: Create retained M5E local subject
-        run: cp test-results/m5e/${{ github.sha }}/local/audit.json test-results/m5e/trusted/m5e-local-gate.json
-      - name: Attest M5E local wrapper
-        uses: actions/attest@36051bcae73b7c2a8a6945a48cbf80953c6baa35  # v4
+      - name: Assert dispatch policy
+        run: node scripts/m8/aggregate-audit.mjs assert-dispatch
+      - name: Release candidate
+        run: pnpm release:candidate -- --channel rc --output candidate.json
+      - name: Local gate and audit
+        run: |
+          pnpm m8:gate
+          pnpm m8:audit
+      - name: Upload local audit evidence
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
-          subject-path: test-results/m5e/trusted/local-gate.json
-      - name: Attest M5E local subject
-        uses: actions/attest@36051bcae73b7c2a8a6945a48cbf80953c6baa35  # v4
-        with:
-          subject-path: test-results/m5e/${{ github.sha }}/local/audit.json
-      - name: Upload M5E local evidence
-        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02  # v4
-        with:
-          name: onepix-m5e-local-${{ github.run_id }}-${{ github.run_attempt }}
+          name: onepix-local-audit-${{ github.run_id }}-${{ github.run_attempt }}
           path: |
-            test-results/m5e/${{ github.sha }}/local/**
-            test-results/m5e/trusted/local-gate.json
-            test-results/m5e/trusted/m5e-local-gate.json
+            test-results/m8/**
+            candidate.json
           if-no-files-found: error
           retention-days: 1
 
-  m5e-media-rc:
-    name: M5E DashScope media release candidate
-    if: >-
-      github.event_name == 'workflow_dispatch' &&
-      inputs.candidate_sha == github.sha
-    needs:
-      - package
-      - m5a-contract
-      - m5e-local
-    runs-on: macos-15-intel
-    timeout-minutes: 30
-    permissions:
-      contents: read
-      id-token: write
-      attestations: write
-    steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262  # v4
-        with:
-          ref: ${{ github.sha }}
-          persist-credentials: false
-      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020  # v4
-        with:
-          node-version: "24"
-      - name: Enable pnpm
-        run: corepack enable
-      - name: Install dependencies
-        run: pnpm install --frozen-lockfile
-      - name: Provision target FFmpeg
-        run: pnpm ffmpeg:provision -- --target darwin-x64
-      - name: Verify target media runtime
-        run: pnpm ffmpeg:verify -- --target darwin-x64
-      - name: M5E media release-candidate smoke
-        env:
-          ONEPIX_M5E_BUDGET_APPROVED: ${{ inputs.approve_paid_media_smoke && '1' || '0' }}
-          ONEPIX_M5E_CANDIDATE: ${{ github.sha }}
-          ONEPIX_M5E_MEDIA_RC: "1"
-          ONEPIX_M5E_MEDIA_SUBJECT: test-results/m5e/trusted/media-subject.json
-          ONEPIX_RC_DASHSCOPE_API_KEY: ${{ secrets.DASHSCOPE_API_KEY }}
-        run: pnpm vitest run tests/smoke/m5e-media-rc.smoke.spec.ts
-      - name: Write M5E media record
-        env:
-          ONEPIX_M5E_CANDIDATE: ${{ github.sha }}
-          ONEPIX_M5E_PRODUCER_RESULT: ${{ job.status }}
-          ONEPIX_RC_DASHSCOPE_API_KEY: ${{ secrets.DASHSCOPE_API_KEY }}
-        run: >-
-          node scripts/write-m5e-trusted-record.mjs
-          --lane media-rc
-          --subject test-results/m5e/trusted/media-subject.json
-          --output test-results/m5e/trusted/media-rc.json
-      - name: Attest M5E media wrapper
-        uses: actions/attest@36051bcae73b7c2a8a6945a48cbf80953c6baa35  # v4
-        with:
-          subject-path: test-results/m5e/trusted/media-rc.json
-      - name: Attest M5E media subject
-        uses: actions/attest@36051bcae73b7c2a8a6945a48cbf80953c6baa35  # v4
-        with:
-          subject-path: test-results/m5e/trusted/media-subject.json
-      - name: Retain only safe M5E media evidence
-        run: mv test-results/m5e/trusted/media-subject.json test-results/m5e/trusted/m5e-media-subject.json
-      - name: Upload M5E media evidence
-        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02  # v4
-        with:
-          name: onepix-m5e-media-rc-${{ github.run_id }}-${{ github.run_attempt }}
-          path: |
-            test-results/m5e/trusted/media-rc.json
-            test-results/m5e/trusted/m5e-media-subject.json
-          if-no-files-found: error
-          retention-days: 1
-
-  m5e-audit:
-    name: M5E trusted release audit
-    if: >-
-      always() && github.event_name == 'workflow_dispatch' &&
-      inputs.candidate_sha == github.sha
-    needs:
-      - package
-      - m5a-contract
-      - m5e-local
-      - m5e-media-rc
-    runs-on: ubuntu-24.04
-    timeout-minutes: 30
-    permissions:
-      actions: read
-      attestations: read
-      contents: read
-    steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262  # v4
-        with:
-          ref: ${{ github.sha }}
-          persist-credentials: false
-      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020  # v4
-        with:
-          node-version: "24"
-      - name: Enable pnpm
-        run: corepack enable
-      - name: Install dependencies
-        run: pnpm install --frozen-lockfile
-      - name: Download M5A contract evidence
-        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093  # v4
-        continue-on-error: true
-        with:
-          name: onepix-m5a-contract-${{ github.run_id }}-${{ github.run_attempt }}
-          path: trusted-evidence
-      - name: Download M5A darwin-x64 package evidence
-        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093  # v4
-        continue-on-error: true
-        with:
-          name: onepix-m5a-package-darwin-x64-${{ github.run_id }}-${{ github.run_attempt }}
-          path: trusted-evidence
-      - name: Download M5A darwin-arm64 package evidence
-        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093  # v4
-        continue-on-error: true
-        with:
-          name: onepix-m5a-package-darwin-arm64-${{ github.run_id }}-${{ github.run_attempt }}
-          path: trusted-evidence
-      - name: Download M5A win32-x64 package evidence
-        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093  # v4
-        continue-on-error: true
-        with:
-          name: onepix-m5a-package-win32-x64-${{ github.run_id }}-${{ github.run_attempt }}
-          path: trusted-evidence
-      - name: Download M5E local evidence
-        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093  # v4
-        continue-on-error: true
-        with:
-          name: onepix-m5e-local-${{ github.run_id }}-${{ github.run_attempt }}
-          path: trusted-evidence/test-results/m5e
-      - name: Download M5E media evidence
-        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093  # v4
-        continue-on-error: true
-        with:
-          name: onepix-m5e-media-rc-${{ github.run_id }}-${{ github.run_attempt }}
-          path: trusted-evidence/test-results/m5e/trusted
-      - name: Audit M5E evidence
-        env:
-          GH_TOKEN: ${{ github.token }}
-          ONEPIX_M5A_CONTRACT_RESULT: ${{ needs.m5a-contract.result }}
-          ONEPIX_M5A_PACKAGE_RESULT: ${{ needs.package.result }}
-          ONEPIX_M5E_LOCAL_GATE_RESULT: ${{ needs.m5e-local.result }}
-          ONEPIX_M5E_MEDIA_RC_RESULT: ${{ needs.m5e-media-rc.result }}
-        run: >-
-          pnpm m5e:audit -- --evidence trusted-evidence
-          --trusted trusted-evidence --require-trusted
-
-  m3-visual-windows:
-    name: Windows visual comparison
-    runs-on: windows-2025
-    timeout-minutes: 20
-    permissions:
-      contents: read
-      id-token: write
-      attestations: write
-    steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262  # v4
-        with:
-          ref: ${{ github.sha }}
-          persist-credentials: false
-      - uses: pnpm/action-setup@f40ffcd9367d9f12939873eb1018b921a783ffaa  # v4
-        with:
-          version: "11.7.0"
-          run_install: false
-      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020  # v4
-        with:
-          node-version: "24"
-          cache: pnpm
-          cache-dependency-path: pnpm-lock.yaml
-      - name: Install dependencies
-        run: pnpm install --frozen-lockfile
-      - name: Install Electron binary
-        run: pnpm electron:install
-      - name: "M3 gate: visual-windows"
-        env:
-          ONEPIX_EVIDENCE_CANDIDATE: ${{ github.sha }}
-          ONEPIX_EVIDENCE_JOB_NAME: Windows visual comparison
-        run: pnpm m3:gate -- visual-windows
-      - name: Attest M3 visual-windows evidence
-        if: always() && hashFiles('test-results/m3/visual-windows.json') != ''
-        uses: actions/attest@36051bcae73b7c2a8a6945a48cbf80953c6baa35  # v4
-        with:
-          subject-path: test-results/m3/visual-windows.json
-      - name: Upload M3 visual-windows evidence
-        if: always()
-        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02  # v4
-        with:
-          name: onepix-m3-visual-windows-${{ github.run_id }}-${{ github.run_attempt }}
-          path: test-results/m3/visual-windows.json
-          if-no-files-found: error
-          retention-days: 1
-
-  m4-contract:
-    name: M4 contract
-    runs-on: macos-15-intel
-    timeout-minutes: 180
-    permissions:
-      contents: read
-      id-token: write
-      attestations: write
-    steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262  # v4
-        with:
-          ref: ${{ github.sha }}
-          persist-credentials: false
-      - name: Checkout Python reference
-        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262  # v4
-        with:
-          repository: ATH-MaaS/Pixelle-Video
-          ref: 848b054e4fae40dabc62ec58e960b573e83793ac
-          path: reference/Pixelle-Video
-          persist-credentials: false
-      - uses: pnpm/action-setup@f40ffcd9367d9f12939873eb1018b921a783ffaa  # v4
-        with:
-          version: "11.7.0"
-          run_install: false
-      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020  # v4
-        with:
-          node-version: "24"
-          cache: pnpm
-          cache-dependency-path: pnpm-lock.yaml
-      - name: Install dependencies
-        run: pnpm install --frozen-lockfile
-      - name: Install Electron binary
-        run: pnpm electron:install
-      - name: Provision target FFmpeg
-        run: pnpm ffmpeg:provision -- --target darwin-x64
-      - name: Verify target media runtime
-        run: pnpm ffmpeg:verify -- --target darwin-x64
-      - name: Install uv for referee gates
-        uses: astral-sh/setup-uv@c771a70e6277c0a99b617c7a806ffedaca235ff9
-      - name: Link sibling Python reference
-        run: ln -s "$GITHUB_WORKSPACE/reference/Pixelle-Video" "$GITHUB_WORKSPACE/../Pixelle-Video"
-      - name: Check
-        run: pnpm check
-      - name: Build
-        run: pnpm build
-      - name: M2
-        run: pnpm test:m2
-      - name: M2 coverage
-        run: pnpm test:m2:coverage
-      - name: M3
-        run: pnpm test:m3
-      - name: M3 visual
-        run: pnpm test:m3:visual
-      - name: M4
-        run: pnpm test:m4
-      - name: M4 coverage
-        run: pnpm test:m4:coverage
-      - name: M4 canonical
-        run: pnpm test:m4:canonical
-      - name: Record trusted M4 evidence
-        if: always()
-        env:
-          ONEPIX_M4_CANDIDATE: ${{ github.sha }}
-          ONEPIX_M4_JOB_NAME: M4 contract
-          ONEPIX_M4_LANE_STATUS: ${{ job.status }}
-        run: pnpm m4:audit -- --record --lane m4-contract
-      - name: Attest trusted M4 evidence
-        if: always()
-        uses: actions/attest@36051bcae73b7c2a8a6945a48cbf80953c6baa35  # v4
-        with:
-          subject-path: test-results/m4/*/trusted/m4-trusted-m4-contract.json
-      - name: Upload trusted M4 evidence
-        if: always()
-        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02  # v4
-        with:
-          name: onepix-m4-evidence-contract-${{ github.run_id }}-${{ github.run_attempt }}
-          path: |
-            test-results/m4/**/trusted/*.json
-            test-results/m4/**/local/canonical.json
-            test-results/m4/**/local/runs/**
-          if-no-files-found: error
-          retention-days: 1
-
-  m4-repeat:
-    name: M4 repeat
-    runs-on: macos-15-intel
-    timeout-minutes: 360
-    permissions:
-      contents: read
-      id-token: write
-      attestations: write
-    steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262  # v4
-        with:
-          ref: ${{ github.sha }}
-          persist-credentials: false
-      - name: Checkout Python reference
-        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262  # v4
-        with:
-          repository: ATH-MaaS/Pixelle-Video
-          ref: 848b054e4fae40dabc62ec58e960b573e83793ac
-          path: reference/Pixelle-Video
-          persist-credentials: false
-      - uses: pnpm/action-setup@f40ffcd9367d9f12939873eb1018b921a783ffaa  # v4
-        with:
-          version: "11.7.0"
-          run_install: false
-      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020  # v4
-        with:
-          node-version: "24"
-          cache: pnpm
-          cache-dependency-path: pnpm-lock.yaml
-      - name: Install dependencies
-        run: pnpm install --frozen-lockfile
-      - name: Install Electron binary
-        run: pnpm electron:install
-      - name: Provision target FFmpeg
-        run: pnpm ffmpeg:provision -- --target darwin-x64
-      - name: Verify target media runtime
-        run: pnpm ffmpeg:verify -- --target darwin-x64
-      - name: Install uv for referee gates
-        uses: astral-sh/setup-uv@c771a70e6277c0a99b617c7a806ffedaca235ff9
-      - name: Link sibling Python reference
-        run: ln -s "$GITHUB_WORKSPACE/reference/Pixelle-Video" "$GITHUB_WORKSPACE/../Pixelle-Video"
-      - name: Build
-        run: pnpm build
-      - name: M4 repeat
-        run: pnpm test:m4:repeat
-      - name: Record trusted M4 evidence
-        if: always()
-        env:
-          ONEPIX_M4_CANDIDATE: ${{ github.sha }}
-          ONEPIX_M4_JOB_NAME: M4 repeat
-          ONEPIX_M4_LANE_STATUS: ${{ job.status }}
-        run: pnpm m4:audit -- --record --lane m4-repeat
-      - name: Attest trusted M4 evidence
-        if: always()
-        uses: actions/attest@36051bcae73b7c2a8a6945a48cbf80953c6baa35  # v4
-        with:
-          subject-path: test-results/m4/*/trusted/m4-trusted-m4-repeat.json
-      - name: Upload trusted M4 evidence
-        if: always()
-        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02  # v4
-        with:
-          name: onepix-m4-evidence-repeat-${{ github.run_id }}-${{ github.run_attempt }}
-          path: |
-            test-results/m4/**/trusted/*.json
-            test-results/m4/**/local/attempt-*.json
-            test-results/m4/**/local/repeat-summary.json
-            test-results/m4/**/local/runs/**
-          if-no-files-found: error
-          retention-days: 1
-
-  m4-quick-create:
-    name: M4 Quick Create (${{ matrix.name }})
-    runs-on: ${{ matrix.runner }}
-    timeout-minutes: 60
-    permissions:
-      contents: read
-      id-token: write
-      attestations: write
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - name: macOS x64
-            runner: macos-15-intel
-            runtime-target: darwin-x64
-            architecture: x64
-          - name: macOS arm64
-            runner: macos-15
-            runtime-target: darwin-arm64
-            architecture: arm64
-          - name: Windows x64
-            runner: windows-2025
-            runtime-target: win32-x64
-            architecture: x64
-    steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262  # v4
-        with:
-          ref: ${{ github.sha }}
-          persist-credentials: false
-      - uses: pnpm/action-setup@f40ffcd9367d9f12939873eb1018b921a783ffaa  # v4
-        with:
-          version: "11.7.0"
-          run_install: false
-      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020  # v4
-        with:
-          node-version: "24"
-          cache: pnpm
-          cache-dependency-path: pnpm-lock.yaml
-      - name: Install dependencies
-        run: pnpm install --frozen-lockfile
-      - name: Install Electron binary
-        run: pnpm electron:install
-      - name: Provision target FFmpeg
-        run: pnpm ffmpeg:provision -- --target ${{ matrix.runtime-target }}
-      - name: Verify target media runtime
-        run: pnpm ffmpeg:verify -- --target ${{ matrix.runtime-target }}
-      - name: Build
-        run: pnpm build
-      - name: M4 Quick Create
-        env:
-          ONEPIX_M4_CANDIDATE: ${{ github.sha }}
-          ONEPIX_M4_FIXTURE_CAPABILITIES: "1"
-        run: pnpm m4:audit -- --ci-run quick-create --lane m4-quick-create-${{ matrix.runtime-target }}
-      - name: Record trusted M4 evidence
-        if: always()
-        env:
-          ONEPIX_M4_CANDIDATE: ${{ github.sha }}
-          ONEPIX_M4_JOB_NAME: M4 Quick Create (${{ matrix.name }})
-          ONEPIX_M4_LANE_STATUS: ${{ job.status }}
-        run: pnpm m4:audit -- --record --lane m4-quick-create-${{ matrix.runtime-target }}
-      - name: Attest trusted M4 evidence
-        if: always()
-        uses: actions/attest@36051bcae73b7c2a8a6945a48cbf80953c6baa35  # v4
-        with:
-          subject-path: test-results/m4/*/trusted/m4-trusted-m4-quick-create-${{ matrix.runtime-target }}.json
-      - name: Upload trusted M4 evidence
-        if: always()
-        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02  # v4
-        with:
-          name: onepix-m4-evidence-quick-create-${{ matrix.runtime-target }}-${{ github.run_id }}-${{ github.run_attempt }}
-          path: |
-            test-results/m4/**/trusted/*.json
-            test-results/m4/**/ci/*.json
-          if-no-files-found: error
-          retention-days: 1
-
-  m4-package-smoke:
-    name: M4 package smoke (${{ matrix.name }})
+  package-target:
+    name: Package and verify (${{ matrix.runtime_target }})
+    needs: local-audit
+    environment: onepix-release-approval
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 90
     permissions:
+      attestations: write
       contents: read
       id-token: write
-      attestations: write
     strategy:
       fail-fast: false
       matrix:
         include:
-          - name: macOS x64
+          - package_script: mac:x64
             runner: macos-15-intel
-            package-script: package:mac:x64
-            runtime-target: darwin-x64
-          - name: macOS arm64
+            runtime_target: darwin-x64
+          - package_script: mac:arm64
             runner: macos-15
-            package-script: package:mac:arm64
-            runtime-target: darwin-arm64
-          - name: Windows x64
+            runtime_target: darwin-arm64
+          - package_script: win:x64
             runner: windows-2025
-            package-script: package:win:x64
-            runtime-target: win32-x64
+            runtime_target: win32-x64
     steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262  # v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
         with:
           ref: ${{ github.sha }}
           persist-credentials: false
-      - uses: pnpm/action-setup@f40ffcd9367d9f12939873eb1018b921a783ffaa  # v4
+      - uses: pnpm/action-setup@f40ffcd9367d9f12939873eb1018b921a783ffaa
         with:
           version: "11.7.0"
           run_install: false
-      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020  # v4
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
         with:
           node-version: "24"
           cache: pnpm
@@ -883,147 +129,63 @@ jobs:
       - name: Install Electron binary
         run: pnpm electron:install
       - name: Provision target FFmpeg
-        run: pnpm ffmpeg:provision -- --target ${{ matrix.runtime-target }}
+        run: pnpm ffmpeg:provision -- --target ${{ matrix.runtime_target }}
       - name: Verify target media runtime
-        run: pnpm ffmpeg:verify -- --target ${{ matrix.runtime-target }}
+        run: pnpm ffmpeg:verify -- --target ${{ matrix.runtime_target }}
       - name: Check production templates
         run: pnpm templates:check
-      - name: Verify Windows launcher framing
-        if: matrix.runtime-target == 'win32-x64'
-        run: pnpm vitest run packages/media/test/process-supervisor.test.ts -t "emits bounded Windows launcher stages when tracing is enabled|consumes a chunked Windows launcher frame without waiting for stdin EOF|rejects a Windows launcher frame that ends before its declared length"
-      - name: Build
-        run: pnpm build
-      - name: Package
-        run: pnpm run ${{ matrix.package-script }}
-      - name: M4 package smoke
-        env:
-          ONEPIX_M4_CANDIDATE: ${{ github.sha }}
-        run: pnpm m4:audit -- --ci-run package-smoke --lane m4-package-smoke-${{ matrix.runtime-target }}
-      - name: Record trusted M4 evidence
-        if: always()
-        env:
-          ONEPIX_M4_CANDIDATE: ${{ github.sha }}
-          ONEPIX_M4_JOB_NAME: M4 package smoke (${{ matrix.name }})
-          ONEPIX_M4_LANE_STATUS: ${{ job.status }}
-        run: pnpm m4:audit -- --record --lane m4-package-smoke-${{ matrix.runtime-target }}
-      - name: Attest trusted M4 evidence
-        if: always()
-        uses: actions/attest@36051bcae73b7c2a8a6945a48cbf80953c6baa35  # v4
+      - name: Build desktop application
+        run: pnpm --filter @onepix/desktop build
+      - name: Package release candidate
+        run: pnpm package:release:${{ matrix.package_script }}
+      - name: Verify target and collect lifecycle evidence
+        run: |
+          node scripts/release/verify-target.mjs verify target-verification-request.json
+          node scripts/m8/lifecycle.mjs
+          node scripts/m8/check.mjs update-fixture
+          node scripts/m8/startup.mjs
+          node scripts/m8/paired-performance.mjs
+          node scripts/m8/long-run.mjs
+      - name: Collect target evidence
+        run: node scripts/m8/trusted-evidence.mjs collect-target request.json
+      - name: Write target checksums
+        run: >-
+          node scripts/m8/trusted-evidence.mjs write-checksums candidate.json
+          trusted/${{ matrix.runtime_target }}/target.json
+          trusted/${{ matrix.runtime_target }}/subjects.sha256
+      - name: Attest target checksums
+        uses: actions/attest@36051bcae73b7c2a8a6945a48cbf80953c6baa35
         with:
-          subject-path: test-results/m4/*/trusted/m4-trusted-m4-package-smoke-${{ matrix.runtime-target }}.json
-      - name: Upload trusted M4 evidence
-        if: always()
-        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02  # v4
+          subject-checksums: trusted/${{ matrix.runtime_target }}/subjects.sha256
+      - name: Attest target evidence
+        uses: actions/attest@36051bcae73b7c2a8a6945a48cbf80953c6baa35
         with:
-          name: onepix-m4-evidence-package-smoke-${{ matrix.runtime-target }}-${{ github.run_id }}-${{ github.run_attempt }}
+          subject-path: trusted/${{ matrix.runtime_target }}/target.json
+      - name: Upload target evidence
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: onepix-target-${{ matrix.runtime_target }}-${{ github.run_id }}-${{ github.run_attempt }}
           path: |
-            test-results/m4/**/trusted/*.json
-            test-results/m4/**/ci/*.json
+            trusted/${{ matrix.runtime_target }}/**
+            release/**
           if-no-files-found: error
           retention-days: 1
 
-  m4-audit:
-    name: M4 trusted evidence audit
-    if: always()
-    needs:
-      - package
-      - m3-visual-windows
-      - m4-contract
-      - m4-repeat
-      - m4-quick-create
-      - m4-package-smoke
-    runs-on: ubuntu-24.04
+  real-media:
+    name: Paid real-media smoke
+    if: ${{ inputs.approve_paid_media_smoke }}
+    needs: local-audit
+    environment: onepix-release-approval
+    runs-on: macos-15-intel
     timeout-minutes: 30
     permissions:
-      actions: read
-      attestations: read
       contents: read
     steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262  # v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
         with:
           ref: ${{ github.sha }}
           persist-credentials: false
-      - uses: pnpm/action-setup@f40ffcd9367d9f12939873eb1018b921a783ffaa  # v4
-        with:
-          version: "11.7.0"
-          run_install: false
-      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020  # v4
-        with:
-          node-version: "24"
-          cache: pnpm
-          cache-dependency-path: pnpm-lock.yaml
-      - name: Install dependencies
-        run: pnpm install --frozen-lockfile
-      - name: Download M3 evidence
-        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093  # v4
-        continue-on-error: true
-        with:
-          pattern: onepix-evidence-*-${{ github.run_id }}-${{ github.run_attempt }}
-          path: trusted-evidence
-          merge-multiple: true
-      - name: Download M3 visual-windows evidence
-        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093  # v4
-        continue-on-error: true
-        with:
-          pattern: onepix-m3-visual-windows-${{ github.run_id }}-${{ github.run_attempt }}
-          path: trusted-evidence
-          merge-multiple: true
-      - name: Download M4 evidence
-        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093  # v4
-        continue-on-error: true
-        with:
-          pattern: onepix-m4-evidence-*-${{ github.run_id }}-${{ github.run_attempt }}
-          path: trusted-evidence
-          merge-multiple: true
-      - name: Audit downloaded evidence
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: pnpm m4:audit -- --trusted trusted-evidence --require-complete
-
-  publish:
-    name: Approved package upload (${{ matrix.name }})
-    if: >-
-      github.event_name == 'workflow_dispatch' &&
-      github.ref == 'refs/heads/main' &&
-      inputs.approve_public_distribution == true &&
-      inputs.candidate_sha == github.sha
-    needs: package
-    environment: m3-public-distribution
-    runs-on: ${{ matrix.runner }}
-    timeout-minutes: 60
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - name: macOS x64
-            runner: macos-15-intel
-            package-script: package:mac:x64
-            package-subject: release/mac/onePix.app/Contents/Resources/app.asar
-            runtime-target: darwin-x64
-          - name: macOS arm64
-            runner: macos-15
-            package-script: package:mac:arm64
-            package-subject: release/mac-arm64/onePix.app/Contents/Resources/app.asar
-            runtime-target: darwin-arm64
-          - name: Windows x64
-            runner: windows-2025
-            package-script: package:win:x64
-            package-subject: release/win-unpacked/resources/app.asar
-            runtime-target: win32-x64
-
-    steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262  # v4
-        with:
-          ref: ${{ github.sha }}
-          persist-credentials: false
-      - name: Checkout Python reference
-        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262  # v4
-        with:
-          repository: ATH-MaaS/Pixelle-Video
-          ref: 848b054e4fae40dabc62ec58e960b573e83793ac
-          path: reference/Pixelle-Video
-          persist-credentials: false
-      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020  # v4
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
         with:
           node-version: "24"
       - name: Enable pnpm
@@ -1033,27 +195,91 @@ jobs:
       - name: Install Electron binary
         run: pnpm electron:install
       - name: Provision target FFmpeg
-        run: pnpm ffmpeg:provision -- --target ${{ matrix.runtime-target }}
+        run: pnpm ffmpeg:provision -- --target darwin-x64
       - name: Verify target media runtime
-        run: pnpm ffmpeg:verify -- --target ${{ matrix.runtime-target }}
-      - name: Check production templates
-        run: pnpm templates:check
-      - name: Check
-        run: pnpm check
-      - name: Build
-        run: pnpm build
-      - name: Package
-        run: pnpm run ${{ matrix.package-script }}
-      - name: Smoke target media runtime
-        run: pnpm vitest run packages/media/test/media-executor.test.ts
-      - name: "M3 gate: package-${{ matrix.runtime-target }}"
+        run: pnpm ffmpeg:verify -- --target darwin-x64
+      - name: Paid DashScope media smoke
         env:
-          ONEPIX_EVIDENCE_CANDIDATE: ${{ github.sha }}
-          ONEPIX_EVIDENCE_JOB_NAME: Approved package upload (${{ matrix.name }})
-        run: pnpm m3:gate -- package-${{ matrix.runtime-target }}
-      - name: Upload legally approved package
-        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02  # v4
+          ONEPIX_RC_DASHSCOPE_API_KEY: ${{ secrets.DASHSCOPE_API_KEY }}
+        run: pnpm vitest run tests/smoke/m5e-media-rc.smoke.spec.ts
+
+  aggregate-audit:
+    name: Aggregate trusted evidence
+    if: ${{ always() }}
+    needs: [local-audit, package-target, real-media]
+    environment: onepix-release-approval
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    permissions:
+      attestations: write
+      contents: read
+      id-token: write
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
         with:
-          name: onepix-package-${{ matrix.runner }}-${{ github.run_id }}-${{ github.run_attempt }}
-          path: release/**
-          if-no-files-found: error
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
+        with:
+          node-version: "24"
+      - name: Enable pnpm
+        run: corepack enable
+      - name: Install dependencies
+        run: pnpm install --frozen-lockfile
+      - name: Download all target evidence
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        with:
+          pattern: onepix-target-*-${{ github.run_id }}-${{ github.run_attempt }}
+          path: downloaded-targets
+          merge-multiple: true
+      - name: Verify attestations and create aggregate
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh attestation verify downloaded-targets
+          node scripts/m8/aggregate-audit.mjs create aggregate-request.json
+      - name: Attest aggregate checksums
+        uses: actions/attest@36051bcae73b7c2a8a6945a48cbf80953c6baa35
+        with:
+          subject-checksums: trusted/aggregate-subjects.sha256
+      - name: Attest aggregate evidence
+        uses: actions/attest@36051bcae73b7c2a8a6945a48cbf80953c6baa35
+        with:
+          subject-path: trusted/aggregate.json
+
+  publish:
+    name: Publish verified release
+    if: ${{ needs.aggregate-audit.result == 'success' }}
+    needs: [package-target, aggregate-audit]
+    environment: onepix-release-approval
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
+        with:
+          node-version: "24"
+      - name: Enable pnpm
+        run: corepack enable
+      - name: Install dependencies
+        run: pnpm install --frozen-lockfile
+      - name: Download verified release bytes
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        with:
+          pattern: onepix-target-*-${{ github.run_id }}-${{ github.run_attempt }}
+          path: verified-release
+          merge-multiple: true
+      - name: Verify and publish
+        env:
+          GH_TOKEN: ${{ github.token }}
+          M8_VERSION: ${{ inputs.version }}
+        run: |
+          node scripts/m8/trusted-evidence.mjs verify-publication publication-request.json
+          gh release create v${M8_VERSION} --draft --verify-tag
+          gh release upload v${M8_VERSION} verified-release/*
+          gh release edit v${M8_VERSION} --draft=false
