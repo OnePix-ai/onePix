@@ -1,0 +1,348 @@
+import {
+  agentCurrentSessionValueSchema,
+  agentIpcChannels,
+  agentPlanRequestIpcSchema,
+  agentSessionViewSchema,
+  agentStatusEventSchema,
+  utilityEventSchema,
+  type AgentStatusEventV1,
+  type UtilityCommand,
+  type UtilityEvent,
+} from "@onepix/contracts";
+import { describe, expect, it } from "vitest";
+
+import {
+  AgentIpcHandlers,
+  type AgentIpcClient,
+} from "../../src/main/agent-ipc-handlers.js";
+import {
+  AgentUtilityClient,
+  AgentUtilityClientError,
+} from "../../src/main/agent-utility-client.js";
+import type {
+  IpcSender,
+  SenderLifecycleAdapter,
+} from "../../src/main/ipc-handlers.js";
+import type {
+  CurrentFrameResolver,
+  ResolvedFrame,
+} from "../../src/main/sender-policy.js";
+
+const NOW = "2026-08-05T09:00:00.000Z";
+const SESSION_ID = `agt_${"6".repeat(32)}`;
+const OWNER_TOKEN = `agt_owner_${"7".repeat(64)}`;
+const GOAL = agentPlanRequestIpcSchema.parse({
+  budget: {
+    max_approval_points: 0,
+    max_cost_microunits: 0,
+    max_time_ms: 1_000,
+    max_tool_calls: 1,
+  },
+  capability_requirements: [],
+  constraints: {},
+  context_scopes: [{ id: "local", kind: "user" }],
+  desired_artifact_kinds: ["video"],
+  goal: "Create one concise local video.",
+  preferred_pipeline: { id: "standard", version: "1.0.0" },
+  prompt_version: "1.0.0",
+  schema_version: 1,
+  skill_set_version: "1.0.0",
+});
+const SESSION = agentSessionViewSchema.parse({
+  agent_session_id: SESSION_ID,
+  created_at: NOW,
+  owner_token: OWNER_TOKEN,
+  revision: 2,
+  schema_version: 1,
+  status: "planning",
+  updated_at: NOW,
+});
+const CURRENT = agentCurrentSessionValueSchema.parse({
+  availability: { available: false, reason: "provider_unavailable" },
+  session: SESSION,
+});
+const STATUS = agentStatusEventSchema.parse({
+  schema_version: 1,
+  sequence: 0,
+  session: SESSION,
+  timestamp: NOW,
+});
+const NEXT_SESSION = agentSessionViewSchema.parse({
+  ...SESSION,
+  agent_session_id: `agt_${"8".repeat(32)}`,
+  owner_token: `agt_owner_${"9".repeat(64)}`,
+});
+const NEXT_STATUS = agentStatusEventSchema.parse({
+  ...STATUS,
+  session: NEXT_SESSION,
+});
+
+class FakeSupervisor {
+  readonly commands: UtilityCommand[] = [];
+  readonly disposed = new Set<() => void>();
+  readonly events = new Set<(event: UtilityEvent) => void>();
+  readonly ready = new Set<() => void>();
+
+  emit(event: UtilityEvent): void {
+    for (const listener of [...this.events]) listener(event);
+  }
+
+  generationDisposed(): void {
+    for (const listener of [...this.disposed]) listener();
+  }
+
+  generationReady(): void {
+    for (const listener of [...this.ready]) listener();
+  }
+
+  onGenerationDisposed(listener: () => void): () => void {
+    this.disposed.add(listener);
+    return () => this.disposed.delete(listener);
+  }
+
+  onGenerationReady(listener: () => void): () => void {
+    this.ready.add(listener);
+    return () => this.ready.delete(listener);
+  }
+
+  request(command: UtilityCommand): void {
+    this.commands.push(command);
+  }
+
+  subscribe(listener: (event: UtilityEvent) => void): () => void {
+    this.events.add(listener);
+    return () => this.events.delete(listener);
+  }
+}
+
+class FakeFrame implements ResolvedFrame {
+  detached = false;
+  frameToken = "agent-frame";
+  origin = "onepix://app";
+  parent: ResolvedFrame | null = null;
+  processId = 21;
+  routingId = 34;
+  top: ResolvedFrame | null = this;
+  url = "onepix://app/index.html";
+
+  isDestroyed(): boolean { return false; }
+}
+
+class FakeSender implements IpcSender {
+  readonly sent: Array<{ channel: string; value: unknown }> = [];
+  send(channel: string, value: unknown): void { this.sent.push({ channel, value }); }
+}
+
+class FakeLifecycle implements SenderLifecycleAdapter {
+  readonly destroyed = new Map<IpcSender, Set<() => void>>();
+  readonly navigated = new Map<IpcSender, Set<() => void>>();
+
+  emitNavigation(sender: IpcSender): void {
+    for (const listener of [...(this.navigated.get(sender) ?? [])]) listener();
+  }
+
+  isDestroyed(): boolean { return false; }
+  onDestroyed(sender: IpcSender, listener: () => void): () => void {
+    return this.add(this.destroyed, sender, listener);
+  }
+  onNavigated(sender: IpcSender, listener: () => void): () => void {
+    return this.add(this.navigated, sender, listener);
+  }
+
+  private add(
+    map: Map<IpcSender, Set<() => void>>,
+    sender: IpcSender,
+    listener: () => void,
+  ): () => void {
+    const listeners = map.get(sender) ?? new Set();
+    listeners.add(listener);
+    map.set(sender, listeners);
+    return () => listeners.delete(listener);
+  }
+}
+
+class FakeAgentClient implements AgentIpcClient {
+  currentValue = CURRENT;
+  readonly disposedListeners = new Set<() => void>();
+  readonly statusListeners = new Set<(event: AgentStatusEventV1) => void>();
+  planCalls = 0;
+
+  async approveAndStart() { return SESSION; }
+  async cancel() { return SESSION; }
+  async current() { return this.currentValue; }
+  async plan() { this.planCalls += 1; return SESSION; }
+  async reject() { return SESSION; }
+  async removeDocument() {}
+  onGenerationDisposed(listener: () => void): () => void {
+    this.disposedListeners.add(listener);
+    return () => this.disposedListeners.delete(listener);
+  }
+  subscribe(listener: (event: AgentStatusEventV1) => void): () => void {
+    this.statusListeners.add(listener);
+    return () => this.statusListeners.delete(listener);
+  }
+
+  emit(event: AgentStatusEventV1): void {
+    for (const listener of [...this.statusListeners]) listener(event);
+  }
+
+  generationDisposed(): void {
+    for (const listener of [...this.disposedListeners]) listener();
+  }
+}
+
+describe("AgentUtilityClient", () => {
+  it("correlates redacted status responses and interrupts pending work on Utility restart", async () => {
+    const supervisor = new FakeSupervisor();
+    let requestSequence = 0;
+    const client = new AgentUtilityClient({
+      clock: { now: () => new Date(NOW) },
+      nextRequestId: () => `agent_request_${String(++requestSequence).padStart(4, "0")}`,
+      requestTimeoutMs: 1_000,
+      supervisor,
+      timer: { clearTimeout() {}, setTimeout() { return 1; } },
+    });
+    supervisor.generationReady();
+    const statuses: AgentStatusEventV1[] = [];
+    client.subscribe((event) => statuses.push(event));
+
+    const planned = client.plan(GOAL);
+    const planCommand = supervisor.commands.at(-1)!;
+    supervisor.emit(utilityEventSchema.parse({
+      event: STATUS,
+      request_id: planCommand.request_id,
+      schema_version: 1,
+      timestamp: NOW,
+      type: "agent.status",
+    }));
+
+    await expect(planned).resolves.toEqual(SESSION);
+    expect(statuses).toEqual([STATUS]);
+    expect(planCommand).toMatchObject({ request: GOAL, type: "agent.plan" });
+
+    const pending = client.current();
+    supervisor.generationDisposed();
+    await expect(pending).rejects.toMatchObject({
+      code: "interrupted",
+      retryable: true,
+    } satisfies Partial<AgentUtilityClientError>);
+    client.dispose();
+    expect(supervisor.events.size + supervisor.ready.size + supervisor.disposed.size).toBe(0);
+  });
+
+  it("starts a fresh request identity scope after a Utility generation restart", async () => {
+    const supervisor = new FakeSupervisor();
+    const client = new AgentUtilityClient({
+      clock: { now: () => new Date(NOW) },
+      nextRequestId: () => "agent_request_reused",
+      requestTimeoutMs: 1_000,
+      supervisor,
+      timer: { clearTimeout() {}, setTimeout() { return 1; } },
+    });
+    const completeCurrent = async () => {
+      const pending = client.current();
+      const command = supervisor.commands.at(-1)!;
+      supervisor.emit(utilityEventSchema.parse({
+        current: CURRENT,
+        request_id: command.request_id,
+        schema_version: 1,
+        timestamp: NOW,
+        type: "agent.current",
+      }));
+      await expect(pending).resolves.toEqual(CURRENT);
+    };
+
+    supervisor.generationReady();
+    await completeCurrent();
+    supervisor.generationDisposed();
+    supervisor.generationReady();
+    await completeCurrent();
+
+    expect(supervisor.commands).toHaveLength(2);
+    client.dispose();
+  });
+});
+
+describe("AgentIpcHandlers", () => {
+  it("rejects an untrusted frame before invoking Agent services", async () => {
+    const client = new FakeAgentClient();
+    const handlers = new AgentIpcHandlers({
+      appOrigin: "onepix://app",
+      client,
+      documentImport: { async importSelectedDocument() { return undefined; } },
+      frameResolver: { resolveCurrent: () => undefined },
+      senderLifecycle: new FakeLifecycle(),
+    });
+    const route = handlers.routes.get(agentIpcChannels.plan)!;
+    await expect(route({ sender: new FakeSender(), senderFrame: {} }, GOAL)).resolves.toEqual({
+      error: { code: "unavailable", retryable: true },
+      ok: false,
+    });
+    handlers.activate();
+
+    const response = await route({
+      sender: new FakeSender(),
+      senderFrame: {},
+    }, GOAL);
+
+    expect(response).toEqual({
+      error: { code: "untrusted_sender", retryable: false },
+      ok: false,
+    });
+    expect(client.planCalls).toBe(0);
+  });
+
+  it("owns one Renderer subscription and releases it on navigation and Utility restart", async () => {
+    const rawFrame = {};
+    const frame = new FakeFrame();
+    const resolver: CurrentFrameResolver = {
+      resolveCurrent: (candidate) => candidate === rawFrame ? frame : undefined,
+    };
+    const lifecycle = new FakeLifecycle();
+    const client = new FakeAgentClient();
+    const handlers = new AgentIpcHandlers({
+      appOrigin: "onepix://app",
+      client,
+      documentImport: { async importSelectedDocument() { return undefined; } },
+      frameResolver: resolver,
+      senderLifecycle: lifecycle,
+    });
+    handlers.activate();
+    const first = new FakeSender();
+    const second = new FakeSender();
+    const request = { agent_session_id: SESSION_ID, owner_token: OWNER_TOKEN };
+    const subscribe = handlers.routes.get(agentIpcChannels.subscribe)!;
+
+    await expect(subscribe({ sender: first, senderFrame: rawFrame }, request)).resolves
+      .toEqual({ ok: true, value: SESSION });
+    await expect(subscribe({ sender: second, senderFrame: rawFrame }, request)).resolves
+      .toEqual({ error: { code: "denied", retryable: false }, ok: false });
+    client.emit(STATUS);
+    expect(first.sent).toEqual([{ channel: agentIpcChannels.subscribe, value: STATUS }]);
+    expect(second.sent).toEqual([]);
+
+    client.currentValue = agentCurrentSessionValueSchema.parse({
+      ...CURRENT,
+      session: NEXT_SESSION,
+    });
+    const nextRequest = {
+      agent_session_id: NEXT_SESSION.agent_session_id,
+      owner_token: NEXT_SESSION.owner_token,
+    };
+    await expect(subscribe({ sender: first, senderFrame: rawFrame }, nextRequest)).resolves
+      .toEqual({ ok: true, value: NEXT_SESSION });
+    first.sent.length = 0;
+    client.emit(STATUS);
+    client.emit(NEXT_STATUS);
+    expect(first.sent).toEqual([{ channel: agentIpcChannels.subscribe, value: NEXT_STATUS }]);
+    expect(client.statusListeners.size).toBe(1);
+
+    lifecycle.emitNavigation(first);
+    expect(client.statusListeners.size).toBe(0);
+    await expect(subscribe({ sender: second, senderFrame: rawFrame }, nextRequest)).resolves
+      .toEqual({ ok: true, value: NEXT_SESSION });
+    client.generationDisposed();
+    expect(client.statusListeners.size).toBe(0);
+    handlers.dispose();
+  });
+});

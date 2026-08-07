@@ -1,11 +1,9 @@
 import { isAbsolute, join, normalize } from "node:path";
 
 import {
-  installSessionPolicy,
   isTrustedNavigationUrl,
   secureWebPreferences,
   trustedAppUrl,
-  type SessionPolicyAdapter,
 } from "./security-policy.js";
 
 type Dispose = () => void;
@@ -30,7 +28,6 @@ export interface CreateMainWindowDependencies {
   appUrl: string;
   createBrowserWindow(options: BrowserWindowOptions): MainWindowAdapter;
   preloadPath: string;
-  session: SessionPolicyAdapter;
 }
 
 export interface MainWindowController {
@@ -124,7 +121,6 @@ export async function createMainWindow(
   let closed = false;
 
   try {
-    cleanup.add(installSessionPolicy(dependencies.session));
     window = dependencies.createBrowserWindow({
       webPreferences: {
         ...secureWebPreferences,

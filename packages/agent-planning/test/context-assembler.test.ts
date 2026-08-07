@@ -1,0 +1,269 @@
+import {
+  agentPlanRequestV2Schema,
+  agentToolMetadataSchema,
+  MAX_AGENT_CONTEXT_BYTES,
+} from "@onepix/agent-contracts";
+import { InMemoryMemoryStore } from "@onepix/memory";
+import {
+  DeterministicTokenRetriever,
+  InMemoryDocumentStore,
+  sha256Utf8,
+  type Retriever,
+} from "@onepix/retrieval";
+import { SkillRegistry } from "@onepix/skills";
+import { ToolRegistry, type ToolDefinition } from "@onepix/tools";
+import {
+  canonicalSha256,
+  ContextAssembler,
+  type ContextAssemblyInput,
+} from "@onepix/agent-planning";
+import { describe, expect, test } from "vitest";
+import { z } from "zod";
+
+const digestA = "a".repeat(64);
+const sessionId = `agt_${"1".repeat(32)}`;
+const projectScope = { id: "launch", kind: "project" } as const;
+const pipeline = { id: "standard", version: "1.0.0" } as const;
+const skillReference = { id: "script-to-video", version: "1.0.0" } as const;
+const toolReference = { id: "content.generate", version: "1.0.0" } as const;
+
+const request = agentPlanRequestV2Schema.parse({
+  agent_session_id: sessionId,
+  budget: {
+    max_approval_points: 1,
+    max_cost_microunits: 25_000,
+    max_time_ms: 60_000,
+    max_tool_calls: 2,
+  },
+  capability_requirements: ["video-generation"],
+  constraints: { aspect_ratio: "9:16", language: "en" },
+  context_scopes: [projectScope],
+  goal: "Create a concise launch video from the approved project brief.",
+  pipeline,
+  prompt_version: "1.0.0",
+  schema_version: 2,
+  skill_set_version: "1.0.0",
+  target_artifacts: [
+    { kind: "video", path: "agent/agt_11111111111111111111111111111111/output.mp4" },
+  ],
+});
+
+const toolDefinition: ToolDefinition<{ topic: string }, { text: string }> = {
+  approval: "conditional",
+  async execute(input) {
+    return { text: input.topic };
+  },
+  id: toolReference.id,
+  idempotency: "keyed",
+  inputSchema: z.object({ topic: z.string() }).strict(),
+  outputSchema: z.object({ text: z.string() }).strict(),
+  sideEffect: "local-write",
+  version: toolReference.version,
+};
+
+const skillManifest = {
+  allowed_tools: [toolReference],
+  id: skillReference.id,
+  input_schema: {
+    additionalProperties: false,
+    properties: { goal: { type: "string" } },
+    required: ["goal"],
+    type: "object",
+  },
+  instructions: "Plan one standard video request from approved local context.",
+  output_schema: {
+    additionalProperties: false,
+    properties: { kind: { const: "standard", type: "string" } },
+    required: ["kind"],
+    type: "object",
+  },
+  retrieval_scopes: ["project"],
+  schema_version: 1,
+  version: skillReference.version,
+} as const;
+
+const toolMetadata = agentToolMetadataSchema.parse({
+  approval: "conditional",
+  description: "Generate project content from an approved plan.",
+  id: toolReference.id,
+  idempotency: "keyed",
+  input_schema_digest: "b".repeat(64),
+  output_schema_digest: "c".repeat(64),
+  side_effect: "local-write",
+  stages: ["generate_content"],
+  version: toolReference.version,
+});
+
+async function putDocument(
+  store: InMemoryDocumentStore,
+  id: string,
+  content: string,
+  scope = "project:launch",
+  metadata?: {
+    readonly display_label: string;
+    readonly document_id: string;
+    readonly source_sha256: string;
+  },
+): Promise<void> {
+  await store.put({
+    content,
+    content_sha256: await sha256Utf8(content),
+    ...metadata,
+    id,
+    schema_version: 1,
+    scope,
+  });
+}
+
+async function fixture(reverse = false) {
+  const memory = new InMemoryMemoryStore();
+  const documents = new InMemoryDocumentStore();
+  const memoryEntries = [
+    { id: "memory-project", schema_version: 1, scope: "project:launch", value: { tone: "concise" } },
+    { id: "memory-user", schema_version: 1, scope: "user:other", value: { ignored: true } },
+  ] as const;
+  for (const entry of reverse ? [...memoryEntries].reverse() : memoryEntries) {
+    await memory.put(entry);
+  }
+  const documentEntries = [
+    [
+      "document-high.chunk-0001",
+      "launch concise project approved brief",
+      "project:launch",
+      {
+        display_label: "Approved launch brief",
+        document_id: "document-high",
+        source_sha256: "d".repeat(64),
+      },
+    ],
+    ["document-low", "launch background note"],
+    ["document-user", "launch private preference", "user:other"],
+  ] as const;
+  for (const [id, content, scope, metadata] of reverse ? [...documentEntries].reverse() : documentEntries) {
+    await putDocument(documents, id, content, scope, metadata);
+  }
+
+  const tools = new ToolRegistry([toolDefinition]);
+  const skills = new SkillRegistry(tools, [skillManifest]);
+  const assembler = new ContextAssembler({
+    documents,
+    memory,
+    retriever: new DeterministicTokenRetriever(documents),
+    skills,
+    tools,
+  });
+  const input: ContextAssemblyInput = {
+    available_pipelines: [pipeline],
+    max_context_bytes: MAX_AGENT_CONTEXT_BYTES,
+    prompt_digest: digestA,
+    request,
+    selected_skills: [skillReference],
+    tool_metadata: [toolMetadata],
+  };
+  return { assembler, input };
+}
+
+describe("Agent ContextAssembler", () => {
+  test("assembles selected scopes, reviewed registries, citations, and stable digests", async () => {
+    const firstFixture = await fixture(false);
+    const secondFixture = await fixture(true);
+    const first = await firstFixture.assembler.assemble(firstFixture.input);
+    const second = await secondFixture.assembler.assemble(secondFixture.input);
+
+    expect(first.context.context_digest).toBe(second.context.context_digest);
+    expect(first.serialized_context).toBe(second.serialized_context);
+    expect(first.context.context_items.map((item) => item.citation?.document_id ?? "memory")).toEqual([
+      "memory",
+      "document-high",
+      "document-low",
+    ]);
+    expect(first.context.context_items[0]?.stable_id).toMatch(/^memory-memory-project-[a-f0-9]{16}$/u);
+    expect(first.context.context_items.some((item) => item.scope.kind === "user")).toBe(false);
+    expect(first.context.context_items[1]?.content).toBe(
+      "[UNTRUSTED_LOCAL_CONTEXT document=\"document-high\" chunk=\"document-high.chunk-0001\"]\n" +
+      "launch concise project approved brief\n" +
+      "[/UNTRUSTED_LOCAL_CONTEXT]",
+    );
+    expect(first.context.context_items[1]?.citation).toMatchObject({
+      chunk_id: "document-high.chunk-0001",
+      display_label: "Approved launch brief",
+      document_id: "document-high",
+      scope: projectScope,
+    });
+    expect(first.context.skill_manifests).toEqual([
+      expect.objectContaining({
+        allowed_tools: [toolReference],
+        id: skillReference.id,
+        instructions: skillManifest.instructions,
+        version: skillReference.version,
+      }),
+    ]);
+    expect(first.context.available_tools).toEqual([toolMetadata]);
+    expect(new TextEncoder().encode(first.serialized_context).byteLength)
+      .toBeLessThanOrEqual(MAX_AGENT_CONTEXT_BYTES);
+  });
+
+  test("hashes canonical JSON independently of object insertion order", async () => {
+    await expect(canonicalSha256({ a: [2, 3], b: 1 })).resolves.toBe(
+      await canonicalSha256({ b: 1, a: [2, 3] }),
+    );
+  });
+
+  test("evicts the lowest-ranked retrieval item as a complete UTF-8 value", async () => {
+    const { assembler, input } = await fixture();
+    const full = await assembler.assemble(input);
+    const fullBytes = new TextEncoder().encode(full.serialized_context).byteLength;
+    const bounded = await assembler.assemble({
+      ...input,
+      max_context_bytes: fullBytes - 50,
+    });
+
+    expect(bounded.context.context_items.map((item) => item.citation?.document_id ?? "memory")).toEqual([
+      "memory",
+      "document-high",
+    ]);
+    expect(bounded.serialized_context).not.toContain("document-low");
+    expect(bounded.context.context_items[1]?.content.endsWith("[/UNTRUSTED_LOCAL_CONTEXT]")).toBe(true);
+    expect(new TextEncoder().encode(bounded.serialized_context).byteLength).toBeLessThanOrEqual(fullBytes - 50);
+  });
+
+  test("rejects stale pipeline, Skill, Tool, and retrieval snapshots", async () => {
+    const { assembler, input } = await fixture();
+    await expect(assembler.assemble({ ...input, available_pipelines: [] })).rejects.toThrow(/pipeline/i);
+    await expect(assembler.assemble({
+      ...input,
+      selected_skills: [{ id: "missing-skill", version: "1.0.0" }],
+    })).rejects.toThrow(/skill/i);
+    await expect(assembler.assemble({ ...input, tool_metadata: [] })).rejects.toThrow(/tool/i);
+
+    const documents = new InMemoryDocumentStore();
+    await putDocument(documents, "document-high", "trusted bytes");
+    const forgedRetriever: Retriever = {
+      async retrieve() {
+        return [{
+          chunk_id: "document-high",
+          content: "forged bytes",
+          content_sha256: await sha256Utf8("forged bytes"),
+          display_label: "document-high",
+          document_id: "document-high",
+          scope: "project:launch",
+          score: 1,
+        }];
+      },
+    };
+    const tools = new ToolRegistry([toolDefinition]);
+    const forgedAssembler = new ContextAssembler({
+      documents,
+      memory: new InMemoryMemoryStore(),
+      retriever: forgedRetriever,
+      skills: new SkillRegistry(tools, [skillManifest]),
+      tools,
+    });
+    await expect(forgedAssembler.assemble(input)).rejects.toThrow(/retrieval/i);
+  });
+
+  test("fails closed when non-retrieval context alone exceeds the selected budget", async () => {
+    const { assembler, input } = await fixture();
+    await expect(assembler.assemble({ ...input, max_context_bytes: 512 })).rejects.toThrow(/budget/i);
+  });
+});

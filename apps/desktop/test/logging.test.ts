@@ -22,6 +22,25 @@ describe("createLogger", () => {
     });
   });
 
+  it("preserves safe Error identity and message details", () => {
+    const lines: string[] = [];
+    const logger = createLogger((line) => lines.push(line), {
+      clock: { now: () => new Date("2026-07-11T12:34:56.000Z") },
+      process: "main",
+    });
+
+    logger.error(
+      "desktop.bootstrap_failed",
+      new TypeError("Authorization: Bearer bootstrap-secret is invalid"),
+    );
+
+    expect(JSON.parse(lines[0] ?? "").data).toEqual({
+      message: "Authorization: Bearer [REDACTED] is invalid",
+      name: "TypeError",
+    });
+    expect(lines[0]).not.toContain("bootstrap-secret");
+  });
+
   it("recursively redacts sensitive fields in objects and arrays", () => {
     const lines: string[] = [];
     const logger = createLogger((line) => lines.push(line), {

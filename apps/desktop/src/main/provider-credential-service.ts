@@ -1,0 +1,416 @@
+import {
+  credentialRefSchema,
+  providerProfileIdSchema,
+  type CredentialPurpose,
+  type CredentialRef,
+  type ProviderProfileId,
+} from "@onepix/model-ports";
+import { parse as parseWithoutDuplicateKeys } from "json-dup-key-validator";
+
+const MAX_SECRET_BYTES = 65_536;
+const PROVIDER_ID_PATTERN = /^[a-z][a-z0-9.-]{0,63}$/u;
+const KLING_KEY_PATTERN = /^[A-Za-z0-9._~+/=-]+$/u;
+
+interface CredentialStore {
+  loadStrict(): Promise<string | undefined>;
+  save(plaintext: string): Promise<void>;
+}
+
+interface ProviderCredentialRecordV1 {
+  readonly credential_kind?: "kling-access-secret";
+  readonly profile_id: ProviderProfileId;
+  readonly provider_id: string;
+  readonly secret: string;
+}
+
+export type ProviderCredentialInput =
+  | string
+  | {
+      readonly access_key: string;
+      readonly kind: "kling-access-secret";
+      readonly secret_key: string;
+    };
+
+interface ProviderCredentialBundleV1 {
+  readonly records: Readonly<Record<CredentialRef, ProviderCredentialRecordV1>>;
+  readonly schema_version: 1;
+}
+
+export interface ProviderCredentialSummary {
+  readonly records: readonly {
+    readonly credential_ref: CredentialRef;
+    readonly profile_id: ProviderProfileId;
+    readonly provider_id: string;
+  }[];
+  readonly schema_version: 1;
+}
+
+export class ProviderCredentialServiceError extends Error {
+  readonly code: string;
+
+  constructor(code: string, message = "Provider credential operation failed") {
+    super(message);
+    this.code = code;
+    this.name = "ProviderCredentialServiceError";
+  }
+}
+
+export class PersistentProviderCredentialService {
+  readonly #credentials: CredentialStore;
+  readonly #nextCredentialRef: () => string;
+  readonly #knownRefs = new Set<CredentialRef>();
+  #bundleExpected = false;
+  #writes: Promise<void> = Promise.resolve();
+
+  constructor(
+    credentials: CredentialStore,
+    nextCredentialRef: () => string,
+  ) {
+    this.#credentials = credentials;
+    this.#nextCredentialRef = nextCredentialRef;
+  }
+
+  set(
+    profileId: ProviderProfileId,
+    providerId: string,
+    credential: ProviderCredentialInput,
+  ): Promise<CredentialRef> {
+    const operation = this.#writes.then(() =>
+      this.#performSet(profileId, providerId, credential)
+    );
+    this.#writes = operation.then(
+      () => undefined,
+      () => undefined,
+    );
+    return operation;
+  }
+
+  async resolve(
+    reference: CredentialRef,
+    purpose: CredentialPurpose,
+  ): Promise<Uint8Array> {
+    await this.#writes;
+    const parsedReference = parseCredentialRef(reference);
+    const parsedPurpose = parsePurpose(purpose);
+    const bundle = await this.#loadBundle(parsedReference);
+    const record = bundle.records[parsedReference];
+    if (record === undefined) {
+      throw failure("CREDENTIAL_NOT_FOUND");
+    }
+    if (
+      record.profile_id !== parsedPurpose.profile_id ||
+      record.provider_id !== parsedPurpose.provider_id
+    ) {
+      throw failure("CREDENTIAL_INVALID");
+    }
+    return new TextEncoder().encode(record.secret);
+  }
+
+  async configured(reference: CredentialRef): Promise<boolean> {
+    await this.#writes;
+    const parsedReference = parseCredentialRef(reference);
+    const bundle = await this.#loadBundle(parsedReference);
+    return bundle.records[parsedReference] !== undefined;
+  }
+
+  async summary(): Promise<ProviderCredentialSummary> {
+    await this.#writes;
+    const bundle = await this.#loadBundle();
+    return Object.freeze({
+      records: Object.freeze(
+        Object.entries(bundle.records).map(([reference, record]) =>
+          Object.freeze({
+            credential_ref: reference as CredentialRef,
+            profile_id: record.profile_id,
+            provider_id: record.provider_id,
+          })
+        ),
+      ),
+      schema_version: 1,
+    });
+  }
+
+  async #performSet(
+    profileId: ProviderProfileId,
+    providerId: string,
+    credential: ProviderCredentialInput,
+  ): Promise<CredentialRef> {
+    const parsedProfileId = parseProfileId(profileId);
+    const parsedProviderId = parseProviderId(providerId);
+    const parsedCredential = parseCredentialInput(credential);
+
+    const bundle = await this.#loadBundle();
+    const reference = parseCredentialRef(this.#nextCredentialRef());
+    if (bundle.records[reference] !== undefined) {
+      throw failure("CREDENTIAL_INVALID");
+    }
+    const updated: ProviderCredentialBundleV1 = {
+      records: {
+        ...bundle.records,
+        [reference]: {
+          ...(parsedCredential.kind === undefined
+            ? {}
+            : { credential_kind: parsedCredential.kind }),
+          profile_id: parsedProfileId,
+          provider_id: parsedProviderId,
+          secret: parsedCredential.secret,
+        },
+      },
+      schema_version: 1,
+    };
+    try {
+      await this.#credentials.save(JSON.stringify(updated));
+    } catch (error) {
+      throw mapCredentialFailure(error);
+    }
+    this.#knownRefs.add(reference);
+    this.#bundleExpected = true;
+    return reference;
+  }
+
+  async #loadBundle(
+    expectedReference?: CredentialRef,
+  ): Promise<ProviderCredentialBundleV1> {
+    let serialized: string | undefined;
+    try {
+      serialized = await this.#credentials.loadStrict();
+    } catch (error) {
+      throw mapCredentialFailure(error);
+    }
+    if (serialized === undefined) {
+      if (
+        this.#bundleExpected ||
+        (expectedReference !== undefined &&
+          this.#knownRefs.has(expectedReference))
+      ) {
+        throw failure("CREDENTIAL_PERSISTENCE_FAILED");
+      }
+      return emptyBundle();
+    }
+    this.#bundleExpected = true;
+    try {
+      return parseBundle(JSON.parse(serialized));
+    } catch {
+      throw failure("CREDENTIAL_PERSISTENCE_FAILED");
+    }
+  }
+}
+
+function emptyBundle(): ProviderCredentialBundleV1 {
+  return { records: {}, schema_version: 1 };
+}
+
+function parseBundle(value: unknown): ProviderCredentialBundleV1 {
+  if (!hasExactKeys(value, ["records", "schema_version"])) {
+    throw new TypeError("Invalid bundle");
+  }
+  if (value.schema_version !== 1 || !isPlainRecord(value.records)) {
+    throw new TypeError("Invalid bundle");
+  }
+  const records: Record<CredentialRef, ProviderCredentialRecordV1> = {};
+  for (const [candidateReference, candidateRecord] of Object.entries(
+    value.records,
+  )) {
+    const reference = parseCredentialRef(candidateReference);
+    const bearer = hasExactKeys(candidateRecord, [
+      "profile_id",
+      "provider_id",
+      "secret",
+    ]);
+    const kling = hasExactKeys(candidateRecord, [
+      "credential_kind",
+      "profile_id",
+      "provider_id",
+      "secret",
+    ]);
+    if (!bearer && !kling) {
+      throw new TypeError("Invalid bundle");
+    }
+    const secret = candidateRecord.secret;
+    if (
+      typeof secret !== "string" ||
+      secret.length === 0 ||
+      utf8ByteLength(secret) > MAX_SECRET_BYTES
+    ) {
+      throw new TypeError("Invalid bundle");
+    }
+    const credentialKind = candidateRecord.credential_kind;
+    if (kling) {
+      if (credentialKind !== "kling-access-secret") {
+        throw new TypeError("Invalid bundle");
+      }
+      parseKlingEnvelope(secret);
+    }
+    records[reference] = {
+      ...(credentialKind === "kling-access-secret"
+        ? { credential_kind: credentialKind }
+        : {}),
+      profile_id: parseProfileId(candidateRecord.profile_id),
+      provider_id: parseProviderId(candidateRecord.provider_id),
+      secret,
+    };
+  }
+  return { records, schema_version: 1 };
+}
+
+function parseCredentialInput(input: unknown): {
+  readonly kind?: "kling-access-secret";
+  readonly secret: string;
+} {
+  if (typeof input === "string") {
+    if (input.length === 0 || utf8ByteLength(input) > MAX_SECRET_BYTES) {
+      throw failure("CREDENTIAL_INVALID");
+    }
+    return { secret: input };
+  }
+  if (!hasExactKeys(input, ["access_key", "kind", "secret_key"])) {
+    throw failure("CREDENTIAL_INVALID");
+  }
+  const accessKey = input.access_key;
+  const secretKey = input.secret_key;
+  if (
+    input.kind !== "kling-access-secret" ||
+    typeof accessKey !== "string" ||
+    typeof secretKey !== "string" ||
+    accessKey.length < 1 ||
+    accessKey.length > 256 ||
+    !KLING_KEY_PATTERN.test(accessKey) ||
+    secretKey.length < 1 ||
+    secretKey.length > 512 ||
+    !KLING_KEY_PATTERN.test(secretKey)
+  ) {
+    throw failure("CREDENTIAL_INVALID");
+  }
+  const serialized = JSON.stringify({
+    access_key: accessKey,
+    kind: "kling-access-secret",
+    schema_version: 1,
+    secret_key: secretKey,
+  });
+  const temporary = new TextEncoder().encode(serialized);
+  try {
+    if (temporary.byteLength > 2_048) throw failure("CREDENTIAL_INVALID");
+  } finally {
+    temporary.fill(0);
+  }
+  return { kind: "kling-access-secret", secret: serialized };
+}
+
+function parseKlingEnvelope(serialized: string): void {
+  let parsed: unknown;
+  try {
+    parsed = parseWithoutDuplicateKeys(serialized, false);
+  } catch {
+    throw new TypeError("Invalid bundle");
+  }
+  if (!hasExactKeys(parsed, [
+    "access_key",
+    "kind",
+    "schema_version",
+    "secret_key",
+  ])) {
+    throw new TypeError("Invalid bundle");
+  }
+  if (
+    parsed.kind !== "kling-access-secret" ||
+    parsed.schema_version !== 1 ||
+    typeof parsed.access_key !== "string" ||
+    typeof parsed.secret_key !== "string" ||
+    parsed.access_key.length < 1 ||
+    parsed.access_key.length > 256 ||
+    !KLING_KEY_PATTERN.test(parsed.access_key) ||
+    parsed.secret_key.length < 1 ||
+    parsed.secret_key.length > 512 ||
+    !KLING_KEY_PATTERN.test(parsed.secret_key)
+  ) {
+    throw new TypeError("Invalid bundle");
+  }
+}
+
+function parsePurpose(value: unknown): CredentialPurpose {
+  if (
+    !hasExactKeys(value, [
+      "authorization",
+      "kind",
+      "profile_id",
+      "provider_id",
+    ]) ||
+    value.authorization !== "bearer" ||
+    value.kind !== "provider-http"
+  ) {
+    throw failure("CREDENTIAL_INVALID");
+  }
+  return {
+    authorization: "bearer",
+    kind: "provider-http",
+    profile_id: parseProfileId(value.profile_id),
+    provider_id: parseProviderId(value.provider_id),
+  };
+}
+
+function parseCredentialRef(value: unknown): CredentialRef {
+  const result = credentialRefSchema.safeParse(value);
+  if (!result.success) {
+    throw failure("CREDENTIAL_INVALID");
+  }
+  return result.data;
+}
+
+function parseProfileId(value: unknown): ProviderProfileId {
+  const result = providerProfileIdSchema.safeParse(value);
+  if (!result.success) {
+    throw failure("CREDENTIAL_INVALID");
+  }
+  return result.data;
+}
+
+function parseProviderId(value: unknown): string {
+  if (typeof value !== "string" || !PROVIDER_ID_PATTERN.test(value)) {
+    throw failure("CREDENTIAL_INVALID");
+  }
+  return value;
+}
+
+function mapCredentialFailure(error: unknown): ProviderCredentialServiceError {
+  if (
+    isErrorWithCode(error) &&
+    error.code === "CREDENTIAL_ENCRYPTION_UNAVAILABLE"
+  ) {
+    return failure("CREDENTIAL_ENCRYPTION_UNAVAILABLE");
+  }
+  return failure("CREDENTIAL_PERSISTENCE_FAILED");
+}
+
+function failure(code: string): ProviderCredentialServiceError {
+  return new ProviderCredentialServiceError(code);
+}
+
+function isErrorWithCode(error: unknown): error is { readonly code: string } {
+  return error !== null &&
+    typeof error === "object" &&
+    typeof Reflect.get(error, "code") === "string";
+}
+
+function hasExactKeys(
+  value: unknown,
+  expected: readonly string[],
+): value is Record<string, unknown> {
+  if (!isPlainRecord(value)) {
+    return false;
+  }
+  const keys = Object.keys(value).sort();
+  return keys.length === expected.length &&
+    keys.every((key, index) => key === [...expected].sort()[index]);
+}
+
+function isPlainRecord(value: unknown): value is Record<string, unknown> {
+  if (value === null || typeof value !== "object" || Array.isArray(value)) {
+    return false;
+  }
+  const prototype = Object.getPrototypeOf(value);
+  return prototype === Object.prototype || prototype === null;
+}
+
+function utf8ByteLength(value: string): number {
+  return new TextEncoder().encode(value).byteLength;
+}

@@ -1,0 +1,79 @@
+{
+  "buildScript": {
+    "approvedCanonicalArchiveSha256": "cef98ded7e58f7d5edbbe4aebdd7f2ba9a03cca6faad0cb41004884ce46a2aee",
+    "commit": "405af6cf55738b46e02139883d04830f8dd3132b",
+    "observedArchiveSha256": "fc5f36cfa580c14f5e799b1e7bb68c5a6f06896b5653c840365f481ca7eb1423",
+    "tree": "65bb3efddd96d289dfb2f0870cd511e2522eee95",
+    "url": "https://git.martin-riedl.de/ffmpeg/build-script"
+  },
+  "ffmpegVersion": "8.0.1",
+  "schemaVersion": 1,
+  "staticComponents": [
+    "aom-macos",
+    "dav1d-macos",
+    "fontconfig-macos",
+    "freetype-macos",
+    "fribidi-macos",
+    "harfbuzz-macos",
+    "lame-macos",
+    "libass-macos",
+    "libklvanc-macos",
+    "libogg-macos",
+    "libtheora-macos",
+    "libvmaf-macos",
+    "libvorbis-macos",
+    "libwebp-macos",
+    "libxml2-macos",
+    "openh264-macos",
+    "openjpeg-macos",
+    "openssl-macos",
+    "opus-macos",
+    "rav1e-macos",
+    "snappy-macos",
+    "srt-macos",
+    "svt-av1-macos",
+    "vpx-macos",
+    "vvenc-macos",
+    "x264-macos",
+    "x265-macos",
+    "zimg-macos",
+    "zlib-macos",
+    "zvbi-macos"
+  ],
+  "targets": {
+    "darwin-arm64": {
+      "configuration": "--prefix=/Volumes/ffmpeg_arm64/out --pkg-config-flags=--static --extra-version='https://www.martin-riedl.de' --enable-gray --enable-libxml2 --enable-gpl --enable-libfreetype --enable-fontconfig --enable-libharfbuzz --enable-libsnappy --enable-libsrt --enable-libvmaf --enable-libass --enable-libklvanc --enable-libzimg --enable-libzvbi --enable-libaom --enable-libdav1d --enable-libopenh264 --enable-libopenjpeg --enable-librav1e --enable-libsvtav1 --enable-libvpx --enable-libvvenc --enable-libwebp --enable-libx264 --enable-libx265 --enable-libmp3lame --enable-libopus --enable-libvorbis --enable-libtheora",
+      "configurationSha256": "6b41784bf2a3ae54953671a9e8c923951da2ea1d4a662923a89b81c6842311dd",
+      "providerDownloads": [
+        {
+          "path": "versions.txt",
+          "sha256": "69526bd1bb50d06a30c204895f5a7675a0bde996914a0497afd403174738d8e7",
+          "url": "https://ffmpeg.martin-riedl.de/download/macos/arm64/1766430132_8.0.1/versions.txt"
+        }
+      ],
+      "providerFiles": [
+        {
+          "path": "versions.txt",
+          "sha256": "69526bd1bb50d06a30c204895f5a7675a0bde996914a0497afd403174738d8e7"
+        }
+      ]
+    },
+    "darwin-x64": {
+      "configuration": "--prefix=/Volumes/ffmpeg_amd64/out --pkg-config-flags=--static --extra-version='https://www.martin-riedl.de' --enable-gray --enable-libxml2 --enable-gpl --enable-libfreetype --enable-fontconfig --enable-libharfbuzz --enable-libsnappy --enable-libsrt --enable-libvmaf --enable-libass --enable-libklvanc --enable-libzimg --enable-libzvbi --enable-libaom --enable-libdav1d --enable-libopenh264 --enable-libopenjpeg --enable-librav1e --enable-libsvtav1 --enable-libvpx --enable-libvvenc --enable-libwebp --enable-libx264 --enable-libx265 --enable-libmp3lame --enable-libopus --enable-libvorbis --enable-libtheora",
+      "configurationSha256": "326546e279467fab9cae63b0e0e7c998d86524900b21f6b797da3982b9ad10f4",
+      "providerDownloads": [
+        {
+          "path": "versions.txt",
+          "sha256": "531d1f31db77843938fe1641c388ca9561124b5663151bd0e79dd0fdff501953",
+          "url": "https://ffmpeg.martin-riedl.de/download/macos/amd64/1766437297_8.0.1/versions.txt"
+        }
+      ],
+      "providerFiles": [
+        {
+          "path": "versions.txt",
+          "sha256": "531d1f31db77843938fe1641c388ca9561124b5663151bd0e79dd0fdff501953"
+        }
+      ]
+    }
+  }
+}

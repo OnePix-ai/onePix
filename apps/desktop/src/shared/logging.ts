@@ -95,6 +95,9 @@ function sanitizeInspectable(value: unknown, seen: WeakSet<object>): unknown {
     const time = Date.prototype.getTime.call(value);
     return Number.isFinite(time) ? new Date(time).toISOString() : INVALID_DATE;
   }
+  if (value instanceof Error) {
+    return sanitizeError(value);
+  }
   if (seen.has(value)) {
     return CIRCULAR;
   }
@@ -109,6 +112,27 @@ function sanitizeInspectable(value: unknown, seen: WeakSet<object>): unknown {
   } finally {
     seen.delete(value);
   }
+}
+
+function sanitizeError(error: Error): Readonly<{ message: string; name: string }> {
+  const descriptors = Object.getOwnPropertyDescriptors(error);
+  const message = descriptors.message;
+  let prototype: object | null = Object.getPrototypeOf(error) as object | null;
+  let name = "Error";
+  for (let depth = 0; prototype !== null && depth < 8; depth += 1) {
+    const nameDescriptor = Object.getOwnPropertyDescriptor(prototype, "name");
+    if (typeof nameDescriptor?.value === "string") {
+      name = nameDescriptor.value;
+      break;
+    }
+    prototype = Object.getPrototypeOf(prototype) as object | null;
+  }
+  return {
+    message: typeof message?.value === "string"
+      ? sanitizeString(message.value)
+      : "Unknown error",
+    name: sanitizeString(name),
+  };
 }
 
 function sanitizeArray(

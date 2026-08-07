@@ -1,0 +1,217 @@
+import { z } from "zod";
+
+import {
+  addPreflightIssues,
+  canonicalJsonValue,
+  preflightJsonValue,
+  type JsonValue,
+} from "./safety.js";
+
+export const MAX_PORTABLE_JSON_SCHEMA_BYTES = 256 * 1_024;
+export const MAX_PORTABLE_JSON_SCHEMA_DEPTH = 64;
+export const MAX_PORTABLE_JSON_SCHEMA_RAW_DEPTH = 192;
+export const MAX_PORTABLE_JSON_SCHEMA_ARRAY_ITEMS = 1_024;
+export const MAX_PORTABLE_JSON_SCHEMA_KEYS = 256;
+export const MAX_PORTABLE_JSON_SCHEMA_NODES = 8_192;
+
+const allowedKeywords = new Set([
+  "$schema",
+  "type",
+  "title",
+  "description",
+  "properties",
+  "required",
+  "additionalProperties",
+  "items",
+  "enum",
+  "const",
+  "minimum",
+  "maximum",
+  "exclusiveMinimum",
+  "exclusiveMaximum",
+  "multipleOf",
+  "minLength",
+  "maxLength",
+  "pattern",
+  "format",
+  "minItems",
+  "maxItems",
+]);
+const schemaTypes = new Set(["array", "boolean", "integer", "null", "number", "object", "string"]);
+const allowedFormats = new Set(["date-time", "uri", "uuid"]);
+const allowedSchemaDialects = new Set([
+  "https://json-schema.org/draft/2020-12/schema",
+  "https://json-schema.org/draft/2019-09/schema",
+]);
+
+type Issue = { readonly message: string; readonly path: readonly (string | number)[] };
+
+export type PortableJsonSchema = Readonly<Record<string, JsonValue>>;
+
+function isPlainRecord(value: unknown): value is Record<string, unknown> {
+  if (value === null || typeof value !== "object" || Array.isArray(value)) {
+    return false;
+  }
+  const prototype = Object.getPrototypeOf(value);
+  if (prototype !== Object.prototype && prototype !== null) {
+    return false;
+  }
+  return Object.values(Object.getOwnPropertyDescriptors(value)).every(
+    (descriptor) => "value" in descriptor,
+  );
+}
+
+function addIssue(issues: Issue[], message: string, path: readonly (string | number)[]): void {
+  issues.push({ message, path });
+}
+
+function getNumber(schema: Record<string, unknown>, key: string, issues: Issue[], path: readonly (string | number)[]): number | undefined {
+  const value = schema[key];
+  if (value === undefined) {
+    return undefined;
+  }
+  if (typeof value !== "number" || !Number.isFinite(value)) {
+    addIssue(issues, `${key} must be a finite number`, [...path, key]);
+    return undefined;
+  }
+  return value;
+}
+
+function validateBounds(schema: Record<string, unknown>, issues: Issue[], path: readonly (string | number)[]): void {
+  const minimum = getNumber(schema, "minimum", issues, path);
+  const maximum = getNumber(schema, "maximum", issues, path);
+  const exclusiveMinimum = getNumber(schema, "exclusiveMinimum", issues, path);
+  const exclusiveMaximum = getNumber(schema, "exclusiveMaximum", issues, path);
+  const multipleOf = getNumber(schema, "multipleOf", issues, path);
+  for (const key of ["minLength", "maxLength", "minItems", "maxItems"] as const) {
+    const value = getNumber(schema, key, issues, path);
+    if (value !== undefined && (!Number.isInteger(value) || value < 0)) {
+      addIssue(issues, `${key} must be a non-negative integer`, [...path, key]);
+    }
+  }
+  if (multipleOf !== undefined && multipleOf <= 0) {
+    addIssue(issues, "multipleOf must be greater than zero", [...path, "multipleOf"]);
+  }
+  if (minimum !== undefined && maximum !== undefined && minimum > maximum) {
+    addIssue(issues, "minimum cannot exceed maximum", path);
+  }
+  if (exclusiveMinimum !== undefined && exclusiveMaximum !== undefined && exclusiveMinimum >= exclusiveMaximum) {
+    addIssue(issues, "exclusiveMinimum must be lower than exclusiveMaximum", path);
+  }
+  if (minimum !== undefined && exclusiveMaximum !== undefined && minimum >= exclusiveMaximum) {
+    addIssue(issues, "minimum must be lower than exclusiveMaximum", path);
+  }
+  if (exclusiveMinimum !== undefined && maximum !== undefined && exclusiveMinimum >= maximum) {
+    addIssue(issues, "exclusiveMinimum must be lower than maximum", path);
+  }
+  if (typeof schema.minLength === "number" && typeof schema.maxLength === "number" && schema.minLength > schema.maxLength) {
+    addIssue(issues, "minLength cannot exceed maxLength", path);
+  }
+  if (typeof schema.minItems === "number" && typeof schema.maxItems === "number" && schema.minItems > schema.maxItems) {
+    addIssue(issues, "minItems cannot exceed maxItems", path);
+  }
+}
+
+function validateSchema(value: unknown, depth: number, path: readonly (string | number)[], issues: Issue[]): void {
+  if (depth > MAX_PORTABLE_JSON_SCHEMA_DEPTH) {
+    addIssue(issues, "Schema depth exceeds 64 levels", path);
+    return;
+  }
+  if (!isPlainRecord(value)) {
+    addIssue(issues, "Schemas must be plain JSON objects; boolean schemas are unsupported", path);
+    return;
+  }
+  for (const key of Object.keys(value)) {
+    if (!allowedKeywords.has(key)) {
+      addIssue(issues, `Unsupported JSON Schema keyword: ${key}`, [...path, key]);
+    }
+  }
+  if (value.$schema !== undefined && (typeof value.$schema !== "string" || !allowedSchemaDialects.has(value.$schema))) {
+    addIssue(issues, "$schema must name a supported JSON Schema dialect", [...path, "$schema"]);
+  }
+  if (value.type !== undefined && (typeof value.type !== "string" || !schemaTypes.has(value.type))) {
+    addIssue(issues, "type must be a supported single JSON Schema type", [...path, "type"]);
+  }
+  for (const key of ["title", "description"] as const) {
+    if (value[key] !== undefined && typeof value[key] !== "string") {
+      addIssue(issues, `${key} must be a bounded string`, [...path, key]);
+    }
+  }
+  if (value.additionalProperties !== undefined && typeof value.additionalProperties !== "boolean") {
+    addIssue(issues, "additionalProperties must be a boolean", [...path, "additionalProperties"]);
+  }
+  if (value.format !== undefined && (typeof value.format !== "string" || !allowedFormats.has(value.format))) {
+    addIssue(issues, "format must be date-time, uri, or uuid", [...path, "format"]);
+  }
+  if (value.pattern !== undefined) {
+    if (typeof value.pattern !== "string" || value.pattern.length > MAX_PORTABLE_JSON_SCHEMA_BYTES) {
+      addIssue(issues, "pattern must be a bounded string", [...path, "pattern"]);
+    } else {
+      try {
+        new RegExp(value.pattern, "u");
+      } catch {
+        addIssue(issues, "pattern must be a valid regular expression", [...path, "pattern"]);
+      }
+    }
+  }
+  if (value.required !== undefined) {
+    if (!Array.isArray(value.required) || value.required.some((key) => typeof key !== "string" || key.length === 0)) {
+      addIssue(issues, "required must be an array of non-empty strings", [...path, "required"]);
+    } else if (new Set(value.required).size !== value.required.length) {
+      addIssue(issues, "required cannot contain duplicate names", [...path, "required"]);
+    }
+  }
+  if (value.enum !== undefined) {
+    if (!Array.isArray(value.enum) || value.enum.length === 0) {
+      addIssue(issues, "enum must be a non-empty JSON-safe array", [...path, "enum"]);
+    } else {
+      const seen = new Set<string>();
+      for (const [enumIndex, enumValue] of value.enum.entries()) {
+        const canonical = canonicalJsonValue(enumValue);
+        if (seen.has(canonical)) {
+          addIssue(issues, "enum values must be unique by JSON value", [...path, "enum", enumIndex]);
+        }
+        seen.add(canonical);
+      }
+    }
+  }
+  validateBounds(value, issues, path);
+  if (value.properties !== undefined) {
+    if (!isPlainRecord(value.properties)) {
+      addIssue(issues, "properties must be a plain object", [...path, "properties"]);
+    } else {
+      for (const [name, child] of Object.entries(value.properties)) {
+        validateSchema(child, depth + 1, [...path, "properties", name], issues);
+      }
+    }
+  }
+  if (value.items !== undefined) {
+    validateSchema(value.items, depth + 1, [...path, "items"], issues);
+  }
+}
+
+export const portableJsonSchemaSchema: z.ZodType<PortableJsonSchema> = z
+  .unknown()
+  .transform((value, context) => {
+    const preflight = preflightJsonValue(value, {
+      maxArrayItems: MAX_PORTABLE_JSON_SCHEMA_ARRAY_ITEMS,
+      maxDepth: MAX_PORTABLE_JSON_SCHEMA_RAW_DEPTH,
+      maxNodes: MAX_PORTABLE_JSON_SCHEMA_NODES,
+      maxObjectKeys: MAX_PORTABLE_JSON_SCHEMA_KEYS,
+      maxSerializedBytes: MAX_PORTABLE_JSON_SCHEMA_BYTES,
+      maxStringBytes: MAX_PORTABLE_JSON_SCHEMA_BYTES,
+    });
+    if (!preflight.ok) {
+      addPreflightIssues(context, preflight.issues);
+      return z.NEVER;
+    }
+    return preflight.value;
+  })
+  .superRefine((value, context) => {
+    const issues: Issue[] = [];
+    validateSchema(value, 0, [], issues);
+    for (const issue of issues) {
+      context.addIssue({ code: "custom", message: issue.message, path: [...issue.path] });
+    }
+  })
+  .transform((value) => value as PortableJsonSchema);

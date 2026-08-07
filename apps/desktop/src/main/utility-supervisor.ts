@@ -1,16 +1,39 @@
 import {
   utilityCommandSchema,
   utilityEventSchema,
+  utilityStartupRequestId,
   type UtilityCommand,
   type UtilityEvent,
 } from "@onepix/contracts";
 
+import { credentialBridgeCommandSchema } from "../shared/provider-credential-bridge.js";
+
 export interface UtilityChild {
   postMessage(message: UtilityCommand): void;
+  transferCredentialPort(
+    command: CredentialBridgeCommand,
+    port: UtilityTransferPort,
+  ): void;
+  transferRenderPort(
+    command: RenderBridgeCommand,
+    port: UtilityTransferPort,
+  ): void;
   onExit(listener: (code: number | null) => void): () => void;
   onMessage(listener: (value: unknown) => void): () => void;
-  kill(): void;
+  kill(): boolean;
 }
+
+export interface UtilityTransferPort {}
+
+export type CredentialBridgeCommand = Extract<
+  UtilityCommand,
+  { type: "credential.bridge" }
+>;
+
+export type RenderBridgeCommand = Extract<
+  UtilityCommand,
+  { type: "render.bridge" }
+>;
 
 export interface SupervisorClock {
   now(): Date;
@@ -52,11 +75,16 @@ export class UtilitySupervisor {
   readonly #deferredExitDisposers = new Set<() => void>();
   readonly #deferredMessageDisposers = new Set<() => void>();
   readonly #dependencies: UtilitySupervisorDependencies;
+  readonly #generationDisposedListeners = new Set<() => void>();
+  readonly #generationReadyListeners = new Set<() => void>();
   readonly #listeners = new Set<UtilityEventListener>();
   #child: UtilityChild | undefined;
   #currentExitDisposer: (() => void) | undefined;
   #currentMessageDisposer: (() => void) | undefined;
   #gracefulShutdown: Promise<void> | undefined;
+  #generationDisposalNotified = true;
+  #generationReadyNotified = false;
+  #healthProbeId: string | undefined;
   #lifecycleGeneration = 0;
   #ready = false;
   #restartAttempt = 0;
@@ -83,8 +111,7 @@ export class UtilitySupervisor {
       return false;
     }
     try {
-      child.kill();
-      return true;
+      return child.kill();
     } catch {
       return false;
     }
@@ -98,6 +125,7 @@ export class UtilitySupervisor {
     this.#lifecycleGeneration += 1;
     this.#cancelRestart();
     this.#ready = false;
+    this.#healthProbeId = undefined;
     this.#activeRequests.clear();
     this.#crashTimes.length = 0;
     this.#restartAttempt = 0;
@@ -110,13 +138,21 @@ export class UtilitySupervisor {
 
   request(command: UtilityCommand): void {
     const parsed = utilityCommandSchema.parse(command);
+    if (
+      parsed.type === "render.bridge" ||
+      parsed.type === "credential.bridge"
+    ) {
+      throw new Error(`Use a transfer method for ${parsed.type}`);
+    }
     const child = this.#child;
     if (this.#state !== "running" || child === undefined) {
       throw new Error("Utility process is not running");
     }
 
     const tracksActiveRequest =
-      parsed.type === "task.start" || parsed.type === "task.resume";
+      parsed.type === "task.start" ||
+      parsed.type === "task.resume" ||
+      parsed.type === "preview.create";
     const previousTaskId = this.#activeRequests.get(parsed.request_id);
     if (tracksActiveRequest) {
       this.#activeRequests.set(parsed.request_id, parsed.task_id);
@@ -142,6 +178,7 @@ export class UtilitySupervisor {
     switch (parsed.type) {
       case "task.start":
       case "task.resume":
+      case "preview.create":
         return;
       case "task.cancel":
         for (const [requestId, taskId] of this.#activeRequests) {
@@ -156,13 +193,63 @@ export class UtilitySupervisor {
     }
   }
 
+  transferRenderPort(
+    command: UtilityCommand,
+    port: UtilityTransferPort,
+  ): void {
+    const parsed = utilityCommandSchema.parse(command);
+    if (parsed.type !== "render.bridge") {
+      throw new Error("Expected render.bridge command");
+    }
+    const child = this.#child;
+    if (this.#state !== "running" || child === undefined) {
+      throw new Error("Utility process is not running");
+    }
+    child.transferRenderPort(parsed, port);
+  }
+
+  transferCredentialPort(
+    command: UtilityCommand,
+    port: UtilityTransferPort,
+  ): void {
+    const parsed = credentialBridgeCommandSchema.parse(command);
+    const child = this.#child;
+    if (
+      this.#state !== "running" ||
+      !this.#ready ||
+      child === undefined
+    ) {
+      throw new Error("Utility process is not ready");
+    }
+    child.transferCredentialPort(parsed, port);
+    if (
+      this.#state !== "running" ||
+      !this.#ready ||
+      this.#child !== child
+    ) {
+      throw new Error("Utility generation changed during credential transfer");
+    }
+  }
+
+  onGenerationReady(listener: () => void): () => void {
+    this.#generationReadyListeners.add(listener);
+    return () => this.#generationReadyListeners.delete(listener);
+  }
+
+  onGenerationDisposed(listener: () => void): () => void {
+    this.#generationDisposedListeners.add(listener);
+    return () => this.#generationDisposedListeners.delete(listener);
+  }
+
   shutdown(): void {
     this.#lifecycleGeneration += 1;
     this.#cancelRestart();
     this.#ready = false;
+    this.#healthProbeId = undefined;
     this.#state = "stopped";
     this.#activeRequests.clear();
-    this.#cleanupResources();
+    this.#notifyGenerationDisposed();
+    this.#abandonResourcesForProcessExit();
     this.#settleShutdownWaiter();
   }
 
@@ -200,6 +287,8 @@ export class UtilitySupervisor {
     }
 
     this.#child = child;
+    this.#generationDisposalNotified = false;
+    this.#generationReadyNotified = false;
     this.#ready = false;
     this.#state = "running";
     try {
@@ -237,6 +326,7 @@ export class UtilitySupervisor {
       timestamp: this.#dependencies.clock.now().toISOString(),
       type: "health.check",
     });
+    this.#healthProbeId = command.request_id;
     child.postMessage(command);
   }
 
@@ -246,12 +336,17 @@ export class UtilitySupervisor {
       return;
     }
     if (this.#state !== "running" || child !== this.#child) {
+      if (child === this.#child) {
+        this.#finalizeStoppedChild(child);
+      }
       return;
     }
 
     const lifecycleGeneration = this.#lifecycleGeneration;
     this.#state = "crashed";
     this.#ready = false;
+    this.#healthProbeId = undefined;
+    this.#notifyGenerationDisposed();
     this.#child = undefined;
     const exitListenerDetached = this.#detachCurrentExitListener();
     const messageListenerDetached = this.#detachCurrentMessageListener();
@@ -324,10 +419,66 @@ export class UtilitySupervisor {
       return;
     }
 
-    if (parsed.data.type === "health.ready" || parsed.data.type === "health.pong") {
+    if (isPreviewTerminalEvent(parsed.data)) {
+      if (
+        this.#activeRequests.get(parsed.data.request_id) ===
+        parsed.data.task_id
+      ) {
+        this.#activeRequests.delete(parsed.data.request_id);
+      }
+    } else if (isTerminalTaskEvent(parsed.data)) {
+      for (const [requestId, taskId] of this.#activeRequests) {
+        if (taskId === parsed.data.task_id) {
+          this.#activeRequests.delete(requestId);
+        }
+      }
+    }
+
+    if (parsed.data.type === "health.ready") {
+      if (parsed.data.request_id !== utilityStartupRequestId) {
+        this.#reportInvalidMessage();
+        return;
+      }
+      this.#ready = true;
+    } else if (parsed.data.type === "health.pong") {
+      if (parsed.data.request_id !== this.#healthProbeId) {
+        this.#reportInvalidMessage();
+        return;
+      }
       this.#ready = true;
     }
+    if (this.#ready && !this.#notifyGenerationReady()) {
+      return;
+    }
     this.#publish(parsed.data);
+  }
+
+  #notifyGenerationReady(): boolean {
+    if (this.#generationReadyNotified) return true;
+    this.#generationReadyNotified = true;
+    for (const listener of [...this.#generationReadyListeners]) {
+      try {
+        listener();
+      } catch {
+        this.#reportInvalidMessage();
+        this.#failInitialization();
+        return false;
+      }
+    }
+    return true;
+  }
+
+  #notifyGenerationDisposed(): void {
+    if (this.#generationDisposalNotified) return;
+    this.#generationDisposalNotified = true;
+    this.#generationReadyNotified = false;
+    for (const listener of [...this.#generationDisposedListeners]) {
+      try {
+        listener();
+      } catch {
+        // Generation cleanup continues across independent owners.
+      }
+    }
   }
 
   #reportInvalidMessage(): void {
@@ -384,20 +535,32 @@ export class UtilitySupervisor {
   }
 
   #cleanupResources(): boolean {
-    this.#detachCurrentExitListener();
-    this.#detachCurrentMessageListener();
     this.#retryDeferredExitDisposers();
     this.#retryDeferredMessageDisposers();
 
     const child = this.#child;
     if (child !== undefined) {
+      if (!this.#ensureRetainedExitListener(child)) {
+        try {
+          child.kill();
+        } catch {
+          // Ownership is retained until a later retry can attach an exit listener.
+        }
+        return false;
+      }
       try {
         child.kill();
-        this.#child = undefined;
+        if (this.#child === child) {
+          return false;
+        }
       } catch {
         // Keep the child reference so shutdown or an explicit start can retry cleanup.
+        return false;
       }
     }
+
+    this.#detachCurrentExitListener();
+    this.#detachCurrentMessageListener();
 
     return (
       this.#child === undefined &&
@@ -406,6 +569,41 @@ export class UtilitySupervisor {
       this.#deferredExitDisposers.size === 0 &&
       this.#deferredMessageDisposers.size === 0
     );
+  }
+
+  #ensureRetainedExitListener(child: UtilityChild): boolean {
+    if (this.#currentExitDisposer !== undefined) {
+      return true;
+    }
+    try {
+      const disposer = child.onExit(() => this.#handleChildExit(child));
+      if (this.#child === child) {
+        this.#currentExitDisposer = disposer;
+        return true;
+      }
+      return this.#disposeExitListener(disposer);
+    } catch {
+      return false;
+    }
+  }
+
+  #abandonResourcesForProcessExit(): void {
+    this.#detachCurrentMessageListener();
+    this.#detachCurrentExitListener();
+    this.#retryDeferredMessageDisposers();
+    this.#retryDeferredExitDisposers();
+
+    const child = this.#child;
+    if (child === undefined) {
+      return;
+    }
+    try {
+      if (child.kill()) {
+        this.#child = undefined;
+      }
+    } catch {
+      // A repeated final shutdown call can retry a failed process-exit kill.
+    }
   }
 
   #detachCurrentExitListener(): boolean {
@@ -472,8 +670,10 @@ export class UtilitySupervisor {
     this.#lifecycleGeneration += 1;
     this.#cancelRestart();
     this.#ready = false;
+    this.#healthProbeId = undefined;
     this.#state = "stopped";
     this.#activeRequests.clear();
+    this.#notifyGenerationDisposed();
 
     const child = this.#child;
     if (child === undefined) {
@@ -502,7 +702,8 @@ export class UtilitySupervisor {
     if (await this.#waitForExit(waiter, KILL_EXIT_TIMEOUT_MS)) {
       return;
     }
-    this.#finalizeStoppedChild(child);
+    // Keep the exit listener and child reference: a later exit or explicit
+    // process-exit abandonment owns final cleanup.
   }
 
   #createShutdownWaiter(child: UtilityChild): ShutdownWaiter {
@@ -548,6 +749,8 @@ export class UtilitySupervisor {
 
   #finalizeStoppedChild(child: UtilityChild): void {
     this.#ready = false;
+    this.#healthProbeId = undefined;
+    this.#notifyGenerationDisposed();
     if (this.#child === child) {
       this.#child = undefined;
     }
@@ -578,7 +781,33 @@ export class UtilitySupervisor {
   #failRecovery(): void {
     this.#cancelRestart();
     this.#ready = false;
+    this.#notifyGenerationDisposed();
     this.#state = "failed";
     this.#activeRequests.clear();
   }
+}
+
+function isPreviewTerminalEvent(event: UtilityEvent): event is Extract<
+  UtilityEvent,
+  { type: "preview.completed" | "preview.failed" }
+> {
+  return event.type === "preview.completed" || event.type === "preview.failed";
+}
+
+function isTerminalTaskEvent(event: UtilityEvent): event is Extract<
+  UtilityEvent,
+  {
+    type:
+      | "task.event"
+      | "task.failed";
+  }
+> {
+  if (event.type === "task.failed") {
+    return true;
+  }
+  return event.type === "task.event" &&
+    event.event.kind === "pipeline" &&
+    ["pipeline.cancelled", "pipeline.completed", "pipeline.failed"].includes(
+      event.event.event.type,
+    );
 }

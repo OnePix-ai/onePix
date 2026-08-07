@@ -1,0 +1,126 @@
+{
+  "agentMetadata": {
+    "compatibleInputs": [],
+    "summary": "明亮霓虹海报 / A vivid poster block balanced by clean neutral space.",
+    "tags": [
+      "onepix",
+      "production",
+      "image",
+      "neon-poster"
+    ],
+    "visualTraits": [
+      "composition:neon-type-block",
+      "accent:#ff4f78",
+      "poster",
+      "high-chroma",
+      "type-block"
+    ]
+  },
+  "assets": [
+    {
+      "path": "assets/editorial.webp",
+      "role": "decoration"
+    }
+  ],
+  "capabilities": {
+    "inputs": [],
+    "media": []
+  },
+  "canvas": {
+    "dpr": 1,
+    "height": 1920,
+    "width": 1080
+  },
+  "category": "image",
+  "displayName": "霓虹海报",
+  "entry": "index.html",
+  "files": [
+    {
+      "license": "Project-owned",
+      "mediaType": "image/webp",
+      "path": "assets/editorial.webp",
+      "sha256": "1a08e485aa79e4db34e5d087b50bee673a545dbb1a9e00e42220de4d6ef98c88",
+      "size": 250588
+    },
+    {
+      "license": "OFL-1.1",
+      "mediaType": "font/woff2",
+      "path": "fonts/NotoSans.woff2",
+      "sha256": "086bfcad0e112af1c9ac0cdea1744dfb11dfdda61906ceee1b32439437096add",
+      "size": 35840
+    },
+    {
+      "license": "OFL-1.1",
+      "mediaType": "font/woff2",
+      "path": "fonts/NotoSansSC.woff2",
+      "sha256": "a5822f9d6ef83d113dd94741221c16ba7a321f63033a02bd164968188995d547",
+      "size": 7779480
+    },
+    {
+      "license": "Apache-2.0",
+      "mediaType": "text/html",
+      "path": "index.html",
+      "sha256": "944f097b37687b7dc8a8ffb691e096d05eff2dfb32a1611a9d2c7217b96814bb",
+      "size": 1197
+    },
+    {
+      "license": "Apache-2.0",
+      "mediaType": "text/css",
+      "path": "styles/base.css",
+      "sha256": "87385b389c3e2b2faae010122d6f3ba93b8ccb8163965f617af551a71ab9ccd2",
+      "size": 2138
+    },
+    {
+      "license": "Apache-2.0",
+      "mediaType": "text/css",
+      "path": "styles/variant.css",
+      "sha256": "60f9626f98433ec05d85110704545e00e6df176e0a85b7fb01ed1f97554f5802",
+      "size": 383
+    }
+  ],
+  "fonts": [
+    {
+      "family": "onePix Sans",
+      "path": "fonts/NotoSans.woff2",
+      "style": "normal",
+      "weight": 400
+    },
+    {
+      "family": "onePix Sans SC",
+      "path": "fonts/NotoSansSC.woff2",
+      "style": "normal",
+      "weight": 400
+    }
+  ],
+  "hidden": false,
+  "id": "onepix.1080x1920.image-neon",
+  "parameters": {
+    "author": {
+      "default": "@onePix",
+      "type": "string"
+    },
+    "brand": {
+      "default": "onePix",
+      "type": "string"
+    },
+    "describe": {
+      "default": "Agent-ready visual storytelling",
+      "type": "string"
+    },
+    "index": {
+      "default": "01",
+      "type": "string"
+    },
+    "text": {
+      "default": "把素材、节奏与观点整理成一段清晰而可传递的视觉叙事。",
+      "type": "string"
+    },
+    "title": {
+      "default": "让每一帧，都有明确的表达",
+      "type": "string"
+    }
+  },
+  "schemaVersion": 1,
+  "version": "1.0.0",
+  "digest": "c390228ec5c72e41e5fef01fb4e27c43da0924e2ebed404b17d998e6a1f9915f"
+}

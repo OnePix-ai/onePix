@@ -1,0 +1,149 @@
+import {
+  createImageToVideoInput,
+  imageToVideoDraftInputSchema,
+  imageToVideoInputSchema,
+} from "@onepix/application";
+import { resourceRefSchema } from "@onepix/domain";
+import { describe, expect, it } from "vitest";
+import { ZodError } from "zod";
+
+const taskId = "task_image_to_video";
+const selection = {
+  model_id: "wan2.7-i2v-2026-04-25",
+  provider_id: "dashscope",
+};
+
+function resource(index: number, owner = taskId) {
+  return resourceRefSchema.parse({
+    digest: index.toString(16).padStart(64, "0"),
+    id: `res_${index.toString(36).padStart(26, "0")}`,
+    schema_version: 1,
+    task_id: owner,
+  });
+}
+
+const firstImage = resource(1);
+const ignoredImage = resource(2);
+
+describe("Image-to-Video application contracts", () => {
+  it("normalizes prompt and fixed nominal dimensions without changing image order", () => {
+    const input = createImageToVideoInput({
+      images: [firstImage, ignoredImage],
+      parameters: {},
+      prompt: "  Slow camera push-in  ",
+      schema_version: 1,
+      selection,
+    });
+
+    expect(input).toEqual({
+      height: 720,
+      images: [firstImage, ignoredImage],
+      parameters: {},
+      prompt: "Slow camera push-in",
+      schema_version: 1,
+      selection,
+      width: 1_280,
+    });
+    expect(imageToVideoInputSchema.parse(input)).toEqual(input);
+  });
+
+  it("accepts one through sixteen ordered images and exact workflow selection", () => {
+    const images = Array.from({ length: 16 }, (_, index) => resource(index + 10));
+    const workflowSelection = {
+      model_id: "workflow-runtime",
+      provider_id: "runninghub",
+      workflow_id: "i2v-ltx2",
+    };
+
+    const input = createImageToVideoInput({
+      images,
+      parameters: { duration_seconds: 5 },
+      prompt: "Animate the first frame",
+      schema_version: 1,
+      selection: workflowSelection,
+    });
+
+    expect(input.images).toEqual(images);
+    expect(input.selection).toEqual(workflowSelection);
+    expect(input.parameters).toEqual({ duration_seconds: 5 });
+  });
+
+  it("rejects empty or oversized image lists and non-distinct resource IDs", () => {
+    const seventeen = Array.from({ length: 17 }, (_, index) => resource(index + 30));
+    const duplicateId = {
+      ...ignoredImage,
+      id: firstImage.id,
+    };
+    const base = {
+      parameters: {},
+      prompt: "Move",
+      schema_version: 1 as const,
+      selection,
+    };
+
+    for (const images of [[], seventeen, [firstImage, duplicateId]]) {
+      expect(() => createImageToVideoInput({ ...base, images })).toThrow(ZodError);
+    }
+  });
+
+  it("rejects cross-task images, unknown keys, unsafe parameters, and bad selections", () => {
+    const base = {
+      images: [firstImage],
+      prompt: "Move",
+      schema_version: 1 as const,
+      selection,
+    };
+
+    for (const value of [
+      { ...base, images: [firstImage, resource(99, "task_foreign")] },
+      { ...base, output_path: "/tmp/final.mp4" },
+      { ...base, parameters: { api_key: "must-not-cross" } },
+      { ...base, selection: { model_id: "model", provider_id: "INVALID" } },
+    ]) {
+      expect(() => imageToVideoDraftInputSchema.parse(value)).toThrow(ZodError);
+    }
+  });
+
+  it("requires a trimmed non-empty prompt of at most 20,000 code points", () => {
+    const base = {
+      images: [firstImage],
+      schema_version: 1 as const,
+      selection,
+    };
+
+    expect(createImageToVideoInput({ ...base, prompt: "x".repeat(20_000) }).prompt)
+      .toHaveLength(20_000);
+    for (const prompt of ["", "   ", "x".repeat(20_001)]) {
+      expect(() => createImageToVideoInput({ ...base, prompt })).toThrow(ZodError);
+    }
+  });
+
+  it("copies and deeply freezes the normalized request", () => {
+    const draft = {
+      images: [{ ...firstImage }, { ...ignoredImage }],
+      parameters: { duration_seconds: 5, nested: { watermark: false } },
+      prompt: "Move",
+      schema_version: 1 as const,
+      selection: { ...selection },
+    };
+
+    const input = createImageToVideoInput(draft);
+    draft.images.reverse();
+    draft.parameters.duration_seconds = 10;
+    draft.parameters.nested.watermark = true;
+    draft.selection.model_id = "mutated";
+
+    expect(input.images).toEqual([firstImage, ignoredImage]);
+    expect(input.parameters).toEqual({
+      duration_seconds: 5,
+      nested: { watermark: false },
+    });
+    expect(input.selection).toEqual(selection);
+    expect(Object.isFrozen(input)).toBe(true);
+    expect(Object.isFrozen(input.images)).toBe(true);
+    expect(Object.isFrozen(input.images[0])).toBe(true);
+    expect(Object.isFrozen(input.parameters)).toBe(true);
+    expect(Object.isFrozen(input.parameters.nested)).toBe(true);
+    expect(Object.isFrozen(input.selection)).toBe(true);
+  });
+});

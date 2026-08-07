@@ -1,0 +1,26 @@
+import {
+  imageToVideoDraftInputSchema,
+  imageToVideoInputSchema,
+  type ImageToVideoInputV1,
+} from "./contracts.js";
+
+function deepFreeze<T>(value: T): T {
+  if (value !== null && typeof value === "object" && !Object.isFrozen(value)) {
+    for (const nested of Object.values(value)) deepFreeze(nested);
+    Object.freeze(value);
+  }
+  return value;
+}
+
+export function createImageToVideoInput(value: unknown): ImageToVideoInputV1 {
+  const draft = imageToVideoDraftInputSchema.parse(value);
+  return deepFreeze(imageToVideoInputSchema.parse({
+    height: 720,
+    images: draft.images,
+    parameters: draft.parameters ?? {},
+    prompt: draft.prompt.trim(),
+    schema_version: 1,
+    selection: draft.selection,
+    width: 1_280,
+  }));
+}

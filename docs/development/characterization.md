@@ -46,6 +46,32 @@ history.legacy-v1
 error.cancel
 ```
 
+The M4 referee uses `implementation: "python-0.3.0"` and reviews this sorted
+scenario set:
+
+```text
+batch.continue-after-failure
+error.cancel
+history.legacy-v1
+resource.custom-override
+standard.bgm.loop
+standard.bgm.none
+standard.bgm.truncate
+standard.fixed.empty
+standard.fixed.line
+standard.fixed.paragraph
+standard.fixed.sentence
+standard.generate.single
+standard.persistence-warning
+standard.runninghub.concurrent
+template.image.landscape
+template.static.portrait
+template.video.square
+```
+
+`M4_REFERENCE_SCENARIOS` is the same list without the two retained
+resource/history compatibility cases.
+
 ### Fixtures
 
 Fixtures replace every paid or external boundary. Provider fixtures model success, authentication, rate limiting, server failures, timeouts, malformed payloads, polling, and cancellation. Media fixtures are deterministic FFmpeg outputs with SHA-256 and normalized ffprobe summaries. Resource inventories freeze relative paths and content hashes. Legacy history fixtures freeze old persistence formats.
@@ -67,7 +93,8 @@ Artifacts contain a normalized path, kind, size, and SHA-256. Media summaries co
 
 ## Run and Compare
 
-Run the complete M0 suite from Pixelle-Video so its installed uv environment supplies the Python package:
+Run the complete characterization suite from Pixelle-Video so its installed uv
+environment supplies the Python package:
 
 ```bash
 uv run pytest -c ../onePix/reference/python/pytest.ini ../onePix/reference/python/tests/characterization -q
@@ -92,10 +119,28 @@ Comparator exit codes are `0` for equal, `1` for a semantic mismatch, and `2` fo
 
 Golden and inventory changes are intentional review events, not automatic test updates.
 
-Generate and compare all eight scenario manifests from Pixelle-Video:
+Generate and compare all 17 representative manifests from Pixelle-Video:
 
 ```bash
-SCENARIOS=(standard.generate.single standard.fixed.paragraph standard.fixed.line standard.fixed.sentence template.static.portrait resource.custom-override history.legacy-v1 error.cancel)
+SCENARIOS=(
+  batch.continue-after-failure
+  error.cancel
+  history.legacy-v1
+  resource.custom-override
+  standard.bgm.loop
+  standard.bgm.none
+  standard.bgm.truncate
+  standard.fixed.empty
+  standard.fixed.line
+  standard.fixed.paragraph
+  standard.fixed.sentence
+  standard.generate.single
+  standard.persistence-warning
+  standard.runninghub.concurrent
+  template.image.landscape
+  template.static.portrait
+  template.video.square
+)
 GOLDEN_A=/tmp/onepix-golden-review-a
 GOLDEN_B=/tmp/onepix-golden-review-b
 for SCENARIO in "${SCENARIOS[@]}"; do
@@ -109,14 +154,15 @@ for SCENARIO in "${SCENARIOS[@]}"; do
 done
 ```
 
-After semantic review, replace the approved JSON files and rebuild the index deterministically:
+After semantic review, replace the approved JSON files and rebuild the sorted
+index deterministically:
 
 ```bash
 GOLDEN_ROOT=../onePix/reference/python/tests/golden/reference
 for SCENARIO in "${SCENARIOS[@]}"; do
   cp "$GOLDEN_A/$SCENARIO.json" "$GOLDEN_ROOT/$SCENARIO.json"
 done
-uv run python -c 'import hashlib,json,pathlib; root=pathlib.Path("../onePix/reference/python/tests/golden/reference"); ids="standard.generate.single standard.fixed.paragraph standard.fixed.line standard.fixed.sentence template.static.portrait resource.custom-override history.legacy-v1 error.cancel".split(); value={"schema_version":1,"scenarios":{item:{"path":f"{item}.json","sha256":hashlib.sha256((root/f"{item}.json").read_bytes()).hexdigest()} for item in ids}}; (root/"manifest.json").write_text(json.dumps(value,indent=2)+"\n",encoding="utf-8")'
+uv run python -c 'import hashlib,json,pathlib; root=pathlib.Path("../onePix/reference/python/tests/golden/reference"); ids=sorted(item.name.removesuffix(".json") for item in root.glob("*.json") if item.name != "manifest.json"); value={"schema_version":1,"scenarios":{item:{"path":f"{item}.json","sha256":hashlib.sha256((root/f"{item}.json").read_bytes()).hexdigest()} for item in ids}}; (root/"manifest.json").write_text(json.dumps(value,indent=2)+"\n",encoding="utf-8")'
 uv run pytest -c ../onePix/reference/python/pytest.ini \
   ../onePix/reference/python/tests/characterization/test_reference_manifest.py -q
 ```
@@ -156,6 +202,13 @@ The deterministic pipeline kernel remains authoritative. Agent planning, memory,
 - `PersistenceService._config_to_dict` omits `api_video_params` when saving a storyboard. This is an explicitly frozen defect, not permission to silently discard the field in a future schema. Preserve it for legacy-v1 comparison and fix it only through a versioned migration.
 - Fixed mode ignores `n_scenes`; static templates skip image-prompt and media generation; concurrent frame results are restored to original frame-index order.
 - A successful final video remains successful when metadata persistence fails and reports a persistence warning.
+- The M4 persistence-warning fixture fails only the Storyboard write so the
+  normalized trace retains the successful metadata call followed by the
+  redacted warning.
+- Batch generation is strictly serial, continues after an item failure, and
+  omits legacy traceback strings from normalized output.
+- Legacy BGM `once` is normalized to `truncate`; a missing BGM path is normalized
+  to `none` regardless of the inert legacy mode value.
 - Seedance `cancelled` polling currently continues until timeout rather than becoming an immediate cancellation result.
 - The M0 comparator CLI uses `ComparisonRules.empty()`: no committed Allowlist paths, unordered paths, or float tolerances. Test-only rules prove the mechanism fails closed but are not migration exceptions.
 

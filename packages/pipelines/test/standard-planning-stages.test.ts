@@ -1,0 +1,765 @@
+import { describe, expect, expectTypeOf, it } from "vitest";
+
+import { createStandardInput, type Clock } from "@onepix/application";
+import {
+  resourceRefSchema,
+  templateBundleRefSchema,
+  type TemplateBundleRef,
+} from "@onepix/domain";
+
+import {
+  determineTitle,
+  generateContent,
+  initializeStoryboard,
+  parseStandardCapabilityDescriptor,
+  parseStandardCapabilityResolution,
+  parseStandardCapabilityResolveRequest,
+  planVisuals,
+  setupEnvironment,
+  standardContextSchema,
+  type StandardAssetPort,
+  type StandardCapabilityPort,
+  type StandardCapabilityResolveRequest,
+  type StandardContentPort,
+  type StandardMediaPort,
+  type StandardPlanningRuntime,
+  type StandardPersistencePort,
+  type StandardServices,
+  type StandardTemplatePort,
+  type StandardWorkspacePort,
+} from "../src/index.js";
+
+const taskId = "task_standard";
+const template = templateBundleRefSchema.parse({
+  digest: "a".repeat(64),
+  id: "onepix.1080x1920.image-default",
+  version: "1.0.0",
+});
+const alternateTemplate = templateBundleRefSchema.parse({
+  digest: "c".repeat(64),
+  id: "onepix.1080x1920.video-default",
+  version: "1.0.0",
+});
+const referenceAudio = resourceRefSchema.parse({
+  digest: "b".repeat(64),
+  id: "res_0123456789abcdefghijklmnop",
+  schema_version: 1,
+  task_id: taskId,
+});
+const fixedClock: Clock = { now: () => new Date("2026-07-26T09:10:11.000Z") };
+const signal = new AbortController().signal;
+const runningHubWorkflowDescriptor = {
+  adapter: { id: "runninghub", version: "1.0.0" },
+  execution: "workflow",
+  media_kind: "video",
+  registry_identity: "workflow.video.reviewed",
+  runninghub_eligible: true,
+  selection: {
+    model_id: "video-reviewed",
+    provider_id: "runninghub",
+    workflow_id: "workflow.video.reviewed",
+  },
+  supports_cancel: true,
+} as const;
+const nonRunningHubWorkflowDescriptor = {
+  ...runningHubWorkflowDescriptor,
+  adapter: { id: "replicate", version: "1.0.0" },
+  runninghub_eligible: false,
+  selection: {
+    ...runningHubWorkflowDescriptor.selection,
+    provider_id: "replicate",
+  },
+} as const;
+const localDirectDescriptor = {
+  adapter: { id: "onepix-local", version: "1.0.0" },
+  execution: "direct",
+  media_kind: "audio",
+  registry_identity: null,
+  runninghub_eligible: false,
+  selection: null,
+  supports_cancel: false,
+} as const;
+const providerDirectDescriptor = {
+  adapter: { id: "replicate", version: "1.0.0" },
+  execution: "direct",
+  media_kind: "image",
+  registry_identity: null,
+  runninghub_eligible: false,
+  selection: {
+    model_id: "image-reviewed",
+    provider_id: "replicate",
+  },
+  supports_cancel: false,
+} as const;
+
+type FixtureOverrides = {
+  readonly mode?: "fixed" | "generate";
+  readonly n_scenes?: number;
+  readonly split_mode?: "paragraph" | "line" | "sentence";
+  readonly template_category?: "static" | "image" | "video";
+  readonly text?: string;
+  readonly title?: string;
+  readonly visual_prefix?: string;
+  readonly generatedNarrations?: unknown;
+  readonly generatedTitle?: unknown;
+  readonly generatedVisualPrompts?: unknown;
+  readonly speech_mode?: "local" | "workflow";
+  readonly speech_workflow_id?: string;
+};
+
+function planningFixture(overrides: FixtureOverrides = {}) {
+  const calls: {
+    narrations: unknown[];
+    title: unknown[];
+    visualPrompts: unknown[];
+    workspace: string[];
+    template: TemplateBundleRef[];
+  } = { narrations: [], title: [], visualPrompts: [], workspace: [], template: [] };
+  const category = overrides.template_category ?? "image";
+  const speech = overrides.speech_mode === "workflow"
+    ? {
+      mode: "workflow" as const,
+      reference_audio: referenceAudio,
+      selection: {
+        model_id: "voice-reviewed",
+        provider_id: "runninghub",
+        ...(overrides.speech_workflow_id === undefined
+          ? {}
+          : { workflow_id: overrides.speech_workflow_id }),
+      },
+    }
+    : { mode: "local" as const, reference_audio: referenceAudio };
+  const input = createStandardInput(
+    overrides.mode === "fixed"
+      ? {
+        schema_version: 1 as const,
+        mode: "fixed" as const,
+        split_mode: overrides.split_mode ?? "paragraph",
+        text: overrides.text ?? "First.\n\nSecond.",
+        ...(overrides.title === undefined ? {} : { title: overrides.title }),
+        speech,
+      }
+      : {
+        schema_version: 1 as const,
+        mode: "generate" as const,
+        n_scenes: overrides.n_scenes ?? 2,
+        text: overrides.text ?? "A short source.",
+        ...(overrides.title === undefined ? {} : { title: overrides.title }),
+        visual: { max_prompt_words: 4, min_prompt_words: 2 },
+        speech,
+      },
+    { defaultTemplate: template },
+  );
+  const unused = async (): Promise<never> => {
+    throw new Error("Unexpected future-stage service call");
+  };
+  const assets: StandardAssetPort = {
+    cancelWorkflow: async () => undefined,
+    collectWorkflow: unused,
+    generateImage: unused,
+    generateVideo: unused,
+    publishStatic: unused,
+    render: unused,
+    submitWorkflow: unused,
+    synthesizeSpeech: unused,
+  };
+  const capabilities: StandardCapabilityPort = { resolve: unused };
+  const content: StandardContentPort = {
+    async narrations(request) {
+      calls.narrations.push(request);
+      return overrides.generatedNarrations === undefined
+        ? ["Generated first.", "Generated second.", "Ignored extra."]
+        : overrides.generatedNarrations;
+    },
+    async title(request) {
+      calls.title.push(request);
+      return overrides.generatedTitle === undefined
+        ? " Generated title "
+        : overrides.generatedTitle;
+    },
+    async visualPrompts(request) {
+      calls.visualPrompts.push(request);
+      return overrides.generatedVisualPrompts === undefined
+        ? ["first visual", "second visual"]
+        : overrides.generatedVisualPrompts;
+    },
+  };
+  const media: StandardMediaPort = {
+    concat: unused,
+    mixBgm: unused,
+    probe: unused,
+    segment: unused,
+  };
+  const persistence: StandardPersistencePort = {
+    saveMetadata: async () => undefined,
+    saveStoryboard: async () => undefined,
+  };
+  const templates: StandardTemplatePort = {
+    async describe(bundle) {
+      calls.template.push(bundle);
+      return {
+        bundle,
+        canvas: { height: 1920, width: 1080 },
+        category,
+        compatible_resource_fields: ["reference_audio"],
+        default_parameters: { overlay: "frames/overlay.png" },
+        frame_template: "template.1080x1920.default",
+        media_workflow: category === "static" ? null : `workflow.${category}.default`,
+        visual_prompt_prefix: overrides.visual_prefix ?? "Cinematic: ",
+      };
+    },
+  };
+  const workspace: StandardWorkspacePort = {
+    async prepare(id) {
+      calls.workspace.push(id);
+    },
+  };
+  const services: StandardServices = {
+    assets,
+    capabilities,
+    clock: fixedClock,
+    content,
+    media,
+    persistence,
+    templates,
+    workspace,
+  };
+  const runtime: StandardPlanningRuntime = { clock: fixedClock, taskId };
+  return { calls, input, runtime, services };
+}
+
+async function runPlanningStages(fixture: ReturnType<typeof planningFixture>) {
+  let context = await setupEnvironment(fixture.input, fixture.services, signal, fixture.runtime);
+  context = await generateContent(context, fixture.services, signal);
+  context = await determineTitle(context, fixture.services, signal);
+  context = await planVisuals(context, fixture.services, signal);
+  return initializeStoryboard(context, fixture.runtime);
+}
+
+async function expectFrozenWorkflowFailure(
+  execution: Promise<unknown>,
+  message: string,
+): Promise<void> {
+  try {
+    await execution;
+    throw new Error("Expected a frozen workflow failure");
+  } catch (error) {
+    expect(error).toEqual({
+      code: "WORKFLOW_FAILED",
+      message,
+      retryable: false,
+    });
+    expect(Object.isFrozen(error)).toBe(true);
+  }
+}
+
+describe("Standard planning stages", () => {
+  it.each([
+    ["paragraph", " first \n\n second ", [" first ", " second "]],
+    ["line", " first \n\n second ", ["first", "second"]],
+    ["sentence", "First.  第二句！ Last", ["First.", "第二句！", "Last"]],
+  ] as const)("builds fixed %s narrations without text generation", async (splitMode, text, expected) => {
+    const fixture = planningFixture({ mode: "fixed", split_mode: splitMode, template_category: "static", text });
+    const context = await runPlanningStages(fixture);
+    expect(context.narrations).toEqual(expected);
+    expect(fixture.calls.narrations).toEqual([]);
+  });
+
+  it("uses supplied title, skips static visual generation, and builds indexed frames", async () => {
+    const fixture = planningFixture({
+      n_scenes: 2,
+      title: "Supplied title",
+      template_category: "static",
+    });
+    const context = await runPlanningStages(fixture);
+    expect(fixture.calls.title).toEqual([]);
+    expect(fixture.calls.visualPrompts).toEqual([]);
+    expect(context.visual_prompts).toEqual([null, null]);
+    expect(context.storyboard?.frames.map(({ index }) => index)).toEqual([0, 1]);
+  });
+
+  it("selects exactly n_scenes generated narrations in source order", async () => {
+    const fixture = planningFixture({ n_scenes: 2, generatedNarrations: ["One.", "Two.", "Three."] });
+    const context = await runPlanningStages(fixture);
+    expect(context.narrations).toEqual(["One.", "Two."]);
+    expect(fixture.calls.narrations).toEqual([{
+      max_words: 20,
+      min_words: 5,
+      n_scenes: 2,
+      source_text: "A short source.",
+    }]);
+  });
+
+  it("rejects too few or blank generated narrations as a stable frozen workflow failure", async () => {
+    for (const generatedNarrations of [["Only one."], ["One.", " \n "]] as const) {
+      const fixture = planningFixture({ n_scenes: 2, generatedNarrations });
+      const setup = await setupEnvironment(fixture.input, fixture.services, signal, fixture.runtime);
+      await expectFrozenWorkflowFailure(
+        generateContent(setup, fixture.services, signal),
+        "Narration planning failed",
+      );
+    }
+  });
+
+  it("uses characterized and automatic title strategies and limits generated Unicode titles", async () => {
+    const fixed = planningFixture({ mode: "fixed", template_category: "static", generatedTitle: "  " + "😀".repeat(16) + "  " });
+    const fixedContext = await runPlanningStages(fixed);
+    expect(fixed.calls.title).toEqual([{
+      narrations: ["First.", "Second."],
+      source_text: "First.\n\nSecond.",
+      strategy: "characterized-llm",
+    }]);
+    expect(fixedContext.title).toBe("😀".repeat(15));
+
+    const generated = planningFixture({ generatedTitle: "Automatic title" });
+    await runPlanningStages(generated);
+    expect(generated.calls.title).toEqual([{
+      narrations: ["Generated first.", "Generated second."],
+      source_text: "A short source.",
+      strategy: "automatic",
+    }]);
+  });
+
+  it.each(["image", "video"] as const)("plans exactly one ordered %s prompt per narration", async (template_category) => {
+    const fixture = planningFixture({ template_category, n_scenes: 2 });
+    const context = await runPlanningStages(fixture);
+    expect(fixture.calls.visualPrompts).toEqual([{
+      category: template_category,
+      max_words: 4,
+      min_words: 2,
+      narrations: ["Generated first.", "Generated second."],
+      source_text: "A short source.",
+    }]);
+    expect(context.visual_prompts).toEqual(["Cinematic: first visual", "Cinematic: second visual"]);
+  });
+
+  it("applies a descriptor prompt prefix without mutating future planning", async () => {
+    const prefixed = planningFixture({ visual_prefix: "Immutable: " });
+    const unprefixed = planningFixture({ visual_prefix: "Clean: " });
+    expect((await runPlanningStages(prefixed)).visual_prompts).toEqual(["Immutable: first visual", "Immutable: second visual"]);
+    expect((await runPlanningStages(unprefixed)).visual_prompts).toEqual(["Clean: first visual", "Clean: second visual"]);
+  });
+
+  it("uses the injected timestamp and keeps Storyboard fields task-owned", async () => {
+    const fixture = planningFixture({ n_scenes: 2, template_category: "video" });
+    const context = await runPlanningStages(fixture);
+    expect(context.storyboard).toMatchObject({
+      config: {
+        api_video_params: { overlay: "frames/overlay.png" },
+        media_height: 1920,
+        media_width: 1080,
+        media_workflow: "workflow.video.default",
+        ref_audio: referenceAudio.id,
+        task_id: taskId,
+      },
+      total_duration: 0,
+    });
+    expect(context.storyboard?.frames[0]).toEqual({
+      audio_path: null,
+      composed_image_path: null,
+      created_at: "2026-07-26T09:10:11.000Z",
+      duration: 0,
+      image_path: null,
+      image_prompt: "Cinematic: first visual",
+      index: 0,
+      media_type: "video",
+      narration: "Generated first.",
+      video_path: null,
+      video_segment_path: null,
+    });
+    expect(fixture.calls.workspace).toEqual([taskId]);
+    expect(fixture.calls.template).toEqual([template]);
+  });
+
+  it("rejects descriptor leakage and re-parses the frozen input with exact template identity", async () => {
+    const fixture = planningFixture();
+    const setup = await setupEnvironment(fixture.input, fixture.services, signal, fixture.runtime);
+    expect(setup.template).toMatchObject({ bundle: template, category: "image" });
+    expect(() => setupEnvironment(fixture.input, {
+      ...fixture.services,
+      templates: {
+        async describe() {
+          return {
+            bundle: template,
+            canvas: { height: 1920, width: 1080 },
+            category: "image" as const,
+            compatible_resource_fields: [],
+            default_parameters: { callback: () => undefined },
+            frame_template: "template.default",
+            media_workflow: "/private/workflow.json",
+            visual_prompt_prefix: "prefix",
+          };
+        },
+      } as unknown as StandardServices["templates"],
+    }, signal, fixture.runtime)).rejects.toThrow();
+  });
+
+  it.each([
+    ["credential", { api_key: "must-not-cross" }, "workflow.image.default"],
+    ["class instance", { generated_at: new Date() }, "workflow.image.default"],
+    ["function", { callback: () => undefined }, "workflow.image.default"],
+    ["absolute path", {}, "/private/workflow.json"],
+  ])("rejects %s from the Standard template descriptor", async (_label, default_parameters, media_workflow) => {
+    const fixture = planningFixture();
+    await expect(setupEnvironment(fixture.input, {
+      ...fixture.services,
+      templates: {
+        async describe() {
+          return {
+            bundle: template,
+            canvas: { height: 1920, width: 1080 },
+            category: "image" as const,
+            compatible_resource_fields: [],
+            default_parameters,
+            frame_template: "template.default",
+            media_workflow,
+            visual_prompt_prefix: "prefix",
+          };
+        },
+      } as unknown as StandardServices["templates"],
+    }, signal, fixture.runtime)).rejects.toThrow();
+  });
+
+  it("correlates the setup descriptor and category with the exact input template", async () => {
+    const fixture = planningFixture();
+    const setup = await setupEnvironment(fixture.input, fixture.services, signal, fixture.runtime);
+    const descriptor = setup.template!;
+
+    expect(() => standardContextSchema.parse({
+      ...setup,
+      template: { ...descriptor, bundle: alternateTemplate },
+    })).toThrow();
+    expect(() => standardContextSchema.parse({
+      ...setup,
+      template_category: "video",
+    })).toThrow();
+    expect(() => standardContextSchema.parse({
+      ...setup,
+      template: null,
+      template_category: "image",
+    })).toThrow();
+
+    await expectFrozenWorkflowFailure(
+      setupEnvironment(fixture.input, {
+        ...fixture.services,
+        templates: {
+          async describe() {
+            return { ...descriptor, bundle: alternateTemplate };
+          },
+        },
+      }, signal, fixture.runtime),
+      "Standard planning state is invalid",
+    );
+  });
+
+  it("rejects every post-setup transition resumed without its descriptor", async () => {
+    const fixture = planningFixture({ template_category: "static" });
+    const completed = await runPlanningStages(fixture);
+    const missing = standardContextSchema.parse({
+      ...completed,
+      template: null,
+      template_category: null,
+    });
+
+    await expectFrozenWorkflowFailure(
+      generateContent(missing, fixture.services, signal),
+      "Standard planning state is invalid",
+    );
+    await expectFrozenWorkflowFailure(
+      determineTitle(missing, fixture.services, signal),
+      "Standard planning state is invalid",
+    );
+    await expectFrozenWorkflowFailure(
+      planVisuals(missing, fixture.services, signal),
+      "Standard planning state is invalid",
+    );
+    await expectFrozenWorkflowFailure(
+      initializeStoryboard(missing, fixture.runtime),
+      "Standard planning state is invalid",
+    );
+
+    const { template: _omitted, ...legacyCheckpoint } = completed;
+    await expectFrozenWorkflowFailure(
+      generateContent(
+        legacyCheckpoint as Parameters<typeof generateContent>[0],
+        fixture.services,
+        signal,
+      ),
+      "Standard planning state is invalid",
+    );
+  });
+
+  it.each([
+    ["non-array", null],
+    ["non-string member", ["One.", 2]],
+    ["wrong count", ["Only one."]],
+    ["blank", ["One.", " \n "]],
+    ["over-bound", ["One.", "x".repeat(100_001)]],
+    ["credential", ["One.", "token=must-not-cross"]],
+    ["absolute path", ["One.", "open /private/narration.txt"]],
+  ])("maps malformed or unsafe narration output to the fixed failure: %s", async (_label, generatedNarrations) => {
+    const fixture = planningFixture({ generatedNarrations });
+    const setup = await setupEnvironment(fixture.input, fixture.services, signal, fixture.runtime);
+    await expectFrozenWorkflowFailure(
+      generateContent(setup, fixture.services, signal),
+      "Narration planning failed",
+    );
+  });
+
+  it.each([
+    ["non-string", 42],
+    ["blank", " \n "],
+    ["over-bound", "x".repeat(201)],
+    ["credential", "token=must-not-cross"],
+    ["absolute path", "open /private/title.txt"],
+  ])("maps malformed or unsafe title output to the fixed failure: %s", async (_label, generatedTitle) => {
+    const fixture = planningFixture({ generatedTitle, template_category: "static" });
+    let context = await setupEnvironment(fixture.input, fixture.services, signal, fixture.runtime);
+    context = await generateContent(context, fixture.services, signal);
+    await expectFrozenWorkflowFailure(
+      determineTitle(context, fixture.services, signal),
+      "Title planning failed",
+    );
+  });
+
+  it("rejects an unsafe supplied title at the title checkpoint", async () => {
+    const fixture = planningFixture({
+      title: "open /private/supplied-title.txt",
+      template_category: "static",
+    });
+    let context = await setupEnvironment(fixture.input, fixture.services, signal, fixture.runtime);
+    context = await generateContent(context, fixture.services, signal);
+    await expectFrozenWorkflowFailure(
+      determineTitle(context, fixture.services, signal),
+      "Title planning failed",
+    );
+  });
+
+  it.each([
+    ["non-array", null],
+    ["non-string member", ["first visual", 2]],
+    ["too few", ["first visual"]],
+    ["too many", ["first visual", "second visual", "third visual"]],
+    ["blank", ["first visual", " \n "]],
+    ["below word bound", ["first visual", "single"]],
+    ["above word bound", ["first visual", "one two three four five"]],
+    ["over character bound", ["first visual", "x".repeat(20_001)]],
+    ["credential", ["first visual", "token=must-not-cross prompt"]],
+    ["absolute path", ["first visual", "open /private/prompt.txt"]],
+  ])("maps malformed or unsafe visual output to the fixed failure: %s", async (_label, generatedVisualPrompts) => {
+    const fixture = planningFixture({ generatedVisualPrompts });
+    let context = await setupEnvironment(fixture.input, fixture.services, signal, fixture.runtime);
+    context = await generateContent(context, fixture.services, signal);
+    context = await determineTitle(context, fixture.services, signal);
+    await expectFrozenWorkflowFailure(
+      planVisuals(context, fixture.services, signal),
+      "Visual prompt planning failed",
+    );
+  });
+
+  it("preserves ordinary Basic/Bearer prose and ordinary web URLs at every checkpoint", async () => {
+    const fixture = planningFixture({
+      generatedNarrations: ["Basic introduction", "Bearer instrument"],
+      generatedTitle: "Basic Bearer prose",
+      generatedVisualPrompts: [
+        "visit https://example.test/first",
+        "watch wss://example.test/second",
+      ],
+    });
+    let context = await setupEnvironment(fixture.input, fixture.services, signal, fixture.runtime);
+    context = await generateContent(context, fixture.services, signal);
+    expect(context.narrations).toEqual(["Basic introduction", "Bearer instrument"]);
+    context = await determineTitle(context, fixture.services, signal);
+    expect(context.title).toBe("Basic Bearer pr");
+    context = await planVisuals(context, fixture.services, signal);
+    expect(context.visual_prompts).toEqual([
+      "Cinematic: visit https://example.test/first",
+      "Cinematic: watch wss://example.test/second",
+    ]);
+  });
+
+  it("stores only a validated registered workflow identity for workflow speech", async () => {
+    const registered = planningFixture({
+      speech_mode: "workflow",
+      speech_workflow_id: "workflow.speech.reviewed",
+    });
+    expect((await runPlanningStages(registered)).storyboard?.config.tts_workflow)
+      .toBe("workflow.speech.reviewed");
+
+    const absent = planningFixture({ speech_mode: "workflow" });
+    expect((await runPlanningStages(absent)).storyboard?.config.tts_workflow).toBeNull();
+
+    const pathShaped = planningFixture({
+      speech_mode: "workflow",
+      speech_workflow_id: "/private/workflow.json",
+    });
+    await expectFrozenWorkflowFailure(
+      runPlanningStages(pathShaped),
+      "Standard planning state is invalid",
+    );
+  });
+
+  it("resolves an exact registry workflow independently of input selection", async () => {
+    expectTypeOf<ReturnType<StandardCapabilityPort["resolve"]>>()
+      .toEqualTypeOf<Promise<unknown>>();
+    const calls: StandardCapabilityResolveRequest[] = [];
+    const capabilities: StandardCapabilityPort = {
+      async resolve(request) {
+        calls.push(parseStandardCapabilityResolveRequest(request));
+        return runningHubWorkflowDescriptor;
+      },
+    };
+    const request = parseStandardCapabilityResolveRequest({
+      media_kind: "video",
+      registry_identity: "workflow.video.reviewed",
+      selection: null,
+    });
+
+    const descriptor = parseStandardCapabilityResolution(
+      request,
+      await capabilities.resolve(request, signal),
+    );
+
+    expect(calls).toEqual([{
+      media_kind: "video",
+      registry_identity: "workflow.video.reviewed",
+      selection: null,
+    }]);
+    expect(descriptor).toMatchObject({
+      execution: "workflow",
+      media_kind: "video",
+      registry_identity: "workflow.video.reviewed",
+      runninghub_eligible: true,
+      supports_cancel: true,
+    });
+  });
+
+  it("correlates a genuinely local direct capability without a selection", () => {
+    const request = {
+      media_kind: "audio",
+      registry_identity: null,
+      selection: null,
+    } as const;
+
+    expect(parseStandardCapabilityResolution(request, localDirectDescriptor))
+      .toEqual(localDirectDescriptor);
+  });
+
+  it("allows the registry result to fill an omitted selection workflow identity", () => {
+    const request = {
+      media_kind: "video",
+      registry_identity: "workflow.video.reviewed",
+      selection: {
+        model_id: "video-reviewed",
+        provider_id: "runninghub",
+      },
+    } as const;
+
+    expect(parseStandardCapabilityResolution(request, runningHubWorkflowDescriptor))
+      .toEqual(runningHubWorkflowDescriptor);
+  });
+
+  it.each([
+    ["a null workflow selection", {
+      ...runningHubWorkflowDescriptor,
+      selection: null,
+    }],
+    ["a registry and selection mismatch", {
+      ...runningHubWorkflowDescriptor,
+      registry_identity: "workflow.video.other",
+    }],
+    ["spoofed RunningHub eligibility", {
+      ...nonRunningHubWorkflowDescriptor,
+      runninghub_eligible: true,
+    }],
+  ] as const)("rejects %s in a capability descriptor", (_name, descriptor) => {
+    expect(() => parseStandardCapabilityDescriptor(descriptor)).toThrow();
+  });
+
+  it("preserves distinct direct provider and adapter identities", () => {
+    const descriptor = {
+      ...providerDirectDescriptor,
+      adapter: { id: "dashscope-media", version: "1.0.0" },
+      selection: {
+        ...providerDirectDescriptor.selection,
+        provider_id: "dashscope",
+      },
+    } as const;
+
+    expect(parseStandardCapabilityDescriptor(descriptor)).toEqual(descriptor);
+  });
+
+  it("rejects unsafe and contradictory capability resolve identities", () => {
+    expect(() => parseStandardCapabilityResolveRequest({
+      media_kind: "video",
+      registry_identity: "/private/workflow.json",
+      selection: null,
+    })).toThrow();
+    expect(() => parseStandardCapabilityResolveRequest({
+      media_kind: "video",
+      registry_identity: "workflow.video.reviewed",
+      selection: {
+        ...runningHubWorkflowDescriptor.selection,
+        workflow_id: "workflow.video.other",
+      },
+    })).toThrow();
+  });
+
+  it.each([
+    ["requested workflow A with result B", {
+      media_kind: "video",
+      registry_identity: "workflow.video.requested",
+      selection: null,
+    }, {
+      ...runningHubWorkflowDescriptor,
+      registry_identity: "workflow.video.returned",
+      selection: {
+        ...runningHubWorkflowDescriptor.selection,
+        workflow_id: "workflow.video.returned",
+      },
+    }],
+    ["a requested media kind with a different result kind", {
+      media_kind: "image",
+      registry_identity: "workflow.video.reviewed",
+      selection: null,
+    }, runningHubWorkflowDescriptor],
+    ["a requested provider with a different result provider", {
+      media_kind: "video",
+      registry_identity: "workflow.video.reviewed",
+      selection: {
+        model_id: "video-reviewed",
+        provider_id: "replicate",
+      },
+    }, runningHubWorkflowDescriptor],
+    ["a requested model with a different result model", {
+      media_kind: "video",
+      registry_identity: "workflow.video.reviewed",
+      selection: {
+        model_id: "video-other",
+        provider_id: "runninghub",
+      },
+    }, runningHubWorkflowDescriptor],
+    ["a direct provider request returning a workflow", {
+      media_kind: "video",
+      registry_identity: null,
+      selection: {
+        model_id: "video-reviewed",
+        provider_id: "runninghub",
+      },
+    }, runningHubWorkflowDescriptor],
+    ["a null/null request returning a provider capability", {
+      media_kind: "image",
+      registry_identity: null,
+      selection: null,
+    }, providerDirectDescriptor],
+    ["a null/null request returning a workflow", {
+      media_kind: "video",
+      registry_identity: null,
+      selection: null,
+    }, runningHubWorkflowDescriptor],
+  ] as const)("rejects resolution pair mismatch: %s", (_name, request, descriptor) => {
+    expect(parseStandardCapabilityResolveRequest(request)).toEqual(request);
+    expect(parseStandardCapabilityDescriptor(descriptor)).toEqual(descriptor);
+    expect(() => parseStandardCapabilityResolution(request, descriptor)).toThrow();
+  });
+});

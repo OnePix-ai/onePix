@@ -1,0 +1,66 @@
+export {
+  MAX_JSON_BYTES,
+  StorageFailure,
+  writeAtomicCanonicalJson,
+  writeAtomicJson,
+} from "./atomic-json.js";
+export {
+  AgentStoreError,
+  recoverInterruptedAgentStoreWrites,
+} from "./agent-record-file.js";
+export { FileAgentSessionStore } from "./agent-session-store.js";
+export { FileAgentTraceStore } from "./agent-trace-store.js";
+export { FileMemoryStore } from "./file-memory-store.js";
+export { FileDocumentStore } from "./file-document-store.js";
+export { FsCheckpointStore } from "./checkpoint-store.js";
+export { FsBatchSummaryStore } from "./batch-summary-store.js";
+export {
+  FsProviderSnapshotStore,
+  type ProviderSnapshotVerifier,
+} from "./provider-snapshot-store.js";
+export { FsArtifactStore, MAX_ARTIFACT_BYTES } from "./artifact-store.js";
+export { FsTaskIndex } from "./task-index.js";
+export {
+  LayeredResourceResolver,
+  MAX_RESOURCE_BYTES,
+  type LayeredResourceRoots,
+} from "./resource-resolver.js";
+export { FsEventStore, MAX_EVENT_LINE_BYTES } from "./event-store.js";
+export {
+  LegacyHistoryReader,
+  type LegacyHistoryBundle,
+  type LegacyDiagnosticCallback,
+} from "./legacy-history.js";
+export {
+  LegacyHistoryImporter,
+  type LegacyHistoryImportItem,
+  type LegacyHistoryImportResult,
+} from "./legacy-history-importer.js";
+export {
+  FsHistoryDeletion,
+  type HistoryDeletedResult,
+  type HistoryDeletionFileSystem,
+  type HistoryDeletionIndex,
+  type HistoryDeletionOptions,
+  type HistoryTrashCleanupResult,
+} from "./history-deletion.js";
+export {
+  FsHistoryRepository,
+  type HistoryDirectoryEntry,
+  type HistoryDirectoryPort,
+  type HistoryReconcileResult,
+  type HistoryRepositoryOptions,
+  type HistoryStoredBundle,
+} from "./history-repository.js";
+export { FsTaskStore } from "./task-store.js";
+export { FsDirectMediaTaskBindingPersistence } from "./direct-media-task-binding-persistence.js";
+export { FsWorkflowTaskBindingPersistence } from "./workflow-task-binding-persistence.js";
+export {
+  MAX_TASK_RESOURCE_BYTES,
+  TASK_RESOURCE_CHUNK_BYTES,
+  TaskResourceStore,
+  type TaskResourceImportHandle,
+  type TaskResourceImportSource,
+  type TaskResourceResolution,
+  type TaskResourceStoreOptions,
+} from "./task-resource-store.js";

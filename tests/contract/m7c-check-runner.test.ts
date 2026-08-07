@@ -1,0 +1,241 @@
+import {
+  mkdtemp,
+  readFile,
+  readdir,
+  rm,
+  stat,
+} from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { dirname, join, relative } from "node:path";
+import { fileURLToPath } from "node:url";
+
+import { afterEach, describe, expect, it } from "vitest";
+
+// @ts-expect-error Executable check runner intentionally has no declaration file.
+import { M7C_CHECK_PHASES, runM7CCheck } from "../../scripts/m7c/check.mjs";
+// @ts-expect-error Executable production scan intentionally has no declaration file.
+import { scanM7CProductionSources } from "../../scripts/run-m7c-production-scan.mjs";
+
+const roots: string[] = [];
+const repositoryRoot = join(dirname(fileURLToPath(import.meta.url)), "../..");
+
+afterEach(async () => {
+  await Promise.all(roots.splice(0).map((root) =>
+    rm(root, { force: true, recursive: true })
+  ));
+});
+
+describe("M7C local completion check", () => {
+  it("runs the exact seven local phases and writes atomic candidate evidence", async () => {
+    const root = await mkdtemp(join(tmpdir(), "onepix-m7c-check-"));
+    roots.push(root);
+    const evidencePath = join(root, "check.json");
+    const calls: string[][] = [];
+    const candidate = "a".repeat(40);
+    let tick = 0;
+
+    const result = await runM7CCheck({
+      evidencePath,
+      inspectCandidate: async () => ({ candidate, clean: true }),
+      now: () => new Date(1_700_000_000_000 + tick++ * 1_000),
+      repositoryRoot: root,
+      run: async (command: string, args: readonly string[]) => {
+        calls.push([command, ...args]);
+        return 0;
+      },
+    });
+
+    expect(M7C_CHECK_PHASES.map(({ id }: { id: string }) => id)).toEqual([
+      "formatting",
+      "typecheck",
+      "focused-vitest",
+      "build",
+      "electron-e2e",
+      "responsive-layout",
+      "production-scan",
+    ]);
+    expect(calls).toEqual(M7C_CHECK_PHASES.map(
+      ({ command, args }: { command: string; args: readonly string[] }) => [
+        command,
+        ...args,
+      ],
+    ));
+    const commands = calls.map((call) => call.join(" ")).join("\n");
+    expect(commands).toContain(
+      "tests/e2e/batch-create.electron.spec.ts tests/e2e/history-workbench.electron.spec.ts --workers=1",
+    );
+    expect(commands).not.toMatch(
+      /\bgh\b|git\s+push|workflow[_ -]?dispatch|package:current|package-smoke|curl|wget|https?:\/\//iu,
+    );
+    expect(result.local_status).toBe("LOCAL_PASS");
+    const evidence = JSON.parse(await readFile(evidencePath, "utf8"));
+    expect(evidence).toMatchObject({
+      candidate,
+      check: "m7c",
+      local_status: "LOCAL_PASS",
+      schema_version: 1,
+    });
+    expect(evidence.phases).toHaveLength(7);
+    expect(evidence.phases.every(({ status }: { status: string }) => status === "PASS"))
+      .toBe(true);
+    expect((await readdir(dirname(evidencePath))).filter((entry) =>
+      entry.endsWith(".tmp")
+    )).toEqual([]);
+    if (process.platform !== "win32") {
+      expect((await stat(evidencePath)).mode & 0o777).toBe(0o600);
+    }
+  });
+
+  it("stops at the first failure and rejects dirty or malformed candidates", async () => {
+    const root = await mkdtemp(join(tmpdir(), "onepix-m7c-check-"));
+    roots.push(root);
+    let calls = 0;
+    const result = await runM7CCheck({
+      evidencePath: join(root, "check.json"),
+      inspectCandidate: async () => ({ candidate: "b".repeat(40), clean: true }),
+      now: () => new Date("2026-08-04T00:00:00.000Z"),
+      repositoryRoot: root,
+      run: async () => ++calls === 4 ? 7 : 0,
+    });
+    expect(calls).toBe(4);
+    expect(result).toMatchObject({
+      local_status: "LOCAL_FAIL",
+      phases: [
+        { status: "PASS" },
+        { status: "PASS" },
+        { status: "PASS" },
+        { exit_code: 7, status: "FAIL" },
+      ],
+    });
+
+    const run = async () => {
+      calls += 1;
+      return 0;
+    };
+    const callsBeforeInvalid = calls;
+    await expect(runM7CCheck({
+      inspectCandidate: async () => ({ candidate: "c".repeat(40), clean: false }),
+      repositoryRoot: root,
+      run,
+    })).rejects.toThrow("clean committed candidate");
+    await expect(runM7CCheck({
+      inspectCandidate: async () => ({ candidate: "not-a-commit", clean: true }),
+      repositoryRoot: root,
+      run,
+    })).rejects.toThrow("candidate is invalid");
+    expect(calls).toBe(callsBeforeInvalid);
+  });
+
+  it("binds default evidence to clean HEAD and uses shell-free atomic execution", async () => {
+    const root = await mkdtemp(join(tmpdir(), "onepix-m7c-check-"));
+    roots.push(root);
+    const candidate = "d".repeat(40);
+    await runM7CCheck({
+      inspectCandidate: async () => ({ candidate, clean: true }),
+      now: () => new Date("2026-08-04T00:00:00.000Z"),
+      repositoryRoot: root,
+      run: async () => 0,
+    });
+    expect(JSON.parse(await readFile(join(
+      root,
+      "test-results",
+      "m7c",
+      candidate,
+      "local",
+      "check.json",
+    ), "utf8"))).toMatchObject({ candidate, check: "m7c" });
+
+    const source = await readFile(
+      join(repositoryRoot, "scripts", "m7c", "check.mjs"),
+      "utf8",
+    );
+    const entrypoint = await readFile(
+      join(repositoryRoot, "scripts", "run-m7c-check.mjs"),
+      "utf8",
+    );
+    expect(source).toMatch(/spawn\([\s\S]*?shell:\s*false/u);
+    expect(source).toMatch(/writeFile\([\s\S]*?mode:\s*0o600/u);
+    expect(source).toMatch(/rename\(temporary, path\)/u);
+    expect(entrypoint).toContain("M7C_CHECK_LOCAL_PASS phases=7");
+    expect(entrypoint).not.toContain("M7C_CHECK_LOCAL_FAIL");
+  });
+});
+
+describe("M7C production scan", () => {
+  it("accepts the production Batch ownership and packaged fixture boundary", async () => {
+    await expect(scanM7CProductionSources(repositoryRoot, {
+      scanBaseline: async () => "pass",
+    })).resolves.toBe("pass");
+  });
+
+  it.each([
+    {
+      file: "apps/desktop/src/renderer/src/features/tasks/BatchCreateForm.tsx",
+      label: "Renderer orchestration",
+      mutate: (source: string) => `${source}\nfor (;;) { await api.task.start(taskId, request); }\n`,
+    },
+    {
+      file: "apps/desktop/src/main/ipc-handlers.ts",
+      label: "non-Utility ownership",
+      mutate: (source: string) => `${source}\ncreateBatchUseCase({});\n`,
+    },
+    {
+      file: "apps/desktop/src/preload/api.ts",
+      label: "Preload methods",
+      mutate: (source: string) => source.replace(
+        "    start(\n      input:",
+        "    resume(): Promise<void>;\n    start(\n      input:",
+      ),
+    },
+    {
+      file: "apps/desktop/src/utility/index.ts",
+      label: "fixture guard",
+      mutate: (source: string) => source.replace(
+        "  process.env.ONEPIX_E2E_TEST_MODE,",
+        "  undefined,",
+      ),
+    },
+    {
+      file: "packages/contracts/src/batch.ts",
+      label: "activity projection",
+      mutate: (source: string) => source.replace(
+        "  batch_id: taskIdSchema,",
+        "  batch_id: taskIdSchema,\n  output: z.unknown(),",
+      ),
+    },
+    {
+      file: "apps/desktop/src/utility/batch/service.ts",
+      label: "Python runtime",
+      mutate: (source: string) => `${source}\nspawn("python3", ["worker.py"]);\n`,
+    },
+    {
+      file: "pnpm-workspace.yaml",
+      label: "allowBuilds",
+      mutate: (source: string) => `${source}  sharp: true\n`,
+    },
+  ])("rejects $label", async ({ file, mutate }) => {
+    const target = join(repositoryRoot, file);
+    await expect(scanM7CProductionSources(repositoryRoot, {
+      readText: async (path: string) => {
+        const source = await readFile(path, "utf8");
+        return path === target ? mutate(source) : source;
+      },
+      scanBaseline: async () => "pass",
+    })).rejects.toThrow(/M7C/u);
+  });
+
+  it("keeps the scan and local check commands local-only", async () => {
+    const packageJson = JSON.parse(await readFile(
+      join(repositoryRoot, "package.json"),
+      "utf8",
+    )) as { scripts?: Record<string, string> };
+    expect(packageJson.scripts?.["m7c:check"]).toBe(
+      "node scripts/run-m7c-check.mjs",
+    );
+    expect(packageJson.scripts?.["m7c:scan"]).toBe(
+      "node scripts/run-m7c-production-scan.mjs",
+    );
+    expect(relative(repositoryRoot, join(repositoryRoot, "scripts", "m7c")))
+      .toBe(join("scripts", "m7c"));
+  });
+});

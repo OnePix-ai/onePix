@@ -1,0 +1,90 @@
+import { mkdtemp, mkdir, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+
+import { afterEach, describe, expect, it } from "vitest";
+
+import { scanM9ProductionSources } from "../../scripts/m9/production-scan.mjs";
+
+const roots: string[] = [];
+
+afterEach(async () => {
+  await Promise.all(roots.splice(0).map((root) =>
+    rm(root, { force: true, recursive: true })
+  ));
+});
+
+async function fixtureTree(): Promise<string> {
+  const root = await mkdtemp(join(tmpdir(), "onepix-m9-scan-"));
+  roots.push(root);
+  await mkdir(join(root, "packages", "agent-runtime", "src"), { recursive: true });
+  await mkdir(join(root, "packages", "contracts", "src"), { recursive: true });
+  await mkdir(join(root, "apps", "desktop", "src", "renderer", "src"), { recursive: true });
+  await mkdir(join(root, "apps", "desktop", "src", "main"), { recursive: true });
+  await mkdir(join(root, "apps", "desktop", "src", "utility", "agent"), { recursive: true });
+  await mkdir(join(root, "resources", "skills"), { recursive: true });
+  await writeFile(join(root, "packages", "agent-runtime", "src", "adapter.ts"),
+    `export const x = 1;\n`);
+  await writeFile(join(root, "packages", "contracts", "src", "agent.ts"),
+    `export const y = 2;\n`);
+  await writeFile(join(root, "apps", "desktop", "src", "renderer", "src", "App.tsx"),
+    `export function App(){return null;}\n`);
+  await writeFile(join(root, "apps", "desktop", "src", "main", "index.ts"),
+    `export const main = true;\n`);
+  await writeFile(join(root, "apps", "desktop", "src", "utility", "agent", "service.ts"),
+    `export const service = true;\n`);
+  await writeFile(join(root, "resources", "skills", "script-to-video.v1.json"),
+    JSON.stringify({
+      allowed_tools: [{ id: "media.render", version: "1.0.0" }],
+      approval_policy: "explicit-before-start",
+      id: "script-to-video",
+      input_schema: { type: "object" },
+      instructions: "Plan.",
+      output_schema: { type: "object" },
+      retrieval_scopes: ["project"],
+      schema_version: 1,
+      version: "1.0.0",
+    }),
+  );
+  return root;
+}
+
+describe("M9 production scan", () => {
+  it("reports no violations for a clean fixture tree", async () => {
+    const root = await fixtureTree();
+    expect(await scanM9ProductionSources(root)).toEqual([]);
+  });
+
+  it("rejects Agent framework imports outside packages/agent-runtime", async () => {
+    const root = await fixtureTree();
+    await writeFile(join(root, "apps", "desktop", "src", "renderer", "src", "App.tsx"),
+      `import "@openai/agents";\nexport function App(){return null;}\n`);
+    expect(await scanM9ProductionSources(root)).toContain("agent_framework_outside_adapter");
+  });
+
+  it("rejects Main/Renderer agent execution authority outside Utility", async () => {
+    const root = await fixtureTree();
+    await writeFile(join(root, "apps", "desktop", "src", "main", "index.ts"),
+      `new PipelineRunner();\nexport const main = true;\n`);
+    expect(await scanM9ProductionSources(root)).toContain("agent_authority_outside_utility");
+  });
+
+  it("rejects executable or code-bearing Skill manifests", async () => {
+    const root = await fixtureTree();
+    await writeFile(join(root, "resources", "skills", "script-to-video.v1.json"),
+      JSON.stringify({
+        allowed_tools: [{ id: "media.render", version: "1.0.0" }],
+        approval_policy: "explicit-before-start",
+        code: "function run(){return 1;}",
+        id: "script-to-video",
+        input_schema: { type: "object" },
+        instructions: "Plan.",
+        output_schema: { type: "object" },
+        retrieval_scopes: ["project"],
+        schema_version: 1,
+        version: "1.0.0",
+      }),
+    );
+    expect(await scanM9ProductionSources(root)).toContain("executable_skill_manifest");
+  });
+});

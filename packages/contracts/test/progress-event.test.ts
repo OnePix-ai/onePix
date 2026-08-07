@@ -1,8 +1,21 @@
 import { describe, expect, it } from "vitest";
 
-import { progressEventSchema } from "../src/index.js";
+import {
+  progressEventSchema as domainProgressEventSchema,
+  taskIdSchema as domainTaskIdSchema,
+} from "@onepix/domain";
+
+import { ipcChannels, ipcContract, progressEventSchema, taskIdSchema } from "../src/index.js";
 
 describe("progressEventSchema", () => {
+  it("re-exports the Domain-owned schema objects", () => {
+    expect(progressEventSchema).toBe(domainProgressEventSchema);
+    expect(taskIdSchema).toBe(domainTaskIdSchema);
+    expect(ipcContract[ipcChannels.taskCancel].request.shape.task_id).toBe(
+      domainTaskIdSchema,
+    );
+  });
+
   it("accepts the Python snake_case event shape and rejects camelCase aliases", () => {
     const pythonEvent = progressEventSchema.safeParse({
       action: "audio",
@@ -67,6 +80,28 @@ describe("progressEventSchema", () => {
       frame_total: 2,
       progress: 0.25,
       step: 1,
+    });
+  });
+
+  it("preserves legacy null optional progress fields", () => {
+    expect(
+      progressEventSchema.parse({
+        action: null,
+        event_type: "frame_step",
+        extra_info: null,
+        frame_current: null,
+        frame_total: null,
+        progress: 0.25,
+        step: null,
+      }),
+    ).toEqual({
+      action: null,
+      event_type: "frame_step",
+      extra_info: null,
+      frame_current: null,
+      frame_total: null,
+      progress: 0.25,
+      step: null,
     });
   });
 

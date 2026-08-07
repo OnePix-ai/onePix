@@ -1,0 +1,80 @@
+import { readdir } from "node:fs/promises";
+import { join } from "node:path";
+
+import { describe, expect, it } from "vitest";
+
+// @ts-ignore Executable package policy intentionally has no declaration file.
+import { assertNoM5CProductionMaterial, assertNoM5CSourceMaterial } from "../../scripts/m5c/package-policy.mjs";
+// @ts-ignore Executable audit runtime intentionally has no declaration file.
+import { scanM5CProductionSources } from "../../scripts/m5c-audit.runtime.mjs";
+// @ts-ignore Executable source inventory intentionally has no declaration file.
+import { M5C_PROVIDER_SOURCE_PATHS } from "../../scripts/m5c/provider-source-paths.mjs";
+// @ts-ignore Executable source inventory intentionally has no declaration file.
+import { M5A_PROVIDER_SOURCE_ALLOWLIST } from "../../scripts/m5a/sensitive-source-policy.mjs";
+// @ts-ignore Executable source inventory intentionally has no declaration file.
+import { M5B_PROVIDER_SOURCE_PATHS } from "../../scripts/m5b/provider-source-paths.mjs";
+// @ts-ignore Executable source inventory intentionally has no declaration file.
+import { M5D_PROVIDER_SOURCE_PATHS } from "../../scripts/m5d/provider-source-paths.mjs";
+
+describe("M5C production boundaries", () => {
+  it.each([
+    ["bridge.py", "print('production')", /Python/iu],
+    ["runtime.js", "spawn('python3', ['worker.py'])", /Python/iu],
+    ["runtime.js", "import OpenAI from 'openai'", /vendor SDK/iu],
+    ["runtime.js", "const root = '../Pixelle-Video/reference'", /sibling/iu],
+    ["runtime.js", "createTestOnlyProviderHttpGrant()", /test material/iu],
+    ["runtime.js", "const key = 'sk-proj-123456789012345678901234'", /key|secret/iu],
+    [
+      "runtime.js",
+      "const url = 'https://media.example/x?X-Amz-Signature=0123456789abcdef'",
+      /signed URL/iu,
+    ],
+  ])("rejects forbidden production material in %s", (path, source, message) => {
+    expect(() => assertNoM5CProductionMaterial(path, Buffer.from(source)))
+      .toThrow(message);
+  });
+
+  it("allows protocol-level HTTP source without vendor SDK or credential literals", () => {
+    expect(() => assertNoM5CSourceMaterial(
+      "packages/provider-adapters/src/dashscope/image-adapter.ts",
+      Buffer.from("export const endpoint = new URL('/api/v1/images', baseUrl);"),
+    )).not.toThrow();
+  });
+
+  it("governs every direct-media provider source included in the desktop build", () => {
+    expect(M5C_PROVIDER_SOURCE_PATHS).toEqual(expect.arrayContaining([
+      "packages/provider-adapters/src/direct-media/async-runtime.ts",
+      "packages/provider-adapters/src/dashscope/image-adapter.ts",
+      "packages/provider-adapters/src/dashscope/video-adapter.ts",
+      "packages/provider-adapters/src/dashscope/vision-adapter.ts",
+      "packages/provider-adapters/src/openai-image/adapter.ts",
+      "packages/provider-adapters/src/volcengine-ark/image-adapter.ts",
+      "packages/provider-adapters/src/volcengine-ark/video-adapter.ts",
+      "packages/provider-adapters/src/kling/adapter.ts",
+      "packages/provider-adapters/src/node/kling-jwt.ts",
+      "packages/provider-adapters/src/node/media-http-transport.ts",
+    ]));
+  });
+
+  it("covers every executable provider-adapter source with one governed milestone", async () => {
+    const sourceRoot = join(process.cwd(), "packages", "provider-adapters", "src");
+    const files = (await readdir(sourceRoot, { recursive: true, withFileTypes: true }))
+      .filter((entry) => entry.isFile() && /\.(?:mjs|ts)$/u.test(entry.name) && !/\.d\.(?:mts|ts)$/u.test(entry.name))
+      .map((entry) => {
+        const parent = entry.parentPath.slice(sourceRoot.length + 1).replaceAll("\\", "/");
+        return `packages/provider-adapters/src/${parent === "" ? "" : `${parent}/`}${entry.name}`;
+      })
+      .sort();
+    const governed = new Set([
+      ...M5A_PROVIDER_SOURCE_ALLOWLIST,
+      ...M5B_PROVIDER_SOURCE_PATHS,
+      ...M5C_PROVIDER_SOURCE_PATHS,
+      ...M5D_PROVIDER_SOURCE_PATHS,
+    ]);
+    expect(files.filter((path) => !governed.has(path))).toEqual([]);
+  });
+
+  it("bounded-scans the current production trees", async () => {
+    await expect(scanM5CProductionSources(process.cwd())).resolves.toBe("pass");
+  });
+});

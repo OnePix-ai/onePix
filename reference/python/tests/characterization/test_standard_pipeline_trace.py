@@ -669,3 +669,39 @@ async def test_finalize_returns_success_and_logs_current_persistence_error(
             error="OSError: disk full",
         )
     ]
+
+
+@pytest.mark.asyncio
+async def test_fake_persistence_can_fail_only_storyboard_write(tmp_path):
+    recorder = TraceRecorder.for_root(tmp_path)
+    failure = OSError("disk full")
+    persistence = FakePersistenceService(
+        recorder,
+        storyboard_error=failure,
+    )
+    config = StoryboardConfig(
+        task_id=TASK_ID,
+        media_width=1080,
+        media_height=1920,
+    )
+    storyboard = Storyboard(title="Fixed", config=config)
+
+    await persistence.save_task_metadata(
+        TASK_ID,
+        {
+            "status": "completed",
+            "result": {
+                "n_frames": 0,
+                "video_path": str(tmp_path / "final.mp4"),
+            },
+        },
+    )
+    with pytest.raises(OSError, match="disk full"):
+        await persistence.save_storyboard(TASK_ID, storyboard)
+
+    assert [record.name for record in recorder.records] == [
+        "save_task_metadata",
+        "save_storyboard",
+    ]
+    assert recorder.records[0].error is None
+    assert recorder.records[1].error == "OSError: disk full"

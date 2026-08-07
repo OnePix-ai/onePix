@@ -1,0 +1,147 @@
+import { mkdir, mkdtemp, readFile, rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+
+import { afterEach, beforeEach, describe, expect, it } from "vitest";
+
+import { createAtomicFileAdapter } from "../src/main/atomic-file-adapter.js";
+import type { AtomicFileAdapter } from "../src/main/credential-service.js";
+import { PersistentSettingsService } from "../src/main/settings-service.js";
+
+class GateFile implements AtomicFileAdapter {
+  readonly writes: Uint8Array[] = [];
+  value: Uint8Array | undefined;
+  writeGate: Promise<void> | undefined;
+
+  async readAtomic(): Promise<Uint8Array | undefined> {
+    return this.value === undefined ? undefined : new Uint8Array(this.value);
+  }
+
+  async writeAtomic(value: Uint8Array): Promise<void> {
+    this.writes.push(new Uint8Array(value));
+    await this.writeGate;
+    this.value = new Uint8Array(value);
+  }
+}
+
+describe("PersistentSettingsService", () => {
+  let root = "";
+
+  beforeEach(async () => {
+    root = await mkdtemp(join(tmpdir(), "onepix-settings-service-"));
+  });
+
+  afterEach(async () => {
+    await rm(root, { force: true, recursive: true });
+  });
+
+  function createService(
+    file: AtomicFileAdapter = createAtomicFileAdapter(root, "settings.json"),
+  ): PersistentSettingsService {
+    return new PersistentSettingsService(file);
+  }
+
+  it("persists only ordinary settings across reconstruction", async () => {
+    const service = createService();
+
+    const updated = await service.update({
+      locale: "zh-CN",
+      theme: "dark",
+    });
+
+    expect(updated).toEqual({ locale: "zh-CN", theme: "dark" });
+    expect(await createService().get()).toEqual(updated);
+    expect(JSON.parse(await readFile(join(root, "settings.json"), "utf8")))
+      .toEqual(updated);
+  });
+
+  it("drops provider and recursively sensitive keys without deleting unrelated settings", async () => {
+    const service = createService();
+
+    const result = await service.update({
+      access_token: "access-secret",
+      api_key: "api-secret",
+      api_key_configured: true,
+      locale: "zh-CN",
+      nested: {
+        label: "ordinary",
+        password: "nested-secret",
+        refresh_token: "refresh-secret",
+      },
+      provider_url: "https://legacy.example",
+      theme: "dark",
+    });
+
+    expect(result).toEqual({
+      locale: "zh-CN",
+      nested: { label: "ordinary" },
+      theme: "dark",
+    });
+    const persisted = await readFile(join(root, "settings.json"), "utf8");
+    expect(persisted).not.toMatch(
+      /access-secret|api-secret|nested-secret|refresh-secret|provider_url/,
+    );
+  });
+
+  it("reads one narrow legacy provider URL seam without exposing legacy sensitive keys from get", async () => {
+    const file = createAtomicFileAdapter(root, "settings.json");
+    await file.writeAtomic(
+      new TextEncoder().encode(
+        JSON.stringify({
+          api_key: "must-not-cross",
+          provider_url: "https://legacy.example",
+          theme: "dark",
+        }),
+      ),
+    );
+    const service = createService(file);
+
+    expect(await service.get()).toEqual({ theme: "dark" });
+    expect(await service.readLegacyProviderSettings()).toEqual({
+      provider_url: "https://legacy.example",
+    });
+    expect(JSON.stringify(await service.readLegacyProviderSettings()))
+      .not.toContain("must-not-cross");
+  });
+
+  it("serializes concurrent ordinary writes", async () => {
+    const file = new GateFile();
+    let releaseFirst: (() => void) | undefined;
+    file.writeGate = new Promise<void>((resolve) => {
+      releaseFirst = resolve;
+    });
+    const service = createService(file);
+
+    const first = service.update({ theme: "dark" });
+    const second = service.update({ theme: "light" });
+    await Promise.resolve();
+    expect(file.writes).toHaveLength(1);
+
+    file.writeGate = undefined;
+    releaseFirst?.();
+    await Promise.all([first, second]);
+    expect(file.writes).toHaveLength(2);
+    expect(await service.get()).toEqual({ theme: "light" });
+  });
+
+  it("sanitizes malformed input and persistence errors", async () => {
+    const service = createService();
+
+    await expect(service.update(null)).rejects.toMatchObject({
+      code: "SETTINGS_INVALID",
+      message: "Settings are invalid",
+    });
+
+    await rm(root, { recursive: true });
+    await mkdir(join(root, "settings.json"), { recursive: true });
+    await expect(
+      service.update({ api_key: "provider-secret", theme: "dark" }),
+    ).rejects.toMatchObject({
+      code: "SETTINGS_PERSISTENCE_FAILED",
+      message: "Settings persistence failed",
+    });
+    await expect(
+      service.update({ api_key: "provider-secret", theme: "dark" }),
+    ).rejects.not.toThrow(/provider-secret|onepix-settings-service/);
+  });
+});

@@ -1,0 +1,812 @@
+import {
+  modelDescriptorSchema,
+  ProviderOperationError,
+  safeProviderProfileSchema,
+  videoGenerationRequestSchema,
+  videoGenerationResultSchema,
+  type ModelDescriptor,
+  type ProviderConfigSnapshot,
+  type ProviderFailure,
+  type ProviderFailureCode,
+  type ProviderFailurePhase,
+  type SafeProviderProfile,
+  type StrictJsonRecord,
+  type VideoGenerationPort,
+  type VideoGenerationRequest,
+  type VideoGenerationResult,
+} from "@onepix/model-ports";
+
+import { canonicalProviderJson } from "../core/canonical-json.js";
+import { createProviderFailure } from "../core/failure.js";
+import { ProviderConcurrencyRegistry, type ProviderSemaphoreClock } from "../core/semaphore.js";
+import { verifyProviderConfigSnapshot } from "../core/snapshot.js";
+import {
+  directMediaMaterializationRequestSchema,
+  directMediaModelBindingMatchesModel,
+  executeAsyncDirectMedia,
+  verifyDirectMediaMaterializedResult,
+  type AsyncDirectMediaFailureObservation,
+  type AsyncDirectMediaFailureObservationInput,
+  type AsyncDirectMediaPollResult,
+  type AsyncDirectMediaRetry,
+  type DirectMediaMaterializationRequest,
+  type DirectMediaMaterializedResult,
+  type DirectMediaModelBinding,
+  type DirectMediaResourceResolver,
+  type DirectMediaResultMaterializer,
+  type DirectMediaTaskBindingStore,
+  type DirectMediaTaskRecovery,
+} from "../direct-media/index.js";
+import type { ProviderHttpResponse } from "../http/contracts.js";
+import {
+  MAX_PROVIDER_MEDIA_DATA_URL_DECODED_BYTES,
+  MAX_PROVIDER_MEDIA_JSON_BODY_BYTES,
+  type ProviderMediaHttpRequest,
+} from "../node/media-http-transport.js";
+import {
+  seedanceVideoAcceptedResponseSchema,
+  seedanceVideoPollResponseSchema,
+  seedanceVideoCancelResponseSchema,
+  parseSeedanceProviderJson,
+  seedanceVideoParameterValidator,
+  seedanceVideoRequestSchema,
+} from "./schemas.js";
+
+const ADAPTER = { id: "volcengine-ark-media", version: "1.0.0" } as const;
+const CORE_ADAPTER = { id: "provider-core", version: "1.0.0" } as const;
+const CORE_PROVIDER_ID = "provider-core";
+const FALLBACK_CORRELATION_ID = "correlation_00000000000000000000000000";
+const MODEL_ID = "doubao-seedance-2-0-260128";
+const MODEL_VERSION = "260128";
+const PROTOCOL = "ark-video-v3-async";
+const SUBMIT_PATH = "/api/v3/contents/generations/tasks";
+
+type PreparedVideoInput = {
+  readonly kind: VideoGenerationRequest["inputs"][number]["kind"];
+  readonly url: string;
+};
+
+type SeedanceVideoProviderResult = {
+  readonly url: string;
+};
+
+export interface SeedanceVideoHttpTransport {
+  request(
+    input: Omit<ProviderMediaHttpRequest, "multipart">,
+    signal: AbortSignal,
+  ): Promise<ProviderHttpResponse>;
+}
+
+export interface SeedanceVideoAdapterDependencies {
+  readonly clock: ProviderSemaphoreClock;
+  readonly concurrency: ProviderConcurrencyRegistry;
+  readonly materializer: DirectMediaResultMaterializer;
+  readonly media: SeedanceVideoHttpTransport;
+  readonly observe_failure: (
+    input: AsyncDirectMediaFailureObservationInput,
+  ) => Promise<AsyncDirectMediaFailureObservation>;
+  readonly poll_interval_ms: number;
+  readonly recovery?: DirectMediaTaskRecovery;
+  readonly resources: DirectMediaResourceResolver;
+  readonly sleeper: AsyncDirectMediaRetry["sleeper"];
+  readonly snapshot: ProviderConfigSnapshot;
+  readonly store: DirectMediaTaskBindingStore;
+}
+
+export class SeedanceVideoAdapter implements VideoGenerationPort {
+  readonly #binding: DirectMediaModelBinding;
+  readonly #dependencies: SeedanceVideoAdapterDependencies;
+  readonly #model: ModelDescriptor;
+  readonly #profile: SafeProviderProfile;
+  readonly #snapshot: ProviderConfigSnapshot;
+
+  constructor(
+    profile: SafeProviderProfile,
+    model: ModelDescriptor,
+    binding: DirectMediaModelBinding,
+    dependencies: SeedanceVideoAdapterDependencies,
+  ) {
+    try {
+      this.#profile = safeProviderProfileSchema.parse(profile) as SafeProviderProfile;
+      this.#model = modelDescriptorSchema.parse(model) as ModelDescriptor;
+      this.#binding = binding;
+      this.#dependencies = dependencies;
+      this.#snapshot = verifyProviderConfigSnapshot(dependencies.snapshot);
+      this.#assertConfiguration();
+    } catch {
+      throw new TypeError("Seedance Video adapter configuration is invalid");
+    }
+  }
+
+  async generate(
+    untrusted: VideoGenerationRequest,
+    signal: AbortSignal,
+  ): Promise<VideoGenerationResult> {
+    const correlationId = safeCorrelationId(untrusted);
+    let request: VideoGenerationRequest;
+    let parameters: StrictJsonRecord;
+    try {
+      request = videoGenerationRequestSchema.parse(untrusted);
+      this.#assertSelection(request);
+      parameters = this.#parameters(request);
+      this.#assertRequest(request);
+    } catch {
+      throw this.#failure("CONFIG_INVALID", correlationId, "configure", false);
+    }
+    if (signal.aborted) throw this.#failure("CANCELLED", request.correlation_id, "cancel", false);
+    const deadlineAtMs = this.#deadlineAtMs(request.correlation_id);
+    try {
+      return await this.#dependencies.concurrency.run(
+        `${this.#snapshot.snapshot_id}:${this.#profile.provider_id}:video`,
+        this.#profile.limits.concurrency,
+        { deadline_at_ms: deadlineAtMs, signal },
+        () => this.#generate(request, parameters, signal, deadlineAtMs),
+      );
+    } catch (value) {
+      throw this.#remapFailure(value, request.correlation_id);
+    }
+  }
+
+  async #generate(
+    request: VideoGenerationRequest,
+    parameters: StrictJsonRecord,
+    signal: AbortSignal,
+    deadlineAtMs: number,
+  ): Promise<VideoGenerationResult> {
+    const recovery = this.#dependencies.recovery;
+    const unknownPolls = {
+      count: 0,
+      limit: recovery === undefined ? this.#profile.limits.max_attempts : 1,
+    };
+    if (recovery !== undefined && !this.#recoveryMatches(recovery, request)) {
+      throw this.#failure("CONFIG_INVALID", request.correlation_id, "configure", false);
+    }
+    const submitBody = recovery === undefined
+      ? await this.#requestBody(request, parameters, signal, deadlineAtMs)
+      : undefined;
+    const materialized = await executeAsyncDirectMedia<SeedanceVideoProviderResult>({
+      execution: recovery === undefined ? {
+        bind_input: (accepted) => ({
+          credential_ref: this.#profile.credential_ref!,
+          external_task_ref: accepted.external_task_ref,
+          model: this.#model,
+          profile: this.#profile,
+          protocol: this.#binding.protocol,
+          snapshot: this.#snapshot,
+          task_id: request.task_id,
+        }),
+        kind: "new",
+      } : {
+        kind: "recovery",
+        recovery,
+      },
+      failure_context: {
+        adapter: ADAPTER,
+        correlation_id: request.correlation_id,
+        model_id: this.#model.model_id,
+        provider_id: this.#profile.provider_id,
+      },
+      materialize: async (result, persisted, operationSignal) => this.#materializeProviderResult(
+        result,
+        persisted.identity.task_id,
+        request.correlation_id,
+        operationSignal,
+      ),
+      observe_failure: this.#dependencies.observe_failure,
+      poll_interval_ms: this.#dependencies.poll_interval_ms,
+      protocol: {
+        submit: async (operationSignal) => {
+          if (submitBody === undefined) {
+            throw this.#failure("CONFIG_INVALID", request.correlation_id, "configure", false);
+          }
+          const response = await this.#request(
+            this.#dependencies.media,
+            this.#httpRequest({
+              headers: { accept: "application/json" },
+              json: submitBody,
+              method: "POST",
+              operation: "non-idempotent-submit",
+              path: SUBMIT_PATH,
+            }, deadlineAtMs, request.correlation_id),
+            operationSignal,
+            request.correlation_id,
+            "submit",
+          );
+          this.#throwForStatus(response, request.correlation_id, "submit");
+          try {
+            const parsed = seedanceVideoAcceptedResponseSchema.parse(parseSeedanceProviderJson(response.body));
+            return { external_task_ref: parsed.id };
+          } catch {
+            throw this.#failure("OUTPUT_INVALID", request.correlation_id, "decode", false);
+          }
+        },
+        poll: async (externalTaskRef, operationSignal) => this.#poll(
+          externalTaskRef,
+          request.correlation_id,
+          operationSignal,
+          deadlineAtMs,
+          unknownPolls,
+        ),
+        cancel: async (externalTaskRef, operationSignal) => this.#cancel(
+          externalTaskRef,
+          request.correlation_id,
+          operationSignal,
+          deadlineAtMs,
+        ),
+      },
+      retry: {
+        clock: this.#dependencies.clock,
+        policy: this.#retryPolicy(deadlineAtMs),
+        sleeper: this.#dependencies.sleeper,
+      },
+      store: this.#dependencies.store,
+    }, signal);
+
+    if (materialized.kind !== "video") {
+      throw this.#failure("OUTPUT_INVALID", request.correlation_id, "download", false);
+    }
+    return videoGenerationResultSchema.parse({
+      adapter: ADAPTER,
+      artifact: materialized.artifact,
+      diagnostics: [],
+      duration_seconds: materialized.duration_seconds,
+      height: materialized.height,
+      mime_type: materialized.mime_type,
+      task_id: materialized.task_id,
+      width: materialized.width,
+    });
+  }
+
+  async #poll(
+    externalTaskRef: string,
+    correlationId: string,
+    signal: AbortSignal,
+    deadlineAtMs: number,
+    unknownPolls: { count: number; limit: number },
+  ): Promise<AsyncDirectMediaPollResult<SeedanceVideoProviderResult>> {
+    const response = await this.#request(
+      this.#dependencies.media,
+      this.#httpRequest({
+        headers: { accept: "application/json" },
+        method: "GET",
+        operation: "read",
+        path: `${SUBMIT_PATH}/${encodeURIComponent(externalTaskRef)}`,
+      }, deadlineAtMs, correlationId),
+      signal,
+      correlationId,
+      "poll",
+    );
+    this.#throwForStatus(response, correlationId, "poll");
+    try {
+      const parsed = seedanceVideoPollResponseSchema.parse(parseSeedanceProviderJson(response.body));
+      if (parsed.id !== externalTaskRef) throw new TypeError();
+      switch (parsed.status) {
+        case "queued": return { kind: "pending", status: "queued" };
+        case "running": return { kind: "pending", status: "running" };
+        case "succeeded":
+          if (!("content" in parsed)) throw new TypeError();
+          return { kind: "succeeded", result: { url: parsed.content.video_url } };
+        case "cancelled": return { failure: this.#failureValue("CANCELLED", correlationId, "poll", false), kind: "failed" };
+        case "expired": return { failure: this.#failureValue("UPSTREAM_REJECTED", correlationId, "poll", false), kind: "failed" };
+        case "failed": return { failure: this.#failureValue("UPSTREAM_REJECTED", correlationId, "poll", false), kind: "failed" };
+        default:
+          unknownPolls.count += 1;
+          return unknownPolls.count < unknownPolls.limit
+            ? { kind: "pending", status: "running" }
+            : { failure: this.#failureValue("OUTPUT_INVALID", correlationId, "decode", false), kind: "failed" };
+      }
+    } catch (value) {
+      if (value instanceof ProviderOperationError) throw value;
+      throw this.#failure("OUTPUT_INVALID", correlationId, "decode", false);
+    }
+  }
+
+  async #cancel(
+    externalTaskRef: string,
+    correlationId: string,
+    signal: AbortSignal,
+    deadlineAtMs: number,
+  ): Promise<"cancelled" | "unsafe"> {
+    const response = await this.#request(
+      this.#dependencies.media,
+      this.#httpRequest({
+        headers: { accept: "application/json" },
+        method: "DELETE",
+        operation: "non-idempotent-submit",
+        path: `${SUBMIT_PATH}/${encodeURIComponent(externalTaskRef)}`,
+      }, deadlineAtMs, correlationId),
+      signal,
+      correlationId,
+      "cancel",
+    );
+    if (response.status < 200 || response.status >= 300) return "unsafe";
+    try {
+      seedanceVideoCancelResponseSchema.parse(parseSeedanceProviderJson(response.body));
+      return "cancelled";
+    } catch {
+      return "unsafe";
+    }
+  }
+
+  async #requestBody(
+    request: VideoGenerationRequest,
+    parameters: StrictJsonRecord,
+    signal: AbortSignal,
+    deadlineAtMs: number,
+  ): Promise<StrictJsonRecord> {
+    try {
+      const buildJson = (dataUrls: readonly string[]) => this.#providerBody(request, parameters, dataUrls);
+      const dataUrls = await prepareSeedanceVideoDataUrls({
+        build_json: buildJson,
+        clock: this.#dependencies.clock,
+        deadline_at_ms: deadlineAtMs,
+        inputs: request.inputs,
+        resources: this.#dependencies.resources,
+        signal,
+        task_id: request.task_id,
+      });
+      return buildJson(dataUrls);
+    } catch (value) {
+      if (value instanceof SeedanceVideoDataUrlStopError) {
+        throw this.#failure(
+          value.reason === "cancel" ? "CANCELLED" : "TIMEOUT",
+          request.correlation_id,
+          value.reason === "cancel" ? "cancel" : "connect",
+          value.reason !== "cancel",
+        );
+      }
+      throw this.#failure("CONFIG_INVALID", request.correlation_id, "configure", false);
+    }
+  }
+
+  #providerBody(
+    request: VideoGenerationRequest,
+    parameters: StrictJsonRecord,
+    dataUrls: readonly string[],
+  ): StrictJsonRecord {
+    if (dataUrls.length !== request.inputs.length) throw new TypeError();
+    const inputs = request.inputs.map((entry, index) => ({ kind: entry.kind, url: dataUrls[index]! }));
+    const content: StrictJsonRecord[] = [{ text: request.prompt, type: "text" }];
+    if (inputs.length === 1) {
+      content.push({ image_url: { url: inputs[0]!.url }, role: "first_frame", type: "image_url" });
+    } else if (inputs.length !== 0) {
+      throw new TypeError();
+    }
+    const body = {
+      content,
+      ...(parameters.frames === undefined ? { duration: parameters.duration } : { frames: parameters.frames }),
+      generate_audio: parameters.generate_audio,
+      model: MODEL_ID,
+      ratio: parameters.ratio,
+      resolution: parameters.resolution,
+      return_last_frame: parameters.return_last_frame,
+      ...(parameters.seed === undefined ? {} : { seed: parameters.seed }),
+      watermark: parameters.watermark,
+    };
+    return seedanceVideoRequestSchema.parse(body) as StrictJsonRecord;
+  }
+
+  async #materializeProviderResult(
+    providerResult: SeedanceVideoProviderResult,
+    taskId: VideoGenerationRequest["task_id"],
+    correlationId: string,
+    signal: AbortSignal,
+  ) {
+    let materializationRequest: DirectMediaMaterializationRequest;
+    try {
+      materializationRequest = directMediaMaterializationRequestSchema.parse({
+        expected_kind: "video",
+        source: { kind: "url", url: providerResult.url },
+        task_id: taskId,
+      });
+    } catch {
+      throw this.#failure("OUTPUT_INVALID", correlationId, "download", false);
+    }
+
+    let materialized: DirectMediaMaterializedResult;
+    try {
+      if (signal.aborted) throw new TypeError();
+      materialized = await this.#dependencies.materializer.materialize(materializationRequest, signal);
+      if (signal.aborted) throw new TypeError();
+    } catch (value) {
+      if (signal.aborted) {
+        throw new ProviderOperationError({
+          ...this.#failureValue("CANCELLED", correlationId, "cancel", false),
+          retryable: true,
+        });
+      }
+      if (value instanceof ProviderOperationError) throw value;
+      throw this.#failure("UPSTREAM_UNAVAILABLE", correlationId, "download", true);
+    }
+
+    try {
+      return verifyDirectMediaMaterializedResult(materializationRequest, materialized);
+    } catch {
+      throw this.#failure("OUTPUT_INVALID", correlationId, "download", false);
+    }
+  }
+
+  async #request(
+    transport: SeedanceVideoHttpTransport,
+    input: Omit<ProviderMediaHttpRequest, "multipart">,
+    signal: AbortSignal,
+    correlationId: string,
+    phase: ProviderFailurePhase,
+  ): Promise<ProviderHttpResponse> {
+    try {
+      return await transport.request(input, signal);
+    } catch (value) {
+      if (value instanceof ProviderOperationError && value.failure.adapter.id === ADAPTER.id) throw value;
+      if (signal.aborted) throw this.#failure("CANCELLED", correlationId, "cancel", false);
+      if (value instanceof ProviderOperationError) {
+        throw this.#failure(transportFailureCode(value.failure.code), correlationId, phase, value.failure.retryable);
+      }
+      throw this.#failure("UPSTREAM_UNAVAILABLE", correlationId, phase, true);
+    }
+  }
+
+  #httpRequest(
+    input: Pick<ProviderMediaHttpRequest, "headers" | "method" | "operation" | "path"> &
+      Partial<Pick<ProviderMediaHttpRequest, "json">>,
+    deadlineAtMs: number,
+    correlationId: string,
+  ): Omit<ProviderMediaHttpRequest, "multipart"> {
+    return {
+      credential: {
+        credential_ref: this.#profile.credential_ref!,
+        placements: [{ kind: "bearer" }],
+        purpose: {
+          authorization: "bearer",
+          kind: "provider-http",
+          profile_id: this.#profile.profile_id,
+          provider_id: this.#profile.provider_id,
+        },
+      },
+      deadline_at_ms: deadlineAtMs,
+      headers: input.headers,
+      ...(input.json === undefined ? {} : { json: input.json }),
+      limits: this.#limits(deadlineAtMs, correlationId),
+      method: input.method,
+      operation: input.operation,
+      origin: this.#profile.endpoint.origin,
+      path: input.path,
+      proxy: this.#profile.endpoint.proxy,
+      redirectPolicy: "reject",
+    };
+  }
+
+  #throwForStatus(response: ProviderHttpResponse, correlationId: string, phase: ProviderFailurePhase): void {
+    if (response.status >= 200 && response.status < 300) return;
+    if (response.status === 401) throw this.#failure("AUTHENTICATION_FAILED", correlationId, phase, false);
+    if (response.status === 403) throw this.#failure("PERMISSION_DENIED", correlationId, phase, false);
+    if (response.status === 429) throw this.#failure("RATE_LIMITED", correlationId, phase, true, retryAfter(response.headers["retry-after"]));
+    if (response.status >= 500 && response.status < 600) throw this.#failure("UPSTREAM_UNAVAILABLE", correlationId, phase, true);
+    throw this.#failure("UPSTREAM_REJECTED", correlationId, phase, false);
+  }
+
+  #assertConfiguration(): void {
+    if (
+      this.#profile.adapter.id !== ADAPTER.id ||
+      this.#profile.adapter.version !== ADAPTER.version ||
+      this.#profile.provider_id !== "volcengine-ark" ||
+      this.#profile.endpoint.kind !== "https" ||
+      this.#profile.credential_kind !== "bearer" ||
+      this.#profile.credential_ref === undefined ||
+      this.#model.adapter.id !== ADAPTER.id ||
+      this.#model.adapter.version !== ADAPTER.version ||
+      this.#model.provider_id !== this.#profile.provider_id ||
+      this.#model.model_id !== MODEL_ID ||
+      this.#model.version !== MODEL_VERSION ||
+      this.#model.capabilities.length !== 1 ||
+      this.#model.capabilities[0] !== "video" ||
+      !this.#model.verified ||
+      canonicalProviderJson(this.#model.input_modalities) !== canonicalProviderJson(["text", "image"]) ||
+      canonicalProviderJson(this.#model.output_modalities) !== canonicalProviderJson(["video"]) ||
+      canonicalProviderJson(this.#model.parameter_schema) !== canonicalProviderJson(seedanceVideoParameterValidator.parameter_schema) ||
+      !directMediaModelBindingMatchesModel(this.#binding, this.#model) ||
+      this.#binding.protocol.capability !== "video" ||
+      this.#binding.protocol.operation !== "ark-video" ||
+      this.#binding.protocol.output_policy !== "ark-managed" ||
+      this.#binding.protocol.protocol !== PROTOCOL ||
+      this.#binding.protocol.submission !== "async-task" ||
+      !this.#binding.protocol.supports_cancel ||
+      canonicalProviderJson(this.#binding.protocol.input_roles) !== canonicalProviderJson(["first_frame"]) ||
+      !snapshotContainsProfile(this.#snapshot, this.#profile) ||
+      !this.#profile.models.some((entry) => canonicalProviderJson(entry) === canonicalProviderJson(this.#model)) ||
+      !Number.isSafeInteger(this.#dependencies.poll_interval_ms) ||
+      this.#dependencies.poll_interval_ms <= 0
+    ) throw new TypeError();
+    const durationParameters = this.#binding.parameters.parse({ duration: 5 });
+    const framesParameters = this.#binding.parameters.parse({ frames: 29 });
+    if (
+      canonicalProviderJson(Object.keys(durationParameters).sort()) !== canonicalProviderJson(["duration", "generate_audio", "ratio", "resolution", "return_last_frame", "watermark"]) ||
+      canonicalProviderJson(Object.keys(framesParameters).sort()) !== canonicalProviderJson(["frames", "generate_audio", "ratio", "resolution", "return_last_frame", "watermark"]) ||
+      !parameterParsingFails(this.#binding, {}) ||
+      !parameterParsingFails(this.#binding, { duration: 5, frames: 29 })
+    ) throw new TypeError();
+    const properties = this.#binding.parameters.parameter_schema.properties;
+    if (properties === null || Array.isArray(properties) || typeof properties !== "object") throw new TypeError();
+    if (canonicalProviderJson(Object.keys(properties).sort()) !== canonicalProviderJson(["duration", "frames", "generate_audio", "ratio", "resolution", "return_last_frame", "seed", "watermark"])) throw new TypeError();
+  }
+
+  #assertSelection(request: VideoGenerationRequest): void {
+    if (request.selection.provider_id !== this.#profile.provider_id || request.selection.model_id !== this.#model.model_id) throw new TypeError();
+  }
+
+  #assertRequest(request: VideoGenerationRequest): void {
+    if (request.prompt.length > 20_000 || request.inputs.length > 1 || request.inputs.some((entry) => entry.kind !== "first_frame")) throw new TypeError();
+    const hasDuration = Object.prototype.hasOwnProperty.call(request.parameters, "duration");
+    const hasFrames = Object.prototype.hasOwnProperty.call(request.parameters, "frames");
+    if (hasDuration && hasFrames) throw new TypeError();
+  }
+
+  #parameters(request: VideoGenerationRequest): StrictJsonRecord {
+    const parsed = this.#binding.parameters.parse(request.parameters);
+    if (parsed.frames !== undefined && (!Number.isSafeInteger(parsed.frames) || (Number(parsed.frames) - 1) % 4 !== 0)) throw new TypeError();
+    return parsed;
+  }
+
+  #recoveryMatches(recovery: DirectMediaTaskRecovery, request: VideoGenerationRequest): boolean {
+    return recovery.identity.task_id === request.task_id &&
+      recovery.identity.model_id === this.#model.model_id &&
+      recovery.identity.model_version === this.#model.version &&
+      recovery.identity.profile_id === this.#profile.profile_id &&
+      recovery.identity.provider_id === this.#profile.provider_id &&
+      recovery.identity.snapshot_id === this.#snapshot.snapshot_id &&
+      recovery.identity.protocol_digest === this.#binding.protocol.digest &&
+      recovery.protocol.digest === this.#binding.protocol.digest;
+  }
+
+  #retryPolicy(deadlineAtMs: number) {
+    return {
+      deadline_at_ms: deadlineAtMs,
+      initial_delay_ms: this.#profile.limits.retry_base_delay_ms,
+      max_attempts: this.#profile.limits.max_attempts,
+      max_delay_ms: this.#profile.limits.retry_max_delay_ms,
+    };
+  }
+
+  #limits(deadlineAtMs: number, correlationId: string) {
+    const remainingMs = deadlineAtMs - this.#dependencies.clock.now();
+    if (!Number.isSafeInteger(remainingMs) || remainingMs <= 0) throw this.#failure("TIMEOUT", correlationId, "connect", true);
+    return {
+      connect_timeout_ms: Math.min(this.#profile.limits.connect_timeout_ms, remainingMs),
+      first_byte_timeout_ms: Math.min(this.#profile.limits.first_byte_timeout_ms, remainingMs),
+      idle_timeout_ms: Math.min(this.#profile.limits.idle_timeout_ms, remainingMs),
+      total_timeout_ms: remainingMs,
+    };
+  }
+
+  #deadlineAtMs(correlationId: string): number {
+    const value = this.#dependencies.clock.now() + this.#profile.limits.total_timeout_ms;
+    if (!Number.isSafeInteger(value)) throw this.#failure("CONFIG_INVALID", correlationId, "configure", false);
+    return value;
+  }
+
+  #failure(
+    code: ProviderFailureCode,
+    correlationId: string,
+    phase: ProviderFailurePhase,
+    retryable: boolean,
+    retryAfterMs?: number,
+  ): ProviderOperationError {
+    return new ProviderOperationError(this.#failureValue(code, correlationId, phase, retryable, retryAfterMs));
+  }
+
+  #failureValue(
+    code: ProviderFailureCode,
+    correlationId: string,
+    phase: ProviderFailurePhase,
+    retryable: boolean,
+    retryAfterMs?: number,
+  ): ProviderFailure {
+    return createProviderFailure({
+      adapter: ADAPTER,
+      code,
+      correlation_id: correlationId,
+      detail: "Seedance video operation failed",
+      model_id: this.#model.model_id,
+      phase,
+      provider_id: this.#profile.provider_id,
+      retryable,
+      ...(retryAfterMs === undefined ? {} : { retry_after_ms: retryAfterMs }),
+    });
+  }
+
+  #remapFailure(value: unknown, correlationId: string): ProviderOperationError {
+    if (value instanceof ProviderOperationError && value.failure.adapter.id === ADAPTER.id && value.failure.adapter.version === ADAPTER.version) return value;
+    if (
+      value instanceof ProviderOperationError &&
+      value.failure.phase === "download" &&
+      ["DOWNLOAD_FAILED", "OUTPUT_REJECTED", "OUTPUT_INVALID"].includes(value.failure.code)
+    ) return value;
+    if (value instanceof ProviderOperationError && value.failure.adapter.id === CORE_ADAPTER.id && value.failure.provider_id === CORE_PROVIDER_ID) {
+      const cancelled = value.failure.code === "CANCELLED";
+      return this.#failure(cancelled ? "CANCELLED" : "TIMEOUT", correlationId, cancelled ? "cancel" : "connect", !cancelled);
+    }
+    return this.#failure("UPSTREAM_UNAVAILABLE", correlationId, "connect", true);
+  }
+}
+
+function snapshotContainsProfile(snapshot: ProviderConfigSnapshot, profile: SafeProviderProfile): boolean {
+  const matches = snapshot.profiles.filter((candidate) => candidate.profile_id === profile.profile_id);
+  return matches.length === 1 && canonicalProviderJson(matches[0]) === canonicalProviderJson(profile);
+}
+
+function parameterParsingFails(
+  binding: DirectMediaModelBinding,
+  parameters: StrictJsonRecord,
+): boolean {
+  try {
+    binding.parameters.parse(parameters);
+    return false;
+  } catch {
+    return true;
+  }
+}
+
+function safeCorrelationId(value: unknown): string {
+  const candidate = value !== null && typeof value === "object" ? (value as { correlation_id?: unknown }).correlation_id : undefined;
+  return typeof candidate === "string" && /^correlation_[a-z0-9]{26}$/u.test(candidate) ? candidate : FALLBACK_CORRELATION_ID;
+}
+
+function retryAfter(value: string | undefined): number | undefined {
+  if (value === undefined || !/^(?:0|[1-9][0-9]{0,14})$/u.test(value)) return undefined;
+  const result = Number(value) * 1_000;
+  return Number.isSafeInteger(result) ? result : undefined;
+}
+
+function transportFailureCode(code: ProviderFailureCode): ProviderFailureCode {
+  switch (code) {
+    case "AUTHENTICATION_FAILED":
+    case "CANCELLED":
+    case "CONFIG_INVALID":
+    case "NETWORK_UNAVAILABLE":
+    case "TIMEOUT":
+    case "UPSTREAM_REJECTED": return code;
+    default: return "UPSTREAM_UNAVAILABLE";
+  }
+}
+
+interface PrepareSeedanceVideoDataUrlsInput {
+  readonly build_json: (dataUrls: readonly string[]) => StrictJsonRecord;
+  readonly clock: ProviderSemaphoreClock;
+  readonly deadline_at_ms: number;
+  readonly inputs: VideoGenerationRequest["inputs"];
+  readonly resources: DirectMediaResourceResolver;
+  readonly signal: AbortSignal;
+  readonly task_id: VideoGenerationRequest["task_id"];
+}
+
+class SeedanceVideoDataUrlStopError extends Error {
+  constructor(readonly reason: "cancel" | "timeout") {
+    super("Seedance video data URL operation stopped");
+  }
+}
+
+async function prepareSeedanceVideoDataUrls(
+  input: PrepareSeedanceVideoDataUrlsInput,
+): Promise<readonly string[]> {
+  if (input.inputs.length === 0) {
+    assertVideoJsonBudget(input.build_json([]));
+    return Object.freeze([]);
+  }
+  const scope = createPreparationScope(input);
+  const dataUrls: string[] = [];
+  try {
+    for (const item of input.inputs) {
+      const expectedKind = inputKind(item.kind);
+      const resolved = await racePreparation(scope, () => input.resources.resolve({
+        expected_kind: expectedKind === "audio" ? "video" : expectedKind,
+        resource: item.resource,
+        task_id: input.task_id,
+      }, scope.signal));
+      if (!validResolvedInput(expectedKind, resolved)) throw new TypeError();
+      const bytes = await readResolvedInput(resolved, scope);
+      dataUrls.push(`data:${resolved.content_type};base64,${Buffer.from(bytes).toString("base64")}`);
+      const placeholders = Array.from(
+        { length: input.inputs.length - dataUrls.length },
+        () => "",
+      );
+      assertVideoJsonBudget(input.build_json([...dataUrls, ...placeholders]));
+    }
+    assertVideoJsonBudget(input.build_json(dataUrls));
+    return Object.freeze(dataUrls);
+  } finally {
+    scope.cleanup();
+  }
+}
+
+function inputKind(kind: PreparedVideoInput["kind"]): "audio" | "image" | "video" {
+  if (kind === "driving_audio" || kind === "reference_audio") return "audio";
+  if (kind === "first_clip" || kind === "reference_video") return "video";
+  return "image";
+}
+
+function validResolvedInput(
+  kind: "audio" | "image" | "video",
+  resolved: Awaited<ReturnType<DirectMediaResourceResolver["resolve"]>>,
+): boolean {
+  const mimeTypes = kind === "audio"
+    ? ["audio/aac", "audio/mp4", "audio/mpeg", "audio/ogg", "audio/wav", "audio/webm", "audio/x-wav"]
+    : kind === "image"
+      ? ["image/gif", "image/jpeg", "image/png", "image/webp"]
+      : ["video/mp4", "video/quicktime", "video/webm"];
+  return Number.isSafeInteger(resolved.size) &&
+    resolved.size > 0 &&
+    resolved.size <= MAX_PROVIDER_MEDIA_DATA_URL_DECODED_BYTES &&
+    resolved.size === resolved.grant.byte_length &&
+    resolved.content_type === resolved.grant.content_type &&
+    resolved.filename === resolved.grant.filename &&
+    mimeTypes.includes(resolved.content_type);
+}
+
+async function readResolvedInput(
+  resolved: Awaited<ReturnType<DirectMediaResourceResolver["resolve"]>>,
+  scope: ReturnType<typeof createPreparationScope>,
+): Promise<Uint8Array> {
+  const iterable = await racePreparation(scope, () => resolved.grant.open(scope.signal));
+  const iterator = iterable[Symbol.asyncIterator]();
+  const chunks: Uint8Array[] = [];
+  let total = 0;
+  for (;;) {
+    const next = await racePreparation(scope, () => iterator.next());
+    if (next.done) break;
+    if (!(next.value instanceof Uint8Array)) throw new TypeError();
+    total += next.value.byteLength;
+    if (total > resolved.size) throw new TypeError();
+    chunks.push(new Uint8Array(next.value));
+  }
+  if (total !== resolved.size) throw new TypeError();
+  const bytes = new Uint8Array(total);
+  let offset = 0;
+  for (const chunk of chunks) {
+    bytes.set(chunk, offset);
+    offset += chunk.byteLength;
+  }
+  return bytes;
+}
+
+function assertVideoJsonBudget(value: StrictJsonRecord): void {
+  if (new TextEncoder().encode(canonicalProviderJson(value)).byteLength > MAX_PROVIDER_MEDIA_JSON_BODY_BYTES) throw new TypeError();
+}
+
+function createPreparationScope(input: PrepareSeedanceVideoDataUrlsInput): {
+  cleanup(): void;
+  readonly signal: AbortSignal;
+  readonly stop: Promise<never>;
+} {
+  const controller = new AbortController();
+  let rejectStop!: (reason: SeedanceVideoDataUrlStopError) => void;
+  const stop = new Promise<never>((_resolve, reject) => { rejectStop = reject; });
+  void stop.catch(() => undefined);
+  let stopped = false;
+  const finish = (reason: "cancel" | "timeout") => {
+    if (stopped) return;
+    stopped = true;
+    controller.abort();
+    rejectStop(new SeedanceVideoDataUrlStopError(reason));
+  };
+  const abort = () => finish("cancel");
+  input.signal.addEventListener("abort", abort, { once: true });
+  const remaining = input.deadline_at_ms - input.clock.now();
+  if (!Number.isSafeInteger(remaining) || remaining <= 0) finish("timeout");
+  let timer: unknown;
+  if (!stopped) timer = input.clock.setTimeout(() => finish("timeout"), remaining);
+  if (input.signal.aborted) abort();
+  return {
+    signal: controller.signal,
+    stop,
+    cleanup() {
+      input.signal.removeEventListener("abort", abort);
+      if (timer !== undefined) input.clock.clearTimeout(timer);
+    },
+  };
+}
+
+function racePreparation<T>(
+  scope: ReturnType<typeof createPreparationScope>,
+  operation: () => T | Promise<T>,
+): Promise<T> {
+  return Promise.race([scope.stop, Promise.resolve().then(operation)]);
+}

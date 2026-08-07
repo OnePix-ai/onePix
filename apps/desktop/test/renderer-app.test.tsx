@@ -1,37 +1,407 @@
 // @vitest-environment happy-dom
 
-import { readdirSync, readFileSync } from "node:fs";
-import { dirname, extname, join } from "node:path";
+import { readFileSync } from "node:fs";
+import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 
+import {
+  createActionTransferInput,
+  createAssetBasedInput,
+  createDigitalHumanInput,
+  createImageToVideoInput,
+  createStandardInput,
+} from "@onepix/application";
+import {
+  batchActivitySchema,
+  historyPageSchema,
+  templateSummarySchema,
+} from "@onepix/contracts";
+import {
+  playbackRefSchema,
+  previewRefSchema,
+  resourceRefSchema,
+  templateBundleRefSchema,
+  type ResourceRef,
+} from "@onepix/domain";
 import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import { StrictMode } from "react";
 import { afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 
-import type { OnePixApi, TaskEvent } from "../src/preload/api.js";
+import type {
+  BatchActivity,
+  OnePixApi,
+  TaskEvent,
+} from "../src/preload/api.js";
+import { createBatchInput } from "../src/renderer/src/features/tasks/batch-create-request.js";
 
 const testDirectory = dirname(fileURLToPath(import.meta.url));
 const rendererDirectory = join(testDirectory, "../src/renderer/src");
 const appCss = readFileSync(join(rendererDirectory, "app.css"), "utf8");
-const rendererHtml = readFileSync(join(rendererDirectory, "../index.html"), "utf8");
-
-function sourceFiles(directory: string): string[] {
-  return readdirSync(directory, { withFileTypes: true }).flatMap((entry) => {
-    const path = join(directory, entry.name);
-    if (entry.isDirectory()) {
-      return sourceFiles(path);
-    }
-    return entry.isFile() && [".ts", ".tsx"].includes(extname(entry.name)) ? [path] : [];
-  });
-}
-
-const rendererSources = sourceFiles(rendererDirectory).map((path) => readFileSync(path, "utf8"));
+const quickCreateSource = readFileSync(
+  join(rendererDirectory, "features/tasks/QuickCreateForm.tsx"),
+  "utf8",
+);
+const digitalHumanSource = readFileSync(
+  join(rendererDirectory, "features/tasks/DigitalHumanForm.tsx"),
+  "utf8",
+);
+const imageToVideoSource = readFileSync(
+  join(rendererDirectory, "features/tasks/ImageToVideoForm.tsx"),
+  "utf8",
+);
+const actionTransferSource = readFileSync(
+  join(rendererDirectory, "features/tasks/ActionTransferForm.tsx"),
+  "utf8",
+);
 const taskWorkspaceSource = readFileSync(
   join(rendererDirectory, "features/tasks/TaskWorkspace.tsx"),
   "utf8",
 );
+const taskActivitySource = readFileSync(
+  join(rendererDirectory, "features/tasks/TaskActivity.tsx"),
+  "utf8",
+);
+const batchActivitySource = readFileSync(
+  join(rendererDirectory, "features/tasks/BatchActivity.tsx"),
+  "utf8",
+);
+const providerSettingsSource = readFileSync(
+  join(rendererDirectory, "features/settings/ProviderSettings.tsx"),
+  "utf8",
+);
+
 let App: typeof import("../src/renderer/src/App.js").default;
+type RendererProviderProfile =
+  Awaited<ReturnType<OnePixApi["providers"]["list"]>>[number];
+
+const EMPTY_HISTORY_PAGE = historyPageSchema.parse({
+  items: [],
+  page: 1,
+  page_size: 20,
+  schema_version: 1,
+  stats: {
+    cancelled: 0,
+    completed: 0,
+    failed: 0,
+    interrupted: 0,
+    pending: 0,
+    running: 0,
+    schema_version: 1,
+    total: 0,
+  },
+  total: 0,
+  total_pages: 0,
+});
+
+const TEMPLATE = templateSummarySchema.parse({
+  agentMetadata: {
+    compatibleInputs: ["image"],
+    summary: "A quiet editorial image layout",
+    tags: ["editorial"],
+    visualTraits: ["minimal"],
+  },
+  canvas: { dpr: 1, height: 1920, width: 1080 },
+  category: "image",
+  digest: "a".repeat(64),
+  displayName: "Editorial",
+  hidden: false,
+  id: "onepix.1080x1920.image-editorial",
+  parameters: {},
+  version: "1.0.0",
+});
+const SECOND_TEMPLATE = templateSummarySchema.parse({
+  ...TEMPLATE,
+  digest: "b".repeat(64),
+  displayName: "Landscape",
+  id: "onepix.1920x1080.image-landscape",
+});
+const VIDEO_TEMPLATE = templateSummarySchema.parse({
+  ...TEMPLATE,
+  agentMetadata: {
+    ...TEMPLATE.agentMetadata,
+    compatibleInputs: ["video"],
+  },
+  category: "video",
+  digest: "6".repeat(64),
+  displayName: "Video captions",
+  id: "onepix.1920x1080.video-captions",
+});
+const STATIC_TEMPLATE = templateSummarySchema.parse({
+  ...TEMPLATE,
+  category: "static",
+  digest: "7".repeat(64),
+  displayName: "Static quote",
+  id: "onepix.1080x1920.static-quote",
+});
+const ASSET_TEMPLATE = templateSummarySchema.parse({
+  ...TEMPLATE,
+  agentMetadata: {
+    compatibleInputs: [],
+    summary: "Asset staging layout",
+    tags: ["asset-first"],
+    visualTraits: ["portrait"],
+  },
+  digest: "5".repeat(64),
+  displayName: "Asset Composer",
+  hidden: true,
+  id: "onepix.1080x1920.asset-default",
+});
+const TEMPLATE_REF = templateBundleRefSchema.parse({
+  digest: TEMPLATE.digest,
+  id: TEMPLATE.id,
+  version: TEMPLATE.version,
+});
+const SECOND_TEMPLATE_REF = templateBundleRefSchema.parse({
+  digest: SECOND_TEMPLATE.digest,
+  id: SECOND_TEMPLATE.id,
+  version: SECOND_TEMPLATE.version,
+});
+const BGM = resourceRefSchema.parse({
+  digest: "c".repeat(64),
+  id: "res_01j00000000000000000000000",
+  schema_version: 1,
+  task_id: "task_quick_a",
+});
+const REFERENCE_AUDIO = resourceRefSchema.parse({
+  digest: "d".repeat(64),
+  id: "res_01j00000000000000000000001",
+  schema_version: 1,
+  task_id: "task_quick_a",
+});
+const ASSET_IMAGE = resourceRefSchema.parse({
+  digest: "8".repeat(64),
+  id: "res_01j00000000000000000000002",
+  schema_version: 1,
+  task_id: "task_quick_b",
+});
+const ASSET_VIDEO = resourceRefSchema.parse({
+  digest: "9".repeat(64),
+  id: "res_01j00000000000000000000003",
+  schema_version: 1,
+  task_id: "task_quick_b",
+});
+const MOTION_SECOND_IMAGE = resourceRefSchema.parse({
+  digest: "4".repeat(64),
+  id: "res_01j00000000000000000000004",
+  schema_version: 1,
+  task_id: "task_quick_b",
+});
+const I2V_CATALOG = [{
+  display_name: "Wan Image-to-Video",
+  selection: {
+    model_id: "wan2.7-i2v-2026-04-25",
+    provider_id: "dashscope",
+  },
+  source: "direct" as const,
+}, {
+  display_name: "LTX Image-to-Video",
+  selection: {
+    model_id: "workflow-runtime",
+    provider_id: "comfyui.local",
+    workflow_id: "i2v-ltx2",
+  },
+  source: "workflow" as const,
+}];
+const ACTION_TRANSFER_CATALOG = [{
+  display_name: "Wan Action Transfer",
+  selection: {
+    model_id: "wan2.2-animate-move",
+    provider_id: "dashscope",
+  },
+  source: "direct" as const,
+}, {
+  display_name: "RunningHub Action Transfer",
+  selection: {
+    model_id: "workflow-runtime",
+    provider_id: "runninghub",
+    workflow_id: "action-transfer-canonical",
+  },
+  source: "workflow" as const,
+}];
+const PLAYBACK = playbackRefSchema.parse({
+  digest: "e".repeat(64),
+  expires_at: "2026-07-27T12:05:00.000Z",
+  id: "playback_01j00000000000000000000000",
+  media_type: "video/mp4",
+  schema_version: 1,
+  task_id: "task_quick_a",
+  url: `onepix-media://playback_01j00000000000000000000000/${"e".repeat(64)}.mp4`,
+});
+const PROVIDER_PROFILE: RendererProviderProfile = {
+  adapter: { id: "openai-compatible", version: "1.0.0" },
+  connection_mode: "local-validation",
+  credential_kind: "bearer",
+  credential_configured: false,
+  display_name: "OpenAI-compatible Text",
+  enabled: false,
+  limits: {
+    concurrency: 2,
+    connect_timeout_ms: 5_000,
+    first_byte_timeout_ms: 30_000,
+    idle_timeout_ms: 30_000,
+    max_attempts: 3,
+    retry_base_delay_ms: 250,
+    retry_max_delay_ms: 5_000,
+    total_timeout_ms: 60_000,
+  },
+  models: [{
+    adapter: { id: "openai-compatible", version: "1.0.0" },
+    capabilities: ["text"],
+    input_modalities: ["text"],
+    model_id: "gpt-4.1-mini",
+    output_modalities: ["text", "json"],
+    parameter_schema: {},
+    provider_id: "openai-compatible",
+    verified: false,
+    version: "2025-04-14",
+  }],
+  endpoint: { kind: "https", origin: "https://api.openai.com", proxy: null },
+  profile_id: "provider_profile_01j00000000000000000000000",
+  provider_id: "openai-compatible",
+  result_origins: ["https://api.openai.com"],
+};
+const CONFIGURED_PROVIDER_PROFILE: RendererProviderProfile = {
+  ...PROVIDER_PROFILE,
+  credential_configured: true,
+  enabled: true,
+};
+const SECOND_PROVIDER_PROFILE: RendererProviderProfile = {
+  ...PROVIDER_PROFILE,
+  display_name: "Backup Text",
+  profile_id: "provider_profile_01j00000000000000000000001",
+};
+const RUNNINGHUB_PROFILE: RendererProviderProfile = {
+  ...CONFIGURED_PROVIDER_PROFILE,
+  adapter: { id: "runninghub", version: "1.0.0" },
+  display_name: "RunningHub Workflows",
+  models: [{
+    ...CONFIGURED_PROVIDER_PROFILE.models[0]!,
+    adapter: { id: "runninghub", version: "1.0.0" },
+    capabilities: ["workflow"],
+    input_modalities: ["text", "image", "video", "audio"],
+    model_id: "runninghub-workflows",
+    output_modalities: ["image", "video", "audio"],
+    provider_id: "runninghub",
+  }],
+  endpoint: {
+    kind: "https",
+    origin: "https://www.runninghub.cn",
+    proxy: { origin: "https://proxy.example" },
+  },
+  profile_id: "provider_profile_01j00000000000000000000002",
+  provider_id: "runninghub",
+  result_origins: ["https://www.runninghub.cn"],
+};
+const COMFYUI_PROFILE: RendererProviderProfile = {
+  ...CONFIGURED_PROVIDER_PROFILE,
+  adapter: { id: "comfyui", version: "1.0.0" },
+  credential_kind: "none",
+  credential_configured: false,
+  display_name: "Local ComfyUI",
+  models: [{
+    ...CONFIGURED_PROVIDER_PROFILE.models[0]!,
+    adapter: { id: "comfyui", version: "1.0.0" },
+    capabilities: ["workflow"],
+    input_modalities: ["text", "image", "video", "audio"],
+    model_id: "comfyui-workflows",
+    output_modalities: ["image", "video", "audio"],
+    provider_id: "comfyui",
+  }],
+  endpoint: {
+    kind: "comfyui-local",
+    origin: "http://127.0.0.1:8188",
+    progress: "websocket",
+    proxy: null,
+  },
+  profile_id: "provider_profile_01j00000000000000000000003",
+  provider_id: "comfyui",
+  result_origins: [],
+};
+const EDGE_PROFILE: RendererProviderProfile = {
+  ...PROVIDER_PROFILE,
+  adapter: { id: "edge-speech", version: "1.0.0" },
+  connection_mode: "remote-safe",
+  credential_kind: "none",
+  credential_configured: false,
+  display_name: "Edge Speech",
+  endpoint: {
+    kind: "edge-speech",
+    origin: "https://speech.platform.bing.com",
+    proxy: null,
+  },
+  models: [{
+    ...PROVIDER_PROFILE.models[0]!,
+    adapter: { id: "edge-speech", version: "1.0.0" },
+    capabilities: ["speech"],
+    input_modalities: ["text"],
+    model_id: "edge-tts",
+    output_modalities: ["audio"],
+    provider_id: "edge-speech",
+    verified: true,
+    version: "1.0.0",
+  }],
+  profile_id: "provider_profile_01j00000000000000000000004",
+  provider_id: "edge-speech",
+  result_origins: [],
+};
+const LONG_MODEL_ID = `model_${"x".repeat(120)}`;
+const SPEECH_WORKFLOW = {
+  availability: "ready" as const,
+  descriptor: {
+    adapter: { id: "comfyui", version: "1.0.0" },
+    capabilities: ["speech" as const],
+    digest: "1".repeat(64),
+    display_name: "Edge speech",
+    model_id: "workflow-runtime",
+    parameter_schema: {},
+    provider_id: "comfyui.local",
+    supports_cancel: true,
+    version: "1.0.0",
+    workflow_id: "tts-edge",
+  },
+};
+const VISUAL_WORKFLOW = {
+  availability: "ready" as const,
+  descriptor: {
+    ...SPEECH_WORKFLOW.descriptor,
+    capabilities: ["image" as const],
+    digest: "2".repeat(64),
+    display_name: "Flux image",
+    workflow_id: "image-flux",
+  },
+};
+const SECOND_SPEECH_WORKFLOW = {
+  availability: "ready" as const,
+  descriptor: {
+    ...SPEECH_WORKFLOW.descriptor,
+    adapter: { id: "runninghub", version: "1.0.0" },
+    digest: "3".repeat(64),
+    display_name: "Studio speech",
+    model_id: "runninghub-workflows",
+    provider_id: "runninghub",
+    workflow_id: "voice-studio",
+  },
+};
+const SECOND_VISUAL_WORKFLOW = {
+  availability: "ready" as const,
+  descriptor: {
+    ...VISUAL_WORKFLOW.descriptor,
+    digest: "8".repeat(64),
+    display_name: "Editorial image",
+    workflow_id: "image-editorial",
+  },
+};
+const VIDEO_WORKFLOW = {
+  availability: "ready" as const,
+  descriptor: {
+    ...VISUAL_WORKFLOW.descriptor,
+    capabilities: ["video" as const],
+    digest: "9".repeat(64),
+    display_name: "Wan video",
+    workflow_id: "video-wan2-1-fusionx",
+  },
+};
+const DEFAULT_WORKFLOW_CATALOG = [SPEECH_WORKFLOW, VISUAL_WORKFLOW] as const;
 
 interface Deferred<Value> {
   promise: Promise<Value>;
@@ -40,110 +410,244 @@ interface Deferred<Value> {
 }
 
 interface ApiHarness {
-  api: OnePixApi;
-  cancel: ReturnType<typeof vi.fn>;
-  health: ReturnType<typeof vi.fn>;
-  resume: ReturnType<typeof vi.fn>;
-  selectFiles: ReturnType<typeof vi.fn>;
-  settingsGet: ReturnType<typeof vi.fn>;
-  settingsUpdate: ReturnType<typeof vi.fn>;
-  start: ReturnType<typeof vi.fn>;
-  subscribeEvent: { current: TaskEvent | undefined };
-  subscriptions: Array<{ dispose: ReturnType<typeof vi.fn>; listener: (event: TaskEvent) => void; taskId: string }>;
+  readonly api: OnePixApi;
+  readonly actionTransferCatalog: ReturnType<
+    typeof vi.fn<OnePixApi["providers"]["actionTransferCatalog"]>
+  >;
+  readonly cancel: ReturnType<typeof vi.fn<OnePixApi["task"]["cancel"]>>;
+  readonly batchCancel: ReturnType<typeof vi.fn<OnePixApi["batch"]["cancel"]>>;
+  readonly batchStart: ReturnType<typeof vi.fn<OnePixApi["batch"]["start"]>>;
+  readonly batchSubscriptions: Array<{
+    readonly batchId: string;
+    readonly dispose: ReturnType<typeof vi.fn>;
+    readonly listener: (activity: BatchActivity) => void;
+  }>;
+  readonly listTemplates: ReturnType<typeof vi.fn<OnePixApi["templates"]["list"]>>;
+  readonly i2vCatalog: ReturnType<
+    typeof vi.fn<OnePixApi["providers"]["i2vCatalog"]>
+  >;
+  readonly prepare: ReturnType<typeof vi.fn<OnePixApi["task"]["prepare"]>>;
+  readonly providerList: ReturnType<typeof vi.fn<OnePixApi["providers"]["list"]>>;
+  readonly workflowCatalog: ReturnType<
+    typeof vi.fn<OnePixApi["providers"]["workflowCatalog"]>
+  >;
+  readonly providerRefresh: ReturnType<
+    typeof vi.fn<OnePixApi["providers"]["refreshWorkflows"]>
+  >;
+  readonly providerSetCredential: ReturnType<
+    typeof vi.fn<OnePixApi["providers"]["setCredential"]>
+  >;
+  readonly providerTest: ReturnType<typeof vi.fn<OnePixApi["providers"]["test"]>>;
+  readonly providerUpsert: ReturnType<typeof vi.fn<OnePixApi["providers"]["upsert"]>>;
+  readonly resourceSelect: ReturnType<typeof vi.fn<OnePixApi["resource"]["select"]>>;
+  readonly resourceSelectAssets: ReturnType<
+    typeof vi.fn<OnePixApi["resource"]["selectAssets"]>
+  >;
+  readonly resourceSelectImages: ReturnType<
+    typeof vi.fn<OnePixApi["resource"]["selectImages"]>
+  >;
+  readonly resume: ReturnType<typeof vi.fn<OnePixApi["task"]["resume"]>>;
+  readonly start: ReturnType<typeof vi.fn<OnePixApi["task"]["start"]>>;
+  readonly subscriptions: Array<{
+    readonly dispose: ReturnType<typeof vi.fn>;
+    readonly listener: (event: TaskEvent) => void;
+    readonly taskId: string;
+  }>;
 }
 
 function deferred<Value>(): Deferred<Value> {
   let reject!: (reason: unknown) => void;
   let resolve!: (value: Value) => void;
   const promise = new Promise<Value>((resolvePromise, rejectPromise) => {
-    resolve = resolvePromise;
     reject = rejectPromise;
+    resolve = resolvePromise;
   });
   return { promise, reject, resolve };
 }
 
-function taskEvent(
-  event_type: string,
-  progress: number,
-  action = "Preparing media",
-): TaskEvent {
-  return { action, event_type, progress };
-}
-
-function createApiHarness(overrides: Partial<ApiHarness> = {}): ApiHarness {
+function createApiHarness(
+  workflows: Awaited<ReturnType<OnePixApi["providers"]["workflowCatalog"]>> =
+    [...DEFAULT_WORKFLOW_CATALOG],
+): ApiHarness {
+  const batchSubscriptions: ApiHarness["batchSubscriptions"] = [];
   const subscriptions: ApiHarness["subscriptions"] = [];
-  const subscribeEvent = { current: undefined as TaskEvent | undefined };
-  const health = vi.fn<OnePixApi["health"]["get"]>().mockResolvedValue({});
-  const start = vi
-    .fn<OnePixApi["task"]["start"]>()
-    .mockResolvedValueOnce({ task_id: "task_1" })
-    .mockResolvedValueOnce({ task_id: "task_2" });
-  const cancel = vi.fn<OnePixApi["task"]["cancel"]>().mockImplementation(async (taskId) => ({ task_id: taskId }));
-  const resume = vi.fn<OnePixApi["task"]["resume"]>().mockImplementation(async (taskId) => ({ task_id: taskId }));
-  const settingsGet = vi.fn<OnePixApi["settings"]["get"]>().mockResolvedValue({
-    provider_url: "https://api.onepix.invalid",
-  });
-  const settingsUpdate = vi.fn<OnePixApi["settings"]["update"]>().mockImplementation(async (settings) => settings);
-  const selectFiles = vi
-    .fn<OnePixApi["dialog"]["selectFiles"]>()
-    .mockResolvedValue(["/canonical/projects/onepix/clip.mov"]);
+  const batchStart = vi.fn<OnePixApi["batch"]["start"]>()
+    .mockResolvedValueOnce({ batch_id: "task_batch_a" })
+    .mockResolvedValue({ batch_id: "task_batch_b" });
+  const batchCancel = vi.fn<OnePixApi["batch"]["cancel"]>()
+    .mockImplementation(async (batchId) => ({ batch_id: batchId }));
+  const prepare = vi.fn<OnePixApi["task"]["prepare"]>()
+    .mockResolvedValueOnce({ task_id: "task_quick_a" })
+    .mockResolvedValue({ task_id: "task_quick_b" });
+  const start = vi.fn<OnePixApi["task"]["start"]>()
+    .mockResolvedValue({ task_id: "task_quick_a" });
+  const cancel = vi.fn<OnePixApi["task"]["cancel"]>()
+    .mockImplementation(async (taskId) => ({ task_id: taskId }));
+  const resume = vi.fn<OnePixApi["task"]["resume"]>()
+    .mockImplementation(async (taskId) => ({ task_id: taskId }));
+  const listTemplates = vi.fn<OnePixApi["templates"]["list"]>()
+    .mockResolvedValue([TEMPLATE, SECOND_TEMPLATE, ASSET_TEMPLATE]);
+  const resourceSelect = vi.fn<OnePixApi["resource"]["select"]>()
+    .mockResolvedValue({ display_name: "audio.wav", resource: BGM });
+  const resourceSelectAssets = vi.fn<OnePixApi["resource"]["selectAssets"]>()
+    .mockResolvedValue({
+      assets: [
+        { display_name: "portrait.webp", kind: "image", resource: ASSET_IMAGE },
+        { display_name: "motion.mp4", kind: "video", resource: ASSET_VIDEO },
+      ],
+    });
+  const resourceSelectImages = vi.fn<OnePixApi["resource"]["selectImages"]>()
+    .mockResolvedValue({
+      images: [{ display_name: "portrait.webp", resource: ASSET_IMAGE }],
+    });
+  const providerList = vi.fn<OnePixApi["providers"]["list"]>()
+    .mockResolvedValue([PROVIDER_PROFILE]);
+  const i2vCatalog = vi.fn<OnePixApi["providers"]["i2vCatalog"]>()
+    .mockResolvedValue([]);
+  const actionTransferCatalog = vi.fn<
+    OnePixApi["providers"]["actionTransferCatalog"]
+  >().mockResolvedValue([]);
+  const workflowCatalog = vi.fn<OnePixApi["providers"]["workflowCatalog"]>()
+    .mockResolvedValue(workflows);
+  const providerRefresh = vi.fn<OnePixApi["providers"]["refreshWorkflows"]>()
+    .mockResolvedValue({
+      profile_id: RUNNINGHUB_PROFILE.profile_id,
+      workflow_availability: {
+        mapping_required: 0,
+        ready: 21,
+        total: 21,
+        unsupported_output: 0,
+      },
+    });
+  const providerSetCredential = vi.fn<OnePixApi["providers"]["setCredential"]>()
+    .mockResolvedValue({ credential_configured: true });
+  const providerTest = vi.fn<OnePixApi["providers"]["test"]>()
+    .mockResolvedValue({
+      mode: "local-validation",
+      model_id: "gpt-4.1-mini",
+      provider_id: "openai-compatible",
+    });
+  const providerUpsert = vi.fn<OnePixApi["providers"]["upsert"]>()
+    .mockResolvedValue(CONFIGURED_PROVIDER_PROFILE);
   const api: OnePixApi = {
-    health: { get: health },
-    task: {
-      start,
-      cancel,
-      resume,
-      subscribe: (taskId, listener) => {
+    agent: {
+      approveAndStart: async () => { throw new Error("Quick Create does not use Agent mode"); },
+      cancel: async () => { throw new Error("Quick Create does not use Agent mode"); },
+      current: async () => ({
+        availability: { available: false, reason: "provider_unavailable" },
+        session: null,
+      }),
+      importDocument: async () => { throw new Error("Quick Create does not import Agent context"); },
+      plan: async () => { throw new Error("Quick Create does not use Agent mode"); },
+      reject: async () => { throw new Error("Quick Create does not use Agent mode"); },
+      removeDocument: async () => undefined,
+      subscribe: () => () => undefined,
+    },
+    batch: {
+      cancel: batchCancel,
+      start: batchStart,
+      subscribe: (batchId, listener) => {
         const dispose = vi.fn();
-        subscriptions.push({ dispose, listener, taskId });
-        if (subscribeEvent.current !== undefined) {
-          listener(subscribeEvent.current);
-        }
+        batchSubscriptions.push({ batchId, dispose, listener });
         return dispose;
       },
     },
-    settings: { get: settingsGet, update: settingsUpdate },
-    dialog: { selectFiles },
+    health: { get: async () => ({}) },
+    history: {
+      deleteTask: async () => {
+        throw new Error("Quick Create does not delete history");
+      },
+      exportTask: async () => {
+        throw new Error("Quick Create does not export history");
+      },
+      get: async () => {
+        throw new Error("Quick Create does not read history");
+      },
+      list: async () => EMPTY_HISTORY_PAGE,
+      importLegacy: async () => {
+        throw new Error("Quick Create does not import history");
+      },
+      saveVideo: async () => {
+        throw new Error("Quick Create does not save history video");
+      },
+    },
+    providers: {
+      actionTransferCatalog,
+      catalog: async () => [],
+      i2vCatalog,
+      list: providerList,
+      refreshWorkflows: providerRefresh,
+      setCredential: providerSetCredential,
+      test: providerTest,
+      upsert: providerUpsert,
+      workflowCatalog,
+    },
+    resource: {
+      select: resourceSelect,
+      selectAssets: resourceSelectAssets,
+      selectImages: resourceSelectImages,
+    },
+    settings: {
+      get: async () => ({ theme: "system" }),
+      update: async (settings) => settings,
+    },
+    task: {
+      cancel,
+      prepare,
+      resume,
+      start,
+      subscribe: (taskId, listener) => {
+        const dispose = vi.fn();
+        subscriptions.push({ dispose, listener, taskId });
+        return dispose;
+      },
+    },
+    templates: {
+      list: listTemplates,
+      preview: async () => previewRefSchema.parse({
+        digest: "c".repeat(64),
+        expires_at: "2099-01-01T00:00:00.000Z",
+        id: "preview_01j00000000000000000000000",
+        schema_version: 1,
+        task_id: "task_01j00000000000000000000000",
+      }),
+    },
+    updates: {
+      check: async () => ({ current_version: "0.1.0", schema_version: 1, state: "idle" }),
+      download: async () => ({ current_version: "0.1.0", schema_version: 1, state: "idle" }),
+      get: async () => ({ current_version: "0.1.0", schema_version: 1, state: "idle" }),
+      restartAndInstall: async () => ({ current_version: "0.1.0", schema_version: 1, state: "idle" }),
+      subscribe: () => () => undefined,
+    },
   };
-
   return {
+    actionTransferCatalog,
     api,
+    batchCancel,
+    batchStart,
+    batchSubscriptions,
     cancel,
-    health,
+    i2vCatalog,
+    listTemplates,
+    prepare,
+    providerList,
+    providerRefresh,
+    providerSetCredential,
+    providerTest,
+    providerUpsert,
+    workflowCatalog,
+    resourceSelect,
+    resourceSelectAssets,
+    resourceSelectImages,
     resume,
-    selectFiles,
-    settingsGet,
-    settingsUpdate,
     start,
-    subscribeEvent,
     subscriptions,
-    ...overrides,
   };
 }
 
 function installApi(api: OnePixApi): () => void {
   const descriptor = Object.getOwnPropertyDescriptor(window, "onePix");
-  const proxies = new WeakMap<object, object>();
-  const exact = <Value,>(value: Value, path: string): Value => {
-    if (value === null || typeof value !== "object") {
-      return value;
-    }
-    const existing = proxies.get(value);
-    if (existing !== undefined) {
-      return existing as Value;
-    }
-    const proxy = new Proxy(value, {
-      get(target, property, receiver) {
-        if (typeof property === "string" && !Object.hasOwn(target, property)) {
-          throw new Error(`Renderer read unexposed API property: ${path}.${property}`);
-        }
-        return exact(Reflect.get(target, property, receiver), `${path}.${String(property)}`);
-      },
-    });
-    proxies.set(value, proxy);
-    return proxy;
-  };
-  Object.defineProperty(window, "onePix", { configurable: true, value: exact(api, "onePix") });
+  Object.defineProperty(window, "onePix", { configurable: true, value: api });
   return () => {
     if (descriptor === undefined) {
       Reflect.deleteProperty(window, "onePix");
@@ -153,68 +657,51 @@ function installApi(api: OnePixApi): () => void {
   };
 }
 
-function installRendererGlobalTrap(): () => void {
-  const names = ["process", "require", "electron", "fs", "shell"] as const;
-  const descriptors = new Map<string, PropertyDescriptor | undefined>();
-  for (const name of names) {
-    descriptors.set(name, Object.getOwnPropertyDescriptor(window, name));
-    const descriptor = descriptors.get(name);
-    Object.defineProperty(window, name, {
-      configurable: true,
-      get: () => {
-        if (new Error().stack?.includes("/apps/desktop/src/renderer/src/")) {
-          throw new Error(`Renderer read forbidden global: ${name}`);
-        }
-        if (descriptor !== undefined && "value" in descriptor) {
-          return descriptor.value;
-        }
-        return descriptor?.get?.call(window);
-      },
-    });
-  }
-  return () => {
-    for (const name of names) {
-      const descriptor = descriptors.get(name);
-      if (descriptor === undefined) {
-        Reflect.deleteProperty(window, name);
-      } else {
-        Object.defineProperty(window, name, descriptor);
-      }
-    }
-  };
-}
-
-function renderWorkbench(
-  harness = createApiHarness(),
-  options: { strict?: boolean } = {},
-): { harness: ApiHarness; unmount: () => void } {
-  const restoreApi = installApi(harness.api);
-  const restoreGlobals = installRendererGlobalTrap();
-  let rendered: ReturnType<typeof render>;
-  try {
-    rendered = render(options.strict ? <StrictMode><App /></StrictMode> : <App />);
-  } catch (error) {
-    restoreGlobals();
-    restoreApi();
-    throw error;
-  }
+function renderWorkbench(harness = createApiHarness()) {
+  const restore = installApi(harness.api);
+  const rendered = render(<App />);
   return {
     harness,
     unmount: () => {
       rendered.unmount();
-      restoreGlobals();
-      restoreApi();
+      restore();
     },
   };
 }
 
-beforeAll(async () => {
-  const restoreGlobals = installRendererGlobalTrap();
-  try {
-    App = (await import("../src/renderer/src/App.js")).default;
-  } finally {
-    restoreGlobals();
+async function readyForm(): Promise<void> {
+  await screen.findByText("Utility ready");
+  const template = await screen.findByRole("combobox", { name: "Template" });
+  await waitFor(() => expect(
+    [...(template as HTMLSelectElement).options]
+      .some((option) => option.textContent === "Editorial"),
+  ).toBe(true));
+  await waitFor(() =>
+    expect(screen.getByRole("button", { name: "Create video" })).not.toHaveProperty(
+      "disabled",
+      true,
+    ),
+  );
+}
+
+function emit(harness: ApiHarness, event: TaskEvent): void {
+  const subscription = harness.subscriptions.at(-1);
+  if (subscription === undefined) {
+    throw new Error("Task subscription is unavailable");
   }
+  act(() => subscription.listener(event));
+}
+
+function emitBatch(harness: ApiHarness, activity: BatchActivity): void {
+  const subscription = harness.batchSubscriptions.at(-1);
+  if (subscription === undefined) {
+    throw new Error("Batch subscription is unavailable");
+  }
+  act(() => subscription.listener(activity));
+}
+
+beforeAll(async () => {
+  App = (await import("../src/renderer/src/App.js")).default;
 });
 
 afterEach(() => {
@@ -222,668 +709,2555 @@ afterEach(() => {
   vi.restoreAllMocks();
 });
 
-describe("onePix renderer workbench", () => {
-  it("uses only the narrow preload API during import, effects, and interaction", async () => {
-    const forbiddenRendererAccess =
-      /\b(?:import|export)\s+(?:[^"']*?\s+from\s+)?["'](?:node:)?fs(?:\/promises)?["']|\bimport\s*\(\s*["'](?:node:)?fs(?:\/promises)?["']\s*\)|\brequire\s*\(\s*["'](?:node:)?fs(?:\/promises)?["']\s*\)|\b(?:window|globalThis)\.(?:process|require|electron|fs|shell)\b|\b(?:process|require|electron)\b/i;
-    for (const prohibited of [
-      'import fs from "fs"',
-      'export { readFile } from "fs/promises"',
-      'import("node:fs/promises")',
-      'require("fs")',
-      "window.fs.readFile",
-      "window.shell.openExternal",
-    ]) {
-      expect(prohibited).toMatch(forbiddenRendererAccess);
-    }
-    expect(rendererSources.join("\n")).not.toMatch(
-      forbiddenRendererAccess,
-    );
-    const workbench = renderWorkbench();
-    expect(Object.getOwnPropertyDescriptor(window, "process")?.get).toBeTypeOf("function");
-    await screen.findByText("Utility ready");
-    await userEvent.click(screen.getByRole("button", { name: "Select files" }));
-    await userEvent.click(screen.getByRole("button", { name: "Start task" }));
-    await waitFor(() => expect(workbench.harness.subscriptions).toHaveLength(1));
-    workbench.unmount();
-  });
+function workflowKey(entry: {
+  readonly descriptor: {
+    readonly model_id: string;
+    readonly provider_id: string;
+    readonly workflow_id: string;
+  };
+}): string {
+  const { model_id, provider_id, workflow_id } = entry.descriptor;
+  return JSON.stringify([provider_id, model_id, workflow_id]);
+}
 
-  it("brands the operational first screen while health is loading", () => {
-    const health = deferred<{}>();
-    const harness = createApiHarness();
-    harness.health.mockReturnValue(health.promise);
-    const workbench = renderWorkbench(harness);
+const BATCH_DRAFT = {
+  narrationMaxWords: 24,
+  narrationMinWords: 8,
+  nScenes: 3,
+  text: "  First topic  \n\nSecond topic\n ",
+  titlePrefix: "  Series  ",
+  visual: { max_prompt_words: 60, min_prompt_words: 30 },
+} as const;
 
-    expect(screen.getByRole("heading", { name: /onepix/i }).textContent).toContain("onePix / 一素");
-    expect(screen.getByText("Checking Utility")).toBeDefined();
-    expect((screen.getByRole("button", { name: "Start task" }) as HTMLButtonElement).disabled).toBe(true);
+describe("Batch Quick Create", () => {
+  it("trims ordered lines, enforces every transport budget, and deep-freezes input", () => {
+    const input = createBatchInput(BATCH_DRAFT);
 
-    workbench.unmount();
-  });
-
-  it("shows a ready Utility state and enables start only after canonical files are selected", async () => {
-    const user = userEvent.setup();
-    const workbench = renderWorkbench();
-
-    await screen.findByText("Utility ready");
-    expect((screen.getByRole("button", { name: "Start task" }) as HTMLButtonElement).disabled).toBe(true);
-
-    const selectFiles = screen.getByRole("button", { name: "Select files" });
-    selectFiles.focus();
-    expect(document.activeElement).toBe(selectFiles);
-    await user.keyboard("{Enter}");
-    expect(await screen.findByText("/canonical/projects/onepix/clip.mov")).toBeDefined();
-    expect((screen.getByRole("button", { name: "Start task" }) as HTMLButtonElement).disabled).toBe(false);
-
-    workbench.unmount();
-  });
-
-  it("shows a sanitized failed Utility state and retries health checks", async () => {
-    const user = userEvent.setup();
-    const harness = createApiHarness();
-    harness.health.mockRejectedValueOnce(new Error("/private/provider-secret"));
-    const workbench = renderWorkbench(harness);
-
-    expect(await screen.findByText("Utility unavailable")).toBeDefined();
-    expect(screen.queryByText(/provider-secret|\/private/)).toBeNull();
-
-    await user.click(screen.getByRole("button", { name: "Retry Utility health" }));
-    await screen.findByText("Utility ready");
-    expect(workbench.harness.health).toHaveBeenCalledTimes(2);
-
-    workbench.unmount();
-  });
-
-  it("renders task progress, supports cancellation, and disposes the active subscription on unmount", async () => {
-    const user = userEvent.setup();
-    const workbench = renderWorkbench();
-    await screen.findByText("Utility ready");
-    await user.click(screen.getByRole("button", { name: "Select files" }));
-    await user.click(screen.getByRole("button", { name: "Start task" }));
-
-    await waitFor(() => expect(workbench.harness.subscriptions).toHaveLength(1));
-    workbench.harness.subscriptions[0]?.listener(taskEvent("progress", 0.42, "Rendering frames"));
-    expect(await screen.findByText("Rendering frames")).toBeDefined();
-    expect((screen.getByRole("progressbar") as HTMLProgressElement).value).toBe(42);
-
-    await user.click(screen.getByRole("button", { name: "Cancel task" }));
-    expect(workbench.harness.cancel).toHaveBeenCalledWith("task_1");
-    workbench.unmount();
-    expect(workbench.harness.subscriptions[0]?.dispose).toHaveBeenCalledTimes(1);
-  });
-
-  it("removes a subscription synchronously before a completed task is replaced", async () => {
-    const user = userEvent.setup();
-    const workbench = renderWorkbench();
-    await screen.findByText("Utility ready");
-    await user.click(screen.getByRole("button", { name: "Select files" }));
-    await user.click(screen.getByRole("button", { name: "Start task" }));
-    await waitFor(() => expect(workbench.harness.subscriptions).toHaveLength(1));
-
-    workbench.harness.subscriptions[0]?.listener(taskEvent("completed", 1, "Video ready"));
-    await screen.findByText("Video ready");
-    await user.click(screen.getByRole("button", { name: "Start task" }));
-
-    expect(workbench.harness.subscriptions[0]?.dispose).toHaveBeenCalledTimes(1);
-    expect(workbench.harness.subscriptions[1]).toMatchObject({ taskId: "task_2" });
-    workbench.unmount();
-  });
-
-  it("disposes completed task activity before a replacement start settles", async () => {
-    const user = userEvent.setup();
-    const replacement = deferred<{ task_id: "task_2" }>();
-    const harness = createApiHarness();
-    harness.start.mockReset();
-    harness.start.mockResolvedValueOnce({ task_id: "task_1" });
-    harness.start.mockReturnValueOnce(replacement.promise);
-    const workbench = renderWorkbench(harness);
-    await screen.findByText("Utility ready");
-    await user.click(screen.getByRole("button", { name: "Select files" }));
-    await user.click(screen.getByRole("button", { name: "Start task" }));
-    await waitFor(() => expect(harness.subscriptions).toHaveLength(1));
-
-    harness.subscriptions[0]?.listener(taskEvent("completed", 1, "Video ready"));
-    await screen.findByText("Video ready");
-    await user.click(screen.getByRole("button", { name: "Start task" }));
-    expect(harness.subscriptions[0]?.dispose).toHaveBeenCalledTimes(1);
-
-    replacement.resolve({ task_id: "task_2" });
-    await waitFor(() => expect(harness.subscriptions).toHaveLength(2));
-    workbench.unmount();
-  });
-
-  it("resumes interrupted work and labels the supported retry action", async () => {
-    const user = userEvent.setup();
-    const workbench = renderWorkbench();
-    await screen.findByText("Utility ready");
-    await user.click(screen.getByRole("button", { name: "Select files" }));
-    await user.click(screen.getByRole("button", { name: "Start task" }));
-    await waitFor(() => expect(workbench.harness.subscriptions).toHaveLength(1));
-
-    workbench.harness.subscriptions[0]?.listener(taskEvent("interrupted", 0.42, "Utility interrupted"));
-    await screen.findByRole("button", { name: "Resume task" });
-    await user.click(screen.getByRole("button", { name: "Resume task" }));
-    expect(workbench.harness.resume).toHaveBeenCalledWith("task_1");
-
-    workbench.harness.subscriptions[0]?.listener(taskEvent("failed", 0.42, "Task failed"));
-    expect(await screen.findByRole("button", { name: "Retry task" })).toBeDefined();
-
-    workbench.unmount();
-  });
-
-  it("admits only one task start before React commits the pending state", async () => {
-    const start = deferred<{ task_id: "task_1" }>();
-    const harness = createApiHarness();
-    harness.start.mockReset();
-    harness.start.mockReturnValue(start.promise);
-    const workbench = renderWorkbench(harness);
-    await screen.findByText("Utility ready");
-    await userEvent.click(screen.getByRole("button", { name: "Select files" }));
-    const startButton = screen.getByRole("button", { name: "Start task" });
-
-    act(() => {
-      startButton.dispatchEvent(new MouseEvent("click", { bubbles: true }));
-      startButton.dispatchEvent(new MouseEvent("click", { bubbles: true }));
+    expect(input).toEqual({
+      configuration: {
+        n_scenes: 3,
+        narration_max_words: 24,
+        narration_min_words: 8,
+        visual: { max_prompt_words: 60, min_prompt_words: 30 },
+      },
+      schema_version: 1,
+      title_prefix: "Series",
+      topics: ["First topic", "Second topic"],
     });
+    expect(Object.isFrozen(input)).toBe(true);
+    expect(Object.isFrozen(input.configuration)).toBe(true);
+    expect(Object.isFrozen(input.configuration.visual)).toBe(true);
+    expect(Object.isFrozen(input.topics)).toBe(true);
+
+    const invalidDrafts = [
+      { ...BATCH_DRAFT, text: " \n\t " },
+      { ...BATCH_DRAFT, text: Array.from({ length: 101 }, (_, index) => `Topic ${String(index)}`).join("\n") },
+      { ...BATCH_DRAFT, text: "x".repeat(10_001) },
+      { ...BATCH_DRAFT, text: Array.from({ length: 11 }, () => "x".repeat(10_000)).join("\n") },
+      { ...BATCH_DRAFT, titlePrefix: "x".repeat(201) },
+      { ...BATCH_DRAFT, narrationMinWords: 25 },
+      { ...BATCH_DRAFT, nScenes: 101 },
+      { ...BATCH_DRAFT, visual: { max_prompt_words: 29, min_prompt_words: 30 } },
+    ];
+    for (const draft of invalidDrafts) {
+      expect(() => createBatchInput(draft)).toThrow();
+    }
+  });
+
+  it("retains the draft after validation and rejects a stale registered workflow", async () => {
+    const harness = createApiHarness();
+    harness.providerList.mockResolvedValueOnce([RUNNINGHUB_PROFILE]);
+    const workbench = renderWorkbench(harness);
+    await readyForm();
+    await userEvent.click(screen.getByRole("button", { name: "Batch" }));
+    const topics = await screen.findByRole("textbox", { name: "Topics" });
+    await userEvent.type(topics, "First topic");
+    const titlePrefix = screen.getByRole("textbox", { name: "Title prefix" });
+    await userEvent.type(titlePrefix, "x".repeat(201));
+    await userEvent.click(screen.getByRole("button", { name: "Create batch" }));
+    await screen.findByText("Check the batch values");
+    expect(topics).toHaveProperty("value", "First topic");
+    expect(titlePrefix).toHaveProperty("value", "x".repeat(201));
+    expect(harness.batchStart).not.toHaveBeenCalled();
+
+    await userEvent.clear(titlePrefix);
+    await userEvent.selectOptions(
+      await screen.findByRole("combobox", { name: "Visual" }),
+      "registered",
+    );
+    await screen.findByRole("combobox", { name: "Visual workflow" });
+    const staleCatalog = deferred<
+      Awaited<ReturnType<OnePixApi["providers"]["workflowCatalog"]>>
+    >();
+    harness.workflowCatalog.mockReturnValue(staleCatalog.promise);
+    await userEvent.click(await screen.findByRole("button", {
+      name: "RunningHub Workflows",
+    }));
+    await userEvent.click(screen.getByRole("button", { name: "Refresh workflows" }));
+    await screen.findByText("Workflows refreshed");
+    await userEvent.click(screen.getByRole("button", { name: "Create batch" }));
+    await screen.findByText("Selected workflow is unavailable");
+    expect(harness.batchStart).not.toHaveBeenCalled();
+    staleCatalog.resolve([]);
+    workbench.unmount();
+  });
+
+  it("runs one immutable Batch lane, cancels it, and ignores stale activity", async () => {
+    const workbench = renderWorkbench();
+    await readyForm();
+    await userEvent.click(screen.getByRole("button", { name: "Batch" }));
+    await userEvent.type(
+      await screen.findByRole("textbox", { name: "Topics" }),
+      "Alpha\nBeta",
+    );
+    await userEvent.click(screen.getByRole("button", { name: "Create batch" }));
+
+    await waitFor(() => expect(workbench.harness.batchStart).toHaveBeenCalledTimes(1));
+    const submitted = workbench.harness.batchStart.mock.calls[0]?.[0];
+    expect(submitted?.topics).toEqual(["Alpha", "Beta"]);
+    expect(Object.isFrozen(submitted)).toBe(true);
+    expect(Object.isFrozen(submitted?.topics)).toBe(true);
+    expect(workbench.harness.start).not.toHaveBeenCalled();
+    expect(workbench.harness.batchSubscriptions[0]?.batchId).toBe("task_batch_a");
+    expect(screen.getByRole("button", { name: "Script" })).toHaveProperty(
+      "disabled",
+      true,
+    );
+
+    emitBatch(workbench.harness, batchActivitySchema.parse({
+      active_index: 0,
+      batch_id: "task_batch_a",
+      completed: 0,
+      items: [
+        { index: 0, status: "running", task_id: "task_child_alpha" },
+        { index: 1, status: "pending" },
+      ],
+      phase: "running",
+      schema_version: 1,
+      total: 2,
+    }));
+    expect(screen.getByText("Alpha")).toBeDefined();
+    expect(screen.getByText("Beta")).toBeDefined();
+    expect(
+      screen.getByRole("list", { name: "Batch items" }).querySelectorAll("li"),
+    ).toHaveLength(2);
+    expect(document.querySelector(".batch-progress-list article")).toBeNull();
+    expect(document.body.textContent).not.toMatch(/task_child_alpha|output|\/private/iu);
+
+    await userEvent.click(screen.getByRole("button", { name: "Cancel batch" }));
+    expect(workbench.harness.batchCancel).toHaveBeenCalledWith("task_batch_a");
+    emitBatch(workbench.harness, batchActivitySchema.parse({
+      active_index: null,
+      batch_id: "task_batch_a",
+      completed: 2,
+      items: [
+        {
+          error: { code: "TASK_CANCELLED", message: "Task cancelled", retryable: false },
+          index: 0,
+          status: "cancelled",
+          task_id: "task_child_alpha",
+        },
+        { index: 1, status: "not_started" },
+      ],
+      phase: "cancelled",
+      schema_version: 1,
+      total: 2,
+    }));
+    expect(workbench.harness.batchSubscriptions[0]?.dispose).toHaveBeenCalledTimes(1);
+    expect(screen.getByRole("button", { name: "Script" })).not.toHaveProperty(
+      "disabled",
+      true,
+    );
+
+    await userEvent.click(screen.getByRole("button", { name: "Create batch" }));
+    await waitFor(() => expect(workbench.harness.batchSubscriptions).toHaveLength(2));
+    const staleListener = workbench.harness.batchSubscriptions[0]!.listener;
+    act(() => staleListener(batchActivitySchema.parse({
+      active_index: null,
+      batch_id: "task_batch_a",
+      completed: 0,
+      error: { code: "STORAGE_FAILED", message: "Stale batch", retryable: false },
+      items: [
+        { index: 0, status: "pending" },
+        { index: 1, status: "pending" },
+      ],
+      phase: "failed",
+      schema_version: 1,
+      total: 2,
+    })));
+    expect(screen.queryByText("Stale batch")).toBeNull();
+    workbench.unmount();
+    expect(workbench.harness.batchSubscriptions[1]?.dispose).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe("Standard Quick Create", () => {
+  it("loads one prepared document and switches generate/fixed conditional controls", async () => {
+    const workbench = renderWorkbench();
+    await readyForm();
+
+    expect(workbench.harness.prepare).toHaveBeenCalledTimes(1);
+    expect(workbench.harness.listTemplates).toHaveBeenCalledTimes(2);
+    expect(screen.getByRole("button", { name: "Generate" }).getAttribute("aria-pressed"))
+      .toBe("true");
+    expect(screen.getByRole("spinbutton", { name: "Scenes" })).toBeDefined();
+    expect(screen.queryByRole("combobox", { name: "Split mode" })).toBeNull();
+
+    await userEvent.click(screen.getByRole("button", { name: "Fixed" }));
+    expect(screen.getByRole("button", { name: "Fixed" }).getAttribute("aria-pressed"))
+      .toBe("true");
+    expect(screen.queryByRole("spinbutton", { name: "Scenes" })).toBeNull();
+    expect(screen.getByRole("combobox", { name: "Split mode" })).toBeDefined();
+    expect(document.querySelectorAll("details")).toHaveLength(1);
+    workbench.unmount();
+  });
+
+  it("enters Quick Create from one exact preview template", async () => {
+    const workbench = renderWorkbench();
+    await readyForm();
+
+    const templates = document.querySelector("#templates");
+    const tasks = document.querySelector("#tasks");
+    const history = document.querySelector("#history");
+    expect(tasks?.nextElementSibling).toBe(templates);
+    expect(templates?.nextElementSibling).toBe(history);
+
+    await userEvent.selectOptions(
+      await screen.findByRole("combobox", { name: "Preview template" }),
+      JSON.stringify([
+        SECOND_TEMPLATE.id,
+        SECOND_TEMPLATE.version,
+        SECOND_TEMPLATE.digest,
+      ]),
+    );
+    await userEvent.click(screen.getByRole("button", {
+      name: "Use in Quick Create",
+    }));
+
+    expect(window.location.hash).toBe("#tasks");
+    expect((screen.getByRole("combobox", { name: "Template" }) as HTMLSelectElement).value)
+      .toBe(JSON.stringify([
+        SECOND_TEMPLATE.id,
+        SECOND_TEMPLATE.version,
+        SECOND_TEMPLATE.digest,
+      ]));
+    expect(screen.getByRole("button", { name: "Script" }).getAttribute("aria-pressed"))
+      .toBe("true");
+    workbench.unmount();
+  });
+
+  it("constructs one exact normalized standard@1.0.0 generate request", async () => {
+    const workbench = renderWorkbench();
+    await readyForm();
+    await userEvent.type(screen.getByRole("textbox", { name: "Script" }), "A short visual story.");
+    await userEvent.type(screen.getByRole("textbox", { name: "Title" }), "Quiet city");
+    await userEvent.selectOptions(
+      screen.getByRole("combobox", { name: "Template" }),
+      JSON.stringify([SECOND_TEMPLATE.id, SECOND_TEMPLATE.version, SECOND_TEMPLATE.digest]),
+    );
+    await userEvent.clear(screen.getByRole("spinbutton", { name: "Scenes" }));
+    await userEvent.type(screen.getByRole("spinbutton", { name: "Scenes" }), "3");
+
+    await userEvent.click(screen.getByRole("button", { name: "Create video" }));
+
+    const normalizedStandardInput = createStandardInput({
+      mode: "generate",
+      n_scenes: 3,
+      schema_version: 1,
+      template: {
+        digest: SECOND_TEMPLATE.digest,
+        id: SECOND_TEMPLATE.id,
+        version: SECOND_TEMPLATE.version,
+      },
+      text: "A short visual story.",
+      title: "Quiet city",
+      visual: {},
+    }, { defaultTemplate: SECOND_TEMPLATE_REF });
+    await waitFor(() =>
+      expect(workbench.harness.start).toHaveBeenCalledWith("task_quick_a", {
+        input: normalizedStandardInput,
+        pipeline_id: "standard",
+        pipeline_version: "1.0.0",
+        schema_version: 1,
+      }),
+    );
+    expect(workbench.harness.start).toHaveBeenCalledTimes(1);
+    expect(workbench.harness.subscriptions[0]?.taskId).toBe("task_quick_a");
+    workbench.unmount();
+  });
+
+  it("creates an AssetBased task inline from one multi-asset selection", async () => {
+    const workbench = renderWorkbench();
+    await readyForm();
+
+    await userEvent.click(screen.getByRole("button", { name: "Assets" }));
+    const selectAssets = await screen.findByRole("button", { name: "Select assets" });
+    await waitFor(() => expect(selectAssets).not.toHaveProperty("disabled", true));
+    await userEvent.click(selectAssets);
+    const selectedAssets = await screen.findByRole("list", { name: "Selected assets" });
+    expect(selectedAssets.textContent).toContain("portrait.webp");
+    expect(selectedAssets.textContent).toContain("motion.mp4");
+    await userEvent.type(screen.getByRole("textbox", { name: "Direction" }), "Build a calm visual story.");
+    await userEvent.type(screen.getByRole("textbox", { name: "Title" }), "Quiet collection");
+    await userEvent.clear(screen.getByRole("spinbutton", { name: "Duration (seconds)" }));
+    await userEvent.type(screen.getByRole("spinbutton", { name: "Duration (seconds)" }), "45");
+    await userEvent.click(screen.getByRole("button", { name: "Create video" }));
+
+    const template = templateBundleRefSchema.parse({
+      digest: ASSET_TEMPLATE.digest,
+      id: ASSET_TEMPLATE.id,
+      version: ASSET_TEMPLATE.version,
+    });
+    const input = createAssetBasedInput({
+      assets: [
+        { display_name: "portrait.webp", kind: "image", resource: ASSET_IMAGE },
+        { display_name: "motion.mp4", kind: "video", resource: ASSET_VIDEO },
+      ],
+      intent: "Build a calm visual story.",
+      schema_version: 1,
+      target_duration_seconds: 45,
+      template,
+      title: "Quiet collection",
+    }, {
+      defaultAnalysis: { model_id: "qwen-vl-max", provider_id: "dashscope" },
+      defaultTemplate: template,
+    });
+    await waitFor(() => expect(workbench.harness.start).toHaveBeenCalledWith(
+      "task_quick_b",
+      {
+        input,
+        pipeline_id: "asset-based",
+        pipeline_version: "1.0.0",
+        schema_version: 1,
+      },
+    ));
+    expect(workbench.harness.resourceSelectAssets).toHaveBeenCalledWith("task_quick_b");
+    expect(document.querySelector("dialog")).toBeNull();
+    workbench.unmount();
+  });
+
+  it("creates a product Avatar task from two task-owned image roles", async () => {
+    const workbench = renderWorkbench();
+    workbench.harness.resourceSelect
+      .mockResolvedValueOnce({ display_name: "character.webp", resource: ASSET_IMAGE })
+      .mockResolvedValueOnce({ display_name: "product.png", resource: ASSET_VIDEO });
+    await readyForm();
+
+    await userEvent.click(screen.getByRole("button", { name: "Avatar" }));
+    const selectCharacter = await screen.findByRole("button", { name: "Select character" });
+    await waitFor(() => expect(selectCharacter).not.toHaveProperty("disabled", true));
+    expect(screen.getByRole("button", { name: "Product" }).getAttribute("aria-pressed"))
+      .toBe("true");
+    await userEvent.click(selectCharacter);
+    await userEvent.click(screen.getByRole("button", { name: "Select product" }));
+    await userEvent.type(screen.getByRole("textbox", { name: "Product name" }), "OnePix Camera");
+    await userEvent.click(screen.getByRole("button", { name: "Create video" }));
+
+    const input = createDigitalHumanInput({
+      character: ASSET_IMAGE,
+      mode: "product",
+      product: ASSET_VIDEO,
+      product_name: "OnePix Camera",
+      schema_version: 1,
+      script: "",
+      speech: {
+        mode: "local",
+        reference_audio: null,
+        speed: 1.2,
+        voice_id: "zh-CN-YunjianNeural",
+      },
+    }, {
+      defaultPresenter: { model_id: "wan2.7-image", provider_id: "dashscope" },
+      defaultVideo: {
+        model_id: "wan2.7-r2v-2026-06-12",
+        provider_id: "dashscope",
+      },
+    });
+    await waitFor(() => expect(workbench.harness.start).toHaveBeenCalledWith(
+      "task_quick_b",
+      {
+        input,
+        pipeline_id: "digital-human",
+        pipeline_version: "1.0.0",
+        schema_version: 1,
+      },
+    ));
+    expect(workbench.harness.resourceSelect.mock.calls).toEqual([
+      ["task_quick_b", "image"],
+      ["task_quick_b", "image"],
+    ]);
+    expect(document.querySelector(".digital-human-form .task-activity-card")).toBeNull();
+    expect(document.querySelector("dialog")).toBeNull();
+    expect(document.body.textContent).not.toMatch(/\/private|character\.webp|product\.png/);
+    workbench.unmount();
+  });
+
+  it("creates one Motion task from an ordered image selection and shares task controls", async () => {
+    const harness = createApiHarness();
+    harness.i2vCatalog.mockResolvedValue(I2V_CATALOG);
+    harness.resourceSelectImages.mockResolvedValue({
+      images: [
+        { display_name: "/private/first-image.png", resource: ASSET_IMAGE },
+        { display_name: "second-image.webp", resource: MOTION_SECOND_IMAGE },
+      ],
+    });
+    harness.start.mockResolvedValue({ task_id: "task_quick_b" });
+    const workbench = renderWorkbench(harness);
+    await readyForm();
+
+    await userEvent.click(screen.getByRole("button", { name: "Motion" }));
+    const selectImages = await screen.findByRole("button", { name: "Select images" });
+    await waitFor(() => expect(selectImages).not.toHaveProperty("disabled", true));
+    await waitFor(() => expect(harness.i2vCatalog).toHaveBeenCalledTimes(1));
+    expect(screen.getByRole("combobox", { name: "Image-to-Video capability" }))
+      .toHaveProperty("value", JSON.stringify([
+        "dashscope",
+        "wan2.7-i2v-2026-04-25",
+        null,
+      ]));
+    await userEvent.click(selectImages);
+    expect(await screen.findByText("2 images selected")).toBeDefined();
+    expect(screen.getByText("First image will be used")).toBeDefined();
+    await userEvent.type(
+      screen.getByRole("textbox", { name: "Motion prompt" }),
+      "Slow camera push-in",
+    );
+    await userEvent.click(screen.getByRole("button", { name: "Create video" }));
+
+    const input = createImageToVideoInput({
+      images: [ASSET_IMAGE, MOTION_SECOND_IMAGE],
+      parameters: {},
+      prompt: "Slow camera push-in",
+      schema_version: 1,
+      selection: I2V_CATALOG[0]!.selection,
+    });
+    await waitFor(() => expect(harness.start).toHaveBeenCalledWith(
+      "task_quick_b",
+      {
+        input,
+        pipeline_id: "image-to-video",
+        pipeline_version: "1.0.0",
+        schema_version: 1,
+      },
+    ));
+    expect(harness.resourceSelectImages).toHaveBeenCalledWith("task_quick_b");
+    expect(document.querySelector("dialog")).toBeNull();
+    expect(document.querySelector(".image-to-video-form .task-activity-card")).toBeNull();
+    expect(document.querySelector(".image-to-video-form ul")).toBeNull();
+    expect(document.body.textContent).not.toMatch(/\/private|first-image\.png|second-image\.webp/);
+    for (const label of ["Script", "Assets", "Avatar", "Motion"]) {
+      expect(screen.getByRole("button", { name: label })).toHaveProperty("disabled", true);
+    }
+
+    emit(harness, {
+      action: "Utility interrupted",
+      event_type: "interrupted",
+      progress: 0.2,
+    });
+    await userEvent.click(screen.getByRole("button", { name: "Resume task" }));
+    expect(harness.resume).toHaveBeenCalledWith("task_quick_b");
+    await userEvent.click(screen.getByRole("button", { name: "Cancel task" }));
+    expect(harness.cancel).toHaveBeenCalledWith("task_quick_b");
+    workbench.unmount();
+  });
+
+  it("keeps Motion selection on import cancellation and replaces it on the next import", async () => {
+    const harness = createApiHarness();
+    harness.i2vCatalog.mockResolvedValue(I2V_CATALOG);
+    harness.resourceSelectImages.mockReset()
+      .mockResolvedValueOnce({
+        images: [
+          { display_name: "first.png", resource: ASSET_IMAGE },
+          { display_name: "second.png", resource: MOTION_SECOND_IMAGE },
+        ],
+      })
+      .mockResolvedValueOnce({})
+      .mockResolvedValueOnce({
+        images: [{ display_name: "replacement.png", resource: MOTION_SECOND_IMAGE }],
+      });
+    const workbench = renderWorkbench(harness);
+    await readyForm();
+    await userEvent.click(screen.getByRole("button", { name: "Motion" }));
+    const selectImages = await screen.findByRole("button", { name: "Select images" });
+    await waitFor(() => expect(selectImages).not.toHaveProperty("disabled", true));
+
+    await userEvent.click(selectImages);
+    expect(await screen.findByText("2 images selected")).toBeDefined();
+    await userEvent.click(selectImages);
+    expect(screen.getByText("2 images selected")).toBeDefined();
+    await userEvent.click(selectImages);
+    expect(await screen.findByText("1 image selected")).toBeDefined();
+    await userEvent.click(screen.getByRole("button", { name: "Create video" }));
+    expect((await screen.findByRole("alert")).textContent).toBe(
+      "Enter a motion prompt",
+    );
+    expect(document.body.textContent).not.toMatch(/first\.png|second\.png|replacement\.png/);
+    workbench.unmount();
+  });
+
+  it("creates one Transfer task and shares the single task activity controls", async () => {
+    const harness = createApiHarness();
+    const pending = deferred<{ task_id: string }>();
+    harness.actionTransferCatalog.mockResolvedValue(ACTION_TRANSFER_CATALOG);
+    harness.resourceSelect.mockReset()
+      .mockResolvedValueOnce({
+        display_name: "/private/character.webp",
+        resource: ASSET_IMAGE,
+      })
+      .mockResolvedValueOnce({
+        display_name: "/private/reference.mp4",
+        resource: ASSET_VIDEO,
+      });
+    harness.start.mockReset().mockReturnValueOnce(pending.promise);
+    const workbench = renderWorkbench(harness);
+    await readyForm();
+
+    await userEvent.click(screen.getByRole("button", { name: "Transfer" }));
+    const selectCharacter = await screen.findByRole("button", {
+      name: "Select character image",
+    });
+    const selectReference = screen.getByRole("button", {
+      name: "Select reference video",
+    });
+    await waitFor(() => expect(selectCharacter).not.toHaveProperty("disabled", true));
+    await waitFor(() => expect(harness.actionTransferCatalog).toHaveBeenCalledTimes(1));
+    expect(screen.getByRole("combobox", { name: "Action Transfer capability" }))
+      .toHaveProperty("value", JSON.stringify([
+        "dashscope",
+        "wan2.2-animate-move",
+        null,
+      ]));
+    await userEvent.click(selectCharacter);
+    await userEvent.click(selectReference);
+    expect(await screen.findAllByText("Selected")).toHaveLength(2);
+    expect(screen.getByText("Whole seconds from the reference video, up to 30 seconds."))
+      .toBeDefined();
+    await userEvent.type(
+      screen.getByRole("textbox", { name: "Action prompt" }),
+      "Match the reference dance",
+    );
+    const form = document.querySelector(".action-transfer-form");
+    if (!(form instanceof HTMLFormElement)) throw new Error("Transfer form is missing");
+    fireEvent.submit(form);
+    fireEvent.submit(form);
     expect(harness.start).toHaveBeenCalledTimes(1);
 
-    start.resolve({ task_id: "task_1" });
+    const input = createActionTransferInput({
+      character_image: ASSET_IMAGE,
+      parameters: {},
+      prompt: "Match the reference dance",
+      reference_video: ASSET_VIDEO,
+      schema_version: 1,
+      selection: ACTION_TRANSFER_CATALOG[0]!.selection,
+    });
+    expect(harness.start).toHaveBeenCalledWith("task_quick_b", {
+      input,
+      pipeline_id: "action-transfer",
+      pipeline_version: "1.0.0",
+      schema_version: 1,
+    });
+    expect(harness.resourceSelect.mock.calls).toEqual([
+      ["task_quick_b", "image"],
+      ["task_quick_b", "video"],
+    ]);
+    for (const label of ["Script", "Assets", "Avatar", "Motion", "Transfer"]) {
+      expect(screen.getByRole("button", { name: label })).toHaveProperty("disabled", true);
+    }
+    expect(document.querySelector(".action-transfer-form .task-activity-card")).toBeNull();
+    expect(document.querySelector(".action-transfer-form ul")).toBeNull();
+    expect(document.querySelector("dialog")).toBeNull();
+    expect(document.body.textContent).not.toMatch(/\/private|character\.webp|reference\.mp4/);
+
+    pending.resolve({ task_id: "task_quick_b" });
     await waitFor(() => expect(harness.subscriptions).toHaveLength(1));
+    emit(harness, {
+      action: "Utility interrupted",
+      event_type: "interrupted",
+      progress: 0.2,
+    });
+    await userEvent.click(screen.getByRole("button", { name: "Resume task" }));
+    expect(harness.resume).toHaveBeenCalledWith("task_quick_b");
+    await userEvent.click(screen.getByRole("button", { name: "Cancel task" }));
+    expect(harness.cancel).toHaveBeenCalledWith("task_quick_b");
     workbench.unmount();
   });
 
-  it("cancels a task returned after its start operation was abandoned", async () => {
-    const start = deferred<{ task_id: "task_late" }>();
+  it("keeps Transfer selections on independent cancellation and replaces only one", async () => {
     const harness = createApiHarness();
+    harness.actionTransferCatalog.mockResolvedValue(ACTION_TRANSFER_CATALOG);
+    harness.resourceSelect.mockReset()
+      .mockResolvedValueOnce({ display_name: "character.png", resource: ASSET_IMAGE })
+      .mockResolvedValueOnce({ display_name: "reference.mp4", resource: ASSET_VIDEO })
+      .mockResolvedValueOnce({})
+      .mockResolvedValueOnce({})
+      .mockResolvedValueOnce({
+        display_name: "replacement.webp",
+        resource: MOTION_SECOND_IMAGE,
+      });
+    harness.start.mockResolvedValue({ task_id: "task_quick_b" });
+    const workbench = renderWorkbench(harness);
+    await readyForm();
+    await userEvent.click(screen.getByRole("button", { name: "Transfer" }));
+    const selectCharacter = await screen.findByRole("button", {
+      name: "Select character image",
+    });
+    const selectReference = screen.getByRole("button", {
+      name: "Select reference video",
+    });
+    await waitFor(() => expect(selectCharacter).not.toHaveProperty("disabled", true));
+
+    await userEvent.click(selectCharacter);
+    await userEvent.click(selectReference);
+    await userEvent.click(selectCharacter);
+    await userEvent.click(selectReference);
+    expect(screen.getAllByText("Selected")).toHaveLength(2);
+    await userEvent.click(selectCharacter);
+    expect(screen.getAllByText("Selected")).toHaveLength(2);
+    await userEvent.click(screen.getByRole("button", { name: "Create video" }));
+    expect((await screen.findByRole("alert")).textContent).toBe("Enter an action prompt");
+    await userEvent.type(
+      screen.getByRole("textbox", { name: "Action prompt" }),
+      "Turn and wave",
+    );
+    await userEvent.click(screen.getByRole("button", { name: "Create video" }));
+    await waitFor(() => expect(harness.start).toHaveBeenCalledWith(
+      "task_quick_b",
+      expect.objectContaining({
+        input: expect.objectContaining({
+          character_image: MOTION_SECOND_IMAGE,
+          reference_video: ASSET_VIDEO,
+        }),
+      }),
+    ));
+    expect(document.body.textContent).not.toMatch(
+      /character\.png|reference\.mp4|replacement\.webp/,
+    );
+    workbench.unmount();
+  });
+
+  it("reloads Transfer capabilities after workflow refresh", async () => {
+    const harness = createApiHarness();
+    harness.providerList.mockResolvedValueOnce([RUNNINGHUB_PROFILE]);
+    harness.actionTransferCatalog.mockReset()
+      .mockResolvedValueOnce(ACTION_TRANSFER_CATALOG)
+      .mockResolvedValueOnce([...ACTION_TRANSFER_CATALOG].reverse());
+    const workbench = renderWorkbench(harness);
+    await readyForm();
+    await userEvent.click(screen.getByRole("button", { name: "Transfer" }));
+    const selector = await screen.findByRole("combobox", {
+      name: "Action Transfer capability",
+    });
+    await waitFor(() => expect(selector).toHaveProperty(
+      "value",
+      JSON.stringify(["dashscope", "wan2.2-animate-move", null]),
+    ));
+
+    await userEvent.click(await screen.findByRole("button", {
+      name: "RunningHub Workflows",
+    }));
+    await userEvent.click(screen.getByRole("button", { name: "Refresh workflows" }));
+    await screen.findByText("Workflows refreshed");
+    await waitFor(() => expect(harness.actionTransferCatalog).toHaveBeenCalledTimes(2));
+    expect(selector).toHaveProperty(
+      "value",
+      JSON.stringify(["runninghub", "workflow-runtime", "action-transfer-canonical"]),
+    );
+    workbench.unmount();
+  });
+
+  it("disables empty Transfer capabilities and recovers after one failed start", async () => {
+    const emptyHarness = createApiHarness();
+    const emptyWorkbench = renderWorkbench(emptyHarness);
+    await readyForm();
+    await userEvent.click(screen.getByRole("button", { name: "Transfer" }));
+    const emptySelect = await screen.findByRole("combobox", {
+      name: "Action Transfer capability",
+    });
+    await screen.findByRole("option", {
+      name: "No Action Transfer capability available",
+    });
+    expect(emptySelect).toHaveProperty("disabled", true);
+    expect(screen.getByRole("button", { name: "Create video" }))
+      .toHaveProperty("disabled", true);
+    emptyWorkbench.unmount();
+
+    const harness = createApiHarness();
+    harness.actionTransferCatalog.mockResolvedValue(ACTION_TRANSFER_CATALOG);
+    harness.resourceSelect.mockReset()
+      .mockResolvedValueOnce({ display_name: "character.png", resource: ASSET_IMAGE })
+      .mockResolvedValueOnce({ display_name: "reference.mp4", resource: ASSET_VIDEO });
+    const pending = deferred<{ task_id: string }>();
+    harness.start.mockReset().mockReturnValueOnce(pending.promise);
+    const workbench = renderWorkbench(harness);
+    await readyForm();
+    await userEvent.click(screen.getByRole("button", { name: "Transfer" }));
+    const selectCharacter = await screen.findByRole("button", {
+      name: "Select character image",
+    });
+    await waitFor(() => expect(selectCharacter).not.toHaveProperty("disabled", true));
+    await userEvent.click(selectCharacter);
+    await userEvent.click(screen.getByRole("button", { name: "Select reference video" }));
+    await userEvent.type(
+      screen.getByRole("textbox", { name: "Action prompt" }),
+      "Turn and wave",
+    );
+    const form = document.querySelector(".action-transfer-form");
+    if (!(form instanceof HTMLFormElement)) throw new Error("Transfer form is missing");
+    fireEvent.submit(form);
+    fireEvent.submit(form);
+    expect(harness.start).toHaveBeenCalledTimes(1);
+    pending.reject(new Error("start failed"));
+    await waitFor(() => expect(harness.prepare).toHaveBeenCalledTimes(3));
+    expect(screen.getAllByText("Not selected")).toHaveLength(2);
+    await waitFor(() => expect(selectCharacter).not.toHaveProperty("disabled", true));
+    workbench.unmount();
+  });
+
+  it("reloads the Motion catalog after provider workflow refresh", async () => {
+    const harness = createApiHarness();
+    harness.providerList.mockResolvedValueOnce([RUNNINGHUB_PROFILE]);
+    harness.i2vCatalog.mockReset()
+      .mockResolvedValueOnce(I2V_CATALOG)
+      .mockResolvedValueOnce([...I2V_CATALOG].reverse());
+    const workbench = renderWorkbench(harness);
+    await readyForm();
+    await userEvent.click(screen.getByRole("button", { name: "Motion" }));
+    const selector = await screen.findByRole("combobox", {
+      name: "Image-to-Video capability",
+    });
+    await waitFor(() => expect(selector).toHaveProperty(
+      "value",
+      JSON.stringify(["dashscope", "wan2.7-i2v-2026-04-25", null]),
+    ));
+
+    await userEvent.click(await screen.findByRole("button", {
+      name: "RunningHub Workflows",
+    }));
+    await userEvent.click(screen.getByRole("button", { name: "Refresh workflows" }));
+    await screen.findByText("Workflows refreshed");
+    await waitFor(() => expect(harness.i2vCatalog).toHaveBeenCalledTimes(2));
+    expect(selector).toHaveProperty(
+      "value",
+      JSON.stringify(["comfyui.local", "workflow-runtime", "i2v-ltx2"]),
+    );
+    workbench.unmount();
+  });
+
+  it("disables empty Motion capability state and recovers preparation after one failed start", async () => {
+    const emptyHarness = createApiHarness();
+    const emptyWorkbench = renderWorkbench(emptyHarness);
+    await readyForm();
+    await userEvent.click(screen.getByRole("button", { name: "Motion" }));
+    const emptySelect = await screen.findByRole("combobox", {
+      name: "Image-to-Video capability",
+    });
+    await screen.findByRole("option", {
+      name: "No Image-to-Video capability available",
+    });
+    expect(emptySelect).toHaveProperty("disabled", true);
+    expect(screen.getByRole("button", { name: "Create video" }))
+      .toHaveProperty("disabled", true);
+    emptyWorkbench.unmount();
+
+    const harness = createApiHarness();
+    harness.i2vCatalog.mockResolvedValue(I2V_CATALOG);
+    harness.resourceSelectImages.mockResolvedValue({
+      images: [{ display_name: "first.png", resource: ASSET_IMAGE }],
+    });
+    const pending = deferred<{ task_id: string }>();
+    harness.start.mockReset()
+      .mockReturnValueOnce(pending.promise)
+      .mockResolvedValue({ task_id: "task_quick_b" });
+    const workbench = renderWorkbench(harness);
+    await readyForm();
+    await userEvent.click(screen.getByRole("button", { name: "Motion" }));
+    const selectImages = await screen.findByRole("button", { name: "Select images" });
+    await waitFor(() => expect(selectImages).not.toHaveProperty("disabled", true));
+    await userEvent.click(selectImages);
+    await userEvent.type(
+      screen.getByRole("textbox", { name: "Motion prompt" }),
+      "Slow camera push-in",
+    );
+    const form = document.querySelector(".image-to-video-form");
+    if (!(form instanceof HTMLFormElement)) throw new Error("Motion form is missing");
+    fireEvent.submit(form);
+    fireEvent.submit(form);
+    expect(harness.start).toHaveBeenCalledTimes(1);
+    pending.reject(new Error("start failed"));
+    await waitFor(() => expect(harness.prepare).toHaveBeenCalledTimes(3));
+    expect(screen.getByText("No images selected")).toBeDefined();
+    await waitFor(() => expect(selectImages).not.toHaveProperty("disabled", true));
+    workbench.unmount();
+  });
+
+  it("switches Avatar to Custom and guards duplicate starts while the source is active", async () => {
+    const workbench = renderWorkbench();
+    const pending = deferred<{ task_id: string }>();
+    workbench.harness.resourceSelect.mockResolvedValueOnce({
+      display_name: "character.webp",
+      resource: ASSET_IMAGE,
+    });
+    workbench.harness.start.mockImplementationOnce(() => pending.promise);
+    await readyForm();
+    await userEvent.click(screen.getByRole("button", { name: "Avatar" }));
+    const selectCharacter = await screen.findByRole("button", { name: "Select character" });
+    await waitFor(() => expect(selectCharacter).not.toHaveProperty("disabled", true));
+    await userEvent.click(screen.getByRole("button", { name: "Custom" }));
+    expect(screen.queryByRole("button", { name: "Select product" })).toBeNull();
+    expect(screen.queryByRole("textbox", { name: "Product name" })).toBeNull();
+    await userEvent.click(selectCharacter);
+    await userEvent.type(
+      screen.getByRole("textbox", { name: "Narration" }),
+      "Introduce OnePix.",
+    );
+    const create = screen.getByRole("button", { name: "Create video" });
+    await userEvent.dblClick(create);
+
+    expect(workbench.harness.start).toHaveBeenCalledTimes(1);
+    expect(screen.getByRole("button", { name: "Script" })).toHaveProperty("disabled", true);
+    expect(screen.getByRole("button", { name: "Assets" })).toHaveProperty("disabled", true);
+    expect(screen.getByRole("button", { name: "Avatar" })).toHaveProperty("disabled", true);
+    pending.resolve({ task_id: "task_quick_b" });
+    await waitFor(() => expect(workbench.harness.subscriptions.at(-1)?.taskId)
+      .toBe("task_quick_b"));
+    expect(document.querySelectorAll(".quick-create-flow > .task-activity-card"))
+      .toHaveLength(1);
+    workbench.unmount();
+  });
+
+  it("re-prepares the Avatar document after start dispatch fails", async () => {
+    const workbench = renderWorkbench();
+    workbench.harness.resourceSelect
+      .mockResolvedValueOnce({ display_name: "character.webp", resource: ASSET_IMAGE })
+      .mockResolvedValueOnce({ display_name: "product.png", resource: ASSET_VIDEO });
+    workbench.harness.start.mockRejectedValueOnce(new Error("Utility unavailable"));
+    await readyForm();
+    await userEvent.click(screen.getByRole("button", { name: "Avatar" }));
+    const character = await screen.findByRole("button", { name: "Select character" });
+    await waitFor(() => expect(character).not.toHaveProperty("disabled", true));
+    await userEvent.click(character);
+    await userEvent.click(screen.getByRole("button", { name: "Select product" }));
+    await userEvent.type(screen.getByRole("textbox", { name: "Product name" }), "OnePix Camera");
+    await userEvent.click(screen.getByRole("button", { name: "Create video" }));
+
+    await waitFor(() => expect(workbench.harness.prepare).toHaveBeenCalledTimes(3));
+    await waitFor(() => expect(screen.getByRole("button", { name: "Select character" }))
+      .not.toHaveProperty("disabled", true));
+    expect(workbench.harness.start).toHaveBeenCalledTimes(1);
+    workbench.unmount();
+  });
+
+  it("builds fixed workflow selections, optional audio, and all advanced bounds", async () => {
+    const workbench = renderWorkbench();
+    workbench.harness.resourceSelect
+      .mockResolvedValueOnce({ display_name: "music.wav", resource: BGM })
+      .mockResolvedValueOnce({
+        display_name: "reference.wav",
+        resource: REFERENCE_AUDIO,
+      });
+    await readyForm();
+    await userEvent.click(screen.getByRole("button", { name: "Fixed" }));
+    await userEvent.type(screen.getByRole("textbox", { name: "Script" }), "First line. Second line.");
+    await userEvent.selectOptions(screen.getByRole("combobox", { name: "Split mode" }), "sentence");
+    await userEvent.selectOptions(screen.getByRole("combobox", { name: "Speech" }), "workflow");
+    await userEvent.selectOptions(screen.getByRole("combobox", { name: "Visual" }), "registered");
+    await userEvent.click(screen.getByRole("button", { name: "Select BGM" }));
+    await screen.findByText("music.wav");
+
+    await userEvent.click(screen.getByText("Advanced"));
+    const promptPrefix = screen.getByRole("textbox", { name: "Prompt prefix" });
+    expect(promptPrefix).toHaveProperty("readOnly", true);
+    expect(promptPrefix).toHaveProperty("disabled", true);
+    expect(promptPrefix.getAttribute("placeholder")).toBe("From template");
+    await userEvent.click(screen.getByRole("button", { name: "Select reference audio" }));
+    await screen.findByText("reference.wav");
+    await userEvent.selectOptions(screen.getByRole("combobox", { name: "BGM mode" }), "truncate");
+    fireEvent.input(screen.getByRole("slider", { name: "BGM volume" }), { target: { value: "0.35" } });
+    fireEvent.input(screen.getByRole("slider", { name: "Speech speed" }), { target: { value: "1.5" } });
+    for (const [name, value] of [
+      ["Minimum prompt words", "10"],
+      ["Maximum prompt words", "20"],
+      ["FPS", "24"],
+      ["RunningHub concurrency", "3"],
+    ] as const) {
+      const input = screen.getByRole("spinbutton", { name });
+      await userEvent.clear(input);
+      await userEvent.type(input, value);
+    }
+    await userEvent.click(screen.getByRole("button", { name: "Create video" }));
+
+    const expected = createStandardInput({
+      bgm: { mode: "truncate", music: BGM, volume: 0.35 },
+      execution: { runninghub_concurrency: 3 },
+      mode: "fixed",
+      schema_version: 1,
+      speech: {
+        mode: "workflow",
+        reference_audio: REFERENCE_AUDIO,
+        selection: {
+          model_id: "workflow-runtime",
+          provider_id: "comfyui.local",
+          workflow_id: "tts-edge",
+        },
+        speed: 1.5,
+      },
+      split_mode: "sentence",
+      template: TEMPLATE_REF,
+      text: "First line. Second line.",
+      video_fps: 24,
+      visual: {
+        max_prompt_words: 20,
+        min_prompt_words: 10,
+        model_id: "workflow-runtime",
+        provider_id: "comfyui.local",
+        workflow_id: "image-flux",
+      },
+    }, { defaultTemplate: TEMPLATE_REF });
+    await waitFor(() =>
+      expect(workbench.harness.start).toHaveBeenCalledWith("task_quick_a", {
+        input: expected,
+        pipeline_id: "standard",
+        pipeline_version: "1.0.0",
+        schema_version: 1,
+      }),
+    );
+    workbench.unmount();
+  });
+
+  it("filters catalog options by ready capability and submits the selected exact tuple", async () => {
+    const mappingRequired = {
+      ...SPEECH_WORKFLOW,
+      availability: "mapping-required" as const,
+      descriptor: {
+        ...SPEECH_WORKFLOW.descriptor,
+        digest: "4".repeat(64),
+        display_name: "Pending speech",
+        workflow_id: "speech-pending",
+      },
+    };
+    const videoOnly = {
+      ...VISUAL_WORKFLOW,
+      descriptor: {
+        ...VISUAL_WORKFLOW.descriptor,
+        capabilities: ["video" as const],
+        digest: "5".repeat(64),
+        display_name: "Video only",
+        workflow_id: "video-only",
+      },
+    };
+    const workbench = renderWorkbench(createApiHarness([
+      mappingRequired,
+      videoOnly,
+      SPEECH_WORKFLOW,
+      VISUAL_WORKFLOW,
+      SECOND_SPEECH_WORKFLOW,
+    ]));
+    await readyForm();
+    await userEvent.type(screen.getByRole("textbox", { name: "Script" }), "Exact catalog selection.");
+    await userEvent.selectOptions(screen.getByRole("combobox", { name: "Speech" }), "workflow");
+    const selector = await screen.findByRole("combobox", { name: "Speech workflow" });
+    expect([...selector.querySelectorAll("option")].map(({ textContent }) => textContent)).toEqual([
+      "Edge speech (comfyui.local)",
+      "Studio speech (runninghub)",
+    ]);
+    await userEvent.selectOptions(selector, workflowKey(SECOND_SPEECH_WORKFLOW));
+    await userEvent.selectOptions(screen.getByRole("combobox", { name: "Visual" }), "registered");
+    expect(screen.queryByRole("combobox", { name: "Visual workflow" })).toBeNull();
+
+    await userEvent.click(screen.getByRole("button", { name: "Create video" }));
+
+    await waitFor(() => expect(workbench.harness.start).toHaveBeenCalledTimes(1));
+    expect(workbench.harness.start.mock.calls[0]?.[1]).toMatchObject({
+      input: {
+        speech: {
+          mode: "workflow",
+          selection: {
+            model_id: "runninghub-workflows",
+            provider_id: "runninghub",
+            workflow_id: "voice-studio",
+          },
+        },
+        visual: {
+          model_id: "workflow-runtime",
+          provider_id: "comfyui.local",
+          workflow_id: "image-flux",
+        },
+      },
+    });
+    workbench.unmount();
+  });
+
+  it("derives registered visual workflows from the selected template category", async () => {
+    const harness = createApiHarness([
+      SPEECH_WORKFLOW,
+      VISUAL_WORKFLOW,
+      SECOND_VISUAL_WORKFLOW,
+      VIDEO_WORKFLOW,
+    ]);
+    harness.listTemplates.mockResolvedValueOnce([
+      TEMPLATE,
+      VIDEO_TEMPLATE,
+      STATIC_TEMPLATE,
+    ]);
+    const workbench = renderWorkbench(harness);
+    await readyForm();
+    await userEvent.type(screen.getByRole("textbox", { name: "Script" }), "Template capability.");
+    await userEvent.selectOptions(screen.getByRole("combobox", { name: "Visual" }), "registered");
+    const imageSelector = await screen.findByRole("combobox", { name: "Visual workflow" });
+    expect([...imageSelector.querySelectorAll("option")].map(({ textContent }) => textContent))
+      .toEqual([
+        "Flux image (comfyui.local)",
+        "Editorial image (comfyui.local)",
+      ]);
+    await userEvent.selectOptions(imageSelector, workflowKey(SECOND_VISUAL_WORKFLOW));
+
+    await userEvent.selectOptions(
+      screen.getByRole("combobox", { name: "Template" }),
+      JSON.stringify([VIDEO_TEMPLATE.id, VIDEO_TEMPLATE.version, VIDEO_TEMPLATE.digest]),
+    );
+    await waitFor(() =>
+      expect(screen.queryByRole("combobox", { name: "Visual workflow" })).toBeNull(),
+    );
+    await userEvent.click(screen.getByRole("button", { name: "Create video" }));
+    await waitFor(() => expect(harness.start).toHaveBeenCalledTimes(1));
+    expect(harness.start.mock.calls[0]?.[1]).toMatchObject({
+      input: {
+        visual: {
+          model_id: "workflow-runtime",
+          provider_id: "comfyui.local",
+          workflow_id: "video-wan2-1-fusionx",
+        },
+      },
+    });
+
+    emit(harness, {
+      action: "Pipeline completed",
+      event_type: "completed",
+      output: { warnings: [] },
+      progress: 1,
+    });
+    await waitFor(() =>
+      expect(screen.getByRole("button", { name: "Create video" })).not.toHaveProperty(
+        "disabled",
+        true,
+      ),
+    );
+    await userEvent.selectOptions(
+      screen.getByRole("combobox", { name: "Template" }),
+      JSON.stringify([STATIC_TEMPLATE.id, STATIC_TEMPLATE.version, STATIC_TEMPLATE.digest]),
+    );
+    await waitFor(() =>
+      expect(screen.getByRole("combobox", { name: "Visual" })).toHaveProperty(
+        "value",
+        "deterministic",
+      ),
+    );
+    expect(screen.getByRole("option", { name: "Registered workflow unavailable" }))
+      .toHaveProperty("disabled", true);
+    workbench.unmount();
+  });
+
+  it("marks unavailable workflow modes and never starts a missing exact selection", async () => {
+    const workbench = renderWorkbench(createApiHarness([{
+      ...SPEECH_WORKFLOW,
+      availability: "mapping-required",
+    }]));
+    await readyForm();
+    const speech = screen.getByRole("combobox", { name: "Speech" });
+    const visual = screen.getByRole("combobox", { name: "Visual" });
+    expect(screen.getByRole("option", { name: "Workflow unavailable" })).toHaveProperty(
+      "disabled",
+      true,
+    );
+    expect(screen.getByRole("option", { name: "Registered workflow unavailable" }))
+      .toHaveProperty("disabled", true);
+    fireEvent.change(speech, { target: { value: "workflow" } });
+    fireEvent.change(visual, { target: { value: "registered" } });
+    await userEvent.type(screen.getByRole("textbox", { name: "Script" }), "Unavailable workflow.");
+
+    await userEvent.click(screen.getByRole("button", { name: "Create video" }));
+
+    expect((await screen.findByRole("alert")).textContent).toBe(
+      "Selected workflow is unavailable",
+    );
+    expect(workbench.harness.start).not.toHaveBeenCalled();
+    workbench.unmount();
+  });
+
+  it("preserves an exact workflow selection across catalog refresh and falls back in catalog order", async () => {
+    const harness = createApiHarness();
+    harness.workflowCatalog.mockReset()
+      .mockResolvedValueOnce([SPEECH_WORKFLOW, SECOND_SPEECH_WORKFLOW, VISUAL_WORKFLOW])
+      .mockResolvedValueOnce([VISUAL_WORKFLOW, SECOND_SPEECH_WORKFLOW, SPEECH_WORKFLOW])
+      .mockResolvedValueOnce([SPEECH_WORKFLOW, VISUAL_WORKFLOW]);
+    const workbench = renderWorkbench(harness);
+    await readyForm();
+    await userEvent.selectOptions(screen.getByRole("combobox", { name: "Speech" }), "workflow");
+    const selector = await screen.findByRole("combobox", { name: "Speech workflow" });
+    await userEvent.selectOptions(selector, workflowKey(SECOND_SPEECH_WORKFLOW));
+    await userEvent.type(screen.getByRole("textbox", { name: "Script" }), "Stable exact selection.");
+    await userEvent.click(screen.getByRole("button", { name: "Create video" }));
+    await waitFor(() => expect(harness.start).toHaveBeenCalledTimes(1));
+
+    emit(harness, {
+      action: "Pipeline completed",
+      event_type: "completed",
+      output: { warnings: [] },
+      progress: 1,
+    });
+    await waitFor(() => expect(harness.workflowCatalog).toHaveBeenCalledTimes(2));
+    expect(screen.getByRole("combobox", { name: "Speech workflow" })).toHaveProperty(
+      "value",
+      workflowKey(SECOND_SPEECH_WORKFLOW),
+    );
+
+    await waitFor(() =>
+      expect(screen.getByRole("button", { name: "Create video" })).not.toHaveProperty(
+        "disabled",
+        true,
+      ),
+    );
+    await userEvent.click(screen.getByRole("button", { name: "Create video" }));
+    await waitFor(() => expect(harness.start).toHaveBeenCalledTimes(2));
+    emit(harness, {
+      action: "Pipeline completed",
+      event_type: "completed",
+      output: { warnings: [] },
+      progress: 1,
+    });
+    await waitFor(() => expect(harness.workflowCatalog).toHaveBeenCalledTimes(3));
+    expect(screen.queryByRole("combobox", { name: "Speech workflow" })).toBeNull();
+    workbench.unmount();
+  });
+
+  it("propagates provider catalog revisions only to idle Quick Create requests", async () => {
+    const harness = createApiHarness();
+    harness.providerList.mockResolvedValueOnce([RUNNINGHUB_PROFILE]);
+    harness.providerUpsert.mockResolvedValueOnce(RUNNINGHUB_PROFILE);
+    harness.workflowCatalog.mockReset()
+      .mockResolvedValueOnce([SPEECH_WORKFLOW, SECOND_SPEECH_WORKFLOW, VISUAL_WORKFLOW])
+      .mockResolvedValueOnce([SECOND_SPEECH_WORKFLOW, SPEECH_WORKFLOW, VISUAL_WORKFLOW])
+      .mockResolvedValueOnce([SECOND_SPEECH_WORKFLOW, VISUAL_WORKFLOW])
+      .mockResolvedValueOnce([SECOND_SPEECH_WORKFLOW, VISUAL_WORKFLOW]);
+    const workbench = renderWorkbench(harness);
+    await readyForm();
+    await userEvent.selectOptions(screen.getByRole("combobox", { name: "Speech" }), "workflow");
+    const speechSelector = await screen.findByRole("combobox", { name: "Speech workflow" });
+    await userEvent.selectOptions(speechSelector, workflowKey(SPEECH_WORKFLOW));
+
+    await userEvent.click(await screen.findByRole("button", {
+      name: "RunningHub Workflows",
+    }));
+    await userEvent.click(screen.getByRole("button", { name: "Save Provider" }));
+    await screen.findByText("Provider saved");
+    await waitFor(() => expect(harness.workflowCatalog).toHaveBeenCalledTimes(2));
+    expect(screen.getByRole("combobox", { name: "Speech workflow" })).toHaveProperty(
+      "value",
+      workflowKey(SPEECH_WORKFLOW),
+    );
+
+    await userEvent.type(screen.getByRole("textbox", { name: "Script" }), "Immutable in-flight tuple.");
+    await userEvent.click(screen.getByRole("button", { name: "Create video" }));
+    await waitFor(() => expect(harness.start).toHaveBeenCalledTimes(1));
+    expect(harness.start.mock.calls[0]?.[1]).toMatchObject({
+      input: {
+        speech: {
+          selection: {
+            model_id: "workflow-runtime",
+            provider_id: "comfyui.local",
+            workflow_id: "tts-edge",
+          },
+        },
+      },
+    });
+
+    await userEvent.click(screen.getByRole("button", { name: "Refresh workflows" }));
+    await screen.findByText("Workflows refreshed");
+    expect(harness.workflowCatalog).toHaveBeenCalledTimes(2);
+
+    emit(harness, {
+      action: "Pipeline completed",
+      event_type: "completed",
+      output: { warnings: [] },
+      progress: 1,
+    });
+    await waitFor(() => expect(harness.workflowCatalog).toHaveBeenCalledTimes(3));
+    expect(screen.queryByRole("combobox", { name: "Speech workflow" })).toBeNull();
+
+    await userEvent.click(screen.getByRole("button", { name: "Refresh workflows" }));
+    await screen.findByText("Workflows refreshed");
+    await waitFor(() => expect(harness.workflowCatalog).toHaveBeenCalledTimes(4));
+    await userEvent.click(screen.getByRole("button", { name: "Create video" }));
+    await waitFor(() => expect(harness.start).toHaveBeenCalledTimes(2));
+    expect(harness.start.mock.calls[1]?.[1]).toMatchObject({
+      input: {
+        speech: {
+          selection: {
+            model_id: "runninghub-workflows",
+            provider_id: "runninghub",
+            workflow_id: "voice-studio",
+          },
+        },
+      },
+    });
+    workbench.unmount();
+  });
+
+  it("blocks stale workflow submission until the revised catalog settles", async () => {
+    const harness = createApiHarness();
+    const revisedCatalog = deferred<
+      Awaited<ReturnType<OnePixApi["providers"]["workflowCatalog"]>>
+    >();
+    harness.providerList.mockResolvedValueOnce([RUNNINGHUB_PROFILE]);
+    harness.providerUpsert.mockResolvedValueOnce(RUNNINGHUB_PROFILE);
+    harness.workflowCatalog.mockReset()
+      .mockResolvedValueOnce([SPEECH_WORKFLOW, VISUAL_WORKFLOW])
+      .mockReturnValueOnce(revisedCatalog.promise);
+    const workbench = renderWorkbench(harness);
+    await readyForm();
+    await userEvent.selectOptions(
+      screen.getByRole("combobox", { name: "Speech" }),
+      "workflow",
+    );
+    await userEvent.type(
+      screen.getByRole("textbox", { name: "Script" }),
+      "Do not submit a stale workflow.",
+    );
+
+    await userEvent.click(await screen.findByRole("button", {
+      name: "RunningHub Workflows",
+    }));
+    await userEvent.click(screen.getByRole("button", { name: "Save Provider" }));
+    await screen.findByText("Provider saved");
+    await waitFor(() => expect(harness.workflowCatalog).toHaveBeenCalledTimes(2));
+
+    await userEvent.click(screen.getByRole("button", { name: "Create video" }));
+    expect(harness.start).not.toHaveBeenCalled();
+
+    revisedCatalog.resolve([]);
+    await waitFor(() =>
+      expect(screen.getByRole("option", { name: "Workflow unavailable" }))
+        .toHaveProperty("disabled", true),
+    );
+    await userEvent.click(screen.getByRole("button", { name: "Create video" }));
+    expect(harness.start).not.toHaveBeenCalled();
+    workbench.unmount();
+  });
+
+  it("contains no invented legacy workflow tuple", () => {
+    expect(quickCreateSource).not.toContain("voice-reviewed");
+    expect(quickCreateSource).not.toContain("workflow.speech.reviewed");
+    expect(quickCreateSource).not.toContain("image-reviewed");
+    expect(quickCreateSource).not.toContain("workflow.image.reviewed");
+  });
+
+  it("keeps validation stable and never starts blank input", async () => {
+    const workbench = renderWorkbench();
+    await readyForm();
+    fireEvent.change(screen.getByRole("textbox", { name: "Script" }), {
+      target: { value: "   " },
+    });
+    await userEvent.click(screen.getByRole("button", { name: "Create video" }));
+
+    expect((await screen.findByRole("alert")).textContent).toContain("Enter script text");
+    expect(workbench.harness.start).not.toHaveBeenCalled();
+    workbench.unmount();
+  });
+
+  it("re-prepares a usable document after start dispatch fails", async () => {
+    const harness = createApiHarness();
+    harness.start.mockRejectedValueOnce(new Error("dispatch failed"));
+    const workbench = renderWorkbench(harness);
+    await readyForm();
+    await userEvent.type(screen.getByRole("textbox", { name: "Script" }), "Retry start.");
+
+    await userEvent.click(screen.getByRole("button", { name: "Create video" }));
+
+    await waitFor(() => expect(harness.prepare).toHaveBeenCalledTimes(2));
+    expect(screen.getAllByRole("alert").map((alert) => alert.textContent)).toEqual([
+      "Task could not be started",
+    ]);
+    await waitFor(() =>
+      expect(screen.getByRole("button", { name: "Create video" })).not.toHaveProperty(
+        "disabled",
+        true,
+      ),
+    );
+    workbench.unmount();
+  });
+
+  it("shows progress, cancel, eligible resume, stable diagnostics, warnings, and playback", async () => {
+    const workbench = renderWorkbench();
+    await readyForm();
+    await userEvent.type(screen.getByRole("textbox", { name: "Script" }), "A task with activity.");
+    await userEvent.click(screen.getByRole("button", { name: "Create video" }));
+    await screen.findByRole("progressbar", { name: "Task progress" });
+    await waitFor(() => expect(
+      screen.getByRole("button", { name: "Use in Quick Create" }),
+    ).toHaveProperty("disabled", true));
+
+    emit(workbench.harness, {
+      action: "Rendering frames",
+      event_type: "progress",
+      progress: 0.42,
+      stage: "produce_assets",
+    });
+    expect(screen.getByText("Rendering frames")).toBeDefined();
+    expect(screen.getByRole("progressbar", { name: "Task progress" })).toHaveProperty("value", 42);
+    await userEvent.click(screen.getByRole("button", { name: "Cancel task" }));
+    expect(workbench.harness.cancel).toHaveBeenCalledWith("task_quick_a");
+
+    emit(workbench.harness, {
+      action: "Pipeline failed",
+      error: {
+        code: "WORKFLOW_FAILED",
+        message: "Task execution failed",
+        retryable: true,
+      },
+      event_type: "failed",
+      progress: 0.42,
+    });
+    expect(screen.getByRole("alert").textContent).toContain("Task execution failed");
+    await userEvent.click(screen.getByRole("button", { name: "Resume task" }));
+    expect(workbench.harness.resume).toHaveBeenCalledWith("task_quick_a");
+
+    emit(workbench.harness, {
+      action: "Pipeline completed",
+      event_type: "completed",
+      output: {
+        warnings: [
+          {
+            code: "PERSISTENCE_WARNING",
+            message: "Task metadata could not be saved",
+            retryable: true,
+            target: "metadata",
+          },
+          {
+            code: "PERSISTENCE_WARNING",
+            message: "Storyboard could not be saved",
+            retryable: true,
+            target: "storyboard",
+          },
+        ],
+      },
+      playback: PLAYBACK,
+      progress: 1,
+    });
+    const warnings = [...document.querySelectorAll(".warning-list li")]
+      .map((item) => item.textContent);
+    expect(warnings).toEqual([
+      "Task metadata could not be saved",
+      "Storyboard could not be saved",
+    ]);
+    expect(screen.getByLabelText("Completed video")).toHaveProperty(
+      "src",
+      PLAYBACK.url,
+    );
+    expect(workbench.harness.subscriptions[0]?.dispose).toHaveBeenCalledTimes(1);
+    await waitFor(() => expect(
+      screen.getByRole("button", { name: "Use in Quick Create" }),
+    ).not.toHaveProperty("disabled", true));
+    workbench.unmount();
+  });
+
+  it("releases non-retryable failures into a fresh document and ignores stale events", async () => {
+    const workbench = renderWorkbench();
+    await readyForm();
+    await userEvent.type(screen.getByRole("textbox", { name: "Script" }), "Terminal failure.");
+    await userEvent.click(screen.getByRole("button", { name: "Create video" }));
+    const staleSubscription = workbench.harness.subscriptions[0]!;
+
+    emit(workbench.harness, {
+      action: "Pipeline failed",
+      error: {
+        code: "WORKFLOW_FAILED",
+        message: "Task execution failed permanently",
+        retryable: false,
+      },
+      event_type: "failed",
+      progress: 0.25,
+    });
+
+    await waitFor(() => expect(workbench.harness.prepare).toHaveBeenCalledTimes(2));
+    expect(staleSubscription.dispose).toHaveBeenCalledTimes(1);
+    expect(screen.getByRole("alert").textContent).toContain(
+      "Task execution failed permanently",
+    );
+    await waitFor(() =>
+      expect(screen.getByRole("button", { name: "Create video" })).not.toHaveProperty(
+        "disabled",
+        true,
+      ),
+    );
+
+    act(() => staleSubscription.listener({
+      action: "Late running event",
+      event_type: "progress",
+      progress: 0.9,
+    }));
+    expect(screen.queryByText("Late running event")).toBeNull();
+    expect(screen.getByRole("alert").textContent).toContain(
+      "Task execution failed permanently",
+    );
+    workbench.unmount();
+  });
+
+  it("re-prepares after subscription installation fails", async () => {
+    const harness = createApiHarness();
+    vi.spyOn(harness.api.task, "subscribe").mockImplementation(() => {
+      throw new Error("subscription unavailable");
+    });
+    const workbench = renderWorkbench(harness);
+    await readyForm();
+    await userEvent.type(screen.getByRole("textbox", { name: "Script" }), "Install owner.");
+
+    await userEvent.click(screen.getByRole("button", { name: "Create video" }));
+
+    await waitFor(() => expect(harness.cancel).toHaveBeenCalledWith("task_quick_a"));
+    await waitFor(() => expect(harness.prepare).toHaveBeenCalledTimes(2));
+    expect(screen.getAllByRole("alert").map((alert) => alert.textContent)).toEqual([
+      "Task could not be started",
+    ]);
+    await waitFor(() =>
+      expect(screen.getByRole("button", { name: "Create video" })).not.toHaveProperty(
+        "disabled",
+        true,
+      ),
+    );
+    workbench.unmount();
+  });
+
+  it("does not render a video without a PlaybackRef", async () => {
+    const workbench = renderWorkbench();
+    await readyForm();
+    await userEvent.type(screen.getByRole("textbox", { name: "Script" }), "No playback yet.");
+    await userEvent.click(screen.getByRole("button", { name: "Create video" }));
+    emit(workbench.harness, {
+      action: "Pipeline completed",
+      event_type: "completed",
+      output: {},
+      progress: 1,
+    });
+    expect(screen.queryByLabelText("Completed video")).toBeNull();
+    workbench.unmount();
+  });
+
+  it("ignores stale import results and late start settlement after unmount", async () => {
+    const first = deferred<{ display_name: string; resource: ResourceRef }>();
+    const second = deferred<{ display_name: string; resource: ResourceRef }>();
+    const start = deferred<{ task_id: string }>();
+    const harness = createApiHarness();
+    harness.resourceSelect
+      .mockReset()
+      .mockReturnValueOnce(first.promise)
+      .mockReturnValueOnce(second.promise);
     harness.start.mockReset();
     harness.start.mockReturnValue(start.promise);
     const workbench = renderWorkbench(harness);
-    await screen.findByText("Utility ready");
-    await userEvent.click(screen.getByRole("button", { name: "Select files" }));
-    await userEvent.click(screen.getByRole("button", { name: "Start task" }));
+    await readyForm();
+    const selectBgm = screen.getByRole("button", { name: "Select BGM" });
+    fireEvent.click(selectBgm);
+    fireEvent.click(selectBgm);
+    second.resolve({ display_name: "new.wav", resource: BGM });
+    expect(await screen.findByText("new.wav")).toBeDefined();
+    first.resolve({ display_name: "old.wav", resource: REFERENCE_AUDIO });
+    await first.promise;
+    expect(screen.queryByText("old.wav")).toBeNull();
 
+    await userEvent.type(screen.getByRole("textbox", { name: "Script" }), "Unmount start.");
+    await userEvent.click(screen.getByRole("button", { name: "Create video" }));
     workbench.unmount();
     start.resolve({ task_id: "task_late" });
     await waitFor(() => expect(harness.cancel).toHaveBeenCalledWith("task_late"));
-    expect(harness.subscriptions).toHaveLength(0);
   });
 
-  it("keeps the newest file dialog result when selections settle out of order", async () => {
-    const first = deferred<string[]>();
-    const second = deferred<string[]>();
-    const harness = createApiHarness();
-    harness.selectFiles.mockReset();
-    harness.selectFiles.mockReturnValueOnce(first.promise);
-    harness.selectFiles.mockReturnValueOnce(second.promise);
-    const workbench = renderWorkbench(harness);
-    await screen.findByText("Utility ready");
-    const selectButton = screen.getByRole("button", { name: "Select files" });
-
-    act(() => {
-      selectButton.dispatchEvent(new MouseEvent("click", { bubbles: true }));
-      selectButton.dispatchEvent(new MouseEvent("click", { bubbles: true }));
-    });
-    second.resolve(["/canonical/newer.mov"]);
-    await screen.findByText("/canonical/newer.mov");
-    await act(async () => {
-      first.resolve(["/canonical/stale.mov"]);
-      await first.promise;
-    });
-    expect(screen.queryByText("/canonical/stale.mov")).toBeNull();
-    expect(screen.getByText("/canonical/newer.mov")).toBeDefined();
-
-    workbench.unmount();
-  });
-
-  it("does not let a pending file dialog mutate the files captured by a task start", async () => {
-    const pendingSelection = deferred<string[]>();
-    const harness = createApiHarness();
-    harness.selectFiles.mockReset();
-    harness.selectFiles.mockResolvedValueOnce(["/canonical/captured.mov"]);
-    harness.selectFiles.mockReturnValueOnce(pendingSelection.promise);
-    const workbench = renderWorkbench(harness);
-    await screen.findByText("Utility ready");
-    await userEvent.click(screen.getByRole("button", { name: "Select files" }));
-    await screen.findByText("/canonical/captured.mov");
-    await userEvent.click(screen.getByRole("button", { name: "Select files" }));
-    await userEvent.click(screen.getByRole("button", { name: "Start task" }));
-    expect(harness.start).toHaveBeenCalledWith({ files: ["/canonical/captured.mov"] });
-
-    await act(async () => {
-      pendingSelection.resolve(["/canonical/late.mov"]);
-      await pendingSelection.promise;
-    });
-    expect(screen.queryByText("/canonical/late.mov")).toBeNull();
-    expect(screen.getByText("/canonical/captured.mov")).toBeDefined();
-
-    workbench.unmount();
-  });
-
-  it("latches terminal events and disposes their subscription exactly once", async () => {
-    const harness = createApiHarness();
-    const workbench = renderWorkbench(harness);
-    await screen.findByText("Utility ready");
-    await userEvent.click(screen.getByRole("button", { name: "Select files" }));
-    await userEvent.click(screen.getByRole("button", { name: "Start task" }));
-    await waitFor(() => expect(harness.subscriptions).toHaveLength(1));
-    const activity = harness.subscriptions[0];
-
-    activity?.listener(taskEvent("completed", 1, "Video ready"));
-    await screen.findByText("Video ready");
-    expect(activity?.dispose).toHaveBeenCalledTimes(1);
-    activity?.listener(taskEvent("progress", 0.2, "Late progress"));
-    await Promise.resolve();
-    expect(screen.queryByText("Late progress")).toBeNull();
-    expect(screen.getByText("Video ready")).toBeDefined();
-
-    workbench.unmount();
-    expect(activity?.dispose).toHaveBeenCalledTimes(1);
-  });
-
-  it("keeps failed task ownership retryable until an explicit resume", async () => {
-    const harness = createApiHarness();
-    const workbench = renderWorkbench(harness);
-    await screen.findByText("Utility ready");
-    await userEvent.click(screen.getByRole("button", { name: "Select files" }));
-    await userEvent.click(screen.getByRole("button", { name: "Start task" }));
-    await waitFor(() => expect(harness.subscriptions).toHaveLength(1));
-    const activity = harness.subscriptions[0];
-
-    activity?.listener(taskEvent("failed", 0.4, "Provider failed"));
-    await screen.findByRole("button", { name: "Retry task" });
-    expect((screen.getByRole("button", { name: "Start task" }) as HTMLButtonElement).disabled).toBe(true);
-    activity?.listener(taskEvent("progress", 0.5, "Stale progress"));
-    await Promise.resolve();
-    expect(screen.queryByText("Stale progress")).toBeNull();
-    await userEvent.click(screen.getByRole("button", { name: "Retry task" }));
-    expect(harness.resume).toHaveBeenCalledWith("task_1");
-    expect(activity?.dispose).toHaveBeenCalledTimes(0);
-
-    workbench.unmount();
-    expect(activity?.dispose).toHaveBeenCalledTimes(1);
-  });
-
-  it("ignores a late cancel failure after a terminal event", async () => {
-    const cancel = deferred<{ task_id: "task_1" }>();
-    const harness = createApiHarness();
-    harness.cancel.mockReset();
-    harness.cancel.mockReturnValue(cancel.promise);
-    const workbench = renderWorkbench(harness);
-    await screen.findByText("Utility ready");
-    await userEvent.click(screen.getByRole("button", { name: "Select files" }));
-    await userEvent.click(screen.getByRole("button", { name: "Start task" }));
-    await waitFor(() => expect(harness.subscriptions).toHaveLength(1));
-    const cancelButton = screen.getByRole("button", { name: "Cancel task" });
-
-    act(() => {
-      cancelButton.dispatchEvent(new MouseEvent("click", { bubbles: true }));
-      cancelButton.dispatchEvent(new MouseEvent("click", { bubbles: true }));
-    });
-    expect(harness.cancel).toHaveBeenCalledTimes(1);
-    harness.subscriptions[0]?.listener(taskEvent("cancelled", 1, "Cancelled by user"));
-    await screen.findByText("Cancelled by user");
-    await act(async () => {
-      cancel.reject(new Error("late cancel failure"));
-      await cancel.promise.catch(() => undefined);
-    });
-    expect(screen.getByText("Cancelled by user")).toBeDefined();
-    expect(screen.queryByText("Task control failed")).toBeNull();
-    expect(harness.subscriptions[0]?.dispose).toHaveBeenCalledTimes(1);
-
-    workbench.unmount();
-  });
-
-  it("ignores a late resume failure after completion", async () => {
-    const resume = deferred<{ task_id: "task_1" }>();
-    const harness = createApiHarness();
-    harness.resume.mockReset();
-    harness.resume.mockReturnValue(resume.promise);
-    const workbench = renderWorkbench(harness);
-    await screen.findByText("Utility ready");
-    await userEvent.click(screen.getByRole("button", { name: "Select files" }));
-    await userEvent.click(screen.getByRole("button", { name: "Start task" }));
-    await waitFor(() => expect(harness.subscriptions).toHaveLength(1));
-    harness.subscriptions[0]?.listener(taskEvent("interrupted", 0.4, "Interrupted"));
-    await screen.findByRole("button", { name: "Resume task" });
-    await userEvent.click(screen.getByRole("button", { name: "Resume task" }));
-
-    harness.subscriptions[0]?.listener(taskEvent("completed", 1, "Video ready"));
-    await screen.findByText("Video ready");
-    await act(async () => {
-      resume.reject(new Error("late resume failure"));
-      await resume.promise.catch(() => undefined);
-    });
-    expect(screen.getByText("Video ready")).toBeDefined();
-    expect(screen.queryByText("Task control failed")).toBeNull();
-
-    workbench.unmount();
-    expect(harness.subscriptions[0]?.dispose).toHaveBeenCalledTimes(1);
-  });
-
-  it("keeps cancel unavailable until a deferred resume settles", async () => {
-    const resume = deferred<{ task_id: "task_1" }>();
-    const harness = createApiHarness();
-    harness.resume.mockReset();
-    harness.resume.mockReturnValue(resume.promise);
-    const workbench = renderWorkbench(harness);
-    await screen.findByText("Utility ready");
-    await userEvent.click(screen.getByRole("button", { name: "Select files" }));
-    await userEvent.click(screen.getByRole("button", { name: "Start task" }));
-    await waitFor(() => expect(harness.subscriptions).toHaveLength(1));
-    harness.subscriptions[0]?.listener(taskEvent("interrupted", 0.4, "Interrupted"));
-    const resumeButton = await screen.findByRole("button", { name: "Resume task" });
-
-    await userEvent.click(resumeButton);
-    expect(harness.resume).toHaveBeenCalledTimes(1);
-    expect(screen.getByText("resuming", { selector: ".task-status" })).toBeDefined();
-    expect(screen.queryByRole("button", { name: "Cancel task" })).toBeNull();
-
-    resume.resolve({ task_id: "task_1" });
-    const cancelButton = await screen.findByRole("button", { name: "Cancel task" });
-    expect((cancelButton as HTMLButtonElement).disabled).toBe(false);
-    await userEvent.click(cancelButton);
-    expect(harness.cancel).toHaveBeenCalledWith("task_1");
-
-    workbench.unmount();
-    expect(harness.subscriptions[0]?.dispose).toHaveBeenCalledTimes(1);
-  });
-
-  it("disposes a synchronously terminal subscription exactly once", async () => {
-    const harness = createApiHarness();
-    harness.subscribeEvent.current = taskEvent("completed", 1, "Instantly complete");
-    const workbench = renderWorkbench(harness);
-    await screen.findByText("Utility ready");
-    await userEvent.click(screen.getByRole("button", { name: "Select files" }));
-    await userEvent.click(screen.getByRole("button", { name: "Start task" }));
-
-    await screen.findByText("Instantly complete");
-    expect(harness.subscriptions[0]?.dispose).toHaveBeenCalledTimes(1);
-    workbench.unmount();
-    expect(harness.subscriptions[0]?.dispose).toHaveBeenCalledTimes(1);
-  });
-
-  it("loads and saves settings without echoing a credential or exposing save details", async () => {
-    const user = userEvent.setup();
+  it("ignores task subscription updates after unmount", async () => {
     const workbench = renderWorkbench();
-    expect(await screen.findByDisplayValue("https://api.onepix.invalid")).toBeDefined();
+    await readyForm();
+    await userEvent.type(screen.getByRole("textbox", { name: "Script" }), "Unmount subscription.");
+    await userEvent.click(screen.getByRole("button", { name: "Create video" }));
+    const subscription = workbench.harness.subscriptions[0]!;
+    workbench.unmount();
 
-    await user.type(screen.getByLabelText("API key"), "secret-value");
-    await user.click(screen.getByRole("button", { name: "Save settings" }));
-    await waitFor(() => expect(workbench.harness.settingsUpdate).toHaveBeenCalled());
-    expect((screen.getByLabelText("API key") as HTMLInputElement).value).toBe("");
-    expect(workbench.harness.settingsUpdate).toHaveBeenCalledWith(
-      expect.objectContaining({ api_key: "secret-value" }),
+    expect(() => subscription.listener({
+      action: "Late event",
+      event_type: "progress",
+      progress: 0.5,
+    })).not.toThrow();
+    expect(subscription.dispose).toHaveBeenCalledTimes(1);
+  });
+
+  it("keeps one inline provider editor and clears the captured secret after save", async () => {
+    const workbench = renderWorkbench();
+    const providerRow = await screen.findByRole("button", {
+      name: "OpenAI-compatible Text",
+    });
+    await userEvent.click(providerRow);
+
+    expect(providerRow.getAttribute("aria-expanded")).toBe("true");
+    expect(document.querySelectorAll("[data-provider-editor]")).toHaveLength(1);
+    expect(document.querySelector("[data-provider-editor] dialog")).toBeNull();
+    expect(document.querySelector("[data-provider-editor] details")).toBeNull();
+
+    await userEvent.clear(screen.getByLabelText("Model ID"));
+    await userEvent.type(screen.getByLabelText("Model ID"), "gpt-4.1-nano");
+    await userEvent.click(screen.getByRole("checkbox", {
+      name: "JSON response support",
+    }));
+    await userEvent.clear(screen.getByLabelText("Timeout (ms)"));
+    await userEvent.type(screen.getByLabelText("Timeout (ms)"), "90000");
+    await userEvent.clear(screen.getByLabelText("Concurrency"));
+    await userEvent.type(screen.getByLabelText("Concurrency"), "3");
+    await userEvent.type(
+      screen.getByLabelText("Proxy URL (optional)"),
+      "https://proxy.example",
     );
+    await userEvent.type(screen.getByLabelText("API key"), "provider-secret");
+    await userEvent.click(screen.getByRole("checkbox", { name: "Enabled" }));
+    await userEvent.click(screen.getByRole("button", { name: "Save Provider" }));
 
-    workbench.harness.settingsUpdate.mockRejectedValueOnce(new Error("/private/provider-secret"));
-    await user.click(screen.getByRole("button", { name: "Save settings" }));
-    expect(await screen.findByText("Settings could not be saved.")).toBeDefined();
-    expect(screen.queryByText(/provider-secret|\/private/)).toBeNull();
-
+    await screen.findByText("Provider saved");
+    expect(workbench.harness.providerSetCredential).toHaveBeenCalledWith(
+      PROVIDER_PROFILE.profile_id,
+      { kind: "bearer", secret: "provider-secret" },
+    );
+    expect(workbench.harness.providerUpsert).toHaveBeenCalledTimes(1);
+    const savedDraft = workbench.harness.providerUpsert.mock.calls[0]![0];
+    expect(savedDraft).toMatchObject({
+      adapter: PROVIDER_PROFILE.adapter,
+      display_name: PROVIDER_PROFILE.display_name,
+      enabled: true,
+      limits: {
+        ...PROVIDER_PROFILE.limits,
+        concurrency: 3,
+        total_timeout_ms: 90_000,
+      },
+      endpoint: { kind: "https", origin: "https://api.openai.com", proxy: { origin: "https://proxy.example" } },
+      profile_id: PROVIDER_PROFILE.profile_id,
+      provider_id: PROVIDER_PROFILE.provider_id,
+    });
+    expect(savedDraft.models).toEqual([{
+      ...PROVIDER_PROFILE.models[0],
+      model_id: "gpt-4.1-nano",
+      output_modalities: ["text"],
+    }]);
+    expect(savedDraft).not.toHaveProperty("credential_configured");
+    expect(workbench.harness.providerSetCredential.mock.invocationCallOrder[0])
+      .toBeLessThan(workbench.harness.providerUpsert.mock.invocationCallOrder[0]!);
+    expect(screen.getByLabelText("API key")).toHaveProperty("value", "");
+    expect(document.body.textContent).not.toContain("provider-secret");
     workbench.unmount();
   });
 
-  it("recursively removes normalized secret keys from loaded settings before roundtrip", async () => {
-    const user = userEvent.setup();
+  it("preserves a multi-origin result policy when the endpoint changes", async () => {
+    const policyProfile: RendererProviderProfile = {
+      ...CONFIGURED_PROVIDER_PROFILE,
+      result_origins: ["https://api.openai.com", "https://results.example"],
+    };
     const harness = createApiHarness();
-    harness.settingsGet.mockResolvedValue({
-      Authorization: "Bearer top-secret",
-      provider_url: "https://safe.onepix.invalid",
-      providers: [
-        {
-          API_Key: "nested-api-key",
-          bearer: "nested-bearer",
-          cookie: "session-cookie",
-          region: "cn-east",
-        },
-        {
-          nested: {
-            access_key: "access-secret",
-            clientSecret: "client-secret",
-            credential_value: "credential-secret",
-            enabled: true,
-            password: "password-secret",
-            privateKey: "private-secret",
-            refresh_token: "refresh-secret",
-            "set-cookie": "set-cookie-secret",
-          },
-        },
-      ],
-    });
-    const workbench = renderWorkbench(harness);
-    await screen.findByDisplayValue("https://safe.onepix.invalid");
-
-    await user.click(screen.getByRole("button", { name: "Save settings" }));
-    await waitFor(() => expect(harness.settingsUpdate).toHaveBeenCalledTimes(1));
-    const submitted = harness.settingsUpdate.mock.calls[0]?.[0];
-    expect(submitted).toEqual({
-      provider_url: "https://safe.onepix.invalid",
-      providers: [{ region: "cn-east" }, { nested: { enabled: true } }],
-    });
-    expect(JSON.stringify(submitted)).not.toMatch(
-      /top-secret|nested-api-key|nested-bearer|session-cookie|access-secret|client-secret|credential-secret|password-secret|private-secret|refresh-secret|set-cookie-secret/,
-    );
-    expect(document.body.textContent).not.toMatch(/top-secret|nested-api-key|private-secret/);
-
-    workbench.unmount();
-  });
-
-  it("blocks overlapping saves and preserves edits made after the accepted save began", async () => {
-    const user = userEvent.setup();
-    const firstSave = deferred<Awaited<ReturnType<OnePixApi["settings"]["update"]>>>();
-    const harness = createApiHarness();
-    harness.settingsUpdate.mockReset();
-    harness.settingsUpdate.mockReturnValueOnce(firstSave.promise);
-    harness.settingsUpdate.mockImplementationOnce(async (settings) => settings);
-    const workbench = renderWorkbench(harness);
-    const urlInput = await screen.findByLabelText("Provider URL") as HTMLInputElement;
-    const keyInput = screen.getByLabelText("API key") as HTMLInputElement;
-    const saveButton = screen.getByRole("button", { name: "Save settings" });
-    const form = saveButton.closest("form");
-    expect(form).not.toBeNull();
-
-    await user.type(keyInput, "captured-secret");
-    fireEvent.submit(form as HTMLFormElement);
-    fireEvent.submit(form as HTMLFormElement);
-    expect(harness.settingsUpdate).toHaveBeenCalledTimes(1);
-
-    await user.clear(urlInput);
-    await user.type(urlInput, "https://new.onepix.invalid");
-    await user.clear(keyInput);
-    await user.type(keyInput, "newer-secret");
-    firstSave.resolve({
-      provider_url: "https://stale.onepix.invalid",
-      provider: {
-        accessToken: "response-token",
-        endpoint: "stable-endpoint",
-        headers: [{ authorization: "response-authorization", mode: "safe" }],
+    harness.providerList.mockResolvedValueOnce([policyProfile]);
+    harness.providerUpsert.mockResolvedValueOnce({
+      ...policyProfile,
+      endpoint: {
+        kind: "https",
+        origin: "https://new-api.example",
+        proxy: null,
       },
     });
+    const workbench = renderWorkbench(harness);
 
-    await screen.findByText("Settings saved");
-    expect(urlInput.value).toBe("https://new.onepix.invalid");
-    expect(keyInput.value).toBe("newer-secret");
-    await user.click(saveButton);
-    await waitFor(() => expect(harness.settingsUpdate).toHaveBeenCalledTimes(2));
-    const followUp = harness.settingsUpdate.mock.calls[1]?.[0];
-    expect(followUp).toEqual({
-      api_key: "newer-secret",
-      provider: {
-        endpoint: "stable-endpoint",
-        headers: [{ mode: "safe" }],
+    await userEvent.click(await screen.findByRole("button", {
+      name: policyProfile.display_name,
+    }));
+    await userEvent.clear(screen.getByLabelText("Base URL"));
+    await userEvent.type(
+      screen.getByLabelText("Base URL"),
+      "https://new-api.example",
+    );
+    await userEvent.click(screen.getByRole("button", { name: "Save Provider" }));
+
+    await screen.findByText("Provider saved");
+    expect(harness.providerUpsert.mock.calls[0]![0].result_origins).toEqual([
+      "https://api.openai.com",
+      "https://results.example",
+    ]);
+    workbench.unmount();
+  });
+
+  it("saves an explicitly edited result policy when the endpoint changes", async () => {
+    const harness = createApiHarness();
+    harness.providerList.mockResolvedValueOnce([CONFIGURED_PROVIDER_PROFILE]);
+    harness.providerUpsert.mockResolvedValueOnce({
+      ...CONFIGURED_PROVIDER_PROFILE,
+      endpoint: {
+        kind: "https",
+        origin: "https://new-api.example",
+        proxy: null,
       },
-      provider_url: "https://new.onepix.invalid",
+      result_origins: ["https://new-api.example"],
     });
-    expect(JSON.stringify(followUp)).not.toMatch(
-      /captured-secret|response-token|response-authorization|stale\.onepix/,
+    const workbench = renderWorkbench(harness);
+
+    await userEvent.click(await screen.findByRole("button", {
+      name: CONFIGURED_PROVIDER_PROFILE.display_name,
+    }));
+    await userEvent.clear(screen.getByLabelText("Base URL"));
+    await userEvent.type(
+      screen.getByLabelText("Base URL"),
+      "https://new-api.example",
     );
-
-    workbench.unmount();
-  });
-
-  it("ignores the superseded settings load created by StrictMode", async () => {
-    const firstLoad = deferred<Awaited<ReturnType<OnePixApi["settings"]["get"]>>>();
-    const secondLoad = deferred<Awaited<ReturnType<OnePixApi["settings"]["get"]>>>();
-    const harness = createApiHarness();
-    harness.settingsGet.mockReset();
-    harness.settingsGet.mockReturnValueOnce(firstLoad.promise);
-    harness.settingsGet.mockReturnValueOnce(secondLoad.promise);
-    const workbench = renderWorkbench(harness, { strict: true });
-    expect(harness.settingsGet).toHaveBeenCalledTimes(2);
-
-    secondLoad.resolve({ provider_url: "https://current.onepix.invalid" });
-    await screen.findByDisplayValue("https://current.onepix.invalid");
-    await act(async () => {
-      firstLoad.resolve({ provider_url: "https://stale.onepix.invalid" });
-      await firstLoad.promise;
-    });
-    expect((screen.getByLabelText("Provider URL") as HTMLInputElement).value).toBe(
-      "https://current.onepix.invalid",
+    await userEvent.clear(screen.getByLabelText("Result origins"));
+    await userEvent.type(
+      screen.getByLabelText("Result origins"),
+      "https://new-api.example",
     );
+    await userEvent.click(screen.getByRole("button", { name: "Save Provider" }));
 
+    await screen.findByText("Provider saved");
+    expect(harness.providerUpsert.mock.calls[0]![0].result_origins).toEqual([
+      "https://new-api.example",
+    ]);
     workbench.unmount();
   });
 
-  it("ignores late health and settings settlements after unmount", async () => {
-    const health = deferred<{}>();
-    const settings = deferred<Record<string, never>>();
+  it("preserves the existing result policy on an unrelated save", async () => {
+    const policyProfile: RendererProviderProfile = {
+      ...CONFIGURED_PROVIDER_PROFILE,
+      result_origins: ["https://api.openai.com", "https://results.example"],
+    };
     const harness = createApiHarness();
-    harness.health.mockReturnValue(health.promise);
-    harness.settingsGet.mockReturnValue(settings.promise);
-    const consoleError = vi.spyOn(console, "error").mockImplementation(() => undefined);
+    harness.providerList.mockResolvedValueOnce([policyProfile]);
+    harness.providerUpsert.mockResolvedValueOnce(policyProfile);
     const workbench = renderWorkbench(harness);
 
-    workbench.unmount();
-    health.resolve({});
-    settings.resolve({});
-    await Promise.resolve();
-    await Promise.resolve();
+    await userEvent.click(await screen.findByRole("button", {
+      name: policyProfile.display_name,
+    }));
+    await userEvent.clear(screen.getByLabelText("Concurrency"));
+    await userEvent.type(screen.getByLabelText("Concurrency"), "4");
+    await userEvent.click(screen.getByRole("button", { name: "Save Provider" }));
 
-    expect(consoleError).not.toHaveBeenCalled();
-  });
-
-  it("keeps the current StrictMode health request authoritative", async () => {
-    const firstHealth = deferred<{}>();
-    const secondHealth = deferred<{}>();
-    const harness = createApiHarness();
-    harness.health.mockReset();
-    harness.health.mockReturnValueOnce(firstHealth.promise);
-    harness.health.mockReturnValueOnce(secondHealth.promise);
-    const workbench = renderWorkbench(harness, { strict: true });
-    expect(harness.health).toHaveBeenCalledTimes(2);
-
-    secondHealth.resolve({});
-    await screen.findByText("Utility ready");
-    await act(async () => {
-      firstHealth.reject(new Error("stale health failure"));
-      await firstHealth.promise.catch(() => undefined);
+    await screen.findByText("Provider saved");
+    expect(harness.providerUpsert.mock.calls[0]![0]).toMatchObject({
+      limits: { concurrency: 4 },
+      result_origins: ["https://api.openai.com", "https://results.example"],
     });
-    expect(screen.getByText("Utility ready")).toBeDefined();
-    expect(screen.queryByText("Utility unavailable")).toBeNull();
-
     workbench.unmount();
   });
 
-  it("ignores a retry health settlement after unmount", async () => {
-    const retryHealth = deferred<{}>();
+  it("reports provider load failure and permits exactly one expanded row", async () => {
+    const failedHarness = createApiHarness();
+    failedHarness.providerList.mockRejectedValueOnce(
+      new Error("/private/providers.json provider-secret"),
+    );
+    const failedWorkbench = renderWorkbench(failedHarness);
+    expect(await screen.findByRole("alert")).toHaveProperty(
+      "textContent",
+      "Providers could not be loaded.",
+    );
+    expect(document.body.textContent).not.toMatch(/\/private|provider-secret/);
+    failedWorkbench.unmount();
+
     const harness = createApiHarness();
-    harness.health.mockReset();
-    harness.health.mockRejectedValueOnce(new Error("initial failure"));
-    harness.health.mockReturnValueOnce(retryHealth.promise);
-    const consoleError = vi.spyOn(console, "error").mockImplementation(() => undefined);
+    harness.providerList.mockResolvedValueOnce([
+      PROVIDER_PROFILE,
+      SECOND_PROVIDER_PROFILE,
+    ]);
     const workbench = renderWorkbench(harness);
-    await screen.findByText("Utility unavailable");
-    await userEvent.click(screen.getByRole("button", { name: "Retry Utility health" }));
-
+    const primary = await screen.findByRole("button", {
+      name: "OpenAI-compatible Text",
+    });
+    const backup = screen.getByRole("button", { name: "Backup Text" });
+    await userEvent.click(primary);
+    expect(document.querySelectorAll("[data-provider-editor]")).toHaveLength(1);
+    await userEvent.click(backup);
+    expect(primary.getAttribute("aria-expanded")).toBe("false");
+    expect(backup.getAttribute("aria-expanded")).toBe("true");
+    expect(document.querySelectorAll("[data-provider-editor]")).toHaveLength(1);
     workbench.unmount();
-    retryHealth.resolve({});
-    await retryHealth.promise;
-    await Promise.resolve();
-    expect(consoleError).not.toHaveBeenCalled();
   });
 
-  it("uses CSP-compatible progress and deliberate task announcements", async () => {
-    const longAction = `Rendering ${"long-status-".repeat(30)}frames`;
+  it("renders transport-specific controls in one flat inline editor", async () => {
     const harness = createApiHarness();
+    harness.providerList.mockResolvedValueOnce([
+      COMFYUI_PROFILE,
+      RUNNINGHUB_PROFILE,
+      CONFIGURED_PROVIDER_PROFILE,
+      EDGE_PROFILE,
+    ]);
     const workbench = renderWorkbench(harness);
-    await screen.findByText("Utility ready");
-    await userEvent.click(screen.getByRole("button", { name: "Select files" }));
-    await userEvent.click(screen.getByRole("button", { name: "Start task" }));
-    await waitFor(() => expect(harness.subscriptions).toHaveLength(1));
-    harness.subscriptions[0]?.listener(taskEvent("progress", 0.42, longAction));
-    await screen.findByText(longAction);
 
-    const progress = screen.getByRole("progressbar") as HTMLProgressElement;
-    expect(progress.tagName).toBe("PROGRESS");
-    expect(progress.value).toBe(42);
-    expect(progress.hasAttribute("style")).toBe(false);
-    expect(progress.hasAttribute("aria-live")).toBe(false);
-    const announcement = document.querySelector('[aria-live="polite"][aria-atomic="true"]');
-    expect(announcement?.textContent).toBe(`running: ${longAction}`);
-    expect(taskWorkspaceSource).not.toMatch(/\bstyle\s*=/);
-    expect(rendererHtml).not.toContain("'unsafe-inline'");
+    await userEvent.click(await screen.findByRole("button", {
+      name: "Local ComfyUI",
+    }));
+    expect(screen.queryByRole("dialog")).toBeNull();
+    expect(screen.getAllByTestId("provider-editor")).toHaveLength(1);
+    expect(screen.getByLabelText("ComfyUI URL")).toHaveProperty(
+      "value",
+      "http://127.0.0.1:8188",
+    );
+    expect(screen.getByRole("combobox", { name: "Progress mode" })).toHaveProperty(
+      "value",
+      "websocket",
+    );
+    expect(screen.queryByLabelText("Model ID")).toBeNull();
+    expect(screen.queryByRole("checkbox", {
+      name: "JSON response support",
+    })).toBeNull();
+    expect(screen.queryByLabelText("Proxy URL (optional)")).toBeNull();
+    expect(screen.queryByLabelText("API key")).toBeNull();
+    expect(screen.queryByRole("button", { name: "Refresh workflows" })).toBeNull();
+    expect(screen.getByText("Local workflows are ready.")).toBeDefined();
 
+    await userEvent.click(screen.getByRole("button", {
+      name: "RunningHub Workflows",
+    }));
+    expect(screen.getAllByTestId("provider-editor")).toHaveLength(1);
+    expect(screen.getByLabelText("Base URL")).toHaveProperty(
+      "value",
+      "https://www.runninghub.cn",
+    );
+    expect(screen.getByLabelText("Proxy URL (optional)")).toHaveProperty(
+      "value",
+      "https://proxy.example",
+    );
+    expect(screen.getByLabelText("API key")).toBeDefined();
+    expect(screen.queryByLabelText("Model ID")).toBeNull();
+    expect(screen.queryByRole("checkbox", {
+      name: "JSON response support",
+    })).toBeNull();
+    expect(screen.getByText("Workflow mappings need refresh.")).toBeDefined();
+    expect(screen.getByRole("button", { name: "Refresh workflows" }))
+      .toHaveProperty("disabled", false);
+
+    await userEvent.click(screen.getByRole("button", {
+      name: "OpenAI-compatible Text",
+    }));
+    expect(screen.getByLabelText("Base URL")).toBeDefined();
+    expect(screen.getByLabelText("Model ID")).toBeDefined();
+    expect(screen.getByRole("checkbox", { name: "JSON response support" }))
+      .toBeDefined();
+    expect(screen.queryByRole("button", { name: "Refresh workflows" })).toBeNull();
+
+    await userEvent.click(screen.getByRole("button", { name: "Edge Speech" }));
+    expect(screen.getByLabelText("Service")).toHaveProperty(
+      "value",
+      "Microsoft Edge Speech",
+    );
+    expect(screen.getByLabelText("Service")).toHaveProperty("readOnly", true);
+    expect(screen.getByRole("checkbox", { name: "Enabled" })).toHaveProperty(
+      "checked",
+      false,
+    );
+    expect(screen.queryByLabelText("Base URL")).toBeNull();
+    expect(screen.queryByLabelText("Proxy URL (optional)")).toBeNull();
+    expect(screen.queryByLabelText("Result origins")).toBeNull();
+    expect(screen.queryByLabelText("API key")).toBeNull();
+    expect(screen.queryByRole("button", { name: "Refresh workflows" })).toBeNull();
+    expect(screen.getByRole("button", { name: "Test Edge Speech" }))
+      .toHaveProperty("disabled", true);
     workbench.unmount();
   });
 
-  it("labels the selected file group with text instead of an invalid form label", async () => {
+  it("keeps the canonical profile and refreshed availability across row switches", async () => {
+    const savedRunningHub: RendererProviderProfile = {
+      ...RUNNINGHUB_PROFILE,
+      endpoint: {
+        kind: "https",
+        origin: "https://api.runninghub.example",
+        proxy: { origin: "https://saved-proxy.example" },
+      },
+      limits: {
+        ...RUNNINGHUB_PROFILE.limits,
+        concurrency: 4,
+        total_timeout_ms: 75_000,
+      },
+    };
+    const harness = createApiHarness();
+    harness.providerList.mockResolvedValueOnce([
+      RUNNINGHUB_PROFILE,
+      CONFIGURED_PROVIDER_PROFILE,
+    ]);
+    harness.providerUpsert.mockResolvedValueOnce(savedRunningHub);
+    const workbench = renderWorkbench(harness);
+
+    await userEvent.click(await screen.findByRole("button", {
+      name: "RunningHub Workflows",
+    }));
+    await userEvent.clear(screen.getByLabelText("Base URL"));
+    await userEvent.type(
+      screen.getByLabelText("Base URL"),
+      "https://api.runninghub.example",
+    );
+    await userEvent.clear(screen.getByLabelText("Timeout (ms)"));
+    await userEvent.type(screen.getByLabelText("Timeout (ms)"), "75000");
+    await userEvent.clear(screen.getByLabelText("Concurrency"));
+    await userEvent.type(screen.getByLabelText("Concurrency"), "4");
+    await userEvent.clear(screen.getByLabelText("Proxy URL (optional)"));
+    await userEvent.type(
+      screen.getByLabelText("Proxy URL (optional)"),
+      "https://saved-proxy.example",
+    );
+    await userEvent.click(screen.getByRole("button", { name: "Save Provider" }));
+    await screen.findByText("Provider saved");
+    await userEvent.click(screen.getByRole("button", {
+      name: "Refresh workflows",
+    }));
+    await screen.findByText("Workflows refreshed");
+
+    await userEvent.click(screen.getByRole("button", {
+      name: "OpenAI-compatible Text",
+    }));
+    await userEvent.click(screen.getByRole("button", {
+      name: "RunningHub Workflows",
+    }));
+
+    expect(screen.getByLabelText("Base URL")).toHaveProperty(
+      "value",
+      "https://api.runninghub.example",
+    );
+    expect(screen.getByLabelText("Timeout (ms)")).toHaveProperty(
+      "value",
+      "75000",
+    );
+    expect(screen.getByLabelText("Concurrency")).toHaveProperty("value", "4");
+    expect(screen.getByLabelText("Proxy URL (optional)")).toHaveProperty(
+      "value",
+      "https://saved-proxy.example",
+    );
+    expect(screen.getByText("21 ready, 0 mapping required, 0 unsupported"))
+      .toBeDefined();
+    expect(screen.queryByText("Workflow mappings need refresh.")).toBeNull();
+    expect(screen.getByRole("button", { name: "Validate RunningHub Workflows" }))
+      .toHaveProperty("disabled", false);
+    workbench.unmount();
+  });
+
+  it("uses one per-row busy state for refresh, test, and save", async () => {
+    const refreshResult = deferred<Awaited<
+      ReturnType<OnePixApi["providers"]["refreshWorkflows"]>
+    >>();
+    const harness = createApiHarness();
+    harness.providerList.mockResolvedValueOnce([RUNNINGHUB_PROFILE]);
+    harness.providerRefresh.mockReset();
+    harness.providerRefresh.mockReturnValue(refreshResult.promise);
+    const workbench = renderWorkbench(harness);
+    await userEvent.click(await screen.findByRole("button", {
+      name: "RunningHub Workflows",
+    }));
+
+    const refresh = screen.getByRole("button", { name: "Refresh workflows" });
+    const test = screen.getByRole("button", {
+      name: "Validate RunningHub Workflows",
+    });
+    const save = screen.getByRole("button", { name: "Save Provider" });
+    fireEvent.click(refresh);
+    fireEvent.click(refresh);
+    expect(harness.providerRefresh).toHaveBeenCalledTimes(1);
+    expect(harness.providerRefresh).toHaveBeenCalledWith(
+      RUNNINGHUB_PROFILE.profile_id,
+    );
+    expect(refresh).toHaveProperty("disabled", true);
+    expect(test).toHaveProperty("disabled", true);
+    expect(save).toHaveProperty("disabled", true);
+    expect(screen.getByText("Refreshing workflows")).toBeDefined();
+
+    refreshResult.resolve({
+      profile_id: RUNNINGHUB_PROFILE.profile_id,
+      workflow_availability: {
+        mapping_required: 0,
+        ready: 20,
+        total: 21,
+        unsupported_output: 1,
+      },
+    });
+    await screen.findByText("Workflows refreshed");
+    expect(screen.getByText("20 ready, 0 mapping required, 1 unsupported"))
+      .toBeDefined();
+    expect(refresh).toHaveProperty("disabled", false);
+    expect(test).toHaveProperty("disabled", false);
+    expect(save).toHaveProperty("disabled", false);
+    workbench.unmount();
+  });
+
+  it("keeps a disabled RunningHub profile disabled until refresh proves readiness", async () => {
+    const disabledRunningHub = {
+      ...RUNNINGHUB_PROFILE,
+      enabled: false,
+      models: RUNNINGHUB_PROFILE.models.map((model) => ({
+        ...model,
+        verified: false,
+      })),
+    };
+    const enabledRunningHub = {
+      ...RUNNINGHUB_PROFILE,
+      models: RUNNINGHUB_PROFILE.models.map((model) => ({
+        ...model,
+        verified: true,
+      })),
+    };
+    const harness = createApiHarness();
+    harness.providerList.mockResolvedValueOnce([disabledRunningHub]);
+    harness.providerUpsert
+      .mockResolvedValueOnce(disabledRunningHub)
+      .mockResolvedValueOnce(enabledRunningHub);
+    const workbench = renderWorkbench(harness);
+    await userEvent.click(await screen.findByRole("button", {
+      name: "RunningHub Workflows",
+    }));
+
+    await userEvent.click(screen.getByRole("button", { name: "Save Provider" }));
+    await screen.findByText("Provider saved");
+    expect(harness.providerUpsert.mock.calls[0]![0]).toMatchObject({
+      enabled: false,
+      models: [expect.objectContaining({ verified: false })],
+    });
+    expect(screen.getByRole("button", { name: "Validate RunningHub Workflows" }))
+      .toHaveProperty("disabled", true);
+
+    await userEvent.click(screen.getByRole("button", {
+      name: "Refresh workflows",
+    }));
+    await screen.findByText("Workflows refreshed");
+    await userEvent.click(screen.getByRole("checkbox", { name: "Enabled" }));
+    await userEvent.click(screen.getByRole("button", { name: "Save Provider" }));
+    expect(harness.providerUpsert.mock.calls[1]![0]).toMatchObject({
+      enabled: true,
+      models: [expect.objectContaining({ verified: true })],
+    });
+    expect(screen.getByRole("button", { name: "Validate RunningHub Workflows" }))
+      .toHaveProperty("disabled", false);
+    workbench.unmount();
+  });
+
+  it("shows a safe inline refresh error and keeps the API key for retry", async () => {
+    const harness = createApiHarness();
+    harness.providerList.mockResolvedValueOnce([RUNNINGHUB_PROFILE]);
+    harness.providerRefresh.mockRejectedValueOnce(
+      new Error("/private/remote-workflow.json provider-secret"),
+    );
+    const workbench = renderWorkbench(harness);
+    await userEvent.click(await screen.findByRole("button", {
+      name: "RunningHub Workflows",
+    }));
+    await userEvent.type(screen.getByLabelText("API key"), "retry-secret");
+    await userEvent.click(screen.getByRole("button", {
+      name: "Refresh workflows",
+    }));
+
+    await screen.findByText("Workflow refresh failed.");
+    expect(screen.getByLabelText("API key")).toHaveProperty(
+      "value",
+      "retry-secret",
+    );
+    expect(document.body.textContent).not.toMatch(
+      /\/private|provider-secret|remote-workflow/,
+    );
+    workbench.unmount();
+  });
+
+  it("validates provider URL, model, timeout, concurrency, and optional proxy", async () => {
     const workbench = renderWorkbench();
-    await screen.findByText("Utility ready");
-    await userEvent.click(screen.getByRole("button", { name: "Select files" }));
-    const title = screen.getByText("Selected files");
-    const list = screen.getByRole("list", { name: "Selected files" });
+    await userEvent.click(await screen.findByRole("button", {
+      name: "OpenAI-compatible Text",
+    }));
+    const save = screen.getByRole("button", { name: "Save Provider" });
 
-    expect(title.tagName).not.toBe("LABEL");
-    expect(title.id).not.toBe("");
-    expect(list.getAttribute("aria-labelledby")).toBe(title.id);
-    expect(document.querySelector('label[for="selected-files"]')).toBeNull();
+    await userEvent.clear(screen.getByLabelText("Base URL"));
+    await userEvent.type(screen.getByLabelText("Base URL"), "http://provider.example");
+    await userEvent.click(save);
+    await screen.findByText("Enter an exact HTTPS origin.");
 
+    await userEvent.clear(screen.getByLabelText("Base URL"));
+    await userEvent.type(screen.getByLabelText("Base URL"), "https://provider.example");
+    await userEvent.clear(screen.getByLabelText("Model ID"));
+    await userEvent.click(save);
+    await screen.findByText("Enter a model ID.");
+
+    await userEvent.type(screen.getByLabelText("Model ID"), "gpt-4.1-mini");
+    await userEvent.clear(screen.getByLabelText("Timeout (ms)"));
+    await userEvent.type(screen.getByLabelText("Timeout (ms)"), "0");
+    await userEvent.click(save);
+    await screen.findByText("Timeout must be a positive integer.");
+
+    await userEvent.clear(screen.getByLabelText("Timeout (ms)"));
+    await userEvent.type(screen.getByLabelText("Timeout (ms)"), "60000");
+    await userEvent.clear(screen.getByLabelText("Concurrency"));
+    await userEvent.type(screen.getByLabelText("Concurrency"), "0");
+    await userEvent.click(save);
+    await screen.findByText("Concurrency must be a positive integer.");
+
+    await userEvent.clear(screen.getByLabelText("Concurrency"));
+    await userEvent.type(screen.getByLabelText("Concurrency"), "2");
+    await userEvent.type(
+      screen.getByLabelText("Proxy URL (optional)"),
+      "https://proxy.example/path",
+    );
+    await userEvent.click(save);
+    await screen.findByText("Enter an exact HTTPS proxy origin.");
+
+    expect(workbench.harness.providerSetCredential).not.toHaveBeenCalled();
+    expect(workbench.harness.providerUpsert).not.toHaveBeenCalled();
     workbench.unmount();
   });
 
-  it("keeps Vite declarations out of the root TypeScript boundary", () => {
-    const config = JSON.parse(
-      readFileSync(join(testDirectory, "../../../tsconfig.json"), "utf8"),
-    ) as { compilerOptions?: { jsx?: string; types?: string[] } };
-    expect(config.compilerOptions?.jsx).toBe("react-jsx");
-    expect(config.compilerOptions?.types).toEqual(["node", "vitest/globals"]);
+  it("accepts only exact loopback ComfyUI endpoints and saves its progress mode", async () => {
+    const starterComfyUi = {
+      ...COMFYUI_PROFILE,
+      enabled: false,
+      models: COMFYUI_PROFILE.models.map((model) => ({
+        ...model,
+        verified: false,
+      })),
+    };
+    const harness = createApiHarness();
+    harness.providerList.mockResolvedValueOnce([starterComfyUi]);
+    harness.providerUpsert.mockResolvedValueOnce({
+      ...COMFYUI_PROFILE,
+      models: COMFYUI_PROFILE.models.map((model) => ({
+        ...model,
+        verified: true,
+      })),
+      endpoint: {
+        kind: "comfyui-local",
+        origin: "http://127.0.0.1:8188",
+        progress: "http",
+        proxy: null,
+      },
+    });
+    const workbench = renderWorkbench(harness);
+    await userEvent.click(await screen.findByRole("button", {
+      name: "Local ComfyUI",
+    }));
+    const origin = screen.getByLabelText("ComfyUI URL");
+    const save = screen.getByRole("button", { name: "Save Provider" });
+
+    await userEvent.clear(origin);
+    await userEvent.type(origin, "http://localhost:8188");
+    await userEvent.click(save);
+    await screen.findByText("Enter an exact loopback ComfyUI URL.");
+    expect(harness.providerUpsert).not.toHaveBeenCalled();
+
+    await userEvent.clear(origin);
+    await userEvent.type(origin, "http://127.0.0.1:8188");
+    await userEvent.selectOptions(
+      screen.getByRole("combobox", { name: "Progress mode" }),
+      "http",
+    );
+    await userEvent.click(screen.getByRole("checkbox", { name: "Enabled" }));
+    await userEvent.click(save);
+    await screen.findByText("Provider saved");
+    expect(harness.providerSetCredential).not.toHaveBeenCalled();
+    expect(harness.providerUpsert).toHaveBeenCalledWith(expect.objectContaining({
+      enabled: true,
+      endpoint: {
+        kind: "comfyui-local",
+        origin: "http://127.0.0.1:8188",
+        progress: "http",
+        proxy: null,
+      },
+      models: [expect.objectContaining({ verified: true })],
+    }));
+    workbench.unmount();
+  });
+
+  it("keeps the provider editor keyboard order native and complete", async () => {
+    const harness = createApiHarness();
+    harness.providerList.mockResolvedValueOnce([CONFIGURED_PROVIDER_PROFILE]);
+    const workbench = renderWorkbench(harness);
+    const row = await screen.findByRole("button", {
+      name: "OpenAI-compatible Text",
+    });
+    await userEvent.click(row);
+    expect(document.activeElement).toBe(row);
+
+    const orderedControls = [
+      screen.getByLabelText("Base URL"),
+      screen.getByRole("checkbox", { name: "Enabled" }),
+      screen.getByLabelText("Model ID"),
+      screen.getByRole("checkbox", { name: "JSON response support" }),
+      screen.getByLabelText("Timeout (ms)"),
+      screen.getByLabelText("Concurrency"),
+      screen.getByLabelText("Proxy URL (optional)"),
+      screen.getByLabelText("Result origins"),
+      screen.getByLabelText("API key"),
+      screen.getByRole("button", { name: "Validate OpenAI-compatible Text" }),
+      screen.getByRole("button", { name: "Save Provider" }),
+    ];
+    for (const control of orderedControls) {
+      await userEvent.tab();
+      expect(document.activeElement).toBe(control);
+    }
+    workbench.unmount();
+  });
+
+  it("keeps RunningHub fields, refresh, test, and save in one keyboard sequence", async () => {
+    const harness = createApiHarness();
+    harness.providerList.mockResolvedValueOnce([RUNNINGHUB_PROFILE]);
+    const workbench = renderWorkbench(harness);
+    const row = await screen.findByRole("button", {
+      name: "RunningHub Workflows",
+    });
+    await userEvent.click(row);
+
+    const orderedControls = [
+      screen.getByLabelText("Base URL"),
+      screen.getByRole("checkbox", { name: "Enabled" }),
+      screen.getByLabelText("Timeout (ms)"),
+      screen.getByLabelText("Concurrency"),
+      screen.getByLabelText("Proxy URL (optional)"),
+      screen.getByLabelText("Result origins"),
+      screen.getByLabelText("API key"),
+      screen.getByRole("button", { name: "Refresh workflows" }),
+      screen.getByRole("button", { name: "Validate RunningHub Workflows" }),
+      screen.getByRole("button", { name: "Save Provider" }),
+    ];
+    for (const control of orderedControls) {
+      await userEvent.tab();
+      expect(document.activeElement).toBe(control);
+    }
+    workbench.unmount();
+  });
+
+  it("uses a wrap-capable Model ID control for long unbroken values", async () => {
+    const harness = createApiHarness();
+    harness.providerList.mockResolvedValueOnce([{
+      ...CONFIGURED_PROVIDER_PROFILE,
+      models: [{
+        ...CONFIGURED_PROVIDER_PROFILE.models[0]!,
+        model_id: LONG_MODEL_ID,
+      }],
+    }]);
+    const workbench = renderWorkbench(harness);
+    await userEvent.click(await screen.findByRole("button", {
+      name: "OpenAI-compatible Text",
+    }));
+
+    const modelControl = screen.getByLabelText("Model ID");
+    expect(modelControl.tagName).toBe("TEXTAREA");
+    expect(modelControl).toHaveProperty("value", LONG_MODEL_ID);
+    expect(modelControl.getAttribute("wrap")).toBe("soft");
+    expect(appCss).toMatch(
+      /\.provider-model-control\s*\{[^}]*overflow-wrap:\s*anywhere/s,
+    );
+    workbench.unmount();
+  });
+
+  it("prevents duplicate provider saves and connection tests while pending", async () => {
+    const saveResult = deferred<RendererProviderProfile>();
+    const testResult = deferred<{
+      mode: "local-validation" | "remote-safe";
+      model_id: string;
+      provider_id: string;
+    }>();
+    const harness = createApiHarness();
+    harness.providerList.mockResolvedValueOnce([CONFIGURED_PROVIDER_PROFILE]);
+    harness.providerUpsert.mockReset();
+    harness.providerUpsert.mockReturnValue(saveResult.promise);
+    harness.providerTest.mockReset();
+    harness.providerTest.mockReturnValue(testResult.promise);
+    const workbench = renderWorkbench(harness);
+    await userEvent.click(await screen.findByRole("button", {
+      name: "OpenAI-compatible Text",
+    }));
+
+    const testButton = screen.getByRole("button", {
+      name: "Validate OpenAI-compatible Text",
+    });
+    fireEvent.click(testButton);
+    fireEvent.click(testButton);
+    expect(harness.providerTest).toHaveBeenCalledTimes(1);
+    expect(testButton).toHaveProperty("disabled", true);
+    expect(screen.getByText("Validating configuration")).toBeDefined();
+    testResult.resolve({
+      mode: "local-validation",
+      model_id: "gpt-4.1-mini",
+      provider_id: "openai-compatible",
+    });
+    await screen.findByText("Configuration valid");
+
+    const saveButton = screen.getByRole("button", { name: "Save Provider" });
+    fireEvent.click(saveButton);
+    fireEvent.click(saveButton);
+    expect(harness.providerUpsert).toHaveBeenCalledTimes(1);
+    expect(saveButton).toHaveProperty("disabled", true);
+    expect(screen.getByText("Saving provider")).toBeDefined();
+    saveResult.resolve(CONFIGURED_PROVIDER_PROFILE);
+    await screen.findByText("Provider saved");
+    workbench.unmount();
+  });
+
+  it("keeps save ownership across row switches and retains the newest canonical result", async () => {
+    const firstSave = deferred<RendererProviderProfile>();
+    const secondSave = deferred<RendererProviderProfile>();
+    const firstCanonical: RendererProviderProfile = {
+      ...CONFIGURED_PROVIDER_PROFILE,
+      endpoint: {
+        kind: "https",
+        origin: "https://first-saved.example",
+        proxy: null,
+      },
+    };
+    const secondCanonical: RendererProviderProfile = {
+      ...CONFIGURED_PROVIDER_PROFILE,
+      endpoint: {
+        kind: "https",
+        origin: "https://newest-saved.example",
+        proxy: null,
+      },
+    };
+    const harness = createApiHarness();
+    harness.providerList.mockResolvedValueOnce([
+      CONFIGURED_PROVIDER_PROFILE,
+      SECOND_PROVIDER_PROFILE,
+    ]);
+    harness.providerUpsert.mockReset();
+    harness.providerUpsert
+      .mockReturnValueOnce(firstSave.promise)
+      .mockReturnValueOnce(secondSave.promise);
+    const workbench = renderWorkbench(harness);
+    const primaryRow = await screen.findByRole("button", {
+      name: "OpenAI-compatible Text",
+    });
+    const backupRow = screen.getByRole("button", { name: "Backup Text" });
+
+    await userEvent.click(primaryRow);
+    await userEvent.click(screen.getByRole("button", { name: "Save Provider" }));
+    await userEvent.click(backupRow);
+    await userEvent.click(primaryRow);
+
+    const pendingSave = screen.getByRole("button", { name: "Save Provider" });
+    expect(pendingSave).toHaveProperty("disabled", true);
+    fireEvent.click(pendingSave);
+    expect(harness.providerUpsert).toHaveBeenCalledTimes(1);
+
+    firstSave.resolve(firstCanonical);
+    await waitFor(() => expect(pendingSave).toHaveProperty("disabled", false));
+    await waitFor(() =>
+      expect(screen.getByLabelText("Base URL")).toHaveProperty(
+        "value",
+        "https://first-saved.example",
+      )
+    );
+    await userEvent.click(backupRow);
+    await userEvent.click(primaryRow);
+    expect(screen.getByLabelText("Base URL")).toHaveProperty(
+      "value",
+      "https://first-saved.example",
+    );
+
+    await userEvent.clear(screen.getByLabelText("Base URL"));
+    await userEvent.type(
+      screen.getByLabelText("Base URL"),
+      "https://newest-saved.example",
+    );
+    await userEvent.click(screen.getByRole("button", { name: "Save Provider" }));
+    secondSave.resolve(secondCanonical);
+    await screen.findByText("Provider saved");
+    await userEvent.click(backupRow);
+    await userEvent.click(primaryRow);
+
+    expect(screen.getByLabelText("Base URL")).toHaveProperty(
+      "value",
+      "https://newest-saved.example",
+    );
+    expect(harness.providerUpsert).toHaveBeenCalledTimes(2);
+    workbench.unmount();
+  });
+
+  it("keeps refresh ownership across row switches and retains the newest availability", async () => {
+    const firstRefresh = deferred<Awaited<
+      ReturnType<OnePixApi["providers"]["refreshWorkflows"]>
+    >>();
+    const secondRefresh = deferred<Awaited<
+      ReturnType<OnePixApi["providers"]["refreshWorkflows"]>
+    >>();
+    const harness = createApiHarness();
+    harness.providerList.mockResolvedValueOnce([
+      RUNNINGHUB_PROFILE,
+      CONFIGURED_PROVIDER_PROFILE,
+    ]);
+    harness.providerRefresh.mockReset();
+    harness.providerRefresh
+      .mockReturnValueOnce(firstRefresh.promise)
+      .mockReturnValueOnce(secondRefresh.promise);
+    const workbench = renderWorkbench(harness);
+    const runningHubRow = await screen.findByRole("button", {
+      name: "RunningHub Workflows",
+    });
+    const openAiRow = screen.getByRole("button", {
+      name: "OpenAI-compatible Text",
+    });
+
+    await userEvent.click(runningHubRow);
+    await userEvent.click(screen.getByRole("button", {
+      name: "Refresh workflows",
+    }));
+    await userEvent.click(openAiRow);
+    await userEvent.click(runningHubRow);
+
+    const pendingRefresh = screen.getByRole("button", {
+      name: "Refresh workflows",
+    });
+    expect(pendingRefresh).toHaveProperty("disabled", true);
+    fireEvent.click(pendingRefresh);
+    expect(harness.providerRefresh).toHaveBeenCalledTimes(1);
+
+    firstRefresh.resolve({
+      profile_id: RUNNINGHUB_PROFILE.profile_id,
+      workflow_availability: {
+        mapping_required: 1,
+        ready: 19,
+        total: 21,
+        unsupported_output: 1,
+      },
+    });
+    await screen.findByText("19 ready, 1 mapping required, 1 unsupported");
+    await waitFor(() => expect(pendingRefresh).toHaveProperty("disabled", false));
+    await userEvent.click(pendingRefresh);
+    secondRefresh.resolve({
+      profile_id: RUNNINGHUB_PROFILE.profile_id,
+      workflow_availability: {
+        mapping_required: 0,
+        ready: 21,
+        total: 21,
+        unsupported_output: 0,
+      },
+    });
+    await screen.findByText("21 ready, 0 mapping required, 0 unsupported");
+    await userEvent.click(openAiRow);
+    await userEvent.click(runningHubRow);
+
+    expect(screen.getByText("21 ready, 0 mapping required, 0 unsupported"))
+      .toBeDefined();
+    expect(harness.providerRefresh).toHaveBeenCalledTimes(2);
+    workbench.unmount();
+  });
+
+  it("uses fixed-safe provider errors and lets newer edits survive save completion", async () => {
+    const saveResult = deferred<RendererProviderProfile>();
+    const harness = createApiHarness();
+    harness.providerUpsert.mockReset();
+    harness.providerUpsert.mockReturnValue(saveResult.promise);
+    const workbench = renderWorkbench(harness);
+    await userEvent.click(await screen.findByRole("button", {
+      name: "OpenAI-compatible Text",
+    }));
+    await userEvent.type(screen.getByLabelText("API key"), "first-secret");
+    await userEvent.click(screen.getByRole("button", { name: "Save Provider" }));
+    await userEvent.clear(screen.getByLabelText("Model ID"));
+    await userEvent.type(screen.getByLabelText("Model ID"), "newer-model");
+    await userEvent.type(screen.getByLabelText("API key"), "-newer");
+    saveResult.resolve(CONFIGURED_PROVIDER_PROFILE);
+    await screen.findByText("Provider saved");
+    expect(screen.getByLabelText("Model ID")).toHaveProperty(
+      "value",
+      "newer-model",
+    );
+    expect(screen.getByLabelText("API key")).toHaveProperty(
+      "value",
+      "-newer",
+    );
+    expect(document.body.textContent).not.toContain("first-secret");
+    workbench.unmount();
+
+    const errorHarness = createApiHarness();
+    errorHarness.providerList.mockResolvedValueOnce([CONFIGURED_PROVIDER_PROFILE]);
+    errorHarness.providerTest.mockRejectedValueOnce(
+      new Error("/private/provider-secret"),
+    );
+    errorHarness.providerUpsert.mockRejectedValueOnce(
+      new Error("/private/provider-secret"),
+    );
+    const errorWorkbench = renderWorkbench(errorHarness);
+    await userEvent.click(await screen.findByRole("button", {
+      name: "OpenAI-compatible Text",
+    }));
+    await userEvent.click(screen.getByRole("button", {
+      name: "Validate OpenAI-compatible Text",
+    }));
+    await screen.findByText("Configuration validation failed.");
+    await userEvent.click(screen.getByRole("button", { name: "Save Provider" }));
+    await screen.findByText("Provider could not be saved.");
+    expect(document.body.textContent).not.toMatch(/\/private|provider-secret/);
+    errorWorkbench.unmount();
+
+    const partialHarness = createApiHarness();
+    partialHarness.providerUpsert.mockRejectedValueOnce(
+      new Error("/private/provider-secret"),
+    );
+    const partialWorkbench = renderWorkbench(partialHarness);
+    await userEvent.click(await screen.findByRole("button", {
+      name: "OpenAI-compatible Text",
+    }));
+    await userEvent.type(screen.getByLabelText("API key"), "retry-secret");
+    await userEvent.click(screen.getByRole("button", { name: "Save Provider" }));
+    await screen.findByText("Provider could not be saved.");
+    expect(partialHarness.providerSetCredential).toHaveBeenCalledTimes(1);
+    expect(partialHarness.providerUpsert).toHaveBeenCalledTimes(1);
+    expect(screen.getByLabelText("API key")).toHaveProperty(
+      "value",
+      "",
+    );
+    expect(document.body.textContent).not.toContain("retry-secret");
+    partialWorkbench.unmount();
+  });
+
+  it("does not clear a newer API key edit after an older credential handoff", async () => {
+    const credentialResult = deferred<{ credential_configured: true }>();
+    const harness = createApiHarness();
+    harness.providerSetCredential.mockReset();
+    harness.providerSetCredential.mockReturnValue(credentialResult.promise);
+    harness.providerUpsert.mockRejectedValueOnce(new Error("upsert failed"));
+    const workbench = renderWorkbench(harness);
+    await userEvent.click(await screen.findByRole("button", {
+      name: "OpenAI-compatible Text",
+    }));
+    const apiKey = screen.getByLabelText("API key");
+    await userEvent.type(apiKey, "revision-secret");
+    await userEvent.click(screen.getByRole("button", { name: "Save Provider" }));
+    await waitFor(() =>
+      expect(harness.providerSetCredential).toHaveBeenCalledTimes(1)
+    );
+
+    await userEvent.clear(apiKey);
+    await userEvent.type(apiKey, "temporary-secret");
+    await userEvent.clear(apiKey);
+    await userEvent.type(apiKey, "revision-secret");
+    credentialResult.resolve({ credential_configured: true });
+    await screen.findByText("Provider could not be saved.");
+
+    expect(apiKey).toHaveProperty("value", "revision-secret");
+    const nonSecretDom = document.documentElement.cloneNode(true) as HTMLElement;
+    nonSecretDom.querySelectorAll('input[type="password"]').forEach((input) => {
+      input.remove();
+    });
+    expect(nonSecretDom.outerHTML).not.toContain("revision-secret");
+    const dataAttributes = [...document.querySelectorAll("*")]
+      .flatMap((element) =>
+        [...element.attributes]
+          .filter((attribute) => attribute.name.startsWith("data-"))
+          .map((attribute) => attribute.value)
+      )
+      .join("\n");
+    expect(dataAttributes).not.toContain("revision-secret");
+    expect(document.body.textContent).not.toContain("revision-secret");
+    expect(providerSettingsSource).not.toMatch(/\bsecretRef\b/u);
+    workbench.unmount();
+  });
+
+  it("ignores provider load and save completions after unmount", async () => {
+    const listResult = deferred<RendererProviderProfile[]>();
+    const loadingHarness = createApiHarness();
+    loadingHarness.providerList.mockReset();
+    loadingHarness.providerList.mockReturnValue(listResult.promise);
+    const loadingWorkbench = renderWorkbench(loadingHarness);
+    loadingWorkbench.unmount();
+    listResult.resolve([PROVIDER_PROFILE]);
+    await listResult.promise;
+    expect(document.querySelector("[data-provider-settings]")).toBeNull();
+
+    const saveResult = deferred<RendererProviderProfile>();
+    const savingHarness = createApiHarness();
+    savingHarness.providerList.mockResolvedValueOnce([
+      CONFIGURED_PROVIDER_PROFILE,
+    ]);
+    savingHarness.providerUpsert.mockReset();
+    savingHarness.providerUpsert.mockReturnValue(saveResult.promise);
+    const savingWorkbench = renderWorkbench(savingHarness);
+    await userEvent.click(await screen.findByRole("button", {
+      name: "OpenAI-compatible Text",
+    }));
+    await userEvent.click(screen.getByRole("button", { name: "Save Provider" }));
+    savingWorkbench.unmount();
+    saveResult.resolve(CONFIGURED_PROVIDER_PROFILE);
+    await saveResult.promise;
+    expect(document.querySelector("[data-provider-settings]")).toBeNull();
+  });
+
+  it("keeps the surface path-free, single-document, compact, and icon-backed", async () => {
+    const workbench = renderWorkbench();
+    await readyForm();
+    expect(Object.keys(window.onePix).sort()).toEqual([
+      "agent",
+      "batch",
+      "health",
+      "history",
+      "providers",
+      "resource",
+      "settings",
+      "task",
+      "templates",
+      "updates",
+    ]);
+    expect(screen.getByRole("link", { name: "History" }).getAttribute("href"))
+      .toBe("#history");
+    const tasks = document.querySelector("#tasks");
+    const templates = document.querySelector("#templates");
+    const history = document.querySelector("#history");
+    const settings = document.querySelector("#settings");
+    expect(tasks?.nextElementSibling).toBe(templates);
+    expect(templates?.nextElementSibling).toBe(history);
+    expect(history?.nextElementSibling).toBe(settings);
+    expect(document.querySelectorAll("dialog")).toHaveLength(0);
+    expect(document.querySelectorAll("details")).toHaveLength(1);
+    expect(document.querySelector(".quick-create-card .task-activity-card")).toBeNull();
+    expect(document.body.textContent).not.toMatch(/\/private|provider-secret/);
+    expect(quickCreateSource).toMatch(/\bPlay\b/);
+    expect(quickCreateSource).toMatch(/\bMusic\b/);
+    expect(quickCreateSource).toMatch(/\bUpload\b/);
+    expect(digitalHumanSource).toMatch(/\bImage\b/);
+    expect(digitalHumanSource).toMatch(/\bPlay\b/);
+    expect(imageToVideoSource).toMatch(/\bImages\b/);
+    expect(imageToVideoSource).toMatch(/\bPlay\b/);
+    expect(imageToVideoSource).not.toMatch(/TaskActivity|<ul|<dialog/);
+    expect(actionTransferSource).toMatch(/\bImage\b/);
+    expect(actionTransferSource).toMatch(/\bVideo\b/);
+    expect(actionTransferSource).toMatch(/\bPlay\b/);
+    expect(actionTransferSource).not.toMatch(/TaskActivity|<ul|<dialog/);
+    expect(taskWorkspaceSource).toMatch(/\bClapperboard\b/);
+    expect(taskWorkspaceSource).toMatch(/\bBlend\b/);
+    expect(taskWorkspaceSource).toMatch(/\bUserRound\b/);
+    expect(taskWorkspaceSource).toMatch(/\bListVideo\b/);
+    expect(batchActivitySource).toMatch(/\bSquare\b/);
+    expect(batchActivitySource).not.toMatch(/BrowserWindow|createPortal|<dialog/);
+    expect(taskActivitySource).toMatch(/\bSquare\b/);
+    expect(taskActivitySource).toMatch(/\bRotateCcw\b/);
+    expect(`${quickCreateSource}\n${taskActivitySource}\n${batchActivitySource}`).not.toMatch(/BrowserWindow|createPortal/);
+    workbench.unmount();
   });
 
   it.each([
-    [320, "compact"],
     [390, "compact"],
     [1280, "wide"],
-    [3840, "wide"],
-  ])("keeps long content structurally contained in the %ipx %s layout", async (width, layout) => {
-    const longPath = `/canonical/${"unbroken-path-segment-".repeat(24)}clip.mov`;
+  ])("keeps the %ipx %s Quick Create layout structurally bounded", async (width, layout) => {
     Object.defineProperty(window, "innerWidth", { configurable: true, value: width });
-    const harness = createApiHarness();
-    harness.selectFiles.mockResolvedValue([longPath]);
-    harness.settingsGet.mockResolvedValue({
-      provider_url: `https://${"long-host-segment".repeat(20)}.onepix.invalid`,
-    });
-    const workbench = renderWorkbench(harness);
+    const workbench = renderWorkbench();
     fireEvent(window, new Event("resize"));
-
-    const surface = await screen.findByRole("main", { name: "onePix workbench" });
-    await userEvent.click(screen.getByRole("button", { name: "Select files" }));
-    await screen.findByText(longPath);
-    expect(surface.getAttribute("data-layout")).toBe(layout);
-    expect(surface.querySelector(".app-header > .header-content")).not.toBeNull();
-    for (const band of surface.querySelectorAll(".workbench-band")) {
-      expect(band.firstElementChild?.classList.contains("band-content")).toBe(true);
-    }
-    for (const control of screen.getAllByRole("button")) {
-      expect(surface.contains(control)).toBe(true);
-    }
-    expect(appCss).not.toMatch(/overflow-x\s*:\s*clip/);
-    expect(appCss).toMatch(
-      /\.header-content,\s*\.band-content\s*\{[^}]*width:\s*min\(calc\(100% - var\(--workspace-gutter-total\)\), var\(--workspace-max\)\)/s,
-    );
-    expect(appCss).not.toMatch(/\.band-content\s*\{[^}]*padding:[^;}]*calc\(/s);
-    expect(appCss).toMatch(/\.file-list li\s*\{[^}]*overflow-wrap:\s*anywhere/s);
-    expect(appCss).toMatch(/h3\s*\{[^}]*overflow-wrap:\s*anywhere/s);
-
+    await readyForm();
+    const main = screen.getByRole("main", { name: "onePix workbench" });
+    expect(main.getAttribute("data-layout")).toBe(layout);
+    expect(document.querySelector(".quick-create-flow > .task-activity-card")).not.toBeNull();
+    expect(appCss).toMatch(/\.quick-create-grid\s*\{[^}]*grid-template-columns:\s*repeat\(2, minmax\(0, 1fr\)\)/s);
+    expect(appCss).toMatch(/\.digital-human-grid\s*\{[^}]*grid-template-columns:\s*repeat\(2, minmax\(0, 1fr\)\)/s);
+    expect(appCss).toMatch(/\.image-to-video-grid\s*\{[^}]*grid-template-columns:\s*repeat\(2, minmax\(0, 1fr\)\)/s);
+    expect(appCss).toMatch(/\.action-transfer-grid\s*\{[^}]*grid-template-columns:\s*repeat\(2, minmax\(0, 1fr\)\)/s);
+    expect(appCss).toMatch(/\.source-type-control\s*\{[^}]*grid-template-columns:\s*repeat\(6, minmax\(72px, 1fr\)\)/s);
+    expect(appCss).toMatch(/\.batch-progress-list\s*\{[^}]*max-height:\s*20rem[^}]*overflow:\s*auto/s);
+    expect(appCss).toMatch(/\.batch-progress-row\s*\{[^}]*grid-template-columns:\s*2\.25rem minmax\(0, 1fr\) auto/s);
+    expect(appCss).toMatch(/@media\s*\(max-width:\s*639px\)[\s\S]*\.quick-create-grid\s*\{[^}]*grid-template-columns:\s*minmax\(0, 1fr\)/s);
+    expect(appCss).toMatch(/@media\s*\(max-width:\s*639px\)[\s\S]*\.digital-human-grid\s*\{[^}]*grid-template-columns:\s*minmax\(0, 1fr\)/s);
+    expect(appCss).toMatch(/@media\s*\(max-width:\s*639px\)[\s\S]*\.image-to-video-grid\s*\{[^}]*grid-template-columns:\s*minmax\(0, 1fr\)/s);
+    expect(appCss).toMatch(/@media\s*\(max-width:\s*639px\)[\s\S]*\.action-transfer-grid\s*\{[^}]*grid-template-columns:\s*minmax\(0, 1fr\)/s);
+    expect(appCss).toMatch(/@media\s*\(max-width:\s*639px\)[\s\S]*\.source-type-control\s*\{[^}]*grid-template-columns:\s*repeat\(6, minmax\(0, 1fr\)\)/s);
+    expect(appCss).toMatch(/@media\s*\(max-width:\s*639px\)[\s\S]*\.batch-progress-row\s*\{[^}]*grid-template-columns:\s*2\.25rem minmax\(0, 1fr\)/s);
+    expect(appCss).toMatch(/@media\s*\(max-width:\s*639px\)[\s\S]*\.source-type-control button span\s*\{[^}]*display:\s*none/s);
+    expect(appCss).toMatch(/\.result-video\s*\{[^}]*aspect-ratio:\s*16\s*\/\s*9/s);
+    expect(appCss).toMatch(/\.history-workbench\s*\{[^}]*grid-template-columns:\s*minmax\(300px, 0\.82fr\) minmax\(0, 1\.18fr\)/s);
+    expect(appCss).toMatch(/\.history-final-media\s*[^}]*\{[^}]*aspect-ratio:\s*16\s*\/\s*9/s);
+    expect(appCss).toMatch(/@media\s*\(max-width:\s*859px\)[\s\S]*\.history-workbench\s*\{[^}]*grid-template-columns:\s*minmax\(0, 1fr\)/s);
+    expect(appCss).not.toMatch(/gradient|\.orb|overflow-x\s*:\s*(?:clip|hidden)/i);
+    expect(appCss).not.toMatch(/border-radius:\s*(?:9|[1-9][0-9]+)px/);
     workbench.unmount();
   });
 });

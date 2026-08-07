@@ -1,0 +1,17 @@
+{
+  "name": "@onepix/release",
+  "version": "0.1.0",
+  "private": true,
+  "license": "Apache-2.0",
+  "type": "module",
+  "exports": {
+    ".": "./src/index.ts",
+    "./artifact": "./src/artifact.ts",
+    "./budgets": "./src/budgets.ts",
+    "./evidence": "./src/evidence.ts",
+    "./identity": "./src/identity.ts"
+  },
+  "dependencies": {
+    "zod": "4.4.3"
+  }
+}

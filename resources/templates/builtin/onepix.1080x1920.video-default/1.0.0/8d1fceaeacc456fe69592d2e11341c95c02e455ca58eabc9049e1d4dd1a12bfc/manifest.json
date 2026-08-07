@@ -1,0 +1,126 @@
+{
+  "agentMetadata": {
+    "compatibleInputs": [],
+    "summary": "视频字幕安全区 / A cinematic frame with a disciplined caption-safe zone.",
+    "tags": [
+      "onepix",
+      "production",
+      "video",
+      "video-caption"
+    ],
+    "visualTraits": [
+      "composition:video-caption-safe-zone",
+      "accent:#ef6754",
+      "video",
+      "cinematic",
+      "caption-safe"
+    ]
+  },
+  "assets": [
+    {
+      "path": "assets/editorial.webp",
+      "role": "decoration"
+    }
+  ],
+  "capabilities": {
+    "inputs": [],
+    "media": []
+  },
+  "canvas": {
+    "dpr": 1,
+    "height": 1920,
+    "width": 1080
+  },
+  "category": "video",
+  "displayName": "视频字幕",
+  "entry": "index.html",
+  "files": [
+    {
+      "license": "Project-owned",
+      "mediaType": "image/webp",
+      "path": "assets/editorial.webp",
+      "sha256": "c34fc8a9901724c047bcc0ca0eec67135a7c0280fb6784efc96a78d7c924d0d4",
+      "size": 89278
+    },
+    {
+      "license": "OFL-1.1",
+      "mediaType": "font/woff2",
+      "path": "fonts/NotoSans.woff2",
+      "sha256": "086bfcad0e112af1c9ac0cdea1744dfb11dfdda61906ceee1b32439437096add",
+      "size": 35840
+    },
+    {
+      "license": "OFL-1.1",
+      "mediaType": "font/woff2",
+      "path": "fonts/NotoSansSC.woff2",
+      "sha256": "a5822f9d6ef83d113dd94741221c16ba7a321f63033a02bd164968188995d547",
+      "size": 7779480
+    },
+    {
+      "license": "Apache-2.0",
+      "mediaType": "text/html",
+      "path": "index.html",
+      "sha256": "944f097b37687b7dc8a8ffb691e096d05eff2dfb32a1611a9d2c7217b96814bb",
+      "size": 1197
+    },
+    {
+      "license": "Apache-2.0",
+      "mediaType": "text/css",
+      "path": "styles/base.css",
+      "sha256": "87385b389c3e2b2faae010122d6f3ba93b8ccb8163965f617af551a71ab9ccd2",
+      "size": 2138
+    },
+    {
+      "license": "Apache-2.0",
+      "mediaType": "text/css",
+      "path": "styles/variant.css",
+      "sha256": "9ee31de0429bcdde9d546d4962e134730e3935c5c07a23c4b6f6f59f22ae43f8",
+      "size": 369
+    }
+  ],
+  "fonts": [
+    {
+      "family": "onePix Sans",
+      "path": "fonts/NotoSans.woff2",
+      "style": "normal",
+      "weight": 400
+    },
+    {
+      "family": "onePix Sans SC",
+      "path": "fonts/NotoSansSC.woff2",
+      "style": "normal",
+      "weight": 400
+    }
+  ],
+  "hidden": false,
+  "id": "onepix.1080x1920.video-default",
+  "parameters": {
+    "author": {
+      "default": "@onePix",
+      "type": "string"
+    },
+    "brand": {
+      "default": "onePix",
+      "type": "string"
+    },
+    "describe": {
+      "default": "Agent-ready visual storytelling",
+      "type": "string"
+    },
+    "index": {
+      "default": "01",
+      "type": "string"
+    },
+    "text": {
+      "default": "把素材、节奏与观点整理成一段清晰而可传递的视觉叙事。",
+      "type": "string"
+    },
+    "title": {
+      "default": "让每一帧，都有明确的表达",
+      "type": "string"
+    }
+  },
+  "schemaVersion": 1,
+  "version": "1.0.0",
+  "digest": "8d1fceaeacc456fe69592d2e11341c95c02e455ca58eabc9049e1d4dd1a12bfc"
+}

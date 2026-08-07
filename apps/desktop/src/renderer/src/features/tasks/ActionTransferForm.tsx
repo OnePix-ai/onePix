@@ -1,0 +1,341 @@
+import type { ActionTransferCapabilityEntry } from "@onepix/contracts";
+import type { ResourceRef } from "@onepix/domain";
+import { Image, Play, Video } from "lucide-react";
+import { useCallback, useEffect, useRef, useState } from "react";
+
+import { useI18n } from "../../localization/LocaleProvider.js";
+import type { MessageKey } from "../../localization/core.js";
+import { createActionTransferPipelineRequest } from
+  "./action-transfer-request.js";
+
+type Api = Window["onePix"];
+
+export interface ActionTransferFormProps {
+  readonly active: boolean;
+  readonly api: Api;
+  readonly onStartFailed: () => void;
+  readonly onStarted: (taskId: string) => void;
+  readonly onStarting: () => void;
+  readonly prepareCycle: number;
+  readonly utilityReady: boolean;
+  readonly workflowCatalogRevision: number;
+}
+
+export function ActionTransferForm({
+  active,
+  api,
+  onStartFailed,
+  onStarted,
+  onStarting,
+  prepareCycle,
+  utilityReady,
+  workflowCatalogRevision,
+}: ActionTransferFormProps): React.JSX.Element {
+  const { t } = useI18n();
+  const [capabilities, setCapabilities] = useState<
+    readonly ActionTransferCapabilityEntry[]
+  >([]);
+  const [catalogLoading, setCatalogLoading] = useState(true);
+  const [characterImage, setCharacterImage] = useState<ResourceRef>();
+  const [error, setError] = useState<MessageKey>();
+  const [loading, setLoading] = useState(true);
+  const [preparedTaskId, setPreparedTaskId] = useState<string>();
+  const [prompt, setPrompt] = useState("");
+  const [recoveryCycle, setRecoveryCycle] = useState(0);
+  const [referenceVideo, setReferenceVideo] = useState<ResourceRef>();
+  const [selectedCapabilityKey, setSelectedCapabilityKey] = useState("");
+  const [starting, setStarting] = useState(false);
+  const catalogGeneration = useRef(0);
+  const characterImportGeneration = useRef(0);
+  const mounted = useRef(false);
+  const prepareGeneration = useRef(0);
+  const referenceImportGeneration = useRef(0);
+  const startGeneration = useRef(0);
+  const startInFlight = useRef(false);
+
+  useEffect(() => {
+    mounted.current = true;
+    return () => {
+      mounted.current = false;
+      catalogGeneration.current += 1;
+      characterImportGeneration.current += 1;
+      prepareGeneration.current += 1;
+      referenceImportGeneration.current += 1;
+      startGeneration.current += 1;
+      startInFlight.current = false;
+    };
+  }, []);
+
+  useEffect(() => {
+    const generation = ++catalogGeneration.current;
+    if (active) {
+      setCatalogLoading(false);
+      return;
+    }
+    setCatalogLoading(true);
+    void api.providers.actionTransferCatalog().then(
+      (next) => {
+        if (!mounted.current || generation !== catalogGeneration.current) return;
+        setCapabilities(next);
+        setSelectedCapabilityKey(next[0] === undefined
+          ? ""
+          : capabilityKey(next[0]));
+        setCatalogLoading(false);
+      },
+      () => {
+        if (mounted.current && generation === catalogGeneration.current) {
+          setCapabilities([]);
+          setSelectedCapabilityKey("");
+          setCatalogLoading(false);
+          setError("tasks.transfer.error.capabilityUnavailable");
+        }
+      },
+    );
+  }, [active, api, workflowCatalogRevision]);
+
+  useEffect(() => {
+    const generation = ++prepareGeneration.current;
+    characterImportGeneration.current += 1;
+    referenceImportGeneration.current += 1;
+    setCharacterImage(undefined);
+    setLoading(true);
+    setPreparedTaskId(undefined);
+    setReferenceVideo(undefined);
+    void api.task.prepare().then(
+      (prepared) => {
+        if (!mounted.current || generation !== prepareGeneration.current) return;
+        setPreparedTaskId(prepared.task_id);
+        setLoading(false);
+      },
+      () => {
+        if (mounted.current && generation === prepareGeneration.current) {
+          setLoading(false);
+          setError("tasks.transfer.error.unavailable");
+        }
+      },
+    );
+  }, [api, prepareCycle, recoveryCycle]);
+
+  const selectCharacterImage = useCallback(async () => {
+    const taskId = preparedTaskId;
+    if (taskId === undefined || active || startInFlight.current) return;
+    const generation = ++characterImportGeneration.current;
+    setError(undefined);
+    try {
+      const selected = await api.resource.select(taskId, "image");
+      if (
+        !mounted.current ||
+        generation !== characterImportGeneration.current ||
+        preparedTaskId !== taskId
+      ) {
+        return;
+      }
+      if ("resource" in selected) setCharacterImage(selected.resource);
+    } catch {
+      if (mounted.current && generation === characterImportGeneration.current) {
+        setError("tasks.transfer.error.imageImport");
+      }
+    }
+  }, [active, api, preparedTaskId]);
+
+  const selectReferenceVideo = useCallback(async () => {
+    const taskId = preparedTaskId;
+    if (taskId === undefined || active || startInFlight.current) return;
+    const generation = ++referenceImportGeneration.current;
+    setError(undefined);
+    try {
+      const selected = await api.resource.select(taskId, "video");
+      if (
+        !mounted.current ||
+        generation !== referenceImportGeneration.current ||
+        preparedTaskId !== taskId
+      ) {
+        return;
+      }
+      if ("resource" in selected) setReferenceVideo(selected.resource);
+    } catch {
+      if (mounted.current && generation === referenceImportGeneration.current) {
+        setError("tasks.transfer.error.videoImport");
+      }
+    }
+  }, [active, api, preparedTaskId]);
+
+  const submit = async (): Promise<void> => {
+    if (
+      active ||
+      startInFlight.current ||
+      preparedTaskId === undefined ||
+      !utilityReady
+    ) {
+      return;
+    }
+    const capability = capabilities.find(
+      (candidate) => capabilityKey(candidate) === selectedCapabilityKey,
+    );
+    if (capability === undefined) {
+      setError("tasks.transfer.noCapability");
+      return;
+    }
+    if (characterImage === undefined) {
+      setError("tasks.transfer.error.character");
+      return;
+    }
+    if (referenceVideo === undefined) {
+      setError("tasks.transfer.error.video");
+      return;
+    }
+    if (prompt.trim().length === 0) {
+      setError("tasks.transfer.error.prompt");
+      return;
+    }
+
+    let request;
+    try {
+      request = createActionTransferPipelineRequest({
+        characterImage,
+        prompt,
+        referenceVideo,
+        selection: capability.selection,
+      });
+    } catch {
+      setError("tasks.error.formValues");
+      return;
+    }
+
+    const taskId = preparedTaskId;
+    const generation = ++startGeneration.current;
+    characterImportGeneration.current += 1;
+    referenceImportGeneration.current += 1;
+    startInFlight.current = true;
+    setError(undefined);
+    setStarting(true);
+    onStarting();
+    try {
+      const started = await api.task.start(taskId, request);
+      if (!mounted.current || generation !== startGeneration.current) {
+        void api.task.cancel(started.task_id).catch(() => undefined);
+        return;
+      }
+      setCharacterImage(undefined);
+      setPreparedTaskId(undefined);
+      setReferenceVideo(undefined);
+      onStarted(started.task_id);
+    } catch {
+      if (mounted.current && generation === startGeneration.current) {
+        setCharacterImage(undefined);
+        setPreparedTaskId(undefined);
+        setReferenceVideo(undefined);
+        setRecoveryCycle((value) => value + 1);
+        onStartFailed();
+      }
+    } finally {
+      if (generation === startGeneration.current) {
+        startInFlight.current = false;
+        if (mounted.current) setStarting(false);
+      }
+    }
+  };
+
+  const controlsDisabled = active || starting;
+  return (
+    <form className="action-transfer-form quick-create-form" noValidate onSubmit={(event) => {
+      event.preventDefault();
+      void submit();
+    }}>
+      <div className="action-transfer-grid">
+        <div className="field-label transfer-picker">
+          <span>{t("tasks.transfer.characterImage")}</span>
+          <div className="transfer-picker-row">
+            <button
+              aria-label={t("tasks.transfer.selectCharacterImage")}
+              className="secondary-button"
+              disabled={preparedTaskId === undefined || controlsDisabled}
+              onClick={() => void selectCharacterImage()}
+              title={t("tasks.transfer.selectCharacterImage")}
+              type="button"
+            >
+              <Image aria-hidden="true" size={16} />
+              <span>{t("tasks.transfer.selectImage")}</span>
+            </button>
+            <output>{t(characterImage === undefined
+              ? "common.notSelected"
+              : "common.selected")}</output>
+          </div>
+        </div>
+        <div className="field-label transfer-picker">
+          <span>{t("tasks.transfer.referenceVideo")}</span>
+          <div className="transfer-picker-row">
+            <button
+              aria-label={t("tasks.transfer.selectReferenceVideo")}
+              className="secondary-button"
+              disabled={preparedTaskId === undefined || controlsDisabled}
+              onClick={() => void selectReferenceVideo()}
+              title={t("tasks.transfer.selectReferenceVideo")}
+              type="button"
+            >
+              <Video aria-hidden="true" size={16} />
+              <span>{t("tasks.transfer.selectVideo")}</span>
+            </button>
+            <output>{t(referenceVideo === undefined
+              ? "common.notSelected"
+              : "common.selected")}</output>
+          </div>
+        </div>
+        <label className="field-label transfer-prompt-field">
+          <span>{t("tasks.transfer.prompt")}</span>
+          <textarea
+            disabled={controlsDisabled}
+            onChange={(event) => setPrompt(event.currentTarget.value)}
+            rows={5}
+            value={prompt}
+          />
+        </label>
+        <label className="field-label transfer-capability-field">
+          <span>{t("tasks.transfer.capability")}</span>
+          <select
+            disabled={catalogLoading || capabilities.length === 0 || controlsDisabled}
+            onChange={(event) => setSelectedCapabilityKey(event.currentTarget.value)}
+            value={selectedCapabilityKey}
+          >
+            {capabilities.length === 0 ? (
+              <option disabled value="">{t("tasks.transfer.noCapability")}</option>
+            ) : capabilities.map((capability) => (
+              <option key={capabilityKey(capability)} value={capabilityKey(capability)}>
+                {capability.display_name}
+              </option>
+            ))}
+          </select>
+        </label>
+        <p className="transfer-duration-note">
+          {t("tasks.transfer.durationNote")}
+        </p>
+      </div>
+      <div className="quick-create-actions">
+        {error === undefined ? null : <p className="error-text" role="alert">{t(error)}</p>}
+        <button
+          className="action-button"
+          disabled={
+            !utilityReady ||
+            loading ||
+            catalogLoading ||
+            capabilities.length === 0 ||
+            preparedTaskId === undefined ||
+            controlsDisabled
+          }
+          type="submit"
+        >
+          <Play aria-hidden="true" size={17} />
+          <span>{t("common.createVideo")}</span>
+        </button>
+      </div>
+    </form>
+  );
+}
+
+function capabilityKey(capability: ActionTransferCapabilityEntry): string {
+  return JSON.stringify([
+    capability.selection.provider_id,
+    capability.selection.model_id,
+    capability.selection.workflow_id ?? null,
+  ]);
+}

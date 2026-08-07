@@ -7,11 +7,13 @@ from urllib.parse import parse_qsl, urlsplit, urlunsplit
 from .trace import TraceRecorder
 
 REDACTED = "$REDACTED"
+MEDIA = "$MEDIA"
 SECRET_KEYS = frozenset(
     {
         "access-key",
         "api-key",
         "authorization",
+        "iss",
         "password",
         "proxy-credentials",
         "proxy-password",
@@ -67,6 +69,19 @@ def redact_provider_value(value: object) -> object:
     return value
 
 
+def redact_media_value(value: object) -> object:
+    if isinstance(value, str) and value.startswith("data:"):
+        return MEDIA
+    if isinstance(value, Mapping):
+        return {
+            key: REDACTED if _is_secret_key(key) else redact_media_value(item)
+            for key, item in value.items()
+        }
+    if isinstance(value, (list, tuple)):
+        return [redact_media_value(item) for item in value]
+    return redact_provider_value(value)
+
+
 def _redact_url(value: str) -> str:
     parsed = urlsplit(value)
     if parsed.scheme not in {"http", "https"}:
@@ -113,7 +128,7 @@ def record_provider_trace(
     recorder.record(
         kind="provider",
         name=f"{provider}.{operation}",
-        args=redact_provider_value(
+        args=redact_media_value(
             {
                 "capability": capability,
                 "provider": provider,
@@ -122,7 +137,7 @@ def record_provider_trace(
                 "polling": polling,
             }
         ),
-        result=None if error is not None else redact_provider_value(result),
+        result=None if error is not None else redact_media_value(result),
         error=safe_error,
     )
 

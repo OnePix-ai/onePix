@@ -1,7 +1,79 @@
 import { z } from "zod";
+import {
+  onePixErrorRecordSchema,
+  pipelineRequestSchema,
+  taskEventRecordSchema,
+} from "@onepix/domain";
+import {
+  providerConfigSnapshotSchema,
+  providerProfileIdSchema,
+  providerSnapshotIdSchema,
+  workflowCatalogEntrySchema,
+  type ProviderConfigSnapshot,
+  type ProviderProfileId,
+  type ProviderSnapshotId,
+  type WorkflowCatalogEntry,
+} from "@onepix/model-ports";
 
-import { ipcErrorSchema, taskIdSchema } from "./ipc.js";
-import { progressEventSchema } from "./progress-event.js";
+import {
+  ipcErrorSchema,
+  taskIdSchema,
+  workflowAvailabilitySummarySchema,
+  type WorkflowAvailabilitySummary,
+} from "./ipc.js";
+import {
+  actionTransferCapabilityEntrySchema,
+  type ActionTransferCapabilityEntry,
+} from "./action-transfer.js";
+import {
+  imageToVideoCapabilityEntrySchema,
+  type ImageToVideoCapabilityEntry,
+} from "./image-to-video.js";
+import {
+  previewCompletedPayloadSchema,
+  previewCreateInputSchema,
+  renderCorrelationIdSchema,
+  renderRequestedPayloadSchema,
+  renderRequestIdSchema,
+} from "./render-bridge.js";
+import {
+  historyDeleteCommandSchema,
+  historyDeletedEventSchema,
+  historyExportCommandSchema,
+  historyExportedEventSchema,
+  historyFailedEventSchema,
+  historyGetCommandSchema,
+  historyGotEventSchema,
+  historyImportCommandSchema,
+  historyImportedEventSchema,
+  historyListCommandSchema,
+  historyListedEventSchema,
+  historyVideoSaveCommandSchema,
+  historyVideoSavedEventSchema,
+} from "./history-utility.js";
+import {
+  batchActivitySchema,
+  desktopBatchCreateInputSchema,
+} from "./batch.js";
+import {
+  agentApprovalDecisionIpcSchema,
+  agentAvailabilitySchema,
+  agentCurrentSessionValueSchema,
+  agentDesktopErrorSchema,
+  agentDocumentRemoveRequestSchema,
+  agentPlanRequestIpcSchema,
+  agentRejectRequestSchema,
+  agentSessionRequestSchema,
+  agentStatusEventSchema,
+} from "./agent.js";
+
+export const utilityStartupRequestId = "utility_startup";
+export const preparedProviderRegistryIdSchema = z.string().regex(
+  /^provider_prepared_[a-z0-9]{26}$/u,
+);
+const providerUtilityRequestIdSchema = z.string().regex(
+  /^provider_request_[a-z0-9]{26}$/u,
+);
 
 const utilityEnvelope = {
   request_id: z.string().min(1),
@@ -10,11 +82,80 @@ const utilityEnvelope = {
 };
 
 const taskStartFields = {
-  input: z.record(z.string(), z.json()),
+  input: pipelineRequestSchema,
   task_id: taskIdSchema,
 };
 
+const providerUtilityEnvelope = {
+  request_id: providerUtilityRequestIdSchema,
+  schema_version: z.literal(1),
+  timestamp: z.iso.datetime({ offset: true }),
+};
+
+export const providerConnectionCapabilitySummarySchema = z.object({
+  mode: z.enum(["local-validation", "remote-safe"]),
+  profile_id: providerProfileIdSchema,
+}).strict();
+
 export const utilityCommandSchema = z.discriminatedUnion("type", [
+  z.object({ ...utilityEnvelope, type: z.literal("agent.availability") }).strict(),
+  z.object({
+    ...utilityEnvelope,
+    decision: agentApprovalDecisionIpcSchema,
+    type: z.literal("agent.approve-and-start"),
+  }).strict(),
+  z.object({
+    ...utilityEnvelope,
+    ...agentSessionRequestSchema.shape,
+    type: z.literal("agent.cancel"),
+  }).strict(),
+  z.object({ ...utilityEnvelope, type: z.literal("agent.current") }).strict(),
+  z.object({
+    ...utilityEnvelope,
+    request: agentDocumentRemoveRequestSchema,
+    type: z.literal("agent.document-remove"),
+  }).strict(),
+  z.object({
+    ...utilityEnvelope,
+    request: agentPlanRequestIpcSchema,
+    type: z.literal("agent.plan"),
+  }).strict(),
+  z.object({
+    ...utilityEnvelope,
+    request: agentRejectRequestSchema,
+    type: z.literal("agent.reject"),
+  }).strict(),
+  z.object({
+    ...utilityEnvelope,
+    batch_id: taskIdSchema,
+    child_task_ids: z.array(taskIdSchema).min(1).max(100),
+    input: desktopBatchCreateInputSchema,
+    type: z.literal("batch.start"),
+  }).strict().superRefine((command, context) => {
+    if (command.child_task_ids.length !== command.input.topics.length) {
+      context.addIssue({
+        code: "custom",
+        message: "Batch child ID count must match topics",
+        path: ["child_task_ids"],
+      });
+    }
+    const ids = new Set([command.batch_id]);
+    for (const [index, taskId] of command.child_task_ids.entries()) {
+      if (ids.has(taskId)) {
+        context.addIssue({
+          code: "custom",
+          message: "Batch and child IDs must be unique",
+          path: ["child_task_ids", index],
+        });
+      }
+      ids.add(taskId);
+    }
+  }),
+  z.object({
+    ...utilityEnvelope,
+    batch_id: taskIdSchema,
+    type: z.literal("batch.cancel"),
+  }).strict(),
   z.object({ ...utilityEnvelope, type: z.literal("health.check") }).strict(),
   z
     .object({ ...utilityEnvelope, task_id: taskIdSchema, type: z.literal("task.cancel") })
@@ -23,25 +164,296 @@ export const utilityCommandSchema = z.discriminatedUnion("type", [
     .object({ ...utilityEnvelope, task_id: taskIdSchema, type: z.literal("task.resume") })
     .strict(),
   z.object({ ...utilityEnvelope, ...taskStartFields, type: z.literal("task.start") }).strict(),
-  z.object({ ...utilityEnvelope, type: z.literal("utility.shutdown") }).strict(),
-]);
-
-export const utilityEventSchema = z.discriminatedUnion("type", [
-  z.object({ ...utilityEnvelope, type: z.literal("health.ready") }).strict(),
-  z.object({ ...utilityEnvelope, type: z.literal("health.pong") }).strict(),
   z
     .object({
       ...utilityEnvelope,
-      event: progressEventSchema,
-      task_id: taskIdSchema,
-      type: z.literal("task.event"),
+      ...previewCreateInputSchema.shape,
+      type: z.literal("preview.create"),
     })
     .strict(),
   z
     .object({
       ...utilityEnvelope,
+      correlation_id: renderCorrelationIdSchema,
+      request_id: renderRequestIdSchema,
+      task_id: taskIdSchema,
+      type: z.literal("render.bridge"),
+    })
+    .strict(),
+  z.object({ ...utilityEnvelope, type: z.literal("credential.bridge") }).strict(),
+  historyListCommandSchema,
+  historyGetCommandSchema,
+  historyImportCommandSchema,
+  historyExportCommandSchema,
+  historyVideoSaveCommandSchema,
+  historyDeleteCommandSchema,
+  z
+    .object({
+      ...providerUtilityEnvelope,
+      snapshot: providerConfigSnapshotSchema,
+      type: z.literal("provider.prepare"),
+    })
+    .strict(),
+  z
+    .object({
+      ...providerUtilityEnvelope,
+      prepared_id: preparedProviderRegistryIdSchema,
+      type: z.literal("provider.activate"),
+    })
+    .strict(),
+  z
+    .object({
+      ...providerUtilityEnvelope,
+      prepared_id: preparedProviderRegistryIdSchema,
+      type: z.literal("provider.discard"),
+    })
+    .strict(),
+  z
+    .object({
+      ...providerUtilityEnvelope,
+      profile_id: providerProfileIdSchema,
+      type: z.literal("provider.test"),
+    })
+    .strict(),
+  z.object({
+    ...providerUtilityEnvelope,
+    type: z.literal("provider.connection-capabilities"),
+  }).strict(),
+  z.object({
+    ...providerUtilityEnvelope,
+    type: z.literal("provider.action-transfer-catalog"),
+  }).strict(),
+  z.object({
+    ...providerUtilityEnvelope,
+    type: z.literal("provider.i2v-catalog"),
+  }).strict(),
+  z.object({
+    ...providerUtilityEnvelope,
+    type: z.literal("provider.workflow-catalog"),
+  }).strict(),
+  z
+    .object({
+      ...providerUtilityEnvelope,
+      profile_id: providerProfileIdSchema,
+      snapshot: providerConfigSnapshotSchema,
+      type: z.literal("provider.workflow-refresh"),
+    })
+    .strict(),
+  z.object({ ...utilityEnvelope, type: z.literal("utility.shutdown") }).strict(),
+]);
+
+export const utilityEventSchema = z.discriminatedUnion("type", [
+  z.object({
+    ...utilityEnvelope,
+    availability: agentAvailabilitySchema,
+    type: z.literal("agent.availability"),
+  }).strict(),
+  z.object({
+    ...utilityEnvelope,
+    current: agentCurrentSessionValueSchema,
+    type: z.literal("agent.current"),
+  }).strict(),
+  z.object({
+    ...utilityEnvelope,
+    document_id: agentDocumentRemoveRequestSchema.shape.document_id,
+    type: z.literal("agent.document-removed"),
+  }).strict(),
+  z.object({
+    ...utilityEnvelope,
+    error: agentDesktopErrorSchema,
+    type: z.literal("agent.failed"),
+  }).strict(),
+  z.object({
+    ...utilityEnvelope,
+    event: agentStatusEventSchema,
+    type: z.literal("agent.status"),
+  }).strict(),
+  z.object({
+    ...utilityEnvelope,
+    activity: batchActivitySchema,
+    batch_id: taskIdSchema,
+    type: z.literal("batch.event"),
+  }).strict().superRefine(refineBatchUtilityEvent),
+  z.object({
+    ...utilityEnvelope,
+    activity: batchActivitySchema,
+    batch_id: taskIdSchema,
+    type: z.literal("batch.failed"),
+  }).strict().superRefine((event, context) => {
+    refineBatchUtilityEvent(event, context);
+    if (event.activity.phase !== "failed") {
+      context.addIssue({
+        code: "custom",
+        message: "Batch failed event requires failed activity",
+        path: ["activity", "phase"],
+      });
+    }
+  }),
+  z.object({ ...utilityEnvelope, type: z.literal("health.ready") }).strict(),
+  z.object({ ...utilityEnvelope, type: z.literal("health.pong") }).strict(),
+  z
+    .object({
+      ...utilityEnvelope,
+      event: taskEventRecordSchema,
+      task_id: taskIdSchema,
+      type: z.literal("task.event"),
+    })
+    .strict()
+    .superRefine((event, context) => {
+      if (event.task_id !== event.event.task_id) {
+        context.addIssue({
+          code: "custom",
+          message: "Task event ownership must match its record",
+          path: ["event", "task_id"],
+        });
+      }
+    }),
+  z
+    .object({
+      ...utilityEnvelope,
       task_id: taskIdSchema,
       type: z.literal("task.interrupted"),
+    })
+    .strict(),
+  historyListedEventSchema,
+  historyGotEventSchema,
+  historyImportedEventSchema,
+  historyExportedEventSchema,
+  historyVideoSavedEventSchema,
+  historyDeletedEventSchema,
+  historyFailedEventSchema,
+  z
+    .object({
+      ...utilityEnvelope,
+      error: onePixErrorRecordSchema,
+      task_id: taskIdSchema,
+      type: z.literal("task.failed"),
+    })
+    .strict(),
+  z
+    .object({
+      ...utilityEnvelope,
+      ...renderRequestedPayloadSchema.shape,
+      request_id: renderRequestIdSchema,
+      task_id: taskIdSchema,
+      type: z.literal("render.requested"),
+    })
+    .strict()
+    .superRefine((event, context) => {
+      const payload = renderRequestedPayloadSchema.safeParse({
+        grant_scope: event.grant_scope,
+        request: event.request,
+      });
+      if (!payload.success) {
+        for (const issue of payload.error.issues) {
+          context.addIssue({
+            ...issue,
+            path: issue.path,
+          });
+        }
+      }
+      if (
+        event.request_id !== event.request.request_id ||
+        event.task_id !== event.request.task_id
+      ) {
+        context.addIssue({
+          code: "custom",
+          message: "Render event ownership must match its request",
+          path: ["request_id"],
+        });
+      }
+    }),
+  z
+    .object({
+      ...utilityEnvelope,
+      ...previewCompletedPayloadSchema.shape,
+      task_id: taskIdSchema,
+      type: z.literal("preview.completed"),
+    })
+    .strict()
+    .superRefine((event, context) => {
+      if (event.preview.task_id !== event.task_id) {
+        context.addIssue({
+          code: "custom",
+          message: "Preview event ownership must match its reference",
+          path: ["preview", "task_id"],
+        });
+      }
+    }),
+  z
+    .object({
+      ...utilityEnvelope,
+      error: ipcErrorSchema,
+      task_id: taskIdSchema,
+      type: z.literal("preview.failed"),
+    })
+    .strict(),
+  z
+    .object({
+      ...providerUtilityEnvelope,
+      prepared_id: preparedProviderRegistryIdSchema,
+      snapshot_id: providerSnapshotIdSchema,
+      type: z.literal("provider.prepared"),
+    })
+    .strict(),
+  z
+    .object({
+      ...providerUtilityEnvelope,
+      snapshot_id: providerSnapshotIdSchema,
+      type: z.literal("provider.activated"),
+    })
+    .strict(),
+  z
+    .object({
+      ...providerUtilityEnvelope,
+      prepared_id: preparedProviderRegistryIdSchema,
+      type: z.literal("provider.discarded"),
+    })
+    .strict(),
+  z
+    .object({
+      ...providerUtilityEnvelope,
+      mode: providerConnectionCapabilitySummarySchema.shape.mode,
+      model_id: z.string().min(1).max(128),
+      provider_id: z.string().regex(/^[a-z][a-z0-9.-]{0,63}$/u),
+      type: z.literal("provider.tested"),
+    })
+    .strict(),
+  z.object({
+    ...providerUtilityEnvelope,
+    capabilities: z.array(providerConnectionCapabilitySummarySchema).max(32),
+    type: z.literal("provider.connection-capabilities-listed"),
+  }).strict(),
+  z.object({
+    ...providerUtilityEnvelope,
+    capabilities: z.array(actionTransferCapabilityEntrySchema).max(256),
+    type: z.literal("provider.action-transfer-cataloged"),
+  }).strict(),
+  z.object({
+    ...providerUtilityEnvelope,
+    capabilities: z.array(imageToVideoCapabilityEntrySchema).max(256),
+    type: z.literal("provider.i2v-cataloged"),
+  }).strict(),
+  z.object({
+    ...providerUtilityEnvelope,
+    type: z.literal("provider.workflow-cataloged"),
+    workflows: z.array(workflowCatalogEntrySchema),
+  }).strict(),
+  z
+    .object({
+      ...providerUtilityEnvelope,
+      prepared_id: preparedProviderRegistryIdSchema,
+      profile_id: providerProfileIdSchema,
+      snapshot_id: providerSnapshotIdSchema,
+      type: z.literal("provider.workflow-refreshed"),
+      workflow_availability: workflowAvailabilitySummarySchema,
+    })
+    .strict(),
+  z
+    .object({
+      ...providerUtilityEnvelope,
+      error: ipcErrorSchema,
+      type: z.literal("provider.failed"),
     })
     .strict(),
   z
@@ -51,3 +463,80 @@ export const utilityEventSchema = z.discriminatedUnion("type", [
 
 export type UtilityCommand = z.infer<typeof utilityCommandSchema>;
 export type UtilityEvent = z.infer<typeof utilityEventSchema>;
+
+function refineBatchUtilityEvent(
+  event: { readonly activity: { readonly batch_id: string }; readonly batch_id: string },
+  context: z.RefinementCtx,
+): void {
+  if (event.batch_id !== event.activity.batch_id) {
+    context.addIssue({
+      code: "custom",
+      message: "Batch event ownership must match its activity",
+      path: ["activity", "batch_id"],
+    });
+  }
+}
+
+export interface PreparedProviderRegistry {
+  readonly prepared_id: string;
+  readonly snapshot_id: ProviderSnapshotId;
+}
+
+export interface ProviderActivationResult {
+  readonly snapshot_id: ProviderSnapshotId;
+}
+
+export interface ProviderConnectionTestResult {
+  readonly mode: ProviderConnectionCapabilitySummary["mode"];
+  readonly model_id: string;
+  readonly provider_id: string;
+}
+
+export interface ProviderConnectionCapabilitySummary {
+  readonly mode: "local-validation" | "remote-safe";
+  readonly profile_id: ProviderProfileId;
+}
+
+export interface PreparedProviderWorkflowRefresh
+extends PreparedProviderRegistry {
+  readonly profile_id: ProviderProfileId;
+  readonly workflow_availability: WorkflowAvailabilitySummary;
+}
+
+export interface ProviderUtilityControl {
+  listActionTransferCapabilities(): Promise<
+    readonly ActionTransferCapabilityEntry[]
+  >;
+  listConnectionCapabilities(): Promise<
+    readonly ProviderConnectionCapabilitySummary[]
+  >;
+  listImageToVideoCapabilities(): Promise<
+    readonly ImageToVideoCapabilityEntry[]
+  >;
+  listWorkflowCatalog(): Promise<readonly WorkflowCatalogEntry[]>;
+  prepareSnapshot(
+    snapshot: ProviderConfigSnapshot,
+  ): Promise<PreparedProviderRegistry>;
+  activatePrepared(
+    prepared_id: string,
+  ): Promise<ProviderActivationResult>;
+  discardPrepared(prepared_id: string): Promise<void>;
+  applyStartupSnapshot(
+    snapshot: ProviderConfigSnapshot,
+  ): Promise<ProviderActivationResult>;
+  testConnection(
+    profile_id: ProviderProfileId,
+    signal: AbortSignal,
+  ): Promise<ProviderConnectionTestResult>;
+  prepareWorkflowRefresh(
+    profile_id: ProviderProfileId,
+    snapshot: ProviderConfigSnapshot,
+    signal: AbortSignal,
+  ): Promise<PreparedProviderWorkflowRefresh>;
+}
+
+export interface ProviderUtilityClient extends ProviderUtilityControl {
+  restartAndApply(
+    snapshot: ProviderConfigSnapshot,
+  ): Promise<ProviderActivationResult>;
+}

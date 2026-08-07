@@ -1,0 +1,279 @@
+// @vitest-environment happy-dom
+
+import {
+  agentDocumentViewSchema,
+  agentSessionViewSchema,
+  type AgentSessionViewV1,
+} from "@onepix/contracts";
+import { act, cleanup, render, screen, waitFor } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
+import { afterEach, describe, expect, it, vi } from "vitest";
+
+import type { OnePixApi } from "../../src/preload/api.js";
+import { TaskWorkspace } from "../../src/renderer/src/features/tasks/TaskWorkspace.js";
+
+const NOW = "2026-08-05T09:00:00.000Z";
+const SESSION_ID = `agt_${"a".repeat(32)}`;
+const OWNER_TOKEN = `agt_owner_${"c".repeat(64)}`;
+const PROFILE_ID = "provider_profile_01j00000000000000000000000";
+const BUDGET = {
+  max_approval_points: 1,
+  max_cost_microunits: 50_000,
+  max_time_ms: 60_000,
+  max_tool_calls: 8,
+} as const;
+const AWAITING = agentSessionViewSchema.parse({
+  agent_session_id: SESSION_ID,
+  created_at: NOW,
+  owner_token: OWNER_TOKEN,
+  plan: {
+    approval_points: [{
+      checkpoint_id: "approve-output",
+      description: "Approve external generation.",
+      stage: "produce_assets",
+    }],
+    budget: BUDGET,
+    bundle_digest: "d".repeat(64),
+    capability_requirements: ["content.generate"],
+    citations: [{
+      chunk_id: "doc-one.chunk-0001",
+      content_digest: "e".repeat(64),
+      display_label: "brief.md",
+      document_id: "doc-one",
+      scope: { id: "local", kind: "user" },
+    }],
+    context_digest: "f".repeat(64),
+    estimates: {
+      approval_points: 1,
+      cost_microunits: 25_000,
+      time_ms: 20_000,
+      tool_calls: 2,
+    },
+    output_kinds: ["video"],
+    pipeline: { id: "standard", version: "1.0.0" },
+    plan_id: `pln_${"b".repeat(32)}`,
+    skill: { id: "script-to-video", version: "1.0.0" },
+    steps: [{
+      description: "Generate the script.",
+      id: "generate-script",
+      stage: "generate_content",
+      tools: [{ id: "content.generate", version: "1.0.0" }],
+    }],
+    warnings: [],
+  },
+  revision: 2,
+  schema_version: 1,
+  status: "awaiting_approval",
+  updated_at: NOW,
+});
+const PLANNING = agentSessionViewSchema.parse({
+  agent_session_id: SESSION_ID,
+  created_at: NOW,
+  owner_token: OWNER_TOKEN,
+  revision: 1,
+  schema_version: 1,
+  status: "planning",
+  updated_at: NOW,
+});
+const STARTED = agentSessionViewSchema.parse({
+  ...AWAITING,
+  pipeline_task_id: "task_agent_started",
+  revision: 3,
+  status: "started",
+});
+const DOCUMENT = agentDocumentViewSchema.parse({
+  display_label: "brief.md",
+  document_id: "doc-one",
+  scope: { id: "local", kind: "user" },
+  source_sha256: "1".repeat(64),
+});
+
+function createWorkspaceApi(currentSession: AgentSessionViewV1 | null = null) {
+  const disposeAgent = vi.fn();
+  const taskSubscribe = vi.fn(() => vi.fn());
+  let agentListener: Parameters<OnePixApi["agent"]["subscribe"]>[0] | undefined;
+  const agent = {
+    approveAndStart: vi.fn(async () => STARTED),
+    cancel: vi.fn(async () => ({ ...AWAITING, status: "cancelled" } as AgentSessionViewV1)),
+    current: vi.fn<OnePixApi["agent"]["current"]>(async () => ({
+      availability: { available: true, provider_profile_id: PROFILE_ID } as const,
+      session: currentSession,
+    })),
+    importDocument: vi.fn(async () => DOCUMENT),
+    plan: vi.fn(async () => AWAITING),
+    reject: vi.fn(async () => ({ ...AWAITING, status: "rejected" } as AgentSessionViewV1)),
+    removeDocument: vi.fn(async () => undefined),
+    subscribe: vi.fn((listener) => {
+      agentListener = listener;
+      return disposeAgent;
+    }),
+  } satisfies OnePixApi["agent"];
+  const api = {
+    agent,
+    providers: { workflowCatalog: async () => [] },
+    resource: { select: async () => ({}) },
+    task: {
+      cancel: async (taskId: string) => ({ task_id: taskId }),
+      prepare: async () => ({ task_id: "task_agent_prepare" }),
+      resume: async (taskId: string) => ({ task_id: taskId }),
+      start: async (taskId: string) => ({ task_id: taskId }),
+      subscribe: taskSubscribe,
+    },
+    templates: { list: async () => [] },
+  } as unknown as OnePixApi;
+  return {
+    agent,
+    api,
+    disposeAgent,
+    emit(session: AgentSessionViewV1, sequence: number) {
+      act(() => agentListener?.({ schema_version: 1, sequence, session, timestamp: NOW }));
+    },
+    taskSubscribe,
+  };
+}
+
+afterEach(() => cleanup());
+
+describe("inline Agent planning workspace", () => {
+  it("plans with local context and approves into the existing task activity", async () => {
+    const harness = createWorkspaceApi();
+    const user = userEvent.setup();
+    const { container, unmount } = render(
+      <TaskWorkspace
+        api={harness.api}
+        utilityReady
+        workflowCatalogRevision={0}
+      />,
+    );
+
+    expect(screen.getByRole("radio", { name: "Direct" })).toBeDefined();
+    await user.click(screen.getByRole("radio", { name: "Agent" }));
+    const goal = await screen.findByRole("textbox", {
+      name: "Describe what you want to create",
+    });
+    await user.type(goal, "Create a concise launch video.");
+    await user.click(screen.getByRole("button", { name: "Add context" }));
+    expect(await screen.findByText("brief.md")).toBeDefined();
+    expect(container.textContent).not.toContain("/tmp/");
+
+    await user.click(screen.getByRole("button", { name: "Plan" }));
+    expect(await screen.findByRole("button", { name: "Approve and run" })).toBeDefined();
+    expect(screen.getByText("Generate the script.")).toBeDefined();
+    expect(screen.getByText("brief.md", { selector: ".agent-citation-label" })).toBeDefined();
+    expect(screen.queryByRole("dialog")).toBeNull();
+    expect(screen.queryByText(/chat history/iu)).toBeNull();
+    expect(container.querySelectorAll(".task-card .task-card")).toHaveLength(0);
+    expect(harness.agent.plan).toHaveBeenCalledWith(expect.objectContaining({
+      context_scopes: [{ id: "local", kind: "user" }],
+      goal: "Create a concise launch video.",
+    }));
+
+    await user.click(screen.getByRole("button", { name: "Approve and run" }));
+    await waitFor(() => expect(harness.taskSubscribe).toHaveBeenCalledWith(
+      "task_agent_started",
+      expect.any(Function),
+    ));
+    expect(harness.agent.approveAndStart).toHaveBeenCalledWith(expect.objectContaining({
+      agent_session_id: SESSION_ID,
+      budget: BUDGET,
+      bundle_digest: AWAITING.plan?.bundle_digest,
+      context_digest: AWAITING.plan?.context_digest,
+      decision: "approved",
+      owner_token: OWNER_TOKEN,
+      plan_id: AWAITING.plan?.plan_id,
+    }));
+    expect(screen.getByLabelText("Task activity")).toBeDefined();
+
+    unmount();
+    expect(harness.disposeAgent).toHaveBeenCalledTimes(1);
+  });
+
+  it("recovers an awaiting plan and returns keyboard focus to the goal on revise", async () => {
+    const harness = createWorkspaceApi(AWAITING);
+    const user = userEvent.setup();
+    render(
+      <TaskWorkspace
+        api={harness.api}
+        utilityReady
+        workflowCatalogRevision={0}
+      />,
+    );
+
+    await user.click(screen.getByRole("radio", { name: "Agent" }));
+    expect(await screen.findByRole("button", { name: "Approve and run" })).toBeDefined();
+    await user.click(screen.getByRole("button", { name: "Revise" }));
+    const goal = screen.getByRole("textbox", { name: "Describe what you want to create" });
+    expect(document.activeElement).toBe(goal);
+    expect(screen.queryByRole("button", { name: "Approve and run" })).toBeNull();
+  });
+
+  it("keeps Direct usable when Agent planning is unavailable", async () => {
+    const harness = createWorkspaceApi();
+    harness.agent.current.mockResolvedValue({
+      availability: { available: false, reason: "provider_unavailable" },
+      session: null,
+    });
+    const user = userEvent.setup();
+    render(
+      <TaskWorkspace
+        api={harness.api}
+        utilityReady
+        workflowCatalogRevision={0}
+      />,
+    );
+
+    await user.click(screen.getByRole("radio", { name: "Agent" }));
+    expect(await screen.findByText("Agent planning unavailable")).toBeDefined();
+    expect(screen.getByRole("button", { name: "Plan" })).toHaveProperty("disabled", true);
+    await user.click(screen.getByRole("radio", { name: "Direct" }));
+    expect(screen.getByRole("group", { name: "Source type" })).toBeDefined();
+  });
+
+  it("rejects a reviewed plan through the owned session binding", async () => {
+    const harness = createWorkspaceApi(AWAITING);
+    const user = userEvent.setup();
+    render(
+      <TaskWorkspace
+        api={harness.api}
+        utilityReady
+        workflowCatalogRevision={0}
+      />,
+    );
+
+    await user.click(screen.getByRole("radio", { name: "Agent" }));
+    await user.click(await screen.findByRole("button", { name: "Reject" }));
+
+    expect(harness.agent.reject).toHaveBeenCalledWith({
+      agent_session_id: SESSION_ID,
+      owner_token: OWNER_TOKEN,
+      reason: "Rejected in plan review.",
+    });
+  });
+
+  it("lets cancellation supersede an in-flight planning request", async () => {
+    const harness = createWorkspaceApi();
+    harness.agent.plan.mockImplementation(() => new Promise(() => undefined));
+    const user = userEvent.setup();
+    render(
+      <TaskWorkspace
+        api={harness.api}
+        utilityReady
+        workflowCatalogRevision={0}
+      />,
+    );
+
+    await user.click(screen.getByRole("radio", { name: "Agent" }));
+    await user.type(
+      await screen.findByRole("textbox", { name: "Describe what you want to create" }),
+      "Create a short product video.",
+    );
+    await user.click(screen.getByRole("button", { name: "Plan" }));
+    harness.emit(PLANNING, 1);
+    await user.click(await screen.findByRole("button", { name: "Cancel" }));
+
+    expect(harness.agent.cancel).toHaveBeenCalledWith({
+      agent_session_id: SESSION_ID,
+      owner_token: OWNER_TOKEN,
+    });
+  });
+});

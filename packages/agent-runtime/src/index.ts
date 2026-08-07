@@ -1,0 +1,28 @@
+import type { AgentRuntimePortV2 } from "@onepix/agent-contracts";
+import type { TextGenerationPort } from "@onepix/model-ports";
+import type { Model } from "@openai/agents";
+
+type SdkModelCompatibility = Model extends object ? true : false;
+
+export interface AgentRuntimeAdapterBoundaryV1 {
+  readonly planning: AgentRuntimePortV2;
+  readonly text_generation: TextGenerationPort;
+}
+
+export const AGENT_RUNTIME_ADAPTER_IDENTITY = Object.freeze({
+  id: "openai-agents" as const,
+  schema_version: 1 as const,
+  sdk_model_compatible: true as SdkModelCompatibility,
+});
+
+export {
+  OnePixAgentsModelProvider,
+  createOnePixAgentsModelProvider,
+  type ModelBridgeConfig,
+} from "./model-bridge.js";
+export {
+  OpenAiAgentsPlanningAdapter,
+  type AgentPlanningRuntimeTracePort,
+  type AgentPlanningRuntimeTraceV1,
+  type OpenAiAgentsPlanningAdapterConfig,
+} from "./openai-agents-planning-adapter.js";

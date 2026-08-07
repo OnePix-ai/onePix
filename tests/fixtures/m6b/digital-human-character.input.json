@@ -1,0 +1,15 @@
+{
+  "character": {
+    "digest": "1111111111111111111111111111111111111111111111111111111111111111",
+    "id": "res_00000000000000000000000001",
+    "schema_version": 1,
+    "task_id": "task_digital_human_character"
+  },
+  "mode": "custom",
+  "product_name": "",
+  "scenario_id": "digital-human.character",
+  "schema_version": 1,
+  "script": "Character fixture script",
+  "task_id": "task_digital_human_character",
+  "user_direction": ""
+}

@@ -1,21 +1,136 @@
 import { z } from "zod";
+import {
+  pipelineRequestSchema,
+  previewRefSchema,
+  resourceRefSchema,
+  taskIdSchema,
+  templateBundleRefSchema,
+} from "@onepix/domain";
+import { renderCanvasSchema } from "@onepix/media";
+import {
+  providerDescriptorSchema,
+  providerProfileIdSchema,
+  safeProviderProfileSchema,
+  workflowCatalogEntrySchema,
+} from "@onepix/model-ports";
 
-import { progressEventSchema } from "./progress-event.js";
+import { taskActivitySchema } from "./task-activity.js";
+import { actionTransferCapabilityEntrySchema } from "./action-transfer.js";
+import { imageToVideoCapabilityEntrySchema } from "./image-to-video.js";
+import {
+  historyDeleteResultSchema,
+  historyDetailSchema,
+  historyExportResultSchema,
+  historyImportResultSchema,
+  historyListQuerySchema,
+  historyPageSchema,
+  historyVideoSaveResultSchema,
+} from "./history.js";
+import {
+  batchActivitySchema,
+  desktopBatchCreateInputSchema,
+} from "./batch.js";
+import { updateStatusV1Schema } from "./update.js";
+import {
+  agentApprovalDecisionIpcSchema,
+  agentCurrentSessionValueSchema,
+  agentDesktopErrorSchema,
+  agentDocumentRemoveRequestSchema,
+  agentDocumentViewSchema,
+  agentIpcChannels,
+  agentPlanRequestIpcSchema,
+  agentRejectRequestSchema,
+  agentSessionRequestSchema,
+  agentSessionViewSchema,
+  agentStatusEventSchema,
+} from "./agent.js";
+
+export { taskIdSchema } from "@onepix/domain";
 
 export const ipcChannels = {
-  dialogSelectFiles: "dialog:select-files",
+  agentApproveAndStart: agentIpcChannels.approveAndStart,
+  agentCancel: agentIpcChannels.cancel,
+  agentDocumentImport: agentIpcChannels.documentImport,
+  agentDocumentRemove: agentIpcChannels.documentRemove,
+  agentPlan: agentIpcChannels.plan,
+  agentReject: agentIpcChannels.reject,
+  agentSessionCurrent: agentIpcChannels.sessionCurrent,
+  agentSubscribe: agentIpcChannels.subscribe,
+  batchCancel: "batch:cancel",
+  batchStart: "batch:start",
+  batchSubscribe: "batch:subscribe",
   healthGet: "health:get",
+  historyDeleteTask: "history:delete-task",
+  historyExportTask: "history:export-task",
+  historyGet: "history:get",
+  historyImportLegacy: "history:import-legacy",
+  historyList: "history:list",
+  historySaveVideo: "history:save-video",
+  providerActionTransferCatalog: "provider:action-transfer-catalog",
+  providerCatalog: "provider:catalog",
+  providerCredentialSet: "provider:credential-set",
+  providerI2vCatalog: "provider:i2v-catalog",
+  providerList: "provider:list",
+  providerTest: "provider:test",
+  providerUpsert: "provider:upsert",
+  providerWorkflowCatalog: "provider:workflow-catalog",
+  providerWorkflowRefresh: "provider:workflow-refresh",
+  resourceSelect: "resource:select",
+  resourceSelectAssets: "resource:select-assets",
+  resourceSelectImages: "resource:select-images",
   settingsGet: "settings:get",
   settingsUpdate: "settings:update",
   taskCancel: "task:cancel",
+  taskPrepare: "task:prepare",
   taskResume: "task:resume",
   taskStart: "task:start",
   taskSubscribe: "task:subscribe",
+  templateList: "template:list",
+  templatePreview: "template:preview",
+  updatesCheck: "updates:check",
+  updatesDownload: "updates:download",
+  updatesGet: "updates:get",
+  updatesRestartAndInstall: "updates:restart-and-install",
+  updatesStatus: "updates:status",
 } as const;
 
 export type IpcChannel = (typeof ipcChannels)[keyof typeof ipcChannels];
 
-export const taskIdSchema = z.string().regex(/^[a-z][a-z0-9_-]*$/);
+const credentialPresenceKeys = new Set(["api_key_configured"]);
+const sensitiveKeyParts = [
+  "authorization",
+  "bearer",
+  "cookie",
+  "setcookie",
+  "apikey",
+  "accesskey",
+  "privatekey",
+  "credential",
+  "password",
+  "secret",
+  "token",
+] as const;
+
+export function isSensitiveSettingKey(key: string): boolean {
+  if (credentialPresenceKeys.has(key)) {
+    return false;
+  }
+  const normalized = key.toLowerCase().replace(/[^a-z0-9]/gu, "");
+  return sensitiveKeyParts.some((part) => normalized.includes(part));
+}
+
+function hasSensitiveSettingKey(value: unknown): boolean {
+  if (Array.isArray(value)) {
+    return value.some(hasSensitiveSettingKey);
+  }
+  if (value === null || typeof value !== "object") {
+    return false;
+  }
+  return Object.entries(value).some(
+    ([key, nested]) =>
+      isSensitiveSettingKey(key) || hasSensitiveSettingKey(nested),
+  );
+}
 
 export const ipcErrorSchema = z
   .object({
@@ -28,36 +143,534 @@ const emptyRequestSchema = z.object({}).strict();
 const emptyValueSchema = z.object({}).strict();
 const taskRequestSchema = z.object({ task_id: taskIdSchema }).strict();
 const taskValueSchema = z.object({ task_id: taskIdSchema }).strict();
+const batchRequestSchema = z.object({ batch_id: taskIdSchema }).strict();
+const batchValueSchema = z.object({ batch_id: taskIdSchema }).strict();
+const batchStartRequestSchema = z.object({
+  input: desktopBatchCreateInputSchema,
+}).strict();
+const batchEventSchema = z.object({
+  activity: batchActivitySchema,
+  batch_id: taskIdSchema,
+}).strict().superRefine((value, context) => {
+  if (value.batch_id !== value.activity.batch_id) {
+    context.addIssue({
+      code: "custom",
+      message: "Batch event ownership must match its activity",
+      path: ["activity", "batch_id"],
+    });
+  }
+});
 const settingsSchema = z.record(z.string(), z.json());
-const settingsRequestSchema = z.object({ settings: settingsSchema }).strict();
+const settingsUpdateSchema = settingsSchema.superRefine((settings, context) => {
+  if (hasSensitiveSettingKey(settings)) {
+    context.addIssue({
+      code: "custom",
+      message: "Sensitive settings are not accepted",
+    });
+  }
+});
+const settingsRequestSchema = z.object({ settings: settingsUpdateSchema }).strict();
 const settingsValueSchema = z.object({ settings: settingsSchema }).strict();
+const providerProfileFields = {
+  adapter: safeProviderProfileSchema.shape.adapter,
+  credential_kind: safeProviderProfileSchema.shape.credential_kind,
+  display_name: safeProviderProfileSchema.shape.display_name,
+  enabled: safeProviderProfileSchema.shape.enabled,
+  limits: safeProviderProfileSchema.shape.limits,
+  models: safeProviderProfileSchema.shape.models,
+  endpoint: safeProviderProfileSchema.shape.endpoint,
+  provider_id: safeProviderProfileSchema.shape.provider_id,
+  result_origins: safeProviderProfileSchema.shape.result_origins,
+};
+
+function refineRendererProviderProfile(
+  profile: {
+    readonly adapter: { readonly id: string; readonly version: string };
+    readonly credential_kind: "none" | "bearer" | "kling-access-secret";
+    readonly endpoint: {
+      readonly kind: "https" | "comfyui-local" | "edge-speech";
+    };
+    readonly models: readonly {
+      readonly adapter: { readonly id: string; readonly version: string };
+      readonly provider_id: string;
+    }[];
+    readonly provider_id: string;
+    readonly result_origins: readonly string[];
+  },
+  context: z.RefinementCtx,
+): void {
+  if (
+    (profile.endpoint.kind === "https" && profile.credential_kind === "none") ||
+    (profile.endpoint.kind !== "https" && (
+      profile.credential_kind !== "none" || profile.result_origins.length !== 0
+    ))
+  ) {
+    context.addIssue({
+      code: "custom",
+      message: "Provider credential kind must match its endpoint",
+      path: ["credential_kind"],
+    });
+  }
+  for (const [index, model] of profile.models.entries()) {
+    if (model.provider_id !== profile.provider_id) {
+      context.addIssue({
+        code: "custom",
+        message: "Model provider ID must match its profile",
+        path: ["models", index, "provider_id"],
+      });
+    }
+    if (
+      model.adapter.id !== profile.adapter.id ||
+      model.adapter.version !== profile.adapter.version
+    ) {
+      context.addIssue({
+        code: "custom",
+        message: "Model adapter must match its profile",
+        path: ["models", index, "adapter"],
+      });
+    }
+  }
+}
+
+export const rendererProviderProfileSchema = z.object({
+  ...providerProfileFields,
+  connection_mode: z.enum(["local-validation", "remote-safe"]).optional(),
+  credential_configured: z.boolean(),
+  profile_id: providerProfileIdSchema,
+}).strict().superRefine((profile, context) => {
+  refineRendererProviderProfile(profile, context);
+  if (
+    profile.enabled &&
+    profile.endpoint.kind === "https" &&
+    !profile.credential_configured
+  ) {
+    context.addIssue({
+      code: "custom",
+      message: "Enabled provider profiles require a configured credential",
+      path: ["credential_configured"],
+    });
+  }
+  if (
+    profile.endpoint.kind !== "https" &&
+    profile.credential_configured
+  ) {
+    context.addIssue({
+      code: "custom",
+      message: "Credential-free provider profiles reject configured credentials",
+      path: ["credential_configured"],
+    });
+  }
+});
+
+export const rendererProviderProfileDraftSchema = z.object({
+  ...providerProfileFields,
+  profile_id: providerProfileIdSchema.optional(),
+}).strict().superRefine(refineRendererProviderProfile);
+
+const providerProfileRequestSchema = z.object({
+  profile: rendererProviderProfileDraftSchema,
+}).strict();
+const providerProfileValueSchema = z.object({
+  profile: rendererProviderProfileSchema,
+}).strict();
+const providerProfileIdRequestSchema = z.object({
+  profile_id: providerProfileIdSchema,
+}).strict();
+const providerCredentialInputSchema = z.discriminatedUnion("kind", [
+  z.object({
+    kind: z.literal("bearer"),
+    secret: z.string().min(1).max(65_536),
+  }).strict(),
+  z.object({
+    access_key: z.string().min(1).max(256).regex(/^[A-Za-z0-9._~+/=-]+$/u),
+    kind: z.literal("kling-access-secret"),
+    secret_key: z.string().min(1).max(512).regex(/^[A-Za-z0-9._~+/=-]+$/u),
+  }).strict(),
+]);
+const providerCredentialSetRequestSchema = providerProfileIdRequestSchema.extend({
+  credential: providerCredentialInputSchema,
+}).strict();
+const providerConnectionTestValueSchema = z.object({
+  mode: z.enum(["local-validation", "remote-safe"]),
+  model_id: z.string().min(1).max(128),
+  provider_id: safeProviderProfileSchema.shape.provider_id,
+}).strict();
+export const workflowAvailabilitySummarySchema = z.object({
+  mapping_required: z.number().int().safe().nonnegative(),
+  ready: z.number().int().safe().nonnegative(),
+  total: z.number().int().safe().nonnegative(),
+  unsupported_output: z.number().int().safe().nonnegative(),
+}).strict().superRefine((summary, context) => {
+  if (
+    summary.total !==
+      summary.ready + summary.mapping_required + summary.unsupported_output
+  ) {
+    context.addIssue({
+      code: "custom",
+      message: "Workflow availability total must equal its parts",
+      path: ["total"],
+    });
+  }
+});
+const providerWorkflowRefreshValueSchema = z.object({
+  profile_id: providerProfileIdSchema,
+  workflow_availability: workflowAvailabilitySummarySchema,
+}).strict();
 const taskStartRequestSchema = z
   .object({
-    schema_version: z.literal(1),
-    input: z.record(z.string(), z.json()),
-  })
-  .strict();
-const taskEventSchema = z
-  .object({
-    event: progressEventSchema,
+    input: pipelineRequestSchema,
     task_id: taskIdSchema,
   })
   .strict();
+const resourceSelectRequestSchema = z
+  .object({ kind: z.enum(["audio", "image", "video"]), task_id: taskIdSchema })
+  .strict();
+const resourceSelectValueSchema = z.union([
+  emptyValueSchema,
+  z.object({
+    display_name: z.string().min(1).max(255),
+    resource: resourceRefSchema,
+  }).strict(),
+]);
+const selectedAssetSchema = z.object({
+  display_name: z.string().min(1).max(255),
+  kind: z.enum(["image", "video"]),
+  resource: resourceRefSchema,
+}).strict();
+const resourceSelectAssetsValueSchema = z.union([
+  emptyValueSchema,
+  z.object({
+    assets: z.array(selectedAssetSchema).min(1).max(16),
+  }).strict().superRefine((value, context) => {
+    const resourceIds = new Set<string>();
+    for (const [index, asset] of value.assets.entries()) {
+      if (resourceIds.has(asset.resource.id)) {
+        context.addIssue({
+          code: "custom",
+          message: "Selected asset resources must be unique",
+          path: ["assets", index, "resource", "id"],
+        });
+      }
+      resourceIds.add(asset.resource.id);
+    }
+  }),
+]);
+const selectedImageSchema = z.object({
+  display_name: z.string().min(1).max(255),
+  resource: resourceRefSchema,
+}).strict();
+const resourceSelectImagesValueSchema = z.union([
+  emptyValueSchema,
+  z.object({
+    images: z.array(selectedImageSchema).min(1).max(16),
+  }).strict().superRefine((value, context) => {
+    const resourceIds = new Set<string>();
+    for (const [index, image] of value.images.entries()) {
+      if (resourceIds.has(image.resource.id)) {
+        context.addIssue({
+          code: "custom",
+          message: "Selected image resources must be unique",
+          path: ["images", index, "resource", "id"],
+        });
+      }
+      resourceIds.add(image.resource.id);
+    }
+  }),
+]);
+const taskEventSchema = z
+  .object({
+    event: taskActivitySchema,
+    task_id: taskIdSchema,
+  })
+  .strict();
+const templateParameterScalarSchema = z.union([
+  z.boolean(),
+  z.number().finite(),
+  z.string(),
+]);
+const stringParameterSchema = z
+  .object({
+    default: z.string().optional(),
+    enum: z.array(z.string()).nonempty().optional(),
+    type: z.literal("string"),
+  })
+  .strict();
+const booleanParameterSchema = z
+  .object({
+    default: z.boolean().optional(),
+    enum: z.array(z.boolean()).nonempty().optional(),
+    type: z.literal("boolean"),
+  })
+  .strict();
+const numericParameterFields = {
+  maximum: z.number().finite().optional(),
+  minimum: z.number().finite().optional(),
+};
+const numberParameterSchema = z
+  .object({
+    default: z.number().finite().optional(),
+    enum: z.array(z.number().finite()).nonempty().optional(),
+    ...numericParameterFields,
+    type: z.literal("number"),
+  })
+  .strict();
+const integerParameterSchema = z
+  .object({
+    default: z.number().int().optional(),
+    enum: z.array(z.number().int()).nonempty().optional(),
+    ...numericParameterFields,
+    type: z.literal("integer"),
+  })
+  .strict();
 
-const responseSchema = <Value extends z.ZodType>(value: Value) =>
+export const templateParameterSummarySchema = z
+  .discriminatedUnion("type", [
+    booleanParameterSchema,
+    integerParameterSchema,
+    numberParameterSchema,
+    stringParameterSchema,
+  ])
+  .superRefine((schema, context) => {
+    if (
+      "minimum" in schema &&
+      schema.minimum !== undefined &&
+      schema.maximum !== undefined &&
+      schema.minimum > schema.maximum
+    ) {
+      context.addIssue({
+        code: "custom",
+        message: "minimum must not exceed maximum",
+        path: ["minimum"],
+      });
+    }
+    if (
+      schema.default !== undefined &&
+      schema.enum !== undefined &&
+      !schema.enum.some((candidate) => Object.is(candidate, schema.default))
+    ) {
+      context.addIssue({
+        code: "custom",
+        message: "default must be an enum value",
+        path: ["default"],
+      });
+    }
+    if ("minimum" in schema) {
+      const candidates = [
+        ...(schema.default === undefined
+          ? []
+          : [{ path: ["default"], value: schema.default }]),
+        ...(schema.enum ?? []).map((value, index) => ({
+          path: ["enum", index],
+          value,
+        })),
+      ];
+      for (const candidate of candidates) {
+        if (
+          (schema.minimum !== undefined && candidate.value < schema.minimum) ||
+          (schema.maximum !== undefined && candidate.value > schema.maximum)
+        ) {
+          context.addIssue({
+            code: "custom",
+            message: "numeric value must respect minimum and maximum",
+            path: candidate.path,
+          });
+        }
+      }
+    }
+    if (
+      schema.type === "integer" &&
+      Math.ceil(schema.minimum ?? Number.NEGATIVE_INFINITY) >
+        Math.floor(schema.maximum ?? Number.POSITIVE_INFINITY)
+    ) {
+      context.addIssue({
+        code: "custom",
+        message: "integer bounds must contain at least one value",
+        path: ["minimum"],
+      });
+    }
+  });
+
+export const templateSummarySchema = z
+  .object({
+    agentMetadata: z
+      .object({
+        compatibleInputs: z.array(z.enum(["image", "video"])),
+        summary: z.string().min(1),
+        tags: z.array(z.string().min(1)),
+        visualTraits: z.array(z.string().min(1)),
+      })
+      .strict(),
+    canvas: renderCanvasSchema.safeExtend({ dpr: z.literal(1) }),
+    category: z.enum(["static", "image", "video"]),
+    ...templateBundleRefSchema.shape,
+    displayName: z.string().min(1),
+    hidden: z.boolean(),
+    parameters: z.record(z.string().min(1), templateParameterSummarySchema),
+  })
+  .strict();
+
+const templateBundleIdentityIpcSchema = z
+  .object({ ...templateBundleRefSchema.shape })
+  .strict();
+
+export const templatePreviewRequestSchema = z
+  .object({
+    bundle: templateBundleIdentityIpcSchema,
+    parameters: z.record(z.string(), templateParameterScalarSchema),
+    resources: z.record(z.string(), resourceRefSchema),
+  })
+  .strict();
+
+const responseSchemaWithError = <Value extends z.ZodType, ErrorSchema extends z.ZodType>(
+  value: Value,
+  error: ErrorSchema,
+) =>
   z.discriminatedUnion("ok", [
     z.object({ ok: z.literal(true), value }).strict(),
-    z.object({ error: ipcErrorSchema, ok: z.literal(false) }).strict(),
+    z.object({ error, ok: z.literal(false) }).strict(),
   ]);
 
+const responseSchema = <Value extends z.ZodType>(value: Value) =>
+  responseSchemaWithError(value, ipcErrorSchema);
+
 export const ipcContract = {
-  [ipcChannels.dialogSelectFiles]: {
+  [ipcChannels.agentApproveAndStart]: {
+    request: agentApprovalDecisionIpcSchema,
+    response: responseSchemaWithError(agentSessionViewSchema, agentDesktopErrorSchema),
+  },
+  [ipcChannels.agentCancel]: {
+    request: agentSessionRequestSchema,
+    response: responseSchemaWithError(agentSessionViewSchema, agentDesktopErrorSchema),
+  },
+  [ipcChannels.agentDocumentImport]: {
     request: emptyRequestSchema,
-    response: responseSchema(z.object({ paths: z.array(z.string()) }).strict()),
+    response: responseSchemaWithError(agentDocumentViewSchema, agentDesktopErrorSchema),
+  },
+  [ipcChannels.agentDocumentRemove]: {
+    request: agentDocumentRemoveRequestSchema,
+    response: responseSchemaWithError(emptyValueSchema, agentDesktopErrorSchema),
+  },
+  [ipcChannels.agentPlan]: {
+    request: agentPlanRequestIpcSchema,
+    response: responseSchemaWithError(agentSessionViewSchema, agentDesktopErrorSchema),
+  },
+  [ipcChannels.agentReject]: {
+    request: agentRejectRequestSchema,
+    response: responseSchemaWithError(agentSessionViewSchema, agentDesktopErrorSchema),
+  },
+  [ipcChannels.agentSessionCurrent]: {
+    request: emptyRequestSchema,
+    response: responseSchemaWithError(agentCurrentSessionValueSchema, agentDesktopErrorSchema),
+  },
+  [ipcChannels.agentSubscribe]: {
+    event: agentStatusEventSchema,
+    request: agentSessionRequestSchema,
+    response: responseSchemaWithError(agentSessionViewSchema, agentDesktopErrorSchema),
+  },
+  [ipcChannels.batchCancel]: {
+    request: batchRequestSchema,
+    response: responseSchema(batchValueSchema),
+  },
+  [ipcChannels.batchStart]: {
+    request: batchStartRequestSchema,
+    response: responseSchema(batchValueSchema),
+  },
+  [ipcChannels.batchSubscribe]: {
+    event: batchEventSchema,
+    request: batchRequestSchema,
+    response: responseSchema(batchValueSchema),
   },
   [ipcChannels.healthGet]: {
     request: emptyRequestSchema,
     response: responseSchema(emptyValueSchema),
+  },
+  [ipcChannels.historyDeleteTask]: {
+    request: taskRequestSchema,
+    response: responseSchema(historyDeleteResultSchema),
+  },
+  [ipcChannels.historyExportTask]: {
+    request: taskRequestSchema,
+    response: responseSchema(historyExportResultSchema),
+  },
+  [ipcChannels.historyGet]: {
+    request: taskRequestSchema,
+    response: responseSchema(historyDetailSchema),
+  },
+  [ipcChannels.historyImportLegacy]: {
+    request: emptyRequestSchema,
+    response: responseSchema(historyImportResultSchema),
+  },
+  [ipcChannels.historyList]: {
+    request: z.object({ query: historyListQuerySchema }).strict(),
+    response: responseSchema(historyPageSchema),
+  },
+  [ipcChannels.historySaveVideo]: {
+    request: taskRequestSchema,
+    response: responseSchema(historyVideoSaveResultSchema),
+  },
+  [ipcChannels.providerActionTransferCatalog]: {
+    request: emptyRequestSchema,
+    response: responseSchema(
+      z.object({
+        capabilities: z.array(actionTransferCapabilityEntrySchema).max(256),
+      }).strict(),
+    ),
+  },
+  [ipcChannels.providerCatalog]: {
+    request: emptyRequestSchema,
+    response: responseSchema(
+      z.object({ providers: z.array(providerDescriptorSchema) }).strict(),
+    ),
+  },
+  [ipcChannels.providerCredentialSet]: {
+    request: providerCredentialSetRequestSchema,
+    response: responseSchema(
+      z.object({ credential_configured: z.literal(true) }).strict(),
+    ),
+  },
+  [ipcChannels.providerI2vCatalog]: {
+    request: emptyRequestSchema,
+    response: responseSchema(
+      z.object({
+        capabilities: z.array(imageToVideoCapabilityEntrySchema).max(256),
+      }).strict(),
+    ),
+  },
+  [ipcChannels.providerList]: {
+    request: emptyRequestSchema,
+    response: responseSchema(
+      z.object({ profiles: z.array(rendererProviderProfileSchema) }).strict(),
+    ),
+  },
+  [ipcChannels.providerTest]: {
+    request: providerProfileIdRequestSchema,
+    response: responseSchema(providerConnectionTestValueSchema),
+  },
+  [ipcChannels.providerUpsert]: {
+    request: providerProfileRequestSchema,
+    response: responseSchema(providerProfileValueSchema),
+  },
+  [ipcChannels.providerWorkflowCatalog]: {
+    request: emptyRequestSchema,
+    response: responseSchema(
+      z.object({ workflows: z.array(workflowCatalogEntrySchema) }).strict(),
+    ),
+  },
+  [ipcChannels.providerWorkflowRefresh]: {
+    request: providerProfileIdRequestSchema,
+    response: responseSchema(providerWorkflowRefreshValueSchema),
+  },
+  [ipcChannels.resourceSelect]: {
+    request: resourceSelectRequestSchema,
+    response: responseSchema(resourceSelectValueSchema),
+  },
+  [ipcChannels.resourceSelectAssets]: {
+    request: taskRequestSchema,
+    response: responseSchema(resourceSelectAssetsValueSchema),
+  },
+  [ipcChannels.resourceSelectImages]: {
+    request: taskRequestSchema,
+    response: responseSchema(resourceSelectImagesValueSchema),
   },
   [ipcChannels.settingsGet]: {
     request: emptyRequestSchema,
@@ -69,6 +682,10 @@ export const ipcContract = {
   },
   [ipcChannels.taskCancel]: {
     request: taskRequestSchema,
+    response: responseSchema(taskValueSchema),
+  },
+  [ipcChannels.taskPrepare]: {
+    request: emptyRequestSchema,
     response: responseSchema(taskValueSchema),
   },
   [ipcChannels.taskResume]: {
@@ -84,6 +701,37 @@ export const ipcContract = {
     request: taskRequestSchema,
     response: responseSchema(taskValueSchema),
   },
+  [ipcChannels.templateList]: {
+    request: emptyRequestSchema,
+    response: responseSchema(
+      z.object({ templates: z.array(templateSummarySchema) }).strict(),
+    ),
+  },
+  [ipcChannels.templatePreview]: {
+    request: templatePreviewRequestSchema,
+    response: responseSchema(z.object({ preview: previewRefSchema }).strict()),
+  },
+  [ipcChannels.updatesCheck]: {
+    request: emptyRequestSchema,
+    response: responseSchema(updateStatusV1Schema),
+  },
+  [ipcChannels.updatesDownload]: {
+    request: emptyRequestSchema,
+    response: responseSchema(updateStatusV1Schema),
+  },
+  [ipcChannels.updatesGet]: {
+    request: emptyRequestSchema,
+    response: responseSchema(updateStatusV1Schema),
+  },
+  [ipcChannels.updatesRestartAndInstall]: {
+    request: emptyRequestSchema,
+    response: responseSchema(updateStatusV1Schema),
+  },
+  [ipcChannels.updatesStatus]: {
+    event: updateStatusV1Schema,
+    request: emptyRequestSchema,
+    response: responseSchema(updateStatusV1Schema),
+  },
 } as const;
 
 export type IpcRequest<C extends IpcChannel> = z.infer<
@@ -91,4 +739,20 @@ export type IpcRequest<C extends IpcChannel> = z.infer<
 >;
 export type IpcResponse<C extends IpcChannel> = z.infer<
   (typeof ipcContract)[C]["response"]
+>;
+export type TemplateParameterSummary = z.infer<
+  typeof templateParameterSummarySchema
+>;
+export type TemplateSummary = z.infer<typeof templateSummarySchema>;
+export type RendererProviderProfile = z.infer<
+  typeof rendererProviderProfileSchema
+>;
+export type RendererProviderProfileDraft = z.infer<
+  typeof rendererProviderProfileDraftSchema
+>;
+export type ProviderCredentialInput = z.infer<
+  typeof providerCredentialInputSchema
+>;
+export type WorkflowAvailabilitySummary = z.infer<
+  typeof workflowAvailabilitySummarySchema
 >;

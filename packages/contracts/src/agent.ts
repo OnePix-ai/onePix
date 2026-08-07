@@ -1,0 +1,275 @@
+import {
+  agentCitationSchema,
+  agentContextScopeSchema,
+  agentGoalRequestSchema,
+  agentPlanIdSchema,
+  agentPublicErrorSchema,
+  agentSessionIdSchema,
+  approvalPointSchema,
+  budgetPolicySchema,
+} from "@onepix/agent-contracts";
+import {
+  contractVersionSchema,
+  isoDateTimeSchema,
+  pipelineReferenceSchema,
+  pipelineStageSchema,
+  taskIdSchema,
+} from "@onepix/domain";
+import { providerProfileIdSchema } from "@onepix/model-ports";
+import { z } from "zod";
+
+const sha256Schema = z.string().regex(/^[a-f0-9]{64}$/u);
+export const MAX_DESKTOP_AGENT_GOAL_BYTES = 4_096;
+const publicIdentifierSchema = z.string().regex(/^[a-z][a-z0-9._-]{0,127}$/u);
+const dottedIdentifierSchema = z.string().regex(/^[a-z][a-z0-9.-]{0,63}$/u);
+const documentLabelSchema = z.string().min(1).refine(
+  (value) => new TextEncoder().encode(value).byteLength <= 192,
+  "Document labels must not exceed 192 UTF-8 bytes",
+).refine(
+  (value) => !value.includes("/") && !value.includes("\\") && !value.includes("\u0000"),
+  "Document labels must not contain paths",
+);
+
+export const agentIpcChannels = {
+  approveAndStart: "agent:approve-and-start",
+  cancel: "agent:cancel",
+  documentImport: "agent:document-import",
+  documentRemove: "agent:document-remove",
+  plan: "agent:plan",
+  reject: "agent:reject",
+  sessionCurrent: "agent:session-current",
+  subscribe: "agent:subscribe",
+} as const;
+
+export const agentChannelNames = Object.freeze(
+  Object.values(agentIpcChannels).sort(),
+);
+
+export const agentOwnerTokenSchema = z.string().regex(/^agt_owner_[a-f0-9]{64}$/u);
+
+export const agentAvailabilitySchema = z.discriminatedUnion("available", [
+  z.object({
+    available: z.literal(true),
+    provider_profile_id: providerProfileIdSchema,
+  }).strict(),
+  z.object({
+    available: z.literal(false),
+    reason: z.enum([
+      "agent_disabled",
+      "provider_unavailable",
+      "registry_invalid",
+      "storage_unavailable",
+      "utility_unavailable",
+    ]),
+  }).strict(),
+]);
+
+export const agentPlanRequestIpcSchema = agentGoalRequestSchema.superRefine(
+  (request, context) => {
+    if (new TextEncoder().encode(request.goal).byteLength > MAX_DESKTOP_AGENT_GOAL_BYTES) {
+      context.addIssue({
+        code: "custom",
+        message: "Desktop Agent goal exceeds its UTF-8 byte limit",
+        path: ["goal"],
+      });
+    }
+  },
+);
+
+export const agentSessionRequestSchema = z.object({
+  agent_session_id: agentSessionIdSchema,
+  owner_token: agentOwnerTokenSchema,
+}).strict();
+
+const approvalBindingFields = {
+  agent_session_id: agentSessionIdSchema,
+  approval_id: publicIdentifierSchema,
+  budget: budgetPolicySchema,
+  bundle_digest: sha256Schema,
+  context_digest: sha256Schema,
+  owner_token: agentOwnerTokenSchema,
+  plan_id: agentPlanIdSchema,
+  schema_version: z.literal(1),
+};
+
+export const agentApprovalDecisionIpcSchema = z.discriminatedUnion("decision", [
+  z.object({ ...approvalBindingFields, decision: z.literal("approved") }).strict(),
+  z.object({
+    ...approvalBindingFields,
+    decision: z.literal("rejected"),
+    reason: z.string().min(1).max(1_024),
+  }).strict(),
+]);
+
+export const agentRejectRequestSchema = z.object({
+  ...agentSessionRequestSchema.shape,
+  reason: z.string().min(1).max(1_024),
+}).strict();
+
+export const agentDocumentRemoveRequestSchema = z.object({
+  document_id: publicIdentifierSchema,
+}).strict();
+
+export const agentDocumentViewSchema = z.object({
+  display_label: documentLabelSchema,
+  document_id: publicIdentifierSchema,
+  scope: agentContextScopeSchema,
+  source_sha256: sha256Schema,
+}).strict();
+
+const agentToolReferenceViewSchema = z.object({
+  id: dottedIdentifierSchema,
+  version: contractVersionSchema,
+}).strict();
+
+const agentSkillReferenceViewSchema = z.object({
+  id: publicIdentifierSchema,
+  version: contractVersionSchema,
+}).strict();
+
+export const agentPlanStepViewSchema = z.object({
+  description: z.string().min(1).max(4_096),
+  id: dottedIdentifierSchema,
+  stage: pipelineStageSchema,
+  tools: z.array(agentToolReferenceViewSchema).min(1).max(32),
+}).strict();
+
+export const agentPlanSummarySchema = z.object({
+  approval_points: z.array(approvalPointSchema).max(32),
+  budget: budgetPolicySchema,
+  bundle_digest: sha256Schema,
+  capability_requirements: z.array(dottedIdentifierSchema).max(64),
+  citations: z.array(agentCitationSchema).max(256),
+  context_digest: sha256Schema,
+  estimates: z.object({
+    approval_points: z.number().int().min(0).max(32),
+    cost_microunits: z.number().int().min(0),
+    time_ms: z.number().int().min(0),
+    tool_calls: z.number().int().min(0).max(256),
+  }).strict(),
+  output_kinds: z.array(dottedIdentifierSchema).min(1).max(128),
+  pipeline: pipelineReferenceSchema,
+  plan_id: agentPlanIdSchema,
+  skill: agentSkillReferenceViewSchema,
+  steps: z.array(agentPlanStepViewSchema).min(1).max(64),
+  warnings: z.array(agentPublicErrorSchema).max(32),
+}).strict();
+
+export const agentSessionStatusViewSchema = z.enum([
+  "idle",
+  "assembling",
+  "planning",
+  "awaiting_approval",
+  "rejected",
+  "stale",
+  "starting",
+  "started",
+  "cancelled",
+  "failed",
+  "interrupted",
+]);
+
+export const agentSessionViewSchema = z.object({
+  agent_session_id: agentSessionIdSchema,
+  created_at: isoDateTimeSchema,
+  error: agentPublicErrorSchema.optional(),
+  interrupted_from: z.enum(["assembling", "planning", "starting"]).optional(),
+  owner_token: agentOwnerTokenSchema,
+  pipeline_task_id: taskIdSchema.optional(),
+  plan: agentPlanSummarySchema.optional(),
+  revision: z.number().int().min(0),
+  schema_version: z.literal(1),
+  status: agentSessionStatusViewSchema,
+  updated_at: isoDateTimeSchema,
+}).strict().superRefine((session, context) => {
+  const planRequired = ["awaiting_approval", "rejected", "stale", "starting", "started"]
+    .includes(session.status);
+  const planForbidden = ["idle", "assembling", "planning"].includes(session.status);
+  if (planRequired && session.plan === undefined) {
+    context.addIssue({
+      code: "custom",
+      message: "Session status requires a public plan summary",
+      path: ["plan"],
+    });
+  }
+  if (planForbidden && session.plan !== undefined) {
+    context.addIssue({
+      code: "custom",
+      message: "Session status must not expose a plan summary",
+      path: ["plan"],
+    });
+  }
+  if ((session.status === "started") !== (session.pipeline_task_id !== undefined)) {
+    context.addIssue({
+      code: "custom",
+      message: "Only a started session exposes its Pipeline task ID",
+      path: ["pipeline_task_id"],
+    });
+  }
+  if ((session.status === "failed") !== (session.error !== undefined)) {
+    context.addIssue({
+      code: "custom",
+      message: "Only a failed session exposes a public error",
+      path: ["error"],
+    });
+  }
+  if ((session.status === "interrupted") !== (session.interrupted_from !== undefined)) {
+    context.addIssue({
+      code: "custom",
+      message: "Only an interrupted session exposes its previous state",
+      path: ["interrupted_from"],
+    });
+  }
+});
+
+export const agentCurrentSessionValueSchema = z.object({
+  availability: agentAvailabilitySchema,
+  session: agentSessionViewSchema.nullable(),
+}).strict();
+
+export const agentStatusEventSchema = z.object({
+  schema_version: z.literal(1),
+  sequence: z.number().int().min(0).max(Number.MAX_SAFE_INTEGER),
+  session: agentSessionViewSchema,
+  timestamp: isoDateTimeSchema,
+}).strict();
+
+export const agentDesktopErrorCodeSchema = z.enum([
+  "agent_disabled",
+  "cancelled",
+  "denied",
+  "document_invalid",
+  "document_not_found",
+  "internal_error",
+  "interrupted",
+  "invalid_model_output",
+  "invalid_request",
+  "over_budget",
+  "provider_error",
+  "session_not_found",
+  "stale_context",
+  "storage_error",
+  "unavailable",
+  "untrusted_sender",
+]);
+
+export const agentDesktopErrorSchema = z.object({
+  code: agentDesktopErrorCodeSchema,
+  retryable: z.boolean(),
+}).strict();
+
+export type AgentAvailabilityV1 = z.infer<typeof agentAvailabilitySchema>;
+export type AgentApprovalDecisionV1 = z.infer<typeof agentApprovalDecisionIpcSchema>;
+export type AgentApprovalDecisionIpcV1 = z.infer<typeof agentApprovalDecisionIpcSchema>;
+export type AgentCurrentSessionValueV1 = z.infer<typeof agentCurrentSessionValueSchema>;
+export type AgentDesktopErrorV1 = z.infer<typeof agentDesktopErrorSchema>;
+export type AgentDocumentRemoveRequestV1 = z.infer<typeof agentDocumentRemoveRequestSchema>;
+export type AgentDocumentViewV1 = z.infer<typeof agentDocumentViewSchema>;
+export type AgentGoalRequestV1 = z.infer<typeof agentPlanRequestIpcSchema>;
+export type AgentIpcChannel = (typeof agentIpcChannels)[keyof typeof agentIpcChannels];
+export type AgentPlanRequestIpcV1 = z.infer<typeof agentPlanRequestIpcSchema>;
+export type AgentPlanSummaryV1 = z.infer<typeof agentPlanSummarySchema>;
+export type AgentRejectRequestV1 = z.infer<typeof agentRejectRequestSchema>;
+export type AgentSessionRequestV1 = z.infer<typeof agentSessionRequestSchema>;
+export type AgentSessionViewV1 = z.infer<typeof agentSessionViewSchema>;
+export type AgentStatusEventV1 = z.infer<typeof agentStatusEventSchema>;

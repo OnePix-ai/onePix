@@ -1,0 +1,62 @@
+appId: ai.onepix.desktop
+productName: onePix
+asar: true
+asarUnpack:
+  - out/renderer/**
+electronDist: ../../node_modules/electron/dist
+
+directories:
+  output: ../../release
+
+files:
+  - out/**
+  - package.json
+  - "!node_modules/**"
+
+extraResources:
+  - from: ../../resources/skills
+    to: skills
+    filter:
+      - "*.v1.json"
+  - from: ../../resources/third-party/release
+    to: licenses
+    filter:
+      - THIRD_PARTY_NOTICES.md
+      - third-party.cdx.json
+  - from: ../../resources/fonts
+    to: licenses/fonts
+    filter:
+      - LICENSE.json
+      - OFL.txt
+  - from: ../../resources/workflows
+    to: workflows
+    filter:
+      - manifest.json
+      - compiled/catalog.json
+      - compiled/comfyui/*.json
+      - compiled/runninghub/*.json
+  - from: ../../resources/third-party/ws
+    to: third-party/ws
+
+mac:
+  identity: null
+  extraResources:
+    - from: ../../.cache/ffmpeg/darwin-${arch}
+      to: ffmpeg
+    - from: ../../resources/templates
+      to: templates
+    - from: ../../resources/third-party/ffmpeg
+      to: third-party/ffmpeg
+  target:
+    - target: dmg
+
+win:
+  extraResources:
+    - from: ../../.cache/ffmpeg/win32-${arch}
+      to: ffmpeg
+    - from: ../../resources/templates
+      to: templates
+    - from: ../../resources/third-party/ffmpeg
+      to: third-party/ffmpeg
+  target:
+    - target: nsis

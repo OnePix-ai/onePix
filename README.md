@@ -6,7 +6,13 @@ onePix is the Electron + React + TypeScript successor to Pixelle-Video. It prese
 
 ## Status
 
-Migration is in progress. The existing `../Pixelle-Video` repository remains the Python reference implementation until the compatibility gates in `docs/superpowers/specs/2026-07-11-electron-typescript-migration-design.md` are satisfied.
+Migration is in progress. M1-M7 local implementation and candidate verification
+are complete. M8 release hardening and M9 Agent-assisted Creation are complete
+locally. Cross-platform trusted evidence remains intentionally deferred to
+one final protected run after local development. Local success never
+substitutes for missing trusted target evidence.
+The existing `../Pixelle-Video` repository remains the pinned Python reference
+until the final compatibility and release gates pass.
 
 ## Product Naming
 
@@ -30,3 +36,218 @@ Agent planning, memory, retrieval, tools, and skills sit above the deterministic
 ## Development
 
 - [Python characterization and migration referee](docs/development/characterization.md)
+
+Electron 43 installs its native binary explicitly rather than from a dependency
+`postinstall` hook. Provision a clean checkout before running the gates:
+
+```bash
+pnpm install --frozen-lockfile
+pnpm electron:install
+pnpm ffmpeg:provision -- --target darwin-x64
+pnpm check
+pnpm test:m2
+pnpm test:m2:coverage
+pnpm test:m3
+pnpm build
+```
+
+Use `darwin-arm64` on Apple Silicon and `win32-x64` on 64-bit Windows. Start the
+current desktop workbench in development mode with `pnpm dev`.
+
+The M2 gate verifies all eight frozen M0 Golden fixtures by indexed SHA-256 before
+parsing, enforces package import boundaries with the TypeScript compiler API, and
+requires at least 90% Domain/Pipeline lines, statements, and functions with 85%
+branches.
+
+### M5A provider verification
+
+The M5A provider gate is offline and permits only exact `127.0.0.1` fixture
+connections:
+
+```bash
+pnpm test:m5a
+pnpm test:m5a:coverage
+pnpm test:m5a:canonical
+pnpm test:m5a:repeat
+pnpm m5a:audit
+```
+
+M5A reports two separate evidence dimensions. `LOCAL_PASS` means the schema-2
+canonical run, 20 fresh sequential attempts, package scan, candidate snapshot,
+and repository toolchain policy all passed in the controlled local checkout.
+It never implies trusted CI status. `TRUSTED_EVIDENCE_PASS` requires a distinct,
+same-candidate GitHub Actions contract record and all three native package
+records from the exact workflow `run_id` and `run_attempt`, with every wrapper,
+summary, scan, and package subject verified through GitHub attestations.
+Without those downloaded CI artifacts, a successful local audit reports
+`LOCAL_PASS / TRUSTED_EVIDENCE_BLOCKED`.
+
+The real Text Provider smoke is never part of a normal gate. It runs only when
+`ONEPIX_LIVE_TEXT_PROVIDER=1` and `ONEPIX_LIVE_TEXT_ORIGIN`,
+`ONEPIX_LIVE_TEXT_MODEL`, and `ONEPIX_LIVE_TEXT_API_KEY` are all set:
+
+```bash
+pnpm vitest run tests/smoke/providers.smoke.spec.ts
+```
+
+Its result contains only provider/model/adapter identity, PASS/FAIL phase,
+token counts, and duration. It does not retain the prompt, output, key, or full
+provider response. A skipped or incomplete smoke is not trusted audit evidence.
+
+### M5B workflow provider candidate gate
+
+M5B is locally complete only for the exact clean, already committed candidate
+that passes the consolidated gate in one controlled checkout:
+
+```bash
+pnpm m5b:gate
+```
+
+The gate owns one fresh generation claim and runs the retained component
+commands represented by `pnpm check`, `pnpm test:m5b`,
+`pnpm --filter @onepix/desktop build`, and `pnpm package:current`. Running a
+component or `pnpm m5b:audit` alone cannot promote pre-package evidence to
+`LOCAL_PASS`.
+
+`pnpm test:m5b` verifies the reviewed 29-workflow inventory, focused contracts,
+Electron settings flow, at least 85% workflow-provider line coverage and 80%
+branch coverage, and exactly 20 offline submit/collect/cancel/ambiguous-submit
+attempts with zero external provider connections. The consolidated gate resets
+and binds its ignored evidence to `test-results/m5b/<candidate>/local`, the
+generation claim, and the exact safe snapshot; stale, extra, symlinked, dirty,
+or different-HEAD evidence is invalid. The bounded full-regression phase is
+recorded without a network-count claim because it includes contracts that
+exercise child-process and network-guard behavior; the guarded M5B phases carry
+the zero-external-connection evidence. `LOCAL_PASS` is local evidence only and
+is written only after package verification and native smoke. Cross-platform GitHub Actions and
+trusted CI evidence remain deferred, and M5 remains incomplete until M5E and
+deferred trusted evidence pass.
+
+### M5C direct-media provider candidate gate
+
+M5C consolidates the seven direct Vision, Image, and Video provider mappings
+into one clean-candidate local gate:
+
+```bash
+pnpm m5c:gate
+pnpm m5c:audit
+```
+
+The gate records eleven candidate-bound phases under
+`test-results/m5c/<candidate>/local`: full check, pinned Python provider
+characterization, provider contracts, focused integration tests, coverage,
+20 async lifecycle repeats, Electron settings E2E, desktop build, package
+verification, native smoke, and production scan. Evidence is valid only for a
+clean committed `HEAD`, one safe snapshot and generation, exact phase/output
+hashes, and a maximum age of 24 hours. M5C requires at least 85% direct-provider
+lines and 80% branches and rejects Python runtime material, vendor SDK imports,
+test grants/fixtures, credentials, signed URLs, and sibling-repository paths
+from production output.
+
+`LOCAL_PASS / DEFERRED_NOT_RUN` is intentionally local-only. The M5C gate never
+pushes, dispatches a workflow, or claims trusted CI; cross-platform GitHub
+Actions remain deferred until the consolidated migration candidate is ready.
+
+### M5D Speech runtime candidate gate
+
+M5D binds Edge and reviewed ComfyUI Speech to immutable task Provider leases
+and seals the complete offline desktop path behind one clean-candidate gate:
+
+```bash
+pnpm m5d:gate
+pnpm m5d:audit
+```
+
+The gate records ten exact phases under `test-results/m5d/<candidate>/local`:
+full check, Speech contracts, focused runtime tests, coverage, 20 repeats,
+Provider settings plus Quick Create E2E, desktop build, package verification,
+native smoke, and production scan. Coverage must reach at least 80% branches
+and 85% functions, lines, and statements. Every repeat records zero external
+connections, zero paid operations, and the exact safe-result digest.
+
+Evidence is bound to one committed `HEAD`, safe snapshot, generation, phase
+order, output SHA-256, and 24-hour freshness. The package gate also verifies
+the reviewed `ws@8.21.0` source/license material and rejects an unbundled `ws`
+runtime import. `LOCAL_PASS / DEFERRED_NOT_RUN` remains local-only: M5D never
+pushes or dispatches GitHub Actions, and M5 remains incomplete until M5E and
+deferred trusted evidence pass.
+
+### M5E release-candidate evidence gate
+
+M5E consolidates the offline Provider matrix and release boundary into one
+clean-candidate local gate:
+
+```bash
+pnpm m5e:gate
+pnpm m5e:audit
+```
+
+A successful final local run reports `LOCAL_PASS` while trusted artifacts are
+still absent as `TRUSTED_EVIDENCE_BLOCKED`; local success is never trusted
+completion. The final manually dispatched release workflow must bind the same
+candidate to the package targets `darwin-x64`, `darwin-arm64`, and
+`win32-x64`, plus one separately budget-approved DashScope media smoke. Its
+repository secret is named `DASHSCOPE_API_KEY` and is never accepted through
+source, command arguments, logs, or chat.
+
+The media lane retains only redacted, attested JSON evidence. The policy marker
+`NO_GENERATED_MEDIA_RETAINED` means generated video, decoded output, prompt,
+Provider response, signed URL, request identifiers, and credentials are removed
+before artifact upload. Full operating and attestation instructions are in
+[the M5E completion audit](docs/migration/m5e-completion-audit.md).
+
+## Packaging
+
+Ordinary local desktop packages are unsigned and are never publication
+candidates. The current-host package gate uses the native architecture. Signed
+macOS x64, macOS arm64, and Windows x64 distributables are reserved for the
+protected release workflow and are built once per target.
+
+```bash
+pnpm package:current
+node scripts/verify-package.mjs release
+node scripts/verify-package.mjs --smoke release
+```
+
+## M8 Release Operations
+
+Run the complete M8 gate only from a clean committed candidate:
+
+```bash
+pnpm m8:gate
+pnpm m8:audit
+```
+
+The expected local audit state before the final protected workflow is
+`LOCAL_PASS / TRUSTED_DEFERRED`. Remote publication remains deferred until M9
+and the final post-M9 local gate are complete. The gate includes a canonical
+candidate-bound `update-fixture.json`; protected target collection additionally
+requires byte-bound `target-verification.json` plus protected lifecycle,
+startup, performance, and stability reports before attestation.
+
+- [Release candidate runbook](docs/release/release-candidate.md)
+- [Signing and notarization](docs/release/signing-and-notarization.md)
+- [Lifecycle and rollback](docs/release/lifecycle-and-rollback.md)
+- [Update channels](docs/release/update-channels.md)
+- [Recovery and performance evidence](docs/release/recovery-and-performance.md)
+
+## M9 Agent-Assisted Creation
+
+The Agent creation mode is an optional companion to Direct creation. It
+produces a reviewed, bounded plan from a natural-language goal, then stops
+for explicit approval before any local work starts. See
+[Agent Planning](docs/agent-planning.md) for the architecture, local
+enablement, Provider setup, context, recovery, and privacy limits.
+
+Run the consolidated M8/M9 local candidate gate from a clean commit:
+
+```bash
+pnpm m9:gate
+```
+
+The gate runs typecheck, M2 boundaries, the M8 gate, agent-skill checks,
+six-mode evaluation, the M9 production scan, the Agent Electron E2E, local
+packaging, supply-chain checks, and the candidate-bound audit. Do not
+dispatch GitHub Actions from this command. See
+[M9 Local Verification](docs/release/m9-local-verification.md) for the exact
+sequence and protected-CI policy.

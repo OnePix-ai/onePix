@@ -1,0 +1,281 @@
+import { mkdir, readFile, readdir, rm } from "node:fs/promises";
+import { createRequire } from "node:module";
+import { dirname, join, resolve } from "node:path";
+import { fileURLToPath } from "node:url";
+
+import {
+  _electron,
+  expect,
+  test,
+  type ElectronApplication,
+  type Page,
+} from "@playwright/test";
+
+const require = createRequire(import.meta.url);
+const electronExecutable = require("electron") as string;
+const repositoryRoot = resolve(dirname(fileURLToPath(import.meta.url)), "../..");
+const desktopRoot = join(repositoryRoot, "apps", "desktop");
+
+interface BatchSummary {
+  readonly counts: {
+    readonly cancelled: number;
+    readonly failed: number;
+    readonly not_started: number;
+    readonly succeeded: number;
+    readonly total: number;
+  };
+  readonly items: readonly {
+    readonly status: "cancelled" | "failed" | "not_started" | "succeeded";
+    readonly task_id: string | null;
+  }[];
+}
+
+interface MainDiagnostics {
+  readonly activeBatchSubscriptions: number;
+}
+
+async function diagnostics(app: ElectronApplication): Promise<MainDiagnostics> {
+  return app.evaluate(({ app: electronApp }) => {
+    const hook = Reflect.get(
+      electronApp,
+      Symbol.for("onepix.e2e.desktop-diagnostics.v1"),
+    ) as { snapshot?: () => unknown } | undefined;
+    if (typeof hook?.snapshot !== "function") {
+      throw new Error("Desktop diagnostics hook is unavailable");
+    }
+    return hook.snapshot() as MainDiagnostics;
+  });
+}
+
+async function directoryNames(root: string): Promise<string[]> {
+  try {
+    return (await readdir(root, { withFileTypes: true }))
+      .filter((entry) => entry.isDirectory())
+      .map((entry) => entry.name)
+      .sort();
+  } catch {
+    return [];
+  }
+}
+
+async function taskDirectoryNames(profilePath: string): Promise<string[]> {
+  return (await directoryNames(join(profilePath, "onepix", "tasks")))
+    .filter((name) => name.startsWith("task_"));
+}
+
+async function batchSummaries(profilePath: string): Promise<BatchSummary[]> {
+  const batchesRoot = join(profilePath, "onepix", "batches");
+  const names = await directoryNames(batchesRoot);
+  const summaries: BatchSummary[] = [];
+  for (const name of names) {
+    try {
+      summaries.push(JSON.parse(await readFile(
+        join(batchesRoot, name, "batch.json"),
+        "utf8",
+      )) as BatchSummary);
+    } catch {
+      // Atomic publication may not have completed during polling.
+    }
+  }
+  return summaries;
+}
+
+async function openBatch(page: Page): Promise<void> {
+  await page.locator(".language-preference__control").waitFor();
+  const english = page.getByRole("button", { exact: true, name: "English" });
+  await english.click();
+  await expect.poll(() => page.evaluate(() => document.documentElement.lang))
+    .toBe("en-US");
+  await expect(english).toBeEnabled();
+  await expect(page.getByText("Utility ready")).toBeVisible();
+  await page.getByRole("button", { exact: true, name: "Batch" }).click();
+  await expect(page.getByRole("textbox", { name: "Topics" })).toBeVisible();
+  await expect(page.getByRole("button", { name: "Create batch" })).toBeEnabled();
+}
+
+async function submitTopics(page: Page, topics: readonly string[]): Promise<void> {
+  const field = page.getByRole("textbox", { name: "Topics" });
+  await field.fill(topics.join("\n"));
+  await page.getByRole("spinbutton", { name: "Scenes" }).fill("1");
+  await page.getByRole("button", { name: "Create batch" }).click();
+}
+
+async function terminalPhase(page: Page): Promise<string> {
+  const status = page.locator(".batch-activity .task-status");
+  await expect(status).toHaveText(/^(?:Cancelled|Completed|Failed)$/u, {
+    timeout: 180_000,
+  });
+  return await status.textContent() ?? "";
+}
+
+async function rowStatuses(page: Page): Promise<string[]> {
+  return page.locator(".batch-progress-status > span").allTextContents();
+}
+
+async function installActivityProbe(page: Page): Promise<void> {
+  await page.evaluate(() => {
+    const state = {
+      maxRunning: 0,
+      observer: undefined as MutationObserver | undefined,
+      terminalTransitions: 0,
+      priorPhase: "",
+    };
+    const sample = (): void => {
+      state.maxRunning = Math.max(
+        state.maxRunning,
+        document.querySelectorAll(".batch-progress-status--running").length,
+      );
+      const phase = document.querySelector(".batch-activity .task-status")
+        ?.textContent ?? "";
+      if (
+        phase !== state.priorPhase &&
+        ["Cancelled", "Completed", "Failed"].includes(phase)
+      ) {
+        state.terminalTransitions += 1;
+      }
+      state.priorPhase = phase;
+    };
+    state.observer = new MutationObserver(sample);
+    state.observer.observe(document.body, { childList: true, subtree: true });
+    Reflect.set(window, "__onePixBatchE2eProbe", state);
+    sample();
+  });
+}
+
+test("runs serial Batch failure continuation and cancellation offline", async ({}, testInfo) => {
+  test.setTimeout(420_000);
+  let electronApp: ElectronApplication | undefined;
+  const rendererDiagnostics: string[] = [];
+  const profilePath = testInfo.outputPath("batch-create-profile");
+  await rm(profilePath, { force: true, recursive: true });
+  await mkdir(profilePath, { recursive: true });
+  try {
+    const app = await _electron.launch({
+      args: [
+        "--force-color-profile=srgb",
+        desktopRoot,
+        `--user-data-dir=${profilePath}`,
+      ],
+      chromiumSandbox: true,
+      cwd: repositoryRoot,
+      executablePath: electronExecutable,
+      env: {
+        ...process.env,
+        ONEPIX_E2E_TEST_MODE: "1",
+        ONEPIX_M4_FIXTURE_CAPABILITIES: "1",
+        ONEPIX_M7C_FIXTURE_BATCH_FAILURE_INDEX: "1",
+        ONEPIX_M7C_FIXTURE_BATCH_SLOW_SECOND: "1",
+        ONEPIX_M7C_FIXTURE_SECRET: "fixture-secret-never-render",
+      },
+      timeout: 20_000,
+    });
+    electronApp = app;
+    const page = await app.firstWindow({ timeout: 20_000 });
+    page.on("console", (message) => {
+      if (message.type() === "error") rendererDiagnostics.push(message.text());
+    });
+    page.on("pageerror", (error) => rendererDiagnostics.push(error.message));
+    await page.waitForLoadState("domcontentloaded");
+    await page.setViewportSize({ height: 800, width: 1280 });
+    await openBatch(page);
+    await installActivityProbe(page);
+
+    await submitTopics(page, ["Alpha release", "Beta failure", "Gamma release"]);
+    await expect.poll(
+      async () => (await batchSummaries(profilePath)).length,
+      { timeout: 60_000 },
+    ).toBe(1);
+    await expect.poll(async () => ({
+      activeBatchSubscriptions:
+        (await diagnostics(electronApp!)).activeBatchSubscriptions,
+      phase: await page.locator(".batch-activity .task-status").textContent(),
+    }), { timeout: 20_000 }).toEqual({
+      activeBatchSubscriptions: 0,
+      phase: "Completed",
+    });
+    expect(await terminalPhase(page)).toBe("Completed");
+    await expect(page.getByRole("heading", { name: "3 of 3 complete" }))
+      .toBeVisible();
+    expect(await rowStatuses(page)).toEqual(["Succeeded", "Failed", "Succeeded"]);
+
+    const [firstSummary] = await batchSummaries(profilePath);
+    expect(firstSummary?.counts).toEqual({
+      cancelled: 0,
+      failed: 1,
+      not_started: 0,
+      succeeded: 2,
+      total: 3,
+    });
+    const firstTaskIds = firstSummary?.items.flatMap((item) =>
+      item.task_id === null ? [] : [item.task_id]
+    ) ?? [];
+    expect(firstTaskIds).toHaveLength(3);
+
+    await page.getByRole("button", { name: "Refresh history" }).click();
+    for (const taskId of firstTaskIds) {
+      await expect(page.locator(`[data-history-task-id="${taskId}"]`))
+        .toHaveCount(1);
+    }
+    const taskDirectoriesBeforeCancel = await taskDirectoryNames(profilePath);
+    expect(taskDirectoriesBeforeCancel).toEqual(
+      expect.arrayContaining(firstTaskIds),
+    );
+
+    await submitTopics(page, ["Slow first", "Never second", "Never third"]);
+    await expect(page.locator(".batch-progress-status--running")).toHaveCount(1);
+    await page.getByRole("button", { name: "Cancel batch" }).click();
+    expect(await terminalPhase(page)).toBe("Cancelled");
+    expect(await rowStatuses(page)).toEqual([
+      "Cancelled",
+      "Not started",
+      "Not started",
+    ]);
+    await expect.poll(
+      async () => (await batchSummaries(profilePath)).length,
+      { timeout: 20_000 },
+    ).toBe(2);
+    const summaries = await batchSummaries(profilePath);
+    const cancelledSummary = summaries.find((summary) =>
+      summary.counts.cancelled === 1 && summary.counts.not_started === 2
+    );
+    expect(cancelledSummary?.items.map((item) => item.status)).toEqual([
+      "cancelled",
+      "not_started",
+      "not_started",
+    ]);
+    expect(await taskDirectoryNames(profilePath))
+      .toEqual(taskDirectoriesBeforeCancel);
+
+    const activityProbe = await page.evaluate(() => {
+      const state = Reflect.get(window, "__onePixBatchE2eProbe") as {
+        maxRunning: number;
+        terminalTransitions: number;
+      };
+      return {
+        maxRunning: state.maxRunning,
+        terminalTransitions: state.terminalTransitions,
+      };
+    });
+    expect(activityProbe).toEqual({ maxRunning: 1, terminalTransitions: 2 });
+    expect(await app.evaluate(
+      ({ BrowserWindow }) =>
+        BrowserWindow.getAllWindows().filter((window) => window.isVisible()).length,
+    )).toBe(1);
+
+    const visibleSurface = await page.evaluate(() => [
+      document.body.textContent ?? "",
+      ...[...document.querySelectorAll<HTMLInputElement | HTMLTextAreaElement>(
+        "input, textarea",
+      )].map((input) => input.value),
+    ].join("\n"));
+    expect(visibleSurface).not.toMatch(
+      /\/(?:Users|private|tmp)\/|fixture-secret|provider-secret|child output|unhandled(?:promise)?rejection/iu,
+    );
+    expect(rendererDiagnostics.join("\n")).not.toMatch(
+      /\/(?:Users|private|tmp)\/|fixture-secret|provider-secret|unhandled(?:promise)?rejection/iu,
+    );
+    expect(rendererDiagnostics).toEqual([]);
+  } finally {
+    await electronApp?.close().catch(() => undefined);
+  }
+});

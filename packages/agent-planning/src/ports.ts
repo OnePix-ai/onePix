@@ -1,0 +1,81 @@
+import type {
+  AgentContextV2,
+  AgentGoalRequestV1,
+  AgentPlanCandidateV2,
+  AgentPlanRequestV2,
+  AgentRuntimePortV2,
+  AgentSessionV1,
+  AgentTraceLinkV1,
+} from "@onepix/agent-contracts";
+
+import type { AgentExecutionRequestV1 } from "./execution-request.js";
+import type {
+  PlanValidationContext,
+  ValidatedAgentPlanBundleV1,
+} from "./plan-validator.js";
+
+export interface AgentClock {
+  now(): string;
+}
+
+export interface AgentIdGenerator {
+  nextSessionId(): string;
+}
+
+export interface AgentSessionStore {
+  get(agentSessionId: string): Promise<AgentSessionV1 | undefined>;
+  save(session: AgentSessionV1, expectedRevision: number | null): Promise<boolean>;
+}
+
+export interface PreparedAgentPlanningContext {
+  readonly context: AgentContextV2;
+  readonly expected_model_digest: string;
+  readonly request: AgentPlanRequestV2;
+  readonly validation: PlanValidationContext;
+}
+
+export interface AgentPlanningPreparerPort {
+  prepare(
+    goal: AgentGoalRequestV1,
+    agentSessionId: string,
+  ): Promise<PreparedAgentPlanningContext>;
+}
+
+export interface AgentCurrentValidationPort {
+  current(session: AgentSessionV1): Promise<PlanValidationContext>;
+}
+
+export interface AgentPlanValidatorPort {
+  validate(
+    candidate: AgentPlanCandidateV2,
+    context: PlanValidationContext,
+  ): Promise<ValidatedAgentPlanBundleV1>;
+  revalidateBundle(
+    bundle: unknown,
+    context: PlanValidationContext,
+  ): Promise<ValidatedAgentPlanBundleV1>;
+}
+
+export interface AgentExecutionStartPort {
+  start(
+    request: AgentExecutionRequestV1,
+    options: { readonly idempotency_key: string },
+  ): Promise<{ readonly pipeline_task_id: string }>;
+}
+
+export interface AgentTraceStore {
+  append(event: AgentTraceLinkV1): Promise<void>;
+}
+
+export interface AgentPlanningCoordinatorDependencies {
+  readonly clock: AgentClock;
+  readonly ids: AgentIdGenerator;
+  readonly onTransition?: (session: AgentSessionV1) => void;
+  readonly preparer: AgentPlanningPreparerPort;
+  readonly runtime: AgentRuntimePortV2;
+  readonly sessions: AgentSessionStore;
+  readonly start: AgentExecutionStartPort;
+  readonly trace: AgentTraceStore;
+  readonly validation: AgentCurrentValidationPort;
+  readonly validator: AgentPlanValidatorPort;
+}

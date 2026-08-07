@@ -1,5 +1,5 @@
 import { existsSync, realpathSync } from "node:fs";
-import { mkdtemp, rm } from "node:fs/promises";
+import { mkdtemp, readFile, rm } from "node:fs/promises";
 import type { ChildProcess } from "node:child_process";
 import { createRequire } from "node:module";
 import { tmpdir } from "node:os";
@@ -10,7 +10,7 @@ import { fileURLToPath } from "node:url";
 import { _electron, type ElectronApplication, type Page } from "@playwright/test";
 import react from "@vitejs/plugin-react";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
-import { createServer, type ViteDevServer } from "vite";
+import { createServer, type Plugin, type ViteDevServer } from "vite";
 
 const projectRequire = createRequire(import.meta.url);
 const electronPackageManifest = projectRequire.resolve("electron/package.json");
@@ -35,16 +35,28 @@ if (electronPackageVersion !== "43.1.0") {
 }
 const testDirectory = dirname(fileURLToPath(import.meta.url));
 const desktopRoot = join(testDirectory, "..");
+const repositoryRoot = join(desktopRoot, "..", "..");
 const electronMain = join(testDirectory, "fixtures", "renderer-layout-electron-main.cjs");
-const longPath = `/canonical/${"unbroken-path-segment-".repeat(24)}clip.mov`;
 const longAction = `Rendering ${"long-status-".repeat(30)}frames`;
 const taskEventChannel = "onepix-test:layout-task-event";
 const electronLaunchTimeout = 10_000;
 const electronCloseTimeout = 2_000;
+const filmStillFixturePath = "/__onepix-test/film-still.html";
+const filmStillBaseCssPath = "/__onepix-test/film-still-base.css";
+const filmStillVariantCssPath = "/__onepix-test/film-still-variant.css";
+const filmStillLatinFontPath = "/__onepix-test/NotoSans.woff2";
+const filmStillChineseFontPath = "/__onepix-test/NotoSansSC.woff2";
+const filmStillImagePath = "/__onepix-test/film-still.webp";
+const lineDrawingFixturePath = "/__onepix-test/line-drawing.html";
+const lineDrawingVariantCssPath = "/__onepix-test/line-drawing-variant.css";
+const lineDrawingImagePath = "/__onepix-test/line-drawing.webp";
+const historyFrameImagePath = "/__onepix-test/history-frame.webp";
+const historyFinalVideoPath = "/__onepix-test/history-final.mp4";
+const longProviderModelId = `model_${"x".repeat(120)}`;
 const viewports = [
   { height: 844, layout: "compact", width: 320 },
   { height: 844, layout: "compact", width: 390 },
-  { height: 900, layout: "wide", width: 1280 },
+  { height: 800, layout: "wide", width: 1280 },
   { height: 1200, layout: "wide", width: 3840 },
 ] as const;
 
@@ -56,6 +68,180 @@ interface LayoutRuntime {
 
 let origin: string;
 let server: ViteDevServer | undefined;
+
+function stressFilmStillFrame(frame: string): string {
+  const replacements = [
+    ["./styles/base.css", filmStillBaseCssPath],
+    ["./styles/variant.css", filmStillVariantCssPath],
+    ["./assets/editorial.webp", filmStillImagePath],
+    [">onePix</span>", ">onePix Agent Studio</span>"],
+    [">01</span>", ">M2 / 31</span>"],
+    [
+      ">让每一帧，都有明确的表达</h1>",
+      ">把零散灵感整理成可被理解、编辑与持续延展的完整视觉叙事</h1>",
+    ],
+    [
+      ">把素材、节奏与观点整理成一段清晰而可传递的视觉叙事。</p>",
+      ">从素材语义、镜头节奏到版式层级，让 Memory、RAG、Tools 与 Skills 在同一个可追溯流程里协作，并保留创作者最终判断。</p>",
+    ],
+    [">@onePix</span>", ">@onepix-agent-workspace</span>"],
+    [
+      ">Agent-ready visual storytelling</span>",
+      ">Memory · RAG · Tools · Skills</span>",
+    ],
+  ] as const;
+  return replacements.reduce(
+    (source, [search, replacement]) =>
+      replaceRequired(source, search, replacement),
+    frame,
+  );
+}
+
+function replaceRequired(source: string, search: string, replacement: string): string {
+  const first = source.indexOf(search);
+  if (first < 0 || source.indexOf(search, first + search.length) >= 0) {
+    throw new Error(`Film-still fixture expected exactly one match for ${search}`);
+  }
+  return `${source.slice(0, first)}${replacement}${source.slice(first + search.length)}`;
+}
+
+function stressFilmStillBaseCss(baseCss: string): string {
+  return replaceRequired(
+    replaceRequired(
+      baseCss,
+      "../fonts/NotoSans.woff2",
+      filmStillLatinFontPath,
+    ),
+    "../fonts/NotoSansSC.woff2",
+    filmStillChineseFontPath,
+  );
+}
+
+function lineDrawingFrame(frame: string): string {
+  return [
+    ["./styles/base.css", filmStillBaseCssPath],
+    ["./styles/variant.css", lineDrawingVariantCssPath],
+    ["./assets/editorial.webp", lineDrawingImagePath],
+  ].reduce(
+    (source, [search, replacement]) =>
+      replaceRequired(source, search!, replacement!),
+    frame,
+  );
+}
+
+const filmStillFixturePlugin: Plugin = {
+  configureServer(viteServer) {
+    viteServer.middlewares.use(async (request, response, next) => {
+      const pathname = new URL(request.url ?? "/", "http://127.0.0.1").pathname;
+      try {
+        if (pathname === filmStillFixturePath) {
+          const frame = await readFile(
+            join(repositoryRoot, "resources", "template-sources", "shared", "frame.html"),
+            "utf8",
+          );
+          response.setHeader("Content-Type", "text/html; charset=utf-8");
+          response.end(stressFilmStillFrame(frame));
+          return;
+        }
+        if (pathname === lineDrawingFixturePath) {
+          const frame = await readFile(
+            join(repositoryRoot, "resources", "template-sources", "shared", "frame.html"),
+            "utf8",
+          );
+          response.setHeader("Content-Type", "text/html; charset=utf-8");
+          response.end(lineDrawingFrame(frame));
+          return;
+        }
+        if (pathname === filmStillBaseCssPath) {
+          const baseCss = await readFile(
+            join(repositoryRoot, "resources", "template-sources", "shared", "base.css"),
+            "utf8",
+          );
+          response.setHeader("Content-Type", "text/css; charset=utf-8");
+          response.end(stressFilmStillBaseCss(baseCss));
+          return;
+        }
+        if (pathname === filmStillVariantCssPath) {
+          response.setHeader("Content-Type", "text/css; charset=utf-8");
+          response.end(await readFile(
+            join(repositoryRoot, "resources", "template-sources", "variants", "film-still.css"),
+            "utf8",
+          ));
+          return;
+        }
+        if (pathname === lineDrawingVariantCssPath) {
+          response.setHeader("Content-Type", "text/css; charset=utf-8");
+          response.end(await readFile(
+            join(repositoryRoot, "resources", "template-sources", "variants", "line-drawing.css"),
+            "utf8",
+          ));
+          return;
+        }
+        if (pathname === filmStillLatinFontPath || pathname === filmStillChineseFontPath) {
+          response.setHeader("Content-Type", "font/woff2");
+          response.end(await readFile(join(
+            repositoryRoot,
+            "resources",
+            "fonts",
+            pathname === filmStillLatinFontPath
+              ? "noto-sans-variable.woff2"
+              : "noto-sans-sc-variable.woff2",
+          )));
+          return;
+        }
+        if (pathname === filmStillImagePath) {
+          response.setHeader("Content-Type", "image/webp");
+          response.end(await readFile(join(
+            repositoryRoot,
+            "resources",
+            "template-sources",
+            "images",
+            "cinema-still-composition-16x9.webp",
+          )));
+          return;
+        }
+        if (pathname === lineDrawingImagePath) {
+          response.setHeader("Content-Type", "image/webp");
+          response.end(await readFile(join(
+            repositoryRoot,
+            "resources",
+            "template-sources",
+            "images",
+            "monochrome-line-art-16x9.webp",
+          )));
+          return;
+        }
+        if (pathname === historyFrameImagePath) {
+          response.setHeader("Content-Type", "image/webp");
+          response.end(await readFile(join(
+            repositoryRoot,
+            "resources",
+            "template-sources",
+            "images",
+            "cinema-still-composition-16x9.webp",
+          )));
+          return;
+        }
+        if (pathname === historyFinalVideoPath) {
+          response.setHeader("Accept-Ranges", "bytes");
+          response.setHeader("Content-Type", "video/mp4");
+          response.end(await readFile(join(
+            repositoryRoot,
+            "tests",
+            "fixtures",
+            "media",
+            "input.mp4",
+          )));
+          return;
+        }
+        next();
+      } catch (error) {
+        next(error);
+      }
+    });
+  },
+  name: "onepix-film-still-layout-fixture",
+};
 
 function childExited(child: ChildProcess): boolean {
   return child.exitCode !== null || child.signalCode !== null;
@@ -124,11 +310,117 @@ async function launchRuntime(width: number, height: number): Promise<LayoutRunti
   }
 }
 
+async function overlappingRects(
+  page: Page,
+  selectors: readonly string[],
+): Promise<string[]> {
+  return page.evaluate((candidateSelectors) => {
+    const elements = candidateSelectors.flatMap((selector) =>
+      [...document.querySelectorAll<HTMLElement>(selector)].map((element) => ({
+        element,
+        name: `${selector}:${element.textContent?.trim() ?? ""}`,
+        rect: element.getBoundingClientRect(),
+      }))
+    );
+    const overlaps: string[] = [];
+    for (const [index, first] of elements.entries()) {
+      for (const second of elements.slice(index + 1)) {
+        if (
+          first.element.contains(second.element) ||
+          second.element.contains(first.element)
+        ) {
+          continue;
+        }
+        const horizontal =
+          Math.min(first.rect.right, second.rect.right) -
+          Math.max(first.rect.left, second.rect.left);
+        const vertical =
+          Math.min(first.rect.bottom, second.rect.bottom) -
+          Math.max(first.rect.top, second.rect.top);
+        if (horizontal > 0.5 && vertical > 0.5) {
+          overlaps.push(`${first.name} / ${second.name}`);
+        }
+      }
+    }
+    return overlaps;
+  }, [...selectors]);
+}
+
+async function localizedLayoutGeometry(
+  page: Page,
+  viewportWidth: number,
+): Promise<{
+  readonly clipped: readonly string[];
+  readonly documentOverflow: boolean;
+  readonly lang: string;
+  readonly listOverflow: readonly string[];
+  readonly order: readonly string[];
+  readonly outOfViewport: readonly string[];
+  readonly sectionOverlaps: readonly string[];
+}> {
+  return page.evaluate((width) => {
+    const visible = (element: HTMLElement): boolean => {
+      const style = getComputedStyle(element);
+      const rect = element.getBoundingClientRect();
+      return style.display !== "none" && style.visibility !== "hidden" &&
+        rect.width > 0 && rect.height > 0;
+    };
+    const named = (element: HTMLElement): string =>
+      element.getAttribute("aria-label") ??
+      element.getAttribute("name") ??
+      element.className ??
+      element.tagName;
+    const candidates = [
+      ...document.querySelectorAll<HTMLElement>(
+        ".band-content, button, input, select, textarea, output, " +
+          ".template-grid, .history-detail, .provider-editor__fields",
+      ),
+    ].filter(visible);
+    const lists = [
+      ...document.querySelectorAll<HTMLElement>(
+        ".batch-progress-list, .provider-list, .history-list, .history-frames",
+      ),
+    ].filter(visible);
+    const sections = [
+      ...document.querySelectorAll<HTMLElement>("main > .workbench-band"),
+    ].filter(visible);
+    return {
+      clipped: candidates
+        .filter((element) => element.scrollWidth > element.clientWidth + 1)
+        .map(named),
+      documentOverflow:
+        document.documentElement.scrollWidth >
+          document.documentElement.clientWidth,
+      lang: document.documentElement.lang,
+      listOverflow: lists
+        .filter((element) => element.scrollWidth > element.clientWidth + 1)
+        .map(named),
+      order: [
+        ...document.querySelectorAll<HTMLElement>("main > section[id]"),
+      ].map(({ id }) => id),
+      outOfViewport: candidates
+        .filter((element) => {
+          const rect = element.getBoundingClientRect();
+          return rect.left < -0.5 || rect.right > width + 0.5;
+        })
+        .map(named),
+      sectionOverlaps: sections.flatMap((section, index) => {
+        const next = sections[index + 1];
+        if (next === undefined) return [];
+        return next.getBoundingClientRect().top <
+            section.getBoundingClientRect().bottom - 0.5
+          ? [`${named(section)} / ${named(next)}`]
+          : [];
+      }),
+    };
+  }, viewportWidth);
+}
+
 beforeAll(async () => {
   const candidate = await createServer({
     configFile: false,
     logLevel: "silent",
-    plugins: [react()],
+    plugins: [filmStillFixturePlugin, react()],
     root: desktopRoot,
     server: { host: "127.0.0.1", port: 0, strictPort: false },
   });
@@ -151,6 +443,21 @@ afterAll(async () => {
 }, 30_000);
 
 describe("onePix renderer Electron layout fixture", () => {
+  it("fails closed when fixture font substitutions are missing or ambiguous", () => {
+    expect(() => stressFilmStillBaseCss("body {}")).toThrow(
+      /NotoSans\.woff2/u,
+    );
+    expect(() =>
+      stressFilmStillBaseCss(
+        [
+          'src: url("../fonts/NotoSans.woff2")',
+          'src: url("../fonts/NotoSans.woff2")',
+          'src: url("../fonts/NotoSansSC.woff2")',
+        ].join("\n"),
+      )
+    ).toThrow(/NotoSans\.woff2/u);
+  });
+
   it("fully tears down Electron and its isolated profile", async () => {
     const runtime = await launchRuntime(320, 844);
     const child = runtime.application.process();
@@ -180,11 +487,169 @@ describe("onePix renderer Electron layout fixture", () => {
       try {
         runtime = await launchRuntime(width, height);
         const { application, page } = runtime;
+        await page.locator(".language-preference__control").waitFor();
+        await page.getByRole("button", { exact: true, name: "English" }).click();
+        await expect.poll(() => page.evaluate(() => document.documentElement.lang))
+          .toBe("en-US");
         await page.getByText("Utility ready").waitFor();
-        await page.getByRole("button", { name: "Select files" }).click();
-        await page.getByText(longPath).waitFor();
-        await page.getByRole("button", { name: "Start task" }).click();
+        await page.getByRole("combobox", { exact: true, name: "Template" }).waitFor();
+        await page.getByRole("button", { exact: true, name: "Batch" }).click();
+        const layoutTopics = Array.from(
+          { length: 100 },
+          (_, index) =>
+            `Topic ${String(index + 1).padStart(3, "0")} keeps its status readable inside the bounded Batch row`,
+        );
+        await page.getByRole("textbox", { name: "Topics" }).fill(
+          layoutTopics.join("\n"),
+        );
+        await page.getByRole("button", { name: "Create batch" }).click();
+        await page.getByRole("list", { name: "Batch items" }).waitFor();
+        await expect.poll(() =>
+          page.locator(".batch-progress-row").count()
+        ).toBe(100);
+        await page.locator(".batch-progress-status--running").waitFor();
+        const batchGeometry = await page.evaluate((viewportWidth) => {
+          const source = document.querySelector<HTMLElement>(".source-type-control");
+          const create = document.querySelector<HTMLElement>(
+            ".batch-create-form .action-button",
+          );
+          const cancel = document.querySelector<HTMLElement>(
+            'button[aria-label="Cancel batch"]',
+          );
+          const list = document.querySelector<HTMLElement>(".batch-progress-list");
+          const activity = document.querySelector<HTMLElement>(".batch-activity");
+          const history = document.querySelector<HTMLElement>("#history");
+          const rows = [...document.querySelectorAll<HTMLElement>(
+            ".batch-progress-row",
+          )];
+          const inside = (child: DOMRect, parent: DOMRect): boolean =>
+            child.left >= parent.left - 0.5 &&
+            child.right <= parent.right + 0.5 &&
+            child.top >= parent.top - 0.5 &&
+            child.bottom <= parent.bottom + 0.5;
+          const horizontallyContained = (element: HTMLElement | null): boolean => {
+            if (element === null) return false;
+            const rect = element.getBoundingClientRect();
+            return rect.width > 0 && rect.left >= -0.5 &&
+              rect.right <= viewportWidth + 0.5;
+          };
+          return {
+            activityBeforeHistory: activity !== null && history !== null &&
+              activity.getBoundingClientRect().bottom <=
+                history.getBoundingClientRect().top + 0.5,
+            cancelContained: horizontallyContained(cancel),
+            createContained: horizontallyContained(create),
+            documentOverflow:
+              document.documentElement.scrollWidth >
+                document.documentElement.clientWidth,
+            listScrolls: list !== null &&
+              list.scrollHeight > list.clientHeight + 1 &&
+              getComputedStyle(list).overflowY === "auto",
+            rowContentContained: rows.every((row) => {
+              const rowRect = row.getBoundingClientRect();
+              const topic = row.querySelector<HTMLElement>(".batch-progress-topic");
+              const status = row.querySelector<HTMLElement>(".batch-progress-status");
+              return topic !== null && status !== null &&
+                inside(topic.getBoundingClientRect(), rowRect) &&
+                inside(status.getBoundingClientRect(), rowRect);
+            }),
+            rowsDoNotOverlap: rows.every((row, index) => index === 0 ||
+              row.getBoundingClientRect().top >=
+                rows[index - 1]!.getBoundingClientRect().bottom - 0.5),
+            sourceContained: horizontallyContained(source) &&
+              source!.scrollWidth <= source!.clientWidth + 1,
+          };
+        }, width);
+        expect(batchGeometry).toEqual({
+          activityBeforeHistory: true,
+          cancelContained: true,
+          createContained: true,
+          documentOverflow: false,
+          listScrolls: true,
+          rowContentContained: true,
+          rowsDoNotOverlap: true,
+          sourceContained: true,
+        });
+        await page.getByRole("button", { name: "Cancel batch" }).click();
+        await page.locator(".batch-activity .task-status").filter({
+          hasText: "cancelled",
+        }).waitFor();
+        await page.getByRole("button", { exact: true, name: "Script" }).click();
+        await page.getByRole("combobox", { exact: true, name: "Template" }).waitFor();
+        await expect.poll(() =>
+          page.getByRole("button", { name: "Create video" }).isEnabled()
+        ).toBe(true);
+        await page.getByRole("textbox", { exact: true, name: "Script" }).fill("Renderer layout task");
+        await page.getByRole("button", { name: "Create video" }).click();
         await page.getByRole("heading", { name: "Task started" }).waitFor();
+        await page.getByRole("button", {
+          name: "OpenAI-compatible Text",
+        }).click();
+        expect(await page.locator("[data-provider-settings]").count()).toBe(1);
+        expect(await page.locator("[role=dialog]").count()).toBe(0);
+        expect(
+          await page.evaluate(
+            () => document.documentElement.scrollWidth <= innerWidth,
+          ),
+        ).toBe(true);
+        expect(await overlappingRects(page, [
+          "[data-provider-row]",
+          "[data-provider-actions]",
+        ])).toEqual([]);
+        const historyRow = page.getByRole("button", {
+          name: /Open Legacy launch reel/u,
+        });
+        await historyRow.waitFor();
+        const historyListGeometry = await page.evaluate((viewportWidth) => {
+          const selectors = [
+            ".history-toolbar",
+            ".history-stats",
+            ".history-search",
+            ".history-list-pane",
+            ".history-row",
+          ] as const;
+          return selectors.map((selector) => {
+            const element = document.querySelector<HTMLElement>(selector);
+            const rect = element?.getBoundingClientRect();
+            return {
+              clipped: element === null
+                ? true
+                : element.scrollWidth > element.clientWidth + 1,
+              height: rect?.height ?? 0,
+              left: rect?.left ?? -1,
+              right: rect?.right ?? viewportWidth + 1,
+              selector,
+              width: rect?.width ?? 0,
+            };
+          });
+        }, width);
+        expect(await overlappingRects(page, [
+          ".history-query-controls > *",
+          ".history-stats > *",
+          ".history-row > *",
+        ])).toEqual([]);
+        await historyRow.click();
+        await page.locator(".history-detail").waitFor();
+        await page.locator('video[aria-label="Final video"]').waitFor();
+        await page.locator(".history-frame").first().waitFor();
+        await page.locator(".history-frame-media img").first().scrollIntoViewIfNeeded();
+        await expect.poll(async () => page.evaluate(() => ({
+          imageReady: (() => {
+            const image = document.querySelector<HTMLImageElement>(
+              ".history-frame-media img",
+            );
+            return image?.complete === true && image.naturalWidth > 0;
+          })(),
+          videoReady: (
+            document.querySelector<HTMLVideoElement>(".history-final-media video")
+              ?.readyState ?? 0
+          ) >= 1,
+        }))).toEqual({ imageReady: true, videoReady: true });
+        expect(await overlappingRects(page, [
+          ".history-detail-actions > *",
+          ".history-detail-timestamps > *",
+          ".history-frame:first-of-type > *",
+        ])).toEqual([]);
         await application.evaluate(({ BrowserWindow }, { action, channel }) => {
           BrowserWindow.getAllWindows()[0]?.webContents.send(channel, {
             action,
@@ -210,6 +675,10 @@ describe("onePix renderer Electron layout fixture", () => {
           electronVersion: process.versions.electron,
           executablePath: process.execPath,
         }));
+        const windowContentWidth = await application.evaluate(
+          ({ BrowserWindow }) =>
+            BrowserWindow.getAllWindows()[0]?.getContentSize()[0],
+        );
         const geometry = await page.evaluate(({ expectedLayout, viewportWidth }) => {
           type Box = { bottom: number; height: number; left: number; right: number; top: number; width: number };
           const box = (element: Element | null): Box | undefined => {
@@ -232,20 +701,39 @@ describe("onePix renderer Electron layout fixture", () => {
           const main = document.querySelector("main");
           const headerContent = document.querySelector(".header-content");
           const bandContents = [...document.querySelectorAll<HTMLElement>(".band-content")];
+          const historyFrames = [...document.querySelectorAll(".history-frame")];
+          const historyRequired = [
+            document.querySelector(".history-detail"),
+            document.querySelector(".history-detail-actions"),
+            document.querySelector(".history-final-media"),
+            ...document.querySelectorAll(".history-detail-actions button"),
+            ...historyFrames,
+            ...(viewportWidth <= 859
+              ? [document.querySelector(".history-back-button")]
+              : []),
+          ];
           const required = [
             main,
             headerContent,
-            document.querySelector(".file-control"),
-            document.querySelector(".task-card"),
-            document.querySelector(".settings-grid"),
+            document.querySelector(".quick-create-form"),
+            document.querySelector(".task-activity-card"),
+            document.querySelector(".provider-editor__fields"),
             document.querySelector(".task-progress"),
-            ...document.querySelectorAll("button, input"),
+            document.querySelector(".quick-create-actions .action-button"),
+            ...historyRequired,
+            ...document.querySelectorAll("button, input, select, textarea"),
           ];
           const zeroGeometry = required
+            .filter((element) => element?.closest("details:not([open])") === null)
             .map((element) => ({ box: box(element), name: element?.getAttribute("aria-label") ?? element?.textContent?.trim() ?? "missing" }))
             .filter(({ box: value }) => value === undefined || value.width <= 0 || value.height <= 0)
             .map(({ name }) => name);
-          const clipped = [main, headerContent, ...bandContents]
+          const clipped = [
+            main,
+            headerContent,
+            ...bandContents,
+            ...historyRequired,
+          ]
             .filter((element): element is HTMLElement => element instanceof HTMLElement)
             .filter((element) => element.scrollWidth > element.clientWidth + 1)
             .map((element) => element.className || element.tagName);
@@ -253,12 +741,14 @@ describe("onePix renderer Electron layout fixture", () => {
             .map((element) => ({ box: box(element), name: element.className }))
             .filter(({ box: value }) => value === undefined || value.left < -0.5 || value.right > viewportWidth + 0.5)
             .map(({ name }) => name);
-          const taskItems = [...document.querySelectorAll(".task-grid > *")];
-          const settingItems = [...document.querySelectorAll(".settings-grid > *")];
+          const formItems = [...document.querySelectorAll(".quick-create-grid > *")];
+          const settingItems = [
+            ...document.querySelectorAll(".provider-editor__fields > *"),
+          ];
           const taskHeaderItems = [...document.querySelectorAll(".task-card-header > *")];
           const overlapNames = [
             [document.querySelector(".brand"), document.querySelector(".app-nav"), "brand/navigation"],
-            [taskItems[0] ?? null, taskItems[1] ?? null, "task columns"],
+            [formItems[1] ?? null, formItems[2] ?? null, "form fields"],
             [settingItems[0] ?? null, settingItems[1] ?? null, "setting fields"],
             [taskHeaderItems[0] ?? null, taskHeaderItems[1] ?? null, "task status/control"],
           ]
@@ -270,6 +760,9 @@ describe("onePix renderer Electron layout fixture", () => {
             1160,
           );
           const headerBox = box(headerContent);
+          const modelControl = document.querySelector<
+            HTMLInputElement | HTMLTextAreaElement
+          >('[name="model_id"]');
           return {
             apiKeys: Object.keys(window.onePix).sort(),
             bodyWidth: document.body.clientWidth,
@@ -280,11 +773,31 @@ describe("onePix renderer Electron layout fixture", () => {
             expectedContentWidth,
             hasProcess: Reflect.has(window, "process"),
             hasRequire: Reflect.has(window, "require"),
+            history: {
+              actions: document.querySelectorAll(".history-detail-actions button").length,
+              back: box(document.querySelector(".history-back-button")),
+              detail: box(document.querySelector(".history-detail")),
+              finalMedia: box(document.querySelector(".history-final-media")),
+              frameItems: historyFrames.map((frame) => box(frame)),
+              frames: historyFrames.length,
+              toolbar: box(document.querySelector(".history-toolbar")),
+            },
             layout: main?.getAttribute("data-layout"),
             main: mainBox,
+            modelControl: modelControl === null
+              ? undefined
+              : {
+                  clientHeight: modelControl.clientHeight,
+                  clientWidth: modelControl.clientWidth,
+                  scrollHeight: modelControl.scrollHeight,
+                  scrollWidth: modelControl.scrollWidth,
+                  tagName: modelControl.tagName,
+                  value: modelControl.value,
+                },
             outOfViewport,
             overlapNames,
             zeroGeometry,
+            viewportWidth: window.innerWidth,
             widthMatchesViewport: document.documentElement.scrollWidth <= viewportWidth,
             expectedLayout,
           };
@@ -293,33 +806,213 @@ describe("onePix renderer Electron layout fixture", () => {
         expect(security).toEqual({ contextIsolation: true, nodeIntegration: false, sandbox: true });
         expect(runtimeIdentity.electronVersion).toBe(electronPackageVersion);
         expect(realpathSync(runtimeIdentity.executablePath)).toBe(electronExecutable);
-        expect(geometry.apiKeys).toEqual(["dialog", "health", "settings", "task"]);
+        expect(geometry.apiKeys).toEqual([
+          "batch",
+          "health",
+          "history",
+          "providers",
+          "resource",
+          "settings",
+          "task",
+          "templates",
+          "updates",
+        ]);
         expect(geometry.hasProcess).toBe(false);
         expect(geometry.hasRequire).toBe(false);
         expect(geometry.layout).toBe(layout);
         expect(geometry.expectedLayout).toBe(layout);
-        expect(geometry.documentWidth).toBe(width);
+        expect(windowContentWidth).toBe(width);
+        expect(geometry.viewportWidth).toBeGreaterThan(0);
+        expect(geometry.viewportWidth).toBeLessThanOrEqual(width);
+        expect(geometry.documentWidth).toBeGreaterThan(0);
+        expect(geometry.documentWidth).toBeLessThanOrEqual(
+          geometry.bodyWidth,
+        );
+        expect(geometry.documentWidth).toBeLessThanOrEqual(
+          geometry.viewportWidth,
+        );
         expect(geometry.bodyWidth).toBeGreaterThan(0);
+        expect(geometry.bodyWidth).toBeLessThanOrEqual(
+          geometry.viewportWidth,
+        );
         expect(geometry.main?.width).toBe(geometry.bodyWidth);
-        expect(geometry.main?.width).toBeLessThanOrEqual(width);
+        expect(geometry.main?.width).toBeLessThanOrEqual(
+          geometry.viewportWidth,
+        );
         expect(geometry.main?.height).toBeGreaterThan(400);
+        expect(geometry.modelControl?.tagName).toBe("TEXTAREA");
+        expect(geometry.modelControl?.value).toBe(longProviderModelId);
+        expect(geometry.modelControl?.scrollWidth).toBeLessThanOrEqual(
+          (geometry.modelControl?.clientWidth ?? 0) + 1,
+        );
+        expect(geometry.modelControl?.scrollHeight).toBeLessThanOrEqual(
+          (geometry.modelControl?.clientHeight ?? 0) + 1,
+        );
+        expect(geometry.modelControl?.clientHeight).toBeGreaterThanOrEqual(
+          width <= 720 ? 44 : 38,
+        );
         expect(geometry.contentWidth).toBeCloseTo(geometry.expectedContentWidth, 0);
         expect(geometry.widthMatchesViewport).toBe(true);
+        for (const item of historyListGeometry) {
+          expect(item.width, item.selector).toBeGreaterThan(0);
+          expect(item.height, item.selector).toBeGreaterThan(0);
+          expect(item.left, item.selector).toBeGreaterThanOrEqual(-0.5);
+          expect(item.right, item.selector).toBeLessThanOrEqual(width + 0.5);
+          expect(item.clipped, item.selector).toBe(false);
+        }
+        expect(geometry.history.detail?.width).toBeGreaterThan(0);
+        expect(geometry.history.detail?.height).toBeGreaterThan(0);
+        expect(geometry.history.finalMedia?.width).toBeGreaterThan(0);
+        expect(geometry.history.finalMedia?.height).toBeGreaterThan(0);
+        expect(geometry.history.actions).toBe(4);
+        expect(geometry.history.frames).toBe(24);
+        expect(geometry.history.frameItems).toHaveLength(24);
+        for (const frame of geometry.history.frameItems) {
+          expect(frame?.width).toBeGreaterThan(0);
+          expect(frame?.height).toBeGreaterThan(0);
+        }
+        if (width <= 859) {
+          expect(geometry.history.back?.width).toBeGreaterThan(0);
+          expect(geometry.history.toolbar).toBeUndefined();
+        } else {
+          expect(geometry.history.back).toBeUndefined();
+          expect(geometry.history.toolbar?.width).toBeGreaterThan(0);
+        }
         expect(geometry.zeroGeometry).toEqual([]);
         expect(geometry.clipped).toEqual([]);
         expect(geometry.outOfViewport).toEqual([]);
         expect(geometry.overlapNames).toEqual([]);
         expect(geometry.bodyText).toContain("onePix / 一素");
         expect(geometry.bodyText).toContain("Utility ready");
-        expect(geometry.bodyText).toContain(longPath);
+        expect(geometry.bodyText).not.toMatch(/\/canonical|provider-secret/);
         expect(geometry.bodyText).toContain(longAction);
-        expect(geometry.bodyText).toContain("Connection");
+        expect(geometry.bodyText).toContain("Providers");
+        expect(geometry.bodyText).toContain("Legacy launch reel");
+        expect(await localizedLayoutGeometry(page, width)).toEqual({
+          clipped: [],
+          documentOverflow: false,
+          lang: "en-US",
+          listOverflow: [],
+          order: ["tasks", "templates", "history", "settings"],
+          outOfViewport: [],
+          sectionOverlaps: [],
+        });
+        await page.getByRole("button", {
+          exact: true,
+          name: "Simplified Chinese",
+        }).click();
+        await expect.poll(() => page.evaluate(() => document.documentElement.lang))
+          .toBe("zh-CN");
+        await page.getByText("执行服务已就绪").waitFor();
+        await page.getByRole("heading", { exact: true, name: "服务商" }).waitFor();
+        expect(await localizedLayoutGeometry(page, width)).toEqual({
+          clipped: [],
+          documentOverflow: false,
+          lang: "zh-CN",
+          listOverflow: [],
+          order: ["tasks", "templates", "history", "settings"],
+          outOfViewport: [],
+          sectionOverlaps: [],
+        });
+        expect(await overlappingRects(page, [
+          ".history-detail-actions > *",
+          ".history-detail-timestamps > *",
+          ".provider-editor__fields > *",
+          ".batch-progress-row > *",
+        ])).toEqual([]);
+        expect(await application.evaluate(
+          ({ BrowserWindow }) => BrowserWindow.getAllWindows().length,
+        )).toBe(1);
         const screenshot = await page.locator("main").screenshot();
         expect(screenshot.byteLength).toBeGreaterThan(5_000);
       } finally {
         await closeRuntime(runtime);
       }
     },
-    30_000,
+    45_000,
   );
+
+  it("keeps film-still Agent-length copy clear of the footer", async () => {
+    let runtime: LayoutRuntime | undefined;
+    try {
+      runtime = await launchRuntime(1920, 1080);
+      await runtime.page.goto(`${origin}${filmStillFixturePath}`, { waitUntil: "load" });
+      const geometry = await runtime.page.evaluate(async () => {
+        await globalThis.document.fonts.ready;
+        const canvas = globalThis.document.querySelector(".onepix-canvas");
+        const copy = globalThis.document.querySelector(".onepix-copy")?.getBoundingClientRect();
+        const text = globalThis.document.querySelector(".onepix-text")?.getBoundingClientRect();
+        const footer = globalThis.document.querySelector(".onepix-footer")?.getBoundingClientRect();
+        return {
+          copyBottom: copy?.bottom,
+          copyHeight: copy?.height,
+          copyTop: copy?.top,
+          footerTop: footer?.top,
+          fontReady: globalThis.document.fonts.check('400 24px "onePix Sans SC"', "智能 Agent"),
+          gridRows: canvas === null ? undefined : getComputedStyle(canvas).gridTemplateRows,
+          imageReady: [...globalThis.document.images].every(
+            (image) => image.complete && image.naturalWidth > 0,
+          ),
+          textContent: globalThis.document.querySelector(".onepix-text")?.textContent,
+          textBottom: text?.bottom,
+          titleContent: globalThis.document.querySelector("h1")?.textContent,
+        };
+      });
+
+      expect(geometry.fontReady).toBe(true);
+      expect(geometry.imageReady).toBe(true);
+      expect(geometry.titleContent).toBe(
+        "把零散灵感整理成可被理解、编辑与持续延展的完整视觉叙事",
+      );
+      expect(geometry.textContent).toContain("Memory、RAG、Tools 与 Skills");
+      expect(geometry.textBottom).toBeDefined();
+      expect(geometry.footerTop).toBeDefined();
+      expect(
+        geometry.footerTop! - geometry.textBottom!,
+        JSON.stringify(geometry),
+      ).toBeGreaterThanOrEqual(32);
+    } finally {
+      await closeRuntime(runtime);
+    }
+  }, 20_000);
+
+  it("keeps line-drawing text and footer inside the 94px horizontal safe area", async () => {
+    let runtime: LayoutRuntime | undefined;
+    try {
+      runtime = await launchRuntime(1080, 1920);
+      await runtime.page.goto(`${origin}${lineDrawingFixturePath}`, {
+        waitUntil: "load",
+      });
+      const geometry = await runtime.page.evaluate(async () => {
+        await globalThis.document.fonts.ready;
+        const selectors = [
+          ".onepix-kicker",
+          ".onepix-copy h1",
+          ".onepix-text",
+          ".onepix-footer",
+        ] as const;
+        return Object.fromEntries(
+          selectors.map((selector) => {
+            const rect = globalThis.document
+              .querySelector(selector)
+              ?.getBoundingClientRect();
+            return [
+              selector,
+              rect === undefined
+                ? undefined
+                : { left: rect.left, right: rect.right },
+            ];
+          }),
+        );
+      });
+
+      for (const [selector, box] of Object.entries(geometry)) {
+        expect(box, selector).toBeDefined();
+        expect(box!.left, `${selector} left`).toBeGreaterThanOrEqual(94);
+        expect(box!.right, `${selector} right`).toBeLessThanOrEqual(986);
+      }
+    } finally {
+      await closeRuntime(runtime);
+    }
+  }, 20_000);
 });

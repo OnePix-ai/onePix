@@ -1,0 +1,976 @@
+import { createHash } from "node:crypto";
+
+import { describe, expect, it, vi } from "vitest";
+
+import type {
+  ArtifactPutRequest,
+  ArtifactStore,
+  Clock,
+  TaskStore,
+} from "@onepix/application";
+import {
+  artifactRecordSchema,
+  resourceRefSchema,
+  type ArtifactRecord,
+  type TaskId,
+} from "@onepix/domain";
+import type {
+  ProviderRegistryLease,
+  SpeechSynthesisPort,
+  SpeechSynthesisRequest,
+  TextGenerationPort,
+  WorkflowExecutionPort,
+} from "@onepix/model-ports";
+import { ProviderOperationError } from "@onepix/model-ports";
+import {
+  createProviderConfigSnapshot,
+  createProviderFailure,
+} from "@onepix/provider-adapters";
+
+import {
+  StandardArtifactManifestRegistry,
+  StandardMediaService,
+} from "../src/utility/standard/media-service.js";
+import {
+  createUtilityStandardServices,
+  type UtilityStandardServiceDependencies,
+} from "../src/utility/standard/services.js";
+
+const defaultTemplate = {
+  digest: "0aaf9ed1a4406d1962dff8b3804719dfe052ca9a373c3728ef52dbda6cfe52d7",
+  id: "onepix.1080x1920.image-default",
+  version: "1.0.0",
+} as const;
+const taskId = "task_01k00000000000000000000000" as TaskId;
+
+function digest(bytes: Uint8Array): string {
+  return createHash("sha256").update(bytes).digest("hex");
+}
+
+function memoryArtifacts(clock: Clock): ArtifactStore {
+  const records: ArtifactRecord[] = [];
+  const bytes = new Map<string, Uint8Array>();
+  return {
+    async get(ownedTaskId, path) {
+      return bytes.get(`${ownedTaskId}:${path}`);
+    },
+    async list(ownedTaskId) {
+      return records.filter((record) => record.task_id === ownedTaskId);
+    },
+    async put(input: ArtifactPutRequest) {
+      const existing = records.find(
+        (record) =>
+          record.task_id === input.task_id &&
+          record.path === input.path,
+      );
+      if (existing !== undefined) return existing;
+      const record = artifactRecordSchema.parse({
+        created_at: clock.now().toISOString(),
+        kind: input.kind,
+        path: input.path,
+        schema_version: 1,
+        sha256: digest(input.bytes),
+        size: input.bytes.byteLength,
+        task_id: input.task_id,
+      });
+      records.push(record);
+      bytes.set(
+        `${record.task_id}:${record.path}`,
+        new Uint8Array(input.bytes),
+      );
+      return record;
+    },
+  };
+}
+
+function utilityStandardFixture(options: {
+  readonly audit?: (operation: string) => void;
+  readonly fixtureCapabilities: boolean;
+  readonly speech?: SpeechSynthesisPort;
+  readonly text?: TextGenerationPort;
+} = { fixtureCapabilities: true }) {
+  const clock = { now: () => new Date("2026-07-26T00:00:00.000Z") };
+  const artifactStore = memoryArtifacts(clock);
+  const externalRequests: unknown[] = [];
+  let sequence = 0;
+  const dependencies: UtilityStandardServiceDependencies = {
+    artifactStore,
+    bundleLoader: {
+      async load(id, version, bundleDigest) {
+        return {
+          manifest: {
+            agentMetadata: {
+              compatibleInputs: [],
+              summary: "Fixture bundle.",
+              tags: ["fixture"],
+              visualTraits: ["fixture"],
+            },
+            assets: [],
+            capabilities: { inputs: [], media: [] },
+            canvas: { dpr: 1, height: 1920, width: 1080 },
+            category: "image",
+            digest: bundleDigest,
+            displayName: "Fixture",
+            entry: "index.html",
+            files: [{
+              license: "Apache-2.0",
+              mediaType: "text/html",
+              path: "index.html",
+              sha256: "a".repeat(64),
+              size: 1,
+            }],
+            fonts: [],
+            hidden: false,
+            id,
+            parameters: {},
+            schemaVersion: 1,
+            version,
+          },
+        };
+      },
+    },
+    clock,
+    fixtureCapabilities: options.fixtureCapabilities,
+    fixtureCapabilityAudit: options.audit,
+    fixtureVideoBytes: new Uint8Array([0, 0, 0, 0]),
+    ids: {
+      nextArtifactId: () =>
+        `art_${(sequence++).toString(36).padStart(26, "0")}`,
+      nextCorrelationId: () =>
+        `correlation_${(sequence++).toString(36).padStart(26, "0")}`,
+      nextExternalTaskRef: () =>
+        `fixture.${(sequence++).toString(36).padStart(26, "0")}`,
+      nextRenderRequestId: () =>
+        `render_${(sequence++).toString(36).padStart(26, "0")}`,
+    },
+    renderBridge: {
+      async render(payload) {
+        externalRequests.push(payload);
+        throw new TypeError("Render bridge is not used by this fixture");
+      },
+    },
+    runtimeResolver: async () => {
+      throw new TypeError("FFmpeg is not used by this fixture");
+    },
+    taskStore: {
+      async saveMetadata() {},
+      async saveStoryboard() {},
+    } as Pick<TaskStore, "saveMetadata" | "saveStoryboard">,
+    templateCatalog: {
+      async list() {
+        return [
+          {
+            digest: "b".repeat(64),
+            id: defaultTemplate.id,
+            version: "0.9.0",
+          },
+          defaultTemplate,
+        ];
+      },
+    },
+    utilityRoot: "/tmp/onepix-standard-unit",
+    ...(options.speech === undefined ? {} : { speech: options.speech }),
+    ...(options.text === undefined ? {} : { text: options.text }),
+  };
+  return {
+    ...createUtilityStandardServices(dependencies),
+    artifactStore,
+    externalRequests,
+  };
+}
+
+function speechRequest(text: string): SpeechSynthesisRequest {
+  return {
+    budget: { max_duration_seconds: 60, max_text_characters: 1_000 },
+    correlation_id: "correlation_01k00000000000000000000000",
+    format: "wav",
+    speed: 1,
+    task_id: taskId,
+    text,
+    voice: "fixture-voice",
+  };
+}
+
+function publishingSpeech(
+  artifactStore: ArtifactStore,
+  identity: string,
+  calls: SpeechSynthesisRequest[],
+): SpeechSynthesisPort {
+  return Object.freeze({
+    async synthesize(request: SpeechSynthesisRequest) {
+      calls.push(request);
+      const bytes = new TextEncoder().encode(`speech:${identity}:${request.text}`);
+      const record = await artifactStore.put({
+        bytes,
+        kind: "audio",
+        path: `speech/${identity}.wav`,
+        task_id: request.task_id,
+      });
+      return {
+        adapter: { id: identity, version: "1.0.0" },
+        artifact: {
+          digest: record.sha256,
+          id: `art_${identity.padEnd(26, "0").slice(0, 26)}`,
+          kind: "audio" as const,
+          schema_version: 1 as const,
+          task_id: request.task_id,
+        },
+        channels: 1,
+        diagnostics: [],
+        duration_seconds: 0.25,
+        format: request.format,
+        sample_rate: 24_000,
+      };
+    },
+  });
+}
+
+describe("Utility Standard service assembly", () => {
+  it("registers Standard and resolves the reviewed default bundle exactly", async () => {
+    const fixture = utilityStandardFixture({ fixtureCapabilities: true });
+    expect(fixture.registry.get("standard", "1.0.0")).toBeDefined();
+    await expect(fixture.requests.create({
+      mode: "fixed",
+      schema_version: 1,
+      text: "Offline fixture.",
+    })).resolves.toMatchObject({
+      template: {
+        id: "onepix.1080x1920.image-default",
+      },
+    });
+    expect(fixture.externalRequests).toEqual([]);
+  });
+
+  it("does not register a null-trace Standard definition in production composition", () => {
+    const fixture = utilityStandardFixture({ fixtureCapabilities: false });
+    expect(fixture.registry.get("standard", "1.0.0")).toBeUndefined();
+  });
+
+  it("selects the exact current default version and digest", async () => {
+    const fixture = utilityStandardFixture();
+    await expect(fixture.requests.create({
+      mode: "fixed",
+      schema_version: 1,
+      text: "Current bundle.",
+    })).resolves.toMatchObject({ template: defaultTemplate });
+  });
+
+  it("preserves an explicit exact template without consulting the default", async () => {
+    const fixture = utilityStandardFixture();
+    const explicit = {
+      digest: "c".repeat(64),
+      id: "onepix.1920x1080.image-book",
+      version: "2.0.0",
+    };
+    await expect(fixture.requests.create({
+      mode: "fixed",
+      schema_version: 1,
+      template: explicit,
+      text: "Explicit bundle.",
+    })).resolves.toMatchObject({ template: explicit });
+  });
+
+  it("fails with fixed CONFIG_MISSING when a real capability is absent", async () => {
+    const fixture = utilityStandardFixture({ fixtureCapabilities: false });
+    await expect(fixture.services.capabilities.resolve({
+      media_kind: "image",
+      registry_identity: null,
+      selection: {
+        model_id: "unconfigured",
+        provider_id: "unconfigured",
+      },
+    }, new AbortController().signal)).rejects.toEqual({
+      code: "CONFIG_MISSING",
+      message: "Standard capability is not configured",
+      retryable: false,
+    });
+  });
+
+  it("publishes deterministic task-owned fixture image refs", async () => {
+    const first = utilityStandardFixture();
+    const second = utilityStandardFixture();
+    const request = {
+      correlation_id: "correlation_01k00000000000000000000000",
+      height: 32,
+      inputs: [],
+      parameters: {},
+      prompt: "A deterministic fixture image.",
+      selection: {
+        model_id: "fixture",
+        provider_id: "deterministic",
+      },
+      task_id: taskId,
+      width: 32,
+    };
+    const [left, right] = await Promise.all([
+      first.services.assets.generateImage(
+        request,
+        new AbortController().signal,
+      ),
+      second.services.assets.generateImage(
+        request,
+        new AbortController().signal,
+      ),
+    ]);
+    expect(left.artifact).toEqual(right.artifact);
+    expect(left.artifact.task_id).toBe(taskId);
+    expect(
+      (await first.artifactStore.list(taskId)).some((record) =>
+        record.sha256 === left.artifact.digest &&
+        record.kind === left.artifact.kind
+      ),
+    ).toBe(true);
+  });
+
+  it("audits deterministic fixture calls without external or paid providers", async () => {
+    const operations: string[] = [];
+    const fixture = utilityStandardFixture({
+      audit: (operation) => operations.push(operation),
+      fixtureCapabilities: true,
+    });
+
+    await expect(fixture.services.content.title({
+      narrations: ["Safe narration."],
+      source_text: "Safe source.",
+      strategy: "automatic",
+    }, new AbortController().signal)).resolves.toBe("Safe source.");
+
+    expect(operations).toEqual(["text.generate"]);
+  });
+
+  it("holds fixture text failure through three retries and recovers on resume", async () => {
+    const fixture = utilityStandardFixture();
+    const request = {
+      narrations: ["Safe narration."],
+      source_text: "[onepix-fixture-fail-until-resume] Fixed failure.",
+      strategy: "automatic" as const,
+    };
+    for (let attempt = 0; attempt < 3; attempt += 1) {
+      await expect(
+        fixture.services.content.title(request, new AbortController().signal),
+      ).rejects.toEqual({
+        code: "PROVIDER_TRANSIENT",
+        message: "Text provider is temporarily unavailable",
+        retryable: true,
+      });
+    }
+
+    await expect(
+      fixture.services.content.title(request, new AbortController().signal),
+    ).resolves.toContain("onepix-fixture");
+  });
+
+  it("makes the fixture delay cancellable without external work", async () => {
+    const fixture = utilityStandardFixture();
+    const controller = new AbortController();
+    const pending = fixture.services.content.title({
+      narrations: ["Safe narration."],
+      source_text: "[onepix-fixture-delay-once] Cancel and resume.",
+      strategy: "automatic",
+    }, controller.signal);
+    let settled = false;
+    void pending.then(
+      () => {
+        settled = true;
+      },
+      () => {
+        settled = true;
+      },
+    );
+    await new Promise<void>((resolve) => setTimeout(resolve, 25));
+    const settledBeforeAbort = settled;
+    controller.abort(new DOMException("cancel fixture", "AbortError"));
+
+    await expect(pending).rejects.toMatchObject({
+      code: "TASK_CANCELLED",
+      retryable: false,
+    });
+    expect(settledBeforeAbort).toBe(false);
+  });
+
+  it("maps capability failures without credential-bearing diagnostics", async () => {
+    const secret = "sk-proj-abcdefghijklmnopqrstuvwxyz";
+    const fixture = utilityStandardFixture({
+      fixtureCapabilities: false,
+      text: {
+        async generate() {
+          throw new ProviderOperationError(createProviderFailure({
+            adapter: { id: "provider-core", version: "1.0.0" },
+            code: "AUTHENTICATION_FAILED",
+            correlation_id: "correlation_01k00000000000000000000000",
+            detail: `Authorization: Bearer ${secret}`,
+            model_id: "configured",
+            phase: "submit",
+            provider_id: "configured",
+            retryable: false,
+          }));
+        },
+      },
+    });
+    const error = await fixture.services.content.title({
+      narrations: ["Safe narration."],
+      source_text: "Safe source.",
+      strategy: "automatic",
+    }, new AbortController().signal).catch((reason: unknown) => reason);
+    expect(error).toEqual({
+      code: "AUTH_FAILED",
+      message: "Text provider authentication failed",
+      retryable: false,
+    });
+    expect(JSON.stringify(error)).not.toContain(secret);
+  });
+
+  it("creates a frozen task context whose content overlay resolves only its lease default", async () => {
+    const fixture = utilityStandardFixture({ fixtureCapabilities: false });
+    const first = providerLease(1, "Snapshot A");
+    const second = providerLease(2, "Snapshot B");
+
+    const taskA = fixture.taskServices.create(first.lease);
+    const taskB = fixture.taskServices.create(second.lease);
+    expect(first.selections).toEqual([]);
+    expect(second.selections).toEqual([]);
+    const [titleA, titleB] = await Promise.all([
+      taskA.services.content.title({
+        narrations: ["A"],
+        source_text: "Source A",
+        strategy: "automatic",
+      }, new AbortController().signal),
+      taskB.services.content.title({
+        narrations: ["B"],
+        source_text: "Source B",
+        strategy: "automatic",
+      }, new AbortController().signal),
+    ]);
+    const contextA = await taskA.definition.createContext(
+      await fixture.requests.create({
+        mode: "fixed",
+        schema_version: 1,
+        text: "A",
+      }),
+      { emitProgress: async () => undefined, taskId },
+    );
+
+    expect(titleA).toBe("Snapshot A");
+    expect(titleB).toBe("Snapshot B");
+    expect(first.selections).toEqual([{
+      model_id: "text-1",
+      provider_id: "provider-1",
+    }]);
+    expect(second.selections).toEqual([{
+      model_id: "text-2",
+      provider_id: "provider-2",
+    }]);
+    expect(contextA.provider_snapshot).toEqual({
+      provider_snapshot_id: first.lease.snapshot_id,
+      provider_snapshot_sha256: first.lease.snapshot_id.slice(
+        "provider_snapshot_".length,
+      ),
+    });
+    expect(Object.isFrozen(contextA.provider_snapshot)).toBe(true);
+    expect(taskA.snapshot).toBe(first.lease.snapshot);
+    expect(taskA.lease).toBe(first.lease);
+  });
+
+  it("binds direct Speech to each exact task lease after a later snapshot is active", async () => {
+    const globalSpeech = vi.fn(async () => {
+      throw new TypeError("Process-global Speech must not run");
+    });
+    const fixture = utilityStandardFixture({
+      fixtureCapabilities: false,
+      speech: { synthesize: globalSpeech },
+    });
+    const requestsA: SpeechSynthesisRequest[] = [];
+    const requestsB: SpeechSynthesisRequest[] = [];
+    const first = providerLease(21, "Snapshot A", publishingSpeech(
+      fixture.artifactStore,
+      "speecha",
+      requestsA,
+    ));
+    const taskA = fixture.taskServices.create(first.lease);
+    const second = providerLease(22, "Snapshot B", publishingSpeech(
+      fixture.artifactStore,
+      "speechb",
+      requestsB,
+    ));
+    const taskB = fixture.taskServices.create(second.lease);
+
+    const [resultA, resultB] = await Promise.all([
+      taskA.services.assets.synthesizeSpeech(
+        speechRequest("Task A"),
+        new AbortController().signal,
+      ),
+      taskB.services.assets.synthesizeSpeech(
+        speechRequest("Task B"),
+        new AbortController().signal,
+      ),
+    ]);
+
+    expect(resultA.path).toBe("speech/speecha.wav");
+    expect(resultB.path).toBe("speech/speechb.wav");
+    expect(requestsA.map(({ text }) => text)).toEqual(["Task A"]);
+    expect(requestsB.map(({ text }) => text)).toEqual(["Task B"]);
+    expect(first.speechSelections).toEqual([{
+      model_id: "speech-21",
+      provider_id: "provider-21",
+    }]);
+    expect(second.speechSelections).toEqual([{
+      model_id: "speech-22",
+      provider_id: "provider-22",
+    }]);
+    expect(globalSpeech).not.toHaveBeenCalled();
+  });
+
+  it("defers a missing direct Speech default until the first local Speech call", async () => {
+    const fixture = utilityStandardFixture({ fixtureCapabilities: false });
+    const task = fixture.taskServices.create(providerLease(23, "Text only").lease);
+
+    await expect(task.services.capabilities.resolve({
+      media_kind: "audio",
+      registry_identity: null,
+      selection: null,
+    }, new AbortController().signal)).resolves.toMatchObject({
+      execution: "direct",
+      media_kind: "audio",
+    });
+    await expect(task.services.assets.synthesizeSpeech(
+      speechRequest("No direct provider"),
+      new AbortController().signal,
+    )).rejects.toEqual({
+      code: "CONFIG_MISSING",
+      message: "Speech provider is not configured",
+      retryable: false,
+    });
+  });
+
+  it("maps Speech resolution and operation failures without exposing Provider detail", async () => {
+    const fixture = utilityStandardFixture({ fixtureCapabilities: false });
+    const secret = "Authorization: Bearer speech-secret";
+    const failure = (code: "AUTHENTICATION_FAILED" | "UPSTREAM_UNAVAILABLE") =>
+      new ProviderOperationError(createProviderFailure({
+        adapter: { id: "fixture-speech", version: "1.0.0" },
+        code,
+        correlation_id: "correlation_01k00000000000000000000000",
+        detail: `${secret} https://private.example/speech`,
+        model_id: "speech-24",
+        phase: "submit",
+        provider_id: "provider-24",
+        retryable: code === "UPSTREAM_UNAVAILABLE",
+      }));
+    const resolving = providerLease(24, "Resolve failure", {
+      async synthesize() {
+        throw new TypeError("unused");
+      },
+    });
+    const resolvingLease = {
+      ...resolving.lease,
+      resolveSpeech() {
+        throw failure("AUTHENTICATION_FAILED");
+      },
+    } as ProviderRegistryLease;
+
+    let resolutionError: unknown;
+    try {
+      fixture.taskServices.create(resolvingLease);
+    } catch (error) {
+      resolutionError = error;
+    }
+    expect(resolutionError).toMatchObject({
+      code: "AUTH_FAILED",
+      message: "Speech provider authentication failed",
+      retryable: false,
+    });
+    expect(JSON.stringify(resolutionError)).not.toContain(secret);
+
+    const operating = providerLease(25, "Operation failure", {
+      async synthesize() {
+        throw failure("UPSTREAM_UNAVAILABLE");
+      },
+    });
+    const task = fixture.taskServices.create(operating.lease);
+    const operationError = await task.services.assets.synthesizeSpeech(
+      speechRequest("Provider operation"),
+      new AbortController().signal,
+    ).catch((error: unknown) => error);
+    expect(operationError).toMatchObject({
+      code: "PROVIDER_TRANSIENT",
+      message: "Speech provider is temporarily unavailable",
+      retryable: true,
+    });
+    expect(JSON.stringify(operationError)).not.toContain(secret);
+  });
+
+  it("keeps Workflow Speech available without a direct Speech default", async () => {
+    const fixture = utilityStandardFixture({ fixtureCapabilities: false });
+    const base = providerLease(26, "Workflow Speech");
+    const selection = {
+      model_id: "workflow-runtime",
+      provider_id: "comfyui.local",
+      workflow_id: "tts-edge",
+    };
+    const workflow: WorkflowExecutionPort = {
+      async submit() {
+        return {
+          adapter: { id: "comfyui", version: "1.0.0" },
+          external_task_ref: "speech.workflow.26",
+          schema_version: 1,
+          submitted_at: "2026-08-03T00:00:00.000Z",
+        };
+      },
+      async collect() {
+        throw new TypeError("collect is outside this focused test");
+      },
+      async cancel() {},
+    };
+    const lease = {
+      ...base.lease,
+      resolveWorkflow(candidate: unknown, workflowId: string) {
+        expect(candidate).toEqual(selection);
+        expect(workflowId).toBe("tts-edge");
+        return workflow;
+      },
+      workflow_catalog: [{
+        adapter: { id: "comfyui", version: "1.0.0" },
+        capabilities: ["speech"],
+        digest: "d".repeat(64),
+        display_name: "Reviewed Speech",
+        model_id: selection.model_id,
+        parameter_schema: { type: "object" },
+        provider_id: selection.provider_id,
+        supports_cancel: true,
+        version: "1.0.0",
+        workflow_id: selection.workflow_id,
+      }],
+    } as ProviderRegistryLease;
+    const task = fixture.taskServices.create(lease);
+
+    await expect(task.services.assets.submitWorkflow({
+      artifacts: [],
+      correlation_id: "correlation_01k00000000000000000000000",
+      parameters: { operation: "speech" },
+      resources: [],
+      selection,
+      task_id: taskId,
+    }, new AbortController().signal)).resolves.toMatchObject({
+      external_task_ref: "speech.workflow.26",
+    });
+  });
+
+  it("uses deterministic Speech only for fixture composition and records its audit", async () => {
+    const operations: string[] = [];
+    const fixture = utilityStandardFixture({
+      audit: (operation) => operations.push(operation),
+      fixtureCapabilities: true,
+    });
+
+    await expect(fixture.services.assets.synthesizeSpeech(
+      speechRequest("Deterministic fixture"),
+      new AbortController().signal,
+    )).resolves.toMatchObject({
+      artifact: { kind: "audio", task_id: taskId },
+    });
+    expect(operations).toEqual(["speech.synthesize"]);
+  });
+
+  it("routes direct image and video through the exact task lease defaults", async () => {
+    const fixture = utilityStandardFixture({ fixtureCapabilities: false });
+    const text = providerLease(4, "Snapshot Direct");
+    const imageSelection = {
+      model_id: "image-4",
+      provider_id: "provider-4",
+    };
+    const videoSelection = {
+      model_id: "video-4",
+      provider_id: "provider-4",
+    };
+    const imageFailure = new Error("selected image lease");
+    const videoFailure = new Error("selected video lease");
+    const resolved: unknown[] = [];
+    const directModel = (
+      capability: "image" | "video",
+      modelId: string,
+    ) => ({
+      adapter: { id: "fixture-direct", version: "1.0.0" },
+      capabilities: [capability],
+      input_modalities: ["text"],
+      model_id: modelId,
+      output_modalities: [capability],
+      parameter_schema: {},
+      provider_id: "provider-4",
+      verified: true,
+      version: "2026-08-02",
+    });
+    const lease = {
+      ...text.lease,
+      catalog: [
+        ...text.lease.catalog,
+        directModel("image", imageSelection.model_id),
+        directModel("video", videoSelection.model_id),
+      ],
+      defaults: {
+        ...text.lease.defaults,
+        image: imageSelection,
+        video: videoSelection,
+      },
+      resolveImage(selection: unknown) {
+        resolved.push(selection);
+        return { async generate() { throw imageFailure; } };
+      },
+      resolveVideo(selection: unknown) {
+        resolved.push(selection);
+        return { async generate() { throw videoFailure; } };
+      },
+    } as ProviderRegistryLease;
+    const task = fixture.taskServices.create(lease);
+    const signal = new AbortController().signal;
+
+    await expect(task.services.assets.generateImage({
+      correlation_id: "correlation_01k00000000000000000000001",
+      height: 32,
+      inputs: [],
+      parameters: {},
+      prompt: "Direct image.",
+      selection: imageSelection,
+      task_id: taskId,
+      width: 32,
+    }, signal)).rejects.toBe(imageFailure);
+    await expect(task.services.assets.generateVideo({
+      correlation_id: "correlation_01k00000000000000000000002",
+      height: 32,
+      inputs: [],
+      parameters: {},
+      prompt: "Direct video.",
+      selection: videoSelection,
+      task_id: taskId,
+      width: 32,
+    }, signal)).rejects.toBe(videoFailure);
+    expect(resolved).toEqual([imageSelection, videoSelection]);
+  });
+
+  it("routes a non-default direct model through the exact task lease selection", async () => {
+    const fixture = utilityStandardFixture({ fixtureCapabilities: false });
+    const text = providerLease(5, "Snapshot Direct Catalog");
+    const defaultSelection = {
+      model_id: "image-default-5",
+      provider_id: "provider-5",
+    };
+    const selected = {
+      model_id: "image-selected-5",
+      provider_id: "provider-5",
+    };
+    const disabled = {
+      model_id: "image-disabled-5",
+      provider_id: "provider-5",
+    };
+    const selectedFailure = new Error("selected non-default image lease");
+    const resolved: unknown[] = [];
+    const imageModel = (modelId: string) => ({
+      adapter: { id: "fixture-direct", version: "1.0.0" },
+      capabilities: ["image" as const],
+      input_modalities: ["text" as const],
+      model_id: modelId,
+      output_modalities: ["image" as const],
+      parameter_schema: {},
+      provider_id: "provider-5",
+      verified: true,
+      version: "2026-08-02",
+    });
+    const lease = {
+      ...text.lease,
+      catalog: [
+        ...text.lease.catalog,
+        imageModel(defaultSelection.model_id),
+        imageModel(selected.model_id),
+        imageModel(disabled.model_id),
+      ],
+      defaults: {
+        ...text.lease.defaults,
+        image: defaultSelection,
+      },
+      resolveImage(selection: unknown) {
+        resolved.push(selection);
+        if (JSON.stringify(selection) === JSON.stringify(disabled)) {
+          throw new ProviderOperationError(createProviderFailure({
+            adapter: { id: "fixture-direct", version: "1.0.0" },
+            code: "CAPABILITY_UNAVAILABLE",
+            correlation_id: "correlation_01k00000000000000000000004",
+            detail: "Disabled direct image model",
+            model_id: disabled.model_id,
+            phase: "configure",
+            provider_id: disabled.provider_id,
+            retryable: false,
+          }));
+        }
+        return {
+          async generate() {
+            if (JSON.stringify(selection) === JSON.stringify(selected)) {
+              throw selectedFailure;
+            }
+            throw new Error("unexpected direct image lease");
+          },
+        };
+      },
+    } as ProviderRegistryLease;
+    const task = fixture.taskServices.create(lease);
+
+    await expect(task.services.assets.generateImage({
+      correlation_id: "correlation_01k00000000000000000000003",
+      height: 32,
+      inputs: [],
+      parameters: {},
+      prompt: "Non-default direct image.",
+      selection: selected,
+      task_id: taskId,
+      width: 32,
+    }, new AbortController().signal)).rejects.toBe(selectedFailure);
+    expect(resolved).toEqual([defaultSelection, selected, disabled]);
+  });
+
+  it("fails closed when a task lease has no Text default", () => {
+    const fixture = utilityStandardFixture({ fixtureCapabilities: false });
+    const missing = providerLease(3, "Unused");
+    const lease = {
+      ...missing.lease,
+      defaults: {},
+    } as ProviderRegistryLease;
+
+    let failure: unknown;
+    try {
+      fixture.taskServices.create(lease);
+    } catch (error) {
+      failure = error;
+    }
+    expect(failure).toEqual({
+      code: "CONFIG_MISSING",
+      message: "Text provider is not configured",
+      retryable: false,
+    });
+    expect(missing.selections).toEqual([]);
+  });
+
+  it("shares one lazy verified runtime and retries only after rejection", async () => {
+    const runtime = { provider: "fixture" };
+    const resolveRuntime = vi.fn()
+      .mockRejectedValueOnce(new Error("first verification failed"))
+      .mockResolvedValue(runtime);
+    const execute = vi.fn(async () => ({
+      kind: "probe" as const,
+      probe: {
+        format: { duration: 1, format_name: "mov,mp4" },
+        streams: [
+          {
+            channels: 1,
+            codec_name: "aac",
+            codec_type: "audio" as const,
+            sample_rate: 48_000,
+          },
+          {
+            codec_name: "h264",
+            codec_type: "video" as const,
+            height: 360,
+            pixel_format: "yuv420p",
+            r_frame_rate: "30/1",
+            width: 640,
+          },
+        ],
+      },
+    }));
+    const media = new StandardMediaService({
+      artifactManifest: new StandardArtifactManifestRegistry(),
+      artifactStore: memoryArtifacts({
+        now: () => new Date("2026-07-26T00:00:00.000Z"),
+      }),
+      createExecutor: () => ({ execute }),
+      resourceBytes: {
+        async resolve(reference) {
+          return { bytes: new Uint8Array([1]), reference };
+        },
+      },
+      runtimeResolver: resolveRuntime,
+      utilityRoot: "/tmp/onepix-standard-media-unit",
+    });
+    const reference = resourceRefSchema.parse({
+      digest: "d".repeat(64),
+      id: "res_01k00000000000000000000000",
+      schema_version: 1,
+      task_id: taskId,
+    });
+
+    await expect(media.probe(
+      reference,
+      new AbortController().signal,
+    )).rejects.toThrow("first verification failed");
+    await media.probe(reference, new AbortController().signal);
+    await media.probe(reference, new AbortController().signal);
+
+    expect(resolveRuntime).toHaveBeenCalledTimes(2);
+    expect(execute).toHaveBeenCalledTimes(2);
+  });
+});
+
+function providerLease(
+  revision: number,
+  title: string,
+  speech?: SpeechSynthesisPort,
+): {
+  readonly lease: ProviderRegistryLease;
+  readonly selections: unknown[];
+  readonly speechSelections: unknown[];
+} {
+  const snapshot = createProviderConfigSnapshot({
+    defaults: {},
+    profiles: [],
+    revision,
+    schema_version: 3,
+  });
+  const selection = {
+    model_id: `text-${revision}`,
+    provider_id: `provider-${revision}`,
+  };
+  const speechSelection = {
+    model_id: `speech-${revision}`,
+    provider_id: `provider-${revision}`,
+  };
+  const selections: unknown[] = [];
+  const speechSelections: unknown[] = [];
+  const unsupported = () => {
+    throw new TypeError("Unexpected non-Text capability resolution");
+  };
+  const lease = {
+    catalog: [],
+    defaults: {
+      text: selection,
+      ...(speech === undefined ? {} : { speech: speechSelection }),
+    },
+    release() {},
+    resolveImage: unsupported,
+    resolveSpeech(candidate) {
+      if (speech === undefined) return unsupported();
+      speechSelections.push(candidate);
+      return speech;
+    },
+    resolveText(candidate) {
+      selections.push(candidate);
+      return {
+        async generate(request) {
+          return {
+            adapter: { id: "fixture", version: "1.0.0" },
+            diagnostics: [],
+            response: title,
+            response_format: request.response_format,
+          };
+        },
+      };
+    },
+    videoInputRoles: unsupported,
+    resolveVideo: unsupported,
+    resolveVision: unsupported,
+    resolveWorkflow: unsupported,
+    retain() {
+      return lease;
+    },
+    snapshot,
+    snapshot_id: snapshot.snapshot_id,
+    workflow_catalog: [],
+  } as ProviderRegistryLease;
+  return { lease, selections, speechSelections };
+}

@@ -1,0 +1,335 @@
+import {
+  batchCreateInputSchema,
+  type BatchCreateInputV1,
+  type BatchCreateOutputV1,
+  type BatchItemV1,
+  type BatchSummaryStore,
+} from "@onepix/application/batch";
+import {
+  pipelineRequestSchema,
+  taskRunSchema,
+  templateBundleRefSchema,
+  type PipelineRequestV1,
+  type TaskId,
+  type TaskRunV1,
+  type TemplateBundleRef,
+} from "@onepix/domain";
+import { describe, expect, it } from "vitest";
+
+import {
+  createUtilityBatchFixturePolicy,
+  createUtilityBatchService,
+  type UtilityBatchProgressObserver,
+} from "../src/utility/batch/service.js";
+
+const defaultTemplate: TemplateBundleRef = templateBundleRefSchema.parse({
+  digest: "a".repeat(64),
+  id: "onepix.1080x1920.image-editorial",
+  version: "1.0.0",
+});
+
+function input(topics: readonly string[]): BatchCreateInputV1 {
+  return batchCreateInputSchema.parse({
+    configuration: {
+      n_scenes: 3,
+      narration_max_words: 24,
+      narration_min_words: 8,
+      visual: { max_prompt_words: 60, min_prompt_words: 30 },
+    },
+    schema_version: 1,
+    title_prefix: "Series",
+    topics,
+  });
+}
+
+function run(
+  taskId: TaskId,
+  status: TaskRunV1["status"],
+): TaskRunV1 {
+  return taskRunSchema.parse({
+    created_at: "2026-08-04T00:00:00.000Z",
+    ...(status === "failed" || status === "cancelled" || status === "interrupted"
+      ? {
+          error: {
+            code: status === "cancelled" ? "TASK_CANCELLED" : "WORKFLOW_FAILED",
+            message: status === "cancelled" ? "Task cancelled" : "Task failed",
+            retryable: false,
+          },
+        }
+      : {}),
+    pipeline_id: "standard",
+    pipeline_version: "1.0.0",
+    schema_version: 1,
+    status,
+    task_id: taskId,
+    updated_at: "2026-08-04T00:00:01.000Z",
+  });
+}
+
+class RecordingSummaries implements BatchSummaryStore {
+  readonly values: BatchCreateOutputV1[] = [];
+
+  async save(_batchId: TaskId, value: BatchCreateOutputV1): Promise<void> {
+    this.values.push(value);
+  }
+}
+
+function progressObserver(entries: unknown[]): UtilityBatchProgressObserver {
+  return {
+    itemSettled: (item: BatchItemV1) => entries.push(["settled", item.index, item.status]),
+    itemStarted: (index: number, taskId: TaskId) => entries.push(["started", index, taskId]),
+    summaryReady: (result: BatchCreateOutputV1) => entries.push(["summary", result.counts]),
+  };
+}
+
+describe("Utility Batch service", () => {
+  it("normalizes Standard children, indexes terminal runs, and continues serially", async () => {
+    const timeline: string[] = [];
+    const requests: Array<{ request: PipelineRequestV1; taskId: TaskId }> = [];
+    const runs = new Map<TaskId, TaskRunV1>();
+    let active = 0;
+    let maxActive = 0;
+    const summaries = new RecordingSummaries();
+    const progress: unknown[] = [];
+    const service = createUtilityBatchService({
+      coordinator: {
+        cancel: async () => undefined,
+        start: async (taskId, request) => {
+          active += 1;
+          maxActive = Math.max(maxActive, active);
+          timeline.push(`start:${taskId}`);
+          requests.push({ request, taskId });
+          await Promise.resolve();
+          runs.set(taskId, run(taskId, taskId === "task_second" ? "failed" : "completed"));
+          active -= 1;
+        },
+      },
+      defaultTemplate,
+      runIndex: {
+        put: async (value) => { timeline.push(`index:${value.task_id}`); },
+      },
+      summaries,
+      taskStore: { loadRun: async (taskId) => runs.get(taskId) },
+    });
+
+    const result = await service.execute({
+      batchId: "task_batch",
+      childTaskIds: ["task_first", "task_second", "task_third"],
+      input: input(["first", "second", "third"]),
+    }, new AbortController().signal, progressObserver(progress));
+
+    expect(maxActive).toBe(1);
+    expect(timeline).toEqual([
+      "start:task_first",
+      "index:task_first",
+      "start:task_second",
+      "index:task_second",
+      "start:task_third",
+      "index:task_third",
+    ]);
+    expect(result.items.map((item) => item.status)).toEqual([
+      "succeeded",
+      "failed",
+      "succeeded",
+    ]);
+    expect(result.items[0]).toMatchObject({
+      output: { task_id: "task_first" },
+      status: "succeeded",
+    });
+    expect(summaries.values).toEqual([result]);
+    expect(progress.map((entry) => (entry as unknown[])[0])).toEqual([
+      "started", "settled", "started", "settled", "started", "settled", "summary",
+    ]);
+
+    const standard = pipelineRequestSchema.parse(requests[0]?.request);
+    expect(standard).toMatchObject({
+      input: {
+        bgm: { mode: "none", music: null, volume: 0 },
+        execution: { runninghub_concurrency: 1 },
+        mode: "generate",
+        n_scenes: 3,
+        narration_max_words: 24,
+        narration_min_words: 8,
+        speech: { mode: "local", reference_audio: null, speed: 1.2 },
+        template: defaultTemplate,
+        text: "first",
+        title: "Series - first",
+        video_fps: 30,
+      },
+      pipeline_id: "standard",
+      pipeline_version: "1.0.0",
+      schema_version: 1,
+    });
+  });
+
+  it("cancels only the active child and starts no later child", async () => {
+    const started = Promise.withResolvers<void>();
+    const released = Promise.withResolvers<void>();
+    const cancelled: TaskId[] = [];
+    const runs = new Map<TaskId, TaskRunV1>();
+    const service = createUtilityBatchService({
+      coordinator: {
+        cancel: async (taskId) => { cancelled.push(taskId); },
+        start: async (taskId) => {
+          started.resolve();
+          await released.promise;
+          runs.set(taskId, run(taskId, "cancelled"));
+        },
+      },
+      defaultTemplate,
+      runIndex: { put: async () => undefined },
+      summaries: new RecordingSummaries(),
+      taskStore: { loadRun: async (taskId) => runs.get(taskId) },
+    });
+    const controller = new AbortController();
+    const execution = service.execute({
+      batchId: "task_batch",
+      childTaskIds: ["task_first", "task_second", "task_third"],
+      input: input(["first", "second", "third"]),
+    }, controller.signal, progressObserver([]));
+
+    await started.promise;
+    controller.abort();
+    await Promise.resolve();
+    released.resolve();
+    const result = await execution;
+
+    expect(cancelled).toEqual(["task_first"]);
+    expect(result.items.map((item) => item.status)).toEqual([
+      "cancelled",
+      "not_started",
+      "not_started",
+    ]);
+  });
+
+  it("maps missing and non-terminal runs to fixed failures and continues", async () => {
+    const loaded: TaskId[] = [];
+    const service = createUtilityBatchService({
+      coordinator: {
+        cancel: async () => undefined,
+        start: async () => undefined,
+      },
+      defaultTemplate,
+      runIndex: { put: async () => undefined },
+      summaries: new RecordingSummaries(),
+      taskStore: {
+        loadRun: async (taskId) => {
+          loaded.push(taskId);
+          return taskId === "task_second" ? run(taskId, "running") : undefined;
+        },
+      },
+    });
+
+    const result = await service.execute({
+      batchId: "task_batch",
+      childTaskIds: ["task_first", "task_second"],
+      input: input(["first", "second"]),
+    }, new AbortController().signal, progressObserver([]));
+
+    expect(loaded).toEqual(["task_first", "task_second"]);
+    expect(result.items).toMatchObject([
+      { error: { code: "WORKFLOW_FAILED", message: "Batch item failed" }, status: "failed" },
+      { error: { code: "WORKFLOW_FAILED", message: "Batch item failed" }, status: "failed" },
+    ]);
+  });
+
+  it("contains deterministic fixture outcomes behind an optional child wrapper", async () => {
+    const runs = new Map<TaskId, TaskRunV1>();
+    const started: TaskId[] = [];
+    const service = createUtilityBatchService({
+      coordinator: {
+        cancel: async () => undefined,
+        start: async (taskId) => {
+          started.push(taskId);
+          runs.set(taskId, run(taskId, "completed"));
+        },
+      },
+      defaultTemplate,
+      fixturePolicy: createUtilityBatchFixturePolicy({
+        failureIndex: 1,
+        slowSecondBatch: false,
+      }),
+      runIndex: { put: async () => undefined },
+      summaries: new RecordingSummaries(),
+      taskStore: { loadRun: async (taskId) => runs.get(taskId) },
+    });
+
+    const result = await service.execute({
+      batchId: "task_batch",
+      childTaskIds: ["task_first", "task_second", "task_third"],
+      input: input(["first", "second", "third"]),
+    }, new AbortController().signal, progressObserver([]));
+
+    expect(started).toEqual(["task_first", "task_second", "task_third"]);
+    expect(result.items.map((item) => item.status)).toEqual([
+      "succeeded",
+      "failed",
+      "succeeded",
+    ]);
+    expect(result.items[1]).toMatchObject({
+      error: { code: "WORKFLOW_FAILED", message: "Batch item failed" },
+    });
+  });
+
+  it("delays only the second Batch first item until cancellation", async () => {
+    const policy = createUtilityBatchFixturePolicy({
+      slowSecondBatch: true,
+    });
+    const operation = async () => ({ output: {}, status: "succeeded" as const });
+    await expect(policy.runChild({
+      index: 0,
+      signal: new AbortController().signal,
+      taskId: "task_first",
+    }, operation)).resolves.toMatchObject({ status: "succeeded" });
+
+    const controller = new AbortController();
+    let secondOperationCalled = false;
+    const delayed = policy.runChild({
+      index: 0,
+      signal: controller.signal,
+      taskId: "task_second",
+    }, async () => {
+      secondOperationCalled = true;
+      return operation();
+    });
+    await Promise.resolve();
+    expect(secondOperationCalled).toBe(false);
+    controller.abort();
+    await expect(delayed).resolves.toMatchObject({ status: "cancelled" });
+
+    await expect(policy.runChild({
+      index: 0,
+      signal: new AbortController().signal,
+      taskId: "task_third",
+    }, operation)).resolves.toMatchObject({ status: "succeeded" });
+  });
+
+  it("rejects ID count and uniqueness violations before starting a child", async () => {
+    const started: TaskId[] = [];
+    const service = createUtilityBatchService({
+      coordinator: {
+        cancel: async () => undefined,
+        start: async (taskId) => { started.push(taskId); },
+      },
+      defaultTemplate,
+      runIndex: { put: async () => undefined },
+      summaries: new RecordingSummaries(),
+      taskStore: { loadRun: async () => undefined },
+    });
+    for (const childTaskIds of [
+      ["task_first"],
+      ["task_first", "task_first"],
+      ["task_batch", "task_second"],
+    ]) {
+      await expect(service.execute({
+        batchId: "task_batch",
+        childTaskIds,
+        input: input(["first", "second"]),
+      }, new AbortController().signal, progressObserver([]))).rejects.toMatchObject({
+        code: "INPUT_INVALID",
+        retryable: false,
+      });
+    }
+    expect(started).toEqual([]);
+  });
+});

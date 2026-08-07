@@ -1,6 +1,180 @@
-import type { UtilityEvent } from "@onepix/contracts";
+import { createHash, randomBytes } from "node:crypto";
+import { lookup as resolveHostname } from "node:dns/promises";
+import { appendFileSync, readFileSync } from "node:fs";
+import { mkdir } from "node:fs/promises";
+import { isAbsolute, join, normalize } from "node:path";
+import { setTimeout as delay } from "node:timers/promises";
 
-import { createUtilityRuntime, type UtilityPort } from "./runtime.js";
+import {
+  agentToolMetadataSchema,
+  type AgentSessionV1,
+  type AgentToolMetadataV1,
+} from "@onepix/agent-contracts";
+import {
+  AgentPlanningCoordinator,
+  canonicalSha256,
+  ContextAssembler,
+  PlanValidator,
+} from "@onepix/agent-planning";
+import {
+  DefaultTaskCoordinator,
+  type JsonValue,
+} from "@onepix/application";
+import {
+  utilityEventSchema,
+  type ProviderUtilityControl,
+  type UtilityEvent,
+} from "@onepix/contracts";
+import {
+  templateBundleRefSchema,
+  type PipelineRequestV1,
+} from "@onepix/domain";
+import {
+  createActionTransferDefinition,
+  createAssetBasedDefinition,
+  createDigitalHumanDefinition,
+  createImageToVideoDefinition,
+  PipelineRunner,
+} from "@onepix/pipelines";
+import {
+  FsArtifactStore,
+  FsBatchSummaryStore,
+  FsCheckpointStore,
+  FsDirectMediaTaskBindingPersistence,
+  FsEventStore,
+  FileAgentSessionStore,
+  FileAgentTraceStore,
+  FileDocumentStore,
+  FileMemoryStore,
+  FsHistoryRepository,
+  FsHistoryDeletion,
+  LegacyHistoryImporter,
+  FsProviderSnapshotStore,
+  FsTaskStore,
+  FsWorkflowTaskBindingPersistence,
+  TaskResourceStore,
+} from "@onepix/persistence";
+import {
+  DefaultDirectMediaTaskBindingStore,
+  WorkflowTaskBindingStore,
+  verifyProviderConfigSnapshot,
+} from "@onepix/provider-adapters";
+import {
+  ComfyUiLocalTransport,
+  ProviderEndpointPolicy,
+  ProviderHttpTransport,
+} from "@onepix/provider-adapters/node";
+import {
+  FfmpegRuntimeResolver,
+  VerifiedSpeechAudioProcessor,
+} from "@onepix/media/node";
+import {
+  ImmutableTemplateBundleLoader,
+  ImmutableTemplateCatalog,
+  createLocalServiceCapability,
+} from "@onepix/resources/node";
+import { DeterministicTokenRetriever } from "@onepix/retrieval";
+import {
+  skillManifestSchema,
+  SkillRegistry,
+  type SkillManifestV1,
+} from "@onepix/skills";
+import {
+  createMediaToolDefinitions,
+  ToolRegistry,
+} from "@onepix/tools";
+import { parse as parseWithoutDuplicateKeys } from "json-dup-key-validator";
+
+import {
+  PreviewService,
+  UtilityRenderBridgeClient,
+  type UtilityBridgeMessagePort,
+} from "./media/preview-service.js";
+import { TemplateRenderService } from "./media/template-render-service.js";
+import {
+  DefaultMediaRecoveryArtifactVerifier,
+  FfmpegMediaRecoveryProbe,
+  MediaRecoveryService,
+} from "./media/recovery.js";
+import {
+  createUtilityRuntime,
+  createUtilityTaskEventPublisher,
+  UtilityPipelineExecutionAdapter,
+  type UtilityPort,
+} from "./runtime.js";
+import {
+  createUtilityBatchFixturePolicy,
+  createUtilityBatchService,
+} from "./batch/service.js";
+import {
+  ProviderCredentialBridgeClient,
+  UtilityProviderHost,
+  UtilityDirectMediaRecoveryService,
+  UtilityDirectMediaTerminalObservationService,
+  createComfyUiWorkflowResultMaterializer,
+  createRunningHubWorkflowResultMaterializer,
+  createUtilityDirectMediaComposition,
+  createUtilityProviderMediaHttpBoundary,
+  createUtilityDirectMediaResourceResolver,
+  createUtilityDirectMediaResultMaterializer,
+  createUtilityDirectMediaTaskResourceStoreAdapter,
+  createUtilityWorkflowResourceResolver,
+  createVerifiedDirectMediaOutputRetriever,
+  createVerifiedProviderOutputDownloaderFactory,
+  loadUtilityWorkflowCatalog,
+  publishUtilityWorkflowMappings,
+} from "./provider/index.js";
+import {
+  createUtilityEdgeSpeechProbe,
+  createUtilitySpeechArtifactWriter,
+  createUtilityWorkflowSpeechFinalizer,
+} from "./speech/artifacts.js";
+import { createUtilityEdgeSpeechRuntime } from "./speech/edge-runtime.js";
+import { createUtilityStandardServices } from "./standard/services.js";
+import { createDesktopHistoryService } from "./history/services.js";
+import { HistoryExportService } from "./history/export-service.js";
+import { HistoryVideoSaveService } from "./history/video-save-service.js";
+import { prewarmWindowsMediaLauncher } from "./windows-media-launcher.js";
+import {
+  parseUtilityExecutionMode,
+  readUtilityAgentFixtureSetting,
+  readUtilityBatchFixtureSetting,
+  readUtilityFixtureCapabilitySetting,
+} from "../utility-execution-mode.js";
+import { UtilityGenerationMediaStore } from "./asset-based/generation-media-store.js";
+import {
+  createUtilityAssetBasedTaskServiceFactory,
+  createUtilityFixtureAssetBasedServices,
+} from "./asset-based/services.js";
+import { createUtilityDigitalHumanTaskServiceFactory } from
+  "./digital-human/services.js";
+import { createUtilityFixtureDigitalHumanServices } from
+  "./digital-human/fixture-services.js";
+import { UtilityDigitalHumanImageNormalizer } from
+  "./digital-human/image-normalizer.js";
+import { StandardArtifactManifestRegistry } from "./standard/media-service.js";
+import { createUtilityImageToVideoTaskServiceFactory } from
+  "./image-to-video/services.js";
+import {
+  createUtilityFixtureImageToVideoServices,
+  fixtureImageToVideoCapability,
+  type FixtureImageToVideoCapabilityAudit,
+} from "./image-to-video/fixture-services.js";
+import { createUtilityActionTransferTaskServiceFactory } from
+  "./action-transfer/services.js";
+import {
+  createUtilityFixtureActionTransferServices,
+  fixtureActionTransferCapability,
+  type FixtureActionTransferCapabilityAudit,
+} from "./action-transfer/fixture-services.js";
+import {
+  AgentUtilityService,
+  DesktopAgentPlanningPreparer,
+} from "./agent/service.js";
+import { DesktopAgentExecutionStartPort } from
+  "./agent/execution-start-port.js";
+import { createAgentRuntimeFactory } from "./agent/runtime-factory.js";
+import { createE2eAgentRuntime } from "./agent/e2e-fixture-runtime.js";
 
 interface ElectronParentPort {
   off(event: "message", listener: (event: ParentPortMessage) => void): void;
@@ -10,6 +184,7 @@ interface ElectronParentPort {
 
 interface ParentPortMessage {
   data: unknown;
+  ports?: readonly UtilityBridgeMessagePort[];
 }
 
 const parentPort = (
@@ -22,7 +197,8 @@ if (parentPort === undefined) {
 
 const utilityPort: UtilityPort = {
   onMessage(listener) {
-    const handleMessage = (event: ParentPortMessage): void => listener(event.data);
+    const handleMessage = (event: ParentPortMessage): void =>
+      listener(event.data, event.ports ?? []);
     parentPort.on("message", handleMessage);
     return () => parentPort.off("message", handleMessage);
   },
@@ -31,6 +207,830 @@ const utilityPort: UtilityPort = {
   },
 };
 
-createUtilityRuntime(utilityPort, { now: () => new Date() }, {
-  onShutdown: () => process.exit(0),
+const userDataRoot = process.argv[2];
+if (!isTrustedAbsoluteRoot(userDataRoot)) {
+  throw new Error("Utility process started without a valid user-data root");
+}
+const resourcesRoot = process.argv[3];
+if (!isTrustedAbsoluteRoot(resourcesRoot)) {
+  throw new Error("Utility process started without a valid resources root");
+}
+const executionMode = parseUtilityExecutionMode(process.argv[4]);
+const isPackaged = executionMode === "packaged";
+const repositoryRoot = normalize(join(resourcesRoot, ".."));
+const ffmpegRuntimeResolver = new FfmpegRuntimeResolver();
+const resolveFfmpegRuntime = () => ffmpegRuntimeResolver.resolve(
+  isPackaged
+    ? { isPackaged: true as const, resourcesPath: resourcesRoot }
+    : { isPackaged: false as const, repositoryRoot },
+);
+
+void prewarmWindowsMediaLauncher();
+
+const clock = { now: () => new Date() };
+const tasksRoot = join(userDataRoot, "onepix", "tasks");
+const batchesRoot = join(userDataRoot, "onepix", "batches");
+const mediaRoot = join(userDataRoot, "onepix", "media-workspaces");
+await mkdir(mediaRoot, { mode: 0o700, recursive: true });
+const taskStore = new FsTaskStore(tasksRoot);
+const historyRepository = new FsHistoryRepository(tasksRoot);
+const historyService = createDesktopHistoryService(
+  historyRepository,
+  new LegacyHistoryImporter(tasksRoot),
+  new HistoryExportService(tasksRoot, historyRepository),
+  new FsHistoryDeletion(tasksRoot),
+  new HistoryVideoSaveService(tasksRoot, historyRepository),
+);
+const checkpointStore = new FsCheckpointStore(tasksRoot);
+const eventJournal = new FsEventStore(tasksRoot);
+const providerSnapshotStore = new FsProviderSnapshotStore(tasksRoot, {
+  verify: verifyProviderConfigSnapshot,
 });
+const artifactStore = new FsArtifactStore(tasksRoot, clock);
+const taskResourceStore = new TaskResourceStore(tasksRoot);
+const artifactManifest = new StandardArtifactManifestRegistry();
+const bundleLoader = new ImmutableTemplateBundleLoader(resourcesRoot);
+const templateCatalog = new ImmutableTemplateCatalog(resourcesRoot);
+const renderBridge = new UtilityRenderBridgeClient({
+  clock,
+  publish: (event) =>
+    utilityPort.postMessage(utilityEventSchema.parse(event)),
+  timer: {
+    clearTimeout: (handle) => clearTimeout(handle as NodeJS.Timeout),
+    setTimeout: (callback, delayMs) => setTimeout(callback, delayMs),
+  },
+});
+const credentialBridge = new ProviderCredentialBridgeClient({
+  nextRequestId: () => nextOpaqueId("credential_request"),
+  requestTimeoutMs: 5_000,
+  timer: {
+    clearTimeout: (handle) => clearTimeout(handle as NodeJS.Timeout),
+    setTimeout: (callback, delayMs) => setTimeout(callback, delayMs),
+  },
+});
+const standardIds = {
+  nextArtifactId: () => nextOpaqueId("art"),
+  nextCorrelationId: () => nextOpaqueId("correlation"),
+  nextExternalTaskRef: () =>
+    `fixture.${randomBytes(16).toString("hex").slice(0, 26)}`,
+  nextRenderRequestId: () => nextOpaqueId("render"),
+};
+const speechAudioProcessor = new VerifiedSpeechAudioProcessor({
+  resolveRuntime: resolveFfmpegRuntime,
+  utilityRoot: mediaRoot,
+});
+const speechArtifactWriter = createUtilitySpeechArtifactWriter(
+  artifactStore,
+  standardIds,
+);
+const workflowSpeechFinalizer = createUtilityWorkflowSpeechFinalizer({
+  artifactStore,
+  ids: standardIds,
+  processor: speechAudioProcessor,
+});
+const taskResourceResolver = {
+  async resolve(reference: Parameters<TaskResourceStore["resolve"]>[0], signal: AbortSignal) {
+    return taskResourceStore.resolve(reference, signal);
+  },
+};
+const generationMediaStore = new UtilityGenerationMediaStore({
+  artifactManifest,
+  artifactStore,
+  resourceStore: taskResourceResolver,
+});
+const workflowResourceResolver = createUtilityWorkflowResourceResolver(
+  generationMediaStore,
+);
+const workflowCatalog = await loadUtilityWorkflowCatalog({
+  resourcesRoot,
+  userDataRoot,
+});
+const workflowBindings = new WorkflowTaskBindingStore(
+  new FsWorkflowTaskBindingPersistence(tasksRoot),
+);
+const runningHubMaterializer = createRunningHubWorkflowResultMaterializer({
+  createDownloader: createVerifiedProviderOutputDownloaderFactory({
+    artifactStore,
+    resolveRuntime: resolveFfmpegRuntime,
+    utilityRoot: mediaRoot,
+  }),
+  ids: standardIds,
+});
+const providerClock = {
+  clearTimeout: (handle: unknown) => clearTimeout(handle as NodeJS.Timeout),
+  now: () => Date.now(),
+  setTimeout: (callback: () => void, delayMs: number) =>
+    setTimeout(callback, delayMs),
+};
+const providerEndpointPolicy = new ProviderEndpointPolicy({
+  lookup: async (hostname) => {
+    const answers = await resolveHostname(hostname, {
+      all: true,
+      verbatim: true,
+    });
+    return answers.map(({ address, family }) => {
+      if (family !== 4 && family !== 6) {
+        throw new TypeError("Provider lookup returned an invalid family");
+      }
+      return { address, family };
+    });
+  },
+});
+const createProviderHttpTransport = () => new ProviderHttpTransport({
+  credentialResolver: credentialBridge,
+  endpointPolicy: providerEndpointPolicy,
+});
+const directMediaBoundary = createUtilityProviderMediaHttpBoundary();
+const directMediaTransport = directMediaBoundary.createTransport({
+  credentialResolver: credentialBridge,
+  endpointPolicy: providerEndpointPolicy,
+});
+const directMediaResources = createUtilityDirectMediaResourceResolver({
+  grantIssuer: directMediaBoundary.grantIssuer,
+  store: createUtilityDirectMediaTaskResourceStoreAdapter(generationMediaStore),
+});
+const directMediaObservations = new UtilityDirectMediaTerminalObservationService({
+  artifactStore,
+  clock,
+  eventJournal,
+});
+const directMediaBindings = new DefaultDirectMediaTaskBindingStore(
+  new FsDirectMediaTaskBindingPersistence(tasksRoot),
+  directMediaObservations,
+);
+const directMediaRecovery = new UtilityDirectMediaRecoveryService({
+  bindings: directMediaBindings,
+});
+const directMedia = createUtilityDirectMediaComposition({
+  bindings: directMediaBindings,
+  clock: providerClock,
+  createMaterializer(profile, policyId) {
+    const urlRetriever = policyId === "base64-only" || policyId === "none"
+      ? undefined
+      : createVerifiedDirectMediaOutputRetriever({
+          outputPolicy: {
+            endpoint_origin: profile.endpoint.origin,
+            policy_id: policyId,
+            result_origins: profile.result_origins,
+          },
+          utilityRoot: mediaRoot,
+        });
+    return createUtilityDirectMediaResultMaterializer({
+      artifactStore,
+      ids: standardIds,
+      resolveRuntime: resolveFfmpegRuntime,
+      utilityRoot: mediaRoot,
+      ...(urlRetriever === undefined ? {} : { urlRetriever }),
+    });
+  },
+  media: directMediaTransport,
+  observations: directMediaObservations,
+  poll_interval_ms: 1_000,
+  recovery: directMediaRecovery,
+  resources: directMediaResources,
+  sleeper: {
+    async sleep(delayMs, signal) {
+      await delay(delayMs, undefined, { signal });
+    },
+  },
+});
+const providerHost = new UtilityProviderHost({
+  clock: providerClock,
+  createHttpTransport: createProviderHttpTransport,
+  credentialResolver: credentialBridge,
+  directMedia,
+  ids: {
+    preparedProviderRegistryId: () => nextOpaqueId("provider_prepared"),
+  },
+  speech: {
+    artifactWriter: speechArtifactWriter,
+    createEdgeRuntime(profile) {
+      if (profile.endpoint.kind !== "edge-speech") {
+        throw new TypeError("Edge Speech endpoint is invalid");
+      }
+      return createUtilityEdgeSpeechRuntime({
+        authorizeOrigin: (origin, signal) =>
+          providerEndpointPolicy.authorize(origin, signal),
+        limits: profile.limits,
+      });
+    },
+    probe: createUtilityEdgeSpeechProbe(speechAudioProcessor),
+    workflowFinalizer: workflowSpeechFinalizer,
+  },
+  workflows: {
+    bindings: workflowBindings,
+    catalog: workflowCatalog,
+    clientId: () => nextOpaqueId("client"),
+    createComfyUiRuntime(profile) {
+      if (profile.endpoint.kind !== "comfyui-local") {
+        throw new TypeError("ComfyUI endpoint is invalid");
+      }
+      const endpoint = new URL(profile.endpoint.origin);
+      const capability = createLocalServiceCapability({
+        host: endpoint.hostname,
+        port: Number(endpoint.port),
+        protocol: "http:",
+      });
+      const transport = new ComfyUiLocalTransport({
+        capability,
+        limits: profile.limits,
+        origin: profile.endpoint.origin,
+      });
+      return Object.freeze({
+        materializer: createComfyUiWorkflowResultMaterializer({
+          artifactStore,
+          ids: standardIds,
+          transport,
+        }),
+        transport,
+      });
+    },
+    resources: workflowResourceResolver,
+    runningHubMaterializer,
+    publishRunningHubMappings: (mappings) =>
+      publishUtilityWorkflowMappings(userDataRoot, mappings),
+  },
+});
+const renderResourceResolver = {
+  async resolve(reference: Parameters<TaskResourceStore["resolve"]>[0], signal: AbortSignal) {
+    const resolution = await taskResourceResolver.resolve(reference, signal);
+    return {
+      digest: resolution.reference.digest,
+      mediaType: resolution.mediaType,
+      protocol: "resource" as const,
+      size: resolution.size,
+      target: resolution.reference.id,
+    };
+  },
+};
+const templateRenderer = new TemplateRenderService({
+  artifactStore,
+  bridge: renderBridge,
+  bundleLoader,
+  ids: standardIds,
+  resourceResolver: renderResourceResolver,
+});
+const previewService = new PreviewService({
+  artifactStore: {
+    async put(input, signal) {
+      throwIfAborted(signal);
+      // FsArtifactStore.put is the non-cancellable atomic publication point.
+      return artifactStore.put(input);
+    },
+  },
+  bridge: renderBridge,
+  bundleLoader,
+  clock,
+  ids: {
+    nextCorrelationId: () => nextOpaqueId("correlation"),
+    nextPreviewId: () => nextOpaqueId("preview"),
+    nextRenderRequestId: () => nextOpaqueId("render"),
+  },
+  previewTtlMs: 5 * 60_000,
+  resourceResolver: renderResourceResolver,
+  templateRenderer,
+});
+const fixtureCapabilities = readUtilityFixtureCapabilitySetting(
+  executionMode,
+  process.env.ONEPIX_M4_FIXTURE_CAPABILITIES,
+);
+const batchFixtureSetting = readUtilityBatchFixtureSetting(
+  executionMode,
+  process.env.ONEPIX_E2E_TEST_MODE,
+  fixtureCapabilities,
+  process.env.ONEPIX_M7C_FIXTURE_BATCH_FAILURE_INDEX,
+  process.env.ONEPIX_M7C_FIXTURE_BATCH_SLOW_SECOND,
+);
+const batchFixturePolicy = batchFixtureSetting === undefined
+  ? undefined
+  : createUtilityBatchFixturePolicy(batchFixtureSetting);
+const fixtureCapabilityAuditPath = join(
+  userDataRoot,
+  "onepix",
+  "m4-fixture-capability-audit.jsonl",
+);
+const fixtureCapabilityAudit = fixtureCapabilities
+  ? (operation: string) => appendFileSync(
+      fixtureCapabilityAuditPath,
+      `${JSON.stringify({
+        network: false,
+        operation,
+        paid: false,
+        provider: "deterministic",
+      })}\n`,
+      "utf8",
+    )
+  : undefined;
+const fixtureImageToVideoCapabilityAudit = fixtureCapabilities
+  ? (entry: FixtureImageToVideoCapabilityAudit) => appendFileSync(
+      fixtureCapabilityAuditPath,
+      `${JSON.stringify(entry)}\n`,
+      "utf8",
+    )
+  : undefined;
+const fixtureActionTransferCapabilityAudit = fixtureCapabilities
+  ? (entry: FixtureActionTransferCapabilityAudit) => appendFileSync(
+      fixtureCapabilityAuditPath,
+      `${JSON.stringify(entry)}\n`,
+      "utf8",
+    )
+  : undefined;
+const fixtureVideoBytes = fixtureCapabilities
+  ? new Uint8Array(readFileSync(
+      join(repositoryRoot, "tests", "fixtures", "media", "input.mp4"),
+    ))
+  : undefined;
+const standard = createUtilityStandardServices({
+  artifactManifest,
+  artifactStore,
+  bundleLoader,
+  clock,
+  fixtureCapabilities,
+  fixtureCapabilityAudit,
+  fixtureVideoBytes,
+  ids: standardIds,
+  renderBridge,
+  renderResources: renderResourceResolver,
+  resourceBytes: {
+    async resolve(reference, signal) {
+      const resolution = await generationMediaStore.resolve(reference, signal);
+      return {
+        bytes: resolution.bytes,
+        reference,
+      };
+    },
+  },
+  runtimeResolver: resolveFfmpegRuntime,
+  taskStore: fixtureCapabilities
+    ? {
+        async saveMetadata() {
+          throw new Error("Fixture metadata persistence warning");
+        },
+        saveStoryboard: (taskId, value) =>
+          taskStore.saveStoryboard(taskId, value),
+      }
+    : taskStore,
+  templateCatalog,
+  templateRenderer,
+  utilityRoot: mediaRoot,
+});
+const assetBasedTaskServices = createUtilityAssetBasedTaskServiceFactory({
+  artifactManifest,
+  artifactStore,
+  generationMedia: generationMediaStore,
+  ids: standardIds,
+  media: standard.media,
+  standardTaskServices: standard.taskServices,
+});
+const digitalHumanImageNormalizer = new UtilityDigitalHumanImageNormalizer({
+  resolveRuntime: resolveFfmpegRuntime,
+  utilityRoot: mediaRoot,
+});
+const digitalHumanTaskServices = createUtilityDigitalHumanTaskServiceFactory({
+  artifactManifest,
+  artifactStore,
+  generationMedia: generationMediaStore,
+  ids: standardIds,
+  imageNormalizer: digitalHumanImageNormalizer,
+  media: standard.media,
+  standardTaskServices: standard.taskServices,
+});
+const imageToVideoTaskServices = createUtilityImageToVideoTaskServiceFactory({
+  artifactManifest,
+  artifactStore,
+  generationMedia: generationMediaStore,
+  media: standard.media,
+  standardTaskServices: standard.taskServices,
+  workflows: workflowCatalog,
+});
+const actionTransferTaskServices = createUtilityActionTransferTaskServiceFactory({
+  artifactManifest,
+  artifactStore,
+  generationMedia: generationMediaStore,
+  media: standard.media,
+  standardTaskServices: standard.taskServices,
+  workflows: workflowCatalog,
+});
+const fixtureAssetBasedTask = fixtureCapabilities
+  ? Object.freeze({
+      definition: createAssetBasedDefinition(),
+      services: createUtilityFixtureAssetBasedServices({
+        artifactManifest,
+        artifactStore,
+        fixtureCapabilityAudit,
+        generationMedia: generationMediaStore,
+        ids: standardIds,
+        media: standard.media,
+        standard: standard.services,
+        standardTaskServices: standard.taskServices,
+      }),
+    })
+  : undefined;
+const fixtureDigitalHumanTask = fixtureCapabilities
+  ? Object.freeze({
+      definition: createDigitalHumanDefinition(),
+      services: createUtilityFixtureDigitalHumanServices({
+        artifactManifest,
+        artifactStore,
+        fixtureCapabilityAudit,
+        generationMedia: generationMediaStore,
+        ids: standardIds,
+        imageNormalizer: digitalHumanImageNormalizer,
+        media: standard.media,
+        standard: standard.services,
+      }),
+    })
+  : undefined;
+const fixtureImageToVideoTask = fixtureVideoBytes === undefined
+  ? undefined
+  : Object.freeze({
+      definition: createImageToVideoDefinition(),
+      services: createUtilityFixtureImageToVideoServices({
+        artifactManifest,
+        artifactStore,
+        ...(fixtureImageToVideoCapabilityAudit === undefined
+          ? {}
+          : { fixtureCapabilityAudit: fixtureImageToVideoCapabilityAudit }),
+        fixtureVideoBytes,
+        generationMedia: generationMediaStore,
+        media: standard.media,
+        standard: standard.services,
+      }),
+    });
+const fixtureActionTransferTask = fixtureVideoBytes === undefined
+  ? undefined
+  : Object.freeze({
+      definition: createActionTransferDefinition(),
+      services: createUtilityFixtureActionTransferServices({
+        artifactManifest,
+        artifactStore,
+        ...(fixtureActionTransferCapabilityAudit === undefined
+          ? {}
+          : { fixtureCapabilityAudit: fixtureActionTransferCapabilityAudit }),
+        fixtureVideoBytes,
+        generationMedia: generationMediaStore,
+        media: standard.media,
+        standard: standard.services,
+      }),
+    });
+const registry = standard.registry;
+const execution = new UtilityPipelineExecutionAdapter({
+  clock,
+  createRunner: (observer) => {
+    const runner = new PipelineRunner({
+      checkpointStore,
+      clock,
+      pipelineEventSink: {
+        emit: (event) => observer.onEvent({ event, kind: "pipeline" }),
+      },
+      requestHasher: {
+        hash: async (request: PipelineRequestV1) =>
+          createHash("sha256").update(canonicalJson(request)).digest("hex"),
+      },
+      sleeper: {
+        sleep: async (delayMs, signal) => {
+          await delay(delayMs, undefined, { signal });
+        },
+      },
+      traceSink: {
+        emit: (event) => observer.onEvent({ event, kind: "trace" }),
+      },
+    });
+    return {
+      run: async (request) => runner.run(
+        request as Parameters<PipelineRunner["run"]>[0],
+      ),
+      resume: async (request) => runner.resume(
+        request as Parameters<PipelineRunner["resume"]>[0],
+      ),
+    };
+  },
+  localTasks: fixtureAssetBasedTask === undefined ||
+      fixtureDigitalHumanTask === undefined ||
+      fixtureImageToVideoTask === undefined ||
+      fixtureActionTransferTask === undefined
+    ? undefined
+    : {
+        create(id, version) {
+          if (version !== "1.0.0") return undefined;
+          if (id === "asset-based") return fixtureAssetBasedTask;
+          if (id === "action-transfer") return fixtureActionTransferTask;
+          if (id === "digital-human") return fixtureDigitalHumanTask;
+          if (id === "image-to-video") return fixtureImageToVideoTask;
+          return undefined;
+        },
+      },
+  providerTasks: fixtureCapabilities
+    ? undefined
+    : {
+        actionTransferTaskServices,
+        assetBasedTaskServices,
+        digitalHumanTaskServices,
+        imageToVideoTaskServices,
+        bindings: {
+          completeTask: (taskId) => workflowBindings.completeTask(taskId),
+          async hasRecoverableTask(taskId, snapshot) {
+            return (await directMediaRecovery.discoverForTaskSnapshot({
+              snapshot,
+              task_id: taskId,
+            })) !== undefined;
+          },
+        },
+        providers: providerHost,
+        snapshots: providerSnapshotStore,
+        standardTaskServices: standard.taskServices,
+      },
+  registry,
+  services: standard.services,
+  taskRuns: taskStore,
+});
+const coordinator = new DefaultTaskCoordinator({
+  clock,
+  eventJournal,
+  execution,
+  publisher: createUtilityTaskEventPublisher(utilityPort, clock),
+  taskStore,
+});
+const defaultBatchTemplateCandidate = (await templateCatalog.list()).find(
+  (template) => !template.hidden,
+);
+if (defaultBatchTemplateCandidate === undefined) {
+  throw new Error("Utility Batch template is unavailable");
+}
+const batchService = createUtilityBatchService({
+  coordinator,
+  defaultTemplate: templateBundleRefSchema.parse({
+    digest: defaultBatchTemplateCandidate.digest,
+    id: defaultBatchTemplateCandidate.id,
+    version: defaultBatchTemplateCandidate.version,
+  }),
+  ...(batchFixturePolicy === undefined ? {} : { fixturePolicy: batchFixturePolicy }),
+  runIndex: {
+    put: (run) => historyRepository.putDerivedRun(run),
+  },
+  summaries: new FsBatchSummaryStore(batchesRoot),
+  taskStore,
+});
+let recoveryRuntime: ReturnType<FfmpegRuntimeResolver["resolve"]> | undefined;
+const recoveryProbe = new FfmpegMediaRecoveryProbe({
+  resolveRuntime: () => {
+    recoveryRuntime ??= ffmpegRuntimeResolver.resolve(
+      isPackaged
+        ? { isPackaged: true, resourcesPath: resourcesRoot }
+        : {
+            isPackaged: false,
+            repositoryRoot,
+          },
+    );
+    return recoveryRuntime;
+  },
+  utilityRoot: mediaRoot,
+});
+const mediaRecovery = new MediaRecoveryService({
+  artifactStore,
+  artifactVerifier: new DefaultMediaRecoveryArtifactVerifier({
+    mediaProbe: recoveryProbe,
+  }),
+  checkpointStore,
+  clock,
+  taskStore,
+  utilityRoot: mediaRoot,
+});
+const runtimeProviderHost = fixtureCapabilities
+  ? fixtureProviderControl(providerHost)
+  : providerHost;
+
+const agentRoot = join(userDataRoot, "onepix", "agent");
+const agentSessions = new FileAgentSessionStore(agentRoot);
+const agentTraces = new FileAgentTraceStore(agentRoot);
+const agentDocuments = new FileDocumentStore(agentRoot);
+const agentMemory = new FileMemoryStore(agentRoot);
+const agentTools = new ToolRegistry(createMediaToolDefinitions());
+const agentSkills = new SkillRegistry(
+  agentTools,
+  loadBuiltinAgentSkills(resourcesRoot),
+);
+const agentToolMetadata = await createAgentToolMetadata();
+const agentContext = new ContextAssembler({
+  documents: agentDocuments,
+  memory: agentMemory,
+  retriever: new DeterministicTokenRetriever(agentDocuments),
+  skills: agentSkills,
+  tools: agentTools,
+});
+const agentFixtureEnabled = readUtilityAgentFixtureSetting(
+  executionMode,
+  process.env.ONEPIX_E2E_TEST_MODE,
+  process.env.ONEPIX_M9_AGENT_FIXTURE,
+);
+const agentRuntime = createAgentRuntimeFactory({
+  executionMode,
+  ...(agentFixtureEnabled
+    ? {
+        fixtureRuntime: createE2eAgentRuntime(templateBundleRefSchema.parse({
+          digest: defaultBatchTemplateCandidate.digest,
+          id: defaultBatchTemplateCandidate.id,
+          version: defaultBatchTemplateCandidate.version,
+        })),
+        useFixture: true,
+      }
+    : {}),
+  providerHost,
+});
+const agentPreparer = new DesktopAgentPlanningPreparer({
+  context: agentContext,
+  pipelines: [
+    { id: "action-transfer", version: "1.0.0" },
+    { id: "asset-based", version: "1.0.0" },
+    { id: "digital-human", version: "1.0.0" },
+    { id: "image-to-video", version: "1.0.0" },
+    { id: "standard", version: "1.0.0" },
+  ],
+  promptDigest: await canonicalSha256({
+    adapter: "openai-agents",
+    prompt_version: "1.0.0",
+    schema_version: 1,
+  }),
+  runtime: agentRuntime,
+  toolMetadata: agentToolMetadata,
+});
+const agentStart = new DesktopAgentExecutionStartPort({
+  batches: {
+    async start(request, signal) {
+      await batchService.execute({
+        batchId: request.batch_id,
+        childTaskIds: request.child_task_ids,
+        input: request.input,
+      }, signal, {
+        itemSettled() {},
+        itemStarted() {},
+        summaryReady() {},
+      });
+    },
+  },
+  tasks: {
+    async cancel(taskId) {
+      await coordinator.cancel(taskId);
+    },
+    async start(taskId, request) {
+      await coordinator.start(taskId, request);
+    },
+  },
+});
+const agentValidator = new PlanValidator();
+let agentServiceRef: { publishTransition(session: AgentSessionV1): void } | undefined;
+const agentCoordinator = new AgentPlanningCoordinator({
+  clock: { now: () => clock.now().toISOString() },
+  ids: {
+    nextSessionId: () => `agt_${randomBytes(16).toString("hex")}`,
+  },
+  onTransition: (session) => agentServiceRef?.publishTransition(session),
+  preparer: agentPreparer,
+  runtime: agentRuntime.runtime,
+  sessions: agentSessions,
+  start: agentStart,
+  trace: agentTraces,
+  validation: {
+    async current(session) {
+      return (await agentPreparer.prepare(
+        session.goal_request,
+        session.agent_session_id,
+      )).validation;
+    },
+  },
+  validator: agentValidator,
+});
+const agentService = new AgentUtilityService({
+  clock: { now: () => clock.now().toISOString() },
+  coordinator: agentCoordinator,
+  documents: agentDocuments,
+  execution: agentStart,
+  nextOwnerToken: () => `agt_owner_${randomBytes(32).toString("hex")}`,
+  publish: (event) => utilityPort.postMessage(utilityEventSchema.parse(event)),
+  runtime: agentRuntime,
+  sessions: agentSessions,
+});
+agentServiceRef = agentService;
+
+createUtilityRuntime(utilityPort, clock, {
+  agentService,
+  batchService,
+  coordinator,
+  credentialBridge,
+  historyService,
+  mediaRecovery,
+  onShutdown: () => process.exit(0),
+  previewService,
+  providerHost: runtimeProviderHost,
+  renderBridge,
+});
+
+function loadBuiltinAgentSkills(root: string): readonly SkillManifestV1[] {
+  const files = [
+    "action-transfer.v1.json",
+    "asset-based.v1.json",
+    "batch.v1.json",
+    "digital-human.v1.json",
+    "image-to-video.v1.json",
+    "script-to-video.v1.json",
+  ] as const;
+  return Object.freeze(files.map((file) => {
+    const source = readFileSync(join(root, "skills", file), "utf8");
+    return skillManifestSchema.parse(parseWithoutDuplicateKeys(source, false));
+  }));
+}
+
+async function createAgentToolMetadata(): Promise<readonly AgentToolMetadataV1[]> {
+  const descriptions: Readonly<Record<string, string>> = {
+    "media.process": "Process bounded local media through the existing Pipeline Tool boundary.",
+    "media.render": "Render a bounded preview through the existing Pipeline Tool boundary.",
+    "speech.synthesize": "Synthesize approved speech through the existing Pipeline Tool boundary.",
+  };
+  const metadata = await Promise.all(createMediaToolDefinitions().map(async (definition) =>
+    agentToolMetadataSchema.parse({
+      approval: definition.approval,
+      description: descriptions[definition.id],
+      id: definition.id,
+      idempotency: definition.idempotency,
+      input_schema_digest: await canonicalSha256({
+        direction: "input",
+        tool: { id: definition.id, version: definition.version },
+      }),
+      output_schema_digest: await canonicalSha256({
+        direction: "output",
+        tool: { id: definition.id, version: definition.version },
+      }),
+      side_effect: definition.sideEffect,
+      version: definition.version,
+    })
+  ));
+  return Object.freeze(metadata.sort((left, right) =>
+    left.id.localeCompare(right.id) || left.version.localeCompare(right.version)
+  ));
+}
+
+function fixtureProviderControl(
+  host: ProviderUtilityControl & { dispose?(): void },
+): ProviderUtilityControl & { dispose?(): void } {
+  const control: ProviderUtilityControl & { dispose?(): void } = {
+    activatePrepared: (preparedId) => host.activatePrepared(preparedId),
+    applyStartupSnapshot: (snapshot) => host.applyStartupSnapshot(snapshot),
+    discardPrepared: (preparedId) => host.discardPrepared(preparedId),
+    dispose: () => host.dispose?.(),
+    listActionTransferCapabilities: async () =>
+      Object.freeze([fixtureActionTransferCapability]),
+    listConnectionCapabilities: () => host.listConnectionCapabilities(),
+    listImageToVideoCapabilities: async () =>
+      Object.freeze([fixtureImageToVideoCapability]),
+    listWorkflowCatalog: () => host.listWorkflowCatalog(),
+    prepareSnapshot: (snapshot) => host.prepareSnapshot(snapshot),
+    prepareWorkflowRefresh: (profileId, snapshot, signal) =>
+      host.prepareWorkflowRefresh(profileId, snapshot, signal),
+    testConnection: (profileId, signal) => host.testConnection(profileId, signal),
+  };
+  return Object.freeze(control);
+}
+
+function isTrustedAbsoluteRoot(value: string | undefined): value is string {
+  return (
+    value !== undefined &&
+    isAbsolute(value) &&
+    normalize(value) === value &&
+    !value.includes("\u0000")
+  );
+}
+
+function nextOpaqueId(
+  prefix:
+    | "art"
+    | "client"
+    | "correlation"
+    | "credential_request"
+    | "preview"
+    | "provider_prepared"
+    | "render",
+): string {
+  return `${prefix}_${randomBytes(16).toString("hex").slice(0, 26)}`;
+}
+
+function throwIfAborted(signal: AbortSignal): void {
+  if (signal.aborted) {
+    throw signal.reason instanceof Error
+      ? signal.reason
+      : new DOMException("Preview was cancelled", "AbortError");
+  }
+}
+
+function canonicalJson(value: JsonValue | PipelineRequestV1): string {
+  if (value === null || typeof value === "boolean" || typeof value === "number" || typeof value === "string") {
+    return JSON.stringify(value);
+  }
+  if (Array.isArray(value)) {
+    return `[${value.map((nested) => canonicalJson(nested)).join(",")}]`;
+  }
+  const object = value as Readonly<Record<string, JsonValue>>;
+  return `{${Object.keys(object)
+    .sort()
+    .map((key) => `${JSON.stringify(key)}:${canonicalJson(object[key] as JsonValue)}`)
+    .join(",")}}`;
+}

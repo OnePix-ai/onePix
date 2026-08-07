@@ -22,7 +22,12 @@ describe("desktop IPC contract exports", () => {
 
   it("keeps the task subscription event schema alongside its descriptor", () => {
     expect(ipcContract[ipcChannels.taskSubscribe].event?.safeParse({
-      event: { event_type: "frame_step", progress: 0.5 },
+      event: {
+        action: "produce assets",
+        event_type: "progress",
+        progress: 0.5,
+        stage: "produce_assets",
+      },
       task_id: "task_7f3e",
     }).success).toBe(true);
   });
@@ -52,22 +57,90 @@ describe("desktop IPC contract exports", () => {
       { ok: true }
     >["value"];
     type SettingsValue = IpcRequest<typeof ipcChannels.settingsUpdate>["settings"];
+    type ProviderDraft = IpcRequest<typeof ipcChannels.providerUpsert>["profile"];
+    type ProviderListValue = Extract<
+      IpcResponse<typeof ipcChannels.providerList>,
+      { ok: true }
+    >["value"];
     type Subscription = ReturnType<OnePixApi["task"]["subscribe"]>;
+    type HistoryVideoSaveValue = Extract<
+      IpcResponse<typeof ipcChannels.historySaveVideo>,
+      { ok: true }
+    >["value"];
 
-    expectTypeOf<keyof OnePixApi>().toEqualTypeOf<"health" | "task" | "settings" | "dialog">();
-    expectTypeOf<keyof OnePixApi["health"]>().toEqualTypeOf<"get">();
-    expectTypeOf<keyof OnePixApi["task"]>().toEqualTypeOf<
-      "start" | "cancel" | "resume" | "subscribe"
+    expectTypeOf<keyof OnePixApi>().toEqualTypeOf<
+      | "agent"
+      | "batch"
+      | "health"
+      | "history"
+      | "providers"
+      | "resource"
+      | "settings"
+      | "task"
+      | "templates"
+      | "updates"
     >();
+    expectTypeOf<keyof OnePixApi["agent"]>().toEqualTypeOf<
+      "approveAndStart" | "cancel" | "current" | "importDocument" | "plan" |
+        "reject" | "removeDocument" | "subscribe"
+    >();
+    expectTypeOf<keyof OnePixApi["batch"]>().toEqualTypeOf<
+      "cancel" | "start" | "subscribe"
+    >();
+    expectTypeOf<keyof OnePixApi["health"]>().toEqualTypeOf<"get">();
+    expectTypeOf<keyof OnePixApi["history"]>().toEqualTypeOf<
+      "deleteTask" | "exportTask" | "get" | "importLegacy" | "list" |
+        "saveVideo"
+    >();
+    expectTypeOf<HistoryVideoSaveValue>().toMatchTypeOf<
+      | { readonly schema_version: 1; readonly status: "cancelled" }
+      | {
+        readonly display_name: string;
+        readonly schema_version: 1;
+        readonly status: "saved";
+      }
+    >();
+    expectTypeOf<keyof OnePixApi["providers"]>().toEqualTypeOf<
+      | "actionTransferCatalog"
+      | "catalog"
+      | "i2vCatalog"
+      | "list"
+      | "refreshWorkflows"
+      | "setCredential"
+      | "test"
+      | "upsert"
+      | "workflowCatalog"
+    >();
+    expectTypeOf<keyof OnePixApi["task"]>().toEqualTypeOf<
+      "cancel" | "prepare" | "resume" | "start" | "subscribe"
+    >();
+    expectTypeOf<keyof OnePixApi["resource"]>().toEqualTypeOf<
+      "select" | "selectAssets" | "selectImages"
+    >();
+    expectTypeOf<Parameters<OnePixApi["resource"]["select"]>[1]>()
+      .toEqualTypeOf<"audio" | "image" | "video">();
     expectTypeOf<keyof OnePixApi["settings"]>().toEqualTypeOf<"get" | "update">();
-    expectTypeOf<keyof OnePixApi["dialog"]>().toEqualTypeOf<"selectFiles">();
+    expectTypeOf<keyof OnePixApi["templates"]>().toEqualTypeOf<"list" | "preview">();
+    expectTypeOf<keyof OnePixApi["updates"]>().toEqualTypeOf<
+      "check" | "download" | "get" | "restartAndInstall" | "subscribe"
+    >();
     expectTypeOf<Parameters<OnePixApi["task"]["start"]>[0]>().toEqualTypeOf<
+      IpcRequest<typeof ipcChannels.taskStart>["task_id"]
+    >();
+    expectTypeOf<Parameters<OnePixApi["task"]["start"]>[1]>().toEqualTypeOf<
       IpcRequest<typeof ipcChannels.taskStart>["input"]
     >();
     expectTypeOf<Awaited<ReturnType<OnePixApi["task"]["start"]>>>().toEqualTypeOf<
       TaskStartValue
     >();
     expectTypeOf<Parameters<OnePixApi["settings"]["update"]>[0]>().toEqualTypeOf<SettingsValue>();
+    expectTypeOf<Parameters<OnePixApi["providers"]["upsert"]>[0]>()
+      .toEqualTypeOf<ProviderDraft>();
+    expectTypeOf<Awaited<ReturnType<OnePixApi["providers"]["list"]>>>()
+      .toEqualTypeOf<ProviderListValue["profiles"]>();
+    expectTypeOf<ProviderDraft>().not.toHaveProperty("credential_ref");
+    expectTypeOf<ProviderListValue["profiles"][number]>()
+      .not.toHaveProperty("credential_ref");
     expectTypeOf<Parameters<OnePixApi["task"]["subscribe"]>[1]>().toEqualTypeOf<
       (event: TaskEvent) => void
     >();

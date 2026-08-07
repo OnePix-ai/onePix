@@ -1,0 +1,1050 @@
+import { describe, expect, it } from "vitest";
+
+import {
+  ProviderOperationError,
+  type ImageGenerationPort,
+  type ModelDescriptor,
+  type ProviderCapability,
+  type ProviderConfigSnapshot,
+  type ProviderDescriptor,
+  type SpeechSynthesisPort,
+  type StrictJsonRecord,
+  type TextGenerationPort,
+  type VideoGenerationPort,
+  type VisionAnalysisPort,
+  type WorkflowDescriptor,
+  type WorkflowExecutionPort,
+} from "@onepix/model-ports";
+
+import {
+  createDirectMediaModelBinding,
+  createDirectMediaParameterValidator,
+  createDirectMediaProtocolBinding,
+  createProviderConfigSnapshot,
+  ImmutableProviderRegistrySnapshot,
+  ProviderConcurrencyRegistry,
+  ProviderRegistryManager,
+  type DirectMediaModelBinding,
+  type ProviderAdapterContext,
+  type ProviderAdapterRegistration,
+  type ProviderConnectionCapability,
+  type ProviderSemaphoreClock,
+} from "@onepix/provider-adapters";
+
+const CLOCK: ProviderSemaphoreClock = {
+  now: () => 0,
+  setTimeout: (callback, delayMs) => setTimeout(callback, delayMs),
+  clearTimeout: (handle) => clearTimeout(handle as ReturnType<typeof setTimeout>),
+};
+const CONCURRENCY = new ProviderConcurrencyRegistry(CLOCK);
+const HTTP = {} as never;
+
+function model(input: {
+  readonly adapter?: { readonly id: string; readonly version: string };
+  readonly capabilities?: readonly ProviderCapability[];
+  readonly model_id?: string;
+  readonly parameter_schema?: StrictJsonRecord;
+  readonly provider_id?: string;
+  readonly verified?: boolean;
+  readonly version?: string;
+} = {}): ModelDescriptor {
+  return {
+    adapter: input.adapter ?? { id: "adapter-a", version: "1.0.0" },
+    capabilities: input.capabilities ?? ["text"],
+    input_modalities: ["text"],
+    model_id: input.model_id ?? "model-a",
+    output_modalities: ["text"],
+    parameter_schema: input.parameter_schema ?? {},
+    provider_id: input.provider_id ?? "provider-a",
+    verified: input.verified ?? true,
+    version: input.version ?? "2026-07-28",
+  };
+}
+
+function descriptor(input: {
+  readonly adapter?: { readonly id: string; readonly version: string };
+  readonly capabilities?: readonly ProviderCapability[];
+  readonly provider_id?: string;
+} = {}): ProviderDescriptor {
+  return {
+    adapter: input.adapter ?? { id: "adapter-a", version: "1.0.0" },
+    capabilities: input.capabilities ?? ["text"],
+    config_schema_version: 1,
+    display_name: input.provider_id ?? "provider-a",
+    provider_id: input.provider_id ?? "provider-a",
+    transport_kinds: ["https"],
+  };
+}
+
+function snapshot(
+  profiles: readonly ModelDescriptor[],
+  defaults: ProviderConfigSnapshot["defaults"] = {},
+  revision = 1,
+): ProviderConfigSnapshot {
+  return createProviderConfigSnapshot({
+    defaults,
+    profiles: profiles.map((entry, index) => ({
+      adapter: entry.adapter,
+      credential_kind: "bearer" as const,
+      credential_ref: `credential_01j0000000000000000000000${index}`,
+      display_name: entry.provider_id,
+      enabled: true,
+      limits: {
+        concurrency: 1,
+        connect_timeout_ms: 1_000,
+        first_byte_timeout_ms: 1_000,
+        idle_timeout_ms: 1_000,
+        max_attempts: 1,
+        retry_base_delay_ms: 1,
+        retry_max_delay_ms: 1,
+        total_timeout_ms: 1_000,
+      },
+      models: [entry],
+      endpoint: { kind: "https", origin: `https://${entry.provider_id}.example`, proxy: null },
+      profile_id: `provider_profile_01j0000000000000000000000${index}`,
+      provider_id: entry.provider_id,
+      result_origins: [`https://${entry.provider_id}.example`],
+    })),
+    revision,
+    schema_version: 3,
+  });
+}
+
+function registration(
+  entry = model(),
+  options: {
+    readonly descriptor?: ProviderDescriptor;
+    readonly connection?: ProviderConnectionCapability;
+    readonly directMediaBindings?: readonly DirectMediaModelBinding[];
+    readonly dispose?: () => void;
+    readonly createImage?: (model: ModelDescriptor, context: ProviderAdapterContext) => ImageGenerationPort;
+    readonly createSpeech?: (model: ModelDescriptor, context: ProviderAdapterContext) => SpeechSynthesisPort;
+    readonly createText?: (model: ModelDescriptor, context: ProviderAdapterContext) => TextGenerationPort;
+    readonly createVideo?: (model: ModelDescriptor, context: ProviderAdapterContext) => VideoGenerationPort;
+    readonly createVision?: (model: ModelDescriptor, context: ProviderAdapterContext) => VisionAnalysisPort;
+    readonly createWorkflow?: (
+      model: ModelDescriptor,
+      workflow: WorkflowDescriptor,
+      context: ProviderAdapterContext,
+    ) => WorkflowExecutionPort;
+    readonly workflows?: readonly WorkflowDescriptor[];
+  } = {},
+): ProviderAdapterRegistration {
+  return {
+    connection: options.connection ?? Object.freeze({ mode: "local-validation" as const }),
+    descriptor: options.descriptor ?? descriptor({
+      adapter: entry.adapter,
+      capabilities: entry.capabilities as readonly ProviderCapability[],
+      provider_id: entry.provider_id,
+    }),
+    models: [entry],
+    dispose: options.dispose ?? (() => undefined),
+    ...(entry.capabilities.includes("text")
+      ? {
+          createText: options.createText === undefined
+            ? () => ({ generate: async () => { throw new Error("not used"); } })
+            : (registered: ModelDescriptor, context: ProviderAdapterContext) =>
+                options.createText!(registered, context),
+        }
+      : {}),
+    ...(options.createImage === undefined ? {} : { createImage: options.createImage }),
+    ...(options.createSpeech === undefined ? {} : { createSpeech: options.createSpeech }),
+    ...(options.createVideo === undefined ? {} : { createVideo: options.createVideo }),
+    ...(options.createVision === undefined ? {} : { createVision: options.createVision }),
+    ...(options.createWorkflow === undefined ? {} : { createWorkflow: options.createWorkflow }),
+    ...(options.directMediaBindings === undefined ? {} : { directMediaBindings: options.directMediaBindings }),
+    ...(options.workflows === undefined ? {} : { workflows: options.workflows }),
+  };
+}
+
+function workflow(
+  entry: ModelDescriptor,
+  workflow_id = "image-flux",
+  adapter = entry.adapter,
+): WorkflowDescriptor {
+  return {
+    adapter,
+    capabilities: ["image"],
+    digest: "a".repeat(64),
+    display_name: workflow_id,
+    model_id: entry.model_id,
+    parameter_schema: {},
+    provider_id: entry.provider_id,
+    supports_cancel: true,
+    version: "1.0.0",
+    workflow_id,
+  };
+}
+
+function build(
+  config: ProviderConfigSnapshot,
+  registrations: readonly ProviderAdapterRegistration[] = config.profiles.map((profile) =>
+    registration(profile.models[0]!),
+  ),
+): ImmutableProviderRegistrySnapshot {
+  return new ImmutableProviderRegistrySnapshot({
+    concurrency: CONCURRENCY,
+    http: HTTP,
+    registrations,
+    snapshot: config,
+  });
+}
+
+function expectCapabilityUnavailable(action: () => unknown): void {
+  try {
+    action();
+  } catch (error) {
+    expect(error).toBeInstanceOf(ProviderOperationError);
+    expect((error as ProviderOperationError).failure).toMatchObject({
+      code: "CAPABILITY_UNAVAILABLE",
+      phase: "configure",
+      retryable: false,
+    });
+    return;
+  }
+  throw new Error("Expected CAPABILITY_UNAVAILABLE");
+}
+
+function expectUnavailableState(action: () => unknown): void {
+  expect(action).toThrowError(TypeError);
+  expect(action).toThrow("Provider registry is unavailable");
+}
+
+describe("ImmutableProviderRegistrySnapshot", () => {
+  it("sorts and freezes its catalog while passing the exact registration context to Text", () => {
+    const alpha = model({ model_id: "alpha", provider_id: "provider-a" });
+    const beta = model({
+      adapter: { id: "adapter-b", version: "1.0.0" },
+      model_id: "beta",
+      provider_id: "provider-b",
+    });
+    const config = snapshot([beta, alpha]);
+    let created: {
+      readonly model_id: string;
+      readonly profile: ProviderConfigSnapshot["profiles"][number];
+      readonly snapshot_id: string;
+    } | undefined;
+    const registry = build(config, [
+      registration(beta),
+      registration(alpha, {
+        createText: (registered, context) => {
+          created = {
+            model_id: registered.model_id,
+            profile: context.profile,
+            snapshot_id: context.snapshot_id,
+          };
+          return { generate: async () => { throw new Error("not used"); } };
+        },
+      }),
+    ]);
+
+    registry.resolveText({ model_id: "alpha", provider_id: "provider-a" });
+
+    expect(registry.catalog.map((entry) => `${entry.provider_id}:${entry.model_id}`))
+      .toEqual(["provider-a:alpha", "provider-b:beta"]);
+    expect(created).toEqual({
+      model_id: "alpha",
+      profile: registry.snapshot.profiles.find(({ provider_id }) => provider_id === "provider-a"),
+      snapshot_id: config.snapshot_id,
+    });
+    expect(Object.isFrozen(created?.profile)).toBe(true);
+    expect(Object.isFrozen(created?.profile.limits)).toBe(true);
+    expect(Object.isFrozen(created?.profile.models)).toBe(true);
+    expect(Object.isFrozen(registry.catalog)).toBe(true);
+    expect(Object.isFrozen(registry.catalog[0]!)).toBe(true);
+    expect(Object.isFrozen(registry.defaults)).toBe(true);
+    expect(Object.isFrozen(registry.snapshot.profiles[0]!.adapter)).toBe(true);
+    expect(() => (registry.catalog as ModelDescriptor[]).push(alpha)).toThrow();
+  });
+
+  it("rejects duplicate registration providers and duplicate configured model identities", () => {
+    const configured = model();
+    expect(() => build(snapshot([configured]), [registration(configured), registration(configured)])).toThrow();
+
+    const duplicate = model({ model_id: configured.model_id, provider_id: configured.provider_id });
+    expect(() => build(snapshot([configured, duplicate]))).toThrow();
+  });
+
+  it("rejects defaults that do not resolve to one enabled verified configured model", () => {
+    const configured = model();
+    const safe = snapshot([configured]);
+    const missing = {
+      ...safe,
+      defaults: { text: { model_id: "missing", provider_id: configured.provider_id } },
+    } as ProviderConfigSnapshot;
+    const disabled = {
+      ...safe,
+      profiles: safe.profiles.map((profile) => ({ ...profile, enabled: false })),
+    } as ProviderConfigSnapshot;
+    const unverified = {
+      ...safe,
+      profiles: safe.profiles.map((profile) => ({
+        ...profile,
+        models: profile.models.map((entry) => ({ ...entry, verified: false })),
+      })),
+    } as ProviderConfigSnapshot;
+
+    expect(() => build(missing)).toThrow();
+    expect(() => build({ ...disabled, defaults: { text: { model_id: configured.model_id, provider_id: configured.provider_id } } })).toThrow();
+    expect(() => build({ ...unverified, defaults: { text: { model_id: configured.model_id, provider_id: configured.provider_id } } })).toThrow();
+  });
+
+  it("does not resolve a disabled profile", () => {
+    const configured = model();
+    const safe = snapshot([configured]);
+    const disabled = {
+      ...safe,
+      profiles: safe.profiles.map((profile) => ({ ...profile, enabled: false })),
+    } as ProviderConfigSnapshot;
+    const registry = build(disabled);
+
+    expectCapabilityUnavailable(() => registry.resolveText({
+      model_id: configured.model_id,
+      provider_id: configured.provider_id,
+    }));
+  });
+
+  it("rejects provider, model, and capability mismatches before exposing a resolver", () => {
+    const configured = model();
+    const wrongModel = model({ model_id: "other" });
+    expect(() => build(snapshot([configured]), [registration(wrongModel)])).toThrow();
+    expect(() => build(snapshot([configured]), [registration(configured, {
+      descriptor: descriptor({ capabilities: ["image"] }),
+    })])).toThrow();
+
+    const registry = build(snapshot([configured]));
+    expectCapabilityUnavailable(() => registry.resolveText({
+      model_id: "other",
+      provider_id: configured.provider_id,
+    }));
+  });
+
+  it("rejects non-default Text declarations without a Text factory", () => {
+    const configured = model({ model_id: "non-default-text" });
+    const { createText: _createText, ...withoutTextFactory } = registration(configured);
+
+    expect(() => build(snapshot([configured]), [withoutTextFactory])).toThrow();
+  });
+
+  it("rejects a Text factory when the registration does not declare Text", () => {
+    const configured = model({
+      capabilities: ["speech"],
+      model_id: "speech-only",
+    });
+    const speechRegistration = registration(configured, {
+      createSpeech: () => ({} as SpeechSynthesisPort),
+    });
+
+    expect(() => build(snapshot([configured]), [{
+      ...speechRegistration,
+      createText: () => ({} as TextGenerationPort),
+    }])).toThrow();
+  });
+
+  it("returns typed capability failures for every non-Text registry resolver", () => {
+    const registry = build(snapshot([model()]));
+    const selection = { model_id: "model-a", provider_id: "provider-a" };
+
+    expectCapabilityUnavailable(() => registry.resolveVision(selection));
+    expectCapabilityUnavailable(() => registry.resolveImage(selection));
+    expectCapabilityUnavailable(() => registry.resolveVideo(selection));
+    expectCapabilityUnavailable(() => registry.resolveSpeech(selection));
+    expectCapabilityUnavailable(() => registry.resolveWorkflow(selection, "image-flux"));
+  });
+
+  it("resolves Vision, Image, Video, and Speech only through their exact factories", () => {
+    const parameters = createDirectMediaParameterValidator({
+      quality: { kind: "enum", values: ["standard", "high"] },
+    });
+    const configured = model({
+      adapter: { id: "dashscope-media", version: "1.0.0" },
+      capabilities: ["vision", "image", "video", "speech"],
+      model_id: "exact-media-model",
+      parameter_schema: parameters.parameter_schema,
+      provider_id: "dashscope",
+      version: "2026-08-01",
+    });
+    const protocol = (input: {
+      readonly capability: "vision" | "image" | "video";
+      readonly operation: "dashscope-vision" | "dashscope-image" | "dashscope-video";
+      readonly protocol: string;
+      readonly submission: "synchronous" | "async-task";
+    }) => createDirectMediaModelBinding({
+      model: configured,
+      parameters,
+      protocol: createDirectMediaProtocolBinding({
+        adapter: configured.adapter,
+        capability: input.capability,
+        input_roles: input.capability === "image" ? ["reference_image"] : [],
+        model_id: configured.model_id,
+        model_version: configured.version,
+        operation: input.operation,
+        output_policy: input.capability === "vision" ? "none" : "dashscope-managed",
+        protocol: input.protocol,
+        provider_id: configured.provider_id,
+        submission: input.submission,
+        supports_cancel: false,
+        version: "1.0.0",
+      }),
+    });
+    const visionPort = {} as VisionAnalysisPort;
+    const imagePort = {} as ImageGenerationPort;
+    const videoPort = {} as VideoGenerationPort;
+    const speechPort = {} as SpeechSynthesisPort;
+    const registry = build(snapshot([configured], {
+      image: { model_id: configured.model_id, provider_id: configured.provider_id },
+      speech: { model_id: configured.model_id, provider_id: configured.provider_id },
+      video: { model_id: configured.model_id, provider_id: configured.provider_id },
+      vision: { model_id: configured.model_id, provider_id: configured.provider_id },
+    }), [registration(configured, {
+      createImage: () => imagePort,
+      createSpeech: () => speechPort,
+      createVideo: () => videoPort,
+      createVision: () => visionPort,
+      directMediaBindings: [
+        protocol({ capability: "vision", operation: "dashscope-vision", protocol: "dashscope-vl-sync", submission: "synchronous" }),
+        protocol({ capability: "image", operation: "dashscope-image", protocol: "dashscope-image-sync", submission: "synchronous" }),
+        protocol({ capability: "video", operation: "dashscope-video", protocol: "dashscope-video-async", submission: "async-task" }),
+      ],
+    })]);
+    const selection = { model_id: configured.model_id, provider_id: configured.provider_id };
+
+    expect(registry.resolveVision(selection)).toBe(visionPort);
+    expect(registry.resolveImage(selection)).toBe(imagePort);
+    expect(registry.resolveVideo(selection)).toBe(videoPort);
+    expect(registry.resolveSpeech(selection)).toBe(speechPort);
+  });
+
+  it("returns frozen exact video input roles only for a resolvable direct model", () => {
+    const parameters = createDirectMediaParameterValidator({});
+    const configured = model({
+      adapter: { id: "dashscope-media", version: "1.0.0" },
+      capabilities: ["video"],
+      model_id: "wan2.7-i2v-2026-04-25",
+      parameter_schema: parameters.parameter_schema,
+      provider_id: "dashscope",
+      version: "2026-04-25",
+    });
+    const binding = createDirectMediaModelBinding({
+      model: configured,
+      parameters,
+      protocol: createDirectMediaProtocolBinding({
+        adapter: configured.adapter,
+        capability: "video",
+        input_roles: ["first_frame", "last_frame", "driving_audio"],
+        model_id: configured.model_id,
+        model_version: configured.version,
+        operation: "dashscope-video",
+        output_policy: "dashscope-managed",
+        protocol: "dashscope-video-wan-media",
+        provider_id: configured.provider_id,
+        submission: "async-task",
+        supports_cancel: true,
+        version: "1.0.0",
+      }),
+    });
+    const registry = build(snapshot([configured]), [registration(configured, {
+      createVideo: () => ({} as VideoGenerationPort),
+      directMediaBindings: [binding],
+    })]);
+    const selection = {
+      model_id: configured.model_id,
+      provider_id: configured.provider_id,
+    };
+
+    const roles = registry.videoInputRoles(selection);
+
+    expect(roles).toEqual(["first_frame", "last_frame", "driving_audio"]);
+    expect(Object.isFrozen(roles)).toBe(true);
+    expect(() => (roles as string[]).push("reference_image")).toThrow();
+    expectCapabilityUnavailable(() => registry.videoInputRoles({
+      ...selection,
+      workflow_id: "i2v-ltx2",
+    }));
+
+    const unverified = { ...configured, verified: false };
+    const unverifiedRegistry = build(snapshot([unverified]), [
+      registration(configured, {
+        createVideo: () => ({} as VideoGenerationPort),
+        directMediaBindings: [binding],
+      }),
+    ]);
+    expectCapabilityUnavailable(() => unverifiedRegistry.videoInputRoles(selection));
+  });
+
+  it("rejects missing, duplicate, or identity-mismatched direct-media bindings and factories", () => {
+    const parameters = createDirectMediaParameterValidator({});
+    const configured = model({
+      adapter: { id: "dashscope-media", version: "1.0.0" },
+      capabilities: ["image"],
+      model_id: "wan2.7-image",
+      parameter_schema: parameters.parameter_schema,
+      provider_id: "dashscope",
+      version: "2026-01-01",
+    });
+    const exact = createDirectMediaModelBinding({
+      model: configured,
+      parameters,
+      protocol: createDirectMediaProtocolBinding({
+        adapter: configured.adapter,
+        capability: "image",
+        input_roles: ["reference_image"],
+        model_id: configured.model_id,
+        model_version: configured.version,
+        operation: "dashscope-image",
+        output_policy: "dashscope-managed",
+        protocol: "dashscope-image-2.7-sync",
+        provider_id: configured.provider_id,
+        submission: "synchronous",
+        supports_cancel: false,
+        version: "1.0.0",
+      }),
+    });
+    const otherModel = { ...configured, model_id: "wan2.7-image-pro" };
+    const { digest: _digest, ...otherProtocolBody } = exact.protocol;
+    const other = createDirectMediaModelBinding({
+      model: otherModel,
+      parameters,
+      protocol: createDirectMediaProtocolBinding({
+        ...otherProtocolBody,
+        model_id: otherModel.model_id,
+      }),
+    });
+    const factory = () => ({} as ImageGenerationPort);
+
+    expect(() => build(snapshot([configured]), [registration(configured, {
+      createImage: factory,
+    })])).toThrow();
+    expect(() => build(snapshot([configured]), [registration(configured, {
+      directMediaBindings: [exact],
+    })])).toThrow();
+    expect(() => build(snapshot([configured]), [registration(configured, {
+      createImage: factory,
+      directMediaBindings: [exact, exact],
+    })])).toThrow();
+    expect(() => build(snapshot([configured]), [registration(configured, {
+      createImage: factory,
+      directMediaBindings: [other],
+    })])).toThrow();
+  });
+
+  it("rejects an unverified direct-media default even when its exact binding exists", () => {
+    const parameters = createDirectMediaParameterValidator({});
+    const registered = model({
+      adapter: { id: "dashscope-media", version: "1.0.0" },
+      capabilities: ["image"],
+      model_id: "wan2.7-image",
+      parameter_schema: parameters.parameter_schema,
+      provider_id: "dashscope",
+      version: "2026-01-01",
+    });
+    const binding = createDirectMediaModelBinding({
+      model: registered,
+      parameters,
+      protocol: createDirectMediaProtocolBinding({
+        adapter: registered.adapter,
+        capability: "image",
+        input_roles: [],
+        model_id: registered.model_id,
+        model_version: registered.version,
+        operation: "dashscope-image",
+        output_policy: "dashscope-managed",
+        protocol: "dashscope-image-text-sync",
+        provider_id: registered.provider_id,
+        submission: "synchronous",
+        supports_cancel: false,
+        version: "1.0.0",
+      }),
+    });
+    const unverified = { ...registered, verified: false };
+
+    expect(() => build(snapshot([unverified], {
+      image: { model_id: registered.model_id, provider_id: registered.provider_id },
+    }), [registration(registered, {
+      createImage: () => ({} as ImageGenerationPort),
+      directMediaBindings: [binding],
+    })])).toThrow();
+  });
+
+  it("requires an exact immutable registration-owned connection capability", () => {
+    const configured = model();
+    const base = registration(configured);
+
+    expect(() => build(snapshot([configured]), [{
+      ...base,
+      connection: undefined,
+    } as never])).toThrow();
+    expect(() => build(snapshot([configured]), [{
+      ...base,
+      connection: { mode: "remote-safe" },
+    } as never])).toThrow();
+    expect(() => build(snapshot([configured]), [{
+      ...base,
+      connection: { mode: "local-validation", probe: async () => undefined },
+    } as never])).toThrow();
+  });
+
+  it("resolves only exact ready workflow registrations and exposes a frozen sorted catalog", () => {
+    const alpha = model({ capabilities: ["workflow"], model_id: "workflow-runtime", provider_id: "provider-a" });
+    const beta = model({
+      adapter: { id: "adapter-b", version: "1.0.0" },
+      capabilities: ["workflow"],
+      model_id: "workflow-runtime",
+      provider_id: "provider-b",
+    });
+    const alphaWorkflow = workflow(alpha, "image-alpha");
+    const betaWorkflow = workflow(beta, "image-beta");
+    const alphaPort = {} as WorkflowExecutionPort;
+    let created: {
+      readonly model: ModelDescriptor;
+      readonly profile: ProviderConfigSnapshot["profiles"][number];
+      readonly workflow: WorkflowDescriptor;
+    } | undefined;
+    const registry = build(snapshot([beta, alpha]), [
+      registration(beta, { createWorkflow: () => ({} as WorkflowExecutionPort), workflows: [betaWorkflow] }),
+      registration(alpha, {
+        createWorkflow: (registered, registeredWorkflow, context) => {
+          created = { model: registered, profile: context.profile, workflow: registeredWorkflow };
+          return alphaPort;
+        },
+        workflows: [alphaWorkflow],
+      }),
+    ]);
+
+    expect(registry.workflow_catalog.map((entry) => `${entry.provider_id}:${entry.model_id}:${entry.workflow_id}`))
+      .toEqual(["provider-a:workflow-runtime:image-alpha", "provider-b:workflow-runtime:image-beta"]);
+    expect(Object.isFrozen(registry.workflow_catalog)).toBe(true);
+    expect(Object.isFrozen(registry.workflow_catalog[0])).toBe(true);
+    expect(registry.resolveWorkflow({
+      model_id: alpha.model_id,
+      provider_id: alpha.provider_id,
+      workflow_id: alphaWorkflow.workflow_id,
+    }, alphaWorkflow.workflow_id)).toBe(alphaPort);
+    expect(created).toEqual({
+      model: registry.catalog[0],
+      profile: registry.snapshot.profiles.find(({ provider_id }) => provider_id === alpha.provider_id),
+      workflow: registry.workflow_catalog[0],
+    });
+
+    expectCapabilityUnavailable(() => registry.resolveWorkflow({
+      model_id: alpha.model_id,
+      provider_id: alpha.provider_id,
+    }, alphaWorkflow.workflow_id));
+    expectCapabilityUnavailable(() => registry.resolveWorkflow({
+      model_id: alpha.model_id,
+      provider_id: alpha.provider_id,
+      workflow_id: betaWorkflow.workflow_id,
+    }, alphaWorkflow.workflow_id));
+    expectCapabilityUnavailable(() => registry.resolveWorkflow({
+      model_id: alpha.model_id,
+      provider_id: alpha.provider_id,
+      workflow_id: "missing-workflow",
+    }, "missing-workflow"));
+  });
+
+  it("rejects invalid workflow registrations and workflow defaults", () => {
+    const configured = model({ capabilities: ["workflow"], model_id: "workflow-runtime" });
+    const ready = workflow(configured);
+    const defaults = snapshot([configured], {
+      workflow: {
+        model_id: configured.model_id,
+        provider_id: configured.provider_id,
+        workflow_id: ready.workflow_id,
+      },
+    });
+    const factory = () => ({} as WorkflowExecutionPort);
+
+    expect(() => build(snapshot([configured]), [registration(configured, {
+      createWorkflow: factory,
+      workflows: [ready, ready],
+    })])).toThrow();
+    expect(() => build(snapshot([configured]), [registration(configured, {
+      createWorkflow: factory,
+      workflows: [{ ...ready, provider_id: "provider-b" }],
+    })])).toThrow();
+    expect(() => build(snapshot([configured]), [registration(configured, {
+      createWorkflow: factory,
+      workflows: [{ ...ready, model_id: "other" }],
+    })])).toThrow();
+    expect(() => build(snapshot([configured]), [registration(configured, {
+      createWorkflow: factory,
+      workflows: [{ ...ready, adapter: { id: "adapter-b", version: "1.0.0" } }],
+    })])).toThrow();
+    expect(() => build(defaults, [registration(configured, { workflows: [ready] })])).toThrow();
+    expect(() => build(snapshot([configured], {
+      workflow: { model_id: configured.model_id, provider_id: configured.provider_id },
+    }), [registration(configured, { createWorkflow: factory, workflows: [ready] })])).toThrow();
+    expect(() => build(snapshot([configured], {
+      workflow: {
+        model_id: configured.model_id,
+        provider_id: configured.provider_id,
+        workflow_id: "missing-workflow",
+      },
+    }), [registration(configured, { createWorkflow: factory, workflows: [ready] })])).toThrow();
+  });
+
+  it("fails closed for disabled, unverified, or capability-mismatched workflow models", () => {
+    const configured = model({ capabilities: ["workflow"], model_id: "workflow-runtime" });
+    const ready = workflow(configured);
+    const registrationWithWorkflow = registration(configured, {
+      createWorkflow: () => ({} as WorkflowExecutionPort),
+      workflows: [ready],
+    });
+    const safe = snapshot([configured]);
+    const disabled = {
+      ...safe,
+      profiles: safe.profiles.map((profile) => ({ ...profile, enabled: false })),
+    } as ProviderConfigSnapshot;
+    const unverified = {
+      ...safe,
+      profiles: safe.profiles.map((profile) => ({
+        ...profile,
+        models: profile.models.map((entry) => ({ ...entry, verified: false })),
+      })),
+    } as ProviderConfigSnapshot;
+    const capabilityMismatched = {
+      ...safe,
+      profiles: safe.profiles.map((profile) => ({
+        ...profile,
+        models: profile.models.map((entry) => ({ ...entry, capabilities: ["image"] })),
+      })),
+    } as ProviderConfigSnapshot;
+    const selection = {
+      model_id: configured.model_id,
+      provider_id: configured.provider_id,
+      workflow_id: ready.workflow_id,
+    };
+
+    expectCapabilityUnavailable(() => build(disabled, [registrationWithWorkflow]).resolveWorkflow(selection, ready.workflow_id));
+    expectCapabilityUnavailable(() => build(unverified, [registrationWithWorkflow]).resolveWorkflow(selection, ready.workflow_id));
+    expectCapabilityUnavailable(() => build(capabilityMismatched, [registrationWithWorkflow]).resolveWorkflow(selection, ready.workflow_id));
+  });
+
+  it("includes only fully ready workflows in the catalog", () => {
+    const configured = model({ capabilities: ["workflow"], model_id: "workflow-runtime" });
+    const ready = workflow(configured);
+    const readyRegistration = registration(configured, {
+      createWorkflow: () => ({} as WorkflowExecutionPort),
+      workflows: [ready],
+    });
+    const safe = snapshot([configured]);
+    const disabled = {
+      ...safe,
+      profiles: safe.profiles.map((profile) => ({ ...profile, enabled: false })),
+    } as ProviderConfigSnapshot;
+    const unverified = {
+      ...safe,
+      profiles: safe.profiles.map((profile) => ({
+        ...profile,
+        models: profile.models.map((entry) => ({ ...entry, verified: false })),
+      })),
+    } as ProviderConfigSnapshot;
+    const capabilityMismatched = {
+      ...safe,
+      profiles: safe.profiles.map((profile) => ({
+        ...profile,
+        models: profile.models.map((entry) => ({ ...entry, capabilities: ["image"] })),
+      })),
+    } as ProviderConfigSnapshot;
+    const deferred = registration(configured, {
+      descriptor: descriptor({ capabilities: ["workflow"] }),
+    });
+
+    expect(build(disabled, [readyRegistration]).workflow_catalog).toEqual([]);
+    expect(build(unverified, [readyRegistration]).workflow_catalog).toEqual([]);
+    expect(build(capabilityMismatched, [readyRegistration]).workflow_catalog).toEqual([]);
+    expect(build(disabled, [deferred]).workflow_catalog).toEqual([]);
+    expect(build(unverified, [deferred]).workflow_catalog).toEqual([]);
+  });
+
+  it("rejects active workflow-capable models without a ready workflow", () => {
+    const configured = model({ capabilities: ["workflow"], model_id: "workflow-runtime" });
+    const ready = workflow(configured);
+    const factory = () => ({} as WorkflowExecutionPort);
+
+    expect(() => build(snapshot([configured]), [registration(configured, {
+      descriptor: descriptor({ capabilities: ["workflow"] }),
+    })])).toThrow();
+    expect(() => build(snapshot([configured]), [registration(configured, {
+      createWorkflow: factory,
+      workflows: [],
+    })])).toThrow();
+    expect(() => build(snapshot([configured]), [registration(configured, {
+      workflows: [ready],
+    })])).toThrow();
+  });
+
+  it("indexes the same workflow ID independently for each provider and model", () => {
+    const alpha = model({ capabilities: ["workflow"], model_id: "alpha", provider_id: "provider-a" });
+    const beta = model({ capabilities: ["workflow"], model_id: "beta", provider_id: "provider-a" });
+    const gamma = model({
+      adapter: { id: "adapter-b", version: "1.0.0" },
+      capabilities: ["workflow"],
+      model_id: "alpha",
+      provider_id: "provider-b",
+    });
+    const workflowId = "image-shared";
+    const alphaPort = {} as WorkflowExecutionPort;
+    const betaPort = {} as WorkflowExecutionPort;
+    const gammaPort = {} as WorkflowExecutionPort;
+    const registry = build(snapshot([gamma, beta, alpha]), [
+      {
+        connection: Object.freeze({ mode: "local-validation" as const }),
+        createWorkflow: (registered) => registered.model_id === alpha.model_id ? alphaPort : betaPort,
+        descriptor: descriptor({ capabilities: ["workflow"], provider_id: alpha.provider_id }),
+        dispose: () => undefined,
+        models: [alpha, beta],
+        workflows: [workflow(alpha, workflowId), workflow(beta, workflowId)],
+      },
+      registration(gamma, {
+        createWorkflow: () => gammaPort,
+        workflows: [workflow(gamma, workflowId)],
+      }),
+    ]);
+
+    expect(registry.workflow_catalog.map((entry) => `${entry.provider_id}:${entry.model_id}:${entry.workflow_id}`))
+      .toEqual(["provider-a:alpha:image-shared", "provider-a:beta:image-shared", "provider-b:alpha:image-shared"]);
+    expect(registry.resolveWorkflow({
+      model_id: alpha.model_id,
+      provider_id: alpha.provider_id,
+      workflow_id: workflowId,
+    }, workflowId)).toBe(alphaPort);
+    expect(registry.resolveWorkflow({
+      model_id: beta.model_id,
+      provider_id: beta.provider_id,
+      workflow_id: workflowId,
+    }, workflowId)).toBe(betaPort);
+    expect(registry.resolveWorkflow({
+      model_id: gamma.model_id,
+      provider_id: gamma.provider_id,
+      workflow_id: workflowId,
+    }, workflowId)).toBe(gammaPort);
+  });
+
+  it("rejects text defaults that registered capabilities or factories cannot resolve", () => {
+    const configured = model();
+    const withTextDefault = snapshot([configured], {
+      text: { model_id: configured.model_id, provider_id: configured.provider_id },
+    });
+    const registeredWithoutText = model({ capabilities: ["image"] });
+    const registered = registration(configured);
+    const withoutTextFactory: ProviderAdapterRegistration = {
+      connection: registered.connection,
+      descriptor: registered.descriptor,
+      dispose: registered.dispose,
+      models: registered.models,
+    };
+
+    expect(() => build(withTextDefault, [registration(registeredWithoutText)])).toThrow();
+    expect(() => build(withTextDefault, [withoutTextFactory])).toThrow();
+  });
+
+  it("rejects every released lease resolver and retain while keeping release idempotent", () => {
+    const configured = model();
+    let disposeCalls = 0;
+    const original = build(snapshot([configured]), [registration(configured, {
+      dispose: () => { disposeCalls += 1; },
+    })]);
+    const manager = new ProviderRegistryManager(original);
+    const lease = manager.retainCurrent();
+    manager.activate(build(snapshot([model({ model_id: "next" })], {}, 2)));
+    lease.release();
+    lease.release();
+
+    const selection = { model_id: configured.model_id, provider_id: configured.provider_id };
+    expectUnavailableState(() => lease.resolveText(selection));
+    expectUnavailableState(() => lease.resolveVision(selection));
+    expectUnavailableState(() => lease.resolveImage(selection));
+    expectUnavailableState(() => lease.resolveVideo(selection));
+    expectUnavailableState(() => lease.resolveSpeech(selection));
+    expectUnavailableState(() => lease.resolveWorkflow(selection, "image-flux"));
+    expectUnavailableState(() => lease.retain());
+    expect(disposeCalls).toBe(1);
+  });
+
+  it("allows old retained leases until disposal and rejects direct resolver use after disposal", () => {
+    const configured = model();
+    const original = build(snapshot([configured]));
+    const manager = new ProviderRegistryManager(original);
+    const oldLease = manager.retainCurrent();
+    manager.activate(build(snapshot([model({ model_id: "next" })], {}, 2)));
+
+    expect(oldLease.resolveText({
+      model_id: configured.model_id,
+      provider_id: configured.provider_id,
+    })).toBeDefined();
+
+    oldLease.release();
+    const selection = { model_id: configured.model_id, provider_id: configured.provider_id };
+    expectUnavailableState(() => original.resolveText(selection));
+    expectUnavailableState(() => original.resolveVision(selection));
+    expectUnavailableState(() => original.resolveImage(selection));
+    expectUnavailableState(() => original.resolveVideo(selection));
+    expectUnavailableState(() => original.resolveSpeech(selection));
+    expectUnavailableState(() => original.resolveWorkflow(selection, "image-flux"));
+  });
+
+  it("keeps a retired workflow factory usable through its retained lease until release", () => {
+    const configured = model({ capabilities: ["workflow"], model_id: "workflow-runtime" });
+    const ready = workflow(configured);
+    const workflowPort = {} as WorkflowExecutionPort;
+    let disposeCalls = 0;
+    const original = build(snapshot([configured]), [registration(configured, {
+      createWorkflow: () => workflowPort,
+      dispose: () => { disposeCalls += 1; },
+      workflows: [ready],
+    })]);
+    const manager = new ProviderRegistryManager(original);
+    const oldLease = manager.retainCurrent();
+
+    manager.activate(build(snapshot([model({ model_id: "next" })], {}, 2)));
+
+    expect(oldLease.resolveWorkflow({
+      model_id: configured.model_id,
+      provider_id: configured.provider_id,
+      workflow_id: ready.workflow_id,
+    }, ready.workflow_id)).toBe(workflowPort);
+    expect(disposeCalls).toBe(0);
+
+    oldLease.release();
+    expect(disposeCalls).toBe(1);
+    expectUnavailableState(() => oldLease.resolveWorkflow({
+      model_id: configured.model_id,
+      provider_id: configured.provider_id,
+      workflow_id: ready.workflow_id,
+    }, ready.workflow_id));
+  });
+});
+
+describe("ProviderRegistryManager restore", () => {
+  it("leases a reconstructed old snapshot without replacing the current Registry", () => {
+    const first = build(snapshot([model()], {}, 1));
+    const secondModel = model({ model_id: "model-b" });
+    const second = build(snapshot([secondModel], {}, 2));
+    const restored = build(first.snapshot);
+    const manager = new ProviderRegistryManager(first);
+    manager.activate(second);
+
+    const lease = manager.restore(restored);
+    expect(lease.snapshot_id).toBe(first.snapshot_id);
+    const current = manager.retainCurrent();
+    expect(current.snapshot_id).toBe(second.snapshot_id);
+    current.release();
+    lease.release();
+    expect(() => restored.retain()).toThrow("Provider registry is unavailable");
+  });
+});
+
+describe("ProviderRegistryManager", () => {
+  it("keeps the installed candidate usable when previous cleanup throws", () => {
+    const first = model();
+    const second = model({ model_id: "model-b" });
+    const manager = new ProviderRegistryManager(build(snapshot([first]), [registration(first, {
+      dispose: () => { throw new Error("retired provider secret"); },
+    })]));
+    const candidate = build(snapshot([second], {}, 2));
+
+    expect(() => manager.activate(candidate)).not.toThrow();
+
+    const lease = manager.retainCurrent();
+    expect(lease.snapshot_id).toBe(candidate.snapshot_id);
+    expect(lease.resolveText({
+      model_id: second.model_id,
+      provider_id: second.provider_id,
+    })).toBeDefined();
+    lease.release();
+  });
+
+  it("pins old leases while swapping new tasks to the candidate snapshot", () => {
+    const first = model();
+    const second = model({ model_id: "model-b" });
+    let disposeA = 0;
+    const manager = new ProviderRegistryManager(build(snapshot([first]), [registration(first, {
+      dispose: () => { disposeA += 1; },
+    })]));
+
+    const oldLease = manager.retainCurrent();
+    manager.activate(build(snapshot([second], {}, 2)));
+    const newLease = manager.retainCurrent();
+
+    expect(oldLease.snapshot_id).not.toBe(newLease.snapshot_id);
+    oldLease.release();
+    expect(disposeA).toBe(1);
+    newLease.release();
+  });
+
+  it("preserves the active snapshot when candidate construction fails", () => {
+    const configured = model();
+    const manager = new ProviderRegistryManager(build(snapshot([configured])));
+
+    expect(() => build(snapshot([configured]), [registration(model({ model_id: "other" }))])).toThrow();
+
+    const lease = manager.retainCurrent();
+    expect(lease.snapshot_id).toBe(snapshot([configured]).snapshot_id);
+    lease.release();
+  });
+
+  it("releases once and permits an older retained snapshot to become current again", () => {
+    const first = model();
+    const second = model({ model_id: "model-b" });
+    let disposeA = 0;
+    const old = build(snapshot([first]), [registration(first, { dispose: () => { disposeA += 1; } })]);
+    const manager = new ProviderRegistryManager(old);
+    const heldOldLease = manager.retainCurrent();
+    manager.activate(build(snapshot([second], {}, 2)));
+
+    manager.activate(old);
+    const restored = manager.retainCurrent();
+    expect(restored.snapshot_id).toBe(old.snapshot_id);
+    heldOldLease.release();
+    heldOldLease.release();
+    expect(disposeA).toBe(0);
+
+    manager.activate(build(snapshot([second], {}, 3)));
+    restored.release();
+    restored.release();
+    expect(disposeA).toBe(1);
+  });
+
+  it("shares one registration lifetime across overlapping snapshots and disposes it once", () => {
+    const configured = model();
+    let disposeCalls = 0;
+    const shared = registration(configured, { dispose: () => { disposeCalls += 1; } });
+    const original = build(snapshot([configured]), [shared]);
+    const manager = new ProviderRegistryManager(original);
+    const oldLease = manager.retainCurrent();
+    const candidate = build(snapshot([configured], {}, 2), [shared]);
+
+    manager.activate(candidate);
+    oldLease.release();
+    expect(disposeCalls).toBe(0);
+
+    const candidateLease = manager.retainCurrent();
+    manager.activate(build(snapshot([model({ model_id: "next" })], {}, 3)));
+    candidateLease.release();
+    candidateLease.release();
+    expect(disposeCalls).toBe(1);
+    expect(() => build(snapshot([configured], {}, 4), [shared])).toThrow();
+  });
+
+  it("releases partial candidate ownership when a later registration was disposed", () => {
+    const first = model();
+    const second = model({
+      adapter: { id: "adapter-b", version: "1.0.0" },
+      model_id: "second",
+      provider_id: "provider-b",
+    });
+    const shared = registration(first);
+    const disposed = registration(second);
+    const disposedSnapshot = build(snapshot([second]), [disposed]);
+    const manager = new ProviderRegistryManager(disposedSnapshot);
+    manager.activate(build(snapshot([model({
+      adapter: { id: "adapter-c", version: "1.0.0" },
+      model_id: "third",
+      provider_id: "provider-c",
+    })], {}, 2)));
+
+    expect(() => build(snapshot([first, second], {}, 3), [shared, disposed])).toThrow();
+    expect(() => build(snapshot([first], {}, 4), [shared])).not.toThrow();
+  });
+});

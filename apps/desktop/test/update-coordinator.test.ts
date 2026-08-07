@@ -1,0 +1,362 @@
+import type { UpdateStatusV1 } from "@onepix/contracts";
+import { describe, expect, it } from "vitest";
+
+import {
+  UpdateAdapterFailure,
+  UpdateCoordinator,
+  type AdapterUpdateEvent,
+  type AdapterUpdateObservation,
+  type UpdateAdapter,
+} from "../src/main/update-coordinator.js";
+
+interface Deferred<Value> {
+  readonly promise: Promise<Value>;
+  reject(reason: unknown): void;
+  resolve(value: Value): void;
+}
+
+function deferred<Value>(): Deferred<Value> {
+  let reject!: (reason: unknown) => void;
+  let resolve!: (value: Value) => void;
+  const promise = new Promise<Value>((resolvePromise, rejectPromise) => {
+    reject = rejectPromise;
+    resolve = resolvePromise;
+  });
+  return { promise, reject, resolve };
+}
+
+class FakeUpdateAdapter implements UpdateAdapter {
+  readonly listeners = new Set<(event: AdapterUpdateEvent) => void>();
+  readonly checkPlans: Array<Promise<AdapterUpdateObservation>> = [];
+  checkCalls = 0;
+  disposeCalls = 0;
+  downloadCalls: string[] = [];
+  downloadPlan: Promise<void> = Promise.resolve();
+  installCalls = 0;
+  installPlan: Promise<never> = new Promise(() => undefined);
+
+  check(): Promise<AdapterUpdateObservation> {
+    this.checkCalls += 1;
+    return this.checkPlans.shift() ?? Promise.resolve({
+      channel: "stable",
+      generation: this.checkCalls,
+      state: "available",
+      version: "0.2.0",
+    });
+  }
+
+  async dispose(): Promise<void> {
+    this.disposeCalls += 1;
+    this.listeners.clear();
+  }
+
+  download(version: string): Promise<void> {
+    this.downloadCalls.push(version);
+    return this.downloadPlan;
+  }
+
+  install(): Promise<never> {
+    this.installCalls += 1;
+    return this.installPlan;
+  }
+
+  subscribe(listener: (event: AdapterUpdateEvent) => void): () => void {
+    this.listeners.add(listener);
+    return () => this.listeners.delete(listener);
+  }
+
+  emit(event: AdapterUpdateEvent): void {
+    for (const listener of [...this.listeners]) listener(event);
+  }
+}
+
+function harness() {
+  const adapter = new FakeUpdateAdapter();
+  const activity: {
+    active: boolean;
+    failure: Error | undefined;
+    isActive(): boolean;
+  } = {
+    active: false,
+    failure: undefined,
+    isActive() {
+      if (activity.failure !== undefined) throw activity.failure;
+      return activity.active;
+    },
+  };
+  const privateLogs: Array<{ details: Readonly<Record<string, unknown>>; event: string }> = [];
+  const coordinator = new UpdateCoordinator({
+    activity,
+    adapter,
+    channel: "stable",
+    currentVersion: "0.1.0",
+    logger: {
+      error(event, details) {
+        privateLogs.push({ details, event });
+      },
+    },
+  });
+  return { activity, adapter, coordinator, privateLogs };
+}
+
+async function readyHarness() {
+  const result = harness();
+  await result.coordinator.check();
+  const operation = result.coordinator.download();
+  result.adapter.emit({
+    channel: "stable",
+    generation: 1,
+    integrity: "verified",
+    signature: "verified",
+    type: "downloaded",
+    version: "0.2.0",
+  });
+  await operation;
+  expect(result.coordinator.get().state).toBe("ready");
+  return result;
+}
+
+describe("UpdateCoordinator", () => {
+  it("starts idle and makes check idempotent within one generation", async () => {
+    const { adapter, coordinator } = harness();
+    const check = deferred<AdapterUpdateObservation>();
+    adapter.checkPlans.push(check.promise);
+    const statuses: UpdateStatusV1[] = [];
+    const dispose = coordinator.subscribe((status) => statuses.push(status));
+
+    expect(coordinator.get()).toEqual({
+      current_version: "0.1.0",
+      schema_version: 1,
+      state: "idle",
+    });
+    const first = coordinator.check();
+    const second = coordinator.check();
+    expect(adapter.checkCalls).toBe(1);
+    expect(coordinator.get().state).toBe("checking");
+    check.resolve({
+      channel: "stable",
+      generation: 1,
+      state: "available",
+      version: "0.2.0",
+    });
+    await expect(first).resolves.toMatchObject({ state: "available", version: "0.2.0" });
+    await expect(second).resolves.toMatchObject({ state: "available", version: "0.2.0" });
+    await coordinator.check();
+    expect(adapter.checkCalls).toBe(1);
+    expect(statuses.map(({ state }) => state)).toEqual(["checking", "available"]);
+    dispose();
+  });
+
+  it("allows a new generation after not_available", async () => {
+    const { adapter, coordinator } = harness();
+    adapter.checkPlans.push(
+      Promise.resolve({ generation: 1, state: "not_available" }),
+      Promise.resolve({
+        channel: "stable",
+        generation: 2,
+        state: "available",
+        version: "0.2.0",
+      }),
+    );
+
+    await expect(coordinator.check()).resolves.toMatchObject({ state: "not_available" });
+    await expect(coordinator.check()).resolves.toMatchObject({ state: "available" });
+    expect(adapter.checkCalls).toBe(2);
+  });
+
+  it("makes download idempotent and accepts only bound verified completion", async () => {
+    const { adapter, coordinator } = harness();
+    await coordinator.check();
+    const download = deferred<void>();
+    adapter.downloadPlan = download.promise;
+    const first = coordinator.download();
+    const second = coordinator.download();
+    expect(adapter.downloadCalls).toEqual(["0.2.0"]);
+
+    adapter.emit({
+      generation: 1,
+      percent: 37.5,
+      type: "download-progress",
+      version: "0.2.0",
+    });
+    expect(coordinator.get()).toMatchObject({ percent: 37.5, state: "downloading" });
+    adapter.emit({
+      channel: "stable",
+      generation: 1,
+      integrity: "verified",
+      signature: "verified",
+      type: "downloaded",
+      version: "0.2.0",
+    });
+    download.resolve();
+    await expect(first).resolves.toMatchObject({ state: "ready" });
+    await expect(second).resolves.toMatchObject({ state: "ready" });
+    await coordinator.download();
+    expect(adapter.downloadCalls).toEqual(["0.2.0"]);
+  });
+
+  it("remains idempotent when adapter resolution precedes downloaded event", async () => {
+    const { adapter, coordinator } = harness();
+    await coordinator.check();
+
+    await expect(coordinator.download()).resolves.toMatchObject({
+      state: "downloading",
+      version: "0.2.0",
+    });
+    await expect(coordinator.download()).resolves.toMatchObject({
+      state: "downloading",
+      version: "0.2.0",
+    });
+    expect(adapter.downloadCalls).toEqual(["0.2.0"]);
+
+    adapter.emit({
+      channel: "stable",
+      generation: 1,
+      integrity: "verified",
+      signature: "verified",
+      type: "downloaded",
+      version: "0.2.0",
+    });
+    expect(coordinator.get().state).toBe("ready");
+  });
+
+  it.each([
+    [{ integrity: "rejected", signature: "verified" }, "INTEGRITY"],
+    [{ integrity: "verified", signature: "rejected" }, "SIGNATURE"],
+  ] as const)("rejects unverified downloaded observations %#", async (verification, code) => {
+    const { adapter, coordinator } = harness();
+    await coordinator.check();
+    const operation = coordinator.download();
+    adapter.emit({
+      channel: "stable",
+      generation: 1,
+      ...verification,
+      type: "downloaded",
+      version: "0.2.0",
+    });
+    await operation;
+    expect(coordinator.get()).toMatchObject({ code, state: "error" });
+  });
+
+  it("rejects channel/version mismatches and illegal state transitions", async () => {
+    const wrongChannel = harness();
+    wrongChannel.adapter.checkPlans.push(Promise.resolve({
+      channel: "rc",
+      generation: 1,
+      state: "available",
+      version: "0.2.0-rc.1",
+    }));
+    await wrongChannel.coordinator.check();
+    expect(wrongChannel.coordinator.get()).toMatchObject({ code: "CHANNEL", state: "error" });
+
+    const illegal = harness();
+    illegal.adapter.emit({
+      channel: "stable",
+      generation: 1,
+      integrity: "verified",
+      signature: "verified",
+      type: "downloaded",
+      version: "0.2.0",
+    });
+    expect(illegal.coordinator.get()).toMatchObject({ code: "STATE", state: "error" });
+  });
+
+  it("defers explicit install while workflows are active and installs once later", async () => {
+    const { activity, adapter, coordinator } = await readyHarness();
+    activity.active = true;
+    await expect(coordinator.restartAndInstall()).resolves.toMatchObject({
+      reason: "active_tasks",
+      state: "deferred",
+      version: "0.2.0",
+    });
+    expect(adapter.installCalls).toBe(0);
+
+    activity.active = false;
+    await expect(coordinator.restartAndInstall()).resolves.toMatchObject({
+      state: "ready",
+      version: "0.2.0",
+    });
+    await coordinator.restartAndInstall();
+    expect(adapter.installCalls).toBe(1);
+  });
+
+  it("maps ActivityGate failures without exposing raw detail", async () => {
+    const { activity, coordinator, privateLogs } = await readyHarness();
+    activity.failure = new Error("/private/task-store secret");
+
+    await expect(coordinator.restartAndInstall()).resolves.toMatchObject({
+      code: "UNAVAILABLE",
+      state: "error",
+    });
+    expect(JSON.stringify(coordinator.get())).not.toMatch(/private|secret/iu);
+    expect(JSON.stringify(privateLogs)).toContain("/private/task-store");
+  });
+
+  it("rejects malformed duplicate downloaded events", async () => {
+    const { adapter, coordinator } = await readyHarness();
+    adapter.emit({
+      artifact_path: "/private/update.zip",
+      channel: "stable",
+      generation: 1,
+      integrity: "verified",
+      signature: "verified",
+      type: "downloaded",
+      version: "0.2.0",
+    } as AdapterUpdateEvent);
+
+    expect(coordinator.get()).toMatchObject({ code: "STATE", state: "error" });
+    expect(JSON.stringify(coordinator.get())).not.toContain("/private/update.zip");
+  });
+
+  it("maps adapter failures to closed states and keeps raw detail private", async () => {
+    const { adapter, coordinator, privateLogs } = harness();
+    adapter.checkPlans.push(Promise.reject(new UpdateAdapterFailure(
+      "NETWORK",
+      true,
+      new Error("GET /private/feed?token=secret"),
+    )));
+
+    await expect(coordinator.check()).resolves.toEqual({
+      code: "NETWORK",
+      current_version: "0.1.0",
+      retryable: true,
+      schema_version: 1,
+      state: "error",
+    });
+    expect(JSON.stringify(coordinator.get())).not.toMatch(/private|token|secret/iu);
+    expect(JSON.stringify(privateLogs)).toContain("/private/feed");
+  });
+
+  it("ignores stale events and disposes adapter ownership once", async () => {
+    const { adapter, coordinator } = harness();
+    adapter.checkPlans.push(Promise.resolve({ generation: 2, state: "not_available" }));
+    await coordinator.check();
+    adapter.emit({
+      generation: 1,
+      percent: 50,
+      type: "download-progress",
+      version: "0.2.0",
+    });
+    expect(coordinator.get().state).toBe("not_available");
+
+    await coordinator.dispose();
+    await coordinator.dispose();
+    expect(adapter.listeners.size).toBe(0);
+    expect(adapter.disposeCalls).toBe(1);
+    await expect(coordinator.check()).resolves.toMatchObject({
+      code: "UNAVAILABLE",
+      state: "error",
+    });
+  });
+
+  it("contains synchronous adapter disposal failures", async () => {
+    const { adapter, coordinator, privateLogs } = harness();
+    adapter.dispose = (() => {
+      throw new Error("/private/dispose secret");
+    }) as never;
+
+    await expect(coordinator.dispose()).resolves.toBeUndefined();
+    await expect(coordinator.dispose()).resolves.toBeUndefined();
+    expect(JSON.stringify(privateLogs)).toContain("/private/dispose");
+  });
+});

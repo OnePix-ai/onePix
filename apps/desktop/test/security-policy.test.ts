@@ -1,4 +1,4 @@
-import { join } from "node:path";
+import { join, resolve } from "node:path";
 
 import { describe, expect, it } from "vitest";
 
@@ -97,6 +97,7 @@ class FakeSession implements SessionPolicyAdapter {
 
 interface WindowHarnessOptions {
   destroyFailures?: number;
+  listenerDisposalFailures?: number;
   failAt?:
     | "close-during-listener"
     | "close-during-load"
@@ -109,12 +110,13 @@ interface WindowHarnessOptions {
 }
 
 function createWindowHarness(options: WindowHarnessOptions = {}) {
-  const appRoot = "/opt/onePix";
+  const appRoot = resolve("fixtures", "onepix-app");
   const session = new FakeSession();
   let closeListener: (() => void) | undefined;
   let destroyed = false;
   let destroyCalls = 0;
   let destroyFailures = options.destroyFailures ?? 0;
+  let listenerDisposalFailures = options.listenerDisposalFailures ?? 0;
   let listenerDisposals = 0;
   let navigationListenerDisposals = 0;
   let created = 0;
@@ -165,6 +167,10 @@ function createWindowHarness(options: WindowHarnessOptions = {}) {
           }
           return () => {
             listenerDisposals += 1;
+            if (listenerDisposalFailures > 0) {
+              listenerDisposalFailures -= 1;
+              throw new Error("listener disposal failed");
+            }
             closeListener = undefined;
           };
         },
@@ -258,14 +264,22 @@ describe("main security policy", () => {
     installSessionPolicy(session);
 
     for (const resourceType of ["mainFrame", "subFrame"]) {
-      expect(session.beforeRequest?.({ resourceType, url: "onepix://app/index.html" })).toEqual({
-        cancel: false,
-      });
+      for (const url of [
+        "onepix://app/index.html",
+        "onepix://app/index.html#settings",
+        "onepix://app/index.html#tasks",
+      ]) {
+        expect(session.beforeRequest?.({ resourceType, url })).toEqual({ cancel: false });
+      }
       for (const url of [
         "onepix://other/index.html",
         "onepix://app:444/index.html",
         "onepix://user@app/index.html",
         "onepix://app.evil/index.html",
+        "onepix://app/other.html",
+        "onepix://app/index.html?debug=1",
+        "onepix://app/index.html?",
+        "onepix://app/index.html#other",
         "file:///tmp/index.html",
         "https://app/index.html",
       ]) {
@@ -274,6 +288,34 @@ describe("main security policy", () => {
     }
     expect(session.beforeRequest?.({ resourceType: "image", url: "https://cdn.invalid/logo.png" }))
       .toEqual({ cancel: false });
+  });
+
+  it("does not let a stale policy owner clear its replacement", () => {
+    const session = new FakeSession();
+    const disposeFirst = installSessionPolicy(session);
+    const disposeSecond = installSessionPolicy(session);
+
+    disposeFirst();
+
+    expect(session.beforeRequest?.({
+      resourceType: "mainFrame",
+      url: "https://fixture.invalid",
+    })).toEqual({ cancel: true });
+    expect(session.headersReceived?.({ responseHeaders: {} })).toEqual({
+      responseHeaders: {
+        "Content-Security-Policy": [contentSecurityPolicy],
+      },
+    });
+    expect(session.permissionCheckHandler?.()).toBe(false);
+    const decisions: boolean[] = [];
+    session.permissionRequestHandler?.({}, "camera", (allowed) => decisions.push(allowed));
+    expect(decisions).toEqual([false]);
+
+    disposeSecond();
+    expect(session.beforeRequest).toBeUndefined();
+    expect(session.headersReceived).toBeUndefined();
+    expect(session.permissionCheckHandler).toBeUndefined();
+    expect(session.permissionRequestHandler).toBeUndefined();
   });
 
   it("installs transactionally and rolls back successful steps in reverse order", () => {
@@ -320,6 +362,19 @@ describe("main security policy", () => {
 });
 
 describe("createMainWindow", () => {
+  it("does not own the app-scoped session policy", async () => {
+    const harness = createWindowHarness();
+    const { session: _session, ...windowDependencies } = harness.dependencies;
+
+    const controller = await createMainWindow(
+      windowDependencies as Parameters<typeof createMainWindow>[0],
+    );
+    expect(harness.session.installOrder).toEqual([]);
+
+    controller.dispose();
+    expect(harness.session.cleanupOrder).toEqual([]);
+  });
+
   it("validates the exact startup URL and app-root-anchored preload before creation", async () => {
     for (const appUrl of [
       "onepix://app/other.html",
@@ -369,10 +424,14 @@ describe("createMainWindow", () => {
 
     expect(harness.willNavigateHandler?.("onepix://app/index.html")).toBe(true);
     expect(harness.willNavigateHandler?.("onepix://app/index.html#settings")).toBe(true);
+    expect(harness.willNavigateHandler?.("onepix://app/index.html#tasks")).toBe(true);
     for (const url of [
       "https://fixture.invalid/navigation-probe",
       "onepix://other/index.html",
       "onepix://app.evil/index.html",
+      "onepix://app/other.html",
+      "onepix://app/index.html?debug=1",
+      "onepix://app/index.html#other",
       "file:///tmp/index.html",
     ]) {
       expect(harness.willNavigateHandler?.(url)).toBe(false);
@@ -417,12 +476,11 @@ describe("createMainWindow", () => {
   });
 
   it("retains close-callback cleanup and blocks new construction until it succeeds", async () => {
-    const owner = createWindowHarness();
+    const owner = createWindowHarness({ listenerDisposalFailures: 3 });
     await createMainWindow(owner.dependencies);
-    owner.session.cleanupFailures.set("beforeRequest", 3);
 
     owner.emitClosed();
-    expect(owner.session.beforeRequest).toBeDefined();
+    expect(owner.closeListener).toBeDefined();
 
     for (let attempt = 0; attempt < 2; attempt += 1) {
       const blocked = createWindowHarness();
@@ -430,32 +488,30 @@ describe("createMainWindow", () => {
         "Main window cleanup failed",
       );
       expect(blocked.created).toBe(0);
-      expect(blocked.session.installOrder).toEqual([]);
     }
 
     const recovered = createWindowHarness();
     const controller = await createMainWindow(recovered.dependencies);
-    expect(owner.session.beforeRequest).toBeUndefined();
+    expect(owner.closeListener).toBeUndefined();
     expect(recovered.created).toBe(1);
     controller.dispose();
   });
 
   it("retains controller disposal cleanup in the construction barrier", async () => {
-    const owner = createWindowHarness();
+    const owner = createWindowHarness({ destroyFailures: 2 });
     const ownerController = await createMainWindow(owner.dependencies);
-    owner.session.cleanupFailures.set("beforeRequest", 2);
 
     expect(ownerController.dispose).toThrow("Main window cleanup failed");
+    expect(owner.destroyed).toBe(false);
     const blocked = createWindowHarness();
     await expect(async () => createMainWindow(blocked.dependencies)).rejects.toThrow(
       "Main window cleanup failed",
     );
     expect(blocked.created).toBe(0);
-    expect(blocked.session.installOrder).toEqual([]);
 
     const recovered = createWindowHarness();
     const controller = await createMainWindow(recovered.dependencies);
-    expect(owner.session.beforeRequest).toBeUndefined();
+    expect(owner.destroyed).toBe(true);
     expect(recovered.created).toBe(1);
     controller.dispose();
   });
@@ -468,11 +524,14 @@ describe("createMainWindow", () => {
     expect(windowFailure.destroyCalls).toBe(2);
     expect(windowFailure.destroyed).toBe(true);
 
-    const policyFailure = createWindowHarness({ failAt: "factory" });
-    policyFailure.session.cleanupFailures.set("beforeRequest", 1);
-    await expect(async () => createMainWindow(policyFailure.dependencies)).rejects.toThrow(
-      "window factory failed",
+    const listenerFailure = createWindowHarness({
+      failAt: "load-reject",
+      listenerDisposalFailures: 1,
+    });
+    await expect(async () => createMainWindow(listenerFailure.dependencies)).rejects.toThrow(
+      "load rejected",
     );
-    expect(policyFailure.session.beforeRequest).toBeUndefined();
+    expect(listenerFailure.closeListener).toBeUndefined();
+    expect(listenerFailure.listenerDisposals).toBe(2);
   });
 });

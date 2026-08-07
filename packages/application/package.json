@@ -1,0 +1,15 @@
+{
+  "name": "@onepix/application",
+  "version": "0.1.0",
+  "private": true,
+  "license": "Apache-2.0",
+  "type": "module",
+  "exports": {
+    ".": "./src/index.ts",
+    "./batch": "./src/batch/index.ts"
+  },
+  "dependencies": {
+    "@onepix/domain": "workspace:*",
+    "zod": "4.4.3"
+  }
+}

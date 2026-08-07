@@ -1,32 +1,53 @@
 import { randomUUID } from "node:crypto";
-import { realpath, stat } from "node:fs/promises";
-import { join, normalize } from "node:path";
+import { appendFileSync } from "node:fs";
+import { lstat, mkdir, realpath } from "node:fs/promises";
+import { isAbsolute, join, normalize } from "node:path";
 
+import {
+  actionTransferInputSchema,
+  assetBasedInputSchema,
+  digitalHumanInputSchema,
+  imageToVideoInputSchema,
+  standardInputSchema,
+} from "@onepix/application";
+import { createProviderConfigSnapshot } from "@onepix/provider-adapters";
 import {
   productIdentity,
   utilityCommandSchema,
+  type HistoryMediaDescriptorV1,
+  type HistoryMediaRefV1,
   type UtilityCommand,
 } from "@onepix/contracts";
+import type { ArtifactRef, PlaybackRef, PreviewRef } from "@onepix/domain";
 import {
   BrowserWindow,
+  MessageChannelMain,
   app,
   dialog,
   ipcMain,
-  net,
   protocol,
+  safeStorage,
   session,
   utilityProcess,
   webFrameMain,
-  type Session,
 } from "electron";
+import {
+  ImmutableTemplateBundleLoader,
+  ImmutableTemplateCatalog,
+} from "@onepix/resources/node";
+import { resourceRefSchema } from "@onepix/domain";
+import { FileDocumentStore, TaskResourceStore } from "@onepix/persistence";
 
+import { createAtomicFileAdapter } from "./atomic-file-adapter.js";
+import { applyDeterministicElectronColorProfile } from "./electron-color-profile.js";
 import {
   createMainWindow,
   type BrowserWindowOptions,
   type MainWindowAdapter,
   type MainWindowController,
 } from "./create-main-window.js";
-import { DialogService } from "./dialog-service.js";
+import { ResourceImportService } from "./resource-import-service.js";
+import { CredentialService } from "./credential-service.js";
 import {
   ElectronIpcMainAdapter,
   createElectronCurrentFrameResolver,
@@ -37,6 +58,10 @@ import {
   type UtilityProcessForkAdapter,
 } from "./electron-utility-child.js";
 import {
+  createElectronSessionPolicyAdapter,
+  type ElectronSessionLike,
+} from "./electron-session-policy.js";
+import {
   registerIpcHandlers,
   type IpcHandlerDependencies,
 } from "./ipc-handlers.js";
@@ -46,30 +71,120 @@ import {
   type ProtocolRegistration,
 } from "./protocols.js";
 import {
+  createPreviewAccessRegistry,
+  createPreviewProtocolHandler,
+  createHistoryMediaAccessRegistry,
+  createHistoryMediaProtocolHandler,
+  createPlaybackAccessRegistry,
+  createPlaybackProtocolHandler,
+  RenderGrantRegistry,
+  privilegedProtocolSchemes,
+  type ActivePreviewAccess,
+  type ActiveHistoryMediaAccess,
+  type ActivePlaybackAccess,
+  type HistoryMediaAccessRegistry,
+  type PlaybackAccessRegistry,
+  type PreviewAccessRegistry,
+} from "./protocols/index.js";
+import { resolveRendererRoot } from "./renderer-root.js";
+import {
+  MainRenderBridge,
+  RenderWindowPool,
+  createFileRenderHost,
+  createRenderWindowExecutor,
+  createVerifiedRenderBootstrapFactory,
+  type MainBridgeMessagePort,
+  type RenderBrowserWindowLike,
+  type RenderBrowserWindowOptions,
+  type RenderSessionLike,
+} from "./render-window/index.js";
+import {
+  installSessionPolicy,
   trustedAppOrigin,
   trustedAppUrl,
-  type SessionPolicyAdapter,
 } from "./security-policy.js";
+import { PersistentSettingsService } from "./settings-service.js";
+import { PersistentProviderCredentialService } from "./provider-credential-service.js";
+import { ProviderConfigurationCoordinator } from
+  "./provider-configuration-coordinator.js";
+import {
+  ProviderCredentialBridgeHost,
+  openProviderCredentialBridgeGeneration,
+} from "./provider-credential-bridge-host.js";
+import { migrateLegacyProviderSettings } from "./provider-settings-migration.js";
+import { PersistentProviderSettingsService } from "./provider-settings-service.js";
+import { ProviderUtilityClient } from "./provider-utility-client.js";
+import { HistoryUtilityClient } from "./history-utility-client.js";
+import { AgentUtilityClient } from "./agent-utility-client.js";
+import {
+  AgentDocumentGrantReader,
+  AgentDocumentImportService,
+} from "./agent-document-import-service.js";
+import { resolveHistoryVideoSaveSelection } from
+  "./history-video-save-selection.js";
 import { UtilitySupervisor } from "./utility-supervisor.js";
+import { createNavigationRestoreController } from "./navigation-restore.js";
+import {
+  selectDesktopUpdateAdapter,
+  type UpdateSignaturePolicy,
+} from "./disabled-update-adapter.js";
+import {
+  ElectronUpdateAdapter,
+  updateChannelForVersion,
+} from "./electron-update-adapter.js";
+import { UpdateCoordinator } from "./update-coordinator.js";
+import { WorkflowActivityGate } from "./workflow-activity-gate.js";
 import { createLogger } from "../shared/logging.js";
+import {
+  createCredentialBridgeCommand,
+  type CredentialBridgeMessagePort,
+} from "../shared/provider-credential-bridge.js";
+import { readUtilityFixtureCapabilitySetting } from "../utility-execution-mode.js";
+
+declare const __ONEPIX_UPDATE_SIGNATURE_POLICY__: UpdateSignaturePolicy;
+
+const deterministicElectronColorProfileReady =
+  applyDeterministicElectronColorProfile(app, process.argv);
 
 const e2eMode = process.env.ONEPIX_E2E_TEST_MODE === "1";
 const utilityCrashKey = Symbol.for("onepix.e2e.crash-utility.v1");
+const desktopDiagnosticsKey = Symbol.for("onepix.e2e.desktop-diagnostics.v1");
+const providerCatalog = Object.freeze({
+  list: () => Object.freeze([Object.freeze({
+    adapter: Object.freeze({ id: "openai-compatible", version: "1.0.0" }),
+    capabilities: Object.freeze(["text"] as const),
+    config_schema_version: 1 as const,
+    display_name: "OpenAI-compatible Text",
+    provider_id: "openai-compatible",
+    transport_kinds: Object.freeze(["https"] as const),
+  })]),
+});
 
-protocol.registerSchemesAsPrivileged([
-  {
-    privileges: { secure: true, standard: true },
-    scheme: "onepix",
-  },
-  {
-    privileges: { secure: true, standard: true, stream: true },
-    scheme: "onepix-media",
-  },
-  {
-    privileges: { secure: true, standard: true },
-    scheme: "onepix-resource",
-  },
-]);
+const e2eNavigationState = {
+  blockedNavigationUrls: [] as string[],
+  fixtureCapabilities: false,
+  fixtureDialogSelections: 0,
+  fixtureImageSelections: 0,
+  historyDeleteConfirmations: 0,
+  historyExportSelections: 0,
+  historyFixtureCapabilities: false,
+  historyImportSelections: 0,
+  historyVideoSaveFixtureCapabilities: false,
+  historyVideoSaveSelections: 0,
+  restoreFailures: 0,
+  taskStarts: [] as Array<{
+    mode: string;
+    pipelineId: string;
+    pipelineVersion: string;
+    providerSnapshotId: string;
+    speechMode: string;
+    taskId: string;
+    visualProvider: string | null;
+  }>,
+  trustedDocumentGeneration: 0,
+};
+
+protocol.registerSchemesAsPrivileged(privilegedProtocolSchemes);
 
 app.setName(productIdentity.name);
 app.setAppUserModelId(productIdentity.appId);
@@ -80,16 +195,44 @@ const logger = createLogger(
 );
 
 interface DesktopOwnership {
+  agentUtility: AgentUtilityClient | undefined;
+  credentialBridgeDisposedSubscription: (() => void) | undefined;
+  credentialBridgeHost: ProviderCredentialBridgeHost | undefined;
+  credentialBridgeReadySubscription: (() => void) | undefined;
   ipc: ReturnType<typeof registerIpcHandlers> | undefined;
+  historyMediaAccess: HistoryMediaAccessController | undefined;
+  historyUtility: HistoryUtilityClient | undefined;
+  playbackAccess: PlaybackAccessController | undefined;
+  previewAccess: PreviewAccessController | undefined;
+  providerUtility: ProviderUtilityClient | undefined;
   protocols: ProtocolRegistration | undefined;
+  renderBridge: MainRenderBridge | undefined;
+  renderSubscription: (() => void) | undefined;
+  sessionPolicy: (() => void) | undefined;
   supervisor: UtilitySupervisor | undefined;
+  updateActivity: WorkflowActivityGate | undefined;
+  updateCoordinator: UpdateCoordinator | undefined;
   window: MainWindowController | undefined;
 }
 
 const ownership: DesktopOwnership = {
+  agentUtility: undefined,
+  credentialBridgeDisposedSubscription: undefined,
+  credentialBridgeHost: undefined,
+  credentialBridgeReadySubscription: undefined,
   ipc: undefined,
+  historyMediaAccess: undefined,
+  historyUtility: undefined,
+  playbackAccess: undefined,
+  previewAccess: undefined,
+  providerUtility: undefined,
   protocols: undefined,
+  renderBridge: undefined,
+  renderSubscription: undefined,
+  sessionPolicy: undefined,
   supervisor: undefined,
+  updateActivity: undefined,
+  updateCoordinator: undefined,
   window: undefined,
 };
 let quitFinalized = false;
@@ -107,23 +250,214 @@ app.on("window-all-closed", () => {
   app.quit();
 });
 
-void bootstrap().catch(() => {
-  logger.error("desktop.bootstrap_failed");
-  beginShutdownAndQuit();
-});
+if (deterministicElectronColorProfileReady) {
+  void bootstrap().catch((error: unknown) => {
+    logger.error("desktop.bootstrap_failed", error);
+    beginShutdownAndQuit();
+  });
+}
 
 async function bootstrap(): Promise<void> {
   await app.whenReady();
 
-  const appRoot = normalize(app.getAppPath());
-  const rendererRoot = await canonicalizeProtocolRoot(
-    join(appRoot, "out", "renderer"),
+  ownership.sessionPolicy = installSessionPolicy(
+    createElectronSessionPolicyAdapter(
+      session.defaultSession as unknown as ElectronSessionLike,
+    ),
   );
+
+  const appRoot = normalize(app.getAppPath());
+  const fixtureCapabilities = readUtilityFixtureCapabilitySetting(
+    app.isPackaged ? "packaged" : "development",
+    process.env.ONEPIX_M4_FIXTURE_CAPABILITIES,
+  );
+  const m4E2eFixtures = e2eMode && fixtureCapabilities;
+  e2eNavigationState.fixtureCapabilities = m4E2eFixtures;
+  const historyFixtureCapabilities = e2eMode && readUtilityFixtureCapabilitySetting(
+    app.isPackaged ? "packaged" : "development",
+    process.env.ONEPIX_M7A_HISTORY_FIXTURES,
+  );
+  e2eNavigationState.historyFixtureCapabilities = historyFixtureCapabilities;
+  const historyImportRoot = historyFixtureCapabilities
+    ? await canonicalE2eFixtureDirectory(
+        process.env.ONEPIX_M7A_HISTORY_IMPORT_ROOT,
+      )
+    : undefined;
+  const historyExportRoot = historyFixtureCapabilities
+    ? await canonicalE2eFixtureDirectory(
+        process.env.ONEPIX_M7A_HISTORY_EXPORT_ROOT,
+      )
+    : undefined;
+  const historyVideoSaveFixtureCapabilities = e2eMode &&
+    readUtilityFixtureCapabilitySetting(
+      app.isPackaged ? "packaged" : "development",
+      process.env.ONEPIX_M7B_HISTORY_FIXTURES,
+    );
+  e2eNavigationState.historyVideoSaveFixtureCapabilities =
+    historyVideoSaveFixtureCapabilities;
+  const historyVideoSaveRoot = historyVideoSaveFixtureCapabilities
+    ? await canonicalE2eFixtureDirectory(
+        process.env.ONEPIX_M7B_HISTORY_VIDEO_SAVE_ROOT,
+      )
+    : undefined;
+  const rendererRoot = await canonicalizeProtocolRoot(
+    resolveRendererRoot(appRoot, app.isPackaged),
+  );
+  const e2eResourcesRoot = e2eMode
+    ? process.env.ONEPIX_E2E_RESOURCES_ROOT
+    : undefined;
+  const resourcesRoot = await canonicalizeProtocolRoot(
+    e2eResourcesRoot ??
+      normalize(
+        app.isPackaged
+          ? process.resourcesPath
+          : join(appRoot, "..", "..", "resources"),
+      ),
+  );
+  const userDataRoot = normalize(app.getPath("userData"));
+  const tasksRoot = join(userDataRoot, "onepix", "tasks");
+  await mkdir(tasksRoot, { recursive: true });
+  const taskResourceStore = new TaskResourceStore(tasksRoot);
+  const resourceImport = new ResourceImportService({
+    dialog: {
+      showOpenDialog: async (options) => {
+        if (m4E2eFixtures) {
+          e2eNavigationState.fixtureDialogSelections += 1;
+          const assets = options.properties.includes("multiSelections");
+          const images = options.filters.some(({ name }) => name === "Images");
+          const videos = options.filters.some(({ name }) => name === "Videos");
+          if (images) e2eNavigationState.fixtureImageSelections += 1;
+          return {
+            canceled: false,
+            filePaths: images && assets
+              ? [
+                  join(
+                    appRoot,
+                    "..",
+                    "..",
+                    "resources",
+                    "template-sources",
+                    "images",
+                    "daylight-portrait-4x5.webp",
+                  ),
+                  join(
+                    appRoot,
+                    "..",
+                    "..",
+                    "resources",
+                    "template-sources",
+                    "images",
+                    "modern-technology-workspace-16x9.webp",
+                  ),
+                ]
+              : assets
+              ? [
+                  join(
+                    appRoot,
+                    "..",
+                    "..",
+                    "resources",
+                    "template-sources",
+                    "images",
+                    "daylight-portrait-4x5.webp",
+                  ),
+                  join(
+                    appRoot,
+                    "..",
+                    "..",
+                    "tests",
+                    "fixtures",
+                    "media",
+                    "input.mp4",
+                  ),
+                ]
+              : images
+              ? [
+                  join(
+                    appRoot,
+                    "..",
+                    "..",
+                    "resources",
+                    "template-sources",
+                    "images",
+                    e2eNavigationState.fixtureImageSelections % 2 === 1
+                      ? "daylight-portrait-4x5.webp"
+                      : "modern-technology-workspace-16x9.webp",
+                  ),
+                ]
+              : videos
+              ? [
+                  join(
+                    appRoot,
+                    "..",
+                    "..",
+                    "tests",
+                    "fixtures",
+                    "media",
+                    "input.mp4",
+                  ),
+                ]
+              : [
+                  join(
+                    appRoot,
+                    "..",
+                    "..",
+                    "tests",
+                    "fixtures",
+                    "media",
+                    "bgm.wav",
+                  ),
+                ],
+          };
+        }
+        const result = await dialog.showOpenDialog({
+          filters: options.filters.map((filter) => ({
+            extensions: [...filter.extensions],
+            name: filter.name,
+          })),
+          properties: [...options.properties],
+        });
+        return { canceled: result.canceled, filePaths: [...result.filePaths] };
+      },
+    },
+    store: taskResourceStore,
+  });
+  const previewRegistry = await createPreviewAccessRegistry(tasksRoot, {
+    clock: { now: () => new Date() },
+  });
+  const playbackRegistry = await createPlaybackAccessRegistry(tasksRoot, {
+    clock: { now: () => new Date() },
+  });
+  const historyMediaRegistry = await createHistoryMediaAccessRegistry(tasksRoot, {
+    clock: { now: () => new Date() },
+  });
+  const previewAccess = createPreviewAccessController(previewRegistry);
+  const playbackAccess = createPlaybackAccessController(playbackRegistry);
+  const historyMediaAccess = createHistoryMediaAccessController(
+    historyMediaRegistry,
+  );
+  ownership.previewAccess = previewAccess;
+  ownership.playbackAccess = playbackAccess;
+  ownership.historyMediaAccess = historyMediaAccess;
   ownership.protocols = registerProtocolHandlers({
-    fetchFile: (url) => net.fetch(url),
+    historyMediaHandler: createHistoryMediaProtocolHandler({
+      registry: historyMediaRegistry,
+    }),
+    playbackMediaHandler: createPlaybackProtocolHandler({
+      registry: playbackRegistry,
+    }),
+    previewMediaHandler: createPreviewProtocolHandler({
+      registry: previewRegistry,
+    }),
     protocol: {
       handle: (scheme, handler) => {
-        protocol.handle(scheme, (request) => handler({ url: request.url }));
+        protocol.handle(scheme, (request) =>
+          handler({
+            headers: request.headers,
+            method: request.method,
+            url: request.url,
+          }),
+        );
       },
       unhandle: (scheme) => protocol.unhandle(scheme),
     },
@@ -134,11 +468,50 @@ async function bootstrap(): Promise<void> {
     },
   });
 
+  const safeStorageAdapter = {
+    decryptString: (ciphertext: Uint8Array) =>
+      safeStorage.decryptString(Buffer.from(ciphertext)),
+    encryptString: (plaintext: string) =>
+      new Uint8Array(safeStorage.encryptString(plaintext)),
+    isEncryptionAvailable: () => safeStorage.isEncryptionAvailable(),
+  };
+  const legacyCredentialService = new CredentialService(
+    safeStorageAdapter,
+    createAtomicFileAdapter(userDataRoot, "credentials.bin"),
+  );
+  const providerCredentials = new PersistentProviderCredentialService(
+    new CredentialService(
+      safeStorageAdapter,
+      createAtomicFileAdapter(userDataRoot, "provider-credentials.bin"),
+    ),
+    () => `credential_${randomUUID().replaceAll("-", "").slice(0, 26)}`,
+  );
+  const ordinarySettings = new PersistentSettingsService(
+    createAtomicFileAdapter(userDataRoot, "settings.json"),
+  );
+  const providerSettings = await PersistentProviderSettingsService.create({
+    createSnapshot: createProviderConfigSnapshot,
+    credentials: providerCredentials,
+    file: createAtomicFileAdapter(userDataRoot, "providers.json"),
+    nextPreparedSettingsId: () =>
+      `prepared_provider_settings_${randomUUID()}`,
+    nextProfileId: () =>
+      `provider_profile_${randomUUID().replaceAll("-", "").slice(0, 26)}`,
+  });
+  await migrateLegacyProviderSettings({
+    credentials: providerCredentials,
+    legacyCredentials: legacyCredentialService,
+    ordinarySettings,
+    providers: providerSettings,
+  });
   const supervisor = new UtilitySupervisor({
     clock: { now: () => new Date() },
     createChild: () =>
       forkElectronUtilityChild(
         appRoot,
+        userDataRoot,
+        resourcesRoot,
+        app.isPackaged,
         utilityProcess as unknown as UtilityProcessForkAdapter,
       ),
     onInvalidMessage: () => logger.warn("utility.invalid_event"),
@@ -148,11 +521,224 @@ async function bootstrap(): Promise<void> {
     },
   });
   ownership.supervisor = supervisor;
+  ownership.credentialBridgeReadySubscription =
+    supervisor.onGenerationReady(() => {
+      const host = openProviderCredentialBridgeGeneration({
+        command: createCredentialBridgeCommand(
+          `credential_bridge_${
+            randomUUID().replaceAll("-", "").slice(0, 26)
+          }`,
+          { now: () => new Date() },
+        ),
+        createChannel: () => {
+          const channel = new MessageChannelMain();
+          return {
+            port1: channel.port1 as unknown as CredentialBridgeMessagePort,
+            port2: channel.port2,
+          };
+        },
+        credentials: providerCredentials,
+        transfer: (command, port) => {
+          supervisor.transferCredentialPort(command, port);
+        },
+      });
+      const previousHost = ownership.credentialBridgeHost;
+      ownership.credentialBridgeHost = host;
+      previousHost?.dispose();
+    });
+  ownership.credentialBridgeDisposedSubscription =
+    supervisor.onGenerationDisposed(() => {
+      const host = ownership.credentialBridgeHost;
+      ownership.credentialBridgeHost = undefined;
+      host?.dispose();
+    });
+  const providerUtility = new ProviderUtilityClient({
+    clock: { now: () => new Date() },
+    currentSnapshot: () => providerSettings.current(),
+    nextRequestId: () =>
+      `provider_request_${randomUUID().replaceAll("-", "").slice(0, 26)}`,
+    requestTimeoutMs: 5_000,
+    supervisor: {
+      onGenerationDisposed: (listener) =>
+        supervisor.onGenerationDisposed(listener),
+      onGenerationReady: (listener) => supervisor.onGenerationReady(listener),
+      request: (command) => supervisor.request(command),
+      restart() {
+        if (!supervisor.crashCurrentChild()) {
+          throw new Error("Utility restart failed");
+        }
+      },
+      subscribe: (listener) => supervisor.subscribe(listener),
+    },
+    timer: {
+      clearTimeout: (handle) => clearTimeout(handle as NodeJS.Timeout),
+      setTimeout: (callback, delayMs) => setTimeout(callback, delayMs),
+    },
+  });
+  ownership.providerUtility = providerUtility;
+  const historyUtility = new HistoryUtilityClient({
+    clock: { now: () => new Date() },
+    nextRequestId: () =>
+      `history_request_${randomUUID().replaceAll("-", "").slice(0, 26)}`,
+    requestTimeoutMs: 5_000,
+    supervisor: {
+      onGenerationDisposed: (listener) =>
+        supervisor.onGenerationDisposed(listener),
+      onGenerationReady: (listener) => supervisor.onGenerationReady(listener),
+      request: (command) => supervisor.request(command),
+      subscribe: (listener) => supervisor.subscribe(listener),
+    },
+    timer: {
+      clearTimeout: (handle) => clearTimeout(handle as NodeJS.Timeout),
+      setTimeout: (callback, delayMs) => setTimeout(callback, delayMs),
+    },
+  });
+  ownership.historyUtility = historyUtility;
+  const agentUtility = new AgentUtilityClient({
+    clock: { now: () => new Date() },
+    nextRequestId: () =>
+      `agent_request_${randomUUID().replaceAll("-", "").slice(0, 26)}`,
+    requestTimeoutMs: 5_000,
+    supervisor: {
+      onGenerationDisposed: (listener) =>
+        supervisor.onGenerationDisposed(listener),
+      onGenerationReady: (listener) => supervisor.onGenerationReady(listener),
+      request: (command) => supervisor.request(command),
+      subscribe: (listener) => supervisor.subscribe(listener),
+    },
+    timer: {
+      clearTimeout: (handle) => clearTimeout(handle as NodeJS.Timeout),
+      setTimeout: (callback, delayMs) => setTimeout(callback, delayMs),
+    },
+  });
+  ownership.agentUtility = agentUtility;
+  const agentDocuments = new FileDocumentStore(join(userDataRoot, "onepix", "agent"));
+  const agentDocumentImport = new AgentDocumentImportService({
+    documents: agentDocuments,
+    nextDocumentId: () =>
+      `agent-document-${randomUUID().replaceAll("-", "")}`,
+    reader: new AgentDocumentGrantReader({
+      dialog: {
+        async showOpenDialog() {
+          const result = await dialog.showOpenDialog({
+            filters: [{
+              extensions: ["txt", "md", "srt", "vtt"],
+              name: "Text and subtitles",
+            }],
+            properties: ["openFile"],
+          });
+          return { canceled: result.canceled, filePaths: [...result.filePaths] };
+        },
+      },
+      nextGrantId: () =>
+        `agent_grant_${randomUUID().replaceAll("-", "")}`,
+      now: () => Date.now(),
+    }),
+  });
   supervisor.start();
   if (supervisor.state === "failed") {
     throw new Error("Utility startup failed");
   }
   await waitForUtilityReady(supervisor, 5_000);
+  await providerUtility.waitUntilReady(providerSettings.current().snapshot_id);
+  const providerConfiguration = new ProviderConfigurationCoordinator({
+    initialSnapshotId: providerSettings.current().snapshot_id,
+    settings: providerSettings,
+    utility: providerUtility,
+  });
+  const updateActivity = new WorkflowActivityGate({
+    isReady: () => supervisor.isReady(),
+    onGenerationDisposed: (listener) => supervisor.onGenerationDisposed(listener),
+    onGenerationReady: (listener) => supervisor.onGenerationReady(listener),
+    subscribe: (listener) => supervisor.subscribe(listener),
+  });
+  ownership.updateActivity = updateActivity;
+  const currentVersion = app.getVersion();
+  const updateChannel = updateChannelForVersion(currentVersion);
+  const updateAdapter = selectDesktopUpdateAdapter({
+    createEnabled: () => new ElectronUpdateAdapter({ channel: updateChannel }),
+    fixtureMode: e2eMode &&
+        process.env.ONEPIX_M8_UPDATE_FIXTURE_MODE === "disabled"
+      ? "disabled"
+      : "none",
+    isPackaged: app.isPackaged,
+    signaturePolicy: __ONEPIX_UPDATE_SIGNATURE_POLICY__,
+  });
+  const updateCoordinator = new UpdateCoordinator({
+    activity: updateActivity,
+    adapter: updateAdapter,
+    channel: updateChannel,
+    currentVersion,
+    logger: { error: (event, details) => logger.error(event, details) },
+  });
+  ownership.updateCoordinator = updateCoordinator;
+
+  const renderGrantRegistry = new RenderGrantRegistry();
+  const templateLoader = new ImmutableTemplateBundleLoader(resourcesRoot);
+  const templateCatalog = new ImmutableTemplateCatalog(resourcesRoot);
+  const renderBridge = new MainRenderBridge({
+    clock: { now: () => new Date() },
+    createChannel: createElectronRenderBridgeChannel,
+    pool: new RenderWindowPool(
+      createRenderWindowExecutor({
+        content: {
+          async read(target, expected, ownerTaskId) {
+            const reference = resourceRefSchema.parse({
+              digest: expected.sha256,
+              id: target,
+              schema_version: 1,
+              task_id: ownerTaskId,
+            });
+            const resolution = await taskResourceStore.resolve(reference);
+            if (
+              resolution.size !== expected.size ||
+              resolution.size > expected.maxBytes
+            ) {
+              throw new TypeError("Task resource is unavailable");
+            }
+            return {
+              bytes: resolution.bytes,
+              close: async () => undefined,
+              mediaType: resolution.mediaType,
+              sha256: resolution.reference.digest,
+            };
+          },
+        },
+        createBootstrap: createVerifiedRenderBootstrapFactory({
+          loader: templateLoader,
+          registry: renderGrantRegistry,
+        }),
+        createBrowserWindow: createElectronRenderBrowserWindow,
+        registry: renderGrantRegistry,
+        renderHost: createFileRenderHost(
+          join(rendererRoot, "render-window"),
+        ),
+        sessionFromPartition: (partition, options) =>
+          session.fromPartition(
+            partition,
+            options,
+          ) as unknown as RenderSessionLike,
+        templateLoader,
+      }),
+    ),
+    registry: renderGrantRegistry,
+    supervisor,
+  });
+  ownership.renderBridge = renderBridge;
+  ownership.renderSubscription = supervisor.subscribe((event) => {
+    if (m4E2eFixtures) {
+      appendFileSync(
+        join(userDataRoot, "onepix", "m4-fixture-utility-events.jsonl"),
+        `${JSON.stringify(event)}\n`,
+        "utf8",
+      );
+    }
+    if (event.type === "render.requested") {
+      void renderBridge
+        .handle(event)
+        .catch(() => logger.error("render.bridge_failed"));
+    }
+  });
 
   if (e2eMode) {
     Object.defineProperty(app, utilityCrashKey, {
@@ -163,35 +749,226 @@ async function bootstrap(): Promise<void> {
 
   const ipcAdapter = new ElectronIpcMainAdapter(ipcMain);
   const ipcDependencies: IpcHandlerDependencies = {
+    agent: {
+      client: agentUtility,
+      documentImport: agentDocumentImport,
+    },
     appOrigin: trustedAppOrigin,
     clock: { now: () => new Date() },
-    dialogService: new DialogService(
-      {
-        showOpenDialog: async (options) =>
-          dialog.showOpenDialog({ properties: [...options.properties] }),
-      },
-      {
-        canonicalize: (path) => realpath(path),
-        isFile: async (path) => (await stat(path)).isFile(),
-      },
-    ),
     frameResolver: createElectronCurrentFrameResolver(webFrameMain),
     ipcMain: ipcAdapter,
+    historyMediaAccess,
+    historyDelete: {
+      async confirm(summary, signal) {
+        signal.throwIfAborted();
+        if (historyFixtureCapabilities) {
+          e2eNavigationState.historyDeleteConfirmations += 1;
+          return true;
+        }
+        const result = await dialog.showMessageBox({
+          buttons: ["Delete", "Cancel"],
+          cancelId: 1,
+          defaultId: 1,
+          detail: `${summary.title} (${summary.task_id})`,
+          message: "Delete this history task permanently?",
+          noLink: true,
+          type: "warning",
+        });
+        signal.throwIfAborted();
+        return result.response === 0;
+      },
+    },
+    historyExport: {
+      async select(taskId, signal) {
+        signal.throwIfAborted();
+        if (historyFixtureCapabilities) {
+          e2eNavigationState.historyExportSelections += 1;
+          const selection = e2eNavigationState.historyExportSelections;
+          if (selection > 2) return undefined;
+          return {
+            destinationPath: join(
+              historyExportRoot!,
+              `${taskId}-${String(selection)}.zip`,
+            ),
+            replace: false,
+          };
+        }
+        const result = await dialog.showSaveDialog({
+          defaultPath: `${taskId}.zip`,
+          filters: [{ extensions: ["zip"], name: "ZIP archive" }],
+        });
+        signal.throwIfAborted();
+        if (result.canceled || result.filePath === undefined) return undefined;
+        const selected = normalize(
+          result.filePath.toLowerCase().endsWith(".zip")
+            ? result.filePath
+            : `${result.filePath}.zip`,
+        );
+        let replace = false;
+        try {
+          const metadata = await lstat(selected);
+          if (!metadata.isFile() || metadata.isSymbolicLink()) {
+            throw new Error("Invalid history export destination");
+          }
+          replace = true;
+        } catch (error) {
+          const code = error !== null && typeof error === "object"
+            ? Reflect.get(error, "code")
+            : undefined;
+          if (code !== "ENOENT") throw error;
+        }
+        return { destinationPath: selected, replace };
+      },
+    },
+    historyImport: {
+      async select(signal) {
+        signal.throwIfAborted();
+        if (historyFixtureCapabilities) {
+          e2eNavigationState.historyImportSelections += 1;
+          return e2eNavigationState.historyImportSelections === 1
+            ? historyImportRoot
+            : undefined;
+        }
+        const result = await dialog.showOpenDialog({
+          properties: ["openDirectory"],
+        });
+        signal.throwIfAborted();
+        const selected = result.filePaths[0];
+        return result.canceled || selected === undefined
+          ? undefined
+          : normalize(selected);
+      },
+    },
+    historyVideoSave: {
+      async select(taskId, signal) {
+        signal.throwIfAborted();
+        let filePath: string | undefined;
+        if (historyVideoSaveFixtureCapabilities) {
+          e2eNavigationState.historyVideoSaveSelections += 1;
+          filePath = e2eNavigationState.historyVideoSaveSelections > 2
+            ? undefined
+            : join(historyVideoSaveRoot!, taskId);
+        } else {
+          const result = await dialog.showSaveDialog({
+            defaultPath: `${taskId}.mp4`,
+            filters: [{ extensions: ["mp4"], name: "MP4 video" }],
+          });
+          filePath = result.canceled ? undefined : result.filePath;
+        }
+        signal.throwIfAborted();
+        return filePath === undefined
+          ? undefined
+          : resolveHistoryVideoSaveSelection(filePath, { lstat });
+      },
+    },
+    historyUtility,
+    nextHistoryExportGrantId: () =>
+      `history_grant_${randomUUID().replaceAll("-", "")}`,
+    nextHistoryImportGrantId: () =>
+      `history_grant_${randomUUID().replaceAll("-", "")}`,
+    nextHistoryVideoSaveGrantId: () =>
+      `history_grant_${randomUUID().replaceAll("-", "")}`,
     nextRequestId,
     nextTaskId,
+    playbackAccess,
+    previewAccess,
+    providerCatalog,
+    providerConfiguration,
+    providerCredentials,
+    providerSettings,
+    providerUtility,
+    resourceImport,
     senderLifecycle: createElectronSenderLifecycleAdapter(),
-    settingsService: createMemorySettingsService(),
-    utility: supervisor,
-    utilityHealth: { isReady: () => supervisor.isReady() },
+    settingsService: ordinarySettings,
+    templateCatalog,
+    timer: {
+      clearTimeout: (handle) => clearTimeout(handle as NodeJS.Timeout),
+      setTimeout: (callback, delayMs) => setTimeout(callback, delayMs),
+    },
+    utility: m4E2eFixtures
+      ? {
+          request(command) {
+            if (command.type === "task.start") {
+              if (command.input.pipeline_id === "action-transfer") {
+                const input = actionTransferInputSchema.parse(command.input.input);
+                e2eNavigationState.taskStarts.push({
+                  mode: "action-transfer",
+                  pipelineId: command.input.pipeline_id,
+                  pipelineVersion: command.input.pipeline_version,
+                  providerSnapshotId: providerSettings.current().snapshot_id,
+                  speechMode: "none",
+                  taskId: command.task_id,
+                  visualProvider: input.selection.provider_id,
+                });
+                supervisor.request(command);
+                return;
+              }
+              if (command.input.pipeline_id === "image-to-video") {
+                const input = imageToVideoInputSchema.parse(command.input.input);
+                e2eNavigationState.taskStarts.push({
+                  mode: "image-to-video",
+                  pipelineId: command.input.pipeline_id,
+                  pipelineVersion: command.input.pipeline_version,
+                  providerSnapshotId: providerSettings.current().snapshot_id,
+                  speechMode: "none",
+                  taskId: command.task_id,
+                  visualProvider: input.selection.provider_id,
+                });
+                supervisor.request(command);
+                return;
+              }
+              const input = command.input.pipeline_id === "asset-based"
+                ? assetBasedInputSchema.parse(command.input.input)
+                : command.input.pipeline_id === "digital-human"
+                  ? digitalHumanInputSchema.parse(command.input.input)
+                  : standardInputSchema.parse(command.input.input);
+              e2eNavigationState.taskStarts.push({
+                mode: "mode" in input ? input.mode : "asset-based",
+                pipelineId: command.input.pipeline_id,
+                pipelineVersion: command.input.pipeline_version,
+                providerSnapshotId: providerSettings.current().snapshot_id,
+                speechMode: input.speech.mode,
+                taskId: command.task_id,
+                visualProvider: "video" in input
+                  ? input.video.selection.provider_id
+                  : "visual" in input
+                  ? "provider_id" in input.visual
+                    ? input.visual.provider_id
+                    : null
+                  : input.animation.mode === "provider"
+                    ? input.animation.selection.provider_id
+                    : null,
+              });
+            }
+            supervisor.request(command);
+          },
+          subscribe: (listener) => supervisor.subscribe(listener),
+        }
+      : supervisor,
+    utilityHealth: {
+      isReady: () =>
+        supervisor.isReady() &&
+        providerConfiguration.isReady(providerSettings.current().snapshot_id) &&
+        providerUtility.isReady(providerSettings.current().snapshot_id),
+    },
+    updates: updateCoordinator,
   };
   ownership.ipc = registerIpcHandlers(ipcDependencies);
+  if (e2eMode) {
+    Object.defineProperty(app, desktopDiagnosticsKey, {
+      configurable: true,
+      value: Object.freeze({ snapshot: snapshotDesktopDiagnostics }),
+    });
+  }
 
   ownership.window = await createMainWindow({
     appRoot,
     appUrl: trustedAppUrl,
     createBrowserWindow: createElectronBrowserWindow,
     preloadPath: join(appRoot, "out", "preload", "index.mjs"),
-    session: createElectronSessionAdapter(session.defaultSession),
+  });
+  void updateCoordinator.check().catch(() => {
+    logger.error("updates.initial_check_failed");
   });
 }
 
@@ -213,6 +990,7 @@ function beginShutdownAndQuit(): void {
 
 async function shutdownDesktop(): Promise<void> {
   Reflect.deleteProperty(app, utilityCrashKey);
+  Reflect.deleteProperty(app, desktopDiagnosticsKey);
 
   const ipc = ownership.ipc;
   ownership.ipc = undefined;
@@ -220,6 +998,106 @@ async function shutdownDesktop(): Promise<void> {
     ipc?.dispose();
   } catch {
     logger.error("desktop.ipc_cleanup_failed");
+  }
+
+  const updateCoordinator = ownership.updateCoordinator;
+  ownership.updateCoordinator = undefined;
+  try {
+    await updateCoordinator?.dispose();
+  } catch {
+    logger.error("updates.coordinator_cleanup_failed");
+  }
+
+  const updateActivity = ownership.updateActivity;
+  ownership.updateActivity = undefined;
+  try {
+    updateActivity?.dispose();
+  } catch {
+    logger.error("updates.activity_cleanup_failed");
+  }
+
+  const providerUtility = ownership.providerUtility;
+  ownership.providerUtility = undefined;
+  try {
+    providerUtility?.dispose();
+  } catch {
+    logger.error("provider.utility_cleanup_failed");
+  }
+
+  const agentUtility = ownership.agentUtility;
+  ownership.agentUtility = undefined;
+  try {
+    agentUtility?.dispose();
+  } catch {
+    logger.error("agent.utility_cleanup_failed");
+  }
+
+  const historyUtility = ownership.historyUtility;
+  ownership.historyUtility = undefined;
+  try {
+    historyUtility?.dispose();
+  } catch {
+    logger.error("history.utility_cleanup_failed");
+  }
+
+  const historyMediaAccess = ownership.historyMediaAccess;
+  ownership.historyMediaAccess = undefined;
+  try {
+    historyMediaAccess?.dispose();
+  } catch {
+    logger.error("history.media_access_cleanup_failed");
+  }
+
+  const previewAccess = ownership.previewAccess;
+  ownership.previewAccess = undefined;
+  try {
+    previewAccess?.dispose();
+  } catch {
+    logger.error("desktop.preview_access_cleanup_failed");
+  }
+
+  const playbackAccess = ownership.playbackAccess;
+  ownership.playbackAccess = undefined;
+  try {
+    playbackAccess?.dispose();
+  } catch {
+    logger.error("desktop.playback_access_cleanup_failed");
+  }
+
+  const renderSubscription = ownership.renderSubscription;
+  ownership.renderSubscription = undefined;
+  try {
+    renderSubscription?.();
+  } catch {
+    logger.error("render.subscription_cleanup_failed");
+  }
+
+  const renderBridge = ownership.renderBridge;
+  ownership.renderBridge = undefined;
+  try {
+    renderBridge?.dispose();
+  } catch {
+    logger.error("render.bridge_cleanup_failed");
+  }
+
+  const credentialBridgeReadySubscription =
+    ownership.credentialBridgeReadySubscription;
+  ownership.credentialBridgeReadySubscription = undefined;
+  const credentialBridgeDisposedSubscription =
+    ownership.credentialBridgeDisposedSubscription;
+  ownership.credentialBridgeDisposedSubscription = undefined;
+  try {
+    credentialBridgeReadySubscription?.();
+    credentialBridgeDisposedSubscription?.();
+  } catch {
+    logger.error("credential.bridge_subscription_cleanup_failed");
+  }
+  const credentialBridgeHost = ownership.credentialBridgeHost;
+  ownership.credentialBridgeHost = undefined;
+  try {
+    credentialBridgeHost?.dispose();
+  } catch {
+    logger.error("credential.bridge_cleanup_failed");
   }
 
   const supervisor = ownership.supervisor;
@@ -248,6 +1126,14 @@ async function shutdownDesktop(): Promise<void> {
   } catch {
     logger.error("desktop.window_cleanup_failed");
   }
+
+  const sessionPolicy = ownership.sessionPolicy;
+  ownership.sessionPolicy = undefined;
+  try {
+    sessionPolicy?.();
+  } catch {
+    logger.error("desktop.session_policy_cleanup_failed");
+  }
 }
 
 function waitForUtilityReady(
@@ -270,7 +1156,10 @@ function waitForUtilityReady(
       finish(() => reject(new Error("Utility readiness timed out")));
     }, timeoutMs);
     unsubscribe = supervisor.subscribe((event) => {
-      if (event.type === "health.ready" || event.type === "health.pong") {
+      if (
+        (event.type === "health.ready" || event.type === "health.pong") &&
+        supervisor.isReady()
+      ) {
         finish(resolve);
       }
     });
@@ -283,7 +1172,6 @@ function waitForUtilityReady(
 function createElectronBrowserWindow(
   options: BrowserWindowOptions,
 ): MainWindowAdapter {
-  let navigationRestorePending = false;
   const window = new BrowserWindow({
     autoHideMenuBar: true,
     backgroundColor: "#f5f7f8",
@@ -293,6 +1181,26 @@ function createElectronBrowserWindow(
     title: "onePix / 一素",
     webPreferences: options.webPreferences,
     width: 1280,
+  });
+  const navigationRestore = createNavigationRestoreController({
+    destroyWindow: () => window.destroy(),
+    isWindowDestroyed: () => window.isDestroyed(),
+    loadTrustedUrl: () => restoreTrustedDocument(window),
+    onRestoreFailed: () => {
+      if (e2eMode) {
+        e2eNavigationState.restoreFailures += 1;
+      }
+      logger.error("desktop.navigation_restore_failed");
+    },
+    onRestored: () => {
+      if (e2eMode) {
+        e2eNavigationState.trustedDocumentGeneration += 1;
+      }
+    },
+    schedule: (callback) => {
+      const handle = setImmediate(callback);
+      return createEventDisposer(() => clearImmediate(handle));
+    },
   });
 
   return {
@@ -311,31 +1219,22 @@ function createElectronBrowserWindow(
           event: Electron.Event<Electron.WebContentsWillFrameNavigateEventParams>,
         ): void => {
           if (event.isMainFrame && !handler(event.url)) {
-            event.preventDefault();
-            if (!navigationRestorePending) {
-              navigationRestorePending = true;
-              setImmediate(() => {
-                if (window.isDestroyed()) {
-                  navigationRestorePending = false;
-                  return;
-                }
-                void window.loadURL(trustedAppUrl).then(
-                  () => {
-                    navigationRestorePending = false;
-                  },
-                  () => {
-                    navigationRestorePending = false;
-                    logger.error("desktop.navigation_restore_failed");
-                  },
-                );
-              });
+            if (e2eMode) {
+              e2eNavigationState.blockedNavigationUrls.push(event.url);
+              if (e2eNavigationState.blockedNavigationUrls.length > 32) {
+                e2eNavigationState.blockedNavigationUrls.shift();
+              }
             }
+            event.preventDefault();
+            window.webContents.stop();
+            navigationRestore.requestRestore();
           }
         };
         window.webContents.on("will-frame-navigate", listener);
-        return createEventDisposer(() =>
-          window.webContents.removeListener("will-frame-navigate", listener),
-        );
+        return createEventDisposer(() => {
+          navigationRestore.dispose();
+          window.webContents.removeListener("will-frame-navigate", listener);
+        });
       },
       setWindowOpenHandler: (handler) => {
         window.webContents.setWindowOpenHandler(handler);
@@ -344,63 +1243,144 @@ function createElectronBrowserWindow(
   };
 }
 
-function createElectronSessionAdapter(electronSession: Session): SessionPolicyAdapter {
+async function restoreTrustedDocument(window: BrowserWindow): Promise<void> {
+  if (window.webContents.getURL() !== trustedAppUrl) {
+    await window.loadURL(trustedAppUrl);
+    return;
+  }
+  await new Promise<void>((resolveReload, rejectReload) => {
+    let settled = false;
+    const finish = (error?: Error): void => {
+      if (settled) return;
+      settled = true;
+      window.webContents.removeListener("did-finish-load", didFinishLoad);
+      window.webContents.removeListener("did-fail-load", didFailLoad);
+      window.removeListener("closed", didClose);
+      if (error === undefined) resolveReload();
+      else rejectReload(error);
+    };
+    const didFinishLoad = (): void => {
+      if (window.webContents.getURL() !== trustedAppUrl) {
+        finish(new Error("Trusted navigation restored an unexpected URL"));
+        return;
+      }
+      finish();
+    };
+    const didFailLoad = (
+      _event: Electron.Event,
+      _errorCode: number,
+      _errorDescription: string,
+      _validatedUrl: string,
+      isMainFrame: boolean,
+    ): void => {
+      if (isMainFrame) finish(new Error("Trusted navigation reload failed"));
+    };
+    const didClose = (): void => finish(new Error("Window closed during trusted reload"));
+    window.webContents.once("did-finish-load", didFinishLoad);
+    window.webContents.on("did-fail-load", didFailLoad);
+    window.once("closed", didClose);
+    try {
+      window.webContents.reloadIgnoringCache();
+    } catch (error) {
+      finish(error instanceof Error ? error : new Error("Trusted navigation reload failed"));
+    }
+  });
+}
+
+function createElectronRenderBrowserWindow(
+  options: RenderBrowserWindowOptions,
+): RenderBrowserWindowLike {
+  return new BrowserWindow(
+    options as unknown as Electron.BrowserWindowConstructorOptions,
+  ) as unknown as RenderBrowserWindowLike;
+}
+
+function createElectronRenderBridgeChannel(): {
+  readonly port1: MainBridgeMessagePort;
+  readonly port2: MainBridgeMessagePort;
+} {
+  const channel = new MessageChannelMain();
   return {
-    setPermissionCheckHandler(handler): void {
-      electronSession.setPermissionCheckHandler(
-        handler === null ? null : (...args) => handler(...args),
-      );
-    },
-    setPermissionRequestHandler(handler): void {
-      electronSession.setPermissionRequestHandler(
-        handler === null
-          ? null
-          : (webContents, permission, callback) =>
-              handler(webContents, permission, callback),
-      );
-    },
-    webRequest: {
-      onBeforeRequest(listener) {
-        electronSession.webRequest.onBeforeRequest((details, callback) => {
-          callback(
-            listener({
-              resourceType: details.resourceType,
-              url: details.url,
-            }),
-          );
-        });
-        return createEventDisposer(() => {
-          electronSession.webRequest.onBeforeRequest(null);
-        });
-      },
-      onHeadersReceived(listener) {
-        electronSession.webRequest.onHeadersReceived((details, callback) => {
-          callback(
-            listener({
-              responseHeaders: details.responseHeaders ?? {},
-            }),
-          );
-        });
-        return createEventDisposer(() => {
-          electronSession.webRequest.onHeadersReceived(null);
-        });
-      },
-    },
+    port1: channel.port1 as unknown as MainBridgeMessagePort,
+    port2: channel.port2 as unknown as MainBridgeMessagePort,
   };
 }
 
-function createMemorySettingsService(): IpcHandlerDependencies["settingsService"] {
-  let settings: Record<string, unknown> = {};
-  return {
-    get: async () => structuredClone(settings),
-    update: async (value) => {
-      if (typeof value !== "object" || value === null || Array.isArray(value)) {
-        throw new Error("Invalid settings");
-      }
-      settings = structuredClone(value as Record<string, unknown>);
-      return structuredClone(settings);
-    },
+function snapshotDesktopDiagnostics(): {
+  activeAgentSubscriptions: number;
+  activeBatchSubscriptions: number;
+  activeSenders: number;
+  activeTaskSubscriptions: number;
+  blockedNavigationUrls: string[];
+  fixtureCapabilities: boolean;
+  fixtureDialogSelections: number;
+  historyDeleteConfirmations: number;
+  historyExportSelections: number;
+  historyFixtureCapabilities: boolean;
+  historyImportSelections: number;
+  historyVideoSaveFixtureCapabilities: boolean;
+  historyVideoSaveSelections: number;
+  restoreFailures: number;
+  taskStarts: readonly {
+    mode: string;
+    pipelineId: string;
+    pipelineVersion: string;
+    providerSnapshotId: string;
+    speechMode: string;
+    taskId: string;
+    visualProvider: string | null;
+  }[];
+  trustedDocumentGeneration: number;
+  utilityReady: boolean;
+  webContentsId: number | undefined;
+  windowId: number | undefined;
+} {
+  const [window] = BrowserWindow.getAllWindows();
+  const ipc = ownership.ipc?.debugSnapshot() ?? {
+    activeAgentSubscriptions: 0,
+    activeBatchSubscriptions: 0,
+    activeSenders: 0,
+    activeTaskSubscriptions: 0,
   };
+  return {
+    ...ipc,
+    blockedNavigationUrls: [...e2eNavigationState.blockedNavigationUrls],
+    fixtureCapabilities: e2eNavigationState.fixtureCapabilities,
+    fixtureDialogSelections: e2eNavigationState.fixtureDialogSelections,
+    historyDeleteConfirmations: e2eNavigationState.historyDeleteConfirmations,
+    historyExportSelections: e2eNavigationState.historyExportSelections,
+    historyFixtureCapabilities: e2eNavigationState.historyFixtureCapabilities,
+    historyImportSelections: e2eNavigationState.historyImportSelections,
+    historyVideoSaveFixtureCapabilities:
+      e2eNavigationState.historyVideoSaveFixtureCapabilities,
+    historyVideoSaveSelections: e2eNavigationState.historyVideoSaveSelections,
+    restoreFailures: e2eNavigationState.restoreFailures,
+    taskStarts: e2eNavigationState.taskStarts.map((start) => ({ ...start })),
+    trustedDocumentGeneration: e2eNavigationState.trustedDocumentGeneration,
+    utilityReady: ownership.supervisor?.isReady() ?? false,
+    webContentsId: window?.webContents.id,
+    windowId: window?.id,
+  };
+}
+
+async function canonicalE2eFixtureDirectory(value: unknown): Promise<string> {
+  if (
+    typeof value !== "string" ||
+    value.includes("\0") ||
+    !isAbsolute(value) ||
+    normalize(value) !== value
+  ) {
+    throw new TypeError("Invalid E2E history fixture directory");
+  }
+  const metadata = await lstat(value);
+  if (
+    metadata.isSymbolicLink() ||
+    !metadata.isDirectory() ||
+    await realpath(value) !== value
+  ) {
+    throw new TypeError("Invalid E2E history fixture directory");
+  }
+  return value;
 }
 
 function createEventDisposer(dispose: () => void): () => void {
@@ -414,12 +1394,201 @@ function createEventDisposer(dispose: () => void): () => void {
   };
 }
 
+interface PreviewAccessController {
+  authorize(preview: PreviewRef): Promise<void>;
+  dispose(): void;
+  revoke(previewId: string): void;
+}
+
+interface PlaybackAccessController {
+  authorize(
+    artifact: ArtifactRef,
+    path: string,
+    expectedSize: number,
+    ownerTaskId: string,
+  ): Promise<{
+    readonly access: ActivePlaybackAccess;
+    readonly playback: PlaybackRef;
+  }>;
+  dispose(): void;
+  revoke(access: ActivePlaybackAccess): void;
+}
+
+interface HistoryMediaAccessController {
+  authorize(descriptor: HistoryMediaDescriptorV1): Promise<{
+    readonly access: ActiveHistoryMediaAccess;
+    readonly reference: HistoryMediaRefV1;
+  }>;
+  dispose(): void;
+  revoke(access: ActiveHistoryMediaAccess): void;
+  revokeTask(taskId: string): void;
+}
+
+function createHistoryMediaAccessController(
+  registry: HistoryMediaAccessRegistry,
+): HistoryMediaAccessController {
+  const accesses = new Map<
+    ActiveHistoryMediaAccess,
+    { readonly taskId: string; readonly timer: NodeJS.Timeout }
+  >();
+  let disposed = false;
+
+  const revoke = (access: ActiveHistoryMediaAccess): void => {
+    const current = accesses.get(access);
+    if (current !== undefined) {
+      accesses.delete(access);
+      clearTimeout(current.timer);
+    }
+    registry.revoke(access);
+  };
+
+  const revokeTask = (taskId: string): void => {
+    for (const [access, current] of [...accesses]) {
+      if (current.taskId === taskId) revoke(access);
+    }
+    registry.revokeTask(taskId);
+  };
+
+  return {
+    async authorize(descriptor) {
+      if (disposed) throw new Error("History media access unavailable");
+      const authorized = await registry.authorize(descriptor);
+      if (disposed) {
+        registry.revoke(authorized.access);
+        throw new Error("History media access unavailable");
+      }
+      const delayMs = Math.max(
+        0,
+        Date.parse(authorized.reference.expires_at) - Date.now(),
+      );
+      const timer = setTimeout(() => revoke(authorized.access), delayMs);
+      timer.unref();
+      accesses.set(authorized.access, {
+        taskId: descriptor.task_id,
+        timer,
+      });
+      return authorized;
+    },
+    dispose() {
+      if (disposed) return;
+      disposed = true;
+      for (const access of [...accesses.keys()]) revoke(access);
+    },
+    revoke,
+    revokeTask,
+  };
+}
+
+function createPlaybackAccessController(
+  registry: PlaybackAccessRegistry,
+): PlaybackAccessController {
+  const accesses = new Map<
+    ActivePlaybackAccess,
+    { readonly timer: NodeJS.Timeout }
+  >();
+  let disposed = false;
+
+  const revoke = (access: ActivePlaybackAccess): void => {
+    const current = accesses.get(access);
+    if (current === undefined) {
+      registry.revoke(access);
+      return;
+    }
+    accesses.delete(access);
+    clearTimeout(current.timer);
+    registry.revoke(access);
+  };
+
+  return {
+    async authorize(artifact, path, expectedSize, ownerTaskId) {
+      if (disposed) {
+        throw new Error("Playback access unavailable");
+      }
+      const authorized = await registry.authorize(
+        artifact,
+        path,
+        expectedSize,
+        ownerTaskId,
+      );
+      if (disposed) {
+        registry.revoke(authorized.access);
+        throw new Error("Playback access unavailable");
+      }
+      const delayMs = Math.max(
+        0,
+        Date.parse(authorized.playback.expires_at) - Date.now(),
+      );
+      const timer = setTimeout(() => revoke(authorized.access), delayMs);
+      timer.unref();
+      accesses.set(authorized.access, { timer });
+      return authorized;
+    },
+    dispose() {
+      if (disposed) {
+        return;
+      }
+      disposed = true;
+      for (const access of [...accesses.keys()]) {
+        revoke(access);
+      }
+    },
+    revoke,
+  };
+}
+
+function createPreviewAccessController(
+  registry: PreviewAccessRegistry,
+): PreviewAccessController {
+  const accesses = new Map<
+    string,
+    { readonly access: ActivePreviewAccess; readonly timer: NodeJS.Timeout }
+  >();
+  let disposed = false;
+
+  const revoke = (previewId: string): void => {
+    const current = accesses.get(previewId);
+    if (current === undefined) {
+      return;
+    }
+    accesses.delete(previewId);
+    clearTimeout(current.timer);
+    registry.revoke(current.access);
+  };
+
+  return {
+    async authorize(preview) {
+      if (disposed) {
+        throw new Error("Preview access unavailable");
+      }
+      const access = await registry.authorize(preview, preview.task_id);
+      if (disposed) {
+        registry.revoke(access);
+        throw new Error("Preview access unavailable");
+      }
+      const delayMs = Math.max(0, Date.parse(preview.expires_at) - Date.now());
+      const timer = setTimeout(() => revoke(preview.id), delayMs);
+      timer.unref();
+      accesses.set(preview.id, { access, timer });
+    },
+    dispose() {
+      if (disposed) {
+        return;
+      }
+      disposed = true;
+      for (const previewId of [...accesses.keys()]) {
+        revoke(previewId);
+      }
+    },
+    revoke,
+  };
+}
+
 function nextRequestId(): string {
   return `request_${randomUUID().replaceAll("-", "_")}`;
 }
 
 function nextTaskId(): string {
-  return `task_${randomUUID().replaceAll("-", "_")}`;
+  return `task_${randomUUID().replaceAll("-", "").slice(0, 26)}`;
 }
 
 function shutdownCommand(): UtilityCommand {

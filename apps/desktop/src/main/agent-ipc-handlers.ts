@@ -1,0 +1,347 @@
+import {
+  agentDocumentViewSchema,
+  agentIpcChannels,
+  ipcContract,
+  type AgentApprovalDecisionV1,
+  type AgentCurrentSessionValueV1,
+  type AgentDesktopErrorV1,
+  type AgentDocumentRemoveRequestV1,
+  type AgentIpcChannel,
+  type AgentPlanRequestIpcV1,
+  type AgentRejectRequestV1,
+  type AgentSessionRequestV1,
+  type AgentSessionViewV1,
+  type AgentStatusEventV1,
+} from "@onepix/contracts";
+import type { IngestedAgentDocumentV1 } from "@onepix/retrieval";
+
+import { AgentUtilityClientError } from "./agent-utility-client.js";
+import type {
+  IpcHandler,
+  IpcInvokeEvent,
+  IpcSender,
+  SenderLifecycleAdapter,
+} from "./ipc-handlers.js";
+import {
+  resolveTrustedSender,
+  type CurrentFrameResolver,
+  type TrustedSenderSnapshot,
+} from "./sender-policy.js";
+
+const localAgentContextScope = Object.freeze({ id: "local", kind: "user" as const });
+const localDocumentScope = "user:local" as const;
+
+export interface AgentIpcClient {
+  approveAndStart(
+    request: AgentApprovalDecisionV1,
+    signal?: AbortSignal,
+  ): Promise<AgentSessionViewV1>;
+  cancel(request: AgentSessionRequestV1, signal?: AbortSignal): Promise<AgentSessionViewV1>;
+  current(signal?: AbortSignal): Promise<AgentCurrentSessionValueV1>;
+  onGenerationDisposed(listener: () => void): () => void;
+  plan(request: AgentPlanRequestIpcV1, signal?: AbortSignal): Promise<AgentSessionViewV1>;
+  reject(request: AgentRejectRequestV1, signal?: AbortSignal): Promise<AgentSessionViewV1>;
+  removeDocument(request: AgentDocumentRemoveRequestV1, signal?: AbortSignal): Promise<void>;
+  subscribe(listener: (event: AgentStatusEventV1) => void): () => void;
+}
+
+export interface AgentIpcHandlerDependencies {
+  readonly appOrigin: string;
+  readonly client: AgentIpcClient;
+  readonly documentImport: {
+    importSelectedDocument(
+      request: { readonly scope: typeof localDocumentScope },
+      signal?: AbortSignal,
+    ): Promise<IngestedAgentDocumentV1 | undefined>;
+  };
+  readonly frameResolver: CurrentFrameResolver;
+  readonly senderLifecycle: SenderLifecycleAdapter;
+}
+
+interface ActiveSubscription {
+  readonly disposers: (() => void)[];
+  readonly frame: TrustedSenderSnapshot;
+  readonly ownerToken: string;
+  readonly sender: IpcSender;
+  readonly sessionId: string;
+}
+
+class AgentIpcFailure extends Error {
+  readonly code: AgentDesktopErrorV1["code"];
+  readonly retryable: boolean;
+
+  constructor(code: AgentDesktopErrorV1["code"], retryable: boolean) {
+    super("Agent IPC request failed");
+    this.code = code;
+    this.retryable = retryable;
+  }
+}
+
+export class AgentIpcHandlers {
+  readonly #dependencies: AgentIpcHandlerDependencies;
+  readonly routes: ReadonlyMap<AgentIpcChannel, IpcHandler>;
+  #active = false;
+  #subscription: ActiveSubscription | undefined;
+
+  constructor(dependencies: AgentIpcHandlerDependencies) {
+    this.#dependencies = dependencies;
+    this.routes = new Map(Object.values(agentIpcChannels).map((channel) => [
+      channel,
+      (event: IpcInvokeEvent, request: unknown) => this.#handle(channel, event, request),
+    ]));
+  }
+
+  activate(): void {
+    this.#active = true;
+  }
+
+  activeSubscriptions(): number {
+    return this.#subscription === undefined ? 0 : 1;
+  }
+
+  dispose(): void {
+    this.#active = false;
+    this.#clearSubscription();
+  }
+
+  async #handle(
+    channel: AgentIpcChannel,
+    event: IpcInvokeEvent,
+    request: unknown,
+  ): Promise<unknown> {
+    if (!this.#active) return failure(channel, "unavailable", true);
+    const trusted = this.#trusted(event);
+    if (trusted === undefined) return failure(channel, "untrusted_sender", false);
+    const parsed = ipcContract[channel].request.safeParse(request);
+    if (!parsed.success) return failure(channel, "invalid_request", false);
+    const controller = new AbortController();
+    const abort = () => controller.abort(new DOMException("Renderer detached", "AbortError"));
+    let disposers: (() => void)[] = [];
+    try {
+      disposers = [
+        this.#dependencies.senderLifecycle.onDestroyed(trusted.sender, abort),
+        this.#dependencies.senderLifecycle.onNavigated(trusted.sender, abort),
+      ];
+      if (
+        this.#dependencies.senderLifecycle.isDestroyed(trusted.sender) ||
+        !this.#isCurrentFrame(trusted.frame)
+      ) {
+        throw new AgentIpcFailure("untrusted_sender", false);
+      }
+      const value = await this.#dispatch(
+        channel,
+        parsed.data,
+        trusted.sender,
+        trusted.frame,
+        controller.signal,
+      );
+      controller.signal.throwIfAborted();
+      if (!this.#active || !this.#isCurrentFrame(trusted.frame)) {
+        throw new AgentIpcFailure("interrupted", true);
+      }
+      const response = ipcContract[channel].response.safeParse({ ok: true, value });
+      return response.success ? response.data : failure(channel, "internal_error", false);
+    } catch (error) {
+      const normalized = normalizeFailure(error);
+      return failure(channel, normalized.code, normalized.retryable);
+    } finally {
+      for (const dispose of disposers) safeDispose(dispose);
+    }
+  }
+
+  async #dispatch(
+    channel: AgentIpcChannel,
+    request: unknown,
+    sender: IpcSender,
+    frame: TrustedSenderSnapshot,
+    signal: AbortSignal,
+  ): Promise<unknown> {
+    switch (channel) {
+      case agentIpcChannels.plan:
+        return this.#dependencies.client.plan(request as AgentPlanRequestIpcV1, signal);
+      case agentIpcChannels.cancel:
+        return this.#dependencies.client.cancel(request as AgentSessionRequestV1, signal);
+      case agentIpcChannels.sessionCurrent:
+        return this.#dependencies.client.current(signal);
+      case agentIpcChannels.approveAndStart:
+        return this.#dependencies.client.approveAndStart(
+          request as AgentApprovalDecisionV1,
+          signal,
+        );
+      case agentIpcChannels.reject:
+        return this.#dependencies.client.reject(request as AgentRejectRequestV1, signal);
+      case agentIpcChannels.documentImport: {
+        const imported = await this.#dependencies.documentImport.importSelectedDocument(
+          { scope: localDocumentScope },
+          signal,
+        );
+        if (imported === undefined) throw new AgentIpcFailure("cancelled", false);
+        return agentDocumentViewSchema.parse({
+          display_label: imported.display_label,
+          document_id: imported.document_id,
+          scope: localAgentContextScope,
+          source_sha256: imported.source_sha256,
+        });
+      }
+      case agentIpcChannels.documentRemove:
+        await this.#dependencies.client.removeDocument(
+          request as AgentDocumentRemoveRequestV1,
+          signal,
+        );
+        return {};
+      case agentIpcChannels.subscribe: {
+        const ownership = request as AgentSessionRequestV1;
+        const current = await this.#dependencies.client.current(signal);
+        if (
+          current.session === null ||
+          current.session.agent_session_id !== ownership.agent_session_id ||
+          current.session.owner_token !== ownership.owner_token
+        ) {
+          throw new AgentIpcFailure("denied", false);
+        }
+        this.#activateSubscription(sender, frame, ownership);
+        return current.session;
+      }
+    }
+  }
+
+  #activateSubscription(
+    sender: IpcSender,
+    frame: TrustedSenderSnapshot,
+    ownership: AgentSessionRequestV1,
+  ): void {
+    const current = this.#subscription;
+    if (current !== undefined) {
+      const sameRenderer =
+        current.sender === sender &&
+        current.frame.frameToken === frame.frameToken &&
+        current.frame.processId === frame.processId &&
+        current.frame.routingId === frame.routingId;
+      if (
+        sameRenderer &&
+        current.sessionId === ownership.agent_session_id &&
+        current.ownerToken === ownership.owner_token
+      ) {
+        return;
+      }
+      if (!sameRenderer) throw new AgentIpcFailure("denied", false);
+      this.#clearSubscription();
+    }
+    const subscription: ActiveSubscription = {
+      disposers: [],
+      frame,
+      ownerToken: ownership.owner_token,
+      sender,
+      sessionId: ownership.agent_session_id,
+    };
+    const clear = () => {
+      if (this.#subscription === subscription) this.#clearSubscription();
+    };
+    try {
+      subscription.disposers.push(
+        this.#dependencies.client.subscribe((event) => {
+          if (
+            this.#subscription !== subscription ||
+            event.session.agent_session_id !== subscription.sessionId ||
+            event.session.owner_token !== subscription.ownerToken
+          ) {
+            return;
+          }
+          try {
+            sender.send(agentIpcChannels.subscribe, event);
+          } catch {
+            clear();
+          }
+        }),
+        this.#dependencies.client.onGenerationDisposed(clear),
+        this.#dependencies.senderLifecycle.onDestroyed(sender, clear),
+        this.#dependencies.senderLifecycle.onNavigated(sender, clear),
+      );
+      if (
+        this.#dependencies.senderLifecycle.isDestroyed(sender) ||
+        !this.#isCurrentFrame(frame)
+      ) {
+        throw new AgentIpcFailure("interrupted", true);
+      }
+      this.#subscription = subscription;
+    } catch (error) {
+      for (const dispose of subscription.disposers.reverse()) safeDispose(dispose);
+      throw error;
+    }
+  }
+
+  #clearSubscription(): void {
+    const current = this.#subscription;
+    this.#subscription = undefined;
+    if (current === undefined) return;
+    for (const dispose of current.disposers.reverse()) safeDispose(dispose);
+  }
+
+  #isCurrentFrame(snapshot: TrustedSenderSnapshot): boolean {
+    const current = resolveTrustedSender(
+      snapshot.frame,
+      this.#dependencies.appOrigin,
+      this.#dependencies.frameResolver,
+    );
+    return current !== undefined &&
+      current.frameToken === snapshot.frameToken &&
+      current.processId === snapshot.processId &&
+      current.routingId === snapshot.routingId;
+  }
+
+  #trusted(event: IpcInvokeEvent): {
+    readonly frame: TrustedSenderSnapshot;
+    readonly sender: IpcSender;
+  } | undefined {
+    let sender: IpcSender | undefined;
+    let senderFrame: unknown;
+    try {
+      sender = event.sender;
+      senderFrame = event.senderFrame;
+      if (typeof sender?.send !== "function") return undefined;
+    } catch {
+      return undefined;
+    }
+    const frame = resolveTrustedSender(
+      senderFrame,
+      this.#dependencies.appOrigin,
+      this.#dependencies.frameResolver,
+    );
+    return sender === undefined || frame === undefined ? undefined : { frame, sender };
+  }
+}
+
+function failure(
+  channel: AgentIpcChannel,
+  code: AgentDesktopErrorV1["code"],
+  retryable: boolean,
+): unknown {
+  return ipcContract[channel].response.parse({ error: { code, retryable }, ok: false });
+}
+
+function normalizeFailure(error: unknown): AgentIpcFailure {
+  if (error instanceof AgentIpcFailure) return error;
+  if (error instanceof AgentUtilityClientError) {
+    return new AgentIpcFailure(error.code, error.retryable);
+  }
+  if (error instanceof DOMException && error.name === "AbortError") {
+    return new AgentIpcFailure("cancelled", true);
+  }
+  const code = error !== null && typeof error === "object" && "code" in error
+    ? Reflect.get(error, "code")
+    : undefined;
+  if (typeof code === "string" && (
+    code.includes("document") || code.includes("resource_grant") || code.includes("binary")
+  )) {
+    return new AgentIpcFailure("document_invalid", false);
+  }
+  return new AgentIpcFailure("internal_error", true);
+}
+
+function safeDispose(dispose: () => void): void {
+  try {
+    dispose();
+  } catch {
+    // The owned listener is already inactive.
+  }
+}

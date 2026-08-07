@@ -1,0 +1,47 @@
+import type { CapabilitySelection } from "@onepix/application";
+
+import type {
+  ImageGenerationPort,
+  TextGenerationPort,
+  VideoGenerationInput,
+  VideoGenerationPort,
+  VisionAnalysisPort,
+  WorkflowExecutionPort,
+} from "../generation/index.js";
+import type { SpeechSynthesisPort } from "../speech/index.js";
+import type { ModelDescriptor } from "./descriptor.js";
+import type { WorkflowDescriptor } from "./workflow-descriptor.js";
+import type {
+  ProviderCapabilityDefaults,
+  ProviderConfigSnapshot,
+  ProviderSnapshotId,
+} from "./snapshot.js";
+
+export interface ProviderRegistrySnapshot {
+  readonly catalog: readonly ModelDescriptor[];
+  readonly defaults: ProviderCapabilityDefaults;
+  readonly snapshot: ProviderConfigSnapshot;
+  readonly snapshot_id: ProviderSnapshotId;
+  readonly workflow_catalog: readonly WorkflowDescriptor[];
+  resolveText(selection: CapabilitySelection): TextGenerationPort;
+  resolveVision(selection: CapabilitySelection): VisionAnalysisPort;
+  resolveImage(selection: CapabilitySelection): ImageGenerationPort;
+  videoInputRoles(
+    selection: CapabilitySelection,
+  ): readonly VideoGenerationInput["kind"][];
+  resolveVideo(selection: CapabilitySelection): VideoGenerationPort;
+  resolveSpeech(selection: CapabilitySelection): SpeechSynthesisPort;
+  resolveWorkflow(
+    selection: CapabilitySelection,
+    workflowId: string,
+  ): WorkflowExecutionPort;
+  retain(): ProviderRegistryLease;
+}
+
+export interface ProviderRegistryLease extends ProviderRegistrySnapshot {
+  resolveWorkflow(
+    selection: CapabilitySelection,
+    workflowId: string,
+  ): WorkflowExecutionPort;
+  release(): void;
+}

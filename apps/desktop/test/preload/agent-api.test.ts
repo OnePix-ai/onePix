@@ -1,0 +1,182 @@
+import {
+  agentCurrentSessionValueSchema,
+  agentIpcChannels,
+  agentPlanRequestIpcSchema,
+  agentSessionViewSchema,
+  agentStatusEventSchema,
+  ipcContract,
+  type IpcChannel,
+} from "@onepix/contracts";
+import { describe, expect, it, vi } from "vitest";
+
+import {
+  AgentApiError,
+  createAgentApi,
+} from "../../src/preload/agent-api.js";
+import { createOnePixApi } from "../../src/preload/api.js";
+import type {
+  IpcEventChannel,
+  IpcRendererPort,
+} from "../../src/preload/ipc-renderer-port.js";
+
+const NOW = "2026-08-05T09:00:00.000Z";
+const SESSION_ID = `agt_${"6".repeat(32)}`;
+const OWNER_TOKEN = `agt_owner_${"7".repeat(64)}`;
+const GOAL = agentPlanRequestIpcSchema.parse({
+  budget: {
+    max_approval_points: 0,
+    max_cost_microunits: 0,
+    max_time_ms: 1_000,
+    max_tool_calls: 1,
+  },
+  capability_requirements: [],
+  constraints: {},
+  context_scopes: [{ id: "local", kind: "user" }],
+  desired_artifact_kinds: ["video"],
+  goal: "Create one concise local video.",
+  preferred_pipeline: { id: "standard", version: "1.0.0" },
+  prompt_version: "1.0.0",
+  schema_version: 1,
+  skill_set_version: "1.0.0",
+});
+const SESSION = agentSessionViewSchema.parse({
+  agent_session_id: SESSION_ID,
+  created_at: NOW,
+  owner_token: OWNER_TOKEN,
+  revision: 2,
+  schema_version: 1,
+  status: "planning",
+  updated_at: NOW,
+});
+const CURRENT = agentCurrentSessionValueSchema.parse({
+  availability: { available: false, reason: "provider_unavailable" },
+  session: SESSION,
+});
+const STATUS = agentStatusEventSchema.parse({
+  schema_version: 1,
+  sequence: 0,
+  session: SESSION,
+  timestamp: NOW,
+});
+
+class FakePort implements IpcRendererPort {
+  readonly invocations: Array<{ channel: IpcChannel; request: unknown }> = [];
+  readonly listeners = new Map<IpcEventChannel, Set<(value: unknown) => void>>();
+  readonly teardown = new Set<() => void>();
+  nextResponse: unknown;
+
+  async invoke(channel: IpcChannel, request: unknown): Promise<unknown> {
+    this.invocations.push({ channel, request });
+    if (this.nextResponse !== undefined) return this.nextResponse;
+    switch (channel) {
+      case agentIpcChannels.plan:
+      case agentIpcChannels.cancel:
+      case agentIpcChannels.approveAndStart:
+      case agentIpcChannels.reject:
+        return { ok: true, value: SESSION };
+      case agentIpcChannels.sessionCurrent:
+        return { ok: true, value: CURRENT };
+      case agentIpcChannels.subscribe:
+        return { ok: true, value: SESSION };
+      case agentIpcChannels.documentImport:
+        return {
+          ok: true,
+          value: {
+            display_label: "notes.md",
+            document_id: "agent-document",
+            scope: { id: "local", kind: "user" },
+            source_sha256: "a".repeat(64),
+          },
+        };
+      case agentIpcChannels.documentRemove:
+        return { ok: true, value: {} };
+      default:
+        throw new Error("Unexpected non-Agent IPC invocation");
+    }
+  }
+
+  onTeardown(listener: () => void): () => void {
+    this.teardown.add(listener);
+    return () => this.teardown.delete(listener);
+  }
+
+  subscribe(channel: IpcEventChannel, listener: (value: unknown) => void): () => void {
+    const listeners = this.listeners.get(channel) ?? new Set();
+    listeners.add(listener);
+    this.listeners.set(channel, listeners);
+    return () => listeners.delete(listener);
+  }
+
+  emit(channel: IpcEventChannel, value: unknown): void {
+    for (const listener of [...(this.listeners.get(channel) ?? [])]) listener(value);
+  }
+}
+
+describe("closed Agent Preload API", () => {
+  it("exposes exactly eight schema-checked Agent capabilities", async () => {
+    const port = new FakePort();
+    const api = createAgentApi(port);
+
+    expect(Object.keys(api).sort()).toEqual([
+      "approveAndStart",
+      "cancel",
+      "current",
+      "importDocument",
+      "plan",
+      "reject",
+      "removeDocument",
+      "subscribe",
+    ]);
+    await expect(api.plan(GOAL)).resolves.toEqual(SESSION);
+    expect(port.invocations.at(-1)).toEqual({ channel: agentIpcChannels.plan, request: GOAL });
+    await expect(api.plan({ ...GOAL, goal: "g".repeat(4_097) })).rejects
+      .toMatchObject({ code: "invalid_request" } satisfies Partial<AgentApiError>);
+    expect(port.invocations).toHaveLength(1);
+
+    port.nextResponse = {
+      ok: true,
+      value: { ...SESSION, api_key: "do-not-expose" },
+    };
+    await expect(api.plan(GOAL)).rejects
+      .toMatchObject({ code: "invalid_response" } satisfies Partial<AgentApiError>);
+    expect(JSON.stringify(await createAgentApi(new FakePort()).current())).not.toContain("api_key");
+  });
+
+  it("multiplexes one native subscription and removes it on unsubscribe or teardown", async () => {
+    const port = new FakePort();
+    const api = createAgentApi(port);
+    const first: unknown[] = [];
+    const second: unknown[] = [];
+    const unsubscribeFirst = api.subscribe((event) => first.push(event));
+    const unsubscribeSecond = api.subscribe((event) => second.push(event));
+    await Promise.resolve();
+    await Promise.resolve();
+
+    expect(port.listeners.get(agentIpcChannels.subscribe)?.size).toBe(1);
+    expect(port.invocations.map(({ channel }) => channel)).toEqual([
+      agentIpcChannels.sessionCurrent,
+      agentIpcChannels.subscribe,
+    ]);
+    port.emit(agentIpcChannels.subscribe, STATUS);
+    await vi.waitFor(() => {
+      expect(first).toEqual([STATUS]);
+      expect(second).toEqual([STATUS]);
+    });
+
+    unsubscribeFirst();
+    expect(port.listeners.get(agentIpcChannels.subscribe)?.size).toBe(1);
+    unsubscribeSecond();
+    expect(port.listeners.get(agentIpcChannels.subscribe)?.size).toBe(0);
+
+    api.subscribe(() => undefined);
+    for (const teardown of [...port.teardown]) teardown();
+    expect(port.listeners.get(agentIpcChannels.subscribe)?.size).toBe(0);
+  });
+
+  it("is composed into window.onePix without exposing generic transport", () => {
+    const api = createOnePixApi(new FakePort());
+    expect(Object.keys(api.agent).sort()).toEqual(Object.keys(createAgentApi(new FakePort())).sort());
+    expect("invoke" in api.agent || "send" in api.agent || "tools" in api.agent).toBe(false);
+    expect(ipcContract[agentIpcChannels.subscribe].event).toBeDefined();
+  });
+});

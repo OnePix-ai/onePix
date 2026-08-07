@@ -16,13 +16,18 @@ __pycache__/
 *.py[cod]
 .pytest_cache/
 .ruff_cache/
+reference/Pixelle-Video/
 
 # Local migration and agent scratch data
 .superpowers/
 .codex/
+.worktrees/
+
+# Provisioned audited media runtimes
+.cache/ffmpeg/
 
 # Desktop build output and signing material
-release/
+/release/
 *.dmg
 *.exe
 *.blockmap

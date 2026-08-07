@@ -1,0 +1,86 @@
+import { canonicalJson, sha256 } from "../m5a/evidence-schema.mjs";
+import { M5B_REPEAT_TEST_NAMES } from "../m5b/evidence.mjs";
+import { M5C_REPEAT_TEST_NAMES } from "../m5c/evidence.mjs";
+import { M5D_REPEAT_TEST_NAMES } from "../m5d/evidence.mjs";
+
+export const M5E_REPEAT_TEST_NAMES = Object.freeze([
+  ...M5B_REPEAT_TEST_NAMES,
+  ...M5C_REPEAT_TEST_NAMES,
+  ...M5D_REPEAT_TEST_NAMES,
+]);
+
+export const M5E_REPEAT_SCENARIOS = Object.freeze([
+  "workflow-submit",
+  "workflow-collect",
+  "workflow-cancel",
+  "workflow-ambiguous-submission",
+  "direct-media-submit",
+  "direct-media-recover",
+  "direct-media-poll",
+  "direct-media-cancel",
+  "speech-edge-lease-resume",
+  "speech-comfyui-workflow",
+  "speech-edge-cancel",
+]);
+
+export const M5E_REPEAT_TEST_FILES = Object.freeze([
+  "packages/provider-adapters/test/comfyui-workflow.test.ts",
+  "packages/provider-adapters/test/runninghub-workflow.test.ts",
+  "packages/provider-adapters/test/direct-media-async-runtime.test.ts",
+  "tests/integration/m5d-speech-runtime.test.ts",
+]);
+
+const safeResult = Object.freeze(M5E_REPEAT_TEST_NAMES.map((name) =>
+  Object.freeze({ name, status: "passed" })
+));
+export const M5E_REPEAT_SAFE_RESULT_SHA256 = sha256(Buffer.from(
+  `${canonicalJson(safeResult)}\n`,
+));
+
+export function parseM5ERepeatReport(bytes) {
+  if (!Buffer.isBuffer(bytes) || bytes.length < 2 || bytes.length > 64 * 1_024 * 1_024) {
+    throw new TypeError("M5E repeat JSON result is invalid");
+  }
+  let report;
+  try {
+    const source = bytes.toString("utf8");
+    if (!Buffer.from(source, "utf8").equals(bytes)) {
+      throw new TypeError("M5E repeat JSON result is invalid");
+    }
+    report = JSON.parse(source);
+  } catch {
+    throw new TypeError("M5E repeat JSON result is invalid");
+  }
+  if (
+    report?.success !== true ||
+    !Array.isArray(report.testResults) ||
+    report.testResults.length < 1 ||
+    report.testResults.length > 64
+  ) throw new TypeError("M5E repeat JSON result is invalid");
+
+  const selected = new Set(M5E_REPEAT_TEST_NAMES);
+  const observed = [];
+  for (const result of report.testResults) {
+    if (
+      !Array.isArray(result?.assertionResults) ||
+      result.assertionResults.length > 10_000
+    ) throw new TypeError("M5E repeat JSON result is invalid");
+    for (const assertion of result.assertionResults) {
+      if (selected.has(assertion?.fullName)) {
+        observed.push({ name: assertion.fullName, status: assertion.status });
+      }
+    }
+  }
+  if (observed.length !== M5E_REPEAT_TEST_NAMES.length) {
+    throw new TypeError("M5E repeat must pass all eleven exact scenarios once");
+  }
+  for (const expected of M5E_REPEAT_TEST_NAMES) {
+    const matches = observed.filter(({ name, status }) =>
+      name === expected && status === "passed"
+    );
+    if (matches.length !== 1) {
+      throw new TypeError("M5E repeat must pass all eleven exact scenarios once");
+    }
+  }
+  return safeResult;
+}

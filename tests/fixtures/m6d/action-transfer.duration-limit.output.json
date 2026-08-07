@@ -1,0 +1,74 @@
+{
+  "audit": {
+    "network_calls": 0,
+    "paid_provider_calls": 0,
+    "video_generate": {
+      "capability": "action_transfer",
+      "operation": "video.generate",
+      "provider_duration_seconds": 10,
+      "reference_window_seconds": 30,
+      "resource_ids": [
+        "resource:reference-video",
+        "resource:character-image"
+      ],
+      "roles": [
+        "first_clip",
+        "reference_image"
+      ],
+      "selection": {
+        "model_id": "fixture-action-transfer",
+        "provider_id": "fixture"
+      }
+    }
+  },
+  "output": {
+    "character_image": "resource:character-image",
+    "pipeline": "action-transfer@1.0.0",
+    "prompt": "Match the reference dance",
+    "provider_duration_seconds": 10,
+    "reference_video": "resource:reference-video",
+    "reference_window_seconds": 30,
+    "selection": {
+      "model_id": "fixture-action-transfer",
+      "provider_id": "fixture"
+    },
+    "source": "direct",
+    "video": "video/final.mp4",
+    "warnings": []
+  },
+  "scenario_id": "action-transfer.duration-limit",
+  "schema_version": 1,
+  "trace": [
+    {
+      "operations": [
+        "workspace.prepare",
+        "inputs.inspect:resource:character-image:resource:reference-video:30"
+      ],
+      "stage": "setup_environment"
+    },
+    {
+      "operations": [
+        "capability.resolve:action_transfer:10"
+      ],
+      "stage": "resolve_capability"
+    },
+    {
+      "operations": [
+        "video.generate:resource:reference-video:resource:character-image:10"
+      ],
+      "stage": "generate_video"
+    },
+    {
+      "operations": [
+        "video.publish"
+      ],
+      "stage": "verify_and_publish"
+    },
+    {
+      "operations": [
+        "persistence.metadata"
+      ],
+      "stage": "finalize"
+    }
+  ]
+}

@@ -1,0 +1,126 @@
+{
+  "agentMetadata": {
+    "compatibleInputs": [],
+    "summary": "电影一刻宽幕 / A cinematic wide frame with measured letterbox notes.",
+    "tags": [
+      "onepix",
+      "production",
+      "image",
+      "film-still"
+    ],
+    "visualTraits": [
+      "composition:film-still-letterbox",
+      "accent:#f07858",
+      "landscape",
+      "cinematic",
+      "letterbox"
+    ]
+  },
+  "assets": [
+    {
+      "path": "assets/editorial.webp",
+      "role": "decoration"
+    }
+  ],
+  "capabilities": {
+    "inputs": [],
+    "media": []
+  },
+  "canvas": {
+    "dpr": 1,
+    "height": 1080,
+    "width": 1920
+  },
+  "category": "image",
+  "displayName": "电影一刻",
+  "entry": "index.html",
+  "files": [
+    {
+      "license": "Project-owned",
+      "mediaType": "image/webp",
+      "path": "assets/editorial.webp",
+      "sha256": "c34fc8a9901724c047bcc0ca0eec67135a7c0280fb6784efc96a78d7c924d0d4",
+      "size": 89278
+    },
+    {
+      "license": "OFL-1.1",
+      "mediaType": "font/woff2",
+      "path": "fonts/NotoSans.woff2",
+      "sha256": "086bfcad0e112af1c9ac0cdea1744dfb11dfdda61906ceee1b32439437096add",
+      "size": 35840
+    },
+    {
+      "license": "OFL-1.1",
+      "mediaType": "font/woff2",
+      "path": "fonts/NotoSansSC.woff2",
+      "sha256": "a5822f9d6ef83d113dd94741221c16ba7a321f63033a02bd164968188995d547",
+      "size": 7779480
+    },
+    {
+      "license": "Apache-2.0",
+      "mediaType": "text/html",
+      "path": "index.html",
+      "sha256": "944f097b37687b7dc8a8ffb691e096d05eff2dfb32a1611a9d2c7217b96814bb",
+      "size": 1197
+    },
+    {
+      "license": "Apache-2.0",
+      "mediaType": "text/css",
+      "path": "styles/base.css",
+      "sha256": "87385b389c3e2b2faae010122d6f3ba93b8ccb8163965f617af551a71ab9ccd2",
+      "size": 2138
+    },
+    {
+      "license": "Apache-2.0",
+      "mediaType": "text/css",
+      "path": "styles/variant.css",
+      "sha256": "fc4d24da76dded49b002c84f08a4787ba97459dcbd5baa8bfc9f695fb11c51bb",
+      "size": 401
+    }
+  ],
+  "fonts": [
+    {
+      "family": "onePix Sans",
+      "path": "fonts/NotoSans.woff2",
+      "style": "normal",
+      "weight": 400
+    },
+    {
+      "family": "onePix Sans SC",
+      "path": "fonts/NotoSansSC.woff2",
+      "style": "normal",
+      "weight": 400
+    }
+  ],
+  "hidden": false,
+  "id": "onepix.1920x1080.image-film",
+  "parameters": {
+    "author": {
+      "default": "@onePix",
+      "type": "string"
+    },
+    "brand": {
+      "default": "onePix",
+      "type": "string"
+    },
+    "describe": {
+      "default": "Agent-ready visual storytelling",
+      "type": "string"
+    },
+    "index": {
+      "default": "01",
+      "type": "string"
+    },
+    "text": {
+      "default": "把素材、节奏与观点整理成一段清晰而可传递的视觉叙事。",
+      "type": "string"
+    },
+    "title": {
+      "default": "让每一帧，都有明确的表达",
+      "type": "string"
+    }
+  },
+  "schemaVersion": 1,
+  "version": "1.0.0",
+  "digest": "84daabe71655f7020f79d25a08b3770f4ebe4a266bc46bde04e53cba5e7996bc"
+}

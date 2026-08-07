@@ -1,0 +1,285 @@
+name: Desktop package evidence
+
+on:
+  workflow_dispatch:
+    inputs:
+      approve_paid_media_smoke:
+        description: Approve one paid DashScope video release-candidate smoke
+        default: false
+        required: true
+        type: boolean
+      approve_signing_distribution:
+        description: Confirm this exact candidate is legally approved for public distribution
+        default: false
+        required: true
+        type: boolean
+      candidate_sha:
+        description: Exact main-branch commit SHA approved for public distribution
+        required: true
+        type: string
+      channel:
+        description: Release channel (rc or stable)
+        required: true
+        type: string
+      version:
+        description: Semantic version for this release
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+env:
+  PIXELLE_REFERENCE_ROOT: ${{ github.workspace }}/reference/Pixelle-Video
+  GIT_CONFIG_COUNT: "1"
+  GIT_CONFIG_KEY_0: core.autocrlf
+  GIT_CONFIG_VALUE_0: "false"
+
+jobs:
+  local-audit:
+    name: Local audit gate
+    runs-on: macos-15-intel
+    timeout-minutes: 360
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - name: Checkout Python reference
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          repository: ATH-MaaS/Pixelle-Video
+          ref: 848b054e4fae40dabc62ec58e960b573e83793ac
+          path: reference/Pixelle-Video
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
+        with:
+          node-version: "24"
+      - name: Enable pnpm
+        run: corepack enable
+      - name: Install dependencies
+        run: pnpm install --frozen-lockfile
+      - name: Install Electron binary
+        run: pnpm electron:install
+      - name: Provision target FFmpeg
+        run: pnpm ffmpeg:provision -- --target darwin-x64
+      - name: Verify target media runtime
+        run: pnpm ffmpeg:verify -- --target darwin-x64
+      - name: Link sibling Python reference
+        run: ln -s "$PIXELLE_REFERENCE_ROOT" ../Pixelle-Video
+      - name: Assert dispatch policy
+        run: node scripts/m8/aggregate-audit.mjs assert-dispatch
+      - name: Release candidate
+        run: pnpm release:candidate -- --channel rc --output candidate.json
+      - name: Local gate and audit
+        run: |
+          pnpm m8:gate
+          pnpm m8:audit
+      - name: Upload local audit evidence
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: onepix-local-audit-${{ github.run_id }}-${{ github.run_attempt }}
+          path: |
+            test-results/m8/**
+            candidate.json
+          if-no-files-found: error
+          retention-days: 1
+
+  package-target:
+    name: Package and verify (${{ matrix.runtime_target }})
+    needs: local-audit
+    environment: onepix-release-approval
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 90
+    permissions:
+      attestations: write
+      contents: read
+      id-token: write
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - package_script: mac:x64
+            runner: macos-15-intel
+            runtime_target: darwin-x64
+          - package_script: mac:arm64
+            runner: macos-15
+            runtime_target: darwin-arm64
+          - package_script: win:x64
+            runner: windows-2025
+            runtime_target: win32-x64
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - uses: pnpm/action-setup@f40ffcd9367d9f12939873eb1018b921a783ffaa
+        with:
+          version: "11.7.0"
+          run_install: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
+        with:
+          node-version: "24"
+          cache: pnpm
+          cache-dependency-path: pnpm-lock.yaml
+      - name: Install dependencies
+        run: pnpm install --frozen-lockfile
+      - name: Install Electron binary
+        run: pnpm electron:install
+      - name: Provision target FFmpeg
+        run: pnpm ffmpeg:provision -- --target ${{ matrix.runtime_target }}
+      - name: Verify target media runtime
+        run: pnpm ffmpeg:verify -- --target ${{ matrix.runtime_target }}
+      - name: Check production templates
+        run: pnpm templates:check
+      - name: Build desktop application
+        run: pnpm --filter @onepix/desktop build
+      - name: Package release candidate
+        run: pnpm package:release:${{ matrix.package_script }}
+      - name: Verify target and collect lifecycle evidence
+        run: |
+          node scripts/release/verify-target.mjs verify target-verification-request.json
+          node scripts/m8/lifecycle.mjs
+          node scripts/m8/check.mjs update-fixture
+          node scripts/m8/startup.mjs
+          node scripts/m8/paired-performance.mjs
+          node scripts/m8/long-run.mjs
+      - name: Collect target evidence
+        run: node scripts/m8/trusted-evidence.mjs collect-target request.json
+      - name: Write target checksums
+        run: >-
+          node scripts/m8/trusted-evidence.mjs write-checksums candidate.json
+          trusted/${{ matrix.runtime_target }}/target.json
+          trusted/${{ matrix.runtime_target }}/subjects.sha256
+      - name: Attest target checksums
+        uses: actions/attest@36051bcae73b7c2a8a6945a48cbf80953c6baa35
+        with:
+          subject-checksums: trusted/${{ matrix.runtime_target }}/subjects.sha256
+      - name: Attest target evidence
+        uses: actions/attest@36051bcae73b7c2a8a6945a48cbf80953c6baa35
+        with:
+          subject-path: trusted/${{ matrix.runtime_target }}/target.json
+      - name: Upload target evidence
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: onepix-target-${{ matrix.runtime_target }}-${{ github.run_id }}-${{ github.run_attempt }}
+          path: |
+            trusted/${{ matrix.runtime_target }}/**
+            release/**
+          if-no-files-found: error
+          retention-days: 1
+
+  real-media:
+    name: Paid real-media smoke
+    if: ${{ inputs.approve_paid_media_smoke }}
+    needs: local-audit
+    environment: onepix-release-approval
+    runs-on: macos-15-intel
+    timeout-minutes: 30
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
+        with:
+          node-version: "24"
+      - name: Enable pnpm
+        run: corepack enable
+      - name: Install dependencies
+        run: pnpm install --frozen-lockfile
+      - name: Install Electron binary
+        run: pnpm electron:install
+      - name: Provision target FFmpeg
+        run: pnpm ffmpeg:provision -- --target darwin-x64
+      - name: Verify target media runtime
+        run: pnpm ffmpeg:verify -- --target darwin-x64
+      - name: Paid DashScope media smoke
+        env:
+          ONEPIX_RC_DASHSCOPE_API_KEY: ${{ secrets.DASHSCOPE_API_KEY }}
+        run: pnpm vitest run tests/smoke/m5e-media-rc.smoke.spec.ts
+
+  aggregate-audit:
+    name: Aggregate trusted evidence
+    if: ${{ always() }}
+    needs: [local-audit, package-target, real-media]
+    environment: onepix-release-approval
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    permissions:
+      attestations: write
+      contents: read
+      id-token: write
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
+        with:
+          node-version: "24"
+      - name: Enable pnpm
+        run: corepack enable
+      - name: Install dependencies
+        run: pnpm install --frozen-lockfile
+      - name: Download all target evidence
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        with:
+          pattern: onepix-target-*-${{ github.run_id }}-${{ github.run_attempt }}
+          path: downloaded-targets
+          merge-multiple: true
+      - name: Verify attestations and create aggregate
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh attestation verify downloaded-targets
+          node scripts/m8/aggregate-audit.mjs create aggregate-request.json
+      - name: Attest aggregate checksums
+        uses: actions/attest@36051bcae73b7c2a8a6945a48cbf80953c6baa35
+        with:
+          subject-checksums: trusted/aggregate-subjects.sha256
+      - name: Attest aggregate evidence
+        uses: actions/attest@36051bcae73b7c2a8a6945a48cbf80953c6baa35
+        with:
+          subject-path: trusted/aggregate.json
+
+  publish:
+    name: Publish verified release
+    if: ${{ needs.aggregate-audit.result == 'success' }}
+    needs: [package-target, aggregate-audit]
+    environment: onepix-release-approval
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
+        with:
+          node-version: "24"
+      - name: Enable pnpm
+        run: corepack enable
+      - name: Install dependencies
+        run: pnpm install --frozen-lockfile
+      - name: Download verified release bytes
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        with:
+          pattern: onepix-target-*-${{ github.run_id }}-${{ github.run_attempt }}
+          path: verified-release
+          merge-multiple: true
+      - name: Verify and publish
+        env:
+          GH_TOKEN: ${{ github.token }}
+          M8_VERSION: ${{ inputs.version }}
+        run: |
+          node scripts/m8/trusted-evidence.mjs verify-publication publication-request.json
+          gh release create v${M8_VERSION} --draft --verify-tag
+          gh release upload v${M8_VERSION} verified-release/*
+          gh release edit v${M8_VERSION} --draft=false

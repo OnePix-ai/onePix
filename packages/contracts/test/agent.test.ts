@@ -1,0 +1,200 @@
+import { describe, expect, expectTypeOf, it } from "vitest";
+
+import {
+  agentApprovalDecisionIpcSchema,
+  agentAvailabilitySchema,
+  agentChannelNames,
+  agentCurrentSessionValueSchema,
+  agentDocumentRemoveRequestSchema,
+  agentDocumentViewSchema,
+  agentPlanRequestIpcSchema,
+  agentRejectRequestSchema,
+  agentSessionRequestSchema,
+  agentSessionViewSchema,
+  agentStatusEventSchema,
+  type AgentAvailabilityV1,
+  type AgentSessionViewV1,
+} from "../src/index.js";
+
+const SESSION_ID = `agt_${"a".repeat(32)}`;
+const PLAN_ID = `pln_${"b".repeat(32)}`;
+const OWNER_TOKEN = `agt_owner_${"c".repeat(64)}`;
+const PROFILE_ID = "provider_profile_01j00000000000000000000000";
+const NOW = "2026-08-05T09:00:00.000Z";
+const BUDGET = {
+  max_approval_points: 0,
+  max_cost_microunits: 0,
+  max_time_ms: 60_000,
+  max_tool_calls: 8,
+} as const;
+
+const planRequest = {
+  budget: BUDGET,
+  capability_requirements: ["content.generate"],
+  constraints: {},
+  context_scopes: [{ id: "project-one", kind: "project" }],
+  desired_artifact_kinds: ["video"],
+  goal: "Create a concise product video.",
+  preferred_pipeline: { id: "standard", version: "1.0.0" },
+  prompt_version: "1.0.0",
+  schema_version: 1,
+  skill_set_version: "1.0.0",
+} as const;
+
+const sessionView = {
+  agent_session_id: SESSION_ID,
+  created_at: NOW,
+  owner_token: OWNER_TOKEN,
+  plan: {
+    approval_points: [],
+    budget: BUDGET,
+    bundle_digest: "d".repeat(64),
+    capability_requirements: ["content.generate"],
+    citations: [{
+      chunk_id: "doc-one.chunk-0001",
+      content_digest: "e".repeat(64),
+      display_label: "brief.md",
+      document_id: "doc-one",
+      scope: { id: "project-one", kind: "project" },
+    }],
+    context_digest: "f".repeat(64),
+    estimates: {
+      approval_points: 0,
+      cost_microunits: 0,
+      time_ms: 20_000,
+      tool_calls: 2,
+    },
+    output_kinds: ["video"],
+    pipeline: { id: "standard", version: "1.0.0" },
+    plan_id: PLAN_ID,
+    skill: { id: "script-to-video", version: "1.0.0" },
+    steps: [{
+      description: "Generate the script.",
+      id: "generate-script",
+      stage: "generate_content",
+      tools: [{ id: "content.generate", version: "1.0.0" }],
+    }],
+    warnings: [],
+  },
+  revision: 2,
+  schema_version: 1,
+  status: "awaiting_approval",
+  updated_at: NOW,
+} as const;
+
+describe("closed Agent desktop contracts", () => {
+  it("exports the exact closed Agent channel surface", () => {
+    expect(agentChannelNames).toEqual([
+      "agent:approve-and-start",
+      "agent:cancel",
+      "agent:document-import",
+      "agent:document-remove",
+      "agent:plan",
+      "agent:reject",
+      "agent:session-current",
+      "agent:subscribe",
+    ]);
+  });
+
+  it("accepts bounded requests and rejects paths or Provider secrets", () => {
+    expect(agentPlanRequestIpcSchema.parse(planRequest)).toEqual(planRequest);
+    expect(agentSessionRequestSchema.parse({
+      agent_session_id: SESSION_ID,
+      owner_token: OWNER_TOKEN,
+    })).toEqual({ agent_session_id: SESSION_ID, owner_token: OWNER_TOKEN });
+    expect(() => agentPlanRequestIpcSchema.parse({ ...planRequest, path: "/tmp/a.md" })).toThrow();
+    expect(() => agentPlanRequestIpcSchema.parse({ ...planRequest, api_key: "secret" })).toThrow();
+    expect(() => agentSessionRequestSchema.parse({
+      agent_session_id: SESSION_ID,
+      owner_token: OWNER_TOKEN,
+      endpoint: "https://provider.example",
+    })).toThrow();
+    expect(() => agentPlanRequestIpcSchema.parse({
+      ...planRequest,
+      goal: "g".repeat(4_097),
+    })).toThrow();
+  });
+
+  it("publishes only redacted session and document views", () => {
+    expect(agentSessionViewSchema.parse(sessionView)).toEqual(sessionView);
+    for (const forbidden of [
+      { raw_model_output: "secret" },
+      { prompt: "hidden prompt" },
+      { execution_request: { input: {} } },
+      { path: "/private/output.mp4" },
+      { credential: "secret" },
+    ]) {
+      expect(() => agentSessionViewSchema.parse({ ...sessionView, ...forbidden })).toThrow();
+    }
+    expect(agentDocumentViewSchema.parse({
+      display_label: "brief.md",
+      document_id: "doc-one",
+      scope: { id: "project-one", kind: "project" },
+      source_sha256: "a".repeat(64),
+    })).not.toHaveProperty("path");
+    expect(() => agentDocumentViewSchema.parse({
+      display_label: "brief.md",
+      document_id: "doc-one",
+      path: "/tmp/brief.md",
+      scope: { id: "project-one", kind: "project" },
+      source_sha256: "a".repeat(64),
+    })).toThrow();
+  });
+
+  it.each([
+    { error: { code: "internal_error", retryable: true }, status: "failed" },
+    { interrupted_from: "starting", status: "interrupted" },
+    { status: "cancelled" },
+  ] as const)("retains a redacted plan for a terminal $status session", (terminal) => {
+    expect(agentSessionViewSchema.parse({
+      ...sessionView,
+      ...terminal,
+    })).toMatchObject({ plan: { plan_id: PLAN_ID }, status: terminal.status });
+  });
+
+  it("binds decisions, rejection, deletion, current value, and status to ownership", () => {
+    expect(agentApprovalDecisionIpcSchema.parse({
+      agent_session_id: SESSION_ID,
+      approval_id: "approval-user-1",
+      budget: BUDGET,
+      bundle_digest: "d".repeat(64),
+      context_digest: "f".repeat(64),
+      decision: "approved",
+      owner_token: OWNER_TOKEN,
+      plan_id: PLAN_ID,
+      schema_version: 1,
+    })).toMatchObject({ decision: "approved", owner_token: OWNER_TOKEN });
+    expect(agentRejectRequestSchema.parse({
+      agent_session_id: SESSION_ID,
+      owner_token: OWNER_TOKEN,
+      reason: "The direction needs revision.",
+    })).toMatchObject({ reason: "The direction needs revision." });
+    expect(agentDocumentRemoveRequestSchema.parse({ document_id: "doc-one" }))
+      .toEqual({ document_id: "doc-one" });
+    expect(agentCurrentSessionValueSchema.parse({
+      availability: { available: true, provider_profile_id: PROFILE_ID },
+      session: sessionView,
+    })).toMatchObject({ session: { agent_session_id: SESSION_ID } });
+    expect(agentStatusEventSchema.parse({
+      schema_version: 1,
+      sequence: 1,
+      session: sessionView,
+      timestamp: NOW,
+    })).toMatchObject({ sequence: 1 });
+  });
+
+  it("keeps availability and exported views closed and typed", () => {
+    expect(agentAvailabilitySchema.parse({ available: false, reason: "provider_unavailable" }))
+      .toEqual({ available: false, reason: "provider_unavailable" });
+    expect(() => agentAvailabilitySchema.parse({
+      api_key: "secret",
+      available: true,
+      provider_profile_id: PROFILE_ID,
+    })).toThrow();
+    expectTypeOf<AgentAvailabilityV1>().toMatchTypeOf<
+      | { readonly available: false; readonly reason: string }
+      | { readonly available: true; readonly provider_profile_id: string }
+    >();
+    expectTypeOf<AgentSessionViewV1>().toMatchTypeOf<{ readonly agent_session_id: string }>();
+  });
+});

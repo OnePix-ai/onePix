@@ -1,21 +1,333 @@
 import {
+  batchActivitySchema,
+  desktopBatchCreateInputSchema,
+  historyDeleteResultSchema,
+  historyExportResultSchema,
+  historyImportResultSchema,
+  historyPageSchema,
+  historyUtilityDetailSchema,
+  historyVideoSaveResultSchema,
   utilityEventSchema,
+  type HistoryListQueryV1,
+  type PreparedProviderWorkflowRefresh,
   type UtilityEvent,
 } from "@onepix/contracts";
+import {
+  batchCreateOutputSchema,
+  type BatchCreateOutputV1,
+} from "@onepix/application/batch";
+import {
+  previewRefSchema,
+  type PipelineRequestV1,
+  type TaskEventPayloadV1,
+  type TaskEventRecordV1,
+  type TaskId,
+  type TaskRunV1,
+} from "@onepix/domain";
+import { ProviderOperationError } from "@onepix/model-ports";
+import {
+  createProviderConfigSnapshot,
+  runningHubMappingDigest,
+  runningHubWorkflowBundleSchema,
+  WorkflowTaskBindingStore,
+  type WorkflowTaskBinding,
+  type WorkflowTaskOwnership,
+} from "@onepix/provider-adapters";
+import type {
+  ProviderConfigSnapshot,
+  ProviderProfileId,
+  ProviderRegistryLease,
+} from "@onepix/model-ports";
+import type { TaskCoordinator } from "@onepix/application";
 import { describe, expect, it } from "vitest";
 
 import {
+  createUtilityTaskEventPublisher,
   createUtilityRuntime,
+  UtilityPipelineExecutionAdapter,
   type UtilityPort,
 } from "../src/utility/runtime.js";
+import type {
+  UtilityBridgeMessagePort,
+} from "../src/utility/media/preview-service.js";
+import type {
+  UtilityBatchProgressObserver,
+  UtilityBatchService,
+} from "../src/utility/batch/service.js";
+
+const PIPELINE_REQUEST: PipelineRequestV1 = {
+  input: { files: ["/media/clip.mov"] },
+  pipeline_id: "asset-based",
+  pipeline_version: "1.0.0",
+  schema_version: 1,
+};
+const STANDARD_REQUEST: PipelineRequestV1 = {
+  input: { mode: "fixed", schema_version: 1, text: "Provider task." },
+  pipeline_id: "standard",
+  pipeline_version: "1.0.0",
+  schema_version: 1,
+};
+const DIGITAL_HUMAN_REQUEST: PipelineRequestV1 = {
+  input: { mode: "custom", schema_version: 1 },
+  pipeline_id: "digital-human",
+  pipeline_version: "1.0.0",
+  schema_version: 1,
+};
+const IMAGE_TO_VIDEO_REQUEST: PipelineRequestV1 = {
+  input: {
+    height: 720,
+    images: [{
+      digest: "a".repeat(64),
+      id: `res_${"0".repeat(25)}1`,
+      schema_version: 1,
+      task_id: "task_start",
+    }],
+    parameters: {},
+    prompt: "A slow camera orbit.",
+    schema_version: 1,
+    selection: { model_id: "fixture-i2v", provider_id: "fixture" },
+    width: 1_280,
+  },
+  pipeline_id: "image-to-video",
+  pipeline_version: "1.0.0",
+  schema_version: 1,
+};
+const ACTION_TRANSFER_REQUEST: PipelineRequestV1 = {
+  input: {
+    character_image: {
+      digest: "a".repeat(64),
+      id: `res_${"0".repeat(25)}1`,
+      schema_version: 1,
+      task_id: "task_start",
+    },
+    height: 720,
+    parameters: {},
+    prompt: "Match the reference dance",
+    reference_video: {
+      digest: "b".repeat(64),
+      id: `res_${"0".repeat(25)}2`,
+      schema_version: 1,
+      task_id: "task_start",
+    },
+    schema_version: 1,
+    selection: {
+      model_id: "fixture-action-transfer",
+      provider_id: "fixture",
+    },
+    width: 1_280,
+  },
+  pipeline_id: "action-transfer",
+  pipeline_version: "1.0.0",
+  schema_version: 1,
+};
+const BATCH_INPUT = desktopBatchCreateInputSchema.parse({
+  configuration: {
+    n_scenes: 3,
+    visual: { max_prompt_words: 60, min_prompt_words: 30 },
+  },
+  schema_version: 1,
+  topics: ["first", "second", "third"],
+});
+const HISTORY_TASK_ID = "task_history_runtime" as TaskId;
+const HISTORY_TIMESTAMP = "2026-07-11T12:34:56.000Z";
+const HISTORY_QUERY: HistoryListQueryV1 = {
+  page: 1,
+  page_size: 20,
+  schema_version: 1,
+  sort: "created_desc",
+};
+const HISTORY_SUMMARY = {
+  completed_at: HISTORY_TIMESTAMP,
+  created_at: HISTORY_TIMESTAMP,
+  diagnostic_code: null,
+  duration_seconds: 4,
+  export_available: true,
+  frame_count: 2,
+  has_final_video: true,
+  persistence_warning: false,
+  pipeline_id: "standard",
+  resumable: false,
+  schema_version: 1 as const,
+  status: "completed" as const,
+  task_id: HISTORY_TASK_ID,
+  title: "Runtime history",
+  updated_at: HISTORY_TIMESTAMP,
+};
+const HISTORY_PAGE = historyPageSchema.parse({
+  items: [HISTORY_SUMMARY],
+  page: 1,
+  page_size: 20,
+  schema_version: 1,
+  stats: {
+    cancelled: 0,
+    completed: 1,
+    failed: 0,
+    interrupted: 0,
+    pending: 0,
+    running: 0,
+    schema_version: 1,
+    total: 1,
+  },
+  total: 1,
+  total_pages: 1,
+});
+const HISTORY_DETAIL = historyUtilityDetailSchema.parse({
+  delete_eligible: true,
+  export_eligible: true,
+  facts: [],
+  frames: [],
+  schema_version: 1,
+  summary: HISTORY_SUMMARY,
+  terminal_diagnostic: null,
+  warnings: [],
+});
+const HISTORY_IMPORT_RESULT = historyImportResultSchema.parse({
+  counts: {
+    already_imported: 0,
+    conflict: 0,
+    imported: 1,
+    invalid: 0,
+    total: 1,
+  },
+  items: [{ status: "imported", task_id: HISTORY_TASK_ID }],
+  schema_version: 1,
+  status: "completed",
+});
+const HISTORY_EXPORT_RESULT = historyExportResultSchema.parse({
+  display_name: "history.zip",
+  schema_version: 1,
+  status: "exported",
+});
+const HISTORY_VIDEO_SAVE_RESULT = historyVideoSaveResultSchema.parse({
+  display_name: "history.mp4",
+  schema_version: 1,
+  status: "saved",
+});
+const HISTORY_DELETE_RESULT = historyDeleteResultSchema.parse({
+  schema_version: 1,
+  status: "deleted",
+  task_id: HISTORY_TASK_ID,
+});
+
+async function settleBackground(): Promise<void> {
+  await new Promise<void>((resolve) => setImmediate(resolve));
+}
+
+async function unusedWorkflowRefresh(
+  profileId: ProviderProfileId,
+  snapshot: ProviderConfigSnapshot,
+  _signal: AbortSignal,
+): Promise<PreparedProviderWorkflowRefresh> {
+  return {
+    prepared_id: "provider_prepared_01j00000000000000000000000",
+    profile_id: profileId,
+    snapshot_id: snapshot.snapshot_id,
+    workflow_availability: {
+      mapping_required: 0,
+      ready: 21,
+      total: 21,
+      unsupported_output: 0,
+    },
+  };
+}
+
+class FakeCoordinator implements TaskCoordinator {
+  readonly calls: string[] = [];
+  interrupted: readonly TaskId[] = [];
+  startOperation: () => Promise<void> = async () => undefined;
+
+  async start(taskId: TaskId, request: PipelineRequestV1): Promise<void> {
+    this.calls.push(`start:${taskId}:${request.pipeline_id}@${request.pipeline_version}`);
+    await this.startOperation();
+  }
+
+  async cancel(taskId: TaskId): Promise<void> {
+    this.calls.push(`cancel:${taskId}`);
+  }
+
+  async resume(taskId: TaskId): Promise<void> {
+    this.calls.push(`resume:${taskId}`);
+  }
+
+  async interruptAll(): Promise<readonly TaskId[]> {
+    this.calls.push("interruptAll");
+    return this.interrupted;
+  }
+}
+
+class FakeBatchService implements UtilityBatchService {
+  readonly calls: string[] = [];
+  executeOperation: (
+    signal: AbortSignal,
+    observer: UtilityBatchProgressObserver,
+  ) => Promise<BatchCreateOutputV1> = async () => batchResult([
+    "succeeded",
+    "succeeded",
+    "succeeded",
+  ]);
+
+  async execute(request: Parameters<UtilityBatchService["execute"]>[0], signal: AbortSignal, observer: UtilityBatchProgressObserver): Promise<BatchCreateOutputV1> {
+    this.calls.push(`execute:${request.batchId}:${request.childTaskIds.join(",")}`);
+    return this.executeOperation(signal, observer);
+  }
+}
+
+function batchResult(
+  statuses: readonly ("cancelled" | "failed" | "not_started" | "succeeded")[],
+): BatchCreateOutputV1 {
+  const items = statuses.map((status, index) => {
+    const topic = BATCH_INPUT.topics[index] ?? `topic ${index}`;
+    if (status === "not_started") {
+      return { index, status, task_id: null, topic } as const;
+    }
+    const taskId = `task_child_${index}`;
+    if (status === "succeeded") {
+      return {
+        index,
+        output: { task_id: taskId },
+        status,
+        task_id: taskId,
+        topic,
+      } as const;
+    }
+    return {
+      error: {
+        code: status === "cancelled" ? "TASK_CANCELLED" as const : "WORKFLOW_FAILED" as const,
+        message: status === "cancelled" ? "Batch item cancelled" : "Batch item failed",
+        retryable: false,
+      },
+      index,
+      status,
+      task_id: taskId,
+      topic,
+    } as const;
+  });
+  return batchCreateOutputSchema.parse({
+    batch_id: "task_batch",
+    counts: {
+      cancelled: statuses.filter((status) => status === "cancelled").length,
+      failed: statuses.filter((status) => status === "failed").length,
+      not_started: statuses.filter((status) => status === "not_started").length,
+      succeeded: statuses.filter((status) => status === "succeeded").length,
+      total: statuses.length,
+    },
+    items,
+    schema_version: 1,
+  });
+}
 
 class FakeUtilityPort implements UtilityPort {
   readonly posted: UtilityEvent[] = [];
-  private readonly listeners = new Set<(value: unknown) => void>();
+  private readonly listeners = new Set<
+    (value: unknown, ports?: readonly UtilityBridgeMessagePort[]) => void
+  >();
 
-  emit(value: unknown): void {
+  emit(
+    value: unknown,
+    ports: readonly UtilityBridgeMessagePort[] = [],
+  ): void {
     for (const listener of this.listeners) {
-      listener(value);
+      listener(value, ports);
     }
   }
 
@@ -23,7 +335,12 @@ class FakeUtilityPort implements UtilityPort {
     return this.listeners.size;
   }
 
-  onMessage(listener: (value: unknown) => void): () => void {
+  onMessage(
+    listener: (
+      value: unknown,
+      ports?: readonly UtilityBridgeMessagePort[],
+    ) => void,
+  ): () => void {
     this.listeners.add(listener);
     return () => this.listeners.delete(listener);
   }
@@ -41,6 +358,600 @@ describe("createUtilityRuntime", () => {
     timestamp: "2026-07-11T12:00:00.000Z",
     type: "utility.shutdown" as const,
   };
+  const providerSnapshot = createProviderConfigSnapshot({
+    defaults: {},
+    profiles: [],
+    revision: 1,
+    schema_version: 3,
+  });
+
+  it("routes Provider controls, ignores completed duplicate IDs, and emits sanitized strict events", async () => {
+    const port = new FakeUtilityPort();
+    const calls: string[] = [];
+    createUtilityRuntime(port, clock, {
+      providerHost: {
+        activatePrepared: async (preparedId) => {
+          calls.push(`activate:${preparedId}`);
+          return { snapshot_id: providerSnapshot.snapshot_id };
+        },
+        applyStartupSnapshot: async () => ({ snapshot_id: providerSnapshot.snapshot_id }),
+        discardPrepared: async (preparedId) => {
+          calls.push(`discard:${preparedId}`);
+        },
+        listConnectionCapabilities: async () => [{
+          mode: "local-validation" as const,
+          profile_id: "provider_profile_01j00000000000000000000000" as ProviderProfileId,
+        }],
+        listActionTransferCapabilities: async () => [{
+          display_name: "wan2.7-videoedit (DashScope)",
+          selection: { model_id: "wan2.7-videoedit", provider_id: "dashscope" },
+          source: "direct" as const,
+        }],
+        listImageToVideoCapabilities: async () => [{
+          display_name: "wan2.7-i2v (DashScope)",
+          selection: { model_id: "wan2.7-i2v", provider_id: "dashscope" },
+          source: "direct" as const,
+        }],
+        listWorkflowCatalog: async () => [{
+          availability: "ready" as const,
+          descriptor: {
+            adapter: { id: "comfyui", version: "1.0.0" },
+            capabilities: ["image" as const],
+            digest: "f".repeat(64),
+            display_name: "Flux image",
+            model_id: "workflow-runtime",
+            parameter_schema: {},
+            provider_id: "comfyui.local",
+            supports_cancel: true,
+            version: "1.0.0",
+            workflow_id: "image-flux",
+          },
+        }],
+        prepareWorkflowRefresh: unusedWorkflowRefresh,
+        prepareSnapshot: async (snapshot) => {
+          calls.push(`prepare:${snapshot.snapshot_id}`);
+          return {
+            prepared_id: "provider_prepared_01j00000000000000000000000",
+            snapshot_id: snapshot.snapshot_id,
+          };
+        },
+        testConnection: async () => {
+          throw Object.assign(
+            new Error("secret body at /private/provider https://fixture.example/v1/models"),
+            { code: "AUTHENTICATION_FAILED" },
+          );
+        },
+      },
+    });
+    port.emit({
+      request_id: "provider_request_01j00000000000000000000000",
+      schema_version: 1,
+      snapshot: providerSnapshot,
+      timestamp: "2026-07-29T00:00:00.000Z",
+      type: "provider.prepare",
+    });
+    await settleBackground();
+    expect(port.posted.at(-1)).toMatchObject({
+      prepared_id: "provider_prepared_01j00000000000000000000000",
+      snapshot_id: providerSnapshot.snapshot_id,
+      type: "provider.prepared",
+    });
+
+    port.emit({
+      request_id: "provider_request_01j00000000000000000000004",
+      schema_version: 1,
+      timestamp: "2026-07-29T00:00:00.000Z",
+      type: "provider.workflow-catalog",
+    });
+    await settleBackground();
+    expect(port.posted.at(-1)).toMatchObject({
+      type: "provider.workflow-cataloged",
+      workflows: [{
+        availability: "ready",
+        descriptor: {
+          model_id: "workflow-runtime",
+          provider_id: "comfyui.local",
+          workflow_id: "image-flux",
+        },
+      }],
+    });
+
+    port.emit({
+      request_id: "provider_request_01j00000000000000000000006",
+      schema_version: 1,
+      timestamp: "2026-07-29T00:00:00.000Z",
+      type: "provider.i2v-catalog",
+    });
+    await settleBackground();
+    expect(port.posted.at(-1)).toEqual({
+      capabilities: [{
+        display_name: "wan2.7-i2v (DashScope)",
+        selection: { model_id: "wan2.7-i2v", provider_id: "dashscope" },
+        source: "direct",
+      }],
+      request_id: "provider_request_01j00000000000000000000006",
+      schema_version: 1,
+      timestamp: "2026-07-11T12:34:56.000Z",
+      type: "provider.i2v-cataloged",
+    });
+
+    port.emit({
+      request_id: "provider_request_01j00000000000000000000007",
+      schema_version: 1,
+      timestamp: "2026-07-29T00:00:00.000Z",
+      type: "provider.action-transfer-catalog",
+    });
+    await settleBackground();
+    expect(port.posted.at(-1)).toEqual({
+      capabilities: [{
+        display_name: "wan2.7-videoedit (DashScope)",
+        selection: { model_id: "wan2.7-videoedit", provider_id: "dashscope" },
+        source: "direct",
+      }],
+      request_id: "provider_request_01j00000000000000000000007",
+      schema_version: 1,
+      timestamp: "2026-07-11T12:34:56.000Z",
+      type: "provider.action-transfer-cataloged",
+    });
+
+    port.emit({
+      request_id: "provider_request_01j00000000000000000000005",
+      schema_version: 1,
+      timestamp: "2026-07-29T00:00:00.000Z",
+      type: "provider.connection-capabilities",
+    });
+    await settleBackground();
+    expect(port.posted.at(-1)).toMatchObject({
+      capabilities: [{
+        mode: "local-validation",
+        profile_id: "provider_profile_01j00000000000000000000000",
+      }],
+      type: "provider.connection-capabilities-listed",
+    });
+
+    port.emit({
+      profile_id: "provider_profile_01j00000000000000000000000",
+      request_id: "provider_request_01j00000000000000000000001",
+      schema_version: 1,
+      timestamp: "2026-07-29T00:00:00.000Z",
+      type: "provider.test",
+    });
+    await settleBackground();
+    expect(port.posted.at(-1)).toMatchObject({
+      error: { code: "AUTHENTICATION_FAILED", message: "Provider operation failed" },
+      type: "provider.failed",
+    });
+    expect(JSON.stringify(port.posted.at(-1))).not.toMatch(
+      /secret body|private\/provider|fixture\.example/iu,
+    );
+
+    const postedBeforeDuplicate = port.posted.length;
+    port.emit({
+      request_id: "provider_request_01j00000000000000000000000",
+      schema_version: 1,
+      snapshot: providerSnapshot,
+      timestamp: "2026-07-29T00:00:00.000Z",
+      type: "provider.prepare",
+    });
+    await settleBackground();
+    expect(port.posted).toHaveLength(postedBeforeDuplicate);
+    expect(calls).toHaveLength(1);
+    expect(port.posted.every((event) => utilityEventSchema.safeParse(event).success)).toBe(true);
+  });
+
+  it("emits exactly one sanitized terminal event for an in-flight duplicate Provider request", async () => {
+    const port = new FakeUtilityPort();
+    let rejectPrepare!: (error: unknown) => void;
+    createUtilityRuntime(port, clock, {
+      providerHost: {
+        activatePrepared: async () => ({ snapshot_id: providerSnapshot.snapshot_id }),
+        applyStartupSnapshot: async () => ({ snapshot_id: providerSnapshot.snapshot_id }),
+        discardPrepared: async () => undefined,
+        listActionTransferCapabilities: async () => [],
+        listConnectionCapabilities: async () => [],
+        listImageToVideoCapabilities: async () => [],
+        listWorkflowCatalog: async () => [],
+        prepareWorkflowRefresh: unusedWorkflowRefresh,
+        prepareSnapshot: () => new Promise((_resolve, reject) => {
+          rejectPrepare = reject;
+        }),
+        testConnection: async () => ({
+          mode: "local-validation",
+          model_id: "unused",
+          provider_id: "unused",
+        }),
+      },
+    });
+    const command = {
+      request_id: "provider_request_01j00000000000000000000003",
+      schema_version: 1 as const,
+      snapshot: providerSnapshot,
+      timestamp: "2026-07-29T00:00:00.000Z",
+      type: "provider.prepare" as const,
+    };
+    port.emit(command);
+    await settleBackground();
+    port.emit(command);
+    await settleBackground();
+    rejectPrepare(new Error("private/provider https://fixture.example/v1/models"));
+    await settleBackground();
+
+    const terminal = port.posted.filter((event) =>
+      event.request_id === command.request_id && event.type.startsWith("provider."),
+    );
+    expect(terminal).toEqual([
+      expect.objectContaining({
+        error: { code: "DUPLICATE_REQUEST", message: "Provider operation failed" },
+        type: "provider.failed",
+      }),
+    ]);
+    expect(JSON.stringify(terminal)).not.toMatch(/private\/provider|fixture\.example/iu);
+  });
+
+  it("aborts a pending Provider connection test without a terminal event after disposal", async () => {
+    const port = new FakeUtilityPort();
+    let hostDisposed = 0;
+    let testSignal: AbortSignal | undefined;
+    const runtime = createUtilityRuntime(port, clock, {
+      providerHost: {
+        activatePrepared: async () => ({ snapshot_id: providerSnapshot.snapshot_id }),
+        applyStartupSnapshot: async () => ({ snapshot_id: providerSnapshot.snapshot_id }),
+        discardPrepared: async () => undefined,
+        dispose: () => { hostDisposed += 1; },
+        listActionTransferCapabilities: async () => [],
+        listConnectionCapabilities: async () => [],
+        listImageToVideoCapabilities: async () => [],
+        listWorkflowCatalog: async () => [],
+        prepareWorkflowRefresh: unusedWorkflowRefresh,
+        prepareSnapshot: async () => ({
+          prepared_id: "provider_prepared_01j00000000000000000000000",
+          snapshot_id: providerSnapshot.snapshot_id,
+        }),
+        testConnection: (_profileId, signal) => {
+          testSignal = signal;
+          return new Promise((_resolve, reject) => {
+            signal.addEventListener("abort", () => {
+              reject(new Error("private/provider https://fixture.example/v1/models"));
+            }, { once: true });
+          });
+        },
+      },
+    });
+    const requestId = "provider_request_01j00000000000000000000004";
+    port.emit({
+      profile_id: "provider_profile_01j00000000000000000000000",
+      request_id: requestId,
+      schema_version: 1,
+      timestamp: "2026-07-29T00:00:00.000Z",
+      type: "provider.test",
+    });
+    await settleBackground();
+    expect(testSignal?.aborted).toBe(false);
+
+    runtime.dispose();
+    await settleBackground();
+
+    expect(testSignal?.aborted).toBe(true);
+    expect(hostDisposed).toBe(1);
+    expect(port.listenerCount()).toBe(0);
+    expect(port.posted.filter((event) => event.request_id === requestId)).toEqual([]);
+    expect(JSON.stringify(port.posted)).not.toMatch(/private\/provider|fixture\.example/iu);
+  });
+
+  it("aborts an in-flight workflow refresh when Utility shuts down", async () => {
+    const port = new FakeUtilityPort();
+    let hostDisposed = 0;
+    let refreshSignal: AbortSignal | undefined;
+    createUtilityRuntime(port, clock, {
+      providerHost: {
+        activatePrepared: async () => ({ snapshot_id: providerSnapshot.snapshot_id }),
+        applyStartupSnapshot: async () => ({ snapshot_id: providerSnapshot.snapshot_id }),
+        discardPrepared: async () => undefined,
+        dispose: () => { hostDisposed += 1; },
+        listActionTransferCapabilities: async () => [],
+        listConnectionCapabilities: async () => [],
+        listImageToVideoCapabilities: async () => [],
+        listWorkflowCatalog: async () => [],
+        prepareSnapshot: async () => ({
+          prepared_id: "provider_prepared_01j00000000000000000000000",
+          snapshot_id: providerSnapshot.snapshot_id,
+        }),
+        prepareWorkflowRefresh: (_profileId, _snapshot, signal) => {
+          refreshSignal = signal;
+          return new Promise((_resolve, reject) => {
+            signal.addEventListener("abort", () => reject(signal.reason), {
+              once: true,
+            });
+          });
+        },
+        testConnection: async () => ({
+          mode: "local-validation",
+          model_id: "unused",
+          provider_id: "unused",
+        }),
+      },
+    });
+    const requestId = "provider_request_01j00000000000000000000005";
+    port.emit({
+      profile_id: "provider_profile_01j00000000000000000000000",
+      request_id: requestId,
+      schema_version: 1,
+      snapshot: providerSnapshot,
+      timestamp: "2026-07-29T00:00:00.000Z",
+      type: "provider.workflow-refresh",
+    });
+    await settleBackground();
+    expect(refreshSignal?.aborted).toBe(false);
+
+    port.emit(shutdownCommand);
+    await settleBackground();
+
+    expect(refreshSignal?.aborted).toBe(true);
+    expect(hostDisposed).toBe(1);
+    expect(port.listenerCount()).toBe(0);
+    expect(port.posted.filter((event) => event.request_id === requestId)).toEqual([]);
+  });
+
+  it("turns a digest-mismatched safe snapshot into a sanitized Provider failure", async () => {
+    const port = new FakeUtilityPort();
+    createUtilityRuntime(port, clock, {
+      providerHost: {
+        activatePrepared: async () => ({ snapshot_id: providerSnapshot.snapshot_id }),
+        applyStartupSnapshot: async () => ({ snapshot_id: providerSnapshot.snapshot_id }),
+        discardPrepared: async () => undefined,
+        listActionTransferCapabilities: async () => [],
+        listConnectionCapabilities: async () => [],
+        listImageToVideoCapabilities: async () => [],
+        listWorkflowCatalog: async () => [],
+        prepareWorkflowRefresh: unusedWorkflowRefresh,
+        prepareSnapshot: async () => {
+          throw Object.assign(new Error("digest mismatch /private/path"), {
+            code: "CONFIG_INVALID",
+          });
+        },
+        testConnection: async () => ({
+          mode: "local-validation",
+          model_id: "unused",
+          provider_id: "unused",
+        }),
+      },
+    });
+    port.emit({
+      request_id: "provider_request_01j00000000000000000000002",
+      schema_version: 1,
+      snapshot: { ...providerSnapshot, snapshot_id: `provider_snapshot_${"f".repeat(64)}` },
+      timestamp: "2026-07-29T00:00:00.000Z",
+      type: "provider.prepare",
+    });
+    await settleBackground();
+    expect(port.posted.at(-1)).toMatchObject({
+      error: { code: "CONFIG_INVALID", message: "Provider operation failed" },
+      type: "provider.failed",
+    });
+    expect(JSON.stringify(port.posted.at(-1))).not.toContain("/private/path");
+  });
+
+  it("attaches exactly one credential bridge port and disposes its client with runtime ownership", () => {
+    const port = new FakeUtilityPort();
+    const attached: Array<{ command: unknown; port: UtilityBridgeMessagePort }> = [];
+    let disposed = 0;
+    const runtime = createUtilityRuntime(port, clock, {
+      credentialBridge: {
+        attach(command, bridgePort) {
+          attached.push({ command, port: bridgePort });
+        },
+        dispose() {
+          disposed += 1;
+        },
+      },
+    });
+    const credentialPort: UtilityBridgeMessagePort = {
+      close() {},
+      off() {},
+      on() {},
+      start() {},
+    };
+    port.emit({
+      request_id: "credential_bridge_01j00000000000000000000000",
+      schema_version: 1,
+      timestamp: "2026-07-29T00:00:00.000Z",
+      type: "credential.bridge",
+    }, [credentialPort]);
+
+    expect(attached).toEqual([{
+      command: expect.objectContaining({
+        request_id: "credential_bridge_01j00000000000000000000000",
+        type: "credential.bridge",
+      }),
+      port: credentialPort,
+    }]);
+    expect(port.posted).toHaveLength(1);
+    runtime.dispose();
+    runtime.dispose();
+    expect(disposed).toBe(1);
+  });
+
+  it("closes duplicate or unavailable credential bridge attachments", () => {
+    const port = new FakeUtilityPort();
+    let closes = 0;
+    const credentialPort: UtilityBridgeMessagePort = {
+      close() {
+        closes += 1;
+      },
+      off() {},
+      on() {},
+      start() {},
+    };
+    createUtilityRuntime(port, clock);
+    port.emit({
+      request_id: "credential_bridge_01j00000000000000000000000",
+      schema_version: 1,
+      timestamp: "2026-07-29T00:00:00.000Z",
+      type: "credential.bridge",
+    }, [credentialPort]);
+    expect(closes).toBe(1);
+    expect(port.posted.at(-1)).toMatchObject({
+      request_id: "invalid_command",
+      type: "utility.error",
+    });
+  });
+
+  it("routes one render.bridge port and completes one preview.create request", async () => {
+    const port = new FakeUtilityPort();
+    const bridgePorts: UtilityBridgeMessagePort[] = [];
+    const bridgeCommands: unknown[] = [];
+    const preview = previewRefSchema.parse({
+      digest: "a".repeat(64),
+      expires_at: "2026-07-18T00:05:00.000Z",
+      id: "preview_01j00000000000000000000000",
+      schema_version: 1,
+      task_id: "task_preview",
+    });
+    createUtilityRuntime(port, clock, {
+      previewService: {
+        render: async () => preview,
+      },
+      renderBridge: {
+        attach(command, bridgePort) {
+          bridgeCommands.push(command);
+          bridgePorts.push(bridgePort);
+        },
+        dispose() {},
+      },
+    });
+    const renderPort = {
+      close() {},
+      off() {},
+      on() {},
+      start() {},
+    };
+    port.emit(
+      {
+        correlation_id: "correlation_01j00000000000000000000000",
+        request_id: "render_01j00000000000000000000000",
+        schema_version: 1,
+        task_id: "task_preview",
+        timestamp: "2026-07-18T00:00:00.000Z",
+        type: "render.bridge",
+      },
+      [renderPort],
+    );
+    port.emit({
+      bundle: {
+        digest: "b".repeat(64),
+        id: "onepix.320x180.test-card",
+        version: "1.0.0",
+      },
+      expected_canvas: { height: 180, width: 320 },
+      parameters: { title: "Preview" },
+      request_id: "request_preview",
+      resource_grants: {},
+      schema_version: 1,
+      task_id: "task_preview",
+      timestamp: "2026-07-18T00:00:00.000Z",
+      type: "preview.create",
+    });
+    await settleBackground();
+
+    expect(bridgeCommands).toHaveLength(1);
+    expect(bridgePorts).toEqual([renderPort]);
+    expect(port.posted.at(-1)).toEqual({
+      preview,
+      request_id: "request_preview",
+      schema_version: 1,
+      task_id: "task_preview",
+      timestamp: "2026-07-11T12:34:56.000Z",
+      type: "preview.completed",
+    });
+  });
+
+  it("aborts active previews on cancellation and closes invalid transferred ports", async () => {
+    const port = new FakeUtilityPort();
+    let previewSignal: AbortSignal | undefined;
+    let bridgeDisposed = 0;
+    createUtilityRuntime(port, clock, {
+      previewService: {
+        render: async (_input, signal) => {
+          previewSignal = signal;
+          return new Promise((_resolve, reject) => {
+            signal.addEventListener("abort", () => reject(signal.reason), {
+              once: true,
+            });
+          });
+        },
+      },
+      renderBridge: {
+        attach() {},
+        dispose() {
+          bridgeDisposed += 1;
+        },
+      },
+    });
+    port.emit({
+      bundle: {
+        digest: "b".repeat(64),
+        id: "onepix.320x180.test-card",
+        version: "1.0.0",
+      },
+      expected_canvas: { height: 180, width: 320 },
+      parameters: {},
+      request_id: "request_preview_cancel",
+      resource_grants: {},
+      schema_version: 1,
+      task_id: "task_preview",
+      timestamp: "2026-07-18T00:00:00.000Z",
+      type: "preview.create",
+    });
+    await Promise.resolve();
+    port.emit({
+      request_id: "request_cancel_preview",
+      schema_version: 1,
+      task_id: "task_preview",
+      timestamp: "2026-07-18T00:00:00.000Z",
+      type: "task.cancel",
+    });
+    await settleBackground();
+    expect(previewSignal?.aborted).toBe(true);
+    expect(port.posted.at(-1)).toMatchObject({
+      request_id: "request_preview_cancel",
+      type: "preview.failed",
+    });
+
+    let closes = 0;
+    const unexpectedPort = {
+      close() {
+        closes += 1;
+      },
+      off() {},
+      on() {},
+      start() {},
+    };
+    port.emit(
+      {
+        request_id: "request_health_with_port",
+        schema_version: 1,
+        timestamp: "2026-07-18T00:00:00.000Z",
+        type: "health.check",
+      },
+      [unexpectedPort],
+    );
+    expect(closes).toBe(1);
+    expect(port.posted.at(-1)).toMatchObject({
+      request_id: "invalid_command",
+      type: "utility.error",
+    });
+
+    const runtime = createUtilityRuntime(new FakeUtilityPort(), clock, {
+      renderBridge: {
+        attach() {},
+        dispose() {
+          bridgeDisposed += 1;
+        },
+      },
+    });
+    runtime.dispose();
+    expect(bridgeDisposed).toBe(1);
+  });
 
   it("announces readiness and answers health.check with a strict health.pong", () => {
     const port = new FakeUtilityPort();
@@ -69,15 +980,487 @@ describe("createUtilityRuntime", () => {
     );
   });
 
+  it("reconciles history before readiness and routes strict list/get responses", async () => {
+    const port = new FakeUtilityPort();
+    const calls: string[] = [];
+    let finishReconcile!: () => void;
+    const reconciliation = new Promise<void>((resolve) => {
+      finishReconcile = resolve;
+    });
+    createUtilityRuntime(port, clock, {
+      historyService: {
+        async get(taskId, signal) {
+          signal.throwIfAborted();
+          calls.push(`get:${taskId}`);
+          return HISTORY_DETAIL;
+        },
+        async list(query, signal) {
+          signal.throwIfAborted();
+          calls.push(`list:${query.sort}`);
+          return HISTORY_PAGE;
+        },
+        async reconcile(signal) {
+          calls.push("reconcile:start");
+          await reconciliation;
+          signal.throwIfAborted();
+          calls.push("reconcile:done");
+          return {
+            indexed: 1,
+            legacy_derived: 0,
+            repaired_index: false,
+            schema_version: 1,
+            skipped_invalid: 0,
+          };
+        },
+      },
+    });
+
+    port.emit({
+      query: HISTORY_QUERY,
+      request_id: "history_before_ready",
+      schema_version: 1,
+      timestamp: HISTORY_TIMESTAMP,
+      type: "history.list",
+    });
+    expect(port.posted.at(-1)).toMatchObject({
+      error: { code: "TASK_INTERRUPTED", retryable: true },
+      operation: "list",
+      request_id: "history_before_ready",
+      type: "history.failed",
+    });
+    expect(port.posted.some(({ type }) => type === "health.ready")).toBe(false);
+
+    finishReconcile();
+    await settleBackground();
+    expect(calls).toEqual(["reconcile:start", "reconcile:done"]);
+    expect(port.posted.at(-1)).toMatchObject({ type: "health.ready" });
+
+    port.emit({
+      query: HISTORY_QUERY,
+      request_id: "history_list_runtime",
+      schema_version: 1,
+      timestamp: HISTORY_TIMESTAMP,
+      type: "history.list",
+    });
+    port.emit({
+      request_id: "history_get_runtime",
+      schema_version: 1,
+      task_id: HISTORY_TASK_ID,
+      timestamp: HISTORY_TIMESTAMP,
+      type: "history.get",
+    });
+    await settleBackground();
+
+    expect(calls).toEqual([
+      "reconcile:start",
+      "reconcile:done",
+      "list:created_desc",
+      `get:${HISTORY_TASK_ID}`,
+    ]);
+    expect(port.posted).toEqual(expect.arrayContaining([
+      expect.objectContaining({
+        page: HISTORY_PAGE,
+        request_id: "history_list_runtime",
+        type: "history.listed",
+      }),
+      expect.objectContaining({
+        detail: HISTORY_DETAIL,
+        request_id: "history_get_runtime",
+        type: "history.got",
+      }),
+    ]));
+    expect(port.posted.every((event) => utilityEventSchema.safeParse(event).success)).toBe(
+      true,
+    );
+  });
+
+  it("cancels duplicate history requests and sanitizes service failures", async () => {
+    const port = new FakeUtilityPort();
+    let listAborted = false;
+    const runtime = createUtilityRuntime(port, clock, {
+      historyService: {
+        async get() {
+          throw {
+            code: "STORAGE_FAILED",
+            message: "Read failed at /Users/example/private-task",
+            retryable: false,
+          };
+        },
+        list(_query, signal) {
+          return new Promise((_, reject) => {
+            signal.addEventListener("abort", () => {
+              listAborted = true;
+              reject({
+                code: "TASK_CANCELLED",
+                message: "Caller cancelled history read",
+                retryable: true,
+              });
+            }, { once: true });
+          });
+        },
+        async reconcile() {
+          return {
+            indexed: 0,
+            legacy_derived: 0,
+            repaired_index: false,
+            schema_version: 1,
+            skipped_invalid: 0,
+          };
+        },
+      },
+    });
+    await settleBackground();
+    const duplicateCommand = {
+      query: HISTORY_QUERY,
+      request_id: "history_duplicate_runtime",
+      schema_version: 1 as const,
+      timestamp: HISTORY_TIMESTAMP,
+      type: "history.list" as const,
+    };
+    port.emit(duplicateCommand);
+    port.emit(duplicateCommand);
+    await settleBackground();
+    expect(listAborted).toBe(true);
+    expect(port.posted.filter(({ request_id }) =>
+      request_id === duplicateCommand.request_id)).toEqual([
+      expect.objectContaining({
+        error: {
+          code: "TASK_CANCELLED",
+          message: "History operation cancelled",
+          retryable: true,
+        },
+        operation: "list",
+        type: "history.failed",
+      }),
+    ]);
+
+    port.emit({
+      request_id: "history_failure_runtime",
+      schema_version: 1,
+      task_id: HISTORY_TASK_ID,
+      timestamp: HISTORY_TIMESTAMP,
+      type: "history.get",
+    });
+    await settleBackground();
+    const failure = port.posted.at(-1);
+    expect(failure).toMatchObject({
+      error: {
+        code: "STORAGE_FAILED",
+        message: "History operation failed",
+        retryable: false,
+      },
+      operation: "get",
+      type: "history.failed",
+    });
+    expect(JSON.stringify(failure)).not.toContain("/Users/example");
+
+    runtime.dispose();
+  });
+
+  it("imports through an unexpired one-use grant and rejects expired or reused grants", async () => {
+    const port = new FakeUtilityPort();
+    const grants: unknown[] = [];
+    createUtilityRuntime(port, clock, {
+      historyService: {
+        async get() {
+          return HISTORY_DETAIL;
+        },
+        async importLegacy(grant, signal) {
+          signal.throwIfAborted();
+          grants.push(grant);
+          return HISTORY_IMPORT_RESULT;
+        },
+        async list() {
+          return HISTORY_PAGE;
+        },
+        async reconcile() {
+          return {};
+        },
+      },
+    });
+    await settleBackground();
+    const grant = {
+      expires_at: "2026-07-11T12:39:56.000Z",
+      grant_id: `history_grant_${"a".repeat(32)}`,
+      schema_version: 1 as const,
+      source_path: "/Users/example/legacy-history",
+    };
+
+    port.emit({
+      grant,
+      request_id: "history_import_runtime",
+      schema_version: 1,
+      timestamp: HISTORY_TIMESTAMP,
+      type: "history.import",
+    });
+    await settleBackground();
+    expect(port.posted.at(-1)).toMatchObject({
+      request_id: "history_import_runtime",
+      result: HISTORY_IMPORT_RESULT,
+      type: "history.imported",
+    });
+    expect(JSON.stringify(port.posted.at(-1))).not.toContain(grant.source_path);
+
+    port.emit({
+      grant,
+      request_id: "history_import_reused",
+      schema_version: 1,
+      timestamp: HISTORY_TIMESTAMP,
+      type: "history.import",
+    });
+    port.emit({
+      grant: {
+        ...grant,
+        expires_at: "2026-07-11T12:34:30.000Z",
+        grant_id: `history_grant_${"b".repeat(32)}`,
+      },
+      request_id: "history_import_expired",
+      schema_version: 1,
+      timestamp: "2026-07-11T12:30:00.000Z",
+      type: "history.import",
+    });
+    await settleBackground();
+    expect(port.posted).toEqual(expect.arrayContaining([
+      expect.objectContaining({
+        error: expect.objectContaining({ code: "INPUT_INVALID", retryable: false }),
+        operation: "import",
+        request_id: "history_import_reused",
+        type: "history.failed",
+      }),
+      expect.objectContaining({
+        error: expect.objectContaining({ code: "INPUT_INVALID", retryable: false }),
+        operation: "import",
+        request_id: "history_import_expired",
+        type: "history.failed",
+      }),
+    ]));
+    expect(grants).toEqual([grant]);
+  });
+
+  it("exports through an unexpired one-use grant and rejects expired or reused grants", async () => {
+    const port = new FakeUtilityPort();
+    const grants: unknown[] = [];
+    createUtilityRuntime(port, clock, {
+      historyService: {
+        async exportTask(grant, signal) {
+          signal.throwIfAborted();
+          grants.push(grant);
+          return HISTORY_EXPORT_RESULT;
+        },
+        async get() {
+          return HISTORY_DETAIL;
+        },
+        async list() {
+          return HISTORY_PAGE;
+        },
+        async reconcile() {
+          return {};
+        },
+      },
+    });
+    await settleBackground();
+    const grant = {
+      destination_path: "/Users/example/history.zip",
+      expires_at: "2026-07-11T12:39:56.000Z",
+      grant_id: `history_grant_${"c".repeat(32)}`,
+      replace: false,
+      schema_version: 1 as const,
+      task_id: HISTORY_TASK_ID,
+    };
+
+    port.emit({
+      grant,
+      request_id: "history_export_runtime",
+      schema_version: 1,
+      timestamp: HISTORY_TIMESTAMP,
+      type: "history.export",
+    });
+    await settleBackground();
+    expect(port.posted.at(-1)).toMatchObject({
+      request_id: "history_export_runtime",
+      result: HISTORY_EXPORT_RESULT,
+      type: "history.exported",
+    });
+    expect(JSON.stringify(port.posted.at(-1))).not.toContain(grant.destination_path);
+
+    port.emit({
+      grant,
+      request_id: "history_export_reused",
+      schema_version: 1,
+      timestamp: HISTORY_TIMESTAMP,
+      type: "history.export",
+    });
+    port.emit({
+      grant: {
+        ...grant,
+        expires_at: "2026-07-11T12:34:30.000Z",
+        grant_id: `history_grant_${"d".repeat(32)}`,
+      },
+      request_id: "history_export_expired",
+      schema_version: 1,
+      timestamp: "2026-07-11T12:30:00.000Z",
+      type: "history.export",
+    });
+    await settleBackground();
+    for (const requestId of ["history_export_reused", "history_export_expired"]) {
+      expect(port.posted).toContainEqual(expect.objectContaining({
+        error: expect.objectContaining({ code: "INPUT_INVALID", retryable: false }),
+        operation: "export",
+        request_id: requestId,
+        type: "history.failed",
+      }));
+    }
+    expect(grants).toEqual([grant]);
+  });
+
+  it("saves video through an unexpired one-use grant and rejects reuse", async () => {
+    const port = new FakeUtilityPort();
+    const grants: unknown[] = [];
+    createUtilityRuntime(port, clock, {
+      historyService: {
+        async get() {
+          return HISTORY_DETAIL;
+        },
+        async list() {
+          return HISTORY_PAGE;
+        },
+        async reconcile() {
+          return {};
+        },
+        async saveVideo(grant, signal) {
+          signal.throwIfAborted();
+          grants.push(grant);
+          return HISTORY_VIDEO_SAVE_RESULT;
+        },
+      },
+    });
+    await settleBackground();
+    const grant = {
+      destination_path: "/Users/example/history.mp4",
+      expires_at: "2026-07-11T12:39:56.000Z",
+      grant_id: `history_grant_${"e".repeat(32)}`,
+      replace: false,
+      schema_version: 1 as const,
+      task_id: HISTORY_TASK_ID,
+    };
+
+    port.emit({
+      grant,
+      request_id: "history_save_video_runtime",
+      schema_version: 1,
+      timestamp: HISTORY_TIMESTAMP,
+      type: "history.save-video",
+    });
+    await settleBackground();
+    expect(port.posted.at(-1)).toMatchObject({
+      request_id: "history_save_video_runtime",
+      result: HISTORY_VIDEO_SAVE_RESULT,
+      type: "history.video-saved",
+    });
+    expect(JSON.stringify(port.posted.at(-1))).not.toContain(
+      grant.destination_path,
+    );
+
+    port.emit({
+      grant,
+      request_id: "history_save_video_reused",
+      schema_version: 1,
+      timestamp: HISTORY_TIMESTAMP,
+      type: "history.save-video",
+    });
+    await settleBackground();
+    expect(port.posted.at(-1)).toMatchObject({
+      error: { code: "INPUT_INVALID", retryable: false },
+      operation: "save-video",
+      request_id: "history_save_video_reused",
+      type: "history.failed",
+    });
+    expect(grants).toEqual([grant]);
+  });
+
+  it("routes deletion and emits only the strict path-free result", async () => {
+    const port = new FakeUtilityPort();
+    const deleted: TaskId[] = [];
+    createUtilityRuntime(port, clock, {
+      historyService: {
+        async deleteTask(taskId, signal) {
+          signal.throwIfAborted();
+          deleted.push(taskId);
+          return HISTORY_DELETE_RESULT;
+        },
+        async get() {
+          return HISTORY_DETAIL;
+        },
+        async list() {
+          return HISTORY_PAGE;
+        },
+        async reconcile() {
+          return {};
+        },
+      },
+    });
+    await settleBackground();
+
+    port.emit({
+      request_id: "history_delete_runtime",
+      schema_version: 1,
+      task_id: HISTORY_TASK_ID,
+      timestamp: HISTORY_TIMESTAMP,
+      type: "history.delete",
+    });
+    await settleBackground();
+
+    expect(deleted).toEqual([HISTORY_TASK_ID]);
+    expect(port.posted.at(-1)).toMatchObject({
+      request_id: "history_delete_runtime",
+      result: HISTORY_DELETE_RESULT,
+      type: "history.deleted",
+    });
+    expect(JSON.stringify(port.posted.at(-1))).not.toMatch(/path|\/Users/iu);
+  });
+
+  it("fails startup without readiness when history reconciliation fails", async () => {
+    const port = new FakeUtilityPort();
+    createUtilityRuntime(port, clock, {
+      historyService: {
+        async get() {
+          return HISTORY_DETAIL;
+        },
+        async list() {
+          return HISTORY_PAGE;
+        },
+        async reconcile() {
+          throw new Error("/Users/example/private history index failed");
+        },
+      },
+    });
+
+    await settleBackground();
+
+    expect(port.posted).toEqual([
+      expect.objectContaining({
+        error: {
+          code: "UTILITY_INITIALIZATION_FAILED",
+          message: "Utility initialization failed",
+        },
+        type: "utility.error",
+      }),
+    ]);
+    expect(port.listenerCount()).toBe(0);
+    expect(JSON.stringify(port.posted)).not.toContain("/Users/example");
+  });
+
   it("turns malformed unknown messages into a strict utility.error", () => {
     const port = new FakeUtilityPort();
     createUtilityRuntime(port, clock);
+    const attackerRequestId =
+      "credential_01j00000000000000000000000 /private/credentials https://provider.example provider-secret";
 
     port.emit({
-      request_id: "request_bad",
+      request_id: attackerRequestId,
       schema_version: 1,
       timestamp: "2026-07-11T12:00:00.000Z",
-      type: "health.check",
+      type: "credential.bridge",
       unexpected: "provider-secret",
     });
 
@@ -87,13 +1470,16 @@ describe("createUtilityRuntime", () => {
         code: "INVALID_COMMAND",
         message: "Malformed utility command",
       },
-      request_id: "request_bad",
+      request_id: "invalid_command",
       schema_version: 1,
       timestamp: "2026-07-11T12:34:56.000Z",
       type: "utility.error",
     });
     expect(utilityEventSchema.safeParse(error).success).toBe(true);
     expect(JSON.stringify(error)).not.toContain("provider-secret");
+    expect(JSON.stringify(error)).not.toContain("credential_01j");
+    expect(JSON.stringify(error)).not.toContain("/private/credentials");
+    expect(JSON.stringify(error)).not.toContain("provider.example");
   });
 
   it("uses a valid fallback request ID and removes its listener on dispose", () => {
@@ -170,6 +1556,29 @@ describe("createUtilityRuntime", () => {
     expect(disposerCalls).toBe(1);
   });
 
+  it("detaches its listener when recovered readiness publication fails", async () => {
+    const coordinator = new FakeCoordinator();
+    let listenerAttached = false;
+    let disposerCalls = 0;
+    const port: UtilityPort = {
+      onMessage() {
+        listenerAttached = true;
+        return () => {
+          disposerCalls += 1;
+          listenerAttached = false;
+        };
+      },
+      postMessage() {
+        throw new Error("ready transport failed");
+      },
+    };
+
+    createUtilityRuntime(port, clock, { coordinator });
+    await settleBackground();
+    expect(listenerAttached).toBe(false);
+    expect(disposerCalls).toBe(1);
+  });
+
   it("never posts after disposal even when an adapter retains the listener", () => {
     const posted: UtilityEvent[] = [];
     let retainedListener: ((value: unknown) => void) | undefined;
@@ -194,4 +1603,1793 @@ describe("createUtilityRuntime", () => {
 
     expect(posted.map(({ type }) => type)).toEqual(["health.ready"]);
   });
+
+  it("recovers interrupted runs before readiness and dispatches exact typed task commands", async () => {
+    const port = new FakeUtilityPort();
+    const coordinator = new FakeCoordinator();
+    coordinator.interrupted = ["task_orphan"];
+    createUtilityRuntime(port, clock, { coordinator });
+
+    port.emit({
+      request_id: "health_before_recovery",
+      schema_version: 1,
+      timestamp: "2026-07-11T12:00:00.000Z",
+      type: "health.check",
+    });
+    expect(port.posted).toEqual([]);
+    await settleBackground();
+    expect(coordinator.calls).toEqual(["interruptAll"]);
+    expect(port.posted.map(({ type }) => type)).toEqual(["task.interrupted", "health.ready"]);
+
+    port.emit({
+      input: PIPELINE_REQUEST,
+      request_id: "request_start",
+      schema_version: 1,
+      task_id: "task_one",
+      timestamp: "2026-07-11T12:00:00.000Z",
+      type: "task.start",
+    });
+    port.emit({
+      request_id: "request_cancel",
+      schema_version: 1,
+      task_id: "task_one",
+      timestamp: "2026-07-11T12:00:00.000Z",
+      type: "task.cancel",
+    });
+    port.emit({
+      request_id: "request_resume",
+      schema_version: 1,
+      task_id: "task_two",
+      timestamp: "2026-07-11T12:00:00.000Z",
+      type: "task.resume",
+    });
+    await settleBackground();
+    expect(coordinator.calls).toEqual([
+      "interruptAll",
+      "start:task_one:asset-based@1.0.0",
+      "cancel:task_one",
+      "resume:task_two",
+    ]);
+  });
+
+  it("queues resume behind the active task operation that persists its terminal run", async () => {
+    const port = new FakeUtilityPort();
+    const coordinator = new FakeCoordinator();
+    let settleStart: (() => void) | undefined;
+    coordinator.startOperation = () => new Promise<void>((resolve) => {
+      settleStart = resolve;
+    });
+    createUtilityRuntime(port, clock, { coordinator });
+    await settleBackground();
+
+    port.emit({
+      input: PIPELINE_REQUEST,
+      request_id: "request_start",
+      schema_version: 1,
+      task_id: "task_resume_race",
+      timestamp: "2026-07-11T12:00:00.000Z",
+      type: "task.start",
+    });
+    await settleBackground();
+    port.emit({
+      request_id: "request_resume",
+      schema_version: 1,
+      task_id: "task_resume_race",
+      timestamp: "2026-07-11T12:00:00.000Z",
+      type: "task.resume",
+    });
+    await settleBackground();
+
+    expect(coordinator.calls).toEqual([
+      "interruptAll",
+      "start:task_resume_race:asset-based@1.0.0",
+    ]);
+
+    settleStart?.();
+    await settleBackground();
+    expect(coordinator.calls).toEqual([
+      "interruptAll",
+      "start:task_resume_race:asset-based@1.0.0",
+      "resume:task_resume_race",
+    ]);
+  });
+
+  it("uses media recovery as the single persisted startup interruption scan", async () => {
+    const port = new FakeUtilityPort();
+    const coordinator = new FakeCoordinator();
+    const order: string[] = [];
+    createUtilityRuntime(port, clock, {
+      coordinator,
+      mediaRecovery: {
+        async recover() {
+          order.push("media");
+          return {
+            interrupted_task_ids: ["task_media"],
+            recovered_workspace_count: 1,
+            removed_checkpoint_task_ids: [],
+            schema_version: 1,
+          };
+        },
+      },
+    });
+
+    await settleBackground();
+    expect(order).toEqual(["media"]);
+    expect(coordinator.calls).toEqual([]);
+    expect(port.posted).toMatchObject([
+      { task_id: "task_media", type: "task.interrupted" },
+      { type: "health.ready" },
+    ]);
+  });
+
+  it("fails closed without readiness when media recovery rejects", async () => {
+    const port = new FakeUtilityPort();
+    const coordinator = new FakeCoordinator();
+    createUtilityRuntime(port, clock, {
+      coordinator,
+      mediaRecovery: {
+        async recover() {
+          throw new Error("raw media recovery secret");
+        },
+      },
+    });
+
+    await settleBackground();
+    expect(coordinator.calls).toEqual([]);
+    expect(port.posted).toEqual([
+      expect.objectContaining({
+        error: {
+          code: "UTILITY_INITIALIZATION_FAILED",
+          message: "Utility initialization failed",
+        },
+        type: "utility.error",
+      }),
+    ]);
+    expect(JSON.stringify(port.posted)).not.toContain("raw media recovery secret");
+    expect(port.listenerCount()).toBe(0);
+  });
+
+  it("never calls the coordinator for malformed or nested task requests", async () => {
+    const port = new FakeUtilityPort();
+    const coordinator = new FakeCoordinator();
+    createUtilityRuntime(port, clock, { coordinator });
+    await settleBackground();
+
+    port.emit({
+      input: { input: PIPELINE_REQUEST, schema_version: 1 },
+      request_id: "request_nested",
+      schema_version: 1,
+      task_id: "task_one",
+      timestamp: "2026-07-11T12:00:00.000Z",
+      type: "task.start",
+    });
+    await settleBackground();
+    expect(coordinator.calls).toEqual(["interruptAll"]);
+    expect(port.posted.at(-1)).toMatchObject({
+      request_id: "invalid_command",
+      type: "utility.error",
+    });
+  });
+
+  it("turns asynchronous coordinator failures into sanitized task.failed events", async () => {
+    const port = new FakeUtilityPort();
+    const coordinator = new FakeCoordinator();
+    coordinator.startOperation = async () => {
+      throw new Error("raw provider response: secret-upstream-body");
+    };
+    createUtilityRuntime(port, clock, { coordinator });
+    await settleBackground();
+
+    port.emit({
+      input: PIPELINE_REQUEST,
+      request_id: "request_failed",
+      schema_version: 1,
+      task_id: "task_failed",
+      timestamp: "2026-07-11T12:00:00.000Z",
+      type: "task.start",
+    });
+    await settleBackground();
+
+    expect(port.posted.at(-1)).toMatchObject({
+      error: { code: "WORKFLOW_FAILED", message: "Task execution failed", retryable: false },
+      request_id: "request_failed",
+      task_id: "task_failed",
+      type: "task.failed",
+    });
+    expect(JSON.stringify(port.posted.at(-1))).not.toContain("secret-upstream-body");
+  });
+
+  it("cancels active work and releases its listener on dispose", async () => {
+    const port = new FakeUtilityPort();
+    const coordinator = new FakeCoordinator();
+    let settleStart!: () => void;
+    coordinator.startOperation = () => new Promise<void>((resolve) => {
+      settleStart = resolve;
+    });
+    const runtime = createUtilityRuntime(port, clock, { coordinator });
+    await settleBackground();
+    port.emit({
+      input: PIPELINE_REQUEST,
+      request_id: "request_active",
+      schema_version: 1,
+      task_id: "task_active",
+      timestamp: "2026-07-11T12:00:00.000Z",
+      type: "task.start",
+    });
+    await Promise.resolve();
+
+    runtime.dispose();
+    await settleBackground();
+    expect(port.listenerCount()).toBe(0);
+    expect(coordinator.calls).toContain("cancel:task_active");
+    settleStart();
+  });
+
+  it("publishes ordered path-free Batch snapshots and completes after an item failure", async () => {
+    const port = new FakeUtilityPort();
+    const batchService = new FakeBatchService();
+    const result = batchResult(["succeeded", "failed", "succeeded"]);
+    batchService.executeOperation = async (_signal, observer) => {
+      for (const item of result.items) {
+        if (item.task_id === null) continue;
+        observer.itemStarted(item.index, item.task_id);
+        observer.itemSettled(item);
+      }
+      observer.summaryReady(result);
+      return result;
+    };
+    createUtilityRuntime(port, clock, { batchService });
+    await settleBackground();
+    port.posted.length = 0;
+
+    port.emit({
+      batch_id: "task_batch",
+      child_task_ids: ["task_child_0", "task_child_1", "task_child_2"],
+      input: BATCH_INPUT,
+      request_id: "request_batch_start",
+      schema_version: 1,
+      timestamp: "2026-07-11T12:00:00.000Z",
+      type: "batch.start",
+    });
+    await settleBackground();
+
+    expect(batchService.calls).toEqual([
+      "execute:task_batch:task_child_0,task_child_1,task_child_2",
+    ]);
+    const events = port.posted.filter((event) => event.type === "batch.event");
+    expect(events.map((event) => event.activity.phase)).toEqual([
+      "running",
+      "running",
+      "running",
+      "running",
+      "running",
+      "running",
+      "running",
+      "completed",
+    ]);
+    expect(events.at(-1)?.activity).toMatchObject({
+      active_index: null,
+      completed: 3,
+      items: [
+        { index: 0, status: "succeeded", task_id: "task_child_0" },
+        { error: { code: "WORKFLOW_FAILED" }, index: 1, status: "failed", task_id: "task_child_1" },
+        { index: 2, status: "succeeded", task_id: "task_child_2" },
+      ],
+      phase: "completed",
+      total: 3,
+    });
+    expect(JSON.stringify(events)).not.toMatch(/output|topic|private|path/iu);
+  });
+
+  it("rejects a concurrent Batch without invoking a second execution", async () => {
+    const port = new FakeUtilityPort();
+    const batchService = new FakeBatchService();
+    const pending = Promise.withResolvers<BatchCreateOutputV1>();
+    batchService.executeOperation = () => pending.promise;
+    const runtime = createUtilityRuntime(port, clock, { batchService });
+    await settleBackground();
+    port.posted.length = 0;
+
+    port.emit({
+      batch_id: "task_batch",
+      child_task_ids: ["task_child_0", "task_child_1", "task_child_2"],
+      input: BATCH_INPUT,
+      request_id: "request_batch_first",
+      schema_version: 1,
+      timestamp: "2026-07-11T12:00:00.000Z",
+      type: "batch.start",
+    });
+    port.emit({
+      batch_id: "task_other_batch",
+      child_task_ids: ["task_other_0", "task_other_1", "task_other_2"],
+      input: BATCH_INPUT,
+      request_id: "request_batch_second",
+      schema_version: 1,
+      timestamp: "2026-07-11T12:00:00.000Z",
+      type: "batch.start",
+    });
+    await settleBackground();
+
+    expect(batchService.calls).toHaveLength(1);
+    expect(port.posted.at(-1)).toMatchObject({
+      activity: {
+        batch_id: "task_other_batch",
+        completed: 0,
+        error: { code: "INPUT_INVALID", retryable: false },
+        phase: "failed",
+      },
+      batch_id: "task_other_batch",
+      type: "batch.failed",
+    });
+    runtime.dispose();
+    pending.resolve(batchResult(["succeeded", "succeeded", "succeeded"]));
+  });
+
+  it("makes repeated Batch cancellation idempotent and aborts on dispose", async () => {
+    const port = new FakeUtilityPort();
+    const batchService = new FakeBatchService();
+    let disposedSignal: AbortSignal | undefined;
+    batchService.executeOperation = (signal, observer) =>
+      new Promise<BatchCreateOutputV1>((resolve) => {
+        disposedSignal = signal;
+        observer.itemStarted(0, "task_child_0");
+        signal.addEventListener("abort", () => {
+          const result = batchResult(["cancelled", "not_started", "not_started"]);
+          observer.itemSettled(result.items[0]!);
+          observer.summaryReady(result);
+          resolve(result);
+        }, { once: true });
+      });
+    const runtime = createUtilityRuntime(port, clock, { batchService });
+    await settleBackground();
+    port.posted.length = 0;
+    port.emit({
+      batch_id: "task_batch",
+      child_task_ids: ["task_child_0", "task_child_1", "task_child_2"],
+      input: BATCH_INPUT,
+      request_id: "request_batch_start",
+      schema_version: 1,
+      timestamp: "2026-07-11T12:00:00.000Z",
+      type: "batch.start",
+    });
+    await Promise.resolve();
+    for (const requestId of ["request_batch_cancel", "request_batch_cancel_again"]) {
+      port.emit({
+        batch_id: "task_batch",
+        request_id: requestId,
+        schema_version: 1,
+        timestamp: "2026-07-11T12:00:00.000Z",
+        type: "batch.cancel",
+      });
+    }
+    await settleBackground();
+
+    const cancelling = port.posted.flatMap((event) =>
+      event.type === "batch.event" && event.activity.phase === "cancelling"
+        ? [event.activity]
+        : []
+    );
+    expect(cancelling.map((activity) => activity.active_index)).toEqual([0, null]);
+    expect(port.posted.at(-1)).toMatchObject({
+      activity: {
+        items: [
+          { status: "cancelled" },
+          { status: "not_started" },
+          { status: "not_started" },
+        ],
+        phase: "cancelled",
+      },
+      type: "batch.event",
+    });
+
+    const second = new FakeBatchService();
+    let secondSignal: AbortSignal | undefined;
+    second.executeOperation = async (signal) => {
+      secondSignal = signal;
+      return new Promise<BatchCreateOutputV1>(() => undefined);
+    };
+    const secondPort = new FakeUtilityPort();
+    const secondRuntime = createUtilityRuntime(secondPort, clock, {
+      batchService: second,
+    });
+    await settleBackground();
+    secondPort.emit({
+      batch_id: "task_batch",
+      child_task_ids: ["task_child_0", "task_child_1", "task_child_2"],
+      input: BATCH_INPUT,
+      request_id: "request_batch_dispose",
+      schema_version: 1,
+      timestamp: "2026-07-11T12:00:00.000Z",
+      type: "batch.start",
+    });
+    await Promise.resolve();
+    secondRuntime.dispose();
+    expect(disposedSignal?.aborted).toBe(true);
+    expect(secondSignal?.aborted).toBe(true);
+    runtime.dispose();
+  });
+
+  it("emits one sanitized failed terminal snapshot after summary storage failure", async () => {
+    const port = new FakeUtilityPort();
+    const batchService = new FakeBatchService();
+    const result = batchResult(["succeeded", "failed", "succeeded"]);
+    batchService.executeOperation = async (_signal, observer) => {
+      for (const item of result.items) {
+        if (item.task_id === null) continue;
+        observer.itemStarted(item.index, item.task_id);
+        observer.itemSettled(item);
+      }
+      observer.summaryReady(result);
+      throw {
+        code: "STORAGE_FAILED",
+        message: "/private/batches/task_batch provider-secret",
+        retryable: false,
+      };
+    };
+    createUtilityRuntime(port, clock, { batchService });
+    await settleBackground();
+    port.posted.length = 0;
+    port.emit({
+      batch_id: "task_batch",
+      child_task_ids: ["task_child_0", "task_child_1", "task_child_2"],
+      input: BATCH_INPUT,
+      request_id: "request_batch_storage",
+      schema_version: 1,
+      timestamp: "2026-07-11T12:00:00.000Z",
+      type: "batch.start",
+    });
+    await settleBackground();
+
+    const terminal = port.posted.filter((event) => event.type === "batch.failed");
+    expect(terminal).toHaveLength(1);
+    expect(batchActivitySchema.parse(terminal[0]?.activity)).toMatchObject({
+      completed: 3,
+      error: {
+        code: "STORAGE_FAILED",
+        message: "Batch summary storage failed",
+        retryable: false,
+      },
+      phase: "failed",
+    });
+    expect(JSON.stringify(terminal)).not.toMatch(/provider-secret|\/private|output|topic/iu);
+  });
+
+  it("publishes only strict persisted TaskEvent records", async () => {
+    const port = new FakeUtilityPort();
+    const publisher = createUtilityTaskEventPublisher(port, clock);
+    const record: TaskEventRecordV1 = {
+      event: {
+        pipeline_id: "asset-based",
+        pipeline_version: "1.0.0",
+        schema_version: 1,
+        sequence: 0,
+        timestamp: "2026-07-11T12:34:56.000Z",
+        type: "pipeline.started",
+      },
+      journal_sequence: 0,
+      kind: "pipeline",
+      schema_version: 1,
+      task_id: "task_publish",
+    };
+
+    await publisher.publish(record);
+    expect(port.posted).toEqual([{
+      event: record,
+      request_id: "task_event_task_publish_0",
+      schema_version: 1,
+      task_id: "task_publish",
+      timestamp: "2026-07-11T12:34:56.000Z",
+      type: "task.event",
+    }]);
+  });
 });
+
+describe("UtilityPipelineExecutionAdapter", () => {
+  const failedRun: TaskRunV1 = {
+    created_at: "2026-07-11T12:00:00.000Z",
+    error: { code: "WORKFLOW_FAILED", message: "Pipeline execution failed", retryable: false },
+    pipeline_id: "asset-based",
+    pipeline_version: "1.0.0",
+    schema_version: 1,
+    status: "failed",
+    task_id: "task_resume",
+    updated_at: "2026-07-11T12:10:00.000Z",
+  };
+
+  function createExecutionHarness(definition: object | false = {}) {
+    const lookups: Array<[string, string]> = [];
+    const runCalls: unknown[] = [];
+    const resumeCalls: unknown[] = [];
+    const payloads: TaskEventPayloadV1[] = [];
+    const runs = new Map<TaskId, TaskRunV1>([[failedRun.task_id, failedRun]]);
+    const adapter = new UtilityPipelineExecutionAdapter({
+      clock: { now: () => new Date("2026-07-11T12:34:56.000Z") },
+      createRunner: (_observer) => ({
+        run: async (request) => {
+          runCalls.push(request);
+          return { output: { artifact: "done" } };
+        },
+        resume: async (request) => {
+          resumeCalls.push(request);
+          return { output: { artifact: "resumed" } };
+        },
+      }),
+      registry: {
+        get: (id, version) => {
+          lookups.push([id, version]);
+          return definition === false ? undefined : definition;
+        },
+      },
+      services: Object.freeze({}),
+      taskRuns: { loadRun: async (taskId) => runs.get(taskId) },
+    });
+    const observer = {
+      onEvent: async (payload: TaskEventPayloadV1) => {
+        payloads.push(payload);
+      },
+    };
+    return { adapter, lookups, observer, payloads, resumeCalls, runCalls };
+  }
+
+  it("looks up an exact pipeline identity and passes only request.input to the Runner", async () => {
+    const harness = createExecutionHarness();
+    await expect(harness.adapter.start("task_start", PIPELINE_REQUEST, harness.observer)).resolves.toEqual({
+      output: { artifact: "done" },
+      status: "completed",
+    });
+    expect(harness.lookups).toEqual([["asset-based", "1.0.0"]]);
+    expect(harness.runCalls).toEqual([expect.objectContaining({
+      input: PIPELINE_REQUEST.input,
+      taskId: "task_start",
+    })]);
+  });
+
+  it("pairs exact local definitions and services for start and resume", async () => {
+    const definition = Object.freeze({ pipeline: "asset fixture" });
+    const services = Object.freeze({ services: "asset fixture" });
+    const localLookups: Array<[string, string]> = [];
+    const runCalls: Array<{ definition: unknown; services: object }> = [];
+    const resumeCalls: Array<{ definition: unknown; services: object }> = [];
+    const adapter = new UtilityPipelineExecutionAdapter({
+      clock: { now: () => new Date("2026-07-11T12:34:56.000Z") },
+      createRunner: () => ({
+        run: async (request) => {
+          runCalls.push(request);
+          return { output: null };
+        },
+        resume: async (request) => {
+          resumeCalls.push(request);
+          return { output: null };
+        },
+      }),
+      localTasks: {
+        create(id, version) {
+          localLookups.push([id, version]);
+          return id === "asset-based" && version === "1.0.0"
+            ? { definition, services }
+            : undefined;
+        },
+      },
+      registry: { get: () => undefined },
+      services: Object.freeze({ services: "fallback" }),
+      taskRuns: { loadRun: async () => failedRun },
+    });
+    const observer = { onEvent: async () => undefined };
+
+    await expect(adapter.start("task_start", PIPELINE_REQUEST, observer))
+      .resolves.toMatchObject({ status: "completed" });
+    await expect(adapter.resume("task_resume", observer))
+      .resolves.toMatchObject({ status: "completed" });
+
+    expect(localLookups).toEqual([
+      ["asset-based", "1.0.0"],
+      ["asset-based", "1.0.0"],
+    ]);
+    expect(runCalls).toEqual([expect.objectContaining({ definition, services })]);
+    expect(resumeCalls).toEqual([expect.objectContaining({ definition, services })]);
+  });
+
+  it("reuses one exact local Digital Human definition and services after interruption", async () => {
+    const definition = Object.freeze({ id: "digital-human", version: "1.0.0" });
+    const services = Object.freeze({ assets: "digital-human-fixture" });
+    const calls: Array<{ definition: unknown; services: object }> = [];
+    const run = {
+      ...failedRun,
+      pipeline_id: "digital-human",
+      pipeline_version: "1.0.0",
+    } as TaskRunV1;
+    const adapter = new UtilityPipelineExecutionAdapter({
+      clock: { now: () => new Date("2026-07-11T12:34:56.000Z") },
+      createRunner: () => ({
+        run: async (request) => {
+          calls.push(request);
+          return { output: null };
+        },
+        resume: async (request) => {
+          calls.push(request);
+          return { output: null };
+        },
+      }),
+      localTasks: {
+        create(id, version) {
+          return id === "digital-human" && version === "1.0.0"
+            ? { definition, services }
+            : undefined;
+        },
+      },
+      registry: { get: () => undefined },
+      services: Object.freeze({}),
+      taskRuns: { loadRun: async () => run },
+    });
+    const observer = { onEvent: async () => undefined };
+
+    await expect(adapter.start("task_start", DIGITAL_HUMAN_REQUEST, observer))
+      .resolves.toMatchObject({ status: "completed" });
+    await expect(adapter.resume("task_resume", observer))
+      .resolves.toMatchObject({ status: "completed" });
+    expect(calls).toEqual([
+      expect.objectContaining({ definition, services }),
+      expect.objectContaining({ definition, services }),
+    ]);
+    expect(calls[0]?.definition).toBe(calls[1]?.definition);
+    expect(calls[0]?.services).toBe(calls[1]?.services);
+  });
+
+  it("reuses one exact local Image-to-Video definition and services after interruption", async () => {
+    const definition = Object.freeze({ id: "image-to-video", version: "1.0.0" });
+    const services = Object.freeze({ generation: "image-to-video-fixture" });
+    const calls: Array<{ definition: unknown; services: object }> = [];
+    const run = {
+      ...failedRun,
+      pipeline_id: "image-to-video",
+      pipeline_version: "1.0.0",
+    } as TaskRunV1;
+    const adapter = new UtilityPipelineExecutionAdapter({
+      clock: { now: () => new Date("2026-07-11T12:34:56.000Z") },
+      createRunner: () => ({
+        run: async (request) => {
+          calls.push(request);
+          return { output: null };
+        },
+        resume: async (request) => {
+          calls.push(request);
+          return { output: null };
+        },
+      }),
+      localTasks: {
+        create(id, version) {
+          return id === "image-to-video" && version === "1.0.0"
+            ? { definition, services }
+            : undefined;
+        },
+      },
+      registry: { get: () => undefined },
+      services: Object.freeze({}),
+      taskRuns: { loadRun: async () => run },
+    });
+    const observer = { onEvent: async () => undefined };
+
+    await expect(adapter.start("task_start", IMAGE_TO_VIDEO_REQUEST, observer))
+      .resolves.toMatchObject({ status: "completed" });
+    await expect(adapter.resume("task_resume", observer))
+      .resolves.toMatchObject({ status: "completed" });
+    expect(calls).toEqual([
+      expect.objectContaining({ definition, services }),
+      expect.objectContaining({ definition, services }),
+    ]);
+    expect(calls[0]?.definition).toBe(calls[1]?.definition);
+    expect(calls[0]?.services).toBe(calls[1]?.services);
+  });
+
+  it("reuses one exact local Action Transfer definition and services after interruption", async () => {
+    const definition = Object.freeze({ id: "action-transfer", version: "1.0.0" });
+    const services = Object.freeze({ generation: "action-transfer-fixture" });
+    const calls: Array<{ definition: unknown; services: object }> = [];
+    const run = {
+      ...failedRun,
+      pipeline_id: "action-transfer",
+      pipeline_version: "1.0.0",
+    } as TaskRunV1;
+    const adapter = new UtilityPipelineExecutionAdapter({
+      clock: { now: () => new Date("2026-07-11T12:34:56.000Z") },
+      createRunner: () => ({
+        run: async (request) => {
+          calls.push(request);
+          return { output: null };
+        },
+        resume: async (request) => {
+          calls.push(request);
+          return { output: null };
+        },
+      }),
+      localTasks: {
+        create(id, version) {
+          return id === "action-transfer" && version === "1.0.0"
+            ? { definition, services }
+            : undefined;
+        },
+      },
+      registry: { get: () => undefined },
+      services: Object.freeze({}),
+      taskRuns: { loadRun: async () => run },
+    });
+    const observer = { onEvent: async () => undefined };
+
+    await expect(adapter.start("task_start", ACTION_TRANSFER_REQUEST, observer))
+      .resolves.toMatchObject({ status: "completed" });
+    await expect(adapter.resume("task_resume", observer))
+      .resolves.toMatchObject({ status: "completed" });
+    expect(calls).toEqual([
+      expect.objectContaining({ definition, services }),
+      expect.objectContaining({ definition, services }),
+    ]);
+    expect(calls[0]?.definition).toBe(calls[1]?.definition);
+    expect(calls[0]?.services).toBe(calls[1]?.services);
+  });
+
+  it("returns and emits a sanitized PIPELINE_NOT_FOUND failure", async () => {
+    const harness = createExecutionHarness(false);
+    await expect(harness.adapter.start("task_missing", PIPELINE_REQUEST, harness.observer)).resolves.toMatchObject({
+      error: { code: "PIPELINE_NOT_FOUND", retryable: false },
+      status: "failed",
+    });
+    expect(harness.payloads).toEqual([
+      expect.objectContaining({
+        event: expect.objectContaining({
+          error: expect.objectContaining({ code: "PIPELINE_NOT_FOUND" }),
+          type: "pipeline.failed",
+        }),
+        kind: "pipeline",
+      }),
+    ]);
+    expect(harness.runCalls).toEqual([]);
+  });
+
+  it("aborts only the requested active task", async () => {
+    const signals = new Map<TaskId, AbortSignal>();
+    const adapter = new UtilityPipelineExecutionAdapter({
+      clock: { now: () => new Date("2026-07-11T12:34:56.000Z") },
+      createRunner: () => ({
+        run: async (request) => {
+          signals.set(request.taskId, request.signal);
+          await new Promise<void>((resolve) => request.signal.addEventListener("abort", () => resolve(), { once: true }));
+          throw { code: "TASK_CANCELLED", message: "Task cancelled", retryable: false };
+        },
+        resume: async () => ({ output: null }),
+      }),
+      registry: { get: () => ({}) },
+      services: {},
+      taskRuns: { loadRun: async () => undefined },
+    });
+    const observer = { onEvent: async () => undefined };
+    const first = adapter.start("task_alpha", PIPELINE_REQUEST, observer);
+    const second = adapter.start("task_beta", PIPELINE_REQUEST, observer);
+    await Promise.resolve();
+    await adapter.cancel("task_alpha");
+    expect(signals.get("task_alpha")?.aborted).toBe(true);
+    expect(signals.get("task_beta")?.aborted).toBe(false);
+    await adapter.cancel("task_beta");
+    await Promise.all([first, second]);
+  });
+
+  it("loads persisted pipeline identity for resume and sanitizes Runner failures", async () => {
+    const harness = createExecutionHarness();
+    await expect(harness.adapter.resume("task_resume", harness.observer)).resolves.toEqual({
+      output: { artifact: "resumed" },
+      status: "completed",
+    });
+    expect(harness.lookups).toEqual([["asset-based", "1.0.0"]]);
+    expect(harness.resumeCalls).toEqual([expect.objectContaining({ taskId: "task_resume" })]);
+
+    const failing = createExecutionHarness();
+    const adapter = new UtilityPipelineExecutionAdapter({
+      clock: { now: () => new Date("2026-07-11T12:34:56.000Z") },
+      createRunner: () => ({
+        run: async () => ({ output: null }),
+        resume: async () => {
+          throw new Error("raw provider response: secret-checkpoint-body");
+        },
+      }),
+      registry: { get: () => ({}) },
+      services: {},
+      taskRuns: { loadRun: async () => failedRun },
+    });
+    await expect(adapter.resume("task_resume", failing.observer)).resolves.toMatchObject({
+      error: { code: "WORKFLOW_FAILED", message: "Pipeline execution failed" },
+      status: "failed",
+    });
+    expect(JSON.stringify(failing.payloads)).not.toContain("secret-checkpoint-body");
+  });
+
+  it("emits a fallback failure when terminal observer publication rejects", async () => {
+    let deliveries = 0;
+    const payloads: TaskEventPayloadV1[] = [];
+    const adapter = new UtilityPipelineExecutionAdapter({
+      clock: { now: () => new Date("2026-07-11T12:34:56.000Z") },
+      createRunner: (observer) => ({
+        run: async () => {
+          await observer.onEvent({
+            event: {
+              output: null,
+              schema_version: 1,
+              sequence: 4,
+              timestamp: "2026-07-11T12:34:56.000Z",
+              type: "pipeline.completed",
+            },
+            kind: "pipeline",
+          });
+          return { output: null };
+        },
+        resume: async () => ({ output: null }),
+      }),
+      registry: { get: () => ({}) },
+      services: {},
+      taskRuns: { loadRun: async () => undefined },
+    });
+    const observer = {
+      onEvent: async (payload: TaskEventPayloadV1) => {
+        payloads.push(payload);
+        deliveries += 1;
+        if (deliveries === 1) {
+          throw new Error("task event transport failed");
+        }
+      },
+    };
+
+    await expect(adapter.start("task_publish_failure", PIPELINE_REQUEST, observer)).resolves.toMatchObject({
+      error: { code: "WORKFLOW_FAILED" },
+      status: "failed",
+    });
+    expect(payloads.map((payload) =>
+      payload.kind === "pipeline" ? payload.event.type : "trace"
+    )).toEqual([
+      "pipeline.completed",
+      "pipeline.failed",
+    ]);
+    expect(payloads[1]).toMatchObject({ event: { sequence: 5 } });
+  });
+
+  it("saves the retained snapshot before task construction and removes it after completion", async () => {
+    const lifecycle: string[] = [];
+    const snapshot = providerTaskSnapshot(11);
+    const speechSelection = {
+      model_id: "speech-snapshot-11",
+      provider_id: "speech-provider-11",
+    };
+    const lease = providerTaskLease(snapshot, lifecycle, {
+      speech: speechSelection,
+    });
+    const adapter = new UtilityPipelineExecutionAdapter({
+      clock: { now: () => new Date("2026-07-11T12:34:56.000Z") },
+      createRunner: () => ({
+        run: async (request) => {
+          lifecycle.push(`run:${String((request.definition as { id: string }).id)}`);
+          return { output: { artifact: "provider-bound" } };
+        },
+        resume: async () => {
+          throw new TypeError("Unexpected resume");
+        },
+      }),
+      providerTasks: {
+        bindings: new WorkflowTaskBindingStore(),
+        providers: {
+          restore: async () => {
+            throw new TypeError("Unexpected restore");
+          },
+          retainCurrent: () => {
+            lifecycle.push("retain");
+            return lease;
+          },
+        },
+        snapshots: {
+          loadForTask: async () => undefined,
+          removeForTask: async () => {
+            lifecycle.push("remove");
+          },
+          saveForTask: async (_taskId, saved) => {
+            lifecycle.push(`save:${saved.snapshot_id}`);
+          },
+        },
+        standardTaskServices: {
+          create(candidate) {
+            expect(candidate.defaults.speech).toEqual(speechSelection);
+            lifecycle.push(`factory:${candidate.snapshot_id}`);
+            return {
+              definition: { id: "provider-standard" },
+              lease: candidate,
+              services: { content: "provider-bound" },
+              snapshot: candidate.snapshot,
+            } as never;
+          },
+        },
+      },
+      registry: { get: () => ({ id: "shared-standard" }) },
+      services: { content: "shared" },
+      taskRuns: { loadRun: async () => undefined },
+    });
+
+    await expect(adapter.start(
+      "task_provider_start",
+      STANDARD_REQUEST,
+      { onEvent: async () => undefined },
+    )).resolves.toEqual({
+      output: { artifact: "provider-bound" },
+      status: "completed",
+    });
+    expect(lifecycle).toEqual([
+      "retain",
+      `save:${snapshot.snapshot_id}`,
+      `factory:${snapshot.snapshot_id}`,
+      "run:provider-standard",
+      "release",
+      "remove",
+    ]);
+  });
+
+  it("routes asset-based tasks through their snapshot-bound service factory", async () => {
+    const lifecycle: string[] = [];
+    const snapshot = providerTaskSnapshot(18);
+    const lease = providerTaskLease(snapshot, lifecycle);
+    const adapter = new UtilityPipelineExecutionAdapter({
+      clock: { now: () => new Date("2026-07-11T12:34:56.000Z") },
+      createRunner: () => ({
+        run: async (request) => {
+          lifecycle.push(`run:${String((request.definition as { id: string }).id)}`);
+          return { output: { artifact: "asset-based" } };
+        },
+        resume: async () => ({ output: null }),
+      }),
+      providerTasks: {
+        assetBasedTaskServices: {
+          create(candidate) {
+            lifecycle.push(`asset-factory:${candidate.snapshot_id}`);
+            return {
+              definition: { id: "provider-asset-based" },
+              lease: candidate,
+              services: { assets: "provider-bound" },
+              snapshot: candidate.snapshot,
+            } as never;
+          },
+        },
+        bindings: new WorkflowTaskBindingStore(),
+        providers: {
+          restore: async () => { throw new TypeError("Unexpected restore"); },
+          retainCurrent: () => {
+            lifecycle.push("retain");
+            return lease;
+          },
+        },
+        snapshots: {
+          loadForTask: async () => undefined,
+          removeForTask: async () => { lifecycle.push("remove"); },
+          saveForTask: async () => { lifecycle.push("save"); },
+        },
+        standardTaskServices: {
+          create() {
+            throw new TypeError("Standard factory must not receive AssetBased tasks");
+          },
+        },
+      },
+      registry: { get: () => undefined },
+      services: {},
+      taskRuns: { loadRun: async () => undefined },
+    });
+
+    await expect(adapter.start(
+      "task_provider_asset_based",
+      PIPELINE_REQUEST,
+      { onEvent: async () => undefined },
+    )).resolves.toEqual({
+      output: { artifact: "asset-based" },
+      status: "completed",
+    });
+    expect(lifecycle).toEqual([
+      "retain",
+      "save",
+      `asset-factory:${snapshot.snapshot_id}`,
+      "run:provider-asset-based",
+      "release",
+      "remove",
+    ]);
+  });
+
+  it("routes only digital-human@1.0.0 through its snapshot-bound service factory", async () => {
+    const lifecycle: string[] = [];
+    const snapshot = providerTaskSnapshot(19);
+    const lease = providerTaskLease(snapshot, lifecycle);
+    const adapter = new UtilityPipelineExecutionAdapter({
+      clock: { now: () => new Date("2026-07-11T12:34:56.000Z") },
+      createRunner: () => ({
+        run: async (request) => {
+          lifecycle.push(`run:${String((request.definition as { id: string }).id)}`);
+          return { output: { artifact: "digital-human" } };
+        },
+        resume: async () => ({ output: null }),
+      }),
+      providerTasks: {
+        bindings: new WorkflowTaskBindingStore(),
+        digitalHumanTaskServices: {
+          create(candidate) {
+            lifecycle.push(`digital-human-factory:${candidate.snapshot_id}`);
+            return {
+              definition: { id: "provider-digital-human" },
+              lease: candidate,
+              services: { assets: "provider-bound" },
+              snapshot: candidate.snapshot,
+            } as never;
+          },
+        },
+        providers: {
+          restore: async () => { throw new TypeError("Unexpected restore"); },
+          retainCurrent: () => {
+            lifecycle.push("retain");
+            return lease;
+          },
+        },
+        snapshots: {
+          loadForTask: async () => undefined,
+          removeForTask: async () => { lifecycle.push("remove"); },
+          saveForTask: async () => { lifecycle.push("save"); },
+        },
+        standardTaskServices: {
+          create() {
+            throw new TypeError("Standard factory must not receive Digital Human tasks");
+          },
+        },
+      },
+      registry: { get: () => undefined },
+      services: {},
+      taskRuns: { loadRun: async () => undefined },
+    });
+
+    await expect(adapter.start(
+      "task_provider_digital_human",
+      DIGITAL_HUMAN_REQUEST,
+      { onEvent: async () => undefined },
+    )).resolves.toEqual({
+      output: { artifact: "digital-human" },
+      status: "completed",
+    });
+    await expect(adapter.start(
+      "task_provider_digital_human_wrong_version",
+      { ...DIGITAL_HUMAN_REQUEST, pipeline_version: "1.0.1" },
+      { onEvent: async () => undefined },
+    )).resolves.toMatchObject({
+      error: { code: "PIPELINE_NOT_FOUND" },
+      status: "failed",
+    });
+    expect(lifecycle).toEqual([
+      "retain",
+      "save",
+      `digital-human-factory:${snapshot.snapshot_id}`,
+      "run:provider-digital-human",
+      "release",
+      "remove",
+    ]);
+  });
+
+  it("routes only image-to-video@1.0.0 through its snapshot-bound service factory", async () => {
+    const lifecycle: string[] = [];
+    const snapshot = providerTaskSnapshot(20);
+    const lease = providerTaskLease(snapshot, lifecycle);
+    const adapter = new UtilityPipelineExecutionAdapter({
+      clock: { now: () => new Date("2026-07-11T12:34:56.000Z") },
+      createRunner: () => ({
+        run: async (request) => {
+          lifecycle.push(`run:${String((request.definition as { id: string }).id)}`);
+          return { output: { artifact: "image-to-video" } };
+        },
+        resume: async () => ({ output: null }),
+      }),
+      providerTasks: {
+        bindings: new WorkflowTaskBindingStore(),
+        imageToVideoTaskServices: {
+          create(candidate) {
+            lifecycle.push(`image-to-video-factory:${candidate.snapshot_id}`);
+            return {
+              definition: { id: "provider-image-to-video" },
+              lease: candidate,
+              services: { generation: "provider-bound" },
+              snapshot: candidate.snapshot,
+            } as never;
+          },
+        },
+        providers: {
+          restore: async () => { throw new TypeError("Unexpected restore"); },
+          retainCurrent: () => {
+            lifecycle.push("retain");
+            return lease;
+          },
+        },
+        snapshots: {
+          loadForTask: async () => undefined,
+          removeForTask: async () => { lifecycle.push("remove"); },
+          saveForTask: async () => { lifecycle.push("save"); },
+        },
+        standardTaskServices: {
+          create() {
+            throw new TypeError("Standard factory must not receive Image-to-Video tasks");
+          },
+        },
+      },
+      registry: { get: () => undefined },
+      services: {},
+      taskRuns: { loadRun: async () => undefined },
+    });
+
+    await expect(adapter.start(
+      "task_provider_image_to_video",
+      IMAGE_TO_VIDEO_REQUEST,
+      { onEvent: async () => undefined },
+    )).resolves.toEqual({
+      output: { artifact: "image-to-video" },
+      status: "completed",
+    });
+    await expect(adapter.start(
+      "task_provider_image_to_video_wrong_version",
+      { ...IMAGE_TO_VIDEO_REQUEST, pipeline_version: "1.0.1" },
+      { onEvent: async () => undefined },
+    )).resolves.toMatchObject({
+      error: { code: "PIPELINE_NOT_FOUND" },
+      status: "failed",
+    });
+    expect(lifecycle).toEqual([
+      "retain",
+      "save",
+      `image-to-video-factory:${snapshot.snapshot_id}`,
+      "run:provider-image-to-video",
+      "release",
+      "remove",
+    ]);
+  });
+
+  it("routes only action-transfer@1.0.0 through its snapshot-bound service factory", async () => {
+    const lifecycle: string[] = [];
+    const snapshot = providerTaskSnapshot(21);
+    const lease = providerTaskLease(snapshot, lifecycle);
+    const adapter = new UtilityPipelineExecutionAdapter({
+      clock: { now: () => new Date("2026-07-11T12:34:56.000Z") },
+      createRunner: () => ({
+        run: async (request) => {
+          lifecycle.push(`run:${String((request.definition as { id: string }).id)}`);
+          return { output: { artifact: "action-transfer" } };
+        },
+        resume: async () => ({ output: null }),
+      }),
+      providerTasks: {
+        actionTransferTaskServices: {
+          create(candidate) {
+            lifecycle.push(`action-transfer-factory:${candidate.snapshot_id}`);
+            return {
+              definition: { id: "provider-action-transfer" },
+              lease: candidate,
+              services: { generation: "provider-bound" },
+              snapshot: candidate.snapshot,
+            } as never;
+          },
+        },
+        bindings: new WorkflowTaskBindingStore(),
+        providers: {
+          restore: async () => { throw new TypeError("Unexpected restore"); },
+          retainCurrent: () => {
+            lifecycle.push("retain");
+            return lease;
+          },
+        },
+        snapshots: {
+          loadForTask: async () => undefined,
+          removeForTask: async () => { lifecycle.push("remove"); },
+          saveForTask: async () => { lifecycle.push("save"); },
+        },
+        standardTaskServices: {
+          create() {
+            throw new TypeError("Standard factory must not receive Action Transfer tasks");
+          },
+        },
+      },
+      registry: { get: () => undefined },
+      services: {},
+      taskRuns: { loadRun: async () => undefined },
+    });
+
+    await expect(adapter.start(
+      "task_provider_action_transfer",
+      ACTION_TRANSFER_REQUEST,
+      { onEvent: async () => undefined },
+    )).resolves.toEqual({
+      output: { artifact: "action-transfer" },
+      status: "completed",
+    });
+    await expect(adapter.start(
+      "task_provider_action_transfer_wrong_version",
+      { ...ACTION_TRANSFER_REQUEST, pipeline_version: "1.0.1" },
+      { onEvent: async () => undefined },
+    )).resolves.toMatchObject({
+      error: { code: "PIPELINE_NOT_FOUND" },
+      status: "failed",
+    });
+    expect(lifecycle).toEqual([
+      "retain",
+      "save",
+      `action-transfer-factory:${snapshot.snapshot_id}`,
+      "run:provider-action-transfer",
+      "release",
+      "remove",
+    ]);
+  });
+
+  it("preserves the provider snapshot while a direct-media recovery remains durable", async () => {
+    const lifecycle: string[] = [];
+    const snapshot = providerTaskSnapshot(16);
+    const adapter = providerExecutionAdapter({
+      hasRecoverableTask: async (taskId, leasedSnapshot) => {
+        expect(leasedSnapshot).toEqual(snapshot);
+        lifecycle.push(`recoverable:${taskId}:${leasedSnapshot.snapshot_id}`);
+        return true;
+      },
+      lease: providerTaskLease(snapshot, lifecycle),
+      lifecycle,
+    });
+
+    await expect(adapter.start(
+      "task_provider_direct_recovery",
+      STANDARD_REQUEST,
+      { onEvent: async () => undefined },
+    )).resolves.toMatchObject({ status: "completed" });
+
+    expect(lifecycle).toEqual([
+      "retain",
+      "save",
+      `factory:${snapshot.snapshot_id}`,
+      `run:${snapshot.snapshot_id}`,
+      "release",
+      `recoverable:task_provider_direct_recovery:${snapshot.snapshot_id}`,
+    ]);
+  });
+
+  it("fails closed by preserving the snapshot when recovery discovery is unreadable", async () => {
+    const lifecycle: string[] = [];
+    const snapshot = providerTaskSnapshot(17);
+    const adapter = providerExecutionAdapter({
+      hasRecoverableTask: async () => {
+        lifecycle.push("recoverable:error");
+        throw new Error("binding persistence unavailable");
+      },
+      lease: providerTaskLease(snapshot, lifecycle),
+      lifecycle,
+    });
+
+    await expect(adapter.start(
+      "task_provider_direct_recovery_error",
+      STANDARD_REQUEST,
+      { onEvent: async () => undefined },
+    )).resolves.toMatchObject({ status: "completed" });
+    expect(lifecycle.at(-1)).toBe("recoverable:error");
+    expect(lifecycle).not.toContain("remove");
+  });
+
+  it("resumes only the exact persisted snapshot and never falls back to current", async () => {
+    const lifecycle: string[] = [];
+    const oldSnapshot = providerTaskSnapshot(12);
+    const oldLease = providerTaskLease(oldSnapshot, lifecycle);
+    const run = {
+      ...failedRun,
+      pipeline_id: "standard",
+      pipeline_version: "1.0.0",
+      task_id: "task_provider_resume",
+    } as TaskRunV1;
+    const adapter = providerExecutionAdapter({
+      lifecycle,
+      load: async () => oldSnapshot,
+      restore: async (snapshot) => {
+        lifecycle.push(`restore:${snapshot.snapshot_id}`);
+        return oldLease;
+      },
+      run,
+    });
+
+    await expect(adapter.resume(
+      run.task_id,
+      { onEvent: async () => undefined },
+    )).resolves.toMatchObject({ status: "completed" });
+    expect(lifecycle).toEqual([
+      `load:${run.task_id}`,
+      `restore:${oldSnapshot.snapshot_id}`,
+      `factory:${oldSnapshot.snapshot_id}`,
+      `resume:${oldSnapshot.snapshot_id}`,
+      "release",
+      "remove",
+    ]);
+  });
+
+  it.each([
+    ["Registry restore", "restore", "task_provider_restore_retry"],
+    ["service creation", "service", "task_provider_service_retry"],
+    ["Runner creation", "runner", "task_provider_runner_retry"],
+  ] as const)("retains durable recovery when %s fails before Runner and recovers on retry", async (
+    _label,
+    failureAt,
+    taskId,
+  ) => {
+    const lifecycle: string[] = [];
+    const oldSnapshot = providerTaskSnapshot(15);
+    const provisionalMapping = runningHubWorkflowBundleSchema.parse({
+      descriptor: {
+        adapter: { id: "runninghub", version: "1.0.0" },
+        capabilities: ["image"],
+        digest: "0".repeat(64),
+        display_name: "Recovery Fixture",
+        model_id: "workflow-runtime",
+        parameter_schema: { properties: {}, type: "object" },
+        provider_id: "runninghub",
+        supports_cancel: false,
+        version: "1.0.0",
+        workflow_id: "image-flux",
+      },
+      inputs: [],
+      kind: "runninghub",
+      outputs: [{ media_kind: "image", node_id: "1", output: "images" }],
+      provider_digest: "b".repeat(64),
+      remote_workflow_ref: "1983427617984585729",
+      source_sha256: "c".repeat(64),
+      source_workflow_digest: "d".repeat(64),
+    });
+    const mapping = runningHubWorkflowBundleSchema.parse({
+      ...provisionalMapping,
+      descriptor: {
+        ...provisionalMapping.descriptor,
+        digest: runningHubMappingDigest(provisionalMapping),
+      },
+    });
+    const binding = {
+      ...providerTaskBinding(taskId, "123456789"),
+      adapter: { id: "runninghub", version: "1.0.0" },
+      snapshot_id: oldSnapshot.snapshot_id,
+      workflow_digest: mapping.descriptor.digest,
+    } as const;
+    let bindingDocument: unknown;
+    const bindingPersistence = {
+      async load(): Promise<unknown> {
+        return structuredClone(bindingDocument);
+      },
+      async update(transform: (current: unknown) => unknown): Promise<void> {
+        bindingDocument = structuredClone(
+          transform(structuredClone(bindingDocument)),
+        );
+      },
+    };
+    await new WorkflowTaskBindingStore(bindingPersistence).bind(
+      binding,
+      { kind: "runninghub", mapping },
+    );
+    let storedSnapshot: ProviderConfigSnapshot | undefined = oldSnapshot;
+    let restoreAttempts = 0;
+    const run = {
+      ...failedRun,
+      pipeline_id: "standard",
+      pipeline_version: "1.0.0",
+      task_id: taskId,
+    } as TaskRunV1;
+    const adapter = providerExecutionAdapter({
+      bindings: {
+        async completeTask(completedTaskId) {
+          lifecycle.push(`complete:${completedTaskId}`);
+          await new WorkflowTaskBindingStore(bindingPersistence)
+            .completeTask(completedTaskId);
+        },
+      },
+      lease: providerTaskLease(oldSnapshot, lifecycle),
+      lifecycle,
+      load: async () => storedSnapshot,
+      ...(failureAt === "restore" ? {} : { preRunnerFailure: failureAt }),
+      remove: async (removedTaskId) => {
+        lifecycle.push(`remove:${removedTaskId}`);
+        storedSnapshot = undefined;
+      },
+      restore: async (snapshot) => {
+        restoreAttempts += 1;
+        lifecycle.push(`restore:${snapshot.snapshot_id}:${restoreAttempts}`);
+        if (failureAt === "restore" && restoreAttempts === 1) {
+          throw {
+            code: "PROVIDER_TRANSIENT",
+            message: "Provider restore temporarily unavailable",
+            retryable: true,
+          };
+        }
+        return providerTaskLease(oldSnapshot, lifecycle);
+      },
+      run,
+    });
+
+    await expect(adapter.resume(
+      run.task_id,
+      { onEvent: async () => undefined },
+    )).resolves.toMatchObject({
+      error: { code: "PROVIDER_TRANSIENT", retryable: true },
+      status: "failed",
+    });
+    expect(lifecycle.filter((entry) => entry.startsWith("resume:"))).toEqual([]);
+    await expect(new WorkflowTaskBindingStore(bindingPersistence).require(
+      providerTaskOwnership(binding),
+    )).resolves.toEqual(binding);
+    expect(storedSnapshot).toEqual(oldSnapshot);
+
+    await expect(adapter.resume(
+      run.task_id,
+      { onEvent: async () => undefined },
+    )).resolves.toMatchObject({ status: "completed" });
+    expect(lifecycle.filter((entry) => entry.startsWith("resume:")))
+      .toEqual([`resume:${oldSnapshot.snapshot_id}`]);
+    await expect(new WorkflowTaskBindingStore(bindingPersistence).require(
+      providerTaskOwnership(binding),
+    )).rejects.toBeInstanceOf(ProviderOperationError);
+    expect(storedSnapshot).toBeUndefined();
+    expect(lifecycle.slice(-3)).toEqual([
+      "release",
+      `complete:${taskId}`,
+      `remove:${taskId}`,
+    ]);
+  });
+
+  it("fails closed on a missing resume snapshot and still applies terminal cleanup", async () => {
+    const lifecycle: string[] = [];
+    const run = {
+      ...failedRun,
+      pipeline_id: "standard",
+      pipeline_version: "1.0.0",
+      task_id: "task_provider_missing",
+    } as TaskRunV1;
+    const adapter = providerExecutionAdapter({
+      lifecycle,
+      load: async () => undefined,
+      restore: async () => {
+        lifecycle.push("unexpected-restore");
+        throw new TypeError("Unexpected restore");
+      },
+      run,
+    });
+
+    await expect(adapter.resume(
+      run.task_id,
+      { onEvent: async () => undefined },
+    )).resolves.toMatchObject({
+      error: { code: "WORKFLOW_FAILED" },
+      status: "failed",
+    });
+    expect(lifecycle).toEqual([
+      `load:${run.task_id}`,
+      "remove",
+    ]);
+  });
+
+  it("releases once and removes the snapshot when cancellation wins during save", async () => {
+    const lifecycle: string[] = [];
+    const snapshot = providerTaskSnapshot(13);
+    const lease = providerTaskLease(snapshot, lifecycle);
+    let finishSave!: () => void;
+    const saveBlocked = new Promise<void>((resolve) => {
+      finishSave = resolve;
+    });
+    const adapter = providerExecutionAdapter({
+      lifecycle,
+      lease,
+      save: async () => {
+        lifecycle.push("save-started");
+        await saveBlocked;
+        lifecycle.push("save-finished");
+      },
+    });
+    const observer = { onEvent: async () => undefined };
+    const pending = adapter.start(
+      "task_provider_cancel_acquire",
+      STANDARD_REQUEST,
+      observer,
+    );
+    await Promise.resolve();
+    await adapter.cancel("task_provider_cancel_acquire");
+    finishSave();
+
+    await expect(pending).resolves.toMatchObject({
+      error: { code: "TASK_CANCELLED" },
+      status: "cancelled",
+    });
+    expect(lifecycle).toEqual([
+      "retain",
+      "save-started",
+      "save-finished",
+      "release",
+      "remove",
+    ]);
+  });
+
+  it("releases once and removes snapshots for save, factory, and Runner failures", async () => {
+    for (const failureAt of ["save", "factory", "runner"] as const) {
+      const lifecycle: string[] = [];
+      const adapter = providerExecutionAdapter({ failureAt, lifecycle });
+
+      await expect(adapter.start(
+        `task_provider_${failureAt}`,
+        STANDARD_REQUEST,
+        { onEvent: async () => undefined },
+      )).resolves.toMatchObject({ status: "failed" });
+      expect(lifecycle.filter((entry) => entry === "release")).toHaveLength(1);
+      expect(lifecycle.at(-1)).toBe("remove");
+    }
+  });
+
+  it("keeps bindings while Runner retry work is active and removes only the exhausted task", async () => {
+    const lifecycle: string[] = [];
+    const bindings = new WorkflowTaskBindingStore();
+    const failed = providerTaskBinding("task_provider_retry_exhausted", "shared-remote");
+    const concurrent = {
+      ...providerTaskBinding("task_provider_concurrent", "shared-remote"),
+      adapter: { id: "runninghub", version: "1.0.0" },
+    } as const;
+    await bindings.bind(failed);
+    await bindings.bind(concurrent);
+    let rejectRunner!: (error: unknown) => void;
+    let runnerStarted!: () => void;
+    const started = new Promise<void>((resolve) => { runnerStarted = resolve; });
+    const adapter = providerExecutionAdapter({
+      bindings,
+      execute: () => new Promise((_resolve, reject) => {
+        rejectRunner = reject;
+        runnerStarted();
+      }),
+      lifecycle,
+    });
+
+    const pending = adapter.start(
+      failed.task_id,
+      STANDARD_REQUEST,
+      { onEvent: async () => undefined },
+    );
+    await started;
+    await expect(bindings.require(providerTaskOwnership(failed))).resolves.toEqual(failed);
+    await expect(bindings.require(providerTaskOwnership(concurrent))).resolves.toEqual(concurrent);
+
+    rejectRunner(new Error("retry budget exhausted"));
+    await expect(pending).resolves.toMatchObject({ status: "failed" });
+    await expect(bindings.require(providerTaskOwnership(failed)))
+      .rejects.toBeInstanceOf(ProviderOperationError);
+    await expect(bindings.require(providerTaskOwnership(concurrent))).resolves.toEqual(concurrent);
+  });
+
+  it("removes only the cancelled task binding after cancellation becomes terminal", async () => {
+    const lifecycle: string[] = [];
+    const bindings = new WorkflowTaskBindingStore();
+    const cancelled = providerTaskBinding("task_provider_cancel_terminal", "shared-cancel");
+    const concurrent = {
+      ...providerTaskBinding("task_provider_cancel_concurrent", "shared-cancel"),
+      adapter: { id: "runninghub", version: "1.0.0" },
+    } as const;
+    await bindings.bind(cancelled);
+    await bindings.bind(concurrent);
+    let finishSave!: () => void;
+    const saveBlocked = new Promise<void>((resolve) => { finishSave = resolve; });
+    const adapter = providerExecutionAdapter({
+      bindings,
+      lifecycle,
+      save: async () => { await saveBlocked; },
+    });
+
+    const pending = adapter.start(
+      cancelled.task_id,
+      STANDARD_REQUEST,
+      { onEvent: async () => undefined },
+    );
+    await Promise.resolve();
+    await adapter.cancel(cancelled.task_id);
+    await expect(bindings.require(providerTaskOwnership(cancelled))).resolves.toEqual(cancelled);
+    finishSave();
+
+    await expect(pending).resolves.toMatchObject({ status: "cancelled" });
+    await expect(bindings.require(providerTaskOwnership(cancelled)))
+      .rejects.toBeInstanceOf(ProviderOperationError);
+    await expect(bindings.require(providerTaskOwnership(concurrent))).resolves.toEqual(concurrent);
+  });
+
+  it.each([
+    ["timeout", "PROVIDER_TRANSIENT"],
+    ["rate-limit", "PROVIDER_RATE_LIMITED"],
+    ["upstream", "PROVIDER_TRANSIENT"],
+  ] as const)("removes bindings after exhausted %s failure", async (label, code) => {
+    const taskId = `task_provider_terminal_${label.replace("-", "_")}`;
+    const binding = providerTaskBinding(taskId, `remote-${label}`);
+    const bindings = new WorkflowTaskBindingStore();
+    await bindings.bind(binding);
+    const adapter = providerExecutionAdapter({
+      bindings,
+      execute: async () => {
+        throw { code, message: "Provider retry budget exhausted", retryable: true };
+      },
+      lifecycle: [],
+    });
+
+    await expect(adapter.start(
+      binding.task_id,
+      STANDARD_REQUEST,
+      { onEvent: async () => undefined },
+    )).resolves.toMatchObject({ error: { code }, status: "failed" });
+    await expect(bindings.require(providerTaskOwnership(binding)))
+      .rejects.toBeInstanceOf(ProviderOperationError);
+  });
+});
+
+function providerTaskSnapshot(revision: number): ProviderConfigSnapshot {
+  return createProviderConfigSnapshot({
+    defaults: {},
+    profiles: [],
+    revision,
+    schema_version: 3,
+  });
+}
+
+function providerTaskBinding(
+  taskId: string,
+  externalTaskRef: string,
+): WorkflowTaskBinding {
+  return {
+    adapter: { id: "comfyui", version: "1.0.0" },
+    external_task_ref: externalTaskRef,
+    snapshot_id: providerTaskSnapshot(14).snapshot_id,
+    submitted_at: "2026-08-01T00:00:00.000Z",
+    task_id: taskId,
+    workflow_digest: "a".repeat(64),
+  } as WorkflowTaskBinding;
+}
+
+function providerTaskOwnership(binding: WorkflowTaskBinding): WorkflowTaskOwnership {
+  return {
+    adapter: binding.adapter,
+    external_task_ref: binding.external_task_ref,
+    snapshot_id: binding.snapshot_id,
+    task_id: binding.task_id,
+    workflow_digest: binding.workflow_digest,
+  };
+}
+
+function providerTaskLease(
+  snapshot: ProviderConfigSnapshot,
+  lifecycle: string[],
+  defaults: ProviderRegistryLease["defaults"] = {},
+): ProviderRegistryLease {
+  const unsupported = () => {
+    throw new TypeError("Capability resolution is not part of this test");
+  };
+  let released = false;
+  const lease = {
+    catalog: [],
+    defaults,
+    release() {
+      if (released) throw new Error("Lease released more than once");
+      released = true;
+      lifecycle.push("release");
+    },
+    resolveImage: unsupported,
+    resolveSpeech: unsupported,
+    resolveText: unsupported,
+    videoInputRoles: unsupported,
+    resolveVideo: unsupported,
+    resolveVision: unsupported,
+    resolveWorkflow: unsupported,
+    retain() {
+      return lease;
+    },
+    snapshot,
+    snapshot_id: snapshot.snapshot_id,
+    workflow_catalog: [],
+  } as ProviderRegistryLease;
+  return lease;
+}
+
+function providerExecutionAdapter(options: {
+  readonly bindings?: {
+    completeTask(taskId: TaskId): Promise<void>;
+  };
+  readonly execute?: () => Promise<{ readonly output: null }>;
+  readonly failureAt?: "factory" | "runner" | "save";
+  readonly hasRecoverableTask?: (
+    taskId: TaskId,
+    snapshot: ProviderConfigSnapshot,
+  ) => Promise<boolean>;
+  readonly lease?: ProviderRegistryLease;
+  readonly lifecycle: string[];
+  readonly load?: (
+    taskId: TaskId,
+  ) => Promise<ProviderConfigSnapshot | undefined>;
+  readonly preRunnerFailure?: "runner" | "service";
+  readonly remove?: (taskId: TaskId) => Promise<void>;
+  readonly restore?: (
+    snapshot: ProviderConfigSnapshot,
+  ) => Promise<ProviderRegistryLease>;
+  readonly run?: TaskRunV1;
+  readonly save?: (
+    taskId: TaskId,
+    snapshot: ProviderConfigSnapshot,
+  ) => Promise<void>;
+}): UtilityPipelineExecutionAdapter {
+  const snapshot = options.lease?.snapshot ?? providerTaskSnapshot(14);
+  const lease = options.lease ?? providerTaskLease(snapshot, options.lifecycle);
+  const bindings = options.bindings ?? new WorkflowTaskBindingStore();
+  let taskSnapshotId = snapshot.snapshot_id;
+  let preRunnerFailureThrown = false;
+  const throwPreRunnerFailure = (phase: "runner" | "service") => {
+    if (options.preRunnerFailure !== phase || preRunnerFailureThrown) return;
+    preRunnerFailureThrown = true;
+    throw {
+      code: "PROVIDER_TRANSIENT",
+      message: "Provider setup temporarily unavailable",
+      retryable: true,
+    };
+  };
+  return new UtilityPipelineExecutionAdapter({
+    clock: { now: () => new Date("2026-07-11T12:34:56.000Z") },
+    createRunner: () => {
+      throwPreRunnerFailure("runner");
+      return {
+        run: async () => {
+          options.lifecycle.push(`run:${taskSnapshotId}`);
+          if (options.execute !== undefined) return options.execute();
+          if (options.failureAt === "runner") {
+            throw new Error("raw Runner failure");
+          }
+          return { output: null };
+        },
+        resume: async () => {
+          options.lifecycle.push(`resume:${taskSnapshotId}`);
+          return { output: null };
+        },
+      };
+    },
+    providerTasks: {
+      bindings: {
+        completeTask: bindings.completeTask.bind(bindings),
+        ...(options.hasRecoverableTask === undefined
+          ? {}
+          : { hasRecoverableTask: options.hasRecoverableTask }),
+      },
+      providers: {
+        restore: options.restore ?? (async () => lease),
+        retainCurrent: () => {
+          options.lifecycle.push("retain");
+          return lease;
+        },
+      },
+      snapshots: {
+        loadForTask: async (taskId: TaskId) => {
+          options.lifecycle.push(`load:${taskId}`);
+          return options.load?.(taskId);
+        },
+        removeForTask: options.remove ?? (async () => {
+          options.lifecycle.push("remove");
+        }),
+        saveForTask: options.save ?? (async () => {
+          options.lifecycle.push("save");
+          if (options.failureAt === "save") {
+            throw new Error("raw snapshot save failure");
+          }
+        }),
+      },
+      standardTaskServices: {
+        create(candidate: ProviderRegistryLease) {
+          taskSnapshotId = candidate.snapshot_id;
+          options.lifecycle.push(`factory:${candidate.snapshot_id}`);
+          throwPreRunnerFailure("service");
+          if (options.failureAt === "factory") {
+            throw new Error("raw factory failure");
+          }
+          return {
+            definition: { id: "provider-standard" },
+            lease: candidate,
+            services: {},
+            snapshot: candidate.snapshot,
+          } as never;
+        },
+      },
+    },
+    registry: { get: () => ({ id: "shared-standard" }) },
+    services: {},
+    taskRuns: { loadRun: async () => options.run },
+  });
+}

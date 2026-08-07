@@ -1,0 +1,366 @@
+import { describe, expect, test } from "vitest";
+
+import {
+  agentApprovalDecisionV1Schema,
+  agentContextSchema,
+  agentContextV2Schema,
+  agentGoalRequestSchema,
+  agentPlanBundleSchema,
+  agentPlanCandidateV2Schema,
+  agentPlanRequestSchema,
+  agentPlanRequestV2Schema,
+  agentSessionSchema,
+  NullAgentRuntime,
+  NullAgentRuntimeV2,
+} from "@onepix/agent-contracts";
+
+const digestA = "a".repeat(64);
+const digestB = "b".repeat(64);
+const digestC = "c".repeat(64);
+const digestD = "d".repeat(64);
+const agentSessionId = `agt_${"1".repeat(32)}`;
+const planId = `pln_${"2".repeat(32)}`;
+
+const budget = {
+  max_approval_points: 1,
+  max_cost_microunits: 25_000,
+  max_time_ms: 60_000,
+  max_tool_calls: 2,
+} as const;
+
+const targetArtifacts = [
+  { kind: "video", path: "agent/agt_11111111111111111111111111111111/output.mp4" },
+] as const;
+
+const validPlan = {
+  approval_points: [
+    {
+      checkpoint_id: "review-output",
+      description: "Review the proposed video request before execution.",
+      stage: "finalize",
+    },
+  ],
+  budget,
+  capability_requirements: ["video-generation"],
+  constraints: { aspect_ratio: "9:16", language: "en" },
+  estimates: {
+    approval_points: 1,
+    cost_microunits: 10_000,
+    time_ms: 30_000,
+    tool_calls: 2,
+  },
+  max_steps: 2,
+  pipeline: { id: "standard", version: "1.0.0" },
+  schema_version: 1,
+  steps: [
+    {
+      description: "Generate the script and storyboard.",
+      id: "generate-content",
+      stage: "generate_content",
+      tools: [{ id: "content.generate", version: "1.0.0" }],
+      version: "1.0.0",
+    },
+    {
+      description: "Render the approved video.",
+      id: "render-video",
+      stage: "finalize",
+      tools: [{ id: "video.render", version: "1.0.0" }],
+      version: "1.0.0",
+    },
+  ],
+  target_artifacts: targetArtifacts,
+} as const;
+
+const validGoal = {
+  budget,
+  capability_requirements: ["video-generation"],
+  constraints: { aspect_ratio: "9:16", language: "en" },
+  context_scopes: [{ id: "project-launch", kind: "project" }],
+  desired_artifact_kinds: ["video"],
+  goal: "Create a concise launch video from the approved project brief.",
+  preferred_pipeline: { id: "standard", version: "1.0.0" },
+  prompt_version: "1.0.0",
+  schema_version: 1,
+  skill_set_version: "1.0.0",
+} as const;
+
+const validRequest = {
+  agent_session_id: agentSessionId,
+  budget,
+  capability_requirements: validGoal.capability_requirements,
+  constraints: validGoal.constraints,
+  context_scopes: validGoal.context_scopes,
+  goal: validGoal.goal,
+  pipeline: validGoal.preferred_pipeline,
+  prompt_version: validGoal.prompt_version,
+  schema_version: 2,
+  skill_set_version: validGoal.skill_set_version,
+  target_artifacts: targetArtifacts,
+} as const;
+
+const citation = {
+  chunk_id: "chunk-1",
+  content_digest: digestA,
+  display_label: "Approved project brief",
+  document_id: "document-1",
+  scope: { id: "project-launch", kind: "project" },
+} as const;
+
+const validContext = {
+  agent_session_id: agentSessionId,
+  allocated_target_artifacts: targetArtifacts,
+  available_pipelines: [validPlan.pipeline],
+  available_skills: [{ id: "script-to-video", version: "1.0.0" }],
+  available_tools: [
+    {
+      approval: "conditional",
+      description: "Generate approved project content.",
+      id: "content.generate",
+      idempotency: "keyed",
+      input_schema_digest: digestA,
+      output_schema_digest: digestB,
+      side_effect: "local-write",
+      version: "1.0.0",
+    },
+    {
+      approval: "conditional",
+      description: "Render a reviewed local video.",
+      id: "video.render",
+      idempotency: "keyed",
+      input_schema_digest: digestB,
+      output_schema_digest: digestC,
+      side_effect: "local-write",
+      version: "1.0.0",
+    },
+  ],
+  context_digest: digestA,
+  context_items: [
+    {
+      citation,
+      content: "The launch should be concise and use a 9:16 frame.",
+      content_digest: digestA,
+      scope: citation.scope,
+      stable_id: "retrieval.document-1.chunk-1",
+      truncated: false,
+    },
+  ],
+  prompt_digest: digestB,
+  registry_digest: digestC,
+  schema_version: 2,
+  skill_manifests: [
+    {
+      allowed_tools: [
+        { id: "content.generate", version: "1.0.0" },
+        { id: "video.render", version: "1.0.0" },
+      ],
+      id: "script-to-video",
+      input_schema_digest: digestA,
+      instructions: "Plan one standard video request from approved context.",
+      output_schema_digest: digestB,
+      retrieval_scopes: ["project"],
+      version: "1.0.0",
+    },
+  ],
+  skill_set_digest: digestD,
+} as const;
+
+const validCandidate = {
+  citations: [citation],
+  execution_request: {
+    input: { language: "en", topic: "launch" },
+    kind: "standard",
+  },
+  model_digest: digestD,
+  plan: validPlan,
+  schema_version: 2,
+  skill: { id: "script-to-video", version: "1.0.0" },
+} as const;
+
+const validBundle = {
+  agent_session_id: agentSessionId,
+  bundle_digest: digestD,
+  citations: validCandidate.citations,
+  context_digest: validContext.context_digest,
+  execution_request: validCandidate.execution_request,
+  model_digest: validCandidate.model_digest,
+  plan: validPlan,
+  plan_id: planId,
+  prompt_digest: validContext.prompt_digest,
+  registry_digest: validContext.registry_digest,
+  schema_version: 1,
+  skill: validCandidate.skill,
+  skill_set_digest: validContext.skill_set_digest,
+  status: "awaiting_approval",
+} as const;
+
+function withGetter(key: string): Record<string, unknown> {
+  const value: Record<string, unknown> = { ...validGoal };
+  Object.defineProperty(value, key, {
+    enumerable: true,
+    get() {
+      throw new Error("Getter must not execute");
+    },
+  });
+  return value;
+}
+
+describe("Agent session-oriented V2 contracts", () => {
+  test("accepts a strict bounded desktop goal without caller-controlled paths", () => {
+    expect(agentGoalRequestSchema.parse(validGoal)).toEqual(validGoal);
+    expect(() => agentGoalRequestSchema.parse({ ...validGoal, output_path: "/tmp/output.mp4" })).toThrow();
+    expect(() => agentGoalRequestSchema.parse({ ...validGoal, desired_artifact_kinds: ["video", "video"] })).toThrow(/unique/i);
+    expect(() => agentGoalRequestSchema.parse({
+      ...validGoal,
+      context_scopes: [validGoal.context_scopes[0], validGoal.context_scopes[0]],
+    })).toThrow(/unique/i);
+  });
+
+  test("enforces UTF-8 goal bytes and rejects secret-bearing ingress", () => {
+    expect(agentGoalRequestSchema.parse({ ...validGoal, goal: "界".repeat(5_461) }).goal).toHaveLength(5_461);
+    expect(() => agentGoalRequestSchema.parse({ ...validGoal, goal: "界".repeat(5_462) })).toThrow(/byte/i);
+    expect(() => agentGoalRequestSchema.parse({ ...validGoal, goal: "Authorization: Bearer secret-value" })).toThrow();
+    expect(() => agentGoalRequestSchema.parse({
+      ...validGoal,
+      constraints: { callback: "https://example.test/file?sig=secret-value" },
+    })).toThrow();
+  });
+
+  test("snapshots hostile values without invoking accessors", () => {
+    expect(() => agentGoalRequestSchema.parse(withGetter("goal"))).toThrow();
+
+    let nestedGetterCalls = 0;
+    const context = { ...validContext } as Record<string, unknown>;
+    const item = {};
+    Object.defineProperty(item, "content", {
+      enumerable: true,
+      get() {
+        nestedGetterCalls += 1;
+        return "unsafe";
+      },
+    });
+    context.context_items = [item];
+    expect(() => agentContextV2Schema.parse(context)).toThrow();
+    expect(nestedGetterCalls).toBe(0);
+  });
+
+  test("creates a pre-task V2 request with Utility-allocated artifacts", () => {
+    expect(agentPlanRequestV2Schema.parse(validRequest)).toEqual(validRequest);
+    expect(() => agentPlanRequestV2Schema.parse({ ...validRequest, pipeline_task_id: "task-1" })).toThrow();
+    expect(() => agentPlanRequestV2Schema.parse({
+      ...validRequest,
+      target_artifacts: [...targetArtifacts, targetArtifacts[0]],
+    })).toThrow(/duplicate/i);
+    expect(() => agentPlanRequestV2Schema.parse({ ...validRequest, agent_session_id: "task-1" })).toThrow();
+  });
+
+  test("accepts only bounded unique context and registry snapshots", () => {
+    expect(agentContextV2Schema.parse(validContext)).toEqual(validContext);
+    expect(() => agentContextV2Schema.parse({
+      ...validContext,
+      available_tools: [...validContext.available_tools, validContext.available_tools[0]],
+    })).toThrow(/unique/i);
+    expect(() => agentContextV2Schema.parse({
+      ...validContext,
+      context_items: [...validContext.context_items, validContext.context_items[0]],
+    })).toThrow(/unique/i);
+    expect(() => agentContextV2Schema.parse({ ...validContext, registry_digest: "not-a-digest" })).toThrow();
+    expect(() => agentContextV2Schema.parse({
+      ...validContext,
+      skill_manifests: [{
+        ...validContext.skill_manifests[0],
+        instructions: "Authorization: Bearer secret-value",
+      }],
+    })).toThrow();
+  });
+
+  test("parses one untrusted structured candidate and rejects secret output", () => {
+    expect(agentPlanCandidateV2Schema.parse(validCandidate)).toEqual(validCandidate);
+    expect(() => agentPlanCandidateV2Schema.parse({ ...validCandidate, raw_model_output: "private" })).toThrow();
+    expect(() => agentPlanCandidateV2Schema.parse({
+      ...validCandidate,
+      execution_request: { ...validCandidate.execution_request, api_key: "secret-value" },
+    })).toThrow();
+    expect(() => agentPlanCandidateV2Schema.parse({ ...validCandidate, execution_request: [] })).toThrow(/object/i);
+  });
+
+  test("accepts only immutable awaiting-approval bundles", () => {
+    expect(agentPlanBundleSchema.parse(validBundle)).toEqual(validBundle);
+    expect(() => agentPlanBundleSchema.parse({ ...validBundle, status: "started" })).toThrow();
+    expect(() => agentPlanBundleSchema.parse({ ...validBundle, bundle_digest: "invalid" })).toThrow();
+    expect(() => agentPlanBundleSchema.parse({ ...validBundle, citations: [citation, citation] })).toThrow(/unique/i);
+  });
+
+  test("binds approval to the complete bundle, context, budget, and decision", () => {
+    const approved = {
+      agent_session_id: agentSessionId,
+      approval_id: "approval-1",
+      budget,
+      bundle_digest: validBundle.bundle_digest,
+      context_digest: validBundle.context_digest,
+      decision: "approved",
+      plan_id: planId,
+      schema_version: 1,
+    } as const;
+    expect(agentApprovalDecisionV1Schema.parse(approved)).toEqual(approved);
+    expect(agentApprovalDecisionV1Schema.parse({
+      ...approved,
+      decision: "rejected",
+      reason: "The goal needs a shorter duration.",
+    })).toMatchObject({ decision: "rejected" });
+    expect(() => agentApprovalDecisionV1Schema.parse({ ...approved, context_digest: undefined })).toThrow();
+  });
+
+  test("enforces session state payload invariants", () => {
+    const base = {
+      agent_session_id: agentSessionId,
+      created_at: "2026-08-05T08:00:00.000Z",
+      goal_request: validGoal,
+      revision: 3,
+      schema_version: 1,
+      updated_at: "2026-08-05T08:01:00.000Z",
+    } as const;
+    expect(agentSessionSchema.parse({ ...base, bundle: validBundle, status: "awaiting_approval" })).toMatchObject({
+      status: "awaiting_approval",
+    });
+    expect(() => agentSessionSchema.parse({ ...base, status: "awaiting_approval" })).toThrow(/bundle/i);
+    expect(agentSessionSchema.parse({
+      ...base,
+      bundle: validBundle,
+      pipeline_task_id: "task_started",
+      status: "started",
+    })).toMatchObject({ pipeline_task_id: "task_started", status: "started" });
+    expect(() => agentSessionSchema.parse({ ...base, pipeline_task_id: "task_started", status: "planning" })).toThrow();
+    expect(agentSessionSchema.parse({
+      ...base,
+      error: { code: "provider_error", retryable: true },
+      status: "failed",
+    })).toMatchObject({ status: "failed" });
+    expect(() => agentSessionSchema.parse({
+      ...base,
+      error: { code: "provider_error", message: "raw provider response: private", retryable: true },
+      status: "failed",
+    })).toThrow();
+  });
+
+  test("keeps both disabled runtime adapters available", async () => {
+    await expect(new NullAgentRuntime().plan(
+      agentPlanRequestSchema.parse({
+        pipeline: validPlan.pipeline,
+        prompt_version: "1.0.0",
+        schema_version: 1,
+        target_artifacts: targetArtifacts,
+      }),
+      agentContextSchema.parse({
+        available_pipelines: [validPlan.pipeline],
+        pipeline_task_id: "task_fixture",
+        schema_version: 1,
+      }),
+    )).resolves.toEqual({ reason: "agent_disabled", status: "disabled" });
+
+    await expect(new NullAgentRuntimeV2().plan(
+      agentPlanRequestV2Schema.parse(validRequest),
+      agentContextV2Schema.parse(validContext),
+      { signal: new AbortController().signal },
+    )).resolves.toEqual({ reason: "agent_disabled", status: "disabled" });
+  });
+});

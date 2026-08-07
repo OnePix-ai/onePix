@@ -1,0 +1,275 @@
+import { readFile, readdir } from "node:fs/promises";
+import { join, relative } from "node:path";
+
+import { describe, expect, it, vi } from "vitest";
+
+import {
+  DisabledUpdateAdapter,
+  selectDesktopUpdateAdapter,
+} from "../src/main/disabled-update-adapter.js";
+import {
+  ElectronUpdateAdapter,
+  updateChannelForVersion,
+  type ElectronUpdaterPort,
+} from "../src/main/electron-update-adapter.js";
+import { UpdateAdapterFailure } from "../src/main/update-coordinator.js";
+
+type UpdaterEvent = "download-progress" | "error" | "update-downloaded";
+
+class FakeUpdater implements ElectronUpdaterPort {
+  #channel: string | null = null;
+  allowDowngrade = true;
+  autoDownload = true;
+  autoInstallOnAppQuit = true;
+  readonly checkForUpdates = vi.fn(async () => ({
+    isUpdateAvailable: true,
+    updateInfo: { version: "0.2.0" },
+  }));
+  readonly downloadUpdate = vi.fn(async () => ["/private/update.exe"]);
+  readonly feedOptions: unknown[] = [];
+  logger: unknown = console;
+  readonly listeners = new Map<UpdaterEvent, Set<(...args: unknown[]) => void>>();
+  readonly quitAndInstall = vi.fn();
+
+  get channel(): string | null {
+    return this.#channel;
+  }
+
+  set channel(value: string | null) {
+    this.#channel = value;
+    this.allowDowngrade = true;
+  }
+
+  emit(event: UpdaterEvent, ...args: unknown[]): void {
+    for (const listener of [...(this.listeners.get(event) ?? [])]) listener(...args);
+  }
+
+  listenerCount(): number {
+    return [...this.listeners.values()].reduce((total, listeners) => {
+      return total + listeners.size;
+    }, 0);
+  }
+
+  on(event: UpdaterEvent, listener: (...args: unknown[]) => void): void {
+    const listeners = this.listeners.get(event) ?? new Set();
+    listeners.add(listener);
+    this.listeners.set(event, listeners);
+  }
+
+  removeListener(event: UpdaterEvent, listener: (...args: unknown[]) => void): void {
+    this.listeners.get(event)?.delete(listener);
+  }
+
+  setFeedURL(options: unknown): void {
+    this.feedOptions.push(options);
+  }
+}
+
+async function sourceFiles(root: string): Promise<string[]> {
+  const files: string[] = [];
+  for (const entry of await readdir(root, { withFileTypes: true })) {
+    const path = join(root, entry.name);
+    if (entry.isDirectory()) files.push(...await sourceFiles(path));
+    else if (/\.(?:ts|tsx)$/u.test(entry.name)) files.push(path);
+  }
+  return files;
+}
+
+describe("desktop update adapter boundary", () => {
+  it("imports electron-updater only from the Main adapter", async () => {
+    const sourceRoot = join(import.meta.dirname, "../src");
+    const imports: string[] = [];
+    for (const path of await sourceFiles(sourceRoot)) {
+      const source = await readFile(path, "utf8");
+      if (
+        /(?:from\s*|import\s*\()\s*["']electron-updater["']/u.test(source)
+      ) {
+        imports.push(relative(sourceRoot, path));
+      }
+    }
+    expect(imports).toEqual(["main/electron-update-adapter.ts"]);
+  });
+
+  it("pins the production dependency and bundles it through Main only", async () => {
+    const packageManifest = JSON.parse(await readFile(
+      join(import.meta.dirname, "../package.json"),
+      "utf8",
+    )) as { dependencies?: Record<string, string> };
+    const config = await readFile(
+      join(import.meta.dirname, "../electron.vite.config.ts"),
+      "utf8",
+    );
+
+    expect(packageManifest.dependencies?.["electron-updater"]).toBe("6.8.9");
+    expect(config.match(/"electron-updater"/gu)).toHaveLength(1);
+    expect(config.indexOf("electron-updater")).toBeLessThan(config.indexOf("preload:"));
+    expect(config).toContain("__ONEPIX_UPDATE_SIGNATURE_POLICY__");
+  });
+
+  it("derives only sealed stable and RC channels from the app version", () => {
+    expect(updateChannelForVersion("1.2.3")).toBe("stable");
+    expect(updateChannelForVersion("1.2.3-rc.4")).toBe("rc");
+    expect(() => updateChannelForVersion("1.2.3-beta.1")).toThrow(
+      "Desktop update version is invalid",
+    );
+  });
+
+  it("starts the initial check only after Utility and trusted Renderer readiness", async () => {
+    const source = await readFile(
+      join(import.meta.dirname, "../src/main/index.ts"),
+      "utf8",
+    );
+    const utilityReady = source.indexOf("await waitForUtilityReady(");
+    const rendererReady = source.indexOf("ownership.window = await createMainWindow(");
+    const initialCheck = source.indexOf("void updateCoordinator.check()");
+
+    expect(utilityReady).toBeGreaterThan(-1);
+    expect(rendererReady).toBeGreaterThan(utilityReady);
+    expect(initialCheck).toBeGreaterThan(rendererReady);
+  });
+
+  it("keeps development, unsigned, and explicitly disabled fixtures offline", async () => {
+    const createEnabled = vi.fn(() => {
+      throw new Error("network adapter must not be created");
+    });
+    const cases = [
+      { fixtureMode: "none" as const, isPackaged: false, signaturePolicy: "protected" as const },
+      { fixtureMode: "none" as const, isPackaged: true, signaturePolicy: "unsigned" as const },
+      { fixtureMode: "disabled" as const, isPackaged: true, signaturePolicy: "protected" as const },
+    ];
+
+    for (const policy of cases) {
+      const adapter = selectDesktopUpdateAdapter({ ...policy, createEnabled });
+      expect(adapter).toBeInstanceOf(DisabledUpdateAdapter);
+      await expect(adapter.check()).rejects.toMatchObject({
+        retryable: false,
+        updateCode: "UNAVAILABLE",
+      });
+      await expect(adapter.download("0.2.0")).rejects.toBeInstanceOf(
+        UpdateAdapterFailure,
+      );
+      await adapter.dispose();
+    }
+    expect(createEnabled).not.toHaveBeenCalled();
+  });
+
+  it("configures one fixed GitHub feed with automatic actions disabled", async () => {
+    const updater = new FakeUpdater();
+    const adapter = new ElectronUpdateAdapter({
+      channel: "stable",
+      loadUpdater: async () => updater,
+    });
+
+    await expect(adapter.check()).resolves.toEqual({
+      channel: "stable",
+      generation: 1,
+      state: "available",
+      version: "0.2.0",
+    });
+    expect(updater.autoDownload).toBe(false);
+    expect(updater.autoInstallOnAppQuit).toBe(false);
+    expect(updater.allowDowngrade).toBe(false);
+    expect(updater.logger).toBeNull();
+    expect(updater.channel).toBe("latest");
+    expect(updater.feedOptions).toEqual([{
+      channel: "latest",
+      owner: "OnePix-ai",
+      provider: "github",
+      repo: "onePix",
+    }]);
+  });
+
+  it("uses the native availability flag instead of treating current version as new", async () => {
+    const updater = new FakeUpdater();
+    updater.checkForUpdates.mockResolvedValueOnce({
+      isUpdateAvailable: false,
+      updateInfo: { version: "0.1.0" },
+    });
+    const adapter = new ElectronUpdateAdapter({
+      channel: "stable",
+      loadUpdater: async () => updater,
+    });
+
+    await expect(adapter.check()).resolves.toEqual({
+      generation: 1,
+      state: "not_available",
+    });
+  });
+
+  it("projects progress and verified download without paths or feed details", async () => {
+    const updater = new FakeUpdater();
+    const adapter = new ElectronUpdateAdapter({
+      channel: "stable",
+      loadUpdater: async () => updater,
+    });
+    const events: unknown[] = [];
+    adapter.subscribe((event) => events.push(event));
+    await adapter.check();
+
+    await adapter.download("0.2.0");
+    updater.emit("download-progress", { percent: 42.25 });
+    updater.emit("update-downloaded", { version: "0.2.0" });
+
+    expect(events).toEqual([
+      {
+        generation: 1,
+        percent: 42.25,
+        type: "download-progress",
+        version: "0.2.0",
+      },
+      {
+        channel: "stable",
+        generation: 1,
+        integrity: "verified",
+        signature: "verified",
+        type: "downloaded",
+        version: "0.2.0",
+      },
+    ]);
+    expect(JSON.stringify(events)).not.toContain("/private/update.exe");
+  });
+
+  it("maps native failures privately and removes every owned listener", async () => {
+    const updater = new FakeUpdater();
+    const adapter = new ElectronUpdateAdapter({
+      channel: "stable",
+      loadUpdater: async () => updater,
+    });
+    const events: unknown[] = [];
+    adapter.subscribe((event) => events.push(event));
+    await adapter.check();
+    expect(updater.listenerCount()).toBe(3);
+
+    const raw = Object.assign(new Error("private host failed"), {
+      code: "ECONNRESET",
+    });
+    updater.emit("error", raw);
+    expect(events).toHaveLength(1);
+    expect(events[0]).toMatchObject({ generation: 1, type: "error" });
+    expect((events[0] as { failure: unknown }).failure).toMatchObject({
+      detail: raw,
+      retryable: true,
+      updateCode: "NETWORK",
+    });
+
+    await adapter.dispose();
+    await adapter.dispose();
+    expect(updater.listenerCount()).toBe(0);
+  });
+
+  it("starts the native installer only from the adapter", async () => {
+    const updater = new FakeUpdater();
+    const adapter = new ElectronUpdateAdapter({
+      channel: "rc",
+      loadUpdater: async () => updater,
+    });
+    updater.checkForUpdates.mockResolvedValueOnce({
+      isUpdateAvailable: true,
+      updateInfo: { version: "0.2.0-rc.1" },
+    });
+    await adapter.check();
+
+    void adapter.install();
+    expect(updater.quitAndInstall).toHaveBeenCalledWith(false, true);
+  });
+});

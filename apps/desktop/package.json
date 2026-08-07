@@ -8,14 +8,44 @@
   "main": "out/main/index.js",
   "scripts": {
     "build": "electron-vite build",
-    "dev": "electron-vite dev",
-    "package": "electron-builder --config ../../electron-builder.yml",
-    "preview": "electron-vite preview"
+    "dev": "electron-vite dev -- --force-color-profile=srgb",
+    "package": "electron-builder --config ../../electron-builder.yml --publish never",
+    "package:release:mac:arm64": "node ../../scripts/release/package-policy.mjs --package darwin-arm64",
+    "package:release:mac:x64": "node ../../scripts/release/package-policy.mjs --package darwin-x64",
+    "package:release:win:x64": "node ../../scripts/release/package-policy.mjs --package win32-x64",
+    "prepackage": "node ../../scripts/release/package-policy.mjs --mode local",
+    "preview": "electron-vite preview -- --force-color-profile=srgb"
   },
   "dependencies": {
+    "@onepix/agent-contracts": "workspace:*",
+    "@onepix/agent-planning": "workspace:*",
+    "@onepix/agent-runtime": "workspace:*",
+    "@onepix/application": "workspace:*",
     "@onepix/contracts": "workspace:*",
+    "@onepix/domain": "workspace:*",
+    "@onepix/media": "workspace:*",
+    "@onepix/memory": "workspace:*",
+    "@onepix/model-ports": "workspace:*",
+    "@onepix/persistence": "workspace:*",
+    "@onepix/pipelines": "workspace:*",
+    "@onepix/provider-adapters": "workspace:*",
+    "@onepix/resources": "workspace:*",
+    "@onepix/retrieval": "workspace:*",
+    "@onepix/skills": "workspace:*",
+    "@onepix/tools": "workspace:*",
+    "electron-updater": "6.8.9",
+    "json-dup-key-validator": "1.0.3",
     "lucide-react": "1.24.0",
+    "pngjs": "7.0.0",
     "react": "19.2.7",
-    "react-dom": "19.2.7"
+    "react-dom": "19.2.7",
+    "undici": "7.28.0",
+    "ws": "8.21.0",
+    "yazl": "3.3.1",
+    "zod": "4.4.3"
+  },
+  "devDependencies": {
+    "@types/ws": "8.18.1",
+    "@types/yazl": "3.3.1"
   }
 }

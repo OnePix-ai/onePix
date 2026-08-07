@@ -1,0 +1,157 @@
+[
+  {
+    "operations": [
+      {
+        "name": "workspace.prepare"
+      },
+      {
+        "asset_id": "asset:image:1",
+        "description": "A bright cover",
+        "name": "analysis.image"
+      },
+      {
+        "asset_id": "asset:video:2",
+        "description": "Video asset (analysis failed)",
+        "name": "analysis.video.fallback"
+      }
+    ],
+    "stage": "setup_environment"
+  },
+  {
+    "operations": [],
+    "stage": "determine_title"
+  },
+  {
+    "operations": [
+      {
+        "name": "content.script",
+        "scene_count": 3
+      }
+    ],
+    "stage": "generate_content"
+  },
+  {
+    "operations": [
+      {
+        "asset_id": "asset:image:1",
+        "name": "scene.match",
+        "resolution": "exact",
+        "scene_number": 1
+      },
+      {
+        "asset_id": "asset:video:2",
+        "name": "scene.match",
+        "resolution": "display_name",
+        "scene_number": 2
+      },
+      {
+        "asset_id": "asset:image:1",
+        "name": "scene.match",
+        "resolution": "fallback",
+        "scene_number": 3
+      }
+    ],
+    "stage": "plan_visuals"
+  },
+  {
+    "operations": [
+      {
+        "frame_count": 3,
+        "height": 1920,
+        "name": "storyboard.initialize",
+        "width": 1080
+      }
+    ],
+    "stage": "initialize_storyboard"
+  },
+  {
+    "operations": [
+      {
+        "duration_seconds": 1,
+        "name": "speech.synthesize",
+        "text": "First narration."
+      },
+      {
+        "duration_seconds": 1,
+        "name": "speech.synthesize",
+        "text": "Second narration."
+      },
+      {
+        "duration_seconds": 2,
+        "input_count": 2,
+        "name": "audio.concat"
+      },
+      {
+        "asset_id": "asset:image:1",
+        "frame_index": 0,
+        "kind": "image",
+        "name": "visual.materialize"
+      },
+      {
+        "duration_seconds": 2,
+        "frame_index": 0,
+        "name": "scene.compose"
+      },
+      {
+        "duration_seconds": 1,
+        "name": "speech.synthesize",
+        "text": "Third narration."
+      },
+      {
+        "asset_id": "asset:video:2",
+        "frame_index": 1,
+        "kind": "video",
+        "name": "visual.materialize"
+      },
+      {
+        "duration_seconds": 1,
+        "frame_index": 1,
+        "name": "scene.compose"
+      },
+      {
+        "duration_seconds": 1,
+        "name": "speech.synthesize",
+        "text": "Fourth narration."
+      },
+      {
+        "asset_id": "asset:image:1",
+        "frame_index": 2,
+        "kind": "image",
+        "name": "visual.materialize"
+      },
+      {
+        "duration_seconds": 1,
+        "frame_index": 2,
+        "name": "scene.compose"
+      }
+    ],
+    "stage": "produce_assets"
+  },
+  {
+    "operations": [
+      {
+        "duration_seconds": 4,
+        "name": "video.concat",
+        "segment_count": 3
+      },
+      {
+        "mode": "none",
+        "name": "bgm.apply"
+      }
+    ],
+    "stage": "post_production"
+  },
+  {
+    "operations": [
+      {
+        "name": "persistence.metadata",
+        "outcome": "saved"
+      },
+      {
+        "name": "persistence.storyboard",
+        "outcome": "warning"
+      }
+    ],
+    "stage": "finalize"
+  }
+]

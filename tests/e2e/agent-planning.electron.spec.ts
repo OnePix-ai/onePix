@@ -1,0 +1,289 @@
+import { mkdir, readFile, rm } from "node:fs/promises";
+import { createRequire } from "node:module";
+import { dirname, join, resolve } from "node:path";
+import { fileURLToPath } from "node:url";
+
+import {
+  _electron,
+  expect,
+  test,
+  type ElectronApplication,
+  type Page,
+} from "@playwright/test";
+import { PNG } from "pngjs";
+
+const require = createRequire(import.meta.url);
+const electronExecutable = require("electron") as string;
+const repositoryRoot = resolve(dirname(fileURLToPath(import.meta.url)), "../..");
+const desktopRoot = join(repositoryRoot, "apps", "desktop");
+
+interface MainDiagnostics {
+  readonly activeAgentSubscriptions: number;
+  readonly activeTaskSubscriptions: number;
+  readonly utilityReady: boolean;
+  readonly windowId: number | undefined;
+}
+
+interface AgentLayoutSnapshot {
+  readonly clippedControls: string[];
+  readonly controlsOverlap: boolean;
+  readonly nestedCards: number;
+  readonly overflow: boolean;
+  readonly primaryActions: number;
+}
+
+async function diagnostics(app: ElectronApplication): Promise<MainDiagnostics> {
+  return app.evaluate(({ app: electronApp }) => {
+    const hook = (
+      electronApp as typeof electronApp & Record<symbol, unknown>
+    )[Symbol.for("onepix.e2e.desktop-diagnostics.v1")];
+    if (
+      hook === null ||
+      typeof hook !== "object" ||
+      !("snapshot" in hook) ||
+      typeof hook.snapshot !== "function"
+    ) {
+      throw new Error("Desktop diagnostics hook is unavailable");
+    }
+    return hook.snapshot() as MainDiagnostics;
+  });
+}
+
+async function crashUtility(app: ElectronApplication): Promise<void> {
+  await app.evaluate(({ app: electronApp }) => {
+    const crash = (
+      electronApp as typeof electronApp & Record<symbol, unknown>
+    )[Symbol.for("onepix.e2e.crash-utility.v1")];
+    if (typeof crash !== "function" || crash() !== true) {
+      throw new Error("Utility crash hook is unavailable");
+    }
+  });
+}
+
+async function waitForReady(page: Page): Promise<void> {
+  await expect(page.getByText("Utility ready")).toBeVisible({ timeout: 20_000 });
+}
+
+async function useEnglish(page: Page): Promise<void> {
+  await page.locator("[data-onepix-workbench='ready']").waitFor();
+  await page.evaluate(async () => {
+    const current = await window.onePix.settings.get();
+    await window.onePix.settings.update({ ...current, ui_language: "en-US" });
+  });
+  await page.reload({ waitUntil: "domcontentloaded" });
+  await expect(page.locator("html")).toHaveAttribute("lang", "en-US");
+}
+
+async function enterAgent(page: Page): Promise<void> {
+  await page.getByRole("radio", { name: "Agent" }).click();
+  await expect(page.getByRole("textbox", {
+    name: "Describe what you want to create",
+  })).toBeVisible();
+}
+
+async function plan(page: Page, goal: string): Promise<void> {
+  const input = page.getByRole("textbox", { name: "Describe what you want to create" });
+  await input.fill(goal);
+  await page.getByRole("button", { name: "Plan" }).click();
+}
+
+async function waitForReview(page: Page): Promise<void> {
+  await expect(page.getByRole("heading", { name: "Plan review" })).toBeVisible({
+    timeout: 20_000,
+  });
+  await expect(page.getByRole("button", { name: "Approve and run" })).toBeEnabled();
+}
+
+async function agentLayoutSnapshot(page: Page): Promise<AgentLayoutSnapshot> {
+  return page.evaluate(() => {
+    const visible = (element: Element): element is HTMLElement => {
+      const node = element as HTMLElement;
+      const style = window.getComputedStyle(node);
+      const box = node.getBoundingClientRect();
+      return style.visibility !== "hidden" && style.display !== "none" && box.width > 0 && box.height > 0;
+    };
+    const controls = [...document.querySelectorAll<HTMLElement>("button, input, select, textarea")]
+      .filter(visible);
+    const clippedControls = controls.flatMap((control) => {
+      const box = control.getBoundingClientRect();
+      return box.left < -0.5 || box.right > document.documentElement.clientWidth + 0.5
+        ? [control.getAttribute("aria-label") ?? control.textContent?.trim() ?? control.tagName]
+        : [];
+    });
+    const controlsOverlap = controls.some((control, index) => {
+      const first = control.getBoundingClientRect();
+      return controls.slice(index + 1).some((candidate) => {
+        const second = candidate.getBoundingClientRect();
+        const overlapWidth = Math.min(first.right, second.right) - Math.max(first.left, second.left);
+        const overlapHeight = Math.min(first.bottom, second.bottom) - Math.max(first.top, second.top);
+        return overlapWidth > 2 && overlapHeight > 2;
+      });
+    });
+    return {
+      clippedControls,
+      controlsOverlap,
+      nestedCards: document.querySelectorAll(".agent-plan-review .task-card, .task-card .task-card")
+        .length,
+      overflow: document.documentElement.scrollWidth > document.documentElement.clientWidth,
+      primaryActions: [...document.querySelectorAll(".agent-planning-workspace .action-button")]
+        .filter(visible).length,
+    };
+  });
+}
+
+async function expectNonblankScreenshot(
+  path: string,
+  width: number,
+  height: number,
+): Promise<void> {
+  const png = PNG.sync.read(await readFile(path));
+  const colors = new Set<string>();
+  let nonBackground = 0;
+  for (let offset = 0; offset < png.data.length; offset += 4) {
+    const color = `${String(png.data[offset])}:${String(png.data[offset + 1])}:${String(png.data[offset + 2])}`;
+    colors.add(color);
+    if (color !== "245:246:246" && color !== "255:255:255") nonBackground += 1;
+  }
+  expect({ height: png.height, width: png.width }).toEqual({ height, width });
+  expect(colors.size).toBeGreaterThan(32);
+  expect(nonBackground).toBeGreaterThan(width * height * 0.01);
+}
+
+test("runs the inline Agent flow offline with cancellation and restart recovery", async ({}, testInfo) => {
+  test.setTimeout(360_000);
+  let electronApp: ElectronApplication | undefined;
+  const profilePath = testInfo.outputPath("agent-planning-profile");
+  await rm(profilePath, { force: true, recursive: true });
+  await mkdir(profilePath, { recursive: true });
+  try {
+    const app = await _electron.launch({
+      args: [
+        "--force-color-profile=srgb",
+        "--lang=en-US",
+        desktopRoot,
+        `--user-data-dir=${profilePath}`,
+      ],
+      chromiumSandbox: true,
+      cwd: repositoryRoot,
+      executablePath: electronExecutable,
+      env: {
+        ...process.env,
+        ONEPIX_E2E_TEST_MODE: "1",
+        ONEPIX_M4_FIXTURE_CAPABILITIES: "1",
+        ONEPIX_M9_AGENT_FIXTURE: "1",
+      },
+      timeout: 20_000,
+    });
+    electronApp = app;
+    const page = await app.firstWindow({ timeout: 20_000 });
+    await page.waitForLoadState("domcontentloaded");
+    await useEnglish(page);
+    await page.setViewportSize({ height: 800, width: 1280 });
+    await waitForReady(page);
+    const initialWindow = await app.evaluate(
+      ({ BrowserWindow }) => BrowserWindow.getAllWindows()[0]?.id,
+    );
+
+    await enterAgent(page);
+    await expect(page.getByText("Agent planning unavailable")).toHaveCount(0);
+    await plan(page, "Create a concise deterministic launch video.");
+    await waitForReview(page);
+    expect(await agentLayoutSnapshot(page)).toEqual({
+      clippedControls: [],
+      controlsOverlap: false,
+      nestedCards: 0,
+      overflow: false,
+      primaryActions: 1,
+    });
+    await expect(page.getByRole("dialog")).toHaveCount(0);
+    await expect(page.getByText(/chat history/iu)).toHaveCount(0);
+
+    await page.getByRole("button", { name: "Revise" }).click();
+    const goal = page.getByRole("textbox", { name: "Describe what you want to create" });
+    await expect(goal).toBeFocused();
+    await page.getByRole("button", { name: "Plan" }).click();
+    await waitForReview(page);
+    await page.getByRole("button", { name: "Reject" }).click();
+    await expect(page.getByText("Plan rejected")).toBeVisible();
+
+    await plan(page, "[onepix-agent-fixture-delay] Cancel this local plan.");
+    await expect(page.getByRole("button", { name: "Cancel" })).toBeVisible({ timeout: 20_000 });
+    await page.getByRole("button", { name: "Cancel" }).click();
+    await expect(page.getByText("Planning cancelled")).toBeVisible({ timeout: 20_000 });
+
+    await plan(page, "Create the recoverable deterministic launch video.");
+    await waitForReview(page);
+    const wideScreenshot = testInfo.outputPath("agent-planning-1280x800.png");
+    await page.screenshot({ path: wideScreenshot, scale: "css" });
+    await expectNonblankScreenshot(wideScreenshot, 1280, 800);
+
+    await crashUtility(app);
+    await expect.poll(async () => (await diagnostics(app)).utilityReady, {
+      timeout: 20_000,
+    }).toBe(true);
+    await page.reload({ waitUntil: "domcontentloaded" });
+    await waitForReady(page);
+    await expect.poll(async () => (await diagnostics(app)).activeAgentSubscriptions).toBe(0);
+    await enterAgent(page);
+    await waitForReview(page);
+    await expect.poll(async () => (await diagnostics(app)).activeAgentSubscriptions).toBe(1);
+
+    await page.setViewportSize({ height: 844, width: 390 });
+    expect(await agentLayoutSnapshot(page)).toEqual({
+      clippedControls: [],
+      controlsOverlap: false,
+      nestedCards: 0,
+      overflow: false,
+      primaryActions: 1,
+    });
+    const compactScreenshot = testInfo.outputPath("agent-planning-390x844.png");
+    await page.screenshot({ path: compactScreenshot, scale: "css" });
+    await expectNonblankScreenshot(compactScreenshot, 390, 844);
+
+    await page.getByRole("button", { name: "Approve and run" }).click();
+    await expect(page.getByLabel("Task activity")).toBeVisible({ timeout: 20_000 });
+    await expect(page.locator(".task-activity-card--completed")).toBeVisible({ timeout: 75_000 });
+    expect((await diagnostics(app)).windowId).toBe(initialWindow);
+    expect(
+      await app.evaluate(
+        ({ BrowserWindow }) =>
+          BrowserWindow.getAllWindows().filter((window) => window.isVisible()).length,
+      ),
+    ).toBe(1);
+
+    const visibleSurface = await page.evaluate(() => document.body.textContent ?? "");
+    expect(visibleSurface).not.toMatch(/\/(?:Users|private|tmp)\/|provider-secret/u);
+  } finally {
+    await electronApp?.close();
+  }
+});
+
+test("keeps Direct creation available when Agent planning has no provider", async ({}, testInfo) => {
+  test.setTimeout(120_000);
+  let electronApp: ElectronApplication | undefined;
+  const profilePath = testInfo.outputPath("agent-unavailable-profile");
+  await rm(profilePath, { force: true, recursive: true });
+  await mkdir(profilePath, { recursive: true });
+  try {
+    const app = await _electron.launch({
+      args: ["--force-color-profile=srgb", "--lang=en-US", desktopRoot, `--user-data-dir=${profilePath}`],
+      chromiumSandbox: true,
+      cwd: repositoryRoot,
+      executablePath: electronExecutable,
+      env: { ...process.env, ONEPIX_E2E_TEST_MODE: "1" },
+      timeout: 20_000,
+    });
+    electronApp = app;
+    const page = await app.firstWindow({ timeout: 20_000 });
+    await page.waitForLoadState("domcontentloaded");
+    await useEnglish(page);
+    await waitForReady(page);
+    await enterAgent(page);
+    await expect(page.getByText("Agent planning unavailable")).toBeVisible();
+    await expect(page.getByRole("button", { name: "Plan" })).toBeDisabled();
+    await page.getByRole("radio", { name: "Direct" }).click();
+    await expect(page.getByRole("group", { name: "Source type" })).toBeVisible();
+  } finally {
+    await electronApp?.close();
+  }
+});

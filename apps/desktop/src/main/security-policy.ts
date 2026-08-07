@@ -70,21 +70,21 @@ class RetryableCleanup {
   }
 }
 
+interface ActiveSessionPolicy {
+  readonly cleanup: RetryableCleanup;
+  cleanupPending: boolean;
+  owner: object;
+}
+
 const pendingInstallCleanup = new WeakMap<SessionPolicyAdapter, RetryableCleanup>();
+const activePolicies = new WeakMap<SessionPolicyAdapter, ActiveSessionPolicy>();
 
 export function isTrustedNavigationUrl(value: string): boolean {
-  try {
-    const url = new URL(value);
-    return (
-      url.protocol === "onepix:" &&
-      url.hostname === "app" &&
-      url.port === "" &&
-      url.username === "" &&
-      url.password === ""
-    );
-  } catch {
-    return false;
-  }
+  return (
+    value === trustedAppUrl ||
+    value === `${trustedAppUrl}#settings` ||
+    value === `${trustedAppUrl}#tasks`
+  );
 }
 
 function withContentSecurityPolicy(responseHeaders: Record<string, string[]>): Record<string, string[]> {
@@ -111,6 +111,19 @@ function retryFailedInstallCleanup(session: SessionPolicyAdapter): void {
 
 export function installSessionPolicy(session: SessionPolicyAdapter): Dispose {
   retryFailedInstallCleanup(session);
+  const current = activePolicies.get(session);
+  if (current?.cleanupPending === true) {
+    current.cleanup.run();
+    activePolicies.delete(session);
+  }
+
+  const owner = {};
+  const installed = activePolicies.get(session);
+  if (installed !== undefined) {
+    installed.owner = owner;
+    return createPolicyDisposer(session, installed, owner);
+  }
+
   const cleanupActions: Dispose[] = [];
 
   try {
@@ -142,5 +155,37 @@ export function installSessionPolicy(session: SessionPolicyAdapter): Dispose {
   }
 
   const cleanup = new RetryableCleanup(cleanupActions);
-  return () => cleanup.run();
+  const policy: ActiveSessionPolicy = {
+    cleanup,
+    cleanupPending: false,
+    owner,
+  };
+  activePolicies.set(session, policy);
+  return createPolicyDisposer(session, policy, owner);
+}
+
+function createPolicyDisposer(
+  session: SessionPolicyAdapter,
+  policy: ActiveSessionPolicy,
+  owner: object,
+): Dispose {
+  let released = false;
+  return () => {
+    if (released) {
+      return;
+    }
+    if (activePolicies.get(session) !== policy || policy.owner !== owner) {
+      released = true;
+      return;
+    }
+    try {
+      policy.cleanup.run();
+    } catch {
+      policy.cleanupPending = true;
+      throw new Error("Security policy cleanup failed");
+    }
+    policy.cleanupPending = false;
+    activePolicies.delete(session);
+    released = true;
+  };
 }

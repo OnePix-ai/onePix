@@ -13,14 +13,18 @@ import {
 } from "../src/main/utility-supervisor.js";
 
 class FakeChild implements UtilityChild {
+  readonly credentialTransfers: Array<{ command: UtilityCommand; port: object }> = [];
   readonly messages: UtilityCommand[] = [];
+  readonly renderTransfers: Array<{ command: UtilityCommand; port: object }> = [];
   exitOnPostMessage = false;
   exitDuringRegistration = false;
   exitOnKill = false;
+  killResult = true;
   killed = 0;
   throwOnExitDisposal: Error | undefined;
   throwOnExitRegistration: Error | undefined;
   throwOnKill: Error | undefined;
+  throwOnCredentialTransfer: Error | undefined;
   throwOnMessageDisposal: Error | undefined;
   throwOnMessageRegistration: Error | undefined;
   throwOnPostMessage: Error | undefined;
@@ -47,7 +51,7 @@ class FakeChild implements UtilityChild {
     }
   }
 
-  kill(): void {
+  kill(): boolean {
     this.killed += 1;
     if (this.exitOnKill) {
       this.exit(9);
@@ -55,6 +59,7 @@ class FakeChild implements UtilityChild {
     if (this.throwOnKill !== undefined) {
       throw this.throwOnKill;
     }
+    return this.killResult;
   }
 
   onExit(listener: (code: number | null) => void): () => void {
@@ -93,6 +98,17 @@ class FakeChild implements UtilityChild {
     }
     if (this.throwOnPostMessage !== undefined) {
       throw this.throwOnPostMessage;
+    }
+  }
+
+  transferRenderPort(command: UtilityCommand, port: object): void {
+    this.renderTransfers.push({ command, port });
+  }
+
+  transferCredentialPort(command: UtilityCommand, port: object): void {
+    this.credentialTransfers.push({ command, port });
+    if (this.throwOnCredentialTransfer !== undefined) {
+      throw this.throwOnCredentialTransfer;
     }
   }
 }
@@ -135,7 +151,12 @@ class FakeTimer implements SupervisorTimer {
 
 const startCommand = (requestId: string, taskId: string): UtilityCommand =>
   utilityCommandSchema.parse({
-    input: { source: `${taskId}.mov` },
+    input: {
+      input: { source: `${taskId}.mov` },
+      pipeline_id: "asset-based",
+      pipeline_version: "1.0.0",
+      schema_version: 1,
+    },
     request_id: requestId,
     schema_version: 1,
     task_id: taskId,
@@ -159,6 +180,45 @@ const cancelCommand = (requestId: string, taskId: string): UtilityCommand =>
     task_id: taskId,
     timestamp: "2026-07-11T12:00:00.000Z",
     type: "task.cancel",
+  });
+
+const previewCommand = (requestId: string, taskId: string): UtilityCommand =>
+  utilityCommandSchema.parse({
+    bundle: {
+      digest: "b".repeat(64),
+      id: "onepix.320x180.test-card",
+      version: "1.0.0",
+    },
+    expected_canvas: { height: 180, width: 320 },
+    parameters: {},
+    request_id: requestId,
+    resource_grants: {},
+    schema_version: 1,
+    task_id: taskId,
+    timestamp: "2026-07-18T00:00:00.000Z",
+    type: "preview.create",
+  });
+
+const completedEvent = (requestId: string, taskId: string): UtilityEvent =>
+  utilityEventSchema.parse({
+    event: {
+      event: {
+        output: null,
+        schema_version: 1,
+        sequence: 8,
+        timestamp: "2026-07-11T12:34:56.000Z",
+        type: "pipeline.completed",
+      },
+      journal_sequence: 10,
+      kind: "pipeline",
+      schema_version: 1,
+      task_id: taskId,
+    },
+    request_id: requestId,
+    schema_version: 1,
+    task_id: taskId,
+    timestamp: "2026-07-11T12:34:56.000Z",
+    type: "task.event",
   });
 
 function createHarness() {
@@ -198,6 +258,170 @@ async function flushMicrotasks(): Promise<void> {
 }
 
 describe("UtilitySupervisor", () => {
+  it("attaches one fresh credential channel after readiness for every generation and disposes the old generation", () => {
+    const { children, supervisor, timer } = createHarness();
+    const ports: object[] = [];
+    const disposed: number[] = [];
+    supervisor.onGenerationReady(() => {
+      const port = {};
+      ports.push(port);
+      supervisor.transferCredentialPort({
+        request_id: `credential_bridge_01j0000000000000000000000${ports.length - 1}`,
+        schema_version: 1,
+        timestamp: "2026-07-29T00:00:00.000Z",
+        type: "credential.bridge",
+      }, port);
+    });
+    supervisor.onGenerationDisposed(() => disposed.push(ports.length));
+
+    supervisor.start();
+    expect(children[0]?.credentialTransfers).toEqual([]);
+    children[0]?.emitMessage({
+      request_id: "utility_startup",
+      schema_version: 1,
+      timestamp: "2026-07-29T00:00:00.000Z",
+      type: "health.ready",
+    });
+    expect(children[0]?.credentialTransfers).toEqual([
+      {
+        command: expect.objectContaining({ type: "credential.bridge" }),
+        port: ports[0],
+      },
+    ]);
+
+    children[0]?.emitMessage({
+      request_id: "utility_health_1_0",
+      schema_version: 1,
+      timestamp: "2026-07-29T00:00:00.000Z",
+      type: "health.pong",
+    });
+    expect(children[0]?.credentialTransfers).toHaveLength(1);
+    children[0]?.exit(9);
+    expect(disposed).toEqual([1]);
+
+    timer.runNext();
+    children[1]?.emitMessage({
+      request_id: "utility_startup",
+      schema_version: 1,
+      timestamp: "2026-07-29T00:00:00.000Z",
+      type: "health.ready",
+    });
+    expect(children[1]?.credentialTransfers).toHaveLength(1);
+    expect(children[1]?.credentialTransfers[0]?.port).toBe(ports[1]);
+    expect(ports[1]).not.toBe(ports[0]);
+
+    supervisor.shutdown();
+    expect(disposed).toEqual([1, 2]);
+  });
+
+  it("rejects credential port transfer before readiness and non-credential commands", () => {
+    const { children, supervisor } = createHarness();
+    supervisor.start();
+    const command = utilityCommandSchema.parse({
+      request_id: "credential_bridge_01j00000000000000000000000",
+      schema_version: 1,
+      timestamp: "2026-07-29T00:00:00.000Z",
+      type: "credential.bridge",
+    });
+
+    expect(() => supervisor.transferCredentialPort(command, {})).toThrow(
+      "Utility process is not ready",
+    );
+    children[0]?.emitMessage({
+      request_id: "utility_startup",
+      schema_version: 1,
+      timestamp: "2026-07-29T00:00:00.000Z",
+      type: "health.ready",
+    });
+    supervisor.transferCredentialPort(command, {});
+    expect(children[0]?.credentialTransfers).toHaveLength(1);
+    expect(() => supervisor.transferCredentialPort(
+      utilityCommandSchema.parse({
+        request_id: "health_probe",
+        schema_version: 1,
+        timestamp: "2026-07-29T00:00:00.000Z",
+        type: "health.check",
+      }),
+      {},
+    )).toThrow(/credential\.bridge/iu);
+  });
+
+  it.each(["setup", "transfer"] as const)(
+    "fails and disposes a generation when credential bridge %s fails after readiness",
+    (failure) => {
+      const { children, supervisor, timer } = createHarness();
+      const events: UtilityEvent[] = [];
+      let disposed = 0;
+      supervisor.subscribe((event) => events.push(event));
+      supervisor.onGenerationDisposed(() => {
+        disposed += 1;
+      });
+      supervisor.onGenerationReady(() => {
+        if (failure === "setup") {
+          throw new Error("credential bridge setup failed");
+        }
+        supervisor.transferCredentialPort({
+          request_id: "credential_bridge_01j00000000000000000000000",
+          schema_version: 1,
+          timestamp: "2026-07-29T00:00:00.000Z",
+          type: "credential.bridge",
+        }, {});
+      });
+
+      supervisor.start();
+      const child = children[0]!;
+      child.exitOnKill = true;
+      if (failure === "transfer") {
+        child.throwOnCredentialTransfer =
+          new Error("credential bridge transfer failed");
+      }
+      child.emitMessage({
+        request_id: "utility_startup",
+        schema_version: 1,
+        timestamp: "2026-07-29T00:00:00.000Z",
+        type: "health.ready",
+      });
+
+      expect(supervisor.state).toBe("failed");
+      expect(supervisor.isReady()).toBe(false);
+      expect(disposed).toBe(1);
+      expect(child.killed).toBe(1);
+      expect(child.listenerCount()).toBe(0);
+      expect(child.messageListenerCount()).toBe(0);
+      expect(events).toEqual([]);
+      expect(timer.scheduled.filter(({ cancelled }) => !cancelled)).toEqual([]);
+    },
+  );
+
+  it("transfers only a strict render.bridge command to the live child", () => {
+    const { children, supervisor } = createHarness();
+    supervisor.start();
+    const port = {};
+    const command = utilityCommandSchema.parse({
+      correlation_id: "correlation_01j00000000000000000000000",
+      request_id: "render_01j00000000000000000000000",
+      schema_version: 1,
+      task_id: "task_01j00000000000000000000000",
+      timestamp: "2026-07-18T00:00:00.000Z",
+      type: "render.bridge",
+    });
+
+    supervisor.transferRenderPort(command, port);
+
+    expect(children[0]?.renderTransfers).toEqual([{ command, port }]);
+    expect(() =>
+      supervisor.transferRenderPort(
+        utilityCommandSchema.parse({
+          request_id: "health_probe",
+          schema_version: 1,
+          timestamp: "2026-07-18T00:00:00.000Z",
+          type: "health.check",
+        }),
+        {},
+      ),
+    ).toThrow(/render\.bridge/iu);
+  });
+
   it("sends a strict health probe after listeners attach for every child generation", () => {
     const { children, supervisor, timer } = createHarness();
 
@@ -249,6 +473,29 @@ describe("UtilitySupervisor", () => {
     expect(activeRestartDelays(timer)).toEqual([0]);
   });
 
+  it("retains a live child when Electron reports that crash termination failed", () => {
+    const { children, supervisor, timer } = createHarness();
+    supervisor.start();
+    const child = children[0];
+    if (child === undefined) {
+      throw new Error("Expected an initial utility child");
+    }
+    child.killResult = false;
+
+    expect(supervisor.crashCurrentChild()).toBe(false);
+    expect(supervisor.state).toBe("running");
+    expect(child.listenerCount()).toBe(1);
+    expect(child.messageListenerCount()).toBe(1);
+
+    supervisor.start();
+    expect(children).toHaveLength(1);
+    child.exit(9);
+    expect(supervisor.state).toBe("crashed");
+    expect(activeRestartDelays(timer)).toEqual([0]);
+    timer.runNext();
+    expect(children).toHaveLength(2);
+  });
+
   it("accepts only strict current-child events and derives readiness from health ingress", () => {
     const invalidMessages: string[] = [];
     const children: FakeChild[] = [];
@@ -292,6 +539,28 @@ describe("UtilitySupervisor", () => {
     expect(events.map(({ type }) => type)).toEqual(["health.ready"]);
   });
 
+  it("accepts startup readiness only with the fixed startup correlation ID", () => {
+    const { children, supervisor } = createHarness();
+    supervisor.start();
+    const child = children[0];
+
+    child?.emitMessage({
+      request_id: "wrong_startup_generation",
+      schema_version: 1,
+      timestamp: "2026-07-11T12:34:56.000Z",
+      type: "health.ready",
+    });
+    expect(supervisor.isReady()).toBe(false);
+
+    child?.emitMessage({
+      request_id: "utility_startup",
+      schema_version: 1,
+      timestamp: "2026-07-11T12:34:56.000Z",
+      type: "health.ready",
+    });
+    expect(supervisor.isReady()).toBe(true);
+  });
+
   it("clears readiness on crash and requires health from the restarted current child", () => {
     const { children, supervisor, timer } = createHarness();
     supervisor.start();
@@ -320,6 +589,13 @@ describe("UtilitySupervisor", () => {
     expect(supervisor.isReady()).toBe(false);
     restartedChild?.emitMessage({
       request_id: "health_probe",
+      schema_version: 1,
+      timestamp: "2026-07-11T12:34:56.000Z",
+      type: "health.pong",
+    });
+    expect(supervisor.isReady()).toBe(false);
+    restartedChild?.emitMessage({
+      request_id: "utility_health_1_1",
       schema_version: 1,
       timestamp: "2026-07-11T12:34:56.000Z",
       type: "health.pong",
@@ -360,7 +636,7 @@ describe("UtilitySupervisor", () => {
     expect(child?.killed).toBe(0);
   });
 
-  it("kills after the graceful timeout and remains bounded without an exit event", async () => {
+  it("remains bounded after kill while retaining ownership until a late exit", async () => {
     const { children, supervisor, timer } = createHarness();
     supervisor.start();
     const child = children[0];
@@ -377,9 +653,54 @@ describe("UtilitySupervisor", () => {
     timer.runNext();
     await shutdown;
 
+    expect(child?.listenerCount()).toBe(1);
+    expect(child?.messageListenerCount()).toBe(1);
+    expect(supervisor.state).toBe("stopped");
+
+    supervisor.start();
+    expect(children).toHaveLength(1);
+    expect(supervisor.state).toBe("failed");
+
+    child?.exit(0);
     expect(child?.listenerCount()).toBe(0);
     expect(child?.messageListenerCount()).toBe(0);
-    expect(supervisor.state).toBe("stopped");
+    supervisor.start();
+    expect(children).toHaveLength(2);
+  });
+
+  it("retains shutdown ownership after kill false until late exit or final abandonment", async () => {
+    const { children, supervisor, timer } = createHarness();
+    supervisor.start();
+    const child = children[0];
+    if (child === undefined) {
+      throw new Error("Expected an initial utility child");
+    }
+    child.killResult = false;
+
+    const shutdown = supervisor.shutdownGracefully({
+      request_id: "shutdown_false",
+      schema_version: 1,
+      timestamp: "2026-07-11T12:34:56.000Z",
+      type: "utility.shutdown",
+    });
+    timer.runNext();
+    await flushMicrotasks();
+    expect(child.killed).toBe(1);
+    timer.runNext();
+    await shutdown;
+
+    expect(child.listenerCount()).toBe(1);
+    supervisor.start();
+    expect(children).toHaveLength(1);
+
+    child.exit(0);
+    expect(child.listenerCount()).toBe(0);
+    supervisor.start();
+    expect(children).toHaveLength(2);
+
+    children[1]!.killResult = false;
+    supervisor.shutdown();
+    expect(children[1]?.listenerCount()).toBe(0);
   });
 
   it("interrupts each active request exactly once and schedules one immediate restart", () => {
@@ -415,6 +736,104 @@ describe("UtilitySupervisor", () => {
     expect(children[0]?.listenerCount()).toBe(0);
 
     unsubscribe();
+  });
+
+  it("tracks preview requests across crashes and clears them on preview terminals", () => {
+    const interrupted = createHarness();
+    const interruptedEvents: UtilityEvent[] = [];
+    interrupted.supervisor.subscribe((event) => interruptedEvents.push(event));
+    interrupted.supervisor.start();
+    interrupted.supervisor.request(
+      previewCommand("request_preview_active", "task_preview_active"),
+    );
+    interrupted.children[0]?.exit(9);
+
+    expect(interruptedEvents).toContainEqual({
+      request_id: "request_preview_active",
+      schema_version: 1,
+      task_id: "task_preview_active",
+      timestamp: "2026-07-11T12:34:56.000Z",
+      type: "task.interrupted",
+    });
+
+    const completed = createHarness();
+    const completedEvents: UtilityEvent[] = [];
+    completed.supervisor.subscribe((event) => completedEvents.push(event));
+    completed.supervisor.start();
+    completed.supervisor.request(
+      previewCommand("request_preview_done", "task_preview_done"),
+    );
+    completed.children[0]?.emitMessage({
+      preview: {
+        digest: "a".repeat(64),
+        expires_at: "2026-07-18T00:05:00.000Z",
+        id: "preview_01j00000000000000000000000",
+        schema_version: 1,
+        task_id: "task_preview_done",
+      },
+      request_id: "request_preview_done",
+      schema_version: 1,
+      task_id: "task_preview_done",
+      timestamp: "2026-07-11T12:34:56.000Z",
+      type: "preview.completed",
+    });
+    completed.children[0]?.exit(9);
+
+    expect(
+      completedEvents.filter(({ type }) => type === "task.interrupted"),
+    ).toEqual([]);
+    expect(completedEvents.some(({ type }) => type === "preview.completed")).toBe(
+      true,
+    );
+  });
+
+  it("keeps a same-task pipeline active after a preview terminal", () => {
+    const { children, supervisor } = createHarness();
+    const events: UtilityEvent[] = [];
+    supervisor.subscribe((event) => events.push(event));
+    supervisor.start();
+    supervisor.request(startCommand("request_pipeline_active", "task_shared"));
+    supervisor.request(previewCommand("request_preview_done", "task_shared"));
+    children[0]?.emitMessage({
+      preview: {
+        digest: "a".repeat(64),
+        expires_at: "2026-07-18T00:05:00.000Z",
+        id: "preview_01j00000000000000000000000",
+        schema_version: 1,
+        task_id: "task_shared",
+      },
+      request_id: "request_preview_done",
+      schema_version: 1,
+      task_id: "task_shared",
+      timestamp: "2026-07-11T12:34:56.000Z",
+      type: "preview.completed",
+    });
+    children[0]?.exit(9);
+
+    expect(
+      events.filter(({ type }) => type === "task.interrupted"),
+    ).toEqual([
+      {
+        request_id: "request_pipeline_active",
+        schema_version: 1,
+        task_id: "task_shared",
+        timestamp: "2026-07-11T12:34:56.000Z",
+        type: "task.interrupted",
+      },
+    ]);
+  });
+
+  it("does not re-interrupt a request after its persisted terminal event", () => {
+    const { children, supervisor } = createHarness();
+    const events: UtilityEvent[] = [];
+    supervisor.subscribe((event) => events.push(event));
+    supervisor.start();
+    supervisor.request(startCommand("request_done", "task_done"));
+    children[0]?.emitMessage(completedEvent("request_done", "task_done"));
+    children[0]?.exit(9);
+
+    expect(events.filter(({ type }) => type === "task.interrupted")).toEqual([]);
+    expect(events.some(({ type }) => type === "task.event")).toBe(true);
   });
 
   it("uses exponential restart delays capped at 30 seconds", () => {
@@ -762,6 +1181,8 @@ describe("UtilitySupervisor", () => {
     expect(children[0]?.killed).toBe(1);
     expect(timer.scheduled).toHaveLength(0);
 
+    children[0]!.throwOnExitRegistration = undefined;
+    children[0]!.exitOnKill = true;
     supervisor.start();
     expect(supervisor.state).toBe("running");
     expect(children).toHaveLength(2);
@@ -793,6 +1214,8 @@ describe("UtilitySupervisor", () => {
       throw new Error("Expected a partially initialized utility child");
     }
     partialChild.throwOnKill = undefined;
+    partialChild.throwOnExitRegistration = undefined;
+    partialChild.exitOnKill = true;
     supervisor.start();
 
     expect(partialChild.killed).toBe(2);
@@ -887,6 +1310,8 @@ describe("UtilitySupervisor", () => {
     expect(supervisor.state).toBe("failed");
     expect(children[1]?.killed).toBe(1);
 
+    children[1]!.throwOnExitRegistration = undefined;
+    children[1]!.exitOnKill = true;
     supervisor.start();
     expect(supervisor.state).toBe("running");
     expect(children).toHaveLength(3);

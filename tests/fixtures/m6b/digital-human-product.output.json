@@ -1,0 +1,64 @@
+{
+  "audit": {
+    "network_calls": 0,
+    "operations": [
+      "text.generate",
+      "image.generate",
+      "speech.synthesize",
+      "video.generate"
+    ],
+    "paid_provider_calls": 0
+  },
+  "output": {
+    "artifacts": {
+      "narration": "audio/narration.wav",
+      "presenter": "images/presenter.png",
+      "video": "video/final.mp4"
+    },
+    "mode": "product",
+    "pipeline": "digital-human@1.0.0",
+    "presenter_source": "composed",
+    "resolved_script": "Introducing Product fixture.",
+    "warnings": []
+  },
+  "scenario_id": "digital-human.product",
+  "schema_version": 1,
+  "trace": [
+    {
+      "operations": [
+        "workspace.prepare"
+      ],
+      "stage": "setup_environment"
+    },
+    {
+      "operations": [
+        "text.generate"
+      ],
+      "stage": "resolve_script"
+    },
+    {
+      "operations": [
+        "image.generate"
+      ],
+      "stage": "compose_presenter"
+    },
+    {
+      "operations": [
+        "speech.synthesize"
+      ],
+      "stage": "synthesize_speech"
+    },
+    {
+      "operations": [
+        "video.generate"
+      ],
+      "stage": "generate_talking_video"
+    },
+    {
+      "operations": [
+        "persistence.metadata"
+      ],
+      "stage": "finalize"
+    }
+  ]
+}

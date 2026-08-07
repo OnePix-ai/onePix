@@ -1,0 +1,163 @@
+import { describe, expect, it } from "vitest";
+
+// @ts-expect-error Executable Fixture matrix policy intentionally has no declaration file.
+import { M5E_FIXTURE_REQUIREMENTS, M5E_FIXTURE_TEST_FILES, createM5EFixtureMatrixRecord, parseM5EFixtureVitestReport } from "../../scripts/m5e/fixture-matrix.mjs";
+// @ts-expect-error Executable evidence policy intentionally has no declaration file.
+import { sha256 } from "../../scripts/m5a/evidence-schema.mjs";
+
+const requiredIds = [
+  "transport.auth.401", "transport.auth.403", "transport.rate.429",
+  "transport.reject.4xx", "transport.upstream.5xx",
+  "transport.close-before-headers", "transport.partial-body",
+  "transport.stalled-body", "transport.total-timeout",
+  "transport.cancel-backoff", "transport.malformed-json",
+  "transport.duplicate-key", "transport.excessive-depth",
+  "transport.oversized-body", "transport.redirect-submit-replay",
+  "transport.redirect-cross-origin", "transport.dns-rebind",
+  "transport.proxy-rebind",
+  "async.submit.accepted", "async.submit.persisted",
+  "async.submit.ambiguous", "async.poll.queued", "async.poll.running",
+  "async.poll.transient", "async.poll.failed", "async.poll.task-mismatch",
+  "async.recover.no-resubmit", "async.cancel.owned",
+  "async.cancel.unsafe", "async.deadline.exhausted",
+  "output.url.missing", "output.url.malformed",
+  "output.url.credentials", "output.origin.disallowed",
+  "output.address.private", "output.redirect.rejected",
+  "output.download.closed", "output.bytes.oversized",
+  "output.mime.mismatch", "output.container.truncated",
+  "output.metadata.invalid", "output.task-ownership.mismatch",
+  "text.choice.invalid", "text.json.invalid",
+  "workflow.output.invalid", "workflow.cancel.exact-owned",
+  "image.sync.success", "image.async.success",
+  "video.async.success", "vision.decode.invalid",
+  "speech.edge.frame-invalid", "speech.edge.cancel",
+  "speech.workflow.output-invalid", "diagnostics.redacted",
+];
+
+function machineReport() {
+  const assertionsByFile = new Map<string, Map<string, string>>();
+  for (const file of M5E_FIXTURE_TEST_FILES) assertionsByFile.set(file, new Map());
+  for (const requirement of M5E_FIXTURE_REQUIREMENTS) {
+    assertionsByFile.get(requirement.test_file)?.set(requirement.test_name, "passed");
+  }
+  return {
+    success: true,
+    testResults: [...assertionsByFile].map(([file, assertions]) => ({
+      assertionResults: assertions.size === 0
+        ? [{ fullName: "fixture selection sentinel", status: "passed" }]
+        : [...assertions].map(([fullName, status]) => ({ fullName, status })),
+      name: `/workspace/onePix/${file}`,
+      status: "passed",
+    })),
+  };
+}
+
+function reportBytes(report = machineReport()) {
+  return Buffer.from(JSON.stringify(report));
+}
+
+describe("M5E machine-complete Fixture matrix", () => {
+  it("commits the exact semantic requirement IDs in review order", () => {
+    expect(M5E_FIXTURE_REQUIREMENTS.map(({ id }: { id: string }) => id)).toEqual(requiredIds);
+    expect(new Set(requiredIds).size).toBe(requiredIds.length);
+    expect(Object.isFrozen(M5E_FIXTURE_REQUIREMENTS)).toBe(true);
+    for (const requirement of M5E_FIXTURE_REQUIREMENTS) {
+      expect(Object.keys(requirement).sort()).toEqual([
+        "capability",
+        "id",
+        "phase",
+        "test_file",
+        "test_name",
+      ]);
+      expect(Object.isFrozen(requirement)).toBe(true);
+      expect(M5E_FIXTURE_TEST_FILES).toContain(requirement.test_file);
+    }
+  });
+
+  it("selects the exact owning test files without wildcard ambiguity", () => {
+    expect(M5E_FIXTURE_TEST_FILES).toEqual([
+      "packages/testing/test/provider-fixture.test.ts",
+      "tests/contract/provider-http.contract.test.ts",
+      "packages/provider-adapters/test/http-transport.test.ts",
+      "packages/provider-adapters/test/media-http-transport.test.ts",
+      "packages/provider-adapters/test/direct-media-schema-hardening.test.ts",
+      "packages/provider-adapters/test/direct-media-async-runtime.test.ts",
+      "packages/provider-adapters/test/runninghub-policy.test.ts",
+      "packages/provider-adapters/test/runninghub-workflow.test.ts",
+      "packages/provider-adapters/test/dashscope-image.test.ts",
+      "packages/provider-adapters/test/dashscope-video.test.ts",
+      "packages/provider-adapters/test/dashscope-vision.test.ts",
+      "packages/provider-adapters/test/seedance-video.test.ts",
+      "packages/provider-adapters/test/openai-compatible-text.test.ts",
+      "packages/provider-adapters/test/comfyui-workflow.test.ts",
+      "packages/provider-adapters/test/workflow-speech-adapter.test.ts",
+      "packages/media/test/download-adapter.test.ts",
+      "packages/resources/test/bundle-loader.test.ts",
+      "packages/resources/test/download-policy.test.ts",
+      "packages/model-ports/test/speech.test.ts",
+      "tests/integration/m5d-speech-runtime.test.ts",
+    ]);
+    expect(Object.isFrozen(M5E_FIXTURE_TEST_FILES)).toBe(true);
+    expect(new Set(M5E_FIXTURE_TEST_FILES).size).toBe(M5E_FIXTURE_TEST_FILES.length);
+  });
+
+  it("accounts for every exact passed assertion in a machine report", () => {
+    const parsed = parseM5EFixtureVitestReport(reportBytes());
+    expect(parsed.requirements).toEqual(requiredIds);
+    expect(parsed.test_files).toEqual(M5E_FIXTURE_TEST_FILES);
+    expect(parsed.tests).toHaveLength(requiredIds.length);
+    expect(parsed.tests.every(({ status }: { status: string }) => status === "passed"))
+      .toBe(true);
+    expect(Object.isFrozen(parsed)).toBe(true);
+    expect(Object.isFrozen(parsed.tests)).toBe(true);
+  });
+
+  it("rejects omitted, skipped, failed, duplicate-file, and unexpected-file reports", () => {
+    const omitted = machineReport();
+    const provider = omitted.testResults.find(({ name }) =>
+      name.endsWith("tests/contract/provider-http.contract.test.ts")
+    )!;
+    provider.assertionResults = provider.assertionResults.filter(({ fullName }) =>
+      fullName !== "OpenAI-compatible HTTP contract maps HTTP 401 to AUTHENTICATION_FAILED"
+    );
+    expect(() => parseM5EFixtureVitestReport(reportBytes(omitted))).toThrow(/requirement/iu);
+
+    for (const status of ["skipped", "failed"]) {
+      const report = machineReport();
+      const result = report.testResults.find(({ name }) =>
+        name.endsWith("tests/contract/provider-http.contract.test.ts")
+      )!;
+      result.assertionResults.find(({ fullName }) => fullName.includes("HTTP 401"))!.status = status;
+      expect(() => parseM5EFixtureVitestReport(reportBytes(report))).toThrow(/requirement|report/iu);
+    }
+
+    const duplicate = machineReport();
+    duplicate.testResults.push(duplicate.testResults[0]!);
+    expect(() => parseM5EFixtureVitestReport(reportBytes(duplicate))).toThrow(/file|report/iu);
+
+    const unexpected = machineReport();
+    unexpected.testResults.push({
+      assertionResults: [{ fullName: "unexpected", status: "passed" }],
+      name: "/workspace/onePix/tests/unexpected.test.ts",
+      status: "passed",
+    });
+    expect(() => parseM5EFixtureVitestReport(reportBytes(unexpected))).toThrow(/file|report/iu);
+  });
+
+  it("creates the exact sorted local matrix record from the committed set", () => {
+    const bytes = reportBytes();
+    const record = createM5EFixtureMatrixRecord({
+      candidate: "a".repeat(40),
+      completedAt: "2026-08-03T00:04:00.000Z",
+      externalConnections: 0,
+      generationId: "m5a-generation-11111111-1111-4111-8111-111111111111",
+      paidOperations: 0,
+      reportPath: "fixture-matrix-result.json",
+      reportSha256: sha256(bytes),
+      safeSnapshotId: `m5a_safe_snapshot_${"c".repeat(64)}`,
+      safeSnapshotSha256: "c".repeat(64),
+    });
+    expect(record.requirements).toEqual([...requiredIds].sort());
+    expect(Object.isFrozen(record.requirements)).toBe(true);
+  });
+});

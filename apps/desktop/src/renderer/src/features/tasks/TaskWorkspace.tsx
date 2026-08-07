@@ -1,102 +1,103 @@
-import { Ban, FileVideo, FolderOpen, RotateCcw, Square, TriangleAlert } from "lucide-react";
+import type { BatchEvent, TaskEvent } from "../../../../preload/api.js";
+import type { DesktopBatchCreateInputV1 } from "@onepix/contracts";
+import {
+  Blend,
+  Clapperboard,
+  FileText,
+  Images,
+  ListVideo,
+  MousePointer2,
+  Sparkles,
+  UserRound,
+} from "lucide-react";
 import { useCallback, useEffect, useRef, useState } from "react";
 
-import type { TaskEvent } from "../../../../preload/api.js";
+import type { TemplateEntryRequest } from "../templates/template-entry.js";
+import { useI18n } from "../../localization/LocaleProvider.js";
+import { AssetCreateForm } from "./AssetCreateForm.js";
+import { ActionTransferForm } from "./ActionTransferForm.js";
+import { AgentPlanningWorkspace } from "./AgentPlanningWorkspace.js";
+import {
+  BatchActivity,
+  type BatchActivityState,
+} from "./BatchActivity.js";
+import { BatchCreateForm } from "./BatchCreateForm.js";
+import { DigitalHumanForm } from "./DigitalHumanForm.js";
+import { ImageToVideoForm } from "./ImageToVideoForm.js";
+import { QuickCreateForm } from "./QuickCreateForm.js";
+import {
+  TaskActivity,
+  type ActivityWarning,
+  type TaskActivityState,
+  type TaskPhase,
+} from "./TaskActivity.js";
 
 type Api = Window["onePix"];
-type TaskPhase =
-  | "cancelling"
-  | "cancelled"
-  | "completed"
-  | "failed"
-  | "interrupted"
-  | "resuming"
-  | "running"
-  | "starting";
 
-interface ActiveTask {
-  action: string;
-  id: string;
-  phase: TaskPhase;
-  progress: number;
+interface TaskWorkspaceProps {
+  readonly api: Api;
+  readonly onActiveChange?: (active: boolean) => void;
+  readonly templateEntry?: TemplateEntryRequest;
+  readonly utilityReady: boolean;
+  readonly workflowCatalogRevision: number;
 }
 
-interface SubscriptionOwner {
+interface SubscriptionOwnerBase {
   dispose: (() => void) | undefined;
   disposeRequested: boolean;
   disposed: boolean;
-  readonly id: string;
+  readonly generation: number;
 }
 
-interface TaskWorkspaceProps {
-  api: Api;
-  utilityReady: boolean;
+interface TaskSubscriptionOwner extends SubscriptionOwnerBase {
+  readonly kind: "task";
+  readonly taskId: string;
 }
 
-function phaseFor(eventType: string): TaskPhase {
-  switch (eventType.toLowerCase()) {
-    case "cancelled":
-    case "canceled":
-      return "cancelled";
-    case "completed":
-    case "complete":
-    case "success":
-      return "completed";
-    case "failed":
-    case "error":
-      return "failed";
-    case "interrupted":
-      return "interrupted";
-    default:
-      return "running";
-  }
+interface BatchSubscriptionOwner extends SubscriptionOwnerBase {
+  readonly batchId: string;
+  readonly kind: "batch";
 }
 
-function taskAction(event: TaskEvent): string {
-  return event.action?.trim() || event.event_type || "Task update";
-}
+type SubscriptionOwner = BatchSubscriptionOwner | TaskSubscriptionOwner;
 
-function isFinalPhase(phase: TaskPhase): boolean {
-  return phase === "cancelled" || phase === "completed";
-}
-
-function acceptsEvent(current: TaskPhase, incoming: TaskPhase): boolean {
-  if (isFinalPhase(current)) {
-    return false;
-  }
-  if (incoming === "completed" || incoming === "cancelled") {
-    return true;
-  }
-  if (current === "cancelling" && incoming === "running") {
-    return false;
-  }
-  if ((current === "failed" || current === "interrupted") && incoming === "running") {
-    return false;
-  }
-  return true;
-}
-
-export function TaskWorkspace({ api, utilityReady }: TaskWorkspaceProps): React.JSX.Element {
-  const [files, setFiles] = useState<string[]>([]);
-  const [fileError, setFileError] = useState<string | undefined>();
-  const [selectingFiles, setSelectingFiles] = useState(false);
-  const [task, setTask] = useState<ActiveTask | undefined>();
+export function TaskWorkspace({
+  api,
+  onActiveChange,
+  templateEntry,
+  utilityReady,
+  workflowCatalogRevision,
+}: TaskWorkspaceProps): React.JSX.Element {
+  const { t } = useI18n();
+  const [activity, setActivity] = useState<TaskActivityState>();
+  const [batchActivity, setBatchActivity] = useState<BatchActivityState>();
+  const [agentActive, setAgentActive] = useState(false);
+  const [creationSurface, setCreationSurface] = useState<"agent" | "direct">("direct");
+  const [creationKind, setCreationKind] = useState<
+    "assets" | "avatar" | "batch" | "motion" | "script" | "transfer"
+  >("script");
+  const [prepareCycle, setPrepareCycle] = useState(0);
+  const activityRef = useRef<TaskActivityState | undefined>(undefined);
+  const batchActivityRef = useRef<BatchActivityState | undefined>(undefined);
   const controlGeneration = useRef(0);
   const controlInFlight = useRef(false);
-  const filesRef = useRef<string[]>([]);
   const mounted = useRef(false);
-  const selectionGeneration = useRef(0);
-  const startGeneration = useRef(0);
-  const startInFlight = useRef(false);
-  const taskOwner = useRef<SubscriptionOwner | undefined>(undefined);
-  const taskRef = useRef<ActiveTask | undefined>(undefined);
+  const ownerRef = useRef<SubscriptionOwner | undefined>(undefined);
+  const taskGeneration = useRef(0);
 
-  const replaceTask = useCallback((next: ActiveTask | undefined) => {
-    taskRef.current = next;
-    setTask(next);
+  const replaceActivity = useCallback((next: TaskActivityState | undefined) => {
+    activityRef.current = next;
+    setActivity(next);
   }, []);
 
-  const tryDisposeOwner = useCallback((owner: SubscriptionOwner) => {
+  const replaceBatchActivity = useCallback((
+    next: BatchActivityState | undefined,
+  ) => {
+    batchActivityRef.current = next;
+    setBatchActivity(next);
+  }, []);
+
+  const tryDispose = useCallback((owner: SubscriptionOwner) => {
     if (!owner.disposeRequested || owner.disposed || owner.dispose === undefined) {
       return;
     }
@@ -106,354 +107,598 @@ export function TaskWorkspace({ api, utilityReady }: TaskWorkspaceProps): React.
     try {
       dispose();
     } catch {
-      // Ownership is already detached, so a hostile disposer cannot reactivate it.
+      // The local owner is already inactive.
     }
   }, []);
 
-  const releaseOwner = useCallback((owner: SubscriptionOwner | undefined = taskOwner.current) => {
+  const releaseOwner = useCallback((owner = ownerRef.current) => {
     if (owner === undefined) {
       return;
     }
-    if (taskOwner.current === owner) {
-      taskOwner.current = undefined;
+    if (ownerRef.current === owner) {
+      ownerRef.current = undefined;
     }
     owner.disposeRequested = true;
-    tryDisposeOwner(owner);
-  }, [tryDisposeOwner]);
+    tryDispose(owner);
+  }, [tryDispose]);
 
-  const invalidateControl = useCallback(() => {
-    controlGeneration.current += 1;
-    controlInFlight.current = false;
-  }, []);
+  const releaseIntoFreshDocument = useCallback((owner: TaskSubscriptionOwner) => {
+    releaseOwner(owner);
+    setPrepareCycle((value) => value + 1);
+  }, [releaseOwner]);
 
   useEffect(() => {
     mounted.current = true;
     return () => {
       mounted.current = false;
-      selectionGeneration.current += 1;
-      startGeneration.current += 1;
-      startInFlight.current = false;
-      invalidateControl();
+      controlGeneration.current += 1;
+      taskGeneration.current += 1;
+      controlInFlight.current = false;
       releaseOwner();
     };
-  }, [invalidateControl, releaseOwner]);
+  }, [releaseOwner]);
 
-  const selectFiles = async (): Promise<void> => {
-    const generation = ++selectionGeneration.current;
-    setFileError(undefined);
-    setSelectingFiles(true);
-    try {
-      const selected = await api.dialog.selectFiles();
-      if (
-        mounted.current &&
-        generation === selectionGeneration.current &&
-        !startInFlight.current &&
-        taskOwner.current === undefined
-      ) {
-        filesRef.current = selected;
-        setFiles(selected);
-      }
-    } catch {
-      if (mounted.current && generation === selectionGeneration.current) {
-        setFileError("File selection could not be completed.");
-      }
-    } finally {
-      if (mounted.current && generation === selectionGeneration.current) {
-        setSelectingFiles(false);
-      }
-    }
-  };
-
-  const receiveTaskEvent = useCallback((owner: SubscriptionOwner, event: TaskEvent) => {
-    const current = taskRef.current;
+  const receiveTask = useCallback((
+    owner: TaskSubscriptionOwner,
+    event: TaskEvent,
+  ) => {
     if (
       !mounted.current ||
       owner.disposed ||
       owner.disposeRequested ||
-      taskOwner.current !== owner ||
-      current === undefined ||
-      current.id !== owner.id
+      ownerRef.current !== owner ||
+      owner.generation !== taskGeneration.current
     ) {
       return;
     }
-    const incoming = phaseFor(event.event_type);
-    if (!acceptsEvent(current.phase, incoming)) {
+    const current = activityRef.current;
+    const incoming = eventPhase(event.event_type);
+    if (current?.phase === "completed" || current?.phase === "cancelled") {
       return;
     }
-    invalidateControl();
-    replaceTask({
-      action: taskAction(event),
-      id: owner.id,
+    if (current?.phase === "cancelling" && incoming === "running") {
+      return;
+    }
+    controlGeneration.current += 1;
+    controlInFlight.current = false;
+    const next: TaskActivityState = {
+      action: event.action,
+      ...(event.event_type === "failed" || event.event_type === "cancelled"
+        ? { error: event.error }
+        : {}),
       phase: incoming,
-      progress: Math.round(event.progress * 100),
+      ...(event.event_type === "completed" && event.playback !== undefined
+        ? { playback: event.playback }
+        : {}),
+      progress: event.progress,
+      warnings: event.event_type === "completed"
+        ? projectedWarnings(event.output)
+        : current?.warnings ?? [],
+    };
+    replaceActivity(next);
+    if (
+      incoming === "completed" ||
+      incoming === "cancelled" ||
+      (event.event_type === "failed" && event.error.retryable !== true)
+    ) {
+      releaseIntoFreshDocument(owner);
+    }
+  }, [releaseIntoFreshDocument, replaceActivity]);
+
+  const onStarted = useCallback((taskId: string) => {
+    if (!mounted.current) {
+      void api.task.cancel(taskId).catch(() => undefined);
+      return;
+    }
+    releaseOwner();
+    const generation = ++taskGeneration.current;
+    const owner: SubscriptionOwner = {
+      dispose: undefined,
+      disposeRequested: false,
+      disposed: false,
+      generation,
+      kind: "task",
+      taskId,
+    };
+    ownerRef.current = owner;
+    replaceBatchActivity(undefined);
+    replaceActivity({
+      action: "Task started",
+      phase: "running",
+      progress: 0,
+      warnings: [],
     });
-    if (isFinalPhase(incoming)) {
+    try {
+      owner.dispose = api.task.subscribe(
+        taskId,
+        (event) => receiveTask(owner, event),
+      );
+      tryDispose(owner);
+    } catch {
+      releaseIntoFreshDocument(owner);
+      void api.task.cancel(taskId).catch(() => undefined);
+      replaceActivity({
+        action: "Task could not be started",
+        error: { message: "Task could not be started", retryable: false },
+        phase: "failed",
+        progress: 0,
+        warnings: [],
+      });
+    }
+  }, [
+    api,
+    receiveTask,
+    releaseIntoFreshDocument,
+    releaseOwner,
+    replaceActivity,
+    replaceBatchActivity,
+    tryDispose,
+  ]);
+
+  const receiveBatch = useCallback((
+    owner: BatchSubscriptionOwner,
+    event: BatchEvent,
+  ) => {
+    if (
+      !mounted.current ||
+      owner.disposed ||
+      owner.disposeRequested ||
+      ownerRef.current !== owner ||
+      owner.generation !== taskGeneration.current
+    ) {
+      return;
+    }
+    const current = batchActivityRef.current;
+    if (current === undefined || ["cancelled", "completed", "failed"].includes(
+      current.phase,
+    )) {
+      return;
+    }
+    if (current.phase === "cancelling" && event.phase === "running") return;
+    controlGeneration.current += 1;
+    controlInFlight.current = false;
+    replaceBatchActivity({
+      activity: event,
+      ...(event.error === undefined ? {} : { error: event.error.message }),
+      phase: event.phase,
+      topics: current.topics,
+    });
+    if (["cancelled", "completed", "failed"].includes(event.phase)) {
       releaseOwner(owner);
     }
-  }, [invalidateControl, releaseOwner, replaceTask]);
+  }, [releaseOwner, replaceBatchActivity]);
 
-  const cancelAbandonedTask = useCallback((taskId: string) => {
-    void api.task.cancel(taskId).catch(() => undefined);
-  }, [api]);
-
-  const startTask = async (): Promise<void> => {
-    const current = taskRef.current;
-    const owner = taskOwner.current;
-    const ownedTaskBlocksStart =
-      owner !== undefined && current !== undefined && current.id === owner.id && !isFinalPhase(current.phase);
-    if (
-      !utilityReady ||
-      filesRef.current.length === 0 ||
-      startInFlight.current ||
-      ownedTaskBlocksStart
-    ) {
-      return;
-    }
-
-    startInFlight.current = true;
-    const generation = ++startGeneration.current;
-    selectionGeneration.current += 1;
-    setSelectingFiles(false);
-    invalidateControl();
+  const onBatchStarting = useCallback((input: DesktopBatchCreateInputV1) => {
     releaseOwner();
-    const capturedFiles = [...filesRef.current];
-    replaceTask({ action: "Starting task", id: current?.id ?? "pending", phase: "starting", progress: 0 });
+    replaceActivity(undefined);
+    replaceBatchActivity({ phase: "starting", topics: input.topics });
+  }, [releaseOwner, replaceActivity, replaceBatchActivity]);
 
-    try {
-      const result = await api.task.start({ files: capturedFiles });
-      if (!mounted.current || generation !== startGeneration.current) {
-        cancelAbandonedTask(result.task_id);
-        return;
-      }
-      startInFlight.current = false;
-      const nextOwner: SubscriptionOwner = {
-        dispose: undefined,
-        disposeRequested: false,
-        disposed: false,
-        id: result.task_id,
-      };
-      taskOwner.current = nextOwner;
-      replaceTask({ action: "Task started", id: result.task_id, phase: "running", progress: 0 });
-      try {
-        nextOwner.dispose = api.task.subscribe(result.task_id, (event) => receiveTaskEvent(nextOwner, event));
-        tryDisposeOwner(nextOwner);
-      } catch {
-        releaseOwner(nextOwner);
-        cancelAbandonedTask(result.task_id);
-        replaceTask({
-          action: "Task could not be started",
-          id: result.task_id,
-          phase: "failed",
-          progress: 0,
-        });
-      }
-    } catch {
-      if (mounted.current && generation === startGeneration.current) {
-        startInFlight.current = false;
-        replaceTask({
-          action: "Task could not be started",
-          id: current?.id ?? "unavailable",
-          phase: "failed",
-          progress: current?.progress ?? 0,
-        });
-      }
+  const onBatchStartFailed = useCallback((input: DesktopBatchCreateInputV1) => {
+    releaseOwner();
+    replaceBatchActivity({
+      error: "Batch could not be started",
+      phase: "failed",
+      topics: input.topics,
+    });
+  }, [releaseOwner, replaceBatchActivity]);
+
+  const onBatchStarted = useCallback((
+    batchId: string,
+    input: DesktopBatchCreateInputV1,
+  ) => {
+    if (!mounted.current) {
+      void api.batch.cancel(batchId).catch(() => undefined);
+      return;
     }
-  };
+    releaseOwner();
+    const generation = ++taskGeneration.current;
+    const owner: BatchSubscriptionOwner = {
+      batchId,
+      dispose: undefined,
+      disposeRequested: false,
+      disposed: false,
+      generation,
+      kind: "batch",
+    };
+    ownerRef.current = owner;
+    replaceActivity(undefined);
+    replaceBatchActivity({ phase: "running", topics: input.topics });
+    try {
+      owner.dispose = api.batch.subscribe(
+        batchId,
+        (event) => receiveBatch(owner, event),
+      );
+      tryDispose(owner);
+    } catch {
+      releaseOwner(owner);
+      void api.batch.cancel(batchId).catch(() => undefined);
+      replaceBatchActivity({
+        error: "Batch could not be started",
+        phase: "failed",
+        topics: input.topics,
+      });
+    }
+  }, [
+    api,
+    receiveBatch,
+    releaseOwner,
+    replaceActivity,
+    replaceBatchActivity,
+    tryDispose,
+  ]);
 
-  const cancelTask = async (): Promise<void> => {
-    const owner = taskOwner.current;
-    const current = taskRef.current;
+  const cancelTask = useCallback(async () => {
+    const owner = ownerRef.current;
+    const current = activityRef.current;
     if (
-      owner === undefined ||
+      owner?.kind !== "task" ||
       current === undefined ||
-      current.id !== owner.id ||
-      isFinalPhase(current.phase) ||
       controlInFlight.current
     ) {
       return;
     }
     controlInFlight.current = true;
     const generation = ++controlGeneration.current;
-    replaceTask({ ...current, action: "Cancelling task", phase: "cancelling" });
+    replaceActivity({ ...current, action: "Cancelling task", phase: "cancelling" });
     try {
-      await api.task.cancel(owner.id);
+      await api.task.cancel(owner.taskId);
     } catch {
-      if (
-        mounted.current &&
-        generation === controlGeneration.current &&
-        taskOwner.current === owner &&
-        taskRef.current?.id === owner.id &&
-        !isFinalPhase(taskRef.current.phase)
-      ) {
-        replaceTask({ ...taskRef.current, action: "Task control failed", phase: "failed" });
+      if (mounted.current && generation === controlGeneration.current && ownerRef.current === owner) {
+        replaceActivity({
+          ...activityRef.current!,
+          action: "Task control failed",
+          error: { message: "Task control failed", retryable: true },
+          phase: "failed",
+        });
       }
     } finally {
       if (generation === controlGeneration.current) {
         controlInFlight.current = false;
       }
     }
-  };
+  }, [api, replaceActivity]);
 
-  const resumeTask = async (): Promise<void> => {
-    const owner = taskOwner.current;
-    const current = taskRef.current;
+  const resume = useCallback(async () => {
+    const owner = ownerRef.current;
+    const current = activityRef.current;
     if (
-      owner === undefined ||
+      owner?.kind !== "task" ||
       current === undefined ||
-      current.id !== owner.id ||
-      (current.phase !== "failed" && current.phase !== "interrupted") ||
       controlInFlight.current
     ) {
       return;
     }
     controlInFlight.current = true;
     const generation = ++controlGeneration.current;
-    const recoveryPhase = current.phase;
-    replaceTask({ ...current, action: "Resuming task", phase: "resuming" });
+    replaceActivity({ ...current, action: "Resuming task", phase: "resuming" });
     try {
-      await api.task.resume(owner.id);
-      if (
-        mounted.current &&
-        generation === controlGeneration.current &&
-        taskOwner.current === owner &&
-        taskRef.current?.id === owner.id &&
-        taskRef.current.phase === "resuming"
-      ) {
-        replaceTask({ ...taskRef.current, action: "Task resumed", phase: "running" });
+      await api.task.resume(owner.taskId);
+      if (mounted.current && generation === controlGeneration.current && ownerRef.current === owner) {
+        replaceActivity({ ...activityRef.current!, action: "Task resumed", phase: "running" });
       }
     } catch {
-      if (
-        mounted.current &&
-        generation === controlGeneration.current &&
-        taskOwner.current === owner &&
-        taskRef.current?.id === owner.id &&
-        !isFinalPhase(taskRef.current.phase)
-      ) {
-        replaceTask({ ...taskRef.current, action: "Task control failed", phase: recoveryPhase });
+      if (mounted.current && generation === controlGeneration.current && ownerRef.current === owner) {
+        replaceActivity({
+          ...activityRef.current!,
+          action: "Task control failed",
+          error: { message: "Task control failed", retryable: true },
+          phase: "failed",
+        });
       }
     } finally {
       if (generation === controlGeneration.current) {
         controlInFlight.current = false;
       }
     }
-  };
+  }, [api, replaceActivity]);
 
-  const ownsRenderedTask = task !== undefined && taskOwner.current?.id === task.id;
-  const startDisabled =
-    !utilityReady ||
-    files.length === 0 ||
-    startInFlight.current ||
-    task?.phase === "starting" ||
-    (ownsRenderedTask && !isFinalPhase(task.phase));
-  const selectDisabled = startInFlight.current || (ownsRenderedTask && !isFinalPhase(task.phase));
-  const showCancel = ownsRenderedTask && (task.phase === "running" || task.phase === "cancelling");
-  const showResume = ownsRenderedTask && (task.phase === "failed" || task.phase === "interrupted");
-  const resumeLabel = task?.phase === "failed" ? "Retry task" : "Resume task";
+  const cancelBatch = useCallback(async () => {
+    const owner = ownerRef.current;
+    const current = batchActivityRef.current;
+    if (
+      owner?.kind !== "batch" ||
+      current === undefined ||
+      controlInFlight.current
+    ) {
+      return;
+    }
+    controlInFlight.current = true;
+    const generation = ++controlGeneration.current;
+    replaceBatchActivity({ ...current, phase: "cancelling" });
+    try {
+      await api.batch.cancel(owner.batchId);
+    } catch {
+      if (
+        mounted.current &&
+        generation === controlGeneration.current &&
+        ownerRef.current === owner
+      ) {
+        replaceBatchActivity({
+          ...batchActivityRef.current!,
+          error: "Batch control failed",
+          phase: current.activity?.phase ?? "running",
+        });
+      }
+    } finally {
+      if (generation === controlGeneration.current) {
+        controlInFlight.current = false;
+      }
+    }
+  }, [api, replaceBatchActivity]);
+
+  const onTaskStarting = useCallback(() => {
+    replaceBatchActivity(undefined);
+    replaceActivity({
+      action: "Starting task",
+      phase: "starting",
+      progress: 0,
+      warnings: [],
+    });
+  }, [replaceActivity, replaceBatchActivity]);
+
+  const onTaskStartFailed = useCallback(() => {
+    replaceBatchActivity(undefined);
+    replaceActivity({
+      action: "Task could not be started",
+      error: { message: "Task could not be started", retryable: false },
+      phase: "failed",
+      progress: 0,
+      warnings: [],
+    });
+  }, [replaceActivity, replaceBatchActivity]);
+
+  const taskActive = activity?.phase === "starting" || (
+    ownerRef.current?.kind === "task" && activity !== undefined && ![
+      "cancelled",
+      "completed",
+    ].includes(activity.phase)
+  );
+  const batchActive = batchActivity?.phase === "starting" || (
+    ownerRef.current?.kind === "batch" && batchActivity !== undefined && ![
+      "cancelled",
+      "completed",
+      "failed",
+    ].includes(batchActivity.phase)
+  );
+  const active = taskActive || batchActive || agentActive;
+  useEffect(() => {
+    onActiveChange?.(active);
+  }, [active, onActiveChange]);
+
+  useEffect(() => {
+    if (templateEntry !== undefined && !active) {
+      setCreationSurface("direct");
+      setCreationKind("script");
+    }
+  }, [active, templateEntry]);
 
   return (
-    <section className="workbench-band" id="tasks" aria-labelledby="tasks-heading">
-      <div className="band-content task-content">
-        <div className="section-heading">
-          <div>
-            <p className="section-kicker">Tasks</p>
-            <h2 id="tasks-heading">Workspace</h2>
-          </div>
-          <button
-            className="action-button"
-            disabled={startDisabled}
-            onClick={() => void startTask()}
-            type="button"
-          >
-            <FileVideo aria-hidden="true" size={17} />
-            <span>Start task</span>
-          </button>
-        </div>
-
-        <div className="task-grid">
-          <div className="file-control">
-            <div className="control-label-row">
-              <p className="control-title" id="selected-files-heading">Selected files</p>
+    <section aria-labelledby="tasks-heading" className="workbench-band" id="tasks">
+      <div className="band-content task-content quick-create-flow">
+        <div className="task-workspace-heading">
+          <div className="task-heading-copy">
+            <p className="section-kicker">{t("tasks.kicker")}</p>
+            <h2 id="tasks-heading">{t("tasks.heading")}</h2>
+            <div
+              aria-label={t("agent.mode.group")}
+              className="segmented-control creation-surface-control"
+              role="radiogroup"
+            >
               <button
-                aria-busy={selectingFiles}
-                className="secondary-button"
-                disabled={selectDisabled}
-                onClick={() => void selectFiles()}
+                aria-checked={creationSurface === "direct"}
+                disabled={active}
+                onClick={() => setCreationSurface("direct")}
+                role="radio"
+                title={t("agent.mode.direct")}
                 type="button"
               >
-                <FolderOpen aria-hidden="true" size={17} />
-                <span>Select files</span>
+                <MousePointer2 aria-hidden="true" size={15} />
+                <span>{t("agent.mode.direct")}</span>
+              </button>
+              <button
+                aria-checked={creationSurface === "agent"}
+                disabled={active}
+                onClick={() => setCreationSurface("agent")}
+                role="radio"
+                title={t("agent.mode.agent")}
+                type="button"
+              >
+                <Sparkles aria-hidden="true" size={15} />
+                <span>{t("agent.mode.agent")}</span>
               </button>
             </div>
-            {files.length > 0 ? (
-              <ul aria-labelledby="selected-files-heading" className="file-list">
-                {files.map((file) => (
-                  <li key={file}>{file}</li>
-                ))}
-              </ul>
-            ) : (
-              <p aria-labelledby="selected-files-heading" className="quiet-text">No files selected</p>
-            )}
-            {fileError !== undefined ? <p className="error-text" role="alert">{fileError}</p> : null}
           </div>
-
-          {task === undefined ? (
-            <p className="quiet-text task-empty">No active task</p>
-          ) : (
-            <article className={`task-card task-card--${task.phase}`} aria-label="Task activity">
-              <p aria-atomic="true" aria-live="polite" className="visually-hidden">
-                {task.phase}: {task.action}
-              </p>
-              <div className="task-card-header">
-                <div>
-                  <p className="task-status">{task.phase}</p>
-                  <h3>{task.action}</h3>
-                </div>
-                {showCancel ? (
-                  <button
-                    aria-label="Cancel task"
-                    className="icon-button icon-button--danger"
-                    disabled={task.phase === "cancelling"}
-                    onClick={() => void cancelTask()}
-                    title="Cancel task"
-                    type="button"
-                  >
-                    <Square aria-hidden="true" size={16} />
-                  </button>
-                ) : null}
-                {showResume ? (
-                  <button
-                    aria-label={resumeLabel}
-                    className="icon-button"
-                    onClick={() => void resumeTask()}
-                    title={resumeLabel}
-                    type="button"
-                  >
-                    <RotateCcw aria-hidden="true" size={16} />
-                  </button>
-                ) : null}
-              </div>
-              <progress
-                aria-label="Task progress"
-                className="task-progress"
-                max={100}
-                value={task.progress}
-              />
-              {(task.phase === "failed" || task.phase === "interrupted") ? (
-                <p className="task-warning">
-                  <TriangleAlert aria-hidden="true" size={15} />
-                  <span>{task.phase === "failed" ? "Task needs attention" : "Task can be resumed"}</span>
-                </p>
-              ) : null}
-              {task.phase === "cancelled" ? (
-                <p className="task-warning">
-                  <Ban aria-hidden="true" size={15} />
-                  <span>Task cancelled</span>
-                </p>
-              ) : null}
-            </article>
-          )}
+          {creationSurface === "direct" ? (
+            <div aria-label={t("tasks.sourceGroup")} className="segmented-control source-type-control" role="group">
+            <button
+              aria-label={t("tasks.source.script")}
+              aria-pressed={creationKind === "script"}
+              disabled={active}
+              onClick={() => setCreationKind("script")}
+              title={t("tasks.source.script")}
+              type="button"
+            >
+              <FileText aria-hidden="true" size={15} />
+              <span>{t("tasks.source.script")}</span>
+            </button>
+            <button
+              aria-label={t("tasks.source.assets")}
+              aria-pressed={creationKind === "assets"}
+              disabled={active}
+              onClick={() => setCreationKind("assets")}
+              title={t("tasks.source.assets")}
+              type="button"
+            >
+              <Images aria-hidden="true" size={15} />
+              <span>{t("tasks.source.assets")}</span>
+            </button>
+            <button
+              aria-label={t("tasks.source.avatar")}
+              aria-pressed={creationKind === "avatar"}
+              disabled={active}
+              onClick={() => setCreationKind("avatar")}
+              title={t("tasks.source.avatar")}
+              type="button"
+            >
+              <UserRound aria-hidden="true" size={15} />
+              <span>{t("tasks.source.avatar")}</span>
+            </button>
+            <button
+              aria-label={t("tasks.source.motion")}
+              aria-pressed={creationKind === "motion"}
+              disabled={active}
+              onClick={() => setCreationKind("motion")}
+              title={t("tasks.source.motion")}
+              type="button"
+            >
+              <Clapperboard aria-hidden="true" size={15} />
+              <span>{t("tasks.source.motion")}</span>
+            </button>
+            <button
+              aria-label={t("tasks.source.transfer")}
+              aria-pressed={creationKind === "transfer"}
+              disabled={active}
+              onClick={() => setCreationKind("transfer")}
+              title={t("tasks.source.transfer")}
+              type="button"
+            >
+              <Blend aria-hidden="true" size={15} />
+              <span>{t("tasks.source.transfer")}</span>
+            </button>
+            <button
+              aria-label={t("tasks.source.batch")}
+              aria-pressed={creationKind === "batch"}
+              disabled={active}
+              onClick={() => setCreationKind("batch")}
+              title={t("tasks.source.batch")}
+              type="button"
+            >
+              <ListVideo aria-hidden="true" size={15} />
+              <span>{t("tasks.source.batch")}</span>
+            </button>
+            </div>
+          ) : null}
         </div>
+        {creationSurface === "agent" ? (
+          <AgentPlanningWorkspace
+            api={api.agent}
+            onActiveChange={setAgentActive}
+            onTaskStarted={onStarted}
+            utilityReady={utilityReady}
+          />
+        ) : creationKind === "script" ? (
+          <QuickCreateForm
+            active={active}
+            api={api}
+            onStartFailed={onTaskStartFailed}
+            onStarted={onStarted}
+            onStarting={onTaskStarting}
+            prepareCycle={prepareCycle}
+            {...(active || templateEntry === undefined ? {} : { templateEntry })}
+            utilityReady={utilityReady}
+            workflowCatalogRevision={workflowCatalogRevision}
+          />
+        ) : creationKind === "assets" ? (
+          <AssetCreateForm
+            active={active}
+            api={api}
+            onStartFailed={onTaskStartFailed}
+            onStarted={onStarted}
+            onStarting={onTaskStarting}
+            prepareCycle={prepareCycle}
+            utilityReady={utilityReady}
+          />
+        ) : creationKind === "avatar" ? (
+          <DigitalHumanForm
+            active={active}
+            api={api}
+            onStartFailed={onTaskStartFailed}
+            onStarted={onStarted}
+            onStarting={onTaskStarting}
+            prepareCycle={prepareCycle}
+            utilityReady={utilityReady}
+          />
+        ) : creationKind === "motion" ? (
+          <ImageToVideoForm
+            active={active}
+            api={api}
+            onStartFailed={onTaskStartFailed}
+            onStarted={onStarted}
+            onStarting={onTaskStarting}
+            prepareCycle={prepareCycle}
+            utilityReady={utilityReady}
+            workflowCatalogRevision={workflowCatalogRevision}
+          />
+        ) : creationKind === "transfer" ? (
+          <ActionTransferForm
+            active={active}
+            api={api}
+            onStartFailed={onTaskStartFailed}
+            onStarted={onStarted}
+            onStarting={onTaskStarting}
+            prepareCycle={prepareCycle}
+            utilityReady={utilityReady}
+            workflowCatalogRevision={workflowCatalogRevision}
+          />
+        ) : (
+          <BatchCreateForm
+            active={active}
+            api={api}
+            onStartFailed={onBatchStartFailed}
+            onStarted={onBatchStarted}
+            onStarting={onBatchStarting}
+            utilityReady={utilityReady}
+            workflowCatalogRevision={workflowCatalogRevision}
+          />
+        )}
+        {(ownerRef.current?.kind === "batch" || (
+          creationSurface === "direct" && creationKind === "batch"
+        )) ? (
+          <BatchActivity
+            {...(batchActivity === undefined ? {} : { activity: batchActivity })}
+            onCancel={() => void cancelBatch()}
+          />
+        ) : (
+          <TaskActivity
+            {...(activity === undefined ? {} : { activity })}
+            onCancel={() => void cancelTask()}
+            onResume={() => void resume()}
+          />
+        )}
       </div>
     </section>
   );
+}
+
+function eventPhase(eventType: TaskEvent["event_type"]): TaskPhase {
+  switch (eventType) {
+    case "cancelled":
+    case "completed":
+    case "failed":
+    case "interrupted":
+      return eventType;
+    case "progress":
+    case "running":
+      return "running";
+  }
+}
+
+function projectedWarnings(output: unknown): readonly ActivityWarning[] {
+  if (output === null || typeof output !== "object" || Array.isArray(output)) {
+    return [];
+  }
+  const warnings = Reflect.get(output, "warnings");
+  if (!Array.isArray(warnings)) {
+    return [];
+  }
+  return warnings.flatMap((warning) => {
+    if (warning === null || typeof warning !== "object" || Array.isArray(warning)) {
+      return [];
+    }
+    const message = Reflect.get(warning, "message");
+    return typeof message === "string" && message.length > 0 && message.length <= 1_024
+      ? [{ message }]
+      : [];
+  });
 }

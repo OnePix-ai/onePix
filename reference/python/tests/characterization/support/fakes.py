@@ -77,9 +77,13 @@ class FakePersistenceService:
         recorder: TraceRecorder,
         *,
         error: Exception | None = None,
+        metadata_error: Exception | None = None,
+        storyboard_error: Exception | None = None,
     ) -> None:
         self.recorder = recorder
         self.error = error
+        self.metadata_error = metadata_error if metadata_error is not None else error
+        self.storyboard_error = storyboard_error if storyboard_error is not None else error
 
     async def save_task_metadata(self, task_id: str, metadata: dict) -> None:
         self.recorder.record(
@@ -91,10 +95,10 @@ class FakePersistenceService:
                 "task_id": task_id,
                 "video_path": metadata["result"]["video_path"],
             },
-            error=self.error,
+            error=self.metadata_error,
         )
-        if self.error:
-            raise self.error
+        if self.metadata_error:
+            raise self.metadata_error
 
     async def save_storyboard(self, task_id: str, storyboard: Storyboard) -> None:
         self.recorder.record(
@@ -106,10 +110,10 @@ class FakePersistenceService:
                 "task_id": task_id,
                 "title": storyboard.title,
             },
-            error=self.error,
+            error=self.storyboard_error,
         )
-        if self.error:
-            raise self.error
+        if self.storyboard_error:
+            raise self.storyboard_error
 
 
 class FakeVideoService:

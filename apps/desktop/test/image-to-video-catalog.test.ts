@@ -1,0 +1,238 @@
+import { imageToVideoCapabilityEntrySchema } from "@onepix/contracts";
+import type {
+  ModelDescriptor,
+  ProviderRegistrySnapshot,
+  WorkflowDescriptor,
+} from "@onepix/model-ports";
+import {
+  createProviderConfigSnapshot,
+  type RunningHubWorkflowBundle,
+} from "@onepix/provider-adapters";
+import { describe, expect, it } from "vitest";
+import { ZodError } from "zod";
+
+import {
+  createImageToVideoCapabilityCatalog,
+  isFirstFrameImageToVideoRoles,
+} from "../src/utility/provider/image-to-video-catalog.js";
+import type { UtilityWorkflowCatalog } from
+  "../src/utility/provider/workflow-catalog.js";
+
+const adapter = { id: "dashscope-media", version: "1.0.0" } as const;
+const i2vModel: ModelDescriptor = {
+  adapter,
+  capabilities: ["video"],
+  input_modalities: ["text", "image", "video", "audio"],
+  model_id: "wan2.7-i2v-2026-04-25",
+  output_modalities: ["video"],
+  parameter_schema: {},
+  provider_id: "dashscope",
+  verified: true,
+  version: "2026-04-25",
+};
+const r2vModel: ModelDescriptor = {
+  ...i2vModel,
+  model_id: "wan2.7-r2v-2026-06-12",
+  version: "2026-06-12",
+};
+const workflow: WorkflowDescriptor = {
+  adapter: { id: "runninghub", version: "1.0.0" },
+  capabilities: ["video"],
+  digest: "a".repeat(64),
+  display_name: "I2V LTX2",
+  model_id: "workflow-runtime",
+  parameter_schema: {},
+  provider_id: "runninghub",
+  supports_cancel: false,
+  version: "1.0.0",
+  workflow_id: "i2v-ltx2",
+};
+
+const snapshot = createProviderConfigSnapshot({
+  defaults: {},
+  profiles: [{
+    adapter,
+    credential_kind: "bearer",
+    credential_ref: "credential_01j00000000000000000000000",
+    display_name: "DashScope Direct Media",
+    enabled: true,
+    endpoint: {
+      kind: "https",
+      origin: "https://dashscope.aliyuncs.com",
+      proxy: null,
+    },
+    limits: {
+      concurrency: 1,
+      connect_timeout_ms: 1_000,
+      first_byte_timeout_ms: 1_000,
+      idle_timeout_ms: 1_000,
+      max_attempts: 1,
+      retry_base_delay_ms: 1,
+      retry_max_delay_ms: 1,
+      total_timeout_ms: 1_000,
+    },
+    models: [i2vModel, r2vModel],
+    profile_id: "provider_profile_01j00000000000000000000000",
+    provider_id: "dashscope",
+    result_origins: ["https://dashscope-result.example"],
+  }],
+  revision: 1,
+  schema_version: 3,
+});
+
+const mapping: RunningHubWorkflowBundle = {
+  descriptor: workflow,
+  inputs: [
+    {
+      input_field: "image",
+      media_kind: "image",
+      node_id: "1",
+      parameter: "image",
+      required: true,
+      source: "resource",
+    },
+    {
+      input_field: "prompt",
+      node_id: "2",
+      parameter: "prompt",
+      required: true,
+      source: "parameter",
+    },
+  ],
+  kind: "runninghub",
+  outputs: [{ media_kind: "video", node_id: "3", output: "video" }],
+  provider_digest: "b".repeat(64),
+  remote_workflow_ref: "123456",
+  source_sha256: "c".repeat(64),
+  source_workflow_digest: "d".repeat(64),
+};
+
+function registry(): ProviderRegistrySnapshot {
+  const unsupported = () => { throw new Error("unused"); };
+  const value: ProviderRegistrySnapshot = {
+    catalog: [r2vModel, i2vModel],
+    defaults: {},
+    resolveImage: unsupported,
+    resolveSpeech: unsupported,
+    resolveText: unsupported,
+    resolveVideo: unsupported,
+    resolveVision: unsupported,
+    resolveWorkflow: unsupported,
+    retain: unsupported,
+    snapshot,
+    snapshot_id: snapshot.snapshot_id,
+    videoInputRoles(selection) {
+      return selection.model_id === i2vModel.model_id
+        ? Object.freeze(["first_frame", "last_frame", "driving_audio"])
+        : Object.freeze([
+            "first_frame",
+            "reference_image",
+            "reference_video",
+            "reference_audio",
+          ]);
+    },
+    workflow_catalog: [workflow],
+  };
+  return value;
+}
+
+function workflowCatalog(
+  runningHubMappings: readonly RunningHubWorkflowBundle[] = [mapping],
+): UtilityWorkflowCatalog {
+  return {
+    comfyUiBundles: [],
+    entries: [],
+    runningHubMappings,
+    runningHubSources: [],
+  };
+}
+
+describe("Image-to-Video capability catalog", () => {
+  it("keeps exact first-frame direct models and canonical ready workflows", () => {
+    const catalog = createImageToVideoCapabilityCatalog(
+      registry(),
+      workflowCatalog(),
+    );
+
+    expect(catalog).toEqual([
+      {
+        display_name:
+          "wan2.7-i2v-2026-04-25 (DashScope Direct Media)",
+        selection: {
+          model_id: "wan2.7-i2v-2026-04-25",
+          provider_id: "dashscope",
+        },
+        source: "direct",
+      },
+      {
+        display_name: "I2V LTX2 (runninghub)",
+        selection: {
+          model_id: "workflow-runtime",
+          provider_id: "runninghub",
+          workflow_id: "i2v-ltx2",
+        },
+        source: "workflow",
+      },
+    ]);
+    expect(Object.isFrozen(catalog)).toBe(true);
+    expect(Object.isFrozen(catalog[0])).toBe(true);
+  });
+
+  it("fails closed for R2V roles and non-canonical workflow bundles", () => {
+    expect(isFirstFrameImageToVideoRoles([
+      "first_frame",
+      "last_frame",
+      "driving_audio",
+    ])).toBe(true);
+    expect(isFirstFrameImageToVideoRoles([
+      "first_frame",
+      "reference_image",
+    ])).toBe(false);
+    expect(isFirstFrameImageToVideoRoles(["reference_image"])).toBe(false);
+
+    const extraOutput = {
+      ...mapping,
+      outputs: [
+        ...mapping.outputs,
+        { media_kind: "image" as const, node_id: "4", output: "preview" },
+      ],
+    };
+    expect(createImageToVideoCapabilityCatalog(
+      registry(),
+      workflowCatalog([extraOutput]),
+    )).toEqual([
+      expect.objectContaining({ source: "direct" }),
+    ]);
+  });
+
+  it("rejects source and workflow identity mismatches at the shared boundary", () => {
+    const direct = {
+      display_name: "Direct",
+      selection: {
+        model_id: "model",
+        provider_id: "provider",
+      },
+      source: "direct" as const,
+    };
+
+    expect(imageToVideoCapabilityEntrySchema.parse(direct)).toEqual(direct);
+    for (const value of [
+      {
+        ...direct,
+        selection: { ...direct.selection, workflow_id: "i2v-workflow" },
+      },
+      { ...direct, source: "workflow" },
+      { ...direct, endpoint: "https://secret.example" },
+      {
+        ...direct,
+        display_name: "https://private.example/models?token=secret",
+      },
+      { ...direct, display_name: "/private/provider/model" },
+      { ...direct, display_name: "Model\nAuthorization: bearer-secret" },
+    ]) {
+      expect(() => imageToVideoCapabilityEntrySchema.parse(value)).toThrow(
+        ZodError,
+      );
+    }
+  });
+});

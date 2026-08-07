@@ -1,20 +1,39 @@
-import { Grid2X2, ListTodo, Settings } from "lucide-react";
+import {
+  Grid2X2,
+  History,
+  LayoutTemplate,
+  ListTodo,
+  Settings,
+} from "lucide-react";
+import type { TemplateSummary } from "@onepix/contracts";
 import { useCallback, useEffect, useRef, useState } from "react";
 
+import { HistoryWorkbench } from "./features/history/HistoryWorkbench.js";
 import { SettingsPanel } from "./features/settings/SettingsPanel.js";
 import { SystemStatus, type HealthState } from "./features/system/SystemStatus.js";
 import { TaskWorkspace } from "./features/tasks/TaskWorkspace.js";
+import { TemplatePreview } from "./features/templates/TemplatePreview.js";
+import {
+  templateEntryRequest,
+  type TemplateEntryRequest,
+} from "./features/templates/template-entry.js";
+import { LocaleProvider, useI18n } from "./localization/LocaleProvider.js";
 
 function layoutFor(width: number): "compact" | "wide" {
   return width < 640 ? "compact" : "wide";
 }
 
-export default function App(): React.JSX.Element {
+function Workbench(): React.JSX.Element {
   const api = window.onePix;
+  const { t } = useI18n();
   const [health, setHealth] = useState<HealthState>("loading");
   const [layout, setLayout] = useState(() => layoutFor(window.innerWidth));
+  const [templateEntry, setTemplateEntry] = useState<TemplateEntryRequest>();
+  const [workflowActive, setWorkflowActive] = useState(false);
+  const [workflowCatalogRevision, setWorkflowCatalogRevision] = useState(0);
   const healthGeneration = useRef(0);
   const mounted = useRef(false);
+  const templateEntryCounter = useRef(0);
 
   const refreshHealth = useCallback(async () => {
     const generation = ++healthGeneration.current;
@@ -48,27 +67,74 @@ export default function App(): React.JSX.Element {
     return () => window.removeEventListener("resize", updateLayout);
   }, []);
 
+  const workflowCatalogChanged = useCallback(() => {
+    setWorkflowCatalogRevision((revision) => revision + 1);
+  }, []);
+
+  const useTemplate = useCallback((template: TemplateSummary) => {
+    if (workflowActive) return;
+    const requestId = ++templateEntryCounter.current;
+    setTemplateEntry(templateEntryRequest(template, requestId));
+    window.location.hash = "tasks";
+  }, [workflowActive]);
+
   return (
-    <main aria-label="onePix workbench" className="app-shell" data-layout={layout}>
+    <main
+      aria-label={t("app.label")}
+      className="app-shell"
+      data-layout={layout}
+      data-onepix-workbench="ready"
+    >
       <header className="app-header">
         <div className="header-content">
           <a className="brand" href="#tasks">
             <Grid2X2 aria-hidden="true" size={19} />
-            <h1>onePix / 一素</h1>
+            <h1>{t("app.brand")}</h1>
           </a>
-          <nav aria-label="Workbench navigation" className="app-nav">
-            <a aria-label="Tasks" href="#tasks" title="Tasks">
+          <nav aria-label={t("app.navigation")} className="app-nav">
+            <a aria-label={t("nav.tasks")} href="#tasks" title={t("nav.tasks")}>
               <ListTodo aria-hidden="true" size={18} />
             </a>
-            <a aria-label="Settings" href="#settings" title="Settings">
+            <a aria-label={t("nav.templates")} href="#templates" title={t("nav.templates")}>
+              <LayoutTemplate aria-hidden="true" size={18} />
+            </a>
+            <a aria-label={t("nav.history")} href="#history" title={t("nav.history")}>
+              <History aria-hidden="true" size={18} />
+            </a>
+            <a aria-label={t("nav.settings")} href="#settings" title={t("nav.settings")}>
               <Settings aria-hidden="true" size={18} />
             </a>
           </nav>
         </div>
       </header>
       <SystemStatus onRetry={() => void refreshHealth()} state={health} />
-      <TaskWorkspace api={api} utilityReady={health === "ready"} />
-      <SettingsPanel api={api} />
+      <TaskWorkspace
+        api={api}
+        onActiveChange={setWorkflowActive}
+        {...(templateEntry === undefined ? {} : { templateEntry })}
+        utilityReady={health === "ready"}
+        workflowCatalogRevision={workflowCatalogRevision}
+      />
+      <TemplatePreview
+        active={workflowActive}
+        api={api}
+        onUseTemplate={useTemplate}
+        utilityReady={health === "ready"}
+      />
+      <HistoryWorkbench api={api.history} utilityReady={health === "ready"} />
+      <SettingsPanel
+        api={api}
+        onWorkflowCatalogChanged={workflowCatalogChanged}
+      />
     </main>
+  );
+}
+
+export default function App(): React.JSX.Element {
+  const api = window.onePix;
+  return (
+    <LocaleProvider settings={api.settings}>
+      <Workbench />
+    </LocaleProvider>
   );
 }

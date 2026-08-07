@@ -15,6 +15,7 @@ from contextlib import ExitStack
 from dataclasses import asdict
 from datetime import datetime
 from pathlib import Path
+from types import SimpleNamespace
 from unittest.mock import patch
 from urllib.parse import parse_qsl, urlsplit
 
@@ -42,21 +43,42 @@ from pixelle_video.pipelines.standard import StandardPipeline
 from pixelle_video.services.persistence import PersistenceService
 from pixelle_video.utils.content_generators import split_narration_script
 from pixelle_video.utils.os_util import get_resource_path
+from web.utils.batch_manager import SimpleBatchManager
 
 SCENARIO_CATALOG = REFERENCE_ROOT / "tests" / "fixtures" / "scenarios.json"
 MEDIA_FIXTURE_MANIFEST = REFERENCE_ROOT / "tests" / "fixtures" / "media" / "manifest.json"
 LEGACY_FIXTURE = REFERENCE_ROOT / "tests" / "fixtures" / "legacy-history" / "v1"
 TASK_ID = "20260711_120000_ab12"
 LEGACY_TASK_ID = "20250102_030405_abcd"
-REPRESENTATIVE_SCENARIOS = (
-    "standard.generate.single",
-    "standard.fixed.paragraph",
-    "standard.fixed.line",
-    "standard.fixed.sentence",
-    "template.static.portrait",
-    "resource.custom-override",
-    "history.legacy-v1",
-    "error.cancel",
+M4_REFERENCE_SCENARIOS = tuple(
+    sorted(
+        {
+            "batch.continue-after-failure",
+            "error.cancel",
+            "standard.bgm.loop",
+            "standard.bgm.none",
+            "standard.bgm.truncate",
+            "standard.fixed.empty",
+            "standard.fixed.line",
+            "standard.fixed.paragraph",
+            "standard.fixed.sentence",
+            "standard.generate.single",
+            "standard.persistence-warning",
+            "standard.runninghub.concurrent",
+            "template.image.landscape",
+            "template.static.portrait",
+            "template.video.square",
+        }
+    )
+)
+REPRESENTATIVE_SCENARIOS = tuple(
+    sorted(
+        {
+            *M4_REFERENCE_SCENARIOS,
+            "history.legacy-v1",
+            "resource.custom-override",
+        }
+    )
 )
 REQUIRED_FIELDS = (
     "schema_version",
@@ -298,12 +320,18 @@ async def _run_standard(
         title="Fixture title",
         image_prompts=prompts,
     )
+    is_parallel = scenario_id == "standard.runninghub.concurrent"
+    is_persistence_warning = scenario_id == "standard.persistence-warning"
     processor_type = _CancellingFrameProcessor if scenario_id == "error.cancel" else FakeFrameProcessor
     processor = processor_type(
         recorder,
         durations={index: float(index + 1) for index in range(len(narrations))},
+        delays={0: 0.02, 1: 0.0} if is_parallel else None,
     )
-    persistence = FakePersistenceService(recorder)
+    persistence = FakePersistenceService(
+        recorder,
+        storyboard_error=OSError("disk full") if is_persistence_warning else None,
+    )
     core = FakeCore(recorder, frame_processor=processor, persistence=persistence)
     pipeline = StandardPipeline(core)
     video = FakeVideoService(recorder, output_bytes=b"onepix-reference-video\n")
@@ -335,15 +363,29 @@ async def _run_standard(
             "mode": scenario["mode"],
             "media_width": 1080,
             "media_height": 1920,
-            "media_workflow": "selfhost/image_fixture.json",
+            "media_workflow": params.get(
+                "media_workflow",
+                "selfhost/image_fixture.json",
+            ),
             "frame_template": params.get(
                 "frame_template",
                 "1080x1920/image_default.html",
             ),
         }
     )
+    requested_bgm_mode = params.get("bgm_mode")
+    if requested_bgm_mode == "truncate":
+        params["bgm_mode"] = "once"
+    elif requested_bgm_mode == "none":
+        params["bgm_mode"] = "loop"
+        params["bgm_path"] = None
+    runninghub_concurrent_limit = int(
+        params.get("runninghub_concurrent_limit", 1)
+    )
     status = "completed"
     result = None
+    from pixelle_video.config import config_manager
+
     with ExitStack() as stack:
         stack.enter_context(
             patch("pixelle_video.pipelines.standard.create_task_output_dir", create_task_output_dir)
@@ -372,6 +414,13 @@ async def _run_standard(
         )
         stack.enter_context(patch("pixelle_video.pipelines.standard.VideoService", lambda: video))
         stack.enter_context(patch("pixelle_video.pipelines.standard.datetime", _FrozenDatetime))
+        stack.enter_context(
+            patch.object(
+                config_manager.config.comfyui,
+                "runninghub_concurrent_limit",
+                runninghub_concurrent_limit,
+            )
+        )
         try:
             result = await pipeline(
                 str(scenario["input"]),
@@ -382,6 +431,14 @@ async def _run_standard(
             status = "cancelled"
 
     trace = [asdict(record) for record in recorder.records if record.kind != "progress"]
+    for record in trace:
+        if record["name"] != "video.concat_videos":
+            continue
+        args = record["args"]
+        if args["bgm_path"] is None:
+            args["bgm_mode"] = "none"
+        elif args["bgm_mode"] == "once":
+            args["bgm_mode"] = "truncate"
     progress = [
         {"sequence": record.sequence, "event_type": record.name, **record.args}
         for record in recorder.records
@@ -420,6 +477,78 @@ async def _run_standard(
         }
     ]
     return trace, progress, storyboard, metadata, artifacts, media_probes
+
+
+async def _run_batch(
+    scenario: dict[str, JsonValue],
+    output_dir: Path,
+    seed: int,
+) -> tuple[list[dict], list[dict], dict, dict, list[dict], list[dict]]:
+    recorder = TraceRecorder.for_root(output_dir)
+
+    class FakePixelle:
+        async def generate_video(self, **params):
+            topic = params["text"]
+            recorder.record(
+                kind="batch",
+                name="batch.generate.start",
+                args={"topic": topic},
+            )
+            if topic == "fixture failure":
+                raise RuntimeError("fixture failure")
+            recorder.record(
+                kind="batch",
+                name="batch.generate.complete",
+                args={"topic": topic},
+            )
+            return SimpleNamespace(
+                video_path=str(output_dir / f"task-{topic}" / "final.mp4")
+            )
+
+    topics = scenario["input"]
+    if not isinstance(topics, list) or not all(
+        isinstance(topic, str) for topic in topics
+    ):
+        raise ValueError("batch scenario input must be a list of topics")
+    result = await asyncio.to_thread(
+        SimpleBatchManager().execute_batch,
+        FakePixelle(),
+        topics,
+        {"title_prefix": "Batch"},
+    )
+    results = [
+        {
+            "index": item["index"],
+            "status": item["status"],
+            "topic": item["topic"],
+        }
+        for item in result["results"]
+    ]
+    errors = [
+        {
+            "index": item["index"],
+            "status": item["status"],
+            "topic": item["topic"],
+        }
+        for item in result["errors"]
+    ]
+    return (
+        [asdict(record) for record in recorder.records],
+        [],
+        {},
+        {
+            "failed_count": result["failed_count"],
+            "pipeline": "batch",
+            "results": results,
+            "errors": errors,
+            "seed": seed,
+            "status": "completed",
+            "success_count": result["success_count"],
+            "total_count": result["total_count"],
+        },
+        [],
+        [],
+    )
 
 
 def _run_resource(
@@ -506,7 +635,9 @@ async def _build_manifest(
     seed: int,
 ) -> dict[str, JsonValue]:
     random.seed(seed)
-    if scenario_id == "resource.custom-override":
+    if scenario_id == "batch.continue-after-failure":
+        values = await _run_batch(scenario, output_dir, seed)
+    elif scenario_id == "resource.custom-override":
         values = _run_resource(scenario, output_dir, seed)
     elif scenario_id == "history.legacy-v1":
         values = await _run_history(output_dir, seed)
@@ -520,7 +651,7 @@ async def _build_manifest(
     normalized = normalize_value(
         {
             "schema_version": 1,
-            "implementation": "python-0.2.0",
+            "implementation": "python-0.3.0",
             "scenario_id": scenario_id,
             "input": scenario,
             "trace": trace,

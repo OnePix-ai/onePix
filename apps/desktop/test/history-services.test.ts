@@ -1,0 +1,759 @@
+import {
+  createActionTransferInput,
+  createAssetBasedInput,
+  createDigitalHumanInput,
+  createImageToVideoInput,
+  createStandardInput,
+} from "@onepix/application";
+import { historyImportResultSchema } from "@onepix/contracts";
+import {
+  storyboardSchema,
+  templateBundleRefSchema,
+  taskMetadataSchema,
+  taskRunSchema,
+  type ArtifactRecord,
+  type TaskEventRecordV1,
+  type TaskId,
+  type TaskMetadata,
+  type TaskRunV1,
+} from "@onepix/domain";
+import type {
+  HistoryReconcileResult,
+  HistoryStoredBundle,
+} from "@onepix/persistence";
+import { describe, expect, it } from "vitest";
+
+import {
+  createDesktopHistoryService,
+  type DesktopHistoryRepository,
+} from "../src/utility/history/services.js";
+
+const SIGNAL = new AbortController().signal;
+const TEMPLATE = templateBundleRefSchema.parse({
+  digest: "a".repeat(64),
+  id: "onepix.1080x1920.image-default",
+  version: "1.0.0",
+});
+const SELECTION = {
+  model_id: "fixture-model",
+  provider_id: "fixture-provider",
+} as const;
+
+function resource(taskId: TaskId, suffix: string, digest = "b".repeat(64)) {
+  return {
+    digest,
+    id: `res_${suffix.padStart(26, "0")}`,
+    schema_version: 1 as const,
+    task_id: taskId,
+  };
+}
+
+function run(
+  taskId: TaskId,
+  pipelineId: string,
+  createdAt: string,
+  status: TaskRunV1["status"] = "completed",
+  error?: TaskRunV1["error"],
+): TaskRunV1 {
+  return taskRunSchema.parse({
+    created_at: createdAt,
+    ...(error === undefined ? {} : { error }),
+    pipeline_id: pipelineId,
+    pipeline_version: "1.0.0",
+    schema_version: 1,
+    status,
+    task_id: taskId,
+    updated_at: createdAt,
+  });
+}
+
+function artifact(
+  taskId: TaskId,
+  path: string,
+  kind: "image" | "video",
+  digest: string,
+): ArtifactRecord {
+  return {
+    created_at: "2026-08-04T08:00:00.000Z",
+    kind,
+    path,
+    schema_version: 1,
+    sha256: digest,
+    size: kind === "video" ? 512 : 128,
+    task_id: taskId,
+  } as ArtifactRecord;
+}
+
+function metadata(
+  taskId: TaskId,
+  input: Record<string, unknown>,
+  title?: string,
+): TaskMetadata {
+  return taskMetadataSchema.parse({
+    completed_at: "2026-08-04T08:00:10.000Z",
+    created_at: "2026-08-04T08:00:00.000Z",
+    input: title === undefined ? input : { ...input, title },
+    result: null,
+    status: "completed",
+    task_id: taskId,
+  });
+}
+
+function storyboard(taskId: TaskId, title: string) {
+  return storyboardSchema.parse({
+    completed_at: "2026-08-04T08:00:10.000Z",
+    config: {
+      media_height: 1920,
+      media_width: 1080,
+      task_id: taskId,
+    },
+    final_video_path: "final/video.mp4",
+    frames: [
+      {
+        composed_image_path: "frames/000/composed.png",
+        duration: 2.5,
+        image_prompt: null,
+        index: 1,
+        media_type: "image",
+        narration: "Second frame",
+      },
+      {
+        composed_image_path: "frames/001/composed.png",
+        duration: 1.5,
+        image_prompt: null,
+        index: 0,
+        media_type: "image",
+        narration: "First frame",
+      },
+    ],
+    title,
+    total_duration: 4,
+  });
+}
+
+function bundle(
+  taskRun: TaskRunV1,
+  taskMetadata: TaskMetadata | undefined,
+  taskStoryboard = undefined as ReturnType<typeof storyboard> | undefined,
+  events: readonly TaskEventRecordV1[] = [],
+): HistoryStoredBundle {
+  const finalPath = taskStoryboard === undefined
+    ? "video/final.mp4"
+    : "final/video.mp4";
+  return {
+    artifacts: [
+      artifact(taskRun.task_id, finalPath, "video", "c".repeat(64)),
+      artifact(
+        taskRun.task_id,
+        "frames/000/composed.png",
+        "image",
+        "d".repeat(64),
+      ),
+      artifact(
+        taskRun.task_id,
+        "frames/001/composed.png",
+        "image",
+        "e".repeat(64),
+      ),
+    ],
+    events,
+    metadata: taskMetadata,
+    run: taskRun,
+    storyboard: taskStoryboard,
+  };
+}
+
+class FakeHistoryRepository implements DesktopHistoryRepository {
+  readonly bundles = new Map<TaskId, HistoryStoredBundle>();
+  readonly failingLoads = new Set<TaskId>();
+  reconciled = 0;
+
+  async reconcile(): Promise<HistoryReconcileResult> {
+    this.reconciled += 1;
+    return {
+      indexed: this.bundles.size,
+      legacy_derived: 0,
+      repaired_index: false,
+      schema_version: 1,
+      skipped_invalid: 0,
+    };
+  }
+
+  async listRuns(): Promise<readonly TaskRunV1[]> {
+    return [...this.bundles.values()].map(({ run: taskRun }) => taskRun);
+  }
+
+  async load(taskId: TaskId): Promise<HistoryStoredBundle | undefined> {
+    if (this.failingLoads.has(taskId)) {
+      throw new Error("fixture read failure");
+    }
+    return this.bundles.get(taskId);
+  }
+}
+
+function addBundle(
+  repository: FakeHistoryRepository,
+  value: HistoryStoredBundle,
+): void {
+  repository.bundles.set(value.run.task_id, value);
+}
+
+describe("desktop history projection", () => {
+  it("projects the five current pipelines, both Standard modes, and legacy", async () => {
+    const repository = new FakeHistoryRepository();
+    const standardGenerateId = "task_standard_generate" as TaskId;
+    const standardFixedId = "task_standard_fixed" as TaskId;
+    const assetId = "task_asset_history" as TaskId;
+    const digitalId = "task_digital_history" as TaskId;
+    const imageId = "task_i2v_history" as TaskId;
+    const actionId = "task_action_history" as TaskId;
+    const legacyId = "20250102_030405_abcd" as TaskId;
+
+    const standardGenerate = createStandardInput({
+      mode: "generate",
+      schema_version: 1,
+      text: "Generate a video",
+      title: "Generated story",
+      visual: SELECTION,
+    }, { defaultTemplate: TEMPLATE });
+    const standardFixed = createStandardInput({
+      mode: "fixed",
+      schema_version: 1,
+      text: "Fixed narration",
+    }, { defaultTemplate: TEMPLATE });
+    const assetInput = createAssetBasedInput({
+      assets: [{
+        display_name: "cover.png",
+        kind: "image",
+        resource: resource(assetId, "1"),
+      }],
+      schema_version: 1,
+      title: "Asset story",
+    }, { defaultAnalysis: SELECTION, defaultTemplate: TEMPLATE });
+    const digitalInput = createDigitalHumanInput({
+      character: resource(digitalId, "2", "2".repeat(64)),
+      mode: "product",
+      product: resource(digitalId, "3", "3".repeat(64)),
+      product_name: "Product presenter",
+      schema_version: 1,
+    }, { defaultPresenter: SELECTION, defaultVideo: SELECTION });
+    const imageInput = createImageToVideoInput({
+      images: [resource(imageId, "4")],
+      prompt: "Move gently",
+      schema_version: 1,
+      selection: SELECTION,
+    });
+    const actionInput = createActionTransferInput({
+      character_image: resource(actionId, "5", "5".repeat(64)),
+      prompt: "Match motion",
+      reference_video: resource(actionId, "6", "6".repeat(64)),
+      schema_version: 1,
+      selection: SELECTION,
+    });
+
+    addBundle(repository, bundle(
+      run(standardGenerateId, "standard", "2026-08-04T08:07:00.000Z"),
+      metadata(standardGenerateId, standardGenerate),
+      storyboard(standardGenerateId, "Generated story"),
+    ));
+    addBundle(repository, bundle(
+      run(standardFixedId, "standard", "2026-08-04T08:06:00.000Z"),
+      metadata(standardFixedId, standardFixed),
+      storyboard(standardFixedId, "Fixed story"),
+    ));
+    addBundle(repository, bundle(
+      run(assetId, "asset-based", "2026-08-04T08:05:00.000Z"),
+      metadata(assetId, assetInput),
+      storyboard(assetId, "Asset story"),
+    ));
+    addBundle(repository, bundle(
+      run(digitalId, "digital-human", "2026-08-04T08:04:00.000Z"),
+      metadata(digitalId, digitalInput),
+    ));
+    addBundle(repository, bundle(
+      run(imageId, "image-to-video", "2026-08-04T08:03:00.000Z"),
+      metadata(imageId, imageInput),
+    ));
+    addBundle(repository, bundle(
+      run(actionId, "action-transfer", "2026-08-04T08:02:00.000Z"),
+      metadata(actionId, actionInput),
+    ));
+    addBundle(repository, bundle(
+      run(legacyId, "legacy-history", "2025-01-02T03:04:05"),
+      metadata(legacyId, { title: "Legacy fixture" }),
+      storyboard(legacyId, "Legacy fixture"),
+    ));
+
+    const service = createDesktopHistoryService(repository);
+    const page = await service.list({
+      page: 1,
+      page_size: 20,
+      schema_version: 1,
+      sort: "created_desc",
+    }, SIGNAL);
+
+    expect(page.items.map(({ title }) => title)).toEqual([
+      "Generated story",
+      "Fixed story",
+      "Asset story",
+      "Product presenter",
+      "Image to Video",
+      "Action Transfer",
+      "Legacy fixture",
+    ]);
+    const factKeys = await Promise.all(page.items.map(async ({ task_id }) =>
+      (await service.get(task_id, SIGNAL)).facts.map(({ key }) => key)));
+    expect(factKeys[0]).toEqual(expect.arrayContaining([
+      "mode",
+      "model_id",
+      "provider_id",
+      "template_id",
+    ]));
+    expect(factKeys[1]).toContain("split_mode");
+    expect(factKeys[2]).toContain("resource_count");
+    expect(factKeys[3]).toContain("mode");
+    expect(factKeys[4]).toContain("source_kind");
+    expect(factKeys[5]).toContain("source_kind");
+    expect(factKeys[6]).toEqual([]);
+    expect(page.items[0]).toMatchObject({
+      duration_seconds: 4,
+      frame_count: 2,
+    });
+    expect(JSON.stringify(await service.get(assetId, SIGNAL))).not.toContain(
+      "cover.png",
+    );
+  });
+
+  it("filters, searches, sorts, paginates, and counts deterministically", async () => {
+    const repository = new FakeHistoryRepository();
+    for (const [index, title, status] of [
+      [0, "Alpha", "completed"],
+      [1, "Beta", "failed"],
+      [2, "Gamma", "completed"],
+      [3, "Delta", "completed"],
+    ] as const) {
+      const taskId = `task_query_${index}` as TaskId;
+      const taskRun = run(
+        taskId,
+        "standard",
+        `2026-08-04T08:0${index}:00.000Z`,
+        status,
+      );
+      addBundle(repository, bundle(
+        taskRun,
+        metadata(taskId, createStandardInput({
+          mode: "fixed",
+          schema_version: 1,
+          text: title,
+          title,
+        }, { defaultTemplate: TEMPLATE })),
+        storyboard(taskId, title),
+      ));
+    }
+    const service = createDesktopHistoryService(repository);
+
+    const page = await service.list({
+      page: 2,
+      page_size: 2,
+      pipeline_id: "standard",
+      schema_version: 1,
+      sort: "updated_asc",
+    }, SIGNAL);
+    expect(page.items.map(({ title }) => title)).toEqual(["Gamma", "Delta"]);
+    expect(page).toMatchObject({
+      page: 2,
+      stats: { completed: 3, failed: 1, total: 4 },
+      total: 4,
+      total_pages: 2,
+    });
+    const sortedTitles = async (
+      sort: "created_asc" | "created_desc" | "updated_asc" | "updated_desc",
+    ) => (await service.list({
+      page: 1,
+      page_size: 20,
+      schema_version: 1,
+      sort,
+    }, SIGNAL)).items.map(({ title }) => title);
+    await expect(sortedTitles("created_asc")).resolves.toEqual([
+      "Alpha",
+      "Beta",
+      "Gamma",
+      "Delta",
+    ]);
+    await expect(sortedTitles("updated_asc")).resolves.toEqual([
+      "Alpha",
+      "Beta",
+      "Gamma",
+      "Delta",
+    ]);
+    await expect(sortedTitles("created_desc")).resolves.toEqual([
+      "Delta",
+      "Gamma",
+      "Beta",
+      "Alpha",
+    ]);
+    await expect(sortedTitles("updated_desc")).resolves.toEqual([
+      "Delta",
+      "Gamma",
+      "Beta",
+      "Alpha",
+    ]);
+    await expect(service.list({
+      page: 3,
+      page_size: 2,
+      schema_version: 1,
+      sort: "created_asc",
+    }, SIGNAL)).resolves.toMatchObject({
+      items: [],
+      page: 3,
+      total: 4,
+      total_pages: 2,
+    });
+    await expect(service.list({
+      page: 1,
+      page_size: 20,
+      schema_version: 1,
+      search: "beta",
+      sort: "created_desc",
+      status: "failed",
+    }, SIGNAL)).resolves.toMatchObject({
+      items: [expect.objectContaining({ title: "Beta" })],
+      total: 1,
+    });
+    await expect(service.list({
+      page: 1,
+      page_size: 20,
+      schema_version: 1,
+      sort: "created_desc",
+      status: "failed",
+    }, SIGNAL)).resolves.toMatchObject({
+      stats: { completed: 3, failed: 1, total: 4 },
+      total: 1,
+      total_pages: 1,
+    });
+    await expect(service.list({
+      page: 1,
+      page_size: 20,
+      schema_version: 1,
+      search: "standard",
+      sort: "created_desc",
+    }, SIGNAL)).resolves.toMatchObject({
+      items: [],
+      total: 0,
+      total_pages: 0,
+    });
+  });
+
+  it("projects ordered verified media and never leaks raw stored values", async () => {
+    const repository = new FakeHistoryRepository();
+    const taskId = "task_safe_projection" as TaskId;
+    const taskRun = run(taskId, "unknown-legacy", "2026-08-04T08:00:00.000Z");
+    const unsafeMetadata = taskMetadataSchema.parse({
+      completed_at: "2026-08-04T08:00:10.000Z",
+      config: { provider_snapshot: { api_key: "provider-secret" } },
+      created_at: "2026-08-04T08:00:00.000Z",
+      input: {
+        authorization: "Bearer provider-secret",
+        credential: "provider-secret",
+        external_task: "external-secret",
+        title: "/Users/example/private-task",
+      },
+      result: { signed_url: "https://example.test/final?token=secret" },
+      status: "completed",
+      task_id: taskId,
+    });
+    addBundle(repository, bundle(
+      taskRun,
+      unsafeMetadata,
+      storyboard(taskId, "/Users/example/private-task"),
+    ));
+    const service = createDesktopHistoryService(repository);
+
+    const detail = await service.get(taskId, SIGNAL);
+    expect(detail.summary.title).toBe("Untitled task");
+    expect(detail.facts).toEqual([]);
+    expect(detail.frames.map(({ index }) => index)).toEqual([0, 1]);
+    expect(detail.frames[0]?.media).toMatchObject({
+      digest: "e".repeat(64),
+      path: "frames/001/composed.png",
+      purpose: "frame_preview",
+      task_id: taskId,
+    });
+    expect(detail.final_media).toMatchObject({
+      digest: "c".repeat(64),
+      purpose: "final_playback",
+      task_id: taskId,
+    });
+    expect(JSON.stringify(detail)).not.toMatch(
+      /\/Users\/|api[_-]?key|bearer|external_task|provider-secret|signed_url|token=|events\.ndjson/iu,
+    );
+  });
+
+  it("projects verified MP4 frame previews without confusing them with final playback", async () => {
+    const repository = new FakeHistoryRepository();
+    const taskId = "task_video_frame_history" as TaskId;
+    const taskRun = run(taskId, "standard", "2026-08-04T08:00:00.000Z");
+    const taskStoryboard = storyboardSchema.parse({
+      ...storyboard(taskId, "Video frame history"),
+      frames: [{
+        duration: 3,
+        image_prompt: null,
+        index: 0,
+        media_type: "video",
+        narration: "Verified video preview",
+        video_path: "frames/000/clip.mp4",
+      }],
+      total_duration: 3,
+    });
+    const stored = bundle(taskRun, metadata(taskId, {}), taskStoryboard);
+    addBundle(repository, {
+      ...stored,
+      artifacts: [
+        ...stored.artifacts,
+        artifact(
+          taskId,
+          "frames/000/clip.mp4",
+          "video",
+          "f".repeat(64),
+        ),
+      ],
+    });
+
+    const projected = await createDesktopHistoryService(repository).get(taskId, SIGNAL);
+
+    expect(projected.frames[0]).toMatchObject({
+      media: {
+        digest: "f".repeat(64),
+        media_type: "video/mp4",
+        path: "frames/000/clip.mp4",
+        purpose: "frame_preview",
+      },
+      media_kind: "video",
+    });
+    expect(projected.final_media).toMatchObject({
+      path: "final/video.mp4",
+      purpose: "final_playback",
+    });
+  });
+
+  it("sanitizes terminal diagnostics and marks missing completed facts", async () => {
+    const repository = new FakeHistoryRepository();
+    const failedId = "task_failed_history" as TaskId;
+    const missingId = "task_missing_history" as TaskId;
+    addBundle(repository, bundle(
+      run(failedId, "standard", "2026-08-04T08:00:00.000Z", "failed", {
+        code: "WORKFLOW_FAILED",
+        message: "Failed at /Users/example/task",
+        retryable: false,
+      }),
+      undefined,
+    ));
+    addBundle(repository, bundle(
+      run(missingId, "standard", "2026-08-04T08:01:00.000Z"),
+      undefined,
+    ));
+    const service = createDesktopHistoryService(repository);
+
+    await expect(service.get(failedId, SIGNAL)).resolves.toMatchObject({
+      summary: {
+        diagnostic_code: "WORKFLOW_FAILED",
+        persistence_warning: false,
+      },
+      terminal_diagnostic: {
+        code: "WORKFLOW_FAILED",
+        message: "Task failed",
+        retryable: false,
+      },
+    });
+    await expect(service.get(missingId, SIGNAL)).resolves.toMatchObject({
+      summary: { persistence_warning: true },
+      warnings: ["Some task history could not be saved"],
+    });
+  });
+
+  it("delegates reconciliation and returns fixed missing-task errors", async () => {
+    const repository = new FakeHistoryRepository();
+    const service = createDesktopHistoryService(repository);
+    await expect(service.reconcile(SIGNAL)).resolves.toMatchObject({ indexed: 0 });
+    expect(repository.reconciled).toBe(1);
+    await expect(service.get("task_missing" as TaskId, SIGNAL)).rejects.toEqual({
+      code: "CONFIG_MISSING",
+      message: "History task is unavailable",
+      retryable: false,
+    });
+  });
+
+  it("passes only a validated private import path to the persistence importer", async () => {
+    const repository = new FakeHistoryRepository();
+    const calls: Array<{ path: string; signal: AbortSignal }> = [];
+    const result = historyImportResultSchema.parse({
+      counts: {
+        already_imported: 0,
+        conflict: 0,
+        imported: 1,
+        invalid: 0,
+        total: 1,
+      },
+      items: [{ status: "imported", task_id: "task_imported_history" }],
+      schema_version: 1,
+      status: "completed",
+    });
+    const service = createDesktopHistoryService(repository, {
+      async importRoot(path, signal) {
+        calls.push({ path, signal });
+        return result;
+      },
+    });
+    const grant = {
+      expires_at: "2026-08-04T08:05:00.000Z",
+      grant_id: `history_grant_${"a".repeat(32)}` as const,
+      schema_version: 1 as const,
+      source_path: "/Users/example/legacy-history",
+    };
+
+    await expect(service.importLegacy(grant, SIGNAL)).resolves.toEqual(result);
+    expect(calls).toEqual([{ path: grant.source_path, signal: SIGNAL }]);
+  });
+
+  it("delegates validated export grants without exposing the destination", async () => {
+    const repository = new FakeHistoryRepository();
+    const calls: unknown[] = [];
+    const result = {
+      display_name: "history.zip",
+      schema_version: 1 as const,
+      status: "exported" as const,
+    };
+    const service = createDesktopHistoryService(repository, undefined, {
+      async export(grant, signal) {
+        calls.push({ grant, signal });
+        return result;
+      },
+    });
+    const grant = {
+      destination_path: "/Users/example/history.zip",
+      expires_at: "2026-08-04T08:05:00.000Z",
+      grant_id: `history_grant_${"b".repeat(32)}` as const,
+      replace: false,
+      schema_version: 1 as const,
+      task_id: "task_export_history" as TaskId,
+    };
+
+    await expect(service.exportTask(grant, SIGNAL)).resolves.toEqual(result);
+    expect(calls).toEqual([{ grant, signal: SIGNAL }]);
+    expect(JSON.stringify(result)).not.toContain(grant.destination_path);
+  });
+
+  it("delegates validated video save grants without exposing the destination", async () => {
+    const repository = new FakeHistoryRepository();
+    const calls: unknown[] = [];
+    const result = {
+      display_name: "history.mp4",
+      schema_version: 1 as const,
+      status: "saved" as const,
+    };
+    const service = createDesktopHistoryService(
+      repository,
+      undefined,
+      undefined,
+      undefined,
+      {
+        async save(grant, signal) {
+          calls.push({ grant, signal });
+          return result;
+        },
+      },
+    );
+    const grant = {
+      destination_path: "/Users/example/history.mp4",
+      expires_at: "2026-08-04T08:05:00.000Z",
+      grant_id: `history_grant_${"c".repeat(32)}` as const,
+      replace: false,
+      schema_version: 1 as const,
+      task_id: "task_save_history" as TaskId,
+    };
+
+    await expect(service.saveVideo(grant, SIGNAL)).resolves.toEqual(result);
+    expect(calls).toEqual([{ grant, signal: SIGNAL }]);
+    expect(JSON.stringify(result)).not.toContain(grant.destination_path);
+  });
+
+  it("retries private trash before reconciliation and delegates deletion", async () => {
+    const repository = new FakeHistoryRepository();
+    const calls: string[] = [];
+    repository.reconcile = async () => {
+      calls.push("reconcile");
+      return {
+        indexed: 0,
+        legacy_derived: 0,
+        repaired_index: false,
+        schema_version: 1,
+        skipped_invalid: 0,
+      };
+    };
+    const taskId = "task_delete_history" as TaskId;
+    const service = createDesktopHistoryService(
+      repository,
+      undefined,
+      undefined,
+      {
+        async cleanupTrash() {
+          calls.push("cleanup");
+          return {};
+        },
+        async delete(id) {
+          calls.push(`delete:${id}`);
+          return { schema_version: 1, status: "deleted", task_id: id };
+        },
+      },
+    );
+
+    await service.reconcile(SIGNAL);
+    await expect(service.deleteTask(taskId, SIGNAL)).resolves.toEqual({
+      schema_version: 1,
+      status: "deleted",
+      task_id: taskId,
+    });
+    expect(calls).toEqual(["cleanup", "reconcile", `delete:${taskId}`]);
+  });
+
+  it("keeps list results available when one task bundle cannot be read", async () => {
+    const repository = new FakeHistoryRepository();
+    const healthyId = "task_healthy_history" as TaskId;
+    const damagedId = "task_damaged_history" as TaskId;
+    addBundle(repository, bundle(
+      run(healthyId, "standard", "2026-08-04T08:00:00.000Z"),
+      metadata(healthyId, createStandardInput({
+        mode: "fixed",
+        schema_version: 1,
+        text: "Healthy",
+        title: "Healthy",
+      }, { defaultTemplate: TEMPLATE })),
+    ));
+    addBundle(repository, bundle(
+      run(damagedId, "asset-based", "2026-08-04T08:01:00.000Z"),
+      undefined,
+    ));
+    repository.failingLoads.add(damagedId);
+
+    const page = await createDesktopHistoryService(repository).list({
+      page: 1,
+      page_size: 20,
+      schema_version: 1,
+      sort: "created_asc",
+    }, SIGNAL);
+
+    expect(page.items).toEqual([
+      expect.objectContaining({
+        persistence_warning: false,
+        task_id: healthyId,
+        title: "Healthy",
+      }),
+      expect.objectContaining({
+        diagnostic_code: "STORAGE_FAILED",
+        persistence_warning: true,
+        task_id: damagedId,
+        title: "Asset-based Video",
+      }),
+    ]);
+  });
+});

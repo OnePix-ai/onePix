@@ -1,0 +1,20 @@
+{
+  "name": "@onepix/persistence",
+  "version": "0.1.0",
+  "private": true,
+  "license": "Apache-2.0",
+  "type": "module",
+  "exports": {
+    ".": "./src/index.ts"
+  },
+  "dependencies": {
+    "@onepix/agent-contracts": "workspace:*",
+    "@onepix/agent-planning": "workspace:*",
+    "@onepix/application": "workspace:*",
+    "@onepix/domain": "workspace:*",
+    "@onepix/memory": "workspace:*",
+    "@onepix/model-ports": "workspace:*",
+    "@onepix/retrieval": "workspace:*",
+    "json-dup-key-validator": "1.0.3"
+  }
+}

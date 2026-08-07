@@ -215,6 +215,8 @@ Agent Trace 必须记录模型、Prompt 版本、Skill 版本、Tool 参数、�
 
 ### M2: Deterministic Core and Agent-ready Contracts
 
+**Status (2026-07-16):** 本地退出门禁完成。macOS x64 已完成构建、原生打包和启动冒烟；macOS arm64 与 Windows x64 仍需在后续 CI 中记录独立证据。
+
 **Input:** M1 进程与 IPC 基础。
 
 **Primary files:** `packages/domain/**`、`application/**`、`pipelines/**`、`persistence/**`、`agent-contracts/**`、`tools/**`、`skills/**`、`memory/**`、`retrieval/**`；`tests/unit/**`；`tests/contract/persistence-v1.contract.test.ts` 和 `tool-skill.contract.test.ts`。
@@ -227,6 +229,13 @@ Agent Trace 必须记录模型、Prompt 版本、Skill 版本、Tool 参数、�
 - AgentRuntimePort、CreativePlan、Tool/Skill Contract、预算和审批策略；Null Agent Adapter。
 
 **Exit gate:** Domain/Pipeline 行覆盖率 >= 90%、分支覆盖率 >= 85%；JSON/事件与 M0 Golden 除显式 Allowlist 外深度相等；无 Electron、Provider SDK 或 Agent Framework 类型泄漏。
+
+**Completion audit:**
+
+- 八份 M0 fixture 均先按冻结索引重新计算原始字节 SHA-256，再对 M2 所有五个投影执行无 Allowlist、无容差、保持列表顺序的精确语义回环。
+- Domain/Pipeline V8 覆盖率为 96.18% lines、96.24% statements、100% functions、86.66% branches。
+- TypeScript compiler scanner 与 package manifest 双重检查覆盖静态、动态、type-only 和 re-export 导入；Domain、Application、Pipeline 与 Agent-ready 模块边界全绿。
+- `pnpm check`、M2 coverage、四入口 build、Renderer layout、真实 Electron E2E、当前架构 package verifier/smoke、182 项 Python characterization 与 Ruff 均从同一候选工作树通过。
 
 ### M3: Media and Template Rendering
 
@@ -273,6 +282,48 @@ Agent Trace 必须记录模型、Prompt 版本、Skill 版本、Tool 参数、�
 - 配置热更新、Provider Registry、能力筛选、代理与并发设置。
 
 **Exit gate:** Adapter 行覆盖率 >= 85%、分支覆盖率 >= 80%；Fixture Server 错误矩阵全绿；RC 至少一个真实 Provider 完成鉴权、提交、轮询、下载和解码。
+
+**M5B local candidate rule:** M5B 仅在同一受控 checkout 中，干净且已提交的精确
+`HEAD` 通过唯一 consolidated 入口 `pnpm m5b:gate` 后 locally complete。该入口以单一
+generation claim 编排并保留 `pnpm check`、`pnpm test:m5b`、desktop build 和
+`pnpm package:current` 四层语义；单独运行 component 或 `pnpm m5b:audit` 不得把
+pre-package 证据提升为 `LOCAL_PASS`。M5B 证据绑定 commit、safe snapshot 和 generation，
+全量回归阶段因包含子进程与网络守卫自身的 contract，仅记录 bounded/candidate-bound
+结果而不宣称网络计数；受守卫的 M5B 阶段提供零外网证据。
+只有 package verification/native smoke 完成后才写入 `LOCAL_PASS`。这不代表 trusted
+GitHub CI；跨平台 GitHub Actions 继续延后。M5 整体仍未完成，直到 M5E 与延期可信证据
+全部通过。
+
+**M5C local candidate rule:** M5C direct-media 只接受唯一入口 `pnpm m5c:gate`
+从干净、已提交的精确 `HEAD` 生成的本地证据。该入口按顺序隔离记录 check、Python
+provider characterization、provider contracts、focused tests、coverage、20 次 async
+lifecycle repeat、Electron settings E2E、desktop build、package verification、native
+smoke 与 production scan。每个 phase JSON、日志和 repeat machine report 都绑定同一
+candidate、safe snapshot、generation、SHA-256 与 24 小时新鲜度；任一缺失、额外、过期、
+软链、错序或不同 SHA 证据都失败。覆盖率不得低于 Adapter 行 85% 与分支 80%，生产扫描
+拒绝 Python/runtime、vendor SDK、fixture/test grant、凭据、signed URL 及兄弟仓库路径。
+`pnpm m5c:audit` 只可报告 `LOCAL_PASS / DEFERRED_NOT_RUN`，M5C gate 不执行 push、workflow
+dispatch 或 GitHub Actions；跨平台 CI 继续按本地开发全部完成后集中运行的策略延后。
+
+**M5D local candidate rule:** M5D Speech runtime 只接受 `pnpm m5d:gate` 从干净、
+已提交的精确 `HEAD` 生成的本地证据。该入口依次记录 check、speech contracts、focused
+tests、coverage、20 次 repeat、Provider settings 与 Quick Create E2E、desktop build、
+package verification、native smoke 和 production scan。覆盖率不得低于分支 80% 及函数、
+行、语句 85%；每次 repeat 必须记录零外部连接、零付费操作和同一安全结果摘要。证据绑定
+candidate、safe snapshot、generation、阶段顺序、输出 SHA-256 和 24 小时新鲜度，并拒绝
+缺失、额外、过期、软链、错序、dirty 或不同候选证据。`pnpm m5d:audit` 只可报告
+`LOCAL_PASS / DEFERRED_NOT_RUN`，不得执行 push、workflow dispatch 或 GitHub Actions。
+M5 仍需完成 M5E 和延期可信证据。
+
+**M5E release evidence rule:** M5A-M5D 的实现与本地候选门禁已经完成；M5E
+负责把完整离线 Provider 矩阵、当前平台打包和三目标可信发布证据收敛为最终 M5
+退出门禁。M5E 只接受 `pnpm m5e:gate` 为干净且已提交的精确 `HEAD` 生成的本地证据，
+再由 `pnpm m5e:audit` 独立判定。最终本地门禁尚未运行前，M5E implementation 保持
+in progress；即使本地结果为 `LOCAL_PASS`，缺少同候选可信证据时仍必须报告
+`TRUSTED_EVIDENCE_BLOCKED`。可信完成需要一次手动 Release Candidate workflow、
+`darwin-x64`、`darwin-arm64`、`win32-x64` 三个 package subject、一个显式预算批准的
+真实媒体 smoke，以及所有 subject 和 wrapper 的 GitHub attestation。远端可信 lane
+继续延后到全部本地开发完成后统一执行，M6-M9 的范围与状态不变。
 
 ### M6: Advanced Pipelines
 

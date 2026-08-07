@@ -49,6 +49,30 @@ export class CredentialService {
     }
   }
 
+  async loadStrict(): Promise<string | undefined> {
+    this.#assertEncryptionAvailable();
+    let ciphertext: Uint8Array | undefined;
+    try {
+      ciphertext = await this.#file.readAtomic();
+    } catch {
+      throw new CredentialServiceError(
+        "CREDENTIAL_PERSISTENCE_FAILED",
+        "Credential persistence failed",
+      );
+    }
+    if (ciphertext === undefined) {
+      return undefined;
+    }
+    try {
+      return this.#safeStorage.decryptString(new Uint8Array(ciphertext));
+    } catch {
+      throw new CredentialServiceError(
+        "CREDENTIAL_PERSISTENCE_FAILED",
+        "Credential persistence failed",
+      );
+    }
+  }
+
   save(plaintext: string): Promise<void> {
     const write = this.#writes.then(async () => {
       this.#assertEncryptionAvailable();
