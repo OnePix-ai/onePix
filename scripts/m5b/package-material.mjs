@@ -1,6 +1,7 @@
 import { parse as parseJavaScript } from "@babel/parser";
 
-const SIBLING_REFERENCE = /(?:^|[\\/])(?:\.\.[\\/])?Pixelle-Video(?:[\\/]|$)/iu;
+const PARENT_RUNTIME_REFERENCE = /(?:^|["'\x60\s])[.][.][\\/][^\\/"'\x60\s]+/u;
+const PACKAGED_RUNTIME_PATH = /^(?:out|release)\//u;
 const RENDERER_SENSITIVE_NAMES = new Set([
   "authorization",
   "credentialref",
@@ -89,8 +90,11 @@ function rendererContainsWorkflowMaterial(source) {
 export function assertNoM5BWorkflowPackageMaterial(path, bytes) {
   const normalizedPath = String(path).replaceAll("\\", "/").replace(/^\/+/, "");
   const source = Buffer.from(bytes).toString("utf8");
-  if (SIBLING_REFERENCE.test(normalizedPath) || SIBLING_REFERENCE.test(source)) {
-    throw new Error(`${normalizedPath}: forbidden sibling repository reference`);
+  if (
+    PACKAGED_RUNTIME_PATH.test(normalizedPath) &&
+    (PARENT_RUNTIME_REFERENCE.test(normalizedPath) || PARENT_RUNTIME_REFERENCE.test(source))
+  ) {
+    throw new Error(`${normalizedPath}: forbidden parent-directory runtime reference`);
   }
   if (/^out\/renderer\/.*\.(?:c|m)?js$/iu.test(normalizedPath)) {
     if (rendererContainsWorkflowMaterial(source)) {

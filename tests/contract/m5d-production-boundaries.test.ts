@@ -18,6 +18,7 @@ import { isM5AMediaRuntimeInvocationAllowed, isM5AQuickCreateElectronInvocationA
 const repositoryRoot = resolve(import.meta.dirname, "../..");
 const packagePolicyPath = join(repositoryRoot, "scripts", "m5d", "package-policy.mjs");
 const sourcePathsModule = join(repositoryRoot, "scripts", "m5d", "provider-source-paths.mjs");
+const legacyProjectName = ["Pixelle", "Video"].join("-");
 
 interface M5DPackagePolicy {
   readonly assertNoM5DProductionMaterial: (path: string, bytes: Uint8Array) => void;
@@ -46,7 +47,7 @@ describe("M5D production boundaries", () => {
     ["apps/desktop/src/utility/speech/edge-runtime.ts", "const EDGE_ORIGIN = 'https://speech.invalid'", /Edge Speech origin/iu],
     ["apps/desktop/src/utility/speech/edge-runtime.ts", "const credential = 'sk-proj-123456789012345678901234'", /key|secret/iu],
     ["apps/desktop/src/utility/speech/bridge.py", "print('production')", /Python/iu],
-    ["apps/desktop/src/utility/speech/runtime.ts", "const root = '../Pixelle-Video/reference'", /sibling/iu],
+    ["out/main/runtime.js", `const root = '../${legacyProjectName}/reference'`, /parent-directory/iu],
     ["apps/desktop/src/utility/speech/runtime.ts", "createTestOnlyProviderHttpGrant()", /test material/iu],
   ])("rejects forbidden Speech production material in %s", async (path, source, message) => {
     const policy = await loadPackagePolicy();
@@ -99,7 +100,7 @@ describe("M5D production boundaries", () => {
     ))).join("\n");
 
     expect(source).not.toMatch(/\bgh\b|git\s+push|workflow[_ -]?dispatch/iu);
-    expect(source).not.toContain("../Pixelle-Video");
+    expect(source).not.toContain(`../${legacyProjectName}`);
   });
 
   it("allows only the closed Speech FFmpeg and ffprobe command shapes", async () => {

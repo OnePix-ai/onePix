@@ -57,7 +57,7 @@ import { resolveM5APackageBootstrapPolicy } from "./verify-package.mjs";
 
 export const M5E_PHASE_DEADLINE_MS = Object.freeze({
   check: 1_800_000,
-  "python-characterization": 600_000,
+  "provider-compatibility": 600_000,
   "provider-contracts": 60_000,
   "fixture-matrix": 600_000,
   coverage: 600_000,
@@ -75,6 +75,18 @@ const textExtensions = new Set([".cjs", ".js", ".json", ".mjs", ".py", ".ts"]);
 const repeatNamePattern = M5E_REPEAT_TEST_NAMES
   .map((name) => name.replace(/[.*+?^${}()|[\]\\]/gu, "\\$&"))
   .join("|");
+
+export const M5E_PROVIDER_COMPATIBILITY_TESTS = Object.freeze([
+  "tests/contract/provider-legacy-compatibility.contract.test.ts",
+  "packages/provider-adapters/test/dashscope-image.test.ts",
+  "packages/provider-adapters/test/dashscope-video.test.ts",
+  "packages/provider-adapters/test/dashscope-vision.test.ts",
+  "packages/provider-adapters/test/kling-video.test.ts",
+  "packages/provider-adapters/test/openai-compatible-text.test.ts",
+  "packages/provider-adapters/test/openai-image.test.ts",
+  "packages/provider-adapters/test/seedance-video.test.ts",
+  "packages/provider-adapters/test/seedream-image.test.ts",
+]);
 
 function phaseBudget(phase, dependencies) {
   const clock = dependencies.phaseClock ?? Date.now;
@@ -529,16 +541,18 @@ async function defaultRunM5EPhase(phase, session, dependencies, budget) {
       paidOperations: 0,
     };
   }
-  if (phase === "python-characterization") {
-    const preflight = validateM5ECheckPreflight(dependencies.checkPreflight, {
-      candidate: session.identity.candidate,
-      safeSnapshotId: session.identity.safe_snapshot_id,
-      safeSnapshotSha256: session.identity.safe_snapshot_sha256,
+  if (phase === "provider-compatibility") {
+    const runNodeCli = dependencies.runNodeCli ?? runM5BNodeCli;
+    const run = await runNodeCli(context, "vitest", "vitest", [
+      "run", ...M5E_PROVIDER_COMPATIBILITY_TESTS,
+    ], {
+      ...dependencies,
+      phase,
+      timeoutMs: budget.remaining(),
     });
     return {
       details: {},
-      externalConnections: 0,
-      output: preflight.pythonOutput,
+      ...combineRuns([run]),
       paidOperations: 0,
     };
   }

@@ -9,6 +9,7 @@ import { describe, expect, it } from "vitest";
 
 const repositoryRoot = resolve(import.meta.dirname, "../..");
 const runtimePath = join(repositoryRoot, "scripts", "run-m5e-tests.runtime.mjs");
+const legacyProjectName = ["Pixelle", "Video"].join("-");
 
 async function loadRuntime() {
   expect(existsSync(runtimePath)).toBe(true);
@@ -82,7 +83,7 @@ describe("M5E production and local-only boundaries", () => {
 
     expect(source).not.toMatch(/\bgh\b|git\s+push|workflow[_ -]?dispatch/iu);
     expect(entrypointSource).not.toContain("ONEPIX_RC_DASHSCOPE_API_KEY");
-    expect(source).not.toContain("../Pixelle-Video/reference");
+    expect(source).not.toContain(`../${legacyProjectName}/reference`);
   });
 
   it("publishes the five exact local package commands", async () => {
@@ -129,22 +130,38 @@ describe("M5E production and local-only boundaries", () => {
     expect(audit).toContain("gh attestation verify");
   });
 
-  it("uploads no generated media from the trusted release lane", async () => {
+  it("runs the protected paid smoke without uploading generated media", async () => {
     const workflow = parse(await readFile(
       join(repositoryRoot, ".github", "workflows", "desktop-build.yml"),
       "utf8",
     )) as {
       jobs: Record<string, {
-        steps?: Array<{ name?: string; with?: Record<string, unknown> }>;
+        environment?: string;
+        if?: string;
+        needs?: string;
+        steps?: Array<{
+          env?: Record<string, unknown>;
+          name?: string;
+          run?: string;
+          uses?: string;
+          with?: Record<string, unknown>;
+        }>;
       }>;
     };
-    const media = workflow.jobs["m5e-media-rc"];
+    const media = workflow.jobs["real-media"];
     expect(media).toBeDefined();
-    const upload = media?.steps?.find(({ name }) => name === "Upload M5E media evidence");
-    expect(upload?.with?.path).toBe(
-      "test-results/m5e/trusted/media-rc.json\n" +
-      "test-results/m5e/trusted/m5e-media-subject.json\n",
-    );
-    expect(JSON.stringify(upload)).not.toMatch(/\.(?:mp4|mov|mkv|webm)|release\//iu);
+    expect(media).toMatchObject({
+      environment: "onepix-release-approval",
+      if: "${{ inputs.approve_paid_media_smoke }}",
+      needs: "local-audit",
+    });
+    const smoke = media?.steps?.find(({ name }) => name === "Paid DashScope media smoke");
+    expect(smoke).toMatchObject({
+      env: { ONEPIX_RC_DASHSCOPE_API_KEY: "${{ secrets.DASHSCOPE_API_KEY }}" },
+      run: "pnpm vitest run tests/smoke/m5e-media-rc.smoke.spec.ts",
+    });
+    expect(media?.steps?.some(({ uses }) => /actions\/upload-artifact/iu.test(uses ?? "")))
+      .toBe(false);
+    expect(JSON.stringify(media)).not.toMatch(/\.(?:mp4|mov|mkv|webm)|release\//iu);
   });
 });

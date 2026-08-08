@@ -61,7 +61,7 @@ describe("M5C candidate-bound local evidence", () => {
   it("requires all eleven phase-isolated local gates in their exact order", () => {
     expect(M5C_GATE_PHASES).toEqual([
       "check",
-      "python-characterization",
+      "provider-compatibility",
       "provider-contracts",
       "focused-tests",
       "coverage",

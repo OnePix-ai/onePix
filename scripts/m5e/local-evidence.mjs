@@ -17,7 +17,7 @@ export const M5E_LOCAL_SCHEMA_VERSION = 1;
 export const M5E_REPEAT_ATTEMPTS = 20;
 export const M5E_GATE_PHASES = Object.freeze([
   "check",
-  "python-characterization",
+  "provider-compatibility",
   "provider-contracts",
   "fixture-matrix",
   "coverage",

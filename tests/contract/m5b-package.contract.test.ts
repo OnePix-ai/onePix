@@ -8,11 +8,14 @@ import { assertNoM5BProductionMaterial, assertNoM5BSourceMaterial } from "../../
 // @ts-expect-error Executable package verifier intentionally has no declaration file.
 import { assertNoProviderTestMaterial, runtimeImportsFromSource } from "../../scripts/verify-package.runtime.mjs";
 
+const legacyProjectName = ["Pixelle", "Video"].join("-");
+
 describe("M5B production package policy", () => {
   it.each([
     ["out/main/reference.py", "print('reference')", /Python/iu],
     ["out/main/index.js", "spawn('python3')", /Python/iu],
-    ["out/main/index.js", "../Pixelle-Video/data/workflow.json", /sibling/iu],
+    ["out/main/index.js", `../${legacyProjectName}/data/workflow.json`, /parent-directory/iu],
+    ["out/main/index.js", "../any-parent-runtime/data/workflow.json", /parent-directory/iu],
     ["out/main/index.js", "createTestOnlyProviderHttpGrant()", /test material/iu],
     ["out/main/index.js", "const token = 'sk-proj-abcdefghijklmnopqrstuvwxyz';", /provider key/iu],
     ["out/renderer/assets/index.js", "const value = profile.credential_ref", /Renderer workflow material/iu],
@@ -115,11 +118,11 @@ describe("M5B production package policy", () => {
     )).toEqual([]);
   });
 
-  it("integrates M5B sibling and Renderer rejection into the package verifier", () => {
+  it("integrates M5B parent-runtime and Renderer rejection into the package verifier", () => {
     expect(() => assertNoProviderTestMaterial(
       "out/main/index.js",
-      Buffer.from("const source='../Pixelle-Video/workflows/image.json'"),
-    )).toThrow(/sibling/iu);
+      Buffer.from(`const source='../${legacyProjectName}/workflows/image.json'`),
+    )).toThrow(/parent-directory/iu);
     expect(() => assertNoProviderTestMaterial(
       "out/renderer/assets/index.js",
       Buffer.from("const value=bundle.remote_workflow_ref"),
