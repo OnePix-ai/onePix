@@ -63,6 +63,8 @@
     "agent-skills:check": "node --import ./scripts/register-typescript-relative-loader.mjs scripts/compile-agent-skills.mjs --check",
     "media:fixtures:check": "node scripts/generate-media-fixtures.mjs --check",
     "media:fixtures:update": "node scripts/generate-media-fixtures.mjs --update",
+    "migration:inventory": "node scripts/migration/completion-inventory.mjs docs/migration/completion-inventory.json",
+    "migration:scan": "node scripts/migration/self-contained-policy.mjs",
     "package:current": "pnpm --filter @onepix/desktop package --dir && node scripts/verify-package.mjs release && node scripts/verify-package.mjs --smoke release",
     "package:mac:arm64": "pnpm --filter @onepix/desktop package --mac --arm64",
     "package:mac:x64": "pnpm --filter @onepix/desktop package --mac --x64",

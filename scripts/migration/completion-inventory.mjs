@@ -1,0 +1,66 @@
+import { readFile } from "node:fs/promises";
+import { resolve } from "node:path";
+import { fileURLToPath } from "node:url";
+
+const MILESTONE_IDS = Object.freeze(Array.from({ length: 10 }, (_, index) => `M${index}`));
+const MILESTONE_FIELDS = Object.freeze(["capabilities", "owners", "tests", "gates"]);
+
+export function validateCompletionInventory(value) {
+  if (!isRecord(value)) {
+    throw new TypeError("Completion inventory must be an object");
+  }
+  if (value.schema_version !== 1) {
+    throw new TypeError("Completion inventory schema_version must be 1");
+  }
+  if (typeof value.source_task_id !== "string" || value.source_task_id.length === 0) {
+    throw new TypeError("Completion inventory source_task_id must be a nonempty string");
+  }
+  if (!Array.isArray(value.milestones) || value.milestones.length !== MILESTONE_IDS.length) {
+    throw new TypeError("Completion inventory must contain exactly M0 through M9");
+  }
+
+  const capabilities = new Set();
+  const milestones = value.milestones.map((milestone, index) => {
+    if (!isRecord(milestone) || milestone.id !== MILESTONE_IDS[index]) {
+      throw new TypeError("Completion inventory milestones must be ordered M0 through M9");
+    }
+    const normalized = { id: milestone.id };
+    for (const field of MILESTONE_FIELDS) {
+      if (!isNonemptyStringArray(milestone[field])) {
+        throw new TypeError(`Completion inventory ${milestone.id} ${field} must be a nonempty string array`);
+      }
+      normalized[field] = Object.freeze([...milestone[field]]);
+    }
+    for (const capability of normalized.capabilities) {
+      if (capabilities.has(capability)) {
+        throw new TypeError(`Completion inventory capability is duplicated: ${capability}`);
+      }
+      capabilities.add(capability);
+    }
+    return Object.freeze(normalized);
+  });
+
+  return Object.freeze({
+    schema_version: value.schema_version,
+    source_task_id: value.source_task_id,
+    milestones: Object.freeze(milestones),
+  });
+}
+
+function isRecord(value) {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
+function isNonemptyStringArray(value) {
+  return Array.isArray(value) && value.length > 0 && value.every((entry) => typeof entry === "string" && entry.length > 0);
+}
+
+async function main(inventoryArgument) {
+  const inventoryPath = resolve(process.cwd(), inventoryArgument ?? "docs/migration/completion-inventory.json");
+  const inventory = validateCompletionInventory(JSON.parse(await readFile(inventoryPath, "utf8")));
+  process.stdout.write(`MIGRATION_INVENTORY_VALID milestones=${inventory.milestones.length}\n`);
+}
+
+if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
+  await main(process.argv[2]);
+}
