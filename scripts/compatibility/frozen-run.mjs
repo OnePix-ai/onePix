@@ -2,6 +2,7 @@ import { createHash } from "node:crypto";
 import { constants } from "node:fs";
 import { lstat, open, readdir, realpath } from "node:fs/promises";
 import { relative, resolve, sep } from "node:path";
+import { fileURLToPath } from "node:url";
 
 export const MAX_DIRECTORY_DEPTH = 8;
 export const MAX_FIXTURE_BYTES = 1024 * 1024;
@@ -10,10 +11,16 @@ export const MAX_MANIFEST_BYTES = 64 * 1024;
 export const MAX_MANIFEST_ENTRIES = 64;
 
 let beforeOpenForTest;
+let beforeManifestPathForTest;
 
 export function setFrozenReadHookForTest(hook) {
   beforeOpenForTest = hook;
   return () => { beforeOpenForTest = undefined; };
+}
+
+export function setFrozenManifestPathHookForTest(hook) {
+  beforeManifestPathForTest = hook;
+  return () => { beforeManifestPathForTest = undefined; };
 }
 
 function exactRecord(value, keys, label) {
@@ -80,11 +87,15 @@ function freeze(value) {
 }
 
 function sameIdentity(left, right) { return left.dev === right.dev && left.ino === right.ino && left.mode === right.mode; }
+function filesystemPath(value) { return typeof value === "string" ? value : fileURLToPath(value); }
 
 async function canonicalRoot(root) {
-  const metadata = await lstat(root);
+  const supplied = resolve(filesystemPath(root));
+  const canonical = await realpath(supplied);
+  if (supplied !== canonical) throw new TypeError("Frozen root must be canonical without symlinked components");
+  const metadata = await lstat(canonical);
   if (!metadata.isDirectory() || metadata.isSymbolicLink()) throw new TypeError("Frozen root is not a regular directory");
-  return { identity: metadata, path: await realpath(root) };
+  return { identity: metadata, path: canonical };
 }
 
 function containedPath(root, candidate, label) {
@@ -183,9 +194,8 @@ export async function readFrozenEntry(root, entry) {
 
 export async function readFrozenManifest(root, manifestPath) {
   const canonical = await canonicalRoot(root);
-  const suppliedManifest = await lstat(manifestPath);
-  if (!suppliedManifest.isFile() || suppliedManifest.isSymbolicLink()) throw new TypeError("Frozen manifest is not a regular file");
-  const location = relative(canonical.path, await realpath(manifestPath)).split(sep).join("/");
+  await beforeManifestPathForTest?.({ manifestPath, root: canonical.path });
+  const location = relative(canonical.path, resolve(filesystemPath(manifestPath))).split(sep).join("/");
   const bytes = await verifiedFile(canonical, location, "Frozen manifest", MAX_MANIFEST_BYTES);
   const manifest = exactRecord(parseJsonWithoutDuplicateMembers(bytes, "Frozen manifest"), ["entries", "schema_version"], "manifest");
   if (manifest.schema_version !== 1 || !Array.isArray(manifest.entries) || manifest.entries.length > MAX_MANIFEST_ENTRIES) throw new TypeError("manifest schema_version, entries, or entry count is invalid");

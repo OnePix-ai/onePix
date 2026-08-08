@@ -1,6 +1,6 @@
 import { createHash } from "node:crypto";
 import { execFile } from "node:child_process";
-import { mkdtemp, mkdir, readFile, rm, symlink, writeFile } from "node:fs/promises";
+import { mkdtemp, mkdir, readFile, realpath, rm, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { promisify } from "node:util";
@@ -10,6 +10,7 @@ import { afterEach, describe, expect, it } from "vitest";
 import {
   readFrozenEntry,
   readFrozenManifest,
+  setFrozenManifestPathHookForTest,
   setFrozenReadHookForTest,
 } from "../../scripts/compatibility/frozen-run.mjs";
 import {
@@ -33,8 +34,9 @@ describe("frozen compatibility fixtures", () => {
 
   async function fixtureRoot(): Promise<string> {
     const root = await mkdtemp(join(tmpdir(), "onepix-frozen-fixture-"));
-    temporaryRoots.push(root);
-    return root;
+    const canonical = await realpath(root);
+    temporaryRoots.push(canonical);
+    return canonical;
   }
 
   async function writeManifest(root: string, entries: readonly unknown[]): Promise<string> {
@@ -141,7 +143,32 @@ describe("frozen compatibility fixtures", () => {
     const externalLink = join(external, "manifest-link.json");
     await symlink(manifestPath, externalLink);
 
-    await expect(readFrozenManifest(root, externalLink)).rejects.toThrow(/manifest.*regular file|manifest.*symlink/iu);
+    await expect(readFrozenManifest(root, externalLink)).rejects.toThrow(/manifest.*regular file|manifest.*symlink|escaped root/iu);
+  });
+
+  it("rejects an external path swapped to an in-root manifest symlink before path containment", async () => {
+    const root = await fixtureRoot();
+    const external = await fixtureRoot();
+    const manifestPath = await writeManifest(root, []);
+    const suppliedPath = join(external, "supplied-manifest.json");
+    await writeFile(suppliedPath, "{}\n");
+    const reset = setFrozenManifestPathHookForTest(async () => {
+      await rm(suppliedPath);
+      await symlink(manifestPath, suppliedPath);
+    });
+
+    await expect(readFrozenManifest(root, suppliedPath)).rejects.toThrow(/escaped root/iu);
+    reset();
+  });
+
+  it("rejects a frozen root reached through a symlinked path component", async () => {
+    const root = await fixtureRoot();
+    const external = await fixtureRoot();
+    await writeManifest(root, []);
+    const component = join(external, "root-link");
+    await symlink(root, component);
+
+    await expect(readFrozenManifest(component, join(component, "manifest.json"))).rejects.toThrow(/root.*canonical/iu);
   });
 
   it("rejects oversized manifests and entries before decoding them", async () => {
