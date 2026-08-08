@@ -817,7 +817,7 @@ Expected: no `+` lines. `-` lines are patch-equivalent and safe to remove. Recor
 
 - [ ] **Step 3: Delete Python and committed SDD artifacts**
 
-Delete `reference/python/**` only after the coverage-map test passes and all Task 3-6 focused gates pass. Delete the nine tracked `.superpowers/sdd/**` files and the ignored report/diff residue below the same directory.
+Delete `reference/python/**` only after the coverage-map test passes and all Task 3-6 focused gates pass. Delete the nine tracked `.superpowers/sdd/**` files and ignored residue belonging to earlier plans. Preserve only this plan's ignored SDD ledger/review workspace until the final whole-branch review; the subagent-driven finish step deletes it afterward.
 
 Update `tests/contract/migration-characterization-coverage.test.ts` so every `legacy_artifact` in the frozen coverage map must now be absent while every replacement test and fixture must still exist.
 
@@ -853,7 +853,7 @@ git worktree remove .worktrees/m5b-workflow-providers
 git worktree prune
 ```
 
-Delete the now-unregistered `.worktrees/` directory, `.cache/`, ignored `.superpowers/`, coverage, Playwright reports, test-results, release output, and language caches. Delete only local migration branches that have no `+` result; keep all remote branches.
+Delete the now-unregistered old worktree directories, `.cache/`, ignored SDD workspaces from earlier plans, coverage, Playwright reports, test-results, release output, and language caches. Preserve the active `migration-completion-decoupling` worktree and this plan's SDD workspace through final review. Delete only local migration branches that have no `+` result; keep all remote branches. After final review and branch integration, remove the active worktree, delete the empty `.worktrees/` container, and delete this plan's SDD workspace.
 
 - [ ] **Step 7: Verify the legacy repository remained untouched**
 
