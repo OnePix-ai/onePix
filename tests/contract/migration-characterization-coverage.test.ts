@@ -19,6 +19,12 @@ import {
   verifyCharacterizationCoverageMap,
 } from "../../scripts/compatibility/coverage-map.mjs";
 
+type MapPathRejectsUrl = URL extends Parameters<typeof readCharacterizationCoverageMap>[1]
+  ? never
+  : true;
+const mapPathRejectsUrl: MapPathRejectsUrl = true;
+void mapPathRejectsUrl;
+
 const run = promisify(execFile);
 
 function sha256(value: string): string {

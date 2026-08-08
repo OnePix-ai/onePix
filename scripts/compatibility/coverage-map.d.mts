@@ -22,5 +22,5 @@ export function verifyCharacterizationCoverageMap(
 ): Promise<CharacterizationCoverageMap>;
 export function readCharacterizationCoverageMap(
   repositoryRoot: string | URL,
-  mapPath: string | URL,
+  mapPath: string,
 ): Promise<CharacterizationCoverageMap>;
