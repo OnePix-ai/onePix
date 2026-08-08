@@ -372,33 +372,143 @@ function commandName(value) {
   return value.replaceAll("\\", "/").split("/").at(-1)?.replace(/\.exe$/iu, "").toLowerCase();
 }
 
+function isEnvironmentAssignment(value) {
+  return /^[A-Za-z_][A-Za-z0-9_]*=/u.test(value);
+}
+
+function nestedCommandSegments(source) {
+  return source.split(/\r?\n/u).flatMap((line) =>
+    splitShellSegments(stripShellComment(line))
+  );
+}
+
 function createsSymbolicLink(segment, depth = 0) {
-  if (depth > 4) return true;
-  const words = shellWords(segment);
+  if (depth > 8) return true;
+  return commandCreatesSymbolicLink(shellWords(segment), depth);
+}
+
+function commandCreatesSymbolicLink(inputWords, depth) {
+  let words = inputWords;
+  while (words.length > 0 && isEnvironmentAssignment(words[0])) {
+    words = words.slice(1);
+  }
   if (words.length === 0) return false;
   const first = commandName(words[0]);
+
+  if (first === "env") {
+    let index = 1;
+    while (index < words.length) {
+      const word = words[index];
+      if (isEnvironmentAssignment(word)) {
+        index += 1;
+      } else if (["-u", "--unset", "-C", "--chdir", "-S", "--split-string"]
+        .includes(word)) {
+        index += 2;
+      } else if (word.startsWith("-") && word !== "-") {
+        index += 1;
+      } else {
+        break;
+      }
+    }
+    return commandCreatesSymbolicLink(words.slice(index), depth + 1);
+  }
+
+  if (["command", "nice", "nohup", "sudo", "xargs"].includes(first)) {
+    let index = 1;
+    while (index < words.length && words[index].startsWith("-")) index += 1;
+    return commandCreatesSymbolicLink(words.slice(index), depth + 1);
+  }
+
   if (["bash", "dash", "sh", "zsh"].includes(first)) {
     const commandIndex = words.findIndex((word) => /^-[A-Za-z]*c[A-Za-z]*$/u.test(word));
     if (commandIndex >= 0 && words[commandIndex + 1] !== undefined) {
-      return splitShellSegments(words[commandIndex + 1])
+      return nestedCommandSegments(words.slice(commandIndex + 1).join(" "))
         .some((nested) => createsSymbolicLink(nested, depth + 1));
     }
+    return false;
   }
-  const linkIndex = words.findIndex((word) => commandName(word) === "ln");
-  if (linkIndex < 0) return false;
-  const directOrWrapped = linkIndex === 0 || [
-    "command",
-    "env",
-    "nice",
-    "nohup",
-    "sudo",
-    "xargs",
-  ].includes(first);
-  return directOrWrapped && words.slice(linkIndex + 1).some((word) =>
-    word === "--symbolic" ||
-    word === "--symbolic-link" ||
-    /^-[^-]*s[A-Za-z]*$/u.test(word)
-  );
+
+  if (["powershell", "pwsh"].includes(first)) {
+    const commandIndex = words.findIndex((word) =>
+      ["-c", "-command", "/c"].includes(word.toLowerCase())
+    );
+    if (commandIndex >= 0 && words[commandIndex + 1] !== undefined) {
+      return nestedCommandSegments(words.slice(commandIndex + 1).join(" "))
+        .some((nested) => createsSymbolicLink(nested, depth + 1));
+    }
+    return false;
+  }
+
+  if (first === "cmd") {
+    const commandIndex = words.findIndex((word) =>
+      ["/c", "-c"].includes(word.toLowerCase())
+    );
+    if (commandIndex >= 0 && words[commandIndex + 1] !== undefined) {
+      return nestedCommandSegments(words.slice(commandIndex + 1).join(" "))
+        .some((nested) => createsSymbolicLink(nested, depth + 1));
+    }
+    return false;
+  }
+
+  if (first === "ln") {
+    return words.slice(1).some((word) =>
+      word === "--symbolic" ||
+      word === "--symbolic-link" ||
+      /^-[^-]*s[A-Za-z]*$/u.test(word)
+    );
+  }
+  if (first === "mklink") return true;
+  if (["new-item", "ni"].includes(first)) {
+    return words.some((word, index) =>
+      /^-itemtype(?::|=)symboliclink$/iu.test(word) ||
+      (word.toLowerCase() === "-itemtype" &&
+        words[index + 1]?.toLowerCase() === "symboliclink")
+    );
+  }
+  return false;
+}
+
+function executableCommands(job) {
+  return executableSegments(job).map((segment) => shellWords(segment));
+}
+
+function normalizedPathArgument(value) {
+  return value.replaceAll("\\", "/").replace(/^\.\//u, "");
+}
+
+function isNodeScriptCommand(words, script, subcommand) {
+  if (commandName(words[0] ?? "") !== "node") return false;
+  const scriptIndex = words.findIndex((word) => normalizedPathArgument(word) === script);
+  return scriptIndex >= 0 &&
+    (subcommand === undefined || words[scriptIndex + 1] === subcommand);
+}
+
+function isExactPnpmCommand(words, expected) {
+  return commandName(words[0] ?? "") === "pnpm" &&
+    canonicalJson(words.slice(1)) === canonicalJson(expected);
+}
+
+function isGhCommand(words, noun, verb) {
+  return commandName(words[0] ?? "") === "gh" &&
+    words[1] === noun && words[2] === verb;
+}
+
+function commandIndexes(commands, predicates) {
+  let offset = 0;
+  return predicates.map((predicate) => {
+    const relativeIndex = commands.slice(offset).findIndex(predicate);
+    if (relativeIndex < 0) return -1;
+    const index = offset + relativeIndex;
+    offset = index + 1;
+    return index;
+  });
+}
+
+function stepHasExecutableCommand(step, predicate) {
+  if (typeof step?.run !== "string") return false;
+  return nestedCommandSegments(step.run)
+    .map((segment) => shellWords(segment))
+    .some(predicate);
 }
 
 function hasLegacyEnvironment(value) {
@@ -590,19 +700,24 @@ export function assertM8WorkflowPolicy(value) {
       "M8 package matrix requires exact target, runner, script, permissions, dependency, and approval mappings",
     );
   }
-  const packageRuns = runSource(packageJob);
-  const packageStageIndexes = [
-    packageRuns.indexOf("pnpm --filter @onepix/desktop build"),
-    packageRuns.indexOf("pnpm package:release:"),
-    packageRuns.search(/verify-target\.mjs\s+verify\b/u),
-    packageRuns.search(/scripts\/m8\/lifecycle\.mjs\b/u),
-    packageRuns.search(/scripts\/m8\/check\.mjs\s+update-fixture\b/u),
-    packageRuns.search(/scripts\/m8\/startup\.mjs\b/u),
-    packageRuns.search(/scripts\/m8\/paired-performance\.mjs\b/u),
-    packageRuns.search(/scripts\/m8\/long-run\.mjs\b/u),
-    packageRuns.search(/trusted-evidence\.mjs\s+collect-target\b/u),
-    packageRuns.search(/trusted-evidence\.mjs\s+write-checksums\b/u),
+  const packageCommands = executableCommands(packageJob);
+  const packageStagePredicates = [
+    (words) => isExactPnpmCommand(words, ["--filter", "@onepix/desktop", "build"]),
+    (words) => isExactPnpmCommand(words, [
+      "package:release:${{",
+      "matrix.package_script",
+      "}}",
+    ]),
+    (words) => isNodeScriptCommand(words, "scripts/release/verify-target.mjs", "verify"),
+    (words) => isNodeScriptCommand(words, "scripts/m8/lifecycle.mjs"),
+    (words) => isNodeScriptCommand(words, "scripts/m8/check.mjs", "update-fixture"),
+    (words) => isNodeScriptCommand(words, "scripts/m8/startup.mjs"),
+    (words) => isNodeScriptCommand(words, "scripts/m8/paired-performance.mjs"),
+    (words) => isNodeScriptCommand(words, "scripts/m8/long-run.mjs"),
+    (words) => isNodeScriptCommand(words, "scripts/m8/trusted-evidence.mjs", "collect-target"),
+    (words) => isNodeScriptCommand(words, "scripts/m8/trusted-evidence.mjs", "write-checksums"),
   ];
+  const packageStageIndexes = commandIndexes(packageCommands, packageStagePredicates);
   const packageAttestations = attestationInputs(packageJob);
   const expectedPackageAttestations = [
     {
@@ -615,10 +730,10 @@ export function assertM8WorkflowPolicy(value) {
   ];
   const packageTrustStepIndexes = [
     packageJob.steps.findIndex((step) =>
-      typeof step?.run === "string" && /trusted-evidence\.mjs\s+collect-target\b/u.test(step.run)
+      stepHasExecutableCommand(step, packageStagePredicates[8])
     ),
     packageJob.steps.findIndex((step) =>
-      typeof step?.run === "string" && /trusted-evidence\.mjs\s+write-checksums\b/u.test(step.run)
+      stepHasExecutableCommand(step, packageStagePredicates[9])
     ),
     packageJob.steps.findIndex((step) =>
       step?.with?.["subject-checksums"] ===
@@ -633,8 +748,8 @@ export function assertM8WorkflowPolicy(value) {
     ),
   ];
   if (
-    (packageRuns.match(/pnpm --filter @onepix\/desktop build/gu) ?? []).length !== 1 ||
-    (packageRuns.match(/pnpm package:release:/gu) ?? []).length !== 1 ||
+    packageCommands.filter(packageStagePredicates[0]).length !== 1 ||
+    packageCommands.filter(packageStagePredicates[1]).length !== 1 ||
     packageStageIndexes.some((index) => index < 0) ||
     packageStageIndexes.some((index, position) =>
       position > 0 && index <= packageStageIndexes[position - 1]
@@ -649,14 +764,15 @@ export function assertM8WorkflowPolicy(value) {
   }
   const aggregateJob = value.jobs["aggregate-audit"];
   const publishJob = value.jobs.publish;
-  const aggregateRuns = runSource(aggregateJob);
+  const aggregateCommands = executableCommands(aggregateJob);
+  const aggregateCreate = (words) =>
+    isNodeScriptCommand(words, "scripts/m8/aggregate-audit.mjs", "create");
   const aggregateTrustStepIndexes = [
     aggregateJob.steps.findIndex((step) =>
       typeof step?.uses === "string" && step.uses.startsWith("actions/download-artifact@")
     ),
     aggregateJob.steps.findIndex((step) =>
-      typeof step?.run === "string" &&
-        /aggregate-audit\.mjs\s+create\b/u.test(step.run)
+      stepHasExecutableCommand(step, aggregateCreate)
     ),
     aggregateJob.steps.findIndex((step) =>
       step?.with?.["subject-checksums"] === "trusted/aggregate-subjects.sha256"
@@ -694,25 +810,29 @@ export function assertM8WorkflowPolicy(value) {
   }
   noRebuild(aggregateJob, "aggregate audit");
   noRebuild(publishJob, "publication");
-  const aggregateVerificationIndex = aggregateRuns.search(
-    /\bgh\s+attestation\s+verify\b/u,
-  );
-  const aggregateCreationIndex = aggregateRuns.search(
-    /aggregate-audit\.mjs\s+create\b/u,
-  );
+  const aggregateStageIndexes = commandIndexes(aggregateCommands, [
+    (words) => isGhCommand(words, "attestation", "verify"),
+    aggregateCreate,
+  ]);
   if (
-    aggregateVerificationIndex < 0 ||
-    aggregateCreationIndex <= aggregateVerificationIndex
+    aggregateStageIndexes.some((index) => index < 0)
   ) {
     fail("M8 aggregate attestation verification is missing");
   }
   const publishRuns = runSource(publishJob);
-  const publicationIndexes = [
-    publishRuns.search(/trusted-evidence\.mjs\s+verify-publication\b/u),
-    publishRuns.search(/\bgh\s+release\s+create\b[^\n]*--draft\b[^\n]*--verify-tag\b/u),
-    publishRuns.search(/\bgh\s+release\s+upload\b/u),
-    publishRuns.search(/\bgh\s+release\s+edit\b[^\n]*--draft=false\b/u),
-  ];
+  const publishCommands = executableCommands(publishJob);
+  const publicationIndexes = commandIndexes(publishCommands, [
+    (words) => isNodeScriptCommand(
+      words,
+      "scripts/m8/trusted-evidence.mjs",
+      "verify-publication",
+    ),
+    (words) => isGhCommand(words, "release", "create") &&
+      words.includes("--draft") && words.includes("--verify-tag"),
+    (words) => isGhCommand(words, "release", "upload"),
+    (words) => isGhCommand(words, "release", "edit") &&
+      words.includes("--draft=false"),
+  ]);
   if (
     /(?:^|\s)(?:touch|cp|mv|dd|echo|printf|truncate|zip|tar)\b|>>?|\btee\b/imu.test(publishRuns) ||
     /\s--clobber(?:\s|$)/u.test(publishRuns) ||

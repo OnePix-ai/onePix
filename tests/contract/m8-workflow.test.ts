@@ -329,6 +329,65 @@ describe("M8 protected desktop workflow", () => {
     expect(() => assertM8WorkflowPolicy(commentsOnly)).not.toThrow();
   });
 
+  it("rejects wrapped cross-platform links and comment-only protected lanes", () => {
+    const mutations: Array<{
+      readonly label: string;
+      readonly mutate: (candidate: Record<string, any>) => void;
+    }> = [
+      ...[
+        "env sh -c 'ln -s source target'",
+        "FLAG=1 /bin/ln -s source target",
+        "pwsh -Command 'New-Item -ItemType SymbolicLink -Path target -Target source'",
+        "cmd /c mklink target source",
+      ].map((run) => ({
+        label: `wrapped cross-platform symlink ${run}`,
+        mutate: (candidate: Record<string, any>) => {
+          candidate.jobs["local-audit"].steps.push({ run });
+        },
+      })),
+      {
+        label: "comment-only package lane",
+        mutate: (candidate) => {
+          for (const step of candidate.jobs["package-target"].steps) {
+            if (typeof step.run === "string") {
+              step.run = step.run.split("\n").map((line: string) =>
+                `true # ${line}`
+              ).join("\n");
+            }
+          }
+        },
+      },
+      {
+        label: "comment-only aggregate lane",
+        mutate: (candidate) => {
+          const step = candidate.jobs["aggregate-audit"].steps
+            .find((entry: Record<string, any>) => entry.run?.includes("attestation verify"));
+          step.run = step.run.split("\n").map((line: string) =>
+            `true # ${line}`
+          ).join("\n");
+        },
+      },
+      {
+        label: "comment-only publish lane",
+        mutate: (candidate) => {
+          const step = candidate.jobs.publish.steps
+            .find((entry: Record<string, any>) => entry.run?.includes("verify-publication"));
+          step.run = step.run.split("\n").map((line: string) =>
+            `true # ${line}`
+          ).join("\n");
+        },
+      },
+    ];
+
+    for (const { label, mutate } of mutations) {
+      const candidate = validWorkflow();
+      mutate(candidate);
+      expect(() => assertM8WorkflowPolicy(candidate), label).toThrow(
+        /link|symlink|package|aggregate|publication|verify|release/iu,
+      );
+    }
+  });
+
   it("requires the exact three-target matrix and protected environment", async () => {
     const parsed = validWorkflow();
     const missing = clone(parsed);
