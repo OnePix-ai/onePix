@@ -24,6 +24,36 @@ function clone<T>(value: T): T {
   return structuredClone(value);
 }
 
+const protectedDispatchInputs = {
+  approve_paid_media_smoke: {
+    default: false,
+    description: "Approve one paid DashScope video release-candidate smoke",
+    required: true,
+    type: "boolean",
+  },
+  approve_signing_distribution: {
+    default: false,
+    description: "Confirm this exact candidate is legally approved for public distribution",
+    required: true,
+    type: "boolean",
+  },
+  candidate_sha: {
+    description: "Exact main-branch commit SHA approved for public distribution",
+    required: true,
+    type: "string",
+  },
+  channel: {
+    description: "Release channel (rc or stable)",
+    required: true,
+    type: "string",
+  },
+  version: {
+    description: "Semantic version for this release",
+    required: true,
+    type: "string",
+  },
+} as const;
+
 function validWorkflow(): Record<string, any> {
   return {
     permissions: {
@@ -31,13 +61,7 @@ function validWorkflow(): Record<string, any> {
     },
     on: {
       workflow_dispatch: {
-        inputs: {
-          approve_paid_media_smoke: {},
-          approve_signing_distribution: {},
-          candidate_sha: {},
-          channel: {},
-          version: {},
-        },
+        inputs: clone(protectedDispatchInputs),
       },
     },
     jobs: {
@@ -205,6 +229,34 @@ describe("M8 protected desktop workflow", () => {
       "aggregate-audit",
       "publish",
     ]);
+  });
+
+  it("seals the complete metadata for every protected dispatch input", async () => {
+    const parsed = await workflow();
+    expect(parsed.on.workflow_dispatch.inputs).toEqual(protectedDispatchInputs);
+
+    const mutations: Array<(candidate: Record<string, any>) => void> = [
+      (candidate) => {
+        candidate.on.workflow_dispatch.inputs.approve_paid_media_smoke.type = "string";
+      },
+      (candidate) => {
+        delete candidate.on.workflow_dispatch.inputs.approve_signing_distribution.description;
+      },
+      (candidate) => {
+        candidate.on.workflow_dispatch.inputs.candidate_sha.description = "Any commit";
+      },
+      (candidate) => {
+        candidate.on.workflow_dispatch.inputs.channel.required = false;
+      },
+      (candidate) => {
+        candidate.on.workflow_dispatch.inputs.version.default = "0.1.0";
+      },
+    ];
+    for (const mutate of mutations) {
+      const candidate = clone(parsed);
+      mutate(candidate);
+      expect(() => assertM8WorkflowPolicy(candidate)).toThrow(/dispatch inputs/iu);
+    }
   });
 
   it("requires the exact three-target matrix and protected environment", async () => {

@@ -316,6 +316,36 @@ function noRebuild(job, label) {
   }
 }
 
+const protectedWorkflowDispatchInputs = Object.freeze({
+  approve_paid_media_smoke: Object.freeze({
+    default: false,
+    description: "Approve one paid DashScope video release-candidate smoke",
+    required: true,
+    type: "boolean",
+  }),
+  approve_signing_distribution: Object.freeze({
+    default: false,
+    description: "Confirm this exact candidate is legally approved for public distribution",
+    required: true,
+    type: "boolean",
+  }),
+  candidate_sha: Object.freeze({
+    description: "Exact main-branch commit SHA approved for public distribution",
+    required: true,
+    type: "string",
+  }),
+  channel: Object.freeze({
+    description: "Release channel (rc or stable)",
+    required: true,
+    type: "string",
+  }),
+  version: Object.freeze({
+    description: "Semantic version for this release",
+    required: true,
+    type: "string",
+  }),
+});
+
 export function assertM8WorkflowPolicy(value) {
   if (!plainRecord(value) || !plainRecord(value.on) || !plainRecord(value.jobs)) {
     fail("M8 workflow root is invalid");
@@ -327,14 +357,7 @@ export function assertM8WorkflowPolicy(value) {
   ) {
     fail("M8 workflow must be one protected manual dispatch with read-only root permissions");
   }
-  const inputKeys = Object.keys(value.on.workflow_dispatch.inputs).sort();
-  if (inputKeys.join("\n") !== [
-    "approve_paid_media_smoke",
-    "approve_signing_distribution",
-    "candidate_sha",
-    "channel",
-    "version",
-  ].join("\n")) {
+  if (!exactMapping(value.on.workflow_dispatch.inputs, protectedWorkflowDispatchInputs)) {
     fail("M8 workflow dispatch inputs are invalid");
   }
   const jobIds = Object.keys(value.jobs);
