@@ -131,6 +131,78 @@ describe("M8 protected desktop workflow", () => {
     }
   });
 
+  it.each([
+    {
+      label: "root run defaults",
+      mutate: (candidate: Record<string, any>) => {
+        candidate.defaults = { run: { shell: "bash" } };
+      },
+    },
+    {
+      label: "job run defaults",
+      mutate: (candidate: Record<string, any>) => {
+        candidate.jobs["package-target"].defaults = { run: { shell: "pwsh" } };
+      },
+    },
+    {
+      label: "job environment variables",
+      mutate: (candidate: Record<string, any>) => {
+        candidate.jobs["real-media"].env = { PATH: "/tmp/unreviewed" };
+      },
+    },
+    {
+      label: "matrix runner binding",
+      mutate: (candidate: Record<string, any>) => {
+        candidate.jobs["package-target"]["runs-on"] = "ubuntu-24.04";
+      },
+    },
+    {
+      label: "disabled aggregate condition",
+      mutate: (candidate: Record<string, any>) => {
+        candidate.jobs["aggregate-audit"].if = "${{ always() && false }}";
+      },
+    },
+    {
+      label: "root concurrency",
+      mutate: (candidate: Record<string, any>) => {
+        candidate.concurrency = "unreviewed-release-group";
+      },
+    },
+    {
+      label: "job container",
+      mutate: (candidate: Record<string, any>) => {
+        candidate.jobs["aggregate-audit"].container = "node:24";
+      },
+    },
+    {
+      label: "job services",
+      mutate: (candidate: Record<string, any>) => {
+        candidate.jobs["aggregate-audit"].services = {
+          cache: { image: "redis:7" },
+        };
+      },
+    },
+    {
+      label: "changed job timeout",
+      mutate: (candidate: Record<string, any>) => {
+        candidate.jobs["local-audit"]["timeout-minutes"] = 361;
+      },
+    },
+    {
+      label: "missing job timeout",
+      mutate: (candidate: Record<string, any>) => {
+        delete candidate.jobs.publish["timeout-minutes"];
+      },
+    },
+  ])("rejects execution-context drift: $label", ({ mutate }) => {
+    const candidate = validWorkflow();
+    mutate(candidate);
+
+    expect(() => assertM8WorkflowPolicy(candidate)).toThrow(
+      /context|contract|execution|workflow/iu,
+    );
+  });
+
   it("rejects forbidden checkout, legacy environment, symlink, and inert gate mutations", async () => {
     const parsed = await workflow();
     const mutations: Array<{
@@ -314,6 +386,31 @@ describe("M8 protected desktop workflow", () => {
 
     expect(() => assertM8WorkflowPolicy(candidate)).toThrow(
       /command|directive|step|workflow/iu,
+    );
+  });
+
+  it.each([
+    {
+      label: "expression comment inside a reviewed run",
+      mutate: (candidate: Record<string, any>) => {
+        const step = namedStep(candidate, "local-audit", "Enable pnpm");
+        step.run = "# ${{ inputs.version }}\n" + step.run;
+      },
+    },
+    {
+      label: "standalone expression comment",
+      mutate: (candidate: Record<string, any>) => {
+        candidate.jobs["local-audit"].steps.push({
+          run: "#${{ inputs.candidate_sha }}",
+        });
+      },
+    },
+  ])("rejects non-inert GitHub expression comments: $label", ({ mutate }) => {
+    const candidate = validWorkflow();
+    mutate(candidate);
+
+    expect(() => assertM8WorkflowPolicy(candidate)).toThrow(
+      /comment|contract|directive|workflow/iu,
     );
   });
 
