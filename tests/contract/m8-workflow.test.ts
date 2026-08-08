@@ -54,8 +54,20 @@ const protectedDispatchInputs = {
   },
 } as const;
 
+function checkoutStep() {
+  return {
+    uses: "actions/checkout@" + "d".repeat(40),
+    with: { "persist-credentials": false },
+  };
+}
+
 function validWorkflow(): Record<string, any> {
   return {
+    env: {
+      GIT_CONFIG_COUNT: "1",
+      GIT_CONFIG_KEY_0: "core.autocrlf",
+      GIT_CONFIG_VALUE_0: "false",
+    },
     permissions: {
       contents: "read",
     },
@@ -74,6 +86,7 @@ function validWorkflow(): Record<string, any> {
           { run: "pnpm release:candidate -- --channel rc --output candidate.json" },
           { run: "pnpm m8:gate\npnpm m8:audit" },
           { uses: "actions/upload-artifact@" + "b".repeat(40) },
+          checkoutStep(),
         ],
       },
       "package-target": {
@@ -115,6 +128,7 @@ function validWorkflow(): Record<string, any> {
             },
           },
           { uses: "actions/upload-artifact@" + "b".repeat(40) },
+          checkoutStep(),
         ],
         strategy: {
           matrix: {
@@ -145,7 +159,7 @@ function validWorkflow(): Record<string, any> {
         permissions: {
           contents: "read",
         },
-        steps: [],
+        steps: [checkoutStep()],
       },
       "aggregate-audit": {
         environment: "onepix-release-approval",
@@ -169,6 +183,7 @@ function validWorkflow(): Record<string, any> {
             uses: "actions/attest@" + "a".repeat(40),
             with: { "subject-path": "trusted/aggregate.json" },
           },
+          checkoutStep(),
         ],
       },
       publish: {
@@ -188,6 +203,7 @@ function validWorkflow(): Record<string, any> {
               "gh release edit v${M8_VERSION} --draft=false",
             ].join("\n"),
           },
+          checkoutStep(),
         ],
       },
     },
@@ -195,28 +211,15 @@ function validWorkflow(): Record<string, any> {
 }
 
 describe("M8 protected desktop workflow", () => {
-  it("uses one onePix checkout per job without legacy links or environment", async () => {
-    const source = await readFile(workflowPath, "utf8");
-    const parsed = parse(source, { uniqueKeys: true }) as Record<string, any>;
-
-    expect(parsed.env).toEqual({
-      GIT_CONFIG_COUNT: "1",
-      GIT_CONFIG_KEY_0: "core.autocrlf",
-      GIT_CONFIG_VALUE_0: "false",
-    });
+  it("parses the live workflow with unique mappings and one run field per step", async () => {
+    const parsed = await workflow();
     for (const job of Object.values(parsed.jobs) as Array<{ steps: Array<Record<string, unknown>> }>) {
-      const checkouts = job.steps.filter((step) =>
-        typeof step.uses === "string" && step.uses.startsWith("actions/checkout@")
-      );
-      expect(checkouts).toHaveLength(1);
-      expect(checkouts[0]?.with).not.toHaveProperty("repository");
       for (const step of job.steps) {
         expect(Object.keys(step).filter((key) => key === "run")).toHaveLength(
           step.run === undefined ? 0 : 1,
         );
       }
     }
-    expect(source).not.toMatch(/PIXELLE_REFERENCE_ROOT|Pixelle-Video|ln\s+-s/iu);
   });
 
   it("has one protected dispatch and five consolidated job responsibilities", async () => {
@@ -257,6 +260,73 @@ describe("M8 protected desktop workflow", () => {
       mutate(candidate);
       expect(() => assertM8WorkflowPolicy(candidate)).toThrow(/dispatch inputs/iu);
     }
+  });
+
+  it("rejects forbidden checkout, legacy environment, symlink, and inert gate mutations", async () => {
+    const parsed = await workflow();
+    const mutations: Array<{
+      readonly label: string;
+      readonly mutate: (candidate: Record<string, any>) => void;
+    }> = [
+      {
+        label: "extra checkout",
+        mutate: (candidate) => candidate.jobs["local-audit"].steps.push(checkoutStep()),
+      },
+      {
+        label: "checkout repository override",
+        mutate: (candidate) => {
+          candidate.jobs["package-target"].steps
+            .find((step: Record<string, any>) => step.uses?.startsWith("actions/checkout@"))
+            .with.repository = "ATH-MaaS/Pixelle-Video";
+        },
+      },
+      {
+        label: "legacy root environment",
+        mutate: (candidate) => {
+          candidate.env.PIXELLE_REFERENCE_ROOT = "../Pixelle-Video";
+        },
+      },
+      {
+        label: "legacy step environment",
+        mutate: (candidate) => {
+          candidate.jobs["real-media"].steps[0].env = {
+            PIXELLE_REFERENCE_ROOT: "../Pixelle-Video",
+          };
+        },
+      },
+      ...[
+        "ln --symbolic source target",
+        "command /bin/ln -sf source target",
+        "/usr/bin/env /bin/ln -snf source target",
+        "sh -c 'ln --symbolic source target'",
+      ].map((run) => ({
+        label: `symlink command ${run}`,
+        mutate: (candidate: Record<string, any>) => {
+          candidate.jobs["local-audit"].steps.push({ run });
+        },
+      })),
+      {
+        label: "comment-only local gates",
+        mutate: (candidate) => {
+          candidate.jobs["local-audit"].steps
+            .find((step: Record<string, any>) => step.run?.includes("m8:gate"))
+            .run = "true # pnpm m8:gate && pnpm m8:audit";
+        },
+      },
+    ];
+    for (const { label, mutate } of mutations) {
+      const candidate = clone(parsed);
+      mutate(candidate);
+      expect(() => assertM8WorkflowPolicy(candidate), label).toThrow(
+        /checkout|legacy|environment|link|symlink|local.*gate|audit/iu,
+      );
+    }
+
+    const commentsOnly = validWorkflow();
+    commentsOnly.jobs["local-audit"].steps.push({
+      run: "# ln --symbolic source target",
+    });
+    expect(() => assertM8WorkflowPolicy(commentsOnly)).not.toThrow();
   });
 
   it("requires the exact three-target matrix and protected environment", async () => {

@@ -20,7 +20,10 @@ import { assertReleaseObservationSafe } from "../release/release-environment.mjs
 import { validateReleaseTargetVerification } from "../release/verify-target.mjs";
 import { parseLifecycleReport } from "./lifecycle-policy.mjs";
 import { createLongRunReport } from "./long-run.mjs";
-import { parsePerformanceReport } from "./performance-report.mjs";
+import {
+  legacyPerformanceBaseline,
+  parsePerformanceReport,
+} from "./performance-report.mjs";
 import { createStartupReport } from "./startup.mjs";
 import { parseUpdateFixtureReport } from "./update-report.mjs";
 
@@ -253,6 +256,8 @@ function assertPerformanceTarget(report, target) {
   const ffmpeg = report.subjects.find(({ id }) => id === "ffmpeg_path");
   if (
     expectedHost === undefined ||
+    canonicalJson(report.identities?.legacy_baseline) !==
+      canonicalJson(legacyPerformanceBaseline) ||
     report.host.os_platform !== expectedHost[0] ||
     report.host.architecture !== expectedHost[1] ||
     ffmpeg?.shared_runtime?.target !== target

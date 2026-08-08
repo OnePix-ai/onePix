@@ -1,6 +1,7 @@
 import { mkdir } from "node:fs/promises";
-import { dirname } from "node:path";
+import { dirname, join, resolve } from "node:path";
 
+import { readFrozenEntry } from "../compatibility/frozen-run.mjs";
 import {
   canonicalJson,
   writeCanonicalJsonAtomic,
@@ -21,6 +22,11 @@ const candidatePattern = /^[a-f0-9]{40}$/u;
 const digestPattern = /^[a-f0-9]{64}$/u;
 const versionPattern = /^[A-Za-z0-9][A-Za-z0-9.+_-]{0,127}$/u;
 const decimalPattern = /^(?:0|[1-9][0-9]{0,19})$/u;
+const repositoryRoot = resolve(import.meta.dirname, "../..");
+const legacyBaselineEntry = Object.freeze({
+  path: "legacy-performance-baseline.json",
+  sha256: "f0782d8eaa2f370a7a5d334f5fcebc332d8ae5a29c17de171cc821fdd911ddb9",
+});
 
 function fail(message) {
   throw new TypeError(`M8 performance ${message}`);
@@ -62,7 +68,7 @@ function positiveNumber(value, label) {
   return value;
 }
 
-export function parseLegacyPerformanceBaseline(value) {
+function parseLegacyPerformanceBaselineShape(value) {
   if (!exactKeys(value, ["schema_version", "source_commit", "subjects"]) ||
     value.schema_version !== 1 || value.source_commit !== pinnedLegacyCommit ||
     !Array.isArray(value.subjects) || value.subjects.length !== subjectIds.length) {
@@ -89,6 +95,21 @@ export function parseLegacyPerformanceBaseline(value) {
     source_commit: pinnedLegacyCommit,
     subjects,
   });
+}
+
+export const legacyPerformanceBaseline = parseLegacyPerformanceBaselineShape(
+  await readFrozenEntry(
+    join(repositoryRoot, "tests", "fixtures", "m8"),
+    legacyBaselineEntry,
+  ),
+);
+
+export function parseLegacyPerformanceBaseline(value) {
+  const parsed = parseLegacyPerformanceBaselineShape(value);
+  if (canonicalJson(parsed) !== canonicalJson(legacyPerformanceBaseline)) {
+    fail("legacy baseline differs from the frozen repository identity");
+  }
+  return legacyPerformanceBaseline;
 }
 
 function median(sorted) {
@@ -291,7 +312,7 @@ function parseHost(value) {
 }
 
 export function createPerformanceReport(input) {
-  if (!exactKeys(input, ["candidate_sha", "host", "legacy_baseline", "subjects"])) {
+  if (!exactKeys(input, ["candidate_sha", "host", "subjects"])) {
     fail("report input is invalid");
   }
   if (typeof input.candidate_sha !== "string" || !candidatePattern.test(input.candidate_sha)) {
@@ -300,7 +321,7 @@ export function createPerformanceReport(input) {
   if (!Array.isArray(input.subjects) || input.subjects.length !== subjectIds.length) {
     fail("subject inventory is invalid");
   }
-  const legacyBaseline = parseLegacyPerformanceBaseline(input.legacy_baseline);
+  const legacyBaseline = legacyPerformanceBaseline;
   const subjects = subjectIds.map((id, index) =>
     parseSubject(input.subjects[index], id, legacyBaseline.subjects[index])
   );
@@ -333,10 +354,15 @@ export function parsePerformanceReport(value) {
   ]) || value.schema_version !== 1 || !Array.isArray(value.subjects)) {
     fail("report shape is invalid");
   }
+  if (
+    canonicalJson(value.identities?.legacy_baseline) !==
+      canonicalJson(legacyPerformanceBaseline)
+  ) {
+    fail("report legacy baseline differs from the frozen repository identity");
+  }
   const report = createPerformanceReport({
     candidate_sha: value.candidate_sha,
     host: value.host,
-    legacy_baseline: value.identities?.legacy_baseline,
     subjects: value.subjects.map((subject) => Object.fromEntries(
       subjectInputKeys.map((key) => [key, subject?.[key]]),
     )),

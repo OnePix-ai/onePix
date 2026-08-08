@@ -9,6 +9,7 @@ import {
   runPairedPerformanceProtocol,
 } from "../../scripts/m8/paired-performance.mjs";
 import {
+  legacyPerformanceBaseline,
   m8PerformanceProtocol,
   parsePerformanceReport,
 } from "../../scripts/m8/performance-report.mjs";
@@ -22,27 +23,6 @@ afterEach(async () => {
     rm(root, { force: true, recursive: true })
   ));
 });
-
-function legacyBaseline() {
-  return {
-    schema_version: 1 as const,
-    source_commit: "848b054e4fae40dabc62ec58e960b573e83793ac" as const,
-    subjects: [
-      {
-        id: "offline_pipeline" as const,
-        median_ms: 100,
-        output_sha256: hash("4"),
-        p95_ms: 100,
-      },
-      {
-        id: "ffmpeg_path" as const,
-        median_ms: 200,
-        output_sha256: hash("5"),
-        p95_ms: 200,
-      },
-    ] as const,
-  };
-}
 
 function identities() {
   return {
@@ -74,11 +54,12 @@ function identities() {
 }
 
 function validSample(request: { implementation: string; subject: { id: string } }) {
-  const duration = request.subject.id === "offline_pipeline" ? 110_000_000 : 210_000_000;
+  const subject = legacyPerformanceBaseline.subjects.find(({ id }) => id === request.subject.id)!;
+  const duration = request.subject.id === "offline_pipeline" ? 6_500_000 : 108_000_000;
   return {
     completed_ns: String(1_000_000_000 + duration),
     external_request_count: 0,
-    output_sha256: hash(request.subject.id === "offline_pipeline" ? "4" : "5"),
+    output_sha256: subject.output_sha256,
     paid_operation_count: 0,
     started_ns: "1000000000",
   };
@@ -96,7 +77,6 @@ describe("M8 frozen-baseline performance runner", () => {
     const report = await runPairedPerformanceProtocol({
       candidateSha: "9".repeat(40),
       inspectIdentities,
-      legacyBaseline: legacyBaseline(),
       runSample: async (request) => {
         calls.push({
           implementation: request.implementation,
@@ -131,7 +111,6 @@ describe("M8 frozen-baseline performance runner", () => {
     await expect(runPairedPerformanceProtocol({
       candidateSha: "9".repeat(40),
       inspectIdentities: async () => inspections++ === 0 ? before : drifted,
-      legacyBaseline: legacyBaseline(),
       runSample: validSample,
     })).rejects.toThrow(/identity drift/iu);
 
@@ -144,7 +123,6 @@ describe("M8 frozen-baseline performance runner", () => {
       await expect(runPairedPerformanceProtocol({
         candidateSha: "9".repeat(40),
         inspectIdentities: async () => identities(),
-        legacyBaseline: legacyBaseline(),
         runSample: async (request) => {
           const result = validSample(request);
           const sampleIndex = request.sampleIndex;
@@ -170,7 +148,6 @@ describe("M8 frozen-baseline performance runner", () => {
     await runPairedPerformanceProtocol({
       candidateSha: "9".repeat(40),
       inspectIdentities: async () => identities(),
-      legacyBaseline: legacyBaseline(),
       outputPath,
       runSample: async (request) => validSample(request),
     });

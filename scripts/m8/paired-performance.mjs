@@ -17,7 +17,6 @@ import { pathToFileURL } from "node:url";
 import {
   canonicalJson,
 } from "../release/canonical-json.mjs";
-import { readFrozenEntry } from "../compatibility/frozen-run.mjs";
 import { runM5ABoundedProcess } from "../m5a/bounded-process.mjs";
 import {
   assertM5ANetworkAudit,
@@ -27,8 +26,8 @@ import {
 import { terminateM5AProcessTree } from "../m5a/process-tree.mjs";
 import {
   createPerformanceReport,
+  legacyPerformanceBaseline,
   m8PerformanceProtocol,
-  parseLegacyPerformanceBaseline,
   writePerformanceReport,
 } from "./performance-report.mjs";
 
@@ -116,7 +115,7 @@ export async function runPairedPerformanceProtocol(options) {
   ) {
     fail("options are invalid");
   }
-  const legacyBaseline = parseLegacyPerformanceBaseline(options.legacyBaseline);
+  const legacyBaseline = legacyPerformanceBaseline;
   const identitiesBefore = await options.inspectIdentities();
   const subjects = [];
   for (const [subjectIndex, definition] of m8PerformanceSubjectDefinitions.entries()) {
@@ -160,7 +159,6 @@ export async function runPairedPerformanceProtocol(options) {
   const report = createPerformanceReport({
     candidate_sha: options.candidateSha,
     host: identitiesBefore.host,
-    legacy_baseline: legacyBaseline,
     subjects,
   });
   if (options.outputPath !== undefined) {
@@ -171,11 +169,6 @@ export async function runPairedPerformanceProtocol(options) {
 
 const repositoryRoot = resolve(import.meta.dirname, "../..");
 const maximumWorkerOutputBytes = 16 * 1024 * 1024;
-const legacyBaselineEntry = Object.freeze({
-  path: "legacy-performance-baseline.json",
-  sha256: "f0782d8eaa2f370a7a5d334f5fcebc332d8ae5a29c17de171cc821fdd911ddb9",
-});
-
 function cleanEnvironment(environment) {
   const result = { ...environment };
   for (const name of Object.keys(result)) {
@@ -834,11 +827,7 @@ export async function runM8PerformanceCli() {
     const candidateSha = await currentCandidateSha();
     const target = checkedTarget();
     resources.sessionRoot = await mkdtemp(join(tmpdir(), "onepix-m8-performance-"));
-    const [legacyBaseline, ffmpeg] = await Promise.all([
-      readFrozenEntry(join(repositoryRoot, "tests", "fixtures", "m8"), legacyBaselineEntry)
-        .then(parseLegacyPerformanceBaseline),
-      resolveFfmpegRuntime(target),
-    ]);
+    const ffmpeg = await resolveFfmpegRuntime(target);
     const fixture = await createFfmpegInputFixture(
       ffmpeg.ffmpegPath,
       resources.sessionRoot,
@@ -867,7 +856,6 @@ export async function runM8PerformanceCli() {
     report = await runPairedPerformanceProtocol({
       candidateSha,
       inspectIdentities: () => inspectPerformanceIdentities(context),
-      legacyBaseline,
       runSample: async (request) => {
         const result = await resources.workers.typescript.request(Object.freeze({
           sample_id: sampleId(request),

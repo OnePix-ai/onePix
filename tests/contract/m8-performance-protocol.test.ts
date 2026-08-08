@@ -39,15 +39,15 @@ function legacyBaseline() {
     subjects: [
       {
         id: "offline_pipeline",
-        median_ms: 100,
-        output_sha256: digest("e"),
-        p95_ms: 100,
+        median_ms: 6.674601,
+        output_sha256: "2d8866232cdb88fac7a0acce6a646619b0eac32ab1e6939fe145880362075d4f",
+        p95_ms: 7.506419,
       },
       {
         id: "ffmpeg_path",
-        median_ms: 200,
-        output_sha256: digest("f"),
-        p95_ms: 200,
+        median_ms: 111.003491,
+        output_sha256: "3b99292c3ad6eca6c334445d81c8876c26fc21d0e35b2d28ce74b2260c900195",
+        p95_ms: 116.091908,
       },
     ],
   };
@@ -65,7 +65,7 @@ function subject(
   id: "offline_pipeline" | "ffmpeg_path",
   typescriptDuration: number,
 ) {
-  const outputSha256 = id === "offline_pipeline" ? digest("e") : digest("f");
+  const outputSha256 = legacyBaseline().subjects.find((entry) => entry.id === id)!.output_sha256;
   return {
     external_request_count: 0,
     fixture_sha256: digest(id === "offline_pipeline" ? "c" : "d"),
@@ -95,10 +95,9 @@ function reportInput() {
       os_platform: "darwin",
       os_release: "25.0.0",
     },
-    legacy_baseline: legacyBaseline(),
     subjects: [
-      subject("offline_pipeline", 114_000_000),
-      subject("ffmpeg_path", 219_000_000),
+      subject("offline_pipeline", 6_500_000),
+      subject("ffmpeg_path", 108_000_000),
     ],
   };
 }
@@ -167,6 +166,42 @@ describe("M8 frozen performance protocol", () => {
     expect(parsePerformanceReport(structuredClone(report))).toEqual(report);
   });
 
+  it("rejects caller-selected baseline timings and output identities", () => {
+    const input = reportInput();
+    const inflatedTiming = {
+      ...legacyBaseline(),
+      subjects: legacyBaseline().subjects.map((entry) => ({
+          ...entry,
+          median_ms: 1_000_000_000_000,
+          p95_ms: 1_000_000_000_000,
+        })),
+    };
+    expect(() => parseLegacyPerformanceBaseline(inflatedTiming))
+      .toThrow(/baseline|frozen|identity/iu);
+    expect(() => createPerformanceReport({
+      ...input,
+      legacy_baseline: inflatedTiming,
+    })).toThrow(/input|baseline|frozen|identity/iu);
+
+    const wrongOutput = digest("7");
+    const outputDrift = {
+      ...legacyBaseline(),
+      subjects: legacyBaseline().subjects.map((entry, index) =>
+          index === 0 ? { ...entry, output_sha256: wrongOutput } : entry
+        ),
+    };
+    expect(() => parseLegacyPerformanceBaseline(outputDrift))
+      .toThrow(/baseline|frozen|identity/iu);
+
+    const report = structuredClone(createPerformanceReport(input)) as any;
+    report.identities.legacy_baseline.subjects[0]!.output_sha256 = wrongOutput;
+    for (const sample of [
+      ...report.subjects[0]!.warmups,
+      ...report.subjects[0]!.samples,
+    ]) sample.output_sha256 = wrongOutput;
+    expect(() => parsePerformanceReport(report)).toThrow(/baseline|frozen|identity/iu);
+  });
+
   it("rejects missing, reordered, non-monotonic, altered, or hash-drifted samples", () => {
     const input = reportInput();
     expect(() => createPerformanceReport({
@@ -228,11 +263,11 @@ describe("M8 frozen performance protocol", () => {
     }
     expect(() => createPerformanceReport({
       ...input,
-      subjects: [subject("offline_pipeline", 116_000_000), input.subjects[1]!],
+      subjects: [subject("offline_pipeline", 9_000_000), input.subjects[1]!],
     })).toThrow(/regression/iu);
     expect(() => createPerformanceReport({
       ...input,
-      subjects: [input.subjects[0]!, subject("ffmpeg_path", 221_000_000)],
+      subjects: [input.subjects[0]!, subject("ffmpeg_path", 130_000_000)],
     })).toThrow(/regression/iu);
   });
 

@@ -1,5 +1,4 @@
 import type {
-  LegacyPerformanceBaseline,
   M8PerformanceReport,
   M8PerformanceRuntimeIdentity,
   M8PerformanceSharedRuntimeIdentity,
@@ -42,7 +41,6 @@ export const m8PerformanceSubjectDefinitions:
 export function runPairedPerformanceProtocol(options: {
   readonly candidateSha: string;
   readonly inspectIdentities: () => Promise<M8PerformanceIdentitySnapshot>;
-  readonly legacyBaseline: LegacyPerformanceBaseline;
   readonly outputPath?: string;
   readonly runSample: (
     request: M8PerformanceSampleRequest,

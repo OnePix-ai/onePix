@@ -1,7 +1,8 @@
 import { createHash } from "node:crypto";
 import { execFile } from "node:child_process";
 import { promisify } from "node:util";
-import { mkdtemp, mkdir, readFile, readdir, rm, symlink, writeFile } from "node:fs/promises";
+import { renameSync, symlinkSync } from "node:fs";
+import { lstat, mkdtemp, mkdir, readFile, readdir, rename, rm, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join, relative } from "node:path";
 import { pathToFileURL } from "node:url";
@@ -12,6 +13,7 @@ import {
   verifyCommittedImport,
   writeReviewedSources,
 } from "../../scripts/import-workflows.mjs";
+import * as workflowImporter from "../../scripts/import-workflows.mjs";
 import { readVerifiedFile, requireVerifiedDirectory } from "../../scripts/workflow-file-guard.mjs";
 import { resolve as resolveTypeScriptRelative } from "../../scripts/typescript-relative-loader.mjs";
 
@@ -25,6 +27,26 @@ const inventoryPath = join(
 interface Inventory {
   readonly expected_count: number;
   readonly files: readonly { readonly path: string; readonly sha256: string }[];
+}
+
+type WorkflowWritePhase =
+  | "before-manifest-publication"
+  | "before-reviewed-file-open"
+  | "before-source-publication"
+  | "before-staging-write";
+
+type SetWorkflowWriteHook = (
+  hook: (event: { readonly path: string; readonly phase: WorkflowWritePhase }) => void | Promise<void>,
+) => () => void;
+
+async function pathExists(path: string): Promise<boolean> {
+  try {
+    await lstat(path);
+    return true;
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === "ENOENT") return false;
+    throw error;
+  }
 }
 
 describe("reviewed workflow assets", () => {
@@ -163,6 +185,153 @@ describe("reviewed workflow assets", () => {
       await rm(root, { force: true, recursive: true });
     }
   });
+
+  it("captures caller inputs before validation and never publishes through a replaced workflow root", async () => {
+    const root = await mkdtemp(join(repositoryRoot, ".workflow-write-swap-"));
+    const workflowsRoot = join(root, "repository", "resources", "workflows");
+    const detachedRoot = join(root, "detached-workflows");
+    const sourceRoot = join(workflowsRoot, "source");
+    const upstreamRoot = join(root, "reviewed");
+    const outsideRoot = join(root, "outside");
+    const bytes = Buffer.from('{"workflow":"reviewed"}\n');
+    let swapped = false;
+    try {
+      await mkdir(join(sourceRoot, "selfhost"), { recursive: true });
+      await writeFile(join(sourceRoot, "selfhost", "fixture.json"), "old-original\n");
+      await mkdir(join(upstreamRoot, "selfhost"), { recursive: true });
+      await writeFile(join(upstreamRoot, "selfhost", "fixture.json"), bytes);
+      await mkdir(join(outsideRoot, "source"), { recursive: true });
+
+      const frozen = [{
+        get path() {
+          if (!swapped) {
+            renameSync(workflowsRoot, detachedRoot);
+            symlinkSync(outsideRoot, workflowsRoot, "dir");
+            swapped = true;
+          }
+          return "workflows/selfhost/fixture.json";
+        },
+        sha256: createHash("sha256").update(bytes).digest("hex"),
+      }];
+
+      await expect(writeReviewedSources({ frozen, sourceRoot, upstreamRoot, workflowsRoot }))
+        .rejects.toThrow(/changed|identity|symlink/iu);
+      expect(await pathExists(join(outsideRoot, "manifest.json"))).toBe(false);
+      expect(await readdir(outsideRoot)).toEqual(["source"]);
+    } finally {
+      if (swapped) {
+        await rm(workflowsRoot, { force: true });
+        await rename(detachedRoot, workflowsRoot);
+      }
+      await rm(root, { force: true, recursive: true });
+    }
+  });
+
+  it("rejects workflow-root replacement at every post-validation publication boundary", async () => {
+    const setHook = (workflowImporter as unknown as {
+      readonly setWorkflowWriteHookForTest?: SetWorkflowWriteHook;
+    }).setWorkflowWriteHookForTest;
+    expect(setHook).toBeTypeOf("function");
+    if (setHook === undefined) return;
+
+    for (const phase of [
+      "before-staging-write",
+      "before-source-publication",
+      "before-manifest-publication",
+    ] as const) {
+      const root = await mkdtemp(join(repositoryRoot, `.workflow-write-${phase}-`));
+      const workflowsRoot = join(root, "repository", "resources", "workflows");
+      const detachedRoot = join(root, "detached-workflows");
+      const sourceRoot = join(workflowsRoot, "source");
+      const upstreamRoot = join(root, "reviewed");
+      const outsideRoot = join(root, "outside");
+      const bytes = Buffer.from('{"workflow":"reviewed"}\n');
+      let swapped = false;
+      let restoreHook = () => {};
+      try {
+        await mkdir(join(sourceRoot, "selfhost"), { recursive: true });
+        await writeFile(join(sourceRoot, "selfhost", "fixture.json"), "old-original\n");
+        await mkdir(join(upstreamRoot, "selfhost"), { recursive: true });
+        await writeFile(join(upstreamRoot, "selfhost", "fixture.json"), bytes);
+        await mkdir(outsideRoot);
+        restoreHook = setHook(async (event) => {
+          if (!swapped && event.phase === phase) {
+            await rename(workflowsRoot, detachedRoot);
+            await symlink(outsideRoot, workflowsRoot, "dir");
+            swapped = true;
+          }
+        });
+
+        await expect(writeReviewedSources({
+          frozen: [{
+            path: "workflows/selfhost/fixture.json",
+            sha256: createHash("sha256").update(bytes).digest("hex"),
+          }],
+          sourceRoot,
+          upstreamRoot,
+          workflowsRoot,
+        })).rejects.toThrow(/changed|identity|symlink/iu);
+        expect(await readdir(outsideRoot)).toEqual([]);
+      } finally {
+        restoreHook();
+        if (swapped) {
+          await rm(workflowsRoot, { force: true });
+          await rename(detachedRoot, workflowsRoot);
+        }
+        await rm(root, { force: true, recursive: true });
+      }
+    }
+  });
+
+  it.each(["regular file", "symlink"])(
+    "rejects reviewed source replacement with a %s between validation and open",
+    async (replacementKind) => {
+      const setHook = (workflowImporter as unknown as {
+        readonly setWorkflowWriteHookForTest?: SetWorkflowWriteHook;
+      }).setWorkflowWriteHookForTest;
+      expect(setHook).toBeTypeOf("function");
+      if (setHook === undefined) return;
+
+      const root = await mkdtemp(join(repositoryRoot, ".workflow-read-swap-"));
+      const workflowsRoot = join(root, "repository", "resources", "workflows");
+      const sourceRoot = join(workflowsRoot, "source");
+      const upstreamRoot = join(root, "reviewed");
+      const reviewedPath = join(upstreamRoot, "selfhost", "fixture.json");
+      const movedPath = join(upstreamRoot, "selfhost", "fixture-original.json");
+      const alternatePath = join(upstreamRoot, "selfhost", "fixture-alternate.json");
+      const bytes = Buffer.from('{"workflow":"reviewed"}\n');
+      let replaced = false;
+      let restoreHook = () => {};
+      try {
+        await mkdir(sourceRoot, { recursive: true });
+        await mkdir(join(upstreamRoot, "selfhost"), { recursive: true });
+        await writeFile(reviewedPath, bytes);
+        if (replacementKind === "symlink") await writeFile(alternatePath, bytes);
+        restoreHook = setHook(async (event) => {
+          if (!replaced && event.phase === "before-reviewed-file-open") {
+            await rename(reviewedPath, movedPath);
+            if (replacementKind === "symlink") await symlink(alternatePath, reviewedPath);
+            else await writeFile(reviewedPath, bytes);
+            replaced = true;
+          }
+        });
+
+        await expect(writeReviewedSources({
+          frozen: [{
+            path: "workflows/selfhost/fixture.json",
+            sha256: createHash("sha256").update(bytes).digest("hex"),
+          }],
+          sourceRoot,
+          upstreamRoot,
+          workflowsRoot,
+        })).rejects.toThrow(/changed|regular file|symlink/iu);
+        expect(await pathExists(join(workflowsRoot, "manifest.json"))).toBe(false);
+      } finally {
+        restoreHook();
+        await rm(root, { force: true, recursive: true });
+      }
+    },
+  );
 
   it("rebuild checks are deterministic and do not need the Python sibling", async () => {
     const result = await run("pnpm", ["workflow:import:check"], { cwd: repositoryRoot });

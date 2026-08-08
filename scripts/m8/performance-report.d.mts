@@ -77,6 +77,7 @@ export const m8PerformanceProtocol: Readonly<{
   measured_runs: 30;
   warmup_runs: 5;
 }>;
+export const legacyPerformanceBaseline: LegacyPerformanceBaseline;
 export function parseLegacyPerformanceBaseline(
   value: unknown,
 ): LegacyPerformanceBaseline;
@@ -91,7 +92,6 @@ export function summarizePerformanceSeries(
 export function createPerformanceReport(input: {
   readonly candidate_sha: string;
   readonly host: Readonly<Record<string, string>>;
-  readonly legacy_baseline: LegacyPerformanceBaseline;
   readonly subjects: readonly M8PerformanceSubjectInput[];
 }): M8PerformanceReport;
 export function createPerformanceReport(input: unknown): M8PerformanceReport;

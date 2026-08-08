@@ -264,6 +264,166 @@ function runSource(job) {
   return job.steps.map((step) => typeof step?.run === "string" ? step.run : "").join("\n");
 }
 
+function stripShellComment(line) {
+  let quote;
+  let escaped = false;
+  for (let index = 0; index < line.length; index += 1) {
+    const character = line[index];
+    if (escaped) {
+      escaped = false;
+      continue;
+    }
+    if (character === "\\" && quote !== "'") {
+      escaped = true;
+      continue;
+    }
+    if (quote !== undefined) {
+      if (character === quote) quote = undefined;
+      continue;
+    }
+    if (character === "'" || character === '"') {
+      quote = character;
+      continue;
+    }
+    if (character === "#" && (index === 0 || /\s/u.test(line[index - 1]))) {
+      return line.slice(0, index);
+    }
+  }
+  return line;
+}
+
+function splitShellSegments(line) {
+  const segments = [];
+  let quote;
+  let escaped = false;
+  let start = 0;
+  for (let index = 0; index < line.length; index += 1) {
+    const character = line[index];
+    if (escaped) {
+      escaped = false;
+      continue;
+    }
+    if (character === "\\" && quote !== "'") {
+      escaped = true;
+      continue;
+    }
+    if (quote !== undefined) {
+      if (character === quote) quote = undefined;
+      continue;
+    }
+    if (character === "'" || character === '"') {
+      quote = character;
+      continue;
+    }
+    if (character === ";" || character === "|" || character === "&") {
+      const segment = line.slice(start, index).trim();
+      if (segment.length > 0) segments.push(segment);
+      while (line[index + 1] === character) index += 1;
+      start = index + 1;
+    }
+  }
+  const segment = line.slice(start).trim();
+  if (segment.length > 0) segments.push(segment);
+  return segments;
+}
+
+function shellWords(segment) {
+  const words = [];
+  let quote;
+  let escaped = false;
+  let word = "";
+  const finish = () => {
+    if (word.length > 0) words.push(word);
+    word = "";
+  };
+  for (const character of segment) {
+    if (escaped) {
+      word += character;
+      escaped = false;
+      continue;
+    }
+    if (character === "\\" && quote !== "'") {
+      escaped = true;
+      continue;
+    }
+    if (quote !== undefined) {
+      if (character === quote) quote = undefined;
+      else word += character;
+      continue;
+    }
+    if (character === "'" || character === '"') quote = character;
+    else if (/\s/u.test(character)) finish();
+    else word += character;
+  }
+  finish();
+  return words;
+}
+
+function executableSegments(job) {
+  if (!Array.isArray(job?.steps)) fail("M8 workflow job steps are invalid");
+  return job.steps.flatMap((step) => typeof step?.run !== "string"
+    ? []
+    : step.run.split(/\r?\n/u).flatMap((line) =>
+        splitShellSegments(stripShellComment(line))
+      ));
+}
+
+function commandName(value) {
+  return value.replaceAll("\\", "/").split("/").at(-1)?.replace(/\.exe$/iu, "").toLowerCase();
+}
+
+function createsSymbolicLink(segment, depth = 0) {
+  if (depth > 4) return true;
+  const words = shellWords(segment);
+  if (words.length === 0) return false;
+  const first = commandName(words[0]);
+  if (["bash", "dash", "sh", "zsh"].includes(first)) {
+    const commandIndex = words.findIndex((word) => /^-[A-Za-z]*c[A-Za-z]*$/u.test(word));
+    if (commandIndex >= 0 && words[commandIndex + 1] !== undefined) {
+      return splitShellSegments(words[commandIndex + 1])
+        .some((nested) => createsSymbolicLink(nested, depth + 1));
+    }
+  }
+  const linkIndex = words.findIndex((word) => commandName(word) === "ln");
+  if (linkIndex < 0) return false;
+  const directOrWrapped = linkIndex === 0 || [
+    "command",
+    "env",
+    "nice",
+    "nohup",
+    "sudo",
+    "xargs",
+  ].includes(first);
+  return directOrWrapped && words.slice(linkIndex + 1).some((word) =>
+    word === "--symbolic" ||
+    word === "--symbolic-link" ||
+    /^-[^-]*s[A-Za-z]*$/u.test(word)
+  );
+}
+
+function hasLegacyEnvironment(value) {
+  if (Array.isArray(value)) return value.some(hasLegacyEnvironment);
+  if (!plainRecord(value)) return false;
+  return Object.entries(value).some(([key, nested]) =>
+    key === "PIXELLE_REFERENCE_ROOT" || hasLegacyEnvironment(nested)
+  );
+}
+
+function assertCheckoutAndShellPolicy(jobs) {
+  for (const [jobId, job] of Object.entries(jobs)) {
+    if (!Array.isArray(job?.steps)) fail("M8 workflow job steps are invalid");
+    const checkouts = job.steps.filter((step) =>
+      typeof step?.uses === "string" && step.uses.startsWith("actions/checkout@")
+    );
+    if (checkouts.length !== 1 || Object.hasOwn(checkouts[0]?.with ?? {}, "repository")) {
+      fail(`M8 ${jobId} must use exactly one local checkout without a repository override`);
+    }
+    if (executableSegments(job).some((segment) => createsSymbolicLink(segment))) {
+      fail(`M8 ${jobId} cannot create symbolic links`);
+    }
+  }
+}
+
 function uses(job, actionPrefix) {
   return job.steps.some((step) =>
     typeof step?.uses === "string" && step.uses.startsWith(actionPrefix)
@@ -357,6 +517,13 @@ export function assertM8WorkflowPolicy(value) {
   ) {
     fail("M8 workflow must be one protected manual dispatch with read-only root permissions");
   }
+  if (!exactMapping(value.env, {
+    GIT_CONFIG_COUNT: "1",
+    GIT_CONFIG_KEY_0: "core.autocrlf",
+    GIT_CONFIG_VALUE_0: "false",
+  })) {
+    fail("M8 workflow root environment is invalid");
+  }
   if (!exactMapping(value.on.workflow_dispatch.inputs, protectedWorkflowDispatchInputs)) {
     fail("M8 workflow dispatch inputs are invalid");
   }
@@ -370,14 +537,21 @@ export function assertM8WorkflowPolicy(value) {
   ].join("\n")) {
     fail("M8 workflow job responsibilities are not consolidated");
   }
+  if (hasLegacyEnvironment(value)) {
+    fail("M8 workflow cannot contain the legacy repository environment");
+  }
+  assertCheckoutAndShellPolicy(value.jobs);
   const localJob = value.jobs["local-audit"];
   const localRuns = runSource(localJob);
   if (
     !exactMapping(localJob.permissions, { contents: "read" }) ||
     !/aggregate-audit\.mjs\s+assert-dispatch\b/u.test(localRuns) ||
     !/\brelease:candidate\b/u.test(localRuns) ||
-    !/\bm8:gate\b/u.test(localRuns) ||
-    !/\bm8:audit\b/u.test(localRuns) ||
+    !localJob.steps.some((step) =>
+      typeof step?.run === "string" &&
+      step.run.replace(/\r\n/gu, "\n").replace(/\n$/u, "") ===
+        "pnpm m8:gate\npnpm m8:audit"
+    ) ||
     !uses(localJob, "actions/upload-artifact@")
   ) {
     fail("M8 local audit must verify dispatch, candidate, local gate, and audit");
