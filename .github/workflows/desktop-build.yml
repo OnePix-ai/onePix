@@ -70,6 +70,13 @@ jobs:
       - name: Link sibling Python reference
         run: ln -s "$PIXELLE_REFERENCE_ROOT" ../Pixelle-Video
       - name: Assert dispatch policy
+        env:
+          M8_VERSION: ${{ inputs.version }}
+          M8_CANDIDATE_SHA: ${{ inputs.candidate_sha }}
+          M8_CHANNEL: ${{ inputs.channel }}
+          M8_APPROVE_PAID_MEDIA: ${{ inputs.approve_paid_media_smoke }}
+          M8_APPROVE_SIGNING: ${{ inputs.approve_signing_distribution }}
+          M8_PROTECTED_ENVIRONMENT: onepix-release-approval
         run: node --import ./scripts/register-typescript-relative-loader.mjs scripts/m8/aggregate-audit.mjs assert-dispatch
       - name: Release candidate
         run: pnpm release:candidate -- --channel rc --output candidate.json
