@@ -23,6 +23,27 @@ afterEach(async () => {
   ));
 });
 
+function legacyBaseline() {
+  return {
+    schema_version: 1 as const,
+    source_commit: "848b054e4fae40dabc62ec58e960b573e83793ac" as const,
+    subjects: [
+      {
+        id: "offline_pipeline" as const,
+        median_ms: 100,
+        output_sha256: hash("4"),
+        p95_ms: 100,
+      },
+      {
+        id: "ffmpeg_path" as const,
+        median_ms: 200,
+        output_sha256: hash("5"),
+        p95_ms: 200,
+      },
+    ] as const,
+  };
+}
+
 function identities() {
   return {
     host: {
@@ -31,19 +52,9 @@ function identities() {
       os_platform: "darwin",
       os_release: "25.0.0",
     },
-    python_reference: {
-      commit: "848b054e4fae40dabc62ec58e960b573e83793ac",
-      source_tree_sha256: hash("3"),
-      verified_files: 42,
-    },
     subjects: m8PerformanceSubjectDefinitions.map((definition) => ({
       fixture_sha256: hash(definition.id === "offline_pipeline" ? "c" : "d"),
       id: definition.id,
-      python_runtime: {
-        executable_sha256: hash("a"),
-        implementation: "python" as const,
-        version: "3.11.12",
-      },
       shared_runtime: definition.id === "ffmpeg_path"
         ? {
             configuration_sha256: hash("f"),
@@ -62,74 +73,57 @@ function identities() {
   };
 }
 
-describe("M8 paired performance runner", () => {
-  it("runs both subjects with alternating pair order and retains all samples", async () => {
+function validSample(request: { implementation: string; subject: { id: string } }) {
+  const duration = request.subject.id === "offline_pipeline" ? 110_000_000 : 210_000_000;
+  return {
+    completed_ns: String(1_000_000_000 + duration),
+    external_request_count: 0,
+    output_sha256: hash(request.subject.id === "offline_pipeline" ? "4" : "5"),
+    paid_operation_count: 0,
+    started_ns: "1000000000",
+  };
+}
+
+describe("M8 frozen-baseline performance runner", () => {
+  it("runs deterministic TypeScript-only samples for both subjects", async () => {
     const calls: Array<{
       implementation: string;
-      order: string;
-      pairIndex: number;
       phase: string;
+      sampleIndex?: number;
       subject: string;
     }> = [];
-    let clock = 1_000_000_000;
     const inspectIdentities = vi.fn(async () => identities());
     const report = await runPairedPerformanceProtocol({
       candidateSha: "9".repeat(40),
       inspectIdentities,
+      legacyBaseline: legacyBaseline(),
       runSample: async (request) => {
         calls.push({
           implementation: request.implementation,
-          order: request.order,
-          pairIndex: request.pairIndex,
           phase: request.phase,
+          sampleIndex: request.sampleIndex,
           subject: request.subject.id,
         });
-        const started = clock;
-        const duration = request.implementation === "python"
-          ? 100_000_000
-          : request.subject.id === "offline_pipeline"
-            ? 110_000_000
-            : 105_000_000;
-        clock += duration + 1_000_000;
-        return {
-          completed_ns: String(started + duration),
-          external_request_count: 0,
-          output_sha256: hash(request.subject.id === "offline_pipeline" ? "4" : "5"),
-          paid_operation_count: 0,
-          started_ns: String(started),
-        };
+        return validSample(request);
       },
     });
 
     expect(inspectIdentities).toHaveBeenCalledTimes(2);
     expect(calls).toHaveLength(
       m8PerformanceSubjectDefinitions.length *
-        (m8PerformanceProtocol.warmup_pairs + m8PerformanceProtocol.measured_pairs) *
-        2,
+        (m8PerformanceProtocol.warmup_runs + m8PerformanceProtocol.measured_runs),
     );
-    for (let index = 0; index < calls.length; index += 2) {
-      const pair = calls.slice(index, index + 2);
-      expect(pair.map(({ implementation }) => implementation)).toEqual(
-        pair[0]?.order === "python-first"
-          ? ["python", "typescript"]
-          : ["typescript", "python"],
-      );
-    }
-    expect(report.subjects).toHaveLength(2);
+    expect(calls.every(({ implementation }) => implementation === "typescript")).toBe(true);
+    expect(calls.slice(0, m8PerformanceProtocol.warmup_runs).map(({ sampleIndex }) => sampleIndex))
+      .toEqual([0, 1, 2, 3, 4]);
+    expect(report.identities.legacy_baseline).toMatchObject({
+      schema_version: 1,
+      source_commit: "848b054e4fae40dabc62ec58e960b573e83793ac",
+    });
     expect(report.subjects.every(({ samples }) => samples.length === 30)).toBe(true);
   });
 
   it("rejects identity drift, missing results, output drift, network, and paid work", async () => {
-    const validSample = async (request: {
-      implementation: string;
-      subject: { id: string };
-    }) => ({
-      completed_ns: request.implementation === "python" ? "200" : "300",
-      external_request_count: 0,
-      output_sha256: hash(request.subject.id === "offline_pipeline" ? "4" : "5"),
-      paid_operation_count: 0,
-      started_ns: request.implementation === "python" ? "100" : "190",
-    });
     const before = identities();
     const drifted = identities();
     drifted.subjects[0]!.fixture_sha256 = hash("8");
@@ -137,6 +131,7 @@ describe("M8 paired performance runner", () => {
     await expect(runPairedPerformanceProtocol({
       candidateSha: "9".repeat(40),
       inspectIdentities: async () => inspections++ === 0 ? before : drifted,
+      legacyBaseline: legacyBaseline(),
       runSample: validSample,
     })).rejects.toThrow(/identity drift/iu);
 
@@ -149,12 +144,14 @@ describe("M8 paired performance runner", () => {
       await expect(runPairedPerformanceProtocol({
         candidateSha: "9".repeat(40),
         inspectIdentities: async () => identities(),
+        legacyBaseline: legacyBaseline(),
         runSample: async (request) => {
-          const result = await validSample(request);
+          const result = validSample(request);
+          const sampleIndex = request.sampleIndex;
           if (
             request.subject.id === "offline_pipeline" &&
             request.phase === "measured" &&
-            request.pairIndex === 0 &&
+            sampleIndex === 0 &&
             request.implementation === "typescript"
           ) {
             return override === null ? undefined : { ...result, ...override };
@@ -166,21 +163,16 @@ describe("M8 paired performance runner", () => {
   });
 
   it("writes one report only after the complete protocol passes", async () => {
-    const root = await mkdtemp(join(tmpdir(), "onepix-m8-paired-performance-"));
+    const root = await mkdtemp(join(tmpdir(), "onepix-m8-frozen-performance-"));
     temporaryRoots.push(root);
     const outputPath = join(root, "performance.json");
 
     await runPairedPerformanceProtocol({
       candidateSha: "9".repeat(40),
       inspectIdentities: async () => identities(),
+      legacyBaseline: legacyBaseline(),
       outputPath,
-      runSample: async (request) => ({
-        completed_ns: request.implementation === "python" ? "200" : "300",
-        external_request_count: 0,
-        output_sha256: hash(request.subject.id === "offline_pipeline" ? "4" : "5"),
-        paid_operation_count: 0,
-        started_ns: request.implementation === "python" ? "100" : "190",
-      }),
+      runSample: async (request) => validSample(request),
     });
 
     expect(parsePerformanceReport(

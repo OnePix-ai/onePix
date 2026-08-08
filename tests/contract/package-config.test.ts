@@ -76,7 +76,7 @@ const installedElectronVersionPath = join(
 const validAppPackageJson = JSON.stringify({
   main: "out/main/index.js",
   name: "@onepix/desktop",
-  version: "0.1.0",
+  version: "0.1.0-rc.1",
 });
 const governedProviderSourcePaths = Object.freeze([
   "packages/provider-adapters/src/core/canonical-json.ts",
@@ -178,12 +178,6 @@ interface AttestationPermissions {
   "id-token": "write";
 }
 
-interface M5AAuditPermissions {
-  actions: "read";
-  attestations: "read";
-  contents: "read";
-}
-
 interface WindowsVisualWorkflowConfig {
   env: CheckoutEnvironment;
   on: WorkflowTriggers;
@@ -206,69 +200,18 @@ interface WindowsVisualWorkflowConfig {
 }
 
 interface WorkflowConfig {
-  env: CheckoutEnvironment & { PIXELLE_REFERENCE_ROOT: string };
-  on: WorkflowTriggers & {
+  env: CheckoutEnvironment;
+  on: {
     workflow_dispatch: {
       inputs: Record<string, Record<string, unknown>>;
     };
   };
   jobs: {
-    "m5a-audit": {
-      if: string;
-      needs: string[];
-      permissions: M5AAuditPermissions;
-      steps: WorkflowStep[];
-    };
-    "m5a-contract": {
-      permissions: AttestationPermissions;
-      "runs-on": string;
-      steps: WorkflowStep[];
-    };
-    "m5e-audit": {
-      if: string;
-      needs: string[];
-      permissions: M5AAuditPermissions;
-      "runs-on": string;
-      steps: WorkflowStep[];
-    };
-    "m5e-local": {
-      if: string;
-      permissions: AttestationPermissions;
-      "runs-on": string;
-      steps: WorkflowStep[];
-      "timeout-minutes": number;
-    };
-    "m5e-media-rc": {
-      if: string;
-      needs: string[];
-      permissions: AttestationPermissions;
-      "runs-on": string;
-      steps: WorkflowStep[];
-      "timeout-minutes": number;
-    };
-    package: {
-      permissions: AttestationPermissions;
-      "runs-on": string;
-      steps: WorkflowStep[];
-      "timeout-minutes": number;
-      strategy: {
-        matrix: {
-          include: Array<Record<string, string>>;
-        };
-      };
-    };
-    publish: {
-      environment: string;
-      if: string;
-      "runs-on": string;
-      steps: WorkflowStep[];
-      "timeout-minutes": number;
-      strategy: {
-        matrix: {
-          include: Array<Record<string, string>>;
-        };
-      };
-    };
+    "aggregate-audit": Record<string, any>;
+    "local-audit": Record<string, any>;
+    "package-target": Record<string, any>;
+    publish: Record<string, any>;
+    "real-media": Record<string, any>;
   };
   permissions: { contents: "read" };
 }
@@ -547,336 +490,105 @@ describe("desktop package configuration", () => {
     }
   });
 
-  it("binds every M5A trusted artifact to the exact current run attempt", async () => {
-    const workflow = parse(await readFile(workflowPath, "utf8")) as WorkflowConfig;
-    const contract = workflow.jobs["m5a-contract"];
-    expect(contract["runs-on"]).toBe("macos-15-intel");
-    expect(contract.permissions).toEqual({
+  it("binds every protected M8 artifact to the exact current run attempt", async () => {
+    const workflow = parse(
+      await readFile(workflowPath, "utf8"),
+      { uniqueKeys: true },
+    ) as WorkflowConfig;
+    expect(Object.keys(workflow.jobs)).toEqual([
+      "local-audit",
+      "package-target",
+      "real-media",
+      "aggregate-audit",
+      "publish",
+    ]);
+
+    const local = workflow.jobs["local-audit"];
+    const localCheckout = local.steps.filter((step: WorkflowStep) =>
+      step.uses?.startsWith("actions/checkout@")
+    );
+    expect(localCheckout).toHaveLength(1);
+    expect(localCheckout[0]?.with).toEqual({
+      "fetch-depth": 0,
+      "persist-credentials": false,
+      ref: "${{ github.sha }}",
+    });
+    expect(local.steps.find((step: WorkflowStep) =>
+      step.name === "Upload local audit evidence"
+    )).toMatchObject({
+      uses: "actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02",
+      with: {
+        "if-no-files-found": "error",
+        name: "onepix-local-audit-${{ github.run_id }}-${{ github.run_attempt }}",
+        "retention-days": 1,
+      },
+    });
+
+    const target = workflow.jobs["package-target"];
+    expect(target.permissions).toEqual({
       attestations: "write",
       contents: "read",
       "id-token": "write",
     });
-    expect(contract.steps.find((step) => step.name === "M5A canonical")?.run)
-      .toBe("pnpm test:m5a:canonical");
-    expect(contract.steps.find((step) => step.name === "M5A repeat")?.run)
-      .toBe("pnpm test:m5a:repeat");
-    expect(
-      contract.steps.find((step) => step.name === "Provision target FFmpeg"),
-    ).toMatchObject({
-      run: "pnpm ffmpeg:provision -- --target darwin-x64",
-    });
-    expect(
-      contract.steps.find((step) => step.name === "Verify target media runtime"),
-    ).toMatchObject({
-      run: "pnpm ffmpeg:verify -- --target darwin-x64",
-    });
-    expect(
-      contract.steps
-        .filter((step) => step.name?.startsWith("Attest M5A"))
-        .map((step) => step.with?.["subject-path"]),
-    ).toEqual([
-      "test-results/m5a/trusted/contract.json",
-      "test-results/m5a/${{ github.sha }}/local/repeat-summary.json",
+    expect(target.steps.filter((step: WorkflowStep) =>
+      step.uses?.startsWith("actions/attest@")
+    ).map((step: WorkflowStep) => step.with)).toEqual([
+      { "subject-checksums": "trusted/${{ matrix.runtime_target }}/subjects.sha256" },
+      { "subject-path": "trusted/${{ matrix.runtime_target }}/target.json" },
     ]);
-    expect(
-      contract.steps.find((step) => step.name === "Write M5A contract record"),
-    ).toMatchObject({
-      env: {
-        ONEPIX_EVIDENCE_CANDIDATE: "${{ github.sha }}",
-      },
-      run:
-        "node scripts/write-m5a-trusted-record.mjs " +
-        "--lane contract " +
-        "--output test-results/m5a/trusted/contract.json " +
-        "--subject test-results/m5a/${{ github.sha }}/local/repeat-summary.json",
-    });
-    expect(
-      contract.steps.find((step) => step.name === "Upload M5A contract evidence"),
-    ).toMatchObject({
-      uses:
-        "actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02",
-      with: {
-        "if-no-files-found": "error",
-        name:
-          "onepix-m5a-contract-${{ github.run_id }}-${{ github.run_attempt }}",
-        path:
-          "apps/desktop/out/**\n" +
-          "test-results/m5a/${{ github.sha }}/local/**\n" +
-          "test-results/m5a/trusted/contract.json\n",
-      },
-    });
 
-    expect(
-      workflow.jobs.package.strategy.matrix.include.map((lane) => [
-        lane["runtime-target"],
-        lane["package-subject"],
-      ]),
-    ).toEqual([
-      ["darwin-x64", "release/mac/onePix.app/Contents/Resources/app.asar"],
-      ["darwin-arm64", "release/mac-arm64/onePix.app/Contents/Resources/app.asar"],
-      ["win32-x64", "release/win-unpacked/resources/app.asar"],
+    const aggregate = workflow.jobs["aggregate-audit"];
+    expect(aggregate.needs).toEqual(["local-audit", "package-target", "real-media"]);
+    expect(aggregate.steps.find((step: WorkflowStep) =>
+      step.name === "Download all target evidence"
+    )?.with).toMatchObject({
+      "merge-multiple": true,
+      pattern: "onepix-target-*-${{ github.run_id }}-${{ github.run_attempt }}",
+    });
+    expect(aggregate.steps.filter((step: WorkflowStep) =>
+      step.uses?.startsWith("actions/attest@")
+    ).map((step: WorkflowStep) => step.with)).toEqual([
+      { "subject-checksums": "trusted/aggregate-subjects.sha256" },
+      { "subject-path": "trusted/aggregate.json" },
     ]);
-    const packageSteps = workflow.jobs.package.steps;
-    expect(
-      packageSteps.find((step) => step.name === "Verify M5A package"),
-    ).toMatchObject({
-      env: {
-        ONEPIX_EVIDENCE_CANDIDATE: "${{ github.sha }}",
-      },
-      run:
-        "node scripts/verify-package.mjs release " +
-        "--evidence \"test-results/m5a/package-${{ matrix.runtime-target }}-scan.json\"",
-    });
-    expect(
-      packageSteps.find((step) => step.name === "Write M5A package record"),
-    ).toMatchObject({
-      env: {
-        ONEPIX_EVIDENCE_CANDIDATE: "${{ github.sha }}",
-      },
-      run:
-        "node scripts/write-m5a-trusted-record.mjs " +
-        "--lane package " +
-        "--runtime-target \"${{ matrix.runtime-target }}\" " +
-        "--output \"test-results/m5a/trusted/package-${{ matrix.runtime-target }}.json\" " +
-        "--subject \"test-results/m5a/package-${{ matrix.runtime-target }}-scan.json\"",
-    });
-    expect(
-      packageSteps
-        .filter((step) => step.name?.startsWith("Attest M5A"))
-        .map((step) => step.with?.["subject-path"]),
-    ).toEqual([
-      "test-results/m5a/trusted/package-${{ matrix.runtime-target }}.json",
-      "test-results/m5a/package-${{ matrix.runtime-target }}-scan.json",
-      "${{ matrix.package-subject }}",
-    ]);
-    expect(
-      packageSteps.find((step) => step.name === "Upload M5A package evidence"),
-    ).toMatchObject({
-      uses:
-        "actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02",
-      with: {
-        "if-no-files-found": "error",
-        name:
-          "onepix-m5a-package-${{ matrix.runtime-target }}-${{ github.run_id }}-${{ github.run_attempt }}",
-        path:
-          "test-results/m5a/trusted/package-${{ matrix.runtime-target }}.json\n" +
-          "test-results/m5a/package-${{ matrix.runtime-target }}-scan.json\n" +
-          "${{ matrix.package-subject }}\n",
-      },
-    });
-
-    const audit = workflow.jobs["m5a-audit"];
-    expect(audit.if).toBe("always()");
-    expect(audit.needs).toEqual(["m5a-contract", "package"]);
-    expect(audit.permissions).toEqual({
-      actions: "read",
-      attestations: "read",
-      contents: "read",
-    });
-    const downloads = audit.steps.filter((step) =>
-      step.uses?.startsWith("actions/download-artifact@")
-    );
-    expect(downloads.map((step) => step.with?.name)).toEqual([
-      "onepix-m5a-contract-${{ github.run_id }}-${{ github.run_attempt }}",
-      "onepix-m5a-package-darwin-x64-${{ github.run_id }}-${{ github.run_attempt }}",
-      "onepix-m5a-package-darwin-arm64-${{ github.run_id }}-${{ github.run_attempt }}",
-      "onepix-m5a-package-win32-x64-${{ github.run_id }}-${{ github.run_attempt }}",
-    ]);
-    expect(downloads.every((step) => step.with?.pattern === undefined)).toBe(true);
-    expect(downloads.every((step) =>
-      String(step.with?.name).includes("${{ github.run_attempt }}"))).toBe(true);
-    expect(downloads.map((step) => step.with?.path)).toEqual([
-      "trusted-evidence",
-      "trusted-evidence",
-      "trusted-evidence",
-      "trusted-evidence",
-    ]);
-    const auditStep = audit.steps.find((step) => step.name === "Audit M5A evidence");
-    expect(auditStep).toEqual({
-      env: {
-        GH_TOKEN: "${{ github.token }}",
-        ONEPIX_M5A_CONTRACT_RESULT: "${{ needs.m5a-contract.result }}",
-        ONEPIX_M5A_PACKAGE_RESULT: "${{ needs.package.result }}",
-      },
-      name: "Audit M5A evidence",
-      run: "pnpm m5a:audit -- --trusted trusted-evidence --require-trusted",
-    });
-    expect(audit.steps.filter((step) => step.env?.GH_TOKEN !== undefined))
-      .toEqual([auditStep]);
   });
-
-  it("runs M5E only for one exact manually dispatched candidate", async () => {
-    const workflow = parse(await readFile(workflowPath, "utf8")) as WorkflowConfig;
-    const local = workflow.jobs["m5e-local"];
-    const media = workflow.jobs["m5e-media-rc"];
-    const audit = workflow.jobs["m5e-audit"];
-    const dispatchCondition =
-      "github.event_name == 'workflow_dispatch' && inputs.candidate_sha == github.sha";
-
+  it("runs paid media only after the exact protected dispatch approval", async () => {
+    const workflow = parse(
+      await readFile(workflowPath, "utf8"),
+      { uniqueKeys: true },
+    ) as WorkflowConfig;
     expect(workflow.on.workflow_dispatch.inputs.approve_paid_media_smoke).toEqual({
       default: false,
       description: "Approve one paid DashScope video release-candidate smoke",
       required: true,
       type: "boolean",
     });
-    expect(local.if).toBe(dispatchCondition);
-    expect(media.if).toBe(dispatchCondition);
-    expect(audit.if).toBe(`always() && ${dispatchCondition}`);
-    expect(local).toMatchObject({
-      permissions: { attestations: "write", contents: "read", "id-token": "write" },
-      "runs-on": "macos-15-intel",
-      "timeout-minutes": 360,
-    });
+    expect(workflow.on.workflow_dispatch.inputs.approve_signing_distribution)
+      .toMatchObject({ default: false, required: true, type: "boolean" });
+
+    const media = workflow.jobs["real-media"];
     expect(media).toMatchObject({
-      needs: ["package", "m5a-contract", "m5e-local"],
-      permissions: { attestations: "write", contents: "read", "id-token": "write" },
+      environment: "onepix-release-approval",
+      if: "${{ inputs.approve_paid_media_smoke }}",
+      needs: "local-audit",
+      permissions: { contents: "read" },
       "runs-on": "macos-15-intel",
       "timeout-minutes": 30,
     });
-    expect(audit).toMatchObject({
-      needs: ["package", "m5a-contract", "m5e-local", "m5e-media-rc"],
-      permissions: { actions: "read", attestations: "read", contents: "read" },
-      "runs-on": "ubuntu-24.04",
-    });
-
-    const localCheckout = local.steps.find((step) =>
-      step.uses?.startsWith("actions/checkout@") && step.name === undefined
+    const smoke = media.steps.find((step: WorkflowStep) =>
+      step.name === "Paid DashScope media smoke"
     );
-    expect(localCheckout?.with).toEqual({
-      "persist-credentials": false,
-      ref: "${{ github.sha }}",
-    });
-    expect(local.steps.find((step) => step.name === "Checkout Python reference"))
-      .toMatchObject({
-        with: {
-          path: "reference/Pixelle-Video",
-          ref: "848b054e4fae40dabc62ec58e960b573e83793ac",
-          repository: "ATH-MaaS/Pixelle-Video",
-        },
-      });
-    expect(local.steps.find((step) => step.name === "Install dependencies")?.run)
-      .toBe("pnpm install --frozen-lockfile");
-    expect(local.steps.find((step) => step.name === "Provision target FFmpeg")?.run)
-      .toBe("pnpm ffmpeg:provision -- --target darwin-x64");
-    expect(local.steps.find((step) => step.name === "Verify target media runtime")?.run)
-      .toBe("pnpm ffmpeg:verify -- --target darwin-x64");
-    expect(local.steps.find((step) => step.name === "M5E local gate")?.run)
-      .toBe("pnpm m5e:gate");
-    expect(local.steps.find((step) => step.name === "Write M5E local gate record"))
-      .toMatchObject({
-        env: {
-          ONEPIX_M5E_CANDIDATE: "${{ github.sha }}",
-          ONEPIX_M5E_PRODUCER_RESULT: "${{ job.status }}",
-        },
-        run:
-          "node scripts/write-m5e-trusted-record.mjs " +
-          "--lane local-gate " +
-          "--subject test-results/m5e/${{ github.sha }}/local/audit.json " +
-          "--output test-results/m5e/trusted/local-gate.json",
-      });
-    expect(local.steps
-      .filter((step) => step.name?.startsWith("Attest M5E local"))
-      .map((step) => step.with?.["subject-path"])).toEqual([
-        "test-results/m5e/trusted/local-gate.json",
-        "test-results/m5e/${{ github.sha }}/local/audit.json",
-      ]);
-    expect(local.steps.find((step) => step.name === "Upload M5E local evidence"))
-      .toMatchObject({
-        with: {
-          "if-no-files-found": "error",
-          name: "onepix-m5e-local-${{ github.run_id }}-${{ github.run_attempt }}",
-          path:
-            "test-results/m5e/${{ github.sha }}/local/**\n" +
-            "test-results/m5e/trusted/local-gate.json\n" +
-            "test-results/m5e/trusted/m5e-local-gate.json\n",
-          "retention-days": 1,
-        },
-      });
-
-    const smoke = media.steps.find((step) => step.name === "M5E media release-candidate smoke");
     expect(smoke).toEqual({
       env: {
-        ONEPIX_M5E_BUDGET_APPROVED:
-          "${{ inputs.approve_paid_media_smoke && '1' || '0' }}",
-        ONEPIX_M5E_CANDIDATE: "${{ github.sha }}",
-        ONEPIX_M5E_MEDIA_RC: "1",
-        ONEPIX_M5E_MEDIA_SUBJECT: "test-results/m5e/trusted/media-subject.json",
         ONEPIX_RC_DASHSCOPE_API_KEY: "${{ secrets.DASHSCOPE_API_KEY }}",
       },
-      name: "M5E media release-candidate smoke",
+      name: "Paid DashScope media smoke",
       run: "pnpm vitest run tests/smoke/m5e-media-rc.smoke.spec.ts",
     });
-    expect(media.steps.find((step) => step.name === "Write M5E media record"))
-      .toMatchObject({
-        env: {
-          ONEPIX_M5E_CANDIDATE: "${{ github.sha }}",
-          ONEPIX_M5E_PRODUCER_RESULT: "${{ job.status }}",
-          ONEPIX_RC_DASHSCOPE_API_KEY: "${{ secrets.DASHSCOPE_API_KEY }}",
-        },
-        run:
-          "node scripts/write-m5e-trusted-record.mjs " +
-          "--lane media-rc " +
-          "--subject test-results/m5e/trusted/media-subject.json " +
-          "--output test-results/m5e/trusted/media-rc.json",
-      });
-    expect(media.steps
-      .filter((step) => step.name?.startsWith("Attest M5E media"))
-      .map((step) => step.with?.["subject-path"])).toEqual([
-        "test-results/m5e/trusted/media-rc.json",
-        "test-results/m5e/trusted/media-subject.json",
-      ]);
-    expect(media.steps.find((step) => step.name === "Upload M5E media evidence"))
-      .toMatchObject({
-        with: {
-          "if-no-files-found": "error",
-          name: "onepix-m5e-media-rc-${{ github.run_id }}-${{ github.run_attempt }}",
-          path:
-            "test-results/m5e/trusted/media-rc.json\n" +
-            "test-results/m5e/trusted/m5e-media-subject.json\n",
-          "retention-days": 1,
-        },
-      });
-    expect(JSON.stringify(local)).not.toContain("secrets.");
-    expect(JSON.stringify(audit)).not.toContain("secrets.");
-    expect(JSON.stringify(media).match(/secrets\.DASHSCOPE_API_KEY/gu)).toHaveLength(2);
-
-    const downloads = audit.steps.filter((step) =>
-      step.uses?.startsWith("actions/download-artifact@")
-    );
-    expect(downloads.map((step) => step.with?.name)).toEqual([
-      "onepix-m5a-contract-${{ github.run_id }}-${{ github.run_attempt }}",
-      "onepix-m5a-package-darwin-x64-${{ github.run_id }}-${{ github.run_attempt }}",
-      "onepix-m5a-package-darwin-arm64-${{ github.run_id }}-${{ github.run_attempt }}",
-      "onepix-m5a-package-win32-x64-${{ github.run_id }}-${{ github.run_attempt }}",
-      "onepix-m5e-local-${{ github.run_id }}-${{ github.run_attempt }}",
-      "onepix-m5e-media-rc-${{ github.run_id }}-${{ github.run_attempt }}",
-    ]);
-    expect(downloads.map((step) => step.with?.path)).toEqual([
-      "trusted-evidence",
-      "trusted-evidence",
-      "trusted-evidence",
-      "trusted-evidence",
-      "trusted-evidence/test-results/m5e",
-      "trusted-evidence/test-results/m5e/trusted",
-    ]);
-    const auditStep = audit.steps.find((step) => step.name === "Audit M5E evidence");
-    expect(auditStep).toEqual({
-      env: {
-        GH_TOKEN: "${{ github.token }}",
-        ONEPIX_M5A_CONTRACT_RESULT: "${{ needs.m5a-contract.result }}",
-        ONEPIX_M5A_PACKAGE_RESULT: "${{ needs.package.result }}",
-        ONEPIX_M5E_LOCAL_GATE_RESULT: "${{ needs.m5e-local.result }}",
-        ONEPIX_M5E_MEDIA_RC_RESULT: "${{ needs.m5e-media-rc.result }}",
-      },
-      name: "Audit M5E evidence",
-      run:
-        "pnpm m5e:audit -- --evidence trusted-evidence " +
-        "--trusted trusted-evidence --require-trusted",
-    });
-    expect(audit.steps.filter((step) => step.env?.GH_TOKEN !== undefined))
-      .toEqual([auditStep]);
+    expect(JSON.stringify(workflow.jobs["local-audit"])).not.toContain("secrets.");
+    expect(JSON.stringify(workflow.jobs["aggregate-audit"])).not.toContain("secrets.");
+    expect(JSON.stringify(media).match(/secrets\.DASHSCOPE_API_KEY/gu)).toHaveLength(1);
   });
-
   it("keeps reviewed text bytes LF-stable on every checkout platform", async () => {
     expect(await readFile(gitAttributesPath, "utf8")).toBe(
       "* text=auto eol=lf\n",
@@ -905,6 +617,11 @@ describe("desktop package configuration", () => {
     expect(config.mac.target).toEqual([{ target: "dmg" }]);
     expect(config.win.target).toEqual([{ target: "nsis" }]);
     expect(config.extraResources).toEqual([
+      {
+        filter: ["*.v1.json"],
+        from: "../../resources/skills",
+        to: "skills",
+      },
       {
         filter: ["THIRD_PARTY_NOTICES.md", "third-party.cdx.json"],
         from: "../../resources/third-party/release",
@@ -1066,304 +783,77 @@ describe("desktop package configuration", () => {
     }
   }, 60_000);
 
-  it("runs every package target on its matching native GitHub runner", async () => {
-    const workflow = parse(await readFile(workflowPath, "utf8")) as WorkflowConfig;
-    expect(workflow.on.push.branches).toEqual(["main"]);
-    expect(workflow.on.pull_request).toBeNull();
-    expect(workflow.on.workflow_dispatch.inputs).toBeDefined();
-    expect(JSON.stringify(workflow.on.push)).not.toContain("codex/**");
+  it("runs every protected package target on its matching native runner", async () => {
+    const source = await readFile(workflowPath, "utf8");
+    const workflow = parse(source, { uniqueKeys: true }) as WorkflowConfig;
     expect(workflow.permissions).toEqual({ contents: "read" });
-    expect(workflow.jobs.package.permissions).toEqual({
-      attestations: "write",
-      contents: "read",
-      "id-token": "write",
-    });
     expect(workflow.env).toEqual({
-      PIXELLE_REFERENCE_ROOT:
-        "${{ github.workspace }}/reference/Pixelle-Video",
       GIT_CONFIG_COUNT: "1",
       GIT_CONFIG_KEY_0: "core.autocrlf",
       GIT_CONFIG_VALUE_0: "false",
     });
-    expect(workflow.jobs.package["runs-on"]).toBe("${{ matrix.runner }}");
-    expect(workflow.jobs.package["timeout-minutes"]).toBe(60);
-    expect(workflow.jobs.package.strategy.matrix.include).toEqual([
+
+    const target = workflow.jobs["package-target"];
+    expect(target).toMatchObject({
+      environment: "onepix-release-approval",
+      needs: "local-audit",
+      "runs-on": "${{ matrix.runner }}",
+      "timeout-minutes": 90,
+    });
+    expect(target.strategy.matrix.include).toEqual([
       {
-        name: "macOS x64",
-        "package-subject":
-          "release/mac/onePix.app/Contents/Resources/app.asar",
-        "package-script": "package:mac:x64",
-        "runtime-target": "darwin-x64",
+        package_script: "mac:x64",
         runner: "macos-15-intel",
+        runtime_target: "darwin-x64",
       },
       {
-        name: "macOS arm64",
-        "package-subject":
-          "release/mac-arm64/onePix.app/Contents/Resources/app.asar",
-        "package-script": "package:mac:arm64",
-        "runtime-target": "darwin-arm64",
+        package_script: "mac:arm64",
         runner: "macos-15",
+        runtime_target: "darwin-arm64",
       },
       {
-        name: "Windows x64",
-        "package-subject": "release/win-unpacked/resources/app.asar",
-        "package-script": "package:win:x64",
-        "runtime-target": "win32-x64",
+        package_script: "win:x64",
         runner: "windows-2025",
+        runtime_target: "win32-x64",
       },
     ]);
-    expect(JSON.stringify(workflow)).not.toMatch(/(?:macos|windows)-latest/iu);
-
-    const steps = workflow.jobs.package.steps;
-    expect(steps.find((step) => step.uses === "actions/checkout@11d5960a326750d5838078e36cf38b85af677262")?.with).toEqual({
+    const checkout = target.steps.filter((step: WorkflowStep) =>
+      step.uses?.startsWith("actions/checkout@")
+    );
+    expect(checkout).toHaveLength(1);
+    expect(checkout[0]?.with).toEqual({
       "persist-credentials": false,
       ref: "${{ github.sha }}",
     });
-    expect(
-      steps.find((step) => step.name === "Checkout Python reference"),
-    ).toMatchObject({
-      uses: "actions/checkout@11d5960a326750d5838078e36cf38b85af677262",
-      with: {
-        path: "reference/Pixelle-Video",
-        ref: "848b054e4fae40dabc62ec58e960b573e83793ac",
-        repository: "ATH-MaaS/Pixelle-Video",
-      },
-    });
-    expect(steps.find((step) => step.uses?.startsWith("actions/setup-node@"))?.with).toEqual({
-      "node-version": "24",
-    });
-    expect(steps.find((step) => step.name === "Enable pnpm")?.run).toContain(
-      "corepack enable",
-    );
-    expect(steps.find((step) => step.name === "Install dependencies")?.run).toBe(
-      "pnpm install --frozen-lockfile",
-    );
-    const installIndex = steps.findIndex(
-      (step) => step.name === "Install dependencies",
-    );
-    const electronInstallIndex = steps.findIndex(
-      (step) => step.name === "Install Electron binary",
-    );
-    expect(electronInstallIndex).toBe(installIndex + 1);
-    expect(steps[electronInstallIndex]?.run).toBe("pnpm electron:install");
-    const provisionIndex = steps.findIndex(
-      (step) => step.name === "Provision target FFmpeg",
-    );
-    const runtimeVerifyIndex = steps.findIndex(
-      (step) => step.name === "Verify target media runtime",
-    );
-    const templatesIndex = steps.findIndex(
-      (step) => step.name === "Check production templates",
-    );
-    const windowsFramingIndex = steps.findIndex(
-      (step) => step.name === "Verify Windows launcher framing",
-    );
-    const checkIndex = steps.findIndex((step) => step.name === "Check");
-    expect(provisionIndex).toBe(electronInstallIndex + 1);
-    expect(steps[provisionIndex]?.run).toBe(
-      "pnpm ffmpeg:provision -- --target ${{ matrix.runtime-target }}",
-    );
-    expect(runtimeVerifyIndex).toBe(provisionIndex + 1);
-    expect(steps[runtimeVerifyIndex]?.run).toBe(
-      "pnpm ffmpeg:verify -- --target ${{ matrix.runtime-target }}",
-    );
-    expect(templatesIndex).toBe(runtimeVerifyIndex + 1);
-    expect(steps[templatesIndex]?.run).toBe("pnpm templates:check");
-    expect(windowsFramingIndex).toBe(templatesIndex + 1);
-    expect(steps[windowsFramingIndex]).toEqual({
-      if: "matrix.runtime-target == 'win32-x64'",
-      name: "Verify Windows launcher framing",
-      run: "pnpm vitest run packages/media/test/process-supervisor.test.ts -t \"emits bounded Windows launcher stages when tracing is enabled|consumes a chunked Windows launcher frame without waiting for stdin EOF|rejects a Windows launcher frame that ends before its declared length\"",
-    });
-    expect(checkIndex).toBe(windowsFramingIndex + 1);
-    expect(steps.find((step) => step.name === "Check")?.run).toBe("pnpm check");
-    expect(steps.find((step) => step.name === "Build")?.run).toBe("pnpm build");
-    expect(steps.find((step) => step.name === "Package")?.run).toBe(
-      "pnpm run ${{ matrix.package-script }}",
-    );
-    const packageGate = steps.find(
-      (step) => step.name === "M3 gate: package-${{ matrix.runtime-target }}",
-    );
-    expect(packageGate).toMatchObject({
-      env: {
-        ONEPIX_EVIDENCE_CANDIDATE: "${{ github.sha }}",
-        ONEPIX_EVIDENCE_JOB_NAME: "${{ matrix.name }}",
-      },
-      run: "pnpm m3:gate -- package-${{ matrix.runtime-target }}",
-    });
-    expect(steps.some((step) => step.name === "Verify package")).toBe(false);
-    expect(steps.some((step) => step.name === "Smoke unpacked package")).toBe(false);
-    const packageIndex = steps.findIndex((step) => step.name === "Package");
-    const packageGateIndex = steps.indexOf(packageGate!);
-    const mediaSmokeIndex = steps.findIndex(
-      (step) => step.name === "Smoke target media runtime",
-    );
-    expect(mediaSmokeIndex).toBe(packageIndex + 1);
-    expect(packageGateIndex).toBe(mediaSmokeIndex + 1);
-    const setupUv = steps.find((step) => step.name === "Install uv for referee gates");
-    expect(setupUv).toMatchObject({
-      if: "matrix.runtime-target == 'darwin-x64'",
-      uses: "astral-sh/setup-uv@c771a70e6277c0a99b617c7a806ffedaca235ff9",
-    });
-    const linkReference = steps.find(
-      (step) => step.name === "Link sibling Python reference",
-    );
-    expect(linkReference).toMatchObject({
-      if: "matrix.runtime-target == 'darwin-x64'",
-    });
-    expect(linkReference?.run).toContain("../Pixelle-Video");
-    for (const id of [
-      "check",
-      "build",
-      "test-m2",
-      "test-m2-coverage",
-      "test-m3",
-      "renderer-layout",
-      "electron-e2e",
-      "visual-macos",
-      "python-characterization",
-      "python-ruff",
-    ]) {
-      expect(steps.find((step) => step.name === `M3 gate: ${id}`)).toMatchObject({
-        env: {
-          ONEPIX_EVIDENCE_CANDIDATE:
-            "${{ github.sha }}",
-          ONEPIX_EVIDENCE_JOB_NAME: "macOS x64",
-        },
-        if: "matrix.runtime-target == 'darwin-x64'",
-        run: `pnpm m3:gate -- ${id}`,
-      });
-    }
-    expect(steps.find((step) => step.name === "Attest M3 evidence")).toEqual({
-      if: "always() && hashFiles('test-results/m3/*.json') != ''",
-      name: "Attest M3 evidence",
-      uses: "actions/attest@36051bcae73b7c2a8a6945a48cbf80953c6baa35",
-      with: {
-        "subject-path": "test-results/m3/*.json",
-      },
-    });
-    const initializeEvidence = steps.find(
-      (step) => step.name === "Initialize text evidence",
-    );
-    expect(initializeEvidence?.run).toContain("test-results/package-context.txt");
-    expect(initializeEvidence?.run).toContain(
-      "commit=${{ github.sha }}",
-    );
-    const uploads = steps.filter((step) =>
-      step.uses?.startsWith("actions/upload-artifact@")
-    );
-    expect(uploads).toHaveLength(3);
-    const upload = uploads.find((step) => step.name === "Upload text evidence");
-    const visualFailureUpload = uploads.find(
-      (step) => step.name === "Upload macOS visual failure evidence",
-    );
-    expect(upload?.if).toBe("always()");
-    expect(upload?.name).toBe("Upload text evidence");
-    expect(upload?.with).toEqual({
-      "if-no-files-found": "error",
-      name:
-        "onepix-evidence-${{ matrix.runner }}-${{ github.run_id }}-${{ github.run_attempt }}",
-      path: "test-results/**/*.json\ntest-results/**/*.txt\n",
-      "retention-days": 1,
-    });
-    expect(visualFailureUpload).toMatchObject({
-      if: "failure() && matrix.runtime-target == 'darwin-x64'",
-      name: "Upload macOS visual failure evidence",
-      with: {
-        "if-no-files-found": "ignore",
-        name:
-          "onepix-macos-visual-failure-${{ github.run_id }}-${{ github.run_attempt }}",
-        path:
-          "test-results/playwright/**/actual/*.png\n" +
-          "test-results/playwright/**/result.json\n" +
-          "test-results/playwright/**/error-context.md\n" +
-          "test-results/playwright/**/trace.zip\n",
-        "retention-days": 1,
-      },
-    });
+    expect(target.steps.find((step: WorkflowStep) =>
+      step.name === "Provision target FFmpeg"
+    )?.run).toBe("pnpm ffmpeg:provision -- --target ${{ matrix.runtime_target }}");
+    expect(target.steps.find((step: WorkflowStep) =>
+      step.name === "Verify target media runtime"
+    )?.run).toBe("pnpm ffmpeg:verify -- --target ${{ matrix.runtime_target }}");
+    expect(target.steps.find((step: WorkflowStep) =>
+      step.name === "Build desktop application"
+    )?.run).toBe("pnpm --filter @onepix/desktop build");
+    expect(target.steps.find((step: WorkflowStep) =>
+      step.name === "Package release candidate"
+    )?.run).toBe("pnpm package:release:${{ matrix.package_script }}");
+    expect(target.steps.find((step: WorkflowStep) =>
+      step.name === "Verify target and collect lifecycle evidence"
+    )?.run).toContain("scripts/m8/paired-performance.mjs");
 
-    expect(workflow.on.workflow_dispatch.inputs).toEqual({
-      approve_paid_media_smoke: {
-        default: false,
-        description: "Approve one paid DashScope video release-candidate smoke",
-        required: true,
-        type: "boolean",
-      },
-      approve_public_distribution: {
-        default: false,
-        description: "Confirm this exact candidate is legally approved for public distribution",
-        required: true,
-        type: "boolean",
-      },
-      candidate_sha: {
-        description: "Exact main-branch commit SHA approved for public distribution",
-        required: true,
-        type: "string",
-      },
+    const publish = workflow.jobs.publish;
+    expect(publish).toMatchObject({
+      environment: "onepix-release-approval",
+      if: "${{ needs.aggregate-audit.result == 'success' }}",
+      needs: ["package-target", "aggregate-audit"],
+      "runs-on": "ubuntu-24.04",
+      "timeout-minutes": 30,
     });
-    expect(workflow.jobs.publish.if).toBe(
-      "github.event_name == 'workflow_dispatch' && " +
-        "github.ref == 'refs/heads/main' && " +
-        "inputs.approve_public_distribution == true && " +
-        "inputs.candidate_sha == github.sha",
-    );
-    expect(JSON.stringify(workflow.jobs.publish)).not.toContain(
-      "M3_PUBLIC_DISTRIBUTION_APPROVED",
-    );
-    expect(workflow.jobs.publish.environment).toBe("m3-public-distribution");
-    expect(workflow.jobs.publish["runs-on"]).toBe("${{ matrix.runner }}");
-    expect(workflow.jobs.publish["timeout-minutes"]).toBe(60);
-    expect(workflow.jobs.publish.strategy.matrix.include).toEqual(
-      workflow.jobs.package.strategy.matrix.include,
-    );
-    const publishCheckout = workflow.jobs.publish.steps.find(
-      (step) => step.uses === "actions/checkout@11d5960a326750d5838078e36cf38b85af677262",
-    );
-    expect(publishCheckout?.with).toEqual({
-      "persist-credentials": false,
-      ref: "${{ github.sha }}",
-    });
-    const publishPackageIndex = workflow.jobs.publish.steps.findIndex(
-      (step) => step.name === "Package",
-    );
-    const publishMediaIndex = workflow.jobs.publish.steps.findIndex(
-      (step) => step.name === "Smoke target media runtime",
-    );
-    const publishGateIndex = workflow.jobs.publish.steps.findIndex(
-      (step) => step.name === "M3 gate: package-${{ matrix.runtime-target }}",
-    );
-    expect(publishMediaIndex).toBe(publishPackageIndex + 1);
-    expect(publishGateIndex).toBe(publishMediaIndex + 1);
-    expect(workflow.jobs.publish.steps[publishGateIndex]).toMatchObject({
-      env: {
-        ONEPIX_EVIDENCE_CANDIDATE: "${{ github.sha }}",
-        ONEPIX_EVIDENCE_JOB_NAME:
-          "Approved package upload (${{ matrix.name }})",
-      },
-      run: "pnpm m3:gate -- package-${{ matrix.runtime-target }}",
-    });
-    expect(
-      workflow.jobs.publish.steps.some(
-        (step) => step.uses?.startsWith("actions/attest@"),
-      ),
-    ).toBe(false);
-    const publishUpload = workflow.jobs.publish.steps.find(
-      (step) => step.name === "Upload legally approved package",
-    );
-    expect(publishUpload).toMatchObject({
-      uses: "actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02",
-      with: {
-        "if-no-files-found": "error",
-        name:
-          "onepix-package-${{ matrix.runner }}-${{ github.run_id }}-${{ github.run_attempt }}",
-        path: "release/**",
-      },
-    });
-    expect(await readFile(join(repositoryRoot, ".gitignore"), "utf8")).toContain(
-      "reference/Pixelle-Video/",
-    );
+    expect(publish.steps.find((step: WorkflowStep) =>
+      step.name === "Verify and publish"
+    )?.run).toContain("verify-publication");
+    expect(source).not.toMatch(/PIXELLE_REFERENCE_ROOT|Pixelle-Video|ln\s+-s/iu);
   });
-
   it("collects and accepts Windows visual baselines without repository write authority", async () => {
     expect(existsSync(windowsVisualWorkflowPath)).toBe(true);
 

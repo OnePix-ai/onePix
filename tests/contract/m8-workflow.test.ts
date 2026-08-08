@@ -15,7 +15,9 @@ const workflowPath = resolve(
 );
 
 async function workflow(): Promise<Record<string, any>> {
-  return parse(await readFile(workflowPath, "utf8")) as Record<string, any>;
+  return parse(await readFile(workflowPath, "utf8"), {
+    uniqueKeys: true,
+  }) as Record<string, any>;
 }
 
 function clone<T>(value: T): T {
@@ -169,6 +171,30 @@ function validWorkflow(): Record<string, any> {
 }
 
 describe("M8 protected desktop workflow", () => {
+  it("uses one onePix checkout per job without legacy links or environment", async () => {
+    const source = await readFile(workflowPath, "utf8");
+    const parsed = parse(source, { uniqueKeys: true }) as Record<string, any>;
+
+    expect(parsed.env).toEqual({
+      GIT_CONFIG_COUNT: "1",
+      GIT_CONFIG_KEY_0: "core.autocrlf",
+      GIT_CONFIG_VALUE_0: "false",
+    });
+    for (const job of Object.values(parsed.jobs) as Array<{ steps: Array<Record<string, unknown>> }>) {
+      const checkouts = job.steps.filter((step) =>
+        typeof step.uses === "string" && step.uses.startsWith("actions/checkout@")
+      );
+      expect(checkouts).toHaveLength(1);
+      expect(checkouts[0]?.with).not.toHaveProperty("repository");
+      for (const step of job.steps) {
+        expect(Object.keys(step).filter((key) => key === "run")).toHaveLength(
+          step.run === undefined ? 0 : 1,
+        );
+      }
+    }
+    expect(source).not.toMatch(/PIXELLE_REFERENCE_ROOT|Pixelle-Video|ln\s+-s/iu);
+  });
+
   it("has one protected dispatch and five consolidated job responsibilities", async () => {
     const parsed = await workflow();
     expect(() => assertM8WorkflowPolicy(parsed)).not.toThrow();

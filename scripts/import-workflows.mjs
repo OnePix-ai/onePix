@@ -1,6 +1,6 @@
 import { createHash, randomUUID } from "node:crypto";
 import { mkdir, rename, rm, writeFile } from "node:fs/promises";
-import { basename, dirname, join, resolve, sep } from "node:path";
+import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
 
 import { canonicalProviderJson } from "../packages/provider-adapters/src/core/canonical-json.ts";
@@ -100,12 +100,6 @@ export async function verifyCommittedImport({ inventoryPath, sourceRoot, workflo
   return entries;
 }
 
-function siblingWorkflowsRoot() {
-  return repositoryRoot.includes(`${sep}.worktrees${sep}`)
-    ? resolve(repositoryRoot, "..", "..", "..", "Pixelle-Video", "workflows")
-    : resolve(repositoryRoot, "..", "Pixelle-Video", "workflows");
-}
-
 async function writeAtomic(path, bytes) {
   await mkdir(dirname(path), { recursive: true });
   const temporary = `${path}.tmp-${process.pid}-${randomUUID()}`;
@@ -125,9 +119,39 @@ async function replaceSourceRoot(stagedRoot, sourceRoot, workflowsRoot) {
   await rm(backupRoot, { force: true, recursive: true });
 }
 
-async function writeReviewedSources(frozen, workflowsRoot, sourceRoot) {
-  const upstream = await requireVerifiedDirectory(siblingWorkflowsRoot(), "Reviewed sibling workflow root");
-  const stagingRoot = join(workflowsRoot, `.source-build-${process.pid}-${randomUUID()}`);
+function pathIsWithin(root, candidate) {
+  const location = relative(root, candidate);
+  return location === "" || (!location.startsWith(`..${sep}`) && location !== ".." && !isAbsolute(location));
+}
+
+export async function writeReviewedSources({ frozen, sourceRoot, upstreamRoot, workflowsRoot }) {
+  if (typeof upstreamRoot !== "string" || upstreamRoot.length === 0) {
+    throw new TypeError("Workflow write mode requires an explicit upstream root");
+  }
+  if (!isAbsolute(upstreamRoot)) {
+    throw new TypeError("Explicit upstream root must be absolute");
+  }
+  const verifiedWorkflowsRoot = await requireVerifiedDirectory(workflowsRoot, "Workflow root");
+  const verifiedSourceRoot = await resolveVerifiedDirectory(
+    verifiedWorkflowsRoot,
+    "source",
+    "Committed workflow source root",
+  );
+  const explicitSourceRoot = await requireVerifiedDirectory(
+    sourceRoot,
+    "Explicit committed workflow source root",
+  );
+  if (explicitSourceRoot !== verifiedSourceRoot) {
+    throw new TypeError("Committed workflow source root escaped workflow root");
+  }
+  const upstream = await requireVerifiedDirectory(upstreamRoot, "Explicit reviewed workflow root");
+  if (upstream !== resolve(upstreamRoot)) {
+    throw new TypeError("Explicit upstream root rejects symlinked path components");
+  }
+  if (pathIsWithin(verifiedWorkflowsRoot, upstream)) {
+    throw new TypeError("Explicit upstream root cannot be a repository workflow output path");
+  }
+  const stagingRoot = join(verifiedWorkflowsRoot, `.source-build-${process.pid}-${randomUUID()}`);
   const entries = [];
   try {
     for (const expected of frozen) {
@@ -138,33 +162,41 @@ async function writeReviewedSources(frozen, workflowsRoot, sourceRoot) {
       await writeAtomic(join(stagingRoot, path), bytes);
       entries.push({ path, sha256: digest, size: bytes.byteLength });
     }
-    await replaceSourceRoot(stagingRoot, sourceRoot, workflowsRoot);
-    await writeAtomic(join(workflowsRoot, "manifest.json"), canonicalBytes(manifestFor(entries)));
+    await replaceSourceRoot(stagingRoot, verifiedSourceRoot, verifiedWorkflowsRoot);
+    await writeAtomic(join(verifiedWorkflowsRoot, "manifest.json"), canonicalBytes(manifestFor(entries)));
   } finally {
     await rm(stagingRoot, { force: true, recursive: true });
   }
   return entries;
 }
 
-function parseArguments() {
-  const [mode, confirmation, ...extra] = process.argv.slice(2);
-  if (extra.length !== 0 || (mode === "--check" && confirmation !== undefined) ||
-    (mode === "--write" && confirmation !== "--accept-reviewed-output") ||
-    (mode !== "--check" && mode !== "--write")) {
-    throw new TypeError("Usage: node scripts/import-workflows.mjs --check | --write --accept-reviewed-output");
+function parseArguments(arguments_) {
+  if (arguments_.length === 1 && arguments_[0] === "--check") {
+    return Object.freeze({ mode: "--check", upstreamRoot: undefined });
   }
-  return mode;
+  if (
+    arguments_.length === 4 &&
+    arguments_[0] === "--write" &&
+    arguments_[1] === "--accept-reviewed-output" &&
+    arguments_[2] === "--source"
+  ) {
+    return Object.freeze({ mode: "--write", upstreamRoot: arguments_[3] });
+  }
+  throw new TypeError(
+    "Usage: node scripts/import-workflows.mjs --check | " +
+      "--write --accept-reviewed-output --source /absolute/reviewed/workflows",
+  );
 }
 
 async function main() {
-  const mode = parseArguments();
+  const { mode, upstreamRoot } = parseArguments(process.argv.slice(2));
   const verifiedRepositoryRoot = await requireVerifiedDirectory(repositoryRoot, "Repository root");
   const workflowsRoot = await resolveVerifiedDirectory(verifiedRepositoryRoot, "resources/workflows", "Workflow root");
   const sourceRoot = await resolveVerifiedDirectory(workflowsRoot, "source", "Committed workflow source root");
   const inventoryPath = join(verifiedRepositoryRoot, "tests/fixtures/compatibility/workflows/expected-inventory.json");
   const frozen = await inventory(inventoryPath);
   const entries = mode === "--write"
-    ? await writeReviewedSources(frozen, workflowsRoot, sourceRoot)
+    ? await writeReviewedSources({ frozen, sourceRoot, upstreamRoot, workflowsRoot })
     : await verifyCommittedImport({ inventoryPath, sourceRoot, workflowsRoot });
   process.stdout.write(`${entries.length} reviewed workflow sources verified\n`);
 }

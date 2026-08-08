@@ -92,7 +92,7 @@
     },
     {
       "path": "workflows/selfhost/analyse_video.json",
-      "sha256": "ee4ee29cd727a839105bae5da07df0554cf08d33390ecc5fed8091c578214162"
+      "sha256": "f58030484abd6098751ae9985909311797f4a82adb7ec8c5071a6bc47ed99095"
     },
     {
       "path": "workflows/selfhost/image_flux.json",

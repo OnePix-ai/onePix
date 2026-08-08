@@ -7,19 +7,20 @@ import {
 } from "../release/canonical-json.mjs";
 
 export const m8PerformanceProtocol = Object.freeze({
-  measured_pairs: 30,
-  warmup_pairs: 5,
+  measured_runs: 30,
+  warmup_runs: 5,
 });
 
 const subjectPolicies = Object.freeze({
   ffmpeg_path: 1.10,
   offline_pipeline: 1.15,
 });
+const subjectIds = Object.freeze(["offline_pipeline", "ffmpeg_path"]);
+const pinnedLegacyCommit = "848b054e4fae40dabc62ec58e960b573e83793ac";
 const candidatePattern = /^[a-f0-9]{40}$/u;
 const digestPattern = /^[a-f0-9]{64}$/u;
 const versionPattern = /^[A-Za-z0-9][A-Za-z0-9.+_-]{0,127}$/u;
 const decimalPattern = /^(?:0|[1-9][0-9]{0,19})$/u;
-const pinnedPythonCommit = "848b054e4fae40dabc62ec58e960b573e83793ac";
 
 function fail(message) {
   throw new TypeError(`M8 performance ${message}`);
@@ -54,18 +55,40 @@ function digest(value, label) {
   return value;
 }
 
-function nonNegativeInteger(value, label) {
-  if (!Number.isSafeInteger(value) || value < 0) {
-    fail(`${label} must be a non-negative integer`);
+function positiveNumber(value, label) {
+  if (typeof value !== "number" || !Number.isFinite(value) || value <= 0) {
+    fail(`${label} must be a positive finite number`);
   }
   return value;
 }
 
-export function performancePairOrder(pairIndex) {
-  if (!Number.isSafeInteger(pairIndex) || pairIndex < 0) {
-    fail("pair index is invalid");
+export function parseLegacyPerformanceBaseline(value) {
+  if (!exactKeys(value, ["schema_version", "source_commit", "subjects"]) ||
+    value.schema_version !== 1 || value.source_commit !== pinnedLegacyCommit ||
+    !Array.isArray(value.subjects) || value.subjects.length !== subjectIds.length) {
+    fail("legacy baseline shape or source commit is invalid");
   }
-  return pairIndex % 2 === 0 ? "python-first" : "typescript-first";
+  const subjects = value.subjects.map((subject, index) => {
+    const expectedId = subjectIds[index];
+    if (!exactKeys(subject, ["id", "median_ms", "output_sha256", "p95_ms"]) ||
+      subject.id !== expectedId) {
+      fail("legacy baseline subject inventory is invalid");
+    }
+    const medianMs = positiveNumber(subject.median_ms, `${expectedId} baseline median`);
+    const p95Ms = positiveNumber(subject.p95_ms, `${expectedId} baseline p95`);
+    if (p95Ms < medianMs) fail(`${expectedId} baseline p95 precedes median`);
+    return {
+      id: expectedId,
+      median_ms: medianMs,
+      output_sha256: digest(subject.output_sha256, `${expectedId} baseline output`),
+      p95_ms: p95Ms,
+    };
+  });
+  return freeze({
+    schema_version: 1,
+    source_commit: pinnedLegacyCommit,
+    subjects,
+  });
 }
 
 function median(sorted) {
@@ -109,12 +132,8 @@ function parseTiming(value, label) {
   const started = BigInt(value.started_ns);
   const completed = BigInt(value.completed_ns);
   const duration = BigInt(value.duration_ns);
-  if (
-    completed <= started ||
-    duration <= 0n ||
-    completed - started !== duration ||
-    duration > 3_600_000_000_000n
-  ) {
+  if (completed <= started || duration <= 0n || completed - started !== duration ||
+    duration > 3_600_000_000_000n) {
     fail(`${label} monotonic duration is invalid`);
   }
   return freeze({
@@ -124,59 +143,38 @@ function parseTiming(value, label) {
   });
 }
 
-function parsePairs(value, expectedCount, label) {
+function parseSamples(value, expectedCount, label, baselineDigest) {
   if (!Array.isArray(value) || value.length !== expectedCount) {
     fail(`${label} requires exactly ${
-      expectedCount === 30 ? "thirty measured pairs" : "five warmup pairs"
+      expectedCount === 30 ? "thirty measured runs" : "five warmup runs"
     }`);
   }
   return freeze(value.map((sample, index) => {
-    if (!exactKeys(sample, [
-      "order",
-      "output_sha256",
-      "pair_index",
-      "python",
-      "typescript",
-    ])) {
+    if (!exactKeys(sample, ["output_sha256", "sample_index", "typescript"])) {
       fail(`${label} raw sample shape is invalid`);
     }
-    if (
-      sample.pair_index !== index ||
-      sample.order !== performancePairOrder(index)
-    ) {
-      fail(`${label} pair order is invalid`);
+    if (sample.sample_index !== index) fail(`${label} sample order is invalid`);
+    const outputSha256 = digest(sample.output_sha256, `${label} output`);
+    if (outputSha256 !== baselineDigest) {
+      fail(`${label} output differs from legacy baseline`);
     }
     return {
-      order: sample.order,
-      output_sha256: digest(sample.output_sha256, `${label} output`),
-      pair_index: index,
-      python: parseTiming(sample.python, `${label} Python`),
+      output_sha256: outputSha256,
+      sample_index: index,
       typescript: parseTiming(sample.typescript, `${label} TypeScript`),
     };
   }));
 }
 
-function parseRuntime(value, implementation) {
-  if (!exactKeys(value, [
-    "executable_sha256",
-    "implementation",
-    "version",
-  ])) {
-    fail(`${implementation} runtime identity is invalid`);
-  }
-  if (
-    value.implementation !== implementation ||
-    typeof value.version !== "string" ||
-    !versionPattern.test(value.version)
-  ) {
-    fail(`${implementation} runtime identity is invalid`);
+function parseRuntime(value) {
+  if (!exactKeys(value, ["executable_sha256", "implementation", "version"]) ||
+    value.implementation !== "typescript" || typeof value.version !== "string" ||
+    !versionPattern.test(value.version)) {
+    fail("TypeScript runtime identity is invalid");
   }
   return freeze({
-    executable_sha256: digest(
-      value.executable_sha256,
-      `${implementation} executable`,
-    ),
-    implementation,
+    executable_sha256: digest(value.executable_sha256, "TypeScript executable"),
+    implementation: "typescript",
     version: value.version,
   });
 }
@@ -192,13 +190,8 @@ function parseSharedRuntime(value, subjectId) {
     "ffprobe_sha256",
     "target",
     "version",
-  ])) {
-    fail("FFmpeg runtime identity is invalid");
-  }
-  if (
-    !["darwin-arm64", "darwin-x64", "win32-x64"].includes(value.target) ||
-    value.version !== "8.0.1"
-  ) {
+  ]) || !["darwin-arm64", "darwin-x64", "win32-x64"].includes(value.target) ||
+    value.version !== "8.0.1") {
     fail("FFmpeg runtime identity is invalid");
   }
   return freeze({
@@ -215,139 +208,109 @@ const subjectInputKeys = Object.freeze([
   "fixture_sha256",
   "id",
   "paid_operation_count",
-  "python_runtime",
   "samples",
   "shared_runtime",
   "typescript_runtime",
   "warmups",
 ]);
 
-function parseSubject(value, expectedId) {
+function parseSubject(value, expectedId, baseline) {
   if (!exactKeys(value, subjectInputKeys) || value.id !== expectedId) {
     fail("subject inventory is invalid");
   }
-  if (value.external_request_count !== 0) {
-    fail("external network request was observed");
-  }
-  if (value.paid_operation_count !== 0) {
-    fail("paid operation was observed");
-  }
-  const warmups = parsePairs(
+  if (value.external_request_count !== 0) fail("external network request was observed");
+  if (value.paid_operation_count !== 0) fail("paid operation was observed");
+  const warmups = parseSamples(
     value.warmups,
-    m8PerformanceProtocol.warmup_pairs,
+    m8PerformanceProtocol.warmup_runs,
     `${expectedId} warmup`,
+    baseline.output_sha256,
   );
-  const samples = parsePairs(
+  const samples = parseSamples(
     value.samples,
-    m8PerformanceProtocol.measured_pairs,
+    m8PerformanceProtocol.measured_runs,
     `${expectedId} measured`,
+    baseline.output_sha256,
   );
-  const outputDigests = new Set(
-    [...warmups, ...samples].map(({ output_sha256 }) => output_sha256),
+  const typescript = summarizePerformanceSeries(
+    samples.map(({ typescript: timing }) => Number(timing.duration_ns)),
   );
-  if (outputDigests.size !== 1) {
-    fail(`${expectedId} output identity drifted across raw samples`);
-  }
-  const pythonDurations = samples.map(({ python }) => Number(python.duration_ns));
-  const typescriptDurations = samples.map(({ typescript }) =>
-    Number(typescript.duration_ns)
-  );
-  const python = summarizePerformanceSeries(pythonDurations);
-  const typescript = summarizePerformanceSeries(typescriptDurations);
-  const ratio = typescript.p95_ms / python.p95_ms;
+  const medianRatio = typescript.p50_ms / baseline.median_ms;
+  const p95Ratio = typescript.p95_ms / baseline.p95_ms;
   const maxRatio = subjectPolicies[expectedId];
-  if (!Number.isFinite(ratio) || ratio > maxRatio) {
+  if (!Number.isFinite(medianRatio) || !Number.isFinite(p95Ratio) ||
+    medianRatio > maxRatio || p95Ratio > maxRatio) {
     fail(
-      `${expectedId} p95 ratio ${ratio.toFixed(6)} exceeds ${maxRatio} ` +
-        `(python=${python.p95_ms.toFixed(6)}ms, ` +
-        `typescript=${typescript.p95_ms.toFixed(6)}ms)`,
+      `${expectedId} regression exceeds ${maxRatio} ` +
+        `(median=${medianRatio.toFixed(6)}, p95=${p95Ratio.toFixed(6)})`,
     );
   }
   return freeze({
     budget: {
+      legacy_median_ms: baseline.median_ms,
+      legacy_p95_ms: baseline.p95_ms,
       max_ratio: maxRatio,
+      median_ratio: medianRatio,
+      p95_ratio: p95Ratio,
       pass: true,
-      python_p95_ms: python.p95_ms,
-      ratio,
+      typescript_median_ms: typescript.p50_ms,
       typescript_p95_ms: typescript.p95_ms,
     },
     external_request_count: 0,
     fixture_sha256: digest(value.fixture_sha256, `${expectedId} fixture`),
     id: expectedId,
     paid_operation_count: 0,
-    python_runtime: parseRuntime(value.python_runtime, "python"),
     samples,
     shared_runtime: parseSharedRuntime(value.shared_runtime, expectedId),
-    statistics: { python, typescript },
+    statistics: {
+      legacy_baseline: {
+        median_ms: baseline.median_ms,
+        p95_ms: baseline.p95_ms,
+      },
+      typescript,
+    },
     status: "PASS",
-    typescript_runtime: parseRuntime(value.typescript_runtime, "typescript"),
+    typescript_runtime: parseRuntime(value.typescript_runtime),
     warmups,
   });
 }
 
 function parseHost(value) {
-  if (!exactKeys(value, [
-    "architecture",
-    "cpu",
-    "os_platform",
-    "os_release",
-  ])) {
+  if (!exactKeys(value, ["architecture", "cpu", "os_platform", "os_release"])) {
     fail("host identity is invalid");
   }
   for (const [label, candidate] of Object.entries(value)) {
-    if (
-      typeof candidate !== "string" ||
-      candidate.length < 1 ||
-      candidate.length > 256 ||
+    if (typeof candidate !== "string" || candidate.length < 1 || candidate.length > 256 ||
       candidate.includes("\0") ||
       (label === "architecture" && !["arm64", "x64"].includes(candidate)) ||
-      (label === "os_platform" && !["darwin", "win32"].includes(candidate))
-    ) {
+      (label === "os_platform" && !["darwin", "win32"].includes(candidate))) {
       fail("host identity is invalid");
     }
   }
   return freeze({ ...value });
 }
 
-function parsePythonReference(value) {
-  if (!exactKeys(value, [
-    "commit",
-    "source_tree_sha256",
-    "verified_files",
-  ]) || value.commit !== pinnedPythonCommit) {
-    fail("Python reference identity is invalid");
-  }
-  return freeze({
-    commit: value.commit,
-    source_tree_sha256: digest(value.source_tree_sha256, "Python source tree"),
-    verified_files: nonNegativeInteger(value.verified_files, "Python verified files"),
-  });
-}
-
 export function createPerformanceReport(input) {
-  if (!exactKeys(input, [
-    "candidate_sha",
-    "host",
-    "python_reference",
-    "subjects",
-  ])) {
+  if (!exactKeys(input, ["candidate_sha", "host", "legacy_baseline", "subjects"])) {
     fail("report input is invalid");
   }
   if (typeof input.candidate_sha !== "string" || !candidatePattern.test(input.candidate_sha)) {
     fail("candidate SHA is invalid");
   }
-  if (!Array.isArray(input.subjects) || input.subjects.length !== 2) {
+  if (!Array.isArray(input.subjects) || input.subjects.length !== subjectIds.length) {
     fail("subject inventory is invalid");
   }
-  const subjects = [
-    parseSubject(input.subjects[0], "offline_pipeline"),
-    parseSubject(input.subjects[1], "ffmpeg_path"),
-  ];
+  const legacyBaseline = parseLegacyPerformanceBaseline(input.legacy_baseline);
+  const subjects = subjectIds.map((id, index) =>
+    parseSubject(input.subjects[index], id, legacyBaseline.subjects[index])
+  );
   return freeze({
     candidate_sha: input.candidate_sha,
     host: parseHost(input.host),
+    identities: {
+      legacy_baseline: legacyBaseline,
+    },
     protocol: m8PerformanceProtocol,
-    python_reference: parsePythonReference(input.python_reference),
     schema_version: 1,
     subjects,
     summary: {
@@ -362,19 +325,18 @@ export function parsePerformanceReport(value) {
   if (!exactKeys(value, [
     "candidate_sha",
     "host",
+    "identities",
     "protocol",
-    "python_reference",
     "schema_version",
     "subjects",
     "summary",
-  ]) || value.schema_version !== 1) {
+  ]) || value.schema_version !== 1 || !Array.isArray(value.subjects)) {
     fail("report shape is invalid");
   }
-  if (!Array.isArray(value.subjects)) fail("subject inventory is invalid");
   const report = createPerformanceReport({
     candidate_sha: value.candidate_sha,
     host: value.host,
-    python_reference: value.python_reference,
+    legacy_baseline: value.identities?.legacy_baseline,
     subjects: value.subjects.map((subject) => Object.fromEntries(
       subjectInputKeys.map((key) => [key, subject?.[key]]),
     )),

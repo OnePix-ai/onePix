@@ -30,7 +30,6 @@ permissions:
   contents: read
 
 env:
-  PIXELLE_REFERENCE_ROOT: ${{ github.workspace }}/reference/Pixelle-Video
   GIT_CONFIG_COUNT: "1"
   GIT_CONFIG_KEY_0: core.autocrlf
   GIT_CONFIG_VALUE_0: "false"
@@ -48,13 +47,6 @@ jobs:
           ref: ${{ github.sha }}
           fetch-depth: 0
           persist-credentials: false
-      - name: Checkout Python reference
-        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
-        with:
-          repository: ATH-MaaS/Pixelle-Video
-          ref: 848b054e4fae40dabc62ec58e960b573e83793ac
-          path: reference/Pixelle-Video
-          persist-credentials: false
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
         with:
           node-version: "24"
@@ -68,8 +60,6 @@ jobs:
         run: pnpm ffmpeg:provision -- --target darwin-x64
       - name: Verify target media runtime
         run: pnpm ffmpeg:verify -- --target darwin-x64
-      - name: Link sibling Python reference
-        run: ln -s "$PIXELLE_REFERENCE_ROOT" ../Pixelle-Video
       - name: Assert dispatch policy
         env:
           M8_VERSION: ${{ inputs.version }}

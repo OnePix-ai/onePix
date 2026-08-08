@@ -18,7 +18,6 @@ import {
 } from "../../scripts/m8/long-run.mjs";
 import {
   createPerformanceReport,
-  performancePairOrder,
 } from "../../scripts/m8/performance-report.mjs";
 import { createStartupReport } from "../../scripts/m8/startup.mjs";
 import {
@@ -216,40 +215,39 @@ function performanceReport() {
     duration_ns: String(duration),
     started_ns: String(offset),
   });
-  const identity = (implementation: "python" | "typescript") => ({
-    executable_sha256: (implementation === "python" ? "a" : "b").repeat(64),
-    implementation,
-    version: implementation === "python" ? "3.11.12" : "v24.13.0",
+  const identity = () => ({
+    executable_sha256: "b".repeat(64),
+    implementation: "typescript" as const,
+    version: "v24.13.0",
   });
-  const pairs = (count: number, pythonDuration: number, typescriptDuration: number) =>
-    Array.from({ length: count }, (_, pairIndex) => ({
-      order: performancePairOrder(pairIndex),
-      output_sha256: "e".repeat(64),
-      pair_index: pairIndex,
-      python: timing(pythonDuration + pairIndex, 1_000_000 + pairIndex * 10_000),
-      typescript: timing(typescriptDuration + pairIndex, 2_000_000 + pairIndex * 10_000),
+  const samples = (count: number, duration: number, outputSha256: string) =>
+    Array.from({ length: count }, (_, sampleIndex) => ({
+      output_sha256: outputSha256,
+      sample_index: sampleIndex,
+      typescript: timing(duration + sampleIndex, 2_000_000 + sampleIndex * 10_000),
     }));
   const subject = (
     id: "offline_pipeline" | "ffmpeg_path",
-    pythonDuration: number,
     typescriptDuration: number,
-  ) => ({
-    external_request_count: 0,
-    fixture_sha256: (id === "offline_pipeline" ? "c" : "d").repeat(64),
-    id,
-    paid_operation_count: 0,
-    python_runtime: identity("python"),
-    samples: pairs(30, pythonDuration, typescriptDuration),
-    shared_runtime: id === "ffmpeg_path" ? {
-      configuration_sha256: "f".repeat(64),
-      ffmpeg_sha256: "1".repeat(64),
-      ffprobe_sha256: "2".repeat(64),
-      target: "darwin-x64",
-      version: "8.0.1",
-    } : null,
-    typescript_runtime: identity("typescript"),
-    warmups: pairs(5, pythonDuration, typescriptDuration),
-  });
+  ) => {
+    const outputSha256 = (id === "offline_pipeline" ? "e" : "f").repeat(64);
+    return {
+      external_request_count: 0,
+      fixture_sha256: (id === "offline_pipeline" ? "c" : "d").repeat(64),
+      id,
+      paid_operation_count: 0,
+      samples: samples(30, typescriptDuration, outputSha256),
+      shared_runtime: id === "ffmpeg_path" ? {
+        configuration_sha256: "f".repeat(64),
+        ffmpeg_sha256: "1".repeat(64),
+        ffprobe_sha256: "2".repeat(64),
+        target: "darwin-x64",
+        version: "8.0.1",
+      } : null,
+      typescript_runtime: identity(),
+      warmups: samples(5, typescriptDuration, outputSha256),
+    };
+  };
   return createPerformanceReport({
     candidate_sha: candidateSha,
     host: {
@@ -258,14 +256,27 @@ function performanceReport() {
       os_platform: "darwin",
       os_release: "25.0.0",
     },
-    python_reference: {
-      commit: "848b054e4fae40dabc62ec58e960b573e83793ac",
-      source_tree_sha256: "3".repeat(64),
-      verified_files: 42,
+    legacy_baseline: {
+      schema_version: 1,
+      source_commit: "848b054e4fae40dabc62ec58e960b573e83793ac",
+      subjects: [
+        {
+          id: "offline_pipeline",
+          median_ms: 100,
+          output_sha256: "e".repeat(64),
+          p95_ms: 100,
+        },
+        {
+          id: "ffmpeg_path",
+          median_ms: 200,
+          output_sha256: "f".repeat(64),
+          p95_ms: 200,
+        },
+      ],
     },
     subjects: [
-      subject("offline_pipeline", 100_000_000, 114_000_000),
-      subject("ffmpeg_path", 200_000_000, 219_000_000),
+      subject("offline_pipeline", 114_000_000),
+      subject("ffmpeg_path", 219_000_000),
     ],
   });
 }
