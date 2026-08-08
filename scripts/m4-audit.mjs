@@ -1007,7 +1007,7 @@ function validateCiLaneSummary(value, lane, candidate) {
   }
 }
 
-async function verifyReferencedEvidence(record, files) {
+async function verifyReferencedEvidence(record, files, compatibility) {
   try {
     if (
       !validateRecordShape(record) ||
@@ -1031,12 +1031,14 @@ async function verifyReferencedEvidence(record, files) {
         await validateLocalCanonicalRecord({
           bytes,
           candidate: record.payload.candidate,
+          compatibility,
           files,
         });
       } else if (record.payload.lane === "m4-repeat") {
         const summary = await validateLocalRepeatEvidence({
           bytes,
           candidate: record.payload.candidate,
+          compatibility,
           files,
         });
         if (
@@ -1063,6 +1065,11 @@ async function verifyReferencedEvidence(record, files) {
 }
 
 export async function loadTrustedM4Evidence(options) {
+  const repositoryRoot = options.repositoryRoot ?? defaultRepositoryRoot;
+  const compatibilityIdentity = options.compatibilityIdentity ??
+    readM4CompatibilityIdentity;
+  const compatibility = await compatibilityIdentity(repositoryRoot);
+  assertM4CompatibilityIdentity(compatibility);
   const { files } = options.files === undefined
     ? await collectFiles(options.evidenceRoot)
     : { files: options.files };
@@ -1080,7 +1087,7 @@ export async function loadTrustedM4Evidence(options) {
       const [attestationVerified, evidenceResult, runVerified] =
         await Promise.all([
           verifyAttestation(recordFile.path, record),
-          verifyReferencedEvidence(record, files),
+          verifyReferencedEvidence(record, files, compatibility),
           verifyRun({ record }),
         ]);
       results.push({

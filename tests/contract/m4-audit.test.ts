@@ -28,6 +28,11 @@ const evidenceCompatibility = Object.freeze({
   scenarioCount: 17,
   schemaVersion: 1,
 });
+const actualCompatibility = Object.freeze({
+  manifestSha256: "c".repeat(64),
+  scenarioCount: 17,
+  schemaVersion: 1,
+});
 const sourceSha = "b".repeat(40);
 const workflowSha = "c".repeat(40);
 const sourceRef = "refs/pull/2/merge";
@@ -389,6 +394,20 @@ async function writeCanonicalEvidence(
   };
   const relativePath = evidencePath("m4-contract");
   const path = join(root, relativePath);
+  const contents = JSON.stringify(record);
+  await writeFile(path, contents, "utf8");
+  files.push({ path, relativePath });
+  return { contents, path, record, relativePath };
+}
+
+async function writeTrustedRecordFile(
+  root: string,
+  files: Array<{ path: string; relativePath: string }>,
+  lane: string,
+  record: TrustedRecord,
+) {
+  const relativePath = `m4-trusted-${lane}.json`;
+  const path = join(root, relativePath);
   await writeFile(path, JSON.stringify(record), "utf8");
   files.push({ path, relativePath });
 }
@@ -550,6 +569,117 @@ describe("M4 local compatibility audit", () => {
       now,
       repositoryRoot: root,
     })).resolves.toBe("invalid");
+  });
+});
+
+describe("M4 trusted compatibility audit", () => {
+  it.each([
+    ["manifest hash", { ...actualCompatibility, manifestSha256: "d".repeat(64) }],
+    ["scenario count", { ...actualCompatibility, scenarioCount: 16 }],
+    ["schema version", { ...actualCompatibility, schemaVersion: 2 }],
+  ])("rejects trusted canonical evidence with the wrong %s", async (_label, compatibility) => {
+    const root = await realpath(
+      await mkdtemp(join(tmpdir(), "onepix-m4-trusted-identity-")),
+    );
+    roots.push(root);
+    const files: Array<{ path: string; relativePath: string }> = [];
+    const canonical = await writeCanonicalEvidence(root, files, compatibility);
+    const record = trustedRecord("m4-contract", {
+      evidence: [evidenceEntry("m4-contract", canonical.contents)],
+    });
+    await writeTrustedRecordFile(root, files, "m4-contract", record);
+
+    const [loaded] = await loadTrustedM4Evidence({
+      compatibilityIdentity: async () => actualCompatibility,
+      files,
+      repositoryRoot: root,
+      verifyAttestation: async () => true,
+      verifyRun: async () => true,
+    });
+
+    expect(loaded).toMatchObject({
+      evidenceBlocker: "M4_TRUSTED_EVIDENCE_INVALID",
+      evidenceVerified: false,
+    });
+  });
+
+  it("rejects one trusted repeat attempt with a mismatching identity", async () => {
+    const root = await realpath(
+      await mkdtemp(join(tmpdir(), "onepix-m4-trusted-repeat-identity-")),
+    );
+    roots.push(root);
+    const { files, summaryContents } = await writeRepeatEvidence(root, {
+      compatibility: actualCompatibility,
+      compatibilityForAttempt: (attempt) => attempt === 20
+        ? evidenceCompatibility
+        : actualCompatibility,
+    });
+    const record = trustedRecord("m4-repeat", {
+      evidence: [evidenceEntry("m4-repeat", summaryContents)],
+      repeat: repeatSummary(),
+    });
+    await writeTrustedRecordFile(root, files, "m4-repeat", record);
+
+    const [loaded] = await loadTrustedM4Evidence({
+      compatibilityIdentity: async () => actualCompatibility,
+      files,
+      repositoryRoot: root,
+      verifyAttestation: async () => true,
+      verifyRun: async () => true,
+    });
+
+    expect(loaded).toMatchObject({
+      evidenceBlocker: "M4_TRUSTED_EVIDENCE_INVALID",
+      evidenceVerified: false,
+    });
+  });
+
+  it("accepts trusted canonical and repeat evidence with one actual identity read", async () => {
+    const root = await realpath(
+      await mkdtemp(join(tmpdir(), "onepix-m4-trusted-bound-")),
+    );
+    roots.push(root);
+    const repeated = await writeRepeatEvidence(root, {
+      compatibility: actualCompatibility,
+    });
+    const canonical = await writeCanonicalEvidence(
+      root,
+      repeated.files,
+      actualCompatibility,
+    );
+    await writeTrustedRecordFile(
+      root,
+      repeated.files,
+      "m4-contract",
+      trustedRecord("m4-contract", {
+        evidence: [evidenceEntry("m4-contract", canonical.contents)],
+      }),
+    );
+    await writeTrustedRecordFile(
+      root,
+      repeated.files,
+      "m4-repeat",
+      trustedRecord("m4-repeat", {
+        evidence: [evidenceEntry("m4-repeat", repeated.summaryContents)],
+        repeat: repeatSummary(),
+      }),
+    );
+    let identityReads = 0;
+
+    const loaded = await loadTrustedM4Evidence({
+      compatibilityIdentity: async () => {
+        identityReads += 1;
+        return actualCompatibility;
+      },
+      files: repeated.files,
+      repositoryRoot: root,
+      verifyAttestation: async () => true,
+      verifyRun: async () => true,
+    });
+
+    expect(identityReads).toBe(1);
+    expect(loaded).toHaveLength(2);
+    expect(loaded.every(({ evidenceVerified }) => evidenceVerified)).toBe(true);
   });
 });
 
