@@ -1,11 +1,25 @@
-import { readFile, lstat } from "node:fs/promises";
-import { resolve, relative } from "node:path";
+import { execFile } from "node:child_process";
+import { constants } from "node:fs";
+import { open } from "node:fs/promises";
+import { isAbsolute, relative, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
-import { execFile } from "node:child_process";
 
 const execFileAsync = promisify(execFile);
 const MAX_TRACKED_FILE_BYTES = 8 * 1024 * 1024;
+const NOFOLLOW = typeof constants.O_NOFOLLOW === "number" ? constants.O_NOFOLLOW : 0;
+const OPEN_TRACKED_FILE_FLAGS = constants.O_RDONLY | NOFOLLOW;
+const EXECUTABLE_SOURCE = /\.(?:[cm]?js|jsx|tsx?|[cm]?ts)$/u;
+// Literal child-process invocations are statically enforceable; dynamic command expressions are not.
+const PYTHON_EXECUTABLE = String.raw`(?:python(?:3(?:\.\d+)?)?|uv|pytest|ruff|(?:\/|[A-Za-z]:[\\/])[^\s"']*[\\/](?:python(?:3(?:\.\d+)?)?))`;
+const DIRECT_PYTHON_EXECUTION = new RegExp(
+  String.raw`\b(?:spawn|spawnSync|execFile|execFileSync)\s*\(\s*["']` + PYTHON_EXECUTABLE + String.raw`["']`,
+  "u",
+);
+const SHELL_PYTHON_EXECUTION = new RegExp(
+  String.raw`\b(?:exec|execSync)\s*\(\s*["']\s*` + PYTHON_EXECUTABLE + String.raw`(?=\s|["'])`,
+  "u",
+);
 
 export function scanTrackedFiles(files) {
   const legacyName = ["Pixelle", "Video"].join("-");
@@ -30,46 +44,111 @@ export function scanTrackedFiles(files) {
     if (new RegExp(String.raw`\.\.[\\/]${escapedLegacyName}(?:[\\/]|["']|$)`, "u").test(source)) {
       violations.push({ code: "sibling-path", path: normalized });
     }
-    if (/\b(?:spawn|execFile|execFileSync)\s*\(\s*["'](?:python|python3|uv|pytest|ruff)["']/u.test(source)) {
+    if (EXECUTABLE_SOURCE.test(normalized) && (DIRECT_PYTHON_EXECUTION.test(source) || SHELL_PYTHON_EXECUTION.test(source))) {
       violations.push({ code: "python-execution", path: normalized });
     }
   }
   return Object.freeze(violations.map((value) => Object.freeze(value)));
 }
 
-export async function loadTrackedFiles(repositoryRoot) {
+export async function loadTrackedFiles(repositoryRoot, operations = {}) {
   const root = resolve(repositoryRoot);
-  const { stdout } = await execFileAsync("git", ["ls-files", "-z"], {
-    cwd: root,
-    encoding: "buffer",
-    maxBuffer: 16 * 1024 * 1024,
-  });
-  const paths = Buffer.from(stdout)
-    .toString("utf8")
-    .split("\0")
-    .filter((path) => path.length > 0)
-    .sort((left, right) => Buffer.compare(Buffer.from(left, "utf8"), Buffer.from(right, "utf8")));
+  const listTrackedPaths = operations.listTrackedPaths ?? listGitTrackedPaths;
+  const openFile = operations.openFile ?? open;
+  const paths = parseTrackedPaths(await listTrackedPaths(root));
 
   const files = [];
   for (const path of paths) {
     const absolutePath = resolve(root, path);
     const pathFromRoot = relative(root, absolutePath);
-    if (pathFromRoot.startsWith("..") || pathFromRoot === "") {
+    if (
+      pathFromRoot === "" ||
+      pathFromRoot === ".." ||
+      pathFromRoot.startsWith(`..${sep}`) ||
+      isAbsolute(pathFromRoot)
+    ) {
       throw new Error(`Tracked path escapes repository root: ${path}`);
     }
-    const metadata = await lstat(absolutePath);
-    if (metadata.isSymbolicLink()) {
-      throw new Error(`Tracked symbolic link is not allowed: ${path}`);
-    }
-    if (!metadata.isFile()) {
-      throw new Error(`Tracked path is not a regular file: ${path}`);
-    }
-    if (metadata.size > MAX_TRACKED_FILE_BYTES) {
-      throw new RangeError(`Tracked file exceeds ${MAX_TRACKED_FILE_BYTES} byte limit: ${path}`);
-    }
-    files.push(Object.freeze({ path, bytes: await readFile(absolutePath) }));
+    files.push(Object.freeze({ path, bytes: await readTrackedFile(path, absolutePath, openFile) }));
   }
   return Object.freeze(files);
+}
+
+async function listGitTrackedPaths(repositoryRoot) {
+  const { stdout } = await execFileAsync("git", ["ls-files", "-z"], {
+    cwd: repositoryRoot,
+    encoding: "buffer",
+    maxBuffer: 16 * 1024 * 1024,
+  });
+  return Buffer.from(stdout);
+}
+
+function parseTrackedPaths(output) {
+  const bytes = Buffer.from(output);
+  const records = [];
+  let start = 0;
+  while (start < bytes.length) {
+    const end = bytes.indexOf(0, start);
+    if (end < 0) {
+      throw new Error("git ls-files output must be NUL-delimited");
+    }
+    if (end === start) {
+      throw new Error("git ls-files output contains an empty path");
+    }
+    records.push(bytes.subarray(start, end));
+    start = end + 1;
+  }
+  return records
+    .sort(Buffer.compare)
+    .map((record) => decodeCanonicalUtf8Path(record));
+}
+
+function decodeCanonicalUtf8Path(record) {
+  let path;
+  try {
+    path = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true }).decode(record);
+  } catch (error) {
+    throw new Error("Tracked paths must use canonical UTF-8", { cause: error });
+  }
+  if (!Buffer.from(path, "utf8").equals(record)) {
+    throw new Error("Tracked paths must use canonical UTF-8");
+  }
+  return path;
+}
+
+async function readTrackedFile(path, absolutePath, openFile) {
+  let handle;
+  try {
+    try {
+      handle = await openFile(absolutePath, OPEN_TRACKED_FILE_FLAGS);
+    } catch (error) {
+      if (NOFOLLOW !== 0 && error?.code === "ELOOP") {
+        throw new Error(`Tracked symbolic link is not allowed: ${path}`, { cause: error });
+      }
+      throw error;
+    }
+    const initialMetadata = await handle.stat();
+    if (!initialMetadata.isFile()) {
+      throw new Error(`Tracked path is not a regular file: ${path}`);
+    }
+    if (initialMetadata.size > MAX_TRACKED_FILE_BYTES) {
+      throw new RangeError(`Tracked file exceeds ${MAX_TRACKED_FILE_BYTES} byte limit: ${path}`);
+    }
+    const bytes = Buffer.alloc(initialMetadata.size);
+    let offset = 0;
+    while (offset < bytes.length) {
+      const { bytesRead } = await handle.read(bytes, offset, bytes.length - offset, offset);
+      if (bytesRead === 0) break;
+      offset += bytesRead;
+    }
+    const finalMetadata = await handle.stat();
+    if (offset !== bytes.length || finalMetadata.size !== bytes.length) {
+      throw new Error(`Tracked file changed while being read: ${path}`);
+    }
+    return bytes;
+  } finally {
+    await handle?.close();
+  }
 }
 
 async function main() {

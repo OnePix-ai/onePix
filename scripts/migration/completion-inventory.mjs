@@ -1,5 +1,5 @@
 import { readFile } from "node:fs/promises";
-import { resolve } from "node:path";
+import { isAbsolute, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
 const MILESTONE_IDS = Object.freeze(Array.from({ length: 10 }, (_, index) => `M${index}`));
@@ -29,6 +29,9 @@ export function validateCompletionInventory(value) {
       if (!isNonemptyStringArray(milestone[field])) {
         throw new TypeError(`Completion inventory ${milestone.id} ${field} must be a nonempty string array`);
       }
+      if ((field === "owners" || field === "tests") && !milestone[field].every(isCanonicalRepositoryPath)) {
+        throw new TypeError(`Completion inventory ${milestone.id} ${field} must use canonical repository-relative paths`);
+      }
       normalized[field] = Object.freeze([...milestone[field]]);
     }
     for (const capability of normalized.capabilities) {
@@ -53,6 +56,16 @@ function isRecord(value) {
 
 function isNonemptyStringArray(value) {
   return Array.isArray(value) && value.length > 0 && value.every((entry) => typeof entry === "string" && entry.length > 0);
+}
+
+function isCanonicalRepositoryPath(path) {
+  if (typeof path !== "string" || path.length === 0 || path.includes("\\") || path.includes("\0")) {
+    return false;
+  }
+  if (isAbsolute(path) || /^[A-Za-z]:/u.test(path)) {
+    return false;
+  }
+  return path.split("/").every((segment) => segment.length > 0 && segment !== "." && segment !== "..");
 }
 
 async function main(inventoryArgument) {

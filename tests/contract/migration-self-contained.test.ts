@@ -1,10 +1,43 @@
+import { execFile, spawn } from "node:child_process";
+import { constants } from "node:fs";
+import { mkdtemp, open, rm, symlink, writeFile } from "node:fs/promises";
+import { join } from "node:path";
+import { tmpdir } from "node:os";
+import { promisify } from "node:util";
+
 import { describe, expect, it } from "vitest";
 
 // @ts-expect-error Added by this task.
-import { scanTrackedFiles } from "../../scripts/migration/self-contained-policy.mjs";
+import { loadTrackedFiles, scanTrackedFiles } from "../../scripts/migration/self-contained-policy.mjs";
 
 const sourceName = ["Pixelle", "Video"].join("-");
 const referenceVariable = ["PIXELLE", "REFERENCE", "ROOT"].join("_");
+const directPython = ["py", "thon"].join("");
+const directPython3 = `${directPython}3`;
+const execFileAsync = promisify(execFile);
+
+function addRawTrackedPath(repositoryRoot: string, objectId: string, path: Buffer): Promise<void> {
+  return new Promise((resolvePromise, reject) => {
+    const child = spawn("git", ["update-index", "--add", "-z", "--index-info"], {
+      cwd: repositoryRoot,
+      stdio: ["pipe", "ignore", "pipe"],
+    });
+    let stderr = "";
+    child.stderr.setEncoding("utf8");
+    child.stderr.on("data", (chunk: string) => {
+      stderr += chunk;
+    });
+    child.once("error", reject);
+    child.once("close", (code) => {
+      if (code === 0) {
+        resolvePromise();
+        return;
+      }
+      reject(new Error(stderr));
+    });
+    child.stdin.end(Buffer.concat([Buffer.from(`100644 ${objectId}\t`), path, Buffer.from("\0")]));
+  });
+}
 
 describe("migration self-contained policy", () => {
   it("allows one README history statement and rejects operational references", () => {
@@ -25,11 +58,78 @@ describe("migration self-contained policy", () => {
     expect(scanTrackedFiles([
       { path: "scripts/check.py", bytes: Buffer.from("print('x')\n") },
       { path: ".superpowers/sdd/report.md", bytes: Buffer.from("report\n") },
-      { path: "scripts/check.mjs", bytes: Buffer.from("spawn('python', [])\n") },
+      { path: "scripts/check.mjs", bytes: Buffer.from(`spawn('${directPython}', [])\n`) },
     ]).map(({ code }: { code: string }) => code)).toEqual([
       "python-source",
       "process-artifact",
       "python-execution",
     ]);
+  });
+
+  it("rejects direct child-process Python invocations without scanning prose", () => {
+    const absoluteInterpreter = ["/usr", "bin", directPython3].join("/");
+    const cases = [
+      [`spawnSync(\"${directPython3}\", [])`, "scripts/spawn-sync.mjs"],
+      [`exec(\"${directPython3} tool.py\")`, "scripts/shell-exec.mjs"],
+      [`execSync(\"${directPython3} tool.py\")`, "scripts/shell-exec-sync.mjs"],
+      [`spawn(\"${absoluteInterpreter}\", [])`, "scripts/absolute.mjs"],
+    ];
+
+    expect(scanTrackedFiles([
+      ...cases.map(([source, path]) => ({ path, bytes: Buffer.from(source) })),
+      { path: "docs/usage.md", bytes: Buffer.from(`Use spawnSync(\"${directPython3}\", []) locally.`) },
+    ]).map(({ code, path }: { code: string; path: string }) => [code, path])).toEqual([
+      ...cases.map(([, path]) => ["python-execution", path]),
+    ]);
+  });
+
+  it("reads only the opened descriptor when a tracked path is replaced", async () => {
+    const repositoryRoot = await mkdtemp(join(tmpdir(), "onepix-migration-loader-"));
+    const trackedPath = join(repositoryRoot, "tracked.mjs");
+    const replacementPath = join(repositoryRoot, "replacement.mjs");
+    await writeFile(trackedPath, "safe source\n");
+    await writeFile(replacementPath, "replacement target\n");
+
+    try {
+      let swapped = false;
+      const files = await loadTrackedFiles(repositoryRoot, {
+        listTrackedPaths: async () => Buffer.from("tracked.mjs\0"),
+        openFile: async (path: string, flags: number) => {
+          const handle = await open(path, flags);
+          const stat = handle.stat.bind(handle);
+          return {
+            async stat() {
+              const metadata = await stat();
+              if (!swapped) {
+                swapped = true;
+                await rm(path);
+                await symlink(replacementPath, path);
+              }
+              return metadata;
+            },
+            read: handle.read.bind(handle),
+            close: handle.close.bind(handle),
+          };
+        },
+      });
+      expect(files).toHaveLength(1);
+      expect(files[0]?.bytes.toString("utf8")).toBe("safe source\n");
+    } finally {
+      await rm(repositoryRoot, { force: true, recursive: true });
+    }
+  });
+
+  it("rejects non-UTF-8 tracked names before they can be decoded lossily", async () => {
+    const repositoryRoot = await mkdtemp(join(tmpdir(), "onepix-migration-utf8-"));
+    const name = Buffer.from([0x66, 0x80]);
+    await writeFile(join(repositoryRoot, "payload"), "source\n");
+    try {
+      await execFileAsync("git", ["init", "--quiet"], { cwd: repositoryRoot });
+      const { stdout } = await execFileAsync("git", ["hash-object", "-w", "payload"], { cwd: repositoryRoot });
+      await addRawTrackedPath(repositoryRoot, stdout.trim(), name);
+      await expect(loadTrackedFiles(repositoryRoot)).rejects.toThrow(/UTF-8/u);
+    } finally {
+      await rm(repositoryRoot, { force: true, recursive: true });
+    }
   });
 });
