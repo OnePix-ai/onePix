@@ -3390,6 +3390,7 @@ describe("registerIpcHandlers", () => {
     const registration = registerIpcHandlers(harness.dependencies);
 
     expect(registration.debugSnapshot()).toEqual({
+      activeAgentSubscriptions: 0,
       activeBatchSubscriptions: 0,
       activeSenders: 0,
       activeTaskSubscriptions: 0,
@@ -3398,6 +3399,7 @@ describe("registerIpcHandlers", () => {
       task_id: "task_1",
     });
     expect(registration.debugSnapshot()).toEqual({
+      activeAgentSubscriptions: 0,
       activeBatchSubscriptions: 0,
       activeSenders: 1,
       activeTaskSubscriptions: 1,
@@ -3405,6 +3407,7 @@ describe("registerIpcHandlers", () => {
 
     harness.senderLifecycle.emitNavigation(harness.sender);
     expect(registration.debugSnapshot()).toEqual({
+      activeAgentSubscriptions: 0,
       activeBatchSubscriptions: 0,
       activeSenders: 0,
       activeTaskSubscriptions: 0,
