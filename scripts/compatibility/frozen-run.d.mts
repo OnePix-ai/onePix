@@ -41,6 +41,13 @@ export function readFrozenEntry(
   root: string | URL,
   entry: unknown,
 ): Promise<unknown>;
+export function readFrozenEntrySnapshot(
+  root: string | URL,
+  entry: unknown,
+): Promise<Readonly<{
+  readonly bytes: Buffer;
+  readonly value: unknown;
+}>>;
 export function readFrozenManifest(
   root: string | URL,
   manifestPath: string | URL,

@@ -15,6 +15,7 @@ import {
 } from "../../scripts/m6d/action-transfer-characterization.mjs";
 import { runActionTransferTypescriptCharacterization } from
   "../../scripts/m6d/run-action-transfer-typescript.mjs";
+import { runM6DCharacterization } from "../../scripts/run-m6d-characterization.mjs";
 
 const repositoryRoot = resolve(import.meta.dirname, "../..");
 const fixtureRoot = resolve(repositoryRoot, "tests/fixtures/m6d");
@@ -225,6 +226,17 @@ describe("M6D Action Transfer characterization comparator", () => {
 });
 
 describe("M6D TypeScript Action Transfer characterization", () => {
+  it("rejects a TypeScript run whose normalized input differs from the frozen legacy input", async () => {
+    await expect(runM6DCharacterization({
+      mapTypescriptResult: (
+        typescript: Awaited<ReturnType<typeof runActionTransferTypescriptCharacterization>>,
+      ) => ({
+        ...typescript,
+        input: { ...typescript.input, prompt: "Changed TypeScript prompt" },
+      }),
+    })).rejects.toThrow(/unapproved.*input\.prompt/iu);
+  });
+
   it("runs the real five-stage pipeline twice with exact dual-duration semantics", async () => {
     const input = JSON.parse(await readFile(
       resolve(fixtureRoot, "action-transfer.duration-limit.input.json"),

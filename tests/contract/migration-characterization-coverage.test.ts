@@ -9,6 +9,7 @@ import { afterEach, describe, expect, it } from "vitest";
 
 import {
   readFrozenEntry,
+  readFrozenEntrySnapshot,
   readFrozenManifest,
   setFrozenManifestPathHookForTest,
   setFrozenReadHookForTest,
@@ -65,6 +66,25 @@ describe("frozen compatibility fixtures", () => {
     const value = await readFrozenEntry(root, { path: "sample.json", sha256: expectedHash });
     expect(value).toEqual({ sample: true });
     expect(Object.isFrozen(value)).toBe(true);
+  });
+
+  it("returns the verified entry bytes and decoded value from one frozen snapshot", async () => {
+    const root = await fixtureRoot();
+    const contents = '{\n  "sample": true\n}\n';
+    await writeFile(join(root, "sample.json"), contents);
+
+    const snapshot = await readFrozenEntrySnapshot(root, {
+      path: "sample.json",
+      sha256: sha256(contents),
+    });
+
+    expect(snapshot.bytes.equals(Buffer.from(contents))).toBe(true);
+    expect(snapshot.value).toEqual({ sample: true });
+    expect(Object.isFrozen(snapshot)).toBe(true);
+    expect(Object.isFrozen(snapshot.value)).toBe(true);
+    snapshot.bytes.fill(0);
+    expect(snapshot.bytes.equals(Buffer.from(contents))).toBe(true);
+    expect(snapshot.value).toEqual({ sample: true });
   });
 
   it("rejects changed indexed bytes", async () => {

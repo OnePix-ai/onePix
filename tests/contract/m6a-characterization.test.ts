@@ -10,6 +10,7 @@ import {
   createAssetCharacterizationGolden,
 } from "../../scripts/m6a/asset-characterization.mjs";
 import { runAssetTypescriptCharacterization } from "../../scripts/m6a/run-asset-typescript.mjs";
+import { runM6ACharacterization } from "../../scripts/run-m6a-characterization.mjs";
 
 const repositoryRoot = resolve(import.meta.dirname, "../..");
 
@@ -142,6 +143,17 @@ describe("M6A AssetBased characterization comparator", () => {
 });
 
 describe("M6A TypeScript AssetBased characterization", () => {
+  it("rejects a TypeScript run whose normalized input differs from the frozen legacy input", async () => {
+    await expect(runM6ACharacterization({
+      mapTypescriptResult: (
+        typescript: Awaited<ReturnType<typeof runAssetTypescriptCharacterization>>,
+      ) => ({
+        ...typescript,
+        input: { ...typescript.input, title: "Changed TypeScript title" },
+      }),
+    })).rejects.toThrow(/unapproved.*input\.title/iu);
+  });
+
   it("runs the actual eight-stage pipeline twice with exact offline results", async () => {
     const input = JSON.parse(await readFile(
       resolve(repositoryRoot, "tests/fixtures/m6a/asset-mixed.input.json"),

@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
-import { readFrozenEntry } from "./compatibility/frozen-run.mjs";
+import { readFrozenEntry, readFrozenEntrySnapshot } from "./compatibility/frozen-run.mjs";
 import {
   assertRepeatedAssetCharacterization,
   compareAssetCharacterizations,
@@ -21,6 +21,16 @@ function exact(value, keys, label) {
     throw new Error(`M6A ${label} fields differ`);
   }
   return value;
+}
+
+function legacyInputFromFrozenFixture(value) {
+  return Object.freeze({
+    assets: Object.freeze(value.assets.map(({ asset_id, display_name, kind }) =>
+      Object.freeze({ asset_id, display_name, kind }))),
+    intent: value.intent,
+    target_duration_seconds: value.target_duration_seconds,
+    title: value.title,
+  });
 }
 
 async function runBounded(args) {
@@ -43,7 +53,7 @@ async function compareOrWriteGolden(files, mode) { for (const [name, expected] o
 async function frozenBaseline() {
   const manifest = exact(JSON.parse(await readFile(join(fixtureRoot, "manifest.json"), "utf8")), ["fixtures", "pipeline", "runs", "safety", "scenario_id", "schema_version"], "manifest");
   exact(manifest.runs, ["legacy", "typescript"], "manifest runs");
-  const input = await readFrozenEntry(fixtureRoot, manifest.fixtures.input);
+  const input = await readFrozenEntrySnapshot(fixtureRoot, manifest.fixtures.input);
   const output = await readFrozenEntry(fixtureRoot, manifest.fixtures.output);
   const trace = await readFrozenEntry(fixtureRoot, manifest.fixtures.trace);
   const security = await readFrozenEntry(fixtureRoot, manifest.fixtures.security_differences);
@@ -52,19 +62,29 @@ async function frozenBaseline() {
   return { input, output, trace, manifest, security };
 }
 
-export async function runM6ACharacterization({ mode = "check" } = {}) {
+export async function runM6ACharacterization({
+  mode = "check",
+  mapTypescriptResult = (value) => value,
+} = {}) {
   if (mode !== "check" && mode !== "write") throw new Error("Invalid M6A mode");
   const baseline = await frozenBaseline();
   const root = await mkdtemp(join(tmpdir(), "onepix-m6a-characterization-"));
   try {
     const script = join(repositoryRoot, "scripts", "m6a", "run-asset-typescript.mjs"); const loader = join(repositoryRoot, "scripts", "m6a", "register-asset-typescript-loader.mjs");
-    const firstPath = join(root, "typescript-a", "result.json"); const secondPath = join(root, "typescript-b", "result.json");
-    for (const output of [firstPath, secondPath]) await runBounded(["--import", loader, script, "--input", join(fixtureRoot, baseline.manifest.fixtures.input.path), "--output", output]);
+    const firstRoot = join(root, "typescript-a"); const secondRoot = join(root, "typescript-b");
+    const firstPath = join(firstRoot, "result.json"); const secondPath = join(secondRoot, "result.json");
+    for (const [runRoot, output] of [[firstRoot, firstPath], [secondRoot, secondPath]]) {
+      const inputPath = join(runRoot, "input.json");
+      await mkdir(runRoot, { recursive: true });
+      await writeFile(inputPath, baseline.input.bytes);
+      await runBounded(["--import", loader, script, "--input", inputPath, "--output", output]);
+    }
     const [first, second] = await Promise.all([readFile(firstPath), readFile(secondPath)]);
-    const typescript = JSON.parse(first.toString("utf8"));
-    const legacy = { implementation: "legacy", input: typescript.input, output: baseline.output, safety: baseline.manifest.safety, scenario_id: baseline.manifest.scenario_id, schema_version: 1, security_model: Object.fromEntries(baseline.security.differences.map((item) => [item.pointer.slice("security_model.".length), item.legacy])), trace: baseline.trace };
+    const typescriptRepeatSha256 = assertRepeatedAssetCharacterization("typescript", first, second);
+    const typescript = mapTypescriptResult(JSON.parse(first.toString("utf8")));
+    const legacy = { implementation: "legacy", input: legacyInputFromFrozenFixture(baseline.input.value), output: baseline.output, safety: baseline.manifest.safety, scenario_id: baseline.manifest.scenario_id, schema_version: 1, security_model: Object.fromEntries(baseline.security.differences.map((item) => [item.pointer.slice("security_model.".length), item.legacy])), trace: baseline.trace };
     const compared = compareAssetCharacterizations(legacy, typescript);
-    const golden = createAssetCharacterizationGolden({ compared, inputBytes: await readFile(join(fixtureRoot, baseline.manifest.fixtures.input.path)), legacyRepeatSha256: baseline.manifest.runs.legacy.repeat_sha256, typescriptRepeatSha256: assertRepeatedAssetCharacterization("typescript", first, second) });
+    const golden = createAssetCharacterizationGolden({ compared, inputBytes: baseline.input.bytes, legacyRepeatSha256: baseline.manifest.runs.legacy.repeat_sha256, typescriptRepeatSha256 });
     await compareOrWriteGolden(golden.files, mode); return golden.manifest;
   } finally { await rm(root, { force: true, recursive: true }); }
 }

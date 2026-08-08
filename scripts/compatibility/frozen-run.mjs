@@ -184,12 +184,17 @@ function parseEntry(value, index) {
   return { path: entry.path, sha256: entry.sha256 };
 }
 
-export async function readFrozenEntry(root, entry) {
+export async function readFrozenEntrySnapshot(root, entry) {
   const canonical = await canonicalRoot(root);
   const parsed = parseEntry(entry, 0);
   const bytes = await verifiedFile(canonical, parsed.path, "Frozen entry", MAX_FIXTURE_BYTES);
   if (createHash("sha256").update(bytes).digest("hex") !== parsed.sha256) throw new TypeError(`Frozen entry digest differs: ${parsed.path}`);
-  return freeze(parseJsonWithoutDuplicateMembers(bytes, `Frozen entry ${parsed.path}`));
+  const value = freeze(parseJsonWithoutDuplicateMembers(bytes, `Frozen entry ${parsed.path}`));
+  return Object.freeze({ get bytes() { return Buffer.from(bytes); }, value });
+}
+
+export async function readFrozenEntry(root, entry) {
+  return (await readFrozenEntrySnapshot(root, entry)).value;
 }
 
 export async function readFrozenManifest(root, manifestPath) {

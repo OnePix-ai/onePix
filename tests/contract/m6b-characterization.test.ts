@@ -13,6 +13,7 @@ import {
 } from "../../scripts/m6b/digital-human-characterization.mjs";
 import { runDigitalHumanTypescriptCharacterization } from
   "../../scripts/m6b/run-digital-human-typescript.mjs";
+import { runM6BCharacterization } from "../../scripts/run-m6b-characterization.mjs";
 
 const repositoryRoot = resolve(import.meta.dirname, "../..");
 const fixtureRoot = resolve(repositoryRoot, "tests/fixtures/m6b");
@@ -149,6 +150,17 @@ describe("M6B Digital Human characterization comparator", () => {
 });
 
 describe("M6B TypeScript Digital Human characterization", () => {
+  it("rejects a TypeScript run whose normalized input differs from the frozen legacy input", async () => {
+    await expect(runM6BCharacterization({
+      mapTypescriptResult: (
+        typescript: Awaited<ReturnType<typeof runDigitalHumanTypescriptCharacterization>>,
+      ) => ({
+        ...typescript,
+        input: { ...typescript.input, script: `${typescript.input.script} changed` },
+      }),
+    })).rejects.toThrow(/unapproved.*input\.script/iu);
+  }, 15_000);
+
   it("runs the actual six-stage pipeline twice for all three offline scenarios", async () => {
     for (const scenarioId of DIGITAL_HUMAN_SCENARIO_IDS) {
       const slug = scenarioId.slice("digital-human.".length);

@@ -14,6 +14,7 @@ import {
 } from "../../scripts/m6c/image-to-video-characterization.mjs";
 import { runImageToVideoTypescriptCharacterization } from
   "../../scripts/m6c/run-image-to-video-typescript.mjs";
+import { runM6CCharacterization } from "../../scripts/run-m6c-characterization.mjs";
 
 const repositoryRoot = resolve(import.meta.dirname, "../..");
 const fixtureRoot = resolve(repositoryRoot, "tests/fixtures/m6c");
@@ -202,6 +203,17 @@ describe("M6C Image-to-Video characterization comparator", () => {
 });
 
 describe("M6C TypeScript Image-to-Video characterization", () => {
+  it("rejects a TypeScript run whose normalized input differs from the frozen legacy input", async () => {
+    await expect(runM6CCharacterization({
+      mapTypescriptResult: (
+        typescript: Awaited<ReturnType<typeof runImageToVideoTypescriptCharacterization>>,
+      ) => ({
+        ...typescript,
+        input: { ...typescript.input, prompt: "Changed TypeScript prompt" },
+      }),
+    })).rejects.toThrow(/unapproved.*input\.prompt/iu);
+  });
+
   it("runs the real five-stage pipeline twice with only the first image in generation", async () => {
     const input = JSON.parse(await readFile(
       resolve(fixtureRoot, "i2v.first-image-only.input.json"),
