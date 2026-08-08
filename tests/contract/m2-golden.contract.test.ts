@@ -16,6 +16,7 @@ import {
 import { describe, expect, it } from "vitest";
 
 import { compareValue } from "../support/semantic-comparator.js";
+import { readFrozenManifest } from "../../scripts/compatibility/frozen-run.mjs";
 
 const reviewedScenarioIds = [
   "error.cancel",
@@ -30,7 +31,8 @@ const reviewedScenarioIds = [
 
 const materializedTaskId = "task_fixture";
 const materializedDateTime = "2026-07-13T12:00:00.000Z";
-const referenceDirectory = new URL("../../reference/python/tests/golden/reference/", import.meta.url);
+const compatibilityDirectory = new URL("../fixtures/compatibility/", import.meta.url);
+const referenceDirectory = new URL("golden/", compatibilityDirectory);
 
 type JsonValue = boolean | JsonValue[] | null | number | string | { [key: string]: JsonValue };
 
@@ -250,6 +252,7 @@ function verifyDigest(bytes: Uint8Array, expected: string): void {
 
 describe("M2 frozen Golden contract", () => {
   it("verifies all eight indexed raw fixtures before parsing and round-trips each M2 projection", async () => {
+    await readFrozenManifest(compatibilityDirectory, new URL("manifest.json", compatibilityDirectory));
     const manifestBytes = await readFile(new URL("manifest.json", referenceDirectory));
     const manifest = parseManifest(JSON.parse(manifestBytes.toString("utf8")));
     const scenarioIds = [...reviewedScenarioIds];

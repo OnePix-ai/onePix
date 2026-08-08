@@ -16,7 +16,7 @@ const run = promisify(execFile);
 const repositoryRoot = join(import.meta.dirname, "../..");
 const inventoryPath = join(
   repositoryRoot,
-  "reference/python/tests/fixtures/workflows/expected-inventory.json",
+  "tests/fixtures/compatibility/workflows/expected-inventory.json",
 );
 
 interface Inventory {

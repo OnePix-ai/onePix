@@ -1,0 +1,362 @@
+{
+  "entries": [
+    {
+      "fixtures": [
+        "tests/fixtures/compatibility/manifest.json"
+      ],
+      "legacy_artifact": "reference/python/scripts/__init__.py",
+      "replacement_tests": [
+        "tests/contract/migration-characterization-coverage.test.ts"
+      ]
+    },
+    {
+      "fixtures": [
+        "tests/fixtures/compatibility/manifest.json"
+      ],
+      "legacy_artifact": "reference/python/scripts/characterization/__init__.py",
+      "replacement_tests": [
+        "tests/contract/migration-characterization-coverage.test.ts"
+      ]
+    },
+    {
+      "fixtures": [
+        "tests/fixtures/compatibility/manifest.json"
+      ],
+      "legacy_artifact": "reference/python/scripts/characterization/compare_reference.py",
+      "replacement_tests": [
+        "tests/unit/semantic-comparator.test.ts"
+      ]
+    },
+    {
+      "fixtures": [
+        "tests/fixtures/media/manifest.json"
+      ],
+      "legacy_artifact": "reference/python/scripts/characterization/generate_media_fixtures.py",
+      "replacement_tests": [
+        "tests/unit/media-fixture-generator.test.ts",
+        "tests/contract/m3-media-golden.contract.test.ts"
+      ]
+    },
+    {
+      "fixtures": [
+        "tests/fixtures/media/manifest.json"
+      ],
+      "legacy_artifact": "reference/python/scripts/characterization/probe_media.py",
+      "replacement_tests": [
+        "tests/unit/media-fixture-generator.test.ts",
+        "tests/contract/m3-media-golden.contract.test.ts"
+      ]
+    },
+    {
+      "fixtures": [
+        "tests/fixtures/compatibility/manifest.json"
+      ],
+      "legacy_artifact": "reference/python/scripts/characterization/run_asset_reference.py",
+      "replacement_tests": [
+        "tests/contract/m2-golden.contract.test.ts",
+        "tests/contract/m4-standard-golden.contract.test.ts",
+        "tests/contract/m6a-characterization.test.ts"
+      ]
+    },
+    {
+      "fixtures": [
+        "tests/fixtures/compatibility/manifest.json"
+      ],
+      "legacy_artifact": "reference/python/scripts/characterization/run_reference.py",
+      "replacement_tests": [
+        "tests/contract/m2-golden.contract.test.ts",
+        "tests/contract/m4-standard-golden.contract.test.ts",
+        "tests/contract/m6a-characterization.test.ts"
+      ]
+    },
+    {
+      "fixtures": [
+        "tests/fixtures/compatibility/manifest.json"
+      ],
+      "legacy_artifact": "reference/python/tests/__init__.py",
+      "replacement_tests": [
+        "tests/contract/migration-characterization-coverage.test.ts"
+      ]
+    },
+    {
+      "fixtures": [
+        "tests/fixtures/compatibility/manifest.json"
+      ],
+      "legacy_artifact": "reference/python/tests/characterization/__init__.py",
+      "replacement_tests": [
+        "tests/contract/migration-characterization-coverage.test.ts"
+      ]
+    },
+    {
+      "fixtures": [
+        "tests/fixtures/compatibility/manifest.json"
+      ],
+      "legacy_artifact": "reference/python/tests/characterization/providers/__init__.py",
+      "replacement_tests": [
+        "tests/contract/migration-characterization-coverage.test.ts"
+      ]
+    },
+    {
+      "fixtures": [
+        "tests/fixtures/compatibility/providers/llm-success.json"
+      ],
+      "legacy_artifact": "reference/python/tests/characterization/providers/conftest.py",
+      "replacement_tests": [
+        "packages/provider-adapters/test/dashscope-image.test.ts",
+        "packages/provider-adapters/test/dashscope-video.test.ts",
+        "packages/provider-adapters/test/dashscope-vision.test.ts",
+        "packages/provider-adapters/test/kling-video.test.ts",
+        "packages/provider-adapters/test/openai-compatible-text.test.ts",
+        "packages/provider-adapters/test/openai-image.test.ts",
+        "packages/provider-adapters/test/seedance-video.test.ts",
+        "packages/provider-adapters/test/seedream-image.test.ts"
+      ]
+    },
+    {
+      "fixtures": [
+        "tests/fixtures/compatibility/providers/image-success.json",
+        "tests/fixtures/compatibility/providers/openai-image-success.json",
+        "tests/fixtures/compatibility/providers/seedream-image-success.json"
+      ],
+      "legacy_artifact": "reference/python/tests/characterization/providers/test_image_provider_contract.py",
+      "replacement_tests": [
+        "packages/provider-adapters/test/dashscope-image.test.ts",
+        "packages/provider-adapters/test/openai-image.test.ts",
+        "packages/provider-adapters/test/seedream-image.test.ts"
+      ]
+    },
+    {
+      "fixtures": [
+        "tests/fixtures/compatibility/providers/llm-success.json"
+      ],
+      "legacy_artifact": "reference/python/tests/characterization/providers/test_llm_contract.py",
+      "replacement_tests": [
+        "packages/provider-adapters/test/openai-compatible-text.test.ts"
+      ]
+    },
+    {
+      "fixtures": [
+        "tests/fixtures/compatibility/providers/video-success.json",
+        "tests/fixtures/compatibility/providers/dashscope-video-success.json",
+        "tests/fixtures/compatibility/providers/kling-video-success.json"
+      ],
+      "legacy_artifact": "reference/python/tests/characterization/providers/test_video_provider_contract.py",
+      "replacement_tests": [
+        "packages/provider-adapters/test/dashscope-video.test.ts",
+        "packages/provider-adapters/test/kling-video.test.ts",
+        "packages/provider-adapters/test/seedance-video.test.ts"
+      ]
+    },
+    {
+      "fixtures": [
+        "tests/fixtures/compatibility/providers/vision-success.json"
+      ],
+      "legacy_artifact": "reference/python/tests/characterization/providers/test_vision_provider_contract.py",
+      "replacement_tests": [
+        "packages/provider-adapters/test/dashscope-vision.test.ts"
+      ]
+    },
+    {
+      "fixtures": [
+        "tests/fixtures/compatibility/manifest.json"
+      ],
+      "legacy_artifact": "reference/python/tests/characterization/support/__init__.py",
+      "replacement_tests": [
+        "tests/contract/migration-characterization-coverage.test.ts"
+      ]
+    },
+    {
+      "fixtures": [
+        "tests/fixtures/compatibility/manifest.json"
+      ],
+      "legacy_artifact": "reference/python/tests/characterization/support/fakes.py",
+      "replacement_tests": [
+        "tests/contract/m2-golden.contract.test.ts",
+        "tests/contract/m4-standard-golden.contract.test.ts",
+        "tests/contract/m6a-characterization.test.ts"
+      ]
+    },
+    {
+      "fixtures": [
+        "tests/fixtures/compatibility/manifest.json"
+      ],
+      "legacy_artifact": "reference/python/tests/characterization/support/normalize.py",
+      "replacement_tests": [
+        "tests/unit/semantic-comparator.test.ts"
+      ]
+    },
+    {
+      "fixtures": [
+        "tests/fixtures/compatibility/providers/llm-success.json"
+      ],
+      "legacy_artifact": "reference/python/tests/characterization/support/provider_trace.py",
+      "replacement_tests": [
+        "packages/provider-adapters/test/dashscope-image.test.ts",
+        "packages/provider-adapters/test/dashscope-video.test.ts",
+        "packages/provider-adapters/test/dashscope-vision.test.ts",
+        "packages/provider-adapters/test/kling-video.test.ts",
+        "packages/provider-adapters/test/openai-compatible-text.test.ts",
+        "packages/provider-adapters/test/openai-image.test.ts",
+        "packages/provider-adapters/test/seedance-video.test.ts",
+        "packages/provider-adapters/test/seedream-image.test.ts"
+      ]
+    },
+    {
+      "fixtures": [
+        "tests/fixtures/compatibility/manifest.json"
+      ],
+      "legacy_artifact": "reference/python/tests/characterization/support/trace.py",
+      "replacement_tests": [
+        "tests/unit/semantic-comparator.test.ts"
+      ]
+    },
+    {
+      "fixtures": [
+        "tests/fixtures/compatibility/manifest.json"
+      ],
+      "legacy_artifact": "reference/python/tests/characterization/test_asset_based_reference.py",
+      "replacement_tests": [
+        "tests/contract/m6a-characterization.test.ts"
+      ]
+    },
+    {
+      "fixtures": [
+        "tests/fixtures/compatibility/manifest.json"
+      ],
+      "legacy_artifact": "reference/python/tests/characterization/test_batch_contract.py",
+      "replacement_tests": [
+        "packages/application/test/batch-create.test.ts",
+        "tests/contract/m7c-batch-contracts.contract.test.ts"
+      ]
+    },
+    {
+      "fixtures": [
+        "tests/fixtures/compatibility/manifest.json"
+      ],
+      "legacy_artifact": "reference/python/tests/characterization/test_linear_pipeline_trace.py",
+      "replacement_tests": [
+        "packages/pipelines/test/pipeline-runner.test.ts",
+        "packages/pipelines/test/pipeline-recovery.test.ts"
+      ]
+    },
+    {
+      "fixtures": [
+        "tests/fixtures/compatibility/manifest.json"
+      ],
+      "legacy_artifact": "reference/python/tests/characterization/test_no_external_io.py",
+      "replacement_tests": [
+        "tests/contract/m4-network-denial.contract.test.ts",
+        "tests/contract/m5e-production-boundaries.test.ts"
+      ]
+    },
+    {
+      "fixtures": [
+        "tests/fixtures/compatibility/manifest.json"
+      ],
+      "legacy_artifact": "reference/python/tests/characterization/test_normalize.py",
+      "replacement_tests": [
+        "tests/unit/semantic-comparator.test.ts"
+      ]
+    },
+    {
+      "fixtures": [
+        "tests/fixtures/compatibility/history/v1/index.json"
+      ],
+      "legacy_artifact": "reference/python/tests/characterization/test_persistence_contract.py",
+      "replacement_tests": [
+        "packages/persistence/test/history-repository.test.ts",
+        "tests/contract/persistence-v1.contract.test.ts"
+      ]
+    },
+    {
+      "fixtures": [
+        "tests/fixtures/compatibility/manifest.json"
+      ],
+      "legacy_artifact": "reference/python/tests/characterization/test_progress_and_media_models.py",
+      "replacement_tests": [
+        "packages/contracts/test/progress-event.test.ts",
+        "packages/media/test/contracts.test.ts"
+      ]
+    },
+    {
+      "fixtures": [
+        "tests/fixtures/compatibility/manifest.json"
+      ],
+      "legacy_artifact": "reference/python/tests/characterization/test_reference_manifest.py",
+      "replacement_tests": [
+        "tests/contract/m2-golden.contract.test.ts"
+      ]
+    },
+    {
+      "fixtures": [
+        "tests/fixtures/compatibility/workflows/expected-inventory.json"
+      ],
+      "legacy_artifact": "reference/python/tests/characterization/test_resource_inventory.py",
+      "replacement_tests": [
+        "packages/resources/test/bundle-loader.test.ts",
+        "packages/resources/test/template-bundle.test.ts",
+        "tests/contract/workflow-assets.contract.test.ts"
+      ]
+    },
+    {
+      "fixtures": [
+        "tests/fixtures/compatibility/scenarios.json"
+      ],
+      "legacy_artifact": "reference/python/tests/characterization/test_scenario_catalog.py",
+      "replacement_tests": [
+        "tests/contract/migration-characterization-coverage.test.ts"
+      ]
+    },
+    {
+      "fixtures": [
+        "tests/fixtures/compatibility/manifest.json"
+      ],
+      "legacy_artifact": "reference/python/tests/characterization/test_semantic_comparator.py",
+      "replacement_tests": [
+        "tests/unit/semantic-comparator.test.ts"
+      ]
+    },
+    {
+      "fixtures": [
+        "tests/fixtures/compatibility/manifest.json"
+      ],
+      "legacy_artifact": "reference/python/tests/characterization/test_standard_pipeline_trace.py",
+      "replacement_tests": [
+        "apps/desktop/test/standard-services.test.ts",
+        "tests/contract/m4-standard-golden.contract.test.ts"
+      ]
+    },
+    {
+      "fixtures": [
+        "tests/fixtures/compatibility/history/v1/storyboard.json"
+      ],
+      "legacy_artifact": "reference/python/tests/characterization/test_storyboard_models.py",
+      "replacement_tests": [
+        "packages/domain/test/domain-schemas.test.ts",
+        "packages/persistence/test/legacy-history-importer.test.ts"
+      ]
+    },
+    {
+      "fixtures": [
+        "tests/fixtures/compatibility/templates/expected-inventory.json"
+      ],
+      "legacy_artifact": "reference/python/tests/characterization/test_template_contract.py",
+      "replacement_tests": [
+        "packages/resources/test/legacy-template-import.test.ts",
+        "tests/contract/production-templates.test.ts"
+      ]
+    },
+    {
+      "fixtures": [
+        "tests/fixtures/compatibility/manifest.json"
+      ],
+      "legacy_artifact": "reference/python/tests/characterization/test_video_service_contract.py",
+      "replacement_tests": [
+        "packages/media/test/media-executor.test.ts",
+        "packages/media/test/audio-concat.test.ts",
+        "tests/integration/standard-media.test.ts"
+      ]
+    }
+  ],
+  "schema_version": 1
+}

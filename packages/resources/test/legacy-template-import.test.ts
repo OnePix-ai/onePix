@@ -22,7 +22,7 @@ interface ReviewedInventory {
 const repositoryRoot = resolve(dirname(fileURLToPath(import.meta.url)), "../../..");
 const inventoryPath = resolve(
   repositoryRoot,
-  "reference/python/tests/fixtures/templates/expected-inventory.json",
+  "tests/fixtures/compatibility/templates/expected-inventory.json",
 );
 const referenceRoot = resolve(
   process.env.PIXELLE_REFERENCE_ROOT ?? resolve(repositoryRoot, "../Pixelle-Video"),

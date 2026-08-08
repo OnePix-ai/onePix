@@ -33,7 +33,7 @@ const CURRENT_TASK_ID = "task_history_current" as TaskId;
 const INVALID_TASK_ID = "task_history_invalid" as TaskId;
 const FIXTURE_DIRECTORY = resolve(
   dirname(fileURLToPath(import.meta.url)),
-  "../../../reference/python/tests/fixtures/legacy-history/v1",
+  "../../../tests/fixtures/compatibility/history/v1",
 );
 const SIGNAL = new AbortController().signal;
 

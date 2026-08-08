@@ -161,7 +161,7 @@ async function main() {
   const verifiedRepositoryRoot = await requireVerifiedDirectory(repositoryRoot, "Repository root");
   const workflowsRoot = await resolveVerifiedDirectory(verifiedRepositoryRoot, "resources/workflows", "Workflow root");
   const sourceRoot = await resolveVerifiedDirectory(workflowsRoot, "source", "Committed workflow source root");
-  const inventoryPath = join(verifiedRepositoryRoot, "reference/python/tests/fixtures/workflows/expected-inventory.json");
+  const inventoryPath = join(verifiedRepositoryRoot, "tests/fixtures/compatibility/workflows/expected-inventory.json");
   const frozen = await inventory(inventoryPath);
   const entries = mode === "--write"
     ? await writeReviewedSources(frozen, workflowsRoot, sourceRoot)
