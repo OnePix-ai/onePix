@@ -183,6 +183,8 @@ export async function readFrozenEntry(root, entry) {
 
 export async function readFrozenManifest(root, manifestPath) {
   const canonical = await canonicalRoot(root);
+  const suppliedManifest = await lstat(manifestPath);
+  if (!suppliedManifest.isFile() || suppliedManifest.isSymbolicLink()) throw new TypeError("Frozen manifest is not a regular file");
   const location = relative(canonical.path, await realpath(manifestPath)).split(sep).join("/");
   const bytes = await verifiedFile(canonical, location, "Frozen manifest", MAX_MANIFEST_BYTES);
   const manifest = exactRecord(parseJsonWithoutDuplicateMembers(bytes, "Frozen manifest"), ["entries", "schema_version"], "manifest");

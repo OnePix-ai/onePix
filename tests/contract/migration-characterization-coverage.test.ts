@@ -134,6 +134,16 @@ describe("frozen compatibility fixtures", () => {
     reset();
   });
 
+  it("rejects an initially supplied external symlink to an in-root manifest", async () => {
+    const root = await fixtureRoot();
+    const external = await fixtureRoot();
+    const manifestPath = await writeManifest(root, []);
+    const externalLink = join(external, "manifest-link.json");
+    await symlink(manifestPath, externalLink);
+
+    await expect(readFrozenManifest(root, externalLink)).rejects.toThrow(/manifest.*regular file|manifest.*symlink/iu);
+  });
+
   it("rejects oversized manifests and entries before decoding them", async () => {
     const root = await fixtureRoot();
     const oversizedManifest = join(root, "manifest.json");
