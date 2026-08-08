@@ -7,23 +7,24 @@ import { promisify } from "node:util";
 
 const execFileAsync = promisify(execFile);
 const MAX_TRACKED_FILE_BYTES = 8 * 1024 * 1024;
-const EXECUTABLE_SOURCE = /\.(?:[cm]?js|jsx|tsx?|[cm]?ts)$/u;
-const SHELL_SOURCE = /\.(?:sh|bash|zsh)$/u;
-const WORKFLOW_SOURCE = /^\.github\/workflows\/[^/]+\.ya?ml$/u;
+const EXECUTABLE_SOURCE = /\.(?:[cm]?js|jsx|tsx?|[cm]?ts)$/iu;
+const SHELL_SOURCE = /\.(?:sh|bash|zsh)$/iu;
+const WORKFLOW_SOURCE = /^\.github\/workflows\/[^/]+\.ya?ml$/iu;
 // Literal child-process invocations are statically enforceable; dynamic command expressions are not.
-const PYTHON_BINARY = String.raw`(?:python(?:3(?:\.\d+)?)?(?:\.exe)?|py(?:\.exe)?|uv|pytest|ruff)`;
+const PYTHON_BINARY = String.raw`(?:pythonw?(?:3(?:\.\d+)?)?(?:\.exe)?|py(?:\.exe)?|uv|pytest|ruff)`;
 const PYTHON_EXECUTABLE = String.raw`(?:${PYTHON_BINARY}|(?:\.{1,2}[\\/]|\/|[A-Za-z]:[\\/])[^\s"']*[\\/]${PYTHON_BINARY})`;
+const COMMAND_PREFIX = String.raw`(?:["']\s*)?(?:(?:[A-Za-z_][A-Za-z0-9_]*=(?:[^\s]+)\s+)*)?(?:pnpm\s+exec\s+)?`;
 const DIRECT_PYTHON_EXECUTION = new RegExp(
   String.raw`\b(?:spawn|spawnSync|execFile|execFileSync)\s*\(\s*["']` + PYTHON_EXECUTABLE + String.raw`["']`,
-  "u",
+  "iu",
 );
 const SHELL_PYTHON_EXECUTION = new RegExp(
-  String.raw`\b(?:exec|execSync)\s*\(\s*["']\s*` + PYTHON_EXECUTABLE + String.raw`(?=\s|["'])`,
-  "u",
+  String.raw`\b(?:exec|execSync)\s*\(\s*["']\s*` + COMMAND_PREFIX + PYTHON_EXECUTABLE + String.raw`(?=\s|["'])`,
+  "iu",
 );
 const COMMAND_PYTHON_EXECUTION = new RegExp(
-  String.raw`(?:^|(?:&&|\|\||;|\||\()\s*)\s*${PYTHON_EXECUTABLE}(?=\s|$|["'])`,
-  "mu",
+  String.raw`(?:^|(?:&&|\|\||;|\||\()\s*)\s*${COMMAND_PREFIX}${PYTHON_EXECUTABLE}(?=\s|$|["'])`,
+  "imu",
 );
 
 export function scanTrackedFiles(files) {
@@ -130,7 +131,7 @@ function hasPythonExecution(path, source) {
   if (EXECUTABLE_SOURCE.test(path)) {
     return DIRECT_PYTHON_EXECUTION.test(source) || SHELL_PYTHON_EXECUTION.test(source);
   }
-  if (path === "package.json") {
+  if (path.toLowerCase() === "package.json") {
     return packageScriptsInvokePython(source);
   }
   if (WORKFLOW_SOURCE.test(path)) {

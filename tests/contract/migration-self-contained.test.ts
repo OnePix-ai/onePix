@@ -148,15 +148,23 @@ describe("migration self-contained policy", () => {
 
   it("finds Python commands on operational file surfaces but not prose", () => {
     const windowsPython = ["C:", "\\Python311", "\\", directPython, ".exe"].join("");
+    const uppercaseWindowsPython = ["C:", "\\Python311", "\\", directPython.toUpperCase(), ".EXE"].join("");
     const virtualenvPython = [".", "/.venv/bin/", directPython].join("");
     const launcher = ["py", ".exe"].join("");
+    const windowedLauncher = [directPython, "w.exe"].join("");
     const cases = [
       ["scripts/windows.mjs", `spawn(\"${windowsPython}\", [])`],
+      ["scripts/upper.mjs", `spawn(\"${uppercaseWindowsPython}\", [])`],
+      ["scripts/upper.MJS", `spawn(\"${directPython}\", [])`],
       ["scripts/relative.mjs", `spawn(\"${virtualenvPython}\", [])`],
       ["scripts/launcher.mjs", `spawn(\"${launcher}\", [])`],
+      ["scripts/windowed-launcher.mjs", `spawn(\"${windowedLauncher}\", [])`],
       ["package.json", JSON.stringify({ scripts: { check: `${directPython}.exe tools/check.py` } })],
+      ["package.json", JSON.stringify({ scripts: { wrapped: `pnpm exec ${directPython}3 tools/check.py` } })],
       [".github/workflows/ci.yml", `steps:\n  - run: ${directPython}3 tools/check.py`],
+      [".github/workflows/quoted.yml", `steps:\n  - run: \"${directPython}3 tool.py\"`],
       ["scripts/check.sh", `#!/bin/sh\n${virtualenvPython} tools/check.py`],
+      ["scripts/environment.sh", `#!/bin/sh\nFOO=1 ${directPython}3 tool.py`],
     ];
 
     expect(scanTrackedFiles([
