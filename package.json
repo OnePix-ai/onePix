@@ -71,7 +71,7 @@
     "package:release:win:x64": "pnpm --filter @onepix/desktop package:release:win:x64",
     "package:win:x64": "pnpm --filter @onepix/desktop package --win --x64",
     "playwright": "playwright",
-    "release:candidate": "node scripts/release/candidate.mjs",
+    "release:candidate": "node --import ./scripts/register-typescript-relative-loader.mjs scripts/release/candidate.mjs",
     "release:environment": "node scripts/release/release-environment.mjs",
     "release:version": "node scripts/release/version.mjs",
     "supply-chain:check": "node scripts/release/supply-chain.mjs --check",
