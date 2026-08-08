@@ -272,6 +272,17 @@ async function repositoryFile(root, path, label) {
   return canonical;
 }
 
+async function repositoryPathAbsent(root, path, label) {
+  const absolute = resolve(root, path);
+  try {
+    await lstat(absolute);
+  } catch (error) {
+    if (error?.code === "ENOENT") return;
+    throw error;
+  }
+  throw new TypeError(`${label} must be absent`);
+}
+
 function parseCoverageMap(value) {
   const map = exactRecord(value, ["entries", "schema_version"], "coverage map");
   if (map.schema_version !== 1 || !Array.isArray(map.entries)) throw new TypeError("coverage map schema_version or entries is invalid");
@@ -303,7 +314,7 @@ export async function verifyCharacterizationCoverageMap(repositoryRoot, value) {
   const parsed = parseCoverageMap(value);
   assertRequiredMappings(parsed.entries);
   for (const entry of parsed.entries) {
-    await repositoryFile(root, entry.legacy_artifact, "coverage legacy artifact");
+    await repositoryPathAbsent(root, entry.legacy_artifact, "coverage legacy artifact");
     for (const replacement of entry.replacement_tests) {
       if (!/^(?:apps|packages|tests)\/.+\.test\.ts$/u.test(replacement)) throw new TypeError("coverage replacement is not a TypeScript test");
       await repositoryFile(root, replacement, "coverage replacement");

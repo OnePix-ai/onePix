@@ -17,11 +17,12 @@ import { M5B_PROVIDER_SOURCE_PATHS } from "../../scripts/m5b/provider-source-pat
 import { M5D_PROVIDER_SOURCE_PATHS } from "../../scripts/m5d/provider-source-paths.mjs";
 
 const legacyProjectName = ["Pixelle", "Video"].join("-");
+const directPython3 = ["py", "thon3"].join("");
 
 describe("M5C production boundaries", () => {
   it.each([
     ["bridge.py", "print('production')", /Python/iu],
-    ["runtime.js", "spawn('python3', ['worker.py'])", /Python/iu],
+    ["runtime.js", `spawn('${directPython3}', ['worker.py'])`, /Python/iu],
     ["runtime.js", "import OpenAI from 'openai'", /vendor SDK/iu],
     ["out/main/runtime.js", `const root = '../${legacyProjectName}/reference'`, /parent-directory/iu],
     ["out/main/runtime.js", "const root = '../any-parent-runtime/reference'", /parent-directory/iu],

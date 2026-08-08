@@ -11,7 +11,7 @@ Do not introduce alternate spellings such as `OnePix`, `onePIX`, or `One Pixel` 
 
 ## Migration Boundary
 
-The sibling repository `../Pixelle-Video` is the Python reference implementation. Do not modify or delete it from this repository. Compatibility tests may execute it through an explicit path, but the released onePix application must not bundle or invoke Python.
+The legacy source implementation is maintained outside this repository and remains read-only. Do not modify or delete it. onePix compatibility gates consume only repository-owned frozen artifacts, and the released application must not bundle or invoke the legacy runtime.
 
 ## Architecture Rules
 
@@ -25,4 +25,4 @@ The sibling repository `../Pixelle-Video` is the Python reference implementation
 - Use pnpm workspaces and strict TypeScript.
 - Follow test-first development for runtime behavior.
 - Keep package exports narrow and version runtime schemas with Zod.
-- Preserve Python behavior until a reviewed compatibility test explicitly permits divergence.
+- Preserve frozen legacy behavior until a reviewed compatibility test explicitly permits divergence.

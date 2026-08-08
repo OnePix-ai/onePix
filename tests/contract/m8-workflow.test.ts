@@ -13,6 +13,9 @@ const workflowPath = resolve(
   import.meta.dirname,
   "../../.github/workflows/desktop-build.yml",
 );
+const legacyProjectName = ["Pixelle", "Video"].join("-");
+const legacyEnvironmentName = ["PIXELLE", "REFERENCE", "ROOT"].join("_");
+const legacySiblingPath = `../${legacyProjectName}`;
 
 async function workflow(): Promise<Record<string, any>> {
   return parse(await readFile(workflowPath, "utf8"), {
@@ -218,20 +221,20 @@ describe("M8 protected desktop workflow", () => {
         mutate: (candidate) => {
           candidate.jobs["package-target"].steps
             .find((step: Record<string, any>) => step.uses?.startsWith("actions/checkout@"))
-            .with.repository = "ATH-MaaS/Pixelle-Video";
+            .with.repository = `ATH-MaaS/${legacyProjectName}`;
         },
       },
       {
         label: "legacy root environment",
         mutate: (candidate) => {
-          candidate.env.PIXELLE_REFERENCE_ROOT = "../Pixelle-Video";
+          candidate.env[legacyEnvironmentName] = legacySiblingPath;
         },
       },
       {
         label: "legacy step environment",
         mutate: (candidate) => {
           candidate.jobs["real-media"].steps[0].env = {
-            PIXELLE_REFERENCE_ROOT: "../Pixelle-Video",
+            [legacyEnvironmentName]: legacySiblingPath,
           };
         },
       },

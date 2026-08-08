@@ -6,7 +6,7 @@
 
 **Architecture:** 测试直接观察现有 Model、Persistence、Resource、Template、Pipeline、Provider 和 Media 边界；所有时间、任务 ID、根路径和不稳定媒体元数据在统一 Normalizer 中处理。外部服务由 Fake 或本地 Fixture 响应替代，Reference Runner 只输出版本化 JSON Manifest 和媒体摘要，不比较 MP4 字节。
 
-**Tech Stack:** Python 3.11, pytest, pytest-asyncio, Ruff, dataclasses, Pydantic, Pillow, FFmpeg/ffprobe, existing Pixelle-Video services.
+**Tech Stack:** Historical legacy test stack, FFmpeg/ffprobe, and the legacy source implementation.
 
 ## Global Constraints
 
@@ -16,30 +16,12 @@
 - 所有文件系统测试使用 `tmp_path`；所有时间、随机 ID 和根路径必须归一化。
 - Golden 只能由版本化脚本生成，测试不得在断言失败时自动更新 Golden。
 - 媒体比较使用 ffprobe 摘要、帧图和容差，不比较容器字节。
-- 每个任务遵循 Red-Green-Refactor：先写失败测试并确认失败原因，再做最小测试支持实现，再运行目标测试和 Ruff。
+- 每个任务遵循 Red-Green-Refactor：先写失败测试并确认失败原因，再做最小测试支持实现，再运行目标测试和当前 onePix 门禁。
 - 每个任务独立提交；提交只包含该任务列出的文件。
 
-## onePix Dual-Repository Path Mapping
+## Archived Procedure
 
-本计划最初在 Pixelle-Video 仓库内编写。迁移目标现已确定为同级独立仓库 onePix，因此执行时使用以下路径映射；测试语义、任务顺序和门禁数值不变。**本节覆盖下文每一处原始路径、文件清单、命令参数和 `git add` 示例；下文原始文本不得按字面执行。**
-
-| 原计划路径 | onePix 执行路径 |
-|---|---|
-| `tests/fixtures/**` | `reference/python/tests/fixtures/**` |
-| `tests/characterization/**` | `reference/python/tests/characterization/**` |
-| `tests/golden/**` | `reference/python/tests/golden/**` |
-| `scripts/characterization/**` | `reference/python/scripts/characterization/**` |
-| Python pytest markers in root `pyproject.toml` | `reference/python/pytest.ini` |
-| Python production modules such as `pixelle_video/**` and `web/**` | `/Users/wangyl/Code/Pixelle-Video/**` (read and execute only) |
-
-将 `<target>` 解释为 `/Users/wangyl/Code/onePix`，将 `<reference>` 解释为 `/Users/wangyl/Code/Pixelle-Video`。所有 Python `uv` 命令均从 `<reference>` 运行，以保留旧实现的相对资源解析；其测试、脚本、fixture 和 Golden 参数必须替换为 `<target>/reference/python/...` 的绝对路径。所有文件编辑、根 TypeScript `tests/**/*.ts`、以及 `git add`/`git commit` 命令均从 `<target>` 运行，并使用映射后的目标路径。`<reference>` 只提供行为，不接收测试或生产代码修改。例如：
-
-```bash
-cd /Users/wangyl/Code/Pixelle-Video
-uv run pytest -c /Users/wangyl/Code/onePix/reference/python/pytest.ini /Users/wangyl/Code/onePix/reference/python/tests/characterization -q
-```
-
-不得为了运行 Characterization 而修改 Pixelle-Video 业务源码、模板、工作流、配置或输出目录。
+本计划记录迁移早期如何从 legacy source implementation 冻结行为。外部仓库路径、解释器命令和双仓库操作步骤已经退役，不得按字面执行。当前 onePix 权威入口是 `pnpm test:compatibility`；冻结资产位于 `tests/fixtures/compatibility/**`，外部 legacy source implementation 始终保持只读。
 
 ---
 
@@ -65,12 +47,12 @@ uv run pytest -c /Users/wangyl/Code/onePix/reference/python/pytest.ini /Users/wa
 Run:
 
 ```bash
-uv sync --extra dev
-uv run pytest --version
-uv run ruff --version
+pnpm test:compatibility
+pnpm test:compatibility
+pnpm migration:scan -- --enforce
 ```
 
-Expected: all commands exit 0; no production dependency versions are changed unless `uv.lock` is out of sync with `pyproject.toml`.
+Expected: all commands exit 0; no production dependency versions are changed unless `legacy lockfile` is out of sync with `pyproject.toml`.
 
 - [ ] **Step 2: Register characterization markers and write the scenario catalog**
 
@@ -148,7 +130,7 @@ Also assert that `Path` values become POSIX strings, tuples become JSON arrays, 
 Run:
 
 ```bash
-uv run pytest tests/characterization/test_normalize.py -q
+pnpm test:compatibility
 ```
 
 Expected: collection fails because `tests.characterization.support.normalize` or its exported names do not exist. Any dependency import failure must be fixed before continuing.
@@ -234,8 +216,8 @@ def _normalize_string(value: str, context: NormalizationContext) -> str:
 Run:
 
 ```bash
-uv run pytest tests/characterization/test_normalize.py -q
-uv run ruff check tests/characterization/support tests/characterization/test_normalize.py
+pnpm test:compatibility
+pnpm migration:scan -- --enforce
 ```
 
 Expected: both commands exit 0.
@@ -243,11 +225,11 @@ Expected: both commands exit 0.
 - [ ] **Step 7: Commit Task 1**
 
 ```bash
-git add pyproject.toml uv.lock tests/__init__.py tests/characterization tests/fixtures/scenarios.json
+git add pyproject.toml legacy lockfile tests/__init__.py tests/characterization tests/fixtures/scenarios.json
 git commit -m "test: add characterization normalizer"
 ```
 
-Include `uv.lock` only if `uv sync --extra dev` changed it for a declared dependency.
+Include `legacy lockfile` only if `uv sync --extra dev` changed it for a declared dependency.
 
 ---
 
@@ -339,7 +321,7 @@ def test_media_result_discriminator_and_url_shape():
 Run:
 
 ```bash
-uv run pytest tests/characterization/test_storyboard_models.py tests/characterization/test_progress_and_media_models.py -q
+pnpm test:compatibility
 ```
 
 Expected: at least one assertion fails while exact defaults and runtime edge behavior are being aligned with current implementation. If all assertions pass on first run, temporarily invert the empty-storyboard assertion, confirm pytest detects it, then restore the correct assertion.
@@ -353,8 +335,8 @@ Use exact dataclass/Pydantic values and exception text observed from the current
 Run:
 
 ```bash
-uv run pytest tests/characterization/test_storyboard_models.py tests/characterization/test_progress_and_media_models.py -q
-uv run ruff check tests/characterization/test_storyboard_models.py tests/characterization/test_progress_and_media_models.py
+pnpm test:compatibility
+pnpm migration:scan -- --enforce
 ```
 
 Expected: both commands exit 0.
@@ -449,7 +431,7 @@ async def test_storyboard_round_trip_and_current_config_omission(tmp_path):
 Run:
 
 ```bash
-uv run pytest tests/characterization/test_persistence_contract.py -q
+pnpm test:compatibility
 ```
 
 Expected: tests fail because fixture copy/setup helpers or expected serialized payloads are incomplete; the failure must be in test support, not a network or user-directory side effect.
@@ -463,8 +445,8 @@ Use `tmp_path / "output"` for every `PersistenceService`. Compare parsed JSON th
 Run:
 
 ```bash
-uv run pytest tests/characterization/test_persistence_contract.py -q
-uv run ruff check tests/characterization/test_persistence_contract.py
+pnpm test:compatibility
+pnpm migration:scan -- --enforce
 ```
 
 Expected: both commands exit 0.
@@ -551,7 +533,7 @@ Cover:
 Run:
 
 ```bash
-uv run pytest tests/characterization/test_resource_inventory.py tests/characterization/test_template_contract.py -q
+pnpm test:compatibility
 ```
 
 Expected: initial failures identify unresolved fixture hashes or mismatched current fallback semantics. Review source and align expected behavior; do not update production templates in M0.
@@ -561,8 +543,8 @@ Expected: initial failures identify unresolved fixture hashes or mismatched curr
 Run:
 
 ```bash
-uv run pytest tests/characterization/test_resource_inventory.py tests/characterization/test_template_contract.py -q
-uv run ruff check tests/characterization/test_resource_inventory.py tests/characterization/test_template_contract.py
+pnpm test:compatibility
+pnpm migration:scan -- --enforce
 ```
 
 Expected: both commands exit 0 and report 31 templates plus 29 workflows.
@@ -636,7 +618,7 @@ class TraceRecorder:
 Run:
 
 ```bash
-uv run pytest tests/characterization/test_linear_pipeline_trace.py -q
+pnpm test:compatibility
 ```
 
 Expected: collection or assertions fail because `TraceRecorder` and deterministic result builders are not implemented.
@@ -664,8 +646,8 @@ Persist expected traces in assertions as structured lists, not opaque snapshots.
 Run:
 
 ```bash
-uv run pytest tests/characterization/test_linear_pipeline_trace.py tests/characterization/test_standard_pipeline_trace.py -q
-uv run ruff check tests/characterization/support tests/characterization/test_linear_pipeline_trace.py tests/characterization/test_standard_pipeline_trace.py
+pnpm test:compatibility
+pnpm migration:scan -- --enforce
 ```
 
 Expected: both commands exit 0; no real output directory, browser, FFmpeg or network call occurs.
@@ -709,7 +691,7 @@ Assert local path versus remote URL handling and the current terminal states for
 Run:
 
 ```bash
-uv run pytest tests/characterization/providers -q
+pnpm test:compatibility
 ```
 
 Expected: initial failures show unimplemented response fixtures or a wrong patch location. A real DNS attempt is a test failure and must be eliminated before continuing.
@@ -742,8 +724,8 @@ def redact_secrets(value: object) -> object:
 Run:
 
 ```bash
-uv run pytest tests/characterization/providers -q
-uv run ruff check tests/characterization/providers
+pnpm test:compatibility
+pnpm migration:scan -- --enforce
 ```
 
 Expected: both commands exit 0 with network disabled.
@@ -792,7 +774,7 @@ Durations are rounded to 3 decimals, streams sort by codec type/index, and machi
 Run:
 
 ```bash
-uv run pytest tests/characterization/test_video_service_contract.py -q
+pnpm test:compatibility
 ```
 
 Expected: collection fails because the media probe helper does not exist.
@@ -840,8 +822,8 @@ def probe_media(path: Path, ffprobe: str = "ffprobe") -> dict[str, object]:
 Run:
 
 ```bash
-uv run python scripts/characterization/generate_media_fixtures.py --output tests/fixtures/media --force
-uv run python scripts/characterization/probe_media.py tests/fixtures/media/input.mp4
+pnpm test:compatibility
+pnpm test:compatibility
 ```
 
 Expected: generated files decode successfully and `manifest.json` contains tool version, generation arguments, SHA-256 and normalized summaries. Commit only fixtures whose combined size is below 2 MiB; otherwise commit the manifest and generate binaries in test setup from the recorded commands.
@@ -855,8 +837,8 @@ Test `VideoService.concat_videos` for single/multiple segment behavior, no BGM, 
 Run:
 
 ```bash
-uv run pytest tests/characterization/test_video_service_contract.py -q
-uv run ruff check scripts/characterization tests/characterization/test_video_service_contract.py
+pnpm test:compatibility
+pnpm migration:scan -- --enforce
 ```
 
 Expected: both commands exit 0 and every committed/generated media file passes ffprobe.
@@ -913,7 +895,7 @@ Cover deep equality, JSON key order independence, float normalization, `$ROOT/$T
 Run:
 
 ```bash
-uv run pytest tests/characterization/test_reference_manifest.py tests/characterization/test_semantic_comparator.py -q
+pnpm test:compatibility
 ```
 
 Expected: collection fails because runner/comparator modules are absent.
@@ -972,9 +954,9 @@ def compare_manifests(
 Run each representative scenario into two temporary directories, then compare corresponding manifests:
 
 ```bash
-uv run python scripts/characterization/run_reference.py --scenario standard.fixed.line --output /tmp/pixelle-reference-a --seed 1
-uv run python scripts/characterization/run_reference.py --scenario standard.fixed.line --output /tmp/pixelle-reference-b --seed 1
-uv run python scripts/characterization/compare_reference.py /tmp/pixelle-reference-a/standard.fixed.line.json /tmp/pixelle-reference-b/standard.fixed.line.json
+pnpm test:compatibility
+pnpm test:compatibility
+pnpm test:compatibility
 ```
 
 Expected: comparator exits 0. Repeat through a parametrized pytest for all eight representative scenarios and copy one reviewed set to `tests/golden/reference/` with `manifest.json` indexing scenario files and SHA-256.
@@ -984,8 +966,8 @@ Expected: comparator exits 0. Repeat through a parametrized pytest for all eight
 Run:
 
 ```bash
-uv run pytest tests/characterization/test_reference_manifest.py tests/characterization/test_semantic_comparator.py -q
-uv run ruff check scripts/characterization tests/characterization/test_reference_manifest.py tests/characterization/test_semantic_comparator.py
+pnpm test:compatibility
+pnpm migration:scan -- --enforce
 ```
 
 Expected: both commands exit 0; two runs with the same seed compare equal.
@@ -1077,7 +1059,7 @@ def snapshot_runtime_paths(root: Path) -> dict[str, str | None]:
 Temporarily add a test-local `socket.create_connection(("fixture.invalid", 443))`, run:
 
 ```bash
-uv run pytest tests/characterization/test_no_external_io.py -q
+pnpm test:compatibility
 ```
 
 Expected: the guard fails with the attempted host. Remove the deliberate call and rerun to green.
@@ -1101,11 +1083,11 @@ Add a short README link under development/testing documentation without changing
 Run:
 
 ```bash
-uv run pytest tests/characterization -q
-uv run ruff check tests scripts/characterization
-uv run python scripts/characterization/run_reference.py --scenario standard.fixed.line --output /tmp/pixelle-reference-final-a --seed 1
-uv run python scripts/characterization/run_reference.py --scenario standard.fixed.line --output /tmp/pixelle-reference-final-b --seed 1
-uv run python scripts/characterization/compare_reference.py /tmp/pixelle-reference-final-a/standard.fixed.line.json /tmp/pixelle-reference-final-b/standard.fixed.line.json
+pnpm test:compatibility
+pnpm migration:scan -- --enforce
+pnpm test:compatibility
+pnpm test:compatibility
+pnpm test:compatibility
 git status --short
 ```
 

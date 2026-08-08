@@ -10,7 +10,7 @@
 
 ## Global Constraints
 
-- Work only in `/Users/wangyl/Code/onePix`; treat `/Users/wangyl/Code/Pixelle-Video` and `reference/python` as read-only compatibility evidence.
+- Work only in the onePix checkout; treat frozen repository-owned fixtures as compatibility evidence and keep the external legacy source implementation read-only.
 - Do not add Python to the product, build, package, or runtime. The frozen Python suite remains an external regression gate only.
 - Keep `pnpm-workspace.yaml` `allowBuilds` exactly `electron`, `electron-winstaller`, and `esbuild`.
 - No production template JavaScript, inline event handler, remote URL, `eval`, worker, popup, form, or undeclared asset.
@@ -468,14 +468,14 @@ expect(legacyTemplateMapping("templates/1080x1920/image_default.html")).toEqual(
 - [ ] Parse the frozen comment DSL with a line tokenizer that recognizes only the characterized text, number, color, and boolean declarations. Unknown directives are diagnostics, not executable content.
 - [ ] Implement all 31 mappings from the expected inventory and derive category only inside the compatibility importer. Unknown legacy prefixes map to `image`; production runtime never guesses from filenames.
 - [ ] Project an in-memory manifest with `legacySource` metadata, logical file records, media dimensions, and parameters. Do not copy frozen HTML into `resources/` or package output.
-- [ ] Run focused tests, all 182 Python tests, and Ruff:
+- [ ] Run focused tests and the current self-contained compatibility gates:
 
 ```bash
-uv run --project ../Pixelle-Video pytest -c reference/python/pytest.ini reference/python/tests/characterization -q
-uv run --project ../Pixelle-Video ruff check reference/python/tests reference/python/scripts/characterization
+pnpm test:compatibility
+pnpm migration:scan -- --enforce
 ```
 
-Expect `182 passed` and Ruff success.
+Expect both commands to pass without an external checkout.
 - [ ] Commit: `git add packages/resources tests/contract/m3-legacy-template.contract.test.ts && git commit -m "feat: preserve frozen template compatibility"`.
 
 ## Task 6: Adopt and Provision the Audited FFmpeg 8.0.1 Runtime
@@ -1002,12 +1002,12 @@ pnpm test:e2e
 pnpm package:current
 node scripts/verify-package.mjs release
 node scripts/verify-package.mjs --smoke release
-uv run --project ../Pixelle-Video pytest -c reference/python/pytest.ini reference/python/tests/characterization -q
-uv run --project ../Pixelle-Video ruff check reference/python/tests reference/python/scripts/characterization
+pnpm test:compatibility
+pnpm migration:scan -- --enforce
 pnpm m3:audit
 ```
 
-Expect all JS/TS/Electron/package tests green, `182 passed`, Ruff green, exactly 31 production visuals on the current OS, and audit status `TECHNICAL_COMPLETE` plus `BLOCKED_FOR_RELEASE` until legal approval.
+Expect all JS/TS/Electron/package and compatibility tests green, exactly 31 production visuals on the current OS, and audit status `TECHNICAL_COMPLETE` plus `BLOCKED_FOR_RELEASE` until legal approval.
 - [ ] Push the branch only after local green and treat branch CI as preflight. Inspect every package and Windows visual log, fix failures with focused tests, then merge through review. Only the fresh `main` push may provide trusted evidence; download that run's text evidence and rerun `pnpm m3:audit`.
 - [ ] Update `docs/migration/m3-completion-audit.md` from the deterministic audit output and review that `allowBuilds` is unchanged and no binary package was uploaded.
 - [ ] Commit: `git add electron-builder.yml scripts/verify-package.mjs scripts/m3-audit.mjs tests/contract/package-config.test.ts .github/workflows package.json vitest.config.ts docs/migration/m3-completion-audit.md && git commit -m "test: enforce the M3 media rendering gate"`.

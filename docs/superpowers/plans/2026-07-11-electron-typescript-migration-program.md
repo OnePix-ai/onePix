@@ -2,7 +2,7 @@
 
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
 
-**Goal:** 将 Pixelle-Video 的全部兼容行为在 M0-M8 内迁移到 onePix，使其成为不依赖 Python 或自建业务服务器的 Electron + React + TypeScript 桌面应用，并在 M9 接入不能绕过确定性执行内核的 Agent 规划能力。
+**Goal:** 将 legacy source implementation 的全部兼容行为在 M0-M8 内迁移到 onePix，使其成为不依赖旧运行时或自建业务服务器的 Electron + React + TypeScript 桌面应用，并在 M9 接入不能绕过确定性执行内核的 Agent 规划能力。
 
 **Architecture:** React Renderer 只通过窄化、强类型 Preload IPC 调用 Electron Main；Main 管理桌面权限、凭据和 Utility Process；Utility Process 承载确定性 Pipeline、Provider、媒体和持久化；无 Node 的 RenderWindow 负责模板截图。Domain、Application、Model Ports 与 Agent Contracts 保持框架无关，具体 Electron、Provider、存储和 Agent Runtime 通过 Adapter 接入。
 
@@ -411,7 +411,7 @@ pnpm test:media
 pnpm test:performance
 pnpm build
 pnpm release:verify
-uv run pytest tests/characterization -q
+pnpm test:compatibility
 ```
 
 任何命令失败都阻止对应阶段退出。平台签名和真实 Provider 凭据不可用时，该阶段保持未完成并记录外部阻塞，不以本地模拟结果替代发布门禁。

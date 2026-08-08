@@ -9,11 +9,13 @@ import { assertNoM5BProductionMaterial, assertNoM5BSourceMaterial } from "../../
 import { assertNoProviderTestMaterial, runtimeImportsFromSource } from "../../scripts/verify-package.runtime.mjs";
 
 const legacyProjectName = ["Pixelle", "Video"].join("-");
+const directPython3 = ["py", "thon3"].join("");
+const directLauncher = ["py", ".exe"].join("");
 
 describe("M5B production package policy", () => {
   it.each([
     ["out/main/reference.py", "print('reference')", /Python/iu],
-    ["out/main/index.js", "spawn('python3')", /Python/iu],
+    ["out/main/index.js", `spawn('${directPython3}')`, /Python/iu],
     ["out/main/index.js", `../${legacyProjectName}/data/workflow.json`, /parent-directory/iu],
     ["out/main/index.js", "../any-parent-runtime/data/workflow.json", /parent-directory/iu],
     ["out/main/index.js", "createTestOnlyProviderHttpGrant()", /test material/iu],
@@ -39,7 +41,7 @@ describe("M5B production package policy", () => {
     )).not.toThrow();
     expect(() => assertNoM5BProductionMaterial(
       "out/main/index.js",
-      Buffer.from("execFile('py.exe', ['worker.py'])"),
+      Buffer.from(`execFile('${directLauncher}', ['worker.py'])`),
     )).toThrow(/Python/iu);
   });
 

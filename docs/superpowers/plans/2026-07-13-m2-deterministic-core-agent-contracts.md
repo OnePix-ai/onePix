@@ -11,7 +11,7 @@
 ## Global Constraints
 
 - Preserve the exact product identity `onePix` / `一素`, npm scope `@onepix/*`, app ID `ai.onepix.desktop`, and existing protocols.
-- Preserve the sibling `/Users/wangyl/Code/Pixelle-Video` as a read-only Python referee; no released package may contain or invoke Python.
+- Preserve the external legacy source implementation as read-only; no released package may contain or invoke the legacy runtime.
 - Keep `pnpm-workspace.yaml` `allowBuilds` limited to `electron`, `electron-winstaller`, and `esbuild`.
 - Keep Domain, Application, Pipeline, Agent, Tool, Skill, Memory, and Retrieval packages free of Electron, React, provider SDK, storage implementation, and Agent-framework types.
 - Use Zod `.strict()` for closed persisted/runtime envelopes; every new persisted envelope has `schema_version: 1`.
@@ -1111,15 +1111,14 @@ git diff --check
 git status --short
 ```
 
-Then run the preserved Python referee with the shell working directory set explicitly:
+Then run the repository-owned compatibility and migration-policy gates:
 
 ```bash
-cd /Users/wangyl/Code/Pixelle-Video
-uv run pytest -c ../onePix/reference/python/pytest.ini ../onePix/reference/python/tests/characterization -q
-uv run ruff check ../onePix/reference/python/tests ../onePix/reference/python/scripts/characterization
+pnpm test:compatibility
+pnpm migration:scan -- --enforce
 ```
 
-Expected: TypeScript gates pass; Domain/Pipeline coverage meets thresholds; native current-architecture package contains no Python and smoke-launches; Python reports 182 characterization tests and Ruff clean; worktree contains only intentional tracked M2 files.
+Expected: TypeScript gates pass; Domain/Pipeline coverage meets thresholds; the native package contains no legacy runtime and smoke-launches; compatibility and migration-policy gates pass; the worktree contains only intentional tracked M2 files.
 
 - [ ] **Step 5: Update M2 audit and commit Task 11**
 

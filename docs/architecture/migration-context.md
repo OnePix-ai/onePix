@@ -1,13 +1,8 @@
 # onePix Migration Context
 
-## Repositories
+## Repository Boundary
 
-| Role | Path | Policy |
-|---|---|---|
-| Target | `/Users/wangyl/Code/onePix` | All new Electron and TypeScript implementation lives here |
-| Reference | `/Users/wangyl/Code/Pixelle-Video` | Python behavior referee; preserve until two Electron release cycles complete |
-
-The repositories are siblings by design. onePix owns compatibility fixtures, normalized traces, TypeScript code, desktop packaging, and release artifacts. Pixelle-Video remains independently runnable so migration comparisons cannot accidentally mutate the reference implementation.
+onePix owns its Electron and TypeScript implementation, frozen compatibility fixtures, normalized traces, desktop packaging, and release artifacts. The legacy source implementation is maintained outside this repository and remains read-only. No onePix test, build, package, or release command depends on that external checkout.
 
 ## Naming Contract
 
@@ -25,8 +20,8 @@ internal resource protocol: onepix-resource://
 task data directory: onepix
 ```
 
-## Plan Interpretation
+## Compatibility Authority
 
-The copied migration specification and program plan remain authoritative for behavior, architecture, security, and quality gates. `../Pixelle-Video` is the behavior referee: unqualified Python production paths in copied documents resolve there and must not be modified. New TypeScript code, root `tests/**/*.ts`, and migration-owned fixtures, traces, comparators, and Python characterization assets resolve in this repository; the M0 plan's dual-repository mapping explicitly overrides every original M0 path and command.
+Historical plans describe how behavior was discovered during migration. Current execution follows repository-owned commands and frozen assets: `tests/fixtures/compatibility/**`, TypeScript contracts, semantic comparators, and production/package scans. Obsolete external paths and commands in earlier procedures are not operational authority.
 
-The released application must not contain Python or depend on a self-hosted business server.
+The released application contains only the reviewed JavaScript/TypeScript runtime and packaged resources. It does not depend on the legacy runtime or a self-hosted business server.

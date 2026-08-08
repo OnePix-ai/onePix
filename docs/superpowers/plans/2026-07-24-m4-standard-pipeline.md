@@ -6,7 +6,7 @@
 
 **Architecture:** Freeze provider-neutral contracts first, then implement the eight deterministic stages behind `standard@1.0.0`. Application Batch and Electron UI call the same TaskCoordinator path; provider, media, persistence, and future Agent behavior stay behind typed ports.
 
-**Tech Stack:** Node.js 24, pnpm 11, TypeScript 7, Zod 4, Vitest 4, Electron 43, React 19, Playwright 1.61, FFmpeg/ffprobe, Python 3 with pytest/ruff through the sibling Pixelle-Video uv environment.
+**Tech Stack:** Node.js 24, pnpm 11, TypeScript 7, Zod 4, Vitest 4, Electron 43, React 19, Playwright 1.61, FFmpeg/ffprobe, and frozen compatibility fixtures from the legacy source implementation.
 
 ## Global Constraints
 
@@ -111,7 +111,7 @@
 - Modify: `docs/development/characterization.md`
 
 **Interfaces:**
-- Consumes: sibling `Pixelle-Video` at commit `848b054e4fae40dabc62ec58e960b573e83793ac`.
+- Consumes: frozen behavior captured from the legacy source implementation at commit `848b054e4fae40dabc62ec58e960b573e83793ac`.
 - Produces: `M4_REFERENCE_SCENARIOS`, `implementation: "python-0.3.0"`,
   deterministic normalized manifests, and exact Python traces used by Task 13.
 
@@ -149,12 +149,10 @@ def test_m4_reference_scenarios_are_all_reviewed():
 
 - [ ] **Step 2: Run the focused test and observe the missing-scenario failure**
 
-Run from `/Users/wangyl/Code/Pixelle-Video`:
+Run the current repository-owned compatibility gate:
 
 ```bash
-uv run pytest -c ../onePix/reference/python/pytest.ini \
-  ../onePix/reference/python/tests/characterization/test_scenario_catalog.py \
-  ../onePix/reference/python/tests/characterization/test_reference_manifest.py -q
+pnpm test:compatibility
 ```
 
 Expected: FAIL because five new Standard/BGM/concurrency/persistence IDs are
@@ -246,7 +244,7 @@ attempt metadata then Storyboard in the compared scenario.
 def test_batch_is_serial_and_continues_after_failure():
     calls = []
 
-    class FakePixelle:
+    class FakeLegacyCore:
         async def generate_video(self, **params):
             calls.append(("start", params["text"]))
             if params["text"] == "fixture failure":
@@ -255,7 +253,7 @@ def test_batch_is_serial_and_continues_after_failure():
             return SimpleNamespace(video_path=f"output/{params['text']}/final.mp4")
 
     result = SimpleBatchManager().execute_batch(
-        FakePixelle(),
+        FakeLegacyCore(),
         ["first", "fixture failure", "third"],
         {"title_prefix": "Batch"},
     )
@@ -285,17 +283,14 @@ versions.
 
 - [ ] **Step 6: Run the complete Python characterization gate**
 
-Run from `/Users/wangyl/Code/Pixelle-Video`:
+Run the current self-contained gates:
 
 ```bash
-uv run pytest -c ../onePix/reference/python/pytest.ini \
-  ../onePix/reference/python/tests/characterization -q
-uv run ruff check \
-  ../onePix/reference/python/tests \
-  ../onePix/reference/python/scripts/characterization
+pnpm test:compatibility
+pnpm migration:scan -- --enforce
 ```
 
-Expected: all characterization tests PASS and Ruff exits 0 with no network access.
+Expected: compatibility and migration-policy gates PASS with no network access.
 
 - [ ] **Step 7: Generate every M4 manifest twice and compare byte-for-byte**
 

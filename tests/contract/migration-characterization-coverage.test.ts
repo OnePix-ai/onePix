@@ -1,9 +1,7 @@
 import { createHash } from "node:crypto";
-import { execFile } from "node:child_process";
-import { mkdtemp, mkdir, readFile, realpath, rm, symlink, writeFile } from "node:fs/promises";
+import { lstat, mkdtemp, mkdir, readFile, realpath, rm, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { promisify } from "node:util";
 
 import { afterEach, describe, expect, it } from "vitest";
 
@@ -25,8 +23,6 @@ type MapPathRejectsUrl = URL extends Parameters<typeof readCharacterizationCover
   : true;
 const mapPathRejectsUrl: MapPathRejectsUrl = true;
 void mapPathRejectsUrl;
-
-const run = promisify(execFile);
 
 function sha256(value: string): string {
   return createHash("sha256").update(value).digest("hex");
@@ -244,17 +240,18 @@ describe("frozen compatibility fixtures", () => {
 });
 
 describe("migration characterization coverage", () => {
-  it("maps every tracked Python characterization artifact to existing TypeScript coverage", async () => {
+  it("keeps frozen coverage after every mapped legacy artifact is removed", async () => {
     const repositoryRoot = join(import.meta.dirname, "../..");
     const mapPath = join(repositoryRoot, "tests/fixtures/compatibility/coverage-map.json");
     const coverageMap = await readCharacterizationCoverageMap(repositoryRoot, mapPath);
-    const tracked = (await run("git", ["ls-files", "reference/python"], { cwd: repositoryRoot })).stdout
-      .split("\n")
-      .filter((path) => path.endsWith(".py"))
-      .sort();
 
     expect(coverageMap).toEqual(expect.objectContaining({ entries: expect.any(Array), schema_version: 1 }));
-    expect(requiredCharacterizationMappings.map(([legacy]) => legacy).sort()).toEqual(tracked);
+    expect(coverageMap.entries.map(({ legacy_artifact }) => legacy_artifact)).toEqual(
+      requiredCharacterizationMappings.map(([legacy]) => legacy),
+    );
+    for (const { legacy_artifact } of coverageMap.entries) {
+      await expect(lstat(join(repositoryRoot, legacy_artifact))).rejects.toMatchObject({ code: "ENOENT" });
+    }
   });
 
   it("rejects malformed and unrelated coverage mappings", async () => {

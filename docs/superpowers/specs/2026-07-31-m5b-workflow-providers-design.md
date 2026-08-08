@@ -38,7 +38,7 @@ M5B must deliver:
   recovery, and redaction behavior.
 
 Production execution must not invoke Python, depend on the sibling
-`Pixelle-Video` repository, or silently fall back to fixtures or another
+legacy source implementation, or silently fall back to fixtures or another
 provider.
 
 ## 3. Non-Goals
@@ -491,7 +491,7 @@ complete M5B-M8 implementation is ready for one consolidated candidate run.
 M5B is accepted when:
 
 1. All 29 frozen workflows are present in onePix through a hash-verified import
-   and no runtime dependency on `Pixelle-Video` exists.
+   and no runtime dependency on the legacy source implementation exists.
 2. A configured ComfyUI profile can submit, observe, collect, materialize, and
    safely cancel an owned workflow through `WorkflowExecutionPort`.
 3. A configured RunningHub profile can explicitly refresh mappings, upload,

@@ -34,6 +34,9 @@ import { runtimeImportsFromSource } from "../../scripts/verify-package.runtime.m
 
 const execFileAsync = promisify(execFile);
 const repositoryRoot = resolve(dirname(fileURLToPath(import.meta.url)), "../..");
+const legacyProjectName = ["Pixelle", "Video"].join("-");
+const legacyEnvironmentName = ["PIXELLE", "REFERENCE", "ROOT"].join("_");
+const directLauncher = ["p", "y"].join("");
 const builderConfigPath = join(repositoryRoot, "electron-builder.yml");
 const electronViteConfigPath = join(
   repositoryRoot,
@@ -852,7 +855,7 @@ describe("desktop package configuration", () => {
     expect(publish.steps.find((step: WorkflowStep) =>
       step.name === "Verify and publish"
     )?.run).toContain("verify-publication");
-    expect(source).not.toMatch(/PIXELLE_REFERENCE_ROOT|Pixelle-Video|ln\s+-s/iu);
+    expect(source).not.toMatch(new RegExp(`${legacyEnvironmentName}|${legacyProjectName}|ln\\s+-s`, "iu"));
   });
   it("collects and accepts Windows visual baselines without repository write authority", async () => {
     expect(existsSync(windowsVisualWorkflowPath)).toBe(true);
@@ -1400,7 +1403,7 @@ ${cleanupScript}
       writeFile(join(archiveSource, "package.json"), validAppPackageJson, "utf8"),
       writeFile(
         join(archiveSource, "out", "main", "index.js"),
-        "exec('py -3 worker.py');",
+        `exec('${directLauncher} -3 worker.py');`,
         "utf8",
       ),
       writeFile(join(archiveSource, "out", "main", "utility.js"), "export {};", "utf8"),

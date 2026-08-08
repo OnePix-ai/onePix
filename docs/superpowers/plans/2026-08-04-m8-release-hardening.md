@@ -353,7 +353,7 @@ interface UpdateAdapter {
 
 - [ ] Write failing tests for five warmups, thirty measured pairs, alternating pair order, monotonic timings, immutable fixture/runtime identity, missing samples, raw-sample retention, percentile calculation, and p95 ratio gates.
 - [ ] Run focused tests; expect missing harness/report.
-- [ ] Reuse pinned Python referee commit `848b054e4fae40dabc62ec58e960b573e83793ac`, `PIXELLE_REFERENCE_ROOT`, M4 canonical fixtures, M6 characterization adapters, and the exact verified FFmpeg runtime.
+- [ ] Reuse pinned Python referee commit `848b054e4fae40dabc62ec58e960b573e83793ac`, `removed legacy source-root setting`, M4 canonical fixtures, M6 characterization adapters, and the exact verified FFmpeg runtime.
 - [ ] Run Python and TypeScript on the same host/input/runtime. Prohibit network and paid Providers; do not discard slow valid samples or alter semantics/media quality.
 - [ ] Report raw duration, p50, p95, median absolute deviation, order, runtime identity, CPU, OS, candidate, and fixture digest.
 - [ ] Gate offline Pipeline p95 ratio at `<= 1.15` and FFmpeg path p95 ratio at `<= 1.10`.

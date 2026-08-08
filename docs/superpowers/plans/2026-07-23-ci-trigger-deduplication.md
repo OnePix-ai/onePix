@@ -10,7 +10,7 @@
 
 ## Global Constraints
 
-- Work only in `/Users/wangyl/Code/onePix`; treat `/Users/wangyl/Code/Pixelle-Video` as read-only compatibility evidence.
+- Work only in the onePix checkout; keep the external legacy source implementation read-only.
 - Keep the product name exactly `onePix` / `一素`.
 - Keep `pnpm-workspace.yaml` `allowBuilds` exactly `electron`, `electron-winstaller`, and `esbuild`.
 - Preserve every existing job, matrix target, command, permission, evidence schema, checkout ref, legal release gate, and Windows baseline-review condition.
@@ -90,7 +90,7 @@ interface WindowsVisualWorkflowConfig {
 }
 
 interface WorkflowConfig {
-  env: CheckoutEnvironment & { PIXELLE_REFERENCE_ROOT: string };
+  env: CheckoutEnvironment;
   on: WorkflowTriggers & {
     workflow_dispatch: {
       inputs: Record<string, Record<string, unknown>>;

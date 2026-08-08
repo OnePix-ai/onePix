@@ -3,7 +3,7 @@
 - 状态：已批准
 - 日期：2026-07-11
 - 目标产品：onePix / 一素
-- 参考实现：同级目录 `../Pixelle-Video`
+- 参考实现：外部只读的 legacy source implementation
 - 首发平台：macOS Intel、macOS Apple Silicon、Windows x64
 - 后续平台：Linux
 - 目标形态：无自建服务器的 Electron 桌面客户端
@@ -11,13 +11,13 @@
 
 ## 0. 仓库与技术标识解释
 
-本副本的迁移目标是 `/Users/wangyl/Code/onePix`。同级 `/Users/wangyl/Code/Pixelle-Video` 仅作为 Python 行为裁判：下文未限定的 Python 生产源码路径均相对于该参考仓库，且迁移工作不得修改该仓库。所有新的 TypeScript、Electron、根 `tests/**/*.ts` 和迁移拥有的测试资产均属于 onePix；M0 Characterization 的路径和命令以其 dual-repository mapping 为准，并覆盖该计划中的原始文本。
+本副本的迁移目标是 onePix。外部 legacy source implementation 仅作为历史行为来源且保持只读；当前测试、构建、打包和发布只使用 onePix 自有的 TypeScript 与冻结兼容资产。
 
 产品拼写始终为 `onePix`。机器标识和任务数据目录均为小写 `onepix`；公开协议为 `onepix://`；内部资源协议仅为 `onepix-media://` 和 `onepix-resource://`。
 
 ## 1. 背景
 
-Pixelle-Video 当前以 Python 为核心运行时，Streamlit 提供 Web UI，FastAPI 提供可选 API，Playwright Chromium 渲染 HTML 模板，FFmpeg 完成媒体合成。核心服务由 `PixelleVideoCore` 统一协调，线性视频 Pipeline 使用八阶段模板方法。
+legacy source implementation 以旧运行时为核心，提供 Web UI、可选 API、HTML 模板渲染与媒体合成。onePix 仅保留其已冻结、已审查的可观察行为。
 
 onePix 迁移不是逐文件翻译，而是以现有运行时行为为契约，重新实现为无自建服务器的 Electron + React + TypeScript 桌面应用。界面布局和视觉样式可以重新设计，但用户能力、核心流程、边界行为、持久化兼容和媒体产物语义必须保持一致。
 

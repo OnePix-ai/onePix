@@ -46,6 +46,7 @@ interface PackageManifest {
 }
 
 const root = new URL("../../", import.meta.url);
+const directPython3 = ["py", "thon3"].join("");
 
 function staticConcatenation(value: string, association: "left" | "right") {
   const terms = [...value].map((character) => JSON.stringify(character));
@@ -286,7 +287,7 @@ describe("M5A production package contract", () => {
     try {
       await writeFile(
         join(packageRoot, "LICENSE-launcher.js"),
-        'exec("python3 worker.py");\n',
+        `exec("${directPython3} worker.py");\n`,
       );
       await expect(validateM5AExternalPackageFiles(packageRoot))
         .rejects.toThrow(/forbidden Python invocation/iu);

@@ -142,7 +142,7 @@
     },
     {
       "path": "workflows/expected-inventory.json",
-      "sha256": "0824f173aad73227c403673f220ae6a67128812e4786623dc186942495aea9d8"
+      "sha256": "3ed7ff8140fe201f6337df9735db6111edeea3a4dfd94befd1489fd9338e40d8"
     }
   ],
   "schema_version": 1

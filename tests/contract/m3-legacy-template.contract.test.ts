@@ -9,13 +9,9 @@ import {
   legacyTemplateInventory,
   legacyTemplateMapping,
   parseTemplateManifest,
-  projectLegacyManifest,
 } from "@onepix/resources";
 
 const repositoryRoot = resolve(dirname(fileURLToPath(import.meta.url)), "../..");
-const referenceRoot = resolve(
-  process.env.PIXELLE_REFERENCE_ROOT ?? resolve(repositoryRoot, "../Pixelle-Video"),
-);
 
 async function filesBelow(root: string): Promise<string[]> {
   const entries = await readdir(root, { withFileTypes: true });
@@ -37,28 +33,6 @@ describe("M3 legacy template compatibility boundary", () => {
         legacySource: { path: "templates/1080x1920/future_template.html" },
       }),
     ).toThrow();
-  });
-
-  it("keeps legacySource outside the strict production manifest", async () => {
-    const record = legacyTemplateInventory.find(
-      ({ path }) => path === "templates/1080x1920/image_default.html",
-    );
-    if (record === undefined) {
-      throw new Error("Missing reviewed default fixture");
-    }
-    const source = await readFile(resolve(referenceRoot, record.path));
-    const imported = await projectLegacyManifest({
-      path: record.path,
-      sha256: record.sha256,
-      source,
-    });
-
-    expect(parseTemplateManifest(imported.manifest)).toEqual(imported.manifest);
-    expect(() => parseTemplateManifest(imported)).toThrow();
-    expect(imported.legacySource).toEqual({
-      path: record.path,
-      sha256: record.sha256,
-    });
   });
 
   it("does not copy frozen HTML bytes into onePix resources or package sources", async () => {

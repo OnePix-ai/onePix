@@ -14,6 +14,7 @@ const referenceVariable = ["PIXELLE", "REFERENCE", "ROOT"].join("_");
 const directPython = ["py", "thon"].join("");
 const directPython3 = `${directPython}3`;
 const execFileAsync = promisify(execFile);
+const repositoryRoot = join(import.meta.dirname, "../..");
 
 function addRawTrackedPath(repositoryRoot: string, objectId: string, path: Buffer): Promise<void> {
   return new Promise((resolvePromise, reject) => {
@@ -39,6 +40,11 @@ function addRawTrackedPath(repositoryRoot: string, objectId: string, path: Buffe
 }
 
 describe("migration self-contained policy", () => {
+  it("keeps the tracked repository self contained", async () => {
+    const files = await loadTrackedFiles(repositoryRoot);
+    expect(scanTrackedFiles(files)).toEqual([]);
+  });
+
   it("allows one README history statement and rejects operational references", () => {
     const violations = scanTrackedFiles([
       { path: "README.md", bytes: Buffer.from(`Migrated from ${sourceName}.\n`) },

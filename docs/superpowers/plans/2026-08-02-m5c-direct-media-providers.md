@@ -6,12 +6,12 @@
 
 **Architecture:** Extend the M5B Registry with Vision, Image, and Video factories plus immutable direct-media protocol bindings. Keep vendor schemas isolated while sharing task ownership, bounded media transport, async binding persistence, retry semantics, output policy, media probing, and artifact commit in Utility. Main owns schema-versioned profiles and encrypted credentials; Renderer receives only safe profiles and compact controls.
 
-**Tech Stack:** TypeScript 7, Node.js 24, Electron 43, React 19, Zod 4, Undici 7, Vitest 4, Playwright 1.61, pnpm 11, Python 3.11 characterization through the sibling Pixelle-Video uv environment, FFmpeg/ffprobe.
+**Tech Stack:** TypeScript 7, Node.js 24, Electron 43, React 19, Zod 4, Undici 7, Vitest 4, Playwright 1.61, pnpm 11, frozen provider compatibility fixtures, and FFmpeg/ffprobe.
 
 ## Global Constraints
 
 - Product identity remains `onePix` / `一素`; do not introduce alternate product spellings.
-- Release code and packages must not invoke or bundle Python, vendor SDKs, or depend on `../Pixelle-Video` at runtime.
+- Release code and packages must not invoke or bundle the legacy runtime, vendor SDKs, or depend on an external legacy source checkout.
 - Domain, application, pipeline, model-port, and Agent contracts must not depend on Electron, React, provider SDKs, or concrete storage.
 - Renderer cannot access Node.js, unrestricted IPC, credentials, JWTs, local paths, data URLs, signed result URLs, provider response bodies, or provider transports.
 - Agent planning may inspect safe model and parameter metadata, but execution must remain a validated deterministic Pipeline operation.
@@ -107,7 +107,7 @@ Cover DashScope Vision content order; DashScope image generate/edit; OpenAI base
 
 - [ ] **Step 2: Run the provider characterization suite and verify RED**
 
-Run: `uv run --project ../Pixelle-Video pytest -c reference/python/pytest.ini reference/python/tests/characterization/providers -q`
+Run: `pnpm test:m5c`
 
 Expected: FAIL because Vision, OpenAI Image, Seedream, DashScope Video, Kling, and unified routing are not fully characterized.
 
@@ -126,11 +126,11 @@ def redact_media_value(value: object) -> object:
 
 Keep the autouse network denial active and never snapshot API keys, JWTs, signed query strings, or absolute paths.
 
-- [ ] **Step 4: Run Python GREEN and Ruff**
+- [ ] **Step 4: Run provider compatibility GREEN**
 
-Run: `uv run --project ../Pixelle-Video pytest -c reference/python/pytest.ini reference/python/tests/characterization/providers -q`
+Run: `pnpm test:m5c`
 
-Run: `uv run --project ../Pixelle-Video ruff check reference/python/tests/characterization/providers reference/python/tests/characterization/support/provider_trace.py`
+Run: `pnpm migration:scan -- --enforce`
 
 Expected: both commands PASS and all seven providers plus unified routing appear in the trace assertions.
 
@@ -1388,7 +1388,7 @@ Reject missing/wrong-SHA/expired phase files, skipped required phases, coverage 
 ```ts
 expect(() => auditM5c({ ...evidence, candidate_sha: OTHER_SHA }))
   .toThrow("M5C evidence is not bound to the candidate");
-expect(scanProductionPackage(packageRoot)).not.toContain("Pixelle-Video");
+expect(scanProductionPackage(packageRoot)).not.toContain(legacyProjectName);
 ```
 
 - [ ] **Step 2: Run evidence tests and verify RED**

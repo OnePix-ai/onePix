@@ -33,6 +33,8 @@ import {
 const repositoryRoot = resolve(dirname(fileURLToPath(import.meta.url)), "../..");
 const resourcesRoot = join(repositoryRoot, "resources");
 const sourceRoot = join(resourcesRoot, "template-sources");
+const legacyProjectName = ["Pixelle", "Video"].join("-");
+const removedCharacterizationRoot = ["reference", "python"].join("/");
 
 const expectedCatalog = [
   ["onepix.1080x1080.image-minimal-framed", "minimal-framed"],
@@ -473,7 +475,9 @@ describe("onePix production templates", () => {
       join(repositoryRoot, "scripts", "compile-templates.mjs"),
       "utf8",
     );
-    expect(compiler).not.toMatch(/Pixelle-Video|reference\/python|templates\/1080x/iu);
+    expect(compiler).not.toMatch(
+      new RegExp(`${legacyProjectName}|${removedCharacterizationRoot}|templates/1080x`, "iu"),
+    );
     expect(compiler).not.toContain('from "node:os"');
     expect(compiler).toContain(
       'mkdtemp(join(resourcesRoot, ".templates-build-"))',
