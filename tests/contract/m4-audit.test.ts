@@ -230,8 +230,7 @@ function trustedRecord(
 
 async function writeRepeatEvidence(root: string) {
   const commandIds = [
-    "python-characterization",
-    "python-ruff",
+    "compatibility-contracts",
     "m4-tests",
     "m4-coverage",
     "real-media",
@@ -258,9 +257,8 @@ async function writeRepeatEvidence(root: string) {
         completedAt,
         exitCode: 0,
         id,
-        ...(index >= 2
-          ? { externalIoAttempts: 0, networkDenialReadyProcesses: 1 }
-          : {}),
+        externalIoAttempts: 0,
+        networkDenialReadyProcesses: 1,
         outputSha256: digest,
         startedAt,
       });
@@ -274,23 +272,19 @@ async function writeRepeatEvidence(root: string) {
       completedAt,
       dirtyDevelopmentOverride: false,
       evidence,
-      fixtureCatalogSha256: "d".repeat(64),
-      goldenIndexSha256: "e".repeat(64),
+      compatibility: {
+        manifestSha256: "d".repeat(64),
+        scenarioCount: 17,
+        schemaVersion: 1,
+      },
       lane: "local",
       nodeVersion: "v24.0.0",
       packaged: false,
       platform: "darwin",
       pnpmVersion: "11.7.0",
-      python: {
-        commit: "848b054e4fae40dabc62ec58e960b573e83793ac",
-        implementation: "python-0.3.0",
-        snapshot: "fixture",
-        sourceTreeSha256: "f".repeat(64),
-        verifiedFiles: 1,
-      },
       repeatAttempt: attempt,
       runId,
-      schemaVersion: 1,
+      schemaVersion: 2,
       startedAt,
       status: "PASS",
       trusted: false,
@@ -1170,325 +1164,94 @@ describe("M4 CI contract", () => {
     expect(packageJson.scripts["m4:audit"]).toBe("node scripts/m4-audit.mjs");
   });
 
-  it("binds every trusted artifact upload and audit download to this run attempt", async () => {
+  it("binds protected release artifacts and their downloads to this run attempt", async () => {
     const workflow = parse(
       await readFile(join(repositoryRoot, workflowPath), "utf8"),
     ) as any;
     const uploadName = (job: string, step: string) =>
       workflow.jobs[job].steps.find((value: any) => value.name === step)?.with?.name;
-    expect(uploadName("package", "Upload text evidence")).toBe(
-      "onepix-evidence-${{ matrix.runner }}-${{ github.run_id }}-${{ github.run_attempt }}",
+    expect(uploadName("local-audit", "Upload local audit evidence")).toBe(
+      "onepix-local-audit-${{ github.run_id }}-${{ github.run_attempt }}",
     );
-    expect(uploadName("m3-visual-windows", "Upload M3 visual-windows evidence")).toBe(
-      "onepix-m3-visual-windows-${{ github.run_id }}-${{ github.run_attempt }}",
-    );
-    expect(uploadName("m4-contract", "Upload trusted M4 evidence")).toBe(
-      "onepix-m4-evidence-contract-${{ github.run_id }}-${{ github.run_attempt }}",
-    );
-    expect(uploadName("m4-repeat", "Upload trusted M4 evidence")).toBe(
-      "onepix-m4-evidence-repeat-${{ github.run_id }}-${{ github.run_attempt }}",
-    );
-    expect(uploadName("m4-quick-create", "Upload trusted M4 evidence")).toBe(
-      "onepix-m4-evidence-quick-create-${{ matrix.runtime-target }}-${{ github.run_id }}-${{ github.run_attempt }}",
-    );
-    expect(uploadName("m4-package-smoke", "Upload trusted M4 evidence")).toBe(
-      "onepix-m4-evidence-package-smoke-${{ matrix.runtime-target }}-${{ github.run_id }}-${{ github.run_attempt }}",
+    expect(uploadName("package-target", "Upload target evidence")).toBe(
+      "onepix-target-${{ matrix.runtime_target }}-${{ github.run_id }}-${{ github.run_attempt }}",
     );
 
-    const patterns = Object.fromEntries(
-      workflow.jobs["m4-audit"].steps
-        .filter((step: any) => step.name?.startsWith("Download "))
-        .map((step: any) => [step.name, step.with.pattern]),
-    );
-    expect(patterns).toEqual({
-      "Download M3 evidence":
-        "onepix-evidence-*-${{ github.run_id }}-${{ github.run_attempt }}",
-      "Download M3 visual-windows evidence":
-        "onepix-m3-visual-windows-${{ github.run_id }}-${{ github.run_attempt }}",
-      "Download M4 evidence":
-        "onepix-m4-evidence-*-${{ github.run_id }}-${{ github.run_attempt }}",
-    });
-    expect(Object.values(patterns)).not.toContain("onepix-evidence-*");
-    expect(Object.values(patterns)).not.toContain("onepix-m3-visual-windows-*");
-    expect(Object.values(patterns)).not.toContain("onepix-m4-evidence-*");
-
-    const windowsWorkflow = parse(
-      await readFile(
-        join(repositoryRoot, ".github/workflows/m3-visual-windows.yml"),
-        "utf8",
-      ),
-    ) as any;
-    expect(
-      windowsWorkflow.jobs.visual.steps.find(
-        (step: any) => step.name === "Upload Windows visual evidence",
-      )?.with?.name,
-    ).toBe(
-      "onepix-windows-visual-evidence-${{ github.run_id }}-${{ github.run_attempt }}",
-    );
+    for (const job of ["aggregate-audit", "publish"]) {
+      expect(workflow.jobs[job].steps.find(
+        (step: any) => step.uses === "actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093",
+      )?.with?.pattern).toBe(
+        "onepix-target-*-${{ github.run_id }}-${{ github.run_attempt }}",
+      );
+    }
   });
 
-  it("makes Windows M3 evidence discoverable in the final audit run", async () => {
+  it("requires attested target evidence before aggregation", async () => {
     const workflow = parse(
       await readFile(join(repositoryRoot, workflowPath), "utf8"),
     ) as any;
-    const producer = workflow.jobs["m3-visual-windows"];
+    const producer = workflow.jobs["package-target"];
     expect(producer).toMatchObject({
-      name: "Windows visual comparison",
       permissions: {
         attestations: "write",
         contents: "read",
         "id-token": "write",
       },
-      "runs-on": "windows-2025",
     });
     expect(producer.steps).toContainEqual(expect.objectContaining({
-      name: "M3 gate: visual-windows",
-      run: "pnpm m3:gate -- visual-windows",
-    }));
-    expect(producer.steps).toContainEqual({
-      if: "always() && hashFiles('test-results/m3/visual-windows.json') != ''",
-      name: "Attest M3 visual-windows evidence",
+      name: "Attest target checksums",
       uses: "actions/attest@36051bcae73b7c2a8a6945a48cbf80953c6baa35",
-      with: {
-        "subject-path": "test-results/m3/visual-windows.json",
-      },
-    });
-    expect(producer.steps).toContainEqual({
-      if: "always()",
-      name: "Upload M3 visual-windows evidence",
-      uses: "actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02",
-      with: {
-        "if-no-files-found": "error",
-        name:
-          "onepix-m3-visual-windows-${{ github.run_id }}-${{ github.run_attempt }}",
-        path: "test-results/m3/visual-windows.json",
-        "retention-days": 1,
-      },
-    });
+      with: { "subject-checksums": "trusted/${{ matrix.runtime_target }}/subjects.sha256" },
+    }));
+    expect(producer.steps).toContainEqual(expect.objectContaining({
+      name: "Attest target evidence",
+      uses: "actions/attest@36051bcae73b7c2a8a6945a48cbf80953c6baa35",
+      with: { "subject-path": "trusted/${{ matrix.runtime_target }}/target.json" },
+    }));
 
-    const finalAudit = workflow.jobs["m4-audit"];
-    expect(finalAudit.needs).toContain("m3-visual-windows");
-    const download = finalAudit.steps.find(
-      (step: any) => step.name === "Download M3 visual-windows evidence",
-    );
-    expect(download).toEqual({
-      "continue-on-error": true,
-      name: "Download M3 visual-windows evidence",
-      uses: "actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093",
-      with: {
-        "merge-multiple": true,
-        path: "trusted-evidence",
-        pattern:
-          "onepix-m3-visual-windows-${{ github.run_id }}-${{ github.run_attempt }}",
-      },
-    });
-    expect(download.with).not.toHaveProperty("run-id");
-    expect(download.with).not.toHaveProperty("github-token");
-    expect(download.with).not.toHaveProperty("repository");
+    expect(workflow.jobs["aggregate-audit"].needs).toEqual([
+      "local-audit",
+      "package-target",
+      "real-media",
+    ]);
+    expect(workflow.jobs["aggregate-audit"].steps).toContainEqual(expect.objectContaining({
+      name: "Verify attestations and create aggregate",
+      run: expect.stringContaining("gh attestation verify downloaded-targets"),
+    }));
   });
 
-  it("defines fixed candidate-bound M4 jobs and a download-only final audit", async () => {
+  it("defines the protected M8 target, aggregation, and publication chain", async () => {
     const workflow = parse(
       await readFile(join(repositoryRoot, workflowPath), "utf8"),
     ) as any;
-    const windowsWorkflow = parse(
-      await readFile(
-        join(repositoryRoot, ".github/workflows/m3-visual-windows.yml"),
-        "utf8",
-      ),
-    ) as any;
-    expect(workflow.jobs.package.permissions).toEqual({
-      attestations: "write",
-      contents: "read",
-      "id-token": "write",
-    });
-    expect(workflow.jobs.package.steps).toContainEqual(expect.objectContaining({
-      name: "Attest M3 evidence",
-      uses: "actions/attest@36051bcae73b7c2a8a6945a48cbf80953c6baa35",
-      with: {
-        "subject-path": "test-results/m3/*.json",
-      },
-    }));
-    expect(windowsWorkflow.jobs.visual.permissions).toEqual(
-      workflow.jobs.package.permissions,
-    );
-    expect(windowsWorkflow.jobs.visual.steps).toContainEqual(
-      expect.objectContaining({
-        name: "Attest M3 evidence",
-        uses: "actions/attest@36051bcae73b7c2a8a6945a48cbf80953c6baa35",
-        with: {
-          "subject-path": "test-results/m3/*.json",
-        },
-      }),
-    );
     expect(Object.keys(workflow.jobs)).toEqual(expect.arrayContaining([
-      "m4-contract",
-      "m4-repeat",
-      "m4-quick-create",
-      "m4-package-smoke",
-      "m4-audit",
+      "local-audit",
+      "package-target",
+      "aggregate-audit",
+      "publish",
     ]));
-    for (const jobName of [
-      "m3-visual-windows",
-      "m4-contract",
-      "m4-repeat",
-      "m4-quick-create",
-      "m4-package-smoke",
-      "m4-audit",
-    ]) {
-      const steps = workflow.jobs[jobName].steps;
-      const pnpmIndex = steps.findIndex(
-        (step: any) => step.uses === "pnpm/action-setup@f40ffcd9367d9f12939873eb1018b921a783ffaa",
-      );
-      const setupNodeIndex = steps.findIndex(
-        (step: any) => step.uses === "actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020",
-      );
-      const installIndex = steps.findIndex(
-        (step: any) => step.name === "Install dependencies",
-      );
-      expect(steps[pnpmIndex]).toEqual({
-        uses: "pnpm/action-setup@f40ffcd9367d9f12939873eb1018b921a783ffaa",
-        with: {
-          run_install: false,
-          version: "11.7.0",
-        },
-      });
-      expect(pnpmIndex).toBeGreaterThanOrEqual(1);
-      expect(setupNodeIndex).toBe(pnpmIndex + 1);
-      expect(installIndex).toBeGreaterThan(setupNodeIndex);
-      expect(steps[setupNodeIndex]?.with).toEqual({
-        cache: "pnpm",
-        "cache-dependency-path": "pnpm-lock.yaml",
-        "node-version": "24",
-      });
-      expect(
-        steps.some((step: any) =>
-          step.name === "Enable pnpm" || String(step.run).includes("corepack")
-        ),
-      ).toBe(false);
-    }
-    expect(workflow.jobs["m4-contract"].permissions).toEqual({
-      attestations: "write",
-      contents: "read",
-      "id-token": "write",
+    expect(workflow.jobs["package-target"].environment).toBe("onepix-release-approval");
+    expect(workflow.jobs["package-target"].strategy.matrix.include.map(
+      (entry: any) => entry.runtime_target,
+    )).toEqual(["darwin-x64", "darwin-arm64", "win32-x64"]);
+    expect(workflow.jobs["aggregate-audit"]).toMatchObject({
+      environment: "onepix-release-approval",
+      if: "${{ always() }}",
+      needs: ["local-audit", "package-target", "real-media"],
     });
-    expect(workflow.jobs["m4-repeat"].permissions).toEqual(
-      workflow.jobs["m4-contract"].permissions,
-    );
-    expect(workflow.jobs["m4-quick-create"].strategy.matrix.include).toEqual([
-      {
-        architecture: "x64",
-        name: "macOS x64",
-        runner: "macos-15-intel",
-        "runtime-target": "darwin-x64",
-      },
-      {
-        architecture: "arm64",
-        name: "macOS arm64",
-        runner: "macos-15",
-        "runtime-target": "darwin-arm64",
-      },
-      {
-        architecture: "x64",
-        name: "Windows x64",
-        runner: "windows-2025",
-        "runtime-target": "win32-x64",
-      },
-    ]);
-    expect(workflow.jobs["m4-package-smoke"].strategy.matrix.include).toEqual([
-      {
-        name: "macOS x64",
-        "package-script": "package:mac:x64",
-        runner: "macos-15-intel",
-        "runtime-target": "darwin-x64",
-      },
-      {
-        name: "macOS arm64",
-        "package-script": "package:mac:arm64",
-        runner: "macos-15",
-        "runtime-target": "darwin-arm64",
-      },
-      {
-        name: "Windows x64",
-        "package-script": "package:win:x64",
-        runner: "windows-2025",
-        "runtime-target": "win32-x64",
-      },
-    ]);
-
-    const contractSteps = workflow.jobs["m4-contract"].steps;
-    for (const [name, run] of [
-      ["Check", "pnpm check"],
-      ["M2", "pnpm test:m2"],
-      ["M2 coverage", "pnpm test:m2:coverage"],
-      ["M3", "pnpm test:m3"],
-      ["M3 visual", "pnpm test:m3:visual"],
-      ["M4", "pnpm test:m4"],
-      ["M4 coverage", "pnpm test:m4:coverage"],
-      ["M4 canonical", "pnpm test:m4:canonical"],
-    ]) {
-      expect(contractSteps.find((step: any) => step.name === name)?.run).toBe(run);
-    }
-    expect(
-      workflow.jobs["m4-repeat"].steps.find(
-        (step: any) => step.name === "M4 repeat",
-      )?.run,
-    ).toBe("pnpm test:m4:repeat");
-    expect(
-      workflow.jobs["m4-quick-create"].steps.find(
-        (step: any) => step.name === "M4 Quick Create",
-      ),
-    ).toMatchObject({
-      env: { ONEPIX_M4_FIXTURE_CAPABILITIES: "1" },
-      run:
-        "pnpm m4:audit -- --ci-run quick-create --lane m4-quick-create-${{ matrix.runtime-target }}",
+    expect(workflow.jobs["aggregate-audit"].steps).toContainEqual(expect.objectContaining({
+      name: "Attest aggregate evidence",
+      uses: "actions/attest@36051bcae73b7c2a8a6945a48cbf80953c6baa35",
+      with: { "subject-path": "trusted/aggregate.json" },
+    }));
+    expect(workflow.jobs.publish).toMatchObject({
+      environment: "onepix-release-approval",
+      if: "${{ needs.aggregate-audit.result == 'success' }}",
+      needs: ["package-target", "aggregate-audit"],
     });
-    expect(
-      workflow.jobs["m4-package-smoke"].steps.find(
-        (step: any) => step.name === "M4 package smoke",
-      )?.run,
-    ).toBe(
-      "pnpm m4:audit -- --ci-run package-smoke --lane m4-package-smoke-${{ matrix.runtime-target }}",
-    );
-
-    for (const jobName of [
-      "m4-contract",
-      "m4-repeat",
-      "m4-quick-create",
-      "m4-package-smoke",
-    ]) {
-      const serialized = JSON.stringify(workflow.jobs[jobName]);
-      expect(serialized).toContain("actions/attest@36051bcae73b7c2a8a6945a48cbf80953c6baa35");
-      expect(serialized).toContain("actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02");
-      expect(serialized).toContain("retention-days");
-      expect(serialized).not.toMatch(/secrets\./u);
-    }
-
-    const finalAudit = workflow.jobs["m4-audit"];
-    expect(finalAudit.if).toBe("always()");
-    expect(finalAudit.needs).toEqual([
-      "package",
-      "m3-visual-windows",
-      "m4-contract",
-      "m4-repeat",
-      "m4-quick-create",
-      "m4-package-smoke",
-    ]);
-    expect(JSON.stringify(finalAudit)).toContain("actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093");
-    const downloads = finalAudit.steps.filter(
-      (step: any) => step.uses === "actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093",
-    );
-    expect(downloads).toHaveLength(3);
-    expect(
-      downloads.every((step: any) => step["continue-on-error"] === true),
-    ).toBe(true);
-    expect(JSON.stringify(finalAudit)).not.toContain("Record trusted M4 evidence");
-    expect(JSON.stringify(finalAudit)).not.toContain("actions/attest@");
-    expect(
-      finalAudit.steps.find((step: any) => step.name === "Audit downloaded evidence")
-        ?.run,
-    ).toBe(
-      "pnpm m4:audit -- --trusted trusted-evidence --require-complete",
-    );
+    expect(workflow.jobs.publish.steps).toContainEqual(expect.objectContaining({
+      name: "Verify and publish",
+      run: expect.stringContaining("verify-publication"),
+    }));
   });
 });

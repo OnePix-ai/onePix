@@ -58,9 +58,12 @@ Local canonical and repeat evidence remains under:
 test-results/m4/<candidate>/local/
 ```
 
-The local audit requires the strict six-command canonical record, zero
-external-I/O attempts for every Node/Electron command, a unique run ID, valid
-command-log SHA-256 values, and exactly 20 ordered sequential repeat attempts.
+The local audit requires the strict five-command canonical record,
+`compatibility-contracts` evidence bound to the frozen compatibility manifest,
+zero external-I/O attempts for every command, a unique run ID, valid command-log
+SHA-256 values, and exactly 20 ordered sequential repeat attempts. Canonical and
+repeat-attempt records use schema version 2: they reject the previous
+Python-shaped version 1 record rather than interpreting it as current evidence.
 It rejects dirty-development overrides and any record marked trusted or
 packaged.
 

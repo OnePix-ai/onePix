@@ -45,8 +45,7 @@ const trustedStatuses = Object.freeze([
   "CAPACITY_BLOCKED",
 ]);
 const canonicalCommandIds = Object.freeze([
-  "python-characterization",
-  "python-ruff",
+  "compatibility-contracts",
   "m4-tests",
   "m4-coverage",
   "real-media",
@@ -473,14 +472,12 @@ function localRecordKeys(hasRepeatAttempt) {
     "completedAt",
     "dirtyDevelopmentOverride",
     "evidence",
-    "fixtureCatalogSha256",
-    "goldenIndexSha256",
+    "compatibility",
     "lane",
     "nodeVersion",
     "packaged",
     "platform",
     "pnpmVersion",
-    "python",
     ...(hasRepeatAttempt ? ["repeatAttempt"] : []),
     "runId",
     "schemaVersion",
@@ -499,7 +496,7 @@ async function validateLocalCanonicalRecord({
   const record = JSON.parse(bytes.toString("utf8"));
   if (
     !hasExactKeys(record, localRecordKeys(expectedAttempt !== undefined)) ||
-    record.schemaVersion !== 1 ||
+    record.schemaVersion !== 2 ||
     record.candidate !== candidate ||
     record.lane !== "local" ||
     record.trusted !== false ||
@@ -513,27 +510,21 @@ async function validateLocalCanonicalRecord({
     typeof record.platform !== "string" ||
     typeof record.nodeVersion !== "string" ||
     typeof record.pnpmVersion !== "string" ||
-    !sha256Pattern.test(record.fixtureCatalogSha256) ||
-    !sha256Pattern.test(record.goldenIndexSha256) ||
     !validTimestamp(record.startedAt) ||
     !validTimestamp(record.completedAt) ||
     Date.parse(record.completedAt) < Date.parse(record.startedAt) ||
     Date.parse(record.completedAt) - Date.parse(record.startedAt) >
       maxLaneDurationMs ||
-    !hasExactKeys(record.python, [
-      "commit",
-      "implementation",
-      "snapshot",
-      "sourceTreeSha256",
-      "verifiedFiles",
+    !hasExactKeys(record.compatibility, [
+      "manifestSha256",
+      "scenarioCount",
+      "schemaVersion",
     ]) ||
-    record.python.commit !==
-      "848b054e4fae40dabc62ec58e960b573e83793ac" ||
-    record.python.implementation !== "python-0.3.0" ||
-    typeof record.python.snapshot !== "string" ||
-    !sha256Pattern.test(record.python.sourceTreeSha256) ||
-    !Number.isSafeInteger(record.python.verifiedFiles) ||
-    record.python.verifiedFiles < 1 ||
+    !sha256Pattern.test(record.compatibility.manifestSha256) ||
+    !Number.isSafeInteger(record.compatibility.scenarioCount) ||
+    record.compatibility.scenarioCount < 1 ||
+    !Number.isSafeInteger(record.compatibility.schemaVersion) ||
+    record.compatibility.schemaVersion < 1 ||
     !Array.isArray(record.commands) ||
     !Array.isArray(record.evidence) ||
     record.commands.length !== canonicalCommandIds.length ||
@@ -544,7 +535,7 @@ async function validateLocalCanonicalRecord({
 
   const evidenceHashes = [];
   for (const [index, id] of canonicalCommandIds.entries()) {
-    const nodeCommand = index >= 2;
+    const nodeCommand = true;
     const command = record.commands[index];
     if (
       !hasExactKeys(command, [

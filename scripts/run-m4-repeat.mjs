@@ -13,8 +13,7 @@ import { writeJsonAtomic } from "./run-m4-canonical.mjs";
 
 const defaultRepositoryRoot = dirname(dirname(fileURLToPath(import.meta.url)));
 const commandIds = Object.freeze([
-  "python-characterization",
-  "python-ruff",
+  "compatibility-contracts",
   "m4-tests",
   "m4-coverage",
   "real-media",
@@ -97,14 +96,12 @@ export async function validateM4AttemptEvidence(
     "completedAt",
     "dirtyDevelopmentOverride",
     "evidence",
-    "fixtureCatalogSha256",
-    "goldenIndexSha256",
+    "compatibility",
     "lane",
     "nodeVersion",
     "packaged",
     "platform",
     "pnpmVersion",
-    "python",
     "repeatAttempt",
     "runId",
     "schemaVersion",
@@ -116,7 +113,7 @@ export async function validateM4AttemptEvidence(
     record.candidate !== expected.candidate ||
     record.repeatAttempt !== expected.attempt ||
     record.runId !== expected.runId ||
-    record.schemaVersion !== 1 ||
+    record.schemaVersion !== 2 ||
     record.status !== "PASS" ||
     record.lane !== "local" ||
     record.trusted !== false ||
@@ -126,8 +123,6 @@ export async function validateM4AttemptEvidence(
     throw new Error("M4 canonical attempt identity is invalid");
   }
   if (
-    !/^[a-f0-9]{64}$/u.test(record.fixtureCatalogSha256) ||
-    !/^[a-f0-9]{64}$/u.test(record.goldenIndexSha256) ||
     typeof record.architecture !== "string" ||
     typeof record.platform !== "string" ||
     typeof record.nodeVersion !== "string" ||
@@ -135,22 +130,19 @@ export async function validateM4AttemptEvidence(
   ) {
     throw new Error("M4 canonical attempt environment identity is invalid");
   }
-  exactKeys(record.python, [
-    "commit",
-    "implementation",
-    "snapshot",
-    "sourceTreeSha256",
-    "verifiedFiles",
-  ], "M4 Python identity");
+  exactKeys(record.compatibility, [
+    "manifestSha256",
+    "scenarioCount",
+    "schemaVersion",
+  ], "M4 compatibility identity");
   if (
-    record.python.commit !== "848b054e4fae40dabc62ec58e960b573e83793ac" ||
-    record.python.implementation !== "python-0.3.0" ||
-    typeof record.python.snapshot !== "string" ||
-    !/^[a-f0-9]{64}$/u.test(record.python.sourceTreeSha256) ||
-    !Number.isSafeInteger(record.python.verifiedFiles) ||
-    record.python.verifiedFiles < 1
+    !/^[a-f0-9]{64}$/u.test(record.compatibility.manifestSha256) ||
+    !Number.isSafeInteger(record.compatibility.scenarioCount) ||
+    record.compatibility.scenarioCount < 1 ||
+    !Number.isSafeInteger(record.compatibility.schemaVersion) ||
+    record.compatibility.schemaVersion < 1
   ) {
-    throw new Error("M4 Python identity is invalid");
+    throw new Error("M4 compatibility identity is invalid");
   }
   if (
     !validTimestamp(record.startedAt) ||
@@ -166,12 +158,12 @@ export async function validateM4AttemptEvidence(
     record.commands.length !== commandIds.length ||
     record.evidence.length !== commandIds.length
   ) {
-    throw new Error("M4 canonical attempt must contain six command records");
+    throw new Error("M4 canonical attempt must contain five command records");
   }
   const evidenceHashes = [];
   for (const [index, id] of commandIds.entries()) {
     const command = record.commands[index];
-    const nodeCommand = index >= 2;
+    const nodeCommand = true;
     exactKeys(command, [
       "completedAt",
       "exitCode",

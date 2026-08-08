@@ -2,22 +2,15 @@
 
 ## Scope
 
-M4 local verification covers the reviewed Python/TypeScript semantic Golden,
+M4 local verification covers the frozen TypeScript compatibility Golden,
 Standard and Batch boundaries, generation and IPC contracts, the production
 Standard pipeline and Utility services, real media, task activity projection,
 playback and resource import, and the production Quick Create Electron path.
 
-The Python behavioral referee is pinned to commit
-`848b054e4fae40dabc62ec58e960b573e83793ac` with manifest implementation
-`python-0.3.0`. Each canonical run extracts that Git object into a fresh
-private directory, verifies its complete path/type/mode and blob inventory,
-and removes it after the run. Python remains test-only and is not included in
-the onePix application.
-
-On POSIX, regular-file modes are checked exactly. On Windows, where extraction
-does not reliably preserve execute bits, Git `100644` and `100755` are treated
-as the same regular-file type; complete paths, file versus symlink type, and
-every Git blob hash remain strict.
+The released onePix application and its M4 gate do not invoke Python or a
+sibling checkout. Compatibility is bound to
+`tests/fixtures/compatibility/golden/manifest.json`: its exact SHA-256,
+`schema_version`, and scenario count are recorded with each canonical run.
 
 ## Commands
 
@@ -60,12 +53,11 @@ pnpm test:m4:canonical
 Canonical execution requires a clean tracked worktree and binds every command
 to the full commit returned by `git rev-parse HEAD`. It runs, in order:
 
-1. pinned Python characterization;
-2. Python Ruff;
-3. the focused M4 suite;
-4. M4 coverage;
-5. real Standard media integration;
-6. `tests/e2e/quick-create.electron.spec.ts` with
+1. `pnpm test:compatibility`;
+2. the focused M4 suite;
+3. M4 coverage;
+4. real Standard media integration;
+5. `tests/e2e/quick-create.electron.spec.ts` with
    `ONEPIX_M4_FIXTURE_CAPABILITIES=1`.
 
 Every Node/Electron command has an independent denial audit. A missing preload,
@@ -90,7 +82,7 @@ The repeat gate captures one clean candidate, runs exactly 20 canonical
 attempts sequentially, stops at the first failure, and rejects any candidate
 change. Each attempt gets a fresh run nonce. Repeat deletes any stale attempt
 record before launch, validates the fresh timestamp and strict canonical
-schema, and recomputes all six command-log hashes. It writes
+schema, and recomputes all five command-log hashes. It writes
 `repeat-summary.json` only after exactly 20 ordered PASS records exist for the
 same commit.
 
@@ -103,18 +95,18 @@ test-results/m4/<candidate>/local/
 ```
 
 Canonical JSON records the exact candidate, platform and architecture,
-Node/pnpm versions, pinned Python identity, fixture catalog and Golden index
-SHA-256 values, command start/end times and exit statuses, and SHA-256 hashes
-for command logs. Each canonical execution stores logs in
+Node/pnpm versions, and compatibility identity (`manifestSha256`,
+`schemaVersion`, and `scenarioCount`), plus command start/end times, exit
+statuses, and SHA-256 hashes for command logs. The canonical and repeat-attempt
+record shape changed, so they use schema version 2 and reject stale version 1
+Python-shaped evidence. Each canonical execution stores logs in
 `runs/<run-id>/`, then rechecks candidate identity and clean tracked state
 immediately before atomically publishing the final JSON. A new invocation
 invalidates any prior same-candidate final record before it starts. Repeat
 attempts use `attempt-01.json` through
 `attempt-20.json`; their ordered summary is `repeat-summary.json`.
 
-Absolute repository, Python environment, and temporary snapshot paths are
-redacted from stored command output. `test-results/` is ignored and must not be
-committed.
+`test-results/` is ignored and must not be committed.
 
 Local evidence is never trusted and never packaged. Only Task 14 CI/audit may
 publish a trusted lane or package evidence after verifying candidate,
