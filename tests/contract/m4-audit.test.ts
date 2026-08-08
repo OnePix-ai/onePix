@@ -33,6 +33,11 @@ const actualCompatibility = Object.freeze({
   scenarioCount: 17,
   schemaVersion: 1,
 });
+type CompatibilityIdentity = Readonly<{
+  manifestSha256: string;
+  scenarioCount: number;
+  schemaVersion: number;
+}>;
 const sourceSha = "b".repeat(40);
 const workflowSha = "c".repeat(40);
 const sourceRef = "refs/pull/2/merge";
@@ -239,10 +244,10 @@ function trustedRecord(
 }
 
 async function writeRepeatEvidence(root: string, options: {
-  readonly compatibility?: typeof evidenceCompatibility;
+  readonly compatibility?: CompatibilityIdentity;
   readonly compatibilityForAttempt?: (
     attempt: number,
-  ) => typeof evidenceCompatibility;
+  ) => CompatibilityIdentity;
 } = {}) {
   const compatibility = options.compatibility ?? evidenceCompatibility;
   const commandIds = [
@@ -341,7 +346,7 @@ async function writeRepeatEvidence(root: string, options: {
 async function writeCanonicalEvidence(
   root: string,
   files: Array<{ path: string; relativePath: string }>,
-  compatibility = evidenceCompatibility,
+  compatibility: CompatibilityIdentity = evidenceCompatibility,
 ) {
   const runId = "canonical-run-01";
   const commands = [];
@@ -679,7 +684,7 @@ describe("M4 trusted compatibility audit", () => {
 
     expect(identityReads).toBe(1);
     expect(loaded).toHaveLength(2);
-    expect(loaded.every(({ evidenceVerified }) => evidenceVerified)).toBe(true);
+    expect(loaded.every(({ evidenceVerified }: { evidenceVerified: boolean }) => evidenceVerified)).toBe(true);
   });
 });
 

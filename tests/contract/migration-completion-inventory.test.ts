@@ -28,8 +28,8 @@ describe("migration completion inventory", () => {
     expect(inventory.milestones.map(({ id }: { id: string }) => id)).toEqual(expectedMilestones);
     expect(new Set(inventory.milestones.map(({ id }: { id: string }) => id)).size)
       .toBe(inventory.milestones.length);
-    expect(new Set(inventory.milestones.flatMap(({ capabilities }) => capabilities)).size)
-      .toBe(inventory.milestones.flatMap(({ capabilities }) => capabilities).length);
+    expect(new Set(inventory.milestones.flatMap(({ capabilities }: { capabilities: string[] }) => capabilities)).size)
+      .toBe(inventory.milestones.flatMap(({ capabilities }: { capabilities: string[] }) => capabilities).length);
 
     for (const milestone of inventory.milestones) {
       expect(milestone.capabilities.length).toBeGreaterThan(0);
@@ -37,8 +37,8 @@ describe("migration completion inventory", () => {
       expect(milestone.tests.length).toBeGreaterThan(0);
       expect(milestone.gates.length).toBeGreaterThan(0);
       await Promise.all([
-        ...milestone.owners.map((path) => access(resolveRepositoryPath(path))),
-        ...milestone.tests.map((path) => access(resolveRepositoryPath(path))),
+        ...milestone.owners.map((path: string) => access(resolveRepositoryPath(path))),
+        ...milestone.tests.map((path: string) => access(resolveRepositoryPath(path))),
       ]);
     }
   });

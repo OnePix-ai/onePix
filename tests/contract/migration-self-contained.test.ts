@@ -1,5 +1,4 @@
 import { execFile, spawn } from "node:child_process";
-import { constants } from "node:fs";
 import { mkdtemp, open, rm, symlink, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
@@ -68,7 +67,7 @@ describe("migration self-contained policy", () => {
 
   it("rejects direct child-process Python invocations without scanning prose", () => {
     const absoluteInterpreter = ["/usr", "bin", directPython3].join("/");
-    const cases = [
+    const cases: ReadonlyArray<readonly [source: string, path: string]> = [
       [`spawnSync(\"${directPython3}\", [])`, "scripts/spawn-sync.mjs"],
       [`exec(\"${directPython3} tool.py\")`, "scripts/shell-exec.mjs"],
       [`execSync(\"${directPython3} tool.py\")`, "scripts/shell-exec-sync.mjs"],
@@ -152,7 +151,7 @@ describe("migration self-contained policy", () => {
     const virtualenvPython = [".", "/.venv/bin/", directPython].join("");
     const launcher = ["py", ".exe"].join("");
     const windowedLauncher = [directPython, "w.exe"].join("");
-    const cases = [
+    const cases: ReadonlyArray<readonly [path: string, source: string]> = [
       ["scripts/windows.mjs", `spawn(\"${windowsPython}\", [])`],
       ["scripts/upper.mjs", `spawn(\"${uppercaseWindowsPython}\", [])`],
       ["scripts/upper.MJS", `spawn(\"${directPython}\", [])`],
