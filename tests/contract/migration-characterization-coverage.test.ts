@@ -7,7 +7,16 @@ import { promisify } from "node:util";
 
 import { afterEach, describe, expect, it } from "vitest";
 
-import { readFrozenEntry, readFrozenManifest } from "../../scripts/compatibility/frozen-run.mjs";
+import {
+  readFrozenEntry,
+  readFrozenManifest,
+  setFrozenReadHookForTest,
+} from "../../scripts/compatibility/frozen-run.mjs";
+import {
+  readCharacterizationCoverageMap,
+  requiredCharacterizationMappings,
+  verifyCharacterizationCoverageMap,
+} from "../../scripts/compatibility/coverage-map.mjs";
 
 const run = promisify(execFile);
 
@@ -92,37 +101,113 @@ describe("frozen compatibility fixtures", () => {
     await expect(readFrozenManifest(root, manifestPath)).rejects.toThrow(/unindexed/iu);
   });
 
+  it("does not follow an entry swapped to an external symlink between validation and open", async () => {
+    const root = await fixtureRoot();
+    const external = await fixtureRoot();
+    const contents = '{"sample":true}\n';
+    await writeFile(join(root, "sample.json"), contents);
+    await writeFile(join(external, "outside.json"), '{"outside":true}\n');
+    const reset = setFrozenReadHookForTest(async ({ label, path }) => {
+      if (label === "Frozen entry") {
+        await rm(path);
+        await symlink(join(external, "outside.json"), path);
+      }
+    });
+
+    await expect(readFrozenEntry(root, { path: "sample.json", sha256: sha256(contents) })).rejects.toThrow(/regular file|symlink/iu);
+    reset();
+  });
+
+  it("does not follow a manifest swapped to an external symlink between validation and open", async () => {
+    const root = await fixtureRoot();
+    const external = await fixtureRoot();
+    await writeFile(join(external, "outside.json"), '{"schema_version":1,"entries":[]}\n');
+    const manifestPath = await writeManifest(root, []);
+    const reset = setFrozenReadHookForTest(async ({ label, path }) => {
+      if (label === "Frozen manifest") {
+        await rm(path);
+        await symlink(join(external, "outside.json"), path);
+      }
+    });
+
+    await expect(readFrozenManifest(root, manifestPath)).rejects.toThrow(/regular file|symlink/iu);
+    reset();
+  });
+
+  it("rejects oversized manifests and entries before decoding them", async () => {
+    const root = await fixtureRoot();
+    const oversizedManifest = join(root, "manifest.json");
+    await writeFile(oversizedManifest, `{"schema_version":1,"entries":[],"padding":"${"x".repeat(65 * 1024)}"}`);
+    await expect(readFrozenManifest(root, oversizedManifest)).rejects.toThrow(/too large/iu);
+
+    const contents = `{"payload":"${"x".repeat(1025 * 1024)}"}`;
+    await writeFile(join(root, "sample.json"), contents);
+    const manifestPath = await writeManifest(root, [{ path: "sample.json", sha256: sha256(contents) }]);
+    await expect(readFrozenManifest(root, manifestPath)).rejects.toThrow(/too large/iu);
+  });
+
+  it("rejects excessive nesting and indexed file counts", async () => {
+    const root = await fixtureRoot();
+    let directory = root;
+    for (let index = 0; index < 9; index += 1) {
+      directory = join(directory, `level-${index}`);
+      await mkdir(directory);
+    }
+    await writeFile(join(directory, "sample.json"), "{}\n");
+    await expect(readFrozenManifest(root, await writeManifest(root, []))).rejects.toThrow(/depth/iu);
+
+    const countedRoot = await fixtureRoot();
+    const entries = [];
+    for (let index = 0; index < 65; index += 1) {
+      const path = `sample-${index}.json`;
+      await writeFile(join(countedRoot, path), "{}\n");
+      entries.push({ path, sha256: sha256("{}\n") });
+    }
+    await expect(readFrozenManifest(countedRoot, await writeManifest(countedRoot, entries))).rejects.toThrow(/count/iu);
+  });
+
+  it("rejects duplicate JSON member names in manifests and entries", async () => {
+    const root = await fixtureRoot();
+    const manifestPath = join(root, "manifest.json");
+    await writeFile(manifestPath, '{"schema_version":1,"schema_version":1,"entries":[]}\n');
+    await expect(readFrozenManifest(root, manifestPath)).rejects.toThrow(/duplicate.*member/iu);
+
+    const contents = '{"sample":true,"sample":false}\n';
+    await writeFile(join(root, "sample.json"), contents);
+    await writeManifest(root, [{ path: "sample.json", sha256: sha256(contents) }]);
+    await expect(readFrozenEntry(root, { path: "sample.json", sha256: sha256(contents) })).rejects.toThrow(/duplicate.*member/iu);
+  });
+
 });
 
 describe("migration characterization coverage", () => {
   it("maps every tracked Python characterization artifact to existing TypeScript coverage", async () => {
     const repositoryRoot = join(import.meta.dirname, "../..");
     const mapPath = join(repositoryRoot, "tests/fixtures/compatibility/coverage-map.json");
-    const coverageMap = JSON.parse(await readFile(mapPath, "utf8")) as {
-      readonly entries: readonly {
-        readonly fixtures: readonly string[];
-        readonly legacy_artifact: string;
-        readonly replacement_tests: readonly string[];
-      }[];
-      readonly schema_version: number;
-    };
+    const coverageMap = await readCharacterizationCoverageMap(repositoryRoot, mapPath);
     const tracked = (await run("git", ["ls-files", "reference/python"], { cwd: repositoryRoot })).stdout
       .split("\n")
       .filter((path) => path.endsWith(".py"))
       .sort();
 
-    expect(coverageMap.schema_version).toBe(1);
-    expect(coverageMap.entries.map((entry) => entry.legacy_artifact).sort()).toEqual(tracked);
-    for (const entry of coverageMap.entries) {
-      expect(Object.keys(entry).sort()).toEqual(["fixtures", "legacy_artifact", "replacement_tests"]);
-      expect(entry.replacement_tests.length).toBeGreaterThan(0);
-      expect(entry.fixtures.length).toBeGreaterThan(0);
-      for (const replacement of entry.replacement_tests) {
-        await expect(readFile(join(repositoryRoot, replacement), "utf8")).resolves.toBeTypeOf("string");
-      }
-      for (const fixture of entry.fixtures) {
-        await expect(readFile(join(repositoryRoot, fixture))).resolves.toBeInstanceOf(Buffer);
-      }
+    expect(coverageMap).toEqual(expect.objectContaining({ entries: expect.any(Array), schema_version: 1 }));
+    expect(requiredCharacterizationMappings.map(([legacy]) => legacy).sort()).toEqual(tracked);
+  });
+
+  it("rejects malformed and unrelated coverage mappings", async () => {
+    const repositoryRoot = join(import.meta.dirname, "../..");
+    const valid = JSON.parse(await readFile(
+      join(repositoryRoot, "tests/fixtures/compatibility/coverage-map.json"),
+      "utf8",
+    )) as { entries: Array<{ fixtures: string[]; legacy_artifact: string; replacement_tests: string[] }>; schema_version: number };
+    const cases = [
+      { ...valid, extra: true },
+      { ...valid, entries: [{ ...valid.entries[0]!, fixtures: ["../../../../etc/passwd"] }, ...valid.entries.slice(1)] },
+      { ...valid, entries: [{ ...valid.entries[0]!, replacement_tests: ["package.json"] }, ...valid.entries.slice(1)] },
+      { ...valid, entries: [{ ...valid.entries[0]!, replacement_tests: ["tests/unit/not-required.test.ts"] }, ...valid.entries.slice(1)] },
+    ];
+    for (const value of cases) {
+      await expect(verifyCharacterizationCoverageMap(repositoryRoot, value)).rejects.toThrow();
     }
   });
 });
