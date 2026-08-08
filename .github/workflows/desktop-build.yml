@@ -80,7 +80,7 @@ jobs:
           M8_PROTECTED_ENVIRONMENT: onepix-release-approval
         run: node --import ./scripts/register-typescript-relative-loader.mjs scripts/m8/aggregate-audit.mjs assert-dispatch
       - name: Release candidate
-        run: pnpm release:candidate -- --channel rc --output candidate.json
+        run: pnpm release:candidate -- --channel rc --output test-results/m8/candidate.json
       - name: Local gate and audit
         run: |
           pnpm m8:gate
@@ -91,7 +91,7 @@ jobs:
           name: onepix-local-audit-${{ github.run_id }}-${{ github.run_attempt }}
           path: |
             test-results/m8/**
-            candidate.json
+            test-results/m8/candidate.json
           if-no-files-found: error
           retention-days: 1
 
