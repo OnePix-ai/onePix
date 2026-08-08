@@ -264,108 +264,135 @@ function runSource(job) {
   return job.steps.map((step) => typeof step?.run === "string" ? step.run : "").join("\n");
 }
 
-function stripShellComment(line) {
-  let quote;
-  let escaped = false;
-  for (let index = 0; index < line.length; index += 1) {
-    const character = line[index];
-    if (escaped) {
-      escaped = false;
-      continue;
-    }
-    if (character === "\\" && quote !== "'") {
-      escaped = true;
-      continue;
-    }
-    if (quote !== undefined) {
-      if (character === quote) quote = undefined;
-      continue;
-    }
-    if (character === "'" || character === '"') {
-      quote = character;
-      continue;
-    }
-    if (character === "#" && (index === 0 || /\s/u.test(line[index - 1]))) {
-      return line.slice(0, index);
-    }
-  }
-  return line;
+const maximumCommandSourceLength = 16_384;
+const maximumCommandLines = 256;
+const maximumCommandSegments = 256;
+const maximumCommandWords = 256;
+const maximumCommandWordLength = 4_096;
+const maximumWrapperDepth = 8;
+
+function unsupportedCommand() {
+  fail(
+    "M8 protected package, aggregate, or publication command or shell syntax is unsupported",
+  );
 }
 
-function splitShellSegments(line) {
-  const segments = [];
-  let quote;
-  let escaped = false;
-  let start = 0;
-  for (let index = 0; index < line.length; index += 1) {
-    const character = line[index];
-    if (escaped) {
-      escaped = false;
-      continue;
-    }
-    if (character === "\\" && quote !== "'") {
-      escaped = true;
-      continue;
-    }
-    if (quote !== undefined) {
-      if (character === quote) quote = undefined;
-      continue;
-    }
-    if (character === "'" || character === '"') {
-      quote = character;
-      continue;
-    }
-    if (character === ";" || character === "|" || character === "&") {
-      const segment = line.slice(start, index).trim();
-      if (segment.length > 0) segments.push(segment);
-      while (line[index + 1] === character) index += 1;
-      start = index + 1;
-    }
+function shellSegments(source, allowControlOperators = false) {
+  if (typeof source !== "string" || source.length > maximumCommandSourceLength) {
+    unsupportedCommand();
   }
-  const segment = line.slice(start).trim();
-  if (segment.length > 0) segments.push(segment);
+  const lines = source.split(/\r?\n/u);
+  if (lines.length > maximumCommandLines) unsupportedCommand();
+  const segments = [];
+  for (const line of lines) {
+    let quote;
+    let escaped = false;
+    let start = 0;
+    let end = line.length;
+    for (let index = 0; index < line.length; index += 1) {
+      const character = line[index];
+      if (escaped) {
+        escaped = false;
+        continue;
+      }
+      if (character === "\\" && quote !== "'") {
+        escaped = true;
+        continue;
+      }
+      if (quote !== undefined) {
+        if (character === quote) quote = undefined;
+        continue;
+      }
+      if (character === "'" || character === '"') {
+        quote = character;
+        continue;
+      }
+      if (character === "#" && (index === 0 || /\s/u.test(line[index - 1]))) {
+        end = index;
+        break;
+      }
+      if (
+        character === "`" ||
+        (character === "$" && line[index + 1] === "(") ||
+        character === "(" ||
+        character === ")" ||
+        character === "<" ||
+        character === ">"
+      ) {
+        unsupportedCommand();
+      }
+      if (character === ";" || character === "|" || character === "&") {
+        if (!allowControlOperators) unsupportedCommand();
+        const segment = line.slice(start, index).trim();
+        if (segment.length > 0) segments.push(segment);
+        while (line[index + 1] === character) index += 1;
+        start = index + 1;
+      }
+    }
+    if (quote !== undefined || escaped) unsupportedCommand();
+    const segment = line.slice(start, end).trim();
+    if (segment.length > 0) segments.push(segment);
+    if (segments.length > maximumCommandSegments) unsupportedCommand();
+  }
   return segments;
 }
 
 function shellWords(segment) {
+  if (segment.length > maximumCommandSourceLength) unsupportedCommand();
   const words = [];
   let quote;
   let escaped = false;
   let word = "";
+  let wordStarted = false;
   const finish = () => {
-    if (word.length > 0) words.push(word);
+    if (word.length > maximumCommandWordLength) unsupportedCommand();
+    if (wordStarted) words.push(word);
     word = "";
+    wordStarted = false;
+    if (words.length > maximumCommandWords) unsupportedCommand();
   };
   for (const character of segment) {
     if (escaped) {
       word += character;
+      wordStarted = true;
       escaped = false;
       continue;
     }
     if (character === "\\" && quote !== "'") {
       escaped = true;
+      wordStarted = true;
       continue;
     }
     if (quote !== undefined) {
       if (character === quote) quote = undefined;
       else word += character;
+      wordStarted = true;
       continue;
     }
-    if (character === "'" || character === '"') quote = character;
-    else if (/\s/u.test(character)) finish();
-    else word += character;
+    if (character === "'" || character === '"') {
+      quote = character;
+      wordStarted = true;
+    } else if (/\s/u.test(character)) {
+      finish();
+    } else {
+      word += character;
+      wordStarted = true;
+    }
+    if (word.length > maximumCommandWordLength) unsupportedCommand();
   }
+  if (quote !== undefined || escaped) unsupportedCommand();
   finish();
   return words;
 }
 
 function executableSegments(job) {
   if (!Array.isArray(job?.steps)) fail("M8 workflow job steps are invalid");
-  return job.steps.flatMap((step) => typeof step?.run !== "string"
-    ? []
-    : step.run.split(/\r?\n/u).flatMap((line) =>
-        splitShellSegments(stripShellComment(line))
-      ));
+  if (job.steps.length > maximumCommandSegments) unsupportedCommand();
+  const segments = job.steps.flatMap((step) => typeof step?.run === "string"
+    ? shellSegments(step.run)
+    : []);
+  if (segments.length > maximumCommandSegments) unsupportedCommand();
+  return segments;
 }
 
 function commandName(value) {
@@ -377,17 +404,17 @@ function isEnvironmentAssignment(value) {
 }
 
 function nestedCommandSegments(source) {
-  return source.split(/\r?\n/u).flatMap((line) =>
-    splitShellSegments(stripShellComment(line))
-  );
+  return shellSegments(source, true);
 }
 
 function createsSymbolicLink(segment, depth = 0) {
-  if (depth > 8) return true;
   return commandCreatesSymbolicLink(shellWords(segment), depth);
 }
 
 function commandCreatesSymbolicLink(inputWords, depth) {
+  if (depth >= maximumWrapperDepth || inputWords.length > maximumCommandWords) {
+    unsupportedCommand();
+  }
   let words = inputWords;
   while (words.length > 0 && isEnvironmentAssignment(words[0])) {
     words = words.slice(1);
@@ -401,53 +428,125 @@ function commandCreatesSymbolicLink(inputWords, depth) {
       const word = words[index];
       if (isEnvironmentAssignment(word)) {
         index += 1;
-      } else if (["-u", "--unset", "-C", "--chdir", "-S", "--split-string"]
-        .includes(word)) {
-        index += 2;
-      } else if (word.startsWith("-") && word !== "-") {
+      } else if (["-i", "--ignore-environment", "-"].includes(word)) {
         index += 1;
+      } else if (["-u", "--unset", "-C", "--chdir"].includes(word)) {
+        const operand = words[index + 1];
+        if (
+          operand === undefined ||
+          (word !== "-C" && word !== "--chdir" &&
+            !/^[A-Za-z_][A-Za-z0-9_]*$/u.test(operand))
+        ) {
+          unsupportedCommand();
+        }
+        index += 2;
+      } else if (/^--unset=[A-Za-z_][A-Za-z0-9_]*$/u.test(word) ||
+        /^--chdir=.+/u.test(word)) {
+        index += 1;
+      } else if (["-S", "--split-string"].includes(word) ||
+        /^--split-string=.+/u.test(word)) {
+        const attached = word.startsWith("--split-string=");
+        const payload = attached
+          ? word.slice("--split-string=".length)
+          : words[index + 1];
+        if (payload === undefined || payload.length === 0) unsupportedCommand();
+        const splitSegments = shellSegments(payload);
+        if (splitSegments.length !== 1) unsupportedCommand();
+        const splitWords = shellWords(splitSegments[0]);
+        if (splitWords.length === 0) unsupportedCommand();
+        return commandCreatesSymbolicLink([
+          "env",
+          ...splitWords,
+          ...words.slice(index + (attached ? 1 : 2)),
+        ], depth + 1);
+      } else if (word === "--") {
+        index += 1;
+        break;
+      } else if (word.startsWith("-")) {
+        unsupportedCommand();
       } else {
         break;
       }
     }
+    if (index >= words.length) unsupportedCommand();
     return commandCreatesSymbolicLink(words.slice(index), depth + 1);
   }
 
-  if (["command", "nice", "nohup", "sudo", "xargs"].includes(first)) {
+  if (first === "command") {
     let index = 1;
-    while (index < words.length && words[index].startsWith("-")) index += 1;
+    while (words[index] === "-p") index += 1;
+    if (words[index] === "--") index += 1;
+    if (words[index]?.startsWith("-") || index >= words.length) unsupportedCommand();
     return commandCreatesSymbolicLink(words.slice(index), depth + 1);
   }
+
+  if (first === "nice") {
+    let index = 1;
+    while (index < words.length) {
+      const word = words[index];
+      if (word === "--") {
+        index += 1;
+        break;
+      }
+      if (word === "-n" || word === "--adjustment") {
+        if (!/^[+-]?\d+$/u.test(words[index + 1] ?? "")) unsupportedCommand();
+        index += 2;
+      } else if (/^--adjustment=[+-]?\d+$/u.test(word) || /^-\d+$/u.test(word)) {
+        index += 1;
+      } else if (word.startsWith("-")) {
+        unsupportedCommand();
+      } else {
+        break;
+      }
+    }
+    if (index >= words.length) unsupportedCommand();
+    return commandCreatesSymbolicLink(words.slice(index), depth + 1);
+  }
+
+  if (first === "nohup") {
+    let index = 1;
+    if (words[index] === "--") index += 1;
+    if (words[index]?.startsWith("-") || index >= words.length) unsupportedCommand();
+    return commandCreatesSymbolicLink(words.slice(index), depth + 1);
+  }
+
+  if (["sudo", "xargs"].includes(first)) unsupportedCommand();
 
   if (["bash", "dash", "sh", "zsh"].includes(first)) {
-    const commandIndex = words.findIndex((word) => /^-[A-Za-z]*c[A-Za-z]*$/u.test(word));
-    if (commandIndex >= 0 && words[commandIndex + 1] !== undefined) {
-      return nestedCommandSegments(words.slice(commandIndex + 1).join(" "))
-        .some((nested) => createsSymbolicLink(nested, depth + 1));
+    let index = 1;
+    while (["-e", "-u", "-x"].includes(words[index])) index += 1;
+    const commandOption = words[index] ?? "";
+    if (!/^-[eux]*c[eux]*$/u.test(commandOption) ||
+      [...commandOption].filter((character) => character === "c").length !== 1 ||
+      words[index + 1] === undefined) {
+      unsupportedCommand();
     }
-    return false;
+    return nestedCommandSegments(words[index + 1])
+        .some((nested) => createsSymbolicLink(nested, depth + 1));
   }
 
   if (["powershell", "pwsh"].includes(first)) {
-    const commandIndex = words.findIndex((word) =>
-      ["-c", "-command", "/c"].includes(word.toLowerCase())
-    );
-    if (commandIndex >= 0 && words[commandIndex + 1] !== undefined) {
-      return nestedCommandSegments(words.slice(commandIndex + 1).join(" "))
-        .some((nested) => createsSymbolicLink(nested, depth + 1));
+    let index = 1;
+    while (["-nologo", "-noprofile", "-noninteractive"].includes(
+      words[index]?.toLowerCase(),
+    )) {
+      index += 1;
     }
-    return false;
+    if (!["-c", "-command", "/c"].includes(words[index]?.toLowerCase()) ||
+      words[index + 1] === undefined) {
+      unsupportedCommand();
+    }
+    return nestedCommandSegments(words.slice(index + 1).join(" "))
+      .some((nested) => createsSymbolicLink(nested, depth + 1));
   }
 
   if (first === "cmd") {
-    const commandIndex = words.findIndex((word) =>
-      ["/c", "-c"].includes(word.toLowerCase())
-    );
-    if (commandIndex >= 0 && words[commandIndex + 1] !== undefined) {
-      return nestedCommandSegments(words.slice(commandIndex + 1).join(" "))
-        .some((nested) => createsSymbolicLink(nested, depth + 1));
+    if (!["/c", "-c"].includes(words[1]?.toLowerCase()) ||
+      words[2] === undefined) {
+      unsupportedCommand();
     }
-    return false;
+    return nestedCommandSegments(words.slice(2).join(" "))
+      .some((nested) => createsSymbolicLink(nested, depth + 1));
   }
 
   if (first === "ln") {
@@ -460,11 +559,12 @@ function commandCreatesSymbolicLink(inputWords, depth) {
   if (first === "mklink") return true;
   if (["new-item", "ni"].includes(first)) {
     return words.some((word, index) =>
-      /^-itemtype(?::|=)symboliclink$/iu.test(word) ||
-      (word.toLowerCase() === "-itemtype" &&
+      /^-(?:itemtype|type)(?::|=)symboliclink$/iu.test(word) ||
+      (["-itemtype", "-type"].includes(word.toLowerCase()) &&
         words[index + 1]?.toLowerCase() === "symboliclink")
     );
   }
+  if (first === "node") nodeScriptInvocation(words);
   return false;
 }
 
@@ -476,11 +576,42 @@ function normalizedPathArgument(value) {
   return value.replaceAll("\\", "/").replace(/^\.\//u, "");
 }
 
+function nodeScriptInvocation(words) {
+  let index = 1;
+  let sawImport = false;
+  while (index < words.length && words[index].startsWith("-")) {
+    const word = words[index];
+    let loader;
+    if (word === "--import") {
+      loader = words[index + 1];
+      index += 2;
+    } else if (word.startsWith("--import=")) {
+      loader = word.slice("--import=".length);
+      index += 1;
+    } else {
+      unsupportedCommand();
+    }
+    if (
+      sawImport ||
+      normalizedPathArgument(loader ?? "") !==
+        "scripts/register-typescript-relative-loader.mjs"
+    ) {
+      unsupportedCommand();
+    }
+    sawImport = true;
+  }
+  if (words[index] === undefined) unsupportedCommand();
+  return Object.freeze({
+    arguments: Object.freeze(words.slice(index + 1)),
+    script: normalizedPathArgument(words[index]),
+  });
+}
+
 function isNodeScriptCommand(words, script, subcommand) {
   if (commandName(words[0] ?? "") !== "node") return false;
-  const scriptIndex = words.findIndex((word) => normalizedPathArgument(word) === script);
-  return scriptIndex >= 0 &&
-    (subcommand === undefined || words[scriptIndex + 1] === subcommand);
+  const invocation = nodeScriptInvocation(words);
+  return invocation.script === script &&
+    (subcommand === undefined || invocation.arguments[0] === subcommand);
 }
 
 function isExactPnpmCommand(words, expected) {

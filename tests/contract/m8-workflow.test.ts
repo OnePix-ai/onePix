@@ -388,6 +388,57 @@ describe("M8 protected desktop workflow", () => {
     }
   });
 
+  it("fails closed on split payloads, wrapper operands, unknown options, and ambiguous quotes", () => {
+    const runs = [
+      "env -S 'sh -c \"ln -s source target\"'",
+      "nice -n 5 /bin/ln -s source target",
+      "env --mystery operand /bin/ln -s source target",
+      "echo 'unterminated",
+    ];
+
+    for (const run of runs) {
+      const candidate = validWorkflow();
+      candidate.jobs["local-audit"].steps.push({ run });
+      expect(() => assertM8WorkflowPolicy(candidate), run).toThrow(
+        /command|link|shell|syntax|wrapper/iu,
+      );
+    }
+  });
+
+  it("binds protected Node commands to the true script execution position", () => {
+    const mutations: Array<(candidate: Record<string, any>) => void> = [
+      (candidate) => {
+        candidate.jobs["package-target"].steps[2].run =
+          candidate.jobs["package-target"].steps[2].run.replace(
+            "node scripts/m8/lifecycle.mjs",
+            "node --check scripts/m8/lifecycle.mjs",
+          );
+      },
+      (candidate) => {
+        candidate.jobs["aggregate-audit"].steps[1].run =
+          candidate.jobs["aggregate-audit"].steps[1].run.replace(
+            "node scripts/m8/aggregate-audit.mjs create",
+            "node --check scripts/m8/aggregate-audit.mjs create",
+          );
+      },
+      (candidate) => {
+        candidate.jobs.publish.steps[1].run =
+          candidate.jobs.publish.steps[1].run.replace(
+            "node scripts/m8/trusted-evidence.mjs verify-publication",
+            "node --eval 'process.exit(0)' scripts/m8/trusted-evidence.mjs verify-publication",
+          );
+      },
+    ];
+
+    for (const mutate of mutations) {
+      const candidate = validWorkflow();
+      mutate(candidate);
+      expect(() => assertM8WorkflowPolicy(candidate)).toThrow(
+        /package|aggregate|publication|evidence|verify|command/iu,
+      );
+    }
+  });
+
   it("requires the exact three-target matrix and protected environment", async () => {
     const parsed = validWorkflow();
     const missing = clone(parsed);
