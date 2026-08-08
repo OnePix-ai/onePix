@@ -1,7 +1,7 @@
 export interface ImageToVideoSecurityDifference {
   readonly id: string;
   readonly pointer: string;
-  readonly python: string;
+  readonly legacy: string;
   readonly typescript: string;
 }
 
@@ -18,7 +18,7 @@ export interface ImageToVideoCharacterizationAudit {
 
 export interface ImageToVideoCharacterizationRun {
   readonly audit: ImageToVideoCharacterizationAudit;
-  readonly implementation: "python" | "typescript";
+  readonly implementation: "legacy" | "typescript";
   readonly input: {
     image_count: number;
     images: string[];
@@ -46,7 +46,7 @@ export interface ImageToVideoCharacterizationManifest {
     readonly input: { readonly path: string; readonly sha256: string };
     readonly output: { readonly path: string; readonly sha256: string };
     readonly runs: {
-      readonly python: { readonly repeat_sha256: string };
+      readonly legacy: { readonly repeat_sha256: string };
       readonly typescript: { readonly repeat_sha256: string };
     };
   }[];
@@ -64,14 +64,14 @@ export function assertRepeatedImageToVideoCharacterization(
   second: Buffer,
 ): string;
 export function compareImageToVideoCharacterizations(
-  python: ImageToVideoCharacterizationRun,
+  legacy: ImageToVideoCharacterizationRun,
   typescript: ImageToVideoCharacterizationRun,
 ): ComparedImageToVideoCharacterization;
 export function createImageToVideoCharacterizationGolden(options: {
   readonly scenarios: readonly {
     readonly compared: ComparedImageToVideoCharacterization;
     readonly inputBytes: Buffer;
-    readonly pythonRepeatSha256: string;
+    readonly legacyRepeatSha256: string;
     readonly typescriptRepeatSha256: string;
   }[];
 }): {

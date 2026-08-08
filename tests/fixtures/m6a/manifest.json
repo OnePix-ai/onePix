@@ -10,7 +10,7 @@
     },
     "security_differences": {
       "path": "security-differences.json",
-      "sha256": "726630dc68307040299459e77259d33b0df56963490c3befb2f9e74491c853c8"
+      "sha256": "3467a214275dbfdcacfa683ecdd65c90c1b5e99b9e7681d8dcf01791c232eee1"
     },
     "trace": {
       "path": "asset-mixed.trace.json",
@@ -19,7 +19,7 @@
   },
   "pipeline": "asset-based@1.0.0",
   "runs": {
-    "python": {
+    "legacy": {
       "repeat_sha256": "f5b327399448f54e409f048ba35cd48edf257b9344dd517e92bb38f91a6929d7"
     },
     "typescript": {

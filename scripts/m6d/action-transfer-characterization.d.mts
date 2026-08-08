@@ -1,7 +1,7 @@
 export interface ActionTransferSecurityDifference {
   readonly id: string;
   readonly pointer: string;
-  readonly python: string;
+  readonly legacy: string;
   readonly typescript: string;
 }
 
@@ -27,7 +27,7 @@ export interface ActionTransferCharacterizationAudit {
 
 export interface ActionTransferCharacterizationRun {
   readonly audit: ActionTransferCharacterizationAudit;
-  readonly implementation: "python" | "typescript";
+  readonly implementation: "legacy" | "typescript";
   readonly input: {
     readonly character_image: string;
     readonly declared_reference_duration_seconds: number;
@@ -70,7 +70,7 @@ export interface ActionTransferCharacterizationManifest {
     readonly input: { readonly path: string; readonly sha256: string };
     readonly output: { readonly path: string; readonly sha256: string };
     readonly runs: {
-      readonly python: { readonly repeat_sha256: string };
+      readonly legacy: { readonly repeat_sha256: string };
       readonly typescript: { readonly repeat_sha256: string };
     };
   }[];
@@ -91,14 +91,14 @@ export function assertRepeatedActionTransferCharacterization(
   second: Buffer,
 ): string;
 export function compareActionTransferCharacterizations(
-  python: ActionTransferCharacterizationRun,
+  legacy: ActionTransferCharacterizationRun,
   typescript: ActionTransferCharacterizationRun,
 ): ComparedActionTransferCharacterization;
 export function createActionTransferCharacterizationGolden(options: {
   readonly scenarios: readonly {
     readonly compared: ComparedActionTransferCharacterization;
     readonly inputBytes: Buffer;
-    readonly pythonRepeatSha256: string;
+    readonly legacyRepeatSha256: string;
     readonly typescriptRepeatSha256: string;
   }[];
 }): {

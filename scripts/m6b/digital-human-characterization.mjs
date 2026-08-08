@@ -11,31 +11,31 @@ export const INTENTIONAL_DIGITAL_HUMAN_SECURITY_DIFFERENCES = Object.freeze([
   Object.freeze({
     id: "single-image-per-role",
     pointer: "security_model.role_input",
-    python: "path_lists",
+    legacy: "path_lists",
     typescript: "single_resource_per_role",
   }),
   Object.freeze({
     id: "opaque-task-resources",
     pointer: "security_model.resource_identity",
-    python: "filesystem_paths",
+    legacy: "filesystem_paths",
     typescript: "opaque_task_resources",
   }),
   Object.freeze({
     id: "separate-product-text-and-image-operations",
     pointer: "security_model.product_operations",
-    python: "combined_generation",
+    legacy: "combined_generation",
     typescript: "separate_text_and_image",
   }),
   Object.freeze({
     id: "unified-direct-and-workflow-stage-order",
     pointer: "security_model.provider_paths",
-    python: "branch_specific",
+    legacy: "branch_specific",
     typescript: "unified_stage_order",
   }),
   Object.freeze({
     id: "verified-task-owned-publication",
     pointer: "security_model.publication",
-    python: "mutable_output_paths",
+    legacy: "mutable_output_paths",
     typescript: "verified_task_owned_artifacts",
   }),
 ]);
@@ -127,45 +127,45 @@ function requireEqual(left, right, pointer) {
   if (difference !== null) fail(`has unapproved difference at ${difference}`);
 }
 
-function requireSecurityDifferences(python, typescript) {
+function requireSecurityDifferences(legacy, typescript) {
   const allowedKeys = INTENTIONAL_DIGITAL_HUMAN_SECURITY_DIFFERENCES
     .map(({ pointer }) => pointer.slice("security_model.".length))
     .sort();
   const actualKeys = [...new Set([
-    ...Object.keys(python.security_model ?? {}),
+    ...Object.keys(legacy.security_model ?? {}),
     ...Object.keys(typescript.security_model ?? {}),
   ])].sort();
   requireEqual(actualKeys, allowedKeys, "security_model");
   for (const difference of INTENTIONAL_DIGITAL_HUMAN_SECURITY_DIFFERENCES) {
     const key = difference.pointer.slice("security_model.".length);
     if (
-      python.security_model[key] !== difference.python ||
+      legacy.security_model[key] !== difference.legacy ||
       typescript.security_model[key] !== difference.typescript
     ) fail(`security difference ${difference.id} is missing or changed`);
   }
 }
 
-export function compareDigitalHumanCharacterizations(pythonValue, typescriptValue) {
-  const python = requireRun(pythonValue, "python");
+export function compareDigitalHumanCharacterizations(legacyValue, typescriptValue) {
+  const legacy = requireRun(legacyValue, "legacy");
   const typescript = requireRun(typescriptValue, "typescript");
-  requireEqual(python.scenario_id, typescript.scenario_id, "scenario_id");
-  requireEqual(python.input, typescript.input, "input");
-  requireEqual(python.output, typescript.output, "output");
-  requireEqual(python.trace, typescript.trace, "trace");
-  requireEqual(python.audit.operations, typescript.audit.operations, "audit.operations");
-  requireSecurityDifferences(python, typescript);
+  requireEqual(legacy.scenario_id, typescript.scenario_id, "scenario_id");
+  requireEqual(legacy.input, typescript.input, "input");
+  requireEqual(legacy.output, typescript.output, "output");
+  requireEqual(legacy.trace, typescript.trace, "trace");
+  requireEqual(legacy.audit.operations, typescript.audit.operations, "audit.operations");
+  requireSecurityDifferences(legacy, typescript);
   return Object.freeze({
     audit: Object.freeze({
       network_calls: 0,
-      operations: Object.freeze([...python.audit.operations]),
+      operations: Object.freeze([...legacy.audit.operations]),
       paid_provider_calls: 0,
     }),
-    input: python.input,
-    output: python.output,
-    scenario_id: python.scenario_id,
+    input: legacy.input,
+    output: legacy.output,
+    scenario_id: legacy.scenario_id,
     schema_version: 1,
     security_differences: INTENTIONAL_DIGITAL_HUMAN_SECURITY_DIFFERENCES,
-    trace: python.trace,
+    trace: legacy.trace,
   });
 }
 
@@ -198,7 +198,7 @@ export function createDigitalHumanCharacterizationGolden({ scenarios }) {
       input: { path: inputPath, sha256: sha256(scenario.inputBytes) },
       output: { path: outputPath, sha256: sha256(output) },
       runs: {
-        python: { repeat_sha256: scenario.pythonRepeatSha256 },
+        legacy: { repeat_sha256: scenario.legacyRepeatSha256 },
         typescript: { repeat_sha256: scenario.typescriptRepeatSha256 },
       },
     });

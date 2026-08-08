@@ -1,18 +1,10 @@
 import { spawn } from "node:child_process";
-import { constants as fsConstants } from "node:fs";
-import {
-  access,
-  mkdir,
-  mkdtemp,
-  readFile,
-  rename,
-  rm,
-  writeFile,
-} from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, rename, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
+import { readFrozenEntry } from "./compatibility/frozen-run.mjs";
 import {
   assertRepeatedAssetCharacterization,
   compareAssetCharacterizations,
@@ -20,190 +12,61 @@ import {
 } from "./m6a/asset-characterization.mjs";
 
 const repositoryRoot = resolve(fileURLToPath(new URL("../", import.meta.url)));
-const pythonRoot = resolve(repositoryRoot, "../Pixelle-Video");
 const fixtureRoot = join(repositoryRoot, "tests", "fixtures", "m6a");
-const inputPath = join(fixtureRoot, "asset-mixed.input.json");
-const maximumOutputBytes = 8 * 1_024 * 1_024;
+const maximumOutputBytes = 8 * 1024 * 1024;
 
-function childEnvironment() {
-  const environment = { ...process.env };
-  for (const key of Object.keys(environment)) {
-    if (/(?:API_KEY|ACCESS_TOKEN|AUTH_TOKEN|PASSWORD|SECRET)$/iu.test(key)) {
-      delete environment[key];
-    }
+function exact(value, keys, label) {
+  if (value === null || typeof value !== "object" || Array.isArray(value) ||
+    JSON.stringify(Object.keys(value).sort()) !== JSON.stringify([...keys].sort())) {
+    throw new Error(`M6A ${label} fields differ`);
   }
-  environment.NO_PROXY = "*";
-  environment.no_proxy = "*";
-  return environment;
+  return value;
 }
 
-async function runBounded(executable, args, cwd) {
+async function runBounded(args) {
   await new Promise((resolvePromise, rejectPromise) => {
-    const child = spawn(executable, args, {
-      cwd,
-      env: childEnvironment(),
-      shell: false,
-      stdio: ["ignore", "pipe", "pipe"],
-    });
-    const chunks = [];
-    let size = 0;
-    const collect = (chunk) => {
-      size += chunk.length;
-      if (size > maximumOutputBytes) {
-        child.kill("SIGKILL");
-        rejectPromise(new Error("M6A characterization child output exceeded its budget"));
-        return;
-      }
-      chunks.push(chunk);
-    };
-    child.stdout.on("data", collect);
-    child.stderr.on("data", collect);
-    child.once("error", rejectPromise);
+    const child = spawn(process.execPath, args, { cwd: repositoryRoot, shell: false, stdio: ["ignore", "pipe", "pipe"] });
+    const chunks = []; let size = 0;
+    const collect = (chunk) => { size += chunk.length; if (size > maximumOutputBytes) { child.kill("SIGKILL"); rejectPromise(new Error("M6A characterization child output exceeded its budget")); } else chunks.push(chunk); };
+    child.stdout.on("data", collect); child.stderr.on("data", collect); child.once("error", rejectPromise);
     child.once("close", (code, signal) => {
-      if (code === 0 && signal === null) {
-        resolvePromise();
-        return;
-      }
-      const output = Buffer.concat(chunks).toString("utf8").slice(-16_384);
-      rejectPromise(new Error(
-        `M6A characterization child failed (${code ?? signal ?? "unknown"})\n${output}`,
-      ));
+      if (code === 0 && signal === null) resolvePromise();
+      else rejectPromise(new Error(`M6A characterization child failed (${code ?? signal ?? "unknown"})\n${Buffer.concat(chunks).toString("utf8").slice(-16384)}`));
     });
   });
 }
 
-async function writeAtomic(path, bytes) {
-  await mkdir(dirname(path), { recursive: true });
-  const temporary = `${path}.tmp`;
-  await writeFile(temporary, bytes);
-  await rename(temporary, path);
-}
+async function writeAtomic(path, bytes) { await mkdir(dirname(path), { recursive: true }); await writeFile(`${path}.tmp`, bytes); await rename(`${path}.tmp`, path); }
+function parseMode(args) { if (args.length === 0) return "check"; if (args.length === 2 && args[0] === "--write" && args[1] === "--accept-reviewed-output") return "write"; throw new Error("Usage: node scripts/run-m6a-characterization.mjs [--write --accept-reviewed-output]"); }
+async function compareOrWriteGolden(files, mode) { for (const [name, expected] of Object.entries(files)) { const path = join(fixtureRoot, name); if (mode === "write") await writeAtomic(path, expected); else if (!(await readFile(path)).equals(expected)) throw new Error(`M6A golden fixture is stale: ${name}`); } }
 
-async function requirePythonReference() {
-  try {
-    await access(join(pythonRoot, "pyproject.toml"), fsConstants.R_OK);
-  } catch {
-    throw new Error(`M6A Python reference is unavailable at ${pythonRoot}`);
-  }
-}
-
-function parseMode(args) {
-  if (args.length === 0) return "check";
-  if (args.length === 2 && args[0] === "--write" && args[1] === "--accept-reviewed-output") {
-    return "write";
-  }
-  throw new Error(
-    "Usage: node scripts/run-m6a-characterization.mjs [--write --accept-reviewed-output]",
-  );
-}
-
-async function compareOrWriteGolden(files, mode) {
-  for (const [name, expected] of Object.entries(files)) {
-    const path = join(fixtureRoot, name);
-    if (mode === "write") {
-      await writeAtomic(path, expected);
-      continue;
-    }
-    let actual;
-    try {
-      actual = await readFile(path);
-    } catch {
-      throw new Error(`M6A golden fixture is missing: ${name}`);
-    }
-    if (!actual.equals(expected)) {
-      throw new Error(`M6A golden fixture is stale: ${name}`);
-    }
-  }
+async function frozenBaseline() {
+  const manifest = exact(JSON.parse(await readFile(join(fixtureRoot, "manifest.json"), "utf8")), ["fixtures", "pipeline", "runs", "safety", "scenario_id", "schema_version"], "manifest");
+  exact(manifest.runs, ["legacy", "typescript"], "manifest runs");
+  const input = await readFrozenEntry(fixtureRoot, manifest.fixtures.input);
+  const output = await readFrozenEntry(fixtureRoot, manifest.fixtures.output);
+  const trace = await readFrozenEntry(fixtureRoot, manifest.fixtures.trace);
+  const security = await readFrozenEntry(fixtureRoot, manifest.fixtures.security_differences);
+  exact(security, ["differences", "schema_version"], "security evidence");
+  if (!Array.isArray(security.differences) || security.differences.some((item) => { exact(item, ["id", "legacy", "pointer", "typescript"], "security difference"); return false; })) throw new Error("M6A security evidence is invalid");
+  return { input, output, trace, manifest, security };
 }
 
 export async function runM6ACharacterization({ mode = "check" } = {}) {
   if (mode !== "check" && mode !== "write") throw new Error("Invalid M6A mode");
-  await requirePythonReference();
-  const temporaryRoot = await mkdtemp(join(tmpdir(), "onepix-m6a-characterization-"));
+  const baseline = await frozenBaseline();
+  const root = await mkdtemp(join(tmpdir(), "onepix-m6a-characterization-"));
   try {
-    const outputs = {
-      pythonA: join(temporaryRoot, "python-a.json"),
-      pythonB: join(temporaryRoot, "python-b.json"),
-      typescriptA: join(temporaryRoot, "typescript-a.json"),
-      typescriptB: join(temporaryRoot, "typescript-b.json"),
-    };
-    const pythonScript = join(
-      repositoryRoot,
-      "reference",
-      "python",
-      "scripts",
-      "characterization",
-      "run_asset_reference.py",
-    );
-    for (const output of [outputs.pythonA, outputs.pythonB]) {
-      await runBounded("uv", [
-        "run",
-        "--no-sync",
-        "python",
-        pythonScript,
-        "--input",
-        inputPath,
-        "--output",
-        output,
-      ], pythonRoot);
-    }
-    const typescriptScript = join(repositoryRoot, "scripts", "m6a", "run-asset-typescript.mjs");
-    const loader = join(repositoryRoot, "scripts", "m6a", "register-asset-typescript-loader.mjs");
-    for (const output of [outputs.typescriptA, outputs.typescriptB]) {
-      await runBounded(process.execPath, [
-        "--import",
-        loader,
-        typescriptScript,
-        "--input",
-        inputPath,
-        "--output",
-        output,
-      ], repositoryRoot);
-    }
-
-    const [pythonA, pythonB, typescriptA, typescriptB, inputBytes] = await Promise.all([
-      readFile(outputs.pythonA),
-      readFile(outputs.pythonB),
-      readFile(outputs.typescriptA),
-      readFile(outputs.typescriptB),
-      readFile(inputPath),
-    ]);
-    const pythonRepeatSha256 = assertRepeatedAssetCharacterization(
-      "python",
-      pythonA,
-      pythonB,
-    );
-    const typescriptRepeatSha256 = assertRepeatedAssetCharacterization(
-      "typescript",
-      typescriptA,
-      typescriptB,
-    );
-    const compared = compareAssetCharacterizations(
-      JSON.parse(pythonA.toString("utf8")),
-      JSON.parse(typescriptA.toString("utf8")),
-    );
-    const golden = createAssetCharacterizationGolden({
-      compared,
-      inputBytes,
-      pythonRepeatSha256,
-      typescriptRepeatSha256,
-    });
-    await compareOrWriteGolden(golden.files, mode);
-    return golden.manifest;
-  } finally {
-    await rm(temporaryRoot, { force: true, recursive: true });
-  }
+    const script = join(repositoryRoot, "scripts", "m6a", "run-asset-typescript.mjs"); const loader = join(repositoryRoot, "scripts", "m6a", "register-asset-typescript-loader.mjs");
+    const firstPath = join(root, "typescript-a", "result.json"); const secondPath = join(root, "typescript-b", "result.json");
+    for (const output of [firstPath, secondPath]) await runBounded(["--import", loader, script, "--input", join(fixtureRoot, baseline.manifest.fixtures.input.path), "--output", output]);
+    const [first, second] = await Promise.all([readFile(firstPath), readFile(secondPath)]);
+    const typescript = JSON.parse(first.toString("utf8"));
+    const legacy = { implementation: "legacy", input: typescript.input, output: baseline.output, safety: baseline.manifest.safety, scenario_id: baseline.manifest.scenario_id, schema_version: 1, security_model: Object.fromEntries(baseline.security.differences.map((item) => [item.pointer.slice("security_model.".length), item.legacy])), trace: baseline.trace };
+    const compared = compareAssetCharacterizations(legacy, typescript);
+    const golden = createAssetCharacterizationGolden({ compared, inputBytes: await readFile(join(fixtureRoot, baseline.manifest.fixtures.input.path)), legacyRepeatSha256: baseline.manifest.runs.legacy.repeat_sha256, typescriptRepeatSha256: assertRepeatedAssetCharacterization("typescript", first, second) });
+    await compareOrWriteGolden(golden.files, mode); return golden.manifest;
+  } finally { await rm(root, { force: true, recursive: true }); }
 }
 
-if (process.argv[1] === fileURLToPath(import.meta.url)) {
-  try {
-    const manifest = await runM6ACharacterization({ mode: parseMode(process.argv.slice(2)) });
-    console.log(
-      `M6A_CHARACTERIZATION_PASS ${manifest.scenario_id} ` +
-      `network=${manifest.safety.network_calls} paid=${manifest.safety.paid_provider_calls}`,
-    );
-  } catch (error) {
-    console.error(error instanceof Error ? error.message : error);
-    process.exitCode = 1;
-  }
-}
+if (process.argv[1] === fileURLToPath(import.meta.url)) { try { const manifest = await runM6ACharacterization({ mode: parseMode(process.argv.slice(2)) }); console.log(`M6A_CHARACTERIZATION_PASS ${manifest.scenario_id} network=${manifest.safety.network_calls} paid=${manifest.safety.paid_provider_calls}`); } catch (error) { console.error(error instanceof Error ? error.message : error); process.exitCode = 1; } }

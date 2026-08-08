@@ -28,7 +28,7 @@ function digest(bytes: Buffer): string {
 }
 
 function run(
-  implementation: "python" | "typescript",
+  implementation: "legacy" | "typescript",
 ): ActionTransferCharacterizationRun {
   return {
     audit: {
@@ -69,7 +69,7 @@ function run(
     },
     scenario_id: "action-transfer.duration-limit",
     schema_version: 1 as const,
-    security_model: implementation === "python"
+    security_model: implementation === "legacy"
       ? {
           capability_catalog: "configured_action_transfer_ability",
           duration_source: "caller_supplied_duration",
@@ -128,11 +128,11 @@ describe("M6D Action Transfer characterization comparator", () => {
 
   it("accepts only exact duration and semantic resource audits with no external calls", () => {
     const compared = compareActionTransferCharacterizations(
-      run("python"),
+      run("legacy"),
       run("typescript"),
     );
-    expect(compared.output).toEqual(run("python").output);
-    expect(compared.trace).toEqual(run("python").trace);
+    expect(compared.output).toEqual(run("legacy").output);
+    expect(compared.trace).toEqual(run("legacy").trace);
     expect(compared.audit).toMatchObject({
       network_calls: 0,
       paid_provider_calls: 0,
@@ -148,9 +148,9 @@ describe("M6D Action Transfer characterization comparator", () => {
 
     const reversed = run("typescript");
     reversed.audit.video_generate.resource_ids.reverse();
-    expect(() => compareActionTransferCharacterizations(run("python"), reversed))
+    expect(() => compareActionTransferCharacterizations(run("legacy"), reversed))
       .toThrow(/unapproved.*audit\.video_generate\.resource_ids/iu);
-    const unsafe = run("python");
+    const unsafe = run("legacy");
     unsafe.audit.paid_provider_calls = 1;
     expect(() => compareActionTransferCharacterizations(unsafe, run("typescript")))
       .toThrow(/zero network and paid-provider calls/iu);
@@ -159,8 +159,8 @@ describe("M6D Action Transfer characterization comparator", () => {
   it("requires canonical repeats and binds every reviewed fixture digest", async () => {
     expect(canonicalActionTransferCharacterizationJson({ z: 1, a: { d: 2, b: 1 } }))
       .toBe('{\n  "a": {\n    "b": 1,\n    "d": 2\n  },\n  "z": 1\n}\n');
-    const bytes = Buffer.from(canonicalActionTransferCharacterizationJson(run("python")));
-    expect(assertRepeatedActionTransferCharacterization("python", bytes, bytes))
+    const bytes = Buffer.from(canonicalActionTransferCharacterizationJson(run("legacy")));
+    expect(assertRepeatedActionTransferCharacterization("legacy", bytes, bytes))
       .toMatch(/^[0-9a-f]{64}$/u);
     expect(() => assertRepeatedActionTransferCharacterization(
       "typescript",
@@ -174,11 +174,11 @@ describe("M6D Action Transfer characterization comparator", () => {
     const golden = createActionTransferCharacterizationGolden({
       scenarios: [{
         compared: compareActionTransferCharacterizations(
-          run("python"),
+          run("legacy"),
           run("typescript"),
         ),
         inputBytes,
-        pythonRepeatSha256: "a".repeat(64),
+        legacyRepeatSha256: "a".repeat(64),
         typescriptRepeatSha256: "b".repeat(64),
       }],
     });
@@ -261,6 +261,7 @@ describe("M6D TypeScript Action Transfer characterization", () => {
     if (!existsSync(entrypoint)) return;
     const source = await readFile(entrypoint, "utf8");
     expect(source).not.toMatch(/\bgh\b|git\s+push|workflow[_ -]?dispatch/iu);
+    expect(source).not.toMatch(/\.py\b|\bpython(?:3)?\b/iu);
     expect(source).toMatch(/API_KEY\|ACCESS_TOKEN\|AUTH_TOKEN\|PASSWORD\|SECRET/iu);
 
     const packageDirectories = (await readdir(resolve(repositoryRoot, "packages"), {

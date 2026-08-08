@@ -2,38 +2,38 @@
   "differences": [
     {
       "id": "single-resource-native-selection",
+      "legacy": "pipeline_path_parameters",
       "pointer": "security_model.resource_selection",
-      "python": "pipeline_path_parameters",
       "typescript": "single_resource_native_selection"
     },
     {
       "id": "utility-owned-media-probe",
+      "legacy": "caller_supplied_duration",
       "pointer": "security_model.duration_source",
-      "python": "caller_supplied_duration",
       "typescript": "utility_owned_media_probe"
     },
     {
       "id": "opaque-task-resources",
+      "legacy": "filesystem_paths",
       "pointer": "security_model.resource_identity",
-      "python": "filesystem_paths",
       "typescript": "opaque_task_resources"
     },
     {
       "id": "verified-action-transfer-catalog",
+      "legacy": "configured_action_transfer_ability",
       "pointer": "security_model.capability_catalog",
-      "python": "configured_action_transfer_ability",
       "typescript": "verified_action_transfer_catalog"
     },
     {
       "id": "registered-external-task-recovery",
+      "legacy": "process_local_generation",
       "pointer": "security_model.recovery",
-      "python": "process_local_generation",
       "typescript": "registered_external_task_recovery"
     },
     {
       "id": "verified-task-owned-publication",
+      "legacy": "mutable_output_paths",
       "pointer": "security_model.publication",
-      "python": "mutable_output_paths",
       "typescript": "verified_task_owned_artifacts"
     }
   ],

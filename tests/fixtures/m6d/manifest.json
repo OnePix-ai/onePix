@@ -14,7 +14,7 @@
         "sha256": "b154eba6978c6eb72e57b7f9f12fbb6f26b06f663ba8977296f7ec55bac9cf8f"
       },
       "runs": {
-        "python": {
+        "legacy": {
           "repeat_sha256": "a78ceed49f5beb528d6ac198b3833a4ab97b2866952541dc2374d99bfeae90a7"
         },
         "typescript": {
@@ -26,6 +26,6 @@
   "schema_version": 1,
   "security_differences": {
     "path": "security-differences.json",
-    "sha256": "557f3ceb3c55cbf66468c3d3d75c24cc8224e37bd5ab3ccb6b10cf9e987709ae"
+    "sha256": "a14a2cd263a4deb85b2c574d42ce66ccf3f09692251d106602f921f59236dc8c"
   }
 }
