@@ -119,6 +119,19 @@ describe("migration self-contained policy", () => {
     }
   });
 
+  it("fails closed before opening when atomic no-follow is unavailable", async () => {
+    let opened = false;
+    await expect(loadTrackedFiles(process.cwd(), {
+      listTrackedPaths: async () => Buffer.from("tracked.mjs\0"),
+      noFollowFlag: 0,
+      openFile: async () => {
+        opened = true;
+        throw new Error("open must not be called");
+      },
+    })).rejects.toThrow(/Atomic no-follow/u);
+    expect(opened).toBe(false);
+  });
+
   it("rejects non-UTF-8 tracked names before they can be decoded lossily", async () => {
     const repositoryRoot = await mkdtemp(join(tmpdir(), "onepix-migration-utf8-"));
     const name = Buffer.from([0x66, 0x80]);
@@ -131,5 +144,26 @@ describe("migration self-contained policy", () => {
     } finally {
       await rm(repositoryRoot, { force: true, recursive: true });
     }
+  });
+
+  it("finds Python commands on operational file surfaces but not prose", () => {
+    const windowsPython = ["C:", "\\Python311", "\\", directPython, ".exe"].join("");
+    const virtualenvPython = [".", "/.venv/bin/", directPython].join("");
+    const launcher = ["py", ".exe"].join("");
+    const cases = [
+      ["scripts/windows.mjs", `spawn(\"${windowsPython}\", [])`],
+      ["scripts/relative.mjs", `spawn(\"${virtualenvPython}\", [])`],
+      ["scripts/launcher.mjs", `spawn(\"${launcher}\", [])`],
+      ["package.json", JSON.stringify({ scripts: { check: `${directPython}.exe tools/check.py` } })],
+      [".github/workflows/ci.yml", `steps:\n  - run: ${directPython}3 tools/check.py`],
+      ["scripts/check.sh", `#!/bin/sh\n${virtualenvPython} tools/check.py`],
+    ];
+
+    expect(scanTrackedFiles([
+      ...cases.map(([path, source]) => ({ path, bytes: Buffer.from(source) })),
+      { path: "LICENSE", bytes: Buffer.from(`This prose describes ${directPython}3 usage.`) },
+    ]).map(({ code, path }: { code: string; path: string }) => [code, path])).toEqual(
+      cases.map(([path]) => ["python-execution", path]),
+    );
   });
 });

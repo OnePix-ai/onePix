@@ -1,5 +1,5 @@
-import { readFile } from "node:fs/promises";
-import { isAbsolute, resolve } from "node:path";
+import { readFile, realpath } from "node:fs/promises";
+import { isAbsolute, relative, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
 
 const MILESTONE_IDS = Object.freeze(Array.from({ length: 10 }, (_, index) => `M${index}`));
@@ -50,6 +50,20 @@ export function validateCompletionInventory(value) {
   });
 }
 
+export async function verifyCompletionInventory(repositoryRoot, value) {
+  const inventory = validateCompletionInventory(value);
+  const canonicalRoot = await realpath(resolve(repositoryRoot));
+  for (const milestone of inventory.milestones) {
+    for (const path of [...milestone.owners, ...milestone.tests]) {
+      const lexicalPath = resolve(canonicalRoot, path);
+      assertContained(canonicalRoot, lexicalPath, path);
+      const physicalPath = await realpath(lexicalPath);
+      assertContained(canonicalRoot, physicalPath, path);
+    }
+  }
+  return inventory;
+}
+
 function isRecord(value) {
   return typeof value === "object" && value !== null && !Array.isArray(value);
 }
@@ -68,9 +82,16 @@ function isCanonicalRepositoryPath(path) {
   return path.split("/").every((segment) => segment.length > 0 && segment !== "." && segment !== "..");
 }
 
+function assertContained(repositoryRoot, candidate, inventoryPath) {
+  const fromRoot = relative(repositoryRoot, candidate);
+  if (fromRoot === ".." || fromRoot.startsWith(`..${sep}`) || isAbsolute(fromRoot)) {
+    throw new TypeError(`Completion inventory path resolves outside the repository: ${inventoryPath}`);
+  }
+}
+
 async function main(inventoryArgument) {
   const inventoryPath = resolve(process.cwd(), inventoryArgument ?? "docs/migration/completion-inventory.json");
-  const inventory = validateCompletionInventory(JSON.parse(await readFile(inventoryPath, "utf8")));
+  const inventory = await verifyCompletionInventory(process.cwd(), JSON.parse(await readFile(inventoryPath, "utf8")));
   process.stdout.write(`MIGRATION_INVENTORY_VALID milestones=${inventory.milestones.length}\n`);
 }
 

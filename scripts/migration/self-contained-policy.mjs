@@ -7,11 +7,12 @@ import { promisify } from "node:util";
 
 const execFileAsync = promisify(execFile);
 const MAX_TRACKED_FILE_BYTES = 8 * 1024 * 1024;
-const NOFOLLOW = typeof constants.O_NOFOLLOW === "number" ? constants.O_NOFOLLOW : 0;
-const OPEN_TRACKED_FILE_FLAGS = constants.O_RDONLY | NOFOLLOW;
 const EXECUTABLE_SOURCE = /\.(?:[cm]?js|jsx|tsx?|[cm]?ts)$/u;
+const SHELL_SOURCE = /\.(?:sh|bash|zsh)$/u;
+const WORKFLOW_SOURCE = /^\.github\/workflows\/[^/]+\.ya?ml$/u;
 // Literal child-process invocations are statically enforceable; dynamic command expressions are not.
-const PYTHON_EXECUTABLE = String.raw`(?:python(?:3(?:\.\d+)?)?|uv|pytest|ruff|(?:\/|[A-Za-z]:[\\/])[^\s"']*[\\/](?:python(?:3(?:\.\d+)?)?))`;
+const PYTHON_BINARY = String.raw`(?:python(?:3(?:\.\d+)?)?(?:\.exe)?|py(?:\.exe)?|uv|pytest|ruff)`;
+const PYTHON_EXECUTABLE = String.raw`(?:${PYTHON_BINARY}|(?:\.{1,2}[\\/]|\/|[A-Za-z]:[\\/])[^\s"']*[\\/]${PYTHON_BINARY})`;
 const DIRECT_PYTHON_EXECUTION = new RegExp(
   String.raw`\b(?:spawn|spawnSync|execFile|execFileSync)\s*\(\s*["']` + PYTHON_EXECUTABLE + String.raw`["']`,
   "u",
@@ -19,6 +20,10 @@ const DIRECT_PYTHON_EXECUTION = new RegExp(
 const SHELL_PYTHON_EXECUTION = new RegExp(
   String.raw`\b(?:exec|execSync)\s*\(\s*["']\s*` + PYTHON_EXECUTABLE + String.raw`(?=\s|["'])`,
   "u",
+);
+const COMMAND_PYTHON_EXECUTION = new RegExp(
+  String.raw`(?:^|(?:&&|\|\||;|\||\()\s*)\s*${PYTHON_EXECUTABLE}(?=\s|$|["'])`,
+  "mu",
 );
 
 export function scanTrackedFiles(files) {
@@ -44,7 +49,7 @@ export function scanTrackedFiles(files) {
     if (new RegExp(String.raw`\.\.[\\/]${escapedLegacyName}(?:[\\/]|["']|$)`, "u").test(source)) {
       violations.push({ code: "sibling-path", path: normalized });
     }
-    if (EXECUTABLE_SOURCE.test(normalized) && (DIRECT_PYTHON_EXECUTION.test(source) || SHELL_PYTHON_EXECUTION.test(source))) {
+    if (hasPythonExecution(normalized, source)) {
       violations.push({ code: "python-execution", path: normalized });
     }
   }
@@ -53,9 +58,14 @@ export function scanTrackedFiles(files) {
 
 export async function loadTrackedFiles(repositoryRoot, operations = {}) {
   const root = resolve(repositoryRoot);
+  const noFollowFlag = operations.noFollowFlag ?? constants.O_NOFOLLOW;
+  if (typeof noFollowFlag !== "number" || noFollowFlag === 0) {
+    throw new Error("Atomic no-follow semantics are unavailable on this platform");
+  }
   const listTrackedPaths = operations.listTrackedPaths ?? listGitTrackedPaths;
   const openFile = operations.openFile ?? open;
   const paths = parseTrackedPaths(await listTrackedPaths(root));
+  const openFlags = constants.O_RDONLY | noFollowFlag;
 
   const files = [];
   for (const path of paths) {
@@ -69,7 +79,7 @@ export async function loadTrackedFiles(repositoryRoot, operations = {}) {
     ) {
       throw new Error(`Tracked path escapes repository root: ${path}`);
     }
-    files.push(Object.freeze({ path, bytes: await readTrackedFile(path, absolutePath, openFile) }));
+    files.push(Object.freeze({ path, bytes: await readTrackedFile(path, absolutePath, openFile, openFlags) }));
   }
   return Object.freeze(files);
 }
@@ -116,13 +126,61 @@ function decodeCanonicalUtf8Path(record) {
   return path;
 }
 
-async function readTrackedFile(path, absolutePath, openFile) {
+function hasPythonExecution(path, source) {
+  if (EXECUTABLE_SOURCE.test(path)) {
+    return DIRECT_PYTHON_EXECUTION.test(source) || SHELL_PYTHON_EXECUTION.test(source);
+  }
+  if (path === "package.json") {
+    return packageScriptsInvokePython(source);
+  }
+  if (WORKFLOW_SOURCE.test(path)) {
+    return workflowRunCommandsInvokePython(source);
+  }
+  if (SHELL_SOURCE.test(path)) {
+    return source.split(/\r?\n/u).some((line) => !line.trimStart().startsWith("#") && COMMAND_PYTHON_EXECUTION.test(line));
+  }
+  return false;
+}
+
+function packageScriptsInvokePython(source) {
+  try {
+    const value = JSON.parse(source);
+    return typeof value.scripts === "object" && value.scripts !== null &&
+      Object.values(value.scripts).some((command) => typeof command === "string" && COMMAND_PYTHON_EXECUTION.test(command));
+  } catch {
+    return false;
+  }
+}
+
+function workflowRunCommandsInvokePython(source) {
+  let runBlockIndent;
+  for (const line of source.split(/\r?\n/u)) {
+    const indent = line.match(/^\s*/u)?.[0].length ?? 0;
+    if (runBlockIndent !== undefined && line.trim().length > 0) {
+      if (indent > runBlockIndent) {
+        if (COMMAND_PYTHON_EXECUTION.test(line)) return true;
+        continue;
+      }
+      runBlockIndent = undefined;
+    }
+    const run = line.match(/^(\s*)(?:-\s*)?run\s*:\s*(.*)$/u);
+    if (!run) continue;
+    if (/^[>|]/u.test(run[2])) {
+      runBlockIndent = run[1].length;
+    } else if (COMMAND_PYTHON_EXECUTION.test(run[2])) {
+      return true;
+    }
+  }
+  return false;
+}
+
+async function readTrackedFile(path, absolutePath, openFile, openFlags) {
   let handle;
   try {
     try {
-      handle = await openFile(absolutePath, OPEN_TRACKED_FILE_FLAGS);
+      handle = await openFile(absolutePath, openFlags);
     } catch (error) {
-      if (NOFOLLOW !== 0 && error?.code === "ELOOP") {
+      if (error?.code === "ELOOP") {
         throw new Error(`Tracked symbolic link is not allowed: ${path}`, { cause: error });
       }
       throw error;
