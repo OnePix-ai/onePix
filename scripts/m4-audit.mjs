@@ -24,6 +24,10 @@ import {
   resolvePnpmInvocation,
   runWithM4NetworkAudit,
 } from "./m4-process.mjs";
+import {
+  assertM4CompatibilityIdentity,
+  readM4CompatibilityIdentity,
+} from "./m4-compatibility.mjs";
 
 const candidatePattern = /^[a-f0-9]{40}$/u;
 const sha256Pattern = /^[a-f0-9]{64}$/u;
@@ -490,6 +494,7 @@ function localRecordKeys(hasRepeatAttempt) {
 async function validateLocalCanonicalRecord({
   bytes,
   candidate,
+  compatibility,
   expectedAttempt,
   files,
 }) {
@@ -520,11 +525,6 @@ async function validateLocalCanonicalRecord({
       "scenarioCount",
       "schemaVersion",
     ]) ||
-    !sha256Pattern.test(record.compatibility.manifestSha256) ||
-    !Number.isSafeInteger(record.compatibility.scenarioCount) ||
-    record.compatibility.scenarioCount < 1 ||
-    !Number.isSafeInteger(record.compatibility.schemaVersion) ||
-    record.compatibility.schemaVersion < 1 ||
     !Array.isArray(record.commands) ||
     !Array.isArray(record.evidence) ||
     record.commands.length !== canonicalCommandIds.length ||
@@ -532,6 +532,7 @@ async function validateLocalCanonicalRecord({
   ) {
     throw new Error("M4 local canonical record is invalid");
   }
+  assertM4CompatibilityIdentity(record.compatibility, compatibility);
 
   const evidenceHashes = [];
   for (const [index, id] of canonicalCommandIds.entries()) {
@@ -595,12 +596,13 @@ async function validateLocalCanonicalRecord({
   };
 }
 
-function parseRepeatSummary(value, candidate) {
+function parseRepeatSummary(value, candidate, compatibility) {
   if (
     !hasExactKeys(value, [
       "attempts",
       "candidate",
       "completedAt",
+      "compatibility",
       "lane",
       "packaged",
       "schemaVersion",
@@ -608,7 +610,7 @@ function parseRepeatSummary(value, candidate) {
       "status",
       "trusted",
     ]) ||
-    value.schemaVersion !== 1 ||
+    value.schemaVersion !== 2 ||
     value.candidate !== candidate ||
     value.lane !== "local" ||
     value.packaged !== false ||
@@ -622,13 +624,20 @@ function parseRepeatSummary(value, candidate) {
   ) {
     throw new Error("M4 local repeat summary is invalid");
   }
+  assertM4CompatibilityIdentity(value.compatibility, compatibility);
   return value;
 }
 
-async function validateLocalRepeatEvidence({ bytes, candidate, files }) {
+async function validateLocalRepeatEvidence({
+  bytes,
+  candidate,
+  compatibility,
+  files,
+}) {
   const summary = parseRepeatSummary(
     JSON.parse(bytes.toString("utf8")),
     candidate,
+    compatibility,
   );
   const localPrefix = `test-results/m4/${candidate}/local`;
   const runIds = new Set();
@@ -669,6 +678,7 @@ async function validateLocalRepeatEvidence({ bytes, candidate, files }) {
     const attempt = await validateLocalCanonicalRecord({
       bytes: attemptBytes,
       candidate,
+      compatibility,
       expectedAttempt: attemptNumber,
       files,
     });
@@ -687,6 +697,12 @@ async function validateLocalRepeatEvidence({ bytes, candidate, files }) {
 export async function validateLocalM4Evidence(options) {
   try {
     const candidate = options.candidate;
+    const repositoryRoot = options.repositoryRoot ?? defaultRepositoryRoot;
+    const compatibility = await (
+      options.compatibilityIdentity?.(repositoryRoot) ??
+        readM4CompatibilityIdentity(repositoryRoot)
+    );
+    assertM4CompatibilityIdentity(compatibility);
     const { files } = options.files === undefined
       ? await collectFiles(options.evidenceRoot)
       : { files: options.files };
@@ -697,12 +713,14 @@ export async function validateLocalM4Evidence(options) {
     const canonical = await validateLocalCanonicalRecord({
       bytes: canonicalBytes,
       candidate,
+      compatibility,
       files,
     });
     const summaryBytes = await readRegularFile(summaryPath);
     const summary = await validateLocalRepeatEvidence({
       bytes: summaryBytes,
       candidate,
+      compatibility,
       files,
     });
     const latest = Math.max(

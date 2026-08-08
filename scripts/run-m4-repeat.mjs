@@ -9,6 +9,10 @@ import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 
 import { resolvePnpmInvocation } from "./m4-process.mjs";
+import {
+  assertM4CompatibilityIdentity,
+  readM4CompatibilityIdentity,
+} from "./m4-compatibility.mjs";
 import { writeJsonAtomic } from "./run-m4-canonical.mjs";
 
 const defaultRepositoryRoot = dirname(dirname(fileURLToPath(import.meta.url)));
@@ -135,15 +139,7 @@ export async function validateM4AttemptEvidence(
     "scenarioCount",
     "schemaVersion",
   ], "M4 compatibility identity");
-  if (
-    !/^[a-f0-9]{64}$/u.test(record.compatibility.manifestSha256) ||
-    !Number.isSafeInteger(record.compatibility.scenarioCount) ||
-    record.compatibility.scenarioCount < 1 ||
-    !Number.isSafeInteger(record.compatibility.schemaVersion) ||
-    record.compatibility.schemaVersion < 1
-  ) {
-    throw new Error("M4 compatibility identity is invalid");
-  }
+  assertM4CompatibilityIdentity(record.compatibility, expected.compatibility);
   if (
     !validTimestamp(record.startedAt) ||
     !validTimestamp(record.completedAt) ||
@@ -213,6 +209,7 @@ export async function validateM4AttemptEvidence(
   }
   return {
     candidate: record.candidate,
+    compatibility: record.compatibility,
     evidenceHashes,
     evidenceSha256: sha256(bytes),
     runId: record.runId,
@@ -255,6 +252,7 @@ async function defaultRunCanonical(attempt, context) {
   return validateM4AttemptEvidence(attemptPath, {
     attempt,
     candidate: context.candidate,
+    compatibility: context.compatibility,
     launchedAt: context.launchedAt,
     repositoryRoot: context.repositoryRoot,
     runId: context.runId,
@@ -287,6 +285,11 @@ export async function runM4Repeat(dependencies = {}) {
     throw new Error("M4 repeat candidate is not a full Git commit");
   }
   await requireCleanWorktree(git);
+  const compatibility = await (
+    dependencies.compatibilityIdentity?.(repositoryRoot) ??
+      readM4CompatibilityIdentity(repositoryRoot)
+  );
+  assertM4CompatibilityIdentity(compatibility);
   const evidenceDirectory = join(
     repositoryRoot,
     "test-results",
@@ -308,6 +311,7 @@ export async function runM4Repeat(dependencies = {}) {
     const context = {
       ...dependencies,
       candidate,
+      compatibility,
       evidenceDirectory,
       launchedAt,
       repositoryRoot,
@@ -319,6 +323,7 @@ export async function runM4Repeat(dependencies = {}) {
     );
     await requireCandidate(git, candidate);
     await requireCleanWorktree(git);
+    assertM4CompatibilityIdentity(result.compatibility, compatibility);
     if (
       result.candidate !== candidate ||
       result.status !== "PASS" ||
@@ -346,10 +351,11 @@ export async function runM4Repeat(dependencies = {}) {
   const summary = {
     attempts,
     candidate,
+    compatibility,
     completedAt: clock.now().toISOString(),
     lane: "local",
     packaged: false,
-    schemaVersion: 1,
+    schemaVersion: 2,
     startedAt,
     status: "PASS",
     trusted: false,

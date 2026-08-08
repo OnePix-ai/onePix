@@ -10,7 +10,9 @@ playback and resource import, and the production Quick Create Electron path.
 The released onePix application and its M4 gate do not invoke Python or a
 sibling checkout. Compatibility is bound to
 `tests/fixtures/compatibility/golden/manifest.json`: its exact SHA-256,
-`schema_version`, and scenario count are recorded with each canonical run.
+`schema_version`, and scenario count are recorded with each canonical run. The
+repository's top compatibility manifest hash-seals those Golden manifest bytes
+and every indexed scenario before the identity is accepted.
 
 ## Commands
 
@@ -78,13 +80,15 @@ Run the strict repeat gate:
 pnpm test:m4:repeat
 ```
 
-The repeat gate captures one clean candidate, runs exactly 20 canonical
+The repeat gate computes the actual frozen compatibility identity once,
+captures one clean candidate, runs exactly 20 canonical
 attempts sequentially, stops at the first failure, and rejects any candidate
-change. Each attempt gets a fresh run nonce. Repeat deletes any stale attempt
-record before launch, validates the fresh timestamp and strict canonical
-schema, and recomputes all five command-log hashes. It writes
-`repeat-summary.json` only after exactly 20 ordered PASS records exist for the
-same commit.
+change or compatibility-identity mismatch. Each attempt gets a fresh run nonce.
+Repeat deletes any stale attempt record before launch, validates the fresh
+timestamp and strict canonical schema, and recomputes all five command-log
+hashes. It writes the schema-version-2 `repeat-summary.json`, including that
+identity, only after exactly 20 ordered PASS records exist for the same commit
+and frozen manifest.
 
 ## Evidence
 
@@ -108,6 +112,7 @@ attempts use `attempt-01.json` through
 
 `test-results/` is ignored and must not be committed.
 
-Local evidence is never trusted and never packaged. Only Task 14 CI/audit may
-publish a trusted lane or package evidence after verifying candidate,
-provenance, platform, and workflow identity.
+Local evidence is never trusted and never packaged. The current protected M8
+workflow independently verifies candidate, provenance, platform, workflow, and
+target evidence before publishing release artifacts; it does not contain an
+`m4-audit` job.

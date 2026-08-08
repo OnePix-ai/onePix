@@ -2,7 +2,6 @@ import { spawn } from "node:child_process";
 import { createHash, randomUUID } from "node:crypto";
 import {
   mkdir,
-  readFile,
   rename,
   rm,
   writeFile,
@@ -18,6 +17,10 @@ import {
   resolvePnpmInvocation,
   runWithM4NetworkAudit,
 } from "./m4-process.mjs";
+import {
+  assertM4CompatibilityIdentity,
+  readM4CompatibilityIdentity,
+} from "./m4-compatibility.mjs";
 
 const defaultRepositoryRoot = dirname(dirname(fileURLToPath(import.meta.url)));
 
@@ -119,24 +122,6 @@ async function defaultVersions(platform) {
   };
 }
 
-async function compatibilityIdentity(repositoryRoot) {
-  const manifestPath = join(
-    repositoryRoot,
-    "tests",
-    "fixtures",
-    "compatibility",
-    "golden",
-    "manifest.json",
-  );
-  const bytes = await readFile(manifestPath);
-  const manifest = JSON.parse(bytes.toString("utf8"));
-  return Object.freeze({
-    manifestSha256: hash(bytes),
-    scenarioCount: Object.keys(manifest.scenarios).length,
-    schemaVersion: manifest.schema_version,
-  });
-}
-
 function commandText(command) {
   return [command.executable, ...command.args].join(" ");
 }
@@ -232,17 +217,10 @@ export async function runM4Canonical(options = {}, dependencies = {}) {
   const startedAt = clock.now().toISOString();
   const [versions, compatibility] = await Promise.all([
     dependencies.versions?.() ?? defaultVersions(platform),
-    dependencies.compatibilityIdentity?.() ?? compatibilityIdentity(repositoryRoot),
+    dependencies.compatibilityIdentity?.() ??
+      readM4CompatibilityIdentity(repositoryRoot),
   ]);
-  if (
-    !/^[a-f0-9]{64}$/u.test(compatibility.manifestSha256) ||
-    !Number.isSafeInteger(compatibility.scenarioCount) ||
-    compatibility.scenarioCount < 1 ||
-    !Number.isSafeInteger(compatibility.schemaVersion) ||
-    compatibility.schemaVersion < 1
-  ) {
-    throw new Error("M4 compatibility identity is invalid");
-  }
+  assertM4CompatibilityIdentity(compatibility);
 
   const runDirectory = join(evidenceDirectory, "runs", runId);
   await mkdir(dirname(runDirectory), { recursive: true });

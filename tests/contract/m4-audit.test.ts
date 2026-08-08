@@ -15,7 +15,7 @@ import { parse } from "yaml";
 import { afterEach, describe, expect, it } from "vitest";
 
 // @ts-expect-error The executable Node script intentionally has no declaration file.
-import { audit, createTrustedLaneRecord, loadTrustedM4Evidence, M4_TRUSTED_LANES, validateM3TrustedEvidence, verifyGitHubRunData } from "../../scripts/m4-audit.mjs";
+import { audit, createTrustedLaneRecord, loadTrustedM4Evidence, M4_TRUSTED_LANES, validateLocalM4Evidence, validateM3TrustedEvidence, verifyGitHubRunData } from "../../scripts/m4-audit.mjs";
 // @ts-expect-error The executable Node script intentionally has no declaration file.
 import * as m4AuditModule from "../../scripts/m4-audit.mjs";
 // @ts-expect-error The executable Node script intentionally has no declaration file.
@@ -23,6 +23,11 @@ import { M3_AUDIT_GATES } from "../../scripts/m3-audit.mjs";
 
 const repositoryRoot = resolve(dirname(fileURLToPath(import.meta.url)), "../..");
 const candidate = "a".repeat(40);
+const evidenceCompatibility = Object.freeze({
+  manifestSha256: "d".repeat(64),
+  scenarioCount: 17,
+  schemaVersion: 1,
+});
 const sourceSha = "b".repeat(40);
 const workflowSha = "c".repeat(40);
 const sourceRef = "refs/pull/2/merge";
@@ -228,7 +233,13 @@ function trustedRecord(
   };
 }
 
-async function writeRepeatEvidence(root: string) {
+async function writeRepeatEvidence(root: string, options: {
+  readonly compatibility?: typeof evidenceCompatibility;
+  readonly compatibilityForAttempt?: (
+    attempt: number,
+  ) => typeof evidenceCompatibility;
+} = {}) {
+  const compatibility = options.compatibility ?? evidenceCompatibility;
   const commandIds = [
     "compatibility-contracts",
     "m4-tests",
@@ -272,11 +283,7 @@ async function writeRepeatEvidence(root: string) {
       completedAt,
       dirtyDevelopmentOverride: false,
       evidence,
-      compatibility: {
-        manifestSha256: "d".repeat(64),
-        scenarioCount: 17,
-        schemaVersion: 1,
-      },
+      compatibility: options.compatibilityForAttempt?.(attempt) ?? compatibility,
       lane: "local",
       nodeVersion: "v24.0.0",
       packaged: false,
@@ -309,9 +316,10 @@ async function writeRepeatEvidence(root: string) {
     attempts,
     candidate,
     completedAt,
+    compatibility,
     lane: "local",
     packaged: false,
-    schemaVersion: 1,
+    schemaVersion: 2,
     startedAt,
     status: "PASS",
     trusted: false,
@@ -323,6 +331,66 @@ async function writeRepeatEvidence(root: string) {
   await writeFile(path, summaryContents, "utf8");
   files.push({ path, relativePath });
   return { files, summary, summaryContents };
+}
+
+async function writeCanonicalEvidence(
+  root: string,
+  files: Array<{ path: string; relativePath: string }>,
+  compatibility = evidenceCompatibility,
+) {
+  const runId = "canonical-run-01";
+  const commands = [];
+  const evidence = [];
+  for (const [index, id] of [
+    "compatibility-contracts",
+    "m4-tests",
+    "m4-coverage",
+    "real-media",
+    "quick-create-e2e",
+  ].entries()) {
+    const contents = `canonical command ${index + 1}\n`;
+    const digest = sha256(contents);
+    const relativePath =
+      `test-results/m4/${candidate}/local/runs/${runId}/` +
+      `command-${String(index + 1).padStart(2, "0")}.log`;
+    const path = join(root, relativePath);
+    await mkdir(dirname(path), { recursive: true });
+    await writeFile(path, contents, "utf8");
+    files.push({ path, relativePath });
+    commands.push({
+      completedAt,
+      exitCode: 0,
+      externalIoAttempts: 0,
+      id,
+      networkDenialReadyProcesses: 1,
+      outputSha256: digest,
+      startedAt,
+    });
+    evidence.push({ path: relativePath, sha256: digest });
+  }
+  const record = {
+    architecture: "x64",
+    candidate,
+    commands,
+    compatibility,
+    completedAt,
+    dirtyDevelopmentOverride: false,
+    evidence,
+    lane: "local",
+    nodeVersion: "v24.0.0",
+    packaged: false,
+    platform: "darwin",
+    pnpmVersion: "11.7.0",
+    runId,
+    schemaVersion: 2,
+    startedAt,
+    status: "PASS",
+    trusted: false,
+  };
+  const relativePath = evidencePath("m4-contract");
+  const path = join(root, relativePath);
+  await writeFile(path, JSON.stringify(record), "utf8");
+  files.push({ path, relativePath });
 }
 
 function attestationCertificate(): Record<string, unknown> {
@@ -411,6 +479,78 @@ afterEach(async () => {
   await Promise.all(
     roots.splice(0).map((root) => rm(root, { force: true, recursive: true })),
   );
+});
+
+describe("M4 local compatibility audit", () => {
+  it("rejects canonical and repeat evidence not bound to the actual frozen identity", async () => {
+    const root = await realpath(
+      await mkdtemp(join(tmpdir(), "onepix-m4-local-identity-")),
+    );
+    roots.push(root);
+    const { files } = await writeRepeatEvidence(root);
+    await writeCanonicalEvidence(root, files);
+
+    await expect(validateLocalM4Evidence({
+      candidate,
+      compatibilityIdentity: async () => ({
+        manifestSha256: "c".repeat(64),
+        scenarioCount: 17,
+        schemaVersion: 1,
+      }),
+      files,
+      now,
+      repositoryRoot: root,
+    })).resolves.toBe("invalid");
+  });
+
+  it("accepts canonical and all repeat evidence bound to one actual identity", async () => {
+    const root = await realpath(
+      await mkdtemp(join(tmpdir(), "onepix-m4-local-bound-")),
+    );
+    roots.push(root);
+    const compatibility = {
+      manifestSha256: "c".repeat(64),
+      scenarioCount: 17,
+      schemaVersion: 1,
+    } as const;
+    const { files } = await writeRepeatEvidence(root, { compatibility });
+    await writeCanonicalEvidence(root, files, compatibility);
+
+    await expect(validateLocalM4Evidence({
+      candidate,
+      compatibilityIdentity: async () => compatibility,
+      files,
+      now,
+      repositoryRoot: root,
+    })).resolves.toBe("pass");
+  });
+
+  it("rejects one repeat attempt that differs from the actual identity", async () => {
+    const root = await realpath(
+      await mkdtemp(join(tmpdir(), "onepix-m4-local-attempt-")),
+    );
+    roots.push(root);
+    const compatibility = {
+      manifestSha256: "c".repeat(64),
+      scenarioCount: 17,
+      schemaVersion: 1,
+    } as const;
+    const { files } = await writeRepeatEvidence(root, {
+      compatibility,
+      compatibilityForAttempt: (attempt) => attempt === 20
+        ? evidenceCompatibility
+        : compatibility,
+    });
+    await writeCanonicalEvidence(root, files, compatibility);
+
+    await expect(validateLocalM4Evidence({
+      candidate,
+      compatibilityIdentity: async () => compatibility,
+      files,
+      now,
+      repositoryRoot: root,
+    })).resolves.toBe("invalid");
+  });
 });
 
 describe("M4 provenance audit", () => {

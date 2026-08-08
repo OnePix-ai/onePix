@@ -2,21 +2,15 @@
 
 ## Current Status
 
-M4 is **blocked**, not complete.
+`pnpm m4:audit` is the standalone M4 local-evidence validator. Its original
+Task 14 trusted-lane completion model is historical: the current protected
+desktop release workflow does not contain an `m4-audit` job and does not use
+those old lane records as its release aggregate. Local M4 evidence remains
+useful diagnostic evidence and is never trusted or packaged by this command.
 
-- The Task 14 checkpoint source has not yet run the full candidate-bound local
-  verification sequence.
-- No genuine same-candidate trusted M3 evidence has been downloaded and
-  verified. The required blocker is `M3_TRUSTED_EVIDENCE_MISSING`.
-- No complete set of same-candidate trusted M4 lane evidence has been
-  downloaded and verified.
-- Existing failed July 24 GitHub checks are not trusted PASS evidence.
-- A GitHub budget or runner-capacity failure remains a blocker and is never
-  converted into PASS.
-
-This status changes only after the reviewed candidate runs the local sequence
-and fresh GitHub evidence passes this audit. Local evidence is useful but is
-never trusted evidence.
+The protected release path is the M8 workflow described below. A capacity,
+runner, attestation, target-verification, or audit failure remains a blocker
+and is never converted into PASS.
 
 ## Commands
 
@@ -33,10 +27,10 @@ Audit downloaded GitHub artifacts without copying them into the repository:
 pnpm m4:audit -- --trusted /private/tmp/onepix-m4-trusted-evidence
 ```
 
-CI adds `--require-complete` so a blocked report fails the final audit job.
-Without that flag, the command still reports blockers truthfully but exits
-successfully so a local verification sequence can record the expected trusted
-evidence blocker.
+`--require-complete` remains available for historical evidence sets and fails
+when that model is incomplete. The current desktop workflow does not invoke
+this command as a final CI job. Without the flag, the command reports blockers
+truthfully but exits successfully.
 
 The command writes no report file. It emits one bounded JSON object:
 
@@ -61,19 +55,23 @@ test-results/m4/<candidate>/local/
 The local audit requires the strict five-command canonical record,
 `compatibility-contracts` evidence bound to the frozen compatibility manifest,
 zero external-I/O attempts for every command, a unique run ID, valid command-log
-SHA-256 values, and exactly 20 ordered sequential repeat attempts. Canonical and
-repeat-attempt records use schema version 2: they reject the previous
-Python-shaped version 1 record rather than interpreting it as current evidence.
-It rejects dirty-development overrides and any record marked trusted or
-packaged.
+SHA-256 values, and exactly 20 ordered sequential repeat attempts. The actual
+frozen identity is computed from the repository's hash-sealed top compatibility
+manifest; the canonical record, every attempt, and the repeat summary must all
+equal it. Canonical records, repeat-attempt records, and repeat summaries use
+schema version 2. They reject the previous Python-shaped/version 1 records
+rather than interpreting them as current evidence. The audit rejects
+dirty-development overrides and any record marked trusted or packaged.
 
-CI lane records are generated under:
+### Historical trusted M4 evidence
+
+The old Task 14 implementation generated CI lane records under:
 
 ```text
 test-results/m4/<candidate>/trusted/
 ```
 
-The fixed trusted M4 lanes are:
+Its fixed trusted M4 lanes were:
 
 1. `m4-contract`
 2. `m4-repeat`
@@ -84,7 +82,10 @@ The fixed trusted M4 lanes are:
 7. `m4-package-smoke-darwin-arm64`
 8. `m4-package-smoke-win32-x64`
 
-Each lane record binds its candidate, fixed check list, timestamps, status,
+The standalone audit retains this lane vocabulary and envelope for explicitly
+supplied historical-model evidence; it is not the current desktop workflow's
+job graph. Each lane record binds its candidate, fixed check list, timestamps,
+status,
 referenced-file hashes, GitHub repository, run ID and attempt, job identity,
 event, source ref and SHA, workflow ref and SHA, and GitHub-hosted runner
 identity. The checked-out candidate is compared with the Actions API
@@ -92,7 +93,7 @@ identity. The checked-out candidate is compared with the Actions API
 `GITHUB_WORKFLOW_SHA`. The record itself has a recomputed SHA-256 payload
 digest.
 
-## Trust Boundary
+## Historical M4 Trust Boundary
 
 Trusted acceptance requires all of the following:
 
@@ -118,17 +119,36 @@ Trusted acceptance requires all of the following:
   the same candidate;
 - exactly 20 ordered unique PASS attempts in the repeat summary.
 
-The audit rejects missing, stale, expired, duplicate, wrong-candidate, failed,
+The historical audit rejects missing, stale, expired, duplicate,
+wrong-candidate, failed,
 cancelled, capacity-blocked, invalid-hash, self-hosted, unattested, wrong-job,
-wrong-workflow, and local-as-trusted evidence. The final `m4-audit` CI job
-depends on the desktop workflow's Windows M3 producer and downloads its
-same-run `visual-windows` artifact alongside the other evidence. It reads
-artifacts in place; it does not rewrite evidence or promote local files into a
-trusted directory.
+wrong-workflow, and local-as-trusted evidence. It reads artifacts in place; it
+does not rewrite evidence or promote local files into a trusted directory.
 
-Every Task 14 job activates exact pnpm `11.7.0` with
-`pnpm/action-setup@v4` before `actions/setup-node@v4` performs its
-`pnpm-lock.yaml`-keyed store cache lookup.
+## Current Protected Desktop Workflow
+
+`.github/workflows/desktop-build.yml` now implements the M8 release chain:
+
+1. `local-audit` checks out the requested candidate, provisions the local
+   toolchain and target FFmpeg, enforces dispatch policy, creates the release
+   candidate, runs `pnpm m8:gate` and `pnpm m8:audit`, and uploads the M8 local
+   evidence.
+2. `package-target` needs `local-audit`, runs in the protected release
+   environment for `darwin-x64`, `darwin-arm64`, and `win32-x64`, verifies and
+   packages each target, then checksums, attests, and uploads its target
+   evidence. The optional `real-media` job also needs `local-audit` and runs
+   only when paid media smoke is explicitly approved.
+3. `aggregate-audit` uses `always()` and needs `local-audit`,
+   `package-target`, and `real-media`. It downloads all target evidence,
+   verifies GitHub attestations, creates the aggregate, and attests the
+   aggregate evidence and checksums. Missing or failed prerequisites remain
+   visible to the aggregate policy.
+4. `publish` needs both `package-target` and `aggregate-audit`, runs only when
+   the aggregate succeeds, downloads the verified release bytes, verifies the
+   publication request, and publishes the GitHub release.
+
+There is no `m4-audit` job in this graph. Changing or decoupling the workflow
+itself is separate from the M4 evidence format documented here.
 
 Quick Create uses only `ONEPIX_M4_FIXTURE_CAPABILITIES=1`. The fixture capability
 audit requires deterministic operations with `network: false` and `paid:
