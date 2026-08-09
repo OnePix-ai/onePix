@@ -36,14 +36,14 @@ export const M6D_GATE_PHASES = Object.freeze([
     id: "electron-e2e",
   }),
   Object.freeze({
-    args: Object.freeze(["scripts/run-m6d-production-scan.mjs"]),
-    command: "node",
-    id: "production-scan",
-  }),
-  Object.freeze({
     args: Object.freeze(["package:current"]),
     command: "pnpm",
     id: "package-smoke",
+  }),
+  Object.freeze({
+    args: Object.freeze(["scripts/run-m6d-production-scan.mjs"]),
+    command: "node",
+    id: "production-scan",
   }),
   Object.freeze({ args: Object.freeze(["check"]), command: "pnpm", id: "pnpm-check" }),
 ]);
