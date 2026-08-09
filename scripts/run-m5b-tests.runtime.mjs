@@ -124,10 +124,9 @@ export async function verifyM5BWorkflowArtifacts(repositoryRoot) {
   const sourceEntries = await verifyCommittedImport({
     inventoryPath: join(
       repositoryRoot,
-      "reference",
-      "python",
       "tests",
       "fixtures",
+      "compatibility",
       "workflows",
       "expected-inventory.json",
     ),

@@ -2,7 +2,7 @@ import {
   MAX_DESKTOP_AGENT_GOAL_BYTES,
   type AgentPlanRequestIpcV1,
   type AgentSessionViewV1,
-} from "@onepix/contracts";
+} from "@onepix/contracts/agent";
 import { LoaderCircle, Paperclip, Sparkles, Trash2, X } from "lucide-react";
 import { useCallback, useEffect, useRef, useState } from "react";
 

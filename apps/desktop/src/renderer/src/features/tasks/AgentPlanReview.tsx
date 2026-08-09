@@ -32,6 +32,7 @@ export function AgentPlanReview({
   const { t } = useI18n();
   const plan = session.plan;
   if (plan === undefined) return null;
+  const estimatedSeconds = Math.ceil(plan.estimates.time_ms / 1_000);
 
   return (
     <section aria-labelledby="agent-plan-heading" className="agent-plan-review">
@@ -92,7 +93,12 @@ export function AgentPlanReview({
         </div>
         <div>
           <dt><Clock3 aria-hidden="true" size={15} />{t("agent.review.time")}</dt>
-          <dd>{Math.ceil(plan.estimates.time_ms / 1_000)}s</dd>
+          <dd>{t(
+            estimatedSeconds === 1
+              ? "agent.review.durationOne"
+              : "agent.review.durationMany",
+            { seconds: estimatedSeconds },
+          )}</dd>
         </div>
         <div>
           <dt><Wrench aria-hidden="true" size={15} />{t("agent.review.tools")}</dt>

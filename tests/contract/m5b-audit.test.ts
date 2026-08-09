@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import { mkdir, mkdtemp, readFile, readdir, rm, symlink, writeFile } from "node:fs/promises";
+import { lstat, mkdir, mkdtemp, readFile, readdir, rm, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 
@@ -609,7 +609,16 @@ describe("M5B local gate runners", () => {
     ]));
   });
 
-  it("runs the hash-verified import and compiled catalog checks", async () => {
+  it("runs workflow artifact checks from the owned fixture without a legacy inventory", async () => {
+    const ownedInventory = await lstat(join(
+      process.cwd(),
+      "tests/fixtures/compatibility/workflows/expected-inventory.json",
+    ));
+    expect(ownedInventory.isFile()).toBe(true);
+    await expect(lstat(join(
+      process.cwd(),
+      "reference/python/tests/fixtures/workflows/expected-inventory.json",
+    ))).rejects.toMatchObject({ code: "ENOENT" });
     await expect(verifyM5BWorkflowArtifacts(process.cwd())).resolves.toEqual({
       catalogEntries: 29,
       sourceEntries: 29,
